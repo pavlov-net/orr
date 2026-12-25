@@ -12,6 +12,7 @@ use crate::par::prelude::*;
 use orr_math::DVec3;
 
 use super::{ClusterData, Grid, SectionData, f16_down};
+use crate::bvh::box_hit;
 use orr_pack::mesh::{Cluster, SurfaceClass};
 
 /// Triangles per BVH leaf.
@@ -237,7 +238,8 @@ impl Scene {
                 continue;
             }
             if node.count == 0 {
-                stack.extend([node.first as usize, node.first as usize + 1]);
+                stack.push(node.first as usize);
+                stack.push(node.first as usize + 1);
                 continue;
             }
             let range = node.first as usize..(node.first + node.count) as usize;
@@ -255,18 +257,6 @@ impl Scene {
         }
         best
     }
-}
-
-/// Whether the ray enters the box before `t_max`.
-fn box_hit(o: DVec3, inv: DVec3, lo: DVec3, hi: DVec3, t_max: f64) -> bool {
-    let a = (lo - o) * inv;
-    let b = (hi - o) * inv;
-    // NaN from 0 x infinity (an origin on a slab plane) counts as inside that slab.
-    let near = a.min(b).to_array().into_iter().filter(|v| !v.is_nan());
-    let far = a.max(b).to_array().into_iter().filter(|v| !v.is_nan());
-    let enter = near.fold(0.0, f64::max);
-    let exit = far.fold(t_max, f64::min);
-    enter <= exit
 }
 
 /// Distance along the ray to triangle `t` from either side, edges included.

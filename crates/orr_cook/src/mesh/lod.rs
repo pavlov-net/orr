@@ -475,9 +475,9 @@ struct SurfaceNode {
     lo: DVec3,
     hi: DVec3,
     /// A cone holding the node's vertex normals, and so every normal between them: its axis
-    /// and half angle.
+    /// and the cosine of its half angle.
     axis: DVec3,
-    spread: f64,
+    cos_half: f64,
     first: u32,
     /// 0 for an inner node.
     count: u32,
@@ -645,20 +645,14 @@ impl Surface {
             sum += t.n[0] + t.n[1] + t.n[2];
         }
         let axis = sum.normalize_or_zero();
-        let spread = if axis == DVec3::ZERO {
-            std::f64::consts::PI
-        } else {
-            tris.iter()
-                .flat_map(|t| t.n)
-                .map(|n| axis.dot(n).clamp(-1.0, 1.0).acos())
-                .fold(0.0, f64::max)
-        };
+        let normals = tris.iter().flat_map(|t| t.n);
+        let cos_half = normals.map(|n| axis.dot(n)).fold(1.0, f64::min);
         let at = nodes.len();
         nodes.push(SurfaceNode {
             lo,
             hi,
             axis,
-            spread,
+            cos_half,
             first,
             count: tris.len() as u32,
         });
@@ -702,8 +696,10 @@ impl Surface {
         // Whether no normal of the node's cone faces `face`'s side.
         let away = |node: &SurfaceNode| {
             face.is_some_and(|f| {
-                let apart = node.axis.dot(f).clamp(-1.0, 1.0).acos();
-                apart - node.spread >= std::f64::consts::FRAC_PI_2
+                // `face` is at least a right angle past the cone's side: its cosine to the axis
+                // is at most minus the sine of the half angle.
+                let (cos, half) = (node.axis.dot(f), node.cos_half);
+                half > 0.0 && cos <= 0.0 && cos * cos >= 1.0 - half * half
             })
         };
         // Nodes to visit with their gap, the nearer child last.
@@ -715,12 +711,10 @@ impl Surface {
             }
             if node.count == 0 {
                 let (a, b) = (i + 1, node.first as usize);
-                let (ga, gb) = (gap(&self.nodes[a]), gap(&self.nodes[b]));
-                if ga <= gb {
-                    stack.extend([(b, gb), (a, ga)]);
-                } else {
-                    stack.extend([(a, ga), (b, gb)]);
-                }
+                let (a, b) = ((a, gap(&self.nodes[a])), (b, gap(&self.nodes[b])));
+                let (near, far) = if a.1 <= b.1 { (a, b) } else { (b, a) };
+                stack.push(far);
+                stack.push(near);
                 continue;
             }
             let first = node.first as usize;

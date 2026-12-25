@@ -114,7 +114,9 @@ impl Bvh {
                 let [a, b] = [0, 1].map(|k| node.first as usize + k);
                 let (a, b) = ((far(a), a), (far(b), b));
                 // The nearer of them comes off first.
-                stack.extend(if a.0 < b.0 { [b, a] } else { [a, b] });
+                let (near, far) = if a.0 < b.0 { (a, b) } else { (b, a) };
+                stack.push(far);
+                stack.push(near);
                 continue;
             }
             for &t in &self.order[node.first as usize..(node.first + node.count) as usize] {
@@ -147,14 +149,16 @@ impl Bvh {
             return false;
         }
         let inv = dir.recip();
-        let mut stack = vec![0usize];
+        let mut stack = Vec::with_capacity(32);
+        stack.push(0);
         while let Some(n) = stack.pop() {
             let node = &self.nodes[n];
             if !box_hit(o, inv, node.lo, node.hi, t_max) {
                 continue;
             }
             if node.count == 0 {
-                stack.extend([node.first as usize, node.first as usize + 1]);
+                stack.push(node.first as usize);
+                stack.push(node.first as usize + 1);
                 continue;
             }
             for &t in &self.order[node.first as usize..(node.first + node.count) as usize] {
@@ -176,13 +180,13 @@ impl Bvh {
 }
 
 /// Whether the ray enters the box before `t_max`.
-fn box_hit(o: DVec3, inv: DVec3, lo: DVec3, hi: DVec3, t_max: f64) -> bool {
+pub(crate) fn box_hit(o: DVec3, inv: DVec3, lo: DVec3, hi: DVec3, t_max: f64) -> bool {
     let a = (lo - o) * inv;
     let b = (hi - o) * inv;
-    // NaN from 0 × infinity (an origin on a slab plane) counts as inside that slab.
-    let near = a.min(b).to_array().into_iter().filter(|v| !v.is_nan());
-    let far = a.max(b).to_array().into_iter().filter(|v| !v.is_nan());
-    near.fold(0.0, f64::max) <= far.fold(t_max, f64::min)
+    let (near, far) = (a.min(b), a.max(b));
+    // NaN from 0 × infinity (an origin on a slab plane) counts as inside that slab: `f64::max`
+    // and `f64::min` leave it out.
+    0.0_f64.max(near.x).max(near.y).max(near.z) <= t_max.min(far.x).min(far.y).min(far.z)
 }
 
 /// Distance and barycentrics of the ray's crossing of triangle `t`, from either side.
