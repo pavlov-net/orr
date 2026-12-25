@@ -422,6 +422,33 @@ fn a_ray_tracing_kernel_is_kept_until_its_portable_form_changes() {
     assert_eq!(compiled(), ["a", "b"]);
 }
 
+/// A program looks for a kernel's code by the build's key, so what it compiles has that key, also
+/// where the build read a form of the kernel that the variant leaves out.
+#[test]
+fn a_ray_tracing_kernels_code_has_the_builds_key() {
+    let kernel = "#include \"orr_root.h\"\nimport fixture.common;\n\
+        struct Root { float* out; uint64_t pad; }\nORR_ROOT_INLINE(Root);\n\
+        [shader(\"raygeneration\")] void main() { root.out[0] = scale(); }\n";
+    let common = "public float scale() { return 1; }\n";
+    let files = [
+        ("src/a.slang", kernel),
+        ("src/common.slang", common),
+        ("src/common.portable.slang", common),
+    ];
+    let dir = fixture("portable-key", &files);
+    let out = build(&dir).compile().unwrap_or_else(|e| panic!("{e}"));
+    let manifest = Manifest::read(&out.manifest).unwrap_or_else(|e| panic!("{e}"));
+    let key = manifest.modules()[0].key();
+    for cluster_structures in [false, true] {
+        let variant = Variant {
+            cluster_structures,
+            ..PLAIN
+        };
+        let id = code(&out, "a", variant).id;
+        assert!(variant.key(key).starts_with(&id.to_le_bytes()), "{variant}");
+    }
+}
+
 /// Every file under `dir`.
 fn entries(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
