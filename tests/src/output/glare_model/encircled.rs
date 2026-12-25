@@ -31,13 +31,7 @@ fn azimuthal(diaphragm: &Diaphragm, sector: f64, rho: f64) -> f64 {
 /// coefficient c with 1 - EE = c / rho past `EE_END`.
 fn table() -> (Vec<f64>, f64) {
     let diaphragm = Diaphragm::regular();
-    // The polygon's symmetry, with the PSF's own point symmetry for odd counts.
-    let n = f64::from(BLADES);
-    let sector = if BLADES.is_multiple_of(2) {
-        PI / n
-    } else {
-        PI / (2.0 * n)
-    };
+    let sector = PI / f64::from(BLADES);
     let ring = |rho: f64| 2.0 * PI * rho * azimuthal(&diaphragm, sector, rho);
     let count = (EE_END / EE_STEP).round() as usize;
     let mut ee = Vec::with_capacity(count + 1);

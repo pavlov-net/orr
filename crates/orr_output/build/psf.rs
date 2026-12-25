@@ -15,18 +15,22 @@ const _: () = assert!(BLADES.is_multiple_of(2));
 /// The diaphragm: a regular polygon of [`BLADES`] sides with the area of the unit-diameter
 /// disc, so its f-number is the disc's.
 pub struct Diaphragm {
-    vertices: [[f64; 2]; BLADES as usize],
-    /// The vector along each of the first half's edges.
-    edges: [[f64; 2]; EDGES],
+    /// The first half of them.
+    edges: [Edge; EDGES],
     area: f64,
 }
 
+struct Edge {
+    /// The vector along it.
+    along: [f64; 2],
+    middle: [f64; 2],
+}
+
 /// One coordinate of a frequency, with what it adds to the angles of [`Diaphragm::psf`].
-#[derive(Clone, Copy)]
 pub struct Axis {
     q: f64,
     /// Per edge, the sine and cosine of the angle across half the edge, then of that to its
-    /// midpoint.
+    /// middle.
     angles: [[f64; 4]; EDGES],
 }
 
@@ -35,28 +39,28 @@ impl Diaphragm {
         let n = f64::from(BLADES);
         let area = PI / 4.0;
         let radius = (2.0 * area / (n * (2.0 * PI / n).sin())).sqrt();
-        let vertices: [[f64; 2]; BLADES as usize] = std::array::from_fn(|j| {
+        let vertex = |j: usize| {
             let a = 2.0 * PI * j as f64 / n;
             [radius * a.cos(), radius * a.sin()]
+        };
+        let edges = std::array::from_fn(|j| {
+            let (a, b) = (vertex(j), vertex(j + 1));
+            Edge {
+                along: [b[0] - a[0], b[1] - a[1]],
+                middle: [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])],
+            }
         });
-        let edges = std::array::from_fn(|j| [0, 1].map(|c| vertices[j + 1][c] - vertices[j][c]));
-        Self {
-            vertices,
-            edges,
-            area,
-        }
+        Self { edges, area }
     }
 
     /// Coordinate `c` of a frequency (cycles per diameter, so image radius over $\lambda N$).
     pub fn axis(&self, c: usize, nu: f64) -> Axis {
         let q = 2.0 * PI * nu;
         let angles = std::array::from_fn(|j| {
-            let middle = 0.5 * (self.vertices[j][c] + self.vertices[j + 1][c]);
-            let (across, middle) = (
-                (0.5 * q * self.edges[j][c]).sin_cos(),
-                (q * middle).sin_cos(),
-            );
-            [across.0, across.1, middle.0, middle.1]
+            let edge = &self.edges[j];
+            let (xs, xc) = (0.5 * q * edge.along[c]).sin_cos();
+            let (ms, mc) = (q * edge.middle[c]).sin_cos();
+            [xs, xc, ms, mc]
         });
         Axis { q, angles }
     }
@@ -74,7 +78,7 @@ impl Diaphragm {
         // edge has -n and -m, which leaves twice the sine of the two exponentials.
         let mut f = 0.0;
         for j in 0..EDGES {
-            let d = self.edges[j];
+            let d = self.edges[j].along;
             let ([xs, xc, xms, xmc], [ys, yc, yms, ymc]) = (x.angles[j], y.angles[j]);
             // (q . n) L with n L = (d.y, -d.x) for counter-clockwise vertices.
             let qn = x.q * d[1] - y.q * d[0];
@@ -90,26 +94,15 @@ impl Diaphragm {
     }
 
     /// Unit directions of the diffraction spikes, which run along the edges' normals: one
-    /// per blade for even counts, whose opposite edges share a normal, two for odd.
+    /// per blade.
     pub fn spikes(&self) -> Vec<[f64; 2]> {
-        let n = self.vertices.len();
-        let mut out: Vec<[f64; 2]> = Vec::new();
-        for j in 0..n {
-            let a = self.vertices[j];
-            let b = self.vertices[(j + 1) % n];
-            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let normals = |edge: &Edge| {
+            let [dx, dy] = edge.along;
             let len = dx.hypot(dy);
-            for s in [1.0, -1.0] {
-                let d =
-                    [s * dy / len, -s * dx / len].map(|c| if c.abs() < 1e-12 { 0.0 } else { c });
-                if !out
-                    .iter()
-                    .any(|o| (o[0] - d[0]).abs() + (o[1] - d[1]).abs() < 1e-9)
-                {
-                    out.push(d);
-                }
-            }
-        }
-        out
+            [1.0, -1.0].map(|s| {
+                [s * dy / len, -s * dx / len].map(|c| if c.abs() < 1e-12 { 0.0 } else { c })
+            })
+        };
+        self.edges.iter().flat_map(normals).collect()
     }
 }

@@ -40,7 +40,7 @@ def area_package(gpu_srcs = []):
 
 def area(name, deps, areas = [], slang_deps = [], compile_data = [], build_sets_flags = False):
     """An area of the crate: `src/<name>`, and the package `<name>`'s Slang, which `build/<name>.rs`
-    compiles.
+    compiles if there is one.
 
     Args:
       name: The area.
@@ -62,36 +62,41 @@ def area(name, deps, areas = [], slang_deps = [], compile_data = [], build_sets_
     }
     slang = ["//tests/%s:slang" % name]
     slang_deps = ["//crates/" + dep for dep in slang_deps]
-    orr_build_script(
-        name = name + "_build_script",
-        srcs = native.glob(["build/main.rs", "build/%s.rs" % name], allow_empty = True),
-        all_crate_deps = all_crate_deps,
-        crate = crate,
-        crate_root = "build/main.rs",
-        data = slang + [dep + ":slang" for dep in slang_deps],
-        link_deps = slang_deps,
-    )
-    native.filegroup(
-        name = name + "_kernels",
-        srcs = [
-            ":%s_build_script" % name,
+    build_script = None
+    kernels = []
+    build_srcs = native.glob(["build/%s.rs" % name], allow_empty = True)
+    if build_srcs:
+        build_script = ":%s_build_script" % name
+        orr_build_script(
+            name = name + "_build_script",
+            srcs = ["build/main.rs"] + build_srcs,
+            all_crate_deps = all_crate_deps,
+            crate = crate,
+            crate_root = "build/main.rs",
+            data = slang + [dep + ":slang" for dep in slang_deps],
+            link_deps = slang_deps,
+        )
+        kernels = [
+            build_script,
             "@vulkan_sdk//:slang",
-        ] + slang + SHADER_LIBRARY + [dep + ":kernels" for dep in slang_deps],
-        visibility = ["//tests:__subpackages__"],
-    )
-    if native.glob(["build/%s.rs" % name], allow_empty = True):
+        ] + slang + SHADER_LIBRARY + [dep + ":kernels" for dep in slang_deps]
         orr_kernels_test(
             name = name + "_kernels_slow_test",
-            build_script = ":" + name + "_build_script",
+            build_script = build_script,
             kernels = ":" + name + "_kernels",
         )
+    native.filegroup(
+        name = name + "_kernels",
+        srcs = kernels,
+        visibility = ["//tests:__subpackages__"],
+    )
     orr_library(
         name = "tests_" + name,
         srcs = ["src/lib.rs", "src/libtest.rs"] + native.glob(
             ["src/%s.rs" % name, "src/%s/**/*.rs" % name],
             allow_empty = True,
         ),
-        build_script = ":" + name + "_build_script",
+        build_script = build_script,
         build_sets_flags = build_sets_flags,
         compile_data = compile_data,
         crate = crate,

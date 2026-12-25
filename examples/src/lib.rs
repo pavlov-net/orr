@@ -187,7 +187,7 @@ pub type PlatformBackend = orr::output::MetalFx;
 ))]
 pub fn platform_backend() -> Option<PlatformBackend> {
     cfg_select! {
-        all(feature = "dlss", not(target_vendor = "apple")) => DlssSdk::new(device(), PROJECT_ID)
+        not(target_vendor = "apple") => DlssSdk::new(device(), PROJECT_ID)
             .inspect_err(|e| log::warn!("no DLSS: {e}"))
             .ok(),
         _ => Some(orr::output::MetalFx::new(device())),
@@ -197,7 +197,10 @@ pub fn platform_backend() -> Option<PlatformBackend> {
 /// Gives `renderer` the platform's ray reconstruction; returns whether it does.
 pub fn enable_reconstruction(renderer: &mut Renderer) -> bool {
     cfg_select! {
-        any(all(feature = "dlss", not(target_vendor = "apple")), all(feature = "metalfx", target_vendor = "apple")) => {
+        any(
+            all(feature = "dlss", not(target_vendor = "apple")),
+            all(feature = "metalfx", target_vendor = "apple"),
+        ) => {
             let on = platform_backend().is_some_and(|b| renderer.set_reconstruction(b));
             if !on {
                 log::warn!("this device runs no ray reconstruction");

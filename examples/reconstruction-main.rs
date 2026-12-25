@@ -2,7 +2,10 @@
 //! MetalFX can't compile.
 
 cfg_select! {
-    any(all(feature = "dlss", not(target_vendor = "apple")), all(feature = "metalfx", target_vendor = "apple")) => {
+    any(
+        all(feature = "dlss", not(target_vendor = "apple")),
+        all(feature = "metalfx", target_vendor = "apple"),
+    ) => {
         #[path = "reconstruction.rs"]
         mod reconstruction;
 

@@ -45,9 +45,15 @@ impl Kernel {
     /// `spectral`'s per-channel weights (wavelength in um).
     pub fn compute(diaphragm: &Diaphragm, spectral: &[(f64, [f64; 3])], pitch_um: f64) -> Self {
         let texel = pitch_um / TEXELS_PER_PIXEL;
-        let spectral: Vec<_> = spectral
+        // Per wavelength, the image radius of a frequency of 1, and what the PSF there adds to
+        // each channel's energy in a texel.
+        let spectral: Vec<(f64, [f64; 3])> = spectral
             .iter()
             .filter(|(_, w)| w.iter().any(|&w| w > 0.0))
+            .map(|(lambda, w)| {
+                let scale = lambda * REFERENCE_F;
+                (scale, w.map(|w| w * (0.5 * texel / scale).powi(2)))
+            })
             .collect();
         // Per texel and node along an axis, then per wavelength.
         let nodes = |c: usize, i: usize| -> [Vec<Axis>; 3] {
@@ -55,7 +61,7 @@ impl Kernel {
                 let at = (i as f64 + 0.5 + 0.5 * g) * texel;
                 spectral
                     .iter()
-                    .map(|(lambda, _)| diaphragm.axis(c, at / (lambda * REFERENCE_F)))
+                    .map(|(scale, _)| diaphragm.axis(c, at / scale))
                     .collect()
             })
         };
@@ -66,16 +72,15 @@ impl Kernel {
                 let mut e = [0.0; 3];
                 for (x, (_, wx)) in columns[i].iter().zip(GAUSS) {
                     for (y, (_, wy)) in ys.iter().zip(GAUSS) {
-                        for ((x, y), (lambda, w)) in x.iter().zip(y).zip(&spectral) {
-                            let scale = lambda * REFERENCE_F;
-                            let p = diaphragm.psf(x, y) / (scale * scale);
-                            for c in 0..3 {
-                                e[c] += wx * wy * w[c] * p;
-                            }
+                        for ((x, y), (_, [r, g, b])) in x.iter().zip(y).zip(&spectral) {
+                            let p = wx * wy * diaphragm.psf(x, y);
+                            e[0] += r * p;
+                            e[1] += g * p;
+                            e[2] += b * p;
                         }
                     }
                 }
-                e.map(|e| e * texel * texel / 4.0)
+                e
             })
         };
         let threads = std::thread::available_parallelism().map_or(8, std::num::NonZero::get);

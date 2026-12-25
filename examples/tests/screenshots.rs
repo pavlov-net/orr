@@ -226,7 +226,7 @@ fn super_resolution_matches_the_native_render() {
     };
     let native =
         reconstruction::run_sr(&Options::headless(frames, &["--sr", "--native"])).expect("native");
-    if cfg!(all(feature = "dlss", not(target_vendor = "apple"))) {
+    if cfg!(not(target_vendor = "apple")) {
         let preset = sr.preset.expect("NGX's log names the applied SR preset");
         log::info!("SR preset {preset}");
     }
@@ -239,7 +239,7 @@ fn super_resolution_matches_the_native_render() {
     // DLSS: measured mean 0.0064 and p99 0.140 (preset K); the jitter sign flipped gives
     // 0.0096 and 0.184. MetalFX's history brightens smooth gradients a little, so its mean bound
     // is wider, and still under what the flipped sign gives.
-    let mean_bound = if cfg!(all(feature = "metalfx", target_vendor = "apple")) {
+    let mean_bound = if cfg!(target_vendor = "apple") {
         0.0165
     } else {
         0.008
@@ -745,7 +745,7 @@ fn render_view_runs_ray_reconstruction() {
     // without ray reconstruction 0.138; the bounds sit three run-to-run spreads (0.0004) above
     // the largest. MetalFX's sit under what it gives with the jitter sign flipped. The rest of the
     // error is the fireflies in the converged image.
-    let (still_bound, moving_bound) = if cfg!(all(feature = "metalfx", target_vendor = "apple")) {
+    let (still_bound, moving_bound) = if cfg!(target_vendor = "apple") {
         (0.0775, 0.081)
     } else {
         (0.048, 0.056)
@@ -1106,9 +1106,7 @@ impl Lamp {
         );
         // MetalFX reconstructs the moving lamp further from its streak than DLSS and the plain
         // paths do.
-        let off_center = if cfg!(all(feature = "metalfx", target_vendor = "apple"))
-            && name == "ray reconstruction"
-        {
+        let off_center = if cfg!(target_vendor = "apple") && name == "ray reconstruction" {
             0.5
         } else {
             0.1
