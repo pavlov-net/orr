@@ -1107,7 +1107,7 @@ public float3 emitter_view_layer<S : ISurfaces>(LightSetGpu* set, ResolvedLightS
     plane_coords(traced_point(t, float2(1.0, 0.0)) - p0, traced_point(t, float2(0.0, 1.0)) - p0, c.point - p0, bary);
     SurfaceInput i = emitter_input(s, t, c.triangle, bary, c.dir);
     GSurface g = S.emitter_surface(i);
-    return bsdf_emission_layer(g.bsdf, g.normal, -c.dir, exterior_ior);
+    return bsdf_emission_layer(g.bsdf, g.normal, g.geometric_normal, -c.dir, exterior_ior);
 }
 
 // What a ray finds of the emissive list on the side of a traced triangle it hit: the entry's

@@ -423,8 +423,8 @@ float inside_length(PathWords at, float3 dir, float t)
     return length(ray_offset(at) + dir * t);
 }
 
-// The shading normal of the vertex a path's ray left, whose flags are `flags` and second hot word
-// `w1`: none (0) where the ray left a point in a medium.
+// The normal the base of the vertex a path's ray left shades about (`vertex_facing`), of its flags
+// `flags` and second hot word `w1`: none (0) where the ray left a point in a medium.
 float3 left_normal(uint flags, uint4 w1)
 {
     if (may_scatter() && (flags & HOT_MEDIUM) != 0)
@@ -688,7 +688,7 @@ struct OnOpaque : IVertexKind
         dispersion = {};
         float exterior;
         BsdfParams p = params(r, x, cold, inside, exterior);
-        Bsdf b = bsdf_prepare(p, x.surface.normal, x.view, exterior);
+        Bsdf b = vertex_bsdf(x, p, exterior);
         b.walk_apart = walks;
         return b;
     }
@@ -1467,7 +1467,9 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     // straight on at scatters none.
     bool bending = any_side_nee(r, inside, LAYER);
     bool any_side = bending || two_sided_nee(g, inside);
-    float3 nee_normal = any_side ? float3(0.0) : g.normal;
+    float3 facing = vertex_facing(x, b);
+    bool passes = passes_light(g);
+    float3 nee_normal = any_side ? float3(0.0) : facing;
     float run = straight_on || (chains && on.behind_solid(r)) ? 0.0 : nee_probability(r.set, g, nee_normal);
     float u_run = rng.next();
     // A view's surface vertex on the G-buffer takes the light light reuse resampled for it
@@ -1520,7 +1522,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             if (weighs_chain)
                 scatter_f = chain_value(scatter_f, scatter_diffuse, chain.keep);
             uint4* kept = path_manifold(r, slot);
-            bent_add(r, slot, kept, at, scatter_f, scatter_diffuse, sides_agree(g.normal, g.geometric_normal, wi));
+            bent_add(r, slot, kept, at, scatter_f, scatter_diffuse, scatters_along(x, facing, passes, wi));
             return 0;
         }
     }
@@ -1532,11 +1534,11 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     float job_blue = 0.0;
     uint job_light = NO_LIGHT;
     uint4 emitter = uint4(0, 0, NO_LIGHT, 0);
-    // A surface takes light only from a side its shading and geometric normals agree on, where
-    // its BSDF rays leave too; a directional light its walk bends, from the side the bent direction
-    // reaches it on (`bent_add`).
+    // A surface takes light only from where its BSDF rays may leave to (`scatters_along`); a
+    // directional light its walk bends, from the side the bent direction reaches it on
+    // (`bent_add`).
     bool bends = bending && k.kind == LIGHT_SAMPLE_DIRECTIONAL && walks_kind(k.kind);
-    bool straight = sides_agree(g.normal, g.geometric_normal, k.dir);
+    bool straight = scatters_along(x, facing, passes, k.dir);
     // A surface a walk crosses that a ray reached which goes on tracked past it leaves its jobs
     // toward lights past it to that ray's track (`face_tracks`).
     bool face_checks = LAYER && tracks_may() && path_tracks(r) && on.on_face() && face_tracks(r, slot, at);
@@ -1620,7 +1622,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             // The probe bends the light across planes facing the normal on the side the light
             // comes from, or for a bent job the side the path's ray reached the surface from.
             float3 toward_side = bends ? x.view : k.dir;
-            manifold_job(r, slot, walk_source(k, source), g.position, dot(g.normal, toward_side) < 0.0 ? -g.normal : g.normal, walk_light_weight, across, bends);
+            manifold_job(r, slot, walk_source(k, source), g.position, dot(facing, toward_side) < 0.0 ? -facing : facing, walk_light_weight, across, bends);
         }
         if (LAYER && checks && any(e > 0.0))
         {
@@ -1659,7 +1661,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     uint offset = 0;
     uint left = 0;
     bool own_line = false;
-    bool goes = s.pdf > 0.0 && sides_agree(g.normal, g.geometric_normal, s.wi);
+    bool goes = s.pdf > 0.0 && scatters_along(x, facing, passes, s.wi);
     // A photon goes on only as a chain, by its lobes that are not diffuse.
     if (photon)
         goes = goes && chains;
@@ -1700,7 +1702,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             if (may2(MAY2_MANIFOLDS) && crosses)
                 slope = on.slope(x, b, s.wi);
         }
-        uint left_normal = oct_encode_snorm16(g.normal);
+        uint left_normal = oct_encode_snorm16(facing);
         if (tracks_may())
         {
             if (may2(MAY2_MANIFOLDS) && photon && !window)
@@ -2020,7 +2022,7 @@ public void path_disperse(PathRoot r, uint slot, inout DisperseCall c)
         BsdfParams q = c.p;
         float2 iors = c.dispersion.iors(q.specular_ior, nm);
         q.specular_ior = iors.x;
-        Bsdf bk = bsdf_prepare(q, c.normal, c.view, iors.y, (c.flags & DISPERSE_ADJOINT) != 0);
+        Bsdf bk = bsdf_prepare(q, c.normal, c.geometric, c.view, iors.y, (c.flags & DISPERSE_ADJOINT) != 0);
         float pk = 0.0;
         float3 fk;
         float3 wk = c.wi;
@@ -2286,8 +2288,9 @@ struct MapReceiver : IPhotonReceiver
 public void path_map_gather(PathRoot r, uint slot, MapGatherCall c)
 {
     bool exit = (c.flags & MAP_GATHER_EXIT) != 0;
-    MapReceiver receiver = { bsdf_prepare(c.p, c.normal, c.view, c.exterior), c.normal, exit, { c.p, c.normal } };
-    float3 e = map_radiance(r.caustics, asfloat(c.at.xyz), oct_decode_snorm16(c.at.w), (c.flags & MAP_GATHER_THIN) != 0, receiver);
+    float3 ng = oct_decode_snorm16(c.at.w);
+    MapReceiver receiver = { bsdf_prepare(c.p, c.normal, ng, c.view, c.exterior), c.normal, exit, { c.p, c.normal } };
+    float3 e = map_radiance(r.caustics, asfloat(c.at.xyz), ng, (c.flags & MAP_GATHER_THIN) != 0, receiver);
     add_radiance(path_hot(r, slot), c.throughput * e);
 }
 
@@ -2339,7 +2342,8 @@ uint leave_deposit(PathRoot r, uint slot, PathWords at, PathVertex x, float3 thr
             store_coherent(words + MANIFOLD_FROM_WORD, uint4(asuint(g.position), MANIFOLD_LIST_COLD | (light.w << MANIFOLD_LIGHT_SHIFT)));
             // An estimate that bends its directional lights bends them across planes facing the
             // normal on the side the path reached it from, which a photon that lights it arrives
-            // on; any other, on the light's side.
+            // on; any other, on the light's side. The photon knows no view, which may raise the
+            // estimate's normal (`vertex_facing`).
             float3 n = bending && dot(g.normal, x.view) < 0.0 ? -g.normal : g.normal;
             store_coherent(words + WALK_DIR, uint4(asuint(n), asuint(bending ? WALK_MIRRORS : 1.0)));
             store_coherent(words + MANIFOLD_START_NEE, uint4(asuint(run), 0, 0, 0));
@@ -3428,7 +3432,7 @@ struct WalkMeetScatter : ILightDensity
                     return float3(0.0);
                 scale = own / chance * dot(wi, out) / ct * b.eta_refraction * b.eta_refraction;
             }
-            seen = bsdf_prepare(p, normal, -toward, exterior);
+            seen = bsdf_prepare(p, normal, normal, -toward, exterior);
         }
         float3 f;
         if (weighed && b.mirror)
@@ -3512,7 +3516,7 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
         if (bent)
             mode.count_nee = false;
     }
-    Bsdf b = bsdf_prepare(c.p, c.normal, c.view, c.exterior);
+    Bsdf b = bsdf_prepare(c.p, c.normal, n, c.view, c.exterior);
     bool exact = !b.mirror && b.alpha_iso >= INTERIOR_EXACT_ROUGHNESS * INTERIOR_EXACT_ROUGHNESS;
     InteriorExitScatter way_out = interior_exit(n, 1.0 / b.eta_refraction);
     float own = dot(travel, n);

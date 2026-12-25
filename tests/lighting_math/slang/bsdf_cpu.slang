@@ -30,6 +30,12 @@ export __extern_cpp void lighting_bsdf_prepare(Inputs* m, float* view, uint coll
     *out = prepare(*m, load3(view), collapse != 0);
 }
 
+// `m` at shading normal `normal` over the geometric normal +z.
+export __extern_cpp void lighting_bsdf_prepare_tilted(Inputs* m, float* normal, float* view, Bsdf* out)
+{
+    *out = bsdf_prepare(bsdf_params(*m), load3(normal), float3(0.0, 0.0, 1.0), load3(view), m.exterior_ior, true);
+}
+
 // Leaves the walk lobe to walks, as a path does where its vertex walks.
 export __extern_cpp void lighting_bsdf_walk_apart(Bsdf* p)
 {
@@ -88,8 +94,8 @@ export __extern_cpp float lighting_bsdf_camera_weight(Inputs* m, float* view, fl
 {
     float3 n = float3(0.0, 0.0, 1.0);
     BsdfParams p = bsdf_params(*m);
-    BsdfSample camera = bsdf_prepare(p, n, load3(view), m.exterior_ior).sample(load3(u));
-    BsdfSample light = bsdf_prepare(p, n, load3(view), m.exterior_ior, true).sample(load3(u));
+    BsdfSample camera = bsdf_prepare(p, n, n, load3(view), m.exterior_ior).sample(load3(u));
+    BsdfSample light = bsdf_prepare(p, n, n, load3(view), m.exterior_ior, true).sample(load3(u));
     return camera.weight.x / light.weight.x;
 }
 
@@ -190,7 +196,8 @@ BsdfFit load_fit(float* p)
 Bsdf prepare_layers(Inputs m, float3 view, out BsdfLayers layers)
 {
     BsdfParams p = bsdf_collapse(bsdf_params(m));
-    return bsdf_prepare_layers(p, float3(0.0, 0.0, 1.0), view, m.exterior_ior, true, layers);
+    float3 n = float3(0.0, 0.0, 1.0);
+    return bsdf_prepare_layers(p, n, n, view, m.exterior_ior, true, layers);
 }
 
 [ForwardDifferentiable]

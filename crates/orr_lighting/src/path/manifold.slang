@@ -534,7 +534,7 @@ public void path_manifold_face<M : IMedium>(PathRoot r, uint slot, inout FaceCal
         if (!weighs)
             return;
         // The next leg is stored by here: the BSDF holds the most at once.
-        Bsdf shading = bsdf_prepare(face_bsdf(call), n, view, exterior);
+        Bsdf shading = bsdf_prepare(face_bsdf(call), n, n, view, exterior);
         float3 w;
         if (shading.mirror)
         {

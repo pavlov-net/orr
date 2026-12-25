@@ -24,6 +24,13 @@ use shader_math::stats::{Rng, SphereGrid};
 /// Directional albedo accuracy the approximation must reach, absolute.
 const ALBEDO: f64 = 0.02;
 
+/// Shading normals over a surface that faces +z, and the views they mirror below it.
+const TILTS: [(Vec3, Vec3); 3] = [
+    (Vec3::new(0.4, 0.0, 1.0), Vec3::new(-0.9, 0.1, 0.5)),
+    (Vec3::new(0.4, 0.3, 1.0), Vec3::new(-0.9, 0.0, 0.5)),
+    (Vec3::new(0.7, 0.0, 1.0), Vec3::new(-0.5, 0.4, 0.5)),
+];
+
 /// `Bsdf.delta_value`'s components for a solid's specular reflection and transmission, and for a
 /// thin wall's specular transmission.
 const SPECULAR: u32 = 2;
@@ -475,6 +482,109 @@ fn a_coat_keeps_its_own_frame() {
                 assert!(near, "{i} {light}: {a:?} vs {b:?}");
             }
         }
+    }
+}
+
+/// A normal map that turns the view's mirror direction below the surface loses a mirror nothing:
+/// it reflects just above the surface, in the plane the map tilts it.
+#[test]
+fn a_tilted_mirror_reflects_above_the_surface() {
+    let mirror = Inputs {
+        base_metalness: 1.0,
+        base_color: [1.0; 3],
+        specular_color: [1.0; 3],
+        specular_roughness: 0.0,
+        ..Inputs::default()
+    };
+    let mut bsdf = RealTime::new();
+    for (normal, view) in TILTS {
+        let (normal, view) = (normal.normalize(), view.normalize());
+        let below = 2.0 * normal.dot(view) * normal - view;
+        assert!(
+            normal.dot(view) > 0.0 && below.z < 0.0,
+            "{normal} from {view}"
+        );
+        bsdf.prepare_tilted(&mirror, normal.to_array(), view.to_array());
+        let s = bsdf.sample([0.5; 3]).expect("a mirror reflects");
+        assert!(s.wi[2] > 0.0 && s.wi[2] < 0.011, "{s:?}");
+        let facing = Vec3::from_array(s.wi) + view;
+        assert!(facing.dot(normal.cross(Vec3::Z)).abs() < 1e-5, "{s:?}");
+        assert!(s.weight.iter().all(|w| (w - 1.0).abs() < 0.01), "{s:?}");
+    }
+}
+
+/// Lobes about different normals over one surface stay consistent: a draw weighs what the
+/// evaluation toward it does, the density alone is the pdf, a diffuse base keeps the shading
+/// normal, and a coat that faces along the surface reflects below the plane of a tilted base.
+#[test]
+fn lobes_keep_their_normals_over_a_tilt() {
+    let metal = Inputs {
+        base_metalness: 1.0,
+        specular_roughness: 0.4,
+        ..Inputs::default()
+    };
+    // A coat normal of its own, all but the geometric one.
+    let coated = Inputs {
+        coat_weight: 1.0,
+        coat_roughness: 0.2,
+        coat_normal: Vec3::new(1e-3, 0.0, 1.0).normalize().to_array(),
+        ..metal
+    };
+    let diffuse = Inputs {
+        specular_weight: 0.0,
+        base_diffuse_roughness: 0.5,
+        ..Inputs::default()
+    };
+    let glossy = Inputs {
+        specular_roughness: 0.4,
+        ..Inputs::default()
+    };
+    let (mut bsdf, mut level) = (RealTime::new(), RealTime::new());
+    for (normal, view) in TILTS {
+        let (normal, view) = (normal.normalize(), view.normalize());
+        for inputs in [metal, coated, diffuse, glossy] {
+            bsdf.prepare_tilted(&inputs, normal.to_array(), view.to_array());
+            for s in even_points(256).filter_map(|u| bsdf.sample(u)) {
+                let (value, pdf) = (bsdf.eval(s.wi).total(), bsdf.pdf(s.wi));
+                assert!((pdf - s.pdf).abs() <= 1e-3 * pdf, "{s:?}, pdf {pdf}");
+                assert!((pdf - bsdf.density(s.wi)).abs() <= 1e-4 * pdf, "{s:?}");
+                for c in 0..3 {
+                    assert!(
+                        (s.weight[c] * pdf - value[c]).abs() <= 1e-3 * value[c],
+                        "{s:?}, {value:?} over {pdf}"
+                    );
+                }
+            }
+        }
+
+        // The same diffuse surface in the shading normal's own frame.
+        bsdf.prepare_tilted(&diffuse, normal.to_array(), view.to_array());
+        let (t, b) = normal.any_orthonormal_pair();
+        let within = |d: Vec3| [d.dot(t), d.dot(b), d.dot(normal)];
+        level.prepare(&diffuse, within(view));
+        for u in even_points(64) {
+            let Some(wi) = level.sample(u).map(|s| Vec3::from_array(s.wi)) else {
+                continue;
+            };
+            let wi = wi.x * t + wi.y * b + wi.z * normal;
+            if wi.z > 0.0 {
+                let (a, b) = (bsdf.eval(wi.to_array()), level.eval(within(wi)));
+                assert!((a.diffuse[0] - b.diffuse[0]).abs() < 1e-4, "{a:?} vs {b:?}");
+            }
+        }
+
+        // Toward the coat's own mirror direction.
+        bsdf.prepare_tilted(&coated, normal.to_array(), view.to_array());
+        let toward = [-view.x, -view.y, view.z];
+        let mut coat = RealTime::new();
+        let alone = Inputs {
+            base_color: [0.0; 3],
+            specular_color: [0.0; 3],
+            ..coated
+        };
+        coat.prepare(&alone, view.to_array());
+        let (a, b) = (bsdf.eval(toward).total()[0], coat.eval(toward).total()[0]);
+        assert!(a >= 0.95 * b && b > 0.0, "{a} vs {b}");
     }
 }
 
