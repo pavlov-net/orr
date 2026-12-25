@@ -49,6 +49,7 @@ gltf = { version = "1.4.1", default-features = false }
 # Decode the tiles of New Zealand's open imagery and elevation.
 image-webp = { version = "0.2.5", default-features = false }
 lerc-rs = { version = "0.8.0", default-features = false, features = ["std"] }
+serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 # Downloads scenes published online.
 ureq.workspace = true

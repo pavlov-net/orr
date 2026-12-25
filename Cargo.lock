@@ -3419,6 +3419,7 @@ dependencies = [
  "orr_terrain",
  "png",
  "rayon",
+ "serde",
  "serde_json",
  "test_util",
  "ureq",

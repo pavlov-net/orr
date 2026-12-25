@@ -4,12 +4,15 @@
 //! stage's dome lights add their own light, and a scene with no lights at all, emissive surfaces
 //! aside, gets a sun. A USD stage's Catmull-Clark meshes cook as subdivision cages, and its curves
 //! as strands. It renders in real time through one of the scene's cameras, with its lens's depth of
-//! field where it has a film back, and denoises with ray reconstruction at the output's size where
-//! the platform has it. `--reference` renders the accumulation reference instead, through the same
+//! field where it has a film back, and denoises with ray reconstruction at the output's size by
+//! default where the platform has it. `--reference` renders the accumulation reference instead, through the same
 //! lens, and averages its frames in a scene-referred hook.
 //!
 //! `scene-viewer SCENE [--asset NAME] [--camera NAME] [--hull] [--width W] [--fog DENSITY,FALLOFF]
 //! [--no-reconstruction] [--reference] [--photons N] [--ev100 EV] [--speed M/S] [--frames N]
+//! [--quality | --balanced | --performance | --ultra-performance] [--frame-generation]
+//! [--sun ELEVATION,AZIMUTH] [--sun-radius DEGREES] [--view x,y,z,yaw,pitch,fov]
+//! [--grade FILE] [--local-exposure STRENGTH]
 //! [--headless] [--out file.png] [--shots FILE]`: `.usd`, `.usda`, `.usdc` and `.usdz` files cook
 //! as USD, `.gltf` and `.glb` as glTF, and an `.orr` file is a pack, of which `--asset` names the
 //! scene to view where it holds several. The camera is the scene's camera `NAME`, by its name or
@@ -31,6 +34,14 @@
 //!
 //! In a windowed run WASD moves, Q and E sink and rise, shift moves faster and dragging with the
 //! right mouse button looks around, at [`WALK_SPEED`] until `--speed` or the panel says otherwise.
+//! On macOS, click the scene to hide the panel and lock the pointer. Escape releases it.
+//! The quality flags ask ray reconstruction to upscale from a lower render resolution.
+//! `--frame-generation` adds one interpolated image between rendered frames. F toggles it.
+//! `--sun` sets the first sun's angles in degrees, as in a shot.
+//! `--sun-radius` changes that sun's angular radius in degrees at constant illuminance.
+//! `--view` overrides the starting pose and vertical field of view in degrees. V records it.
+//! `--grade` loads a live color grade and GT7 settings. C toggles the grade.
+//! `--local-exposure` compresses large-scale brightness differences in stops per stop.
 //! A panel over the view, starting where the flags put it, changes while the view runs: the
 //! atmosphere's aerosol, air, ground and height fog; the sky's suns, where the scene's own distant
 //! lights can be turned and dimmed and others added and removed; the exposure; how fast the keys
@@ -42,6 +53,9 @@
 //! and rigs, cooks them all as polygons instead, with a warning. The grooms of other models, posed
 //! pages and posed models, such as skinned meshes and rigs, are left out, with a warning, and the
 //! sky takes at most [`MAX_SKY_LIGHTS`] suns.
+//!
+//! A pack can supply authored mesh levels and directional impostors in a companion layout.
+//! See [`orr_examples::lod`] for the placement and screen-size rules.
 
 use std::collections::HashSet;
 use std::ops::RangeInclusive;
@@ -55,7 +69,7 @@ use orr::math::camera::rh::view;
 use orr::math::{Affine3, BVec3, DVec3, IVec3, Vec3};
 use orr::output::{
     AccumulatedImage, Accumulator, Display, DisplayRequest, Exposure, ExposureTelemetry, HookPass,
-    Reconstruction, ScreenshotRequest, ViewOutput,
+    LocalExposure, Reconstruction, ScreenshotRequest, UpscaleQuality, ViewOutput,
 };
 use orr::pack::instance::{self, InstancePageInfo};
 use orr::pack::layout::{CameraFrame, CameraSource, LayoutInfo};
@@ -71,20 +85,23 @@ use orr_atmosphere::{
     Aerosol, Atmosphere, AtmosphereState, HeightFog, MAX_FOLDED_LIGHTS, MAX_SKY_LIGHTS,
 };
 use orr_cook::{ArchiveSpec, AssetSpec, GltfSettings, Manifest, Source, Subdivision, UsdSettings};
-use orr_examples::fly::Camera;
+use orr_examples::fly::{Camera, note_view};
+use orr_examples::grade::GradeFile;
 use orr_examples::linked::KERNELS;
+use orr_examples::lod::Lods;
 use orr_examples::overlay::Overlay;
 use orr_examples::perf::Perf;
 use orr_examples::scene::{FOV_Y, angles, direction, sun};
-use orr_examples::window::Window;
+use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
-    Options, assert_clean, device, enable_reconstruction, entry_head, fixed_time, mount_at,
-    read_blob,
+    FrameGenerationSwitch, Options, assert_clean, device, enable_reconstruction, entry_head,
+    fixed_time, mount_at, read_blob, upscale_quality,
 };
 
 const HEADLESS_FRAMES: u64 = 240;
 const REFERENCE_FRAMES: u64 = 1024;
 const WIDTH: u32 = 1920;
+const SUN_RADIUS_DEGREES: RangeInclusive<f32> = 0.01..=20.0;
 /// The output's width over height where the camera leaves it to the output.
 const ASPECT: f32 = 16.0 / 9.0;
 /// The name of the asset a scene cooked at startup cooks to.
@@ -123,6 +140,11 @@ fn main() {
         .value("--width")
         .map_or(WIDTH, |w| w.parse().expect("--width takes a pixel count"));
     let fog = options.value("--fog").map(parse_fog);
+    let local_exposure = options
+        .value("--local-exposure")
+        .map(|strength| LocalExposure {
+            strength: strength.parse().expect("--local-exposure takes a number"),
+        });
     let shots = options.value("--shots").map(|path| {
         assert!(options.headless, "--shots renders headless");
         read_shots(Path::new(path))
@@ -139,6 +161,9 @@ fn main() {
     });
 
     let gpu = device();
+    let mut grade = options
+        .value("--grade")
+        .map(|path| GradeFile::new(Path::new(path), Default::default()));
     let Pack {
         source,
         archive,
@@ -160,6 +185,10 @@ fn main() {
     let reconstruction_available =
         (wants_reconstruction || !options.headless) && enable_reconstruction(&mut renderer);
     let reconstruction = reconstruction_available && wants_reconstruction;
+    let reconstruction_mode = match upscale_quality(&options) {
+        UpscaleQuality::Auto => Reconstruction::Dlaa,
+        quality => Reconstruction::Upscale(quality),
+    };
     log::info!(
         "ray reconstruction {}",
         if reconstruction { "on" } else { "off" }
@@ -190,6 +219,7 @@ fn main() {
     };
     let camera = pick_camera(&layout, options.value("--camera"))
         .unwrap_or_else(|| framing_camera(&archive, &asset));
+    let mut lods = Lods::read(&archive, &asset, &renderer, mount);
     // Its index holds every mount blob.
     drop(archive);
     log::info!("camera {}", camera.name);
@@ -238,6 +268,7 @@ fn main() {
         (!options.headless).then(|| Window::new("orr scene-viewer", extent[0], extent[1]));
     let mut panel = window.as_mut().map(|w| {
         let overlay = Overlay::new(desc.frames_in_flight);
+        w.enable_pointer_lock();
         w.attach_egui(overlay.context());
         Panel {
             overlay,
@@ -263,6 +294,9 @@ fn main() {
         )
         .expect("display")
     });
+    let mut frame_generation = display
+        .as_mut()
+        .map(|d| FrameGenerationSwitch::new(d, &options));
     let scene = renderer
         .create_scene(&SceneDesc::default(), &SceneLightingSettings::default())
         .expect("scene");
@@ -426,6 +460,20 @@ fn main() {
         reference,
     };
     let mut applied = settings.clone();
+    if let Some(angles) = options.value("--sun") {
+        let sun = settings.suns.first_mut().expect("--sun needs a sun");
+        sun.light.direction_to_light =
+            direction(parse_floats(angles, "--sun takes ELEVATION,AZIMUTH"));
+    }
+    if let Some(radius) = options.value("--sun-radius") {
+        let degrees: f32 = radius.parse().expect("--sun-radius takes degrees");
+        assert!(
+            SUN_RADIUS_DEGREES.contains(&degrees),
+            "--sun-radius takes degrees in {SUN_RADIUS_DEGREES:?}"
+        );
+        let sun = settings.suns.first_mut().expect("--sun-radius needs a sun");
+        sun.light.angular_radius = degrees.to_radians();
+    }
     let frames = options.frames.or_else(|| {
         options.headless.then_some(if reference {
             REFERENCE_FRAMES
@@ -449,16 +497,23 @@ fn main() {
         first_sun.is_some() || shots.iter().all(|s| s.sun.is_none()),
         "--sun turns the scene's first sun"
     );
-    let mut eye = Camera::placed(
-        "eye",
-        camera.position,
-        camera.rotation,
-        camera.frame.fov_y(),
+    let mut eye = options.value("--view").map_or_else(
+        || {
+            Camera::placed(
+                "eye",
+                camera.position,
+                camera.rotation,
+                camera.frame.fov_y(),
+            )
+        },
+        Camera::parse,
     );
     let mut last: Option<(u64, TimelinePoint)> = None;
     // When the frames after the first `SETTLE_FRAMES` started, to time them.
     let mut timed = None;
     let mut rendered = 0;
+    let mut time = fixed_time(frame);
+    let mut last_output = None;
     for i in 0.. {
         if frames.is_some_and(|n| i >= n) {
             break;
@@ -474,10 +529,38 @@ fn main() {
         {
             break;
         }
-        if let (Some(w), Some(p)) = (window.as_mut(), panel.as_mut()) {
+        if let (Some(w), Some(p), Some(d), Some(fg)) = (
+            window.as_mut(),
+            panel.as_mut(),
+            display.as_mut(),
+            frame_generation.as_mut(),
+        ) {
+            for key in w.take_keys() {
+                fg.key(d, key);
+                if key == KeyCode::KeyV {
+                    note_view("scene-viewer", &eye);
+                }
+                if let Some(g) = &mut grade {
+                    g.key(key);
+                }
+            }
+            if let Some(g) = &mut grade {
+                g.poll();
+            }
             let dt = p.count_frame(renderer.stats());
+            if i > 0 {
+                time.delta = dt;
+            }
+            time.absolute += f64::from(time.delta);
             let mean_frames = average.frames();
-            w.run_egui(|input| p.show(input, &mut settings, mean_frames));
+            let locked = w.pointer_locked();
+            w.run_egui(|input| {
+                if locked {
+                    p.overlay.run(input, |_| {})
+                } else {
+                    p.show(input, &mut settings, mean_frames, grade.as_ref())
+                }
+            });
             let was = eye;
             eye.fly(w, p.speed, dt);
             if settings.reference && eye != was {
@@ -502,7 +585,11 @@ fn main() {
         frame += 1;
         let mut f = renderer
             .begin_frame(FrameDesc {
-                time: fixed_time(frame),
+                time: if options.headless {
+                    fixed_time(frame)
+                } else {
+                    time
+                },
                 scenes: &listed,
                 display: display.as_mut(),
             })
@@ -549,8 +636,11 @@ fn main() {
         };
         let output = ViewOutput {
             exposure: settings.exposure.clone(),
+            grade: grade.as_ref().map_or_default(GradeFile::grade),
+            gt7: grade.as_ref().map_or_default(GradeFile::tonemap),
+            local_exposure,
             reconstruction: if reconstruction {
-                Reconstruction::Dlaa
+                reconstruction_mode
             } else {
                 Reconstruction::Off
             },
@@ -564,6 +654,14 @@ fn main() {
                 continue;
             }
         };
+        if let Some(lods) = &mut lods {
+            lods.update(
+                &mut f.scene(scene).expect("scene writer"),
+                eye.position,
+                view_extent[1],
+                eye.fov_y,
+            );
+        }
         let view = LitView {
             scene,
             history,
@@ -603,9 +701,35 @@ fn main() {
             ui: Some(&mut ui),
             ..ViewHooks::default()
         };
-        f.render_view(&view, &lighting, &output, &mut hooks)
+        let result = f
+            .render_view(&view, &lighting, &output, &mut hooks)
             .expect("render view");
         let point = f.end().expect("end frame");
+        if !result.compiling
+            && let (Some(w), Some(d)) = (&mut window, &display)
+            && let Some(shown) = d.last_presented().filter(|s| s.present_id.is_some())
+        {
+            let state = (
+                result.render_extent,
+                view_extent,
+                result.reconstruction,
+                shown.generated,
+            );
+            if last_output != Some(state) {
+                let [rw, rh] = result.render_extent;
+                let [ow, oh] = view_extent;
+                let generated = shown.generated;
+                log::info!(
+                    "reconstruction {:?}, {rw}x{rh} to {ow}x{oh}, {generated} generated per frame",
+                    result.reconstruction
+                );
+                let fg = if generated > 0 { "on" } else { "off" };
+                w.set_title(&format!(
+                    "orr scene-viewer  ·  {rw}×{rh} → {ow}×{oh}  ·  Frame generation {fg} (F)"
+                ));
+                last_output = Some(state);
+            }
+        }
         last = Some((id, point));
         if let Some((k, _, true)) = shot {
             gpu.queue(QueueKind::Render)
@@ -718,6 +842,7 @@ fn entries(archive: &Archive, class: Class) -> impl Iterator<Item = &Entry> {
 fn pick_scene(archive: &Archive, name: Option<&str>) -> String {
     let scenes: Vec<&str> = entries(archive, Class::Layout)
         .filter_map(|e| archive.name(e).strip_suffix(&names::layout("")))
+        .filter(|s| !Lods::is_companion(archive, s))
         .collect();
     match (name, scenes.as_slice()) {
         (Some(n), _) if scenes.contains(&n) => n.to_owned(),
@@ -1007,11 +1132,16 @@ fn read_shots(path: &Path) -> Vec<Shot> {
 /// The scene's path: the first of the example's own arguments that is neither a flag nor a
 /// flag's value.
 fn scene_path(options: &Options) -> PathBuf {
-    const TAKE_VALUES: [&str; 8] = [
+    const TAKE_VALUES: [&str; 13] = [
         "--asset",
+        "--view",
+        "--grade",
+        "--local-exposure",
         "--camera",
         "--width",
         "--fog",
+        "--sun",
+        "--sun-radius",
         "--photons",
         "--ev100",
         "--speed",
@@ -1104,6 +1234,7 @@ impl Panel {
         input: egui::RawInput,
         settings: &mut Settings,
         mean_frames: u32,
+        grade: Option<&GradeFile>,
     ) -> egui::PlatformOutput {
         let Self {
             overlay,
@@ -1125,6 +1256,15 @@ impl Panel {
                     egui::CollapsingHeader::new("View")
                         .default_open(true)
                         .show(ui, |ui| {
+                            if cfg!(target_os = "macos") {
+                                ui.label(
+                                    "Click the scene to look around. Esc releases the pointer.",
+                                );
+                            }
+                            ui.label("WASD move   ·   Q/E down/up   ·   Shift boost");
+                            if let Some(g) = grade {
+                                ui.label(format!("GT7 · {} · C toggles the grade", g.status()));
+                            }
                             view_controls(
                                 ui,
                                 settings,
@@ -1242,7 +1382,7 @@ fn sun_controls(ui: &mut egui::Ui, suns: &mut Vec<Sun>) {
             }
             let mut radius = light.angular_radius.to_degrees();
             if ui
-                .add(log_slider(&mut radius, 0.01..=20.0, "disc radius °"))
+                .add(log_slider(&mut radius, SUN_RADIUS_DEGREES, "disc radius °"))
                 .changed()
             {
                 light.angular_radius = radius.to_radians();

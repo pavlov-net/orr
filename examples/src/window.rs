@@ -16,7 +16,7 @@ use winit::platform::pump_events::{EventLoopExtPumpEvents, PumpStatus};
 use winit::raw_window_handle::{
     HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
 };
-use winit::window::{WindowAttributes, WindowId};
+use winit::window::{CursorGrabMode, WindowAttributes, WindowId};
 
 pub use winit::keyboard::KeyCode;
 
@@ -31,6 +31,9 @@ struct App {
     dragging: bool,
     /// Whether the right mouse button is.
     looking: bool,
+    lock_on_click: bool,
+    /// Whether the pointer is locked to the window, hidden, and turns the camera.
+    locked: bool,
     /// Pointer motion while looking, in device units, since the last take.
     look: [f64; 2],
     /// The pointer in the client area, in physical pixels; none outside it.
@@ -51,15 +54,20 @@ impl ApplicationHandler for App {
             _ => false,
         };
         match event {
-            WindowEvent::CloseRequested | WindowEvent::Destroyed => self.closed = true,
+            WindowEvent::CloseRequested | WindowEvent::Destroyed => {
+                self.lock(false);
+                self.closed = true;
+            }
             WindowEvent::KeyboardInput {
                 event,
                 is_synthetic: false,
                 ..
-            } if !taken || event.state == ElementState::Released => {
+            } if self.locked || !taken || event.state == ElementState::Released => {
                 if let PhysicalKey::Code(key) = event.physical_key {
                     if event.state == ElementState::Released {
                         self.held.remove(&key);
+                    } else if key == KeyCode::Escape && self.locked {
+                        self.lock(false);
                     } else if !event.repeat {
                         self.held.insert(key);
                         self.keys.push(key);
@@ -71,6 +79,12 @@ impl ApplicationHandler for App {
             {
                 let down = state == ElementState::Pressed;
                 match button {
+                    // A trackpad has no right button to drag with, so a click locks the pointer.
+                    MouseButton::Left if self.lock_on_click => {
+                        if down {
+                            self.lock(true);
+                        }
+                    }
                     MouseButton::Left => self.dragging = down,
                     MouseButton::Right => self.looking = down,
                     _ => {}
@@ -85,6 +99,7 @@ impl ApplicationHandler for App {
                 self.held.clear();
                 self.dragging = false;
                 self.looking = false;
+                self.lock(false);
             }
             _ => {}
         }
@@ -92,10 +107,34 @@ impl ApplicationHandler for App {
 
     fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
         if let DeviceEvent::MouseMotion { delta: (x, y) } = event
-            && self.looking
+            && (self.looking || self.locked)
         {
             self.look[0] += x;
             self.look[1] += y;
+        }
+    }
+}
+
+impl App {
+    /// Locks the pointer to the window and hides it, or frees it.
+    fn lock(&mut self, lock: bool) {
+        let Some(w) = &self.window else {
+            return;
+        };
+        if lock == self.locked {
+            return;
+        }
+        let mode = if lock {
+            CursorGrabMode::Locked
+        } else {
+            CursorGrabMode::None
+        };
+        match w.set_cursor_grab(mode) {
+            Ok(()) => {
+                w.set_cursor_visible(!lock);
+                self.locked = lock;
+            }
+            Err(e) => log::warn!("pointer lock: {e}"),
         }
     }
 }
@@ -142,6 +181,8 @@ impl Window {
                 held: HashSet::new(),
                 dragging: false,
                 looking: false,
+                lock_on_click: false,
+                locked: false,
                 look: [0.0; 2],
                 cursor: None,
                 egui: None,
@@ -201,8 +242,17 @@ impl Window {
         self.app.dragging
     }
 
-    /// Pointer motion, in device units, while the right mouse button was down since the last
-    /// call.
+    /// On macOS, a left click outside the UI captures the pointer until Escape or focus loss.
+    pub fn enable_pointer_lock(&mut self) {
+        self.app.lock_on_click = cfg!(target_os = "macos");
+    }
+
+    pub fn pointer_locked(&self) -> bool {
+        self.app.locked
+    }
+
+    /// Pointer motion, in device units, while the right mouse button was down or the pointer was
+    /// locked since the last call.
     pub fn take_look(&mut self) -> [f64; 2] {
         std::mem::take(&mut self.app.look)
     }
@@ -233,7 +283,10 @@ impl Window {
     pub fn run_egui(&mut self, ui: impl FnOnce(egui::RawInput) -> egui::PlatformOutput) {
         let window = self.app.window.as_ref().expect("window");
         let egui = self.app.egui.as_mut().expect("an attached egui context");
-        let output = ui(egui.take_egui_input(window));
+        let mut output = ui(egui.take_egui_input(window));
+        if self.app.locked {
+            output.cursor_icon = egui::CursorIcon::None;
+        }
         egui.handle_platform_output(window, output);
     }
 
