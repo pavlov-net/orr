@@ -2503,6 +2503,9 @@ pub struct Bed {
     lights: Vec<Option<LightId>>,
     /// The slot, its light (none: removed) and, for one added past the lowest free id, its id.
     light_writes: Vec<(usize, Option<Light>, Option<LightId>)>,
+    /// The transforms of `Spec::copies`, in order.
+    copies: TransformGroupId,
+    copy_writes: Vec<(u32, Affine3)>,
     proxy_writes: Vec<(MediumProxyId, Option<MediumProxy>)>,
     scene_compute: Option<SceneComputeHook>,
     /// The pipeline whose hit table every frame's kernel takes in [`BedFrame::hits`].
@@ -2753,6 +2756,8 @@ impl Bed {
             last_overlay: None,
             lights,
             light_writes: Vec::new(),
+            copies: group,
+            copy_writes: Vec::new(),
             proxy_writes: Vec::new(),
             scene_compute: None,
             hit_pipeline: None,
@@ -3360,6 +3365,11 @@ impl Bed {
         self.light_writes.push((slot, light, None));
     }
 
+    /// Places copy `copy` of `Spec::copies` by `to` from the next frame on, which sees it move.
+    pub fn move_copy(&mut self, copy: usize, to: Affine3) {
+        self.copy_writes.push((copy as u32, to));
+    }
+
     /// Adds `light` to the empty slot `slot` from the next frame on, at `id` (see
     /// [`super::add_light_at`]).
     pub fn add_light_at(&mut self, slot: usize, id: LightId, light: Light) {
@@ -3485,8 +3495,14 @@ impl Bed {
             sample_index: index,
             seed,
         };
-        if !self.light_writes.is_empty() || !self.proxy_writes.is_empty() {
+        if !self.light_writes.is_empty()
+            || !self.proxy_writes.is_empty()
+            || !self.copy_writes.is_empty()
+        {
             let mut w = f.scene(self.scene).unwrap();
+            for (copy, to) in self.copy_writes.drain(..) {
+                w.transforms(self.copies, copy, 1).unwrap()[0] = to.into();
+            }
             for (slot, l, at) in self.light_writes.drain(..) {
                 if slot >= self.lights.len() {
                     self.lights.resize(slot + 1, None);

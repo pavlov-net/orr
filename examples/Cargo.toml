@@ -33,6 +33,7 @@ orr_cook.workspace = true
 orr_color.workspace = true
 orr_shaders.workspace = true
 orr_atmosphere.workspace = true
+orr_terrain = { workspace = true, features = ["cook"] }
 test_util.workspace = true
 bytemuck.workspace = true
 env_logger.workspace = true

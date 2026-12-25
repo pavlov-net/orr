@@ -428,11 +428,6 @@ fn script_report(script: Script, samples: &[Sample]) -> Value {
             "part_instances": fig(&|s| s.rt.parts.into()),
             "parts_refused": fig(&|s| s.rt.parts_refused.into()),
         },
-        "blades": {
-            "draw_items": figure(samples, |s| s.blades[0].into()),
-            "caster_items": figure(samples, |s| s.blades[1].into()),
-            "drawn": figure(samples, |s| s.blades[2].into()),
-        },
         "producers": {
             "clusters": fig(&|s| s.producers.clusters.into()),
             "cluster_capacity": fig(&|s| s.producers.cluster_capacity.into()),
@@ -514,12 +509,9 @@ fn write_report(settings: &Settings, r: &Run, out: Option<PathBuf>) -> PathBuf {
         "settings": format!("{settings:?}"),
         "reconstruction": r.reconstruction,
         "render_extent": r.render_extent,
-        "blade_capacity": r.blades.map(|(c, bytes)| json!({
-            "draw_items": c.items,
-            "caster_items": c.caster_items,
-            "caster_vertices": c.vertices,
-            "drawn_blades": c.blades,
-            "list_bytes": bytes,
+        "grass": r.grass.map(|(patches, bytes)| json!({
+            "patches": patches,
+            "table_bytes": bytes,
         })),
         "trees": r.tree_count,
         "peak_resident_texture_bytes": r.peak_resident_texture_bytes,

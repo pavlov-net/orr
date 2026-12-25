@@ -190,7 +190,7 @@ bool retraced(uint2 pixel, out Fed found, out bool located, out float3 position)
         if (!(t > 0.0))
             return k > 0;
         float3 q = t * dir;
-        float2 previous_uv = uv + still_motion(v, q);
+        float2 previous_uv = uv + reprojected_motion(v, q, 1.0);
         if (any(previous_uv < 0.0) || any(previous_uv >= 1.0))
             return true;
         uint2 fed = previous.Load(int3(uint2(previous_uv * extent), 0));

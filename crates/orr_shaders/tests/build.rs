@@ -623,6 +623,52 @@ fn pointing_a_prefix_at_another_directory_recompiles() {
     assert_eq!(compiled("two"), ["a"]);
 }
 
+/// A crate builds its kernels over its own stand-in for a module, and a dependent builds the same
+/// kernels, and only those of the folder it names, over the module it gives in its place.
+#[test]
+fn a_dependent_gives_its_own_module_in_place_of_a_stand_in() {
+    let grown = format!(
+        "import ground.site;\n{}",
+        kernel("root.out[id.x] = float4(height());")
+    );
+    let dir = fixture(
+        "stand-in",
+        &[
+            ("src/grass/blades.slang", &grown),
+            ("src/other.slang", &kernel("root.out[id.x] = 1;")),
+            ("flat/site.slang", "public float height() { return 3; }\n"),
+            ("app/site.slang", "public float height() { return 7; }\n"),
+        ],
+    );
+    let reads = |out: &Output, name: &str, height: f32| {
+        code(out, name, PLAIN).spirv.contains(&height.to_bits())
+    };
+    let own = build(&dir)
+        .stand_in("ground", dir.join("flat"))
+        .compile()
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(own.compiled, ["grass/blades", "other"]);
+    assert!(reads(&own, "grass/blades", 3.0));
+
+    let app = |module: &str| {
+        Build::new()
+            .unwrap_or_else(|e| panic!("{e}"))
+            .roots(&own.shader_dirs)
+            .kernels_of(module)
+            .include_as("ground", dir.join("app"))
+            .metal_check(false)
+            .out_dir(dir.join("app-out"))
+            .compile()
+    };
+    let built = app("fixture.grass").unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(built.compiled, ["blades"]);
+    assert!(reads(&built, "blades", 7.0) && !reads(&built, "blades", 3.0));
+    match app("fixture.gras") {
+        Err(Error::NoModules(module)) => assert_eq!(module, "fixture.gras"),
+        other => panic!("expected no such folder, got {other:?}"),
+    }
+}
+
 #[test]
 fn a_prefix_imports_its_lib_slang_and_no_name_reaches_it_as_a_module() {
     let built = |name: &str, import: &str| {

@@ -111,8 +111,8 @@ const FLY_SPEED: f32 = 6.0;
 const TITLE_EVERY: Duration = Duration::from_millis(500);
 const USAGE: &str = "usage: forest [tree.glb | tree.usd] [--node NAME] [--model NAME] \
     [--copies N] [--density D] [--cards-error M] [--sway-radius M] [--wind X,Z] [--lod0] \
-    [--raster] [--script walk|canopy|far]... [--script-frames N] [--extent WxH] [--compare N] \
-    [--window] [--out stem]";
+    [--raster] [--script walk|canopy|far]... [--script-frames N] [--extent WxH] [--sparse-paths] \
+    [--compare N] [--window] [--out stem]";
 
 fn main() {
     let options = Options::from_args();

@@ -20,7 +20,9 @@ use orr_cook::{
     MeshSettings, NodeSelect, Source, TextureSettings, Usage, UsdSettings,
 };
 
-use super::{EYE_HEIGHT, Heights, Rng, Settings, Stand, anchor, cell_of, water_level};
+use super::{
+    EYE_HEIGHT, Heights, Rng, Settings, Stand, anchor, cell_of, crown, mesh_info, water_level,
+};
 use crate::{gray_png, mesh::MeshBuilder};
 
 pub(super) const MEADOW: [f32; 2] = [65.0, -121.0];
@@ -123,8 +125,12 @@ pub(super) fn cook_grove(settings: &Settings) -> Option<PathBuf> {
 }
 
 /// The grove's trees, each switching to its cards and its proxy with distance: every model of
-/// the archive that has them.
-pub(super) fn trees(renderer: &mut Renderer, mount: MountId, pack: &Archive) -> Vec<ModelId> {
+/// the archive that has them, with how far it reaches from its trunk.
+pub(super) fn trees(
+    renderer: &mut Renderer,
+    mount: MountId,
+    pack: &Archive,
+) -> Vec<(ModelId, f32)> {
     let mut names: Vec<&str> = pack
         .entries()
         .iter()
@@ -149,7 +155,8 @@ pub(super) fn trees(renderer: &mut Renderer, mount: MountId, pack: &Archive) -> 
             renderer
                 .set_pixel_chain(tree, &steps, PixelSwitch::default())
                 .unwrap_or_else(|e| panic!("{name}: {e}"));
-            tree
+            let mesh = mesh_info(pack, name).unwrap_or_else(|| panic!("{name} has no mesh"));
+            (tree, crown(&mesh))
         })
         .collect()
 }
@@ -207,7 +214,7 @@ fn placements<'f>(
 pub(super) fn plant_grove(
     w: &mut SceneWriter<'_>,
     gpu: &Device,
-    trees: &[ModelId],
+    trees: &[(ModelId, f32)],
     blocks: &[u32],
     stands: &[Stand],
     rt_range: f32,
@@ -244,7 +251,7 @@ pub(super) fn plant_grove(
                 .expect("grove poses");
             let range = w
                 .add_instances(&InstancesDesc {
-                    model: trees[stand.model],
+                    model: trees[stand.model].0,
                     copies,
                     transforms: group,
                     first: 0,

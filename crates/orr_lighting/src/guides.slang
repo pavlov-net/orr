@@ -201,23 +201,6 @@ bool near_delta(Guides g)
     return g.roughness < NEAR_DELTA_ROUGHNESS && luminance_rec2020(g.specular) > luminance_rec2020(g.diffuse);
 }
 
-// Previous uv minus current uv, unjittered, of a point at eye-relative render-space position
-// `q` that was at `previous_q` last frame, relative to this frame's eye (`w` 1), or of the
-// direction `q` at infinity (`w` 0, `previous_q` = `q`).
-public float2 moved_motion(ViewConstants* v, float3 q, float3 previous_q, float w)
-{
-    float4 current = mul(v.clip_from_view, float4(view_from_relative(v, q), w));
-    float3 p = previous_q + v.eye_motion.xyz * w;
-    float4 previous = mul(v.prev_clip_from_view, float4(mul(v.prev_view_from_world_rotation, float4(p, 0.0)), w));
-    return motion_between(previous, current);
-}
-
-// `moved_motion` of a static point or a direction.
-public float2 reprojected_motion(ViewConstants* v, float3 q, float w)
-{
-    return moved_motion(v, q, q, w);
-}
-
 // A reflection through the plane of unit normal n is the half turn about n, negated, and half
 // turns compose as the quaternions (n, 0) multiply: a chain of k reflections maps v to
 // (-1)^k q v q* for their product q, which holds in four numbers what a matrix holds in nine.

@@ -158,11 +158,10 @@ pub struct ViewLighting {
     pub stage_passes: bool,
     /// The paths trace the view's camera rays, and their hits, the paths' first vertices, write
     /// the view's G-buffer: the pass's raster state is of a view no raster drew
-    /// ([`orr_scene::Frame::traced_view`]). The motion they write is the camera's
-    /// alone, and the hits see the scene's ray tracing geometry and not its drawn entries. The
-    /// local light samplers run before the paths, so they take the surfaces the last frame's
-    /// camera rays met, as far as the camera's motion finds them again, and bound no normals.
-    /// The reference traces its own camera rays and does not take it.
+    /// ([`orr_scene::Frame::traced_view`]). The hits see the scene's ray tracing geometry and not
+    /// its drawn entries. The local light samplers run before the paths, so they take the
+    /// surfaces the last frame's camera rays met, as far as the camera's motion finds them again,
+    /// and bound no normals. The reference traces its own camera rays and does not take it.
     pub traced_primary: bool,
     /// Reuse of light samples at the paths' first vertices across pixels and frames; `None`
     /// draws each vertex's [`Self::primary_di_candidates`] afresh. Real-time paths that start

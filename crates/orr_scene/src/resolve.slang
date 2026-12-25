@@ -62,7 +62,7 @@ void classify(uint group: SV_GroupID, uint t: SV_GroupThreadID)
             float3 d = render_direction(v, view_direction(v, uv));
             r.a.store(pixel, uint4(0));
             r.b.store(pixel, uint2(0));
-            r.motion.store(pixel, sky_motion(v, d));
+            r.motion.store(pixel, reprojected_motion(v, d, 0.0));
             r.depth[index] = 0.0;
         }
         else

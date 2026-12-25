@@ -2262,11 +2262,24 @@ public bool resolve_smoke(SceneRoot* s, uint instance_index, uint cluster_id, ui
 /// and of the vertices kernels move in an edit. False where the hit does not resolve.
 public bool hit_previous_position(SceneRoot* s, float3 d, uint instance_index, uint cluster_id, uint primitive, float2 bary, out float3 position)
 {
-    position = float3(0.0);
+    return previous_position(s, d, instance_index, cluster_id, primitive, bary, Corners(), false, position);
+}
+
+/// `hit_previous_position` by the triangle's fetched corners, so a point that `resolve_hit`
+/// places by the same corners and that did not move gets the same position again.
+public bool hit_previous_position(SceneRoot* s, float3 d, uint instance_index, uint cluster_id, uint primitive, float2 bary, float3 object_positions[3], out float3 position)
+{
     Corners t = Corners();
+    t.position = object_positions;
+    return previous_position(s, d, instance_index, cluster_id, primitive, bary, t, true, position);
+}
+
+bool previous_position(SceneRoot* s, float3 d, uint instance_index, uint cluster_id, uint primitive, float2 bary, Corners t, bool fetched, out float3 position)
+{
+    position = float3(0.0);
     HitInput h;
     HitContext context = HitContext();
-    if (!hit_input(s, nullptr, d, instance_index, cluster_id, primitive, bary, t, false, true, false, context, h))
+    if (!hit_input(s, nullptr, d, instance_index, cluster_id, primitive, bary, t, fetched, true, false, context, h))
         return false;
     position = h.input.position;
     return true;

@@ -177,21 +177,21 @@ public float3 view_from_relative(ViewConstants* v, float3 x)
     return mul(v.view_from_world_rotation, float4(x, 0.0));
 }
 
-/// Previous uv minus current uv of a direction `d` at infinity.
-public float2 sky_motion(ViewConstants* v, float3 d)
+/// Previous uv minus current uv, unjittered, of a point at eye-relative render-space position
+/// `q` that was at `previous_q` last frame, relative to this frame's eye (`w` 1), or of the
+/// direction `q` at infinity (`w` 0, `previous_q` = `q`).
+public float2 moved_motion(ViewConstants* v, float3 q, float3 previous_q, float w)
 {
-    float4 cur = mul(v.clip_from_view, float4(view_from_relative(v, d), 0.0));
-    float4 prev = mul(v.prev_clip_from_view, float4(mul(v.prev_view_from_world_rotation, float4(d, 0.0)), 0.0));
-    return motion_between(prev, cur);
+    float4 current = mul(v.clip_from_view, float4(view_from_relative(v, q), w));
+    float3 p = previous_q + v.eye_motion.xyz * w;
+    float4 previous = mul(v.prev_clip_from_view, float4(mul(v.prev_view_from_world_rotation, float4(p, 0.0)), w));
+    return motion_between(previous, current);
 }
 
-/// Previous uv minus current uv of a point `relative` to the eye that did not move.
-public float2 still_motion(ViewConstants* v, float3 relative)
+/// `moved_motion` of a point that did not move or of a direction.
+public float2 reprojected_motion(ViewConstants* v, float3 q, float w)
 {
-    float4 current = mul(v.clip_from_view, float4(view_from_relative(v, relative), 1.0));
-    float3 prev_relative = relative + v.eye_motion.xyz;
-    float4 previous = mul(v.prev_clip_from_view, float4(mul(v.prev_view_from_world_rotation, float4(prev_relative, 0.0)), 1.0));
-    return motion_between(previous, current);
+    return moved_motion(v, q, q, w);
 }
 
 /// Reverse-Z device depth of render-space point `p`, as the jittered projection places it.

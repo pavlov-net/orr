@@ -37,3 +37,21 @@ public float3 normal_at(Heights h, float x, float z)
     float dz = height_at(h, x, z + e) - height_at(h, x, z - e);
     return normalize(float3(-dx, 2.0 * e, -dz));
 }
+
+// The ground that grass grows on (`grass/site.slang`), and the square meadow on it.
+public struct Meadow
+{
+    Heights ground;
+    Heights cover;   // not of heights but of grass, 0 to 1, over the same ground
+    float2 corner;   // the meadow's first corner, in the rasters' space
+    float size;      // m
+    uint _pad0;
+    float3 origin;   // of the grass field's space this frame, in the rasters'
+    uint _pad1;
+}
+
+// The point of the rasters' space at `xz` in the grass field's.
+public float2 meadow_world(Meadow* m, float2 xz)
+{
+    return xz + m.origin.xz;
+}

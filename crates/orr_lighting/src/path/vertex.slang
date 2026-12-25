@@ -880,9 +880,8 @@ public bool path_counted(PathRoot r, uint scattered, bool walked = false)
 // material resolve writes a rastered one: the visibility word, naming the pixel's own visible
 // cluster, the surface's words, its origin word, its motion and its depth, into the HZB's mip 0
 // too, which is the G-buffer's depth until the depth target is drawn from it; and into the path's
-// record the surface's distance from the eye. The motion is that of a point that stood still: a hit holds
-// no positions of the frame before.
-void write_primary(PathRoot r, uint slot, uint2 pixel, SurfaceHit sh)
+// record the surface's distance from the eye. The point lay at `previous` in the frame before.
+void write_primary(PathRoot r, uint slot, uint2 pixel, SurfaceHit sh, float3 previous)
 {
     RasterGpu* raster = (RasterGpu*)r.gbuffer;
     ViewConstants* v = r.view;
@@ -912,7 +911,7 @@ void write_primary(PathRoot r, uint slot, uint2 pixel, SurfaceHit sh)
         raster.x.store(pixel, words.x);
     if ((flags & GBUFFER_LAYERS) != 0)
         raster.y.store(pixel, words.y);
-    raster.motion.store(pixel, still_motion(v, relative));
+    raster.motion.store(pixel, moved_motion(v, relative, previous - v.eye_render.xyz, 1.0));
     raster.gbuffer.origins[index] = origin_word(sh.origin_scale, sh.depth_offset);
     raster.depth[index] = depth;
     raster.hzb[0].store(pixel, depth);
@@ -926,7 +925,7 @@ void write_primary_sky(PathRoot r, uint2 pixel, float3 dir)
     uint index = pixel.y * raster.gbuffer.extent.x + pixel.x;
     raster.a.store(pixel, uint4(0));
     raster.b.store(pixel, uint2(0));
-    raster.motion.store(pixel, sky_motion(r.view, dir));
+    raster.motion.store(pixel, reprojected_motion(r.view, dir, 0.0));
     raster.depth[index] = 0.0;
     raster.hzb[0].store(pixel, 0.0);
 }
@@ -4053,7 +4052,12 @@ void path_hit_as<S : ISurfaces, M : IMedium, H : IHit, T : ISectionMaterial, let
     }
     // A view that traces its camera rays marks them by their context.
     if (may(MAY_TRACED) && !LAYER && c.context.kind == HIT_PRIMARY && traces_primary(r))
-        write_primary(r, slot, pixel, sh);
+    {
+        float3 previous;
+        if (!hit_previous_position(r.scene, dir, h.instance_index(), uint(h.cluster_id()), h.primitive_index(), h.barycentrics(), positions, previous))
+            previous = sh.surface.position;
+        write_primary(r, slot, pixel, sh, previous);
+    }
     if (may2(MAY2_PIXEL_CHAINS) && c.context.depth <= 1 && from_view(r) && !replays_paths(r))
         count_traced_pixel(r.scene, h.instance_index(), pixel);
     float2 footprint = float2(cone_width(cone, t), cone.spread);

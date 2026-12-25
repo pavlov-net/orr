@@ -4,13 +4,13 @@
 
 use orr_gpu::KernelSet;
 use orr_lighting::{GuideKind, LightingDebugView, ViewLighting};
-use orr_math::{Mat3, Quat, Vec2, Vec3};
+use orr_math::{Affine3, Mat3, Quat, Vec2, Vec3};
 use orr_scene::Light;
 use orr_scene::ViewDesc;
 use tests::lighting::assert_clean;
 use tests::lighting::bed::{
     Analytic, Bed, EXTENT, FLOOR, GLASS_SLAB, GuideImages, Item, MIRROR, Paths, SKY,
-    SLAB_THICKNESS, SUN, Spec, StrandRow, TINTED_SLAB, look,
+    SLAB_THICKNESS, SUN, Spec, StrandRow, TALL_BOX, TINTED_SLAB, look, render_paths,
 };
 
 fn paths(settings: ViewLighting) -> Paths {
@@ -553,6 +553,55 @@ fn specular_motion_follows_the_mirror_image_under_camera_motion() {
     );
     // The mirror's own surface moves differently from its reflection.
     assert!(apart * 10 > (to_floor + to_sky) * 9, "{apart}");
+    assert_clean();
+}
+
+/// The hits of traced camera rays write the motion the raster does: that of the copy they met,
+/// here one that turns and leans while the camera moves too, and the camera's alone on a still
+/// one.
+#[test]
+fn traced_camera_rays_write_the_motion_of_what_they_meet() {
+    let still = |model| Item {
+        model,
+        linear: Mat3::IDENTITY,
+        at: Vec3::ZERO,
+    };
+    let spec = Spec {
+        copies: vec![still(FLOOR), still(TALL_BOX)],
+        ..Analytic::SunAndGround.spec()
+    };
+    let lean = Mat3::from_cols(Vec3::X, Vec3::new(0.2, 1.0, 0.1), Vec3::Z);
+    let moved = Affine3::from_mat3_translation(
+        lean * Mat3::from_rotation_y(0.15),
+        Vec3::new(0.2, 0.0, -0.1),
+    );
+    let [drawn, traced] = [false, true].map(|traced_primary| {
+        let p = paths(ViewLighting {
+            traced_primary,
+            ..ViewLighting::default()
+        });
+        let mut bed = Bed::with(spec.clone());
+        render_paths(&mut bed, &p, 1, 0);
+        bed.move_copy(1, moved);
+        let step = Vec3::new(0.1, 0.05, 0.0);
+        bed.follow(spec.eye + step, spec.target, 1, &mut |list, f| {
+            p.record(list, f);
+        });
+        bed.guides()
+    });
+    let mut compared = 0;
+    for (i, (d, t)) in drawn.motion.iter().zip(&traced.motion).enumerate() {
+        // An edge's pixel may meet another surface.
+        if drawn.depth[i][0] == 0.0 || (drawn.depth[i][0] - traced.depth[i][0]).abs() > 1e-6 {
+            continue;
+        }
+        compared += 1;
+        assert!(
+            (d[0] - t[0]).abs() < 1e-4 && (d[1] - t[1]).abs() < 1e-4,
+            "pixel {i}: {t:?} against {d:?}"
+        );
+    }
+    assert!(compared > 1000, "{compared} pixels compared");
     assert_clean();
 }
 
