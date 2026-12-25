@@ -20,7 +20,7 @@ out="$root/crates/orr_shaders/src/build/slang_sys.rs"
 
 dir="${SLANG_DIR:?set SLANG_DIR to the unpacked Slang release}"
 include="$dir/include"
-slang_version="$(sed -n 's/^#define SLANG_TAG_VERSION "\(.*\)"$/\1/p' "$include/slang-tag-version.h" 2>/dev/null)"
+slang_version="$(sed -n 's/^#define SLANG_TAG_VERSION "\([^"]*\)".*$/\1/p' "$include/slang-tag-version.h" 2>/dev/null)"
 if [ -z "$slang_version" ]; then
   echo "$dir holds no Slang headers (slang.h and slang-tag-version.h)" >&2
   exit 1

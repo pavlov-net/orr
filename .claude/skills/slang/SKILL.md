@@ -133,8 +133,8 @@ with the bit forced clear (see kernel-cost).
 
 ## Upgrading Slang
 
-`MODULE.bazel` pins the Slang release by its version and sha256s. Unpack the new one and run
-`tools/gen-slang-bindings.sh` with `SLANG_DIR` pointing at it: that regenerates the bindings and
-the Slang version the build checks, which must match exactly. Read the release notes between the
-two versions for changes to the language version, autodiff,
+`MODULE.bazel` pins the Slang release by its version and sha256s. Change the version and run
+`tools/update-slang.sh`: that sets the sha256s and regenerates the bindings and the Slang version
+the build checks, which must match exactly. On Renovate's pull requests `finish-updates.yml` runs
+it. Read the release notes between the two versions for changes to the language version, autodiff,
 generics and SPIR-V or MSL emission.

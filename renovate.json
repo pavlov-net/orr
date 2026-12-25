@@ -126,10 +126,10 @@
       "minimumReleaseAge": null
     },
     {
-      "matchDepNames": ["bindgen-cli"],
-      "prBodyNotes": [
-        "Regenerate `crates/orr_shaders/src/build/slang_sys.rs` with `tools/gen-slang-bindings.sh`, so the committed bindings come from the pinned bindgen."
-      ]
+      "description": "What orr_shaders' Slang bindings are made from. A workflow remakes them on this group's branch, which it knows by name",
+      "matchDepNames": ["shader-slang/slang", "bindgen-cli"],
+      "groupName": "slang",
+      "separateMajorMinor": false
     },
     {
       "matchDepNames": ["NVIDIA/DLSS"],
@@ -138,11 +138,7 @@
     {
       "matchDepNames": ["shader-slang/slang"],
       "versioning": "loose",
-      "prBodyNotes": [
-        "Set Slang's three sha256s in `MODULE.bazel`.",
-        "Unpack the release and run `tools/gen-slang-bindings.sh` with `SLANG_DIR` pointing at it, which regenerates `crates/orr_shaders/src/build/slang_sys.rs` and the Slang version the build checks.",
-        "Read the release notes in between for regressions."
-      ]
+      "prBodyNotes": ["Read the release notes in between for regressions."]
     },
     {
       "description": "Every RTXNTC release is a beta",
