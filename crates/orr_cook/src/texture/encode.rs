@@ -18,6 +18,7 @@ use super::{DataFormat, Img, MipFilter, Usage};
 use crate::simd;
 
 mod float16;
+mod snorm;
 mod unorm;
 
 /// Stored format of a cooked texture.
@@ -118,14 +119,14 @@ pub(crate) fn encode(
 ) -> Result<Vec<Vec<Vec<u8>>>, String> {
     let _z = crate::profile::zone!("texture.encode");
     let f = FormatInfo::of(e.vk_format()).expect("known format");
-    let out = match e {
+    let mut out = match e {
         Encoding::Raw(d) => chains
             .iter()
             .map(|c| c.iter().map(|m| raw(d, m)).collect())
             .collect(),
         _ => bc(e, q, chains)?,
     };
-    for (c, layer) in chains.iter().zip(&out) {
+    for (c, layer) in chains.iter().zip(&mut out) {
         for (m, bytes) in c.iter().zip(layer) {
             if bytes.len() != f.mip_bytes(m.w, m.h) {
                 return Err(format!(
@@ -134,6 +135,11 @@ pub(crate) fn encode(
                     m.w,
                     m.h
                 ));
+            }
+            match e {
+                Encoding::Bc4Snorm => snorm::refit::<1>(m, bytes),
+                Encoding::Bc5Snorm => snorm::refit::<2>(m, bytes),
+                _ => {}
             }
         }
     }

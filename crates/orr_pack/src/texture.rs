@@ -339,18 +339,18 @@ pub mod normal {
     }
 }
 
-/// Normal maps of mesh space directions: three unorm channels hold $(127 v + 128) / 255$ of
-/// each component `v`, so -1, 0 and 1 are codes 1, 128 and 255 and every axis is exact. The
-/// Slang `orr_pack.normal_map` module decodes alike.
+/// Normal maps of mesh space directions: three unorm channels hold $0.5 v + 0.5$ of each
+/// component `v`, as image files do, so an 8-bit file's codes are the ones stored. The Slang
+/// `orr_pack.normal_map` module decodes alike.
 pub mod object_normal {
     /// The stored value of component `v` is `OFFSET + SCALE * v`.
-    pub const OFFSET: f32 = 128.0 / 255.0;
+    pub const OFFSET: f32 = 0.5;
     /// See [`OFFSET`].
-    pub const SCALE: f32 = 127.0 / 255.0;
+    pub const SCALE: f32 = 0.5;
 
     /// The component of stored value `t`.
     pub fn decode(t: f32) -> f32 {
-        (t * 255.0 - 128.0) / 127.0
+        2.0 * t - 1.0
     }
 }
 /// The equal-area octahedral sphere mapping of environment maps (Clarberg 2008).

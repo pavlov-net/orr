@@ -1064,27 +1064,13 @@ fn cook(copied: bool) -> Arc<[u8]> {
             Vec3::new(-0.5, 0.5, 0.0),
         ])
     };
+    let encoded = |n: [f32; 3]| n.map(|c| ((c * 0.5 + 0.5) * 255.0).round() as u8).to_vec();
     let tilt = png("tilt.png", 16, 16, png::ColorType::Rgb, |_, _| {
-        TILT.map(|c| ((c * 0.5 + 0.5) * 255.0).round() as u8)
-            .to_vec()
-    });
-    // As a map of mesh space directions stores them, which the cook would write.
-    let object = |n: [f32; 3]| n.map(|c| ((127.0 * c).round() + 128.0) as u8).to_vec();
-    let tilt_object = png("tilt object.png", 16, 16, png::ColorType::Rgb, |_, _| {
-        object(TILT)
+        encoded(TILT)
     });
     // Flat on the left three quarters, whole blocks of it, and tilted on the right.
-    let half_flat = |x: u32| x < 12;
-    let flat_tangent = png("flat.png", 16, 16, png::ColorType::Rgb, |x, _| {
-        if half_flat(x) {
-            vec![128, 128, 255]
-        } else {
-            TILT.map(|c| ((c * 0.5 + 0.5) * 255.0).round() as u8)
-                .to_vec()
-        }
-    });
-    let flat_object = png("flat object.png", 16, 16, png::ColorType::Rgb, |x, _| {
-        object(if half_flat(x) { [0.0, 0.0, 1.0] } else { TILT })
+    let half_flat = png("flat.png", 16, 16, png::ColorType::Rgb, |x, _| {
+        encoded(if x < 12 { [0.0, 0.0, 1.0] } else { TILT })
     });
     let holes = png("holes.png", 128, 128, png::ColorType::Grayscale, |x, y| {
         let (u, v) = (x as f32 / 128.0 - 0.5, y as f32 / 128.0 - 0.5);
@@ -1342,10 +1328,10 @@ fn cook(copied: bool) -> Arc<[u8]> {
                 texture("tex/normal", bumps, Usage::Normal),
                 texture("tex/holes", holes, Usage::Linear1),
                 texture("tex/sticker", sticker, Usage::Color),
-                texture("tex/tilt object", tilt_object, Usage::Linear4),
+                texture("tex/tilt object", tilt.clone(), Usage::Linear4),
                 texture("tex/tilt", tilt, Usage::Normal),
-                texture("tex/flat", flat_tangent, Usage::Normal),
-                texture("tex/flat object", flat_object, Usage::Linear4),
+                texture("tex/flat", half_flat.clone(), Usage::Normal),
+                texture("tex/flat object", half_flat, Usage::Linear4),
                 model("tilted", quad(unit), vec![tilted], one()),
                 model("flat", quad(unit), vec![flat], one()),
                 model("flat object", quad(unit), vec![flat_object_material], one()),
@@ -3859,13 +3845,14 @@ fn tilted_pixels(g: &Frame, want: Vec3, pick: impl Fn(Vec3) -> bool) -> usize {
     seen
 }
 
-/// The flat part of a normal map that is not flat everywhere reads the vertex normal exactly,
-/// in tangent space and in mesh space: its components of 0 are codes. The G-buffer's normal
-/// holds 12 bits per axis, under 0.03 degrees, where a 0 a code off would tilt it 0.32.
+/// The flat part of a normal map that is not flat everywhere reads what its format says of code
+/// 128, in tangent space and in mesh space: 1/255 along x and y, which leans the normal 0.32
+/// degrees. The G-buffer's normal holds 12 bits per axis, under 0.03 degrees.
 #[test]
-fn flat_texels_of_normal_maps_read_the_vertex_normal() {
+fn flat_texels_of_normal_maps_read_the_values_they_stand_for() {
     let _serial = serial();
     let mut w = World::new(&linked::KERNELS);
+    let want = Vec3::new(1.0 / 255.0, 1.0 / 255.0, 1.0).normalize();
     for model in ["flat", "flat object"] {
         let item = Item {
             model,
@@ -3882,9 +3869,9 @@ fn flat_texels_of_normal_maps_read_the_vertex_normal() {
                 continue;
             }
             let n = decode_core(g.a[i], g.b[i]).normal;
-            let off = n.cross(Vec3::Z).length();
-            if off < 0.035 {
-                assert!(off < 5e-4, "{model} pixel {i}: {n} is {off} rad off +z");
+            if n.cross(Vec3::Z).length() < 0.035 {
+                let off = n.cross(want).length();
+                assert!(off < 1e-3, "{model} pixel {i}: {n} is {off} rad off {want}");
                 flat += 1;
             } else {
                 tilted += 1;

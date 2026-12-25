@@ -17,7 +17,7 @@ use crate::subd::osd;
 /// recooks the class by itself (`schema`); the version is for changes in what the cook writes.
 const VERSIONS: &[(Class, u32)] = &[
     (Class::Mesh, 16),
-    (Class::Texture, 3),
+    (Class::Texture, 4),
     (Class::Material, 3),
     (Class::Model, 3),
     (Class::InstancePage, 1),
@@ -27,7 +27,7 @@ const VERSIONS: &[(Class, u32)] = &[
     (Class::NeuralTextureSet, 2),
     (Class::Subd, 1),
     (Class::Volume, 1),
-    (Class::TextureTiles, 2),
+    (Class::TextureTiles, 3),
     (Class::Layout, 1),
     (Class::Cards, 3),
     (Class::Physics, 3),
