@@ -1,4 +1,5 @@
-/// Constants, normalization, bases, quaternions and $3 \times 4$ affine transforms.
+/// Constants, normalization, bases, quaternions, $3 \times 4$ affine transforms and the Hilbert
+/// curve.
 ///
 /// Quaternions are float4(x, y, z, w) with w the real part and rotate by $q v q^*$. A float3x4
 /// is a row-major affine transform: its rows are $[R \mid t]$, so `mul(m, float4(p, 1))` applies
@@ -260,4 +261,59 @@ public float linear_mirror(float3x3 m)
 public float3x3 normal_matrix(float3x3 m)
 {
     return cofactors(unit_linear(m)) * linear_mirror(m);
+}
+
+// Skilling's step at `bit`: inverts the lower bits of `first` where `other` has it, else exchanges
+// the two's lower bits.
+void hilbert_step(inout uint first, inout uint other, uint bit)
+{
+    uint lower = bit - 1;
+    uint t = (first ^ other) & lower;
+    if ((other & bit) != 0)
+        first ^= lower;
+    else
+    {
+        first ^= t;
+        other ^= t;
+    }
+}
+
+// The low 10 bits of `v`, three apart.
+uint three_apart(uint v)
+{
+    v &= 0x3ff;
+    v = (v | v << 16) & 0x030000ff;
+    v = (v | v << 8) & 0x0300f00f;
+    v = (v | v << 4) & 0x030c30c3;
+    return (v | v << 2) & 0x09249249;
+}
+
+/// The index of `cell` along a Hilbert curve through a cube of $2^{20}$ cells a side: 30 bits a
+/// word, the high ones first. Cells next to each other on the curve share a face, so a list in the
+/// curve's order keeps neighbors in space together. (J. Skilling, "Programming the Hilbert curve",
+/// 2004.)
+public uint2 hilbert_index(uint3 cell)
+{
+    static const uint TOP = 1u << 19;
+    uint3 x = cell;
+    for (uint bit = TOP; bit > 1; bit >>= 1)
+    {
+        if ((x.x & bit) != 0)
+            x.x ^= bit - 1;
+        hilbert_step(x.x, x.y, bit);
+        hilbert_step(x.x, x.z, bit);
+    }
+    x.y ^= x.x;
+    x.z ^= x.y;
+    uint t = 0;
+    for (uint bit = TOP; bit > 1; bit >>= 1)
+    {
+        if ((x.z & bit) != 0)
+            t ^= bit - 1;
+    }
+    x ^= t;
+    uint3 high = x >> 10;
+    return uint2(
+        three_apart(high.x) << 2 | three_apart(high.y) << 1 | three_apart(high.z),
+        three_apart(x.x) << 2 | three_apart(x.y) << 1 | three_apart(x.z));
 }
