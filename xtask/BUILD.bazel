@@ -9,6 +9,8 @@ orr_binary(
     all_crate_deps = all_crate_deps,
     crate = crate_data(),
     crate_root = "src/main.rs",
+    # For the tests of kernels.
+    visibility = ["//visibility:public"],
 )
 
 orr_test(

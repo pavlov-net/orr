@@ -72,9 +72,6 @@ const LINKS: [Link; 6] = [
     (LinkPoint::Medium, "air", "air", "Air"),
 ];
 
-/// A large surface linked into orr's own kernels.
-const ORR_SURFACE: [Link; 1] = [(LinkPoint::Surface, "strata", "strata", "Strata")];
-
 /// The points orr's own kernels declare.
 const ORR_LINKS: [Link; 2] = [
     (LinkPoint::Environment, "dome", "dome", "Dome"),
@@ -228,13 +225,6 @@ fn link(dir: &Path, out: &Path) -> Result<(), Error> {
         &out.join("orr"),
         &consumer_dir,
         &ORR_LINKS,
-    )?;
-    consumer(
-        &orr_roots,
-        &orr_points,
-        &out.join("orr-strata"),
-        &consumer_dir,
-        &ORR_SURFACE,
     )?;
     let edited = edited_orr(
         &orr_roots,
