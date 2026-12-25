@@ -33,7 +33,7 @@ public struct SurfaceRecord
 {
     // Render-space position less the frame's eye (`ViewConstants.eye_render`).
     float3 q;
-    // Octahedral snorm16 shading normal.
+    // Octahedral snorm16 normal its base shades about (`IBsdf.facing`).
     uint normal;
     // unorm8 diffuse albedo, specular albedo and specular roughness from the low bits; in the
     // top byte unorm6 transmitted albedo, RECORD_SURFACE and RECORD_TWO_SIDED.
@@ -96,9 +96,9 @@ public LocalLights* restir_local(RestirRoot r, uint2 pixel)
     return tile_local_lights(r.local, r.local_columns, r.frame, r.seed, pixel, r.gbuffer.extent);
 }
 
-// The record of surface `g` at `q` from the eye, whose BSDF `b` was prepared toward the eye,
-// taking light from both sides where `two_sided`.
-public SurfaceRecord surface_record(GSurface g, Bsdf b, float3 q, bool two_sided)
+// The record of surface `g` at `q` from the eye, whose BSDF `b` was prepared toward the eye and
+// whose base faces `facing` (`IBsdf.facing`), taking light from both sides where `two_sided`.
+public SurfaceRecord surface_record(GSurface g, Bsdf b, float3 facing, float3 q, bool two_sided)
 {
     LobeAlbedo a = b.albedo();
     float diffuse = luminance_rec2020(a.diffuse + a.subsurface);
@@ -106,7 +106,7 @@ public SurfaceRecord surface_record(GSurface g, Bsdf b, float3 q, bool two_sided
     float transmitted = luminance_rec2020(a.transmission);
     SurfaceRecord s;
     s.q = q;
-    s.normal = oct_encode_snorm16(g.normal);
+    s.normal = oct_encode_snorm16(facing);
     s.params = pack_unorm8(diffuse) | (pack_unorm8(specular) << 8) | (pack_unorm8(g.bsdf.specular_roughness) << 16)
         | (uint(round(saturate(transmitted) * 63.0)) << 24) | RECORD_SURFACE | (two_sided || transmitted > 0.0 ? RECORD_TWO_SIDED : 0);
     return s;

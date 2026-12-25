@@ -524,6 +524,36 @@ public bool sides_agree(float3 n, float3 ng, float3 wi)
     return dot(wi, n) * dot(wi, ng) > 0.0;
 }
 
+// `bsdf_prepare` of parameters `p` at vertex `x`.
+public Bsdf vertex_bsdf(PathVertex x, BsdfParams p, float exterior_ior = 1.0, bool adjoint = false)
+{
+    return bsdf_prepare(p, x.surface.normal, x.surface.geometric_normal, x.view, exterior_ior, adjoint);
+}
+
+// The normal the base of vertex `x`'s BSDF `b` shades about (`IBsdf.facing`), on the side of its
+// shading normal.
+public float3 vertex_facing<B : IBsdf>(PathVertex x, B b)
+{
+    float3 n = b.facing();
+    return dot(n, x.surface.normal) < 0.0 ? -n : n;
+}
+
+// Whether light passes surface `g`, or a strand of hair, by its BSDF.
+public bool passes_light(GSurface g)
+{
+    BsdfParams p = g.bsdf;
+    return shades_hair(g) || (light_passes() && (1.0 - p.metalness) * (p.transmission_weight + p.subsurface_weight) > 0.0);
+}
+
+// Whether vertex `x`, whose base faces `facing` (`vertex_facing`), scatters light along `wi`: where
+// `sides_agree`, and off a surface that light does not pass (`passes_light`), anywhere on the
+// view's side, as its coat's normal may face where its base's doesn't.
+public bool scatters_along(PathVertex x, float3 facing, bool passes, float3 wi)
+{
+    float3 ng = x.surface.geometric_normal;
+    return passes ? sides_agree(facing, ng, wi) : dot(x.view, ng) * dot(wi, ng) > 0.0;
+}
+
 // The vertex of surface `g` reached along `dir`, its normals as `g` has them: `origin_error` is
 // what its ray origin offset must cover, and its visible triangle's plane lies `depth_offset` m
 // back along `dir`.
@@ -875,7 +905,7 @@ public bool first_vertex_bsdf(uint dielectric_flags, uint sss_flags, SubsurfaceT
         walks = walks_at(dielectric_flags, sss_flags, table, x.surface, 0, false, width);
         x.surface.bsdf = walk_params(x.surface.bsdf, walks);
     }
-    b = bsdf_prepare(x.surface.bsdf, x.surface.normal, x.view);
+    b = vertex_bsdf(x, x.surface.bsdf);
     b.walk_apart = walks;
     return (x.surface.flags & GBUFFER_UNLIT) == 0 && !b.specular_only() && !shades_hair(x.surface);
 }
@@ -1128,7 +1158,7 @@ public Bsdf prepare_vertex(SceneRoot* s, LayerVertex l, Interior interior, bool 
         p.specular_ior = iors.x;
         exterior = iors.y;
     }
-    return bsdf_prepare(p, l.x.surface.normal, l.x.view, exterior, adjoint);
+    return vertex_bsdf(l.x, p, exterior, adjoint);
 }
 
 public Bsdf prepare_vertex(SceneRoot* s, LayerVertex l, Interior interior, bool collapse, bool walks, bool adjoint, float nm)
@@ -1485,7 +1515,7 @@ public void first_vertex_view<S : ISurfaces>(PathRoot r, uint2 pixel, inout Samp
     if (surface && r.mode == PATH_CAUSTICS)
     {
         LayerVertex l = opaque_vertex(x1);
-        Bsdf b = bsdf_prepare(x1.surface.bsdf, x1.surface.normal, x1.view);
+        Bsdf b = vertex_bsdf(x1, x1.surface.bsdf);
         RayCone cone = camera_cone(v);
         float width = cone_width(cone, eye_distance(v, x1));
         // Hair takes no photon's light: it has no diffuse lobe.
@@ -1499,7 +1529,7 @@ public void first_vertex_view<S : ISurfaces>(PathRoot r, uint2 pixel, inout Samp
         bool found = cache_lookup(r.cache, cell.key, cached);
         if (r.mode == PATH_CACHE)
         {
-            LobeAlbedo albedo = shades_hair(x1.surface) ? strand_bsdf(r.scene, x1).albedo() : bsdf_prepare(x1.surface.bsdf, x1.surface.normal, x1.view).albedo();
+            LobeAlbedo albedo = shades_hair(x1.surface) ? strand_bsdf(r.scene, x1).albedo() : vertex_bsdf(x1, x1.surface.bsdf).albedo();
             radiance = pre_exposure * cache_albedo(albedo, x1.surface.bsdf) * cached;
         }
         else
