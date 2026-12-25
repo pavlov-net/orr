@@ -849,7 +849,7 @@ pub(crate) fn build(
     let boxes_at = take(24 * only(boxes, u64::from(desc.max_vertices)));
     let tube_positions_at = take(only(tubes, 12 * u64::from(TUBE_VERTICES) * clusters));
     let refs_at = take(only(traced, 4 * clusters));
-    // Plain structures don't depend on the order of their clusters, so nothing sorts them.
+    // Plain structures take their clusters in the order of their ids, whatever this list's.
     let merges = if caps.kernels.cluster_structures {
         built_clusters
             .div_ceil(SORT_BLOCK)
