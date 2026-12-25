@@ -337,21 +337,25 @@ fn a_model_mixing_classes_traces_each_cluster_by_its_class() {
     assert_clean();
 }
 
-/// In real time, opaque geometry that rays trace and no raster draws, between the eye and the
-/// tinted slab, leaves the slab as the camera sees it: the camera ray of a layered tile looks for
-/// layers alone, since the G-buffer holds the opaque surface the camera sees. A black sphere is a
-/// model of opaque geometry alone; the mixed slab's emitter, with its own slab off to the side, is
-/// opaque geometry of a model that mixes classes, which the search goes on past. The reference
-/// runs no such search: it traces its own camera rays, which meet what rays trace.
+/// Opaque geometry that rays trace and the camera doesn't see, between the eye and the tinted slab,
+/// leaves the slab as the camera sees it. In real time the camera ray of a layered tile looks for
+/// layers alone, since the G-buffer holds the opaque surface the camera sees; the reference's camera
+/// rays trace what the camera sees. A black sphere is a model of opaque geometry alone; the mixed
+/// slab's emitter, with its own slab off to the side, is opaque geometry of a model that mixes
+/// classes, which the search goes on past.
 #[test]
 fn traced_opaque_geometry_before_the_gbuffer_surface_hides_no_layer() {
     let (f, t) = (fresnel(1.5, 1.0), 0.5);
     let through = (1.0 - f) * (1.0 - f) * t / (1.0 - f * f * t * t);
-    let settings = paths(ViewLighting {
-        max_bounces: 2,
-        local_light_share: 0.0,
-        ..ViewLighting::default()
-    });
+    let views = [
+        ViewLighting {
+            max_bounces: 2,
+            local_light_share: 0.0,
+            ..ViewLighting::default()
+        },
+        reference(2),
+    ]
+    .map(paths);
     for traced in [
         Item {
             model: BLACK_SPHERE,
@@ -369,14 +373,16 @@ fn traced_opaque_geometry_before_the_gbuffer_surface_hides_no_layer() {
             3.0,
         ));
         bed.add_traced(traced);
-        let frames: Vec<f64> =
-            Vec::from_fn(8, |_| center(&render_paths(&mut bed, &settings, 4), 8)[1]);
-        assert_mean(
-            traced.model,
-            &frames,
-            f64::from(EMITTER_LUMINANCE) * through,
-            0.01,
-        );
+        for view in &views {
+            let frames: Vec<f64> =
+                Vec::from_fn(8, |_| center(&render_paths(&mut bed, view, 4), 8)[1]);
+            assert_mean(
+                traced.model,
+                &frames,
+                f64::from(EMITTER_LUMINANCE) * through,
+                0.01,
+            );
+        }
     }
     assert_clean();
 }
@@ -840,10 +846,7 @@ fn a_floor_seen_through_an_ideal_window_shades_as_one_seen_directly() {
         ],
         ..direct.clone()
     };
-    let paths = paths(ViewLighting {
-        traced_primary: true,
-        ..reference(1)
-    });
+    let paths = paths(reference(1));
     let render = |spec, seed| {
         let mut bed = Bed::with(spec);
         bed.set_mip_bias(3.0);

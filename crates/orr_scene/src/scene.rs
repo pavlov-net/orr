@@ -246,11 +246,14 @@ impl DebugLod {
 pub struct InstanceFlags(pub u8);
 
 impl InstanceFlags {
-    /// Its clusters are rastered.
+    /// The camera sees its opaque and alpha-tested clusters, by its rays or by the raster
+    /// (`orr_lighting`'s `ViewLighting::traced_primary`).
     pub const RASTER: Self = Self(1);
-    /// Its clusters are traced.
+    /// The rays a path scatters and shadow rays meet its clusters, and every ray its dielectric and
+    /// presence clusters. Without it the copy is in no reflection, casts no shadow and lights
+    /// nothing.
     pub const RAY: Self = Self(2);
-    /// Its opaque clusters are traced and not rastered.
+    /// The camera does not see its opaque clusters, whatever [`Self::RASTER`] says.
     pub const CAST_ONLY: Self = Self(4);
     /// Its opaque clusters are hidden from the rays a path scatters. With [`Self::RAY`], this,
     /// [`Self::NO_SHADOW`] and [`Self::NO_CAMERA`] make a copy or a producer entry that some kinds
@@ -258,12 +261,23 @@ impl InstanceFlags {
     pub const NO_SCATTER: Self = Self(16);
     /// Its opaque clusters are hidden from shadow rays, as [`Self::NO_SCATTER`].
     pub const NO_SHADOW: Self = Self(32);
-    /// Its opaque clusters are hidden from camera rays, as [`Self::NO_SCATTER`].
+    /// Its opaque clusters are hidden from the camera, as [`Self::NO_SCATTER`].
     pub const NO_CAMERA: Self = Self(64);
     /// The bits consumers set; orr keeps the others.
     const CONSUMER: u8 = 7 | 16 | 32 | 64;
     /// `tables.slang` `INSTANCE_SKINNED`.
     const SKINNED: u8 = 8;
+
+    /// Whether some ray meets what has these (`ray_traced` in `tables.slang`).
+    pub(crate) fn traced(self) -> bool {
+        self.0 & Self::RAY.0 != 0 || self.seen()
+    }
+
+    /// Whether the camera sees the opaque clusters of what has these (`opaque_rastered` in
+    /// `tables.slang`).
+    pub(crate) fn seen(self) -> bool {
+        self.0 & Self::RASTER.0 != 0 && self.0 & (Self::CAST_ONLY.0 | Self::NO_CAMERA.0) == 0
+    }
 }
 
 impl std::ops::BitOr for InstanceFlags {
@@ -311,7 +325,9 @@ pub struct InstancePageRef<'a> {
     pub material_sets: &'a [(u16, u32)],
     /// A copy's flags are its prototype's and these; a prototype's flags of 0 take these.
     pub flags: InstanceFlags,
-    /// m from the nearest focus within which the copies are traced.
+    /// m from the nearest focus within which rays other than the camera's meet the copies: past it
+    /// they are in no reflection and cast no shadow, and the camera sees only their opaque and
+    /// alpha-tested clusters.
     pub rt_range: f32,
     /// m from the nearest focus within which the copies take their pose.
     pub animation_range: f32,
@@ -337,7 +353,9 @@ pub struct SkinnedPageRef {
     pub material_set: Option<u32>,
     /// The flags of every copy.
     pub flags: InstanceFlags,
-    /// m from the nearest focus within which the copies are traced.
+    /// m from the nearest focus within which rays other than the camera's meet the copies: past it
+    /// they are in no reflection and cast no shadow, and the camera sees only their opaque and
+    /// alpha-tested clusters.
     pub rt_range: f32,
     /// Never read by orr.
     pub user_tag: u32,
@@ -381,7 +399,9 @@ pub struct InstancesDesc {
     pub material_set: Option<u32>,
     /// The flags of every copy.
     pub flags: InstanceFlags,
-    /// m from the nearest focus within which the copies are traced.
+    /// m from the nearest focus within which rays other than the camera's meet the copies: past it
+    /// they are in no reflection and cast no shadow, and the camera sees only their opaque and
+    /// alpha-tested clusters.
     pub rt_range: f32,
     /// m from the nearest focus within which the copies take their pose; beyond it they take
     /// the rest pose in raster and ray tracing.

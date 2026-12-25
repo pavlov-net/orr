@@ -45,8 +45,7 @@ use crate::shaders::{
     },
     path::{
         CACHE_SPARSE, CACHE_SPARSE_UP, CACHE_TERMINATE, LIGHT_ENVIRONMENT_BY_RAYS,
-        LIGHT_FEEDBACK_COUNT, LIGHT_FULL_PATHS, LIGHT_REPLAYS, LIGHT_TRACED_PRIMARY,
-        LIGHT_WALKS_APART,
+        LIGHT_FEEDBACK_COUNT, LIGHT_FULL_PATHS, LIGHT_REPLAYS, LIGHT_WALKS_APART,
     },
     restir::{RESTIR_DROPS_BLOCKED, RESTIR_HISTORY, RESTIR_MAX_NEIGHBORS},
 };
@@ -55,8 +54,8 @@ use crate::specialize::{
     MAY_DIRECTIONAL, MAY_DISPERSION, MAY_EMISSIVE, MAY_FILM, MAY_FIRST_LIGHTS, MAY_FROST,
     MAY_FROXELS, MAY_FUZZ, MAY_INTERIORS, MAY_LAYERS, MAY_LOCAL, MAY_LOCAL_LIGHTS, MAY_MEDIUM,
     MAY_PARTICLES, MAY_PHOTON, MAY_PROXIES, MAY_REFERENCE, MAY_SCATTERING, MAY_SMOKE,
-    MAY_SPARSE_PATHS, MAY_STAGES, MAY_SUBSURFACE, MAY_TRACED, MAY_UPDATE, MAY_VIEW, MAY_WALK,
-    may_manifolds, scene_bit, scene_words, splits_bounce,
+    MAY_SPARSE_PATHS, MAY_STAGES, MAY_SUBSURFACE, MAY_UPDATE, MAY_VIEW, MAY_WALK, may_manifolds,
+    scene_bit, scene_words, splits_bounce,
 };
 use crate::subsurface::{SubsurfaceDepth, SubsurfaceTable};
 use crate::support::{Masked, MaskedFrame, MaskedSupport, Runs};
@@ -136,8 +135,7 @@ pub struct ViewLighting {
     /// What the view's radiance target shows.
     pub debug_view: LightingDebugView,
     /// Accumulation reference instead of the real-time path. Its view's radiance target is at
-    /// [`LightingView::radiance_format`]`(true)`. Its paths trace its camera rays themselves, so
-    /// it takes no [`Self::traced_primary`].
+    /// [`LightingView::radiance_format`]`(true)`. Its paths trace camera rays of their own.
     pub reference: Option<ReferenceSettings>,
     /// The sample set the view's draws come from: renders that differ only in their seed show
     /// independent noise of the same image, but for the scene's light tiles and other draws its
@@ -156,13 +154,9 @@ pub struct ViewLighting {
     /// each froxel kernel ("froxel trace" and so on) and each light reuse kernel ("light reuse
     /// initial" and so on) record in a pass of their own, so pass timings tell them apart.
     pub stage_passes: bool,
-    /// The paths trace the view's camera rays, and their hits, the paths' first vertices, write
-    /// the view's G-buffer: the pass's raster state is of a view no raster drew
-    /// ([`orr_scene::Frame::traced_view`]). The motion they write is the camera's
-    /// alone, and the hits see the scene's ray tracing geometry and not its drawn entries. The
-    /// local light samplers run before the paths, so they take the surfaces the last frame's
-    /// camera rays met, as far as the camera's motion finds them again, and bound no normals.
-    /// The reference traces its own camera rays and does not take it.
+    /// The view sees by its camera rays ([`orr_scene::Frame::traced_view`]), which find the
+    /// surfaces its paths start on in the scene's ray tracing geometry; else by a raster of the
+    /// scene ([`orr_scene::Frame::raster_view_with`]).
     pub traced_primary: bool,
     /// Reuse of light samples at the paths' first vertices across pixels and frames; `None`
     /// draws each vertex's [`Self::primary_di_candidates`] afresh. Real-time paths that start
@@ -236,17 +230,12 @@ impl ViewLighting {
             .is_some_and(|l| l.aperture_radius > 0.0)
     }
 
-    /// An error where the reference also asks for [`Self::traced_primary`], or its lens's focus
-    /// distance is not finite and above 0 or its aperture radius not finite and at least 0.
+    /// An error where the reference's lens's focus distance is not finite and above 0 or its
+    /// aperture radius not finite and at least 0.
     pub fn check_reference(&self) -> Result<(), Error> {
         let Some(reference) = self.reference else {
             return Ok(());
         };
-        if self.traced_primary {
-            return Err(Error::Settings(
-                "the reference traces its own camera rays and takes no traced_primary",
-            ));
-        }
         if reference.lens.is_some_and(|l| {
             !l.focus_distance.is_finite()
                 || l.focus_distance <= 0.0
@@ -282,7 +271,7 @@ impl Default for ViewLighting {
             seed: 0,
             specialize: true,
             stage_passes: false,
-            traced_primary: false,
+            traced_primary: true,
             light_reuse: None,
         }
     }
@@ -365,8 +354,8 @@ pub enum TracedKind {
     Normal,
     /// Red where the traced hit lies nearer than the drawn surface by more than the first
     /// vertex's ray origin offset, green where it lies farther, magenta where the ray leaves
-    /// where the raster drew, cyan where it hits where the raster drew nothing; dark gray where
-    /// they agree.
+    /// where the G-buffer has a surface, cyan where it hits where the G-buffer has none; dark gray
+    /// where they agree.
     Disagreement,
     /// The drawn first vertex's ray toward the scene's first directional light, from the origin
     /// the paths give it, against opaque and alpha-tested geometry: white by the cosine where it
@@ -1685,7 +1674,6 @@ fn root_may(root: &PathRoot) -> u128 {
         | bit(flag(DIELECTRIC_FROST), MAY_FROST)
         | bit(root.local != GpuPtr::NULL, MAY_LOCAL)
         | bit(root.first_lights != GpuPtr::NULL, MAY_FIRST_LIGHTS)
-        | bit(root.light_flags & LIGHT_TRACED_PRIMARY != 0, MAY_TRACED)
         | bit(root.froxels != GpuPtr::NULL, MAY_FROXELS)
         | bit(root.cache_flags & CACHE_TERMINATE != 0, MAY_CACHE)
         | bit(root.cache_flags & CACHE_SPARSE != 0, MAY_SPARSE_PATHS)
@@ -1839,7 +1827,7 @@ fn support_runs(
 fn reuses_lights(lighting: &ViewLighting) -> Option<LightReuse> {
     lighting
         .light_reuse
-        .filter(|_| lighting.reference.is_none() && !lighting.traced_primary)
+        .filter(|_| lighting.reference.is_none())
 }
 
 /// Asks for the masked support kernels a view's frame with `needs` runs under `lighting`, and
@@ -1887,7 +1875,6 @@ fn predict(
         | bit(reference, MAY_REFERENCE)
         | bit(needs.frosted_glass, MAY_FROST)
         | bit(local_share(lighting) > 0.0, MAY_LOCAL)
-        | bit(lighting.traced_primary, MAY_TRACED)
         | bit(!reference, MAY_CACHE);
     // Sparse paths' update paths add the premultiplied light their view's read. The scene pass
     // between a view's asking for its pipelines and its paths makes the cache that keeps it, so
@@ -2622,10 +2609,6 @@ impl LightingKernels {
                     seed: pass.seed,
                     fed_lights: view.feedback[1 - written].tables.lights,
                     fed_entries: view.feedback[1 - written].tables.entries,
-                    traced: u32::from(lighting.traced_primary),
-                    _pad0: 0,
-                    _pad1: 0,
-                    _pad2: 0,
                 },
             );
             let [w, h] = view.local_tiles;
@@ -2740,13 +2723,7 @@ impl LightingKernels {
         let path_root = PathRoot {
             scene: pass.scene,
             view: pass.view,
-            // A view whose paths trace its camera rays hands them the G-buffer inside its
-            // raster state, which the state begins with.
-            gbuffer: if lighting.traced_primary {
-                pass.raster.cast()
-            } else {
-                pass.gbuffer
-            },
+            gbuffer: pass.gbuffer,
             set: scene.light_set(),
             cache: scene.world_cache(pass.frame),
             local: if local {
@@ -2776,11 +2753,6 @@ impl LightingKernels {
             feedback: view.feedback[written].target.store,
             local_columns: view.local_tiles[0],
             light_flags: if reference { 0 } else { LIGHT_FEEDBACK_COUNT }
-                | if lighting.traced_primary {
-                    LIGHT_TRACED_PRIMARY
-                } else {
-                    0
-                }
                 | if reference
                     && pass
                         .scene_features
@@ -3024,10 +2996,6 @@ impl LightingKernels {
             list.begin_pass("update paths", false);
         }
         if update > 0 {
-            // Update paths start on the G-buffer, which the view paths' camera rays wrote.
-            if lighting.traced_primary {
-                list.barrier(Stages::RAY, Stages::RAY, Hazards::empty());
-            }
             // Neither path_disperses nor path_layer_view can hold for an update source.
             let update_parts = SlotParts {
                 spectral: false,

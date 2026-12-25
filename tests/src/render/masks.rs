@@ -62,7 +62,6 @@ pub const BITS: &[GateBit] = bits![
     path_may::MAY_SCATTERING => "no quick scene has a medium",
     path_may::MAY_SMOKE => "no quick scene has a medium",
     path_may::MAY_SUBSURFACE,
-    path_may::MAY_TRACED => "the harness rasterizes real time's primary hits",
     path_may::MAY_UPDATE,
     path_may::MAY_VIEW,
     path_may::MAY_WALK,

@@ -16,8 +16,8 @@
 //!   ([`ProducerDesc`]), lights ([`Light`]), decals ([`Decal`]), domes ([`Dome`]) and medium
 //!   proxies ([`MediumProxy`]). [`MaterialWriter`] changes the global material table
 //!   ([`MaterialId`]).
-//! - [`ViewDesc`] is one camera rendering one scene; [`Frame::raster_view`] draws it and returns
-//!   its [`RasterView`], whose transient targets live in the view's [`ViewArena`].
+//! - [`ViewDesc`] is one camera rendering one scene; [`Frame::raster_view`] or [`Frame::traced_view`]
+//!   returns its [`RasterView`], whose transient targets live in the view's [`ViewArena`].
 //! - [`SceneRoot`] and the other `*Gpu` types are the tables as kernels read them, from the
 //!   [Slang](https://shader-slang.org/) module `orr_scene`.
 //!
@@ -25,12 +25,13 @@
 //!
 //! A frame runs in a fixed order on the render thread: [`Scenes::begin_frame`], writes
 //! through [`SceneWriter`] and [`MaterialWriter`] (from any threads), one
-//! [`Frame::update_scenes`], one [`Frame::raster_view`] per view, then [`Frame::end`].
+//! [`Frame::update_scenes`], a raster half per view, then [`Frame::end`].
 //! [`update_scenes`](Frame::update_scenes) traverses each scene's cluster DAGs once for its focus
 //! set, choosing the clusters every view culls and rasters and the ones each traced copy's BLAS
-//! holds. A view's raster half culls and draws the scene's clusters into a visibility buffer in two
-//! passes around an HZB and resolves each pixel's surface into the G-buffer that later
-//! passes read through `load_gsurface`.
+//! holds. A view's raster half finds what each pixel sees, by the view's camera rays
+//! ([`Frame::traced_view`]) or by culling and drawing the scene's clusters in two passes around an
+//! HZB, writes it into a visibility buffer, and resolves each pixel's surface into the G-buffer
+//! that later passes read through `load_gsurface`.
 //! Writers put data straight into mapped upload memory and [`update_scenes`](Frame::update_scenes)
 //! applies every write with one scatter dispatch; orr keeps no CPU copy of GPU tables. Every pass
 //! reads a scene through its [`SceneRoot`].

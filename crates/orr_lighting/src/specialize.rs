@@ -21,7 +21,6 @@ pub(crate) const MAY_REFERENCE: u128 = specialize::MAY_REFERENCE as u128;
 pub(crate) const MAY_FROST: u128 = specialize::MAY_FROST as u128;
 pub(crate) const MAY_WALK: u128 = specialize::MAY_WALK as u128;
 pub(crate) const MAY_LOCAL: u128 = specialize::MAY_LOCAL as u128;
-pub(crate) const MAY_TRACED: u128 = specialize::MAY_TRACED as u128;
 pub(crate) const MAY_EMITTER: u128 = specialize::MAY_EMITTER as u128;
 pub(crate) const MAY_FROXELS: u128 = specialize::MAY_FROXELS as u128;
 pub(crate) const MAY_CACHE: u128 = specialize::MAY_CACHE as u128;

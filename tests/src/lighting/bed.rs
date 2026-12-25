@@ -2476,7 +2476,7 @@ impl Drop for Capture {
 pub struct Bed {
     pub spec: Spec,
     pub lighting: SceneLighting,
-    /// The frames' views are ones no raster draws, for paths that trace the camera rays.
+    /// The frames' views trace their camera rays (`ViewLighting::traced_primary`).
     traced_primary: bool,
     /// The views' texture level-of-detail bias, as an upscaler's (`ViewDesc::mip_bias`).
     mip_bias: f32,
@@ -2748,7 +2748,7 @@ impl Bed {
             frame,
             last_id: 0,
             last_root: GpuPtr::NULL,
-            traced_primary: false,
+            traced_primary: true,
             mip_bias: 0.0,
             last_overlay: None,
             lights,
@@ -3538,7 +3538,7 @@ impl Bed {
             .unwrap();
         }
         let view = if self.traced_primary {
-            f.traced_view(&desc, &[], false).unwrap()
+            f.traced_view(&desc, &[], None, false).unwrap()
         } else {
             f.raster_view(&desc).unwrap()
         };
@@ -3786,7 +3786,6 @@ pub fn assert_within_noise(
 
 /// `frames` frames of `paths` on `bed` from seed `seed`.
 pub fn render_paths(bed: &mut Bed, paths: &Paths, frames: u32, seed: u32) -> Accumulated {
-    // Paths that trace the view's camera rays take a view no raster drew.
     bed.traced_primary = paths.settings.traced_primary;
     bed.accumulate(frames, seed, &mut |list, f| paths.record(list, f))
 }

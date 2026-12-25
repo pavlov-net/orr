@@ -106,10 +106,6 @@ public static const float SPARSE_ROUGHNESS = 0.5;
 // `PathRoot.light_flags`: the view dispatch counts each pixel's light feedback into the
 // scene's selection.
 [Host] public static const uint LIGHT_FEEDBACK_COUNT = 1 << 0;
-// The pipeline's paths trace the view's camera rays and their hits write its G-buffer:
-// `PathRoot.gbuffer` is the one in the view's raster state (`RasterGpu`), through whose targets
-// they write it.
-[Host] public static const uint LIGHT_TRACED_PRIMARY = 1 << 1;
 // The accumulation reference takes the environment by its paths' rays alone: its exact radiance
 // is a draw (`EnvironmentData::DRAWN`) that next-event estimation at every vertex would pay for.
 [Host] public static const uint LIGHT_ENVIRONMENT_BY_RAYS = 1 << 2;
@@ -1265,7 +1261,7 @@ public struct PathStart
     float t_max;             // m along `dir`
     float offset;            // m from the eye to `origin`
     float axis;              // cosine between `dir` and the view axis
-    uint mask;               // 0: no ray, which starts the path at the G-buffer's surface
+    uint mask;               // the ray's, with `gbuffer`; 0: no ray, which starts the path at the G-buffer's surface
     bool gbuffer;            // the ray only looks for layers before the G-buffer's surface
     Interior interior;
     float3 throughput;       // what the path carries from its start
@@ -1282,7 +1278,8 @@ public bool gbuffer_vertex(SceneRoot* s, ViewConstants* v, GBufferGpu* gbuffer, 
     float3 to_eye = v.eye_render.xyz - g.position;
     float distance = length(to_eye);
     x.view = to_eye / max(distance, 1e-30);
-    float error = max(g.raster_error, traced_error(s, g.instance));
+    // A camera ray's hit lies on the geometry that a path's other rays trace.
+    float error = gbuffer.traced != 0 ? g.raster_error : max(g.raster_error, traced_error(s, g.instance));
     // The position comes from the depth target, so it rounds at the eye's distance too.
     uint word = gbuffer.origins[pixel.y * gbuffer.extent.x + pixel.x];
     float scale = max(distance, origin_word_scale(word));
@@ -1295,7 +1292,7 @@ public bool gbuffer_vertex(SceneRoot* s, ViewConstants* v, GBufferGpu* gbuffer, 
 // `from` m along that axis. A pinhole's, of no aperture, passes through the pixel's center, which
 // the view's jittered projection puts on the point the raster samples. Draws four sampler
 // dimensions.
-public PathStart lens_start(PathRoot r, uint2 pixel, float aperture, float focus, float from, uint mask, inout Sampler rng)
+public PathStart lens_start(PathRoot r, uint2 pixel, float aperture, float focus, float from, inout Sampler rng)
 {
     ViewConstants* v = r.view;
     float2 in_pixel = rng.next2();
@@ -1310,7 +1307,6 @@ public PathStart lens_start(PathRoot r, uint2 pixel, float aperture, float focus
     start.dir = render_direction(v, view_dir);
     start.t_max = positive_infinity();
     start.axis = -view_dir.z;
-    start.mask = mask;
     start.interior = Interior();
     start.throughput = float3(1.0);
     return start;
@@ -1537,7 +1533,7 @@ public bool surface_chains(PathRoot r, GSurface g, bool drawn)
         return false;
     // The entries list the clusters of the model rays trace, which is not always the drawn one.
     InstanceGpu inst = traced_record(s, g.instance);
-    if (drawn && copy_record(s, g.instance).model != inst.model)
+    if (drawn && r.gbuffer.traced == 0 && copy_record(s, g.instance).model != inst.model)
         return false;
     ModelGpu* model = s.models + inst.model;
     // A shape mesh's sections are never ranked as casters: copies that cast keep their own

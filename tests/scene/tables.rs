@@ -145,7 +145,7 @@ fn instance_and_material_tables_read_back_as_written() {
             first: 600,
             pose: None,
             material_set: None,
-            flags: InstanceFlags::RASTER,
+            flags: InstanceFlags::RASTER | InstanceFlags::NO_CAMERA,
             rt_range: 0.0,
             animation_range: 0.0,
             user_tag: 3,
@@ -222,7 +222,7 @@ fn instance_and_material_tables_read_back_as_written() {
                 pose_index: 0,
                 rt_range: 0,
                 animation_range: 0,
-                flags: 1,
+                flags: 65,
                 page_flags: 0,
                 pose_variants: 0,
                 pose_stride: 0,
@@ -243,7 +243,7 @@ fn instance_and_material_tables_read_back_as_written() {
         );
     }
     // Zeroed when handed out; then the PTLAS kernel marks each slot seen, and traces none of
-    // the copies without the ray flag.
+    // the copies whose flags hide them from every ray.
     let untraced = SlotStateGpu {
         stable_frames: 255,
         rt_flags: 8,

@@ -6,15 +6,16 @@
 //! the lights its own pixels found. The camera orbits the square.
 //!
 //! `many-lights [--still] [--power] [--bulbs N] [--light-reuse] [--reuse-neighbors N]
-//! [--candidates N] [--stage-passes] [--extent WxH] [--frames N] [--headless] [--out file.png]`.
+//! [--candidates N] [--stage-passes] [--raster] [--extent WxH] [--frames N] [--headless]
+//! [--out file.png]`.
 //! `--power` selects lights by emitted power alone, without the feedback. `--bulbs N` hangs `N`
 //! small colored lights over the streets and dims the lamps. `--light-reuse` has the
 //! first vertices reuse light samples across pixels and frames (`ViewLighting::light_reuse`),
 //! with `N` spatial neighbors, and `--candidates N` sets how many light candidates the first
 //! vertices draw, afresh or into their reservoirs. `--stage-passes` times each light reuse kernel
-//! in a pass of its own; the last frame's GPU pass times are logged. Headless runs keep the camera
-//! still, render 480 x 270 unless `--extent` says, for 120 frames unless told otherwise, and write
-//! the last frame as a PNG.
+//! in a pass of its own; the last frame's GPU pass times are logged. `--raster` rasters the view in
+//! place of tracing its camera rays. Headless runs keep the camera still, render 480 x 270 unless
+//! `--extent` says, for 120 frames unless told otherwise, and write the last frame as a PNG.
 
 use std::time::{Duration, Instant};
 
@@ -79,6 +80,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             ..reuse
         }),
         stage_passes: options.has("--stage-passes"),
+        traced_primary: !options.has("--raster"),
         primary_di_candidates: candidates.unwrap_or(defaults.primary_di_candidates),
         ..defaults
     };

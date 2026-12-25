@@ -105,6 +105,7 @@ const STATED: &[(&str, Follows)] = &[
     ("view targets", Extent),
     ("view image", Extent),
     ("hzb", Extent),
+    ("visible clusters", Extent),
     ("depth", Extent),
     ("motion", Extent),
     ("path pipeline *", Fixed),

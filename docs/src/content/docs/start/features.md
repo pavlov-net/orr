@@ -11,18 +11,18 @@ behind each area.
 
 ## Geometry
 
-- Meshlets in a cluster LOD DAG, with two-pass HZB occlusion culling
-- Mesh shaders for large triangles and compute rasterization for small ones, writing a visibility
-  buffer
-- Cluster acceleration structures and a partitioned TLAS, so ray tracing sees the same geometric
-  detail as rasterization
+- Meshlets in a cluster LOD DAG, coarser out of sight than in view
+- Camera rays traced into a visibility buffer, through cluster acceleration structures and a
+  partitioned TLAS, so the camera and the light see the same geometry
+- A raster to turn to instead ([`ViewLighting::traced_primary`](/rust/orr_lighting/viewlighting/)):
+  two-pass HZB occlusion culling, mesh shaders for large triangles and compute for small ones
 - Opacity micromaps for alpha-tested geometry
 - GPU skinning through cluster templates,
   [Catmull-Clark subdivision](https://graphics.pixar.com/opensubdiv/) and displacement as
   tessellated clusters, and strands as linear swept spheres
 - Skeletal animation playback in [`orr_animation`](/rust/orr_animation/): clips with nested
   crossfades, two-bone IK, and pools of skinned instances posed on the GPU or CPU
-- Projected decals evaluated consistently in both rasterization and ray tracing, runtime GPU mesh
+- Projected decals that every ray sees alike, runtime GPU mesh
   edits, and procedural geometry from your own GPU code
 - Large-world precision with automatic render-origin rebasing
 

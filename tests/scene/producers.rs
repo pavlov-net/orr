@@ -172,6 +172,8 @@ struct Field {
     material: MaterialId,
     triangles: orr_gpu::Allocation<u8>,
     frame: u32,
+    /// The camera's view traces its camera rays.
+    traced: bool,
     /// Where `group` is anchored from the next frame on, and where it is now.
     anchor: DVec3,
     anchored: DVec3,
@@ -251,6 +253,7 @@ impl Field {
             material,
             triangles,
             frame: 1,
+            traced: false,
             anchor: DVec3::ZERO,
             anchored: DVec3::ZERO,
         }
@@ -287,7 +290,7 @@ impl Field {
         wait(f.end(&[]).unwrap());
     }
 
-    /// Runs one frame emitting `emits` and rasters the camera's view; `hook` runs at the
+    /// Runs one frame emitting `emits` and the camera's view; `hook` runs at the
     /// transparency point over `radiance`.
     fn frame(&mut self, emits: &[Emit], hook: Option<Hook<'_>>) -> RasterView {
         self.frame_with(emits, None, hook)
@@ -340,7 +343,11 @@ impl Field {
             Some(_) => Some(&mut draw),
             None => None,
         };
-        let view = f.raster_view_with(&desc, &[], opaque).unwrap();
+        let view = if self.traced {
+            f.traced_view(&desc, &[], opaque, false).unwrap()
+        } else {
+            f.raster_view_with(&desc, &[], opaque).unwrap()
+        };
         if let Some((radiance, hook)) = hook {
             f.transparency(&view, radiance, hook).unwrap();
         }
@@ -687,8 +694,15 @@ fn project(p: Vec3) -> (f32, Vec2) {
 
 #[test]
 fn a_drawn_entry_shows_its_hook_s_blades_among_stored_ones_with_their_words_depth_and_motion() {
+    for traced in [false, true] {
+        draw_among_stored(traced);
+    }
+}
+
+fn draw_among_stored(traced: bool) {
     let d = device();
     let mut field = Field::new(0.0);
+    field.traced = traced;
     let materials = [field.material];
     field.set(
         FIELD,
@@ -743,7 +757,7 @@ fn a_drawn_entry_shows_its_hook_s_blades_among_stored_ones_with_their_words_dept
         _pad0: 0,
         _pad1: 0,
     };
-    // The third frame's raster runs both passes, with the hook in each.
+    // The third frame culls in both passes, with the hook in each.
     let mut frame = || {
         let drawn = Drawn {
             field: blades.gpu(),
@@ -832,7 +846,11 @@ fn a_drawn_entry_shows_its_hook_s_blades_among_stored_ones_with_their_words_dept
         checked += 1;
     }
     assert!(checked > 100, "{checked} pixels checked");
-    assert_eq!(field.stats().built, 0, "entries without rays build nothing");
+    assert_eq!(
+        field.stats().built,
+        stored.count,
+        "only the stored entry meets rays"
+    );
     assert_clean();
 }
 
@@ -967,8 +985,15 @@ fn particles_are_drawn_only_at_the_transparency_point_and_traced_only_under_thei
     if !traced(true) {
         return;
     }
+    for camera_rays in [false, true] {
+        draw_particles(camera_rays);
+    }
+}
+
+fn draw_particles(camera_rays: bool) {
     let d = device();
     let mut field = Field::new(32.0);
+    field.traced = camera_rays;
     let topology = [ClusterTopology {
         vertex_count: 5,
         triangles: &BLADE,
@@ -1058,7 +1083,7 @@ fn particles_are_drawn_only_at_the_transparency_point_and_traced_only_under_thei
     let particle_entry = field.entry(PARTICLES) + 1;
     assert!(
         seen.iter().all(|s| s.raster_entry != particle_entry),
-        "particles in the raster"
+        "particles in the G-buffer"
     );
     assert!(
         seen.iter().all(|s| s.traced_entry != particle_entry),

@@ -155,17 +155,16 @@ fn the_reference_keeps_what_the_hdr_ceiling_clips() {
     assert_clean();
 }
 
-/// The paths trace a view's camera rays in place of the raster: their hits, the paths' first
-/// vertices, write the G-buffer the guides and the update paths read, and the view of a sphere on
+/// A view that traces its camera rays shows what one that rasters does: the view of a sphere on
 /// the ground under a sun and a sky, of an alpha-tested quad over it, and of the Cornell box, whose
-/// emissive quad the camera sees, comes out as the rastered one does.
+/// emissive quad the camera sees.
 #[test]
 fn traced_camera_rays_render_what_the_raster_draws() {
-    let raster = paths(ViewLighting::default());
-    let traced = paths(ViewLighting {
-        traced_primary: true,
+    let raster = paths(ViewLighting {
+        traced_primary: false,
         ..ViewLighting::default()
     });
+    let traced = paths(ViewLighting::default());
     for (scene, pre_exposure) in [
         (Analytic::SunAndGround, 1.0 / 64.0),
         (Analytic::AlphaQuad, 1.0 / 64.0),
@@ -682,16 +681,12 @@ fn bright_and_faint_directional_lights_add_up() {
 
 /// A real-time pixel's radiance target holds the half nearest its light: a diffuse floor under a
 /// sun with no disc to speak of, whose light is known, at pre-exposures that put it all over a
-/// half's step.
+/// half's step. The floor's base color is the one its G-buffer holds, 10 bits of the cube root.
 #[test]
 fn the_radiance_target_rounds_to_nearest() {
     let toward = Vec3::new(0.3, 0.8, -0.5).normalize();
-    let lit =
-        f64::from(WHITE_FLOOR_ALBEDO) / std::f64::consts::PI * 100_000.0 * f64::from(toward.y);
-    let settings = ViewLighting {
-        traced_primary: true,
-        ..ViewLighting::default()
-    };
+    let albedo = ((f64::from(WHITE_FLOOR_ALBEDO).cbrt() * 1023.0).round() / 1023.0).powi(3);
+    let lit = albedo / std::f64::consts::PI * 100_000.0 * f64::from(toward.y);
     let mut worst = 0.0f64;
     for i in 0..12 {
         let pre_exposure = 1.0 / (64.0 + 5.3 * i as f32);
@@ -702,7 +697,7 @@ fn the_radiance_target_rounds_to_nearest() {
             ..Analytic::SunAndGround.spec()
         });
         bed.set_pre_exposure(pre_exposure);
-        let image = render_paths(&mut bed, &paths(settings), 1, 1);
+        let image = render_paths(&mut bed, &paths(ViewLighting::default()), 1, 1);
         let pixel = (EXTENT[1] * 3 / 4 * EXTENT[0] + EXTENT[0] / 2) as usize;
         let want = lit * f64::from(pre_exposure);
         let step = 2f64.powi(want.log2().floor() as i32 - 10);
@@ -1018,12 +1013,13 @@ fn a_coarser_traced_cut_casts_no_self_shadow_speckle() {
         ..renderer_desc()
     };
     let mut bed = Bed::with_renderer(spec, &renderer);
-    let image = render_paths(
-        &mut bed,
-        &paths(debug(LightingDebugView::DirectOnly, 0)),
-        4,
-        1,
-    );
+    let over_raster = |view| {
+        paths(ViewLighting {
+            traced_primary: false,
+            ..debug(view, 0)
+        })
+    };
+    let image = render_paths(&mut bed, &over_raster(LightingDebugView::DirectOnly), 4, 1);
     let lit: Vec<f64> = image
         .mean
         .iter()
@@ -1037,7 +1033,7 @@ fn a_coarser_traced_cut_casts_no_self_shadow_speckle() {
         "{speckle} of {} pixels shadow themselves",
         lit.len()
     );
-    let bias_paths = paths(debug(LightingDebugView::RayOriginBias, 0));
+    let bias_paths = over_raster(LightingDebugView::RayOriginBias);
     let mut probes = OriginProbes::default();
     let center = EXTENT.map(|e| e / 2);
     let bias = bed.accumulate(1, 1, &mut |list, f| {
@@ -1627,60 +1623,6 @@ fn local_samplers_hold_every_light_their_pixels_name() {
     assert_clean();
 }
 
-/// Where the paths trace the camera rays, the local samplers run before the frame's surfaces are
-/// known and take the surfaces the last frame's camera rays met, found again along this frame's
-/// rays: past a step of the camera sideways over a floor lit by a lamp on each side, each tile
-/// shares its draws between the lamps as the raster view's tile does, which finds its surfaces in
-/// the G-buffer. A tile between the lamps draws near evenly from both, so no test of which leads.
-#[test]
-fn a_traced_views_local_samplers_follow_a_camera_step() {
-    let lamp = |x: f64| Light::Sphere {
-        position: DVec3::new(x, 0.3, 0.0),
-        radius: 0.05,
-        intensity: Vec3::splat(20.0),
-        shaping: None,
-        shadows: true,
-    };
-    let spec = Spec {
-        copies: vec![at(FLOOR, Mat3::IDENTITY, Vec3::ZERO)],
-        lights: vec![lamp(-1.5), lamp(1.5)],
-        environment: None,
-        eye: Vec3::new(0.0, 2.5, 4.0),
-        target: Vec3::ZERO,
-        fov_y: 0.8,
-        focus: None,
-    };
-    let step = Vec3::new(1.5, 0.0, 0.0);
-    let [raster, traced] = [false, true].map(|traced| {
-        let mut bed = Bed::with(spec.clone());
-        let p = paths(ViewLighting {
-            debug_view: LightingDebugView::DirectOnly,
-            traced_primary: traced,
-            ..ViewLighting::default()
-        });
-        render_paths(&mut bed, &p, 4, 1);
-        bed.follow(spec.eye + step, spec.target + step, 4, &mut |list, f| {
-            p.record(list, f);
-        });
-        tile_shares(&bed, [0, 1])
-    });
-    let lit = raster
-        .iter()
-        .filter(|t| t.iter().sum::<f64>() > 0.0)
-        .count();
-    let differ = raster
-        .iter()
-        .zip(&traced)
-        .filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| (a - b).abs() > 0.5))
-        .count();
-    assert!(lit > 0, "no raster tile draws from a lamp");
-    assert!(
-        differ <= lit / 8,
-        "{differ} of {lit} tiles share their draws between the lamps unlike the raster view's"
-    );
-    assert_clean();
-}
-
 /// The root mean square of the luminance difference of `a` and `b`.
 fn rms_difference(a: &Accumulated, b: &Accumulated) -> f64 {
     let sum: f64 = a
@@ -1690,50 +1632,6 @@ fn rms_difference(a: &Accumulated, b: &Accumulated) -> f64 {
         .map(|(p, q)| (luminance(p) - luminance(q)).powi(2))
         .sum();
     (sum / a.mean.len() as f64).sqrt()
-}
-
-/// Where the paths trace the camera rays, the first vertices, which the camera rays' hits run,
-/// draw from the local samplers too: the direct light they give agrees with the reference's, and
-/// the samplers leave less noise than the scene's selection alone.
-#[test]
-fn traced_first_vertices_draw_from_the_local_samplers() {
-    let mut bed = Bed::with(many_lights());
-    let traced = |local_light_share| {
-        paths(ViewLighting {
-            debug_view: LightingDebugView::DirectOnly,
-            traced_primary: true,
-            local_light_share,
-            ..ViewLighting::default()
-        })
-    };
-    let guided = traced(0.5);
-    let truth = render_paths(
-        &mut bed,
-        &paths(debug(LightingDebugView::DirectOnly, 1)),
-        96,
-        1,
-    );
-    let image = render_paths(&mut bed, &guided, 96, 2);
-    assert_close("image", image_mean(&image), image_mean(&truth), 0.015);
-    for (q, (g, t)) in quarter_means(&image)
-        .into_iter()
-        .zip(quarter_means(&truth))
-        .enumerate()
-    {
-        assert_close(&format!("quarter {q}"), g, t, 0.04);
-    }
-    let noise = |bed: &mut Bed, p: &Paths| {
-        let a = render_paths(bed, p, 16, 3);
-        let b = render_paths(bed, p, 16, 4);
-        rms_difference(&a, &b)
-    };
-    let with = noise(&mut bed, &guided);
-    let without = noise(&mut bed, &traced(0.0));
-    assert!(
-        with < 0.6 * without,
-        "noise {with} with the local samplers, {without} without"
-    );
-    assert_clean();
 }
 
 /// The mean of the image's bottom 16 rows: the floor in front of the particle scenes' eye.
@@ -1832,29 +1730,29 @@ fn a_particle_faded_by_its_vertex_color_looks_and_lights_as_its_material() {
     let shown = paths(ViewLighting::default());
     let nee = paths(debug(LightingDebugView::NeeOnly, 1));
     let bsdf = paths(debug(LightingDebugView::BsdfOnly, 1));
-    let measure = |set: &dyn Fn(&mut Bed)| {
-        let mut bed = Bed::with(lit.clone());
-        set(&mut bed);
-        let on = render_paths(&mut bed, &shown, 16, 1).around(shown_at, 3);
-        let mut bed = Bed::with(spec.clone());
-        set(&mut bed);
-        [
-            on,
-            floor_mean(&render_paths(&mut bed, &nee, 64, 1)),
-            floor_mean(&render_paths(&mut bed, &bsdf, 256, 1)),
-        ]
-    };
     for class in [Opacity::Particle, Opacity::Smoke] {
-        let faded = measure(&|bed| {
-            bed.set_faded_particles(&quad, look, class, [tint[0], tint[1], tint[2], fade]);
+        let beds = |spec: &Spec| {
+            let mut beds = [Bed::with(spec.clone()), Bed::with(spec.clone())];
+            beds[0].set_faded_particles(&quad, look, class, [tint[0], tint[1], tint[2], fade]);
+            beds[1].set_particles(&quad, held, class);
+            let frames = beds.iter().map(Bed::frames_begun).max().unwrap();
+            for bed in &mut beds {
+                bed.run_to(frames);
+            }
+            beds
+        };
+        let on =
+            beds(&lit).map(|mut bed| render_paths(&mut bed, &shown, 16, 1).around(shown_at, 3));
+        let mut unlit = beds(&spec);
+        let [by_nee, by_bsdf] = [(&nee, 64), (&bsdf, 256)].map(|(paths, frames)| {
+            unlit
+                .each_mut()
+                .map(|bed| floor_mean(&render_paths(bed, paths, frames, 1)))
         });
-        let material = measure(&|bed| bed.set_particles(&quad, held, class));
-        for (what, (a, b)) in ["shown", "next-event", "BSDF"]
-            .into_iter()
-            .zip(faded.into_iter().zip(material))
+        for (what, [faded, material]) in [("shown", on), ("next-event", by_nee), ("BSDF", by_bsdf)]
         {
-            assert!(b[0] > 1.0, "{class:?} {what}: {b:?}");
-            assert_close(&format!("{class:?} {what}"), a, b, 0.03);
+            assert!(material[0] > 1.0, "{class:?} {what}: {material:?}");
+            assert_close(&format!("{class:?} {what}"), faded, material, 0.03);
         }
     }
     assert_clean();
