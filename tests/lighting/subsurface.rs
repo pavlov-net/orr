@@ -14,12 +14,12 @@ use orr_lighting::{
 use orr_math::{DVec3, Mat3, Vec3};
 use orr_scene::{DirectionalLight, DiscProfile, Light};
 use tests::lighting::bed::{
-    Accumulated, BUMPY_JADE_SPHERE, Bed, COATED_JADE_SPHERE, DenseInterior, EXTENT,
-    FURNACE_RADIANCE, GLASS_PANE, Item, JADE, JADE_SLAB, JADE_SLAB_THICKNESS, JADE_SPHERE, MILK,
-    MILK_SPHERE, PANE_IOR, Paths, ROUGH_GLASS_SPHERE, ROUGH_JADE_ROUGHNESS, ROUGH_JADE_SPHERE,
-    Spec, TEXTURED_JADE_ROUGHNESS, TEXTURED_JADE_SPHERE, VERY_ROUGH_JADE_ROUGHNESS,
-    VERY_ROUGH_JADE_SPHERE, WALK_BLOCKS, WALK_FURNACE, WALK_SLABS, WALK_SPHERE, WATER_BOX,
-    WHITE_WALK_FURNACE, assert_within_noise, look, walk_block_material,
+    Accumulated, Bed, COATED_JADE_SPHERE, DenseInterior, EXTENT, FURNACE_RADIANCE, GLASS_PANE,
+    Item, JADE, JADE_SLAB, JADE_SLAB_THICKNESS, JADE_SPHERE, MILK, MILK_SPHERE, PANE_IOR, Paths,
+    ROUGH_GLASS_SPHERE, ROUGH_JADE_ROUGHNESS, ROUGH_JADE_SPHERE, Spec, TEXTURED_JADE_ROUGHNESS,
+    TEXTURED_JADE_SPHERE, TILTED_JADE_SPHERE, VERY_ROUGH_JADE_ROUGHNESS, VERY_ROUGH_JADE_SPHERE,
+    WALK_BLOCKS, WALK_FURNACE, WALK_SLABS, WALK_SPHERE, WATER_BOX, WHITE_WALK_FURNACE,
+    assert_within_noise, look, walk_block_material,
 };
 use tests::lighting::shaders::walk_probe;
 use tests::lighting::{assert_clean, device, pipeline, readback, render, run, upload};
@@ -822,7 +822,8 @@ fn rough_interiors_walk_as_the_cpu_walk_does() {
 /// the reference's walk does. A texture that halves a jade sphere's roughness takes it from past
 /// [`EXACT_ROUGHNESS`] to below it, and the walks take the light as the CPU walk does at the halved
 /// roughness. Under an even sky, the walks in a rough jade sphere whose normal map tilts its
-/// normals, and in a smooth one under a tinted coat, let out what the reference's let out.
+/// normals, and in a smooth one under a tinted coat, let out what the reference's let out. The map
+/// tilts them all alike, as a real-time walk reads its textures filtered, which flattens bumps.
 #[test]
 fn walks_meet_their_surface_with_its_inputs_there() {
     let mut paths = Paths::new(
@@ -835,7 +836,7 @@ fn walks_meet_their_surface_with_its_inputs_there() {
     let (model, roughness) = (TEXTURED_JADE_SPHERE, TEXTURED_JADE_ROUGHNESS);
     interior_matches_the_cpu_walk(&paths, model, &JADE, roughness, 1.0, &both, 0.02);
     let mut failures = Vec::new();
-    for model in [BUMPY_JADE_SPHERE, COATED_JADE_SPHERE] {
+    for model in [TILTED_JADE_SPHERE, COATED_JADE_SPHERE] {
         paths.settings.reference = None;
         paths.settings.max_bounces = 2;
         let real_time = lit_sphere(&paths, model, 1.0, Lighting::Uniform);
