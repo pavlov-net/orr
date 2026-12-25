@@ -68,7 +68,9 @@ use crate::time::FrameTime;
 use crate::transparency::TransparencyPass;
 use crate::traverse::{CutInputs, CutPipelines, CutSizes, CutStats, Cuts, PageFeedback};
 use crate::upload::{Record, scatter};
-use crate::view::{RasterView, ViewDesc, ViewHistory, ViewHistoryId, view_constants};
+use crate::view::{
+    EXPOSURE_SLOTS, RasterView, ViewDesc, ViewHistory, ViewHistoryId, view_constants,
+};
 use crate::work::{DetailTarget, Floors};
 use crate::world::{WorldPos, needs_rebase, origin_for};
 use orr_pack::AffineRows;
@@ -722,8 +724,8 @@ struct Core {
     next_frame: u64,
     completed_frame: u64,
     in_flight: VecDeque<InFlight>,
-    /// The last output list submitted on the Compute queue.
-    output: Option<TimelinePoint>,
+    /// The last two output lists submitted on the Compute queue, newest first.
+    outputs: [Option<TimelinePoint>; 2],
     stats: FrameStats,
     high_water: u64,
     /// Frames begun now time their passes exactly.
@@ -895,7 +897,7 @@ impl Scenes {
                 next_frame: 1,
                 completed_frame: 0,
                 in_flight: VecDeque::new(),
-                output: None,
+                outputs: [None; 2],
                 stats: FrameStats::default(),
                 high_water: 0,
                 exact_timing: false,
@@ -1659,10 +1661,12 @@ impl Scenes {
 
     /// History for one persistent camera.
     pub fn create_view_history(&mut self) -> Result<ViewHistoryId> {
-        let exposure =
-            self.device
-                .gpu_malloc::<ExposureState>(MemoryKind::DeviceLocal, 2, "exposure")?;
-        // Both slots start with pre-exposure 1 and `initialized` 0.
+        let exposure = self.device.gpu_malloc::<ExposureState>(
+            MemoryKind::DeviceLocal,
+            EXPOSURE_SLOTS,
+            "exposure",
+        )?;
+        // Every slot starts with pre-exposure 1 and `initialized` 0.
         let base = exposure.gpu().address().0;
         let words = (size_of::<ExposureState>() / 4) as u32;
         let one = 1.0f32.to_bits();
@@ -1670,7 +1674,7 @@ impl Scenes {
             .global
             .get_mut()
             .unwrap()
-            .extend((0..2u64).flat_map(|slot| {
+            .extend((0..EXPOSURE_SLOTS).flat_map(|slot| {
                 let at = base + slot * size_of::<ExposureState>() as u64;
                 [
                     Record::fill(0, at, 2, one),
@@ -1683,7 +1687,8 @@ impl Scenes {
             u64::from(self.core.fif),
             "visible cluster readback",
         )?;
-        let history = ViewHistory::new(exposure, arena, readback);
+        let delayed = overlaps_paths(&self.device);
+        let history = ViewHistory::new(exposure, delayed, arena, readback);
         Ok(ViewHistoryId(insert(&mut self.core.histories, history)))
     }
 
@@ -1966,7 +1971,7 @@ impl Scenes {
             settled,
             core.memory.scale() > 1.0,
             pixels,
-            core.output,
+            core.outputs[0],
             &self.loading,
             &mut apply,
         )?);
@@ -2048,6 +2053,7 @@ impl Scenes {
             output: None,
             submits: Vec::new(),
             after_output: None,
+            exclusive: false,
             updated: false,
             cpu: vec![("begin_frame", now - started)],
             step_start: now,
@@ -2332,6 +2338,22 @@ impl Core {
     }
 }
 
+/// Whether a frame's output list may run beside the paths of the next frame's view. Its short
+/// passes need priority over those paths, which otherwise hold them up on some frames and not on
+/// others, and frames finish unevenly.
+fn overlaps_paths(device: &Device) -> bool {
+    device.caps().occupancy_priority && device.queue(QueueKind::Compute).is_some()
+}
+
+/// How a view finds what its camera sees.
+#[derive(Clone, Copy)]
+enum ViewKind {
+    /// By culling and raster.
+    Drawn,
+    /// By its paths' camera rays, `overlaps` as [`Frame::traced_view`] takes it.
+    Traced { overlaps: bool },
+}
+
 /// One frame, from [`begin_frame`](Scenes::begin_frame) to [`end`](Frame::end). Steps run in the
 /// fixed order: writes, then [`update_scenes`](Frame::update_scenes), then views, then
 /// [`end`](Frame::end).
@@ -2355,6 +2377,8 @@ pub struct Frame<'a> {
     /// The previous frame's output submit, which the frame's render work after
     /// [`update_scenes`](Frame::update_scenes) waits for.
     after_output: Option<TimelinePoint>,
+    /// The list holds work that must wait for [`Self::after_output`].
+    exclusive: bool,
     updated: bool,
     cpu: Vec<(&'static str, Duration)>,
     step_start: Instant,
@@ -2808,7 +2832,7 @@ impl<'a> Frame<'a> {
                 patches: t.patches.gpu(),
                 producer_state: t.producer_state.gpu(),
                 tess_state: t.tess_state.gpu(),
-                sky_stats: t.sky_stats.gpu(),
+                sky_stats: t.sky_stats.gpu().offset(self.id % 2),
                 interior: t.interior.gpu(),
                 environment: cpu.environment.unwrap_or(0),
                 medium: cpu.medium.unwrap_or(0),
@@ -3359,7 +3383,7 @@ impl<'a> Frame<'a> {
     /// the scene update so it overlaps that work, and has the rest of the frame's render
     /// work, which overwrites the targets the output passes read, wait for it.
     fn overlap_output(&mut self) -> Result<()> {
-        let Some(previous) = self.core.output.filter(|p| !self.device.is_complete(*p)) else {
+        let Some(previous) = self.core.outputs[0].filter(|p| !self.device.is_complete(*p)) else {
             return Ok(());
         };
         let _zone = orr_gpu::zone!("submit scene update");
@@ -3372,6 +3396,36 @@ impl<'a> Frame<'a> {
         Ok(())
     }
 
+    /// Submits the render work recorded so far to run beside the previous frame's output list,
+    /// and has what follows wait for that list. Call it where a view [`Self::traced_view`] made
+    /// to overlap comes to write what that list reads. Does nothing where the list has completed
+    /// or work recorded since the scene update must wait for it.
+    pub fn overlap_views(&mut self) -> Result<()> {
+        if self.exclusive || self.after_output.is_none() {
+            return Ok(());
+        }
+        let _zone = orr_gpu::zone!("submit overlapping views");
+        let render = self.device.queue(QueueKind::Render).expect("render queue");
+        let list = self.list.take().expect("frame list");
+        let mut waits = std::mem::take(&mut self.loading);
+        // The last render that used this one's copies of the shared targets.
+        waits.extend(self.core.outputs[1]);
+        self.submits.push(render.submit(vec![list], &waits)?);
+        self.core.mounts.submitted(self.id);
+        self.list = Some(frame_list(render, self.core.exact_timing)?);
+        self.exclusive = true;
+        Ok(())
+    }
+
+    /// Whether [`Self::output_list`] may run beside the paths of the next frame's view, as it may on
+    /// a device with a Compute queue and
+    /// [`Caps::occupancy_priority`](orr_gpu::Caps::occupancy_priority). Every view's radiance is
+    /// then stored at the pre-exposure the render two before it left
+    /// ([`exposure_slot`](crate::view::ViewConstants::exposure_slot)).
+    pub fn output_overlaps_paths(&self) -> bool {
+        overlaps_paths(self.device)
+    }
+
     fn ensure_updated(&mut self) -> Result<()> {
         if !self.updated {
             self.update_scenes(&mut |_| {})?;
@@ -3381,16 +3435,20 @@ impl<'a> Frame<'a> {
 
     /// The frame's command list on the Render queue, for the steps after
     /// [`update_scenes`](Frame::update_scenes) (views, lighting, UI); runs
-    /// [`update_scenes`](Frame::update_scenes) first when the consumer did not.
+    /// [`update_scenes`](Frame::update_scenes) first when the consumer did not. What is recorded
+    /// into it runs after the previous frame's [`Frame::output_list`].
     pub fn list(&mut self) -> Result<&mut CommandList<'a>> {
         self.ensure_updated()?;
+        self.exclusive = true;
         Ok(self.list.as_mut().expect("frame list"))
     }
 
     /// The list for ray reconstruction and the output passes after it: compute work only.
     /// On a device with a Compute queue it records there and runs after everything in
     /// [`Frame::list`], whatever the recording order, overlapping the next frame's
-    /// [`update_scenes`](Frame::update_scenes); without one it is [`Frame::list`].
+    /// [`update_scenes`](Frame::update_scenes) and, where [`Self::output_overlaps_paths`] and
+    /// [`Self::traced_view`] made its first view to overlap, that view's paths; without one it is
+    /// [`Frame::list`].
     pub fn output_list(&mut self) -> Result<&mut CommandList<'a>> {
         self.ensure_updated()?;
         let Some(compute) = self.device.queue(QueueKind::Compute) else {
@@ -3407,12 +3465,13 @@ impl<'a> Frame<'a> {
         self.output.is_some()
     }
 
-    /// Starts the exposure state of view `history` over at `start`, in both slots. Call it
+    /// Starts the exposure state of view `history` over at `start`, in every slot. Call it
     /// before the view's [`Self::raster_view`] of this frame, which then reads it. `start`
     /// replaces [`prev_pre_exposure`](ExposureState::prev_pre_exposure) too, so a history in
     /// pre-exposed units cannot rescale across the restart and has to start over on the same frame.
     pub fn restart_exposure(&mut self, history: ViewHistoryId, start: ExposureState) -> Result<()> {
         self.ensure_updated()?;
+        self.exclusive = true;
         let history = self
             .core
             .histories
@@ -3420,7 +3479,7 @@ impl<'a> Frame<'a> {
             .and_then(Option::as_ref)
             .ok_or(Error::UnknownViewHistory(history))?;
         let window = &self.core.windows[self.window];
-        let source = window.put(self.device, &[start; 2])?;
+        let source = window.put(self.device, &[start; EXPOSURE_SLOTS as usize])?;
         let list = self.list.as_mut().expect("frame list");
         list.barrier(Stages::ALL, Stages::TRANSFER, Hazards::empty());
         list.copy(
@@ -3552,7 +3611,7 @@ impl<'a> Frame<'a> {
         requests: &[ArenaRequest],
         opaque: Option<&mut OpaqueHook<'_>>,
     ) -> Result<RasterView> {
-        self.view_with(view, requests, opaque, false)
+        self.view_with(view, requests, opaque, ViewKind::Drawn)
     }
 
     /// A view whose paths trace its camera rays in place of the raster: the view's targets and
@@ -3560,12 +3619,20 @@ impl<'a> Frame<'a> {
     /// resolved. The hits of the camera rays write the G-buffer, each pixel's visibility word
     /// naming an entry of its own in the visible clusters, and [`Self::finish_traced_view`]
     /// follows the paths. The scene's drawn producer entries are not seen.
+    ///
+    /// With `overlaps`, the view's output passes read nothing it writes before
+    /// [`ViewStep::Guides`] but arena targets, and [`Self::overlap_views`] follows its last step
+    /// before that one: where [`Self::output_overlaps_paths`], those steps may run beside the output
+    /// passes of the frame before. They wait for those passes in a frame that made a view or took
+    /// [`Self::list`] before. The view holds a second copy of the arena targets that ray
+    /// reconstruction reads, and its targets share less memory.
     pub fn traced_view(
         &mut self,
         view: &ViewDesc,
         requests: &[ArenaRequest],
+        overlaps: bool,
     ) -> Result<RasterView> {
-        self.view_with(view, requests, None, true)
+        self.view_with(view, requests, None, ViewKind::Traced { overlaps })
     }
 
     /// After the paths of a view [`Self::traced_view`] made this frame: the HZB from the depths
@@ -3597,9 +3664,13 @@ impl<'a> Frame<'a> {
         view: &ViewDesc,
         requests: &[ArenaRequest],
         opaque: Option<&mut OpaqueHook<'_>>,
-        traced: bool,
+        kind: ViewKind,
     ) -> Result<RasterView> {
         self.ensure_updated()?;
+        let traced = matches!(kind, ViewKind::Traced { .. });
+        let overlaps =
+            overlaps_paths(self.device) && matches!(kind, ViewKind::Traced { overlaps: true });
+        self.exclusive |= !overlaps;
         let _zone = orr_gpu::zone!("raster_view");
         if !self.listed.contains(&view.scene) {
             return Err(Error::NotListed(view.scene));
@@ -3613,7 +3684,7 @@ impl<'a> Frame<'a> {
             (cpu.origin_cell, first.unwrap_or(view.position))
         };
         let root = scene.tables.root.gpu();
-        let sky_stats = scene.tables.sky_stats.gpu();
+        let sky_stats = scene.tables.sky_stats.gpu().offset(self.id % 2);
         let focus = WorldPos::new(focus, core.cell_log2)
             .relative_to(
                 WorldPos {
@@ -3678,7 +3749,9 @@ impl<'a> Frame<'a> {
         let list = self.list.as_mut().expect("frame list");
         let mut all = ViewTargets::requests(&sizes);
         all.extend_from_slice(requests);
-        history.arena.layout(&all, list)?;
+        // The output passes of a render laid out otherwise may read the depth and motion targets,
+        // which the view keeps across layouts.
+        self.exclusive |= history.arena.layout(&all, overlaps, list)?;
         let produced = producers.iter().map(|&(_, n)| u64::from(n)).sum();
         let pixels = u64::from(view.render_extent.x) * u64::from(view.render_extent.y);
         let visible = sized.1.visible(&sized.0, produced, pixels);
@@ -3989,7 +4062,7 @@ impl<'a> Frame<'a> {
                 .expect("compute queue");
             let point = compute.submit(vec![output], &points[points.len() - 1..])?;
             points.push(point);
-            self.core.output = Some(point);
+            self.core.outputs = [Some(point), self.core.outputs[0]];
         }
         self.core
             .preprocess
