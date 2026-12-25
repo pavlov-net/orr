@@ -526,27 +526,24 @@ public bool left_light(PathRoot r, uint slot)
 // the frame has no froxels, which otherwise hold the ray's segment as media apply composes it, and
 // its first vertex takes the interiors on (HOT_INTERIOR_HELD). A path behind marks its offset word for
 // its first vertex, which takes no medium along the camera ray: what lies before the surface, its
-// layers and their interiors' media, is the layer chain's to weigh. The callable a camera inside an
-// interior, and a frosted pixel's second path, start with.
+// layers and their interiors' media, is the layer chain's to weigh. Only a frosted-glass pass's
+// paths (MAY_FROST) and update paths (MAY_UPDATE) may start behind.
 public bool path_eye_interior<S : ISurfaces>(PathRoot r, uint slot, bool behind)
 {
     uint2 pixel = slot_pixel(r, slot);
     uint4* cold = path_cold(r, slot);
     store_coherent(cold + interior_list_words(), uint4(0));
     Interior interior = Interior(r.layers[pixel.y * r.gbuffer.extent.x + pixel.x].near_interior);
-    if (behind)
+    PathWords at = path_hot(r, slot);
+    if (may_any(MAY_FROST | MAY_UPDATE) && behind)
     {
         PathStart start = pinhole_start(r.view, r.gbuffer, pixel, true);
         if (isfinite(start.t_max))
             surface_crossings<S>(r.scene, r.view, start.origin, start.dir, start.t_max, interior);
-    }
-    store_interior(r.scene, cold, interior);
-    PathWords at = path_hot(r, slot);
-    if (behind)
-    {
         uint4 w2 = load_coherent(at + 2);
         store_coherent(at + 2, uint4(w2.xy, 1, w2.w));
     }
+    store_interior(r.scene, cold, interior);
     uint4 w0 = load_coherent(at);
     bool carries = interior.count > 0 && !has_froxels(r);
     uint flags = w0.w & ~(HOT_INTERIOR | HOT_INTERIOR_HELD);
@@ -777,7 +774,7 @@ struct OnLayer : IVertexKind
 
     override LayerPast meet(PathRoot r, uint4* cold, bool inside, float3 dir, bool light, BsdfSample s)
     {
-        bool crosses = crosses_interior(r.scene, l.section);
+        bool crosses = may(MAY_INTERIORS) && crosses_interior(r.scene, l.section);
         LayerPast past;
         // Normals keep the material's front side, which `front` says the path is on.
         past.light = crosses && light && (dot(dir, l.x.surface.geometric_normal) > 0.0) != l.front;
@@ -1428,12 +1425,12 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     bool holds = on.diffuses() && owns && !bent && !straight_on && caustics_hold_light(r.caustics);
     bool reads = holds && counted;
     bool gathers = holds && path_gathered(r, counted);
-    bool places = may2(MAY2_MANIFOLDS) && reads && !gathers && !(may(MAY_REFERENCE) && r.caustics.mode == CAUSTICS_MAP) && path_manifolds(r);
+    bool places = may2(MAY2_MANIFOLDS) && reads && !gathers && !maps_photons(r.caustics) && path_manifolds(r);
     if (gathers || places)
     {
         GatherCall gather = gather_call(x, b.diffuse_reflection(), thin_walled(g) ? b.diffuse_transmission() : float3(0.0), throughput, gathers ? cone.x : -cone.x, rng);
         // The reference's map evaluates the vertex's BSDF per photon, in a callable of its own.
-        if (may(MAY_REFERENCE) && r.caustics.mode == CAUSTICS_MAP)
+        if (maps_photons(r.caustics))
         {
             gathers = false;
             float exterior;
@@ -1993,7 +1990,7 @@ public void path_disperse(PathRoot r, uint slot, inout DisperseCall c)
     uint4* words = path_spectral(r, slot);
     PathSpectral p = load_spectral(words);
     // Only a view's raygen starts a path that may split, which it does once at most.
-    bool splits = (c.flags & DISPERSE_REFRACTS) != 0 && p.splits;
+    bool splits = may(MAY_VIEW) && (c.flags & DISPERSE_REFRACTS) != 0 && p.splits;
     Wavelengths w = sample_wavelengths(p.sample);
     float3 directions[3] = { float3(0.0), float3(0.0), float3(0.0) };
     for (uint k = 1; k < WAVELENGTHS; k++)
@@ -2387,11 +2384,11 @@ public void path_deposit(PathRoot r, uint slot, bool owned)
     bool seen = true;
     if (may2(MAY2_MANIFOLDS) && owned)
     {
-        if (c.mode != CAUSTICS_MAP)
+        if (!maps_photons(c))
             grid_arrival(c, n, flux, u);
         return;
     }
-    if (c.mode == CAUSTICS_MAP)
+    if (maps_photons(c))
         map_deposit(c, position, n, flux, oct_decode_snorm16(b.z));
     else
         seen = grid_deposit(c, r.scene, position, n, flux, u);
@@ -3083,6 +3080,9 @@ public void path_medium_vertex<M : IMedium>(PathRoot r, uint slot, inout uint4 w
         kind &= ~MEDIUM_BENT;
         walk = path_manifold(r, slot);
     }
+    // Where no interior scatters, only the linked medium has a vertex.
+    if (!may(MAY_SCATTERING))
+        kind = MEDIUM_LINKED;
     uint4 w1;
     uint4 w0 = start_words(at, walk, bent, w1);
     uint flags = w0.w;
@@ -3090,7 +3090,7 @@ public void path_medium_vertex<M : IMedium>(PathRoot r, uint slot, inout uint4 w
     flags &= ~(HOT_RAY | HOT_SHADOW | HOT_SHADOW_FAR | HOT_CAMERA | HOT_MEDIUM | HOT_DIFFUSE | HOT_WINDOW | HOT_ANY_SIDE);
     uint2 pixel = slot_pixel(r, slot);
     // Only an interior's dense walk stops at its cap.
-    bool capped = may(MAY_SCATTERING) && kind == MEDIUM_CAPPED;
+    bool capped = kind == MEDIUM_CAPPED;
     bool walked = capped || words.w != 0;
     float3 dir = oct_decode_snorm16(w1.x);
     float3 point = asfloat(w0.xyz) + (capped ? float3(0.0) : dir * asfloat(word));
@@ -3127,7 +3127,7 @@ public void path_medium_vertex<M : IMedium>(PathRoot r, uint slot, inout uint4 w
         store_coherent(at, uint4(w0.xyz, hot_flags(flags, rng.dimension)));
         return;
     }
-    bool inside = (flags & HOT_INTERIOR) != 0;
+    bool inside = may(MAY_SCATTERING) && (flags & HOT_INTERIOR) != 0;
     float3 sigma = float3(0.0);
     // The interior the vertex's light lies in: past the surface, the one outside the walk's.
     uint beyond = MATERIAL_NONE;
@@ -3797,7 +3797,7 @@ uint path_exit_vertex<M : IMedium>(PathRoot r, uint slot, PathWords at, PathVert
     {
         gather.front.xyz = asuint(throughput * toward_normal * PI);
         // The reference's map evaluates the exit's lobe per photon, in a callable of its own.
-        if (may(MAY_REFERENCE) && r.caustics.mode == CAUSTICS_MAP)
+        if (maps_photons(r.caustics))
         {
             gathers = false;
             call_map_gather(map_gather_call(gather, g.bsdf, x, 1.0, true, false, throughput));
@@ -4502,45 +4502,47 @@ public bool path_front<M : IMedium>(PathRoot r, uint slot, float t, uint mask, b
     uint4 w1 = load_coherent(at + 1);
     float4 w3 = asfloat(load_coherent(at + 3));
     uint flags = w0.w;
-    bool inside = may(MAY_INTERIORS) && (flags & HOT_INTERIOR) != 0;
-    float3 sigma_t = float3(0.0);
-    float end = t;
-    bool drawn = false;
-    if (inside)
-    {
-        uint4* cold = path_cold(r, slot);
-        sigma_t = interior_sigma(cold);
-        if (may(MAY_SCATTERING) && view && any(asfloat(load_coherent(cold + cold_scatter_word())).xyz > 0.0))
-        {
-            drawn = true;
-            float span = inside_length(at, oct_decode_snorm16(w1.x), t);
-            Sampler rng = path_sampler(r, slot_pixel(r, slot));
-            rng.dimension = flags >> HOT_DIMENSION_SHIFT;
-            float sampled = free_flight(sigma_t, rng);
-            if (sampled < span)
-                end = max(sampled - (span - t), 0.0);
-        }
-    }
     float3 origin = asfloat(w0.xyz);
     float3 dir = oct_decode_snorm16(w1.x);
-    ModeCounts mode = mode_counts(r);
-    // A ray ideal windows passed on measures the light from where its vertex left.
-    float3 from = origin;
-    if (may2(MAY2_THIN_DIELECTRICS) && (flags & HOT_WINDOW) != 0)
-        from = asfloat(load_coherent(path_cold(r, slot) + cold_from_word()).xyz);
-    float run = halves(w1.w).y;
-    // A ray whose vertex's next-event estimation took the lights meets what light sampling draws
-    // for nothing.
-    bool lit = may(MAY_SCATTERING) && w3.w == PDF_LIT;
-    bool adds = mode.count_bsdf && (flags & HOT_COUNTED) != 0;
-    // Past chain vertices the photons own what light sampling draws.
-    float3 own = float3(lit ? 0.0 : 1.0);
-    if (path_caustics(r) && adds && !lit)
-        own = load_chain(path_chain(r, slot), false).owned();
+    // Only walks through solid glass decide a ray's lights in rounds.
+    lights_only = may(MAY_LOCAL_LIGHTS) && may2(MAY2_MANIFOLDS) && lights_only;
     float4 layers = float4(0.0);
     LayerCover cover = uncovered();
-    if (mask != 0)
+    if (may_any(MAY_PARTICLES | MAY_LOCAL_LIGHTS) && mask != 0)
     {
+        bool inside = may(MAY_INTERIORS) && (flags & HOT_INTERIOR) != 0;
+        float3 sigma_t = float3(0.0);
+        float end = t;
+        bool drawn = false;
+        if (inside)
+        {
+            uint4* cold = path_cold(r, slot);
+            sigma_t = interior_sigma(cold);
+            if (may(MAY_SCATTERING) && view && any(asfloat(load_coherent(cold + cold_scatter_word())).xyz > 0.0))
+            {
+                drawn = true;
+                float span = inside_length(at, oct_decode_snorm16(w1.x), t);
+                Sampler rng = path_sampler(r, slot_pixel(r, slot));
+                rng.dimension = flags >> HOT_DIMENSION_SHIFT;
+                float sampled = free_flight(sigma_t, rng);
+                if (sampled < span)
+                    end = max(sampled - (span - t), 0.0);
+            }
+        }
+        ModeCounts mode = mode_counts(r);
+        // A ray ideal windows passed on measures the light from where its vertex left.
+        float3 from = origin;
+        if (may2(MAY2_THIN_DIELECTRICS) && (flags & HOT_WINDOW) != 0)
+            from = asfloat(load_coherent(path_cold(r, slot) + cold_from_word()).xyz);
+        float run = halves(w1.w).y;
+        // A ray whose vertex's next-event estimation took the lights meets what light sampling draws
+        // for nothing.
+        bool lit = may(MAY_SCATTERING) && w3.w == PDF_LIT;
+        bool adds = mode.count_bsdf && (flags & HOT_COUNTED) != 0;
+        // Past chain vertices the photons own what light sampling draws.
+        float3 own = float3(lit ? 0.0 : 1.0);
+        if (path_caustics(r) && adds && !lit)
+            own = load_chain(path_chain(r, slot), false).owned();
         float density = w3.w;
         bool tracked = false;
         uint4* owned = nullptr;
@@ -4563,13 +4565,13 @@ public bool path_front<M : IMedium>(PathRoot r, uint slot, float t, uint mask, b
         LocalLights* local = nullptr;
         if (may(MAY_LOCAL) && ran_local(run))
             local = pixel_local_lights(r, slot_pixel(r, slot));
-        PathEmission pe = { r.scene, r.set, local, origin, dir, from, left_normal(flags, w1), mode.one_technique ? 0.0 : density, abs(run), end, own, adds, tracked, owned, decided.x, decided.y, may(MAY_LOCAL_LIGHTS) && lights_only };
+        PathEmission pe = { r.scene, r.set, local, origin, dir, from, left_normal(flags, w1), mode.one_technique ? 0.0 : density, abs(run), end, own, adds, tracked, owned, decided.x, decided.y, lights_only };
         FrontLayers<M> f = { pe, r.scene.medium, inside, drawn, sigma_t, at };
         trace_resolve_translucent(scene_traced(r.scene), path_ray(origin, dir, end), mask, RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, f, PARTICLE_CANDIDATES, layers, cover);
     }
     float3 throughput = hot_throughput(w1);
     w3.xyz += throughput * layers.rgb;
-    if (may(MAY_LOCAL_LIGHTS) && lights_only)
+    if (lights_only)
     {
         store_coherent(at + 3, asuint(w3));
         add_replayed(r, slot, throughput * layers.rgb);
@@ -4577,7 +4579,7 @@ public bool path_front<M : IMedium>(PathRoot r, uint slot, float t, uint mask, b
     }
     if (may2(MAY2_SPARSE_PATHS) && march == MARCH_TRANSMIT)
         throughput *= medium_transmittance<M>(r.scene.medium, origin, dir, t);
-    else if (march != MARCH_NONE)
+    else if (may(MAY_MEDIUM) && march != MARCH_NONE)
     {
         // The march's jitter is the first draw of the hit's vertex, which takes none of the medium.
         Sampler rng = path_sampler(r, slot_pixel(r, slot));

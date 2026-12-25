@@ -2443,6 +2443,7 @@ fn specialized_pipelines_light_a_scene_by_its_dome() {
         &Gate {
             what: "the furnace under a dome",
             held: &[u128::from(MAY_VIEW) | domes],
+            ruled_out: 0,
             bed: &dome_furnace,
             setup: &|_, _| Box::new(()),
             settings: ViewLighting {

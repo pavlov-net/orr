@@ -187,9 +187,9 @@ fn gates() -> Vec<Row> {
             real_time,
         ),
         row(
-            "frosted slab",
+            "frosted slab's edge",
             &[view | u128::from(MAY_FROST)],
-            || Bed::with(glass_scene("frosted")),
+            || Bed::with(glass_scene("frosted edge")),
             |bed, paths| {
                 paths.frost_guide = Some(FrostGuide::new(0.25));
                 dim(bed, paths)
@@ -393,6 +393,19 @@ fn gates() -> Vec<Row> {
             dim,
             real_time,
         ),
+        row(
+            "the caustics of the reference's photon map alone",
+            &[
+                view | u128::from(MAY_REFERENCE | MAY_DEBUG | MAY_CAUSTICS),
+                u128::from(MAY_PHOTON | MAY_REFERENCE),
+            ],
+            || Bed::with(glass_scene("lens")),
+            dim,
+            ViewLighting {
+                debug_view: LightingDebugView::Caustics,
+                ..reference(4)
+            },
+        ),
     ]
 }
 
@@ -404,6 +417,7 @@ fn gate_rows(run: std::ops::Range<usize>) {
             &Gate {
                 what: row.what,
                 held: &row.held,
+                ruled_out: 0,
                 bed: &row.bed,
                 setup: &row.setup,
                 settings: row.settings,
@@ -439,8 +453,8 @@ fn specialized_pipelines_launch_the_paths_the_general_one_does_through_producer_
     gate_rows(20..26);
 }
 
-/// As above, from light reuse's first lights, under sparse paths, on strands of hair, and in any
-/// row past them.
+/// As above, from light reuse's first lights, under sparse paths, on strands of hair, in a debug
+/// view of the caustics, and in any row past them.
 #[test]
 fn specialized_pipelines_launch_the_paths_the_general_one_does_under_sparse_paths() {
     gate_rows(26..gates().len());

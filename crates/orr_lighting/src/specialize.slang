@@ -47,7 +47,8 @@ static const uint path_may = 0xffffffffu;
 /// The root may ask for a debug view: `PathRoot.mode` is not PATH_FULL, or
 /// DIELECTRIC_DEBUG_LAYER is set.
 [Host] public static const uint MAY_DEBUG = 1 << 7;
-/// The root may ask for the accumulation reference (DIELECTRIC_REFERENCE).
+/// The root may ask for the accumulation reference (DIELECTRIC_REFERENCE), whose photons may land
+/// in its photon map (CAUSTICS_MAP).
 [Host] public static const uint MAY_REFERENCE = 1 << 8;
 /// The root may ask for a second pass for the frosted-glass term (DIELECTRIC_FROST).
 [Host] public static const uint MAY_FROST = 1 << 9;
