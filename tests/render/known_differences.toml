@@ -95,3 +95,50 @@ image by an HDR-FLIP p99 of 0.20, less its noise, as orr's does. The figures are
 "tile 5,6" = [0.0137, 0.0134, 0.0128]
 "tile 4,7" = [0.0128, 0.0117, 0.0092]
 "tile 5,7" = [0.0110, 0.0101, 0.0083]
+
+[[difference]]
+scene = "materials/film"
+renderer = "Cycles, Blender 5.4.0 Alpha"
+reason = """
+OpenPBR layers a dielectric over its base by the light each color channel has left, and says a thin
+film only moves light between reflection and transmission, so that a white base returns all the light
+under any film (its white furnace test). Cycles darkens the base in all three channels by the
+reflectance of the brightest one (closure_layer_albedo), so a film that reflects one color darkens
+the base in the others. A path tracing model of the scene, run once with Cycles' layering and once
+with the spec's, and using nothing of orr, predicts orr's error on these tiles, over the red spheres,
+within 0.5%. Its two images differ by an HDR-FLIP p99 of 0.097, most of it over the dark spheres. The
+figures are orr's, measured at 1024 frames.
+"""
+
+[difference.expected]
+"HDR-FLIP p99" = 0.104
+"tile 5,1" = [0.0261, 0.0054, 0.0002]
+"tile 6,1" = [0.0365, 0.0064, 0.0013]
+"tile 6,2" = [0.0321, 0.0098, 0.0039]
+"tile 5,3" = [0.0159, 0.0054, 0.0021]
+"tile 6,3" = [0.0347, 0.0060, 0.0037]
+"tile 5,4" = [0.0148, 0.0051, 0.0051]
+"tile 6,4" = [0.0245, 0.0061, 0.0060]
+"tile 6,5" = [0.0220, 0.0061, 0.0047]
+"tile 5,6" = [0.0111, 0.0037, 0.0024]
+"tile 6,6" = [0.0161, 0.0047, 0.0032]
+
+[[difference]]
+scene = "materials/fuzz"
+renderer = "Cycles, Blender 5.4.0 Alpha"
+reason = """
+The velvet's base is a dielectric of roughness 1. OpenPBR asks for the light that scatters more than
+once between its microfacets, leaves the scheme open, and calls Heitz et al.'s microsurface random
+walk fully accurate. Cycles scales the single-scattering lobe by a factor built from an average
+Fresnel reflectance, which returns less than the walk. orr's lobe is fitted to the walk
+(openpbr_ref::microsurface). A path tracing model of the scene, run once with Cycles' factor and
+once with the walk, and using nothing of orr, predicts orr's error on these tiles, over the velvet
+spheres, within 0.6%. The figures are orr's, measured at 1024 frames.
+"""
+
+[difference.expected]
+"tile 1,1" = [0.0301, 0.0314, 0.0229]
+"tile 1,2" = [0.0111, 0.0116, 0.0084]
+"tile 1,3" = [0.0124, 0.0128, 0.0096]
+"tile 1,4" = [0.0138, 0.0146, 0.0097]
+"tile 1,6" = [0.0148, 0.0155, 0.0108]
