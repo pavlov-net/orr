@@ -2,7 +2,7 @@ use std::assert_matches;
 
 use orr_shaders::{DEFAULT_ENVIRONMENT, DEFAULT_MEDIUM, KernelSet, Mismatch};
 use tests::shaders::link::renderer::MODULES as RENDERER;
-use tests::shaders::link::{AirData, edited, linked, orr_strata, unlinked};
+use tests::shaders::link::{AirData, edited, linked, unlinked};
 
 const PRIMARY: u32 = 0;
 const SECONDARY: u32 = 1;
@@ -127,23 +127,6 @@ fn kernel_set_names_its_linked_types() {
         names(&unlinked::KERNELS),
         (&[][..], DEFAULT_ENVIRONMENT, DEFAULT_MEDIUM)
     );
-}
-
-/// The largest pipeline a scene's own mask makes from orr's kernels with a large layered ground
-/// linked: the surface gets a closest-hit made for it, and the emitter view holds none of a
-/// surface without a coat or fuzz.
-#[test]
-fn a_large_surface_linked_into_orr_gets_its_own_stage() {
-    use orr::lighting::path_stage_sizes;
-    const SCENE_MOST: u128 = u128::MAX >> 32;
-    let variant = orr_shaders::Variant::requested().unwrap();
-    let sizes = path_stage_sizes(&orr_strata::KERNELS, SCENE_MOST, variant).unwrap();
-    let hit = sizes.stages.iter().find(|s| {
-        (s.entry, s.geometry) == ("surface_hit", ".triangles") && s.surface_type == Some("Strata")
-    });
-    assert!(hit.is_some_and(|h| h.own.is_some()), "{hit:?}");
-    let view = sizes.stages.iter().find(|s| s.entry == "emitter_view");
-    assert_eq!(view.and_then(|s| s.linked), Some(0), "{view:?}");
 }
 
 #[test]

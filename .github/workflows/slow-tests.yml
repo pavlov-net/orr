@@ -1,7 +1,8 @@
 name: slow tests
 
-# Tests that check CPU references and take minutes each. Most changes rerun them, as they depend on
-# much of orr, and few can break them, so they run each night and not on every push.
+# Tests that take minutes each: those that check CPU references, and those that compile every kernel to
+# SPIR-V, which otherwise only a program on a GPU does for most. Most changes rerun them, as they
+# depend on much of orr, and few can break them, so they run each night and not on every push.
 on:
   schedule:
     - cron: "17 9 * * *"
