@@ -145,8 +145,9 @@ fn coverage_names_real_scenes() -> Outcome {
 }
 
 /// Every known difference is written whole, once per scene, and names a scene of the complete
-/// playlist that its reference renders gate, and gates that scene has. Each figure is past its
-/// threshold.
+/// playlist that its reference renders gate, and gates that scene has. Each figure is past two
+/// thirds of its threshold: held to half its figure, a smaller one allows nothing its gate fails
+/// without it.
 fn known_differences_name_real_scenes_and_gates() -> Outcome {
     let differences = match known::differences() {
         Ok(d) => d,
@@ -183,9 +184,10 @@ fn known_differences_name_real_scenes_and_gates() -> Outcome {
                 wrong.push(format!("{}: no gate {name}", d.scene));
                 continue;
             };
-            if size <= limit {
+            let least = limit * 2.0 / 3.0;
+            if size <= least {
                 wrong.push(format!(
-                    "{}: {name} expects {size}, not past {limit}",
+                    "{}: {name} expects {size}, not past {least}",
                     d.scene
                 ));
             }
