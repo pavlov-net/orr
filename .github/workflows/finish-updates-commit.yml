@@ -52,31 +52,27 @@ jobs:
           # A link could name a file that holds the token.
           [ -z "$(find made -type l)" ]
           files=(MODULE.bazel.lock)
-          case "$BRANCH" in
-            renovate/slang | renovate/major-slang)
-              files+=(MODULE.bazel crates/orr_shaders/src/build/slang_sys.rs) ;;
-          esac
-          changed=()
+          if [ "$BRANCH" = renovate/slang ]; then
+            files+=(MODULE.bazel crates/orr_shaders/src/build/slang_sys.rs)
+          fi
           additions=()
           for file in "${files[@]}"; do
             old=$(gh api "repos/$GITHUB_REPOSITORY/contents/$file?ref=$HEAD" --jq .sha)
             if [ "$old" != "$(git hash-object --stdin < "made/$file")" ]; then
               base64 -w0 "made/$file" > "made/$file.base64"
-              changed+=("$(basename "$file")")
               additions+=(
                 -F 'input[fileChanges][additions][][path]'="$file"
                 -F 'input[fileChanges][additions][][contents]'="@made/$file.base64"
               )
             fi
           done
-          if [ ${#changed[@]} -gt 0 ]; then
-            names=$(printf ', %s' "${changed[@]}")
+          if [ ${#additions[@]} -gt 0 ]; then
             gh api graphql --silent \
               -f query='mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { clientMutationId } }' \
               -f 'input[branch][repositoryNameWithOwner]'="$GITHUB_REPOSITORY" \
               -f 'input[branch][branchName]'="$BRANCH" \
               -f 'input[expectedHeadOid]'="$HEAD" \
-              -f 'input[message][headline]'="Update ${names:2}" \
+              -f 'input[message][headline]'='Update what follows from the new version' \
               -f 'input[message][body]'='[dependabot skip]' \
               "${additions[@]}"
           fi

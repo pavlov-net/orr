@@ -126,9 +126,10 @@
       "minimumReleaseAge": null
     },
     {
-      "description": "What orr_shaders' Slang bindings are made from. .github/workflows/finish-updates.yml remakes them on this group's branches",
+      "description": "What orr_shaders' Slang bindings are made from. A workflow remakes them on this group's branch, which it knows by name",
       "matchDepNames": ["shader-slang/slang", "bindgen-cli"],
-      "groupName": "slang"
+      "groupName": "slang",
+      "separateMajorMinor": false
     },
     {
       "matchDepNames": ["NVIDIA/DLSS"],

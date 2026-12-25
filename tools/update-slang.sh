@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Finishes a change to the Slang version in MODULE.bazel, or to the bindgen version in
 # tools/gen-slang-bindings.sh: sets the sha256 of each archive MODULE.bazel names, and regenerates
-# orr_shaders' bindings. finish-updates.yml runs it on Renovate's pull requests.
+# orr_shaders' bindings.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -19,7 +19,7 @@ while read -r platform old; do
   new="$(shasum -a 256 < "$archive" | cut -d ' ' -f 1)"
   sed "s/$old/$new/" MODULE.bazel > "$downloads/MODULE.bazel"
   cat "$downloads/MODULE.bazel" > MODULE.bazel
-done < <(awk '$2 ~ /^[0-9a-f]+$/ && length($2) == 64' <<< "$pins")
+done < <(grep -E ' [0-9a-f]{64}$' <<< "$pins")
 
 # Every platform's archive has the same headers.
 mkdir "$downloads/slang"
