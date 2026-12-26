@@ -1,6 +1,6 @@
 [package]
 name = "orr_io"
-description = "File reads for orr: aligned buffers, shared file handles, positioned reads and a completion ring."
+description = "File reads for orr: aligned buffers, shared file handles, positioned reads, a completion ring and Metal IO files."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -20,6 +20,12 @@ libc.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 io-uring.workspace = true
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+block2.workspace = true
+objc2.workspace = true
+objc2-foundation.workspace = true
+objc2-metal.workspace = true
 
 [dev-dependencies]
 

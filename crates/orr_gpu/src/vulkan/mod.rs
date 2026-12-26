@@ -16,6 +16,7 @@ mod generated;
 mod heap;
 mod host_memory;
 mod interop;
+mod io;
 mod memory;
 mod mesh;
 #[cfg(feature = "nsight-perf")]
@@ -50,6 +51,7 @@ pub use interop::{
     DeviceHooks, Features, ImageHandles, RawCommandBuffer, RawDevice, buffer_handle,
     defer_after_submitted, image_handles, raw_device,
 };
+pub use io::IoFile;
 pub use lye;
 pub use memory::{Allocation, DeviceArenas, HostArenas};
 pub use mesh::{MeshPipeline, VertexPipeline};

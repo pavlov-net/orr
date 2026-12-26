@@ -23,7 +23,7 @@ use orr_io::{AlignedBuf, ReadBuffers, ReadFile, Ring, SECTOR, Wake};
 
 use orr_gpu::{
     CommandList, ComputePipeline, DecompressRegion, Device, GpuAddress, GpuPtr, Hazards,
-    ImportedMemory, QueueKind, Stages, TimelinePoint,
+    ImportedMemory, IoFile, QueueKind, Stages, TimelinePoint,
 };
 use orr_pack::{Archive, Blob, Codec, Filter};
 
@@ -833,12 +833,14 @@ impl ArchiveFile {
 }
 
 /// Where a pack's blobs are read from: the archive, its file handles when it is a file,
-/// and whether reads go through the ring.
+/// whether reads go through the ring, and the device's handle of its Metal IO file, which
+/// loads [`Codec::MetalIo`] blobs straight into buffers and textures.
 pub(crate) struct BlobSource {
     pub(crate) loading: Weak<Loading>,
     pub(crate) archive: Arc<Archive>,
     pub(crate) file: Option<Arc<ArchiveFile>>,
     pub(crate) ring: bool,
+    pub(crate) io: Option<Arc<IoFile>>,
 }
 
 type Stored = Box<dyn FnOnce(Result<&[u8]>) + Send>;
@@ -972,6 +974,18 @@ pub(crate) fn read_into(
     let len = chunk.map_or(b.raw_len, |i| b.chunk_len(i)) as usize;
     assert!(len as u64 <= dst.size(), "a decode outside its slot");
     let at = dst.cpu().expect("mapped staging");
+    if b.codec() == Codec::MetalIo {
+        let dst = NonNull::new(at as *mut u8).expect("mapped staging");
+        let done = move |r: Result<()>| {
+            // SAFETY: the caller gives this load the first `len` bytes at `at`, which the
+            // Metal IO load has filled.
+            let out = unsafe { std::slice::from_raw_parts(at as *const u8, len) };
+            then(r.map(|()| out), len as u64);
+        };
+        // SAFETY: the caller gives this load the first `len` bytes at `at` until `then` returns.
+        unsafe { load_metal_io(src, &b, chunk, dst, queue, done) };
+        return;
+    }
     // Vulkan maps memory at `minMemoryMapAlignment`, which may be below a sector.
     if reads_straight(src, &b, chunk, dst.own_pages())
         && at.is_multiple_of(SECTOR)
@@ -1285,25 +1299,76 @@ fn read_straight(
     );
 }
 
-thread_local! {
-    static SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+/// Reads and decodes blob `b`, or its chunk `chunk`, for the CPU, and hands the decoded bytes
+/// to `then` in a job on `queue`. A read error goes to `then` on the thread that saw it.
+/// Without a loading side `then` is not called.
+pub(crate) fn read_decoded(
+    src: &BlobSource,
+    b: Blob,
+    chunk: Option<u32>,
+    queue: Queue,
+    then: impl FnOnce(Result<&[u8]>) + Send + 'static,
+) {
+    if b.codec() != Codec::MetalIo {
+        let a = Arc::clone(&src.archive);
+        read_stored(
+            src,
+            b,
+            chunk,
+            queue,
+            Box::new(move |stored| match stored {
+                Ok(s) => SCRATCH.with_borrow_mut(|out| {
+                    out.resize(chunk.map_or(b.raw_len, |i| b.chunk_len(i)) as usize, 0);
+                    match a.decode(&b, chunk, s, out) {
+                        Ok(()) => then(Ok(out)),
+                        Err(e) => then(Err(e.into())),
+                    }
+                }),
+                Err(e) => then(Err(e)),
+            }),
+        );
+        return;
+    }
+    let len = chunk.map_or(b.raw_len, |i| b.chunk_len(i)) as usize;
+    let mut buf = vec![0u8; len];
+    let dst = NonNull::from(buf.as_mut_slice()).cast::<u8>();
+    // SAFETY: `buf` holds the decoded length and moves into the callback, which runs once the
+    // load has landed; moving a `Vec` keeps its heap buffer where it is.
+    unsafe {
+        load_metal_io(src, &b, chunk, dst, queue, move |r| {
+            then(r.map(|()| &buf[..]));
+        });
+    };
 }
 
-/// Decodes blob `b`, or its chunk `chunk`, from its stored bytes into the calling worker's
-/// scratch and hands the decoded bytes to `then`, for decoded bytes the CPU reads.
-pub(crate) fn decoded(
-    archive: &Archive,
+/// Loads [`Codec::MetalIo`] blob `b`, or its chunk `chunk`, from the archive's Metal IO file
+/// into `dst` on the CPU, then calls `then` in a job on `queue`. Without a loading side `then`
+/// is not called.
+///
+/// # Safety
+///
+/// `dst` must hold the decoded length, written by nothing else until `then` is called.
+unsafe fn load_metal_io(
+    src: &BlobSource,
     b: &Blob,
     chunk: Option<u32>,
-    stored: &[u8],
-    then: impl FnOnce(&[u8]) -> Result<()>,
-) -> Result<()> {
-    SCRATCH.with_borrow_mut(|s| {
-        let len = chunk.map_or(b.raw_len, |i| b.chunk_len(i));
-        s.resize(len as usize, 0);
-        archive.decode(b, chunk, stored, s)?;
-        then(s)
-    })
+    dst: NonNull<u8>,
+    queue: Queue,
+    then: impl FnOnce(Result<()>) + Send + 'static,
+) {
+    let loading = Weak::clone(&src.loading);
+    let done = Box::new(move |r: std::io::Result<()>| {
+        if let Some(l) = loading.upgrade() {
+            l.queue(queue, move || then(r.map_err(Error::from)));
+        }
+    });
+    // SAFETY: the caller's contract.
+    unsafe { src.archive.load_metal_io(b, chunk, dst, done) };
+}
+
+thread_local! {
+    /// What [`read_decoded`] decodes into on each worker.
+    static SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// The watcher threads, stopped and joined when this drops: as the loading thread ends, by

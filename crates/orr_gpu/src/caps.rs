@@ -25,6 +25,10 @@ pub struct Caps {
     pub host_image_copy: bool,
     /// GDeflate 1.0 memory decompression ([`crate::CommandList::decompress`]).
     pub memory_decompression: bool,
+    /// Loads from files straight into buffers and textures, decompressing Metal IO files on
+    /// the way ([`crate::Device::open_io_file`], [`crate::CommandList::load_from_file`]):
+    /// Metal's fast resource loading.
+    pub file_loads: bool,
     /// [`crate::Device::import_host_memory`] imports host memory the GPU then reads and
     /// writes in place (`VK_EXT_external_memory_host`), in units of
     /// [`Limits::host_import_align`].

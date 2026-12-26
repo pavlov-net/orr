@@ -22,7 +22,8 @@
 //! [`Entry`] with one or more [`Blob`]s; blobs are compressed per [`Chunk`] (via
 //! [Zstandard](https://facebook.github.io/zstd/) or
 //! [GDeflate](https://github.com/NVIDIA/libdeflate/tree/gdeflate), see [`Codec`]) so a chunk
-//! reads and decodes alone.
+//! reads and decodes alone. On Apple platforms an archive may also keep payload blobs in a Metal IO
+//! file beside it ([`Codec::MetalIo`]), which Metal's IO command queues decompress as they load.
 //!
 //! # Asset classes and Slang modules
 //!
@@ -46,6 +47,7 @@ pub mod instance;
 pub mod layout;
 pub mod material;
 pub mod mesh;
+mod metal_io;
 pub mod model;
 pub mod names;
 pub mod neural;
@@ -71,6 +73,7 @@ use orr_math::Affine3;
 pub use archive::{Archive, StoredRange};
 pub use bc_split::BcLayout;
 pub use format::{Blob, Chunk, Entry, Header, StrRef};
+pub use metal_io::{METAL_IO_CHUNK, MetalIoLoad, MetalIoMethod, metal_io_path};
 pub use writer::{ArchiveWriter, BlobIn, DEFAULT_CHUNK, EncodedBlob, EntryBlobs, Target};
 
 /// Stable asset identity: the first 16 bytes of blake3 of the logical name.
@@ -353,6 +356,10 @@ pub enum Codec {
     /// GDeflate 1.0 pages of at most 64 KiB, which the GPU decompresses where it can;
     /// [`Archive`] reads decode them on the CPU.
     GDeflate = 2,
+    /// In the archive's Metal IO file ([`metal_io_path`]), which Metal's IO command queues
+    /// read and decompress; [`Blob::offset`] is the blob's offset in its decoded bytes. Only
+    /// Apple platforms write and read it.
+    MetalIo = 3,
 }
 
 /// A GDeflate 1.0 encoder for [`ArchiveWriter`]. orr_pack decodes GDeflate itself but has no
@@ -514,6 +521,10 @@ pub enum Error {
     /// (such as a [`Codec::GDeflate`] blob without a [`GDeflate`] encoder or in the mount section).
     #[error("invalid blob: {0}")]
     InvalidBlob(&'static str),
+    /// The archive holds [`Codec::MetalIo`] blobs, which only Apple platforms read and write, or
+    /// Metal could not read or write its Metal IO file; the text says which.
+    #[error("Metal IO: {0}")]
+    MetalIo(String),
     /// The finished archive could not be moved over the file at `path`. It waits next to it at
     /// `<path>.tmp`.
     #[error("cannot replace {path}: {source}")]

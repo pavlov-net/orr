@@ -53,7 +53,7 @@ impl Texture {
 
     /// What a copy of `region` names: the tail's [`TailTwin`] where it has one, else this texture,
     /// then the region in its texels, and whether it is the twin.
-    fn copied(
+    pub(super) fn copied(
         &self,
         region: &TextureRegion,
     ) -> (Obj<ProtocolObject<dyn MTLTexture>>, TextureRegion, bool) {
@@ -503,7 +503,7 @@ pub(super) fn pixel_format(f: Format) -> Result<MTLPixelFormat, Error> {
 
 /// The row and image pitches of tightly packed data for `region` of `format`, with rows
 /// `row_texels` texels apart (0: the region's width).
-fn pitches(format: Format, region: &TextureRegion, row_texels: u32) -> (u64, u64) {
+pub(super) fn pitches(format: Format, region: &TextureRegion, row_texels: u32) -> (u64, u64) {
     let b = format.block_extent();
     let row_texels = if row_texels == 0 {
         region.extent[0]
@@ -514,7 +514,7 @@ fn pitches(format: Format, region: &TextureRegion, row_texels: u32) -> (u64, u64
     (row, row * u64::from(region.extent[1].div_ceil(b)))
 }
 
-fn origin(o: [u32; 3]) -> MTLOrigin {
+pub(super) fn origin(o: [u32; 3]) -> MTLOrigin {
     MTLOrigin {
         x: o[0] as usize,
         y: o[1] as usize,
@@ -522,7 +522,7 @@ fn origin(o: [u32; 3]) -> MTLOrigin {
     }
 }
 
-fn extent(e: [u32; 3]) -> MTLSize {
+pub(super) fn extent(e: [u32; 3]) -> MTLSize {
     MTLSize {
         width: e[0] as usize,
         height: e[1] as usize,

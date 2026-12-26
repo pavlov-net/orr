@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
-use orr_cook::{CookOptions, Manifest, Outcome, Quality};
+use orr_cook::{CookOptions, Manifest, MetalIoMethod, Outcome, Quality};
 use orr_pack::clip::ClipHeader;
 use orr_pack::instance::InstancePageInfo;
 use orr_pack::mesh::{Cluster, MeshHeader, MeshInfo, Node, PageHeader, cluster_resident_len};
@@ -14,13 +14,15 @@ use orr_pack::raster::{RasterLayer, RasterSetInfo};
 use orr_pack::skeleton::{NO_PARENT, SkeletonInfo};
 use orr_pack::texture::TextureInfo;
 use orr_pack::volume::VolumeInfo;
-use orr_pack::{Archive, Class, Entry};
+use orr_pack::{Archive, Class, Codec, Entry};
 
 const USAGE: &str = "usage:
   orr_cook build <manifest.toml> [--jobs N] [--force] [--cache DIR] [--cache-cap BYTES]
                  [--working-set BYTES] [--quality Q] [--zstd-level L] [--gdeflate-level L]
-                 [--report r.json] [--simd LEVEL]
+                 [--metalio-method M] [--report r.json] [--simd LEVEL]
       Q: ultrafast, veryfast, fast (the default), basic, slow or veryslow
+      M: how codec = \"metalio\" archives compress: lzfse (the default), zlib, lz4, lzma
+         or lzbitmap
       LEVEL: the vector instructions of the cook's loops, in place of the best the CPU has:
              sse2, sse4.2, avx2, avx512, neon or (built with simd-fallback) fallback
   orr_cook inspect <archive> [--class C] [--name N]
@@ -80,6 +82,10 @@ fn build(args: &[String]) -> Result<bool> {
             }
             "--gdeflate-level" => {
                 opts.gdeflate_level = Some(it.next().ok_or(USAGE)?.parse().map_err(|_| USAGE)?);
+            }
+            "--metalio-method" => {
+                opts.metalio_method =
+                    Some(MetalIoMethod::from_name(it.next().ok_or(USAGE)?).ok_or(USAGE)?);
             }
             "--report" => opts.report = Some(it.next().ok_or(USAGE)?.into()),
             "--simd" => orr_cook::force_simd_level(it.next().ok_or(USAGE)?)?,
@@ -632,15 +638,23 @@ fn bench_decode(args: &[String]) -> Result<bool> {
             .then(|| MeshInfo::parse(&mount_blob(&a, e).ok()?).ok())
             .flatten();
         for (i, b) in blobs.iter().enumerate() {
-            let mut stored = vec![0; b.stored_len as usize];
-            a.read_stored(b, &mut stored)?;
+            let metal_io = b.codec() == Codec::MetalIo;
+            let mut stored = Vec::new();
+            if !metal_io {
+                stored.resize(b.stored_len as usize, 0);
+                a.read_stored(b, &mut stored)?;
+            }
             scratch.resize(b.raw_len as usize, 0);
             let resident = mesh
                 .as_ref()
                 .and_then(|m| m.pages.iter().find(|p| p.blob as usize == i))
                 .map(|p| p.resident_len as usize);
             let start = std::time::Instant::now();
-            a.decode(b, None, &stored, &mut scratch)?;
+            if metal_io {
+                a.read(b, &mut scratch)?;
+            } else {
+                a.decode(b, None, &stored, &mut scratch)?;
+            }
             let bytes = match resident {
                 Some(len) => {
                     page.resize(len, 0);

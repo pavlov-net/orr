@@ -29,7 +29,7 @@ use orr_pack::mesh::{Cluster, Group, LOCAL_LOW_MAX, MeshHeader, PageHeader};
 use crate::accel::{
     self, AccelKernels, ClasBatch, ClasSource, ClusterBuild, ClusterInfo, CutSplit, PageMicromap,
 };
-use crate::loading::{BlobSource, Loading, Msg, Queue, decoded, landed, read_stored};
+use crate::loading::{BlobSource, Loading, Msg, Queue, landed, read_decoded};
 use crate::memory::{Block, UploadWindow};
 use crate::mount::{StagedCopy, page_infos, submit_copies};
 use crate::producer::scratch_align;
@@ -369,53 +369,43 @@ pub(crate) fn start(task: &Arc<EditTask>) {
             };
             task.outstanding.fetch_add(1, Ordering::AcqRel);
             let t = Arc::clone(task);
-            read_stored(
-                &task.source,
-                b,
-                None,
-                Queue::Stream,
-                Box::new(move |stored| {
-                    let s = &t.meshes[k].source;
-                    let result = stored.and_then(|stored| {
-                        decoded(&t.source.archive, &b, None, stored, |bytes| {
-                            // The edit keeps the page until it stages them all, so it decodes
-                            // into a buffer of its own.
-                            let mut resident = vec![0; p.bytes as usize];
-                            orr_pack::mesh::decode_page(bytes, &mut resident)?;
-                            let view = orr_pack::mesh::PageView::new(&resident, &s.header)?;
-                            if view.cluster_count() != p.clusters {
-                                let e = orr_pack::Error::Malformed("edit page cluster count");
-                                return Err(e.into());
-                            }
-                            let records: Vec<Cluster> =
-                                (0..view.cluster_count()).map(|c| view.cluster(c)).collect();
-                            let h: PageHeader =
-                                bytemuck::pod_read_unaligned(&resident[..size_of::<PageHeader>()]);
-                            let out = if !h.has_highs()
-                                && reach.is_none_or(|reach| {
-                                    records.iter().any(|c| stretches(c, &reach))
-                                }) {
-                                orr_pack::mesh::widen_page(&resident)?
-                            } else {
-                                resident
-                            };
-                            let h: PageHeader =
-                                bytemuck::pod_read_unaligned(&out[..size_of::<PageHeader>()]);
-                            let (clusters, region) =
-                                page_infos(&h, &s.header, &records, page, &s.groups)?;
-                            let mut done = t.done.lock().unwrap();
-                            done.pages[at] = out;
-                            done.clusters[at] = clusters;
-                            done.regions[at] = region;
-                            Ok(())
-                        })
-                    });
-                    if let Err(e) = result {
-                        t.done.lock().unwrap().error.get_or_insert(e);
+            read_decoded(&task.source, b, None, Queue::Stream, move |bytes| {
+                let s = &t.meshes[k].source;
+                let result = bytes.and_then(|bytes| {
+                    // The edit keeps the page until it stages them all, so it decodes
+                    // into a buffer of its own.
+                    let mut resident = vec![0; p.bytes as usize];
+                    orr_pack::mesh::decode_page(bytes, &mut resident)?;
+                    let view = orr_pack::mesh::PageView::new(&resident, &s.header)?;
+                    if view.cluster_count() != p.clusters {
+                        let e = orr_pack::Error::Malformed("edit page cluster count");
+                        return Err(e.into());
                     }
-                    t.end();
-                }),
-            );
+                    let records: Vec<Cluster> =
+                        (0..view.cluster_count()).map(|c| view.cluster(c)).collect();
+                    let h: PageHeader =
+                        bytemuck::pod_read_unaligned(&resident[..size_of::<PageHeader>()]);
+                    let out = if !h.has_highs()
+                        && reach.is_none_or(|reach| records.iter().any(|c| stretches(c, &reach)))
+                    {
+                        orr_pack::mesh::widen_page(&resident)?
+                    } else {
+                        resident
+                    };
+                    let h: PageHeader =
+                        bytemuck::pod_read_unaligned(&out[..size_of::<PageHeader>()]);
+                    let (clusters, region) = page_infos(&h, &s.header, &records, page, &s.groups)?;
+                    let mut done = t.done.lock().unwrap();
+                    done.pages[at] = out;
+                    done.clusters[at] = clusters;
+                    done.regions[at] = region;
+                    Ok(())
+                });
+                if let Err(e) = result {
+                    t.done.lock().unwrap().error.get_or_insert(e);
+                }
+                t.end();
+            });
         }
     }
     task.end();

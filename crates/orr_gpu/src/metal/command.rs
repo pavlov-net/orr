@@ -14,6 +14,7 @@ use objc2_metal::{
 };
 
 use super::device::Shared;
+use super::io::IoLoad;
 use super::memory::{Allocation, malloc};
 use super::mesh::PendingPass;
 use super::pipeline::ComputePipeline;
@@ -202,6 +203,8 @@ pub(super) struct Finished {
     table: Retained<ProtocolObject<dyn MTL4ArgumentTable>>,
     _inline: Vec<Allocation<u8>>,
     _keep: Vec<Box<dyn Any + Send>>,
+    /// File loads not yet encoded.
+    pub(super) loads: Vec<IoLoad>,
     /// The list's passes: each name and the sequence number of its begin timestamp.
     pub(super) passes: Vec<(&'static str, u64)>,
     /// The list's sequence number in the device's open lists.
@@ -271,6 +274,8 @@ pub struct CommandList<'q> {
     /// Bytes used of the last inline block.
     inline_used: u64,
     pub(super) keep: Vec<Box<dyn Any + Send>>,
+    /// File loads, which run before the list's commands.
+    pub(super) loads: Vec<IoLoad>,
     /// The segments before `commands`, each with the CPU step that follows it.
     segments: Vec<Segment>,
     /// Each pass's name and the sequence number of its begin timestamp in the device's
@@ -323,6 +328,7 @@ impl<'q> CommandList<'q> {
             inline: Vec::new(),
             inline_used: INLINE_BLOCK,
             keep: Vec::new(),
+            loads: Vec::new(),
             segments: Vec::new(),
             passes: Vec::new(),
             in_pass: false,
@@ -348,6 +354,7 @@ impl<'q> CommandList<'q> {
             table: self.table.clone(),
             _inline: std::mem::take(&mut self.inline),
             _keep: std::mem::take(&mut self.keep),
+            loads: std::mem::take(&mut self.loads),
             passes: std::mem::take(&mut self.passes),
             seq: self.seq.take().expect("a list is finished once"),
         }

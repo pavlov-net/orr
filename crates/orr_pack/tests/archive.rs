@@ -479,3 +479,36 @@ fn streamed_and_pre_encoded_blobs_equal_plain_adds() {
     let e = a.find(AssetId::from_name("kept")).unwrap();
     a.verify(e).unwrap();
 }
+
+/// A cook's copy into an archive with a Metal IO file moves its zstd payload blobs there, and a
+/// copy out of it into one without stores them as zstd again; every blob reads as written.
+#[cfg(target_vendor = "apple")]
+#[test]
+fn metal_io_files_round_trip_through_copies() {
+    use orr_pack::MetalIoMethod;
+
+    let cases = cases();
+    let plain = Archive::from_memory(write(Target::Memory, &cases).unwrap()).unwrap();
+    let path = fresh("metal_io").join("a.orr");
+    let mut w = ArchiveWriter::create(Target::File(path.clone())).unwrap();
+    w.set_metal_io(MetalIoMethod::Lzfse).unwrap();
+    for e in plain.entries() {
+        w.copy_entry(&plain, e).unwrap();
+    }
+    w.finish().unwrap();
+    let a = Archive::open(&path).unwrap();
+    check(&a, &cases);
+    let codecs = |a: &Archive| -> Vec<Codec> {
+        let blobs = a.entries().iter().flat_map(|e| a.blobs(e));
+        blobs.map(orr_pack::Blob::codec).collect()
+    };
+    assert!(codecs(&a).contains(&Codec::MetalIo));
+
+    let mut w = ArchiveWriter::create(Target::Memory).unwrap();
+    for e in a.entries() {
+        w.copy_entry(&a, e).unwrap();
+    }
+    let back = Archive::from_memory(w.finish().unwrap().unwrap()).unwrap();
+    check(&back, &cases);
+    assert!(!codecs(&back).contains(&Codec::MetalIo));
+}
