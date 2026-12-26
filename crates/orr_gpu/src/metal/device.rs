@@ -445,7 +445,6 @@ fn caps(
         shader_abort: false,
         device_fault: false,
         breadcrumbs: false,
-        checkpoints: false,
         aftermath: false,
         cooperative_vector: Vec::new(),
         shader_float8: false,

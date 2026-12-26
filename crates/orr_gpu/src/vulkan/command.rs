@@ -8,7 +8,7 @@ use bytemuck::Pod;
 use lye::vk;
 
 use super::device::Shared;
-use super::diagnostics::next_pass_id;
+use super::diagnostics::Mark;
 use super::mesh::{MeshPipeline, VertexPipeline};
 use super::pipeline::ComputePipeline;
 use super::queue::{ListResources, Queue};
@@ -35,7 +35,6 @@ pub(super) fn address_range(address: GpuAddress, size: u64) -> vk::DeviceAddress
 }
 
 pub(super) struct PassRecord {
-    pub(super) id: u32,
     pub(super) name: &'static str,
     /// Its statistics queries: none without statistics, more than one where the list split.
     pub(super) stats: Range<u32>,
@@ -58,6 +57,7 @@ pub(super) struct Finished {
     /// Ends with the commands of `res`' last buffer.
     pub(super) work: Vec<Work>,
     pub(super) passes: Vec<PassRecord>,
+    pub(super) marks: Vec<Mark>,
     /// The list's sequence number in the device's open lists.
     pub(super) seq: u64,
 }
@@ -73,6 +73,10 @@ pub struct CommandList<'q> {
     work: Vec<Work>,
     passes: Vec<PassRecord>,
     open: bool,
+    /// The passes and labels begun so far.
+    marks: Vec<Mark>,
+    /// The open label.
+    label: Option<&'static str>,
     /// Statistics queries begun so far.
     stats_queries: u32,
     /// Passes begun now are timed exactly.
@@ -96,6 +100,8 @@ impl<'q> CommandList<'q> {
             work: Vec::new(),
             passes: Vec::new(),
             open: false,
+            marks: Vec::new(),
+            label: None,
             stats_queries: 0,
             exact: false,
             rendering: None,
@@ -213,6 +219,7 @@ impl<'q> CommandList<'q> {
     /// Ends recording and hands the resources to the submit, which has checked
     /// [`Self::assert_submittable`].
     pub(super) fn finish(mut self) -> Result<Finished, Error> {
+        self.end_label();
         let res = self.res.take().unwrap();
         // SAFETY: the buffer is recording and owned by this list.
         if let Err(e) = unsafe { self.device().end_command_buffer(res.cmd) } {
@@ -225,6 +232,7 @@ impl<'q> CommandList<'q> {
             res,
             work,
             passes: std::mem::take(&mut self.passes),
+            marks: std::mem::take(&mut self.marks),
             seq: self.seq.take().expect("a list is finished once"),
         })
     }
@@ -1079,17 +1087,28 @@ impl<'q> CommandList<'q> {
         unsafe { f.cmd_set_compute_occupancy_priority(self.cmd(), &params) };
     }
 
-    /// Opens a named pass: a debug label and GPU timestamps, and with `stats` shader invocation
-    /// counts. Passes do not nest; [`crate::Device::pass_results`] reads them. Inside a counter
-    /// frame on this list's queue the pass is also a counter range, and is timed exactly
-    /// ([`Self::set_exact_timing`]). With [`Caps::breadcrumbs`] and [`Caps::checkpoints`] the
-    /// pass's begin and end are also marked for [`crate::Device::diagnostics_report`] and crash
-    /// dumps.
-    pub fn begin_pass(&mut self, name: &'static str, stats: bool) {
-        assert!(!self.open, "pass {name} begun inside another pass");
-        let index = self.passes.len() as u32;
+    /// Names what is recorded from here to the next label or pass, or to the list's end, for
+    /// captures, [`crate::Device::diagnostics_report`] and crash dumps, as a pass does, but
+    /// without a pass's timings. The open label's own name leaves it open. Panics inside a pass.
+    pub fn label(&mut self, name: &'static str) {
+        assert!(!self.open, "label {name} inside a pass");
+        if self.label == Some(name) {
+            return;
+        }
+        self.end_label();
+        self.begin_mark(name);
+        self.label = Some(name);
+    }
+
+    fn end_label(&mut self) {
+        if self.label.take().is_some() {
+            self.end_mark();
+        }
+    }
+
+    fn begin_mark(&mut self, name: &'static str) {
         let label = CString::new(name).unwrap_or_default();
-        let id = next_pass_id();
+        let mark = Mark::new(self.queue.kind, name);
         let cmd = self.cmd();
         // SAFETY: recording.
         unsafe {
@@ -1097,8 +1116,31 @@ impl<'q> CommandList<'q> {
                 cmd,
                 &vk::DebugUtilsLabelEXT::default().label_name(&label),
             );
-            self.queue.shared.mark_pass(cmd, id, false);
         }
+        self.queue.shared.write_mark(cmd, mark.id, false);
+        self.marks.push(mark);
+    }
+
+    fn end_mark(&mut self) {
+        let shared = &self.queue.shared;
+        let cmd = self.cmd();
+        shared.write_mark(cmd, self.marks.last().expect("an open mark").id, true);
+        // SAFETY: recording; the list began the label.
+        unsafe { shared.debug_fn.cmd_end_debug_utils_label(cmd) };
+    }
+
+    /// Opens a named pass: a debug label and GPU timestamps, and with `stats` shader invocation
+    /// counts. Passes do not nest; [`crate::Device::pass_results`] reads them. Inside a counter
+    /// frame on this list's queue the pass is also a counter range, and is timed exactly
+    /// ([`Self::set_exact_timing`]). With [`crate::Diagnostics::Checkpoints`] or
+    /// [`crate::Diagnostics::Aftermath`] the pass's begin and end are also marked for
+    /// [`crate::Device::diagnostics_report`] and crash dumps.
+    pub fn begin_pass(&mut self, name: &'static str, stats: bool) {
+        assert!(!self.open, "pass {name} begun inside another pass");
+        self.end_label();
+        let index = self.passes.len() as u32;
+        self.begin_mark(name);
+        let cmd = self.cmd();
         #[cfg(feature = "nsight-perf")]
         let counters = self
             .queue
@@ -1124,7 +1166,6 @@ impl<'q> CommandList<'q> {
             }
         }
         self.passes.push(PassRecord {
-            id,
             name,
             stats: self.stats_queries..self.stats_queries,
             exact,
@@ -1165,9 +1206,7 @@ impl<'q> CommandList<'q> {
     pub fn end_pass(&mut self) {
         assert!(self.open, "end_pass without begin_pass");
         let index = self.passes.len() as u32 - 1;
-        let &PassRecord {
-            id, name, exact, ..
-        } = self.passes.last().unwrap();
+        let &PassRecord { name, exact, .. } = self.passes.last().unwrap();
         self.end_statistics();
         if exact {
             self.drain(name);
@@ -1190,9 +1229,8 @@ impl<'q> CommandList<'q> {
             {
                 p.pop_range(cmd);
             }
-            self.queue.shared.mark_pass(cmd, id, true);
-            self.queue.shared.debug_fn.cmd_end_debug_utils_label(cmd);
         }
+        self.end_mark();
         self.open = false;
     }
 }

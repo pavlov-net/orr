@@ -59,7 +59,8 @@ pub(super) struct Encoding {
     /// tracing launch's 3 its launch block, which its root follows.
     pub(super) table: Retained<ProtocolObject<dyn MTL4ArgumentTable>>,
     encoder: Encoder,
-    /// The open pass, which labels the encoders it opens, as profilers list work by encoder.
+    /// The open pass or label, which labels the encoders it opens, as profilers list work by
+    /// encoder.
     pass: Option<&'static str>,
     /// Stages the next encoder waits for, and its stages that wait: a queue barrier. It takes
     /// in every barrier recorded while an encoder is open, since work in later encoders comes
@@ -102,7 +103,7 @@ impl Encoding {
         }
     }
 
-    /// Labels a new encoder with the open pass.
+    /// Labels a new encoder with the open pass or label.
     pub(super) fn label(&self, encoder: &ProtocolObject<dyn MTL4CommandEncoder>) {
         if let Some(name) = self.pass {
             encoder.setLabel(Some(&NSString::from_str(name)));
@@ -277,7 +278,9 @@ pub struct CommandList<'q> {
     passes: Vec<(&'static str, u64)>,
     /// A pass is open.
     in_pass: bool,
-    /// The pass open where `commands` start.
+    /// The open label.
+    label: Option<&'static str>,
+    /// The pass or label open where `commands` start.
     segment_pass: Option<&'static str>,
     /// The list's sequence number in the device's open lists, until `finish` takes it.
     seq: Option<u64>,
@@ -323,6 +326,7 @@ impl<'q> CommandList<'q> {
             segments: Vec::new(),
             passes: Vec::new(),
             in_pass: false,
+            label: None,
             segment_pass: None,
             seq: Some(seq),
         })
@@ -349,9 +353,13 @@ impl<'q> CommandList<'q> {
         }
     }
 
-    /// The open pass's name.
+    /// The name of the open pass or label.
     fn open_pass(&self) -> Option<&'static str> {
-        self.in_pass.then(|| self.passes.last().unwrap().0)
+        if self.in_pass {
+            Some(self.passes.last().unwrap().0)
+        } else {
+            self.label
+        }
     }
 
     /// What orr's stand-ins for cluster acceleration structures need of the device.
@@ -640,17 +648,49 @@ impl<'q> CommandList<'q> {
         let _ = (priority, throttling);
     }
 
+    /// Names what is recorded from here to the next label or pass, or to the list's end, for
+    /// captures and traces, as a pass does, but without a pass's timings. The open label's own
+    /// name leaves it open. Panics inside a pass.
+    pub fn label(&mut self, name: &'static str) {
+        assert!(!self.in_pass, "label {name} inside a pass");
+        if self.label == Some(name) {
+            return;
+        }
+        self.end_label();
+        self.begin_group(name);
+        self.label = Some(name);
+    }
+
+    fn end_label(&mut self) {
+        if self.label.take().is_some() {
+            self.end_group();
+        }
+    }
+
+    fn begin_group(&mut self, name: &'static str) {
+        self.record(move |e| {
+            e.end_encoder();
+            e.buffer.pushDebugGroup(&NSString::from_str(name));
+            e.pass = Some(name);
+        });
+    }
+
+    fn end_group(&mut self) {
+        self.record(|e| {
+            e.end_encoder();
+            e.buffer.popDebugGroup();
+            e.pass = None;
+        });
+    }
+
     /// Opens a named pass: a debug group and GPU timestamps. `stats` asks for nothing:
     /// Apple GPUs expose only the timestamp counter set, no shader invocation counts.
     /// Passes do not nest; [`crate::Device::pass_results`] reads them.
     pub fn begin_pass(&mut self, name: &'static str, stats: bool) {
         let _ = stats;
         assert!(!self.in_pass, "pass {name} begun inside another pass");
-        self.record(move |e| {
-            e.end_encoder();
-            e.buffer.pushDebugGroup(&NSString::from_str(name));
-            e.pass = Some(name);
-        });
+        self.end_label();
+        self.begin_group(name);
         let seq = self
             .queue
             .shared
@@ -673,11 +713,7 @@ impl<'q> CommandList<'q> {
         assert!(self.in_pass, "end_pass without begin_pass");
         let (_, seq) = *self.passes.last().unwrap();
         self.write_timestamp(seq + 1);
-        self.record(|e| {
-            e.end_encoder();
-            e.buffer.popDebugGroup();
-            e.pass = None;
-        });
+        self.end_group();
         self.in_pass = false;
     }
 

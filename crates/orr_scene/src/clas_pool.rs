@@ -834,6 +834,7 @@ impl ClasPool {
             _pad1: 0,
         };
         up.write(root_at, bytemuck::bytes_of(&root));
+        list.label("place clusters");
         list.barrier(Stages::AS_BUILD, Stages::COMPUTE, Hazards::empty());
         list.dispatch(&k.allocate, ptr::<PoolRoot>(root_at), [1, 1, 1]);
         list.barrier(Stages::COMPUTE, Stages::AS_BUILD, Hazards::empty());
@@ -1565,6 +1566,7 @@ pub(crate) fn build_pages(
     list.barrier(Stages::ALL, Stages::ALL, Hazards::ACCEL_STRUCT);
     for ((pi, usage, at, _), &s) in micromap_builds.iter().zip(&micromap_scratch) {
         let m = micromaps[*pi].as_ref().expect("its micromap");
+        list.label("micromaps");
         list.build_micromap(
             &micromap_desc(usage, *at),
             &m.micromap,
@@ -1587,6 +1589,7 @@ pub(crate) fn build_pages(
             ..bytemuck::Zeroable::zeroed()
         };
         let root = up.put(std::slice::from_ref(&root));
+        list.label("clusters");
         list.dispatch(&k.clas, ptr::<AccelRoot>(root), [b.jobs.len() as u32, 1, 1]);
         list.barrier(Stages::COMPUTE, Stages::AS_BUILD, Hazards::empty());
         let first = range.start as u64;

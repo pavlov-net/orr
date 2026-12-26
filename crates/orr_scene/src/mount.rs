@@ -2818,6 +2818,7 @@ pub(crate) fn submit_copies(
         .expect("render queue");
     let queue = device.queue(kind).expect("chosen queue");
     let mut list = queue.command_list()?;
+    list.label("copies");
     for c in copies {
         match c {
             StagedCopy::Decompress { .. } => {}

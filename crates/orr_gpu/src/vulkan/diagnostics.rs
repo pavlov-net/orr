@@ -1,5 +1,5 @@
-//! Crash diagnostics: pass breadcrumbs and checkpoints, device fault data, and the report
-//! that names the passes a lost device was running.
+//! Crash diagnostics: breadcrumbs and checkpoints of passes and labels, device fault data, and
+//! the report that names the ones a lost device was running.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::{CStr, c_char, c_void};
@@ -23,9 +23,9 @@ pub enum Diagnostics<'a> {
     /// Device-lost reports from submit records and device fault data.
     #[default]
     Off,
-    /// Also writes a GPU breadcrumb and a checkpoint at every pass begin and end, so reports
-    /// name the passes that had begun and not ended. A pass's end waits for its work, so
-    /// passes do not overlap.
+    /// Also writes a GPU breadcrumb and a checkpoint where every pass and label begins and ends,
+    /// so reports name the ones that had begun and not ended. The end waits for the queue's work
+    /// so far, so they do not overlap.
     Checkpoints,
     /// Checkpoints, and Nsight Aftermath crash dumps with shader debug info written to
     /// `dump_dir`. The Aftermath library comes from the SDK at `AFTERMATH_SDK`, or else the
@@ -42,19 +42,35 @@ pub enum Diagnostics<'a> {
     Capture,
 }
 
-/// Pass slots in the breadcrumb buffer; the trail keeps fewer passes than this, so a slot
-/// is never shared by two passes a report names.
-const SLOTS: u32 = 4096;
-const TRAIL_PASSES: usize = SLOTS as usize / 2;
+/// Queues the ids of marks tell apart: a power of two, so that ids still do once they wrap.
+const QUEUES: u32 = MAX_TIMELINES.next_power_of_two() as u32;
+/// Marks of one queue its trail keeps.
+const TRAIL_MARKS: usize = 2048;
+/// Slots in the breadcrumb buffer: for each queue more than its trail keeps, so no two marks a
+/// report names share one.
+const SLOTS: u32 = 2 * TRAIL_MARKS as u32 * QUEUES;
 
-/// Pass ids are unique in the process, so markers in a crash dump resolve to one pass.
-static NEXT_PASS: AtomicU32 = AtomicU32::new(1);
-
-pub(super) fn next_pass_id() -> u32 {
-    NEXT_PASS.fetch_add(1, Ordering::Relaxed)
+/// A pass or label of a command list.
+pub(super) struct Mark {
+    /// Its queue's index in the low bits and its number on that queue above them, so it is
+    /// unique in the process and a crash dump's markers resolve to one mark.
+    pub(super) id: u32,
+    name: &'static str,
 }
 
-/// The checkpoint marker of a pass begin or end.
+impl Mark {
+    pub(super) fn new(queue: QueueKind, name: &'static str) -> Self {
+        static NEXT: [AtomicU32; MAX_TIMELINES] = [const { AtomicU32::new(1) }; MAX_TIMELINES];
+        let queue = queue.index();
+        let number = NEXT[queue].fetch_add(1, Ordering::Relaxed);
+        Self {
+            id: number.wrapping_mul(QUEUES) | queue as u32,
+            name,
+        }
+    }
+}
+
+/// The checkpoint marker where mark `id` begins or ends.
 fn marker(id: u32, end: bool) -> usize {
     (id as usize) << 1 | usize::from(end)
 }
@@ -63,8 +79,8 @@ pub(super) fn unmarker(token: usize) -> (u32, bool) {
     ((token >> 1) as u32, token & 1 == 1)
 }
 
-/// GPU-written pass progress: per slot, the id of the last pass that began there and the
-/// last that ended there.
+/// GPU-written progress: per slot, the id of the last mark that began there and the last that
+/// ended there.
 pub(super) struct Breadcrumbs {
     pub(super) raw: RawBuffer,
     words: NonNull<u32>,
@@ -103,7 +119,7 @@ impl Breadcrumbs {
         })
     }
 
-    /// (began, ended) for pass `id`.
+    /// (began, ended) for mark `id`.
     fn state(&self, id: u32) -> (bool, bool) {
         let slot = (id % SLOTS) as usize;
         // SAFETY: both words lie in the mapping; the GPU may write them concurrently, which
@@ -118,28 +134,34 @@ impl Breadcrumbs {
     }
 }
 
-/// The passes of one submit.
+/// The marks of one submit.
 struct SubmitRecord {
-    queue: QueueKind,
     value: u64,
-    passes: Vec<(u32, &'static str)>,
+    marks: Vec<Mark>,
 }
 
-/// The recent submits with passes, oldest first.
+/// One queue's recent submits with marks, oldest first.
 #[derive(Default)]
-pub(super) struct Trail {
+struct QueueTrail {
     records: VecDeque<SubmitRecord>,
-    passes: usize,
+    marks: usize,
 }
+
+/// The recent submits of every queue: of each its own, so a queue that goes on submitting beside
+/// one that hangs leaves the names of what hangs.
+#[derive(Default)]
+pub(super) struct Trail([QueueTrail; MAX_TIMELINES]);
 
 impl Trail {
     fn name(&self, id: u32) -> Option<&'static str> {
-        self.records
+        self.0
+            .get((id % QUEUES) as usize)?
+            .records
             .iter()
             .rev()
-            .flat_map(|r| &r.passes)
-            .find(|p| p.0 == id)
-            .map(|p| p.1)
+            .flat_map(|r| &r.marks)
+            .find(|m| m.id == id)
+            .map(|m| m.name)
     }
 }
 
@@ -206,8 +228,8 @@ fn c_text(chars: &[c_char]) -> String {
 const FAULT_TIMEOUT_NS: u64 = 2_000_000_000;
 
 impl Shared {
-    /// Records a pass begin or end in the breadcrumb buffer and as a checkpoint.
-    pub(super) fn mark_pass(&self, cmd: vk::CommandBuffer, id: u32, end: bool) {
+    /// Records where mark `id` begins or ends in the breadcrumb buffer and as a checkpoint.
+    pub(super) fn write_mark(&self, cmd: vk::CommandBuffer, id: u32, end: bool) {
         if let Some(b) = self.breadcrumbs.get() {
             let (stage, word) = if end {
                 (vk::PipelineStageFlags2::ALL_COMMANDS, 1)
@@ -239,31 +261,22 @@ impl Shared {
         }
     }
 
-    /// Keeps the passes of a successful submit for reports.
-    pub(super) fn record_submit(
-        &self,
-        queue: QueueKind,
-        value: u64,
-        passes: Vec<(u32, &'static str)>,
-    ) {
-        if passes.is_empty() {
+    /// Keeps the marks of a successful submit for reports.
+    pub(super) fn record_submit(&self, queue: QueueKind, value: u64, marks: Vec<Mark>) {
+        if marks.is_empty() {
             return;
         }
-        let mut trail = self.trail.lock().unwrap();
-        trail.passes += passes.len();
-        trail.records.push_back(SubmitRecord {
-            queue,
-            value,
-            passes,
-        });
-        while trail.passes > TRAIL_PASSES {
+        let trail = &mut self.trail.lock().unwrap().0[queue.index()];
+        trail.marks += marks.len();
+        trail.records.push_back(SubmitRecord { value, marks });
+        while trail.marks > TRAIL_MARKS {
             let old = trail.records.pop_front().unwrap();
-            trail.passes -= old.passes.len();
+            trail.marks -= old.marks.len();
         }
     }
 
-    /// The name of pass `id`, if it is still in the trail.
-    pub(super) fn pass_name(&self, id: u32) -> Option<&'static str> {
+    /// The name of mark `id`, if it is still in the trail.
+    pub(super) fn mark_name(&self, id: u32) -> Option<&'static str> {
         self.trail.lock().unwrap().name(id)
     }
 
@@ -320,8 +333,8 @@ impl Shared {
         let mut in_flight = Vec::new();
         {
             let trail = self.trail.lock().unwrap();
-            for r in trail.records.iter().filter(|r| r.queue == queue) {
-                for &(id, name) in &r.passes {
+            for r in &trail.0[queue.index()].records {
+                for &Mark { id, name } in &r.marks {
                     let (began, ended) = match self.breadcrumbs.get() {
                         Some(b) => b.state(id),
                         None => match completed {
@@ -367,7 +380,7 @@ impl Shared {
                 let (id, end) = unmarker(d.p_checkpoint_marker as usize);
                 Checkpoint {
                     stage: format!("{:?}", d.stage),
-                    pass: self.pass_name(id),
+                    pass: self.mark_name(id),
                     end,
                 }
             })
