@@ -13,9 +13,9 @@
 //! - [`SceneWriter`] changes one scene ([`SceneId`]) in a frame: transform groups
 //!   ([`TransformGroupId`]), copies of cooked models ([`ModelId`], [`InstancesDesc`],
 //!   [`SkinnedDesc`]), instance pages ([`InstancePageRef`]), producer entries
-//!   ([`ProducerDesc`]), lights ([`Light`]), decals ([`Decal`]), domes ([`Dome`]) and medium
-//!   proxies ([`MediumProxy`]). [`MaterialWriter`] changes the global material table
-//!   ([`MaterialId`]).
+//!   ([`ProducerDesc`]), fields of Gaussian splats ([`SplatField`]), lights ([`Light`]), decals
+//!   ([`Decal`]), domes ([`Dome`]) and medium proxies ([`MediumProxy`]). [`MaterialWriter`] changes
+//!   the global material table ([`MaterialId`]).
 //! - [`ViewDesc`] is one camera rendering one scene; [`Frame::raster_view`] or [`Frame::traced_view`]
 //!   returns its [`RasterView`], whose transient targets live in the view's [`ViewArena`].
 //! - [`SceneRoot`] and the other `*Gpu` types are the tables as kernels read them, from the
@@ -108,6 +108,7 @@ mod scene;
 mod scenes;
 mod shares;
 mod skin;
+mod splats;
 mod stream;
 mod subd;
 mod table;
@@ -165,6 +166,7 @@ pub use shaders::pixel_probe::{ProbeGpu, ProbeTexture};
 pub use shaders::types::*;
 pub use shaders::wind::WindBend;
 pub use skin::{SkinStats, SkinnedDesc};
+pub use splats::{Splat, SplatField, SplatFieldDesc, SplatsDesc};
 pub use stream::{BlobId, BlobTarget};
 pub use subd::SubdDesc;
 pub use tessellate::TessellationStats;

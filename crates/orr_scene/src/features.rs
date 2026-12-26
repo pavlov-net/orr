@@ -177,6 +177,8 @@ impl SceneFeatures {
     pub const HAIR: Self = Self(1 << 54);
     /// A material's normal map, or its coat's, holds directions of mesh space.
     pub const OBJECT_NORMALS: Self = Self(1 << 55);
+    /// The scene holds a field of Gaussian splats.
+    pub const SPLATS: Self = Self(1 << 56);
     /// What a mesh keeps from the material it was built with, whatever the record holds now:
     /// once a record has shown one of these, the table keeps it.
     const BUILT: Self = Self(Self::LAYERS.0 | Self::COVERAGE.0);
@@ -201,6 +203,7 @@ impl SceneFeatures {
             (Self::THIN_DIELECTRICS, 1 << 9),
             (Self::NEURAL_TEXTURES, 1 << 10),
             (Self::LINKED_SURFACES, 1 << 11),
+            (Self::SPLATS, 1 << 13),
             (Self::UNSHADOWED_LIGHTS, 1 << 17),
             (Self::SHAPED_LIGHTS, 1 << 18),
             (Self::DOMES, 1 << 20),

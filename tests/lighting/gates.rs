@@ -21,7 +21,7 @@ use tests::lighting::bed::{
     Analytic, Bed, EXTENT, FLOOR, FrostGuide, GLOSSY_FLOOR, Gate, Item, MIRROR, NEAR,
     OBJECT_NORMAL_FLOOR, Paths, SKY, SUN, Spec, StrandRow, WATER_BOX, WEIGHTED_FLOOR, assert_gate,
     cubes_spec, glass_scene, light_bed, particle_bed, plume_bed, point_bed, producer_slab_bed,
-    reference, shaped_bed, slab_spec, unshadowed_bed,
+    reference, shaped_bed, slab_spec, splat_bed, unshadowed_bed,
 };
 use tests::lighting::{assert_clean, texture, upload};
 
@@ -328,6 +328,13 @@ fn gates() -> Vec<Row> {
             real_time,
         ),
         row(
+            "splats",
+            &[view | may2(SceneFeatures::SPLATS)],
+            splat_bed,
+            plain,
+            real_time,
+        ),
+        row(
             "a floor whose base weight a texture past the transmission slot sets",
             &[view | may2(SceneFeatures::MORE_TEXTURES)],
             || floor_bed(WEIGHTED_FLOOR, Mat3::IDENTITY, None),
@@ -455,15 +462,15 @@ fn specialized_pipelines_launch_the_paths_the_general_one_does_through_layers() 
 }
 
 /// As above, through a producer entry's glass, from a shaped light and a light surfaces cast no
-/// shadow from, on a particle entry's points, and on a texture past the transmission slot.
+/// shadow from, on a particle entry's points, on splats, and on a texture past the transmission slot.
 #[test]
 fn specialized_pipelines_launch_the_paths_the_general_one_does_through_producer_glass() {
-    gate_rows(20..26);
+    gate_rows(20..27);
 }
 
 /// As above, from light reuse's first lights, under sparse paths, on strands of hair, in a debug
 /// view of the caustics, and in any row past them.
 #[test]
 fn specialized_pipelines_launch_the_paths_the_general_one_does_under_sparse_paths() {
-    gate_rows(26..gates().len());
+    gate_rows(27..gates().len());
 }

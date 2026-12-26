@@ -199,6 +199,33 @@ and `max_vertices`, the most geometry orr may generate for the copy each frame: 
 which draws nothing. The [`scene-viewer`](/start/examples/) example sizes them from the output
 resolution.
 
+### Gaussian splats
+
+A [`SplatField`](/rust/orr_scene/splatfield/) holds a captured scene as
+[3D Gaussian splats](https://repo-sam.inria.fr/fungraph/3d-gaussian-splatting/). Build it once from
+your splats, then place it under a `ProducerId` with `set_splats`:
+
+```rust
+use orr::scene::{ProducerId, SplatField, SplatFieldDesc, SplatsDesc};
+
+// `splats` has a `Splat` each, and `harmonics` its spherical harmonics past degree 0, if any.
+let field = SplatField::new(
+    renderer.device(),
+    &SplatFieldDesc { splats: &splats, harmonics: &harmonics, linear: false },
+)?;
+
+// Once, inside a frame with `mut w = f.scene(scene)?`:
+w.set_splats(
+    ProducerId(0), // any number that names no other producer of the scene
+    Some(&SplatsDesc { field: &field, transform: (group, 0), white_nits: 200.0 }),
+)?;
+```
+
+Splats glow with the light they were captured with, at the brightness `white_nits` gives their
+white. They light the meshes around them, cast shadows, and show in reflections, but the scene's
+own lights don't change them. The camera sees splats where its rays are traced, which is the
+default ([`ViewLighting::traced_primary`](/rust/orr_lighting/viewlighting/)).
+
 ## Lights and physical units
 
 orr supports four analytic light types in [`Light`](/rust/orr_scene/light/), plus emissive OpenPBR

@@ -17,6 +17,8 @@ import orr_shaders.trace;
 import orr_lighting.media;
 import orr_scene.hit;
 import orr_scene.visibility;
+import orr_scene.scene_may;
+import orr_scene.splats;
 import orr_lighting.bsdf;
 import orr_lighting.path;
 import orr_lighting.shadow;
@@ -185,6 +187,13 @@ Guides vertex_guides(SceneRoot* s, PathVertex x, Bsdf b, float exposure)
     return surface_guides(x.surface, b, exposure);
 }
 
+// The guides of splat `splat` of PTLAS instance `instance`, met by a ray from `origin` along `dir`.
+Guides splat_guides(SceneRoot* s, uint instance, uint splat, float3 origin, float3 dir, float exposure)
+{
+    GSurface g = splat_met(s, instance, splat, origin);
+    return surface_guides(g, bsdf_prepare(g.bsdf, g.normal, -dir), exposure);
+}
+
 Guides sky_guides()
 {
     Guides g;
@@ -332,7 +341,8 @@ public LayerChain layer_chain<S : ISurfaces>(SceneRoot* s, ViewConstants* v, Lay
         uint kind = seen_kind(v, cone);
         LayerAccept<S> ta = { s, v, d, hit_context(kind, k + 1, cone, 0.0), 0, PRESENCE_ANY };
         float3 positions[3];
-        Hit th = trace_closest(scene_traced(s), path_ray(vertex_origin(x.x, d), d, positive_infinity()), MASK_OPAQUE | MASK_DIELECTRIC, RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, ta, positions);
+        RayDesc ray = path_ray(vertex_origin(x.x, d), d, positive_infinity());
+        Hit th = trace_closest_boxes(scene_traced(s), ray, MASK_OPAQUE | MASK_DIELECTRIC, RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, ta, positions);
         InteriorMedium im = interior_medium(s, list.innermost(), list.point(list.innermost()));
         float3 tr = beer(im.sigma_t, th.hit ? th.t : positive_infinity());
         scattered += c.through * (1.0 - tr) * im.albedo();
@@ -340,6 +350,12 @@ public LayerChain layer_chain<S : ISurfaces>(SceneRoot* s, ViewConstants* v, Lay
         if (!th.hit)
         {
             behind = sky_guides();
+            break;
+        }
+        if (may2(MAY2_SPLATS) && th.class_id == CLASS_SPLAT)
+        {
+            behind = splat_guides(s, th.instance_index, th.primitive_index, ray.Origin, d, exposure);
+            c.traveled = length_so_far + th.t;
             break;
         }
         cone = cone_after_hit(cone, th.t, 0.0);
@@ -429,7 +445,8 @@ Reflection mirror_chain<S : ISurfaces>(GuideRoot r, uint2 pixel, PathVertex x1, 
         HitContext trace_context = hit_context(kind, i + 1, cone, 0.0);
         LayerAccept<S> a = { s, v, dir, trace_context, 0, PRESENCE_NONE };
         float3 positions[3];
-        Hit h = trace_closest(scene_traced(s), path_ray(vertex_origin(x, dir), dir, positive_infinity()), MASK_OPAQUE | MASK_DIELECTRIC, RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, a, positions);
+        RayDesc ray = path_ray(vertex_origin(x, dir), dir, positive_infinity());
+        Hit h = trace_closest_boxes(scene_traced(s), ray, MASK_OPAQUE | MASK_DIELECTRIC, RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, a, positions);
         if (!h.hit)
         {
             if (chain)
@@ -448,10 +465,17 @@ Reflection mirror_chain<S : ISurfaces>(GuideRoot r, uint2 pixel, PathVertex x1, 
         if (!chain && !layer)
             return out;
         cone = cone_after_hit(cone, h.t, 0.0);
-        SurfaceHit sh = resolve_hit<S>(s, v, dir, h.instance_index, uint(h.cluster_id), h.primitive_index, h.barycentrics, positions, false, hit_context(kind, i + 1, cone, 0.0));
-        if (!sh.valid)
-            return out;
-        if (layer)
+        bool splat = may2(MAY2_SPLATS) && h.class_id == CLASS_SPLAT;
+        SurfaceHit sh = SurfaceHit();
+        if (!splat)
+        {
+            sh = resolve_hit<S>(s, v, dir, h.instance_index, uint(h.cluster_id), h.primitive_index, h.barycentrics, positions, false, hit_context(kind, i + 1, cone, 0.0));
+            if (!sh.valid)
+                return out;
+        }
+        if (splat)
+            g = splat_guides(s, h.instance_index, h.primitive_index, ray.Origin, dir, exposure);
+        else if (layer)
         {
             // The chain's surfaces are opaque, so the interiors around the ray are x1's.
             Interior around = gbuffer_interior<S>(s, v, r.layers, r.gbuffer.extent, pixel, pinhole_start(v, r.gbuffer, pixel, true));

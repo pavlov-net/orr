@@ -20,6 +20,8 @@ import orr_shaders.math;
 import orr_shaders.packing;
 import orr_shaders.trace;
 import orr_scene.hit;
+import orr_scene.scene_may;
+import orr_scene.splats;
 import orr_scene.visibility;
 import orr_lighting.media;
 import orr_lighting.shadow;
@@ -238,6 +240,8 @@ struct ThinShadow<S : ISurfaces> : ICandidate
         {
             if (may(MAY_PARTICLES) && c.class_id == CLASS_PARTICLE)
                 return point_shadow(scene, c.instance_index, c.primitive_index, origin, dir, t_max, counted);
+            if (may2(MAY2_SPLATS) && c.class_id == CLASS_SPLAT)
+                return splat_shadow(scene, view, c, origin, dir, t_max);
             if (c.class_id != CLASS_MEDIUM)
                 return float3(1.0);
             counted = true;

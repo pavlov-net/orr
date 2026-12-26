@@ -23,7 +23,9 @@ import orr_scene.tables;
 [Host] static const uint KIND_LIGHT_FRONT = 2;   // light proxies under path rays
 [Host] static const uint KIND_POINT_FRONT = 3;   // a point entry's points under path rays
 [Host] static const uint KIND_POINT_SHADOW = 4;  // and under shadow rays
-[Host] static const uint FIXED_KINDS = 5;
+[Host] static const uint KIND_SPLAT_PATH = 5;   // Gaussian splats under path rays
+[Host] static const uint KIND_SPLAT_SHADOW = 6; // and under shadow rays
+[Host] static const uint FIXED_KINDS = 7;
 // The groups it holds `pins` of after those: one for any surface id, then, where surfaces link,
 // one per pin from id 0 on.
 [Host] static const uint KIND_PATH = 0;          // a copy's clusters
@@ -146,6 +148,11 @@ void write_records(SceneRoot* s, uint run)
         if (s.batches[g.source].points != 0)
         {
             write_run(run, uint2(KIND_POINT_FRONT, KIND_POINT_SHADOW), hit_data(s, material, class_id, false, 0));
+            return;
+        }
+        if (class_id == CLASS_SPLAT)
+        {
+            write_run(run, uint2(KIND_SPLAT_PATH, KIND_SPLAT_SHADOW), hit_data(s, material, class_id, false, 0));
             return;
         }
     }

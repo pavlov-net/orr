@@ -106,7 +106,7 @@ LayerGuide layer_guides<S : ISurfaces>(PathRoot r, LayerVertex l, Bsdf b, Hit h,
     float3 reflected = reflect(dir, lean);
     RayCone mirrored = { cone.width, cone.spread + b.mirror_spread() };
     LayerAccept<S> ra = { s, v, reflected, hit_context(seen_kind(v, mirrored), 1, mirrored, 0.0), 0, PRESENCE_ANY };
-    Hit rh = trace_closest(scene_traced(s), path_ray(vertex_origin(l.x, reflected), reflected, positive_infinity()), MASK_OPAQUE | MASK_DIELECTRIC, RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, ra);
+    Hit rh = trace_closest_boxes(scene_traced(s), path_ray(vertex_origin(l.x, reflected), reflected, positive_infinity()), MASK_OPAQUE | MASK_DIELECTRIC, RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, ra);
     float3 camera = l.x.surface.position - v.eye_render.xyz;
     g.specular_motion = rh.hit ? reprojected_motion(v, dir * (length(camera) + rh.t), 1.0) : reprojected_motion(v, dir, 0.0);
     g.specular_distance = rh.hit ? rh.t : positive_infinity();

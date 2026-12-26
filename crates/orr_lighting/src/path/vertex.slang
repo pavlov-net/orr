@@ -39,6 +39,7 @@ import orr_lighting.interiors;
 import orr_lighting.subsurface;
 import orr_lighting.caustics;
 import orr_scene.producer;
+import orr_scene.splats;
 import orr_lighting.spectrum;
 __exported import orr_lighting.path.facet;
 
@@ -1203,7 +1204,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     // A thin lens's path at an opaque surface outside every interior runs on the view's share of
     // pixels, as one that starts on the G-buffer's surface does. One that looks for layers in front
     // of the G-buffer's surface runs on the share its raygen gave it.
-    bool lens = may_any(MAY_REFERENCE | MAY_BACKGROUND) && !LAYER && (thin_lens(r) || from_background(r)) && (flags & HOT_INTERIOR) == 0;
+    bool lens = may_any(MAY_REFERENCE | MAY_BACKGROUND) && !LAYER && lens_paths(r) && (flags & HOT_INTERIOR) == 0;
     if (FIRST == 2 && first && lens)
     {
         if (!runs_path(r, pixel))
@@ -4396,6 +4397,37 @@ public uint4 path_miss<M : IMedium, E : IEnvironment>(PathRoot r, uint slot, boo
         store_coherent(at + 1, uint4(oct_encode_snorm16(p.dir), 0, 0, 0));
     store_coherent(at + 3, uint4(asuint(p.radiance), asuint(p.pdf)));
     return pending;
+}
+
+// What `slot`'s path ray adds that stopped at a splat, hit `h`: all of the splat's light, which light
+// sampling never draws. The path ends there.
+public void path_splat<M : IMedium>(PathRoot r, uint slot, inout uint4 payload, RayBuiltIns h)
+{
+    PathWords at = path_hot(r, slot);
+    uint4 w0 = load_coherent(at);
+    uint flags = w0.w;
+    bool camera = (flags & HOT_CAMERA) != 0;
+    uint entry;
+    if ((flags & HOT_COUNTED) != 0 && (camera || mode_counts(r).count_bsdf) && hit_producer(r.scene, h.instance_index(), entry))
+    {
+        ProducerBatch b = r.scene.batches[entry];
+        uint splat = h.primitive_index();
+        float3 light = b.splat_nits * splat_color(b, splat, b.splats[splat].position - h.object_origin());
+        light *= hot_throughput(load_coherent(at + 1));
+        // As `path_vertex` takes the medium along the ray.
+        if (!(may_any(MAY_SCATTERING | MAY_MEDIUM) && (payload.x & PAYLOAD_WEIGHED) != 0))
+        {
+            float3 dir = h.world_direction();
+            if (may(MAY_INTERIORS) && (flags & HOT_INTERIOR) != 0)
+                light *= beer(interior_sigma(path_cold(r, slot)), inside_length(at, dir, h.t()));
+            else if (!camera)
+                light *= medium_transmittance<M>(r.scene.medium, asfloat(w0.xyz), dir, h.t());
+        }
+        float4 gathered = asfloat(load_coherent(at + 3));
+        store_coherent(at + 3, asuint(float4(gathered.xyz + light, gathered.w)));
+    }
+    store_coherent(at, uint4(w0.xyz, flags & ~(HOT_RAY | HOT_SHADOW | HOT_SHADOW_FAR | HOT_CAMERA)));
+    payload = uint4(0);
 }
 
 // `path_miss`'s mark of a reference's miss whose environment the raygen draws.

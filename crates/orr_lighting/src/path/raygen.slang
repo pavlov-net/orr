@@ -241,13 +241,6 @@ void start_companion(PathRoot r, uint slot, PathWords at, uint start)
     start_feeds(r, slot, at, false);
 }
 
-// Whether the root's camera rays are a thin lens's, traced from a point of the lens: a view's
-// through the reference's lens, and every background layer's path.
-bool lens_paths(PathRoot r)
-{
-    return thin_lens(r) || from_background(r);
-}
-
 // Turns the camera ray of the path in hot words `at`, which `start_path` started, into a thin
 // lens's, `s`, whose draws left the path's sampler at `dimension`: its first vertex is the ray's
 // hit. Where the pipeline's paths may lie in an interior and `interiors` holds, the path starts in
@@ -733,11 +726,11 @@ uint manifold_walk<O : IWalkOrder>(PathRoot r, uint slot, PathWords at, uint wor
 }
 
 // Whether a shadow ray may meet what a face ray passes, which a leg's face ray then leaves its
-// shadow ray to weigh: particles, medium proxies and smoke, triangles that are not opaque in
-// traversal, thin walls.
+// shadow ray to weigh: particles, medium proxies and smoke, splats, triangles that are not opaque
+// in traversal, thin walls.
 bool legs_meet_more()
 {
-    return may(MAY_PARTICLES) || may(MAY_PROXIES) || may(MAY_SMOKE) || may(MAY_COVERAGE) || may2(MAY2_THIN_DIELECTRICS);
+    return may(MAY_PARTICLES) || may(MAY_PROXIES) || may(MAY_SMOKE) || may2(MAY2_SPLATS) || may(MAY_COVERAGE) || may2(MAY2_THIN_DIELECTRICS);
 }
 
 // The first leg of the chain that the probe's surface of `slot`'s weighed walk weighed in place
@@ -3073,7 +3066,7 @@ public void photon_paths(PathRoot r)
             p.words = path_payload(new_path_cover(mask, COVER_ALPHA, PRESENCE_NONE, 0, hit_context(HIT_SECONDARY, 0, cone, 0.0)));
             // What the light sees of an alpha-tested caster is its coverage itself.
             h = trace_hit(r.scene.tlas, RAY_FLAG_NONE, mask, RAY_TYPE_PATH, RAY_TYPES, MISS_SCATTER, path_ray(asfloat(w0.xyz), oct_decode_snorm16(w1.x), asfloat(start.words.y)), p);
-            if (!h.hit())
+            if (!h.hit() || (may2(MAY2_SPLATS) && h.record<HitData>().class_id() == CLASS_SPLAT))
             {
                 if (!UNIFORM_REORDER)
                     return;

@@ -17,7 +17,8 @@ use crate::shaders::{
         KIND_LAYER_SHADOW, KIND_LIGHT_FRONT, KIND_MEDIUM_SHADOW, KIND_PATH, KIND_POINT_FRONT,
         KIND_POINT_SHADOW, KIND_PRODUCER_EMISSIVE_PATH, KIND_PRODUCER_LAYER_PATH,
         KIND_PRODUCER_LAYER_SHADOW, KIND_PRODUCER_PATH, KIND_PRODUCER_RICH_PATH, KIND_RICH_PATH,
-        KIND_SHADOW, KIND_STRAND_PATH, PINNED_KINDS, RUNS_PER_GROUP,
+        KIND_SHADOW, KIND_SPLAT_PATH, KIND_SPLAT_SHADOW, KIND_STRAND_PATH, PINNED_KINDS,
+        RUNS_PER_GROUP,
     },
 };
 use crate::{Result, SceneRoot};
@@ -84,6 +85,11 @@ pub struct HitGroups {
     /// Points under shadow rays: a procedural group of `point_shadow_box_hit` and
     /// `point_shadow_hit`, which takes what each lets through.
     pub point_shadow: Option<u32>,
+    /// Gaussian splats under path rays: a procedural group of an intersection that stops the ray by
+    /// chance at each splat's opacity (`splat_stops`) and a closest-hit that takes its light.
+    pub splat_path: Option<u32>,
+    /// Gaussian splats under shadow rays: a procedural group of that intersection alone.
+    pub splat_shadow: Option<u32>,
     /// Medium proxies under shadow rays: a procedural group of `box_medium` and `proxy_shadow`.
     pub medium_shadow: Option<u32>,
 }
@@ -109,6 +115,8 @@ impl HitGroups {
             (KIND_LIGHT_FRONT, self.light_front),
             (KIND_POINT_FRONT, self.point_front),
             (KIND_POINT_SHADOW, self.point_shadow),
+            (KIND_SPLAT_PATH, self.splat_path),
+            (KIND_SPLAT_SHADOW, self.splat_shadow),
         ] {
             fixed[kind as usize] = group;
         }
@@ -184,11 +192,13 @@ struct Table {
 
 /// The kinds of [`HitGroups::slots`] whose geometry is boxes, which no ray hits without a group to
 /// intersect them.
-const BOX_KINDS: [u32; 4] = [
+const BOX_KINDS: [u32; 6] = [
     KIND_MEDIUM_SHADOW,
     KIND_LIGHT_FRONT,
     KIND_POINT_FRONT,
     KIND_POINT_SHADOW,
+    KIND_SPLAT_PATH,
+    KIND_SPLAT_SHADOW,
 ];
 
 /// Frames a table nobody asks for is kept.

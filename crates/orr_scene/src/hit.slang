@@ -331,6 +331,12 @@ public bool producer_placement(SceneRoot* s, ProducerGpu p, bool previous, int3 
     return placed;
 }
 
+/// The render-space placement of producer entry `p`; false when its group hides it.
+public bool producer_render_placement(SceneRoot* s, ProducerGpu p, out Placement pl)
+{
+    return producer_placement(s, p, false, s.origin_cell.xyz, float3(0.0), uint(s.origin_cell.w), pl);
+}
+
 /// The current placement of entry `index` of `g` relative to the scene's focus `k`; false when the
 /// group hides it. Relative to each focus it rounds as a scene with only that focus places it.
 public bool focus_placement(SceneRoot* s, GroupGpu* g, uint index, uint k, out Placement p)
@@ -2295,7 +2301,7 @@ bool particle_candidate(SceneRoot* s, uint entry, uint cluster_id, uint primitiv
     if (material == MATERIAL_NONE)
         return false;
     Placement pl;
-    if (!producer_placement(s, p, false, s.origin_cell.xyz, float3(0.0), uint(s.origin_cell.w), pl))
+    if (!producer_render_placement(s, p, pl))
         return false;
     Corners t = producer_triangle(b, k, primitive, false).corners;
     float3x3 unit = unit_linear(pl.linear);

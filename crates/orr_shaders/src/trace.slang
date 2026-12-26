@@ -11,7 +11,7 @@ import orr_shaders.features;
 
 /// TLAS instance mask bits.
 [Host] public static const uint MASK_OPAQUE = 0x01;     // opaque and alpha-tested geometry, as the rays a path scatters see it
-[Host] public static const uint MASK_PARTICLE = 0x02;   ///< particle batches
+[Host] public static const uint MASK_PARTICLE = 0x02;   ///< particle batches, and Gaussian splats for shadow rays
 [Host] public static const uint MASK_MEDIUM = 0x04;     ///< medium proxies (AABBs)
 public static const uint MASK_LIGHT = 0x08;      ///< sphere and rect light proxies (AABBs)
 [Host] public static const uint MASK_DIELECTRIC = 0x80; ///< dielectric and presence surfaces
@@ -43,6 +43,8 @@ public static const uint CLASS_PRESENCE = 2;
 public static const uint CLASS_PARTICLE = 3; ///< particles
 public static const uint CLASS_MEDIUM = 4;   ///< medium proxies
 public static const uint CLASS_LIGHT = 5;    ///< light proxies
+/// Gaussian splats (AABBs), which rays stop at in proportion to their opacity
+[Host] public static const uint CLASS_SPLAT = 6;
 
 /// What a trace traverses, and where its candidates' classes come from beside the custom index.
 public interface ITraced
@@ -101,6 +103,9 @@ public uint class_mask(uint class_id)
         return MASK_DIELECTRIC;
     case CLASS_PARTICLE:
         return MASK_PARTICLE;
+    // Shadow rays look for splats among what they weigh, so a ray for opaque casters alone passes them.
+    case CLASS_SPLAT:
+        return MASK_OPAQUE | MASK_CAMERA | MASK_PARTICLE;
     case CLASS_MEDIUM:
         return MASK_MEDIUM;
     case CLASS_LIGHT:
@@ -158,6 +163,13 @@ public interface IAnyHit
     bool accept(Candidate c);
 }
 
+/// Decides procedural candidates as well, for `trace_closest_boxes`.
+public interface IBoxHit : IAnyHit
+{
+    /// Whether `ray` hits what the procedural candidate `c` holds, and at which distance `t`.
+    bool box(Candidate c, RayDesc ray, out float t);
+}
+
 /// Commits every non-opaque triangle candidate.
 public struct AcceptAll : IAnyHit
 {
@@ -207,6 +219,23 @@ public Hit trace_closest<T : ITraced, A : IAnyHit>(T traced, RayDesc ray, uint m
 public Hit trace_closest<T : ITraced, A : IAnyHit>(T traced, RayDesc ray, uint mask, uint flags, A any_hit, out float3 positions[3])
 {
     return closest(traced, ray, mask, flags, any_hit, true, positions);
+}
+
+/// The closest hit as `trace_closest`, procedural candidates among them where `any_hit` says the ray
+/// hits them.
+[ForceInline]
+public Hit trace_closest_boxes<T : ITraced, A : IBoxHit>(T traced, RayDesc ray, uint mask, uint flags, A any_hit)
+{
+    float3 positions[3];
+    return closest_boxes(traced, ray, mask, flags, any_hit, false, positions);
+}
+
+/// As above, with the object-space positions of a triangle hit's corners, as `trace_closest` gives
+/// them.
+[ForceInline]
+public Hit trace_closest_boxes<T : ITraced, A : IBoxHit>(T traced, RayDesc ray, uint mask, uint flags, A any_hit, out float3 positions[3])
+{
+    return closest_boxes(traced, ray, mask, flags, any_hit, true, positions);
 }
 
 /// True when anything is hit; the first accepted hit ends the search.
@@ -379,6 +408,33 @@ Hit closest<T : ITraced, A : IAnyHit>(T traced, RayDesc ray, uint mask, uint fla
 }
 
 [ForceInline]
+Hit closest_boxes<T : ITraced, A : IBoxHit>(T traced, RayDesc ray, uint mask, uint flags, A any_hit, bool fetch, out float3 positions[3])
+{
+    RayQuery<RAY_FLAG_NONE> q;
+    begin(q, traced.tlas(), ray, mask, flags);
+    while (q.Proceed())
+    {
+        if (!undecided(q, traced.tlas(), flags))
+            continue;
+        Candidate c = candidate(q, traced);
+        if (!takes(c, mask))
+            continue;
+        if (c.triangle)
+        {
+            if (any_hit.accept(c))
+                q.CommitNonOpaqueTriangleHit();
+            continue;
+        }
+        float t;
+        if (any_hit.box(c, ray, t) && t >= ray.TMin && t < q.CommittedRayT())
+            q.CommitProceduralPrimitiveHit(t);
+    }
+    Hit h = committed(q, traced);
+    committed_positions(q, fetch, h, positions);
+    return h;
+}
+
+[ForceInline]
 Hit translucent<T : ITraced, H : ITranslucent>(T traced, RayDesc ray, uint mask, uint flags, H handler, uint max_candidates, bool fetch, out float3 positions[3], out float4 layers, out LayerCover cover)
 {
     float4 bins[TRANSLUCENT_BINS];
@@ -402,8 +458,11 @@ Hit translucent<T : ITraced, H : ITranslucent>(T traced, RayDesc ray, uint mask,
             q.Abort();
             break;
         }
-        count++;
         Candidate c = candidate(q, traced);
+        // A splat is a hit, never a layer.
+        if (c.class_id == CLASS_SPLAT)
+            continue;
+        count++;
         if (c.triangle && !takes(c, mask))
             continue;
         float4 layer = handler.layer(c);
