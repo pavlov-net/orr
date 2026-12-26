@@ -32,7 +32,7 @@ void templates(uint3 id: SV_DispatchThreadID)
         uint3 q = pattern_factors(id.x);
         for (uint i = 0; i < p.vertex_count; i++)
         {
-            float3 w = float3(pattern_weights(table.vertices[p.vertex_first + i], q)) / float(BARY_ONE);
+            float3 w = bary_weights(pattern_weights(table.vertices[p.vertex_first + i], q));
             positions[i] = float3(w.y + 0.5 * w.z, 0.8660254 * w.z, 0.0);
         }
     }

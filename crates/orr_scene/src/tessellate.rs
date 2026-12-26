@@ -3,7 +3,6 @@
 //! frame, before the producer builds.
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use orr_gpu::{
     Allocation, ClusterLimits, ClusterVertexFormat, CommandList, Device, DispatchArgs, GpuAddress,
@@ -82,7 +81,6 @@ pub(crate) struct Patterns {
     desc: Option<RtasOpDesc>,
     /// Its records and the positions they name, and its result block, made at the first build.
     build: Mutex<Option<(Allocation<u8>, Op)>>,
-    built: AtomicBool,
     pub(crate) max_vertices: u32,
     pub(crate) max_triangles: u32,
 }
@@ -161,7 +159,6 @@ impl Patterns {
             _templates: templates,
             desc,
             build: Mutex::new(None),
-            built: AtomicBool::new(false),
             max_vertices,
             max_triangles,
         })
@@ -170,7 +167,7 @@ impl Patterns {
     /// Scratch bytes the template build takes.
     pub(crate) fn scratch(&self, device: &Device) -> u64 {
         match self.desc {
-            Some(d) if !self.built.load(Ordering::Relaxed) => device.rtas_sizes(&d).scratch,
+            Some(d) if self.build.lock().unwrap().is_none() => device.rtas_sizes(&d).scratch,
             _ => 0,
         }
     }
@@ -185,7 +182,8 @@ impl Patterns {
         k: &TessKernels,
         scratch: GpuAddress,
     ) -> Result<()> {
-        if self.built.swap(true, Ordering::Relaxed) {
+        let mut build = self.build.lock().unwrap();
+        if build.is_some() {
             return Ok(());
         }
         let Some(desc) = self.desc else {
@@ -224,7 +222,7 @@ impl Patterns {
         list.barrier(Stages::COMPUTE, Stages::AS_BUILD, Hazards::empty());
         op.record(list, scratch);
         list.barrier(Stages::AS_BUILD, Stages::ALL, Hazards::ACCEL_STRUCT);
-        *self.build.lock().unwrap() = Some((records, op));
+        *build = Some((records, op));
         Ok(())
     }
 }
