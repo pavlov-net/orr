@@ -47,7 +47,8 @@ static const uint path_may = 0xffffffffu;
 /// The root may ask for a debug view: `PathRoot.mode` is not PATH_FULL, or
 /// DIELECTRIC_DEBUG_LAYER is set.
 [Host] public static const uint MAY_DEBUG = 1 << 7;
-/// The root may ask for the accumulation reference (DIELECTRIC_REFERENCE).
+/// The root may ask for the accumulation reference (DIELECTRIC_REFERENCE), whose photons may land
+/// in its photon map (CAUSTICS_MAP).
 [Host] public static const uint MAY_REFERENCE = 1 << 8;
 /// The root may ask for a second pass for the frosted-glass term (DIELECTRIC_FROST).
 [Host] public static const uint MAY_FROST = 1 << 9;
@@ -88,9 +89,6 @@ static const uint path_may = 0xffffffffu;
 [Host] public static const uint MAY_DIRECTIONAL = 1 << 23;
 /// A surface may emit.
 [Host] public static const uint MAY_EMISSIVE = 1 << 24;
-/// The view's paths trace their camera rays, whose hits are their first vertices and write the
-/// view's G-buffer in place of the raster (`PathRoot.raster`).
-[Host] public static const uint MAY_TRACED = 1 << 25;
 /// The surface a stage of a ray tracing pipeline shades may emit: a hit shader made for materials
 /// that can, and the first vertex's wherever a surface of the scene can.
 [Host] public static const uint MAY_EMITTER = 1 << 26;
@@ -109,7 +107,7 @@ static const uint path_may = 0xffffffffu;
 
 /// Paths that may meet one of these run their first vertex in the launch that takes them on from
 /// there.
-[Host] public static const uint MAY_WHOLE = MAY_WALK | MAY_DEBUG | MAY_REFERENCE | MAY_TRACED;
+[Host] public static const uint MAY_WHOLE = MAY_WALK | MAY_DEBUG | MAY_REFERENCE;
 
 // A path may scatter in a medium: an interior's, or the linked medium, which the accumulation
 // reference's paths fly through.

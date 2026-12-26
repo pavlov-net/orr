@@ -35,19 +35,19 @@ orr builds two ways from the same manifests. Cargo builds the crates for the app
 your editor and the examples. [Bazel](https://bazel.build/) builds and tests the whole repository:
 it reuses what any worktree on your machine built and reruns only the tests whose inputs changed.
 
-1. Complete [Setup](/start/setup/), for Cargo. Bazel downloads its own Rust, Vulkan SDK and test
+1. Complete [Setup](/start/setup/), for Cargo. Bazel downloads its own Rust, Slang, linker and test
    data, at the versions `MODULE.bazel` pins, when something first needs them.
 2. Install [Bazelisk](https://github.com/bazelbuild/bazelisk): `winget install Bazel.Bazelisk` on
    Windows, or `brew install bazelisk`. It runs the Bazel version `.bazelversion` names.
-3. Install the tools the git hook runs, at the versions `Cargo.toml` pins or later, and the hook:
+3. Install the tools the git hooks run, at the versions `Cargo.toml` pins or later, and the hooks:
 
    ```sh
    cargo install --locked prek typos-cli cargo-deny
    prek install
    ```
 
-The `prek` commit hook runs `rustfmt`, `clippy`, `typos`, `cargo-deny` (when dependencies change),
-and the docs check (when files under `docs/` change). Fix any failure rather than skipping the hook.
+The hooks check each commit and put their formatting fixes in it. Fix any other failure rather than
+skipping them. CI also runs `clippy`, as `bazelisk build --config=clippy //...` does.
 
 To get diagnostics and completion in `.slang` files, set up your editor's Slang language server
 with [Slang in your editor](/contributing/editors/).
@@ -95,6 +95,10 @@ bazelisk test //... --test_tag_filters=-gpu            # every test that needs n
 bazelisk test //...                                    # everything
 ```
 
+A crate's doc tests are a target of their own, such as `//crates/orr_math:orr_math_doc_test`. A link
+in its docs to an item that doesn't exist fails the build of `//crates/orr_math:orr_math_doc`. Both
+are part of `//crates/orr_math/...`.
+
 `//tests:gpu_test` holds most tests that need a GPU, as one program, which compiles each pipeline
 once. Its modules are the directories `tests/main.rs` names: `--test_arg=scene::` runs one, and
 `--test_arg=--skip=lighting::` leaves one out. NVIDIA's driver keeps what it compiles by the
@@ -113,9 +117,9 @@ builds with it. Without it, the frame generation test is skipped.
 A feature that needs an SDK you download yourself is tested with Cargo, as in
 `cargo test -p tests --features nsight-perf --test gpu_counters`.
 
-### Vulkan validation
+### Validation
 
-Turn on the Khronos validation layer for correctness runs (never for timings):
+On Vulkan, turn on the Khronos validation layer for correctness runs (never for timings):
 
 ```sh
 VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation bazelisk test //tests:gpu_test --test_arg=gpu::
@@ -128,6 +132,30 @@ VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation \
 VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true \
 bazelisk test //tests:gpu_test --test_arg=gpu::
 ```
+
+`ORR_VALIDATION=full` turns on synchronization validation, the layer's checks on the GPU, which
+name a bad address before it faults the device, and NVIDIA's ray tracing validation, so it needs an
+NVIDIA driver. Every pipeline compiles again with the checks in it, which takes minutes for a test
+that renders, so run one test at a time:
+
+```sh
+ORR_VALIDATION=full NV_ALLOW_RAYTRACING_VALIDATION=1 \
+bazelisk test //tests:gpu_test --test_arg=gpu::vertex::
+```
+
+On macOS it turns on Metal's shader validation, and needs `MTL_DEBUG_LAYER=1` in place of
+`NV_ALLOW_RAYTRACING_VALIDATION=1`.
+
+### When a run loses the device
+
+A report of what the device was doing is logged. Two settings add to it, for GPU tests and
+examples alike, on Vulkan:
+
+- `ORR_DIAGNOSTICS=checkpoints` names the passes that had begun and not ended. Passes then run one
+  at a time.
+- `ORR_DIAGNOSTICS=aftermath` also writes an NVIDIA Nsight Aftermath crash dump to the directory
+  `ORR_AFTERMATH_DIR`, for Nsight Graphics to open. `AFTERMATH_SDK` names the directory of the
+  Aftermath SDK, and can be left out on Windows with Nsight Graphics installed, which has it.
 
 ### Regenerating lookup tables
 

@@ -28,7 +28,7 @@ mod toolchain;
 mod vfs;
 
 pub use api::{ApiDecl, ApiModule, SlangApi};
-pub(crate) use code::compile_variant;
+pub(crate) use code::{compile_variant, source_key};
 pub use compile::{
     Build, MANIFEST_VAR_PREFIX, Manifest, ManifestModule, Output, concurrently, publish_union,
 };
@@ -36,7 +36,7 @@ pub use cpu::CpuLibrary;
 pub use editor::Editor;
 pub use link::LinkPoint;
 pub use lint::{Lint, LintError};
-use locate::{SLANG_VERSION, VULKAN_SDK_VERSION};
+use locate::{GET_SLANG, SLANG_VERSION};
 pub use paths::real as real_path;
 #[cfg(feature = "hot-reload")]
 pub use reload::{Reload, Watcher};
@@ -55,18 +55,19 @@ fn load_reason(e: &libloading::Error) -> String {
 /// A build failure.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// `VULKAN_SDK` holds a path that is not absolute, does not exist, or holds no Slang.
-    #[error("VULKAN_SDK is {}, which {problem}", path.display())]
-    BadSdk {
+    /// `SLANG_DIR` or `VULKAN_SDK` holds a path that is not absolute, does not exist, or holds no
+    /// Slang.
+    #[error("{variable} is {}, which {problem}", path.display())]
+    BadSlangDir {
+        /// The variable.
+        variable: &'static str,
         /// Its value.
         path: PathBuf,
         /// What is wrong with it.
         problem: &'static str,
     },
-    /// `VULKAN_SDK` is unset.
-    #[error(
-        "VULKAN_SDK is unset; orr compiles its kernels with Slang {SLANG_VERSION} from Vulkan SDK {VULKAN_SDK_VERSION}: install that SDK and set VULKAN_SDK to its root (on macOS, source its setup-env.sh)"
-    )]
+    /// Neither `SLANG_DIR` nor `VULKAN_SDK` is set.
+    #[error("SLANG_DIR is unset; orr compiles its kernels with Slang {SLANG_VERSION}: {GET_SLANG}")]
     NoSlang,
     /// The Slang library could not be loaded, or lacks a function of the Slang orr needs.
     #[error(
@@ -82,7 +83,7 @@ pub enum Error {
     },
     /// The Slang library reports a version other than the one orr needs.
     #[error(
-        "Slang library at {} is version {found:?}; orr needs exactly {SLANG_VERSION}: set VULKAN_SDK to Vulkan SDK {VULKAN_SDK_VERSION}",
+        "Slang library at {} is version {found:?}; orr needs exactly {SLANG_VERSION}: {GET_SLANG}",
         path.display()
     )]
     SlangVersion {
@@ -106,8 +107,8 @@ pub enum Error {
         /// The variable the dependency's build script would set.
         var: String,
     },
-    /// `OUT_DIR` is unset and [`Build::out_dir`] was not called.
-    #[error("OUT_DIR is unset; run from a build script or call Build::out_dir")]
+    /// `OUT_DIR` is unset and [`Build::out_dir`] was given no absolute path.
+    #[error("OUT_DIR is unset; run from a build script or give Build::out_dir an absolute path")]
     NoOutDir,
     /// A file could not be read or written.
     #[error("{}: {source}", path.display())]
@@ -170,12 +171,13 @@ pub enum Error {
         /// What is wrong.
         message: String,
     },
-    /// Two directories are mounted at one virtual path: two roots have one prefix.
+    /// Two files or directories have one name: two roots have one prefix, or a root's prefix names a
+    /// kernel or directory of another root.
     #[error("{at} is both {} and {}", first.display(), second.display())]
     Mount {
-        /// The virtual path.
+        /// The name, as a path.
         at: String,
-        /// The first directory mounted there.
+        /// The first with it.
         first: PathBuf,
         /// The second.
         second: PathBuf,

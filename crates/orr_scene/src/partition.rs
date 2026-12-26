@@ -1,12 +1,15 @@
 //! Cooked layouts ([`orr_pack::layout`]) resolved against the ready mounts, and their
 //! partitions placed in a scene in one call each.
 //!
-//! A placed partition holds its pages' copies and its lights, decals and domes, under ids the
-//! scene hands out as it does any caller's. Unmounting the layout's mount empties its lights,
-//! decals and domes with its copies; the partition holds them until
+//! A placed partition holds its pages' copies and its lights, decals, domes and splats, under ids
+//! the scene hands out as it does any caller's. Unmounting the layout's mount empties its lights,
+//! decals, domes and splats with its copies; the partition holds them until
 //! [`SceneWriter::remove_partition`].
 
+use std::sync::{Arc, Weak};
+
 use orr_gpu::TextureIndex;
+use orr_math::{Affine3, DVec3, Mat3, Vec3};
 use orr_pack::AssetId;
 use orr_pack::layout::{CameraSource, Group, LightSource, NamedLight, ShapingSource};
 
@@ -14,8 +17,12 @@ use crate::decals::{Decal, DecalChannels, DecalId};
 use crate::domes::{Dome, DomeId};
 use crate::lights::{DirectionalLight, DiscProfile, Light, LightId, Shaping};
 use crate::mount::{MountId, Mounts, Resident};
-use crate::scene::{InstanceFlags, InstancePageRef, InstanceRange, ModelId, SceneWriter};
+use crate::scene::{
+    GroupKind, GroupWriter, InstanceFlags, InstancePageRef, InstanceRange, ModelId, SceneWriter,
+    TransformGroupDesc, TransformGroupId,
+};
 use crate::scenes::insert;
+use crate::splats::{SplatField, SplatsDesc};
 use crate::{Error, PageId, Result};
 
 /// A cooked layout of a mount, its assets resolved: pages in the layout's mount, models,
@@ -31,7 +38,7 @@ pub struct Layout {
 }
 
 /// What a partition of a layout holds. [`SceneWriter::add_partition`] places its
-/// [`pages`](Partition::pages), lights, decals and domes; the consumer places its
+/// [`pages`](Partition::pages), lights, decals, domes and splats; the consumer places its
 /// [`posed_pages`](Partition::posed_pages) and poses its [`posed`](Partition::posed) models, as it
 /// does any such page or model.
 #[derive(Clone, Debug)]
@@ -57,6 +64,20 @@ pub struct Partition {
     pub cameras: Vec<CameraSource>,
     /// Its environments, UsdLux's domes, whose light adds to the linked environment's.
     pub domes: Vec<Dome>,
+    /// Its fields of Gaussian splats, which [`SceneWriter::add_partition`] places.
+    pub splats: Vec<PartitionSplats>,
+}
+
+/// A field of Gaussian splats of a partition: the scene's `position + linear * p` from the field's
+/// `p`.
+#[derive(Clone, Debug)]
+pub struct PartitionSplats {
+    /// The field, which its mount holds.
+    pub field: Weak<SplatField>,
+    /// Where its origin stands.
+    pub position: DVec3,
+    /// Its rotation, scale and shear.
+    pub linear: Mat3,
 }
 
 /// A light of a partition, under its name in the layout ([`NamedLight`]).
@@ -78,12 +99,17 @@ pub struct PartitionRef<'a> {
     pub partition: usize,
     /// The flags of every copy the partition places.
     pub flags: InstanceFlags,
-    /// m from the nearest focus within which the copies are traced.
+    /// m from the nearest focus within which rays other than the camera's meet the copies: past it
+    /// they are in no reflection and cast no shadow, and the camera sees only their opaque and
+    /// alpha-tested clusters.
     pub rt_range: f32,
     /// m from the nearest focus within which the copies take their pose.
     pub animation_range: f32,
     /// Never read by orr.
     pub user_tag: u32,
+    /// What the white of its splats emits, in nits ([`SplatsDesc::white_nits`]): captures state no
+    /// unit.
+    pub splat_nits: f32,
 }
 
 /// A partition placed in a scene.
@@ -98,6 +124,14 @@ pub(crate) struct PlacedPartition {
     pub(crate) lights: Vec<LightId>,
     pub(crate) decals: Vec<DecalId>,
     pub(crate) domes: Vec<DomeId>,
+    pub(crate) splats: Vec<PlacedSplats>,
+}
+
+/// A field a placed partition holds: its producer entry, none once its mount is gone, and the group
+/// of its transform.
+pub(crate) struct PlacedSplats {
+    pub(crate) entry: Option<u32>,
+    group: TransformGroupId,
 }
 
 fn shaping(s: &ShapingSource) -> Shaping {
@@ -245,6 +279,18 @@ impl Mounts {
                         })
                     })
                     .collect::<Result<_>>()?;
+                let splats = p
+                    .splats
+                    .iter()
+                    .map(|s| {
+                        let a = s.field;
+                        Ok(PartitionSplats {
+                            field: find(&search, m, a, |r| r.splats.get(&a).map(Arc::downgrade))?,
+                            position: s.position,
+                            linear: s.linear,
+                        })
+                    })
+                    .collect::<Result<_>>()?;
                 Ok(Partition {
                     groups: p.groups.clone(),
                     pages: pages(&p.sources)?,
@@ -254,6 +300,7 @@ impl Mounts {
                     decals,
                     cameras: p.cameras.clone(),
                     domes,
+                    splats,
                 })
             })
             .collect::<Result<_>>()?;
@@ -267,9 +314,9 @@ impl Mounts {
 
 impl SceneWriter<'_> {
     /// Places partition `r.partition` of `r.layout` in the scene from this frame on: its
-    /// [`Partition::pages`], and its lights, decals and domes under ids the scene hands out. The
-    /// subdivision cages and grooms of its models are for [`Self::set_subd`] and
-    /// [`Self::set_groom`] to place. Fails when a light, decal or copy finds no room, after
+    /// [`Partition::pages`], and its lights, decals, domes and splats under ids the scene hands out.
+    /// The subdivision cages and grooms of its models are for [`Self::set_subd`] and
+    /// [`Self::set_groom`] to place. Fails when a light, decal, copy or field finds no room, after
     /// removing what it placed, as [`Self::remove_partition`] does.
     pub fn add_partition(&mut self, r: &PartitionRef<'_>) -> Result<PartitionId> {
         let p = r
@@ -283,6 +330,7 @@ impl SceneWriter<'_> {
             lights: Vec::new(),
             decals: Vec::new(),
             domes: Vec::new(),
+            splats: Vec::new(),
         };
         if let Err(e) = self.place_partition(r, p, &mut placed) {
             self.unplace(&placed)?;
@@ -319,6 +367,28 @@ impl SceneWriter<'_> {
         for d in &p.domes {
             placed.domes.push(self.add_dome(d));
         }
+        for s in &p.splats {
+            let mount = r.layout.mount;
+            let field = s.field.upgrade().ok_or(Error::UnknownMount(mount))?;
+            let group = self.create_transform_group(&TransformGroupDesc {
+                count: 1,
+                writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
+                anchor: s.position,
+            })?;
+            placed.splats.push(PlacedSplats { entry: None, group });
+            let transform = Affine3::from_mat3_translation(s.linear, Vec3::ZERO);
+            self.transforms(group, 0, 1)?[0] = transform.into();
+            let entry = self.put_splats(
+                None,
+                &SplatsDesc {
+                    field: &field,
+                    transform: (group, 0),
+                    white_nits: r.splat_nits,
+                },
+            )?;
+            placed.splats.last_mut().expect("just pushed").entry = Some(entry);
+        }
         Ok(())
     }
 
@@ -334,6 +404,12 @@ impl SceneWriter<'_> {
         let decals: Vec<Result<()>> = decals.collect();
         let domes = placed.domes.iter().map(|&id| self.remove_dome(id));
         let domes: Vec<Result<()>> = domes.collect();
+        for s in &placed.splats {
+            if let Some(index) = s.entry {
+                self.end_entry(index);
+            }
+            self.remove_transform_group(s.group);
+        }
         lights.into_iter().chain(decals).chain(domes).collect()
     }
 
@@ -363,7 +439,7 @@ impl SceneWriter<'_> {
         Ok(())
     }
 
-    /// Removes placed partition `id` from this frame on: its copies, lights, decals and domes,
+    /// Removes placed partition `id` from this frame on: its copies, lights, decals, domes and splats,
     /// whose slots and ids are handed out again once this frame has completed.
     pub fn remove_partition(&mut self, id: PartitionId) -> Result<()> {
         let placed = {

@@ -462,13 +462,16 @@ impl PrimReader<'_> {
     /// `colorSpace`, else its prim's or the nearest ancestor's `colorSpace:name`, else linear
     /// Rec.709 (`pxr/usd/usd/schema.usda`).
     pub(super) fn color_space(&self, name: &str) -> Result<String, String> {
+        let space = self.stated_space(name)?;
+        Ok(space.unwrap_or_else(|| gf::color_space_names::LINEAR_REC709.to_string()))
+    }
+
+    /// [`Self::color_space`], `None` where nothing states one.
+    pub(super) fn stated_space(&self, name: &str) -> Result<Option<String>, String> {
         let attr = self.prim.attribute(name);
         let space = usd::ColorSpaceAPI::compute_attribute_name(&attr, None)
             .map_err(|e| format!("{} {name}: {e}", self.path()))?;
-        Ok(space.map_or_else(
-            || gf::color_space_names::LINEAR_REC709.to_string(),
-            |s| s.as_str().to_string(),
-        ))
+        Ok(space.map(|s| s.as_str().to_string()))
     }
 
     /// `rgb`, a value of color attribute `name` in the space [`Self::color_space`] resolves, as
@@ -537,10 +540,13 @@ impl PrimReader<'_> {
     pub(super) fn varies(&self, name: &str) -> Result<bool, String> {
         let times = self.prim.attribute(name).time_sample_times();
         let times = times.map_err(|e| format!("{} {name}: {e}", self.path()))?;
-        let Some((&first, rest)) = times.split_first() else {
+        let [first, rest @ ..] = &times[..] else {
             return Ok(false);
         };
-        let value = self.at(first).value(name)?;
+        if rest.is_empty() {
+            return Ok(false);
+        }
+        let value = self.at(*first).value(name)?;
         for &t in rest {
             if self.at(t).value(name)? != value {
                 return Ok(true);
@@ -824,11 +830,35 @@ impl PrimReader<'_> {
         let Some(width) = self.stride(&primvar, &value)? else {
             return Ok(None);
         };
-        let Some((mut held, _)) = self.elements(name, width, None)? else {
+        let Some(mut values) = numbers(&value).filter(|v| !v.is_empty()) else {
             return Ok(None);
         };
-        self.colors_to_rec709(full, &value, &mut held.values, warnings)?;
-        Ok(Some(held))
+        self.colors_to_rec709(full, &value, &mut values, warnings)?;
+        let fail = |e: openusd::Error| format!("{} {full}: {e}", self.path());
+        Ok(Some(Primvar {
+            values,
+            width,
+            interp: primvar.interpolation().map_err(fail)?,
+            indices: primvar.indices(self.time).map_err(fail)?,
+        }))
+    }
+
+    /// Primvar `name` as texture coordinates, the first two numbers of its elements; `None` where
+    /// they hold fewer.
+    pub(super) fn uv_primvar(
+        &self,
+        name: &str,
+        warnings: &mut Vec<String>,
+    ) -> Result<Option<Primvar>, String> {
+        let held = self.wide_primvar(name, warnings)?;
+        if held.as_ref().is_some_and(|p| p.width() < 2) {
+            warnings.push(format!(
+                "{}: primvar {name} is one number wide, so the prim holds no uvs there",
+                self.path()
+            ));
+            return Ok(None);
+        }
+        Ok(held)
     }
 
     /// The primvar that `read` puts in the vertex color stream; `missing` counts the elements it

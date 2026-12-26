@@ -152,7 +152,7 @@ impl CurvesPrim {
             pinned: wrap == CurveWrap::Pinned && cubic && basis != CurveBasis::Bezier,
             ends: Ends::default(),
             widths,
-            uvs: r.primvar(uv, 2, None)?,
+            uvs: r.uv_primvar(uv, warnings)?,
             guides,
         };
         let (mut first, mut dropped) = (0, 0);

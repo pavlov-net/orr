@@ -7,9 +7,11 @@
 // G-buffer written.
 #include "orr_root.h"
 import orr_shaders.abi;
+import orr_shaders.math;
 import orr_pack.mesh;
 import orr_scene.producer;
 import orr_scene.scene_may;
+import orr_scene.splats;
 import orr_gpu.sequence;
 import orr_scene.surface;
 import orr_scene.hit;
@@ -134,10 +136,22 @@ void resolve(uint group: SV_GroupID, uint t: SV_GroupThreadID)
         return;
     uint entry;
     if (may2(MAY2_PIXEL_CHAINS) && !visible_producer(s, vc, entry))
-        count_drawn_pixel(s, vc.instance, pixel);
-    material_prepare(m, hit.input.uv);
-    float offset;
-    GSurface g = hit_surface<Surface>(s, hit.input, hit.origin, false, offset);
+    {
+        // The camera ray that hit it counted it.
+        if (!visible_traced(vc))
+            count_drawn_pixel(s, vc.instance, pixel);
+    }
+    float offset = 0.0;
+    GSurface g;
+    if (may2(MAY2_SPLATS) && visible_producer(s, vc, entry) && s.batches[entry].splats != nullptr)
+    {
+        g = splat_surface(s.batches[entry], vc.cluster, hit.placement, float3(0.0));
+    }
+    else
+    {
+        material_prepare(m, hit.input.uv);
+        g = hit_surface<Surface>(s, hit.input, hit.origin, false, offset);
+    }
 
     float3 relative = hit.relative + hit.direction * offset;
     g.position = relative + v.eye_render.xyz;

@@ -6,6 +6,7 @@
   "labels": ["dependencies"],
   "commitMessagePrefix": "deps:",
   "prConcurrentLimit": 10,
+  "gitIgnoredAuthors": ["/^349057244\\+/"],
   "customManagers": [
     {
       "customType": "regex",
@@ -22,6 +23,15 @@
       "matchStrings": [
         "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n[\\w-]+ = \"(?<currentValue>[^\"]+)\""
       ]
+    },
+    {
+      "customType": "regex",
+      "description": "Repositories of prek hooks in Cargo.toml, each at a tag's commit, with the tag in a comment",
+      "managerFilePatterns": ["/^Cargo\\.toml$/"],
+      "matchStrings": [
+        "repo = \"https://github\\.com/(?<depName>[^\"]+)\"\\nrev = \"(?<currentDigest>[0-9a-f]{40})\" # (?<currentValue>\\S+)\\n"
+      ],
+      "datasourceTemplate": "github-tags"
     },
     {
       "customType": "regex",
@@ -46,26 +56,39 @@
     {
       "customType": "regex",
       "description": "Pins in build code, each under a `// renovate:` comment",
-      "managerFilePatterns": ["/^crates/orr_shaders/src/build/locate\\.rs$/", "/^crates/orr_cook/build\\.rs$/"],
+      "managerFilePatterns": ["/^crates/orr_cook/build\\.rs$/"],
       "matchStrings": [
-        "// renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n\\s*(?:pub\\(crate\\) )?const \\w+: &str = \"(?<currentValue>[^\"]+)\";"
+        "// renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n\\s*const \\w+: &str = \"(?<currentValue>[^\"]+)\";"
       ]
     },
     {
       "customType": "regex",
       "description": "The Rust release Bazel builds with, which goes with rust-toolchain.toml's",
       "managerFilePatterns": ["/^MODULE\\.bazel$/"],
-      "matchStrings": ["edition = \"2024\",\\n\\s*version = \"(?<currentValue>[^\"]+)\""],
+      "matchStrings": ["toolchains\\.toolchain\\([^)]*?\\n\\s*version = \"(?<currentValue>[^\"]+)\""],
       "datasourceTemplate": "rust-version",
       "depNameTemplate": "rust"
     },
     {
       "customType": "regex",
-      "description": "The Vulkan SDK Bazel downloads, which goes with locate.rs's",
+      "description": "The Slang release Bazel downloads",
       "managerFilePatterns": ["/^MODULE\\.bazel$/"],
-      "matchStrings": ["name = \"vulkan_sdk\",\\n[^)]*?\\n\\s*version = \"(?<currentValue>[^\"]+)\""],
-      "datasourceTemplate": "github-tags",
-      "depNameTemplate": "KhronosGroup/Vulkan-Headers"
+      "matchStrings": [
+        "name = \"slang\",\\n[^)]*?\\n\\s*version = \"(?<currentValue>[^\"]+)\""
+      ],
+      "datasourceTemplate": "github-releases",
+      "depNameTemplate": "shader-slang/slang",
+      "extractVersionTemplate": "^v(?<version>.+)$"
+    },
+    {
+      "customType": "regex",
+      "description": "The mold release Bazel links with, by its tag and the sha256 of each platform's archive",
+      "managerFilePatterns": ["/^MODULE\\.bazel$/"],
+      "matchStrings": [
+        "\\n\\s*(?:linux|macos|windows) = \\{\"(?<currentValue>[^\"]+)\": \"(?<currentDigest>[0-9a-f]{64})\"\\}"
+      ],
+      "datasourceTemplate": "github-release-attachments",
+      "depNameTemplate": "rui314/mold"
     },
     {
       "customType": "regex",
@@ -113,25 +136,19 @@
       "minimumReleaseAge": null
     },
     {
-      "matchDepNames": ["bindgen-cli"],
-      "prBodyNotes": [
-        "Regenerate `crates/orr_shaders/src/build/slang_sys.rs` with `tools/gen-slang-bindings.sh`, so the committed bindings come from the pinned bindgen."
-      ]
+      "description": "What orr_shaders' Slang bindings are made from. A workflow remakes them on this group's branch, which it knows by name",
+      "matchDepNames": ["shader-slang/slang", "bindgen-cli"],
+      "groupName": "slang",
+      "separateMajorMinor": false
     },
     {
       "matchDepNames": ["NVIDIA/DLSS"],
       "prBodyNotes": ["Update the DLSS SDK version that `crates/orr_dlss/README.md` names for orr_dlss."]
     },
     {
-      "description": "Vulkan-Headers tags each Vulkan SDK, which announces it; the SDK's Slang comes with it",
-      "matchDepNames": ["KhronosGroup/Vulkan-Headers"],
-      "extractVersion": "^vulkan-sdk-(?<version>\\d+\\.\\d+\\.\\d+\\.\\d+)$",
+      "matchDepNames": ["shader-slang/slang"],
       "versioning": "loose",
-      "prBodyNotes": [
-        "Set the three sha256s of `vulkan_sdk` in `MODULE.bazel` (LunarG may publish a later point release of this Vulkan SDK; pin that instead, there and in `locate.rs`).",
-        "Install it and run `tools/gen-slang-bindings.sh` with `VULKAN_SDK` pointing at it, which regenerates `crates/orr_shaders/src/build/slang_sys.rs` and the Slang version the build checks.",
-        "Read the Slang release notes between the Slang versions the two SDKs ship (their `vulkan-sdk-*` tags in shader-slang/slang) for regressions."
-      ]
+      "prBodyNotes": ["Read the release notes in between for regressions."]
     },
     {
       "description": "Every RTXNTC release is a beta",

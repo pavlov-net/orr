@@ -19,7 +19,7 @@ use orr_gpu::{
     Device, DeviceDesc, GpuAddress, GpuPtr, Hazards, QueueKind, QueueRequest, Stages, Texture,
     TextureIndex, TextureRegion,
 };
-use orr_math::{Affine3, DVec3, Quat, Vec2, Vec3};
+use orr_math::{Affine3, DVec3, Mat3, Quat, Vec2, Vec3};
 use orr_pack::instance::InstancePageInfo;
 use orr_pack::material::{Material, TextureBinding, filter, slot, wrap};
 use orr_pack::mesh::{MeshInfo, decode_page, in_cut};
@@ -751,7 +751,7 @@ fn staged_device() -> Device {
     let staged = second_device(DeviceDesc {
         name: "orr-test-staged",
         force_staging: true,
-        ..DeviceDesc::default()
+        ..DeviceDesc::from_env().expect("device settings")
     });
     assert!(!staged.caps().rebar && !staged.caps().host_image_copy);
     staged
@@ -762,7 +762,7 @@ fn limited_device(partitions: u32) -> Device {
     second_device(DeviceDesc {
         name: "orr-test-limited",
         max_partitions: Some(partitions),
-        ..DeviceDesc::default()
+        ..DeviceDesc::from_env().expect("device settings")
     })
 }
 
@@ -1235,7 +1235,7 @@ fn gdeflate_blobs_place_the_same_on_the_cpu_as_on_the_loading_queue() {
     let cpu = second_device(DeviceDesc {
         name: "orr-test-no-decompression",
         skip_extensions: &[c"VK_EXT_memory_decompression"],
-        ..DeviceDesc::default()
+        ..DeviceDesc::from_env().expect("device settings")
     });
     assert!(!cpu.caps().memory_decompression);
     let mounted = |dev: &Device| {
@@ -6738,18 +6738,21 @@ fn a_mount_going_takes_the_domes_of_its_textures() {
 }
 
 /// A cooked layout's partitions place and remove their pages' copies one call each, and a
-/// layout of another mount places its lights, its domes and a decal whose material is the first
-/// mount's under ids the scene hands out after the consumer's. That mount going empties them,
+/// layout of another mount places its splats, and its lights, its domes and a decal whose material is
+/// the first mount's under ids the scene hands out after the consumer's. That mount going empties them,
 /// their ids held until the partition is removed; the first mount going empties the consumer's
 /// decal of its material.
 #[test]
 fn partitions_place_and_remove_their_content() {
     use orr_pack::layout::{
         DecalSource, EnvironmentSource, LayoutInfo, LightSource, NamedLight, Partition,
+        SplatsSource,
     };
     use orr_pack::names::{self, MaterialBase, MaterialName};
+    use orr_pack::splats::{PAGE, SCHEMA, Splat, Splats};
     use orr_scene::{
         Decal, DecalChannels, DecalGpu, DecalId, Dome, DomeGpu, DomeId, LightGpu, PartitionRef,
+        SplatsDesc,
     };
 
     let _serial = serial();
@@ -6855,6 +6858,11 @@ def Scope "Night" (
                 .to_vec(),
             decals: vec![decal],
             environments: vec![sky(Vec3::new(2.0, 3.0, 4.0)), sky(Vec3::splat(5.0))],
+            splats: vec![SplatsSource {
+                field: AssetId::from_name("lit/field"),
+                position: DVec3::new(0.0, 0.0, 100.0),
+                linear: Mat3::from_diagonal(Vec3::new(1.0, 2.0, 3.0)),
+            }],
             ..Partition::default()
         }],
     };
@@ -6873,6 +6881,30 @@ def Scope "Night" (
         &blob,
     )
     .unwrap();
+    // A page of splats and one more.
+    let mut field = Splats::new(1, false);
+    for i in 0..=PAGE {
+        let splat = Splat {
+            position: [i as f32, 0.0, 0.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [0.1; 3],
+            opacity: 1.0,
+            color: [0.5; 3],
+        };
+        field.push(&splat, &[[0.1, 0.2, 0.3], [0.0; 3], [-0.3; 3]]);
+    }
+    let head = field.header();
+    let pages = 0..head.pages();
+    let records = pages.clone().map(|p| bytemuck::cast_slice(field.page(p).0));
+    let harmonics = pages.map(|p| bytemuck::cast_slice(field.page(p).1));
+    let blobs: Vec<BlobIn<'_>> = std::iter::once(BlobIn {
+        mount: true,
+        ..BlobIn::new(bytemuck::bytes_of(&head))
+    })
+    .chain(records.chain(harmonics).map(BlobIn::new))
+    .collect();
+    w.add("lit/field", Class::Splats as u16, SCHEMA, key, &blobs)
+        .unwrap();
     let lit_pack = w.finish().unwrap().unwrap();
 
     let mut scenes = Scenes::new(device(), &renderer_desc()).unwrap();
@@ -6896,6 +6928,7 @@ def Scope "Night" (
         rt_range: 100.0,
         animation_range: 0.0,
         user_tag: 0,
+        splat_nits: 200.0,
     };
     let consumer = Light::Directional(DirectionalLight {
         direction_to_light: Vec3::Y,
@@ -6974,13 +7007,49 @@ def Scope "Night" (
         "the consumer's dome, then the partition's two"
     );
 
+    // The field's pages lie in order, and its entry shows it where the layout says.
+    let shown = |gpu: &Gpu<'_>| {
+        let root: SceneRoot = gpu.value(root);
+        let batches = gpu.values(root.batches, root.producer_capacity);
+        let entries = gpu.values(root.producers, root.producer_capacity);
+        let mut set = entries.into_iter().zip(batches);
+        let found = set.find(|(_, b)| b.splat_nits != 0.0);
+        found.map(|(entry, batch)| (gpu.value(root.groups.offset(u64::from(entry.group))), batch))
+    };
+    let (group, batch) = shown(&gpu).expect("the field's entry");
+    assert_eq!(gpu.values(batch.splats, head.count), field.records());
+    let count = field.harmonics().len() as u32;
+    assert_eq!(gpu.values(batch.harmonics, count), field.harmonics());
+    assert_eq!(batch.splat_nits, 200.0);
+    let transform: orr_pack::AffineRows = gpu.value(group.current.cast());
+    let linear = [[1.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 3.0]];
+    assert_eq!(transform.rows.map(|r| [r[0], r[1], r[2]]), linear);
+    let cell = f64::from(1 << renderer_desc().cell_log2);
+    let at = f64::from(group.anchor_cell[2]) * cell + f64::from(group.anchor_offset[2]);
+    assert_eq!(at + f64::from(transform.rows[2][3]), 100.0);
+
     // A partition removed takes its copy with it.
     frame_with(&mut scenes, s, |w| w.remove_partition(placed[1]).unwrap());
     frame_with(&mut scenes, s, |_| {});
     assert_eq!(state(&gpu).0, 1);
 
     // The lit mount going empties its partition's lights and decal, whose ids the partition
-    // keeps; the consumer's stay.
+    // keeps; the consumer's stay, but for a copy of its field.
+    let placed_field = std::sync::Weak::clone(&lit.partitions[0].splats[0].field);
+    frame_with(&mut scenes, s, |w| {
+        let group = w.create_transform_group(&TransformGroupDesc {
+            count: 1,
+            writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
+            anchor: DVec3::ZERO,
+        });
+        let by_hand = SplatsDesc {
+            field: &placed_field.upgrade().expect("its mount holds the field"),
+            transform: (group.unwrap(), 0),
+            white_nits: 100.0,
+        };
+        w.set_splats(ProducerId(0), Some(&by_hand)).unwrap();
+    });
     scenes.unmount(l);
     for _ in 0..3 {
         frame_with(&mut scenes, s, |_| {});
@@ -6990,6 +7059,8 @@ def Scope "Night" (
     assert_ne!(kinds[0], 0);
     assert_eq!(decals, [decal_material.0, 0]);
     assert_eq!(skies, [[1.0; 3]], "the consumer's dome alone");
+    assert!(shown(&gpu).is_none(), "the field goes with its mount");
+    assert_eq!(placed_field.strong_count(), 0);
     frame_with(&mut scenes, s, |w| {
         let next = w.add_light(&consumer).unwrap();
         assert_eq!(next, LightId(3), "the emptied ids stay held");

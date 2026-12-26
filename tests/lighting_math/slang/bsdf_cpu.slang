@@ -140,7 +140,7 @@ export __extern_cpp void lighting_bsdf_walk_toward(Bsdf* p, float* wi, float* we
     BsdfDraw d = BsdfDraw();
     d.drawn = true;
     d.wi = load3(wi);
-    d.l = float3(dot(d.wi, b.t), dot(d.wi, b.b), dot(d.wi, b.n));
+    d.l = float3(dot(d.wi, b.t), dot(d.wi, b.bitangent()), dot(d.wi, b.n));
     d.lobe = LOBE_TRANSMISSION | LOBE_VOLUME;
     BsdfSample s = b.drawn_sample(d, float3(0.0), 0.0, float3(0.0));
     store3(weight, s.weight);

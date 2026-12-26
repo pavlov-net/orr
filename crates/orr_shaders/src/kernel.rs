@@ -1,6 +1,5 @@
-//! A module's code. The build names it by content: [`ShaderModule::key`] hashes everything
-//! compiling the module reads. Each [`Variant`] of the code is found by that key and the
-//! variant in the stores [`add_store`] adds, else in the kernel store ([`kernel_store`]) if the
+//! A module's code. It is named by content: [`ShaderModule::key`] hashes everything compiling the
+//! module reads. Each [`Variant`] of the code is found by that key and the variant in the stores [`add_store`] adds, else in the kernel store ([`kernel_store`]) if the
 //! program names one, else compiled from the module's sources (with the `build` feature) into
 //! that store, or only into memory where there is none.
 
@@ -12,6 +11,9 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use crate::ShaderModule;
 use crate::store::{self, Entry, Key};
+
+// `DEFAULT_DEBUG` and `DEFAULT_ASSERTS`, from the profile build.rs ran in.
+include!(concat!(env!("OUT_DIR"), "/defaults.rs"));
 
 /// How much debug info a module's SPIR-V carries, and where.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -111,17 +113,12 @@ impl Variant {
             }),
         };
         let debug_var = std::env::var("ORR_SHADER_DEBUG_INFO").ok();
-        let debug = debug_var
-            .as_deref()
-            .unwrap_or(env!("ORR_SHADERS_DEFAULT_DEBUG"));
+        let debug = debug_var.as_deref().unwrap_or(DEFAULT_DEBUG);
         Ok(Self {
             micromaps: flag("ORR_SHADER_OMM", true)?,
             cooperative_vectors: flag("ORR_SHADER_NEURAL", true)?,
             cluster_structures: flag("ORR_SHADER_CLUSTERS", true)?,
-            asserts: flag(
-                "ORR_SHADER_ASSERTS",
-                env!("ORR_SHADERS_DEFAULT_ASSERTS") == "1",
-            )?,
+            asserts: flag("ORR_SHADER_ASSERTS", DEFAULT_ASSERTS)?,
             debug: DebugInfo::parse(debug).ok_or_else(|| KernelError::Variable {
                 var: "ORR_SHADER_DEBUG_INFO".to_owned(),
                 value: debug.to_owned(),
@@ -268,7 +265,7 @@ pub enum KernelError {
         /// What failed.
         message: String,
     },
-    /// Compiling the variant failed, it broke a lint, or its interface is not the build's.
+    /// Compiling the variant failed, it broke a lint, or its sources take a rebuild.
     Compile {
         /// The module's name.
         module: String,
@@ -364,7 +361,10 @@ impl ShaderModule {
     /// The module's code of `variant`, from a store or a compile. Blocking; a compile takes
     /// seconds to minutes.
     pub fn code(&'static self, variant: Variant) -> Result<&'static Code, KernelError> {
-        let key = variant.key(self.key);
+        let key = match self.key {
+            Some(key) => variant.key(key),
+            None => source_key(self, variant)?,
+        };
         let slot = Arc::clone(
             CODE.lock()
                 .expect("code")
@@ -375,6 +375,19 @@ impl ShaderModule {
         slot.get_or_init(|| find(self, variant, &key).map(|code| &*Box::leak(Box::new(code))))
             .clone()
     }
+}
+
+/// The variant key of a module whose build left its key out.
+fn source_key(module: &'static ShaderModule, variant: Variant) -> Result<Key, KernelError> {
+    #[cfg(feature = "build")]
+    {
+        crate::build::source_key(module, variant)
+    }
+    #[cfg(not(feature = "build"))]
+    Err(KernelError::Missing {
+        module: module.name.to_owned(),
+        variant,
+    })
 }
 
 fn find(module: &'static ShaderModule, variant: Variant, key: &Key) -> Result<Code, KernelError> {

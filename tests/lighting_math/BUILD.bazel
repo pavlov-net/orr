@@ -4,8 +4,9 @@ load("//bazel:orr.bzl", "orr_binary", "orr_crate", "orr_test", "orr_tests")
 orr_crate(
     name = "lighting_math",
     all_crate_deps = all_crate_deps,
-    crate = crate_data(),
+    build_sets_flags = True,
     build_srcs = ["build.rs"],
+    crate = crate_data(),
     kernels = True,
     slang = True,
     slang_deps = [

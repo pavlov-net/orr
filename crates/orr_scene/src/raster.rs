@@ -1,8 +1,9 @@
-//! A view's raster half: instance and cluster culling over the scene's raster candidate
-//! cut, the mesh-shader and software raster into the visibility buffer, both in two passes
-//! around an HZB of the first, the opaque hook's draws in each, the dielectric and presence
-//! clusters into the layer tiles, the material resolve per surface bin into the G-buffer and
-//! motion, the final HZB, and the depth target.
+//! A view's raster half: what each pixel sees into the visibility buffer, then the material
+//! resolve per surface bin into the G-buffer and motion, the final HZB, and the depth target.
+//! The visibility buffer comes from the view's camera rays, and the layer tiles from rays too; or
+//! from instance and cluster culling over the scene's raster candidate cut and the mesh-shader and
+//! software raster, both in two passes around an HZB of the first, with the dielectric and presence
+//! clusters drawn into the layer tiles. The opaque hook draws after the rays, or in each pass.
 
 use std::alloc::Layout;
 use std::sync::Arc;
@@ -23,7 +24,7 @@ use crate::features::SURFACE_MAY;
 use crate::loading::{JobResult, Loading, Urgency};
 use crate::memory::UploadWindow;
 use crate::pipelines::{Made, PipelineId, Pipelines, Recipe};
-use crate::shaders::{cull, hzb, raster, resolve};
+use crate::shaders::{camera, cull, hzb, raster, resolve};
 use crate::transparency::ParticleDraws;
 use crate::{
     ClusterWork, GBufferGpu, Hzb, RasterGpu, RasterRoot, Result, SceneFeatures, SceneId, SceneRoot,
@@ -93,29 +94,27 @@ impl ResolveRun<'_> {
     }
 }
 
-/// Which of [`RasterPipelines`]' resolves a view runs: the one made for everything, or one of
-/// those made per mask.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ResolveChoice {
-    General,
-    Masked(usize),
-}
-
 /// What a scene may hold that the kernels drawing clusters are made with and without.
 const DRAWN_FEATURES: SceneFeatures =
     SceneFeatures(SceneFeatures::ELEMENTS.0 | SceneFeatures::CARDS.0 | SceneFeatures::STRANDS.0);
 
+/// A view's camera ray pipelines.
+#[derive(Clone, Copy)]
+pub(crate) struct CameraRays<'a> {
+    rays: &'a ComputePipeline,
+    layers: &'a ComputePipeline,
+}
+
 /// How long a compile no view asks for stays queued: one no thread has started is then
 /// canceled, and one running finishes.
-const RESOLVE_IDLE: Duration = Duration::from_secs(1);
-/// How long a resolve no view asks for is kept: a view that pauses finds it again.
-const RESOLVE_KEEP: Duration = Duration::from_secs(10);
+const MASKED_IDLE: Duration = Duration::from_secs(1);
+/// How long a pipeline no view asks for is kept: a view that pauses finds it again.
+const MASKED_KEEP: Duration = Duration::from_secs(10);
 
-/// The material resolve made for one value of `path_may2`, compiled as a job on the loading
-/// side.
-struct MaskedResolve {
+/// A kernel made for one value of `path_may2`, compiled as a job on the loading side.
+struct Masked {
     may2: u32,
-    /// The hot reload of the resolve's module it compiles from; none for the build's.
+    /// The hot reload of the kernel's module it compiles from; none for the build's.
     code: Option<Arc<Code>>,
     job: Option<JobResult<Result<Made>>>,
     made: Option<Made>,
@@ -123,7 +122,7 @@ struct MaskedResolve {
     seen: Instant,
 }
 
-impl MaskedResolve {
+impl Masked {
     /// Keeps what its job made, once the job has finished.
     fn settle(&mut self) {
         let Some(result) = self.job.as_ref().and_then(JobResult::take) else {
@@ -132,9 +131,113 @@ impl MaskedResolve {
         self.job = None;
         match result {
             Ok(Ok(made)) => self.made = Some(made),
-            Ok(Err(e)) => log::warn!("resolve for {:#x} failed to compile: {e}", self.may2),
-            Err(message) => log::warn!("resolve for {:#x} panicked: {message}", self.may2),
+            Ok(Err(e)) => log::warn!("a kernel for {:#x} failed to compile: {e}", self.may2),
+            Err(message) => log::warn!("a kernel for {:#x} panicked: {message}", self.may2),
         }
+    }
+}
+
+/// The pipelines of one kernel made per value of `path_may2`, beside the one made for everything.
+pub(crate) struct PerMask {
+    /// The kernel's module, which they compile from.
+    module: &'static ShaderModule,
+    entry: &'static str,
+    /// Each in an execution set of its own.
+    set: bool,
+    made: Vec<Masked>,
+}
+
+impl PerMask {
+    fn new(module: &'static ShaderModule, entry: &'static str, set: bool) -> Self {
+        Self {
+            module,
+            entry,
+            set,
+            made: Vec::new(),
+        }
+    }
+
+    /// Asks for the one made for exactly `may2`: starts its compile, unless that is everything,
+    /// where none has started or its module has reloaded since, as a job behind everything else
+    /// on `loading`; with `wait`, waits for it, running queued jobs on this thread meanwhile. Lets
+    /// go of those no view has asked for or run for a while.
+    pub(crate) fn ask(
+        &mut self,
+        device: &Device,
+        pipelines: &Pipelines,
+        loading: &Loading,
+        may2: u32,
+        wait: bool,
+    ) {
+        let now = Instant::now();
+        let code = pipelines.code_of(self.module);
+        let current = |c: &Option<Arc<Code>>| match (c, &code) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        };
+        self.made.retain_mut(|m| {
+            m.settle();
+            let keep = if m.made.is_some() {
+                MASKED_KEEP
+            } else {
+                MASKED_IDLE
+            };
+            let running = m.job.as_ref().is_some_and(JobResult::started);
+            current(&m.code) && (m.may2 == may2 || running || now.duration_since(m.seen) <= keep)
+        });
+        if may2 == u32::MAX {
+            return;
+        }
+        let exact = match self.made.iter().position(|m| m.may2 == may2) {
+            Some(i) => i,
+            None => {
+                let bytes = may2.to_le_bytes();
+                let spec = SpecData {
+                    entries: &SURFACE_MAY,
+                    bytes: &bytes,
+                };
+                let recipe = Recipe::compute(self.module, self.entry, spec, self.set);
+                let from = code.clone();
+                let device = device.clone();
+                let job = loading.spawn_result_at(Urgency::Idle, move || {
+                    recipe.create(&device, from.as_deref())
+                });
+                self.made.push(Masked {
+                    may2,
+                    code,
+                    job: Some(job),
+                    made: None,
+                    seen: now,
+                });
+                self.made.len() - 1
+            }
+        };
+        let m = &mut self.made[exact];
+        m.seen = now;
+        if wait && let Some(job) = &m.job {
+            job.raise(loading, Urgency::Needed);
+            job.wait_at(loading, Urgency::Needed);
+            m.settle();
+        }
+        if let Some(i) = self.nearest(may2) {
+            self.made[i].seen = now;
+        }
+    }
+
+    /// Of those ready, the one made for the least that holds `may2`; none where only the kernel
+    /// made for everything does.
+    fn least(&self, may2: u32) -> Option<&Made> {
+        self.made[self.nearest(may2)?].made.as_ref()
+    }
+
+    fn nearest(&self, may2: u32) -> Option<usize> {
+        self.made
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.made.is_some() && m.may2 & may2 == may2)
+            .min_by_key(|(_, m)| m.may2.count_ones())
+            .map(|(i, _)| i)
     }
 }
 
@@ -147,7 +250,7 @@ struct ClusterPipelines {
 }
 
 /// The compute kernels are hot-reloadable [`Pipelines`]; the mesh pipelines are not. The
-/// material resolves made per mask compile again from their module's latest reload.
+/// kernels made per mask compile again from their module's latest reload.
 pub(crate) struct RasterPipelines {
     clear: PipelineId,
     instances: PipelineId,
@@ -160,9 +263,11 @@ pub(crate) struct RasterPipelines {
     classify: PipelineId,
     /// The resolve that may meet everything, which runs any view.
     resolve: Resolve,
-    /// The resolve's module, which those made per mask compile from.
-    resolve_module: &'static ShaderModule,
-    masked: Vec<MaskedResolve>,
+    pub(crate) resolves: PerMask,
+    /// The camera rays that may meet everything, which any view may trace.
+    camera: PipelineId,
+    pub(crate) cameras: PerMask,
+    layer_rays: PipelineId,
     seed: PipelineId,
     reduce: PipelineId,
     depth: MeshPipeline,
@@ -227,6 +332,8 @@ impl RasterPipelines {
                 everything,
             )?)
         };
+        let camera =
+            pipelines.create(device, kernels, &camera::MODULE, "camera_rays", everything)?;
         let mut drawn = |without: SceneFeatures| -> Result<ClusterPipelines> {
             let spec = SpecData {
                 entries: &SURFACE_MAY,
@@ -251,8 +358,10 @@ impl RasterPipelines {
             drawn,
             classify: compute(&resolve::MODULE, "classify")?,
             resolve,
-            resolve_module: kernels.module(&resolve::MODULE)?,
-            masked: Vec::new(),
+            resolves: PerMask::new(kernels.module(&resolve::MODULE)?, "resolve", generated),
+            camera,
+            cameras: PerMask::new(kernels.module(&camera::MODULE)?, "camera_rays", false),
+            layer_rays: compute(&camera::MODULE, "layer_rays")?,
             seed: compute(&hzb::MODULE, "seed")?,
             reduce: compute(&hzb::MODULE, "reduce")?,
             depth: mesh(
@@ -269,100 +378,10 @@ impl RasterPipelines {
         })
     }
 
-    /// The material resolve a view runs whose scene's surfaces and hits may meet `may2`
-    /// ([`SceneFeatures::surface_may`]): of those ready, the one made for the least beyond it,
-    /// which the one made for everything always is. Starts the compile of the one made for
-    /// exactly `may2`, unless that is everything, where none has started or its module has
-    /// reloaded since, as a job behind everything else on `loading`; with `wait`, waits for it,
-    /// running queued jobs on this thread meanwhile. Lets go of the compiles and resolves no
-    /// view has asked for or run for a while.
-    pub(crate) fn choose_resolve(
-        &mut self,
-        device: &Device,
-        pipelines: &Pipelines,
-        loading: &Loading,
-        may2: u32,
-        wait: bool,
-    ) -> ResolveChoice {
-        let now = Instant::now();
-        let code = pipelines.code_of(self.resolve_module);
-        let current = |c: &Option<Arc<Code>>| match (c, &code) {
-            (None, None) => true,
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            _ => false,
-        };
-        self.masked.retain_mut(|m| {
-            m.settle();
-            let keep = if m.made.is_some() {
-                RESOLVE_KEEP
-            } else {
-                RESOLVE_IDLE
-            };
-            let running = m.job.as_ref().is_some_and(JobResult::started);
-            current(&m.code) && (m.may2 == may2 || running || now.duration_since(m.seen) <= keep)
-        });
-        if may2 == u32::MAX {
-            return ResolveChoice::General;
-        }
-        let exact = match self.masked.iter().position(|m| m.may2 == may2) {
-            Some(i) => i,
-            None => {
-                let generated = matches!(self.resolve, Resolve::Generated { .. });
-                let bytes = may2.to_le_bytes();
-                let spec = SpecData {
-                    entries: &SURFACE_MAY,
-                    bytes: &bytes,
-                };
-                let recipe = Recipe::compute(self.resolve_module, "resolve", spec, generated);
-                let from = code.clone();
-                let device = device.clone();
-                let job = loading.spawn_result_at(Urgency::Idle, move || {
-                    recipe.create(&device, from.as_deref())
-                });
-                self.masked.push(MaskedResolve {
-                    may2,
-                    code,
-                    job: Some(job),
-                    made: None,
-                    seen: now,
-                });
-                self.masked.len() - 1
-            }
-        };
-        let m = &mut self.masked[exact];
-        m.seen = now;
-        if wait && let Some(job) = &m.job {
-            job.raise(loading, Urgency::Needed);
-            job.wait_at(loading, Urgency::Needed);
-            m.settle();
-        }
-        let chosen = self
-            .masked
-            .iter()
-            .enumerate()
-            .filter(|(_, m)| m.made.is_some() && m.may2 & may2 == may2)
-            .min_by_key(|(_, m)| m.may2.count_ones())
-            .map(|(i, _)| i);
-        match chosen {
-            Some(i) => {
-                self.masked[i].seen = now;
-                ResolveChoice::Masked(i)
-            }
-            None => ResolveChoice::General,
-        }
-    }
-
-    /// The resolve `choice` names, of those [`Self::choose_resolve`] last kept.
-    pub(crate) fn resolve_run<'a>(
-        &'a self,
-        choice: ResolveChoice,
-        pipelines: &'a Pipelines,
-    ) -> ResolveRun<'a> {
-        let made = match choice {
-            ResolveChoice::General => None,
-            ResolveChoice::Masked(i) => self.masked[i].made.as_ref(),
-        };
-        match (self.resolve, made) {
+    /// The resolve made for scenes whose surfaces and hits may meet `may2`
+    /// ([`SceneFeatures::surface_may`]), or that comes nearest it.
+    pub(crate) fn resolve_run<'a>(&'a self, pipelines: &'a Pipelines, may2: u32) -> ResolveRun<'a> {
+        match (self.resolve, self.resolves.least(may2)) {
             (Resolve::Recorded(general), None) => ResolveRun::Recorded(pipelines.get(general)),
             (Resolve::Generated { sequences, set }, None) => ResolveRun::Generated {
                 sequences: pipelines.get(sequences),
@@ -374,6 +393,17 @@ impl RasterPipelines {
                 set,
             },
             _ => unreachable!("a resolve made per mask is made as the general one is"),
+        }
+    }
+
+    /// The camera ray pipelines, as [`Self::resolve_run`] picks the resolve.
+    pub(crate) fn camera_rays<'a>(&'a self, pipelines: &'a Pipelines, may2: u32) -> CameraRays<'a> {
+        CameraRays {
+            rays: match self.cameras.least(may2) {
+                Some(Made::Pipeline(p)) => p,
+                _ => pipelines.get(self.camera),
+            },
+            layers: pipelines.get(self.layer_rays),
         }
     }
 }
@@ -449,8 +479,11 @@ pub(crate) struct TargetSizes {
 /// Capacities of a view's cluster lists, which follow what its frames want.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ListSizes {
-    /// Visible clusters, and so the entries of each raster list.
+    /// Visible clusters.
     pub(crate) visible_clusters: u32,
+    /// Those the raster lists name, the entries of each list: the ones past a traced view's
+    /// pixels', else all.
+    pub(crate) listed: u32,
     /// Work the first culling pass leaves to the second.
     pub(crate) work: u32,
 }
@@ -471,6 +504,7 @@ pub(crate) struct ViewLists {
 /// The lists that hold an entry per visible cluster, and the draws over them.
 struct VisibleLists {
     capacity: u32,
+    listed: u32,
     /// Mesh draws over each list they take, and the entries one covers at most.
     draws: u32,
     draw_groups: u32,
@@ -488,16 +522,18 @@ struct VisibleLists {
 const LIST_MEMORY: (MemoryKind, MemoryPriority) = (MemoryKind::DeviceLocal, MemoryPriority::High);
 
 impl VisibleLists {
-    fn new(device: &Device, capacity: u32) -> Result<Self> {
+    fn new(device: &Device, capacity: u32, listed: u32) -> Result<Self> {
         let (dl, high) = LIST_MEMORY;
         let visible = u64::from(capacity.max(1));
-        let list = |name| device.gpu_malloc_with_priority::<u32>(dl, high, visible, name);
+        let entries = u64::from(listed.max(1));
+        let list = |name| device.gpu_malloc_with_priority::<u32>(dl, high, entries, name);
         // A grid fills whole rows, so a draw covers whole rows within the device's limit.
         let rows = device.caps().limits.max_mesh_draw_groups / GRID_X;
         let draw_groups = rows * GRID_X;
-        let draws = capacity.div_ceil(draw_groups).max(1);
+        let draws = listed.div_ceil(draw_groups).max(1);
         Ok(Self {
             capacity,
+            listed,
             draws,
             draw_groups,
             clusters: device.gpu_malloc_with_priority(dl, high, visible, "visible clusters")?,
@@ -526,7 +562,7 @@ fn work_list(device: &Device, capacity: u32) -> Result<Allocation<ClusterWork>> 
 impl ViewLists {
     pub(crate) fn new(device: &Device, sizes: ListSizes) -> Result<Self> {
         Ok(Self {
-            visible: VisibleLists::new(device, sizes.visible_clusters)?,
+            visible: VisibleLists::new(device, sizes.visible_clusters, sizes.listed)?,
             work: work_list(device, sizes.work)?,
             work_capacity: sizes.work,
         })
@@ -535,6 +571,7 @@ impl ViewLists {
     pub(crate) fn sizes(&self) -> ListSizes {
         ListSizes {
             visible_clusters: self.visible.capacity,
+            listed: self.visible.listed,
             work: self.work_capacity,
         }
     }
@@ -547,8 +584,8 @@ impl ViewLists {
             self.work = work_list(device, sizes.work)?;
             self.work_capacity = sizes.work;
         }
-        if sizes.visible_clusters != self.visible.capacity {
-            self.visible = VisibleLists::new(device, sizes.visible_clusters)?;
+        if (sizes.visible_clusters, sizes.listed) != (self.visible.capacity, self.visible.listed) {
+            self.visible = VisibleLists::new(device, sizes.visible_clusters, sizes.listed)?;
         }
         Ok(())
     }
@@ -784,21 +821,14 @@ impl ViewTargets {
         }
     }
 
-    /// The G-buffer as kernels read it. Where the view's paths trace its camera rays
-    /// (`traced`), their hits write each pixel's depth into the HZB's mip 0, which kernels then
-    /// read as the depth: the depth target is drawn from it only after them.
+    /// The G-buffer as kernels read it, of a view that traces its camera rays where `traced`.
     pub(crate) fn gbuffer(&self, lists: &ViewLists, traced: bool) -> GBufferGpu {
         let t = &self.transient;
-        let hzb = self.hzb();
         GBufferGpu {
             visibility: t.visibility.gpu(),
             clusters: lists.visible.clusters.gpu(),
             origins: t.origins.gpu(),
-            depth: if traced {
-                hzb.depths
-            } else {
-                self.depth.sampled
-            },
+            depth: self.depth.sampled,
             a: t.a.sampled(),
             b: t.b.sampled(),
             x: t.x
@@ -808,9 +838,11 @@ impl ViewTargets {
                 .as_ref()
                 .map_or(TextureIndex::NONE, ArenaTexture::sampled),
             motion: self.motion.sampled,
-            hzb,
+            hzb: self.hzb(),
             extent: self.sizes.extent,
             layer_tiles: t.layer_tiles.gpu(),
+            traced: u32::from(traced),
+            _pad: 0,
         }
     }
 
@@ -839,6 +871,14 @@ impl ViewTargets {
         let mut hzb = [StorageImageIndex::NONE; MAX_HZB_MIPS as usize];
         hzb[..self.hzb.storage.len()].copy_from_slice(&self.hzb.storage);
         let t = &self.transient;
+        // A traced view's pixels name the first visible clusters, and the lists hold no more than
+        // the entries they have room for.
+        let own = if traced {
+            self.sizes.extent[0] * self.sizes.extent[1]
+        } else {
+            0
+        };
+        let visible_capacity = lists.visible.capacity.min(own + lists.visible.listed);
         RasterGpu {
             gbuffer: self.gbuffer(lists, traced),
             work: lists.work.gpu(),
@@ -870,7 +910,7 @@ impl ViewTargets {
             tiles_x: tx,
             tile_capacity: tx * ty,
             work_capacity: lists.work_capacity,
-            visible_capacity: lists.visible.capacity,
+            visible_capacity,
             bins: self.sizes.bins,
             software_pixels,
             flags: if occlusion { RASTER_OCCLUSION } else { 0 },
@@ -952,10 +992,10 @@ fn bin_root(roots: GpuPtr<RasterRoot>, bin: u32) -> GpuPtr<RasterRoot> {
 /// Records one view's raster half into `list`. With `occlusion` the first pass tests the
 /// previous frame's HZB, which the view's previous render left. `resolve` runs the material
 /// resolve, and `preprocess` is memory of its [`ResolveRun::preprocess_layout`], when it gives
-/// one. `producers` are the entries whose clusters the raster culls, each with the most it
-/// holds. `features` is what the scene may hold. `opaque` draws in each pass after the lists'
-/// draws. Returns the raster record of each mesh draw over a list, the first of which every other
-/// pass takes.
+/// one. `producers` are the entries whose clusters the view culls, each with the most it
+/// holds. `features` is what the scene may hold. With `rays` the view traces its camera rays, else
+/// it rasters; `opaque` draws after them, or in each pass after the lists' draws. Returns the raster
+/// record of each mesh draw over a list, the first of which every other pass takes.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn record(
     device: &Device,
@@ -975,7 +1015,7 @@ pub(crate) fn record(
     occlusion: bool,
     preprocess: Option<GpuPtr<u8>>,
     mut opaque: Option<&mut OpaqueHook<'_>>,
-    traced: bool,
+    rays: Option<CameraRays<'_>>,
 ) -> Result<Vec<GpuPtr<RasterGpu>>> {
     let s = targets.sizes;
     let drawn = &p.drawn[usize::from(features.0 & DRAWN_FEATURES.0 != 0)];
@@ -989,8 +1029,16 @@ pub(crate) fn record(
     };
     // The bins' roots; bin 0's is also the root of every pass with value 0.
     let roots = window.put_roots(device, s.bins, root_of)?;
-    record[0] = targets.record(lists, software_pixels, occlusion, slots, roots, traced);
+    record[0] = targets.record(
+        lists,
+        software_pixels,
+        occlusion,
+        slots,
+        roots,
+        rays.is_some(),
+    );
     let first = record[0];
+    let hook = opaque.is_some();
     let mut draws = vec![raster];
     for i in 1..lists.visible.draws {
         let (at, r) = window.slice::<RasterGpu>(device, 1)?;
@@ -1042,19 +1090,21 @@ pub(crate) fn record(
             Hazards::DRAW_ARGUMENTS,
         );
     };
-    // The software dispatch and the hardware draws share no barrier, so they overlap; all
-    // write the visibility buffer by atomic max.
-    let mut draw = |list: &mut CommandList<'_>, second: bool| {
-        list.dispatch_indirect(pipelines.get(drawn.software), r0, grid(ARGS_SOFTWARE));
-        list.begin_rendering(&rendering);
-        for (i, [opaque, alpha]) in (0..).zip(&draw_roots) {
-            let (o, a) = (
-                lists.draw_args(DRAW_OPAQUE, i),
-                lists.draw_args(DRAW_ALPHA, i),
-            );
-            list.draw_mesh_tasks_indirect_count(&drawn.opaque, *opaque, o, one, 1);
-            list.draw_mesh_tasks_indirect_count(&drawn.alpha, *alpha, a, one, 1);
+    let slot_groups = [slots.div_ceil(64).max(1), 1, 1];
+    let cleared = pixels
+        .max(3 * s.bins + 1)
+        .max(COUNTS as u32)
+        .max(tx * ty + 1);
+    let cull_producers = |list: &mut CommandList<'_>| {
+        for &(entry, clusters) in producers {
+            // Threads past the entry's clusters find none.
+            let groups = dispatch_grid(clusters.div_ceil(64));
+            list.dispatch(pipelines.get(p.producers), root(entry)?, groups);
         }
+        Ok::<_, crate::Error>(())
+    };
+    // The hook's draws, inside rendering.
+    let mut hooked = |list: &mut CommandList<'_>, second: bool| {
         if let Some(hook) = opaque.as_mut() {
             hook(&mut OpaquePass {
                 cmd: list,
@@ -1067,69 +1117,112 @@ pub(crate) fn record(
                 window,
             });
         }
-        list.end_rendering();
+    };
+    if let Some(rays) = rays {
+        list.begin_pass("camera rays", false);
+        list.dispatch(pipelines.get(p.clear), r0, [cleared.div_ceil(64), 1, 1]);
+        list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+        cull_producers(list)?;
+        list.dispatch(rays.rays, r0, [tx, ty, 1]);
+        list.end_pass();
+        // The hook draws as in a raster's two passes, the second against an HZB that holds what the
+        // rays hit too.
+        if hook {
+            list.barrier(
+                Stages::COMPUTE,
+                raster_stages | Stages::COMPUTE,
+                Hazards::empty(),
+            );
+            let mut draw = |list: &mut CommandList<'_>, second: bool| {
+                list.begin_rendering(&rendering);
+                hooked(list, second);
+                list.end_rendering();
+            };
+            list.begin_pass("opaque hook", false);
+            draw(list, false);
+            if occlusion {
+                list.barrier(raster_stages, Stages::COMPUTE, Hazards::empty());
+                reduce_hzb(list, pipelines, p, targets, &root, Some(r0))?;
+                list.barrier(
+                    raster_stages | Stages::COMPUTE,
+                    raster_stages,
+                    Hazards::empty(),
+                );
+                draw(list, true);
+            }
+            list.end_pass();
+        }
         list.barrier(
             raster_stages | Stages::COMPUTE,
             Stages::COMPUTE,
             Hazards::empty(),
         );
-    };
-    let slot_groups = [slots.div_ceil(64).max(1), 1, 1];
-
-    let cleared = pixels
-        .max(3 * s.bins + 1)
-        .max(COUNTS as u32)
-        .max(tx * ty + 1);
-    // The view's paths trace its camera rays: their hits write the G-buffer, over a
-    // visibility buffer and lists of nothing.
-    if traced {
-        list.begin_pass("clear", false);
+        list.dispatch(pipelines.get(p.raster_args), r0, [1, 1, 1]);
+        if features.contains(SceneFeatures::LAYERS) {
+            list.begin_pass("layer tiles", false);
+            list.dispatch(rays.layers, r0, [tx, ty, 1]);
+            list.end_pass();
+        }
+    } else {
+        list.begin_pass("cull", false);
         list.dispatch(pipelines.get(p.clear), r0, [cleared.div_ceil(64), 1, 1]);
+        list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+        list.dispatch(pipelines.get(p.instances), r0, slot_groups);
+        cull_producers(list)?;
+        culled(list, r0);
         list.end_pass();
-        list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
-        return Ok(draws);
-    }
-    list.begin_pass("cull", false);
-    list.dispatch(pipelines.get(p.clear), r0, [cleared.div_ceil(64), 1, 1]);
-    list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-    list.dispatch(pipelines.get(p.instances), r0, slot_groups);
-    for &(entry, clusters) in producers {
-        // Threads past the entry's clusters find none.
-        let groups = dispatch_grid(clusters.div_ceil(64));
-        list.dispatch(pipelines.get(p.producers), root(entry)?, groups);
-    }
-    culled(list, r0);
-    list.end_pass();
 
-    list.begin_pass("raster", false);
-    draw(list, false);
-    list.end_pass();
-
-    // The second pass: what the first found occluded, against an HZB of what it drew.
-    if occlusion {
-        list.begin_pass("occlusion", false);
-        reduce_hzb(list, pipelines, p, targets, &root, Some(r0))?;
-        list.dispatch(pipelines.get(p.instances), r1, slot_groups);
-        culled(list, r1);
-        draw(list, true);
+        // The software dispatch and the hardware draws share no barrier, so they overlap; all
+        // write the visibility buffer by atomic max.
+        let mut draw = |list: &mut CommandList<'_>, second: bool| {
+            list.dispatch_indirect(pipelines.get(drawn.software), r0, grid(ARGS_SOFTWARE));
+            list.begin_rendering(&rendering);
+            for (i, [opaque, alpha]) in (0..).zip(&draw_roots) {
+                let (o, a) = (
+                    lists.draw_args(DRAW_OPAQUE, i),
+                    lists.draw_args(DRAW_ALPHA, i),
+                );
+                list.draw_mesh_tasks_indirect_count(&drawn.opaque, *opaque, o, one, 1);
+                list.draw_mesh_tasks_indirect_count(&drawn.alpha, *alpha, a, one, 1);
+            }
+            hooked(list, second);
+            list.end_rendering();
+            list.barrier(
+                raster_stages | Stages::COMPUTE,
+                Stages::COMPUTE,
+                Hazards::empty(),
+            );
+        };
+        list.begin_pass("raster", false);
+        draw(list, false);
         list.end_pass();
-    }
 
-    // Dielectric and presence clusters against the final visibility buffer.
-    list.begin_pass("layer tiles", false);
-    list.barrier(
-        raster_stages | Stages::COMPUTE,
-        raster_stages,
-        Hazards::DRAW_ARGUMENTS,
-    );
-    list.begin_rendering(&rendering);
-    for (i, [coverage, _]) in (0..).zip(&draw_roots) {
-        let args = lists.draw_args(DRAW_COVERAGE, i);
-        list.draw_mesh_tasks_indirect_count(&drawn.coverage, *coverage, args, one, 1);
+        // The second pass: what the first found occluded, against an HZB of what it drew.
+        if occlusion {
+            list.begin_pass("occlusion", false);
+            reduce_hzb(list, pipelines, p, targets, &root, Some(r0))?;
+            list.dispatch(pipelines.get(p.instances), r1, slot_groups);
+            culled(list, r1);
+            draw(list, true);
+            list.end_pass();
+        }
+
+        // Dielectric and presence clusters against the final visibility buffer.
+        list.begin_pass("layer tiles", false);
+        list.barrier(
+            raster_stages | Stages::COMPUTE,
+            raster_stages,
+            Hazards::DRAW_ARGUMENTS,
+        );
+        list.begin_rendering(&rendering);
+        for (i, [coverage, _]) in (0..).zip(&draw_roots) {
+            let args = lists.draw_args(DRAW_COVERAGE, i);
+            list.draw_mesh_tasks_indirect_count(&drawn.coverage, *coverage, args, one, 1);
+        }
+        list.end_rendering();
+        list.end_pass();
+        list.barrier(raster_stages, Stages::COMPUTE, Hazards::empty());
     }
-    list.end_rendering();
-    list.end_pass();
-    list.barrier(raster_stages, Stages::COMPUTE, Hazards::empty());
 
     list.begin_pass("resolve", false);
     list.dispatch(pipelines.get(p.classify), r0, [tx * ty, 1, 1]);
@@ -1169,6 +1262,14 @@ pub(crate) fn record(
 
     list.begin_pass("hzb", false);
     reduce_hzb(list, pipelines, p, targets, &root, None)?;
+    // The copies the rays may have met, against what they hit.
+    if rays.is_some() {
+        list.dispatch(
+            pipelines.get(p.instances),
+            root(cull::SEEN_PASS)?,
+            slot_groups,
+        );
+    }
     list.end_pass();
 
     list.begin_pass("depth", false);
@@ -1186,55 +1287,6 @@ pub(crate) fn record(
     list.end_pass();
     list.barrier(Stages::ALL, Stages::ALL, Hazards::empty());
     Ok(draws)
-}
-
-/// What follows the paths of a view that traced its camera rays, whose hits wrote each
-/// pixel's depth into the HZB's mip 0 and the resolved depths: the HZB's other mips, which the
-/// next frame's kernels read, and the depth target, which the passes after the paths test
-/// against.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn finish_traced(
-    device: &Device,
-    p: &RasterPipelines,
-    pipelines: &Pipelines,
-    window: &UploadWindow,
-    list: &mut CommandList<'_>,
-    targets: &ViewTargets,
-    scene: GpuPtr<SceneRoot>,
-    view: GpuPtr<ViewConstants>,
-    raster: GpuPtr<RasterGpu>,
-) -> Result<()> {
-    let root = |value| {
-        window.put_root(
-            device,
-            &RasterRoot {
-                scene,
-                view,
-                raster,
-                value,
-                _pad: 0,
-            },
-        )
-    };
-    list.barrier(Stages::ALL, Stages::COMPUTE, Hazards::empty());
-    list.begin_pass("hzb", false);
-    reduce_hzb(list, pipelines, p, targets, &root, None)?;
-    list.end_pass();
-    list.begin_pass("depth", false);
-    list.begin_rendering(&Rendering {
-        extent: targets.sizes.extent,
-        colors: &[],
-        depth: Some(DepthAttachment {
-            texture: &targets.depth.texture,
-            load: DepthLoad::Discard,
-            store: StoreOp::Store,
-        }),
-    });
-    list.draw_mesh_tasks(&p.depth, root(0)?, [1, 1, 1]);
-    list.end_rendering();
-    list.end_pass();
-    list.barrier(Stages::ALL, Stages::ALL, Hazards::empty());
-    Ok(())
 }
 
 /// Builds the HZB's mips from mip 0, after `seed` writes mip 0 from the visibility buffer

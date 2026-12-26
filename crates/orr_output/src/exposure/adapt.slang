@@ -1,5 +1,5 @@
 // Turns the meter's histogram and the scene's sky statistics into this render's exposure and
-// white point: reads the view's current exposure slot, writes the next one, the white
+// white point: reads the exposure slot the view's last render wrote, writes the next one, the white
 // balance matrix, local exposure's pivot and the telemetry, and clears the histogram for the
 // next frame.
 #include "orr_root.h"
@@ -84,7 +84,7 @@ struct ExposureTelemetryGpu
     float metered_ev100;
     float2 white_point_xy;
     float2 white_target_xy;
-    // The next render's pre-exposure.
+    // The pre-exposure of the first render lit with it.
     float pre_exposure;
     uint metered;
     // `ExposureState::initialized` as this render left it.
@@ -237,7 +237,7 @@ void main()
 {
     AdaptParams* p = root.params;
     ViewConstants* view = root.view;
-    ExposureState cur = *(view.exposure + view.exposure_slot);
+    ExposureState cur = *(view.exposure + view.exposure_newest);
     float dt = view.delta_time;
     SkyStats sky;
     sky.dome_luminance = 0.0;
@@ -331,7 +331,7 @@ void main()
                                 : float3x3(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0);
     for (uint r = 0; r < 3; r++)
         *(root.white_balance + r) = float4(balance[r], 0.0);
-    *(view.exposure + (view.exposure_slot ^ 1)) = next;
+    *(view.exposure + view.exposure_next) = next;
 
     ExposureTelemetryGpu t;
     t.adapted_ev100 = next.adapted_ev100;

@@ -4,7 +4,7 @@ depends on the areas it uses alone, and has a package with its tests and Slang."
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@crates//tests:data.bzl", "all_crate_deps", "crate_data")
 load("@rules_rs//rs:rust_library.bzl", "rust_library")
-load("//bazel:orr.bzl", "EDITION", "orr_binary", "orr_build_script", "orr_library", "orr_manifest", "orr_test")
+load("//bazel:orr.bzl", "SHADER_LIBRARY", "orr_binary", "orr_build_script", "orr_kernels_test", "orr_library", "orr_manifest", "orr_test")
 
 _AREAS = [
     "atmosphere",
@@ -38,17 +38,17 @@ def area_package(gpu_srcs = []):
         visibility = ["//tests:__pkg__"],
     )
 
-def area(name, deps, areas = [], slang_deps = [], link_deps = [], compile_data = []):
+def area(name, deps, areas = [], slang_deps = [], compile_data = [], build_sets_flags = False):
     """An area of the crate: `src/<name>`, and the package `<name>`'s Slang, which `build/<name>.rs`
-    compiles.
+    compiles if there is one.
 
     Args:
       name: The area.
       deps: What its module uses.
       areas: The other areas its module uses.
       slang_deps: The crates whose Slang its kernels import.
-      link_deps: Other crates whose metadata the build script reads.
       compile_data: Files its module includes.
+      build_sets_flags: As `orr_library` takes it.
     """
     crate = crate_data()
     crate = crate | {
@@ -62,18 +62,32 @@ def area(name, deps, areas = [], slang_deps = [], link_deps = [], compile_data =
     }
     slang = ["//tests/%s:slang" % name]
     slang_deps = ["//crates/" + dep for dep in slang_deps]
-    orr_build_script(
-        name = name + "_build_script",
-        srcs = native.glob(["build/main.rs", "build/%s.rs" % name], allow_empty = True),
-        all_crate_deps = all_crate_deps,
-        crate = crate,
-        crate_root = "build/main.rs",
-        data = slang + [dep + ":slang" for dep in slang_deps],
-        link_deps = slang_deps + ["//crates/" + dep for dep in link_deps],
-    )
+    build_script = None
+    kernels = []
+    build_srcs = native.glob(["build/%s.rs" % name], allow_empty = True)
+    if build_srcs:
+        build_script = ":%s_build_script" % name
+        orr_build_script(
+            name = name + "_build_script",
+            srcs = ["build/main.rs"] + build_srcs,
+            all_crate_deps = all_crate_deps,
+            crate = crate,
+            crate_root = "build/main.rs",
+            data = slang + [dep + ":slang" for dep in slang_deps],
+            link_deps = slang_deps,
+        )
+        kernels = [
+            build_script,
+            "@slang//:libraries",
+        ] + slang + SHADER_LIBRARY + [dep + ":kernels" for dep in slang_deps]
+        orr_kernels_test(
+            name = name + "_kernels_slow_test",
+            build_script = build_script,
+            kernels = ":" + name + "_kernels",
+        )
     native.filegroup(
         name = name + "_kernels",
-        srcs = [":" + name + "_build_script"] + slang + [dep + ":kernels" for dep in slang_deps],
+        srcs = kernels,
         visibility = ["//tests:__subpackages__"],
     )
     orr_library(
@@ -82,10 +96,12 @@ def area(name, deps, areas = [], slang_deps = [], link_deps = [], compile_data =
             ["src/%s.rs" % name, "src/%s/**/*.rs" % name],
             allow_empty = True,
         ),
+        build_script = build_script,
+        build_sets_flags = build_sets_flags,
         compile_data = compile_data,
         crate = crate,
         crate_name = "tests_" + name,
-        deps = deps + [":tests_" + area for area in areas] + [":" + name + "_build_script"],
+        deps = deps + [":tests_" + area for area in areas],
     )
 
 def _areas(name, areas):
@@ -109,7 +125,7 @@ def _areas(name, areas):
         srcs = [root + ".rs"],
         crate_name = "tests",
         crate_root = root + ".rs",
-        edition = EDITION,
+        edition = crate_data()["edition"],
         tags = ["noclippy"],
         deps = ["//tests:tests_" + area for area in areas],
     )
@@ -119,7 +135,7 @@ def area_test(name, areas, crate_root, deps, srcs = None, harness = True, cpu = 
 
     Args:
       name: The target, which ends in `_test`.
-      areas: The areas it uses, its own first.
+      areas: The areas it uses.
       crate_root: Its root module.
       deps: What it uses besides them.
       srcs: Its sources, if it has more than its root.
@@ -131,11 +147,7 @@ def area_test(name, areas, crate_root, deps, srcs = None, harness = True, cpu = 
     """
     if areas:
         _areas(name = name + "_areas", areas = areas)
-        deps = deps + [
-            ":%s_areas" % name,
-            # For its `cfg`s.
-            "//tests:%s_build_script" % areas[0],
-        ]
+        deps = deps + [":%s_areas" % name]
     orr_test(
         name = name,
         srcs = srcs,
@@ -147,7 +159,7 @@ def area_test(name, areas, crate_root, deps, srcs = None, harness = True, cpu = 
         kernels = kernels,
         use_libtest_harness = harness,
         deps = deps,
-        **kwargs
+        **kwargs,
     )
 
 def area_binary(name, areas, srcs, crate_root, kernels = [], **kwargs):
@@ -172,5 +184,5 @@ def area_binary(name, areas, srcs, crate_root, kernels = [], **kwargs):
         dev = True,
         kernels = kernels,
         lib = ":%s_areas" % name,
-        **kwargs
+        **kwargs,
     )

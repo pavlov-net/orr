@@ -512,12 +512,12 @@ impl<'a> Foliage<'a> {
             c.part(&indices, &source, &self.section_of)
         };
         let own = self.parts.par_iter().filter_map(|p| p.own.as_ref());
-        let mut pieces: Vec<Part> = own.map(whole).collect();
+        let own: Vec<Part> = own.map(whole).collect();
         let sources: Vec<Part> = (self.sources.par_iter())
             .map(|s| whole(&s.chains))
             .collect();
-        pieces.extend(self.copies.iter().map(|c| c.part(m, &sources[c.source])));
-        let whole = Part::join(&pieces);
+        let copies = self.copies.iter().map(|c| c.part(m, &sources[c.source]));
+        let whole = Part::join(own.into_iter().chain(copies));
         let settings = CardSettings::new(self.proxy_bound(), pixels);
         let carded = Carded {
             cards: cards::proxy(self.plant.0, self.plant.1, &settings).to_vec(),
@@ -905,7 +905,7 @@ struct Part {
 
 impl Part {
     /// Parts side by side as one.
-    fn join(parts: &[Part]) -> Self {
+    fn join(parts: impl IntoIterator<Item = Self>) -> Self {
         let mut out = Self {
             vertices: Vec::new(),
             positions: Vec::new(),

@@ -34,8 +34,11 @@ setup. It has no users yet.
   GPU are modules of `//tests:gpu_test`, such as `--test_arg=scene::`. `--test_tag_filters=-gpu`
   leaves out what needs a GPU, and `-slow` what takes longest.
 - A test target is named for what it tests, ending in `_test`, in its own directory's `BUILD.bazel`.
-  One that takes minutes goes in a module named `slow`, as `#[ignore = "slow"]`, and its target sets
-  `slow = True`.
+- A CPU test takes a fraction of a second: one that takes over a second fails on Linux. Make it
+  faster with a smaller fixture, fewer samples where its tolerance is far wider than their noise,
+  or faster code. A reference check that can't be goes in a module named `slow`, as
+  `#[ignore = "slow"]`, and its target sets `slow = True`; CI runs those each night. Leave a
+  cheaper check of the same code for every push.
 - Run `bazelisk test //...` once before a push to main. Bazel reruns only the tests whose inputs
   changed, so it costs what the change touches.
 - A new file a test or build script reads is listed in its `BUILD.bazel`, under `data` or
@@ -66,8 +69,8 @@ setup. It has no users yet.
 - Commit titles are one line saying what the change does to the code. No body, no attribution
   lines, and no issue, plan or milestone ids. History stays linear: rebase, never merge.
 - Pull request bodies follow `.github/pull_request_template.md`.
-- `git commit` runs fmt, clippy and typos through a prek hook and can take minutes. If it fails, fix
-  the cause; never skip it. `docs/src/content/docs/contributing/index.md` covers installing it.
+- `git commit` runs prek's hooks, which add their formatting fixes to the commit. If one fails, fix
+  the cause; never skip it. `docs/src/content/docs/contributing/index.md` covers installing them.
 - Don't commit plans, notes or reports. Working documents stay out of the repo, and code, tests,
   commits and PRs don't refer to them or name machines or local paths.
 - Comments are rare: only a reason, constraint or surprise the code can't show, in plain words and

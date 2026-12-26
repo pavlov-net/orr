@@ -66,6 +66,9 @@ required. Check `Caps` before using an optional one.
 
 ## Debugging on the GPU
 
+`DeviceDesc::from_env` takes validation and diagnostics from the environment. The examples and
+the GPU tests start every device's description from it, so that no run ignores a setting.
+
 ### Validation
 
 - `DeviceDesc::validation` picks the level. The default, `Validation::Environment`, loads the
@@ -75,7 +78,8 @@ required. Check `Caps` before using an optional one.
   Leave validation off for timings.
 - `Validation::Full` turns on every check from code: sync, GPU-assisted (GPU-AV) and NVIDIA's
   ray tracing validation. Its doc lists what the environment must still provide, such as
-  `NV_ALLOW_RAYTRACING_VALIDATION=1`.
+  `NV_ALLOW_RAYTRACING_VALIDATION=1`. `ORR_VALIDATION=full` asks for it. Run one test at a time
+  with it, to find a bad address before it faults the device.
 - What validation misses (recheck after a Vulkan SDK upgrade):
   - GPU-AV can't instrument pipelines created for device-generated commands, so
     `Validation::Full` turns those commands off.
@@ -104,15 +108,14 @@ them at run time and `0` leaves them out.
     for its work, so passes stop overlapping and a race can hide.
   - `Diagnostics::Aftermath` also writes Nsight Aftermath crash dumps with shader debug info,
     which Nsight Graphics opens. Aftermath hides NVIDIA's ray tracing validation.
-  The GPU suite and the examples pick these with `ORR_DIAGNOSTICS=checkpoints` or
-  `ORR_DIAGNOSTICS=aftermath` and `ORR_AFTERMATH_DIR`.
+  `ORR_DIAGNOSTICS=checkpoints` asks for the first, and `ORR_DIAGNOSTICS=aftermath` with
+  `ORR_AFTERMATH_DIR` for the second.
 - A test that faults on purpose is `#[ignore]` and calls `tests::gpu::fault_allowed()` first.
 
 ### Captures
 
 `Diagnostics::Capture` leaves off the extensions Nsight Graphics can't capture, so the device's
-kernel variant has no asserts or micromaps. The GPU suite creates its device that way with
-`ORR_CAPTURE=1`.
+kernel variant has no asserts or micromaps. `ORR_CAPTURE=1` asks for it.
 
 ### CI
 

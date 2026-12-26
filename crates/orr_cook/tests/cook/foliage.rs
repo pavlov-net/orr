@@ -703,3 +703,105 @@ fn models_sharing_a_leaf_bake_as_one_family() {
     let stored = stored.filter(|e| e.class == orr_pack::Class::Cards as u16);
     assert_eq!(stored.count(), named.len());
 }
+
+/// Blob 0 of the plant `mesh` ([`leafy`]) and of its leaves' shape, cooked with levels at 2 and
+/// 8 mm, and per level whether one of its own vertices is at `hook`; with `foliage` far forms
+/// stand in for it, and else its last level holds its leaves.
+fn plant_levels(mesh: MeshInput, foliage: bool, hook: Vec3) -> (MeshInfo, MeshInfo, Vec<bool>) {
+    let settings = MeshSettings {
+        lod: orr_cook::LodMode::Discrete {
+            errors: vec![0.002, 0.008],
+        },
+        foliage: foliage.then(|| FoliageSettings {
+            density: Some(0.5),
+            ..FoliageSettings::default()
+        }),
+        ..MeshSettings::default()
+    };
+    let leaf_material = Material {
+        double_sided: 1,
+        ..Material::default()
+    };
+    let assets = vec![AssetSpec {
+        name: "plant".into(),
+        source: Source::Mesh {
+            mesh,
+            materials: vec![Material::default(), leaf_material],
+            settings,
+        },
+    }];
+    let manifest = Manifest {
+        archives: vec![ArchiveSpec::new(Target::Memory, assets)],
+    };
+    let mut cooked = orr_cook::cook(&manifest, &Default::default()).unwrap();
+    let a = Archive::from_memory(cooked.memory.remove(0)).unwrap();
+    let blobs = a.blobs(a.find(AssetId::from_name("plant/mesh")).unwrap());
+    let info = MeshInfo::parse(&read(&a, &blobs[0])).unwrap();
+    let shape = a.blobs(a.find(info.shapes[0].mesh).unwrap());
+    let shape = MeshInfo::parse(&read(&a, &shape[0])).unwrap();
+    // Per cluster, in page order.
+    let mut hooked = Vec::new();
+    for p in &info.pages {
+        let mut page = vec![0; p.resident_len as usize];
+        mesh::decode_page(&read(&a, &blobs[p.blob as usize]), &mut page).unwrap();
+        let view = PageView::new(&page, &info.header).unwrap();
+        for c in (0..view.cluster_count()).map(|i| view.cluster(i)) {
+            let mut at = (0..u32::from(c.vertex_count)).map(|v| view.position(&c, v));
+            hooked.push(at.any(|p| p == hook.to_array()));
+        }
+    }
+    let hooked = (info.levels.iter().map(|l| l.clusters))
+        .map(|c| hooked[c.first as usize..(c.first + c.count) as usize].contains(&true))
+        .collect();
+    (info, shape, hooked)
+}
+
+/// A level that shows its leaves as elements has the error of what it shows: the greater of its
+/// trunk's own, as another plant's shows whose leaves are flat, and of its leaves' at that level.
+/// So each element takes the leaves' level of the same number.
+#[test]
+fn levels_of_a_plant_have_the_error_of_what_they_show() {
+    let flat = |mut leaf: (Vec<Vec3>, Vec<Vec2>, Vec<u32>)| {
+        leaf.0.iter_mut().for_each(|p| p.z = 0.0);
+        leaf
+    };
+    // Bumps of the trunk that level 1 keeps and level 2 takes away.
+    let plant = |leaf: &(Vec<Vec3>, Vec<Vec2>, Vec<u32>)| {
+        let mut mesh = leafy(leaf, &[0.7, 1.0, 1.3]);
+        for (k, p) in mesh.positions[..81].iter_mut().enumerate() {
+            p.z = 0.006 * (k as f32 * 2.4).sin();
+        }
+        mesh
+    };
+    for foliage in [true, false] {
+        let (trunk, ..) = plant_levels(plant(&flat(leaf(24))), foliage, Vec3::ZERO);
+        let (own, leaves, _) = plant_levels(plant(&leaf(24)), foliage, Vec3::ZERO);
+        let scale = own.elements.iter().map(|e| e.scale).fold(0.0, f32::max);
+        let errors = [&own, &trunk, &leaves].map(|m| [1, 2].map(|l| m.levels[l].error));
+        let leaves = errors[2].map(|e| e * scale);
+        assert!(
+            errors[1][0] < leaves[0] && errors[1][1] > leaves[1],
+            "{errors:?}"
+        );
+        assert_eq!(errors[0], [leaves[0], errors[1][1]], "{foliage}");
+    }
+}
+
+/// The trunk keeps the vertex a leaf hangs on at every level that places the leaf.
+#[test]
+fn a_trunk_stays_where_its_leaves_hang() {
+    use orr_math::DVec3;
+    let mut mesh = leafy(&leaf(24), &[0.7, 1.0, 1.3]);
+    // The first leaf hangs on a vertex inside the trunk's flat grid.
+    let copies = mesh.parts.as_mut().unwrap().copies.as_mut().unwrap();
+    let hook = Vec3::Y;
+    let shift = hook - copies.placements[0].translation.as_vec3();
+    copies.placements[0].translation = DVec3::from(hook);
+    for (p, _) in (mesh.positions.iter_mut().zip(&copies.of)).filter(|(_, of)| **of == 0) {
+        *p += shift;
+    }
+    for foliage in [true, false] {
+        let (.., hooked) = plant_levels(mesh.clone(), foliage, hook);
+        assert_eq!(hooked[..3], [true; 3], "{foliage}");
+    }
+}

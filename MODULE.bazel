@@ -23,20 +23,32 @@ single_version_override(
 toolchains = use_extension("@rules_rs//rs/toolchains:module_extension.bzl", "toolchains")
 toolchains.toolchain(
     edition = "2024",
-    version = "1.100.1",
+    # The CPU level .cargo/config.toml sets. Build scripts, such as the one that compiles Jolt for
+    # that level, aren't told of flags set in .bazelrc.
+    extra_rustc_flags = {
+        "x86_64-pc-windows-msvc": ["-Ctarget-cpu=x86-64-v3"],
+        "x86_64-unknown-linux-gnu": ["-Ctarget-cpu=x86-64-v3"],
+    },
+    version = "1.101.0",
 )
 use_repo(toolchains, "default_rust_toolchains")
 
 rules_rust = use_extension("@rules_rs//rs:rules_rust.bzl", "rules_rust")
 
-# A `rust_test` can't name its program's file.
+# A `rust_test` can't name its program's file, nor a `rust_doc_test` its linker.
 rules_rust.patch(
-    patches = ["//bazel:rules_rust_test_name.patch"],
+    patches = [
+        "//bazel:rules_rust_doc_test_flags.patch",
+        "//bazel:rules_rust_test_name.patch",
+    ],
     strip = 1,
 )
 use_repo(rules_rust, "rules_rust")
 
-register_toolchains("@default_rust_toolchains//...")
+register_toolchains(
+    "//bazel/docs:stand_in_toolchain",
+    "@default_rust_toolchains//...",
+)
 
 crate = use_extension("@rules_rs//rs:extensions.bzl", "crate")
 crate.from_cargo(
@@ -67,21 +79,27 @@ crate.annotation(
 # `CARGO_MANIFEST_DIR` it was compiled with, which by default only that action has.
 crate.annotation(
     additive_build_file_content = """
-exports_files([
-    "vendor",
-    "vendor/openpbr-bsdf/openpbr.h",
-])
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+exports_files(["vendor"])
 
 filegroup(
     name = "openpbr_source",
     srcs = glob(["vendor/openpbr-bsdf/**"]),
     visibility = ["//visibility:public"],
 )
+
+cc_library(
+    name = "openpbr_headers",
+    hdrs = glob(["vendor/openpbr-bsdf/**/*.h"]),
+    includes = ["vendor/openpbr-bsdf"],
+    visibility = ["//visibility:public"],
+)
 """,
     compile_data = ["//bazel:openpbr_vendor"],
     crate = "openpbr-bsdf-src",
     extra_aliased_targets = {
-        "openpbr_header": "vendor/openpbr-bsdf/openpbr.h",
+        "openpbr_headers": "openpbr_headers",
         "openpbr_source": "openpbr_source",
         "openpbr_vendor": "vendor",
     },
@@ -89,20 +107,24 @@ filegroup(
 )
 crate.annotation(
     additive_build_file_content = """
-filegroup(
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+cc_library(
     name = "opensubdiv_headers",
-    srcs = glob(["vendor/OpenSubdiv/**/*.h"]),
+    hdrs = glob(["vendor/OpenSubdiv/**/*.h"]),
+    includes = ["vendor/OpenSubdiv"],
     visibility = ["//visibility:public"],
 )
-
-exports_files(["vendor/OpenSubdiv/opensubdiv/version.h"])
 """,
-    build_script_env = {"OPT_LEVEL": "$(OPT_LEVEL)"},
+    # The files it compiles at once, here and below. A build script gets one otherwise.
+    build_script_env = {
+        "NUM_JOBS": "4",
+        "OPT_LEVEL": "$(OPT_LEVEL)",
+    },
     build_script_toolchains = ["//bazel:dependencies"],
     crate = "opensubdiv-core-sys",
     extra_aliased_targets = {
         "opensubdiv_headers": "opensubdiv_headers",
-        "opensubdiv_version": "vendor/OpenSubdiv/opensubdiv/version.h",
     },
 )
 
@@ -110,7 +132,10 @@ exports_files(["vendor/OpenSubdiv/opensubdiv/version.h"])
 # asks which to use: the crates' own, as Cargo does.
 [
     crate.annotation(
-        build_script_env = {"OPT_LEVEL": "$(OPT_LEVEL)"},
+        build_script_env = {
+            "NUM_JOBS": "4",
+            "OPT_LEVEL": "$(OPT_LEVEL)",
+        },
         build_script_toolchains = ["//bazel:dependencies"],
         crate = name,
         gen_build_script = "on",
@@ -121,7 +146,6 @@ exports_files(["vendor/OpenSubdiv/opensubdiv/version.h"])
         "aws-lc-sys",
         "blake3",
         "blosc-src",
-        "ctt-astcenc",
         "ctt-compressonator",
         "ctt-intel-texture-compressor",
         "libdeflate-gdeflate-sys",
@@ -130,8 +154,6 @@ exports_files(["vendor/OpenSubdiv/opensubdiv/version.h"])
         "meshopt",
         "meshoptimizer-nv-sys",
         "nv-flip-sys",
-        "rav1e",
-        "ring",
         "tracy-client-sys",
         "vulkan-memory-allocator-sys",
         "zstd-sys",
@@ -183,7 +205,6 @@ filegroup(
 
 exports_files(["vendor/JoltPhysics/Jolt/Shaders/HairStructs.h"])
 """,
-    # The files it compiles at once.
     build_script_env = {"NUM_JOBS": "4"},
     crate = "joltphysics-sys",
     extra_aliased_targets = {
@@ -192,25 +213,28 @@ exports_files(["vendor/JoltPhysics/Jolt/Shaders/HairStructs.h"])
     },
 )
 
-# gpui calls a macro this has with debug assertions alone, which a program that runs during the
-# build is compiled without.
-crate.annotation(
-    crate = "gpui-macros",
-    rustc_flags = ["-Cdebug-assertions=on"],
+# The Slang release orr_shaders' bindings are of. The Linux archive for glibc 2.28 is the smaller,
+# without Slang's LLVM backend.
+slang = use_repo_rule("//bazel:slang.bzl", "slang")
+
+slang(
+    name = "slang",
+    sha256 = {
+        "linux-x86_64-glibc-2.28": "043e3a4e6ad9a22354e4eb7f4ee4738557f65c49bf6174d22b5369d45707c633",
+        "macos-aarch64": "e32ec16326f23a1fe707d8006c185497f74e85075645ecf87c628d7d7b1f362f",
+        "windows-x86_64": "b02d0ed88d9268734266d41f42b9b813aa55df7aef0d7356bce8f27eaf14bf60",
+    },
+    version = "2026.24.2",
 )
 
-# The Vulkan SDK orr_shaders' locate.rs pins, for its Slang and the Vulkan headers. LunarG lists
-# the sha256s at https://sdk.lunarg.com/sdk/sha/<version>/<windows|mac|linux>/<file>.json.
-vulkan_sdk = use_repo_rule("//bazel:vulkan_sdk.bzl", "vulkan_sdk")
+# The linker of orr's programs, by its release's tag and each archive's sha256. Renovate bumps both.
+mold = use_repo_rule("//bazel:mold.bzl", "mold")
 
-vulkan_sdk(
-    name = "vulkan_sdk",
-    sha256 = {
-        "linux": "bb620dd5874ca198e07aebaff9a5824af6dc15074927dc93c43dc525bf42fdc4",
-        "mac": "9129b49478ec1712354b67b48bc862875cde6616eb8477a994c41b3d8aac8348",
-        "windows": "05b984f7279c82b5e4cee9db326ade1f759230fa07a37f5f1f486f158f3a4102",
-    },
-    version = "1.4.370.0",
+mold(
+    name = "mold",
+    linux = {"v3.1.0": "9254744b9abdc64614d3a1fdd9b651344f5e41d2519e1a17dc41ff65a37bd76d"},
+    macos = {"v3.1.0": "32602187f7f472116b528c996ff0f2b6ec86c0f63f2fc0aeb166e5006ac4ba30"},
+    windows = {"v3.1.0": "7809959a179e9d8f466e840656c92db50d6b7ad31fc02db66bb747d058c8ca82"},
 )
 
 # What the tests check orr against. Bazel downloads each when a test first needs it.
@@ -241,15 +265,16 @@ playlists = use_repo_rule("//bazel:playlists.bzl", "playlists")
 http_archive(
     name = "glm",
     build_file_content = """
-exports_files(["glm/glm/glm.hpp"], visibility = ["//visibility:public"])
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
 
-filegroup(
-    name = "headers",
-    srcs = glob([
+cc_library(
+    name = "glm",
+    hdrs = glob([
         "glm/glm/**/*.hpp",
         "glm/glm/**/*.h",
         "glm/glm/**/*.inl",
     ]),
+    includes = ["glm"],
     visibility = ["//visibility:public"],
 )
 """,
@@ -314,4 +339,20 @@ git_repository(
         "/include/",
         "/lib/Windows_x86_64/",
     ],
+)
+
+# The Vulkan headers that DLSS's include, which need no particular version.
+http_archive(
+    name = "vulkan_headers",
+    add_prefix = "sdk",
+    build_file_content = """
+filegroup(
+    name = "headers",
+    srcs = glob(["sdk/include/**/*.h"]),
+    visibility = ["//visibility:public"],
+)
+""",
+    sha256 = "e5c30210ffe513138552c12f5e3cc98224c9982df6ed93a4b7c76e7a8524ac1e",
+    strip_prefix = "Vulkan-Headers-vulkan-sdk-1.4.370.0",
+    url = "https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/vulkan-sdk-1.4.370.0.tar.gz",
 )

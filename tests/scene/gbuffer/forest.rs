@@ -753,6 +753,93 @@ fn wake_frame(
     (root, state, level, poses)
 }
 
+/// In a wind, camera rays that meet too little of a tree's part for it to follow its pose shade the
+/// part where they meet it, in the G-buffer and at the hit, and find it in the frame before where
+/// rays met it then.
+#[test]
+fn a_part_that_keeps_its_pose_shades_where_the_rays_meet_it() {
+    let _serial = serial();
+    let pack = forest_pack();
+    let mut w = World::with_pack(&renderer_desc(), pack);
+    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    let t = place_tree(&mut w);
+    let copies = t.placed.ranges[0];
+    let (mut met, mut kept, mut apart, mut strayed) = (0, 0, Vec::new(), Vec::new());
+    let mut last: Vec<trace::Traced> = Vec::new();
+    for frame in 1..=30 {
+        let mut shot = Shot::at(DVec3::new(0.0, 3.0, 16.0), DVec3::new(0.0, 2.0, 0.0), frame);
+        shot.focus = Some(shot.eye);
+        // Hits count on pixels of even coordinates, which show other parts at either jitter.
+        shot.jitter = Vec2::splat((frame / 5 % 2) as f32);
+        let mut f = begin_shot(&mut w, &t.placed, &shot, |_| {});
+        f.update_scenes(&mut |c| {
+            c.sway(&Wind {
+                copies,
+                parts: t.parts,
+                wind: Vec2::new(0.0, 8.0),
+                field: None,
+                bend: t.bend.gpu(),
+                wake: None,
+            })
+            .unwrap();
+        })
+        .unwrap();
+        let desc = shot_view(&t.placed, &shot, t.placed.history);
+        let view = f.traced_view(&desc, &[], None, false).unwrap();
+        wait(f.end(&[]).unwrap());
+        if frame <= 10 {
+            continue;
+        }
+        let g = read_back(&view);
+        let now = rays(&view, &trace::MODULE, "pixels", 1).traced;
+        let before = rays(&view, &trace::MODULE, "pixels", 2).traced;
+        let constants: orr_scene::ViewConstants = read_buffer(view.view, 1)[0];
+        let eye = Vec3::from_slice(&constants.eye_render[..3]);
+        for (i, (n, b)) in now.iter().zip(&before).enumerate() {
+            if n.instance == 0 {
+                continue;
+            }
+            met += 1;
+            let at = Vec3::from(n.position);
+            kept += usize::from(at.distance(Vec3::from(b.position)) < 1e-5);
+            let hit = (at.distance(eye) - n.t).abs();
+            let resolved = (g.depth[i] / n.depth - 1.0).abs() * n.t;
+            if hit.max(resolved) > 1e-3 {
+                apart.push((frame, i, hit, resolved));
+            }
+            // The camera stands still, so a triangle met at the same pixel lay in that hit's plane.
+            if let Some(l) = last.get(i)
+                && (l.instance, l.cluster, l.primitive) == (n.instance, n.cluster, n.primitive)
+            {
+                let was = Vec3::from(b.position) - Vec3::from(l.position);
+                let off = was.dot(Vec3::from(l.geometric_normal)).abs();
+                if off > 1e-3 {
+                    strayed.push((frame, i, off));
+                }
+            }
+        }
+        last = now;
+    }
+    assert!(
+        apart.is_empty(),
+        "{} of {met} hits shade apart from where the ray met them (frame, pixel, m at the hit, m \
+         in the G-buffer): {:?}",
+        apart.len(),
+        &apart[..apart.len().min(8)]
+    );
+    assert!(
+        strayed.is_empty(),
+        "{} of {met} hits lie apart from where they were (frame, pixel, m): {:?}",
+        strayed.len(),
+        &strayed[..strayed.len().min(8)]
+    );
+    assert!(
+        kept > 0 && kept < met,
+        "{kept} of {met} hits are on a part that stood still"
+    );
+    assert_clean();
+}
+
 /// The wind writer poses a tree's parts rigidly: still without wind, leaning downwind on
 /// average with it, and without a jump larger than the sway's own as the focus draws away
 /// through the cards' part levels, where joints merge and the copy stops swaying.
@@ -1298,10 +1385,10 @@ fn a_foliage_copy_refused_its_run_traces_its_stand_in_until_the_pool_has_room() 
         "{same} of {covered} pixels show the stand-in's hit"
     );
 
-    // The first copy leaves ray tracing and its run with it.
+    // No ray meets the first copy any more, and its run goes with it.
     let first = refused.ranges[0];
     shoot_with(&mut w, &refused, &shot(frame), |s| {
-        s.set_instance_flags(first, InstanceFlags::RASTER);
+        s.set_instance_flags(first, InstanceFlags(0));
     });
     frame += 1;
     until_runs_held(&mut w, &mut frame, |w, frame| {

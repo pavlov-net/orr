@@ -179,7 +179,7 @@ pub struct Grass {
     pub radius: f32,
     /// Clusters the entry holds.
     pub capacity: u32,
-    /// Rays trace the blades; without it they are only rastered.
+    /// Every ray sees the blades; without it only the camera does.
     pub traced: bool,
 }
 

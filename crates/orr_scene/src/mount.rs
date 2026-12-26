@@ -29,6 +29,7 @@ use orr_pack::mesh::{
 use orr_pack::model::ModelInfo;
 use orr_pack::neural::{Constants, Fp8Network, NeuralInfo, NeuralTexture};
 use orr_pack::skeleton::SkeletonInfo;
+use orr_pack::splats::{SplatGpu, SplatsHeader};
 use orr_pack::subd::{Page as SubdPage, SubdInfo};
 use orr_pack::texture::{TextureHeader, TextureInfo};
 use orr_pack::tiles::TextureTiles;
@@ -38,7 +39,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::accel::{
     self, AccelShared, CardSetInput, ClusterInfo, CutRow, MaskBlas, MeshInput, MeshRt, MountAccel,
-    PageMicromap,
+    PageMicromap, Step,
 };
 use crate::edit::{
     self, ClasInputs, EDIT_SPHERES, EditBatch, EditClas, EditDesc, EditDone, EditId, EditLoaded,
@@ -62,6 +63,7 @@ use crate::shaders::edit::EditJob;
 use crate::shaders::tables::NO_MODEL;
 use crate::shaders::types::SubdCageGpu;
 use crate::skin;
+use crate::splats::{PlacingSplats, SplatField};
 use crate::stream::{
     FineInit, Hold, MeshStream, MountUnits, PageClusters, PoolTarget, StreamUnit, StreamedPage,
     Streaming,
@@ -431,6 +433,7 @@ struct Placed {
     cages: Vec<PlacedCage>,
     grooms: Vec<PlacedGroom>,
     volumes: Vec<(AssetId, VolumeRef)>,
+    splats: Vec<(AssetId, PlacingSplats)>,
     neural: Vec<PlacedNeural>,
     tiles: Vec<PlacedTiles>,
     layouts: Vec<(AssetId, Arc<LayoutInfo>)>,
@@ -612,13 +615,17 @@ impl MountTask {
         Some((b, offset, Arc::clone(file)))
     }
 
-    fn block(&self, bytes: u64, name: &str) -> Result<Block> {
-        let kind = if self.staged {
+    /// The memory its blobs go to.
+    fn memory(&self) -> MemoryKind {
+        if self.staged {
             MemoryKind::DeviceLocal
         } else {
             MemoryKind::Upload
-        };
-        let a = self.device.gpu_malloc::<u8>(kind, bytes, name)?;
+        }
+    }
+
+    fn block(&self, bytes: u64, name: &str) -> Result<Block> {
+        let a = self.device.gpu_malloc::<u8>(self.memory(), bytes, name)?;
         let b = Block::of(&a);
         self.placed.lock().unwrap().blocks.push(a);
         Ok(b)
@@ -1246,6 +1253,7 @@ fn plan(t: &Arc<MountTask>, archive: Archive) -> Result<()> {
                 | Class::Subd
                 | Class::Groom
                 | Class::Volume
+                | Class::Splats
                 | Class::TextureTiles
                 | Class::Layout
         ) {
@@ -1283,6 +1291,7 @@ fn plan(t: &Arc<MountTask>, archive: Archive) -> Result<()> {
             Class::Subd => fetch(t, i, 0, false, move |t, b| place_subd(t, i, id, b)),
             Class::Groom => fetch(t, i, 0, false, move |t, b| place_groom(t, i, id, b)),
             Class::Volume => fetch(t, i, 0, staged, move |t, b| place_volume(t, i, id, b)),
+            Class::Splats => fetch(t, i, 0, false, move |t, b| place_splats(t, i, id, b)),
             Class::TextureTiles => fetch(t, i, 0, false, move |t, b| place_tiles(t, id, b)),
             Class::Layout => fetch(t, i, 0, false, move |t, b| {
                 let layout = Arc::new(LayoutInfo::parse(b)?);
@@ -1397,12 +1406,9 @@ fn place_subd(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> Re
             let pages: Vec<SubdPage> = p.pages.drain(..).flatten().collect();
             let tables = CageTables::new(&p.info, &pages)?;
             drop(p);
-            let kind = if t.staged {
-                MemoryKind::DeviceLocal
-            } else {
-                MemoryKind::Upload
-            };
-            let a = t.device.gpu_malloc::<u8>(kind, tables.len(), "subd cage")?;
+            let a = t
+                .device
+                .gpu_malloc::<u8>(t.memory(), tables.len(), "subd cage")?;
             let base = a.gpu();
             let block = Block::of(&a);
             t.placed.lock().unwrap().blocks.push(a);
@@ -1433,6 +1439,39 @@ fn place_groom(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> R
         t.placed.lock().unwrap().grooms.push(placed);
         Ok(())
     });
+    Ok(())
+}
+
+/// A field of splats, page by page, into memory of its own.
+fn place_splats(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> Result<()> {
+    let header = SplatsHeader::parse(blob0)?;
+    let field = PlacingSplats::new(&t.device, header, t.memory())?;
+    let blocks = field.blocks();
+    t.placed.lock().unwrap().splats.push((id, field));
+    for p in 0..header.pages() {
+        let splats = header.page(p);
+        if let Some(blob) = header.harmonics_blob(p) {
+            let each = 4 * header.harmonic_words();
+            let room = (
+                blocks.harmonics,
+                (splats.start * each) as u64,
+                splats.len() * each,
+            );
+            fetch_into(t, entry, blob, room, "splat harmonics", |_| Ok(()));
+        }
+        fetch(t, entry, header.records_blob(p), t.staged, move |t, b| {
+            let page: &[SplatGpu] = bytemuck::try_cast_slice(b)
+                .ok()
+                .filter(|page: &&[SplatGpu]| page.len() == splats.len())
+                .ok_or(orr_pack::Error::Malformed("splats"))?;
+            blocks.write_boxes(splats.start, page);
+            t.write(
+                blocks.splats,
+                (splats.start * size_of::<SplatGpu>()) as u64,
+                b,
+            )
+        });
+    }
     Ok(())
 }
 
@@ -2312,6 +2351,8 @@ struct Resolved {
     cages: Vec<PlacedCage>,
     grooms: Vec<PlacedGroom>,
     volumes: Vec<(AssetId, VolumeRef)>,
+    splats: Vec<(AssetId, PlacingSplats)>,
+    fields: HashMap<AssetId, Arc<SplatField>>,
     neural: Vec<PlacedNeural>,
     /// Tile tables and what they hold.
     tiles: Vec<(GpuPtr<u32>, Vec<u32>)>,
@@ -2692,6 +2733,8 @@ fn resolve(source: BlobSource, p: Placed, device: &Device) -> Result<Resolved> {
         cages: p.cages,
         grooms: p.grooms,
         volumes: p.volumes,
+        splats: p.splats,
+        fields: HashMap::new(),
         neural: p.neural,
         tiles,
         layouts: p.layouts,
@@ -3129,9 +3172,29 @@ async fn build_resolved(
         task.budget.give_back(task.id);
         return Err(Error::Unmounted(task.id));
     }
-    Ok(build_accel(device, &task.accel, r, copied)
-        .await?
-        .or(copied))
+    let built = build_fields(device, r, copied).await?;
+    Ok(build_accel(device, &task.accel, r, built).await?.or(built))
+}
+
+/// Builds the acceleration structures of the splat fields of `r` after `wait`, one by one, as a
+/// large one takes much memory while it builds. Returns the point the last of them signals, or
+/// `wait` without any.
+async fn build_fields(
+    device: &Device,
+    r: &mut Resolved,
+    wait: Option<TimelinePoint>,
+) -> Result<Option<TimelinePoint>> {
+    let mut last = wait;
+    let mut step = Step::new(device, accel::build_queue(device), wait);
+    for (id, placing) in std::mem::take(&mut r.splats) {
+        let built = placing.build(device, step.list()?)?;
+        step.submit_and_wait().await?;
+        let (field, full) = built.compact(device, step.list()?)?;
+        last = Some(step.submit()?);
+        drop(full);
+        r.fields.insert(id, field);
+    }
+    Ok(last)
 }
 
 /// The bytes of the units a mount placed, by class.
@@ -3172,6 +3235,7 @@ pub(crate) struct Resident {
     pub(crate) skeletons: HashMap<AssetId, MountedSkeleton>,
     pub(crate) clips: HashMap<AssetId, ClipRef>,
     pub(crate) volumes: HashMap<AssetId, VolumeRef>,
+    pub(crate) splats: HashMap<AssetId, Arc<SplatField>>,
     pub(crate) layouts: HashMap<AssetId, Arc<LayoutInfo>>,
     /// Where the mount's blobs are read from, for requested blobs.
     source: Arc<BlobSource>,
@@ -5516,6 +5580,7 @@ impl Mounts {
             skeletons: r.skeletons.into_iter().collect(),
             clips: r.clips.into_iter().collect(),
             volumes: r.volumes.into_iter().collect(),
+            splats: r.fields,
             layouts: r.layouts.into_iter().collect(),
             sources: HashMap::new(),
             source: Arc::clone(&r.source),

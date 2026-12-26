@@ -531,13 +531,13 @@ fn exact_passes_time_their_own_work() {
         pad3: 0,
     };
     let long = if on_cpu() { 1 << 12 } else { 1 << 16 };
-    let roots = upload(&[root(long), root(16)], "roots");
+    let roots = [long, 16].map(|iterations| upload(&[root(iterations)], "root"));
     let alu = pipeline(&counters::MODULE, "alu");
     let queue = render();
-    let pass = |list: &mut orr_gpu::CommandList<'_>, name, root: u64| {
+    let pass = |list: &mut orr_gpu::CommandList<'_>, name, root: usize| {
         list.set_exact_timing(true);
         list.begin_pass(name, false);
-        list.dispatch(&alu, roots.gpu().offset(root), [4096, 1, 1]);
+        list.dispatch(&alu, roots[root].gpu(), [4096, 1, 1]);
         list.end_pass();
     };
     let check = |results: &[orr_gpu::PassResult], how: &str| {
@@ -914,7 +914,7 @@ fn address_commands_match_buffer_commands() {
     let without = Device::new(&DeviceDesc {
         name: "tests buffer commands",
         skip_extensions: &[lye::khr::device_address_commands::NAME],
-        ..DeviceDesc::default()
+        ..DeviceDesc::from_env().expect("device settings")
     })
     .unwrap();
     assert!(!without.caps().device_address_commands);
@@ -942,7 +942,7 @@ fn full_validation_reports_a_missing_barrier() {
         validation: Validation::Full,
         // The driver offers it only when the environment asks; this test is about the layer.
         skip_extensions: &[c"VK_NV_ray_tracing_validation"],
-        ..DeviceDesc::default()
+        ..DeviceDesc::from_env().expect("device settings")
     }) {
         Ok(d) => d,
         Err(Error::Unsupported { device, missing }) if device == "instance" => {

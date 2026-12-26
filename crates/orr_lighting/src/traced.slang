@@ -69,7 +69,7 @@ void traced(uint3 id: SV_DispatchThreadID)
     }
     else
     {
-        TracedHit h = traced_hit<Surface>(s, v, start.origin, start.dir, positive_infinity(), MASK_CAMERA | MASK_DIELECTRIC);
+        TracedHit h = traced_hit<Surface>(s, v, start.origin, start.dir, positive_infinity(), MASK_OPAQUE | MASK_DIELECTRIC);
         if (root.mode == TRACED_DISTANCE)
             c = h.hit != 0 ? distance_gray(h.t) : SKY;
         else if (root.mode == TRACED_NORMAL)
@@ -78,7 +78,7 @@ void traced(uint3 id: SV_DispatchThreadID)
         {
             // Red: the traced hit lies nearer than the drawn surface by more than the first
             // vertex's ray origin offset; green: farther; magenta: the traced ray leaves where
-            // the raster drew; cyan: it hits where the raster drew nothing.
+            // the G-buffer has a surface; cyan: it hits where the G-buffer has none.
             float drawn_t = drawn ? length(x.surface.position - start.origin) : 0.0;
             float tolerance = drawn ? length(vertex_origin(x, x.surface.normal) - x.surface.position) : 0.0;
             if (!drawn)

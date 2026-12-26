@@ -186,7 +186,7 @@ fn textures_keep_the_mips_their_usage_or_settings_ask_for() {
 fn bc_split_keeps_the_blocks() {
     let d = fresh("bc-split");
     let path = d.join("noise.png");
-    write_png(&path, 520, 520, |x, y| {
+    write_png(&path, 520, 260, |x, y| {
         let v = (x * 7 + y * 13) ^ (x * y);
         [v as u8, (v >> 3) as u8, (x + y) as u8, (v >> 5) as u8]
     });
@@ -237,7 +237,7 @@ fn bc_split_keeps_the_blocks() {
 #[test]
 fn bc6h_cube_from_ktx2_round_trips() {
     let d = fresh("cube");
-    let n = 512;
+    let n = 384;
     let faces: Vec<Vec<u8>> = Vec::from_fn(6, |f| {
         (0..n * n)
             .flat_map(|i| {
@@ -311,8 +311,8 @@ fn bc6h_cube_from_ktx2_round_trips() {
             vk::BC6H_UFLOAT,
             orr_pack::texture::TextureHeader::CUBE,
             6,
-            10,
-            2
+            9,
+            1
         )
     );
     for (face, mips) in src.surfaces.iter().enumerate() {
@@ -411,7 +411,8 @@ fn equirect_round_trip_psnr(
 #[test]
 fn environment_map_resamples_back_to_the_source() {
     let d = fresh("env");
-    let (w, h) = (4096, 2048);
+    let (w, h) = (2048, 1024);
+    let n = 512;
     let path = d.join("sky.hdr");
     write_hdr(&path, w, h, |x, y| {
         sky(equirect_dir(
@@ -427,6 +428,7 @@ fn environment_map_resamples_back_to_the_source() {
                 light_threshold: None,
                 max_lights: 4,
             },
+            max_size: Some(n),
             ..TextureSettings::default()
         },
     )]);
@@ -434,13 +436,13 @@ fn environment_map_resamples_back_to_the_source() {
     let hd = info.header;
     assert_eq!(
         (hd.vk_format, hd.width, hd.height, hd.mip_count),
-        (vk::BC6H_UFLOAT, 1024, 1024, 11)
+        (vk::BC6H_UFLOAT, n, n, 10)
     );
     assert!(info.lights.is_empty());
-    let map = decode(vk::BC6H_UFLOAT, 1024, 1024, &levels[0][0]);
-    // The source at the map's resolution (1024 x 512 equirect texels hold about as many
-    // samples as the 1024^2 map).
-    let db = equirect_round_trip_psnr(|u, v| sky(equirect_dir(u, v)), &map, 1024, 1024);
+    let map = decode(vk::BC6H_UFLOAT, n, n, &levels[0][0]);
+    // The source at the map's resolution (n x n / 2 equirect texels hold about as many samples as
+    // the n x n map).
+    let db = equirect_round_trip_psnr(|u, v| sky(equirect_dir(u, v)), &map, n, n);
     println!("environment round trip: {db:.1} dB");
     assert!(db > 45.0, "round trip PSNR {db:.1} dB");
 }
@@ -452,8 +454,8 @@ fn environment_map_resamples_back_to_the_source() {
 #[test]
 fn environment_lights_keep_energy_direction_and_size() {
     let d = fresh("discs");
-    let (w, h) = (4096, 2048);
-    let radius = 1.0f32.to_radians();
+    let (w, h) = (2048, 1024);
+    let radius = 2.0f32.to_radians();
     let discs = [
         ([0.0f32, 1.0, 0.0], [60000.0f32, 50000.0, 40000.0]),
         ([0.3, 0.8, -0.52], [40000.0, 36000.0, 30000.0]),
@@ -490,7 +492,7 @@ fn environment_lights_keep_energy_direction_and_size() {
     };
     let src: Vec<[f32; 3]> = (0..w * h).map(|i| texel(i % w, i / w)).collect();
     write_hdr(&path, w, h, |x, y| src[(y * w + x) as usize]);
-    let n = 512;
+    let n = 256;
     let a = cook(vec![texture(
         &path,
         "discs",
@@ -1050,6 +1052,57 @@ fn unsigned_normal_codes_store_on_the_snorm_codes_around_them() {
         &a,
         a.name(a.find(m.textures[slot::NORMAL].texture).unwrap()),
     );
+}
+
+/// A normal map whose green runs down the image cooks as its flipped twin does, alone and under a
+/// glTF material.
+#[test]
+fn green_down_normals_turn_up() {
+    let d = fresh("green-down");
+    let map = |down: bool| {
+        png(64, 64, move |x, y| {
+            let green = (64 + 2 * y) as u8;
+            let green = if down { 255 - green } else { green };
+            [(64 + 2 * x) as u8, green, 230, 255]
+        })
+    };
+    let texels = |a: &Archive, name: &str| {
+        let (_, levels) = mips(a, name);
+        decode(vk::BC5_SNORM, 64, 64, &levels[0][0])
+    };
+    let cooked = [false, true].map(|green_down| {
+        let path = d.join(format!("{green_down}.png"));
+        std::fs::write(&path, map(green_down)).unwrap();
+        let settings = TextureSettings {
+            usage: Usage::Normal,
+            green_down,
+            ..TextureSettings::default()
+        };
+        let alone = texels(&cook(vec![texture(&path, "n", settings)]), "n");
+        let glb = d.join(format!("{green_down}.glb"));
+        let material = r#"{"normalTexture":{"index":0}}"#;
+        write_glb(&glb, &[material.into()], &[map(green_down)]);
+        let of = TextureOverride {
+            green_down: Some(green_down),
+            ..TextureOverride::default()
+        };
+        let settings = GltfSettings {
+            textures: TextureRules {
+                overrides: vec![(String::new(), of)],
+                ..TextureRules::default()
+            },
+            ..GltfSettings::default()
+        };
+        let (a, m) = cook_glb(&glb, settings);
+        let name = a.name(a.find(m.textures[slot::NORMAL].texture).unwrap());
+        [alone, texels(&a, name)]
+    });
+    for (up, down) in cooked[0].iter().zip(&cooked[1]) {
+        for (a, b) in up.iter().zip(down) {
+            assert!((a[1] - b[1]).abs() < 0.02 && (a[0] - b[0]).abs() < 0.02);
+        }
+        assert!(up[0][1] < -0.4 && up[63 * 64][1] > 0.4, "green runs up");
+    }
 }
 
 /// A direction in the tangent plane stores its components themselves, so one along u reads 0

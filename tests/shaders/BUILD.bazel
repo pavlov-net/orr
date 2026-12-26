@@ -4,14 +4,14 @@ area_package(gpu_srcs = glob(["gpu/**/*.rs"]))
 
 area_test(
     name = "cpu_test",
-    srcs = glob(["cpu/**/*.rs"]),
+    srcs = glob(["tests/**/*.rs"]),
     areas = ["shaders"],
     cpu = True,
-    crate_root = "cpu/main.rs",
+    crate_root = "tests/main.rs",
     env_inherit = ["ORR_SPIRV_TOOLS"],
-    timeout = "long",
+    # Starting Slang and compiling even a tiny kernel takes most of half a second on an idle machine.
+    time_limit_ms = 1500,
     deps = [
-        "//crates/orr",
         "//crates/orr_shaders",
         "//tests/test_util",
         "@crates//bytemuck",

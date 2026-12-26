@@ -3,6 +3,8 @@ load(":make_variables.bzl", "directory_variable", "make_variables")
 
 package(default_visibility = ["//visibility:public"])
 
+exports_files(["build_script_outputs.rs"])
+
 # xtask checks its optimization levels against Cargo.toml's.
 exports_files(
     ["orr.bzl"],
@@ -24,36 +26,12 @@ make_variables(
     }),
 )
 
-# The include directory of the OpenSubdiv that opensubdiv-core-sys builds.
-directory_variable(
-    name = "opensubdiv",
-    file = "@crates//opensubdiv_version",
-    path = "opensubdiv/version.h",
-    variable = "OPENSUBDIV",
-)
-
 # The directory of Jolt's shaders.
 directory_variable(
     name = "jolt",
     file = "@crates//jolt_hair_structs",
     path = "HairStructs.h",
     variable = "JOLT_SHADERS",
-)
-
-# The include directory of adobe/openpbr-bsdf.
-directory_variable(
-    name = "openpbr",
-    file = "@crates//openpbr_header",
-    path = "openpbr.h",
-    variable = "OPENPBR",
-)
-
-# The include directory of GLM.
-directory_variable(
-    name = "glm",
-    file = "@glm//:glm/glm/glm.hpp",
-    path = "glm/glm.hpp",
-    variable = "GLM",
 )
 
 # rules_rs picks the Rust toolchain by the host's ABI, which Bazel's own host platform leaves out.

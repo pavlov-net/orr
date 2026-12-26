@@ -12,16 +12,15 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use orr::gpu::{
-    AddressMode, Allocation, Device, DeviceDesc, Diagnostics, Filter, MemoryKind, QueueRequest,
-    SamplerDesc,
+    AddressMode, Allocation, Device, DeviceDesc, Filter, MemoryKind, QueueRequest, SamplerDesc,
 };
 use orr::output::Screenshot;
-#[cfg(dlss)]
+#[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
 use orr::output::dlss::DlssSdk;
-#[cfg(dlss)]
+#[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
 use orr::output::dlss::Uuid;
-use orr::pack::{Archive, AssetId, Entry};
-use orr::scene::{DomeGpu, FrameTime, Lens, LoadState, Loading, MountId, PackSource};
+use orr::pack::{Archive, AssetId, Class, Entry};
+use orr::scene::{DomeGpu, FrameTime, Lens, LoadState, Loading, MountId, PackSource, WindBend};
 use orr::{FrameDesc, Renderer};
 // Only an example uses it, and Cargo's unused_dependencies lint doesn't look at examples.
 #[cfg(feature = "jolt")]
@@ -63,7 +62,7 @@ pub mod linked_blades {
 }
 
 /// The examples' NGX project id.
-#[cfg(dlss)]
+#[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
 pub const PROJECT_ID: Uuid = Uuid::from_u128(0x5d1e_7a40_c2b9_4f86_9e3d_61a0_b8f2_47c5);
 
 /// Asks [`device`] for counter sessions (`DeviceDesc::perf_counters`), loading the Nsight Perf
@@ -106,16 +105,13 @@ pub fn init_logging() {
 }
 
 /// The process's device, created on first use with every queue, NGX's extensions where
-/// NGX offers them, and validation when the environment enables the layer. Starts
-/// [`init_logging`]. `ORR_DIAGNOSTICS=checkpoints` creates it with
-/// [`Diagnostics::Checkpoints`], so a device-lost report names the passes it was running, and
-/// `ORR_DIAGNOSTICS=aftermath` with [`Diagnostics::Aftermath`], writing crash dumps to the
-/// directory `ORR_AFTERMATH_DIR` names.
+/// NGX offers them, and the validation and diagnostics the environment asks for
+/// ([`DeviceDesc::from_env`]). Starts [`init_logging`].
 pub fn device() -> &'static Device {
     static DEVICE: OnceLock<Device> = OnceLock::new();
     DEVICE.get_or_init(|| {
         init_logging();
-        #[cfg(dlss)]
+        #[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
         let hooks = DlssSdk::device_hooks(PROJECT_ID);
         let kernels = shared_store("ORR_KERNEL_STORE", "kernels", |dir, age, bytes| {
             orr::gpu::trim_kernel_store(dir, age, bytes).map_err(|e| e.to_string())
@@ -136,7 +132,7 @@ pub fn device() -> &'static Device {
             name: "orr-examples",
             pipeline_store: Some(&store),
             compile_records: records.as_deref(),
-            #[cfg(dlss)]
+            #[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
             hooks: Some(&hooks),
             queues: QueueRequest {
                 render_compute: true,
@@ -150,41 +146,27 @@ pub fn device() -> &'static Device {
                 .then_some(orr::gpu::CounterDesc {
                     sdk: perf_sdk.as_deref(),
                 }),
-            diagnostics: diagnostics(),
-            ..DeviceDesc::default()
+            ..DeviceDesc::from_env().expect("device settings")
         };
         Device::new(&desc).expect("device")
     })
 }
 
-/// What `ORR_DIAGNOSTICS` asks the device to record.
-fn diagnostics() -> Diagnostics<'static> {
-    match std::env::var("ORR_DIAGNOSTICS").as_deref() {
-        Ok("checkpoints") => Diagnostics::Checkpoints,
-        Ok("aftermath") => {
-            let dir = std::env::var_os("ORR_AFTERMATH_DIR")
-                .expect("ORR_DIAGNOSTICS=aftermath needs ORR_AFTERMATH_DIR");
-            Diagnostics::Aftermath {
-                dump_dir: Box::leak(PathBuf::from(dir).into()),
-            }
-        }
-        Ok(other) => panic!("ORR_DIAGNOSTICS={other}: expected checkpoints or aftermath"),
-        Err(_) => Diagnostics::Off,
-    }
-}
-
 /// The platform's ray reconstruction, upscaling and frame generation: DLSS, or MetalFX on Apple.
-#[cfg(dlss)]
+#[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
 pub type PlatformBackend = DlssSdk;
 /// The platform's ray reconstruction, upscaling and frame generation: DLSS, or MetalFX on Apple.
-#[cfg(metalfx)]
+#[cfg(all(feature = "metalfx", target_vendor = "apple"))]
 pub type PlatformBackend = orr::output::MetalFx;
 
 /// The platform's backend on the examples' device, or `None` with a warning saying why not.
-#[cfg(reconstruction)]
+#[cfg(any(
+    all(feature = "dlss", not(target_vendor = "apple")),
+    all(feature = "metalfx", target_vendor = "apple")
+))]
 pub fn platform_backend() -> Option<PlatformBackend> {
     cfg_select! {
-        dlss => DlssSdk::new(device(), PROJECT_ID)
+        not(target_vendor = "apple") => DlssSdk::new(device(), PROJECT_ID)
             .inspect_err(|e| log::warn!("no DLSS: {e}"))
             .ok(),
         _ => Some(orr::output::MetalFx::new(device())),
@@ -194,7 +176,10 @@ pub fn platform_backend() -> Option<PlatformBackend> {
 /// Gives `renderer` the platform's ray reconstruction; returns whether it does.
 pub fn enable_reconstruction(renderer: &mut Renderer) -> bool {
     cfg_select! {
-        reconstruction => {
+        any(
+            all(feature = "dlss", not(target_vendor = "apple")),
+            all(feature = "metalfx", target_vendor = "apple"),
+        ) => {
             let on = platform_backend().is_some_and(|b| renderer.set_reconstruction(b));
             if !on {
                 log::warn!("this device runs no ray reconstruction");
@@ -568,6 +553,25 @@ pub fn environment_map(
         ..bytemuck::Zeroable::zeroed()
     };
     environment
+}
+
+/// The bend of plants the wind has not blown on yet ([`orr::scene::Wind::bend`]).
+pub fn zeroed_bend() -> Allocation<WindBend> {
+    let mut bend = device()
+        .gpu_malloc::<WindBend>(MemoryKind::Readback, 1, "wind bend")
+        .expect("wind bend");
+    bend.as_mut_slice()
+        .expect("mapped")
+        .fill(bytemuck::Zeroable::zeroed());
+    bend
+}
+
+/// The entries of `class` in `archive`.
+pub fn entries(archive: &Archive, class: Class) -> impl Iterator<Item = &Entry> {
+    archive
+        .entries()
+        .iter()
+        .filter(move |e| e.class == class as u16)
 }
 
 /// Blob 0 of entry `id` in `archive`, decoded: the header a CPU reader parses.

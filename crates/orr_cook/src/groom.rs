@@ -5,10 +5,9 @@ use orr_math::Vec3;
 use orr_pack::groom::{
     GroomHeader, GroomInfo, GroomSection, Influence, Simulation, StrandVertex, Strands,
 };
-use orr_pack::instance::{POSITION_BITS, morton};
 use orr_pack::{Aabb, Span};
 
-use crate::import::grown;
+use crate::import::{curve, grown};
 use crate::key::Key;
 use crate::shading::stream_holds;
 
@@ -118,16 +117,9 @@ impl StrandData {
         let root = |s: usize| self.vertices[ranges[s].start].position;
         let mut roots = Aabb::EMPTY;
         (0..ranges.len()).for_each(|s| roots.extend(root(s)));
-        let min = roots.min.map(f64::from);
-        let across = (0..3).map(|k| f64::from(roots.max[k]) - min[k]);
-        let across = across.fold(f64::MIN_POSITIVE, f64::max);
-        let cells = f64::from((1u32 << POSITION_BITS) - 1);
-        let cell = |s: usize| {
-            let at = root(s);
-            morton([0, 1, 2].map(|k| ((f64::from(at[k]) - min[k]) / across * cells) as u32))
-        };
+        let code = curve(&roots);
         let mut order: Vec<usize> = (0..ranges.len()).collect();
-        order.sort_by_cached_key(|&s| (self.strands[s][0], cell(s)));
+        order.sort_by_cached_key(|&s| (self.strands[s][0], code(root(s))));
 
         let mut out = Strands {
             strands: Vec::with_capacity(order.len() + 1),

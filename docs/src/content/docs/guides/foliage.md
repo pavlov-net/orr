@@ -216,7 +216,7 @@ tree on it shows its proxy and stands still, as NVIDIA's sample switches a group
 cook works that distance out from each proxy's error and swing, at the foliage settings'
 `geometry_pixels` and `motion_pixels`, and the trees' sizes on the page. A page outside every
 view's frustum takes its aggregate 8 times nearer. The page's trees and its aggregate switch on
-the same frame, in the raster and in ray tracing, so you never see both or neither.
+the same frame, so you never see both or neither.
 
 Only medium and large trees go in an aggregate (`size` in the foliage settings). Smaller plants
 keep their proxies at any distance, as in NVIDIA's sample, where the terrain takes them over far

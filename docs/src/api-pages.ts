@@ -2,6 +2,7 @@
 // front matter are written, so both references look alike.
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { lucideIcons } from "./icons/lucide.ts";
 
 declare global {
@@ -10,6 +11,9 @@ declare global {
     main: boolean;
   }
 }
+
+/** Where Bazel puts the crates' APIs, as crates/BUILD.bazel has it write them. */
+export const API = fileURLToPath(new URL("../../bazel-bin/crates/api/", import.meta.url));
 
 const REPO_URL = "https://github.com/pavlov-net/orr";
 /**

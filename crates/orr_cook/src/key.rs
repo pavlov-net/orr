@@ -11,12 +11,14 @@
 
 use orr_pack::{Class, Hash32};
 
+use crate::subd::osd;
+
 /// Cook version per class, part of every key: raising one recooks that class. A schema change
 /// recooks the class by itself (`schema`); the version is for changes in what the cook writes.
 const VERSIONS: &[(Class, u32)] = &[
-    (Class::Mesh, 15),
-    (Class::Texture, 2),
-    (Class::Material, 2),
+    (Class::Mesh, 19),
+    (Class::Texture, 3),
+    (Class::Material, 3),
     (Class::Model, 3),
     (Class::InstancePage, 1),
     (Class::RasterSet, 1),
@@ -27,10 +29,11 @@ const VERSIONS: &[(Class, u32)] = &[
     (Class::Volume, 1),
     (Class::TextureTiles, 2),
     (Class::Layout, 1),
-    (Class::Cards, 2),
+    (Class::Cards, 3),
     (Class::Physics, 3),
     (Class::Collision, 2),
     (Class::Groom, 1),
+    (Class::Splats, 1),
 ];
 
 /// Cook version of user classes, which the cook stores as given.
@@ -79,11 +82,11 @@ impl Key {
         }
         k.0.update(&zstd::zstd_safe::version_number().to_le_bytes());
         let subd = if class == Class::Subd as u16 {
-            env!("ORR_COOK_SUBD_LIBS")
+            osd::release()
         } else {
-            ""
+            String::new()
         };
-        k.str(subd).str(name)
+        k.str(&subd).str(name)
     }
 
     /// Adds one part; parts are length-prefixed, so their boundaries are part of the key.
@@ -148,7 +151,7 @@ impl Storage {
 /// Every version and library that enters any key; source records carry it, so a change
 /// to any of them drops every record.
 pub(crate) fn salt() -> Hash32 {
-    let mut k = Key::new(0u16, "salt").str(env!("ORR_COOK_SUBD_LIBS"));
+    let mut k = Key::new(0u16, "salt").str(&osd::release());
     for (c, v) in VERSIONS {
         let class = *c as u16;
         k = k

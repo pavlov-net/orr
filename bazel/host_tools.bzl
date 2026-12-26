@@ -62,6 +62,12 @@ def _cache(rctx):
         dir = rctx.getenv("XDG_CACHE_HOME") or home + "/.cache"
     return dir.replace("\\", "/") + "/orr"
 
+def _from_home(rctx, dir):
+    """`dir` from the user's home directory, `~`, so that it is the same for every user."""
+    home = rctx.getenv("USERPROFILE" if rctx.os.name.startswith("windows") else "HOME", "")
+    home = home.replace("\\", "/") + "/"
+    return "~/" + dir[len(home):] if home != "/" and dir.startswith(home) else dir
+
 def _output(rctx, command):
     """What a command prints, and nothing if it fails. Its file is watched, for a new version."""
     path = rctx.which(command[0])
@@ -84,16 +90,22 @@ def _metal(rctx):
     xcode = rctx.path(_output(rctx, ["xcode-select", "--print-path"]).strip() + "/../version.plist")
     if xcode.exists:
         rctx.watch(xcode)
-    return _output(rctx, ["xcrun", "metal", "--version"])
+    version = _output(rctx, ["xcrun", "metal", "--version"])
+
+    # Xcode mounts the compiler in a directory with a random name, so machines with the same
+    # version would share nothing built with it.
+    return "\n".join([line for line in version.splitlines() if not line.startswith("InstalledDir:")])
 
 def _impl(rctx):
     libclang = _libclang(rctx)
+    cache = _cache(rctx)
     variables = {
         # The Clang bindgen asks for its headers, which have to match libclang. On Windows alone
         # they are in one directory, and elsewhere it finds the right one.
         "CLANG_PATH": libclang + "/clang.exe" if rctx.os.name.startswith("windows") else "",
         "LIBCLANG_PATH": libclang,
-        "ORR_CACHE": _cache(rctx),
+        "ORR_CACHE": cache,
+        "ORR_CACHE_FROM_HOME": _from_home(rctx, cache),
     }
     rctx.file("gpu.txt", _gpu(rctx))
     rctx.file("metal.txt", _metal(rctx))
@@ -112,6 +124,7 @@ the machine has, for what depends on them to run again when they change.""",
         "PATH",
         "ProgramFiles",
         "ProgramFiles(x86)",
+        "USERPROFILE",
         "XDG_CACHE_HOME",
     ],
     local = True,

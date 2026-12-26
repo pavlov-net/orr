@@ -106,10 +106,6 @@ public static const float SPARSE_ROUGHNESS = 0.5;
 // `PathRoot.light_flags`: the view dispatch counts each pixel's light feedback into the
 // scene's selection.
 [Host] public static const uint LIGHT_FEEDBACK_COUNT = 1 << 0;
-// The pipeline's paths trace the view's camera rays and their hits write its G-buffer:
-// `PathRoot.gbuffer` is the one in the view's raster state (`RasterGpu`), through whose targets
-// they write it.
-[Host] public static const uint LIGHT_TRACED_PRIMARY = 1 << 1;
 // The accumulation reference takes the environment by its paths' rays alone: its exact radiance
 // is a draw (`EnvironmentData::DRAWN`) that next-event estimation at every vertex would pay for.
 [Host] public static const uint LIGHT_ENVIRONMENT_BY_RAYS = 1 << 2;
@@ -809,6 +805,12 @@ public bool path_reference(PathRoot r)
     return may(MAY_REFERENCE) && (r.dielectric_flags & DIELECTRIC_REFERENCE) != 0;
 }
 
+// Whether the photons of `g` land in the reference's photon map and not in the real-time grid.
+public bool maps_photons(CausticsGpu* g)
+{
+    return may(MAY_REFERENCE) && g.mode == CAUSTICS_MAP;
+}
+
 // Whether the root's paths fly their rays outside every interior through the linked medium: the
 // reference's, where the kernels link one.
 public bool path_flies(PathRoot r)
@@ -1265,7 +1267,7 @@ public struct PathStart
     float t_max;             // m along `dir`
     float offset;            // m from the eye to `origin`
     float axis;              // cosine between `dir` and the view axis
-    uint mask;               // 0: no ray, which starts the path at the G-buffer's surface
+    uint mask;               // the ray's, with `gbuffer`; 0: no ray, which starts the path at the G-buffer's surface
     bool gbuffer;            // the ray only looks for layers before the G-buffer's surface
     Interior interior;
     float3 throughput;       // what the path carries from its start
@@ -1282,7 +1284,8 @@ public bool gbuffer_vertex(SceneRoot* s, ViewConstants* v, GBufferGpu* gbuffer, 
     float3 to_eye = v.eye_render.xyz - g.position;
     float distance = length(to_eye);
     x.view = to_eye / max(distance, 1e-30);
-    float error = max(g.raster_error, traced_error(s, g.instance));
+    // A camera ray's hit lies on the geometry that a path's other rays trace.
+    float error = gbuffer.traced != 0 ? g.raster_error : max(g.raster_error, traced_error(s, g.instance));
     // The position comes from the depth target, so it rounds at the eye's distance too.
     uint word = gbuffer.origins[pixel.y * gbuffer.extent.x + pixel.x];
     float scale = max(distance, origin_word_scale(word));
@@ -1295,7 +1298,7 @@ public bool gbuffer_vertex(SceneRoot* s, ViewConstants* v, GBufferGpu* gbuffer, 
 // `from` m along that axis. A pinhole's, of no aperture, passes through the pixel's center, which
 // the view's jittered projection puts on the point the raster samples. Draws four sampler
 // dimensions.
-public PathStart lens_start(PathRoot r, uint2 pixel, float aperture, float focus, float from, uint mask, inout Sampler rng)
+public PathStart lens_start(PathRoot r, uint2 pixel, float aperture, float focus, float from, inout Sampler rng)
 {
     ViewConstants* v = r.view;
     float2 in_pixel = rng.next2();
@@ -1310,7 +1313,6 @@ public PathStart lens_start(PathRoot r, uint2 pixel, float aperture, float focus
     start.dir = render_direction(v, view_dir);
     start.t_max = positive_infinity();
     start.axis = -view_dir.z;
-    start.mask = mask;
     start.interior = Interior();
     start.throughput = float3(1.0);
     return start;
@@ -1374,7 +1376,7 @@ public bool runs_path(PathRoot r, uint2 pixel)
 
 // Whether `pixel` is the root's launch's, of the pixels it runs over: where a view has full paths,
 // their own launch (LIGHT_FULL_PATHS) runs over their pixels alone and the view's leaves them to it.
-// The two run side by side, so neither may write a pixel of the other's.
+// The two may run side by side, so neither may write a pixel of the other's.
 public bool launch_runs(PathRoot r, uint2 pixel)
 {
     return full_launch(r) || !(sparse_paths(r) || walks_apart(r)) || !full_at(r, pixel);
@@ -1486,13 +1488,14 @@ public void first_vertex_view<S : ISurfaces>(PathRoot r, uint2 pixel, inout Samp
     float3 radiance = float3(0.0);
     if (surface && r.mode == PATH_CAUSTICS)
     {
-        LayerVertex l = opaque_vertex(x1);
-        Bsdf b = bsdf_prepare(x1.surface.bsdf, x1.surface.normal, x1.view);
-        RayCone cone = camera_cone(v);
-        float width = cone_width(cone, eye_distance(v, x1));
         // Hair takes no photon's light: it has no diffuse lobe.
-        if (r.caustics != nullptr && !shades_hair(x1.surface))
+        if (may(MAY_CAUSTICS) && r.caustics != nullptr && !shades_hair(x1.surface))
+        {
+            LayerVertex l = opaque_vertex(x1);
+            Bsdf b = bsdf_prepare(x1.surface.bsdf, x1.surface.normal, x1.view);
+            float width = cone_width(camera_cone(v), eye_distance(v, x1));
             radiance = pre_exposure * caustic_gather<S>(r, l, b, false, WalkExitScatter(), width, rng);
+        }
     }
     else if (surface && r.mode != PATH_ORIGIN_BIAS)
     {
@@ -1537,7 +1540,7 @@ public bool surface_chains(PathRoot r, GSurface g, bool drawn)
         return false;
     // The entries list the clusters of the model rays trace, which is not always the drawn one.
     InstanceGpu inst = traced_record(s, g.instance);
-    if (drawn && copy_record(s, g.instance).model != inst.model)
+    if (drawn && r.gbuffer.traced == 0 && copy_record(s, g.instance).model != inst.model)
         return false;
     ModelGpu* model = s.models + inst.model;
     // A shape mesh's sections are never ranked as casters: copies that cast keep their own
@@ -1592,7 +1595,7 @@ float3 caustic_gather<S : ISurfaces>(PathRoot r, LayerVertex l, Bsdf b, bool exi
     GSurface x = l.x.surface;
     float3 n = dot(x.geometric_normal, l.x.view) < 0.0 ? -x.geometric_normal : x.geometric_normal;
     bool thin = !exit && thin_walled(x);
-    if (g.mode == CAUSTICS_MAP)
+    if (maps_photons(g))
     {
         PhotonReceiver receiver = { b, x.normal, exit, exit_scatter };
         return map_radiance(g, x.position, n, thin, receiver);
@@ -1670,7 +1673,7 @@ public bool photon_caster(PathRoot r, uint index, inout Sampler rng, out PhotonC
     // The aim cells steer the grid's photons by what the real-time view reads; the reference's
     // map counts every deposit as seen, so its photons leave them alone.
     uint first = source.firsts[entry];
-    if (g.mode != CAUSTICS_MAP && first != AIM_NO_LIST)
+    if (!maps_photons(g) && first != AIM_NO_LIST)
         k.cell = source.cells[first + pos];
     count_aimed(source, k.cell);
     uint triangles, alpha_first;

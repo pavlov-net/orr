@@ -55,12 +55,12 @@ void main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID)
         VertexOut v;
         v.position = float4(load_position(page, h, c, i, grid_step(root.exponent)), 0);
         v.local = uint4(load_local(page, h, c, i), 0);
-        v.normal = float4(a.normal, 0);
-        v.tangent = a.tangent;
+        v.normal = float4(a.normal(), 0);
+        v.tangent = a.tangent();
         v.uv = float4(a.uv[0], a.uv[1]);
         v.joints = a.joints;
         v.weights = a.weights;
-        v.color = a.color;
+        v.color = a.color();
         root.vertices[slot] = v;
     }
     if (i < c.tri_count)

@@ -29,7 +29,7 @@ public struct DrawnTriangle
 {
     float3 position[3];  ///< relative to the entry's transform
     float3 previous[3];  ///< where last frame's draw placed the corners
-    float3 normal[3];    ///< unit
+    float3 normal[3];    ///< unit; a hit holds it as `oct_encode_snorm16` rounds it, as every normal of a mesh is
     float2 uv[3];        ///< per corner; both uv sets read it
     uint cluster_user;   ///< what a producer cluster's word is to the surface
     uint3 vertex_user;   ///< per corner

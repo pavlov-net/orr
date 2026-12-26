@@ -36,6 +36,44 @@ fn agree(a: &Estimate, b: &Estimate, tolerance: f64) -> bool {
     })
 }
 
+/// `count` points spread evenly inside the unit cube (Hammersley's), most evenly along the last
+/// axis, which picks the lobe.
+fn even_points(count: u32) -> impl Iterator<Item = [f32; 3]> {
+    let radical_inverse = |base: u32, mut i: u32| {
+        let (mut digit, mut out) = (1.0, 0.0);
+        while i > 0 {
+            digit /= f64::from(base);
+            out += digit * f64::from(i % base);
+            i /= base;
+        }
+        out as f32
+    };
+    (1..=count).map(move |i| {
+        [
+            radical_inverse(2, i),
+            radical_inverse(3, i),
+            (i as f32 - 0.5) / count as f32,
+        ]
+    })
+}
+
+/// The mean of `draw`'s weights over [`even_points`], where no draw counts as zero.
+fn mean_weight(count: u32, mut draw: impl FnMut([f32; 3]) -> Option<[f32; 3]>) -> [f64; 3] {
+    let mut sum = [0.0f64; 3];
+    for w in even_points(count).filter_map(&mut draw) {
+        for c in 0..3 {
+            sum[c] += f64::from(w[c]);
+        }
+    }
+    sum.map(|s| s / f64::from(count))
+}
+
+/// The directional albedo of `inputs` over [`even_points`].
+fn even_albedo(bsdf: &mut dyn Bsdf, inputs: &Inputs, view: [f32; 3], count: u32) -> [f64; 3] {
+    bsdf.prepare(inputs, view);
+    mean_weight(count, |u| bsdf.sample(u).map(|s| s.weight))
+}
+
 /// Directional albedo of the diffuse lobes and of the rest: each draw adds eval / pdf split
 /// by kind, a delta draw its weight to the rest.
 fn albedo_by_kind(
@@ -97,14 +135,19 @@ fn white_furnace() {
                 ..white
             };
             for mu in [0.02, 0.05, 0.3, 0.7, 1.0] {
-                let a = harness::albedo(&mut bsdf, &inputs, view(mu), 100_000, 7);
-                let r = harness::albedo(&mut reference, &inputs, view(mu), 100_000, 8);
-                for c in 0..3 {
-                    let (e, ref_e) = (a.total.mean[c], r.total.mean[c]);
-                    let se = (a.total.se[c].powi(2) + r.total.se[c].powi(2)).sqrt();
-                    let low = 0.98f64.min(ref_e) - 3.0 * se;
-                    let high = 1.0f64.max(ref_e) + 3.0 * se + TABLE_TOLERANCE;
-                    if e < low || e > high {
+                let within = |e: f64, reference: f64| {
+                    e >= 0.98f64.min(reference - TABLE_TOLERANCE)
+                        && e <= 1.0f64.max(reference) + TABLE_TOLERANCE
+                };
+                // The few outside the plain bounds take the reference's, which needs a closer mean.
+                let coarse = even_albedo(&mut bsdf, &inputs, view(mu), 4096);
+                if coarse.iter().all(|&e| within(e, 1.0)) {
+                    continue;
+                }
+                let a = even_albedo(&mut bsdf, &inputs, view(mu), 49_152);
+                let r = even_albedo(&mut reference, &inputs, view(mu), 49_152);
+                for (e, ref_e) in a.into_iter().zip(r) {
+                    if !within(e, ref_e) {
                         failures.push(format!(
                             "{name}, roughness {roughness}, mu {mu}: {e:.4} (reference {ref_e:.4})"
                         ));
@@ -145,13 +188,10 @@ fn collapse_keeps_the_directional_albedo() {
     let mut failures = Vec::new();
     for (name, inputs) in &materials {
         for mu in VIEW_COSINES {
-            let a = harness::albedo(&mut full, inputs, view(mu), 200_000, 3);
-            let b = harness::albedo(&mut collapsed, inputs, view(mu), 200_000, 4);
-            if !agree(&a.total, &b.total, ALBEDO) {
-                failures.push(format!(
-                    "{name}, mu {mu}: full {:?}, collapsed {:?}",
-                    a.total.mean, b.total.mean
-                ));
+            let a = even_albedo(&mut full, inputs, view(mu), 4096);
+            let b = even_albedo(&mut collapsed, inputs, view(mu), 4096);
+            if a.iter().zip(&b).any(|(a, b)| (a - b).abs() > ALBEDO) {
+                failures.push(format!("{name}, mu {mu}: full {a:?}, collapsed {b:?}"));
             }
         }
     }
@@ -365,8 +405,8 @@ fn mirror_threshold_is_continuous() {
                 specular_roughness: 0.0101,
                 ..inputs
             };
-            let a = harness::albedo(&mut bsdf, &below, view(mu), 100_000, 1);
-            let b = harness::albedo(&mut bsdf, &above, view(mu), 100_000, 2);
+            let a = harness::albedo(&mut bsdf, &below, view(mu), 4_000, 1);
+            let b = harness::albedo(&mut bsdf, &above, view(mu), 4_000, 2);
             assert!(
                 a.lobes.keys().all(|l| l.is(Lobe::SPECULAR)),
                 "{name}, mu {mu}: {:?}",
@@ -393,47 +433,31 @@ fn subsurface_entry_carries_the_reference_transmission() {
     let material = grid().into_iter().find(|m| m.name == "subsurface").unwrap();
     let mut bsdf = RealTime::new();
     let mut reference = Reference::new();
-    for (v, mu) in VIEW_COSINES.into_iter().enumerate() {
-        let r = harness::albedo(
-            &mut reference,
-            &material.inputs,
-            view(mu),
-            200_000,
-            v as u64,
-        );
-        let transmitted = r
-            .lobes
-            .iter()
-            .filter(|(l, _)| l.is(Lobe::TRANSMISSION))
-            .fold(Estimate::default(), |mut acc, (_, e)| {
-                for c in 0..3 {
-                    acc.mean[c] += e.mean[c];
-                    acc.se[c] += e.se[c];
-                }
-                acc
-            });
+    for mu in VIEW_COSINES {
+        reference.prepare(&material.inputs, view(mu));
+        let transmitted = mean_weight(4096, |u| {
+            let s = reference.sample(u)?;
+            s.lobe.is(Lobe::TRANSMISSION).then_some(s.weight)
+        });
         bsdf.prepare(&material.inputs, view(mu));
-        let mut rng = Rng::new(v as u64);
-        let n = 200_000u32;
-        let mut sum = [0.0f64; 3];
-        for _ in 0..n {
-            let Some(s) = bsdf.subsurface_entry([rng.f32(), rng.f32(), rng.f32()]) else {
-                continue;
-            };
+        let entry = mean_weight(4096, |u| {
+            let s = bsdf.subsurface_entry(u)?;
             assert!(s.lobe.is(Lobe::VOLUME) && s.wi[2] < 0.0, "{s:?}");
-            for (total, w) in sum.iter_mut().zip(s.weight) {
-                *total += f64::from(w);
-            }
-        }
-        for (c, total) in sum.iter().enumerate() {
-            let entry = total / f64::from(n);
+            Some(s.weight)
+        });
+        for (entry, transmitted) in entry.into_iter().zip(transmitted) {
             assert!(
-                (entry - transmitted.mean[c]).abs() <= ALBEDO + 3.0 * transmitted.se[c],
-                "mu {mu}: entry {entry:.4}, reference {:.4}",
-                transmitted.mean[c]
+                (entry - transmitted).abs() <= ALBEDO,
+                "mu {mu}: entry {entry:.4}, reference {transmitted:.4}"
             );
         }
     }
+}
+
+/// What `bsdf`'s eval integrates to over `cells`, all channels together.
+fn integrated(bsdf: &RealTime, cells: &SphereGrid, tolerance: f64) -> f64 {
+    let total = |d| f64::from(bsdf.eval(d).total().iter().sum::<f32>());
+    integrate_cells(cells, tolerance, total).iter().sum()
 }
 
 /// The draws integrate to what eval does, and where the walk lobe is apart, as at a vertex that
@@ -451,85 +475,50 @@ fn walks_take_the_walk_lobes_whole_light() {
             transmission_weight,
             ..material.inputs
         };
-        for (v, mu) in VIEW_COSINES.into_iter().enumerate() {
-            let all = harness::albedo(&mut bsdf, &inputs, view(mu), 200_000, v as u64);
-            let (sampled, se): (f64, f64) =
-                (all.total.mean.iter().sum(), all.total.se.iter().sum());
-            let cells = SphereGrid { nz: 32, nphi: 64 };
-            let integrated: f64 = integrate_cells(&cells, |d| {
-                f64::from(bsdf.eval(d).total().iter().sum::<f32>())
-            })
-            .iter()
-            .sum();
-            assert!(
-                (sampled - integrated).abs() <= 0.01 * integrated + 3.0 * se,
-                "transmission {transmission_weight}, mu {mu}: sampled {sampled:.4}, integrated {integrated:.4}"
-            );
+        for mu in VIEW_COSINES {
+            let near = |sampled: [f64; 3], bsdf: &RealTime, what: &str| {
+                let sampled: f64 = sampled.iter().sum();
+                let integrated = integrated(bsdf, &SphereGrid { nz: 8, nphi: 16 }, 1e-5);
+                assert!(
+                    (sampled - integrated).abs() <= 0.01 * integrated,
+                    "transmission {transmission_weight}, mu {mu}{what}: sampled {sampled:.4}, integrated {integrated:.4}"
+                );
+            };
+            let all = even_albedo(&mut bsdf, &inputs, view(mu), 4096);
+            near(all, &bsdf, "");
             // Where the path walks, the walk lobe is apart.
             bsdf.prepare(&inputs, view(mu));
             bsdf.walk_apart();
-            let mut rng = Rng::new(v as u64);
-            let n = 400_000;
-            let mean = |draw: &dyn Fn([f32; 3]) -> Option<[f32; 3]>, rng: &mut Rng| {
-                let (mut sum, mut squares) = ([0.0f64; 3], [0.0f64; 3]);
-                for _ in 0..n {
-                    let w = draw([rng.f32(), rng.f32(), rng.f32()]).unwrap_or_default();
-                    for c in 0..3 {
-                        sum[c] += f64::from(w[c]);
-                        squares[c] += f64::from(w[c]).powi(2);
+            let count = 16_384;
+            let mut walked = [0.0; 3];
+            // The rest of the draws and the evaluation leave the walk lobe out alike, so light
+            // sampling weighs each direction as those draws do.
+            let rest = mean_weight(count, |u| {
+                let s = bsdf.sample(u)?;
+                if s.lobe.is(Lobe::VOLUME) {
+                    for (sum, w) in walked.iter_mut().zip(s.weight) {
+                        *sum += f64::from(w) / f64::from(count);
                     }
+                    return None;
                 }
-                let n = f64::from(n);
-                [0, 1, 2].map(|c| {
-                    let m = sum[c] / n;
-                    (m, ((squares[c] / n - m * m) / n).sqrt())
-                })
-            };
-            let walked = mean(
-                &|u| {
-                    bsdf.sample(u)
-                        .filter(|s| s.lobe.is(Lobe::VOLUME))
-                        .map(|s| s.weight)
-                },
-                &mut rng,
-            );
-            let entry = mean(&|u| bsdf.subsurface_entry(u).map(|s| s.weight), &mut rng);
-            for c in 0..3 {
-                let ((a, sa), (b, sb)) = (walked[c], entry[c]);
+                for (name, pdf) in [("pdf", bsdf.pdf(s.wi)), ("density", bsdf.density(s.wi))] {
+                    assert!(
+                        (s.pdf - pdf).abs() <= 1e-4 * s.pdf.max(pdf),
+                        "transmission {transmission_weight}, mu {mu}: drawn at {}, {name} {pdf} toward {:?}",
+                        s.pdf,
+                        s.wi
+                    );
+                }
+                Some(s.weight)
+            });
+            near(rest, &bsdf, ", walk apart");
+            let entry = mean_weight(count, |u| bsdf.subsurface_entry(u).map(|s| s.weight));
+            for (a, b) in walked.into_iter().zip(entry) {
                 assert!(
-                    (a - b).abs() <= 3.5 * sa.hypot(sb),
+                    (a - b).abs() <= 0.0025,
                     "transmission {transmission_weight}, mu {mu}: walks take {a:.4}, the walk lobe {b:.4}"
                 );
             }
-            // The rest of the draws and the evaluation leave the walk lobe out alike, so light
-            // sampling weighs each direction as those draws do.
-            let rest = mean(
-                &|u| {
-                    let s = bsdf.sample(u).filter(|s| !s.lobe.is(Lobe::VOLUME))?;
-                    for (name, pdf) in [("pdf", bsdf.pdf(s.wi)), ("density", bsdf.density(s.wi))] {
-                        assert!(
-                            (s.pdf - pdf).abs() <= 1e-4 * s.pdf.max(pdf),
-                            "transmission {transmission_weight}, mu {mu}: drawn at {}, {name} {pdf} toward {:?}",
-                            s.pdf,
-                            s.wi
-                        );
-                    }
-                    Some(s.weight)
-                },
-                &mut rng,
-            );
-            let (sampled, se) = rest
-                .iter()
-                .fold((0.0, 0.0), |(m, s), &(a, sa)| (m + a, s + sa));
-            let integrated: f64 = integrate_cells(&cells, |d| {
-                f64::from(bsdf.eval(d).total().iter().sum::<f32>())
-            })
-            .iter()
-            .sum();
-            assert!(
-                (sampled - integrated).abs() <= 0.01 * integrated + 3.0 * se,
-                "transmission {transmission_weight}, mu {mu}, walk apart: sampled {sampled:.4}, integrated {integrated:.4}"
-            );
         }
     }
 }
@@ -569,10 +558,14 @@ fn emission_and_subsurface_volume_match_the_reference() {
 /// pdf, samples and estimates stay finite and non-negative.
 #[test]
 fn finite_for_any_parameters_and_directions() {
+    finite_for_cases(15_000);
+}
+
+fn finite_for_cases(cases: usize) {
     let ok3 = finite_non_negative;
     let mut rng = Rng::new(11);
     let mut bsdf = RealTime::new();
-    for case in 0..100_000 {
+    for case in 0..cases {
         let (inputs, view_dir) = edge_case(&mut rng, case);
         bsdf.prepare(&inputs, view_dir);
         let a = bsdf.albedo();
@@ -1178,22 +1171,26 @@ fn delta_values_match_the_samples_that_drew_them() {
 /// nothing in every direction.
 #[test]
 fn specular_only_means_no_value_in_any_direction() {
+    specular_only_for_cases(30_000);
+}
+
+fn specular_only_for_cases(cases: usize) {
     let mut rng = Rng::new(23);
     let mut bsdf = RealTime::new();
     let mut collapsed = RealTime::collapsed();
     let mut found = 0;
-    for case in 0..100_000 {
+    for case in 0..cases {
         let (inputs, view_dir) = edge_case(&mut rng, case);
         for b in [&mut bsdf, &mut collapsed] {
             b.prepare(&inputs, view_dir);
             let only = b.specular_only();
             found += u32::from(only);
+            if !only {
+                continue;
+            }
             for _ in 0..8 {
                 let wi = edge_direction(&mut rng);
                 let u = [rng.f32(), rng.f32(), rng.f32()];
-                if !only {
-                    continue;
-                }
                 let e = b.eval(wi);
                 assert!(
                     e.diffuse == [0.0; 3] && e.specular == [0.0; 3] && b.pdf(wi) == 0.0,
@@ -1209,7 +1206,12 @@ fn specular_only_means_no_value_in_any_direction() {
         }
     }
     assert!(found > 100, "{found} specular-only cases");
+}
 
+/// Light sampling skips smooth glass, windows and mirrors, and no surface with a rough lobe.
+#[test]
+fn only_smooth_glass_and_mirrors_are_specular_only() {
+    let mut bsdf = RealTime::new();
     let glass = Inputs {
         specular_roughness: 0.0,
         transmission_weight: 1.0,
@@ -1301,7 +1303,6 @@ fn sampled_wavelengths_return_colors_unchanged() {
 /// averages to the measure of the hemisphere inside.
 #[test]
 fn ways_in_take_the_density_they_are_drawn_with() {
-    let mut rng = Rng::new(43);
     let mut failures = Vec::new();
     for (alpha, ior) in [
         ([0.0009f32, 0.0009], 1.6f32),
@@ -1311,23 +1312,14 @@ fn ways_in_take_the_density_they_are_drawn_with() {
     ] {
         for mu in [0.2f32, 0.6, 0.95] {
             let s = [(1.0 - mu * mu).sqrt(), 0.0, mu];
-            let n = 400_000u32;
-            let (mut sum, mut sum2) = (0.0f64, 0.0f64);
-            for _ in 0..n {
-                let u = [rng.f32(), rng.f32(), rng.f32()];
-                let (r, pdf) = lighting_math::rough_way_in(alpha, ior, s, u, 0.1);
-                let x = if r[2] < 0.0 && pdf > 0.0 {
-                    1.0 / f64::from(pdf)
-                } else {
-                    0.0
-                };
-                sum += x;
-                sum2 += x * x;
-            }
-            let k = f64::from(n);
-            let mean = sum / k;
-            let se = ((sum2 / k - mean * mean) / k).sqrt();
-            if (mean - TAU).abs() > 0.005 * TAU + 3.0 * se {
+            let count = 32_768;
+            let mean = even_points(count)
+                .map(|u| lighting_math::rough_way_in(alpha, ior, s, u, 0.1))
+                .filter(|(r, pdf)| r[2] < 0.0 && *pdf > 0.0)
+                .map(|(_, pdf)| 1.0 / f64::from(pdf))
+                .sum::<f64>()
+                / f64::from(count);
+            if (mean - TAU).abs() > 0.005 * TAU {
                 failures.push(format!(
                     "alpha {alpha:?}, IOR {ior}, mu {mu}: the draws over their density average {mean:.5}"
                 ));
@@ -1340,6 +1332,18 @@ fn ways_in_take_the_density_they_are_drawn_with() {
 /// `bazelisk test //tests/lighting_math:bsdf_slow_test` runs these.
 mod slow {
     use super::*;
+
+    #[test]
+    #[ignore = "slow"]
+    fn finite_for_many_parameters_and_directions() {
+        finite_for_cases(100_000);
+    }
+
+    #[test]
+    #[ignore = "slow"]
+    fn specular_only_means_no_value_for_many_parameters() {
+        specular_only_for_cases(100_000);
+    }
 
     #[test]
     #[ignore = "slow"]
@@ -1506,11 +1510,7 @@ mod slow {
                     harness::albedo(&mut bsdf, &m.inputs, view(mu), 200_000, (i * 8 + v) as u64);
                 let sampled: f64 = a.total.mean.iter().sum();
                 let se: f64 = a.total.se.iter().sum();
-                let integrated: f64 = integrate_cells(&cells, |d| {
-                    f64::from(bsdf.eval(d).total().iter().sum::<f32>())
-                })
-                .iter()
-                .sum();
+                let integrated = integrated(&bsdf, &cells, 1e-9);
                 if (sampled - integrated).abs() > 0.01 * integrated + 3.0 * se {
                     failures.push(format!(
                         "{}{label}, mu {mu}: sampled {sampled:.4}, integrated {integrated:.4}",

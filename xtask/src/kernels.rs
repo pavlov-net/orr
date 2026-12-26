@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};
 use std::sync::Mutex;
 use std::time::Instant;
-use std::{env, thread};
+use std::{env, fs, io, thread};
 
-use orr_shaders::build::{MANIFEST_VAR_PREFIX, Manifest};
+use orr_shaders::build::{MANIFEST_VAR_PREFIX, Manifest, real_path};
 use orr_shaders::{DebugInfo, Variant};
 use serde_json::Value;
 
@@ -30,6 +30,8 @@ usage: cargo run -p xtask -- kernels [OPTIONS] [-- CARGO_ARGS...]
                   clusters and asserts left out
   --store DIR     compile into the store in DIR, which a program given it
                   (orr_shaders::add_store, or ORR_KERNEL_STORE) reads code from
+  --built DIR     take the manifests in DIR, which a build script wrote, instead of running
+                  every build script
   --jobs N        modules compiled at once (default CARGO_BUILD_JOBS, else the CPUs)
   CARGO_ARGS      passed to cargo check, such as --target or --release
 
@@ -42,6 +44,7 @@ struct Options {
     variants: Vec<Variant>,
     narrowed: bool,
     store: Option<PathBuf>,
+    built: Option<PathBuf>,
     jobs: usize,
     cargo_args: Vec<String>,
 }
@@ -58,7 +61,11 @@ pub(crate) fn run(args: Vec<String>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let manifests = match manifests(&options.cargo_args) {
+    let manifests = match &options.built {
+        Some(dir) => built(&real_path(dir)),
+        None => manifests(&options.cargo_args),
+    };
+    let manifests = match manifests {
         Ok(m) => m,
         Err(e) => {
             eprintln!("error: {e}");
@@ -86,6 +93,7 @@ fn parse(args: Vec<String>) -> Result<Option<Options>, String> {
         variants: Vec::new(),
         narrowed: false,
         store: None,
+        built: None,
         jobs: default_jobs(),
         cargo_args: Vec::new(),
     };
@@ -100,6 +108,9 @@ fn parse(args: Vec<String>) -> Result<Option<Options>, String> {
             }
             "--store" => {
                 options.store = Some(args.next().ok_or("--store needs a directory")?.into());
+            }
+            "--built" => {
+                options.built = Some(args.next().ok_or("--built needs a directory")?.into());
             }
             "--jobs" => {
                 options.jobs = args
@@ -173,13 +184,33 @@ fn narrowings(variants: &[Variant]) -> Vec<Variant> {
 fn manifests(args: &[String]) -> Result<Vec<PathBuf>, String> {
     let mut args = args.to_vec();
     args.extend(["--workspace".into(), "--all-targets".into()]);
-    let found: BTreeSet<PathBuf> = check(&args)?.into_iter().map(|(_, m)| m).collect();
-    Ok(found.into_iter().collect())
+    Ok(check(&args)?.into_iter().collect())
+}
+
+/// The manifests in `dir` and the directories under it.
+fn built(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    fn find(dir: &Path, found: &mut Vec<PathBuf>) -> io::Result<()> {
+        for entry in fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                find(&path, found)?;
+            } else if path.ends_with("shaders.manifest.json") {
+                found.push(path);
+            }
+        }
+        Ok(())
+    }
+    let mut found = Vec::new();
+    find(dir, &mut found).map_err(|e| format!("{}: {e}", dir.display()))?;
+    if found.is_empty() {
+        return Err(format!("{} holds no manifest", dir.display()));
+    }
+    Ok(found)
 }
 
 /// Runs `cargo check` with `args`, showing its compiler messages, and returns the kernel
-/// manifest of each build script it ran that compiles kernels, by package id.
-pub(crate) fn check(args: &[String]) -> Result<Vec<(String, PathBuf)>, String> {
+/// manifest of each build script it ran that compiles kernels.
+pub(crate) fn check(args: &[String]) -> Result<BTreeSet<PathBuf>, String> {
     let mut child = cargo()
         .args(["check", "--locked", "--message-format=json"])
         .args(args)
@@ -187,7 +218,7 @@ pub(crate) fn check(args: &[String]) -> Result<Vec<(String, PathBuf)>, String> {
         .spawn()
         .map_err(|e| format!("cargo check: {e}"))?;
     let stdout = child.stdout.take().ok_or("cargo check: no stdout")?;
-    let mut found = Vec::new();
+    let mut found = BTreeSet::new();
     for line in BufReader::new(stdout).lines() {
         let line = line.map_err(|e| format!("cargo check: {e}"))?;
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
@@ -197,10 +228,7 @@ pub(crate) fn check(args: &[String]) -> Result<Vec<(String, PathBuf)>, String> {
             Some("compiler-message") => {
                 eprint!("{}", message["message"]["rendered"].as_str().unwrap_or(""));
             }
-            Some("build-script-executed") => {
-                let id = message["package_id"].as_str().unwrap_or_default();
-                found.extend(manifests_of(&message).map(|m| (id.to_owned(), m)));
-            }
+            Some("build-script-executed") => found.extend(manifests_of(&message)),
             _ => {}
         }
     }
@@ -242,9 +270,10 @@ fn precompile(
     let mut seen = HashSet::new();
     let mut work = Vec::new();
     for (i, manifest) in read.iter().enumerate() {
-        for (v, variant) in variants.iter().enumerate() {
-            for (j, module) in manifest.modules().iter().enumerate() {
-                if seen.insert(variant.key(module.key())) {
+        for (j, module) in manifest.modules().iter().enumerate() {
+            let key = manifest.key(module);
+            for (v, variant) in variants.iter().enumerate() {
+                if seen.insert(variant.key(&key)) {
                     work.push((i, module.linked(), v, j));
                 }
             }

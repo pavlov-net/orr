@@ -18,10 +18,10 @@ use orr_pack::material::Hair;
 use orr_scene::Light;
 use orr_scene::SceneFeatures;
 use tests::lighting::bed::{
-    Analytic, Bed, EXTENT, FLOOR, FrostGuide, GLOSSY_FLOOR, Gate, Item, MIRROR, NEAR, Paths, SKY,
-    SUN, Spec, StrandRow, WATER_BOX, WEIGHTED_FLOOR, assert_gate, cubes_spec, glass_scene,
-    light_bed, particle_bed, plume_bed, point_bed, producer_slab_bed, reference, shaped_bed,
-    slab_spec, unshadowed_bed,
+    Analytic, Bed, EXTENT, FLOOR, FrostGuide, GLOSSY_FLOOR, Gate, Item, MIRROR, NEAR,
+    OBJECT_NORMAL_FLOOR, Paths, SKY, SUN, Spec, StrandRow, WATER_BOX, WEIGHTED_FLOOR, assert_gate,
+    cubes_spec, glass_scene, light_bed, particle_bed, plume_bed, point_bed, producer_slab_bed,
+    reference, shaped_bed, slab_spec, splat_bed, unshadowed_bed,
 };
 use tests::lighting::{assert_clean, texture, upload};
 
@@ -43,6 +43,24 @@ fn may2(feature: SceneFeatures) -> u128 {
 fn dim(bed: &mut Bed, _: &mut Paths) -> Box<dyn Any> {
     bed.set_pre_exposure(1.0 / 64.0);
     Box::new(())
+}
+
+/// The feature pack's floor `model`, turned by `linear`, under the sun and `environment`.
+fn floor_bed(model: &'static str, linear: Mat3, environment: Option<[f32; 3]>) -> Bed {
+    let spec = Spec {
+        copies: vec![Item {
+            model,
+            linear,
+            at: Vec3::ZERO,
+        }],
+        lights: vec![Light::Directional(SUN)],
+        environment,
+        eye: Vec3::new(0.0, 3.0, 3.0),
+        target: Vec3::ZERO,
+        fov_y: 0.8,
+        focus: None,
+    };
+    Bed::with_features(spec, &[])
 }
 
 /// The code of the path tracer that not every scene runs, by the `path_may` and
@@ -187,9 +205,9 @@ fn gates() -> Vec<Row> {
             real_time,
         ),
         row(
-            "frosted slab",
+            "frosted slab's edge",
             &[view | u128::from(MAY_FROST)],
-            || Bed::with(glass_scene("frosted")),
+            || Bed::with(glass_scene("frosted edge")),
             |bed, paths| {
                 paths.frost_guide = Some(FrostGuide::new(0.25));
                 dim(bed, paths)
@@ -310,26 +328,16 @@ fn gates() -> Vec<Row> {
             real_time,
         ),
         row(
+            "splats",
+            &[view | may2(SceneFeatures::SPLATS)],
+            splat_bed,
+            plain,
+            real_time,
+        ),
+        row(
             "a floor whose base weight a texture past the transmission slot sets",
             &[view | may2(SceneFeatures::MORE_TEXTURES)],
-            || {
-                Bed::with_features(
-                    Spec {
-                        copies: vec![Item {
-                            model: WEIGHTED_FLOOR,
-                            linear: Mat3::IDENTITY,
-                            at: Vec3::ZERO,
-                        }],
-                        lights: vec![Light::Directional(SUN)],
-                        environment: None,
-                        eye: Vec3::new(0.0, 3.0, 3.0),
-                        target: Vec3::ZERO,
-                        fov_y: 0.8,
-                        focus: None,
-                    },
-                    &[],
-                )
-            },
+            || floor_bed(WEIGHTED_FLOOR, Mat3::IDENTITY, None),
             dim,
             real_time,
         ),
@@ -393,6 +401,26 @@ fn gates() -> Vec<Row> {
             dim,
             real_time,
         ),
+        row(
+            "the caustics of the reference's photon map alone",
+            &[
+                view | u128::from(MAY_REFERENCE | MAY_DEBUG | MAY_CAUSTICS),
+                u128::from(MAY_PHOTON | MAY_REFERENCE),
+            ],
+            || Bed::with(glass_scene("lens")),
+            dim,
+            ViewLighting {
+                debug_view: LightingDebugView::Caustics,
+                ..reference(4)
+            },
+        ),
+        row(
+            "a turned floor with a normal map of mesh space directions",
+            &[view | may2(SceneFeatures::OBJECT_NORMALS)],
+            || floor_bed(OBJECT_NORMAL_FLOOR, Mat3::from_rotation_y(0.6), Some(SKY)),
+            dim,
+            real_time,
+        ),
     ]
 }
 
@@ -404,6 +432,7 @@ fn gate_rows(run: std::ops::Range<usize>) {
             &Gate {
                 what: row.what,
                 held: &row.held,
+                ruled_out: 0,
                 bed: &row.bed,
                 setup: &row.setup,
                 settings: row.settings,
@@ -433,15 +462,15 @@ fn specialized_pipelines_launch_the_paths_the_general_one_does_through_layers() 
 }
 
 /// As above, through a producer entry's glass, from a shaped light and a light surfaces cast no
-/// shadow from, on a particle entry's points, and on a texture past the transmission slot.
+/// shadow from, on a particle entry's points, on splats, and on a texture past the transmission slot.
 #[test]
 fn specialized_pipelines_launch_the_paths_the_general_one_does_through_producer_glass() {
-    gate_rows(20..26);
+    gate_rows(20..27);
 }
 
-/// As above, from light reuse's first lights, under sparse paths, on strands of hair, and in any
-/// row past them.
+/// As above, from light reuse's first lights, under sparse paths, on strands of hair, in a debug
+/// view of the caustics, and in any row past them.
 #[test]
 fn specialized_pipelines_launch_the_paths_the_general_one_does_under_sparse_paths() {
-    gate_rows(26..gates().len());
+    gate_rows(27..gates().len());
 }

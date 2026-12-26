@@ -10,12 +10,13 @@ use std::time::SystemTime;
 use std::{fs, ptr};
 
 use super::code;
-use super::compile::{self, Manifest};
-use super::roots::{Mounts, Target};
+use super::compile::{self, Manifest, ManifestModule};
+use super::roots::{Mounts, Source, Target};
 use crate::{Code, KernelError, ShaderModule, Variant};
 
 /// Watches the inputs of modules and compiles a module's code of one variant again when one of
-/// them changes. Owns no thread: [`scan`] compiles on the calling thread.
+/// them changes. Owns no thread: [`scan`] compiles on the calling thread. Needs the `hot-reload`
+/// feature.
 ///
 /// [`scan`]: Self::scan
 pub struct Watcher {
@@ -31,17 +32,17 @@ struct Lookups {
     manifest: &'static str,
     linked: bool,
     mounts: Arc<Mounts>,
-    resolved: HashMap<(Target, String), Option<PathBuf>>,
+    resolved: HashMap<(Target, String), Option<Source>>,
 }
 
 impl Lookups {
     /// Resolves every path again. Whether one resolves to another file than it did.
     fn changed(&mut self) -> bool {
         let mut changed = false;
-        for ((target, path), real) in &mut self.resolved {
-            let now = self.mounts.real_path(path, *target);
-            if now != *real {
-                *real = now;
+        for ((target, path), found) in &mut self.resolved {
+            let now = self.mounts.find(path, *target);
+            if now != *found {
+                *found = now;
                 changed = true;
             }
         }
@@ -74,8 +75,8 @@ pub enum Reload {
         /// Its new code, of the watcher's variant.
         code: Arc<Code>,
     },
-    /// The module failed to compile, with Slang's file and line, or its entry points or
-    /// interface changed, which needs a rebuild. Its pipelines keep the old code.
+    /// The module failed to compile, with Slang's file and line, or its entry points,
+    /// interface or constants changed, which needs a rebuild. Its pipelines keep the old code.
     Rejected {
         /// The module.
         module: &'static ShaderModule,
@@ -145,13 +146,13 @@ impl Watcher {
                     mounts: Arc::clone(&manifest.recipe(entry).mounts),
                     resolved: resolved
                         .into_iter()
-                        .map(|(target, path, real)| ((target, path), real))
+                        .map(|(target, path, found)| ((target, path), found))
                         .collect(),
                 });
                 self.lookups.len() - 1
             }
         };
-        let inputs = entry.inputs.clone();
+        let inputs = files(&manifest, entry, &entry.inputs);
         self.modules.push(Watched {
             module,
             stamps: inputs.iter().map(|p| stamp(p)).collect(),
@@ -201,15 +202,20 @@ impl Watcher {
         let variant = self.variant;
         let w = &mut self.modules[i];
         let manifest = Arc::clone(&w.manifest);
-        let fresh = code::compile_code(&manifest, &manifest.modules[w.index], variant)?;
+        let fresh = code::compile_code(
+            &manifest,
+            &manifest.modules[w.index],
+            variant,
+            crate::kernel_store().as_deref(),
+        )?;
         self.lookups[w.lookups].resolved.extend(
             fresh
                 .resolved
                 .into_iter()
-                .map(|(target, path, real)| ((target, path), real)),
+                .map(|(target, path, found)| ((target, path), found)),
         );
-        w.stamps = fresh.inputs.iter().map(|p| now(p)).collect();
-        w.inputs = fresh.inputs;
+        w.inputs = files(&manifest, &manifest.modules[w.index], &fresh.inputs);
+        w.stamps = w.inputs.iter().map(|p| now(p)).collect();
         if runs_alike(w.reloaded.as_deref().unwrap_or(w.built), &fresh.code) {
             return Ok(None);
         }
@@ -228,6 +234,11 @@ fn runs_alike(a: &Code, b: &Code) -> bool {
         && a.metallib == b.metallib
         && a.metallib_fragment == b.metallib_fragment
         && a.metallib_stages == b.metallib_stages
+}
+
+fn files(manifest: &Manifest, module: &ManifestModule, sources: &[Source]) -> Vec<PathBuf> {
+    let mounts = &manifest.recipe(module).mounts;
+    sources.iter().map(|s| mounts.file(s)).collect()
 }
 
 fn stamp(path: &Path) -> Option<SystemTime> {

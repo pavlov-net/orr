@@ -5,6 +5,7 @@ pub(crate) mod dag;
 pub(crate) mod float_ktx2;
 pub(crate) mod glb;
 pub(crate) mod skinned;
+pub(crate) mod splats;
 pub(crate) mod tagged;
 pub(crate) mod tangent_quads;
 pub(crate) mod texels;

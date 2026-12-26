@@ -1,0 +1,29 @@
+name: slow tests
+
+# Tests that take minutes each: those that check CPU references, and those that compile every kernel to
+# SPIR-V, which otherwise only a program on a GPU does for most. Most changes rerun them, as they
+# depend on much of orr, and few can break them, so they run each night and not on every push.
+on:
+  schedule:
+    - cron: "17 9 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      # For the build cache's token (.github/actions/setup).
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          cache: ${{ vars.BAZEL_CACHE }}
+      - run: bazel test --keep_going --test_output=errors --build_tests_only --test_tag_filters=slow,-gpu //...

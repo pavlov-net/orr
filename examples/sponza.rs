@@ -10,8 +10,8 @@
 //!
 //! `sponza [--assets DIR] [--fabric] [--camera NAME] [--view x,y,z,yaw,pitch,fov]
 //! [--sun ELEVATION,AZIMUTH] [--reference] [--extent WxH] [--reconstruction off|native|upscale]
-//! [--light-reuse] [--candidates N] [--sparse-paths] [--stage-passes] [--no-vsync] [--sdr]
-//! [--grade FILE] [--frames N] [--update-block N] [--ev100 V]
+//! [--light-reuse] [--candidates N] [--sparse-paths] [--raster]
+//! [--stage-passes] [--no-vsync] [--sdr] [--grade FILE] [--frames N] [--update-block N] [--ev100 V]
 //! [--headless] [--out file.png] [--out-hdr file.png]`: `DIR` holds the sample's `glTF` directory;
 //! without it the files download from the sample's repository into a temporary directory, removed
 //! once they cook. `--fabric` cooks the cloth as fabric, which the sample's opaque materials leave
@@ -34,7 +34,8 @@
 //! windowed run needs `--frames` to write one. `--out-hdr` also writes it as a 16-bit Rec.2100 PQ
 //! PNG, as the display showed it: HDR from a window on an HDR display. `--sparse-paths` and
 //! `--stage-passes` turn on `ViewLighting::sparse_paths` and `ViewLighting::stage_passes`, and
-//! `--update-block` is `WorldCacheSettings::update_block`.
+//! `--update-block` is `WorldCacheSettings::update_block`. `--raster` rasters the view in place of
+//! tracing its camera rays.
 //! `--ev100` fixes the exposure and drops local exposure, so images of two runs compare like with
 //! like; a headless run's last frame logs the adapted exposure to pick it from.
 
@@ -476,6 +477,7 @@ fn run(options: &Options) -> Option<Capture> {
             }),
             sparse_paths: options.has("--sparse-paths"),
             stage_passes: options.has("--stage-passes"),
+            traced_primary: !options.has("--raster"),
             primary_di_candidates: candidates.unwrap_or(defaults.primary_di_candidates),
             ..defaults
         }

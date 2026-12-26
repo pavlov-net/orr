@@ -9,6 +9,8 @@ import orr_shaders.math;
 import orr_shaders.sampling;
 import orr_lighting.interiors;
 import orr_lighting.path.state;
+import orr_lighting.shadow;
+import orr_scene.hit;
 import orr_shaders.packing;
 __exported import orr_scene.gbuffer;
 
@@ -175,8 +177,9 @@ public static const uint MET_FAILED = 3;
 // in the other three along the walk's direction word; the next walk from the start along it; the
 // weighed walk reached the light; a walk that weighs nothing converged. With STEP_WEIGHS the next
 // leg is the weighed walk's, whose shadow ray the raygen's loop traces, and with STEP_OUT it leaves
-// every interior. With STEP_INNER the step weighed in place the chain its probe solved (`face_step`),
-// whose first leg, from the walk's start to the point the step leaves, no face ray traced.
+// every interior. With STEP_INNER the step weighed in place the chain its probe solved
+// (`path_manifold_face`), whose first leg, from the walk's start to the point the step leaves, no
+// face ray traced.
 public static const uint STEP_DARK = 0;
 public static const uint STEP_ON = 1;
 public static const uint STEP_RESTART = 2;
@@ -190,31 +193,23 @@ public static const uint STEP_OUT = 16;
 public static const uint STEP_INNER = 32;
 // With STEP_SETTLED the chain weighed in place has converged too: where its leg out of every
 // interior meets nothing more, it reached the light, at what the walk's medium word holds, the
-// linked medium's transmittance past the surface and the density (`face_step`).
+// linked medium's transmittance past the surface and the density (`path_manifold_face`).
 public static const uint STEP_SETTLED = 64;
 public static const uint STEP_STATUS = 7;
 
-// What a surface's hit hands the face step: its shading normal on the material's front side at the
-// hit as its model holds it (`SurfaceChange`), with the coordinate scale whose rounding a ray
-// origin there clears; its geometric normal on that side, with the error a ray origin there
-// clears, and how far back along it the visible triangle's plane lies; the changes of the
-// normal and the alpha along the basis (`orthonormal_basis`) of the geometric normal; the hit
-// point, with its section material; the hit's barycentrics and their changes; and its BSDF's
-// parameters.
-public struct ManifoldStep
+// The model of a face step's surface about the hit: its shading normal on the material's front
+// side there (`SurfaceChange`), its geometric normal on that side, the changes of the normal and
+// the alpha along the basis (`orthonormal_basis`) of the geometric normal, and the hit point.
+public struct FaceModel
 {
-    float4 normal;
-    float4 geometric;
+    float3 normal;
+    float3 geometric;
     float4 gradient_t;
     float4 gradient_b;
-    float4 at;
-    float origin_plane;
-    float2 bary;
-    float4 bary_change;
-    BsdfParams p;
+    float3 at;
 }
 
-// A face step as the hit's call hands it on (`face_call`), small so the call keeps little of its
+// A face step as the surface's hit hands it on (`face_call`), small so the call keeps little of its
 // stage's stack: the model's normal with the section material; the hit point with its rounding
 // error; the geometric normal as an octahedral code, the barycentrics, the alpha's changes and the
 // barycentrics' as halves; the normal's changes as halves; and of the BSDF's parameters what
@@ -223,7 +218,8 @@ public struct ManifoldStep
 // film's thickness in full, the rest as halves and the coat's normal as an octahedral code; and
 // in `origin` the coordinate scale and triangle plane a ray origin at the hit takes. What a
 // textured medium reads at the hit goes in the walk's medium word. The step's answer replaces the
-// first word.
+// first word. The step unpacks each part where it uses it (`face_model`, `face_bary`,
+// `face_origin`, `face_bsdf`), to hold none of the others meanwhile.
 public struct FaceCall
 {
     uint4 normal;
@@ -238,38 +234,58 @@ public struct FaceCall
     uint2 origin;
 }
 
-public FaceCall face_call(ManifoldStep c)
+// The face step at a hit on surface `g` of section material `section`, whose model is `change` and
+// whose rays leave from `o`.
+public FaceCall face_call(GSurface g, uint section, SurfaceChange change, SurfaceOrigin o)
 {
-    BsdfParams p = c.p;
+    BsdfParams p = g.bsdf;
     FaceCall f;
-    f.normal = uint4(asuint(c.normal.xyz), asuint(c.at.w));
-    f.at = uint4(asuint(c.at.xyz), asuint(c.geometric.w));
-    f.frame = uint4(oct_encode_snorm16(c.geometric.xyz), as_halves(c.bary), as_halves(float2(c.gradient_t.w, c.gradient_b.w)), as_halves(c.bary_change.xy));
-    f.change = uint4(as_halves(c.gradient_t.xy), as_halves(float2(c.gradient_t.z, c.gradient_b.x)), as_halves(c.gradient_b.yz), as_halves(c.bary_change.zw));
+    f.normal = uint4(asuint(change.normal), section);
+    f.at = uint4(asuint(g.position), asuint(o.error));
+    f.frame = uint4(oct_encode_snorm16(g.geometric_normal), as_halves(change.bary), as_halves(float2(change.alpha_t, change.alpha_b)), as_halves(change.bary_change.xy));
+    f.change = uint4(as_halves(change.normal_t.xy), as_halves(float2(change.normal_t.z, change.normal_b.x)), as_halves(change.normal_b.yz), as_halves(change.bary_change.zw));
     f.lobes = uint4(as_halves(float2(p.metalness, p.specular_weight)), as_halves(float2(p.specular_roughness, p.specular_anisotropy)), asuint(p.specular_ior), p.flags);
     f.coat = uint4(as_halves(float2(p.tangent_angle, p.transmission_weight)), as_halves(float2(p.coat_weight, p.coat_roughness)), asuint(p.coat_ior), as_halves(float2(p.coat_darkening, p.coat_anisotropy)));
     f.colors = uint4(as_halves(p.specular_color.xy), as_halves(float2(p.specular_color.z, p.transmission_color.x)), as_halves(p.transmission_color.yz), as_halves(p.coat_color.xy));
     f.more = uint4(as_halves(float2(p.coat_color.z, p.fuzz_color.x)), as_halves(p.fuzz_color.yz), as_halves(p.base_color.xy), as_halves(float2(p.base_color.z, p.fuzz_weight)));
     f.film = uint4(as_halves(float2(p.coat_tangent_angle, p.fuzz_roughness)), oct_encode_snorm16(p.coat_normal), as_halves(float2(p.thin_film_weight, p.thin_film_ior)), asuint(p.thin_film_thickness));
-    f.origin = uint2(asuint(c.normal.w), asuint(c.origin_plane));
+    f.origin = uint2(asuint(o.scale), asuint(o.plane));
     return f;
 }
 
-public ManifoldStep face_step_of(FaceCall f)
+public FaceModel face_model(FaceCall f)
 {
-    ManifoldStep c;
     float2 alpha = halves(f.frame.z);
     float2 g0 = halves(f.change.x);
     float2 g1 = halves(f.change.y);
     float2 g2 = halves(f.change.z);
-    c.normal = float4(asfloat(f.normal.xyz), asfloat(f.origin.x));
-    c.origin_plane = asfloat(f.origin.y);
-    c.at = float4(asfloat(f.at.xyz), asfloat(f.normal.w));
-    c.geometric = float4(oct_decode_snorm16(f.frame.x), asfloat(f.at.w));
+    FaceModel c;
+    c.normal = asfloat(f.normal.xyz);
+    c.geometric = oct_decode_snorm16(f.frame.x);
     c.gradient_t = float4(g0, g1.x, alpha.x);
     c.gradient_b = float4(g1.y, g2, alpha.y);
-    c.bary = halves(f.frame.y);
-    c.bary_change = float4(halves(f.frame.w), halves(f.change.w));
+    c.at = asfloat(f.at.xyz);
+    return c;
+}
+
+// The barycentrics of the point of the hit's plane that lies `moved` from the hit along the basis
+// of the geometric normal, where the model is `exact` across the hit's triangle.
+public float2 face_bary(FaceCall f, float2 moved, out bool exact)
+{
+    float4 g = float4(halves(f.frame.w), halves(f.change.w));
+    exact = any(g != 0.0);
+    return halves(f.frame.y) + float2(g.x * moved.x + g.y * moved.y, g.z * moved.x + g.w * moved.y);
+}
+
+public SurfaceOrigin face_origin(FaceCall f)
+{
+    SurfaceOrigin o = { asfloat(f.at.w), asfloat(f.origin.y), asfloat(f.origin.x) };
+    return o;
+}
+
+// The parameters `FaceCall` holds of the surface's BSDF, the others zero.
+public BsdfParams face_bsdf(FaceCall f)
+{
     BsdfParams p = BsdfParams();
     float2 a = halves(f.lobes.x);
     float2 b = halves(f.lobes.y);
@@ -311,8 +327,7 @@ public ManifoldStep face_step_of(FaceCall f)
     p.thin_film_weight = t1.x;
     p.thin_film_ior = t1.y;
     p.thin_film_thickness = asfloat(f.film.w);
-    c.p = p;
-    return c;
+    return p;
 }
 
 // The slope of unit microfacet normal `m` about unit normal `n`, which `facet` turns back into `m`.

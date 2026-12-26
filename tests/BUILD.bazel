@@ -76,11 +76,12 @@ area(
 
 area(
     name = "output",
-    slang_deps = ["orr_output"],
+    build_sets_flags = True,
     compile_data = [
         "//crates/orr_output:glare",
         "//crates/orr_output:src/glare_tables.rs",
     ],
+    slang_deps = ["orr_output"],
     deps = [
         "//crates/orr_color",
         "//crates/orr_gpu",
@@ -115,7 +116,6 @@ area(
         "src/render/report/report.js",
         "src/render/report/style.css",
     ],
-    link_deps = ["orr_output"],
     deps = [
         "//crates/orr",
         "//crates/orr_color",
@@ -152,6 +152,7 @@ area(
 
 area(
     name = "shaders",
+    build_sets_flags = True,
     slang_deps = ["orr"],
     deps = [
         "//crates/orr",
@@ -165,6 +166,7 @@ area(
 
 area_test(
     name = "gpu_test",
+    timeout = "eternal",
     srcs = [
         "main.rs",
         "//tests/animation:gpu",
@@ -195,7 +197,6 @@ area_test(
         "//crates/orr_jolt",
     ],
     tags = ["slow"],
-    timeout = "eternal",
     deps = [
         "//crates/orr",
         "//crates/orr_animation",
@@ -235,16 +236,56 @@ area_test(
         kernels = ["//crates/orr"],
     )
     for name, source, root, areas in [
-        ("display", "examples/display/*.rs", "examples/display/main.rs", ["gpu"]),
-        ("edr_reference", "examples/edr_reference.rs", "examples/edr_reference.rs", ["gpu"]),
-        ("frames", "examples/frames.rs", "examples/frames.rs", ["gpu"]),
-        ("gdeflate_load", "benches/gdeflate_load.rs", "benches/gdeflate_load.rs", ["gpu"]),
-        ("page_codec", "benches/page_codec.rs", "benches/page_codec.rs", ["pack"]),
-        ("ray_compile", "examples/ray_compile.rs", "examples/ray_compile.rs", ["gpu"]),
-        ("swapchain", "examples/swapchain/*.rs", "examples/swapchain/main.rs", ["gpu"]),
-        ("synthetic_forest", "benches/synthetic_forest.rs", "benches/synthetic_forest.rs", [
-            "gpu",
-            "scene",
-        ]),
+        (
+            "display",
+            "examples/display/*.rs",
+            "examples/display/main.rs",
+            ["gpu"],
+        ),
+        (
+            "edr_reference",
+            "examples/edr_reference.rs",
+            "examples/edr_reference.rs",
+            ["gpu"],
+        ),
+        (
+            "frames",
+            "examples/frames.rs",
+            "examples/frames.rs",
+            ["gpu"],
+        ),
+        (
+            "gdeflate_load",
+            "benches/gdeflate_load.rs",
+            "benches/gdeflate_load.rs",
+            ["gpu"],
+        ),
+        (
+            "page_codec",
+            "benches/page_codec.rs",
+            "benches/page_codec.rs",
+            ["pack"],
+        ),
+        (
+            "ray_compile",
+            "examples/ray_compile.rs",
+            "examples/ray_compile.rs",
+            ["gpu"],
+        ),
+        (
+            "swapchain",
+            "examples/swapchain/*.rs",
+            "examples/swapchain/main.rs",
+            ["gpu"],
+        ),
+        (
+            "synthetic_forest",
+            "benches/synthetic_forest.rs",
+            "benches/synthetic_forest.rs",
+            [
+                "gpu",
+                "scene",
+            ],
+        ),
     ]
 ]

@@ -21,7 +21,7 @@ use orr_scene::testing::renderer_desc;
 use tests::atmosphere::linked::KERNELS;
 use tests::atmosphere::{dir, earth, foggy};
 use tests::lighting::bed::{
-    BLACK_SPHERE, Bed, EXTENT, Item, MIRROR, Paths, Spec, WHITE_SPHERE, look, pixel_of,
+    BLACK_SPHERE, Bed, Item, MIRROR, Paths, Spec, WHITE_SPHERE, pixel_of, pixel_ray,
 };
 use tests::lighting::{assert_clean, device};
 
@@ -76,19 +76,6 @@ fn bed(atmosphere: &Atmosphere, copies: Vec<Item>) -> Bed {
     }));
     bed.set_pre_exposure(PRE_EXPOSURE);
     bed
-}
-
-/// The unit ray through image point `p`, in pixels from the top left.
-fn pixel_ray(spec: &Spec, p: Vec2) -> DVec3 {
-    let t = (0.5 * spec.fov_y).tan();
-    let aspect = EXTENT[0] as f32 / EXTENT[1] as f32;
-    let ndc = Vec2::new(
-        2.0 * p.x / EXTENT[0] as f32 - 1.0,
-        1.0 - 2.0 * p.y / EXTENT[1] as f32,
-    );
-    (look(spec.eye, spec.target) * Vec3::new(ndc.x * t * aspect, ndc.y * t, -1.0))
-        .normalize()
-        .as_dvec3()
 }
 
 /// Distance from the point `o` along unit `ray` to the sphere of `center` and `radius`.

@@ -13,28 +13,31 @@
 //! `--synthetic`, `--trees N`, `--species N`, `--grass-density D` (blades per m^2),
 //! `--grass-radius M`, `--grass producer|drawn|stored|none` (the grass as clusters a kernel
 //! emits every frame; as blades of [`crate::grass`] drawn from the opaque hook with nothing
-//! stored; as the same blades stored in a batch; or none), `--no-grass-rays` (the grass
-//! is only rastered), `--blade-full M`, `--blade-detail M`,
+//! stored; as the same blades stored in a batch; or none), `--no-grass-rays` (only the
+//! camera sees the grass), `--blade-full M`, `--blade-detail M`,
 //! `--exact-blades N`, `--cast-fade M`, `--cast-range M`, `--chords N`, `--cast-stretch S` (see
 //! [`crate::grass::BladeSettings`]), `--dlss` (ray reconstruction at the render size that
-//! suits the extent), `--parts all|trunk`, `--poses-per-variant N`, `--pose-stride`,
+//! suits the extent), `--upscale quality|balanced|performance` (that render size as a named mode),
+//! `--parts all|trunk`, `--poses-per-variant N`, `--pose-stride`,
 //! `--no-part-animation`, `--rt-range M`, `--animation-range M`, `--directional-lights L,T`,
 //! `--sw-raster-px P`, `--lod0-only`, `--world-km K`, `--world-density N` (trees per km^2
 //! outside the tile), `--particles N`, `--pond-lamps N` (shadowed sphere lights 1 m over the pond
 //! in front of the shore, which light the water's bed and its in-scatter through its surface),
 //! `--no-pond` (no water: the scene holds no solid glass), `--stream-load`, `--no-chain`, `--extent WxH`,
-//! `--partition-sah`, `--group-static` (overlapping grove meshes with identical placements),
-//! `--grove-dag` (cook grove meshes with continuous LOD), `--merge-resident` (share nearby static DAG builds),
+//! `--partition-sah`, `--merge-resident` (share nearby static DAG builds),
 //! `--script NAME` (walk, turn, overview, flythrough, flyout, shore, lakeside), `--script-frames N`,
-//! `--pond-dispersion` (split wavelengths at the pond), `--grove FILE` (repeat for each
-//! static GLB or USD tree, Y up in meters). `--grove-node NAME` selects matching GLB
-//! subtrees or a prim path relative to the USD default prim. Otherwise the GLB scene
-//! or USD stage is one tree. With no `ORR_CONTENT`, Lakeside uses generated
-//! trees for the surrounding forest.
+//! `--pond-dispersion` (split wavelengths at the pond), `--grove FILE` (repeat for each GLB or USD
+//! tree, Y up in meters: its foliage switches to cards and a proxy with distance, and what a
+//! skin moves rigidly sways in the wind). `--grove-node NAME` selects matching GLB subtrees, each a
+//! tree of its own, or a prim path relative to the USD default prim, wherever they stand in the
+//! file. Otherwise the GLB scene or USD stage is one tree, so a file of several variants or levels
+//! of detail needs it, or they all stand in one place. With no `ORR_CONTENT`, Lakeside uses
+//! generated trees for the surrounding forest.
 //! `--exact-frame N` and `--exact-frames K` (the first of the first script's frames whose
 //! passes are timed exactly, with `Renderer::set_exact_timing`, and how many, 3 unless given;
 //! they are not samples), `--stage-passes` (`ViewLighting::stage_passes`: each stage of the path
 //! loop and each froxel kernel in a pass of its own), `--sparse-paths` (`ViewLighting::sparse_paths`),
+//! `--raster` (raster the view in place of tracing its camera rays),
 //! `--update-block N` (`WorldCacheSettings::update_block`), `--ev100 V` (a fixed exposure, so images of two runs compare like with like; the last frame
 //! logs the adapted one to pick it from),
 //! `--froxel-shadowed-lights N`
@@ -59,7 +62,10 @@ use orr::lighting::{
 };
 use orr::math::camera::rh::view;
 use orr::math::{Affine3, DVec3, Mat3, Mat4, UVec2, Vec3};
-use orr::output::{Display, DisplayRequest, Exposure, ScreenshotRequest, ViewOutput};
+use orr::output::{
+    Display, DisplayRequest, Exposure, Reconstruction, ScreenshotRequest, UpscaleMode,
+    UpscaleQuality, ViewOutput,
+};
 use orr::pack::material::{Material, slot};
 use orr::pack::mesh::MeshInfo;
 use orr::pack::model::ModelInfo;
@@ -103,6 +109,8 @@ const MEADOW_SIDE: f32 = 100.0;
 /// The pond: a 200 m square of water around its center, in a basin.
 const POND: [f32; 2] = [160.0, -150.0];
 const POND_SIDE: f32 = 200.0;
+/// Height of the pond's waves over its level, m.
+const WAVES: f32 = 0.04;
 /// A trail along x at this z, kept free of trees, for the walk.
 const TRAIL_Z: f32 = -20.0;
 const EYE_HEIGHT: f32 = 1.7;
@@ -268,6 +276,8 @@ pub struct Settings {
     pub blades: BladeSettings,
     /// Lit views go through DLSS ray reconstruction.
     pub dlss: bool,
+    /// How far below its output a view that goes through it renders.
+    pub upscale: UpscaleQuality,
     pub parts: Parts,
     pub poses_per_variant: u32,
     pub pose_stride: bool,
@@ -289,8 +299,6 @@ pub struct Settings {
     pub grove: Vec<PathBuf>,
     pub grove_node: Option<String>,
     pub partition_sah: bool,
-    pub group_static: bool,
-    pub grove_dag: bool,
     pub merge_resident: bool,
     pub stream_load: bool,
     /// Trees switch to coarser stand-ins with distance, where the packs hold them.
@@ -307,6 +315,8 @@ pub struct Settings {
     pub stage_passes: bool,
     /// `ViewLighting::sparse_paths`.
     pub sparse_paths: bool,
+    /// `ViewLighting::traced_primary` off.
+    pub raster: bool,
     /// `WorldCacheSettings::update_block`.
     pub update_block: u32,
     /// A fixed exposure in place of the automatic one.
@@ -334,6 +344,7 @@ impl Settings {
             grass_rays: true,
             blades: BladeSettings::default(),
             dlss: false,
+            upscale: UpscaleQuality::Auto,
             parts: Parts::All,
             poses_per_variant: 8,
             pose_stride: false,
@@ -352,8 +363,6 @@ impl Settings {
             grove: Vec::new(),
             grove_node: None,
             partition_sah: false,
-            group_static: false,
-            grove_dag: false,
             merge_resident: false,
             stream_load: false,
             chain: true,
@@ -364,6 +373,7 @@ impl Settings {
             exact_frames: 3,
             stage_passes: false,
             sparse_paths: false,
+            raster: false,
             update_block: WorldCacheSettings::default().update_block,
             ev100: None,
             froxel_shadowed_lights: MediaSettings::default().froxel_shadowed_lights,
@@ -407,6 +417,14 @@ impl Settings {
                 "--chords" => s.blades.chords = number(value()) as u32,
                 "--cast-stretch" => s.blades.cast_stretch = number(value()),
                 "--dlss" => s.dlss = true,
+                "--upscale" => {
+                    s.upscale = UpscaleQuality::Fixed(match value() {
+                        "quality" => UpscaleMode::Quality,
+                        "balanced" => UpscaleMode::Balanced,
+                        "performance" => UpscaleMode::Performance,
+                        v => panic!("--upscale quality|balanced|performance, not {v}"),
+                    });
+                }
                 "--parts" => {
                     s.parts = match value() {
                         "all" => Parts::All,
@@ -436,8 +454,6 @@ impl Settings {
                 "--grove-node" => s.grove_node = Some(value().to_owned()),
                 "--partition-sah" => s.partition_sah = true,
                 "--merge-resident" => s.merge_resident = true,
-                "--grove-dag" => s.grove_dag = true,
-                "--group-static" => s.group_static = true,
                 "--stream-load" => s.stream_load = true,
                 "--no-chain" => s.chain = false,
                 "--extent" => s.extent = crate::parse_extent(value()),
@@ -447,6 +463,7 @@ impl Settings {
                 "--exact-frames" => s.exact_frames = number(value()) as u64,
                 "--stage-passes" => s.stage_passes = true,
                 "--sparse-paths" => s.sparse_paths = true,
+                "--raster" => s.raster = true,
                 "--update-block" => s.update_block = number(value()) as u32,
                 "--ev100" => s.ev100 = Some(number(value())),
                 "--froxel-shadowed-lights" => {
@@ -659,7 +676,7 @@ fn tree(species: u32, variant: u32) -> orr_cook::MeshInput {
 
 /// The pack every run cooks in process: the moon's albedo and, with `--synthetic`,
 /// the stand-in trees under their leaf mask.
-fn cook(settings: &Settings) -> (Arc<[u8]>, Vec<AssetId>) {
+fn cook(settings: &Settings) -> Arc<[u8]> {
     let started = Instant::now();
     let dir = std::env::temp_dir().join(format!("orr-dense-vegetation-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -750,7 +767,6 @@ fn cook(settings: &Settings) -> (Arc<[u8]>, Vec<AssetId>) {
     if settings.scripts.contains(&Script::Lakeside) {
         lakeside::rocks(&dir, &mut assets);
     }
-    let layouts = lakeside::grove_assets(settings, &dir, &mut assets);
     let manifest = Manifest {
         archives: vec![ArchiveSpec::new(Target::Memory, assets)],
     };
@@ -764,7 +780,7 @@ fn cook(settings: &Settings) -> (Arc<[u8]>, Vec<AssetId>) {
         pack.len() as f64 / 1e6,
         started.elapsed().as_secs_f64()
     );
-    (pack, layouts)
+    pack
 }
 
 /// The cooked archives: every `.orr` file in `$ORR_CONTENT/cooked`.
@@ -863,13 +879,31 @@ fn tree_parts(archive: &Archive, name: &str) -> Option<(u32, Vec<sway::Joint>)> 
 
 // --- Terrain ------------------------------------------------------------------------------
 
-/// Ground height at (x, z): rolling hills with a basin under the pond.
+/// The hills at (x, z) without their smallest bumps, with a basin under the pond.
+fn hills(x: f32, z: f32) -> f32 {
+    let (dx, dz) = (x - POND[0], z - POND[1]);
+    4.0 * (0.011 * x).sin() * (0.009 * z).cos() + 1.5 * (0.031 * x + 0.02 * z).sin()
+        - 3.0 * (-(dx * dx + dz * dz) / (2.0 * 70.0 * 70.0)).exp()
+}
+
+/// Ground height at (x, z): rolling hills, raised to a bank wherever they fall below the pond's
+/// water around it.
 fn ground(x: f32, z: f32) -> f32 {
     let (dx, dz) = (x - POND[0], z - POND[1]);
-    4.0 * (0.011 * x).sin() * (0.009 * z).cos()
-        + 1.5 * (0.031 * x + 0.02 * z).sin()
-        + 0.4 * (0.13 * x).sin() * (0.11 * z).cos()
-        - 3.0 * (-(dx * dx + dz * dz) / (2.0 * 70.0 * 70.0)).exp()
+    let turn = dz.atan2(dx);
+    // From the middle, along a shore that is no circle.
+    let out = dx.hypot(dz) + 4.0 * (3.0 * turn + 1.0).sin() + 2.0 * (7.0 * turn).sin();
+    let bank = smoothstep(60.0, 95.0, out) * (1.0 - smoothstep(150.0, 280.0, out));
+    let h = hills(x, z);
+    h + bank * (water_level() + BANK - h).max(0.0) + 0.4 * (0.13 * x).sin() * (0.11 * z).cos()
+}
+
+/// Height of the pond's lowest bank over its water, m, before the ground's bumps.
+const BANK: f32 = 0.9;
+
+fn smoothstep(lo: f32, hi: f32, v: f32) -> f32 {
+    let t = ((v - lo) / (hi - lo)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 /// Height of the atmosphere's ground plane, m: below the lowest [`ground`] can reach, 4 + 1.5 +
@@ -878,19 +912,21 @@ const AIR_FLOOR: f64 = -9.0;
 
 /// The water's level: over the basin's floor.
 fn water_level() -> f32 {
-    ground(POND[0], POND[1]) + 1.8
+    hills(POND[0], POND[1]) + 1.5
 }
 
 fn inside(p: [f32; 2], corner: [f32; 2], side: f32, margin: f32) -> bool {
     (0..2).all(|i| p[i] > corner[i] - margin && p[i] < corner[i] + side + margin)
 }
 
-/// Whether a tree may stand at (x, z): not on the trail, in the meadow or in the pond.
+/// Whether a tree may stand at (x, z): not on the trail, in the meadow, on the pond's near shores
+/// or in its water.
 fn plantable(x: f32, z: f32) -> bool {
     let pond = [POND[0] - POND_SIDE / 2.0, POND[1] - POND_SIDE / 2.0];
     (z - TRAIL_Z).abs() > 2.5
         && !inside([x, z], MEADOW, MEADOW_SIDE, 3.0)
         && !inside([x, z], pond, POND_SIDE, -20.0)
+        && !(inside([x, z], pond, POND_SIDE, 0.0) && ground(x, z) < water_level() + 0.3)
 }
 
 // --- Directional lights --------------------------------------------------------------------
@@ -943,6 +979,7 @@ struct DenseVegetation {
     field: GpuPtr<Field>,
     water: Option<Slab>,
     poses: Vec<Poses>,
+    grove_sway: Option<lakeside::Sway>,
     kernels: Kernels,
     glow: MeshPipeline,
     stream_pack: Option<PackSource>,
@@ -1075,10 +1112,18 @@ impl DenseVegetation {
     /// Cooks and mounts the content, then creates the scene and sets its entries in one
     /// frame.
     fn load(renderer: &mut Renderer, gpu: &Device, settings: &Settings) -> Self {
-        let (extras, layouts) = cook(settings);
+        let extras = cook(settings);
         let (extras_mount, mut frame) = mount(renderer, PackSource::Memory(Arc::clone(&extras)), 0);
         let archive = Archive::from_memory(Arc::clone(&extras)).expect("extras pack");
-        let grove = lakeside::trees(renderer, extras_mount, &archive, &layouts);
+        let grove = lakeside::cook_grove(settings).map_or_else(Vec::new, |path| {
+            let pack = Archive::open(&path).expect("grove pack");
+            let (m, f) = mount(renderer, PackSource::File(path), frame);
+            frame = f;
+            if settings.chain {
+                lakeside::set_chains(renderer, m, &pack);
+            }
+            lakeside::trees(renderer, m, &pack)
+        });
         // Tree archives: the extras pack itself, or every cooked archive.
         let mut archives: Vec<(MountId, Archive, PackSource)> = Vec::new();
         if settings.synthetic {
@@ -1189,7 +1234,7 @@ impl DenseVegetation {
             patch_size: TILE_PATCH,
             corner: [POND[0] - POND_SIDE / 2.0, POND[1] - POND_SIDE / 2.0],
             level: water_level(),
-            amplitude: 0.04,
+            amplitude: WAVES,
         });
 
         let mut stands = plant(settings, trees.len(), &|x, z| {
@@ -1332,11 +1377,14 @@ impl DenseVegetation {
             )
         };
         let mut poses = Vec::new();
+        let mut grove_sway = None;
         {
             let mut w = f.scene(scene).expect("scene writer");
             if lakeside {
-                lakeside::plant_grove(&mut w, &grove, &imported, settings.rt_range);
-                lakeside::scatter(&mut w, &heights, &stones, settings.rt_range);
+                if !grove.is_empty() {
+                    grove_sway = Some(lakeside::plant_grove(&mut w, &grove, &imported, settings));
+                }
+                lakeside::scatter(&mut w, &heights, &stones, settings);
             }
             let world = w
                 .create_transform_group(&TransformGroupDesc {
@@ -1509,18 +1557,19 @@ impl DenseVegetation {
                 .expect("particles");
             }
 
-            // The lamps stand 4 m apart along the shore script's first view, from where the bed
-            // first lies 0.3 m under the water: its shore rises over 1 m above the water for
-            // 40 m in front of the eye.
+            // The lamps stand 4 m apart along the shore script's first view, closer where that
+            // would take them past the far shore, over a bed at least 0.3 m under the water: the
+            // shores rise over 1 m above it.
             let (eye, ahead) = Script::Shore.camera(&heights, 0.0);
             let along = (ahead - eye).with_y(0.0).normalize();
             let at = |d: f32| eye + along * d;
-            let wet = (0..1000)
-                .map(|i| i as f32 * 0.5)
-                .find(|&d| heights.at(at(d).x, at(d).z) < water_level() - 0.3)
-                .expect("the shore's view reaches the pond");
+            let wet = |d: &f32| heights.at(at(*d).x, at(*d).z) < water_level() - 0.3;
+            let mut steps = (0..1000).map(|i| i as f32 * 0.5).skip_while(|d| !wet(d));
+            let near = steps.next().expect("the shore's view reaches the pond");
+            let far = steps.take_while(wet).last().unwrap_or(near);
+            let apart = ((far - near) / settings.pond_lamps as f32).min(4.0);
             for i in 0..settings.pond_lamps {
-                let p = at(wet + 4.0 * i as f32);
+                let p = at(near + apart * i as f32);
                 w.add_light(&Light::Sphere {
                     position: DVec3::new(
                         f64::from(p.x),
@@ -1606,6 +1655,7 @@ impl DenseVegetation {
             field: GpuPtr::NULL,
             water,
             poses,
+            grove_sway,
             kernels,
             glow,
             stream_pack: settings.stream_load.then_some(stream_pack).flatten(),
@@ -1660,6 +1710,9 @@ impl DenseVegetation {
                 root,
                 [clusters.div_ceil(64), 1, 1],
             );
+        }
+        if let Some(g) = &self.grove_sway {
+            g.record(c);
         }
         for p in self.poses.iter().filter(|p| p.group != TransformGroupId(0)) {
             let root = c
@@ -1754,6 +1807,8 @@ pub struct Run {
 #[derive(Clone)]
 pub struct Sample {
     pub stats: FrameStats,
+    /// When the frame began, past its wait for the frames in flight.
+    pub began: Instant,
     pub lighting: Option<LightingStats>,
     pub media: Option<MediaStats>,
     /// `RasterView::counts`.
@@ -1821,7 +1876,7 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
 
     let frames_per_script = options.frames.or(settings.script_frames);
     let mut collected: Vec<(Script, Vec<Sample>)> = Vec::new();
-    let mut frame_ids: Vec<(u64, usize)> = Vec::new();
+    let mut frame_ids: Vec<(u64, usize, Instant)> = Vec::new();
     let exact_frames = settings
         .exact_frame
         .map_or(0..0, |f| f..f + settings.exact_frames);
@@ -1946,6 +2001,7 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
                     display: display.as_mut(),
                 })
                 .expect("begin frame");
+            let began = Instant::now();
             let id = f.id();
             let point = 'frame: {
                 let (view_target, extent) = match (&headless_target, f.display()) {
@@ -1990,6 +2046,7 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
                     exposure: settings
                         .ev100
                         .map_or_else(Exposure::default, |ev100| Exposure::Manual { ev100 }),
+                    reconstruction: Reconstruction::Upscale(settings.upscale),
                     ..ViewOutput::default()
                 };
                 let lit = LitView {
@@ -2013,6 +2070,7 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
                     },
                     stage_passes: settings.stage_passes,
                     sparse_paths: settings.sparse_paths,
+                    traced_primary: !settings.raster,
                     ..ViewLighting::default()
                 };
                 f.prepare_view(&lit, &lighting, &output)
@@ -2075,7 +2133,7 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
                 match (counting, timed) {
                     (true, _) => {}
                     (false, true) => exact_ids.push(id),
-                    (false, false) => frame_ids.push((id, si)),
+                    (false, false) => frame_ids.push((id, si, began)),
                 }
                 f.end().expect("end frame")
             };
@@ -2166,6 +2224,13 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
         .filter(|_| options.headless)
         .and_then(|(id, _)| renderer.screenshots(scene.history, id).pop())
         .map(|shot| Capture::from_screenshot(&shot));
+    if let Some(arena) = renderer.view_arena_report(scene.history) {
+        log::info!(
+            "view targets take {:.1} MiB, {:.1} MiB unaliased",
+            arena.bytes as f64 / f64::from(1 << 20),
+            arena.unaliased_bytes as f64 / f64::from(1 << 20),
+        );
+    }
     let memory = gpu.memory_report();
     let run = Run {
         capture,
@@ -2204,17 +2269,18 @@ fn take_sample(
     scene: &DenseVegetation,
     readback: &Allocation<[u32; COUNTS]>,
     slots: u64,
-    ids: &mut Vec<(u64, usize)>,
+    ids: &mut Vec<(u64, usize, Instant)>,
     collected: &mut [(Script, Vec<Sample>)],
 ) {
     let stats = renderer.stats();
-    let Some(k) = ids.iter().position(|&(id, _)| id == stats.frame) else {
+    let Some(k) = ids.iter().position(|&(id, ..)| id == stats.frame) else {
         return;
     };
-    let (id, script) = ids.remove(k);
+    let (id, script, began) = ids.remove(k);
     let counts = readback.as_slice().expect("counts readback")[(id % slots) as usize];
     collected[script].1.push(Sample {
         stats: stats.clone(),
+        began,
         lighting: renderer.lighting_stats(scene.scene, id),
         media: renderer.media_stats(scene.history, id),
         counts,
@@ -2253,4 +2319,24 @@ fn take_counters(
 /// The samples of a script past its warm-up.
 pub fn settled(samples: &[Sample]) -> &[Sample] {
     &samples[(WARM_UP as usize).min(samples.len().saturating_sub(1))..]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn land_holds_the_pond_along_the_whole_edge_of_its_water() {
+        let half = POND_SIDE / 2.0;
+        for i in 0..=POND_SIDE as u32 {
+            let t = i as f32 - half;
+            for (x, z) in [(t, -half), (t, half), (-half, t), (half, t)] {
+                let over = ground(POND[0] + x, POND[1] + z) - water_level();
+                assert!(
+                    over > WAVES,
+                    "{over} m over the water at {x}, {z} from its middle"
+                );
+            }
+        }
+    }
 }

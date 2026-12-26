@@ -26,13 +26,13 @@ pub(crate) fn build(dir: &Path, out: &Path) -> Result<(), Error> {
 }
 
 fn abi(dir: &Path, out: &Path) -> Result<(), Error> {
-    Build::new()?
+    Build::new()
         .kernels(dir.join("kernels"))
         .prefix("shaders_abi")
         .out_dir(out.join("abi"))
         .fp_precise(true)
         .compile()?;
-    Build::new()?
+    Build::new()
         .kernels(dir.join("asserts"))
         .prefix("shaders_abi")
         .out_dir(out.join("abi-asserts"))
@@ -41,7 +41,7 @@ fn abi(dir: &Path, out: &Path) -> Result<(), Error> {
 }
 
 fn corpus(dir: &Path, out: &Path) -> Result<(), Error> {
-    Build::new()?
+    Build::new()
         .kernels(dir)
         .prefix("shaders_corpus")
         .out_dir(out)
@@ -72,9 +72,6 @@ const LINKS: [Link; 6] = [
     (LinkPoint::Medium, "air", "air", "Air"),
 ];
 
-/// A large surface linked into orr's own kernels.
-const ORR_SURFACE: [Link; 1] = [(LinkPoint::Surface, "strata", "strata", "Strata")];
-
 /// The points orr's own kernels declare.
 const ORR_LINKS: [Link; 2] = [
     (LinkPoint::Environment, "dome", "dome", "Dome"),
@@ -82,7 +79,7 @@ const ORR_LINKS: [Link; 2] = [
 ];
 
 fn renderer(src: &Path, out: &Path) -> Result<Output, Error> {
-    Build::new()?
+    Build::new()
         .kernels(src)
         .prefix("shaders_link")
         .include(src)
@@ -101,7 +98,7 @@ fn consumer(
     links
         .iter()
         .fold(
-            Build::new()?
+            Build::new()
                 .roots(roots)
                 .include(modules)
                 .link_points(link_points)
@@ -151,7 +148,7 @@ fn edited_orr(roots: &str, src: &Path, out: &Path) -> Result<Output, Error> {
         }
     });
     let scene = env::var("DEP_ORR_TYPES").expect("orr's type map");
-    Build::new()?
+    Build::new()
         .kernels(src)
         .prefix("orr_lighting")
         .roots(&others.join(";"))
@@ -229,13 +226,6 @@ fn link(dir: &Path, out: &Path) -> Result<(), Error> {
         &consumer_dir,
         &ORR_LINKS,
     )?;
-    consumer(
-        &orr_roots,
-        &orr_points,
-        &out.join("orr-strata"),
-        &consumer_dir,
-        &ORR_SURFACE,
-    )?;
     let edited = edited_orr(
         &orr_roots,
         &out.join("edited-orr-src"),
@@ -251,7 +241,7 @@ fn link(dir: &Path, out: &Path) -> Result<(), Error> {
     LINKS
         .iter()
         .fold(
-            CpuLibrary::new()?
+            CpuLibrary::new()
                 .source(dir.join("cpu/calls.slang"))
                 .include(&src)
                 .include(&consumer_dir)

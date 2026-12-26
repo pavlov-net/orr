@@ -28,10 +28,10 @@ no legacy raster path carried along.
 
 ## Highlights
 
-- **Geometry:** Cluster LOD DAGs, two-pass HZB occlusion culling, hybrid mesh-shader and compute
-  visibility rasterization, cluster acceleration structures and partitioned TLAS, opacity
-  micromaps, GPU skinning, skeletal animation (`orr_animation`), Catmull-Clark subdivision, linear
-  swept sphere strands, projected decals, and large-world origin rebasing.
+- **Geometry:** Cluster LOD DAGs, traced camera rays into a visibility buffer, cluster acceleration
+  structures and partitioned TLAS, opacity micromaps, GPU skinning, skeletal animation
+  (`orr_animation`), Catmull-Clark subdivision, linear swept sphere strands, projected decals, and
+  large-world origin rebasing.
 - **Physics:** Rigid bodies, joints, and collision shapes cooked from USD and simulated with
   [Jolt](https://github.com/jrouwe/JoltPhysics), cloth made in code, and cooked hair simulated on
   the GPU, with blended poses and motion vectors (`orr_jolt`).

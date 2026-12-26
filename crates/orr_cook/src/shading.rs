@@ -68,12 +68,15 @@
 //! front's input on the front of two-sided geometry and the other on the back, so such a
 //! material maps once per [`Face`], the back as a material of its own, as a
 //! `backsurfaceshader` does; the boolean form is true on the face that would take `in1`. Any
-//! other node fails the import, naming it, as does a connection cycle. A `geompropvalue` on a
-//! coordinate whose property no uv set holds reads its `default` at every point, as an
-//! unconnected `place2d` reads 0, 0. Textures go to the material's slots. OpenPBR's interior
-//! medium is homogeneous and its parameters vary by uv, so a texture of `transmission_depth`,
-//! `transmission_scatter`, `transmission_scatter_anisotropy`, dispersion or `transmission_color`
-//! under a depth above 0 reads where a path enters the medium.
+//! other node fails the import, naming it, as does a connection cycle. A primvar reader or
+//! `geompropvalue` on a coordinate gives a primvar constant over the mesh, or its `fallback` or
+//! `default` where the mesh has none, at every point, as an unconnected `place2d` reads 0, 0. A
+//! primvar that varies over the mesh and is neither uv set takes the place of one the material
+//! doesn't read ([`settle_uv_sets`]); more than the two sets hold fail the import. Textures go to
+//! the material's slots. OpenPBR's interior medium is homogeneous and its parameters vary by uv,
+//! so a texture of `transmission_depth`, `transmission_scatter`,
+//! `transmission_scatter_anisotropy`, dispersion or `transmission_color` under a depth above 0
+//! reads where a path enters the medium.
 //! A texture value multiplies the field, which takes the reader's scale
 //! (`UsdUVTexture` `scale`; 1 otherwise); a bias folds scale and bias into the texels
 //! ([`TexRef::remap`]) and leaves the field 1, or for a color what each channel reaches past 1.
@@ -292,37 +295,101 @@ pub(crate) fn through<'n>(net: &'n Network, mut input: &'n Input) -> &'n Input {
 impl Network {
     /// The primvars the network's readers name.
     pub(crate) fn primvar_reads(&self) -> Vec<String> {
-        let mut names: Vec<String> = self
-            .nodes
-            .iter()
-            .filter_map(|n| match n.kind.as_str() {
-                "geomcolor" => (color_index(n) == 0.0).then(|| DISPLAY_COLOR.to_string()),
-                "geompropvalue" => text_of(n, "geomprop"),
-                k if k.starts_with("UsdPrimvarReader_") => text_of(n, "varname"),
-                _ => None,
-            })
-            .collect();
+        let mut names: Vec<String> = self.nodes.iter().filter_map(|n| self.read_by(n)).collect();
         names.sort_unstable();
         names.dedup();
         names
+    }
+
+    /// Those of [`Self::primvar_reads`] whose readers give texture coordinates.
+    pub(crate) fn coordinate_reads(&self) -> impl Iterator<Item = String> {
+        let two = |n: &&Node| match n.kind.as_str() {
+            "geompropvalue" => n.ty == "vector2",
+            k => k == "UsdPrimvarReader_float2",
+        };
+        self.nodes
+            .iter()
+            .filter(two)
+            .filter_map(|n| self.read_by(n))
+    }
+
+    /// The primvar reader `n` names.
+    fn read_by(&self, n: &Node) -> Option<String> {
+        let input = match n.kind.as_str() {
+            "geomcolor" => {
+                return (color_index(n) == 0.0).then(|| DISPLAY_COLOR.to_string());
+            }
+            "geompropvalue" => "geomprop",
+            k if k.starts_with("UsdPrimvarReader_") => "varname",
+            _ => return None,
+        };
+        match through(self, n.inputs.get(input)?) {
+            Input::Text(t) if !t.is_empty() => Some(t.clone()),
+            _ => None,
+        }
     }
 }
 
 /// The primvar `geomcolor` reads at index 0.
 const DISPLAY_COLOR: &str = "displayColor";
 
+/// A [`TexRef::uv_set`] of this and more stands for a primvar outside the uv sets, the one of
+/// that place in [`Host::reads`], until [`settle_uv_sets`] gives it a set.
+const EXTRA_SETS: usize = 2;
+
+/// Gives each primvar that the textures of `sides` read as coordinates outside the uv sets one of
+/// the two sets, the second first, that neither `sides` nor `used` reads, and returns those left
+/// without one, whose readers read set 0. `sides` are the faces of one surface, which share its
+/// mesh's sets, `reads` is their [`Host::reads`], and `sets` holds the primvar of each set, which
+/// this updates.
+pub(crate) fn settle_uv_sets(
+    sides: &mut [&mut MaterialTextures],
+    reads: &[(String, Primvar)],
+    mut used: [bool; 2],
+    sets: &mut Vec<String>,
+) -> Vec<String> {
+    let mut extra = BTreeMap::new();
+    for t in &*sides {
+        // A displacement across the surface follows its texture's set, though it reads one point.
+        let across = [slot::DISPLACEMENT_U, slot::DISPLACEMENT_V];
+        let across = across.map(|s| t.more.get(&s).and_then(Option::as_ref));
+        let moves = across.iter().any(Option::is_some);
+        let moves = t.displacement.iter().filter(|_| moves);
+        let read = t.refs().filter(|r| !is_fixed(&r.uv));
+        for r in read.chain(across.into_iter().flatten()).chain(moves) {
+            let set = usize::from(r.uv_set);
+            if set >= EXTRA_SETS {
+                extra.insert(set, None);
+            } else {
+                used[set] = true;
+            }
+        }
+    }
+    let name = |extra: usize| reads[extra - EXTRA_SETS].0.clone();
+    let free = [1, 0].into_iter().filter(|&s| !used[s]);
+    for ((&e, to), set) in extra.iter_mut().zip(free) {
+        *to = Some(set as u8);
+        if set == sets.len() {
+            sets.push(name(e));
+        } else {
+            sets[set] = name(e);
+        }
+    }
+    for r in sides.iter_mut().flat_map(|t| t.refs_mut()) {
+        let set = usize::from(r.uv_set);
+        if set >= EXTRA_SETS {
+            r.uv_set = extra.get(&set).copied().flatten().unwrap_or(0);
+        }
+    }
+    let left = extra.iter().filter(|(_, to)| to.is_none());
+    left.map(|(&e, _)| name(e)).collect()
+}
+
 /// The `index` of `geomcolor` node `n`, a uniform input.
 fn color_index(n: &Node) -> f32 {
     match n.inputs.get("index") {
         Some(Input::Value(v, _)) => v[0],
         _ => 0.0,
-    }
-}
-
-fn text_of(n: &Node, input: &str) -> Option<String> {
-    match n.inputs.get(input) {
-        Some(Input::Text(t)) if !t.is_empty() => Some(t.clone()),
-        _ => None,
     }
 }
 
@@ -340,6 +407,18 @@ pub(crate) enum Primvar {
         scale: f32,
     },
     Missing,
+}
+
+impl Primvar {
+    /// Whether its values are wide enough for texture coordinates.
+    pub(crate) fn holds_uvs(&self) -> bool {
+        match self {
+            Primvar::Uv(_) => true,
+            Primvar::Constant(v) => v.len() >= 2,
+            Primvar::Varying { width, .. } => *width >= 2,
+            Primvar::Missing => false,
+        }
+    }
 }
 
 /// A primvar a material reads through the vertex color stream.
@@ -427,8 +506,6 @@ pub(crate) fn fold_stream_scales(m: &mut Material, reads: &[VertexRead]) {
 pub(crate) struct Host<'a> {
     /// The scene's length unit, which displacements are lengths of.
     pub(crate) meters_per_unit: f64,
-    /// The mesh primvar of each uv set, which geometric properties name.
-    pub(crate) primvars: &'a [&'a str],
     /// What the mesh holds for each primvar of [`Network::primvar_reads`].
     pub(crate) reads: &'a [(String, Primvar)],
     /// No mesh is at hand to ask: `geomcolor` reads whatever the vertex color stream holds.
@@ -649,6 +726,11 @@ fn input_slot(input: &str) -> Option<usize> {
 /// The coordinate `at`, wherever on the mesh it is read.
 fn fixed(at: DVec2) -> DAffine2 {
     DAffine2::from_cols(DVec2::ZERO, DVec2::ZERO, at)
+}
+
+/// Whether a slot reads one coordinate everywhere through its [`slot_transform`] `t`.
+fn is_fixed(t: &[f32; 6]) -> bool {
+    [t[0], t[1], t[3], t[4]] == [-1.0, 0.0, 0.0, -1.0]
 }
 
 /// `t`, between MaterialX coordinates, in `Material::uv_transforms` form, between uvs with the
@@ -1383,11 +1465,6 @@ impl Mapper<'_, '_> {
         read.map_or(Primvar::Missing, |r| r.1.clone())
     }
 
-    /// What the mesh holds for the primvar of reader `n`.
-    fn fetch(&self, n: usize) -> Primvar {
-        self.held(self.text(n, "varname").unwrap_or_default())
-    }
-
     /// The value of primvar `name` to reader `n`, whose input `missing` stands in where the mesh
     /// holds none.
     fn primvar_value(&mut self, n: usize, name: &str, missing: &str) -> Result<Value, String> {
@@ -1489,7 +1566,7 @@ impl Mapper<'_, '_> {
             None => (self.no_file(n), None, Unit::Unstated),
             Some(_) => return Err(format!("{}: file is not a filename", self.node(n).name)),
         };
-        let node = self.node(n);
+        let node = &self.net.nodes[n];
         let wrap = |mode: Option<&str>| match mode {
             None | Some("periodic") => Ok(Wrap::Repeat),
             Some("clamp") => Ok(Wrap::Clamp),
@@ -1619,7 +1696,8 @@ impl Mapper<'_, '_> {
         (self.host.add)(ImageFile::unread(name, "it names no file".into()))
     }
 
-    /// A texture of `rgb`, for a constant input read through a slot.
+    /// A texture of `rgb`, for a constant input read through a slot. It reads one point, and so no
+    /// uv set.
     fn solid(&mut self, rgb: [f32; 3]) -> Tex {
         Tex {
             image: (self.host.add)(solid_image(rgb)),
@@ -1632,7 +1710,7 @@ impl Mapper<'_, '_> {
             filter: 0,
             outside: [0.0; 4],
             missing: [0.0; 4],
-            uv: DAffine2::IDENTITY,
+            uv: fixed(DVec2::ZERO),
             scale: [1.0; 4],
             bias: [0.0; 4],
             unit: Unit::Unstated,
@@ -1641,7 +1719,7 @@ impl Mapper<'_, '_> {
 
     /// The uv set and transform coordinate input `name` of `n` gives; `unset` when unauthored.
     fn texcoord(
-        &self,
+        &mut self,
         n: usize,
         name: &str,
         unset: (u8, DAffine2),
@@ -1653,12 +1731,45 @@ impl Mapper<'_, '_> {
         }
     }
 
+    /// The uv set and transform that give reader `n` primvar `name` as coordinates, or `None`
+    /// where the mesh holds no such primvar of two numbers or more.
+    fn primvar_coordinates(
+        &mut self,
+        n: usize,
+        name: &str,
+    ) -> Result<Option<(u8, DAffine2)>, String> {
+        let Some(k) = self.host.reads.iter().position(|r| r.0 == name) else {
+            return Ok(None);
+        };
+        let held = &self.host.reads[k].1;
+        if !held.holds_uvs() {
+            if *held != Primvar::Missing {
+                self.warnings.push(format!(
+                    "{}: {name} is one number wide, not a texture coordinate, so its default \
+                     stands in for it",
+                    self.net.nodes[n].name
+                ));
+            }
+            return Ok(None);
+        }
+        Ok(Some(match held {
+            Primvar::Uv(set) => (*set, DAffine2::IDENTITY),
+            Primvar::Constant(v) => (0, fixed(point2(v))),
+            Primvar::Missing => return Ok(None),
+            Primvar::Varying { .. } => {
+                let set = u8::try_from(EXTRA_SETS + k)
+                    .map_err(|_| format!("{}: too many primvars", self.node(n).name))?;
+                (set, DAffine2::IDENTITY)
+            }
+        }))
+    }
+
     /// The uv set and transform a texture-coordinate node gives.
-    fn coordinates(&self, mut n: usize) -> Result<(u8, DAffine2), String> {
+    fn coordinates(&mut self, mut n: usize) -> Result<(u8, DAffine2), String> {
         // The transforms walked so far, of the coordinates the next node gives.
         let mut outer = DAffine2::IDENTITY;
         loop {
-            let node = self.node(n);
+            let node = &self.net.nodes[n];
             let (transform, input, unset) = match node.kind.as_str() {
                 "texcoord" => {
                     return match self.float(n, "index", 0.0)? {
@@ -1671,36 +1782,24 @@ impl Mapper<'_, '_> {
                     };
                 }
                 "geompropvalue" => {
-                    let name = self.text(n, "geomprop").unwrap_or_default();
-                    let set = self
-                        .host
-                        .primvars
-                        .iter()
-                        .position(|p| *p == name)
-                        .map(|s| s as u8)
-                        .or_else(|| (name == "UV0").then_some(0))
-                        .or_else(|| self.net.uv_sets.get(name).copied())
-                        .filter(|s| *s < 2);
-                    match set {
-                        Some(s) => return Ok((s, outer)),
-                        None => (DAffine2::IDENTITY, "default", (0, fixed(DVec2::ZERO))),
+                    let name = self.text(n, "geomprop").unwrap_or_default().to_string();
+                    if let Some((set, uv)) = self.primvar_coordinates(n, &name)? {
+                        return Ok((set, outer * uv));
                     }
+                    let named = (name == "UV0").then_some(0);
+                    let named = named.or_else(|| self.net.uv_sets.get(&name).copied());
+                    if let Some(set) = named.filter(|s| *s < 2) {
+                        return Ok((set, outer));
+                    }
+                    (DAffine2::IDENTITY, "default", (0, fixed(DVec2::ZERO)))
                 }
                 "UsdPrimvarReader_float2" => {
-                    return match self.fetch(n) {
-                        Primvar::Uv(set) => Ok((set, outer)),
-                        Primvar::Constant(v) => Ok((0, outer * fixed(point2(&v)))),
-                        Primvar::Missing => {
-                            let fallback = self.vec2(n, "fallback", DVec2::ZERO)?;
-                            Ok((0, outer * fixed(fallback)))
-                        }
-                        Primvar::Varying { .. } => Err(format!(
-                            "{}: reads {}; the mesh uv sets are {}",
-                            node.name,
-                            self.text(n, "varname").unwrap_or_default(),
-                            self.host.primvars.join(", "),
-                        )),
+                    let name = self.text(n, "varname").unwrap_or_default().to_string();
+                    let (set, uv) = match self.primvar_coordinates(n, &name)? {
+                        Some(held) => held,
+                        None => (0, fixed(self.vec2(n, "fallback", DVec2::ZERO)?)),
                     };
+                    return Ok((set, outer * uv));
                 }
                 "place2d" => {
                     let pivot = self.vec2(n, "pivot", DVec2::ZERO)?;

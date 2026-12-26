@@ -49,6 +49,7 @@ unsafe extern "C" {
         error_len: c_int,
     ) -> *mut Osd;
     fn orr_osd_free(osd: *mut Osd);
+    safe fn orr_osd_version() -> c_int;
     fn orr_osd_table(osd: *const Osd, table: c_int, data: *mut *const c_void) -> c_int;
     #[cfg(test)]
     fn orr_osd_limit(
@@ -195,6 +196,11 @@ impl Drop for Handle {
         // SAFETY: the handle came from the shim and is freed once.
         unsafe { orr_osd_free(self.0) }
     }
+}
+
+/// OpenSubdiv's release, for cook keys.
+pub(crate) fn release() -> String {
+    format!("OpenSubdiv {}", orr_osd_version())
 }
 
 impl Handle {

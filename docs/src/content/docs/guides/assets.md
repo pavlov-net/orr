@@ -56,6 +56,10 @@ orr_cook::cook(&manifest, &CookOptions::default()).expect("cook assets");
   `BasisCurves`, which each model holds as its groom). UsdPhysics rigid bodies,
   colliders, and joints cook to [`PhysicsInfo`](/rust/orr_pack/physics/) entries, which
   [`orr_jolt`](/rust/orr_jolt/) simulates with Jolt.
+
+  glTF and USD files can also hold captures as [Gaussian splats](/guides/scenes/#gaussian-splats),
+  glTF's as `KHR_gaussian_splatting` and USD's as `ParticleField3DGaussianSplat`. orr_cook doesn't read
+  the `.ply` files that captures often come in, so convert them first, with `gltfpack` for example.
 - `Source::Texture { path, settings }`: PNG, JPEG, WebP, Radiance HDR, OpenEXR, KTX2, or DDS
   (including environment maps).
 - `Source::MaterialX { path, material, textures }`: `.mtlx` materials.
@@ -88,6 +92,27 @@ Build, inspect, and verify packs from the command line:
 cargo run --release -p orr_cook -- build assets/manifest.toml
 cargo run --release -p orr_cook -- inspect assets/out/world.orr
 cargo run --release -p orr_cook -- verify assets/out/world.orr
+```
+
+### Files that don't hold what glTF says
+
+orr_cook reads a glTF file as the format's specification says. Some exporters write something else,
+which only you can tell, so [`GltfSettings`](/rust/orr_cook/gltfsettings/) has a setting for each:
+
+```toml
+[archive.asset.gltf]
+path = "Boulder.gltf"
+
+[archive.asset.gltf.settings]
+# COLOR_0 holds baked data, not a tint of the base color.
+ignore_colors = true
+# NORMAL holds placeholders: make normals from the triangles, smooth across edges of up to 50
+# degrees. If only the winding is wrong, "facing" turns triangles to the side their normals face.
+normals = { smooth = 50.0 }
+# The normal maps were made for DirectX, with green pointing down. "" matches every image.
+textures = { overrides = [["", { green_down = true }]] }
+# Instances of EXT_mesh_gpu_instancing are parts of one object, not copies to place apart.
+join_instances = true
 ```
 
 :::tip[Dev cook speed]

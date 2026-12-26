@@ -86,7 +86,7 @@ void probe(uint3 id: SV_DispatchThreadID)
         o.instance = producer ? entry : g.instance;
         o.material = g.material;
         o.raster_error = g.raster_error;
-        o.traced_error = traced_error(s, g.instance);
+        o.traced_error = root.gbuffer.traced != 0 ? 0.0 : traced_error(s, g.instance);
         o.origin_error = vertex_surface_origin(x).error;
         o.camera_distance = eye_distance(v, x);
         o.offset = length(vertex_origin(x, g.normal) - g.position);

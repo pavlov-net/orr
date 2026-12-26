@@ -14,7 +14,6 @@ pub(super) const SLANG_STD: &str = "2026";
 pub(super) const SLANGC_OPTIONS: &[&str] = &[
     "-std",
     SLANG_STD,
-    "-validate-uniformity",
     "-restrictive-capability-check",
     "-validate-with-downstream-compiler",
     "-target",

@@ -349,7 +349,7 @@ float producer_caster_area(SceneRoot* s, uint producer, uint c, out float3 cente
     uint material = producer_material(p, k);
     Placement pl;
     if (material == MATERIAL_NONE || (s.materials[material].flags & MATERIAL_CASTER) == 0
-        || !producer_placement(s, p, false, s.origin_cell.xyz, float3(0.0), uint(s.origin_cell.w), pl))
+        || !producer_render_placement(s, p, pl))
         return 0.0;
     float3 centroid;
     float area = cluster_area(b, k, pl.linear, centroid);

@@ -70,7 +70,7 @@ fn half_helpers_match_the_host_bit_for_bit_on_the_device() {
         .try_init();
     let device = Device::new(&DeviceDesc {
         name: "shader_math",
-        ..DeviceDesc::default()
+        ..DeviceDesc::from_env().expect("device settings")
     })
     .expect("Vulkan device");
     let stage =

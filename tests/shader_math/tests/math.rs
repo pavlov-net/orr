@@ -239,3 +239,25 @@ fn linear_inverse_holds_at_any_uniform_size() {
         assert!(one.abs_diff_eq(Mat3::IDENTITY, 1e-5), "{size}: {one}");
     }
 }
+
+/// The curve fills an aligned cube before it leaves it, so the cells of one have consecutive
+/// indices.
+#[test]
+fn the_hilbert_curve_steps_from_each_cell_to_one_that_shares_a_face() {
+    const SIDE: u32 = 16;
+    for corner in [[0; 3], [0xFFFF0, 0x5A5A0, 0x00400]] {
+        let mut cells: Vec<(u64, [u32; 3])> = (0..SIDE.pow(3))
+            .map(|i| {
+                let c = [i % SIDE, i / SIDE % SIDE, i / (SIDE * SIDE)];
+                let cell = std::array::from_fn(|a| corner[a] + c[a]);
+                (hilbert_index(cell), cell)
+            })
+            .collect();
+        cells.sort_unstable();
+        for w in cells.windows(2) {
+            let ((i, a), (j, b)) = (w[0], w[1]);
+            let steps: u32 = a.iter().zip(b).map(|(a, b)| a.abs_diff(b)).sum();
+            assert_eq!((j - i, steps), (1, 1), "{a:x?} to {b:x?}");
+        }
+    }
+}

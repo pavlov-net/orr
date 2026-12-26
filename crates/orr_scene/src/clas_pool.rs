@@ -1714,27 +1714,41 @@ mod tests {
         assert_eq!(placed, [300, x, 0, x, 500, 600, 1000, 1512, x, 2024, x]);
     }
 
-    /// Batches of CLAS built at or under their largest sizes, several in flight, some
-    /// abandoned, some holding pages whose memory moves, with frees of earlier CLAS and steps
-    /// with nothing in flight, placed by a reference standing in for the kernel: every CLAS
-    /// places, none in a held page, a batch leaves at most its reservation of wholly free
-    /// pages partly used, the wholly free pages kept stay within the reservations in flight
-    /// and their recent peak, and once the CLAS stop coming, and then free, the pool gives
-    /// back every page they leave free.
+    /// The seed is of a run in which a batch leaves its whole reservation partly used.
     #[test]
     fn reserved_pages_place_every_clas_and_the_surplus_unbinds() {
+        stream(0x850d_3ff4_5bd6_b82f, 1024, 100, 40);
+    }
+
+    /// `bazelisk test //crates/orr_scene:orr_scene_slow_test` runs these.
+    mod slow {
+        use super::*;
+
+        #[test]
+        #[ignore = "slow"]
+        fn reserved_pages_place_every_clas_of_full_batches() {
+            stream(0x2545_f491_4f6c_dd1d, 3072, 160, 300);
+        }
+    }
+
+    /// For `streamed` steps, batches of CLAS, up to `page_clas` a streamed page, built at or
+    /// under their largest sizes, several in flight, some abandoned, some holding pages whose
+    /// memory moves, with frees of earlier CLAS and steps with nothing in flight, placed by a
+    /// reference standing in for the kernel: every CLAS places, none in a held page, a batch
+    /// leaves at most its reservation of wholly free pages partly used, the wholly free pages
+    /// kept stay within the reservations in flight and their recent peak, and once the CLAS
+    /// stop coming, and then free, the pool gives back every page they leave free.
+    fn stream(mut seed: u64, page_count: u32, streamed: u32, page_clas: u32) {
         const N: u32 = 512;
-        const PAGES: u32 = 8192;
-        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
         let mut rng = move |below: u32| {
             seed ^= seed << 13;
             seed ^= seed >> 7;
             seed ^= seed << 17;
             (seed % u64::from(below)) as u32
         };
-        let mut s = PoolState::new(PAGES, N);
-        let mut kernel = RangeAllocator::new(PAGES * N);
-        kernel.take(0, PAGES * N);
+        let mut s = PoolState::new(page_count, N);
+        let mut kernel = RangeAllocator::new(page_count * N);
+        kernel.take(0, page_count * N);
         // Sent batches: their ops, order, built sizes, units and takes.
         type Sent = (PoolOps, ClasOrder, Vec<u32>, Vec<u32>, Vec<u32>);
         let mut sent: std::collections::VecDeque<Sent> = Default::default();
@@ -1745,7 +1759,7 @@ mod tests {
         let check = |s: &PoolState, reserved: u32, peaks: &std::collections::VecDeque<u32>| {
             let bound = s.pages.iter().filter(|&&p| p != PageState::Unbound).count();
             assert_eq!(s.bound as usize, bound);
-            let whole = (0..PAGES)
+            let whole = (0..page_count)
                 .filter(|&p| s.pages[p as usize] == PageState::Bound && s.used[p as usize] == 0);
             assert!(whole.eq(s.whole.iter().copied()));
             assert_eq!(s.reserved, reserved);
@@ -1754,7 +1768,6 @@ mod tests {
             assert!(kept <= reserved + peak, "{kept} free pages kept");
         };
 
-        let streamed = 160;
         let settled = streamed + RESERVE_STEPS as u32 + 30;
         for step in 0..settled + RESERVE_STEPS as u32 + 30 {
             if step == settled {
@@ -1815,7 +1828,13 @@ mod tests {
                         4 => (N / 4 + 1, true),
                         _ => (1 + rng(200), false),
                     };
-                    for _ in 0..if kind == 4 { 2 } else { 1 + rng(300) } {
+                    // In some steps a page may have more CLAS than a group holds.
+                    let clas = match kind {
+                        4 => 2,
+                        _ if step % 8 == 0 => 1 + rng(300),
+                        _ => 1 + rng(page_clas),
+                    };
+                    for _ in 0..clas {
                         let each = if uniform { most } else { 1 + rng(most) };
                         let built = if uniform || rng(2) == 0 {
                             each
@@ -1856,9 +1875,9 @@ mod tests {
                 for &p in &ops.holds {
                     kernel.take_within(p * N, N);
                 }
-                let whole =
-                    |k: &RangeAllocator| (0..PAGES).filter(|&p| k.is_free(p * N, N)).count();
-                let before = whole(&kernel);
+                let whole: Vec<u32> = (0..page_count)
+                    .filter(|&p| kernel.is_free(p * N, N))
+                    .collect();
                 let placed = order.place(&mut kernel, N, &sizes);
                 assert!(placed.iter().all(|&u| u != NO_UNIT), "step {step}");
                 if let Some(m) = &s.moving {
@@ -1870,7 +1889,8 @@ mod tests {
                         );
                     }
                 }
-                let used = before - whole(&kernel);
+                let used = whole.iter().filter(|&&p| !kernel.is_free(p * N, N));
+                let used = used.count();
                 assert!(used <= need as usize, "{used} free pages used for {need}");
                 sent.push_back((ops, order, sizes, placed, taken));
             }

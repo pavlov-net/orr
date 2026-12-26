@@ -9,6 +9,7 @@ import orr_shaders.sampling;
 import orr_shaders.trace;
 import orr_scene.hit;
 import orr_scene.producer;
+import orr_scene.splats;
 import orr_scene.visibility;
 __exported import orr_scene.candidates;
 
@@ -191,8 +192,8 @@ public struct EyeInterior
 }
 
 // Non-opaque candidates of rays that may meet layers: presence layers commit by `presence`
-// (PRESENCE_*), the rest by the alpha test.
-public struct LayerAccept<S : ISurfaces> : IAnyHit
+// (PRESENCE_*), splats by their opacity, the rest by the alpha test.
+public struct LayerAccept<S : ISurfaces> : IBoxHit
 {
     SceneRoot* scene;
     ViewConstants* view;
@@ -204,6 +205,12 @@ public struct LayerAccept<S : ISurfaces> : IAnyHit
     bool accept(Candidate c)
     {
         return c.cluster_id >= 0 && cover_decision<S>(scene, view, COVER_LAYERS, presence, seed, context, dir, c.class_id, c.instance_index, uint(c.cluster_id), c.primitive_index, c.barycentrics);
+    }
+
+    bool box(Candidate c, RayDesc ray, out float t)
+    {
+        t = 0.0;
+        return c.class_id == CLASS_SPLAT && splat_stops(scene, view, c.instance_index, c.primitive_index, ray.Origin, ray.Direction, c.object_origin, c.object_direction, t);
     }
 }
 

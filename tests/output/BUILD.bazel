@@ -4,10 +4,10 @@ area_package(gpu_srcs = glob(["gpu/**/*.rs"]))
 
 area_test(
     name = "cpu_test",
-    srcs = glob(["cpu/**/*.rs"]),
+    srcs = glob(["tests/**/*.rs"]),
     areas = ["output"],
     cpu = True,
-    crate_root = "cpu/main.rs",
+    crate_root = "tests/main.rs",
     data = ["//crates/orr_output:src/glare_tables.rs"],
     deps = [
         "//crates/orr_output",
@@ -18,7 +18,10 @@ area_test(
 
 area_test(
     name = "display_test",
-    areas = ["output", "gpu"],
+    areas = [
+        "output",
+        "gpu",
+    ],
     crate_root = "display.rs",
     harness = False,
     deps = [
@@ -31,7 +34,10 @@ area_test(
 
 area_test(
     name = "frame_generation_test",
-    areas = ["output", "gpu"],
+    areas = [
+        "output",
+        "gpu",
+    ],
     crate_root = "frame_generation.rs",
     kernels = [
         "//crates/orr",

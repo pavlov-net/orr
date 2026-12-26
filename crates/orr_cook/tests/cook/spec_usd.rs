@@ -6,6 +6,7 @@
 //! AOUSD core spec, and `spec_usdpreviewsurface.rst` (PS), all as OpenUSD's `release` branch has
 //! them.
 
+use crate::common::splats;
 use crate::common::tagged;
 use crate::common::tangent_quads;
 
@@ -169,6 +170,11 @@ fn palette_of(sk: &SkeletonInfo, pose: &[Trs]) -> Vec<Affine3> {
 
 /// Position in model space, normal and uv of every corner of a mesh entry.
 fn corners(a: &Archive, name: &str) -> Vec<(Vec3, Vec3, [f32; 2])> {
+    corners_of_set(a, name, 0)
+}
+
+/// [`corners`] with the uvs of set `set`.
+fn corners_of_set(a: &Archive, name: &str, set: usize) -> Vec<(Vec3, Vec3, [f32; 2])> {
     let info = MeshInfo::parse(&blob(a, name, 0)).unwrap();
     let origin = mesh_origin(a, name);
     let mut out = Vec::new();
@@ -183,7 +189,7 @@ fn corners(a: &Archive, name: &str) -> Vec<(Vec3, Vec3, [f32; 2])> {
                     out.push((
                         Vec3::from(view.position(&c, v)) + origin,
                         Vec3::from(view.normal(&c, v)),
-                        view.uv(&c, v, 0),
+                        view.uv(&c, v, set),
                     ));
                 }
             }
@@ -2598,6 +2604,18 @@ fn usd_list<const N: usize>(v: impl IntoIterator<Item = [f32; N]>) -> String {
 /// `NormalTangentMirrorTest`'s quads as mesh `Q`, its uvs in `st` and `reversed` winding them
 /// left-handed, with `mesh` attributes, bound to a normal map whose `Material` holds `material`.
 fn framed(name: &str, mesh: &str, material: &str, reversed: bool) -> Vec<(Vec3, [f32; 4])> {
+    framed_on("st", name, mesh, material, reversed)
+}
+
+/// [`framed`] with the uvs in primvar `uvs`, which the normal map reads.
+fn framed_on(
+    uvs: &str,
+    name: &str,
+    mesh: &str,
+    material: &str,
+    reversed: bool,
+) -> Vec<(Vec3, [f32; 4])> {
+    let reader = READER.replace("\"st\"", &format!("\"{uvs}\""));
     let (p, n, uv, _, idx) = tangent_quads::arrays();
     let idx: Vec<u32> = idx
         .as_chunks::<3>()
@@ -2638,7 +2656,7 @@ fn framed(name: &str, mesh: &str, material: &str, reversed: bool) -> Vec<(Vec3, 
     normal3f[] normals = {normals} (
         interpolation = "vertex"
     )
-    texCoord2f[] primvars:st = {st} (
+    texCoord2f[] primvars:{uvs} = {st} (
         interpolation = "vertex"
     )
     rel material:binding = </M>
@@ -2657,7 +2675,7 @@ def Material "M"
         token outputs:surface
     }}
     {normal_map}
-    {READER}
+    {reader}
 }}"#
     );
     let d = dir(name);
@@ -2926,6 +2944,9 @@ fn the_frames_st_primvar_can_differ_from_the_textures() {
     // A mesh without the named primvar falls back on the first set.
     let got = framed("frame-st-absent", "", material, false);
     assert_tangents(&got, |at| published(at, |p| p));
+    // Unstated on a mesh without the first set, it is the one the normal map reads.
+    let got = framed_on("map", "frame-st-map", "", "", false);
+    assert_tangents(&got, |at| published(at, |p| p));
 }
 
 /// MaterialX `tangent`: "The index of the texcoord space to use to compute the tangent vector",
@@ -3017,6 +3038,16 @@ def Material "M"
     assert_tangents(&run("mtlx-tangent", &stage(node, input)), |at| {
         published(at, |p| p).map(|[x, y, z, w]| [-x, -y, -z, -w])
     });
+    // Without a primvar for set 1, set 0 stands in for it.
+    let d = dir("mtlx-tangent-unset");
+    std::fs::write(d.join("tex.png"), &tilted).unwrap();
+    let settings = UsdSettings::default();
+    let (a, warnings) = cook_and_warn(&d, HEAD, &stage(node, input), settings).unwrap();
+    assert_eq!(material(&a).frame_uv, Material::FRAME_UV0);
+    assert!(
+        warnings.iter().any(|w| w.contains("follow uv set 1")),
+        "{warnings:?}"
+    );
 }
 
 /// PS `normal`: "properly scaled and ready to be consumed as a tangent space normal"; the (2, -1)
@@ -3730,7 +3761,7 @@ fn the_tangent_check_reads_one_tile_as_the_same_image() {
 #[test]
 fn the_tangent_check_weighs_tiles_by_the_surface_they_cover() {
     let d = dir("udim-mesh-normal-weights");
-    let flat = png(1024, 1024, |_, _| [128, 128, 255, 255]);
+    let flat = png(512, 512, |_, _| [128, 128, 255, 255]);
     let tilted = png(4, 4, |_, _| [224, 128, 200, 255]);
     std::fs::write(d.join("tex.1001.png"), flat).unwrap();
     std::fs::write(d.join("tex.1002.png"), tilted).unwrap();
@@ -4348,6 +4379,96 @@ fn texture_coordinates_are_per_reader() {
             [[0.0, 1.0], [1.0, 1.0], [0.0, 0.0]].contains(&c.2),
             "the mesh keeps its own uvs: {:?}",
             c.2
+        );
+    }
+}
+
+/// PS `UsdPrimvarReader` and MaterialX `geompropvalue` name any primvar the mesh holds, not only
+/// the cook's uv sets: a texture reads each through a set that nothing else of its material reads.
+#[test]
+fn texture_coordinates_read_any_primvar_a_mesh_holds() {
+    let held = [
+        ("st", [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
+        ("ripple", [[0.75, 0.0], [0.75, 0.5], [0.25, 0.0]]),
+        ("wave", [[0.5, 0.25], [0.0, 0.25], [0.5, 1.0]]),
+    ];
+    let mesh = held.map(|(name, uvs)| {
+        format!(
+            "texCoord2f[] primvars:{name} = {} (interpolation = \"vertex\")",
+            usd_list(uvs)
+        )
+    });
+    let mesh = format!(
+        "{}\ntexCoord2f[] primvars:still = [(0.25, 0.75)] (interpolation = \"constant\")
+         float[] primvars:narrow = [1, 2, 3] (interpolation = \"vertex\")",
+        mesh.join("\n")
+    );
+    let inputs = [
+        ("diffuseColor", "color3f", "rgb", slot::BASE_COLOR),
+        ("roughness", "float", "r", slot::ROUGHNESS),
+        ("metallic", "float", "g", slot::METALNESS),
+    ];
+    let cook = |node: usize, names: &[&str]| {
+        let (id, input) = [
+            ("UsdPrimvarReader_float2", "varname"),
+            ("ND_geompropvalue_vector2", "geomprop"),
+        ][node];
+        // It takes tangents.
+        let mut surface = "normal3f inputs:normal = (0, 0.6, 0.8)\n".to_string();
+        let mut prims = String::new();
+        for (name, (field, ty, out, _)) in names.iter().zip(inputs) {
+            surface += &format!("{ty} inputs:{field}.connect = </M/T_{field}.outputs:{out}>\n");
+            let reader = format!("</M/R_{field}.outputs:result>");
+            prims += &texture(&format!("T_{field}"), "").replace("</M/R.outputs:result>", &reader);
+            prims += &format!(
+                r#"
+    def Shader "R_{field}"
+    {{
+        uniform token info:id = "{id}"
+        string inputs:{input} = "{name}"
+        float2 outputs:result
+    }}
+"#
+            );
+        }
+        let name = format!("st-named-{node}-{}", names.join("-"));
+        shaded_with(&name, &previewed(&surface, &prims, &mesh), &gradient())
+    };
+    for node in [0, 1] {
+        for names in [
+            &["ripple"][..],
+            &["st", "ripple"],
+            &["ripple", "wave"],
+            &["still", "wave", "ripple"],
+            &["narrow", "wave", "ripple"],
+        ] {
+            let a = cook(node, names).unwrap_or_else(|e| panic!("{names:?}: {e}"));
+            let m = material(&a);
+            if names.contains(&"wave") {
+                // Tangents follow `st`, though neither uv set holds it.
+                let tangents = corner_tangents(&a, "u/mesh");
+                assert!(tangents.iter().all(|(_, t)| t[0] > 0.999), "{tangents:?}");
+            }
+            for (name, (.., slot)) in names.iter().zip(inputs) {
+                let set = usize::from(m.textures[slot].uv_set);
+                for (p, _, uv) in corners_of_set(&a, "u/mesh", set) {
+                    let point = p.x as usize + 2 * p.y as usize;
+                    let values = held.iter().find(|h| h.0 == *name);
+                    let still = [0.25, 0.75].map(|x| if *name == "still" { x } else { 0.0 });
+                    let [s, t] = values.map_or(still, |h| h.1[point]);
+                    let got = sampled(&m, slot, uv);
+                    assert!(
+                        (got[0] - s).abs() < 1e-4 && (got[1] - (1.0 - t)).abs() < 1e-4,
+                        "{names:?} {name} at {p}: {got:?}"
+                    );
+                }
+            }
+        }
+        let e = cook(node, &["st", "ripple", "wave"]);
+        let e = e.err().expect("three primvars in two sets").to_string();
+        assert!(
+            e.contains("/M") && e.contains("primvars wave besides"),
+            "{e}"
         );
     }
 }
@@ -6990,6 +7111,54 @@ fn curves_take_materials_uvs_colors_and_guides() {
     let (info, held) = groom(&cook("curves-uvs", &on), "u/groom");
     assert!(info.header.per_vertex(info.header.uvs));
     assert_eq!(held.uvs, [[0.0, 1.0], [0.0, 0.0], [1.0, 1.0], [1.0, 0.0]]);
+
+    // A texture's coordinates are any primvar, which takes a mesh's second set and the only one
+    // of curves.
+    let ripple = "texCoord2f[] primvars:ripple = [(0.25, 0), (0.5, 1), (0.75, 0)]";
+    let on = hair(
+        "Hair",
+        &format!(
+            "{THICK}\nrel material:binding = </M>\n\
+             texCoord2f[] primvars:ripple = [(0.25, 0), (0.5, 1)] (interpolation = \"uniform\")"
+        ),
+    );
+    let prims = format!(
+        "{}\n{}",
+        texture("T", ""),
+        READER.replace("\"st\"", "\"ripple\"")
+    );
+    let mesh = format!("{ripple} (interpolation = \"vertex\")");
+    let inputs = "color3f inputs:diffuseColor.connect = </M/T.outputs:rgb>
+        normal3f inputs:normal = (0, 0.6, 0.8)";
+    let stage = format!("{}\n{on}", previewed(inputs, &prims, &mesh));
+    let a = shaded("curves-named-uvs", &stage, &gradient());
+    assert_eq!(groom(&a, "u/groom").1.uvs, [[0.25, 1.0], [0.5, 0.0]]);
+    let model = ModelInfo::parse(&blob(&a, "u", 0)).unwrap();
+    let sets = model.materials.iter().map(|&m| {
+        let m = Material::from_bytes(&read(&a, &a.blobs(a.find(m).unwrap())[0])).unwrap();
+        m.textures[slot::BASE_COLOR].uv_set
+    });
+    assert_eq!(sets.collect::<Vec<_>>(), [1, 0]);
+
+    // Curves have no room for a second one, which reads the first.
+    let prims = format!("{prims}\n{}", texture("U", "").replace("/R.", "/Q."));
+    let prims = format!("{prims}\n{}", READER.replace("\"R\"", "\"Q\""));
+    let inputs = format!("{inputs}\nfloat inputs:roughness.connect = </M/U.outputs:r>");
+    let d = dir("curves-two-uvs");
+    std::fs::write(d.join("tex.png"), gradient()).unwrap();
+    let body = format!("{}\n{}", previewed(&inputs, &prims, &mesh), on).replace(
+        "primvars:ripple = [(0.25, 0), (0.5, 1)]",
+        "primvars:st = [(0.25, 0), (0.5, 1)] (interpolation = \"uniform\")
+             texCoord2f[] primvars:ripple = [(0.75, 0), (1, 1)]",
+    );
+    let (a, warnings) = cook_and_warn(&d, HEAD, &body, UsdSettings::default()).unwrap();
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("primvars ripple besides st")),
+        "{warnings:?}"
+    );
+    assert_eq!(groom(&a, "u/groom").1.uvs, [[0.25, 1.0], [0.5, 0.0]]);
 }
 
 /// Curves take a MaterialX `chiang_hair_bsdf` through the `surface` that `outputs:mtlx:surface`
@@ -7689,6 +7858,14 @@ fn a_mesh_collides_as_its_approximation_says() {
         .replace("[4, 4, 4, 4, 4, 4]", "[4, 4, 4, 3, 3, 3, 3, 4, 4]")
         .replace("2, 6, 7, 3,", "2, 6, 8, 6, 7, 8, 7, 3, 8, 3, 2, 8,")
         .replace(")]", "), (0, 2, 0)]");
+    // Coarse, as any decomposition cuts through the dent.
+    let settings = UsdSettings {
+        physics: PhysicsSettings {
+            concavity: 0.2,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
     for approximation in [
         "none",
         "convexHull",
@@ -7712,7 +7889,7 @@ fn a_mesh_collides_as_its_approximation_says() {
     {dented}
 }}"#
             ),
-            UsdSettings::default(),
+            settings.clone(),
         );
         let p = physics_of(&a, "u");
         let s = shape_at(&p, "/M");
@@ -9752,4 +9929,259 @@ fn only_physics_makes_a_physics_entry() {
         a.entries().iter().map(|e| e.id).collect::<Vec<_>>()
     });
     assert_eq!(off, none);
+}
+
+/// `usdVol/schema.usda` by clause: the splats a `ParticleField` holds.
+#[test]
+fn particle_fields_cook_as_their_schema_says() {
+    use orr_pack::splats::{Splat, Splats};
+    const SPLAT: &str = "ParticleField3DGaussianSplat";
+    const APPLIED: &str = r#"(prepend apiSchemas = ["ParticleFieldPositionAttributeAPI",
+"ParticleFieldKernelGaussianEllipsoidAPI"])"#;
+    const PLAIN: Splat = Splat {
+        position: [0.0; 3],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        scale: [1.0; 3],
+        opacity: 1.0,
+        color: [0.5; 3],
+    };
+    let two = |splat: Splat| {
+        let position = [1.0, 0.0, 0.0];
+        [splat, Splat { position, ..splat }]
+    };
+    let gray = two(PLAIN);
+    let red = two(Splat {
+        color: [0.5 + 0.282_094_79, 0.5, 0.5],
+        ..PLAIN
+    });
+    let positions = "point3f[] positions = [(0, 0, 0), (1, 0, 0)]";
+    let harmonics = "uniform int radiance:sphericalHarmonicsDegree = 0
+        float3[] radiance:sphericalHarmonicsCoefficients = [(1, 0, 0), (1, 0, 0)]";
+    let metadata = |space: &str| format!("{} (colorSpace = \"{space}\")", harmonics);
+    // By clause: the type, its metadata, its attributes, what cooks and whether it is linear, and
+    // what warns.
+    type Row<'a> = (
+        &'a str,
+        &'a str,
+        &'a str,
+        String,
+        Option<([Splat; 2], u32)>,
+        &'a str,
+    );
+    let rows: Vec<Row<'_>> = vec![
+        (
+            "defaults: no rotation, unit scale, opaque, gray of 0.5",
+            SPLAT,
+            "",
+            positions.into(),
+            Some((gray, 0)),
+            "",
+        ),
+        (
+            "half attributes hold the data where no float one does",
+            SPLAT,
+            "",
+            "point3h[] positionsh = [(0, 0, 0), (1, 0, 0)]
+            quath[] orientationsh = [(0, 0, 1, 0), (0, 0, 1, 0)]
+            half3[] scalesh = [(1, 2, 0.5), (1, 2, 0.5)]
+            half[] opacitiesh = [0.5, 0.5]
+            uniform int radiance:sphericalHarmonicsDegree = 0
+            half3[] radiance:sphericalHarmonicsCoefficientsh = [(1, 0, 0), (1, 0, 0)]"
+                .into(),
+            Some((
+                two(Splat {
+                    rotation: [0.0, 1.0, 0.0, 0.0],
+                    scale: [1.0, 2.0, 0.5],
+                    opacity: 0.5,
+                    ..red[0]
+                }),
+                0,
+            )),
+            "",
+        ),
+        (
+            "consumers should prefer the float version; data that is too long is truncated",
+            SPLAT,
+            "",
+            format!(
+                "{positions}
+            point3h[] positionsh = [(7, 7, 7)]
+            float[] opacities = [0.5, 0.5, 0.25]
+            half[] opacitiesh = [1, 1]"
+            ),
+            Some((
+                two(Splat {
+                    opacity: 0.5,
+                    ..PLAIN
+                }),
+                0,
+            )),
+            "",
+        ),
+        (
+            "data that is too short is ignored; the degree is 3 where unauthored",
+            SPLAT,
+            "",
+            format!(
+                "{positions}
+            float3[] radiance:sphericalHarmonicsCoefficients = [(1, 0, 0), (1, 0, 0)]"
+            ),
+            Some((gray, 0)),
+            "2 elements where the splats need 32",
+        ),
+        (
+            "colors without a color space are sRGB",
+            SPLAT,
+            "",
+            format!("{positions}\n{harmonics}"),
+            Some((red, 0)),
+            "",
+        ),
+        (
+            "colorSpace metadata",
+            SPLAT,
+            "",
+            format!("{positions}\n{}", metadata("lin_rec709_scene")),
+            Some((red, 1)),
+            "",
+        ),
+        (
+            "UsdColorSpaceAPI",
+            SPLAT,
+            r#"(prepend apiSchemas = ["ColorSpaceAPI"])"#,
+            format!(
+                "uniform token colorSpace:name = \"lin_rec709_scene\"\n{positions}\n{harmonics}"
+            ),
+            Some((red, 1)),
+            "",
+        ),
+        (
+            "a space the splats can't state",
+            SPLAT,
+            "",
+            format!("{positions}\n{}", metadata("lin_ap1_scene")),
+            None,
+            "color space lin_ap1_scene",
+        ),
+        (
+            "ParticleField: a concrete type that schemas are applied to",
+            "ParticleField",
+            APPLIED,
+            positions.into(),
+            Some((gray, 0)),
+            "",
+        ),
+        (
+            "ParticleFieldKernelGaussianSurfletAPI is another kernel",
+            "ParticleField",
+            r#"(prepend apiSchemas = ["ParticleFieldPositionAttributeAPI",
+"ParticleFieldKernelGaussianSurfletAPI"])"#,
+            positions.into(),
+            None,
+            "are not cooked without",
+        ),
+        (
+            "no positions: no particles",
+            SPLAT,
+            "",
+            "float[] opacities = [1]".into(),
+            None,
+            "",
+        ),
+    ];
+    for (i, (clause, ty, schemas, attributes, want, warning)) in rows.into_iter().enumerate() {
+        let body = format!(
+            "def {ty} \"F\" {schemas} {{\n{attributes}\n}}\ndef Mesh \"M\" {{ {TRIANGLE} }}"
+        );
+        let d = dir(&format!("particles-{i}"));
+        let (a, warnings) = cook_and_warn(&d, HEAD, &body, UsdSettings::default())
+            .unwrap_or_else(|e| panic!("{clause}: {e}"));
+        match warning {
+            "" => assert!(warnings.is_empty(), "{clause}: {warnings:?}"),
+            what => assert!(
+                matches!(&warnings[..], [w] if w.contains(what)),
+                "{clause}: {warnings:?}"
+            ),
+        }
+        let want = want.map(|(splats, linear)| {
+            let mut out = Splats::new(0, linear == 1);
+            splats.iter().for_each(|s| out.push(s, &[]));
+            splats::Field::from(out)
+        });
+        assert_eq!(splats::field(&a, "u", "/F"), want, "{clause}");
+    }
+}
+
+/// Every copy of a field is placed: where its prim stands in the scene, once per instance of a
+/// prototype that holds it, and not where it isn't drawn.
+#[test]
+fn prims_and_instances_place_splats() {
+    let field = |name: &str, x: f32, more: &str| {
+        format!(
+            r#"def ParticleField3DGaussianSplat "{name}" {{
+            point3f[] positions = [(0, 0, 0)]
+            {more}
+            double3 xformOp:translate = ({x}, 0, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }}"#
+        )
+    };
+    let body = format!(
+        r#"{}
+{}
+{}
+def PointInstancer "I" {{
+    rel prototypes = </I/P>
+    int[] protoIndices = [0, 0]
+    point3f[] positions = [(0, 1, 0), (0, 2, 0)]
+    def Xform "P" {{
+        {}
+    }}
+}}"#,
+        field("A", 3.0, ""),
+        field("Other", 1.0, ""),
+        field("Hidden", 4.0, r#"token visibility = "invisible""#),
+        field("B", 5.0, ""),
+    );
+    let placed = |a: &Archive| -> Vec<_> {
+        let placed = splats::placed(a, "u");
+        let copies = placed.iter().map(|p| (p.field, p.position.to_array()));
+        copies.collect()
+    };
+    let id = |path| AssetId::from_name(&orr_pack::names::splats("u", path));
+    let a = cook("placed-splats", &body);
+    let all = [
+        (id("/Other"), [1.0, 0.0, 0.0]),
+        (id("/A"), [3.0, 0.0, 0.0]),
+        (id("/I/P/B"), [5.0, 1.0, 0.0]),
+        (id("/I/P/B"), [5.0, 2.0, 0.0]),
+    ];
+    let mut found = placed(&a);
+    found.sort_by_key(|p| (p.1[0] as u32, p.1[1] as u32));
+    assert_eq!(found, all);
+    assert!(splats::field(&a, "u", "/Hidden").is_none());
+
+    // A selected prim may hold nothing but splats, and what no instancer places and no selected prim
+    // holds is left out, as meshes are.
+    let selected = UsdSettings {
+        models: vec![NodeSelect { node: "A".into() }],
+        ..UsdSettings::default()
+    };
+    let a = cook_at(&dir("selected-splats"), &body, selected).unwrap();
+    assert_eq!(placed(&a), all[1..]);
+
+    // Under a prim that grows from nothing, a field stands where the time read puts it: nowhere.
+    let grows = format!(
+        r#"def Xform "Grows" {{
+    double3 xformOp:scale.timeSamples = {{ 0: (0, 0, 0), 24: (1, 1, 1) }}
+    uniform token[] xformOpOrder = ["xformOp:scale"]
+    {body}
+}}"#
+    );
+    let grows = grows.replace("</I/P>", "</Grows/I/P>");
+    let a = cook(
+        "growing-splats",
+        &format!("{grows}\n{}", field("Still", 2.0, "")),
+    );
+    assert_eq!(placed(&a), [(id("/Still"), [2.0, 0.0, 0.0])]);
 }

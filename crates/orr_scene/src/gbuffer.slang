@@ -112,8 +112,14 @@ public struct VisibleCluster
     uint local;              ///< index in the page; a producer cluster's VISIBLE_* flags
     uint material;           ///< its MaterialId
     uint element;            ///< the element of its copy's mesh that places it, a shape's cluster; NO_ELEMENT for others
-    uint _pad;               ///< zero
+    uint traced;             ///< TRACED_*; 0 where the raster drew it
 }
+
+/// `VisibleCluster.traced`: a camera ray's hit, on the record rays trace of its copy.
+public static const uint TRACED_HIT = 1;
+/// With TRACED_HIT, the bits from this one up: one more than the index in the pool of the PTLAS
+/// instance hit where it holds the cluster posed, else 0.
+public static const uint TRACED_POOL_SHIFT = 1;
 
 /// `VisibleCluster.local` of producer clusters: both raster paths draw the cluster, the
 /// software raster its triangles whose screen rect fits `software_limit` and the hardware
@@ -193,10 +199,15 @@ public struct GBufferGpu
     Hzb hzb;                 ///< the view's, mip 0 at extent
     uint2 extent;             ///< pixels
     /// Per LAYER_TILE pixel tile in rows of extent.x / LAYER_TILE rounded up: nonzero where a
-    /// dielectric or presence cluster rastered in front of the opaque depth. Then one word,
-    /// nonzero when such a cluster may lie between the eye and the near plane. Null without
-    /// the layer raster.
+    /// dielectric or presence cluster lies in front of the opaque depth. Then one word,
+    /// nonzero when such a cluster may lie between the eye and the near plane. Null where
+    /// nothing marked them.
     uint* layer_tiles;
+    /// 1 where the view traced its camera rays (`camera.slang`), so its surfaces are those rays
+    /// meet: its first visible clusters are its pixels', one each in rows of `extent.x`, and its
+    /// raster's lists hold particle and smoke clusters alone.
+    uint traced;
+    uint _pad;                ///< zero
 }
 
 /// Pixels per side of a `GBufferGpu.layer_tiles` tile.

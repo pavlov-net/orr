@@ -85,7 +85,8 @@ public struct Instantiate
     uint64_t vertices;
 }
 
-// One cluster BLAS over `clas_count` CLAS addresses (u64 each) at `clas_addresses`.
+// One cluster BLAS over `clas_count` CLAS addresses (u64 each) at `clas_addresses`, whose
+// order the speed of its rays depends on (`rtas.rs`).
 public struct ClusterBlas
 {
     uint64_t clas_addresses;

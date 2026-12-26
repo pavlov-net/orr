@@ -110,7 +110,7 @@ path = "atmosphere/prague.rs"
 name = "crash"
 path = "crash/main.rs"
 
-# Outside `cargo test`, where it doesn't link: openpbr_ref's C++ needs GLM, which Bazel downloads.
+# Outside `cargo test`, where it doesn't link: only Bazel compiles openpbr_ref's C++.
 [[test]]
 name = "gpu"
 path = "main.rs"
@@ -148,7 +148,7 @@ path = "gpu/ray_pipeline_static.rs"
 
 [[test]]
 name = "output_cpu"
-path = "output/cpu/main.rs"
+path = "output/tests/main.rs"
 
 [[test]]
 name = "output_display"
@@ -190,7 +190,7 @@ path = "scene/slots.rs"
 
 [[test]]
 name = "shaders_cpu"
-path = "shaders/cpu/main.rs"
+path = "shaders/tests/main.rs"
 
 [[test]]
 name = "render_gpu"

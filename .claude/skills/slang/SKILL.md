@@ -5,7 +5,7 @@ description: "Explains how to write Slang in orr: the pinned compiler and langua
 
 # Slang in orr
 
-orr compiles Slang in process with the Slang compiler that one pinned Vulkan SDK ships, at its newest language version. Each crate's
+orr compiles Slang in process with one pinned Slang release, at its newest language version. Each crate's
 `build.rs` reads its kernels' interfaces through `orr_shaders`'s `build` feature, checks layouts
 and generates Rust for roots, records and modules. It compiles no code. What it read of each
 kernel and imported module is kept in `ORR_KERNEL_STORE`, or in `OUT_DIR` without one, and an edit
@@ -26,7 +26,12 @@ reads again only the modules that changed and the kernels that import them.
   `ORR_KERNEL_STORE`, else the directory the program names with `orr_shaders::set_kernel_store`,
   else nowhere (code compiles in memory each run). The GPU tests, `xtask kernels` and the
   examples use `orr/kernels` in the user's cache directory, which every worktree shares and which
-  drops code unused for a week. An edit needs no cleanup.
+  drops code unused for a week. An edit needs no cleanup. The checked modules kernels import are
+  kept there too, so only the kernel's own file is parsed for SPIR-V.
+- The generated Rust holds each module's key, but in Bazel's dev builds (`ORR_KERNEL_KEYS=0`), where
+  the program hashes the sources itself and only runs where they are. An edit that changes no
+  interface and no `[Host]` constant then changes no file the build script makes, and Bazel
+  compiles no Rust.
 - A program that can't read its build's sources, such as a cross-built Windows executable or a
   binary moved to another machine, reads a store filled with `xtask kernels --store DIR`, named
   by `ORR_KERNEL_STORE` or added with `orr_shaders::add_store`.
@@ -43,8 +48,8 @@ reads again only the modules that changed and the kernels that import them.
 - Everything the API exports, through `__exported import` too, has a `///` doc, or a trailing
   `///<` on a one-line member: functions, interfaces, types, their fields and constants. Each
   exported module has one too, as `///` lines right above its `module` line. The docs site's
-  Slang API is built from these, and `cargo run -p xtask -- slang-api` lists any that are
-  missing; CI's site job fails on them.
+  Slang API is built from these, and `bazelisk build //crates:slang_api` lists any that
+  are missing; CI's docs job fails on them.
 - When using slangd as an LSP, set `slang.predefinedLanguageVersion` to the build's `-std` value,
   or it reports members of other modules' types as inaccessible.
 
@@ -128,9 +133,8 @@ with the bit forced clear (see kernel-cost).
 
 ## Upgrading Slang
 
-Slang moves with the Vulkan SDK. Install the new SDK, set `VULKAN_SDK_VERSION` in
-`crates/orr_shaders/src/build/locate.rs` to it, and run `tools/gen-slang-bindings.sh` with
-`VULKAN_SDK` pointing at it: that regenerates the bindings and the Slang version the build checks,
-which must match exactly. `MODULE.bazel` pins the same SDK by its version and sha256s. Read the
-Slang release notes between the two Slang versions for changes to the language version, autodiff,
+`MODULE.bazel` pins the Slang release by its version and sha256s. Change the version and run
+`tools/update-slang.sh`: that sets the sha256s and regenerates the bindings and the Slang version
+the build checks, which must match exactly. On Renovate's pull requests `finish-updates.yml` runs
+it. Read the release notes between the two versions for changes to the language version, autodiff,
 generics and SPIR-V or MSL emission.

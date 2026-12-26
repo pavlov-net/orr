@@ -64,7 +64,10 @@
 // which holds them all.
 //
 // Chain work is mandatory, a chain replacing a step's model included, so ray tracing changes step
-// and model in the frame the raster does.
+// and model in the frame the copy does. So is the write of a copy whose placement, model or flags
+// changed since its instance was written, and the null write of one no ray meets any more: a view's
+// camera rays would show it where it no longer is, and every hit resolves through its record as it
+// is now.
 #include "orr_root.h"
 import orr_shaders.abi;
 import orr_shaders.math;
@@ -515,9 +518,9 @@ uint section_ray_mask(MeshGpu* mesh, uint shown, uint flags)
     uint mask = 0;
     if ((mesh.opaque_sections & shown) != 0)
         mask |= opaque_ray_mask(flags);
-    if ((mesh.layer_sections & shown) != 0)
+    if (layer_traced(flags) && (mesh.layer_sections & shown) != 0)
         mask |= MASK_DIELECTRIC;
-    if ((mesh.dielectric_sections & shown) != 0)
+    if (layer_traced(flags) && (mesh.dielectric_sections & shown) != 0)
         mask |= MASK_INTERIOR;
     return mask;
 }
@@ -557,7 +560,7 @@ uint2 instance_key(GroupGpu* g, InstanceGpu inst)
     }
     uint shown = shown_sections(inst);
     // The kinds of ray it meets are in its mask.
-    a = mix(mix(a, inst.model), shown ^ ((inst.flags & INSTANCE_RAY_KINDS) << 24));
+    a = mix(mix(a, inst.model), shown ^ (uint(inst.flags) << 24));
     b = mix(mix(b, inst.group), inst.model ^ (shown << 16));
     return uint2(a, b);
 }
@@ -790,6 +793,7 @@ void slot_interior(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot, uint 
     {
         InstanceGpu inst = traced_step_record(s, s.instances[slot], (st.rt_flags >> RT_STEP_SHIFT) & CHAIN_STEP_MASK);
         inst = held_record(s, inst, st.rt_flags);
+        inst.flags = uint8_t(ranged_flags(inst.flags, st.rt_flags));
         merge_interior(s, t, copy_write(s, t, slot, st.rt_partition, inst, st.rt_blas), st.rt_partition);
     }
     RunStateGpu* rs = run_state(s, st.runs);
@@ -992,29 +996,35 @@ void want(uint3 id: SV_DispatchThreadID)
     PendingGpu op = PendingGpu();
     op.partition = st.rt_partition;
     uint cut = st.rt_lod;
-    bool active = (inst.flags & INSTANCE_RAY) != 0;
+    bool active = ray_traced(inst.flags);
     GroupGpu* g = s.groups + inst.group;
     ModelGpu* model = s.models + inst.model;
     MeshGpu* mesh = s.meshes + model.mesh;
     Placement pl = Placement();
-    // A skinned copy traces the BLAS its skinning built this frame, in the global partition;
-    // its skinning decided the range.
+    // A skinned copy traces the BLAS its skinning built this frame, in the global partition.
     bool skinned = (inst.flags & INSTANCE_SKINNED) != 0;
     uint64_t skinned_blas = skinned && inst.pose_index < s.skinned_capacity ? s.skin_state[inst.pose_index].blas : 0;
     active = active && (st.rt_flags & RT_STOOD_IN) == 0 && focus_placement(s, g, inst.group_index, 0, pl);
     active = active && (skinned || mesh.rt_cut_count > 0);
     uint cell = !active ? PARTITION_NONE : skinned ? global_partition() : root.slot_partition[slot];
     active = active && cell != PARTITION_NONE;
+    bool met = active;
 
     uint stable = 255;
     bool in_range = false;
     uint64_t body = 0;
     bool parted_built = false;
     if (active)
+    {
         stable = !seen ? 255 : moved(g, inst.group_index) ? 0 : min(uint(st.stable_frames) + 1, 255u);
+        float3 center = place(pl, 0.5 * (model.bounds_min + model.bounds_max));
+        float radius = 0.5 * length(model.bounds_max - model.bounds_min) * pl.scale;
+        float range = instance_rt_range(inst) * ((st.rt_flags & RT_IN_RANGE) != 0 ? RT_HYSTERESIS : 1.0);
+        in_range = !has_focus || focus_distances(s, center, radius).x <= range;
+    }
     if (active && skinned)
     {
-        in_range = skinned_blas != 0;
+        active = skinned_blas != 0;
         // An update keeps the instance's explicit AABB, which only a bounded mesh's reach
         // covers in every pose; an unbounded one is rewritten with this frame's bounds.
         float3 lo, hi;
@@ -1027,10 +1037,6 @@ void want(uint3 id: SV_DispatchThreadID)
     }
     else if (active)
     {
-        float3 center = place(pl, 0.5 * (model.bounds_min + model.bounds_max));
-        float radius = 0.5 * length(model.bounds_max - model.bounds_min) * pl.scale;
-        float range = instance_rt_range(inst) * ((st.rt_flags & RT_IN_RANGE) != 0 ? RT_HYSTERESIS : 1.0);
-        in_range = !has_focus || focus_distances(s, center, radius).x <= range;
         cut = s.cut.slots[slot].rt_cut;
         bool ready = cut_blas(s, slot, mesh, model, inst, cut, op.rest, body);
         parted_built = cut == RT_CUT_BUILT && (s.cut.slots[slot].flags & CUT_PARTS) != 0;
@@ -1040,6 +1046,7 @@ void want(uint3 id: SV_DispatchThreadID)
         op.blas = op.rest;
         op.key = instance_key(g, inst);
     }
+    active = active && copy_traced(mesh, inst.flags, in_range);
     st.stable_frames = uint8_t(stable);
     st.rt_flags = (st.rt_flags & ~RT_IN_RANGE) | RT_SEEN | (in_range ? RT_IN_RANGE : 0);
 
@@ -1052,10 +1059,10 @@ void want(uint3 id: SV_DispatchThreadID)
     bool held_built = written && st.rt_lod == RT_CUT_BUILT;
     bool built = cut == RT_CUT_BUILT;
     uint elements = holder ? run_elements(mesh, cut) : 0;
-    bool posed = holder && active && in_range && (st.rt_flags & RT_ANIMATED) != 0 && inst.pose_group != 0
+    bool posed = holder && active && (st.rt_flags & RT_ANIMATED) != 0 && inst.pose_group != 0
         && (parted_built || elements != 0 || (!built && mesh.rt_cuts[cut].parts != nullptr))
         && (mesh.animated_sections & ~hidden) != 0;
-    bool runs = posed || (holder && active && in_range && elements != 0);
+    bool runs = posed || (holder && active && elements != 0);
     uint size = runs ? run_size(mesh, held_part_level(s, st.runs), cut, hidden, posed) : 0;
 
     // A copy the CPU took out of its cell partition, as a moved group's re-placement does,
@@ -1064,12 +1071,12 @@ void want(uint3 id: SV_DispatchThreadID)
     // Any work of these is mandatory, whichever it is.
     bool must = zoned || held_built || remask || recelled || aged;
 
-    if (!active || !in_range)
+    if (!active)
     {
-        // A removed slot's instances go now: its slot may be handed out again. So does one
-        // holding another chain step than the copy's, whose hits resolve through the copy's,
-        // and one whose contribution names another row's hit records.
-        bool mandatory = must || interior || inst.flags == 0 || stepped || rerun;
+        // What no ray meets any more goes now, a removed slot's instances among it: the slot may
+        // be handed out again. So does one holding another chain step than the copy's, whose hits
+        // resolve through the copy's, and one whose contribution names another row's hit records.
+        bool mandatory = must || interior || !met || stepped || rerun;
         if (written)
             op.op = OP_WRITE | OP_NULL;
         if (near_held.count != 0)
@@ -1109,12 +1116,14 @@ void want(uint3 id: SV_DispatchThreadID)
     // holds its stand-in once the pool grants its run.
     bool body_held = refused ? runs : parted_built ? op.blas != 0 && st.rt_blas != 0
                                   : (op.blas != 0) == (st.rt_blas != 0);
-    bool same = written && !restep && all(st.rt_key == op.key) && body_held;
+    bool ranged = in_range == ((st.rt_flags & RT_PAST_RANGE) == 0);
+    bool same = written && !restep && all(st.rt_key == op.key) && ranged && body_held;
     bool update = false;
     // A zone copy's partition is `settle`'s to compare.
     if (zone ? !same : (!same || st.rt_partition != target || (target == global_partition() && rebased)))
     {
-        bool mandatory = must || interior || restep || (in_global && target == global_partition() && rebased);
+        bool stale = written && any(st.rt_key != op.key);
+        bool mandatory = must || interior || restep || stale || (in_global && target == global_partition() && rebased);
         op.op = OP_WRITE | (mandatory ? OP_MANDATORY : 0);
         if (!zoned)
         {
@@ -1769,9 +1778,9 @@ bool write_run(SceneRoot* s, PtlasGpu* t, RunStateGpu* rs, uint which, uint slot
 }
 
 // The write of element `e` of `mesh` at cut `cut` into PTLAS instance `index` for a copy of
-// record `inst` placed at `copy`, with its parts' poses where `posed`: the BLAS of its shape
-// mesh's level for the cut (`element_level`) under the sections of the copy's sections
-// `hidden` that the shape mesh's show, null where the copy is not `shown`, that BLAS is not
+// record `inst` placed at `copy`, with its part's pose (`SceneRoot.part_poses`) where `posed`: the
+// BLAS of its shape mesh's level for the cut (`element_level`) under the sections of the copy's
+// sections `hidden` that the shape mesh's show, null where the copy is not `shown`, that BLAS is not
 // built, the shape mesh's sections are all hidden or the pose hides it. Its hit records are those
 // past the copy's row's own that show the shape mesh's sections (`orr_scene.runs`).
 PtlasWrite element_write(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh, uint cut, uint e, uint index, uint partition, bool shown, bool posed, uint hidden, Placement copy)
@@ -1797,7 +1806,7 @@ PtlasWrite element_write(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh, uint cut
     Placement placed;
     ModelGpu* model = s.models + inst.model;
     float* b = shape.bounds;
-    if (shown && blas != 0 && (all & ~shape_hidden) != 0 && element_placement(s, inst, mesh, el, posed, false, copy, placed))
+    if (shown && blas != 0 && (all & ~shape_hidden) != 0 && element_placement(s, inst, mesh, el, posed, index - s.part_base, false, copy, placed))
         w = instance_write(index, partition, placed, float3(b[0], b[1], b[2]), float3(b[3], b[4], b[5]), blas, 0, section_ray_mask(shape, all & ~shape_hidden, inst.flags), copy_run(s, inst) + model.section_count + el.sections, shape.projections);
     return w;
 }
@@ -1821,20 +1830,40 @@ bool reposes(SceneRoot* s, uint pixels, HeldRun near, ModelGpu* own, MeshGpu* me
     return i >= body && part_seen(pixels, near, own, i) && (i - body >= elements || mesh_element(s, mesh, i - body).part != ELEMENT_BODY);
 }
 
+// Has pool instance `pool`, which a job of `kind` writes, hold this frame's pose of part `part`; one
+// written none keeps what it holds.
+void hold_pose(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh, uint part, uint pool, uint kind)
+{
+    if (part == ELEMENT_BODY || kind == JOB_BOUNDS)
+        return;
+    HeldPoseGpu held;
+    // A run written whole may hold other parts than before.
+    if (kind == JOB_REPOSE)
+        held.previous = s.part_poses[pool].pose;
+    else
+        part_pose(s, inst, mesh, part, true, held.previous);
+    part_pose(s, inst, mesh, part, false, held.pose);
+    held.frame = s.frame_index;
+    s.part_poses[pool] = held;
+}
+
 // The write of instance `i` of run `r` of slot copy `copy`, as the run was last written: a far
 // run's body its step's body, a near run's null; then each element's shape BLAS placed by the
 // copy's transform, the element's placement and, where the run is posed, its part's pose; then each
-// part's BLAS of the cut posed by the copy's transform and `pose[part]`. Null where the shape or
-// part has no clusters at the cut, its sections are all hidden or its pose hides it, and past the
-// run's count; non-opaque while the copy fades.
-PtlasWrite run_write(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint copy, HeldRun r, uint i)
+// part's BLAS of the cut posed by the copy's transform and its pose. Null where the shape or part
+// has no clusters at the cut, its sections are all hidden or its pose hides it, and past the run's
+// count; non-opaque while the copy fades. A job of `kind` JOB_WRITE or JOB_REPOSE first has the
+// instance hold the part's pose of this frame (`hold_pose`).
+PtlasWrite run_write(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint copy, HeldRun r, uint i, uint kind)
 {
-    PtlasWrite w = null_write(s.part_base + (r.start & RUN_START) + i, r.partition);
+    uint pool = (r.start & RUN_START) + i;
+    PtlasWrite w = null_write(s.part_base + pool, r.partition);
     if (i >= r.count)
         return w;
     uint slot = copy_slot(copy);
     bool far = (copy & COPY_FAR) != 0;
     InstanceGpu inst = traced_step_record(s, s.instances[slot], run_step(r));
+    inst.flags = uint8_t(ranged_flags(inst.flags, st.rt_flags));
     MeshGpu* mesh = s.meshes + s.models[inst.model].mesh;
     uint cut = run_cut(r);
     uint body = run_body(r);
@@ -1849,7 +1878,10 @@ PtlasWrite run_write(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint copy, Hel
     }
     else if (i - body < elements)
     {
-        w = element_write(s, inst, mesh, cut, i - body, w.instance_index, r.partition, shown, (r.flags & RUN_POSED) != 0, hidden, placed);
+        bool posed = (r.flags & RUN_POSED) != 0;
+        if (posed)
+            hold_pose(s, inst, mesh, mesh_element(s, mesh, i - body).part, pool, kind);
+        w = element_write(s, inst, mesh, cut, i - body, w.instance_index, r.partition, shown, posed, hidden, placed);
     }
     else
     {
@@ -1873,8 +1905,10 @@ PtlasWrite run_write(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint copy, Hel
             blas = part_list_blas(s, s.cut.slots[slot], 1 + j);
         else
             blas = mesh.rt_cuts[cut].parts[j];
+        posed_part += mesh.first_animated;
+        hold_pose(s, inst, mesh, posed_part, pool, kind);
         float3x4 pose;
-        if (shown && blas != 0 && (part.sections & ~hidden) != 0 && part_pose(s, inst, mesh, mesh.first_animated + posed_part, false, pose))
+        if (shown && blas != 0 && (part.sections & ~hidden) != 0 && traced_pose(s, inst, mesh, posed_part, pool, false, pose))
             w = instance_write(w.instance_index, r.partition, placed_after(placed, pose), part.bounds_min, part.bounds_max, blas, 0, section_ray_mask(mesh, part.sections & ~hidden, inst.flags), copy_run(s, inst));
     }
     if ((far || st.fade != 0) && w.blas != 0)
@@ -1936,7 +1970,7 @@ void write_runs(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
     }
     if (!written && (r.flags & RUN_INTERIOR) == 0)
         return;
-    PtlasWrite w = run_write(s, t, st, job.copy, r, i);
+    PtlasWrite w = run_write(s, t, st, job.copy, r, i, written ? kind : JOB_BOUNDS);
     if (written)
         store((uint64_t)t.writes, record, w);
     if (w.blas == 0 || (w.mask & MASK_INTERIOR) == 0)
@@ -2093,8 +2127,10 @@ uint emit_slot(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot, PendingGp
         // counts toward its partition's instance limit, and one with a zero transform is in no
         // partition.
         PtlasWrite w = null_write(slot, op.partition);
+        uint past = (st.rt_flags & RT_IN_RANGE) == 0 ? RT_PAST_RANGE : 0;
         if (!disable)
         {
+            shown.flags = uint8_t(ranged_flags(shown.flags, past));
             w = copy_write(s, t, slot, op.partition, shown, blas);
             if (fading)
                 w.flags |= INSTANCE_FORCE_NO_OPAQUE;
@@ -2116,8 +2152,8 @@ uint emit_slot(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot, PendingGp
                 ? max_component(abs(float3(w.transform[0].w, w.transform[1].w, w.transform[2].w)))
                 : 0.0;
         uint chain = disable ? 0 : (near << RT_STEP_SHIFT) | (fading ? RT_FADING : 0) | stand_in;
-        st.rt_flags = (st.rt_flags & ~(RT_WRITTEN | RT_GLOBAL | RT_FADING | RT_INTERIOR | RT_REFUSED | (CHAIN_STEP_MASK << RT_STEP_SHIFT)))
-            | (disable ? 0 : RT_WRITTEN) | (global ? RT_GLOBAL : 0) | chain | (!disable && w.blas != 0 && (w.mask & MASK_INTERIOR) != 0 ? RT_INTERIOR : 0);
+        st.rt_flags = (st.rt_flags & ~(RT_WRITTEN | RT_GLOBAL | RT_FADING | RT_INTERIOR | RT_REFUSED | RT_PAST_RANGE | (CHAIN_STEP_MASK << RT_STEP_SHIFT)))
+            | (disable ? 0 : RT_WRITTEN) | (global ? RT_GLOBAL : 0) | (disable ? 0 : past) | chain | (!disable && w.blas != 0 && (w.mask & MASK_INTERIOR) != 0 ? RT_INTERIOR : 0);
     }
     uint runs = 0;
     if (held && (taken || (op.op & OP_POSE) != 0) && write_run(s, t, rs, RUN_NEAR, slot, inst, near, cut, (op.op & OP_POSED) != 0, op.partition, !taken && (op.op & OP_SEEN) != 0))
@@ -2145,9 +2181,9 @@ static const uint PRODUCER_RT_NULL = 8;
 // Its instance may show dielectric-class geometry (MASK_INTERIOR).
 static const uint PRODUCER_RT_INTERIOR = 16;
 
-// What a producer instance is written with besides its BLAS address: transform and the anchor
-// it is relative to, class and the first run of its hit records.
-uint2 producer_key(GroupGpu* g, ProducerGpu p, uint run)
+// What a producer instance is written with: transform and the anchor it is relative to, BLAS address,
+// class and the first run of its hit records.
+uint2 producer_key(GroupGpu* g, ProducerGpu p, uint64_t blas, uint run)
 {
     float3x4 m = group_transform(g, p.group_index);
     uint a = 0x811c9dc5u;
@@ -2165,6 +2201,8 @@ uint2 producer_key(GroupGpu* g, ProducerGpu p, uint run)
             b = mix(b, asuint(m[r][c]) + 0x632be5abu);
         }
     }
+    a = mix(a, uint(blas));
+    b = mix(b, uint(blas >> 32));
     return uint2(mix(mix(mix(a, p.class_id), p.group), run), mix(b, p.group_index ^ (p.class_id << 24)));
 }
 
@@ -2179,16 +2217,11 @@ uint producer_ray_mask(SceneRoot* s, ProducerGpu p)
         for (uint i = 0; i < p.material_count; i++)
             mask |= class_mask(material_class(s.materials + p.materials[i]));
     }
-    // Its opaque clusters meet the kinds of ray its flags leave them.
-    if ((mask & MASK_OPAQUE_KINDS) != 0)
-        mask = (mask & ~MASK_OPAQUE_KINDS) | opaque_ray_mask(p.flags);
-    return mask;
-}
-
-// The render-space placement of producer entry `p`; false when its group hides it.
-bool producer_render_placement(SceneRoot* s, ProducerGpu p, out Placement pl)
-{
-    return producer_placement(s, p, false, s.origin_cell.xyz, float3(0.0), uint(s.origin_cell.w), pl);
+    // Its opaque clusters meet the kinds of ray its flags leave them. The camera sees a drawn
+    // entry as the consumer's hook draws it, not by the clusters other rays meet.
+    uint opaque = mask & opaque_ray_mask(p.flags) & (p.drawn != 0 ? ~MASK_CAMERA : ~0u);
+    uint others = (p.flags & INSTANCE_RAY) != 0 ? mask & ~MASK_OPAQUE_KINDS : 0;
+    return opaque | others;
 }
 
 // One thread per producer entry: whether its instance is written or null-written this frame.
@@ -2208,11 +2241,11 @@ void producer_want(uint3 id: SV_DispatchThreadID)
     bool written = (flags & PRODUCER_RT_WRITTEN) != 0;
     Placement pl;
     float3 lo, hi;
-    bool active = (p.flags & INSTANCE_RAY) != 0 && st.blas != 0 && producer_bounds(*st, lo, hi)
+    bool active = ray_traced(p.flags) && st.blas != 0 && producer_bounds(*st, lo, hi)
         && producer_render_placement(s, p, pl);
     if (active)
     {
-        uint2 key = producer_key(s.groups + p.group, p, producer_run(s, p));
+        uint2 key = producer_key(s.groups + p.group, p, st.blas, producer_run(s, p));
         bool rebased = (root.flags & PTLAS_REBASE) != 0;
         if (!written || (flags & PRODUCER_RT_BUILT) != 0 || rebased || any(st.rt_key != key))
             flags |= PRODUCER_RT_WRITE;
@@ -2255,7 +2288,7 @@ void producer_emit(uint3 id: SV_DispatchThreadID)
     if (write)
     {
         w = producer_write(s, e, *st);
-        st.rt_key = producer_key(s.groups + p.group, p, producer_run(s, p));
+        st.rt_key = producer_key(s.groups + p.group, p, st.blas, producer_run(s, p));
         merge_interior(s, t, w, global_partition());
     }
     store((uint64_t)t.writes, index, w);

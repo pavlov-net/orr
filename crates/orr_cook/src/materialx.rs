@@ -241,8 +241,7 @@ pub(crate) fn import(asset: &str, path: &Path, memo: &Memo, material: &str) -> R
     };
     let mut host = shading::Host {
         meters_per_unit: 1.0,
-        primvars: &["st"],
-        reads: &[],
+        reads: &[("st".to_string(), shading::Primvar::Uv(0))],
         any_mesh: true,
         add: &mut add,
     };
@@ -285,6 +284,7 @@ pub(crate) fn import(asset: &str, path: &Path, memo: &Memo, material: &str) -> R
     Ok(Scene {
         groups: Vec::new(),
         partitions: Vec::new(),
+        splats: Vec::new(),
         physics: Vec::new(),
         collision: Default::default(),
         models: Vec::new(),

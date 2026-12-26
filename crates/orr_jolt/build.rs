@@ -8,18 +8,14 @@ use std::path::{Path, PathBuf};
 use orr_shaders::build::{Build, Error, Lint};
 
 fn main() {
-    let src = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("src");
-    if let Err(e) = hair(&src.join("hair")) {
-        panic!("{e}");
-    }
-    if let Err(e) = Build::new().and_then(|b| b.kernels(&src).dep("orr").compile()) {
-        panic!("{e}");
-    }
+    hair()
+        .and_then(|()| Build::new().kernels("src").dep("orr").compile())
+        .unwrap_or_else(|e| panic!("{e}"));
 }
 
 /// Compiles Jolt's hair shaders, each through a generated kernel that gives it its buffers by
 /// address, and writes a list of them with the names of their buffers.
-fn hair(include: &Path) -> Result<(), Error> {
+fn hair() -> Result<(), Error> {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("hair");
     let jolt = PathBuf::from(env::var_os("DEP_JOLT_RS_SHADERS").unwrap());
     println!("cargo::rerun-if-changed={}", jolt.display());
@@ -91,10 +87,10 @@ fn hair(include: &Path) -> Result<(), Error> {
         write!(shaders, "({name:?}, &{bound:?}), ").unwrap();
     }
     write_new(&out.join("shaders.rs"), &(shaders + "]"));
-    Build::new()?
+    Build::new()
         .kernels(&kernels)
         .prefix("jolt_hair")
-        .include(include)
+        .include("src/hair")
         .include(&jolt)
         .allow(Lint::Ownership)
         .out_dir(out.join("out"))

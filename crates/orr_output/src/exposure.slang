@@ -67,4 +67,3 @@ public float adapt_ev100(float current, float target, float speed_up, float spee
 public static const uint LOCAL_CELL = 32;
 public static const uint LOCAL_BINS = 16;
 public static const float LOCAL_EV_STEPS = 4096.0;
-

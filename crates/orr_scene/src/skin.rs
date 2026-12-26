@@ -60,7 +60,8 @@ pub struct SkinnedDesc {
     pub material_set: Option<u32>,
     /// The flags of every copy.
     pub flags: InstanceFlags,
-    /// m from the nearest focus within which the copies are traced.
+    /// m from the nearest focus within which rays meet the copies: past it they are in no
+    /// reflection and cast no shadow, and a view that traces its camera rays does not show them.
     pub rt_range: f32,
     /// Never read by orr.
     pub user_tag: u32,

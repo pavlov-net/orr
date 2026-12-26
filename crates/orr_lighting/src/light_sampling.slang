@@ -802,7 +802,7 @@ public float producer_cluster_weight(SceneRoot* s, uint producer, uint c)
     ProducerClusterGpu k = b.clusters[c];
     uint material = producer_material(p, k);
     Placement pl;
-    if (material == MATERIAL_NONE || !producer_placement(s, p, false, s.origin_cell.xyz, float3(0.0), uint(s.origin_cell.w), pl))
+    if (material == MATERIAL_NONE || !producer_render_placement(s, p, pl))
         return 0.0;
     float area;
     float y = luminance_rec2020(cluster_light(s, b, k, material, pl.linear, area));
@@ -1181,8 +1181,8 @@ bool emitter_entry(LightSetGpu* set, uint instance_index, uint cluster_id, out u
             return false;
         InstanceGpu inst = traced_record(s, copy);
         ModelGpu* model = s.models + inst.model;
-        bool posed;
-        uint element = traced_element(s, instance_index, cluster_id, copy, s.meshes + model.mesh, posed);
+        uint pool;
+        uint element = traced_element(s, instance_index, cluster_id, copy, s.meshes + model.mesh, pool);
         // A shape mesh's sections are never ranked as emissive: copies that emit keep their own
         // clusters.
         MeshGpu* mesh = cluster_mesh(s, model, element).mesh;

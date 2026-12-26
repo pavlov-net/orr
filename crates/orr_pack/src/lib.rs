@@ -28,10 +28,10 @@
 //! # Asset classes and Slang modules
 //!
 //! Each class module documents its blobs and the records they hold: [`mesh`], [`cards`], [`subd`],
-//! [`groom`], [`model`], [`material`], [`texture`], [`tiles`], [`neural`], [`raster`], [`volume`],
+//! [`groom`], [`splats`], [`model`], [`material`], [`texture`], [`tiles`], [`neural`], [`raster`], [`volume`],
 //! [`skeleton`], [`clip`], [`instance`], [`layout`], [`physics`] and [`collision`]. The Slang
-//! modules under `orr_pack.*` (`mesh`, `page_codec`, `subd`, `volume`, `skeleton`, `instance`,
-//! `neural` and `normal_map`) read the same layouts on the GPU.
+//! modules under `orr_pack.*` (`mesh`, `page_codec`, `subd`, `groom`, `splats`, `volume`,
+//! `skeleton`, `instance`, `neural` and `normal_map`) read the same layouts on the GPU.
 
 mod archive;
 mod bc_split;
@@ -54,6 +54,7 @@ pub mod neural;
 pub mod physics;
 pub mod raster;
 pub mod skeleton;
+pub mod splats;
 pub mod subd;
 pub mod texture;
 pub mod tiles;
@@ -249,6 +250,8 @@ pub enum Class {
     Collision = 16,
     /// Strands of hair, fur or other thin curves ([`groom`]).
     Groom = 17,
+    /// A field of Gaussian splats ([`splats`]).
+    Splats = 18,
 }
 
 /// Current schema of each built-in class whose format this crate defines.
@@ -270,12 +273,13 @@ const SCHEMAS: &[(Class, u16)] = &[
     (Class::Physics, physics::SCHEMA),
     (Class::Collision, collision::SCHEMA),
     (Class::Groom, groom::SCHEMA),
+    (Class::Splats, splats::SCHEMA),
 ];
 
 impl Class {
     /// The first value of a consumer class. Values below it are reserved for built-in classes.
     pub const USER_FIRST: u16 = 0x8000;
-    const ALL: [Self; 17] = [
+    const ALL: [Self; 18] = [
         Self::Mesh,
         Self::Texture,
         Self::Material,
@@ -293,6 +297,7 @@ impl Class {
         Self::Physics,
         Self::Collision,
         Self::Groom,
+        Self::Splats,
     ];
 
     /// The built-in class with value `v`, or `None` for an unknown or consumer class.
@@ -320,6 +325,7 @@ impl Class {
             Self::Physics => "physics",
             Self::Collision => "collision",
             Self::Groom => "groom",
+            Self::Splats => "splats",
         }
     }
 

@@ -29,11 +29,11 @@
 // and `refine` counting that bucket's cuts by the next digit. Which cuts are built is so a
 // function of the scene and not of the order threads ran in; `admit` and `link` give the
 // others their cached cuts, each asking for the finer cached cut that would serve it.
-// `fill_roots` and the fill passes walk the built cuts again and write their clusters,
-// `gather` their CLAS addresses and `jobs` their build
-// records. A posed copy of an edit builds a BLAS for its body and one per animated part with
-// clusters in the cut: `split` counts them and `place_lists` gives them their jobs and CLAS
-// ranges.
+// `fill_roots` and the fill passes walk the built cuts again and write their clusters, `gather`
+// lists them by BLAS, which `sort.slang` puts back in the cook's order, `list_clas` writes their
+// CLAS addresses and `jobs` their build records. A posed copy of an edit builds a BLAS for its body
+// and one per animated part with clusters in the cut: `split` counts them and `place_lists` gives
+// them their jobs and CLAS ranges.
 #include "orr_root.h"
 import orr_shaders.abi;
 import orr_shaders.atomic;
@@ -44,6 +44,7 @@ import orr_pack.mesh;
 import orr_gpu.rtas;
 import orr_scene.hit;
 import orr_scene.lights;
+import orr_scene.order;
 import orr_scene.scene_may;
 import orr_scene.tables;
 import orr_scene.visibility;
@@ -58,13 +59,14 @@ static const uint merge_resident = 0;
 static const uint TRAVERSE_FILL = 2;    // the passes write the clusters of the cuts built this frame
 
 // `CutGpu.args` grids after the passes': gather, then jobs, then the elements', then per digit of
-// the admission keys past the first its `refine` and its `select`.
+// the admission keys past the first its `refine` and its `select`, then the sort's.
 static const uint ARGS_PASSES = 64;
 static const uint ARGS_GATHER = 3 * ARGS_PASSES;
 static const uint ARGS_JOBS = ARGS_GATHER + 3;
 static const uint ARGS_ELEMENTS = ARGS_JOBS + 3;
 static const uint ARGS_ADMIT = ARGS_ELEMENTS + 3;
-static const uint ARGS_TOTAL = ARGS_ADMIT + 6 * (ADMIT_LEVELS - 1);
+static const uint ARGS_SORT = ARGS_ADMIT + 6 * (ADMIT_LEVELS - 1);
+static const uint ARGS_TOTAL = ARGS_SORT + SORT_GRIDS;
 // `CutGpu.counters` past CUT_COUNTERS: the BLAS build count.
 static const uint CUT_BUILDS = CUT_COUNTERS;
 
@@ -230,16 +232,18 @@ void gather_cluster(CutGpu* cut, SlotCutGpu* c, uint mesh_cluster, bool fixed)
 }
 
 // In the fill passes: the cluster of cluster id `id`, of section `section` and self error
-// `error`, in the cut of slot `slot`, which traces a BLAS built this frame. An owner's walk writes as many entries as
-// the count pass counted: both walk the same tables at the same thresholds.
-void fill_cluster(SceneRoot* s, CutGpu* cut, uint slot, uint id, uint section, float error)
+// `error`, in the cut of slot `slot`, which traces a BLAS built this frame. Mesh cluster
+// `mesh_cluster` as `gather_cluster` has it is its place in the cook's order; the ids of a mesh's
+// pages follow the order they loaded in. An owner's walk writes as many entries as the count pass
+// counted: both walk the same tables at the same thresholds.
+void fill_cluster(SceneRoot* s, CutGpu* cut, uint slot, uint mesh_cluster, uint id, uint section, float error)
 {
     SlotCutGpu* c = cut.slots + slot;
     if ((c.flags & CUT_OWNER) != 0)
     {
         uint k;
         InterlockedAdd(c.rt_fill, 1, k);
-        cut.entries[c.rt_first + k] = uint2(slot, id);
+        cut.entries[c.rt_first + k] = uint3(slot, mesh_cluster, id);
         // Errors are at least 0, whose f32 bits order like the errors.
         InterlockedMax(c.rt_error, asuint(error));
     }
@@ -609,7 +613,7 @@ void init(uint3 id: SV_DispatchThreadID)
     float2 traced_distances = focus_distances(s, place(p, traced_sphere.xyz), traced_sphere.w * p.scale);
     float traced_distance = traced_distances.y;
     float range = instance_rt_range(traced) * ((st.rt_flags & RT_IN_RANGE) != 0 ? RT_HYSTERESIS : 1.0);
-    bool ray = (traced.flags & INSTANCE_RAY) != 0 && traced_mesh.rt_cut_count > 0 && (!has_focus() || traced_distances.x <= range);
+    bool ray = traced_mesh.rt_cut_count > 0 && copy_traced(traced_mesh, traced.flags, !has_focus() || traced_distances.x <= range);
     c.rt_distance = traced_distances.x;
     c.rt_detail = traced_distance;
     c.rt_scale = p.scale * traced_l.scale;
@@ -728,7 +732,7 @@ void edit_clusters(SceneRoot* s, CutGpu* cut, uint slot, MeshGpu* mesh, Instance
             if (section_hidden(inst, section))
                 continue;
             if (filling())
-                fill_cluster(s, cut, slot, id_first + i, section, cl.self_error);
+                fill_cluster(s, cut, slot, mesh_first + i, id_first + i, section, cl.self_error);
             else
                 gather_cluster(cut, cut.slots + slot, mesh_first + i, true);
         }
@@ -747,7 +751,7 @@ void edit_clusters(SceneRoot* s, CutGpu* cut, uint slot, MeshGpu* mesh, Instance
         if (section_hidden(inst, section))
             continue;
         if (filling())
-            fill_cluster(s, cut, slot, id, section, cl.self_error);
+            fill_cluster(s, cut, slot, mesh.cluster_count + i, id, section, cl.self_error);
         else
             gather_cluster(cut, cut.slots + slot, mesh.cluster_count + i, true);
     }
@@ -1201,7 +1205,7 @@ void traverse(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
         if ((taken & 1) != 0)
             raster_mask |= 1u << (i % 32);
         if ((taken & 2) != 0 && filling())
-            fill_cluster(s, cut, slot, id_first + i, cl.section, cl.self_error);
+            fill_cluster(s, cut, slot, mesh_first + i, id_first + i, cl.section, cl.self_error);
         else if ((taken & 2) != 0)
             gather_cluster(cut, c, mesh_first + i, fixed);
         if (raster_mask != 0 && (i % 32 == 31 || i + 1 == count))
@@ -1538,12 +1542,13 @@ void resident_groups(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
             Cluster cl = load_cluster(data, local);
             if (g.depth > 0 && !finer_absent(mesh, cl))
                 continue;
+            uint mesh_cluster = mesh.page_clusters[g.page] + local;
             if (filling())
-                fill_cluster(s, cut, slot, mesh_page_base(s, mesh, g.page) + local, cl.section, cl.self_error);
+                fill_cluster(s, cut, slot, mesh_cluster, mesh_page_base(s, mesh, g.page) + local, cl.section, cl.self_error);
             else
             {
                 count++;
-                hash += cluster_hash(mesh.page_clusters[g.page] + local);
+                hash += cluster_hash(mesh_cluster);
             }
         }
     }
@@ -1852,7 +1857,7 @@ void fill_roots(uint3 id: SV_DispatchThreadID)
             uint first = cut.slots[c.owner].rt_first;
             for (uint i = 0; i < c.rt_count; i++)
             {
-                uint cluster = cut.entries[first + i].y;
+                uint cluster = cut.entries[first + i].z;
                 ClusterRef source = s.clusters[cluster];
                 gather_emissive(s, inst, mesh, cluster, load_cluster(source.page, source.local).section);
             }
@@ -1897,12 +1902,12 @@ void split(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
     uint i = grid_index(group) * 64 + thread;
     if (i >= cut.counters[CUT_CLAS])
         return;
-    uint2 e = cut.entries[i];
+    uint3 e = cut.entries[i];
     SlotCutGpu c = cut.slots[e.x];
     if ((c.flags & CUT_PARTS) == 0)
         return;
     MeshGpu* mesh = s.meshes + s.models[s.instances[e.x].model].mesh;
-    InterlockedAdd(cut.part_lists[c.rt_parts + part_list(s, mesh, e.y)].count, 1);
+    InterlockedAdd(cut.part_lists[c.rt_parts + part_list(s, mesh, e.z)].count, 1);
 }
 
 // One thread per slot: a CUT_PARTS owner's lists take their CLAS ranges and their jobs, of
@@ -1950,7 +1955,7 @@ void place_lists(uint3 id: SV_DispatchThreadID)
     }
 }
 
-// Sizes `gather` and `jobs` to the frame's CLAS and builds.
+// Sizes `gather`, the sort and `jobs` to the frame's CLAS and builds.
 [shader("compute")]
 [numthreads(1, 1, 1)]
 void prepare(uint3 id: SV_DispatchThreadID)
@@ -1960,6 +1965,7 @@ void prepare(uint3 id: SV_DispatchThreadID)
     cut.counters[CUT_BUILDS] = jobs;
     write_grid(cut.args + ARGS_GATHER, (cut.counters[CUT_CLAS] + 63) / 64);
     write_grid(cut.args + ARGS_JOBS, (jobs + 63) / 64);
+    write_sort_grids(cut.args + ARGS_SORT, cut.counters[CUT_CLAS]);
 }
 
 // Adds the cluster of cluster id `id` of a slot tracing a cut built this frame to the gathered
@@ -1991,8 +1997,8 @@ void gather_emissive(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh, uint id, uin
     }
 }
 
-// One thread per entry of the cuts built this frame: its CLAS address at its place in its
-// cut's BLAS, or in its part's.
+// One thread per entry of the cuts built this frame: lists it at a place of its cut's BLAS, or of
+// its part's.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void gather(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
@@ -2002,18 +2008,33 @@ void gather(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
     uint i = grid_index(group) * 64 + thread;
     if (i >= cut.counters[CUT_CLAS])
         return;
-    uint2 e = cut.entries[i];
+    uint3 e = cut.entries[i];
     SlotCutGpu c = cut.slots[e.x];
+    uint first = c.rt_first;
     uint at = i;
     if ((c.flags & CUT_PARTS) != 0)
     {
         MeshGpu* mesh = s.meshes + s.models[s.instances[e.x].model].mesh;
-        PartListGpu* l = cut.part_lists + c.rt_parts + part_list(s, mesh, e.y);
+        PartListGpu* l = cut.part_lists + c.rt_parts + part_list(s, mesh, e.z);
         uint k;
         InterlockedAdd(l.fill, 1, k);
-        at = l.first + k;
+        first = l.first;
+        at = first + k;
     }
-    cut.clas[at] = s.clusters[e.y].clas;
+    cut.order[0][at] = uint3(first, e.yz);
+}
+
+// One thread per CLAS of the BLAS built this frame: its address. Every BLAS has the places from its
+// first on, so an entry's place in the sorted list is its place in `CutGpu.clas`.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void list_clas(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
+{
+    CutGpu* cut = root.cut;
+    uint i = grid_index(group) * 64 + thread;
+    uint n = cut.counters[CUT_CLAS];
+    if (i < n)
+        cut.clas[i] = root.scene.clusters[sorted_list(cut.order, n)[i].z].clas;
 }
 
 // One thread per BLAS built this frame: its cluster BLAS record.

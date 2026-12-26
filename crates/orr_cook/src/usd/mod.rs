@@ -5,8 +5,9 @@
 //! for mesh lights, whose faces' materials emit, its cameras outside instancers as layout
 //! camera records ([`camera`]), its UsdPhysics bodies, colliders and joints as physics records of
 //! the stage and of its models ([`physics`]), and the `BasisCurves` of each model as a groom
-//! ([`curves`]), which can grow on a mesh of it ([`scalp`]). `Volume`, `NurbsCurves` and
-//! `HermiteCurves` prims are not cooked: each drawn one warns.
+//! ([`curves`]), which can grow on a mesh of it ([`scalp`]), and its fields of Gaussian splats, which
+//! their partitions place ([`splats`]). `Volume`, `NurbsCurves` and `HermiteCurves` prims are not
+//! cooked: each drawn one warns.
 //!
 //! The stage composes its references, payloads (all loaded) and variants, with the
 //! selections of [`UsdSettings::variants`] in a session layer; any composition error fails
@@ -124,7 +125,8 @@
 //!   model holding its subtree, framed by the prim, and placed once where the prim stands, in
 //!   the prim's partition, as an instancer places a prototype: what moves the prim, at or above
 //!   it, is a rig its copy hangs from, and a transform that is no placement bakes a model
-//!   beside the selected one. Meshes outside every model are not cooked.
+//!   beside the selected one. Meshes and splats outside every model are not
+//!   cooked.
 //!
 //! Meshes are [`mesh`] lists. A mesh with a `subdivisionScheme` other than `none` (USD's
 //! fallback is `catmullClark`) is a subdivision cage: [`Subdivision::Hull`] cooks its
@@ -154,10 +156,11 @@ mod read;
 mod scalp;
 mod shade;
 mod skel;
+mod splats;
 
 use std::cell::RefCell;
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -181,7 +184,7 @@ use serde::Deserialize;
 use crate::cache::Cache;
 use crate::import::{
     NodeSelect, Placed, PlacedModel, Scene, SceneDome, SceneGroom, SceneMaterial, SceneModel,
-    ScenePartition, SceneSkeleton, SceneSubd, collapses, placements,
+    ScenePartition, SceneSkeleton, SceneSubd, collapses, placement, placements,
 };
 use crate::instances::InstanceMotion;
 use crate::mesh::{MeshData, MeshSettings, MeshSource, PartData, Pivots, SectionData, Skin};
@@ -189,13 +192,15 @@ use crate::patch::{self, MaterialPatch, MeshPatch};
 use crate::shading::{self, Face};
 use crate::shading_model::ShadingModel;
 use crate::skin::{self, Channel, ClipSettings, ClipSource, Rig, RigSpace, Rigging};
+use crate::splats::SceneSplats;
 use crate::subd::SubdSettings;
 use crate::texture::material::{ImageData, ImageFile, ImageTile, Layer, TextureRules};
 use crate::texture::tiles::udim_cell;
 use crate::{Error, Result};
+use splats::Particles;
 
 use curves::{CurvesPrim, PrimStrands, StrandBuilder};
-use mesh::{CageBuilder, DrawnFacts, FaceFrame, Faces, FrameUvs, MeshPrim, Placing, Shape, Welder};
+use mesh::{CageBuilder, DrawnFacts, FaceFrame, FaceUvs, Faces, MeshPrim, Placing, Shape, Welder};
 pub use physics::PhysicsSettings;
 use physics::{Base, Carries, Rigs, Site, SitePrim, Within};
 use read::{PrimReader, Primvar, Reads, Recorder};
@@ -226,7 +231,8 @@ pub struct UsdSettings {
     pub time: Option<f64>,
     /// The mesh primvar of uv set 0, which shader primvar readers name.
     pub uv: String,
-    /// The mesh primvar of uv set 1; without it meshes carry one uv set.
+    /// The mesh primvar of uv set 1, which MaterialX nodes read at `index` 1. A primvar that a
+    /// texture's coordinates name needs no mention here: it takes a set its material leaves free.
     pub uv1: Option<String>,
     /// How skeletal and xform animation is resampled into clips.
     pub clips: ClipSettings,
@@ -347,14 +353,18 @@ impl Timeline {
 }
 
 /// The warning of a drawn prim of type `ty` that does not cook: a `Volume`, which no layout record
-/// can place or give a medium, and curves of other types than [`CURVES`].
-fn dropped(prim: &usd::Prim, ty: &str) -> Option<String> {
+/// can place or give a medium, curves of other types than [`CURVES`], and particles that are no
+/// splats ([`splats`]).
+fn dropped(node: &Node) -> Option<String> {
+    let (path, ty) = (node.prim.path().as_str(), node.ty.as_str());
     let why = match ty {
         "Volume" => ", as the layout holds no volume placement or medium",
         "NurbsCurves" | "HermiteCurves" => "; BasisCurves are",
+        _ if node.particles == Particles::Other => {
+            " without positions and a Gaussian ellipsoid kernel"
+        }
         _ => return None,
     };
-    let path = prim.path().as_str();
     Some(format!("{path}: {ty} prims are not cooked{why}"))
 }
 
@@ -447,6 +457,7 @@ struct Node {
     /// `local` starts from the stage, not the parent.
     reset: bool,
     ty: String,
+    particles: Particles,
     name: String,
     /// Under a `PointInstancer`, or a `class` or `over` (or one): cooked only as a prototype.
     instanced: bool,
@@ -595,6 +606,8 @@ struct Frame {
     set: usize,
     /// Or this primvar outside the uv sets, on the meshes that hold it.
     st: Option<String>,
+    /// The primvars of its material's uv sets, one or two.
+    sets: Vec<String>,
     /// The primvars its material reads through the vertex color stream.
     vertex: Vec<shading::VertexRead>,
 }
@@ -785,6 +798,8 @@ struct Placer<'a> {
     instancing: &'a mut Instancing,
     /// The instancers being placed.
     above: &'a mut Vec<usize>,
+    /// Scene space from the instancer's as the time read puts it, also under a joint.
+    world: DMat4,
     /// The joint they hang from.
     frame: Option<RigJoint>,
     /// The partition of the instancer placed from the stage.
@@ -929,6 +944,8 @@ struct Prototype {
     nested: Vec<(usize, bool)>,
     /// Lights it draws other than meshes, outside its instancers.
     lights: Vec<usize>,
+    /// Splat fields it draws outside its instancers.
+    splats: Vec<usize>,
     /// It holds physics prims, outside its instancers.
     physical: bool,
 }
@@ -972,6 +989,8 @@ struct Instancing {
     /// Lights the prototypes draw: per copy, the light's node, scene space from its space, and
     /// the partition that holds it.
     lights: Vec<(usize, DMat4, usize)>,
+    /// The same of the splat fields they draw.
+    splats: Vec<(usize, DMat4, usize)>,
     /// The parts of the stage its physics is made of, the first what no instancer places.
     sites: Vec<Site>,
     /// The physics prims that follow a clip within their prototype, each with the prototype's
@@ -984,8 +1003,10 @@ struct Shading {
     net: shading::Network,
     surface: usize,
     displacement: Option<usize>,
-    /// [`shading::Network::primvar_reads`].
+    /// [`shading::Network::primvar_reads`], and with `other_uvs` the uv sets'.
     reads: Vec<String>,
+    /// It reads texture coordinates of other primvars than the first uv set's.
+    other_uvs: bool,
 }
 
 pub(crate) fn import(
@@ -1024,9 +1045,9 @@ struct Importer<'s> {
     object_frames: HashMap<(usize, [[u32; 3]; 3]), usize>,
     /// Per scene material, the primvars of its tangent frame.
     frames: Vec<Frame>,
-    /// Scene material by material prim path, double-sided, and what the mesh holds for the
-    /// material's primvar readers.
-    material_of: HashMap<(Option<String>, bool, String), usize>,
+    /// Scene material by material prim path, double-sided, what the prim holds for the material's
+    /// primvar readers, and its shape where the uv sets depend on it.
+    material_of: HashMap<(Option<String>, bool, String, Option<Shape>), usize>,
     /// Shading networks by material prim path.
     networks: HashMap<String, Rc<Shading>>,
     /// Scene materials so far by material prim path and double-sided.
@@ -1040,7 +1061,7 @@ struct Importer<'s> {
     /// Material binding resolutions so far.
     binding_cache: usd_shade::BindingCache,
     /// The prims that bind a material without `MaterialBindingAPI`, which warn together.
-    unapplied: std::collections::BTreeSet<String>,
+    unapplied: BTreeSet<String>,
     /// The prims whose collection bindings were checked, for a purpose.
     checked: HashSet<(String, &'static str)>,
     /// The color spaces of the prims read so far.
@@ -1127,7 +1148,7 @@ impl<'s> Importer<'s> {
             partitions: Vec::new(),
             partition_of: Vec::new(),
             binding_cache: usd_shade::BindingCache::default(),
-            unapplied: std::collections::BTreeSet::new(),
+            unapplied: BTreeSet::new(),
             checked: HashSet::new(),
             spaces: usd::ColorSpaceCache::default(),
             skel_cache: RefCell::default(),
@@ -1189,6 +1210,7 @@ impl<'s> Importer<'s> {
                 .type_name()
                 .map_err(|e| e.to_string())?
                 .map_or_default(|t| t.as_str().to_string());
+            let particles = Particles::of(&prim)?;
             let name = prim.path().name().unwrap_or_default().to_string();
             let i = self.nodes.len();
             self.by_path.insert(prim.path().as_str().to_string(), i);
@@ -1203,6 +1225,7 @@ impl<'s> Importer<'s> {
                 local,
                 reset,
                 ty,
+                particles,
                 name,
                 instanced,
                 stack: xform,
@@ -1273,7 +1296,7 @@ impl<'s> Importer<'s> {
         self.find_timeline()?;
         for node in &self.nodes {
             if !node.instanced && !node.shown.hidden() {
-                self.warnings.extend(dropped(&node.prim, &node.ty));
+                self.warnings.extend(dropped(node));
             }
         }
         let n = self.nodes.len();
@@ -1520,6 +1543,7 @@ impl<'s> Importer<'s> {
                 models: &mut models,
                 instancing: &mut instancing,
                 above: &mut Vec::new(),
+                world: self.nodes[i].world,
                 frame,
                 partition: self.partition_of[i],
                 path: self.nodes[i].prim.path().as_str().to_string(),
@@ -1565,6 +1589,13 @@ impl<'s> Importer<'s> {
         let pinned = self.pin_assembled(&assembled, &bound, &holders, &models, &mut meshes)?;
         let (lights, domes) = self.lights(&instancing.lights)?;
         let domes = self.domes(domes)?;
+        let (splats, placed_splats) = self.splats(&instancing.splats)?;
+        // The selected prims that draw splats.
+        let drawn = |i: &usize| self.stands_splats(*i);
+        let splat_tops: BTreeSet<usize> = (0..self.nodes.len())
+            .filter(drawn)
+            .filter_map(|i| self.chosen[i])
+            .collect();
         let cameras = self.cameras()?;
         // What each mesh binds and what it cooks to.
         let mut bindings = Vec::with_capacity(meshes.len());
@@ -1821,7 +1852,7 @@ impl<'s> Importer<'s> {
                 }
                 continue;
             }
-            let mesh = MeshPrim::read(&r, &self.settings.uv, self.settings.uv1.as_deref())?;
+            let mesh = MeshPrim::read(&r)?;
             let as_cage = *shape == Shape::Cage;
             let faces = self.face_materials(bound_here, &mesh)?;
             let mut used = faces.clone();
@@ -1843,6 +1874,7 @@ impl<'s> Importer<'s> {
             }
             let r = self.reader(&prim);
             let mut primvars: HashMap<String, Option<Primvar>> = HashMap::new();
+            let mut uv_primvars: HashMap<String, Option<Primvar>> = HashMap::new();
             let mut read_primvars: HashMap<String, Option<Primvar>> = HashMap::new();
             for &m in &used {
                 let frame = &self.frames[m];
@@ -1851,10 +1883,13 @@ impl<'s> Importer<'s> {
                         primvars.insert(name.clone(), r.frame_primvar(name)?);
                     }
                 }
-                if let Some(name) = &frame.st
-                    && !primvars.contains_key(name)
-                {
-                    primvars.insert(name.clone(), r.primvar(name, 2, None)?);
+                for name in frame.sets.iter().chain(&frame.st) {
+                    if !uv_primvars.contains_key(name) {
+                        let mut warnings = Vec::new();
+                        let held = r.uv_primvar(name, &mut warnings)?;
+                        self.warnings.extend(warnings);
+                        uv_primvars.insert(name.clone(), held);
+                    }
                 }
                 for read in &frame.vertex {
                     if !read_primvars.contains_key(&read.name) {
@@ -1869,7 +1904,7 @@ impl<'s> Importer<'s> {
                 if let Some(st) = &frame.st
                     && reads
                     && !as_cage
-                    && primvars[st].is_none()
+                    && uv_primvars[st].is_none()
                 {
                     self.warnings.push(format!(
                         "{path}: a material's tangents follow {st}, which the mesh does not \
@@ -1927,6 +1962,10 @@ impl<'s> Importer<'s> {
                     models[m].welder.carries_colors = true;
                 }
             }
+            let held_uvs = |name: &String| {
+                let (name, held) = uv_primvars.get_key_value(name)?;
+                Some((name.as_str(), held.as_ref()?))
+            };
             if as_cage && (parts.is_some() || pins.is_some()) {
                 return Err(format!(
                     "{path}: a subdivision cage takes no rigid parts from a skin or joint"
@@ -1949,11 +1988,14 @@ impl<'s> Importer<'s> {
                         let f = &self.frames[side.unwrap_or(m)];
                         let held = |name: &String| primvars[name].as_ref();
                         // Clusters of a section reading none say set 0, for a copy's material.
-                        let reads = side.is_some();
-                        let named = f.st.as_ref().filter(|_| reads);
-                        let named = named.and_then(|n| Some((n.as_str(), held(n)?)));
-                        let set = FrameUvs::Set(if reads { f.set } else { 0 });
-                        let uvs = named.map_or(set, |(n, p)| FrameUvs::Primvar(n, p));
+                        let of_set = |s: usize| f.sets.get(s).and_then(held_uvs);
+                        let uvs = match side {
+                            Some(_) => {
+                                let named = f.st.as_ref().and_then(held_uvs);
+                                named.or_else(|| of_set(f.set))
+                            }
+                            None => of_set(0),
+                        };
                         FaceFrame {
                             uvs,
                             tangents: held(&f.tangents),
@@ -2049,6 +2091,9 @@ impl<'s> Importer<'s> {
                 }
                 c
             };
+            let sets =
+                |&m: &usize| std::array::from_fn(|s| self.frames[m].sets.get(s).and_then(held_uvs));
+            let used_uvs: Vec<[FaceUvs<'_>; 2]> = used.iter().map(sets).collect();
             let mut color_reads: Vec<mesh::ColorRead<'_>> = Vec::new();
             if as_cage {
                 for (face, &m) in faces.iter().enumerate() {
@@ -2070,11 +2115,14 @@ impl<'s> Importer<'s> {
                     let m = face_material(f);
                     turned.get(&m).copied().unwrap_or(m)
                 };
+                let face_uvs =
+                    |f: usize| used_uvs[used.binary_search(&face_material(f)).expect("listed")];
                 let face_frame = |f: usize| frame.filter(|_| displaced.contains(&face_material(f)));
                 for &(pin, part) in &copies {
                     let placing = Placing {
                         transform: from_model(space) * applied(linear) * pin,
                         face_material: &turned_material,
+                        uvs: &face_uvs,
                         face_frame: &face_frame,
                         skin: skin.as_deref(),
                         part,
@@ -2134,11 +2182,12 @@ impl<'s> Importer<'s> {
             {
                 continue;
             }
-            // Only a selected prim must draw something, or have physics.
+            // Only a selected prim must draw something, splats too, or have physics.
             let whole = b.name.partition().is_some() || b.skinned || b.prototype.is_some();
             let rig = b.rig_skeleton.is_some();
             let body = b.frame.is_some() && !b.chosen;
-            if (whole || rig || body || has_physics.contains(&mi)) && b.is_empty() {
+            let splatted = b.chosen && b.frame.is_some_and(|f| splat_tops.contains(&f));
+            if (whole || rig || body || splatted || has_physics.contains(&mi)) && b.is_empty() {
                 continue;
             }
             if !names.insert(b.name.clone()) {
@@ -2163,7 +2212,7 @@ impl<'s> Importer<'s> {
             }
             out.push(self.model(b)?);
         }
-        if out.is_empty() && physics.is_empty() {
+        if out.is_empty() && physics.is_empty() && splats.is_empty() {
             return Err("the stage has nothing to draw".into());
         }
         let mut skeletons = Vec::with_capacity(skels.len());
@@ -2205,13 +2254,18 @@ impl<'s> Importer<'s> {
                 .zip(lights)
                 .zip(cameras)
                 .zip(domes)
-                .map(|(((groups, lights), cameras), domes)| ScenePartition {
-                    groups,
-                    lights,
-                    cameras,
-                    domes,
-                })
+                .zip(placed_splats)
+                .map(
+                    |((((groups, lights), cameras), domes), splats)| ScenePartition {
+                        groups,
+                        lights,
+                        cameras,
+                        domes,
+                        splats,
+                    },
+                )
                 .collect(),
+            splats,
             physics,
             collision,
             files: self.reads.borrow().inputs(),
@@ -2241,7 +2295,7 @@ impl<'s> Importer<'s> {
         let prim = self.nodes[i].prim.clone();
         let r = self.reader(&prim);
         let mut warnings = Vec::new();
-        let curves = CurvesPrim::read(&r, &self.settings.uv, &mut warnings)?;
+        let curves = CurvesPrim::read(&r, &self.frames[material].sets[0], &mut warnings)?;
         let mut reads = Vec::new();
         for read in &self.frames[material].vertex {
             let Some(curves) = &curves else { break };
@@ -2325,11 +2379,13 @@ impl<'s> Importer<'s> {
         let mut sections = Vec::new();
         let mut slots = Vec::new();
         let mut warned = HashSet::new();
+        let mut two_sets = false;
         for (section, tris) in &w.groups {
             if tris.is_empty() {
                 continue;
             }
             let m = section.0;
+            two_sets |= self.frames[m].sets.len() > 1;
             // PS `UsdPrimvarReader`: `fallback` is "returned if geometry fetch failed".
             let material = &self.materials[m];
             let frame = material.tangent_set().is_some()
@@ -2393,7 +2449,7 @@ impl<'s> Importer<'s> {
                 normals: w.normals,
                 tangents: w.carries_tangents.then_some(w.tangents),
                 uvs: std::iter::once(w.uvs)
-                    .chain(self.settings.uv1.is_some().then_some(w.uvs1))
+                    .chain(two_sets.then_some(w.uvs1))
                     .collect(),
                 colors: w.carries_colors.then_some(w.colors),
                 indices,
@@ -2838,6 +2894,63 @@ impl<'s> Importer<'s> {
         Ok(out)
     }
 
+    /// Whether node `i` is a field of splats the stage draws outside its instancers.
+    fn stands_splats(&self, i: usize) -> bool {
+        let node = &self.nodes[i];
+        node.particles == Particles::Splats && !node.instanced && !node.shown.hidden()
+    }
+
+    /// The splat fields that cook, and their copies per partition: where they stand outside the
+    /// instancers, and where the instancers place those of their prototypes, `placed`.
+    #[expect(clippy::type_complexity, reason = "two tables of one walk")]
+    fn splats(
+        &mut self,
+        placed: &[(usize, DMat4, usize)],
+    ) -> Result<(Vec<SceneSplats>, Vec<Vec<(usize, Placed)>>), String> {
+        let mut warnings = Vec::new();
+        let mut copies: BTreeMap<usize, Vec<(DMat4, usize)>> = BTreeMap::new();
+        for (i, node) in self.nodes.iter().enumerate() {
+            let cooked = self.settings.models.is_empty() || self.chosen[i].is_some();
+            if !cooked || !self.stands_splats(i) {
+                continue;
+            }
+            if self.moves(i, None) {
+                warnings.push(splats::at_rest(node.prim.path().as_str()));
+            }
+            copies.insert(i, vec![(node.world, self.partition_of[i])]);
+        }
+        for &(i, to_scene, p) in placed {
+            copies.entry(i).or_default().push((to_scene, p));
+        }
+        let mut fields = Vec::new();
+        let mut out = vec![Vec::new(); self.partitions.len()];
+        for (i, copies) in copies {
+            let prim = &self.nodes[i].prim;
+            let path = prim.path().as_str();
+            let mut standing = Vec::new();
+            for (to_scene, p) in copies {
+                match placement(&to_scene).map_err(|e| format!("{path}: {e}"))? {
+                    Some(at) => standing.push((p, at)),
+                    None => {
+                        warnings.push(format!("{path}: a transform flattens its splats, skipped"));
+                    }
+                }
+            }
+            if standing.is_empty() {
+                continue;
+            }
+            let Some(field) = splats::field(&self.reader(prim), &mut warnings)? else {
+                continue;
+            };
+            for (p, at) in standing {
+                out[p].push((fields.len(), at));
+            }
+            fields.push(SceneSplats::held(path.to_owned(), field));
+        }
+        self.warnings.extend(warnings);
+        Ok((fields, out))
+    }
+
     /// The camera records of the stage, per partition: of its prims whose type is or derives
     /// from `Camera` ([`camera`]). A camera is a view, so whether it is drawn says nothing of
     /// it. One under an instancer, `class` or `over` is a prototype's, which no record holds:
@@ -3196,7 +3309,7 @@ impl<'s> Importer<'s> {
             moving(models, &mut groups, own);
         }
         let mut nested = Vec::new();
-        let mut lights = Vec::new();
+        let (mut lights, mut splats) = (Vec::new(), Vec::new());
         let first_mesh = instancing.meshes.len();
         let drawn_in = match drawn {
             true => self.drawn_in(root)?,
@@ -3234,8 +3347,11 @@ impl<'s> Importer<'s> {
             {
                 lights.push(k);
             }
+            if drawn && at.particles == Particles::Splats {
+                splats.push(k);
+            }
             if drawn {
-                instancing.warnings.extend(dropped(&at.prim, &at.ty));
+                instancing.warnings.extend(dropped(at));
             }
             if at.is_geometry() && drawn {
                 let mesh = self.scalps.get(&k);
@@ -3321,6 +3437,7 @@ impl<'s> Importer<'s> {
             models: placed,
             nested,
             lights,
+            splats,
             physical: !self.physics_in(base).is_empty(),
         };
         instancing.prototypes.insert((root, drawn), p.clone());
@@ -3545,7 +3662,8 @@ impl<'s> Importer<'s> {
                 continue;
             }
             let other = matches!(node.ty.as_str(), "PointInstancer" | "Volume" | CURVES)
-                || (node.ty != "Mesh" && lux::is_light(&node.prim)?);
+                || (node.ty != "Mesh" && lux::is_light(&node.prim)?)
+                || node.particles == Particles::Splats;
             if other {
                 return Err(format!(
                     "{}: a {} in a prototype whose instances bind joints is not cooked",
@@ -3625,6 +3743,7 @@ impl<'s> Importer<'s> {
             models,
             instancing,
             above,
+            world,
             frame,
             partition,
             path,
@@ -3687,6 +3806,7 @@ impl<'s> Importer<'s> {
                 models: &mut *models,
                 instancing: &mut *instancing,
                 above: &mut *above,
+                world,
                 frame,
                 partition,
                 path: String::new(),
@@ -3710,12 +3830,29 @@ impl<'s> Importer<'s> {
                 }
             }
         }
+        for (root, p) in instancer.protos.iter().flatten() {
+            let hangs = motion.is_some() || frame.is_some();
+            for &s in &p.splats {
+                let path = self.nodes[s].prim.path().as_str();
+                if hangs || self.moves(s, Some(*root)) {
+                    instancing.warnings.push(splats::at_rest(path));
+                }
+                if on_body.is_some() || self.holder(Base::Prototype(*root), s).is_some() {
+                    let warning = physics::left_behind(path, "splat field");
+                    instancing.warnings.push(warning);
+                }
+            }
+        }
         for &(proto, index, local) in &instancer.placed {
             let Some((root, p)) = &instancer.protos[proto] else {
                 continue;
             };
             let base = Base::Prototype(*root);
             let transform = to_scene * local;
+            for &s in &p.splats {
+                let at = world * local * self.to_prototype(*root, s);
+                instancing.splats.push((s, at, partition));
+            }
             for &l in &p.lights {
                 let light = transform * self.to_prototype(*root, l);
                 instancing.lights.push((l, light, partition));
@@ -3776,18 +3913,19 @@ impl<'s> Importer<'s> {
                     }),
                 };
                 let below = self.path_below(*root, nested);
+                let to_instance = self.to_prototype(*root, nested);
                 let at = Placer {
                     models: &mut *models,
                     instancing: &mut *instancing,
                     above: &mut *above,
+                    world: world * local * to_instance,
                     frame: frame.filter(|_| !within.is_some_and(|w| w.carried)),
                     partition,
                     path: format!("{path}[{index}]{below}"),
                     within,
                     drawn: drawn && shown,
                 };
-                let to_scene = transform * self.to_prototype(*root, nested);
-                self.place(nested, to_scene, at)?;
+                self.place(nested, transform * to_instance, at)?;
             }
         }
         above.pop();
@@ -4618,51 +4756,122 @@ impl<'s> Importer<'s> {
             warnings,
         } = shaded;
         self.warnings.extend(warnings);
-        let reads = net.primvar_reads();
+        let mut reads = net.primvar_reads();
+        let other_uvs = net.coordinate_reads().any(|name| name != self.settings.uv);
+        if other_uvs {
+            for uv in self.settings.uv_sets() {
+                if !reads.iter().any(|r| r == uv) {
+                    reads.push(uv.to_string());
+                }
+            }
+        }
         let s = Rc::new(Shading {
+            reads,
+            other_uvs,
             net,
             surface,
             displacement,
-            reads,
         });
         self.networks.insert(p.as_str().to_string(), Rc::clone(&s));
         Ok(s)
     }
 
-    /// The tangent frame of a material prim with `material`: the primvars PS's `frame:*` inputs
-    /// name, by default `tangents`, `binormals` and the uv set `material` follows.
-    fn frame(&self, prim: Option<&sdf::Path>, material: &mut Material) -> Result<Frame, String> {
-        let mut frame = Frame {
-            tangents: "tangents".into(),
-            binormals: "binormals".into(),
-            set: usize::from(material.tangent_set()),
-            st: None,
-            vertex: Vec::new(),
-        };
-        let Some(p) = prim else {
-            return Ok(frame);
-        };
-        let prim = self.stage.prim(p.clone()).map_err(|e| e.to_string())?;
-        let r = self.reader(&prim);
-        if let Some(n) = r.token("inputs:frame:tangentsPrimvarName")? {
-            frame.tangents = n;
+    /// Settles the uv sets and tangent frames of a material `prim` with faces `sides` and readers
+    /// of `reads` on a prim of `shape`: per face, the primvars PS's `frame:*` inputs name, by
+    /// default `tangents`, `binormals` and those of the uv set the face follows. The sets are the
+    /// settings', where the textures leave room for the other primvars they read.
+    fn settle_frames(
+        &mut self,
+        prim: Option<&sdf::Path>,
+        sides: &mut [SceneMaterial],
+        reads: &[(String, shading::Primvar)],
+        shape: Shape,
+    ) -> Result<Vec<Frame>, String> {
+        let [mut tangents, mut binormals, mut st] = [const { None }; 3];
+        if let Some(p) = prim {
+            let prim = self.stage.prim(p.clone()).map_err(|e| e.to_string())?;
+            let r = self.reader(&prim);
+            tangents = r.token("inputs:frame:tangentsPrimvarName")?;
+            binormals = r.token("inputs:frame:binormalsPrimvarName")?;
+            st = r.token("inputs:frame:stPrimvarName")?;
         }
-        if let Some(n) = r.token("inputs:frame:binormalsPrimvarName")? {
-            frame.binormals = n;
-        }
-        if let Some(n) = r.token("inputs:frame:stPrimvarName")? {
-            match self.settings.uv_sets().position(|s| s == n) {
-                Some(0) => material.frame_uv = Material::FRAME_UV0,
-                Some(_) => material.frame_uv = Material::FRAME_UV1,
-                None => material.frame_uv = Material::FRAME_OTHER,
+        let mut sets: Vec<String> = self.settings.uv_sets().map(str::to_string).collect();
+        // Where the mesh lacks the first set, a frame follows its normal map's.
+        let lacks = reads
+            .iter()
+            .any(|(name, held)| *name == self.settings.uv && *held != shading::Primvar::Uv(0));
+        let mut follows = Vec::new();
+        for side in &*sides {
+            let set = usize::from(side.material.tangent_set());
+            if st.is_none() && set >= sets.len() && side.tangent_set().is_some() {
+                self.warnings.push(format!(
+                    "material {}: its tangents follow uv set {set}, which the settings name no \
+                     primvar for; they follow uv set 0",
+                    prim.map_or("", |p| p.as_str())
+                ));
             }
-            frame.st = (material.frame_uv == Material::FRAME_OTHER).then_some(n);
-            frame.set = match frame.st {
-                Some(_) => 0,
-                None => usize::from(material.tangent_set()),
-            };
+            let own = sets.get(set).unwrap_or(&sets[0]);
+            follows.push(match &st {
+                None if lacks && *own == sets[0] => None,
+                st => Some(st.as_ref().unwrap_or(own).clone()),
+            });
         }
-        Ok(frame)
+        // Curves hold one set, and their tangents run along them. Triangles hold tangents of any
+        // primvar, which a cage doesn't. A linked surface can read any set the prim holds.
+        let mut used = [false, shape == Shape::Strands];
+        for (side, name) in sides.iter().zip(&follows) {
+            let m = &side.material;
+            if shape == Shape::Cage && side.tangent_set().is_some() {
+                let set = sets.iter().position(|s| Some(s) == name.as_ref());
+                set.into_iter().for_each(|s| used[s] = true);
+            }
+            for (_, held) in reads.iter().filter(|_| m.surface != 0) {
+                if let shading::Primvar::Uv(set) = held {
+                    used[usize::from(*set)] = true;
+                }
+            }
+            if shape != Shape::Strands && m.coat_frame_uv != Material::FRAME_NORMAL_MAP {
+                used[usize::from(m.coat_tangent_set())] = true;
+            }
+        }
+        let mut textures: Vec<_> = sides.iter_mut().map(|s| &mut s.textures).collect();
+        let left = shading::settle_uv_sets(&mut textures, reads, used, &mut sets);
+        if !left.is_empty() {
+            let left = left.join(", ");
+            if shape != Shape::Strands {
+                return Err(format!(
+                    "texture coordinates read primvars {left} besides those of the two uv sets"
+                ));
+            }
+            let prim = prim.map_or("", |p| p.as_str());
+            self.warnings.push(format!(
+                "material {prim}: texture coordinates read primvars {left} besides {}, but curves \
+                 hold one uv set, which stands in for them",
+                sets[0]
+            ));
+        }
+        let frame = |(side, name): (&mut SceneMaterial, Option<String>)| {
+            let set = match &name {
+                Some(name) => sets.iter().position(|s| s == name),
+                None => Some(side.tangent_set().unwrap_or(0)),
+            };
+            if set != Some(side.material.tangent_set().into()) {
+                side.material.frame_uv = match set {
+                    Some(0) => Material::FRAME_UV0,
+                    Some(_) => Material::FRAME_UV1,
+                    None => Material::FRAME_OTHER,
+                };
+            }
+            Frame {
+                tangents: tangents.clone().unwrap_or_else(|| "tangents".into()),
+                binormals: binormals.clone().unwrap_or_else(|| "binormals".into()),
+                set: set.unwrap_or(0),
+                st: name.filter(|_| set.is_none()),
+                sets: sets.clone(),
+                vertex: Vec::new(),
+            }
+        };
+        Ok(sides.iter_mut().zip(follows).map(frame).collect())
     }
 
     /// What mesh prim `mesh` holds for primvar `name`, as `FindPrimvarWithInheritance` finds it:
@@ -4673,12 +4882,13 @@ impl<'s> Importer<'s> {
         name: &str,
         warnings: &mut Vec<String>,
     ) -> Result<shading::Primvar, String> {
-        let set = self.settings.uv_sets().position(|s| s == name);
         let prim = &self.nodes[mesh].prim;
-        let reach = match self.drawn_facts(mesh)?.shape {
-            Shape::Faces => 1.0,
-            Shape::Cage | Shape::Strands => SMOOTH_COLOR_REACH,
+        let (reach, sets) = match self.drawn_facts(mesh)?.shape {
+            Shape::Faces => (1.0, 2),
+            Shape::Cage => (SMOOTH_COLOR_REACH, 2),
+            Shape::Strands => (SMOOTH_COLOR_REACH, 1),
         };
+        let set = self.settings.uv_sets().take(sets).position(|s| s == name);
         let api = geom::PrimvarsAPI::from_prim_unchecked(prim.clone());
         let found = match api.primvar_with_inheritance(name) {
             Ok(Some(found)) => found,
@@ -4689,16 +4899,13 @@ impl<'s> Importer<'s> {
             Err(e) => return Err(format!("{} primvar {name}: {e}", prim.path().as_str())),
         };
         let owner = found.attribute().prim();
-        Ok(
-            match (
-                self.reader(&owner).whole_primvar(name, reach, warnings)?,
-                set,
-            ) {
-                (shading::Primvar::Missing, _) => shading::Primvar::Missing,
-                (_, Some(set)) if owner.path() == prim.path() => shading::Primvar::Uv(set as u8),
-                (held, _) => held,
-            },
-        )
+        let held = self.reader(&owner).whole_primvar(name, reach, warnings)?;
+        Ok(match set {
+            Some(set) if held.holds_uvs() && owner.path() == prim.path() => {
+                shading::Primvar::Uv(set as u8)
+            }
+            _ => held,
+        })
     }
 
     /// Whether scene material `m` is the default material, which faces bound to no `Material`
@@ -4723,11 +4930,14 @@ impl<'s> Importer<'s> {
         for name in shaded.iter().flat_map(|s| &s.reads) {
             reads.push((name.clone(), self.primvar(mesh, name, &mut warnings)?));
         }
+        let shape = self.drawn_facts(mesh)?.shape;
+        let other_uvs = shaded.as_ref().is_some_and(|s| s.other_uvs);
         self.warnings.extend(warnings);
         let key = (
             prim.as_ref().map(|p| p.as_str().to_string()),
             double_sided,
             format!("{reads:?}"),
+            other_uvs.then_some(shape),
         );
         if let Some(&m) = self.material_of.get(&key) {
             return Ok(m);
@@ -4736,7 +4946,6 @@ impl<'s> Importer<'s> {
         let (mut mapped, name) = match (&prim, &shaded) {
             (Some(p), Some(s)) => {
                 let meters_per_unit = self.meters_per_unit()?;
-                let primvars: Vec<&str> = self.settings.uv_sets().collect();
                 let images = &mut self.images;
                 let image_of = &mut self.image_of;
                 let mut add = |image: ImageFile| {
@@ -4747,7 +4956,6 @@ impl<'s> Importer<'s> {
                 };
                 let mut host = shading::Host {
                     meters_per_unit,
-                    primvars: &primvars,
                     reads: &reads,
                     any_mesh: false,
                     add: &mut add,
@@ -4823,52 +5031,55 @@ impl<'s> Importer<'s> {
         if double_sided || back.is_some() {
             mapped.material.double_sided = 1;
         }
-        let mut frame = self.frame(prim.as_ref(), &mut mapped.material)?;
-        frame.vertex = std::mem::take(&mut mapped.vertex);
-        shading::fold_stream_scales(&mut mapped.material, &frame.vertex);
+        self.warnings.extend(mapped.warnings);
         let name = match double_sided {
             true => name.with(Variant::DoubleSided),
             false => name,
         };
-        self.warnings.extend(mapped.warnings);
         let m = self.materials.len();
-        let back = back.map(|mut side| -> Result<_, String> {
-            side.material.double_sided = 1;
-            let mut frame = self.frame(prim.as_ref(), &mut side.material)?;
-            frame.vertex = side.vertex;
-            shading::fold_stream_scales(&mut side.material, &frame.vertex);
-            let material = SceneMaterial {
-                name: name.with(Variant::Back),
-                material: side.material,
-                textures: side.textures,
-                model: side.model,
-                back: None,
-            };
-            Ok((material, frame))
-        });
-        let back = back.transpose()?;
-        self.materials.push(SceneMaterial {
-            name,
+        let mut vertex = vec![mapped.vertex];
+        let mut sides = vec![SceneMaterial {
+            name: name.clone(),
             material: mapped.material,
             textures: mapped.textures,
             model: mapped.model,
             back: back.is_some().then_some(m + 1),
-        });
-        self.frames.push(frame);
-        if let Some((b, frame)) = back {
-            self.materials.push(b);
-            self.frames.push(frame);
-            let sets: Vec<usize> = self
-                .sides(m)
-                .filter_map(SceneMaterial::tangent_set)
-                .collect();
-            if sets.len() == 2 && sets[0] != sets[1] {
-                let p = prim.as_ref().map_or("", |p| p.as_str());
-                return Err(format!(
-                    "material {p}: its faces take tangents from different uv sets, which one mesh \
-                     does not carry"
-                ));
+        }];
+        if let Some(side) = back {
+            vertex.push(side.vertex);
+            sides.push(SceneMaterial {
+                name: name.with(Variant::Back),
+                material: Material {
+                    double_sided: 1,
+                    ..side.material
+                },
+                textures: side.textures,
+                model: side.model,
+                back: None,
+            });
+        }
+        let at = |e: String| match &prim {
+            Some(p) => format!("material {p}: {e}"),
+            None => e,
+        };
+        let frames = self
+            .settle_frames(prim.as_ref(), &mut sides, &reads, shape)
+            .map_err(at)?;
+        let mut follows = Vec::new();
+        for ((mut side, mut frame), vertex) in sides.into_iter().zip(frames).zip(vertex) {
+            frame.vertex = vertex;
+            shading::fold_stream_scales(&mut side.material, &frame.vertex);
+            if side.tangent_set().is_some() {
+                follows.push((frame.set, frame.st.clone()));
             }
+            self.materials.push(side);
+            self.frames.push(frame);
+        }
+        if follows.windows(2).any(|f| f[0] != f[1]) {
+            return Err(at(
+                "its faces take tangents from different uv sets, which one mesh does not carry"
+                    .into(),
+            ));
         }
         self.material_of.insert(key, m);
         Ok(m)

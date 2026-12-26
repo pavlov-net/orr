@@ -1,15 +1,16 @@
 // Writes the Slang API reference as site pages: one per crate with a Slang API, per module it
-// exports and per type, into src/content/docs/slang/. `bun run build` runs it first.
+// exports and per type, into src/content/docs/slang/. `bun run api` has Bazel read the API, and
+// `bun run pages` runs this.
 //
-// `cargo run -p xtask -- slang-api` reads the API: each crate's `src/lib.slang` and the modules
-// it exports, loaded with Slang as the crate's build loads them, and the public declarations in
-// each with their doc comments and declarations as the source writes them. It stops when a
-// module or declaration has no doc, so this script does too.
-import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+// bazel/docs/slang_api.rs reads it: each crate's `src/lib.slang` and the modules it exports, loaded
+// with Slang as the crate's build loads them, and the public declarations in each with their doc
+// comments and declarations as the source writes them. It fails when a module or declaration has
+// no doc.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  API,
   block,
   esc,
   fieldStart,
@@ -33,11 +34,10 @@ import { type RustIndex, rustIndex } from "./rust-api.ts";
 /** The site folder the pages go under. */
 const BASE = "slang";
 
-const root = fileURLToPath(new URL("../../", import.meta.url));
 const outDir = fileURLToPath(new URL(`content/docs/${BASE}/`, import.meta.url));
 
 // ---------------------------------------------------------------------------------------------
-// xtask's JSON
+// The tool's JSON
 
 interface Decl {
   name: string;
@@ -53,6 +53,7 @@ interface Decl {
 interface Module {
   /** The full name; a crate's `lib.slang` has the crate's. */
   name: string;
+  /** Its path from the repository's root. */
   file: string;
   doc: string | null;
   exports: string[];
@@ -60,17 +61,8 @@ interface Module {
 }
 
 function readApi(): Module[] {
-  const out = join(root, "target", "slang-api.json");
-  mkdirSync(dirname(out), { recursive: true });
-  execFileSync(
-    "cargo",
-    ["run", "--locked", "--quiet", "-p", "xtask", "--", "slang-api", "--out", out],
-    {
-      cwd: root,
-      stdio: ["ignore", "inherit", "inherit"],
-    },
-  );
-  const api: { modules: Module[] } = JSON.parse(readFileSync(out, "utf8"));
+  const file = join(API, "slang.json");
+  const api: { modules: Module[] } = JSON.parse(readFileSync(file, "utf8"));
   return api.modules;
 }
 
@@ -543,9 +535,6 @@ function docMarkdown(
 // ---------------------------------------------------------------------------------------------
 // Pages
 
-/** A link to a line of a file on GitHub. */
-const source = (file: string, line: number): string => sourceUrl(relative(root, file), line);
-
 /** The modules a crate's `lib.slang` exports, through the modules it exports in turn. */
 function closure(model: Model, crate: Module): Module[] {
   const out: Module[] = [];
@@ -586,7 +575,7 @@ class PageWriter {
       ...memberStart(
         anchor,
         d.name || (lastLine(d.declaration).split("(")[0]?.trim() ?? ""),
-        source(this.module.file, d.line),
+        sourceUrl(this.module.file, d.line),
       ),
       block(declarationHtml(d, this.model, this.module, params)),
     );
@@ -612,7 +601,7 @@ class PageWriter {
       kindLine(
         where,
         ["Rust", this.model.rust.paths.get(m.name.replaceAll(".", "::"))],
-        source(m.file, 1),
+        sourceUrl(m.file, 1),
       ),
     );
     this.docs(m, 1);
@@ -662,7 +651,7 @@ class PageWriter {
         `${TYPE_KINDS[decl.kind]} in <a href="${esc(pageUrl(module.name))}"><code>${esc(module.name)}</code></a>`,
         // The Rust type the build generates from this struct.
         ["Rust", this.model.rust.slang.get(`${module.name}.${decl.name}`)],
-        source(module.file, decl.line),
+        sourceUrl(module.file, decl.line),
       ),
     );
     // The declaration with its fields, or an interface's with its requirements.
@@ -730,7 +719,7 @@ class PageWriter {
       fieldStart(
         anchor,
         declarationHtml(x, this.model, this.module, t?.params ?? []),
-        source(this.module.file, x.line),
+        sourceUrl(this.module.file, x.line),
       ),
     );
     this.docs(x, 4);

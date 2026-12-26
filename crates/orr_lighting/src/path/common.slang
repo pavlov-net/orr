@@ -115,13 +115,6 @@ public float3 add_radiance(PathRoot r, uint2 pixel, float3 light)
     return texel.rgb;
 }
 
-// Whether the view's paths trace their camera rays, whose hits are their first vertices and
-// write the view's G-buffer.
-public bool traces_primary(PathRoot r)
-{
-    return may(MAY_TRACED) && (r.light_flags & LIGHT_TRACED_PRIMARY) != 0;
-}
-
 // Whether `pixel`, whose path starts on a G-buffer surface where `surface`, runs a second path for
 // the frosted-glass term behind its layers: where it has a blur, however narrow, and the term may
 // read it, for its own or for a neighbor's wider one. Every other pixel keeps its own luminance
@@ -168,6 +161,13 @@ public bool from_background(PathRoot r) { return may(MAY_BACKGROUND) && (sole_so
 public bool from_update(PathRoot r) { return may(MAY_UPDATE) && (sole_source(MAY_UPDATE) || r.source == PATH_SOURCE_UPDATE); }
 public bool from_photon(PathRoot r) { return may(MAY_PHOTON) && (sole_source(MAY_PHOTON) || r.source == PATH_SOURCE_PHOTON); }
 public bool from_froxel(PathRoot r) { return froxel_source_may() && r.source == PATH_SOURCE_FROXEL; }
+
+// Whether the root's camera rays are a thin lens's, traced from a point of the lens: a view's
+// through the reference's lens, and every background layer's path.
+public bool lens_paths(PathRoot r)
+{
+    return thin_lens(r) || from_background(r);
+}
 
 // Whether `r`'s launch runs a view's companions (`CompanionList`).
 public bool companion_launch(PathRoot r) { return may(MAY_DISPERSION) && r.launched == COMPANIONS_RUN; }
@@ -269,7 +269,7 @@ public bool background_path_start(PathRoot r, uint2 pixel, inout Sampler rng, ou
         return false;
     }
     float near = r.view.clip_from_view[2][3];
-    start = lens_start(r, pixel, r.dof_aperture, *r.dof_focus, near / mask, MASK_CAMERA | MASK_DIELECTRIC, rng);
+    start = lens_start(r, pixel, r.dof_aperture, *r.dof_focus, near / mask, rng);
     return true;
 }
 

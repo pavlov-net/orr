@@ -106,11 +106,8 @@ jobs:
       - name: Install the Rust toolchain
         run: rustup toolchain install
 
-      # `cargo publish` builds each packaged crate, whose build scripts load the Vulkan SDK's
-      # Slang.
-      - uses: ./.github/actions/vulkan-sdk
-        with:
-          cache: false
+      # `cargo publish` builds each packaged crate, whose build scripts load Slang.
+      - uses: ./.github/actions/slang
 
       # A rerun after a partial publish would otherwise stop at the first crate already uploaded.
       - name: List the crates not yet on crates.io
@@ -168,7 +165,7 @@ jobs:
       group: publish-docs
       cancel-in-progress: false
     runs-on: blacksmith-4vcpu-ubuntu-2404
-    timeout-minutes: 30
+    timeout-minutes: 60
     env:
       ASTRO_TELEMETRY_DISABLED: 1
     steps:
@@ -182,12 +179,10 @@ jobs:
           TAG: ${{ inputs.version || github.event.release.tag_name }}
         run: echo "ORR_DOCS_VERSION=${TAG#v}" >> "$GITHUB_ENV"
 
-      - name: Install the Rust toolchain
-        run: rustup toolchain install
-
-      - uses: ./.github/actions/vulkan-sdk
+      # Without .github/actions/setup, whose caches other runs write to.
+      - uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # 0.19.2
         with:
-          cache: false
+          bazelisk-version: 1.x
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
@@ -197,8 +192,11 @@ jobs:
       - name: Install the site's dependencies
         run: bun install --cwd docs --frozen-lockfile
 
+      - name: Read the crates' APIs
+        run: bazel build //crates:api
+
       - name: Build the site
-        run: bun run --cwd docs build
+        run: bun run --cwd docs site
 
       - name: Publish the site
         env:

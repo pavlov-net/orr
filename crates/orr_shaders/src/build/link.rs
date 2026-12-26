@@ -2,14 +2,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
 use super::Error;
 use super::lint::tokens;
 use super::model;
-use super::roots::{self, Mounts, Root, Target};
+use super::roots::{Mounts, Root, Source, Target};
 use super::slang::Session;
 use super::sys;
 use crate::surface_declares;
@@ -305,9 +305,8 @@ pub(super) struct Link {
     /// The name the linked type's module is imported by.
     pub(super) module: String,
     pub(super) ty: String,
-    /// The canonical file the module's import loads, a target's form of it when it has one; set
-    /// by [`resolve`].
-    pub(super) file: PathBuf,
+    /// What the module's import loads, a target's form of it when it has one; set by [`resolve`].
+    pub(super) source: Option<Source>,
     /// What the type declares by the methods its source has; set by [`resolve`].
     pub(super) declares: u32,
 }
@@ -319,7 +318,7 @@ impl Link {
             name: name.to_owned(),
             module: module.to_owned(),
             ty: ty.to_owned(),
-            file: PathBuf::new(),
+            source: None,
             declares: 0,
         }
     }
@@ -337,8 +336,6 @@ pub(super) struct Declared {
 pub(super) struct KernelPoints {
     /// The kernel's path under its root, without extension.
     pub(crate) name: String,
-    #[serde(with = "super::paths::serde")]
-    pub(crate) path: PathBuf,
     pub(super) root: Root,
     pub(super) points: Vec<Declared>,
 }
@@ -401,7 +398,7 @@ pub(super) fn resolve(
                 message: format!("{} {:?}: {message}", l.point.label(), l.name),
             };
             let find = |target| {
-                mounts.module_file(&l.module, target).ok_or_else(|| {
+                mounts.module(&l.module, target).ok_or_else(|| {
                     fail(format!(
                         "no shader root of this build has module {:?}; add its crate with \
                          .dep() or its directory with .include() or .include_as()",
@@ -409,16 +406,20 @@ pub(super) fn resolve(
                     ))
                 })
             };
-            let file = find(target)?;
-            let form = other.map(find).transpose()?.filter(|f| *f != file);
+            let source = find(target)?;
+            let form = other.map(find).transpose()?.filter(|f| *f != source);
             // A switch goes by the methods the type's source declares, the same switch for each
             // target, and the override check looks for the type in this file: a module that only
             // re-exports it would hide both.
             let Some(switch) = l.point.switch() else {
-                return Ok(Link { file, ..l.clone() });
+                return Ok(Link {
+                    source: Some(source),
+                    ..l.clone()
+                });
             };
-            let scan = |file: &Path| -> Result<u32, Error> {
-                declared_methods(switch, &super::compile::read(file)?, &l.ty).ok_or_else(|| {
+            let scan = |source: &Source| -> Result<u32, Error> {
+                let file = mounts.file(source);
+                declared_methods(switch, &super::compile::read(&file)?, &l.ty).ok_or_else(|| {
                     fail(format!(
                         "{} does not declare struct {}; link the module that does",
                         file.display(),
@@ -426,19 +427,19 @@ pub(super) fn resolve(
                     ))
                 })
             };
-            let declares = scan(&file)?;
+            let declares = scan(&source)?;
             if let Some(form) = form
                 && scan(&form)? != declares
             {
                 return Err(fail(format!(
                     "{} and {} declare different methods of {}",
-                    file.display(),
-                    form.display(),
+                    mounts.file(&source).display(),
+                    mounts.file(&form).display(),
                     l.ty
                 )));
             }
             Ok(Link {
-                file,
+                source: Some(source),
                 declares,
                 ..l.clone()
             })
@@ -549,19 +550,19 @@ pub(super) fn single_type(links: &[Link], point: LinkPoint) -> Option<&str> {
 pub(super) struct LinkModule {
     /// The Slang module name.
     pub(super) module: String,
-    pub(crate) path: PathBuf,
+    pub(crate) path: Source,
     pub(super) source: String,
     pub(super) point: LinkPoint,
-    /// The linked types, each with its module's file as [`Link::file`] has it and what it
-    /// declares.
-    pub(super) types: Vec<(String, PathBuf, u32)>,
+    /// The linked types, each with its module as [`Link::source`] has it and what it declares.
+    pub(super) types: Vec<(String, Source, u32)>,
 }
 
-/// Writes the link module for `decl` under `dir` and returns it; `None` when nothing links
-/// to its point.
+/// Writes the link module for `decl` under `dir`, which `mounts` hold, and returns it; `None` when
+/// nothing links to its point.
 pub(super) fn write_module(
     decl: &Declared,
     links: &[Link],
+    mounts: &Mounts,
     dir: &Path,
 ) -> Result<Option<LinkModule>, Error> {
     let linked: Vec<&Link> = links.iter().filter(|l| l.point == decl.point).collect();
@@ -574,12 +575,17 @@ pub(super) fn write_module(
     super::compile::write(&path, source.as_bytes())?;
     Ok(Some(LinkModule {
         module,
-        path,
+        path: mounts
+            .source(&path)
+            .expect("the output directory is mounted"),
         source,
         point: decl.point,
         types: linked
             .iter()
-            .map(|l| (l.ty.clone(), l.file.clone(), l.declares))
+            .map(|l| {
+                let source = l.source.clone().expect("a resolved link");
+                (l.ty.clone(), source, l.declares)
+            })
             .collect(),
     }))
 }
@@ -690,14 +696,14 @@ pub(super) fn check_overrides(session: &Session, m: &LinkModule) -> Result<(), S
     let mut wrong = Vec::new();
     // A linked type is the struct of its name in its own module, in whichever form of it the
     // session's target loads.
-    let mut stack: Vec<(*mut sys::SlangReflectionDecl, PathBuf)> = session
+    let mut stack: Vec<(*mut sys::SlangReflectionDecl, Source)> = session
         .loaded_modules()
         .iter()
         .filter_map(|module| {
-            let file = roots::own_file(&module.file()?);
+            let file = module.source()?.own();
             m.types
                 .iter()
-                .any(|(_, of, _)| roots::own_file(of) == file)
+                .any(|(_, of, _)| of.own() == file)
                 .then(|| (module.reflection(), file))
         })
         .filter(|(d, _)| !d.is_null())
@@ -721,7 +727,7 @@ pub(super) fn check_overrides(session: &Session, m: &LinkModule) -> Result<(), S
                 let linked = m
                     .types
                     .iter()
-                    .find(|(t, of, _)| *t == ty && roots::own_file(of) == file);
+                    .find(|(t, of, _)| *t == ty && of.own() == file);
                 let Some(&(_, _, scanned)) = linked else {
                     continue;
                 };

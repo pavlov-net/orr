@@ -2,21 +2,16 @@
 //! `slang/color.slang`, and for SPIR-V through `gpu/`, whose kernels call every
 //! function under the lints.
 
-use std::path::PathBuf;
-
 use orr_shaders::build::{Build, CpuLibrary};
 
 fn main() {
-    let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
-    let result = CpuLibrary::new()
-        .and_then(|b| {
-            b.source("slang/math.slang")
-                .source("slang/color.slang")
-                .compile("shader_math")
-        })
-        .and_then(|()| Build::new())
-        .and_then(|b| b.kernels(manifest.join("gpu")).compile());
-    if let Err(e) = result {
-        panic!("{e}");
-    }
+    CpuLibrary::new()
+        .source("slang/math.slang")
+        .source("slang/color.slang")
+        .compile("shader_math")
+        .unwrap_or_else(|e| panic!("{e}"));
+    Build::new()
+        .kernels("gpu")
+        .compile()
+        .unwrap_or_else(|e| panic!("{e}"));
 }

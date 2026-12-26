@@ -26,22 +26,43 @@ jobs:
       - name: Read the tool pins
         id: pins
         run: echo "tools=$(cargo metadata --no-deps --locked --format-version 1 | jq -rj '[.metadata.tools | to_entries[] | "\(.key)@\(.value)"] | join(",")')" >> "$GITHUB_OUTPUT"
-      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: ${{ steps.pins.outputs.tools }}
-      - name: typos
-        run: prek run typos --all-files
-      - name: fmt
-        run: prek run cargo-fmt --all-files
-      # Clippy needs a full build, so it runs in test, and docs/prek.toml's hook needs Bun, so it
-      # runs in site. This catches a prek hook added without a step there or here.
-      - name: Every other hook
-        run: prek run --all-files --skip typos --skip cargo-fmt --skip clippy --skip docs:check
+      # docs/prek.toml's hook needs Bun, so it runs in site.
+      - name: Commit hooks
+        run: prek run --all-files --skip docs:check --show-diff-on-failure
 
-  # The site's Rust API comes from nightly rustdoc's JSON for the crates that publish, a build of
-  # its own, so it runs beside docs rather than after it. A doc link it can't place fails here
-  # without rustdoc's message, which docs' cargo doc gives.
+  # Has Bazel write what the site's Rust and Slang API pages show. A broken link in the crates' docs
+  # or a declaration without docs fails it.
+  docs:
+    # What the Linux tests run on, so that both find the same builds in the cache.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      # For the build cache's token (.github/actions/setup).
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          cache: ${{ vars.BAZEL_CACHE }}
+      - name: Read the crates' APIs
+        run: |
+          bazel build --remote_download_outputs=toplevel //crates:api
+          cp -rL bazel-bin/crates/api "$RUNNER_TEMP/api"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: api
+          path: ${{ runner.temp }}/api
+          retention-days: 1
+
+  # Apart from docs, so that the site's npm packages run where nothing can write to the build cache.
   site:
+    needs: docs
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -50,9 +71,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install the Rust toolchain
-        run: rustup toolchain install
-      - uses: ./.github/actions/vulkan-sdk
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: api
+          path: bazel-bin/crates/api
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: docs/.bun-version
@@ -64,7 +86,7 @@ jobs:
       - name: Build the site
         env:
           ORR_DOCS_VERSION: main
-        run: bun run --cwd docs build
+        run: bun run --cwd docs site
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'push'
         with:
@@ -72,36 +94,10 @@ jobs:
           path: docs/dist
           retention-days: 7
 
-  # Beside the tests, not in front of them. It is also what builds orr with Cargo, as the
-  # crates' users do.
-  docs:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the Rust toolchain
-        run: rustup toolchain install
-      - uses: ./.github/actions/vulkan-sdk
-      # This and the doc tests build under one profile, so they share dependencies and build
-      # script output, with the features clippy checks.
-      - name: cargo doc
-        env:
-          RUSTDOCFLAGS: -D warnings
-        run: >-
-          cargo doc --locked --no-deps --workspace --profile docs
-          --features orr_examples/jolt
-      - name: Doc tests
-        run: >-
-          cargo test --locked --doc --workspace --profile docs --no-fail-fast
-          --features orr_examples/jolt
-
   # Publishes main's site to orr.graphics/main/ (docs/src/publish.ts); Cloudflare's Workers Builds
-  # deploys the worker that serves it. It waits for docs, so a site with broken doc links isn't
-  # published, but not for the tests: the docs show main as it is.
+  # deploys the worker that serves it. It doesn't wait for the tests: the docs show main as it is.
   publish:
-    needs: [site, docs]
+    needs: site
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -130,38 +126,47 @@ jobs:
     name: test (${{ matrix.os }})
     strategy:
       # Clippy sees different code on each: macOS builds the Metal backend, Windows Vulkan and,
-      # with the DLSS SDK, orr_dlss's NGX code.
+      # with the DLSS SDK, orr_dlss's NGX code. Linux's builds fill the cache for cloud agents,
+      # which run the same Ubuntu, since the C and C++ compiler is part of what a cache compares.
       matrix:
         include:
           - os: windows
             runner: windows-2025
           - os: macos
             runner: xcode-27
+          - os: linux
+            runner: ubuntu-24.04
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
+    permissions:
+      contents: read
+      # For the build cache's token (.github/actions/setup).
+      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
-      - name: clippy
-        run: bazel build --config=clippy --keep_going //...
-      # It also builds every other target, which shows that they link. The docs job runs the doc
-      # tests. The slow tests check CPU references, so main runs them, on one platform.
-      - name: Run the tests that need no GPU
-        env:
-          TESTS: ${{ github.event_name == 'push' && matrix.os == 'windows' && '-gpu' || '-gpu,-slow' }}
-        run: bazel test --keep_going //... "--test_tag_filters=${{ env.TESTS }}"
-      # The docs job builds orr with Cargo on Linux only. The Vulkan SDK's action sets VULKAN_SDK
-      # for the steps after it, so these run after Bazel's.
-      - name: Install the Rust toolchain
-        if: github.event_name == 'push'
-        run: rustup toolchain install
-      - uses: ./.github/actions/vulkan-sdk
-        if: github.event_name == 'push'
-      - name: cargo check
-        if: github.event_name == 'push'
-        run: cargo check --locked --workspace --features orr_examples/jolt
+        id: setup
+        with:
+          cache: ${{ vars.BAZEL_CACHE }}
+      # Linux's tests have a time limit (bazel/orr.bzl), which some go over while Bazel downloads what
+      # the next builds read: that keeps most cores busy, whatever a test asks for. So Linux builds
+      # first. The next step has every failure of this one again.
+      - name: clippy and the build
+        if: matrix.os == 'linux'
+        continue-on-error: true
+        run: >-
+          bazel build --aspects=@rules_rust//rust:defs.bzl%rust_clippy_aspect --output_groups=+clippy_checks
+          --keep_going //...
+      # In one command, so that no test waits for the last lint. It also builds every other target,
+      # which shows that they link, and which .bazelrc's clippy config leaves out. slow-tests.yml runs
+      # the slow tests.
+      - name: clippy and the tests that need no GPU
+        run: >-
+          bazel test --aspects=@rules_rust//rust:defs.bzl%rust_clippy_aspect --output_groups=+clippy_checks
+          --keep_going //...
+          "--test_tag_filters=-gpu,-slow"
       - name: Gather the failed tests' logs
         if: failure()
         shell: bash
@@ -174,32 +179,44 @@ jobs:
           name: test-logs-${{ matrix.os }}
           path: ${{ runner.temp }}/test-logs
           if-no-files-found: ignore
-      # Bazel touches the entries a build uses, so the rest are what older commits left.
-      - name: Drop what this run didn't use
-        if: github.ref == 'refs/heads/main'
+      # Bazel touches the downloads a build uses, so the rest are what older commits left.
+      - name: Drop the downloads this run didn't use
+        if: github.ref == 'refs/heads/main' && steps.setup.outputs.downloads-hit != 'true'
         shell: bash
         run: |
           bazel shutdown
-          find ~/.cache/orr-bazel -type f ! -newer "$RUNNER_TEMP/started" -delete
           # Each download is a directory, whose other files Bazel leaves as they were.
           find ~/.cache/orr-downloads -type f -name file ! -newer "$RUNNER_TEMP/started" |
             while read -r file; do rm -r "$(dirname "$file")"; done
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: github.ref == 'refs/heads/main' && env.BUILD_HIT != 'true'
-        with:
-          path: ~/.cache/orr-bazel
-          key: ${{ env.BUILD_PREFIX }}-${{ env.BUILD_BUCKET }}
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: github.ref == 'refs/heads/main' && env.DOWNLOADS_HIT != 'true'
+        if: github.ref == 'refs/heads/main' && steps.setup.outputs.downloads-hit != 'true'
         with:
           path: ~/.cache/orr-downloads
-          key: ${{ env.DOWNLOADS_KEY }}
+          key: ${{ steps.setup.outputs.downloads-key }}
+
+  # Builds orr as the crates' users do. Pull requests check Linux alone.
+  cargo:
+    name: cargo check (${{ matrix.runner }})
+    strategy:
+      matrix:
+        runner: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest", "windows-2025", "xcode-27"]' || '["ubuntu-latest"]') }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+      - uses: ./.github/actions/slang
+      - name: cargo check
+        run: cargo check --locked --workspace --features orr_examples/jolt
 
   # Every run restores the newest cache under its key's prefix, so older ones only take room
   # under the repository's cache limit, which then evicts what was used least recently. Caches
   # pull requests saved age out on their own.
   drop-caches:
-    needs: test
+    needs: [test, cargo]
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -212,6 +229,6 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           gh cache list --ref refs/heads/main --limit 1000 --json id,key,createdAt | jq -r '
-            map(select(.key | test("^(build|downloads|vulkan)-")))
+            map(select(.key | test("^downloads-")))
             | group_by(.key | split("-")[:2])[] | sort_by(.createdAt) | .[:-1][].id' |
             while read -r id; do gh cache delete "$id"; done

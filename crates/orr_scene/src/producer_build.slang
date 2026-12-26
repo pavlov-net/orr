@@ -5,11 +5,11 @@
 // list of its swept-sphere BLAS or its tube batch and that grid; `points` checks a point
 // entry's points, bounds them and writes its box BLAS's boxes; `records` checks each
 // cluster of the batch the entry builds from, writes its box and the entry's, and writes an
-// instantiation of its topology's template or a direct CLAS build; `gather` lists the built
-// CLAS; `seal` writes the entry's cluster BLAS record; `finish` keeps the BLAS in the entry's
-// state. One root per entry. `records` and `gather` run one thread per emitted cluster over
-// the grid and `strands` one per segment of the entry's room; the others run one workgroup per
-// entry.
+// instantiation of its topology's template or a direct CLAS build; `keys` lists the built clusters,
+// which `sort.slang` then sorts by place, and `list_clas` lists their CLAS; `seal` writes the
+// entry's cluster BLAS record; `finish` keeps the BLAS in the entry's state. One root per entry.
+// `records`, `keys` and `list_clas` run one thread per emitted cluster over the grid and `strands`
+// one thread per segment of the entry's room; the others run one workgroup per entry.
 #include "orr_root.h"
 import orr_shaders.abi;
 import orr_shaders.atomic;
@@ -17,6 +17,7 @@ import orr_shaders.math;
 import orr_scene.producer;
 import orr_scene.material;
 import orr_scene.hit;
+import orr_scene.order;
 import orr_shaders.trace;
 import orr_gpu.rtas;
 import orr_scene.tables;
@@ -30,8 +31,9 @@ static const uint BUILD_BLAS = 3;
 static const uint BUILD_CLAS = 4;
 static const uint BUILD_TUBE_CLUSTERS = 5;  // the tube batch's cluster count
 static const uint BUILD_TUBE_VERTICES = 6;  // the tube batch's vertex count
-static const uint BUILD_GRID = 8;           // three words: `records`' and `gather`'s workgroups
-static const uint BUILD_COUNTS = 12;
+static const uint BUILD_GRID = 8;           // three words: the workgroups of a thread per cluster
+static const uint BUILD_SORT = 11;          // SORT_GRIDS words: the grids that sort the built clusters
+static const uint BUILD_COUNTS = BUILD_SORT + SORT_GRIDS;
 
 // `ProducerBuildGpu.refs`: a cluster's build record, DIRECT_REF for the direct array.
 static const uint REF_NONE = 0xffffffff;
@@ -51,6 +53,7 @@ struct ProducerBuildGpu
     uint64_t* clas;          // the CLAS the entry's BLAS holds
     uint64_t* blas;          // the BLAS record's result
     uint* refs;              // per cluster
+    uint3* order[2];         // per built cluster: its key and index, for `sorted_list`
     uint* counts;            // BUILD_*
     float3* curve;           // template positions: vertex i on the moment curve
     ProducerBatch* batch;    // a strand entry's tube batch, which its cluster builds read; null: they read the entry's batch
@@ -107,10 +110,11 @@ void templates(uint t: SV_GroupThreadID)
     }
 }
 
-// The workgroups of `records` and `gather` over `clusters` clusters.
-void write_cluster_grid(ProducerBuildGpu* b, uint clusters)
+// The grids over `clusters` clusters.
+void write_cluster_grids(ProducerBuildGpu* b, uint clusters)
 {
     write_grid(b.counts + BUILD_GRID, (clusters + GROUP - 1) / GROUP);
+    write_sort_grids(b.counts + BUILD_SORT, clusters);
 }
 
 [shader("compute")]
@@ -126,7 +130,7 @@ void begin(uint t: SV_GroupThreadID)
     {
         // A tube entry's batch is written by `strands`, which sizes the grid to it.
         if (b.strands == STRANDS_NONE)
-            write_cluster_grid(b, emitted_clusters(built_batch()));
+            write_cluster_grids(b, emitted_clusters(built_batch()));
         ProducerStateGpu* st = root.scene.producer_state + root.entry;
         st.lo = uint3(0xffffffff);
         st.hi = uint3(0);
@@ -278,7 +282,7 @@ void strands(uint3 group: SV_GroupID, uint t: SV_GroupThreadID)
     {
         b.counts[BUILD_TUBE_CLUSTERS] = tube_count;
         b.counts[BUILD_TUBE_VERTICES] = tube_count * TUBE_VERTICES;
-        write_cluster_grid(b, tube_count);
+        write_cluster_grids(b, tube_count);
     }
     Segment g;
     bool valid = load_segment(batch, k, false, g);
@@ -484,13 +488,24 @@ void records(uint3 group: SV_GroupID, uint t: SV_GroupThreadID)
     }
 }
 
-// The workgroup's built CLAS: the slots its lanes take within it, then its first in the list.
+// The CLAS of cluster `c`; 0 where the entry refused it.
+uint64_t built_clas(ProducerBuildGpu* b, uint c)
+{
+    uint r = b.refs[c];
+    if (r == REF_NONE)
+        return 0;
+    return (r & DIRECT_REF) != 0 ? b.direct[r & ~DIRECT_REF] : b.instantiated[r];
+}
+
+// The workgroup's built CLAS: the entries its lanes take within it, then its first in the list.
 groupshared uint group_built;
 
-// One thread per cluster.
+// One thread per cluster: lists the built ones, each with its key, its place along a Hilbert
+// curve through the entry's box. An entry can be far wider than its clusters, and the driver then
+// builds its BLAS from neighbors in the list (`orr_gpu::rtas::ClusterBlas`).
 [shader("compute")]
 [numthreads(GROUP, 1, 1)]
-void gather(uint3 group: SV_GroupID, uint t: SV_GroupThreadID)
+void keys(uint3 group: SV_GroupID, uint t: SV_GroupThreadID)
 {
     ProducerBuildGpu* b = root.build;
     ProducerBatch batch = built_batch();
@@ -498,15 +513,9 @@ void gather(uint3 group: SV_GroupID, uint t: SV_GroupThreadID)
     if (t == 0)
         group_built = 0;
     GroupMemoryBarrierWithGroupSync();
-    uint64_t clas = 0;
-    if (c < emitted_clusters(batch))
-    {
-        uint r = b.refs[c];
-        if (r != REF_NONE)
-            clas = (r & DIRECT_REF) != 0 ? b.direct[r & ~DIRECT_REF] : b.instantiated[r];
-    }
+    bool built = c < emitted_clusters(batch) && built_clas(b, c) != 0;
     uint local = 0;
-    if (clas != 0)
+    if (built)
         InterlockedAdd(group_built, 1, local);
     GroupMemoryBarrierWithGroupSync();
     if (t == 0)
@@ -516,8 +525,30 @@ void gather(uint3 group: SV_GroupID, uint t: SV_GroupThreadID)
         group_built = first;
     }
     GroupMemoryBarrierWithGroupSync();
-    if (clas != 0)
-        b.clas[group_built + local] = clas;
+    if (built)
+    {
+        ProducerStateGpu* st = root.scene.producer_state + root.entry;
+        float3 lo = unordered(st.lo);
+        float3 size = unordered(st.hi) - lo;
+        float3 x = batch.positions[batch.clusters[c].first_vertex] - lo;
+        // Below 0 or NaN at a vertex of a tube, which reaches past its strand's box and is NaN
+        // where the segment is refused, and infinite or NaN in an entry that is one point.
+        float3 share = x / max_component(size);
+        share = min(select(share > 0.0, share, float3(0.0)), 1.0);
+        b.order[0][group_built + local] = uint3(hilbert_index(uint3(share * 1048575.0)), c);
+    }
+}
+
+// One thread per entry of the list: its CLAS.
+[shader("compute")]
+[numthreads(GROUP, 1, 1)]
+void list_clas(uint3 group: SV_GroupID, uint t: SV_GroupThreadID)
+{
+    ProducerBuildGpu* b = root.build;
+    uint i = grid_index(group) * GROUP + t;
+    uint n = b.counts[BUILD_CLAS];
+    if (i < n)
+        b.clas[i] = built_clas(b, sorted_list(b.order, n)[i].z);
 }
 
 [shader("compute")]

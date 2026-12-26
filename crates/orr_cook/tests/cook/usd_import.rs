@@ -72,6 +72,11 @@ type Triangle = ([[f32; 3]; 3], [[f32; 2]; 3]);
 
 /// Every triangle of a mesh entry.
 fn triangles(a: &Archive, name: &str) -> (MeshInfo, Vec<Triangle>) {
+    triangles_of_set(a, name, 0)
+}
+
+/// [`triangles`] with the uvs of set `set`.
+fn triangles_of_set(a: &Archive, name: &str, set: usize) -> (MeshInfo, Vec<Triangle>) {
     let info = MeshInfo::parse(&blob(a, name, 0)).unwrap();
     let mut out = Vec::new();
     for p in &info.pages {
@@ -84,7 +89,7 @@ fn triangles(a: &Archive, name: &str) -> (MeshInfo, Vec<Triangle>) {
                 let tri = view.triangle(&c, t).map(u32::from);
                 out.push((
                     tri.map(|v| view.position(&c, v)),
-                    tri.map(|v| view.uv(&c, v, 0)),
+                    tri.map(|v| view.uv(&c, v, set)),
                 ));
             }
         }
@@ -2598,6 +2603,112 @@ fn uv_samples(a: &Archive, name: &str) -> Vec<(u32, [[f32; 2]; 2])> {
     out
 }
 
+/// Faces of one mesh whose materials read different primvars as coordinates each hold their own in
+/// uv set 1, as triangles and as a cage.
+#[test]
+fn faces_of_a_mesh_hold_the_uvs_their_materials_name() {
+    let material = |name: &str| {
+        format!(
+            r#"def Material "{name}"
+{{
+    token outputs:surface.connect = </{name}/S.outputs:surface>
+    def Shader "S"
+    {{
+        uniform token info:id = "UsdPreviewSurface"
+        color3f inputs:diffuseColor.connect = </{name}/T.outputs:rgb>
+        token outputs:surface
+    }}
+    def Shader "T"
+    {{
+        uniform token info:id = "UsdUVTexture"
+        asset inputs:file = @tex.png@
+        float2 inputs:st.connect = </{name}/R.outputs:result>
+        float3 outputs:rgb
+    }}
+    def Shader "R"
+    {{
+        uniform token info:id = "UsdPrimvarReader_float2"
+        string inputs:varname = "{name}"
+        float2 outputs:result
+    }}
+}}
+"#
+        )
+    };
+    let stage = format!(
+        r#"#usda 1.0
+(
+    upAxis = "Y"
+    metersPerUnit = 1
+)
+
+def Mesh "Quads" (
+    prepend apiSchemas = ["MaterialBindingAPI"]
+)
+{{
+    int[] faceVertexCounts = [4, 4]
+    int[] faceVertexIndices = [0, 3, 4, 1, 1, 4, 5, 2]
+    point3f[] points = [(0, 0, 0), (1, 0, 0), (2, 0, 0), (0, 0, 1), (1, 0, 1), (2, 0, 1)]
+    texCoord2f[] primvars:ripple = [(0.125, 0.25), (0.375, 0.5)] (
+        interpolation = "uniform"
+    )
+    texCoord2f[] primvars:wave = [(0.625, 0.25), (0.875, 0.5)] (
+        interpolation = "uniform"
+    )
+    rel material:binding = </ripple>
+
+    def GeomSubset "Second" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {{
+        uniform token elementType = "face"
+        uniform token familyName = "materialBind"
+        int[] indices = [1]
+        rel material:binding = </wave>
+    }}
+}}
+
+{}{}"#,
+        material("ripple"),
+        material("wave")
+    );
+    let d = fresh("usd-named-uvs");
+    std::fs::write(
+        d.join("tex.png"),
+        png(4, 4, |x, _| [x as u8 * 60, 0, 0, 255]),
+    )
+    .unwrap();
+    std::fs::write(d.join("quads.usda"), stage).unwrap();
+    let cook = |subdivision| {
+        let settings = UsdSettings {
+            subdivision,
+            ..UsdSettings::default()
+        };
+        let (a, report) = usd(&d.join("quads.usda"), settings).unwrap();
+        assert!(report.assets[0].warnings.is_empty(), "{report:?}");
+        a
+    };
+    let near = |got: [f32; 2], second: bool| {
+        let want = [[0.125f32, 0.75], [0.875, 0.5]][usize::from(second)];
+        assert!(
+            (0..2).all(|k| (got[k] - want[k]).abs() < 1e-4),
+            "{second}: {got:?}"
+        );
+    };
+    let cage = uv_samples(&cook(orr_cook::Subdivision::Cage), "u/subd");
+    assert_eq!(cage.len(), 2 * 9);
+    for (face, [_, uv]) in cage {
+        near(uv, face == 1);
+    }
+    let (info, triangles) = triangles_of_set(&cook(orr_cook::Subdivision::Hull), "u/mesh", 1);
+    assert_eq!(triangles.len(), 4);
+    let middle = info.header.bounds.max[0].midpoint(info.header.bounds.min[0]);
+    for (p, uvs) in triangles {
+        let x = p.iter().map(|p| p[0]).sum::<f32>() / 3.0;
+        uvs.into_iter().for_each(|uv| near(uv, x > middle));
+    }
+}
+
 #[test]
 fn a_cages_uv_sets_cook_by_each_meshs_interpolation() {
     use orr_cook::{CageInput, CageUv, CageValues, FaceVarying, Subdivision};
@@ -3971,20 +4082,46 @@ def Xform "World"
     );
 }
 
-/// UsdLux `DomeLight` and `DomeLight_1` cook into the layout's environment: their texture as an
-/// environment map that a scene direction finds through the record's rotation, where the OpenEXR
-/// latlong text the schema quotes puts it, times
+/// A stage of `up` with the prims `domes` beside a mesh.
+fn dome_stage(up: &str, domes: &str) -> String {
+    format!(
+        r#"#usda 1.0
+(
+    metersPerUnit = 0.01
+    upAxis = "{up}"
+)
+
+def Xform "World"
+{{
+    def Mesh "Floor"
+    {{
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+        uniform token subdivisionScheme = "none"
+    }}
+
+{domes}
+}}
+"#
+    )
+}
+
+/// A dome prim's name, type and own properties, and the turn from the dome's space to the scene's.
+type DomePrim = (&'static str, &'static str, &'static str, DMat3);
+
+/// Cooks a stage of `up` whose `domes` share one lit texture in `space`, a `colorSpace` metadatum
+/// or nothing, after a dome without one. Each is an environment of its own, whose light adds to
+/// the others': their texture as an environment map that a scene direction finds through the
+/// record's rotation, where the OpenEXR latlong text the schema quotes puts it, times
 /// $\mathit{intensity} \cdot 2^{\mathit{exposure}} \cdot \mathit{color}$. Latitude 0 looks along +Z
 /// at longitude 0 and +X at $\pi/2$; the left column is longitude $+\pi$ and the top row latitude
-/// $+\pi/2$, +Y. `DomeLight_1`'s `poleAxis` "scene" turns the dome alone to a Z-up stage's +Z, its
-/// longitude 0 to −Y; a `DomeLight` keeps +Y. A dome without a texture is its color from every
-/// direction.
-#[test]
-fn usd_domes_cook_into_layout_environments_as_usdlux_defines_them() {
+/// $+\pi/2$, +Y. A texture several domes read cooks once, its texels in `primaries`.
+fn check_domes(up: &str, domes: &[DomePrim], space: &str, primaries: orr_color::Primaries) {
     use orr_pack::layout::LayoutInfo;
     use orr_pack::names;
     use orr_pack::texture::{octahedral, vk};
-    use std::f64::consts::{FRAC_PI_2, PI};
+    use std::f64::consts::PI;
 
     // Column quarters red, green, blue, white; the top eighth of rows yellow.
     let (w, h) = (64u32, 32u32);
@@ -4003,89 +4140,62 @@ fn usd_domes_cook_into_layout_environments_as_usdlux_defines_them() {
     let exr =
         |lat: f64, lon: f64| DVec3::new(lat.cos() * lon.sin(), lat.sin(), lat.cos() * lon.cos());
     let quarters = [0.125, 0.375, 0.625, 0.875];
-    let stage = |up: &str, dome: &str| {
-        format!(
-            r#"#usda 1.0
-(
-    metersPerUnit = 0.01
-    upAxis = "{up}"
-)
-
-def Xform "World"
-{{
-    def Mesh "Floor"
+    let mut prims = String::from(
+        "    def DomeLight \"Fill\"\n    {\n        float inputs:intensity = 3\n    }",
+    );
+    for (name, ty, properties, _) in domes {
+        prims += &format!(
+            r#"
+    def {ty} "{name}"
     {{
-        int[] faceVertexCounts = [3]
-        int[] faceVertexIndices = [0, 1, 2]
-        point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
-        uniform token subdivisionScheme = "none"
-    }}
-
-{dome}
-}}
-"#
-        )
-    };
-    let lit = r#"
-        asset inputs:texture:file = @sky.hdr@
+        asset inputs:texture:file = @sky.hdr@{space}
         float inputs:intensity = 2
         float inputs:exposure = 1
-        color3f inputs:color = (1, 0.5, 1)"#;
-    let turn = r#"
-        double xformOp:rotateY = 90
-        uniform token[] xformOpOrder = ["xformOp:rotateY"]"#;
-    // Stage space to scene space, Y up.
-    let z_up = DMat3::from_cols(DVec3::X, DVec3::NEG_Z, DVec3::Y);
-    let cases = [
-        ("y", "Y", "DomeLight", "", DMat3::IDENTITY),
-        ("z", "Z", "DomeLight", "", z_up),
-        (
-            "z1",
-            "Z",
-            "DomeLight_1",
-            "",
-            z_up * DMat3::from_rotation_x(FRAC_PI_2),
-        ),
-        (
-            "z1y",
-            "Z",
-            "DomeLight_1",
-            "\n        uniform token poleAxis = \"Y\"",
-            z_up,
-        ),
-        (
-            "turned",
-            "Y",
-            "DomeLight",
-            turn,
-            DMat3::from_rotation_y(FRAC_PI_2),
-        ),
-    ];
+        color3f inputs:color = (1, 0.5, 1)
+        {properties}
+    }}"#
+        );
+    }
+    let d = fresh(format!("usd-domes-{up}"));
+    write_hdr(&d.join("sky.hdr"), w, h, texel);
+    let path = d.join("stage.usda");
+    std::fs::write(&path, dome_stage(up, &prims)).unwrap();
+    let (a, _) = usd(&path, UsdSettings::default()).unwrap();
+    let info = LayoutInfo::parse(&blob(&a, &names::layout("u"), 0)).unwrap();
+    let [fill, environments @ ..] = &info.partitions[0].environments[..] else {
+        panic!("no environments");
+    };
+    assert_eq!(fill.texture, None);
+    assert!(
+        (fill.color - orr_math::Vec3::splat(3.0))
+            .abs()
+            .max_element()
+            < 1e-5,
+        "{}",
+        fill.color
+    );
+    assert_eq!(environments.len(), domes.len());
+    let map_name = names::environment("u", 0);
+    assert!(
+        a.find(AssetId::from_name(&names::environment("u", 1)))
+            .is_none()
+    );
+    let (tex, levels) = texels::mips(&a, &map_name);
+    assert_eq!(tex.header.primaries, primaries.id());
+    let n = tex.header.width;
+    assert_eq!(n, 1024);
+    let map = texels::decode(vk::BC6H_UFLOAT, n, n, &levels[0][0]);
     let want_color = orr_color::rec709_to_rec2020(DVec3::new(1.0, 0.5, 1.0)) * 4.0;
-    for (case, up, ty, extra, to_scene) in cases {
-        let d = fresh(format!("usd-dome-{case}"));
-        write_hdr(&d.join("sky.hdr"), w, h, texel);
-        let path = d.join("stage.usda");
-        let dome = format!("    def {ty} \"Sky\"\n    {{{lit}{extra}\n    }}");
-        std::fs::write(&path, stage(up, &dome)).unwrap();
-        let (a, _) = usd(&path, UsdSettings::default()).unwrap();
-        let info = LayoutInfo::parse(&blob(&a, &names::layout("u"), 0)).unwrap();
-        let [e] = info.partitions[0].environments[..] else {
-            panic!("{case}: {:?}", info.partitions[0].environments);
-        };
-        let map_name = names::environment("u", 0);
-        assert_eq!(e.texture, Some(AssetId::from_name(&map_name)), "{case}");
+    for (e, (name, _, _, to_scene)) in environments.iter().zip(domes) {
+        assert_eq!(e.texture, Some(AssetId::from_name(&map_name)), "{name}");
         assert!(
             (e.color.as_dvec3() - want_color).abs().max_element() < 1e-5,
-            "{case}: color {} for {want_color}",
+            "{name}: color {} for {want_color}",
             e.color
         );
-        let (tex, levels) = texels::mips(&a, &map_name);
-        let n = tex.header.width;
-        let map = texels::decode(vk::BC6H_UFLOAT, n, n, &levels[0][0]);
         let rotation = e.rotation.as_dquat();
         let seen = |dome_dir: DVec3| {
-            let scene = (to_scene * dome_dir).normalize();
+            let scene = (*to_scene * dome_dir).normalize();
             let m = (rotation * scene).as_vec3().to_array();
             let [s, t] = octahedral::from_dir(m);
             let at = |c: f32| ((c * n as f32) as u32).min(n - 1);
@@ -4098,57 +4208,56 @@ def Xform "World"
             for c in 0..3 {
                 assert!(
                     (got[c] - want[c]).abs() <= 0.05 * want[c].max(1.0),
-                    "{case}: quarter {q} reads {got:?} for {want:?}"
+                    "{name}: quarter {q} reads {got:?} for {want:?}"
                 );
             }
         }
         let got = seen(exr(80f64.to_radians(), 0.3));
         assert!(
             got[0] > 3.0 && got[1] > 3.0 && got[2] < 0.5,
-            "{case}: the top pole reads {got:?}"
+            "{name}: the top pole reads {got:?}"
         );
     }
+}
 
-    // Each dome is an environment of its own, whose light adds to the others'; one without a
-    // texture is the light's color from every direction, and a texture two domes read cooks once.
-    let d = fresh("usd-dome-several");
-    write_hdr(&d.join("sky.hdr"), w, h, texel);
+/// UsdLux `DomeLight` and `DomeLight_1` cook into the layout's environments, turned by their
+/// transforms ([`check_domes`]).
+#[test]
+fn usd_domes_cook_into_layout_environments_as_usdlux_defines_them() {
+    let turn = "double xformOp:rotateY = 90
+        uniform token[] xformOpOrder = [\"xformOp:rotateY\"]";
+    let turned = DMat3::from_rotation_y(std::f64::consts::FRAC_PI_2);
+    let domes = [
+        ("Sky", "DomeLight", "", DMat3::IDENTITY),
+        ("Turned", "DomeLight", turn, turned),
+        ("Pole", "DomeLight_1", "", DMat3::IDENTITY),
+    ];
+    check_domes("Y", &domes, "", orr_color::Primaries::Rec709);
+}
+
+/// `DomeLight_1`'s `poleAxis` "scene" turns the dome alone to a Z-up stage's +Z, its longitude 0
+/// to −Y; a `DomeLight` keeps +Y. The texture is in the space `UsdColorSpaceAPI` resolves for it.
+#[test]
+fn a_dome_in_a_z_up_stage_stands_on_its_pole_axis() {
+    // Stage space to scene space, Y up.
+    let z_up = DMat3::from_cols(DVec3::X, DVec3::NEG_Z, DVec3::Y);
+    let on_z = z_up * DMat3::from_rotation_x(std::f64::consts::FRAC_PI_2);
+    let pole_y = "uniform token poleAxis = \"Y\"";
+    let domes = [
+        ("Sky", "DomeLight", "", z_up),
+        ("Pole", "DomeLight_1", "", on_z),
+        ("PoleY", "DomeLight_1", pole_y, z_up),
+    ];
+    let space = " (colorSpace = \"lin_rec2020_scene\")";
+    check_domes("Z", &domes, space, orr_color::Primaries::Rec2020);
+}
+
+/// What an environment's record has no term for fails, by name.
+#[test]
+fn a_dome_no_environment_can_state_fails_by_name() {
+    let d = fresh("usd-domes-refused");
+    write_hdr(&d.join("sky.hdr"), 4, 2, |_, _| [1.0; 3]);
     let path = d.join("stage.usda");
-    let domes = "    def DomeLight \"Sky\"\n    {\n        asset inputs:texture:file = @sky.hdr@\n    }\n\
-                 \x20   def DomeLight \"Fill\"\n    {\n        float inputs:intensity = 3\n    }\n\
-                 \x20   def DomeLight_1 \"Again\"\n    {\n        asset inputs:texture:file = @sky.hdr@\n    }";
-    std::fs::write(&path, stage("Y", domes)).unwrap();
-    let (a, _) = usd(&path, UsdSettings::default()).unwrap();
-    let info = LayoutInfo::parse(&blob(&a, &names::layout("u"), 0)).unwrap();
-    let [sky, fill, again] = info.partitions[0].environments[..] else {
-        panic!("{:?}", info.partitions[0].environments);
-    };
-    let map = Some(AssetId::from_name(&names::environment("u", 0)));
-    assert_eq!((sky.texture, fill.texture, again.texture), (map, None, map));
-    assert!(
-        (fill.color - orr_math::Vec3::splat(3.0))
-            .abs()
-            .max_element()
-            < 1e-5,
-        "{}",
-        fill.color
-    );
-    assert!(
-        a.find(AssetId::from_name(&names::environment("u", 1)))
-            .is_none()
-    );
-    let (tex, _) = texels::mips(&a, &names::environment("u", 0));
-    assert_eq!(tex.header.primaries, orr_color::Primaries::Rec709.id());
-
-    // The texture's texels are in the space `UsdColorSpaceAPI` resolves for it.
-    let dome = "    def DomeLight \"Sky\"\n    {\n        asset inputs:texture:file = @sky.hdr@ \
-                (colorSpace = \"lin_rec2020_scene\")\n    }";
-    std::fs::write(&path, stage("Y", dome)).unwrap();
-    let (a, _) = usd(&path, UsdSettings::default()).unwrap();
-    let (tex, _) = texels::mips(&a, &names::environment("u", 0));
-    assert_eq!(tex.header.primaries, orr_color::Primaries::Rec2020.id());
-
-    // What the record has no term for fails, by name.
     for (dome, says) in [
         (
             "    def DomeLight \"Sky\"\n    {\n        token inputs:texture:format = \"angular\"\n    }",
@@ -4173,7 +4282,7 @@ def Xform "World"
             "gone.hdr",
         ),
     ] {
-        std::fs::write(&path, stage("Y", dome)).unwrap();
+        std::fs::write(&path, dome_stage("Y", dome)).unwrap();
         let Err(error) = usd(&path, UsdSettings::default()) else {
             panic!("{says}: cooked");
         };

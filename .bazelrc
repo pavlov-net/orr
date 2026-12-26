@@ -7,17 +7,23 @@ common --disk_cache_gc_max_age=14d
 # orr crate at its own level (`_OPT_LEVELS` in bazel/orr.bzl).
 build --@rules_rust//rust/settings:extra_rustc_flags=-Copt-level=1,-Cdebug-assertions=on,-Coverflow-checks=on
 
+# Proc macros only run during the build, so they stay unoptimized. In the mode of the build scripts,
+# what both use compiles once.
+build --host_compilation_mode=fastbuild
+
 # Optimized, as `cargo build --release`.
 build:release --compilation_mode=opt
+build:release --host_compilation_mode=opt
 build:release --@rules_rust//rust/settings:extra_rustc_flags=
 
-# The CPU level .cargo/config.toml sets.
-build:linux --@rules_rust//rust/settings:extra_rustc_flag=-Ctarget-cpu=x86-64-v3
-build:windows --@rules_rust//rust/settings:extra_rustc_flag=-Ctarget-cpu=x86-64-v3
+# The CPU level for C and C++, as .cargo/config.toml sets it. MODULE.bazel sets Rust's.
+build:linux --copt=-march=x86-64-v3 --copt=-ffp-contract=off
+build:windows --copt=/arch:AVX2
 
 common:windows --host_platform=//bazel:win
 
-# It is /Od, which undoes the level a build script gives the C and C++ it compiles.
+# It is /Od or -O0, which undoes the level a build script gives the C and C++ it compiles.
+common:macos --features=-fastbuild
 common:windows --features=-fastbuild
 
 # A short name for the setting in bazel/BUILD.bazel.
@@ -27,11 +33,19 @@ common --flag_alias=dlss=//bazel:dlss
 build --@rules_rust//rust/settings:clippy.toml=//:clippy.toml
 build --@rules_rust//rust/settings:clippy_flag=-Dwarnings
 
-# Lints every crate, as the clippy commit hook and CI do.
+# Lints every crate, as CI does.
 build:clippy --aspects=@rules_rust//rust:defs.bzl%rust_clippy_aspect
 build:clippy --output_groups=clippy_checks
 
 test --test_output=errors
+
+# CPU tests have a time limit on Linux (`_TIME_LIMIT_ARGS` in bazel/orr.bzl), so each program runs
+# with nothing beside it, which takes asking for twice the machine: Bazel starts what it has 60% of
+# the cores for. Their files are in memory, as a write to a disk that a build keeps busy can take
+# most of a second. In every build, as a build with other settings than the last analyzes the
+# targets again.
+build:linux --default_test_resources=cpu=HOST_CPUS*2
+build:linux --test_tmpdir=/dev/shm/orr
 
 # The GPUs this machine has. Each GPU test takes a whole one: tests that share it hold each other's
 # work up, and NVIDIA's driver gives each running program of one name a cache file of its own, so

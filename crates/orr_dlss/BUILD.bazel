@@ -4,11 +4,10 @@ load("//bazel:orr.bzl", "orr_build_script", "orr_crate", "orr_library", "orr_tes
 orr_crate(
     name = "orr_dlss",
     all_crate_deps = all_crate_deps,
-    crate = crate_data(),
     build_data = ["wrapper.h"] + select({
         "//bazel:dlss_windows": [
             "@dlss//:build",
-            "@vulkan_sdk//:files",
+            "@vulkan_headers//:headers",
         ],
         "//conditions:default": [],
     }),
@@ -17,10 +16,11 @@ orr_crate(
             "CLANG_PATH": "$(CLANG_PATH)",
             "DLSS_SDK": sdk_directory("@dlss//:build"),
             "LIBCLANG_PATH": "$(LIBCLANG_PATH)",
-            "VULKAN_SDK": sdk_directory("@vulkan_sdk//:files"),
+            "VULKAN_SDK": sdk_directory("@vulkan_headers//:headers"),
         },
         "//conditions:default": {},
     }),
+    build_sets_flags = True,
     build_srcs = ["build.rs"],
     build_toolchains = ["@host_tools//:vars"],
     # NGX's static library, which rustc puts in the crate.
@@ -28,8 +28,7 @@ orr_crate(
         "//bazel:dlss_windows": ["@dlss//:build"],
         "//conditions:default": [],
     }),
-    link_deps = ["//crates/orr_gpu"],
-    links = "orr_dlss",
+    crate = crate_data(),
 )
 
 [
@@ -58,16 +57,16 @@ orr_build_script(
     all_crate_deps = all_crate_deps,
     compiles_slang = False,
     crate = _MOCK,
-    link_deps = ["//crates/orr_gpu"],
-    links = "orr_dlss",
 )
 
 orr_library(
     name = "orr_dlss_mock",
     srcs = glob(["src/**/*.rs"]),
+    build_script = ":mock_build_script",
+    build_sets_flags = True,
     crate = _MOCK,
     crate_name = "orr_dlss",
-    deps = all_crate_deps(normal = True) + [":mock_build_script"],
+    deps = all_crate_deps(normal = True),
 )
 
 orr_test(
@@ -77,7 +76,6 @@ orr_test(
         "tests/mock.rs",
     ],
     all_crate_deps = all_crate_deps,
-    build_script = ":mock_build_script",
     crate = _MOCK,
     gpu = True,
     lib = ":orr_dlss_mock",

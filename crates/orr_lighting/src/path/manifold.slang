@@ -234,10 +234,10 @@ void store_differentials(uint4* at, float3 pu, float3 pv, float3 du, float3 dv)
 // toward the target lies along that normal. That constraint stays smooth up to grazing, where the
 // refracted direction a step would compare turns past the critical angle within a fraction of a
 // degree. False where it meets no such chain within MODEL_STEPS steps.
-bool model_aim(ManifoldStep c, float3 tx, float3 bx, float3 from, float3 x, float eta, bool mirror, float alpha0, float2 slope, float3 target, bool point, out float3 root)
+bool model_aim(FaceModel c, float3 tx, float3 bx, float3 from, float3 x, float eta, bool mirror, float alpha0, float2 slope, float3 target, bool point, out float3 root)
 {
     root = float3(0.0);
-    float3 hit = c.at.xyz;
+    float3 hit = c.at;
     float2 uv = float2(dot(x - hit, tx), dot(x - hit, bx));
     // The constraint's error goes in the basis of the microfacet normal where the solve starts,
     // which the surface's model turns little.
@@ -262,7 +262,7 @@ bool model_aim(ManifoldStep c, float3 tx, float3 bx, float3 from, float3 x, floa
             ou = (wo * dot(wo, tx) - tx) / le;
             ov = (wo * dot(wo, bx) - bx) / le;
         }
-        float3 raw = c.normal.xyz + c.gradient_t.xyz * uv.x + c.gradient_b.xyz * uv.y;
+        float3 raw = c.normal + c.gradient_t.xyz * uv.x + c.gradient_b.xyz * uv.y;
         float ln = length(raw);
         float3 n = raw / ln;
         float3 nu = (c.gradient_t.xyz - n * dot(n, c.gradient_t.xyz)) / ln;
@@ -315,50 +315,39 @@ bool model_aim(ManifoldStep c, float3 tx, float3 bx, float3 from, float3 x, floa
 }
 
 // The face step of `slot`'s walk at the surface its face ray met, which the surface's hit hands in
-// `c`, answering in `answer`. A leg meets the surface's plane at a point whose normal and alpha
-// the surface's model gives (`SurfaceChange`); the chain refracts there about the microfacet normal
-// of the walk's slope for the surface, by the IORs the BSDF bends by, and its differentials follow
-// (Igehy's ray differentials, the microfacet normal moving with the normal and the alpha). Past
-// the walk's first surface, where the chain leaves every interior, the model gives the start
-// direction of the chain that crosses it alone (`model_aim`), which the end step takes. The
-// probe's surface gives the first walk's start direction: that one, else, where the chain crosses
-// more, the light's direction bent at the start across planes parallel to the probe's microfacet.
-// The weighed walk takes the medium of the leg that reached the surface and the surface's BSDF
-// toward the refracted direction, a delta lobe's coefficient where it is a mirror, else its value
-// over the density of the microfacet normal and the Jacobian of that direction in it (Walter et
-// al. 2007).
+// `call`, whose first words its answer replaces. A leg meets the surface's plane at a point whose
+// normal and alpha the surface's model gives (`SurfaceChange`); the chain refracts there about the
+// microfacet normal of the walk's slope for the surface, by the IORs the BSDF bends by, and its
+// differentials follow (Igehy's ray differentials, the microfacet normal moving with the normal and
+// the alpha). Past the walk's first surface, where the chain leaves every interior, the model gives
+// the start direction of the chain that crosses it alone (`model_aim`), which the end step takes.
+// The probe's surface gives the first walk's start direction: that one, else, where the chain
+// crosses more, the light's direction bent at the start across planes parallel to the probe's
+// microfacet. The weighed walk takes the medium of the leg that reached the surface and the
+// surface's BSDF toward the refracted direction, a delta lobe's coefficient where it is a mirror,
+// else its value over the density of the microfacet normal and the Jacobian of that direction in it
+// (Walter et al. 2007).
 public void path_manifold_face<M : IMedium>(PathRoot r, uint slot, inout FaceCall call)
 {
-    // Into the call's own memory: Metal's compiler can lose words of an answer that a local carries
-    // past the step's returns.
-    face_step<M>(r, slot, face_step_of(call), call.normal);
-}
-
-void face_step<M : IMedium>(PathRoot r, uint slot, ManifoldStep c, out uint4 answer)
-{
+    FaceModel c = face_model(call);
+    uint m = call.normal.w;
+    // Every answer goes into the call's own memory: Metal's compiler can lose words of one that a
+    // local carries past the step's returns.
+    call.normal = uint4(STEP_DARK, 0, 0, 0);
     uint4* at = path_manifold(r, slot);
     uint4 start = load_coherent(at + WALK_START);
     uint state = start.w;
     uint phase = state & WALK_PHASE;
     bool probe = phase == WALK_PROBE;
-    uint4 slopes = load_coherent(at + WALK_SLOPES);
     uint crossed = probe ? 0 : (state >> WALK_CROSSED_SHIFT) & 0x7;
-    answer = uint4(STEP_DARK, 0, 0, 0);
     if (crossed == MANIFOLD_CROSSINGS)
         return;
-    float3 hit = c.at.xyz;
-    uint m = asuint(c.at.w);
+    float3 hit = c.at;
     float3 from = asfloat(load_coherent(at + MANIFOLD_FROM_WORD).xyz);
     uint4 walk_point = probe ? uint4(asuint(from), 0) : load_coherent(at + WALK_POINT);
     float3 point = asfloat(walk_point.xyz);
     float3 dir = asfloat(load_coherent(at + WALK_DIR).xyz);
-    float3 pu = float3(0.0);
-    float3 pv = float3(0.0);
-    float3 du = float3(0.0);
-    float3 dv = float3(0.0);
-    if (!probe)
-        load_differentials(at, pu, pv, du, dv);
-    float3 ng = c.geometric.xyz;
+    float3 ng = c.geometric;
     float3 tx, bx;
     orthonormal_basis(ng, tx, bx);
     // The BSDF as a path along the leg meets it, against the media of the walk's list, which a
@@ -375,12 +364,10 @@ void face_step<M : IMedium>(PathRoot r, uint slot, ManifoldStep c, out uint4 ans
     past.cross(m, dot(dir, ng) < 0.0, medium_point);
     uint4 target = load_coherent(at + WALK_TARGET);
     bool point_target = may(MAY_LOCAL_LIGHTS) && (state & WALK_POINT_TARGET) != 0;
-    float4 through = float4(1.0, 1.0, 1.0, 0.0);
-    if (phase == WALK_WEIGH)
-        through = asfloat(load_coherent(at + MANIFOLD_THROUGH_WORD));
     float3 root = float3(0.0);
     float3 aim = float3(0.0);
     bool alone = false;
+    float2 slope = halves(lane(load_coherent(at + WALK_SLOPES), crossed));
     // The probe's surface may solve the chain across it alone exactly, within the triangle its
     // model holds, which an estimate then weighs in place: the face step of the walk that starts
     // along that chain, at the same surface, whose first leg no face ray then traces.
@@ -394,29 +381,14 @@ void face_step<M : IMedium>(PathRoot r, uint slot, ManifoldStep c, out uint4 ans
             return;
         float s = dot(hit - point, ng) / cosine;
         float3 x = point + dir * s;
-        pu += du * s - dir * ((dot(pu, ng) + s * dot(du, ng)) / cosine);
-        pv += dv * s - dir * ((dot(pv, ng) + s * dot(dv, ng)) / cosine);
-        // The normal and the alpha there and along the differentials, by the model.
+        // The normal and the alpha there, by the model.
         float3 shift = x - hit;
-        float3 raw = c.normal.xyz + c.gradient_t.xyz * dot(shift, tx) + c.gradient_b.xyz * dot(shift, bx);
+        float3 raw = c.normal + c.gradient_t.xyz * dot(shift, tx) + c.gradient_b.xyz * dot(shift, bx);
         float length_n = length(raw);
         float3 n = raw / length_n;
-        float3 gu = c.gradient_t.xyz * dot(pu, tx) + c.gradient_b.xyz * dot(pu, bx);
-        float3 gv = c.gradient_t.xyz * dot(pv, tx) + c.gradient_b.xyz * dot(pv, bx);
-        float3 nu = (gu - n * dot(n, gu)) / length_n;
-        float3 nv = (gv - n * dot(n, gv)) / length_n;
         float3 view = -dir;
-        BaseRefraction base = bsdf_base_refraction(c.p, n, view, exterior);
-        float alpha = 0.0;
-        float au = 0.0;
-        float av = 0.0;
-        if (!base.mirror)
-        {
-            alpha = base.alpha_iso + c.gradient_t.w * dot(shift, tx) + c.gradient_b.w * dot(shift, bx);
-            au = c.gradient_t.w * dot(pu, tx) + c.gradient_b.w * dot(pu, bx);
-            av = c.gradient_t.w * dot(pv, tx) + c.gradient_b.w * dot(pv, bx);
-        }
-        float2 slope = halves(lane(slopes, crossed));
+        BaseRefraction base = bsdf_base_refraction(face_bsdf(call), n, view, exterior);
+        float alpha = base.mirror ? 0.0 : base.alpha_iso + c.gradient_t.w * dot(shift, tx) + c.gradient_b.w * dot(shift, bx);
         float2 tilt = alpha * slope;
         float3 mf = facet(n, tilt);
         // Refraction from IOR n1 into n2 at eta = n1 / n2, which the BSDF's eta inverts.
@@ -436,9 +408,9 @@ void face_step<M : IMedium>(PathRoot r, uint slot, ManifoldStep c, out uint4 ans
         // Where the model's chain meets the plane: within the triangle the model is exact across,
         // or past it.
         float2 moved = float2(dot(root - hit, tx), dot(root - hit, bx));
-        float4 g = c.bary_change;
-        float2 b = c.bary + float2(g.x * moved.x + g.y * moved.y, g.z * moved.x + g.w * moved.y);
-        bool exact = alone && any(g != 0.0);
+        bool exact;
+        float2 b = face_bary(call, moved, exact);
+        exact = exact && alone;
         bool within = b.x >= 0.0 && b.y >= 0.0 && b.x + b.y <= 1.0;
         if (probe)
         {
@@ -450,7 +422,7 @@ void face_step<M : IMedium>(PathRoot r, uint slot, ManifoldStep c, out uint4 ans
                 store_coherent(at + WALK_START, uint4(start.xyz, state + (1u << WALK_PROBES_SHIFT)));
                 store_coherent(at + WALK_DIR, uint4(asuint(aim), 0));
                 store_coherent(at + WALK_MODEL, uint4(asuint(root), 2));
-                answer = uint4(STEP_RESTART, start.xyz);
+                call.normal = uint4(STEP_RESTART, start.xyz);
                 return;
             }
             // An estimate weighs the first walk, whose start is exact across planes and on an
@@ -464,22 +436,35 @@ void face_step<M : IMedium>(PathRoot r, uint slot, ManifoldStep c, out uint4 ans
                 state = WALK_WEIGH | (state & WALK_KEPT) | ((((state >> WALK_BEGUN_SHIFT) & 0xf) + 1) << WALK_BEGUN_SHIFT);
                 point = from;
                 dir = aim;
-                pu = float3(0.0);
-                pv = float3(0.0);
-                orthonormal_basis(aim, du, dv);
-                through = float4(1.0, 1.0, 1.0, 0.0);
                 continue;
             }
             float3 light = point_target ? normalize(asfloat(target.xyz) - from) : asfloat(target.xyz);
             if ((alone || stack_direction(light, mf, interior_ior(r.scene, list.innermost()), aim))
                 && restart(r, at, asfloat(start.xyz), aim, next, state, list, false, root, alone))
-                answer = uint4(STEP_RESTART | (next == WALK_WEIGH ? STEP_WEIGHS : 0), start.xyz);
+                call.normal = uint4(STEP_RESTART | (next == WALK_WEIGH ? STEP_WEIGHS : 0), start.xyz);
             return;
         }
         if (alone)
             store_coherent(at + WALK_MODEL, uint4(asuint(root), exact && within ? 1 : MODEL_PAST));
         else if (crossed == 0)
             store_coherent(at + WALK_MODEL, uint4(0));
+        // The differentials of the leg's point on the plane and of its direction, and along them the
+        // normal's and the alpha's, by the model.
+        float3 pu = float3(0.0);
+        float3 pv = float3(0.0);
+        float3 du, dv;
+        if (pass == 0)
+            load_differentials(at, pu, pv, du, dv);
+        else
+            orthonormal_basis(dir, du, dv);
+        pu += du * s - dir * ((dot(pu, ng) + s * dot(du, ng)) / cosine);
+        pv += dv * s - dir * ((dot(pv, ng) + s * dot(dv, ng)) / cosine);
+        float3 gu = c.gradient_t.xyz * dot(pu, tx) + c.gradient_b.xyz * dot(pu, bx);
+        float3 gv = c.gradient_t.xyz * dot(pv, tx) + c.gradient_b.xyz * dot(pv, bx);
+        float3 nu = (gu - n * dot(n, gu)) / length_n;
+        float3 nv = (gv - n * dot(n, gv)) / length_n;
+        float au = base.mirror ? 0.0 : c.gradient_t.w * dot(pu, tx) + c.gradient_b.w * dot(pu, bx);
+        float av = base.mirror ? 0.0 : c.gradient_t.w * dot(pv, tx) + c.gradient_b.w * dot(pv, bx);
         float side = dot(dir, mf) < 0.0 ? 1.0 : -1.0;
         float3 mo = mf * side;
         float3 mu = facet_change(n, tilt, nu, au * slope) * side;
@@ -495,7 +480,10 @@ void face_step<M : IMedium>(PathRoot r, uint slot, ManifoldStep c, out uint4 ans
         du = eta * du + (eta * ciu - eta * eta * ci * ciu / k) * mo + (eta * ci - k) * mu;
         dv = eta * dv + (eta * civ - eta * eta * ci * civ / k) * mo + (eta * ci - k) * mv;
         uint status = STEP_ON | (past.count == 0 ? STEP_OUT : 0);
-        if (phase == WALK_WEIGH)
+        bool weighs = phase == WALK_WEIGH;
+        // What the leg's medium passes of the chain's light.
+        float3 passed = float3(1.0);
+        if (weighs)
         {
             status |= STEP_WEIGHS | (pass == 1 ? STEP_INNER : 0);
             // The chain weighed in place leaves the surface out of every interior, and where it
@@ -522,25 +510,9 @@ void face_step<M : IMedium>(PathRoot r, uint slot, ManifoldStep c, out uint4 ans
             if ((inner == MATERIAL_NONE || settles) && !froxel)
                 linked = medium_transmittance<M>(r.scene.medium, settles ? x : point, settles ? bent : dir, settles ? reach : length(x - point));
             if (inner == MATERIAL_NONE)
-                through.xyz *= linked;
+                passed = linked;
             else if (!((state & WALK_OWN_LEG) != 0 && crossed == 0))
-                through.xyz *= beer(interior_medium(r.scene, inner, list.point(inner)).sigma_t, length(x - point));
-            Bsdf b = bsdf_prepare(c.p, n, view, exterior);
-            float3 w;
-            if (b.mirror)
-            {
-                float3 own;
-                w = b.refraction(own);
-            }
-            else
-            {
-                float er = b.eta_refraction;
-                float lm = dot(bent, mf);
-                float vm = dot(view, mf);
-                float density = facet_density(alpha, slope) * er * er * abs(lm);
-                w = density > 0.0 ? b.eval(bent) * ((vm + er * lm) * (vm + er * lm) / density) : float3(0.0);
-            }
-            through.xyz *= w;
+                passed = beer(interior_medium(r.scene, inner, list.point(inner)).sigma_t, length(x - point));
             if (pass == 1)
                 store_coherent(at + MANIFOLD_BEND_WORD, uint4(asuint(aim), 0));
             if (settles)
@@ -548,7 +520,6 @@ void face_step<M : IMedium>(PathRoot r, uint slot, ManifoldStep c, out uint4 ans
                 status |= STEP_SETTLED;
                 store_coherent(at + WALK_MEDIUM, asuint(float4(linked, settled_density)));
             }
-            store_coherent(at + MANIFOLD_THROUGH_WORD, asuint(through));
         }
         store_list(at + walk_list_word(), past);
         store_coherent(at + WALK_TARGET, uint4(target.xyz, asuint(interior_ior(r.scene, past.innermost()))));
@@ -557,8 +528,29 @@ void face_step<M : IMedium>(PathRoot r, uint slot, ManifoldStep c, out uint4 ans
         store_coherent(at + WALK_DIR, uint4(asuint(bent), 0));
         store_differentials(at, pu, pv, du, dv);
         // `x` rounds at the leg's length as well as at the hit's coordinates.
-        SurfaceOrigin o = { c.geometric.w, c.origin_plane, max(c.normal.w, abs(s)) };
-        answer = uint4(status, asuint(ray_origin(x, ng, bent, o)));
+        SurfaceOrigin o = face_origin(call);
+        o.scale = max(o.scale, abs(s));
+        call.normal = uint4(status, asuint(ray_origin(x, ng, bent, o)));
+        if (!weighs)
+            return;
+        // The next leg is stored by here: the BSDF holds the most at once.
+        Bsdf shading = bsdf_prepare(face_bsdf(call), n, view, exterior);
+        float3 w;
+        if (shading.mirror)
+        {
+            float3 own;
+            w = shading.refraction(own);
+        }
+        else
+        {
+            float er = shading.eta_refraction;
+            float lm = dot(bent, mf);
+            float vm = dot(view, mf);
+            float density = facet_density(alpha, slope) * er * er * abs(lm);
+            w = density > 0.0 ? shading.eval(bent) * ((vm + er * lm) * (vm + er * lm) / density) : float3(0.0);
+        }
+        float4 through = pass == 0 ? asfloat(load_coherent(at + MANIFOLD_THROUGH_WORD)) : float4(1.0, 1.0, 1.0, 0.0);
+        store_coherent(at + MANIFOLD_THROUGH_WORD, asuint(float4(through.xyz * passed * w, through.w)));
         return;
     }
 }

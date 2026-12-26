@@ -45,7 +45,6 @@ orr_test(
     name = "screenshots_test",
     srcs = ["tests/screenshots.rs"] + _SCREENSHOTS,
     all_crate_deps = all_crate_deps,
-    build_script = ":build_script",
     crate = crate_data(),
     data = glob(["usd/**"]),
     gpu = True,
@@ -58,7 +57,6 @@ orr_test(
         name = name,
         srcs = [root] + srcs,
         all_crate_deps = all_crate_deps,
-        build_script = ":build_script",
         crate = crate_data(),
         crate_root = root,
         data = glob(["usd/**"]),
@@ -67,10 +65,22 @@ orr_test(
         lib = ":examples",
     )
     for name, root, srcs in [
-        ("physics", "physics.rs", glob(["physics/*.rs"])),
-        ("reconstruction", "reconstruction-main.rs", ["reconstruction.rs"]),
+        (
+            "physics",
+            "physics.rs",
+            glob(["physics/*.rs"]),
+        ),
+        (
+            "reconstruction",
+            "reconstruction-main.rs",
+            ["reconstruction.rs"],
+        ),
     ] + [
-        (name, name + ".rs", [])
+        (
+            name,
+            name + ".rs",
+            [],
+        )
         for name in [
             "bench",
             "cluster-rt",

@@ -94,6 +94,8 @@ struct Patch
     ProducerClusterGpu cluster;
     ProducerTriangle current;
     ProducerTriangle previous;
+    float3 normals[3];          // `current`'s
+    float3 previous_normals[3];
     bool has_previous;
     SubdTriangleGpu base;
 }
@@ -106,6 +108,11 @@ Patch load_patch(uint code)
     p.current = producer_triangle(b, p.cluster, code & 127, false);
     p.has_previous = b.previous != nullptr;
     p.previous = producer_triangle(b, p.cluster, code & 127, p.has_previous);
+    for (uint i = 0; i < 3; i++)
+    {
+        p.normals[i] = p.current.corners.attributes[i].normal();
+        p.previous_normals[i] = p.previous.corners.attributes[i].normal();
+    }
     p.base = SubdTriangleGpu();
     SubdCopyGpu* c = root.tess.subd;
     if (c != nullptr)
@@ -578,7 +585,7 @@ Surface undisplaced(Patch pt, float3 w, bool previous)
 {
     ProducerTriangle tri = previous ? pt.previous : pt.current;
     float3 positions[3] = tri.corners.position;
-    float3 normals[3] = { tri.corners.attributes[0].normal, tri.corners.attributes[1].normal, tri.corners.attributes[2].normal };
+    float3 normals[3] = previous ? pt.previous_normals : pt.normals;
     Surface o;
     o.normal = safe_normalize(interpolate(normals, w), float3(0.0, 1.0, 0.0));
     SubdCopyGpu* c = root.tess.subd;
@@ -608,7 +615,7 @@ float4 patch_color(Patch pt, float3 w)
     SubdCopyGpu* c = root.tess.subd;
     if (c != nullptr)
         return subd_limit_color(c.cage, pt.base.patch, patch_st(pt, w));
-    float4 colors[3] = { pt.current.corners.attributes[0].color, pt.current.corners.attributes[1].color, pt.current.corners.attributes[2].color };
+    float4 colors[3] = { pt.current.corners.attributes[0].color(), pt.current.corners.attributes[1].color(), pt.current.corners.attributes[2].color() };
     return interpolate(colors, w);
 }
 
@@ -1004,4 +1011,3 @@ void finish(uint3 id: SV_DispatchThreadID)
     st.unseen = t.counters[TESS_UNSEEN];
     st.welded = t.counters[TESS_WELDED];
 }
-

@@ -4,8 +4,8 @@ load("//bazel:orr.bzl", "orr_crate")
 orr_crate(
     name = "orr_lighting",
     all_crate_deps = all_crate_deps,
-    crate = crate_data(),
     build_srcs = ["build.rs"],
+    crate = crate_data(),
     kernels = True,
     links = "orr_lighting",
     slang = True,
@@ -14,6 +14,18 @@ orr_crate(
         "orr_pack",
         "orr_scene",
     ],
+)
+
+# `orr_lighting.openpbr` and what it imports.
+filegroup(
+    name = "openpbr_slang",
+    srcs = [
+        "src/openpbr.slang",
+        "src/openpbr_bsdf.slang",
+        "src/tables.slang",
+        "@crates//openpbr_source",
+    ],
+    visibility = ["//tests/openpbr_ref:__pkg__"],
 )
 
 # The tables orr_lighting commits, which tests check against what they come from.

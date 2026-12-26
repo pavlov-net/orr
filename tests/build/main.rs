@@ -1,6 +1,5 @@
 //! Builds the Slang of the test areas whose features are on. The areas build at once, each on one of cargo's job
-//! tokens, so their kernel compiles overlap within cargo's `-j` limit. Sets `cfg(dlss)` when
-//! orr has DLSS and `cfg(metalfx)` when it has MetalFX.
+//! tokens, so their kernel compiles overlap within cargo's `-j` limit.
 
 // Clippy allows printing in a script named `build.rs` alone.
 #![allow(clippy::print_stdout, reason = "cargo reads a build script's stdout")]
@@ -78,24 +77,12 @@ const AREAS: &[Area] = &[
 
 fn main() {
     println!("cargo::rerun-if-changed=build");
-    println!("cargo::rustc-check-cfg=cfg(dlss)");
-    println!("cargo::rustc-check-cfg=cfg(metalfx)");
-    if env::var_os("DEP_ORR_OUTPUT_DLSS").is_some() {
-        println!("cargo::rustc-cfg=dlss");
-    }
-    // MetalFX needs no SDK at build time: the feature on an Apple target is enough.
-    if env::var_os("CARGO_FEATURE_METALFX").is_some()
-        && env::var("CARGO_CFG_TARGET_VENDOR").as_deref() == Ok("apple")
-    {
-        println!("cargo::rustc-cfg=metalfx");
-    }
-    let dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let builds = AREAS
         .iter()
         .map(|area| {
-            let (dir, out) = (dir.join(area.name), out.join(area.name));
-            move || (area.build)(&dir, &out)
+            let out = out.join(area.name);
+            move || (area.build)(Path::new(area.name), &out)
         })
         .collect();
     let failures: Vec<String> = AREAS

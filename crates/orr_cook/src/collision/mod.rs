@@ -424,18 +424,22 @@ mod tests {
                 .to_vec(),
             ..boxes
         };
-        let solid = |mesh: MeshForm| {
-            let form = Form::Mesh(mesh);
-            let still = Stretch::split(orr_math::DMat4::IDENTITY).1;
-            let settings = Default::default();
-            let hulls = decomposed(&[(&form, still)], &settings, None).unwrap();
-            form.pieces(still, true, &hulls[0], &settings).held[0].solid
-        };
+        let still = Stretch::split(orr_math::DMat4::IDENTITY).1;
+        let settings = Default::default();
         let wedge = Hull::new(&sheets.points, 255).unwrap().solid();
-        near(solid(sheets), wedge, 1e-12);
+        // The parts of sheets hold nothing.
+        let sheets = Form::Mesh(sheets).pieces(still, true, &Vec::new(), &settings);
+        near(sheets.held[0].solid, wedge, 1e-12);
         let cube = Solid::of_box(DVec3::ONE);
         let both = [cube, cube.placed(DQuat::IDENTITY, apart)];
-        near(solid(boxes), Solid::sum(&both), 1e-6);
+        let of = |n: usize| {
+            boxes.points[8 * n..][..8]
+                .iter()
+                .map(|p| p.as_vec3().to_array())
+        };
+        let parts = vec![of(0).collect(), of(1).collect()];
+        let boxes = Form::Mesh(boxes).pieces(still, true, &parts, &settings);
+        near(boxes.held[0].solid, Solid::sum(&both), 1e-6);
     }
 
     #[test]
@@ -492,10 +496,11 @@ mod tests {
                 // Closer together near the ends.
                 let t = (1.0 - (std::f64::consts::PI * i as f64 / rings as f64).cos()) / 2.0;
                 let y = low + (high - low) * t;
+                let r = radius(y);
                 for j in 0..around {
                     let a = std::f64::consts::TAU * j as f64 / around as f64;
                     let (s, c) = a.sin_cos();
-                    points.push(DVec3::new(radius(y) * s, y, radius(y) * c));
+                    points.push(DVec3::new(r * s, y, r * c));
                 }
             }
             points.push(DVec3::Y * high);

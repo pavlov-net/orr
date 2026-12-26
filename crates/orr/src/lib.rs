@@ -38,7 +38,10 @@
 //! into the frame's command list on the Render queue, and the output passes into
 //! [`Frame::output_list`]. On a device created with [`gpu::QueueRequest::render_compute`] that
 //! list runs on the Compute queue after the frame's render work, overlapping with the next
-//! frame's step 3 on the Render queue. A frame may list no scenes and render no view;
+//! frame's step 3 on the Render queue. On one that also has [`gpu::Caps::occupancy_priority`] it
+//! overlaps the paths of the next frame's first view too, where that view runs ray reconstruction
+//! and [traces its camera rays](ViewLighting::traced_primary). A frame may list no scenes and
+//! render no view;
 //! [`Frame::ui_only`] then presents its UI alone, over black or over a calibration pattern
 //! from [`Frame::pattern`].
 //!
@@ -197,11 +200,11 @@ pub type TransparencyHook<'a> =
 /// The consumer passes a view runs, each once per [`Frame::render_view`] that sets it.
 #[derive(Default)]
 pub struct ViewHooks<'a> {
-    /// In each pass of the view's raster, into its visibility buffer: the draws of the scene's
-    /// drawn producer entries ([`scene::ProducerDesc::drawn`]), through the consumer's task and
-    /// mesh pipelines. It runs once, or twice in a frame whose raster culls against the previous
-    /// frame's depth, and also while the path tracing kernels compile. A view whose paths trace its
-    /// camera rays, a reference's or one with [`ViewLighting::traced_primary`], takes none.
+    /// Into the view's visibility buffer, over what its camera rays found or in each pass of its
+    /// raster: the draws of the scene's drawn producer entries ([`scene::ProducerDesc::drawn`]),
+    /// through the consumer's task and mesh pipelines. It runs once, or twice in a frame that culls
+    /// against the previous frame's depth, and also while the path tracing kernels compile. The
+    /// accumulation reference's own camera rays see the entries' clusters in place of the draws.
     pub opaque: Option<&'a mut OpaqueHook<'a>>,
     /// Into the view's transparency overlay after its opaque and dielectric lighting and
     /// media apply, at the render extent, with the view's [`ParticleLighting`] for this
@@ -747,6 +750,25 @@ fn guide_reads(
         .map_or_default(|(backend, _)| backend.reads())
 }
 
+/// The raster half of a view under `lighting`: by its camera rays, which may run beside the frame
+/// before's output passes where the view is `reconstructed`, or by a raster.
+fn see_view(
+    scenes: &mut orr_scene::Frame<'_>,
+    desc: &ViewDesc,
+    requests: &[ArenaRequest],
+    opaque: Option<&mut OpaqueHook<'_>>,
+    lighting: &ViewLighting,
+    reconstructed: bool,
+) -> Result<RasterView> {
+    Ok(if lighting.traced_primary {
+        // Ray reconstruction and the passes after it read nothing the view writes before its
+        // guides but its radiance, an arena target.
+        scenes.traced_view(desc, requests, opaque, reconstructed)?
+    } else {
+        scenes.raster_view_with(desc, requests, opaque)?
+    })
+}
+
 /// Whether a view keeps what the frosted-glass term reads: ray reconstruction reads the guide
 /// the term goes into, and the scene may hold a layer, the one thing a pixel's rough transmission
 /// can lie on. Without a layer no pixel has the term, whatever the output asks for.
@@ -1210,8 +1232,9 @@ impl Renderer {
     }
 
     /// Gives rays another step of `model`'s chain than its copies draw: `traced[k]` is the step
-    /// rays trace of a copy that draws step `k`, 0 the model itself. [`Self::set_chain`] sets
-    /// every step back to tracing as drawn.
+    /// rays trace of a copy that draws step `k`, 0 the model itself. A view that traces its camera
+    /// rays shows the step they trace. [`Self::set_chain`] sets every step back to tracing as
+    /// drawn.
     pub fn set_chain_traced(&mut self, model: ModelId, traced: &[u8]) -> Result<()> {
         Ok(self.scenes.set_chain_traced(model, traced)?)
     }
@@ -1898,19 +1921,14 @@ impl<'a> Frame<'a> {
                 .restart_exposure(view.history, output.exposure.start())?;
             state.output.exposure_restarted(id);
         }
-        // The paths may trace the view's camera rays in place of the raster.
-        let raster = if lighting.traced_primary {
-            if hooks.opaque.is_some() {
-                return Err(orr_lighting::Error::Settings(
-                    "a view whose paths trace its camera rays draws no opaque hook",
-                )
-                .into());
-            }
-            self.scenes.traced_view(&desc, &requests)?
-        } else {
-            self.scenes
-                .raster_view_with(&desc, &requests, hooks.opaque.as_deref_mut())?
-        };
+        let raster = see_view(
+            &mut self.scenes,
+            &desc,
+            &requests,
+            hooks.opaque.as_deref_mut(),
+            lighting,
+            reconstructed,
+        )?;
         let gpu = self.output.device.clone();
         if let Some(at) = take_probe(&mut self.probes, view.history) {
             let probe = ProbeAt {
@@ -2014,11 +2032,9 @@ impl<'a> Frame<'a> {
                 paths.extent(),
             )?;
         }
-        // The passes from here on test against the depth target, which a traced view draws
-        // from what its paths' hits wrote.
-        if lighting.traced_primary {
-            self.scenes.finish_traced_view(&raster)?;
-        }
+        self.scenes.overlap_views()?;
+        let (list, arena) = self.scenes.list_and_arena(view.history)?;
+        arena.enter(ViewStep::Guides, list);
         let mut overlay = None;
         if let Some(hook) = hooks.transparency.as_mut() {
             let particles = paths.particle_lighting(id);
@@ -2081,6 +2097,7 @@ impl<'a> Frame<'a> {
         let delta = self.scenes.time().delta;
         let completed = self.scenes.completed();
         let stepped = state.output.pre_exposure_steps(completed);
+        let overlaps = self.scenes.output_overlaps_paths();
         let (list, arena) = self.scenes.output_list_and_arena(view.history)?;
         let (rr_output, rr_output_store) = match state.reconstruction.as_mut() {
             Some(r) => {
@@ -2088,6 +2105,11 @@ impl<'a> Frame<'a> {
                 let target = arena.texture(RECONSTRUCTED).expect("requested above");
                 list.barrier(Stages::ALL, Stages::ALL, Hazards::empty());
                 let _zone = orr_gpu::zone!("record ray reconstruction");
+                if overlaps {
+                    // An even share beside the next frame's paths, as the passes of a view before
+                    // this one may have raised it.
+                    list.set_occupancy(0.5, 0.0);
+                }
                 list.begin_pass("ray_reconstruction", false);
                 let recorded = r.feature.record(
                     list,
@@ -2115,6 +2137,11 @@ impl<'a> Frame<'a> {
                 list.end_pass();
                 recorded?;
                 list.barrier(Stages::ALL, Stages::ALL, Hazards::empty());
+                if overlaps && lighting.traced_primary {
+                    // Ahead of the next frame's paths, which would hold these short passes up on
+                    // some frames and not on others.
+                    list.set_occupancy(1.0, 0.0);
+                }
                 (target.sampled(), target.storage(0))
             }
             None => (paths.radiance_index(), paths.radiance_storage()),
@@ -2205,6 +2232,7 @@ impl<'a> Frame<'a> {
                 sky: raster.sky_stats,
                 frame: id,
                 completed,
+                delayed: overlaps,
                 output,
             },
         )?;
@@ -2370,9 +2398,14 @@ impl<'a> Frame<'a> {
         if set.any() {
             requests.extend(orr_output::hook_requests(extent));
         }
-        let raster = self
-            .scenes
-            .raster_view_with(&desc, &requests, hooks.opaque.as_deref_mut())?;
+        let raster = see_view(
+            &mut self.scenes,
+            &desc,
+            &requests,
+            hooks.opaque.as_deref_mut(),
+            lighting,
+            false,
+        )?;
         if let Some(at) = take_probe(&mut self.probes, view.history) {
             let probe = ProbeAt {
                 frame: id,
@@ -2487,7 +2520,9 @@ impl<'a> Frame<'a> {
     /// The frame's command list on the Render queue, for the consumer's own passes.
     /// Everything recorded into it runs in order with orr's raster, lighting and UI passes
     /// and before [`Frame::output_list`], and is submitted by [`Frame::end`]. The first call
-    /// runs [`Frame::update_scenes`] if the frame has not.
+    /// runs [`Frame::update_scenes`] if the frame has not. It runs after the previous frame's
+    /// [`Frame::output_list`], so a call before the frame's first view leaves that view's paths
+    /// nothing to overlap.
     pub fn list(&mut self) -> Result<&mut CommandList<'a>> {
         Ok(self.scenes.list()?)
     }
@@ -2495,8 +2530,10 @@ impl<'a> Frame<'a> {
     /// The list orr's output passes record into, for the consumer's ray reconstruction and
     /// passes that read a view's output: compute work only. It runs after everything in
     /// [`Frame::list`], whatever the recording order. On a device with a Compute queue it
-    /// runs there, overlapping the next frame's [`Frame::update_scenes`]; without one it is
-    /// [`Frame::list`].
+    /// runs there, overlapping the next frame's [`Frame::update_scenes`] and, with
+    /// [`gpu::Caps::occupancy_priority`], the paths of its first view where that runs ray
+    /// reconstruction and [traces its camera rays](ViewLighting::traced_primary); without one it
+    /// is [`Frame::list`].
     pub fn output_list(&mut self) -> Result<&mut CommandList<'a>> {
         Ok(self.scenes.output_list()?)
     }

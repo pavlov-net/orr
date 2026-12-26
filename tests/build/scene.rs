@@ -10,7 +10,7 @@ use orr_shaders::build::{Build, Error, LinkPoint};
 
 pub(crate) fn build(dir: &Path, out: &Path) -> Result<(), Error> {
     let kernels = dir.join("kernels");
-    let own_points = Build::new()?
+    let own_points = Build::new()
         .kernels(&kernels)
         .prefix("scene")
         .out_dir(out)
@@ -18,13 +18,13 @@ pub(crate) fn build(dir: &Path, out: &Path) -> Result<(), Error> {
         .compile()?
         .link_points;
 
-    Build::new()?
+    Build::new()
         .kernels(dir.join("hot"))
         .prefix("scene_hot")
         .out_dir(out.join("hot"))
         .compile()?;
 
-    Build::new()?
+    Build::new()
         .dep("orr_scene")
         .include_as("scene", &kernels)
         .include(dir.join("surfaces"))

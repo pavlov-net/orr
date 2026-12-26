@@ -12,9 +12,9 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use super::model::{self, ModuleDecls};
-use super::roots::{Mounts, Target};
+use super::roots::{Mounts, Source, Target};
 use super::sys;
-use super::vfs::{self, Reads, View};
+use super::vfs::{self, Asked, Reads, View};
 
 pub(super) type Result_ = sys::SlangResult;
 
@@ -376,14 +376,25 @@ impl Library {
     }
 }
 
-/// One global session. Not thread-safe; each build thread creates its own.
-pub(super) struct GlobalSession {
+/// The global session that all of a thread's sessions share.
+///
+/// Slang's reflection looks types up in the last global session the thread made, and crashes or
+/// finds others' when that isn't the one they come from. So a thread makes one, and it stays there.
+#[derive(Clone)]
+pub(super) struct GlobalSession(Rc<Global>);
+
+struct Global {
     com: Com,
     lib: Arc<Library>,
 }
 
-impl GlobalSession {
-    pub(crate) fn new(lib: Arc<Library>) -> Result<Self, String> {
+thread_local! {
+    /// Making one loads Slang's core module, which takes longer than most kernels.
+    static GLOBAL: RefCell<Option<GlobalSession>> = const { RefCell::new(None) };
+}
+
+impl Global {
+    fn new(lib: Arc<Library>) -> Result<Self, String> {
         let desc = sys::SlangGlobalSessionDesc {
             structureSize: size_of::<sys::SlangGlobalSessionDesc>() as u32,
             apiVersion: 0,
@@ -419,18 +430,29 @@ impl GlobalSession {
         }
         Ok(Self { com, lib })
     }
+}
 
-    /// A session configured by slangc command-line options that reads sources through
-    /// `mounts` for `target`, whose search paths the options name, and records what it reads
-    /// in `reads`.
+impl GlobalSession {
+    /// The thread's, of `lib`.
+    pub(super) fn new(lib: &Arc<Library>) -> Result<Self, String> {
+        GLOBAL.with_borrow_mut(|slot| match slot {
+            Some(global) if global.0.lib.path == lib.path => Ok(global.clone()),
+            _ => {
+                let global = Global::new(Arc::clone(lib))?;
+                Ok(slot.insert(Self(Rc::new(global))).clone())
+            }
+        })
+    }
+
+    /// A session configured by slangc command-line options, which name the search paths, that
+    /// reads sources for `target` through the mounts of `reads` and records there what it reads.
     pub(super) fn session(
         &self,
         args: &[String],
-        mounts: &Arc<Mounts>,
         target: Target,
         reads: &Arc<Mutex<Reads>>,
     ) -> Result<Session, String> {
-        self.session_with(args, mounts, target, false, Arc::clone(reads))
+        self.session_with(args, target, false, Arc::clone(reads))
     }
 
     /// A session whose targets emit every `export`ed function, entry point or not: what
@@ -441,17 +463,17 @@ impl GlobalSession {
         mounts: &Arc<Mounts>,
         target: Target,
     ) -> Result<Session, String> {
-        self.session_with(args, mounts, target, true, Arc::default())
+        self.session_with(args, target, true, Reads::new(mounts))
     }
 
     fn session_with(
         &self,
         args: &[String],
-        mounts: &Arc<Mounts>,
         target: Target,
         whole_program: bool,
         reads: Arc<Mutex<Reads>>,
     ) -> Result<Session, String> {
+        let mounts = Arc::clone(&reads.lock().expect("reads").mounts);
         let args: Vec<CString> = args
             .iter()
             .map(|a| CString::new(a.as_str()).expect("no nul in compiler options"))
@@ -460,14 +482,15 @@ impl GlobalSession {
         // SAFETY: the vtable is IGlobalSession's; argv outlives both calls, and the aux
         // allocation keeps the parsed desc's data alive until createSession returns.
         unsafe {
-            let v = self.com.vtbl::<GlobalSessionVtbl>();
+            let Global { com, lib } = &*self.0;
+            let v = com.vtbl::<GlobalSessionVtbl>();
             let mut desc = sys::slang_SessionDesc {
                 structureSize: size_of::<sys::slang_SessionDesc>(),
                 ..Default::default()
             };
             let mut aux = ptr::null_mut();
             let r = (v.parse_command_line_arguments)(
-                self.com.as_ptr(),
+                com.as_ptr(),
                 argv.len() as c_int,
                 argv.as_ptr(),
                 &raw mut desc,
@@ -491,7 +514,7 @@ impl GlobalSession {
             }
             let asked = Arc::default();
             let view = View {
-                mounts: Arc::clone(mounts),
+                mounts: Arc::clone(&mounts),
                 target,
                 reads: Arc::clone(&reads),
                 asked: Arc::clone(&asked),
@@ -500,16 +523,17 @@ impl GlobalSession {
             let file_system = Com::from_raw(vfs::file_system(view)).expect("a new object");
             desc.fileSystem = file_system.as_ptr().cast();
             let mut out = ptr::null_mut();
-            let r = (v.create_session)(self.com.as_ptr(), &raw const desc, &raw mut out);
+            let r = (v.create_session)(com.as_ptr(), &raw const desc, &raw mut out);
             match Com::from_raw(out) {
                 Some(com) if !failed(r) => Ok(Session {
                     com,
                     reads,
                     asked,
-                    lib: Arc::clone(&self.lib),
-                    paths: Arc::new(Paths {
-                        mounts: Arc::clone(mounts),
+                    lib: Arc::clone(lib),
+                    paths: Rc::new(Paths {
+                        mounts,
                         target,
+                        global: self.clone(),
                     }),
                     loaded: RefCell::default(),
                     decls: RefCell::default(),
@@ -528,9 +552,9 @@ pub(super) struct Session {
     com: Com,
     /// What its file system read.
     reads: Arc<Mutex<Reads>>,
-    asked: Arc<Mutex<HashSet<String>>>,
+    asked: Arc<Mutex<Asked>>,
     pub(super) lib: Arc<Library>,
-    paths: Arc<Paths>,
+    paths: Rc<Paths>,
     /// By name, with the virtual path and source each was loaded from.
     loaded: RefCell<HashMap<String, (String, String, Module)>>,
     /// What each module declares, by the module's name.
@@ -545,13 +569,13 @@ pub(super) struct Session {
 struct Paths {
     mounts: Arc<Mounts>,
     target: Target,
+    /// Outlives the session and what it loaded.
+    global: GlobalSession,
 }
 
 impl Paths {
-    fn real(&self, path: &str) -> PathBuf {
-        self.mounts
-            .real_path(path, self.target)
-            .unwrap_or_else(|| PathBuf::from(path))
+    fn loaded(&self, path: &str) -> Source {
+        self.mounts.loaded(path, self.target)
     }
 
     fn text(&self, text: &str) -> String {
@@ -562,14 +586,14 @@ impl Paths {
 /// A module loaded into a session.
 pub(super) struct Module {
     com: Com,
-    paths: Arc<Paths>,
+    paths: Rc<Paths>,
 }
 
 impl Clone for Module {
     fn clone(&self) -> Self {
         Self {
             com: Com::borrowed(self.com.as_ptr()).expect("a loaded module is not null"),
-            paths: Arc::clone(&self.paths),
+            paths: Rc::clone(&self.paths),
         }
     }
 }
@@ -577,7 +601,7 @@ impl Clone for Module {
 /// A linked program: one module and all its entry points.
 pub(crate) struct Program {
     com: Com,
-    paths: Arc<Paths>,
+    paths: Rc<Paths>,
 }
 
 impl Session {
@@ -586,22 +610,10 @@ impl Session {
         self.reads.lock().expect("reads")
     }
 
-    /// Loads a module from `source`, the text of the file at `path` or one made from it, which
-    /// must be under a mount, or returns the one this session loaded under `name`, which must
-    /// have come from the same path and source. Errors carry Slang's diagnostics.
-    pub(super) fn load(&self, name: &str, path: &Path, source: &str) -> Result<Module, String> {
-        let at = self.paths.mounts.virtual_path(path).ok_or_else(|| {
-            format!(
-                "{} is in no directory the build reads modules from",
-                path.display()
-            )
-        })?;
-        self.load_at(name, &at, source)
-    }
-
-    /// Loads a module from source at the virtual path `at`, or returns the one this session
-    /// loaded under `name`, which must have come from the same path and source.
-    pub(super) fn load_at(&self, name: &str, at: &str, source: &str) -> Result<Module, String> {
+    /// Loads a module from `source` as the file at the virtual path `at`, or returns the one this
+    /// session loaded under `name`, which must have come from the same path and source. Errors
+    /// carry Slang's diagnostics.
+    pub(super) fn load(&self, name: &str, at: &str, source: &str) -> Result<Module, String> {
         if let Some((p, s, module)) = self.loaded.borrow().get(name) {
             if p != at || s != source {
                 return Err(format!(
@@ -618,6 +630,21 @@ impl Session {
         Ok(module)
     }
 
+    /// The file of `source`.
+    pub(super) fn file(&self, source: &Source) -> PathBuf {
+        self.paths.mounts.file(source)
+    }
+
+    /// The virtual path it has `source` at.
+    pub(super) fn path(&self, source: &Source) -> String {
+        self.paths.mounts.import_path(source)
+    }
+
+    /// The global session it was made from.
+    pub(super) fn global(&self) -> &GlobalSession {
+        &self.paths.global
+    }
+
     /// What the session compiles to.
     pub(super) fn target(&self) -> Target {
         self.paths.target
@@ -631,7 +658,7 @@ impl Session {
     /// The first virtual path the session asked about, reading sources, that `known` isn't true of.
     pub(super) fn asked(&self, known: impl Fn(&str) -> bool) -> Option<String> {
         let asked = self.asked.lock().expect("asked");
-        asked.iter().find(|path| !known(path)).cloned()
+        asked.paths.iter().find(|path| !known(path)).cloned()
     }
 
     /// Whether a module came from [`Self::load_serialized`].
@@ -649,8 +676,9 @@ impl Session {
         // Slang takes the file at this path to hold the bytes.
         let at = CString::new(format!("{at}{SERIALIZED}")).expect("path has no nul");
         let blob = Com::from_raw(vfs::blob(bytes.to_vec())).expect("a new object");
-        let asked = self.asked.lock().expect("asked").clone();
+        let pause = |paused| self.asked.lock().expect("asked").paused = paused;
         let mut diag = ptr::null_mut();
+        pause(true);
         // SAFETY: the vtable is ISession's; the strings outlive the call, and the session takes
         // its own reference to the blob.
         let module = unsafe {
@@ -662,9 +690,9 @@ impl Session {
                 &raw mut diag,
             )
         };
+        pause(false);
         drop(Com::from_raw(diag));
         if !module.is_null() {
-            *self.asked.lock().expect("asked") = asked;
             self.decls
                 .borrow_mut()
                 .insert(name.to_owned(), Rc::new(decls));
@@ -717,7 +745,7 @@ impl Session {
         match Com::borrowed(module) {
             Some(com) => Ok(Module {
                 com,
-                paths: Arc::clone(&self.paths),
+                paths: Rc::clone(&self.paths),
             }),
             None => Err(text),
         }
@@ -793,7 +821,7 @@ impl Session {
             let com = Com::from_raw(linked).filter(|_| !failed(r)).ok_or(text)?;
             Ok(Program {
                 com,
-                paths: Arc::clone(&self.paths),
+                paths: Rc::clone(&self.paths),
             })
         }
     }
@@ -807,7 +835,7 @@ impl Session {
                 .filter_map(|i| Com::borrowed((v.get_loaded_module)(self.com.as_ptr(), i)))
                 .map(|com| Module {
                     com,
-                    paths: Arc::clone(&self.paths),
+                    paths: Rc::clone(&self.paths),
                 })
                 .collect()
         }
@@ -817,7 +845,7 @@ impl Session {
     pub(super) fn decl_location(
         &self,
         decl: *mut sys::SlangReflectionDecl,
-    ) -> Option<(PathBuf, u32, u32)> {
+    ) -> Option<(Source, u32, u32)> {
         let mut loc = sys::slang_SourceLocation::default();
         // SAFETY: the vtable is ISession's; `decl` comes from a module of this session.
         unsafe {
@@ -831,7 +859,7 @@ impl Session {
             }
             c_str(loc.filePath).map(|p| {
                 (
-                    self.paths.real(p),
+                    self.paths.loaded(p),
                     loc.line.max(0) as u32,
                     loc.column.max(0) as u32,
                 )
@@ -849,15 +877,15 @@ impl Module {
             .to_owned()
     }
 
-    /// Its source file.
-    pub(super) fn file(&self) -> Option<PathBuf> {
+    /// Its source.
+    pub(super) fn source(&self) -> Option<Source> {
         // SAFETY: the vtable is IModule's; the path lives as long as the module.
         let at = unsafe {
             c_str((self.com.vtbl::<ModuleVtbl>().get_file_path)(
                 self.com.as_ptr(),
             ))
         }?;
-        Some(self.paths.real(at.strip_suffix(SERIALIZED).unwrap_or(at)))
+        Some(self.paths.loaded(at.strip_suffix(SERIALIZED).unwrap_or(at)))
     }
 
     /// Its checked declarations and code, for [`Session::load_serialized`]: all of it but where in
@@ -872,13 +900,13 @@ impl Module {
     }
 
     /// The files this module was built from, its includes and imports among them.
-    pub(super) fn dependencies(&self) -> Vec<PathBuf> {
+    pub(super) fn dependencies(&self) -> Vec<Source> {
         // SAFETY: the vtable is IModule's; paths live as long as the module.
         unsafe {
             let v = self.com.vtbl::<ModuleVtbl>();
             (0..(v.get_dependency_file_count)(self.com.as_ptr()))
                 .filter_map(|i| c_str((v.get_dependency_file_path)(self.com.as_ptr(), i)))
-                .map(|p| self.paths.real(p))
+                .map(|p| self.paths.loaded(p))
                 .collect()
         }
     }
