@@ -70,38 +70,73 @@ float splat_opacity(SplatGpu g, float3 o, float3 d, out float t)
     return splat_falloff(g, dot(across, across) / dd);
 }
 
-// What the camera of `v` sees of splat `g`, flattened onto the plane through its center that faces
-// the camera, along the ray from `o` in the field's space whose unit world direction is `dir` and
-// whose origin lies `from` m from the eye along it: its opacity, and where the ray meets the plane at
-// `t`. `linear` takes the field's directions to the world.
-public float splat_footprint(SplatGpu g, ViewConstants* v, float3x3 linear, float3 o, float3 dir, float from, out float t)
+// A field as the camera sees it along one ray, which flattens each splat onto the plane through its center
+// that faces the camera.
+public struct FlatField
+{
+    // The view's axes as they measure the field's vectors.
+    float3 right;
+    float3 up;
+    float3 ahead;
+    float3 ray;  // the ray's unit direction in the view
+    float from;  // how far along it from the eye the ray starts, m
+
+    // The view's position of the center of a splat that lies `to` from the ray's origin in the field's
+    // space, its z ahead of the eye.
+    float3 center(float3 to)
+    {
+        return float3(dot(right, to), dot(up, to), dot(ahead, to)) + from * float3(ray.xy, -ray.z);
+    }
+
+    // Where the ray meets the plane of a splat whose center is `z` ahead of the eye.
+    float depth(float z)
+    {
+        return z / -ray.z - from;
+    }
+
+    // The opacity splat `g` with its center at `c` (`center`) shows the ray, which meets its plane at `t`.
+    float opacity(SplatGpu g, ViewConstants* v, float3 c, float t)
+    {
+        float4 clip = mul(v.clip_from_view, float4(c.xy, -c.z, 1.0));
+        if (c.z <= FLAT_NEAR * length(ahead) || any(abs(clip.xy) > FLAT_REACH * clip.w))
+            return 0.0;
+        float3x3 axes = splat_axes(g);
+        // The splat's axes on the plane, x and y apart, by the slope of the projection at its center.
+        float3 z = mul(ahead, axes) * g.scale / c.z;
+        float3 x = mul(right, axes) * g.scale - c.x * z;
+        float3 y = mul(up, axes) * g.scale - c.y * z;
+        float unit = unit_factor(max(abs(x), abs(y)));
+        x *= unit;
+        y *= unit;
+        float2 p = ((t + from) * ray.xy - c.xy) * unit;
+        // p^T C^-1 p of the covariance C = [x.x x.y; x.y y.y], as sums of squares, which don't cancel.
+        float3 area = cross(x, y);
+        float3 off = y * p.x - x * p.y;
+        float e = dot(off, off) / dot(area, area);
+        return splat_falloff(g, e);
+    }
+}
+
+// The field whose directions `linear` takes to the world, as the camera of `v` sees it along the ray of unit
+// world direction `dir` that starts `from` m from the eye.
+FlatField flat_field(ViewConstants* v, float3x3 linear, float3 dir, float from)
 {
     float3x4 view = v.view_from_world_rotation;
-    // The view's axes as they measure the field's vectors.
-    float3 right = mul(view[0].xyz, linear);
-    float3 up = mul(view[1].xyz, linear);
-    float3 ahead = -mul(view[2].xyz, linear);
-    float3 to = g.position - o;
-    float3 ray = mul(view, float4(dir, 0.0));
-    float3 c = float3(dot(right, to), dot(up, to), dot(ahead, to)) + from * float3(ray.xy, -ray.z);
-    t = c.z / -ray.z - from;
-    float4 clip = mul(v.clip_from_view, float4(c.xy, -c.z, 1.0));
-    if (c.z <= FLAT_NEAR * length(ahead) || any(abs(clip.xy) > FLAT_REACH * clip.w))
-        return 0.0;
-    float3x3 axes = splat_axes(g);
-    // The splat's axes on the plane, x and y apart, by the slope of the projection at its center.
-    float3 z = mul(ahead, axes) * g.scale / c.z;
-    float3 x = mul(right, axes) * g.scale - c.x * z;
-    float3 y = mul(up, axes) * g.scale - c.y * z;
-    float unit = unit_factor(max(abs(x), abs(y)));
-    x *= unit;
-    y *= unit;
-    float2 p = ((t + from) * ray.xy - c.xy) * unit;
-    // p^T C^-1 p of the covariance C = [x.x x.y; x.y y.y], as sums of squares, which don't cancel.
-    float3 area = cross(x, y);
-    float3 off = y * p.x - x * p.y;
-    float e = dot(off, off) / dot(area, area);
-    return splat_falloff(g, e);
+    FlatField f;
+    f.right = mul(view[0].xyz, linear);
+    f.up = mul(view[1].xyz, linear);
+    f.ahead = -mul(view[2].xyz, linear);
+    f.ray = mul(view, float4(dir, 0.0));
+    f.from = from;
+    return f;
+}
+
+// How far along the ray of unit world direction `d` from the eye, `eye` in the field's space, splat `g` lies
+// flattened (`FlatField`).
+public float splat_distance(SplatGpu g, ViewConstants* v, float3x3 linear, float3 eye, float3 d)
+{
+    FlatField f = flat_field(v, linear, d, 0.0);
+    return f.depth(f.center(g.position - eye).z);
 }
 
 // A seed of the ray from `o` along `d` in the view's sample.
@@ -145,7 +180,7 @@ public float3x3 splat_linear(SceneRoot* s, uint entry)
 }
 
 // As `splat_stops` for a camera ray that starts `from` m from the eye, which sees the splat flattened
-// (`splat_footprint`).
+// (`FlatField`).
 public bool splat_shows(SceneRoot* s, ViewConstants* v, uint instance, uint splat, float3 o, float3 d, float3 oo, float from, out float t)
 {
     t = 0.0;
@@ -156,7 +191,10 @@ public bool splat_shows(SceneRoot* s, ViewConstants* v, uint instance, uint spla
     float draw = splat_draw(s, v, o, d, entry, splat);
     if (draw >= splat_peak(g))
         return false;
-    return draw < splat_footprint(*g, v, splat_linear(s, entry), oo, d, from, t);
+    FlatField f = flat_field(v, splat_linear(s, entry), d, from);
+    float3 c = f.center(g.position - oo);
+    t = f.depth(c.z);
+    return draw < f.opacity(*g, v, c, t);
 }
 
 // Harmonic coefficient `k` of a splat, `k` from 0 for the first of degree 1: `words` holds a
@@ -216,7 +254,7 @@ float3 splat_color(ProducerBatch b, uint splat, float3 to, float3x3 linear)
 
 // Where a ray stops among the scene's splats, and where four more along the same line do, each by draws of
 // its own: `splat_blend` takes the light of the ray's own splat from them all. The splats are flat to a
-// camera's ray (`splat_footprint`), which starts `from` m from the eye along unit `dir`.
+// camera's ray (`FlatField`), which starts `from` m from the eye along unit `dir`.
 //
 // A trace's box test gives `box` every splat candidate, and commits what it answers: a distance past which
 // no splat counts.
@@ -234,6 +272,8 @@ public struct SplatSearch
     float4 pick_t;    // the picks'
     uint4 pick_instance;
     uint4 pick_splat;
+    FlatField field;  // of instance `seen`, the last met
+    uint seen;
 
     [mutating]
     public bool box(Candidate c, float t_min, out float t)
@@ -247,12 +287,28 @@ public struct SplatSearch
         float own = unit_float(h.x);
         float4 draws = (float4(h.y & 0xffff, h.y >> 16, h.z & 0xffff, h.z >> 16) + 0.5) / 65536.0;
         float peak = splat_peak(g);
-        if (own >= peak && all(draws >= peak))
+        bool mine = own < peak;
+        bool4 theirs = draws < peak;
+        if (!mine && !any(theirs))
             return false;
         float depth;
-        float opacity = flat
-            ? splat_footprint(*g, view, splat_linear(scene, entry), c.object_origin, dir, from, depth)
-            : splat_opacity(*g, c.object_origin, c.object_direction, depth);
+        float opacity;
+        if (flat)
+        {
+            if (seen != c.instance_index)
+            {
+                field = flat_field(view, splat_linear(scene, entry), dir, from);
+                seen = c.instance_index;
+            }
+            float3 center = field.center(g.position - c.object_origin);
+            depth = field.depth(center.z);
+            // Most splats lie behind what the draws that could stop at them have found.
+            if (!(mine && depth < this.t) && !any(and(theirs, depth < pick_t)))
+                return false;
+            opacity = field.opacity(*g, view, center, depth);
+        }
+        else
+            opacity = splat_opacity(*g, c.object_origin, c.object_direction, depth);
         if (depth < t_min)
             return false;
         if (own < opacity && depth < this.t)
@@ -287,6 +343,8 @@ public SplatSearch splat_search(SceneRoot* s, ViewConstants* v, float3 o, float3
     q.pick_t = float4(asfloat(0x7f800000u));
     q.pick_instance = uint4(0);
     q.pick_splat = uint4(0);
+    q.field = FlatField();
+    q.seen = ~0u;
     return q;
 }
 

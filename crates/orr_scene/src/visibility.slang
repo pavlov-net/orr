@@ -825,7 +825,7 @@ public bool ribbon_meets(SceneRoot* s, ViewConstants* v, VisibleCluster vc, uint
 /// (`strand_ray`); the input is a strand hit's (`strand_geometry`). On a point entry's disc the
 /// hit is at the ray's nearest approach to the point's center and the input faces the eye, with
 /// the uv and coverage of the drawn disc (`point_coverage`). On a splat it is on the plane through
-/// its center that faces the camera (`splat_footprint`), and the input holds no surface. A drawn record's triangle is
+/// its center that faces the camera (`splat_distance`), and the input holds no surface. A drawn record's triangle is
 /// the one `D` derives, and the hit's error and previous corners that triangle's.
 public PrimaryHit primary_hit<D : IDrawn>(SceneRoot* s, ViewConstants* v, VisibleCluster vc, uint triangle, float2 pixel_center)
 {
@@ -883,7 +883,7 @@ public PrimaryHit primary_hit<D : IDrawn>(SceneRoot* s, ViewConstants* v, Visibl
     else if (may2(MAY2_SPLATS) && producer && s.batches[entry].splats != nullptr)
     {
         SplatGpu g = s.batches[entry].splats[vc.cluster];
-        splat_footprint(g, v, pl.linear, -mul(linear_inverse(pl.linear), pl.translation), d, 0.0, hit.distance);
+        hit.distance = splat_distance(g, v, pl.linear, -mul(linear_inverse(pl.linear), pl.translation), d);
         hit.relative = hit.distance * d;
         hit.origin_scale = coordinate_scale(pl, abs(g.position));
     }
