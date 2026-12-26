@@ -1130,10 +1130,12 @@ impl Decompressions {
         assert!(wrote, "mapped memory of the decompression tables");
         let limit = u64::from(device.caps().limits.max_decompress_regions);
         let run = limit * size_of::<DecompressRegion>() as u64;
+        list.label("decompress");
         for (k, &n) in (0..).zip(&t.runs) {
             list.decompress(ptr(at + k * run), ptr(at + runs_at + 4 * k), n);
         }
         if !self.undo.is_empty() {
+            list.label("unfilter");
             list.barrier(Stages::DECOMPRESS, Stages::COMPUTE, Hazards::empty());
         }
         for (k, chunks) in (0..).zip(self.undo.chunks(UNFILTER_CHUNKS)) {

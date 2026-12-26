@@ -656,8 +656,9 @@ fn region_micromap(
     )?;
     let micromap = device.create_micromap(sizes.result_max, &block, 0)?;
     let scratch = step.block(MemoryKind::DeviceLocal, sizes.scratch, "omm scratch")?;
-    step.list()?
-        .build_micromap(&desc, &micromap, scratch.address());
+    let list = step.list()?;
+    list.label("micromaps");
+    list.build_micromap(&desc, &micromap, scratch.address());
     Ok(Some((micromap, block)))
 }
 
@@ -853,7 +854,13 @@ fn pack(
     };
     let sizes = step.device.rtas_sizes(&desc);
     let scratch = step.block(MemoryKind::DeviceLocal, sizes.scratch, "move scratch")?;
-    step.list()?.rtas_execute(
+    let list = step.list()?;
+    list.label(match kind {
+        MoveKind::Clas => "move clusters",
+        MoveKind::Template => "move cluster templates",
+        MoveKind::ClusterBlas => "move cluster BLAS",
+    });
+    list.rtas_execute(
         &desc,
         &RtasIo {
             args: built.addresses.address(),
@@ -868,9 +875,11 @@ fn pack(
     Ok(dst)
 }
 
-/// Runs one implicit cluster op and reads back only the sizes needed to pack its results.
+/// Runs one implicit cluster op, labeled `name`, and reads back only the sizes needed to pack its
+/// results.
 async fn implicit(
     step: &mut Step<'_>,
+    name: &'static str,
     desc: &RtasOpDesc,
     n: u32,
     write: impl FnOnce(&mut Step<'_>, GpuPtr<u8>, GpuPtr<u32>) -> Result<()>,
@@ -881,6 +890,7 @@ async fn implicit(
     let count = step
         .block(MemoryKind::DeviceLocal, 4, "record count")?
         .cast::<u32>();
+    step.list()?.label(name);
     write(step, records, count)?;
     let sizes = d.rtas_sizes(desc);
     let dst = step.block(
@@ -1382,7 +1392,8 @@ impl BlasJobs {
         let address_list = step.upload(&self.lists, "BLAS CLAS addresses")?;
         let blas_jobs: Vec<AddressJob> = self.address_jobs(address_list.address()).collect();
         let n = blas_jobs.len() as u32;
-        let built = implicit(step, &self.desc(), n, |step, records, count| {
+        let desc = self.desc();
+        let built = implicit(step, "cluster BLAS", &desc, n, |step, records, count| {
             let root = AccelRoot {
                 addresses: step.upload(&blas_jobs, "BLAS jobs")?,
                 records,
@@ -1871,7 +1882,12 @@ async fn build_clas(
         triangles,
     } = clas_batch(sources, build);
     let n = jobs.len() as u32;
-    let built = implicit(step, &desc, n, |step, records, count| {
+    let name = if template {
+        "cluster templates"
+    } else {
+        "clusters"
+    };
+    let built = implicit(step, name, &desc, n, |step, records, count| {
         let root = AccelRoot {
             clas: step.upload(&jobs, "CLAS jobs")?,
             records,

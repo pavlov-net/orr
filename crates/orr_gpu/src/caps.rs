@@ -73,14 +73,10 @@ pub struct Caps {
     /// Device fault reports (`VK_KHR_device_fault` or `VK_EXT_device_fault`) in device-lost
     /// reports.
     pub device_fault: bool,
-    /// Passes write GPU breadcrumbs (`VK_AMD_buffer_marker`), so reports tell which passes
+    /// Passes and labels write GPU breadcrumbs (`VK_AMD_buffer_marker`), so reports tell which
     /// began and ended; with [`crate::Diagnostics::Checkpoints`] or
     /// [`crate::Diagnostics::Aftermath`].
     pub breadcrumbs: bool,
-    /// Passes set checkpoints (`VK_NV_device_diagnostic_checkpoints`), which device-lost
-    /// reports and crash dumps read; with [`crate::Diagnostics::Checkpoints`] or
-    /// [`crate::Diagnostics::Aftermath`].
-    pub checkpoints: bool,
     /// Nsight Aftermath writes crash dumps ([`crate::Diagnostics::Aftermath`]).
     pub aftermath: bool,
     /// Cooperative-vector type combinations; empty without cooperative vectors or replicated

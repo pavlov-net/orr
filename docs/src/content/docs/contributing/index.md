@@ -151,8 +151,8 @@ On macOS it turns on Metal's shader validation, and needs `MTL_DEBUG_LAYER=1` in
 A report of what the device was doing is logged. Two settings add to it, for GPU tests and
 examples alike, on Vulkan:
 
-- `ORR_DIAGNOSTICS=checkpoints` names the passes that had begun and not ended. Passes then run one
-  at a time.
+- `ORR_DIAGNOSTICS=checkpoints` names the passes, and the other labeled work such as a mount's
+  builds, that had begun and not ended. They then run one at a time.
 - `ORR_DIAGNOSTICS=aftermath` also writes an NVIDIA Nsight Aftermath crash dump to the directory
   `ORR_AFTERMATH_DIR`, for Nsight Graphics to open. `AFTERMATH_SDK` names the directory of the
   Aftermath SDK, and can be left out on Windows with Nsight Graphics installed, which has it.

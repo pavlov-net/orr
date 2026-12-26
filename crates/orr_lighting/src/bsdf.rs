@@ -80,6 +80,7 @@ fn upload(device: &Device) -> Result<Vec<Texture>, Error> {
     device.wait_submitted(WAIT)?;
     let queue = device.queue(QueueKind::Render).expect("render queue");
     let mut list = queue.command_list()?;
+    list.label("bsdf tables");
     let tables = || LUTS.iter().chain([&SPECTRAL]);
     let total: usize = tables().map(|l| l.bytes.len()).sum();
     let mut staging = device.gpu_malloc::<u8>(MemoryKind::Upload, total as u64, "bsdf tables")?;
