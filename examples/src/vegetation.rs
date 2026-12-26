@@ -109,6 +109,8 @@ const MEADOW_SIDE: f32 = 100.0;
 /// The pond: a 200 m square of water around its center, in a basin.
 const POND: [f32; 2] = [160.0, -150.0];
 const POND_SIDE: f32 = 200.0;
+/// Height of the pond's waves over its level, m.
+const WAVES: f32 = 0.04;
 /// A trail along x at this z, kept free of trees, for the walk.
 const TRAIL_Z: f32 = -20.0;
 const EYE_HEIGHT: f32 = 1.7;
@@ -877,13 +879,31 @@ fn tree_parts(archive: &Archive, name: &str) -> Option<(u32, Vec<sway::Joint>)> 
 
 // --- Terrain ------------------------------------------------------------------------------
 
-/// Ground height at (x, z): rolling hills with a basin under the pond.
+/// The hills at (x, z) without their smallest bumps, with a basin under the pond.
+fn hills(x: f32, z: f32) -> f32 {
+    let (dx, dz) = (x - POND[0], z - POND[1]);
+    4.0 * (0.011 * x).sin() * (0.009 * z).cos() + 1.5 * (0.031 * x + 0.02 * z).sin()
+        - 3.0 * (-(dx * dx + dz * dz) / (2.0 * 70.0 * 70.0)).exp()
+}
+
+/// Ground height at (x, z): rolling hills, raised to a bank wherever they fall below the pond's
+/// water around it.
 fn ground(x: f32, z: f32) -> f32 {
     let (dx, dz) = (x - POND[0], z - POND[1]);
-    4.0 * (0.011 * x).sin() * (0.009 * z).cos()
-        + 1.5 * (0.031 * x + 0.02 * z).sin()
-        + 0.4 * (0.13 * x).sin() * (0.11 * z).cos()
-        - 3.0 * (-(dx * dx + dz * dz) / (2.0 * 70.0 * 70.0)).exp()
+    let turn = dz.atan2(dx);
+    // From the middle, along a shore that is no circle.
+    let out = dx.hypot(dz) + 4.0 * (3.0 * turn + 1.0).sin() + 2.0 * (7.0 * turn).sin();
+    let bank = smoothstep(60.0, 95.0, out) * (1.0 - smoothstep(150.0, 280.0, out));
+    let h = hills(x, z);
+    h + bank * (water_level() + BANK - h).max(0.0) + 0.4 * (0.13 * x).sin() * (0.11 * z).cos()
+}
+
+/// Height of the pond's lowest bank over its water, m, before the ground's bumps.
+const BANK: f32 = 0.9;
+
+fn smoothstep(lo: f32, hi: f32, v: f32) -> f32 {
+    let t = ((v - lo) / (hi - lo)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 /// Height of the atmosphere's ground plane, m: below the lowest [`ground`] can reach, 4 + 1.5 +
@@ -892,19 +912,21 @@ const AIR_FLOOR: f64 = -9.0;
 
 /// The water's level: over the basin's floor.
 fn water_level() -> f32 {
-    ground(POND[0], POND[1]) + 1.8
+    hills(POND[0], POND[1]) + 1.5
 }
 
 fn inside(p: [f32; 2], corner: [f32; 2], side: f32, margin: f32) -> bool {
     (0..2).all(|i| p[i] > corner[i] - margin && p[i] < corner[i] + side + margin)
 }
 
-/// Whether a tree may stand at (x, z): not on the trail, in the meadow or in the pond.
+/// Whether a tree may stand at (x, z): not on the trail, in the meadow, on the pond's near shores
+/// or in its water.
 fn plantable(x: f32, z: f32) -> bool {
     let pond = [POND[0] - POND_SIDE / 2.0, POND[1] - POND_SIDE / 2.0];
     (z - TRAIL_Z).abs() > 2.5
         && !inside([x, z], MEADOW, MEADOW_SIDE, 3.0)
         && !inside([x, z], pond, POND_SIDE, -20.0)
+        && !(inside([x, z], pond, POND_SIDE, 0.0) && ground(x, z) < water_level() + 0.3)
 }
 
 // --- Directional lights --------------------------------------------------------------------
@@ -1212,7 +1234,7 @@ impl DenseVegetation {
             patch_size: TILE_PATCH,
             corner: [POND[0] - POND_SIDE / 2.0, POND[1] - POND_SIDE / 2.0],
             level: water_level(),
-            amplitude: 0.04,
+            amplitude: WAVES,
         });
 
         let mut stands = plant(settings, trees.len(), &|x, z| {
@@ -1535,18 +1557,19 @@ impl DenseVegetation {
                 .expect("particles");
             }
 
-            // The lamps stand 4 m apart along the shore script's first view, from where the bed
-            // first lies 0.3 m under the water: its shore rises over 1 m above the water for
-            // 40 m in front of the eye.
+            // The lamps stand 4 m apart along the shore script's first view, closer where that
+            // would take them past the far shore, over a bed at least 0.3 m under the water: the
+            // shores rise over 1 m above it.
             let (eye, ahead) = Script::Shore.camera(&heights, 0.0);
             let along = (ahead - eye).with_y(0.0).normalize();
             let at = |d: f32| eye + along * d;
-            let wet = (0..1000)
-                .map(|i| i as f32 * 0.5)
-                .find(|&d| heights.at(at(d).x, at(d).z) < water_level() - 0.3)
-                .expect("the shore's view reaches the pond");
+            let wet = |d: &f32| heights.at(at(*d).x, at(*d).z) < water_level() - 0.3;
+            let mut steps = (0..1000).map(|i| i as f32 * 0.5).skip_while(|d| !wet(d));
+            let near = steps.next().expect("the shore's view reaches the pond");
+            let far = steps.take_while(wet).last().unwrap_or(near);
+            let apart = ((far - near) / settings.pond_lamps as f32).min(4.0);
             for i in 0..settings.pond_lamps {
-                let p = at(wet + 4.0 * i as f32);
+                let p = at(near + apart * i as f32);
                 w.add_light(&Light::Sphere {
                     position: DVec3::new(
                         f64::from(p.x),
@@ -2296,4 +2319,24 @@ fn take_counters(
 /// The samples of a script past its warm-up.
 pub fn settled(samples: &[Sample]) -> &[Sample] {
     &samples[(WARM_UP as usize).min(samples.len().saturating_sub(1))..]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn land_holds_the_pond_along_the_whole_edge_of_its_water() {
+        let half = POND_SIDE / 2.0;
+        for i in 0..=POND_SIDE as u32 {
+            let t = i as f32 - half;
+            for (x, z) in [(t, -half), (t, half), (-half, t), (half, t)] {
+                let over = ground(POND[0] + x, POND[1] + z) - water_level();
+                assert!(
+                    over > WAVES,
+                    "{over} m over the water at {x}, {z} from its middle"
+                );
+            }
+        }
+    }
 }
