@@ -21,6 +21,8 @@
 //!
 //! A region gate with error `e`, noise `n` and threshold `t` passes when `e <= t` and
 //! `n <= t / 2`, fails when `e > t + SIGMAS n`, and is underpowered otherwise: too noisy to tell.
+//! Against a known difference ([`super::known`]) `e` is the distance from its figure, and `t` is no
+//! more than half that figure, so a difference that vanishes fails however near the threshold it was.
 //!
 //! HDR-FLIP's error is the p99 of the mean against the reference, over the reference's exposure
 //! range. Noise raises it far from linearly, so it is judged against a floor: the same p99 for a
@@ -272,8 +274,17 @@ impl Gate {
         }
     }
 
+    /// The most the gate may be judged off by against threshold `t`: within half of a known
+    /// difference's figure too, past which it is nearer to no difference.
+    pub fn limit(&self, t: f64) -> f64 {
+        self.expected.map_or(t, |x| {
+            t.min(x.iter().fold(0.0, |a: f64, x| a.max(x.abs())) / 2.0)
+        })
+    }
+
     /// The gate against threshold `t`.
     pub fn state(&self, t: f64) -> GateState {
+        let t = self.limit(t);
         let (error, noise) = self.judged_with_noise();
         if error > t + SIGMAS * noise {
             GateState::Fail
@@ -302,9 +313,14 @@ pub struct FlipGate {
 }
 
 impl FlipGate {
+    /// The most the gate may be judged off by against threshold `t`, as [`Gate::limit`].
+    pub fn limit(&self, t: f64) -> f64 {
+        self.expected.map_or(t, |x| t.min(x / 2.0))
+    }
+
     /// The error past which the gate fails, against threshold `t`.
     pub fn bound(&self, t: f64) -> f64 {
-        t.hypot(self.floor_high)
+        self.limit(t).hypot(self.floor_high)
     }
 
     /// The error the gate is judged on: how far it strays from a known difference's figure,
@@ -318,7 +334,7 @@ impl FlipGate {
         let error = self.judged();
         if error > self.bound(t) {
             GateState::Fail
-        } else if error > t {
+        } else if error > self.limit(t) {
             GateState::Underpowered
         } else if self.expected.is_some() {
             GateState::Known
@@ -530,18 +546,17 @@ pub fn signed_channels(x: [f64; 3]) -> String {
 pub fn judge(measured: &Measured, thresholds: &Thresholds) -> Verdict {
     let (mut fails, mut noisy, mut known) = (Vec::new(), Vec::new(), Vec::new());
     let f = &measured.flip;
-    let t = thresholds.flip_p99;
+    let bound = f.bound(thresholds.flip_p99);
+    let t = f.limit(thresholds.flip_p99);
     let error = worded(f.judged(), f.expected);
-    match f.state(t) {
+    match f.state(thresholds.flip_p99) {
         GateState::Fail => fails.push(format!(
             "HDR-FLIP p99: {error} over {t}, past {:.4} at noise floor {:.4}",
-            f.bound(t),
-            f.floor
+            bound, f.floor
         )),
         GateState::Underpowered => noisy.push(format!(
             "HDR-FLIP p99: at the noise floor, {error} over {t} but within {:.4} at floor {:.4}",
-            f.bound(t),
-            f.floor
+            bound, f.floor
         )),
         GateState::Known => known.push(format!("HDR-FLIP p99 {:.4}", f.error)),
         GateState::Pass => {}
@@ -552,6 +567,7 @@ pub fn judge(measured: &Measured, thresholds: &Thresholds) -> Verdict {
         .map(|g| (g, thresholds.region_tolerance))
         .chain(measured.colors.iter().map(|g| (g, thresholds.delta_e)));
     for (g, t) in gates {
+        let t = g.limit(t);
         let error = worded_gate(g);
         match g.state(t) {
             GateState::Fail => fails.push(format!("{}: {error} over {t}", g.name)),

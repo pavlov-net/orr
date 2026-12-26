@@ -22,21 +22,25 @@ public static const uint MANIFOLD_CROSSINGS = 4;
 public static const uint MANIFOLD_WALKS = 8;
 // The traces a solve takes at most: the probes, then each walk's face rays.
 public static const uint MANIFOLD_TRACES = 4 + MANIFOLD_WALKS * (MANIFOLD_CROSSINGS + 1);
-// A chain whose last direction lies within this many radians of the light's has converged.
+// A chain has converged where its last direction lies within MANIFOLD_TOLERANCE radians of the
+// light's and the Newton step left moves its start direction by less than MANIFOLD_FOLD of the
+// Jacobian's smallest singular value. Beside a caustic's edge, where two chains merge, chains that
+// never reach the light come within any tolerance of it, at a density that has no bound. The step
+// left there is at least half the singular value over the rate it changes at, about 1, while the
+// step that rounding leaves a chain in a tight focus is a small part of it.
 public static const float MANIFOLD_TOLERANCE = 1e-4;
+public static const float MANIFOLD_FOLD = 0.03;
 // The largest move of a Newton step, radians, and the one past which the next walk is not
 // likely to converge.
 public static const float MANIFOLD_STEP = 0.25;
 public static const float MANIFOLD_SETTLED = 3e-3;
 // A ray's chain is an estimate's where the estimate's start direction from the ray's origin lies
-// within this many radians of the ray's: a converged chain's last direction lies within
-// MANIFOLD_TOLERANCE of the light's, so its start direction within that over the chain's
-// Jacobian, which a caustic's focus makes small; two chains to one light lie closer only near the
-// fold where they merge.
-public static const float MANIFOLD_OWNS = 1e-2;
-// A walk whose next start direction lies within this many radians of a ray's or a photon's chain
-// converges to that chain, the start an exact surface model gives lying within rounding of it.
-public static const float MANIFOLD_PREDICT = 1e-3;
+// within this many radians of the ray's, and two walks' chains are one where theirs do. A ray's
+// lies off the chain by the rounding of each leg's direction (`oct_encode_snorm16`) over the
+// Jacobian's singular value, and a converged walk's by at most the root of MANIFOLD_TOLERANCE times
+// MANIFOLD_FOLD. Beside a fold two chains to one light come as close: a narrower bound counts more
+// of a chain's light twice there, and a wider one drops more of the other chain's.
+public static const float MANIFOLD_OWNS = 5e-3;
 // The Newton steps a face step takes on its surface's model, and the gap within which a chain on
 // the model has converged.
 public static const uint MODEL_STEPS = 8;
@@ -185,8 +189,7 @@ public static const uint STEP_ON = 1;
 public static const uint STEP_RESTART = 2;
 public static const uint STEP_LIT = 3;
 public static const uint STEP_FOUND = 4;
-// What a check's walk answers where its next start direction is the chain it checks
-// (MANIFOLD_PREDICT).
+// What a check that needs no walk answers: the estimate owns every chain to its light.
 public static const uint STEP_MATCH = 5;
 public static const uint STEP_WEIGHS = 8;
 public static const uint STEP_OUT = 16;

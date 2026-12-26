@@ -627,13 +627,10 @@ struct WalkInPlace : IWalkOrder
 // out of every interior first, as above; one inside an interior,
 // whose face ray found nothing opaque short of the surface, only where shadow rays meet what face
 // rays pass (`legs_meet_more`); and the first leg of a chain the probe's surface weighed in place
-// (STEP_INNER), which no face ray traced, after the leg past it. A `check`'s walk weighs nothing
-// and ends where its next start direction lies within MANIFOLD_PREDICT of the one its through word
-// holds, the start of the chain it checks, which the walk would then follow: the surfaces' models
-// give a start within rounding of a chain across a surface the walk met. The loop keeps the walk's
-// state in its words, so little of it is live across a trace. A walk that `probes` starts with
-// its probe, any other along the direction its words hold (`seeded_start`). Returns the last step's answer: STEP_LIT,
-// STEP_FOUND, STEP_MATCH or STEP_DARK.
+// (STEP_INNER), which no face ray traced, after the leg past it. A `check`'s walk weighs
+// nothing. The loop keeps the walk's state in its words, so little of it is live across a trace. A
+// walk that `probes` starts with its probe, any other along the direction its words hold
+// (`seeded_start`). Returns the last step's answer: STEP_LIT, STEP_FOUND or STEP_DARK.
 uint manifold_walk<O : IWalkOrder>(PathRoot r, uint slot, PathWords at, uint word, bool check, bool probes)
 {
     uint4 answer;
@@ -715,12 +712,6 @@ uint manifold_walk<O : IWalkOrder>(PathRoot r, uint slot, PathWords at, uint wor
         }
         if (status != STEP_ON && status != STEP_RESTART)
             return status;
-        if (check && status == STEP_RESTART)
-        {
-            words = path_manifold(r, slot);
-            if ((load_coherent(words + WALK_START).w & WALK_PHASE) != WALK_PROBE && length(asfloat(load_coherent(words + WALK_DIR).xyz) - asfloat(load_coherent(words + MANIFOLD_THROUGH_WORD).xyz)) < MANIFOLD_PREDICT)
-                return STEP_MATCH;
-        }
     }
     return STEP_DARK;
 }
@@ -1603,7 +1594,7 @@ struct Meeting
 // path's words hold exactly, so a re-run that weighs the light of a job a manifold walk bent traces
 // it again to the same hit. A walk stopped at its cap keeps its throughput, and `way` holds the
 // direction its last step went along: outside the reference the vertex where it leaves takes the
-// share the walk would yet carry out (`capped_share`). Where a step meets the interior's own
+// share the walk would yet carry out (`capped_exit`). Where a step meets the interior's own
 // surface from inside, the reference's walk ends there, which shades as the hit of a ray from
 // inside, and a real-time walk stops there (`meeting`), whose surface's stage then draws what the
 // walk does from the surface's BSDF there. Its first query starts `clear` from its origin
@@ -1736,7 +1727,8 @@ uint run_walk(PathRoot r, uint slot, PathWords at, bool interior, inout PathTrai
     if (!interior)
     {
         // The walk leaves through the face its last step met, whose shader resolves it for the
-        // vertex there, or at its cap where it entered, which the vertex that started it left.
+        // vertex there, or at its cap by `capped_exit`, with the surface it entered by, which
+        // the vertex that started it left.
         store_coherent(at, uint4(asuint(e.origin), flags));
         store_coherent(at + 1, uint4(way, w1.y, carried));
         trail.chain = false;
@@ -1767,7 +1759,7 @@ uint run_walk(PathRoot r, uint slot, PathWords at, bool interior, inout PathTrai
     }
     else
     {
-        // The way out at its cap, the point the path entered by, where the callable crosses.
+        // The way out at its cap (`capped_exit`), where the callable crosses.
         store_coherent(at, uint4(asuint(e.origin), flags));
         store_coherent(at + 1, uint4(way, 0, carried));
         Payload leave;
@@ -1790,7 +1782,10 @@ uint run_walk(PathRoot r, uint slot, PathWords at, bool interior, inout PathTrai
 // starts in its cold words. What the raygen runs next, NEXT_RAY with `on` where the ray goes on to
 // its hit.
 // A scatter on a ray that left a layer or a scatter, in a medium dense along the ray, walks the
-// medium, but outside the reference on a path that walked already.
+// medium, but outside the reference on a path that walked already. In real time one in a medium
+// dense through the interior's depth walks too (`MEDIUM_WALKS_DEEP`), as where a ray crosses a
+// corner of a solid: the vertex of one that doesn't takes the world cache's light, which is that at
+// opaque surfaces. In the reference it goes on as a path.
 uint scatter_segment(PathRoot r, uint slot, PathWords at, uint4 w0, float t, inout PathTrail trail, out bool on)
 {
     on = true;
@@ -1805,7 +1800,12 @@ uint scatter_segment(PathRoot r, uint slot, PathWords at, uint4 w0, float t, ino
     float3 offset = ray_offset(at);
     float span = length(offset + dir * t);
     uint depth = (w0.w >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK;
-    bool walks = trail.chain && (path_reference(r) || !trail.walked) && depth < r.max_bounces && max_component(sigma_s) * span >= 1.0;
+    bool may_walk = trail.chain && (path_reference(r) || !trail.walked) && depth < r.max_bounces;
+    uint kind = MEDIUM_SCATTERS;
+    if (may_walk && max_component(sigma_s) * span >= 1.0)
+        kind = MEDIUM_WALKS;
+    else if (may_walk && !path_reference(r))
+        kind = MEDIUM_WALKS_DEEP;
     float3 sigma_t = asfloat(load_coherent(cold + interior_list_words()).yzw);
     Sampler rng = path_sampler(r, slot_pixel(r, slot));
     rng.dimension = w0.w >> HOT_DIMENSION_SHIFT;
@@ -1833,10 +1833,10 @@ uint scatter_segment(PathRoot r, uint slot, PathWords at, uint4 w0, float t, ino
     on = false;
     // The callable runs the scatter's vertex, or leaves the walk the scatter starts.
     Payload p;
-    p.words = uint4(asuint(sampled), walks ? MEDIUM_WALKS : MEDIUM_SCATTERS, 0, trail.walked ? 1 : 0);
+    p.words = uint4(asuint(sampled), kind, 0, trail.walked ? 1 : 0);
     call(CALL_MEDIUM, p);
     trail.chain = true;
-    return walks ? NEXT_INTERIOR : NEXT_RAY;
+    return p.words.y == MEDIUM_WALKS ? NEXT_INTERIOR : NEXT_RAY;
 }
 
 // The instance mask of what the ray of `slot`'s path, whose first hot word is `w0`, sees in front

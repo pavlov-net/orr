@@ -38,7 +38,7 @@
 //! | glTF | OpenPBR | Given up | Blender |
 //! | --- | --- | --- | --- |
 //! | Dielectric reflection from F0 at normal incidence to `specularFactor` at grazing | The IOR's Fresnel with its F0 scaled by `specular_weight`, 1 at grazing | A grazing reflection below 1 | The same: Specular IOR Level is half `specularFactor` and scales F0 alone |
-//! | `specularColorFactor` and its texture tint F0 | `specular_color` tints the Fresnel at every angle | The white edge of a colored specular | Specular Tint tints normal incidence, white at grazing |
+//! | `specularColorFactor` and its texture tint F0 | `specular_color` tints the Fresnel at every angle | The white edge of a colored specular; the tint of what a thin wall's back face reflects | Specular Tint tints normal incidence, white at grazing |
 //! | `specularColorFactor` past 1 raises F0 past the IOR's | Its largest channel moves into `specular_weight`, and the color keeps the rest as a tint | The angle of refraction, which glTF's specular leaves and OpenPBR's weight bends; F0 past 1 | Specular Tint takes the factor as it is |
 //! | The layer below keeps what the largest channel of the specular reflection leaves | OpenPBR's albedo scaling, per channel | | Principled's layering |
 //! | The base color tints light through the surface | With a thin wall or no volume, `transmission_color` times the base color, its texture (a second copy of it) and vertex colors; with a volume, the volume's color alone, with a warning | A decal's tint on transmission; the surface tint of a volume | Base Color tints transmission, and a Volume Absorption node takes the volume |

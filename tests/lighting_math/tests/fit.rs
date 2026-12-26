@@ -1,8 +1,7 @@
 //! Fitting the real-time BSDF's coefficients with derivatives from Slang's autodiff.
 
-use lighting_math::{COEFFICIENTS, Fitting, RealTime, START, fitted_constants};
+use lighting_math::{COEFFICIENTS, Fitting, RealTime, START, fit_to_spec, fitted_constants};
 use openpbr_ref::fit::{Settings, fit};
-use openpbr_ref::spec::Spec;
 
 fn relative(a: f32, b: f32) -> f32 {
     (a - b).abs() / b.abs()
@@ -13,7 +12,7 @@ fn relative(a: f32, b: f32) -> f32 {
 /// directions find it as well as many.
 #[test]
 fn recovers_known_coefficients() {
-    let known = [0.3, 1.5, 0.6, 0.1, 0.4, 0.4, -0.2, 0.8, 0.4];
+    let known = [0.3, 1.5, 0.6, 0.3, 0.6, 0.6, 0.3];
     let settings = Settings {
         directions: 10,
         ..Settings::default()
@@ -43,12 +42,11 @@ mod slow {
     #[test]
     #[ignore = "slow"]
     fn the_source_holds_the_fit_to_the_reference() {
-        let settings = Settings::default();
-        let fitted = fit(Fitting::collapsed, Spec::new, &START, &settings);
+        let fitted = fit_to_spec();
         let worse = fitted.worse();
         assert!(worse.is_empty(), "{}", worse.join("\n"));
         assert!(fitted.cost < fitted.start_cost);
-        let again = fit(Fitting::collapsed, Spec::new, &START, &settings);
+        let again = fit_to_spec();
         assert_eq!(fitted.coefficients, again.coefficients);
         let source = fitted_constants();
         assert!(

@@ -966,6 +966,7 @@ fn rough_glass_blurs_even_sunlight_into_itself() {
 /// The floor a rough glass sphere stands on takes in real time the light it takes in the reference.
 /// Much of it is a wide sun's that bounce rays meet through the glass along chains no estimate finds.
 /// Every pixel's rays meet it, though only one pixel's of each block can tell whose light it is.
+/// 64 frames of the two modes differ by 4% from noise alone, so it takes 16 times as many.
 #[test]
 fn rays_that_meet_the_sun_through_rough_glass_keep_its_light() {
     let sun = DirectionalLight {
@@ -982,7 +983,7 @@ fn rays_that_meet_the_sun_through_rough_glass_keep_its_light() {
             5.0,
         ));
         bed.set_pre_exposure(1.0 / 4096.0);
-        center(&render_paths(&mut bed, &paths(lighting), 64), 32)
+        center(&render_paths(&mut bed, &paths(lighting), 1024), 32)
     };
     let real_time = shows(ViewLighting {
         max_bounces: 2,

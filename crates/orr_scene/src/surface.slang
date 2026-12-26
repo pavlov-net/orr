@@ -44,10 +44,30 @@ bool filtered_emission(HitContext c)
     return camera_sees(c.kind) && !c.weighed;
 }
 
-/// What a hit's texture footprint is scaled by: the view's mip bias at hits the camera sees.
-public float footprint_bias(uint kind, ViewConstants* v)
+/// `HitContext.mips`, which mips the hit's textures read: its footprint's.
+public static const uint MIPS_FOOTPRINT = 0;
+/// Those of a 64th of its footprint, where they are resident, while the hit asks texture streaming
+/// for its footprint's.
+public static const uint MIPS_FINER = 1;
+/// The finest that are resident, while the hit asks texture streaming for its footprint's.
+public static const uint MIPS_RESIDENT = 2;
+/// The finest, which the hit asks texture streaming for.
+public static const uint MIPS_FINEST = 3;
+
+// What scales a hit's footprint for MIPS_FINER, 6 mips: a power of two, so that it divides out
+// again. A normal map of glossy gold keeps its reflections' contrast there as at mip 0, for less
+// time, and loses some at 4 mips.
+static const float BOUNCE_SCALE = 1.0 / 64.0;
+// The same for MIPS_RESIDENT: a footprint a million texels wide becomes one.
+static const float RESIDENT_SCALE = 1.0 / 1048576.0;
+
+/// What the texture footprint of a hit of context `c` in view `v` is scaled by: the view's mip bias
+/// at hits the camera sees, and what `HitContext.mips` asks for.
+public float footprint_bias(HitContext c, ViewConstants* v)
 {
-    return camera_sees(kind) && v != nullptr ? exp2(v.mip_bias) : 1.0;
+    if (c.mips != MIPS_FOOTPRINT)
+        return c.mips == MIPS_FINEST ? 0.0 : c.mips == MIPS_FINER ? BOUNCE_SCALE : RESIDENT_SCALE;
+    return camera_sees(c.kind) && v != nullptr ? exp2(v.mip_bias) : 1.0;
 }
 
 /// Whether a hit of context `c` takes its pixel's footprint (`pixel_steps`): a camera ray's hit
@@ -84,6 +104,7 @@ public struct HitContext
     /// HIT_THROUGH's: the light the hit emits is weighed against light sampling's, as the hit of a
     /// ray drawn from a lobe that light sampling serves too (`filtered_emission`).
     bool weighed;
+    uint mips;          ///< MIPS_*: which mips the hit's textures read
 }
 
 /// Everything a surface knows about its hit. Directions and normals are unit vectors in
@@ -485,6 +506,21 @@ UvFootprint finest_footprint(UvFootprint f)
     return f;
 }
 
+// The footprint whose level a read over `f` at a hit of context `c` reports to the texture feedback:
+// mip 0's where it reads a `point`.
+UvFootprint reported_footprint(HitContext c, UvFootprint f, bool point)
+{
+    if (point)
+        return finest_footprint(f);
+    if (c.mips == MIPS_FINER || c.mips == MIPS_RESIDENT)
+    {
+        float scale = c.mips == MIPS_FINER ? BOUNCE_SCALE : RESIDENT_SCALE;
+        f.dx /= scale;
+        f.dy /= scale;
+    }
+    return f;
+}
+
 // The slot `material_opacity`, `blend_decal` and `material_opacity_feedback` read opacity
 // from: the opacity slot where it is bound, else the base color slot, whose alpha they read.
 uint opacity_slot(MaterialGpu* m)
@@ -847,7 +883,7 @@ void decal_feedback(SurfaceInput i, DecalGpu* d, float3 relative, float3 px, flo
         if (k > 0 && !(shown && (c & CHANNELS[k]) != 0))
             continue;
         uint slot = k == 0 ? opacity_slot(m) : SLOTS[k];
-        UvFootprint g = past && k <= 2 && (c & DECAL_EMISSION) != 0 ? finest_footprint(f) : f;
+        UvFootprint g = reported_footprint(i.context, f, past && k <= 2 && (c & DECAL_EMISSION) != 0);
         UvFootprint gs[2] = { g, g };
         material_feedback(m, slot, gs);
     }
@@ -908,7 +944,7 @@ void surface_decals_each<V : IDecalVisit>(SurfaceInput i, inout V v)
     float3 d = i.view_direction;
     float3 ng = i.geometric_normal;
     float3 x, y;
-    float width = i.context.cone_width * footprint_bias(i.context.kind, i.view);
+    float width = i.context.cone_width * footprint_bias(i.context, i.view);
     if (takes_pixel(i.context, i.view))
     {
         pixel_steps(i.view, d, width, x, y);
@@ -1057,7 +1093,7 @@ public void surface_feedback(SurfaceInput i)
         bool point = surface_reads_point(m, slot, filtered);
         if (!point && !surface_reads(m, slot, filtered))
             continue;
-        UvFootprint uv[2] = { point ? finest_footprint(i.uv[0]) : i.uv[0], point ? finest_footprint(i.uv[1]) : i.uv[1] };
+        UvFootprint uv[2] = { reported_footprint(i.context, i.uv[0], point), reported_footprint(i.context, i.uv[1], point) };
         material_feedback(m, slot, uv);
     }
     DecalFeedback d;
@@ -1203,7 +1239,7 @@ GSurface standard_surface(SurfaceInput i, out float depth_offset, bool report)
             bool point = surface_reads_point(m, slot, filtered);
             if (point || surface_reads(m, slot, filtered))
             {
-                UvFootprint wanted[2] = { point ? finest[0] : i.uv[0], point ? finest[1] : i.uv[1] };
+                UvFootprint wanted[2] = { reported_footprint(i.context, i.uv[0], point), reported_footprint(i.context, i.uv[1], point) };
                 material_feedback(m, slot, wanted);
             }
         }

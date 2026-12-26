@@ -15,8 +15,12 @@ const _: () =
 /// diffuse reflection in the subsurface color.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum SubsurfaceDepth {
-    /// The first subsurface vertex of each path.
+    /// Every one.
     #[default]
+    Every,
+    /// The first subsurface vertex of each path. It saves the later walks, but light that reaches
+    /// a path through a second subsurface body, such as a neighbor of the one it left, comes out
+    /// too dark where that body is thin beside how far light spreads in it.
     FirstEvent,
     /// A path's first vertex alone.
     PrimaryOnly,

@@ -20,7 +20,8 @@ import orr_lighting.interiors;
 [Host] public static const uint PATH_HOT_WORDS = 6;
 // Cold words start with the interior list, its extinction beside the layer count, and the
 // origin a ray keeps through ideal windows. A scattering interior adds its coefficients and
-// the point, normal and SurfaceOrigin of the surface the path entered through.
+// the point, normal and SurfaceOrigin of the surface the path entered through, or of the way
+// out of a walk there that stopped at its cap.
 // Only textured media need each entry's two UV sets. The list's ids always come first.
 [Host] public static const uint INTERIOR_POINT_WORDS = INTERIOR_ENTRIES;
 public uint interior_point_words() { return may2(MAY2_MEDIUM_TEXTURES) ? INTERIOR_POINT_WORDS : 0; }
@@ -32,7 +33,8 @@ public uint cold_entered_word() { return cold_scatter_word() + 1; }
 [Host] public static const uint COLD_MEDIUM_WORDS = COLD_BASE_WORDS + 3;
 
 // Both walks keep their starting state in four words. A subsurface walk then keeps the
-// surface it entered until its last hit replaces it with the surface where it leaves.
+// surface it entered until its last hit, or its way out at its cap, replaces it with the surface
+// where it leaves.
 public uint cold_walk_word() { return interior_point_words() + (may(MAY_SCATTERING) ? COLD_MEDIUM_WORDS : COLD_BASE_WORDS); }
 public uint cold_exit_word() { return cold_walk_word() + 4; }
 [Host] public static const uint COLD_SUBSURFACE_WORDS = 4 + 5;
@@ -248,6 +250,9 @@ public static const uint MEDIUM_CAPPED = 2;
 // scatters (`linked_flight`), and that vertex.
 public static const uint MEDIUM_FLIGHT = 3;
 public static const uint MEDIUM_LINKED = 4;
+// In real time, the walk of a scatter where the interior is dense through its depth there, else the
+// scatter's vertex. The callable hands back which in the payload's second word.
+public static const uint MEDIUM_WALKS_DEEP = 5;
 // With one of those, the vertex's re-run that weighs its bent job's light.
 public static const uint MEDIUM_BENT = 1 << 8;
 // The density word of a ray whose vertex's next-event estimation took the lights it meets, which
@@ -348,15 +353,17 @@ public bool ran_local(float run)
 }
 
 // Two halves in a word, x in its low 16 bits, as the device converts them: a path's throughput
-// past the largest half is infinite, which ends it (`carries`).
+// past the largest half is infinite, which ends it (`carries`). One instruction converts both:
+// where two do, on 621.47, a path through a tinted window comes out with red and green swapped in
+// a kernel specialized to its scene.
 public float2 halves(uint w)
 {
-    return float2(f16tof32(w), f16tof32(w >> 16));
+    return unpackHalf2x16ToFloat(w);
 }
 
 public uint as_halves(float2 v)
 {
-    return f32tof16(v.x) | (f32tof16(v.y) << 16);
+    return packHalf2x16(v);
 }
 
 // The hot words of a path, in order:

@@ -11,7 +11,8 @@ scene's reference renders, each with why and the figure it was measured at. The 
 "known", and a gate that leaves its figure fails. They are for a reference renderer shown wrong by
 something other than either renderer, such as a closed form or the OpenPBR spec's accurate model,
 never for an orr bug. Mark only gates whose figure that account predicts within the gate's
-threshold, so the entry excuses nothing it doesn't explain. `:cpu_test` checks each entry against
+threshold, so the entry excuses nothing it doesn't explain, and that lie past their threshold or so
+close under it that a run's noise can cross it. `:cpu_test` checks each entry against
 the pinned scenes and their gates. `tests/src/render/known.rs` says how to write and judge one.
 
 ## Checking DLSS's inputs by eye

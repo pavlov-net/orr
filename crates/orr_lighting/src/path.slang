@@ -131,7 +131,9 @@ public static const float SPARSE_ROUGHNESS = 0.5;
 static const uint BLOCK_STREAM = 0x1B873593;
 
 // `PathRoot.sss_flags`: only the first vertex walks.
-static const uint SSS_PRIMARY_ONLY = 1 << 0;
+[Host] public static const uint SSS_PRIMARY_ONLY = 1 << 0;
+// `PathRoot.sss_flags`: only the first subsurface vertex of a path walks.
+[Host] public static const uint SSS_FIRST_ONLY = 1 << 1;
 
 // Outside the reference, subsurface surfaces whose light spreads less than this share of the ray
 // cone's width shade their subsurface share as diffuse reflection instead of walking.
@@ -458,7 +460,7 @@ public SurfaceOrigin vertex_surface_origin(PathVertex x)
 }
 
 // Sets `x`'s origin from `o`, which holds no more than its surface's policy keeps.
-void set_vertex_origin(inout PathVertex x, SurfaceOrigin o)
+public void set_vertex_origin(inout PathVertex x, SurfaceOrigin o)
 {
     x.origin_margin = o.error + o.plane;
     x.origin_scale = o.scale;
@@ -520,6 +522,52 @@ public float3 vertex_origin(PathVertex x, float3 dir)
 public bool sides_agree(float3 n, float3 ng, float3 wi)
 {
     return dot(wi, n) * dot(wi, ng) > 0.0;
+}
+
+// `bsdf_prepare` of parameters `p` at vertex `x`.
+public Bsdf vertex_bsdf(PathVertex x, BsdfParams p, float exterior_ior = 1.0, bool adjoint = false, float dispersion = 1.0)
+{
+    return bsdf_prepare(p, x.surface.normal, x.surface.geometric_normal, x.view, exterior_ior, adjoint, dispersion);
+}
+
+// The normal the base of vertex `x`'s BSDF `b` shades about (`IBsdf.facing`), on the side of its
+// shading normal.
+public float3 vertex_facing<B : IBsdf>(PathVertex x, B b)
+{
+    float3 n = b.facing();
+    return dot(n, x.surface.normal) < 0.0 ? -n : n;
+}
+
+// Whether light passes surface `g`, or a strand of hair, by its BSDF.
+public bool passes_light(GSurface g)
+{
+    BsdfParams p = g.bsdf;
+    return shades_hair(g) || (light_passes() && (1.0 - p.metalness) * (p.transmission_weight + p.subsurface_weight) > 0.0);
+}
+
+// Whether the coat of surface `g`, which light does not pass, has a frame of its own, by which it
+// may take light from below the plane its base faces.
+public bool coat_apart(GSurface g)
+{
+    return class_has(CLASS_COAT) && may(MAY_COAT) && (g.bsdf.flags & BSDF_COAT_FRAME) != 0 && !passes_light(g);
+}
+
+// The normal vertex `x`, whose base faces `facing` (`vertex_facing`), draws its directional lights
+// at (`directional_weight`): of a `coat_apart` the geometric one, which has all its light in front.
+public float3 vertex_nee_normal(PathVertex x, float3 facing)
+{
+    return coat_apart(x.surface) ? x.surface.geometric_normal : facing;
+}
+
+// Whether vertex `x`, whose base faces `facing` (`vertex_facing`), scatters light along `wi`: where
+// `sides_agree`, and off a surface that light does not pass (`passes_light`), anywhere on the
+// view's side, as its coat's normal may face where its base's doesn't. The shading normal tells that
+// side: it leans clear of the view's plane, and the G-buffer's rounding of the geometric normal may
+// turn that one past it.
+public bool scatters_along(PathVertex x, float3 facing, bool passes, float3 wi)
+{
+    float3 ng = x.surface.geometric_normal;
+    return passes ? sides_agree(facing, ng, wi) : dot(x.view, x.surface.normal) * dot(wi, ng) > 0.0;
 }
 
 // The vertex of surface `g` reached along `dir`, its normals as `g` has them: `origin_error` is
@@ -833,7 +881,7 @@ public bool walks_at(uint dielectric_flags, uint sss_flags, SubsurfaceTableGpu* 
         return false;
     if ((dielectric_flags & DIELECTRIC_REFERENCE) != 0)
         return true;
-    if ((sss_flags & SSS_PRIMARY_ONLY) != 0 ? depth != 0 : walked)
+    if (((sss_flags & SSS_PRIMARY_ONLY) != 0 && depth != 0) || ((sss_flags & SSS_FIRST_ONLY) != 0 && walked))
         return false;
     // Light carried through the volume spreads over its diffusion length, 1 / (sigma sqrt(3 (1 - a)
     // (1 - g a))), and at least a mean free path where it is absorbed sooner.
@@ -879,7 +927,7 @@ public bool first_vertex_bsdf(uint dielectric_flags, uint sss_flags, SubsurfaceT
         walks = walks_at(dielectric_flags, sss_flags, table, x.surface, 0, false, width);
         x.surface.bsdf = walk_params(x.surface.bsdf, walks);
     }
-    b = bsdf_prepare(x.surface.bsdf, x.surface.normal, x.view);
+    b = vertex_bsdf(x, x.surface.bsdf);
     b.walk_apart = walks;
     return (x.surface.flags & GBUFFER_UNLIT) == 0 && !b.specular_only() && !shades_hair(x.surface);
 }
@@ -961,12 +1009,18 @@ public struct InteriorExitScatter : IScatter
     float eta;
     float scale;             // 1 / the transmission's cosine-weighted mean
 
+    // The share of light the surface lets in at cosine `c` outside.
+    float transmission(float c)
+    {
+        return 1.0 - openpbr_fresnel(eta, c);
+    }
+
     float3 eval(float3 wi)
     {
         float c = dot(n, wi);
         if (!(c > 0.0))
             return float3(0.0);
-        return float3((1.0 - openpbr_fresnel(eta, c)) * scale * c * INV_PI);
+        return float3(transmission(c) * scale * c * INV_PI);
     }
 
     float pdf(float3 wi)
@@ -980,6 +1034,17 @@ public struct InteriorExitScatter : IScatter
     float inside(float c)
     {
         return (1.0 - openpbr_fresnel(1.0 / eta, c)) * c * eta * eta * scale * INV_PI;
+    }
+
+    // `inside` along unit `way` from inside, 0 where its refraction out lies behind the plane of
+    // outward normal `plane`.
+    float leaves(float3 way, float3 plane)
+    {
+        float c = dot(way, n);
+        // Past the critical angle the refraction is 0.
+        if (!(c > 0.0) || !(dot(refract(way, -n, eta), plane) > 0.0))
+            return 0.0;
+        return inside(c);
     }
 
     float3 eval_and_pdf(float3 wi, out float density, out float3 diffuse)
@@ -997,11 +1062,12 @@ public struct InteriorExitScatter : IScatter
 
 public InteriorExitScatter interior_exit(float3 n, float eta)
 {
+    InteriorExitScatter f = { n, eta, 1.0 };
     // The mean, evenly in the cosine squared.
     float sum = 0.0;
     for (uint i = 0; i < 16; i++)
-        sum += 1.0 - openpbr_fresnel(eta, sqrt((float(i) + 0.5) / 16.0));
-    InteriorExitScatter f = { n, eta, 16.0 / sum };
+        sum += f.transmission(sqrt((float(i) + 0.5) / 16.0));
+    f.scale = 16.0 / sum;
     return f;
 }
 // `LayerVertex.kind`.
@@ -1093,10 +1159,15 @@ public struct LayerDispersion
     float2 outside;
     float exterior;
 
-    public float2 iors(float ior, float nm)
+    // `bsdf_prepare`'s `dispersion` at `nm`.
+    public float factor(float nm)
     {
-        return float2(dispersed_ior(ior, material.x, material.y, nm),
-                      dispersed_ior(exterior, outside.x, outside.y, nm));
+        return dispersion_factor(material.x, material.y, nm);
+    }
+
+    public float exterior_ior(float nm)
+    {
+        return dispersed_ior(exterior, outside.x, outside.y, nm);
     }
 }
 
@@ -1119,6 +1190,7 @@ public Bsdf prepare_vertex(SceneRoot* s, LayerVertex l, Interior interior, bool 
     bool layer = l.kind == VERTEX_LAYER;
     uint outside = layer ? interior.outside(m, m) : interior.innermost();
     float exterior = interior_ior(s, outside);
+    float factor = 1.0;
     // The specializer folds a branch on the mask, not a wavelength that is 0 without dispersion.
     if (may(MAY_DISPERSION) && layer && nm > 0.0)
     {
@@ -1128,11 +1200,10 @@ public Bsdf prepare_vertex(SceneRoot* s, LayerVertex l, Interior interior, bool 
         dispersion.material = dispersion_factors(s, m, point);
         dispersion.outside = dispersion_factors(s, outside, interior.point(outside));
         dispersion.exterior = exterior;
-        float2 iors = dispersion.iors(p.specular_ior, nm);
-        p.specular_ior = iors.x;
-        exterior = iors.y;
+        factor = dispersion.factor(nm);
+        exterior = dispersion.exterior_ior(nm);
     }
-    return bsdf_prepare(p, l.x.surface.normal, l.x.view, exterior, adjoint);
+    return vertex_bsdf(l.x, p, exterior, adjoint, factor);
 }
 
 public Bsdf prepare_vertex(SceneRoot* s, LayerVertex l, Interior interior, bool collapse, bool walks, bool adjoint, float nm)
@@ -1164,10 +1235,10 @@ public float3 interior_ambient(PathRoot r, float3 p, float3 dir, inout Sampler r
 }
 
 // The roughness from which an interior's real-time walk takes the light through its rough
-// surface wherever it meets it, as the reference does; below it, only where it leaves, by the
-// walk's last scatter through the surface's plane, which is quieter where the surface's
-// transmission from inside is narrow and biased on bodies that curve within a few mean free
-// paths.
+// surface wherever it meets it, as the reference does. Below it, a step from a scatter lets light
+// in only where it leaves, by that scatter through the surface's plane, which is quieter where
+// the surface's transmission from inside is narrow and biased on bodies that curve within a few
+// mean free paths.
 public static const float INTERIOR_EXACT_ROUGHNESS = 0.6;
 
 // Where a walk that a surface at `p` of outward geometric normal `normal` and origin `o` reflected
@@ -1492,7 +1563,7 @@ public void first_vertex_view<S : ISurfaces>(PathRoot r, uint2 pixel, inout Samp
         if (may(MAY_CAUSTICS) && r.caustics != nullptr && !shades_hair(x1.surface))
         {
             LayerVertex l = opaque_vertex(x1);
-            Bsdf b = bsdf_prepare(x1.surface.bsdf, x1.surface.normal, x1.view);
+            Bsdf b = vertex_bsdf(x1, x1.surface.bsdf);
             float width = cone_width(camera_cone(v), eye_distance(v, x1));
             radiance = pre_exposure * caustic_gather<S>(r, l, b, false, WalkExitScatter(), width, rng);
         }
@@ -1504,7 +1575,7 @@ public void first_vertex_view<S : ISurfaces>(PathRoot r, uint2 pixel, inout Samp
         bool found = cache_lookup(r.cache, cell.key, cached);
         if (r.mode == PATH_CACHE)
         {
-            LobeAlbedo albedo = shades_hair(x1.surface) ? strand_bsdf(r.scene, x1).albedo() : bsdf_prepare(x1.surface.bsdf, x1.surface.normal, x1.view).albedo();
+            LobeAlbedo albedo = shades_hair(x1.surface) ? strand_bsdf(r.scene, x1).albedo() : vertex_bsdf(x1, x1.surface.bsdf).albedo();
             radiance = pre_exposure * cache_albedo(albedo, x1.surface.bsdf) * cached;
         }
         else
@@ -1690,8 +1761,7 @@ public bool photon_caster(PathRoot r, uint index, inout Sampler rng, out PhotonC
     k.barycentrics = float2(u.y * su, su - u.y * su);
     k.point = traced_point(t, k.barycentrics);
     k.density = chosen / source.total * list_step(e, pos) / float(triangles) / area;
-    float3 vmax = max(abs(t.corners.position[0]), max(abs(t.corners.position[1]), abs(t.corners.position[2])));
-    k.origin_scale = coordinate_scale(t.placement, vmax);
+    k.origin_scale = traced_scale(t);
     k.material = t.material;
     k.positions = t.corners.position;
     return true;

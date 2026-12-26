@@ -653,7 +653,7 @@ public bool visible_placement(SceneRoot* s, ViewConstants* v, VisibleCluster vc,
         : drawn_posed(s, vc.instance, c, vc.element, previous);
     p = copy;
     uint part;
-    return posed_placement(s, inst, s.meshes + s.models[inst.model].mesh, c, vc.element, posed, pool, previous, p, part);
+    return posed_placement(s, inst, s.meshes + s.models[inst.model].mesh, c.part, vc.element, posed, pool, previous, p, part);
 }
 
 // Triangle `triangle` of drawn record `vc` of entry `entry`, as the linked `D` derives it.

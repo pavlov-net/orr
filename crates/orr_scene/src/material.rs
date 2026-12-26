@@ -453,7 +453,7 @@ fn declared(declares: &[u32], surface: u32) -> u32 {
 }
 
 /// The lobes that the linked type of surface id `surface` declares.
-fn declared_lobes(declares: &[u32], surface: u32) -> u32 {
+pub(crate) fn declared_lobes(declares: &[u32], surface: u32) -> u32 {
     use {material_lobes as l, orr_shaders::surface_declares as d};
     let declared = declared(declares, surface);
     [
@@ -710,6 +710,7 @@ mod tests {
             0,
             d::SUBSURFACE | d::EMISSION,
             d::OTHER_SIDE | d::ALWAYS_SHADES,
+            d::COAT,
         ];
         let features = |surface: u32, edit: fn(&mut MaterialGpu)| {
             let mut m: MaterialGpu = Zeroable::zeroed();
@@ -726,6 +727,10 @@ mod tests {
             features(1, |m| m.coat_weight = 0.5),
             linked | F::COAT | F::LINKED_LOBE_FACTORS
         );
+        assert_eq!(
+            features(1, |m| (m.coat_weight, m.coat_anisotropy) = (0.5, 0.5)),
+            linked | F::COAT | F::LINKED_LOBE_FACTORS | F::ANISOTROPY
+        );
         // One that shades every hit itself never does.
         assert_eq!(features(3, |m| m.coat_weight = 0.5), linked);
         assert_eq!(features(3, |m| m.emission_luminance = 2.0), linked);
@@ -737,9 +742,14 @@ mod tests {
             features(2, |m| m.flags = f::THIN_WALLED),
             linked | F::SUBSURFACE | F::EMISSIVE | F::EXTENDED
         );
-        assert_eq!(features(4, |_| {}), linked, "an id nothing links");
         assert_eq!(
-            features(4, |m| m.coat_weight = 0.5),
+            features(4, |_| {}),
+            linked | F::COAT | F::EXTENDED | F::ANISOTROPY,
+            "a declared coat may be anisotropic"
+        );
+        assert_eq!(features(5, |_| {}), linked, "an id nothing links");
+        assert_eq!(
+            features(5, |m| m.coat_weight = 0.5),
             linked | F::COAT | F::LOBE_FACTORS,
             "an id nothing links is the standard's"
         );
