@@ -361,6 +361,7 @@ impl Stage {
                         rt_range: 1.0e6,
                         animation_range: 0.0,
                         user_tag: 0,
+                        splat_nits: 200.0,
                     })
                     .map_err(fail("placing a partition"))?;
                 placed.partitions.push(placed_id);

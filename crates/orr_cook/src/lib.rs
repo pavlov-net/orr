@@ -50,6 +50,9 @@
 //! A glTF or USD source also emits its layout `N/layout` ([`orr_pack::layout`]): its groups
 //! and partitions, each partition with its instance sources and, from USD, its UsdLux lights
 //! and its domes as environments, whose textures cook as environment maps `N/environment/<k>`.
+//! Its fields of Gaussian splats, glTF's `KHR_gaussian_splatting` primitives and USD's
+//! `ParticleField` prims with a Gaussian ellipsoid kernel, cook as `N/splats/<mesh>_<primitive>` and
+//! `N/splats/<prim path>` ([`orr_pack::splats`]), which the partitions place.
 //! The part of a partition's scene no instancer places is a model of its own, `N` for the
 //! partition in no group and `N/model/partition/<p>` for partition `p`, which an identity record
 //! on the partition's instance source places at the origin, or which the layout lists as posed
@@ -211,6 +214,7 @@ mod shading;
 mod shading_model;
 mod simd;
 mod skin;
+mod splats;
 mod state;
 mod subd;
 mod texture;

@@ -60,6 +60,7 @@ use orr::output::{
 use orr::pack::instance::{self, InstancePageInfo};
 use orr::pack::layout::{CameraFrame, CameraSource, LayoutInfo};
 use orr::pack::model::ModelInfo;
+use orr::pack::splats::SplatsHeader;
 use orr::pack::{Aabb, Archive, AssetId, Class, Target, names};
 use orr::scene::{
     DepthOfField, DirectionalLight, Focus, FrameStats, GroomDesc, GroupKind, GroupWriter,
@@ -298,6 +299,7 @@ fn main() {
                 rt_range: f32::INFINITY,
                 animation_range: 0.0,
                 user_tag: 0,
+                splat_nits: 200.0,
             })
             .expect("partition");
         let ids = w.partition_lights(id).expect("the partition's lights");
@@ -885,6 +887,20 @@ fn framing_camera(archive: &Archive, asset: &str) -> CameraSource {
             bounds.union(&b);
         }
     }
+    let mut corners = |b: Aabb, to_scene: &dyn Fn(Vec3) -> Vec3| {
+        let (lo, hi) = (Vec3::from(b.min), Vec3::from(b.max));
+        for c in 0..8 {
+            let p = Vec3::select(BVec3::new(c & 1 != 0, c & 2 != 0, c & 4 != 0), hi, lo);
+            bounds.extend(to_scene(p).to_array());
+        }
+    };
+    for s in layout.partitions.iter().flat_map(|p| &p.splats) {
+        let head = entry_head(archive, s.field).expect("a placed splat field");
+        let header = SplatsHeader::parse(&head).expect("a splat field");
+        if header.count > 0 {
+            corners(header.bounds, &|p| s.position.as_vec3() + s.linear * p);
+        }
+    }
     let sources: HashSet<AssetId> = layout
         .partitions
         .iter()
@@ -898,19 +914,16 @@ fn framing_camera(archive: &Archive, asset: &str) -> CameraSource {
         }
         let records = read_blob(archive, e, 1);
         let (cell, records) = instance::decode(&page, &records).expect("an instance page");
-        let models: Vec<(Vec3, Vec3)> = info
+        let models: Vec<Aabb> = info
             .prototypes
             .iter()
             .map(|p| model_bounds(p.model).expect("a placed model"))
-            .map(|b| (Vec3::from(b.min), Vec3::from(b.max)))
             .collect();
         let origin = IVec3::from(cell).as_vec3() * (info.header.cell_log2 as f32).exp2();
         for (prototype, placed) in records {
-            let (lo, hi) = models[usize::from(prototype)];
-            for c in 0..8 {
-                let p = Vec3::select(BVec3::new(c & 1 != 0, c & 2 != 0, c & 4 != 0), hi, lo);
-                bounds.extend((origin + placed.transform_point3(p)).to_array());
-            }
+            corners(models[usize::from(prototype)], &|p| {
+                origin + placed.transform_point3(p)
+            });
         }
     }
     assert!(

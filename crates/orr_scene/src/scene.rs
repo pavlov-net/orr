@@ -1,8 +1,8 @@
 //! A scene's GPU tables, its CPU bookkeeping and the writer consumers fill it through.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use bytemuck::{Pod, Zeroable};
 use orr_gpu::{Allocation, Device, GpuAddress, GpuPtr, KernelSet, MemoryKind, MemoryPriority};
@@ -38,7 +38,7 @@ use crate::shaders::runs::{
 use crate::shaders::tables::{CHAIN_RUNS, CHAIN_STILL_RUNS};
 use crate::shaders::types::{FocusGpu, RunGpu};
 use crate::skin::{CopyArrays, SkinFrame, SkinnedDesc};
-use crate::splats::SplatsDesc;
+use crate::splats::{SplatField, SplatsDesc};
 use crate::subd::{self, SubdDesc};
 use crate::table::{Column, Table, TableCopy, grown, grown_to_hold};
 use crate::tessellate::Patterns;
@@ -2179,20 +2179,37 @@ impl Scene {
     }
 
     /// Empties what names mount `m`, which is about to go: every decal of one of its
-    /// `materials`, every dome whose map is one of its `textures`, and the lights, decals and
-    /// domes of the partitions placed from its layouts. Their holders keep the ids.
+    /// `materials`, every dome whose map is one of its `textures`, every producer entry of one of its
+    /// `splats`, and the lights, decals, domes and splats of the partitions placed from its layouts.
+    /// Entries end as `frame` does. Their holders keep the ids of the rest.
     pub(crate) fn empty_mount(
         &self,
         m: MountId,
         materials: &FxHashSet<u32>,
         textures: &FxHashSet<u32>,
+        splats: &[Arc<SplatField>],
+        frame: u64,
         seq: &AtomicU64,
     ) {
         let cpu = &mut *self.cpu.lock().unwrap();
         let mut lights = Vec::new();
+        let shows = |p: &Option<Producer>| {
+            let field = p.as_ref().and_then(|p| p.splats.as_ref());
+            field.is_some_and(|f| splats.iter().any(|s| Arc::ptr_eq(s, f)))
+        };
+        let shown = (0..).zip(&cpu.producers).filter(|(_, p)| shows(p));
+        let mut fields: FxHashSet<u32> = shown.map(|(i, _)| i).collect();
         let mut held = FxHashSet::default();
         let mut placed = FxHashSet::default();
-        for p in cpu.partitions.iter().flatten().filter(|p| p.mount == m) {
+        for p in cpu.partitions.iter_mut().flatten() {
+            for s in &mut p.splats {
+                if let Some(i) = s.entry.take_if(|i| p.mount == m || fields.contains(i)) {
+                    fields.insert(i);
+                }
+            }
+            if p.mount != m {
+                continue;
+            }
             lights.extend_from_slice(&p.lights);
             held.extend(p.decals.iter().map(|d| d.0));
             placed.extend(p.domes.iter().map(|d| d.0));
@@ -2215,6 +2232,10 @@ impl Scene {
         }
         for id in decals {
             self.empty_decal(cpu, id, seq.fetch_add(1, Ordering::Relaxed));
+        }
+        for i in fields {
+            let seq = seq.fetch_add(1, Ordering::Relaxed);
+            self.end_producer(cpu, i as usize, frame, seq);
         }
     }
 
@@ -4117,7 +4138,10 @@ impl<'f> SceneWriter<'f> {
     /// transform group is neither the null group nor one from
     /// [`create_transform_group`](SceneWriter::create_transform_group).
     pub fn set_producer(&mut self, id: ProducerId, desc: Option<&ProducerDesc<'_>>) -> Result<()> {
-        self.set_entry(id, desc, None, None)
+        match desc {
+            Some(d) => self.set_entry(Some(id), d, None, None).map(drop),
+            None => self.clear_entry(id),
+        }
     }
 
     /// The entry of the scene's producer table that producer `id` holds while it is set: what
@@ -4142,7 +4166,7 @@ impl<'f> SceneWriter<'f> {
     /// [`create_transform_group`](SceneWriter::create_transform_group).
     pub fn set_subd(&mut self, id: ProducerId, desc: Option<&SubdDesc<'_>>) -> Result<()> {
         let Some(d) = desc else {
-            return self.set_entry(id, None, None, None);
+            return self.clear_entry(id);
         };
         let (forms, palette) = self.forms_of(d.model, d.palette);
         let cage = subd::check(d, forms.and_then(|f| f.cage.as_ref()), palette)?;
@@ -4186,7 +4210,8 @@ impl<'f> SceneWriter<'f> {
             palette,
             form: CopyForm::Cage(cage),
         };
-        self.set_entry(id, Some(&producer), Some(&copy), None)
+        self.set_entry(Some(id), &producer, Some(&copy), None)
+            .map(drop)
     }
 
     /// Sets or clears producer entry `id` as one copy of a section of a model's groom, whose
@@ -4200,7 +4225,7 @@ impl<'f> SceneWriter<'f> {
     /// the null group nor one from [`create_transform_group`](SceneWriter::create_transform_group).
     pub fn set_groom(&mut self, id: ProducerId, desc: Option<&GroomDesc>) -> Result<()> {
         let Some(d) = desc else {
-            return self.set_entry(id, None, None, None);
+            return self.clear_entry(id);
         };
         let palette = match d.pose {
             GroomPose::Palette(group, first) => Some((group, first)),
@@ -4231,7 +4256,8 @@ impl<'f> SceneWriter<'f> {
             palette,
             form: CopyForm::Groom(groom.fill(d, palette)),
         };
-        self.set_entry(id, Some(&producer), Some(&copy), None)
+        self.set_entry(Some(id), &producer, Some(&copy), None)
+            .map(drop)
     }
 
     /// Sets or clears producer entry `id` as a field of Gaussian splats, which every ray meets: the
@@ -4242,15 +4268,24 @@ impl<'f> SceneWriter<'f> {
     /// group that is neither the null group nor one from
     /// [`create_transform_group`](SceneWriter::create_transform_group).
     pub fn set_splats(&mut self, id: ProducerId, desc: Option<&SplatsDesc<'_>>) -> Result<()> {
-        let producer = desc.map(|d| ProducerDesc {
+        match desc {
+            Some(d) => self.put_splats(Some(id), d).map(drop),
+            None => self.clear_entry(id),
+        }
+    }
+
+    /// The field of `d` as producer entry `id`, or as one without a name of its own; returns the index
+    /// of the entry.
+    pub(crate) fn put_splats(&self, id: Option<ProducerId>, d: &SplatsDesc<'_>) -> Result<u32> {
+        let producer = ProducerDesc {
             update: ProducerUpdate::Static,
             // For its run of hit records: its splats show nothing of the material.
             materials: &[MaterialId(0)],
             transform: d.transform,
             flags: InstanceFlags(0),
             ..ProducerDesc::default()
-        });
-        self.set_entry(id, producer.as_ref(), None, desc)
+        };
+        self.set_entry(id, &producer, None, Some(d))
     }
 
     /// The forms of `model`, and `palette` with the joints of the model's skeleton. Panics if the
@@ -4271,23 +4306,30 @@ impl<'f> SceneWriter<'f> {
         (self.forms.get(i), palette)
     }
 
+    fn clear_entry(&self, id: ProducerId) -> Result<()> {
+        if let Some(index) = self.scene.producer_entry(id) {
+            self.end_entry(index);
+        }
+        Ok(())
+    }
+
+    /// Clears the producer entry of index `index`.
+    pub(crate) fn end_entry(&self, index: u32) {
+        let seq = self.next_seq();
+        let cpu = &mut *self.scene.cpu.lock().unwrap();
+        self.scene
+            .end_producer(cpu, index as usize, self.frame, seq);
+    }
+
+    /// Sets the producer entry named `id`, or a new one without a name; returns its index.
     fn set_entry(
         &self,
-        id: ProducerId,
-        desc: Option<&ProducerDesc<'_>>,
+        id: Option<ProducerId>,
+        d: &ProducerDesc<'_>,
         copy: Option<&ModelCopy<'_>>,
         splats: Option<&SplatsDesc<'_>>,
-    ) -> Result<()> {
-        self.check_groups(desc.map(|d| (d.transform.0, GroupKind::Placements)));
-        let Some(d) = desc else {
-            let seq = self.next_seq();
-            let cpu = &mut *self.scene.cpu.lock().unwrap();
-            if let Some(&index) = cpu.producer_ids.get(&id.0) {
-                self.scene
-                    .end_producer(cpu, index as usize, self.frame, seq);
-            }
-            return Ok(());
-        };
+    ) -> Result<u32> {
+        self.check_groups([(d.transform.0, GroupKind::Placements)]);
         let mut b = producer::build(self.device, d, self.patterns, copy)?;
         if let Some(s) = splats {
             s.field.fill(s.white_nits, &mut b);
@@ -4305,7 +4347,8 @@ impl<'f> SceneWriter<'f> {
         let built = self.window.put(self.device, &b.state)?;
         let t = &self.scene.tables;
         let cpu = &mut *self.scene.cpu.lock().unwrap();
-        let held = cpu.producer_ids.get(&id.0).map(|&index| {
+        let named = id.and_then(|id| cpu.producer_ids.get(&id.0));
+        let held = named.map(|&index| {
             let held = cpu.producers[index as usize].as_ref();
             let held = held.expect("a named entry holds a producer");
             (index, held.emissive, held.max_clusters, held.runs)
@@ -4362,7 +4405,9 @@ impl<'f> SceneWriter<'f> {
                 }
             }
         };
-        cpu.producer_ids.insert(id.0, index);
+        if let Some(id) = id {
+            cpu.producer_ids.insert(id.0, index);
+        }
         cpu.producer_clusters = clusters;
         cpu.producer_cluster_room = cluster_room;
         let runs = match fresh {
@@ -4403,7 +4448,7 @@ impl<'f> SceneWriter<'f> {
         }
         producer.emissive = emissive;
         producer.runs = (runs, count);
-        producer.id = Some(id);
+        producer.id = id;
         let state = t.producer_state.entry(index).address().0;
         // A tessellated entry's kernel emits against its patch batch's counts.
         let patch_counts =
@@ -4442,7 +4487,7 @@ impl<'f> SceneWriter<'f> {
             cpu.count_users(old.groups, -1);
             cpu.retired.push((self.frame, old));
         }
-        Ok(())
+        Ok(index)
     }
 
     /// Adds `light` from this frame on, under the lowest id the scene holds free: its entry in

@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use orr_math::{DMat3, DMat4, DVec3, Mat3, Mat4, Quat, Vec3};
 use orr_pack::Aabb;
+use orr_pack::instance::{POSITION_BITS, morton};
 use orr_pack::material::{Material, slot};
 use orr_pack::names::{MaterialName, ModelName};
 use orr_pack::physics::PhysicsInfo;
@@ -18,6 +19,7 @@ use crate::instances::InstanceMotion;
 use crate::mesh::{self, MeshSettings, MeshSource};
 use crate::shading_model::ShadingModel;
 use crate::skin::{ClipSettings, ClipSource, Reach, RigSpace, spectral_norm};
+use crate::splats::SceneSplats;
 use crate::state::Input;
 use crate::subd::{CageData, SubdSettings};
 use crate::texture::color::ImageColor;
@@ -65,6 +67,8 @@ pub(crate) struct Scene {
     /// cooks. No partitions: the source cooks no layout.
     pub(crate) groups: Vec<orr_pack::layout::Group>,
     pub(crate) partitions: Vec<ScenePartition>,
+    /// Its fields of Gaussian splats, which the partitions place.
+    pub(crate) splats: Vec<SceneSplats>,
     /// The physics of the source and of its models.
     pub(crate) physics: Vec<ScenePhysics>,
     /// The collision geometry `physics` names.
@@ -74,14 +78,16 @@ pub(crate) struct Scene {
     pub(crate) warnings: Vec<String>,
 }
 
-/// A partition of a scene source: the groups that hold it, ascending, and its lights, cameras
-/// and domes in scene space.
+/// A partition of a scene source: the groups that hold it, ascending, and its lights, cameras,
+/// domes and splats in scene space.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ScenePartition {
     pub(crate) groups: Vec<u32>,
     pub(crate) lights: Vec<orr_pack::layout::NamedLight>,
     pub(crate) cameras: Vec<orr_pack::layout::CameraSource>,
     pub(crate) domes: Vec<SceneDome>,
+    /// Copies of the source's splat fields, each with its index in [`Scene::splats`].
+    pub(crate) splats: Vec<(usize, Placed)>,
 }
 
 /// Light from a distant environment, as [`orr_pack::layout::EnvironmentSource`] states it, of
@@ -622,6 +628,29 @@ pub(crate) fn normal_matrix(l: DMat3) -> DMat3 {
     m * (sign / largest(m).max(f64::MIN_POSITIVE))
 }
 
+/// The code of a point of `bounds` along a Morton curve through a grid of its longest side.
+pub(crate) fn curve(bounds: &Aabb) -> impl Fn([f32; 3]) -> u64 + Sync + use<> {
+    let min = bounds.min.map(f64::from);
+    let max = bounds.max.map(f64::from);
+    let across = (0..3).map(|a| max[a] - min[a]);
+    let across = across.fold(f64::MIN_POSITIVE, f64::max);
+    let cells = f64::from((1u32 << POSITION_BITS) - 1);
+    move |p| morton([0, 1, 2].map(|a| ((f64::from(p[a]) - min[a]) / across * cells) as u32))
+}
+
+/// The copy `m` places; none where its linear transform [`collapses`]. Fails where `m` is not
+/// finite.
+pub(crate) fn placement(m: &DMat4) -> Result<Option<Placed>, String> {
+    if !m.as_mat4().is_finite() {
+        return Err("a transform that is not finite".into());
+    }
+    let linear = DMat3::from_mat4(*m).as_mat3();
+    Ok((!collapses(linear.as_dmat3())).then(|| Placed {
+        position: m.w_axis.truncate(),
+        linear,
+    }))
+}
+
 /// The copies `transforms` place: those an instance can hold, then the rest by linear
 /// transform.
 pub(crate) fn placements(transforms: &[DMat4]) -> Result<(Vec<Placed>, Vec<Baked>), String> {
@@ -629,19 +658,12 @@ pub(crate) fn placements(transforms: &[DMat4]) -> Result<(Vec<Placed>, Vec<Baked
     let mut baked: Vec<Baked> = Vec::new();
     let mut baked_of: HashMap<[u32; 9], usize> = HashMap::new();
     for (i, m) in transforms.iter().enumerate() {
-        if !m.as_mat4().is_finite() {
-            return Err(format!("the transform of copy {i} is not finite"));
-        }
-        let position = m.w_axis.truncate();
-        let exact = DMat3::from_mat4(*m);
-        let l = exact.as_mat3();
-        if !collapses(l.as_dmat3()) {
-            placed.push(Placed {
-                position,
-                linear: l,
-            });
+        if let Some(p) = placement(m).map_err(|e| format!("copy {i}: {e}"))? {
+            placed.push(p);
             continue;
         }
+        let exact = DMat3::from_mat4(*m);
+        let l = exact.as_mat3();
         // Adding zero turns -0.0 into 0.0: copies scaled to zero differ only in such signs.
         let k = *baked_of
             .entry(l.to_cols_array().map(|x| (x + 0.0).to_bits()))
@@ -650,7 +672,7 @@ pub(crate) fn placements(transforms: &[DMat4]) -> Result<(Vec<Placed>, Vec<Baked
                 baked.len() - 1
             });
         baked[k].1.push(Placed {
-            position,
+            position: m.w_axis.truncate(),
             linear: Mat3::IDENTITY,
         });
     }

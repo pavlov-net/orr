@@ -33,6 +33,7 @@ const VERSIONS: &[(Class, u32)] = &[
     (Class::Physics, 3),
     (Class::Collision, 2),
     (Class::Groom, 1),
+    (Class::Splats, 1),
 ];
 
 /// Cook version of user classes, which the cook stores as given.

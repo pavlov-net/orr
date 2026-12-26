@@ -284,6 +284,7 @@ pub(crate) fn import(asset: &str, path: &Path, memo: &Memo, material: &str) -> R
     Ok(Scene {
         groups: Vec::new(),
         partitions: Vec::new(),
+        splats: Vec::new(),
         physics: Vec::new(),
         collision: Default::default(),
         models: Vec::new(),

@@ -3,6 +3,7 @@
 //! citations are the extension's README or an RFC.
 
 use crate::common::glb;
+use crate::common::splats;
 use crate::common::tagged;
 use crate::common::tangent_quads;
 
@@ -3236,4 +3237,286 @@ fn free_form_names_cook_to_distinct_entries() {
             .unwrap_or_else(|| panic!("no {name}"));
         assert_eq!(e.class, class as u16, "{name}");
     }
+}
+
+/// `KHR_gaussian_splatting`'s README by clause: what the same two splats cook to however they are
+/// stored, what is refused, and what is skipped or read as something else with a warning.
+#[test]
+fn splats_follow_their_extension() {
+    use glb::{F32, I8, I16, U8};
+    use std::collections::BTreeMap;
+
+    struct File {
+        g: Glb,
+        attributes: BTreeMap<&'static str, usize>,
+        primitive: &'static str,
+        extension: &'static str,
+    }
+    impl File {
+        fn set<T: bytemuck::Pod>(&mut self, name: &'static str, ty: u32, shape: &str, v: &[T]) {
+            // Component types other than floats are normalized but in the clause that says so.
+            let extra = if ty == F32 {
+                ""
+            } else {
+                r#","normalized":true"#
+            };
+            self.set_as(name, ty, shape, v, extra);
+        }
+        fn set_as<T: bytemuck::Pod>(
+            &mut self,
+            name: &'static str,
+            ty: u32,
+            shape: &str,
+            v: &[T],
+            extra: &str,
+        ) {
+            let stride = size_of_val(v) / 2;
+            let view = self.g.view(bytemuck::cast_slice(v), Some(stride));
+            let a = self.g.accessor(view, ty, 2, shape, extra);
+            self.attributes.insert(name, a);
+        }
+    }
+    enum Expect {
+        Same,
+        Warns(&'static str),
+        Skips(&'static str),
+        Fails(&'static str),
+    }
+    use Expect::{Fails, Same, Skips, Warns};
+
+    const SRGB: &str = r#""kernel":"ellipse","colorSpace":"srgb_rec709_display""#;
+    type Edit = fn(&mut File);
+    let rows: &[(&str, Edit, Expect)] = &[
+        ("Attributes: float32", |_| (), Same),
+        (
+            "Attributes: ROTATION snorm8, SCALE uint8, OPACITY unorm8",
+            |f| {
+                f.set("ROTATION", I8, "VEC4", &[[0i8, 0, 0, 127], [0, 0, 127, 0]]);
+                let scales = [[1u8, 2, 1, 0], [1, 1, 0, 0]];
+                f.set_as("SCALE", U8, "VEC3", &scales, "");
+                f.set("OPACITY", U8, "SCALAR", &[[255u8, 0, 0, 0], [51, 0, 0, 0]]);
+            },
+            Same,
+        ),
+        (
+            "Attributes: ROTATION snorm16, SCALE uint16, OPACITY unorm16",
+            |f| {
+                let rotations = [[0i16, 0, 0, 32767], [0, 0, 32767, 0]];
+                f.set("ROTATION", I16, "VEC4", &rotations);
+                let scales = [[1u16, 2, 1, 0], [1, 1, 0, 0]];
+                f.set_as("SCALE", U16, "VEC3", &scales, "");
+                f.set("OPACITY", U16, "SCALAR", &[[65535u16, 0], [13107, 0]]);
+            },
+            Same,
+        ),
+        (
+            "gltfpack -cc: harmonics from degree 1 on as snorm8",
+            |f| f.set("SH_DEGREE_1_COEF_1", I8, "VEC3", &[[127i8, 0, -127, 0]; 2]),
+            Same,
+        ),
+        (
+            "Dependencies on glTF: the material MUST be ignored",
+            |f| f.primitive = r#","mode":0,"material":0"#,
+            Same,
+        ),
+        (
+            "Dependencies on glTF: mode MUST be POINTS",
+            |f| f.primitive = r#","mode":4"#,
+            Fails("mode Triangles"),
+        ),
+        (
+            "Attributes: ROTATION is required",
+            |f| f.attributes.retain(|&name, _| name != "ROTATION"),
+            Fails("no ROTATION"),
+        ),
+        (
+            "Attributes: OPACITY is SCALAR",
+            |f| f.set("OPACITY", F32, "VEC2", &[[1.0f32, 1.0]; 2]),
+            Fails("OPACITY is a Vec2"),
+        ),
+        (
+            "Attributes: degree 0 is float32",
+            |f| f.set("SH_DEGREE_0_COEF_0", I8, "VEC3", &[[0i8; 4]; 2]),
+            Fails("SH_DEGREE_0_COEF_0 is a Vec3 of normalized I8"),
+        ),
+        (
+            "Spherical Harmonics Attributes: degrees MUST NOT be partially defined",
+            |f| f.attributes.retain(|&name, _| name != "SH_DEGREE_1_COEF_2"),
+            Fails("no SH_DEGREE_1_COEF_2"),
+        ),
+        (
+            "Spherical Harmonics Attributes: lower degrees MUST be defined",
+            |f| {
+                let a = f.attributes["SH_DEGREE_1_COEF_0"];
+                f.attributes.retain(|n, _| !n.starts_with("SH_DEGREE_1"));
+                f.attributes.insert("SH_DEGREE_2_COEF_0", a);
+            },
+            Fails("degree 2 without degree 1"),
+        ),
+        (
+            "Color Space: a required property",
+            |f| f.extension = r#""kernel":"ellipse""#,
+            Fails("without colorSpace"),
+        ),
+        (
+            "Color Space: extensions add values",
+            |f| f.extension = r#""kernel":"ellipse","colorSpace":"lin_p3d65_display""#,
+            Skips("lin_p3d65_display"),
+        ),
+        (
+            "Adding additional Kernel Types: unknown ones fall back to ellipse",
+            |f| f.extension = r#""kernel":"cube","colorSpace":"srgb_rec709_display""#,
+            Warns(r#"kernel "cube""#),
+        ),
+    ];
+    let mut same: Option<splats::Field> = None;
+    for (i, (clause, edit, expect)) in rows.iter().enumerate() {
+        let mut f = File {
+            g: Glb::default(),
+            attributes: BTreeMap::new(),
+            primitive: r#","mode":0"#,
+            extension: SRGB,
+        };
+        let position = f.g.floats(&[[0.0f32; 3], [1.0, 0.0, 0.0]], "VEC3");
+        f.set(
+            "ROTATION",
+            F32,
+            "VEC4",
+            &[[0.0f32, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 0.0]],
+        );
+        f.set("SCALE", F32, "VEC3", &[[1.0f32, 2.0, 1.0], [1.0, 1.0, 0.0]]);
+        f.set("OPACITY", F32, "SCALAR", &[1.0f32, 0.2]);
+        f.set("SH_DEGREE_0_COEF_0", F32, "VEC3", &[[0.5f32, 0.0, -0.5]; 2]);
+        for name in [
+            "SH_DEGREE_1_COEF_0",
+            "SH_DEGREE_1_COEF_1",
+            "SH_DEGREE_1_COEF_2",
+        ] {
+            f.set(name, F32, "VEC3", &[[1.0f32, 0.0, -1.0]; 2]);
+        }
+        edit(&mut f);
+        let attributes: String = (f.attributes.iter())
+            .map(|(n, a)| format!(r#","KHR_gaussian_splatting:{n}":{a}"#))
+            .collect();
+        let (primitive, extension) = (f.primitive, f.extension);
+        let path = dir(&format!("splats-{i}")).join("field.glb");
+        f.g.write(
+            &path,
+            &format!(
+                r#""extensionsUsed":["KHR_gaussian_splatting"],"materials":[{{}}],
+"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0}}],
+"meshes":[{{"primitives":[{{"attributes":{{"POSITION":{position}{attributes}}}{primitive},
+"extensions":{{"KHR_gaussian_splatting":{{{extension}}}}}}}]}}]"#
+            ),
+        );
+        let cooked = cook(&path, GltfSettings::default());
+        if let Fails(why) = expect {
+            let e = cooked.err().map_or_default(|e| e.to_string());
+            assert!(e.contains(why), "{clause}: {e:?}");
+            continue;
+        }
+        let (a, report) = cooked.unwrap_or_else(|e| panic!("{clause}: {e}"));
+        let warnings = &report.assets[0].warnings;
+        match expect {
+            Warns(what) | Skips(what) => {
+                assert!(
+                    matches!(&warnings[..], [w] if w.contains(what)),
+                    "{clause}: {warnings:?}"
+                );
+            }
+            _ => assert!(warnings.is_empty(), "{clause}: {warnings:?}"),
+        }
+        assert!(
+            a.entries()
+                .iter()
+                .all(|e| e.class != Class::Material as u16)
+        );
+        let field = splats::field(&a, "g", "0_0");
+        if matches!(expect, Skips(_)) {
+            assert_eq!(field, None, "{clause}");
+            continue;
+        }
+        let field = field.unwrap_or_else(|| panic!("{clause}: no field"));
+        assert_eq!(
+            (field.header.count, field.header.degree, field.header.linear),
+            (2, 1, 0)
+        );
+        assert_eq!(
+            &field,
+            same.get_or_insert_with(|| splats::field(&a, "g", "0_0").unwrap()),
+            "{clause}"
+        );
+    }
+}
+
+/// A field is placed by every shown node and instance that holds it, in the selected models alone
+/// where models are selected; what flattens one skips it and what moves one leaves it, with warnings.
+#[test]
+fn nodes_place_splats() {
+    let path = dir("splat-nodes").join("scene.glb");
+    let mut g = Glb::default();
+    let position = g.floats(&[[0.0f32; 3]], "VEC3");
+    let rotation = g.floats(&[[0.0f32, 0.0, 0.0, 1.0]], "VEC4");
+    let scale = g.floats(&[[1.0f32; 3]], "VEC3");
+    let opacity = g.floats(&[[1.0f32]], "SCALAR");
+    let times = g.floats(&[[0.0f32], [1.0]], "SCALAR");
+    let steps = g.floats(&[[0.0f32, 1.0, 0.0], [0.0, 2.0, 0.0]], "VEC3");
+    g.write(
+        &path,
+        &format!(
+            r#""extensionsUsed":["KHR_gaussian_splatting","EXT_mesh_gpu_instancing","KHR_node_visibility"],
+"scene":0,"scenes":[{{"nodes":[0,2,3,4,5]}}],
+"nodes":[{{"name":"kept","translation":[1,0,0],"scale":[2,1,1],"children":[1]}},
+{{"mesh":0,"translation":[1,0,0]}},
+{{"mesh":0,"extensions":{{"EXT_mesh_gpu_instancing":{{"attributes":{{"TRANSLATION":{steps}}}}}}}}},
+{{"mesh":0,"extensions":{{"KHR_node_visibility":{{"visible":false}}}}}},
+{{"name":"flat","mesh":0,"scale":[1,1,0]}},
+{{"mesh":0,"translation":[0,5,0]}}],
+"animations":[{{"samplers":[{{"input":{times},"output":{steps}}}],
+"channels":[{{"sampler":0,"target":{{"node":5,"path":"translation"}}}}]}}],
+"meshes":[{{"primitives":[{{"mode":0,"attributes":{{"POSITION":{position},
+"KHR_gaussian_splatting:ROTATION":{rotation},"KHR_gaussian_splatting:SCALE":{scale},
+"KHR_gaussian_splatting:OPACITY":{opacity},"KHR_gaussian_splatting:SH_DEGREE_0_COEF_0":{position}}},
+"extensions":{{"KHR_gaussian_splatting":{{"kernel":"ellipse","colorSpace":"lin_rec709_display"}}}}}}]}}]"#
+        ),
+    );
+    let stands = |a: &Archive| -> Vec<_> {
+        let placed = splats::placed(a, "g");
+        let diagonal = |m: orr_math::Mat3| [m.x_axis.x, m.y_axis.y, m.z_axis.z];
+        placed
+            .iter()
+            .map(|p| (p.position.to_array(), diagonal(p.linear)))
+            .collect()
+    };
+    let one = [1.0; 3];
+    let (a, report) = cooked(&path);
+    assert_eq!(splats::field(&a, "g", "0_0").unwrap().header.linear, 1);
+    let all = [
+        ([3.0, 0.0, 0.0], [2.0, 1.0, 1.0]),
+        ([0.0, 1.0, 0.0], one),
+        ([0.0, 2.0, 0.0], one),
+        ([0.0, 5.0, 0.0], one),
+    ];
+    assert_eq!(stands(&a), all);
+    let [moves, flat] = &report.assets[0].warnings[..] else {
+        panic!("{:?}", report.assets[0].warnings);
+    };
+    assert!(
+        moves.contains("node 5") && moves.contains("at rest"),
+        "{moves}"
+    );
+    assert!(
+        flat.contains("node 4") && flat.contains("flattens"),
+        "{flat}"
+    );
+
+    let select = |node: &str| NodeSelect { node: node.into() };
+    let selected = GltfSettings {
+        models: vec![select("kept"), select("flat")],
+        ..GltfSettings::default()
+    };
+    let (a, _) = cook(&path, selected).unwrap();
+    assert_eq!(stands(&a), all[..3]);
+    let (a, _) = cook(&path, meshes_layout()).unwrap();
+    assert_eq!(stands(&a), all);
 }

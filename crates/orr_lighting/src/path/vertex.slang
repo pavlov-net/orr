@@ -4412,7 +4412,8 @@ public void path_splat<M : IMedium>(PathRoot r, uint slot, inout uint4 payload, 
     {
         ProducerBatch b = r.scene.batches[entry];
         uint splat = h.primitive_index();
-        float3 light = b.splat_nits * splat_color(b, splat, b.splats[splat].position - h.object_origin());
+        float3 to = b.splats[splat].position - h.object_origin();
+        float3 light = b.splat_nits * splat_color(b, splat, to, splat_linear(r.scene, entry));
         light *= hot_throughput(load_coherent(at + 1));
         // As `path_vertex` takes the medium along the ray.
         if (!(may_any(MAY_SCATTERING | MAY_MEDIUM) && (payload.x & PAYLOAD_WEIGHED) != 0))

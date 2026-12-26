@@ -5,8 +5,9 @@
 //! for mesh lights, whose faces' materials emit, its cameras outside instancers as layout
 //! camera records ([`camera`]), its UsdPhysics bodies, colliders and joints as physics records of
 //! the stage and of its models ([`physics`]), and the `BasisCurves` of each model as a groom
-//! ([`curves`]), which can grow on a mesh of it ([`scalp`]). `Volume`, `NurbsCurves` and
-//! `HermiteCurves` prims are not cooked: each drawn one warns.
+//! ([`curves`]), which can grow on a mesh of it ([`scalp`]), and its fields of Gaussian splats, which
+//! their partitions place ([`splats`]). `Volume`, `NurbsCurves` and `HermiteCurves` prims are not
+//! cooked: each drawn one warns.
 //!
 //! The stage composes its references, payloads (all loaded) and variants, with the
 //! selections of [`UsdSettings::variants`] in a session layer; any composition error fails
@@ -124,7 +125,8 @@
 //!   model holding its subtree, framed by the prim, and placed once where the prim stands, in
 //!   the prim's partition, as an instancer places a prototype: what moves the prim, at or above
 //!   it, is a rig its copy hangs from, and a transform that is no placement bakes a model
-//!   beside the selected one. Meshes outside every model are not cooked.
+//!   beside the selected one. Meshes and splats outside every model are not
+//!   cooked.
 //!
 //! Meshes are [`mesh`] lists. A mesh with a `subdivisionScheme` other than `none` (USD's
 //! fallback is `catmullClark`) is a subdivision cage: [`Subdivision::Hull`] cooks its
@@ -154,10 +156,11 @@ mod read;
 mod scalp;
 mod shade;
 mod skel;
+mod splats;
 
 use std::cell::RefCell;
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -181,7 +184,7 @@ use serde::Deserialize;
 use crate::cache::Cache;
 use crate::import::{
     NodeSelect, Placed, PlacedModel, Scene, SceneDome, SceneGroom, SceneMaterial, SceneModel,
-    ScenePartition, SceneSkeleton, SceneSubd, collapses, placements,
+    ScenePartition, SceneSkeleton, SceneSubd, collapses, placement, placements,
 };
 use crate::instances::InstanceMotion;
 use crate::mesh::{MeshData, MeshSettings, MeshSource, PartData, Pivots, SectionData, Skin};
@@ -189,10 +192,12 @@ use crate::patch::{self, MaterialPatch, MeshPatch};
 use crate::shading::{self, Face};
 use crate::shading_model::ShadingModel;
 use crate::skin::{self, Channel, ClipSettings, ClipSource, Rig, RigSpace, Rigging};
+use crate::splats::SceneSplats;
 use crate::subd::SubdSettings;
 use crate::texture::material::{ImageData, ImageFile, ImageTile, Layer, TextureRules};
 use crate::texture::tiles::udim_cell;
 use crate::{Error, Result};
+use splats::Particles;
 
 use curves::{CurvesPrim, PrimStrands, StrandBuilder};
 use mesh::{CageBuilder, DrawnFacts, FaceFrame, FaceUvs, Faces, MeshPrim, Placing, Shape, Welder};
@@ -348,14 +353,18 @@ impl Timeline {
 }
 
 /// The warning of a drawn prim of type `ty` that does not cook: a `Volume`, which no layout record
-/// can place or give a medium, and curves of other types than [`CURVES`].
-fn dropped(prim: &usd::Prim, ty: &str) -> Option<String> {
+/// can place or give a medium, curves of other types than [`CURVES`], and particles that are no
+/// splats ([`splats`]).
+fn dropped(node: &Node) -> Option<String> {
+    let (path, ty) = (node.prim.path().as_str(), node.ty.as_str());
     let why = match ty {
         "Volume" => ", as the layout holds no volume placement or medium",
         "NurbsCurves" | "HermiteCurves" => "; BasisCurves are",
+        _ if node.particles == Particles::Other => {
+            " without positions and a Gaussian ellipsoid kernel"
+        }
         _ => return None,
     };
-    let path = prim.path().as_str();
     Some(format!("{path}: {ty} prims are not cooked{why}"))
 }
 
@@ -448,6 +457,7 @@ struct Node {
     /// `local` starts from the stage, not the parent.
     reset: bool,
     ty: String,
+    particles: Particles,
     name: String,
     /// Under a `PointInstancer`, or a `class` or `over` (or one): cooked only as a prototype.
     instanced: bool,
@@ -788,6 +798,8 @@ struct Placer<'a> {
     instancing: &'a mut Instancing,
     /// The instancers being placed.
     above: &'a mut Vec<usize>,
+    /// Scene space from the instancer's as the time read puts it, also under a joint.
+    world: DMat4,
     /// The joint they hang from.
     frame: Option<RigJoint>,
     /// The partition of the instancer placed from the stage.
@@ -932,6 +944,8 @@ struct Prototype {
     nested: Vec<(usize, bool)>,
     /// Lights it draws other than meshes, outside its instancers.
     lights: Vec<usize>,
+    /// Splat fields it draws outside its instancers.
+    splats: Vec<usize>,
     /// It holds physics prims, outside its instancers.
     physical: bool,
 }
@@ -975,6 +989,8 @@ struct Instancing {
     /// Lights the prototypes draw: per copy, the light's node, scene space from its space, and
     /// the partition that holds it.
     lights: Vec<(usize, DMat4, usize)>,
+    /// The same of the splat fields they draw.
+    splats: Vec<(usize, DMat4, usize)>,
     /// The parts of the stage its physics is made of, the first what no instancer places.
     sites: Vec<Site>,
     /// The physics prims that follow a clip within their prototype, each with the prototype's
@@ -1045,7 +1061,7 @@ struct Importer<'s> {
     /// Material binding resolutions so far.
     binding_cache: usd_shade::BindingCache,
     /// The prims that bind a material without `MaterialBindingAPI`, which warn together.
-    unapplied: std::collections::BTreeSet<String>,
+    unapplied: BTreeSet<String>,
     /// The prims whose collection bindings were checked, for a purpose.
     checked: HashSet<(String, &'static str)>,
     /// The color spaces of the prims read so far.
@@ -1132,7 +1148,7 @@ impl<'s> Importer<'s> {
             partitions: Vec::new(),
             partition_of: Vec::new(),
             binding_cache: usd_shade::BindingCache::default(),
-            unapplied: std::collections::BTreeSet::new(),
+            unapplied: BTreeSet::new(),
             checked: HashSet::new(),
             spaces: usd::ColorSpaceCache::default(),
             skel_cache: RefCell::default(),
@@ -1194,6 +1210,7 @@ impl<'s> Importer<'s> {
                 .type_name()
                 .map_err(|e| e.to_string())?
                 .map_or_default(|t| t.as_str().to_string());
+            let particles = Particles::of(&prim)?;
             let name = prim.path().name().unwrap_or_default().to_string();
             let i = self.nodes.len();
             self.by_path.insert(prim.path().as_str().to_string(), i);
@@ -1208,6 +1225,7 @@ impl<'s> Importer<'s> {
                 local,
                 reset,
                 ty,
+                particles,
                 name,
                 instanced,
                 stack: xform,
@@ -1278,7 +1296,7 @@ impl<'s> Importer<'s> {
         self.find_timeline()?;
         for node in &self.nodes {
             if !node.instanced && !node.shown.hidden() {
-                self.warnings.extend(dropped(&node.prim, &node.ty));
+                self.warnings.extend(dropped(node));
             }
         }
         let n = self.nodes.len();
@@ -1525,6 +1543,7 @@ impl<'s> Importer<'s> {
                 models: &mut models,
                 instancing: &mut instancing,
                 above: &mut Vec::new(),
+                world: self.nodes[i].world,
                 frame,
                 partition: self.partition_of[i],
                 path: self.nodes[i].prim.path().as_str().to_string(),
@@ -1570,6 +1589,13 @@ impl<'s> Importer<'s> {
         let pinned = self.pin_assembled(&assembled, &bound, &holders, &models, &mut meshes)?;
         let (lights, domes) = self.lights(&instancing.lights)?;
         let domes = self.domes(domes)?;
+        let (splats, placed_splats) = self.splats(&instancing.splats)?;
+        // The selected prims that draw splats.
+        let drawn = |i: &usize| self.stands_splats(*i);
+        let splat_tops: BTreeSet<usize> = (0..self.nodes.len())
+            .filter(drawn)
+            .filter_map(|i| self.chosen[i])
+            .collect();
         let cameras = self.cameras()?;
         // What each mesh binds and what it cooks to.
         let mut bindings = Vec::with_capacity(meshes.len());
@@ -2156,11 +2182,12 @@ impl<'s> Importer<'s> {
             {
                 continue;
             }
-            // Only a selected prim must draw something, or have physics.
+            // Only a selected prim must draw something, splats too, or have physics.
             let whole = b.name.partition().is_some() || b.skinned || b.prototype.is_some();
             let rig = b.rig_skeleton.is_some();
             let body = b.frame.is_some() && !b.chosen;
-            if (whole || rig || body || has_physics.contains(&mi)) && b.is_empty() {
+            let splatted = b.chosen && b.frame.is_some_and(|f| splat_tops.contains(&f));
+            if (whole || rig || body || splatted || has_physics.contains(&mi)) && b.is_empty() {
                 continue;
             }
             if !names.insert(b.name.clone()) {
@@ -2185,7 +2212,7 @@ impl<'s> Importer<'s> {
             }
             out.push(self.model(b)?);
         }
-        if out.is_empty() && physics.is_empty() {
+        if out.is_empty() && physics.is_empty() && splats.is_empty() {
             return Err("the stage has nothing to draw".into());
         }
         let mut skeletons = Vec::with_capacity(skels.len());
@@ -2227,13 +2254,18 @@ impl<'s> Importer<'s> {
                 .zip(lights)
                 .zip(cameras)
                 .zip(domes)
-                .map(|(((groups, lights), cameras), domes)| ScenePartition {
-                    groups,
-                    lights,
-                    cameras,
-                    domes,
-                })
+                .zip(placed_splats)
+                .map(
+                    |((((groups, lights), cameras), domes), splats)| ScenePartition {
+                        groups,
+                        lights,
+                        cameras,
+                        domes,
+                        splats,
+                    },
+                )
                 .collect(),
+            splats,
             physics,
             collision,
             files: self.reads.borrow().inputs(),
@@ -2862,6 +2894,63 @@ impl<'s> Importer<'s> {
         Ok(out)
     }
 
+    /// Whether node `i` is a field of splats the stage draws outside its instancers.
+    fn stands_splats(&self, i: usize) -> bool {
+        let node = &self.nodes[i];
+        node.particles == Particles::Splats && !node.instanced && !node.shown.hidden()
+    }
+
+    /// The splat fields that cook, and their copies per partition: where they stand outside the
+    /// instancers, and where the instancers place those of their prototypes, `placed`.
+    #[expect(clippy::type_complexity, reason = "two tables of one walk")]
+    fn splats(
+        &mut self,
+        placed: &[(usize, DMat4, usize)],
+    ) -> Result<(Vec<SceneSplats>, Vec<Vec<(usize, Placed)>>), String> {
+        let mut warnings = Vec::new();
+        let mut copies: BTreeMap<usize, Vec<(DMat4, usize)>> = BTreeMap::new();
+        for (i, node) in self.nodes.iter().enumerate() {
+            let cooked = self.settings.models.is_empty() || self.chosen[i].is_some();
+            if !cooked || !self.stands_splats(i) {
+                continue;
+            }
+            if self.moves(i, None) {
+                warnings.push(splats::at_rest(node.prim.path().as_str()));
+            }
+            copies.insert(i, vec![(node.world, self.partition_of[i])]);
+        }
+        for &(i, to_scene, p) in placed {
+            copies.entry(i).or_default().push((to_scene, p));
+        }
+        let mut fields = Vec::new();
+        let mut out = vec![Vec::new(); self.partitions.len()];
+        for (i, copies) in copies {
+            let prim = &self.nodes[i].prim;
+            let path = prim.path().as_str();
+            let mut standing = Vec::new();
+            for (to_scene, p) in copies {
+                match placement(&to_scene).map_err(|e| format!("{path}: {e}"))? {
+                    Some(at) => standing.push((p, at)),
+                    None => {
+                        warnings.push(format!("{path}: a transform flattens its splats, skipped"));
+                    }
+                }
+            }
+            if standing.is_empty() {
+                continue;
+            }
+            let Some(field) = splats::field(&self.reader(prim), &mut warnings)? else {
+                continue;
+            };
+            for (p, at) in standing {
+                out[p].push((fields.len(), at));
+            }
+            fields.push(SceneSplats::held(path.to_owned(), field));
+        }
+        self.warnings.extend(warnings);
+        Ok((fields, out))
+    }
+
     /// The camera records of the stage, per partition: of its prims whose type is or derives
     /// from `Camera` ([`camera`]). A camera is a view, so whether it is drawn says nothing of
     /// it. One under an instancer, `class` or `over` is a prototype's, which no record holds:
@@ -3220,7 +3309,7 @@ impl<'s> Importer<'s> {
             moving(models, &mut groups, own);
         }
         let mut nested = Vec::new();
-        let mut lights = Vec::new();
+        let (mut lights, mut splats) = (Vec::new(), Vec::new());
         let first_mesh = instancing.meshes.len();
         let drawn_in = match drawn {
             true => self.drawn_in(root)?,
@@ -3258,8 +3347,11 @@ impl<'s> Importer<'s> {
             {
                 lights.push(k);
             }
+            if drawn && at.particles == Particles::Splats {
+                splats.push(k);
+            }
             if drawn {
-                instancing.warnings.extend(dropped(&at.prim, &at.ty));
+                instancing.warnings.extend(dropped(at));
             }
             if at.is_geometry() && drawn {
                 let mesh = self.scalps.get(&k);
@@ -3345,6 +3437,7 @@ impl<'s> Importer<'s> {
             models: placed,
             nested,
             lights,
+            splats,
             physical: !self.physics_in(base).is_empty(),
         };
         instancing.prototypes.insert((root, drawn), p.clone());
@@ -3569,7 +3662,8 @@ impl<'s> Importer<'s> {
                 continue;
             }
             let other = matches!(node.ty.as_str(), "PointInstancer" | "Volume" | CURVES)
-                || (node.ty != "Mesh" && lux::is_light(&node.prim)?);
+                || (node.ty != "Mesh" && lux::is_light(&node.prim)?)
+                || node.particles == Particles::Splats;
             if other {
                 return Err(format!(
                     "{}: a {} in a prototype whose instances bind joints is not cooked",
@@ -3649,6 +3743,7 @@ impl<'s> Importer<'s> {
             models,
             instancing,
             above,
+            world,
             frame,
             partition,
             path,
@@ -3711,6 +3806,7 @@ impl<'s> Importer<'s> {
                 models: &mut *models,
                 instancing: &mut *instancing,
                 above: &mut *above,
+                world,
                 frame,
                 partition,
                 path: String::new(),
@@ -3734,12 +3830,29 @@ impl<'s> Importer<'s> {
                 }
             }
         }
+        for (root, p) in instancer.protos.iter().flatten() {
+            let hangs = motion.is_some() || frame.is_some();
+            for &s in &p.splats {
+                let path = self.nodes[s].prim.path().as_str();
+                if hangs || self.moves(s, Some(*root)) {
+                    instancing.warnings.push(splats::at_rest(path));
+                }
+                if on_body.is_some() || self.holder(Base::Prototype(*root), s).is_some() {
+                    let warning = physics::left_behind(path, "splat field");
+                    instancing.warnings.push(warning);
+                }
+            }
+        }
         for &(proto, index, local) in &instancer.placed {
             let Some((root, p)) = &instancer.protos[proto] else {
                 continue;
             };
             let base = Base::Prototype(*root);
             let transform = to_scene * local;
+            for &s in &p.splats {
+                let at = world * local * self.to_prototype(*root, s);
+                instancing.splats.push((s, at, partition));
+            }
             for &l in &p.lights {
                 let light = transform * self.to_prototype(*root, l);
                 instancing.lights.push((l, light, partition));
@@ -3800,18 +3913,19 @@ impl<'s> Importer<'s> {
                     }),
                 };
                 let below = self.path_below(*root, nested);
+                let to_instance = self.to_prototype(*root, nested);
                 let at = Placer {
                     models: &mut *models,
                     instancing: &mut *instancing,
                     above: &mut *above,
+                    world: world * local * to_instance,
                     frame: frame.filter(|_| !within.is_some_and(|w| w.carried)),
                     partition,
                     path: format!("{path}[{index}]{below}"),
                     within,
                     drawn: drawn && shown,
                 };
-                let to_scene = transform * self.to_prototype(*root, nested);
-                self.place(nested, to_scene, at)?;
+                self.place(nested, transform * to_instance, at)?;
             }
         }
         above.pop();

@@ -12,9 +12,10 @@
 //! replaces its core `source`, so a texture may carry only the extension's source. An asset
 //! whose `minVersion` is not glTF 2.0 or 2.1, or without one whose `version` has a major other
 //! than 2, is refused unless the settings ignore the version, as is a document whose `weights`
-//! arrays do not match its morph targets. The attributes that `GltfSettings::ignore_colors` and
-//! `GltfSettings::normals` leave unread are taken out. A morph target reads from the JSON, as it
-//! may name any attribute and the `gltf` crate models three.
+//! arrays do not match its morph targets. An attribute an extension names, with a colon, is read
+//! from the JSON, as the `gltf` crate refuses its name. The attributes that
+//! `GltfSettings::ignore_colors` and `GltfSettings::normals` leave unread are taken out. A morph
+//! target reads from the JSON, as it may name any attribute and the `gltf` crate models three.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -41,6 +42,7 @@ const COOK_EXTENSIONS: &[&str] = &[
     "EXT_meshopt_compression",
     "EXT_mesh_gpu_instancing",
     "EXT_texture_webp",
+    "KHR_gaussian_splatting",
     "KHR_materials_anisotropy",
     "KHR_materials_clearcoat",
     "KHR_materials_diffuse_transmission",
@@ -238,7 +240,7 @@ pub(super) fn open(bytes: &[u8], dir: &Path, settings: &GltfSettings) -> Result<
         }
     }
     if settings.ignore_colors {
-        drop_attributes(&mut json, &["COLOR_0"]);
+        drop_attributes(&mut json, |n| n == "COLOR_0");
     }
     if let GltfNormals::Smooth(degrees) = settings.normals {
         if !(0.0..90.0).contains(&degrees) {
@@ -246,11 +248,13 @@ pub(super) fn open(bytes: &[u8], dir: &Path, settings: &GltfSettings) -> Result<
                 "smooth normals within {degrees} degrees; at least 0 and less than 90"
             ));
         }
-        drop_attributes(&mut json, &["NORMAL", "TANGENT"]);
+        drop_attributes(&mut json, |n| matches!(n, "NORMAL" | "TANGENT"));
     }
     check_images(&mut json)?;
     flatten_displacement(&mut json);
-    let root: gltf::json::Root = serde_json::from_value(json.clone()).map_err(|e| e.to_string())?;
+    let mut core = json.clone();
+    drop_attributes(&mut core, |n| n.contains(':'));
+    let root: gltf::json::Root = serde_json::from_value(core).map_err(|e| e.to_string())?;
     validate(&root)?;
     let doc = gltf::Document::from_json_without_validation(root);
     check_morph_weights(&doc)?;
@@ -292,15 +296,15 @@ pub(super) fn open(bytes: &[u8], dir: &Path, settings: &GltfSettings) -> Result<
     Ok(d)
 }
 
-/// Takes the attributes `names` out of every primitive and its morph targets.
-fn drop_attributes(json: &mut Value, names: &[&str]) {
+/// Takes the attributes `dropped` names out of every primitive and its morph targets.
+fn drop_attributes(json: &mut Value, dropped: impl Fn(&str) -> bool) {
     fn list<'a>(v: &'a mut Value, key: &str) -> impl Iterator<Item = &'a mut Value> {
         let list = v.get_mut(key).and_then(Value::as_array_mut);
         list.into_iter().flatten()
     }
     let strip = |attributes: &mut Value| {
         if let Some(a) = attributes.as_object_mut() {
-            names.iter().for_each(|&n| drop(a.remove(n)));
+            a.retain(|name, _| !dropped(name));
         }
     };
     for prim in list(json, "meshes").flat_map(|m| list(m, "primitives")) {
@@ -351,13 +355,24 @@ fn field(v: &Value, k: &str) -> usize {
 
 impl Document {
     /// The morph targets of primitive `prim` of mesh `mesh`.
-    fn morph_targets(&self, mesh: usize, prim: usize) -> &[Value] {
+    pub(super) fn morph_targets(&self, mesh: usize, prim: usize) -> &[Value] {
         let targets = self.json["meshes"][mesh]["primitives"][prim]["targets"].as_array();
         targets.map_or_default(Vec::as_slice)
     }
 
     fn accessor(&self, json: &Value) -> Option<gltf::Accessor<'_>> {
         self.doc.accessors().nth(json.as_u64()? as usize)
+    }
+
+    /// The accessor of attribute `semantic` of primitive `prim` of mesh `mesh`.
+    pub(super) fn attribute(
+        &self,
+        mesh: usize,
+        prim: usize,
+        semantic: &str,
+    ) -> Option<gltf::Accessor<'_>> {
+        let prim = &self.json["meshes"][mesh]["primitives"][prim];
+        self.accessor(prim["attributes"].get(semantic)?)
     }
 
     /// The deltas morph target `target` of primitive `prim` of mesh `mesh` holds for attribute

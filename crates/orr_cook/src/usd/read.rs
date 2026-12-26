@@ -462,13 +462,16 @@ impl PrimReader<'_> {
     /// `colorSpace`, else its prim's or the nearest ancestor's `colorSpace:name`, else linear
     /// Rec.709 (`pxr/usd/usd/schema.usda`).
     pub(super) fn color_space(&self, name: &str) -> Result<String, String> {
+        let space = self.stated_space(name)?;
+        Ok(space.unwrap_or_else(|| gf::color_space_names::LINEAR_REC709.to_string()))
+    }
+
+    /// [`Self::color_space`], `None` where nothing states one.
+    pub(super) fn stated_space(&self, name: &str) -> Result<Option<String>, String> {
         let attr = self.prim.attribute(name);
         let space = usd::ColorSpaceAPI::compute_attribute_name(&attr, None)
             .map_err(|e| format!("{} {name}: {e}", self.path()))?;
-        Ok(space.map_or_else(
-            || gf::color_space_names::LINEAR_REC709.to_string(),
-            |s| s.as_str().to_string(),
-        ))
+        Ok(space.map(|s| s.as_str().to_string()))
     }
 
     /// `rgb`, a value of color attribute `name` in the space [`Self::color_space`] resolves, as
@@ -537,10 +540,13 @@ impl PrimReader<'_> {
     pub(super) fn varies(&self, name: &str) -> Result<bool, String> {
         let times = self.prim.attribute(name).time_sample_times();
         let times = times.map_err(|e| format!("{} {name}: {e}", self.path()))?;
-        let Some((&first, rest)) = times.split_first() else {
+        let [first, rest @ ..] = &times[..] else {
             return Ok(false);
         };
-        let value = self.at(first).value(name)?;
+        if rest.is_empty() {
+            return Ok(false);
+        }
+        let value = self.at(*first).value(name)?;
         for &t in rest {
             if self.at(t).value(name)? != value {
                 return Ok(true);

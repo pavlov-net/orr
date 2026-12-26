@@ -4,6 +4,7 @@
   "InstancePageHeader": "::orr_pack::instance::InstancePageHeader",
   "InstanceRecord": "::orr_pack::instance::InstanceRecord",
   "PageHeader": "::orr_pack::mesh::PageHeader",
+  "SplatGpu": "::orr_pack::splats::SplatGpu",
   "StoredPage": "::orr_pack::mesh::StoredPage",
   "StrandVertex": "::orr_pack::groom::StrandVertex",
   "VolumeGpu": "::orr_pack::volume::VolumeGpu",
