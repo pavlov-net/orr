@@ -14,6 +14,7 @@ orr_manifest(
         "//tests/render",
         "//tests/scene",
         "//tests/shaders",
+        "//tests/terrain",
     ],
 )
 
@@ -164,6 +165,16 @@ area(
     ],
 )
 
+area(
+    name = "terrain",
+    slang_deps = ["orr_terrain"],
+    deps = [
+        "//crates/orr",
+        "//crates/orr_shaders",
+        "//crates/orr_terrain",
+    ],
+)
+
 area_test(
     name = "gpu_test",
     timeout = "eternal",
@@ -178,6 +189,7 @@ area_test(
         "//tests/pack:gpu",
         "//tests/scene:gpu",
         "//tests/shaders:gpu",
+        "//tests/terrain:gpu",
     ],
     areas = [
         "gpu",
@@ -187,6 +199,7 @@ area_test(
         "pack",
         "scene",
         "shaders",
+        "terrain",
     ],
     crate_root = "main.rs",
     kernels = [
@@ -195,6 +208,7 @@ area_test(
         "//crates/orr_egui",
         "//crates/orr_gpui",
         "//crates/orr_jolt",
+        "//crates/orr_terrain",
     ],
     tags = ["slow"],
     deps = [
@@ -213,6 +227,7 @@ area_test(
         "//crates/orr_pack",
         "//crates/orr_scene",
         "//crates/orr_shaders",
+        "//crates/orr_terrain",
         "//tests/openpbr_ref",
         "//tests/shader_math",
         "//tests/test_util",

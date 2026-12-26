@@ -47,6 +47,7 @@ orr_test(
         "//crates/orr_scene:manifest",
         "//crates/orr_shaders:manifest",
         "//crates/orr_shaders:src/build/slang_sys.rs",
+        "//crates/orr_terrain:manifest",
         "//crates/orr_window:manifest",
         "//examples:manifest",
         "//tests:manifest",

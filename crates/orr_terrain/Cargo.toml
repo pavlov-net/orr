@@ -1,0 +1,31 @@
+[package]
+name = "orr_terrain"
+description = "Terrain for orr: fields of grass that sway in the wind."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://orr.graphics/rust/orr_terrain/"
+keywords = ["terrain", "grass"]
+categories = ["rendering", "graphics"]
+links = "orr_terrain"
+
+[features]
+# `grass::patches`, which gives a cook the blades of a field.
+cook = ["dep:orr_cook"]
+
+[dependencies]
+orr.workspace = true
+orr_cook = { workspace = true, optional = true }
+orr_shaders.workspace = true
+orr_color.workspace = true
+orr_math.workspace = true
+thiserror.workspace = true
+
+[build-dependencies]
+orr_shaders = { workspace = true, features = ["build"] }
+
+[lints]
+workspace = true

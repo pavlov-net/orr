@@ -16,6 +16,13 @@ public struct Heights
     float origin_z;
 }
 
+// Whether the raster reaches (x, z).
+public bool raster_holds(Heights h, float x, float z)
+{
+    float2 p = (float2(x, z) - float2(h.origin_x, h.origin_z)) / h.spacing;
+    return all(p >= 0.0) && all(p <= float(h.side) - 1.0);
+}
+
 // The height at (x, z), bilinear between samples, clamped to the raster's edge.
 public float height_at(Heights h, float x, float z)
 {
@@ -36,4 +43,23 @@ public float3 normal_at(Heights h, float x, float z)
     float dx = height_at(h, x + e, z) - height_at(h, x - e, z);
     float dz = height_at(h, x, z + e) - height_at(h, x, z - e);
     return normalize(float3(-dx, 2.0 * e, -dz));
+}
+
+// The ground that grass grows on (`grass/site.slang`), and the square meadow on it.
+public struct Meadow
+{
+    Heights ground;
+    Heights cover;   // not of heights but of grass, 0 to 1, over the same ground
+    Heights far;     // the ground around that, all of it covered; no samples where there is none
+    float2 corner;   // the meadow's first corner, in the rasters' space
+    float size;      // m
+    uint _pad0;
+    float3 origin;   // of the grass field's space this frame, in the rasters'
+    uint _pad1;
+}
+
+// The point of the rasters' space at `xz` in the grass field's.
+public float2 meadow_world(Meadow* m, float2 xz)
+{
+    return xz + m.origin.xz;
 }

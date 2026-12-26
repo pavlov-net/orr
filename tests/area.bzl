@@ -15,6 +15,7 @@ _AREAS = [
     "render",
     "scene",
     "shaders",
+    "terrain",
 ]
 
 def area_package(gpu_srcs = []):

@@ -107,6 +107,11 @@ pub enum Error {
         /// The variable the dependency's build script would set.
         var: String,
     },
+    /// [`Build::kernels_of`] names a folder that no dependency's Slang has.
+    #[error(
+        "no shader root has a folder of modules {0}; it is a dependency's, given by Build::dep"
+    )]
+    NoModules(String),
     /// `OUT_DIR` is unset and [`Build::out_dir`] was given no absolute path.
     #[error("OUT_DIR is unset; run from a build script or give Build::out_dir an absolute path")]
     NoOutDir,

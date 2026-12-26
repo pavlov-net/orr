@@ -12,7 +12,7 @@ build = "build/main.rs"
 test = false
 
 [features]
-default = ["dlss", "metalfx", "atmosphere", "gpu", "lighting", "output", "pack", "render", "scene", "shaders"]
+default = ["dlss", "metalfx", "atmosphere", "gpu", "lighting", "output", "pack", "render", "scene", "shaders", "terrain"]
 # The areas, each a module of the library with the Slang its tests compile. Bazel builds every
 # area by itself, so that a test depends on the areas it uses alone.
 atmosphere = []
@@ -23,6 +23,7 @@ pack = []
 render = []
 scene = []
 shaders = []
+terrain = []
 # Frame generation's tests, and ray reconstruction in the render area's temporal shots, which
 # without `dlss` or `metalfx` are not assessed.
 dlss = ["orr_output/dlss", "orr/dlss"]
@@ -54,6 +55,7 @@ orr_output.workspace = true
 orr_pack.workspace = true
 orr_scene = { workspace = true, features = ["test-hooks", "testing"] }
 orr_shaders.workspace = true
+orr_terrain = { workspace = true, features = ["cook"] }
 png.workspace = true
 raw-window-handle.workspace = true
 serde = { workspace = true, features = ["derive"] }

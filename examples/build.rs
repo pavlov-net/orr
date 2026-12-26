@@ -1,6 +1,6 @@
-//! Compiles the examples' kernels and the grass example's (`grass/`) against orr's shader roots,
-//! with orr's Slang structs mapped to the Rust types orr publishes, and orr's kernels twice: with
-//! the planet's sky and medium linked, and with the blade field's geometry and surface beside them.
+//! Compiles the examples' kernels against orr's shader roots, with orr's Slang structs mapped to
+//! the Rust types orr publishes, orr_terrain's grass over the examples' ground (`grass/`), and orr's
+//! kernels twice: with the planet's sky and medium linked, and with the grass's surface beside them.
 
 use orr_shaders::build::{Build, Error, LinkPoint};
 
@@ -8,28 +8,31 @@ fn main() {
     build().unwrap_or_else(|e| panic!("{e}"));
 }
 
-/// The name `grass/`'s modules are imported under.
-const GRASS: &str = "orr_examples_grass";
-
 fn build() -> Result<(), Error> {
     Build::new().kernels("shaders").dep("orr").compile()?;
-    Build::new()
-        .kernels("grass")
-        .prefix(GRASS)
-        .include_as("orr_examples", "shaders")
-        .dep("orr")
+    on_meadow(Build::new())
+        .kernels_of("orr_terrain.grass")
         .out_dir("grass")
         .compile()?;
     with_sky().out_dir("linked").compile()?;
-    let field = format!("{GRASS}.blade_surface");
-    with_sky()
-        .include_as("orr_examples", "shaders")
-        .include_as(GRASS, "grass")
-        .link(LinkPoint::Drawn, "blades", &field, "BladeGeometry")
-        .link(LinkPoint::Surface, "blades", &field, "BladeSurface")
-        .out_dir("linked_blades")
+    on_meadow(with_sky())
+        .link(
+            LinkPoint::Surface,
+            "grass",
+            "orr_terrain.grass.blade_surface",
+            "BladeSurface",
+        )
+        .out_dir("linked_grass")
         .compile()?;
     Ok(())
+}
+
+/// `build` with orr_terrain's modules, over the ground of `grass/site.slang`.
+fn on_meadow(build: Build) -> Build {
+    build
+        .dep("orr_terrain")
+        .include_as("orr_terrain_site", "grass")
+        .include_as("orr_examples", "shaders")
 }
 
 /// orr's kernels with `AtmosphereSky` and `AtmosphereMedium` linked.

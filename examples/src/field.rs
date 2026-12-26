@@ -6,8 +6,8 @@
 
 use orr::gpu::{Allocation, Device, GpuPtr, MemoryKind};
 use orr::scene::{
-    ClusterTopology, InstanceFlags, MaterialId, Opacity, PipelineId, ProducerDesc, ProducerId,
-    ProducerUpdate, SceneCompute, TransformGroupId,
+    ClusterTopology, MaterialId, Opacity, PipelineId, ProducerDesc, ProducerId, ProducerUpdate,
+    SceneCompute, TransformGroupId,
 };
 
 use crate::shaders::{grass, slab, terrain};
@@ -62,13 +62,24 @@ impl Heights {
         origin: [f32; 2],
         f: impl Fn(f32, f32) -> f32,
     ) -> orr::Result<Self> {
-        let heights: Vec<f32> = (0..side * side)
+        let heights = (0..side * side)
             .map(|i| {
                 let x = origin[0] + (i % side) as f32 * spacing;
                 let z = origin[1] + (i / side) as f32 * spacing;
                 f(x, z)
             })
             .collect();
+        Self::of(device, side, spacing, origin, heights)
+    }
+
+    /// `side` x `side` samples `heights`, `spacing` m apart from `origin`.
+    pub fn of(
+        device: &Device,
+        side: u32,
+        spacing: f32,
+        origin: [f32; 2],
+        heights: Vec<f32>,
+    ) -> orr::Result<Self> {
         let mut samples = device.gpu_malloc::<f32>(
             MemoryKind::Upload,
             u64::from(side * side),
@@ -85,6 +96,17 @@ impl Heights {
             heights,
             samples,
         })
+    }
+
+    /// The raster as kernels read it.
+    pub fn raster(&self) -> crate::shaders::types::Heights {
+        crate::shaders::types::Heights {
+            samples: self.samples(),
+            side: self.side,
+            spacing: self.spacing,
+            origin_x: self.origin[0],
+            origin_z: self.origin[1],
+        }
     }
 
     /// The samples on the GPU.
@@ -179,8 +201,6 @@ pub struct Grass {
     pub radius: f32,
     /// Clusters the entry holds.
     pub capacity: u32,
-    /// Every ray sees the blades; without it only the camera does.
-    pub traced: bool,
 }
 
 impl Grass {
@@ -201,11 +221,6 @@ impl Grass {
             transform,
             previous_positions: true,
             vertex_user: true,
-            flags: if self.traced {
-                InstanceFlags::RASTER | InstanceFlags::RAY
-            } else {
-                InstanceFlags::RASTER
-            },
             ..ProducerDesc::default()
         }
     }
