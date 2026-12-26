@@ -532,8 +532,8 @@ public float3 strand_motion(ProducerBatch b, uint segment, float u)
 /// surface: rays clear that error (ORIGIN_DEFAULT), whatever the entry and its material ask for.
 public static const uint ORIGIN_TUBE = 3;
 
-// The origin policy of a hit on material `m`: a producer entry's own unless it is the
-// default, else the material's.
+/// The origin policy of a hit on material `m`: a producer entry's own unless it is the
+/// default, else the material's.
 public uint hit_origin(MaterialGpu* m, uint producer_origin)
 {
     if (may2(MAY2_STRAND_TUBES) && producer_origin == ORIGIN_TUBE)
