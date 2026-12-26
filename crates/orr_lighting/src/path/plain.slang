@@ -271,12 +271,9 @@ void splat_box_hit()
     float3 o = r.world_origin();
     float t;
     bool stops;
-    if (lens_paths(root) && (load_coherent(path_hot(root, launch_index().x)).w & HOT_CAMERA) != 0)
-    {
-        // A pinhole's ray starts past the eye, and a lens's at the point that sees along it.
-        float from = root.aperture_radius > 0.0 ? 0.0 : length(o - root.view.eye_render.xyz);
+    float from;
+    if (splats_flat(root, load_coherent(path_hot(root, launch_index().x)).w, o, from))
         stops = splat_shows(root.scene, root.view, r.instance_index(), r.primitive_index(), o, r.world_direction(), r.object_origin(), from, t);
-    }
     else
         stops = splat_stops(root.scene, root.view, r.instance_index(), r.primitive_index(), o, r.world_direction(), r.object_origin(), r.object_direction(), t);
     if (stops && t >= r.t_min() && t <= r.t())
