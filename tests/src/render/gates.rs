@@ -89,11 +89,11 @@ pub const REFERENCE: Thresholds = Thresholds {
 };
 
 /// orr in real time against the oracle, and in the complete test against the same run's reference
-/// mode: more headroom than reference mode's, since real time approximates in ways the scenes that
-/// render correctly don't reach, such as its shorter paths ending in the world cache.
+/// mode: about the least that every scene but `transport/cornell` meets, whose light real time
+/// loses. Lower them as real time gets closer, and don't raise them for a scene that fails.
 pub const REAL_TIME: Thresholds = Thresholds {
-    flip_p99: 0.15,
-    region_tolerance: 0.05,
+    flip_p99: 0.12,
+    region_tolerance: 0.02,
     delta_e: 1.5,
 };
 
