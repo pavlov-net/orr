@@ -3416,8 +3416,8 @@ bool interior_deep(PathRoot r, uint4* cold, uint owner, float3 point, float dept
 
 // What a layer's stage hands the callable of the vertex where an interior's real-time walk meets
 // its surface (`path_walk_meets`): the parameters its BSDF there is prepared from, its shading
-// and geometric normals on the material's front side, the view along which the walk reached it,
-// the IOR outside it and the payload its hit was invoked with; and what the callable hands back:
+// and geometric normals on the material's front side, the IOR outside it and the payload its hit
+// was invoked with, but not its view, which the walk's words hold; and what the callable hands back:
 // in `next`, which on the way in is 1 for a re-run that weighs the light of the job a manifold walk
 // bent, `PAYLOAD_GOES_ON` where the walk goes on, and in `job_exterior`, which on the way in is the
 // surface's coordinate scale (`PathVertex.origin_scale`), the IOR of the medium the vertex's shadow job
@@ -3429,7 +3429,6 @@ public struct WalkMeetCall
     float exterior;
     float3 geometric_normal;
     uint next;
-    float3 view;
     float job_exterior;
     uint4 input;
     uint3 met;
@@ -3686,7 +3685,7 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
         if (bent)
             mode.count_nee = false;
     }
-    Bsdf b = bsdf_prepare(c.p, c.normal, n, c.view, c.exterior);
+    Bsdf b = bsdf_prepare(c.p, c.normal, n, -travel, c.exterior);
     bool exact = !b.mirror && (!scattered || b.alpha_iso >= INTERIOR_EXACT_ROUGHNESS * INTERIOR_EXACT_ROUGHNESS);
     InteriorExitScatter way_out = interior_exit(-b.n, 1.0 / b.eta_refraction);
     // The draw, from the walk's own numbers. A rough way out weighed by its scatter follows it with
@@ -4326,7 +4325,6 @@ uint2 walk_meets(PathRoot r, uint slot, OnLayer on, PathVertex x, uint3 met, uin
     c.p = on.params(r, x, path_cold(r, slot), true, c.exterior);
     c.normal = x.surface.normal;
     c.geometric_normal = x.surface.geometric_normal;
-    c.view = x.view;
     c.next = bent ? 1 : 0;
     c.job_exterior = x.origin_scale;
     c.input = input;
