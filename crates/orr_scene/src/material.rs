@@ -1,6 +1,6 @@
 //! The global material table and its writer.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -62,6 +62,9 @@ pub mod material_flags {
     /// Its strands scatter light as hair, as `MaterialGpu::hair` states. A linked surface type
     /// shades them itself instead.
     pub const HAIR: u32 = 1 << 23;
+    /// Its surface may have hits show another material: its linked type has `ISurface.pick`. The
+    /// material table sets it on the records it stores.
+    pub const PICKS: u32 = 1 << 27;
     /// A slot reads the vertex color stream.
     pub const VERTEX: u32 = 1 << 24;
     /// The normal map holds mesh space directions.
@@ -80,9 +83,9 @@ pub mod material_flags {
 }
 
 /// [`MaterialGpu::lobes`] bits (`material.slang`'s `MATERIAL_LOBE_*`): what a material's surface
-/// may show beyond the plain part. The material table sets them on every record it stores, from the
-/// record's weights, which the standard surface shades by, and from what the record's linked
-/// surface type declares.
+/// may show beyond the plain part. The material table sets them on every record it stores: from the
+/// weights of the record and of those its surface may pick ([`MaterialWriter::set_picks`]),
+/// which the standard surface shades by, and from what the record's linked surface type declares.
 pub mod material_lobes {
     /// It transmits.
     pub const TRANSMISSION: u32 = 1 << 0;
@@ -98,6 +101,8 @@ pub mod material_lobes {
     pub const EMISSION: u32 = 1 << 5;
     /// The specular lobe is anisotropic.
     pub const ANISOTROPY: u32 = 1 << 6;
+    /// It shows its emission alone ([`UNLIT`](super::material_flags::UNLIT)).
+    pub const UNLIT: u32 = 1 << 7;
     /// The lobes a path's rich stages hold.
     pub const RICH: u32 = SUBSURFACE | COAT | FUZZ | THIN_FILM;
 }
@@ -260,7 +265,7 @@ impl MaterialGpu {
     /// The lobes a scene's material table gives the record where no surface type links
     /// ([`lobes`](MaterialGpu::lobes)): those its own weights give it.
     pub fn standard_lobes(&self) -> u32 {
-        record_lobes(self, &[0])
+        record_lobes(self, &[0], 0)
     }
 
     /// The record of a cooked material whose slots read `textures`. A color slot's factor
@@ -378,7 +383,7 @@ impl MaterialGpu {
             transmission_dispersion_abbe_number: m.transmission_dispersion_abbe_number,
             back: 0,
             lobes: 0,
-            _pad: 0,
+            picked_light: 0.0,
             surface_slots: [0; 2],
             shared_slots: [0; 2],
             data: 0,
@@ -402,6 +407,10 @@ pub(crate) struct MaterialTable {
     features: Mutex<MaterialFeatures>,
     /// What each record gives the hit records of the runs that show it (`hit_key`).
     hit_keys: Mutex<HashMap<u32, [u32; 4]>>,
+    /// What each record brings to the hits of one that picks it.
+    shown: Mutex<HashMap<u32, Shown>>,
+    /// Which materials' surfaces pick which. Locked before the others.
+    picks: Mutex<Picks>,
     /// Counts the records whose `hit_key` changed: a hit table written before then is rewritten
     /// whole.
     hit_epoch: AtomicU64,
@@ -411,35 +420,117 @@ pub(crate) struct MaterialTable {
     fronts: Mutex<HashMap<u32, HashSet<u32>>>,
 }
 
+/// The materials that linked surfaces show at hits on others ([`MaterialWriter::set_picks`]).
+#[derive(Default)]
+struct Picks {
+    /// By material whose linked type picks: the record it was given and the materials it may pick.
+    of: HashMap<u32, (MaterialGpu, Vec<MaterialId>)>,
+    /// By material that may be picked, those whose surfaces may.
+    by: HashMap<u32, BTreeSet<u32>>,
+}
+
+impl Picks {
+    /// Material `id` holds `m`, whose surface may pick `picks`.
+    fn set(&mut self, id: MaterialId, m: &MaterialGpu, picks: Vec<MaterialId>) {
+        self.unset(id);
+        for p in &picks {
+            self.by.entry(p.0).or_default().insert(id.0);
+        }
+        self.of.insert(id.0, (*m, picks));
+    }
+
+    /// Material `id` is of no type that picks.
+    fn unset(&mut self, id: MaterialId) {
+        for p in self
+            .of
+            .remove(&id.0)
+            .into_iter()
+            .flat_map(|(_, picks)| picks)
+        {
+            if let Some(by) = self.by.get_mut(&p.0) {
+                by.remove(&id.0);
+                if by.is_empty() {
+                    self.by.remove(&p.0);
+                }
+            }
+        }
+    }
+
+    /// Material `id` is gone: it picks none, and none picks it.
+    fn free(&mut self, id: MaterialId) {
+        self.unset(id);
+        for by in self.by.remove(&id.0).into_iter().flatten() {
+            let (_, picks) = self.of.get_mut(&by).expect("a material that picks");
+            picks.retain(|p| *p != id);
+        }
+    }
+}
+
+/// What materials bring to the hits of one whose surface picks them.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Shown {
+    /// `weight_lobes`.
+    lobes: u32,
+    /// The luminance of the brightest's emission, nits.
+    light: f32,
+    dielectric: bool,
+}
+
+impl Shown {
+    fn of(m: &MaterialGpu) -> Self {
+        Self {
+            lobes: weight_lobes(m),
+            light: if m.flags & material_flags::EMISSIVE != 0 {
+                let color = m
+                    .emission_color
+                    .map(|c| f64::from(c * m.emission_luminance).max(0.0));
+                orr_color::luminance(color) as f32
+            } else {
+                0.0
+            },
+            dielectric: m.flags & material_flags::DIELECTRIC != 0,
+        }
+    }
+
+    /// What these and `other` bring.
+    fn with(self, other: Self) -> Self {
+        Self {
+            lobes: self.lobes | other.lobes,
+            light: self.light.max(other.light),
+            dielectric: self.dielectric || other.dielectric,
+        }
+    }
+}
+
 /// What `orr_scene.runs`' `hit_data` and `sbt.slang`'s pin read of a record: the flags they test,
-/// its back, its linked surface id and the lobes that `HIT_LOBED` and `HIT_EMITS` name.
+/// its back, its linked surface id and the lobes that `HIT_LOBED`, `HIT_EMITS` and `HIT_UNLIT` name.
 fn hit_key(m: &MaterialGpu) -> [u32; 4] {
     use {material_flags as f, material_lobes as l};
-    let flags = f::ALPHA_TESTED
-        | f::THIN_WALLED
-        | f::DIELECTRIC
-        | f::PRESENCE
-        | f::HAS_BACK
-        | f::UNLIT
-        | f::HAIR;
+    let flags =
+        f::ALPHA_TESTED | f::THIN_WALLED | f::DIELECTRIC | f::PRESENCE | f::HAS_BACK | f::HAIR;
     [
         m.flags & flags,
         m.back,
         m.surface,
-        m.lobes & (l::RICH | l::EMISSION),
+        m.lobes & (l::RICH | l::EMISSION | l::UNLIT),
     ]
 }
 
 /// Whether pixels of `m` may use the extended G-buffer targets: by its record where the
 /// standard surface shades it, and by the lobes its linked surface type declares among
-/// `declares`.
-pub(crate) fn needs_extended(m: &MaterialGpu, declares: &[u32]) -> bool {
+/// `declares` and those of what it may pick, `picked`.
+pub(crate) fn needs_extended(m: &MaterialGpu, declares: &[u32], picked: u32) -> bool {
     use {material_flags as f, material_lobes as l};
-    let declared = declared_lobes(declares, m.surface);
-    let subsurface = m.subsurface_weight > 0.0 || declared & l::SUBSURFACE != 0;
+    let picked = if always_shades(declares, m.surface) {
+        0
+    } else {
+        picked
+    };
+    let linked = declared_lobes(declares, m.surface) | picked;
+    let subsurface = m.subsurface_weight > 0.0 || linked & l::SUBSURFACE != 0;
     let thin_sss = m.flags & f::THIN_WALLED != 0 && subsurface;
     let lobes = f::SUBSURFACE | f::COAT | f::FUZZ | f::THIN_FILM | f::ANISOTROPY;
-    thin_sss || m.flags & lobes != 0 || declared & (l::RICH | l::ANISOTROPY) != 0
+    thin_sss || m.flags & lobes != 0 || linked & (l::RICH | l::ANISOTROPY) != 0
 }
 
 /// What the linked type of surface id `surface` declares among `declares`, the types' by id
@@ -470,10 +561,10 @@ fn declared_lobes(declares: &[u32], surface: u32) -> u32 {
     .fold(0, |lobes, (_, lobe)| lobes | lobe)
 }
 
-/// `MaterialGpu::lobes` of record `m`: the lobes its weights give it where the standard surface
-/// shades it ([`shown_lobes`]), and those its linked type declares.
-pub(crate) fn record_lobes(m: &MaterialGpu, declares: &[u32]) -> u32 {
-    shown_lobes(m, declares) | declared_lobes(declares, m.surface)
+/// `MaterialGpu::lobes` of record `m`: the lobes it has where the standard surface shades it
+/// ([`shown_lobes`]), and those its linked type declares.
+pub(crate) fn record_lobes(m: &MaterialGpu, declares: &[u32], picked: u32) -> u32 {
+    shown_lobes(m, declares, picked) | declared_lobes(declares, m.surface)
 }
 
 /// Whether surface id `surface` names a linked type among `declares`, the types' by id from 1.
@@ -483,14 +574,46 @@ pub(crate) fn linked_type(declares: &[u32], surface: u32) -> bool {
         .is_some_and(|i| i < declares.len())
 }
 
-/// The lobes record `m`'s own weights give it that a hit may show: where the standard surface
-/// shades the hit, which a linked type that shades every hit itself (`always_shades`) never
-/// leaves it.
-pub(crate) fn shown_lobes(m: &MaterialGpu, declares: &[u32]) -> u32 {
-    use {material_flags as f, material_lobes as l, orr_shaders::surface_declares as d};
-    if declared(declares, m.surface) & d::ALWAYS_SHADES != 0 {
+/// Whether the linked type of surface id `surface` picks what its hits show.
+fn type_picks(declares: &[u32], surface: u32) -> bool {
+    declared(declares, surface) & orr_shaders::surface_declares::PICK != 0
+}
+
+/// `m` with what the table says of its surface, which may pick what brings `picked`.
+fn told(m: &MaterialGpu, declares: &[u32], picked: Shown) -> MaterialGpu {
+    let picks = type_picks(declares, m.surface);
+    let flag = if picks { material_flags::PICKS } else { 0 };
+    let lobes = record_lobes(m, declares, picked.lobes);
+    MaterialGpu {
+        flags: m.flags & !material_flags::PICKS | flag,
+        lobes,
+        picked_light: if picks && lobes & material_lobes::EMISSION != 0 {
+            Shown::of(m).with(picked).light
+        } else {
+            0.0
+        },
+        ..*m
+    }
+}
+
+/// Whether the linked type of surface id `surface` shades every hit itself.
+fn always_shades(declares: &[u32], surface: u32) -> bool {
+    declared(declares, surface) & orr_shaders::surface_declares::ALWAYS_SHADES != 0
+}
+
+/// The lobes that record `m`'s own weights and `picked`, those of the materials its surface may
+/// pick, give a hit: where the standard surface shades it, which a linked type that shades every
+/// hit itself (`always_shades`) never leaves it.
+pub(crate) fn shown_lobes(m: &MaterialGpu, declares: &[u32], picked: u32) -> u32 {
+    if always_shades(declares, m.surface) {
         return 0;
     }
+    weight_lobes(m) | picked
+}
+
+/// The lobes the standard surface gives a hit on record `m`.
+fn weight_lobes(m: &MaterialGpu) -> u32 {
+    use {material_flags as f, material_lobes as l};
     [
         (m.transmission_weight > 0.0, l::TRANSMISSION),
         (m.subsurface_weight > 0.0, l::SUBSURFACE),
@@ -499,6 +622,7 @@ pub(crate) fn shown_lobes(m: &MaterialGpu, declares: &[u32]) -> u32 {
         (m.thin_film_weight > 0.0, l::THIN_FILM),
         (m.emission_luminance != 0.0, l::EMISSION),
         (m.flags & f::ANISOTROPY != 0, l::ANISOTROPY),
+        (m.flags & f::UNLIT != 0, l::UNLIT),
     ]
     .into_iter()
     .filter(|(on, _)| *on)
@@ -529,27 +653,39 @@ impl MaterialTable {
             )?,
             features: Mutex::new(MaterialFeatures::default()),
             hit_keys: Mutex::new(HashMap::new()),
+            shown: Mutex::new(HashMap::new()),
+            picks: Mutex::new(Picks::default()),
             hit_epoch: AtomicU64::new(0),
         })
     }
 
-    /// `m` as the table stores it: pointing at the texture stream table, with the lobes its
-    /// surface may show.
-    pub(crate) fn record(&self, m: &MaterialGpu) -> MaterialGpu {
+    /// `m` as the table stores it: pointing at the texture stream table, with what its surface may
+    /// show where it may pick what brings `picked`.
+    fn record(&self, m: &MaterialGpu, picked: Shown) -> MaterialGpu {
         let [surface_slots, shared_slots] = m.read_slots();
         MaterialGpu {
             texture_streams: self.streams.gpu(),
-            lobes: record_lobes(m, self.declares),
             surface_slots,
             shared_slots,
-            ..*m
+            ..told(m, self.declares, picked)
         }
+    }
+
+    /// The record of a new material `id` holding `m`, which picks no other yet.
+    pub(crate) fn mount(&self, id: MaterialId, m: &MaterialGpu) -> Result<MaterialGpu> {
+        let record = self.record(m, Shown::default());
+        self.check_sides(id, &record)?;
+        if type_picks(self.declares, m.surface) {
+            self.picks.lock().unwrap().set(id, m, vec![]);
+        }
+        self.note(id, &record, 0);
+        Ok(record)
     }
 
     /// Fails where `m` as material `id` would share a triangle with a material of another
     /// surface id that neither linked type declares ([`sides`]): as the front of its back, or
     /// as the back of the materials that name it.
-    pub(crate) fn check_sides(&self, id: MaterialId, m: &MaterialGpu) -> Result<()> {
+    fn check_sides(&self, id: MaterialId, m: &MaterialGpu) -> Result<()> {
         use material_flags as f;
         let keys = self.hit_keys.lock().unwrap();
         if m.flags & f::HAS_BACK != 0 {
@@ -596,13 +732,14 @@ impl MaterialTable {
         }
     }
 
-    /// Records what material `id` now holds: `m`, as [`Self::record`] gave it and
+    /// Records what material `id` now holds: `m`, as [`Self::record`] gave it for `picked` and
     /// [`Self::check_sides`] passed it.
-    pub(crate) fn note(&self, id: MaterialId, m: &MaterialGpu) {
+    fn note(&self, id: MaterialId, m: &MaterialGpu, picked: u32) {
         self.features
             .lock()
             .unwrap()
-            .set(id.0, SceneFeatures::of_material(m, self.declares));
+            .set(id.0, SceneFeatures::of_material(m, self.declares, picked));
+        self.shown.lock().unwrap().insert(id.0, Shown::of(m));
         let key = hit_key(m);
         let was = self.hit_keys.lock().unwrap().insert(id.0, key);
         let back = |k: [u32; 4]| (k[0] & material_flags::HAS_BACK != 0).then_some(k[1]);
@@ -644,7 +781,11 @@ impl MaterialTable {
 
     /// Returns `id` for reuse; its record stays until a new material overwrites it.
     pub(crate) fn free(&self, id: MaterialId) {
+        // Held until nothing says the material is there, so that none comes to pick it.
+        let mut picks = self.picks.lock().unwrap();
+        picks.free(id);
         self.features.lock().unwrap().free(id.0);
+        self.shown.lock().unwrap().remove(&id.0);
         let was = self.hit_keys.lock().unwrap().remove(&id.0);
         let back = |k: [u32; 4]| (k[0] & material_flags::HAS_BACK != 0).then_some(k[1]);
         self.note_back(id.0, was.and_then(back), None);
@@ -672,27 +813,121 @@ impl MaterialWriter<'_> {
         Ok(id)
     }
 
-    /// Replaces material `id` from this frame on. Its triangles stay as opaque or
-    /// micromapped in traversal as their mount cooked them: coverage that changes at run time
-    /// goes through a linked surface's `coverage`. A tessellated entry's `displacement_reach` must
-    /// cover what its materials displace as updated.
+    /// Replaces material `id` from this frame on. Its triangles stay as opaque or micromapped in
+    /// traversal as their mount cooked them: coverage that changes at run time goes through a
+    /// linked surface's `coverage`. A tessellated entry's `displacement_reach` must cover what its
+    /// materials displace as updated. While its linked type picks what hits show (`ISurface.pick`)
+    /// it may pick what [`set_picks`](Self::set_picks) last named.
+    ///
+    /// Fails, changing nothing, where a dielectric could then show at hits on a material that is
+    /// none, as one of those it may pick or as one that may pick it.
     pub fn update(&mut self, id: MaterialId, m: &MaterialGpu) -> Result<()> {
         assert!(
             id.0 < self.table.table.capacity(),
             "{id:?} is outside the material table"
         );
-        let record = self.table.record(m);
+        let mut all = self.table.picks.lock().unwrap();
+        let picks = all.of.get(&id.0).map_or(vec![], |(_, picks)| picks.clone());
+        self.replace(&mut all, id, m, picks)
+    }
+
+    /// The materials that the linked surface of material `id` may have hits show in its place
+    /// (`ISurface.pick`), in place of those named before. They may change afterwards.
+    ///
+    /// Fails where `id` is of no linked type that picks, where one of `picks` is no material, and
+    /// where one is a dielectric and `id` is none.
+    pub fn set_picks(&mut self, id: MaterialId, picks: &[MaterialId]) -> Result<()> {
+        let mut all = self.table.picks.lock().unwrap();
+        let Some((m, _)) = all.of.get(&id.0) else {
+            return Err(crate::Error::UndeclaredPick(id));
+        };
+        let m = *m;
+        let others = picks.iter().copied().filter(|&p| p != id).collect();
+        self.replace(&mut all, id, &m, others)
+    }
+
+    fn replace(
+        &self,
+        all: &mut Picks,
+        id: MaterialId,
+        m: &MaterialGpu,
+        picks: Vec<MaterialId>,
+    ) -> Result<()> {
+        let may_pick = type_picks(self.table.declares, m.surface);
+        let picks = if may_pick { picks } else { vec![] };
+        let now = Shown::of(m);
+        let was = self.table.shown.lock().unwrap().get(&id.0).copied();
+        // All that can fail comes before anything changes.
+        let mut ready = vec![self.prepare(id, m, &picks, (id, now))?];
+        if was != Some(now) {
+            // Those that may pick it show what it does.
+            for &by in all.by.get(&id.0).into_iter().flatten() {
+                let (m, picks) = &all.of[&by];
+                ready.push(self.prepare(MaterialId(by), m, picks, (id, now))?);
+            }
+        }
+        if may_pick {
+            all.set(id, m, picks);
+        } else {
+            all.unset(id);
+        }
+        for p in ready {
+            self.commit(&p);
+        }
+        Ok(())
+    }
+
+    /// The record of `m` as material `id`, whose surface may pick `picks`, where material `new.0`
+    /// is about to show `new.1`.
+    fn prepare(
+        &self,
+        id: MaterialId,
+        m: &MaterialGpu,
+        picks: &[MaterialId],
+        new: (MaterialId, Shown),
+    ) -> Result<Prepared> {
+        let mut all = Shown::default();
+        for &picked in picks {
+            let shown = if picked == new.0 {
+                new.1
+            } else {
+                let there = self.table.shown.lock().unwrap().get(&picked.0).copied();
+                there.ok_or(crate::Error::UnknownMaterial(picked))?
+            };
+            if shown.dielectric && !Shown::of(m).dielectric {
+                return Err(crate::Error::PickedDielectric { by: id, picked });
+            }
+            all = all.with(shown);
+        }
+        let record = self.table.record(m, all);
         self.table.check_sides(id, &record)?;
         let src = self.window.put(self.device, &record)?;
-        self.table.note(id, &record);
-        let dst = self.table.table.entry(id.0);
+        Ok(Prepared {
+            id,
+            record,
+            picked: all.lobes,
+            src,
+        })
+    }
+
+    fn commit(&self, p: &Prepared) {
+        self.table.note(p.id, &p.record, p.picked);
+        let dst = self.table.table.entry(p.id.0);
         let seq = self.seq.fetch_add(1, Ordering::Relaxed);
         self.records
             .lock()
             .unwrap()
-            .push(Record::values(seq, dst, src, 1));
-        Ok(())
+            .push(Record::values(seq, dst, p.src, 1));
     }
+}
+
+/// A material's record in the frame's upload window, not yet the material's.
+struct Prepared {
+    id: MaterialId,
+    record: MaterialGpu,
+    /// The lobes of what its surface may pick.
+    picked: u32,
+    src: GpuPtr<MaterialGpu>,
 }
 
 #[cfg(test)]
@@ -705,19 +940,26 @@ mod tests {
     #[test]
     fn a_linked_record_shows_what_its_type_declares() {
         use orr_shaders::surface_declares as d;
-        use {SceneFeatures as F, material_flags as f};
+        use {SceneFeatures as F, material_flags as f, material_lobes as l};
         let declares = [
             0,
             d::SUBSURFACE | d::EMISSION,
             d::OTHER_SIDE | d::ALWAYS_SHADES,
+            d::PICK,
+            d::PICK | d::ALWAYS_SHADES,
         ];
-        let features = |surface: u32, edit: fn(&mut MaterialGpu)| {
+        let picking = |surface: u32, picked: u32, edit: fn(&mut MaterialGpu)| {
             let mut m: MaterialGpu = Zeroable::zeroed();
             m.surface = surface;
             edit(&mut m);
-            m.lobes = record_lobes(&m, &declares);
-            F::of_material(&m, &declares)
+            let shown = Shown {
+                lobes: picked,
+                light: if picked & l::EMISSION != 0 { 9.0 } else { 0.0 },
+                dielectric: false,
+            };
+            F::of_material(&told(&m, &declares, shown), &declares, picked)
         };
+        let features = |surface, edit| picking(surface, 0, edit);
         // A linked type may read the vertex color stream itself.
         let linked = F::LINKED_SURFACES | F::VERTEX_COLORS;
         assert_eq!(features(1, |_| {}), linked);
@@ -726,7 +968,21 @@ mod tests {
             features(1, |m| m.coat_weight = 0.5),
             linked | F::COAT | F::LINKED_LOBE_FACTORS
         );
+        // So it does those of the materials it may pick.
+        let picks = linked | F::PICKS;
+        assert_eq!(features(4, |_| {}), picks);
+        assert_eq!(
+            picking(4, l::COAT, |_| {}),
+            picks | F::COAT | F::LINKED_LOBE_FACTORS | F::EXTENDED
+        );
+        assert_eq!(picking(5, l::COAT, |_| {}), picks);
+        let lit = picks | F::PICKED_LIGHT | F::EMISSIVE;
+        assert_eq!(
+            picking(4, l::EMISSION, |_| {}),
+            lit | F::LINKED_EMISSION_FACTORS
+        );
         // One that shades every hit itself never does.
+        assert_eq!(picking(5, l::EMISSION, |_| {}), picks);
         assert_eq!(features(3, |m| m.coat_weight = 0.5), linked);
         assert_eq!(features(3, |m| m.emission_luminance = 2.0), linked);
         assert_eq!(
@@ -737,9 +993,9 @@ mod tests {
             features(2, |m| m.flags = f::THIN_WALLED),
             linked | F::SUBSURFACE | F::EMISSIVE | F::EXTENDED
         );
-        assert_eq!(features(4, |_| {}), linked, "an id nothing links");
+        assert_eq!(features(6, |_| {}), linked, "an id nothing links");
         assert_eq!(
-            features(4, |m| m.coat_weight = 0.5),
+            features(6, |m| m.coat_weight = 0.5),
             linked | F::COAT | F::LOBE_FACTORS,
             "an id nothing links is the standard's"
         );
@@ -751,6 +1007,24 @@ mod tests {
             sides(&declares, 0, 7),
             "an id nothing links is the standard's"
         );
+    }
+
+    /// A material that is gone picks none and is picked by none, whatever takes its id.
+    #[test]
+    fn picks_follow_the_materials_that_are_there() {
+        let m: MaterialGpu = Zeroable::zeroed();
+        let [a, b, c, d] = [0, 1, 2, 3].map(MaterialId);
+        let mut picks = Picks::default();
+        picks.set(a, &m, vec![c, d]);
+        picks.set(b, &m, vec![c]);
+        assert_eq!(picks.by[&c.0], BTreeSet::from([a.0, b.0]));
+        picks.free(c);
+        assert!(!picks.by.contains_key(&c.0) && picks.of[&b.0].1.is_empty());
+        assert_eq!(picks.of[&a.0].1, [d]);
+        picks.set(a, &m, vec![b]);
+        assert!(!picks.by.contains_key(&d.0));
+        picks.free(a);
+        assert!(!picks.of.contains_key(&a.0) && picks.by.is_empty());
     }
 
     #[test]

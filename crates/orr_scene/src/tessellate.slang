@@ -1062,6 +1062,8 @@ void dice_vertex(PatchItem item, uint3 wi, uint v)
     }
     d.positions[v] = x;
     d.attrs[v] = producer_attributes(nd, base.uv[0]);
+    if (d.displaced_words != nullptr)
+        d.displaced_words[v] = to.words;
     if (d.uv1 != nullptr)
         d.uv1[v] = base.uv[1];
     if (d.colors != nullptr)

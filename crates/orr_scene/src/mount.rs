@@ -5497,9 +5497,7 @@ impl Mounts {
             records[i].flags |= material_flags::HAS_BACK;
         }
         for (m, &mid) in records.iter().zip(&material_ids) {
-            let record = w.materials.record(m);
-            w.materials.check_sides(mid, &record)?;
-            w.materials.note(mid, &record);
+            let record = w.materials.mount(mid, m)?;
             w.put(w.materials.table.entry(mid.0), &[record])?;
         }
         // Every id first, as a mesh's elements name their shape meshes'.

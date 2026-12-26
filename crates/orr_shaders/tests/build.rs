@@ -905,6 +905,7 @@ const SURFACE: &str = "module surface;\n\
     public struct AnisotropyLobe { float weight; }\n\
     public interface ISurface {\n\
         static bool surface(SurfaceInput i, out PlainSurface s, out float d) { s = PlainSurface(); d = 0; return false; }\n\
+        static void pick(inout SurfaceInput i, inout float4 own, bool report) {}\n\
         static void adjust(SurfaceInput i, inout PlainSurface s, inout float d) {}\n\
         static bool coverage(SurfaceInput i, out float c) { c = 0; return false; }\n\
         static void feedback(SurfaceInput i) {}\n\

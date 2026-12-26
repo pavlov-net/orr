@@ -365,6 +365,22 @@ pub enum Error {
         /// Its back.
         back: MaterialId,
     },
+    /// The material's surface was given others to pick, and its linked surface type has no
+    /// `ISurface.pick`, or it does not exist.
+    #[error("{0:?} is of no linked surface type that picks materials")]
+    UndeclaredPick(MaterialId),
+    /// The material table did not hand the material id out, or it was freed.
+    #[error("{0:?} does not exist")]
+    UnknownMaterial(MaterialId),
+    /// A linked surface would show a dielectric at hits on a material that is none, which let no
+    /// light through.
+    #[error("{by:?} may pick {picked:?}, a dielectric, and is none itself")]
+    PickedDielectric {
+        /// The material whose surface picks.
+        by: MaterialId,
+        /// The dielectric.
+        picked: MaterialId,
+    },
     /// A page hangs from an entry of a transform group that is not a page's.
     #[error("{0:?} holds no palette entry {1}")]
     NoFrameJoint(TransformGroupId, u32),

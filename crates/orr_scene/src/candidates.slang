@@ -429,15 +429,6 @@ public float3 point_shadow(SceneRoot* s, uint instance_index, uint v, float3 o, 
     return float3(1.0 - point_opacity(s, entry, v, q));
 }
 
-// A point's opacity at place `q` of its disc (`point_look`).
-float point_opacity(SceneRoot* s, uint entry, uint v, float2 q)
-{
-    float3 emission;
-    float opacity;
-    point_look(s, entry, v, q, emission, opacity);
-    return opacity;
-}
-
 // A shadow ray's any-hit at point `v` of the point entry of PTLAS instance `instance`, which its
 // intersection (`point_box`) met at place `q` of its disc, the shadow's state in `payload`.
 public uint point_any_hit(SceneRoot* s, inout uint4 payload, uint instance, uint v, float2 q)

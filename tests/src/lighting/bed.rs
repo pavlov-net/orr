@@ -35,11 +35,11 @@ use orr_scene::testing::{mount_pending, renderer_desc};
 use orr_scene::{
     BoundTexture, ClusterTopology, Decal, DecalChannels, FocusPoint, FrameDesc, FrameTime,
     GroupKind, GroupWriter, HitGroups, HitTableWriter, InstanceFlags, InstancesDesc, Lens,
-    LoadState, MaterialGpu, MaterialId, MediumProxy, MediumProxyId, ModelId, MountId, Opacity,
-    PackSource, ProducerDesc, ProducerId, ProducerUpdate, Projection, RasterView, RendererDesc,
-    SceneCompute, SceneDesc, SceneId, SceneRoot, SceneWriter, Scenes, SkinStateGpu, SkinnedDesc,
-    SlotStateGpu, SplatField, SplatsDesc, TextureFilter, TransformGroupDesc, TransformGroupId,
-    Urgency, ViewArena, ViewDesc, ViewHistoryId, VolumeRef, material_flags,
+    LoadState, MaterialGpu, MaterialId, MaterialWriter, MediumProxy, MediumProxyId, ModelId,
+    MountId, Opacity, PackSource, ProducerDesc, ProducerId, ProducerUpdate, Projection, RasterView,
+    RendererDesc, SceneCompute, SceneDesc, SceneId, SceneRoot, SceneWriter, Scenes, SkinStateGpu,
+    SkinnedDesc, SlotStateGpu, SplatField, SplatsDesc, TextureFilter, TransformGroupDesc,
+    TransformGroupId, Urgency, ViewArena, ViewDesc, ViewHistoryId, VolumeRef, material_flags,
 };
 use orr_scene::{DirectionalLight, DiscProfile, DomeGpu, Light, LightId};
 use orr_shaders::bytemuck::Zeroable;
@@ -229,7 +229,7 @@ pub struct ParticleLook {
 /// What the bed's particle entry emits per [`Particle`]: a square facing the eye, `size` its half
 /// edge, or a point, `size` its radius.
 #[derive(Clone, Copy)]
-enum Emit<'a> {
+pub enum Emit<'a> {
     Quads(&'a [Particle]),
     Points(&'a [Particle]),
 }
@@ -2951,7 +2951,13 @@ impl Bed {
         if matches!(opacity, Opacity::Particle | Opacity::Smoke) {
             m.flags |= material_flags::PRESENCE;
         }
-        self.set_quads(emit, m, None, Affine3::IDENTITY, color, opacity);
+        self.set_quads(
+            emit,
+            |w| w.create(&m).unwrap(),
+            Affine3::IDENTITY,
+            color,
+            opacity,
+        );
     }
 
     /// As [`Self::set_particles`], but opaque squares showing `front` on their front and `back`
@@ -2963,11 +2969,14 @@ impl Bed {
         back: ParticleLook,
         transform: Affine3,
     ) {
-        let (front, back) = (particle_material(&front), particle_material(&back));
+        let (mut front, back) = (particle_material(&front), particle_material(&back));
         self.set_quads(
             Emit::Quads(particles),
-            front,
-            Some(back),
+            |w| {
+                front.back = w.create(&back).unwrap().0;
+                front.flags |= material_flags::HAS_BACK;
+                w.create(&front).unwrap()
+            },
             transform,
             None,
             Opacity::Opaque,
@@ -2988,8 +2997,7 @@ impl Bed {
         m.flags = material_flags::DOUBLE_SIDED | material_flags::CASTER;
         self.set_quads(
             Emit::Quads(particles),
-            m,
-            None,
+            |w| w.create(&m).unwrap(),
             transform,
             None,
             Opacity::Opaque,
@@ -3013,6 +3021,24 @@ impl Bed {
             )
             .unwrap();
         });
+    }
+
+    /// Runs one frame of no view in which `write` changes the materials.
+    pub fn write_materials<T>(&mut self, write: impl FnOnce(&mut MaterialWriter<'_>) -> T) -> T {
+        self.frame += 1;
+        let list = [self.scene];
+        let f = self
+            .scenes
+            .begin_frame(&FrameDesc {
+                time: time(self.frame),
+                scenes: &list,
+                low_latency: None,
+            })
+            .unwrap();
+        let written = write(&mut f.materials());
+        let point = f.end(&[]).unwrap();
+        render().wait_while_completing(point, patience()).unwrap();
+        written
     }
 
     /// Clears the bed's particle entry from the next frame on.
@@ -3113,11 +3139,10 @@ impl Bed {
         (root.producer_capacity, root.emissive_capacity)
     }
 
-    fn set_quads(
+    pub fn set_quads(
         &mut self,
         emit: Emit<'_>,
-        mut m: MaterialGpu,
-        back: Option<MaterialGpu>,
+        material: impl FnOnce(&mut MaterialWriter<'_>) -> MaterialId,
         transform: Affine3,
         color: Option<[f32; 4]>,
         opacity: Opacity,
@@ -3132,11 +3157,7 @@ impl Bed {
                 low_latency: None,
             })
             .unwrap();
-        if let Some(b) = back {
-            m.back = f.materials().create(&b).unwrap().0;
-            m.flags |= material_flags::HAS_BACK;
-        }
-        let material = f.materials().create(&m).unwrap();
+        let material = material(&mut f.materials());
         let (Emit::Quads(particles) | Emit::Points(particles)) = emit;
         let count = particles.len() as u32;
         let topology = [ClusterTopology {
@@ -3781,6 +3802,19 @@ pub fn mean_where(a: &Accumulated, keep: impl Fn(&[f32; 4]) -> bool) -> [f64; 3]
 /// Mean rgb over the pixels a surface or layer was drawn on.
 pub fn surface_mean(a: &Accumulated) -> [f64; 3] {
     mean_where(a, |p| p[3] > 0.5)
+}
+
+/// The mean of the image's bottom 16 rows: the floor in front of the eye.
+pub fn floor_mean(a: &Accumulated) -> [f64; 3] {
+    let [w, h] = EXTENT;
+    let rows = &a.mean[((h - 16) * w) as usize..];
+    let mut sum = [0.0f64; 3];
+    for p in rows {
+        for c in 0..3 {
+            sum[c] += f64::from(p[c]);
+        }
+    }
+    sum.map(|s| s / rows.len() as f64)
 }
 
 /// Mean rgb over the whole image.

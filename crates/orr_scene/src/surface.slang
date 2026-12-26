@@ -80,10 +80,39 @@ public struct HitContext
     float cone_width;   ///< m: the ray cone's width at the hit
     float cone_spread;  ///< rad: the ray cone's spread angle
     float2 tap;         ///< the hit's `UvFootprint.tap`: negative x for hardware filtering
+    float chance;       ///< a uniform number for `ISurface.pick` alone, from 0 to 1; negative where every look at the point has to pick alike
     bool feedback;      ///< the hit reports the texture levels it reads (`FeedbackSurface`, `CoverageFeedback`)
     /// HIT_THROUGH's: the light the hit emits is weighed against light sampling's, as the hit of a
     /// ray drawn from a lobe that light sampling serves too (`filtered_emission`).
     bool weighed;
+}
+
+/// The tangent frames a hit has to offer, one for each uv set a material's may follow.
+public struct HitFrames
+{
+    float4 mesh;          ///< the mesh's own tangent, as `SurfaceInput.tangent`
+    float4 uv0;           ///< the tangent along uv set 0
+    float4 uv1;           ///< the tangent along uv set 1
+    float3 mesh_normal;   ///< `SurfaceInput.frame_normal` of the frame of `mesh`
+    uint mesh_sets;       ///< bit s: a frame that follows set s (`MaterialGpu.tangent_set`) is the mesh's
+
+    /// The frame that follows `set` where the vertex normal is `n`.
+    void following(uint set, float3 n, out float3 normal, out float4 tangent)
+    {
+        bool own = ((mesh_sets >> set) & 1) != 0;
+        normal = own ? mesh_normal : n;
+        tangent = own ? mesh : set == 1 ? uv1 : uv0;
+    }
+}
+
+/// The frames of a hit whose tangent is `tangent` at normal `n` whatever uv set a material follows.
+public HitFrames one_frame(float3 n, float4 tangent)
+{
+    HitFrames f = {};
+    f.mesh = tangent;
+    f.mesh_normal = n;
+    f.mesh_sets = 7;
+    return f;
 }
 
 /// Everything a surface knows about its hit. Directions and normals are unit vectors in
@@ -92,10 +121,10 @@ public struct SurfaceInput
 {
     HitContext context;        ///< what the hit is shaded for
     uint instance;           ///< instance slot or producer entry
-    uint cluster;            ///< mesh cluster index; NO_CLUSTER on a drawn triangle
+    uint cluster;            ///< mesh cluster index; NO_CLUSTER on a drawn triangle and a point
     uint part;                 ///< the mesh part
     uint element;            ///< the element of the copy's mesh that places the cluster, whose `cluster` is then its shape mesh's; NO_ELEMENT for others
-    uint primitive;          ///< triangle in the cluster
+    uint primitive;          ///< triangle in the cluster; of a point entry, the point
     float2 barycentrics;     ///< weights of corners 1 and 2
     float4 vertex_color;     ///< the mesh's color stream here; 1 without one, or where no material or linked surface reads one
     uint user_tag;           ///< the copy's or entry's
@@ -110,6 +139,7 @@ public struct SurfaceInput
     float4 tangent;          ///< xyz as interpolated, not always unit; w bitangent sign
     float3 coat_frame_normal; ///< `frame_normal` of the frame the coat follows
     float4 coat_tangent;     ///< `tangent` of the frame the coat follows
+    HitFrames frames;        ///< of a material that may pick others, what `show` takes theirs from
     float3 object_position;    ///< object space
     float3 object_normal;      ///< object space, unit
     float3x3 object_to_render; ///< the instance's linear transform
@@ -117,18 +147,40 @@ public struct SurfaceInput
     int3 cell;               ///< world position as cell and offset in the cell
     float3 offset;             ///< m, with `cell`
     float3 view_direction;   ///< from the eye toward the hit
+    float3 point_center;     ///< with `on_point`, the point's center in object space, where `pick` is asked
     float3 strand;           ///< on a strand, along it from its root to its tip, as long as its radius here, m; zero elsewhere
     /// The origin of the ray and the distance along it, of a ray tracing pipeline's candidate
     /// whose coverage reads them (COVERAGE_RAY); zero elsewhere.
     float3 ray_origin;
     float ray_distance;      ///< with `ray_origin`
     SceneRoot* scene;        ///< the scene
-    ViewConstants* view;     ///< the view
+    ViewConstants* view;     ///< the view; null where light sampling asks
     uint64_t data;           ///< the material's consumer data, else the scene's
     /// Last: Apple's Metal compiler (macOS 27.2) fails to lower the three-byte copy it makes of
     /// the padding after these between the float3s, which kills the compiler service.
     bool back_face;          // the ray met the triangle's back
     bool swapped;            ///< `material` is the section material's back
+    bool on_point;           ///< the hit is on point `primitive` of a point entry
+
+    /// Has the hit show material `id`, in the frames its maps follow (`ISurface.pick`).
+    [mutating]
+    void show(uint id)
+    {
+        material = id;
+        MaterialGpu* m = scene.materials + id;
+        frames.following(m.tangent_set, normal, frame_normal, tangent);
+        frames.following(m.coat_tangent_set, normal, coat_frame_normal, coat_tangent);
+    }
+}
+
+/// The world cell and the offset in it of the point `relative` from `cell` + `offset`.
+public void world_cell(int3 cell, float3 offset, float3 relative, uint cell_log2, out int3 out_cell, out float3 out_offset)
+{
+    float size = float(1u << cell_log2);
+    float3 o = offset + relative;
+    float3 cells = floor(o / size);
+    out_cell = cell + int3(cells);
+    out_offset = o - cells * size;
 }
 
 /// What a coverage reads of its candidate's input beside the scene, the view, the ray's direction
@@ -155,7 +207,7 @@ public struct PlainSurface
     float diffuse_roughness;  ///< as `BsdfParams.diffuse_roughness`
     float3 normal;           ///< unit shading normal, toward the viewer's side
     float3 geometric_normal; ///< unit, on the shading normal's side
-    float4 own;              ///< the type's own, from its `surface` or `adjust` to its lobe methods at the hit
+    float4 own;              ///< the type's own, from its `surface`, `pick` or `adjust` to its lobe methods at the hit
 }
 
 /// The parameters of each further lobe, as `BsdfParams` documents them.
@@ -222,16 +274,41 @@ public struct AnisotropyLobe
 /// holds one copy of the standard surface per site however many types link (`Surfaces`), so a
 /// type that leaves shading to it and adjusts the result costs its own code alone, where one
 /// that computes the standard surface itself adds a whole copy at every site of every kernel.
-/// Light sampling draws an emitter's points by its material's emission (`surface_emission`),
-/// whatever a linked surface makes of it.
+/// Light sampling draws an emitter's points by the emission of the material each shows (`pick`,
+/// `surface_emission`), whatever else a linked surface makes of it.
 ///
 /// A type declares what its materials may show by the methods it has. One with a lobe method
 /// (`transmission` to `anisotropy`) may show that lobe, and the build counts its materials for
-/// it; one without shows the lobe only where the standard surface shades a hit and the
-/// material's record has it. The build calls a lobe method only on the types whose source
-/// declares it, so no type shows a lobe the host does not know of.
+/// it; one without shows the lobe only where the standard surface shades a hit and the record of
+/// its material, or of one it picks, has it. The build calls a lobe method only on the types whose
+/// source declares it, so no type shows a lobe the host does not know of.
 public interface ISurface
 {
+    /// Has a hit show another material than its own (`SurfaceInput.show`), or another place of one,
+    /// by the uv sets and the shading frame it leaves in `i`. One that makes the frames itself sets
+    /// both, the coat's too, after `show` or with `i.material` in place of it. It comes before the
+    /// other methods that shade the hit, which see it so. What it leaves in `own` is
+    /// `PlainSurface.own` where `surface` declines. With `report` it reports to the frame's texture
+    /// feedback the levels it reads itself (`material_feedback`).
+    ///
+    /// The hit's own material still says what its walls, its interior and its coverage are, whether
+    /// it casts caustics and whether its strands are hair, so only a dielectric may show another. The
+    /// host names those it may be beside the hit's own (`MaterialWriter::set_picks`), by which the
+    /// build keeps the lobes they need and light sampling looks for what they emit.
+    ///
+    /// Light sampling and the rays that meet what it draws ask it with no footprint and no view, as
+    /// of a hit no camera sees, and have to be told the same: where a material it may show emits, it
+    /// goes by neither the direction nor the side the hit is seen from. A side that emits otherwise
+    /// has a material of its own (`MaterialGpu.back`). A point of a point entry is asked at its
+    /// center and has no normal but the direction it is seen from. Smoke in the froxels is asked
+    /// once per triangle, or in the middle of the edge that two share.
+    ///
+    /// Where several materials share a point, a type picks one by chance with `HitContext.chance`, and
+    /// the likeliest where that is negative.
+    static void pick(inout SurfaceInput i, inout float4 own, bool report)
+    {
+    }
+
     /// The plain surface and a depth offset in m (non-negative, along the view ray) that
     /// moves the visible point behind the triangle, in place of the standard surface: true
     /// where `s` and `depth_offset` hold them. Thin walls and the Fresnel and metal models
@@ -311,7 +388,7 @@ public interface ISurface
 
     /// Reports to the frame's texture feedback the level each streamed texture `surface` and
     /// `adjust` read at the hit wants (`material_feedback`), for hits whose context asks. What
-    /// the standard surface reads reports itself.
+    /// `pick` and the standard surface read reports itself.
     static void feedback(SurfaceInput i)
     {
     }
@@ -345,6 +422,9 @@ public interface ISurfaces
     /// it reads to the frame's texture feedback.
     static GSurface surface(SurfaceInput i, out float depth_offset, bool report);
 
+    /// Has the hit show the material its surface picks (`ISurface.pick`), with no feedback.
+    static void pick(inout SurfaceInput i);
+
     /// `surface` of an emitter's point whose material may show a coat or fuzz over its emission
     /// (`MaterialGpu.lobes`), with no feedback: it holds only the linked types whose materials
     /// may, where `surface` holds them all.
@@ -360,6 +440,15 @@ public interface ISurfaces
     static uint coverage_reads(SurfaceInput i);
 }
 
+// Moves a hit on a point to the point's center.
+void to_center(inout SurfaceInput i)
+{
+    float3 by = mul(i.object_to_render, i.point_center - i.object_position);
+    i.object_position = i.point_center;
+    i.position += by;
+    world_cell(i.cell, i.offset, by, uint(i.scene.origin_cell.w), i.cell, i.offset);
+}
+
 /// The kernel's surfaces over linked surface `L`, the build's switch over the linked types by
 /// id: one call to each part of the standard surface serves every type that leaves a hit to it.
 /// `E` is the switch over the linked types whose materials may show a coat or fuzz over their
@@ -369,6 +458,35 @@ public struct Surfaces<L : ISurface, E : ISurface> : ISurfaces
     /// `ISurfaces.surface`.
     static GSurface surface(SurfaceInput i, out float depth_offset, bool report)
     {
+        MaterialGpu* hit = i.scene.materials + i.material;
+        float4 kept = float4(0.0);
+        Unpicked unpicked = Unpicked();
+        if (may2(MAY2_PICKS) && i.surface != 0)
+        {
+            if (report)
+                interior_feedback(hit, i.uv);
+            if (may2(MAY2_PICKING_GLASS))
+                unpicked.bend(i, hit);
+            SurfaceInput met = i;
+            bool point = may2(MAY2_POINTS) && i.on_point;
+            if (point)
+                to_center(i);
+            if (picks_light(hit) && !filtered_emission(i.context))
+            {
+                unpicked.weighed = true;
+                unpicked.light = shown_emission<Surfaces<L, E>>(i, report);
+            }
+            L.pick(i, kept, report);
+            if (point)
+            {
+                i.object_position = met.object_position;
+                i.position = met.position;
+                i.cell = met.cell;
+                i.offset = met.offset;
+            }
+        }
+        if (NEURAL_TEXTURES)
+            material_prepare(i.scene.materials + i.material, i.uv);
         PlainSurface s;
         bool own = L.surface(i, s, depth_offset);
         if (report)
@@ -376,12 +494,13 @@ public struct Surfaces<L : ISurface, E : ISurface> : ISurfaces
         GSurface g;
         if (own)
         {
-            g = unlobed_surface(i);
+            g = unlobed_surface(i, hit);
         }
         else
         {
-            g = standard_surface(i, depth_offset, report);
+            g = standard_surface(i, hit, unpicked, depth_offset, report);
             s = plain_surface(g);
+            s.own = kept;
             L.adjust(i, s, depth_offset);
         }
         set_plain_surface(g, s);
@@ -435,6 +554,13 @@ public struct Surfaces<L : ISurface, E : ISurface> : ISurfaces
 
         surface_lobes(g);
         return g;
+    }
+
+    /// `ISurfaces.pick`.
+    static void pick(inout SurfaceInput i)
+    {
+        float4 own = float4(0.0);
+        L.pick(i, own, false);
     }
 
     /// `ISurfaces.emitter_surface`.
@@ -591,12 +717,41 @@ public float3 surface_emission(SurfaceInput i, MaterialGpu* m)
     return surface_scale(i, m, TEXTURE_EMISSION_LUMINANCE) * surface_color(i, m, TEXTURE_EMISSION, material_emission(m));
 }
 
+/// `surface_emission` of the material that the hit's surface shows there (`ISurface.pick`), which it
+/// picks with no footprint, as of a hit no camera sees; 0 where it never shows it
+/// (`material_emits`). With `report` it reports what it reads of a picked one to the frame's
+/// texture feedback.
+public float3 shown_emission<S : ISurfaces>(SurfaceInput i, bool report = false)
+{
+    if (!material_emits(i.scene.materials + i.material))
+        return float3(0.0);
+    if (picks_light(i.scene.materials + i.material))
+    {
+        i.context = HitContext();
+        i.context.kind = HIT_SECONDARY;
+        i.context.tap = float2(-1.0);
+        i.context.chance = -1.0;
+        i.uv[0] = finest_footprint(i.uv[0]);
+        i.uv[1] = finest_footprint(i.uv[1]);
+        i.view = nullptr;
+        S.pick(i);
+        UvFootprint finest[2] = { finest_footprint(i.uv[0]), finest_footprint(i.uv[1]) };
+        for (uint k = 0; report && k < 2; k++)
+        {
+            uint slot = k == 0 ? TEXTURE_EMISSION : TEXTURE_EMISSION_LUMINANCE;
+            if (material_bound(i.scene.materials + i.material, slot))
+                material_feedback(i.scene.materials + i.material, slot, finest);
+        }
+    }
+    return surface_emission(i, i.scene.materials + i.material);
+}
+
 /// What `m` emits as a light (`material_light_emission`) at a point whose vertex color stream is
 /// `c`, with the stream on the slots that read it: its emission and emission luminance, and a
 /// presence layer's opacity. Textures are left out, as `material_light_emission` leaves them.
 public float3 streamed_light_emission(MaterialGpu* m, float4 c)
 {
-    if (!may2(MAY2_VERTEX_COLORS) || (m.flags & MATERIAL_VERTEX) == 0)
+    if (!may2(MAY2_VERTEX_COLORS) || (m.flags & MATERIAL_VERTEX) == 0 || picks_light(m) || !material_emits(m))
         return material_light_emission(m);
     float3 e = material_emission(m) * vertex_scale(m, TEXTURE_EMISSION_LUMINANCE, c).x;
     if (slot_streams(m, TEXTURE_EMISSION))
@@ -989,7 +1144,7 @@ float surface_tangent_angle(float4 tangent, float3 normal, float rotation)
 // emission reads with it with `filtered` (`filtered_emission`). Opacity is the alpha test's, at
 // mip 0 (`material_opacity_feedback`), displacement the tessellation's and the medium's slots
 // `material_medium`'s; emission reads at mip 0 elsewhere (`surface_reads_point`).
-bool surface_reads(MaterialGpu* m, uint slot, bool filtered)
+bool surface_reads(MaterialGpu* m, bool thin, uint slot, bool filtered)
 {
     switch (slot)
     {
@@ -1012,7 +1167,7 @@ bool surface_reads(MaterialGpu* m, uint slot, bool filtered)
         return m.coat_weight > 0.0 && m.coat_anisotropy > 0.0;
     case TEXTURE_TRANSMISSION_COLOR:
         // A depth texel of 0 reads it too.
-        return (m.flags & MATERIAL_THIN_WALLED) != 0 || m.transmission_depth == 0.0 || material_bound(m, TEXTURE_TRANSMISSION_DEPTH);
+        return thin || m.transmission_depth == 0.0 || material_bound(m, TEXTURE_TRANSMISSION_DEPTH);
     default:
         return true;
     }
@@ -1041,6 +1196,63 @@ bool surface_reads_point(MaterialGpu* m, uint slot, bool filtered)
     }
 }
 
+// Whether light that meets a surface of `m` enters an interior.
+bool bounds_interior(MaterialGpu* m)
+{
+    return (m.flags & (MATERIAL_DIELECTRIC | MATERIAL_THIN_WALLED)) == MATERIAL_DIELECTRIC;
+}
+
+/// What a hit has whatever its surface picks (`ISurface.pick`).
+public struct Unpicked
+{
+    bool solid;   ///< the hit's own material bounds an interior
+    float ior;    ///< with `solid`, that material's specular IOR, which light enters it by
+    float weight; ///< with `solid`, its specular weight, which changes that IOR
+    bool weighed; ///< light sampling draws the hit's light too
+    float3 light; ///< with `weighed`, what it draws there, nits
+
+    /// Reads what bends light into the interior that `hit`, the material of `i`, bounds, if any.
+    [mutating]
+    void bend(SurfaceInput i, MaterialGpu* hit)
+    {
+        solid = (hit.flags & MATERIAL_PICKS) != 0 && bounds_interior(hit);
+        if (!solid)
+            return;
+        ior = hit.specular_ior;
+        weight = hit.specular_weight;
+        [loop]
+        for (uint k = 0; k < 2; k++)
+        {
+            uint slot = k == 0 ? TEXTURE_SPECULAR_IOR : TEXTURE_SPECULAR_WEIGHT;
+            float scale = surface_vertex(i, hit, slot).x;
+            if (may2(MAY2_SURFACE_TEXTURES))
+                scale *= material_texture(hit, slot, i.uv, float4(1.0)).x;
+            if (k == 0)
+                ior *= scale;
+            else
+                weight *= scale;
+        }
+    }
+}
+
+// Reports to the frame's texture feedback what a hit reads of its own material `m` at its uvs `uv`
+// where its surface may show another: what the medium inside `m` does, and `Unpicked.bend`.
+void interior_feedback(MaterialGpu* m, UvFootprint uv[2])
+{
+    if (!may2(MAY2_MEDIUM_TEXTURES | MAY2_PICKING_GLASS) || (m.flags & MATERIAL_PICKS) == 0)
+        return;
+    UvFootprint finest[2] = { finest_footprint(uv[0]), finest_footprint(uv[1]) };
+    for (uint slot = 0; slot < TEXTURE_SLOTS; slot++)
+    {
+        bool point = may2(MAY2_MEDIUM_TEXTURES) && surface_reads_point(m, slot, true);
+        bool bends = may2(MAY2_PICKING_GLASS) && bounds_interior(m) && (slot == TEXTURE_SPECULAR_IOR || slot == TEXTURE_SPECULAR_WEIGHT);
+        if (!(point || bends) || !material_bound(m, slot))
+            continue;
+        UvFootprint at[2] = { point ? finest[0] : uv[0], point ? finest[1] : uv[1] };
+        material_feedback(m, slot, at);
+    }
+}
+
 /// Reports to the frame's texture feedback the level each streamed texture of the hit's
 /// material and of the decals over it wants where `StandardSurface` reads it, as its taps would
 /// with `TEXTURE_FEEDBACK`, and those of the medium inside it at the point a path enters it.
@@ -1050,12 +1262,13 @@ public void surface_feedback(SurfaceInput i)
 {
     MaterialGpu* m = i.scene.materials + i.material;
     bool filtered = filtered_emission(i.context);
+    bool thin = (m.flags & MATERIAL_THIN_WALLED) != 0;
     for (uint slot = 0; slot < TEXTURE_SLOTS; slot++)
     {
         if (!material_bound(m, slot))
             continue;
         bool point = surface_reads_point(m, slot, filtered);
-        if (!point && !surface_reads(m, slot, filtered))
+        if (!point && !surface_reads(m, thin, slot, filtered))
             continue;
         UvFootprint uv[2] = { point ? finest_footprint(i.uv[0]) : i.uv[0], point ? finest_footprint(i.uv[1]) : i.uv[1] };
         material_feedback(m, slot, uv);
@@ -1072,6 +1285,12 @@ public struct FeedbackSurface<S : ISurfaces> : ISurfaces
     static GSurface surface(SurfaceInput i, out float depth_offset, bool report)
     {
         return S.surface(i, depth_offset, report || (may2(MAY2_STREAMS) && i.context.feedback));
+    }
+
+    /// `S.pick`.
+    static void pick(inout SurfaceInput i)
+    {
+        S.pick(i);
     }
 
     /// `S.emitter_surface`.
@@ -1104,6 +1323,12 @@ public struct CoverageFeedback<S : ISurfaces> : ISurfaces
         return S.surface(i, depth_offset, report);
     }
 
+    /// `S.pick`.
+    static void pick(inout SurfaceInput i)
+    {
+        S.pick(i);
+    }
+
     /// `S.emitter_surface`.
     static GSurface emitter_surface(SurfaceInput i)
     {
@@ -1134,15 +1359,16 @@ float3 slot_color(MaterialGpu* m, uint slot, bool read, float3 texel, bool strea
 
 // The standard surface: OpenPBR from the hit's `MaterialGpu` and its textures, with the decals
 // over the hit written over the material's parameters, but the flags of the lobes its weights
-// turn on (`surface_lobes`).
+// turn on (`surface_lobes`). `hit` is the hit's own material, which decides the wall and the hair
+// whatever material the hit shows (`ISurface.pick`), and `unpicked` what else it keeps.
 // With `report` it reports the texture feedback `surface_feedback` does, from the same visits of
 // its slots and of the decals over the hit.
-GSurface standard_surface(SurfaceInput i, out float depth_offset, bool report)
+GSurface standard_surface(SurfaceInput i, MaterialGpu* hit, Unpicked unpicked, out float depth_offset, bool report)
 {
     depth_offset = 0.0;
     MaterialGpu* m = i.scene.materials + i.material;
     bool more = may2(MAY2_SURFACE_TEXTURES) && material_more(m);
-    bool thin = (m.flags & MATERIAL_THIN_WALLED) != 0;
+    bool thin = (hit.flags & MATERIAL_THIN_WALLED) != 0;
     bool anisotropic = (m.flags & MATERIAL_ANISOTROPY) != 0;
     // Each scalar slot's texel, 1 where unbound as `material_texture` falls back to, and each
     // color slot's color: its factor, tinted by its texel where bound (`material_color`).
@@ -1167,7 +1393,9 @@ GSurface standard_surface(SurfaceInput i, out float depth_offset, bool report)
     float2 coat_tangent = float2(0.0);
     // The emission slots read with no footprint where `surface_emission` does.
     UvFootprint finest[2] = { finest_footprint(i.uv[0]), finest_footprint(i.uv[1]) };
-    bool filtered = filtered_emission(i.context);
+    // What light sampling draws stands for the emission read here, which then wants no more than the
+    // hit's footprint.
+    bool filtered = filtered_emission(i.context) || (may2(MAY2_PICKED_LIGHT) && unpicked.weighed);
     bool emission_finest = !filtered;
 
     // The mask lists only slots with a texture or vertex input. Bit zero is transmission
@@ -1201,7 +1429,7 @@ GSurface standard_surface(SurfaceInput i, out float depth_offset, bool report)
         if (report && bound && !again)
         {
             bool point = surface_reads_point(m, slot, filtered);
-            if (point || surface_reads(m, slot, filtered))
+            if (point || surface_reads(m, thin, slot, filtered))
             {
                 UvFootprint wanted[2] = { point ? finest[0] : i.uv[0], point ? finest[1] : i.uv[1] };
                 material_feedback(m, slot, wanted);
@@ -1293,6 +1521,12 @@ GSurface standard_surface(SurfaceInput i, out float depth_offset, bool report)
     p.specular_ior = m.specular_ior * specular_ior;
     p.specular_color = specular_color;
     p.specular_weight = m.specular_weight * specular_weight;
+    // The weight changes the IOR that light bends by.
+    if (may2(MAY2_PICKING_GLASS) && unpicked.solid)
+    {
+        p.specular_ior = unpicked.ior;
+        p.specular_weight = unpicked.weight;
+    }
     p.specular_roughness = m.specular_roughness * roughness;
     p.diffuse_roughness = m.diffuse_roughness * diffuse_roughness;
     p.transmission_weight = m.transmission_weight * transmission;
@@ -1314,7 +1548,9 @@ GSurface standard_surface(SurfaceInput i, out float depth_offset, bool report)
     p.thin_film_weight = m.thin_film_weight * thin_film_weight;
     p.thin_film_thickness = m.thin_film_thickness * thin_film_thickness;
     p.thin_film_ior = m.thin_film_ior * thin_film_ior;
-    p.emission = (emission_luminance) * emission;
+    p.emission = emission_luminance * emission;
+    if (may2(MAY2_PICKED_LIGHT) && unpicked.weighed)
+        p.emission = unpicked.light;
 
     GSurface s = GSurface();
     s.normal = may2(MAY2_SURFACE_TEXTURES) && material_bound(m, TEXTURE_NORMAL) ? material_texel_normal(i, m, TEXTURE_NORMAL, normal) : i.normal;
@@ -1341,13 +1577,13 @@ GSurface standard_surface(SurfaceInput i, out float depth_offset, bool report)
         p.coat_tangent_angle = surface_tangent_angle(i.coat_tangent, p.coat_normal, m.coat_rotation + direction);
     }
     s.flags = (m.flags & MATERIAL_UNLIT) != 0 ? GBUFFER_UNLIT : 0;
-    if (may2(MAY2_HAIR) && (m.flags & MATERIAL_HAIR) != 0 && any(i.strand != 0.0))
+    if (may2(MAY2_HAIR) && (hit.flags & MATERIAL_HAIR) != 0 && any(i.strand != 0.0))
     {
         s.flags |= GBUFFER_HAIR;
         s.strand = i.strand;
         // A microfacet lobe about as wide along the strand as what the strand reflects, for what
         // reads one number: a facet turns light by twice its own tilt.
-        p.specular_roughness = sqrt(sqrt(0.5 * m.hair.roughness_r.x));
+        p.specular_roughness = sqrt(sqrt(0.5 * hit.hair.roughness_r.x));
     }
     s.bsdf = p;
     return s;
@@ -1384,16 +1620,15 @@ void set_plain_surface(inout GSurface g, PlainSurface s)
 }
 
 // The surface of a hit that a linked type shades, before its plain part and its lobes: every
-// lobe off, with the thin wall of the material's record.
-GSurface unlobed_surface(SurfaceInput i)
+// lobe off, with the thin wall of the hit's own material `hit`.
+GSurface unlobed_surface(SurfaceInput i, MaterialGpu* hit)
 {
-    MaterialGpu* m = i.scene.materials + i.material;
     GSurface g = GSurface();
     g.bsdf.transmission_color = float3(1.0);
     g.bsdf.coat_color = float3(1.0);
     g.bsdf.coat_ior = 1.5;
     g.bsdf.coat_normal = i.normal;
-    if ((m.flags & MATERIAL_THIN_WALLED) != 0)
+    if ((hit.flags & MATERIAL_THIN_WALLED) != 0)
         g.bsdf.flags |= BSDF_THIN_WALLED;
     return g;
 }
