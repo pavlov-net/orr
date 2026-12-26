@@ -161,7 +161,7 @@ fn labels_add_up_to_the_pools_allocations() {
             render_compute: true,
             ..QueueRequest::default()
         },
-        ..DeviceDesc::default()
+        ..DeviceDesc::from_env().expect("device settings")
     })
     .unwrap();
     let queue = d.queue(QueueKind::Render).unwrap();
@@ -292,7 +292,7 @@ fn staged_devices_work_at_any_memory_address() {
                     ..QueueRequest::default()
                 },
                 force_staging: true,
-                ..DeviceDesc::default()
+                ..DeviceDesc::from_env().expect("device settings")
             })
             .unwrap();
             d.gpu_malloc::<u8>(MemoryKind::Upload, 1 << 16, "large upload")

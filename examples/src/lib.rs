@@ -12,8 +12,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use orr::gpu::{
-    AddressMode, Allocation, Device, DeviceDesc, Diagnostics, Filter, MemoryKind, QueueRequest,
-    SamplerDesc,
+    AddressMode, Allocation, Device, DeviceDesc, Filter, MemoryKind, QueueRequest, SamplerDesc,
 };
 use orr::output::Screenshot;
 #[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
@@ -106,11 +105,8 @@ pub fn init_logging() {
 }
 
 /// The process's device, created on first use with every queue, NGX's extensions where
-/// NGX offers them, and validation when the environment enables the layer. Starts
-/// [`init_logging`]. `ORR_DIAGNOSTICS=checkpoints` creates it with
-/// [`Diagnostics::Checkpoints`], so a device-lost report names the passes it was running, and
-/// `ORR_DIAGNOSTICS=aftermath` with [`Diagnostics::Aftermath`], writing crash dumps to the
-/// directory `ORR_AFTERMATH_DIR` names.
+/// NGX offers them, and the validation and diagnostics the environment asks for
+/// ([`DeviceDesc::from_env`]). Starts [`init_logging`].
 pub fn device() -> &'static Device {
     static DEVICE: OnceLock<Device> = OnceLock::new();
     DEVICE.get_or_init(|| {
@@ -150,27 +146,10 @@ pub fn device() -> &'static Device {
                 .then_some(orr::gpu::CounterDesc {
                     sdk: perf_sdk.as_deref(),
                 }),
-            diagnostics: diagnostics(),
-            ..DeviceDesc::default()
+            ..DeviceDesc::from_env().expect("device settings")
         };
         Device::new(&desc).expect("device")
     })
-}
-
-/// What `ORR_DIAGNOSTICS` asks the device to record.
-fn diagnostics() -> Diagnostics<'static> {
-    match std::env::var("ORR_DIAGNOSTICS").as_deref() {
-        Ok("checkpoints") => Diagnostics::Checkpoints,
-        Ok("aftermath") => {
-            let dir = std::env::var_os("ORR_AFTERMATH_DIR")
-                .expect("ORR_DIAGNOSTICS=aftermath needs ORR_AFTERMATH_DIR");
-            Diagnostics::Aftermath {
-                dump_dir: Box::leak(PathBuf::from(dir).into()),
-            }
-        }
-        Ok(other) => panic!("ORR_DIAGNOSTICS={other}: expected checkpoints or aftermath"),
-        Err(_) => Diagnostics::Off,
-    }
 }
 
 /// The platform's ray reconstruction, upscaling and frame generation: DLSS, or MetalFX on Apple.

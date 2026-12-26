@@ -1132,7 +1132,7 @@ fn a_failed_path_compile_comes_back_from_render_view_and_wait_paths() {
     let d = Device::new(&orr_gpu::DeviceDesc {
         name: "no ray tracing pipelines",
         skip_extensions: &[c"VK_KHR_ray_tracing_pipeline"],
-        ..orr_gpu::DeviceDesc::default()
+        ..orr_gpu::DeviceDesc::from_env().expect("device settings")
     })
     .unwrap();
     if !tests::gpu::require(

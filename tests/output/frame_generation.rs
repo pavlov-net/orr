@@ -133,7 +133,7 @@ fn frame_generation_presents_generated_images_before_each_frame() {
             copy: true,
             present: true,
         },
-        ..DeviceDesc::default()
+        ..DeviceDesc::from_env().expect("device settings")
     })
     .unwrap();
     let sdk = DlssSdk::new(&gpu, PROJECT_ID).unwrap();
@@ -758,7 +758,7 @@ mod lens_distortion {
         let gpu = Device::new(&DeviceDesc {
             name: "tests lens frame generation",
             hooks: Some(&hooks),
-            ..DeviceDesc::default()
+            ..DeviceDesc::from_env().expect("device settings")
         })
         .unwrap();
         let sdk = DlssSdk::new(&gpu, PROJECT_ID).unwrap();

@@ -208,7 +208,7 @@ fn context() -> &'static Context {
         log_to_stderr();
         let device = Device::new(&DeviceDesc {
             name: "lighting_math",
-            ..DeviceDesc::default()
+            ..DeviceDesc::from_env().expect("device settings")
         })
         .expect("Vulkan device");
         let tables = BsdfTables::new(&device).expect("BSDF tables");

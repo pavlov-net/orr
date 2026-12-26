@@ -1308,7 +1308,7 @@ fn main() {
                 copy: true,
                 present: true,
             },
-            ..DeviceDesc::default()
+            ..DeviceDesc::from_env().expect("device settings")
         })
         .expect("device"),
     ));

@@ -193,7 +193,7 @@ fn context() -> &'static Context {
         log_to_stderr();
         let device = Device::new(&DeviceDesc {
             name: "openpbr_ref",
-            ..DeviceDesc::default()
+            ..DeviceDesc::from_env().expect("device settings")
         })
         .expect("Vulkan device");
         let luts = Luts::upload(&device);

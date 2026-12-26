@@ -23,8 +23,8 @@ use super::{Buffers, Garbage, MAX_TIMELINES, Obj, Release, Timeline, lock};
 use crate::accel::{EmptyTlas, build_empty_tlas};
 use crate::clusters::{self, Clusters};
 use crate::{
-    Caps, DeviceDesc, Error, Limits, MemoryUsage, PassResult, QueueKind, TimelinePoint, Tlas,
-    Validation,
+    Caps, DeviceDesc, Diagnostics, Error, Limits, MemoryUsage, PassResult, QueueKind,
+    TimelinePoint, Tlas, Validation,
 };
 
 /// Additions to device creation. Metal devices take none, so the trait has no methods here.
@@ -243,6 +243,12 @@ impl Device {
                 device: name,
                 missing: "filtering of 32-bit float textures".to_owned(),
             });
+        }
+        if desc.diagnostics != Diagnostics::Off {
+            log::warn!(
+                "{:?} asked for, which changes nothing on Metal",
+                desc.diagnostics
+            );
         }
         let full = desc.validation == Validation::Full;
         // Metal reads it as it loads; no call turns API validation on.

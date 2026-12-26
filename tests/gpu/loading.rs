@@ -821,7 +821,7 @@ fn forced_staging_path() {
             copy: true,
             ..QueueRequest::default()
         },
-        ..DeviceDesc::default()
+        ..DeviceDesc::from_env().expect("device settings")
     })
     .unwrap();
     assert!(!d.caps().rebar && !d.caps().host_image_copy);

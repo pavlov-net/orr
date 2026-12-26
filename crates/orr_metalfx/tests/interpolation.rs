@@ -38,7 +38,7 @@ impl Bed {
     fn new() -> Self {
         let device = Device::new(&DeviceDesc {
             name: "orr_metalfx interpolation",
-            ..DeviceDesc::default()
+            ..DeviceDesc::from_env().expect("device settings")
         })
         .expect("a device");
         let texture = |format, name| {

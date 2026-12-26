@@ -751,7 +751,7 @@ fn staged_device() -> Device {
     let staged = second_device(DeviceDesc {
         name: "orr-test-staged",
         force_staging: true,
-        ..DeviceDesc::default()
+        ..DeviceDesc::from_env().expect("device settings")
     });
     assert!(!staged.caps().rebar && !staged.caps().host_image_copy);
     staged
@@ -762,7 +762,7 @@ fn limited_device(partitions: u32) -> Device {
     second_device(DeviceDesc {
         name: "orr-test-limited",
         max_partitions: Some(partitions),
-        ..DeviceDesc::default()
+        ..DeviceDesc::from_env().expect("device settings")
     })
 }
 
@@ -1235,7 +1235,7 @@ fn gdeflate_blobs_place_the_same_on_the_cpu_as_on_the_loading_queue() {
     let cpu = second_device(DeviceDesc {
         name: "orr-test-no-decompression",
         skip_extensions: &[c"VK_EXT_memory_decompression"],
-        ..DeviceDesc::default()
+        ..DeviceDesc::from_env().expect("device settings")
     });
     assert!(!cpu.caps().memory_decompression);
     let mounted = |dev: &Device| {
