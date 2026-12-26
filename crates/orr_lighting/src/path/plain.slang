@@ -64,8 +64,7 @@ void backgrounds()
 [shader("raygeneration")]
 void firsts()
 {
-    if (UNIFORM_REORDER)
-        first_vertices(root);
+    first_vertices(root);
 }
 
 [shader("raygeneration")]

@@ -1370,7 +1370,7 @@ public bool runs_path(PathRoot r, uint2 pixel)
 
 // Whether `pixel` is the root's launch's, of the pixels it runs over: where a view has full paths,
 // their own launch (LIGHT_FULL_PATHS) runs over their pixels alone and the view's leaves them to it.
-// The two run side by side, so neither may write a pixel of the other's.
+// The two may run side by side, so neither may write a pixel of the other's.
 public bool launch_runs(PathRoot r, uint2 pixel)
 {
     return full_launch(r) || !(sparse_paths(r) || walks_apart(r)) || !full_at(r, pixel);

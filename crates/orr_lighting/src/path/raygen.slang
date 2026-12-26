@@ -119,7 +119,7 @@ uint first_callable(PathRoot r, uint slot)
 // (`first_vertices`), before the one that takes the path on from there.
 bool splits_first()
 {
-    return UNIFORM_REORDER && !may_any(MAY_WHOLE);
+    return !may_any(MAY_WHOLE);
 }
 
 // Whether a raygen's loop may start on a first vertex: under `splits_first`, that of a path behind

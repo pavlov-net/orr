@@ -2971,8 +2971,8 @@ impl LightingKernels {
         view.launched
             .view(&view.device, view.extent, view_parts, view_sparse)?;
         let replays = view.launched.clear_replays(list);
-        // The full paths' launch, whose paths run the longest, runs beside the others': all that
-        // orders work before a launch comes before both.
+        // Nothing orders the launches of one source's paths after another's, so they may run side by
+        // side: all that orders work before a launch comes before both.
         let mut splits = Vec::new();
         for (memory, l) in view.launched.of_view().zip(&launches) {
             paths.table(list, hits, &l.set)?;
