@@ -86,19 +86,13 @@ Gives Windows' process wrapper the libraries to gather, not directories other ac
  #[cfg(windows)]
  fn consolidate_dependency_search_paths(
      args: &[String],
-@@ -203,6 +238,19 @@ fn consolidate_dependency_search_paths(
+@@ -203,6 +238,13 @@ fn consolidate_dependency_search_paths(
  
      let mut seen = HashSet::new();
      for path in dependency_paths {
 +        // rules_rust names the libraries themselves: other actions replace files in their
 +        // directories at any time.
 +        if path.is_file() {
-+            // rustc looks for a DLL's import library beside it. The action that wrote the DLL
-+            // wrote both.
-+            let import_library = path.with_extension("dll.lib");
-+            if path.extension().is_some_and(|e| e == "dll") && import_library.is_file() {
-+                add_to_unified_dir(&import_library, &unified_dir, &mut seen)?;
-+            }
 +            add_to_unified_dir(&path, &unified_dir, &mut seen)?;
 +            continue;
 +        }
@@ -106,7 +100,7 @@ Gives Windows' process wrapper the libraries to gather, not directories other ac
          let entries = fs::read_dir(&path).map_err(|e| {
              ProcessWrapperError(format!(
                  "unable to read dependency search path {}: {}",
-@@ -219,9 +267,7 @@ fn consolidate_dependency_search_paths(
+@@ -219,9 +261,7 @@ fn consolidate_dependency_search_paths(
                      e
                  ))
              })?;
@@ -117,7 +111,7 @@ Gives Windows' process wrapper the libraries to gather, not directories other ac
                  continue;
              }
  
-@@ -236,32 +282,7 @@ fn consolidate_dependency_search_paths(
+@@ -236,32 +276,7 @@ fn consolidate_dependency_search_paths(
                  continue;
              }
  
