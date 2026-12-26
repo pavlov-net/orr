@@ -644,12 +644,14 @@ public bool visible_placement(SceneRoot* s, ViewConstants* v, VisibleCluster vc,
     if (!copy_placement(s, vc.instance, inst, previous, v.eye_cell.xyz, v.eye_offset.xyz, uint(v.eye_cell.w), copy))
         return false;
     Cluster c = load_cluster(vc.page, vc.local);
+    // 0 gives NO_POOL.
+    uint pool = (vc.traced >> TRACED_POOL_SHIFT) - 1;
     bool posed = visible_traced(vc)
-        ? traced_posed(s, vc.instance, vc.element, (vc.traced & TRACED_POSED) != 0, previous)
+        ? traced_posed(s, vc.instance, vc.element, pool != NO_POOL, previous)
         : drawn_posed(s, vc.instance, c, vc.element, previous);
     p = copy;
     uint part;
-    return posed_placement(s, inst, s.meshes + s.models[inst.model].mesh, c, vc.element, posed, previous, p, part);
+    return posed_placement(s, inst, s.meshes + s.models[inst.model].mesh, c, vc.element, posed, pool, previous, p, part);
 }
 
 // Triangle `triangle` of drawn record `vc` of entry `entry`, as the linked `D` derives it.

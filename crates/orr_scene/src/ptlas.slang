@@ -1778,9 +1778,9 @@ bool write_run(SceneRoot* s, PtlasGpu* t, RunStateGpu* rs, uint which, uint slot
 }
 
 // The write of element `e` of `mesh` at cut `cut` into PTLAS instance `index` for a copy of
-// record `inst` placed at `copy`, with its parts' poses where `posed`: the BLAS of its shape
-// mesh's level for the cut (`element_level`) under the sections of the copy's sections
-// `hidden` that the shape mesh's show, null where the copy is not `shown`, that BLAS is not
+// record `inst` placed at `copy`, with its part's pose (`SceneRoot.part_poses`) where `posed`: the
+// BLAS of its shape mesh's level for the cut (`element_level`) under the sections of the copy's
+// sections `hidden` that the shape mesh's show, null where the copy is not `shown`, that BLAS is not
 // built, the shape mesh's sections are all hidden or the pose hides it. Its hit records are those
 // past the copy's row's own that show the shape mesh's sections (`orr_scene.runs`).
 PtlasWrite element_write(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh, uint cut, uint e, uint index, uint partition, bool shown, bool posed, uint hidden, Placement copy)
@@ -1806,7 +1806,7 @@ PtlasWrite element_write(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh, uint cut
     Placement placed;
     ModelGpu* model = s.models + inst.model;
     float* b = shape.bounds;
-    if (shown && blas != 0 && (all & ~shape_hidden) != 0 && element_placement(s, inst, mesh, el, posed, false, copy, placed))
+    if (shown && blas != 0 && (all & ~shape_hidden) != 0 && element_placement(s, inst, mesh, el, posed, index - s.part_base, false, copy, placed))
         w = instance_write(index, partition, placed, float3(b[0], b[1], b[2]), float3(b[3], b[4], b[5]), blas, 0, section_ray_mask(shape, all & ~shape_hidden, inst.flags), copy_run(s, inst) + model.section_count + el.sections, shape.projections);
     return w;
 }
@@ -1830,15 +1830,34 @@ bool reposes(SceneRoot* s, uint pixels, HeldRun near, ModelGpu* own, MeshGpu* me
     return i >= body && part_seen(pixels, near, own, i) && (i - body >= elements || mesh_element(s, mesh, i - body).part != ELEMENT_BODY);
 }
 
+// Has pool instance `pool`, which a job of `kind` writes, hold this frame's pose of part `part`; one
+// written none keeps what it holds.
+void hold_pose(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh, uint part, uint pool, uint kind)
+{
+    if (part == ELEMENT_BODY || kind == JOB_BOUNDS)
+        return;
+    HeldPoseGpu held;
+    // A run written whole may hold other parts than before.
+    if (kind == JOB_REPOSE)
+        held.previous = s.part_poses[pool].pose;
+    else
+        part_pose(s, inst, mesh, part, true, held.previous);
+    part_pose(s, inst, mesh, part, false, held.pose);
+    held.frame = s.frame_index;
+    s.part_poses[pool] = held;
+}
+
 // The write of instance `i` of run `r` of slot copy `copy`, as the run was last written: a far
 // run's body its step's body, a near run's null; then each element's shape BLAS placed by the
 // copy's transform, the element's placement and, where the run is posed, its part's pose; then each
-// part's BLAS of the cut posed by the copy's transform and `pose[part]`. Null where the shape or
-// part has no clusters at the cut, its sections are all hidden or its pose hides it, and past the
-// run's count; non-opaque while the copy fades.
-PtlasWrite run_write(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint copy, HeldRun r, uint i)
+// part's BLAS of the cut posed by the copy's transform and its pose. Null where the shape or part
+// has no clusters at the cut, its sections are all hidden or its pose hides it, and past the run's
+// count; non-opaque while the copy fades. A job of `kind` JOB_WRITE or JOB_REPOSE first has the
+// instance hold the part's pose of this frame (`hold_pose`).
+PtlasWrite run_write(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint copy, HeldRun r, uint i, uint kind)
 {
-    PtlasWrite w = null_write(s.part_base + (r.start & RUN_START) + i, r.partition);
+    uint pool = (r.start & RUN_START) + i;
+    PtlasWrite w = null_write(s.part_base + pool, r.partition);
     if (i >= r.count)
         return w;
     uint slot = copy_slot(copy);
@@ -1859,7 +1878,10 @@ PtlasWrite run_write(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint copy, Hel
     }
     else if (i - body < elements)
     {
-        w = element_write(s, inst, mesh, cut, i - body, w.instance_index, r.partition, shown, (r.flags & RUN_POSED) != 0, hidden, placed);
+        bool posed = (r.flags & RUN_POSED) != 0;
+        if (posed)
+            hold_pose(s, inst, mesh, mesh_element(s, mesh, i - body).part, pool, kind);
+        w = element_write(s, inst, mesh, cut, i - body, w.instance_index, r.partition, shown, posed, hidden, placed);
     }
     else
     {
@@ -1883,8 +1905,10 @@ PtlasWrite run_write(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint copy, Hel
             blas = part_list_blas(s, s.cut.slots[slot], 1 + j);
         else
             blas = mesh.rt_cuts[cut].parts[j];
+        posed_part += mesh.first_animated;
+        hold_pose(s, inst, mesh, posed_part, pool, kind);
         float3x4 pose;
-        if (shown && blas != 0 && (part.sections & ~hidden) != 0 && part_pose(s, inst, mesh, mesh.first_animated + posed_part, false, pose))
+        if (shown && blas != 0 && (part.sections & ~hidden) != 0 && traced_pose(s, inst, mesh, posed_part, pool, false, pose))
             w = instance_write(w.instance_index, r.partition, placed_after(placed, pose), part.bounds_min, part.bounds_max, blas, 0, section_ray_mask(mesh, part.sections & ~hidden, inst.flags), copy_run(s, inst));
     }
     if ((far || st.fade != 0) && w.blas != 0)
@@ -1946,7 +1970,7 @@ void write_runs(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
     }
     if (!written && (r.flags & RUN_INTERIOR) == 0)
         return;
-    PtlasWrite w = run_write(s, t, st, job.copy, r, i);
+    PtlasWrite w = run_write(s, t, st, job.copy, r, i, written ? kind : JOB_BOUNDS);
     if (written)
         store((uint64_t)t.writes, record, w);
     if (w.blas == 0 || (w.mask & MASK_INTERIOR) == 0)

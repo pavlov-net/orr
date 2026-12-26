@@ -44,7 +44,7 @@ use crate::shaders::ptlas::{
 };
 use crate::table::{Column, TableCopy, grown};
 use crate::upload::Record;
-use crate::{Error, Result, RunStateGpu, SceneFeatures};
+use crate::{Error, HeldPoseGpu, Result, RunStateGpu, SceneFeatures};
 
 /// m: the edge of a zone grid's leaf, as NVIDIA's forest sample's zone of a 512th of its terrain
 /// (`getLeafZoneIndex`), about the 100 m² the paper's grid cells cover. A grid's leaves are this
@@ -285,6 +285,7 @@ struct Storage {
     zone_frames: GpuPtr<f32>,
     /// Two halves of `layout.parts` entries: this frame's and the last frame's, in turn.
     part_pixels: GpuPtr<u32>,
+    part_poses: GpuPtr<HeldPoseGpu>,
     built: bool,
 }
 
@@ -1036,6 +1037,11 @@ impl Ptlas {
     /// Where the pool names the copy each pool instance's run holds.
     pub(crate) fn part_slots(&self) -> GpuPtr<u32> {
         self.storage.as_ref().map_or(GpuPtr::NULL, |s| s.part_slots)
+    }
+
+    /// Where the pool keeps the pose each pool instance was last written with.
+    pub(crate) fn part_poses(&self) -> GpuPtr<HeldPoseGpu> {
+        self.storage.as_ref().map_or(GpuPtr::NULL, |s| s.part_poses)
     }
 
     /// How far the PTLAS places each zone copy from its partition's anchor.
@@ -1816,6 +1822,7 @@ impl Ptlas {
         };
         let part_slots = words(&mut block, parts, "pool slots")?;
         let part_pixels = words(&mut block, 2 * parts, "pool pixels")?;
+        let part_poses = block(size_of::<HeldPoseGpu>() as u64 * parts, "pool poses")?.cast();
         // In a frame a slot's near and far runs each may go and be taken, a run's instances are
         // named and written at most once each, and what is left over of each of the three stretches
         // a resized run is named, written and nulled in takes a job.
@@ -1886,6 +1893,7 @@ impl Ptlas {
             run_args: run_args.cast(),
             zone_frames,
             part_pixels,
+            part_poses,
             built: false,
         })
     }

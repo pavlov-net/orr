@@ -1181,8 +1181,8 @@ bool emitter_entry(LightSetGpu* set, uint instance_index, uint cluster_id, out u
             return false;
         InstanceGpu inst = traced_record(s, copy);
         ModelGpu* model = s.models + inst.model;
-        bool posed;
-        uint element = traced_element(s, instance_index, cluster_id, copy, s.meshes + model.mesh, posed);
+        uint pool;
+        uint element = traced_element(s, instance_index, cluster_id, copy, s.meshes + model.mesh, pool);
         // A shape mesh's sections are never ranked as emissive: copies that emit keep their own
         // clusters.
         MeshGpu* mesh = cluster_mesh(s, model, element).mesh;

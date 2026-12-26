@@ -248,6 +248,15 @@ public struct RunStateGpu
     uint _pad1;              ///< zero
 }
 
+/// The pose of the part that moves a pool instance, as the instance was last written: one the views
+/// missed keeps it while its pose group moves on.
+public struct HeldPoseGpu
+{
+    float3x4 pose;           ///< mesh space from the part's
+    float3x4 previous;       ///< the one before it, traced in the frame before `frame`
+    uint frame;              ///< SceneRoot.frame_index of the frame that wrote it
+}
+
 /// How far the joints of a copy with run state `r` turn past their bounds this frame
 /// (`RunStateGpu.exceed`): 0 where no sway writer measured them this frame, as for a copy whose
 /// range is not swayed or which takes no pose.
@@ -371,7 +380,8 @@ public struct GroupGpu
     uint _pad;              ///< zero
 }
 
-bool palette_unset(float3x4 m)
+/// Whether transform `m` is all zero, as an entry nothing wrote or that hides its part is.
+public bool palette_unset(float3x4 m)
 {
     return all(m[0] == 0.0) && all(m[1] == 0.0) && all(m[2] == 0.0);
 }
@@ -904,6 +914,7 @@ public struct SceneRoot
     uint* interior;
     uint* part_slots;         ///< per pool instance: the slot of the copy whose run holds it, with COPY_FAR for a far run
     uint* part_pixels;        ///< per pool instance of a pixel chain's copy: the pixels hits met it in this frame, as `SlotStateGpu.pixels` counts the copy's
+    HeldPoseGpu* part_poses;  ///< per pool instance a part moves: the part's pose as rays meet it
     int4 origin_cell;         ///< render origin cell, w = cell_log2
     float delta_time;         ///< s since the last frame
     uint frame_index;         ///< the scene's frame
