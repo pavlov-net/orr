@@ -41,6 +41,7 @@ use crate::mount::{
     SkeletonRef,
 };
 use crate::neural::{NeuralTextures, Precision};
+use crate::order::SortKernels;
 use crate::pipelines::{MeshPipelineId, MeshStages, PipelineId, Pipelines, ReloadReport};
 use crate::producer::{
     self, Job, ModelForms, ProducerId, ProducerKernels, ProducerStats, ProducerUpdate, Readback,
@@ -829,9 +830,16 @@ impl Scenes {
         let generated = desc.generated_resolve && device.caps().generated_commands;
         let raster = RasterPipelines::new(device, desc.kernels, &mut pipelines, generated)?;
         let ptlas = PtlasPipelines::new(device, desc.kernels, &mut pipelines)?;
-        let producers = ProducerKernels::new(device, desc.kernels, &mut pipelines)?;
+        let sort = SortKernels::new(device, desc.kernels, &mut pipelines)?;
+        let producers = ProducerKernels::new(device, desc.kernels, &mut pipelines, sort)?;
         let skin = SkinKernels::new(device, desc.kernels, &mut pipelines)?;
-        let cuts = CutPipelines::new(device, desc.kernels, &mut pipelines, desc.rt_merge_resident)?;
+        let cuts = CutPipelines::new(
+            device,
+            desc.kernels,
+            &mut pipelines,
+            sort,
+            desc.rt_merge_resident,
+        )?;
         let tess = TessKernels::new(device, desc.kernels, &mut pipelines)?;
         let grooms = GroomKernels::new(device, desc.kernels, &mut pipelines)?;
         let patterns = Patterns::new(device)?;

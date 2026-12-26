@@ -14,7 +14,7 @@
 //! placed at run time, and a streaming mesh's finer cached cuts.
 
 use std::assert_matches;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
@@ -47,8 +47,8 @@ use orr_scene::testing::{
     table_entries, visible_clusters, wait,
 };
 use orr_scene::{
-    BoundTexture, ClusterWork, CopyVariant, CutGpu, DebugLod, Decal, DecalChannels, DecalGpu,
-    EditDesc, EditId, EditRef, ElementGpu, FocusPoint, FrameDesc, FrameTime, GroupKind,
+    BoundTexture, ClusterRef, ClusterWork, CopyVariant, CutGpu, DebugLod, Decal, DecalChannels,
+    DecalGpu, EditDesc, EditId, EditRef, ElementGpu, FocusPoint, FrameDesc, FrameTime, GroupKind,
     GroupWriter, InstanceFlags, InstanceRange, InstancesDesc, Lens, LoadState, MaterialGpu,
     MaterialId, MeshGpu, ModelGpu, ModelId, MountId, PackSource, Pose, Projection, RasterGpu,
     RasterView, RendererDesc, RunStateGpu, SceneCompute, SceneDesc, SceneId, SceneRoot,
@@ -8288,19 +8288,22 @@ struct CutRead {
     counters: Vec<u32>,
     candidates: Vec<ClusterWork>,
     slots: Vec<SlotCutGpu>,
-    /// The clusters of the ray-tracing cuts built this frame: the slot that built one,
-    /// cluster id.
-    entries: Vec<[u32; 2]>,
+    /// The CLAS of the ray-tracing cuts built this frame, as their BLAS take them.
+    clas: Vec<u64>,
+    /// The scene's clusters, by cluster id.
+    clusters: GpuPtr<ClusterRef>,
 }
 
 fn read_cut(view: &RasterView, slots: u32) -> CutRead {
     let (cut, counters) = cut_tables(view);
+    let root: SceneRoot = read_buffer(view.scene, 1)[0];
     let n = counters[2].min(cut.candidate_capacity);
     let e = counters[5];
     CutRead {
         candidates: read_buffer(cut.candidates, u64::from(n.max(1)))[..n as usize].to_vec(),
         slots: read_buffer(cut.slots, u64::from(slots)),
-        entries: read_buffer(cut.entries, u64::from(e.max(1)))[..e as usize].to_vec(),
+        clas: read_buffer(cut.clas, u64::from(e.max(1)))[..e as usize].to_vec(),
+        clusters: root.clusters,
         counters,
     }
 }
@@ -8321,8 +8324,9 @@ impl CutRead {
     }
 
     /// The mesh clusters of `slot`'s gathered ray-tracing cut, by the cluster ids of the
-    /// mesh's resident `pages` from their `bases`: the entries of the slot that built it, or
-    /// for a cut equal to a cached one, which builds nothing, `like`, which it must equal.
+    /// mesh's resident `pages` from their `bases`: the BLAS of the slot that built it, which must
+    /// take its CLAS in the cook's order, or for a cut equal to a cached one, which builds
+    /// nothing, `like`, which it must equal.
     fn ray(
         &self,
         m: &CpuMesh,
@@ -8345,16 +8349,23 @@ impl CutRead {
                 .unwrap()
                 .cluster_count()
         };
-        self.entries
-            .iter()
-            .filter(|e| e[0] == s.owner)
-            .map(|e| {
-                let p = (0..pages.len())
-                    .find(|&p| pages[p] != 0 && (bases[p]..bases[p] + count(p)).contains(&e[1]))
-                    .expect("a resident cluster id");
-                m.firsts[p] + e[1] - bases[p]
+        let by_clas: HashMap<u64, u32> = (0..pages.len())
+            .filter(|&p| pages[p] != 0)
+            .flat_map(|p| {
+                let first = self.clusters.offset(u64::from(bases[p]));
+                let clusters = read_buffer(first, u64::from(count(p)));
+                clusters.into_iter().map(|c| c.clas).zip(m.firsts[p]..)
             })
-            .collect()
+            .collect();
+        let owner = self.slots[s.owner as usize];
+        let clusters: Vec<u32> = self.clas[owner.rt_first as usize..][..owner.rt_count as usize]
+            .iter()
+            .map(|c| by_clas[c])
+            .collect();
+        if device().caps().kernels.cluster_structures {
+            assert!(clusters.is_sorted(), "slot {slot}'s BLAS: {clusters:?}");
+        }
+        clusters.into_iter().collect()
     }
 }
 
@@ -8499,7 +8510,7 @@ fn seen_rule_cut(
 ) -> (BTreeSet<u32>, BTreeSet<u32>, BTreeSet<u32>) {
     let p = Projector::new(item, seen.eye.as_vec3());
     let (mut cut, mut near, mut decided) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
-    let mut tests = std::collections::HashMap::new();
+    let mut tests = HashMap::new();
     let mut hidden = |s: &orr_pack::Sphere| {
         let key = (s.center.map(f32::to_bits), s.radius.to_bits());
         *tests.entry(key).or_insert_with(|| seen.hidden(item, s))
@@ -10219,7 +10230,7 @@ fn mesh_pages_move_out_of_draining_blocks_under_the_frames_that_draw_them() {
         let root: SceneRoot = read_buffer(g.view.scene, 1)[0];
         let (pages, bases, _) = mesh_pages(w, models[0]);
         let pinned = mesh.pinned_pages as usize;
-        let of_page: Vec<Vec<orr_scene::ClusterRef>> = Vec::from_fn(pages.len(), |p| {
+        let of_page: Vec<Vec<ClusterRef>> = Vec::from_fn(pages.len(), |p| {
             if p < pinned || pages[p] == 0 {
                 return Vec::new();
             }

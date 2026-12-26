@@ -6,11 +6,10 @@
 // entry's points, bounds them and writes its box BLAS's boxes; `records` checks each
 // cluster of the batch the entry builds from, writes its box and the entry's, and writes an
 // instantiation of its topology's template or a direct CLAS build; `keys` lists the built clusters,
-// `sort_blocks` and `merge` sort the list by place and `list_clas` lists its CLAS; `seal` writes
-// the entry's cluster BLAS record; `finish` keeps the BLAS in the entry's state. One root per
-// entry, and one per merge. `records`, `keys`, `merge` and `list_clas` run one thread per emitted
-// cluster over the grid, `sort_blocks` one workgroup per block of them and `strands` one thread
-// per segment of the entry's room; the others run one workgroup per entry.
+// which `sort.slang` then sorts by place, and `list_clas` lists their CLAS; `seal` writes the
+// entry's cluster BLAS record; `finish` keeps the BLAS in the entry's state. One root per entry.
+// `records`, `keys` and `list_clas` run one thread per emitted cluster over the grid and `strands`
+// one thread per segment of the entry's room; the others run one workgroup per entry.
 #include "orr_root.h"
 import orr_shaders.abi;
 import orr_shaders.atomic;
@@ -18,6 +17,7 @@ import orr_shaders.math;
 import orr_scene.producer;
 import orr_scene.material;
 import orr_scene.hit;
+import orr_scene.order;
 import orr_shaders.trace;
 import orr_gpu.rtas;
 import orr_scene.tables;
@@ -32,8 +32,8 @@ static const uint BUILD_CLAS = 4;
 static const uint BUILD_TUBE_CLUSTERS = 5;  // the tube batch's cluster count
 static const uint BUILD_TUBE_VERTICES = 6;  // the tube batch's vertex count
 static const uint BUILD_GRID = 8;           // three words: the workgroups of a thread per cluster
-static const uint BUILD_BLOCKS = 11;        // three words: `sort_blocks`' workgroups
-static const uint BUILD_COUNTS = 16;
+static const uint BUILD_SORT = 11;          // SORT_GRIDS words: the grids that sort the built clusters
+static const uint BUILD_COUNTS = BUILD_SORT + SORT_GRIDS;
 
 // `ProducerBuildGpu.refs`: a cluster's build record, DIRECT_REF for the direct array.
 static const uint REF_NONE = 0xffffffff;
@@ -53,7 +53,7 @@ struct ProducerBuildGpu
     uint64_t* clas;          // the CLAS the entry's BLAS holds
     uint64_t* blas;          // the BLAS record's result
     uint* refs;              // per cluster
-    uint3* order[2];         // per built cluster: its key and index; merges go between the two
+    uint3* order[2];         // per built cluster: its key and index, for `sorted_list`
     uint* counts;            // BUILD_*
     float3* curve;           // template positions: vertex i on the moment curve
     ProducerBatch* batch;    // a strand entry's tube batch, which its cluster builds read; null: they read the entry's batch
@@ -71,8 +71,8 @@ struct BuildRoot
     SceneRoot* scene;
     ProducerBuildGpu* build;
     uint entry;
-    uint merges;             // `merge`: the merges before it; `list_clas`: all of them
-    uint64_t _pad;
+    uint _pad0;
+    uint64_t _pad1;
 }
 ORR_ROOT(BuildRoot);
 
@@ -84,9 +84,6 @@ ProducerBatch built_batch()
 }
 
 static const uint GROUP = 128;
-// The clusters `sort_blocks` sorts at once.
-[Host]
-static const uint SORT_BLOCK = 1024;
 
 // One thread per topology.
 [shader("compute")]
@@ -117,7 +114,7 @@ void templates(uint t: SV_GroupThreadID)
 void write_cluster_grids(ProducerBuildGpu* b, uint clusters)
 {
     write_grid(b.counts + BUILD_GRID, (clusters + GROUP - 1) / GROUP);
-    write_grid(b.counts + BUILD_BLOCKS, (clusters + SORT_BLOCK - 1) / SORT_BLOCK);
+    write_sort_grids(b.counts + BUILD_SORT, clusters);
 }
 
 [shader("compute")]
@@ -542,94 +539,6 @@ void keys(uint3 group: SV_GroupID, uint t: SV_GroupThreadID)
     }
 }
 
-// Whether `a` comes before `b`. No two entries are equal, as each holds its own cluster.
-bool before(uint3 a, uint3 b)
-{
-    if (a.x != b.x)
-        return a.x < b.x;
-    return a.y != b.y ? a.y < b.y : a.z < b.z;
-}
-
-groupshared uint3 block[SORT_BLOCK];
-
-// Puts entries `i` < `j` of a block of `n` in order. Entries past the block's end count as last.
-void put_in_order(uint i, uint j, uint n)
-{
-    if (j >= n)
-        return;
-    uint3 a = block[i];
-    uint3 b = block[j];
-    if (before(b, a))
-    {
-        block[i] = b;
-        block[j] = a;
-    }
-}
-
-// One workgroup per block of the first list: sorts it with a bitonic network whose every
-// comparison puts the earlier entry first.
-[shader("compute")]
-[numthreads(GROUP, 1, 1)]
-void sort_blocks(uint3 group: SV_GroupID, uint t: SV_GroupThreadID)
-{
-    uint built = root.build.counts[BUILD_CLAS];
-    uint first = grid_index(group) * SORT_BLOCK;
-    uint n = first < built ? min(built - first, SORT_BLOCK) : 0;
-    uint3* list = root.build.order[0] + first;
-    for (uint i = t; i < n; i += GROUP)
-        block[i] = list[i];
-    GroupMemoryBarrierWithGroupSync();
-    for (uint run = 1; run < SORT_BLOCK; run *= 2)
-    {
-        for (uint k = t; k < SORT_BLOCK / 2; k += GROUP)
-        {
-            uint pair = k / run * 2 * run;
-            put_in_order(pair + k % run, pair + 2 * run - 1 - k % run, n);
-        }
-        GroupMemoryBarrierWithGroupSync();
-        for (uint apart = run / 2; apart > 0; apart /= 2)
-        {
-            for (uint k = t; k < SORT_BLOCK / 2; k += GROUP)
-            {
-                uint i = k / apart * 2 * apart + k % apart;
-                put_in_order(i, i + apart, n);
-            }
-            GroupMemoryBarrierWithGroupSync();
-        }
-    }
-    for (uint i = t; i < n; i += GROUP)
-        list[i] = block[i];
-}
-
-// One thread per entry of the list: merges each two sorted runs of one list into one of the other.
-// An entry's place there is its place in its own run past the other run's entries before it.
-[shader("compute")]
-[numthreads(GROUP, 1, 1)]
-void merge(uint3 group: SV_GroupID, uint t: SV_GroupThreadID)
-{
-    ProducerBuildGpu* b = root.build;
-    uint built = b.counts[BUILD_CLAS];
-    uint i = grid_index(group) * GROUP + t;
-    if (i >= built)
-        return;
-    uint run = SORT_BLOCK << root.merges;
-    uint3* from = b.order[root.merges % 2];
-    uint3 e = from[i];
-    uint other = (i / run ^ 1) * run;
-    uint first = min(other, built);
-    uint lo = first;
-    uint hi = min(other + run, built);
-    while (lo < hi)
-    {
-        uint middle = lo + (hi - lo) / 2;
-        if (before(from[middle], e))
-            lo = middle + 1;
-        else
-            hi = middle;
-    }
-    b.order[1 - root.merges % 2][i / (2 * run) * (2 * run) + i % run + lo - first] = e;
-}
-
 // One thread per entry of the list: its CLAS.
 [shader("compute")]
 [numthreads(GROUP, 1, 1)]
@@ -637,8 +546,9 @@ void list_clas(uint3 group: SV_GroupID, uint t: SV_GroupThreadID)
 {
     ProducerBuildGpu* b = root.build;
     uint i = grid_index(group) * GROUP + t;
-    if (i < b.counts[BUILD_CLAS])
-        b.clas[i] = built_clas(b, b.order[root.merges % 2][i].z);
+    uint n = b.counts[BUILD_CLAS];
+    if (i < n)
+        b.clas[i] = built_clas(b, sorted_list(b.order, n)[i].z);
 }
 
 [shader("compute")]

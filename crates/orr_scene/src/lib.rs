@@ -92,6 +92,7 @@ mod medium_proxy;
 pub mod memory;
 mod mount;
 mod neural;
+mod order;
 mod partition;
 mod pattern;
 mod pipelines;
