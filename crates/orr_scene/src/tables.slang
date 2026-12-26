@@ -906,7 +906,9 @@ public struct SceneRoot
     uint64_t environment;     ///< consumer data for the linked environment
     uint64_t medium;          ///< consumer data for the linked medium
     uint64_t surface_data;    ///< consumer data for linked surfaces whose material has none
-    Tlas tlas;                ///< the scene's PTLAS, or the device's empty TLAS
+    /// The scene's PTLAS, or the device's empty TLAS. Each update builds it after scene compute, whose
+    /// kernels cannot trace it: it may not have been built at all yet.
+    Tlas tlas;
     /// The render-space box of every instance the PTLAS holds that may show dielectric-class
     /// geometry (MASK_INTERIOR), its low corner's coordinates in the first three lanes of two
     /// uint4s and its high one's in the second's, as `ordered` floats, which the PTLAS kernels

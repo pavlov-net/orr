@@ -567,7 +567,8 @@ fn focus_gpu(
 }
 
 /// Scene compute: a listed scene's turn in [`update_scenes`](Frame::update_scenes), after its
-/// uploads have landed.
+/// uploads have landed and before its acceleration structures are built, so a kernel here cannot
+/// trace the scene.
 pub struct SceneCompute<'a, 'q> {
     /// The frame's list, at the scene compute point.
     pub cmd: &'a mut CommandList<'q>,
