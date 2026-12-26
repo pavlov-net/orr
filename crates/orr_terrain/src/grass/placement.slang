@@ -10,8 +10,9 @@
 // So where sizes meet, their shares add up to the whole.
 //
 // A patch keeps its slot, and so its copy in the scene, for as long as it stands: where it stands in
-// the world hashes to the slots it may take. Those that did not stand in the last frame take theirs
-// once the others have kept their own, so that they find room even where all of them change at once.
+// the world hashes to the order in which it tries the slots. Those that did not stand in the last
+// frame take theirs once the others have kept their own, so that they find room even where all of them
+// change at once.
 #include "orr_root.h"
 import orr_scene;
 import orr_shaders.abi;
@@ -34,9 +35,8 @@ static const float BREAK = 0.3;
 static const float TESTED = 0.5;
 // The part of the way to the range at which grass starts to thin out toward it.
 static const float THINNING = 0.85;
-// The slots a patch looks for its own among: so many that one is free for it while no more patches
-// stand than the field has room for.
-static const uint PROBES = 48;
+// One slot in this many stays empty, so that a free one is soon found.
+static const uint SPARED = 16;
 // The least share of the ground that is left to smaller patches: less than a step of theirs shows.
 static const float LEAST_LEFT = 1.0 / 64.0;
 // A patch this many times its size off, in `Field.near`, keeps all the ground it is left however it
@@ -160,36 +160,27 @@ uint patch_hash(uint level, int2 place)
     return pcg(pcg(uint(place.x) * LEVELS + level) + uint(place.y));
 }
 
-// The slot patch `s` had in the last frame, which it keeps, or ~0 where it did not stand.
-uint kept_slot(Field* f, Stand s)
+// The slots in the order patch `s` tries them: each once, as their count is prime.
+struct Search
 {
-    uint hash = patch_hash(s.level, int2(s.x, s.z));
-    for (uint i = 0; i < PROBES; i++)
-    {
-        uint slot = pcg(hash + i) % f.slots;
-        Patch p = f.patches[slot];
-        if (p.seen + 1 == f.frame && p.x == s.x && p.z == s.z && p.level == s.level)
-            return slot;
-    }
-    return ~0u;
-}
+    uint slots;
+    uint slot;
+    uint step;
 
-// A slot for patch `s` that no patch stands in this frame, or ~0 where it finds none.
-uint free_slot(Field* f, Stand s)
-{
-    uint hash = patch_hash(s.level, int2(s.x, s.z));
-    for (uint i = 0; i < PROBES; i++)
+    __init(Field* f, Stand s)
     {
-        uint slot = pcg(hash + i) % f.slots;
-        uint seen = f.patches[slot].seen;
-        if (seen == f.frame)
-            continue;
-        uint was;
-        InterlockedCompareExchange(f.patches[slot].seen, seen, f.frame, was);
-        if (was == seen)
-            return slot;
+        uint hash = patch_hash(s.level, int2(s.x, s.z));
+        slots = f.slots;
+        slot = hash % slots;
+        step = 1 + pcg(hash) % (slots - 1);
     }
-    return ~0u;
+
+    [mutating]
+    void next()
+    {
+        slot += step;
+        slot -= slot >= slots ? slots : 0;
+    }
 }
 
 float3x4* transforms(Field* f, bool previous)
@@ -291,11 +282,18 @@ void visit(Field* f, uint level, int2 place, float left)
     s.scale = scale;
     s.height = g.height;
     s.slope = g.slope;
-    uint slot = kept_slot(f, s);
-    if (slot != ~0u)
+    // It keeps the slot it had in the last frame.
+    Search at = Search(f, s);
+    for (uint tries = 1; tries <= f.selection.tried; tries++)
     {
-        stand(f, slot, s);
-        return;
+        Patch p = f.patches[at.slot];
+        if (p.seen + 1 == f.frame && p.x == s.x && p.z == s.z && p.level == s.level)
+        {
+            InterlockedMax(f.selection.tries, tries);
+            stand(f, at.slot, s);
+            return;
+        }
+        at.next();
     }
     uint n;
     InterlockedAdd(f.selection.arrivals.count, 1, n);
@@ -328,6 +326,8 @@ void begin(uint3 id: SV_DispatchThreadID)
         f.selection.split[level] = none;
     f.selection.arrivals = none;
     f.selection.standing = 0;
+    f.selection.tried = root.fresh != 0 ? 0 : f.selection.tries;
+    f.selection.tries = 0;
     if (root.fresh != 0)
         f.selection.strain = 1.0;
 }
@@ -381,12 +381,24 @@ void refine(uint3 id: SV_DispatchThreadID)
 void arrive(uint3 id: SV_DispatchThreadID)
 {
     Field* f = root.field;
-    if (id.x >= min(f.selection.arrivals.count, f.slots))
+    uint arriving = f.selection.arrivals.count;
+    uint kept = f.selection.standing - arriving;
+    if (id.x >= min(arriving, f.slots - f.slots / SPARED - kept))
         return;
     Stand s = f.arrivals[id.x];
-    uint slot = free_slot(f, s);
-    if (slot != ~0u)
-        stand(f, slot, s);
+    Search at = Search(f, s);
+    for (uint tries = 1; tries <= f.slots; tries++)
+    {
+        uint seen;
+        InterlockedExchange(f.patches[at.slot].seen, f.frame, seen);
+        if (seen != f.frame)
+        {
+            InterlockedMax(f.selection.tries, tries);
+            stand(f, at.slot, s);
+            return;
+        }
+        at.next();
+    }
 }
 
 // Hides the copies in the slots where nothing stands, a thread each, and has the next frame's

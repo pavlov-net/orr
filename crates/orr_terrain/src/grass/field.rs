@@ -293,8 +293,9 @@ impl Grass {
         }
         let top = &levels[biggest as usize];
         let most = s.patches.max(top.side_x * top.side_z);
-        // A third more than stand, so that a free one is among those a patch's place hashes to.
-        let slots = most.saturating_add(most / 3 + 1);
+        // A third more than stand, so that a patch soon finds a free one, and a prime number of them,
+        // so that it tries them all.
+        let slots = prime(most.saturating_add(most / 3 + 1));
         let gpu = renderer.device();
         let blocks = u64::from(desc.frames_in_flight) + 1;
         let mut model_ids =
@@ -654,6 +655,17 @@ impl Grass {
             + of(&self.clearing_tables.tiles)
             + of(&self.clearing_tables.profiles)
     }
+}
+
+/// The least prime from `n` on, which is at least 2.
+fn prime(n: u32) -> u32 {
+    let is_prime = |&n: &u32| {
+        let n = u64::from(n);
+        (2..)
+            .take_while(|d| d * d <= n)
+            .all(|d| !n.is_multiple_of(d))
+    };
+    (n..).find(is_prime).expect("a prime this large")
 }
 
 #[cfg(test)]

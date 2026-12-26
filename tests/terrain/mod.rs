@@ -20,12 +20,13 @@ use orr_terrain::grass::{
 use tests::scene::{mount_pack, time};
 use tests::terrain;
 
-/// Few and wide blades, which cook in no time.
+/// Few and wide blades, which cook in no time, and room for no more patches than stand about the
+/// test's first eye.
 const SETTINGS: GrassSettings = GrassSettings {
     density: [40.0; 2],
     range: 240.0,
     near: 16.0,
-    patches: 8000,
+    patches: 7100,
     height: [0.2, 0.3],
     width: [0.02, 0.03],
     tuft_size: 0.2,
@@ -149,9 +150,9 @@ fn shown(root: GpuPtr<SceneRoot>, field: GpuPtr<Field>) -> Stands {
 /// Patches of all sizes together cover the ground once, whatever the distance and however it
 /// bends, but for a path and a clearing, and as thick beside the path as elsewhere; they lie on it;
 /// and as the eye moves, each keeps its slot and stands still. All of them stand in the field's first
-/// frame, and where the eye jumps to other ground. Rays find them by place, wherever their slots lie.
-/// A field with room for few patches covers the ground as well, with bigger ones. A frame whose
-/// write fails shows none.
+/// frame, and where the eye jumps to ground that takes a fifth more of them than there is room for.
+/// Rays find them by place, wherever their slots lie. A field with room for few patches covers the
+/// ground as well, with bigger ones. A frame whose write fails shows none.
 #[test]
 fn patches_cover_the_ground_once_and_keep_their_slots() {
     let mut r = Renderer::new(device(), renderer_desc()).unwrap();
@@ -320,6 +321,7 @@ fn patches_cover_the_ground_once_and_keep_their_slots() {
                 far.chosen as usize,
                 "where the eye jumped"
             );
+            assert!(5 * far.chosen > 6 * patches, "{} patches", far.chosen);
         }
 
         frame += 1;

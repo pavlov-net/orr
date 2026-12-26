@@ -90,6 +90,8 @@ public struct Selection
     public Split arrivals;      ///< over the patches that did not stand in the last frame
     public uint standing;       ///< the patches that ask for a slot this frame
     public float strain;        ///< how many times sooner than asked patches hand over to bigger ones, so that the slots suffice
+    public uint tries;          ///< the most slots a patch that stands this frame tried until it met its own
+    public uint tried;          ///< and one that stood in the last frame
 }
 
 // How many times larger the patches of `level` stand than they are cooked.
@@ -144,7 +146,7 @@ public struct Field
     public float* profiles;
     public uint group;          ///< the transform group of its patches, anchored at its origin
     public uint copies;         ///< the scene's slot of its first copy; the others follow
-    public uint slots;          ///< how many copies it has
+    public uint slots;          ///< how many copies it has, a prime
     public uint most;           ///< the patches that may stand at once
     public uint frame;          ///< counts the field's own frames, from 2 on
     public uint cells;          ///< the entries of `left`
