@@ -390,6 +390,19 @@ pub(super) fn malloc<T>(
 }
 
 impl Shared {
+    /// The buffer holding `bytes` bytes at `address`, and the offset into it. Panics for an
+    /// address outside live memory, where the caller is known, rather than faulting the GPU.
+    #[track_caller]
+    pub(crate) fn locate(&self, address: GpuAddress, bytes: u64) -> (Obj<Buffer>, u64) {
+        let Some(found) = lock(&self.buffers).find(address.0, bytes) else {
+            panic!(
+                "{bytes} bytes at {:#x} are not inside one gpu_malloc allocation",
+                address.0
+            );
+        };
+        found
+    }
+
     /// [`Device::gpu_malloc`].
     pub(crate) fn allocate<T>(
         self: &Arc<Self>,

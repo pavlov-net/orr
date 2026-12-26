@@ -475,10 +475,12 @@ impl<'q> CommandList<'q> {
         let hit = if hits.count == 0 {
             vk::StridedDeviceAddressRegionKHR::default()
         } else {
+            let size = hits.stride * hits.count;
+            self.queue.shared.locate(hits.address, size);
             vk::StridedDeviceAddressRegionKHR {
                 device_address: hits.address.0,
                 stride: hits.stride,
-                size: hits.stride * hits.count,
+                size,
             }
         };
         [p.raygen(raygen, hits), p.miss, hit, p.callable]
@@ -528,13 +530,13 @@ impl<'q> CommandList<'q> {
         args: GpuPtr<DispatchArgs>,
     ) {
         let [raygen, miss, hit, callable] = self.bind_rays(p, raygen, hits, root);
-        let rt = self
-            .queue
-            .shared
+        let shared = &self.queue.shared;
+        shared.locate(args.address(), size_of::<DispatchArgs>() as u64);
+        let rt = shared
             .rt_fn
             .as_ref()
             .expect("a ray tracing pipeline exists");
-        // SAFETY: as in `trace_rays`, and the arguments are the caller's live allocation.
+        // SAFETY: as in `trace_rays`, and the arguments lie in one buffer.
         unsafe {
             rt.cmd_trace_rays_indirect(
                 self.cmd(),
@@ -719,6 +721,8 @@ impl<'q> CommandList<'q> {
         let shared = &self.queue.shared;
         let stride = size_of::<MeshArgs>() as u64;
         let args_bytes = stride * u64::from(max);
+        let (args_buffer, args_offset) = shared.locate(args.address(), args_bytes);
+        let (count_buffer, count_offset) = shared.locate(count.address(), 4);
         if let Some(dac) = &shared.dac_fn {
             let info = vk::DrawIndirectCount2InfoKHR::default()
                 .address_range(vk::StridedDeviceAddressRangeKHR {
@@ -731,12 +735,10 @@ impl<'q> CommandList<'q> {
                 .count_address_flags(ADDRESS_FLAGS)
                 .max_draw_count(max);
             // SAFETY: recording inside rendering with a mesh pipeline bound; the arguments and
-            // the count are the caller's live allocations.
+            // the count each lie in one buffer.
             unsafe { dac.cmd_draw_mesh_tasks_indirect_count2(self.cmd(), &info) };
             return;
         }
-        let (args_buffer, args_offset) = shared.locate(args.address(), args_bytes);
-        let (count_buffer, count_offset) = shared.locate(count.address(), 4);
         // SAFETY: recording inside rendering with a mesh pipeline bound; the arguments and
         // the count each lie in one buffer.
         unsafe {
@@ -782,16 +784,15 @@ impl<'q> CommandList<'q> {
     fn dispatch_indirect_bound(&mut self, args: GpuPtr<DispatchArgs>) {
         let shared = &self.queue.shared;
         let bytes = size_of::<DispatchArgs>() as u64;
+        let (buffer, offset) = shared.locate(args.address(), bytes);
         if let Some(dac) = &shared.dac_fn {
             let info = vk::DispatchIndirect2InfoKHR::default()
                 .address_range(address_range(args.address(), bytes))
                 .address_flags(ADDRESS_FLAGS);
-            // SAFETY: recording with a compute pipeline bound; the arguments are the caller's
-            // live allocation.
+            // SAFETY: recording with a compute pipeline bound; the arguments lie in one buffer.
             unsafe { dac.cmd_dispatch_indirect2(self.cmd(), &info) };
             return;
         }
-        let (buffer, offset) = shared.locate(args.address(), bytes);
         // SAFETY: recording with a compute pipeline bound; the arguments lie in one buffer.
         unsafe {
             self.device()
@@ -802,6 +803,8 @@ impl<'q> CommandList<'q> {
     /// Copies `bytes` bytes between GPU allocations.
     pub fn copy(&mut self, dst: GpuPtr<u8>, src: GpuPtr<u8>, bytes: u64) {
         let shared = &self.queue.shared;
+        let (s, so) = shared.locate(src.address(), bytes);
+        let (d, d_off) = shared.locate(dst.address(), bytes);
         if let Some(dac) = &shared.dac_fn {
             let region = [vk::DeviceMemoryCopyKHR::default()
                 .src_range(address_range(src.address(), bytes))
@@ -809,12 +812,10 @@ impl<'q> CommandList<'q> {
                 .dst_range(address_range(dst.address(), bytes))
                 .dst_flags(ADDRESS_FLAGS)];
             let info = vk::CopyDeviceMemoryInfoKHR::default().regions(&region);
-            // SAFETY: recording; both ranges are the caller's live allocations.
+            // SAFETY: recording; both ranges lie inside live buffers.
             unsafe { dac.cmd_copy_memory(self.cmd(), Some(&info)) };
             return;
         }
-        let (s, so) = shared.locate(src.address(), bytes);
-        let (d, d_off) = shared.locate(dst.address(), bytes);
         let region = [vk::BufferCopy2::default()
             .src_offset(so)
             .dst_offset(d_off)
@@ -856,6 +857,7 @@ impl<'q> CommandList<'q> {
         let shared = &self.queue.shared;
         let cmd = self.cmd();
         let layout = vk::ImageLayout::GENERAL;
+        let (buffer, offset) = shared.locate(memory.address(), bytes);
         if let Some(dac) = &shared.dac_fn {
             let regions = [vk::DeviceMemoryImageCopyKHR::default()
                 .address_range(address_range(memory.address(), bytes))
@@ -868,8 +870,7 @@ impl<'q> CommandList<'q> {
             let info = vk::CopyDeviceMemoryImageInfoKHR::default()
                 .image(t.image)
                 .regions(&regions);
-            // SAFETY: recording; the texture is in GENERAL and the memory range is the
-            // caller's live allocation.
+            // SAFETY: recording; the texture is in GENERAL and the range lies in one buffer.
             unsafe {
                 if to_texture {
                     dac.cmd_copy_memory_to_image(cmd, Some(&info));
@@ -879,7 +880,6 @@ impl<'q> CommandList<'q> {
             }
             return;
         }
-        let (buffer, offset) = shared.locate(memory.address(), bytes);
         let regions = [vk::BufferImageCopy2::default()
             .buffer_offset(offset)
             .buffer_row_length(row_texels)
@@ -955,8 +955,12 @@ impl<'q> CommandList<'q> {
             max_count <= limit,
             "{max_count} decompression regions, more than the device's {limit}"
         );
+        let stride = size_of::<DecompressRegion>() as u32;
+        let shared = &self.queue.shared;
+        shared.locate(regions.address(), u64::from(max_count) * u64::from(stride));
+        shared.locate(count.address(), 4);
         // SAFETY: recording on a graphics or compute queue with the extension enabled; the
-        // addresses are the caller's live allocations.
+        // regions and the count each lie in one buffer.
         unsafe {
             f.cmd_decompress_memory_indirect_count(
                 self.cmd(),
@@ -964,7 +968,7 @@ impl<'q> CommandList<'q> {
                 regions.address().0,
                 count.address().0,
                 max_count,
-                size_of::<DecompressRegion>() as u32,
+                stride,
             );
         }
     }
@@ -979,15 +983,17 @@ impl<'q> CommandList<'q> {
             return;
         }
         let stride = size_of::<MemoryCopy>() as u64;
+        let bytes = stride * u64::from(count);
+        self.queue.shared.locate(regions.address(), bytes);
         let info = vk::CopyMemoryIndirectInfoKHR::default()
             .copy_count(count)
             .copy_address_range(vk::StridedDeviceAddressRangeKHR {
                 address: regions.address().0,
-                size: stride * u64::from(count),
+                size: bytes,
                 stride,
             });
         // SAFETY: recording on a graphics or compute queue with the extension enabled; the
-        // list is the caller's live allocation.
+        // list lies in one buffer.
         unsafe { f.cmd_copy_memory_indirect(self.cmd(), &info) };
     }
 
@@ -1022,17 +1028,19 @@ impl<'q> CommandList<'q> {
             })
             .collect();
         let stride = size_of::<TextureCopy>() as u64;
+        let bytes = stride * layers.len() as u64;
+        self.queue.shared.locate(regions.address(), bytes);
         let info = vk::CopyMemoryToImageIndirectInfoKHR::default()
             .copy_address_range(vk::StridedDeviceAddressRangeKHR {
                 address: regions.address().0,
-                size: stride * layers.len() as u64,
+                size: bytes,
                 stride,
             })
             .dst_image(dst.image)
             .dst_image_layout(vk::ImageLayout::GENERAL)
             .image_subresources(&subresources);
         // SAFETY: recording on a graphics or compute queue with the extension enabled; the
-        // texture is in GENERAL and the list is the caller's live allocation.
+        // texture is in GENERAL and the list lies in one buffer.
         unsafe { f.cmd_copy_memory_to_image_indirect(self.cmd(), &info) };
     }
 

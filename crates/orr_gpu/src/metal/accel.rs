@@ -252,6 +252,9 @@ impl CommandList<'_> {
     }
 
     fn record_classic(&mut self, b: &ClassicBuild<'_>, update: bool) {
+        let shared = &self.queue.shared;
+        let sizes = shared.build_sizes(&descriptor(b.desc, 0, 0));
+        shared.locate_classic(b, sizes.scratch);
         let mut instances = 0;
         let mut data = 0;
         match b.desc.geometry {
@@ -365,10 +368,12 @@ impl CommandList<'_> {
 
     /// Writes the bytes `a` compacts into to `dst`, once its build has completed on the GPU.
     pub fn classic_compacted_size(&mut self, a: &ClassicAs, dst: GpuPtr<u64>) {
+        self.queue.shared.locate(dst.address(), 8);
         self.barrier(Stages::AS_BUILD, Stages::AS_BUILD, Hazards::empty());
         let (raw, dst) = (a.raw.clone(), dst.address().0);
         self.compute(move |e, _| {
-            // SAFETY: the structure is live and `dst` is eight bytes of the caller's memory.
+            // SAFETY: the structure is live, and `dst` lies within a live buffer (checked by
+            // `locate`).
             unsafe {
                 e.writeCompactedAccelerationStructureSize_toBuffer(&raw, range(dst, 8));
             }

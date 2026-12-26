@@ -209,8 +209,9 @@ impl CommandList<'_> {
         info.dst_data = vk::DeviceOrHostAddressKHR {
             device_address: dst.0,
         };
-        // SAFETY: recording on a graphics or compute queue; the addresses are the caller's
-        // live allocations.
+        shared.locate(src, bytes(&c.src_format) as u64);
+        shared.locate(dst, dst_size as u64);
+        // SAFETY: recording on a graphics or compute queue; both matrices lie in live buffers.
         unsafe {
             shared
                 .coop_fn()
