@@ -435,7 +435,7 @@ fn refresh_hz(hwnd: HWND) -> Option<f32> {
                 return None;
             }
             let rate = path.targetInfo.refreshRate;
-            (rate.Denominator != 0).then(|| rate.Numerator as f32 / rate.Denominator as f32)
+            (rate.Denominator != 0).then_some(rate.Numerator as f32 / rate.Denominator as f32)
         });
     }
     None
