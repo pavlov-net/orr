@@ -204,7 +204,7 @@ pub(crate) struct Own {
     pub(crate) emissive_producers: PipelineId,
     pub(crate) emissive_entries: PipelineId,
     pub(crate) animate: PipelineId,
-    /// `animate` for scenes that hold no run ([`SceneFeatures::RUNS`] clear).
+    /// `animate` for scenes whose copies hold no run states ([`SceneFeatures::RUNS`] clear).
     pub(crate) animate_runless: PipelineId,
     pub(crate) recycle_run_states: PipelineId,
     pub(crate) aggregates: PipelineId,

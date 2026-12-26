@@ -92,8 +92,10 @@ pub struct SceneDesc {
     /// Split initial CPU placements by surface area. Uses more partitions when room
     /// permits. By default, fill partitions in Morton order.
     pub partition_sah: bool,
-    /// Instances the PTLAS global partition holds, at most: movers beyond it stay in their
-    /// cell partitions.
+    /// Instances the PTLAS global partition holds, at most: copies that move and have no parts of
+    /// their own go there, so that those at rest around them stay as built. Movers beyond it stay in
+    /// their cell partitions, and all of those that a kernel places stay among their neighbors
+    /// while more copies move than it holds.
     pub global_instances: u32,
     /// Clusters all skinned copies skin and instantiate in one frame until they ask for more:
     /// the room then grows to what they asked, and in the frames before it has, the copies
@@ -407,6 +409,27 @@ pub struct InstancesDesc {
     /// m from the nearest focus within which the copies take their pose; beyond it they take
     /// the rest pose in raster and ray tracing.
     pub animation_range: f32,
+    /// Never read by orr.
+    pub user_tag: u32,
+}
+
+/// Copies that each show one of [`models`](Self::models), which the application's kernels choose
+/// in scene compute with `choose_model` (`orr_scene.tables`), one instance slot each: what a
+/// kernel that places copies ([`GroupWriter::Gpu`]) needs to pick their detail or variant too.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChosenInstancesDesc<'a> {
+    /// What a copy may show, at rest and with its own materials; the first until a kernel chooses.
+    pub models: &'a [ModelId],
+    /// Copies to place.
+    pub copies: u32,
+    /// As [`InstancesDesc::transforms`].
+    pub transforms: TransformGroupId,
+    /// The first of the copies' transforms in [`Self::transforms`].
+    pub first: u32,
+    /// The flags of every copy.
+    pub flags: InstanceFlags,
+    /// m from the nearest focus within which the copies are traced.
+    pub rt_range: f32,
     /// Never read by orr.
     pub user_tag: u32,
 }
@@ -870,13 +893,26 @@ struct ProducerTables {
     producer_state: Option<Allocation<ProducerStateGpu>>,
 }
 
-/// A copy's model and whether the copy takes a pose or a palette.
-type CopyKey = (u32, bool);
+/// What a copy is counted as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum CopyKey {
+    /// Nothing: a slot no copy was placed in by hand.
+    Free,
+    /// A copy of a model, and whether it takes a pose or a palette.
+    Of(u32, bool),
+    /// A copy that shows one of the models of an entry of `SceneCpu::choices`.
+    Among(u32),
+}
+
+/// `SlotHold::choice` of a copy of one model.
+const NO_CHOICE: u32 = u32::MAX;
 
 /// What a slot holds.
 #[derive(Clone, Copy)]
 struct SlotHold {
     model: u32,
+    /// The entry of `SceneCpu::choices` its copy shows a model of, or [`NO_CHOICE`].
+    choice: u32,
     /// Its entries of the emissive list; none on a page, which holds its copies' entries.
     first_entry: u32,
     entries: u32,
@@ -897,6 +933,7 @@ impl SlotHold {
     const fn of(model: u32) -> Self {
         Self {
             model,
+            choice: NO_CHOICE,
             first_entry: 0,
             entries: 0,
             material_base: NO_MATERIAL_SET,
@@ -1048,6 +1085,8 @@ pub(crate) struct SceneCpu {
     slot_copies: Vec<CopyKey>,
     /// The copies placed by hand and on pages.
     copies: Counts<CopyKey>,
+    /// The lists of models that copies show one of; one no copy counts as is reused.
+    choices: Vec<Vec<u32>>,
     /// What the copies ask of the work lists; none while it is to be summed.
     work: Option<Work>,
     /// What the scene's last update sized its work lists from, which its views' lists follow
@@ -1290,24 +1329,53 @@ impl SceneCpu {
         self.work = None;
     }
 
+    /// The entry of `choices` that lists `models`, a new one where none does.
+    fn choice(&mut self, models: &[ModelId]) -> u32 {
+        let list: Vec<u32> = models.iter().map(|m| m.0).collect();
+        let at = self.choices.iter().position(|c| *c == list).or_else(|| {
+            (0..self.choices.len()).find(|&i| !self.copies.contains(CopyKey::Among(i as u32)))
+        });
+        match at {
+            Some(at) => {
+                self.choices[at] = list;
+                at as u32
+            }
+            None => {
+                self.choices.push(list);
+                self.choices.len() as u32 - 1
+            }
+        }
+    }
+
+    /// Whether the copy that `hold` is of may show one of the models `is` holds for.
+    fn may_show(&self, hold: &SlotHold, is: impl Fn(u32) -> bool) -> bool {
+        match self.choices.get(hold.choice as usize) {
+            Some(models) => models.iter().any(|&m| is(m)),
+            None => is(hold.model),
+        }
+    }
+
     /// The slots of the copies of `model` that may hold runs as `of` says, and of the pages with
     /// such a prototype, each with the group that places it, in order.
     fn copies_with_runs(&self, model: u32, of: &ModelCpu) -> Vec<(u32, u32)> {
-        let holds = if [false, true]
-            .iter()
-            .any(|&p| self.copies.contains((model, p)))
-        {
+        let placed = |c: &CopyKey| match *c {
+            CopyKey::Free => false,
+            CopyKey::Of(m, _) => m == model,
+            CopyKey::Among(c) => self.choices[c as usize].contains(&model),
+        };
+        let holds = if self.copies.0.keys().any(placed) {
             &self.slot_holds[..]
         } else {
             &[]
         };
         let mut slots: Vec<(u32, u32)> = (0..)
             .zip(holds)
-            .filter(|(_, h)| h.model == model && of.holds_runs(h.posed()))
+            .filter(|(_, h)| self.may_show(h, |m| m == model) && of.holds_runs(h.posed()))
             .map(|(slot, h)| (slot, h.groups[0]))
             .collect();
         for p in &self.pages {
-            if (p.copies.iter()).any(|&((m, posed), _)| m == model && of.holds_runs(posed)) {
+            let of_model = |c: &(CopyKey, u32)| matches!(c.0, CopyKey::Of(m, posed) if m == model && of.holds_runs(posed));
+            if p.copies.iter().any(of_model) {
                 let range = p.range.first..p.range.first + p.range.count;
                 slots.extend(range.map(|slot| (slot, p.group.0)));
             }
@@ -1375,7 +1443,8 @@ impl SceneCpu {
     /// The most the scene's copies ask of its work lists in a frame, summed over the `live`
     /// models that have copies when those, a chain or what is mounted have changed: the copies
     /// of an unmounted pack's model or of an ended edit draw nothing, and are counted until
-    /// their ranges are removed. A copy of a model with a chain asks what two of its steps do.
+    /// their ranges are removed. A copy of a model with a chain asks what two of its steps do,
+    /// and one that shows one of several models what the most demanding of them does.
     pub(crate) fn work(
         &mut self,
         models: &[ModelCpu],
@@ -1386,29 +1455,46 @@ impl SceneCpu {
             return work;
         }
         let mut work = Work::default();
-        let copies = self.copies.0.iter().filter(|c| live(ModelId(c.0.0)));
-        for (&(model, posed), c) in copies {
-            let own = models[model as usize].work;
-            let mut steps = [own; 1 + crate::scenes::MAX_CHAIN];
-            let mut n = 1;
-            // A copy holds a caster entry for the step of its chain it traces.
-            let mut casts = models[model as usize].casts;
-            let mut opaque_casts = models[model as usize].opaque_casts;
-            for step in chains.get(&ModelId(model)).into_iter().flatten() {
-                steps[n] = models[step.0 as usize].work;
-                casts |= models[step.0 as usize].casts;
-                opaque_casts |= models[step.0 as usize].opaque_casts;
-                n += 1;
+        for (key, &c) in &self.copies.0 {
+            let one;
+            let (shown, posed) = match *key {
+                CopyKey::Free => continue,
+                CopyKey::Of(model, posed) => {
+                    one = [model];
+                    (&one[..], posed)
+                }
+                CopyKey::Among(choice) => (&self.choices[choice as usize][..], false),
+            };
+            if !shown.iter().all(|&m| live(ModelId(m))) {
+                continue;
             }
-            work.add(CopyWork::fading(&steps[..n]), *c);
+            let mut most = CopyWork::default();
+            let (mut casts, mut opaque_casts, mut runs) = (false, false, false);
+            for &model in shown {
+                let own = &models[model as usize];
+                let mut steps = [own.work; 1 + crate::scenes::MAX_CHAIN];
+                let mut n = 1;
+                // A copy holds a caster entry for the step of its chain it traces.
+                casts |= own.casts;
+                opaque_casts |= own.opaque_casts;
+                runs |= own.holds_runs(posed);
+                for step in chains.get(&ModelId(model)).into_iter().flatten() {
+                    steps[n] = models[step.0 as usize].work;
+                    casts |= models[step.0 as usize].casts;
+                    opaque_casts |= models[step.0 as usize].opaque_casts;
+                    n += 1;
+                }
+                most = most.or(CopyWork::fading(&steps[..n]));
+            }
+            work.add(most, c);
             if casts {
-                work.caster_copies += u64::from(*c);
+                work.caster_copies += u64::from(c);
             }
             if opaque_casts {
-                work.opaque_caster_copies += u64::from(*c);
+                work.opaque_caster_copies += u64::from(c);
             }
-            if models[model as usize].holds_runs(posed) {
-                work.run_copies += u64::from(*c);
+            if runs {
+                work.run_copies += u64::from(c);
             }
         }
         self.work = Some(work);
@@ -1530,7 +1616,7 @@ impl Scene {
         t.slot_state.grow(slot_state, slots);
         cpu.ptlas.grow_slots(partitions, slots);
         cpu.slot_holds.resize(slots as usize, SlotHold::FREE);
-        cpu.slot_copies.resize(slots as usize, (NO_MODEL, false));
+        cpu.slot_copies.resize(slots as usize, CopyKey::Free);
         cpu.slots.grow(held, slots);
         Ok(cpu
             .slots
@@ -2018,7 +2104,7 @@ impl Scene {
         let slots: Vec<u32> = (0..cpu.slot_holds.len() as u32)
             .filter(|&i| {
                 let h = &cpu.slot_holds[i as usize];
-                h.model == model && h.entries < stride
+                cpu.may_show(h, |m| m == model) && h.entries < stride
             })
             .collect();
         let pages: Vec<(usize, Vec<PrototypeEntries>)> = cpu
@@ -2283,7 +2369,7 @@ impl Scene {
         for (key, refs) in rows {
             self.release_set_row(cpu, released, key, refs);
         }
-        let held = |&(_, h): &(usize, &SlotHold)| gone.contains(&h.model);
+        let held = |&(_, h): &(usize, &SlotHold)| cpu.may_show(h, |m| gone.contains(&m));
         let mut run: Option<InstanceRange> = None;
         for (slot, _) in cpu.slot_holds.iter().enumerate().filter(held) {
             let slot = slot as u32;
@@ -2564,6 +2650,7 @@ impl Scene {
                 slot_holds: Vec::new(),
                 slot_copies: Vec::new(),
                 copies: Counts::default(),
+                choices: Vec::new(),
                 work: None,
                 sized: None,
                 masks: Counts::default(),
@@ -2995,17 +3082,55 @@ impl<'f> SceneWriter<'f> {
     /// Panics if `desc.transforms` or the pose's group is neither the null group nor one from
     /// [`create_transform_group`](SceneWriter::create_transform_group).
     pub fn add_instances(&mut self, desc: &InstancesDesc) -> Result<InstanceRange> {
+        self.add_copies(desc, None)
+    }
+
+    /// `desc.copies` new instance slots, whose copies show the models that the application's
+    /// kernels choose for them, as [`Self::add_instances`] adds copies of one model. Each copy
+    /// holds an emissive list entry per emissive section of the model with the most. The copies
+    /// are emptied when a pack that holds one of the models is unmounted.
+    ///
+    /// Panics if `desc.models` is empty, or as [`Self::add_instances`] does.
+    pub fn add_chosen_instances(
+        &mut self,
+        desc: &ChosenInstancesDesc<'_>,
+    ) -> Result<InstanceRange> {
+        let one = InstancesDesc {
+            model: *desc.models.first().expect("a copy shows one of the models"),
+            copies: desc.copies,
+            transforms: desc.transforms,
+            first: desc.first,
+            pose: None,
+            material_set: None,
+            flags: desc.flags,
+            rt_range: desc.rt_range,
+            animation_range: 0.0,
+            user_tag: desc.user_tag,
+        };
+        self.add_copies(&one, Some(desc.models))
+    }
+
+    /// `desc`'s copies, which show one of the models of `among` where there are any.
+    fn add_copies(
+        &mut self,
+        desc: &InstancesDesc,
+        among: Option<&[ModelId]>,
+    ) -> Result<InstanceRange> {
         let pose = desc.pose.map(|p| (p.group, GroupKind::Poses));
         self.check_groups(std::iter::once((desc.transforms, GroupKind::Placements)).chain(pose));
-        self.placeable(desc.model)?;
+        let one = [desc.model];
+        let shown = among.unwrap_or(&one);
+        for &model in shown {
+            self.placeable(model)?;
+        }
         if let Some(base) = desc.material_set {
             self.hold_material_set(desc.model, base, 0)?;
         }
-        let model = self.model_cpu[desc.model.0 as usize];
-        let ranks = model.emissive_stride;
         let groups = [desc.transforms.0, desc.pose.map_or(0, |p| p.group.0)];
         let posed = groups[1] != 0;
-        let zone = model.holds_runs(posed);
+        let models = || shown.iter().map(|m| &self.model_cpu[m.0 as usize]);
+        let ranks = models().map(|m| m.emissive_stride).max().unwrap_or(0);
+        let runs = models().any(|m| m.holds_runs(posed));
         // Window room comes first, so nothing fails once the copies hold slots.
         let (partitions_src, partitions_out) =
             self.window.slice::<u32>(self.device, desc.copies)?;
@@ -3025,6 +3150,8 @@ impl<'f> SceneWriter<'f> {
             let cell = group.map_or(IVec3::ZERO, |g| g.anchor.cell);
             let initial = group
                 .is_some_and(|g| g.created_frame == self.frame && g.writer == GroupWriter::Cpu);
+            // Only the GPU can sort copies by place that a kernel places.
+            let zone = runs || group.is_some_and(|g| g.writer == GroupWriter::Gpu);
             cpu.ptlas
                 .reserve_place(self.device, desc.copies, cell, zone)?;
             let first = self.scene.take_slots(cpu, self.device, desc.copies)?;
@@ -3047,13 +3174,20 @@ impl<'f> SceneWriter<'f> {
                 }
             };
             let slots = first as usize..(first + desc.copies) as usize;
-            let copy = (desc.model.0, posed);
+            let (copy, choice) = match among {
+                None => (CopyKey::Of(desc.model.0, posed), NO_CHOICE),
+                Some(models) => {
+                    let choice = cpu.choice(models);
+                    (CopyKey::Among(choice), choice)
+                }
+            };
             cpu.slot_copies[slots.clone()].fill(copy);
             cpu.hold_copies(copy, desc.copies);
             let holds = &mut cpu.slot_holds[slots];
             for (hold, copy) in holds.iter_mut().zip(0..) {
                 *hold = SlotHold {
                     model: desc.model.0,
+                    choice,
                     first_entry: entry + copy * ranks,
                     entries: ranks,
                     material_base: desc.material_set.unwrap_or(NO_MATERIAL_SET),
@@ -3225,13 +3359,13 @@ impl<'f> SceneWriter<'f> {
         };
         let page_copies: Vec<(CopyKey, u32)> = protos
             .iter()
-            .map(|p| ((p.model.0, posed(p.model)), p.records))
+            .map(|p| (CopyKey::Of(p.model.0, posed(p.model)), p.records))
             .collect();
         // The CPU cannot tell which records name which prototype, so a page with copies that may
         // hold runs puts all its copies in the zone tree.
-        let zone = page_copies
+        let zone = protos
             .iter()
-            .any(|&((m, posed), _)| self.model_cpu[m as usize].holds_runs(posed));
+            .any(|p| self.model_cpu[p.model.0 as usize].holds_runs(posed(p.model)));
         cpu.ptlas.reserve_runs(self.device, &runs, zone)?;
         let first = self.scene.take_slots(cpu, self.device, count)?;
         let set_base = match self.scene.tables.page_sets.alloc(self.device, set_entries) {
@@ -3759,6 +3893,7 @@ impl<'f> SceneWriter<'f> {
             for (hold, copy) in holds.iter_mut().zip(0..) {
                 *hold = SlotHold {
                     model: desc.model.0,
+                    choice: NO_CHOICE,
                     first_entry: emissive + copy * ranks,
                     entries: ranks,
                     material_base: desc.material_set.unwrap_or(NO_MATERIAL_SET),
@@ -3770,7 +3905,7 @@ impl<'f> SceneWriter<'f> {
             cpu.hold_slots(groups, first, desc.copies);
             cpu.hold_mask(desc.model, section_mask, desc.copies);
             cpu.ptlas.place_skinned(first, desc.copies);
-            let copy = (desc.model.0, groups[1] != 0);
+            let copy = CopyKey::Of(desc.model.0, groups[1] != 0);
             cpu.slot_copies[first as usize..(first + desc.copies) as usize].fill(copy);
             cpu.hold_copies(copy, desc.copies);
             (first, entry, emissive, run)
@@ -3954,7 +4089,8 @@ impl<'f> SceneWriter<'f> {
     /// only when it covers every section of the part.
     ///
     /// Panics if a variant names a set other than 0 on a cooked page's base, or lands on a copy
-    /// of a cooked instance page.
+    /// of a cooked instance page or one from
+    /// [`add_chosen_instances`](Self::add_chosen_instances).
     pub fn copy_variants(
         &mut self,
         range: InstanceRange,
@@ -3979,6 +4115,10 @@ impl<'f> SceneWriter<'f> {
         assert!(
             !on_page,
             "copies of a cooked page take their variants from the page"
+        );
+        assert!(
+            holds.iter().all(|h| h.choice == NO_CHOICE),
+            "a variant is of one model, and these copies show one of several"
         );
         let mut end = 0;
         for (v, hold) in variants.iter().zip(&holds) {
@@ -4120,8 +4260,8 @@ impl<'f> SceneWriter<'f> {
                 .iter()
                 .take_while(|&&h| h == held)
                 .count();
-            cpu.slot_copies[at..at + n].fill((NO_MODEL, false));
-            if held.0 != NO_MODEL {
+            cpu.slot_copies[at..at + n].fill(CopyKey::Free);
+            if held != CopyKey::Free {
                 cpu.leave_copies(held, n as u32);
             }
             at += n;

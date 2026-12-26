@@ -19,12 +19,14 @@
 // at `proxy_base + id` in the global partition, as mandatory work.
 //
 // A copy that can hold no run (`may_hold_runs`) is one instance in its cell partition, or in the
-// global partition while it moves or when it is skinned. Copies that can hold runs, zone copies
-// (the slot table names PARTITION_ZONE for them; with them the other copies of a page that holds
-// one, and copies whose model has since lost its chain), are partitioned as Benthin et al. 2026
-// (section 9.2) and NVIDIA's forest sample partition plants: every frame each counts the instances
-// it takes, its own and its runs', in the leaf of a counter grid over the scene that holds its
-// position; each node of a tree over the grid sums its children; the cut is
+// global partition while it moves, where that has room, or when it is skinned. Copies that can hold
+// runs, zone copies (the slot table names PARTITION_ZONE for them; with them copies whose places a
+// kernel writes, the other copies of a page that holds one, and copies whose model has since lost
+// its chain), are partitioned as Benthin et al. 2026 (section 9.2) and NVIDIA's forest sample
+// partition plants, but for those without runs while the global partition has them as movers:
+// every frame each counts the instances it takes, its own and its runs', in the leaf of a counter
+// grid over the scene that holds its position; each node of a tree over the grid sums its
+// children; the cut is
 // the nodes holding at most ZONE_INSTANCES whose parent holds more, a leaf over it included; each
 // node of the cut takes a partition from a fixed pool by its index, hashed with linear probing,
 // and keeps it until it leaves the cut; every instance of a copy goes in the partition of the cut
@@ -155,20 +157,21 @@ static const uint COUNTER_GLOBAL_CLAIMS = 12;
 [Host] static const uint COUNTER_STATES_REFUSED = 19; // zone copies without a run state: the table was full
 [Host] static const uint COUNTER_ZONE_PARTITIONS = 20; // zone partitions the cut holds
 static const uint COUNTER_RUN_JOBS = 21;   // jobs in `run_jobs`
+[Host] static const uint COUNTER_MOVERS = 22; // copies that would sit in the global partition while they move
 // The box of the zone copies' positions, m from the zone grid's corner, as `ordered` floats; then
 // the grid's corner as `ZoneGridGpu.cell` and `corner`.
-[Host] static const uint COUNTER_BOX_LO = 22;
-[Host] static const uint COUNTER_BOX_HI = 25;
-[Host] static const uint COUNTER_ZONE_CELL = 28;
-[Host] static const uint COUNTER_ZONE_ORIGIN = 31;
-static const uint COUNTERS_CLEARED = 34;
-[Host] static const uint COUNTER_GLOBAL = 34;     // cell copies in the global partition
-[Host] static const uint COUNTER_PARTS = 35;      // instances the held runs trace
-static const uint COUNTER_PRODUCERS = 36;  // producer instances, all in the global partition
-[Host] static const uint COUNTER_POOL_HELD = 37;  // pool instances the held runs take, by their classes' sizes
-[Host] static const uint COUNTER_ZONED = 38;      // copies whose instance is in a zone or spill partition
-static const uint COUNTER_ZONE_SPILLED_LAST = 39; // COUNTER_ZONE_SPILLED of the frame before
-[Host] static const uint COUNTERS = 40;
+[Host] static const uint COUNTER_BOX_LO = 23;
+[Host] static const uint COUNTER_BOX_HI = 26;
+[Host] static const uint COUNTER_ZONE_CELL = 29;
+[Host] static const uint COUNTER_ZONE_ORIGIN = 32;
+static const uint COUNTERS_CLEARED = 35;
+[Host] static const uint COUNTER_GLOBAL = 35;     // movers in the global partition
+[Host] static const uint COUNTER_PARTS = 36;      // instances the held runs trace
+static const uint COUNTER_PRODUCERS = 37;  // producer instances, all in the global partition
+[Host] static const uint COUNTER_POOL_HELD = 38;  // pool instances the held runs take, by their classes' sizes
+[Host] static const uint COUNTER_ZONED = 39;      // copies whose instance is in a zone or spill partition
+static const uint COUNTER_ZONE_SPILLED_LAST = 40; // COUNTER_ZONE_SPILLED of the frame before
+[Host] static const uint COUNTERS = 41;
 
 // `PtlasRoot.flags`.
 [Host] static const uint PTLAS_REBASE = 1;        // the render origin moved: mandatory work only
@@ -181,6 +184,8 @@ static const uint COUNTER_ZONE_SPILLED_LAST = 39; // COUNTER_ZONE_SPILLED of the
 // The zone grid replaces the last over the same leaves: `zone_regrid` carries over the nodes they
 // share.
 [Host] static const uint PTLAS_ZONES_REGRID = 16;
+// The global partition has room for every mover, those of the zone tree included.
+[Host] static const uint PTLAS_MOVERS_FIT = 32;
 
 // `PtlasGpu.pool_state`.
 static const uint POOL_BUMP = 0;           // pool instances handed out from the bump pointer
@@ -1147,14 +1152,20 @@ void want(uint3 id: SV_DispatchThreadID)
 
     uint target = cell;
     bool in_global = written && (st.rt_flags & RT_GLOBAL) != 0;
-    if (!zone && !skinned && seen && stable < MOVER_FRAMES)
+    // A mover in the global partition leaves the instances at rest around it as built. Those of the
+    // zone tree go there all or none: their partitions follow them, so a crowd too large for it
+    // is better sorted by place than partly there.
+    if (!holder && !skinned && seen && stable < MOVER_FRAMES)
     {
+        InterlockedAdd(t.counters[COUNTER_MOVERS], 1);
+        bool may = !zone || (root.flags & PTLAS_MOVERS_FIT) != 0;
         uint claim = 0;
-        if (!in_global)
+        if (may && !in_global)
             InterlockedAdd(t.counters[COUNTER_GLOBAL_CLAIMS], 1, claim);
-        if (in_global || t.counters[COUNTER_GLOBAL] + claim < t.global_capacity)
+        if (may && (in_global || t.counters[COUNTER_GLOBAL] + claim < t.global_capacity))
             target = global_partition();
     }
+    bool in_tree = zone && target != global_partition();
     if (posed)
         op.blas = body;
     // Global instances are in render space, so a rebase rewrites every one of them now.
@@ -1166,8 +1177,8 @@ void want(uint3 id: SV_DispatchThreadID)
     bool ranged = in_range == ((st.rt_flags & RT_PAST_RANGE) == 0);
     bool same = written && !restep && all(st.rt_key == op.key) && ranged && body_held;
     bool update = false;
-    // A zone copy's partition is `settle`'s to compare.
-    if (zone ? !same : (!same || st.rt_partition != target || (target == global_partition() && rebased)))
+    // The partition of a copy in the tree is `settle`'s to compare.
+    if (in_tree ? !same : (!same || st.rt_partition != target || (target == global_partition() && rebased)))
     {
         bool stale = written && any(st.rt_key != op.key);
         bool mandatory = must || interior || restep || stale || (in_global && target == global_partition() && rebased);
@@ -1254,7 +1265,7 @@ void want(uint3 id: SV_DispatchThreadID)
         InterlockedAdd(t.counters[COUNTER_STATES_REFUSED], 1);
 
     op.partition = target;
-    if (zone)
+    if (in_tree)
     {
         uint n = 1 + (runs ? holding : 0) + far_count;
         op.partition = count_zone_copy(s, t, base, n);
