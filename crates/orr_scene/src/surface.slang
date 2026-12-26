@@ -46,20 +46,23 @@ bool filtered_emission(HitContext c)
 
 /// `HitContext.mips`, which mips the hit's textures read: its footprint's.
 public static const uint MIPS_FOOTPRINT = 0;
-/// The finest that are resident, while the hit asks texture streaming for its footprint's.
-public static const uint MIPS_RESIDENT = 1;
+/// Those of a 64th of its footprint, where they are resident, while the hit asks texture streaming
+/// for its footprint's.
+public static const uint MIPS_FINER = 1;
 /// The finest, which the hit asks texture streaming for.
 public static const uint MIPS_FINEST = 2;
 
-// What scales a hit's footprint for MIPS_RESIDENT: one a million texels wide becomes one.
-static const float FINEST_SCALE = 1.0 / 1048576.0;
+// What scales a hit's footprint for MIPS_FINER, 6 mips: a power of two, so that it divides out
+// again. A normal map of glossy gold keeps its reflections' contrast there as at mip 0, for less
+// time, and loses some at 4 mips.
+static const float BOUNCE_SCALE = 1.0 / 64.0;
 
 /// What the texture footprint of a hit of context `c` in view `v` is scaled by: the view's mip bias
 /// at hits the camera sees, and what `HitContext.mips` asks for.
 public float footprint_bias(HitContext c, ViewConstants* v)
 {
     if (c.mips != MIPS_FOOTPRINT)
-        return c.mips == MIPS_FINEST ? 0.0 : FINEST_SCALE;
+        return c.mips == MIPS_FINEST ? 0.0 : BOUNCE_SCALE;
     return camera_sees(c.kind) && v != nullptr ? exp2(v.mip_bias) : 1.0;
 }
 
@@ -505,10 +508,10 @@ UvFootprint reported_footprint(HitContext c, UvFootprint f, bool point)
 {
     if (point)
         return finest_footprint(f);
-    if (c.mips == MIPS_RESIDENT)
+    if (c.mips == MIPS_FINER)
     {
-        f.dx /= FINEST_SCALE;
-        f.dy /= FINEST_SCALE;
+        f.dx /= BOUNCE_SCALE;
+        f.dy /= BOUNCE_SCALE;
     }
     return f;
 }

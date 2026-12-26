@@ -4230,7 +4230,7 @@ void path_hit_as<S : ISurfaces, M : IMedium, H : IHit, T : ISectionMaterial, let
     // only for their cone's mips.
     HitContext context = hit_context(c.context.kind, c.context.depth, cone, t, texture_tap(r.view, pixel, r.frame, r.seed, c.context.depth), c.context.feedback, c.context.weighed);
     if (!camera_sees(c.context.kind))
-        context.mips = path_reference(r) ? MIPS_FINEST : MIPS_RESIDENT;
+        context.mips = path_reference(r) ? MIPS_FINEST : MIPS_FINER;
     float3 positions[3] = { h.corner(0), h.corner(1), h.corner(2) };
     // An emitter's light is weighed by its triangle as light sampling reads it.
     HitTriangle traced;
