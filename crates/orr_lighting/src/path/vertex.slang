@@ -3915,6 +3915,7 @@ public void path_face_hit<S : ISurfaces, H : IHit, T : ISectionMaterial>(PathRoo
     float3 dir = h.world_direction();
     RayCone cone = { 0.0, 0.0 };
     HitContext context = hit_context(HIT_SECONDARY, depth, cone, h.t(), texture_tap(r.view, pixel, r.frame, r.seed, depth), false);
+    context.chance = pick_chance(pixel, r.frame, r.seed, depth);
     float3 positions[3] = { h.corner(0), h.corner(1), h.corner(2) };
     float2 bary = h.barycentrics();
     float2 shift = float2(0.0);
@@ -3988,6 +3989,7 @@ void path_hit_as<S : ISurfaces, M : IMedium, H : IHit, T : ISectionMaterial, let
     float3 dir = h.world_direction();
     RayCone cone = { c.context.cone_width, c.context.cone_spread };
     HitContext context = hit_context(c.context.kind, c.context.depth, cone, t, texture_tap(r.view, pixel, r.frame, r.seed, c.context.depth), c.context.feedback, c.context.weighed);
+    context.chance = pick_chance(pixel, r.frame, r.seed, c.context.depth);
     float3 positions[3] = { h.corner(0), h.corner(1), h.corner(2) };
     // An emitter's light is weighed by its triangle as light sampling reads it.
     HitTriangle traced;
@@ -4490,9 +4492,9 @@ public float free_flight(float3 sigma_t, inout Sampler rng)
 // interior's, and where the ray's draw of where it scatters ends it (`drawn`) its light is over the
 // chance the draw reaches the layer, which the channels' mean transmittance gives; the ray's hot
 // words `at` keep where its stretch in the medium starts. Elsewhere it is the linked medium `M`'s.
-struct FrontLayers<M : IMedium> : ITranslucent
+struct FrontLayers<S : ISurfaces, M : IMedium> : ITranslucent
 {
-    PathEmission emission;
+    PathEmission<S> emission;
     uint64_t medium;
     bool inside;
     bool drawn;
@@ -4534,7 +4536,7 @@ public static const uint MARCH_TRANSMIT = 3;
 // it scatters, if that falls before its hit. Whether the path still carries light. A ray tracked
 // past an ideal surface takes the sphere and rect lights the walks' stage decided (`lights_only`
 // for a round of them before the last, which adds their light alone and leaves the path as it is).
-public bool path_front<M : IMedium>(PathRoot r, uint slot, float t, uint mask, bool view, uint march, bool lights_only)
+public bool path_front<S : ISurfaces, M : IMedium>(PathRoot r, uint slot, float t, uint mask, bool view, uint march, bool lights_only)
 {
     PathWords at = path_hot(r, slot);
     uint4 w0 = load_coherent(at);
@@ -4604,8 +4606,8 @@ public bool path_front<M : IMedium>(PathRoot r, uint slot, float t, uint mask, b
         LocalLights* local = nullptr;
         if (may(MAY_LOCAL) && ran_local(run))
             local = pixel_local_lights(r, slot_pixel(r, slot));
-        PathEmission pe = { r.scene, r.set, local, origin, dir, from, left_normal(flags, w1), mode.one_technique ? 0.0 : density, abs(run), end, own, adds, tracked, owned, decided.x, decided.y, lights_only };
-        FrontLayers<M> f = { pe, r.scene.medium, inside, drawn, sigma_t, at };
+        PathEmission<S> pe = { r.scene, r.set, local, origin, dir, from, left_normal(flags, w1), mode.one_technique ? 0.0 : density, abs(run), end, own, adds, tracked, owned, decided.x, decided.y, lights_only };
+        FrontLayers<S, M> f = { pe, r.scene.medium, inside, drawn, sigma_t, at };
         trace_resolve_translucent(scene_traced(r.scene), path_ray(origin, dir, end), mask, RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, f, PARTICLE_CANDIDATES, layers, cover);
     }
     float3 throughput = hot_throughput(w1);

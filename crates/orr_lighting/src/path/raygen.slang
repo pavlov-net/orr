@@ -896,7 +896,7 @@ static const uint RUN_WEIGH = 5;
 // takes the light of a sphere or rect light it meets whole where no estimate owns its chain to the
 // point it meets the light at, the stage decides the lights the ray meets past the distance in
 // the third word, up to the hit in the second, nearest first, and lists in the first bent words
-// those an estimate owns: where it would list more than PathEmission.MANIFOLD_OWNED, it stops at
+// those an estimate owns: where it would list more than MANIFOLD_OWNED, it stops at
 // the owned light past them, and answers in the second word where it stopped, before which it
 // decided every light; else the hit.
 // An estimate that owns every chain to its light adds the light of a chain other than the one its
@@ -927,7 +927,7 @@ public void path_manifold_walk(PathRoot r, uint slot, inout uint4 words)
     uint4* manifold = path_manifold(r, slot);
     if (lights)
     {
-        for (uint k = 0; k < PathEmission.MANIFOLD_OWNED / 4; k++)
+        for (uint k = 0; k < MANIFOLD_OWNED / 4; k++)
             store_coherent(manifold + MANIFOLD_BENT_WORD + k, uint4(NO_LIGHT));
         store_coherent(manifold + MANIFOLD_START_NEE, uint4(0, NO_LIGHT, words.z, 0));
     }
@@ -1114,7 +1114,7 @@ public void path_manifold_walk(PathRoot r, uint slot, inout uint4 words)
         {
             uint4 decided = load_coherent(manifold + MANIFOLD_START_NEE);
             uint count = state >> STATE_COUNT_SHIFT;
-            if (count == PathEmission.MANIFOLD_OWNED)
+            if (count == MANIFOLD_OWNED)
             {
                 words = uint4(WALK_CALL_LIGHTS, decided.z, 0, 0);
                 return;

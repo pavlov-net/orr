@@ -41,7 +41,7 @@ use orr_scene::{
     PoolSize, ProducerDesc, ProducerId, RendererDesc, ResidencyClass, SceneDesc, SceneId,
     SceneRoot, SceneWriter, Scenes, TransformGroupDesc, TransformGroupId, material_flags,
 };
-use tests::scene::{Workers, focus, pinned_page_bytes, streamed_page_bytes};
+use tests::scene::{Workers, focus, linked, pinned_page_bytes, streamed_page_bytes};
 
 mod paged;
 
@@ -3069,7 +3069,8 @@ fn mirror_feedback(
     let mut root = dev
         .gpu_malloc::<trace::Root>(MemoryKind::Upload, 1, "trace root")
         .unwrap();
-    let p = pipeline(&trace::MODULE, "cones");
+    let module = linked::KERNELS.module(&trace::MODULE).unwrap();
+    let p = pipeline(module, "cones");
     // One frame tracing the mirror's rays, which report feedback with `report`; returns how
     // many reached the wall.
     let mut mirrored = |scenes: &mut Scenes, report: bool| -> usize {
@@ -3161,6 +3162,76 @@ fn a_streamed_texture_seen_only_in_a_mirror_loads_the_tiles_its_reflected_hits_w
         quad,
         quad,
         Some(wall_material),
+        512 * 512 / 2,
+        [before, before + tiles],
+    );
+    assert_clean();
+}
+
+/// So does the emission map that light sampling reads of a surface that shows its material only where
+/// it is asked with no footprint: the reflected hits report it, though they show another.
+#[test]
+fn a_streamed_emission_that_only_light_sampling_picks_loads_the_tiles_it_reads() {
+    let _serial = serial();
+    if !tests::gpu::streams_textures() {
+        return;
+    }
+    let dev = device();
+    let desc = RendererDesc {
+        kernels: &linked::KERNELS,
+        ..renderer_desc()
+    };
+    let mut scenes = Scenes::new(dev, &desc).unwrap();
+    let _workers = Workers::start(&scenes, 2);
+    let m = scenes.mount(PackSource::Memory(Arc::clone(tiled_pack())));
+    ready(&mut scenes, m);
+    let leaf = scenes.mount(PackSource::Memory(Arc::clone(leaf_pack())));
+    ready(&mut scenes, leaf);
+    let quad = scenes.model(leaf, AssetId::from_name("quad")).unwrap();
+    let map = AssetId::from_name(TILED[0].0);
+    let glowing = Material {
+        emission_luminance: 1.0,
+        ..Material::default()
+    };
+    let mut bound = [BoundTexture::NONE; slot::COUNT];
+    bound[slot::EMISSION] = BoundTexture {
+        index: scenes.texture(m, map).unwrap(),
+        sampler: dev
+            .sampler(&orr_scene::binding_sampler(
+                &glowing.textures[slot::EMISSION],
+            ))
+            .unwrap(),
+        ..BoundTexture::NONE
+    };
+    let f = scenes
+        .begin_frame(&FrameDesc {
+            time: FrameTime::default(),
+            scenes: &[],
+            low_latency: None,
+        })
+        .unwrap();
+    let wall = {
+        let mut w = f.materials();
+        let shown = w.create(&MaterialGpu::new(&glowing, &bound)).unwrap();
+        let own = MaterialGpu {
+            surface: linked::surface::FINEST.into(),
+            data: shown.0.into(),
+            ..MaterialGpu::new(&Material::default(), &[BoundTexture::NONE; slot::COUNT])
+        };
+        let own = w.create(&own).unwrap();
+        w.set_picks(own, &[shown]).unwrap();
+        own
+    };
+    orr_scene::testing::wait(f.end(&[]).unwrap());
+    let (tails, tiles) = streamed_bytes(&scenes, m, map);
+    let others: u64 = (1..TILED.len()).map(|t| tiled_layout(dev, t).1).sum();
+    let (leaf_tails, _) = streamed_bytes(&scenes, leaf, AssetId::from_name(LEAF_OPACITY));
+    let before = tails + others + leaf_tails;
+    mirror_feedback(
+        &mut scenes,
+        quad,
+        quad,
+        Some(wall),
         512 * 512 / 2,
         [before, before + tiles],
     );

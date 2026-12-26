@@ -1845,7 +1845,10 @@ fn a_displaced_plane_with_a_uv_seam_closes_in_raster_and_rays_with_normals_of_it
     }
     let mut plane = Plane::new(3.0);
     let materials = [plane.material];
-    let desc = plane.desc(&materials, RIPPLE, 8192);
+    let desc = ProducerDesc {
+        displaced_words: true,
+        ..plane.desc(&materials, RIPPLE, 8192)
+    };
     // The camera looks across the seam from one side; rates fall away from the focus at
     // the eye, and part of the plane is out of view.
     let (eye, target) = (Vec3::new(2.4, 0.8, -1.5), Vec3::new(-1.0, 0.0, -3.0));
@@ -1901,6 +1904,7 @@ fn a_displaced_plane_with_a_uv_seam_closes_in_raster_and_rays_with_normals_of_it
         inside += 1;
         assert!(s.raster > 0.0, "pixel {i}: raster shows the background");
         assert!(s.traced > 0.0, "pixel {i}: the camera ray misses");
+        assert_eq!(s.words, 3, "pixel {i}: words of other vertices");
         if (s.raster - s.traced).abs() > 1e-3 * s.traced {
             far_apart += 1;
         }

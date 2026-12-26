@@ -604,6 +604,11 @@ public struct Alpha<S : ISurfaces> : IAnyHit
 // Most candidates a ray that resolves particles and light proxies visits.
 public static const uint PARTICLE_CANDIDATES = 64;
 
+// Lights a ray tracked past an ideal surface meets whose light an estimate owns, listed in
+// the first three of a path's manifold words, nearest first: the walks' stage decides a ray's
+// lights in rounds of as many owned ones.
+public static const uint MANIFOLD_OWNED = 12;
+
 // What a BSDF ray meets in front of its hit, as `trace_resolve_translucent` layers it: each
 // particle is a layer of its emission at its opacity, and each sphere or rect light's proxy a
 // layer that only emits, unexposed. Emission is weighed by the balance heuristic against the
@@ -611,7 +616,7 @@ public static const uint PARTICLE_CANDIDATES = 64;
 // the distance and direction from the vertex at `from`. A particle lights its front, and its
 // back where it is double-sided or has a back of its own, as light sampling takes it. What
 // light sampling draws keeps `own` of its emission; `adds` is false where the ray adds none.
-public struct PathEmission : ITranslucent
+public struct PathEmission<S : ISurfaces> : ITranslucent
 {
     SceneRoot* scene;
     LightSetGpu* set;
@@ -637,11 +642,6 @@ public struct PathEmission : ITranslucent
     float lo;
     float hi;
     bool lights_only;
-
-    // Lights a ray tracked past an ideal surface meets whose light an estimate owns, listed in
-    // the first three of a path's manifold words, nearest first: the walks' stage decides a ray's
-    // lights in rounds of as many owned ones.
-    static const uint MANIFOLD_OWNED = 12;
 
     private bool owns(uint id)
     {
@@ -678,7 +678,7 @@ public struct PathEmission : ITranslucent
         float3 e;
         float a;
         if (c.class_id != CLASS_PARTICLE || c.cluster_id < 0
-            || !resolve_particle(scene, c.instance_index, uint(c.cluster_id), c.primitive_index, c.barycentrics, dir, material, n, e, a))
+            || !resolve_particle<S>(scene, c.instance_index, uint(c.cluster_id), c.primitive_index, c.barycentrics, dir, material, n, e, a))
             return float4(0.0);
         a = saturate(a);
         uint flags = scene.materials[material].flags;
@@ -715,11 +715,10 @@ public struct PathEmission : ITranslucent
         if (!point_box(scene, c.instance_index, c.primitive_index, origin, dir, t_max, false, entry, t, q))
             return float4(0.0);
         c.t = t;
-        float3 e;
-        float a;
-        point_look(scene, entry, c.primitive_index, q, e, a);
+        float a = point_opacity(scene, entry, c.primitive_index, q);
         if (!adds || lights_only)
             return float4(0.0, 0.0, 0.0, a);
+        float3 e = point_emission<S>(scene, entry, c.primitive_index, q);
         float3 w = float3(1.0);
         if ((pdf > 0.0 || any(own != 1.0)) && any(e > 0.0))
         {

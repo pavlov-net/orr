@@ -149,7 +149,6 @@ void resolve(uint group: SV_GroupID, uint t: SV_GroupThreadID)
     }
     else
     {
-        material_prepare(m, hit.input.uv);
         g = hit_surface<Surface>(s, hit.input, hit.origin, false, offset);
     }
 

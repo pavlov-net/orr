@@ -36,6 +36,7 @@ public struct DisplacedPoint
 {
     float3 offset; ///< moves the undisplaced point onto it
     float3 normal; ///< the surface's unit normal there, in the entry's space, or zero where the type doesn't know it
+    uint4 words;   ///< what the type leaves for the surface of the hits about it (`displaced_words`)
 }
 
 /// An edge of a tessellated patch before displacement. Its ends are in the entry's space.
@@ -69,9 +70,9 @@ public interface IDisplacement
         return i.error;
     }
 
-    /// The point a vertex goes to: moved as `displace` moves it, with the surface's normal where the
-    /// type knows it. By default it doesn't, and the normal comes from the surface at four points
-    /// around, each of which costs as much as the point itself.
+    /// The point a vertex goes to: moved as `displace` moves it, with the surface's normal and words
+    /// for its hits, where the type knows them. By default it knows neither, and the normal comes from
+    /// the surface at four points around, each of which costs as much as the point itself.
     static DisplacedPoint displaced_point(DisplacementInput i)
     {
         DisplacedPoint p = DisplacedPoint();

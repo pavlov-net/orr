@@ -3,17 +3,23 @@
 //! bounce. A scene's data against its linked types. Linked surfaces and coverage, geometry kinds
 //! and rich materials in real time against the reference.
 
+use std::assert_matches;
+
 use orr_gpu::{GpuPtr, KernelSet};
 use orr_lighting::{LightingDebugView, ReferenceSettings, ViewLighting};
 use orr_math::{Affine3, Mat3, Vec3};
-use orr_scene::Light;
+use orr_pack::material::{Material, slot};
 use orr_scene::testing::renderer_desc;
-use orr_scene::{DomeGpu, EnvironmentData, RendererDesc, SceneDesc, SceneWriter};
+use orr_scene::{
+    BoundTexture, Light, MaterialGpu, MaterialId, MaterialWriter, Opacity, material_flags,
+};
+use orr_scene::{DirectionalLight, DomeGpu, EnvironmentData, RendererDesc, SceneDesc, SceneWriter};
 use tests::lighting::bed::{
-    Accumulated, BARE_LEAF, BLURRY_MIRROR, Bed, CONVERGES, FLOOR, GLASS_SLAB, Item, LAYERED_SPHERE,
-    MIRROR, PANEL, Particle, ParticleLook, Paths, RINGS_LEAF, SKINNED_EMITTER, SKY, SMOOTH_MIRROR,
-    SMOOTH_WINDOW, SUN, Spec, StrandRow, WHITE_SPHERE, assert_close, assert_converges,
-    assert_within_noise, luminance, mean_where, quad_scene, reference, render_paths, surface_mean,
+    Accumulated, BARE_LEAF, BLURRY_MIRROR, Bed, CONVERGES, EXTENT, Emit, FLOOR, GLASS_SLAB, Item,
+    LAYERED_SPHERE, MIRROR, PANEL, Particle, ParticleLook, Paths, RINGS_LEAF, SKINNED_EMITTER, SKY,
+    SMOOTH_MIRROR, SMOOTH_WINDOW, SUN, Spec, StrandRow, WHITE_SPHERE, assert_close,
+    assert_converges, assert_within_noise, floor_mean, image_mean, line_up, luminance, mean_where,
+    quad_scene, reference, render_paths, surface_mean,
 };
 use tests::lighting::{TestScene, assert_clean, linked};
 
@@ -283,6 +289,497 @@ fn linked_coverage_casts_the_shadow_of_the_equivalent_alpha_texture() {
         &noise,
         1.1,
     );
+    assert_clean();
+}
+
+/// A linked type may have its hits show another material (`ISurface.pick`): squares of a plain
+/// material that does look as ones of the coated, fuzzy, filmed metal itself, seen by the camera, in
+/// a mirror and by the floor they light.
+#[test]
+fn a_linked_surface_shows_the_material_it_picks() {
+    assert_picked(&Pick::of(Material {
+        base_color: [0.8, 0.2, 0.1],
+        metalness: 0.5,
+        coat_weight: 1.0,
+        coat_roughness: 0.1,
+        fuzz_weight: 0.5,
+        thin_film_weight: 1.0,
+        thin_film_thickness: 0.4,
+        specular_anisotropy: 0.6,
+        double_sided: 1,
+        ..Material::default()
+    }));
+}
+
+/// A surface that picks by chance shows each material as often as it means to, to the camera and in a
+/// mirror, whatever filter the textures are read with.
+#[test]
+fn a_surface_that_picks_by_chance_shows_each_material_its_share_of_the_time() {
+    let matte = |base_color| {
+        record(&Material {
+            base_color,
+            specular_weight: 0.0,
+            double_sided: 1,
+            ..Material::default()
+        })
+    };
+    // One light for the side the camera sees and one for that in the mirror.
+    let behind = DirectionalLight {
+        direction_to_light: Vec3::new(0.35043832, 0.8760958, -0.26282874),
+        ..SUN
+    };
+    let spec = Spec {
+        lights: vec![Light::Directional(SUN), Light::Directional(behind)],
+        ..floor_spec()
+    };
+    let mut beds = [Some(When::Always), Some(When::ByChance), None].map(|when| {
+        let mut bed = linked_bed(spec.clone());
+        bed.set_pre_exposure(1.0 / 64.0);
+        let material = |w: &mut MaterialWriter<'_>| {
+            let shown = w.create(&matte([0.9; 3])).unwrap();
+            let own = matte([0.1; 3]);
+            // `StandIn` halves what it shades, whether it picks or not.
+            match when {
+                Some(when) => picking(w, own, shown, when),
+                None => w.create(&matte([0.05; 3])).unwrap(),
+            }
+        };
+        bed.set_quads(
+            Emit::Quads(&QUADS),
+            material,
+            Affine3::IDENTITY,
+            None,
+            Opacity::Opaque,
+        );
+        bed
+    });
+    for specialize in [false, true] {
+        let mut paths = linked_paths(reference(2));
+        paths.specialize = specialize;
+        line_up(&mut beds);
+        let [shown, mixed, own] = beds
+            .each_mut()
+            .map(|bed| render_paths(bed, &paths, 64, 1).mean);
+        // The pixels wholly on a square, whose neighbors show some of it.
+        let differ = |p: usize| shown[p][1] > 4.0 * own[p][1];
+        let wide = EXTENT[0] as usize;
+        let shares: Vec<f32> = (wide..mixed.len() - wide)
+            .filter(|&p| {
+                [p, p - 1, p + 1, p - wide, p + wide]
+                    .into_iter()
+                    .all(differ)
+            })
+            .map(|p| (mixed[p][1] - own[p][1]) / (shown[p][1] - own[p][1]))
+            .collect();
+        let mean = shares.iter().sum::<f32>() / shares.len() as f32;
+        let off = shares.iter().filter(|s| (*s - 0.25).abs() > 0.2).count();
+        assert!(
+            shares.len() > 300 && (mean - 0.25).abs() < 0.01 && off * 50 < shares.len(),
+            "{mean} on average, {off} of {} pixels off, specialized {specialize}",
+            shares.len()
+        );
+    }
+    assert_clean();
+}
+
+/// The hit's own material says what its walls are: a leaf that shows a solid material lets light
+/// through as one of that material does.
+#[test]
+fn a_leaf_stays_thin_whatever_material_it_picks() {
+    assert_picked(&Pick::of(Material {
+        base_color: [0.2, 0.6, 0.1],
+        subsurface_weight: 0.7,
+        subsurface_color: [0.3, 0.8, 0.1],
+        thin_walled: 1,
+        double_sided: 1,
+        ..Material::default()
+    }));
+}
+
+/// A pane shows the thin glass it picks, whose tint colors what lies behind it.
+#[test]
+fn a_pane_shows_the_glass_it_picks() {
+    assert_picked(&Pick::of(Material {
+        transmission_weight: 1.0,
+        transmission_color: [0.2, 0.7, 0.3],
+        thin_walled: 1,
+        double_sided: 1,
+        ..Material::default()
+    }));
+}
+
+/// The hit's own material says what its interior is: solid glass that shows another bends light as
+/// before, by the IOR and the specular weight it reads itself.
+#[test]
+fn solid_glass_bends_light_alike_whatever_glass_it_picks() {
+    let glass = |specular_ior, specular_weight| Material {
+        specular_ior,
+        specular_weight,
+        transmission_weight: 1.0,
+        transmission_color: [0.2, 0.7, 0.3],
+        double_sided: 1,
+        ..Material::default()
+    };
+    let mut own = glass(1.5, 1.0);
+    own.textures[slot::SPECULAR_IOR].vertex = 1;
+    own.textures[slot::SPECULAR_WEIGHT].vertex = 2;
+    assert_picked(&Pick {
+        own,
+        shows: glass(1.8, 0.3),
+        looks: own,
+        color: Some([0.8, 0.7, 1.0, 1.0]),
+        ..Pick::of(own)
+    });
+}
+
+/// The floor and the mirror get the light of the material that glowing squares pick, and none of
+/// what their own would emit.
+#[test]
+fn a_linked_surface_gives_the_light_of_the_material_it_picks() {
+    assert_picked(&Pick::of(glowing()));
+}
+
+/// So they do that of glowing particles, points and smoke, which rays meet on their way, and the
+/// camera sees them as that material too: points and smoke by their scattering as well.
+#[test]
+fn particles_points_and_smoke_look_and_light_as_the_material_they_pick() {
+    let veil = Material {
+        alpha_mode: Material::BLEND,
+        geometry_opacity: 0.6,
+        ..glowing()
+    };
+    for (kind, when) in [
+        (Kind::Quads, When::Always),
+        (Kind::Points, When::AtPoints),
+        (Kind::Smoke, When::Always),
+    ] {
+        assert_picked(&Pick {
+            kind,
+            when,
+            ..Pick::of(veil)
+        });
+    }
+    for (kind, when) in [(Kind::Points, When::AtPoints), (Kind::Smoke, When::Always)] {
+        assert_picked(&Pick {
+            kind,
+            when,
+            ..Pick::of(Material {
+                base_color: [0.8, 0.2, 0.1],
+                subsurface_scatter_anisotropy: 0.6,
+                emission_luminance: 0.0,
+                ..veil
+            })
+        });
+    }
+}
+
+/// Light sampling and the rays that leave the floor take the same light of squares whose surface
+/// picks by how finely it is asked: that of what it picks where it is asked with no footprint.
+#[test]
+fn a_surface_that_picks_by_its_footprint_gives_every_estimator_one_light() {
+    use LightingDebugView::{BsdfOnly, NeeOnly};
+    let mut beds = [When::Always, When::WithoutFootprint].map(|when| {
+        let mut bed = linked_bed(floor_spec());
+        bed.set_quads(
+            Emit::Quads(&QUADS),
+            |w| {
+                let shown = w.create(&record(&glowing())).unwrap();
+                picking(w, record(&Material::default()), shown, when)
+            },
+            Affine3::IDENTITY,
+            None,
+            Opacity::Opaque,
+        );
+        bed
+    });
+    for (view, frames) in [(NeeOnly, 64), (BsdfOnly, 256)] {
+        let paths = linked_paths(debug(view, 1));
+        line_up(&mut beds);
+        let [always, finest] = beds
+            .each_mut()
+            .map(|bed| floor_mean(&render_paths(bed, &paths, frames, 1)));
+        assert!(always[2] > 1.0, "{view:?}: {always:?}");
+        assert_close(&format!("{view:?}"), finest, always, 0.03);
+    }
+    assert_clean();
+}
+
+/// A surface that shades every hit itself and has no emission is dark to every estimator, and so is
+/// smoke, whatever its material would emit.
+#[test]
+fn a_surface_that_never_shows_what_its_material_emits_gives_no_light() {
+    for (emit, opacity) in [
+        (Emit::Quads(&QUADS), Opacity::Opaque),
+        (Emit::Quads(&QUADS), Opacity::Particle),
+        (Emit::Points(&QUADS), Opacity::Particle),
+        (Emit::Quads(&QUADS), Opacity::Smoke),
+    ] {
+        let alpha_mode = match opacity {
+            Opacity::Opaque => Material::OPAQUE,
+            _ => Material::BLEND,
+        };
+        let gray = MaterialGpu {
+            surface: linked::surface::GRAY.into(),
+            ..record(&Material {
+                alpha_mode,
+                ..glowing()
+            })
+        };
+        let mut bed = linked_bed(floor_spec());
+        let create = |w: &mut MaterialWriter<'_>| w.create(&gray).unwrap();
+        bed.set_quads(emit, create, Affine3::IDENTITY, None, opacity);
+        for settings in [reference(6), ViewLighting::default()] {
+            let seen = image_mean(&render_paths(&mut bed, &linked_paths(settings), 8, 1));
+            assert_eq!(seen, [0.0; 3], "{opacity:?} in {settings:?}");
+        }
+    }
+    assert_clean();
+}
+
+/// A floor, and a mirror behind where the picking squares stand, unlit.
+fn floor_spec() -> Spec {
+    Spec {
+        copies: vec![
+            at(FLOOR, Mat3::IDENTITY, Vec3::ZERO),
+            at(MIRROR, Mat3::IDENTITY, Vec3::new(0.0, 1.0, -1.2)),
+        ],
+        lights: Vec::new(),
+        environment: None,
+        eye: Vec3::new(0.6, 1.6, 4.2),
+        target: Vec3::new(0.0, 0.7, 0.0),
+        fov_y: 0.9,
+        focus: None,
+    }
+}
+
+const QUADS: [Particle; 3] = [quad(-0.9, 0.5), quad(0.0, 0.4), quad(0.9, 0.5)];
+
+const fn quad(x: f32, y: f32) -> Particle {
+    Particle {
+        center: Vec3::new(x, y, 0.0),
+        size: 0.35,
+    }
+}
+
+fn glowing() -> Material {
+    Material {
+        emission_color: [0.1, 0.4, 1.0],
+        emission_luminance: 40_000.0,
+        double_sided: 1,
+        ..Material::default()
+    }
+}
+
+/// A change that some material's picks can't take changes no material, one that lists itself among
+/// its picks is held to what it becomes, and a pick that can't be is refused by itself.
+#[test]
+fn materials_that_pick_each_other_change_together_or_not_at_all() {
+    use orr_scene::Error;
+    let solid = MaterialGpu {
+        surface: linked::surface::STAND_IN.into(),
+        ..record(&Material::default())
+    };
+    let glass = MaterialGpu {
+        flags: solid.flags | material_flags::DIELECTRIC,
+        ..solid
+    };
+    let mut bed = linked_bed(quad_scene(BARE_LEAF));
+    bed.write_materials(|w| {
+        let refused = |r: orr_scene::Result<()>| {
+            assert_matches!(r, Err(Error::PickedDielectric { .. }));
+        };
+        let [picked, first, second] = [(); 3].map(|()| w.create(&solid).unwrap());
+        w.set_picks(first, &[picked]).unwrap();
+        refused(w.update(picked, &glass));
+        // Refused, `picked` is still solid.
+        w.set_picks(second, &[picked, first]).unwrap();
+        w.update(second, &glass).unwrap();
+        w.set_picks(second, &[second, picked]).unwrap();
+        // Of the two that pick it, only the solid one minds.
+        refused(w.update(picked, &glass));
+        w.set_picks(first, &[]).unwrap();
+        w.update(picked, &glass).unwrap();
+        refused(w.update(second, &solid));
+
+        let plain = w.create(&record(&Material::default())).unwrap();
+        let r = w.set_picks(plain, &[first]);
+        assert_matches!(r, Err(Error::UndeclaredPick(id)) if id == plain);
+        let gone = MaterialId(plain.0 + 1);
+        let r = w.set_picks(first, &[plain, gone]);
+        assert_matches!(r, Err(Error::UnknownMaterial(id)) if id == gone);
+        w.set_picks(first, &[plain]).unwrap();
+    });
+    assert_clean();
+}
+
+fn record(m: &Material) -> MaterialGpu {
+    MaterialGpu::new(m, &[BoundTexture::NONE; slot::COUNT])
+}
+
+/// The hits at which `StandIn` picks, by the high word of its data.
+#[derive(Clone, Copy)]
+enum When {
+    Always = 0,
+    WithoutFootprint = 1,
+    AtPoints = 2,
+    /// One in four.
+    ByChance = 3,
+}
+
+/// `own` as a material whose surface (`StandIn`) picks `shown`.
+fn picking(
+    w: &mut MaterialWriter<'_>,
+    own: MaterialGpu,
+    shown: MaterialId,
+    when: When,
+) -> MaterialId {
+    let own = MaterialGpu {
+        surface: linked::surface::STAND_IN.into(),
+        data: u64::from(shown.0) | (when as u64) << 32,
+        ..own
+    };
+    let own = w.create(&own).unwrap();
+    w.set_picks(own, &[shown]).unwrap();
+    own
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Quads,
+    Points,
+    Smoke,
+}
+
+/// Squares of `own` whose surface (`StandIn`) picks `shows`, and the material they then look as.
+struct Pick {
+    own: Material,
+    shows: Material,
+    looks: Material,
+    kind: Kind,
+    when: When,
+    /// Of their vertices.
+    color: Option<[f32; 4]>,
+}
+
+impl Pick {
+    /// Squares that look as `m`, with its walls and coverage but nothing else of it. Where it
+    /// emits, their own material does in red.
+    fn of(m: Material) -> Self {
+        Self {
+            own: Material {
+                emission_color: [1.0, 0.0, 0.0],
+                emission_luminance: m.emission_luminance,
+                transmission_weight: m.transmission_weight,
+                alpha_mode: m.alpha_mode,
+                geometry_opacity: m.geometry_opacity,
+                thin_walled: m.thin_walled,
+                double_sided: m.double_sided,
+                ..Material::default()
+            },
+            shows: Material {
+                thin_walled: 0,
+                alpha_mode: Material::OPAQUE,
+                geometry_opacity: 1.0,
+                ..m
+            },
+            looks: m,
+            kind: Kind::Quads,
+            when: When::Always,
+            color: None,
+        }
+    }
+}
+
+/// Asserts that squares, points or smoke which pick look as ones of the material they look as
+/// itself, whose base color `StandIn` halves but on smoke, which it doesn't shade: by every light,
+/// and where they glow, by light sampling alone too, through the pipelines made for the scene as
+/// through those that may meet anything, and smoke in the froxels as in the reference's march.
+fn assert_picked(p: &Pick) {
+    // Where they glow, they alone light the scene, so that nothing hides their light.
+    let glows = p.looks.emission_luminance > 0.0;
+    let spec = Spec {
+        lights: (!glows)
+            .then_some(Light::Directional(SUN))
+            .into_iter()
+            .collect(),
+        environment: (!glows).then_some(SKY),
+        ..floor_spec()
+    };
+    let smoke = p.kind == Kind::Smoke;
+    let halved = if smoke { 1.0 } else { 0.5 };
+    let looks = Material {
+        base_color: p.looks.base_color.map(|c| halved * c),
+        ..p.looks
+    };
+    let flags = record(&looks).flags;
+    let opacity = if smoke {
+        Opacity::Smoke
+    } else if p.kind == Kind::Points || flags & material_flags::PRESENCE != 0 {
+        Opacity::Particle
+    } else if flags & material_flags::DIELECTRIC != 0 {
+        Opacity::Dielectric
+    } else {
+        Opacity::Opaque
+    };
+    let emit = if p.kind == Kind::Points {
+        Emit::Points(&QUADS)
+    } else {
+        Emit::Quads(&QUADS)
+    };
+    let mut beds = [false, false, true].map(|picks| {
+        let mut bed = linked_bed(spec.clone());
+        bed.set_pre_exposure(1.0 / 64.0);
+        let mut picked = None;
+        let material = |w: &mut MaterialWriter<'_>| {
+            if !picks {
+                return w.create(&record(&looks)).unwrap();
+            }
+            // One that becomes what the squares show once they show it.
+            let shown = w.create(&record(&Material::default())).unwrap();
+            picked = Some(shown);
+            // Which light the photons carry, the own material says too.
+            let mut own = record(&p.own);
+            own.flags &= !material_flags::CASTER;
+            own.flags |= flags & material_flags::CASTER;
+            picking(w, own, shown, p.when)
+        };
+        bed.set_quads(emit, material, Affine3::IDENTITY, p.color, opacity);
+        if let Some(shown) = picked {
+            bed.write_materials(|w| w.update(shown, &record(&p.shows)).unwrap());
+        }
+        bed
+    });
+    // Photons start by what the hits' own material shows, so they'd differ in noise.
+    let every = ViewLighting {
+        reference: Some(ReferenceSettings {
+            photons: 0,
+            ..ReferenceSettings::default()
+        }),
+        ..reference(6)
+    };
+    let sampled = ViewLighting {
+        debug_view: LightingDebugView::NeeOnly,
+        ..every
+    };
+    let mut runs = vec![("every light", every, false), ("every light", every, true)];
+    if glows {
+        runs.push(("sampled light", sampled, false));
+        runs.push(("sampled light", sampled, true));
+    }
+    if smoke {
+        runs.push(("real time", ViewLighting::default(), false));
+    }
+    for (what, settings, specialize) in runs {
+        let mut paths = linked_paths(settings);
+        paths.specialize = specialize;
+        line_up(&mut beds);
+        let [itself, noise, picked] = &mut beds;
+        let itself = render_paths(itself, &paths, 32, 1);
+        let noise = render_paths(noise, &paths, 32, 2);
+        let picked = render_paths(picked, &paths, 32, 1);
+        let what = format!("what is picked, {what}, specialized {specialize}");
+        assert_within_noise(&what, &picked, &itself, &noise, 0.2);
+    }
     assert_clean();
 }
 

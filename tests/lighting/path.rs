@@ -25,8 +25,8 @@ use tests::lighting::bed::{
     NEAR, Particle, ParticleLook, Paths, QUADRANT_EMITTER, RT_RANGE, SKINNED_EMITTER, SKY,
     SMOOTH_FLOOR, SUN, Spec, StrandRow, TILED_FLOOR, TINTED_FLOOR, TRANSLUCENT_SHEET, TROUGH,
     WATER_BOX, WHITE_FLOOR, WHITE_FLOOR_ALBEDO, assert_close, assert_converges, assert_gate,
-    assert_renders_alike, assert_within_noise, glass_scene, image_mean, light_bed, line_up,
-    luminance, mean_where, occluded_light_spec, particle_bed, pixel_of, plume_bed,
+    assert_renders_alike, assert_within_noise, floor_mean, glass_scene, image_mean, light_bed,
+    line_up, luminance, mean_where, occluded_light_spec, particle_bed, pixel_of, plume_bed,
     producer_slab_bed, reference, render_paths, slab_spec, surface_mean,
 };
 use tests::lighting::shaders::origins;
@@ -1632,19 +1632,6 @@ fn rms_difference(a: &Accumulated, b: &Accumulated) -> f64 {
         .map(|(p, q)| (luminance(p) - luminance(q)).powi(2))
         .sum();
     (sum / a.mean.len() as f64).sqrt()
-}
-
-/// The mean of the image's bottom 16 rows: the floor in front of the particle scenes' eye.
-fn floor_mean(a: &Accumulated) -> [f64; 3] {
-    let [w, h] = EXTENT;
-    let rows = &a.mean[((h - 16) * w) as usize..];
-    let mut sum = [0.0f64; 3];
-    for p in rows {
-        for c in 0..3 {
-            sum[c] += f64::from(p[c]);
-        }
-    }
-    sum.map(|s| s / rows.len() as f64)
 }
 
 /// The floor in front of an emissive particle of opacity 0.5 is lit as in front of an opaque
