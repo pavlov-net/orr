@@ -173,7 +173,8 @@ splats in one call (and returns a [`PartitionId`](/rust/orr_scene/partitionid/) 
 ### Hair and subdivision cages
 
 Partitions don't place hair, or the subdivision cages that a USD source cooks with
-[`Subdivision::Cage`](/rust/orr_cook/subdivision/). Place those copy by copy, each under a
+[`Subdivision::Cage`](/rust/orr_cook/subdivision/) (those it cooks with `Subdivision::Refined` are
+ordinary meshes, which partitions do place). Place those copy by copy, each under a
 [`ProducerId`](/rust/orr_scene/producerid/) of its own. For hair, call `set_groom` with a
 [`GroomDesc`](/rust/orr_scene/groomdesc/) for each section of the model's groom:
 
