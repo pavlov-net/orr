@@ -111,7 +111,7 @@ public bool part_pose(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh, uint part, 
     if (transforms == nullptr || index >= g.count)
         return false;
     pose = ((float3x4*)transforms)[index];
-    return any(pose[0] != 0.0) || any(pose[1] != 0.0) || any(pose[2] != 0.0);
+    return !palette_unset(pose);
 }
 
 /// Whether the raster poses cluster `c` of slot copy `copy` this frame, or with `previous` in
@@ -143,7 +143,7 @@ public bool cluster_placement(SceneRoot* s, uint copy, InstanceGpu inst, Cluster
 {
     p = placed;
     uint part;
-    return posed_placement(s, inst, s.meshes + s.models[inst.model].mesh, c, element, drawn_posed(s, copy, c, element, previous), previous, p, part);
+    return posed_placement(s, inst, s.meshes + s.models[inst.model].mesh, c, element, drawn_posed(s, copy, c, element, previous), NO_POOL, previous, p, part);
 }
 
 /// Whether the raster poses cluster `c` of slot copy `copy`, placed by `element` or its mesh's own,
@@ -160,37 +160,52 @@ public bool traced_posed(SceneRoot* s, uint copy, uint e, bool posed, bool previ
     return previous ? (posed || e != NO_ELEMENT) && copy_posed(s, copy, true) : posed;
 }
 
+/// The pool index of what no pool instance poses.
+public static const uint NO_POOL = 0xffffffffu;
+
+/// The pose of part `part` that pool instance `pool` traces, or with `previous` traced in the
+/// previous frame (`SceneRoot.part_poses`), and for NO_POOL its pose group's (`part_pose`). False
+/// when the pose hides the part.
+public bool traced_pose(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh, uint part, uint pool, bool previous, out float3x4 pose)
+{
+    if (pool == NO_POOL)
+        return part_pose(s, inst, mesh, part, previous, pose);
+    HeldPoseGpu* held = s.part_poses + pool;
+    pose = previous && held.frame == s.frame_index ? held.previous : held.pose;
+    return !palette_unset(pose);
+}
+
 /// Moves `pl`, the placement of a copy (record `inst`, of mesh `mesh`), to that of its cluster `c`:
 /// where element `e` places it, or its mesh's own, with the pose of the part it moves with where
-/// `posed`. In `part` that part. False where the pose hides it.
-public bool posed_placement(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh, Cluster c, uint e, bool posed, bool previous, inout Placement pl, out uint part)
+/// `posed` (`traced_pose` of `pool`). In `part` that part. False where the pose hides it.
+public bool posed_placement(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh, Cluster c, uint e, bool posed, uint pool, bool previous, inout Placement pl, out uint part)
 {
     part = c.part;
     if (may2(MAY2_ELEMENTS) && e != NO_ELEMENT)
     {
         ElementGpu el = element_row(s, mesh, e, previous);
         part = element_part(el);
-        return element_placement(s, inst, mesh, el, posed, previous, pl, pl);
+        return element_placement(s, inst, mesh, el, posed, pool, previous, pl, pl);
     }
     if (!posed)
         return true;
     float3x4 pose;
-    if (!part_pose(s, inst, mesh, c.part, previous, pose))
+    if (!traced_pose(s, inst, mesh, c.part, pool, previous, pose))
         return false;
     pl = placed_after(pl, pose);
     return true;
 }
 
 /// Element `e` of `mesh` where it places its shape for a copy placed by `placed` (record
-/// `inst`): by its placement and, where `posed` and a part moves it, that part's pose. False when
-/// the pose hides the part.
-public bool element_placement(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh, ElementGpu e, bool posed, bool previous, Placement placed, out Placement p)
+/// `inst`): by its placement and, where `posed` and a part moves it, that part's pose
+/// (`traced_pose` of `pool`). False when the pose hides the part.
+public bool element_placement(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh, ElementGpu e, bool posed, uint pool, bool previous, Placement placed, out Placement p)
 {
     p = placed;
     if (posed && e.part != ELEMENT_BODY)
     {
         float3x4 pose;
-        if (!part_pose(s, inst, mesh, e.part, previous, pose))
+        if (!traced_pose(s, inst, mesh, e.part, pool, previous, pose))
             return false;
         p = placed_after(p, pose);
     }
@@ -199,15 +214,15 @@ public bool element_placement(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh, Ele
 }
 
 /// The element of `mesh`, the mesh of slot copy `copy`'s traced record, that PTLAS instance
-/// `index` traces on cluster id `cluster`, and in `posed` whether the instance poses what it traces:
-/// for a run's element instance, whether the run was written posed (`RUN_POSED`); for an edit's
-/// placed element cluster, whether it is in a part instance, which holds the part's clusters posed;
-/// for any other cluster, whether it is in a part instance of the copy's near run. NO_ELEMENT for a
-/// slot's own instance but on a placed element cluster, a run's body and a part instance past the
-/// run's elements.
-public uint traced_element(SceneRoot* s, uint index, uint cluster, uint copy, MeshGpu* mesh, out bool posed)
+/// `index` traces on cluster id `cluster`, and in `pool` the instance's index in the pool where it
+/// poses what it traces, else NO_POOL. A run's element instance does where the run was written posed
+/// (`RUN_POSED`), a part instance on an edit's placed element clusters, and one of the copy's near
+/// run on any other cluster. NO_ELEMENT for a slot's own instance but on a placed element cluster, a
+/// run's body and a part instance past the run's elements.
+public uint traced_element(SceneRoot* s, uint index, uint cluster, uint copy, MeshGpu* mesh, out uint pool)
 {
-    posed = index >= s.part_base && (copy & COPY_FAR) == 0;
+    uint at = index >= s.part_base ? index - s.part_base : NO_POOL;
+    pool = (copy & COPY_FAR) == 0 ? at : NO_POOL;
     if (!may2(MAY2_ELEMENTS) || mesh.element_count == 0)
         return NO_ELEMENT;
     if (mesh.edit != nullptr)
@@ -215,17 +230,17 @@ public uint traced_element(SceneRoot* s, uint index, uint cluster, uint copy, Me
         uint placed = placed_element(mesh, cluster);
         if (placed != NO_ELEMENT)
         {
-            posed = index >= s.part_base;
+            pool = at;
             return placed;
         }
     }
-    if (index < s.part_base)
+    if (at == NO_POOL)
         return NO_ELEMENT;
     HeldRun r = held_run(s, s.slot_state[copy_slot(copy)], (copy & COPY_FAR) != 0 ? RUN_FAR : RUN_NEAR);
-    uint j = index - s.part_base - (r.start & RUN_START) - run_body(r);
+    uint j = at - (r.start & RUN_START) - run_body(r);
     if (j >= held_elements(mesh, r.flags))
         return NO_ELEMENT;
-    posed = (r.flags & RUN_POSED) != 0;
+    pool = (r.flags & RUN_POSED) != 0 ? at : NO_POOL;
     return j;
 }
 
@@ -235,16 +250,16 @@ public uint traced_element(SceneRoot* s, uint index, uint cluster, uint copy, Me
 /// element. In `part` the mesh part the instance moves with. False where the pose hides it.
 public bool traced_placement(SceneRoot* s, uint index, uint cluster, uint copy, InstanceGpu inst, MeshGpu* mesh, Cluster c, bool previous, inout Placement pl, out uint part)
 {
-    bool posed;
-    uint e = traced_element(s, index, cluster, copy, mesh, posed);
-    return element_traced_placement(s, copy, inst, mesh, c, e, posed, previous, pl, part);
+    uint pool;
+    uint e = traced_element(s, index, cluster, copy, mesh, pool);
+    return element_traced_placement(s, copy, inst, mesh, c, e, pool, previous, pl, part);
 }
 
-/// `traced_placement` of a hit whose instance traces element `e` and is `posed`, as
-/// `traced_element` gives both.
-public bool element_traced_placement(SceneRoot* s, uint copy, InstanceGpu inst, MeshGpu* mesh, Cluster c, uint e, bool posed, bool previous, inout Placement pl, out uint part)
+/// `traced_placement` of a hit whose instance traces element `e` and poses it as pool instance
+/// `pool`, as `traced_element` gives both.
+public bool element_traced_placement(SceneRoot* s, uint copy, InstanceGpu inst, MeshGpu* mesh, Cluster c, uint e, uint pool, bool previous, inout Placement pl, out uint part)
 {
-    return posed_placement(s, inst, mesh, c, e, traced_posed(s, copy, e, posed, previous), previous, pl, part);
+    return posed_placement(s, inst, mesh, c, e, traced_posed(s, copy, e, pool != NO_POOL, previous), pool, previous, pl, part);
 }
 
 /// The PTLAS instance that traces cluster `c` of slot `slot`'s copy (traced record `inst`, of
@@ -1111,18 +1126,18 @@ public uint traced_material(SceneRoot* s, uint instance_index, uint cluster_id)
         return MATERIAL_NONE;
     ClusterRef r;
     uint element;
-    bool posed;
-    return traced_cluster(s, instance_index, cluster_id, copy, r, element, posed);
+    uint pool;
+    return traced_cluster(s, instance_index, cluster_id, copy, r, element, pool);
 }
 
 /// The material of the hit on cluster `cluster_id` of PTLAS instance `instance_index`, which traces
 /// slot copy `copy`, or MATERIAL_NONE where the copy hides its section. In `r` the cluster, and in
-/// `element` and `posed` what `traced_element` says of it.
-public uint traced_cluster(SceneRoot* s, uint instance_index, uint cluster_id, uint copy, out ClusterRef r, out uint element, out bool posed)
+/// `element` and `pool` what `traced_element` says of it.
+public uint traced_cluster(SceneRoot* s, uint instance_index, uint cluster_id, uint copy, out ClusterRef r, out uint element, out uint pool)
 {
     InstanceGpu inst = traced_record(s, copy);
     ModelGpu* model = s.models + inst.model;
-    element = traced_element(s, instance_index, cluster_id, copy, s.meshes + model.mesh, posed);
+    element = traced_element(s, instance_index, cluster_id, copy, s.meshes + model.mesh, pool);
     r = s.clusters[cluster_id];
     uint section = cluster_mesh(s, model, element).section(load_cluster(r.page, r.local).section);
     return section_material(s, inst, model, section);
@@ -1256,8 +1271,8 @@ bool traced_triangle_by<M : ISectionMaterial>(SceneRoot* s, uint instance_index,
     InstanceGpu inst = traced_record(s, copy);
     ModelGpu* model = s.models + inst.model;
     MeshGpu* mesh = s.meshes + model.mesh;
-    bool posed;
-    t.element = traced_element(s, instance_index, cluster_id, copy, mesh, posed);
+    uint pool;
+    t.element = traced_element(s, instance_index, cluster_id, copy, mesh, pool);
     t.placed = may2(MAY2_ELEMENTS) && t.element != NO_ELEMENT && mesh.edit != nullptr && placed_element(mesh, cluster_id) != NO_ELEMENT;
     ClusterMesh cm = cluster_mesh(s, model, t.element);
     ClusterRef r = s.clusters[cluster_id];
@@ -1276,7 +1291,7 @@ bool traced_triangle_by<M : ISectionMaterial>(SceneRoot* s, uint instance_index,
         return false;
     if (skinned)
         t.placement.frame = 0.0;
-    if (!element_traced_placement(s, copy, inst, mesh, c, t.element, posed, previous, t.placement, t.part))
+    if (!element_traced_placement(s, copy, inst, mesh, c, t.element, pool, previous, t.placement, t.part))
         return false;
     t.instance = copy;
     t.cluster = r.mesh_cluster;

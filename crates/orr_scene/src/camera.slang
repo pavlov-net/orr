@@ -75,10 +75,10 @@ bool hit_cluster(SceneRoot* s, Hit h, out VisibleCluster vc, out uint triangle)
     if (!hit_copy(s, h.instance_index, copy))
         return false;
     ClusterRef r;
-    bool posed;
-    vc.material = traced_cluster(s, h.instance_index, cluster, copy, r, vc.element, posed);
-    if (posed)
-        vc.traced |= TRACED_POSED;
+    uint pool;
+    vc.material = traced_cluster(s, h.instance_index, cluster, copy, r, vc.element, pool);
+    // NO_POOL gives 0.
+    vc.traced |= (pool + 1) << TRACED_POOL_SHIFT;
     vc.page = r.page;
     vc.instance = copy;
     vc.cluster = r.mesh_cluster;

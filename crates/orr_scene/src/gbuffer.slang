@@ -117,8 +117,9 @@ public struct VisibleCluster
 
 /// `VisibleCluster.traced`: a camera ray's hit, on the record rays trace of its copy.
 public static const uint TRACED_HIT = 1;
-/// With TRACED_HIT: the PTLAS instance hit holds the cluster posed.
-public static const uint TRACED_POSED = 2;
+/// With TRACED_HIT, the bits from this one up: one more than the index in the pool of the PTLAS
+/// instance hit where it holds the cluster posed, else 0.
+public static const uint TRACED_POOL_SHIFT = 1;
 
 /// `VisibleCluster.local` of producer clusters: both raster paths draw the cluster, the
 /// software raster its triangles whose screen rect fits `software_limit` and the hardware
