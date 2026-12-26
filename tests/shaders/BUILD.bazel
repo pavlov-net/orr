@@ -9,6 +9,8 @@ area_test(
     cpu = True,
     crate_root = "tests/main.rs",
     env_inherit = ["ORR_SPIRV_TOOLS"],
+    # Starting Slang and compiling even a tiny kernel takes most of half a second on an idle machine.
+    time_limit_ms = 1500,
     deps = [
         "//crates/orr_shaders",
         "//tests/test_util",

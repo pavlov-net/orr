@@ -519,10 +519,10 @@ def _program(target, file):
     find beside the package's, and fail on if the program links meanwhile."""
     return "%s_/%s" % (target, file)
 
-# What fails a test that takes over a second: libtest's own limit, in milliseconds, for unit tests
-# and then integration tests. It takes one that is still unstable Rust, and knows a program's kind
-# by its root module's directory, which has to be `src` or `tests`. One test runs at a time, as
-# others beside it would slow it down. Linux alone has the limit: one system's times are enough.
+# What fails a test that takes over its program's limit, which is libtest's own. It is still unstable
+# Rust, and knows a program's kind by its root module's directory, which has to be `src` or `tests`.
+# One test runs at a time, as others beside it would slow it down. Linux alone has the limit: one
+# system's times are enough.
 _TIME_LIMIT_ARGS = select({
     "@platforms//os:linux": [
         "-Zunstable-options",
@@ -531,14 +531,18 @@ _TIME_LIMIT_ARGS = select({
     ],
     "//conditions:default": [],
 })
-_TIME_LIMIT_ENV = select({
-    "@platforms//os:linux": {
-        "RUSTC_BOOTSTRAP": "1",
-        "RUST_TEST_TIME_INTEGRATION": "1000,1000",
-        "RUST_TEST_TIME_UNIT": "1000,1000",
-    },
-    "//conditions:default": {},
-})
+
+def _time_limit_env(ms):
+    # What libtest warns at, then what it fails at.
+    limit = "%d,%d" % (ms, ms)
+    return select({
+        "@platforms//os:linux": {
+            "RUSTC_BOOTSTRAP": "1",
+            "RUST_TEST_TIME_INTEGRATION": limit,
+            "RUST_TEST_TIME_UNIT": limit,
+        },
+        "//conditions:default": {},
+    })
 
 def orr_test(
         name,
@@ -560,6 +564,7 @@ def orr_test(
         kernels = [],
         slow = False,
         tags = [],
+        time_limit_ms = 1000,
         **kwargs):
     """A Cargo test target.
 
@@ -585,6 +590,7 @@ def orr_test(
       slow: Whether it has modules named `slow`, of tests that are `#[ignore]` for the time they
         take. A second target runs them, with `_slow_test` in place of `_test`.
       tags: Further tags.
+      time_limit_ms: The milliseconds each of its tests may take on Linux, if it needs no GPU.
       **kwargs: Passed to `rust_test`.
     """
     exec_properties = {}
@@ -614,7 +620,7 @@ def orr_test(
         if crate_root and ("/" + crate_root).split("/")[-2] not in ("src", "tests"):
             fail("libtest limits no test under %s: put it in a directory named `tests`" % crate_root)
         kwargs = kwargs | {"args": _TIME_LIMIT_ARGS}
-        env = _TIME_LIMIT_ENV | env
+        env = _time_limit_env(time_limit_ms) | env
     if deps == None:
         deps = all_crate_deps(normal_dev = True)
         if not tested:
