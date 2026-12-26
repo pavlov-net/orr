@@ -111,7 +111,7 @@ public struct VisibleCluster
     uint cluster;            ///< mesh cluster index; a drawn record's word
     uint local;              ///< index in the page; a producer cluster's VISIBLE_* flags
     uint material;           ///< its MaterialId
-    uint element;            ///< the element of its copy's mesh that places it, a shape's cluster; NO_ELEMENT for others
+    uint element;            ///< the element of its copy's mesh that places it, a shape's cluster; NO_ELEMENT for others, and for a splat its light (`splat_blend`) as rgb9e5
     uint traced;             ///< TRACED_*; 0 where the raster drew it
 }
 
