@@ -805,6 +805,12 @@ public bool path_reference(PathRoot r)
     return may(MAY_REFERENCE) && (r.dielectric_flags & DIELECTRIC_REFERENCE) != 0;
 }
 
+// Whether the photons of `g` land in the reference's photon map and not in the real-time grid.
+public bool maps_photons(CausticsGpu* g)
+{
+    return may(MAY_REFERENCE) && g.mode == CAUSTICS_MAP;
+}
+
 // Whether the root's paths fly their rays outside every interior through the linked medium: the
 // reference's, where the kernels link one.
 public bool path_flies(PathRoot r)
@@ -1482,13 +1488,14 @@ public void first_vertex_view<S : ISurfaces>(PathRoot r, uint2 pixel, inout Samp
     float3 radiance = float3(0.0);
     if (surface && r.mode == PATH_CAUSTICS)
     {
-        LayerVertex l = opaque_vertex(x1);
-        Bsdf b = bsdf_prepare(x1.surface.bsdf, x1.surface.normal, x1.view);
-        RayCone cone = camera_cone(v);
-        float width = cone_width(cone, eye_distance(v, x1));
         // Hair takes no photon's light: it has no diffuse lobe.
-        if (r.caustics != nullptr && !shades_hair(x1.surface))
+        if (may(MAY_CAUSTICS) && r.caustics != nullptr && !shades_hair(x1.surface))
+        {
+            LayerVertex l = opaque_vertex(x1);
+            Bsdf b = bsdf_prepare(x1.surface.bsdf, x1.surface.normal, x1.view);
+            float width = cone_width(camera_cone(v), eye_distance(v, x1));
             radiance = pre_exposure * caustic_gather<S>(r, l, b, false, WalkExitScatter(), width, rng);
+        }
     }
     else if (surface && r.mode != PATH_ORIGIN_BIAS)
     {
@@ -1588,7 +1595,7 @@ float3 caustic_gather<S : ISurfaces>(PathRoot r, LayerVertex l, Bsdf b, bool exi
     GSurface x = l.x.surface;
     float3 n = dot(x.geometric_normal, l.x.view) < 0.0 ? -x.geometric_normal : x.geometric_normal;
     bool thin = !exit && thin_walled(x);
-    if (g.mode == CAUSTICS_MAP)
+    if (maps_photons(g))
     {
         PhotonReceiver receiver = { b, x.normal, exit, exit_scatter };
         return map_radiance(g, x.position, n, thin, receiver);
@@ -1666,7 +1673,7 @@ public bool photon_caster(PathRoot r, uint index, inout Sampler rng, out PhotonC
     // The aim cells steer the grid's photons by what the real-time view reads; the reference's
     // map counts every deposit as seen, so its photons leave them alone.
     uint first = source.firsts[entry];
-    if (g.mode != CAUSTICS_MAP && first != AIM_NO_LIST)
+    if (!maps_photons(g) && first != AIM_NO_LIST)
         k.cell = source.cells[first + pos];
     count_aimed(source, k.cell);
     uint triangles, alpha_first;

@@ -3335,6 +3335,35 @@ impl Bed {
             .unwrap_or_else(|e| panic!("material of {model}: {e}"))
     }
 
+    /// Empties the material record of every model of the bed's pack but `placed`, so the scene may
+    /// hold only what those show. Layers and coverage stay, which meshes are built with.
+    pub fn keep_materials_of(&mut self, placed: &[&str]) {
+        let name = |model: &&str| AssetId::from_name(&MaterialName::index(0).entry(model));
+        let placed: Vec<AssetId> = placed.iter().map(name).collect();
+        let archive = orr_pack::Archive::from_memory(Arc::clone(pack())).unwrap();
+        let emptied: Vec<MaterialId> = archive
+            .entries()
+            .iter()
+            .filter(|e| e.class == orr_pack::Class::Material as u16 && !placed.contains(&e.id))
+            .map(|e| self.scenes.material(self.mount, e.id).unwrap())
+            .collect();
+        self.frame += 1;
+        let list = [self.scene];
+        let f = self
+            .scenes
+            .begin_frame(&FrameDesc {
+                time: time(self.frame),
+                scenes: &list,
+                low_latency: None,
+            })
+            .unwrap();
+        for id in emptied {
+            f.materials().update(id, &MaterialGpu::zeroed()).unwrap();
+        }
+        let point = f.end(&[]).unwrap();
+        render().wait_while_completing(point, patience()).unwrap();
+    }
+
     /// The orr_scene frame id of the last frame run.
     pub fn last_frame(&self) -> u64 {
         self.last_id
@@ -3776,6 +3805,11 @@ pub fn assert_within_noise(
         e <= flip_margin * floor,
         "{what}: FLIP {e}, {floor} between seeds"
     );
+    assert_blocks_within_noise(what, a, b, noise);
+}
+
+/// What [`assert_within_noise`] asserts of the block means.
+fn assert_blocks_within_noise(what: &str, a: &Accumulated, b: &Accumulated, noise: &Accumulated) {
     let (e, floor) = (block_difference(a, b), block_difference(noise, b));
     assert!(floor > 0.0, "{what}: no difference between seeds");
     assert!(
@@ -3795,7 +3829,8 @@ fn item_at(model: &'static str, linear: Mat3, at: Vec3) -> Item {
     Item { model, linear, at }
 }
 
-/// The glass scene named `what`: `slabs`, `frosted`, `lens`, `pane`, `prism`, `water` or `milk`.
+/// The glass scene named `what`: `slabs`, `frosted`, `frosted edge`, `lens`, `pane`, `prism`,
+/// `water` or `milk`.
 pub fn glass_scene(what: &str) -> Spec {
     let lit = |copies: Vec<Item>, lights: Vec<Light>, eye: Vec3, target: Vec3| Spec {
         copies: [vec![item_at(FLOOR, Mat3::IDENTITY, Vec3::ZERO)], copies].concat(),
@@ -3826,6 +3861,21 @@ pub fn glass_scene(what: &str) -> Spec {
             Vec3::new(0.0, 2.0, 3.5),
             Vec3::new(0.0, 0.4, 0.0),
         ),
+        // The slab's edge up close, so it blurs what shows by many pixels. The floor lies inside the
+        // slab, whose glass dims the light on it.
+        "frosted edge" => Spec {
+            fov_y: 0.04,
+            ..lit(
+                vec![item_at(
+                    ROUGH_SLAB,
+                    Mat3::IDENTITY,
+                    Vec3::new(0.0, 0.1, 0.0),
+                )],
+                Vec::new(),
+                Vec3::new(0.8, 2.0, 3.5),
+                Vec3::new(0.8, 0.1 + 0.5 * SLAB_THICKNESS, 0.0),
+            )
+        },
         "lens" => lit(
             vec![item_at(
                 GLASS_SPHERE,
@@ -4103,6 +4153,8 @@ pub struct Gate<'a> {
     /// Per source whose pipeline runs the code: the source's bit with the gate's bits
     /// (`path_may2`'s in the second word).
     pub held: &'a [u128],
+    /// Bits no pipeline holds, as nothing in the scene needs them.
+    pub ruled_out: u128,
     pub bed: &'a dyn Fn() -> Bed,
     /// What the scene and its paths take before its frames, and what those must outlive.
     pub setup: &'a dyn Fn(&mut Bed, &mut Paths) -> Box<dyn Any>,
@@ -4116,22 +4168,31 @@ pub struct Gate<'a> {
 /// threshold can tip the other way and send its path elsewhere, so the two images at one seed agree
 /// up to sampling noise, not pixel for pixel. A feature a mask left out changes every pixel it
 /// lights, a bias that lifts the images' block means past the noise between two seeds of the
-/// general pipeline.
+/// general pipeline. Paths with a frosted-glass guide agree in its term alike, which the image
+/// holds none of.
 pub fn assert_gate(kernels: &KernelSet, gate: &Gate<'_>) {
     let mut beds = [(gate.bed)(), (gate.bed)()];
     let frames = beds.iter().map(Bed::frames_begun).max().unwrap();
-    let mut images = Vec::new();
+    let (mut images, mut frost_terms) = (Vec::new(), Vec::new());
     for (bed, specialize) in beds.iter_mut().zip([false, true]) {
         bed.run_to(frames);
         let mut paths = Paths::new(kernels, gate.settings);
         paths.specialize = specialize;
         let _kept = (gate.setup)(bed, &mut paths);
-        images.push(render_paths(bed, &paths, 4, 1));
-        if !specialize {
-            images.push(render_paths(bed, &paths, 4, 2));
+        let seeds: &[u32] = if specialize { &[1] } else { &[1, 2] };
+        for &seed in seeds {
+            images.push(render_paths(bed, &paths, 4, seed));
+            frost_terms.extend(frost_term(bed, &paths, 32, 100 * seed));
         }
     }
     let ran = beds[1].view().paths_ran().expect("the paths ran");
+    assert!(
+        ran.ran.iter().all(|may| may & gate.ruled_out == 0),
+        "{}: the pipelines {:#x?} hold bits of {:#x}",
+        gate.what,
+        ran.ran,
+        gate.ruled_out,
+    );
     let manifolds = u128::from(orr_scene::path_may2::MAY2_MANIFOLDS) << 32;
     for &held in gate.held {
         let source = held & u128::from(MAY_VIEW | MAY_BACKGROUND | MAY_UPDATE | MAY_PHOTON);
@@ -4166,6 +4227,24 @@ pub fn assert_gate(kernels: &KernelSet, gate: &Gate<'_>) {
         "{}: a block {far} from the general pipeline's, {floor} at most between seeds",
         gate.what
     );
+    if let [general, noise, specialized] = &frost_terms[..] {
+        let what = format!("{}: frosted-glass term", gate.what);
+        assert_blocks_within_noise(&what, specialized, general, noise);
+    }
+}
+
+/// The mean over `frames` frames of `paths` on `bed` from seed `seed` of the depth-of-field guide
+/// they add the frosted-glass term into, where they have one.
+fn frost_term(bed: &mut Bed, paths: &Paths, frames: u32, seed: u32) -> Option<Accumulated> {
+    let guide = paths.frost_guide.as_ref()?;
+    let mut mean = vec![[0.0f32; 4]; PIXELS as usize];
+    for frame in 0..frames {
+        render_paths(bed, paths, 1, seed + frame);
+        for (sum, v) in mean.iter_mut().zip(guide.read()) {
+            *sum = sum.map(|s| s + v / frames as f32);
+        }
+    }
+    Some(Accumulated { mean })
 }
 
 /// Real-time frames redraw the light tiles, so runs differ by their noise: `b`'s frames at `a`'s
