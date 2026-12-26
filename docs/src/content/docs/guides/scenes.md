@@ -136,6 +136,30 @@ vectors (used by DLSS/MetalFX ray reconstruction, frame generation, and motion b
 If an object teleports rather than moving smoothly (so it shouldn't smear across the screen),
 use `w.transforms_without_motion(group, first, count)` instead.
 
+## Letting the GPU choose what stands where
+
+A compute shader of yours can scatter copies over a world with nothing coming back to the CPU: write
+their transforms to a group with `writer: GroupWriter::Gpu`, and choose each copy's model in the same
+shader. Add the copies once, with every model one of them may ever show:
+
+```rust
+use orr::scene::ChosenInstancesDesc;
+
+let copies = w.add_chosen_instances(&ChosenInstancesDesc {
+    models: &rocks,
+    copies: 10_000,
+    transforms: group,
+    first: 0,
+    flags: InstanceFlags::RASTER | InstanceFlags::RAY,
+    rt_range: f32::INFINITY,
+    user_tag: 0,
+})?;
+```
+
+Then, from a shader you dispatch in `update_scenes`, call
+[`choose_model`](/slang/orr_scene/tables/) on a copy's slot, `copies.first` for the first. The copy is
+drawn and traced as that model from the same frame on. A transform of all zeroes hides a copy.
+
 ## Placing an entire glTF or USD scene at once
 
 If you cooked a complex glTF or USD stage (with instancers, multiple meshes, UsdLux lights, and

@@ -34,6 +34,19 @@ pub(crate) struct CopyWork {
 }
 
 impl CopyWork {
+    /// The most of each that `self` or `other` asks.
+    pub(crate) fn or(self, other: Self) -> Self {
+        Self {
+            nodes: self.nodes.max(other.nodes),
+            items: self.items.max(other.items),
+            clusters: self.clusters.max(other.clusters),
+            rt_clusters: self.rt_clusters.max(other.rt_clusters),
+            rt_blas: self.rt_blas.max(other.rt_blas),
+            first_nodes: self.first_nodes.max(other.first_nodes),
+            first_items: self.first_items.max(other.first_items),
+        }
+    }
+
     /// What a copy that shows two steps of its chain at once asks of the raster's lists: the
     /// most of each over any two of `steps`, the model's own first. Only its own step gathers
     /// a ray-tracing cut, and at its coarsest it shows the step that asks least.

@@ -56,12 +56,13 @@ use orr_scene::{
     SlotStateGpu, TextureFilter, TransformGroupDesc, TransformGroupId, ViewDesc, ViewHistoryId,
 };
 use orr_scene::{
-    Budgets, CutStats, InstancePageRef, PageId, PixelProbe, PoolSize, RequestSource, SkinStats,
+    Budgets, ChosenInstancesDesc, CutStats, InstancePageRef, PageId, PixelProbe, PoolSize,
+    RequestSource, SkinStats,
 };
 use test_util::images::{Image, Pixels, flip};
 use tests::scene::shaders::{
-    codec, edit_elements, fracture, grid, pose, skin_pose, stretch, surface_at, surface_params,
-    trace, triangle_at, triangle_point,
+    choose, codec, drift, edit_elements, fracture, grid, pose, skin_pose, stretch, surface_at,
+    surface_params, trace, triangle_at, triangle_point,
 };
 use tests::scene::{Workers, focus, linked, pipeline, texels};
 
@@ -4451,6 +4452,215 @@ fn chain_steps_and_fades_follow_the_reference_over_a_distance_sweep() {
         }
     }
     assert!(fades > 100, "{fades} fading copy frames");
+    assert_clean();
+}
+
+/// Copies whose models a kernel chooses draw and trace the chosen ones from the same frame on, with
+/// chains on two of the models at different steps and without, and are gone once a pack that holds
+/// the models is.
+#[test]
+fn copies_show_the_models_a_kernel_chooses() {
+    let _serial = serial();
+    let (mut w, models) = chain_world();
+    let mut placed = place_at(&mut w, &chain_copies(), DVec3::ZERO, 1e4);
+    let kernel = pipeline(&choose::MODULE, "main");
+    let list = [placed.scene];
+    let f = w
+        .scenes
+        .begin_frame(&FrameDesc {
+            time: time(0),
+            scenes: &list,
+            low_latency: None,
+        })
+        .unwrap();
+    let mut s = f.scene(placed.scene).unwrap();
+    for range in placed.ranges.drain(..) {
+        s.remove(range);
+    }
+    let copies = placed.count;
+    let chosen = s
+        .add_chosen_instances(&ChosenInstancesDesc {
+            models: &models[..3],
+            copies,
+            transforms: placed.group,
+            first: 0,
+            flags: InstanceFlags::RASTER | InstanceFlags::RAY,
+            rt_range: 1e4,
+            user_tag: 0,
+        })
+        .unwrap();
+    drop(s);
+    wait(f.end(&[]).unwrap());
+    placed.ranges.push(chosen);
+    placed.count = chosen.first + copies;
+    let shown = models[..3].iter().map(|m| m.0).collect::<Vec<u32>>();
+    let shot = |frame| {
+        let (eye, target) = (DVec3::new(0.0, 2.0, 6.0), DVec3::new(0.0, 1.0, 0.0));
+        Shot::at(eye, target, frame)
+    };
+    let choose = |w: &mut World, frame: u32| {
+        shoot_computed(
+            w,
+            &placed,
+            &shot(frame),
+            |_| {},
+            |c| {
+                let root = c
+                    .put_root(&choose::Root {
+                        scene: c.root,
+                        models: c.put_slice(&shown).unwrap(),
+                        model_count: shown.len() as u32,
+                        first: chosen.first,
+                        copies,
+                        frame,
+                    })
+                    .unwrap();
+                c.cmd.dispatch(&kernel, root, [1, 1, 1]);
+            },
+        )
+    };
+    for frame in 1..=12 {
+        // The copies are past the first model's switch and before the second's.
+        let chained = frame >= 7;
+        if frame == 7 {
+            w.scenes.set_chain(models[0], &[(models[3], 0.1)]).unwrap();
+            w.scenes.set_chain(models[1], &[(models[3], 1e3)]).unwrap();
+        }
+        let g = choose(&mut w, frame);
+        let r = rays(&g.view, &trace::MODULE, "pixels", 0);
+        let (matched, covered) = parity(&g, &r, 1e-4);
+        let total = r.traced.len();
+        assert!(covered > total / 20, "{covered} of {total} pixels covered");
+        assert!(
+            matched as f64 >= 0.995 * total as f64,
+            "frame {frame}: {matched} of {total} pixels agree"
+        );
+        let root: SceneRoot = read_buffer(g.view.scene, 1)[0];
+        let first = if chained { models[3] } else { models[0] };
+        let own = model_materials(&root, &[first, models[1], models[2]]);
+        for (&id, material) in g.ids.iter().zip(pixel_materials(&g.view)) {
+            if id != 0 {
+                let model = ((id - 1 - chosen.first + frame) % 3) as usize;
+                assert!(
+                    own[model].contains(&material),
+                    "frame {frame}: copy {id} shows {material}, not one of {:?}",
+                    own[model]
+                );
+            }
+        }
+    }
+    w.scenes.unmount(w.mount);
+    let g = shoot(&mut w, &placed, &shot(13));
+    assert!(
+        g.ids.iter().all(|&id| id == 0),
+        "copies of an unmounted pack"
+    );
+    assert_clean();
+}
+
+/// Copies that a kernel moves leave the ones at rest around them as built where the global partition
+/// holds every mover, and keep partitions of their own place where it doesn't. Rays meet them where
+/// the raster draws them.
+#[test]
+fn copies_a_kernel_moves_leave_those_at_rest_as_built() {
+    const SIDE: u32 = 24;
+    const COPIES: u32 = SIDE * SIDE;
+    const ROOM: u32 = 16;
+    /// More than the frames a copy rests before it counts as at rest.
+    const FRAMES: u32 = 40;
+    let _serial = serial();
+    let (mut w, models) = chain_world();
+    let desc = SceneDesc {
+        global_instances: ROOM,
+        ..SceneDesc::default()
+    };
+    let scene = w.scenes.create_scene(&desc).unwrap();
+    let history = w.scenes.create_view_history().unwrap();
+    let f = w
+        .scenes
+        .begin_frame(&FrameDesc {
+            time: time(0),
+            scenes: &[scene],
+            low_latency: None,
+        })
+        .unwrap();
+    let mut s = f.scene(scene).unwrap();
+    let group = s
+        .create_transform_group(&TransformGroupDesc {
+            count: COPIES,
+            writer: GroupWriter::Gpu,
+            kind: GroupKind::Placements,
+            anchor: DVec3::ZERO,
+        })
+        .unwrap();
+    let range = s
+        .add_instances(&InstancesDesc {
+            model: models[0],
+            copies: COPIES,
+            transforms: group,
+            first: 0,
+            pose: None,
+            material_set: None,
+            flags: InstanceFlags::RASTER | InstanceFlags::RAY,
+            rt_range: 1e4,
+            animation_range: 0.0,
+            user_tag: 0,
+        })
+        .unwrap();
+    drop(s);
+    wait(f.end(&[]).unwrap());
+    let placed = Placed {
+        scene,
+        ranges: vec![range],
+        group,
+        history,
+        count: range.first + COPIES,
+    };
+    let kernel = pipeline(&drift::MODULE, "main");
+    let mut frame = 0;
+    for moving in [ROOM / 2, 4 * ROOM, ROOM / 2] {
+        let mut last = None;
+        for _ in 0..FRAMES {
+            frame += 1;
+            let (eye, target) = (DVec3::new(0.0, 9.0, 24.0), DVec3::ZERO);
+            last = Some(shoot_computed(
+                &mut w,
+                &placed,
+                &Shot::at(eye, target, frame),
+                |_| {},
+                |c| {
+                    let root = c
+                        .put_root(&drift::Root {
+                            scene: c.root,
+                            group: group.0,
+                            side: SIDE,
+                            moving,
+                            time: frame as f32,
+                            _pad0: 0,
+                            _pad1: 0,
+                        })
+                        .unwrap();
+                    c.cmd.dispatch(&kernel, root, [COPIES.div_ceil(64), 1, 1]);
+                },
+            ));
+        }
+        let g = last.unwrap();
+        let r = rays(&g.view, &trace::MODULE, "pixels", 0);
+        let (matched, covered) = parity(&g, &r, 1e-4);
+        let total = r.traced.len();
+        assert!(covered > total / 20, "{covered} of {total} pixels covered");
+        assert!(
+            matched as f64 >= 0.995 * total as f64,
+            "{moving} movers: {matched} of {total} pixels agree"
+        );
+        let rt = last_rt(&mut w, frame);
+        if moving <= ROOM {
+            assert_eq!((rt.global, rt.rebuilt), (moving, moving), "{rt:?}");
+        } else {
+            assert_eq!(rt.global, 0, "{moving} movers: {rt:?}");
+            assert!(rt.rebuilt >= moving, "{moving} movers: {rt:?}");
+        }
+    }
     assert_clean();
 }
 
