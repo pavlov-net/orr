@@ -3483,23 +3483,23 @@ ExitBox exit_box(SceneRoot* s, uint3 met, float3 point, float scale)
 // the part less than about one time in this many.
 static const uint BOX_DRAWS = 16;
 
-// One over the chance that the exit lobe `exit`, from a scatter `depth` below the lobe's plane,
-// leaves through the plane's part in `box`, on average: the draws it takes, at most `BOX_DRAWS`.
-float box_weight(ExitBox box, InteriorExitScatter exit, float depth, inout Sampler rng)
+// One over the chance that the exit lobe `exit`, from a scatter `depth` below the plane of outward
+// normal `n`, leaves through the plane's part in `box`, on average: the draws it takes, at most
+// `BOX_DRAWS`.
+float box_weight(ExitBox box, InteriorExitScatter exit, float3 n, float depth, inout Sampler rng)
 {
     float3 t, b;
     orthonormal_basis(exit.n, t, b);
-    t = mul(box.into, t) * depth;
-    b = mul(box.into, b) * depth;
-    float3 below = box.from + mul(box.into, exit.n) * depth;
     uint draws = 1;
     for (; draws < BOX_DRAWS; draws++)
     {
         float3 u = rng.next4().xyz;
         // Drawn outside and refracted in.
         float3 o = sample_cosine_hemisphere(u.xy);
-        float2 slope = o.xy * rsqrt(exit.eta * exit.eta - dot(o.xy, o.xy));
-        if (box.contains(below + slope.x * t + slope.y * b) && u.z < exit.transmission(o.z))
+        float2 across = o.xy / exit.eta;
+        float3 way = from_local(float3(across, sqrt(1.0 - dot(across, across))), t, b, exit.n);
+        float along = dot(way, n);
+        if (along > 0.0 && box.holds(way * (depth / along)) && u.z < exit.transmission(o.z))
             break;
     }
     // The mean transmission takes out the draws the surface reflected.
@@ -3523,11 +3523,12 @@ static const uint DRAW_LOST = 2;
 // direction toward the surface is drawn for each light as a way in, in the BSDF's frame with
 // numbers `u`, through a rough surface, and is the refraction of the light's direction through a
 // smooth one; the BSDF seen back along that direction passes the light in. The smooth surface's
-// exit lobe from inside about the plane's normal (`exit`) stands for the step's draw, and the
-// surface's chance of letting the walk out along the step divides it: `draws` rough draws on
-// average, or the smooth draw's `chance`. The plane goes on past the body, so light counts only
-// where its way crosses it in the box about what the walk met (`box`), over the lobe's chance of
-// leaving through that part, one over `boxed` on average.
+// exit lobe from inside (`exit`) stands for the step's draw, and the surface's chance of letting
+// the walk out along the step divides it: `draws` rough draws on average, or the smooth draw's
+// `chance`. The lobe lies about the BSDF's normal, not the plane's, so that the two have one
+// critical angle: past it no walk leaves, which would lose the lobe's share there. The plane goes on
+// past the body, so light counts only where its way crosses it in the box about what the walk met
+// (`box`), over the lobe's chance of leaving through that part, one over `boxed` on average.
 struct WalkMeetScatter : ILightDensity
 {
     Bsdf b;
@@ -3578,7 +3579,7 @@ struct WalkMeetScatter : ILightDensity
         float3 out = -b.n;
         if (weighed)
         {
-            float own = exit.inside(dot(travel, n));
+            float own = exit.inside(dot(travel, exit.n));
             if (!b.mirror)
             {
                 // The way in, in a frame of the surface's normal out of the medium.
@@ -3688,8 +3689,7 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
     }
     Bsdf b = bsdf_prepare(c.p, c.normal, n, c.view, c.exterior);
     bool exact = !b.mirror && (!scattered || b.alpha_iso >= INTERIOR_EXACT_ROUGHNESS * INTERIOR_EXACT_ROUGHNESS);
-    InteriorExitScatter way_out = interior_exit(n, 1.0 / b.eta_refraction);
-    float own = dot(travel, n);
+    InteriorExitScatter way_out = interior_exit(-b.n, 1.0 / b.eta_refraction);
     // The draw, from the walk's own numbers. A rough way out weighed by its scatter follows it with
     // fresh draws from the same arrival until one leaves, as many as one over the chance that a draw
     // leaves on average; a step that the smooth exit lobe sends out by none takes no light through
@@ -3701,7 +3701,7 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
     float boxed = 1.0;
     if (!bent)
     {
-        bool counts = !b.mirror && !exact && way_out.inside(own) > 0.0;
+        bool counts = !b.mirror && !exact && way_out.inside(dot(travel, way_out.n)) > 0.0;
         for (uint i = 0;; i++)
         {
             BsdfDraw d = b.draw(e.rng.next4().xyz);
@@ -3752,7 +3752,7 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
     bool alive = carries(throughput) && depth <= r.max_bounces + 1;
     float3 extinction = e.volume.extinction;
     float shift = min(extinction.x, min(extinction.y, extinction.z)) * length;
-    WalkMeetScatter scatter = { b, c.p, c.normal, c.exterior, conditioned, conditioned && mode.count_bsdf, n, travel, asfloat(last.xyz), length * own, shift, extinction, e.volume.anisotropy, way_out, draws, chance, float3(0.0), unbounded_box(), boxed };
+    WalkMeetScatter scatter = { b, c.p, c.normal, c.exterior, conditioned, conditioned && mode.count_bsdf, n, travel, asfloat(last.xyz), length * dot(travel, n), shift, extinction, e.volume.anisotropy, way_out, draws, chance, float3(0.0), unbounded_box(), boxed };
     float4 u = rng.next4();
     scatter.u = u.xyz;
     bool lit = conditioned && mode.count_nee && !mode.one_technique;
@@ -3777,7 +3777,7 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
     {
         scatter.box = exit_box(r.scene, c.met, point - travel * length, max(max_component(abs(point)), o.scale));
         if (!bent)
-            scatter.boxed = box_weight(scatter.box, way_out, scatter.depth, e.rng);
+            scatter.boxed = box_weight(scatter.box, way_out, n, scatter.depth, e.rng);
     }
     if (may2(MAY2_MANIFOLDS) && !bent)
         store_coherent(cold + cold_draw_word(), uint4(drew, asuint(draws), asuint(chance), asuint(scatter.boxed)));
