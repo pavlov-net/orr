@@ -1502,8 +1502,8 @@ impl SceneCpu {
 
 impl Scene {
     /// The first of `count` consecutive free slots. Without a free run that long the slot
-    /// tables grow as [`grown`] says. Fails past [`MAX_SLOTS`] or what a slot table can hold,
-    /// or without device memory for the grown tables, leaving them as they were.
+    /// tables grow as [`grown`] says. Fails past [`MAX_SLOTS`] or what a slot table or the device's
+    /// PTLAS can hold, or without device memory for the grown tables, leaving them as they were.
     fn take_slots(&self, cpu: &mut SceneCpu, device: &Device, count: u32) -> Result<u32> {
         // A run of no slots takes none, and its start names no slot.
         if count == 0 {
@@ -1514,7 +1514,10 @@ impl Scene {
         }
         let held = cpu.slot_holds.len() as u32;
         let t = &self.tables;
-        let limit = MAX_SLOTS.min(t.instances.limit()).min(t.slot_state.limit());
+        let limit = MAX_SLOTS
+            .min(t.instances.limit())
+            .min(t.slot_state.limit())
+            .min(cpu.ptlas.slot_limit(device));
         let slots = grown("instance slots", held, count, limit)?;
         let instances = t.instances.room(device, slots)?;
         let slot_state = t.slot_state.room(device, slots)?;

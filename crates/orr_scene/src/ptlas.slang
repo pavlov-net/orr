@@ -36,6 +36,12 @@
 // hold one layer of leaves, the paper's quadtree. Their work is mandatory, as the paper rewrites
 // every animated and newly placed instance each frame.
 //
+// The zone copies no node's partition holds, those outside the grid, in a leaf over what a
+// partition takes or under a node whose probe found no partition, take spill partitions, placed
+// relative to the render origin. An instance's index names its spill partition (`slot_spill`,
+// `run_partition`), and the CPU keeps enough of them for every slot and the whole pool
+// (`Budget::tree`), so each always finds room and a copy at rest stays where it is.
+//
 // What a copy traces beyond its own instance it holds in runs of pool instances (`HeldRun`): a
 // traced copy whose cut holds shapes traces one instance per element of its mesh, its shape's BLAS
 // placed by the element and, while posed, by its part's pose (`run_elements`); one inside its
@@ -119,8 +125,9 @@ static const uint ZONE_PROBE_REHASH = 32;
 static const uint ZONE_PROBE_LIMIT = 1024;
 // `PtlasGpu.zone_table` of a free zone partition.
 static const uint ZONE_FREE = 0xffffffff;
-// `count_zone_copy` of a copy outside the grid, which the global partition holds.
-static const uint ZONE_OUTSIDE = 0xfffffffe;
+// In place of a node's partition where it has none, and of the leaf of a copy outside the grid:
+// the copies take spill partitions.
+static const uint ZONE_NONE = 0xfffffffe;
 // `ZoneGpu.flags`.
 static const uint ZONE_OWNS = 1;           // a node of the cut, which holds its partition
 static const uint ZONE_UPDATED = 2;        // it took its partition this frame
@@ -142,7 +149,7 @@ static const uint COUNTER_GLOBAL_CLAIMS = 12;
 [Host] static const uint COUNTER_RUNS_REFUSED = 13; // runs not taken: no grant
 [Host] static const uint COUNTER_POOL_REFUSED = 14; // pool instances the runs refused would have taken
 [Host] static const uint COUNTER_POOL_BUMP = 15;  // pool instances the bump pointer has handed out
-[Host] static const uint COUNTER_ZONE_GLOBAL = 16; // zone instances in the global partition
+[Host] static const uint COUNTER_ZONE_SPILLED = 16; // zone instances in spill partitions
 [Host] static const uint COUNTER_ZONE_WIDEST = 17; // instances of the fullest node the cut holds
 [Host] static const uint COUNTER_ZONES_FAILED = 18; // nodes the probe found no zone partition for
 [Host] static const uint COUNTER_STATES_REFUSED = 19; // zone copies without a run state: the table was full
@@ -159,8 +166,8 @@ static const uint COUNTERS_CLEARED = 34;
 [Host] static const uint COUNTER_PARTS = 35;      // instances the held runs trace
 static const uint COUNTER_PRODUCERS = 36;  // producer instances, all in the global partition
 [Host] static const uint COUNTER_POOL_HELD = 37;  // pool instances the held runs take, by their classes' sizes
-[Host] static const uint COUNTER_ZONED = 38;      // copies whose instance is in a zone partition
-static const uint COUNTER_ZONE_GLOBAL_LAST = 39; // COUNTER_ZONE_GLOBAL of the frame before
+[Host] static const uint COUNTER_ZONED = 38;      // copies whose instance is in a zone or spill partition
+static const uint COUNTER_ZONE_SPILLED_LAST = 39; // COUNTER_ZONE_SPILLED of the frame before
 [Host] static const uint COUNTERS = 40;
 
 // `PtlasRoot.flags`.
@@ -222,8 +229,8 @@ struct PartitionGpu
     uint count;
 }
 
-// A node of the zone tree: while it is in the cut, its zone partition, or the global partition
-// where it found none in the pool or holds more than one takes.
+// A node of the zone tree: while it is in the cut, its zone partition, or ZONE_NONE where it found
+// none in the pool or holds more than one takes.
 struct ZoneGpu
 {
     uint partition;
@@ -317,7 +324,7 @@ struct TranslateJob
 struct PendingGpu
 {
     uint op;               // OP_*
-    uint partition;        // the partition written or updated, global_partition() for the global one; with OP_LEAF a zone leaf or ZONE_OUTSIDE
+    uint partition;        // the partition written or updated, global_partition() for the global one; with OP_LEAF a zone leaf or ZONE_NONE
     uint64_t blas;         // the body BLAS with a near run, else the rest-pose BLAS
     uint64_t rest;         // the rest-pose BLAS
     uint2 key;
@@ -374,7 +381,7 @@ struct PtlasGpu
 {
     PartitionGpu* partitions;
     PendingGpu* pending;   // per slot
-    uint* partition_state; // per cell partition, then the global partition, then the zone partitions
+    uint* partition_state; // per cell partition, then the global partition, then the zone and spill partitions
     uint* buckets;         // DISTANCE_BUCKETS costs in rebuilt instances
     uint* counters;        // COUNTER_*
     uint8_t* writes;
@@ -394,13 +401,13 @@ struct PtlasGpu
     RunJobGpu* run_jobs;
     uint* run_args;        // the grid of `write_runs`
     uint zone_pool;        // zone partitions
-    uint zone_capacity;    // instances a zone partition holds at most
+    uint zone_capacity;    // instances a zone or spill partition holds at most, at least twice what a run takes
     uint partition_count;  // cell partitions
     uint write_capacity;
     uint update_capacity;
     uint global_capacity;  // cell copies the global partition takes
     uint class_count;
-    uint _pad;
+    uint spill_pool;       // spill partitions
 }
 
 struct PtlasRoot
@@ -434,10 +441,36 @@ uint global_partition()
     return root.ptlas.partition_count;
 }
 
-// Whether partition `p` is a zone partition.
+// Whether partition `p` is a zone or spill partition.
 bool zone_partition(uint p)
 {
     return p > global_partition();
+}
+
+// Whether partition `p` is a spill partition, which come after the zone partitions.
+bool spill_partition(uint p)
+{
+    return may2(MAY2_RUNS) && p > global_partition() + root.ptlas.zone_pool;
+}
+
+// The spill partition of slot `slot`'s own instance: each takes the slots of as many instances as it
+// holds.
+uint slot_spill(uint slot)
+{
+    PtlasGpu* t = root.ptlas;
+    return global_partition() + 1 + t.zone_pool + slot / t.zone_capacity;
+}
+
+// The partition of a run from pool instance `start` on whose copy's own instance is in `partition`:
+// the same, or where that is a spill partition the one of the run's place in the pool. Those come
+// after the slots', and each takes the runs that start in half as many pool instances as it holds,
+// so the last fits too, as no run is longer (`Ptlas::wanted`).
+uint run_partition(uint partition, uint start)
+{
+    PtlasGpu* t = root.ptlas;
+    if (!spill_partition(partition))
+        return partition;
+    return slot_spill(root.scene.part_base + t.zone_capacity - 1) + start / (t.zone_capacity / 2);
 }
 
 // The entry of `PtlasGpu.zone_table` and `zone_anchors` of zone partition `p`.
@@ -458,12 +491,14 @@ uint partition_cost(uint p)
     PtlasGpu* t = root.ptlas;
     if (p < t.partition_count)
         return t.partitions[p].count;
+    if (spill_partition(p))
+        return max(min(t.zone_capacity, t.counters[COUNTER_ZONE_SPILLED_LAST]), 1u);
     if (may2(MAY2_RUNS) && zone_partition(p))
     {
         uint node = t.zone_table[zone_slot(p)];
         return node != ZONE_FREE ? max(root.zone_counts[node], 1u) : 1;
     }
-    return max(t.counters[COUNTER_GLOBAL] + t.counters[COUNTER_ZONE_GLOBAL_LAST] + t.counters[COUNTER_PRODUCERS] + root.proxies, 1u);
+    return max(t.counters[COUNTER_GLOBAL] + t.counters[COUNTER_PRODUCERS] + root.proxies, 1u);
 }
 
 // Integer distance of world cell `cell` from the nearest focus's; 0 without a focus.
@@ -489,12 +524,12 @@ uint partition_bucket(uint p)
 }
 
 // The world point the instances of partition `p` are placed relative to, as a cell and `offset`
-// in m from it: the render origin for the global partition, a cell partition's cell, and the
-// corner of the node that holds a zone partition.
+// in m from it: the render origin for the global partition and the spill partitions, a cell
+// partition's cell, and the corner of the node that holds a zone partition.
 int3 partition_anchor(SceneRoot* s, PtlasGpu* t, uint p, out float3 offset)
 {
     offset = float3(0.0);
-    if (p == global_partition())
+    if (p == global_partition() || spill_partition(p))
         return s.origin_cell.xyz;
     if (p < global_partition())
         return t.partitions[p].cell;
@@ -688,8 +723,22 @@ void charge_write(uint p, bool mandatory)
         InterlockedAdd(t.buckets[partition_bucket(p)], partition_cost(p));
 }
 
-// Partition `p` of these kernels as the PTLAS numbers it: the cell partitions, then the zone
-// partitions, and the global partition apart.
+// Charges the partition held run `r` is in and the one it goes to with its copy's instance in
+// `partition`, but where that is `partition`, which the copy charges. The spill partition of a run
+// `emit` has yet to take is not known here, and goes uncharged.
+void charge_run(HeldRun r, uint partition)
+{
+    if (r.count == 0)
+        return;
+    uint to = run_partition(partition, r.start & RUN_START);
+    if (r.partition != to)
+        charge_write(r.partition, true);
+    if (to != partition)
+        charge_write(to, true);
+}
+
+// Partition `p` of these kernels as the PTLAS numbers it: the cell partitions, then the zone and
+// spill partitions, and the global partition apart.
 uint ptlas_partition(uint p)
 {
     return p == global_partition() ? PTLAS_GLOBAL_PARTITION : p < global_partition() ? p : p - 1;
@@ -717,12 +766,12 @@ void clear(uint3 id: SV_DispatchThreadID)
     SceneRoot* s = root.scene;
     bool anew = (root.flags & (PTLAS_FIRST | PTLAS_REBUILD)) != 0;
     uint i = id.x;
-    if (i <= t.partition_count + t.zone_pool)
+    if (i <= t.partition_count + t.zone_pool + t.spill_pool)
         t.partition_state[i] = 0;
     if (i < DISTANCE_BUCKETS)
         t.buckets[i] = 0;
-    if (i == COUNTER_ZONE_GLOBAL && !anew)
-        t.counters[COUNTER_ZONE_GLOBAL_LAST] = t.counters[COUNTER_ZONE_GLOBAL];
+    if (i == COUNTER_ZONE_SPILLED && !anew)
+        t.counters[COUNTER_ZONE_SPILLED_LAST] = t.counters[COUNTER_ZONE_SPILLED];
     if (i < (anew ? COUNTERS : COUNTERS_CLEARED))
         t.counters[i] = counter_start(i);
     if (i < t.class_count * GRANT_ROWS)
@@ -867,8 +916,7 @@ void ask_run(uint c, uint row)
 
 // Counts the `n` instances a zone copy of record `base` takes this frame in the leaf of the grid
 // that holds its position and in every node over it, and grows the box of the zone copies'
-// positions by it. The leaf's node; ZONE_OUTSIDE for a copy outside the grid, which the global
-// partition holds.
+// positions by it. The leaf's node; ZONE_NONE for a copy outside the grid.
 uint count_zone_copy(SceneRoot* s, PtlasGpu* t, InstanceGpu base, uint n)
 {
     ZoneGridGpu grid = *root.grid;
@@ -884,14 +932,13 @@ uint count_zone_copy(SceneRoot* s, PtlasGpu* t, InstanceGpu base, uint n)
             InterlockedMax(t.counters[COUNTER_BOX_HI + c], ordered(hi[c]));
         }
     }
-    // A copy placed or moved outside the grid since the CPU sized it from that box sits in the
-    // global partition, as a node no zone partition holds does, until the CPU fits a grid that
-    // holds it.
+    // A copy placed or moved outside the grid since the CPU sized it from that box spills until the
+    // CPU fits a grid that holds it.
     int3 at = int3(floor(pl.translation / float(grid.edge)));
     if (any(at < 0) || any(at >= int3(grid.dims)))
     {
-        InterlockedAdd(t.counters[COUNTER_ZONE_GLOBAL], n);
-        return ZONE_OUTSIDE;
+        InterlockedAdd(t.counters[COUNTER_ZONE_SPILLED], n);
+        return ZONE_NONE;
     }
     uint3 leaf = uint3(at);
     // Each copy adds to every node over its leaf, where the sample sums each level's children in a
@@ -906,9 +953,9 @@ uint count_zone_copy(SceneRoot* s, PtlasGpu* t, InstanceGpu base, uint n)
     return zone_index_of(leaf, grid.dims);
 }
 
-// The partition of the node of the cut over leaf `leaf`, a leaf a copy counted in, and in `updated`
-// whether the node took it this frame. Where no node below the top level is in the cut, the top
-// one is.
+// The partition of the node of the cut over leaf `leaf`, a leaf a copy counted in, or ZONE_NONE
+// where the node has none, and in `updated` whether the node took it this frame. Where no node
+// below the top level is in the cut, the top one is.
 uint zone_partition_of(uint3 leaf, out bool updated)
 {
     ZoneGridGpu grid = *root.grid;
@@ -1237,9 +1284,9 @@ int3 zone_corner_of(uint k, uint3 c, out float3 offset)
 // One thread per node of the zone tree: puts the node in the cut or takes it out, as NVIDIA's
 // forest sample does (`forest_3_z2_allocate_partitions`). A node is in the cut where it holds
 // instances, no more than ZONE_INSTANCES or it is a leaf, and its parent holds more, or where it is
-// at the top level and holds no more. A node coming into the cut takes a zone partition from the
-// pool by its index, hashed, with linear probing, and places it at its corner; one leaving it gives
-// its partition back.
+// at the top level and holds no more. A node of the cut without a zone partition takes one from the
+// pool by its index, hashed, with linear probing, and places it at its corner; one leaving the cut,
+// or a leaf grown past what a partition holds, gives its partition back.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void zone_allocate(uint3 id: SV_DispatchThreadID)
@@ -1263,14 +1310,18 @@ void zone_allocate(uint3 id: SV_DispatchThreadID)
     bool need = count > 0 && (count <= ZONE_INSTANCES || k == 0) && above > ZONE_INSTANCES;
 
     ZoneGpu z = root.zones[n];
-    bool owns = (z.flags & ZONE_OWNS) != 0;
-    if (need && !owns)
+    // A leaf holding more than a partition takes spills until a PTLAS whose partitions hold it
+    // (COUNTER_ZONE_WIDEST), as does every node of a PTLAS the device's partitions leave no zone
+    // partition.
+    bool holds = need && count <= t.zone_capacity && t.zone_pool > 0;
+    bool held = (z.flags & ZONE_OWNS) != 0 && z.partition != ZONE_NONE;
+    z.flags = need ? ZONE_OWNS : 0;
+    if (held && !holds)
+        free_zone(t, z.partition);
+    if (!held || !holds)
     {
-        z.partition = global_partition();
-        // A leaf holding more than a partition takes stays in the global partition until a PTLAS
-        // whose partitions hold it (COUNTER_ZONE_WIDEST), as does every node of a PTLAS the
-        // device's partitions leave no zone partition.
-        if (count <= t.zone_capacity && t.zone_pool > 0)
+        z.partition = ZONE_NONE;
+        if (holds)
         {
             uint h = wang_hash(n) % t.zone_pool;
             for (uint probe = 0;; probe++)
@@ -1280,6 +1331,7 @@ void zone_allocate(uint3 id: SV_DispatchThreadID)
                 if (was == ZONE_FREE)
                 {
                     z.partition = global_partition() + 1 + h;
+                    z.flags |= ZONE_UPDATED;
                     ZoneAnchorGpu a = ZoneAnchorGpu();
                     a.cell = zone_corner_of(k, c, a.offset);
                     t.zone_anchors[h] = a;
@@ -1293,47 +1345,26 @@ void zone_allocate(uint3 id: SV_DispatchThreadID)
                 }
             }
         }
-        z.flags = ZONE_OWNS | ZONE_UPDATED;
-    }
-    else if (!need && owns)
-    {
-        if (zone_partition(z.partition))
-            free_zone(t, z.partition);
-        z.flags = 0;
-    }
-    else if (owns && zone_partition(z.partition) && count > t.zone_capacity)
-    {
-        // A leaf grown past what a partition holds goes to the global partition.
-        free_zone(t, z.partition);
-        z.partition = global_partition();
-        z.flags = ZONE_OWNS | ZONE_UPDATED;
-    }
-    else
-    {
-        z.flags &= ZONE_OWNS;
     }
 
-    if ((z.flags & ZONE_OWNS) != 0)
-    {
+    if (need)
         InterlockedMax(t.counters[COUNTER_ZONE_WIDEST], count);
-        if (zone_partition(z.partition))
+    if (z.partition != ZONE_NONE)
+    {
+        InterlockedAdd(t.counters[COUNTER_ZONE_PARTITIONS], 1);
+        if ((z.flags & ZONE_UPDATED) != 0 || (root.flags & PTLAS_REBASE) != 0)
         {
-            InterlockedAdd(t.counters[COUNTER_ZONE_PARTITIONS], 1);
-            if ((z.flags & ZONE_UPDATED) != 0 || (root.flags & PTLAS_REBASE) != 0)
-            {
-                uint job;
-                InterlockedAdd(t.pool_state[POOL_TRANSLATES], 1, job);
-                PtlasTranslate j;
-                j.translation = partition_shift(s, t, z.partition);
-                j.partition = ptlas_partition(z.partition);
-                store((uint64_t)t.translates, root.translate_count + job, j);
-            }
+            uint job;
+            InterlockedAdd(t.pool_state[POOL_TRANSLATES], 1, job);
+            PtlasTranslate j;
+            j.translation = partition_shift(s, t, z.partition);
+            j.partition = ptlas_partition(z.partition);
+            store((uint64_t)t.translates, root.translate_count + job, j);
         }
-        else
-        {
-            // The global partition has room for every zone instance (`Ptlas::wanted`).
-            InterlockedAdd(t.counters[COUNTER_ZONE_GLOBAL], count);
-        }
+    }
+    else if (need)
+    {
+        InterlockedAdd(t.counters[COUNTER_ZONE_SPILLED], count);
     }
     root.zones[n] = z;
 }
@@ -1368,15 +1399,16 @@ void zone_regrid(uint3 id: SV_DispatchThreadID)
             z.flags &= ZONE_OWNS;
         }
     }
-    if ((z.flags & ZONE_OWNS) != 0 && zone_partition(z.partition))
+    if ((z.flags & ZONE_OWNS) != 0 && z.partition != ZONE_NONE)
         t.zone_table[zone_slot(z.partition)] = n;
     root.zones[n] = z;
 }
 
-// Gives each zone copy the partition of the node of the cut over its leaf, and has every instance
-// of it written into that partition where it holds another or the node took it this frame; charges
-// the work of zone copies, of copies leaving the tree and of runs, all of it mandatory, by the
-// partitions' costs, which the counts of the cut set.
+// Gives each zone copy the partition of the node of the cut over its leaf, or its spill partitions
+// where that has none, and has every instance of it written into the partition it now takes where it
+// holds another or the node took it this frame; charges the work of zone copies, of copies leaving
+// the tree and of runs, all of it mandatory, by the partitions' costs, which the counts of the cut
+// set.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void settle(uint3 id: SV_DispatchThreadID)
@@ -1396,17 +1428,20 @@ void settle(uint3 id: SV_DispatchThreadID)
     if ((op.op & OP_LEAF) != 0)
     {
         bool updated = false;
-        uint target = op.partition == ZONE_OUTSIDE ? global_partition()
-            : zone_partition_of(zone_place_of(op.partition, root.grid.dims), updated);
+        uint target = ZONE_NONE;
+        if (op.partition != ZONE_NONE)
+            target = zone_partition_of(zone_place_of(op.partition, root.grid.dims), updated);
+        if (target == ZONE_NONE)
+            target = slot_spill(slot);
         // Instances placed relative to another anchor than the partition's are written anew: a
-        // node's corner, and the render origin for the global partition.
-        bool anchored = updated || (target == global_partition() && (root.flags & PTLAS_REBASE) != 0);
+        // node's corner, and the render origin for a spill partition.
+        bool anchored = updated || (spill_partition(target) && (root.flags & PTLAS_REBASE) != 0);
         if (written && (st.rt_partition != target || anchored))
             op.op = (op.op & ~OP_UPDATE) | OP_WRITE;
         HeldRun held = (op.op & OP_SWAP) != 0 ? far_held : near_held;
-        if (held.count != 0 && (op.op & OP_RELEASE) == 0 && (held.partition != target || anchored))
+        if (held.count != 0 && (op.op & OP_RELEASE) == 0 && (held.partition != run_partition(target, held.start & RUN_START) || anchored))
             op.op = (op.op & ~OP_SEEN) | OP_POSE;
-        if ((op.op & OP_SWAP) == 0 && far_held.count != 0 && (op.op & OP_FAR_RELEASE) == 0 && (far_held.partition != target || anchored))
+        if ((op.op & OP_SWAP) == 0 && far_held.count != 0 && (op.op & OP_FAR_RELEASE) == 0 && (far_held.partition != run_partition(target, far_held.start & RUN_START) || anchored))
             op.op |= OP_FAR_WRITE;
         op.partition = target;
     }
@@ -1424,10 +1459,10 @@ void settle(uint3 id: SV_DispatchThreadID)
     // Writes take instances out of the partitions they leave.
     if ((op.op & OP_WRITE) != 0 && written && st.rt_partition != op.partition)
         charge_write(st.rt_partition, true);
-    if ((op.op & OP_PARTS) != 0 && near_held.count != 0 && near_held.partition != op.partition)
-        charge_write(near_held.partition, true);
-    if ((op.op & (OP_FAR | OP_SWAP)) != 0 && far_held.count != 0 && far_held.partition != op.partition)
-        charge_write(far_held.partition, true);
+    if ((op.op & OP_PARTS) != 0)
+        charge_run(near_held, op.partition);
+    if ((op.op & (OP_FAR | OP_SWAP)) != 0)
+        charge_run(far_held, op.partition);
     t.pending[slot] = op;
 }
 
@@ -1691,7 +1726,7 @@ bool take_run(PtlasGpu* t, uint copy, uint row, uint c, uint n, uint partition, 
     push_run(t, JOB_NAME, copy, start, size, 0);
     r.start = start | (c << RUN_CLASS_SHIFT);
     r.count = n;
-    r.partition = partition;
+    r.partition = run_partition(partition, start);
     r.flags = RUN_STALE;
     InterlockedAdd(t.counters[COUNTER_PARTS], n);
     InterlockedAdd(t.counters[COUNTER_POOL_HELD], size);
@@ -1765,7 +1800,7 @@ bool write_run(SceneRoot* s, PtlasGpu* t, RunStateGpu* rs, uint which, uint slot
     }
     InterlockedAdd(t.counters[COUNTER_PARTS], n - r.count);
     r.count = n;
-    r.partition = partition;
+    r.partition = run_partition(partition, r.start & RUN_START);
     r.model = inst.model;
     r.run = copy_run(s, inst);
     // Its writes set RUN_INTERIOR; those of the pose alone leave the instances they skip as they
@@ -2120,8 +2155,7 @@ uint emit_slot(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot, PendingGp
         bool was_global = written && (st.rt_flags & RT_GLOBAL) != 0;
         bool was_zoned = written && zone_partition(st.rt_partition);
         bool disable = (op.op & OP_NULL) != 0;
-        // A zone copy in the global partition counts in its node's claim instead.
-        bool global = !disable && op.partition == global_partition() && (op.op & OP_LEAF) == 0;
+        bool global = !disable && op.partition == global_partition();
         bool zoned = !disable && zone_partition(op.partition);
         // A null write zeroes the transform with the BLAS: an instance with a null BLAS still
         // counts toward its partition's instance limit, and one with a zero transform is in no

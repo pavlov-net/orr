@@ -159,6 +159,7 @@ pub fn assert_clean_on(d: &Device) {
 }
 
 /// Waits for `point` on [`device`].
+#[track_caller]
 pub fn wait(point: TimelinePoint) {
     wait_on(device(), point);
 }
@@ -169,6 +170,7 @@ pub fn patience(d: &Device) -> Duration {
 }
 
 /// [`wait`] on device `d`.
+#[track_caller]
 pub fn wait_on(d: &Device, point: TimelinePoint) {
     let render = d.queue(QueueKind::Render).unwrap();
     render
