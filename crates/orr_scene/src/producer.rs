@@ -221,9 +221,11 @@ pub struct ProducerDesc<'a> {
     /// [`max_patch_vertices`](ProducerDesc::max_patch_vertices) vertices, and orr's
     /// tessellator dices their triangles once per frame into the clusters raster and ray
     /// tracing draw: [`max_clusters`](ProducerDesc::max_clusters) and
-    /// [`max_vertices`](ProducerDesc::max_vertices) bound those. A patch cluster's triangles
-    /// whose edges all take a few segments dice whole, as many as fit, into one cluster of their
-    /// own, built directly, so rays keep room for one such cluster per patch cluster. Patch topologies index
+    /// [`max_vertices`](ProducerDesc::max_vertices) bound those, each with at most
+    /// [`tessellation::MAX_VERTICES`](crate::tessellation::MAX_VERTICES) vertices, but for one kind:
+    /// a patch cluster's triangles whose edges all take a few segments dice whole, as many as fit,
+    /// into one cluster of their own, built directly, so rays keep room for one such cluster per
+    /// patch cluster. Patch topologies index
     /// the patch batch; they build no templates. Patch triangles that share an edge, in one
     /// cluster or two, give its end points the same position bits, and the same `previous`
     /// bits where the batch keeps them: each edge's factor reads both, and ends that differ
@@ -241,6 +243,10 @@ pub struct ProducerDesc<'a> {
     /// entry's materials displace as [`MaterialWriter::update`](crate::MaterialWriter::update)
     /// changes them.
     pub displacement_reach: f32,
+    /// How many m more than [`displacement_reach`](ProducerDesc::displacement_reach) for each m a
+    /// point lies from the nearest focus: for patches that grow with the distance, such as a
+    /// terrain's, and lie farther off what they are displaced onto.
+    pub displacement_reach_per_m: f32,
     /// How the entry's clusters take part in visibility.
     pub opacity: Opacity,
     /// Indexed by each cluster's material, a u16; at most [`MAX_SECTIONS`].
@@ -303,6 +309,7 @@ impl Default for ProducerDesc<'_> {
             max_patch_vertices: 0,
             displacement: 0,
             displacement_reach: 0.0,
+            displacement_reach_per_m: 0.0,
             opacity: Opacity::Opaque,
             materials: &[],
             transform: (TransformGroupId(0), 0),
@@ -987,9 +994,7 @@ pub(crate) fn build(
     } else {
         GpuPtr::NULL
     };
-    let tess_record = tess_layout
-        .as_ref()
-        .map(|l| l.record(at, desc.displacement_reach, copy_ptr));
+    let tess_record = tess_layout.as_ref().map(|l| l.record(at, desc, copy_ptr));
     let mut bytes = vec![0u8; static_len];
     let mut put = |offset: u64, data: &[u8]| {
         bytes[offset as usize..][..data.len()].copy_from_slice(data);
