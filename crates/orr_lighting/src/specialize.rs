@@ -61,14 +61,15 @@ pub(crate) fn splits_first(may: u128) -> bool {
     const WHOLE: u128 = specialize::MAY_WHOLE as u128;
     // A raygen tests the mask of its source alone.
     const { assert!(WHOLE & MAY_SOURCES == 0) };
-    cfg!(target_vendor = "apple") && may & WHOLE == 0
+    may & WHOLE == 0
 }
 /// Whether the bounces of a view's paths that may meet `may` run in launches of their own, which
 /// keep nothing of a path but its slot's words: no layer or medium it left last, no walk of
-/// its shadow ray or of its own and no snapshot for its companions.
+/// its shadow ray or of its own and no snapshot for its companions. Only Metal's hits can be kept
+/// for a later launch to invoke (`keep_traced`).
 pub(crate) fn splits_bounce(may: u128) -> bool {
     let whole = MAY_LAYERS | MAY_INTERIORS | MAY_SCATTERING | MAY_DISPERSION | may_manifolds();
-    splits_first(may) && may & MAY_VIEW != 0 && may & whole == 0
+    cfg!(target_vendor = "apple") && splits_first(may) && may & MAY_VIEW != 0 && may & whole == 0
 }
 /// The words that a scene which may hold `features` decides alone: `path_may2` and
 /// [`MAY_STAGES`]'s, each bit clear only where the feature is ruled out.
