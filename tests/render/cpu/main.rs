@@ -218,6 +218,7 @@ fn a_known_difference_holds_at_its_figure_and_fails_off_it() -> Outcome {
             floor: 0.001,
             floor_high: 0.0011,
             expected: None,
+            whole_limit: false,
         },
         regions: vec![g],
         colors: Vec::new(),
@@ -759,6 +760,7 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
                     floor: 0.003,
                     floor_high: 0.0033,
                     expected: None,
+                    whole_limit: false,
                 },
                 regions: vec![Gate {
                     name: "tile 0,0".into(),
@@ -767,6 +769,7 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
                     noise: 0.0005,
                     channels: None,
                     expected: None,
+                    whole_limit: false,
                 }],
                 colors: vec![Gate {
                     name: "dark_skin".into(),
@@ -775,6 +778,7 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
                     noise: 0.05,
                     channels: None,
                     expected: None,
+                    whole_limit: false,
                 }],
             }),
             settle_frames: Some(9),
@@ -790,6 +794,7 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             earlier: None,
         }),
         real_time: None,
+        real_time_vs_reference: None,
         regions: vec![
             region("tile 0,0", [0, 0, 32, 32]),
             region("dark_skin", [8, 8, 24, 24]),
@@ -831,6 +836,7 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             earlier: None,
         }),
         real_time: None,
+        real_time_vs_reference: None,
         regions: Vec::new(),
         error: None,
     };
@@ -868,6 +874,7 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
                     floor: 0.02,
                     floor_high: 0.022,
                     expected: None,
+                    whole_limit: false,
                 },
                 regions: vec![
                     Gate {
@@ -877,6 +884,7 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
                         noise: 0.002,
                         channels: None,
                         expected: None,
+                        whole_limit: false,
                     },
                     Gate {
                         name: "tile 1,5".into(),
@@ -885,6 +893,7 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
                         noise: 0.002,
                         channels: None,
                         expected: None,
+                        whole_limit: false,
                     },
                     Gate {
                         expected: Some([0.05; 3]),
@@ -909,8 +918,8 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             earlier: None,
         }),
         real_time: Some(ModeReport {
-            label: "orr real-time vs orr reference".into(),
-            reference_label: "orr reference".into(),
+            label: "orr real-time vs Karma".into(),
+            reference_label: "Karma".into(),
             candidate_label: "orr real-time".into(),
             verdict: Verdict::Pass,
             provisional: false,
@@ -929,6 +938,7 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
                 same_gpu: true,
             })),
         }),
+        real_time_vs_reference: None,
         regions: Region::all(&BTreeMap::new(), [256, 256]),
         error: None,
     };
@@ -958,6 +968,7 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
                     floor: 0.001,
                     floor_high: 0.0011,
                     expected: None,
+                    whole_limit: false,
                 },
                 regions: vec![Gate {
                     name: "Film".into(),
@@ -966,6 +977,7 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
                     noise: 0.0003,
                     channels: None,
                     expected: None,
+                    whole_limit: false,
                 }],
                 colors: Vec::new(),
             }),
@@ -977,6 +989,7 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             earlier: None,
         }),
         real_time: None,
+        real_time_vs_reference: None,
         regions: vec![region("Film", [0, 0, 64, 64])],
         error: None,
     };
@@ -1302,6 +1315,7 @@ fn single_frames(ms_per_frame: f64, tile_1_5: f64) -> SingleFrame {
     SingleFrame {
         frames: single_frame::FRAMES,
         gap: single_frame::GAP,
+        reference: String::new(),
         ms_per_frame,
         whole: figure(0.04),
         tiles: (0..8)

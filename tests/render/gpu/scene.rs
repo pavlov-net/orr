@@ -42,14 +42,17 @@ pub(crate) struct Budget {
     pub(crate) warmup: u32,
     /// Whether views ask for path pipelines made for their scene, as an application's do.
     pub(crate) specialize: bool,
+    /// Whether scenes render in reference mode too, not in real time alone.
+    pub(crate) reference: bool,
     /// How long one scene may take before the watchdog stops the run.
     pub(crate) deadline: Duration,
 }
 
 pub(crate) const QUICK: Budget = Budget {
-    frames: 64,
+    frames: 128,
     warmup: 64,
     specialize: false,
+    reference: false,
     deadline: Duration::from_secs(600),
 };
 
@@ -57,12 +60,14 @@ pub(crate) const COMPLETE: Budget = Budget {
     frames: 1024,
     warmup: 64,
     specialize: true,
+    reference: true,
     deadline: Duration::from_secs(1800),
 };
 
 impl Budget {
-    /// The budget `scene` renders with.
-    fn of(self, scene: &Scene) -> Self {
+    /// The budget `scene` renders with in reference mode: with the frames it asks for if they are
+    /// more. Real time takes no scene's: a scene too noisy at the budget is real time's to fix.
+    fn of_reference(self, scene: &Scene) -> Self {
         Self {
             frames: self.frames.max(scene.header.min_frames),
             ..self
@@ -112,6 +117,8 @@ pub(crate) struct ModeRuns {
     /// Or why they couldn't be read back, which leaves the means as they are.
     pub(crate) singles: Result<[Vec<Image>; 2], String>,
     pub(crate) mask: u128,
+    /// In each run's mean.
+    pub(crate) frames: u32,
     /// Frames it took to settle.
     pub(crate) settle_frames: u32,
     /// Wall time per frame over both runs.
@@ -121,12 +128,11 @@ pub(crate) struct ModeRuns {
 /// What rendering a scene gave.
 pub(crate) struct Rendered {
     pub(crate) cook_seconds: f64,
-    /// In each run's mean.
-    pub(crate) frames: u32,
     /// A sha256 of the files the cook read, by their paths from the stage's directory: what was
     /// rendered, wherever its files are.
     pub(crate) content: Result<String, String>,
-    pub(crate) reference: ModeRuns,
+    /// None in a run of real time alone.
+    pub(crate) reference: Option<ModeRuns>,
     /// Or why the scene has no real-time run.
     pub(crate) real_time: Result<ModeRuns, String>,
 }
@@ -187,21 +193,21 @@ impl Stage {
             .map_err(fail("waiting for the GPU"))
     }
 
-    /// Renders `scene` in both modes with `budget`, or with the frames it asks for if they are more.
+    /// Renders `scene` in the modes `budget` has, reference mode with the frames it asks
+    /// for if they are more. `luminance` is the mean of its oracle's image, if that can be used.
     pub(crate) fn render(
         &mut self,
         scene: &Scene,
         budget: Budget,
+        luminance: Option<f64>,
         cache: &Path,
     ) -> Result<Rendered, String> {
-        let budget = budget.of(scene);
         let (cook_seconds, inputs, (reference, real_time)) =
             self.mounted(scene, cache, |stage, baseline, placed| {
-                stage.render_mounted(scene, budget, baseline, placed)
+                stage.render_mounted(scene, budget, luminance, baseline, placed)
             })?;
         Ok(Rendered {
             cook_seconds,
-            frames: budget.frames,
             content: content(scene, &inputs),
             reference,
             real_time,
@@ -233,14 +239,15 @@ impl Stage {
         Ok((cook_seconds, inputs, out))
     }
 
-    /// Reference mode's runs and real time's, or why it has none.
+    /// Reference mode's runs, if `budget` has it, and real time's, or why it has none.
     fn render_mounted(
         &mut self,
         scene: &Scene,
         budget: Budget,
+        luminance: Option<f64>,
         baseline: &ResidencyStats,
         placed: &mut Placed,
-    ) -> Result<(ModeRuns, Result<ModeRuns, String>), String> {
+    ) -> Result<(Option<ModeRuns>, Result<ModeRuns, String>), String> {
         let layout = self.layout(placed)?;
         let camera = only_camera(&layout)?;
         let extent = scene.header.extent;
@@ -261,7 +268,7 @@ impl Stage {
         let id = placed.scene.expect("placed");
 
         // Reference mode writes f32 radiance, so its exposure changes nothing. Real time writes
-        // half floats, exposed by the reference mean so that they keep their precision.
+        // half floats, exposed by the scene's mean so that they keep their precision.
         let mut view = View {
             scene: id,
             camera: &camera,
@@ -271,13 +278,27 @@ impl Stage {
             capture: false,
             shutter: Lens::default().shutter,
         };
-        let reference = self.run_mode(&view, Mode::Reference, budget, thin_lens, baseline)?;
+        let reference = if budget.reference {
+            let budget = budget.of_reference(scene);
+            Some(self.run_mode(&view, Mode::Reference, budget, thin_lens, baseline)?)
+        } else {
+            None
+        };
         if thin_lens.is_some() {
             let none = "depth of field has no real-time gate yet".to_owned();
             return Ok((reference, Err(none)));
         }
-        let [a, b] = &reference.runs;
-        view.output = output(exposure(&Image::mean(&[a, b]), extent));
+        let own = || {
+            let [a, b] = &reference.as_ref()?.runs;
+            Some(mean_luminance(&Image::mean(&[a, b])))
+        };
+        let Some(luminance) = luminance.or_else(own) else {
+            return Ok((
+                reference,
+                Err("nothing to expose or judge it by".to_owned()),
+            ));
+        };
+        view.output = output(ev100_of(luminance));
         let real_time = self.run_mode(&view, Mode::RealTime, budget, None, baseline)?;
         Ok((reference, Ok(real_time)))
     }
@@ -490,6 +511,7 @@ impl Stage {
             runs: [a, b],
             singles,
             mask,
+            frames: budget.frames,
             settle_frames,
             ms_per_frame,
         })
@@ -873,10 +895,10 @@ pub(crate) fn check_aspect(camera: &CameraSource, extent: [u32; 2]) -> Result<()
     Ok(())
 }
 
-/// The EV100 that exposes `image`'s mean luminance as the meter's middle gray, so that real
-/// time's half floats keep their precision.
-fn exposure(image: &Image, extent: [u32; 2]) -> f32 {
-    ev100_of(luminance(mean_over(image, [0, 0, extent[0], extent[1]])))
+/// `image`'s mean luminance.
+pub(crate) fn mean_luminance(image: &Image) -> f64 {
+    let [w, h] = image.size;
+    luminance(mean_over(image, [0, 0, w, h]))
 }
 
 /// The EV100 that exposes mean luminance `y` as the meter's middle gray; 0 for a black image.

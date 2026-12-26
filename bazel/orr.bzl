@@ -600,6 +600,7 @@ def orr_test(
         exec_properties = GPU_EXEC_PROPERTIES
         env = {
             "ORR_KERNEL_STORE": "$(ORR_CACHE)/kernels",
+            "ORR_TEST_COOK_CACHE": "$(ORR_CACHE)/test-cooks",
             "ORR_TEST_PIPELINE_STORE": "$(ORR_CACHE)/test-pipelines",
         } | _dlss_env("") | env
 

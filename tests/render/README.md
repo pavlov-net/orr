@@ -1,14 +1,22 @@
 # Render area
 
-`//tests/render:quick_test` renders the scenes of orr_assets' quick playlist and compares them with
-their oracles, `:complete_test` does so for every scene, and `:cpu_test` checks what needs no GPU.
+`//tests/render:quick_test` renders the scenes of orr_assets' quick playlist in real time and
+compares them with their oracles. Every scene gets the same frames and limits: one that fails or is
+too noisy to judge is real time's to fix, not a reason for more frames. `:complete_test` renders
+every scene in real time and in reference mode, and compares each with the oracle and the two with
+each other, which tells an error both modes share from one of real time's own. `:cpu_test` checks
+what needs no GPU.
+
+Cooked scenes stay in orr's cache directory from run to run. An edit that changes what the cook
+writes needs its class raised in `crates/orr_cook/src/key.rs`, or the tests render the old cook.
+
 The module docs under `tests/src/render/` describe the scene header, the gates and temporal shots.
 
 ## Known differences
 
-`known_differences.toml` lists gates where orr's reference mode is expected to differ from a
-scene's reference renders, each with why and the figure it was measured at. The report marks them
-"known", and a gate that leaves its figure fails. They are for a reference renderer shown wrong by
+`known_differences.toml` lists gates where orr is expected to differ from a scene's reference
+renders, each with why and the figure reference mode measured. The report marks them "known", and a
+gate that leaves its figure fails; real time is held to the same figures within its own limits. They are for a reference renderer shown wrong by
 something other than either renderer, such as a closed form or the OpenPBR spec's accurate model,
 never for an orr bug. Mark only gates whose figure that account predicts within the gate's
 threshold, so the entry excuses nothing it doesn't explain, and that lie past their threshold or so
