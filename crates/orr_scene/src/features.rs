@@ -292,9 +292,11 @@ impl SceneFeatures {
         // Light sampling reads the record's emission even where a linked surface shades
         // every hit itself. The coat and fuzz belong to the same side as the sample.
         let emissive = lobe(l::EMISSION) || m.flags & f::EMISSIVE != 0;
-        // A linked type that declares a coat may turn any coat anisotropic.
-        let anisotropic =
-            lobe(l::ANISOTROPY) || lobe(l::COAT) && (linked || m.coat_anisotropy > 0.0);
+        // A linked type that declares a coat may make it anisotropic.
+        let declared = crate::material::declared_lobes(declares, m.surface);
+        let anisotropic = lobe(l::ANISOTROPY)
+            || declared & l::COAT != 0
+            || own & l::COAT != 0 && m.coat_anisotropy > 0.0;
         let mut out = Self::NONE;
         for (on, bit) in [
             (walks, Self::WALKING),
