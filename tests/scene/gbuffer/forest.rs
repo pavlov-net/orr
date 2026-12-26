@@ -418,8 +418,8 @@ fn aggregate_stands_in(posed: bool) {
         let mut shot = Shot::at(eye, target, frame);
         shot.focus = Some(at);
         let g = shoot(&mut w, &placed, &shot);
-        let runs = orr_scene::SceneFeatures::RUNS;
-        assert_eq!(g.view.features.contains(runs), posed);
+        let zones = orr_scene::SceneFeatures::ZONES;
+        assert_eq!(g.view.features.contains(zones), posed);
         let root: SceneRoot = read_buffer(g.view.scene, 1)[0];
         let states: Vec<SlotStateGpu> = read_buffer(root.slot_state, u64::from(placed.count));
         let aside = |slot: u32| states[slot as usize].rt_flags & RT_STOOD_IN != 0;

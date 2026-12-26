@@ -60,7 +60,7 @@ public bool placement(GroupGpu* g, bool previous, uint index, int3 cell, float3 
 public bool copy_placement(SceneRoot* s, uint copy, InstanceGpu inst, bool previous, int3 cell, float3 offset, uint cell_log2, out Placement p)
 {
     bool placed = placement(s.groups + inst.group, previous, inst.group_index, cell, offset, cell_log2, p);
-    float zone_frame = may2(MAY2_RUNS) && s.zone_frames != nullptr ? s.zone_frames[copy_slot(copy)] : 0.0;
+    float zone_frame = may2(MAY2_ZONES) && s.zone_frames != nullptr ? s.zone_frames[copy_slot(copy)] : 0.0;
     if (zone_frame != 0.0)
         p.frame = zone_frame;
     return placed;

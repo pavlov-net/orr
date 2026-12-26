@@ -19,12 +19,14 @@
 // at `proxy_base + id` in the global partition, as mandatory work.
 //
 // A copy that can hold no run (`may_hold_runs`) is one instance in its cell partition, or in the
-// global partition while it moves or when it is skinned. Copies that can hold runs, zone copies
-// (the slot table names PARTITION_ZONE for them; with them the other copies of a page that holds
-// one, and copies whose model has since lost its chain), are partitioned as Benthin et al. 2026
-// (section 9.2) and NVIDIA's forest sample partition plants: every frame each counts the instances
-// it takes, its own and its runs', in the leaf of a counter grid over the scene that holds its
-// position; each node of a tree over the grid sums its children; the cut is
+// global partition while it moves, where that has room, or when it is skinned. Copies that can hold
+// runs, zone copies (the slot table names PARTITION_ZONE for them; with them copies whose places a
+// kernel writes, the other copies of a page that holds one, and copies whose model has since lost
+// its chain), are partitioned as Benthin et al. 2026 (section 9.2) and NVIDIA's forest sample
+// partition plants, but for those without runs while the global partition has them as movers:
+// every frame each counts the instances it takes, its own and its runs', in the leaf of a counter
+// grid over the scene that holds its position; each node of a tree over the grid sums its
+// children; the cut is
 // the nodes holding at most ZONE_INSTANCES whose parent holds more, a leaf over it included; each
 // node of the cut takes a partition from a fixed pool by its index, hashed with linear probing,
 // and keeps it until it leaves the cut; every instance of a copy goes in the partition of the cut
@@ -92,8 +94,8 @@ import orr_scene.producer;
 import orr_scene.scene_may;
 import orr_scene.visibility;
 
-// The per-slot kernels are made with and without MAY2_RUNS and `section_masks`, and `write_runs`
-// with and without the latter.
+// The per-slot kernels are made with and without MAY2_ZONES and `section_masks`,
+// and `write_runs` with and without the latter.
 export static const bool PATH_SPECIALIZES = true;
 
 // Whether a copy may hide sections, which rays trace through the BLAS built under its section mask
@@ -132,6 +134,9 @@ static const uint ZONE_PROBE_REHASH = 32;
 static const uint ZONE_PROBE_LIMIT = 1024;
 // `PtlasGpu.zone_table` of a free zone partition.
 static const uint ZONE_FREE = 0xffffffff;
+// m: how far from a zone grid's corner copies count toward the next grid, whose arithmetic then stays
+// in i32. A kernel may place them anywhere.
+[Host] static const uint ZONE_REACH = 1 << 28;
 // In place of a node's partition where it has none, and of the leaf of a copy outside the grid:
 // the copies take spill partitions.
 static const uint ZONE_NONE = 0xfffffffe;
@@ -162,20 +167,23 @@ static const uint COUNTER_GLOBAL_CLAIMS = 12;
 [Host] static const uint COUNTER_STATES_REFUSED = 19; // zone copies without a run state: the table was full
 [Host] static const uint COUNTER_ZONE_PARTITIONS = 20; // zone partitions the cut holds
 static const uint COUNTER_RUN_JOBS = 21;   // jobs in `run_jobs`
-// The box of the zone copies' positions, m from the zone grid's corner, as `ordered` floats; then
-// the grid's corner as `ZoneGridGpu.cell` and `corner`.
-[Host] static const uint COUNTER_BOX_LO = 22;
-[Host] static const uint COUNTER_BOX_HI = 25;
-[Host] static const uint COUNTER_ZONE_CELL = 28;
-[Host] static const uint COUNTER_ZONE_ORIGIN = 31;
-static const uint COUNTERS_CLEARED = 34;
-[Host] static const uint COUNTER_GLOBAL = 34;     // cell copies in the global partition
-[Host] static const uint COUNTER_PARTS = 35;      // instances the held runs trace
-static const uint COUNTER_PRODUCERS = 36;  // producer instances, all in the global partition
-[Host] static const uint COUNTER_POOL_HELD = 37;  // pool instances the held runs take, by their classes' sizes
-[Host] static const uint COUNTER_ZONED = 38;      // copies whose instance is in a zone or spill partition
-static const uint COUNTER_ZONE_SPILLED_LAST = 39; // COUNTER_ZONE_SPILLED of the frame before
-[Host] static const uint COUNTERS = 40;
+static const uint COUNTER_MOVERS = 22;     // copies that would sit in the global partition while they move
+// The box of the zone copies' positions within ZONE_REACH of the zone grid's corner, m from it, as
+// `ordered` floats; then the grid's corner as `ZoneGridGpu.cell` and `corner`.
+[Host] static const uint COUNTER_BOX_LO = 23;
+[Host] static const uint COUNTER_BOX_HI = 26;
+[Host] static const uint COUNTER_ZONE_CELL = 29;
+[Host] static const uint COUNTER_ZONE_ORIGIN = 32;
+static const uint COUNTERS_CLEARED = 35;
+[Host] static const uint COUNTER_GLOBAL = 35;     // movers in the global partition
+[Host] static const uint COUNTER_PARTS = 36;      // instances the held runs trace
+static const uint COUNTER_PRODUCERS = 37;  // producer instances, all in the global partition
+[Host] static const uint COUNTER_POOL_HELD = 38;  // pool instances the held runs take, by their classes' sizes
+[Host] static const uint COUNTER_ZONED = 39;      // copies whose instance is in a zone or spill partition
+static const uint COUNTER_ZONE_SPILLED_LAST = 40; // COUNTER_ZONE_SPILLED of the frame before
+// COUNTER_MOVERS of the frame before; of a new PTLAS more than its global partition takes.
+static const uint COUNTER_MOVERS_LAST = 41;
+[Host] static const uint COUNTERS = 42;
 
 // `PtlasRoot.flags`.
 [Host] static const uint PTLAS_REBASE = 1;        // the render origin moved: mandatory work only
@@ -412,7 +420,7 @@ struct PtlasGpu
     uint partition_count;  // cell partitions
     uint write_capacity;
     uint update_capacity;
-    uint global_capacity;  // cell copies the global partition takes
+    uint global_capacity;  // movers the global partition takes
     uint class_count;
     uint spill_pool;       // spill partitions
 }
@@ -457,7 +465,7 @@ bool zone_partition(uint p)
 // Whether partition `p` is a spill partition, which come after the zone partitions.
 bool spill_partition(uint p)
 {
-    return may2(MAY2_RUNS) && p > global_partition() + root.ptlas.zone_pool;
+    return may2(MAY2_ZONES) && p > global_partition() + root.ptlas.zone_pool;
 }
 
 // The spill partition of slot `slot`'s own instance: each takes the slots of as many instances as it
@@ -500,7 +508,7 @@ uint partition_cost(uint p)
         return t.partitions[p].count;
     if (spill_partition(p))
         return max(min(t.zone_capacity, t.counters[COUNTER_ZONE_SPILLED_LAST]), 1u);
-    if (may2(MAY2_RUNS) && zone_partition(p))
+    if (may2(MAY2_ZONES) && zone_partition(p))
     {
         uint node = t.zone_table[zone_slot(p)];
         return node != ZONE_FREE ? max(root.zone_counts[node], 1u) : 1;
@@ -759,7 +767,7 @@ uint counter_start(uint i)
         return asuint(root.grid.cell[i - COUNTER_ZONE_CELL]);
     if (i >= COUNTER_ZONE_ORIGIN && i < COUNTERS_CLEARED)
         return asuint(root.grid.corner[i - COUNTER_ZONE_ORIGIN]);
-    return 0;
+    return i == COUNTER_MOVERS_LAST ? 0xffffffff : 0;
 }
 
 [shader("compute")]
@@ -776,6 +784,8 @@ void clear(uint3 id: SV_DispatchThreadID)
         t.buckets[i] = 0;
     if (i == COUNTER_ZONE_SPILLED && !anew)
         t.counters[COUNTER_ZONE_SPILLED_LAST] = t.counters[COUNTER_ZONE_SPILLED];
+    if (i == COUNTER_MOVERS && !anew)
+        t.counters[COUNTER_MOVERS_LAST] = t.counters[COUNTER_MOVERS];
     if (i < (anew ? COUNTERS : COUNTERS_CLEARED))
         t.counters[i] = counter_start(i);
     if (i < t.class_count * GRANT_ROWS)
@@ -926,8 +936,9 @@ uint count_zone_copy(SceneRoot* s, PtlasGpu* t, InstanceGpu base, uint n)
     ZoneGridGpu grid = *root.grid;
     Placement pl;
     placement(s.groups + base.group, false, base.group_index, grid.cell, float3(grid.corner), uint(s.origin_cell.w), pl);
-    float3 lo = WaveActiveMin(pl.translation);
-    float3 hi = WaveActiveMax(pl.translation);
+    bool near = all(abs(pl.translation) < float(ZONE_REACH));
+    float3 lo = WaveActiveMin(near ? pl.translation : float3(asfloat(0x7f800000u)));
+    float3 hi = WaveActiveMax(near ? pl.translation : float3(asfloat(0xff800000u)));
     if (WaveIsFirstLane())
     {
         for (uint c = 0; c < 3; c++)
@@ -939,7 +950,7 @@ uint count_zone_copy(SceneRoot* s, PtlasGpu* t, InstanceGpu base, uint n)
     // A copy placed or moved outside the grid since the CPU sized it from that box spills until the
     // CPU fits a grid that holds it.
     int3 at = int3(floor(pl.translation / float(grid.edge)));
-    if (any(at < 0) || any(at >= int3(grid.dims)))
+    if (!near || any(at < 0) || any(at >= int3(grid.dims)))
     {
         InterlockedAdd(t.counters[COUNTER_ZONE_SPILLED], n);
         return ZONE_NONE;
@@ -1038,9 +1049,9 @@ void want(uint3 id: SV_DispatchThreadID)
     // their work, and that of copies leaving the tree and of runs. Of them, copies that can hold
     // runs hold them.
     ModelGpu* own = s.models + base.model;
-    bool zone = may2(MAY2_RUNS) && root.slot_partition[slot] == PARTITION_ZONE;
+    bool zone = may2(MAY2_ZONES) && root.slot_partition[slot] == PARTITION_ZONE;
     bool holder = zone && may_hold_runs(base, own);
-    bool zoned = may2(MAY2_RUNS) && (zone || holds_runs || (written && zone_partition(st.rt_partition)));
+    bool zoned = may2(MAY2_ZONES) && (zone || holds_runs || (written && zone_partition(st.rt_partition)));
     // Work a cell copy's partition deferred for DEFER_FRAMES frames is mandatory.
     bool aged = st.rt_age >= DEFER_FRAMES;
 
@@ -1137,28 +1148,36 @@ void want(uint3 id: SV_DispatchThreadID)
         if (op.op != OP_NONE)
         {
             op.op |= mandatory ? OP_MANDATORY : 0;
-            if (!zoned)
+            if (zoned)
+                op.op |= OP_ZONE;
+            else
                 charge_write(op.partition, mandatory);
         }
         if (interior)
             op.op |= OP_INTERIOR;
         op.cuts = pending_cuts(cut, 0, NO_CLASS, NO_CLASS);
-        if (zoned)
-            op.op |= OP_ZONE;
         t.pending[slot] = op;
         return;
     }
 
     uint target = cell;
     bool in_global = written && (st.rt_flags & RT_GLOBAL) != 0;
-    if (!zone && !skinned && seen && stable < MOVER_FRAMES)
+    // A mover in the global partition leaves the instances at rest around it as built. Those of the
+    // zone tree go there while it has room for every mover: their partitions follow them, so a crowd
+    // too large for it is better sorted by place than partly there.
+    if (!holder && !skinned && seen && stable < MOVER_FRAMES)
     {
-        uint claim = 0;
-        if (!in_global)
-            InterlockedAdd(t.counters[COUNTER_GLOBAL_CLAIMS], 1, claim);
-        if (in_global || t.counters[COUNTER_GLOBAL] + claim < t.global_capacity)
-            target = global_partition();
+        InterlockedAdd(t.counters[COUNTER_MOVERS], 1);
+        if (!zone || t.counters[COUNTER_MOVERS_LAST] <= t.global_capacity)
+        {
+            uint claim = 0;
+            if (!in_global)
+                InterlockedAdd(t.counters[COUNTER_GLOBAL_CLAIMS], 1, claim);
+            if (in_global || t.counters[COUNTER_GLOBAL] + claim < t.global_capacity)
+                target = global_partition();
+        }
     }
+    bool in_tree = zone && target != global_partition();
     if (posed)
         op.blas = body;
     // Global instances are in render space, so a rebase rewrites every one of them now.
@@ -1170,8 +1189,8 @@ void want(uint3 id: SV_DispatchThreadID)
     bool ranged = in_range == ((st.rt_flags & RT_PAST_RANGE) == 0);
     bool same = written && !restep && all(st.rt_key == op.key) && ranged && body_held;
     bool update = false;
-    // A zone copy's partition is `settle`'s to compare.
-    if (zone ? !same : (!same || st.rt_partition != target || (target == global_partition() && rebased)))
+    // The partition of a copy in the tree is `settle`'s to compare.
+    if (in_tree ? !same : (!same || st.rt_partition != target || (target == global_partition() && rebased)))
     {
         bool stale = written && any(st.rt_key != op.key);
         bool mandatory = must || interior || restep || stale || (in_global && target == global_partition() && rebased);
@@ -1265,7 +1284,7 @@ void want(uint3 id: SV_DispatchThreadID)
         InterlockedAdd(t.counters[COUNTER_STATES_REFUSED], 1);
 
     op.partition = target;
-    if (zone)
+    if (in_tree)
     {
         uint n = 1 + (runs ? holding : 0) + far_count;
         op.partition = count_zone_copy(s, t, base, n);
@@ -2227,7 +2246,7 @@ uint emit_slot(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot, PendingGp
         st.rt_model = shown.model;
         st.rt_run = copy_run(s, shown);
         st.rt_mask = uint16_t(section_mask(shown, s.models + shown.model));
-        if (may2(MAY2_RUNS) && s.zone_frames != nullptr)
+        if (may2(MAY2_ZONES) && s.zone_frames != nullptr)
             s.zone_frames[slot] = (op.op & OP_LEAF) != 0 && !disable
                 ? max_component(abs(float3(w.transform[0].w, w.transform[1].w, w.transform[2].w)))
                 : 0.0;

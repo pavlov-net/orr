@@ -167,9 +167,10 @@ impl SceneFeatures {
     pub const PIXEL_CHAINS: Self = Self(1 << 50);
     /// A mounted mesh holds elements, whose copies trace and draw a shape placed per element.
     pub const ELEMENTS: Self = Self(1 << 51);
-    /// A copy may hold runs of pool instances: some step of its model's chain has elements, or
-    /// animated parts where the copy takes a pose, or the chain fades.
-    pub const RUNS: Self = Self(1 << 52);
+    /// A copy sits in the PTLAS's zone tree: one whose place a kernel writes, or one that may hold
+    /// runs of pool instances, as some step of its model's chain has elements, or animated parts
+    /// where the copy takes a pose, or the chain fades.
+    pub const ZONES: Self = Self(1 << 52);
     /// A copy hides sections. The PTLAS kernels alone are made for it, by a constant of their own,
     /// so no other kernel's mask holds it.
     pub const SECTION_MASKS: Self = Self(1 << 53);
@@ -227,7 +228,7 @@ impl SceneFeatures {
             (Self::CARDS, 1 << 27),
             (Self::PIXEL_CHAINS, 1 << 28),
             (Self::ELEMENTS, 1 << 29),
-            (Self::RUNS, 1 << 30),
+            (Self::ZONES, 1 << 30),
         ]);
         // Manifold walks take a directional, sphere, point or rect light through the surfaces of
         // the interiors' solid glass.
