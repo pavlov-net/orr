@@ -4043,6 +4043,7 @@ fn submit(
         };
         let queue = first_queue(device, kinds);
         let mut list = queue.command_list()?;
+        list.label("tiles");
         for &(s, t, _, l) in &bound {
             let tile = s.grid.tile(t);
             let region = s
@@ -4068,6 +4069,7 @@ fn submit(
             &[QueueKind::Copy, QueueKind::Loading, QueueKind::Render],
         );
         let mut list = queue.command_list()?;
+        list.label("copies");
         for c in group {
             match c {
                 Copy::Buffer { src, dst, bytes } => src.copy(&mut list, *dst, *bytes),
@@ -4221,6 +4223,7 @@ fn decode_pages(
     let submitted = queue.command_list().and_then(|mut list| {
         let k = &task.accel.kernels;
         let root = address::<PageDecodeRoot>(block.gpu() + root_at);
+        list.label("decode pages");
         list.dispatch(&k.page_copy, root, [dwords.div_ceil(256), rows, 1]);
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
         list.dispatch(&k.page_decode, root, [clusters.max(1), rows, 1]);

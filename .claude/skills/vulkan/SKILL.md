@@ -104,8 +104,9 @@ them at run time and `0` leaves them out.
 - `Device::diagnostics_report` (also logged) holds what each queue was running and, for a lost
   device, the fault data (`VK_KHR_device_fault`, falling back to the EXT), the abort message
   and GPU memory statistics. `DeviceDesc::diagnostics` adds more, at a cost:
-  - `Diagnostics::Checkpoints` names the passes that had begun and not ended. Each pass waits
-    for its work, so passes stop overlapping and a race can hide.
+  - `Diagnostics::Checkpoints` names the passes and labels that had begun and not ended. Each
+    waits for its work, so they stop overlapping and a race can hide. Name the work of a list
+    without passes, such as the loading side's, with `CommandList::label`, or the report can't.
   - `Diagnostics::Aftermath` also writes Nsight Aftermath crash dumps with shader debug info,
     which Nsight Graphics opens. Aftermath hides NVIDIA's ray tracing validation.
   `ORR_DIAGNOSTICS=checkpoints` asks for the first, and `ORR_DIAGNOSTICS=aftermath` with

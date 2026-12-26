@@ -218,7 +218,7 @@ impl CommandList<'_> {
     /// commands, they don't wait for the work submitted to its queue before it. Needs
     /// [`Caps::file_loads`](crate::Caps).
     pub fn load_from_file(&mut self, file: &IoFile, offset: u64, dst: GpuPtr<u8>, bytes: u64) {
-        let (buffer, at) = self.buffer_at(dst.address().0, bytes, "file load destination");
+        let (buffer, at) = self.queue.shared.locate(dst.address(), bytes);
         let handle = file.handle.clone();
         self.loads.push(Box::new(move |io| {
             // SAFETY: the destination lies within a live buffer (checked above), which the

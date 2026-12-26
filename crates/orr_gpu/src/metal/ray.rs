@@ -870,6 +870,8 @@ impl CommandList<'_> {
         root: &R,
         args: GpuPtr<DispatchArgs>,
     ) {
+        let shared = &self.queue.shared;
+        shared.locate(args.address(), size_of::<DispatchArgs>() as u64);
         // The threadgroup counts, in the list's inline memory; the caller's barrier on `args`
         // holds for this dispatch too, which runs in the launch's stage.
         let at = self.inline_bytes(&[0; size_of::<DispatchArgs>()]);
@@ -933,6 +935,8 @@ impl CommandList<'_> {
                  a multiple of {HANDLE_ALIGN}, and the address a multiple of {TABLE_ALIGN}",
                 p.hit_stride()
             );
+            let bytes = hits.stride * hits.count;
+            self.queue.shared.locate(hits.address, bytes);
         }
         let r = &p.raygens[raygen as usize];
         let mut hits_address = hits.address.0;

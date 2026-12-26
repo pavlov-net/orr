@@ -491,7 +491,6 @@ impl Device {
             shader_abort: optional.shader_abort,
             device_fault: optional.device_fault || optional.device_fault_ext,
             breadcrumbs: optional.buffer_marker,
-            checkpoints: optional.checkpoints,
             aftermath: optional.aftermath,
             cooperative_vector: coop,
             shader_float8: optional.shader_float8,

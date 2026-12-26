@@ -548,7 +548,7 @@ impl CommandList<'_> {
         let (row, image) = pitches(dst.desc.format, region, row_texels);
         let layer = image * u64::from(region.extent[2].max(1));
         let bytes = layer * u64::from(region.layers);
-        let (buffer, offset) = self.buffer_at(src.address().0, bytes, "texture copy source");
+        let (buffer, offset) = self.queue.shared.locate(src.address(), bytes);
         let (texture, region, aliased) = dst.copied(region);
         self.record(move |enc| {
             let e = enc.compute();
@@ -588,7 +588,7 @@ impl CommandList<'_> {
         let (row, image) = pitches(src.desc.format, region, 0);
         let layer = image * u64::from(region.extent[2].max(1));
         let bytes = layer * u64::from(region.layers);
-        let (buffer, offset) = self.buffer_at(dst.address().0, bytes, "texture copy destination");
+        let (buffer, offset) = self.queue.shared.locate(dst.address(), bytes);
         let (texture, region, _) = src.copied(region);
         self.compute(move |e, _| {
             for l in 0..region.layers {

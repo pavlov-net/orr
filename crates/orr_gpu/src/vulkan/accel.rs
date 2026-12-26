@@ -257,14 +257,7 @@ fn with_geometry<R>(
 impl Device {
     /// Sizes for building `d`.
     pub fn classic_sizes(&self, d: &ClassicDesc) -> RtasSizes {
-        with_geometry(d, &self.shared.caps, |geometries, count| {
-            self.shared.build_sizes(
-                d.kind,
-                classic_flags(d.flags, &self.shared.caps),
-                geometries,
-                &[count],
-            )
-        })
+        self.shared.classic_sizes(d)
     }
 
     /// Creates an acceleration structure of `size` bytes at `offset` (a multiple of 256) in
@@ -321,6 +314,13 @@ impl Shared {
     }
 
     /// Sizes of a build of `kind` from `geometries` of `counts` primitives.
+    fn classic_sizes(&self, d: &ClassicDesc) -> RtasSizes {
+        with_geometry(d, &self.caps, |geometries, count| {
+            let flags = classic_flags(d.flags, &self.caps);
+            self.build_sizes(d.kind, flags, geometries, &[count])
+        })
+    }
+
     fn build_sizes(
         &self,
         kind: ClassicKind,
@@ -415,6 +415,7 @@ impl CommandList<'_> {
             "scratch address {:#x} is not aligned to {align}",
             b.scratch.0
         );
+        shared.locate_classic(b, shared.classic_sizes(b.desc).scratch);
         let mut desc = *b.desc;
         if let ClassicGeometry::Instances { records, capacity } = &mut desc.geometry
             && let Some(tlas) = &b.dst.tlas
@@ -506,13 +507,14 @@ impl CommandList<'_> {
                     index,
                 );
         }
+        let (buffer, offset) = shared.locate(dst.address(), 8);
         if let Some(dac) = &shared.dac_fn {
             let range = vk::StridedDeviceAddressRangeKHR {
                 address: dst.address().0,
                 size: 8,
                 stride: 8,
             };
-            // SAFETY: recording; `dst` is the caller's live allocation.
+            // SAFETY: recording; `dst` lies in one buffer.
             unsafe {
                 dac.cmd_copy_query_pool_results_to_memory(
                     self.cmd(),
@@ -526,7 +528,6 @@ impl CommandList<'_> {
             }
             return;
         }
-        let (buffer, offset) = shared.locate(dst.address(), 8);
         // SAFETY: recording; the query was written above.
         unsafe {
             shared.device.cmd_copy_query_pool_results(
@@ -572,14 +573,17 @@ impl CommandList<'_> {
             "scratch address {:#x} is not aligned to {align}",
             scratch.0
         );
+        let need = micromap_sizes(shared, d);
+        shared.locate(scratch, need.scratch);
+        shared.locate_micromap(d);
         with_micromap_build(d, |build| {
             let build = build.dst_acceleration_structure(dst.raw).scratch_data(
                 vk::DeviceOrHostAddressKHR {
                     device_address: scratch.0,
                 },
             );
-            // SAFETY: recording; inputs, destination and scratch are live device memory. A
-            // micromap build takes no range infos.
+            // SAFETY: recording; inputs, destination and scratch are in live memory. A micromap
+            // build takes no range infos.
             unsafe {
                 shared.accel_fn.cmd_build_acceleration_structures(
                     self.cmd(),
@@ -661,26 +665,30 @@ fn with_micromap_build<R>(
         .geometries(&geometry))
 }
 
+fn micromap_sizes(shared: &Shared, d: &MicromapDesc<'_>) -> RtasSizes {
+    let mut sizes = vk::AccelerationStructureBuildSizesInfoKHR::default();
+    with_micromap_build(d, |build| {
+        // SAFETY: valid build info; micromaps take no max primitive counts.
+        unsafe {
+            shared.accel_fn.get_acceleration_structure_build_sizes(
+                vk::AccelerationStructureBuildTypeKHR::DEVICE,
+                &build,
+                None,
+                &mut sizes,
+            );
+        }
+    });
+    RtasSizes {
+        result_max: sizes.acceleration_structure_size,
+        scratch: sizes.build_scratch_size,
+    }
+}
+
 impl Device {
     /// Sizes for building the micromap `d`. Needs [`Caps::omm`].
     pub fn micromap_sizes(&self, d: &MicromapDesc<'_>) -> RtasSizes {
         assert!(self.shared.caps.omm, "micromaps need Caps::omm");
-        let mut sizes = vk::AccelerationStructureBuildSizesInfoKHR::default();
-        with_micromap_build(d, |build| {
-            // SAFETY: valid build info; micromaps take no max primitive counts.
-            unsafe {
-                self.shared.accel_fn.get_acceleration_structure_build_sizes(
-                    vk::AccelerationStructureBuildTypeKHR::DEVICE,
-                    &build,
-                    None,
-                    &mut sizes,
-                );
-            }
-        });
-        RtasSizes {
-            result_max: sizes.acceleration_structure_size,
-            scratch: sizes.build_scratch_size,
-        }
+        micromap_sizes(&self.shared, d)
     }
 
     /// Creates a micromap of `size` bytes at `offset` (a multiple of 256) in `block`, which

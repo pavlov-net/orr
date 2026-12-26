@@ -165,6 +165,7 @@ impl<T: 'static> Owned<T> {
             .queue(QueueKind::Render)
             .expect("the Render queue always exists");
         let mut list = queue.command_list()?;
+        list.label("dlss create");
         before(&mut list);
         let inner = {
             let cmd = list.vulkan_raw();
