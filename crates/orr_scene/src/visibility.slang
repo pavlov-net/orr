@@ -8,6 +8,7 @@ import orr_shaders.packing;
 import orr_pack.mesh;
 import orr_scene.producer;
 import orr_scene.scene_may;
+import orr_scene.splats;
 __exported import orr_scene.drawn;
 __exported import orr_scene.hit;
 
@@ -822,7 +823,8 @@ public bool ribbon_meets(SceneRoot* s, ViewConstants* v, VisibleCluster vc, uint
 /// On a strand entry's ribbon the ray meets the strand's swept spheres instead
 /// (`strand_ray`); the input is a strand hit's (`strand_geometry`). On a point entry's disc the
 /// hit is at the ray's nearest approach to the point's center and the input faces the eye, with
-/// the uv and coverage of the drawn disc (`point_coverage`). A drawn record's triangle is
+/// the uv and coverage of the drawn disc (`point_coverage`). On a splat it is on the plane through
+/// its center that faces the camera (`splat_footprint`), and the input holds no surface. A drawn record's triangle is
 /// the one `D` derives, and the hit's error and previous corners that triangle's.
 public PrimaryHit primary_hit<D : IDrawn>(SceneRoot* s, ViewConstants* v, VisibleCluster vc, uint triangle, float2 pixel_center)
 {
@@ -876,6 +878,13 @@ public PrimaryHit primary_hit<D : IDrawn>(SceneRoot* s, ViewConstants* v, Visibl
         i.primitive = triangle;
         i.user_tag = s.producers[entry].user_tag;
         hit.origin = s.producers[entry].origin;
+    }
+    else if (may2(MAY2_SPLATS) && producer && s.batches[entry].splats != nullptr)
+    {
+        SplatGpu g = s.batches[entry].splats[vc.cluster];
+        splat_footprint(g, v, pl.linear, -mul(linear_inverse(pl.linear), pl.translation), d, 0.0, hit.distance);
+        hit.relative = hit.distance * d;
+        hit.origin_scale = coordinate_scale(pl, abs(g.position));
     }
     else if (may2(MAY2_STRANDS) && producer && s.producers[entry].strands != 0)
     {

@@ -69,6 +69,10 @@ pub enum Role {
     PointBox,
     /// A point's any-hit under a shadow ray.
     PointAnyHit,
+    /// A Gaussian splat's intersection shader, which draws whether the ray stops at it.
+    SplatBox,
+    /// The closest-hit of a path ray that stopped at a Gaussian splat.
+    SplatHit,
     /// A medium proxy's intersection shader under a shadow ray.
     ProxyBox,
     /// A medium proxy's any-hit under a shadow ray.
@@ -421,7 +425,10 @@ impl Table {
         let viewed = may & (MAY_VIEW | MAY_BACKGROUND | MAY_UPDATE) != 0;
         let photons = may & MAY_PHOTON != 0;
         let emits = may & MAY_EMISSIVE != 0;
-        // The stage made for a surface that may emit is the only one with `MAY_EMITTER`.
+        let splats = may & scene_bit(SceneFeatures::SPLATS) != 0;
+        // The stages made for surfaces that may emit are the only ones with `MAY_EMITTER`: among them
+        // those that start on the G-buffer, which splats' light is in too.
+        let first_emitter = if emits || splats { MAY_EMITTER } else { 0 };
         let may = may & !MAY_EMITTER;
         // Whether the scene's surfaces may have a coat, a fuzz, a thin film or subsurface, and the
         // kernel of those lobes: the one that walks where they may.
@@ -509,7 +516,7 @@ impl Table {
                 &mut specs,
                 Spec {
                     kernel: if lobes { rich } else { Kernel::Plain },
-                    may: may | if emits { MAY_EMITTER } else { 0 },
+                    may: may | first_emitter,
                     ..folded("first_vertex", Role::Hit)
                 },
             )
@@ -520,7 +527,7 @@ impl Table {
                 &mut specs,
                 Spec {
                     kernel: Kernel::Hair,
-                    may: may | if emits { MAY_EMITTER } else { 0 },
+                    may: may | first_emitter,
                     ..folded("first_vertex", Role::Hit)
                 },
             )
@@ -973,6 +980,22 @@ impl Table {
                     folded("point_shadow_hit", Role::PointAnyHit),
                 )),
                 intersection: Some(point_shadow_box),
+            });
+        }
+        // A splat is a box whose intersection stops the ray by chance.
+        if splats {
+            let splat_box = Self::stage(&mut specs, folded("splat_box_hit", Role::SplatBox));
+            groups.splat_path = Some(hit_groups.len() as u32);
+            hit_groups.push(HitGroup {
+                closest_hit: Some(Self::stage(&mut specs, folded("splat_hit", Role::SplatHit))),
+                any_hit: None,
+                intersection: Some(splat_box),
+            });
+            groups.splat_shadow = Some(hit_groups.len() as u32);
+            hit_groups.push(HitGroup {
+                closest_hit: None,
+                any_hit: None,
+                intersection: Some(splat_box),
             });
         }
         // A medium proxy is a box under shadow rays alone.

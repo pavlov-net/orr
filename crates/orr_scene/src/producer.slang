@@ -47,6 +47,15 @@ public struct ProducerClusterGpu
     uint16_t topology;    ///< or DIRECT_CLUSTER
 }
 
+/// One splat of a field of Gaussian splats, in the space of its entry's transform.
+public struct SplatGpu
+{
+    float3 position;      ///< its center
+    uint2 rotation;       ///< the unit quaternion of its axes, 4x snorm16
+    float3 scale;         ///< its standard deviations along them
+    uint2 color;          ///< its color before the harmonics, 3x f16, and its opacity at the center, unorm16
+}
+
 /// A producer entry's batch. Counts reset to 0 before scene compute each frame for
 /// `EveryFrame` entries, and once at `set_producer` for `Static` ones; they keep counting
 /// past the maximum, and what lies past it is dropped.
@@ -74,6 +83,12 @@ public struct ProducerBatch
     uint max_segments;              ///< the most segments the batch holds
     uint max_direct_clusters; ///< of `max_clusters`, the most `emit_direct_cluster` takes
     uint points;          ///< 1: a point entry, each of whose vertices is a point (`load_point`)
+    SplatGpu* splats;     ///< the field of a splat entry, which has nothing else of the above; null for others
+    uint* harmonics;      ///< `harmonic_words` words per splat
+    uint harmonic_words;  ///< 0 for a field without spherical harmonics past degree 0
+    uint splat_linear;    ///< 1: the field's colors are linear, else sRGB
+    float splat_nits;     ///< what the field's white emits
+    uint _pad;            ///< zero
 }
 
 /// How an entry's strands trace, `ProducerGpu.strands`.

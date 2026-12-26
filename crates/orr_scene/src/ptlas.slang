@@ -2181,9 +2181,9 @@ static const uint PRODUCER_RT_NULL = 8;
 // Its instance may show dielectric-class geometry (MASK_INTERIOR).
 static const uint PRODUCER_RT_INTERIOR = 16;
 
-// What a producer instance is written with besides its BLAS address: transform and the anchor
-// it is relative to, class and the first run of its hit records.
-uint2 producer_key(GroupGpu* g, ProducerGpu p, uint run)
+// What a producer instance is written with: transform and the anchor it is relative to, BLAS address,
+// class and the first run of its hit records.
+uint2 producer_key(GroupGpu* g, ProducerGpu p, uint64_t blas, uint run)
 {
     float3x4 m = group_transform(g, p.group_index);
     uint a = 0x811c9dc5u;
@@ -2201,6 +2201,8 @@ uint2 producer_key(GroupGpu* g, ProducerGpu p, uint run)
             b = mix(b, asuint(m[r][c]) + 0x632be5abu);
         }
     }
+    a = mix(a, uint(blas));
+    b = mix(b, uint(blas >> 32));
     return uint2(mix(mix(mix(a, p.class_id), p.group), run), mix(b, p.group_index ^ (p.class_id << 24)));
 }
 
@@ -2217,15 +2219,9 @@ uint producer_ray_mask(SceneRoot* s, ProducerGpu p)
     }
     // Its opaque clusters meet the kinds of ray its flags leave them. The camera sees a drawn
     // entry as the consumer's hook draws it, not by the clusters other rays meet.
-    uint opaque = (mask & MASK_OPAQUE_KINDS) != 0 ? opaque_ray_mask(p.flags) & (p.drawn != 0 ? ~MASK_CAMERA : ~0u) : 0;
+    uint opaque = mask & opaque_ray_mask(p.flags) & (p.drawn != 0 ? ~MASK_CAMERA : ~0u);
     uint others = (p.flags & INSTANCE_RAY) != 0 ? mask & ~MASK_OPAQUE_KINDS : 0;
     return opaque | others;
-}
-
-// The render-space placement of producer entry `p`; false when its group hides it.
-bool producer_render_placement(SceneRoot* s, ProducerGpu p, out Placement pl)
-{
-    return producer_placement(s, p, false, s.origin_cell.xyz, float3(0.0), uint(s.origin_cell.w), pl);
 }
 
 // One thread per producer entry: whether its instance is written or null-written this frame.
@@ -2249,7 +2245,7 @@ void producer_want(uint3 id: SV_DispatchThreadID)
         && producer_render_placement(s, p, pl);
     if (active)
     {
-        uint2 key = producer_key(s.groups + p.group, p, producer_run(s, p));
+        uint2 key = producer_key(s.groups + p.group, p, st.blas, producer_run(s, p));
         bool rebased = (root.flags & PTLAS_REBASE) != 0;
         if (!written || (flags & PRODUCER_RT_BUILT) != 0 || rebased || any(st.rt_key != key))
             flags |= PRODUCER_RT_WRITE;
@@ -2292,7 +2288,7 @@ void producer_emit(uint3 id: SV_DispatchThreadID)
     if (write)
     {
         w = producer_write(s, e, *st);
-        st.rt_key = producer_key(s.groups + p.group, p, producer_run(s, p));
+        st.rt_key = producer_key(s.groups + p.group, p, st.blas, producer_run(s, p));
         merge_interior(s, t, w, global_partition());
     }
     store((uint64_t)t.writes, index, w);

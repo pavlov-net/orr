@@ -162,6 +162,13 @@ public bool from_update(PathRoot r) { return may(MAY_UPDATE) && (sole_source(MAY
 public bool from_photon(PathRoot r) { return may(MAY_PHOTON) && (sole_source(MAY_PHOTON) || r.source == PATH_SOURCE_PHOTON); }
 public bool from_froxel(PathRoot r) { return froxel_source_may() && r.source == PATH_SOURCE_FROXEL; }
 
+// Whether the root's camera rays are a thin lens's, traced from a point of the lens: a view's
+// through the reference's lens, and every background layer's path.
+public bool lens_paths(PathRoot r)
+{
+    return thin_lens(r) || from_background(r);
+}
+
 // Whether `r`'s launch runs a view's companions (`CompanionList`).
 public bool companion_launch(PathRoot r) { return may(MAY_DISPERSION) && r.launched == COMPANIONS_RUN; }
 

@@ -37,8 +37,8 @@ use orr_scene::{
     LoadState, MaterialGpu, MaterialId, MediumProxy, MediumProxyId, ModelId, MountId, Opacity,
     PackSource, ProducerDesc, ProducerId, ProducerUpdate, Projection, RasterView, RendererDesc,
     SceneCompute, SceneDesc, SceneId, SceneRoot, SceneWriter, Scenes, SkinStateGpu, SkinnedDesc,
-    SlotStateGpu, TextureFilter, TransformGroupDesc, TransformGroupId, Urgency, ViewArena,
-    ViewDesc, ViewHistoryId, VolumeRef, material_flags,
+    SlotStateGpu, Splat, SplatField, SplatFieldDesc, SplatsDesc, TextureFilter, TransformGroupDesc,
+    TransformGroupId, Urgency, ViewArena, ViewDesc, ViewHistoryId, VolumeRef, material_flags,
 };
 use orr_scene::{DirectionalLight, DiscProfile, DomeGpu, Light, LightId};
 use orr_shaders::bytemuck::Zeroable;
@@ -2214,6 +2214,19 @@ pub fn pixel_of(spec: &Spec, p: Vec3) -> Vec2 {
     Vec2::new(0.5 + 0.5 * ndc.x, 0.5 - 0.5 * ndc.y) * Vec2::new(EXTENT[0] as f32, EXTENT[1] as f32)
 }
 
+/// The unit ray `spec`'s camera sees through image point `p`, in pixels from the top left.
+pub fn pixel_ray(spec: &Spec, p: Vec2) -> DVec3 {
+    let t = (0.5 * spec.fov_y).tan();
+    let aspect = EXTENT[0] as f32 / EXTENT[1] as f32;
+    let ndc = Vec2::new(
+        2.0 * p.x / EXTENT[0] as f32 - 1.0,
+        1.0 - 2.0 * p.y / EXTENT[1] as f32,
+    );
+    (look(spec.eye, spec.target) * Vec3::new(ndc.x * t * aspect, ndc.y * t, -1.0))
+        .normalize()
+        .as_dvec3()
+}
+
 /// Scene compute work a bed runs every frame before its scene pass.
 pub type SceneComputeHook = Box<dyn FnMut(&mut SceneCompute<'_, '_>)>;
 
@@ -2980,6 +2993,25 @@ impl Bed {
             None,
             Opacity::Opaque,
         );
+    }
+
+    /// Makes the bed's producer entry the field `field`, placed by `transform`, its white of
+    /// `white_nits`, from the next frame on.
+    pub fn set_splats(&mut self, field: &SplatFieldDesc<'_>, transform: Affine3, white_nits: f32) {
+        let field = SplatField::new(device(), field).unwrap();
+        let group = self.particle_group;
+        self.write(|w| {
+            w.transforms(group, 0, 1).unwrap()[0] = transform.into();
+            w.set_splats(
+                PARTICLES,
+                Some(&SplatsDesc {
+                    field: &field,
+                    transform: (group, 0),
+                    white_nits,
+                }),
+            )
+            .unwrap();
+        });
     }
 
     /// Clears the bed's particle entry from the next frame on.
@@ -4015,6 +4047,32 @@ pub fn point_bed() -> Bed {
         anisotropy: 0.0,
     };
     bed.set_points(&points, look, None);
+    bed
+}
+
+/// Solid splats over a floor of white, which they light.
+pub fn splat_bed() -> Bed {
+    let mut bed = Bed::with(Spec {
+        copies: vec![item_at(WHITE_FLOOR, Mat3::IDENTITY, Vec3::ZERO)],
+        lights: Vec::new(),
+        environment: Some(SKY.map(|c| c / 2000.0)),
+        eye: Vec3::new(0.0, 2.0, 4.0),
+        target: Vec3::ZERO,
+        fov_y: 0.8,
+        focus: None,
+    });
+    let splats = [-0.5, 0.0, 0.5].map(|x| Splat {
+        position: [x, 0.5, -1.0],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        scale: [0.15; 3],
+        opacity: 0.9,
+        color: [1.0, 0.8, 0.6],
+    });
+    let field = SplatFieldDesc {
+        splats: &splats,
+        ..SplatFieldDesc::default()
+    };
+    bed.set_splats(&field, Affine3::IDENTITY, 400.0);
     bed
 }
 

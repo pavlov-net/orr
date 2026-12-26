@@ -14,6 +14,7 @@
 //! entry's points build a BLAS of a box each, which rays test as spheres.
 
 use std::assert_matches;
+use std::sync::Arc;
 
 use orr_gpu::rtas::consts::{GEOMETRY_NO_DUPLICATE_ANY_HIT, GEOMETRY_OPAQUE};
 use orr_gpu::{
@@ -35,7 +36,8 @@ use crate::shaders::order::SORT_GRIDS;
 use crate::shaders::producer::{STRANDS_NONE, STRANDS_SWEPT, STRANDS_TUBES};
 use crate::shaders::producer_build::{self, BuildRoot, ProducerBuildGpu};
 use crate::shaders::producer_figures::{self, FiguresRoot, ProducerFigures};
-use crate::shaders::types::{GeneratedClusterGpu, SubdCopyGpu, TessGpu};
+use crate::shaders::types::{GeneratedClusterGpu, ProducerStateGpu, SubdCopyGpu, TessGpu};
+use crate::splats::SplatField;
 use crate::subd::{CageShape, ModelCage};
 use crate::tessellate::{EntryTess, Layout, PATTERNS, Patterns, TessellationStats};
 use crate::{ProducerBatch, ProducerClusterGpu, ProducerGpu, Result, SceneRoot, TopologyGpu};
@@ -467,6 +469,8 @@ pub(crate) struct Producer {
     /// The groups of its transform and of a copy's palette; 0 for none.
     pub(crate) groups: [u32; 2],
     accel: Option<Accel>,
+    /// The field a splat entry shows.
+    pub(crate) splats: Option<Arc<SplatField>>,
     /// Held while the entry is set.
     _memory: Allocation<u8>,
 }
@@ -491,6 +495,8 @@ pub(crate) struct Built {
     pub(crate) batch: ProducerBatch,
     /// A tessellated entry's patch batch; zero for others.
     pub(crate) patches: ProducerBatch,
+    /// Its build: zero for one the scene pass builds.
+    pub(crate) state: ProducerStateGpu,
     pub(crate) static_bytes: Vec<u8>,
     pub(crate) static_at: GpuPtr<u32>,
 }
@@ -1195,6 +1201,7 @@ pub(crate) fn build(
         },
         batch: drawn_batch,
         patches,
+        state: Zeroable::zeroed(),
         static_bytes: bytes,
         static_at: base.cast(),
         producer: Producer {
@@ -1260,6 +1267,7 @@ pub(crate) fn build(
             id: None,
             groups: [desc.transform.0.0, palette.map_or(0, |p| p.group)],
             accel,
+            splats: None,
             _memory: memory,
         },
     })

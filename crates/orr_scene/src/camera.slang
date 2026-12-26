@@ -11,6 +11,7 @@ import orr_scene.gbuffer;
 import orr_scene.hit;
 import orr_scene.producer;
 import orr_scene.scene_may;
+import orr_scene.splats;
 import orr_scene.surface;
 import orr_scene.tables;
 import orr_scene.view;
@@ -25,8 +26,8 @@ ORR_ROOT(RasterRoot);
 
 // Commits the alpha-tested candidates of a camera ray that starts `from` m from the eye by their
 // surface's coverage, as the raster's alpha test keeps a pixel, and the fading copies' by their
-// share of the fade.
-struct CameraCoverage : IAnyHit
+// share of the fade. Commits a splat by its opacity as the camera sees it.
+struct CameraCoverage : IBoxHit
 {
     SceneRoot* scene;
     ViewConstants* view;
@@ -41,6 +42,12 @@ struct CameraCoverage : IAnyHit
             return false;
         HitContext context = hit_context(HIT_PRIMARY, 0, camera_cone(view), from + c.t, tap, feedback);
         return resolve_alpha<CoverageFeedback<Surface>>(scene, view, dir, c.instance_index, uint(c.cluster_id), c.primitive_index, c.barycentrics, context);
+    }
+
+    bool box(Candidate c, RayDesc ray, out float t)
+    {
+        t = 0.0;
+        return c.class_id == CLASS_SPLAT && splat_shows(scene, view, c.instance_index, c.primitive_index, ray.Origin, dir, c.object_origin, from, t);
     }
 }
 
@@ -59,6 +66,13 @@ bool hit_cluster(SceneRoot* s, Hit h, out VisibleCluster vc, out uint triangle)
     if (hit_producer(s, h.instance_index, entry))
     {
         ProducerGpu p = s.producers[entry];
+        if (may2(MAY2_SPLATS) && h.class_id == CLASS_SPLAT)
+        {
+            vc.cluster = h.primitive_index;
+            vc.material = p.materials[0];
+            triangle = 0;
+            return true;
+        }
         vc.cluster = cluster;
         if (may2(MAY2_STRANDS) && p.strands != 0)
         {
@@ -115,7 +129,7 @@ void camera_rays(uint3 id: SV_DispatchThreadID)
     Hit h;
     do
     {
-        h = trace_closest(scene_traced(s), ray, MASK_CAMERA, search.flags, coverage);
+        h = trace_closest_boxes(scene_traced(s), ray, MASK_CAMERA, search.flags, coverage);
         VisibleCluster vc;
         uint triangle;
         if (h.hit && !layer_class(h.class_id) && hit_cluster(s, h, vc, triangle))

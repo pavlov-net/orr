@@ -24,6 +24,7 @@ import orr_shaders.trace;
 import orr_lighting.openpbr;
 import orr_pack.mesh;
 import orr_scene.hit;
+import orr_scene.splats;
 import orr_scene.gbuffer;
 import orr_lighting.bsdf;
 import orr_lighting.media;
@@ -193,6 +194,8 @@ public struct ShadowCandidates<S : ISurfaces, M : IMedium, let MODE : uint> : IC
         {
             if (may(MAY_PARTICLES) && c.class_id == CLASS_PARTICLE)
                 return point_shadow(scene, c.instance_index, c.primitive_index, origin, dir, t_max, counted);
+            if (may2(MAY2_SPLATS) && c.class_id == CLASS_SPLAT)
+                return splat_shadow(scene, view, c, origin, dir, t_max);
             // A linear swept sphere in a trace of everything forced non-opaque.
             if (may2(MAY2_STRANDS) && c.class_id == CLASS_OPAQUE)
                 return float3(0.0);

@@ -38,6 +38,7 @@ use crate::shaders::runs::{
 use crate::shaders::tables::{CHAIN_RUNS, CHAIN_STILL_RUNS};
 use crate::shaders::types::{FocusGpu, RunGpu};
 use crate::skin::{CopyArrays, SkinFrame, SkinnedDesc};
+use crate::splats::SplatsDesc;
 use crate::subd::{self, SubdDesc};
 use crate::table::{Column, Table, TableCopy, grown, grown_to_hold};
 use crate::tessellate::Patterns;
@@ -4116,7 +4117,7 @@ impl<'f> SceneWriter<'f> {
     /// transform group is neither the null group nor one from
     /// [`create_transform_group`](SceneWriter::create_transform_group).
     pub fn set_producer(&mut self, id: ProducerId, desc: Option<&ProducerDesc<'_>>) -> Result<()> {
-        self.set_entry(id, desc, None)
+        self.set_entry(id, desc, None, None)
     }
 
     /// The entry of the scene's producer table that producer `id` holds while it is set: what
@@ -4141,7 +4142,7 @@ impl<'f> SceneWriter<'f> {
     /// [`create_transform_group`](SceneWriter::create_transform_group).
     pub fn set_subd(&mut self, id: ProducerId, desc: Option<&SubdDesc<'_>>) -> Result<()> {
         let Some(d) = desc else {
-            return self.set_entry(id, None, None);
+            return self.set_entry(id, None, None, None);
         };
         let (forms, palette) = self.forms_of(d.model, d.palette);
         let cage = subd::check(d, forms.and_then(|f| f.cage.as_ref()), palette)?;
@@ -4185,7 +4186,7 @@ impl<'f> SceneWriter<'f> {
             palette,
             form: CopyForm::Cage(cage),
         };
-        self.set_entry(id, Some(&producer), Some(&copy))
+        self.set_entry(id, Some(&producer), Some(&copy), None)
     }
 
     /// Sets or clears producer entry `id` as one copy of a section of a model's groom, whose
@@ -4199,7 +4200,7 @@ impl<'f> SceneWriter<'f> {
     /// the null group nor one from [`create_transform_group`](SceneWriter::create_transform_group).
     pub fn set_groom(&mut self, id: ProducerId, desc: Option<&GroomDesc>) -> Result<()> {
         let Some(d) = desc else {
-            return self.set_entry(id, None, None);
+            return self.set_entry(id, None, None, None);
         };
         let palette = match d.pose {
             GroomPose::Palette(group, first) => Some((group, first)),
@@ -4230,7 +4231,26 @@ impl<'f> SceneWriter<'f> {
             palette,
             form: CopyForm::Groom(groom.fill(d, palette)),
         };
-        self.set_entry(id, Some(&producer), Some(&copy))
+        self.set_entry(id, Some(&producer), Some(&copy), None)
+    }
+
+    /// Sets or clears producer entry `id` as a field of Gaussian splats, which every ray meets: the
+    /// camera's where it traces them ([`crate::ViewDesc`]), reflections, bounces and shadows. A ray
+    /// stops at a splat with its opacity as the chance, so a field shows through accumulated or
+    /// denoised frames. Its splats emit and scatter nothing: they light other surfaces through
+    /// the rays that meet them, not through light sampling, and shadow them. Panics with a transform
+    /// group that is neither the null group nor one from
+    /// [`create_transform_group`](SceneWriter::create_transform_group).
+    pub fn set_splats(&mut self, id: ProducerId, desc: Option<&SplatsDesc<'_>>) -> Result<()> {
+        let producer = desc.map(|d| ProducerDesc {
+            update: ProducerUpdate::Static,
+            // For its run of hit records: its splats show nothing of the material.
+            materials: &[MaterialId(0)],
+            transform: d.transform,
+            flags: InstanceFlags(0),
+            ..ProducerDesc::default()
+        });
+        self.set_entry(id, producer.as_ref(), None, desc)
     }
 
     /// The forms of `model`, and `palette` with the joints of the model's skeleton. Panics if the
@@ -4256,6 +4276,7 @@ impl<'f> SceneWriter<'f> {
         id: ProducerId,
         desc: Option<&ProducerDesc<'_>>,
         copy: Option<&ModelCopy<'_>>,
+        splats: Option<&SplatsDesc<'_>>,
     ) -> Result<()> {
         self.check_groups(desc.map(|d| (d.transform.0, GroupKind::Placements)));
         let Some(d) = desc else {
@@ -4267,7 +4288,10 @@ impl<'f> SceneWriter<'f> {
             }
             return Ok(());
         };
-        let b = producer::build(self.device, d, self.patterns, copy)?;
+        let mut b = producer::build(self.device, d, self.patterns, copy)?;
+        if let Some(s) = splats {
+            s.field.fill(s.white_nits, &mut b);
+        }
         // Window room comes first, then the producer's entries, so nothing is recorded unless
         // all of it is.
         let n = (b.static_bytes.len() / 4) as u32;
@@ -4278,6 +4302,7 @@ impl<'f> SceneWriter<'f> {
         let batch = self.window.put(self.device, &b.batch)?;
         let patches = self.window.put(self.device, &b.patches)?;
         let tess = self.window.put(self.device, &TessStateGpu::zeroed())?;
+        let built = self.window.put(self.device, &b.state)?;
         let t = &self.scene.tables;
         let cpu = &mut *self.scene.cpu.lock().unwrap();
         let held = cpu.producer_ids.get(&id.0).map(|&index| {
@@ -4380,20 +4405,10 @@ impl<'f> SceneWriter<'f> {
         producer.runs = (runs, count);
         producer.id = Some(id);
         let state = t.producer_state.entry(index).address().0;
-        let blas = std::mem::offset_of!(ProducerStateGpu, blas) as u64;
-        let clusters = std::mem::offset_of!(ProducerStateGpu, clusters) as u64;
-        let refused = std::mem::offset_of!(ProducerStateGpu, refused) as u64;
         // A tessellated entry's kernel emits against its patch batch's counts.
         let patch_counts =
             (producer.emit_counts != producer.counts).then_some(producer.emit_counts);
         let counts = std::iter::once(producer.counts).chain(patch_counts);
-        // The new entry has built and refused nothing; its PTLAS instance follows from the
-        // record.
-        let zeroed = counts.map(|c| (c.address().0, 4)).chain([
-            (state + blas, 2),
-            (state + clusters, 1),
-            (state + refused, 1),
-        ]);
         cpu.records.extend([
             Record::values(self.next_seq(), b.static_at, static_src, n),
             Record::values(self.next_seq(), t.producers.entry(index), record_src, 1),
@@ -4407,9 +4422,20 @@ impl<'f> SceneWriter<'f> {
                 1,
             ),
         ]);
-        for (dst, words) in zeroed {
+        for c in counts {
             cpu.records
-                .push(Record::fill(self.next_seq(), dst, words, 0));
+                .push(Record::fill(self.next_seq(), c.address().0, 4, 0));
+        }
+        // All but what its PTLAS instance was written with, which the scene pass compares with the
+        // record.
+        for (at, words) in [
+            (0, std::mem::offset_of!(ProducerStateGpu, rt_flags) / 4),
+            (std::mem::offset_of!(ProducerStateGpu, blas), 2),
+            (std::mem::offset_of!(ProducerStateGpu, refused), 1),
+        ] {
+            let (to, from) = (state + at as u64, built.address().0 + at as u64);
+            cpu.records
+                .push(Record::copy(self.next_seq(), to, from, words as u32));
         }
         cpu.count_users(producer.groups, 1);
         if let Some(old) = cpu.producers[index as usize].replace(producer) {
