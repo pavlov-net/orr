@@ -8,6 +8,7 @@
 #include "orr_root.h"
 import orr_shaders.abi;
 import orr_shaders.math;
+import orr_shaders.packing;
 import orr_pack.mesh;
 import orr_scene.producer;
 import orr_scene.scene_may;
@@ -145,7 +146,7 @@ void resolve(uint group: SV_GroupID, uint t: SV_GroupThreadID)
     GSurface g;
     if (may2(MAY2_SPLATS) && visible_producer(s, vc, entry) && s.batches[entry].splats != nullptr)
     {
-        g = splat_surface(s.batches[entry], vc.cluster, hit.placement, float3(0.0));
+        g = splat_surface(s.batches[entry], vc.cluster, hit.placement, splat_eye(hit.placement, float3(0.0)), unpack_rgb9e5(vc.element));
     }
     else
     {
