@@ -142,12 +142,13 @@ pub(crate) fn with_copies<T: Copy>(mut v: Vec<T>, copies: &[u32]) -> Vec<T> {
 }
 
 /// One tangent per vertex from one per entry of `indices`, for `count` vertices. Corners of one
-/// vertex can differ, where uvs fold: those corners move to new vertices past `count`. Returns
-/// the tangents and, per new vertex, the vertex it copies.
+/// vertex can differ, where uvs fold or in what `of` gives them: those corners move to new vertices
+/// past `count`. Returns the tangents and, per new vertex, the vertex it copies.
 pub(crate) fn per_vertex(
     count: usize,
     indices: &mut [u32],
     corners: &[[f32; 4]],
+    of: impl Fn(usize) -> u32 + Sync,
 ) -> (Vec<[f32; 4]>, Vec<u32>) {
     // Each vertex keeps the tangent of its first corner.
     let mut first = vec![usize::MAX; count];
@@ -169,17 +170,17 @@ pub(crate) fn per_vertex(
         .light()
         .filter(|&c| {
             let v = indices[c] as usize;
-            c != first[v] && tangents[v] != corners[c]
+            c != first[v] && (tangents[v] != corners[c] || of(first[v]) != of(c))
         })
         .collect();
     let mut copies = Vec::new();
     let mut moved = Vec::new();
-    let mut copied: FxHashMap<(u32, [u32; 4]), u32> = FxHashMap::default();
+    let mut copied: FxHashMap<(u32, [u32; 4], u32), u32> = FxHashMap::default();
     for c in differ {
         let (source, t) = (indices[c], corners[c]);
         // Adding zero turns -0.0 into 0.0, which `==` counts as equal.
         let key = t.map(|x| (x + 0.0).to_bits());
-        indices[c] = *copied.entry((source, key)).or_insert_with(|| {
+        indices[c] = *copied.entry((source, key, of(c))).or_insert_with(|| {
             copies.push(source);
             moved.push(t);
             (count + copies.len() - 1) as u32
