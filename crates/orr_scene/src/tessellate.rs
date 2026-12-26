@@ -3,7 +3,6 @@
 //! frame, before the producer builds.
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use orr_gpu::{
     Allocation, ClusterLimits, ClusterVertexFormat, CommandList, Device, DispatchArgs, GpuAddress,
@@ -12,7 +11,7 @@ use orr_gpu::{
 
 use crate::memory::UploadWindow;
 use crate::pipelines::{PipelineId, Pipelines};
-use crate::producer::{Op, curve};
+use crate::producer::Op;
 use crate::shaders::patterns::{self as patterns_kernel, TemplatesRoot};
 use crate::shaders::subd_patches::{self as subd_kernel, SubdRoot};
 use crate::shaders::tessellate::{self as tessellate_kernel, TessRoot};
@@ -70,8 +69,7 @@ fn largest() -> (u32, u32) {
 /// device has cluster acceleration structures, one CLAS template per pattern and opacity,
 /// built on first use.
 pub(crate) struct Patterns {
-    /// Table, topologies, the `PatternTable` record and, with cluster acceleration
-    /// structures, template positions, written once.
+    /// Table, topologies and the `PatternTable` record, written once.
     _memory: Allocation<u8>,
     table: GpuPtr<PatternTable>,
     pub(crate) topologies: GpuPtr<TopologyGpu>,
@@ -79,13 +77,10 @@ pub(crate) struct Patterns {
     /// without cluster acceleration structures.
     pub(crate) templates: GpuPtr<u64>,
     _templates: Option<Allocation<u64>>,
-    /// Template positions; null without cluster acceleration structures.
-    curve: GpuPtr<[f32; 3]>,
     /// The template build; none without cluster acceleration structures.
     desc: Option<RtasOpDesc>,
-    /// Its records and result block, made at the first build.
+    /// Its records and the positions they name, and its result block, made at the first build.
     build: Mutex<Option<(Allocation<u8>, Op)>>,
-    built: AtomicBool,
     pub(crate) max_vertices: u32,
     pub(crate) max_triangles: u32,
 }
@@ -97,15 +92,9 @@ impl Patterns {
         let table_at = 0u64;
         let topologies_at = (TABLE.len() as u64).next_multiple_of(16);
         let record_at = topologies_at + n * size_of::<TopologyGpu>() as u64;
-        let curve_at = (record_at + size_of::<PatternTable>() as u64).next_multiple_of(16);
+        let len = record_at + size_of::<PatternTable>() as u64;
         let caps = device.caps().cluster;
         let traced = caps.max_tris > 0 && caps.max_partitions > 0;
-        let curve_len = if traced {
-            12 * u64::from(max_vertices)
-        } else {
-            0
-        };
-        let len = curve_at + curve_len;
         let mut memory =
             device.gpu_malloc::<u8>(MemoryKind::Upload, len, "tessellation patterns")?;
         let base = memory.gpu();
@@ -140,11 +129,6 @@ impl Patterns {
             bytes[topologies_at as usize..][..t.len()].copy_from_slice(t);
             let r = bytemuck::bytes_of(&record);
             bytes[record_at as usize..][..r.len()].copy_from_slice(r);
-            if traced {
-                let c = curve(max_vertices as usize);
-                let c = bytemuck::cast_slice(&c);
-                bytes[curve_at as usize..][..c.len()].copy_from_slice(c);
-            }
         }
         let desc = traced.then(|| {
             let total_tris: u32 = heads().map(|h| h[3]).sum();
@@ -167,21 +151,14 @@ impl Patterns {
             }
         });
         let table = at(record_at).cast();
-        let curve = if traced {
-            at(curve_at).cast()
-        } else {
-            GpuPtr::NULL
-        };
         Ok(Self {
             _memory: memory,
             table,
             topologies: at(topologies_at).cast(),
             templates: templates.as_ref().map_or(GpuPtr::NULL, Allocation::gpu),
             _templates: templates,
-            curve,
             desc,
             build: Mutex::new(None),
-            built: AtomicBool::new(false),
             max_vertices,
             max_triangles,
         })
@@ -190,7 +167,7 @@ impl Patterns {
     /// Scratch bytes the template build takes.
     pub(crate) fn scratch(&self, device: &Device) -> u64 {
         match self.desc {
-            Some(d) if !self.built.load(Ordering::Relaxed) => device.rtas_sizes(&d).scratch,
+            Some(d) if self.build.lock().unwrap().is_none() => device.rtas_sizes(&d).scratch,
             _ => 0,
         }
     }
@@ -205,7 +182,8 @@ impl Patterns {
         k: &TessKernels,
         scratch: GpuAddress,
     ) -> Result<()> {
-        if self.built.swap(true, Ordering::Relaxed) {
+        let mut build = self.build.lock().unwrap();
+        if build.is_some() {
             return Ok(());
         }
         let Some(desc) = self.desc else {
@@ -213,12 +191,15 @@ impl Patterns {
         };
         let n = 2 * PATTERNS as u64;
         let stride = u64::from(device.rtas_args_stride(RtasOp::BuildTemplates));
+        // The records, their count and the positions they name.
+        let count_at = stride * n;
+        let positions_at = count_at + 16;
         let records = device.gpu_malloc::<u8>(
             MemoryKind::DeviceLocal,
-            stride * n + 16,
+            positions_at + (size_of::<[f32; 3]>() * vertex_count()) as u64,
             "tessellation template records",
         )?;
-        let count = records.gpu().offset(stride * n).cast::<u32>();
+        let count = records.gpu().offset(count_at).cast::<u32>();
         let op = Op::new(
             device,
             desc,
@@ -232,7 +213,7 @@ impl Patterns {
             &TemplatesRoot {
                 patterns: self.table,
                 records: records.gpu(),
-                curve: self.curve.cast(),
+                positions: records.gpu().offset(positions_at).cast(),
                 count,
             },
         )?;
@@ -241,7 +222,7 @@ impl Patterns {
         list.barrier(Stages::COMPUTE, Stages::AS_BUILD, Hazards::empty());
         op.record(list, scratch);
         list.barrier(Stages::AS_BUILD, Stages::ALL, Hazards::ACCEL_STRUCT);
-        *self.build.lock().unwrap() = Some((records, op));
+        *build = Some((records, op));
         Ok(())
     }
 }

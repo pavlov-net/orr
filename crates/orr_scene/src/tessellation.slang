@@ -62,6 +62,13 @@ public uint pattern_index(uint3 n)
     return ((n.x / 2) * COUNTS + n.y / 2) * COUNTS + n.z / 2;
 }
 
+/// The factors at which pattern `index` has whole segments alone.
+public uint3 pattern_factors(uint index)
+{
+    uint3 n = uint3(index / (COUNTS * COUNTS), index / COUNTS % COUNTS, index % COUNTS);
+    return (2 * n + 1) * FACTOR_ONE;
+}
+
 /// Fixed-point factors as `PatchItem.factors` and `GeneratedClusterGpu.factors` hold them.
 public void pack_factors(uint3 q, out uint packed[2])
 {
