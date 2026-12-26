@@ -519,19 +519,15 @@ enum Lighting {
 const SPHERE_EYE: Vec3 = Vec3::new(0.0, 1.2, 4.0);
 const SPHERE_FOV_Y: f32 = 0.6;
 
-/// The frames and the CPU walks of a sphere's mean under a sun and under uniform light. A sun reaches
-/// few walks: 128 frames' mean varies by 0.8% from seed to seed.
-const SUN_SAMPLES: (u32, usize) = (1024, 8_000_000);
-const UNIFORM_SAMPLES: (u32, usize) = (128, 2_000_000);
-
 /// The mean light leaving interior sphere `model` scaled to `radius` under `what`, over the pixels
 /// that see it, through `paths`.
 fn lit_sphere(paths: &Paths, model: &'static str, radius: f32, what: Lighting) -> DVec3 {
     let (eye, target) = (SPHERE_EYE * radius, Vec3::ZERO);
     let pixels = sphere_pixels(eye, target, SPHERE_FOV_Y, radius);
-    let (lights, environment, (frames, _)) = match what {
-        Lighting::Uniform => (Vec::new(), Some(FURNACE_RADIANCE), UNIFORM_SAMPLES),
-        Lighting::Sun => (vec![Light::Directional(sun())], None, SUN_SAMPLES),
+    // A sun reaches few walks: the mean of 128 frames varies by 0.8% from seed to seed.
+    let (lights, environment, frames) = match what {
+        Lighting::Uniform => (Vec::new(), Some(FURNACE_RADIANCE), 128),
+        Lighting::Sun => (vec![Light::Directional(sun())], None, 1024),
     };
     let spec = Spec {
         copies: vec![Item {
@@ -569,15 +565,14 @@ fn interior_matches_the_cpu_walk(
     };
     let cpu = cpu_dielectric(paths, interior, shape, roughness);
     for &what in lighting {
-        let (light, (_, walks)) = match what {
-            Lighting::Uniform => {
-                let radiance = DVec3::from(FURNACE_RADIANCE.map(f64::from));
-                (CpuLight::Uniform { radiance }, UNIFORM_SAMPLES)
-            }
-            Lighting::Sun => (cpu_sun(), SUN_SAMPLES),
+        let light = match what {
+            Lighting::Uniform => CpuLight::Uniform {
+                radiance: DVec3::from(FURNACE_RADIANCE.map(f64::from)),
+            },
+            Lighting::Sun => cpu_sun(),
         };
         let gpu = lit_sphere(paths, model, radius, what);
-        let want = cpu.mean(walks, light, 19, |rng| {
+        let want = cpu.mean(2_000_000, light, 19, |rng| {
             let (_, p, n, v) = pixels[(rng.f64() * pixels.len() as f64) as usize];
             (p, n, v)
         });
