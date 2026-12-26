@@ -243,9 +243,15 @@ walk). The tile holds the top cap of the right cylinder, seen at a cosine of abo
 grooves of its turned coat, where the table passes 0.36 of the light and that walk leaves 0.59 of
 it. A path tracing model of the scene, run once with Cycles' choices and once with that random walk
 for the coat's albedo, and using nothing of orr, predicts an error of 0.8%, 0.8% and 1.6% there. The
-other coated tiles lose under 1%, so they are not marked. The figures are orr's, measured at 4096
-frames.
+other coated tiles lose under 1%, so they are not marked. Cycles also makes up for the light a
+brushed metal scatters between its microfacets from a table of isotropic metals at such a mean,
+which is too little: the walk's gold is up to 1.9% brighter over a tile, and orr's fit to the walk up
+to 0.9%, under the tiles' threshold. It lies in narrow streaks, though, which HDR-FLIP sees: with the
+walk for both, the model's image differs from its image with Cycles' choices by an HDR-FLIP p99 of
+0.084, most of it on the sides of the brushed cylinders. The tile's figures are orr's, measured
+at 4096 frames, and HDR-FLIP's at 65536.
 """
 
 [difference.expected]
 "tile 6,3" = [0.0052, 0.0055, 0.0161]
+"HDR-FLIP p99" = 0.0506
