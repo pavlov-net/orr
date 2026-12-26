@@ -29,17 +29,21 @@ area_test(
     ],
 )
 
-# The quick scenes, with few frames each.
+# The quick scenes, in real time alone.
 area_test(
     name = "quick_test",
     srcs = glob(["gpu/**/*.rs"]),
     areas = ["render"],
     crate_root = "gpu/main.rs",
     data = [
+        "//crates/orr_cook",
         "@render_playlists//:files",
         "@render_playlists//:playlists",
     ],
-    env = data_env({"ORR_RELEASED_PLAYLISTS": "@render_playlists//:playlists"}),
+    env = data_env({
+        "ORR_COOK_LIBRARY": "//crates/orr_cook",
+        "ORR_RELEASED_PLAYLISTS": "@render_playlists//:playlists",
+    }) | {"ORR_TEST_COOK_CACHE": "$(ORR_CACHE)/test-cooks"},
     env_inherit = [
         "ORR_PLAYLISTS",
         "ORR_RENDER_COMPARE",
@@ -48,14 +52,13 @@ area_test(
     kernels = ["//crates/orr"],
     deps = [
         "//crates/orr",
-        "//crates/orr_color",
         "//crates/orr_cook",
         "//crates/orr_gpu",
         "//crates/orr_output",
+        "//crates/orr_shaders",
         "//tests/test_util",
         "@crates//log",
         "@crates//serde_json",
-        "@crates//sha2",
     ],
 )
 

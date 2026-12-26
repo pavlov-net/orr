@@ -582,7 +582,6 @@ fn ratio(name: &str, num: &[f64], den: &[f64]) -> Result<Gate, String> {
         noise,
         channels: None,
         expected: None,
-        whole_limit: false,
     })
 }
 

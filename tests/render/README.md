@@ -7,8 +7,8 @@ every scene in real time and in reference mode, and compares each with the oracl
 each other, which tells an error both modes share from one of real time's own. `:cpu_test` checks
 what needs no GPU.
 
-Cooked scenes stay in orr's cache directory from run to run. An edit that changes what the cook
-writes needs its class raised in `crates/orr_cook/src/key.rs`, or the tests render the old cook.
+Cooked scenes stay in orr's cache directory from run to run, apart for each build of the cook, so an
+edit to the cook cooks them again.
 
 The module docs under `tests/src/render/` describe the scene header, the gates and temporal shots.
 
@@ -16,9 +16,9 @@ The module docs under `tests/src/render/` describe the scene header, the gates a
 
 `known_differences.toml` lists gates where orr is expected to differ from a scene's reference
 renders, each with why and the figure reference mode measured. The report marks them "known", and a
-gate that leaves its figure fails; real time is held to the same figures within its own limits. They are for a reference renderer shown wrong by
-something other than either renderer, such as a closed form or the OpenPBR spec's accurate model,
-never for an orr bug. Mark only gates whose figure that account predicts within the gate's
+gate that leaves its figure fails; real time is held to the same figures within its own limits. They
+are for a reference renderer shown wrong by something other than either renderer, such as a closed
+form or the OpenPBR spec's accurate model, never for an orr bug. Mark only gates whose figure that account predicts within the gate's
 threshold, so the entry excuses nothing it doesn't explain, and that lie past their threshold or so
 close under it that a run's noise can cross it. `:cpu_test` checks each entry against
 the pinned scenes and their gates. `tests/src/render/known.rs` says how to write and judge one.

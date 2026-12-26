@@ -30,7 +30,7 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use super::gates::Measured;
+use super::gates::{Expected, Measured};
 
 /// The name an entry gives HDR-FLIP's p99.
 pub const FLIP: &str = "HDR-FLIP p99";
@@ -90,17 +90,31 @@ pub fn lookup<'a>(differences: &'a [Difference], path: &str) -> Option<&'a Diffe
     differences.iter().find(|d| d.scene == path)
 }
 
-/// Sets each gate of `measured` that `d` names to expect its figure, within the mode's whole
-/// threshold if `whole_limit`. Returns the names `d` has that no gate has.
-pub fn apply(measured: &mut Measured, d: &Difference, whole_limit: bool) -> Vec<String> {
+/// Sets each gate of `measured` that `d` names to expect its figure, and in reference mode to stay
+/// within half of it, past which it is nearer to no difference. Returns the names `d` has that no
+/// gate has.
+pub fn apply(measured: &mut Measured, d: &Difference, reference_mode: bool) -> Vec<String> {
+    let within = |figure: f64| {
+        if reference_mode {
+            figure / 2.0
+        } else {
+            f64::INFINITY
+        }
+    };
     let mut missing = Vec::new();
     for (name, &figure) in &d.expected {
         if let (true, Figure::One(x)) = (name == FLIP, figure) {
-            measured.flip.expected = Some(x);
-            measured.flip.whole_limit = whole_limit;
+            measured.flip.expected = Some(Expected {
+                figure: x,
+                within: within(x),
+            });
         } else if let Some(g) = measured.regions.iter_mut().find(|g| &g.name == name) {
-            g.expected = Some(figure.channels());
-            g.whole_limit = whole_limit;
+            let figure = figure.channels();
+            let largest = figure.iter().fold(0.0, |a: f64, x| a.max(x.abs()));
+            g.expected = Some(Expected {
+                figure,
+                within: within(largest),
+            });
         } else {
             missing.push(name.clone());
         }
