@@ -28,6 +28,7 @@ mod ffi {
         pub(crate) fn orr_largest_scale(m: *const f32) -> f32;
         pub(crate) fn orr_sphere_scale(m: *const f32) -> f32;
         pub(crate) fn orr_linear_inverse(m: *const f32, out: *mut f32);
+        pub(crate) fn orr_hilbert_index(x: u32, y: u32, z: u32, out: *mut u32);
 
         pub(crate) fn orr_oct_encode_snorm16(n: *const f32) -> u32;
         pub(crate) fn orr_oct_decode_snorm16(e: u32, out: *mut f32);
@@ -204,6 +205,14 @@ pub fn linear_inverse(m: [f32; 9]) -> [f32; 9] {
         m.as_ptr(),
         o.as_mut_ptr()
     ))
+}
+
+/// The index of `cell` along the Hilbert curve, its two words of 30 bits together.
+pub fn hilbert_index([x, y, z]: [u32; 3]) -> u64 {
+    let mut out = [0; 2];
+    // SAFETY: the function writes two words.
+    unsafe { ffi::orr_hilbert_index(x, y, z, out.as_mut_ptr()) };
+    u64::from(out[0]) << 30 | u64::from(out[1])
 }
 pub fn oct_encode_snorm16(n: V3) -> u32 {
     call!(ffi::orr_oct_encode_snorm16(n.as_ptr()))

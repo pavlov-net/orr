@@ -31,7 +31,7 @@ use crate::raster::dispatch_grid;
 use crate::scene::{InstanceFlags, ModelId, TransformGroupId};
 use crate::shaders::groom_strands::GroomRoot;
 use crate::shaders::producer::{STRANDS_NONE, STRANDS_SWEPT, STRANDS_TUBES};
-use crate::shaders::producer_build::{self, BuildRoot, ProducerBuildGpu};
+use crate::shaders::producer_build::{self, BuildRoot, ProducerBuildGpu, SORT_BLOCK};
 use crate::shaders::producer_figures::{self, FiguresRoot, ProducerFigures};
 use crate::shaders::types::{GeneratedClusterGpu, SubdCopyGpu, TessGpu};
 use crate::subd::{CageShape, ModelCage};
@@ -48,7 +48,8 @@ const BUILD_BLAS: u64 = 3;
 const BUILD_TUBE_CLUSTERS: u64 = 5;
 const BUILD_TUBE_VERTICES: u64 = 6;
 const BUILD_GRID: u64 = 8;
-const BUILD_COUNTS: u64 = 12;
+const BUILD_BLOCKS: u64 = 11;
+const BUILD_COUNTS: u64 = 16;
 /// Template positions: one per topology vertex at most.
 const CURVE: usize = 256;
 /// `producer.slang` `TUBE_*`: sides per tube, segments per tube cluster, vertices per
@@ -405,8 +406,12 @@ impl Classic {
 /// `classic` alone; a tube entry builds through its one template.
 struct Accel {
     record: GpuPtr<ProducerBuildGpu>,
-    /// The workgroups of the cluster kernels, which `begin` or `strands` writes.
+    /// The workgroups of the kernels with a thread per cluster, and of `sort_blocks`, which
+    /// `begin` or `strands` writes.
     grid: GpuPtr<DispatchArgs>,
+    blocks: GpuPtr<DispatchArgs>,
+    /// The merges that sort as many clusters as the entry may have.
+    merges: u32,
     /// Workgroups of the `strands` kernel, 0 of an entry without strands.
     strand_groups: u32,
     points: bool,
@@ -844,6 +849,16 @@ pub(crate) fn build(
     let boxes_at = take(24 * only(boxes, u64::from(desc.max_vertices)));
     let tube_positions_at = take(only(tubes, 12 * u64::from(TUBE_VERTICES) * clusters));
     let refs_at = take(only(traced, 4 * clusters));
+    // Plain structures take their clusters in the order of their ids, whatever this list's.
+    let merges = if caps.kernels.cluster_structures {
+        built_clusters
+            .div_ceil(SORT_BLOCK)
+            .next_power_of_two()
+            .ilog2()
+    } else {
+        0
+    };
+    let order_at = [traced, traced && merges > 0].map(|held| take(only(held, 12 * clusters)));
     let counts_at = take(only(traced, 4 * BUILD_COUNTS));
     let template_records_at = take(only(own_templates, stride(RtasOp::BuildTemplates) * n_topo));
     let instantiate_records_at = take(only(
@@ -931,6 +946,7 @@ pub(crate) fn build(
         clas: at(clas_at).cast(),
         blas: at(blas_at).cast(),
         refs: at(refs_at).cast(),
+        order: order_at.map(|o| at(o).cast()),
         counts: counts_gpu,
         curve: at(curve_at).cast(),
         batch: tube_batch_at.map_or(GpuPtr::NULL, |o| at(o).cast()),
@@ -1014,6 +1030,8 @@ pub(crate) fn build(
         Some(Accel {
             record: at(build_at).cast(),
             grid: GpuPtr::NULL,
+            blocks: GpuPtr::NULL,
+            merges: 0,
             strand_groups,
             points,
             templates: None,
@@ -1041,6 +1059,8 @@ pub(crate) fn build(
         Some(Accel {
             record: at(build_at).cast(),
             grid: count(BUILD_GRID).cast(),
+            blocks: count(BUILD_BLOCKS).cast(),
+            merges,
             strand_groups,
             points,
             templates: own_templates
@@ -1248,7 +1268,10 @@ pub(crate) struct ProducerKernels {
     strands: PipelineId,
     points: PipelineId,
     records: PipelineId,
-    gather: PipelineId,
+    keys: PipelineId,
+    sort_blocks: PipelineId,
+    merge: PipelineId,
+    list_clas: PipelineId,
     seal: PipelineId,
     finish: PipelineId,
     figures: PipelineId,
@@ -1268,7 +1291,10 @@ impl ProducerKernels {
             strands: c("strands")?,
             points: c("points")?,
             records: c("records")?,
-            gather: c("gather")?,
+            keys: c("keys")?,
+            sort_blocks: c("sort_blocks")?,
+            merge: c("merge")?,
+            list_clas: c("list_clas")?,
             seal: c("seal")?,
             finish: c("finish")?,
             figures: p.create(
@@ -1357,20 +1383,21 @@ pub(crate) fn record(
     scratch: GpuAddress,
 ) -> Result<()> {
     let align = scratch_align(device);
+    let root = |j: &Job<'_>, merges: u32| {
+        window.put_root(
+            device,
+            &BuildRoot {
+                scene: j.scene,
+                build: j.accel().record,
+                entry: j.entry,
+                merges,
+                _pad: 0,
+            },
+        )
+    };
     let roots = jobs
         .iter()
-        .map(|j| {
-            window.put_root(
-                device,
-                &BuildRoot {
-                    scene: j.scene,
-                    build: j.accel().record,
-                    entry: j.entry,
-                    _pad0: 0,
-                    _pad1: 0,
-                },
-            )
-        })
+        .map(|j| root(j, j.accel().merges))
         .collect::<Result<Vec<_>>>()?;
     let scratch = || Scratch {
         base: scratch,
@@ -1436,10 +1463,30 @@ pub(crate) fn record(
         }
     }
     to_compute(list);
+    let step = |list: &mut CommandList<'_>| {
+        list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+    };
     for (j, &r) in clustered() {
-        list.dispatch_indirect(p.get(k.gather), r, j.accel().grid);
+        list.dispatch_indirect(p.get(k.keys), r, j.accel().grid);
     }
-    list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+    step(list);
+    if device.caps().kernels.cluster_structures {
+        for (j, &r) in clustered() {
+            list.dispatch_indirect(p.get(k.sort_blocks), r, j.accel().blocks);
+        }
+        step(list);
+    }
+    let merges = clustered().map(|(j, _)| j.accel().merges).max();
+    for m in 0..merges.unwrap_or(0) {
+        for (j, _) in clustered().filter(|(j, _)| m < j.accel().merges) {
+            list.dispatch_indirect(p.get(k.merge), root(j, m)?, j.accel().grid);
+        }
+        step(list);
+    }
+    for (j, &r) in clustered() {
+        list.dispatch_indirect(p.get(k.list_clas), r, j.accel().grid);
+    }
+    step(list);
     for (_, &r) in clustered() {
         list.dispatch(p.get(k.seal), r, [1, 1, 1]);
     }
