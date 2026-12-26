@@ -4173,20 +4173,10 @@ bool walk_crosses(PathRoot r, SurfaceHit sh)
 uint4 face_step(PathRoot r, uint slot, SurfaceHit sh, float3 dir, SurfaceChange change)
 {
     GSurface g = sh.surface;
-    ManifoldStep c;
-    c.bary = change.bary;
-    c.bary_change = change.bary_change;
     SurfaceOrigin o = surface_origin(g.position, g.position - dir * sh.depth_offset, g.geometric_normal, gsurface_origin(g), sh.geometric_error, sh.origin_scale);
-    c.normal = float4(change.normal, o.scale);
-    c.geometric = float4(g.geometric_normal, o.error);
-    c.origin_plane = o.plane;
-    c.gradient_t = float4(change.normal_t, change.alpha_t);
-    c.gradient_b = float4(change.normal_b, change.alpha_b);
-    c.at = float4(g.position, asfloat(sh.section));
-    c.p = g.bsdf;
     if (may2(MAY2_MEDIUM_TEXTURES) && (r.scene.materials[sh.section].flags & MATERIAL_MEDIUM_TEXTURED) != 0)
         store_coherent(path_manifold(r, slot) + WALK_MEDIUM, asuint(g.medium_point));
-    FaceCall f = face_call(c);
+    FaceCall f = face_call(g, sh.section, change, o);
     call(CALL_MANIFOLD_FACE, f);
     return f.normal;
 }
