@@ -877,13 +877,31 @@ fn tree_parts(archive: &Archive, name: &str) -> Option<(u32, Vec<sway::Joint>)> 
 
 // --- Terrain ------------------------------------------------------------------------------
 
-/// Ground height at (x, z): rolling hills with a basin under the pond.
+/// The hills at (x, z) without their smallest bumps, with a basin under the pond.
+fn hills(x: f32, z: f32) -> f32 {
+    let (dx, dz) = (x - POND[0], z - POND[1]);
+    4.0 * (0.011 * x).sin() * (0.009 * z).cos() + 1.5 * (0.031 * x + 0.02 * z).sin()
+        - 3.0 * (-(dx * dx + dz * dz) / (2.0 * 70.0 * 70.0)).exp()
+}
+
+/// Ground height at (x, z): rolling hills, raised to a bank wherever they fall below the pond's
+/// water around it.
 fn ground(x: f32, z: f32) -> f32 {
     let (dx, dz) = (x - POND[0], z - POND[1]);
-    4.0 * (0.011 * x).sin() * (0.009 * z).cos()
-        + 1.5 * (0.031 * x + 0.02 * z).sin()
-        + 0.4 * (0.13 * x).sin() * (0.11 * z).cos()
-        - 3.0 * (-(dx * dx + dz * dz) / (2.0 * 70.0 * 70.0)).exp()
+    let turn = dz.atan2(dx);
+    // From the middle, along a shore that is no circle.
+    let out = dx.hypot(dz) + 4.0 * (3.0 * turn + 1.0).sin() + 2.0 * (7.0 * turn).sin();
+    let bank = smoothstep(60.0, 95.0, out) * (1.0 - smoothstep(150.0, 280.0, out));
+    let h = hills(x, z);
+    h + bank * (water_level() + BANK - h).max(0.0) + 0.4 * (0.13 * x).sin() * (0.11 * z).cos()
+}
+
+/// Height of the pond's lowest bank over its water, m, before the ground's bumps.
+const BANK: f32 = 0.9;
+
+fn smoothstep(lo: f32, hi: f32, v: f32) -> f32 {
+    let t = ((v - lo) / (hi - lo)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 /// Height of the atmosphere's ground plane, m: below the lowest [`ground`] can reach, 4 + 1.5 +
@@ -892,19 +910,21 @@ const AIR_FLOOR: f64 = -9.0;
 
 /// The water's level: over the basin's floor.
 fn water_level() -> f32 {
-    ground(POND[0], POND[1]) + 1.8
+    hills(POND[0], POND[1]) + 1.5
 }
 
 fn inside(p: [f32; 2], corner: [f32; 2], side: f32, margin: f32) -> bool {
     (0..2).all(|i| p[i] > corner[i] - margin && p[i] < corner[i] + side + margin)
 }
 
-/// Whether a tree may stand at (x, z): not on the trail, in the meadow or in the pond.
+/// Whether a tree may stand at (x, z): not on the trail, in the meadow, on the pond's near shores
+/// or in its water.
 fn plantable(x: f32, z: f32) -> bool {
     let pond = [POND[0] - POND_SIDE / 2.0, POND[1] - POND_SIDE / 2.0];
     (z - TRAIL_Z).abs() > 2.5
         && !inside([x, z], MEADOW, MEADOW_SIDE, 3.0)
         && !inside([x, z], pond, POND_SIDE, -20.0)
+        && !(inside([x, z], pond, POND_SIDE, 0.0) && ground(x, z) < water_level() + 0.3)
 }
 
 // --- Directional lights --------------------------------------------------------------------
