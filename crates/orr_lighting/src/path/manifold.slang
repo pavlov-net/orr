@@ -626,8 +626,7 @@ ChainGap chain_gap(float3 dir, float3 last, float3 target, bool point, float3 pu
 // reaches the light where its direction is the light's (`chain_gap`): a converged walk gives the
 // density of the start direction over the light's, and an estimate's walks that converge walk
 // again weighed; one that did not moves its start direction by a Newton step, at most
-// MANIFOLD_STEP, from the walk the solve accepts, and a walk that fails or comes no nearer steps
-// back halfway.
+// MANIFOLD_STEP, from the walk the solve accepts, and a walk that fails steps back halfway.
 public void path_manifold_end<M : IMedium>(PathRoot r, uint slot, inout uint4 answer)
 {
     uint met = answer.x;

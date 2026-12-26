@@ -965,6 +965,7 @@ public HitContext hit_context(uint kind, uint depth, RayCone c, float t, float2 
     h.tap = tap;
     h.feedback = feedback;
     h.weighed = weighed;
+    h.mips = MIPS_FOOTPRINT;
     return h;
 }
 
@@ -1415,7 +1416,7 @@ void finish_input(SceneRoot* s, ViewConstants* v, float3 d, uint material, Place
 void triangle_input(SceneRoot* s, ViewConstants* v, float3 d, TracedTriangle tri, uint primitive, float2 bary, Corners t, bool fetched, bool previous, bool sided, HitContext context, out HitInput h)
 {
     h = HitInput();
-    float bias = footprint_bias(context.kind, v);
+    float bias = footprint_bias(context, v);
     SurfaceInput i = SurfaceInput();
     i.instance = tri.instance;
     i.cluster = tri.cluster;
@@ -1624,7 +1625,7 @@ bool strand_input(SceneRoot* s, ViewConstants* v, float3 d, uint instance_index,
 {
     // Strands are opaque, so only closest hits with their hit point have an input.
     uint cell_log2 = uint(s.origin_cell.w);
-    float bias = footprint_bias(context.kind, v);
+    float bias = footprint_bias(context, v);
     SurfaceInput i = SurfaceInput();
     Placement pl;
     ProducerGpu p = s.producers[entry];

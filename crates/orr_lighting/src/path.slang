@@ -131,9 +131,9 @@ public static const float SPARSE_ROUGHNESS = 0.5;
 static const uint BLOCK_STREAM = 0x1B873593;
 
 // `PathRoot.sss_flags`: only the first vertex walks.
-static const uint SSS_PRIMARY_ONLY = 1 << 0;
+[Host] public static const uint SSS_PRIMARY_ONLY = 1 << 0;
 // `PathRoot.sss_flags`: only the first subsurface vertex of a path walks.
-static const uint SSS_FIRST_ONLY = 1 << 1;
+[Host] public static const uint SSS_FIRST_ONLY = 1 << 1;
 
 // Outside the reference, subsurface surfaces whose light spreads less than this share of the ray
 // cone's width shade their subsurface share as diffuse reflection instead of walking.
@@ -1041,9 +1041,8 @@ public struct InteriorExitScatter : IScatter
     float leaves(float3 way, float3 plane)
     {
         float c = dot(way, n);
-        float3 across = eta * (way - c * n);
-        float sin2 = dot(across, across);
-        if (!(c > 0.0) || sin2 >= 1.0 || !(dot(across + sqrt(1.0 - sin2) * n, plane) > 0.0))
+        // Past the critical angle the refraction is 0.
+        if (!(c > 0.0) || !(dot(refract(way, -n, eta), plane) > 0.0))
             return 0.0;
         return inside(c);
     }

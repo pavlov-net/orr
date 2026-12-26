@@ -1801,7 +1801,11 @@ uint scatter_segment(PathRoot r, uint slot, PathWords at, uint4 w0, float t, ino
     float span = length(offset + dir * t);
     uint depth = (w0.w >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK;
     bool may_walk = trail.chain && (path_reference(r) || !trail.walked) && depth < r.max_bounces;
-    uint kind = !may_walk ? MEDIUM_SCATTERS : max_component(sigma_s) * span >= 1.0 ? MEDIUM_WALKS : path_reference(r) ? MEDIUM_SCATTERS : MEDIUM_WALKS_DEEP;
+    uint kind = MEDIUM_SCATTERS;
+    if (may_walk && max_component(sigma_s) * span >= 1.0)
+        kind = MEDIUM_WALKS;
+    else if (may_walk && !path_reference(r))
+        kind = MEDIUM_WALKS_DEEP;
     float3 sigma_t = asfloat(load_coherent(cold + interior_list_words()).yzw);
     Sampler rng = path_sampler(r, slot_pixel(r, slot));
     rng.dimension = w0.w >> HOT_DIMENSION_SHIFT;

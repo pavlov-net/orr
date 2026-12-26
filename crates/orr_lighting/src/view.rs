@@ -45,7 +45,8 @@ use crate::shaders::{
     },
     path::{
         CACHE_SPARSE, CACHE_SPARSE_UP, CACHE_TERMINATE, LIGHT_ENVIRONMENT_BY_RAYS,
-        LIGHT_FEEDBACK_COUNT, LIGHT_FULL_PATHS, LIGHT_REPLAYS, LIGHT_WALKS_APART,
+        LIGHT_FEEDBACK_COUNT, LIGHT_FULL_PATHS, LIGHT_REPLAYS, LIGHT_WALKS_APART, SSS_FIRST_ONLY,
+        SSS_PRIMARY_ONLY,
     },
     restir::{RESTIR_DROPS_BLOCKED, RESTIR_HISTORY, RESTIR_MAX_NEIGHBORS},
 };
@@ -519,11 +520,6 @@ fn photon_offset(index: u32, seed: u32) -> [f32; 3] {
         (h >> 8) as f32 / (1u32 << 24) as f32
     })
 }
-
-/// `path`'s `SSS_PRIMARY_ONLY`.
-const SSS_PRIMARY_ONLY: u32 = 1;
-/// `path`'s `SSS_FIRST_ONLY`.
-const SSS_FIRST_ONLY: u32 = 1 << 1;
 
 /// `MATERIAL_NONE`.
 pub(crate) const NO_MATERIAL: u32 = u32::MAX;

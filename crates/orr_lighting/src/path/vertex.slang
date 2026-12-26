@@ -1718,7 +1718,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         }
         // A vertex that draws its directional lights with no normal (HOT_ANY_SIDE) leaves the one its
         // job's walk bends the light about, for a track's check (`start_ray_check`).
-        uint left_normal = oct_encode_snorm16(any_side ? g.normal : vertex_nee_normal(x, facing));
+        uint left_normal = oct_encode_snorm16(any_side ? g.normal : nee_normal);
         if (tracks_may())
         {
             if (may2(MAY2_MANIFOLDS) && photon && !window)
@@ -3155,7 +3155,8 @@ public void path_medium_vertex<M : IMedium>(PathRoot r, uint slot, inout uint4 w
     if (may(MAY_SCATTERING) && kind == MEDIUM_WALKS_DEEP)
     {
         float3 sigma_s = asfloat(load_coherent(cold + cold_scatter_word()).xyz);
-        kind = !bent && max_component(sigma_s) * interior_depth(r, cold, load_interior(cold).innermost(), point) >= 1.0 ? MEDIUM_WALKS : MEDIUM_SCATTERS;
+        float dense_depth = 1.0 / max_component(sigma_s);
+        kind = !bent && interior_depth(r, cold, load_interior(cold).innermost(), point, dense_depth) >= dense_depth ? MEDIUM_WALKS : MEDIUM_SCATTERS;
         words.y = kind;
     }
     // Past a scatter in a medium or a way out of a walk every light the path finds is its own.
@@ -3403,14 +3404,15 @@ float interior_reach(PathRoot r, uint owner, float3 point, float3 dir, float ran
 
 // How deep the interior of material `owner` is at `point` in it, along the normal of the surface a
 // path entered it by, which its cold words `cold` hold: from that surface's plane to where the
-// interior's own surface lies past the point, m. 0 where the path entered by none.
-float interior_depth(PathRoot r, uint4* cold, uint owner, float3 point)
+// interior's own surface lies past the point, m, at most `range`. 0 where the path entered by none.
+float interior_depth(PathRoot r, uint4* cold, uint owner, float3 point, float range)
 {
     uint4 entry = load_coherent(cold + cold_entered_word());
     if (entry.x == NO_ENTRY)
         return 0.0;
     float3 down = -oct_decode_snorm16(entry.w);
-    return max(0.0, dot(point - asfloat(entry.xyz), down)) + interior_reach(r, owner, point, down, positive_infinity());
+    float above = max(0.0, dot(point - asfloat(entry.xyz), down));
+    return above >= range ? range : above + interior_reach(r, owner, point, down, range - above);
 }
 
 // What a layer's stage hands the callable of the vertex where an interior's real-time walk meets
@@ -3442,16 +3444,10 @@ struct ExitBox
     float3 from;
     float3 half;
 
-    // Whether point `p` of the box's space lies in it.
-    bool contains(float3 p)
-    {
-        return all(abs(p) <= half);
-    }
-
     // Whether `way` from the point ends in it.
     bool holds(float3 way)
     {
-        return contains(from + mul(into, way));
+        return all(abs(from + mul(into, way)) <= half);
     }
 }
 
@@ -3496,10 +3492,10 @@ float box_weight(ExitBox box, InteriorExitScatter exit, float3 n, float depth, i
         float3 u = rng.next4().xyz;
         // Drawn outside and refracted in.
         float3 o = sample_cosine_hemisphere(u.xy);
-        float2 across = o.xy / exit.eta;
-        float3 way = from_local(float3(across, sqrt(1.0 - dot(across, across))), t, b, exit.n);
+        float3 out = from_local(o, t, b, exit.n);
+        float3 way = -refract(-out, exit.n, 1.0 / exit.eta);
         float along = dot(way, n);
-        if (along > 0.0 && box.holds(way * (depth / along)) && dot(from_local(o, t, b, exit.n), n) > 0.0 && u.z < exit.transmission(o.z))
+        if (along > 0.0 && box.holds(way * (depth / along)) && dot(out, n) > 0.0 && u.z < exit.transmission(o.z))
             break;
     }
     // The mean transmission takes out the draws the surface reflected.
@@ -4230,18 +4226,11 @@ void path_hit_as<S : ISurfaces, M : IMedium, H : IHit, T : ISectionMaterial, let
     float3 dir = h.world_direction();
     RayCone cone = { c.context.cone_width, c.context.cone_spread };
     // Frames average the textures past what the camera sees: a normal map filtered over a bounce's
-    // wide cone is flat, and reflects light elsewhere. In real time such hits read the finest mips
-    // that are resident, and ask texture streaming only for their cone's.
-    RayCone read = cone;
-    bool finest = !camera_sees(c.context.kind);
-    if (finest)
-    {
-        float scale = path_reference(r) ? 0.0 : 1.0 / FINEST_SCALE;
-        read.width *= scale;
-        read.spread *= scale;
-    }
-    HitContext context = hit_context(c.context.kind, c.context.depth, read, t, texture_tap(r.view, pixel, r.frame, r.seed, c.context.depth), c.context.feedback, c.context.weighed);
-    context.finest = finest;
+    // wide cone is flat, and reflects light elsewhere. In real time such hits ask texture streaming
+    // only for their cone's mips.
+    HitContext context = hit_context(c.context.kind, c.context.depth, cone, t, texture_tap(r.view, pixel, r.frame, r.seed, c.context.depth), c.context.feedback, c.context.weighed);
+    if (!camera_sees(c.context.kind))
+        context.mips = path_reference(r) ? MIPS_FINEST : MIPS_RESIDENT;
     float3 positions[3] = { h.corner(0), h.corner(1), h.corner(2) };
     // An emitter's light is weighed by its triangle as light sampling reads it.
     HitTriangle traced;

@@ -412,6 +412,8 @@ public struct BsdfLayers
     float coat_bias;
     bool dms_floor;
     bool mms_floor;
+    float mms_ec;                       // the metal's energy complement toward the view
+    float mms_average;                  // and on average
 }
 
 // Prepared at one shading point for one view.
@@ -466,10 +468,8 @@ public struct Bsdf : IDifferentiable, IBsdf
     // the single scattering's own shape instead, by this (Turquin's compensation, 2019).
     float metal_streak;
     no_diff float metal_view_slant;
-    no_diff float mms_ec;
-    // Average energy complements of the multiple-scattering lobes, 1 where no evaluation needs
-    // them, and the view's Smith term: none depends on the light direction.
-    no_diff float mms_average;
+    // Average energy complements of the dielectric multiple-scattering lobe, 1 where no evaluation
+    // needs them, and the view's Smith term: none depends on the light direction.
     no_diff float dms_average_above;
     no_diff float dms_average_below;
     no_diff float g1v;
@@ -514,15 +514,15 @@ public struct Bsdf : IDifferentiable, IBsdf
         metal_streak = 0.0;
         metal_view_slant = 0.0;
         float3 metal_regained = float3(0.0);
-        if (metal > 0.0 && mms_ec > 0.0)
+        if (layers.mms_floor)
         {
             metal_view_fresnel = metal_multiple.fresnel(f0, f82, v.z);
-            float complement = no_diff metal_multiple.complement(mms_ec, g1v);
+            float complement = no_diff metal_multiple.complement(layers.mms_ec, g1v);
             float wide = metal_multiple.wide_part(complement, no_diff sq(v.z), g1v);
             // The share that goes on the cosine lobe, all of it for an isotropic metal.
             // GPUs may round the quotient of equal alphas past 1.
             float ratio = may(MAY_ANISOTROPY) ? min(alpha.y / alpha.x, 1.0) : 1.0;
-            metal_view_wide = ratio * wide / metal_multiple.wide_average(mms_average);
+            metal_view_wide = ratio * wide / metal_multiple.wide_average(layers.mms_average);
             if (may(MAY_ANISOTROPY))
                 metal_streak = (1.0 - ratio) * wide / (1.0 - complement);
             metal_view_slant = no_diff MetalMultiple.slant(complement, sq(v.z));
@@ -531,7 +531,7 @@ public struct Bsdf : IDifferentiable, IBsdf
             float3 multiple = layers.metal_below * complement
                 * metal_multiple.between(metal_view_fresnel, metal_view_fresnel, g1v, g1v);
             e[METAL_MS] = ratio * multiple;
-            metal_regained = layers.metal_single * (mms_ec - complement);
+            metal_regained = layers.metal_single * (layers.mms_ec - complement);
             if (may(MAY_ANISOTROPY))
                 metal_regained += (1.0 - ratio) * multiple;
             e[SPECULAR] += metal_regained;
@@ -2039,16 +2039,30 @@ float widened_roughness(BsdfParams p, float coat_weight, float fuzz_weight, out 
         fourth_root(min(1.0, sq(sq(p.specular_roughness)) + 2.0 * sq(sq(coat_roughness)))), coat_weight);
 }
 
+// The anisotropy of the specular lobe of `p`, 0 in a scene without any.
+float specular_anisotropy(BsdfParams p)
+{
+    return may(MAY_ANISOTROPY) && (p.flags & BSDF_ANISOTROPY) != 0 ? p.specular_anisotropy : 0.0;
+}
+
+// The GGX alphas of a lobe of alpha `alpha`, as OpenPBR stretches it by `anisotropy`.
+float2 lobe_alpha(float alpha, float anisotropy)
+{
+    if (!may(MAY_ANISOTROPY))
+        return float2(max(alpha, MIN_ALPHA));
+    return openpbr_compute_anisotropic_alpha(alpha, anisotropy, false, MIN_ALPHA);
+}
+
 // Whether a thin wall of `p` is an ideal mirror and window: what `Bsdf.mirror` gives it, so a ray
 // through it keeps its direction exactly.
 public bool bsdf_thin_mirror(BsdfParams p)
 {
     float coat_weight = (p.flags & BSDF_COAT) != 0 ? p.coat_weight : 0.0;
     float fuzz_weight = (p.flags & BSDF_FUZZ) != 0 ? p.fuzz_weight : 0.0;
-    float anisotropy = may(MAY_ANISOTROPY) && (p.flags & BSDF_ANISOTROPY) != 0 ? p.specular_anisotropy : 0.0;
+    float anisotropy = specular_anisotropy(p);
     float coat_roughness;
     float roughness = widened_roughness(p, coat_weight, fuzz_weight, coat_roughness);
-    float2 alpha = openpbr_compute_anisotropic_alpha(sq(roughness), anisotropy, false, MIN_ALPHA);
+    float2 alpha = lobe_alpha(sq(roughness), anisotropy);
     return max(alpha.x, alpha.y) < MIRROR_ALPHA;
 }
 
@@ -2216,7 +2230,7 @@ BaseRefraction base_refraction(BsdfParams p, bool inside, float exterior_ior, fl
     b.coat_ior = coat_ior;
     b.roughness = widened_roughness(p, coat_weight, fuzz_weight, b.coat_roughness);
     b.alpha_iso = sq(b.roughness);
-    b.alpha = openpbr_compute_anisotropic_alpha(b.alpha_iso, anisotropy, false, MIN_ALPHA);
+    b.alpha = lobe_alpha(b.alpha_iso, anisotropy);
     b.mirror = max(b.alpha.x, b.alpha.y) < MIRROR_ALPHA;
     return b;
 }
@@ -2230,7 +2244,7 @@ public BaseRefraction bsdf_base_refraction(BsdfParams p, float3 n, float3 wo, fl
     bool thin = (p.flags & BSDF_THIN_WALLED) != 0;
     float coat_weight = coat && (p.flags & BSDF_COAT) != 0 ? p.coat_weight : 0.0;
     float fuzz_weight = fuzz && (p.flags & BSDF_FUZZ) != 0 ? p.fuzz_weight : 0.0;
-    float anisotropy = may(MAY_ANISOTROPY) && (p.flags & BSDF_ANISOTROPY) != 0 ? p.specular_anisotropy : 0.0;
+    float anisotropy = specular_anisotropy(p);
     return base_refraction(p, dot(wo, n) < 0.0 && !thin, exterior_ior, coat_weight, fuzz_weight, anisotropy, 1.0);
 }
 
@@ -2258,7 +2272,7 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 ng, float3 wo, float exterior
         p.subsurface_weight = 0.0;
     if (!transmits)
         p.transmission_weight = 0.0;
-    float anisotropy = may(MAY_ANISOTROPY) && (p.flags & BSDF_ANISOTROPY) != 0 ? p.specular_anisotropy : 0.0;
+    float anisotropy = specular_anisotropy(p);
 
     bool back = dot(wo, n) < 0.0;
     // With no lobe but the base's reflection, a surface looks the same from either side.
@@ -2289,7 +2303,9 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 ng, float3 wo, float exterior
         float3 cn = dot(wo, p.coat_normal) < 0.0 ? -p.coat_normal : p.coat_normal;
         float3 ct0, cb0;
         orthonormal_basis(p.coat_normal, ct0, cb0);
-        float3 ct = cos(p.coat_tangent_angle) * ct0 + sin(p.coat_tangent_angle) * cb0;
+        float3 ct = ct0;
+        if (may(MAY_ANISOTROPY))
+            ct = cos(p.coat_tangent_angle) * ct0 + sin(p.coat_tangent_angle) * cb0;
         raise_frame(cn, ct, ng, wo);
         float3 cb = cross(cn, ct);
         s.coat_basis = float3x3(to_local(ct, s.t, b, s.n), to_local(cb, s.t, b, s.n), to_local(cn, s.t, b, s.n));
@@ -2320,7 +2336,7 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 ng, float3 wo, float exterior
     s.alpha = base.alpha;
     s.mirror = base.mirror;
     float coat_alpha = max(sq(coat_roughness), MIN_ALPHA);
-    s.coat_alpha = openpbr_compute_anisotropic_alpha(coat_alpha, p.coat_anisotropy, false, MIN_ALPHA);
+    s.coat_alpha = lobe_alpha(coat_alpha, p.coat_anisotropy);
     s.coat_mirror = max(s.coat_alpha.x, s.coat_alpha.y) < MIRROR_ALPHA;
     s.coat_eta = coat_eta;
 
@@ -2430,8 +2446,8 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 ng, float3 wo, float exterior
     // share of what a solid interface that light passes reflects, which its reflection lobe takes.
     s.dms_ec = 0.0;
     s.dms_ratio = 0.5;
-    s.mms_ec = 0.0;
-    s.mms_average = 1.0;
+    layers.mms_ec = 0.0;
+    layers.mms_average = 1.0;
     s.dms_average_above = 1.0;
     s.dms_average_below = 1.0;
     s.g1v = openpbr_eval_aniso_smith_g1(s.v, s.alpha);
@@ -2474,9 +2490,9 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 ng, float3 wo, float exterior
             if (walk_on || any(s.dms_transmit > 0.0))
                 s.dms_average_below = openpbr_clamp_average_energy_complement_above_zero(openpbr_look_up_ideal_dielectric_average_energy_complement(1.0 / eta_r, s.alpha_iso));
         }
-        s.mms_ec = metal_ec;
+        layers.mms_ec = metal_ec;
         if (s.metal > 0.0)
-            s.mms_average = openpbr_clamp_average_energy_complement_above_zero(openpbr_look_up_ideal_metal_average_energy_complement(s.alpha_iso));
+            layers.mms_average = openpbr_clamp_average_energy_complement_above_zero(openpbr_look_up_ideal_metal_average_energy_complement(s.alpha_iso));
     }
 
     // Diffuse under the specular layer, scaled by the layer's albedo complement at the view
@@ -2609,6 +2625,6 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 ng, float3 wo, float exterior
     layers.glossy_bias = lerp(SPECULAR_BIAS, 1.0, roughness);
     layers.coat_bias = lerp(SPECULAR_BIAS, 1.0, coat_roughness);
     layers.dms_floor = s.dms_ec > 0.0 && (any(s.dms_reflect > 0.0) || any(s.dms_transmit > 0.0));
-    layers.mms_floor = s.mms_ec > 0.0 && s.metal > 0.0;
+    layers.mms_floor = layers.mms_ec > 0.0 && s.metal > 0.0;
     return s;
 }
