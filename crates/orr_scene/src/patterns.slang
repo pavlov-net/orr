@@ -29,7 +29,7 @@ void templates(uint3 id: SV_DispatchThreadID)
     float3* positions = root.positions + p.vertex_first;
     if (opaque)
     {
-        uint3 q = pattern_factors(id.x);
+        uint4 q = pattern_factors(id.x);
         for (uint i = 0; i < p.vertex_count; i++)
         {
             float3 w = bary_weights(pattern_weights(table.vertices[p.vertex_first + i], q));
