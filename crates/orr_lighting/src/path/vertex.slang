@@ -3155,8 +3155,7 @@ public void path_medium_vertex<M : IMedium>(PathRoot r, uint slot, inout uint4 w
     if (may(MAY_SCATTERING) && kind == MEDIUM_WALKS_DEEP)
     {
         float3 sigma_s = asfloat(load_coherent(cold + cold_scatter_word()).xyz);
-        float dense_depth = 1.0 / max_component(sigma_s);
-        kind = !bent && interior_depth(r, cold, load_interior(cold).innermost(), point, dense_depth) >= dense_depth ? MEDIUM_WALKS : MEDIUM_SCATTERS;
+        kind = !bent && interior_deep(r, cold, load_interior(cold).innermost(), point, 1.0 / max_component(sigma_s)) ? MEDIUM_WALKS : MEDIUM_SCATTERS;
         words.y = kind;
     }
     // Past a scatter in a medium or a way out of a walk every light the path finds is its own.
@@ -3402,17 +3401,17 @@ float interior_reach(PathRoot r, uint owner, float3 point, float3 dir, float ran
     return h.hit ? h.t : range;
 }
 
-// How deep the interior of material `owner` is at `point` in it, along the normal of the surface a
-// path entered it by, which its cold words `cold` hold: from that surface's plane to where the
-// interior's own surface lies past the point, m, at most `range`. 0 where the path entered by none.
-float interior_depth(PathRoot r, uint4* cold, uint owner, float3 point, float range)
+// Whether the interior of material `owner` is `depth` m deep at `point` in it, along the normal of the
+// surface a path entered it by, which its cold words `cold` hold: from that surface's plane to where
+// the interior's own surface lies past the point. Never where the path entered by none.
+bool interior_deep(PathRoot r, uint4* cold, uint owner, float3 point, float depth)
 {
     uint4 entry = load_coherent(cold + cold_entered_word());
     if (entry.x == NO_ENTRY)
-        return 0.0;
+        return false;
     float3 down = -oct_decode_snorm16(entry.w);
-    float above = max(0.0, dot(point - asfloat(entry.xyz), down));
-    return above >= range ? range : above + interior_reach(r, owner, point, down, range - above);
+    float left = depth - max(0.0, dot(point - asfloat(entry.xyz), down));
+    return left <= 0.0 || interior_reach(r, owner, point, down, left) >= left;
 }
 
 // What a layer's stage hands the callable of the vertex where an interior's real-time walk meets
@@ -4227,10 +4226,11 @@ void path_hit_as<S : ISurfaces, M : IMedium, H : IHit, T : ISectionMaterial, let
     RayCone cone = { c.context.cone_width, c.context.cone_spread };
     // Frames average the textures past what the camera sees: a normal map filtered over a bounce's
     // wide cone is flat, and reflects light elsewhere. In real time such hits ask texture streaming
-    // only for their cone's mips.
+    // only for their cone's mips. A manifold walk's face rays read a layer's finest (`path_face_hit`),
+    // and the two have to bend light about one normal.
     HitContext context = hit_context(c.context.kind, c.context.depth, cone, t, texture_tap(r.view, pixel, r.frame, r.seed, c.context.depth), c.context.feedback, c.context.weighed);
     if (!camera_sees(c.context.kind))
-        context.mips = path_reference(r) ? MIPS_FINEST : MIPS_FINER;
+        context.mips = path_reference(r) ? MIPS_FINEST : LAYER ? MIPS_RESIDENT : MIPS_FINER;
     float3 positions[3] = { h.corner(0), h.corner(1), h.corner(2) };
     // An emitter's light is weighed by its triangle as light sampling reads it.
     HitTriangle traced;
