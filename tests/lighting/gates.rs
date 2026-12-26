@@ -5,10 +5,10 @@ use std::any::Any;
 
 use orr_gpu::KernelSet;
 use orr_lighting::path_may::{
-    MAY_BACKGROUND, MAY_CACHE, MAY_CAUSTICS, MAY_COVERAGE, MAY_DEBUG, MAY_DIRECTIONAL,
-    MAY_DISPERSION, MAY_EMISSIVE, MAY_FIRST_LIGHTS, MAY_FROST, MAY_INTERIORS, MAY_LAYERS,
-    MAY_LOCAL_LIGHTS, MAY_PARTICLES, MAY_PHOTON, MAY_PROXIES, MAY_REFERENCE, MAY_SCATTERING,
-    MAY_SUBSURFACE, MAY_UPDATE, MAY_VIEW, MAY_WALK,
+    MAY_ANISOTROPY, MAY_BACKGROUND, MAY_CACHE, MAY_CAUSTICS, MAY_COVERAGE, MAY_DEBUG,
+    MAY_DIRECTIONAL, MAY_DISPERSION, MAY_EMISSIVE, MAY_FIRST_LIGHTS, MAY_FROST, MAY_INTERIORS,
+    MAY_LAYERS, MAY_LOCAL_LIGHTS, MAY_PARTICLES, MAY_PHOTON, MAY_PROXIES, MAY_REFERENCE,
+    MAY_SCATTERING, MAY_SUBSURFACE, MAY_UPDATE, MAY_VIEW, MAY_WALK,
 };
 use orr_lighting::{
     DofBackgroundPass, LightReuse, LightingDebugView, ReferenceSettings, ThinLens, ViewLighting,
@@ -18,10 +18,10 @@ use orr_pack::material::Hair;
 use orr_scene::Light;
 use orr_scene::SceneFeatures;
 use tests::lighting::bed::{
-    Analytic, Bed, EXTENT, FLOOR, FrostGuide, GLOSSY_FLOOR, Gate, Item, MIRROR, NEAR,
-    OBJECT_NORMAL_FLOOR, Paths, SKY, SUN, Spec, StrandRow, WATER_BOX, WEIGHTED_FLOOR, assert_gate,
-    cubes_spec, glass_scene, light_bed, particle_bed, plume_bed, point_bed, producer_slab_bed,
-    reference, shaped_bed, slab_spec, splat_bed, unshadowed_bed,
+    Analytic, BRUSHED_FLOOR, Bed, EXTENT, FLOOR, FrostGuide, GLOSSY_FLOOR, Gate, Item, MIRROR,
+    NEAR, OBJECT_NORMAL_FLOOR, Paths, SKY, SUN, Spec, StrandRow, WATER_BOX, WEIGHTED_FLOOR,
+    assert_gate, cubes_spec, glass_scene, light_bed, particle_bed, plume_bed, point_bed,
+    producer_slab_bed, reference, shaped_bed, slab_spec, splat_bed, unshadowed_bed,
 };
 use tests::lighting::{assert_clean, texture, upload};
 
@@ -402,6 +402,22 @@ fn gates() -> Vec<Row> {
             real_time,
         ),
         row(
+            "brushed metal",
+            &[view | u128::from(MAY_ANISOTROPY)],
+            || {
+                Bed::with(Spec {
+                    copies: vec![Item {
+                        model: BRUSHED_FLOOR,
+                        linear: Mat3::IDENTITY,
+                        at: Vec3::ZERO,
+                    }],
+                    ..Analytic::SunAndGround.spec()
+                })
+            },
+            dim,
+            real_time,
+        ),
+        row(
             "the caustics of the reference's photon map alone",
             &[
                 view | u128::from(MAY_REFERENCE | MAY_DEBUG | MAY_CAUSTICS),
@@ -468,8 +484,8 @@ fn specialized_pipelines_launch_the_paths_the_general_one_does_through_producer_
     gate_rows(20..27);
 }
 
-/// As above, from light reuse's first lights, under sparse paths, on strands of hair, in a debug
-/// view of the caustics, and in any row past them.
+/// As above, from light reuse's first lights, under sparse paths, on strands of hair, on brushed
+/// metal, in a debug view of the caustics, and in any row past them.
 #[test]
 fn specialized_pipelines_launch_the_paths_the_general_one_does_under_sparse_paths() {
     gate_rows(27..gates().len());

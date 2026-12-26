@@ -50,10 +50,10 @@ use crate::shaders::{
     restir::{RESTIR_DROPS_BLOCKED, RESTIR_HISTORY, RESTIR_MAX_NEIGHBORS},
 };
 use crate::specialize::{
-    MAY_ALL, MAY_BACKGROUND, MAY_CACHE, MAY_CAUSTICS, MAY_COAT, MAY_COVERAGE, MAY_DEBUG,
-    MAY_DIRECTIONAL, MAY_DISPERSION, MAY_EMISSIVE, MAY_FILM, MAY_FIRST_LIGHTS, MAY_FROST,
-    MAY_FROXELS, MAY_FUZZ, MAY_INTERIORS, MAY_LAYERS, MAY_LOCAL, MAY_LOCAL_LIGHTS, MAY_MEDIUM,
-    MAY_PARTICLES, MAY_PHOTON, MAY_PROXIES, MAY_REFERENCE, MAY_SCATTERING, MAY_SMOKE,
+    MAY_ALL, MAY_ANISOTROPY, MAY_BACKGROUND, MAY_CACHE, MAY_CAUSTICS, MAY_COAT, MAY_COVERAGE,
+    MAY_DEBUG, MAY_DIRECTIONAL, MAY_DISPERSION, MAY_EMISSIVE, MAY_FILM, MAY_FIRST_LIGHTS,
+    MAY_FROST, MAY_FROXELS, MAY_FUZZ, MAY_INTERIORS, MAY_LAYERS, MAY_LOCAL, MAY_LOCAL_LIGHTS,
+    MAY_MEDIUM, MAY_PARTICLES, MAY_PHOTON, MAY_PROXIES, MAY_REFERENCE, MAY_SCATTERING, MAY_SMOKE,
     MAY_SPARSE_PATHS, MAY_STAGES, MAY_SUBSURFACE, MAY_UPDATE, MAY_VIEW, MAY_WALK, may_manifolds,
     scene_bit, scene_words, splits_bounce,
 };
@@ -1644,6 +1644,7 @@ fn scene_may(features: SceneFeatures) -> u128 {
         | bit(features.contains(SceneFeatures::FUZZ), MAY_FUZZ)
         | bit(features.contains(SceneFeatures::THIN_FILM), MAY_FILM)
         | bit(features.contains(SceneFeatures::SUBSURFACE), MAY_SUBSURFACE)
+        | bit(features.contains(SceneFeatures::ANISOTROPY), MAY_ANISOTROPY)
         | bit(features.contains(SceneFeatures::LAYERS), MAY_LAYERS)
         | bit(features.contains(SceneFeatures::COVERAGE), MAY_COVERAGE)
         | bit(features.contains(SceneFeatures::PARTICLES), MAY_PARTICLES)
@@ -1763,6 +1764,7 @@ fn support_may(
         | MAY_FUZZ
         | MAY_FILM
         | MAY_SUBSURFACE
+        | MAY_ANISOTROPY
         | MAY_LAYERS
         | MAY_COVERAGE
         | MAY_PARTICLES

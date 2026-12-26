@@ -89,6 +89,8 @@ static const uint path_may = 0xffffffffu;
 [Host] public static const uint MAY_DIRECTIONAL = 1 << 23;
 /// A surface may emit.
 [Host] public static const uint MAY_EMISSIVE = 1 << 24;
+/// A surface's specular lobe or coat may be anisotropic (`SceneFeatures::ANISOTROPY`).
+[Host] public static const uint MAY_ANISOTROPY = 1 << 25;
 /// The surface a stage of a ray tracing pipeline shades may emit: a hit shader made for materials
 /// that can, and the first vertex's wherever a surface of the scene can.
 [Host] public static const uint MAY_EMITTER = 1 << 26;

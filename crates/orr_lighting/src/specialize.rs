@@ -28,6 +28,7 @@ pub(crate) const MAY_COAT: u128 = specialize::MAY_COAT as u128;
 pub(crate) const MAY_FUZZ: u128 = specialize::MAY_FUZZ as u128;
 pub(crate) const MAY_FILM: u128 = specialize::MAY_FILM as u128;
 pub(crate) const MAY_SUBSURFACE: u128 = specialize::MAY_SUBSURFACE as u128;
+pub(crate) const MAY_ANISOTROPY: u128 = specialize::MAY_ANISOTROPY as u128;
 /// The lobes a plain surface lacks.
 pub(crate) const MAY_LOBES: u128 = specialize::MAY_LOBES as u128;
 pub(crate) const MAY_INTERIORS: u128 = specialize::MAY_INTERIORS as u128;

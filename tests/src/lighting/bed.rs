@@ -403,6 +403,8 @@ pub const BUMPY_FLOOR: &str = "bumpy floor";
 /// blurred reflection that next-event estimation and BSDF rays both find.
 pub const GLOSSY_FLOOR: &str = "glossy floor";
 pub const GLOSSY_ROUGHNESS: f32 = 0.25;
+/// The floor as a white metal brushed along its tangent, of roughness 0.4.
+pub const BRUSHED_FLOOR: &str = "brushed floor";
 /// A 6 m square of 48 x 48 emitting tiles facing -y around its origin, each a fifth of its
 /// cell's side: a sparse field with clusters enough for its cooked set to hold a tree.
 pub const EMITTER_FIELD: &str = "emitter field";
@@ -1312,6 +1314,13 @@ fn cook() -> Arc<[u8]> {
         specular_roughness: GLOSSY_ROUGHNESS,
         ..smooth
     };
+    let brushed = Material {
+        base_color: [1.0; 3],
+        metalness: 1.0,
+        specular_roughness: 0.4,
+        specular_anisotropy: 0.9,
+        ..Material::default()
+    };
     let mut bumpy = floor;
     bumpy.textures[slot::NORMAL].texture = AssetId::from_name("bumps");
     let panel = Material {
@@ -1771,6 +1780,11 @@ fn cook() -> Arc<[u8]> {
                     GLOSSY_FLOOR,
                     mesh(|b| b.quad(0, square(5.0, 0.0), y, 8)),
                     vec![glossy],
+                ),
+                model(
+                    BRUSHED_FLOOR,
+                    mesh(|b| b.quad(0, square(5.0, 0.0), y, 8)),
+                    vec![brushed],
                 ),
                 model(
                     BUMPY_FLOOR,

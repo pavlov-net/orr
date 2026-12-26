@@ -36,6 +36,7 @@ macro_rules! bits {
 }
 
 pub const BITS: &[GateBit] = bits![
+    path_may::MAY_ANISOTROPY,
     path_may::MAY_BACKGROUND => "background paths serve real-time depth of field, which has no real-time gate yet",
     path_may::MAY_CACHE,
     path_may::MAY_CAUSTICS,

@@ -179,6 +179,8 @@ impl SceneFeatures {
     pub const OBJECT_NORMALS: Self = Self(1 << 55);
     /// The scene holds a field of Gaussian splats.
     pub const SPLATS: Self = Self(1 << 56);
+    /// A material's specular lobe or coat is anisotropic.
+    pub const ANISOTROPY: Self = Self(1 << 57);
     /// What a mesh keeps from the material it was built with, whatever the record holds now:
     /// once a record has shown one of these, the table keeps it.
     const BUILT: Self = Self(Self::LAYERS.0 | Self::COVERAGE.0);
@@ -290,6 +292,9 @@ impl SceneFeatures {
         // Light sampling reads the record's emission even where a linked surface shades
         // every hit itself. The coat and fuzz belong to the same side as the sample.
         let emissive = lobe(l::EMISSION) || m.flags & f::EMISSIVE != 0;
+        // A linked type that declares a coat may turn any coat anisotropic.
+        let anisotropic =
+            lobe(l::ANISOTROPY) || lobe(l::COAT) && (linked || m.coat_anisotropy > 0.0);
         let mut out = Self::NONE;
         for (on, bit) in [
             (walks, Self::WALKING),
@@ -299,6 +304,7 @@ impl SceneFeatures {
             (lobe(l::COAT), Self::COAT),
             (lobe(l::FUZZ), Self::FUZZ),
             (lobe(l::THIN_FILM), Self::THIN_FILM),
+            (anisotropic, Self::ANISOTROPY),
             (lobe(l::SUBSURFACE), Self::SUBSURFACE),
             (m.flags & (f::DIELECTRIC | f::PRESENCE) != 0, Self::LAYERS),
             (
