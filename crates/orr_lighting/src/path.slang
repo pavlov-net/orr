@@ -92,11 +92,6 @@ static const uint DIELECTRIC_LINKED_MEDIUM = 1 << 4;
 // and every other pixel's path may end where its first bounce ray meets a surface whose world cache
 // cell holds premultiplied light (`sparse_end`).
 [Host] public static const uint CACHE_SPARSE = 1 << 1;
-// Under sparse paths, a vertex also adds to the SPARSE_UP_LEVELS cells above its own, which an
-// early end whose own cell holds no light reads instead, as ORCA reads the smallest of its
-// multi-scale voxels that holds light. An update root keeps this flag where it drops the other.
-[Host] public static const uint CACHE_SPARSE_UP = 1 << 2;
-public static const uint SPARSE_UP_LEVELS = 2;
 // Under sparse paths, the roughness from which a bounce ray that left a specular lobe ends early
 // wherever its cell holds light, once it is longer than the cell's diagonal. A smoother lobe's ray,
 // where its footprint is narrower than the cell, goes on more often the smoother the lobe, at a
@@ -1228,7 +1223,7 @@ public float3 interior_ambient(PathRoot r, float3 p, float3 dir, inout Sampler r
     {
         CacheCell cell = cache_cell(r.cache, r.scene, p, k == 0 ? dir : -dir, rng.next4().xyz, true);
         float3 cached;
-        if (cache_lookup(r.cache, cell.key, cached))
+        if (cache_lookup(r.cache, r.scene, cell, p, k == 0 ? dir : -dir, CACHE_ANY_EDGE, uint3(0), rng, cached))
             sum += cached;
     }
     return 0.5 * sum;
@@ -1309,16 +1304,14 @@ public struct CacheUpdate
         return true;
     }
 
-    // The path ended with `radiance`. Under sparse paths each sample adds to the SPARSE_UP_LEVELS
-    // cells above its own too (CACHE_SPARSE_UP).
+    // The path ended with `radiance`.
     [mutating]
     void finish(PathRoot r, float3 radiance)
     {
-        uint up = cache_up_levels(r);
         for (uint i = 0; i < count; i++)
         {
             float3 sample = (radiance - before[i]) * scale[i];
-            cache_add_up(r.cache, r.scene, keys[i], carry[i], up, r.frame, sample, unpack_rgb9e5(albedo[i]));
+            cache_add_up(r.cache, r.scene, keys[i], carry[i], r.frame, sample, unpack_rgb9e5(albedo[i]));
         }
     }
 }
@@ -1496,12 +1489,6 @@ public bool sparse_paths(PathRoot r)
     return may2(MAY2_SPARSE_PATHS) && (r.cache_flags & CACHE_SPARSE) != 0;
 }
 
-// How many cells above a vertex's own the root's paths add its light to (CACHE_SPARSE_UP).
-public uint cache_up_levels(PathRoot r)
-{
-    return may2(MAY2_SPARSE_PATHS) && (r.cache_flags & CACHE_SPARSE_UP) != 0 ? SPARSE_UP_LEVELS : 0;
-}
-
 // The columns and rows of the root's blocks (`PathRoot.block`) across the G-buffer.
 public uint2 path_blocks(PathRoot r)
 {
@@ -1572,7 +1559,7 @@ public void first_vertex_view<S : ISurfaces>(PathRoot r, uint2 pixel, inout Samp
     {
         CacheCell cell = cache_cell(r.cache, r.scene, x1.surface.position, cache_normal(x1.surface), rng.next4().xyz, true);
         float3 cached;
-        bool found = cache_lookup(r.cache, cell.key, cached);
+        bool found = cache_lookup(r.cache, r.scene, cell, x1.surface.position, cache_normal(x1.surface), CACHE_ANY_EDGE, uint3(0), rng, cached);
         if (r.mode == PATH_CACHE)
         {
             LobeAlbedo albedo = shades_hair(x1.surface) ? strand_bsdf(r.scene, x1).albedo() : vertex_bsdf(x1, x1.surface.bsdf).albedo();

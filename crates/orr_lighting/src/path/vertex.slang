@@ -111,9 +111,10 @@ bool sparse_feed_set(uint4* feed)
 // Whether the view path in `slot`, whose flags are `flags`, may end in the cache's cell
 // `key` at its `opaque`th opaque vertex under sparse paths, as `last` says at the last its root lets
 // it take. A block's full path goes on past its first bounce, as ORCA's sparse paths do, and like an
-// update path no path ends in the cell it last fed, nor in one above it.
-bool sparse_may_end(PathRoot r, uint slot, uint flags, uint opaque, bool last, uint2 key)
+// update path no path ends in the cell it last fed, `fed`, nor in one above it (`cache_key_over`).
+bool sparse_may_end(PathRoot r, uint slot, uint flags, uint opaque, bool last, uint2 key, out uint3 fed)
 {
+    fed = uint3(0);
     uint4* feed = sparse_feed_words(r, slot, 1, full_launch(r));
     if ((flags & HOT_ARRIVED) != 0)
     {
@@ -121,17 +122,20 @@ bool sparse_may_end(PathRoot r, uint slot, uint flags, uint opaque, bool last, u
         if (!full_launch(r))
             return true;
         // The last vertex it fed: one that scattered too little to weigh light by fed none.
-        uint fed = min(opaque - 1, SPARSE_FEEDS);
-        while (fed > 1 && !sparse_feed_set(sparse_feed_words(r, slot, fed, true)))
-            fed--;
+        uint at = min(opaque - 1, SPARSE_FEEDS);
+        while (at > 1 && !sparse_feed_set(sparse_feed_words(r, slot, at, true)))
+            at--;
         // The first one's cell is yet to be found (SPARSE_FEED_GBUFFER). Only at its last bounce may
         // the path end in what may be that cell: it would lose the light there otherwise.
-        if (fed <= 1)
+        if (at <= 1)
             return last;
-        feed = sparse_feed_words(r, slot, fed, true);
+        feed = sparse_feed_words(r, slot, at, true);
     }
     uint w = load_coherent(feed + 1).w;
-    return (w & SPARSE_FEED_SET) == 0 || !cache_key_over(key, load_coherent(feed).xy, w >> SPARSE_FEED_CARRY_SHIFT, cache_up_levels(r));
+    if ((w & SPARSE_FEED_SET) == 0)
+        return true;
+    fed = uint3(load_coherent(feed).xy, w >> SPARSE_FEED_CARRY_SHIFT);
+    return !cache_key_over(key, fed);
 }
 
 // The cold words of the slice's `slot`th path, where the scene may hold a layer or an interior.
@@ -1346,11 +1350,12 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         // Whether the path goes on where those of its block's other pixels, which feed no cell, end.
         bool alone = false;
         bool ends;
+        uint3 fed = uint3(0);
         if (update)
         {
             // An update path also skips the cell it last added to, whose light would feed on itself.
-            uint4 fed = load_coherent(path_record(r, slot) + UPDATE_CELL_AT);
-            ends = scattered >= 2 && (last || (apart && cache_takes(b))) && !cache_key_over(cell.key, fed.xy, fed.z, cache_up_levels(r));
+            fed = load_coherent(path_record(r, slot) + UPDATE_CELL_AT).xyz;
+            ends = scattered >= 2 && (last || (apart && cache_takes(b))) && !cache_key_over(cell.key, fed);
         }
         else
         {
@@ -1359,12 +1364,15 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             ends = last || (!walks && (was_diffuse || cone.x > cell.size) && apart && cache_takes(b));
             if (FIRST != 1 && ends && sparse_paths(r))
             {
-                ends = sparse_may_end(r, slot, flags, opaque, last, cell.key);
+                ends = sparse_may_end(r, slot, flags, opaque, last, cell.key, fed);
                 alone = !ends && walks_for_block(r);
             }
         }
+        // The larger cells above it stand in for an unsettled one only where the ray is longer than
+        // their diagonal too.
+        float reach = last ? CACHE_ANY_EDGE : t / CACHE_MIN_RAY_CELLS;
         float3 cached;
-        if ((ends || alone) && cache_lookup(r.cache, cell.key, cached))
+        if ((ends || alone) && cache_lookup(r.cache, r.scene, cell, g.position, cache_normal(g), reach, fed, rng, cached))
         {
             if (alone)
                 walk_alone(r, slot);

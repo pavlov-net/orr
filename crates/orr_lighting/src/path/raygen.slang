@@ -1870,7 +1870,7 @@ void sparse_feeds(PathWords at)
 // vertex's bounce ray, at an opaque, lit triangle whose shader would add nothing but what the cell
 // holds, where the ray left a diffuse lobe, its footprint outgrew the cell, or its lobe is rough
 // (SPARSE_ROUGHNESS) and it long enough for the pixel's draw. Where neither the cell nor the
-// SPARSE_UP_LEVELS cells above it hold light the hit runs its shader, and the path feeds those
+// CACHE_UP_LEVELS cells above it hold light the hit runs its shader, and the path feeds those
 // cells (`sparse_feed`), as a block's full path does at every opaque vertex; it doesn't where it
 // leaves manifold walks to those (LIGHT_WALKS_APART), as it gathers none of their light. A full path
 // that takes that light for its block goes on where another pixel's would end, for its own pixel
@@ -1933,7 +1933,7 @@ bool sparse_end(PathRoot r, uint slot, uint2 pixel, bool feedback, PathWords at,
     bool found = cache_read_premultiplied(r.cache, cell.key, cached);
     // Each coarser cell's lookup jitters across its own voxel with a draw of its own, as ORCA
     // dithers each scale's lookup anew.
-    for (uint k = 1; k <= SPARSE_UP_LEVELS && !found; k++)
+    for (uint k = 1; k <= CACHE_UP_LEVELS && !found; k++)
     {
         CacheCell above;
         if (!cache_cell_up(r.cache, r.scene, cell, position, n, k, rng.next2(), above))
@@ -2006,7 +2006,7 @@ void sparse_feed(PathRoot r, uint2 pixel, uint4* record, float3 radiance)
             carry = cell.carry;
         }
         // The cells above it too, as update paths add to them.
-        cache_add_up(r.cache, r.scene, key, carry, cache_up_levels(r), r.frame, sample, unpack_rgb9e5(a.z));
+        cache_add_up(r.cache, r.scene, key, carry, r.frame, sample, unpack_rgb9e5(a.z));
     }
 }
 

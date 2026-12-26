@@ -65,7 +65,8 @@ impl Default for SceneLightingSettings {
 pub struct WorldCacheSettings {
     /// 3 to [`crate::MAX_CAPACITY_LOG2`].
     pub capacity_log2: u32,
-    /// Base voxel size as a power of two, meters.
+    /// Base voxel size as a power of two, meters. Light that varies within a voxel, such as the
+    /// bright band a lamp near a wall casts on it, reaches what it bounces to as the voxel's mean.
     pub base_cell_log2: i32,
     /// The level of a point is $\log_2$ of its distance to the nearest focus over this, in m.
     pub lod_scale: f32,
@@ -82,8 +83,8 @@ impl Default for WorldCacheSettings {
     fn default() -> Self {
         Self {
             capacity_log2: 22,
-            base_cell_log2: -3,
-            lod_scale: 15.0,
+            base_cell_log2: -5,
+            lod_scale: 3.75,
             cell_lifetime: 10,
             max_temporal_samples: 32.0,
             update_block: 4,

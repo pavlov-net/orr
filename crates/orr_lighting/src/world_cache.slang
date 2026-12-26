@@ -2,7 +2,9 @@
 // radiance over the hemisphere of its normal bucket, as E / pi: the light a surface of
 // albedo 1 there scatters, so surfaces of every material in a cell share it. Update paths
 // add samples to cells; the scene pass blends each frame's samples into the resolved value
-// and evicts cells left without samples; path vertices read resolved cells to end paths.
+// and evicts cells left without samples; path vertices read resolved cells to end paths. Each
+// sample also reaches the two cells above its own, twice and four times as large, which stand in
+// for a cell that has too few samples yet.
 //
 // Cells sit on absolute voxel coordinates: per level j the voxel edge is
 // 2^(base_cell_log2 + j) m, and a coordinate is the render origin's cell scaled to voxels
@@ -54,6 +56,13 @@ static const float CACHE_FIREFLY_RATIO = 256.0;
 
 // Samples of history a responsive cell keeps, and the least any cell keeps.
 public static const float CACHE_RESPONSIVE_SAMPLES = 8.0;
+// How many cells above its own a sample also adds to (`cache_add_up`), which a lookup reads where
+// its own cell has yet to settle, as ORCA reads the smallest of its multi-scale voxels that holds
+// light.
+public static const uint CACHE_UP_LEVELS = 2;
+static const uint CACHE_UP_STREAM = 0x5F356495;
+// The `reach` of a lookup that takes a cell of any size.
+public static const float CACHE_ANY_EDGE = 1e30;
 // The parts of one sample that a cell's count adds up (`cache_add`).
 public static const uint CACHE_SAMPLE_PARTS = 4;
 
@@ -224,13 +233,13 @@ public uint2 cache_key_up(uint2 key, uint carry, uint up)
     return pack_cache_key(v >> up, level + up, bucket);
 }
 
-// Whether `key` names the cell `fed` names, whose key left out the bits `carry`, or one of the `up`
-// (at most 2) cells above it: those `cache_add_up` adds to.
-public bool cache_key_over(uint2 key, uint2 fed, uint carry, uint up)
+// Whether `key` names the cell whose key is `fed.xy` and whose key left out the bits `fed.z`, or one
+// of the CACHE_UP_LEVELS cells above it: those `cache_add_up` adds to. False where `fed` is 0.
+public bool cache_key_over(uint2 key, uint3 fed)
 {
     uint level = (key.y >> (CACHE_LEVEL_SHIFT - 32)) & CACHE_MAX_LEVEL;
     uint levels = level - ((fed.y >> (CACHE_LEVEL_SHIFT - 32)) & CACHE_MAX_LEVEL);
-    return levels <= up && all(key == cache_key_up(fed, carry, levels));
+    return levels <= CACHE_UP_LEVELS && all(key == cache_key_up(fed.xy, fed.z, levels));
 }
 
 // Levels above 0 a scene's cache uses: voxels grow to the cell edge.
@@ -507,18 +516,18 @@ public bool cache_add(WorldCacheGpu* c, uint2 key, float3 sample, float3 albedo,
     return settled;
 }
 
-// `cache_add` to `key`'s cell and the `up` (at most 2) cells above it (`cache_key_up`, with the
+// `cache_add` to `key`'s cell and the CACHE_UP_LEVELS cells above it (`cache_key_up`, with the
 // key's `carry`) that lie within the scene's top level. Lookups read those above only where a cell
-// holds no light yet, so a settled cell's samples reach them in one of each CACHE_SAMPLE_PARTS
+// has yet to settle, so a settled cell's samples reach them in one of each CACHE_SAMPLE_PARTS
 // frames, whole. Those of a new cell, or of one whose light changes, always do, each as one part, so
 // neither kind of cell counts for more above. The cell's turn is drawn anew each time around, since
 // full and update paths take their blocks' pixels in turn too. Three sites, written out: one site in
 // a loop slowed Metal's view paths by 2.6 ms of 152 on the lakeshore bench, though the code is
 // smaller.
-public void cache_add_up(WorldCacheGpu* c, SceneRoot* s, uint2 key, uint carry, uint up, uint frame, float3 sample, float3 albedo)
+public void cache_add_up(WorldCacheGpu* c, SceneRoot* s, uint2 key, uint carry, uint frame, float3 sample, float3 albedo)
 {
     uint level = (key.y >> (CACHE_LEVEL_SHIFT - 32)) & CACHE_MAX_LEVEL;
-    uint levels = min(up, cache_max_level(c, s) - min(level, cache_max_level(c, s)));
+    uint levels = min(CACHE_UP_LEVELS, cache_max_level(c, s) - min(level, cache_max_level(c, s)));
     bool settled = cache_add(c, key, sample, albedo);
     if (settled && (pcg(key.x ^ pcg(key.y ^ pcg(frame / CACHE_SAMPLE_PARTS))) ^ frame) % CACHE_SAMPLE_PARTS != 0)
         levels = 0;
@@ -529,17 +538,46 @@ public void cache_add_up(WorldCacheGpu* c, SceneRoot* s, uint2 key, uint carry, 
         cache_add(c, cache_key_up(key, carry, 2), sample, albedo, parts);
 }
 
-// The resolved E / pi of `key`'s cell; false when the cell is absent or has no history yet.
-bool cache_read(WorldCacheGpu* c, uint2 key, out float3 radiance)
+// The resolved E / pi of `key`'s cell, 0 when the cell is absent or has no history yet. Returns its
+// history.
+float cache_read(WorldCacheGpu* c, uint2 key, out float3 radiance)
 {
-    radiance = float3(0.0);
     uint slot;
-    bool found = cache_find(c, key, slot);
-    uint2 r = found ? c.resolved[slot] : uint2(0);
-    found = found && cache_history(r) > 0;
-    if (found)
-        radiance = cache_radiance(r);
-    return found;
+    uint2 r = cache_find(c, key, slot) ? c.resolved[slot] : uint2(0);
+    float history = cache_history(r);
+    radiance = history > 0.0 ? cache_radiance(r) : float3(0.0);
+    return history;
+}
+
+// The resolved E / pi at render-space `p` with normal `n`, whose cell is `cell`: the cell's where it
+// holds CACHE_RESPONSIVE_SAMPLES of history, and else that of the finest of the CACHE_UP_LEVELS cells
+// above it that does, or of whichever of them holds the most. A small cell takes few samples, and
+// its mean of too few is noise that every path ending there shares. Only a cell's count of samples
+// picks it, never its light, so the choice doesn't bias the light. A cell above is read only up to
+// edges of `reach` m, and never where `fed`, the cell a path last added to (`cache_key_over`), adds
+// to it too. `cell` becomes the cell read; false when none holds any history.
+bool cache_read_up(WorldCacheGpu* c, SceneRoot* s, inout CacheCell cell, float3 p, float3 n, float reach, uint3 fed, Sampler rng, out float3 radiance)
+{
+    // Each lookup above jitters across its own voxel, with draws that take none of the caller's.
+    Sampler jitter = rng;
+    jitter.seed ^= CACHE_UP_STREAM;
+    CacheCell own = cell;
+    float history = cache_read(c, own.key, radiance);
+    for (uint k = 1; k <= CACHE_UP_LEVELS && history < CACHE_RESPONSIVE_SAMPLES; k++)
+    {
+        CacheCell above;
+        if (!cache_cell_up(c, s, own, p, n, k, jitter.next2(), above) || above.size > reach || cache_key_over(above.key, fed))
+            break;
+        float3 wider;
+        float samples = cache_read(c, above.key, wider);
+        if (samples > history)
+        {
+            history = samples;
+            radiance = wider;
+            cell = above;
+        }
+    }
+    return history > 0.0;
 }
 
 // The resolved premultiplied light of `key`'s cell; false when the cache keeps none, or the cell is
@@ -567,10 +605,10 @@ public bool cache_read_premultiplied(WorldCacheGpu* c, uint2 key, out float3 rad
     return false;
 }
 
-// `cache_read` by a path that may end there, counted as one query.
-public bool cache_lookup(WorldCacheGpu* c, uint2 key, out float3 radiance)
+// `cache_read_up` by a path that may end there, counted as one query.
+public bool cache_lookup(WorldCacheGpu* c, SceneRoot* s, inout CacheCell cell, float3 p, float3 n, float reach, uint3 fed, Sampler rng, out float3 radiance)
 {
-    bool found = cache_read(c, key, radiance);
+    bool found = cache_read_up(c, s, cell, p, n, reach, fed, rng, radiance);
     count_add(c.counters + COUNT_QUERIES, true);
     count_add(c.counters + COUNT_HITS, found);
     return found;
@@ -610,7 +648,7 @@ float3 world_cache_irradiance(WorldCacheGpu* c, SceneRoot* s, float3 position, f
 {
     CacheCell cell = cache_cell(c, s, position, normal, rng.next4().xyz, true);
     float3 radiance;
-    cache_read(c, cell.key, radiance);
+    cache_read_up(c, s, cell, position, normal, CACHE_ANY_EDGE, uint3(0), rng, radiance);
     return radiance * PI;
 }
 
