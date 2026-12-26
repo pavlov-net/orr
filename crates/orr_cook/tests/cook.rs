@@ -20,6 +20,7 @@ mod cook {
     mod spec_images;
     mod spec_materialx;
     mod spec_usd;
+    mod splats;
     mod texture;
     mod usd_import;
     mod volume;

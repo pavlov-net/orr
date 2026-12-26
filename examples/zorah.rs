@@ -269,6 +269,7 @@ fn place_partitions(w: &mut SceneWriter<'_>, layout: &Layout, options: &Options)
                 rt_range: f32::INFINITY,
                 animation_range: 0.0,
                 user_tag: 0,
+                splat_nits: 200.0,
             })
             .expect("partition");
         let ids = w.partition_lights(id).expect("the partition's lights");

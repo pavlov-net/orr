@@ -56,6 +56,10 @@ orr_cook::cook(&manifest, &CookOptions::default()).expect("cook assets");
   `BasisCurves`, which each model holds as its groom). UsdPhysics rigid bodies,
   colliders, and joints cook to [`PhysicsInfo`](/rust/orr_pack/physics/) entries, which
   [`orr_jolt`](/rust/orr_jolt/) simulates with Jolt.
+
+  glTF and USD files can also hold captures as [Gaussian splats](/guides/scenes/#gaussian-splats),
+  glTF's as `KHR_gaussian_splatting` and USD's as `ParticleField3DGaussianSplat`. orr_cook doesn't read
+  the `.ply` files that captures often come in, so convert them first, with `gltfpack` for example.
 - `Source::Texture { path, settings }`: PNG, JPEG, WebP, Radiance HDR, OpenEXR, KTX2, or DDS
   (including environment maps).
 - `Source::MaterialX { path, material, textures }`: `.mtlx` materials.

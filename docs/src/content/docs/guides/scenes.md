@@ -160,13 +160,14 @@ for partition in 0..layout.partitions.len() {
         rt_range: f32::INFINITY,
         animation_range: 0.0,
         user_tag: 0,
+        splat_nits: 200.0,
     })
     .expect("add partition");
 }
 ```
 
-`add_partition` places all of the partition's instance pages, lights, decals, and domes in one
-call (and returns a [`PartitionId`](/rust/orr_scene/partitionid/) so you can inspect its lights via
+`add_partition` places all of the partition's instance pages, lights, decals, domes, and Gaussian
+splats in one call (and returns a [`PartitionId`](/rust/orr_scene/partitionid/) so you can inspect its lights via
 `w.partition_lights(id)` or remove it cleanly later).
 
 ### Hair and subdivision cages
@@ -202,17 +203,20 @@ resolution.
 ### Gaussian splats
 
 A [`SplatField`](/rust/orr_scene/splatfield/) holds a captured scene as
-[3D Gaussian splats](https://repo-sam.inria.fr/fungraph/3d-gaussian-splatting/). Build it once from
-your splats, then place it under a `ProducerId` with `set_splats`:
+[3D Gaussian splats](https://repo-sam.inria.fr/fungraph/3d-gaussian-splatting/). `add_partition`
+places the splats of a cooked glTF or USD scene with the rest of it, their white as bright as
+`PartitionRef::splat_nits` says. For splats your own code makes, build a field once, then place it
+under a `ProducerId` with `set_splats`:
 
 ```rust
-use orr::scene::{ProducerId, SplatField, SplatFieldDesc, SplatsDesc};
+use orr::pack::splats::Splats;
+use orr::scene::{ProducerId, SplatField, SplatsDesc};
 
-// `splats` has a `Splat` each, and `harmonics` its spherical harmonics past degree 0, if any.
-let field = SplatField::new(
-    renderer.device(),
-    &SplatFieldDesc { splats: &splats, harmonics: &harmonics, linear: false },
-)?;
+let mut splats = Splats::new(3, false); // spherical harmonics up to degree 3, sRGB colors
+for (splat, harmonics) in captured {
+    splats.push(&splat, &harmonics);
+}
+let field = SplatField::new(renderer.device(), &splats)?;
 
 // Once, inside a frame with `mut w = f.scene(scene)?`:
 w.set_splats(

@@ -6,6 +6,7 @@
 //! AOUSD core spec, and `spec_usdpreviewsurface.rst` (PS), all as OpenUSD's `release` branch has
 //! them.
 
+use crate::common::splats;
 use crate::common::tagged;
 use crate::common::tangent_quads;
 
@@ -9928,4 +9929,259 @@ fn only_physics_makes_a_physics_entry() {
         a.entries().iter().map(|e| e.id).collect::<Vec<_>>()
     });
     assert_eq!(off, none);
+}
+
+/// `usdVol/schema.usda` by clause: the splats a `ParticleField` holds.
+#[test]
+fn particle_fields_cook_as_their_schema_says() {
+    use orr_pack::splats::{Splat, Splats};
+    const SPLAT: &str = "ParticleField3DGaussianSplat";
+    const APPLIED: &str = r#"(prepend apiSchemas = ["ParticleFieldPositionAttributeAPI",
+"ParticleFieldKernelGaussianEllipsoidAPI"])"#;
+    const PLAIN: Splat = Splat {
+        position: [0.0; 3],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        scale: [1.0; 3],
+        opacity: 1.0,
+        color: [0.5; 3],
+    };
+    let two = |splat: Splat| {
+        let position = [1.0, 0.0, 0.0];
+        [splat, Splat { position, ..splat }]
+    };
+    let gray = two(PLAIN);
+    let red = two(Splat {
+        color: [0.5 + 0.282_094_79, 0.5, 0.5],
+        ..PLAIN
+    });
+    let positions = "point3f[] positions = [(0, 0, 0), (1, 0, 0)]";
+    let harmonics = "uniform int radiance:sphericalHarmonicsDegree = 0
+        float3[] radiance:sphericalHarmonicsCoefficients = [(1, 0, 0), (1, 0, 0)]";
+    let metadata = |space: &str| format!("{} (colorSpace = \"{space}\")", harmonics);
+    // By clause: the type, its metadata, its attributes, what cooks and whether it is linear, and
+    // what warns.
+    type Row<'a> = (
+        &'a str,
+        &'a str,
+        &'a str,
+        String,
+        Option<([Splat; 2], u32)>,
+        &'a str,
+    );
+    let rows: Vec<Row<'_>> = vec![
+        (
+            "defaults: no rotation, unit scale, opaque, gray of 0.5",
+            SPLAT,
+            "",
+            positions.into(),
+            Some((gray, 0)),
+            "",
+        ),
+        (
+            "half attributes hold the data where no float one does",
+            SPLAT,
+            "",
+            "point3h[] positionsh = [(0, 0, 0), (1, 0, 0)]
+            quath[] orientationsh = [(0, 0, 1, 0), (0, 0, 1, 0)]
+            half3[] scalesh = [(1, 2, 0.5), (1, 2, 0.5)]
+            half[] opacitiesh = [0.5, 0.5]
+            uniform int radiance:sphericalHarmonicsDegree = 0
+            half3[] radiance:sphericalHarmonicsCoefficientsh = [(1, 0, 0), (1, 0, 0)]"
+                .into(),
+            Some((
+                two(Splat {
+                    rotation: [0.0, 1.0, 0.0, 0.0],
+                    scale: [1.0, 2.0, 0.5],
+                    opacity: 0.5,
+                    ..red[0]
+                }),
+                0,
+            )),
+            "",
+        ),
+        (
+            "consumers should prefer the float version; data that is too long is truncated",
+            SPLAT,
+            "",
+            format!(
+                "{positions}
+            point3h[] positionsh = [(7, 7, 7)]
+            float[] opacities = [0.5, 0.5, 0.25]
+            half[] opacitiesh = [1, 1]"
+            ),
+            Some((
+                two(Splat {
+                    opacity: 0.5,
+                    ..PLAIN
+                }),
+                0,
+            )),
+            "",
+        ),
+        (
+            "data that is too short is ignored; the degree is 3 where unauthored",
+            SPLAT,
+            "",
+            format!(
+                "{positions}
+            float3[] radiance:sphericalHarmonicsCoefficients = [(1, 0, 0), (1, 0, 0)]"
+            ),
+            Some((gray, 0)),
+            "2 elements where the splats need 32",
+        ),
+        (
+            "colors without a color space are sRGB",
+            SPLAT,
+            "",
+            format!("{positions}\n{harmonics}"),
+            Some((red, 0)),
+            "",
+        ),
+        (
+            "colorSpace metadata",
+            SPLAT,
+            "",
+            format!("{positions}\n{}", metadata("lin_rec709_scene")),
+            Some((red, 1)),
+            "",
+        ),
+        (
+            "UsdColorSpaceAPI",
+            SPLAT,
+            r#"(prepend apiSchemas = ["ColorSpaceAPI"])"#,
+            format!(
+                "uniform token colorSpace:name = \"lin_rec709_scene\"\n{positions}\n{harmonics}"
+            ),
+            Some((red, 1)),
+            "",
+        ),
+        (
+            "a space the splats can't state",
+            SPLAT,
+            "",
+            format!("{positions}\n{}", metadata("lin_ap1_scene")),
+            None,
+            "color space lin_ap1_scene",
+        ),
+        (
+            "ParticleField: a concrete type that schemas are applied to",
+            "ParticleField",
+            APPLIED,
+            positions.into(),
+            Some((gray, 0)),
+            "",
+        ),
+        (
+            "ParticleFieldKernelGaussianSurfletAPI is another kernel",
+            "ParticleField",
+            r#"(prepend apiSchemas = ["ParticleFieldPositionAttributeAPI",
+"ParticleFieldKernelGaussianSurfletAPI"])"#,
+            positions.into(),
+            None,
+            "are not cooked without",
+        ),
+        (
+            "no positions: no particles",
+            SPLAT,
+            "",
+            "float[] opacities = [1]".into(),
+            None,
+            "",
+        ),
+    ];
+    for (i, (clause, ty, schemas, attributes, want, warning)) in rows.into_iter().enumerate() {
+        let body = format!(
+            "def {ty} \"F\" {schemas} {{\n{attributes}\n}}\ndef Mesh \"M\" {{ {TRIANGLE} }}"
+        );
+        let d = dir(&format!("particles-{i}"));
+        let (a, warnings) = cook_and_warn(&d, HEAD, &body, UsdSettings::default())
+            .unwrap_or_else(|e| panic!("{clause}: {e}"));
+        match warning {
+            "" => assert!(warnings.is_empty(), "{clause}: {warnings:?}"),
+            what => assert!(
+                matches!(&warnings[..], [w] if w.contains(what)),
+                "{clause}: {warnings:?}"
+            ),
+        }
+        let want = want.map(|(splats, linear)| {
+            let mut out = Splats::new(0, linear == 1);
+            splats.iter().for_each(|s| out.push(s, &[]));
+            splats::Field::from(out)
+        });
+        assert_eq!(splats::field(&a, "u", "/F"), want, "{clause}");
+    }
+}
+
+/// Every copy of a field is placed: where its prim stands in the scene, once per instance of a
+/// prototype that holds it, and not where it isn't drawn.
+#[test]
+fn prims_and_instances_place_splats() {
+    let field = |name: &str, x: f32, more: &str| {
+        format!(
+            r#"def ParticleField3DGaussianSplat "{name}" {{
+            point3f[] positions = [(0, 0, 0)]
+            {more}
+            double3 xformOp:translate = ({x}, 0, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }}"#
+        )
+    };
+    let body = format!(
+        r#"{}
+{}
+{}
+def PointInstancer "I" {{
+    rel prototypes = </I/P>
+    int[] protoIndices = [0, 0]
+    point3f[] positions = [(0, 1, 0), (0, 2, 0)]
+    def Xform "P" {{
+        {}
+    }}
+}}"#,
+        field("A", 3.0, ""),
+        field("Other", 1.0, ""),
+        field("Hidden", 4.0, r#"token visibility = "invisible""#),
+        field("B", 5.0, ""),
+    );
+    let placed = |a: &Archive| -> Vec<_> {
+        let placed = splats::placed(a, "u");
+        let copies = placed.iter().map(|p| (p.field, p.position.to_array()));
+        copies.collect()
+    };
+    let id = |path| AssetId::from_name(&orr_pack::names::splats("u", path));
+    let a = cook("placed-splats", &body);
+    let all = [
+        (id("/Other"), [1.0, 0.0, 0.0]),
+        (id("/A"), [3.0, 0.0, 0.0]),
+        (id("/I/P/B"), [5.0, 1.0, 0.0]),
+        (id("/I/P/B"), [5.0, 2.0, 0.0]),
+    ];
+    let mut found = placed(&a);
+    found.sort_by_key(|p| (p.1[0] as u32, p.1[1] as u32));
+    assert_eq!(found, all);
+    assert!(splats::field(&a, "u", "/Hidden").is_none());
+
+    // A selected prim may hold nothing but splats, and what no instancer places and no selected prim
+    // holds is left out, as meshes are.
+    let selected = UsdSettings {
+        models: vec![NodeSelect { node: "A".into() }],
+        ..UsdSettings::default()
+    };
+    let a = cook_at(&dir("selected-splats"), &body, selected).unwrap();
+    assert_eq!(placed(&a), all[1..]);
+
+    // Under a prim that grows from nothing, a field stands where the time read puts it: nowhere.
+    let grows = format!(
+        r#"def Xform "Grows" {{
+    double3 xformOp:scale.timeSamples = {{ 0: (0, 0, 0), 24: (1, 1, 1) }}
+    uniform token[] xformOpOrder = ["xformOp:scale"]
+    {body}
+}}"#
+    );
+    let grows = grows.replace("</I/P>", "</Grows/I/P>");
+    let a = cook(
+        "growing-splats",
+        &format!("{grows}\n{}", field("Still", 2.0, "")),
+    );
+    assert_eq!(placed(&a), [(id("/Still"), [2.0, 0.0, 0.0])]);
 }

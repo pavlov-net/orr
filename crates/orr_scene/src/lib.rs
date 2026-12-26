@@ -142,7 +142,9 @@ pub use medium_proxy::{MediumProxy, MediumProxyId, ProxyDensity, VolumeRef};
 pub use memory::{ClasPages, PoolFill, SceneMemory, WindowFill};
 pub use mount::{ClipRef, InstancePage, LoadState, MountId, PackSource, PageId, SkeletonRef};
 pub use neural::NeuralTextures;
-pub use partition::{Layout, Partition, PartitionId, PartitionLight, PartitionRef};
+pub use partition::{
+    Layout, Partition, PartitionId, PartitionLight, PartitionRef, PartitionSplats,
+};
 pub use pipelines::{MeshPipelineId, MeshStages, PipelineId, ReloadReport};
 pub use probe::{
     PixelProbe, PlanOutcome, ProbeSettings, ProbeTap, ProbeTile, ProbeView, UnitState, UnitStatus,
@@ -166,7 +168,7 @@ pub use shaders::pixel_probe::{ProbeGpu, ProbeTexture};
 pub use shaders::types::*;
 pub use shaders::wind::WindBend;
 pub use skin::{SkinStats, SkinnedDesc};
-pub use splats::{Splat, SplatField, SplatFieldDesc, SplatsDesc};
+pub use splats::{SplatField, SplatsDesc};
 pub use stream::{BlobId, BlobTarget};
 pub use subd::SubdDesc;
 pub use tessellate::TessellationStats;

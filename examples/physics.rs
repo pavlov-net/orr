@@ -223,6 +223,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             rt_range: f32::INFINITY,
             animation_range: 0.0,
             user_tag: 0,
+            splat_nits: 200.0,
         })
         .expect("partition");
     }

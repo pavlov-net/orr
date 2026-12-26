@@ -71,6 +71,7 @@ use serde::Deserialize;
 
 use super::mesh::MeshPrim;
 use super::read;
+use super::splats::Particles;
 use super::{
     Building, CarriedRoot, Framed, Importer, Instancing, Node, RigJoint, RootSkeleton, Subdivision,
     lux, skel,
@@ -959,7 +960,7 @@ impl Importer<'_> {
         }
     }
 
-    /// Warns of the stage's lights and cameras on bodies, which no body lists.
+    /// Warns of the stage's lights, splats and cameras on bodies, which no body lists.
     pub(super) fn warn_carried(&mut self, stage: &Site) -> Result<(), String> {
         if self.physics.bodies.is_empty() {
             return Ok(());
@@ -973,6 +974,8 @@ impl Importer<'_> {
             let mesh = matches!(node.ty.as_str(), "Mesh" | "PortalLight");
             if !mesh && !node.shown.hidden() && lux::is_light(&node.prim)? {
                 warnings.push(left_behind(path, "light"));
+            } else if !node.shown.hidden() && node.particles == Particles::Splats {
+                warnings.push(left_behind(path, "splat field"));
             } else if node
                 .prim
                 .is_a("Camera")

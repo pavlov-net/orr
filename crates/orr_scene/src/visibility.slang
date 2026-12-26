@@ -6,6 +6,7 @@ import orr_shaders.abi;
 import orr_shaders.math;
 import orr_shaders.packing;
 import orr_pack.mesh;
+import orr_pack.splats;
 import orr_scene.producer;
 import orr_scene.scene_may;
 import orr_scene.splats;

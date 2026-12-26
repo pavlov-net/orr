@@ -29,6 +29,7 @@ use orr_math::{Affine3, DAffine3, DVec3, Mat3, Quat, UVec2, Vec2, Vec3};
 use orr_pack::AffineRows;
 use orr_pack::material::{Hair, Material, slot};
 use orr_pack::names::MaterialName;
+use orr_pack::splats::{Splat, Splats};
 use orr_pack::{AssetId, Span, Target};
 use orr_scene::testing::{mount_pending, renderer_desc};
 use orr_scene::{
@@ -37,8 +38,8 @@ use orr_scene::{
     LoadState, MaterialGpu, MaterialId, MediumProxy, MediumProxyId, ModelId, MountId, Opacity,
     PackSource, ProducerDesc, ProducerId, ProducerUpdate, Projection, RasterView, RendererDesc,
     SceneCompute, SceneDesc, SceneId, SceneRoot, SceneWriter, Scenes, SkinStateGpu, SkinnedDesc,
-    SlotStateGpu, Splat, SplatField, SplatFieldDesc, SplatsDesc, TextureFilter, TransformGroupDesc,
-    TransformGroupId, Urgency, ViewArena, ViewDesc, ViewHistoryId, VolumeRef, material_flags,
+    SlotStateGpu, SplatField, SplatsDesc, TextureFilter, TransformGroupDesc, TransformGroupId,
+    Urgency, ViewArena, ViewDesc, ViewHistoryId, VolumeRef, material_flags,
 };
 use orr_scene::{DirectionalLight, DiscProfile, DomeGpu, Light, LightId};
 use orr_shaders::bytemuck::Zeroable;
@@ -2997,7 +2998,7 @@ impl Bed {
 
     /// Makes the bed's producer entry the field `field`, placed by `transform`, its white of
     /// `white_nits`, from the next frame on.
-    pub fn set_splats(&mut self, field: &SplatFieldDesc<'_>, transform: Affine3, white_nits: f32) {
+    pub fn set_splats(&mut self, field: &Splats, transform: Affine3, white_nits: f32) {
         let field = SplatField::new(device(), field).unwrap();
         let group = self.particle_group;
         self.write(|w| {
@@ -4061,17 +4062,17 @@ pub fn splat_bed() -> Bed {
         fov_y: 0.8,
         focus: None,
     });
-    let splats = [-0.5, 0.0, 0.5].map(|x| Splat {
-        position: [x, 0.5, -1.0],
-        rotation: [0.0, 0.0, 0.0, 1.0],
-        scale: [0.15; 3],
-        opacity: 0.9,
-        color: [1.0, 0.8, 0.6],
-    });
-    let field = SplatFieldDesc {
-        splats: &splats,
-        ..SplatFieldDesc::default()
-    };
+    let mut field = Splats::new(0, false);
+    for x in [-0.5, 0.0, 0.5] {
+        let splat = Splat {
+            position: [x, 0.5, -1.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [0.15; 3],
+            opacity: 0.9,
+            color: [1.0, 0.8, 0.6],
+        };
+        field.push(&splat, &[]);
+    }
     bed.set_splats(&field, Affine3::IDENTITY, 400.0);
     bed
 }

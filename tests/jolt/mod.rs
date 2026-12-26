@@ -340,6 +340,7 @@ fn bodies_show_where_jolt_has_them_with_their_motion() {
                 rt_range: 100.0,
                 animation_range: 0.0,
                 user_tag: 0,
+                splat_nits: 200.0,
             })
             .unwrap();
         }

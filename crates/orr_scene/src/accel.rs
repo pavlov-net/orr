@@ -612,7 +612,7 @@ pub(crate) fn cuts(m: &MeshInput<'_>) -> Vec<Cut> {
 }
 
 /// The queue acceleration structure builds outside a frame run on.
-fn build_queue(device: &Device) -> QueueKind {
+pub(crate) fn build_queue(device: &Device) -> QueueKind {
     [QueueKind::Loading, QueueKind::Render]
         .into_iter()
         .find(|&q| device.queue(q).is_some())
@@ -702,7 +702,7 @@ pub(crate) fn page_micromaps(
 }
 
 /// One list on the loading queue, the memory it reads and the point to wait first.
-struct Step<'d> {
+pub(crate) struct Step<'d> {
     device: &'d Device,
     kind: QueueKind,
     /// The CLAS pool whose CLAS its lists read.
@@ -716,7 +716,7 @@ struct Step<'d> {
 }
 
 impl<'d> Step<'d> {
-    fn new(device: &'d Device, kind: QueueKind, wait: Option<TimelinePoint>) -> Self {
+    pub(crate) fn new(device: &'d Device, kind: QueueKind, wait: Option<TimelinePoint>) -> Self {
         Self {
             device,
             kind,
@@ -729,7 +729,7 @@ impl<'d> Step<'d> {
     }
 
     /// The open list, opening one if none is.
-    fn list(&mut self) -> Result<&mut CommandList<'d>> {
+    pub(crate) fn list(&mut self) -> Result<&mut CommandList<'d>> {
         if self.list.is_none() {
             let queue = self.device.queue(self.kind).expect("loading queue");
             let mut list = queue.command_list()?;
@@ -771,7 +771,7 @@ impl<'d> Step<'d> {
     }
 
     /// Submits the open list; the next use opens another.
-    fn submit(&mut self) -> Result<TimelinePoint> {
+    pub(crate) fn submit(&mut self) -> Result<TimelinePoint> {
         let list = self.list.take().expect("open list");
         let queue = self.device.queue(self.kind).expect("loading queue");
         let mut wait = std::mem::take(&mut self.wait);
@@ -787,7 +787,7 @@ impl<'d> Step<'d> {
     }
 
     /// Submits the open list and completes once it has run.
-    async fn submit_and_wait(&mut self) -> Result<()> {
+    pub(crate) async fn submit_and_wait(&mut self) -> Result<()> {
         let point = self.submit()?;
         completion(self.device, point).await
     }

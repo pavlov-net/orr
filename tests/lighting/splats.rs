@@ -5,7 +5,8 @@ use std::f64::consts::PI;
 use orr_gpu::KernelSet;
 use orr_lighting::ViewLighting;
 use orr_math::{Affine3, DAffine3, DMat3, DQuat, DVec2, DVec3, Mat3, Quat, Vec2, Vec3};
-use orr_scene::{DirectionalLight, DiscProfile, Light, Splat, SplatFieldDesc};
+use orr_pack::splats::{Splat, Splats};
+use orr_scene::{DirectionalLight, DiscProfile, Light};
 use tests::lighting::assert_clean;
 use tests::lighting::bed::{
     Accumulated, Bed, EXTENT, Item, MIRROR, Paths, Spec, WHITE_FLOOR, WHITE_FLOOR_ALBEDO, look,
@@ -72,8 +73,10 @@ impl Field {
     /// The light of splat `i` toward `eye`, by the reference implementation's `eval_sh`.
     fn light(&self, i: usize, eye: DVec3) -> DVec3 {
         let s = &self.splats[i];
-        let center = DVec3::from_array(s.position.map(f64::from));
-        let d = (center - self.place.inverse().transform_point3(eye)).normalize();
+        // The field's harmonics turn with it.
+        let columns = self.place.matrix3.to_cols_array_2d();
+        let turn = DMat3::from_cols_array_2d(&columns.map(|c| DVec3::from(c).normalize().into()));
+        let d = turn.transpose() * (self.world(i).0 - eye).normalize();
         let (x, y, z) = (d.x, d.y, d.z);
         let (xx, yy, zz) = (x * x, y * y, z * z);
         let basis = [
@@ -137,7 +140,7 @@ impl Field {
                 let p = at - DVec2::new(c.x, c.y) / depth;
                 let q = (e * p.x * p.x - 2.0 * b * p.x * p.y + a * p.y * p.y) / (a * e - b * b);
                 let alpha = f64::from(self.splats[i].opacity) * (-0.5 * q).exp();
-                (q < 8.0 && alpha >= CUTOFF).then_some((depth, i, alpha))
+                (alpha >= CUTOFF).then_some((depth, i, alpha))
             })
             .collect()
     }
@@ -193,7 +196,7 @@ fn assert_mean(what: &str, got: [f64; 3], mean: DVec3, variance: DVec3, samples:
 #[test]
 fn a_field_shows_and_lights_as_its_splats_sorted_and_blended() {
     let (splats, harmonics) = field();
-    // Stretched, so that directions and normals don't transform alike.
+    // Stretched, so that directions, normals and the harmonics don't transform alike.
     let place = Affine3::from_scale_rotation_translation(
         Vec3::new(1.2, 0.8, 1.0),
         Quat::from_rotation_y(0.7),
@@ -229,15 +232,11 @@ fn a_field_shows_and_lights_as_its_splats_sorted_and_blended() {
         focus: None,
     };
     let mut bed = Bed::with(spec.clone());
-    bed.set_splats(
-        &SplatFieldDesc {
-            splats: &splats,
-            harmonics: &harmonics,
-            linear: false,
-        },
-        place,
-        WHITE_NITS as f32,
-    );
+    let mut packed = Splats::new(3, false);
+    for (splat, own) in splats.iter().zip(harmonics.chunks(HARMONICS)) {
+        packed.push(splat, own);
+    }
+    bed.set_splats(&packed, place, WHITE_NITS as f32);
     let field = Field {
         splats,
         harmonics,

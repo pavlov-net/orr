@@ -67,6 +67,7 @@ use crate::report::{
     self, ArchiveReport, AssemblyReport, AssemblyUnitReport, AssetReport, Outcome, TangentReport,
 };
 use crate::shading_model;
+use crate::splats::{self, SceneSplats};
 use crate::state::{self, Input, Memo, Record, RecordUnit};
 use crate::subd::{self, CageData, CageInput, SubdSettings};
 use crate::texture::color::ImageColor;
@@ -105,6 +106,7 @@ const PLAN: &[&[u64]] = &[
     &[
         SUBD_BYTES_PER_FACE,
         GROOM_BYTES_PER_BYTE,
+        splats::BYTES_PER_SPLAT,
         INSTANCE_BYTES_PER_PLACEMENT,
         MESH_BYTES_PER_TRIANGLE,
         DAG_BYTES_PER_TRIANGLE,
@@ -324,6 +326,7 @@ enum Work<'m> {
     Subd(Arc<CageData>, Vec<Material>, SubdSettings),
     /// The strands of a model.
     Groom(Arc<GroomData>),
+    Splats(SceneSplats),
     /// A model of the mesh, subdivision cage and groom units in `deps`, these materials, this skeleton
     /// and this [`ModelHeader::stand_in`].
     Model(Vec<AssetId>, AssetId, AssetId),
@@ -3344,6 +3347,13 @@ fn plan_scene(
             lights: part.lights,
             cameras: part.cameras,
             environments: environments_of(name, &part.domes, &domes),
+            splats: (part.splats.iter())
+                .map(|&(field, at)| layout::SplatsSource {
+                    field: AssetId::from_name(&names::splats(name, &src.splats[field].field)),
+                    position: at.position,
+                    linear: at.linear,
+                })
+                .collect(),
             ..layout::Partition::default()
         });
     }
@@ -3353,6 +3363,13 @@ fn plan_scene(
             partitions,
         };
         units.push(layout_unit(&names::layout(name), &info));
+    }
+    for field in src.splats {
+        let name = names::splats(name, &field.field);
+        let class = Class::Splats as u16;
+        let key = Key::new(class, &name).hash(field.source).finish();
+        let bytes = field.count * splats::BYTES_PER_SPLAT;
+        units.push(NewUnit::leaf(&name, class, key, bytes, Work::Splats(field)));
     }
     for mut physics in src.physics {
         if physics.model.is_none() {
@@ -4795,6 +4812,10 @@ fn cook_unit(
                 ..BlobIn::new(s)
             }));
             w.add(name, class, orr_pack::groom::SCHEMA, key, &blobs)?;
+        }
+        Work::Splats(field) => {
+            let data = (field.load)(&shared.memo)?;
+            detail.warnings = splats::cook(&mut w, name, class, key, data)?;
         }
         Work::Model(..) | Work::Same => unreachable!("finished on the coordinator"),
         Work::Instances(src, cell_log2, catalog, _, _, proxies) => {

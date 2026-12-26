@@ -12,10 +12,12 @@ pub(crate) struct Glb {
     fallback: usize,
 }
 
-const F32: u32 = 5126;
+pub(crate) const F32: u32 = 5126;
 pub(crate) const U32: u32 = 5125;
 pub(crate) const U16: u32 = 5123;
 pub(crate) const I8: u32 = 5120;
+pub(crate) const U8: u32 = 5121;
+pub(crate) const I16: u32 = 5122;
 
 impl Glb {
     fn push(&mut self, bytes: &[u8]) -> (usize, usize) {
@@ -42,6 +44,17 @@ impl Glb {
         raw: &[u8],
         stride: usize,
         mode: &str,
+        byte_stride: bool,
+    ) -> usize {
+        self.filtered_view(raw, stride, (mode, "NONE"), byte_stride)
+    }
+
+    /// [`Self::compressed_view`] of `raw` as filter `filter` encoded it.
+    pub(crate) fn filtered_view(
+        &mut self,
+        raw: &[u8],
+        stride: usize,
+        (mode, filter): (&str, &str),
         byte_stride: bool,
     ) -> usize {
         let count = raw.len() / stride;
@@ -79,7 +92,7 @@ impl Glb {
             String::new()
         };
         self.views.push(format!(
-            r#"{{"buffer":1,"byteOffset":{target},"byteLength":{}{stride_field},"extensions":{{"EXT_meshopt_compression":{{"buffer":0,"byteOffset":{at},"byteLength":{len},"byteStride":{stride},"count":{count},"mode":"{mode}"}}}}}}"#,
+            r#"{{"buffer":1,"byteOffset":{target},"byteLength":{}{stride_field},"extensions":{{"EXT_meshopt_compression":{{"buffer":0,"byteOffset":{at},"byteLength":{len},"byteStride":{stride},"count":{count},"mode":"{mode}","filter":"{filter}"}}}}}}"#,
             raw.len()
         ));
         self.views.len() - 1

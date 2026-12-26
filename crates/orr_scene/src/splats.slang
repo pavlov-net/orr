@@ -7,6 +7,7 @@ module splats;
 
 import orr_color.primaries;
 import orr_color.transfer;
+import orr_pack.splats;
 import orr_shaders.abi;
 import orr_shaders.math;
 import orr_shaders.packing;
@@ -19,18 +20,17 @@ import orr_scene.scene_may;
 import orr_scene.tables;
 import orr_scene.view;
 
-// The opacity below which a splat ends, unorm16 as its peak is: what its box holds. NVIDIA's
-// vk_gaussian_splatting ends them at 0.0113.
+// The opacity below which a splat ends (`orr_pack::splats::CUTOFF`), unorm16 as its peak is: what its
+// box holds.
 [Host] static const uint SPLAT_CUTOFF = 741;
-// Squared standard deviations at which the trainer's rasterizer cuts a flattened splat off.
-static const float FLAT_CUTOFF = 8.0;
-// That rasterizer drops splats whose centers lie nearer than this, in the field's units, or this
-// many times outside the view. A flattened splat has no bound without it.
+// A flattened splat has no bound unless those whose centers lie too near or far outside the view are
+// dropped: nearer than this in the field's units, as the reference implementation drops them, or
+// this many times outside the view, as NVIDIA's vk_gaussian_splatting does.
 static const float FLAT_NEAR = 0.2;
 static const float FLAT_REACH = 1.2;
 
-// The degree-0 spherical harmonic takes no words; those of degrees 1 to 3 take this many per splat.
-[Host] static const uint HARMONIC_WORDS_1 = 3;
+// What the spherical harmonics up to degree 2 and to degree 3 take per splat
+// (`orr_pack::splats::harmonic_words`).
 [Host] static const uint HARMONIC_WORDS_2 = 7;
 [Host] static const uint HARMONIC_WORDS_3 = 12;
 
@@ -101,7 +101,7 @@ public float splat_footprint(SplatGpu g, ViewConstants* v, float3x3 linear, floa
     float3 area = cross(x, y);
     float3 off = y * p.x - x * p.y;
     float e = dot(off, off) / dot(area, area);
-    return e < FLAT_CUTOFF ? splat_falloff(g, e) : 0.0;
+    return splat_falloff(g, e);
 }
 
 // The number the ray from `o` along `d` draws against the opacity of splat `splat` of producer entry
@@ -126,6 +126,13 @@ public bool splat_stops(SceneRoot* s, ViewConstants* v, uint instance, uint spla
     return draw < splat_peak(g) && draw < splat_opacity(*g, oo, od, t);
 }
 
+// What takes the directions of splat entry `entry` to the world.
+public float3x3 splat_linear(SceneRoot* s, uint entry)
+{
+    ProducerGpu* p = s.producers + entry;
+    return affine_linear(group_transform(s.groups + p.group, p.group_index));
+}
+
 // As `splat_stops` for a camera ray that starts `from` m from the eye, which sees the splat flattened
 // (`splat_footprint`).
 public bool splat_shows(SceneRoot* s, ViewConstants* v, uint instance, uint splat, float3 o, float3 d, float3 oo, float from, out float t)
@@ -138,9 +145,7 @@ public bool splat_shows(SceneRoot* s, ViewConstants* v, uint instance, uint spla
     float draw = splat_draw(s, v, o, d, entry, splat);
     if (draw >= splat_peak(g))
         return false;
-    ProducerGpu* p = s.producers + entry;
-    float3x3 linear = affine_linear(group_transform(s.groups + p.group, p.group_index));
-    return draw < splat_footprint(*g, v, linear, oo, d, from, t);
+    return draw < splat_footprint(*g, v, splat_linear(s, entry), oo, d, from, t);
 }
 
 // Harmonic coefficient `k` of a splat, `k` from 0 for the first of degree 1: `words` holds a
@@ -157,14 +162,18 @@ float3 harmonic(uint* words, uint k)
 }
 
 // The color of splat `splat` of batch `b` toward `-to`, linear Rec.2020 with the field's white at 1:
-// `to` is the direction in the field's space from what sees the splat to its center, of any length.
-public float3 splat_color(ProducerBatch b, uint splat, float3 to)
+// `to` is the direction in the field's space from what sees the splat to its center, of any length,
+// and `linear` takes the field's directions to the world. The harmonics turn with the field and
+// don't stretch with it.
+public float3 splat_color(ProducerBatch b, uint splat, float3 to, float3x3 linear)
 {
     SplatGpu g = b.splats[splat];
     float3 color = float3(unpack_half2x16(g.color.x), unpack_half(g.color.y & 0xffff));
     if (b.harmonic_words != 0)
     {
-        float3 d = unit_direction(to);
+        float3x3 columns = transpose(linear);
+        float3 stretch = float3(length(columns[0]), length(columns[1]), length(columns[2]));
+        float3 d = unit_direction(mul(columns, mul(linear, to)) / stretch);
         float x = d.x, y = d.y, z = d.z;
         uint* w = b.harmonics + splat * b.harmonic_words;
         float3 sum = 0.48860251 * (z * harmonic(w, 1) - y * harmonic(w, 0) - x * harmonic(w, 2));
@@ -206,7 +215,7 @@ public GSurface splat_surface(ProducerBatch b, uint splat, Placement pl, float3 
     SplatGpu s = b.splats[splat];
     float3x3 inverse = linear_inverse(pl.linear);
     float3 to = s.position - mul(inverse, o - pl.translation);
-    float3 color = splat_color(b, splat, to);
+    float3 color = splat_color(b, splat, to, pl.linear);
     GSurface g = GSurface();
     g.bsdf.base_color = saturate(color);
     g.bsdf.specular_ior = 1.5;

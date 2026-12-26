@@ -65,6 +65,7 @@ use crate::shaders::{
     animation, emissive, group_shift, instance_page, page_motion, world as world_kernel,
 };
 use crate::skin::{SkinFrame, SkinKernels, SkinStats};
+use crate::splats::SplatField;
 use crate::stream::pool_block;
 use crate::tessellate::{self, Patterns, TessKernels, TessellationStats};
 use crate::time::FrameTime;
@@ -1033,9 +1034,9 @@ impl Scenes {
     /// every frame submitted so far has completed. Copies of its models and their edits in every
     /// scene are gone from the next frame, placed by hand, on pages or as producer entries, and
     /// their [`InstanceRange`]s stay the consumer's; the [`ProducerId`] of a subdivision or groom
-    /// copy names nothing until it is set again. So are the decals of its materials, the domes of its
-    /// textures, and the lights, decals and domes of partitions placed from its layouts, whose
-    /// ids stay with their holders.
+    /// copy, or of one of its splat fields, names nothing until it is set again. So are the decals of its materials, the domes of its
+    /// textures, and the lights, decals, domes and splats of partitions placed from its layouts,
+    /// whose ids stay with their holders.
     ///
     /// [`InstanceRange`]: crate::InstanceRange
     pub fn unmount(&mut self, m: MountId) {
@@ -1054,9 +1055,13 @@ impl Scenes {
             .mounts
             .resident(m)
             .map_or_default(|r| r.textures.values().map(|t| t.0).collect());
+        let splats: Vec<Arc<SplatField>> = core
+            .mounts
+            .resident(m)
+            .map_or_default(|r| r.splats.values().cloned().collect());
         for scene in core.scenes.iter().flatten() {
             scene.empty_copies(&gone, holds, frame, &core.seq);
-            scene.empty_mount(m, &materials, &textures, &core.seq);
+            scene.empty_mount(m, &materials, &textures, &splats, frame, &core.seq);
         }
         for page in core.mounts.pages_of(m) {
             core.land_page(page, 0);

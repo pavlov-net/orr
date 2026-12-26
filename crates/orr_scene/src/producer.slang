@@ -3,6 +3,7 @@
 /// raster and hit resolution share.
 module producer;
 
+import orr_pack.splats;
 import orr_shaders.abi;
 import orr_shaders.math;
 import orr_shaders.packing;
@@ -45,15 +46,6 @@ public struct ProducerClusterGpu
     uint8_t _pad;          ///< zero
     uint16_t material;    ///< index in the entry's materials
     uint16_t topology;    ///< or DIRECT_CLUSTER
-}
-
-/// One splat of a field of Gaussian splats, in the space of its entry's transform.
-public struct SplatGpu
-{
-    float3 position;      ///< its center
-    uint2 rotation;       ///< the unit quaternion of its axes, 4x snorm16
-    float3 scale;         ///< its standard deviations along them
-    uint2 color;          ///< its color before the harmonics, 3x f16, and its opacity at the center, unorm16
 }
 
 /// A producer entry's batch. Counts reset to 0 before scene compute each frame for

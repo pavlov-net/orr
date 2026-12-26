@@ -1,8 +1,9 @@
 //! glTF 2.0 import: the default scene's triangle primitives as one mesh per model, the
 //! materials they use, and what moves as models with skeletons and clips ([`crate::skin`]).
 //! Strips and fans become triangle lists. Points, lines and primitives without positions have no
-//! surface to cook: they are skipped, and each one placed is a warning in the report. The
-//! scene's cameras are layout camera records ([`camera`]), in either layout.
+//! surface to cook: they are skipped, and each one placed is a warning in the report, but for
+//! points that are Gaussian splats ([`splats`]), which the scene's partition places. The scene's
+//! cameras are layout camera records ([`camera`]), in either layout.
 //!
 //! With [`GltfLayout::Scene`] and without `GltfSettings::models` the whole scene is one model.
 //! With models, each node whose name contains a pattern (and has no selected ancestor) is a
@@ -81,6 +82,7 @@
 mod camera;
 pub(crate) mod data;
 mod material;
+mod splats;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -109,6 +111,7 @@ use crate::mesh::{
 use crate::patch::{self, MaterialPatch, MeshPatch};
 use crate::shading_model::ShadingModel;
 use crate::skin::{self, Graph, Rig, Rigging, Skeleton, influences};
+use crate::splats::SceneSplats;
 use crate::state::{Input, Memo};
 use crate::texture::material::{ImageData, ImageFile, Layer};
 use crate::{Error, GltfSettings, PartAttribute, Result};
@@ -329,12 +332,14 @@ fn corners(mode: Mode, v: Vec<u32>) -> Vec<u32> {
 }
 
 /// A warning for each primitive without a surface of the meshes nodes `placed` hold.
-fn skipped_primitives(doc: &gltf::Document, placed: impl Iterator<Item = usize>) -> Vec<String> {
+fn skipped_primitives(src: &Document, placed: impl Iterator<Item = usize>) -> Vec<String> {
+    let doc = &src.doc;
     let meshes = placed.filter_map(|n| doc.nodes().nth(n)?.mesh().map(|m| m.index()));
     let mut warnings = Vec::new();
     for mesh in meshes.collect::<BTreeSet<_>>() {
         let mesh = doc.meshes().nth(mesh).expect("mesh index");
-        for p in mesh.primitives().filter(|p| !has_surface(p)) {
+        let field = |p: &gltf::Primitive<'_>| splats::is_field(src, mesh.index(), p.index());
+        for p in mesh.primitives().filter(|p| !has_surface(p) && !field(p)) {
             let why = match p.get(&Semantic::Positions) {
                 Some(_) => format!("mode {:?}", p.mode()),
                 None => "no POSITION".to_string(),
@@ -997,6 +1002,8 @@ pub(crate) fn import(
         hashes: BTreeMap::new(),
         skeletons: Vec::new(),
         instances: Vec::new(),
+        splats: Vec::new(),
+        placed_splats: Vec::new(),
         files: &mut files,
         warnings: Vec::new(),
     };
@@ -1006,6 +1013,8 @@ pub(crate) fn import(
         mut models,
         skeletons,
         instances,
+        splats,
+        placed_splats,
         mut warnings,
         ..
     } = b;
@@ -1029,8 +1038,10 @@ pub(crate) fn import(
         groups: Vec::new(),
         partitions: vec![crate::import::ScenePartition {
             cameras,
+            splats: placed_splats,
             ..crate::import::ScenePartition::default()
         }],
+        splats,
         physics: Vec::new(),
         collision: Default::default(),
         files,
@@ -1055,6 +1066,9 @@ struct Imported<'a> {
     hashes: BTreeMap<PathBuf, Hash32>,
     skeletons: Vec<SceneSkeleton>,
     instances: Vec<PlacedModel>,
+    splats: Vec<SceneSplats>,
+    /// Copies of `splats`, each with its index.
+    placed_splats: Vec<(usize, Placed)>,
     files: &'a mut Vec<Input>,
     warnings: Vec<String>,
 }
@@ -1089,6 +1103,35 @@ impl Imported<'_> {
             .into_iter()
             .map(|p| (p.to_path_buf(), self.hashes[p]))
             .collect())
+    }
+
+    /// Hashes what a load reads: JSON `value`, `accessors` and `views`, and the views' buffers, whose
+    /// files are recorded.
+    fn hash_data(
+        &self,
+        h: &mut blake3::Hasher,
+        value: &serde_json::Value,
+        accessors: impl Iterator<Item = usize>,
+        views: &[usize],
+    ) {
+        let src = self.src;
+        let mut json = |v: &serde_json::Value| {
+            let s = serde_json::to_string(v).expect("JSON serializes");
+            h.update(&(s.len() as u64).to_le_bytes());
+            h.update(s.as_bytes());
+        };
+        json(value);
+        accessors.for_each(|a| json(&src.json["accessors"][a]));
+        views
+            .iter()
+            .for_each(|&v| json(&src.json["bufferViews"][v]));
+        for &v in views {
+            match &src.buffers[src.view_source(v).0] {
+                Buffer::File(p) => h.update(&self.hashes[p].0),
+                Buffer::Bytes(_, hash) => h.update(&hash.0),
+                Buffer::Fallback => h.update(b"fallback"),
+            };
+        }
     }
 
     /// Reserves a model name.
@@ -1303,31 +1346,13 @@ impl Imported<'_> {
         // the bytes of the buffers they read, the transform, the part attribute, whether the
         // model carries tangents and the uv sets they follow, and what the transform displaces.
         let mut h = blake3::Hasher::new();
-        let mut json = |v: &serde_json::Value| {
-            let s = serde_json::to_string(v).expect("JSON serializes");
-            h.update(&(s.len() as u64).to_le_bytes());
-            h.update(s.as_bytes());
-        };
-        json(&src.json["meshes"][mesh]);
-        for prim in surfaces(&m) {
+        let accessors = surfaces(&m).flat_map(|prim| {
             let attributes = prim.attributes().map(|a| a.1);
-            for a in attributes
-                .chain(prim.indices())
-                .chain(src.morph_accessors(mesh, prim.index()))
-            {
-                json(&src.json["accessors"][a.index()]);
-            }
-        }
-        for &v in &views {
-            json(&src.json["bufferViews"][v]);
-        }
-        for &v in &views {
-            match &src.buffers[src.view_source(v).0] {
-                Buffer::File(p) => h.update(&self.hashes[p].0),
-                Buffer::Bytes(_, hash) => h.update(&hash.0),
-                Buffer::Fallback => h.update(b"fallback"),
-            };
-        }
+            let morphed = src.morph_accessors(mesh, prim.index());
+            let read = attributes.chain(prim.indices()).chain(morphed);
+            read.map(|a| a.index()).collect::<Vec<_>>()
+        });
+        self.hash_data(&mut h, &src.json["meshes"][mesh], accessors, &views);
         h.update(bytemuck::cast_slice(&linear.to_cols_array()));
         h.update(bytemuck::cast_slice(weights));
         h.update(format!("{:?}", self.settings.parts_from_attribute).as_bytes());
@@ -1410,9 +1435,12 @@ impl Imported<'_> {
     }
 }
 
-/// Node `n`'s `EXT_mesh_gpu_instancing` object, if it has one and a mesh with a surface.
+/// Node `n`'s `EXT_mesh_gpu_instancing` object, if it has one and a mesh with a surface or splats.
 fn instancing(src: &Document, n: usize) -> Option<&serde_json::Value> {
-    surface_mesh(&src.doc.nodes().nth(n)?)?;
+    let mesh = src.doc.nodes().nth(n)?.mesh()?;
+    if surfaces(&mesh).next().is_none() && !splats::has_fields(src, &mesh) {
+        return None;
+    }
     src.json["nodes"][n]
         .get("extensions")
         .and_then(|e| e.get("EXT_mesh_gpu_instancing"))
@@ -1499,7 +1527,7 @@ fn meshes_layout(b: &mut Imported<'_>, graph: &Graph, placed: &[usize]) -> Resul
     // Every placed mesh's buffer files, hashed together.
     let shown = b.shown.clone();
     b.warnings
-        .extend(skipped_primitives(doc, shown.iter().copied()));
+        .extend(skipped_primitives(&src, shown.iter().copied()));
     let mut views = Vec::new();
     for &n in placed {
         if let Some(mesh) = doc.nodes().nth(n).and_then(|d| d.mesh()) {
@@ -1627,10 +1655,21 @@ fn node_models(b: &mut Imported<'_>, graph: &Graph) -> Result<()> {
     };
     let placed = shown.iter().copied();
     let skipped = skipped_primitives(
-        doc,
+        &src,
         placed.filter(|&n| owner[n].is_some() || is_instanced[n]),
     );
-    let elsewhere = !instanced.is_empty() || !skipped.is_empty();
+    // Splats are placed where their nodes stand in the scene, as the partition holds them.
+    let splatted: Vec<usize> = shown
+        .iter()
+        .copied()
+        .filter(|&n| {
+            let copied = instancing(&src, n).is_some() && !settings.join_instances;
+            let cooked = by_mesh || owner[n].is_some() || copied;
+            cooked && (node(n).mesh()).is_some_and(|m| splats::has_fields(&src, &m))
+        })
+        .collect();
+    let mut splat_models: BTreeSet<usize> = splatted.iter().filter_map(|&n| owner[n]).collect();
+    let elsewhere = !instanced.is_empty() || !skipped.is_empty() || !splatted.is_empty();
     if !by_mesh {
         b.warnings.extend(skipped);
     }
@@ -1709,6 +1748,7 @@ fn node_models(b: &mut Imported<'_>, graph: &Graph) -> Result<()> {
     let still: Vec<usize> = free.iter().copied().filter(|&n| !rigged[n]).collect();
 
     let inst = instancing_data(b, &src, graph)?;
+    splats::import(b, graph, &animated, &inst, &splatted)?;
     if !by_mesh {
         for &n in still.iter().filter(|&&n| is_instanced[n]) {
             let name = claim_name(&mut claimed, doc, n);
@@ -1858,6 +1898,9 @@ fn node_models(b: &mut Imported<'_>, graph: &Graph) -> Result<()> {
                     .map(|p| (p.0, baked))
                     .collect();
                 placing.extend(held);
+                if splat_models.contains(&m) {
+                    splat_models.insert(baked);
+                }
                 (baked, copies[0])
             }
         };
@@ -1949,10 +1992,12 @@ fn node_models(b: &mut Imported<'_>, graph: &Graph) -> Result<()> {
             None => None,
         };
         skeleton_of[m] = skeleton;
-        // The whole scene may hold nothing but what moves, instanced nodes and primitives
-        // without a surface, and a rig nothing but the copies that hang from it.
+        // The whole scene may hold nothing but what moves, instanced nodes, splats and primitives
+        // without a surface, a selected model nothing but splats, and a rig nothing but the copies
+        // that hang from it.
         let whole = slot.name.is_whole();
-        if empty && (sk.is_some() || (whole && (elsewhere || skeletons.len() > 1))) {
+        let whole_elsewhere = whole && (elsewhere || skeletons.len() > 1);
+        if empty && (sk.is_some() || whole_elsewhere || splat_models.contains(&m)) {
             continue;
         }
         let name = slot.name.clone();
