@@ -1,0 +1,153 @@
+Gives Windows' process wrapper the libraries to gather, not directories other actions write to.
+--- a/rust/private/rustc.bzl
++++ b/rust/private/rustc.bzl
+@@ -1712,6 +1712,8 @@ def construct_arguments(
+         dep_info,
+         force_all_deps_direct,
+         use_metadata,
++        # Only the process wrapper takes files, and only on Windows.
++        name_libraries = toolchain.exec_triple.system == "windows" and not toolchain._bootstrapping,
+     )
+ 
+     needs_extern_proc_macro_flag = _is_proc_macro(crate_info) and crate_info.edition != "2015"
+@@ -3554,7 +3556,7 @@ def _get_dir_names(files):
+         dirs[f.dirname] = None
+     return dirs.keys()
+ 
+-def add_crate_link_flags(args, dep_info, force_all_deps_direct = False, use_metadata = False):
++def add_crate_link_flags(args, dep_info, force_all_deps_direct = False, use_metadata = False, name_libraries = False):
+     """Adds link flags to an Args object reference
+ 
+     Args:
+@@ -3563,6 +3565,8 @@ def add_crate_link_flags(args, dep_info, force_all_deps_direct = False, use_meta
+         force_all_deps_direct (bool, optional): Whether to pass the transitive rlibs with --extern
+             to the commandline as opposed to -L.
+         use_metadata (bool, optional): Build command line arguments using metadata for crates that provide it.
++        name_libraries (bool, optional): Pass `-Ldependency` each library the action has as an input,
++            for the process wrapper to gather, not the directories they are in.
+     """
+ 
+     direct_crates = depset(
+@@ -3575,6 +3579,13 @@ def add_crate_link_flags(args, dep_info, force_all_deps_direct = False, use_meta
+     crate_to_link_flags = _crate_to_link_flag_metadata if use_metadata else _crate_to_link_flag
+     args.add_all(direct_crates, uniquify = True, map_each = crate_to_link_flags)
+ 
++    if name_libraries:
++        args.add_all(
++            dep_info.transitive_metadata_outputs if use_metadata else dep_info.transitive_crate_outputs,
++            format_each = "-Ldependency=%s",
++        )
++        return
++
+     args.add_all(
+         dep_info.transitive_crate_outputs,
+         map_each = _get_dirname,
+--- a/util/process_wrapper/main.rs
++++ b/util/process_wrapper/main.rs
+@@ -169,6 +169,41 @@ fn get_dependency_search_paths_from_args(
+     Ok((dependency_paths, filtered_args))
+ }
+ 
++#[cfg(windows)]
++fn add_to_unified_dir(
++    src: &Path,
++    unified_dir: &Path,
++    seen: &mut HashSet<String>,
++) -> Result<(), ProcessWrapperError> {
++    let file_name = src.file_name().unwrap_or_default();
++    if !seen.insert(file_name.to_string_lossy().to_ascii_lowercase()) {
++        return Ok(());
++    }
++
++    let dest = unified_dir.join(file_name);
++    match fs::hard_link(src, &dest) {
++        Ok(_) => {}
++        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
++        Err(err) => {
++            debug_log!(
++                "failed to hardlink {} to {} ({}), falling back to copy",
++                src.display(),
++                dest.display(),
++                err
++            );
++            fs::copy(src, &dest).map_err(|copy_err| {
++                ProcessWrapperError(format!(
++                    "unable to copy {} into unified dependency dir {}: {}",
++                    src.display(),
++                    dest.display(),
++                    copy_err
++                ))
++            })?;
++        }
++    }
++    Ok(())
++}
++
+ #[cfg(windows)]
+ fn consolidate_dependency_search_paths(
+     args: &[String],
+@@ -203,6 +238,19 @@ fn consolidate_dependency_search_paths(
+ 
+     let mut seen = HashSet::new();
+     for path in dependency_paths {
++        // rules_rust names the libraries themselves: other actions replace files in their
++        // directories at any time.
++        if path.is_file() {
++            // rustc looks for a DLL's import library beside it. The action that wrote the DLL
++            // wrote both.
++            let import_library = path.with_extension("dll.lib");
++            if path.extension().is_some_and(|e| e == "dll") && import_library.is_file() {
++                add_to_unified_dir(&import_library, &unified_dir, &mut seen)?;
++            }
++            add_to_unified_dir(&path, &unified_dir, &mut seen)?;
++            continue;
++        }
++
+         let entries = fs::read_dir(&path).map_err(|e| {
+             ProcessWrapperError(format!(
+                 "unable to read dependency search path {}: {}",
+@@ -219,9 +267,7 @@ fn consolidate_dependency_search_paths(
+                     e
+                 ))
+             })?;
+-            let file_name = entry.file_name();
+-            let file_name_lower = file_name.to_string_lossy().to_ascii_lowercase();
+-            if !is_crate_search_artifact(&file_name_lower) {
++            if !is_crate_search_artifact(&entry.file_name().to_string_lossy()) {
+                 continue;
+             }
+ 
+@@ -236,32 +282,7 @@ fn consolidate_dependency_search_paths(
+                 continue;
+             }
+ 
+-            if !seen.insert(file_name_lower) {
+-                continue;
+-            }
+-
+-            let dest = unified_dir.join(&file_name);
+-            let src = entry.path();
+-            match fs::hard_link(&src, &dest) {
+-                Ok(_) => {}
+-                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+-                Err(err) => {
+-                    debug_log!(
+-                        "failed to hardlink {} to {} ({}), falling back to copy",
+-                        src.display(),
+-                        dest.display(),
+-                        err
+-                    );
+-                    fs::copy(&src, &dest).map_err(|copy_err| {
+-                        ProcessWrapperError(format!(
+-                            "unable to copy {} into unified dependency dir {}: {}",
+-                            src.display(),
+-                            dest.display(),
+-                            copy_err
+-                        ))
+-                    })?;
+-                }
+-            }
++            add_to_unified_dir(&entry.path(), &unified_dir, &mut seen)?;
+         }
+     }
+ 

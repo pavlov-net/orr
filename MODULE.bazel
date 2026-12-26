@@ -35,9 +35,11 @@ use_repo(toolchains, "default_rust_toolchains")
 
 rules_rust = use_extension("@rules_rs//rs:rules_rust.bzl", "rules_rust")
 
-# A `rust_test` can't name its program's file, nor a `rust_doc_test` its linker.
+# A `rust_test` can't name its program's file, nor a `rust_doc_test` its linker. On Windows, compiles
+# fail when another action replaces a file in a directory that holds one of their dependencies.
 rules_rust.patch(
     patches = [
+        "//bazel:rules_rust_declared_libraries.patch",
         "//bazel:rules_rust_doc_test_flags.patch",
         "//bazel:rules_rust_test_name.patch",
     ],
