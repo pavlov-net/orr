@@ -577,18 +577,23 @@ impl Shared {
         freed.push_back((address, range));
     }
 
-    /// The buffer holding `bytes` bytes at `address`, and the offset into it.
-    pub(super) fn locate(&self, address: GpuAddress, bytes: u64) -> (vk::Buffer, u64) {
+    /// The buffer holding `bytes` bytes at `address`, and the offset into it. Commands look up
+    /// the addresses they hand the driver, so that one outside live memory panics here, where the
+    /// caller is known, rather than faulting the device. A root is not one of those: only the
+    /// kernel follows it, and one that reads no root may get a null one.
+    #[track_caller]
+    pub(crate) fn locate(&self, address: GpuAddress, bytes: u64) -> (vk::Buffer, u64) {
         let map = self.buffers.read().unwrap();
         let found = map.range(..=address.0).next_back().and_then(|(&start, r)| {
             (address.0 + bytes <= r.end).then_some((r.buffer, address.0 - start))
         });
-        found.unwrap_or_else(|| {
+        let Some(found) = found else {
             panic!(
                 "{bytes} bytes at {:#x} are not inside one gpu_malloc allocation",
                 address.0
-            )
-        })
+            );
+        };
+        found
     }
 
     fn report(&self) -> MemoryReport {

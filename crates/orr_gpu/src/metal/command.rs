@@ -22,8 +22,8 @@ use super::texture::Texture;
 use super::{lock, not_implemented};
 use crate::clusters::{BUILDS_PER_STEP, Clusters, HostStep};
 use crate::{
-    ClusterCaps, DecompressRegion, DispatchArgs, Error, GpuPtr, Hazards, MemoryCopy, MemoryKind,
-    Stages, TextureCopy, TextureLayers,
+    ClusterCaps, DecompressRegion, DispatchArgs, Error, GpuAddress, GpuPtr, Hazards, MemoryCopy,
+    MemoryKind, Stages, TextureCopy, TextureLayers,
 };
 
 /// Bytes of each block inline roots are copied into.
@@ -418,7 +418,7 @@ impl<'q> CommandList<'q> {
     /// Eight bytes of inline memory for [`Encoding::carrier`].
     pub(super) fn scratch(&mut self) -> Scratch {
         let at = self.inline_bytes(&[0; 8]);
-        let (b, offset) = self.buffer_at(at, 8, "carrier copy");
+        let (b, offset) = self.queue.shared.locate(GpuAddress(at), 8);
         Scratch(b, offset)
     }
 
@@ -571,11 +571,13 @@ impl<'q> CommandList<'q> {
     }
 
     fn dispatch_indirect_at(&mut self, p: &ComputePipeline, root: u64, args: GpuPtr<DispatchArgs>) {
+        let shared = &self.queue.shared;
+        shared.locate(args.address(), size_of::<DispatchArgs>() as u64);
         let (workgroup, args) = (p.workgroup(), args.address().0);
         let bind = self.bind_compute(p, root);
         self.compute(move |e, table| {
             bind(e, table);
-            // SAFETY: `args` is the caller's live memory, as on every backend.
+            // SAFETY: `args` lies within a live buffer (checked by `locate`).
             unsafe {
                 e.dispatchThreadgroupsWithIndirectBuffer_threadsPerThreadgroup(
                     args,
@@ -587,10 +589,11 @@ impl<'q> CommandList<'q> {
 
     /// Copies `bytes` bytes from `src` to `dst`.
     pub fn copy(&mut self, dst: GpuPtr<u8>, src: GpuPtr<u8>, bytes: u64) {
-        let (sb, so) = self.buffer_at(src.address().0, bytes, "copy source");
-        let (db, d) = self.buffer_at(dst.address().0, bytes, "copy destination");
+        let shared = &self.queue.shared;
+        let (sb, so) = shared.locate(src.address(), bytes);
+        let (db, d) = shared.locate(dst.address(), bytes);
         self.compute(move |e, _| {
-            // SAFETY: both ranges lie within live buffers (checked by `buffer_at`).
+            // SAFETY: both ranges lie within live buffers (checked by `locate`).
             unsafe {
                 e.copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(
                     &sb,
@@ -601,20 +604,6 @@ impl<'q> CommandList<'q> {
                 );
             }
         });
-    }
-
-    /// The buffer holding `bytes` bytes at `address`, and the offset into it.
-    pub(super) fn buffer_at(
-        &self,
-        address: u64,
-        bytes: u64,
-        what: &str,
-    ) -> (super::Obj<super::Buffer>, u64) {
-        lock(&self.queue.shared.buffers)
-            .find(address, bytes)
-            .unwrap_or_else(|| {
-                panic!("{what}: {bytes} bytes at {address:#x} are in no live allocation")
-            })
     }
 
     /// Panics: Metal reports

@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use bytemuck::Pod;
 use orr_gpu::{
-    Device, DeviceDesc, Error, Filter, Format, Generated, GpuPtr, Hazards, MemoryKind, SamplerDesc,
-    SamplerIndex, Sequence, ShaderModule, ShaderStage, SpecData, Stages, TextureDesc,
+    Device, DeviceDesc, Error, Filter, Format, Generated, GpuPtr, Hazards, MemoryKind, QueueKind,
+    SamplerDesc, SamplerIndex, Sequence, ShaderModule, ShaderStage, SpecData, Stages, TextureDesc,
     TextureMemory, TextureRegion, TextureUsage, Tlas, ViewDesc,
 };
 use tests::gpu::shaders::{
@@ -925,6 +925,19 @@ fn address_commands_match_buffer_commands() {
         "validation messages (see the log)"
     );
     assert_clean();
+}
+
+/// A copy from an address outside every allocation is refused as it is recorded: the GPU would
+/// fault on it, and lose the device.
+#[test]
+#[should_panic(expected = "not inside one gpu_malloc allocation")]
+fn a_copy_from_address_0_is_refused() {
+    let d = device();
+    let out = d
+        .gpu_malloc::<u8>(MemoryKind::DeviceLocal, 16, "copied into")
+        .unwrap();
+    let mut list = d.queue(QueueKind::Render).unwrap().command_list().unwrap();
+    list.copy(out.gpu(), GpuPtr::NULL, 16);
 }
 
 /// A device at full validation reports a texture discarded right after a render pass
