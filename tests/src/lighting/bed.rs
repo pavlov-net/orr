@@ -3369,20 +3369,6 @@ impl Bed {
         self.last_id
     }
 
-    /// The frames the bed has begun: mounting took as many of them as its loads needed.
-    pub fn frames_begun(&self) -> u64 {
-        self.frame
-    }
-
-    /// Runs frames of no view until the bed has begun `frames`, so two beds whose mounts took
-    /// different numbers of frames go on from the same scene frame id: the light tiles, which
-    /// follow it, then draw alike in both.
-    pub fn run_to(&mut self, frames: u64) {
-        while self.frame < frames {
-            self.write(|_| {});
-        }
-    }
-
     /// Sets the light of the test's slot `slot` from the next frame on: adds it to an empty
     /// slot, changes the one there or, for `None`, removes it.
     pub fn set_light(&mut self, slot: usize, light: Option<Light>) {
@@ -3787,10 +3773,24 @@ fn block_max_difference(a: &Accumulated, b: &Accumulated) -> f64 {
         .fold(0.0, |m: f64, d| m.max(d.abs()))
 }
 
+/// Runs frames of no view until each of `beds` has begun as many as the others. A mount takes as
+/// many frames as its loads need, which changes from run to run, and the light tiles follow the
+/// scene's frame id: beds that go on from the same one draw the same tiles.
+pub fn line_up(beds: &mut [Bed]) {
+    let frames = beds.iter().map(|bed| bed.frame).max().unwrap();
+    for bed in beds {
+        while bed.frame < frames {
+            bed.write(|_| {});
+        }
+    }
+}
+
 /// Asserts `a` shows what `b` shows up to sampling noise, where `a` has `b`'s seed and `noise`
-/// is `b`'s scene at another seed. Block means catch a wrong shadow, too small a share of the
-/// image to lift FLIP clear of the noise; FLIP, at up to `flip_margin` times its value for
-/// `noise` and an exposure putting `b`'s mean at 0.18, catches detail finer than a block.
+/// is `b`'s scene at another seed. Images of separate beds whose light tiles draw an environment,
+/// local lights or emitters need the beds lined up first ([`line_up`]). Block means catch a wrong
+/// shadow, too small a share of the image to lift FLIP clear of the noise; FLIP, at up to
+/// `flip_margin` times its value for `noise` and an exposure putting `b`'s mean at 0.18, catches
+/// detail finer than a block.
 pub fn assert_within_noise(
     what: &str,
     a: &Accumulated,
@@ -4172,10 +4172,9 @@ pub struct Gate<'a> {
 /// holds none of.
 pub fn assert_gate(kernels: &KernelSet, gate: &Gate<'_>) {
     let mut beds = [(gate.bed)(), (gate.bed)()];
-    let frames = beds.iter().map(Bed::frames_begun).max().unwrap();
+    line_up(&mut beds);
     let (mut images, mut frost_terms) = (Vec::new(), Vec::new());
     for (bed, specialize) in beds.iter_mut().zip([false, true]) {
-        bed.run_to(frames);
         let mut paths = Paths::new(kernels, gate.settings);
         paths.specialize = specialize;
         let _kept = (gate.setup)(bed, &mut paths);

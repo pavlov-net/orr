@@ -25,9 +25,9 @@ use tests::lighting::bed::{
     NEAR, Particle, ParticleLook, Paths, QUADRANT_EMITTER, RT_RANGE, SKINNED_EMITTER, SKY,
     SMOOTH_FLOOR, SUN, Spec, StrandRow, TILED_FLOOR, TINTED_FLOOR, TRANSLUCENT_SHEET, TROUGH,
     WATER_BOX, WHITE_FLOOR, WHITE_FLOOR_ALBEDO, assert_close, assert_converges, assert_gate,
-    assert_renders_alike, assert_within_noise, glass_scene, image_mean, light_bed, luminance,
-    mean_where, occluded_light_spec, particle_bed, pixel_of, plume_bed, producer_slab_bed,
-    reference, render_paths, slab_spec, surface_mean,
+    assert_renders_alike, assert_within_noise, glass_scene, image_mean, light_bed, line_up,
+    luminance, mean_where, occluded_light_spec, particle_bed, pixel_of, plume_bed,
+    producer_slab_bed, reference, render_paths, slab_spec, surface_mean,
 };
 use tests::lighting::shaders::origins;
 use tests::lighting::welch::{assert_mean, assert_same_mean};
@@ -1735,10 +1735,7 @@ fn a_particle_faded_by_its_vertex_color_looks_and_lights_as_its_material() {
             let mut beds = [Bed::with(spec.clone()), Bed::with(spec.clone())];
             beds[0].set_faded_particles(&quad, look, class, [tint[0], tint[1], tint[2], fade]);
             beds[1].set_particles(&quad, held, class);
-            let frames = beds.iter().map(Bed::frames_begun).max().unwrap();
-            for bed in &mut beds {
-                bed.run_to(frames);
-            }
+            line_up(&mut beds);
             beds
         };
         let on =
@@ -2411,17 +2408,13 @@ fn a_dome_lights_and_shows_as_the_environment_map() {
     // One set of pipelines for both scenes; `specialized_pipelines_light_a_scene_by_its_dome`
     // takes the dome scene's own.
     paths.specialize = false;
-    // Two beds of the map, at the dome's seed and at another, and the dome's, all from the same
-    // scene frame id, so their light tiles draw alike.
+    // Two beds of the map, at the dome's seed and at another, and the dome's.
     let mut beds = [
         Bed::new(Analytic::Furnace),
         Bed::new(Analytic::Furnace),
         dome_furnace(),
     ];
-    let frames = beds.iter().map(Bed::frames_begun).max().unwrap();
-    for bed in &mut beds {
-        bed.run_to(frames);
-    }
+    line_up(&mut beds);
     let [want, noise, dome] =
         [(0, 1), (1, 2), (2, 1)].map(|(bed, seed)| render_paths(&mut beds[bed], &paths, 32, seed));
     let [sky, mapped_sky] = [&dome, &want].map(|a| a.around(Vec2::new(4.0, 4.0), 2));
@@ -2962,14 +2955,15 @@ fn a_glossy_reflection_of_a_textured_emitter_takes_no_mip_bias() {
         focus: None,
     };
     let p = paths(reference(1));
-    let render = |bias, seed| {
-        let mut bed = Bed::with(spec.clone());
-        bed.set_mip_bias(bias);
-        render_paths(&mut bed, &p, 32, seed)
+    let mut beds = [(); 3].map(|()| Bed::with(spec.clone()));
+    line_up(&mut beds);
+    let mut render = |bed: usize, bias, seed| {
+        beds[bed].set_mip_bias(bias);
+        render_paths(&mut beds[bed], &p, 32, seed)
     };
-    let unbiased = render(0.0, 1);
-    let noise = render(0.0, 2);
-    let biased = render(6.0, 1);
+    let unbiased = render(0, 0.0, 1);
+    let noise = render(1, 0.0, 2);
+    let biased = render(2, 6.0, 1);
     assert_within_noise(
         "reflection under a mip bias",
         &biased,
