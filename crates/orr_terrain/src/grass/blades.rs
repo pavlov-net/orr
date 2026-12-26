@@ -3,7 +3,7 @@
 use orr_math::{IVec2, UVec2, Vec2, Vec3};
 
 use super::levels::size;
-use super::patches::{MIDDLE, Piece, SOFT, far, shares};
+use super::patches::{MIDDLE, Piece, SOFT, far, shares, stands_for};
 use super::settings::{GrassSettings, ROW, SPACING};
 use crate::shaders::grass::blades::{ROOT_BLOCK, ROOT_CELLS, ROOT_SPAN};
 
@@ -110,8 +110,7 @@ fn blades(s: &GrassSettings, level: u32, variant: u32) -> impl Iterator<Item = B
     const STEP: Vec3 = Vec3::new(0.819_172_5, 0.671_043_6, 0.549_700_5);
     let s = *s;
     let size = size(level);
-    // One blade in so many stands, so many times as wide.
-    let stands_for = size.max(1.0);
+    let stands_for = stands_for(level);
     let count = (s.density[1] * SPACING * ROW * size * size / stands_for)
         .round()
         .max(1.0) as u32;

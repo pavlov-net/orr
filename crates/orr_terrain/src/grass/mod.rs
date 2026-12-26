@@ -3,8 +3,7 @@
 //! A [`Grass`] covers the ground about the eye with patches of real blades, copies of a few
 //! that are cooked once. A hash of a place in the world picks which patch stands there and how
 //! it is turned, so the same grass grows at a place whenever the eye comes by. The patches are
-//! ordinary foliage to orr: every ray meets their blades, near or far, and the small ones switch to
-//! their cooked far forms by their size on screen, as a tree does.
+//! ordinary foliage to orr, and every ray meets their blades, near or far.
 //!
 //! The GPU chooses the patches anew each frame, fits each to the ground under it and leans it with
 //! the wind; nothing is stored or rebuilt per blade, and nothing comes back to the CPU. Patches are

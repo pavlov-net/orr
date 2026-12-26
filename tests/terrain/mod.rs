@@ -192,7 +192,7 @@ fn patches_cover_the_ground_once_and_keep_their_slots() {
             frames_in_flight: renderer_desc().frames_in_flight,
             profile_capacity: 0,
         };
-        let mut field = Grass::new(&mut r, &desc).unwrap();
+        let mut field = Grass::new(&r, &desc).unwrap();
         // All of it lies in one of the squares below.
         const CLEARED: Vec2 = Vec2::new(-20.0, 20.0);
         const RADIUS: f32 = 8.0;

@@ -7,13 +7,8 @@ use orr_cook::{AssetSpec, FoliageSettings, FoliageSize, MeshInput, MeshSettings,
 use super::blades::mesh;
 use super::field::Grass;
 use super::levels::biggest;
-use super::patches::{Piece, has_far_forms, name, pieces, variants};
+use super::patches::{Piece, name, pieces, variants};
 use super::settings::GrassSettings;
-
-/// How far in m a card may lie from the blades it stands for, in patches of size 1: cards take over
-/// where that is a pixel. The patches that stand only far off have so few triangles that cards
-/// save nothing.
-const CARDS_ERROR: f32 = 0.02;
 
 /// The assets of a field of `settings`: its patches of blades, for an archive the application
 /// cooks as it starts or ahead of time and mounts for the field
@@ -21,9 +16,9 @@ const CARDS_ERROR: f32 = 0.02;
 /// (`BladeSurface`) is linked under.
 pub fn patches(settings: &GrassSettings, surface: u8) -> crate::Result<Vec<AssetSpec>> {
     settings.check()?;
-    let cooked = |level, piece| MeshSettings {
+    let cooked = MeshSettings {
+        // Without cards: rays meet the blades themselves faster than cards of them.
         foliage: Some(FoliageSettings {
-            cards_error: has_far_forms(level, piece).then_some(CARDS_ERROR),
             size: FoliageSize::GroundCover,
             ..FoliageSettings::default()
         }),
@@ -60,7 +55,7 @@ pub fn patches(settings: &GrassSettings, surface: u8) -> crate::Result<Vec<Asset
                     },
                     ..Grass::material(surface)
                 }],
-                settings: cooked(level, piece),
+                settings: cooked.clone(),
             },
         });
     }

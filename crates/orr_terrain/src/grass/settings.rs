@@ -17,10 +17,10 @@ pub struct GrassSettings {
     /// How far from the eye patches of blades stand, m on the ground plane. They thin out over the
     /// last of it.
     pub range: f32,
-    /// How far from the eye the patches of single blades stand on level ground, m. Past it patches
-    /// are twice as wide, of half as many blades that are twice as wide, and again each time the
-    /// distance doubles. The default suits views of about 1440 rows over 60 degrees: scale it with
-    /// a view's rows and its zoom.
+    /// How far from the eye patches 2 m apart stand on level ground, m. Past it patches are twice
+    /// as wide, and again each time the distance doubles. From twice this far on, each doubling
+    /// also halves their blades and makes them twice as wide. The default suits views of about
+    /// 1440 rows over 60 degrees: scale it with a view's rows and its zoom.
     pub near: f32,
     /// The patches that may stand at once. Broken ground and an uneven cover take more and smaller
     /// ones than level, even ground. Where these would not suffice, patches grow with the distance

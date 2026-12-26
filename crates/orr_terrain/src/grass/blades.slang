@@ -156,7 +156,7 @@ public struct Field
     public float eye_x;         ///< m: the eye, in the field's space
     public float eye_y;
     public float eye_z;
-    public float near;          ///< m: how far the patches of single blades stand
+    public float near;          ///< m: how far patches of size 1 stand on level ground
     public float range;         ///< m: how far any do
     public Level levels[LEVELS];
     public Breeze wind;         ///< this frame's

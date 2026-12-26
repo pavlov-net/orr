@@ -7,7 +7,7 @@ use orr::pack::AssetId;
 use orr::pack::material::Material;
 use orr::scene::{
     ChosenInstancesDesc, GroupKind, GroupWriter, InstanceFlags, InstanceRange, ModelId, MountId,
-    PipelineId, PixelSwitch, SceneCompute, SceneId, TransformGroupDesc, TransformGroupId,
+    PipelineId, SceneCompute, SceneId, TransformGroupDesc, TransformGroupId,
 };
 use orr::{Renderer, SceneWriter};
 use orr_math::{DVec2, DVec3, IVec2, UVec2, Vec2, Vec3Swizzles};
@@ -19,7 +19,7 @@ use super::clearing::{
 };
 use super::levels::{LEVELS, biggest, first, sides};
 use super::palette::{PALETTE_CAPACITY, Palette};
-use super::patches::{has_far_forms, name, pieces, reach, shares, variants};
+use super::patches::{name, pieces, reach, shares, variants};
 use super::settings::{GrassSettings, Look};
 use crate::gpu::{Breeze, Field, Level, PaletteEntry, Patch, Selection, Split, Stand};
 use crate::shaders::grass::blades::CLEARING_TILE;
@@ -246,10 +246,9 @@ struct Placed {
 }
 
 impl Grass {
-    /// A field for `desc`, with one default palette entry and no clearings. Its patches
-    /// switch to their cooked far forms by their size on screen ([`Renderer::set_pixel_chain`]).
-    /// Fails for a pack that is not ready or does not hold the patches.
-    pub fn new(renderer: &mut Renderer, desc: &GrassDesc) -> Result<Self> {
+    /// A field for `desc`, with one default palette entry and no clearings. Fails for a pack that
+    /// is not ready or does not hold the patches.
+    pub fn new(renderer: &Renderer, desc: &GrassDesc) -> Result<Self> {
         let s = &desc.settings;
         s.check()?;
         let biggest = biggest(s);
@@ -279,16 +278,7 @@ impl Grass {
                 (0..variants(level)).flat_map(|v| pieces(level).map(move |p| (v, p)))
             {
                 let name = name(level, variant, piece);
-                let find = |name: &str| renderer.model(desc.mount, AssetId::from_name(name));
-                let model = find(&name)?;
-                if has_far_forms(level, piece) {
-                    let steps = [
-                        find(&format!("{name}/cards"))?,
-                        find(&format!("{name}/proxy"))?,
-                    ];
-                    renderer.set_pixel_chain(model, &steps, PixelSwitch::default())?;
-                }
-                models.push(model);
+                models.push(renderer.model(desc.mount, AssetId::from_name(&name))?);
             }
         }
         let top = &levels[biggest as usize];

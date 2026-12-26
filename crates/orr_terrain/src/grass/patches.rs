@@ -5,9 +5,10 @@
 //! them. Which one stands at a place in the world, and how it is turned, is a hash the kernels take
 //! (`placement.slang`), so nothing of it is stored.
 //!
-//! Far off patches are larger ([`levels`](super::levels)), of fewer and wider blades that hide as
-//! much as the ones they stand for: a blade there is narrower than a pixel either way. All sizes
-//! are cooked at the size of the 2 m ones, and a copy's scale gives it its own.
+//! Far off patches are larger ([`levels`](super::levels)), and the largest are of fewer and wider
+//! blades that hide as much as the ones they stand for: a blade there is narrower than a pixel
+//! either way. All sizes are cooked at the size of the 2 m ones, and a copy's scale gives it its
+//! own.
 
 use super::levels::size;
 use super::settings::{GrassSettings, TUFT_MAX};
@@ -36,6 +37,13 @@ pub(crate) fn far(level: u32) -> bool {
     size(level) > 1.0
 }
 
+/// How many blades each one of the patches of `level` stands for, as many times as wide. The first
+/// of the far ones hold them all: on broken ground a field may have larger patches stand nearer
+/// than asked, where a wider blade would show.
+pub(crate) fn stands_for(level: u32) -> f32 {
+    (0.5 * size(level)).max(1.0)
+}
+
 /// The stands a field picks from for the patches of `level`.
 pub(crate) fn variants(level: u32) -> u32 {
     if far(level) { 4 } else { 8 }
@@ -60,12 +68,6 @@ pub(crate) enum Piece {
 pub(crate) fn pieces(level: u32) -> impl Iterator<Item = Piece> {
     let tested = (level == 0).then_some(Piece::Tested);
     (1..=shares(level)).map(Piece::Share).chain(tested)
-}
-
-/// Whether `piece` of a patch of `level` is cooked with the far forms orr switches to by its size on
-/// screen: not where rays test its blades one by one, which a card can't tell apart.
-pub(crate) fn has_far_forms(level: u32, piece: Piece) -> bool {
-    !far(level) && piece != Piece::Tested
 }
 
 /// The name of the model of the piece `piece` of variant `variant` of the patches of `level`.
