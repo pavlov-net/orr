@@ -16,7 +16,7 @@
 use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
 use std::range::Range;
@@ -1271,7 +1271,7 @@ impl<'m, 's> Run<'m, 's> {
         let mut candidates = self.settle_shared(scope, threads, &tx, &rx)?;
         let libraries = self.units.len();
         self.mesh_sources()?;
-        candidates.extend(self.candidates(libraries));
+        candidates.extend(self.candidates(libraries)?);
         self.join_families(candidates);
         self.instance_units()?;
         self.link_all()?;
@@ -1539,7 +1539,7 @@ impl<'m, 's> Run<'m, 's> {
         let mut candidates: Vec<Candidate> = Vec::new();
         let mut seen = 0;
         loop {
-            candidates.extend(self.candidates(seen));
+            candidates.extend(self.candidates(seen)?);
             seen = self.units.len();
             let held: HashSet<(usize, Hash32)> = candidates
                 .iter()
@@ -1575,30 +1575,19 @@ impl<'m, 's> Run<'m, 's> {
     }
 
     /// The foliage meshes from unit `from` on that place copies of source geometry. Each is
-    /// prepared here once for all its cooks; one that fails its checks is left for its cook to
-    /// report.
-    fn candidates(&mut self, from: usize) -> Vec<Candidate> {
-        let picked: Vec<(usize, &MeshData, &MeshSettings)> = (from..self.units.len())
-            .filter_map(|u| match &self.units[u].work {
-                Some(Work::Mesh(MeshIn::Source(MeshSource::Data(d)), s, _, None, .., None))
-                    if s.foliage.is_some()
-                        && d.parts.as_ref().is_some_and(|p| p.elements.is_some()) =>
-                {
-                    Some((u, d.as_ref(), s))
-                }
-                _ => None,
-            })
+    /// prepared here once for all its cooks, beside no more others than the working set holds.
+    fn candidates(&mut self, from: usize) -> Result<Vec<Candidate>> {
+        let places = |unit: &Unit<'_>| match &unit.work {
+            Some(Work::Mesh(MeshIn::Source(MeshSource::Data(d)), s, _, None, .., None)) => {
+                s.foliage.is_some() && d.parts.as_ref().is_some_and(|p| p.elements.is_some())
+            }
+            _ => false,
+        };
+        let picked: Vec<usize> = (from..self.units.len())
+            .filter(|&u| places(&self.units[u]))
             .collect();
-        let prepared: Vec<_> = picked
-            .par_iter()
-            .filter_map(|&(u, d, s)| {
-                let p = Prepared::new(d.clone(), s).ok()?;
-                let keys = copies::source_keys(&p.mesh, &p.plan, &family::settings(s));
-                Some((u, Arc::new(p), keys))
-            })
-            .collect();
-        let mut out = Vec::new();
-        for (u, mesh, keys) in prepared {
+        let mut waiting = VecDeque::with_capacity(picked.len());
+        for u in picked {
             let (archive, model) = (self.units[u].archive, self.units[u].model());
             let far = |name: &str, form: mesh::Form| {
                 let name = names::mesh(&format!("{model}/{name}"));
@@ -1609,28 +1598,56 @@ impl<'m, 's> Run<'m, 's> {
             };
             let cards = far("cards", mesh::Form::Cards);
             let proxy = far("proxy", mesh::Form::Proxy);
-            for u in [Some(u), cards, proxy].into_iter().flatten() {
-                if let Some(Work::Mesh(data, ..)) = &mut self.units[u].work {
-                    *data = MeshIn::Joining;
+            // The far forms' cooks share the mesh, so it is prepared in place only once it has
+            // left them all.
+            let mut data = None;
+            for u in [cards, proxy, Some(u)].into_iter().flatten() {
+                if let Some(Work::Mesh(held, ..)) = &mut self.units[u].work {
+                    data = Some(std::mem::replace(held, MeshIn::Joining));
                 }
             }
-            let unit = &self.units[u];
-            let Some(Work::Mesh(_, settings, .., rig, _)) = &unit.work else {
+            let Some(MeshIn::Source(MeshSource::Data(data))) = data else {
                 unreachable!("a mesh unit picked above");
             };
-            out.push(Candidate {
-                unit: u,
-                archive,
-                asset: unit.asset,
-                cards,
-                proxy,
-                mesh,
-                settings: settings.clone(),
-                rig: rig.clone(),
-                keys,
-            });
+            waiting.push_back((u, cards, proxy, data));
         }
-        out
+        let mut out = Vec::with_capacity(waiting.len());
+        while !waiting.is_empty() {
+            let mut bytes = 0;
+            let fits = waiting.iter().take_while(|w| {
+                bytes += self.units[w.0].working_set;
+                bytes <= self.opts.working_set
+            });
+            let batch: Vec<_> = waiting.drain(..fits.count().max(1)).collect();
+            let prepared: Vec<Candidate> = batch
+                .into_par_iter()
+                .map(|(u, cards, proxy, data)| {
+                    let unit = &self.units[u];
+                    let Some(Work::Mesh(_, settings, .., rig, _)) = &unit.work else {
+                        unreachable!("a mesh unit picked above");
+                    };
+                    let mesh = Prepared::new(Arc::unwrap_or_clone(data), settings);
+                    let mesh = mesh.map_err(|message| Error::Mesh {
+                        asset: unit.name.clone(),
+                        message,
+                    })?;
+                    let shared = family::settings(settings);
+                    Ok(Candidate {
+                        unit: u,
+                        archive: unit.archive,
+                        asset: unit.asset,
+                        cards,
+                        proxy,
+                        settings: settings.clone(),
+                        rig: rig.clone(),
+                        keys: copies::source_keys(&mesh.mesh, &mesh.plan, &shared),
+                        mesh: Arc::new(mesh),
+                    })
+                })
+                .collect::<Result<_>>()?;
+            out.extend(prepared);
+        }
+        Ok(out)
     }
 
     /// Joins `candidates` sharing source geometry into families ([`family`]): every model

@@ -921,8 +921,12 @@ pub(crate) struct LevelGeometry {
 
 /// The levels of the mesh at `errors`, past level 0, then with `whole`, for a mesh with elements
 /// and no level that merges its parts one more that does; `keep_borders` per section says whether
-/// its open borders stay ([`simplify`]), and `kept` which welded vertices stay locked
-/// ([`foliage_kept`]).
+/// its open borders stay ([`simplify`]), `kept` which welded vertices stay locked
+/// ([`foliage_kept`]) and `met` which position ids do until parts merge ([`copies_met`]).
+///
+/// A level's error is that of the geometry a copy shows at it: until parts merge, the greater of
+/// the mesh's own without the copies that place shapes and of the shapes', per level in `placed`.
+/// So each element takes its shape's level of the same number or a coarser one.
 #[expect(
     clippy::too_many_arguments,
     reason = "a mesh's geometry and how it simplifies"
@@ -935,6 +939,8 @@ pub(crate) fn levels(
     errors: &[f32],
     keep_borders: &[bool],
     kept: Option<&[bool]>,
+    met: Option<&[bool]>,
+    placed: &[f32],
     whole: bool,
 ) -> Vec<LevelGeometry> {
     let adapter = VertexDataAdapter::new(bytemuck::cast_slice(&grid.floats), 12, 0)
@@ -962,11 +968,14 @@ pub(crate) fn levels(
             foliage[usize::from(p.section)] |= p.indices.iter().any(|&v| kept[v as usize]);
         }
     }
+    // The errors so far of the copies that place shapes, until they merge, and of the rest.
+    let (mut copies, mut rest) = (0f32, 0f32);
     for (i, &target) in errors.iter().enumerate() {
         let level = i + 1;
         let prev = out.last().expect("level 0");
         let merged = mergeable && s.merge_level.is_some_and(|l| level >= usize::from(l));
         let input: Vec<Piece> = if merged && !prev.pieces.iter().any(|p| p.merged) {
+            rest = rest.max(copies);
             merge_sections(&prev.pieces)
         } else {
             prev.pieces.clone()
@@ -978,7 +987,8 @@ pub(crate) fn levels(
                 .map(|p| p.indices.iter().map(|&v| grid.reps[v as usize])),
         );
         lock_kept(&mut shared, kept, |v| grid.reps[v as usize]);
-        let mut step_error = 0f32;
+        lock_kept(&mut shared, met.filter(|_| !merged), |id| id);
+        let (mut copies_step, mut rest_step) = (0f32, 0f32);
         let pieces = input
             .into_iter()
             .map(|p| {
@@ -989,11 +999,18 @@ pub(crate) fn levels(
                     free_loops: true,
                 };
                 let (indices, e) = simplify(&p.indices, w, grid, &shared, &seams, how);
-                step_error = step_error.max(e);
+                let step = if Some(p.part) == parts.copies {
+                    &mut copies_step
+                } else {
+                    &mut rest_step
+                };
+                *step = step.max(e);
                 Piece { indices, ..p }
             })
             .collect();
-        let error = prev.error + step_error;
+        copies += copies_step;
+        rest += rest_step;
+        let error = rest.max(placed.get(level).copied().unwrap_or(prev.error));
         out.push(LevelGeometry {
             error,
             selectable: true,
@@ -1001,12 +1018,12 @@ pub(crate) fn levels(
         });
     }
     // A copy whose run of elements finds no room traces a level that holds them in its
-    // clusters: the last level with its parts merged into the body, at its error.
+    // clusters: the last level with its parts merged into the body.
     if whole && parts.copies.is_some() && !out.iter().any(|l| l.pieces.iter().any(|p| p.merged)) {
         let last = out.last().expect("level 0");
         let pieces = merge_sections(&last.pieces);
         out.push(LevelGeometry {
-            error: last.error,
+            error: last.error.max(copies),
             selectable: false,
             pieces,
         });
@@ -1698,6 +1715,37 @@ pub(super) fn displacement_seams(
         named.join(", "),
         if bad.len() > named.len() { ", .." } else { "" }
     )]
+}
+
+/// Per position id, whether the copies that place shapes ([`Parts::copies`]) meet the rest of the
+/// mesh there. The rest stays there at every level that shows the shapes, as they do not follow it.
+pub(super) fn copies_met(w: &Welded, parts: &Parts, grid: &Grid) -> Vec<bool> {
+    let of = |copies: bool| {
+        (parts.of_triangle.iter().enumerate())
+            .filter(move |(_, part)| (Some(**part) == parts.copies) == copies)
+            .flat_map(|(t, _)| w.triangle(t))
+            .map(|v| grid.reps[v as usize])
+    };
+    shared(grid.reps.len(), [of(false), of(true)])
+}
+
+/// Takes the triangles of the copies that place shapes ([`Parts::copies`]) out of a mesh whose
+/// parts merge at no level, as no level holds them.
+pub(super) fn drop_copies(w: &mut Welded, parts: &mut Parts) {
+    let (mut indices, mut of_triangle) = (Vec::new(), Vec::new());
+    for r in &mut w.sections {
+        let start = indices.len();
+        for t in r.start / 3..r.end / 3 {
+            let part = parts.of_triangle[t];
+            if Some(part) != parts.copies {
+                indices.extend_from_slice(&w.indices[3 * t..3 * t + 3]);
+                of_triangle.push(part);
+            }
+        }
+        *r = (start..indices.len()).into();
+    }
+    w.indices = indices;
+    parts.of_triangle = of_triangle;
 }
 
 /// Whether section `s` is closed: on the mesh grid, each edge between two positions is used
