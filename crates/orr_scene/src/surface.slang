@@ -84,7 +84,14 @@ public struct HitContext
     /// HIT_THROUGH's: the light the hit emits is weighed against light sampling's, as the hit of a
     /// ray drawn from a lobe that light sampling serves too (`filtered_emission`).
     bool weighed;
+    /// The hit's cone is 1 / `FINEST_SCALE` of its ray's, so that its textures read the finest mips
+    /// that are resident. The levels it reports are the ray's cone's.
+    bool finest;
 }
+
+/// How much narrower than its ray's the cone of a hit that reads the finest mips is
+/// (`HitContext.finest`): a footprint a million texels wide becomes one.
+public static const float FINEST_SCALE = 1048576.0;
 
 /// Everything a surface knows about its hit. Directions and normals are unit vectors in
 /// render space unless named object.
@@ -485,6 +492,17 @@ UvFootprint finest_footprint(UvFootprint f)
     return f;
 }
 
+// The footprint whose level a read over `f` at a hit of context `c` reports to the texture feedback.
+UvFootprint reported_footprint(HitContext c, UvFootprint f)
+{
+    if (c.finest)
+    {
+        f.dx *= FINEST_SCALE;
+        f.dy *= FINEST_SCALE;
+    }
+    return f;
+}
+
 // The slot `material_opacity`, `blend_decal` and `material_opacity_feedback` read opacity
 // from: the opacity slot where it is bound, else the base color slot, whose alpha they read.
 uint opacity_slot(MaterialGpu* m)
@@ -847,7 +865,7 @@ void decal_feedback(SurfaceInput i, DecalGpu* d, float3 relative, float3 px, flo
         if (k > 0 && !(shown && (c & CHANNELS[k]) != 0))
             continue;
         uint slot = k == 0 ? opacity_slot(m) : SLOTS[k];
-        UvFootprint g = past && k <= 2 && (c & DECAL_EMISSION) != 0 ? finest_footprint(f) : f;
+        UvFootprint g = past && k <= 2 && (c & DECAL_EMISSION) != 0 ? finest_footprint(f) : reported_footprint(i.context, f);
         UvFootprint gs[2] = { g, g };
         material_feedback(m, slot, gs);
     }
@@ -1057,7 +1075,7 @@ public void surface_feedback(SurfaceInput i)
         bool point = surface_reads_point(m, slot, filtered);
         if (!point && !surface_reads(m, slot, filtered))
             continue;
-        UvFootprint uv[2] = { point ? finest_footprint(i.uv[0]) : i.uv[0], point ? finest_footprint(i.uv[1]) : i.uv[1] };
+        UvFootprint uv[2] = { point ? finest_footprint(i.uv[0]) : reported_footprint(i.context, i.uv[0]), point ? finest_footprint(i.uv[1]) : reported_footprint(i.context, i.uv[1]) };
         material_feedback(m, slot, uv);
     }
     DecalFeedback d;
@@ -1203,7 +1221,7 @@ GSurface standard_surface(SurfaceInput i, out float depth_offset, bool report)
             bool point = surface_reads_point(m, slot, filtered);
             if (point || surface_reads(m, slot, filtered))
             {
-                UvFootprint wanted[2] = { point ? finest[0] : i.uv[0], point ? finest[1] : i.uv[1] };
+                UvFootprint wanted[2] = { point ? finest[0] : reported_footprint(i.context, i.uv[0]), point ? finest[1] : reported_footprint(i.context, i.uv[1]) };
                 material_feedback(m, slot, wanted);
             }
         }

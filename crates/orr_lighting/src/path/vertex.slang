@@ -3296,7 +3296,7 @@ public void path_medium_vertex<M : IMedium>(PathRoot r, uint slot, inout uint4 w
     uint job_light = NO_LIGHT;
     // Surfaces block a lamp outside the interior but where they cast no shadow from it, and what
     // light it sends in through them is the walk's.
-    if (dense && k.weight > 0.0 && (k.kind & LIGHT_SAMPLE_UNSHADOWED) != 0 && interior_reach(r, load_interior(cold).innermost(), point, k.dir) < k.distance)
+    if (dense && k.weight > 0.0 && (k.kind & LIGHT_SAMPLE_UNSHADOWED) != 0 && interior_reach(r, load_interior(cold).innermost(), point, k.dir, k.distance) < k.distance)
         k.weight = 0.0;
     if (k.weight > 0.0)
     {
@@ -3378,15 +3378,15 @@ float3 entered_origin(uint4* cold, float3 point, float3 n, float3 dir)
 static const uint FAR_SIDE_CROSSINGS = 4;
 
 // How far the interior of material `owner` reaches from `point` in it along unit `dir`, m: to where
-// its own surface lies, infinity where none does.
-float interior_reach(PathRoot r, uint owner, float3 point, float3 dir)
+// its own surface lies, `range` where it lies past that or past FAR_SIDE_CROSSINGS other surfaces.
+float interior_reach(PathRoot r, uint owner, float3 point, float3 dir, float range)
 {
     float t = 0.0;
-    for (uint i = 0; i < FAR_SIDE_CROSSINGS; i++)
+    for (uint i = 0; i < FAR_SIDE_CROSSINGS && t < range; i++)
     {
-        Hit h = trace_closest(scene_traced(r.scene), path_ray(point + dir * t, dir, positive_infinity()), MASK_DIELECTRIC, RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, AcceptAll());
+        Hit h = trace_closest(scene_traced(r.scene), path_ray(point + dir * t, dir, range - t), MASK_DIELECTRIC, RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, AcceptAll());
         if (!h.hit)
-            return positive_infinity();
+            return range;
         t += h.t;
         TracedTriangle tri;
         float3 n;
@@ -3394,11 +3394,11 @@ float interior_reach(PathRoot r, uint owner, float3 point, float3 dir)
         {
             traced_area(tri, n);
             if (dot(n, dir) > 0.0)
-                break;
+                return t;
         }
         t += ray_clearance(max(max_component(abs(point)), t));
     }
-    return t;
+    return range;
 }
 
 // How deep the interior of material `owner` is at `point` in it, along the normal of the surface a
@@ -3410,7 +3410,7 @@ float interior_depth(PathRoot r, uint4* cold, uint owner, float3 point)
     if (entry.x == NO_ENTRY)
         return 0.0;
     float3 down = -oct_decode_snorm16(entry.w);
-    return max(0.0, dot(point - asfloat(entry.xyz), down)) + interior_reach(r, owner, point, down);
+    return max(0.0, dot(point - asfloat(entry.xyz), down)) + interior_reach(r, owner, point, down, positive_infinity());
 }
 
 // What a layer's stage hands the callable of the vertex where an interior's real-time walk meets
@@ -4226,11 +4226,18 @@ void path_hit_as<S : ISurfaces, M : IMedium, H : IHit, T : ISectionMaterial, let
     float3 dir = h.world_direction();
     RayCone cone = { c.context.cone_width, c.context.cone_spread };
     // Frames average the textures past what the camera sees: a normal map filtered over a bounce's
-    // wide cone is flat, and reflects light elsewhere.
+    // wide cone is flat, and reflects light elsewhere. In real time such hits read the finest mips
+    // that are resident, and ask texture streaming only for their cone's.
     RayCone read = cone;
-    if (!camera_sees(c.context.kind))
-        read = RayCone();
+    bool finest = !camera_sees(c.context.kind);
+    if (finest)
+    {
+        float scale = path_reference(r) ? 0.0 : 1.0 / FINEST_SCALE;
+        read.width *= scale;
+        read.spread *= scale;
+    }
     HitContext context = hit_context(c.context.kind, c.context.depth, read, t, texture_tap(r.view, pixel, r.frame, r.seed, c.context.depth), c.context.feedback, c.context.weighed);
+    context.finest = finest;
     float3 positions[3] = { h.corner(0), h.corner(1), h.corner(2) };
     // An emitter's light is weighed by its triangle as light sampling reads it.
     HitTriangle traced;
