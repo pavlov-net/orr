@@ -35,10 +35,11 @@ impl MemoryPriority {
 }
 
 /// Usage every `gpu_malloc` buffer carries, so any block can hold any kind of data. The
-/// shader-binding-table bit needs the ray-tracing pipeline extension.
-pub(super) fn buffer_usage(ray_dispatch: bool) -> vk::BufferUsageFlags {
-    use vk::BufferUsageFlags as U;
-    let usage = U::STORAGE_BUFFER
+/// shader-binding-table bit needs the ray-tracing pipeline extension, the decompression bit
+/// `VK_EXT_memory_decompression`.
+pub(super) fn buffer_usage(ray_dispatch: bool, decompression: bool) -> vk::BufferUsageFlags2 {
+    use vk::BufferUsageFlags2 as U;
+    let mut usage = U::STORAGE_BUFFER
         | U::UNIFORM_BUFFER
         | U::TRANSFER_SRC
         | U::TRANSFER_DST
@@ -47,10 +48,26 @@ pub(super) fn buffer_usage(ray_dispatch: bool) -> vk::BufferUsageFlags {
         | U::ACCELERATION_STRUCTURE_STORAGE_KHR
         | U::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR;
     if ray_dispatch {
-        usage | U::SHADER_BINDING_TABLE_KHR
-    } else {
-        usage
+        usage |= U::SHADER_BINDING_TABLE_KHR;
     }
+    if decompression {
+        usage |= U::MEMORY_DECOMPRESSION_EXT;
+    }
+    usage
+}
+
+/// The create info of a buffer of `size` bytes with `usage`, shared by `families`.
+pub(super) fn buffer_info<'a>(
+    size: u64,
+    families: &'a [u32],
+    usage: &'a mut vk::BufferUsageFlags2CreateInfo<'_>,
+) -> vk::BufferCreateInfo<'a> {
+    let (mode, families) = sharing(families);
+    vk::BufferCreateInfo::default()
+        .size(size)
+        .sharing_mode(mode)
+        .queue_family_indices(families)
+        .push(usage)
 }
 
 /// The memory type behind each [`MemoryKind`].
@@ -437,7 +454,7 @@ impl Shared {
         &self,
         kind: MemoryKind,
         size: u64,
-        usage: vk::BufferUsageFlags,
+        usage: vk::BufferUsageFlags2,
         align: u64,
         name: &str,
     ) -> Result<(RawBuffer, Option<NonNull<u8>>), Error> {
@@ -455,13 +472,12 @@ impl Shared {
         place: Place,
         kind: MemoryKind,
         size: u64,
-        usage: vk::BufferUsageFlags,
+        mut usage: vk::BufferUsageFlags2,
         align: u64,
         name: &str,
         label: &str,
     ) -> Result<(RawBuffer, Option<NonNull<u8>>), Error> {
         let d = &self.device;
-        let (sharing, families) = sharing(&self.families);
         let pools = &self.pools;
         let mut size = size.max(4);
         let align = align.max(MIN_ALIGN);
@@ -475,19 +491,12 @@ impl Shared {
             offset_align = offset_align.max(STAGING_ALIGN);
         }
         // Device-generated commands preprocess into DeviceLocal arena memory.
-        let mut usage2 = vk::BufferUsageFlags2CreateInfo::default().usage(
-            vk::BufferUsageFlags2::from_raw(u64::from(usage.as_raw()))
-                | vk::BufferUsageFlags2::PREPROCESS_BUFFER_EXT,
-        );
-        let mut info = vk::BufferCreateInfo::default()
-            .size(size)
-            .usage(usage)
-            .sharing_mode(sharing)
-            .queue_family_indices(families);
         let transient = matches!(place, Place::Transient);
         if transient && kind == MemoryKind::DeviceLocal && self.caps.generated_commands {
-            info = info.push(&mut usage2);
+            usage |= vk::BufferUsageFlags2::PREPROCESS_BUFFER_EXT;
         }
+        let mut usage = vk::BufferUsageFlags2CreateInfo::default().usage(usage);
+        let info = buffer_info(size, &self.families, &mut usage);
         let pool = match place {
             Place::Pool(p) | Place::Own(p) => pools.buffers[p as usize][kind.index()],
             Place::Transient => pools.transient[kind.index()],
