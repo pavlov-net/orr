@@ -1,0 +1,51 @@
+//! Terrain on orr: [`grass`] covers an application's ground about the eye with ready-made patches of
+//! blades.
+
+pub mod grass;
+
+/// Generated kernel modules and the Rust types of the crate's Slang structs.
+mod shaders {
+    include!(concat!(env!("OUT_DIR"), "/orr_shaders.rs"));
+}
+
+/// The records the kernels read, as this crate's Slang lays them out.
+///
+/// [`Grass::write`](grass::Grass::write) returns the address of a frame's grass, which the blades'
+/// surface takes as its consumer data.
+pub mod gpu {
+    pub use crate::shaders::types::*;
+}
+
+/// A failure of the terrain.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// orr failed: a scene call, a GPU allocation or a kernel that does not match.
+    #[error(transparent)]
+    Orr(#[from] orr::Error),
+    /// A budget has too little room.
+    #[error("{what}: more than {capacity}")]
+    Capacity {
+        /// What ran out.
+        what: &'static str,
+        /// How many of it there are.
+        capacity: u32,
+    },
+    /// A value given to the terrain cannot be used.
+    #[error("{0}")]
+    Input(&'static str),
+}
+
+impl From<orr::scene::Error> for Error {
+    fn from(e: orr::scene::Error) -> Self {
+        Self::Orr(e.into())
+    }
+}
+
+impl From<orr::gpu::Error> for Error {
+    fn from(e: orr::gpu::Error) -> Self {
+        Self::Orr(e.into())
+    }
+}
+
+/// The result of a terrain call.
+pub type Result<T, E = Error> = std::result::Result<T, E>;

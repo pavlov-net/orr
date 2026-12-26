@@ -3392,6 +3392,7 @@ dependencies = [
  "orr_gpui",
  "orr_jolt",
  "orr_shaders",
+ "orr_terrain",
  "png",
  "serde_json",
  "test_util",
@@ -3584,6 +3585,18 @@ dependencies = [
  "orr_color",
  "serde",
  "serde_json",
+ "thiserror 2.0.24",
+]
+
+[[package]]
+name = "orr_terrain"
+version = "0.0.3"
+dependencies = [
+ "orr",
+ "orr_color",
+ "orr_cook",
+ "orr_math",
+ "orr_shaders",
  "thiserror 2.0.24",
 ]
 
@@ -4718,6 +4731,7 @@ dependencies = [
  "orr_pack",
  "orr_scene",
  "orr_shaders",
+ "orr_terrain",
  "png",
  "raw-window-handle",
  "serde",

@@ -43,8 +43,10 @@ pub(super) const TOOL: &str = include_str!(concat!(env!("OUT_DIR"), "/tool.txt")
 #[derive(Default)]
 pub struct Build {
     kernels: Option<PathBuf>,
+    kernels_of: Option<String>,
     prefix: Option<String>,
     includes: Vec<Root>,
+    stand_ins: Vec<Root>,
     deps: Vec<String>,
     externs: BTreeMap<String, String>,
     fp_precise: bool,
@@ -60,9 +62,9 @@ pub struct Build {
 /// What [`Build::compile`] produced.
 #[derive(Debug)]
 pub struct Output {
-    /// The crate's shader root followed by every root it was given, `;`-separated, each
-    /// `<prefix>=<dir>` or `<dir>`. [`Build::compile`] prints it as
-    /// `cargo::metadata=shader_dirs`.
+    /// The crate's shader root followed by every root it was given but the
+    /// [`Build::stand_in`]s, `;`-separated, each `<prefix>=<dir>` or `<dir>`.
+    /// [`Build::compile`] prints it as `cargo::metadata=shader_dirs`.
     pub shader_dirs: String,
     /// The modules whose interfaces this run read, linked kernels as `linked/<kernel>`; the
     /// others were up to date.
@@ -90,6 +92,16 @@ impl Build {
         self
     }
 
+    /// Compiles the kernels of a dependency's folder of modules, which its Slang imports as
+    /// `<module>.<path>`, in place of the crate's own [`kernels`](Self::kernels): those of a
+    /// crate that leaves some modules to each dependent, over the dependent's own
+    /// ([`stand_in`](Self::stand_in)). The dependency is one this build calls
+    /// [`dep`](Self::dep) for.
+    pub fn kernels_of(mut self, module: &str) -> Self {
+        self.kernels_of = Some(module.to_owned());
+        self
+    }
+
     /// The name [`kernels`](Self::kernels)' root is imported under, instead of the package name.
     pub fn prefix(mut self, prefix: &str) -> Self {
         self.prefix = Some(prefix.to_owned());
@@ -106,6 +118,16 @@ impl Build {
     /// One more import root whose modules are imported as `<prefix>.<path>`.
     pub fn include_as(mut self, prefix: &str, dir: impl AsRef<Path>) -> Self {
         self.includes
+            .push(Root::prefixed(prefix, in_package(dir.as_ref())));
+        self
+    }
+
+    /// An import root like [`include_as`](Self::include_as)'s that this build alone sees: it
+    /// stands in for modules every dependent writes its own of. It is not published, so a
+    /// dependent gives its own directory the same `prefix` and compiles the kernels that import
+    /// them with [`kernels_of`](Self::kernels_of).
+    pub fn stand_in(mut self, prefix: &str, dir: impl AsRef<Path>) -> Self {
+        self.stand_ins
             .push(Root::prefixed(prefix, in_package(dir.as_ref())));
         self
     }
@@ -238,6 +260,15 @@ impl Build {
                 self.externs.entry(slang).or_insert(rust);
             }
         }
+        if let Some(module) = self.kernels_of.take() {
+            let dir = self
+                .includes
+                .iter()
+                .find_map(|root| root.folder(&module))
+                .ok_or_else(|| Error::NoModules(module.clone()))?;
+            self.kernels = Some(dir);
+            self.prefix = Some(module);
+        }
         let out_dir = out_dir(self.out_dir.as_deref())?;
         let own_root = self.kernels.as_deref().map(canonical).transpose()?;
         let prefix = self
@@ -258,6 +289,9 @@ impl Build {
             }
         }
         let shader_dirs = roots::format_list(&roots);
+        for root in &self.stand_ins {
+            roots.push(root.canonical()?);
+        }
         roots.extend(roots::library()?);
         let mounts = Arc::new(Mounts::new(&roots, &[("out", &out_dir)])?);
 

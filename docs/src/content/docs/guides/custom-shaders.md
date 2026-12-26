@@ -72,9 +72,9 @@ let desc = RendererDesc {
 };
 ```
 
-For a complete working example of linking custom procedural geometry ([`IDrawn`](/slang/orr_scene/drawn/idrawn/)) and shading
-([`ISurface`](/slang/orr_scene/surface/isurface/)) alongside [`orr_atmosphere`](/rust/orr_atmosphere/), look at `examples/build.rs` and `examples/grass/` in the
-repository.
+For a complete working example of linking shading ([`ISurface`](/slang/orr_scene/surface/isurface/)) alongside
+[`orr_atmosphere`](/rust/orr_atmosphere/), look at how `examples/build.rs` links the grass of
+[`orr_terrain`](/rust/orr_terrain/) in the repository.
 
 ## 2. Compiling standalone compute or mesh kernels
 
