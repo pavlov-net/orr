@@ -31,7 +31,7 @@ const PROBLEM_LINES: usize = 5;
 /// them: what a run prints under the scene's test line.
 pub fn problem_lines(scene: &SceneReport) -> Vec<String> {
     let mut lines = Vec::new();
-    for mode in [&scene.reference, &scene.real_time].into_iter().flatten() {
+    for mode in scene.comparisons() {
         let Some(m) = &mode.measured else { continue };
         if matches!(mode.verdict, Verdict::Pass | Verdict::Known(_)) {
             continue;
@@ -109,8 +109,10 @@ struct SceneResult<'a> {
     error: Option<&'a str>,
     /// orr's reference mode against the oracle.
     reference: Option<ModeResult<'a>>,
-    /// orr's real time against its own reference mode.
+    /// orr's real time against the oracle.
     real_time: Option<ModeResult<'a>>,
+    /// orr's real time against its own reference mode, in a run that renders both.
+    real_time_vs_reference: Option<ModeResult<'a>>,
 }
 
 #[derive(Serialize)]
@@ -268,6 +270,7 @@ impl<'a> SceneResult<'a> {
             error: scene.error.as_deref(),
             reference: scene.reference.as_ref().map(mode),
             real_time: scene.real_time.as_ref().map(mode),
+            real_time_vs_reference: scene.real_time_vs_reference.as_ref().map(mode),
         }
     }
 }

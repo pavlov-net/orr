@@ -129,9 +129,10 @@ pub const STORE_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// [`STORE_AGE`].
 pub const STORE_BYTES: u64 = 16 << 30;
 
-/// The store of compiled pipelines or kernels that tests, `xtask kernels` and the examples share:
-/// the one the variable `named_by` names if it is set, else `name` in the directory `ORR_CACHE`
-/// names, else in the user's cache directory, as `bazel/host_tools.bzl` names it to the tests.
+/// The store of compiled pipelines, kernels or cooked scenes that tests, `xtask kernels` and the
+/// examples share: the one the variable `named_by` names if it is set, else `name` in the directory
+/// `ORR_CACHE` names, else in the user's cache directory, as `bazel/host_tools.bzl` names it to the
+/// tests.
 ///
 /// Without a store, programs and worktrees that build the same kernels would each compile their
 /// code, and on Metal their pipelines. On Vulkan pipelines are left to the driver, and NVIDIA's
