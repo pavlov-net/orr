@@ -22,7 +22,8 @@
 //! A region gate with error `e`, noise `n` and threshold `t` passes when `e <= t` and
 //! `n <= t / 2`, fails when `e > t + SIGMAS n`, and is underpowered otherwise: too noisy to tell.
 //! Against a known difference ([`super::known`]) `e` is the distance from its figure, and `t` is no
-//! more than half that figure, so a difference that vanishes fails however near the threshold it was.
+//! more than half that figure in reference mode, so a difference that vanishes fails however near the
+//! threshold it was.
 //!
 //! HDR-FLIP's error is the p99 of the mean against the reference, over the reference's exposure
 //! range. Noise raises it far from linearly, so it is judged against a floor: the same p99 for a
@@ -80,19 +81,18 @@ pub struct Thresholds {
 }
 
 /// orr's reference mode against the oracle: headroom over the error of the scenes that render
-/// correctly, with a quick run's region noise under half of the region tolerance.
+/// correctly.
 pub const REFERENCE: Thresholds = Thresholds {
     flip_p99: 0.05,
     region_tolerance: 0.01,
     delta_e: 1.5,
 };
 
-/// orr in real time against the same run's reference mode: more headroom than reference mode's,
-/// since real time approximates in ways the scenes that render correctly don't reach, such as
-/// its shorter paths ending in the world cache.
+/// orr in real time against the oracle, and in the complete test against the same run's reference
+/// mode. Lower them as real time gets closer, and don't raise them for a scene that fails.
 pub const REAL_TIME: Thresholds = Thresholds {
-    flip_p99: 0.15,
-    region_tolerance: 0.05,
+    flip_p99: 0.12,
+    region_tolerance: 0.02,
     delta_e: 1.5,
 };
 
@@ -203,7 +203,17 @@ pub struct Gate {
     /// The signed error a known difference expects in each channel, which the gate is judged
     /// against ([`super::known`]).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub expected: Option<[f64; 3]>,
+    pub expected: Option<Expected<[f64; 3]>>,
+}
+
+/// A known difference's figure for a gate.
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(transparent)]
+pub struct Expected<T> {
+    pub figure: T,
+    /// The most the gate may stray from it, whatever its threshold.
+    #[serde(skip)]
+    pub within: f64,
 }
 
 /// One color channel of a region gate.
@@ -254,7 +264,7 @@ impl Gate {
         match (self.expected, self.channels) {
             (Some(x), Some(channels)) => channels
                 .iter()
-                .zip(x)
+                .zip(x.figure)
                 .map(|(c, x)| ((c.bias - x).abs(), c.noise))
                 .fold((0.0, 0.0), |a, b| if b.0 > a.0 { b } else { a }),
             _ => (self.error, self.noise),
@@ -267,19 +277,16 @@ impl Gate {
         match (self.expected, self.channels) {
             (Some(x), Some(channels)) => channels
                 .iter()
-                .zip(x)
+                .zip(x.figure)
                 .map(|(c, x)| c.bias - x)
                 .fold(0.0, |a: f64, b| if b.abs() > a.abs() { b } else { a }),
             _ => self.bias.unwrap_or(self.error),
         }
     }
 
-    /// The most the gate may be judged off by against threshold `t`: within half of a known
-    /// difference's figure too, past which it is nearer to no difference.
+    /// The most the gate may be judged off by against threshold `t`.
     pub fn limit(&self, t: f64) -> f64 {
-        self.expected.map_or(t, |x| {
-            t.min(x.iter().fold(0.0, |a: f64, x| a.max(x.abs())) / 2.0)
-        })
+        self.expected.map_or(t, |x| t.min(x.within))
     }
 
     /// The gate against threshold `t`.
@@ -309,13 +316,13 @@ pub struct FlipGate {
     /// The p99 a known difference expects, which the gate is judged against
     /// ([`super::known`]).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub expected: Option<f64>,
+    pub expected: Option<Expected<f64>>,
 }
 
 impl FlipGate {
     /// The most the gate may be judged off by against threshold `t`, as [`Gate::limit`].
     pub fn limit(&self, t: f64) -> f64 {
-        self.expected.map_or(t, |x| t.min(x / 2.0))
+        self.expected.map_or(t, |x| t.min(x.within))
     }
 
     /// The error past which the gate fails, against threshold `t`.
@@ -326,7 +333,8 @@ impl FlipGate {
     /// The error the gate is judged on: how far it strays from a known difference's figure,
     /// where it has one.
     pub fn judged(&self) -> f64 {
-        self.expected.map_or(self.error, |x| (self.error - x).abs())
+        self.expected
+            .map_or(self.error, |x| (self.error - x.figure).abs())
     }
 
     /// The gate against threshold `t`.
@@ -375,10 +383,15 @@ pub fn delta_e(a: [f64; 3], b: [f64; 3], white: f64) -> f64 {
     DVec3::from(cielab(a, white)).distance(DVec3::from(cielab(b, white)))
 }
 
+/// `image`'s mean luminance.
+pub fn mean_luminance(image: &Image) -> f64 {
+    let [w, h] = image.size;
+    luminance(mean_over(image, [0, 0, w, h]))
+}
+
 /// Each region's mean in `reference`, or its closed form, and the denominator of its error.
 pub(crate) fn truths(reference: &Image, regions: &[Region]) -> Vec<([f64; 3], f64)> {
-    let [w, h] = reference.size;
-    let whole = luminance(mean_over(reference, [0, 0, w, h]));
+    let whole = mean_luminance(reference);
     regions
         .iter()
         .map(|r| {
@@ -522,9 +535,9 @@ pub enum Verdict {
 }
 
 /// A gate's error as `judge` words it: with the figure it strays from, where it has one.
-fn worded(error: f64, expected: Option<f64>) -> String {
+fn worded(error: f64, expected: Option<Expected<f64>>) -> String {
     match expected {
-        Some(x) => format!("{error:.4} from its known {x:+.4}"),
+        Some(x) => format!("{error:.4} from its known {:+.4}", x.figure),
         None => format!("{error:.4}"),
     }
 }
@@ -532,7 +545,11 @@ fn worded(error: f64, expected: Option<f64>) -> String {
 /// A region gate's error as `judge` words it.
 fn worded_gate(g: &Gate) -> String {
     match g.expected {
-        Some(x) => format!("{:.4} from its known {}", g.judged(), signed_channels(x)),
+        Some(x) => format!(
+            "{:.4} from its known {}",
+            g.judged(),
+            signed_channels(x.figure)
+        ),
         None => format!("{:.4}", g.judged()),
     }
 }

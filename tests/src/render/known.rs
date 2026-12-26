@@ -1,4 +1,4 @@
-//! Known differences: gates where orr's reference mode is expected to differ from a scene's
+//! Known differences: gates where orr is expected to differ from a scene's
 //! reference renders, each with why, in `tests/render/known_differences.toml`. They are for the
 //! rare case where the reference renderer is wrong and orr is right, shown by something other
 //! than either renderer, such as a closed form or the OpenPBR spec's accurate model.
@@ -10,6 +10,9 @@
 //! threshold, or half its largest figure where that is less, and its own noise as any gate is, and
 //! reads "known" where it would pass. A known difference that grows, shrinks or vanishes fails, so
 //! new reference renders that change it fail the gate until the entry is measured again.
+//!
+//! The figures are reference mode's. Real time is judged by the same figures against the same
+//! renders, but its own error adds to the difference, so it keeps its whole threshold.
 //!
 //! ```toml
 //! [[difference]]
@@ -27,7 +30,7 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use super::gates::Measured;
+use super::gates::{Expected, Measured};
 
 /// The name an entry gives HDR-FLIP's p99.
 pub const FLIP: &str = "HDR-FLIP p99";
@@ -87,15 +90,31 @@ pub fn lookup<'a>(differences: &'a [Difference], path: &str) -> Option<&'a Diffe
     differences.iter().find(|d| d.scene == path)
 }
 
-/// Sets each gate of `measured` that `d` names to expect its figure. Returns the names `d` has
-/// that no gate has.
-pub fn apply(measured: &mut Measured, d: &Difference) -> Vec<String> {
+/// Sets each gate of `measured` that `d` names to expect its figure, and in reference mode to stay
+/// within half of it, past which it is nearer to no difference. Returns the names `d` has that no
+/// gate has.
+pub fn apply(measured: &mut Measured, d: &Difference, reference_mode: bool) -> Vec<String> {
+    let within = |figure: f64| {
+        if reference_mode {
+            figure / 2.0
+        } else {
+            f64::INFINITY
+        }
+    };
     let mut missing = Vec::new();
     for (name, &figure) in &d.expected {
         if let (true, Figure::One(x)) = (name == FLIP, figure) {
-            measured.flip.expected = Some(x);
+            measured.flip.expected = Some(Expected {
+                figure: x,
+                within: within(x),
+            });
         } else if let Some(g) = measured.regions.iter_mut().find(|g| &g.name == name) {
-            g.expected = Some(figure.channels());
+            let figure = figure.channels();
+            let largest = figure.iter().fold(0.0, |a: f64, x| a.max(x.abs()));
+            g.expected = Some(Expected {
+                figure,
+                within: within(largest),
+            });
         } else {
             missing.push(name.clone());
         }

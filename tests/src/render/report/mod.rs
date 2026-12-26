@@ -2,8 +2,8 @@
 //! folder [`run_report_dir`] names for the run.
 //!
 //! A sidebar lists every scene and shot by status, failures first, with filters; the main area
-//! shows one at a time. A scene has a tab per mode (orr reference against its oracle, real time
-//! against orr reference), laid out for finding what is wrong: its failing and underpowered gates
+//! shows one at a time. A scene has a tab per comparison (orr reference against its oracle, real
+//! time against it, and real time against orr reference), laid out for finding what is wrong: its failing and underpowered gates
 //! worst first, the image with orr, the reference, a 16x amplified difference and the HDR-FLIP
 //! heatmap under overlays of region-mean differences, real time's single-frame error (and its
 //! change from an earlier run where one is given) and the named regions, and an inspector that
@@ -154,8 +154,8 @@ pub struct ModeImages {
     pub flip_heatmap: Option<String>,
 }
 
-/// One mode's measurements and images for a scene (`reference` vs oracle or `real_time` vs
-/// `reference`).
+/// One comparison's measurements and images for a scene: a mode's against the oracle, or real
+/// time's against reference mode.
 #[derive(Clone, Debug)]
 pub struct ModeReport {
     pub label: String,
@@ -211,6 +211,8 @@ pub struct SceneReport {
     pub cook_seconds: Option<f64>,
     pub reference: Option<ModeReport>,
     pub real_time: Option<ModeReport>,
+    /// Real time against orr's own reference mode, where both rendered.
+    pub real_time_vs_reference: Option<ModeReport>,
     /// The regions its gates measured, which the report draws on its image.
     pub regions: Vec<Region>,
     /// Failure or skip reason when the scene never reached mode judgment.
@@ -218,39 +220,41 @@ pub struct SceneReport {
 }
 
 impl SceneReport {
+    /// Every comparison it has.
+    fn comparisons(&self) -> impl Iterator<Item = &ModeReport> {
+        [
+            &self.reference,
+            &self.real_time,
+            &self.real_time_vs_reference,
+        ]
+        .into_iter()
+        .flatten()
+    }
+
     /// Combined predicted path mask across reference and real-time modes.
     pub fn combined_mask(&self) -> Option<u128> {
-        let r = self.reference.as_ref().and_then(|m| m.path_mask);
-        let t = self.real_time.as_ref().and_then(|m| m.path_mask);
-        match (r, t) {
-            (Some(a), Some(b)) => Some(a | b),
-            (Some(a), None) | (None, Some(a)) => Some(a),
-            (None, None) => None,
-        }
+        self.comparisons()
+            .filter_map(|m| m.path_mask)
+            .reduce(|a, b| a | b)
     }
 
     fn has_provisional_fail(&self) -> bool {
-        [self.reference.as_ref(), self.real_time.as_ref()]
-            .into_iter()
-            .flatten()
+        self.comparisons()
             .any(|m| m.provisional && matches!(m.verdict, Verdict::Fail(_)))
     }
 
     /// Whether any gate reads known, though another gate may fail the scene.
     fn has_known_gate(&self) -> bool {
-        [self.reference.as_ref(), self.real_time.as_ref()]
-            .into_iter()
-            .flatten()
-            .any(|m| {
-                let t = m.thresholds;
-                m.measured.as_ref().is_some_and(|me| {
-                    me.flip.state(t.flip_p99) == GateState::Known
-                        || me
-                            .regions
-                            .iter()
-                            .any(|g| g.state(t.region_tolerance) == GateState::Known)
-                })
+        self.comparisons().any(|m| {
+            let t = m.thresholds;
+            m.measured.as_ref().is_some_and(|me| {
+                me.flip.state(t.flip_p99) == GateState::Known
+                    || me
+                        .regions
+                        .iter()
+                        .any(|g| g.state(t.region_tolerance) == GateState::Known)
             })
+        })
     }
 }
 
@@ -931,8 +935,8 @@ impl SceneVm {
             .filter(|m| matches!(m.verdict, Verdict::Fail(_)))
             .map(|m| {
                 format!(
-                    "orr reference fails against {} too, and real time is judged against orr \
-                     reference: start with that tab.",
+                    "orr reference fails against {} too, so the cause may not be real time's: \
+                     start with that tab.",
                     m.reference_label
                 )
             });
@@ -948,7 +952,10 @@ impl SceneVm {
             scene
                 .real_time
                 .as_ref()
-                .map(|m| ModeVm::from_mode(m, ("real-time", "rt"), &at, None, upstream)),
+                .map(|m| ModeVm::from_mode(m, ("real-time", "rt"), &at, None, upstream.clone())),
+            scene.real_time_vs_reference.as_ref().map(|m| {
+                ModeVm::from_mode(m, ("real-time-reference", "rt/ref"), &at, None, upstream)
+            }),
         ]
         .into_iter()
         .flatten()
@@ -1996,7 +2003,7 @@ fn fmt_gate(g: &Gate) -> String {
         (Some(x), Some(c)) => format!(
             "{} (known {})",
             fmt_channels(c.map(|c| c.bias)),
-            fmt_channels(x)
+            fmt_channels(x.figure)
         ),
         _ => fmt_pct(g.bias, g.error),
     }
@@ -2015,7 +2022,7 @@ fn fmt_channels(x: [f64; 3]) -> String {
 /// HDR-FLIP's p99, and the figure a known difference expects of it, if one does.
 fn fmt_flip(f: &FlipGate) -> String {
     match f.expected {
-        Some(x) => format!("{:.4} (known {x:.4})", f.error),
+        Some(x) => format!("{:.4} (known {:.4})", f.error, x.figure),
         None => format!("{:.4}", f.error),
     }
 }

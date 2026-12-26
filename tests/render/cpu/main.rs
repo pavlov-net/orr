@@ -13,8 +13,8 @@ use orr_color::luminance;
 use tests::libtest::Args;
 use tests::render::compare::Then;
 use tests::render::gates::{
-    Channel, FlipGate, Gate, GateState, Measured, REAL_TIME, REFERENCE, Region, Truth, Verdict,
-    cielab, mean_over, measure, noise,
+    Channel, Expected, FlipGate, Gate, GateState, Measured, REAL_TIME, REFERENCE, Region, Truth,
+    Verdict, cielab, mean_over, measure, noise,
 };
 use tests::render::image::Image;
 use tests::render::known;
@@ -205,7 +205,10 @@ fn known_differences_name_real_scenes_and_gates() -> Outcome {
 fn a_known_difference_holds_at_its_figure_and_fails_off_it() -> Outcome {
     let expected = [0.08, 0.06, 0.02];
     let gate = |expected: [f64; 3], bias: [f64; 3]| Gate {
-        expected: Some(expected),
+        expected: Some(Expected {
+            figure: expected,
+            within: expected.iter().fold(0.0, |a: f64, x| a.max(x.abs())) / 2.0,
+        }),
         ..Gate::of_channels(
             "tile 2,3".into(),
             bias.map(|bias| Channel { bias, noise: 0.001 }),
@@ -790,6 +793,7 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             earlier: None,
         }),
         real_time: None,
+        real_time_vs_reference: None,
         regions: vec![
             region("tile 0,0", [0, 0, 32, 32]),
             region("dark_skin", [8, 8, 24, 24]),
@@ -831,6 +835,7 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             earlier: None,
         }),
         real_time: None,
+        real_time_vs_reference: None,
         regions: Vec::new(),
         error: None,
     };
@@ -887,7 +892,10 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
                         expected: None,
                     },
                     Gate {
-                        expected: Some([0.05; 3]),
+                        expected: Some(Expected {
+                            figure: [0.05; 3],
+                            within: 0.025,
+                        }),
                         ..Gate::of_channels(
                             "tile 2,3".into(),
                             [0.051, 0.05, 0.049].map(|bias| Channel { bias, noise: 0.001 }),
@@ -909,8 +917,8 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             earlier: None,
         }),
         real_time: Some(ModeReport {
-            label: "orr real-time vs orr reference".into(),
-            reference_label: "orr reference".into(),
+            label: "orr real-time vs Karma".into(),
+            reference_label: "Karma".into(),
             candidate_label: "orr real-time".into(),
             verdict: Verdict::Pass,
             provisional: false,
@@ -929,6 +937,7 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
                 same_gpu: true,
             })),
         }),
+        real_time_vs_reference: None,
         regions: Region::all(&BTreeMap::new(), [256, 256]),
         error: None,
     };
@@ -977,6 +986,7 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             earlier: None,
         }),
         real_time: None,
+        real_time_vs_reference: None,
         regions: vec![region("Film", [0, 0, 64, 64])],
         error: None,
     };
@@ -1302,6 +1312,7 @@ fn single_frames(ms_per_frame: f64, tile_1_5: f64) -> SingleFrame {
     SingleFrame {
         frames: single_frame::FRAMES,
         gap: single_frame::GAP,
+        reference: String::new(),
         ms_per_frame,
         whole: figure(0.04),
         tiles: (0..8)

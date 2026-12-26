@@ -83,11 +83,14 @@ def data_env(files):
     """Variables for a test's `env` that name files of its `data`, from the directory it starts in.
 
     Args:
-      files: The label of each variable's file or directory, which Bazel downloads."""
+      files: The label of each variable's file or directory, which Bazel downloads or builds."""
     return select({
         # Where the build runs, as `_run_env` has it. rules_rust makes an `execpath` absolute with a
         # variable that only builds fill in.
-        "@platforms//os:windows": {name: "external/$(rlocationpath %s)" % file for name, file in files.items()},
+        "@platforms//os:windows": {
+            name: ("external/$(rlocationpath %s)" if file.startswith("@") else "$(BINDIR)/$(rootpath %s)") % file
+            for name, file in files.items()
+        },
         "//conditions:default": {name: "$(rootpath %s)" % file for name, file in files.items()},
     })
 
