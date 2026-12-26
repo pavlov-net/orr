@@ -1,0 +1,29 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Bash(cargo *)",
+            "command": "sh \"$CLAUDE_PROJECT_DIR/.claude/hooks/prefer-bazel.sh\"",
+            "onFailure": "continue"
+          },
+          {
+            "type": "command",
+            "if": "Bash(bazelisk *)",
+            "command": "sh \"$CLAUDE_PROJECT_DIR/.claude/hooks/prefer-bazel.sh\"",
+            "onFailure": "continue"
+          },
+          {
+            "type": "command",
+            "if": "PowerShell(cargo *)",
+            "command": "sh \"$CLAUDE_PROJECT_DIR/.claude/hooks/prefer-bazel.sh\"",
+            "onFailure": "continue"
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -2,8 +2,10 @@ target/
 /bazel-*
 /user.bazelrc
 /.claude/*
+!/.claude/hooks/
 !/.claude/skills/
 !/.claude/rules/
+!/.claude/settings.json
 /.beads/
 /.beads.gate.lock
 /.zed/
