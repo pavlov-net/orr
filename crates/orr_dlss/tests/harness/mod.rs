@@ -54,8 +54,11 @@ unsafe extern "system" fn on_message(
         }
     };
     let id = text(data.p_message_id_name);
-    // The loader and layer-settings reports are not about this program.
-    if id.starts_with("Loader") || id.contains("Layer-Settings") {
+    // The loader's reports and the layer's on its own settings are not about this program.
+    if id.starts_with("Loader")
+        || id.contains("Layer-Settings")
+        || id.starts_with("WARNING-Setting-")
+    {
         return vk::FALSE;
     }
     // NGX's first evaluate of a feature clears its own history image right after its own
