@@ -1,7 +1,8 @@
-//! The render area's scenes on the GPU: each rendered by orr twice in reference mode and twice in
-//! real time without reconstruction, then gated against its oracle and, in real time, against
-//! orr's own reference mean. Temporal shots run after the scenes, with ray reconstruction
-//! ([`shot`]). Each scene's record and mean images go to `render/<path>.run/`, the run's timings to
+//! The render area's scenes on the GPU: each rendered by orr twice in real time without
+//! reconstruction and gated against its oracle. The complete test renders each twice in reference
+//! mode too, and gates that against the oracle and real time against its mean, which tell an error
+//! both modes share from one of real time's own. Temporal shots run after the scenes, with ray
+//! reconstruction ([`shot`]). Each scene's record and mean images go to `render/<path>.run/`, the run's timings to
 //! `render/run.json`, and the HTML report and its `results.json` to `orr-reports/render-<rev>/`,
 //! named also by the playlist and filters where the run has them ([`run_report_dir`]). Those are in
 //! `bazel-testlogs/tests/render/quick_test/test.outputs/`, or for `bazel run`, in `target/`. Under
@@ -30,9 +31,11 @@ use orr::scene::RendererDesc;
 use serde_json::json;
 use tests::libtest::Args;
 use tests::render::compare::{COMPARE_VAR, Earlier, RunInfo, records, requested};
-use tests::render::gates::{GateState, Region, Truth, Verdict, judge, measure, noise, unusable};
+use tests::render::gates::{
+    GateState, Region, Thresholds, Truth, Verdict, judge, measure, noise, unusable,
+};
 use tests::render::image::Image;
-use tests::render::known;
+use tests::render::known::{self, Difference};
 use tests::render::reference::{Missing, Reference};
 use tests::render::report::{
     KnownNote, ModeReport, OracleAgreement, RunReport, SceneReport, ShotRatio, ShotReport,
@@ -40,12 +43,12 @@ use tests::render::report::{
     write_orr_only_image, write_report,
 };
 use tests::render::run::{self, Outcome, Tally};
-use tests::render::scene::{Oracle, Scene};
+use tests::render::scene::{Oracle, Override, Scene};
 use tests::render::shot::{self as shots, Frozen, Shot};
 use tests::render::single_frame;
 use tests::render::{coverage, local, masks, scenes};
 
-use scene::{Budget, COMPLETE, ModeRuns, QUICK, Rendered, Stage};
+use scene::{Budget, COMPLETE, ModeRuns, QUICK, Rendered, Stage, mean_luminance};
 use shot::{Rr, ShotRuns};
 
 /// The test name of the run as a whole: loading the playlist, starting the renderer and
@@ -139,6 +142,7 @@ fn main() -> ExitCode {
             cook_seconds: None,
             reference: None,
             real_time: None,
+            real_time_vs_reference: None,
             regions: Vec::new(),
             error: Some(b.error.clone()),
         });
@@ -344,11 +348,13 @@ fn render(
     for (i, scene) in picked.iter().enumerate() {
         watch.watch(&scene.name(), budget.deadline);
         let validation = gpu.validation_messages();
-        let rendered = stage.render(scene, budget, &out.join("cook-cache"));
+        let oracle = oracle(scene);
+        let luminance = oracle.as_ref().ok().map(|o| mean_luminance(&o.mean));
+        let rendered = stage.render(scene, budget, luminance, &cook_cache());
         let (mut outcome, mut report) = match &rendered {
             // A panic measuring one scene fails that scene, not the run.
             Ok(r) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                judge_scene(scene, r, &run, out, report_root)
+                judge_scene(scene, &oracle, r, &run, out, report_root)
             }))
             .unwrap_or_else(|_| {
                 let why = "measuring it panicked (see the log)".to_owned();
@@ -381,16 +387,17 @@ fn render(
         let problems = problem_lines(&report);
         scene_reports.push(report);
         if let Ok(r) = &rendered {
-            let real_time = r.real_time.as_ref().ok();
+            let (reference, real_time) = (r.reference.as_ref(), r.real_time.as_ref().ok());
             timings.push(json!({
                 "scene": scene.name(),
                 "extent": scene.header.extent,
                 "cook_seconds": r.cook_seconds,
-                "settle_frames": [r.reference.settle_frames, real_time.map(|m| m.settle_frames)],
-                "reference_ms_per_frame": r.reference.ms_per_frame,
+                "settle_frames": [reference.map(|m| m.settle_frames), real_time.map(|m| m.settle_frames)],
+                "frames": [reference.map(|m| m.frames), real_time.map(|m| m.frames)],
+                "reference_ms_per_frame": reference.map(|m| m.ms_per_frame),
                 "real_time_ms_per_frame": real_time.map(|m| m.ms_per_frame),
             }));
-            let mask = real_time.map_or(0, |m| m.mask) | r.reference.mask;
+            let mask = real_time.map_or(0, |m| m.mask) | reference.map_or(0, |m| m.mask);
             masks.push((scene.name(), mask));
             contents.insert(scene.path.clone(), r.content.clone());
         }
@@ -491,6 +498,7 @@ fn bare_scene_report(scene: &Scene, outcome: Outcome, error: Option<String>) -> 
         cook_seconds: None,
         reference: None,
         real_time: None,
+        real_time_vs_reference: None,
         regions: Vec::new(),
         error,
     }
@@ -515,8 +523,7 @@ fn render_shots(
         let report = match shot_references(scene) {
             Err(outcome) => bare_shot_report(scene, shot, outcome),
             Ok(refs) => {
-                let cache = out.join("cook-cache");
-                let rendered = stage.render_shot((scene, shot), refs, budget, rr, &cache);
+                let rendered = stage.render_shot((scene, shot), refs, budget, rr, &cook_cache());
                 let mut report = match &rendered {
                     Ok((_, runs)) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         judge_shot(scene, shot, runs, *rr.preset.lock().unwrap(), out)
@@ -745,374 +752,285 @@ fn paths_ready(renderer: &mut Renderer) -> Result<(), String> {
     ready
 }
 
+/// One of a scene's comparisons: a mode's runs against an image.
+struct Comparison<'a> {
+    /// What its images' names start with.
+    slug: &'static str,
+    candidate: &'static str,
+    against: &'a str,
+    runs: &'a ModeRuns,
+    /// Whether what it is compared with may itself be wrong.
+    provisional: bool,
+    thresholds: Thresholds,
+    gates: Option<&'a Override>,
+    regions: &'a [Region],
+    known: Option<&'a Difference>,
+    /// Whether a known difference leaves its thresholds whole.
+    whole_limit: bool,
+}
+
+impl Comparison<'_> {
+    /// Judges the runs against `truth`, or takes the verdict that says why there is none, and
+    /// writes the report's images; any that couldn't be written go to `errors`.
+    fn judge(
+        &self,
+        scene: &Scene,
+        truth: Result<Truth<'_>, Verdict>,
+        report_root: &Path,
+        errors: &mut Vec<String>,
+    ) -> ModeReport {
+        let [a, b] = &self.runs.runs;
+        let mean = Image::mean(&[a, b]);
+        // A run orr renders black or with NaN fails as it is, before anything measures it.
+        let truth = match unusable(a).or_else(|| unusable(b)) {
+            Some(why) => Err(Verdict::Fail(format!("a run {why}"))),
+            None => truth,
+        };
+        let (measured, verdict, images) = match truth {
+            Ok(truth) => {
+                let (mut measured, heatmap) = measure([a, b], &truth, self.regions);
+                let missing = self.known.map_or_else(Vec::new, |d| {
+                    known::apply(&mut measured, d, self.whole_limit)
+                });
+                let mut verdict = judge(&measured, &self.thresholds);
+                if !missing.is_empty() {
+                    let why = format!(
+                        "the known difference names gates the scene doesn't have: {}",
+                        missing.join(", ")
+                    );
+                    verdict = failed(verdict, why);
+                }
+                let images = write_mode_images(
+                    report_root,
+                    &scene.path,
+                    self.slug,
+                    truth.image,
+                    &mean,
+                    Some(&heatmap),
+                );
+                (Some(measured), verdict, images)
+            }
+            Err(verdict) => {
+                let images = write_orr_only_image(report_root, &scene.path, self.slug, &mean);
+                (None, verdict, images)
+            }
+        };
+        ModeReport {
+            label: format!("{} vs {}", self.candidate, self.against),
+            reference_label: self.against.to_owned(),
+            candidate_label: self.candidate.to_owned(),
+            verdict,
+            provisional: self.provisional,
+            thresholds: self.thresholds,
+            override_reason: self.gates.map(|o| o.reason.clone()),
+            known: self.known.map(|d| KnownNote {
+                reason: d.reason.clone(),
+                renderer: d.renderer.clone(),
+            }),
+            measured,
+            settle_frames: Some(self.runs.settle_frames),
+            ms_per_frame: Some(self.runs.ms_per_frame),
+            path_mask: Some(self.runs.mask),
+            images: images.map_err(|e| errors.push(e)).ok(),
+            single_frame: None,
+            earlier: None,
+        }
+    }
+}
+
+/// `verdict` with a failure added.
+fn failed(verdict: Verdict, why: String) -> Verdict {
+    Verdict::Fail(match verdict {
+        Verdict::Fail(fails) => format!("{fails}; {why}"),
+        Verdict::NotAssessed(noisy) => format!("{why}; {noisy}"),
+        Verdict::Pass | Verdict::Known(_) => why,
+    })
+}
+
 /// The scene's verdicts and report from what it rendered; writes its record, EXRs and report
 /// PNGs first.
 fn judge_scene(
     scene: &Scene,
+    oracle: &Result<OracleImage, Verdict>,
     rendered: &Rendered,
     run: &RunInfo,
     out: &Path,
     report_root: &Path,
 ) -> (Outcome, SceneReport) {
     let h = &scene.header;
-    let [ra, rb] = &rendered.reference.runs;
-    let orr_mean = Image::mean(&[ra, rb]);
-    let real_time = rendered.real_time.as_ref().ok();
-    let real_time_mean = real_time.map(|r| Image::mean(&[&r.runs[0], &r.runs[1]]));
+    let reference = rendered.reference.as_ref();
+    let real_time = rendered.real_time.as_ref();
+    let mut errors = Vec::new();
     let dir = records(out, &scene.path);
-    let written = std::fs::create_dir_all(&dir)
-        .map_err(|e| format!("{}: {e}", dir.display()))
-        .and_then(|()| orr_mean.write_exr(&dir.join("reference.exr")))
-        .and_then(|()| match &real_time_mean {
-            Some(m) => m.write_exr(&dir.join("real_time.exr")),
-            None => Ok(()),
-        });
-    if let Err(e) = written {
-        let outcome = Outcome::Failed(e.clone());
-        let mut rep = bare_scene_report(scene, outcome.clone(), Some(e));
-        rep.cook_seconds = Some(rendered.cook_seconds);
-        return (outcome, rep);
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        errors.push(format!("{}: {e}", dir.display()));
+    }
+    let modes = [
+        ("reference.exr", reference),
+        ("real_time.exr", real_time.ok()),
+    ];
+    for (name, runs) in modes {
+        if let Some(r) = runs {
+            let [a, b] = &r.runs;
+            let written = Image::mean(&[a, b]).write_exr(&dir.join(name));
+            errors.extend(written.err());
+        }
     }
     let regions = Region::all(&h.regions, h.extent);
-    // Reference mode against the oracle, whose own noise adds where it is measured.
-    let provisional_oracle = matches!(h.oracle, Oracle::Rendered);
-    let oracle = match h.oracle {
-        Oracle::Furnace(radiance) => Ok((
-            Image::constant(h.extent, [radiance as f32; 3]),
-            None,
-            OracleAgreement::ClosedForm { radiance },
-        )),
-        Oracle::Rendered => rendered_reference(scene).map(|r| {
-            let [h0, h1] = &r.halves;
-            let max_region_noise = noise([h0, h1], &r.mean, &regions)
-                .iter()
-                .flatten()
-                .copied()
-                .fold(0.0_f64, f64::max);
-            let agreement = OracleAgreement::SingleOracle {
-                oracle: r.renderer,
-                provisional: true,
-                replicas: Some(r.replicas),
-                max_region_noise: Some(max_region_noise),
-            };
-            (r.mean, Some(r.halves), agreement)
-        }),
-    };
-    let oracle_label = match &oracle {
-        Ok((_, _, OracleAgreement::SingleOracle { oracle, .. })) => oracle.clone(),
-        Ok((_, _, OracleAgreement::ClosedForm { .. })) => "Closed form".to_owned(),
-        Ok(_) | Err(_) => RENDERED.to_owned(),
-    };
+    // A color region keeps its closed form against reference mode too: the real-time path's own
+    // quantization is what it judges.
+    let plain: Vec<Region> = regions
+        .iter()
+        .map(|r| Region {
+            expect: r.expect.filter(|_| r.white.is_some()),
+            ..r.clone()
+        })
+        .collect();
+    let provisional = matches!(h.oracle, Oracle::Rendered);
     // A known difference applies to rendered references alone.
-    let differences = match h.oracle {
-        Oracle::Rendered => Some(known::differences()),
-        _ => None,
+    let differences = if provisional {
+        known::differences()
+    } else {
+        Ok(Vec::new())
     };
     let known = differences
         .as_ref()
-        .and_then(|d| d.as_ref().ok())
+        .ok()
         .and_then(|d| known::lookup(d, &scene.path));
-    // A run orr renders black or with NaN fails as it is, before anything measures it.
+    let oracle_label = oracle.as_ref().map_or(RENDERED, |o| &o.label);
     let [reference_thresholds, real_time_thresholds] = h.gates.thresholds();
-    let runs = [("reference", ra, &orr_mean), ("reference", rb, &orr_mean)]
-        .into_iter()
-        .chain(real_time.iter().flat_map(|r| {
-            let rt_mean = real_time_mean
-                .as_ref()
-                .expect("real_time_mean exists when real_time is Ok");
-            [
-                ("real time", &r.runs[0], rt_mean),
-                ("real time", &r.runs[1], rt_mean),
-            ]
-        }));
-    for (mode, run, mean) in runs {
-        if let Some(why) = unusable(run) {
-            let msg = format!("{mode}: a run {why}");
-            let mut outcome = Outcome::Failed(msg.clone());
-            let mut rep = bare_scene_report(scene, outcome.clone(), Some(msg));
-            rep.cook_seconds = Some(rendered.cook_seconds);
-            let mode_slug = if mode == "reference" {
-                "reference"
-            } else {
-                "real_time"
-            };
-            let imgs = match write_orr_only_image(report_root, &scene.path, mode_slug, mean) {
-                Ok(imgs) => Some(imgs),
-                Err(e) => {
-                    outcome = failing(outcome, e.clone());
-                    append_error(&mut rep.error, &e);
-                    None
-                }
-            };
-            if mode == "reference" {
-                rep.reference = Some(ModeReport {
-                    label: format!("orr reference vs {oracle_label}"),
-                    reference_label: oracle_label,
-                    candidate_label: "orr reference".into(),
-                    verdict: Verdict::Fail(why),
-                    provisional: false,
-                    thresholds: reference_thresholds,
-                    override_reason: h.gates.reference.as_ref().map(|o| o.reason.clone()),
-                    known: None,
-                    measured: None,
-                    settle_frames: Some(rendered.reference.settle_frames),
-                    ms_per_frame: Some(rendered.reference.ms_per_frame),
-                    path_mask: Some(rendered.reference.mask),
-                    images: imgs,
-                    single_frame: None,
-                    earlier: None,
-                });
-            } else {
-                rep.reference = Some(ModeReport {
-                    label: format!("orr reference vs {oracle_label}"),
-                    reference_label: oracle_label,
-                    candidate_label: "orr reference".into(),
-                    verdict: Verdict::NotAssessed("skipped after unusable real-time run".into()),
-                    provisional: false,
-                    thresholds: reference_thresholds,
-                    override_reason: h.gates.reference.as_ref().map(|o| o.reason.clone()),
-                    known: None,
-                    measured: None,
-                    settle_frames: Some(rendered.reference.settle_frames),
-                    ms_per_frame: Some(rendered.reference.ms_per_frame),
-                    path_mask: Some(rendered.reference.mask),
-                    images: None,
-                    single_frame: None,
-                    earlier: None,
-                });
-                rep.real_time = Some(ModeReport {
-                    label: "orr real-time vs orr reference".into(),
-                    reference_label: "orr reference".into(),
-                    candidate_label: "orr real-time".into(),
-                    verdict: Verdict::Fail(why),
-                    provisional: false,
-                    thresholds: real_time_thresholds,
-                    override_reason: h.gates.real_time.as_ref().map(|o| o.reason.clone()),
-                    known: None,
-                    measured: None,
-                    settle_frames: real_time.map(|r| r.settle_frames),
-                    ms_per_frame: real_time.map(|r| r.ms_per_frame),
-                    path_mask: real_time.map(|r| r.mask),
-                    images: imgs,
-                    single_frame: None,
-                    earlier: None,
-                });
-            }
-            rep.outcome = outcome.clone();
-            return (outcome, rep);
-        }
-    }
-    let mut image_errors = Vec::new();
-    let (oracle_agreement, reference_measured, reference_verdict, reference_images) = match oracle {
-        Ok((truth, halves, agreement)) => {
-            let (mut measured, heatmap) = measure(
-                [ra, rb],
-                &Truth {
-                    image: &truth,
-                    halves: halves.as_ref().map(|[h0, h1]| [h0, h1]),
-                },
-                &regions,
-            );
-            let missing = known.map_or_else(Vec::new, |d| known::apply(&mut measured, d));
-            let mut verdict = judge(&measured, &reference_thresholds);
-            let unusable = match &differences {
-                Some(Err(e)) => Some(e.clone()),
-                _ if !missing.is_empty() => Some(format!(
-                    "the known difference names gates the scene doesn't have: {}",
-                    missing.join(", ")
-                )),
-                _ => None,
-            };
-            if let Some(why) = unusable {
-                verdict = match verdict {
-                    Verdict::Fail(fails) => Verdict::Fail(format!("{fails}; {why}")),
-                    Verdict::NotAssessed(noisy) => Verdict::Fail(format!("{why}; {noisy}")),
-                    Verdict::Pass | Verdict::Known(_) => Verdict::Fail(why),
-                };
-            }
-            let images = match write_mode_images(
-                report_root,
-                &scene.path,
-                "reference",
-                &truth,
-                &orr_mean,
-                Some(&heatmap),
-            ) {
-                Ok(imgs) => Some(imgs),
-                Err(e) => {
-                    image_errors.push(e);
-                    None
-                }
-            };
-            (agreement, Some(measured), verdict, images)
-        }
-        Err(v) => {
-            let agreement = OracleAgreement::SingleOracle {
-                oracle: RENDERED.into(),
-                provisional: true,
-                replicas: None,
-                max_region_noise: None,
-            };
-            let images =
-                match write_orr_only_image(report_root, &scene.path, "reference", &orr_mean) {
-                    Ok(imgs) => Some(imgs),
-                    Err(e) => {
-                        image_errors.push(e);
-                        None
-                    }
-                };
-            (agreement, None, v, images)
-        }
+    let truth = || match (oracle, &differences) {
+        (Err(v), _) => Err(v.clone()),
+        (Ok(_), Err(e)) => Err(Verdict::Fail(e.clone())),
+        (Ok(o), Ok(_)) => Ok(Truth {
+            image: &o.mean,
+            halves: o.halves.as_ref().map(|[a, b]| [a, b]),
+        }),
     };
-
-    // Real time against orr's reference mean, whose noise adds to its own.
-    let (real_time_measured, real_time_verdict, real_time_images, single_frame) =
-        match &rendered.real_time {
-            Ok(_) if let Some(why) = unusable(&orr_mean) => (
-                None,
-                Verdict::Fail(format!("reference mode's mean {why}")),
-                None,
-                None,
-            ),
-            Ok(runs) => {
-                // A color region keeps its closed form: the real-time path's own quantization is
-                // what it judges.
-                let plain: Vec<Region> = regions
-                    .iter()
-                    .map(|r| Region {
-                        expect: r.expect.filter(|_| r.white.is_some()),
-                        ..r.clone()
-                    })
-                    .collect();
-                let [ta, tb] = &runs.runs;
-                let (measured, heatmap) = measure(
-                    [ta, tb],
-                    &Truth {
-                        image: &orr_mean,
-                        halves: Some([ra, rb]),
-                    },
-                    &plain,
-                );
-                let verdict = judge(&measured, &real_time_thresholds);
-                let rt_mean = real_time_mean
-                    .as_ref()
-                    .expect("real_time_mean exists when real_time is Ok");
-                let images = match write_mode_images(
-                    report_root,
-                    &scene.path,
-                    "real_time",
-                    &orr_mean,
-                    rt_mean,
-                    Some(&heatmap),
-                ) {
-                    Ok(imgs) => Some(imgs),
-                    Err(e) => {
-                        image_errors.push(e);
-                        None
-                    }
-                };
-                let single_frame = runs.singles.as_ref().map_err(Clone::clone).map(|[sa, sb]| {
-                    single_frame::measure([sa, sb], single_frame::GAP, [ra, rb], runs.ms_per_frame)
-                });
-                (Some(measured), verdict, images, Some(single_frame))
+    let against_oracle = |runs| Comparison {
+        slug: "reference",
+        candidate: "orr reference",
+        against: oracle_label,
+        runs,
+        provisional,
+        thresholds: reference_thresholds,
+        gates: h.gates.reference.as_ref(),
+        regions: &regions,
+        known,
+        whole_limit: false,
+    };
+    let reference_report =
+        reference.map(|runs| against_oracle(runs).judge(scene, truth(), report_root, &mut errors));
+    let in_real_time = |runs| Comparison {
+        slug: "real_time",
+        candidate: "orr real-time",
+        thresholds: real_time_thresholds,
+        gates: h.gates.real_time.as_ref(),
+        whole_limit: true,
+        ..against_oracle(runs)
+    };
+    let real_time_report = real_time.ok().map(|runs| {
+        let report = in_real_time(runs).judge(scene, truth(), report_root, &mut errors);
+        let single_frame = match (&runs.singles, oracle) {
+            (Err(why), _) => Err(why.clone()),
+            (_, Err(_)) => Err("its reference can't be used".to_owned()),
+            (Ok([a, b]), Ok(o)) => {
+                let halves = o.halves.as_ref().map_or([&o.mean; 2], |[h0, h1]| [h0, h1]);
+                Ok(single_frame::measure(
+                    [a, b],
+                    single_frame::GAP,
+                    halves,
+                    runs.ms_per_frame,
+                ))
             }
-            Err(why) => (None, Verdict::NotAssessed(why.clone()), None, None),
         };
-
-    let outcome = combine(&[
-        ("reference", &reference_verdict),
-        ("real time", &real_time_verdict),
-    ]);
-    let mode_json =
-        |runs: Option<&ModeRuns>, thresholds, measured: &Option<_>, verdict: &Verdict| {
-            json!({
-                "verdict": verdict,
-                "thresholds": thresholds,
-                "measured": measured,
-                "settle_frames": runs.map(|r| r.settle_frames),
-                "ms_per_frame": runs.map(|r| r.ms_per_frame),
-                "path_mask": runs.map(|r| format!("{:#026x}", r.mask)),
-            })
+        ModeReport {
+            single_frame: Some(single_frame),
+            ..report
+        }
+    });
+    let shortcuts_report = reference.zip(real_time.ok()).map(|(reference, runs)| {
+        let [a, b] = &reference.runs;
+        let mean = Image::mean(&[a, b]);
+        let truth = match unusable(&mean) {
+            Some(why) => Err(Verdict::Fail(format!("reference mode's mean {why}"))),
+            None => Ok(Truth {
+                image: &mean,
+                halves: Some([a, b]),
+            }),
         };
-    let mut real_time_json = mode_json(
-        real_time,
-        real_time_thresholds,
-        &real_time_measured,
-        &real_time_verdict,
-    );
-    real_time_json["single_frame"] = json!(single_frame.as_ref().and_then(|s| s.as_ref().ok()));
-    real_time_json["single_frame_error"] =
-        json!(single_frame.as_ref().and_then(|s| s.as_ref().err()));
+        Comparison {
+            slug: "real_time_vs_reference",
+            against: "orr reference",
+            provisional: false,
+            regions: &plain,
+            known: None,
+            ..in_real_time(runs)
+        }
+        .judge(scene, truth, report_root, &mut errors)
+    });
+    let no_real_time = real_time.err().map(|why| Verdict::NotAssessed(why.clone()));
+    let verdict = |r: &'_ Option<ModeReport>| r.as_ref().map(|r| r.verdict.clone());
+    let verdicts: Vec<(&str, Verdict)> = [
+        ("reference", verdict(&reference_report)),
+        ("real time", verdict(&real_time_report).or(no_real_time)),
+        (
+            "real time against reference mode",
+            verdict(&shortcuts_report),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(name, v)| Some((name, v?)))
+    .collect();
+    let mode_json = |runs: Option<&ModeRuns>, report: &Option<ModeReport>| {
+        let report = report.as_ref();
+        json!({
+            "verdict": report.map(|r| &r.verdict),
+            "thresholds": report.map(|r| r.thresholds),
+            "measured": report.and_then(|r| r.measured.as_ref()),
+            "frames": runs.map(|r| r.frames),
+            "settle_frames": runs.map(|r| r.settle_frames),
+            "ms_per_frame": runs.map(|r| r.ms_per_frame),
+            "path_mask": runs.map(|r| format!("{:#026x}", r.mask)),
+        })
+    };
+    let mut real_time_json = mode_json(real_time.ok(), &real_time_report);
+    let single_frame = real_time_report
+        .as_ref()
+        .and_then(|r| r.single_frame.as_ref());
+    real_time_json["single_frame"] = json!(single_frame.and_then(|s| s.as_ref().ok()));
+    real_time_json["single_frame_error"] = json!(single_frame.and_then(|s| s.as_ref().err()));
     let record = json!({
         "scene": scene.name(),
         "run": run,
         "content": rendered.content.as_ref().ok(),
         "extent": h.extent,
         "cook_seconds": rendered.cook_seconds,
-        "frames": rendered.frames,
-        "reference": mode_json(Some(&rendered.reference), reference_thresholds, &reference_measured, &reference_verdict),
+        "reference": mode_json(reference, &reference_report),
         "real_time": real_time_json,
+        "real_time_vs_reference": mode_json(real_time.ok(), &shortcuts_report),
     });
+    errors.extend(write_json(&dir.join("record.json"), &record).err());
+    let mut outcome = combine(&verdicts);
     let mut error = None;
-    let mut outcome = match write_json(&dir.join("record.json"), &record) {
-        Ok(()) => outcome,
-        Err(e) => {
-            append_error(&mut error, &e);
-            failing(outcome, e)
-        }
-    };
-    for e in image_errors {
+    for e in errors {
         outcome = failing(outcome, e.clone());
         append_error(&mut error, &e);
     }
     let scene_report = SceneReport {
-        path: scene.path.clone(),
-        name: scene.name(),
-        doc: scene.doc.clone(),
-        tags: h.tags.clone(),
-        extent: Some(h.extent),
-        outcome: outcome.clone(),
-        oracle: Some(oracle_agreement),
         cook_seconds: Some(rendered.cook_seconds),
-        reference: Some(ModeReport {
-            label: format!("orr reference vs {oracle_label}"),
-            reference_label: oracle_label,
-            candidate_label: "orr reference".into(),
-            verdict: reference_verdict,
-            provisional: provisional_oracle,
-            thresholds: reference_thresholds,
-            override_reason: h.gates.reference.as_ref().map(|o| o.reason.clone()),
-            known: known.map(|d| KnownNote {
-                reason: d.reason.clone(),
-                renderer: d.renderer.clone(),
-            }),
-            measured: reference_measured,
-            settle_frames: Some(rendered.reference.settle_frames),
-            ms_per_frame: Some(rendered.reference.ms_per_frame),
-            path_mask: Some(rendered.reference.mask),
-            images: reference_images,
-            single_frame: None,
-            earlier: None,
-        }),
-        real_time: Some(ModeReport {
-            label: "orr real-time vs orr reference".into(),
-            reference_label: "orr reference".into(),
-            candidate_label: "orr real-time".into(),
-            verdict: real_time_verdict,
-            provisional: false,
-            thresholds: real_time_thresholds,
-            override_reason: h.gates.real_time.as_ref().map(|o| o.reason.clone()),
-            known: None,
-            measured: real_time_measured,
-            settle_frames: real_time.map(|r| r.settle_frames),
-            ms_per_frame: real_time.map(|r| r.ms_per_frame),
-            path_mask: real_time.map(|r| r.mask),
-            images: real_time_images,
-            single_frame,
-            earlier: None,
-        }),
+        reference: reference_report,
+        real_time: real_time_report,
+        real_time_vs_reference: shortcuts_report,
         regions,
-        error,
+        ..bare_scene_report(scene, outcome.clone(), error)
+    };
+    let scene_report = match oracle {
+        Ok(o) => SceneReport {
+            oracle: Some(o.agreement(&scene_report.regions)),
+            ..scene_report
+        },
+        Err(_) => scene_report,
     };
     (outcome, scene_report)
 }
@@ -1120,15 +1038,38 @@ fn judge_scene(
 /// The report's name for renders whose renderer isn't known.
 const RENDERED: &str = "Rendered reference";
 
-/// A still scene's reference renders, as judging uses them.
-struct Renders {
-    /// Their mean.
+/// What a still scene is judged against.
+struct OracleImage {
+    /// The renders' mean, or the closed form.
     mean: Image,
-    /// The means of their two halves, the even replicas and the odd.
-    halves: [Image; 2],
+    /// The means of the renders' two halves, the even replicas and the odd.
+    halves: Option<[Image; 2]>,
+    /// The renders' count, or 0 for a closed form.
     replicas: usize,
-    /// The report's name for the renderer.
-    renderer: String,
+    /// The report's name for it.
+    label: String,
+}
+
+impl OracleImage {
+    /// What the report says of it, with the most noise it has in any of `regions`.
+    fn agreement(&self, regions: &[Region]) -> OracleAgreement {
+        let Some([h0, h1]) = &self.halves else {
+            return OracleAgreement::ClosedForm {
+                radiance: f64::from(self.mean.at(0, 0)[0]),
+            };
+        };
+        let max_region_noise = noise([h0, h1], &self.mean, regions)
+            .iter()
+            .flatten()
+            .copied()
+            .fold(0.0_f64, f64::max);
+        OracleAgreement::SingleOracle {
+            oracle: self.label.clone(),
+            provisional: true,
+            replicas: Some(self.replicas),
+            max_region_noise: Some(max_region_noise),
+        }
+    }
 }
 
 /// The scene's reference renders, or the verdict when they can't be used.
@@ -1143,8 +1084,16 @@ fn load_reference(scene: &Scene) -> Result<Reference, Verdict> {
     })
 }
 
-/// The still scene's reference renders, or the verdict when they can't be used.
-fn rendered_reference(scene: &Scene) -> Result<Renders, Verdict> {
+/// What the still scene is judged against, or the verdict when it can't be used.
+fn oracle(scene: &Scene) -> Result<OracleImage, Verdict> {
+    if let Oracle::Furnace(radiance) = scene.header.oracle {
+        return Ok(OracleImage {
+            mean: Image::constant(scene.header.extent, [radiance as f32; 3]),
+            halves: None,
+            replicas: 0,
+            label: "Closed form".into(),
+        });
+    }
     let reference = load_reference(scene)?;
     let mean = reference.mean();
     if let Some(why) = unusable(&mean) {
@@ -1154,17 +1103,17 @@ fn rendered_reference(scene: &Scene) -> Result<Renders, Verdict> {
         .state_halves()
         .pop()
         .expect("a still scene is one state");
-    Ok(Renders {
+    Ok(OracleImage {
         mean,
-        halves,
+        halves: Some(halves),
         replicas: reference.replicas.len(),
-        renderer: reference.renderer.unwrap_or_else(|| RENDERED.into()),
+        label: reference.renderer.unwrap_or_else(|| RENDERED.into()),
     })
 }
 
 /// One outcome from the modes' verdicts: failed if any failed, with every reason, else not
 /// assessed if any was.
-fn combine(verdicts: &[(&str, &Verdict)]) -> Outcome {
+fn combine(verdicts: &[(&str, Verdict)]) -> Outcome {
     let mut failed = Vec::new();
     let mut unassessed = Vec::new();
     let mut known = Vec::new();
@@ -1212,6 +1161,11 @@ fn write_json(path: &Path, value: &serde_json::Value) -> Result<(), String> {
     std::fs::create_dir_all(path.parent().unwrap_or(path))
         .and_then(|()| std::fs::write(path, text + "\n"))
         .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Where cooked scenes stay from run to run, since a displaced one takes tens of seconds to cook.
+fn cook_cache() -> PathBuf {
+    test_util::dirs::store("ORR_TEST_COOK_CACHE", "test-cooks")
 }
 
 /// Fails a test that runs past its deadline and ends the run with the summary, since a stuck

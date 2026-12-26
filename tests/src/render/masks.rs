@@ -1,5 +1,5 @@
 //! Whether the quick scenes reach every kernel feature: the union of the path pipeline masks
-//! their views ask for, in both modes, holds every `path_may`, `path_may2` and `stage_may` bit
+//! their views ask for, in real time, holds every `path_may`, `path_may2` and `stage_may` bit
 //! not exempted here with a reason. A bit no scene sets is code no quick run tests.
 
 use orr::lighting::path_may;
@@ -59,7 +59,7 @@ pub const BITS: &[GateBit] = bits![
     path_may::MAY_PARTICLES => "particles are the consumer's, not the stage's",
     path_may::MAY_PHOTON,
     path_may::MAY_PROXIES => "no quick scene has a medium",
-    path_may::MAY_REFERENCE,
+    path_may::MAY_REFERENCE => "quick runs render real time alone",
     path_may::MAY_SCATTERING => "no quick scene has a medium",
     path_may::MAY_SMOKE => "no quick scene has a medium",
     path_may::MAY_SUBSURFACE,

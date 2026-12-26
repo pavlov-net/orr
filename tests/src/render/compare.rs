@@ -165,6 +165,9 @@ impl Earlier {
                 describe(now.gap)
             ));
         }
+        if figures.reference != now.reference {
+            return Err(format!("{} measured against another reference", then.rev));
+        }
         let names = |s: &SingleFrame| s.tiles.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
         if names(&figures) != names(now) {
             return Err(format!("{} measured other tiles", then.rev));

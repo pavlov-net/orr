@@ -23,6 +23,7 @@
 //! `n <= t / 2`, fails when `e > t + SIGMAS n`, and is underpowered otherwise: too noisy to tell.
 //! Against a known difference ([`super::known`]) `e` is the distance from its figure, and `t` is no
 //! more than half that figure, so a difference that vanishes fails however near the threshold it was.
+//! Real time keeps its whole threshold there, since its own error adds to the difference.
 //!
 //! HDR-FLIP's error is the p99 of the mean against the reference, over the reference's exposure
 //! range. Noise raises it far from linearly, so it is judged against a floor: the same p99 for a
@@ -87,9 +88,9 @@ pub const REFERENCE: Thresholds = Thresholds {
     delta_e: 1.5,
 };
 
-/// orr in real time against the same run's reference mode: more headroom than reference mode's,
-/// since real time approximates in ways the scenes that render correctly don't reach, such as
-/// its shorter paths ending in the world cache.
+/// orr in real time against the oracle, and in the complete test against the same run's reference
+/// mode: more headroom than reference mode's, since real time approximates in ways the scenes that
+/// render correctly don't reach, such as its shorter paths ending in the world cache.
 pub const REAL_TIME: Thresholds = Thresholds {
     flip_p99: 0.15,
     region_tolerance: 0.05,
@@ -204,6 +205,9 @@ pub struct Gate {
     /// against ([`super::known`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expected: Option<[f64; 3]>,
+    /// Whether the gate keeps its whole threshold against `expected`, not half the figure.
+    #[serde(skip)]
+    pub whole_limit: bool,
 }
 
 /// One color channel of a region gate.
@@ -239,6 +243,7 @@ impl Gate {
             noise: worst.noise,
             channels: Some(channels),
             expected: None,
+            whole_limit: false,
         }
     }
 
@@ -275,9 +280,10 @@ impl Gate {
     }
 
     /// The most the gate may be judged off by against threshold `t`: within half of a known
-    /// difference's figure too, past which it is nearer to no difference.
+    /// difference's figure too, past which it is nearer to no difference, unless it keeps its
+    /// whole limit.
     pub fn limit(&self, t: f64) -> f64 {
-        self.expected.map_or(t, |x| {
+        self.expected.filter(|_| !self.whole_limit).map_or(t, |x| {
             t.min(x.iter().fold(0.0, |a: f64, x| a.max(x.abs())) / 2.0)
         })
     }
@@ -310,12 +316,17 @@ pub struct FlipGate {
     /// ([`super::known`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expected: Option<f64>,
+    /// As [`Gate::whole_limit`].
+    #[serde(skip)]
+    pub whole_limit: bool,
 }
 
 impl FlipGate {
     /// The most the gate may be judged off by against threshold `t`, as [`Gate::limit`].
     pub fn limit(&self, t: f64) -> f64 {
-        self.expected.map_or(t, |x| t.min(x / 2.0))
+        self.expected
+            .filter(|_| !self.whole_limit)
+            .map_or(t, |x| t.min(x / 2.0))
     }
 
     /// The error past which the gate fails, against threshold `t`.
@@ -467,6 +478,7 @@ pub fn measure(runs: [&Image; 2], truth: &Truth<'_>, regions: &[Region]) -> (Mea
                 noise: (delta_e(ma, mb, white) / 2.0).max(floor),
                 channels: None,
                 expected: None,
+                whole_limit: false,
             })
         })
         .collect();
@@ -495,6 +507,7 @@ pub fn measure(runs: [&Image; 2], truth: &Truth<'_>, regions: &[Region]) -> (Mea
             floor: f64::from(floor),
             floor_high: f64::from(floor_high),
             expected: None,
+            whole_limit: false,
         },
         regions,
         colors,

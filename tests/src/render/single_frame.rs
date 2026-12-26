@@ -1,13 +1,13 @@
-//! Real time's single-frame error: how far one frame is from orr's reference mean, which is what
+//! Real time's single-frame error: how far one frame is from the oracle's image, which is what
 //! a player sees at the frame budget, where the gates judge only what the frames converge to.
 //!
 //! Each real-time run reads back [`FRAMES`] single frames after its mean, [`GAP`] frames apart, so
 //! the mean's timed frames carry none of the cost. Per tile of the gates' grid, the figure is the
 //! mean square over those frames, the tile's pixels and the channels of the frame less the
 //! reference mean `R`, over the gates' denominator squared. It holds the real-time mean's bias
-//! along with the frames' noise. `R` is the mean of reference mode's two runs `a` and `b`, so its
-//! own variance, which `((a - b) / 2)²` estimates per pixel, comes off; noise can then leave the
-//! figure under zero.
+//! along with the frames' noise. `R` is the mean of the oracle's halves `a` and `b`, so its own
+//! variance, which `((a - b) / 2)²` estimates per pixel, comes off; noise can then leave the
+//! figure under zero. A closed form has none.
 //!
 //! The figure's standard error has two parts. The frames' part is the larger of two estimates.
 //! The runs' half difference counts what the frames of a run share, such as jitter and caches,
@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 
 use super::gates::{Region, sum_over, truths};
 use super::image::Image;
+use super::report::sha256_hex;
 
 /// The most mean square, as a share of a value squared, that rounding it to a half float adds:
 /// an error uniform over one unit in the last of its 11 significant bits, a unit being up to
@@ -74,6 +75,9 @@ pub struct SingleFrame {
     /// they followed it.
     #[serde(default)]
     pub gap: u32,
+    /// The reference mean's sha256; empty in records from when it was reference mode's.
+    #[serde(default)]
+    pub reference: String,
     pub ms_per_frame: f64,
     /// The whole image: the mean of the tiles' mean squares, so each tile weighs by its own
     /// denominator, as in the gates. Its runs' half difference is the tiles' together, as if it
@@ -83,8 +87,8 @@ pub struct SingleFrame {
     pub tiles: Vec<Tile>,
 }
 
-/// The figures of each run's `singles`, read back `gap` frames apart, against the mean of
-/// reference mode's runs, at `ms_per_frame`. Every image shares a size and each run has as many
+/// The figures of each run's `singles`, read back `gap` frames apart, against the mean of the
+/// `reference`'s halves, at `ms_per_frame`. Every image shares a size and each run has as many
 /// singles.
 pub fn measure(
     singles: [&[Image]; 2],
@@ -182,9 +186,13 @@ pub fn measure(
             .sqrt()
             / n,
     };
+    let bytes: Vec<u8> = (r.rgb.iter().flatten())
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
     SingleFrame {
         frames: singles[0].len() as u32,
         gap,
+        reference: sha256_hex(&bytes),
         ms_per_frame,
         whole: whole.figure(share, ms_per_frame),
         tiles: tiles
