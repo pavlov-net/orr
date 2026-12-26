@@ -1112,15 +1112,21 @@ fn skinned_strip_glb() -> PathBuf {
     path
 }
 
-/// A 16 x 16 grayscale PNG, `left` where u is below 1/2 and `right` elsewhere.
-fn halves_png(name: &str, left: u8, right: u8) -> PathBuf {
+/// A 16 x 16 PNG, grayscale or of three channels, `left` where u is below 1/2 and `right` elsewhere.
+fn halves_png<const N: usize>(name: &str, left: [u8; N], right: [u8; N]) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("orr_lighting_bed_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(format!("{name}.png"));
     let mut enc = png::Encoder::new(std::fs::File::create(&path).unwrap(), 16, 16);
-    enc.set_color(png::ColorType::Grayscale);
+    enc.set_color(match N {
+        1 => png::ColorType::Grayscale,
+        3 => png::ColorType::Rgb,
+        _ => unreachable!("{N} channels"),
+    });
     enc.set_depth(png::BitDepth::Eight);
-    let data: Vec<u8> = Vec::from_fn(256, |i| if i % 16 < 8 { left } else { right });
+    let data: Vec<u8> = (0..256)
+        .flat_map(|i| if i % 16 < 8 { left } else { right })
+        .collect();
     enc.write_header().unwrap().write_image_data(&data).unwrap();
     path
 }
@@ -1530,7 +1536,7 @@ fn cook() -> Arc<[u8]> {
                 AssetSpec {
                     name: "gray".into(),
                     source: Source::Texture {
-                        path: halves_png("gray", 128, 128),
+                        path: halves_png("gray", [128], [128]),
                         settings: TextureSettings {
                             usage: Usage::Data(orr_cook::DataFormat::R8),
                             ..TextureSettings::default()
@@ -1540,7 +1546,7 @@ fn cook() -> Arc<[u8]> {
                 AssetSpec {
                     name: "split".into(),
                     source: Source::Texture {
-                        path: halves_png("split", 128, 255),
+                        path: halves_png("split", [128], [255]),
                         settings: TextureSettings {
                             usage: Usage::Data(orr_cook::DataFormat::R8),
                             ..TextureSettings::default()
@@ -2038,6 +2044,10 @@ pub const TILED_FLOOR: &str = "tiled floor";
 /// ones. A model of the feature pack.
 pub const WEIGHTED_FLOOR: &str = "weighted floor";
 
+/// [`FLOOR`]'s square with a normal map of mesh space directions, up on one half and leaning on the
+/// other. A model of the feature pack.
+pub const OBJECT_NORMAL_FLOOR: &str = "object normal floor";
+
 /// The material of the feature pack that [`TILED_FLOOR`] shows.
 const TILED: &str = "tiled";
 
@@ -2091,6 +2101,9 @@ fn feature_pack() -> &'static Arc<[u8]> {
         material.textures[slot::BASE_COLOR].vertex = 1;
         let mut weighted = diffuse([0.8; 3]);
         weighted.textures[slot::BASE_WEIGHT].texture = AssetId::from_name("halves");
+        let mut object = diffuse([0.8; 3]);
+        object.object_normals = Material::OBJECT_NORMAL;
+        object.textures[slot::NORMAL].texture = AssetId::from_name("object normals");
         // Across x the tiled floor's uv runs over two unit squares, inside both.
         let mut tiled = mesh(|b| b.quad(0, square(5.0, 0.0), Vec3::Y, 8));
         for uv in tiled.uvs.iter_mut().flatten() {
@@ -2125,9 +2138,27 @@ fn feature_pack() -> &'static Arc<[u8]> {
                         },
                     },
                     AssetSpec {
+                        name: OBJECT_NORMAL_FLOOR.into(),
+                        source: Source::Mesh {
+                            mesh: mesh(|b| b.quad(0, square(5.0, 0.0), Vec3::Y, 8)),
+                            materials: vec![object],
+                            settings: MeshSettings::default(),
+                        },
+                    },
+                    AssetSpec {
+                        name: "object normals".into(),
+                        source: Source::Texture {
+                            path: halves_png("object normals", [128, 255, 128], [218, 218, 128]),
+                            settings: TextureSettings {
+                                usage: Usage::Linear4,
+                                ..TextureSettings::default()
+                            },
+                        },
+                    },
+                    AssetSpec {
                         name: "halves".into(),
                         source: Source::Texture {
-                            path: halves_png("halves", 128, 255),
+                            path: halves_png("halves", [128], [255]),
                             settings: TextureSettings {
                                 usage: Usage::Data(orr_cook::DataFormat::R8),
                                 ..TextureSettings::default()

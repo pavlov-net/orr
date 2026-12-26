@@ -557,11 +557,11 @@ public ProducerTriangle producer_triangle(ProducerBatch b, ProducerClusterGpu k,
         uint v = c[j];
         t.corners.position[j] = positions[v];
         VertexAttributes a = VertexAttributes();
-        a.normal = producer_normal(b.attrs[v]);
+        a.packed_normal = producer_packed_normal(b.attrs[v]);
         a.uv[0] = producer_uv(b.attrs[v]);
         a.uv[1] = producer_uv1(b, v, a.uv[0]);
-        a.tangent = float4(1.0, 0.0, 0.0, 1.0);
-        a.color = producer_vertex_color(b, v);
+        a.packed_tangent = OCT_TANGENT_X;
+        a.packed_color = producer_packed_color(b, v);
         t.corners.attributes[j] = a;
         t.vertex_user[j] = b.vertex_user != nullptr ? b.vertex_user[v] : 0;
     }
@@ -649,9 +649,10 @@ float4 triangle_tangent(Corners t, uint attributes, uint set, float3 w, float3x3
     if ((attributes & MESH_TANGENT) != 0 && (set == t.tangent_set || set == TANGENT_SET_OTHER))
     {
         float3 tt = float3(0.0);
+        [ForceUnroll]
         for (uint c = 0; c < 3; c++)
-            tt += w[c] * unit_direction(mul(unit, t.attributes[c].tangent.xyz), float3(1, 0, 0));
-        return float4(tt, a0.tangent.w * mirror);
+            tt += w[c] * unit_direction(mul(unit, t.attributes[c].tangent().xyz), float3(1, 0, 0));
+        return float4(tt, a0.tangent().w * mirror);
     }
     bool set1 = set == 1;
     float2 uv1 = (set1 ? a1.uv[1] : a1.uv[0]) - (set1 ? a0.uv[1] : a0.uv[0]);
@@ -706,11 +707,17 @@ public void triangle_geometry(inout SurfaceInput i, Corners t, uint attributes, 
     float mirror = linear_mirror(pl.linear);
     float3 ng = unit_direction(cross(e1, e2)) * mirror;
     float3 face = cross(t.position[1] - t.position[0], t.position[2] - t.position[0]);
-    float3 n_obj = safe_normalize(w.x * a0.normal + w.y * a1.normal + w.z * a2.normal, safe_normalize(face));
+    float3 n_obj = float3(0.0);
     // Placed per vertex and interpolated as they stand, the frame normal maps are baked in.
     float3 frame = float3(0.0);
+    [ForceUnroll]
     for (uint c = 0; c < 3; c++)
-        frame += w[c] * unit_direction(mul(normals, t.attributes[c].normal), ng);
+    {
+        float3 corner = t.attributes[c].normal();
+        n_obj += w[c] * corner;
+        frame += w[c] * unit_direction(mul(normals, corner), ng);
+    }
+    n_obj = safe_normalize(n_obj, safe_normalize(face));
     float3 n = safe_normalize(frame, ng);
     i.back_face = dot(ng, d) > 0.0;
     MaterialGpu* side = scene.materials + side_material(scene, material, i);
@@ -741,7 +748,7 @@ public void triangle_geometry(inout SurfaceInput i, Corners t, uint attributes, 
     i.object_position = w.x * t.position[0] + w.y * t.position[1] + w.z * t.position[2];
     i.object_normal = n_obj;
     i.object_to_render = pl.linear;
-    i.vertex_color = w.x * a0.color + w.y * a1.color + w.z * a2.color;
+    i.vertex_color = may2(MAY2_VERTEX_COLORS) ? w.x * a0.color() + w.y * a1.color() + w.z * a2.color() : float4(1.0);
 }
 
 /// The material shading the side of `material` that `i` shows: its back's on a back face.
@@ -817,9 +824,9 @@ public void skinned_corners(SkinnedGpu k, MeshGpu* mesh, uint8_t* page, Cluster 
     for (uint j = 0; j < 3; j++)
     {
         t.position[j] = p[v[j]];
-        t.attributes[j].normal = oct_decode_snorm16(k.normals[v[j]]);
+        t.attributes[j].packed_normal = k.normals[v[j]];
         if ((mesh.attributes & MESH_TANGENT) != 0)
-            t.attributes[j].tangent = oct_decode_tangent(k.tangents[v[j]]);
+            t.attributes[j].packed_tangent = k.tangents[v[j]];
     }
 }
 
@@ -1813,7 +1820,7 @@ public float3[3] corner_normals(TracedTriangle tri, float3 fallback)
     float3x3 normals = normal_matrix(tri.placement.linear);
     float3 n[3];
     for (uint c = 0; c < 3; c++)
-        n[c] = unit_direction(mul(normals, tri.corners.attributes[c].normal), fallback);
+        n[c] = unit_direction(mul(normals, tri.corners.attributes[c].normal()), fallback);
     return n;
 }
 
@@ -2074,7 +2081,8 @@ bool coverage_input<S : ISurfaces>(SceneRoot* s, ViewConstants* v, float3 d, uin
             for (uint k = 0; k < 3; k++)
             {
                 uv[k] = a[k].uv;
-                color[k] = a[k].color;
+                if (colored)
+                    color[k] = a[k].color();
             }
         }
     }
@@ -2298,7 +2306,7 @@ bool particle_candidate(SceneRoot* s, uint entry, uint cluster_id, uint primitiv
     scale = coordinate_scale(pl, max(abs(t.position[0]), max(abs(t.position[1]), abs(t.position[2]))));
     float3 w = float3(1.0 - bary.x - bary.y, bary.x, bary.y);
     float2 uv = w.x * t.attributes[0].uv[0] + w.y * t.attributes[1].uv[0] + w.z * t.attributes[2].uv[0];
-    float4 color = w.x * t.attributes[0].color + w.y * t.attributes[1].color + w.z * t.attributes[2].color;
+    float4 color = w.x * t.attributes[0].color() + w.y * t.attributes[1].color() + w.z * t.attributes[2].color();
     i = particle_input(s, material, uv, color);
     i.uv[0].inward = (t.attributes[0].uv[0] + t.attributes[1].uv[0] + t.attributes[2].uv[0]) / 3.0 - uv;
     i.uv[1].inward = i.uv[0].inward;

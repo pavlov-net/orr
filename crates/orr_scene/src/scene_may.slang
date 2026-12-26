@@ -73,6 +73,9 @@ static const uint path_may2 = 0xffffffffu;
 [Host] public static const uint MAY2_EXTENDED = 1 << 22;
 /// A medium reads textures at its entry point, including for dispersion.
 [Host] public static const uint MAY2_MEDIUM_TEXTURES = 1 << 23;
+/// A normal map may hold directions of mesh space (MATERIAL_OBJECT_NORMAL,
+/// MATERIAL_OBJECT_COAT_NORMAL), which a hit turns by its instance's transform.
+[Host] public static const uint MAY2_OBJECT_NORMALS = 1 << 24;
 /// A material may read a texture when shading a surface.
 [Host] public static const uint MAY2_SURFACE_TEXTURES = 1 << 25;
 /// A producer entry's strands may trace as tubes.

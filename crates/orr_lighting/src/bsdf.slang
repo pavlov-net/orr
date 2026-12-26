@@ -234,9 +234,8 @@ public struct LobeAlbedo : IDifferentiable
     float3 subsurface;           // into the subsurface medium
 }
 
-// What weighs a vertex's light candidates and evaluates the direction its scatter drew: a
-// surface's BSDF, or the phase function of a point in a medium.
-public interface IVertexScatter
+// What weighs a vertex's light candidates.
+public interface ILightDensity
 {
     bool specular_only();
     // Whether the vertex's light pick leaves the environment out.
@@ -245,6 +244,12 @@ public interface IVertexScatter
         return false;
     }
     float density(float3 wi);
+}
+
+// What evaluates the light a vertex picked and the direction its scatter drew too: a surface's
+// BSDF, or the phase function of a point in a medium.
+public interface IVertexScatter : ILightDensity
+{
     float3 eval_and_pdf(float3 wi, out float pdf, out float3 diffuse);
 }
 
@@ -328,7 +333,6 @@ public struct BsdfLayers
 public struct Bsdf : IDifferentiable, IBsdf
 {
     no_diff float3 t;
-    no_diff float3 b;
     no_diff float3 n;                   // toward the view
     no_diff float3 v;                   // the view in (t, b, n)
     no_diff bool inside;
@@ -783,7 +787,7 @@ public struct Bsdf : IDifferentiable, IBsdf
         r.drawn = true;
         r.delta = delta;
         r.l = l;
-        r.wi = normalize(from_local(l, t, b, n));
+        r.wi = normalize(from_local(l, t, bitangent(), n));
         r.lobe = delta ? (lobe & ~LOBE_GLOSSY) | LOBE_SPECULAR : lobe;
         r.component = k;
         r.weight = w;
@@ -923,7 +927,7 @@ public struct Bsdf : IDifferentiable, IBsdf
             return float3(0.0);
         float3 rc, tc;
         coefficients(v.z, rc, tc);
-        wi = normalize(from_local(l, t, b, n));
+        wi = normalize(from_local(l, t, bitangent(), n));
         return tc * transmit * layer * leaving(l) * radiance_scale;
     }
 
@@ -995,7 +999,7 @@ public struct Bsdf : IDifferentiable, IBsdf
             coefficients(specular ? v.z : m.c, m.rc, m.tc);
         if (specular)
         {
-            r.wi = normalize(from_local(l, t, b, n));
+            r.wi = normalize(from_local(l, t, bitangent(), n));
             r.pdf = 1.0 - walk_ms_share;
             r.weight = walk * m.tc * layer / r.pdf;
             r.lobe = LOBE_TRANSMISSION | LOBE_SPECULAR | LOBE_VOLUME;
@@ -1005,17 +1009,24 @@ public struct Bsdf : IDifferentiable, IBsdf
         float3 f = walk_lobe(l, m, pdf) * layer * leaving(l);
         if (!(pdf > 0.0))
             return r;
-        r.wi = normalize(from_local(l, t, b, n));
+        r.wi = normalize(from_local(l, t, bitangent(), n));
         r.pdf = pdf;
         r.weight = f / pdf;
         r.lobe = LOBE_TRANSMISSION | LOBE_GLOSSY | LOBE_VOLUME;
         return r;
     }
 
+    // Worked out where it is read and not kept: a path stage holds its BSDF where it holds the most.
+    [TreatAsDifferentiable]
+    float3 bitangent()
+    {
+        return cross(n, t);
+    }
+
     [TreatAsDifferentiable]
     private float3 local(float3 wi)
     {
-        return to_local(wi, t, b, n);
+        return to_local(wi, t, bitangent(), n);
     }
 
     // The lobe for `x`, which is remapped to [0, 1) within it; LOBES when every lobe is empty.
@@ -1906,8 +1917,8 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool 
     float3 t0, b0;
     orthonormal_basis(n, t0, b0);
     s.t = cos(p.tangent_angle) * t0 + sin(p.tangent_angle) * b0;
-    s.b = cross(s.n, s.t);
-    float3 v = to_local(wo, s.t, s.b, s.n);
+    float3 b = cross(s.n, s.t);
+    float3 v = to_local(wo, s.t, b, s.n);
     v = leaned(v);
     s.v = v;
     float mu = v.z;
@@ -1923,7 +1934,7 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool 
         orthonormal_basis(p.coat_normal, ct0, cb0);
         float3 ct = cos(p.coat_tangent_angle) * ct0 + sin(p.coat_tangent_angle) * cb0;
         float3 cb = cross(cn, ct);
-        s.coat_basis = float3x3(to_local(ct, s.t, s.b, s.n), to_local(cb, s.t, s.b, s.n), to_local(cn, s.t, s.b, s.n));
+        s.coat_basis = float3x3(to_local(ct, s.t, b, s.n), to_local(cb, s.t, b, s.n), to_local(cn, s.t, b, s.n));
         s.coat_v = leaned(mul(s.coat_basis, v));
         // The reference's fuzz lies between the base and the coat.
         float3 fn = safe_normalize(lerp(float3(0.0, 0.0, 1.0), s.coat_basis[2], coat_weight), float3(0.0, 0.0, 1.0));

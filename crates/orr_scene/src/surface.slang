@@ -97,7 +97,7 @@ public struct SurfaceInput
     uint element;            ///< the element of the copy's mesh that places the cluster, whose `cluster` is then its shape mesh's; NO_ELEMENT for others
     uint primitive;          ///< triangle in the cluster
     float2 barycentrics;     ///< weights of corners 1 and 2
-    float4 vertex_color;     ///< the mesh's color stream here; 1 without one
+    float4 vertex_color;     ///< the mesh's color stream here; 1 without one, or where no material or linked surface reads one
     uint user_tag;           ///< the copy's or entry's
     uint cluster_user;       ///< producer cluster word; 0 on cooked clusters
     uint3 vertex_user;       ///< producer vertex words per corner; 0 on cooked clusters
@@ -639,7 +639,7 @@ float3 material_normal(SurfaceInput i, MaterialGpu* m, uint slot = TEXTURE_NORMA
 /// `material_normal` of bound normal slot `slot` from its texel `texel`.
 public float3 material_texel_normal(SurfaceInput i, MaterialGpu* m, uint slot, float4 texel)
 {
-    if ((m.flags & (slot == TEXTURE_NORMAL ? MATERIAL_OBJECT_NORMAL : MATERIAL_OBJECT_COAT_NORMAL)) != 0)
+    if (may2(MAY2_OBJECT_NORMALS) && (m.flags & (slot == TEXTURE_NORMAL ? MATERIAL_OBJECT_NORMAL : MATERIAL_OBJECT_COAT_NORMAL)) != 0)
     {
         float3x3 c = normal_matrix(i.object_to_render);
         float side = dot(mul(c, i.object_normal), i.normal) < 0.0 ? -1.0 : 1.0;
@@ -808,7 +808,7 @@ void blend_decal(inout DecalLayer layer, SurfaceInput i, DecalGpu* d, float3 rel
         if (material_bound(m, TEXTURE_NORMAL))
         {
             float4 texel = normal_texel;
-            if ((m.flags & MATERIAL_OBJECT_NORMAL) != 0)
+            if (may2(MAY2_OBJECT_NORMALS) && (m.flags & MATERIAL_OBJECT_NORMAL) != 0)
             {
                 // A decal has no mesh: its box stands for the space the map states.
                 float3 v = object_normal_decode(texel.xyz);

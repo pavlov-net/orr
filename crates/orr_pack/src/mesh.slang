@@ -157,14 +157,32 @@ static const uint NODE_PAGE_TOP = 0xffffffff;
 // `MeshHeader.roots` where a stage has no triangles.
 public static const uint NO_ROOT = 0xffffffff;
 
+// A vertex's attributes. The normal, tangent and color stay as they are stored, for a hit holds
+// three vertices while it shades, and each reader unpacks them where it uses them.
 public struct VertexAttributes
 {
-    float3 normal;
-    float4 tangent;         // xyz and bitangent sign; (1, 0, 0, 1) without MESH_TANGENT
+    uint packed_normal;     // `oct_encode_snorm16`
+    uint packed_tangent;    // `oct_encode_tangent`; OCT_TANGENT_X without MESH_TANGENT
     float2 uv[2];           // per uv set; set 1 is zero without MESH_UV1
-    float4 color;           // 1 without MESH_COLOR
+    uint2 packed_color;     // `pack_half4x16`; HALF4_ONE without MESH_COLOR
     uint4 joints;           // MESH_SKIN only
     float4 weights;         // MESH_SKIN only; unorm16 codes that sum to 65535
+
+    float3 normal()
+    {
+        return oct_decode_snorm16(packed_normal);
+    }
+
+    // Xyz and bitangent sign.
+    float4 tangent()
+    {
+        return oct_decode_tangent(packed_tangent);
+    }
+
+    float4 color()
+    {
+        return unpack_half4x16(packed_color);
+    }
 }
 
 public PageHeader load_page_header(uint8_t* page)
@@ -227,19 +245,19 @@ public VertexAttributes load_attributes(uint8_t* page, PageHeader h, Cluster c, 
 {
     uint* a = (uint*)(page + h.attrs_offset + (c.vertex_first + i) * h.attr_stride);
     VertexAttributes v;
-    v.normal = oct_decode_snorm16(a[0]);
+    v.packed_normal = a[0];
     uint at = 1;
-    v.tangent = float4(1.0, 0.0, 0.0, 1.0);
+    v.packed_tangent = OCT_TANGENT_X;
     if ((attributes & MESH_TANGENT) != 0)
-        v.tangent = oct_decode_tangent(a[at++]);
+        v.packed_tangent = a[at++];
     v.uv[0] = load_uv(a[at++], c, 0);
     v.uv[1] = float2(0.0);
     if ((attributes & MESH_UV1) != 0)
         v.uv[1] = load_uv(a[at++], c, 1);
-    v.color = float4(1.0);
+    v.packed_color = HALF4_ONE;
     if ((attributes & MESH_COLOR) != 0)
     {
-        v.color = float4(unpack_half2x16(a[at]), unpack_half2x16(a[at + 1]));
+        v.packed_color = uint2(a[at], a[at + 1]);
         at += 2;
     }
     v.joints = uint4(0);
@@ -265,7 +283,7 @@ public void load_coverage_attributes(uint8_t* page, PageHeader h, Cluster c, uin
         uv[1] = load_uv(a[at++], c, 1);
     color = float4(1.0);
     if (colored && (attributes & MESH_COLOR) != 0)
-        color = float4(unpack_half2x16(a[at]), unpack_half2x16(a[at + 1]));
+        color = unpack_half4x16(uint2(a[at], a[at + 1]));
 }
 
 // Cluster-local corners of triangle `t`; triangles from `alpha_first` on are alpha-tested.

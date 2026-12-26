@@ -330,11 +330,12 @@ void skin(uint group: SV_GroupID, uint t: SV_GroupThreadID)
         k.positions[base + i] = q;
         float3 x_was = before != data ? load_position(before, was_header, was, i, mesh.position_step) : x;
         k.previous[base + i] = clamp(transform_point(blend(palette, k, a, before_written), x_was), was_lo, was_hi);
-        k.normals[base + i] = oct_encode_snorm16(transform_normal(m, a.normal));
+        k.normals[base + i] = oct_encode_snorm16(transform_normal(m, a.normal()));
         if (tangents)
         {
-            float3 tt = safe_normalize(transform_vector(m, a.tangent.xyz), float3(1, 0, 0));
-            k.tangents[base + i] = oct_encode_tangent(tt, a.tangent.w);
+            float4 rest = a.tangent();
+            float3 tt = safe_normalize(transform_vector(m, rest.xyz), float3(1, 0, 0));
+            k.tangents[base + i] = oct_encode_tangent(tt, rest.w);
         }
         for (uint j = 0; j < 3; j++)
         {

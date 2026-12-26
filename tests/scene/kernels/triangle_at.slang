@@ -1,6 +1,7 @@
 // `triangle_geometry` at one point of a facing triangle with corners at (0, 0, 0), (edge, 0, 0)
 // and (0, edge, 0), under `diag(-size, size, size)`.
 #include "orr_root.h"
+import orr_shaders.packing;
 import orr_scene.hit;
 
 struct Root
@@ -22,11 +23,11 @@ void main()
     Corners t = Corners();
     t.position[1] = float3(root.point.w, 0.0, 0.0);
     t.position[2] = float3(0.0, root.point.w, 0.0);
-    t.attributes[0].color = root.color0;
-    t.attributes[1].color = root.color1;
-    t.attributes[2].color = root.color2;
+    t.attributes[0].packed_color = pack_half4x16(root.color0);
+    t.attributes[1].packed_color = pack_half4x16(root.color1);
+    t.attributes[2].packed_color = pack_half4x16(root.color2);
     for (uint c = 0; c < 3; c++)
-        t.attributes[c].normal = float3(0.0, 0.0, 1.0);
+        t.attributes[c].packed_normal = oct_encode_snorm16(float3(0.0, 0.0, 1.0));
     // Uv set 1 is set 0 with its axes swapped.
     t.attributes[1].uv[0] = float2(1.0, 0.0);
     t.attributes[2].uv[0] = float2(0.0, 1.0);
