@@ -893,8 +893,7 @@ struct LightPick
     float pdf;
     uint kind;
     uint light;
-    float3 f;                   // the vertex's BSDF x cos toward it
-    float3 diffuse;             // what of `f` its diffuse lobes give
+    float3 f;                   // the vertex's BSDF x cos toward it, or what a chain vertex takes of it
     float scatter_pdf;          // the vertex's own density of its direction
     // Its unbiased contribution weight: what stands for one over its density. 0 for no winner.
     float weight;
@@ -927,7 +926,6 @@ LightPick resample_light<let LOCAL : bool, B : ILightDensity>(PathRoot r, B b, f
     k.kind = LIGHT_SAMPLE_ENVIRONMENT;
     k.light = NO_LIGHT;
     k.f = float3(0.0);
-    k.diffuse = float3(0.0);
     k.scatter_pdf = 0.0;
     k.weight = 0.0;
     k.view = false;
@@ -1029,23 +1027,29 @@ LightPick resample_light<let LOCAL : bool, B : ILightDensity>(PathRoot r, B b, f
     return k;
 }
 
-// Evaluates `b` toward the light `k` picked, into `k`, and beside it toward the direction `wi` the
-// vertex's scatter drew, where it `scatters` other than by a delta lobe, into `f`, `pdf` and
-// `diffuse`, and where `extra` holds, toward `extra_dir` into `extra_f`.
-void pick_values<B : IVertexScatter>(B b, inout LightPick k, bool scatters, float3 wi, out float3 f, out float pdf, out float3 diffuse, bool extra, float3 extra_dir, out float3 extra_f)
+// Evaluates `b` toward the light `k` picked, into `k`, as `chain_value` leaves it for `keep` where
+// `chained` holds, and beside it toward the direction `wi` the vertex's scatter drew, where it
+// `scatters` other than by a delta lobe, into `f`, `pdf` and `diffuse`, and where `extra` holds,
+// toward `extra_dir` into `extra_f`.
+void pick_values<B : IVertexScatter>(B b, inout LightPick k, bool chained, float3 keep, bool scatters, float3 wi, out float3 f, out float pdf, out float3 diffuse, bool extra, float3 extra_dir, out float3 extra_f)
 {
     f = float3(0.0);
     pdf = 0.0;
     diffuse = float3(0.0);
     extra_f = float3(0.0);
-    // The winner's value, the scatter's and the extra direction's. A loop evaluates the BSDF at one
-    // place in the stage, but holds what any of the three takes or gave across each, which Metal's
-    // compiler spills to every thread's stack: there each has its own copy.
+    // The extra direction's value, the winner's and the scatter's. A loop evaluates the BSDF at one
+    // place in the stage, but holds the three directions and what the first two gave across its
+    // turns, which Metal's compiler spills to every thread's stack: there each has its own copy.
     __target_switch
     {
     case metal:
         if (k.weight > 0.0)
-            k.f = b.eval_and_pdf(k.dir, k.scatter_pdf, k.diffuse);
+        {
+            float3 share;
+            k.f = b.eval_and_pdf(k.dir, k.scatter_pdf, share);
+            if (chained)
+                k.f = chain_value(k.f, share, keep);
+        }
         if (scatters)
             f = b.eval_and_pdf(wi, pdf, diffuse);
         if (extra)
@@ -1056,28 +1060,21 @@ void pick_values<B : IVertexScatter>(B b, inout LightPick k, bool scatters, floa
         }
         break;
     default:
-        for (uint i = 0; i < 3; i++)
+        for (uint i = extra ? 0 : 1; i < 3; i++)
         {
-            bool winner = i == 0;
-            bool third = i == 2;
-            if (winner ? !(k.weight > 0.0) : third ? !extra : !scatters)
-                continue;
-            float density;
-            float3 share;
-            float3 value = b.eval_and_pdf(winner ? k.dir : third ? extra_dir : wi, density, share);
-            if (winner)
+            // The scatter's turn is the last, and every turn starts from nothing, so no turn holds
+            // what the scatter's gives.
+            f = float3(0.0);
+            pdf = 0.0;
+            diffuse = float3(0.0);
+            if (i == 0 || (i == 1 ? k.weight > 0.0 : scatters))
+                f = b.eval_and_pdf(i == 0 ? extra_dir : i == 1 ? k.dir : wi, pdf, diffuse);
+            if (i == 0)
+                extra_f = f;
+            else if (i == 1)
             {
-                k.f = value;
-                k.diffuse = share;
-                k.scatter_pdf = density;
-            }
-            else if (third)
-                extra_f = value;
-            else
-            {
-                f = value;
-                pdf = density;
-                diffuse = share;
+                k.f = chained ? chain_value(f, diffuse, keep) : f;
+                k.scatter_pdf = pdf;
             }
         }
         break;
@@ -1511,12 +1508,10 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     float scatter_pdf;
     float3 scatter_diffuse;
     float3 unused;
-    pick_values(b, k, evaluates, wi, scatter_f, scatter_pdf, scatter_diffuse, false, float3(0.0), unused);
     // At a chain vertex what a light but the environment gives outside its diffuse lobes is the
     // photons' past the path's last vertex that was none.
     bool weighs_chain = owns && chains;
-    if (weighs_chain && k.kind != LIGHT_SAMPLE_ENVIRONMENT)
-        k.f = chain_value(k.f, k.diffuse, chain.keep);
+    pick_values(b, k, weighs_chain && k.kind != LIGHT_SAMPLE_ENVIRONMENT, chain.keep, evaluates, wi, scatter_f, scatter_pdf, scatter_diffuse, false, float3(0.0), unused);
     if (may2(MAY2_MANIFOLDS))
     {
         if (bent)
@@ -3250,7 +3245,7 @@ public void path_medium_vertex<M : IMedium>(PathRoot r, uint slot, inout uint4 w
     float scatter_pdf;
     float3 scatter_diffuse;
     float3 unused;
-    pick_values(scatter, k, bent || !capped, wi, scatter_f, scatter_pdf, scatter_diffuse, false, float3(0.0), unused);
+    pick_values(scatter, k, false, float3(1.0), bent || !capped, wi, scatter_f, scatter_pdf, scatter_diffuse, false, float3(0.0), unused);
     if (may2(MAY2_MANIFOLDS))
     {
         if (bent)
@@ -3413,12 +3408,13 @@ struct WalkMeetScatter : ILightDensity
             if (!b.mirror)
             {
                 // The way in, in a frame of the surface's normal out of the medium.
-                float3 s = float3(dot(wi, b.t), -dot(wi, b.b), dot(wi, out));
+                float3 across = b.bitangent();
+                float3 s = float3(dot(wi, b.t), -dot(wi, across), dot(wi, out));
                 if (!(s.z > 0.0))
                     return float3(0.0);
                 float drawn;
                 float3 r = rough_way_in(b.alpha, 1.0 / b.eta_refraction, s, u, EVEN_WAYS_IN, drawn);
-                toward = -(r.x * b.t - r.y * b.b + r.z * out);
+                toward = -(r.x * b.t - r.y * across + r.z * out);
                 scale *= own / drawn;
             }
             else
@@ -3812,7 +3808,7 @@ uint path_exit_vertex<M : IMedium>(PathRoot r, uint slot, PathWords at, PathVert
     float scatter_pdf;
     float3 scatter_diffuse;
     float3 toward_normal;
-    pick_values(f, k, true, wi, scatter_f, scatter_pdf, scatter_diffuse, gathers, f.n, toward_normal);
+    pick_values(f, k, false, float3(1.0), true, wi, scatter_f, scatter_pdf, scatter_diffuse, gathers, f.n, toward_normal);
     if (gathers)
     {
         gather.front.xyz = asuint(throughput * toward_normal * PI);
