@@ -54,6 +54,8 @@ struct Field {
     splats: Vec<Splat>,
     harmonics: Vec<[f32; 3]>,
     place: DAffine3,
+    /// Whether colors are linear, not sRGB.
+    linear: bool,
 }
 
 impl Field {
@@ -70,8 +72,9 @@ impl Field {
         (center, axes * axes.transpose())
     }
 
-    /// The light of splat `i` toward `eye`, by the reference implementation's `eval_sh`.
-    fn light(&self, i: usize, eye: DVec3) -> DVec3 {
+    /// The color of splat `i` toward `eye` as the field holds it, by the reference implementation's
+    /// `eval_sh`.
+    fn color(&self, i: usize, eye: DVec3) -> DVec3 {
         let s = &self.splats[i];
         // The field's harmonics turn with it.
         let columns = self.place.matrix3.to_cols_array_2d();
@@ -97,15 +100,26 @@ impl Field {
             -0.5900435899266435 * x * (xx - 3.0 * yy),
         ];
         let own = &self.harmonics[HARMONICS * i..][..HARMONICS];
-        let color: [f32; 3] = std::array::from_fn(|c| {
+        DVec3::from_array(std::array::from_fn(|c| {
             let sum: f64 = basis
                 .iter()
                 .zip(own)
                 .map(|(b, h)| b * f64::from(h[c]))
                 .sum();
-            orr_color::srgb_decode((f64::from(s.color[c]) + sum).max(0.0)) as f32
+            (f64::from(s.color[c]) + sum).max(0.0)
+        }))
+    }
+
+    /// The light of `color`, as the field holds colors.
+    fn light(&self, color: DVec3) -> DVec3 {
+        let linear = color.to_array().map(|c| {
+            if self.linear {
+                c as f32
+            } else {
+                orr_color::srgb_decode(c) as f32
+            }
         });
-        WHITE_NITS * DVec3::from_array(rec2020(color).map(f64::from))
+        WHITE_NITS * DVec3::from_array(rec2020(linear).map(f64::from))
     }
 
     /// The splats along the ray from `o` along `d` as the camera of `spec` sees them, flat, each
@@ -160,18 +174,25 @@ impl Field {
             .collect()
     }
 
-    /// `splats` blended front to back as `eye` sees them: the mean light of a ray that each stops
-    /// by the chance of its opacity, the mean of its square, and how many go through.
+    /// `splats` blended front to back as `eye` sees them, in the field's own colors: the light of
+    /// the blend over what it covers, how much goes through, and between them the mean square of a
+    /// ray's light that takes the color of the one splat it stops at, which takes more noise than
+    /// one that draws several.
     fn blend(&self, mut splats: Vec<(f64, usize, f64)>, eye: DVec3) -> (DVec3, DVec3, f64) {
         splats.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut out = (DVec3::ZERO, DVec3::ZERO, 1.0);
+        let (mut sum, mut square, mut open) = (DVec3::ZERO, DVec3::ZERO, 1.0);
         for (_, i, alpha) in splats {
-            let light = self.light(i, eye);
-            out.0 += out.2 * alpha * light;
-            out.1 += out.2 * alpha * light * light;
-            out.2 *= 1.0 - alpha;
+            let color = self.color(i, eye);
+            let light = self.light(color);
+            sum += open * alpha * color;
+            square += open * alpha * light * light;
+            open *= 1.0 - alpha;
         }
-        out
+        if open == 1.0 {
+            return (DVec3::ZERO, DVec3::ZERO, 1.0);
+        }
+        let covered = 1.0 - open;
+        (covered * self.light(sum / covered), square, open)
     }
 }
 
@@ -237,10 +258,11 @@ fn a_field_shows_and_lights_as_its_splats_sorted_and_blended() {
         packed.push(splat, own);
     }
     bed.set_splats(&packed, place, WHITE_NITS as f32);
-    let field = Field {
+    let mut field = Field {
         splats,
         harmonics,
         place: place.as_daffine3(),
+        linear: false,
     };
     let kernels = KernelSet::default();
     let image = render_paths(&mut bed, &Paths::new(&kernels, reference(0)), FRAMES, 1);
@@ -254,6 +276,22 @@ fn a_field_shows_and_lights_as_its_splats_sorted_and_blended() {
         1,
     );
     shows("real time", &spec, &field, &image, mirror, turn * Vec3::Z);
+    // The same colors as linear ones.
+    let mut packed = Splats::new(3, true);
+    for (splat, own) in field.splats.iter().zip(field.harmonics.chunks(HARMONICS)) {
+        packed.push(splat, own);
+    }
+    bed.set_splats(&packed, place, WHITE_NITS as f32);
+    field.linear = true;
+    let image = render_paths(&mut bed, &Paths::new(&kernels, reference(0)), FRAMES, 1);
+    shows(
+        "linear colors",
+        &spec,
+        &field,
+        &image,
+        mirror,
+        turn * Vec3::Z,
+    );
     assert_clean();
 }
 

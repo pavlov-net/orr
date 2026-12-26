@@ -4399,6 +4399,15 @@ public uint4 path_miss<M : IMedium, E : IEnvironment>(PathRoot r, uint slot, boo
     return pending;
 }
 
+// Whether a path ray from `o` with the hot flags `flags` sees splats flattened, as a lens's camera rays
+// do, and how far it starts `from` the eye there, m.
+public bool splats_flat(PathRoot r, uint flags, float3 o, out float from)
+{
+    // A pinhole's ray starts past the eye, and a lens's at the point that sees along it.
+    from = r.aperture_radius > 0.0 ? 0.0 : length(o - r.view.eye_render.xyz);
+    return lens_paths(r) && (flags & HOT_CAMERA) != 0;
+}
+
 // What `slot`'s path ray adds that stopped at a splat, hit `h`: all of the splat's light, which light
 // sampling never draws. The path ends there.
 public void path_splat<M : IMedium>(PathRoot r, uint slot, inout uint4 payload, RayBuiltIns h)
@@ -4411,9 +4420,10 @@ public void path_splat<M : IMedium>(PathRoot r, uint slot, inout uint4 payload, 
     if ((flags & HOT_COUNTED) != 0 && (camera || mode_counts(r).count_bsdf) && hit_producer(r.scene, h.instance_index(), entry))
     {
         ProducerBatch b = r.scene.batches[entry];
-        uint splat = h.primitive_index();
-        float3 to = b.splats[splat].position - h.object_origin();
-        float3 light = b.splat_nits * splat_color(b, splat, to, splat_linear(r.scene, entry));
+        RayDesc ray = { h.world_origin(), h.t_min(), h.world_direction(), positive_infinity() };
+        float from;
+        bool flat = splats_flat(r, flags, ray.Origin, from);
+        float3 light = b.splat_nits * splat_blend(splat_search(r.scene, r.view, ray.Origin, ray.Direction, flat, from), entry, h.instance_index(), h.primitive_index(), h.t(), ray, h.object_origin());
         light *= hot_throughput(load_coherent(at + 1));
         // As `path_vertex` takes the medium along the ray.
         if (!(may_any(MAY_SCATTERING | MAY_MEDIUM) && (payload.x & PAYLOAD_WEIGHED) != 0))
