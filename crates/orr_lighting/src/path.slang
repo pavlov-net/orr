@@ -1036,6 +1036,18 @@ public struct InteriorExitScatter : IScatter
         return (1.0 - openpbr_fresnel(1.0 / eta, c)) * c * eta * eta * scale * INV_PI;
     }
 
+    // `inside` along unit `way` from inside, 0 where its refraction out lies behind the plane of
+    // outward normal `plane`.
+    float leaves(float3 way, float3 plane)
+    {
+        float c = dot(way, n);
+        float3 across = eta * (way - c * n);
+        float sin2 = dot(across, across);
+        if (!(c > 0.0) || sin2 >= 1.0 || !(dot(across + sqrt(1.0 - sin2) * n, plane) > 0.0))
+            return 0.0;
+        return inside(c);
+    }
+
     float3 eval_and_pdf(float3 wi, out float density, out float3 diffuse)
     {
         density = pdf(wi);

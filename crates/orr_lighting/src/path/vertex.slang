@@ -3374,31 +3374,31 @@ float3 entered_origin(uint4* cold, float3 point, float3 n, float3 dir)
     return ray_origin(point, n, dir, o);
 }
 
-// Solid glass a query for an interior's far side looks past before it takes the distance so far.
-static const uint FAR_SIDE_CROSSINGS = 4;
+// Commits the triangles of material `owner` that a ray along `dir` meets from their back.
+struct FarSide : IAnyHit
+{
+    SceneRoot* scene;
+    uint owner;
+    float3 dir;
+
+    bool accept(Candidate c)
+    {
+        TracedTriangle t;
+        if (c.cluster_id < 0 || !traced_triangle(scene, c.instance_index, uint(c.cluster_id), c.primitive_index, false, t) || t.material != owner)
+            return false;
+        float3 n;
+        traced_area(t, n);
+        return dot(n, dir) > 0.0;
+    }
+}
 
 // How far the interior of material `owner` reaches from `point` in it along unit `dir`, m: to where
-// its own surface lies, `range` where it lies past that or past FAR_SIDE_CROSSINGS other surfaces.
+// its own surface lies, past what else lies in it, or `range` where it lies past that.
 float interior_reach(PathRoot r, uint owner, float3 point, float3 dir, float range)
 {
-    float t = 0.0;
-    for (uint i = 0; i < FAR_SIDE_CROSSINGS && t < range; i++)
-    {
-        Hit h = trace_closest(scene_traced(r.scene), path_ray(point + dir * t, dir, range - t), MASK_DIELECTRIC, RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, AcceptAll());
-        if (!h.hit)
-            return range;
-        t += h.t;
-        TracedTriangle tri;
-        float3 n;
-        if (traced_triangle(r.scene, h.instance_index, uint(h.cluster_id), h.primitive_index, false, tri) && tri.material == owner)
-        {
-            traced_area(tri, n);
-            if (dot(n, dir) > 0.0)
-                return t;
-        }
-        t += ray_clearance(max(max_component(abs(point)), t));
-    }
-    return range;
+    FarSide side = { r.scene, owner, dir };
+    Hit h = trace_closest(scene_traced(r.scene), path_ray(point, dir, range), MASK_DIELECTRIC, RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, side);
+    return h.hit ? h.t : range;
 }
 
 // How deep the interior of material `owner` is at `point` in it, along the normal of the surface a
@@ -3484,8 +3484,8 @@ ExitBox exit_box(SceneRoot* s, uint3 met, float3 point, float scale)
 static const uint BOX_DRAWS = 16;
 
 // One over the chance that the exit lobe `exit`, from a scatter `depth` below the plane of outward
-// normal `n`, leaves through the plane's part in `box`, on average: the draws it takes, at most
-// `BOX_DRAWS`.
+// normal `n`, leaves through the plane's part in `box` for a direction outside the plane, on average:
+// the draws it takes, at most `BOX_DRAWS`.
 float box_weight(ExitBox box, InteriorExitScatter exit, float3 n, float depth, inout Sampler rng)
 {
     float3 t, b;
@@ -3499,7 +3499,7 @@ float box_weight(ExitBox box, InteriorExitScatter exit, float3 n, float depth, i
         float2 across = o.xy / exit.eta;
         float3 way = from_local(float3(across, sqrt(1.0 - dot(across, across))), t, b, exit.n);
         float along = dot(way, n);
-        if (along > 0.0 && box.holds(way * (depth / along)) && u.z < exit.transmission(o.z))
+        if (along > 0.0 && box.holds(way * (depth / along)) && dot(from_local(o, t, b, exit.n), n) > 0.0 && u.z < exit.transmission(o.z))
             break;
     }
     // The mean transmission takes out the draws the surface reflected.
@@ -3526,9 +3526,11 @@ static const uint DRAW_LOST = 2;
 // exit lobe from inside (`exit`) stands for the step's draw, and the surface's chance of letting
 // the walk out along the step divides it: `draws` rough draws on average, or the smooth draw's
 // `chance`. The lobe lies about the BSDF's normal, not the plane's, so that the two have one
-// critical angle: past it no walk leaves, which would lose the lobe's share there. The plane goes on
-// past the body, so light counts only where its way crosses it in the box about what the walk met
-// (`box`), over the lobe's chance of leaving through that part, one over `boxed` on average.
+// critical angle: past it no walk leaves, which would lose the lobe's share there. Nor does one leave
+// where the plane's outside and the BSDF's part, so light counts only along steps that the smooth
+// surface sends outside both. The plane goes on past the body, so it counts only where its way
+// crosses the plane in the box about what the walk met (`box`). Both are over the lobe's chance of
+// leaving so, one over `boxed` on average.
 struct WalkMeetScatter : ILightDensity
 {
     Bsdf b;
@@ -3571,6 +3573,8 @@ struct WalkMeetScatter : ILightDensity
     float3 value(float3 wi, bool light, out float pdf)
     {
         pdf = 0.0;
+        if (light && !sides_agree(normal, n, wi))
+            return float3(0.0);
         Bsdf seen = b;
         float scale = 1.0;
         bool weighed = light && conditioned;
@@ -3579,7 +3583,7 @@ struct WalkMeetScatter : ILightDensity
         float3 out = -b.n;
         if (weighed)
         {
-            float own = exit.inside(dot(travel, exit.n));
+            float own = exit.leaves(travel, n);
             if (!b.mirror)
             {
                 // The way in, in a frame of the surface's normal out of the medium.
@@ -3701,7 +3705,7 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
     float boxed = 1.0;
     if (!bent)
     {
-        bool counts = !b.mirror && !exact && way_out.inside(dot(travel, way_out.n)) > 0.0;
+        bool counts = !b.mirror && !exact && way_out.leaves(travel, n) > 0.0;
         for (uint i = 0;; i++)
         {
             BsdfDraw d = b.draw(e.rng.next4().xyz);
