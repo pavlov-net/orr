@@ -18,7 +18,7 @@ use super::garbage::{Garbage, Item, MAX_TIMELINES};
 use super::heap::Heaps;
 use super::host_memory;
 use super::interop::ClassicBind;
-use super::memory::{MemoryTypes, Pools, Range, buffer_usage, sharing};
+use super::memory::{MemoryTypes, Pools, Range, buffer_info, buffer_usage};
 #[cfg(feature = "nsight-perf")]
 use super::perf::{self, Perf};
 use super::portable;
@@ -107,7 +107,7 @@ pub(crate) struct Shared {
     /// Live allocator memory by label and kind.
     pub(super) ledger: crate::memory::Ledger,
     /// Usage of every `gpu_malloc` buffer.
-    pub(super) buffer_usage: vk::BufferUsageFlags,
+    pub(super) buffer_usage: vk::BufferUsageFlags2,
     pub(super) garbage: Mutex<Garbage>,
     /// Command lists that frees made while they are open wait for.
     pub(super) lists: Mutex<crate::queue::OpenLists>,
@@ -399,7 +399,8 @@ impl Device {
         unsafe { instance.get_physical_device_properties2(physical, &mut props2) };
         let props = props2.properties;
         let generated = optional.generated_commands && generated_stages(&generated_props);
-        let host_memory = optional.host_memory && host_buffers_import(&instance, physical);
+        let host_memory = optional.host_memory
+            && host_buffers_import(&instance, physical, optional.memory_decompression);
         heap_props.p_next = std::ptr::null_mut();
         rt_props.p_next = std::ptr::null_mut();
         let device_name = c_string(&props.device_name);
@@ -432,7 +433,7 @@ impl Device {
         let mut family_list: Vec<u32> = plans.iter().map(|p| p.family).collect();
         family_list.sort_unstable();
         family_list.dedup();
-        let usage = buffer_usage(optional.ray_dispatch);
+        let usage = buffer_usage(optional.ray_dispatch, optional.memory_decompression);
         let (memory, rebar) = select_memory(
             &device,
             memory_props,
@@ -547,6 +548,7 @@ impl Device {
                     host_memory::import_align(
                         &device,
                         &family_list,
+                        optional.memory_decompression,
                         host_memory_props.min_imported_host_pointer_alignment,
                     )
                 } else {
@@ -1111,16 +1113,12 @@ fn create_device(
 fn placement_align(
     device: &lye::Device,
     families: &[u32],
-    usage: vk::BufferUsageFlags,
+    usage: vk::BufferUsageFlags2,
     granularity: u64,
 ) -> u64 {
-    let (sharing, family_list) = sharing(families);
-    let info = vk::BufferCreateInfo::default()
-        .size(1 << 20)
-        .usage(usage)
-        .flags(vk::BufferCreateFlags::SPARSE_BINDING | vk::BufferCreateFlags::SPARSE_RESIDENCY)
-        .sharing_mode(sharing)
-        .queue_family_indices(family_list);
+    let mut usage = vk::BufferUsageFlags2CreateInfo::default().usage(usage);
+    let info = buffer_info(1 << 20, families, &mut usage)
+        .flags(vk::BufferCreateFlags::SPARSE_BINDING | vk::BufferCreateFlags::SPARSE_RESIDENCY);
     let mut out = vk::MemoryRequirements2::default();
     // SAFETY: valid create info; sparse binding and residency are required features.
     unsafe {
@@ -1137,10 +1135,15 @@ fn placement_align(
 }
 
 /// Whether buffers of imported host memory's usage take host allocations.
-fn host_buffers_import(instance: &lye::Instance, physical: vk::PhysicalDevice) -> bool {
+fn host_buffers_import(
+    instance: &lye::Instance,
+    physical: vk::PhysicalDevice,
+    decompression: bool,
+) -> bool {
+    let mut usage = host_memory::usage(decompression);
     let info = vk::PhysicalDeviceExternalBufferInfo::default()
-        .usage(host_memory::usage())
-        .handle_type(vk::ExternalMemoryHandleTypeFlagBits::HOST_ALLOCATION_EXT);
+        .handle_type(vk::ExternalMemoryHandleTypeFlagBits::HOST_ALLOCATION_EXT)
+        .push(&mut usage);
     let mut out = vk::ExternalBufferProperties::default();
     // SAFETY: the physical device belongs to the instance.
     unsafe { instance.get_physical_device_external_buffer_properties(physical, &info, &mut out) };
@@ -1154,15 +1157,11 @@ fn select_memory(
     device: &lye::Device,
     props: vk::PhysicalDeviceMemoryProperties,
     families: &[u32],
-    usage: vk::BufferUsageFlags,
+    usage: vk::BufferUsageFlags2,
     allow_rebar: bool,
 ) -> Result<(MemoryTypes, bool), String> {
-    let (sharing, family_list) = sharing(families);
-    let buffer = vk::BufferCreateInfo::default()
-        .size(65536)
-        .usage(usage)
-        .sharing_mode(sharing)
-        .queue_family_indices(family_list);
+    let mut usage = vk::BufferUsageFlags2CreateInfo::default().usage(usage);
+    let buffer = buffer_info(65536, families, &mut usage);
     let mut out = vk::MemoryRequirements2::default();
     // SAFETY: valid create info.
     unsafe {

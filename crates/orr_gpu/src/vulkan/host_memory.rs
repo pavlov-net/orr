@@ -12,7 +12,7 @@ use lye::vk::TaggedStructure as _;
 use super::debug::name_object;
 use super::device::{Device, Shared};
 use super::garbage::Item;
-use super::memory::sharing;
+use super::memory::buffer_info;
 use crate::{Error, GpuAddress};
 
 /// Host memory imported with [`Device::import_host_memory`]: the GPU reads and writes it at
@@ -92,25 +92,31 @@ impl Shared {
     }
 }
 
-/// Usage of imported buffers: copies from and into them and kernels reading them by address.
-pub(super) fn usage() -> vk::BufferUsageFlags {
-    use vk::BufferUsageFlags as U;
-    U::TRANSFER_SRC | U::TRANSFER_DST | U::STORAGE_BUFFER | U::SHADER_DEVICE_ADDRESS
+/// Usage of imported buffers: copies from and into them, kernels reading them by address, and
+/// with `VK_EXT_memory_decompression` decompression.
+pub(super) fn usage(decompression: bool) -> vk::BufferUsageFlags2CreateInfo<'static> {
+    use vk::BufferUsageFlags2 as U;
+    let mut usage =
+        U::TRANSFER_SRC | U::TRANSFER_DST | U::STORAGE_BUFFER | U::SHADER_DEVICE_ADDRESS;
+    if decompression {
+        usage |= U::MEMORY_DECOMPRESSION_EXT;
+    }
+    vk::BufferUsageFlags2CreateInfo::default().usage(usage)
 }
 
 /// The alignment of imports: `min_pointer` (`minImportedHostPointerAlignment`) and the
 /// memory alignment an import's buffer asks, both powers of two, so the larger is their least
 /// common multiple.
-pub(super) fn import_align(device: &lye::Device, families: &[u32], min_pointer: u64) -> u64 {
-    let (sharing_mode, families) = sharing(families);
+pub(super) fn import_align(
+    device: &lye::Device,
+    families: &[u32],
+    decompression: bool,
+    min_pointer: u64,
+) -> u64 {
+    let mut usage = usage(decompression);
     let mut external = vk::ExternalMemoryBufferCreateInfo::default()
         .handle_types(vk::ExternalMemoryHandleTypeFlags::HOST_ALLOCATION_EXT);
-    let info = vk::BufferCreateInfo::default()
-        .size(min_pointer)
-        .usage(usage())
-        .sharing_mode(sharing_mode)
-        .queue_family_indices(families)
-        .push(&mut external);
+    let info = buffer_info(min_pointer, families, &mut usage).push(&mut external);
     let mut out = vk::MemoryRequirements2::default();
     // SAFETY: valid create info.
     unsafe {
@@ -223,15 +229,10 @@ impl Device {
         let pointer = unsafe { pointer_types(f, ptr) }
             .map_err(refused(name, "vkGetMemoryHostPointerPropertiesEXT"))?;
         let d = &s.device;
-        let (sharing_mode, families) = sharing(&s.families);
+        let mut usage = usage(s.caps.memory_decompression);
         let mut external =
             vk::ExternalMemoryBufferCreateInfo::default().handle_types(handle.bitmask());
-        let info = vk::BufferCreateInfo::default()
-            .size(len)
-            .usage(usage())
-            .sharing_mode(sharing_mode)
-            .queue_family_indices(families)
-            .push(&mut external);
+        let info = buffer_info(len, &s.families, &mut usage).push(&mut external);
         // SAFETY: valid create info.
         let buffer =
             unsafe { d.create_buffer(&info, None) }.map_err(Error::vk("vkCreateBuffer"))?;
