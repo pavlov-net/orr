@@ -20,17 +20,18 @@ use orr::scene::{
     SceneId, TextureFilter, TransformGroupDesc, ViewHistoryId,
 };
 use orr::{FrameDesc, LitView, Renderer, SceneWriter, ViewHooks, ViewTarget};
-use orr_color::luminance;
 use orr_cook::{
     ArchiveSpec, AssetSpec, CookOptions, Manifest, MeshSettings, Source, StaticDisplacement,
     UsdSettings,
 };
-use sha2::{Digest, Sha256};
-use tests::render::gates::mean_over;
+use tests::render::gates::mean_luminance;
 use tests::render::image::Image;
+use tests::render::report::sha256_hex;
 use tests::render::scene::Scene;
 use tests::render::shot::RATE;
 use tests::render::single_frame;
+
+use crate::cooks;
 
 /// How long a run renders.
 #[derive(Clone, Copy, Debug)]
@@ -49,7 +50,7 @@ pub(crate) struct Budget {
 }
 
 pub(crate) const QUICK: Budget = Budget {
-    frames: 128,
+    frames: 256,
     warmup: 64,
     specialize: false,
     reference: false,
@@ -125,6 +126,13 @@ pub(crate) struct ModeRuns {
     pub(crate) ms_per_frame: f64,
 }
 
+impl ModeRuns {
+    pub(crate) fn mean(&self) -> Image {
+        let [a, b] = &self.runs;
+        Image::mean(&[a, b])
+    }
+}
+
 /// What rendering a scene gave.
 pub(crate) struct Rendered {
     pub(crate) cook_seconds: f64,
@@ -142,17 +150,25 @@ pub(crate) struct Stage {
     pub(crate) gpu: &'static Device,
     pub(crate) renderer: Renderer,
     pub(crate) frames_in_flight: u32,
+    /// [`cooks::directory`].
+    cooks: PathBuf,
     /// Frames begun so far, which set each frame's time.
     clock: u64,
     last: Option<TimelinePoint>,
 }
 
 impl Stage {
-    pub(crate) fn new(gpu: &'static Device, renderer: Renderer, frames_in_flight: u32) -> Self {
+    pub(crate) fn new(
+        gpu: &'static Device,
+        renderer: Renderer,
+        frames_in_flight: u32,
+        cooks: PathBuf,
+    ) -> Self {
         Self {
             gpu,
             renderer,
             frames_in_flight,
+            cooks,
             clock: 0,
             last: None,
         }
@@ -200,10 +216,9 @@ impl Stage {
         scene: &Scene,
         budget: Budget,
         luminance: Option<f64>,
-        cache: &Path,
     ) -> Result<Rendered, String> {
         let (cook_seconds, inputs, (reference, real_time)) =
-            self.mounted(scene, cache, |stage, baseline, placed| {
+            self.mounted(scene, |stage, baseline, placed| {
                 stage.render_mounted(scene, budget, luminance, baseline, placed)
             })?;
         Ok(Rendered {
@@ -219,11 +234,10 @@ impl Stage {
     pub(crate) fn mounted<T>(
         &mut self,
         scene: &Scene,
-        cache: &Path,
         body: impl FnOnce(&mut Self, &ResidencyStats, &mut Placed) -> Result<T, String>,
     ) -> Result<(f64, Vec<PathBuf>, T), String> {
         let started = Instant::now();
-        let (pack, inputs) = cook(scene, cache)?;
+        let (pack, inputs) = cook(scene, &self.cooks)?;
         let cook_seconds = started.elapsed().as_secs_f64();
         let baseline = *self.renderer.residency();
         let mount = self.renderer.mount(PackSource::Memory(pack));
@@ -288,10 +302,7 @@ impl Stage {
             let none = "depth of field has no real-time gate yet".to_owned();
             return Ok((reference, Err(none)));
         }
-        let own = || {
-            let [a, b] = &reference.as_ref()?.runs;
-            Some(mean_luminance(&Image::mean(&[a, b])))
-        };
+        let own = || Some(mean_luminance(&reference.as_ref()?.mean()));
         let Some(luminance) = luminance.or_else(own) else {
             return Ok((
                 reference,
@@ -895,12 +906,6 @@ pub(crate) fn check_aspect(camera: &CameraSource, extent: [u32; 2]) -> Result<()
     Ok(())
 }
 
-/// `image`'s mean luminance.
-pub(crate) fn mean_luminance(image: &Image) -> f64 {
-    let [w, h] = image.size;
-    luminance(mean_over(image, [0, 0, w, h]))
-}
-
 /// The EV100 that exposes mean luminance `y` as the meter's middle gray; 0 for a black image.
 pub(crate) fn ev100_of(y: f64) -> f32 {
     let y = y as f32;
@@ -963,6 +968,7 @@ fn cook(scene: &Scene, cache: &Path) -> Result<(Arc<[u8]>, Vec<PathBuf>), String
         cache: Some(cache.to_owned()),
         ..CookOptions::default()
     };
+    let _alone = cooks::lock(cache).map_err(fail("the cooked scenes"))?;
     let mut cooked = orr_cook::cook(&manifest, &options).map_err(fail("cooking"))?;
     let warnings: Vec<&String> = cooked
         .report
@@ -983,27 +989,15 @@ fn cook(scene: &Scene, cache: &Path) -> Result<(Arc<[u8]>, Vec<PathBuf>), String
     Ok((pack, inputs))
 }
 
+/// The sha256 of a file, in hex.
+pub(crate) fn hash(file: &Path) -> std::io::Result<String> {
+    Ok(sha256_hex(&std::fs::read(file)?))
+}
+
 /// The [`Rendered::content`] of the scene's stage and the cook's `inputs`: each file, or
 /// "absent" where the cook looked for one and found none, by its path from the canonical stage's
 /// directory, which holds wherever the playlist is: the USD resolver reports canonical paths.
 fn content(scene: &Scene, inputs: &[PathBuf]) -> Result<String, String> {
-    let hash = |f: &Path| -> std::io::Result<String> {
-        use std::io::Read;
-        let mut file = std::fs::File::open(f)?;
-        let mut hasher = Sha256::new();
-        let mut buffer = vec![0; 1 << 20];
-        loop {
-            match file.read(&mut buffer)? {
-                0 => break,
-                n => hasher.update(&buffer[..n]),
-            }
-        }
-        Ok(hasher
-            .finalize()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect())
-    };
     let stage = canonical(&scene.file);
     let dir = stage.parent().expect("a stage in a directory");
     let mut files: Vec<(String, String)> = inputs
@@ -1021,7 +1015,7 @@ fn content(scene: &Scene, inputs: &[PathBuf]) -> Result<String, String> {
     files.sort();
     files.dedup();
     let listed: String = files.iter().map(|(p, h)| format!("{p}\0{h}\n")).collect();
-    Ok(tests::render::report::sha256_hex(listed.as_bytes()))
+    Ok(sha256_hex(listed.as_bytes()))
 }
 
 /// `path` canonical, or for an absent file, its nearest ancestor that exists canonical and the

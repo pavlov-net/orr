@@ -233,13 +233,9 @@ impl SceneReport {
 
     /// Combined predicted path mask across reference and real-time modes.
     pub fn combined_mask(&self) -> Option<u128> {
-        let r = self.reference.as_ref().and_then(|m| m.path_mask);
-        let t = self.real_time.as_ref().and_then(|m| m.path_mask);
-        match (r, t) {
-            (Some(a), Some(b)) => Some(a | b),
-            (Some(a), None) | (None, Some(a)) => Some(a),
-            (None, None) => None,
-        }
+        self.comparisons()
+            .filter_map(|m| m.path_mask)
+            .reduce(|a, b| a | b)
     }
 
     fn has_provisional_fail(&self) -> bool {
@@ -2007,7 +2003,7 @@ fn fmt_gate(g: &Gate) -> String {
         (Some(x), Some(c)) => format!(
             "{} (known {})",
             fmt_channels(c.map(|c| c.bias)),
-            fmt_channels(x)
+            fmt_channels(x.figure)
         ),
         _ => fmt_pct(g.bias, g.error),
     }
@@ -2026,7 +2022,7 @@ fn fmt_channels(x: [f64; 3]) -> String {
 /// HDR-FLIP's p99, and the figure a known difference expects of it, if one does.
 fn fmt_flip(f: &FlipGate) -> String {
     match f.expected {
-        Some(x) => format!("{:.4} (known {x:.4})", f.error),
+        Some(x) => format!("{:.4} (known {:.4})", f.error, x.figure),
         None => format!("{:.4}", f.error),
     }
 }

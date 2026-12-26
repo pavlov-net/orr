@@ -132,9 +132,8 @@ impl Stage {
         refs: Vec<Frozen>,
         budget: Budget,
         rr: &Rr,
-        cache: &std::path::Path,
     ) -> Result<(f64, ShotRuns), String> {
-        let (cook_seconds, _, runs) = self.mounted(scene, cache, |stage, baseline, placed| {
+        let (cook_seconds, _, runs) = self.mounted(scene, |stage, baseline, placed| {
             stage.render_shot_mounted(scene, shot, refs, budget, rr, *baseline, placed)
         })?;
         Ok((cook_seconds, runs))

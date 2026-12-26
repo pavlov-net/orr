@@ -13,8 +13,8 @@ use orr_color::luminance;
 use tests::libtest::Args;
 use tests::render::compare::Then;
 use tests::render::gates::{
-    Channel, FlipGate, Gate, GateState, Measured, REAL_TIME, REFERENCE, Region, Truth, Verdict,
-    cielab, mean_over, measure, noise,
+    Channel, Expected, FlipGate, Gate, GateState, Measured, REAL_TIME, REFERENCE, Region, Truth,
+    Verdict, cielab, mean_over, measure, noise,
 };
 use tests::render::image::Image;
 use tests::render::known;
@@ -205,7 +205,10 @@ fn known_differences_name_real_scenes_and_gates() -> Outcome {
 fn a_known_difference_holds_at_its_figure_and_fails_off_it() -> Outcome {
     let expected = [0.08, 0.06, 0.02];
     let gate = |expected: [f64; 3], bias: [f64; 3]| Gate {
-        expected: Some(expected),
+        expected: Some(Expected {
+            figure: expected,
+            within: expected.iter().fold(0.0, |a: f64, x| a.max(x.abs())) / 2.0,
+        }),
         ..Gate::of_channels(
             "tile 2,3".into(),
             bias.map(|bias| Channel { bias, noise: 0.001 }),
@@ -218,7 +221,6 @@ fn a_known_difference_holds_at_its_figure_and_fails_off_it() -> Outcome {
             floor: 0.001,
             floor_high: 0.0011,
             expected: None,
-            whole_limit: false,
         },
         regions: vec![g],
         colors: Vec::new(),
@@ -760,7 +762,6 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
                     floor: 0.003,
                     floor_high: 0.0033,
                     expected: None,
-                    whole_limit: false,
                 },
                 regions: vec![Gate {
                     name: "tile 0,0".into(),
@@ -769,7 +770,6 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
                     noise: 0.0005,
                     channels: None,
                     expected: None,
-                    whole_limit: false,
                 }],
                 colors: vec![Gate {
                     name: "dark_skin".into(),
@@ -778,7 +778,6 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
                     noise: 0.05,
                     channels: None,
                     expected: None,
-                    whole_limit: false,
                 }],
             }),
             settle_frames: Some(9),
@@ -874,7 +873,6 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
                     floor: 0.02,
                     floor_high: 0.022,
                     expected: None,
-                    whole_limit: false,
                 },
                 regions: vec![
                     Gate {
@@ -884,7 +882,6 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
                         noise: 0.002,
                         channels: None,
                         expected: None,
-                        whole_limit: false,
                     },
                     Gate {
                         name: "tile 1,5".into(),
@@ -893,10 +890,12 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
                         noise: 0.002,
                         channels: None,
                         expected: None,
-                        whole_limit: false,
                     },
                     Gate {
-                        expected: Some([0.05; 3]),
+                        expected: Some(Expected {
+                            figure: [0.05; 3],
+                            within: 0.025,
+                        }),
                         ..Gate::of_channels(
                             "tile 2,3".into(),
                             [0.051, 0.05, 0.049].map(|bias| Channel { bias, noise: 0.001 }),
@@ -968,7 +967,6 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
                     floor: 0.001,
                     floor_high: 0.0011,
                     expected: None,
-                    whole_limit: false,
                 },
                 regions: vec![Gate {
                     name: "Film".into(),
@@ -977,7 +975,6 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
                     noise: 0.0003,
                     channels: None,
                     expected: None,
-                    whole_limit: false,
                 }],
                 colors: Vec::new(),
             }),

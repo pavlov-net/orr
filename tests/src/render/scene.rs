@@ -30,9 +30,8 @@
 //! three in linear Rec.709. A region with a `white`, in cd/m2, is a color judged by CIE76
 //! against D65 at that luminance. `gates` overrides a mode's thresholds, with the reason.
 //! `min_frames` is the least frames each of reference mode's means takes, for a scene whose noise
-//! fewer leave too high to judge it. Real time renders every scene with the same frames, since its
-//! noise is its own to answer for. `uv1` names the mesh primvar the scene's materials read as uv set
-//! 1. Keys orr doesn't read are left to orr_assets.
+//! fewer leave too high to judge it. `uv1` names the mesh primvar the scene's materials read as uv
+//! set 1. Keys orr doesn't read are left to orr_assets.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

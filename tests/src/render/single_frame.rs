@@ -75,7 +75,7 @@ pub struct SingleFrame {
     /// they followed it.
     #[serde(default)]
     pub gap: u32,
-    /// The reference mean's sha256; empty in records from when it was reference mode's.
+    /// The reference mean's sha256; empty in a record without one.
     #[serde(default)]
     pub reference: String,
     pub ms_per_frame: f64,
