@@ -198,6 +198,7 @@ impl PlacingSplats {
         let room = sizes.scratch + align;
         let scratch = device.gpu_malloc(MemoryKind::DeviceLocal, room, "splat BLAS scratch")?;
         let size = device.gpu_malloc(MemoryKind::Readback, 1, "splat BLAS size")?;
+        list.label("splat BLAS");
         list.build_classic(&ClassicBuild {
             desc: &desc,
             dst: &blas.0,
@@ -247,6 +248,7 @@ impl BuiltSplats {
                 device.collect_garbage();
                 let size = full.size.as_slice().expect("readback memory is mapped")[0];
                 let small = blas_of(device, size)?;
+                list.label("compact splat BLAS");
                 list.compact_classic(&small.0, &full.blas.0);
                 self.field.blas = Some(small);
                 Some(full.blas)
@@ -281,6 +283,7 @@ fn upload(device: &Device, queue: &Queue, to: &Allocation<u8>, bytes: &[u8]) -> 
             .copy_from_slice(chunk);
         let mut list = queue.command_list()?;
         let at = to.gpu().offset((i * room) as u64);
+        list.label("splats");
         list.copy(at, staging.gpu(), chunk.len() as u64);
         list.barrier(Stages::TRANSFER, Stages::ALL, Hazards::empty());
         queue.wait(queue.submit(vec![list], &[])?, WAIT)?;
