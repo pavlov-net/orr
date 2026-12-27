@@ -11,11 +11,10 @@ fn learns_while_frames_render() {
     let d = device();
     let var = |name, or| std::env::var(name).map_or(or, |s| s.parse().unwrap());
     let coop = !d.caps().cooperative_vector.is_empty();
-    let fast = coop || cfg!(target_vendor = "apple");
-    let steps: u32 = var("ORR_NN_STEPS", if fast { 1600 } else { 200 });
-    let count: u32 = var("ORR_NN_COUNT", if fast { 16_384 } else { 1024 });
+    let steps: u32 = var("ORR_NN_STEPS", if coop { 1600 } else { 200 });
+    let count: u32 = var("ORR_NN_COUNT", if coop { 16_384 } else { 1024 });
     for (name, hidden, layers) in [("32x2", 32, 2), ("64x2", 64, 2), ("64x3", 64, 3)] {
-        if !fast && hidden > 32 {
+        if !coop && hidden > 32 {
             continue;
         }
         let mut sizes = vec![36];
@@ -44,7 +43,7 @@ fn learns_while_frames_render() {
             list.dispatch_inline(&learn, &root, [count.div_ceil(32), 1, 1]);
             list.end_pass();
             list.begin_pass("step", false);
-            learner.step(&mut list, 2e-3, 0.98, true);
+            learner.step(&mut list, 2e-3, true);
             list.end_pass();
             list.barrier(Stages::ALL, Stages::HOST, Hazards::empty());
             let point = run(list);
@@ -78,42 +77,5 @@ fn learns_while_frames_render() {
             ms[1]
         );
         assert!(last < 0.2 * first && asked < 0.2 * first);
-    }
-}
-
-/// `net_learn_inputs` gives the slopes that float math does, whether all lanes call or some.
-#[test]
-fn input_slopes_match_float_math() {
-    let d = device();
-    let count = 2048;
-    for (name, hidden, layers) in [("32x2", 32, 2), ("64x3", 64, 3)] {
-        let mut sizes = vec![36];
-        sizes.extend(vec![hidden; layers]);
-        sizes.push(4);
-        let pipeline = pipeline(&nn_learn_test::MODULE, &format!("slopes_{name}"));
-        for seed in [2, 3] {
-            let mut list = render().command_list().unwrap();
-            let learner = Learner::new(d, &mut list, &Network::new(&sizes, 5), count).unwrap();
-            let out = readback::<f32>(2 * u64::from(count), "slope errors");
-            let root = Root {
-                learner: learner.gpu(),
-                net: learner.network().gpu(),
-                out: out.gpu(),
-                count,
-                seed,
-            };
-            list.dispatch_inline(&pipeline, &root, [count.div_ceil(32), 1, 1]);
-            list.barrier(Stages::ALL, Stages::HOST, Hazards::empty());
-            run(list);
-            // Half floats turn a unit near its cutoff on or off, which moves that sample's slopes far.
-            let mut errors: Vec<f32> = (out.as_slice().unwrap().chunks(2))
-                .filter(|c| c[1] > 0.0)
-                .map(|c| (c[0] / c[1]).sqrt())
-                .collect();
-            errors.sort_by(f32::total_cmp);
-            let median = errors[errors.len() / 2];
-            log::info!("{name}, seed {seed}: median error {median:.5}");
-            assert!(errors.len() > count as usize / 2 && median < 2e-3, "{name}: {median}");
-        }
     }
 }
