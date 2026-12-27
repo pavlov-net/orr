@@ -12,8 +12,6 @@ module neural_cache;
 import orr_color.luminance;
 import orr_shaders.abi;
 import orr_shaders.atomic;
-import orr_shaders.coopvec;
-import orr_shaders.features;
 import orr_shaders.math;
 import orr_shaders.packing;
 import orr_shaders.pipeline;
@@ -21,6 +19,7 @@ import orr_shaders.random;
 import orr_scene.tables;
 import orr_lighting.bsdf;
 import orr_lighting.neural_tables;
+import orr_lighting.nn;
 import orr_lighting.world_cache;
 
 // A surface the network answers for.
@@ -32,6 +31,7 @@ public struct NeuralQuery
     float3 albedo;
     float roughness;
     float specular;              // the specular share of the albedo
+    uint2 fix;                   // cells of its correction; past FIX_CELLS for none
 }
 
 // The entries of render-space `p`, drawn from `u`.
@@ -50,6 +50,30 @@ public void neural_entries(NeuralCacheGpu* c, WorldCacheGpu* cache, SceneRoot* s
     }
 }
 
+// The cells of the correction at `p`, by the `u` its entries are drawn from.
+public uint2 neural_fix_cells(NeuralCacheGpu* c, WorldCacheGpu* cache, SceneRoot* s, float3 p, float3 normal, float4 u, uint kind = 0)
+{
+    if (c.fix_need <= 0.0)
+        return uint2(0xffffffff);
+    float level = log2(max(nearest_focus(s, p, cache.focus) / c.lod_scale, 1.0));
+    int finest = c.base_log2 + int(floor(level + u.w));
+    uint side = normal_side(normal) + 4096 * kind;
+    return uint2(fix_cell(s, p, u.xyz, finest + FIX_FINE, side), fix_cell(s, p, u.xyz, finest + FIX_COARSE, side));
+}
+
+uint normal_side(float3 normal)
+{
+    float3 a = abs(normal);
+    uint axis = a.x > max(a.y, a.z) ? 0 : a.y > a.z ? 1 : 2;
+    return 2 * axis + (normal[axis] < 0.0 ? 1 : 0);
+}
+
+uint fix_cell(SceneRoot* s, float3 p, float3 u, int k, uint side)
+{
+    uint3 v = voxel_coordinates(s.origin_cell, p + (u - 0.5) * exp2(float(k)), k);
+    return pcg(v.x ^ pcg(v.y ^ pcg(v.z ^ pcg(8 * uint(k + 64) + side)))) % FIX_CELLS;
+}
+
 public void neural_inputs(NeuralQuery q, out float4 x[NEURAL_INPUTS / 4 - NEURAL_LEVELS])
 {
     float cosine = dot(q.normal, q.view);
@@ -65,90 +89,55 @@ public void neural_inputs(NeuralQuery q, out float4 x[NEURAL_INPUTS / 4 - NEURAL
     }
 }
 
-[ForceInline]
-void neural_layer<let I : int, let O : int>(half4* w, half4 x[I], out half4 y[O])
+// The network's inputs at `q`, in mode `mode`.
+public void neural_vector(uint mode, NeuralQuery q, float4 features[NEURAL_LEVELS], out half x[NEURAL_INPUTS])
 {
-    [ForceUnroll]
-    for (int o = 0; o < O; o++)
+    if ((mode & NEURAL_RAW) != 0 && q.roughness >= 0.0)
     {
-        half4 sum = half4(0.0h);
-        [ForceUnroll]
-        for (int i = 0; i < I; i++)
-        {
-            int at = (o * I + i) * 4;
-            sum += w[at] * x[i].x;
-            sum += w[at + 1] * x[i].y;
-            sum += w[at + 2] * x[i].z;
-            sum += w[at + 3] * x[i].w;
-        }
-        y[o] = sum;
+        q.roughness = 0.0;
+        q.specular = 1.0;
+        q.albedo = float3(0.0);
     }
-}
-
-[ForceInline]
-float3 neural_vectors<let I : int>(NeuralCacheGpu* c, half4 x[I])
-{
-    static const int W = int(NEURAL_WIDTH) / 4;
-    uint64_t m = c.fast;
-    uint at[3] = c.matrices;
-    Vector<4 * I> u;
-    [ForceUnroll]
-    for (int i = 0; i < 4 * I; i++)
-        u[i] = x[i >> 2][i & 3];
-    Vector<4 * W> zero = Vector<4 * W>(0.0h);
-    Vector<4 * W> v = max(matmul<4 * W, 4 * I>(u, m, at[0], Weights.F16), zero);
-    v = max(matmul<4 * W, 4 * W>(v, m, at[1], Weights.F16), zero);
-    Vector<4> y = matmul<4, 4 * W>(v, m, at[2], Weights.F16);
-    return float3(y[0], y[1], y[2]);
-}
-
-[ForceInline]
-float3 neural_plain<let I : int>(NeuralCacheGpu* c, half4 x[I])
-{
-    static const int W = int(NEURAL_WIDTH) / 4;
-    half4 a[W];
-    half4 b[W];
-    half4 y[1];
-    neural_layer<I, W>(c.weights, x, a);
-    [ForceUnroll]
-    for (int i = 0; i < W; i++)
-        a[i] = max(a[i], half4(0.0h));
-    neural_layer<W, W>(c.weights + NEURAL_AT_1, a, b);
-    [ForceUnroll]
-    for (int i = 0; i < W; i++)
-        b[i] = max(b[i], half4(0.0h));
-    neural_layer<W, 1>(c.weights + NEURAL_AT_2, b, y);
-    return float3(y[0].xyz);
-}
-
-// The light surface `q` sends along `q.view`, nits, over its albedo.
-public float3 neural_light(NeuralCacheGpu* c, NeuralQuery q)
-{
-    static const int I = int(NEURAL_INPUTS) / 4;
-    half4 x[I];
-    [ForceUnroll]
-    for (uint l = 0; l < NEURAL_LEVELS; l++)
-        x[l] = c.features[q.entry[l]];
     float4 rest[NEURAL_INPUTS / 4 - NEURAL_LEVELS];
     neural_inputs(q, rest);
     [ForceUnroll]
-    for (uint i = 0; i < NEURAL_INPUTS / 4 - NEURAL_LEVELS; i++)
-        x[NEURAL_LEVELS + i] = half4(rest[i]);
-    float3 found;
-    __target_switch
-    {
-    case metal:
-        found = neural_plain(c, x);
-    default:
-        found = COOPERATIVE_VECTORS ? neural_vectors(c, x) : neural_plain(c, x);
-    }
-    float3 light = neural_output(c.mode, found);
-    return select(isfinite(light), light, float3(0.0)) / c.state.scale;
+    for (uint i = 0; i < NEURAL_INPUTS; i++)
+        x[i] = half(i < 4 * NEURAL_LEVELS ? features[i >> 2][i & 3] : rest[(i >> 2) - NEURAL_LEVELS][i & 3]);
 }
 
-public float3 neural_output(uint mode, float3 y)
+// The light surface `q` sends along `q.view` over its albedo, times `NeuralState.scale`, for a ray
+// tracing `stage` or a compute kernel.
+[ForceInline]
+public float3 neural_answer(NeuralCacheGpu* c, NeuralQuery q, constexpr bool stage)
 {
-    return (mode & NEURAL_LOG) != 0 ? exp(min(y, 11.0)) : max(y, 0.0);
+    float4 features[NEURAL_LEVELS];
+    [ForceUnroll]
+    for (uint l = 0; l < NEURAL_LEVELS; l++)
+        features[l] = float4(c.features[q.entry[l]]);
+    half x[NEURAL_INPUTS];
+    half y[NEURAL_OUTPUTS];
+    neural_vector(c.mode, q, features, x);
+    if (stage)
+        net_eval_stage<int(NEURAL_INPUTS), int(NEURAL_WIDTH), int(NEURAL_LAYERS), int(NEURAL_OUTPUTS)>(c.net, x, y);
+    else
+        net_eval<int(NEURAL_INPUTS), int(NEURAL_WIDTH), int(NEURAL_LAYERS), int(NEURAL_OUTPUTS)>(c.net, x, y);
+    float3 light = max(float3(y[0], y[1], y[2]), 0.0);
+    return select(isfinite(light), light, float3(0.0));
+}
+
+// The light surface `q` sends along `q.view`, nits, over its albedo but under NEURAL_RAW.
+public float3 neural_light(NeuralCacheGpu* c, NeuralQuery q)
+{
+    float3 light = neural_answer(c, q, true) / c.state.scale;
+    if (q.fix.x < FIX_CELLS)
+    {
+        half4 fix = c.fixes[q.fix.x];
+        if (fix.w == 0.0h)
+            fix = c.fixes[q.fix.y];
+        if (fix.w != 0.0h)
+            light *= float3(fix.xyz);
+    }
+    return light;
 }
 
 // Whether a path that may end at a surface ends in the network rather than the world cache, which
@@ -162,6 +151,12 @@ public bool neural_answers(WorldCacheGpu* cache, bool update, bool broad, float 
     if (update && (mode & NEURAL_UPDATES) == 0)
         return false;
     return broad ? (mode & NEURAL_BROAD) != 0 : (mode & NEURAL_NARROW) != 0 && roughness >= c.smoothest;
+}
+
+// Whether the network only fills in for the world cache's cells.
+public bool neural_fills(NeuralCacheGpu* c)
+{
+    return (c.mode & NEURAL_FILL) != 0;
 }
 
 public float neural_specular_share(float3 specular, float3 all)
@@ -190,7 +185,9 @@ uint neural_offer(NeuralCacheGpu* c, WorldCacheGpu* cache, SceneRoot* s, float3 
         return 0xffffffff;
     uint3 g = pcg3d(h);
     NeuralSample sample = {};
-    neural_entries(c, cache, s, p, float4(unit_float(h.y), unit_float(h.z), unit_float(g.x), unit_float(g.y)), sample.entry, kind);
+    float4 u = float4(unit_float(h.y), unit_float(h.z), unit_float(g.x), unit_float(g.y));
+    neural_entries(c, cache, s, p, u, sample.entry, kind);
+    sample.fix = kind == 0 || kind == 3 ? neural_fix_cells(c, cache, s, p, oct_decode_snorm16(normal), u, kind) : uint2(0xffffffff);
     sample.view = view;
     sample.normal = normal;
     sample.albedo = albedo;
@@ -210,6 +207,24 @@ public void neural_teach(WorldCacheGpu* cache, uint slot, float3 light)
     s.set = 1;
 }
 
+// Whether the network takes hits' light from their geometry alone.
+public bool neural_raw(NeuralCacheGpu* c)
+{
+    return c != nullptr && (c.mode & NEURAL_RAW) != 0;
+}
+
+// The light of the hit at render-space `p`, whose geometric normal facing the ray is `normal`, along
+// `view`, under NEURAL_RAW.
+public float3 neural_hit_light(WorldCacheGpu* cache, SceneRoot* s, float3 p, float3 normal, float3 view, float4 u)
+{
+    NeuralQuery q = {};
+    neural_entries(cache.neural, cache, s, p, u, q.entry);
+    q.fix = neural_fix_cells(cache.neural, cache, s, p, normal, u);
+    q.normal = normal;
+    q.view = view;
+    return neural_light(cache.neural, q);
+}
+
 public bool neural_bounces(WorldCacheGpu* cache)
 {
     return cache != nullptr && cache.neural != nullptr && (cache.neural.mode & (NEURAL_BOUNCE | NEURAL_TABLE)) != 0;
@@ -217,7 +232,7 @@ public bool neural_bounces(WorldCacheGpu* cache)
 
 public bool neural_learns_bounces(WorldCacheGpu* cache)
 {
-    return cache != nullptr && cache.neural != nullptr && (cache.neural.mode & (NEURAL_BOUNCE | NEURAL_GUIDE | NEURAL_TABLE)) != 0;
+    return cache != nullptr && cache.neural != nullptr && (cache.neural.mode & (NEURAL_BOUNCE | NEURAL_GUIDE | NEURAL_TABLE | NEURAL_GLOSS)) != 0;
 }
 
 // The cell that holds the voxel with hash `h` among the two at `at`, TABLE_NONE for none. `claim`: a
@@ -259,6 +274,48 @@ uint table_find(NeuralCacheGpu* c, uint at, uint h, bool claim)
     return TABLE_NONE;
 }
 
+public bool neural_learns_diffuse(WorldCacheGpu* cache)
+{
+    return neural_bounces(cache) || neural_guides(cache);
+}
+
+// Whether the network answers for the rays of a view's first vertex along a lobe of `roughness`.
+public bool neural_glosses(WorldCacheGpu* cache, float roughness)
+{
+    return cache != nullptr && cache.neural != nullptr && (cache.neural.mode & NEURAL_GLOSS) != 0 && roughness >= cache.neural.gloss;
+}
+
+// The light a reflection's ray brings the surface at `p` on average, nits.
+public float3 neural_gloss_light(WorldCacheGpu* cache, SceneRoot* s, float3 p, float3 normal, float3 view, float roughness, float4 u)
+{
+    NeuralQuery q;
+    neural_entries(cache.neural, cache, s, p, u, q.entry, 3);
+    q.fix = neural_fix_cells(cache.neural, cache, s, p, normal, u, 3);
+    q.normal = normal;
+    q.view = view;
+    q.albedo = float3(1.0);
+    q.roughness = roughness;
+    q.specular = 1.0;
+    return neural_light(cache.neural, q);
+}
+
+// Leaves a view's first vertex for training, whose reflection's ray goes on at `throughput`: whether
+// it was taken.
+public bool neural_gloss_start(WorldCacheGpu* cache, SceneRoot* s, uint2 pixel, uint frame, float3 p, float3 normal, float3 view, float roughness, float3 throughput, bool hidden, bool teaches)
+{
+    uint at;
+    if (any(throughput < 1e-4) || (hidden && !teaches) || !neural_bounce_word(pixel, at))
+        return false;
+    NeuralCacheGpu* c = cache.neural;
+    uint slot = neural_offer(c, cache, s, p, oct_encode_snorm16(normal), oct_encode_snorm16(view), pack_rgb9e5(float3(1.0)), pack_half2x16(float2(roughness, 1.0)), pcg3d(uint3(pixel, frame)).y, 3);
+    if (slot == 0xffffffff)
+        return false;
+    c.samples[slot].light = throughput;
+    uint old;
+    InterlockedExchange(c.bounces[at], (hidden ? NEURAL_HIDDEN : 0) | (slot + 1), old);
+    return true;
+}
+
 uint table_hash(SceneRoot* s, float3 p, int k, uint side)
 {
     uint3 v = voxel_coordinates(s.origin_cell, p, k);
@@ -277,9 +334,7 @@ int table_finest(NeuralCacheGpu* c, WorldCacheGpu* cache, SceneRoot* s, float3 p
 uint4 table_cells(NeuralCacheGpu* c, WorldCacheGpu* cache, SceneRoot* s, float3 p, float3 normal, float4 u, bool claim, out uint wide)
 {
     int finest = table_finest(c, cache, s, p, u.w);
-    float3 a = abs(normal);
-    uint axis = a.x > max(a.y, a.z) ? 0 : a.y > a.z ? 1 : 2;
-    uint side = 2 * axis + (normal[axis] < 0.0 ? 1 : 0);
+    uint side = normal_side(normal);
     uint4 cells;
     [ForceUnroll]
     for (uint l = 0; l < TABLE_LEVELS; l++)
@@ -575,19 +630,20 @@ public float3 neural_incoming(WorldCacheGpu* cache, SceneRoot* s, float3 p, floa
     q.albedo = float3(1.0);
     q.roughness = NEURAL_INCOMING;
     q.specular = 0.0;
+    q.fix = uint2(0xffffffff);
     return neural_light(cache.neural, q);
 }
 
 // The least share of the bounces to trace at `p`: all where the table holds none there, and none from
-// `NeuralCacheGpu.smoothest` bounces on. `u` as for the lookup.
+// `NeuralCacheGpu.trust` bounces on. `u` as for the lookup.
 public float neural_least_share(WorldCacheGpu* cache, SceneRoot* s, float3 p, float3 normal, float4 u)
 {
     NeuralCacheGpu* c = cache.neural;
-    if ((c.mode & NEURAL_TABLE) == 0 || c.smoothest <= 0.0)
+    if ((c.mode & NEURAL_TABLE) == 0 || c.trust <= 0.0)
         return 0.0;
     uint wide;
     float held = table_cell(c, table_cells(c, cache, s, p, normal, u, false, wide)[0]).w;
-    return saturate(1.0 - held / c.smoothest);
+    return saturate(1.0 - held / c.trust);
 }
 
 // `pixel`'s word in `NeuralCacheGpu.bounces`; false for none.
@@ -598,7 +654,7 @@ bool neural_bounce_word(uint2 pixel, out uint at)
 }
 
 // Whether a path of `pixel` that the network answers for goes on for training alone: one in 16.
-bool neural_hidden_pixel(uint2 pixel, uint frame)
+public bool neural_hidden_pixel(uint2 pixel, uint frame)
 {
     uint h = pcg3d(uint3(pixel / 4, frame)).x;
     return all(pixel % 4 == uint2(h >> 30, (h >> 28) & 3));
@@ -606,12 +662,13 @@ bool neural_hidden_pixel(uint2 pixel, uint frame)
 
 // Leaves a view's first vertex for training, whose diffuse lobe's ray goes on toward `wi` at
 // `throughput`, `guided` times what it would be without `neural_guide`: whether it was taken.
-// `hidden`: its light is for training alone, or where the table answers late, the table answers.
-public bool neural_bounce_start(WorldCacheGpu* cache, SceneRoot* s, uint2 pixel, uint frame, float3 p, float3 normal, float3 wi, float3 throughput, float guided, bool hidden)
+// `hidden`: its light is for training alone, where it `teaches`, or where the table answers late, the
+// table answers.
+public bool neural_bounce_start(WorldCacheGpu* cache, SceneRoot* s, uint2 pixel, uint frame, float3 p, float3 normal, float3 wi, float3 throughput, float guided, bool hidden, bool teaches)
 {
     NeuralCacheGpu* c = cache.neural;
     bool late = hidden && neural_answers_late(cache);
-    bool trains = !hidden || neural_hidden_pixel(pixel, frame);
+    bool trains = !hidden || teaches;
     if (any(throughput < 1e-4) || (!trains && !late))
         return false;
     bool taken = false;
@@ -694,7 +751,7 @@ public bool neural_bounce_end(WorldCacheGpu* cache, uint2 pixel, float3 gathered
     uint at;
     if (!neural_bounce_word(pixel, at))
         return hidden;
-    if ((cache.neural.mode & NEURAL_BOUNCE) != 0)
+    if ((cache.neural.mode & (NEURAL_BOUNCE | NEURAL_GLOSS)) != 0)
         hidden = neural_bounce_teach(cache, at, gathered) || hidden;
     if ((cache.neural.mode & NEURAL_GUIDE) != 0)
         hidden = neural_bounce_teach(cache, at + NEURAL_BOUNCE_GUIDES, gathered) || hidden;
@@ -718,6 +775,7 @@ public float neural_guide<B : IBsdf>(WorldCacheGpu* cache, SceneRoot* s, B b, fl
     q.albedo = float3(1.0);
     q.roughness = NEURAL_TOWARD;
     q.specular = 0.0;
+    q.fix = uint2(0xffffffff);
     BsdfDraw drawn = d;
     float sum = 0.0;
     float taken = 0.0;

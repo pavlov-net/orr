@@ -101,12 +101,14 @@ public static const uint EXP_NARROW_AFTER_DIFFUSE = 1 << 0;
 public static const uint EXP_DIFFUSE_ENDS = 1 << 1;
 // Four bits each: the most layers of glass a path meets once it has scattered off an opaque
 // surface, and the layers past which a path before it has, one after, and a photon goes on through
-// each by chance alone (EXP_GLASS_SURVIVES). 0 for none.
+// the next few by chance alone (EXP_GLASS_SURVIVES). 0 for none.
 public static const uint EXP_BOUNCE_GLASS_AT = 8;
 public static const uint EXP_VIEW_ROULETTE_AT = 12;
 public static const uint EXP_BOUNCE_ROULETTE_AT = 16;
 public static const uint EXP_PHOTON_ROULETTE_AT = 20;
 public static const float EXP_GLASS_SURVIVES = 0.6;
+// Layers that draw that chance, so that what is left weighs at most this power of its inverse more.
+public static const uint EXP_GLASS_DRAWS = 3;
 // Two bits: 0, or 1 more than the quarters of the diffuse bounces that go on from the first ordinary
 // surface a view sees through glass or in a mirror, where the network answers for the rest.
 public static const uint EXP_SEEN_AT = 2;

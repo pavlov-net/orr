@@ -1326,10 +1326,14 @@ impl Renderer {
         let _zone = orr_gpu::zone!("begin_frame");
         if record::active() {
             let views = &mut self.output.views;
-            let exact = record::begin(self.scenes.stats(), |history, completed| {
-                let view = views.get_mut(&history);
-                view.map_or_else(Vec::new, |v| v.output.screenshots(completed))
-            });
+            let exact = record::begin(
+                self.scenes.device(),
+                self.scenes.stats(),
+                |history, completed| {
+                    let view = views.get_mut(&history);
+                    view.map_or_else(Vec::new, |v| v.output.screenshots(completed))
+                },
+            );
             self.scenes.set_exact_timing(exact);
         }
         let poll = orr_gpu::zone!("poll path kernels");

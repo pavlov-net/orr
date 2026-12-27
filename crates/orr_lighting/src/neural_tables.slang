@@ -2,6 +2,7 @@
 module neural_tables;
 
 import orr_shaders.abi;
+import orr_lighting.nn;
 
 [Host] public static const uint NEURAL_LEVELS = 6;
 [Host] public static const uint NEURAL_FEATURES = 4;
@@ -9,11 +10,9 @@ import orr_shaders.abi;
 // albedo and a constant.
 [Host] public static const uint NEURAL_INPUTS = 40;
 [Host] public static const uint NEURAL_WIDTH = 32;
-// Weights are 4 x 4 blocks: `weights[(o * inputs + i)]` holds what input i adds to outputs 4 o to
-// 4 o + 3. Three layers: inputs, hidden, output.
-[Host] public static const uint NEURAL_AT_1 = NEURAL_INPUTS * NEURAL_WIDTH / 4;
-[Host] public static const uint NEURAL_AT_2 = NEURAL_AT_1 + NEURAL_WIDTH * NEURAL_WIDTH / 4;
-[Host] public static const uint NEURAL_WEIGHTS = NEURAL_AT_2 + NEURAL_WIDTH;
+[Host] public static const uint NEURAL_OUTPUTS = 4;
+// Hidden layers.
+[Host] public static const uint NEURAL_LAYERS = 2;
 
 // `NeuralCacheGpu.mode`.
 // View paths end in the network at surfaces the world cache can't take.
@@ -22,8 +21,15 @@ public static const uint NEURAL_NARROW = 1 << 0;
 public static const uint NEURAL_BROAD = 1 << 1;
 // Update paths too.
 public static const uint NEURAL_UPDATES = 1 << 2;
-// The outputs are logarithms.
-public static const uint NEURAL_LOG = 1 << 3;
+// The network answers with the light itself, not over the albedo, from the position, the geometric normal
+// and the view alone, so a hit needs no material for it.
+public static const uint NEURAL_RAW = 1 << 3;
+
+// Paths take the world cache's light where a settled cell holds it, and the network's elsewhere.
+public static const uint NEURAL_FILL = 1 << 11;
+// It learns the light that views' first vertices take from their rough reflections' rays, and answers
+// for the paths that `NeuralCacheGpu.gloss_share` ends there.
+[Host] public static const uint NEURAL_GLOSS = 1 << 10;
 // It learns the light that views' first vertices take from their diffuse lobes' rays, and answers for
 // the paths that `ViewLighting::bounce_percent` ends there.
 public static const uint NEURAL_BOUNCE = 1 << 4;
@@ -94,9 +100,14 @@ public struct NeuralSample
     uint albedo;                 // rgb9e5
     uint lobe;                   // half floats of the roughness and the specular share
     uint set;                    // 1 once `light` is written
-    uint _pad0;
-    uint _pad1;
+    uint2 fix;                   // its `NeuralQuery.fix`
 }
+
+// Cells of the table that corrects the network's answers by place, and doublings of its two voxel
+// sizes from the finest of the features.
+[Host] public static const uint FIX_CELLS = 1 << 20;
+public static const int FIX_FINE = 1;
+public static const int FIX_COARSE = 4;
 
 public struct NeuralState
 {
@@ -111,24 +122,22 @@ public struct NeuralState
     float log_sum;               // sum of the samples' log luminance
     float log_count;
     float loss;                  // sum of the last step's losses
-    uint _pad0;
+    float ratio;                 // what this frame changed `scale` by
 }
 
 public struct NeuralCacheGpu
 {
-    half4* weights;              // NEURAL_WEIGHTS
-    half4* features;             // `entry_mask` + 1
+    NetGpu* net;
+    half4* features;             // `entry_mask` + 1, running means
     NeuralSample* samples;       // `capacity`
     NeuralState* state;
-    half4* columns;              // `weights`, each layer's columns one after another
-    uint64_t fast;               // the layers for cooperative vectors, null where the device has none
     uint entry_mask;
     uint capacity;
     int base_log2;               // log2 of the finest voxel's edge in m, within `lod_scale` m
     float lod_scale;
     uint mode;                   // NEURAL_*
-    float smoothest;             // paths don't end in the network at narrow lobes of less roughness; for a table, the bounces it holds where it is trusted
-    uint matrices[3];            // byte offsets of the layers from `fast`
+    float smoothest;             // paths don't end in the network at narrow lobes of less roughness
+    float trust;                 // bounces the table holds where none need tracing
     uint guide;                  // draws that a diffuse ray is taken from
     // Per pixel of a view the sample of its bounce plus 1, and then that of its direction.
     uint* bounces;
@@ -147,4 +156,11 @@ public struct NeuralCacheGpu
     float near;
     uint now;                    // sixteens of frames, in 8 bits
     uint _pad0;
+    // Per cell the sums of the network's answers to samples there, and in w how many, then of the samples.
+    float4* fix_sums;
+    half4* fixes;                // what an answer there is multiplied by, with 1 in w once known
+    float fix_need;              // samples a cell's correction is held back by; 0 for no corrections
+    float fix_most;              // samples it remembers
+    float gloss;                 // the least roughness of the reflections NEURAL_GLOSS takes
+    float gloss_share;           // of their rays that are traced
 }
