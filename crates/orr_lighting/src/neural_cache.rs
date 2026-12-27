@@ -51,6 +51,7 @@ struct Settings {
     feature_rate: f32,
     feature_mean: f32,
     floor: f32,
+    own: u32,
     seed: u32,
     report: bool,
     /// Draws a diffuse ray is taken from by the network (NEURAL_GUIDE).
@@ -138,6 +139,7 @@ impl NeuralCache {
             feature_rate: var("ORR_NRC_FRATE", 1e-2),
             feature_mean: var("ORR_NRC_FMEAN", 0.95),
             floor: var("ORR_NRC_FLOOR", 0.01),
+            own: var("ORR_NRC_OWN", 1),
             seed: var("ORR_NRC_SEED", 0),
             guide: var("ORR_NRC_GUIDE", 4),
             report: var("ORR_NRC_REPORT", 0) != 0,
@@ -238,11 +240,11 @@ impl NeuralCache {
                     rate: s.feature_rate,
                     mean: s.feature_mean,
                     floor: s.floor,
+                    own: s.own,
                     seed: s.seed,
                     last: state.outputs.start,
                     count: state.outputs.end,
                     _pad0: 0,
-                    _pad1: 0,
                 },
             );
         }

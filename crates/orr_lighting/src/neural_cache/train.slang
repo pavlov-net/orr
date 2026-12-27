@@ -32,11 +32,11 @@ struct Root
     float rate;
     float mean;                  // what the features' running means keep a step
     float floor;                 // of the relative loss
+    uint own;                    // whether that is relative to the learning network's own answer
     uint seed;
     uint last;                   // the first of `Learner`'s weights in the output layer
     uint count;                  // of all of them
     uint _pad0;
-    uint _pad1;
 }
 ORR_ROOT(Root);
 
@@ -153,16 +153,21 @@ void begin()
     s.touched = 0;
 }
 
-// The squared error over the size of the answer that lookups give, which the sample's own noise
-// doesn't move. Over the size of the learning network's answer, it would favor low answers' errors and
-// pull noisy places up.
+// The squared error over the squared size of an answer: `known`, what lookups give, or if that is
+// negative the learning network's own. Adam's steps settle under the mean of light with rare bright
+// samples, and the own answer's pull upward makes up for part of it.
 struct CacheLoss : INetLoss<int(NEURAL_OUTPUTS)>
 {
     float3 target;
-    float weight;
+    bool live;
+    float known;
+    float floor;
     float slopes(float y[NEURAL_OUTPUTS], out float dy[NEURAL_OUTPUTS])
     {
-        float3 e = float3(y[0], y[1], y[2]) - target;
+        float3 out3 = float3(y[0], y[1], y[2]);
+        float3 e = out3 - target;
+        float size = known < 0.0 ? luminance_rec2020(max(out3, 0.0)) : known;
+        float weight = live ? 1.0 / (size * size + floor) : 0.0;
         float3 d = 2.0 * weight * e;
         dy[0] = d.x;
         dy[1] = d.y;
@@ -200,11 +205,12 @@ void gradients(uint3 id: SV_DispatchThreadID)
         features[l] = feature_part(0)[q.entry[l]];
     half x[NEURAL_INPUTS];
     neural_vector(c.mode, q, features, x);
-    float known = luminance_rec2020(neural_answer(c, q, false)) * s.ratio;
     CacheLoss loss;
     float3 light = (c.mode & NEURAL_RAW) != 0 ? sample.light * q.albedo : sample.light;
     loss.target = live ? light * s.scale : float3(0.0);
-    loss.weight = live ? 1.0 / (known * known + root.floor) : 0.0;
+    loss.live = live;
+    loss.known = root.own != 0 ? -1.0 : max(luminance_rec2020(neural_answer(c, q, false)) * s.ratio, 0.0);
+    loss.floor = root.floor;
     float dx[NEURAL_INPUTS];
     float off = net_learn_inputs<int(NEURAL_INPUTS), int(NEURAL_WIDTH), int(NEURAL_LAYERS), int(NEURAL_OUTPUTS), CacheLoss>(root.learner, x, loss, dx);
     if (!live)
