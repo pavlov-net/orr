@@ -30,6 +30,7 @@ public interface ITracedHit
     float3 object_origin();
     float3 object_direction();
     float3[3] corners();
+    float3x3 object_to_world();
 }
 
 /// The attributes of a triangle hit: its barycentrics, and the hit, which `TracedTriangle` reads.
@@ -128,6 +129,11 @@ public struct TracedTriangle<H : ITracedHit, let SWEPT : bool> : IHit
         if (triangle())
             return attributes.hit.corners()[i];
         return i == 0 ? object_origin() + t() * object_direction() : float3(0.0);
+    }
+
+    public float3x3 object_to_world()
+    {
+        return attributes.hit.object_to_world();
     }
 }
 

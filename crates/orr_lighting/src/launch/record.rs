@@ -1,12 +1,40 @@
 //! A source's paths recorded through the pipeline, in slices of its memory's slots.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use orr_gpu::{CommandList, Hazards, HitTable, Stages};
 
 use super::memory::{ListedLaunches, SourceMemory};
 use super::stages::PathPipeline;
-use crate::shaders::path::PATH_BOUNCE_LAUNCHES;
 use crate::shaders::path::common::{COMPANIONS_NONE, PATH_SOURCE_VIEW};
+use crate::shaders::path::{LIGHT_FULL_PATHS, PATH_BOUNCE_LAUNCHES};
 use crate::shaders::types::PathRoot;
+
+/// Experiment: a pass for each kind of launch of a view's paths.
+pub static LAUNCH_PASSES: AtomicBool = AtomicBool::new(false);
+
+/// Ends the open pass for one of `kind` where [`LAUNCH_PASSES`] says so.
+fn split(list: &mut CommandList<'_>, root: &PathRoot, kind: usize) {
+    const VIEW: [&str; 5] = [
+        "view paths",
+        "view bounce rays",
+        "view bounce ends",
+        "view bounce vertices",
+        "view rest",
+    ];
+    const FULL: [&str; 5] = [
+        "full paths",
+        "full bounce rays",
+        "full bounce ends",
+        "full bounce vertices",
+        "full rest",
+    ];
+    if root.source == PATH_SOURCE_VIEW && LAUNCH_PASSES.load(Ordering::Relaxed) {
+        let full = root.light_flags & LIGHT_FULL_PATHS != 0;
+        list.end_pass();
+        list.begin_pass(if full { FULL } else { VIEW }[kind], false);
+    }
+}
 
 impl PathPipeline {
     /// Records `items` paths of `root`'s source, over `hits`, in slices of `memory`'s slots, each
@@ -40,6 +68,7 @@ impl PathPipeline {
             root.slice_count = (items - base).min(memory.slots);
             let extent = [root.slice_count, 1, 1];
             if let Some(first) = first {
+                split(list, &root, 0);
                 list.trace_rays(&self.pipeline, first, hits, &root, extent);
                 list.barrier(Stages::RAY, Stages::RAY, Hazards::empty());
             }
@@ -49,7 +78,8 @@ impl PathPipeline {
                 for k in 0..PATH_BOUNCE_LAUNCHES.min(root.max_bounces + 1) {
                     let listed = lists.offset(u64::from(k)).cast();
                     root.launched = k;
-                    for raygen in [bounce.rays, bounce.ends] {
+                    for (kind, raygen) in [bounce.rays, bounce.ends].into_iter().enumerate() {
+                        split(list, &root, 1 + kind);
                         match from {
                             None => list.trace_rays(&self.pipeline, raygen, hits, &root, extent),
                             Some(from) => {
@@ -60,6 +90,7 @@ impl PathPipeline {
                     }
                     if k < root.max_bounces {
                         let vertices = bounce.vertices;
+                        split(list, &root, 3);
                         list.trace_rays_indirect(&self.pipeline, vertices, hits, &root, listed);
                         list.barrier(Stages::RAY, Stages::RAY, Hazards::empty());
                     }
@@ -67,6 +98,7 @@ impl PathPipeline {
                 }
                 root.launched = COMPANIONS_NONE;
             }
+            split(list, &root, 4);
             list.trace_rays(&self.pipeline, raygen, hits, &root, extent);
             base += root.slice_count;
         }

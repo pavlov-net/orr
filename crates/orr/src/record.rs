@@ -21,13 +21,18 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use orr_gpu::Device;
 use orr_lighting::{
-    CAUSTIC_TRIAL, REPEAT_TRIAL, ReferenceSettings, UPDATE_BLOCK_TRIAL, ViewLighting, neural_cache,
+    CAUSTIC_TRIAL, LAUNCH_PASSES, REPEAT_TRIAL, ReferenceSettings, UPDATE_BLOCK_TRIAL,
+    ViewLighting, neural_cache,
 };
 use orr_math::{Quat, Vec3};
 use orr_output::{
     Reconstruction, Screenshot, ScreenshotRequest, UpscaleMode, UpscaleQuality, ViewOutput,
 };
-use orr_scene::{FrameStats, ViewHistoryId};
+use orr_scene::{
+    BOUNCE_TRIAL, FrameStats, RT_ERROR_TRIAL, TRIAL_BOUNCE_TWICE, TRIAL_CONE_SHIFT,
+    TRIAL_FLAT_NORMALS, TRIAL_GRAY, TRIAL_LITE, TRIAL_NO_SHADOWS, TRIAL_OWN_MIPS,
+    TRIAL_REACH_SHIFT, TRIAL_SHADOW_SHIFT, ViewHistoryId,
+};
 
 use crate::LitView;
 
@@ -247,6 +252,9 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
     let mut repeat = 0;
     let mut regain = 0;
     let mut pre_exposure = 1;
+    let mut trial = 0;
+    let mut rt_error = 100;
+    let mut launches = false;
     let mut neural: BTreeMap<String, String> = [("mode".into(), "0".into())].into();
     for (key, value) in &v.keys {
         let int = || -> u32 { value.parse().unwrap_or_else(|_| panic!("{key}={value}")) };
@@ -314,7 +322,28 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "regain" => regain = int(),
             // What MetalFX is told the color is pre-exposed by.
             "mfx" => pre_exposure = int(),
-            "stages" => l.stage_passes = int() != 0,
+            // 2 for a pass of each launch of the view's paths too.
+            "stages" => {
+                l.stage_passes = int() != 0;
+                launches = int() == 2;
+            }
+            // Bounces whose cone spreads `cone` hundredths of a radian or more: textures at the
+            // cone's own mips, no normal maps, a surface kept for each cluster, or a gray one.
+            "cone" => trial |= int() << TRIAL_CONE_SHIFT,
+            "ownmips" => trial |= int() * TRIAL_OWN_MIPS,
+            "flat" => trial |= int() * TRIAL_FLAT_NORMALS,
+            "lite" => trial |= int() * TRIAL_LITE,
+            "gray" => trial |= int() * TRIAL_GRAY,
+            // One more ray beside each bounce ray, and no shadow rays: what the two cost.
+            "twice" => trial |= int() * TRIAL_BOUNCE_TWICE,
+            "noshadow" => trial |= int() * TRIAL_NO_SHADOWS,
+            // How far bounce and shadow rays reach, in meters.
+            "reach" => trial |= int().min(255) << TRIAL_REACH_SHIFT,
+            "shadow_reach" => trial |= int().min(255) << TRIAL_SHADOW_SHIFT,
+            // Percent of the error, in pixels, of the geometry that rays trace.
+            "rt" => rt_error = int(),
+            // Whether the camera's own view is rasterized, not traced.
+            "raster" => l.traced_primary = int() == 0,
             "nrc" => drop(neural.insert("mode".into(), value.clone())),
             k if k.starts_with("nrc_") => drop(neural.insert(k[4..].into(), value.clone())),
             // `step`: percent of today's light that the caches hold once the variant is warm.
@@ -327,6 +356,9 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
     }
     UPDATE_BLOCK_TRIAL.store(update_block, Ordering::Relaxed);
     REPEAT_TRIAL.store(repeat, Ordering::Relaxed);
+    BOUNCE_TRIAL.store(trial, Ordering::Relaxed);
+    RT_ERROR_TRIAL.store(rt_error, Ordering::Relaxed);
+    LAUNCH_PASSES.store(launches, Ordering::Relaxed);
     orr_output::REGAIN_TRIAL.store(regain, Ordering::Relaxed);
     #[cfg(all(target_vendor = "apple", feature = "metalfx"))]
     orr_output::metalfx::PRE_EXPOSURE_TRIAL.store(pre_exposure, Ordering::Relaxed);

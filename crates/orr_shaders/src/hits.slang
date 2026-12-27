@@ -23,4 +23,7 @@ public interface IHit
     float3 object_direction();
     /// Corner `i` of a triangle hit in object space; the geometry allows data access.
     float3 corner(uint i);
+    /// The linear part of the hit's object-to-world transform, which takes an object-space
+    /// direction `v` to `mul(linear, v)`.
+    float3x3 object_to_world();
 }

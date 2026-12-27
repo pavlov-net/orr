@@ -427,6 +427,14 @@ ShadowWalk trace_shadow(PathRoot r, uint slot, PathWords at, uint flags, float e
         t_max = ray_reach(target, reach);
     }
     // Surfaces cast no shadow from some lights, whose rays meet the medium proxies alone.
+    uint shadow_trial = path_reference(r) ? 0 : r.scene.trial;
+    if ((shadow_trial >> TRIAL_SHADOW_SHIFT) != 0)
+        t_max = min(t_max, float(shadow_trial >> TRIAL_SHADOW_SHIFT));
+    if ((shadow_trial & TRIAL_NO_SHADOWS) != 0 && !walks && !checked)
+    {
+        path_shadow_add(r, slot, w2.w, arriving);
+        return no_shadow_walk();
+    }
     uint mask = SHADOW_MASK;
     if (may2(MAY2_UNSHADOWED_LIGHTS))
     {
@@ -2250,6 +2258,10 @@ uint trace_ray<let VIEW : bool, let PHOTON : bool>(PathRoot r, uint slot, PathWo
         front = path_front_mask(r, slot, w0, VIEW || PHOTON, trail.chain);
     mask |= front;
     float t_max = camera && !lens ? reach : positive_infinity();
+    uint trial = VIEW && !PHOTON && !camera && !path_reference(r) ? r.scene.trial : 0;
+    uint trial_reach = (trial >> TRIAL_REACH_SHIFT) & 0xff;
+    if (trial_reach != 0)
+        t_max = float(trial_reach);
     // What the camera sees of an alpha-tested triangle is its coverage itself; a scattered
     // ray, and a layered tile's, which the layer guides trace alike, take the micromap's two
     // states for it.
@@ -2301,6 +2313,19 @@ uint trace_ray<let VIEW : bool, let PHOTON : bool>(PathRoot r, uint slot, PathWo
         if (!search.next(ray, h.hit(), h.t(), back))
             break;
         met_front = p.words.x & FRONT_MET;
+    }
+    if ((trial & TRIAL_BOUNCE_TWICE) != 0)
+    {
+        // Turned about half a radian, so that it reads other nodes than the ray it stands beside.
+        // No distance is below 0, which the compiler doesn't know.
+        Payload other;
+        other.words = path_payload(cover);
+        RayDesc turned = ray;
+        uint3 draw = pcg3d(uint3(pixel, r.frame));
+        turned.Direction = normalize(ray.Direction + 0.5 * sample_uniform_sphere(float2(unit_float(draw.x), unit_float(draw.y))));
+        Traced o = trace_hit(r.scene.tlas, flags, mask, RAY_TYPE_PATH, RAY_TYPES, MISS_SCATTER, turned, other);
+        if (o.hit() && o.t() < 0.0)
+            p = other;
     }
     invokes = false;
     if (VIEW && !PHOTON && trail.learned)

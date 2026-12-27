@@ -465,6 +465,12 @@ public struct BuiltIns<let SWEPT : bool> : IHit
             return HitTriangleVertexPosition(i);
         return i == 0 ? ObjectRayOrigin() + RayTCurrent() * ObjectRayDirection() : float3(0.0);
     }
+
+    float3x3 object_to_world()
+    {
+        float4x3 m = ObjectToWorld4x3();
+        return transpose(float3x3(m[0], m[1], m[2]));
+    }
 }
 
 /// `BuiltIns` for geometry of triangles only.

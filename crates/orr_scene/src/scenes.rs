@@ -1,7 +1,7 @@
 //! `Scenes`, the frame and its fixed order.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -87,6 +87,17 @@ use crate::{
     BlobId, BlobTarget, DomeGpu, EditDesc, EditId, EditRef, Error, ExposureState, ProducerBatch,
     Result, SceneRoot, SeenView, TextureStreamEntry,
 };
+
+/// Experiment: what bounces see of the scene, `SceneRoot.trial`.
+#[doc(hidden)]
+pub static BOUNCE_TRIAL: AtomicU32 = AtomicU32::new(0);
+/// Experiment: percent of the renderer's `rt_error_pixels`.
+#[doc(hidden)]
+pub static RT_ERROR_TRIAL: AtomicU32 = AtomicU32::new(100);
+
+fn traced_error_scale() -> f32 {
+    RT_ERROR_TRIAL.load(Ordering::Relaxed) as f32 / 100.0
+}
 
 /// How long `d` may complete nothing before what it runs counts as stuck.
 pub(crate) fn patience(d: &Device) -> Duration {
@@ -2654,7 +2665,7 @@ impl<'a> Frame<'a> {
             let detail = DetailTarget {
                 sphere_pixels: DetailTarget::spheres(cpu.detail()),
                 raster_pixels: core.raster_error_pixels,
-                rt_pixels: core.rt_error_pixels,
+                rt_pixels: core.rt_error_pixels * traced_error_scale(),
                 merge_pixels: core.rt_merge_pixels,
                 rt_cut_pixels: core.budgets.rt_cut_pixels,
             };
@@ -2905,7 +2916,7 @@ impl<'a> Frame<'a> {
                 run_state_free,
                 run_state_released,
                 run_state_capacity,
-                _pad0: 0,
+                trial: BOUNCE_TRIAL.load(Ordering::Relaxed),
             };
             let src = window.put(device, &root)?;
             records.push(Record::values(core.next_seq(), t.root.gpu(), src, 1));
@@ -3260,7 +3271,7 @@ impl<'a> Frame<'a> {
             let inputs = CutInputs {
                 scene: root,
                 raster_pixels: core.raster_error_pixels * visible,
-                rt_pixels: core.rt_error_pixels * visible,
+                rt_pixels: core.rt_error_pixels * traced_error_scale() * visible,
                 visible_scale: visible,
                 culled_scale: core.culled_error_scale * hidden,
                 views: views.0,

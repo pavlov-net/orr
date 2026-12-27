@@ -4568,6 +4568,98 @@ public void path_layer_hit<S : ISurfaces, M : IMedium, H : IHit, T : ISectionMat
         path_hit_as<S, M, H, T, false, true>(r, slot, payload, material, h);
 }
 
+// Experiment: what a cluster's surface is on the whole (TRIAL_LITE), as `WorldCacheGpu.lite` keeps
+// it for each cluster and material: 4 words, of which the first is the entry's check over the
+// others, so that a torn entry reads as another's. An entry's mean runs over LITE_SAMPLES hits.
+struct LiteSurface
+{
+    float3 base_color;
+    float metalness;
+    float roughness;
+    float error;    // m, render space
+    uint samples;
+}
+
+static const uint LITE_SAMPLES = 64;
+
+// The entry of side `front` of `cluster`, or of a `producer`'s entry, in material `material`, and
+// its check, which is never 0. A cooked cluster looks the same on every copy.
+uint2 lite_key(uint cluster, uint material, bool producer, bool front)
+{
+    uint3 h = pcg3d(uint3(cluster, material, uint(producer) << 1 | uint(front)));
+    return uint2(h.x & LITE_MASK, h.y | 1);
+}
+
+bool lite_read(PathRoot r, uint2 key, out LiteSurface s)
+{
+    uint4 w = load_coherent(r.cache.lite + key.x);
+    s.base_color = unpack_rgb9e5(w.y);
+    s.roughness = float(w.z & 0xff) / 255.0;
+    s.metalness = float((w.z >> 8) & 0xff) / 255.0;
+    s.samples = (w.z >> 16) & 0xff;
+    s.error = f16tof32(w.w);
+    return (w.x ^ w.y ^ w.z ^ w.w) == key.y && s.samples != 0;
+}
+
+// Adds surface hit `h` to the entry of `key`. The coat and what scatters below the surface go into
+// the base color. A surface that lets light through has no entry.
+void lite_teach(PathRoot r, uint2 key, SurfaceHit h, uint random)
+{
+    BsdfParams p = h.surface.bsdf;
+    if (p.transmission_weight > 0.0 || (h.surface.flags & (GBUFFER_UNLIT | GBUFFER_HAIR)) != 0)
+        return;
+    float3 color = lerp(p.base_color, p.subsurface_color, p.subsurface_weight * (1.0 - p.metalness));
+    color *= lerp(float3(1.0), p.coat_color, p.coat_weight);
+    LiteSurface s;
+    if (!lite_read(r, key, s))
+    {
+        s.base_color = float3(0.0);
+        s.metalness = s.roughness = s.error = 0.0;
+        s.samples = 0;
+    }
+    s.samples = min(s.samples + 1, LITE_SAMPLES);
+    float share = 1.0 / float(s.samples);
+    // The bytes round by a draw, or a small share would never move them.
+    float draw = unit_float(random);
+    uint rough = min(uint(lerp(s.roughness, p.specular_roughness, share) * 255.0 + draw), 255u);
+    uint metal = min(uint(lerp(s.metalness, p.metalness, share) * 255.0 + draw), 255u);
+    uint3 w = uint3(pack_rgb9e5(lerp(s.base_color, color, share)), rough | (metal << 8) | (s.samples << 16), f32tof16(max(s.error, h.geometric_error)));
+    store_coherent(r.cache.lite + key.x, uint4(key.y ^ w.x ^ w.y ^ w.z, w));
+}
+
+// Experiment: the surface of a triangle hit at `position` of a ray along `dir`, whose object-space
+// `corners` `linear` turns to render space: `s`, facing as the triangle does, of no table's data.
+SurfaceHit lite_hit(LiteSurface s, float3 corners[3], float3x3 linear, float3 position, float3 dir, uint instance)
+{
+    float3 e = cross(mul(linear, corners[1] - corners[0]), mul(linear, corners[2] - corners[0]));
+    float3 n = e * rsqrt(max(dot(e, e), 1e-30));
+    if (dot(n, dir) > 0.0)
+        n = -n;
+    SurfaceHit h = SurfaceHit();
+    GSurface g = GSurface();
+    g.bsdf.base_color = s.base_color;
+    g.bsdf.metalness = s.metalness;
+    g.bsdf.specular_color = float3(1.0);
+    g.bsdf.specular_weight = 1.0;
+    g.bsdf.specular_roughness = s.roughness;
+    g.bsdf.specular_ior = 1.5;
+    g.bsdf.coat_normal = n;
+    g.position = position;
+    g.normal = n;
+    g.geometric_normal = n;
+    g.instance = instance;
+    g.cluster = NO_CLUSTER;
+    g.element = NO_ELEMENT;
+    g.material = MATERIAL_NONE;
+    h.surface = g;
+    // The hit's rounding, at twice the coordinates that make it.
+    h.origin_scale = 2.0 * max_component(abs(position)) + max_component(abs(mul(linear, corners[0])));
+    h.geometric_error = s.error;
+    h.section = MATERIAL_NONE;
+    h.valid = true;
+    return h;
+}
+
 // `path_hit` of a stage made for emitters, or not, on a layer or an opaque surface.
 void path_hit_as<S : ISurfaces, M : IMedium, H : IHit, T : ISectionMaterial, let EMITTER : bool, let LAYER : bool>(PathRoot r, uint slot, inout uint4 payload, T material, H h)
 {
@@ -4588,10 +4680,39 @@ void path_hit_as<S : ISurfaces, M : IMedium, H : IHit, T : ISectionMaterial, let
     HitContext context = hit_context(c.context.kind, c.context.depth, cone, t, texture_tap(r.view, pixel, r.frame, r.seed, c.context.depth), c.context.feedback, c.context.weighed);
     if (!camera_sees(c.context.kind))
         context.mips = path_reference(r) ? MIPS_FINEST : LAYER ? MIPS_RESIDENT : MIPS_FINER;
+    if (!LAYER && bounce_trial(r.scene, context, TRIAL_OWN_MIPS))
+        context.mips = MIPS_FOOTPRINT;
     float3 positions[3] = { h.corner(0), h.corner(1), h.corner(2) };
     // An emitter's light is weighed by its triangle as light sampling reads it.
     HitTriangle traced;
-    SurfaceHit sh = resolve_hit_traced<FeedbackSurface<S>, T, EMITTER>(r.scene, r.view, dir, h.instance_index(), uint(h.cluster_id()), h.primitive_index(), h.barycentrics(), positions, false, context, material, traced);
+    SurfaceHit sh;
+    bool may_lite = !LAYER && !EMITTER && BSDF_CLASS != CLASS_HAIR;
+    bool gray = may_lite && bounce_trial(r.scene, context, TRIAL_GRAY);
+    bool lite = may_lite && !gray && bounce_trial(r.scene, context, TRIAL_LITE);
+    LiteSurface kept = { float3(0.4), 0.0, 0.7, 0.0, 1 };
+    uint2 key = uint2(0);
+    if (lite)
+    {
+        // A producer's clusters are made anew, and its entry keeps one surface.
+        uint entry;
+        bool producer = hit_producer(r.scene, h.instance_index(), entry);
+        key = lite_key(producer ? entry : uint(h.cluster_id()), material.given(), producer, h.front_face());
+        // The paths that feed the cache keep the entries: a quarter of them each frame, by runs of
+        // slots, which run side by side.
+        bool teaches = (!from_view(r) || full_launch(r)) && (pcg((slot >> 6) ^ (r.frame * 0x9e3779b9)) & 3) == 0;
+        lite = !teaches && lite_read(r, key, kept);
+        if (teaches)
+            context.mips = MIPS_FOOTPRINT;
+    }
+    if (gray || lite)
+    {
+        sh = lite_hit(kept, positions, h.object_to_world(), h.world_origin() + t * dir, dir, h.instance_index());
+        traced = HitTriangle();
+    }
+    else
+        sh = resolve_hit_traced<FeedbackSurface<S>, T, EMITTER>(r.scene, r.view, dir, h.instance_index(), uint(h.cluster_id()), h.primitive_index(), h.barycentrics(), positions, false, context, material, traced);
+    if (key.y != 0 && !lite && sh.valid)
+        lite_teach(r, key, sh, pcg(key.x ^ (slot * 0x9e3779b9) ^ r.frame));
     // A layer's vertex says whether it lies on a surface a manifold walk crosses, which a ray its
     // transmission passes on may cross weighed against next-event estimation at the vertex before.
     bool face = false;

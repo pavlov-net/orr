@@ -878,6 +878,17 @@ public struct RunGpu
     uint word;              ///< ROW_*, and a copy's cooked class or a producer's material slot
 }
 
+// Experiment: what bounces see of the scene, in `SceneRoot.trial`.
+[Host] public static const uint TRIAL_OWN_MIPS = 1 << 0;      // a wide cone's textures read the cone's own mips
+[Host] public static const uint TRIAL_FLAT_NORMALS = 1 << 2;  // no normal map at a wide cone's hit
+[Host] public static const uint TRIAL_LITE = 1 << 3;          // a wide cone's hit takes its cluster's kept surface
+[Host] public static const uint TRIAL_BOUNCE_TWICE = 1 << 4;  // times a bounce ray: traces one more, turned, beside each
+[Host] public static const uint TRIAL_NO_SHADOWS = 1 << 5;    // times shadow rays: takes every one for unblocked
+[Host] public static const uint TRIAL_GRAY = 1 << 6;          // times what a hit reads: gray, of the triangle's own normal
+[Host] public static const uint TRIAL_CONE_SHIFT = 8;         // 8 bits: hundredths of a radian from which a cone is wide
+[Host] public static const uint TRIAL_REACH_SHIFT = 16;       // 8 bits: m a bounce ray reaches, 0 for any
+[Host] public static const uint TRIAL_SHADOW_SHIFT = 24;      // 8 bits: m a shadow ray reaches, 0 for any
+
 /// A scene's tables, as kernels read it.
 public struct SceneRoot
 {
@@ -959,7 +970,7 @@ public struct SceneRoot
     uint* run_state_free;     ///< RUN_STATE_*, then the free stack of `run_states` entries
     uint* run_state_released; ///< `run_states` entries given back this frame
     uint run_state_capacity;  ///< entries of `run_states`
-    uint _pad0;               ///< zero
+    uint trial;               ///< experiment: TRIAL_*, 0 for none
     /// m, by instance slot: of a copy in the scene's zone tree, the largest component of the
     /// translation the PTLAS holds it at from its partition's anchor; 0 for any other copy. Null
     /// where the PTLAS has no zone tree.

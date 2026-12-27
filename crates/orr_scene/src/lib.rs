@@ -160,11 +160,18 @@ pub use scene::{
     InstanceRange, InstancesDesc, MediumData, ModelId, Pose, SceneDesc, SceneId, SceneWriter,
     SkinnedPageRef, TransformGroupDesc, TransformGroupId,
 };
+#[doc(hidden)]
+pub use scenes::{BOUNCE_TRIAL, RT_ERROR_TRIAL};
 pub use scenes::{
     Budgets, ConsumerMarker, DetailStats, FocusPoint, Frame, FrameDesc, FrameStats, HitTableWriter,
     PixelSwitch, PoolSize, RendererDesc, SceneCompute, Scenes,
 };
 pub use shaders::pixel_probe::{ProbeGpu, ProbeTexture};
+#[doc(hidden)]
+pub use shaders::tables::{
+    TRIAL_BOUNCE_TWICE, TRIAL_CONE_SHIFT, TRIAL_FLAT_NORMALS, TRIAL_GRAY, TRIAL_LITE,
+    TRIAL_NO_SHADOWS, TRIAL_OWN_MIPS, TRIAL_REACH_SHIFT, TRIAL_SHADOW_SHIFT,
+};
 pub use shaders::types::*;
 pub use shaders::wind::WindBend;
 pub use skin::{SkinStats, SkinnedDesc};

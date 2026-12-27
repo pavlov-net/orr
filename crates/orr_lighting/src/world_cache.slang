@@ -161,7 +161,11 @@ public struct WorldCacheGpu
     uint* places;
     // Null without the neural cache (`orr_lighting.neural_cache`).
     NeuralCacheGpu* neural;
+    // Experiment: LITE_MASK + 1 surfaces (`LiteSurface`).
+    uint4* lite;
 }
+
+[Host] public static const uint LITE_MASK = (1 << 18) - 1;
 
 // A cell of the cache: its key, level and voxel edge.
 public struct CacheCell

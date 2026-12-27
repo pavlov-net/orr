@@ -68,6 +68,31 @@ S |= {
     "straight-8": f"{ALL},depth=8",
     "eighth": ALL.replace("photons=25", "photons=12"),
 }
+# What bounces see of the scene. First what each part of the path pass costs: the time it saves with the
+# part left out, or takes with it done twice, whatever that does to the picture.
+S |= {
+    "twice": f"{ALL},twice=1",
+    "noshadow": f"{ALL},noshadow=1",
+    "gray": f"{ALL},gray=1",
+    "reach4": f"{ALL},reach=4",
+    "reach4-shadow8": f"{ALL},reach=4,shadow_reach=8",
+    # Coarser traced geometry, 2 to 8 times the error in pixels. The camera's own rays trace it too
+    # unless its view is rasterized.
+    "rt400": f"{ALL},rt=400",
+    "raster": f"{ALL},raster=1",
+    "raster200": f"{ALL},raster=1,rt=200",
+    "raster400": f"{ALL},raster=1,rt=400",
+    "raster800": f"{ALL},raster=1,rt=800",
+    # Then what could stay: after a bounce that spreads by 0.3 radians or more, the cone's own mips,
+    # no normal maps, and one surface kept for each cluster.
+    "ownmips": f"{ALL},ownmips=1,cone=30",
+    "flat": f"{ALL},flat=1,cone=30",
+    "both": f"{ALL},ownmips=1,flat=1,cone=30",
+    "lite": f"{ALL},lite=1,cone=30",
+    "lite-raster400": f"{ALL},lite=1,cone=30,raster=1,rt=400",
+    "full": ALL.replace(SPARSE, "photons=25"),
+}
+S |= {f"full-{k}": f"{S['full']}{S[k].removeprefix(ALL)}" for k in ("twice", "noshadow", "gray", "ownmips", "flat", "both", "lite")}
 # The ones with no visible cost at 1080p, together.
 S["small"] = f"{ALL},view_roulette=4,update_block=8"
 MOVE = "yaw=20,slide=5,frames=16"
@@ -112,6 +137,13 @@ GROUPS = {
     "ultra": rows("ultra", "main ALL table fill"),
     "bal": rows("bal", "main ALL table fill", still=False),
     "mac": rows("perf", "main ALL table fill main2", still=False) + rows("perf", "main ALL", moving=False),
+    # What a path's parts cost, and what simpler scenes at bounces save, without images.
+    "parts": timed(rows("perf", "ALL twice noshadow gray reach4 reach4-shadow8 rt400 raster raster200 raster400 raster800", moving=False)),
+    "parts-full": timed(rows("perf", "full full-twice full-noshadow full-gray full-ownmips full-flat full-both full-lite", moving=False)),
+    "bounces": rows("perf", "ALL ownmips flat both lite raster raster200 raster400 lite-raster400 ALL2"),
+    "bounces-full": rows("perf", "full full-ownmips full-flat full-both full-lite full2", moving=False),
+    # One pass a launch, whose times then don't overlap.
+    "launches": [(f"{n}-launches", f"rr=performance,{S[n]},stages=2,frames=0") for n in ("ALL", "lite", "gray", "full", "full-lite", "full-gray")],
     # The size of the earlier runs.
     "control": rows("qual", "main sparse ALL table fill main2 ALL2"),
 }
@@ -121,7 +153,7 @@ chosen = GROUPS[a.group]
 if a.only:
     chosen = [r for r in chosen if any(o in r[0] for o in a.only.split(","))]
 extra = f",{a.extra}" if a.extra else ""
-timing = a.group in ("time", "sizes")
+timing = a.group in ("time", "sizes", "parts", "parts-full", "launches")
 variants = "|".join(([] if timing else [f"ref:frames={a.ref_frames or frames}"]) + [f"{n}:{k}{extra}" for n, k in chosen])
 out = os.path.abspath(os.path.join(a.out, f"{a.scene}-{a.extent}-{a.group}"))
 refs = os.path.abspath(a.refs)

@@ -70,6 +70,14 @@ public float footprint_bias(HitContext c, ViewConstants* v)
     return camera_sees(c.kind) && v != nullptr ? exp2(v.mip_bias) : 1.0;
 }
 
+/// Experiment: whether trial `bit` of `s` holds at a hit of context `c`: a bounce's, off the
+/// reference, of a cone no narrower than TRIAL_CONE_SHIFT's.
+public bool bounce_trial(SceneRoot* s, HitContext c, uint bit)
+{
+    return (s.trial & bit) != 0 && !camera_sees(c.kind) && c.mips != MIPS_FINEST
+        && c.cone_spread >= float((s.trial >> TRIAL_CONE_SHIFT) & 0xff) * 0.01;
+}
+
 /// Whether a hit of context `c` takes its pixel's footprint (`pixel_steps`): a camera ray's hit
 /// in view `v`.
 public bool takes_pixel(HitContext c, ViewConstants* v)
@@ -1215,6 +1223,7 @@ GSurface standard_surface(SurfaceInput i, out float depth_offset, bool report)
     uint2 slots = m.surface_slots;
     uint2 shared = m.shared_slots;
     float4 texel = float4(0.0);
+    bool flat = bounce_trial(i.scene, i.context, TRIAL_FLAT_NORMALS);
     [loop]
     while ((may2(MAY2_SURFACE_TEXTURES) || vertex) && any(slots != 0))
     {
@@ -1243,7 +1252,7 @@ GSurface standard_surface(SurfaceInput i, out float depth_offset, bool report)
                 material_feedback(m, slot, wanted);
             }
         }
-        bool read = slot != TEXTURE_OPACITY && slot != TEXTURE_DISPLACEMENT;
+        bool read = slot != TEXTURE_OPACITY && slot != TEXTURE_DISPLACEMENT && !(flat && slot == TEXTURE_NORMAL);
         if (wide)
         switch (slot)
         {
@@ -1353,7 +1362,7 @@ GSurface standard_surface(SurfaceInput i, out float depth_offset, bool report)
     p.emission = (emission_luminance) * emission;
 
     GSurface s = GSurface();
-    s.normal = may2(MAY2_SURFACE_TEXTURES) && material_bound(m, TEXTURE_NORMAL) ? material_texel_normal(i, m, TEXTURE_NORMAL, normal) : i.normal;
+    s.normal = may2(MAY2_SURFACE_TEXTURES) && !flat && material_bound(m, TEXTURE_NORMAL) ? material_texel_normal(i, m, TEXTURE_NORMAL, normal) : i.normal;
     apply_decals(surface_decals(i, report), p, s.normal);
     s.geometric_normal = i.geometric_normal;
     p.specular_anisotropy = 0.0;

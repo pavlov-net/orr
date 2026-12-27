@@ -11,7 +11,7 @@ use orr_scene::SceneRoot;
 use crate::neural_cache::{self, NeuralCache, TrainPipelines};
 use crate::scene::{FRAME_SLOTS, Ring, WorldCacheSettings, device_local};
 use crate::shaders::types::{WorldCacheGpu, WorldCacheStatsGpu};
-use crate::shaders::world_cache::{COUNTERS, resolve};
+use crate::shaders::world_cache::{COUNTERS, LITE_MASK, resolve};
 use crate::{Error, KernelSet, pipeline};
 
 /// Threads per resolve workgroup and workgroups per dispatch row (`world_cache/resolve`).
@@ -59,6 +59,7 @@ pub(crate) struct WorldCache {
     premultiplied: Option<Premultiplied>,
     counters: Allocation<u32>,
     readback: Allocation<WorldCacheStatsGpu>,
+    lite: Allocation<[u32; 4]>,
     roots: Ring<WorldCacheGpu>,
     /// What `roots` holds.
     written: [Option<WorldCacheGpu>; FRAME_SLOTS],
@@ -151,6 +152,11 @@ impl WorldCache {
                 FRAME_SLOTS as u64,
                 "world cache stats readback",
             )?,
+            lite: device_local(
+                device,
+                u64::from(LITE_MASK) + 1,
+                "surfaces kept for bounces",
+            )?,
             roots: Ring::new(device, "world cache roots")?,
             written: [None; FRAME_SLOTS],
             resolve_roots: Ring::new(device, "world cache resolve roots")?,
@@ -227,6 +233,7 @@ impl WorldCache {
             base_cell_log2: s.base_cell_log2,
             places: GpuPtr::NULL,
             neural,
+            lite: self.lite.gpu(),
         };
         let cache = self.roots.write(slot, written);
         self.written[slot] = Some(written);

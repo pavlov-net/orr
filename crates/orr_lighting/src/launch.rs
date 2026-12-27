@@ -4,6 +4,7 @@
 
 mod memory;
 mod record;
+pub use record::LAUNCH_PASSES;
 mod stages;
 
 pub(crate) use memory::{

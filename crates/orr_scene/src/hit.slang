@@ -1241,6 +1241,8 @@ public interface ISectionMaterial
     uint copy(SceneRoot* s, InstanceGpu inst, ModelGpu* model, uint section);
     /// Of cluster `k` of producer entry `p`.
     uint producer(ProducerGpu p, ProducerClusterGpu k);
+    /// The material the caller has, MATERIAL_NONE where only the tables say.
+    uint given();
 }
 
 /// The copy's or the entry's tables: what a hit with nothing else to go by reads.
@@ -1254,6 +1256,11 @@ struct SectionLookup : ISectionMaterial
     uint producer(ProducerGpu p, ProducerClusterGpu k)
     {
         return producer_material(p, k);
+    }
+
+    uint given()
+    {
+        return MATERIAL_NONE;
     }
 }
 
@@ -1270,6 +1277,12 @@ public struct SectionGiven : ISectionMaterial
 
     /// `material`.
     uint producer(ProducerGpu p, ProducerClusterGpu k)
+    {
+        return material;
+    }
+
+    /// `material`.
+    uint given()
     {
         return material;
     }
