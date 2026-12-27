@@ -35,11 +35,14 @@ public static const uint NEURAL_GUIDE = 1 << 5;
 public static const uint NEURAL_TABLE = 1 << 6;
 // Its lookups blend all the voxel sizes by how many bounces each holds.
 public static const uint NEURAL_TABLE_BLEND = 1 << 7;
-// A bounce adds at most TABLE_BRIGHTEST times what the table holds there.
-public static const uint NEURAL_TABLE_CLAMP = 1 << 8;
+// A bounce adds at most TABLE_BRIGHTEST times what the table holds there to its voxels, and the rest
+// to a wider one, whose mean every lookup in it adds.
+public static const uint NEURAL_TABLE_SPREAD = 1 << 8;
 public static const float TABLE_BRIGHTEST = 10.0;
 // Voxel sizes a table's point adds to, one twice the last.
 public static const uint TABLE_LEVELS = 4;
+// How many times the size doubles from the finest voxel to that of the light above TABLE_BRIGHTEST.
+public static const uint TABLE_WIDE = 5;
 [Host] public static const uint TABLE_CELLS = 1 << 23;
 // Bounces a voxel holds before a lookup takes it.
 public static const float TABLE_NEED = 64.0;
@@ -107,7 +110,7 @@ public struct NeuralCacheGpu
     // Per pixel of a view the sample of its bounce plus 1, and then that of its direction.
     uint* bounces;
     float4* table;               // TABLE_CELLS sums of light, and in w how many
-    uint4* starts;               // two per pixel: the cells of its bounce, and its throughput as halves
+    uint4* starts;               // two per pixel: the cells of its bounce; its throughput as halves, and one past the wide cell
     // Bounces a voxel of the finest size holds before each new one takes an old one's place. The next
     // larger size holds four times as many, for its four times as many pixels.
     float most;
