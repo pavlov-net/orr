@@ -14,6 +14,7 @@ NETS = {
     "general": [],
     "general-64x2": ["--width", "64"],
     "general-64x3": ["--width", "64", "--layers", "3"],
+    "unlimited": ["--no-limit"],
     "signed": ["--signed"],
     "angles": ["--angles"],
     "matte": ["--match", " matte"],

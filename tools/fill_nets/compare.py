@@ -13,9 +13,9 @@ import pathlib
 import subprocess
 
 SCENES = {
-    "sponza": ("sponza", ["--headless", "--extent", "1920x1080"], {}),
-    "cornell": ("cornell-box", ["--headless"], {"ORR_REC_EXTENT": "1920x1080"}),
-    "lakeside": ("bench", ["--headless", "--script", "lakeside", "--synthetic", "--extent", "1920x1080", "--ev100", "9"], {"ORR_REC_TIME": "6"}),
+    "sponza": ("sponza", ["--headless", "--extent", "EXTENT"], {}),
+    "cornell": ("cornell-box", ["--headless"], {"ORR_REC_EXTENT": "EXTENT"}),
+    "lakeside": ("bench", ["--headless", "--script", "lakeside", "--synthetic", "--extent", "EXTENT", "--ev100", "9"], {"ORR_REC_TIME": "6"}),
 }
 # One path in each 2 x 2 pixels, side by side in the launch, and rare bright samples limited.
 QUARTER = "pixels=0.25,fill="
@@ -24,14 +24,17 @@ PLAIN = {
     "all": "",
     "dark": f"{QUARTER}{PACKED}",
     "fixed": f"{QUARTER}{1 + PACKED + LIMIT}",
+    "fixed-unlimited": f"{QUARTER}{1 + PACKED}",
     "in-frame": f"{QUARTER}{2 + 32 + PACKED + LIMIT}",
 }
-TAUGHT = f"{QUARTER}{2 + 32 + PACKED + LIMIT + 256}"
+TAUGHT = 2 + 32 + PACKED + 256
 MOVES = {"still": "", "moving": "yaw=20,slide=5,frames=16"}
 
 
-def run(program, scene, out, variants, frames, extra):
+def run(program, scene, out, variants, frames, extent, extra):
     _, arguments, env = SCENES[scene]
+    arguments = [extent if v == "EXTENT" else v for v in arguments]
+    env = {k: extent if v == "EXTENT" else v for k, v in env.items()}
     listed = [f"ref:frames={frames}"]
     for name, keys in variants.items():
         for move, along in MOVES.items():
@@ -51,15 +54,17 @@ def main():
     p.add_argument("--program", action="append", default=[])
     p.add_argument("--scenes", default=",".join(SCENES))
     p.add_argument("--reference", type=int, default=2048)
+    p.add_argument("--extent", default="1920x1080")
     a = p.parse_args()
     out = a.out.absolute()
     programs = dict(item.split("=", 1) for item in a.program)
     nets = dict(item.split("=", 1) for item in a.nets.split(",") if item)
     for scene in a.scenes.split(","):
         program = programs[SCENES[scene][0]]
-        rows = run(program, scene, out / scene, PLAIN, a.reference, {})
+        rows = run(program, scene, out / scene, PLAIN, a.reference, a.extent, {})
         for name, path in nets.items():
-            rows += run(program, scene, out / f"{scene}-{name}", {name: TAUGHT}, a.reference, {"ORR_FILL_NETS": str(pathlib.Path(path).absolute())})
+            limit = json.loads((pathlib.Path(path) / "settings.json").read_text())["limit"]
+            rows += run(program, scene, out / f"{scene}-{name}", {name: f"{QUARTER}{TAUGHT + LIMIT * limit}"}, a.reference, a.extent, {"ORR_FILL_NETS": str(pathlib.Path(path).absolute())})
         print(scene)
         for r in rows:
             if r["variant"] != "ref":

@@ -110,14 +110,14 @@ def build(a, device):
     if a.start:
         s = torch.load(a.start / "state.pt", map_location="cpu")
         fill.load_state_dict(s["fill"])
-    return Filter(fill, a.side, signed=a.signed, angles=a.angles).to(device)
+    return Filter(fill, a.side, not a.no_limit, a.signed, a.angles).to(device)
 
 
 def read(path):
     s = torch.load(pathlib.Path(path) / "state.pt", map_location="cpu")
     fill = Net(40 if s["angles"] else 32, 12, s["width"], s["layers"])
     fill.load_state_dict(s["fill"])
-    return Filter(fill, s["side"], signed=s["signed"], angles=s["angles"])
+    return Filter(fill, s["side"], s.get("limit", True), s["signed"], s["angles"])
 
 
 def teach(a):
@@ -159,7 +159,9 @@ def teach(a):
             print(f"{step + 1} {time.time() - started:.0f}s pixel {recent[0]:.4f} steady {recent[1]:.4f} tile {recent[2]:.5f}", flush=True)
             m = mean.module
             m.fill.save(a.out / "fill.net", MAGIC)
-            torch.save(dict(fill=m.fill.state_dict(), width=a.width, layers=a.layers, signed=a.signed, angles=a.angles, side=a.side), a.out / "state.pt")
+            settings = dict(width=a.width, layers=a.layers, signed=a.signed, angles=a.angles, side=a.side, limit=not a.no_limit)
+            torch.save(dict(settings, fill=m.fill.state_dict()), a.out / "state.pt")
+            (a.out / "settings.json").write_text(json.dumps(settings))
 
 
 def figures(shown, fs, target, flip):
@@ -195,7 +197,7 @@ def figures(shown, fs, target, flip):
 @torch.no_grad()
 def score(a):
     device = a.device
-    filters = {"fixed": Filter(side=a.side)}
+    filters = {"fixed": Filter(side=a.side), "fixed, no limit": Filter(side=a.side, limit=False)}
     for item in filter(None, a.nets.split(",")):
         name, path = item.split("=")
         filters[name] = read(path)
@@ -252,6 +254,7 @@ def main():
     p.add_argument("--weights", type=float, nargs=3, default=[1.0, 1.0, 4.0], help="of pixels, their mean over frames, and tiles")
     p.add_argument("--signed", action="store_true", help="tell the networks which lights are brighter")
     p.add_argument("--angles", action="store_true", help="tell the network how far neighbors' normals turn")
+    p.add_argument("--no-limit", action="store_true", help="keep rare bright samples whole")
     p.add_argument("--no-flip", action="store_true")
     a = p.parse_args()
     (teach if a.what == "teach" else score)(a)
