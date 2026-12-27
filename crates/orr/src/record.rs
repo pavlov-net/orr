@@ -5,7 +5,9 @@
 //! runs `ORR_REC_WARM` frames (64), 16 with exact pass times and `ORR_REC_FRAMES` (32) whose
 //! images count. With `yaw` (hundredths of a degree a frame) or `slide` (millimeters a frame, to the
 //! right) the camera swings to and fro, and the images that count are those taken as it passes the
-//! view's own place, one every 16 frames. The program exits after the last one. With
+//! view's own place, one every 16 frames. `shake=1` spends the warm frames jumping away from
+//! that place and back, up to three such steps far, for networks that learn from what the reference
+//! showed there. The program exits after the last one. With
 //! `ORR_REC_REF` the reference is kept in that file, and a later run of the same view takes it from
 //! there in place of recording `ref`. `results.jsonl` in the directory gets a
 //! line per setting.
@@ -212,7 +214,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "bdi" => l.bounce_di_candidates = int(),
             "exp" => l.experiment = int(),
             "stages" => l.stage_passes = int() != 0,
-            "frames" | "warm" | "rr" | "yaw" | "slide" => {}
+            "frames" | "warm" | "rr" | "yaw" | "slide" | "shake" => {}
             _ => panic!("unknown key {key}"),
         }
     }
@@ -277,6 +279,13 @@ impl Recorder {
 
     /// Frames' worth of motion the camera is away from the view's own place.
     fn swing(&self) -> f32 {
+        if self.number("shake", 0) > 0 && self.lit < self.warm() {
+            // As far for 64 frames, a fourth of the time not at all.
+            let hash = |n: u32| (n ^ 0x5bd1_e995).wrapping_mul(0x9e37_79b9) >> 16;
+            let far = [0.0, 0.5, 1.0, 3.0][(self.lit / 64 % 4) as usize];
+            let side = 2.0 * (hash(self.lit) as f32 / 65535.0) - 1.0;
+            return far * side.signum() * side.abs().sqrt() * (self.lit % 2) as f32;
+        }
         let first = (self.warm() + self.timed()) as i32;
         let turn = SWING as i32;
         let at = (self.lit as i32 - first + turn / 2).rem_euclid(2 * turn) - turn / 2;
@@ -307,7 +316,7 @@ impl Recorder {
             .collect();
         let mut tiles = vec![[0.0; 3]; now.tiles.len()];
         for (i, p) in pixels.iter().enumerate() {
-            let y = f64::from(luminance(*p));
+            let y = luminance(*p);
             now.squares[i] += y * y;
             let tile = &mut tiles[i / size[0] / TILE * columns + i % size[0] / TILE];
             for c in 0..3 {
@@ -633,6 +642,10 @@ pub(crate) fn settings<'a>(
         view.camera_cut = r.lit == 0;
         if r.moves() {
             let swing = r.swing();
+            // What the reference showed is of the view's own place.
+            if swing != 0.0 && lit.pixel_fill & 1024 != 0 {
+                lit.pixel_fill |= 2048;
+            }
             let slide = view.rotation * Vec3::X * (1e-3 * r.number("slide", 0) as f32 * swing);
             view.position += slide.as_dvec3();
             let yaw = (0.01 * r.number("yaw", 0) as f32 * swing).to_radians();
