@@ -336,6 +336,39 @@ bool take_second(PathRoot r, uint slot, PathWords at, inout uint flags)
     return true;
 }
 
+// The cell that counts the searches for light through solid glass of the jobs about the vertex whose
+// job `slot`'s manifold words hold, toward its light.
+uint2 walk_cell(PathRoot r, uint slot)
+{
+    uint4 from = load_coherent(path_manifold(r, slot) + MANIFOLD_FROM_WORD);
+    return shadow_cell(shadow_place(r.cache, r.scene, asfloat(from.xyz)), SHADOW_SEARCHES | (from.w >> MANIFOLD_LIGHT_SHIFT));
+}
+
+// The walk `s` of `slot`'s job, or none: drawn by how often such walks about it reach their light,
+// whose weight it takes over that chance.
+ShadowWalk draw_walk(PathRoot r, uint slot, ShadowWalk s)
+{
+    if (!may2(MAY2_MANIFOLDS) || !from_view(r) || path_reference(r) || !neural_walks(r.cache))
+        return s;
+    uint4* words = path_manifold(r, slot);
+    float chance = walk_chance(r.cache, walk_cell(r, slot), 1.0 / float(max(path_trial_number(r, EXP_WALKS_AT), 1u)));
+    if (chance >= 1.0)
+        return s;
+    uint4 from = load_coherent(words + MANIFOLD_FROM_WORD);
+    if (!(unit_float(pcg3d(uint3(slot, r.frame, from.x ^ from.z)).y) < chance))
+        return no_shadow_walk();
+    uint4 light = load_coherent(words + MANIFOLD_BENT_WORD + 3);
+    store_coherent(words + MANIFOLD_BENT_WORD + 3, uint4(asuint(asfloat(light.xyz) / chance), light.w));
+    return s;
+}
+
+// Counts the walk of `slot`'s job, which reached its light where `lit`.
+void teach_walk(PathRoot r, uint slot, bool lit)
+{
+    if (from_view(r) && !path_reference(r) && neural_walks(r.cache))
+        shadow_teach(r.cache, walk_cell(r, slot), lit);
+}
+
 // Traces the pending shadow job of `slot`'s path in hot words `at`: any hit ends it, and where
 // it met nothing the job's light, times what the ray's candidates let through, is the path's. The
 // ray's shaders know nothing of the path: they read and write the payload alone. The thin walls
@@ -456,7 +489,7 @@ ShadowWalk trace_shadow(PathRoot r, uint slot, PathWords at, uint flags, float e
             ShadowWalk s = { true, cover.word, far ? 0 : seeds_only ? ESTIMATE_POINT | ESTIMATE_SEEDS : ESTIMATE_POINT };
             if (placed)
                 share_owned(words, owns || seeds_only, cell_owns, aim, s);
-            return s;
+            return draw_walk(r, slot, s);
         }
         // A hit object's trace runs no miss shader, whose mark the ray takes here.
         p.words.w |= SHADOW_MISSED;
@@ -512,13 +545,13 @@ ShadowWalk trace_shadow(PathRoot r, uint slot, PathWords at, uint flags, float e
     if (walks && seeds_on(r, slot, at, flags))
     {
         ShadowWalk s = { true, cover.word, ESTIMATE_POINT | ESTIMATE_SEEDS };
-        return s;
+        return draw_walk(r, slot, s);
     }
     else if (walks && cell_owns)
     {
         ShadowWalk s = { true, cover.word, far ? 0 : ESTIMATE_POINT };
         share_owned(path_manifold(r, slot), false, true, aim, s);
-        return s;
+        return draw_walk(r, slot, s);
     }
     return no_shadow_walk();
 }
@@ -538,7 +571,9 @@ void run_shadow_walk(PathRoot r, uint slot, ShadowWalk s)
         uint4* words = path_manifold(r, slot);
         start_estimate(r, slot, at, may(MAY_LOCAL_LIGHTS) && (s.flags & ESTIMATE_POINT) != 0, false, (s.flags & ESTIMATE_AIMED) != 0);
         settle_walk(r, slot, words);
-        if (manifold_walk<WalkReorder>(r, slot, at, s.cover, false, true) == STEP_LIT)
+        bool lit = manifold_walk<WalkReorder>(r, slot, at, s.cover, false, true) == STEP_LIT;
+        teach_walk(r, slot, lit);
+        if (lit)
         {
             reorder(load_coherent(words + MANIFOLD_BENT_WORD + 2).w, 2);
             take_chain(r, slot, false, 0.0, false);
@@ -551,6 +586,8 @@ void run_shadow_walk(PathRoot r, uint slot, ShadowWalk s)
     Payload e;
     e.words = uint4(WALK_CALL_ESTIMATE, s.cover, s.flags, 0);
     reorder_invoke(h, e);
+    if (s.walks)
+        teach_walk(r, slot, e.words.x != 0);
 }
 
 // Whether the estimate of the walking job of `slot`'s path in hot words `at` with `flags`, toward

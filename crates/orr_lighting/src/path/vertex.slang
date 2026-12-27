@@ -313,6 +313,9 @@ float walk_share(PathRoot r, uint2 pixel, uint dimension)
 {
     if (!path_manifolds(r) || replays_paths(r))
         return 0.0;
+    // Each job's chance is drawn where its ray met the glass instead (`draw_walk`).
+    if (from_view(r) && neural_walks(r.cache))
+        return 1.0;
     uint one_in = from_update(r) ? UPDATE_WALKS : path_trial_number(r, EXP_WALKS_AT);
     if (one_in <= 1)
         return 1.0;
