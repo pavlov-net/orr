@@ -3100,17 +3100,16 @@ bool linked_flight<M : IMedium>(PathRoot r, uint slot, inout uint4 words)
 
 // The vertex of `slot`'s path in an interior's medium, which its raygen made and weighed the path
 // by, what it runs in its payload's second word (`MEDIUM_*`) and whether the path walked in its
-// last. At a scatter the first word's distance along its ray: in real time the world cache's light
-// for the interior there ends the path, as past the dielectric depth; otherwise the vertex draws a
-// light weighed by the medium's phase function, whose shadow ray the interior's transmittance dims,
-// and its next ray from the phase function. A scatter that walks the interior's dense medium leaves
-// the walk in the path's cold words (`MEDIUM_WALKS`) for its raygen to run: the walk meets what
-// light the surfaces about it send in, but no lamp, so the vertex draws its light among the lamps,
-// which its shadow ray reaches where they lie in the interior too. Where a walk stops at its cap
-// (`MEDIUM_CAPPED`) it leaves the interior where `capped_exit` says, along a cosine draw, with the
-// share it would yet carry out; the path then lies past that surface, and the vertex takes the
-// lights but the environment as `InteriorExitScatter` gathers them, which its ray meets for nothing
-// (`PDF_LIT`). The walk was the bounce of the vertex where it leaves.
+// last. At a scatter the first word's distance along its ray, the vertex draws a light weighed by
+// the medium's phase function, whose shadow ray the interior's transmittance dims, and its next ray
+// from the phase function. A scatter that walks the interior's dense medium leaves the walk in the
+// path's cold words (`MEDIUM_WALKS`) for its raygen to run: the walk meets what light the surfaces
+// about it send in, but no lamp, so the vertex draws its light among the lamps, which its shadow
+// ray reaches where they lie in the interior too. Where a walk stops at its cap (`MEDIUM_CAPPED`)
+// it leaves the interior where `capped_exit` says, along a cosine draw, with the share it would yet
+// carry out; the path then lies past that surface, and the vertex takes the lights but the
+// environment as `InteriorExitScatter` gathers them, which its ray meets for nothing (`PDF_LIT`).
+// The walk was the bounce of the vertex where it leaves.
 public void path_medium_vertex<M : IMedium>(PathRoot r, uint slot, inout uint4 words)
 {
     // The reference's flight through the linked medium runs the vertex where it scatters.
@@ -3135,7 +3134,6 @@ public void path_medium_vertex<M : IMedium>(PathRoot r, uint slot, inout uint4 w
     uint4 w1;
     uint4 w0 = start_words(at, walk, bent, w1);
     uint flags = w0.w;
-    bool along = (flags & HOT_COUNTED) != 0;
     flags &= ~(HOT_RAY | HOT_SHADOW | HOT_SHADOW_FAR | HOT_CAMERA | HOT_MEDIUM | HOT_DIFFUSE | HOT_WINDOW | HOT_ANY_SIDE);
     uint2 pixel = slot_pixel(r, slot);
     // Only an interior's dense walk stops at its cap.
@@ -3235,18 +3233,6 @@ public void path_medium_vertex<M : IMedium>(PathRoot r, uint slot, inout uint4 w
     if (!capped)
         cone.x += cone.y * asfloat(word);
     bool alive = carries(throughput) && opaque <= r.max_bounces + 1;
-    // In real time a scatter takes the cache's light for the medium, which ends the path past the
-    // vertex's next-event estimation.
-    bool cache_ends = false;
-    if (mode.cache && !capped && !dense)
-    {
-        if (along && alive)
-        {
-            float4 gathered = asfloat(load_coherent(at + 3));
-            store_coherent(at + 3, asuint(float4(gathered.xyz + throughput * interior_ambient(r, point, dir, rng), gathered.w)));
-        }
-        cache_ends = true;
-    }
     if (!alive)
     {
         // No walk starts.
@@ -3338,7 +3324,7 @@ public void path_medium_vertex<M : IMedium>(PathRoot r, uint slot, inout uint4 w
     }
     // The phase function draws its own density, so the next ray keeps the throughput; a way out is
     // the direction the cosine draw took.
-    bool goes = !cache_ends && (capped || scatter_pdf > 0.0) && (capped || roulette_survives(r, opaque, u_roulette, onward)) && carries(onward);
+    bool goes = (capped || scatter_pdf > 0.0) && (capped || roulette_survives(r, opaque, u_roulette, onward)) && carries(onward);
     // A scatter's next ray leaves from the point itself: no offset for the medium to cover. A way
     // out's leaves the interior, and the medium of an outer one covers its offset too.
     float3 origin = capped ? entered_origin(cold, point, normal, wi) : point;

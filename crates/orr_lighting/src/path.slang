@@ -1214,8 +1214,8 @@ public float wavelength_sample(PathRoot r, uint2 pixel)
     return rng.next();
 }
 
-// The incident radiance a scatter at `p` takes from the world cache: the mean of its cells
-// facing along and against `dir`. Draws eight sampler dimensions.
+// The incident radiance a layer at `p` past the path's dielectric depth takes from the world cache:
+// the mean of its cells facing along and against `dir`. Draws eight sampler dimensions.
 public float3 interior_ambient(PathRoot r, float3 p, float3 dir, inout Sampler rng)
 {
     float3 sum = float3(0.0);

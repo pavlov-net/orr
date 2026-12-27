@@ -49,6 +49,7 @@ void begin()
     n[COUNT_EVICTED] = 0;
     n[COUNT_LIGHT_ESTIMATE] = asuint(light);
     n[COUNT_RESCALE] = asuint(rescale);
+    n[COUNT_FALL] = asuint(1.0 - rescale * (1.0 - CACHE_FALL_KEEP * asfloat(n[COUNT_FALL])));
 }
 
 static const uint RESOLVE_GROUP = 256;
@@ -125,7 +126,7 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
                     // The history a cell keeps follows its light's change before this frame,
                     // which its last resolve left in its flag (a rescale scales that change with
                     // the light), so a frame never sets its own weight.
-                    if (responsive)
+                    if (responsive || asfloat(c.counters[COUNT_FALL]) > LIGHT_CHANGE_SHARE)
                         limit = CACHE_RESPONSIVE_SAMPLES;
                     history = min(history, limit);
                     float moved = n / (history + n);

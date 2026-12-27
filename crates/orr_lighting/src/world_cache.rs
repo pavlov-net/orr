@@ -12,7 +12,7 @@ use crate::shaders::world_cache::resolve;
 use crate::{Error, KernelSet, pipeline};
 
 /// Counters the cache keeps on the GPU (`world_cache`'s `COUNTERS`).
-const COUNTERS: u64 = 10;
+const COUNTERS: u64 = 11;
 
 /// Threads per resolve workgroup and workgroups per dispatch row (`world_cache/resolve`).
 const RESOLVE_GROUP: u64 = 256;

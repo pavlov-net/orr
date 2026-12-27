@@ -74,8 +74,15 @@ public static const uint CACHE_SAMPLE_PARTS = 4;
 // relative to the mean moves, fires on skewed noise and biases the cell.
 static const float LIGHT_FAST_RATE = 0.25;
 static const float LIGHT_SIGMA_RATE = 0.06;
-static const float LIGHT_CHANGE_SHARE = 0.15;
+public static const float LIGHT_CHANGE_SHARE = 0.15;
 static const float LIGHT_CHANGE_NOISE = 1.25;
+
+// A fall of the global light dims every cell, which is wrong for those lit by other light. They
+// feed on each other's light, so each takes in the others' recovery only as its own old samples
+// go: while the falls of late took more than LIGHT_CHANGE_SHARE of the light, cells keep the
+// history of responsive ones. A frame keeps this much of that share, so a sunset's holds for about
+// 120 frames after it, and the slow fall of an afternoon's light never reaches it.
+public static const float CACHE_FALL_KEEP = 63.0 / 64.0;
 
 // Set in `resolved.y` where the cell's light has changed (`light_changed`) as its last resolve
 // left it.
@@ -90,7 +97,8 @@ public static const float CACHE_MIN_RAY_CELLS = 3.0;
 // `WorldCacheGpu.counters`, by index. The views of a frame count cache lookups that may end
 // a path, those that found a resolved cell, update samples and update samples that found no
 // slot; the resolve counts occupied and evicted cells, and keeps the scene's global light
-// estimate it last saw and the scale it applied (f32 bits). Under sparse paths the views count the
+// estimate it last saw, the scale it applied and the share of the light its falls took lately
+// (`CACHE_FALL_KEEP`), as f32 bits. Under sparse paths the views count the
 // bounce hits that may end in the cache and those that did.
 public static const uint COUNT_QUERIES = 0;
 public static const uint COUNT_HITS = 1;
@@ -102,7 +110,8 @@ public static const uint COUNT_LIGHT_ESTIMATE = 6;
 public static const uint COUNT_RESCALE = 7;
 public static const uint COUNT_SPARSE_CANDIDATES = 8;
 public static const uint COUNT_SPARSE_ENDS = 9;
-public static const uint COUNTERS = 10;
+public static const uint COUNT_FALL = 10;
+public static const uint COUNTERS = 11;
 
 public struct WorldCacheStatsGpu
 {
