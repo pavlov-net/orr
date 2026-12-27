@@ -16,7 +16,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use orr_lighting::{CAUSTIC_TRIAL, ReferenceSettings, ViewLighting, neural_cache};
+use orr_lighting::{
+    CAUSTIC_TRIAL, ReferenceSettings, UPDATE_BLOCK_TRIAL, ViewLighting, neural_cache,
+};
 use orr_math::{Quat, Vec3};
 use orr_output::{
     Reconstruction, Screenshot, ScreenshotRequest, UpscaleMode, UpscaleQuality, ViewOutput,
@@ -201,6 +203,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
         l.pixel_fraction = 1.0;
     }
     let mut caustics = [100, 100];
+    let mut update_block = 0;
     let mut neural: BTreeMap<String, String> = [("mode".into(), "0".into())].into();
     for (key, value) in &v.keys {
         let int = || -> u32 { value.parse().unwrap_or_else(|_| panic!("{key}={value}")) };
@@ -238,6 +241,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             // Percent of the scene's own.
             "cell_photons" => caustics[0] = int(),
             "photon_history" => caustics[1] = int(),
+            "update_block" => update_block = int(),
             "stages" => l.stage_passes = int() != 0,
             "nrc" => drop(neural.insert("mode".into(), value.clone())),
             k if k.starts_with("nrc_") => drop(neural.insert(k[4..].into(), value.clone())),
@@ -248,6 +252,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
     for (trial, percent) in CAUSTIC_TRIAL.iter().zip(caustics) {
         trial.store(percent, Ordering::Relaxed);
     }
+    UPDATE_BLOCK_TRIAL.store(update_block, Ordering::Relaxed);
     neural_cache::ask(neural);
     l
 }
