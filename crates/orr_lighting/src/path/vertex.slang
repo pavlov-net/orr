@@ -313,11 +313,12 @@ float walk_share(PathRoot r, uint2 pixel, uint dimension)
 {
     if (!path_manifolds(r) || replays_paths(r))
         return 0.0;
-    if (!from_update(r))
+    uint one_in = from_update(r) ? UPDATE_WALKS : path_trial_number(r, EXP_WALKS_AT);
+    if (one_in <= 1)
         return 1.0;
     Sampler rng = Sampler(pixel, r.frame, r.seed ^ UPDATE_WALK_STREAM);
     rng.dimension = dimension;
-    return rng.next() < 1.0 / float(UPDATE_WALKS) ? float(UPDATE_WALKS) : 0.0;
+    return rng.next() < 1.0 / float(one_in) ? float(one_in) : 0.0;
 }
 
 // Whether light pick `k` is a directional light's, which no ray reaches from inside an interior
@@ -1359,9 +1360,6 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             uint layers = met_layers(cold) + 1;
             store_met_layers(cold, layers);
             uint deepest = r.dielectric_depth;
-            uint capped = path_trial_number(r, EXP_BOUNCE_GLASS_AT);
-            if (scattered > 0 && !photon && capped != 0)
-                deepest = min(deepest, capped);
             // Past so many layers the next few go on by chance, weighed up.
             uint start = path_trial_number(r, photon ? EXP_PHOTON_ROULETTE_AT : scattered > 0 ? EXP_BOUNCE_ROULETTE_AT : EXP_VIEW_ROULETTE_AT);
             if (start != 0 && layers > start && layers <= min(deepest, start + EXP_GLASS_DRAWS) && !first)
