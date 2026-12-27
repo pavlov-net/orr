@@ -83,3 +83,37 @@ jobs:
           name: test-logs-${{ strategy.job-index }}
           path: ${{ runner.temp }}/test-logs
           if-no-files-found: ignore
+
+  # The crates' own tests, with each memory access checked in orr and in the C and C++ it builds.
+  sanitizers:
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: [address, thread]
+    name: ${{ matrix.sanitizer }} sanitizer
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustup component add rust-src
+      - uses: ./.github/actions/slang
+      - name: cargo test
+        env:
+          SANITIZER: ${{ matrix.sanitizer }}
+          CC: ${{ github.workspace }}/.github/sanitize/clang
+          CXX: ${{ github.workspace }}/.github/sanitize/clang++
+          RUSTFLAGS: -Zsanitizer=${{ matrix.sanitizer }}
+          # For -Z options in a release of Rust.
+          RUSTC_BOOTSTRAP: 1
+        # The thread sanitizer needs memory at the same addresses in each run, and a standard library
+        # it can see into. The test left out reads data that Bazel fetches.
+        run: |
+          mapfile -t crates < <(basename --multiple crates/*/ | sed 's/^/--package=/')
+          setarch --addr-no-randomize cargo test --locked --no-fail-fast -Zbuild-std \
+            --target x86_64-unknown-linux-gnu --lib --tests "${crates[@]}" \
+            -- --skip=committed_spectrum_data_matches_its_sources

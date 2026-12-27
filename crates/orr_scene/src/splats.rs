@@ -5,7 +5,6 @@
 //! rays cut it off at (`splats.slang`).
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use bytemuck::Zeroable;
 use orr_gpu::{
@@ -15,6 +14,7 @@ use orr_gpu::{
 use orr_pack::Aabb;
 use orr_pack::splats::{CUTOFF, SplatGpu, Splats, SplatsHeader, harmonic_words};
 
+use crate::loading::wait_limit;
 use crate::memory::Block;
 use crate::producer::{Built, scratch_align};
 use crate::scene::{InstanceFlags, TransformGroupId};
@@ -31,8 +31,6 @@ const _: () = assert!(
 
 /// Bytes a field uploads at a time.
 const STAGING: usize = 64 << 20;
-/// How long an upload or a build may take.
-const WAIT: Duration = Duration::from_secs(60);
 
 /// A field of Gaussian splats in GPU memory, which
 /// [`SceneWriter::set_splats`](crate::SceneWriter::set_splats) and
@@ -88,10 +86,10 @@ impl SplatField {
         )?;
         let mut list = queue.command_list()?;
         let built = placing.build(device, &mut list)?;
-        queue.wait(queue.submit(vec![list], &[])?, WAIT)?;
+        queue.wait(queue.submit(vec![list], &[])?, wait_limit(device))?;
         let mut list = queue.command_list()?;
         let (field, full) = built.compact(device, &mut list)?;
-        queue.wait(queue.submit(vec![list], &[])?, WAIT)?;
+        queue.wait(queue.submit(vec![list], &[])?, wait_limit(device))?;
         drop(full);
         Ok(field)
     }
@@ -286,7 +284,7 @@ fn upload(device: &Device, queue: &Queue, to: &Allocation<u8>, bytes: &[u8]) -> 
         list.label("splats");
         list.copy(at, staging.gpu(), chunk.len() as u64);
         list.barrier(Stages::TRANSFER, Stages::ALL, Hazards::empty());
-        queue.wait(queue.submit(vec![list], &[])?, WAIT)?;
+        queue.wait(queue.submit(vec![list], &[])?, wait_limit(device))?;
     }
     Ok(())
 }

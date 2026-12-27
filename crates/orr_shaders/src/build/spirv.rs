@@ -407,16 +407,13 @@ impl Module {
 /// where another invocation or stage can read it. A module without debug info has one empty line
 /// for all.
 ///
-/// A variable that nothing stores to counts as read where it is loaded, though it may be a copy: a
-/// function that returns a struct sets all of its members, each of which is a variable here.
 /// These are no uses of an undefined value: a phi of it and others, as the compiler makes one
 /// where a function returns early of each variable the rest of it sets; and a struct with it as a
 /// member, before that member is read.
 fn undefined_uses(words: &[u32], m: &Module) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
     let undefined = Undefined::of(words);
-    let unset = unset_variables(words);
-    if undefined.whole.is_empty() && unset.is_empty() {
+    if undefined.whole.is_empty() {
         return found;
     }
     let mut debug_info: HashSet<u32> = HashSet::new();
@@ -458,13 +455,7 @@ fn undefined_uses(words: &[u32], m: &Module) -> BTreeSet<String> {
             op::UNDEF | op::PHI | op::COMPOSITE_CONSTRUCT | op::COMPOSITE_INSERT => continue,
             op::EXT_INST if debug_info.contains(&a[2]) => continue,
             op::EXT_INST => &a[4..],
-            op::LOAD => {
-                if unset.contains(&a[2]) {
-                    found.insert(line.clone());
-                }
-                continue;
-            }
-            op::COMPOSITE_EXTRACT => &a[2..3],
+            op::LOAD | op::COMPOSITE_EXTRACT => &a[2..3],
             op::STORE => {
                 let own = matches!(
                     storages.get(&a[0]),
@@ -494,29 +485,48 @@ fn undefined_uses(words: &[u32], m: &Module) -> BTreeSet<String> {
     found
 }
 
-/// The variables of functions that are only loaded, and the pointers to parts of them.
-fn unset_variables(words: &[u32]) -> HashSet<u32> {
-    // The variable each pointer is into.
-    let mut variables: HashMap<u32, u32> = HashMap::new();
-    let mut set: HashSet<u32> = HashSet::new();
-    let mut in_function = false;
-    for (_, inst) in instructions(words) {
-        let a = inst.args;
-        match inst.op {
-            op::FUNCTION => in_function = true,
-            _ if !in_function => {}
-            op::VARIABLE if a.len() == 3 => {
-                variables.insert(a[1], a[1]);
+/// The variables of a module's functions, and what goes into them.
+#[derive(Default)]
+struct Variables {
+    /// The variable each pointer is into.
+    into: HashMap<u32, u32>,
+    /// Those stored to, with the value.
+    stores: Vec<(u32, u32)>,
+    /// Those something else may set, such as a call that takes their pointer.
+    lent: HashSet<u32>,
+}
+
+impl Variables {
+    fn of(words: &[u32]) -> Self {
+        let mut v = Self::default();
+        let mut in_function = false;
+        for (_, inst) in instructions(words) {
+            let a = inst.args;
+            match inst.op {
+                op::FUNCTION => in_function = true,
+                _ if !in_function => {}
+                op::VARIABLE if a.len() == 3 => {
+                    v.into.insert(a[1], a[1]);
+                }
+                op::ACCESS_CHAIN | op::IN_BOUNDS_ACCESS_CHAIN if v.into.contains_key(&a[2]) => {
+                    v.into.insert(a[1], v.into[&a[2]]);
+                }
+                op::STORE if v.into.contains_key(&a[0]) => v.stores.push((v.into[&a[0]], a[1])),
+                op::LOAD | op::LINE => {}
+                _ => v.lent.extend(a.iter().filter_map(|id| v.into.get(id))),
             }
-            op::ACCESS_CHAIN | op::IN_BOUNDS_ACCESS_CHAIN if variables.contains_key(&a[2]) => {
-                variables.insert(a[1], variables[&a[2]]);
-            }
-            op::LOAD | op::LINE => {}
-            _ => set.extend(a.iter().filter_map(|id| variables.get(id))),
         }
+        v
     }
-    variables.retain(|_, variable| !set.contains(variable));
-    variables.into_keys().collect()
+
+    /// The variables that hold something other than `none`, values nothing has set.
+    fn set(&self, none: &HashMap<u32, u32>) -> HashSet<u32> {
+        let stored = self.stores.iter().filter(|(_, v)| !none.contains_key(v));
+        stored
+            .map(|(at, _)| *at)
+            .chain(self.lent.iter().copied())
+            .collect()
+    }
 }
 
 /// The values of a module that nothing has set.
@@ -532,11 +542,13 @@ impl Undefined {
         let mut whole: HashMap<u32, u32> = HashMap::new();
         let mut members: HashMap<u32, HashSet<u32>> = HashMap::new();
         let mut makers: Vec<Inst<'_>> = Vec::new();
+        let variables = Variables::of(words);
         for (_, inst) in instructions(words) {
             match inst.op {
                 op::UNDEF => {
                     whole.insert(inst.args[1], inst.args[0]);
                 }
+                op::LOAD if variables.into.contains_key(&inst.args[2]) => makers.push(inst),
                 op::PHI
                 | op::COMPOSITE_CONSTRUCT
                 | op::CONSTANT_COMPOSITE
@@ -546,11 +558,13 @@ impl Undefined {
         }
         // A phi may take what a later instruction makes, so again until there are no more.
         let mut before = usize::MAX;
-        while before != whole.len() + members.len() && !whole.is_empty() {
+        while before != whole.len() + members.len() {
             before = whole.len() + members.len();
+            let set = variables.set(&whole);
             for inst in &makers {
                 let (ty, id, a) = (inst.args[0], inst.args[1], &inst.args[2..]);
                 let none = match inst.op {
+                    op::LOAD => !set.contains(&variables.into[&a[0]]),
                     op::PHI => {
                         let mut values = a.iter().step_by(2);
                         values.all(|v| *v == id || whole.contains_key(v))

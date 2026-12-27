@@ -485,7 +485,7 @@ fn assert_probe(g: &Frame, probe: &PixelProbe) {
     let [x, y] = probe.pixel;
     let i = (y * EXTENT[0] + x) as usize;
     let seen = (probe.gpu.word != 0).then(|| {
-        assert_eq!(probe.gpu.distance, g.depth[i], "{probe}");
+        assert_eq!(probe.gpu.depth, g.depth[i], "{probe}");
         [probe.gpu.copy + 1, probe.gpu.cluster + 1]
     });
     let inside = x < EXTENT[0] && y < EXTENT[1];
