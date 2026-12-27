@@ -9,7 +9,9 @@
 //! patches around the pool, under a ground that grows to cover them, so the producer holds far
 //! more caster area than the pool. A still camera averages its frames in a scene-referred hook.
 //!
-//! `dielectrics [--dive] [--turbid] [--sea N] [--still] [--reference] [--photons N]
+//! `--from under` and `--from above` look at the pool's floor from below its surface and from over it.
+//!
+//! `dielectrics [--dive] [--from under|above] [--turbid] [--sea N] [--still] [--reference] [--photons N]
 //! [--roughness R] [--frames N] [--headless] [--out file.png]`: `--reference` renders the
 //! accumulation reference at 64 bounces and 64 dielectric vertices, `--photons` sets the caustic
 //! photons each frame (0 turns them off) and `--roughness` the water's specular roughness, 0.02
@@ -84,7 +86,13 @@ fn main() {
 }
 
 /// The camera at time `t`: on its orbit around the pool, or bobbing through the water.
-fn camera(t: f64, still: bool, dive: bool) -> (Vec3, Vec3) {
+fn camera(t: f64, still: bool, dive: bool, from: Option<&str>) -> (Vec3, Vec3) {
+    match from {
+        Some("under") => return (Vec3::new(1.5, -0.5, 1.5), Vec3::new(-0.6, -0.85, -0.7)),
+        Some("above") => return (Vec3::new(1.2, 1.1, 2.2), Vec3::new(-0.1, -1.0, -0.1)),
+        Some(from) => panic!("--from {from}"),
+        None => {}
+    }
     if dive {
         let y = WATER_LEVEL + 0.45 * (t * 0.7).sin() as f32;
         return (
@@ -274,6 +282,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     let capture = options.headless || options.out.is_some();
     let still = options.headless || options.has("--still");
     let dive = options.has("--dive");
+    let from = options.value("--from");
     let average_frames = still && !dive;
     let lighting = if options.has("--reference") {
         ViewLighting {
@@ -319,10 +328,11 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             delta: (t - previous) as f32,
         };
         previous = t;
-        let (eye, target) = camera(t, still, dive);
+        let (eye, target) = camera(t, still, dive, from);
         // The pixels flip the eye's medium where the near plane crosses the surface.
         let lighting = ViewLighting {
-            camera_medium: (dive && eye.y < WATER_LEVEL).then_some(water),
+            camera_medium: ((dive || from == Some("under")) && eye.y < WATER_LEVEL)
+                .then_some(water),
             ..lighting
         };
 

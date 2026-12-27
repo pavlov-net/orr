@@ -51,7 +51,7 @@ pub static HOLD_TRIAL: [AtomicU32; 5] = [
     AtomicU32::new(0),
     AtomicU32::new(1),
     AtomicU32::new(240),
-    AtomicU32::new(32),
+    AtomicU32::new(16),
     AtomicU32::new(40),
 ];
 

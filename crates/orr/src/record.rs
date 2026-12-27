@@ -249,7 +249,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
         l.pixel_fraction = 1.0;
     }
     // Photons in every frame, and how the grid holds between shots where they are not.
-    let mut hold = [0, 1, 240, 32, 40];
+    let mut hold = [0, 1, 240, 16, 40];
     for (key, value) in &v.keys {
         let int = || -> u32 { value.parse().unwrap_or_else(|_| panic!("{key}={value}")) };
         match key.as_str() {
