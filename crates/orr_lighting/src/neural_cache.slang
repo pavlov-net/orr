@@ -545,10 +545,13 @@ uint packed_time(NeuralCacheGpu* c)
 }
 
 // `v` with one bounce's `light` more, for a voxel of hash `h` that holds at most `most`. Where the
-// light `fades`, what it held counts half after every 4 frames.
+// light `fades`, what it held counts half after every 4 frames, and with a `drift` below 0 everywhere
+// after every -`drift`.
 uint4 packed_more(NeuralCacheGpu* c, uint4 v, uint h, float3 light, float most, bool fades)
 {
-    float n = min((fades && (v.x & 0xff) != packed_time(c) ? 0.5 : 1.0) * asfloat(v.w) + 1.0, most);
+    uint past = (packed_time(c) - v.x) & 0xff;
+    float kept = c.drift < 0.0 ? exp2(4.0 * float(past) / c.drift) : fades && past != 0 ? 0.5 : 1.0;
+    float n = min(kept * asfloat(v.w) + 1.0, most);
     float held = asfloat(v.y);
     float l = luminance_rec2020(light);
     // A half can't hold smaller steps of the color.
@@ -611,6 +614,9 @@ uint4* packed_start(NeuralCacheGpu* c, uint2 pixel)
     return c.starts + pixel.y * TABLE_COLUMNS + pixel.x;
 }
 
+// Bounces a voxel holds before those after it tell of changes.
+static const float REGION_NEED = 16.0;
+
 // `table_add` for NEURAL_TABLE_PACKED.
 bool packed_add(NeuralCacheGpu* c, uint2 pixel, float3 gathered)
 {
@@ -620,7 +626,7 @@ bool packed_add(NeuralCacheGpu* c, uint2 pixel, float3 gathered)
         return false;
     store_coherent(start, uint4(0));
     bool hidden = (past.w & PACKED_HIDDEN) != 0;
-    float3 light = max(gathered, 0.0) / packed_scale(past.w) * c.step;
+    float3 light = max(gathered, 0.0) / packed_scale(past.w);
     if ((past.w & PACKED_TEACHES) == 0 || !all(isfinite(light)))
         return hidden;
     uint level = packed_level(c, past);
@@ -639,16 +645,19 @@ bool packed_add(NeuralCacheGpu* c, uint2 pixel, float3 gathered)
             float held = lerp(asfloat(v.y), asfloat(fine.y), a);
             float most = c.brightest * (region.ratio * max(asfloat(v.y), held) + region.more);
             light *= min(1.0, most / max(luminance_rec2020(light), 1e-9));
-            if (c.drift > 0.0)
+            // Only the finest voxel's own mean is what these places brought before: where a camera moves
+            // on to brighter ones, a wider voxel's differs from their light without any change of it.
+            if (c.drift > 0.0 && asfloat(fine.w) >= REGION_NEED)
             {
                 float l = luminance_rec2020(light);
+                float before = asfloat(fine.y);
                 float* now = (float*)region;
                 atomic_add_f32(now, l);
-                atomic_add_f32(now + 1, held);
-                atomic_add_f32(now + 2, (l - held) * (l - held));
+                atomic_add_f32(now + 1, before);
+                atomic_add_f32(now + 2, (l - before) * (l - before));
                 atomic_add_f32(now + 3, 1.0);
-                fades = region.fades != 0;
             }
+            fades = c.drift > 0.0 && region.fades != 0;
         }
         if (level == 0 && (holds || packed_free(c, v)))
         {
@@ -675,7 +684,7 @@ bool table_add(NeuralCacheGpu* c, uint2 pixel, float3 gathered)
         return false;
     store_coherent(at + 1, uint4(0));
     uint4 cells = load_coherent(at);
-    float3 light = max(gathered, 0.0) / float3(unpack_half2x16(past.x), unpack_half2x16(past.y).x) * c.step;
+    float3 light = max(gathered, 0.0) / float3(unpack_half2x16(past.x), unpack_half2x16(past.y).x);
     if (!all(isfinite(light)) || (past.w & NEURAL_SILENT) != 0)
         return (past.w & NEURAL_HIDDEN) != 0;
     if ((c.mode & NEURAL_TABLE_SPREAD) != 0)
@@ -720,6 +729,24 @@ void table_put(NeuralCacheGpu* c, uint at, float3 light, uint level)
 public bool neural_shadows(WorldCacheGpu* cache, bool update)
 {
     return cache != nullptr && cache.neural != nullptr && (cache.neural.mode & (update ? NEURAL_SHADOWS_UPDATES : NEURAL_SHADOWS)) != 0;
+}
+
+// Whether views' first vertices take two lights.
+public bool neural_seconds(WorldCacheGpu* cache)
+{
+    return cache != nullptr && cache.neural != nullptr && (cache.neural.mode & NEURAL_SECOND) != 0;
+}
+
+// Whether each is drawn from half of the candidates.
+public bool neural_halves(WorldCacheGpu* cache)
+{
+    return (cache.neural.mode & NEURAL_HALVES) != 0;
+}
+
+// The words of `pixel`'s second shadow job (`NeuralCacheGpu.seconds`).
+public uint4* neural_second(WorldCacheGpu* cache, uint2 pixel)
+{
+    return cache.neural.seconds + 3 * ((pixel.y % TABLE_ROWS) * TABLE_COLUMNS + pixel.x % TABLE_COLUMNS);
 }
 
 // Whether vertices resample their light candidates by it.

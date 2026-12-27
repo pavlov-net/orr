@@ -72,6 +72,10 @@ public static const uint PACKED_LIFE = 32;
 // To time its parts: lookups read nothing, or bounces add nothing.
 public static const uint NEURAL_TABLE_UNREAD = 1 << 17;
 public static const uint NEURAL_TABLE_UNTAUGHT = 1 << 18;
+// Views' paths take two of their first vertex's light candidates, each with a shadow ray.
+public static const uint NEURAL_SECOND = 1 << 19;
+// Each from half of the candidates.
+public static const uint NEURAL_HALVES = 1 << 20;
 // Voxel sizes a table's point adds to, one twice the last.
 public static const uint TABLE_LEVELS = 4;
 [Host] public static const uint TABLE_CELLS = 1 << 23;
@@ -146,7 +150,10 @@ public struct TableRegion
     // This frame's bounces: the sums of their light, of what the table held for them and of the square
     // of the difference, and how many.
     float4 now;
-    float4 late;                 // the same of the frames before, each counting less than the next
+    // The same of the frames before, each counting less than the next: over `drift_frames`, and over
+    // REGION_FAST.
+    float4 late;
+    float4 fast;
     float ratio;                 // what the table's light is multiplied by to be today's
     float more;                  // the light to add to that
     uint fades;                  // whether what its voxels hold is of the past
@@ -194,11 +201,15 @@ public struct NeuralCacheGpu
     float gloss_share;           // of their rays that are traced
     TableRegion* regions;        // TABLE_REGIONS
     // Deviations by which a region's bounces of late must differ from the table before lookups follow
-    // them; 0 to never.
+    // them; 0 to never. Below 0, frames after which all that voxels hold counts half.
     float drift;
     float drift_frames;          // until a bounce counts half among those of late
     uint frame;
     uint hides;                  // whether one in 16 of the paths it answers for goes on to train on
-    float step;                  // what the light of a bounce is multiplied by, to try the lights changing
+    float step;                  // what `change` multiplies the table's light by
     float known;                 // bounces the largest voxel must hold for the table to answer
+    // Per pixel of a view the shadow job of NEURAL_SECOND in three words: where it starts, and red; its
+    // target, and green; `frame` + 1 with whether the target is a direction in the top bit, 0 once
+    // traced, its light and blue.
+    uint4* seconds;
 }
