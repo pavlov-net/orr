@@ -111,12 +111,19 @@ public static const float LAYER_DEPTH_SLACK = 1e-3;
 // row is full, so a workgroup checks `grid_index` against the count of what it reads.
 static const uint GRID_X = 65535;
 
-/// The indirect dispatch arguments, at `args`, of a grid of `n` workgroups in rows of the
-/// largest width Vulkan allows; workgroups past `n` check `grid_index`.
+/// The width and height of a grid of `n` workgroups in rows of the largest width Vulkan allows;
+/// workgroups past `n` check `grid_index`.
+public uint2 grid_size(uint n)
+{
+    return uint2(min(n, GRID_X), (n + GRID_X - 1) / GRID_X);
+}
+
+/// The indirect dispatch arguments, at `args`, of a grid of `n` workgroups (`grid_size`).
 public void write_grid(uint* args, uint n)
 {
-    args[0] = min(n, GRID_X);
-    args[1] = (n + GRID_X - 1) / GRID_X;
+    uint2 size = grid_size(n);
+    args[0] = size.x;
+    args[1] = size.y;
     args[2] = 1;
 }
 
@@ -669,7 +676,7 @@ DrawnTriangle drawn_triangle<D : IDrawn>(SceneRoot* s, ViewConstants* v, Visible
     i.primitive = triangle;
     i.scene = s;
     i.view = v;
-    i.data = m.data != 0 ? m.data : s.surface_data;
+    i.data = consumer_data(s, m);
     return D.triangle(i);
 }
 
@@ -1003,7 +1010,7 @@ public PrimaryHit primary_hit<D : IDrawn>(SceneRoot* s, ViewConstants* v, Visibl
     i.view_direction = d;
     i.scene = s;
     i.view = v;
-    i.data = m.data != 0 ? m.data : s.surface_data;
+    i.data = consumer_data(s, m);
     hit.input = i;
     return hit;
 }

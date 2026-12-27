@@ -216,14 +216,40 @@ const DISPLACEMENT: Switch = Switch {
     id: "i.displacement",
     default: "TextureDisplacement",
     linked: "IDisplacement",
-    methods: &[Method {
-        decl: "float3 displace(DisplacementInput i)",
-        name: "displace",
-        args: "i",
-        optional: false,
-        declares: 0,
-        forward: true,
-    }],
+    methods: &[
+        Method {
+            decl: "float3 displace(DisplacementInput i)",
+            name: "displace",
+            args: "i",
+            optional: false,
+            declares: 0,
+            forward: true,
+        },
+        Method {
+            decl: "float longest_segment(SegmentInput i)",
+            name: "longest_segment",
+            args: "i",
+            optional: true,
+            declares: 0,
+            forward: true,
+        },
+        Method {
+            decl: "DisplacedPoint displaced_point(DisplacementInput i)",
+            name: "displaced_point",
+            args: "i",
+            optional: true,
+            declares: 0,
+            forward: true,
+        },
+        Method {
+            decl: "bool displaced_sphere(SegmentInput i, inout float3 center, inout float radius)",
+            name: "displaced_sphere",
+            args: "i, center, radius",
+            optional: true,
+            declares: 0,
+            forward: true,
+        },
+    ],
     with: &[],
     wrap: None,
     narrowed: None,
@@ -804,8 +830,16 @@ unsafe fn signature(api: &sys::SlangLib, f: *mut sys::SlangReflectionFunction) -
     use sys::SlangModifierID as M;
     // SAFETY: the caller's.
     unsafe {
-        let ret =
-            model::text(api.spReflectionType_GetName(api.spReflectionFunction_GetResultType(f)));
+        // A vector's own name says neither its scalar nor its length.
+        let named = |ty| {
+            let name = |ty| model::text(api.spReflectionType_GetName(ty));
+            if api.spReflectionType_GetKind(ty) != sys::SlangTypeKind::SLANG_TYPE_KIND_VECTOR {
+                return name(ty);
+            }
+            let scalar = name(api.spReflectionType_GetElementType(ty));
+            format!("{scalar}{}", api.spReflectionType_GetElementCount(ty))
+        };
+        let ret = named(api.spReflectionFunction_GetResultType(f));
         let name = model::text(api.spReflectionFunction_GetName(f));
         let params: Vec<String> = (0..api.spReflectionFunction_GetParameterCount(f))
             .map(|k| {
@@ -823,9 +857,7 @@ unsafe fn signature(api: &sys::SlangLib, f: *mut sys::SlangReflectionFunction) -
                 } else {
                     ""
                 };
-                let ty =
-                    model::text(api.spReflectionType_GetName(api.spReflectionVariable_GetType(p)));
-                format!("{modifier}{ty}")
+                format!("{modifier}{}", named(api.spReflectionVariable_GetType(p)))
             })
             .collect();
         format!("{ret} {name}({})", params.join(", "))

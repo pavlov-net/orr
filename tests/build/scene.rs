@@ -1,8 +1,8 @@
 //! The scene area's kernels against orr_scene's shader root, `hot/`, which the hot reload
 //! test edits a copy of, and orr_scene's and the area's kernels with the
 //! surfaces of `surfaces/` linked: the parallax card as surface 1, the context probe as 2, the
-//! steady surface as 3, the producer words as 4, the ripple and cliffs displacements as 1 and
-//! 2, and the drawn blades' geometry as drawn 1.
+//! steady surface as 3, the producer words as 4, the ripple, cliffs and lifted displacements as
+//! 1, 2 and 3, and the drawn blades' geometry as drawn 1.
 
 use std::path::Path;
 
@@ -36,6 +36,7 @@ pub(crate) fn build(dir: &Path, out: &Path) -> Result<(), Error> {
         .link(LinkPoint::Surface, "words", "words", "Words")
         .link(LinkPoint::Displacement, "ripple", "ripple", "Ripple")
         .link(LinkPoint::Displacement, "cliffs", "cliffs", "Cliffs")
+        .link(LinkPoint::Displacement, "lifted", "lifted", "Lifted")
         .link(LinkPoint::Drawn, "blades", "drawn_blades", "DrawnBlades")
         .compile()?;
     Ok(())

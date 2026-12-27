@@ -221,9 +221,11 @@ pub struct ProducerDesc<'a> {
     /// [`max_patch_vertices`](ProducerDesc::max_patch_vertices) vertices, and orr's
     /// tessellator dices their triangles once per frame into the clusters raster and ray
     /// tracing draw: [`max_clusters`](ProducerDesc::max_clusters) and
-    /// [`max_vertices`](ProducerDesc::max_vertices) bound those. A patch cluster's triangles
-    /// whose edges all take a few segments dice whole, as many as fit, into one cluster of their
-    /// own, built directly, so rays keep room for one such cluster per patch cluster. Patch topologies index
+    /// [`max_vertices`](ProducerDesc::max_vertices) bound those, each with at most
+    /// [`tessellation::MAX_VERTICES`](crate::tessellation::MAX_VERTICES) vertices, but for one kind:
+    /// a patch cluster's triangles whose edges all take a few segments dice whole, as many as fit,
+    /// into one cluster of their own, built directly, so rays keep room for one such cluster per
+    /// patch cluster. Patch topologies index
     /// the patch batch; they build no templates. Patch triangles that share an edge, in one
     /// cluster or two, give its end points the same position bits, and the same `previous`
     /// bits where the batch keeps them: each edge's factor reads both, and ends that differ

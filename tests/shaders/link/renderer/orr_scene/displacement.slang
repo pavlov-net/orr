@@ -9,9 +9,35 @@ public struct DisplacementInput
     uint material;
 }
 
+public struct DisplacedPoint
+{
+    float3 offset;
+    float3 normal;
+}
+
+public struct SegmentInput
+{
+    uint displacement;
+    float error;
+}
+
 public interface IDisplacement
 {
     static float3 displace(DisplacementInput i);
+    static float longest_segment(SegmentInput i)
+    {
+        return i.error;
+    }
+    static DisplacedPoint displaced_point(DisplacementInput i)
+    {
+        DisplacedPoint p = DisplacedPoint();
+        p.offset = displace(i);
+        return p;
+    }
+    static bool displaced_sphere(SegmentInput i, inout float3 center, inout float radius)
+    {
+        return false;
+    }
 }
 
 public struct TextureDisplacement : IDisplacement

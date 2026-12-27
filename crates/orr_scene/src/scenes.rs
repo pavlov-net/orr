@@ -2084,6 +2084,12 @@ impl Scenes {
 }
 
 impl Core {
+    /// The list with the work recorded so far was submitted in frame `frame`.
+    fn submitted(&mut self, frame: u64) {
+        self.mounts.submitted(frame);
+        self.patterns.submitted();
+    }
+
     fn next_seq(&self) -> u64 {
         self.seq.fetch_add(1, Ordering::Relaxed)
     }
@@ -3408,7 +3414,7 @@ impl<'a> Frame<'a> {
         let render = self.device.queue(QueueKind::Render).expect("render queue");
         let list = self.list.take().expect("frame list");
         self.submits.push(render.submit(vec![list], &self.loading)?);
-        self.core.mounts.submitted(self.id);
+        self.core.submitted(self.id);
         self.list = Some(frame_list(render, self.core.exact_timing)?);
         self.after_output = Some(previous);
         Ok(())
@@ -3429,7 +3435,7 @@ impl<'a> Frame<'a> {
         // The last render that used this one's copies of the shared targets.
         waits.extend(self.core.outputs[1]);
         self.submits.push(render.submit(vec![list], &waits)?);
-        self.core.mounts.submitted(self.id);
+        self.core.submitted(self.id);
         self.list = Some(frame_list(render, self.core.exact_timing)?);
         self.exclusive = true;
         Ok(())
@@ -4060,7 +4066,7 @@ impl<'a> Frame<'a> {
         waits.extend(self.after_output);
         let mut points = std::mem::take(&mut self.submits);
         points.push(render.submit(vec![list], &waits)?);
-        self.core.mounts.submitted(self.id);
+        self.core.submitted(self.id);
         if let Some(output) = self.output.take() {
             let compute = self
                 .device

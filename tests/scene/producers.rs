@@ -1327,7 +1327,7 @@ impl Plane {
     ) -> ProducerDesc<'a> {
         ProducerDesc {
             max_clusters,
-            max_vertices: 78 * max_clusters,
+            max_vertices: tessellation::MAX_VERTICES * max_clusters,
             update: ProducerUpdate::Static,
             tessellated: true,
             max_patch_clusters: self.mesh.clusters.len() as u32,
@@ -1570,8 +1570,8 @@ fn batch_triangles(k: &ProducerClusterGpu, r: &GeneratedClusterGpu) -> Vec<(u32,
         .collect()
 }
 
-/// The edge counts of the patterns that dice `g`'s clusters, a batch's patch triangles each.
-fn diced_counts(g: &Generated) -> HashSet<[u32; 3]> {
+/// The counts of the patterns that dice `g`'s clusters, a batch's patch triangles each.
+fn diced_counts(g: &Generated) -> HashSet<[u32; 4]> {
     assert_eq!(g.records.len(), g.clusters.len(), "dicing records");
     let pattern = |q| tessellation::factor_pattern(q).counts;
     g.clusters
@@ -1965,27 +1965,91 @@ fn unordered(u: u32) -> f32 {
     })
 }
 
+/// A tessellated entry's rate goes by the frames that ask for the most of the room its patches leave.
+/// No frame leaves anything out, the first one neither, and while all fits the rate changes too
+/// little from frame to frame to see.
 #[test]
-fn tessellation_steps_its_rate_down_near_capacity_and_back_up_with_room() {
+fn tessellation_steers_its_rate_by_the_frames_that_ask_for_the_most() {
+    let (eye, target) = (Vec3::new(0.0, 0.6, 0.2), Vec3::new(0.0, 0.0, -3.0));
+    let far = Vec3::new(0.0, 60.0, 40.0);
+    let rate = |plane: &mut Plane, desc: Option<&ProducerDesc<'_>>, focus| {
+        plane.frame(desc, eye, target, focus);
+        let stats = plane.stats();
+        assert_eq!(stats.dice_dropped + stats.split_dropped, 0, "{stats:?}");
+        stats.lowest_rate_scale
+    };
+
     let mut plane = Plane::new(2.0);
     let materials = [plane.material];
     let desc = plane.desc(&materials, 0, 512);
+    let first = rate(&mut plane, Some(&desc), eye);
+    assert!(first < 0.9, "rate scale {first}");
+    // The focus comes near for one frame in 40, and the frames between have room to spare.
+    let rates = Vec::from_fn(240, |i| {
+        rate(&mut plane, None, if i % 40 == 39 { eye } else { far })
+    });
+    for (i, w) in rates.windows(2).enumerate() {
+        let step = w[1] / w[0];
+        assert!((step - 1.0).abs() < 0.011, "frame {i}: a step of {step}");
+    }
+    let settled = &rates[160..];
+    let (lo, hi) = settled
+        .iter()
+        .fold((f32::MAX, 0.0f32), |(lo, hi), &r| (lo.min(r), hi.max(r)));
+    assert!(hi < 0.95 && hi < 1.05 * lo, "rate scales {lo} to {hi}");
+    // It climbs back once no frame asks for much any more.
+    let last = Vec::from_fn(300, |_| rate(&mut plane, None, far));
+    assert_eq!(last[299], 1.0, "rate scale after recovering");
+
+    // Patches that take nearly all the entry has, but ask for nothing more, keep the full rate.
+    let mut plane = Plane::new(2.0);
+    let materials = [plane.material];
+    let desc = plane.desc(&materials, 0, plane.mesh.clusters.len() as u32 + 1);
+    let rates = Vec::from_fn(20, |i| rate(&mut plane, (i == 0).then_some(&desc), far));
+    assert_eq!(rates, [1.0; 20], "rate scales of a nearly full entry");
+    assert_clean();
+}
+
+/// No frame leaves out any of what the patches are cut into, though it asks for far more than fits,
+/// grows otherwise than with the square of the rate or has no room beside the patches at all, and
+/// the rate of a still view never jumps.
+#[test]
+fn tessellation_leaves_nothing_out_whatever_its_patches_ask_for() {
     let (eye, target) = (Vec3::new(0.0, 0.6, 0.2), Vec3::new(0.0, 0.0, -3.0));
-    plane.frame(Some(&desc), eye, target, eye);
-    let mut lowest = 1.0f32;
-    for _ in 0..12 {
-        plane.frame(None, eye, target, eye);
-        lowest = lowest.min(plane.stats().lowest_rate_scale);
+    let rates = |capacity: u32, user_tag: u32, foci: &mut dyn Iterator<Item = Vec3>| {
+        let mut plane = Plane::new(2.0);
+        let materials = [plane.material];
+        let desc = ProducerDesc {
+            user_tag,
+            ..plane.desc(&materials, LIFTED * u8::from(user_tag != 0), capacity)
+        };
+        let mut first = Some(&desc);
+        let mut rates = Vec::new();
+        for focus in foci {
+            plane.frame(first.take(), eye, target, focus);
+            let stats = plane.stats();
+            assert_eq!(stats.dice_dropped + stats.split_dropped, 0, "{stats:?}");
+            rates.push(stats.lowest_rate_scale);
+        }
+        rates
+    };
+    let above = |height: f32| Vec3::new(0.0, height, -3.0);
+
+    // The focus comes down on an entry with room for its patches alone.
+    let patches = PatchMesh::new(SEAM_UV).clusters.len() as u32;
+    rates(patches, 0, &mut (0..60).map(|i| above(60.0 - i as f32)));
+
+    // What a curved surface asks for grows with the rate itself.
+    let curved = rates(2 * patches, 1, &mut std::iter::repeat_n(eye, 8));
+    assert!(curved[7] > 0.0, "rate scales {curved:?}");
+
+    // All patches come to need clusters of their own at about one rate, below which they need none.
+    let still = rates(2 * patches, 0, &mut std::iter::repeat_n(above(15.0), 300));
+    assert!(still[299] > 0.0 && still[299] < 1.0, "{}", still[299]);
+    for (i, w) in still.windows(2).enumerate() {
+        let step = w[1] / w[0];
+        assert!((step - 1.0).abs() < 0.011, "frame {i}: a step of {step}");
     }
-    assert!(lowest < 0.9, "rate scale {lowest}");
-    // Far away the plane takes little room, and the rate climbs back.
-    let far = Vec3::new(0.0, 60.0, 40.0);
-    let mut last = 0.0;
-    for _ in 0..30 {
-        plane.frame(None, eye, target, far);
-        last = plane.stats().lowest_rate_scale;
-    }
-    assert_eq!(last, 1.0, "rate scale after recovering");
     assert_clean();
 }
 
@@ -2226,7 +2290,7 @@ const ISOLATED: usize = 16;
 /// rippled plane, and the pattern counts of the first and the last frame. The plane has no
 /// seam: where a seam's sides displace differently, the weld closes it with a wall whose
 /// width follows the pattern beside it, which jumps as counts change.
-fn rate_sweep(steps: u32) -> (f32, [HashSet<[u32; 3]>; 2]) {
+fn rate_sweep(steps: u32) -> (f32, [HashSet<[u32; 4]>; 2]) {
     let (eye, target) = (Vec3::new(0.2, 1.4, 0.6), Vec3::new(0.0, 0.0, -3.0));
     let focus = |i: u32| eye + Vec3::Y * (2.0 * i as f32 / steps as f32);
     let mut plane = Plane::build(
@@ -2280,6 +2344,42 @@ fn rates_moving_through_count_changes_move_the_displaced_surface_without_steps()
         fine < 0.4 * coarse,
         "largest step {fine} m in 24 steps against {coarse} m in 6"
     );
+    assert_clean();
+}
+
+/// Displacement id of `surfaces/lifted.slang` in the suite's linked kernels.
+const LIFTED: u8 = 3;
+
+/// Segments are as long as the displacement says, also on edges that the screen asks for less than
+/// one of, vertices take its normals, and what it lifts out of the entry's reach is seen there.
+#[test]
+fn a_displacement_sets_its_segments_normals_and_bounds() {
+    let mut plane = Plane::new(2.0);
+    let materials = [plane.material];
+    let desc = plane.desc(&materials, LIFTED, 8192);
+    // The whole lifted plane is in view, in front of where it was.
+    let (eye, target) = (Vec3::new(0.0, 8.0, 2.5), Vec3::new(0.0, 2.5, -3.0));
+    let far = Vec3::new(0.0, 60.0, 40.0);
+    plane.frame(Some(&desc), eye, target, far);
+    for _ in 0..2 {
+        plane.frame(None, eye, target, far);
+    }
+    let view = plane.frame(None, eye, target, far);
+    let g = generated(&view, entry(&plane.scenes, plane.scene, PLANE));
+    let stats = plane.stats();
+    assert_eq!(stats.unseen_edges, 0, "{stats:?}");
+    assert_eq!(g.clusters.len(), 48, "a cluster for each patch triangle");
+    for [a, b, c, _] in diced_counts(&g) {
+        // Sides of 1 m, and the diagonal between them.
+        let mut edges = [a, b, c];
+        edges.sort_unstable();
+        assert_eq!(edges, [5, 5, 7]);
+    }
+    for (p, a) in g.positions.iter().zip(&g.attrs) {
+        assert_eq!(p.y, 3.0);
+        let n = Vec3::from(orr_pack::mesh::oct_decode(a[0]));
+        assert!(n.dot(Vec3::new(0.6, 0.8, 0.0)) > 0.9999, "normal {n}");
+    }
     assert_clean();
 }
 
@@ -3452,7 +3552,7 @@ fn a_cage_displaces_through_the_stretch_its_cook_baked_into_it() {
                 model,
                 transform: (group, 0),
                 max_clusters: 16_384,
-                max_vertices: 16_384 * 78,
+                max_vertices: 16_384 * tessellation::MAX_VERTICES,
                 displacement_reach: RAISED,
                 ..SubdDesc::default()
             };
@@ -3509,7 +3609,7 @@ fn a_subdivision_copy_ends_with_its_pack() {
                 model,
                 transform: (group, 0),
                 max_clusters: 8192,
-                max_vertices: 8192 * 78,
+                max_vertices: 8192 * tessellation::MAX_VERTICES,
                 ..SubdDesc::default()
             };
             w.set_subd(SMOOTH, Some(&desc)).unwrap();
@@ -3552,7 +3652,7 @@ fn cage_from_above(
                 materials,
                 transform: (group, 0),
                 max_clusters: 16_384,
-                max_vertices: 16_384 * 78,
+                max_vertices: 16_384 * tessellation::MAX_VERTICES,
                 ..SubdDesc::default()
             };
             w.set_subd(SMOOTH, Some(&desc)).unwrap();
@@ -3619,7 +3719,7 @@ fn subdivision_cages_dice_closed_at_mixed_rates_on_their_limit_surface_in_raster
         model,
         transform: (group, index),
         max_clusters: 16_384,
-        max_vertices: 16_384 * 78,
+        max_vertices: 16_384 * tessellation::MAX_VERTICES,
         displacement,
         displacement_reach: if displacement == 0 { 0.0 } else { 0.05 },
         ..SubdDesc::default()
@@ -3819,7 +3919,7 @@ fn a_cage_carries_its_colors_across_a_crease_and_a_seam_to_what_the_raster_shows
                 model,
                 transform: (group, 0),
                 max_clusters: 16_384,
-                max_vertices: 16_384 * 78,
+                max_vertices: 16_384 * tessellation::MAX_VERTICES,
                 ..SubdDesc::default()
             };
             w.set_subd(SMOOTH, Some(&desc)).unwrap();
@@ -3966,7 +4066,7 @@ fn every_section_of_a_model_past_256_gives_its_hits_its_material() {
                 model: cage,
                 transform: (group, 0),
                 max_clusters: 16_384,
-                max_vertices: 16_384 * 78,
+                max_vertices: 16_384 * tessellation::MAX_VERTICES,
                 ..SubdDesc::default()
             };
             w.set_subd(SMOOTH, Some(&desc)).unwrap();
@@ -4047,7 +4147,7 @@ fn a_skinned_cage_poses_before_it_dices_and_moves_from_last_frames_pose() {
                 transform: (ids.0, 0),
                 palette: Some((ids.1, 0)),
                 max_clusters: 8192,
-                max_vertices: 8192 * 78,
+                max_vertices: 8192 * tessellation::MAX_VERTICES,
                 ..SubdDesc::default()
             };
             w.set_subd(SMOOTH, Some(&desc)).unwrap();
