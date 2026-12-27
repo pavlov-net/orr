@@ -61,6 +61,12 @@ public static const uint NEURAL_SHADOWS_PICK = 1 << 15;
 // The rays a place holds for a light before their word is taken, and before it halves them.
 public static const uint SHADOW_NEED = 32;
 public static const uint SHADOW_MOST = 512;
+// It holds only the light from past `NeuralCacheGpu.near` edges of a voxel. Every bounce's ray is
+// traced, and the path ends in the table where it meets nothing nearer.
+public static const uint NEURAL_TABLE_FAR = 1 << 9;
+// The table keeps each voxel's key, mean and count together, and a bounce adds to two of the voxel
+// sizes: no NEURAL_TABLE_SPREAD or NEURAL_TABLE_FAR, and always NEURAL_TABLE_BLEND.
+public static const uint NEURAL_TABLE_PACKED = 1 << 16;
 // Voxel sizes a table's point adds to, one twice the last.
 public static const uint TABLE_LEVELS = 4;
 [Host] public static const uint TABLE_CELLS = 1 << 23;
