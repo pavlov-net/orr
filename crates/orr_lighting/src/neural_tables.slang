@@ -74,6 +74,8 @@ public static const uint NEURAL_TABLE_UNREAD = 1 << 17;
 public static const uint NEURAL_TABLE_UNTAUGHT = 1 << 18;
 // Views' paths take two of their first vertex's light candidates, each with a shadow ray.
 public static const uint NEURAL_SECOND = 1 << 19;
+// Each from half of the candidates.
+public static const uint NEURAL_HALVES = 1 << 20;
 // Voxel sizes a table's point adds to, one twice the last.
 public static const uint TABLE_LEVELS = 4;
 [Host] public static const uint TABLE_CELLS = 1 << 23;

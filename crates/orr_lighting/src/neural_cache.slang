@@ -729,6 +729,12 @@ public bool neural_seconds(WorldCacheGpu* cache)
     return cache != nullptr && cache.neural != nullptr && (cache.neural.mode & NEURAL_SECOND) != 0;
 }
 
+// Whether each is drawn from half of the candidates.
+public bool neural_halves(WorldCacheGpu* cache)
+{
+    return (cache.neural.mode & NEURAL_HALVES) != 0;
+}
+
 // The words of `pixel`'s second shadow job (`NeuralCacheGpu.seconds`).
 public uint4* neural_second(WorldCacheGpu* cache, uint2 pixel)
 {
