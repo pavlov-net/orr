@@ -241,6 +241,21 @@ uint4 table_cells(NeuralCacheGpu* c, WorldCacheGpu* cache, SceneRoot* s, float3 
 
 float3 table_light(NeuralCacheGpu* c, uint4 cells)
 {
+    if ((c.mode & NEURAL_TABLE_BLEND) != 0)
+    {
+        // Each size's mean as if it held TABLE_NEED bounces more of the next larger one's.
+        float3 mean = float3(0.0);
+        float held = 0.0;
+        for (int l = int(TABLE_LEVELS) - 1; l >= 0; l--)
+        {
+            float4 v = c.table[cells[l]];
+            if (!(v.w > 0.0))
+                continue;
+            mean = (v.xyz + held * mean) / (v.w + held);
+            held = TABLE_NEED;
+        }
+        return max(mean, 0.0);
+    }
     float4 best = float4(0.0);
     for (uint l = 0; l < TABLE_LEVELS && best.w < TABLE_NEED; l++)
     {
@@ -273,6 +288,11 @@ bool table_add(NeuralCacheGpu* c, uint2 pixel, float3 gathered)
     float3 light = max(gathered, 0.0) / float3(unpack_half2x16(past.x), unpack_half2x16(past.y).x);
     if (!all(isfinite(light)))
         return past.w != 0;
+    if ((c.mode & NEURAL_TABLE_CLAMP) != 0 && c.table[cells[TABLE_LEVELS - 1]].w >= TABLE_NEED)
+    {
+        float most = TABLE_BRIGHTEST * luminance_rec2020(table_light(c, cells));
+        light *= min(1.0, most / max(luminance_rec2020(light), 1e-9));
+    }
     [ForceUnroll]
     for (uint l = 0; l < TABLE_LEVELS; l++)
     {

@@ -33,6 +33,11 @@ public static const uint NEURAL_GUIDE = 1 << 5;
 // A table of means by place takes the part of the network in NEURAL_BOUNCE, for comparison: every
 // diffuse bounce adds to it.
 public static const uint NEURAL_TABLE = 1 << 6;
+// Its lookups blend all the voxel sizes by how many bounces each holds.
+public static const uint NEURAL_TABLE_BLEND = 1 << 7;
+// A bounce adds at most TABLE_BRIGHTEST times what the table holds there.
+public static const uint NEURAL_TABLE_CLAMP = 1 << 8;
+public static const float TABLE_BRIGHTEST = 10.0;
 // Voxel sizes a table's point adds to, one twice the last.
 public static const uint TABLE_LEVELS = 4;
 [Host] public static const uint TABLE_CELLS = 1 << 21;
