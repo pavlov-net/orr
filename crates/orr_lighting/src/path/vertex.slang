@@ -1727,9 +1727,13 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     // candidates, whose loop would hold it.
     Sampler ahead = rng;
     rng.dimension += 2;
+    // Experiment: of two launches a frame the first alone takes the first vertex's light, twice.
+    bool once = FIRST == 1 && first && !LAYER && from_view(r) && !path_reference(r) && neural_once(r.cache);
     // Experiment: the vertex takes two of its candidates, but where a light may come through glass.
     bool seconds = FIRST == 1 && first && !LAYER && !photon && !bent && given == nullptr && !may2(MAY2_COATED_EMITTERS) && from_view(r) && !path_reference(r) && neural_seconds(r.cache) && !(tracks_may() && path_tracks(r));
-    LightPick k = resample_light<true>(r, b, g.position, nee_normal, pixel, candidates, estimates, run, mode.one_technique, local, rng, given, seconds);
+    LightPick k = resample_light<true>(r, b, g.position, nee_normal, pixel, candidates, estimates && !(once && (r.light_flags >> 24) != 0), run, mode.one_technique, local, rng, given, seconds);
+    if (once)
+        k.weight *= 2.0;
     // The last lane of the scatter's draw says whether a chain vertex's path goes on by its diffuse
     // lobes or as a chain.
     float4 u = ahead.next4();

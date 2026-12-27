@@ -81,6 +81,8 @@ public static const uint NEURAL_HALVES = 1 << 20;
 // A view's light candidates count `NeuralCacheGpu.unreached` as much where their light reached none of
 // their tile's vertices in the last frame.
 public static const uint NEURAL_HINTS = 1 << 22;
+// Of two launches a frame of a view's paths the first alone takes the first vertices' light, twice.
+public static const uint NEURAL_ONCE = 1 << 23;
 // Neighboring pixels of a view share their samples' sequence.
 public static const uint NEURAL_SHARE = 1 << 21;
 // Voxel sizes a table's point adds to, one twice the last.
