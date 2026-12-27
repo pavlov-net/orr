@@ -271,50 +271,8 @@ uint table_cell(SceneRoot* s, float3 p, int k, uint kind)
     return pcg(v.x ^ pcg(v.y ^ pcg(v.z ^ pcg(8 * uint(k + 64) + kind)))) % TABLE_CELLS;
 }
 
-public bool neural_learns_diffuse(WorldCacheGpu* cache)
-{
-    return neural_bounces(cache) || neural_guides(cache);
-}
-
-// Whether the network answers for the rays of a view's first vertex along a lobe of `roughness`.
-public bool neural_glosses(WorldCacheGpu* cache, float roughness)
-{
-    return cache != nullptr && cache.neural != nullptr && (cache.neural.mode & NEURAL_GLOSS) != 0 && roughness >= cache.neural.gloss;
-}
-
-// The light a reflection's ray brings the surface at `p` on average, nits.
-public float3 neural_gloss_light(WorldCacheGpu* cache, SceneRoot* s, float3 p, float3 normal, float3 view, float roughness, float4 u)
-{
-    NeuralQuery q;
-    neural_entries(cache.neural, cache, s, p, u, q.entry, 3);
-    q.fix = neural_fix_cells(cache.neural, cache, s, p, normal, u, 3);
-    q.normal = normal;
-    q.view = view;
-    q.albedo = float3(1.0);
-    q.roughness = roughness;
-    q.specular = 1.0;
-    return neural_light(cache.neural, q);
-}
-
-// Leaves a view's first vertex for training, whose reflection's ray goes on at `throughput`: whether
-// it was taken.
-public bool neural_gloss_start(WorldCacheGpu* cache, SceneRoot* s, uint2 pixel, uint frame, float3 p, float3 normal, float3 view, float roughness, float3 throughput, bool hidden)
-{
-    uint at;
-    if (any(throughput < 1e-4) || (hidden && !neural_hidden_pixel(pixel, frame)) || !neural_bounce_word(pixel, at))
-        return false;
-    NeuralCacheGpu* c = cache.neural;
-    uint slot = neural_offer(c, cache, s, p, oct_encode_snorm16(normal), oct_encode_snorm16(view), pack_rgb9e5(float3(1.0)), pack_half2x16(float2(roughness, 1.0)), pcg3d(uint3(pixel, frame)).y, 3);
-    if (slot == 0xffffffff)
-        return false;
-    c.samples[slot].light = throughput;
-    uint old;
-    InterlockedExchange(c.bounces[at], (hidden ? NEURAL_HIDDEN : 0) | (slot + 1), old);
-    return true;
-}
-
-// The table's cells for a surface at `p`, whose voxel corners `u` draws, and in `wide` that of the
-// light above TABLE_BRIGHTEST.
+// The table's cells for a surface at `p`, whose voxel corners `u` draws, and in `wide` the first of
+// the two cells of the voxel for light above `NeuralCacheGpu.brightest`.
 uint4 table_cells(NeuralCacheGpu* c, WorldCacheGpu* cache, SceneRoot* s, float3 p, float3 normal, float4 u, out uint wide)
 {
     float level = log2(max(nearest_focus(s, p, cache.focus) / c.lod_scale, 1.0));
@@ -329,8 +287,8 @@ uint4 table_cells(NeuralCacheGpu* c, WorldCacheGpu* cache, SceneRoot* s, float3 
         int k = finest + int(l);
         cells[l] = table_cell(s, p + (u.xyz - 0.5) * exp2(float(k)), k, side);
     }
-    int k = finest + int(TABLE_WIDE);
-    wide = table_cell(s, p + (u.xyz - 0.5) * exp2(float(k)), k, 1024 + side);
+    int k = finest + int(c.wide);
+    wide = table_cell(s, p + (u.xyz - 0.5) * exp2(float(k)), k, 1024 + side) & ~1u;
     return cells;
 }
 
@@ -382,10 +340,11 @@ void table_add(NeuralCacheGpu* c, uint2 pixel, float3 gathered)
         float3 all = light;
         if (c.table[cells[TABLE_LEVELS - 1]].w >= TABLE_NEED)
         {
-            float most = TABLE_BRIGHTEST * luminance_rec2020(table_light(c, cells));
+            float most = c.brightest * luminance_rec2020(table_light(c, cells));
             light *= min(1.0, most / max(luminance_rec2020(light), 1e-9));
         }
-        table_put(c, past.z - 1, all - light, TABLE_WIDE);
+        table_put(c, past.z - 1, light, c.wide);
+        table_put(c, past.z, all - light, c.wide);
     }
     [ForceUnroll]
     for (uint l = 0; l < TABLE_LEVELS; l++)
@@ -417,8 +376,8 @@ public float3 neural_incoming(WorldCacheGpu* cache, SceneRoot* s, float3 p, floa
         float3 light = table_light(cache.neural, cells);
         if ((cache.neural.mode & NEURAL_TABLE_SPREAD) != 0)
         {
-            float4 v = cache.neural.table[wide];
-            light += v.w > 0.0 ? max(v.xyz / v.w, 0.0) : float3(0.0);
+            float held = luminance_rec2020(cache.neural.table[wide].xyz);
+            light += luminance_rec2020(light) / max(held, 1e-9) * max(cache.neural.table[wide + 1].xyz, 0.0);
         }
         return light;
     }
