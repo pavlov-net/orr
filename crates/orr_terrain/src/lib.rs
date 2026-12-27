@@ -12,7 +12,7 @@ mod shaders {
 
 /// The records the kernels read, as this crate's Slang lays them out.
 ///
-/// [`Field`](gpu::Field) is a frame's grass: what [`Grass::write`](grass::Grass::write) returns
+/// `Field` is a frame's grass: what [`Grass::write`](grass::Grass::write) returns
 /// and the linked geometry takes as its consumer data.
 pub mod gpu {
     pub use crate::shaders::types::*;
