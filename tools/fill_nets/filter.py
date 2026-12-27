@@ -38,6 +38,7 @@ class Net(nn.Module):
             self.layers[-1].weight *= 0.01
 
     def forward(self, x):
+        x = F.pad(x, (0, self.sizes[0] - x.shape[-1]))
         for layer in self.layers[:-1]:
             x = F.relu(layer(x))
         return self.layers[-1](x)
@@ -120,13 +121,18 @@ class Design:
 
     def build(self):
         near, pixels = self.near, self.side**2
+
+        def net(inputs, outputs):
+            """Of sizes `orr_lighting::nn` takes."""
+            return Net((inputs + 3) // 4 * 4, (outputs + 3) // 4 * 4, self.width, self.layers)
+
         fill = None
         if self.kind in ("tuned", "table"):
             fill = {"tuned": Tuned, "table": Table}[self.kind](near)
         elif self.kind == "net":
-            fill = Net(3 * near + 8, 12 if near == 8 else near + 1, self.width, self.layers)
+            fill = net(3 * near + 8, near + 1)
         elif self.kind == "block":
-            fill = Net(4 * near + 6 + 4 * pixels, pixels * (near + 1), self.width, self.layers)
+            fill = net(4 * near + 6 + 4 * pixels, pixels * (near + 1))
         return Filter(self, fill)
 
     def cost(self):
@@ -345,7 +351,7 @@ class Filter(nn.Module):
         if self.fill is not None:
             if self.design.kind == "block":
                 x = self.told_of_blocks(f, block_y, block_x, has, held, known, age, spread)
-                z = self.fill(x).view(b, bh, bw, side * side, NEAR + 1).view(b, bh, bw, side, side, NEAR + 1)
+                z = self.fill(x)[..., : side * side * (NEAR + 1)].reshape(b, bh, bw, side, side, NEAR + 1)
                 z = z.permute(0, 1, 3, 2, 4, 5).reshape(b, h, w, NEAR + 1)
             else:
                 z = self.fill(self.told(f, state, weights, lights, near2, qy - ys[..., None], qx - xs[..., None], was, known, age))[..., : NEAR + 1]
@@ -378,13 +384,12 @@ class Filter(nn.Module):
         what is known of it, and how each pixel of the block compares with it."""
         b, bh, bw = has.shape
         side, across, device = self.side, 2 * self.design.reach + 1, f.z.device
-        level = 0.03 * luminance(f.light).mean((1, 2), keepdim=True) + 1e-9
 
         def at(image):
             return gather(image, block_y.expand(b, bh, bw), block_x.expand(b, bh, bw))
 
         z, normal, position, texel, had = at(f.z), at(f.normal), at(f.position), at(f.texel), at(known.float())
-        light, last = torch.log2(luminance(at(f.light)) + level), torch.log2(luminance(held) + level)
+        light, last = luminance(at(f.light)), luminance(held)
         around = torch.arange(across * across, device=device)
         rows = torch.arange(bh, device=device)[:, None, None] + around // across - across // 2
         columns = torch.arange(bw, device=device)[None, :, None] + around % across - across // 2
@@ -392,12 +397,17 @@ class Filter(nn.Module):
         rows, columns = rows.clamp(0, bh - 1).expand(b, -1, bw, -1), columns.clamp(0, bw - 1).expand(b, bh, -1, -1)
         ok = (ok & gather(has, rows, columns) & has[..., None]).float()
 
-        def apart(v, scale):
-            return ((gather(v, rows, columns) - v[..., None]).abs() * scale).clamp(max=1)
+        both = gather(had, rows, columns) * had[..., None] * ok
+        # Told in logarithms about the mean, so that a change of exposure changes nothing.
+        total = (gather(light, rows, columns) * ok + gather(at(last), rows, columns) * both).sum(-1)
+        level = 0.03 * total / (ok + both).sum(-1).clamp_min(1) + 1e-6
+
+        def apart(v, center, scale):
+            """How far lights are from the block's own, not which is brighter."""
+            return ((torch.log2(v + level[..., None]) - torch.log2(center + level)[..., None]).abs() * scale).clamp(max=1)
 
         width = texel[..., None].clamp_min(1e-9) * side * 2
         agree = agreement(position[..., None, :], normal[..., None, :], gather(position, rows, columns), gather(normal, rows, columns), width)
-        both = gather(had, rows, columns) * had[..., None]
         old, uneven = at(age), at(spread)
         rest = [had, old / (old + 4), at(f.roughness), at(f.specular), normal[..., 2].abs(), (0.1 * torch.log2(uneven + 1e-6) + 0.5).clamp(0, 1)]
 
@@ -407,9 +417,9 @@ class Filter(nn.Module):
 
         agrees = agreement(position[..., None, :], normal[..., None, :], own(f.position), own(f.normal), width) * has[..., None]
         mine = own(known.float())
-        off = ((own(last) - at(last)[..., None]).abs() * 0.5).clamp(max=1) * mine * had[..., None]
+        off = apart(own(last), at(last), 0.5) * mine * had[..., None]
         ages = own(age)
-        return torch.cat([ok, agree * ok, apart(light, 0.25) * ok, apart(at(last), 0.5) * ok * both, torch.stack(rest, -1), agrees, mine, ages / (ages + 4), off], -1)
+        return torch.cat([ok, agree * ok, apart(gather(light, rows, columns), light, 0.25) * ok, apart(gather(at(last), rows, columns), at(last), 0.5) * both, torch.stack(rest, -1), agrees, mine, ages / (ages + 4), off], -1)
 
     def told(self, f, state, weight, light, near2, dy, dx, was, known, age):
         """The inputs of the fill's network, as FILL_GUIDED has them."""
