@@ -76,6 +76,9 @@ public static const uint NEURAL_TABLE_UNTAUGHT = 1 << 18;
 public static const uint NEURAL_SECOND = 1 << 19;
 // Each from half of the candidates.
 public static const uint NEURAL_HALVES = 1 << 20;
+// A view's light candidates count `NeuralCacheGpu.unreached` as much where their light reached none of
+// their tile's vertices in the last frame.
+public static const uint NEURAL_HINTS = 1 << 22;
 // Neighboring pixels of a view share their samples' sequence.
 public static const uint NEURAL_SHARE = 1 << 21;
 // Voxel sizes a table's point adds to, one twice the last.
@@ -209,7 +212,7 @@ public struct NeuralCacheGpu
     uint frame;
     uint hides;                  // whether one in 16 of the paths it answers for goes on to train on
     float step;                  // what `change` multiplies the table's light by
-    uint _pad0;
+    float unreached;
     // Per pixel of a view the shadow job of NEURAL_SECOND in three words: where it starts, and red; its
     // target, and green; `frame` + 1 with whether the target is a direction in the top bit, 0 once
     // traced, its light and blue.
