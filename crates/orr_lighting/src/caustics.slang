@@ -116,7 +116,8 @@ public static const uint CAUSTIC_EVICTED = 7;
 public static const uint CAUSTIC_SEEN = 8;
 public static const uint CAUSTIC_READ = 9;
 public static const uint CAUSTIC_FRESH = 10;
-public static const uint CAUSTIC_COUNTERS = 11;
+public static const uint CAUSTIC_LOST = 11;
+public static const uint CAUSTIC_COUNTERS = 12;
 
 public struct CausticStatsGpu
 {
@@ -180,11 +181,13 @@ public struct PhotonSourceGpu
     // The photons the grid's frame starts, of those it launches; the share of the photons the
     // frames before started that deposited where the view read, as a running mean; the
     // occupied cells the view read in the last frames, as the last resolve found them; and
-    // those of them a read first found fewer than CAUSTIC_READ_FRAMES frames ago.
+    // those of them a read first found fewer than CAUSTIC_READ_FRAMES frames ago, less those that
+    // replace cells the view read before they were evicted, whose running mean a frame is `lost`.
     uint count;
     float yield;
     uint read;
     uint fresh;
+    float lost;
     // The caster clusters' mean yield by their area and focus falloff, as the last frame weighed
     // them; 1 where none was above 0. A cluster whose aim cell has measured nothing takes it as
     // its yield.
@@ -199,6 +202,7 @@ public struct PhotonSourceGpu
     uint measured;
     // The pool positions the copies' caster lists asked for this frame (`casters`' `pool`).
     uint list_wanted;
+    uint _pad0;
 }
 
 // A reference photon: where it deposited, the receiver's geometric normal on its side, its flux

@@ -133,6 +133,8 @@ struct Recorder {
     timed: HashSet<u64>,
     passes: BTreeMap<&'static str, Vec<f64>>,
     totals: Vec<f64>,
+    /// Caustic photons started, cells read and those of them newly read, of each image's frame.
+    photons: [Vec<f64>; 3],
     now: Images,
     reference: Option<Arc<Reference>>,
     /// Where the reference is kept for later runs.
@@ -178,6 +180,7 @@ fn recorder() -> Option<std::sync::MutexGuard<'static, Recorder>> {
             timed: HashSet::new(),
             passes: BTreeMap::new(),
             totals: Vec::new(),
+            photons: Default::default(),
             now: Images::default(),
             reference,
             kept,
@@ -427,7 +430,10 @@ impl Recorder {
             images.count,
         );
         let tail = format!(
-            ",\"gpu_ms\":{:.3},\"passes\":{{{}}}}}",
+            ",\"photons\":[{},{},{}],\"gpu_ms\":{:.3},\"passes\":{{{}}}}}",
+            median(&self.photons[0]),
+            median(&self.photons[1]),
+            median(&self.photons[2]),
             median(&self.totals),
             passes.join(",")
         );
@@ -452,6 +458,7 @@ impl Recorder {
         }));
         self.passes.clear();
         self.totals.clear();
+        self.photons = Default::default();
         self.lit = 0;
         self.at += 1;
         if self.at == self.variants.len() {
@@ -632,10 +639,12 @@ fn save(path: &Path, size: [usize; 2], image: &[[f64; 3]], exposed: &[[f64; 3]])
 }
 
 /// The frame about to open: files what the last ones left, and says whether this one's passes are
-/// timed exactly.
+/// timed exactly. `photons` are those the frame of `stats` started, the caustic cells its views
+/// read and those of them newly read.
 pub(crate) fn begin(
     device: &Device,
     stats: &FrameStats,
+    photons: [u32; 3],
     mut shots: impl FnMut(ViewHistoryId, u64) -> Vec<Screenshot>,
 ) -> bool {
     let Some(mut r) = recorder() else {
@@ -644,6 +653,9 @@ pub(crate) fn begin(
     if let Some(history) = r.history {
         for shot in shots(history, stats.frame) {
             if r.images.remove(&shot.frame) {
+                for (all, n) in r.photons.iter_mut().zip(photons) {
+                    all.push(f64::from(n));
+                }
                 r.image(&shot);
             }
         }
