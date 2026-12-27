@@ -498,6 +498,7 @@ fn lighting(name: &str) -> ViewLighting {
                 "s" => lighting.local_light_share = value as f32 / 100.0,
                 "f" => lighting.pixel_fraction = value as f32 / 100.0,
                 "r" => lighting.local_resample = value,
+                "g" => lighting.bounce_percent = value,
                 "p" => {
                     lighting.light_places = Some(LightPlaces {
                         share: value,

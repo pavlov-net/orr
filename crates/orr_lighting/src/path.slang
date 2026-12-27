@@ -251,7 +251,10 @@ public struct PathRoot
     // paths' first vertices on the G-buffer take in place of their candidates; null for none.
     FirstLight* first_lights;
     uint max_bounces;
-    uint roulette_depth;         // Russian roulette ends paths from this bounce on
+    // Russian roulette ends paths from the bounce in the low 16 bits on. Experiment: the high 16
+    // hold the percent of a view's paths that go on past their first vertex by a diffuse lobe, 0
+    // for all.
+    uint roulette_depth;
     uint mode;                   // PATH_*
     uint frame;
     uint seed;
