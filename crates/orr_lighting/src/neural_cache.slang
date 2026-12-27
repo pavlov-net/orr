@@ -429,15 +429,27 @@ public bool neural_shadows(WorldCacheGpu* cache, bool update)
     return cache != nullptr && cache.neural != nullptr && (cache.neural.mode & (update ? NEURAL_SHADOWS_UPDATES : NEURAL_SHADOWS)) != 0;
 }
 
-// The word that counts the shadow rays from about `p` toward `light`, and in the top bits what tells
-// it from the others that may take that word.
-public uint2 shadow_cell(WorldCacheGpu* cache, SceneRoot* s, float3 p, uint light)
+// Whether vertices resample their light candidates by it.
+public bool neural_shadows_pick(WorldCacheGpu* cache)
+{
+    return cache != nullptr && cache.neural != nullptr && (cache.neural.mode & NEURAL_SHADOWS_PICK) != 0;
+}
+
+// The place of a surface at `p` for `shadow_cell`.
+public uint shadow_place(WorldCacheGpu* cache, SceneRoot* s, float3 p)
 {
     NeuralCacheGpu* c = cache.neural;
     float level = log2(max(nearest_focus(s, p, cache.focus) / c.lod_scale, 1.0));
     int k = c.base_log2 + int(floor(level)) + c.shadow_size;
     uint3 v = voxel_coordinates(s.origin_cell, p, k);
-    uint h = pcg(v.x ^ pcg(v.y ^ pcg(v.z ^ pcg(uint(k + 64) ^ pcg(light)))));
+    return pcg(v.x ^ pcg(v.y ^ pcg(v.z ^ pcg(uint(k + 64)))));
+}
+
+// The word that counts the shadow rays from `place` toward `light`, and in the top bits what tells
+// it from the others that may take that word.
+public uint2 shadow_cell(uint place, uint light)
+{
+    uint h = pcg(place ^ pcg(light));
     return uint2(h % SHADOW_CELLS, pcg(h ^ 0x9e3779b9u) & SHADOW_KEY);
 }
 
@@ -450,6 +462,17 @@ public int shadow_known(WorldCacheGpu* cache, uint2 cell)
     if ((word & SHADOW_KEY) != cell.y || rays < SHADOW_NEED)
         return -1;
     return lit * 100 <= rays ? 0 : lit * 100 >= rays * 99 ? 1 : -1;
+}
+
+// The share of `cell`'s light that comes through, never far from 0 so that a light's return is seen:
+// 1 where too few rays say.
+public float shadow_share(WorldCacheGpu* cache, uint2 cell)
+{
+    uint word = cache.neural.shadows[cell.x];
+    uint rays = (word >> 10) & 0x3ff;
+    if ((word & SHADOW_KEY) != cell.y || rays < SHADOW_NEED / 4)
+        return 1.0;
+    return max(float(word & 0x3ff) / float(rays), 0.05);
 }
 
 // Counts a ray that found `lit`. Another place's word gives way as it halves to nothing. A count that

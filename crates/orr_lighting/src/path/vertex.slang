@@ -972,6 +972,9 @@ LightPick resample_light<let LOCAL : bool, B : ILightDensity>(PathRoot r, B b, f
         float light = 0.0;
         float won = 1.0;
         bool walks = tracks_may() && path_tracks(r);
+        // Experiment: candidates count by how often shadow rays from about here reached their light.
+        bool sees = neural_shadows_pick(r.cache) && !path_reference(r) && any(normal != 0.0);
+        uint place = sees ? shadow_place(r.cache, r.scene, position) : 0;
         // The winner stays live as the candidate it is, and is drawn once more past the last one.
         uint winner = count;
         uint first = rng.dimension;
@@ -1016,6 +1019,8 @@ LightPick resample_light<let LOCAL : bool, B : ILightDensity>(PathRoot r, B b, f
             if (walks && walks_kind(c.kind))
                 share = max(share, directional && path_manifolds(r) ? INV_FOUR_PI : min(density, INV_FOUR_PI));
             float target = luminance_rec2020(c.radiance) * share;
+            if (sees)
+                target *= shadow_share(r.cache, shadow_cell(place, directional ? JOB_FIRST_DIRECTIONAL : c.light));
             // The candidate's density in the vertex's mixture holds its technique's share, by which
             // neither is drawn here.
             float w = target / (c.pdf * c.drawn) * (directional ? v.share : (1.0 - v.share) / float(candidates));
