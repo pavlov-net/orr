@@ -216,10 +216,10 @@ fn run(options: &Options) -> Option<Capture> {
         enable_reconstruction(&mut renderer);
     }
     let _workers = Workers::machine(renderer.loading());
-    // Across the floor beside the glass block, under the pendant.
+    // Across the floor before the glass block, under the pendant and in `camera_caustics`.
     let ball = Path {
-        from: Vec3::new(0.3, 0.08, 0.0),
-        velocity: Vec3::new(-0.2, 0.0, 0.25),
+        from: Vec3::new(0.28, 0.08, 0.0),
+        velocity: Vec3::new(-0.15, 0.0, 0.04),
         size: 0.08,
     };
     let mut movers = Movers::load(&mut renderer, [None, None, Some(ball), None], 0.0);
