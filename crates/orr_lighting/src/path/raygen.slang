@@ -1582,7 +1582,7 @@ struct PathTrail
     {
         bool learns = from_view(r) && neural_learns_bounces(r.cache);
         // Once: the path is still at its first vertex where its next ray misses or ends.
-        first_job = !knows_first && (light_places(r.cache) != nullptr || learns) && ((w0.w >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK) == 1;
+        first_job = !knows_first && (light_places(r.cache) != nullptr || learns || (from_view(r) && neural_keeps_first(r.cache))) && ((w0.w >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK) == 1;
         learned = learns && !waits && neural_bounce_waits(r.cache, slot_pixel(r, slot));
         waits = waits || learned;
         before = first_job ? luminance_rec2020(asfloat(load_coherent(at + 3).xyz)) : 0.0;

@@ -31,6 +31,24 @@ pub static STEP_TRIAL: AtomicU32 = AtomicU32::new(100);
 /// Under `NEURAL_KEEPS_FIRST`, the run of frames whose first surfaces go to the file of that number in
 /// `ORR_FIRST_KEEP`, 0 for none.
 pub static KEEP_FIRST: AtomicU32 = AtomicU32::new(0);
+/// Percent of the pixels whose surfaces go there.
+pub static KEEP_SHARE: AtomicU32 = AtomicU32::new(100);
+/// Surfaces kept a pixel.
+const MOST_MET: usize = 4;
+/// What the light in those files is over, in nits.
+const KEPT_UNIT: f32 = 1024.0;
+
+/// `v` over `KEPT_UNIT` as `pack_rgb9e5` packs it.
+fn rgb9e5(v: [f32; 3]) -> u32 {
+    let v = v.map(|v| (v / KEPT_UNIT).clamp(0.0, 65408.0));
+    let most = v[0].max(v[1]).max(v[2]).max(2f32.powi(-16));
+    let mut e = most.log2().floor() as i32 + 1;
+    if (most / 2f32.powi(e - 9)).round() > 511.0 {
+        e += 1;
+    }
+    let [r, g, b] = v.map(|v| (v / 2f32.powi(e - 9)).round().min(511.0) as u32);
+    r | g << 9 | b << 18 | ((e + 15) as u32) << 27
+}
 
 /// Makes the next frame's cache anew by `asked`, whose key `mode` is `ORR_NRC`.
 pub fn ask(asked: BTreeMap<String, String>) {
@@ -214,25 +232,54 @@ impl Firsts {
         }
     }
 
-    /// Writes the run: per surface that a pixel met, its mean light, its pixel in place of the frame,
-    /// and in the padding the frames that met it and, from bit 16 on, the frames of the run.
+    /// Writes the run: 4 words of the frames, the pixels, the surfaces kept and 0; then 14 words a
+    /// surface, up to `MOST_MET` a pixel for `KEEP_SHARE` percent of the pixels.
     fn write(&mut self) {
         if self.frames == 0 {
             return;
         }
-        let mut out = Vec::new();
-        for (pixel, met) in self.met.iter_mut().enumerate() {
-            for m in met.drain(..) {
-                let mean = |v: [f64; 3]| v.map(|v| (v / f64::from(m.frames)) as f32);
-                out.push(FirstHit {
-                    light: mean(m.light),
-                    settled: mean(m.settled),
-                    frame: pixel as u32,
-                    _pad0: m.frames | self.frames << 16,
-                    ..m.hit
-                });
+        let share = KEEP_SHARE.load(Ordering::Relaxed);
+        let mut draws = 0x9e37_79b9_u32 ^ self.run.wrapping_mul(0x85eb_ca51);
+        let mut draw = || {
+            draws ^= draws << 13;
+            draws ^= draws >> 17;
+            draws ^= draws << 5;
+            draws
+        };
+        let mut out = vec![self.frames, self.pixels as u32, 0, 0];
+        for (pixel, mut met) in std::mem::take(&mut self.met).into_iter().enumerate() {
+            if draw() % 100 >= share {
+                continue;
+            }
+            // Of more, some at random speak for them all.
+            let all: u32 = met.iter().map(|m| m.frames).sum();
+            let many = met.len() > MOST_MET;
+            while met.len() > MOST_MET {
+                let i = draw() as usize % met.len();
+                met.swap_remove(i);
+            }
+            let kept: u32 = met.iter().map(|m| m.frames).sum();
+            for m in met {
+                let mean = |v: [f64; 3]| rgb9e5(v.map(|v| (v / f64::from(m.frames)) as f32));
+                let weight = if many { all as f32 / kept as f32 } else { 1.0 };
+                let h = m.hit;
+                out.extend(h.position.map(f32::to_bits));
+                out.extend([
+                    h.normal,
+                    h.geometric,
+                    h.view,
+                    h.diffuse,
+                    h.specular,
+                    mean(m.light),
+                    mean(m.settled),
+                    rgb9e5(h.before),
+                    rgb9e5(h.through.map(|v| v * KEPT_UNIT)),
+                    pixel as u32 | (h.kind & 15) << 24,
+                    h.roughness & 0xffff | ((weight * m.frames as f32 * 16.0) as u32) << 16,
+                ]);
             }
         }
+        out[2] = (out.len() as u32 - 4) / 14;
         self.frames = 0;
         let dir = std::env::var_os("ORR_FIRST_KEEP").expect("ORR_FIRST_KEEP");
         let path = std::path::Path::new(&dir).join(format!("{:05}.first", self.run));

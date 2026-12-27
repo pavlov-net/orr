@@ -11,7 +11,8 @@
 //! each and all but the first `settle` of them kept (`neural_cache::KEEP_FIRST`): a line has a
 //! camera's place in the world and its rotation as a quaternion, x to w. With `cams=N` they are N
 //! places around the view's own instead, up to `spread` centimeters and `turn` degrees off, on a loop
-//! of 480 steps with `walk=N`, N of them from one to the next. `base` is added to their numbers.
+//! of 480 steps with `walk=N`, N of them from one to the next. `base` is added to their numbers,
+//! and `share` is the percentage of the pixels that are kept.
 //! The program exits after the last one. With
 //! `ORR_REC_REF` the reference is kept in that file, and a later run of the same view takes it from
 //! there in place of recording `ref`. `results.jsonl` in the directory gets a
@@ -302,7 +303,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             k if k.starts_with("nrc_") => drop(neural.insert(k[4..].into(), value.clone())),
             // `step`: percent of today's light that the caches hold once the variant is warm.
             "frames" | "warm" | "rr" | "yaw" | "slide" | "step" | "cut" | "away" | "each"
-            | "cams" | "spread" | "turn" | "walk" | "base" | "settle" => {}
+            | "cams" | "spread" | "turn" | "walk" | "base" | "share" | "settle" => {}
             _ => panic!("unknown key {key}"),
         }
     }
@@ -872,6 +873,7 @@ pub(crate) fn settings<'a>(
             view.rotation *= Quat::from_rotation_y(std::f32::consts::PI);
         }
         let camera = r.camera();
+        neural_cache::KEEP_SHARE.store(r.number("share", 100), Ordering::Relaxed);
         neural_cache::KEEP_FIRST.store(
             camera.map_or(0, |(i, _, keeps)| {
                 if keeps {
