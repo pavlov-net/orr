@@ -3,34 +3,22 @@
 //! turn, separated by `|`: a name, then after a colon `key=value` pairs separated by commas. The
 //! setting named `ref` is the reference the others are compared with, and must come first. Each
 //! runs `ORR_REC_WARM` frames (64), 16 with exact pass times and `ORR_REC_FRAMES` (32) whose
-//! images count. With `yaw` (hundredths of a degree a frame) or `slide` (millimeters a frame, to the
-//! right) the camera swings to and fro, and the images that count are those taken as it passes the
-//! view's own place, one every 16 frames. The program exits after the last one. With
-//! `ORR_REC_REF` the reference is kept in that file, and a later run of the same view takes it from
-//! there in place of recording `ref`. `results.jsonl` in the directory gets a
+//! images count. The program exits after the last one. `results.jsonl` in the directory gets a
 //! line per setting.
 
 use std::collections::{BTreeMap, HashSet};
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
 
-use orr_lighting::{
-    CAUSTIC_TRIAL, REPEAT_TRIAL, ReferenceSettings, UPDATE_BLOCK_TRIAL, ViewLighting, neural_cache,
-};
-use orr_math::{Quat, Vec3};
-use orr_output::{
-    Reconstruction, Screenshot, ScreenshotRequest, UpscaleMode, UpscaleQuality, ViewOutput,
-};
+use orr_lighting::{ReferenceSettings, ViewLighting};
+use orr_output::{Reconstruction, Screenshot, ScreenshotRequest, ViewOutput};
 use orr_scene::{FrameStats, ViewHistoryId};
 
 use crate::LitView;
 
 /// Frames with exact pass times.
 const TIMED: u32 = 16;
-/// Frames between a moving camera's passes of the view's own place.
-const SWING: u32 = 16;
 /// Frames before a reference's first counts: nothing it shows is kept from frame to frame but
 /// where its photons start.
 const REFERENCE_WARM: u32 = 8;
@@ -70,54 +58,6 @@ struct Images {
     kept: Vec<Vec<[f32; 3]>>,
 }
 
-/// A reference's mean and what tells its noise.
-struct Reference {
-    size: [usize; 2],
-    count: u32,
-    mean: Vec<[f64; 3]>,
-    tiles: Vec<[[f64; 2]; 3]>,
-}
-
-impl Reference {
-    fn save(&self, path: &Path) {
-        let head = [
-            self.size[0] as f64,
-            self.size[1] as f64,
-            f64::from(self.count),
-        ];
-        let values = head
-            .iter()
-            .chain(self.mean.as_flattened())
-            .chain(self.tiles.as_flattened().as_flattened());
-        let bytes: Vec<u8> = values.flat_map(|v| v.to_le_bytes()).collect();
-        std::fs::write(path, bytes).expect("ORR_REC_REF");
-    }
-
-    fn load(path: &Path) -> Option<Self> {
-        let bytes = std::fs::read(path).ok()?;
-        let values: Vec<f64> = bytes
-            .as_chunks::<8>()
-            .0
-            .iter()
-            .map(|b| f64::from_le_bytes(*b))
-            .collect();
-        let (head, rest) = values.split_at(3);
-        let size = [head[0] as usize, head[1] as usize];
-        let (mean, tiles) = rest.split_at(3 * size[0] * size[1]);
-        assert_eq!(
-            tiles.len(),
-            6 * size[0].div_ceil(TILE) * size[1].div_ceil(TILE),
-            "ORR_REC_REF"
-        );
-        Some(Self {
-            size,
-            count: head[2] as u32,
-            mean: mean.as_chunks::<3>().0.to_vec(),
-            tiles: tiles.as_chunks::<2>().0.as_chunks::<3>().0.to_vec(),
-        })
-    }
-}
-
 struct Recorder {
     dir: PathBuf,
     variants: Vec<Variant>,
@@ -132,13 +72,8 @@ struct Recorder {
     timed: HashSet<u64>,
     passes: BTreeMap<&'static str, Vec<f64>>,
     totals: Vec<f64>,
-    /// Caustic photons started, cells read and those of them newly read, of each image's frame.
-    photons: [Vec<f64>; 3],
     now: Images,
-    reference: Option<Arc<Reference>>,
-    /// Where the reference is kept for later runs.
-    kept: Option<PathBuf>,
-    scores: Vec<std::thread::JoinHandle<String>>,
+    reference: Option<(Vec<[f64; 3]>, Images)>,
 }
 
 fn recorder() -> Option<std::sync::MutexGuard<'static, Recorder>> {
@@ -161,15 +96,9 @@ fn recorder() -> Option<std::sync::MutexGuard<'static, Recorder>> {
                 keys: keys.collect(),
             }
         });
-        let mut variants: Vec<Variant> = variants.collect();
-        let kept = std::env::var_os("ORR_REC_REF").map(PathBuf::from);
-        let reference = kept.as_deref().and_then(Reference::load).map(Arc::new);
-        if reference.is_some() {
-            variants.retain(|v| !v.reference());
-        }
         Some(Mutex::new(Recorder {
             dir,
-            variants,
+            variants: variants.collect(),
             warm: number("ORR_REC_WARM", 64),
             frames: number("ORR_REC_FRAMES", 32),
             history: None,
@@ -179,11 +108,8 @@ fn recorder() -> Option<std::sync::MutexGuard<'static, Recorder>> {
             timed: HashSet::new(),
             passes: BTreeMap::new(),
             totals: Vec::new(),
-            photons: Default::default(),
             now: Images::default(),
-            reference,
-            kept,
-            scores: Vec::new(),
+            reference: None,
         }))
     });
     recorder.as_ref().map(|r| r.lock().expect("recorder"))
@@ -205,11 +131,6 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
         l.light_reuse = None;
         l.pixel_fraction = 1.0;
     }
-    let mut caustics = [100; 3];
-    let mut update_block = 0;
-    let mut repeat = 0;
-    let mut regain = [0, 16, 4, 200];
-    let mut neural: BTreeMap<String, String> = [("mode".into(), "0".into())].into();
     for (key, value) in &v.keys {
         let int = || -> u32 { value.parse().unwrap_or_else(|_| panic!("{key}={value}")) };
         let real = || -> f32 { value.parse().unwrap_or_else(|_| panic!("{key}={value}")) };
@@ -221,80 +142,12 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "sss" => l.sss_max_steps = int(),
             "di" => l.primary_di_candidates = int(),
             "bdi" => l.bounce_di_candidates = int(),
-            "exp" => l.experiment |= int(),
-            // Percent, in quarters.
-            "seen" => l.experiment |= (int() / 25 + 1).min(3) << 2,
-            "walks" => l.experiment |= int() << 8,
-            "view_roulette" => l.experiment |= int() << 12,
-            "bounce_roulette" => l.experiment |= int() << 16,
-            "photon_roulette" => l.experiment |= int() << 20,
-            "overlap" => l.overlap = int(),
-            "share" => l.local_light_share = real(),
-            "pick" => l.local_resample = int(),
-            "go" => l.bounce_percent = int(),
-            "places" => {
-                l.light_places = (int() > 0).then(|| orr_lighting::LightPlaces {
-                    share: int(),
-                    ..l.light_places.unwrap_or_default()
-                });
-            }
-            "placepick" => {
-                l.light_places = Some(orr_lighting::LightPlaces {
-                    resample: int(),
-                    ..l.light_places.unwrap_or_default()
-                });
-            }
-            // Light samples reused with that many candidates a pixel, 0 for none.
-            "reuse" => {
-                l.light_reuse = (int() > 0).then(|| orr_lighting::LightReuse {
-                    candidates: int(),
-                    ..l.light_reuse.unwrap_or_default()
-                })
-            }
-            "reuse_near" => {
-                l.light_reuse = Some(orr_lighting::LightReuse {
-                    neighbors: int(),
-                    ..l.light_reuse.unwrap_or_default()
-                })
-            }
-            "reuse_cap" => {
-                l.light_reuse = Some(orr_lighting::LightReuse {
-                    confidence_cap: real(),
-                    ..l.light_reuse.unwrap_or_default()
-                })
-            }
-            // Percent of the scene's own.
-            "cell_photons" => caustics[0] = int(),
-            "photon_history" => caustics[1] = int(),
-            "photons" => caustics[2] = int(),
-            "update_block" => update_block = int(),
-            // Launches of the view's paths a frame, averaged before any denoiser: what light with
-            // little noise would give.
-            "repeat" => repeat = int(),
-            // Gives back what the denoiser takes of the light, remembering that many frames.
-            "regain" => regain[0] = int(),
-            "regain_tile" => regain[1] = int(),
-            "regain_prior" => regain[2] = int(),
-            "regain_most" => regain[3] = int(),
+            "exp" => l.experiment = int(),
             "stages" => l.stage_passes = int() != 0,
-            "nrc" => drop(neural.insert("mode".into(), value.clone())),
-            k if k.starts_with("nrc_") => drop(neural.insert(k[4..].into(), value.clone())),
-            // `step`: percent of today's light that the caches hold once the variant is warm.
-            "frames" | "warm" | "rr" | "yaw" | "slide" | "step" | "cut" | "away" => {}
+            "frames" | "warm" | "rr" => {}
             _ => panic!("unknown key {key}"),
         }
     }
-    for (trial, percent) in CAUSTIC_TRIAL.iter().zip(caustics) {
-        trial.store(percent, Ordering::Relaxed);
-    }
-    UPDATE_BLOCK_TRIAL.store(update_block, Ordering::Relaxed);
-    REPEAT_TRIAL.store(repeat, Ordering::Relaxed);
-    for (trial, value) in orr_output::REGAIN_TRIAL.iter().zip(regain) {
-        trial.store(value, Ordering::Relaxed);
-    }
-    // Each setting starts with an empty table.
-    neural.insert("row".into(), v.name.clone());
-    neural_cache::ask(neural);
     l
 }
 
@@ -321,11 +174,7 @@ impl Recorder {
     }
 
     fn timed(&self) -> u32 {
-        if self.variant().reference() || self.variant().get("step").is_some() {
-            0
-        } else {
-            TIMED
-        }
+        if self.variant().reference() { 0 } else { TIMED }
     }
 
     fn frames(&self) -> u32 {
@@ -341,50 +190,7 @@ impl Recorder {
 
     fn shoots(&self) -> bool {
         let first = self.warm() + self.timed();
-        (first..first + self.span()).contains(&self.lit)
-            && (!self.moves() || (self.lit - first).is_multiple_of(SWING))
-            && (self.cut() == 0 || (self.lit - first + 1).is_multiple_of(self.away() + self.cut()))
-    }
-
-    fn cut(&self) -> u32 {
-        self.number("cut", 0)
-    }
-
-    fn away(&self) -> u32 {
-        self.number("away", 160)
-    }
-
-    /// Whether the camera faces the other way, and whether it has just turned.
-    fn turned(&self) -> (bool, bool) {
-        let first = self.warm() + self.timed();
-        if self.cut() == 0 || self.lit < first {
-            return (false, false);
-        }
-        let at = (self.lit - first) % (self.away() + self.cut());
-        (at < self.away(), at == 0 || at == self.away())
-    }
-
-    fn moves(&self) -> bool {
-        self.number("yaw", 0) > 0 || self.number("slide", 0) > 0
-    }
-
-    /// Frames from the first whose image counts to past the last.
-    fn span(&self) -> u32 {
-        if self.cut() > 0 {
-            self.frames() * (self.away() + self.cut())
-        } else if self.moves() {
-            self.frames() * SWING
-        } else {
-            self.frames()
-        }
-    }
-
-    /// Frames' worth of motion the camera is away from the view's own place.
-    fn swing(&self) -> f32 {
-        let first = (self.warm() + self.timed()) as i32;
-        let turn = SWING as i32;
-        let at = (self.lit as i32 - first + turn / 2).rem_euclid(2 * turn) - turn / 2;
-        (if at <= turn / 2 { at } else { turn - at }) as f32
+        (first..first + self.frames()).contains(&self.lit)
     }
 
     fn times(&self) -> bool {
@@ -411,7 +217,7 @@ impl Recorder {
             .collect();
         let mut tiles = vec![[0.0; 3]; now.tiles.len()];
         for (i, p) in pixels.iter().enumerate() {
-            let y = luminance(*p);
+            let y = f64::from(luminance(*p));
             now.squares[i] += y * y;
             let tile = &mut tiles[i / size[0] / TILE * columns + i % size[0] / TILE];
             for c in 0..3 {
@@ -434,7 +240,7 @@ impl Recorder {
 
     /// Closes the variant once its images and times are in.
     fn close(&mut self) {
-        let done = self.warm() + self.timed() + self.span();
+        let done = self.warm() + self.timed() + self.frames();
         if self.lit < done || !self.images.is_empty() || !self.timed.is_empty() {
             return;
         }
@@ -461,6 +267,26 @@ impl Recorder {
             &last,
             &mean,
         );
+        let mut figures = String::new();
+        if let Some((truth, reference)) = &self.reference {
+            figures = compare(&images, &mean, reference, truth);
+            let error: Vec<[f64; 3]> = mean
+                .iter()
+                .zip(truth)
+                .map(|(a, b)| {
+                    let (a, b) = (luminance(*a), luminance(*b));
+                    let d = (a - b) / (b + 1e-9);
+                    [d.max(0.0), 0.0, (-d).max(0.0)]
+                })
+                .collect();
+            let one = vec![[0.2; 3]; error.len()];
+            save(
+                &self.dir.join(format!("{}-{name}-bias.png", self.at)),
+                images.size,
+                &error,
+                &one,
+            );
+        }
         let median = |v: &[f64]| {
             let mut v = v.to_vec();
             v.sort_by(f64::total_cmp);
@@ -483,56 +309,30 @@ impl Recorder {
             .iter()
             .map(|(k, v)| format!("{k}={v}"))
             .collect();
-        let head = format!(
-            "{{\"variant\":\"{name}\",\"keys\":\"{}\",\"extent\":[{},{}],\"frames\":{}",
+        let line = format!(
+            "{{\"variant\":\"{name}\",\"keys\":\"{}\",\"extent\":[{},{}],\"frames\":{}{figures},\"gpu_ms\":{:.3},\"passes\":{{{}}}}}",
             keys.join(","),
             images.size[0],
             images.size[1],
             images.count,
-        );
-        let tail = format!(
-            ",\"photons\":[{},{},{}],\"gpu_ms\":{:.3},\"passes\":{{{}}}}}",
-            median(&self.photons[0]),
-            median(&self.photons[1]),
-            median(&self.photons[2]),
             median(&self.totals),
             passes.join(",")
         );
-        // Scored aside, so that the GPU goes on with the next setting.
-        let reference = self.reference.clone();
+        log::info!("{line}");
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.dir.join("results.jsonl"))
+            .and_then(|mut f| writeln!(f, "{line}"))
+            .expect("results");
         if self.variant().reference() {
-            let new = Reference {
-                size: images.size,
-                count: images.count,
-                mean: mean.clone(),
-                tiles: images.tiles.clone(),
-            };
-            if let Some(path) = &self.kept {
-                new.save(path);
-            }
-            self.reference = Some(Arc::new(new));
+            self.reference = Some((mean, images));
         }
-        let bias = self.dir.join(format!("{}-{name}-bias.png", self.at));
-        self.scores.push(std::thread::spawn(move || {
-            let figures = reference.map_or_else(String::new, |r| score(&images, &mean, &r, &bias));
-            format!("{head}{figures}{tail}")
-        }));
         self.passes.clear();
         self.totals.clear();
-        self.photons = Default::default();
         self.lit = 0;
         self.at += 1;
         if self.at == self.variants.len() {
-            let mut file = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(self.dir.join("results.jsonl"))
-                .expect("results");
-            for score in self.scores.drain(..) {
-                let line = score.join().expect("a score");
-                log::info!("{line}");
-                writeln!(file, "{line}").expect("results");
-            }
             log::info!("recorded every setting");
             std::process::exit(0);
         }
@@ -544,25 +344,8 @@ fn luminance<T: Copy + Into<f64>>(p: [T; 3]) -> f64 {
     0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
-/// [`compare`], with an image of the bias at `path`: red too bright, blue too dark.
-fn score(images: &Images, mean: &[[f64; 3]], reference: &Reference, path: &Path) -> String {
-    let error: Vec<[f64; 3]> = mean
-        .iter()
-        .zip(&reference.mean)
-        .map(|(a, b)| {
-            let (a, b) = (luminance(*a), luminance(*b));
-            let d = (a - b) / (b + 1e-9);
-            [d.max(0.0), 0.0, (-d).max(0.0)]
-        })
-        .collect();
-    let one = vec![[0.2; 3]; error.len()];
-    save(path, images.size, &error, &one);
-    compare(images, mean, reference)
-}
-
-/// JSON fields of how `images`, whose mean is `mean`, compare with `reference`.
-fn compare(images: &Images, mean: &[[f64; 3]], reference: &Reference) -> String {
-    let truth = &reference.mean;
+/// JSON fields of how `images`, whose mean is `mean`, compare with the reference `truth`.
+fn compare(images: &Images, mean: &[[f64; 3]], reference: &Images, truth: &[[f64; 3]]) -> String {
     assert_eq!(images.size, reference.size, "the reference's size");
     let n = f64::from(images.count);
     let count = truth.len() as f64;
@@ -617,26 +400,6 @@ fn compare(images: &Images, mean: &[[f64; 3]], reference: &Reference) -> String 
         .map(|f| error(&mut f.iter().map(|p| luminance(*p))))
         .sum::<f64>()
         / kept;
-    // How far a frame's mean over blocks of 1, 3, 6, 12 and 24 pixels on a side is from that of all
-    // frames: what noise a denoiser that averages that many pixels leaves.
-    let blocks = [1, 3, 6, 12, 24].map(|side: usize| {
-        let across = width / side;
-        let down = images.size[1] / side;
-        let mut sum = 0.0;
-        for f in &images.kept {
-            for block in 0..across * down {
-                let (x, y) = (block % across * side, block / across * side);
-                let (mut now, mut all) = (0.0, 0.0);
-                for i in (y..y + side).flat_map(|y| (x..x + side).map(move |x| y * width + x)) {
-                    now += luminance(f[i]);
-                    all += luminance(mean[i]);
-                }
-                let area = (side * side) as f64;
-                sum += (now - all).abs() / (all + floor * area);
-            }
-        }
-        sum / (kept * (across * down) as f64)
-    });
     let flat = |image: &[[f64; 3]]| -> Vec<f32> {
         image
             .iter()
@@ -644,31 +407,26 @@ fn compare(images: &Images, mean: &[[f64; 3]], reference: &Reference) -> String 
             .collect()
     };
     let truth_flat = flat(truth);
-    let flip = &|frame: &[f32]| hdr_flip(&truth_flat, frame, images.size);
-    let (flips, flip_mean) = std::thread::scope(|scope| {
-        let frames: Vec<_> = images
-            .kept
-            .iter()
-            .map(|f| {
-                let flat = f
-                    .iter()
+    let flip = |frame: &[f32]| hdr_flip(&truth_flat, frame, images.size);
+    let flips: f32 = images
+        .kept
+        .iter()
+        .map(|f| {
+            flip(
+                &f.iter()
                     .flat_map(|p| p.map(|v| v.max(0.0)))
-                    .collect::<Vec<_>>();
-                scope.spawn(move || flip(&flat))
-            })
-            .collect();
-        let mean = flip(&flat(mean));
-        let flips: f32 = frames.into_iter().map(|f| f.join().expect("FLIP")).sum();
-        (flips, mean)
-    });
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .sum();
     format!(
-        ",\"bias\":{bias:.5},\"tile_bias_rms\":{:.5},\"tile_bias_mean\":{:.5},\"tiles_over_5pct\":{:.4},\"noise\":{noise:.4},\"error_frame\":{single:.4},\"error_mean\":{:.4},\"flip_frame\":{:.4},\"flip_mean\":{:.4},\"blocks\":{blocks:.4?}",
+        ",\"bias\":{bias:.5},\"tile_bias_rms\":{:.5},\"tile_bias_mean\":{:.5},\"tiles_over_5pct\":{:.4},\"noise\":{noise:.4},\"error_frame\":{single:.4},\"error_mean\":{:.4},\"flip_frame\":{:.4},\"flip_mean\":{:.4}",
         (tile_bias / tiles).sqrt(),
         tile_abs / tiles,
         f64::from(heavy) / tiles,
         error(&mut mean.iter().map(|p| luminance(*p))),
         f64::from(flips) / kept,
-        flip_mean,
+        flip(&flat(mean)),
     )
 }
 
@@ -691,7 +449,7 @@ fn hdr_flip(reference: &[f32], frame: &[f32], size: [usize; 2]) -> f32 {
 }
 
 /// Writes `image` tone mapped by the mean luminance of `exposed`.
-fn save(path: &Path, size: [usize; 2], image: &[[f64; 3]], exposed: &[[f64; 3]]) {
+fn save(path: &std::path::Path, size: [usize; 2], image: &[[f64; 3]], exposed: &[[f64; 3]]) {
     let light = exposed.iter().map(|p| luminance(*p)).sum::<f64>() / exposed.len() as f64;
     let bytes: Vec<u8> = image
         .iter()
@@ -716,11 +474,9 @@ fn save(path: &Path, size: [usize; 2], image: &[[f64; 3]], exposed: &[[f64; 3]])
 }
 
 /// The frame about to open: files what the last ones left, and says whether this one's passes are
-/// timed exactly. `photons` are those the frame of `stats` started, the caustic cells its views
-/// read and those of them newly read.
+/// timed exactly.
 pub(crate) fn begin(
     stats: &FrameStats,
-    photons: [u32; 3],
     mut shots: impl FnMut(ViewHistoryId, u64) -> Vec<Screenshot>,
 ) -> bool {
     let Some(mut r) = recorder() else {
@@ -729,9 +485,6 @@ pub(crate) fn begin(
     if let Some(history) = r.history {
         for shot in shots(history, stats.frame) {
             if r.images.remove(&shot.frame) {
-                for (all, n) in r.photons.iter_mut().zip(photons) {
-                    all.push(f64::from(n));
-                }
                 r.image(&shot);
             }
         }
@@ -751,10 +504,6 @@ pub(crate) fn begin(
     r.times()
 }
 
-fn upscale(mode: UpscaleMode) -> Reconstruction {
-    Reconstruction::Upscale(UpscaleQuality::Fixed(mode))
-}
-
 /// The view, lighting and output a render of `view` takes instead.
 pub(crate) fn settings<'a>(
     view: &LitView<'a>,
@@ -766,37 +515,18 @@ pub(crate) fn settings<'a>(
         && *r.history.get_or_insert(view.history) == view.history
     {
         lit = lighting(r.variant(), own);
-        if r.lit == 0 {
-            // Nothing of the variant before.
-            neural_cache::STEP_TRIAL.store(0, Ordering::Relaxed);
-        } else if r.lit + 1 == r.warm() {
-            neural_cache::STEP_TRIAL.store(r.number("step", 100), Ordering::Relaxed);
-        }
         view.lens.shutter = 0.0;
-        let (turned, now) = r.turned();
-        view.camera_cut = r.lit == 0 || now;
-        if turned {
-            view.rotation *= Quat::from_rotation_y(std::f32::consts::PI);
-        }
-        if r.moves() {
-            let swing = r.swing();
-            let slide = view.rotation * Vec3::X * (1e-3 * r.number("slide", 0) as f32 * swing);
-            view.position += slide.as_dvec3();
-            let yaw = (0.01 * r.number("yaw", 0) as f32 * swing).to_radians();
-            view.rotation *= Quat::from_rotation_y(yaw);
-        }
+        view.camera_cut = r.lit == 0;
         view.screenshot = r
             .shoots()
             .then_some(ScreenshotRequest::SceneReferred { rec709: true });
         match r.variant().get("rr") {
-            Some("0") | None => output.reconstruction = Reconstruction::Off,
+            Some("0") => output.reconstruction = Reconstruction::Off,
             Some("dlaa") => output.reconstruction = Reconstruction::Dlaa,
             Some("1") => output.reconstruction = Reconstruction::default(),
-            Some("balanced") => output.reconstruction = upscale(UpscaleMode::Balanced),
-            Some("performance") => output.reconstruction = upscale(UpscaleMode::Performance),
-            Some("ultra") => output.reconstruction = upscale(UpscaleMode::UltraPerformance),
             Some(v) => panic!("rr={v}"),
-            None => output.reconstruction = Reconstruction::Off,
+            None if r.variant().reference() => output.reconstruction = Reconstruction::Off,
+            None => {}
         }
     }
     (view, lit, output)

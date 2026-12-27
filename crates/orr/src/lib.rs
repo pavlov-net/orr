@@ -1337,19 +1337,11 @@ impl Renderer {
     pub fn begin_frame<'a>(&'a mut self, desc: FrameDesc<'a>) -> Result<Frame<'a>> {
         let _zone = orr_gpu::zone!("begin_frame");
         if record::active() {
-            let frame = self.scenes.stats().frame;
-            let lit = self.lighting.scenes.values().find_map(|s| s.stats(frame));
-            let caustics = lit.map_or_default(|l| l.caustics);
             let views = &mut self.output.views;
-            let exact = record::begin(
-                self.scenes.device(),
-                self.scenes.stats(),
-                [caustics.started, caustics.read, caustics.fresh],
-                |history, completed| {
-                    let view = views.get_mut(&history);
-                    view.map_or_else(Vec::new, |v| v.output.screenshots(completed))
-                },
-            );
+            let exact = record::begin(self.scenes.stats(), |history, completed| {
+                let view = views.get_mut(&history);
+                view.map_or_else(Vec::new, |v| v.output.screenshots(completed))
+            });
             self.scenes.set_exact_timing(exact);
         }
         let poll = orr_gpu::zone!("poll path kernels");
@@ -1852,8 +1844,6 @@ impl<'a> Frame<'a> {
         if record::active() {
             let (view, lighting, output) = record::settings(view, lighting, output);
             let id = self.scenes.id();
-            // An example's running average would mix the settings.
-            hooks.scene_referred = None;
             let mut rendered = self.render_view_with(&view, &lighting, &output, hooks)?;
             let exact = rendered.exact_paths && !rendered.compiling;
             record::rendered(view.history, id, exact);

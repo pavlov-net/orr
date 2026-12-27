@@ -1476,14 +1476,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         {
             uint layers = met_layers(cold) + 1;
             store_met_layers(cold, layers);
-            uint deepest = r.dielectric_depth;
-            // Past so many layers the next few go on by chance, weighed up.
-            uint start = path_trial_number(r, photon ? EXP_PHOTON_ROULETTE_AT : scattered > 0 ? EXP_BOUNCE_ROULETTE_AT : EXP_VIEW_ROULETTE_AT);
-            if (start != 0 && layers > start && layers <= min(deepest, start + EXP_GLASS_DRAWS) && !first)
-            {
-                alive = rng.next() < EXP_GLASS_SURVIVES;
-                throughput /= EXP_GLASS_SURVIVES;
-            }
+            uint deepest = scattered > 0 && !photon && path_trial(r, EXP_GLASS_SHORT) ? min(r.dielectric_depth, 2) : r.dielectric_depth;
             if (layers > deepest && !first)
             {
                 straight_on = !photon && on.glass(b) > 0.0;
@@ -1512,17 +1505,11 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         // it finds the light another way.
         bool last = opaque == r.max_bounces + 2;
         bool takes = cache_takes(b);
-        // Whether the path ends in the neural cache's light rather than the world cache's.
-        // A block's full path teaches the caches under sparse paths, as an update path does.
-        bool teaches = update || (sparse_paths(r) && full_launch(r));
-        bool broad = takes;
-        bool neural = neural_answers(r.cache, teaches, takes, g.bsdf.specular_roughness);
-        takes = takes || neural;
         if (!update && !photon)
         {
             takes = takes || (was_diffuse && path_trial(r, EXP_NARROW_AFTER_DIFFUSE));
-            uint trial = first ? EXP_FIRST_ENDS : opaque == 1 ? EXP_GLASS_ENDS : was_diffuse ? EXP_DIFFUSE_ENDS : EXP_MIRROR_ENDS;
-            last = last || (takes && !walks && path_trial(r, trial));
+            last = last || (opaque >= 2 && !walks && path_trial(r, was_diffuse ? EXP_DIFFUSE_ENDS : EXP_MIRROR_ENDS));
+            last = last || (opaque == 1 && !walks && path_trial(r, EXP_GLASS_ENDS));
         }
         // The longest edge of a cell this path may end in.
         float widest = t / CACHE_MIN_RAY_CELLS;

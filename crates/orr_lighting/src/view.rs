@@ -167,75 +167,8 @@ pub struct ViewLighting {
     /// on the G-buffer take it, but the full paths of [`Self::sparse_paths`], which fill the
     /// world cache.
     pub light_reuse: Option<LightReuse>,
-    /// Experiment: lights by place for the vertices past the first; `None` for the light tiles.
-    pub light_places: Option<LightPlaces>,
-    /// Experiment: draws that each sample a tile's first vertices share is resampled from for a
-    /// surface of the tile; 0 for one draw as it comes.
-    pub local_resample: u32,
-    /// Experiment: percent of the paths that go on past their first vertex by a diffuse lobe, each
-    /// weighed up for those that end; 0 for all, and above 100 a share for each screen tile by the
-    /// noise of its bounced and direct light, times a tenth of what is above 100, which needs
-    /// [`Self::light_places`].
-    pub bounce_percent: u32,
     /// Experiment: bits of `EXP_*` in `path.slang`, for the shaders' trial branches.
     pub experiment: u32,
-    /// Experiment: 1 runs the caustic photons beside the view's paths, which then gather what the
-    /// frames before resolved; 2 records the update paths before the view's; 3 both.
-    pub overlap: u32,
-}
-
-/// Experiment: the lights by place that paths' later vertices draw from.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub struct LightPlaces {
-    /// Percent of a well fed cell's samples drawn from its own lights, below 100.
-    pub share: u32,
-    /// Levels a cell lies above the world cache's.
-    pub up: u32,
-    /// Percent of a light's weight kept each frame.
-    pub keep: u32,
-    /// Percent of the shadow rays of views' first vertices that feed the cells.
-    pub feed_first: u32,
-    /// Percent of every other vertex's.
-    pub feed_later: u32,
-    /// Two to this many cells.
-    pub cells_log2: u32,
-    /// Draws each sample of a cell is resampled from for a surface of the cell; 0 for one draw as it
-    /// comes.
-    pub resample: u32,
-}
-
-impl Default for LightPlaces {
-    fn default() -> Self {
-        Self {
-            share: 75,
-            up: 3,
-            keep: 90,
-            feed_first: 10,
-            feed_later: 50,
-            cells_log2: 14,
-            resample: 0,
-        }
-    }
-}
-
-/// Experiment: `ORR_PLACES` as the numbers of [`LightPlaces`] in order, the last ones left out for
-/// their defaults, such as `75,3`.
-fn experiment_places() -> Option<LightPlaces> {
-    let v = std::env::var("ORR_PLACES").ok()?;
-    let mut p = LightPlaces::default();
-    let fields = [
-        &mut p.share,
-        &mut p.up,
-        &mut p.keep,
-        &mut p.feed_first,
-        &mut p.feed_later,
-        &mut p.cells_log2,
-        &mut p.resample,
-    ];
-    for (d, n) in fields.into_iter().zip(v.split(',')) {
-        *d = n.trim().parse().expect("ORR_PLACES takes numbers");
-    }
-    Some(p)
 }
 
 /// How a real-time view's first vertices reuse light samples (ReSTIR DI): each G-buffer pixel
@@ -394,12 +327,7 @@ impl Default for ViewLighting {
             stage_passes: false,
             traced_primary: true,
             light_reuse: None,
-            light_places: experiment_places(),
-            local_resample,
-            bounce_percent: std::env::var("ORR_GO")
-                .map_or(0, |v| v.parse().expect("ORR_GO takes a percent")),
             experiment: 0,
-            overlap: 0,
         }
     }
 }
