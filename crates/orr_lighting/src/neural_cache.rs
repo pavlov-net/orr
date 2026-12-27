@@ -12,8 +12,8 @@ use crate::nn::{Learner, Network};
 use crate::scene::{FRAME_SLOTS, Ring, Roots, device_local};
 use crate::shaders::neural_cache::train;
 use crate::shaders::neural_tables::{
-    NEURAL_BOUNCE_COLUMNS, NEURAL_BOUNCE_ROWS, NEURAL_INPUTS, NEURAL_LAYERS, NEURAL_OUTPUTS,
-    NEURAL_WIDTH, TABLE_CELLS, TABLE_COLUMNS, TABLE_ROWS,
+    FIX_CELLS, NEURAL_BOUNCE_COLUMNS, NEURAL_BOUNCE_ROWS, NEURAL_INPUTS, NEURAL_LAYERS,
+    NEURAL_OUTPUTS, NEURAL_WIDTH, TABLE_CELLS, TABLE_COLUMNS, TABLE_ROWS,
 };
 use crate::shaders::types::{NeuralCacheGpu, NeuralSample, NeuralState};
 use crate::{Error, KernelSet, pipeline};
@@ -44,6 +44,9 @@ struct Settings {
     base_log2: i32,
     lod_scale: f32,
     smoothest: f32,
+    trust: f32,
+    fix_need: f32,
+    fix_most: f32,
     steps: u32,
     batch: u32,
     rate: f32,
@@ -54,6 +57,8 @@ struct Settings {
     own: u32,
     seed: u32,
     report: bool,
+    /// Bounces the table's finest voxels remember.
+    most: f32,
     /// Draws a diffuse ray is taken from by the network (NEURAL_GUIDE).
     guide: u32,
     /// Train on frames of this index and below alone.
@@ -72,6 +77,8 @@ pub(crate) struct NeuralCache {
     bounces: Allocation<u32>,
     table: Allocation<[f32; 4]>,
     starts: Allocation<[u32; 4]>,
+    fix_sums: Allocation<[f32; 4]>,
+    fixes: Allocation<[u16; 4]>,
     readback: Allocation<f32>,
     roots: Ring<NeuralCacheGpu>,
     train_roots: Roots<train::Root, { FRAME_SLOTS * MAX_STEPS }>,
@@ -82,6 +89,7 @@ pub(crate) struct TrainPipelines {
     reset: ComputePipeline,
     measure: ComputePipeline,
     begin: ComputePipeline,
+    correct: ComputePipeline,
     gradients: ComputePipeline,
     step_features: ComputePipeline,
     next_step: ComputePipeline,
@@ -95,6 +103,7 @@ impl TrainPipelines {
             reset: kernel("reset")?,
             measure: kernel("measure")?,
             begin: kernel("begin")?,
+            correct: kernel("correct")?,
             gradients: kernel("gradients")?,
             step_features: kernel("step_features")?,
             next_step: kernel("next_step")?,
@@ -132,6 +141,9 @@ impl NeuralCache {
             base_log2: var("ORR_NRC_BASE", -5),
             lod_scale: var("ORR_NRC_LOD", 3.75),
             smoothest: var("ORR_NRC_SMOOTHEST", 0.0),
+            trust: var("ORR_NRC_TRUST", 1.0),
+            fix_need: var("ORR_NRC_FIX", 8.0),
+            fix_most: var("ORR_NRC_FMOST", 256.0),
             steps: var("ORR_NRC_STEPS", 4),
             batch: var("ORR_NRC_BATCH", 4096),
             rate: var("ORR_NRC_RATE", 1e-2),
@@ -142,6 +154,7 @@ impl NeuralCache {
             own: var("ORR_NRC_OWN", 1),
             seed: var("ORR_NRC_SEED", 0),
             guide: var("ORR_NRC_GUIDE", 4),
+            most: var("ORR_NRC_MOST", 16384.0),
             report: var("ORR_NRC_REPORT", 0) != 0,
             until: var("ORR_NRC_UNTIL", u64::MAX),
         };
@@ -167,6 +180,12 @@ impl NeuralCache {
                 2 * u64::from(TABLE_COLUMNS * TABLE_ROWS),
                 "bounce table starts",
             )?,
+            fix_sums: device_local(
+                device,
+                2 * u64::from(FIX_CELLS),
+                "neural cache correction sums",
+            )?,
+            fixes: device_local(device, u64::from(FIX_CELLS), "neural cache corrections")?,
             bounces: device_local(
                 device,
                 2 * u64::from(NEURAL_BOUNCE_COLUMNS * NEURAL_BOUNCE_ROWS),
@@ -211,11 +230,17 @@ impl NeuralCache {
                 lod_scale: s.lod_scale,
                 mode: s.mode,
                 smoothest: s.smoothest,
+                trust: s.trust,
                 guide: s.guide,
-                _pad0: 0,
                 bounces: self.bounces.gpu(),
                 table: self.table.gpu().cast(),
                 starts: self.starts.gpu().cast(),
+                most: s.most,
+                _pad0: 0,
+                fix_sums: self.fix_sums.gpu().cast(),
+                fixes: self.fixes.gpu().cast(),
+                fix_need: s.fix_need,
+                fix_most: s.fix_most,
             },
         );
         let state = self.learner.state();
@@ -277,6 +302,10 @@ impl NeuralCache {
         next(list);
         list.dispatch(&p.begin, root(0), [1, 1, 1]);
         next(list);
+        if s.fix_need > 0.0 {
+            list.dispatch(&p.correct, root(0), [capacity.div_ceil(64), 1, 1]);
+            next(list);
+        }
         for step in 0..s.steps {
             list.dispatch(&p.gradients, root(step), [s.batch.div_ceil(32), 1, 1]);
             next(list);

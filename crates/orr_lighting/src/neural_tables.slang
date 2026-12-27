@@ -36,15 +36,17 @@ public static const uint NEURAL_GUIDE = 1 << 5;
 public static const uint NEURAL_TABLE = 1 << 6;
 // Its lookups blend all the voxel sizes by how many bounces each holds.
 public static const uint NEURAL_TABLE_BLEND = 1 << 7;
-// A bounce adds at most TABLE_BRIGHTEST times what the table holds there.
-public static const uint NEURAL_TABLE_CLAMP = 1 << 8;
+// A bounce adds at most TABLE_BRIGHTEST times what the table holds there to its voxels, and the rest
+// to a wider one, whose mean every lookup in it adds.
+public static const uint NEURAL_TABLE_SPREAD = 1 << 8;
 public static const float TABLE_BRIGHTEST = 10.0;
 // Voxel sizes a table's point adds to, one twice the last.
 public static const uint TABLE_LEVELS = 4;
-[Host] public static const uint TABLE_CELLS = 1 << 21;
-// Bounces a voxel holds before a lookup takes it, and before each new one takes an old one's place.
+// How many times the size doubles from the finest voxel to that of the light above TABLE_BRIGHTEST.
+public static const uint TABLE_WIDE = 5;
+[Host] public static const uint TABLE_CELLS = 1 << 23;
+// Bounces a voxel holds before a lookup takes it.
 public static const float TABLE_NEED = 64.0;
-public static const float TABLE_MOST = 16384.0;
 // Pixels whose bounces add to the table.
 [Host] public static const uint TABLE_COLUMNS = 2048;
 [Host] public static const uint TABLE_ROWS = 1152;
@@ -70,9 +72,14 @@ public struct NeuralSample
     uint albedo;                 // rgb9e5
     uint lobe;                   // half floats of the roughness and the specular share
     uint set;                    // 1 once `light` is written
-    uint _pad0;
-    uint _pad1;
+    uint2 fix;                   // its `NeuralQuery.fix`
 }
+
+// Cells of the table that corrects the network's answers by place, and doublings of its two voxel
+// sizes from the finest of the features.
+[Host] public static const uint FIX_CELLS = 1 << 20;
+public static const int FIX_FINE = 1;
+public static const int FIX_COARSE = 4;
 
 public struct NeuralState
 {
@@ -102,10 +109,19 @@ public struct NeuralCacheGpu
     float lod_scale;
     uint mode;                   // NEURAL_*
     float smoothest;             // paths don't end in the network at narrow lobes of less roughness
+    float trust;                 // bounces the table holds where none need tracing
     uint guide;                  // draws that a diffuse ray is taken from
-    uint _pad0;
     // Per pixel of a view the sample of its bounce plus 1, and then that of its direction.
     uint* bounces;
     float4* table;               // TABLE_CELLS sums of light, and in w how many
-    uint4* starts;               // two per pixel: the cells of its bounce, and its throughput as halves
+    uint4* starts;               // two per pixel: the cells of its bounce; its throughput as halves, and one past the wide cell
+    // Bounces a voxel of the finest size holds before each new one takes an old one's place. The next
+    // larger size holds four times as many, for its four times as many pixels.
+    float most;
+    uint _pad0;
+    // Per cell the sums of the network's answers to samples there, and in w how many, then of the samples.
+    float4* fix_sums;
+    half4* fixes;                // what an answer there is multiplied by, with 1 in w once known
+    float fix_need;              // samples a cell's correction is held back by; 0 for no corrections
+    float fix_most;              // samples it remembers
 }

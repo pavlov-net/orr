@@ -73,6 +73,12 @@ void reset(uint3 id: SV_DispatchThreadID)
         root.stamps[root.entries + i] = 0;
         for (uint b = i; b < 2 * NEURAL_BOUNCE_GUIDES; b += root.entries)
             root.cache.bounces[b] = 0;
+        for (uint b = i; b < FIX_CELLS; b += root.entries)
+        {
+            root.cache.fix_sums[2 * b] = float4(0.0);
+            root.cache.fix_sums[2 * b + 1] = float4(0.0);
+            root.cache.fixes[b] = half4(0.0);
+        }
         for (uint b = i; b < TABLE_CELLS; b += root.entries)
             root.cache.table[b] = float4(0.0);
         for (uint b = i; b < 2 * TABLE_COLUMNS * TABLE_ROWS; b += root.entries)
@@ -153,6 +159,70 @@ void begin()
     s.touched = 0;
 }
 
+NeuralQuery sample_query(NeuralSample sample)
+{
+    NeuralQuery q;
+    q.entry = sample.entry;
+    q.normal = oct_decode_snorm16(sample.normal);
+    q.view = oct_decode_snorm16(sample.view);
+    q.albedo = unpack_rgb9e5(sample.albedo);
+    float2 lobe = unpack_half2x16(sample.lobe);
+    q.roughness = lobe.x;
+    q.specular = lobe.y;
+    q.fix = sample.fix;
+    return q;
+}
+
+// What the network is to answer for it.
+float3 sample_light(NeuralSample sample)
+{
+    float3 light = sample.light * root.cache.state.scale;
+    return (root.cache.mode & NEURAL_RAW) != 0 ? light * unpack_rgb9e5(sample.albedo) : light;
+}
+
+void fix_add(float4* sum, float4 more)
+{
+    float* at = (float*)sum;
+    atomic_add_f32(at, more.x);
+    atomic_add_f32(at + 1, more.y);
+    atomic_add_f32(at + 2, more.z);
+    atomic_add_f32(at + 3, more.w);
+}
+
+// Weighs the frame's samples against the answers lookups get, by place. Adam's steps settle under the
+// mean of light with rare bright samples, which the ratio of the two sums makes up for.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void correct(uint3 id: SV_DispatchThreadID)
+{
+    NeuralCacheGpu* c = root.cache;
+    if (id.x >= c.state.count || c.fix_need <= 0.0)
+        return;
+    NeuralSample sample = c.samples[id.x];
+    if (sample.set == 0 || sample.fix.x >= FIX_CELLS)
+        return;
+    float3 light = sample_light(sample);
+    float3 answer = neural_answer(c, sample_query(sample), false);
+    float3 fix = float3(1.0);
+    for (int l = 1; l >= 0; l--)
+    {
+        uint cell = sample.fix[l];
+        float4* sums = c.fix_sums + 2 * cell;
+        float4 a = sums[0];
+        float4 b = sums[1];
+        float keep = a.w >= c.fix_most ? 1.0 / a.w : 0.0;
+        float4 da = float4(answer, 1.0) - keep * a;
+        float4 db = float4(light, 0.0) - keep * b;
+        fix_add(sums, da);
+        fix_add(sums + 1, db);
+        a += da;
+        b += db;
+        float held = c.fix_need * (luminance_rec2020(a.xyz) / max(a.w, 1.0) + 1e-4);
+        fix = clamp((b.xyz + held * fix) / (a.xyz + held), 0.25, 4.0);
+        c.fixes[cell] = half4(half3(fix), 1.0h);
+    }
+}
+
 // The squared error over the squared size of an answer: `known`, what lookups give, or if that is
 // negative the learning network's own. Adam's steps settle under the mean of light with rare bright
 // samples, and the own answer's pull upward makes up for part of it.
@@ -191,14 +261,7 @@ void gradients(uint3 id: SV_DispatchThreadID)
         sample = c.samples[id.x * root.iterations + root.iteration];
         live = sample.set != 0;
     }
-    NeuralQuery q;
-    q.entry = sample.entry;
-    q.normal = oct_decode_snorm16(sample.normal);
-    q.view = oct_decode_snorm16(sample.view);
-    q.albedo = unpack_rgb9e5(sample.albedo);
-    float2 lobe = unpack_half2x16(sample.lobe);
-    q.roughness = lobe.x;
-    q.specular = lobe.y;
+    NeuralQuery q = sample_query(sample);
     float4 features[NEURAL_LEVELS];
     [ForceUnroll]
     for (uint l = 0; l < NEURAL_LEVELS; l++)
@@ -206,8 +269,7 @@ void gradients(uint3 id: SV_DispatchThreadID)
     half x[NEURAL_INPUTS];
     neural_vector(c.mode, q, features, x);
     CacheLoss loss;
-    float3 light = (c.mode & NEURAL_RAW) != 0 ? sample.light * q.albedo : sample.light;
-    loss.target = live ? light * s.scale : float3(0.0);
+    loss.target = live ? sample_light(sample) : float3(0.0);
     loss.live = live;
     loss.known = root.own != 0 ? -1.0 : max(luminance_rec2020(neural_answer(c, q, false)) * s.ratio, 0.0);
     loss.floor = root.floor;

@@ -31,6 +31,7 @@ public struct NeuralQuery
     float3 albedo;
     float roughness;
     float specular;              // the specular share of the albedo
+    uint2 fix;                   // cells of its correction; past FIX_CELLS for none
 }
 
 // The entries of render-space `p`, drawn from `u`.
@@ -47,6 +48,30 @@ public void neural_entries(NeuralCacheGpu* c, WorldCacheGpu* cache, SceneRoot* s
         uint3 v = voxel_coordinates(s.origin_cell, p + corner * exp2(float(k)), k);
         entry[slot] = pcg(v.x ^ pcg(v.y ^ pcg(v.z ^ pcg(uint(k + 64) + 256 * kind)))) & c.entry_mask;
     }
+}
+
+// The cells of the correction at `p`, by the `u` its entries are drawn from.
+public uint2 neural_fix_cells(NeuralCacheGpu* c, WorldCacheGpu* cache, SceneRoot* s, float3 p, float3 normal, float4 u)
+{
+    if (c.fix_need <= 0.0)
+        return uint2(0xffffffff);
+    float level = log2(max(nearest_focus(s, p, cache.focus) / c.lod_scale, 1.0));
+    int finest = c.base_log2 + int(floor(level + u.w));
+    uint side = normal_side(normal);
+    return uint2(fix_cell(s, p, u.xyz, finest + FIX_FINE, side), fix_cell(s, p, u.xyz, finest + FIX_COARSE, side));
+}
+
+uint normal_side(float3 normal)
+{
+    float3 a = abs(normal);
+    uint axis = a.x > max(a.y, a.z) ? 0 : a.y > a.z ? 1 : 2;
+    return 2 * axis + (normal[axis] < 0.0 ? 1 : 0);
+}
+
+uint fix_cell(SceneRoot* s, float3 p, float3 u, int k, uint side)
+{
+    uint3 v = voxel_coordinates(s.origin_cell, p + (u - 0.5) * exp2(float(k)), k);
+    return pcg(v.x ^ pcg(v.y ^ pcg(v.z ^ pcg(8 * uint(k + 64) + side)))) % FIX_CELLS;
 }
 
 public void neural_inputs(NeuralQuery q, out float4 x[NEURAL_INPUTS / 4 - NEURAL_LEVELS])
@@ -103,7 +128,16 @@ public float3 neural_answer(NeuralCacheGpu* c, NeuralQuery q, constexpr bool sta
 // The light surface `q` sends along `q.view`, nits, over its albedo but under NEURAL_RAW.
 public float3 neural_light(NeuralCacheGpu* c, NeuralQuery q)
 {
-    return neural_answer(c, q, true) / c.state.scale;
+    float3 light = neural_answer(c, q, true) / c.state.scale;
+    if (q.fix.x < FIX_CELLS)
+    {
+        half4 fix = c.fixes[q.fix.x];
+        if (fix.w == 0.0h)
+            fix = c.fixes[q.fix.y];
+        if (fix.w != 0.0h)
+            light *= float3(fix.xyz);
+    }
+    return light;
 }
 
 // Whether a path that may end at a surface ends in the network rather than the world cache, which
@@ -145,7 +179,9 @@ uint neural_offer(NeuralCacheGpu* c, WorldCacheGpu* cache, SceneRoot* s, float3 
         return 0xffffffff;
     uint3 g = pcg3d(h);
     NeuralSample sample = {};
-    neural_entries(c, cache, s, p, float4(unit_float(h.y), unit_float(h.z), unit_float(g.x), unit_float(g.y)), sample.entry, kind);
+    float4 u = float4(unit_float(h.y), unit_float(h.z), unit_float(g.x), unit_float(g.y));
+    neural_entries(c, cache, s, p, u, sample.entry, kind);
+    sample.fix = kind == 0 ? neural_fix_cells(c, cache, s, p, oct_decode_snorm16(normal), u) : uint2(0xffffffff);
     sample.view = view;
     sample.normal = normal;
     sample.albedo = albedo;
@@ -177,6 +213,7 @@ public float3 neural_hit_light(WorldCacheGpu* cache, SceneRoot* s, float3 p, flo
 {
     NeuralQuery q = {};
     neural_entries(cache.neural, cache, s, p, u, q.entry);
+    q.fix = neural_fix_cells(cache.neural, cache, s, p, normal, u);
     q.normal = normal;
     q.view = view;
     return neural_light(cache.neural, q);
@@ -192,22 +229,28 @@ public bool neural_learns_bounces(WorldCacheGpu* cache)
     return cache != nullptr && cache.neural != nullptr && (cache.neural.mode & (NEURAL_BOUNCE | NEURAL_GUIDE | NEURAL_TABLE)) != 0;
 }
 
-// The table's cells for a surface at `p`, whose voxel corners `u` draws.
-uint4 table_cells(NeuralCacheGpu* c, WorldCacheGpu* cache, SceneRoot* s, float3 p, float3 normal, float4 u)
+uint table_cell(SceneRoot* s, float3 p, int k, uint kind)
+{
+    uint3 v = voxel_coordinates(s.origin_cell, p, k);
+    return pcg(v.x ^ pcg(v.y ^ pcg(v.z ^ pcg(8 * uint(k + 64) + kind)))) % TABLE_CELLS;
+}
+
+// The table's cells for a surface at `p`, whose voxel corners `u` draws, and in `wide` that of the
+// light above TABLE_BRIGHTEST.
+uint4 table_cells(NeuralCacheGpu* c, WorldCacheGpu* cache, SceneRoot* s, float3 p, float3 normal, float4 u, out uint wide)
 {
     float level = log2(max(nearest_focus(s, p, cache.focus) / c.lod_scale, 1.0));
     int finest = c.base_log2 + int(floor(level + u.w));
-    float3 a = abs(normal);
-    uint axis = a.x > max(a.y, a.z) ? 0 : a.y > a.z ? 1 : 2;
-    uint side = 2 * axis + (normal[axis] < 0.0 ? 1 : 0);
+    uint side = normal_side(normal);
     uint4 cells;
     [ForceUnroll]
     for (uint l = 0; l < TABLE_LEVELS; l++)
     {
         int k = finest + int(l);
-        uint3 v = voxel_coordinates(s.origin_cell, p + (u.xyz - 0.5) * exp2(float(k)), k);
-        cells[l] = pcg(v.x ^ pcg(v.y ^ pcg(v.z ^ pcg(8 * uint(k + 64) + side)))) % TABLE_CELLS;
+        cells[l] = table_cell(s, p + (u.xyz - 0.5) * exp2(float(k)), k, side);
     }
+    int k = finest + int(TABLE_WIDE);
+    wide = table_cell(s, p + (u.xyz - 0.5) * exp2(float(k)), k, 1024 + side);
     return cells;
 }
 
@@ -260,31 +303,51 @@ bool table_add(NeuralCacheGpu* c, uint2 pixel, float3 gathered)
     float3 light = max(gathered, 0.0) / float3(unpack_half2x16(past.x), unpack_half2x16(past.y).x);
     if (!all(isfinite(light)))
         return past.w != 0;
-    if ((c.mode & NEURAL_TABLE_CLAMP) != 0 && c.table[cells[TABLE_LEVELS - 1]].w >= TABLE_NEED)
+    if ((c.mode & NEURAL_TABLE_SPREAD) != 0)
     {
-        float most = TABLE_BRIGHTEST * luminance_rec2020(table_light(c, cells));
-        light *= min(1.0, most / max(luminance_rec2020(light), 1e-9));
+        float3 all = light;
+        if (c.table[cells[TABLE_LEVELS - 1]].w >= TABLE_NEED)
+        {
+            float most = TABLE_BRIGHTEST * luminance_rec2020(table_light(c, cells));
+            light *= min(1.0, most / max(luminance_rec2020(light), 1e-9));
+        }
+        table_put(c, past.z - 1, all - light, TABLE_WIDE);
     }
     [ForceUnroll]
     for (uint l = 0; l < TABLE_LEVELS; l++)
-    {
-        float* cell = (float*)(c.table + cells[l]);
-        float4 v = c.table[cells[l]];
-        // A full cell gives up one bounce's worth of its mean for each that comes in.
-        float4 more = float4(light, 1.0) - (v.w >= TABLE_MOST ? v / v.w : float4(0.0));
-        atomic_add_f32(cell, more.x);
-        atomic_add_f32(cell + 1, more.y);
-        atomic_add_f32(cell + 2, more.z);
-        atomic_add_f32(cell + 3, more.w);
-    }
+        table_put(c, cells[l], light, l);
     return past.w != 0;
+}
+
+// Adds one bounce's `light` to a voxel `level` doublings larger than the finest.
+void table_put(NeuralCacheGpu* c, uint at, float3 light, uint level)
+{
+    float* cell = (float*)(c.table + at);
+    float4 v = c.table[at];
+    // A full cell gives up one bounce's worth of its light for each that comes in.
+    float most = c.most * float(1u << (2 * level));
+    float4 more = float4(light, 1.0) - (v.w >= most ? v / most : float4(0.0));
+    atomic_add_f32(cell, more.x);
+    atomic_add_f32(cell + 1, more.y);
+    atomic_add_f32(cell + 2, more.z);
+    atomic_add_f32(cell + 3, more.w);
 }
 
 // The light a diffuse lobe's ray brings the surface at `p` on average, nits.
 public float3 neural_incoming(WorldCacheGpu* cache, SceneRoot* s, float3 p, float3 normal, float4 u)
 {
     if ((cache.neural.mode & NEURAL_TABLE) != 0)
-        return table_light(cache.neural, table_cells(cache.neural, cache, s, p, normal, u));
+    {
+        uint wide;
+        uint4 cells = table_cells(cache.neural, cache, s, p, normal, u, wide);
+        float3 light = table_light(cache.neural, cells);
+        if ((cache.neural.mode & NEURAL_TABLE_SPREAD) != 0)
+        {
+            float4 v = cache.neural.table[wide];
+            light += v.w > 0.0 ? max(v.xyz / v.w, 0.0) : float3(0.0);
+        }
+        return light;
+    }
     NeuralQuery q;
     neural_entries(cache.neural, cache, s, p, u, q.entry, 1);
     q.normal = normal;
@@ -292,7 +355,20 @@ public float3 neural_incoming(WorldCacheGpu* cache, SceneRoot* s, float3 p, floa
     q.albedo = float3(1.0);
     q.roughness = NEURAL_INCOMING;
     q.specular = 0.0;
+    q.fix = uint2(0xffffffff);
     return neural_light(cache.neural, q);
+}
+
+// The least share of the bounces to trace at `p`: all where the table holds none there, and none from
+// `NeuralCacheGpu.trust` bounces on. `u` as for the lookup.
+public float neural_least_share(WorldCacheGpu* cache, SceneRoot* s, float3 p, float3 normal, float4 u)
+{
+    NeuralCacheGpu* c = cache.neural;
+    if ((c.mode & NEURAL_TABLE) == 0 || c.trust <= 0.0)
+        return 0.0;
+    uint wide;
+    float held = c.table[table_cells(c, cache, s, p, normal, u, wide)[0]].w;
+    return saturate(1.0 - held / c.trust);
 }
 
 // `pixel`'s word in `NeuralCacheGpu.bounces`; false for none.
@@ -323,8 +399,9 @@ public bool neural_bounce_start(WorldCacheGpu* cache, SceneRoot* s, uint2 pixel,
     {
         uint4 h = pcg4d(uint4(pixel, frame, 0x7461626cu));
         float3 past = throughput / guided;
-        store_coherent(table_start(c, pixel), table_cells(c, cache, s, p, normal, float4(unit_float(h.x), unit_float(h.y), unit_float(h.z), unit_float(h.w))));
-        store_coherent(table_start(c, pixel) + 1, uint4(pack_half2x16(past.xy), pack_half2x16(float2(past.z, 0.0)), 1, mark));
+        uint wide;
+        store_coherent(table_start(c, pixel), table_cells(c, cache, s, p, normal, float4(unit_float(h.x), unit_float(h.y), unit_float(h.z), unit_float(h.w)), wide));
+        store_coherent(table_start(c, pixel) + 1, uint4(pack_half2x16(past.xy), pack_half2x16(float2(past.z, 0.0)), wide + 1, mark));
         taken = true;
     }
     uint at;
@@ -418,6 +495,7 @@ public float neural_guide<B : IBsdf>(WorldCacheGpu* cache, SceneRoot* s, B b, fl
     q.albedo = float3(1.0);
     q.roughness = NEURAL_TOWARD;
     q.specular = 0.0;
+    q.fix = uint2(0xffffffff);
     BsdfDraw drawn = d;
     float sum = 0.0;
     float taken = 0.0;
