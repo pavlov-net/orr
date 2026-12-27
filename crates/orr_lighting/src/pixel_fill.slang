@@ -44,9 +44,25 @@ static const int NEAR = 8;
 public struct FillSample
 {
     uint light;      ///< RGB9E5, over the surface's albedo
-    uint more;       ///< of a block, a bit for each pixel that ran a path; of a pixel, its frames as float bits
+    uint more;       ///< of a block, a bit for each pixel that ran a path; of a pixel, `pack_frames`
     uint normal;     ///< octahedral snorm16
     float z;         ///< m along the view axis; 0 for none
+}
+
+// The frames behind a pixel's light, and how far samples are from it, squared and over the light's own square.
+uint pack_frames(float frames, float spread)
+{
+    return f32tof16(frames) | f32tof16(min(spread, 6e4)) << 16;
+}
+
+float frames_of(uint more)
+{
+    return f16tof32(more & 0xFFFF);
+}
+
+float spread_of(uint more)
+{
+    return f16tof32(more >> 16);
 }
 
 /// A pixel on its way through `widen`.
@@ -129,6 +145,10 @@ public void gather_body(FillRoot r, uint2 block)
     r.samples[block.y * blocks(r).x + block.x] = s;
 }
 
+// The spread of samples on a surface not seen before, until enough of them tell: a few that are all
+// dark say nothing of their noise.
+static const float SPREAD = 4.0;
+
 // What a pixel is filled from, sorted by distance, and what the network is told of it.
 public struct FillPixel
 {
@@ -137,12 +157,33 @@ public struct FillPixel
     float3 light[NEAR + 1];
     float weight[NEAR + 1];   // how well the surfaces agree; 0 for none
     float frames;             // behind the last frame's light, the last of `light`
+    float spread;             // `spread_of` the last frame's, `SPREAD` without one
     half x[FILL_I];
 }
 
 float agreement(float3 p, float3 n, float3 q, float3 m, float footprint)
 {
     return exp(-abs(dot(n, q - p)) / footprint) * pow(saturate(dot(n, m)), 16.0);
+}
+
+// What the last frame showed at `at`, if it was the surface at `z` with the normal `n`.
+FillSample kept(FillRoot r, int2 at, float z, float3 n, float slack)
+{
+    if (any(at < 0) || any(at >= int2(r.view.extent)))
+        return FillSample();
+    FillSample s = r.before[at.y * int(r.view.extent.x) + at.x];
+    bool same = s.z > 0.0 && abs(s.z - z) < slack && dot(oct_decode_snorm16(s.normal), n) > 0.8;
+    return same ? s : FillSample();
+}
+
+void recall(inout FillPixel f, FillSample s, float w, inout float sum)
+{
+    if (!(s.z > 0.0))
+        return;
+    sum += w;
+    f.light[NEAR] += w * unpack_rgb9e5(s.light);
+    f.frames += w * frames_of(s.more);
+    f.spread += w * spread_of(s.more);
 }
 
 FillPixel fill_pixel(FillRoot r, uint2 pixel, bool skip_own)
@@ -211,28 +252,30 @@ FillPixel fill_pixel(FillRoot r, uint2 pixel, bool skip_own)
     {
         int2 corner = int2(floor(was));
         float2 t = was - floor(was);
+        float slack = 0.05 * f.z + 2.0 * texel / max(abs(n.z), 0.1);
         float sum = 0.0;
         for (int k = 0; k < 4; k++)
         {
-            int2 at = corner + int2(k & 1, k >> 1);
-            if (any(at < 0) || any(at >= int2(extent)))
-                continue;
-            FillSample s = r.before[at.y * int(v.extent.x) + at.x];
+            FillSample s = kept(r, corner + int2(k & 1, k >> 1), f.z, world_n, slack);
             float bilinear = ((k & 1) != 0 ? t.x : 1.0 - t.x) * ((k >> 1) != 0 ? t.y : 1.0 - t.y);
-            bool same = s.z > 0.0 && abs(s.z - f.z) < 0.05 * f.z + 2.0 * texel / max(abs(n.z), 0.1) && dot(oct_decode_snorm16(s.normal), world_n) > 0.8;
-            if (!same)
-                continue;
-            sum += bilinear;
-            f.light[NEAR] += bilinear * unpack_rgb9e5(s.light);
-            f.frames += bilinear * asfloat(s.more);
+            recall(f, s, bilinear, sum);
+        }
+        // Along an edge the jitter shows one surface, then the other: what this one had is beside it.
+        if (sum <= 0.01)
+        {
+            for (int k = 0; k < 16; k++)
+                recall(f, kept(r, corner + int2(k & 3, k >> 2) - 1, f.z, world_n, slack), 1.0, sum);
         }
         if (sum > 0.01)
         {
             f.light[NEAR] /= sum;
             f.frames /= sum;
+            f.spread /= sum;
             f.weight[NEAR] = 1.0;
         }
     }
+    if (f.weight[NEAR] == 0.0)
+        f.spread = SPREAD;
     // Told in logarithms about the mean, so that a change of exposure changes nothing.
     float mean = 0.0;
     float held = 0.0;
@@ -290,13 +333,14 @@ void priors(FillPixel f, out float w[NEAR + 1])
         w[k] = f.weight[k] * (k == NEAR ? 1.0 + min(f.frames, 32.0) : 1.0);
 }
 
-// The lights' shares: their priors times e to the network's outputs.
+// The lights' shares: their priors times e to the network's outputs, which can't lift the light of
+// a surface that doesn't agree (1e-4) to one's that does.
 void shares(float prior[NEAR + 1], float z[FILL_O], out float w[NEAR + 1])
 {
     float sum = 0.0;
     for (int k = 0; k <= NEAR; k++)
     {
-        w[k] = prior[k] * exp(clamp(z[k], -8.0, 8.0));
+        w[k] = prior[k] * exp(clamp(z[k], -4.0, 4.0));
         sum += w[k];
     }
     for (int k = 0; k <= NEAR; k++)
@@ -398,14 +442,25 @@ public void fill_body(FillRoot r, uint2 pixel)
         bool ran = own_light(r, pixel, f.albedo, own);
         if (ran)
         {
-            // Its own sample joins what the others say of it, as one of their number.
-            wide.own = dot(c, float3(1.0)) > 0.0 ? 1.0 / (8.0 + min(f.frames, 24.0)) : 1.0;
+            // Its own sample joins what the others say of it, as one of those whose surfaces agree.
+            float others = 0.0;
+            for (int k = 0; k < NEAR; k++)
+                others += f.weight[k];
+            wide.own = dot(c, float3(1.0)) > 0.0 ? 1.0 / (1.0 + others + min(f.frames, 24.0)) : 1.0;
             c = lerp(c, own, wide.own);
         }
+        float mean = luminance_rec2020(c);
+        float2 spread = float2(0.0);
+        for (int k = 0; k < NEAR; k++)
+        {
+            float off = (luminance_rec2020(f.light[k]) - mean) / (mean + 1e-4);
+            spread += prior[k] * float2(off * off, 1.0);
+        }
+        spread.x = spread.y > 0.0 ? spread.x / spread.y : f.spread;
         s.light = pack_rgb9e5(c);
         s.normal = oct_encode_snorm16(normalize(r.normal_roughness.get<Texture2D<float4>>().Load(int3(pixel, 0)).xyz));
         s.z = f.z;
-        s.more = asuint(min(f.frames + 1.0, 64.0));
+        s.more = pack_frames(min(f.frames + 1.0, 64.0), lerp(f.spread, spread.x, 1.0 / (2.0 + min(f.frames, 30.0))));
         wide.light = s.light;
         if ((r.mode & FILL_WIDE) == 0 && (!ran || (r.mode & FILL_DENOISE) != 0))
             show(r, pixel, c, f.albedo);
@@ -453,6 +508,7 @@ WideTaps wide_taps(FillRoot r, uint2 pixel)
     bool others = here.own < 0.9;
     float3 center = here.own > 0.0 && others ? max(t.with_own - here.own * fresh, 0.0) / (1.0 - here.own) : t.with_own;
     t.light[NEAR] = center;
+    float frames = frames_of(s.more);
     t.prior[NEAR] = others ? 4.0 : 0.0;
     float near = v.clip_from_view[2][3];
     float4 nr = r.normal_roughness.get<Texture2D<float4>>().Load(int3(pixel, 0));
@@ -467,10 +523,8 @@ WideTaps wide_taps(FillRoot r, uint2 pixel)
     int stride = wide_step(r);
     float sum = luminance_rec2020(center);
     float number = 1.0;
-    float before[NEAR];
     for (int k = 0; k < NEAR; k++)
     {
-        before[k] = -1.0;
         int cell = k + (k >= 4 ? 1 : 0);
         int2 offset = stride * (int2(cell % 3, cell / 3) - 1);
         int2 q = int2(pixel) + offset;
@@ -486,19 +540,22 @@ WideTaps wide_taps(FillRoot r, uint2 pixel)
         t.light[k] = unpack_rgb9e5(r.wide[at].light);
         sum += luminance_rec2020(t.light[k]);
         number += 1.0;
-        int2 then = was + offset;
-        if (shown >= 0.0 && all(then >= 0) && all(then < extent))
-            before[k] = luminance_rec2020(unpack_rgb9e5(r.shown_before[then.y * extent.x + then.x]));
     }
     float least = 0.03 * sum / number + 1e-4;
+    // The fill mixed about 8 samples a frame, and each pass so far quieted its light further.
+    float noise = sqrt(spread_of(s.more) / (8.0 * min(frames, 32.0) + 1.0)) * pow(0.6, float(r.level)) + 0.01;
+    float middle = luminance_rec2020(center) + least;
     for (int k = 0; k < NEAR; k++)
     {
         bool has = t.prior[k] > 0.0;
-        t.x[k] = half(has ? clamp(0.5 * log2((luminance_rec2020(t.light[k]) + least) / (luminance_rec2020(center) + least)), -1.0, 1.0) : 0.0);
+        float light = luminance_rec2020(t.light[k]) + least;
+        // What differs by more than the noise is other light, such as a shadow's edge.
+        float off = has && others ? abs(light - middle) / (2.0 * noise * middle) : 0.0;
+        t.x[k] = half(has ? clamp(0.5 * log2(light / middle), -1.0, 1.0) : 0.0);
         t.x[NEAR + k] = half(t.prior[k]);
-        t.x[2 * NEAR + k] = half(before[k] >= 0.0 ? clamp(0.5 * log2((before[k] + least) / (shown + least)), -1.0, 1.0) : 0.0);
+        t.x[2 * NEAR + k] = half(off / (1.0 + off));
+        t.prior[k] *= exp(-min(off, 10.0));
     }
-    float frames = asfloat(s.more);
     t.x[24] = half(frames / (frames + 4.0));
     t.x[25] = half(r.level == 1 ? 1.0 : 0.0);
     t.x[26] = half(r.level == 2 ? 1.0 : 0.0);
@@ -506,7 +563,7 @@ WideTaps wide_taps(FillRoot r, uint2 pixel)
     t.x[28] = half(luminance_rec2020(r.specular_albedo.get<Texture2D<float4>>().Load(int3(pixel, 0)).rgb) / luminance_rec2020(t.albedo));
     t.x[29] = half(saturate(length(motion) * 0.125));
     t.x[30] = half(abs(n.z));
-    t.x[31] = half(shown >= 0.0 ? clamp(0.5 * log2((shown + least) / (luminance_rec2020(center) + least)), -1.0, 1.0) : 0.0);
+    t.x[31] = half(shown >= 0.0 ? clamp(0.5 * log2((shown + least) / middle), -1.0, 1.0) : 0.0);
     return t;
 }
 

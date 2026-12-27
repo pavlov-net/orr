@@ -176,8 +176,8 @@ pub struct ViewLighting {
     /// to run the paths side by side in the view's launch, before the pixels without one, and 32
     /// for a network that goes by the last frame's light, not by the samples'. With 4, 64 mixes
     /// pixels farther apart in three more passes, and the fill also denoises views whose pixels all
-    /// run paths. With neither 1 nor
-    /// 2 the other pixels stay dark and the paths that run stand for them.
+    /// run paths. With neither 1 nor 2 the other pixels stay dark and the paths that run stand for
+    /// them.
     pub pixel_fill: u32,
     /// Experiment: bits of `EXP_*` in `path.slang`, for the shaders' trial branches.
     pub experiment: u32,
