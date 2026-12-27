@@ -169,8 +169,9 @@ pub struct ViewLighting {
     /// Experiment: how the pixels that [`Self::pixel_fraction`] leaves without a path are filled
     /// from the others (`pixel_fill.slang`), one of whose pixels runs its path in each block of
     /// 2 x 2, or of 4 x 4 under an eighth: 0 not at all, 1 at fixed weights, 2 with a network that
-    /// learns meanwhile; plus 4 to denoise every pixel, 8 to use nothing of the last frame and 16
-    /// to run the paths side by side in the view's launch, before the pixels without one.
+    /// learns meanwhile; plus 4 to denoise every pixel, 8 to use nothing of the last frame, 16
+    /// to run the paths side by side in the view's launch, before the pixels without one, and 32
+    /// for a network that goes by the last frame's light, not by the samples'.
     pub pixel_fill: u32,
     /// Experiment: bits of `EXP_*` in `path.slang`, for the shaders' trial branches.
     pub experiment: u32,
@@ -3470,8 +3471,18 @@ impl LightingKernels {
             return Ok(());
         }
         let side = fill_side(lighting.pixel_fraction);
-        if view.fill.as_ref().is_none_or(|f| f.side() != side) {
-            view.fill = Some(PixelFill::new(&view.device, list, view.extent, side)?);
+        if view
+            .fill
+            .as_ref()
+            .is_none_or(|f| !f.is_for(side, lighting.pixel_fill))
+        {
+            view.fill = Some(PixelFill::new(
+                &view.device,
+                list,
+                view.extent,
+                side,
+                lighting.pixel_fill,
+            )?);
         }
         let frame = FillFrame {
             view: pass.view,
@@ -3490,7 +3501,6 @@ impl LightingKernels {
             list,
             view.extent,
             &frame,
-            lighting.pixel_fill,
             lighting.stage_passes,
         );
         Ok(())
