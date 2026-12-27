@@ -1640,14 +1640,6 @@ float3 view_aligned(float3 l, float2 xy)
     return float3(c * l.x - s * l.y, c * l.y + s * l.x, l.z);
 }
 
-// `l` turned by the rotation that takes the unit vector `from` the shortest way to `to`.
-[TreatAsDifferentiable]
-float3 turned(float3 l, float3 from, float3 to)
-{
-    float3 half_way = from + to;
-    return l - dot(l, half_way) / (1.0 + dot(from, to)) * half_way + 2.0 * dot(l, from) * to;
-}
-
 // The normal a surface's specular reflection shades about, seen along `wo`: its shading normal `n`,
 // but where a tilt away from the geometric normal `ng` turns the view's mirror direction below the
 // surface, where the light would be lost, the normal between the two that keeps it just above.

@@ -14,7 +14,7 @@ use crate::mask_sets::{Late, driver_cost};
 use crate::media::links_medium;
 use crate::shaders::dielectric::layer_guides;
 use crate::shaders::guides::resolve;
-use crate::shaders::media::{apply, froxel_light};
+use crate::shaders::media::{apply, froxel_light, smoke};
 use crate::shaders::path::{resolve_companions, restir_initial, restir_spatial};
 use crate::shaders::rays::shadow;
 use crate::specialize::{MAY_ALL, PATH_MAY_ID};
@@ -25,6 +25,7 @@ use crate::{Error, KernelSet, module};
 pub(crate) enum Masked {
     Guides,
     LayerGuides,
+    FroxelSmoke,
     FroxelWalk,
     FroxelSample,
     FroxelView,
@@ -37,9 +38,10 @@ pub(crate) enum Masked {
     ReuseSpatial,
 }
 
-const MASKED: [Masked; 12] = [
+const MASKED: [Masked; 13] = [
     Masked::Guides,
     Masked::LayerGuides,
+    Masked::FroxelSmoke,
     Masked::FroxelWalk,
     Masked::FroxelSample,
     Masked::FroxelView,
@@ -97,6 +99,13 @@ impl Masked {
                 layer_guides::Spec::default().bytes().to_vec(),
                 "main",
                 "layer guides",
+            ),
+            Self::FroxelSmoke => (
+                &smoke::MODULE,
+                smoke::Spec::ENTRIES,
+                smoke::Spec::default().bytes().to_vec(),
+                "main",
+                "froxel smoke",
             ),
             Self::FroxelWalk => froxel("walk_main", "froxel walk"),
             Self::FroxelSample => froxel("sample_main", "froxel sample"),
@@ -178,6 +187,7 @@ fn compile(
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Runs {
     pub(crate) layer_guides: bool,
+    pub(crate) froxel_smoke: bool,
     pub(crate) froxel_light: bool,
     pub(crate) media_apply: bool,
     pub(crate) companions: bool,
@@ -187,6 +197,7 @@ pub(crate) struct Runs {
 impl Runs {
     const ALL: Self = Self {
         layer_guides: true,
+        froxel_smoke: true,
         froxel_light: true,
         media_apply: true,
         companions: true,
@@ -197,6 +208,7 @@ impl Runs {
         MASKED.into_iter().filter(move |k| match k {
             Masked::Guides => true,
             Masked::LayerGuides => self.layer_guides,
+            Masked::FroxelSmoke => self.froxel_smoke,
             Masked::FroxelWalk
             | Masked::FroxelSample
             | Masked::FroxelView

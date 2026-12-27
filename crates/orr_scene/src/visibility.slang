@@ -107,16 +107,23 @@ public static const uint DRAW_LISTS = 4;     ///< the lists
 /// and still mark the pixel's layer tile, which keeps one resting on an opaque surface.
 public static const float LAYER_DEPTH_SLACK = 1e-3;
 
-// Workgroup grids cover `n` groups in rows of GRID_X, the smallest maximum Vulkan allows. Every
-// row is full, so a workgroup checks `grid_index` against the count of what it reads.
-static const uint GRID_X = 65535;
+/// The width of the rows a grid of workgroups covers what it reads in: the smallest maximum Vulkan
+/// allows. Every row is full, so a workgroup checks `grid_index` against the count of what it reads.
+[Host] public static const uint GRID_X = 65535;
 
-/// The indirect dispatch arguments, at `args`, of a grid of `n` workgroups in rows of the
-/// largest width Vulkan allows; workgroups past `n` check `grid_index`.
+/// The width and height of a grid of `n` workgroups in rows of the largest width Vulkan allows;
+/// workgroups past `n` check `grid_index`.
+public uint2 grid_size(uint n)
+{
+    return uint2(min(n, GRID_X), (n + GRID_X - 1) / GRID_X);
+}
+
+/// The indirect dispatch arguments, at `args`, of a grid of `n` workgroups (`grid_size`).
 public void write_grid(uint* args, uint n)
 {
-    args[0] = min(n, GRID_X);
-    args[1] = (n + GRID_X - 1) / GRID_X;
+    uint2 size = grid_size(n);
+    args[0] = size.x;
+    args[1] = size.y;
     args[2] = 1;
 }
 
@@ -669,7 +676,7 @@ DrawnTriangle drawn_triangle<D : IDrawn>(SceneRoot* s, ViewConstants* v, Visible
     i.primitive = triangle;
     i.scene = s;
     i.view = v;
-    i.data = m.data != 0 ? m.data : s.surface_data;
+    i.data = consumer_data(s, m);
     return D.triangle(i);
 }
 
@@ -866,18 +873,11 @@ public PrimaryHit primary_hit<D : IDrawn>(SceneRoot* s, ViewConstants* v, Visibl
         orthonormal_basis(-d, t, w);
         i.geometric_normal = -d;
         i.normal = -d;
-        i.frame_normal = -d;
-        i.tangent = float4(t, 1.0);
-        i.coat_frame_normal = -d;
-        i.coat_tangent = i.tangent;
+        i.set_frame(-d, float4(t, 1.0));
+        point_input(i, s, entry, point, p.point, pl);
         i.object_position = hit.object;
         i.object_normal = unit_direction(mul(transpose(pl.linear), -d));
-        i.object_to_render = pl.linear;
         i.vertex_color = producer_vertex_color(b, point);
-        i.vertex_user = b.vertex_user != nullptr ? uint3(b.vertex_user[point], 0, 0) : uint3(0);
-        i.cluster = vc.cluster;
-        i.primitive = triangle;
-        i.user_tag = s.producers[entry].user_tag;
         hit.origin = s.producers[entry].origin;
     }
     else if (may2(MAY2_SPLATS) && producer && s.batches[entry].splats != nullptr)
@@ -992,6 +992,7 @@ public PrimaryHit primary_hit<D : IDrawn>(SceneRoot* s, ViewConstants* v, Visibl
     // offset and the resolve's normal variance across the quad sees little filter noise.
     i.context.tap = texture_tap(v, uint2(pixel_center) / 2, v.sample_index, v.seed, 0);
     i.uv[0].tap = i.uv[1].tap = i.context.tap;
+    i.context.chance = pick_chance(uint2(pixel_center), v.sample_index, v.seed, 0);
     i.instance = vc.instance;
     i.element = vc.element;
     i.material = side_material(s, material, i);
@@ -1003,7 +1004,7 @@ public PrimaryHit primary_hit<D : IDrawn>(SceneRoot* s, ViewConstants* v, Visibl
     i.view_direction = d;
     i.scene = s;
     i.view = v;
-    i.data = m.data != 0 ? m.data : s.surface_data;
+    i.data = consumer_data(s, m);
     hit.input = i;
     return hit;
 }

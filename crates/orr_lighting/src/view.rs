@@ -1995,6 +1995,7 @@ fn support_runs(
         layer_guides: features.contains(SceneFeatures::LAYERS)
             || lighting.camera_medium.is_some()
             || reference && features.contains(SceneFeatures::INTERIORS),
+        froxel_smoke: readers.fogged && features.contains(SceneFeatures::SMOKE),
         froxel_light: readers.lit,
         media_apply: readers.fogged && shows_media(lighting),
         companions: disperses(features, lighting) && !reference,

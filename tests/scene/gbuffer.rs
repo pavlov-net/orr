@@ -227,6 +227,15 @@ const AXES: [[f32; 3]; 6] = [
     [0.0, 0.0, -1.0],
 ];
 
+/// `bytes` in memory that the GPU reads, named `name`.
+fn upload(bytes: &[u8], name: &str) -> orr_gpu::Allocation<u8> {
+    let mut a = device()
+        .gpu_malloc::<u8>(MemoryKind::Upload, bytes.len() as u64, name)
+        .unwrap();
+    a.as_mut_slice().unwrap().copy_from_slice(bytes);
+    a
+}
+
 struct Lcg(u64);
 
 impl Lcg {
@@ -351,27 +360,23 @@ fn gbuffer_words_decode_on_the_cpu_and_round_trip_within_their_precision() {
         }
         c
     });
-    let upload = |bytes: &[u8]| {
-        let mut a = d
-            .gpu_malloc::<u8>(MemoryKind::Upload, bytes.len() as u64, "codec input")
-            .unwrap();
-        a.as_mut_slice().unwrap().copy_from_slice(bytes);
-        a
-    };
-    let input = upload(bytemuck::cast_slice(&cases));
+    let input = upload(bytemuck::cast_slice(&cases), "codec input");
     let words = d
         .gpu_malloc::<codec::Words>(MemoryKind::Readback, N as u64, "words")
         .unwrap();
     let decoded = d
         .gpu_malloc::<codec::Case>(MemoryKind::Readback, N as u64, "decoded")
         .unwrap();
-    let root = upload(bytemuck::bytes_of(&codec::Root {
-        cases: input.gpu().cast(),
-        words: words.gpu(),
-        decoded: decoded.gpu(),
-        count: N as u32,
-        pad0: 0,
-    }));
+    let root = upload(
+        bytemuck::bytes_of(&codec::Root {
+            cases: input.gpu().cast(),
+            words: words.gpu(),
+            decoded: decoded.gpu(),
+            count: N as u32,
+            pad0: 0,
+        }),
+        "codec root",
+    );
     let p = pipeline(&codec::MODULE, "round_trip");
     let render = d.queue(QueueKind::Render).unwrap();
     let mut list = render.command_list().unwrap();
@@ -891,9 +896,8 @@ fn rig() -> MeshInput {
     m.parts = Some(MeshParts {
         values: part,
         count: RIG_PARTS as u16,
-        by_section: false,
         pivots: Some(pivot),
-        copies: None,
+        ..Default::default()
     });
     m
 }
@@ -971,13 +975,13 @@ fn tiled_copy() -> MeshInput {
     m.parts = Some(MeshParts {
         values: part,
         count: 2,
-        by_section: false,
         pivots: Some(pivot),
         copies: Some(MeshCopies {
             of,
             sources: vec![0],
             placements: vec![DAffine3::from_translation(DVec3::new(0.0, 0.02, 0.0))],
         }),
+        ..Default::default()
     });
     m
 }
@@ -12902,13 +12906,6 @@ fn stochastic_texture_taps_average_to_the_bicubic_filter_under_magnification() {
     let texture = d
         .create_texture(&desc, TextureMemory::Dedicated, "filtered texture")
         .unwrap();
-    let upload = |bytes: &[u8], name| {
-        let mut a = d
-            .gpu_malloc::<u8>(MemoryKind::Upload, bytes.len() as u64, name)
-            .unwrap();
-        a.as_mut_slice().unwrap().copy_from_slice(bytes);
-        a
-    };
     let staging = upload(bytemuck::cast_slice(&texels), "texels");
     let footprints: Vec<Footprint> = cases.iter().map(|c| c.0).collect();
     let input = upload(bytemuck::cast_slice(&footprints), "footprints");
@@ -13155,13 +13152,6 @@ fn material_slots_read_their_wrap_and_filter_like_a_cpu_reference() {
         }
     }
 
-    let upload = |bytes: &[u8], name| {
-        let mut a = d
-            .gpu_malloc::<u8>(MemoryKind::Upload, bytes.len() as u64, name)
-            .unwrap();
-        a.as_mut_slice().unwrap().copy_from_slice(bytes);
-        a
-    };
     let levels = mips
         .each_ref()
         .map(|m| upload(bytemuck::cast_slice(m), "texels"));
@@ -13339,13 +13329,6 @@ fn material_tile_sets_read_each_square_like_a_cpu_reference() {
         ));
         textures.push((texture, desc));
     }
-    let upload = |bytes: &[u8], name| {
-        let mut a = d
-            .gpu_malloc::<u8>(MemoryKind::Upload, bytes.len() as u64, name)
-            .unwrap();
-        a.as_mut_slice().unwrap().copy_from_slice(bytes);
-        a
-    };
     let texture_id = |t: usize| AssetId::from_name(&t.to_string());
     let cells: Vec<_> = tiles
         .iter()
@@ -15006,13 +14989,6 @@ fn surface_params_under(
     list_extra: impl FnOnce(&mut orr_gpu::CommandList<'_>),
     vertex_color: [f32; 4],
 ) -> Vec<surface_params::Params> {
-    let upload = |bytes: &[u8], name| {
-        let mut a = d
-            .gpu_malloc::<u8>(MemoryKind::Upload, bytes.len() as u64, name)
-            .unwrap();
-        a.as_mut_slice().unwrap().copy_from_slice(bytes);
-        a
-    };
     let materials = upload(bytemuck::cast_slice(records), "materials");
     let decals = upload(
         bytemuck::cast_slice(&[decal.unwrap_or_else(bytemuck::Zeroable::zeroed)]),
@@ -15366,13 +15342,6 @@ fn triangle_geometry_interpolates_colors_and_keeps_a_mirror_at_any_size() {
     use orr_pack::material::slot;
     let _guard = serial();
     let d = device();
-    let upload = |bytes: &[u8], name| {
-        let mut a = d
-            .gpu_malloc::<u8>(MemoryKind::Upload, bytes.len() as u64, name)
-            .unwrap();
-        a.as_mut_slice().unwrap().copy_from_slice(bytes);
-        a
-    };
     let two_sided = Material {
         double_sided: 1,
         ..Material::default()
@@ -15440,7 +15409,7 @@ fn triangle_geometry_interpolates_colors_and_keeps_a_mirror_at_any_size() {
         (1.0, 1.0, -1.0, 7),
     ] {
         let out = d
-            .gpu_malloc::<[f32; 4]>(MemoryKind::Readback, 6, "out")
+            .gpu_malloc::<[f32; 4]>(MemoryKind::Readback, 8, "out")
             .unwrap();
         let root = upload(
             bytemuck::bytes_of(&triangle_at::Root {
@@ -15451,6 +15420,8 @@ fn triangle_geometry_interpolates_colors_and_keeps_a_mirror_at_any_size() {
                 color1: corners[1],
                 color2: corners[2],
                 point: [0.25, 0.5, size, edge],
+                shows: !0,
+                ..bytemuck::Zeroable::zeroed()
             }),
             "root",
         );
@@ -15458,9 +15429,9 @@ fn triangle_geometry_interpolates_colors_and_keeps_a_mirror_at_any_size() {
         list.dispatch(&p, root.gpu().cast::<triangle_at::Root>(), [1, 1, 1]);
         list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
         wait(render.submit(vec![list], &[]).unwrap());
-        let [color, geometric, normal, material, tangent, coat] = out.as_slice().unwrap()[..]
+        let [color, geometric, normal, material, tangent, coat, ..] = out.as_slice().unwrap()[..]
         else {
-            panic!("six rows");
+            panic!("eight rows");
         };
         assert_eq!(color, [0.25, 0.25, 0.5, 0.6875], "{size}");
         let dielectric = matches!(first, 2 | 4 | 7);
@@ -15602,13 +15573,6 @@ fn a_coat_frame_follows_a_uv_set_of_its_own() {
     use orr_pack::material::slot;
     let _guard = serial();
     let d = device();
-    let upload = |bytes: &[u8], name| {
-        let mut a = d
-            .gpu_malloc::<u8>(MemoryKind::Upload, bytes.len() as u64, name)
-            .unwrap();
-        a.as_mut_slice().unwrap().copy_from_slice(bytes);
-        a
-    };
     let p = pipeline(&triangle_at::MODULE, "main");
     let render = d.queue(QueueKind::Render).unwrap();
     for (frame, coat_frame, base, coat) in [
@@ -15636,7 +15600,7 @@ fn a_coat_frame_follows_a_uv_set_of_its_own() {
             "scene",
         );
         let out = d
-            .gpu_malloc::<[f32; 4]>(MemoryKind::Readback, 6, "out")
+            .gpu_malloc::<[f32; 4]>(MemoryKind::Readback, 8, "out")
             .unwrap();
         let root = upload(
             bytemuck::bytes_of(&triangle_at::Root {
@@ -15647,6 +15611,8 @@ fn a_coat_frame_follows_a_uv_set_of_its_own() {
                 color1: [1.0; 4],
                 color2: [1.0; 4],
                 point: [0.25, 0.5, 1.0, 1.0],
+                shows: !0,
+                ..bytemuck::Zeroable::zeroed()
             }),
             "root",
         );
@@ -15661,6 +15627,90 @@ fn a_coat_frame_follows_a_uv_set_of_its_own() {
         assert!(along(rows[4], base), "{:?}", rows[4]);
         assert!(along(rows[5], coat), "{:?}", rows[5]);
     }
+    assert_clean();
+}
+
+/// A hit that shows another material (`SurfaceInput.show`) has the frames it would have on that
+/// material itself, whichever uv sets the two and the mesh's tangents follow.
+#[test]
+fn a_hit_shows_a_material_in_the_frames_it_would_have_itself() {
+    use orr_pack::material::slot;
+    let _guard = serial();
+    let d = device();
+    let sets = [
+        Material::FRAME_UV0,
+        Material::FRAME_UV1,
+        Material::FRAME_OTHER,
+    ];
+    let records: Vec<MaterialGpu> = sets
+        .iter()
+        .flat_map(|&base| sets.map(|coat| (base, coat)))
+        .map(|(frame_uv, coat_frame_uv)| {
+            let m = Material {
+                frame_uv,
+                coat_frame_uv,
+                ..Material::default()
+            };
+            let mut m = MaterialGpu::new(&m, &[BoundTexture::NONE; slot::COUNT]);
+            m.flags |= orr_scene::material_flags::PICKS;
+            m
+        })
+        .collect();
+    let count = records.len() as u32;
+    let materials = upload(bytemuck::cast_slice(&records), "materials");
+    let scene = upload(
+        bytemuck::bytes_of(&SceneRoot {
+            materials: materials.gpu().cast(),
+            ..bytemuck::Zeroable::zeroed()
+        }),
+        "scene",
+    );
+    // By the mesh's tangents, the ray's side, the hit's own material and the one it shows.
+    let cases: Vec<(u32, f32, u32, u32)> = (0..4)
+        .flat_map(|tangents| [-1.0, 1.0].map(|toward| (tangents, toward)))
+        .flat_map(|(t, d)| (0..count * count).map(move |k| (t, d, k / count, k % count)))
+        .collect();
+    const ROWS: usize = 8;
+    let out = d
+        .gpu_malloc::<[f32; 4]>(MemoryKind::Readback, (ROWS * cases.len()) as u64, "out")
+        .unwrap();
+    let roots: Vec<_> = cases
+        .iter()
+        .enumerate()
+        .map(|(k, &(tangents, toward, own, shows))| triangle_at::Root {
+            scene: scene.gpu().cast(),
+            view: [0.0, 0.0, toward, own as f32],
+            out: out.gpu().offset((ROWS * k) as u64),
+            point: [0.25, 0.5, 1.0, 1.0],
+            tangents,
+            shows,
+            ..bytemuck::Zeroable::zeroed()
+        })
+        .collect();
+    let roots = upload(bytemuck::cast_slice(&roots), "roots");
+    let p = pipeline(&triangle_at::MODULE, "main");
+    let render = d.queue(QueueKind::Render).unwrap();
+    let mut list = render.command_list().unwrap();
+    for k in 0..cases.len() {
+        let root = roots.gpu().cast::<triangle_at::Root>().offset(k as u64);
+        list.dispatch(&p, root, [1, 1, 1]);
+    }
+    list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
+    wait(render.submit(vec![list], &[]).unwrap());
+    let rows = out.as_slice().unwrap();
+    let frames = |k: usize| &rows[ROWS * k + 4..ROWS * (k + 1)];
+    for (k, &(.., own, shows)) in cases.iter().enumerate() {
+        let itself = k + (count * shows) as usize - (count * own) as usize;
+        assert_eq!(frames(k), frames(itself), "{:?}", cases[k]);
+    }
+    // The mesh's tangents, uv set 0 and uv set 1 give three frames.
+    let distinct = |a: u32, b: u32| {
+        let at = |own: u32| frames((3 * 2 * count * count + own * count + own) as usize)[0];
+        assert_ne!(at(a), at(b), "{a} {b}");
+    };
+    distinct(0, 3);
+    distinct(3, 6);
+    distinct(6, 0);
     assert_clean();
 }
 

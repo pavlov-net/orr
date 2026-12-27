@@ -14,14 +14,15 @@ use std::time::{Duration, Instant};
 use orr::gpu::{
     AddressMode, Allocation, Device, DeviceDesc, Filter, MemoryKind, QueueRequest, SamplerDesc,
 };
-use orr::output::Screenshot;
 #[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
 use orr::output::dlss::DlssSdk;
 #[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
 use orr::output::dlss::Uuid;
+use orr::output::{Reconstruction, Screenshot, UpscaleMode, UpscaleQuality};
 use orr::pack::{Archive, AssetId, Class, Entry};
 use orr::scene::{DomeGpu, FrameTime, Lens, LoadState, Loading, MountId, PackSource, WindBend};
 use orr::{FrameDesc, Renderer};
+use orr_terrain::ground::Relief;
 // Only an example uses it, and Cargo's unused_dependencies lint doesn't look at examples.
 #[cfg(feature = "jolt")]
 use orr_jolt as _;
@@ -31,14 +32,13 @@ pub mod fetch;
 pub mod field;
 pub mod fly;
 pub mod grade;
-#[path = "../grass/mod.rs"]
-pub mod grass;
 pub mod made_up_tree;
 pub mod mesh;
 pub mod overlay;
 pub mod perf;
 pub mod quality;
 pub mod scene;
+pub mod speedtree;
 pub mod sun_shade;
 pub mod town;
 pub mod vegetation;
@@ -55,10 +55,50 @@ pub mod linked {
     include!(concat!(env!("OUT_DIR"), "/linked/orr_kernels.rs"));
 }
 
-/// [`linked`]'s kernels with the blade field's `BladeGeometry` and `BladeSurface` linked too
-/// ([`grass`]).
-pub mod linked_blades {
-    include!(concat!(env!("OUT_DIR"), "/linked_blades/orr_kernels.rs"));
+/// orr_terrain's ground and grass over the terrain example's land (`terrain/`).
+pub mod terrain {
+    /// The ground's kernels.
+    pub mod ground {
+        include!(concat!(env!("OUT_DIR"), "/terrain_ground/orr_shaders.rs"));
+    }
+
+    /// The grass's.
+    pub mod grass {
+        include!(concat!(env!("OUT_DIR"), "/terrain_grass/orr_shaders.rs"));
+    }
+
+    /// orr's kernels with that ground and grass, `AtmosphereSky` and `AtmosphereMedium` linked.
+    pub mod linked {
+        include!(concat!(env!("OUT_DIR"), "/linked_terrain/orr_kernels.rs"));
+    }
+}
+
+/// [`terrain`]'s kernels over the nvidia-forest example's land (`nvidia-forest/land/`).
+pub mod forest {
+    /// The ground's kernels.
+    pub mod ground {
+        include!(concat!(env!("OUT_DIR"), "/forest_ground/orr_shaders.rs"));
+    }
+
+    /// The grass's.
+    pub mod grass {
+        include!(concat!(env!("OUT_DIR"), "/forest_grass/orr_shaders.rs"));
+    }
+
+    /// orr's kernels with that ground and grass, `AtmosphereSky` and `AtmosphereMedium` linked.
+    pub mod linked {
+        include!(concat!(env!("OUT_DIR"), "/linked_forest/orr_kernels.rs"));
+    }
+}
+
+/// The kernels of orr_terrain's grass, compiled over the examples' ground (`grass/site.slang`).
+pub mod grass {
+    include!(concat!(env!("OUT_DIR"), "/grass/orr_shaders.rs"));
+}
+
+/// [`linked`]'s kernels with the grass's `BladeSurface` linked too.
+pub mod linked_grass {
+    include!(concat!(env!("OUT_DIR"), "/linked_grass/orr_kernels.rs"));
 }
 
 /// The examples' NGX project id.
@@ -334,6 +374,24 @@ impl Options {
         self.value("--extent").map_or(default, parse_extent)
     }
 
+    /// `--reconstruction`'s value. Without it a window upscales at the size that suits its extent
+    /// and a headless run has none.
+    pub fn reconstruction(&self) -> Reconstruction {
+        let fixed = |mode| Reconstruction::Upscale(UpscaleQuality::Fixed(mode));
+        match self.value("--reconstruction") {
+            Some("off") => Reconstruction::Off,
+            Some("native") => Reconstruction::Dlaa,
+            Some("upscale") => Reconstruction::default(),
+            Some("quality") => fixed(UpscaleMode::Quality),
+            Some("performance") => fixed(UpscaleMode::Performance),
+            Some(other) => panic!(
+                "--reconstruction {other}: expected off, native, upscale, quality or performance"
+            ),
+            None if self.headless => Reconstruction::Off,
+            None => Reconstruction::default(),
+        }
+    }
+
     /// `out`, or `<name>.png` beside the executable.
     pub fn out_path(&self, name: &str) -> PathBuf {
         self.out.clone().unwrap_or_else(|| {
@@ -442,6 +500,31 @@ impl LinearCapture {
 /// renderer takes.
 pub fn rec2020(c: impl Into<orr::math::Vec3>) -> orr::math::Vec3 {
     orr_color::rec709_to_rec2020(c.into()).as_vec3()
+}
+
+/// The red, green and blue of image `path` from 0 to 1 by rows, as stored, and its width. A gray one
+/// has its value in all three.
+pub fn image_texels(path: &Path) -> (Vec<[f32; 3]>, usize) {
+    let image = image::open(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let texels = image.into_rgb32f();
+    let across = texels.width() as usize;
+    (texels.pixels().map(|p| p.0).collect(), across)
+}
+
+/// The relief of a ground layer whose height and normal maps are the images `height` and `normal`, one
+/// repeat of which is `size` m wide.
+pub fn measure_relief(height: &Path, normal: &Path, size: f32) -> Relief {
+    let (heights, across) = image_texels(height);
+    let heights: Vec<f32> = heights.iter().map(|t| t[0]).collect();
+    let (normals, wide) = image_texels(normal);
+    assert_eq!(wide, across, "{}", normal.display());
+    let normals: Vec<[f32; 2]> = (normals.iter())
+        .map(|t| [t[0], t[1]].map(|v| 2.0 * v - 1.0))
+        .collect();
+    let deep = Relief::scale(&heights, &normals, across, size);
+    let relief = Relief::measure(&heights, across, size, deep);
+    log::info!("{}: {deep:.3} m deep, {relief:?}", height.display());
+    relief
 }
 
 /// Writes an 8-bit grayscale PNG of `f` over an `n` x `n` grid of unit coordinates to

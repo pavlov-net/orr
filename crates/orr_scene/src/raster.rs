@@ -24,6 +24,7 @@ use crate::features::SURFACE_MAY;
 use crate::loading::{JobResult, Loading, Urgency};
 use crate::memory::UploadWindow;
 use crate::pipelines::{Made, PipelineId, Pipelines, Recipe};
+pub(crate) use crate::shaders::visibility::GRID_X;
 use crate::shaders::{camera, cull, hzb, raster, resolve};
 use crate::transparency::ParticleDraws;
 use crate::{
@@ -47,8 +48,6 @@ const DRAW_ALPHA: u32 = 1;
 const DRAW_COVERAGE: u32 = 2;
 const DRAW_PARTICLES: u32 = 3;
 const DRAW_LISTS: u32 = 4;
-/// Workgroups per row of a workgroup grid (`GRID_X` in `visibility.slang`).
-pub(crate) const GRID_X: u32 = 65535;
 
 /// The grid of `groups` workgroups or more, in whole rows (`write_grid` in `visibility.slang`).
 pub(crate) fn dispatch_grid(groups: u32) -> [u32; 3] {

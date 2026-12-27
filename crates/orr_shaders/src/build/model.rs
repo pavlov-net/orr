@@ -197,13 +197,13 @@ pub(super) struct SpecConstant {
     pub(crate) default: u64,
 }
 
-/// A module-scope integer `static const` marked `[Host]`, which the crate's Rust takes as a `const`
-/// of its name and value.
+/// A module-scope integer or `float` `static const` marked `[Host]`, which the crate's Rust takes as
+/// a `const` of its name and value.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct HostConst {
     pub(crate) name: String,
     pub(super) scalar: Scalar,
-    /// The value's bits, sign-extended from the scalar's width.
+    /// The value's bits, an integer's sign-extended from the scalar's width.
     pub(crate) value: i64,
     /// The file that declares it.
     pub(crate) file: Source,
@@ -302,7 +302,7 @@ pub(super) struct Decls {
     structs: HashMap<String, StructDecl>,
     globals: HashMap<String, Source>,
     consts: Vec<HostConst>,
-    /// Why a `[Host]` variable is no integer constant.
+    /// Why a `[Host]` variable is no constant the host can take.
     errors: Vec<String>,
 }
 
@@ -313,7 +313,7 @@ pub(super) struct ModuleDecls {
     structs: BTreeMap<String, StructDecl>,
     globals: BTreeMap<String, Global>,
     consts: Vec<HostConst>,
-    /// Why a `[Host]` variable is no integer constant, by the file it is in.
+    /// Why a `[Host]` variable is no constant the host can take, by the file it is in.
     #[serde(skip)]
     pub(super) errors: Vec<(Source, String)>,
 }
@@ -554,8 +554,8 @@ pub(super) fn module_decls(session: &Session, module: &Module) -> ModuleDecls {
                         Some(Err(())) => out.errors.push((
                             file.clone(),
                             format!(
-                                "{name} in {} is marked [Host] but is no integer static const \
-                                 whose value folds",
+                                "{name} in {} is marked [Host] but is no integer or float static \
+                                 const whose value folds",
                                 session.file(&file).display()
                             ),
                         )),
@@ -624,7 +624,7 @@ fn decl_key(full_name: &str) -> String {
 const HOST_ATTRIBUTE: &str = "Host";
 
 /// The scalar and value of module-scope variable `decl` where it is marked `[Host]`, or an error
-/// where it is marked but is no integer constant.
+/// where it is marked but is no integer or `float` constant.
 ///
 /// # Safety
 /// `decl` is a variable declaration of a module the session owns.
@@ -645,16 +645,22 @@ unsafe fn host_const(
         if !marked {
             return None;
         }
-        let scalar = Scalar::from_slang(
-            api.spReflectionType_GetScalarType(api.spReflectionVariable_GetType(var)),
-        )
-        .filter(|s| !matches!(s, Scalar::Bool | Scalar::F16 | Scalar::F32 | Scalar::F64));
-        let mut value = 0i64;
-        let folded = api.spReflectionVariable_GetDefaultValueInt(var, &raw mut value) >= 0;
-        Some(match scalar {
-            Some(scalar) if folded => Ok((scalar, value)),
-            _ => Err(()),
-        })
+        let ty = api.spReflectionVariable_GetType(var);
+        if api.spReflectionType_GetKind(ty) != sys::SlangTypeKind::SLANG_TYPE_KIND_SCALAR {
+            return Some(Err(()));
+        }
+        let scalar = Scalar::from_slang(api.spReflectionType_GetScalarType(ty));
+        let (mut value, mut float) = (0i64, 0f32);
+        let folded = match scalar {
+            None | Some(Scalar::Bool | Scalar::F16 | Scalar::F64) => false,
+            Some(Scalar::F32) => {
+                let folded = api.spReflectionVariable_GetDefaultValueFloat(var, &raw mut float);
+                value = i64::from(float.to_bits());
+                folded >= 0
+            }
+            Some(_) => api.spReflectionVariable_GetDefaultValueInt(var, &raw mut value) >= 0,
+        };
+        Some(scalar.filter(|_| folded).map(|s| (s, value)).ok_or(()))
     }
 }
 

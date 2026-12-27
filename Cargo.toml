@@ -53,6 +53,7 @@ orr_metalfx = { path = "crates/orr_metalfx", version = "0.0.3" }
 orr_pack = { path = "crates/orr_pack", version = "0.0.3" }
 orr_scene = { path = "crates/orr_scene", version = "0.0.3" }
 orr_shaders = { path = "crates/orr_shaders", version = "0.0.3" }
+orr_terrain = { path = "crates/orr_terrain", version = "0.0.3" }
 orr_window = { path = "crates/orr_window", version = "0.0.3" }
 openpbr_ref = { path = "tests/openpbr_ref" }
 shader_math = { path = "tests/shader_math" }
@@ -86,6 +87,7 @@ openusd = { version = "=0.9.0", default-features = false }
 openusd-schemas = { version = "=0.9.0", default-features = false }
 percent-encoding = { version = "2.3", default-features = false, features = ["alloc"] }
 rayon = { version = "1", default-features = false }
+roxmltree = { version = "0.21", default-features = false }
 sha2 = { version = "0.11.3", default-features = false }
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }
 ureq = { version = "3.6.0", default-features = false, features = ["rustls"] }

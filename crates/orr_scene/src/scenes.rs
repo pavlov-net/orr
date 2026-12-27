@@ -82,6 +82,7 @@ mod probe;
 
 use crate::WindBend;
 use crate::shaders::types::FocusGpu;
+use crate::shaders::wind::WindRoot;
 use crate::wind::Wind;
 use crate::{
     BlobId, BlobTarget, DomeGpu, EditDesc, EditId, EditRef, Error, ExposureState, ProducerBatch,
@@ -193,7 +194,7 @@ pub struct Budgets {
     /// Micromaps one loading-queue submit builds, at most.
     pub micromap_pages: u32,
     /// Per-frame PTLAS work beyond mandatory work, in rebuilt instances: the full instance
-    /// count of every partition a write touches plus one per update.
+    /// count of every partition a change may write to plus one per update.
     pub ptlas_rebuilt: u32,
     /// Resident mesh pages, the CLAS and micromaps streamed pages build, which count at an
     /// estimate from their triangles until a page's first load has built them, and resident
@@ -626,7 +627,7 @@ impl<'a> SceneCompute<'a, '_> {
     }
 
     /// Records orr's wind writer for `wind`: it writes the pose of every part of each copy in
-    /// the range whose model's joints sway ([`orr_pack::mesh::MeshHeader::joints`]) and which the
+    /// its ranges whose model's joints sway ([`orr_pack::mesh::MeshHeader::joints`]) and which the
     /// scene may pose this frame, as NVIDIA's forest sample sways its plants. The first call of a
     /// frame for a [`Wind::bend`] steps it toward the air by the frame's time. Each joint leans
     /// along the bend and sways in a wave of its own, both by the bend's effect at the copy; a copy
@@ -635,23 +636,35 @@ impl<'a> SceneCompute<'a, '_> {
     /// step's first, or rest where it stops swaying. A [`Wind::wake`] pushes the joints it meets
     /// aside. Copies of other models are left alone.
     pub fn sway(&mut self, wind: &Wind<'_>) -> Result<()> {
-        if wind.copies.count == 0 || wind.parts == 0 {
+        let listed = crate::wind::Ranges::of(wind.copies);
+        let (Some(&slots), Some(&groups)) = (listed.slots_end.last(), listed.groups_end.last())
+        else {
             return Ok(());
-        }
+        };
         let origin = self.foci.first().map_or(DVec3::ZERO, |f| f.position);
         let wake = match wind.wake.and_then(|w| w.gpu(origin)) {
             Some(w) => self.put(&w)?,
             None => GpuPtr::NULL,
         };
-        let (root, groups, copies, cells) = crate::wind::root(
-            self.root,
-            self.views,
-            wind,
-            wake,
-            self.time.absolute,
-            origin,
-        );
+        let root = WindRoot {
+            ranges: self.put_slice(&listed.ranges)?,
+            slots_end: self.put_slice(&listed.slots_end)?,
+            groups_end: self.put_slice(&listed.groups_end)?,
+            range_count: listed.ranges.len() as u32,
+            slots,
+            groups,
+            ..crate::wind::root(
+                self.root,
+                self.views,
+                wind,
+                wake,
+                self.time.absolute,
+                origin,
+            )
+        };
+        let [cells, copies, groups] = crate::wind::grids(wind, &root);
         let root = self.put_root(&root)?;
+        self.cmd.begin_pass("wind", false);
         if !self.bent.contains(&wind.bend) {
             self.bent.push(wind.bend);
             let pipeline = self.pipelines.get(self.pipelines.own.bend);
@@ -663,8 +676,13 @@ impl<'a> SceneCompute<'a, '_> {
         self.cmd.dispatch(pipeline, root, copies);
         self.cmd
             .barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+        let pipeline = self.pipelines.get(self.pipelines.own.exceed_joints);
+        self.cmd.dispatch(pipeline, root, groups);
+        self.cmd
+            .barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
         let pipeline = self.pipelines.get(self.pipelines.own.sway);
         self.cmd.dispatch(pipeline, root, groups);
+        self.cmd.end_pass();
         Ok(())
     }
 }
@@ -2084,6 +2102,12 @@ impl Scenes {
 }
 
 impl Core {
+    /// The list with the work recorded so far was submitted in frame `frame`.
+    fn submitted(&mut self, frame: u64) {
+        self.mounts.submitted(frame);
+        self.patterns.submitted();
+    }
+
     fn next_seq(&self) -> u64 {
         self.seq.fetch_add(1, Ordering::Relaxed)
     }
@@ -3408,7 +3432,7 @@ impl<'a> Frame<'a> {
         let render = self.device.queue(QueueKind::Render).expect("render queue");
         let list = self.list.take().expect("frame list");
         self.submits.push(render.submit(vec![list], &self.loading)?);
-        self.core.mounts.submitted(self.id);
+        self.core.submitted(self.id);
         self.list = Some(frame_list(render, self.core.exact_timing)?);
         self.after_output = Some(previous);
         Ok(())
@@ -3429,7 +3453,7 @@ impl<'a> Frame<'a> {
         // The last render that used this one's copies of the shared targets.
         waits.extend(self.core.outputs[1]);
         self.submits.push(render.submit(vec![list], &waits)?);
-        self.core.mounts.submitted(self.id);
+        self.core.submitted(self.id);
         self.list = Some(frame_list(render, self.core.exact_timing)?);
         self.exclusive = true;
         Ok(())
@@ -3741,6 +3765,7 @@ impl<'a> Frame<'a> {
             core.cell_log2,
             self.id,
             self.time.delta,
+            opaque.is_some(),
         );
         let window = &core.windows[self.window];
         let list = self.list.as_mut().expect("frame list");
@@ -4060,7 +4085,7 @@ impl<'a> Frame<'a> {
         waits.extend(self.after_output);
         let mut points = std::mem::take(&mut self.submits);
         points.push(render.submit(vec![list], &waits)?);
-        self.core.mounts.submitted(self.id);
+        self.core.submitted(self.id);
         if let Some(output) = self.output.take() {
             let compute = self
                 .device

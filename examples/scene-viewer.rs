@@ -65,7 +65,7 @@ use orr::pack::{Aabb, Archive, AssetId, Class, Target, names};
 use orr::scene::{
     DepthOfField, DirectionalLight, Focus, FrameStats, GroomDesc, GroupKind, GroupWriter,
     InstanceFlags, Layout, Lens, Light, LightId, PackSource, PartitionRef, ProducerId, Projection,
-    RendererDesc, SceneDesc, SubdDesc, TextureFilter, TransformGroupDesc,
+    RendererDesc, SceneDesc, SubdDesc, TextureFilter, TransformGroupDesc, tessellation,
 };
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_atmosphere::{
@@ -106,8 +106,6 @@ const MAX_COC: f32 = 0.04;
 /// The clusters the tessellator may dice a stage's subdivision cages into for each 1920 by 960
 /// pixels of output; the dicing rate follows the output's pixels.
 const CAGE_CLUSTERS: u32 = 16_384;
-/// The most vertices of a diced cluster.
-const CLUSTER_VERTICES: u32 = 78;
 /// Height fog's albedo and droplets, under `--fog`'s density and falloff or the panel's.
 const FOG: HeightFog = HeightFog {
     density: 0.003,
@@ -362,7 +360,7 @@ fn main() {
                     model,
                     transform: (group, 0),
                     max_clusters: cage_clusters,
-                    max_vertices: cage_clusters * CLUSTER_VERTICES,
+                    max_vertices: cage_clusters * tessellation::MAX_VERTICES,
                     ..SubdDesc::default()
                 }),
             )

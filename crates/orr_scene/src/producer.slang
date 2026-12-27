@@ -60,6 +60,7 @@ public struct ProducerBatch
     float2* uv1;          ///< uv set 1; null but on a subdivision copy that carries it
     uint2* colors;        ///< the vertex color stream, 4x f16 (`producer_color_word`); null where it reads 1
     uint* vertex_user;    ///< null unless `ProducerDesc::vertex_user`
+    uint4* displaced_words; ///< per vertex, what its displacement left for its hits; null unless `ProducerDesc::displaced_words`
     uint* cluster_count;            ///< clusters emitted, counting past `max_clusters`
     uint* vertex_count;             ///< vertices emitted, counting past `max_vertices`
     TopologyGpu* topologies;        ///< the entry's topologies
@@ -128,8 +129,12 @@ public struct ProducerStateGpu
 /// What the GPU keeps of a tessellated entry from frame to frame, and its last figures.
 public struct TessStateGpu
 {
-    float rate_scale;     ///< edge factors' scale; steps down near capacity
-    float usage;          ///< last frame's largest share of cluster or vertex capacity asked for
+    float rate_scale;     ///< edge factors' scale, below 1 where the entry's capacity asks for it; 0 while its patches are drawn whole
+    float before;         ///< that of the frame before, or this frame's first where that had none
+    float usage;          ///< the largest share its cut patches asked for last frame of the capacity they leave uncut
+    float need;           ///< the most `usage` over the square of the scale since `held` was 0
+    float need_before;    ///< and in the frames counted before those
+    uint held;            ///< frames `need` covers
     uint patches;         ///< patch triangles emitted
     uint subpatches;      ///< diced
     uint batched;         ///< patch triangles whose edges all took at most BATCH_DICE segments, diced whole in batches

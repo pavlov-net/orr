@@ -11,6 +11,7 @@ use orr_scene::{ClusterBlocks, LightTables, SceneRoot};
 use crate::scene::{FRAME_SLOTS, Retired, Ring, device_local};
 use crate::shaders::caustics::AIM_CELLS;
 use crate::shaders::caustics::{casters, resolve};
+use crate::shaders::orr_scene::visibility::GRID_X;
 use crate::shaders::types::{
     CausticStatsGpu, CausticsGpu, EmissiveSelection, EyeInterior, LightSetGpu, ListBlock,
     PhotonGpu, PhotonSourceGpu,
@@ -30,9 +31,6 @@ const RESOLVE_ROW: u64 = 4096;
 
 /// Threads per workgroup of the aim cells' kernels (`caustics/casters`' `AIM_GROUP`).
 const AIM_GROUP: u32 = 256;
-
-/// Workgroups per row of a grid over a count of them (`visibility`'s `GRID_X`).
-const GRID_X: u32 = 65535;
 
 /// Largest [`CausticSettings::capacity_log2`]: 960 MiB of cells.
 pub const MAX_CAUSTIC_CAPACITY_LOG2: u32 = 24;
