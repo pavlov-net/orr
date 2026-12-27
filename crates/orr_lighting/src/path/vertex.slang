@@ -3205,6 +3205,8 @@ public Walk load_walk(uint4* cold, uint frame, out uint owner)
     rng.index = frame;
     rng.seed = d.x;
     rng.dimension = d.z;
+    rng.group = 0;
+    rng.cell = 0;
     Walk e = walk_start(asfloat(a.xyz), oct_decode_snorm16(d.y), volume, c.w, rng);
     e.step = d.w;
     return e;

@@ -744,6 +744,12 @@ public bool neural_shadows(WorldCacheGpu* cache, bool update)
     return cache != nullptr && cache.neural != nullptr && (cache.neural.mode & (update ? NEURAL_SHADOWS_UPDATES : NEURAL_SHADOWS)) != 0;
 }
 
+// Whether the pixels of a view share their samples' sequence (`Sampler.share`).
+public bool neural_shares(WorldCacheGpu* cache)
+{
+    return cache != nullptr && cache.neural != nullptr && (cache.neural.mode & NEURAL_SHARE) != 0;
+}
+
 // Whether views' first vertices take two lights.
 public bool neural_seconds(WorldCacheGpu* cache)
 {

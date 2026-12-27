@@ -78,11 +78,8 @@ public static const uint NEURAL_TABLE_UNTAUGHT = 1 << 18;
 public static const uint NEURAL_SECOND = 1 << 19;
 // Each from half of the candidates.
 public static const uint NEURAL_HALVES = 1 << 20;
-// A view's jobs whose straight way solid glass blocks look for light through it as often as their
-// place's jobs find any (`walk_chance`).
-public static const uint NEURAL_WALKS = 1 << 21;
-// Set in the light of the cells of `shadow_cell` that count those searches.
-public static const uint SHADOW_SEARCHES = 1 << 30;
+// Neighboring pixels of a view share their samples' sequence.
+public static const uint NEURAL_SHARE = 1 << 21;
 // Voxel sizes a table's point adds to, one twice the last.
 public static const uint TABLE_LEVELS = 4;
 [Host] public static const uint TABLE_CELLS = 1 << 23;
