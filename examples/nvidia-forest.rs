@@ -30,7 +30,7 @@ use orr::gpu::{Format, MemoryKind, QueueKind, TextureDesc, TextureMemory, Textur
 use orr::lighting::{SceneLightingSettings, ViewLighting};
 use orr::math::{DVec3, Mat4, Vec2, Vec3};
 use orr::output::{
-    Display, DisplayRequest, Exposure, Reconstruction, ScreenshotRequest, ViewOutput,
+    Display, DisplayRequest, Exposure, LocalExposure, Reconstruction, ScreenshotRequest, ViewOutput,
 };
 use orr::pack::Archive;
 use orr::scene::{
@@ -86,6 +86,9 @@ const PATCHES: usize = 24;
 const FAR_GROUND: [f32; 3] = [0.05, 0.07, 0.03];
 /// The configuration's `maxDepth`.
 const MAX_BOUNCES: u32 = 4;
+/// The sky around the sun is stops brighter than the forest under it, more than one exposure
+/// holds; local exposure brings them part of the way together.
+const LOCAL_EXPOSURE: LocalExposure = LocalExposure { strength: 0.35 };
 const MESH_POOL: u64 = 3 << 30;
 const TEXTURE_POOL: u64 = 2 << 30;
 /// Holds the records of every plant in the terrain's 25 km², so none stay hidden.
@@ -306,13 +309,12 @@ fn run(options: &Options) -> Option<Capture> {
         max_bounces: MAX_BOUNCES,
         ..ViewLighting::default()
     };
+    let ev100 = options
+        .value("--ev100")
+        .map(|ev| ev.parse().expect("--ev100 takes a number"));
     let output = ViewOutput {
-        exposure: options
-            .value("--ev100")
-            .map_or_else(Exposure::default, |ev| {
-                let ev100 = ev.parse().expect("--ev100 takes a number");
-                Exposure::Manual { ev100 }
-            }),
+        exposure: ev100.map_or_default(|ev100| Exposure::Manual { ev100 }),
+        local_exposure: ev100.is_none().then_some(LOCAL_EXPOSURE),
         reconstruction,
         ..ViewOutput::default()
     };
