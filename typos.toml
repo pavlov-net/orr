@@ -8,6 +8,7 @@ extend-ignore-re = [
 ]
 
 [default.extend-words]
+ANE = "ANE"
 # Terms and short names used in orr.
 alph = "alph"
 ba = "ba"
