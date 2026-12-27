@@ -31,6 +31,9 @@ pub struct LightTables {
     /// Clusters the set producers' batches hold between them at most, and room to spare: it
     /// grows as the tables do, and no frame's producers emit more.
     pub producer_clusters: u32,
+    /// How many times, wrapping, a light's color was set over a tenth off what it was when it was
+    /// added or last counted. Light kept from earlier frames is then out of date.
+    pub brightness_changes: u32,
 }
 
 /// A light. Colors are linear Rec.2020. A point, sphere or rect light without `shadows` lights
@@ -302,22 +305,46 @@ fn light_features(light: &Light) -> crate::SceneFeatures {
 /// The lights a scene holds by what they bring its kernels, from what was last set for each id.
 #[derive(Default)]
 pub(crate) struct LightKinds {
-    /// By id: the light's [`light_features`].
-    set: std::collections::HashMap<u32, crate::SceneFeatures>,
+    /// By id: the light's [`light_features`], and its color when it was added or last counted in
+    /// `brightness_changes`.
+    set: std::collections::HashMap<u32, (crate::SceneFeatures, Vec3)>,
     /// Per feature bit, the lights that bring it.
     counts: std::collections::HashMap<u64, u32>,
+    /// [`LightTables::brightness_changes`].
+    pub(crate) brightness_changes: u32,
+}
+
+/// The share of a color's largest channel that a channel's change must pass to count.
+const BRIGHTNESS_CHANGE: f32 = 0.1;
+
+/// The color of `light`, in the unit of its kind.
+fn color(light: &Light) -> Vec3 {
+    match *light {
+        Light::Directional(d) => d.illuminance,
+        Light::Point { intensity, .. } | Light::Sphere { intensity, .. } => intensity,
+        Light::Rect { luminance, .. } => luminance,
+    }
 }
 
 impl LightKinds {
     /// Records what light `id` now is.
     pub(crate) fn set(&mut self, id: u32, light: Option<&Light>) {
-        let now = light.map(light_features);
-        let was = match now {
-            Some(f) => self.set.insert(id, f),
-            None => self.set.remove(&id),
-        };
-        let bits = |f: Option<crate::SceneFeatures>| {
-            let f = f.map_or(0, |f| f.0);
+        let was = self.set.remove(&id);
+        let now = light.map(|light| {
+            let now = color(light);
+            let last = was.map_or(now, |(_, last)| last);
+            let moved =
+                (now - last).abs().max_element() > BRIGHTNESS_CHANGE * now.max(last).max_element();
+            if moved {
+                self.brightness_changes = self.brightness_changes.wrapping_add(1);
+            }
+            (light_features(light), if moved { now } else { last })
+        });
+        if let Some(now) = now {
+            self.set.insert(id, now);
+        }
+        let bits = |f: Option<(crate::SceneFeatures, Vec3)>| {
+            let f = f.map_or(0, |(f, _)| f.0);
             (0..64).map(|b| 1u64 << b).filter(move |b| f & b != 0)
         };
         for b in bits(was) {

@@ -4,9 +4,8 @@
 use orr_gpu::{
     Allocation, CommandList, ComputePipeline, Device, GpuPtr, Hazards, MemoryKind, Stages,
 };
-use orr_scene::SceneRoot;
 
-use crate::scene::{FRAME_SLOTS, Ring, WorldCacheSettings, device_local};
+use crate::scene::{FRAME_SLOTS, Ring, ScenePass, WorldCacheSettings, device_local};
 use crate::shaders::types::{WorldCacheGpu, WorldCacheStatsGpu};
 use crate::shaders::world_cache::{COUNTERS, resolve};
 use crate::{Error, KernelSet, pipeline};
@@ -17,6 +16,10 @@ const RESOLVE_ROW: u64 = 4096;
 
 /// Largest [`WorldCacheSettings::capacity_log2`]: 2 GiB of cells.
 pub const MAX_CAPACITY_LOG2: u32 = 26;
+
+/// Frames after a light's brightness changes in which cells keep little history. They feed on each
+/// other's light, so they settle some time after the light does.
+const LIGHTS_CHANGE_FRAMES: u64 = 60;
 
 /// The world cache after one frame's resolve.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -59,6 +62,10 @@ pub(crate) struct WorldCache {
     roots: Ring<WorldCacheGpu>,
     resolve_roots: Ring<resolve::Root>,
     clear: bool,
+    /// [`orr_scene::LightTables::brightness_changes`] at the last resolve.
+    brightness_changes: u32,
+    /// The first frame whose cells keep all their history again.
+    lights_settled: u64,
 }
 
 /// The cache's light premultiplied by albedo, where a view's sparse paths asked for it.
@@ -142,6 +149,8 @@ impl WorldCache {
             roots: Ring::new(device, "world cache roots")?,
             resolve_roots: Ring::new(device, "world cache resolve roots")?,
             clear: true,
+            brightness_changes: 0,
+            lights_settled: 0,
         })
     }
 
@@ -159,17 +168,20 @@ impl WorldCache {
         self.clear = true;
     }
 
-    /// Writes slot `slot`'s cache root for a frame focused on `focus` and records its
-    /// resolve.
+    /// Writes slot `slot`'s cache root for the frame of `pass` and records its resolve.
     pub(crate) fn record(
         &mut self,
         list: &mut CommandList<'_>,
         pipelines: &ResolvePipelines,
         slot: usize,
-        scene: GpuPtr<SceneRoot>,
-        focus: [f32; 3],
-        frame: u64,
+        pass: &ScenePass,
     ) {
+        let (scene, focus, frame) = (pass.scene, pass.focus, pass.frame);
+        let brightness_changes = pass.tables.brightness_changes;
+        if brightness_changes != self.brightness_changes {
+            self.brightness_changes = brightness_changes;
+            self.lights_settled = frame + LIGHTS_CHANGE_FRAMES;
+        }
         let s = &self.settings;
         let capacity = 1u64 << s.capacity_log2;
         let cache = self.roots.write(
@@ -205,7 +217,7 @@ impl WorldCache {
                 max_temporal_samples: s.max_temporal_samples,
                 clear: u32::from(std::mem::take(&mut self.clear)),
                 frame: frame as u32,
-                _pad1: 0,
+                lights_changed: u32::from(frame < self.lights_settled),
             },
         );
         let groups = capacity.div_ceil(RESOLVE_GROUP);
