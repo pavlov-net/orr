@@ -1342,7 +1342,7 @@ impl Renderer {
             let exact = record::begin(
                 self.scenes.device(),
                 self.scenes.stats(),
-                [caustics.started, caustics.read, caustics.fresh],
+                &caustics,
                 |history, completed| {
                     let view = views.get_mut(&history);
                     view.map_or_else(Vec::new, |v| v.output.screenshots(completed))

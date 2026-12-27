@@ -22,7 +22,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use orr_gpu::Device;
-use orr_lighting::{HOLD_TRIAL, ReferenceSettings, ViewLighting};
+use orr_lighting::{CausticStats, HOLD_TRIAL, ReferenceSettings, ViewLighting};
 use orr_math::{Quat, Vec3};
 use orr_output::{
     Reconstruction, Screenshot, ScreenshotRequest, UpscaleMode, UpscaleQuality, ViewOutput,
@@ -159,6 +159,8 @@ struct Recorder {
     kept: Option<PathBuf>,
     scores: Vec<std::thread::JoinHandle<String>>,
     script: Option<Script>,
+    /// The last frame whose caustics were filed.
+    traced: u64,
 }
 
 fn recorder() -> Option<std::sync::MutexGuard<'static, Recorder>> {
@@ -224,6 +226,7 @@ fn recorder() -> Option<std::sync::MutexGuard<'static, Recorder>> {
             kept,
             scores: Vec::new(),
             script,
+            traced: 0,
         }))
     });
     recorder.as_ref().map(|r| r.lock().expect("recorder"))
@@ -570,6 +573,35 @@ impl Recorder {
         self.next(device);
     }
 
+    /// Adds the caustics of the frame of `stats` to `caustics.csv`: the setting, its frames so
+    /// far, the frame, the photons and what the grid held.
+    fn trace(&mut self, stats: &FrameStats, c: &CausticStats) {
+        if self.traced == stats.frame || self.at == self.variants.len() {
+            return;
+        }
+        self.traced = stats.frame;
+        let (at, lit) = (self.at, self.lit);
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.dir.join("caustics.csv"))
+            .expect("the caustics");
+        writeln!(
+            file,
+            "{at},{lit},{},{},{},{},{},{},{},{},{}",
+            stats.frame,
+            c.started,
+            c.deposits,
+            c.read,
+            c.fresh,
+            c.changed,
+            c.unsettled,
+            c.restless,
+            c.interval
+        )
+        .expect("the caustics");
+    }
+
     /// Writes the scores of the variants that ended.
     fn file(&mut self) {
         let mut file = std::fs::OpenOptions::new()
@@ -762,17 +794,18 @@ fn save(path: &Path, size: [usize; 2], image: &[[f64; 3]], exposed: &[[f64; 3]])
 }
 
 /// The frame about to open: files what the last ones left, and says whether this one's passes are
-/// timed exactly. `photons` are those the frame of `stats` started, the caustic cells its views
-/// read and those of them newly read.
+/// timed exactly. `caustics` are those of the frame of `stats`.
 pub(crate) fn begin(
     device: &Device,
     stats: &FrameStats,
-    photons: [u32; 3],
+    caustics: &CausticStats,
     mut shots: impl FnMut(ViewHistoryId, u64) -> Vec<Screenshot>,
 ) -> bool {
     let Some(mut r) = recorder() else {
         return false;
     };
+    r.trace(stats, caustics);
+    let photons = [caustics.started, caustics.read, caustics.fresh];
     if let Some(history) = r.history {
         for shot in shots(history, stats.frame) {
             if r.images.remove(&shot.frame) {
