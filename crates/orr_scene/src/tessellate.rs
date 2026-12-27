@@ -337,8 +337,6 @@ impl Layout {
             dice_capacity: self.dice_capacity,
             weld_mask: self.weld_slots - 1,
             reach: desc.displacement_reach,
-            reach_per_m: desc.displacement_reach_per_m,
-            _pad: 0,
         }
     }
 }

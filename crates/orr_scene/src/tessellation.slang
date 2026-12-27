@@ -359,7 +359,5 @@ public struct TessGpu
     uint queue_capacity;  ///< items per split queue
     uint dice_capacity;   ///< items in each dice list: a subpatch per cluster, and a batch's slices
     uint weld_mask;       ///< slots of `weld` minus 1, a power of two minus 1
-    float reach;          ///< m, entry space: the most its displacement moves a point at a focus
-    float reach_per_m;    ///< and how many m more for each it lies from the nearest focus
-    uint _pad;            ///< zero
+    float reach;          ///< m, entry space: the most its displacement moves a point
 }

@@ -243,10 +243,6 @@ pub struct ProducerDesc<'a> {
     /// entry's materials displace as [`MaterialWriter::update`](crate::MaterialWriter::update)
     /// changes them.
     pub displacement_reach: f32,
-    /// How many m more than [`displacement_reach`](ProducerDesc::displacement_reach) for each m a
-    /// point lies from the nearest focus: for patches that grow with the distance, such as a
-    /// terrain's, and lie farther off what they are displaced onto.
-    pub displacement_reach_per_m: f32,
     /// How the entry's clusters take part in visibility.
     pub opacity: Opacity,
     /// Indexed by each cluster's material, a u16; at most [`MAX_SECTIONS`].
@@ -309,7 +305,6 @@ impl Default for ProducerDesc<'_> {
             max_patch_vertices: 0,
             displacement: 0,
             displacement_reach: 0.0,
-            displacement_reach_per_m: 0.0,
             opacity: Opacity::Opaque,
             materials: &[],
             transform: (TransformGroupId(0), 0),

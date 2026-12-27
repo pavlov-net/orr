@@ -18,7 +18,7 @@
 // figures. An edge's factor depends only on its endpoints, this frame's and last frame's, so
 // patches on both sides of it cut it alike: its undisplaced world length in pixels over the dice
 // rate, the largest over the scene's foci each at its own pixels per radian, times the entry's
-// rate scale, over 15 where no view's last render of the scene saw the triangles about the edge,
+// rate scale, over 8 where no view's last render of the scene saw the triangles about the edge,
 // where they were then, neither in its frustum nor in front of its HZB.
 #include "orr_root.h"
 import orr_shaders.abi;
@@ -49,8 +49,9 @@ static const uint SPLIT_GROWS = 4;
 // How far from an edge's middle the triangles on both sides of it reach, by its length, where they
 // are half squares: one whose edge is out of sight but not all of it is seen with it.
 static const float TRIANGLES_ABOUT = 1.12;
-// Edges no view saw last frame take this share of the rate, never less than one segment.
-static const float UNSEEN_RATE = 1.0 / 15.0;
+// Edges no view saw last frame ask for segments at this share of the rate, before their displacement
+// takes longer ones: what they cast shows still.
+static const float UNSEEN_RATE = 1.0 / 8.0;
 // The share of the capacity its patches leave uncut (`asked`) that an entry's rate is steered to in
 // the frame that asks for the most.
 static const float FULL = 0.85;
@@ -150,7 +151,6 @@ struct Rates
     bool view_known;
     float scale;
     float reach;
-    float reach_per_m;
 }
 
 // Where its group hid it at view `v`'s last render, that render's depth holds nothing of it,
@@ -165,7 +165,6 @@ Rates rates()
     Rates r;
     r.scale = root.state.rate_scale;
     r.reach = root.tess.reach;
-    r.reach_per_m = root.tess.reach_per_m;
     ProducerGpu p = entry();
     SceneRoot* s = root.scene;
     r.group = s.groups + p.group;
@@ -197,13 +196,13 @@ bool seen(Rates r, float3 center, float radius)
 }
 
 // Whether some view's last render saw what the undisplaced points within `radius` of the middle of
-// `i` were moved to, the middle at most `distance` m from the nearest focus.
-bool displaced_seen(Rates r, SegmentInput i, float radius, float distance)
+// `i` were moved to.
+bool displaced_seen(Rates r, SegmentInput i, float radius)
 {
     precise float3 center = 0.5 * (i.from + i.to);
     precise float around = radius;
     if (!Displace.displaced_sphere(i, center, around))
-        around = radius + r.reach + r.reach_per_m * (distance / r.focus.scale + radius);
+        around = radius + r.reach;
     return seen(r, center, around);
 }
 
@@ -216,7 +215,6 @@ float edge_factor(Rates r, float3 a, float3 b, float3 a0, float3 b0, uint64_t da
     if (s.focus_count == 0)
         return 1.0;
     float t = 0.0;
-    float nearest = 1e30;
     // An entry its group hides asks no segments of any focus.
     uint foci = r.placed ? s.focus_count : 1;
     for (uint k = 0; k < foci; k++)
@@ -229,7 +227,6 @@ float edge_factor(Rates r, float3 a, float3 b, float3 a0, float3 b0, uint64_t da
         precise float da = length(place(q, a));
         precise float db = length(place(q, b));
         precise float d = max(min(da, db), FOCUS_NEAR);
-        nearest = min(nearest, max(da, db));
         precise float at = len / d * s.foci[k].offset.w / root.dice_pixels * r.scale;
         t = max(t, at);
     }
@@ -252,12 +249,14 @@ float edge_factor(Rates r, float3 a, float3 b, float3 a0, float3 b0, uint64_t da
     i.from = a0;
     i.to = b0;
     precise float radius = TRIANGLES_ABOUT * length(a0 - b0);
-    if (!displaced_seen(r, i, radius, nearest))
-    {
-        InterlockedAdd(root.tess.counters[TESS_UNSEEN], 1);
-        t *= UNSEEN_RATE;
-    }
-    return t;
+    if (displaced_seen(r, i, radius))
+        return t;
+    InterlockedAdd(root.tess.counters[TESS_UNSEEN], 1);
+    i.from = a;
+    i.to = b;
+    i.error /= UNSEEN_RATE;
+    precise float coarse = whole / Displace.longest_segment(i);
+    return coarse;
 }
 
 // The dice list item of the whole patch triangle `patch`.
@@ -304,13 +303,11 @@ void push_dice(PatchItem item)
 }
 
 // The segments an edge asks for per m of the world at `p` (entry space), before its displacement
-// takes longer ones; 0 where the entry has no focus or its group hides it. `nearest` is how far the
-// nearest focus is, in m.
-float segments_per_m(Rates r, float3 p, out float nearest)
+// takes longer ones; 0 where the entry has no focus or its group hides it.
+float segments_per_m(Rates r, float3 p)
 {
     SceneRoot* s = root.scene;
     float most = 0.0;
-    nearest = 1e30;
     uint foci = r.placed ? s.focus_count : 0;
     for (uint k = 0; k < foci; k++)
     {
@@ -318,7 +315,6 @@ float segments_per_m(Rates r, float3 p, out float nearest)
         if (k > 0)
             q.translation = focus_translation(s, r.group, r.index, k);
         float d = max(length(place(q, p)), FOCUS_NEAR);
-        nearest = min(nearest, d);
         most = max(most, s.foci[k].offset.w / d);
     }
     return most / root.dice_pixels * r.scale;
@@ -899,8 +895,7 @@ Footprint footprint(Patch pt, float3 position, float3 before, uint material, Pla
     Rates r = rates();
     float3 e1 = tri.corners.position[1] - tri.corners.position[0];
     float3 e2 = tri.corners.position[2] - tri.corners.position[0];
-    float distance;
-    float per_m = segments_per_m(r, position, distance);
+    float per_m = segments_per_m(r, position);
     Footprint f;
     f.segments = float2(1.0);
     f.segment = max(length(e1), length(e2));
@@ -915,7 +910,7 @@ Footprint footprint(Patch pt, float3 position, float3 before, uint material, Pla
         i.scene = root.scene;
         i.data = consumer_data(material);
         // What lies within a segment of the coarse rate may be a triangle that is seen.
-        if (!displaced_seen(r, i, i.error / UNSEEN_RATE, distance))
+        if (!displaced_seen(r, i, i.error / UNSEEN_RATE))
             per_m *= UNSEEN_RATE;
         float2 n = per_m * float2(length(mul(placing.linear, e1)), length(mul(placing.linear, e2)));
         f.segments = select(n > 0.0, n, float2(1.0));
