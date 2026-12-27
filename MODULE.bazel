@@ -12,6 +12,14 @@ bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "rules_cc", version = "0.2.31")
 bazel_dep(name = "rules_rs", version = "0.2.7")
 
+# apple_support asks every Xcode on the machine for its SDKs, one after the other. On CI's Macs, which
+# have several and build with the default, this has it ask that one alone.
+single_version_override(
+    module_name = "apple_support",
+    patch_strip = 1,
+    patches = ["//bazel:apple_support_default_xcode.patch"],
+)
+
 # rules_cc doesn't find Visual C++ on a machine whose only Visual Studio is the Build Tools.
 single_version_override(
     module_name = "rules_cc",
