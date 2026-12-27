@@ -316,15 +316,13 @@ software_gpu_test(
             ],
         ),
         (
+            # With every module that has no target here.
             "scene",
             ":gpu_test",
             [
-                "animation::",
-                "jolt::",
-                "output::",
-                "pack::",
-                "scene::",
-                "shaders::",
+                "--skip=atmosphere::",
+                "--skip=gpu::",
+                "--skip=lighting::",
                 "--skip=scene::gbuffer",
                 # Two runs of the renderer differ a little.
                 "--skip=a_view_is_black_while_the_path_kernels_compile",
@@ -355,10 +353,12 @@ software_gpu_test(
             scenes,
         )
         for area, scenes in {
+            # With every other directory of scenes.
             "geometry": [
-                "camera/",
-                "furnace/",
-                "geometry/",
+                "--skip=glass/",
+                "--skip=lights/",
+                "--skip=materials/",
+                "--skip=transport/",
                 # Past the limits where a device has no swept spheres to trace strands with.
                 "--skip=geometry/strands",
             ],
