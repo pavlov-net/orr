@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use orr_shaders::build::{Build, Error, LinkPoint, Lint};
+use orr_shaders::build::{Build, Error, LinkPoint};
 
 pub(crate) fn build(dir: &Path, out: &Path) -> Result<(), Error> {
     let kernels = dir.join("kernels");
@@ -14,7 +14,6 @@ pub(crate) fn build(dir: &Path, out: &Path) -> Result<(), Error> {
         .prefix("lighting")
         .out_dir(out)
         .dep("orr_lighting")
-        .allow(Lint::CoopVec)
         .compile()?;
     Build::new()
         .dep("orr_lighting")
