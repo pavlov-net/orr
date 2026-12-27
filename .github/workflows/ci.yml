@@ -179,6 +179,15 @@ jobs:
           name: test-logs-${{ matrix.os }}
           path: ${{ runner.temp }}/test-logs
           if-no-files-found: ignore
+      # Bazel writes a profile of each command. Failing to show them fails nothing.
+      - name: Show where the build's time went
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          for profile in "$(bazel info output_base)"/command-*.profile.gz; do
+            gzip -dc "$profile" | jq -rf .github/build-times.jq
+          done
       # Bazel touches the downloads a build uses, so the rest are what older commits left.
       - name: Drop the downloads this run didn't use
         if: github.ref == 'refs/heads/main' && steps.setup.outputs.downloads-hit != 'true'
