@@ -209,8 +209,7 @@ impl WorldCache {
         if changes != self.lights_changed.0 {
             self.lights_changed = (changes, Some(frame));
         }
-        let [hint, hint_samples, grow] =
-            [0, 1, 2].map(|k| HINT_TRIAL[k].load(Ordering::Relaxed));
+        let [hint, hint_samples, grow] = [0, 1, 2].map(|k| HINT_TRIAL[k].load(Ordering::Relaxed));
         let since = match self.lights_changed.1 {
             Some(at) if hint != 0 => (frame - at) as f32,
             _ => f32::INFINITY,
@@ -232,10 +231,9 @@ impl WorldCache {
         } else {
             neural_cache::STEP_TRIAL.swap(100, Ordering::Relaxed) as f32 / 100.0
         };
-        let neural = self
-            .neural
-            .as_mut()
-            .map_or(GpuPtr::NULL, |n| n.write(slot, frame, neural_clear, step, hinted));
+        let neural = self.neural.as_mut().map_or(GpuPtr::NULL, |n| {
+            n.write(slot, frame, neural_clear, step, hinted)
+        });
         let written = WorldCacheGpu {
             checks: self.checks.gpu(),
             accumulated: self.accumulated.gpu(),

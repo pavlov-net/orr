@@ -23,7 +23,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use orr_gpu::Device;
 use orr_lighting::{
-    CAUSTIC_TRIAL, CHANGED_TRIAL, HINT_TRIAL, REPEAT_TRIAL, ReferenceSettings, SNAP_TRIAL, UPDATE_BLOCK_TRIAL, ViewLighting, neural_cache,
+    CAUSTIC_TRIAL, CHANGED_TRIAL, HINT_TRIAL, REPEAT_TRIAL, ReferenceSettings, SNAP_TRIAL,
+    UPDATE_BLOCK_TRIAL, ViewLighting, neural_cache,
 };
 use orr_math::{Quat, Vec3};
 use orr_output::{
@@ -337,7 +338,11 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
     }
     UPDATE_BLOCK_TRIAL.store(update_block, Ordering::Relaxed);
     CHANGED_TRIAL.store(changed, Ordering::Relaxed);
-    for (trial, value) in SNAP_TRIAL.iter().zip(snap).chain(HINT_TRIAL.iter().zip(hint)) {
+    for (trial, value) in SNAP_TRIAL
+        .iter()
+        .zip(snap)
+        .chain(HINT_TRIAL.iter().zip(hint))
+    {
         trial.store(value, Ordering::Relaxed);
     }
     REPEAT_TRIAL.store(repeat, Ordering::Relaxed);
@@ -463,6 +468,11 @@ impl Recorder {
     }
 
     fn times(&self) -> bool {
+        if self.plays() {
+            // A step came four frames before.
+            let first = self.warm() + self.timed() + 24;
+            return (first..first + TIMED).contains(&self.lit);
+        }
         (self.warm()..self.warm() + self.timed()).contains(&self.lit)
     }
 
@@ -625,7 +635,11 @@ impl Recorder {
     fn close_played(&mut self, device: &Device) {
         let v = self.variant();
         let keys: Vec<String> = v.keys.iter().map(|(k, v)| format!("{k}={v}")).collect();
-        let head = format!("{{\"variant\":\"{}\",\"keys\":\"{}\"", v.name, keys.join(","));
+        let head = format!(
+            "{{\"variant\":\"{}\",\"keys\":\"{}\"",
+            v.name,
+            keys.join(",")
+        );
         let tail = self.times_json();
         let score = self.script.as_mut().expect("a script").score();
         // Those before it are long done, and a run that is stopped keeps them.

@@ -106,10 +106,8 @@ impl Movers {
             .models
             .iter()
             .map(|(_, p)| {
-                let turn = Quat::from_rotation_arc(
-                    Vec3::X,
-                    p.velocity.try_normalize().unwrap_or(Vec3::X),
-                );
+                let turn =
+                    Quat::from_rotation_arc(Vec3::X, p.velocity.try_normalize().unwrap_or(Vec3::X));
                 Affine3::from_scale_rotation_translation(
                     Vec3::splat(p.size),
                     turn,

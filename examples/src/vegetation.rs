@@ -2051,8 +2051,11 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
                     // Three degrees a second.
                     let turn = Quat::from_rotation_y((moved as f32 * 3.0).to_radians());
                     let light = Light::Directional(solar_disc(turn * sun_direction(0)));
-                    w.set_light(id, &crate::changes::scaled(&light, crate::changes::level("sun")))
-                        .expect("sun");
+                    w.set_light(
+                        id,
+                        &crate::changes::scaled(&light, crate::changes::level("sun")),
+                    )
+                    .expect("sun");
                 }
                 drop(w);
                 if final_frame && let Some(e) = f.exposure_telemetry(scene.history) {
