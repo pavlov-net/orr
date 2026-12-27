@@ -53,6 +53,14 @@ def weights(net):
         elif l[0] == "cat": ch += saved[l[1]]
     return out, macs
 
+def plain(net, path):
+    """The layers as text, and the weights as half floats: each layer's kernel (height, width, in, out), then its bias."""
+    lines = [" ".join(str(int(v) if isinstance(v, bool) else v) for v in l) for l in net[4]]
+    open(path + ".layers", "w").write("\n".join(lines) + "\n")
+    with open(path + ".weights", "wb") as f:
+        for kernel, bias in weights(net)[0]:
+            f.write(kernel.transpose(2, 3, 1, 0).tobytes() + bias.tobytes())
+
 def coreml(net, path):
     import coremltools as ct
     from coremltools.converters.mil import Builder as mb
@@ -112,15 +120,18 @@ def coreai_program(net):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("out"); ap.add_argument("--only", default=""); ap.add_argument("--no-coreai", action="store_true")
+    ap.add_argument("--only-plain", action="store_true", help="write only the weights that matrix.swift reads")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     rows = []
     for net in NETS:
         if a.only not in net[0]: continue
         name = net[0]
+        if name.startswith("unet"): plain(net, f"{a.out}/{name}")
+        if a.only_plain: continue
         for ext in (".mlpackage", ".aimodel"): shutil.rmtree(f"{a.out}/{name}{ext}", ignore_errors=True)
         coreml(net, f"{a.out}/{name}.mlpackage")
         if not a.no_coreai: coreai_program(net).save_asset(Path(f"{a.out}/{name}.aimodel"))
         rows.append(f"{name},{net[1]},{net[2]},{net[3]},{net[4][-1][1]},{weights(net)[1]}")
         print(rows[-1], flush=True)
-    open(f"{a.out}/nets.csv", "w").write("\n".join(rows) + "\n")
+    if not a.only_plain: open(f"{a.out}/nets.csv", "w").write("\n".join(rows) + "\n")

@@ -208,20 +208,27 @@ func planned(_ url: URL) async throws -> String {
             + "load \(spread(kept(loads))), frame \(spread(kept(whole))), error \(error)")
     }
 
-    enum Arm: String, CaseIterable { case none, wake, engine, gpu }
+    /// `gpu` is Core ML's own choice of GPU code, and `matrix` the same network in the kernels of matrix.swift.
+    enum Arm: String, CaseIterable {
+        case none, wake, engine, gpu, matrix
+        /// Whether the frame waits for the CPU thread.
+        var waits: Bool { self != .none && self != .matrix }
+    }
 
     /// What a network adds to the frame on the Neural Engine and on the GPU. The GPU's speed drifts by more than that within a
     /// run, so the kinds of frame take turns in short blocks, in a new order each round, and each is compared with the plain
     /// frames of its own round. `wake` only wakes the CPU thread and runs no network.
     static func pays(_ gpu: Gpu, _ nets: [Net], _ folder: URL) throws {
-        let rounds = Int(option("rounds", "24"))!
+        let rounds = Int(option("rounds", "30"))!
         let pace = Double(option("pace", "16.667"))! / 1000
         let (block, warm) = (12, 4)
-        let arms = Arm.allCases
-        var order: [Arm] = []
-        for r in 0..<rounds {
-            let turned = (0..<arms.count).map { arms[($0 + r / 2) % arms.count] }
-            for arm in r % 2 == 0 ? turned : turned.reversed() { order += Array(repeating: arm, count: block) }
+        func turns(_ arms: [Arm]) -> [Arm] {
+            var order: [Arm] = []
+            for r in 0..<rounds {
+                let turned = (0..<arms.count).map { arms[($0 + r / 2) % arms.count] }
+                for arm in r % 2 == 0 ? turned : turned.reversed() { order += Array(repeating: arm, count: block) }
+            }
+            return order
         }
         let small = Planes(gpu.device, channels: 16, height: 16, width: 16)
         gpu.calibrate(target: Double(option("load", "12"))!, small.buffer)
@@ -247,12 +254,15 @@ func planned(_ url: URL) async throws -> String {
             ]
             for b in bound.values { for _ in 0..<10 { try b.run() } }
             print("\(net.name): \(f(net.macs / 1e9)) billion multiply-adds")
-            for load in Load.allCases { try turns(gpu, bound, x, y, expected, load, order, rounds, block, warm, pace) }
+            let matrix = MatrixNet.best(gpu, net, folder, expected[0])
+            if matrix == nil { print("  no matmul2d version that works, so none in the frames") }
+            let order = turns(Arm.allCases.filter { $0 != .matrix || matrix != nil })
+            for load in Load.allCases { try frames(gpu, bound, matrix, x, y, expected, load, order, rounds, block, warm, pace) }
         }
     }
 
-    static func turns(
-        _ gpu: Gpu, _ bound: [Arm: Bound], _ x: Planes, _ y: Planes, _ expected: [[Float]], _ load: Load, _ order: [Arm], _ rounds: Int,
+    static func frames(
+        _ gpu: Gpu, _ bound: [Arm: Bound], _ matrix: MatrixNet?, _ x: Planes, _ y: Planes, _ expected: [[Float]], _ load: Load, _ order: [Arm], _ rounds: Int,
         _ block: Int, _ warm: Int, _ pace: Double
     ) throws {
         let event = gpu.device.makeSharedEvent()!
@@ -261,7 +271,7 @@ func planned(_ url: URL) async throws -> String {
         defer { told.deallocate() }
         let done = DispatchSemaphore(value: 0)
         let thread = Thread {
-            for (n, arm) in order.enumerated() where arm != .none {
+            for (n, arm) in order.enumerated() where arm.waits {
                 guard event.wait(untilSignaledValue: UInt64(2 * n + 1), timeoutMS: 10_000) else { fatalError("frame \(n) never came") }
                 do { try bound[arm]?.run() } catch { fatalError("prediction: \(error)") }
                 event.signaledValue = UInt64(2 * n + 2)
@@ -281,17 +291,18 @@ func planned(_ url: URL) async throws -> String {
                 if left > 0 { Thread.sleep(forTimeInterval: left) } else { next = now() }
             }
             let first = gpu.queue.makeCommandBuffer()!
-            gpu.fill(first, x, seed: UInt32(n % 2))
-            if arm != .none { first.encodeSignalEvent(event, value: UInt64(2 * n + 1)) }
+            if arm == .matrix { matrix!.fill(first, seed: UInt32(n % 2)) } else { gpu.fill(first, x, seed: UInt32(n % 2)) }
+            if arm == .matrix { matrix!.encode(first) }
+            if arm.waits { first.encodeSignalEvent(event, value: UInt64(2 * n + 1)) }
             let middle = gpu.queue.makeCommandBuffer()!
             gpu.load(middle, load, after: x.buffer)
             let last = gpu.queue.makeCommandBuffer()!
-            if arm != .none { last.encodeWaitForEvent(event, value: UInt64(2 * n + 2)) }
-            gpu.pick(last, y, into: picks)
+            if arm.waits { last.encodeWaitForEvent(event, value: UInt64(2 * n + 2)) }
+            if arm == .matrix { matrix!.pick(last, into: picks) } else { gpu.pick(last, y, into: picks) }
             for commands in [first, middle, last] { commands.commit() }
             last.waitUntilCompleted()
             for commands in [first, middle, last] { gpu.check(commands) }
-            if bound[arm] != nil {
+            if bound[arm] != nil || arm == .matrix {
                 let got = UnsafeBufferPointer(start: picks.contents().assumingMemoryBound(to: Float.self), count: Gpu.picks)
                 error[arm] = max(error[arm] ?? 0, worst(Array(got), expected[n % 2]))
             }
@@ -303,16 +314,16 @@ func planned(_ url: URL) async throws -> String {
             }
         }
         done.wait()
-        for (n, arm) in order.enumerated() where arm != .none && n % block >= warm { ready[arm, default: []].append((told[n] - ends[n]) * 1000) }
+        for (n, arm) in order.enumerated() where arm.waits && n % block >= warm { ready[arm, default: []].append((told[n] - ends[n]) * 1000) }
         let plain = frames[.none]!
         print("  \(load.rawValue): plain frame \(f(median(plain))) (\(f(sorted(plain, 0.05))) to \(f(sorted(plain, 0.95))))")
-        for arm in Arm.allCases where arm != .none {
+        for arm in Arm.allCases where arm != .none && frames[arm] != nil {
             let added = zip(frames[arm]!, plain).map { $0 - $1 }
             let mean = added.reduce(0, +) / Double(rounds)
             let deviation = (added.map { ($0 - mean) * ($0 - mean) }.reduce(0, +) / Double(max(1, rounds - 1))).squareRoot()
             print("    \(pad(arm.rawValue, 7)) adds \(f(mean)) +- \(f(deviation / Double(rounds).squareRoot())), "
                 + "\(f(median(added))) (\(f(sorted(added, 0.05))) to \(f(sorted(added, 0.95)))), "
-                + "answer after \(spread(ready[arm]!))\(error[arm].map { ", error \($0)" } ?? "")")
+                + "\(ready[arm].map { "answer after \(spread($0))" } ?? "way: \(matrix!.way.rawValue)")\(error[arm].map { ", error \($0)" } ?? "")")
         }
     }
 }

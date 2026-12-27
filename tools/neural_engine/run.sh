@@ -16,7 +16,7 @@ part() {
     [ $code -eq 0 ] || echo "$name FAILED with $code"
     if grep -qi "GPU error\|gpu hang\|device lost" "$out/$name.txt"; then echo "stopped: GPU error"; exit 1; fi
 }
-build() { part "build-$1" xcrun swiftc -O -swift-version 5 -parse-as-library "$here/common.swift" "$here/$1.swift" -o "$out/$1"; }
+build() { part "build-$1" xcrun swiftc -O -swift-version 5 -parse-as-library "$here/common.swift" "$here/matrix.swift" "$here/$1.swift" -o "$out/$1"; }
 
 sw_vers > "$out/machine.txt"; sysctl -n machdep.cpu.brand_string >> "$out/machine.txt"
 build coreml
