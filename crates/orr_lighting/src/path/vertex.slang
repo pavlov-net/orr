@@ -1798,6 +1798,8 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             if (!neural_bounces(r.cache))
                 throughput /= survive;
         }
+        // Under sparse paths a block's full path goes on for the caches, whatever answers for it.
+        bool teaches = sparse_paths(r) ? full_launch(r) : from_view(r) && neural_learns_bounces(r.cache) && neural_hidden_pixel(pixel, r.frame);
         bool glosses = first && FIRST == 1 && !LAYER && from_view(r) && (s.lobe & (LOBE_DIFFUSE | LOBE_GLOSSY | LOBE_REFLECTION)) == (LOBE_GLOSSY | LOBE_REFLECTION) && !walking && !path_reference(r) && neural_glosses(r.cache, g.bsdf.specular_roughness);
         if (glosses)
         {
@@ -1808,7 +1810,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
                 gathered.xyz += throughput * neural_gloss_light(r.cache, r.scene, g.position, g.normal, -dir, g.bsdf.specular_roughness, draws);
                 store_coherent(at + 3, asuint(gathered));
             }
-            if (!companion_launch(r) && !replays_paths(r) && neural_gloss_start(r.cache, r.scene, pixel, r.frame, g.position, g.normal, -dir, g.bsdf.specular_roughness, throughput, !goes))
+            if (!companion_launch(r) && !replays_paths(r) && neural_gloss_start(r.cache, r.scene, pixel, r.frame, g.position, g.normal, -dir, g.bsdf.specular_roughness, throughput, !goes, teaches))
                 goes = true;
         }
         // The first ordinary surface a view sees through glass or in a mirror or metal, whose
@@ -1835,7 +1837,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         }
         // A path the network answers for goes on where it is the block's to train on, its light
         // for training alone.
-        if (learns && !companion_launch(r) && !replays_paths(r) && neural_bounce_start(r.cache, r.scene, pixel, r.frame, g.position, lit_normal, s.wi, throughput, guided, asks))
+        if (learns && !companion_launch(r) && !replays_paths(r) && neural_bounce_start(r.cache, r.scene, pixel, r.frame, g.position, lit_normal, s.wi, throughput, guided, asks, teaches))
             goes = true;
         if (opaque > (r.roulette_depth & 0xffff) && !LAYER && !late)
         {

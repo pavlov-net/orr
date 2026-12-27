@@ -304,6 +304,48 @@ uint table_find(NeuralCacheGpu* c, uint at, uint h, bool claim)
     return TABLE_NONE;
 }
 
+public bool neural_learns_diffuse(WorldCacheGpu* cache)
+{
+    return neural_bounces(cache) || neural_guides(cache);
+}
+
+// Whether the network answers for the rays of a view's first vertex along a lobe of `roughness`.
+public bool neural_glosses(WorldCacheGpu* cache, float roughness)
+{
+    return cache != nullptr && cache.neural != nullptr && (cache.neural.mode & NEURAL_GLOSS) != 0 && roughness >= cache.neural.gloss;
+}
+
+// The light a reflection's ray brings the surface at `p` on average, nits.
+public float3 neural_gloss_light(WorldCacheGpu* cache, SceneRoot* s, float3 p, float3 normal, float3 view, float roughness, float4 u)
+{
+    NeuralQuery q;
+    neural_entries(cache.neural, cache, s, p, u, q.entry, 3);
+    q.fix = neural_fix_cells(cache.neural, cache, s, p, normal, u, 3);
+    q.normal = normal;
+    q.view = view;
+    q.albedo = float3(1.0);
+    q.roughness = roughness;
+    q.specular = 1.0;
+    return neural_light(cache.neural, q);
+}
+
+// Leaves a view's first vertex for training, whose reflection's ray goes on at `throughput`: whether
+// it was taken.
+public bool neural_gloss_start(WorldCacheGpu* cache, SceneRoot* s, uint2 pixel, uint frame, float3 p, float3 normal, float3 view, float roughness, float3 throughput, bool hidden, bool teaches)
+{
+    uint at;
+    if (any(throughput < 1e-4) || (hidden && !teaches) || !neural_bounce_word(pixel, at))
+        return false;
+    NeuralCacheGpu* c = cache.neural;
+    uint slot = neural_offer(c, cache, s, p, oct_encode_snorm16(normal), oct_encode_snorm16(view), pack_rgb9e5(float3(1.0)), pack_half2x16(float2(roughness, 1.0)), pcg3d(uint3(pixel, frame)).y, 3);
+    if (slot == 0xffffffff)
+        return false;
+    c.samples[slot].light = throughput;
+    uint old;
+    InterlockedExchange(c.bounces[at], (hidden ? NEURAL_HIDDEN : 0) | (slot + 1), old);
+    return true;
+}
+
 uint table_hash(SceneRoot* s, float3 p, int k, uint side)
 {
     uint3 v = voxel_coordinates(s.origin_cell, p, k);
@@ -551,14 +593,22 @@ bool neural_bounce_word(uint2 pixel, out uint at)
     return pixel.x < NEURAL_BOUNCE_COLUMNS && pixel.y < NEURAL_BOUNCE_ROWS;
 }
 
+// Whether a path of `pixel` that the network answers for goes on for training alone: one in 16.
+public bool neural_hidden_pixel(uint2 pixel, uint frame)
+{
+    uint h = pcg3d(uint3(pixel / 4, frame)).x;
+    return all(pixel % 4 == uint2(h >> 30, (h >> 28) & 3));
+}
+
 // Leaves a view's first vertex for training, whose diffuse lobe's ray goes on toward `wi` at
 // `throughput`, `guided` times what it would be without `neural_guide`: whether it was taken.
-// `hidden`: its light is for training alone, or where the table answers late, the table answers.
-public bool neural_bounce_start(WorldCacheGpu* cache, SceneRoot* s, uint2 pixel, uint frame, float3 p, float3 normal, float3 wi, float3 throughput, float guided, bool hidden)
+// `hidden`: its light is for training alone, where it `teaches`, or where the table answers late, the
+// table answers.
+public bool neural_bounce_start(WorldCacheGpu* cache, SceneRoot* s, uint2 pixel, uint frame, float3 p, float3 normal, float3 wi, float3 throughput, float guided, bool hidden, bool teaches)
 {
     NeuralCacheGpu* c = cache.neural;
     bool late = hidden && neural_answers_late(cache);
-    bool trains = !hidden || neural_hidden_pixel(pixel, frame);
+    bool trains = !hidden || teaches;
     if (any(throughput < 1e-4) || (!trains && !late))
         return false;
     bool taken = false;
