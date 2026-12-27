@@ -129,7 +129,7 @@ use orr_scene::{
 };
 
 mod probe;
-mod record;
+pub mod record;
 
 pub use probe::PixelProbe;
 use probe::{ProbeAt, record_probe, take_probe};

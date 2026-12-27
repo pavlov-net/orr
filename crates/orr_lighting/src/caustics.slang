@@ -96,6 +96,14 @@ static const float CAUSTIC_NORMAL_COS = 0.5;
 // a cell narrower than a pixel is read in some frames only.
 public static const uint CAUSTIC_READ_FRAMES = 16;
 
+// After a change, the frames for which every cell keeps the short history of a changing light; and
+// how many cells, at least and of those read, find a change of their own before all of them do.
+public static const uint CAUSTIC_RESTLESS = 16;
+public static const uint CAUSTIC_CHANGED_LEAST = 16;
+public static const float CAUSTIC_CHANGED_SHARE = 0.01;
+// The way a focus goes in a frame, in m, past which the view starts over elsewhere.
+public static const float CAUSTIC_CUT = 0.5;
+
 // `PhotonGpu.next` of a list's last photon and `CausticsGpu.heads` of an empty cell.
 public static const uint PHOTON_END = 0xffffffff;
 
@@ -116,7 +124,11 @@ public static const uint CAUSTIC_EVICTED = 7;
 public static const uint CAUSTIC_SEEN = 8;
 public static const uint CAUSTIC_READ = 9;
 public static const uint CAUSTIC_FRESH = 10;
-public static const uint CAUSTIC_COUNTERS = 11;
+// Cells read of late whose light has left their long mean, and those that hold too little history
+// to rest on.
+public static const uint CAUSTIC_CHANGED = 11;
+public static const uint CAUSTIC_UNSETTLED = 12;
+public static const uint CAUSTIC_COUNTERS = 13;
 
 public struct CausticStatsGpu
 {
@@ -131,7 +143,11 @@ public struct CausticStatsGpu
     uint read;
     uint fresh;
     uint list_wanted;
-    uint _pad2;
+    uint frame;                  // the frame that resolved, which a held frame is not
+    uint changed;
+    uint unsettled;
+    uint restless;
+    uint interval;
 }
 
 // Weight of the history of the photons' yields against a frame's.
@@ -199,6 +215,23 @@ public struct PhotonSourceGpu
     uint measured;
     // The pool positions the copies' caster lists asked for this frame (`casters`' `pool`).
     uint list_wanted;
+    // The grid's photons run only in frames that `shoots` (`casters`' `weigh`): the launch's
+    // extent and the resolve's and `finish`'s workgroups, all 0 in a held frame.
+    uint shoots;
+    uint3 launch;
+    uint since;              // frames since the grid last resolved
+    uint3 resolves;
+    uint restless;           // frames for which every cell still keeps a short history
+    uint3 finishes;
+    uint changing;           // frames in a row in which a caster or a light changed
+    // What the casters' clusters add up to this frame, and what they and the lights did last frame.
+    uint print;
+    uint casters_print;
+    uint lights_print;
+    uint unsettled;          // cells read of late without enough history, at the last resolve
+    uint interval;           // frames from one shot to the next, as this frame has it
+    uint still;              // shots since the nearest focus moved
+    float3 focus;            // the last frame's
 }
 
 // A reference photon: where it deposited, the receiver's geometric normal on its side, its flux
@@ -230,6 +263,7 @@ public struct CausticsGpu
     // Grid: per cell, its frames of history, in frames at the last resolved frame's photons'
     // flux (`resolve`).
     float* history;
+    uint* fast;                  // grid: per cell, a short running mean, as `resolved`'s x
     // Grid: per cell, the `frame` + 1 of the last frame a read of the view found it, and of the
     // first since the cell was made; 0 for none.
     uint* reads;

@@ -15,6 +15,7 @@
 // alone, so the caustics they converge to do not depend on them.
 #include "orr_root.h"
 import orr_shaders.math;
+import orr_shaders.random;
 import orr_shaders.sampling;
 import orr_shaders.trace;
 import orr_pack.mesh;
@@ -70,8 +71,12 @@ struct Root
     // and after them those for the copies' caster lists, which the frames before measured.
     uint producer_room;
     uint list_room;
+    uint hold;                      // 1: photons run only in frames that need them
+    uint every;                     // frames between shots while nothing changes
+    uint moving_every;              // and while something changes in every frame
+    uint resolve_x;                 // the resolve's workgroups
+    uint resolve_y;
     uint _pad0;
-    uint _pad1;
 }
 ORR_ROOT(Root);
 
@@ -112,6 +117,7 @@ static const uint GROUP = 1024;
 groupshared float scan_w[GROUP];
 groupshared uint scan_c[GROUP];
 groupshared float2 block_sums[BLOCK_CLUSTERS];
+groupshared uint block_print;
 
 uint scan_uint(uint lane, uint v, out uint total)
 {
@@ -384,6 +390,35 @@ float instance_caster_area(SceneRoot* s, uint i, uint c, out float3 center)
     return list_step(e, c) * s.emissive[i].area;
 }
 
+uint print_of(uint seed, float3 v)
+{
+    uint3 h = pcg3d(asuint(v) ^ seed);
+    return h.x ^ h.y;
+}
+
+// What tells copy `i`'s entry of the emissive list from itself a frame before, where it moved.
+uint copy_print(SceneRoot* s, uint i)
+{
+    EmissiveGpu g = s.emissive[i];
+    if (g.kind != EMISSIVE_INSTANCE)
+        return 0;
+    InstanceGpu inst = traced_record(s, g.source);
+    Placement pl;
+    if (!copy_placement(s, g.source, inst, false, s.origin_cell.xyz, float3(0.0), uint(s.origin_cell.w), pl))
+        return 0;
+    return print_of(i, pl.translation) + print_of(i + 1, pl.linear[0]) + print_of(i + 2, pl.linear[1]) + inst.model;
+}
+
+// The same of light `i`, in steps wide enough that a sun crossing the sky takes one now and then.
+uint light_print(SceneRoot* s, uint i)
+{
+    LightGpu l = s.lights[i];
+    if (l.kind == 0 && !any(l.color > 0.0))
+        return 0;
+    float3 color = round(16.0 * log2(max(l.color, 1e-20)));
+    return print_of(i, color) + print_of(i + 1, round(512.0 * l.direction)) + print_of(i + 2, l.kind == LIGHT_DIRECTIONAL ? float3(0.0) : round(256.0 * l.position));
+}
+
 // The weight of caster entry `i`, a copy's whose list the pool had no room for, and in `mass`
 // its casters' area by focus falloff and that by `aimed`: its cooked CDF draws its clusters by
 // area, so the entry weighs as one caster at its model's center whose yield is `aimed`.
@@ -439,6 +474,9 @@ void lists_weigh(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
     float aimed = root.clear != 0 ? 1.0 : root.source.aimed;
     float2 mass = float2(0.0);
     CasterLists lists = { 0.0 };
+    if (lane == 0)
+        block_print = 0;
+    GroupMemoryBarrierWithGroupSync();
     if (c < count)
     {
         EmissiveGpu g = s.emissive[i];
@@ -461,13 +499,19 @@ void lists_weigh(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
             mass.x = area / (1.0 + d * d);
             mass.y = mass.x * y;
             lists.lane_weight = mass.x * (y + AIM_EXPLORE * aimed);
+            // A producer's kernel may emit its clusters in any order.
+            if (g.kind == EMISSIVE_PRODUCER)
+                InterlockedAdd(block_print, print_of(asuint(area), center));
         }
         root.pool_cells[root.firsts[i] + c] = cell;
     }
     weigh_blocks(lists, root.block_layout, root.blocks, s.emissive_capacity, b, lane);
     float2 total = block_total(lane, mass);
     if (lane == 0)
+    {
         root.block_masses[b] = total;
+        InterlockedAdd(root.source.print, block_print);
+    }
 }
 
 // One workgroup per entry: its blocks' places in its list, its list's weight and its `masses`.
@@ -514,6 +558,8 @@ void weigh(uint lane: SV_GroupIndex)
     uint n = s.emissive_capacity;
     float carry = 0.0;
     float2 mass_sum = float2(0.0);
+    uint copies_print = 0;
+    uint lights_print = 0;
     float aimed_before = root.clear != 0 ? 1.0 : root.source.aimed;
     for (uint base = 0; base < n; base += GROUP)
     {
@@ -540,6 +586,15 @@ void weigh(uint lane: SV_GroupIndex)
         mass_sum.x += sum;
         scan_float(lane, mass.y, sum);
         mass_sum.y += sum;
+        uint prints;
+        scan_uint(lane, i < n ? copy_print(s, i) : 0, prints);
+        copies_print += prints;
+    }
+    for (uint base = 0; base < s.light_capacity; base += GROUP)
+    {
+        uint prints;
+        scan_uint(lane, base + lane < s.light_capacity ? light_print(s, base + lane) : 0, prints);
+        lights_print += prints;
     }
     if (lane != 0)
         return;
@@ -591,6 +646,43 @@ void weigh(uint lane: SV_GroupIndex)
     }
     p.finest = min(p.next_finest, top);
     p.top = top;
+
+    // Whether this frame's photons run. After any change they run in every frame until the cells
+    // the view reads have settled, less often as fewer of those are left, and then only now and
+    // then, to find what changed that nothing here tells of.
+    uint casters_print = p.print + copies_print;
+    p.print = 0;
+    bool change = casters_print != p.casters_print || lights_print != p.lights_print;
+    p.casters_print = casters_print;
+    p.lights_print = lights_print;
+    p.changing = change && root.clear == 0 ? min(p.changing + 1, 255u) : 0;
+    p.restless = p.restless > 0 ? p.restless - 1 : 0;
+    if (change || root.clear != 0)
+    {
+        // That no photon landed in an absent cell before the change says nothing of it now.
+        if (p.restless == 0 && p.absent > 0.0)
+            p.absent = min(p.absent, CACHE_RESPONSIVE_SAMPLES / p.flux);
+        p.restless = CAUSTIC_RESTLESS;
+    }
+    p.since = root.clear != 0 ? 255 : min(p.since + 1, 255u);
+    // A focus that moves brings levels to where no photon deposited in them before.
+    float moved = distance(root.focus.xyz, p.focus);
+    if (moved > 0.0 || change || root.clear != 0)
+        p.still = 0;
+    if (moved > CAUSTIC_CUT)
+        p.since = 255;
+    p.focus = root.focus.xyz;
+    float unsettled = float(p.unsettled) / float(max(p.read, 1u));
+    uint interval = unsettled > 0.25 ? 1 : unsettled > 0.1 ? 2 : unsettled > 0.04 ? 4 : root.every;
+    if (p.changing >= 4)
+        interval = root.moving_every;
+    else if (p.restless > 0 || p.measured < CAUSTIC_READ_FRAMES)
+        interval = 1;
+    p.interval = min(interval, root.every);
+    p.shoots = root.hold == 0 || p.since >= p.interval ? 1 : 0;
+    p.launch = p.shoots != 0 ? uint3(p.count, 1, 1) : uint3(0);
+    p.resolves = p.shoots != 0 ? uint3(root.resolve_x, root.resolve_y, 1) : uint3(0);
+    p.finishes = p.shoots != 0 ? uint3(1) : uint3(0);
 }
 
 // A point on light `id` (a feedback id) to walk out from, and the way out: a sphere, point or

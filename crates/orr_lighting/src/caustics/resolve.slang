@@ -29,6 +29,10 @@ struct Root
     uint cell_lifetime;             // frames without a deposit before eviction
     float max_temporal_samples;
     uint clear;                     // 1: start the quantum over
+    float steady_samples;           // frames of history a cell keeps while nothing changes
+    float settled_samples;          // and those from which it can rest
+    float change_sigmas;            // how far a cell's short mean leaves its long one before it takes over
+    uint hold;                      // 1: photons run only in frames that need them
 }
 ORR_ROOT(Root);
 
@@ -70,6 +74,7 @@ void clear(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
     g.resolved[i] = uint2(0);
     g.photons[i] = 0.0;
     g.history[i] = 0.0;
+    g.fast[i] = 0;
     g.reads[i] = 0;
     g.first_reads[i] = 0;
 }
@@ -91,6 +96,8 @@ void heads(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
 void begin()
 {
     uint* n = root.caustics.counters;
+    if (root.caustics.source.shoots == 0)
+        return;
     float quantum = root.clear != 0 ? FIRST_QUANTUM : asfloat(n[CAUSTIC_QUANTUM]);
     for (uint k = 0; k < CAUSTIC_COUNTERS; k++)
         n[k] = 0;
@@ -107,6 +114,8 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
     bool evicted = false;
     bool read = false;
     bool newly_read = false;
+    bool changed = false;
+    bool unsettled = false;
     if (i < root.capacity && g.checks[i] != 0 && g.checks[i] != CACHE_TOMBSTONE)
     {
         uint4 low = g.accumulated[2 * i];
@@ -132,15 +141,23 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
         // each weighed as this frame's photons' flux over its own, and those before any photon
         // deposited as this frame. A held cell's history moves to this frame's flux.
         PhotonSourceGpu* source = root.caustics.source;
+        // While nothing changes a cell keeps a long history, and its own short mean tells it when
+        // its light has: photons that find a change no signal told of.
+        bool steady = root.hold != 0 && source.restless == 0;
+        uint lifetime = steady ? 255 : root.cell_lifetime;
         bool fresh = caustic_history(r) == 0;
         float history = fresh
-            ? min(source.absent * flux + source.empty, float(root.cell_lifetime + 1))
+            ? min(source.absent * flux + source.empty, steady ? CACHE_RESPONSIVE_SAMPLES + float(source.still) : float(lifetime + 1))
             : g.history[i] * (flux / source.flux);
         // How much history a cell keeps follows its light's change before this frame, which this
         // frame's estimate does not sway: a limit set by the frame itself would let a bright frame
         // count for more than a dim one. A new cell's light has just changed.
-        if (fresh || abs(delta) > CAUSTIC_RESPONSIVE_DELTA)
+        if (steady)
+            limit = root.steady_samples;
+        else if (fresh || abs(delta) > CAUSTIC_RESPONSIVE_DELTA)
             limit = CACHE_RESPONSIVE_SAMPLES;
+        float3 fast = fresh ? float3(0.0) : unpack_signed9e5(g.fast[i]) * (1.0 / CAUSTIC_STORE_SCALE);
+        fast = lerp(fast, frame, 1.0 / min(history + 1.0, CACHE_RESPONSIVE_SAMPLES));
         if (history == 0.0)
         {
             irradiance = frame;
@@ -154,18 +171,34 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
             delta = lerp(delta, change, CAUSTIC_DELTA_RATE);
             history = min(history, limit);
             irradiance = (irradiance * history + frame) / (history + 1.0);
+            // The short mean holds about 2 / rate - 1 frames of photons. Its variance is that of
+            // as many photons of the cell's mean flux, twice over as photons differ in flux.
+            if (steady && history >= 2.0 * CACHE_RESPONSIVE_SAMPLES)
+            {
+                float quick = luminance_rec2020(abs(fast));
+                float held = 2.0 * (2.0 * CACHE_RESPONSIVE_SAMPLES - 1.0) * g.photons[i];
+                float variance = 4.0 * before * max(before, quick) / max(held, 1e-3);
+                float d = quick - before;
+                changed = d * d > root.change_sigmas * root.change_sigmas * variance;
+                if (changed)
+                {
+                    irradiance = fast;
+                    history = CACHE_RESPONSIVE_SAMPLES - 1.0;
+                }
+            }
         }
         history = min(history + 1.0, limit);
         float photons = g.photons[i];
         photons = lerp(photons, float(deposits), 1.0 / history);
         life = deposits == 0 ? life + 1 : 0;
-        evicted = life > root.cell_lifetime;
+        evicted = life > lifetime;
         if (evicted)
         {
             g.checks[i] = CACHE_TOMBSTONE;
             g.resolved[i] = uint2(0);
             g.photons[i] = 0.0;
             g.history[i] = 0.0;
+            g.fast[i] = 0;
             g.reads[i] = 0;
             g.first_reads[i] = 0;
         }
@@ -177,6 +210,7 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
             g.resolved[i] = uint2(pack_signed9e5(irradiance * CAUSTIC_STORE_SCALE, u), state);
             g.photons[i] = photons;
             g.history[i] = history;
+            g.fast[i] = pack_signed9e5(fast * CAUSTIC_STORE_SCALE, u);
             occupied = true;
             uint stamp = g.reads[i];
             read = stamp != 0 && g.frame + 1 - stamp <= CAUSTIC_READ_FRAMES;
@@ -187,6 +221,8 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
                 first = stamp;
             g.first_reads[i] = first;
             newly_read = read && g.frame + 1 - first < CAUSTIC_READ_FRAMES;
+            changed = changed && read;
+            unsettled = read && history < root.settled_samples;
         }
         g.accumulated[2 * i] = uint4(0);
         g.accumulated[2 * i + 1] = uint4(0);
@@ -195,6 +231,8 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
     count_add(g.counters + CAUSTIC_READ, read);
     count_add(g.counters + CAUSTIC_FRESH, newly_read);
     count_add(g.counters + CAUSTIC_EVICTED, evicted);
+    count_add(g.counters + CAUSTIC_CHANGED, changed);
+    count_add(g.counters + CAUSTIC_UNSETTLED, unsettled);
 }
 
 // One thread per slot, after the resolve.
@@ -228,8 +266,18 @@ void finish()
     s.read = n[CAUSTIC_READ];
     s.fresh = n[CAUSTIC_FRESH];
     s.list_wanted = p.list_wanted;
-    s._pad2 = 0;
+    s.frame = root.caustics.frame;
+    s.changed = n[CAUSTIC_CHANGED];
+    s.unsettled = n[CAUSTIC_UNSETTLED];
+    s.restless = p.restless;
+    s.interval = p.interval;
     *root.stats = s;
+    p.since = 0;
+    p.still = min(p.still + 1, 255u);
+    p.unsettled = s.unsettled;
+    // Too many cells found their light gone for chance: whatever changed, all follow it.
+    if (root.hold != 0 && s.changed > max(CAUSTIC_CHANGED_LEAST, uint(CAUSTIC_CHANGED_SHARE * float(s.read))))
+        p.restless = CAUSTIC_RESTLESS;
 
     if (s.started > 0)
         p.yield = lerp(float(s.seen) / float(s.started), p.yield, SOURCE_YIELD_HISTORY);
