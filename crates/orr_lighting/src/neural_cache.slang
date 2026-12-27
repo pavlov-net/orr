@@ -537,10 +537,13 @@ uint packed_time(NeuralCacheGpu* c)
 }
 
 // `v` with one bounce's `light` more, for a voxel of hash `h` that holds at most `most`. Where the
-// light `fades`, what it held counts half after every 4 frames.
+// light `fades`, what it held counts half after every 4 frames, and with a `drift` below 0 everywhere
+// after every -`drift`.
 uint4 packed_more(NeuralCacheGpu* c, uint4 v, uint h, float3 light, float most, bool fades)
 {
-    float n = min((fades && (v.x & 0xff) != packed_time(c) ? 0.5 : 1.0) * asfloat(v.w) + 1.0, most);
+    uint past = (packed_time(c) - v.x) & 0xff;
+    float kept = c.drift < 0.0 ? exp2(4.0 * float(past) / c.drift) : fades && past != 0 ? 0.5 : 1.0;
+    float n = min(kept * asfloat(v.w) + 1.0, most);
     float held = asfloat(v.y);
     float l = luminance_rec2020(light);
     // A half can't hold smaller steps of the color.
