@@ -17,6 +17,25 @@ outputs:
 runs:
   using: composite
   steps:
+    # Bazel asks every Xcode, or Visual Studio, what it holds, which is slow until what that reads is
+    # in memory. These ask beside the steps below, so that Bazel finds it there. Nothing waits for
+    # them or reads what they say.
+    - name: Wake every Xcode
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        for xcode in /Applications/Xcode*.app; do
+          # Most are other names of the same few.
+          if [ -L "$xcode" ]; then continue; fi
+          DEVELOPER_DIR="$xcode/Contents/Developer" xcrun xcodebuild -version -sdk > /dev/null 2>&1 &
+        done
+    - name: Wake Visual Studio
+      if: runner.os == 'Windows'
+      shell: bash
+      run: |
+        for script in "$PROGRAMFILES/Microsoft Visual Studio"/*/*/VC/Auxiliary/Build/vcvarsall.bat; do
+          "$script" amd64 > /dev/null 2>&1 &
+        done
     - uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # 0.19.2
       with:
         bazelisk-version: 1.x

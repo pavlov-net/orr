@@ -11,12 +11,26 @@ bazel_dep(name = "llvm", version = "0.8.28")
 bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "rules_cc", version = "0.2.31")
 bazel_dep(name = "rules_rs", version = "0.2.7")
+bazel_dep(name = "rules_swift", version = "3.1.2")
 
 # rules_cc doesn't find Visual C++ on a machine whose only Visual Studio is the Build Tools.
 single_version_override(
     module_name = "rules_cc",
     patch_strip = 1,
     patches = ["//bazel:rules_cc_build_tools.patch"],
+)
+
+# Bazel's own tools depend on rules_swift, which slowly looks at the machine's Swift compiler in every
+# build. Nothing here is written in Swift, so it finds an empty repository instead.
+no_swift = use_repo_rule("//bazel:no_swift.bzl", "no_swift")
+
+no_swift(name = "no_swift")
+
+swift = use_extension("@rules_swift//swift:extensions.bzl", "non_module_deps")
+
+override_repo(
+    swift,
+    build_bazel_rules_swift_local_config = "no_swift",
 )
 
 # Rust: the release rust-toolchain.toml pins.
@@ -330,7 +344,8 @@ http_archive(
     url = "https://artifacts.aswf.io/io/aswf/openvdb/models/smoke1.vdb/1.0.0/smoke1.vdb-1.0.0.zip",
 )
 
-# NVIDIA's DLSS SDK, for `--dlss`: its headers, link libraries and DLLs.
+# NVIDIA's DLSS SDK, for `--dlss`: its headers, link libraries and DLLs, without the large `dev` DLLs,
+# which only orr_dlss's `debug-overlay` feature loads.
 git_repository(
     name = "dlss",
     add_prefix = "sdk",
@@ -339,7 +354,8 @@ git_repository(
     remote = "https://github.com/NVIDIA/DLSS",
     sparse_checkout_patterns = [
         "/include/",
-        "/lib/Windows_x86_64/",
+        "/lib/Windows_x86_64/rel/",
+        "/lib/Windows_x86_64/x64/",
     ],
 )
 
