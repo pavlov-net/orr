@@ -25,6 +25,9 @@ import orr_lighting.nn_learn;
 [Host] public static const uint FILL_DENOISE = 2;
 /// Nothing of the last frame.
 [Host] public static const uint FILL_SPATIAL = 4;
+/// The network is told how bright the last frame was where its neighbors are, not how bright their
+/// samples are: weights that follow a sample's own noise lose light.
+[Host] public static const uint FILL_GUIDED = 8;
 
 // The neighbors of a filled pixel.
 static const int NEAR = 8;
@@ -142,9 +145,13 @@ FillPixel fill_pixel(FillRoot r, uint2 pixel, bool skip_own)
     int2 block = int2(pixel / r.side);
     // The nearest first, by insertion.
     float near2[NEAR];
+    int2 from[NEAR];
     uint found = 0;
     for (int i = 0; i < NEAR; i++)
+    {
         near2[i] = 1e30;
+        from[i] = int2(0);
+    }
     for (int b = 0; b < 9; b++)
     {
         int2 at = block + int2(b % 3, b / 3) - 1;
@@ -168,10 +175,12 @@ FillPixel fill_pixel(FillRoot r, uint2 pixel, bool skip_own)
         for (; k > 0 && near2[k - 1] > d2; k--)
         {
             near2[k] = near2[k - 1];
+            from[k] = from[k - 1];
             f.light[k] = f.light[k - 1];
             f.weight[k] = f.weight[k - 1];
         }
         near2[k] = d2;
+        from[k] = int2(q) - int2(pixel);
         f.light[k] = c;
         f.weight[k] = max(w, 1e-4);
         found++;
@@ -207,14 +216,14 @@ FillPixel fill_pixel(FillRoot r, uint2 pixel, bool skip_own)
     }
     // Told in logarithms about the mean, so that a change of exposure changes nothing.
     float mean = 0.0;
-    float all = 0.0;
+    float held = 0.0;
     for (int k = 0; k <= NEAR; k++)
     {
         float w = f.weight[k] > 0.0 ? 1.0 : 0.0;
         mean += w * luminance_rec2020(f.light[k]);
-        all += w;
+        held += w;
     }
-    mean = mean / max(all, 1.0) + 1e-3;
+    mean = mean / max(held, 1.0) + 1e-3;
     for (int k = 0; k <= NEAR; k++)
     {
         float l = f.weight[k] > 0.0 ? clamp(0.25 * log2((luminance_rec2020(f.light[k]) + 0.03 * mean) / mean), -1.0, 1.0) : -1.0;
@@ -222,6 +231,26 @@ FillPixel fill_pixel(FillRoot r, uint2 pixel, bool skip_own)
         f.x[NEAR + 1 + k] = half(f.weight[k]);
         if (k < NEAR)
             f.x[2 * NEAR + 2 + k] = half(near2[k] < 1e29 ? 1.0 / (1.0 + near2[k] / float(r.side)) : 0.0);
+    }
+    if ((r.mode & FILL_GUIDED) != 0)
+    {
+        bool known = f.weight[NEAR] > 0.0;
+        float own = luminance_rec2020(f.light[NEAR]);
+        float here = own + 0.03 * mean;
+        for (int k = 0; k < NEAR; k++)
+        {
+            int2 at = int2(floor(was + 0.5)) + from[k];
+            float l = 0.0;
+            if (known && f.weight[k] > 0.0 && all(at >= 0) && all(at < int2(extent)))
+            {
+                FillSample s = r.before[at.y * int(v.extent.x) + at.x];
+                l = s.z > 0.0 ? clamp(0.5 * log2((luminance_rec2020(unpack_rgb9e5(s.light)) + 0.03 * mean) / here), -1.0, 1.0) : 1.0;
+            }
+            f.x[k] = half(l);
+        }
+        float around = (mean - 1e-3) * held - (known ? own : 0.0);
+        around /= max(held - (known ? 1.0 : 0.0), 1.0);
+        f.x[NEAR] = half(known ? clamp(0.25 * log2((around + 0.03 * mean) / here), -1.0, 1.0) : 0.0);
     }
     f.x[26] = half(f.frames / (f.frames + 4.0));
     f.x[27] = half(nr.w);
@@ -259,6 +288,7 @@ public struct FillLoss : INetLoss<FILL_O>
 {
     FillPixel f;
     float3 target;
+    float most;    // of an error
     public float slopes(float y[FILL_O], out float dy[FILL_O])
     {
         float w[NEAR + 1];
@@ -266,7 +296,7 @@ public struct FillLoss : INetLoss<FILL_O>
         float3 p = filled(f, w);
         float d = 1.0 / (luminance_rec2020(p) + 0.01);
         // A rare bright sample would swamp the batch.
-        float3 e = clamp((p - target) * d, -8.0, 8.0);
+        float3 e = clamp((p - target) * d, -most, most);
         for (int k = 0; k < FILL_O; k++)
             dy[k] = k <= NEAR ? 2.0 * d * w[k] * dot(e, f.light[k] - p) : 0.0;
         return dot(e, e);
@@ -289,7 +319,7 @@ public void learn_body(FillRoot r, uint i)
         all += f.weight[k];
     if (!(f.z > 0.0) || all == 0.0)
         return;
-    FillLoss loss = { f, unpack_rgb9e5(own.light) };
+    FillLoss loss = { f, unpack_rgb9e5(own.light), (r.mode & FILL_GUIDED) != 0 ? 32.0 : 8.0 };
     net_learn<FILL_I, FILL_H, FILL_L, FILL_O, FillLoss>(r.learner, f.x, loss);
 }
 
