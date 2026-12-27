@@ -21,6 +21,9 @@ public static const uint NEURAL_NARROW = 1 << 0;
 public static const uint NEURAL_BROAD = 1 << 1;
 // Update paths too.
 public static const uint NEURAL_UPDATES = 1 << 2;
+// The network answers with the light itself, not over the albedo, from the position, the geometric normal
+// and the view alone, so a hit needs no material for it.
+public static const uint NEURAL_RAW = 1 << 3;
 
 // What a path leaves of a vertex for training.
 public struct NeuralSample

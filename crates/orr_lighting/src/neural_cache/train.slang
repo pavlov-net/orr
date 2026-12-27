@@ -193,10 +193,11 @@ void gradients(uint3 id: SV_DispatchThreadID)
     for (uint l = 0; l < NEURAL_LEVELS; l++)
         features[l] = feature_part(0)[q.entry[l]];
     half x[NEURAL_INPUTS];
-    neural_vector(q, features, x);
+    neural_vector(c.mode, q, features, x);
     float known = luminance_rec2020(neural_answer(c, q)) * s.ratio;
     CacheLoss loss;
-    loss.target = live ? sample.light * s.scale : float3(0.0);
+    float3 light = (c.mode & NEURAL_RAW) != 0 ? sample.light * q.albedo : sample.light;
+    loss.target = live ? light * s.scale : float3(0.0);
     loss.weight = live ? 1.0 / (known * known + root.floor) : 0.0;
     float dx[NEURAL_INPUTS];
     float off = net_learn_inputs<int(NEURAL_INPUTS), int(NEURAL_WIDTH), int(NEURAL_LAYERS), int(NEURAL_OUTPUTS), CacheLoss>(root.learner, x, loss, dx);
