@@ -1985,8 +1985,8 @@ void sparse_feeds(PathWords at)
 // alone (`walk_alone`).
 bool sparse_end(PathRoot r, uint slot, uint2 pixel, bool feedback, PathWords at, uint4 w0, PathTrail trail, Traced h, Payload p, RayDesc ray, RayCone c)
 {
-    bool goes_on = walks_for_block(r);
-    if (companion_launch(r) || feedback || (full_launch(r) && !goes_on))
+    bool goes_on = walks_for_block(r) && full_feeds(r, pixel);
+    if (companion_launch(r) || feedback || (full_launch(r) && !walks_for_block(r)))
         return false;
     if (((w0.w >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK) != 1 || (w0.w & HOT_CAMERA) != 0 || trail.chain || trail.walked)
         return false;
@@ -2577,7 +2577,7 @@ public void first_vertices(PathRoot r)
             return;
         store_coherent(path_record(r, slot), reinterpret<uint4>(new_view_lights(r, pixel)));
         start_path(r, slot, pixel, path_hot(r, slot), path_cold(r, slot), 1.0 / r.pixel_fraction, false, false, splits_wavelengths(r));
-        start_feeds(r, slot, path_hot(r, slot), true);
+        start_feeds(r, slot, path_hot(r, slot), full_feeds(r, pixel));
     }
     PathTrail trail = {};
     trail.first(r, slot);
@@ -2856,7 +2856,7 @@ public void view_paths(PathRoot r)
                     lens_ray(at, s, rng.dimension, true);
                     starts_inside = may(MAY_INTERIORS) && (load_coherent(at).w & HOT_INTERIOR) != 0;
                 }
-                start_feeds(r, slot, at, !second);
+                start_feeds(r, slot, at, !second && full_feeds(r, pixel));
             }
             float4 split;
             rays = run_path(r, slot, at, surface && (second || !layers && !started) ? NEXT_FIRST : NEXT_RAY, live, split);
