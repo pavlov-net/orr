@@ -168,6 +168,20 @@ public static const uint FIRST_MIRROR = 1 << 8;
 // The network answers for the light past `FirstHit.settled` alone.
 public static const uint FIRST_PAST = 1 << 10;
 
+// The sides of the pixel tiles that weigh the network's answers for first surfaces, and their rows and
+// columns.
+public static const uint FIRST_TILE = 16;
+[Host] public static const uint FIRST_TILE_COLUMNS = 256;
+[Host] public static const uint FIRST_TILE_ROWS = 144;
+
+// The whole paths of a tile of a view: the sums of their light's luminance, of the network's answers there
+// and of the square of the difference, and how many.
+public struct FirstTile
+{
+    float4 now;                  // of this frame
+    float4 late;                 // of the ones before, each counting `NeuralCacheGpu.first_keep` of the next
+}
+
 public struct NeuralState
 {
     uint offered;                // vertices of this frame's update paths
@@ -257,5 +271,8 @@ public struct NeuralCacheGpu
     FirstHit* first_hits;        // of NEURAL_KEEPS_FIRST, a pixel of the G-buffer each
     float mirror;                // the roughness below which a metal is a mirror there
     float first_mix;             // how much of its own light a pixel whose whole path ran shows
+    FirstTile* first_tiles;      // FIRST_TILE_ROWS rows of FIRST_TILE_COLUMNS
+    float first_sure;            // deviations by which a tile's paths must differ from the answers to move them; 0 to never
+    float first_keep;
 
 }

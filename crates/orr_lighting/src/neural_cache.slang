@@ -215,6 +215,47 @@ public void neural_teach(WorldCacheGpu* cache, uint slot, float3 light)
     s.set = 1;
 }
 
+FirstTile* neural_first_tile(NeuralCacheGpu* c, int2 tile)
+{
+    uint2 at = uint2(clamp(tile, int2(0), int2(FIRST_TILE_COLUMNS, FIRST_TILE_ROWS) - 1));
+    return c.first_tiles + at.y * FIRST_TILE_COLUMNS + at.x;
+}
+
+// Tells the tile of `pixel` that its whole path took `light` where the network answers `answer`, both
+// luminances.
+public void neural_first_weigh(WorldCacheGpu* cache, uint2 pixel, float light, float answer)
+{
+    if (!isfinite(light) || cache.neural.first_sure <= 0.0)
+        return;
+    float* at = (float*)&neural_first_tile(cache.neural, int2(pixel / FIRST_TILE)).now;
+    atomic_add_f32(at, light);
+    atomic_add_f32(at + 1, answer);
+    atomic_add_f32(at + 2, (light - answer) * (light - answer));
+    atomic_add_f32(at + 3, 1.0);
+}
+
+// What the answers at `pixel` are multiplied by, for the whole paths of late around it to find as much
+// light: as far as those paths' noise doesn't explain that they differ.
+public float neural_first_gain(WorldCacheGpu* cache, uint2 pixel)
+{
+    NeuralCacheGpu* c = cache.neural;
+    if (c.first_sure <= 0.0)
+        return 1.0;
+    float2 at = (float2(pixel) + 0.5) / float(FIRST_TILE) - 0.5;
+    int2 corner = int2(floor(at));
+    float2 f = at - float2(corner);
+    float4 sum = float4(0.0);
+    [ForceUnroll]
+    for (int i = 0; i < 4; i++)
+    {
+        int2 o = int2(i & 1, i >> 1);
+        sum += (o.x != 0 ? f.x : 1.0 - f.x) * (o.y != 0 ? f.y : 1.0 - f.y) * neural_first_tile(c, corner + o).late;
+    }
+    float apart = sum.x - sum.y;
+    float sure = sum.w > 8.0 ? saturate(apart * apart / max(c.first_sure * c.first_sure * sum.z, 1e-30) - 1.0) : 0.0;
+    return lerp(1.0, clamp(sum.x / max(sum.y, 1e-30), 0.0, 8.0), sure);
+}
+
 // What the network answers for the first surface `hit`, over `through`; with `teaches`, it learns that
 // the surface sent `light` over the same. By draws `seed`.
 public float3 neural_first_light(WorldCacheGpu* cache, SceneRoot* s, FirstHit hit, uint seed, bool teaches, float3 light)
