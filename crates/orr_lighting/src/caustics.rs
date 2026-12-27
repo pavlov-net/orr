@@ -104,7 +104,7 @@ impl Default for CausticSettings {
         Self {
             photons: 1 << 18,
             cell_photons: 16.0,
-            capacity_log2: 20,
+            capacity_log2: crate::caustics::grid_trial(),
             base_cell_log2: -8,
             lod_scale: 2.0,
             cell_lifetime: 32,
@@ -118,6 +118,10 @@ impl Default for CausticSettings {
 /// photons a frame starts.
 #[doc(hidden)]
 pub static TRIAL: [AtomicU32; 3] = [const { AtomicU32::new(100) }; 3];
+
+/// Experiment: the frames the grid's sweep takes to look at every cell.
+#[doc(hidden)]
+pub static SWEEP_TRIAL: AtomicU32 = AtomicU32::new(1);
 
 fn trial(settings: &CausticSettings) -> CausticSettings {
     let percent = |i: usize| TRIAL[i].load(Ordering::Relaxed) as f32 / 100.0;
@@ -240,6 +244,17 @@ fn resolve_grid(count: u64) -> [u32; 3] {
         groups.div_ceil(RESOLVE_ROW) as u32,
         1,
     ]
+}
+
+/// Experiment: the grid's size.
+fn grid_trial() -> u32 {
+    std::env::var("ORR_EXP_GRID_LOG2").map_or(20, |v| v.parse().expect("ORR_EXP_GRID_LOG2"))
+}
+
+/// The workgroups of cells a frame's sweep looks at, of a grid of `capacity`.
+fn sweep_share(capacity: u64) -> u64 {
+    let frames = u64::from(SWEEP_TRIAL.load(Ordering::Relaxed)).max(1);
+    capacity.div_ceil(RESOLVE_GROUP).div_ceil(frames)
 }
 
 /// One scene's caustics: the photon source and the real-time grid.
@@ -599,6 +614,8 @@ impl Caustics {
                 block_layout: self.blocks.lists.layout(),
             },
         );
+        let share = sweep_share(capacity);
+        let shares = capacity.div_ceil(share * RESOLVE_GROUP);
         let grid = self.resolve_roots.write(
             slot,
             resolve::Root {
@@ -608,6 +625,10 @@ impl Caustics {
                 cell_lifetime: s.cell_lifetime,
                 max_temporal_samples: s.max_temporal_samples,
                 clear: u32::from(clear),
+                sweep_first: (frame % shares * share) as u32,
+                _pad0: 0,
+                _pad1: 0,
+                _pad2: 0,
             },
         );
         let p = &self.pipelines;
@@ -661,7 +682,8 @@ impl Caustics {
         let root = self.resolve_roots.at(slot);
         list.dispatch(&self.pipelines.resolve, root, resolve_grid(capacity));
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-        list.dispatch(&self.pipelines.sweep, root, resolve_grid(capacity));
+        let share = sweep_share(capacity) * RESOLVE_GROUP;
+        list.dispatch(&self.pipelines.sweep, root, resolve_grid(share));
         list.dispatch(&self.pipelines.finish, root, [1, 1, 1]);
     }
 
@@ -734,6 +756,10 @@ impl Caustics {
                 cell_lifetime: 0,
                 max_temporal_samples: 0.0,
                 clear: 0,
+                sweep_first: 0,
+                _pad0: 0,
+                _pad1: 0,
+                _pad2: 0,
             },
         );
         list.dispatch(&self.pipelines.heads, clear, resolve_grid(heads));

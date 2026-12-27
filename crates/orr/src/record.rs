@@ -20,7 +20,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use orr_gpu::Device;
 use orr_lighting::{
-    CAUSTIC_TRIAL, REPEAT_TRIAL, ReferenceSettings, UPDATE_BLOCK_TRIAL, ViewLighting, neural_cache,
+    CAUSTIC_TRIAL, REPEAT_TRIAL, ReferenceSettings, SWEEP_TRIAL, UPDATE_BLOCK_TRIAL, ViewLighting,
+    neural_cache,
 };
 use orr_math::{Quat, Vec3};
 use orr_output::{
@@ -135,7 +136,7 @@ struct Recorder {
     timed: HashSet<u64>,
     passes: BTreeMap<&'static str, Vec<f64>>,
     totals: Vec<f64>,
-    /// Caustic photons started, cells read and those of them newly read, of each image's frame.
+    /// Caustic photons started, cells read and cells held, of each image's frame.
     photons: [Vec<f64>; 3],
     now: Images,
     reference: Option<Arc<Reference>>,
@@ -211,6 +212,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
     let mut caustics = [100; 3];
     let mut update_block = 0;
     let mut repeat = 0;
+    let mut sweep = 1;
     let mut regain = [0, 16, 4, 200, 1, 0, 0, 0];
     let mut pre_exposure = 1;
     let mut neural: BTreeMap<String, String> = [("mode".into(), "0".into())].into();
@@ -276,6 +278,8 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             // Launches of the view's paths a frame, averaged before any denoiser: what light with
             // little noise would give.
             "repeat" => repeat = int(),
+            // The frames the clean-up of the caustic grid spreads over.
+            "sweep" => sweep = int(),
             // Gives back the light the denoiser takes away.
             // `regain`: frames remembered, 1 for 32.
             "regain" => regain[0] = if int() == 1 { 32 } else { int() },
@@ -301,6 +305,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
     }
     UPDATE_BLOCK_TRIAL.store(update_block, Ordering::Relaxed);
     REPEAT_TRIAL.store(repeat, Ordering::Relaxed);
+    SWEEP_TRIAL.store(sweep, Ordering::Relaxed);
     for (trial, value) in orr_output::REGAIN_TRIAL.iter().zip(regain) {
         trial.store(value, Ordering::Relaxed);
     }
@@ -717,7 +722,7 @@ fn save(path: &Path, size: [usize; 2], image: &[[f64; 3]], exposed: &[[f64; 3]])
 
 /// The frame about to open: files what the last ones left, and says whether this one's passes are
 /// timed exactly. `photons` are those the frame of `stats` started, the caustic cells its views
-/// read and those of them newly read.
+/// read and the cells it holds.
 pub(crate) fn begin(
     device: &Device,
     stats: &FrameStats,

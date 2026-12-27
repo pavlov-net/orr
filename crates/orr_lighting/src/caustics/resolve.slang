@@ -29,6 +29,10 @@ struct Root
     uint cell_lifetime;             // frames without a deposit before eviction
     float max_temporal_samples;
     uint clear;                     // 1: start the quantum over
+    uint sweep_first;               // the first workgroup of cells this frame's sweep looks at
+    uint _pad0;
+    uint _pad1;
+    uint _pad2;
 }
 ORR_ROOT(Root);
 
@@ -203,12 +207,13 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
     count_add(g.counters + CAUSTIC_LOST, lost);
 }
 
-// One thread per slot, after the resolve.
+// One thread per slot of this frame's share of them, after the resolve. A tombstone kept some
+// frames longer only lengthens the probes that pass it.
 [shader("compute")]
 [numthreads(RESOLVE_GROUP, 1, 1)]
 void sweep(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
 {
-    uint i = dispatch_index(lane, group);
+    uint i = root.sweep_first * RESOLVE_GROUP + dispatch_index(lane, group);
     CausticsGpu* g = root.caustics;
     if (i < root.capacity && g.checks[i] == CACHE_TOMBSTONE && sweeps(g.checks, g.capacity_mask, i))
         g.checks[i] = 0;
