@@ -2671,8 +2671,8 @@ public void view_paths(PathRoot r)
     bool carried = false;
     uint rays = 0;
     // A surface's path runs on the view's share of pixels; the sky shows in all, and layers do
-    // where the other pixels are filled, as their neighbors say little of what is behind them.
-    bool everywhere = lens || depth == 0.0 || layers && fills_pixels(r);
+    // where a pixel of each block runs its path, as their neighbors say little of what is behind them.
+    bool everywhere = lens || depth == 0.0 || layers && block_paths(r);
     bool runs = own && (companion || everywhere || runs_path(r, pixel));
     // The second path starts at the G-buffer's surface behind the pixel's layers. The layer memory
     // keeps its luminance, which the frosted-glass term blurs.
@@ -2700,7 +2700,7 @@ public void view_paths(PathRoot r)
             bool starts_inside = false;
             if (!companion && (!UNIFORM_REORDER || live) && (second || !started))
             {
-                starts_inside = start_path(r, slot, pixel, at, path_cold(r, slot), surface && !second ? path_share(r) : 1.0, layers && !second, second, splits && !second);
+                starts_inside = start_path(r, slot, pixel, at, path_cold(r, slot), surface && !second && !(layers && block_paths(r)) ? path_share(r) : 1.0, layers && !second, second, splits && !second);
                 if (lens)
                 {
                     Sampler rng = path_sampler(r, pixel);

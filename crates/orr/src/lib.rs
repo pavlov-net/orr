@@ -2065,7 +2065,7 @@ impl<'a> Frame<'a> {
         let exact_paths = paths_ran.as_ref().is_none_or(PathsRan::exact);
         state.samples = state.samples.wrapping_add(1);
         list.barrier(traced, Stages::COMPUTE, Hazards::empty());
-        let fills = lighting.pixel_fill > 0
+        let fills = lighting.pixel_fill & 3 != 0
             && lighting.pixel_fraction < 1.0
             && lighting.reference.is_none()
             && look;
