@@ -1,0 +1,175 @@
+//! Fills the pixels a view traced no path for (`pixel_fill.slang`).
+
+use orr_gpu::{
+    Allocation, CommandList, ComputePipeline, Device, GpuPtr, Hazards, ShaderStage, SpecData,
+    Stages, StorageImageIndex, TextureIndex,
+};
+use orr_scene::ViewConstants;
+
+use crate::Error;
+use crate::nn::{Learner, Network};
+use crate::scene::device_local;
+use crate::shaders::pixel_fill::{
+    FILL_DENOISE, FILL_H, FILL_I, FILL_L, FILL_NETWORK, FILL_O, FILL_SPATIAL, fill,
+};
+use crate::shaders::types::{FillRoot, FillSample};
+
+/// The samples a step of the fill's network learns from, at most.
+const SAMPLES: u32 = 32_768;
+
+/// What a view's fill keeps between frames.
+pub(crate) struct PixelFill {
+    side: u32,
+    samples: Allocation<FillSample>,
+    /// The last frame's pixels and this one's, which take turns.
+    pixels: [Allocation<FillSample>; 2],
+    current: usize,
+    /// `pixels` holds the last frame's.
+    kept: bool,
+    learner: Learner,
+    gather: ComputePipeline,
+    learn: ComputePipeline,
+    fill: ComputePipeline,
+    count: u32,
+    stride: u32,
+    steps: u32,
+}
+
+/// The view's images a fill reads and writes, and the frame it is for.
+pub(crate) struct FillFrame {
+    pub(crate) view: GpuPtr<ViewConstants>,
+    pub(crate) radiance: TextureIndex,
+    pub(crate) radiance_store: StorageImageIndex,
+    pub(crate) diffuse_albedo: TextureIndex,
+    pub(crate) specular_albedo: TextureIndex,
+    pub(crate) normal_roughness: TextureIndex,
+    pub(crate) depth: TextureIndex,
+    pub(crate) motion: TextureIndex,
+    pub(crate) frame: u32,
+    pub(crate) seed: u32,
+    pub(crate) reset: bool,
+}
+
+/// The pixels on a side of the blocks of which one pixel runs its path at `fraction`.
+pub(crate) fn fill_side(fraction: f32) -> u32 {
+    if fraction < 0.125 { 4 } else { 2 }
+}
+
+impl PixelFill {
+    pub(crate) fn new(
+        device: &Device,
+        list: &mut CommandList<'_>,
+        extent: [u32; 2],
+        side: u32,
+    ) -> Result<Self, Error> {
+        let pipeline = |entry| -> Result<_, Error> {
+            let stage = ShaderStage::new(device, &fill::MODULE, entry, SpecData::default())?;
+            Ok(device.create_compute_pipeline(&stage, entry)?)
+        };
+        let [columns, rows] = extent.map(|e| e.div_ceil(side));
+        let count = columns * rows;
+        let stride = count.div_ceil(SAMPLES);
+        let pixels = u64::from(extent[0]) * u64::from(extent[1]);
+        let mut sizes = vec![FILL_I as usize];
+        sizes.extend(vec![FILL_H as usize; FILL_L as usize]);
+        sizes.push(FILL_O as usize);
+        // Starts as the fill of fixed weights: its last layer gives 0.
+        let mut network = Network::new(&sizes, 11);
+        let last = (FILL_H + 1) as usize * FILL_O as usize;
+        let start = network.weights.len() - last;
+        network.weights[start..].iter_mut().for_each(|w| *w *= 0.01);
+        Ok(Self {
+            side,
+            samples: device_local(device, u64::from(count), "fill samples")?,
+            pixels: [
+                device_local(device, pixels, "filled pixels")?,
+                device_local(device, pixels, "filled pixels")?,
+            ],
+            current: 0,
+            kept: false,
+            learner: Learner::new(device, list, &network, count.div_ceil(stride))?,
+            gather: pipeline("gather")?,
+            learn: pipeline("learn")?,
+            fill: pipeline("fill")?,
+            count,
+            stride,
+            steps: 0,
+        })
+    }
+
+    pub(crate) fn side(&self) -> u32 {
+        self.side
+    }
+
+    /// Records the fill in the way of `mode`: 1 at fixed weights, 2 with the network; and with 4
+    /// a denoiser for every pixel, and with 8 nothing of the last frame. Waits for compute and
+    /// ray tracing work, and orders compute after it.
+    pub(crate) fn record(
+        &mut self,
+        list: &mut CommandList<'_>,
+        extent: [u32; 2],
+        frame: &FillFrame,
+        mode: u32,
+        stages: bool,
+    ) {
+        let network = mode & 2 != 0;
+        let root = FillRoot {
+            view: frame.view,
+            samples: self.samples.gpu(),
+            before: if self.kept && !frame.reset {
+                self.pixels[1 - self.current].gpu()
+            } else {
+                GpuPtr::NULL
+            },
+            after: self.pixels[self.current].gpu(),
+            net: self.learner.network().gpu(),
+            learner: self.learner.gpu(),
+            radiance: frame.radiance,
+            radiance_store: frame.radiance_store,
+            diffuse_albedo: frame.diffuse_albedo,
+            specular_albedo: frame.specular_albedo,
+            normal_roughness: frame.normal_roughness,
+            depth: frame.depth,
+            motion: frame.motion,
+            frame: frame.frame,
+            seed: frame.seed,
+            side: self.side,
+            mode: if network { FILL_NETWORK } else { 0 }
+                | if mode & 4 != 0 { FILL_DENOISE } else { 0 }
+                | if mode & 8 != 0 { FILL_SPATIAL } else { 0 },
+            stride: self.stride,
+        };
+        let wait = |list: &mut CommandList<'_>| {
+            list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+        };
+        let next = |list: &mut CommandList<'_>, name| {
+            if stages {
+                list.end_pass();
+                list.begin_pass(name, false);
+            }
+        };
+        list.begin_pass(if stages { "fill gather" } else { "pixel fill" }, false);
+        let [w, h] = extent;
+        let [columns, rows] = extent.map(|e| e.div_ceil(self.side));
+        list.dispatch_inline(
+            &self.gather,
+            &root,
+            [columns.div_ceil(8), rows.div_ceil(8), 1],
+        );
+        wait(list);
+        if network {
+            next(list, "fill learn");
+            let samples = self.count.div_ceil(self.stride);
+            list.dispatch_inline(&self.learn, &root, [samples.div_ceil(32), 1, 1]);
+            self.steps += 1;
+            let rate = if self.steps < 200 { 3e-3 } else { 1e-3 };
+            self.learner.step(list, rate, 0.98, true);
+        }
+        next(list, "fill pixels");
+        list.dispatch_inline(&self.fill, &root, [w.div_ceil(8), h.div_ceil(4), 1]);
+        list.end_pass();
+        wait(list);
+        self.current = 1 - self.current;
+        self.kept = true;
+    }
+}
