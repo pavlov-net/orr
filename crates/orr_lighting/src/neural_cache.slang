@@ -226,8 +226,8 @@ uint table_cell(SceneRoot* s, float3 p, int k, uint kind)
     return pcg(v.x ^ pcg(v.y ^ pcg(v.z ^ pcg(8 * uint(k + 64) + kind)))) % TABLE_CELLS;
 }
 
-// The table's cells for a surface at `p`, whose voxel corners `u` draws, and in `wide` that of the
-// light above TABLE_BRIGHTEST.
+// The table's cells for a surface at `p`, whose voxel corners `u` draws, and in `wide` the first of
+// the two cells of the voxel for light above `NeuralCacheGpu.brightest`.
 uint4 table_cells(NeuralCacheGpu* c, WorldCacheGpu* cache, SceneRoot* s, float3 p, float3 normal, float4 u, out uint wide)
 {
     float level = log2(max(nearest_focus(s, p, cache.focus) / c.lod_scale, 1.0));
@@ -242,8 +242,8 @@ uint4 table_cells(NeuralCacheGpu* c, WorldCacheGpu* cache, SceneRoot* s, float3 
         int k = finest + int(l);
         cells[l] = table_cell(s, p + (u.xyz - 0.5) * exp2(float(k)), k, side);
     }
-    int k = finest + int(TABLE_WIDE);
-    wide = table_cell(s, p + (u.xyz - 0.5) * exp2(float(k)), k, 1024 + side);
+    int k = finest + int(c.wide);
+    wide = table_cell(s, p + (u.xyz - 0.5) * exp2(float(k)), k, 1024 + side) & ~1u;
     return cells;
 }
 
@@ -301,10 +301,11 @@ bool table_add(NeuralCacheGpu* c, uint2 pixel, float3 gathered)
         float3 all = light;
         if (c.table[cells[TABLE_LEVELS - 1]].w >= TABLE_NEED)
         {
-            float most = TABLE_BRIGHTEST * luminance_rec2020(table_light(c, cells));
+            float most = c.brightest * luminance_rec2020(table_light(c, cells));
             light *= min(1.0, most / max(luminance_rec2020(light), 1e-9));
         }
-        table_put(c, past.z - 1, all - light, TABLE_WIDE);
+        table_put(c, past.z - 1, light, c.wide);
+        table_put(c, past.z, all - light, c.wide);
     }
     [ForceUnroll]
     for (uint l = 0; l < TABLE_LEVELS; l++)
@@ -336,8 +337,8 @@ public float3 neural_incoming(WorldCacheGpu* cache, SceneRoot* s, float3 p, floa
         float3 light = table_light(cache.neural, cells);
         if ((cache.neural.mode & NEURAL_TABLE_SPREAD) != 0)
         {
-            float4 v = cache.neural.table[wide];
-            light += v.w > 0.0 ? max(v.xyz / v.w, 0.0) : float3(0.0);
+            float held = luminance_rec2020(cache.neural.table[wide].xyz);
+            light += luminance_rec2020(light) / max(held, 1e-9) * max(cache.neural.table[wide + 1].xyz, 0.0);
         }
         return light;
     }

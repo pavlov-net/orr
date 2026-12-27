@@ -64,6 +64,10 @@ struct Settings {
     report: bool,
     /// Bounces the table's finest voxels remember.
     most: f32,
+    /// How far above the table's light one bounce may be before a wider voxel takes the rest, and how
+    /// many doublings wider.
+    brightest: f32,
+    wide: u32,
     /// Draws a diffuse ray is taken from by the network (NEURAL_GUIDE).
     guide: u32,
     /// Train on frames of this index and below alone.
@@ -155,6 +159,8 @@ impl NeuralCache {
             seed: var("ORR_NRC_SEED", 0),
             guide: var("ORR_NRC_GUIDE", 4),
             most: var("ORR_NRC_MOST", 16384.0),
+            brightest: var("ORR_NRC_BRIGHTEST", 10.0),
+            wide: var("ORR_NRC_WIDE", 5),
             report: var("ORR_NRC_REPORT", 0) != 0,
             until: var("ORR_NRC_UNTIL", u64::MAX),
         };
@@ -248,6 +254,8 @@ impl NeuralCache {
                 table: self.table.gpu().cast(),
                 starts: self.starts.gpu().cast(),
                 most: s.most,
+                brightest: s.brightest,
+                wide: s.wide,
                 _pad0: 0,
             },
         );
