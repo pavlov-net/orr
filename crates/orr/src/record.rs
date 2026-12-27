@@ -211,7 +211,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
     let mut caustics = [100; 3];
     let mut update_block = 0;
     let mut repeat = 0;
-    let mut regain = 0;
+    let mut regain = [0, 16, 4, 200, 1, 0, 0, 0];
     let mut pre_exposure = 1;
     let mut neural: BTreeMap<String, String> = [("mode".into(), "0".into())].into();
     for (key, value) in &v.keys {
@@ -277,7 +277,15 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             // little noise would give.
             "repeat" => repeat = int(),
             // Gives back the light the denoiser takes away.
-            "regain" => regain = int(),
+            // `regain`: frames remembered, 1 for 32.
+            "regain" => regain[0] = if int() == 1 { 32 } else { int() },
+            "regain_tile" => regain[1] = int(),
+            "regain_prior" => regain[2] = int(),
+            "regain_most" => regain[3] = int(),
+            "regain_wide" => regain[4] = int(),
+            "regain_change" => regain[5] = int(),
+            "regain_pixel" => regain[6] = int(),
+            "regain_frame" => regain[7] = int(),
             // What MetalFX is told the color is pre-exposed by.
             "mfx" => pre_exposure = int(),
             "stages" => l.stage_passes = int() != 0,
@@ -293,7 +301,9 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
     }
     UPDATE_BLOCK_TRIAL.store(update_block, Ordering::Relaxed);
     REPEAT_TRIAL.store(repeat, Ordering::Relaxed);
-    orr_output::REGAIN_TRIAL.store(regain, Ordering::Relaxed);
+    for (trial, value) in orr_output::REGAIN_TRIAL.iter().zip(regain) {
+        trial.store(value, Ordering::Relaxed);
+    }
     #[cfg(all(target_vendor = "apple", feature = "metalfx"))]
     orr_output::metalfx::PRE_EXPOSURE_TRIAL.store(pre_exposure, Ordering::Relaxed);
     #[cfg(not(all(target_vendor = "apple", feature = "metalfx")))]

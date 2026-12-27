@@ -8,7 +8,8 @@ import orr_color.luminance;
 
 struct Root
 {
-    // Per tile, rows of `columns`, RANGES pairs of the traced and the denoised sum.
+    // Per tile, rows of `columns`, RANGES pairs of the traced and the denoised sum, then the sum of
+    // log2 of the traced luminance and how many pixels it holds.
     float2* before;
     float2* after;
     uint4 sizes;               // of the traced image, then of the denoised
@@ -24,9 +25,13 @@ struct Root
     float frames;              // frames a tile remembers
     float prior;               // frames of no change that a full tile's ratio is held back by
     float most;                // the most it multiplies by, and the inverse of the least
-    float2* shown;             // what `apply` reads: `after` as `smooth` blends it
+    float2* shown;             // what `apply` reads: `after`, or what `smooth` makes of it
+    float change;              // stops a tile's light changes by before it forgets; below 0 only darker counts
+    float pixel;               // the most a traced pixel counts, in the denoised light around it; 0 for no limit
+    float frame;               // the most a frame's ratio counts in a range; 0 for no limit
     TextureIndex transparency; // the premultiplied layer the denoiser drew over its result, or NONE
     uint _pad0;
+    uint _pad1;
 }
 ORR_ROOT(Root);
 
@@ -37,10 +42,13 @@ static const float DARK = 0.005;
 static const uint RANGES = 8;
 static const float LEAST = -10.0;
 
+// What a tile holds: the ranges, then its level of light.
+static const uint SLOTS = RANGES + 1;
+
 float2 tile_at(float2* tiles, int2 at, uint range)
 {
     uint2 t = uint2(clamp(at, int2(0), int2(root.columns, root.rows) - 1));
-    return tiles[(t.y * root.columns + t.x) * RANGES + range];
+    return tiles[(t.y * root.columns + t.x) * SLOTS + range];
 }
 
 float2 tiles_at(float2* tiles, float2 at, uint range)
@@ -76,6 +84,7 @@ void gather(uint3 id: SV_DispatchThreadID)
     float2 sums[RANGES];
     for (uint k = 0; k < RANGES; k++)
         sums[k] = float2(0.0);
+    float2 level = float2(0.0);
     for (uint y = first.y; y < end.y; y++)
     {
         for (uint x = first.x; x < end.x; x++)
@@ -95,6 +104,9 @@ void gather(uint3 id: SV_DispatchThreadID)
             if (!isfinite(a + around))
                 continue;
             float2 pair = float2(a, b) / (around + DARK);
+            if (root.pixel > 0.0)
+                pair.x = min(pair.x, root.pixel);
+            level += float2(log2(max(a, exp2(LEAST))), 1.0);
             float range = range_of(b);
             uint low = uint(range);
             float f = range - float(low);
@@ -106,10 +118,22 @@ void gather(uint3 id: SV_DispatchThreadID)
     float2 previous = (float2(center) + 0.5) * texel + root.motion.get<Texture2D<float2>>().Load(int3(center, 0));
     bool held = root.reset == 0 && all(previous >= 0.0) && all(previous < 1.0);
     float keep = 1.0 - 1.0 / max(root.frames, 1.0);
+    float2 at = previous * float2(root.sizes.xy) / float(root.tile);
+    float2 before = held ? tiles_at(root.before, at, RANGES) : float2(0.0);
+    if (root.change != 0.0 && before.y > 0.0 && level.y > 0.0)
+    {
+        // What the tile learned under other light is wrong now, and most so right after the change.
+        float darker = before.x / before.y - level.x / level.y;
+        float change = root.change > 0.0 ? abs(darker) : darker;
+        keep *= saturate(2.0 - change / abs(root.change));
+    }
+    root.after[(id.y * root.columns + id.x) * SLOTS + RANGES] = level + keep * before;
     for (uint k = 0; k < RANGES; k++)
     {
-        float2 old = held ? tiles_at(root.before, previous * float2(root.sizes.xy) / float(root.tile), k) : float2(0.0);
-        root.after[(id.y * root.columns + id.x) * RANGES + k] = sums[k] + keep * old;
+        float2 old = held ? tiles_at(root.before, at, k) : float2(0.0);
+        if (root.frame > 0.0)
+            sums[k].x = min(sums[k].x, root.frame * sums[k].y);
+        root.after[(id.y * root.columns + id.x) * SLOTS + k] = sums[k] + keep * old;
     }
 }
 
@@ -128,7 +152,7 @@ void smooth(uint3 id: SV_DispatchThreadID)
             for (int x = -1; x <= 1; x++)
                 sum += tile_at(root.after, int2(id.xy) + int2(x, y), k) * float((2 - abs(x)) * (2 - abs(y))) / 16.0;
         }
-        root.shown[(id.y * root.columns + id.x) * RANGES + k] = sum;
+        root.shown[(id.y * root.columns + id.x) * SLOTS + k] = sum;
     }
 }
 
