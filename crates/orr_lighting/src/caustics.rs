@@ -297,7 +297,7 @@ struct Grid {
     resolved: Allocation<[u32; 2]>,
     cell_photons: Allocation<f32>,
     history: Allocation<f32>,
-    fast: Allocation<u32>,
+    fast: Allocation<[u32; 2]>,
     reads: Allocation<u32>,
     first_reads: Allocation<u32>,
     aim_checks: Allocation<u32>,

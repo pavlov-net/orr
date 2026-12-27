@@ -40,6 +40,9 @@ ORR_ROOT(Root);
 // the cells' signed 64-bit sums allow.
 static const float FIRST_QUANTUM = 2e-10;
 
+// Frames over which a cell measures how far its frames spread.
+static const float CAUSTIC_SPREAD_SAMPLES = 32.0;
+
 static const uint RESOLVE_GROUP = 256;
 static const uint RESOLVE_ROW = 4096;   // workgroups per row of the dispatch
 
@@ -81,7 +84,7 @@ void clear(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
         g.accumulated[4 * i + k] = uint4(0);
     drop_layer(g, 2 * i);
     drop_layer(g, 2 * i + 1);
-    g.fast[i] = 0;
+    g.fast[i] = uint2(0);
     g.reads[i] = 0;
     g.first_reads[i] = 0;
 }
@@ -175,7 +178,9 @@ void resolve_layer(CausticsGpu* g, uint i, uint k, inout CellState cell)
     // As many frames of history where frames pass between the shots of a light that moves.
     if (!steady && root.hold != 0)
         limit = max(limit / float(source.interval), 2.0);
-    float3 fast = fresh || k == 1 ? float3(0.0) : unpack_signed9e5(g.fast[i]) * (1.0 / CAUSTIC_STORE_SCALE);
+    uint2 kept = fresh || k == 1 ? uint2(0) : g.fast[i];
+    float3 fast = unpack_signed9e5(kept.x) * (1.0 / CAUSTIC_STORE_SCALE);
+    float spread = asfloat(kept.y);
     fast = lerp(fast, frame, 1.0 / min(history + 1.0, CACHE_RESPONSIVE_SAMPLES));
     if (history == 0.0)
     {
@@ -190,13 +195,15 @@ void resolve_layer(CausticsGpu* g, uint i, uint k, inout CellState cell)
         delta = lerp(delta, change, CAUSTIC_DELTA_RATE);
         history = min(history, limit);
         irradiance = (irradiance * history + frame) / (history + 1.0);
-        // The short mean holds about 2 / rate - 1 frames of photons. Its variance is that of
-        // as many photons of the cell's mean flux, twice over as photons differ in flux.
+        float off = now - before;
+        spread = lerp(spread, off * off, 1.0 / min(history + 1.0, CAUSTIC_SPREAD_SAMPLES));
+        // The short mean holds about 2 / rate - 1 frames, and its variance is a frame's over
+        // those: as measured, and at least that of photons of the cell's mean flux.
         if (steady && history >= 2.0 * CACHE_RESPONSIVE_SAMPLES)
         {
             float quick = luminance_rec2020(abs(fast));
-            float held = 2.0 * (2.0 * CACHE_RESPONSIVE_SAMPLES - 1.0) * g.photons[at];
-            float variance = 4.0 * before * max(before, quick) / max(held, 1e-3);
+            float held = 2.0 * CACHE_RESPONSIVE_SAMPLES - 1.0;
+            float variance = max(spread, before * max(before, quick) / max(g.photons[at], 1e-3)) / held;
             float d = quick - before;
             cell.changed = d * d > root.change_sigmas * root.change_sigmas * variance;
             if (cell.changed)
@@ -221,7 +228,7 @@ void resolve_layer(CausticsGpu* g, uint i, uint k, inout CellState cell)
     g.photons[at] = photons;
     g.history[at] = history;
     if (k == 0)
-        g.fast[i] = pack_signed9e5(fast * CAUSTIC_STORE_SCALE, u);
+        g.fast[i] = uint2(pack_signed9e5(fast * CAUSTIC_STORE_SCALE, u), asuint(spread));
 }
 
 [shader("compute")]
@@ -251,7 +258,7 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
         if (evicted)
         {
             g.checks[i] = CACHE_TOMBSTONE;
-            g.fast[i] = 0;
+            g.fast[i] = uint2(0);
             g.reads[i] = 0;
             g.first_reads[i] = 0;
         }
