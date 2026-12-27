@@ -34,6 +34,9 @@ struct Root
     float level_frames;        // frames of light a tile compares its own with, to see a change
     float2* fresh;             // this frame's sums
     float* soft;               // the denoised luminance averaged per block, rows of a whole number of tiles
+    float4* blocks;            // per block of the cheap version: mean traced and denoised luminance, the mean of
+                               // log2 of the traced, and how many pixels count
+    float* gains;              // per block: what its pixels are multiplied by
 }
 ORR_ROOT(Root);
 
@@ -241,5 +244,112 @@ void apply(uint3 id: SV_DispatchThreadID)
     float2 t = lerp(tiles_at(root.shown, at, low), tiles_at(root.shown, at, low + 1), f);
     float held = root.prior * float(root.tile * root.tile) / 8.0;
     float gain = clamp((t.x + held) / (t.y + held), 1.0 / root.most, root.most);
+    image[id.xy] = float4(c.rgb * gain, c.a);
+}
+
+// The cheap version: `gather_blocks` reads every pixel once, and the rest works on blocks of pixels, down
+// to one interpolated factor per denoised pixel.
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void gather_blocks(uint3 id: SV_DispatchThreadID)
+{
+    uint2 first = id.xy * root.block;
+    if (any(first >= root.sizes.xy))
+        return;
+    Texture2D<float4> traced = root.traced.get<Texture2D<float4>>();
+    uint2 end = min(first + root.block, root.sizes.xy);
+    float4 sum = float4(0.0);
+    for (uint y = first.y; y < end.y; y++)
+    {
+        for (uint x = first.x; x < end.x; x++)
+        {
+            float3 color = traced.Load(int3(x, y, 0)).rgb;
+            if (root.transparency.index != IMAGE_NONE)
+            {
+                float4 layer = root.transparency.get<Texture2D<float4>>().Load(int3(x, y, 0));
+                color = layer.rgb + (1.0 - layer.a) * color;
+            }
+            float a = luminance_rec2020(color);
+            float b = denoised_luminance((float2(x, y) + 0.5) / float2(root.sizes.xy));
+            // Either image can hold what overflowed a half, and the sums would keep it for good.
+            if (isfinite(a + b))
+                sum += float4(a, b, log2(max(a, exp2(LEAST))), 1.0);
+        }
+    }
+    root.blocks[id.y * soft_columns() + id.x] = float4(sum.xyz / max(sum.w, 1.0), sum.w);
+}
+
+[shader("compute")]
+[numthreads(4, 4, 1)]
+void gather_tiles(uint3 id: SV_DispatchThreadID)
+{
+    if (id.x >= root.columns || id.y >= root.rows)
+        return;
+    uint side = root.tile / root.block;
+    uint2 blocks = (root.sizes.xy + root.block - 1) / root.block;
+    uint2 first = id.xy * side;
+    uint2 end = min(first + side, blocks);
+    float2 sums[RANGES];
+    for (uint k = 0; k < RANGES; k++)
+        sums[k] = float2(0.0);
+    float2 level = float2(0.0);
+    for (uint y = first.y; y < end.y; y++)
+    {
+        for (uint x = first.x; x < end.x; x++)
+        {
+            float4 block = root.blocks[y * soft_columns() + x];
+            float2 pair = block.xy * block.w / (block.y + DARK);
+            level += float2(block.z, 1.0) * block.w;
+            float range = range_of(block.y);
+            uint low = uint(range);
+            float f = range - float(low);
+            sums[low] += pair * (1.0 - f);
+            sums[low + 1] += pair * f;
+        }
+    }
+    uint slot = (id.y * root.columns + id.x) * SLOTS;
+    for (uint k = 0; k < RANGES; k++)
+    {
+        if (root.frame > 0.0)
+            sums[k].x = min(sums[k].x, root.frame * sums[k].y);
+        root.fresh[slot + k] = sums[k];
+    }
+    root.fresh[slot + RANGES] = level;
+}
+
+// The factor of every block, by its place and luminance.
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void gain_blocks(uint3 id: SV_DispatchThreadID)
+{
+    uint2 first = id.xy * root.block;
+    if (any(first >= root.sizes.xy))
+        return;
+    uint slot = id.y * soft_columns() + id.x;
+    float range = range_of(root.blocks[slot].y);
+    uint low = uint(range);
+    float2 at = (float2(first) + 0.5 * float(root.block)) / float(root.tile);
+    float2 t = lerp(tiles_at(root.shown, at, low), tiles_at(root.shown, at, low + 1), range - float(low));
+    float held = root.prior * float(root.tile * root.tile) / 8.0;
+    root.gains[slot] = clamp((t.x + held) / (t.y + held), 1.0 / root.most, root.most);
+}
+
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void apply_blocks(uint3 id: SV_DispatchThreadID)
+{
+    if (any(id.xy >= root.sizes.zw))
+        return;
+    RWTexture2D<float4> image = root.image.get();
+    float4 c = image[id.xy];
+    float2 at = (float2(id.xy) + 0.5) / float2(root.sizes.zw) * float2(root.sizes.xy) / float(root.block) - 0.5;
+    float2 base = floor(at);
+    float2 f = at - base;
+    int2 last = int2((root.sizes.xy + root.block - 1) / root.block) - 1;
+    uint2 a = uint2(clamp(int2(base), int2(0), last));
+    uint2 b = uint2(clamp(int2(base) + 1, int2(0), last));
+    uint columns = soft_columns();
+    float gain = lerp(lerp(root.gains[a.y * columns + a.x], root.gains[a.y * columns + b.x], f.x),
+                      lerp(root.gains[b.y * columns + a.x], root.gains[b.y * columns + b.x], f.x), f.y);
     image[id.xy] = float4(c.rgb * gain, c.a);
 }
