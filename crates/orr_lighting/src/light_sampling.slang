@@ -112,6 +112,9 @@ public static const uint LIGHT_SAMPLE_UNSHADOWED = 16;
 // disc facing the vertex `triangle` holds as 2x16 snorm (`PointCone`). Its direction is drawn at
 // resolve, where the disc faces the vertex.
 static const uint LIGHT_SAMPLE_ROUND = 32;
+// `LightSample.bits` of a sample drawn for a local sampler: a slot of it holds the light, which so
+// reached the tile in the last frame.
+static const uint LIGHT_SAMPLE_REACHED = 64;
 
 // What lighting's scene pass derives per directional light each frame.
 public struct DirectionalState
@@ -342,6 +345,8 @@ public struct ResolvedLightSample
     float3 point;
     // How much more often the candidate is drawn than `pdf` says (`drawn_ratio`).
     float drawn;
+    /// Whether its light reached the vertex's tile in the last frame, as far as known.
+    bool reached;
 }
 
 // Root of the scene pass over directional lights.
@@ -1409,7 +1414,12 @@ public LightSample mixture_sample<S : ISurfaces>(LightSetGpu* set, LocalLights* 
     else if (light_tiles(set))
         s = set.tiles[index];
     if (local != nullptr && s.pdf != 0.0)
+    {
         s.pdf *= light_selection(set, local, s.light, s.position) / (drawn ? 1.0 : global_selection(set, s.light));
+        bool environment = (s.bits & 3) == LIGHT_SAMPLE_ENVIRONMENT;
+        if (local.count > 0 && (environment ? local.environment_gain : local_gain(local, s.light, s.position)) > 0.0)
+            s.bits |= LIGHT_SAMPLE_REACHED;
+    }
     return s;
 }
 
@@ -1553,6 +1563,7 @@ public ResolvedLightSample no_candidate()
     r.triangle = 0;
     r.view = false;
     r.drawn = 1.0;
+    r.reached = true;
     return r;
 }
 
@@ -1841,6 +1852,7 @@ public ResolvedLightSample nee_tile_candidate<let LOCAL : bool>(LightSetGpu* set
     ResolvedLightSample r = resolve_light_sample(set, s, v.position, sample_point(point));
     r.pdf *= 1.0 - v.share;
     r.drawn = given == nullptr ? drawn_ratio(s) : 1.0;
+    r.reached = !(LOCAL && local_sampler && given == nullptr && v.local != nullptr && v.local.share > 0.0) || (s.bits & LIGHT_SAMPLE_REACHED) != 0;
     return r;
 }
 

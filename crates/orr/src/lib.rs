@@ -2159,7 +2159,7 @@ impl<'a> Frame<'a> {
                 let target = arena.texture(RECONSTRUCTED).expect("requested above");
                 list.barrier(Stages::ALL, Stages::ALL, Hazards::empty());
                 let _zone = orr_gpu::zone!("record ray reconstruction");
-                let reset = std::mem::take(&mut r.fresh) || history_reset || stepped;
+                let anew = r.fresh || history_reset || stepped;
                 if overlaps {
                     // An even share beside the next frame's paths, as the passes of a view before
                     // this one may have raised it.
@@ -2216,7 +2216,7 @@ impl<'a> Frame<'a> {
                         motion: paths.motion_index(),
                         render,
                         output: extent,
-                        reset,
+                        reset: anew,
                     },
                 )?;
                 (target.sampled(), target.storage(0))

@@ -211,7 +211,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
     let mut caustics = [100; 3];
     let mut update_block = 0;
     let mut repeat = 0;
-    let mut regain = 0;
+    let mut regain = [0, 16, 4, 200, 1, 0];
     let mut pre_exposure = 1;
     let mut neural: BTreeMap<String, String> = [("mode".into(), "0".into())].into();
     for (key, value) in &v.keys {
@@ -276,10 +276,15 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             // Launches of the view's paths a frame, averaged before any denoiser: what light with
             // little noise would give.
             "repeat" => repeat = int(),
-            // Gives back the light the denoiser takes away.
-            "regain" => regain = int(),
             // What MetalFX is told the color is pre-exposed by.
             "mfx" => pre_exposure = int(),
+            // Gives back what the denoiser takes of the light, remembering that many frames.
+            "regain" => regain[0] = int(),
+            "regain_tile" => regain[1] = int(),
+            "regain_prior" => regain[2] = int(),
+            "regain_most" => regain[3] = int(),
+            "regain_wide" => regain[4] = int(),
+            "regain_change" => regain[5] = int(),
             "stages" => l.stage_passes = int() != 0,
             "nrc" => drop(neural.insert("mode".into(), value.clone())),
             k if k.starts_with("nrc_") => drop(neural.insert(k[4..].into(), value.clone())),
@@ -293,7 +298,9 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
     }
     UPDATE_BLOCK_TRIAL.store(update_block, Ordering::Relaxed);
     REPEAT_TRIAL.store(repeat, Ordering::Relaxed);
-    orr_output::REGAIN_TRIAL.store(regain, Ordering::Relaxed);
+    for (trial, value) in orr_output::REGAIN_TRIAL.iter().zip(regain) {
+        trial.store(value, Ordering::Relaxed);
+    }
     #[cfg(all(target_vendor = "apple", feature = "metalfx"))]
     orr_output::metalfx::PRE_EXPOSURE_TRIAL.store(pre_exposure, Ordering::Relaxed);
     #[cfg(not(all(target_vendor = "apple", feature = "metalfx")))]
@@ -627,6 +634,26 @@ fn compare(images: &Images, mean: &[[f64; 3]], reference: &Reference) -> String 
         .map(|f| error(&mut f.iter().map(|p| luminance(*p))))
         .sum::<f64>()
         / kept;
+    // How far a frame's mean over blocks of 1, 3, 6, 12 and 24 pixels on a side is from that of all
+    // frames: what noise a denoiser that averages that many pixels leaves.
+    let blocks = [1, 3, 6, 12, 24].map(|side: usize| {
+        let across = width / side;
+        let down = images.size[1] / side;
+        let mut sum = 0.0;
+        for f in &images.kept {
+            for block in 0..across * down {
+                let (x, y) = (block % across * side, block / across * side);
+                let (mut now, mut all) = (0.0, 0.0);
+                for i in (y..y + side).flat_map(|y| (x..x + side).map(move |x| y * width + x)) {
+                    now += luminance(f[i]);
+                    all += luminance(mean[i]);
+                }
+                let area = (side * side) as f64;
+                sum += (now - all).abs() / (all + floor * area);
+            }
+        }
+        sum / (kept * (across * down) as f64)
+    });
     let flat = |image: &[[f64; 3]]| -> Vec<f32> {
         image
             .iter()
@@ -652,7 +679,7 @@ fn compare(images: &Images, mean: &[[f64; 3]], reference: &Reference) -> String 
         (flips, mean)
     });
     format!(
-        ",\"bias\":{bias:.5},\"tile_bias_rms\":{:.5},\"tile_bias_mean\":{:.5},\"tiles_over_5pct\":{:.4},\"noise\":{noise:.4},\"error_frame\":{single:.4},\"error_mean\":{:.4},\"flip_frame\":{:.4},\"flip_mean\":{:.4}",
+        ",\"bias\":{bias:.5},\"tile_bias_rms\":{:.5},\"tile_bias_mean\":{:.5},\"tiles_over_5pct\":{:.4},\"noise\":{noise:.4},\"error_frame\":{single:.4},\"error_mean\":{:.4},\"flip_frame\":{:.4},\"flip_mean\":{:.4},\"blocks\":{blocks:.4?}",
         (tile_bias / tiles).sqrt(),
         tile_abs / tiles,
         f64::from(heavy) / tiles,

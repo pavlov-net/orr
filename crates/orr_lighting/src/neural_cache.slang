@@ -731,6 +731,24 @@ public bool neural_shadows(WorldCacheGpu* cache, bool update)
     return cache != nullptr && cache.neural != nullptr && (cache.neural.mode & (update ? NEURAL_SHADOWS_UPDATES : NEURAL_SHADOWS)) != 0;
 }
 
+// Whether light candidates count less where their light reached none of the tile's vertices.
+public bool neural_hints(WorldCacheGpu* cache)
+{
+    return cache != nullptr && cache.neural != nullptr && (cache.neural.mode & NEURAL_HINTS) != 0;
+}
+
+// Whether the second of two launches a frame leaves its first vertices' light to the first.
+public bool neural_once(WorldCacheGpu* cache)
+{
+    return cache != nullptr && cache.neural != nullptr && (cache.neural.mode & NEURAL_ONCE) != 0;
+}
+
+// Whether the pixels of a view share their samples' sequence (`Sampler.share`).
+public bool neural_shares(WorldCacheGpu* cache)
+{
+    return cache != nullptr && cache.neural != nullptr && (cache.neural.mode & NEURAL_SHARE) != 0;
+}
+
 // Whether views' first vertices take two lights.
 public bool neural_seconds(WorldCacheGpu* cache)
 {
