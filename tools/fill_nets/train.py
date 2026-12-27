@@ -31,13 +31,15 @@ def held_out(name):
     return int(name.split("-")[2]) % 5 == 4
 
 
-def load(data, match, held):
+def load(data, match, held, only=""):
     runs = []
     for view in sorted(p for p in data.iterdir() if (p / "done").exists()):
         finish = json.loads((view / "done").read_text())["finish"]
         if not re.search(match, f"{view.name} {finish}") or held_out(view.name) != held:
             continue
         for path in sorted(view.glob("*.frames")):
+            if only and (path.stem == "0") != (only == "still"):
+                continue
             runs.append(kept.read_run(path, view / "taught.bin", f"{view.name}/{path.stem}"))
     assert runs, "no runs"
     return runs
@@ -121,7 +123,7 @@ def teach(a):
     device = a.device
     torch.manual_seed(a.seed)
     rng = random.Random(a.seed)
-    runs = load(a.data, a.match, False)
+    runs = load(a.data, a.match, False, a.runs)
     print(len(runs), "runs", flush=True)
     net = build(a, device)
     opt = torch.optim.AdamW(net.parameters(), a.rate, betas=(0.9, 0.98), weight_decay=1e-4)
@@ -197,7 +199,7 @@ def score(a):
         filters[name] = read(path)
     rows = []
     kinds = {}
-    for run in load(a.data, a.match, True):
+    for run in load(a.data, a.match, True, a.runs):
         done = json.loads((a.data / run.name.split("/")[0] / "done").read_text())
         kinds[run.name] = done["kind"], done["finish"]
         size = [s // TILE * TILE for s in run.size]
@@ -233,6 +235,7 @@ def main():
     p.add_argument("--nets", default="")
     p.add_argument("--start", type=pathlib.Path)
     p.add_argument("--match", default="")
+    p.add_argument("--runs", default="", choices=["", "still", "moving"])
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     p.add_argument("--steps", type=int, default=2000)
     p.add_argument("--batch", type=int, default=4)
