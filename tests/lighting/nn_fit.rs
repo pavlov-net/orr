@@ -1,16 +1,20 @@
 //! Fits small networks to orr's own shader functions, then times each network against the function
 //! and measures how far off it is. `ORR_NN_OUT` names the CSV it writes, `ORR_NN_STEPS` the steps a
-//! fit takes, `ORR_NN_NETS` a folder for the networks and `ORR_NN_ONLY` a part of the names to run.
+//! fit takes and `ORR_NN_ONLY` a part of the names to run.
 
 use std::fmt::Write as _;
 use std::time::Instant;
 
 use bytemuck::Zeroable as _;
-use orr_gpu::{Allocation, ComputePipeline, GpuPtr, Hazards, MemoryKind, Stages};
-use orr_lighting::nn::{Loss, Network, NetworkBuffer, Trainer};
+use half::f16;
+use orr_gpu::{
+    Allocation, ComponentType, ComputePipeline, GpuPtr, Hazards, MatrixConversion, MatrixFormat,
+    MatrixLayout, MemoryKind, Stages,
+};
 use orr_lighting::{BsdfTables, SubsurfaceTable, WorldCacheGpu};
 use orr_scene::SceneRoot;
 use tests::lighting::shaders::nn_fit::{self, Root};
+use tests::lighting::shaders::nn_fit_cv;
 use tests::lighting::{device, pipeline, readback, render, run, upload};
 
 const W: u32 = 1920;
@@ -132,18 +136,38 @@ fn compare(a: &[[f32; 4]], b: &[[f32; 4]]) -> [f64; 5] {
     ]
 }
 
+/// The fitted network in the layout cooperative vectors read, and its offsets.
+fn cooperative(sizes: &[usize], layers: &[(Vec<f16>, Vec<f16>)]) -> (Allocation<u8>, [u32; 4], [u32; 4]) {
+    let d = device();
+    let f = MatrixFormat::new(ComponentType::F16, MatrixLayout::InferencingOptimal);
+    let (mut w, mut b) = ([0u32; 4], [0u32; 4]);
+    let mut bytes = vec![0u8; 1 << 20];
+    let mut at = 0usize;
+    for (l, (m, bias)) in layers.iter().enumerate() {
+        let (k, r) = (sizes[l] as u32, sizes[l + 1] as u32);
+        w[l] = at as u32;
+        let c = MatrixConversion {
+            rows: r,
+            columns: k,
+            src_format: MatrixFormat::new(ComponentType::F16, MatrixLayout::RowMajor),
+            dst_format: f,
+        };
+        d.convert_matrix(&c, bytemuck::cast_slice(m), &mut bytes[at..])
+            .unwrap();
+        at = (at + d.matrix_bytes(r, k, f).unwrap() as usize).next_multiple_of(64);
+        b[l] = at as u32;
+        bytes[at..at + bias.len() * 2].copy_from_slice(bytemuck::cast_slice(bias));
+        at = (at + bias.len() * 2).next_multiple_of(64);
+    }
+    bytes.truncate(at);
+    (place(&bytes, "network"), w, b)
+}
+
 #[test]
 fn networks_for_lookups() {
     let d = device();
     log::info!("{}", d.caps().device_name);
-    let how = if cfg!(target_vendor = "apple") {
-        "matrix unit from 32 wide"
-    } else if d.caps().cooperative_vector.is_empty() {
-        "plain"
-    } else {
-        "cooperative vectors"
-    };
-    let nets = std::env::var("ORR_NN_NETS").ok();
+    let coop = !d.caps().cooperative_vector.is_empty();
     let steps: u32 = std::env::var("ORR_NN_STEPS").map_or(30_000, |s| s.parse().unwrap());
     let count: u32 = std::env::var("ORR_NN_COUNT").map_or(8192, |s| s.parse().unwrap());
     let only = std::env::var("ORR_NN_ONLY").unwrap_or_default();
@@ -162,14 +186,19 @@ fn networks_for_lookups() {
     };
     let null = Root {
         subsurface: subsurface.gpu(),
-        net: GpuPtr::NULL,
+        weights: GpuPtr::NULL,
+        moments: GpuPtr::NULL,
         inputs: GpuPtr::NULL,
-        targets: GpuPtr::NULL,
+        slopes: GpuPtr::NULL,
+        losses: GpuPtr::NULL,
         out: out.gpu(),
+        soft: GpuPtr::NULL,
         cache: GpuPtr::NULL,
         scene: GpuPtr::NULL,
         count,
         seed: 0,
+        step: 0,
+        rate: 0.0,
         width: W,
         height: H,
         coherent: 0,
@@ -187,18 +216,14 @@ fn networks_for_lookups() {
     };
     let fits = [
         fit("energy", "energy_16x2", 4, 16, 2),
-        fit("energy", "energy_32x2", 4, 32, 2),
         fit("film", "film_32x2", 16, 32, 2),
         fit("film", "film_64x2", 16, 64, 2),
         fit("walk_albedo", "walk_albedo_32x2", 8, 32, 2),
-        fit("walk_albedo", "walk_albedo_64x2", 8, 64, 2),
         fit("walk_share", "walk_share_32x2", 12, 32, 2),
         fit("walk_share", "walk_share_64x2", 12, 64, 2),
-        fit("albedo", "albedo_32x2", 12, 32, 2),
-        fit("albedo", "albedo_64x2", 12, 64, 2),
         fit("eval", "eval_64x2", 24, 64, 2),
         fit("eval", "eval_64x3", 24, 64, 3),
-        fit("eval", "eval_128x3", 24, 128, 3),
+        fit("albedo", "albedo_32x2", 12, 32, 2),
     ];
     // Draws no fit saw.
     let test = Root {
@@ -215,56 +240,107 @@ fn networks_for_lookups() {
             truth = fetch(out.gpu(), pixels);
             row(timed, "orr", ms, None);
         }
-        let path = nets.as_ref().map(|d| format!("{d}/{}.net", f.name));
-        let mut list = render().command_list().unwrap();
-        let start = Network::new(&f.sizes(), 3);
-        let mut trainer = Trainer::new(d, &mut list, &start, count as usize).unwrap();
-        run(list);
-        let fill = load(&format!("{}_fill", f.target));
+        let sizes = f.sizes();
+        let mut rnd = tests::gpu::noise(3);
+        let mut weights = Vec::new();
+        for w in sizes.windows(2) {
+            let reach = (6.0 / w[0] as f32).sqrt();
+            for _ in 0..w[1] {
+                weights.extend((0..w[0]).map(|_| (rnd() * 2.0 - 1.0) * reach));
+                weights.push(0.0);
+            }
+        }
+        let params = weights.len();
+        let weights = place(&weights, "weights");
+        let moments = place(&vec![0f32; 2 * params], "moments");
+        let units: usize = sizes.iter().sum::<usize>() + sizes.len();
+        let inputs = local::<f32>(units * count as usize, "inputs");
+        let slopes = local::<f32>(units * count as usize, "slopes");
+        let losses = local::<f32>(count as usize, "losses");
+        let root = Root {
+            weights: weights.gpu(),
+            moments: moments.gpu(),
+            inputs: inputs.gpu(),
+            slopes: slopes.gpu(),
+            losses: losses.gpu(),
+            ..null
+        };
+        let pass = load(&format!("{}_pass", f.name));
+        let step = load(&format!("{}_step", f.name));
         let began = Instant::now();
         let mut at = 0;
         while at < steps {
             let mut list = render().command_list().unwrap();
-            for _ in 0..50.min(steps - at) {
+            for _ in 0..100.min(steps - at) {
                 at += 1;
                 let x = at as f32 / steps as f32;
                 let r = Root {
                     seed: at,
-                    inputs: trainer.inputs(),
-                    targets: trainer.targets(),
-                    ..null
+                    step: at,
+                    rate: 1e-5 + 3e-3 * 0.5 * (1.0 + (x * std::f32::consts::PI).cos()),
+                    ..root
                 };
-                list.dispatch_inline(&fill, &r, [count.div_ceil(32), 1, 1]);
-                let rate = 1e-5 + 3e-3 * 0.5 * (1.0 + (x * std::f32::consts::PI).cos());
-                trainer.step(&mut list, rate, Loss::Squares, GpuPtr::NULL);
+                list.dispatch_inline(&pass, &r, [count.div_ceil(32), 1, 1]);
+                list.barrier(Stages::COMPUTE, Stages::COMPUTE, all());
+                list.dispatch_inline(&step, &r, [(params as u32).div_ceil(32), 1, 1]);
+                list.barrier(Stages::COMPUTE, Stages::COMPUTE, all());
             }
             run(list);
             if at % (steps / 5).max(1) == 0 || at == steps {
-                let l = fetch(trainer.losses(), count as usize);
+                let l = fetch(losses.gpu(), count as usize);
                 let mean = l.iter().sum::<f32>() / l.len() as f32;
                 log::info!("{} step {at}: loss {mean:.3e}", f.name);
             }
         }
-        let seconds = began.elapsed().as_secs_f32();
-        log::info!("{}: {steps} steps in {seconds:.1} s", f.name);
-        let fitted = trainer
-            .network(render().command_list().unwrap(), |l| {
-                run(l);
-            })
-            .unwrap();
-        if let Some(path) = path {
-            std::fs::write(path, fitted.to_bytes()).unwrap();
+        log::info!("{}: {steps} steps in {:.1} s", f.name, began.elapsed().as_secs_f32());
+
+        let fitted = fetch(weights.gpu(), params);
+        let mut layers = Vec::new();
+        let mut at = 0;
+        for w in sizes.windows(2) {
+            let (mut m, mut b) = (Vec::new(), Vec::new());
+            for r in fitted[at..at + (w[0] + 1) * w[1]].chunks_exact(w[0] + 1) {
+                m.extend(r[..w[0]].iter().map(|&v| f16::from_f32(v)));
+                b.push(f16::from_f32(r[w[0]]));
+            }
+            at += (w[0] + 1) * w[1];
+            layers.push((m, b));
         }
-        let mut list = render().command_list().unwrap();
-        let net = NetworkBuffer::new(d, &mut list, &fitted).unwrap();
-        run(list);
-        let r = Root {
-            net: net.gpu(),
+        let mut soft: Vec<[f16; 4]> = Vec::new();
+        for (l, (m, b)) in layers.iter().enumerate() {
+            let k = sizes[l];
+            for r in (0..sizes[l + 1]).step_by(4) {
+                soft.extend((0..k).map(|c| std::array::from_fn(|i| m[(r + i) * k + c])));
+                soft.push(std::array::from_fn(|i| b[r + i]));
+            }
+        }
+        let soft = place(&soft, "soft network");
+        let test = Root {
+            weights: weights.gpu(),
+            soft: soft.gpu().cast(),
             ..test
         };
-        let p = load(f.name);
-        let ms = time(|l| l.dispatch_inline(&p, &r, frame));
-        row(f.name, how, ms, Some(compare(&truth, &fetch(out.gpu(), pixels))));
+        for how in ["plain", "soft"] {
+            let p = load(&format!("{}_{how}", f.name));
+            let ms = time(|l| l.dispatch_inline(&p, &test, frame));
+            row(f.name, how, ms, Some(compare(&truth, &fetch(out.gpu(), pixels))));
+        }
+        if coop {
+            let (net, w, b) = cooperative(&sizes, &layers);
+            let r = nn_fit_cv::Root {
+                net: net.gpu().address().0,
+                out: out.gpu(),
+                weights: w,
+                biases: b,
+                width: W,
+                height: H,
+                seed: test.seed,
+                _pad0: 0,
+            };
+            let p = pipeline(&nn_fit_cv::MODULE, f.name);
+            let ms = time(|l| l.dispatch_inline(&p, &r, frame));
+            row(f.name, "cv", ms, Some(compare(&truth, &fetch(out.gpu(), pixels))));
+        }
     }
 
     if "cache".contains(&only) {
