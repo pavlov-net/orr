@@ -238,7 +238,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
     let mut update_block = 0;
     let mut changed = 8;
     let mut snap = [0, 125];
-    let mut hint = [0, 4];
+    let mut hint = [0, 4, 0];
     let mut repeat = 0;
     let mut regain = [0, 16, 4, 200, 1, 0, 0, 0, 0];
     let mut pre_exposure = 1;
@@ -306,6 +306,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "changed" => changed = int(),
             "hint" => hint[0] = int(),
             "hint_samples" => hint[1] = int(),
+            "hint_grow" => hint[2] = int(),
             "snap" => snap[0] = int(),
             "snap_noise" => snap[1] = int(),
             // Launches of the view's paths a frame, averaged before any denoiser: what light with
