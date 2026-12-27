@@ -1,6 +1,7 @@
 //! Small fully connected networks that kernels evaluate with `orr_lighting.nn`'s `net_eval`:
-//! [`Network`] holds one, [`NetworkBuffer`] uploads it, and [`Trainer`] fits it on the GPU to
-//! batches the caller's own kernels write.
+//! [`Network`] holds one, [`NetworkBuffer`] uploads it, [`Trainer`] fits it on the GPU to batches
+//! the caller's own kernels write, and [`Learner`] fits it while frames render, to the samples
+//! that kernels give `orr_lighting.nn_learn`'s `net_learn`.
 
 use half::f16;
 use orr_gpu::{
@@ -10,8 +11,9 @@ use orr_gpu::{
 
 use crate::Error;
 use crate::shaders::nn::NN_LAYERS;
+use crate::shaders::nn_learn_step;
 use crate::shaders::nn_train::{self, Root};
-use crate::shaders::types::NetGpu;
+use crate::shaders::types::{NetGpu, NetLearnGpu};
 
 const MAGIC: [u8; 4] = *b"ORNN";
 
@@ -114,7 +116,8 @@ impl Network {
 /// A network on the GPU, for `net_eval`.
 pub struct NetworkBuffer {
     header: Allocation<NetGpu>,
-    _bytes: Allocation<u8>,
+    layout: NetGpu,
+    bytes: Allocation<u8>,
 }
 
 impl NetworkBuffer {
@@ -198,11 +201,13 @@ impl NetworkBuffer {
         if coop || matrix_unit {
             header.fast = buffer.gpu().address().0;
         }
+        let layout = header;
         let header = place(device, list, &[header], "network header")?;
         list.barrier(Stages::TRANSFER, Stages::ALL, Hazards::empty());
         Ok(Self {
             header,
-            _bytes: buffer,
+            layout,
+            bytes: buffer,
         })
     }
 
@@ -421,5 +426,197 @@ impl Trainer {
             sizes: self.sizes.clone(),
             weights: host.as_slice().expect("readback memory is mapped").to_vec(),
         })
+    }
+}
+
+fn halves(layout: MatrixLayout) -> MatrixFormat {
+    MatrixFormat::new(ComponentType::F16, layout)
+}
+
+/// Fits a network while frames render: kernels of any stage give `net_learn` samples at
+/// [`Self::gpu`], and [`Self::step`] takes a step on them, whose weights `net_eval` reads at
+/// [`Self::network`] from then on.
+pub struct Learner {
+    device: Device,
+    sizes: Vec<usize>,
+    net: NetworkBuffer,
+    header: Allocation<NetLearnGpu>,
+    layout: NetLearnGpu,
+    /// The training copy's halves, with cooperative vectors.
+    weights: Option<Allocation<f16>>,
+    masters: Allocation<f32>,
+    moments: Allocation<f32>,
+    _slopes: Allocation<u32>,
+    update: ComputePipeline,
+    settle: ComputePipeline,
+    steps: u32,
+}
+
+impl Learner {
+    /// Learns from `network` on, `samples` a step. Records the upload into `list`.
+    pub fn new(
+        device: &Device,
+        list: &mut CommandList<'_>,
+        network: &Network,
+        samples: u32,
+    ) -> Result<Self, Error> {
+        let pipeline = |entry| -> Result<_, Error> {
+            let stage =
+                ShaderStage::new(device, &nn_learn_step::MODULE, entry, SpecData::default())?;
+            Ok(device.create_compute_pipeline(&stage, entry)?)
+        };
+        let net = NetworkBuffer::new(device, list, network)?;
+        let mut layout = NetLearnGpu {
+            weights: 0,
+            slopes: 0,
+            net: net.gpu(),
+            share: 1.0 / samples as f32,
+            _pad0: 0,
+            matrices: [[0; 4]; 2],
+            biases: [[0; 4]; 2],
+        };
+        let training = halves(MatrixLayout::TrainingOptimal);
+        let mut values: Vec<f16> = Vec::new();
+        let coop = !device.caps().cooperative_vector.is_empty();
+        for (l, (at, k, r)) in network.layers().enumerate() {
+            let w = &network.weights[at..at + (k + 1) * r];
+            if coop {
+                let matrix: Vec<f16> = w
+                    .chunks_exact(k + 1)
+                    .flat_map(|row| row[..k].iter().map(|v| f16::from_f32(*v)))
+                    .collect();
+                values.resize(values.len().next_multiple_of(32), f16::ZERO);
+                let start = values.len();
+                let size = device.matrix_bytes(r as u32, k as u32, training)? as usize;
+                values.resize((start + size / 2).next_multiple_of(32), f16::ZERO);
+                device.convert_matrix(
+                    &MatrixConversion {
+                        rows: r as u32,
+                        columns: k as u32,
+                        src_format: halves(MatrixLayout::RowMajor),
+                        dst_format: halves(MatrixLayout::TrainingOptimal),
+                    },
+                    bytemuck::cast_slice(&matrix),
+                    bytemuck::cast_slice_mut(&mut values[start..]),
+                )?;
+                layout.matrices[l / 4][l % 4] = 2 * start as u32;
+                layout.biases[l / 4][l % 4] = 2 * values.len() as u32;
+                values.extend(w.chunks_exact(k + 1).map(|row| f16::from_f32(row[k])));
+            } else {
+                for row in (0..r).step_by(4) {
+                    for c in 0..=k {
+                        values.extend((0..4).map(|i| f16::from_f32(w[(row + i) * (k + 1) + c])));
+                    }
+                }
+            }
+        }
+        let weights =
+            (coop.then(|| place(device, list, &values, "learning weights"))).transpose()?;
+        let masters: Vec<f32> = values.iter().map(|v| v.to_f32()).collect();
+        let slopes = place(device, list, &vec![0u32; values.len()], "slope sums")?;
+        layout.slopes = slopes.gpu().address().0;
+        layout.weights = weights.as_ref().map_or(0, |w| w.gpu().address().0);
+        let learner = Self {
+            device: device.clone(),
+            sizes: network.sizes.clone(),
+            net,
+            header: place(device, list, &[layout], "learner")?,
+            layout,
+            weights,
+            moments: place(device, list, &vec![0.0; 2 * masters.len()], "moments")?,
+            masters: place(device, list, &masters, "master weights")?,
+            _slopes: slopes,
+            update: pipeline("learn_step")?,
+            settle: pipeline("settle")?,
+            steps: 0,
+        };
+        list.barrier(Stages::TRANSFER, Stages::ALL, Hazards::empty());
+        Ok(learner)
+    }
+
+    /// What `net_learn` takes.
+    pub fn gpu(&self) -> GpuPtr<NetLearnGpu> {
+        self.header.gpu()
+    }
+
+    /// The network as `net_eval` reads it.
+    pub fn network(&self) -> &NetworkBuffer {
+        &self.net
+    }
+
+    /// Records a step of Adam at `rate` on the samples that compute and ray tracing work recorded
+    /// before gave, and with `publish` the copy of the weights to [`Self::network`]. `net_eval`
+    /// must not run on other queues meanwhile.
+    pub fn step(&mut self, list: &mut CommandList<'_>, rate: f32, publish: bool) {
+        let shaders = Stages::COMPUTE | Stages::RAY;
+        self.steps += 1;
+        let count = self.masters.len() as u32;
+        let plain = self.net.layout.plain;
+        let root = nn_learn_step::Root {
+            learner: self.header.gpu(),
+            weights: (self.weights.as_ref()).map_or(plain.cast(), |w| w.gpu().cast()),
+            masters: self.masters.gpu(),
+            moments: self.moments.gpu(),
+            plain,
+            matrix: GpuPtr::NULL,
+            bias: GpuPtr::NULL,
+            count,
+            step: self.steps,
+            rate,
+            width: 0,
+            height: 0,
+            _pad0: 0,
+        };
+        list.barrier(shaders, Stages::COMPUTE, Hazards::empty());
+        list.dispatch_inline(&self.update, &root, [count.div_ceil(64), 1, 1]);
+        list.barrier(
+            Stages::COMPUTE,
+            shaders | Stages::TRANSFER,
+            Hazards::empty(),
+        );
+        if !publish || self.net.layout.fast == 0 {
+            return;
+        }
+        let mut block = 0;
+        for (l, s) in self.sizes.windows(2).enumerate() {
+            let (k, r) = (s[0] as u32, s[1] as u32);
+            let of = |offsets: &[[u32; 4]; 2]| u64::from(offsets[l / 4][l % 4]);
+            let bytes = self.net.bytes.gpu();
+            let (matrix, bias) = (of(&self.net.layout.matrices), of(&self.net.layout.biases));
+            if let Some(w) = &self.weights {
+                let w = w.gpu().cast::<u8>();
+                list.convert_matrix(
+                    &MatrixConversion {
+                        rows: r,
+                        columns: k,
+                        src_format: halves(MatrixLayout::TrainingOptimal),
+                        dst_format: halves(MatrixLayout::InferencingOptimal),
+                    },
+                    w.offset(of(&self.layout.matrices)).address(),
+                    bytes.offset(matrix).address(),
+                );
+                list.copy(
+                    bytes.offset(bias),
+                    w.offset(of(&self.layout.biases)),
+                    u64::from(r) * 2,
+                );
+            } else {
+                let root = nn_learn_step::Root {
+                    plain: plain.offset(block),
+                    matrix: bytes.offset(matrix).cast(),
+                    bias: bytes.offset(bias).cast(),
+                    width: k,
+                    height: r,
+                    ..root
+                };
+                list.dispatch_inline(&self.settle, &root, [(k + 1).div_ceil(8), r.div_ceil(8), 1]);
+            }
+            block += u64::from(r / 4 * (k + 1));
+        }
+        list.barrier(
+            Stages::COMPUTE | Stages::TRANSFER,
+            shaders,
+            Hazards::empty(),
+        );
     }
 }
