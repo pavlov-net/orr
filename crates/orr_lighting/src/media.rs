@@ -739,9 +739,12 @@ impl MediaKernels {
             aerial_rgb: store(v.and_then(|v| v.aerial_rgb.as_ref())),
             ap_range: settings.ap_range,
             camera_medium: lighting.camera_medium.map_or(NO_MATERIAL, |m| m.0),
-            _pad0: 0,
-            _pad1: 0,
-            _pad2: 0,
+            trial: crate::view::FROXEL_TRIAL.load(std::sync::atomic::Ordering::Relaxed),
+            cache: if lighting.max_bounces > 0 {
+                scene.world_cache(pass.frame)
+            } else {
+                GpuPtr::NULL
+            },
             arrival,
             arrival_history,
             seed_yield,

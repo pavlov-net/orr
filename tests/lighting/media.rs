@@ -1158,8 +1158,7 @@ fn block_rgb_errors(a: &Accumulated, reference: &Accumulated) -> (f64, f64) {
 }
 
 /// `lighting` with `medium` holding the eye, through the froxels or as the reference's distance
-/// samples, in both of which a single scatter lights the water: the froxels' world cache ambient
-/// holds no scattering in the water, and the reference's walk would.
+/// samples, in both of which a single scatter lights the water.
 fn water_view(medium: Option<MaterialId>, reference: bool) -> ViewLighting {
     ViewLighting {
         camera_medium: medium,
@@ -1216,6 +1215,31 @@ fn an_underwater_view_matches_the_reference() {
     let blocks = block_rgb(&lit);
     let [r, g, b] = blocks[blocks.len() / 2];
     assert!(b > g && g > r, "the water's color {r:.3} {g:.3} {b:.3}");
+    assert_clean();
+}
+
+/// The view of [`an_underwater_view_matches_the_reference`] with the light the water scatters many
+/// times and the floor sends back into it, which is most of what the eye sees there.
+#[test]
+fn turbid_water_shows_the_light_it_scatters_many_times() {
+    let (mut bed, _fog, water) = turbid(
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, -10.0),
+        vec![at(FLOOR, Vec3::new(0.0, -4.0, 0.0))],
+    );
+    let bounced = |max_bounces, reference| ViewLighting {
+        max_bounces,
+        ..water_view(Some(water), reference)
+    };
+    let once = mean_luminance(&shown(&mut bed, bounced(0, false), 32));
+    let lit = shown(&mut bed, bounced(3, false), 64);
+    let reference = shown(&mut bed, bounced(32, true), 768);
+    let wanted = mean_luminance(&reference);
+    assert!(
+        wanted > 1.5 * once,
+        "light scattered many times hardly shows: {wanted:.4} over {once:.4} for once"
+    );
+    assert_matches("many times scattered", &lit, &reference, 0.1);
     assert_clean();
 }
 

@@ -1252,11 +1252,20 @@ public float wavelength_sample(PathRoot r, uint2 pixel)
 }
 
 // The incident radiance the last point of a path in an interior, or at a layer past its dielectric
-// depth, takes from the world cache at `p`: the mean of its cells facing along and against `dir`.
-// Draws eight sampler dimensions.
+// depth, takes from the world cache at `p`: that of the medium's cell there, or the mean of the
+// surface cells facing along and against `dir` where none holds any. Draws twelve sampler
+// dimensions.
 public float3 interior_ambient(PathRoot r, float3 p, float3 dir, inout Sampler rng)
 {
     float3 sum = float3(0.0);
+    float4 u = rng.next4();
+    if (may(MAY_SCATTERING))
+    {
+        CacheCell cell = cache_medium_cell(r.cache, r.scene, p, u, true);
+        if (cache_read_medium(r.cache, r.scene, cell.key, cell.carry, true, sum))
+            return sum;
+        sum = float3(0.0);
+    }
     for (uint k = 0; k < 2; k++)
     {
         float3 n = k == 0 ? dir : -dir;
@@ -1309,10 +1318,19 @@ public struct CacheUpdate
     float3 scale[UPDATE_VERTICES];      // 1 / (throughput x albedo) per channel, 0 where the albedo is
     float3 before[UPDATE_VERTICES];     // the path's radiance on arrival
     private uint kept[UPDATE_VERTICES];     // the neural cache's sample of it (`neural_keep`)
+    // Which of them are scatters in a medium, and the radiance the path had when it reached the
+    // next vertex after the last of them, where it did: what it gathered up to there came straight
+    // from the lights.
+    private uint scatters;
+    private bool went_on;
+    private float3 next;
 
     __init()
     {
         count = 0;
+        scatters = 0;
+        went_on = false;
+        next = float3(0.0);
         for (uint i = 0; i < UPDATE_VERTICES; i++)
         {
             keys[i] = 0;
@@ -1329,21 +1347,40 @@ public struct CacheUpdate
     // `albedo` (`pack_rgb9e5`), with `radiance` gathered, and drew `u` for it: whether it adds to
     // a cell for the vertex, and that cell's key and `CacheCell.carry` in `fed`.
     [mutating]
-    bool vertex(PathRoot r, float3 weight, uint albedo, float3 position, float3 normal, float3 radiance, float u, uint3 seen, out uint3 fed)
+    bool vertex(PathRoot r, float3 weight, uint albedo, float3 position, float3 normal, float3 radiance, float u, uint3 seen, bool scatter, out uint3 fed)
     {
         fed = uint3(0);
+        reached(radiance);
         if (count >= UPDATE_VERTICES || !any(weight > 1e-6))
             return false;
-        CacheCell cell = cache_cell(r.cache, r.scene, position, normal, float3(0.5, 0.5, u), false);
+        CacheCell cell;
+        if (may(MAY_SCATTERING) && scatter)
+        {
+            cell = cache_medium_cell(r.cache, r.scene, position, float4(float3(0.5), u), false);
+            scatters |= 1u << count;
+        }
+        else
+            cell = cache_cell(r.cache, r.scene, position, normal, float3(0.5, 0.5, u), false);
+        went_on = false;
         fed = uint3(cell.key, cell.carry);
         keys[count] = cell.key;
         carry[count] = cell.carry;
         this.albedo[count] = albedo;
         scale[count] = select(weight > 1e-6, 1.0 / weight, float3(0.0));
         before[count] = radiance;
-        kept[count] = neural_keep(r.cache, r.scene, position, seen.z, seen.x, albedo, seen.y, r.frame ^ asuint(position.x));
+        kept[count] = may(MAY_SCATTERING) && scatter ? 0xffffffff : neural_keep(r.cache, r.scene, position, seen.z, seen.x, albedo, seen.y, r.frame ^ asuint(position.x));
         count++;
         return true;
+    }
+
+    // The path reached a vertex, or its end in a cell, with `radiance` gathered.
+    [mutating]
+    void reached(float3 radiance)
+    {
+        if (!may(MAY_SCATTERING) || went_on)
+            return;
+        went_on = true;
+        next = radiance;
     }
 
     // The path ended with `radiance`.
@@ -1355,6 +1392,12 @@ public struct CacheUpdate
             float3 sample = (radiance - before[i]) * scale[i];
             cache_add_up(r.cache, r.scene, keys[i], carry[i], r.frame, sample, unpack_rgb9e5(albedo[i]));
             neural_teach(r.cache, kept[i], sample);
+            if (may(MAY_SCATTERING) && (scatters & (1u << i)) != 0)
+            {
+                bool last = i + 1 == count;
+                float3 indirect = last && !went_on ? float3(0.0) : (radiance - (last ? next : before[i + 1])) * scale[i];
+                cache_add_up(r.cache, r.scene, cache_medium_indirect_key(keys[i]), carry[i], r.frame, indirect, float3(1.0));
+            }
         }
     }
 }
