@@ -745,7 +745,10 @@ pub(crate) fn settings<'a>(
         && *r.history.get_or_insert(view.history) == view.history
     {
         lit = lighting(r.variant(), own);
-        if r.lit + 1 == r.warm() {
+        if r.lit == 0 {
+            // Nothing of the variant before.
+            neural_cache::STEP_TRIAL.store(0, Ordering::Relaxed);
+        } else if r.lit + 1 == r.warm() {
             neural_cache::STEP_TRIAL.store(r.number("step", 100), Ordering::Relaxed);
         }
         view.lens.shutter = 0.0;
