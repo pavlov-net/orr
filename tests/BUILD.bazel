@@ -259,6 +259,7 @@ LIGHTING_MODULES = {
         "--skip=local_lights_over_glass_light_the_floor_by_its_apparent_depth",
     ],
     "dielectric": [],
+    "linked": [],
     "media": [],
     "path": ["--skip=lighting::path::real_time_paths"],
     "subsurface": [
