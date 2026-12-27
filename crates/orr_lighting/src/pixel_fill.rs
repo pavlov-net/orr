@@ -1,8 +1,11 @@
 //! Fills the pixels a view traced no path for (`pixel_fill.slang`).
 
+use std::path::PathBuf;
+
+use half::f16;
 use orr_gpu::{
-    Allocation, CommandList, ComputePipeline, Device, GpuPtr, Hazards, ShaderStage, SpecData,
-    Stages, StorageImageIndex, TextureIndex,
+    Allocation, CommandList, ComputePipeline, Device, GpuPtr, Hazards, MemoryKind, ShaderStage,
+    SpecData, Stages, StorageImageIndex, TextureIndex,
 };
 use orr_scene::ViewConstants;
 
@@ -11,15 +14,119 @@ use crate::nn::{Learner, Network};
 use crate::scene::device_local;
 use crate::shaders::pixel_fill::{
     FILL_DENOISE, FILL_GUIDED, FILL_H, FILL_I, FILL_L, FILL_LEVELS, FILL_NETWORK, FILL_O,
-    FILL_SPATIAL, FILL_WIDE, WIDE_I, WIDE_O, fill,
+    FILL_SPATIAL, FILL_TAUGHT, FILL_WIDE, FILL_WIDE_NETWORK, WIDE_I, WIDE_O, fill,
 };
-use crate::shaders::types::{FillRoot, FillSample, WidePixel};
+use crate::shaders::types::{FillRoot, FillSample, Taught, WidePixel};
 
 /// The samples a step of the fill's network learns from, at most.
 const SAMPLES: u32 = 32_768;
 
 /// The bit of a fill's mode that turns `widen` on, with 2 and 4.
 const WIDE: u32 = 64;
+/// For `widen`'s network, for networks as `ORR_FILL_NETS` holds them that learn no more, and for
+/// ones that learn from [`Teacher`].
+const WIDE_NETWORK: u32 = 128;
+const LEARNED: u32 = 256;
+const TAUGHT: u32 = 1024;
+/// Of a reference's lighting: keep what it shows for later settings to learn from.
+pub(crate) const TEACH: u32 = 512;
+/// Steps between copies of networks that learn to `ORR_FILL_NETS`.
+const COPIES: u32 = 32;
+
+/// The directory of networks learned before.
+fn nets() -> Option<PathBuf> {
+    std::env::var_os("ORR_FILL_NETS").map(PathBuf::from)
+}
+
+/// What the reference shows at a view's pixels, from `ORR_FILL_TAUGHT` where that file exists.
+pub(crate) struct Teacher {
+    taught: Allocation<Taught>,
+    copy: Option<Allocation<Taught>>,
+    kernel: ComputePipeline,
+    frames: u32,
+}
+
+impl Teacher {
+    pub(crate) fn new(
+        device: &Device,
+        list: &mut CommandList<'_>,
+        extent: [u32; 2],
+    ) -> Result<Self, Error> {
+        let count = u64::from(extent[0]) * u64::from(extent[1]);
+        let taught = device_local(device, count, "taught pixels")?;
+        let mut host = device.gpu_malloc::<Taught>(MemoryKind::Upload, count, "taught pixels")?;
+        let to = host.as_mut_slice().expect("upload memory is mapped");
+        to.fill(bytemuck::Zeroable::zeroed());
+        if let Some(bytes) = std::env::var_os("ORR_FILL_TAUGHT").and_then(|p| std::fs::read(p).ok())
+        {
+            bytemuck::cast_slice_mut::<_, u8>(to).copy_from_slice(&bytes);
+        }
+        list.copy(
+            taught.gpu().cast::<u8>(),
+            host.gpu().cast::<u8>(),
+            taught.size(),
+        );
+        list.barrier(Stages::TRANSFER, Stages::ALL, Hazards::empty());
+        let stage = ShaderStage::new(device, &fill::MODULE, "teach", SpecData::default())?;
+        Ok(Self {
+            taught,
+            copy: None,
+            kernel: device.create_compute_pipeline(&stage, "teach")?,
+            frames: 0,
+        })
+    }
+
+    /// Records the addition of a frame of the reference.
+    pub(crate) fn record(
+        &mut self,
+        device: &Device,
+        list: &mut CommandList<'_>,
+        extent: [u32; 2],
+        frame: &FillFrame,
+    ) -> Result<(), Error> {
+        let root = FillRoot {
+            taught: self.taught.gpu(),
+            view: frame.view,
+            radiance: frame.radiance,
+            ..bytemuck::Zeroable::zeroed()
+        };
+        list.dispatch_inline(
+            &self.kernel,
+            &root,
+            [extent[0].div_ceil(8), extent[1].div_ceil(4), 1],
+        );
+        self.frames += 1;
+        match self.frames % 32 {
+            0 => {
+                let count = self.taught.len();
+                let host =
+                    device.gpu_malloc::<Taught>(MemoryKind::Readback, count, "taught pixels")?;
+                list.barrier(Stages::COMPUTE, Stages::TRANSFER, Hazards::empty());
+                list.copy(
+                    host.gpu().cast::<u8>(),
+                    self.taught.gpu().cast::<u8>(),
+                    host.size(),
+                );
+                self.copy = Some(host);
+            }
+            16 => {
+                if let (Some(copy), Some(path)) =
+                    (self.copy.take(), std::env::var_os("ORR_FILL_TAUGHT"))
+                {
+                    let pixels = copy.as_slice().expect("readback memory is mapped");
+                    std::fs::write(path, bytemuck::cast_slice(pixels)).expect("ORR_FILL_TAUGHT");
+                }
+            }
+            _ => {}
+        }
+        list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
+        Ok(())
+    }
+
+    pub(crate) fn taught(&self) -> GpuPtr<Taught> {
+        self.taught.gpu()
+    }
+}
 
 /// What a view's fill keeps between frames.
 pub(crate) struct PixelFill {
@@ -32,6 +139,8 @@ pub(crate) struct PixelFill {
     /// `pixels` holds the last frame's.
     kept: bool,
     learner: Learner,
+    /// Copies of the networks that learn, the fill's and `widen`'s, on their way to `ORR_FILL_NETS`.
+    copies: Option<[Allocation<f16>; 2]>,
     wide: Option<Wide>,
     gather: ComputePipeline,
     learn: ComputePipeline,
@@ -89,7 +198,7 @@ impl PixelFill {
         let stride = count.div_ceil(SAMPLES);
         let pixels = u64::from(extent[0]) * u64::from(extent[1]);
         // Starts as the fill of fixed weights: its last layer gives 0.
-        let mut learner = |inputs, outputs, seed| {
+        let mut learner = |inputs, outputs, seed, file| {
             let mut sizes = vec![inputs as usize];
             sizes.extend(vec![FILL_H as usize; FILL_L as usize]);
             sizes.push(outputs as usize);
@@ -97,6 +206,13 @@ impl PixelFill {
             let last = (FILL_H + 1) as usize * outputs as usize;
             let start = network.weights.len() - last;
             network.weights[start..].iter_mut().for_each(|w| *w *= 0.01);
+            if mode & (LEARNED | TAUGHT) != 0
+                && let Some(bytes) = nets().and_then(|d| std::fs::read(d.join(file)).ok())
+            {
+                let kept = Network::from_bytes(&bytes).expect("a network");
+                assert_eq!(kept.sizes, network.sizes, "{file}");
+                network = kept;
+            }
             Learner::new(device, list, &network, count.div_ceil(stride))
         };
         let wide = if mode & WIDE != 0 {
@@ -109,7 +225,7 @@ impl PixelFill {
                     device_local(device, pixels, "shown pixels")?,
                     device_local(device, pixels, "shown pixels")?,
                 ],
-                learner: learner(WIDE_I, WIDE_O, 12)?,
+                learner: learner(WIDE_I, WIDE_O, 12, "wide.net")?,
                 learn: pipeline("learn_wide")?,
                 widen: pipeline("widen")?,
             })
@@ -126,7 +242,8 @@ impl PixelFill {
             ],
             current: 0,
             kept: false,
-            learner: learner(FILL_I, FILL_O, 11)?,
+            learner: learner(FILL_I, FILL_O, 11, "fill.net")?,
+            copies: None,
             wide,
             gather: pipeline("gather")?,
             learn: pipeline("learn")?,
@@ -148,14 +265,19 @@ impl PixelFill {
     /// ray tracing work, and orders compute after it.
     pub(crate) fn record(
         &mut self,
+        device: &Device,
         list: &mut CommandList<'_>,
         extent: [u32; 2],
         frame: &FillFrame,
+        teacher: Option<&Teacher>,
         stages: bool,
-    ) {
+    ) -> Result<(), Error> {
         let mode = self.mode;
         let network = mode & 2 != 0;
+        let wide_network = mode & WIDE_NETWORK != 0;
+        let learns = mode & LEARNED == 0;
         let root = FillRoot {
+            taught: teacher.map_or(GpuPtr::NULL, Teacher::taught),
             view: frame.view,
             samples: self.samples.gpu(),
             before: if self.kept && !frame.reset {
@@ -196,12 +318,12 @@ impl PixelFill {
                 | if mode & 4 != 0 { FILL_DENOISE } else { 0 }
                 | if mode & 8 != 0 { FILL_SPATIAL } else { 0 }
                 | if mode & 32 != 0 { FILL_GUIDED } else { 0 }
-                | if mode & WIDE != 0 { FILL_WIDE } else { 0 },
+                | if mode & WIDE != 0 { FILL_WIDE } else { 0 }
+                | if wide_network { FILL_WIDE_NETWORK } else { 0 }
+                | if mode & TAUGHT != 0 { FILL_TAUGHT } else { 0 },
             stride: self.stride,
             level: 0,
             reserved0: 0,
-            reserved1: 0,
-            reserved2: 0,
         };
         let wait = |list: &mut CommandList<'_>| {
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
@@ -221,18 +343,22 @@ impl PixelFill {
             [columns.div_ceil(8), rows.div_ceil(8), 1],
         );
         wait(list);
-        if network {
+        self.steps += 1;
+        // Networks learned before start from what they know.
+        let rate = if self.steps < 200 && mode & TAUGHT == 0 {
+            3e-3
+        } else {
+            1e-3
+        };
+        if network && learns {
             next(list, "fill learn");
             let samples = self.count.div_ceil(self.stride);
             list.dispatch_inline(&self.learn, &root, [samples.div_ceil(32), 1, 1]);
-            self.steps += 1;
-            let rate = if self.steps < 200 { 3e-3 } else { 1e-3 };
             self.learner.step(list, rate, 0.98, true);
         }
         next(list, "fill pixels");
         list.dispatch_inline(&self.fill, &root, [w.div_ceil(8), h.div_ceil(4), 1]);
         if let Some(wide) = &mut self.wide {
-            let rate = if self.steps < 200 { 3e-3 } else { 1e-3 };
             for level in 0..FILL_LEVELS {
                 wait(list);
                 let from = (level % 2) as usize;
@@ -245,7 +371,7 @@ impl PixelFill {
                     ..root
                 };
                 // Its network learns from one pass a frame.
-                if network && self.steps % FILL_LEVELS == level {
+                if wide_network && learns && self.steps % FILL_LEVELS == level {
                     next(list, "fill learn wide");
                     let samples = self.count.div_ceil(self.stride);
                     list.dispatch_inline(&wide.learn, &root, [samples.div_ceil(32), 1, 1]);
@@ -259,5 +385,22 @@ impl PixelFill {
         wait(list);
         self.current = 1 - self.current;
         self.kept = true;
+        if let (true, Some(dir), Some(wide)) = (mode & TAUGHT != 0, nets(), &self.wide) {
+            if self.steps.is_multiple_of(COPIES) {
+                self.copies = Some([
+                    self.learner.copy(device, list)?,
+                    wide.learner.copy(device, list)?,
+                ]);
+            } else if self.steps % COPIES == COPIES / 2
+                && let Some([fill, widen]) = self.copies.take()
+            {
+                let write = |file, network: Network| {
+                    std::fs::write(dir.join(file), network.to_bytes()).expect("ORR_FILL_NETS");
+                };
+                write("fill.net", self.learner.copied(device, &fill)?);
+                write("wide.net", wide.learner.copied(device, &widen)?);
+            }
+        }
+        Ok(())
     }
 }

@@ -41,3 +41,11 @@ void widen(uint3 id: SV_DispatchThreadID)
     if (all(id.xy < root.view.extent))
         widen_body(root, id.xy);
 }
+
+[shader("compute")]
+[numthreads(8, 4, 1)]
+void teach(uint3 id: SV_DispatchThreadID)
+{
+    if (all(id.xy < root.view.extent))
+        teach_body(root, id.xy);
+}
