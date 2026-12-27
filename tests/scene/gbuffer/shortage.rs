@@ -75,14 +75,38 @@ pub(super) fn with_shortages<R, E: std::fmt::Display>(
 }
 
 /// What the process holds once the device is done with its work.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, Debug)]
 struct Taken {
     /// Bytes of each kind of memory but the upload windows'.
     memory: [u64; 3],
     /// The image slot after the last of a few that are free: later, the more are taken.
     image_slot: u32,
     threads: usize,
-    command_pools: u32,
+}
+
+impl Taken {
+    fn more_than(&self, before: &Self) -> bool {
+        // One block of staging stays to spare, whether or not it did before.
+        let spare = [0, 0, renderer_desc().budgets.stream_block];
+        (0..3).any(|i| self.memory[i] > before.memory[i].max(spare[i]))
+            || self.image_slot > before.image_slot
+            || self.threads > before.threads
+    }
+}
+
+/// Checks that no more is taken than `before`, once the threads of what is gone have ended. Less is
+/// no leak: the pools give back what they keep to spare when memory runs out.
+fn assert_nothing_left(before: &Taken) {
+    let start = Instant::now();
+    let mut now = taken();
+    while now.more_than(before) {
+        assert!(
+            start.elapsed() < tests::gpu::patience(),
+            "{now:?}, {before:?} before"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+        now = taken();
+    }
 }
 
 fn taken() -> Taken {
@@ -95,14 +119,6 @@ fn taken() -> Taken {
     }
     d.collect_garbage();
     let report = d.memory_report();
-    let command_pools = shortage().map_or(0, |layer| {
-        // SAFETY: the type tests/memory_layer gives it.
-        unsafe {
-            layer
-                .get::<extern "C" fn() -> u32>("command_pools")
-                .unwrap()()
-        }
-    });
     Taken {
         memory: [
             MemoryKind::DeviceLocal,
@@ -112,12 +128,31 @@ fn taken() -> Taken {
         .map(|k| report.kind(k).bytes),
         image_slot: free.into_iter().max().unwrap_or(0) + 1,
         threads: std::fs::read_dir("/proc/self/task").unwrap().count(),
-        command_pools,
     }
 }
 
-/// Whichever allocation of [`Renderer::new`] fails, it leaves no memory or image slot taken and no
-/// thread running, and a renderer that is dropped leaves none either.
+/// A command list that finds no memory to begin leaves its pool to the next.
+#[test]
+fn lists_that_cannot_begin_leave_their_pools() {
+    let _serial = serial();
+    let Some(layer) = shortage() else {
+        return;
+    };
+    // SAFETY: the type tests/memory_layer gives it.
+    let pools: Symbol<'_, extern "C" fn() -> u32> = unsafe { layer.get("command_pools") }.unwrap();
+    let queue = device().queue(QueueKind::Render).unwrap();
+    drop(queue.command_list().unwrap());
+    let before = pools();
+    // Without memory to reset the pool, then without any to begin its commands.
+    for takes in [0, 1].repeat(4) {
+        let (list, short) = with_takes(layer, takes, false, true, || queue.command_list().err());
+        assert!(short && list.is_some(), "a list began without memory");
+    }
+    assert_eq!(pools(), before);
+}
+
+/// Whichever allocation of a renderer and its first scene fails, they leave no memory or image slot
+/// taken and no thread running, and a renderer that is dropped leaves none either.
 #[test]
 fn a_renderer_that_runs_out_of_memory_as_it_is_made_leaves_nothing() {
     let _serial = serial();
@@ -125,14 +160,18 @@ fn a_renderer_that_runs_out_of_memory_as_it_is_made_leaves_nothing() {
         return;
     }
     // What the device keeps from its first renderer on.
-    drop(Renderer::new(device(), renderer_desc()).unwrap());
+    let made = || -> orr::Result<Renderer> {
+        let mut renderer = Renderer::new(device(), renderer_desc())?;
+        renderer.create_scene(&SceneDesc::default(), &Default::default())?;
+        Ok(renderer)
+    };
+    drop(made().unwrap());
     let before = taken();
-    let made = with_shortages(Shortages::All, || {
-        assert_eq!(taken(), before);
-        Renderer::new(device(), renderer_desc())
-    });
-    drop(made);
-    assert_eq!(taken(), before);
+    drop(with_shortages(Shortages::All, || {
+        assert_nothing_left(&before);
+        made()
+    }));
+    assert_nothing_left(&before);
 }
 
 /// Whichever allocation of a mount and of its meshes' loads fails, the mount becomes ready or
@@ -175,21 +214,16 @@ fn a_mount_that_runs_out_of_memory_ends_and_leaves_nothing() {
         for _ in 0..8 {
             empty_frame(&mut scenes);
         }
-        (taken(), short)
+        short
     };
     // What the pools keep from their first mount on.
-    for _ in 0..2 {
+    for _ in 0..3 {
         mount(u32::MAX);
     }
-    let (before, _) = mount(u32::MAX);
+    let before = taken();
     for takes in 0.. {
-        let (after, short) = mount(takes);
-        // The pools give back what they keep to spare when memory runs out.
-        let more = (after.memory.iter().zip(&before.memory)).any(|(a, b)| a > b)
-            || after.image_slot > before.image_slot
-            || after.threads > before.threads
-            || after.command_pools > before.command_pools;
-        assert!(!more, "takes {takes}: {after:?}, {before:?} before");
+        let short = mount(takes);
+        assert_nothing_left(&before);
         if !short {
             break;
         }

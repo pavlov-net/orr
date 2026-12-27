@@ -10,10 +10,10 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use orr_gpu::{
-    self, Allocation, CommandList, Device, Format, Hazards, HdrMetadata, LatencyMarker, LowLatency,
-    MemoryKind, OutputFormat, PresentMode, QueueKind, Refresh, Stages, StorageImageIndex,
-    Swapchain, SwapchainDesc, Texture, TextureDesc, TextureIndex, TextureMemory, TextureUsage,
-    TimelinePoint, ViewDesc, WindowExtent,
+    self, Allocation, CommandList, Device, Format, Hazards, HdrMetadata, ImageSlots, LatencyMarker,
+    LowLatency, MemoryKind, OutputFormat, PresentMode, QueueKind, Refresh, Stages,
+    StorageImageIndex, Swapchain, SwapchainDesc, Texture, TextureDesc, TextureIndex, TextureMemory,
+    TextureUsage, TimelinePoint, ViewDesc, WindowExtent,
 };
 use orr_math::DVec3;
 use orr_scene::ViewDesc as SceneView;
@@ -157,19 +157,12 @@ struct Encoded {
     storage: StorageImageIndex,
     sampled: TextureIndex,
     encoding: OutputFormat,
-    device: Device,
+    _slots: ImageSlots,
 }
 
 impl Encoded {
     fn fits(&self, encoding: OutputFormat, extent: [u32; 2]) -> bool {
         self.encoding == encoding && self.texture.desc().extent[..2] == extent
-    }
-}
-
-impl Drop for Encoded {
-    fn drop(&mut self) {
-        self.device.free_image_slot_after_submitted(self.storage.0);
-        self.device.free_image_slot_after_submitted(self.sampled.0);
     }
 }
 
@@ -1047,14 +1040,13 @@ fn encoded(gpu: &Device, encoding: OutputFormat, extent: [u32; 2], name: &str) -
     );
     let texture = gpu.create_texture(&desc, TextureMemory::Dedicated, name)?;
     let view = ViewDesc::default();
-    let storage = gpu.write_storage(gpu.alloc_image_slot()?, &texture, &view);
-    let sampled = gpu.write_sampled(gpu.alloc_image_slot()?, &texture, &view);
+    let mut slots = ImageSlots::new(gpu);
     Ok(Encoded {
+        storage: slots.storage(&texture, &view)?,
+        sampled: slots.sampled(&texture, &view)?,
         texture,
-        storage,
-        sampled,
         encoding,
-        device: gpu.clone(),
+        _slots: slots,
     })
 }
 

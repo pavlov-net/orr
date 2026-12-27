@@ -283,7 +283,10 @@ software_gpu_test(
                 "--skip=lighting::dielectric",
                 "--skip=lighting::media",
                 "--skip=lighting::path",
-                "--test-threads=2",
+                # The driver's trigonometry puts more samples than the test allows a texel off.
+                "--skip=scene_domes_add_to_the_environment_and_sample_as_their_sum",
+                # As media's.
+                "--test-threads=1",
             ],
         ),
         (
@@ -308,7 +311,8 @@ software_gpu_test(
             ":gpu_test",
             [
                 "lighting::path",
-                "--test-threads=2",
+                # As media's.
+                "--test-threads=1",
             ],
         ),
         (

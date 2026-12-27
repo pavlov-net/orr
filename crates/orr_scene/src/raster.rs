@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use orr_gpu::{
     Allocation, Code, ColorTarget, CommandList, CompareOp, ComputePipeline, DepthAttachment,
     DepthLoad, DepthTarget, Device, DispatchArgs, ExecutionSet, Format, Generated, GpuPtr, Hazards,
-    KernelSet, MemoryKind, MemoryPriority, MeshArgs, MeshPipeline, MeshPipelineDesc, ROOT_ALIGN,
-    RasterState, Rendering, Sequence, ShaderModule, ShaderStage, SpecData, Stages,
+    ImageSlots, KernelSet, MemoryKind, MemoryPriority, MeshArgs, MeshPipeline, MeshPipelineDesc,
+    ROOT_ALIGN, RasterState, Rendering, Sequence, ShaderModule, ShaderStage, SpecData, Stages,
     StorageImageIndex, StoreOp, Texture, TextureDesc, TextureIndex, TextureMemory, TextureUsage,
     ViewDesc,
 };
@@ -414,14 +414,14 @@ pub(crate) struct Target {
     pub(crate) texture: Arc<Texture>,
     pub(crate) sampled: TextureIndex,
     storage: Vec<StorageImageIndex>,
-    device: Device,
+    _slots: ImageSlots,
 }
 
 impl Target {
     fn new(device: &Device, desc: &TextureDesc, name: &str) -> Result<Self> {
         let texture = device.create_texture(desc, TextureMemory::Dedicated, name)?;
-        let sampled =
-            device.write_sampled(device.alloc_image_slot()?, &texture, &ViewDesc::default());
+        let mut slots = ImageSlots::new(device);
+        let sampled = slots.sampled(&texture, &ViewDesc::default())?;
         let mut storage = Vec::new();
         if desc.usage.contains(TextureUsage::STORAGE) {
             for mip in 0..desc.mips {
@@ -430,14 +430,14 @@ impl Target {
                     mips: 1,
                     ..ViewDesc::default()
                 };
-                storage.push(device.write_storage(device.alloc_image_slot()?, &texture, &view));
+                storage.push(slots.storage(&texture, &view)?);
             }
         }
         Ok(Self {
             texture: Arc::new(texture),
             sampled,
             storage,
-            device: device.clone(),
+            _slots: slots,
         })
     }
 
@@ -448,15 +448,6 @@ impl Target {
             &TextureDesc::d2(format, extent[0], extent[1], usage),
             name,
         )
-    }
-}
-
-impl Drop for Target {
-    fn drop(&mut self) {
-        self.device.free_image_slot_after_submitted(self.sampled.0);
-        for s in &self.storage {
-            self.device.free_image_slot_after_submitted(s.0);
-        }
     }
 }
 

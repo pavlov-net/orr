@@ -86,8 +86,13 @@ void on_warning(const char*) {}
 using Refiner = Far::TopologyRefiner;
 
 std::unique_ptr<Refiner> refiner(const orr_osd_cage& c) {
-    Far::SetErrorCallback(on_error);
-    Far::SetWarningCallback(on_warning);
+    // Once: they are the process's, and other threads refine at the same time.
+    static const bool set = [] {
+        Far::SetErrorCallback(on_error);
+        Far::SetWarningCallback(on_warning);
+        return true;
+    }();
+    (void)set;
     Far::TopologyDescriptor d;
     d.numVertices = c.vertex_count;
     d.numFaces = c.face_count;

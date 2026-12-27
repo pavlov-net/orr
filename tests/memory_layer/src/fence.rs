@@ -280,7 +280,30 @@ unsafe extern "system" fn allocate(
             }
             next = s.p_next;
         }
+        if result == vk::Result::SUCCESS && !fences().get().mapped.contains(&(*out).as_raw()) {
+            litter(device, *out, (*info).allocation_size);
+        }
         result
+    }
+}
+
+/// Fills new memory, which this driver hands out zeroed and others don't, with [`FILL`] for the
+/// images and the buffers without pages of their own in it.
+///
+/// # Safety
+///
+/// `memory` is new, `size` bytes, and of a type the host can map, as all of this driver's are.
+unsafe fn litter(device: vk::Device, memory: vk::DeviceMemory, size: vk::DeviceSize) {
+    // SAFETY: as above; the mapping holds the whole allocation.
+    unsafe {
+        let map: vk::PFN_vkMapMemory = transmute(of_device(device, c"vkMapMemory"));
+        let unmap: vk::PFN_vkUnmapMemory = transmute(of_device(device, c"vkUnmapMemory"));
+        let mut at = ptr::null_mut();
+        let flags = vk::MemoryMapFlags::empty();
+        if map(device, memory, 0, size, flags, &raw mut at) == vk::Result::SUCCESS {
+            at.cast::<u8>().write_bytes(FILL, size as usize);
+            unmap(device, memory);
+        }
     }
 }
 

@@ -72,6 +72,9 @@ pub(super) mod op {
     pub(crate) const COMPOSITE_CONSTRUCT: u16 = 80;
     pub(crate) const COMPOSITE_EXTRACT: u16 = 81;
     pub(crate) const COMPOSITE_INSERT: u16 = 82;
+    pub(crate) const U_CONVERT: u16 = 113;
+    pub(crate) const BITCAST: u16 = 124;
+    pub(crate) const SHIFT_RIGHT_LOGICAL: u16 = 194;
     pub(crate) const PHI: u16 = 245;
     pub(crate) const SWITCH: u16 = 251;
     pub(crate) const TYPE_TENSOR_ARM: u16 = 4163;
@@ -179,6 +182,8 @@ pub(super) struct Module {
     pub(crate) atomics64: Vec<Atomic64>,
     /// Pointers stepped by a negative constant.
     pub(crate) negative_steps: u32,
+    /// Words that are converted from halves both as they are and shifted down by 16.
+    pub(crate) split_halves: usize,
     /// The lines of the instructions that take a value nothing set.
     pub(crate) undefined: BTreeSet<String>,
 }
@@ -315,6 +320,7 @@ impl Module {
             }
         }
         m.undefined = undefined_uses(words, &m);
+        m.split_halves = split_halves(words, &m);
         for element in steps {
             let ty = m.constant_types.get(&element).and_then(|t| m.types.get(t));
             let negative = match (ty, m.constants.get(&element)) {
@@ -401,6 +407,30 @@ impl Module {
             })
             .collect()
     }
+}
+
+/// The words converted from halves both as they are and shifted down by 16.
+fn split_halves(words: &[u32], m: &Module) -> usize {
+    let mut truncated: HashMap<u32, u32> = HashMap::new();
+    let mut shifted: HashMap<u32, u32> = HashMap::new();
+    let mut converted: HashSet<u32> = HashSet::new();
+    for (_, inst) in instructions(words) {
+        let a = inst.args;
+        match inst.op {
+            op::U_CONVERT => {
+                truncated.insert(a[1], a[2]);
+            }
+            op::SHIFT_RIGHT_LOGICAL if m.constants.get(&a[3]) == Some(&16) => {
+                shifted.insert(a[1], a[2]);
+            }
+            op::BITCAST if matches!(m.types.get(&a[0]), Some(Type::Float { width: 16 })) => {
+                converted.extend(truncated.get(&a[2]));
+            }
+            _ => {}
+        }
+    }
+    let high = converted.iter().filter_map(|w| shifted.get(w));
+    high.filter(|w| converted.contains(w)).count()
 }
 
 /// The lines, as `file:line`, of the instructions that take a value nothing has set, or store one

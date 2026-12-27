@@ -83,6 +83,8 @@ fn runs_out() -> bool {
 /// The next layer's functions for the devices and instances with one dispatch table.
 #[derive(Clone, Copy)]
 struct Next {
+    /// Null for a device.
+    instance: vk::Instance,
     /// Null for an instance.
     device: vk::Device,
     get: vk::PFN_vkGetInstanceProcAddr,
@@ -169,6 +171,7 @@ unsafe extern "system" fn create_instance(
         let result = create(info, alloc, out);
         if result == vk::Result::SUCCESS {
             let next = Next {
+                instance: *out,
                 device: vk::Device::null(),
                 get: link.get,
                 get_device: None,
@@ -193,6 +196,7 @@ unsafe extern "system" fn create_device(
         let result = create(physical, info, alloc, out);
         if result == vk::Result::SUCCESS {
             let next = Next {
+                instance: vk::Instance::null(),
                 device: *out,
                 get: link.get,
                 get_device: transmute::<*const c_void, Option<vk::PFN_vkGetDeviceProcAddr>>(
@@ -352,6 +356,30 @@ unsafe extern "system" fn destroy_command_pool(
     }
 }
 
+/// The budget of each heap is all of it: the driver's is what the machine has left, which other
+/// tests and programs change.
+unsafe extern "system" fn memory_properties(
+    physical: vk::PhysicalDevice,
+    out: *mut vk::PhysicalDeviceMemoryProperties2<'_>,
+) {
+    // SAFETY: the caller's arguments, handed on, and the structures it chained to `out`.
+    unsafe {
+        let next = next(table(physical));
+        let name = c"vkGetPhysicalDeviceMemoryProperties2";
+        let get: vk::PFN_vkGetPhysicalDeviceMemoryProperties2 =
+            transmute((next.get)(next.instance, name.as_ptr()));
+        get(physical, out);
+        let mut at = (*out).p_next.cast::<vk::BaseOutStructure<'_>>();
+        while let Some(s) = at.as_mut() {
+            if s.s_type == vk::StructureType::PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT {
+                let budget = at.cast::<vk::PhysicalDeviceMemoryBudgetPropertiesEXT<'_>>();
+                (*budget).heap_budget = (*out).memory_properties.memory_heaps.map(|h| h.size);
+            }
+            at = s.p_next;
+        }
+    }
+}
+
 unsafe extern "system" fn get_instance_proc(
     instance: vk::Instance,
     name: *const c_char,
@@ -365,6 +393,7 @@ unsafe extern "system" fn get_instance_proc(
             b"vkCreateDevice" => create_device as *const (),
             b"vkCreateBuffer" => create_buffer as *const (),
             b"vkCreateImage" => create_image as *const (),
+            b"vkGetPhysicalDeviceMemoryProperties2" => memory_properties as *const (),
             _ if instance == vk::Instance::null() => return None,
             _ => return (next(table(instance)).get)(instance, name),
         };

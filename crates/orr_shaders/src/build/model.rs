@@ -271,6 +271,8 @@ pub(crate) struct Emitted {
     pub(super) bad_atomics: Vec<u16>,
     /// Pointers stepped by a negative constant.
     pub(super) negative_steps: u32,
+    /// Words whose halves two instructions convert.
+    pub(super) split_halves: usize,
     /// The lines of the instructions that take a value nothing set.
     pub(super) undefined: BTreeSet<String>,
     /// The module declares a micromap capability.
@@ -427,6 +429,7 @@ pub(super) fn check(
             .map(|a| a.op)
             .collect(),
         negative_steps: spv.negative_steps,
+        split_halves: spv.split_halves,
         undefined: spv.undefined,
         omm: spv.micromaps,
     })

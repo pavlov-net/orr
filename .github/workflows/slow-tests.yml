@@ -68,6 +68,13 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           cache: ${{ vars.BAZEL_CACHE }}
+      # Compiling a path pipeline for the software driver can take more memory than a runner has.
+      - name: Add swap
+        run: |
+          sudo fallocate -l 12G /mnt/more-swap
+          sudo chmod 600 /mnt/more-swap
+          sudo mkswap /mnt/more-swap
+          sudo swapon /mnt/more-swap
       - run: bazel test --test_timeout=18000 --test_output=streamed "$TARGET"
         env:
           TARGET: ${{ matrix.target }}
