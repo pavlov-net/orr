@@ -277,19 +277,58 @@ public bool neural_learns_bounces(WorldCacheGpu* cache)
 
 // The cell that holds the voxel with hash `h` among the two at `at`, TABLE_NONE for none. `claim`: a
 // bounce starts there, which keeps the voxel its cell, or takes one from a voxel long unused.
+// What tells a voxel's cell from others', under which lie the sixteens of frames it was made in, or
+// TABLE_RIPE, and those a bounce last started there in.
+static const uint TABLE_KEY = 0xfffff000u;
+static const uint TABLE_RIPE = 15;
+
+uint table_key(uint h)
+{
+    return (h | 0x1000) & TABLE_KEY;
+}
+
+uint table_birth(NeuralCacheGpu* c)
+{
+    return (c.ripe > 0 ? c.now % TABLE_RIPE : TABLE_RIPE) << 8;
+}
+
+// Whether the cell is now `NeuralCacheGpu.ripe` old, true once: what it holds from before rests on world
+// cache cells as new as itself, which held little light yet.
+bool table_ripens(NeuralCacheGpu* c, uint at)
+{
+    uint held = c.keys[at];
+    uint birth = (held >> 8) & 15;
+    if (birth == TABLE_RIPE || (c.now % TABLE_RIPE + TABLE_RIPE - birth) % TABLE_RIPE < c.ripe)
+        return false;
+    uint old;
+    InterlockedCompareExchange(c.keys[at], held, held | (TABLE_RIPE << 8), old);
+    return old == held;
+}
+
+// Leaves the cell what a few bounces tell.
+void table_fade(NeuralCacheGpu* c, uint at)
+{
+    float* cell = (float*)(c.table + at);
+    float4 less = c.table[at] * (TABLE_FADE - 1.0);
+    atomic_add_f32(cell, less.x);
+    atomic_add_f32(cell + 1, less.y);
+    atomic_add_f32(cell + 2, less.z);
+    atomic_add_f32(cell + 3, less.w);
+}
+
 uint table_find(NeuralCacheGpu* c, uint at, uint h, bool claim)
 {
-    uint key = (h | 0x100) & ~0xffu;
+    uint key = table_key(h);
     [ForceUnroll]
     for (uint i = 0; i < 2; i++)
     {
         uint held = c.keys[at + i];
-        if ((held & ~0xffu) != key)
+        if ((held & TABLE_KEY) != key)
             continue;
-        if (claim && held != (key | c.now))
+        if (claim && (held & 0xff) != c.now)
         {
             uint old;
-            InterlockedCompareExchange(c.keys[at + i], held, key | c.now, old);
+            InterlockedCompareExchange(c.keys[at + i], held, (held & ~0xffu) | c.now, old);
         }
         return at + i;
     }
@@ -302,13 +341,13 @@ uint table_find(NeuralCacheGpu* c, uint at, uint h, bool claim)
         if (held != 0 && ((c.now - held) & 0xff) <= TABLE_LIFE)
             continue;
         uint old;
-        InterlockedCompareExchange(c.keys[at + i], held, key | c.now, old);
+        InterlockedCompareExchange(c.keys[at + i], held, key | table_birth(c) | c.now, old);
         if (old == held)
         {
             c.table[at + i] = float4(0.0);
             return at + i;
         }
-        if ((old & ~0xffu) == key)
+        if ((old & TABLE_KEY) == key)
             return at + i;
     }
     return TABLE_NONE;
@@ -397,28 +436,28 @@ uint4 table_cells(NeuralCacheGpu* c, WorldCacheGpu* cache, SceneRoot* s, float3 
 // `table_find` for a pair of cells at `at`, which one voxel holds under the first one's key.
 uint table_wide(NeuralCacheGpu* c, uint at, uint h, bool claim)
 {
-    uint key = (h | 0x100) & ~0xffu;
+    uint key = table_key(h);
     uint held = c.keys[at];
-    if ((held & ~0xffu) == key)
+    if ((held & TABLE_KEY) == key)
     {
-        if (claim && held != (key | c.now))
+        if (claim && (held & 0xff) != c.now)
         {
             uint was;
-            InterlockedCompareExchange(c.keys[at], held, key | c.now, was);
+            InterlockedCompareExchange(c.keys[at], held, (held & ~0xffu) | c.now, was);
         }
         return at;
     }
     if (!claim || (held != 0 && ((c.now - held) & 0xff) <= TABLE_LIFE))
         return TABLE_NONE;
     uint old;
-    InterlockedCompareExchange(c.keys[at], held, key | c.now, old);
+    InterlockedCompareExchange(c.keys[at], held, key | table_birth(c) | c.now, old);
     if (old == held)
     {
         c.table[at] = float4(0.0);
         c.table[at + 1] = float4(0.0);
         return at;
     }
-    return (old & ~0xffu) == key ? at : TABLE_NONE;
+    return (old & TABLE_KEY) == key ? at : TABLE_NONE;
 }
 
 float4 table_cell(NeuralCacheGpu* c, uint at)
@@ -711,6 +750,11 @@ bool table_add(NeuralCacheGpu* c, uint2 pixel, float3 gathered)
         }
         if (wide != TABLE_NONE)
         {
+            if (table_ripens(c, wide))
+            {
+                table_fade(c, wide);
+                table_fade(c, wide + 1);
+            }
             table_put(c, wide, light, c.wide);
             table_put(c, wide + 1, all - light, c.wide);
         }
@@ -718,8 +762,11 @@ bool table_add(NeuralCacheGpu* c, uint2 pixel, float3 gathered)
     [ForceUnroll]
     for (uint l = 0; l < TABLE_LEVELS; l++)
     {
-        if (cells[l] != TABLE_NONE)
-            table_put(c, cells[l], light, l);
+        if (cells[l] == TABLE_NONE)
+            continue;
+        if (table_ripens(c, cells[l]))
+            table_fade(c, cells[l]);
+        table_put(c, cells[l], light, l);
     }
     return (past.w & NEURAL_HIDDEN) != 0;
 }

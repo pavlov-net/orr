@@ -100,6 +100,8 @@ public static const float TABLE_SHARE = 4.0;
 public static const float DOUBT_UNITS = 256.0;
 // The least a place traces, over the average share.
 public static const float DOUBT_LEAST = 0.25;
+// What a voxel keeps of its first bounces once `NeuralCacheGpu.ripe`.
+public static const float TABLE_FADE = 1.0 / 16.0;
 // Bounces a voxel holds before a lookup takes it.
 public static const float TABLE_NEED = 64.0;
 // Pixels whose bounces add to the table.
@@ -202,7 +204,7 @@ public struct NeuralCacheGpu
     // Per pixel of a view the sample of its bounce plus 1, and then that of its direction.
     uint* bounces;
     float4* table;               // TABLE_ALL_CELLS sums of light, and in w how many
-    uint* keys;                  // whose voxel each cell is, and in the low 8 bits when a bounce last started there
+    uint* keys;                  // whose voxel each cell is, when it was made and when a bounce last started there
     uint4* starts;               // two per pixel: the cells of its bounce; its throughput and how far is near as halves, two past the wide voxel's cells (1 for none), and marks
     // Bounces a voxel of the finest size holds before each new one takes an old one's place. The next
     // larger size holds four times as many, for its four times as many pixels.
@@ -239,6 +241,8 @@ public struct NeuralCacheGpu
     float again;
     float again_least;
     float doubt;                 // the power of a place's doubt its share of traced bounces goes by; 0 for one share
+    uint ripe;                   // sixteens of frames after which a cell of the table forgets its first bounces; 0 for never
+    uint _pad;
     // Per pixel of a view the shadow job of NEURAL_SECOND in three words: where it starts, and red; its
     // target, and green; `frame` + 1 with whether the target is a direction in the top bit, 0 once
     // traced, its light and blue.

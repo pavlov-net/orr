@@ -109,6 +109,8 @@ struct Settings {
     /// Frames after which it starts over once: what it learned before that rests on a world cache that
     /// held little light yet.
     restart: u64,
+    /// Frames after which each cell of the table forgets what it learned by then, 0 for never.
+    ripe: u32,
     /// Train on frames of this index and below alone.
     until: u64,
 }
@@ -235,6 +237,7 @@ impl NeuralCache {
             seen: var("ORR_NRC_SEEN", 50.0),
             report: var("ORR_NRC_REPORT", 0) != 0,
             restart: var("ORR_NRC_RESTART", 0),
+            ripe: var("ORR_NRC_RIPE", 0),
             until: var("ORR_NRC_UNTIL", u64::MAX),
         };
         assert!((1..=MAX_STEPS as u32).contains(&settings.steps));
@@ -358,6 +361,8 @@ impl NeuralCache {
                 again: s.again,
                 again_least: s.again_least,
                 doubt: s.doubt,
+                ripe: s.ripe / 16,
+                _pad: 0,
                 seconds: self.seconds.gpu().cast(),
             },
         );
