@@ -96,6 +96,7 @@ orr_test(
         for name in [
             "bench",
             "cluster-rt",
+            "content",
             "cornell-box",
             "dense-vegetation",
             "dielectrics",
@@ -104,6 +105,7 @@ orr_test(
             "gpui-overlay",
             "hdr-calibration",
             "many-lights",
+            "night-scenes",
             "producer-field",
             "quality",
             "rigid-parts",

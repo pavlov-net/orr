@@ -9,7 +9,7 @@ use orr::pack::material::Material;
 use orr::pack::{AssetId, Target};
 use orr::scene::{
     DirectionalLight, DiscProfile, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Light,
-    PackSource, SceneDesc, SceneId, Shaping, TransformGroupDesc,
+    LightId, PackSource, SceneDesc, SceneId, Shaping, TransformGroupDesc,
 };
 use orr::{FrameDesc, Renderer};
 use orr_cook::{ArchiveSpec, AssetSpec, Manifest, MeshSettings, Source};
@@ -46,6 +46,8 @@ pub struct Town {
     pub scene: SceneId,
     /// The last frame id `load` used.
     pub frame: u64,
+    /// The lamps, spotlights and windows.
+    pub lights: Vec<(LightId, Light)>,
 }
 
 impl Town {
@@ -100,17 +102,23 @@ impl Town {
             user_tag: 0,
         })
         .expect("instances");
-        for light in directional_lights()
+        for light in directional_lights().map(Light::Directional) {
+            w.add_light(&light).expect("light");
+        }
+        let mut added = Vec::new();
+        for light in lights(if bulbs > 0 { 0.1 } else { 1.0 })
             .into_iter()
-            .map(Light::Directional)
-            .chain(lights(if bulbs > 0 { 0.1 } else { 1.0 }))
             .chain(string_lights(bulbs))
         {
-            w.add_light(&light).expect("light");
+            added.push((w.add_light(&light).expect("light"), light));
         }
         drop(w);
         f.end().expect("end frame");
-        Self { scene, frame }
+        Self {
+            scene,
+            frame,
+            lights: added,
+        }
     }
 }
 

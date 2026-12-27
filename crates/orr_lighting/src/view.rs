@@ -1189,6 +1189,11 @@ impl LightingView {
     }
 
     /// RGBA16F: world normal in RGB and linear roughness in A; 0 on sky pixels.
+    pub fn normal_roughness_index(&self) -> TextureIndex {
+        self.targets.normal_roughness.sampled()
+    }
+
+    /// The texture of [`Self::normal_roughness_index`].
     pub fn normal_roughness(&self) -> &Texture {
         self.targets.normal_roughness.texture()
     }

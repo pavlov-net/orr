@@ -129,10 +129,11 @@ use orr_scene::{
 };
 
 mod probe;
-mod record;
+pub mod record;
 
 pub use probe::PixelProbe;
 use probe::{ProbeAt, record_probe, take_probe};
+pub use record::play;
 
 /// A scene, lighting or output failure.
 #[derive(Debug, thiserror::Error)]
@@ -497,6 +498,7 @@ struct ViewReconstruction {
     fresh: bool,
     /// Gives back the light it takes away, made at the first render.
     regain: Option<orr_output::Regain>,
+    curve: Option<orr_output::Curve>,
 }
 
 /// The texture level-of-detail bias of an accumulation reference: its camera-seen hits read textures
@@ -605,6 +607,7 @@ impl ViewState {
             request,
             fresh: true,
             regain: None,
+            curve: None,
         });
         Ok(())
     }
@@ -2162,11 +2165,30 @@ impl<'a> Frame<'a> {
                 let target = arena.texture(RECONSTRUCTED).expect("requested above");
                 list.barrier(Stages::ALL, Stages::ALL, Hazards::empty());
                 let _zone = orr_gpu::zone!("record ray reconstruction");
-                let reset = std::mem::take(&mut r.fresh) || history_reset || stepped;
+                let anew = r.fresh || history_reset || stepped;
                 if overlaps {
                     // An even share beside the next frame's paths, as the passes of a view before
                     // this one may have raised it.
                     list.set_occupancy(0.5, 0.0);
+                }
+                if r.curve.is_none() {
+                    r.curve = Some(orr_output::Curve::new(
+                        &self.output.device,
+                        self.output.frames_in_flight,
+                    )?);
+                }
+                let curve = r.curve.as_mut().expect("made above");
+                // A view with an overlay or a blur keeps one exposure.
+                let curve_pass =
+                    (overlay.is_none() && blurred.is_none()).then(|| orr_output::CurvePass {
+                        normals: paths.normal_roughness_index(),
+                        traced: paths.radiance_storage(),
+                        denoised: target.storage(0),
+                        render,
+                        output: extent,
+                    });
+                if let Some(pass) = &curve_pass {
+                    curve.before(list, pass)?;
                 }
                 list.begin_pass("ray_reconstruction", false);
                 let recorded = r.feature.record(
@@ -2188,13 +2210,16 @@ impl<'a> Frame<'a> {
                             .map(|(texture, _)| &**texture),
                         depth_of_field_guide: paths.depth_of_field_guide(),
                         output: target.texture(),
-                        reset,
+                        reset: std::mem::take(&mut r.fresh) || history_reset || stepped,
                         view: &desc,
                     },
                 );
                 list.end_pass();
                 recorded?;
                 list.barrier(Stages::ALL, Stages::ALL, Hazards::empty());
+                if let Some(pass) = &curve_pass {
+                    curve.after(list, pass);
+                }
                 if overlaps && lighting.traced_primary {
                     // Ahead of the next frame's paths, which would hold these short passes up on
                     // some frames and not on others.
@@ -2219,7 +2244,7 @@ impl<'a> Frame<'a> {
                         motion: paths.motion_index(),
                         render,
                         output: extent,
-                        reset,
+                        reset: anew,
                     },
                 )?;
                 (target.sampled(), target.storage(0))

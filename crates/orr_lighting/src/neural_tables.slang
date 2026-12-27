@@ -90,6 +90,13 @@ public static const uint SHADOW_SEARCHES = 1 << 30;
 // Of NEURAL_FIRST: where the camera sees the surface itself, those paths end past its shadow ray and
 // caustics, and the network answers for the light past them.
 public static const uint NEURAL_FIRST_PAST = 1 << 25;
+// A view's light candidates count `NeuralCacheGpu.unreached` as much where their light reached none of
+// their tile's vertices in the last frame.
+public static const uint NEURAL_HINTS = 1 << 22;
+// Of two launches a frame of a view's paths the first alone takes the first vertices' light, twice.
+public static const uint NEURAL_ONCE = 1 << 26;
+// Neighboring pixels of a view share their samples' sequence.
+public static const uint NEURAL_SHARE = 1 << 27;
 // Voxel sizes a table's point adds to, one twice the last.
 public static const uint TABLE_LEVELS = 4;
 [Host] public static const uint TABLE_CELLS = 1 << 23;
@@ -264,6 +271,12 @@ public struct NeuralCacheGpu
     uint hides;                  // whether one in 16 of the paths it answers for goes on to train on
     float step;                  // what `change` multiplies the table's light by
     float known;                 // bounces the largest voxel must hold for the table to answer
+    float unreached;
+    // A second launch of a frame runs in tiles where light reached less than this share of the surfaces,
+    // and at least `again_least`.
+    float again;
+    float again_least;
+    uint _pad;
     // Per pixel of a view the shadow job of NEURAL_SECOND in three words: where it starts, and red; its
     // target, and green; `frame` + 1 with whether the target is a direction in the top bit, 0 once
     // traced, its light and blue.

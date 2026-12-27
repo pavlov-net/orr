@@ -1,7 +1,7 @@
 //! The scene's world cache: its cells, the resolve that runs in the scene pass, and its
 //! statistics.
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use orr_gpu::{
     Allocation, CommandList, ComputePipeline, Device, GpuPtr, Hazards, MemoryKind, Stages,
@@ -20,6 +20,19 @@ const RESOLVE_ROW: u64 = 4096;
 
 /// Largest [`WorldCacheSettings::capacity_log2`]: 2 GiB of cells.
 pub const MAX_CAPACITY_LOG2: u32 = 26;
+
+/// Experiment: samples of history a cell keeps while its light changes. Under 8 it doesn't settle,
+/// so paths go on past it.
+pub static CHANGED_TRIAL: AtomicU32 = AtomicU32::new(8);
+
+/// Experiment: frames after a light's brightness changes in which cells keep little history (0 for
+/// none); how many samples of it; and how many more, in percent, every frame after those.
+pub static HINT_TRIAL: [AtomicU32; 3] = [AtomicU32::new(0), AtomicU32::new(4), AtomicU32::new(0)];
+
+/// Experiment: the change of a cell's light, in percent of it, after which the cell takes the new
+/// light over at once (0 for never), and the square of that change in hundredths of the variance of
+/// its frames.
+pub static SNAP_TRIAL: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(300)];
 
 /// The world cache after one frame's resolve.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -62,6 +75,8 @@ pub(crate) struct WorldCache {
     roots: Ring<WorldCacheGpu>,
     /// What `roots` holds.
     written: [Option<WorldCacheGpu>; FRAME_SLOTS],
+    /// The frame of the lights' last change (`brightness_changed`).
+    lights_changed: Option<u64>,
     resolve_roots: Ring<resolve::Root>,
     clear: bool,
     neural: Option<NeuralCache>,
@@ -153,6 +168,7 @@ impl WorldCache {
             )?,
             roots: Ring::new(device, "world cache roots")?,
             written: [None; FRAME_SLOTS],
+            lights_changed: None,
             resolve_roots: Ring::new(device, "world cache resolve roots")?,
             clear: true,
             neural: None,
@@ -190,6 +206,23 @@ impl WorldCache {
         let s = &self.settings;
         let capacity = 1u64 << s.capacity_log2;
         let clear = std::mem::take(&mut self.clear);
+        if clear {
+            self.lights_changed = None;
+        }
+        if orr_scene::brightness_changed(focus, clear) {
+            log::info!("lights changed at frame {frame}");
+            self.lights_changed = Some(frame);
+        }
+        let [hint, hint_samples, grow] = [0, 1, 2].map(|k| HINT_TRIAL[k].load(Ordering::Relaxed));
+        let since = match self.lights_changed {
+            Some(at) if hint != 0 => (frame - at) as f32,
+            _ => f32::INFINITY,
+        };
+        let past = (since - hint as f32).max(0.0);
+        let kept = hint_samples as f32 + past * grow as f32 / 100.0;
+        // Until cells may keep as much as ever.
+        let limits = past == 0.0 || grow != 0 && kept < s.max_temporal_samples;
+        let hinted = since < if grow != 0 { 36.0 } else { hint as f32 };
         let mut neural_clear = clear;
         self.old.retain(|(replaced, _)| replaced + 8 > frame);
         if clear || self.asks != neural_cache::asks() {
@@ -203,10 +236,9 @@ impl WorldCache {
         } else {
             neural_cache::STEP_TRIAL.swap(100, Ordering::Relaxed) as f32 / 100.0
         };
-        let neural = self
-            .neural
-            .as_mut()
-            .map_or(GpuPtr::NULL, |n| n.write(slot, frame, neural_clear, step));
+        let neural = self.neural.as_mut().map_or(GpuPtr::NULL, |n| {
+            n.write(slot, frame, neural_clear, step, hinted)
+        });
         let written = WorldCacheGpu {
             checks: self.checks.gpu(),
             accumulated: self.accumulated.gpu(),
@@ -230,6 +262,19 @@ impl WorldCache {
         };
         let cache = self.roots.write(slot, written);
         self.written[slot] = Some(written);
+        let groups = capacity.div_ceil(RESOLVE_GROUP);
+        let rows = |groups: u64| {
+            [
+                groups.min(RESOLVE_ROW) as u32,
+                groups.div_ceil(RESOLVE_ROW) as u32,
+                1,
+            ]
+        };
+        // The sweep takes the table in this many shares, one a frame.
+        let shares = trial("ORR_EXP_CACHE_SWEEP")
+            .map_or(1, u64::from)
+            .clamp(1, groups);
+        let share = groups.div_ceil(shares);
         let root = self.resolve_roots.write(
             slot,
             resolve::Root {
@@ -242,19 +287,21 @@ impl WorldCache {
                 clear: u32::from(clear),
                 frame: frame as u32,
                 step,
+                changed_samples: CHANGED_TRIAL.load(Ordering::Relaxed) as f32,
+                snap: SNAP_TRIAL[0].load(Ordering::Relaxed) as f32 / 100.0,
+                snap_noise: SNAP_TRIAL[1].load(Ordering::Relaxed) as f32 / 100.0,
+                hint: if limits { kept } else { 0.0 },
+                sweep_first: (frame % shares * share) as u32,
+                _pad0: 0,
+                _pad1: 0,
+                _pad2: 0,
             },
         );
-        let groups = capacity.div_ceil(RESOLVE_GROUP);
-        let grid = [
-            groups.min(RESOLVE_ROW) as u32,
-            groups.div_ceil(RESOLVE_ROW) as u32,
-            1,
-        ];
         list.dispatch(&pipelines.begin, root, [1, 1, 1]);
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-        list.dispatch(&pipelines.resolve, root, grid);
+        list.dispatch(&pipelines.resolve, root, rows(groups));
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-        list.dispatch(&pipelines.sweep, root, grid);
+        list.dispatch(&pipelines.sweep, root, rows(share));
         list.dispatch(&pipelines.finish, root, [1, 1, 1]);
         if let Some(n) = &mut self.neural {
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
@@ -288,4 +335,11 @@ impl WorldCache {
             sparse_ends: s.sparse_ends,
         }
     }
+}
+
+/// A number to try, from the environment.
+pub(crate) fn trial(name: &str) -> Option<u32> {
+    std::env::var(name)
+        .ok()
+        .map(|v| v.parse().unwrap_or_else(|_| panic!("{name}")))
 }

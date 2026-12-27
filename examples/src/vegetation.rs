@@ -57,7 +57,7 @@ use orr::lighting::{
     WorldCacheSettings,
 };
 use orr::math::camera::rh::view;
-use orr::math::{Affine3, DVec3, Mat3, Mat4, UVec2, Vec3};
+use orr::math::{Affine3, DVec3, Mat3, Mat4, Quat, UVec2, Vec3};
 use orr::output::{
     Display, DisplayRequest, Exposure, Reconstruction, ScreenshotRequest, UpscaleMode,
     UpscaleQuality, ViewOutput,
@@ -992,6 +992,8 @@ struct Poses {
 struct DenseVegetation {
     scene: SceneId,
     history: ViewHistoryId,
+    /// The first sun, if any.
+    sun: Option<LightId>,
     /// The frame id the scene was created in.
     frame: u64,
     tree_count: u32,
@@ -1431,6 +1433,7 @@ impl DenseVegetation {
         };
         let mut poses = Vec::new();
         let mut grove_sway = None;
+        let sun;
         {
             let mut w = f.scene(scene).expect("scene writer");
             if lakeside {
@@ -1652,6 +1655,7 @@ impl DenseVegetation {
                 .copied()
                 .collect();
             sky.set_lights(&candidates);
+            sun = suns.first().copied();
             w.set_environment(sky.data());
             w.set_medium(sky.data());
         }
@@ -1694,6 +1698,7 @@ impl DenseVegetation {
         Self {
             scene,
             history,
+            sun,
             frame,
             tree_count,
             settings: settings.clone(),
@@ -2014,6 +2019,8 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
             };
             // Experiment: the script held at one moment.
             let t = std::env::var("ORR_REC_TIME").map_or(t, |v| v.parse().expect("seconds"));
+            // A script's `walk` goes on from there, with the wind.
+            let t = t + crate::changes::seconds("walk").unwrap_or(0.0);
             clock += 1;
             let time = FrameTime {
                 absolute: base + clock as f64 / 60.0,
@@ -2096,6 +2103,16 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
                     (eye, forward, clip_from_eye),
                     t,
                 );
+                if let (Some(id), Some(moved)) = (scene.sun, crate::changes::seconds("sun-moves")) {
+                    // Three degrees a second.
+                    let turn = Quat::from_rotation_y((moved as f32 * 3.0).to_radians());
+                    let light = Light::Directional(solar_disc(turn * sun_direction(0)));
+                    w.set_light(
+                        id,
+                        &crate::changes::scaled(&light, crate::changes::level("sun")),
+                    )
+                    .expect("sun");
+                }
                 drop(w);
                 if final_frame && let Some(e) = f.exposure_telemetry(scene.history) {
                     log::info!("exposure adapted_ev100 {:.3}", e.adapted_ev100);
