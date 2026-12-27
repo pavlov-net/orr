@@ -23,7 +23,7 @@ a = p.parse_args()
 BRIGHT = "regain=32,regain_wide=1"
 # The final one, which moves little a frame and forgets when a tile's light changes from the last.
 FINAL = BRIGHT + ",regain_frame=400,regain_soft=4,regain_change=35,regain_level=1"
-PATHS = "sparse=1,photons=25,exp=128,nrc=2097152,depth=8"
+PATHS = "sparse=1,photons=25,exp=128,nrc=2097152"
 TABLE = "nrc=2163136,nrc_base=-7,nrc_hides=0,nrc_drift=0,go=10,seen=25"
 S = {
     "main": "",
