@@ -1652,6 +1652,12 @@ impl World {
             .model(self.mount, AssetId::from_name(name))
             .unwrap()
     }
+
+    /// The first material of asset `name`.
+    fn material(&self, name: &str) -> MaterialId {
+        let id = AssetId::from_name(&MaterialName::index(0).entry(name));
+        self.scenes.material(self.mount, id).unwrap()
+    }
 }
 
 /// World from view for a camera at `eye` looking at `target`, y up.
@@ -3894,13 +3900,7 @@ fn flat_texels_of_normal_maps_read_the_values_they_stand_for() {
 fn a_replaced_material_turns_its_normal_map_with_its_own_uv_set() {
     let _serial = serial();
     let mut w = World::new(&linked::KERNELS);
-    let material = w
-        .scenes
-        .material(
-            w.mount,
-            AssetId::from_name(&MaterialName::index(0).entry("tilted on uv1")),
-        )
-        .unwrap();
+    let material = w.material("tilted on uv1");
     let [x, y, z] = TILT;
     let item = Item {
         model: "tilted sets",
@@ -3965,20 +3965,8 @@ fn normal_maps_turn_toward_the_image_up_on_meshes_and_decals() {
         }
     }
 
-    let tilted = w
-        .scenes
-        .material(
-            w.mount,
-            AssetId::from_name(&MaterialName::index(0).entry("tilted")),
-        )
-        .unwrap();
-    let object = w
-        .scenes
-        .material(
-            w.mount,
-            AssetId::from_name(&MaterialName::index(0).entry("tilted object")),
-        )
-        .unwrap();
+    let tilted = w.material("tilted");
+    let object = w.material("tilted object");
     let wall = Item {
         model: "plain",
         linear: Mat3::from_diagonal(Vec3::splat(8.0)),
@@ -4023,13 +4011,7 @@ fn normal_maps_turn_toward_the_image_up_on_meshes_and_decals() {
 fn a_decal_on_a_wall_matches_between_the_gbuffer_and_a_mirror_reflection() {
     let _serial = serial();
     let mut w = World::new(&linked::KERNELS);
-    let first = MaterialName::index(0);
-    let material = |w: &World, name: &str| {
-        w.scenes
-            .material(w.mount, AssetId::from_name(&first.entry(name)))
-            .unwrap()
-    };
-    let (matte, sticker) = (material(&w, "matte"), material(&w, "sticker"));
+    let (matte, sticker) = (w.material("matte"), w.material("sticker"));
     let wall_z = -4.0f32;
     let wall = Item {
         model: "plain",
@@ -4116,6 +4098,95 @@ fn a_decal_on_a_wall_matches_between_the_gbuffer_and_a_mirror_reflection() {
         let e = flip(&image(|i| a[i]), &image(|i| b[i]));
         assert!(e.mean <= 0.01 && e.p99 <= 0.1, "{name}: FLIP {e:?}");
     }
+    assert_clean();
+}
+
+/// Decals lie over what a linked surface type makes of a hit, one that adjusts the standard
+/// surface and one that shades the hit itself.
+#[test]
+fn decals_lie_over_linked_surfaces() {
+    let _serial = serial();
+    let mut w = World::new(&linked::KERNELS);
+    let (matte, sticker) = (w.material("matte"), w.material("sticker"));
+    let wall_z = -4.0;
+    let upright = Mat3::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    for (model, linear) in [("probe", Mat3::IDENTITY), ("steady ground", upright)] {
+        let at = Vec3::new(0.0, 2.0, wall_z);
+        let placed = place(&mut w, &[Item { model, linear, at }]);
+        let shot = Shot::at(DVec3::new(0.0, 1.8, 0.0), DVec3::new(0.0, 1.8, -1.0), 1);
+        let g = shoot_with(&mut w, &placed, &shot, |s| {
+            set_decals(s, matte, sticker, wall_z.into());
+        });
+        let (mut drawn, mut under, mut over) = (0, 0, 0);
+        for i in (0..g.ids.len()).filter(|&i| g.ids[i] != 0) {
+            let core = decode_core(g.a[i], g.b[i]);
+            let color = core.base_color.map(srgb_encode);
+            drawn += 1;
+            under += usize::from((core.roughness - MATTE_ROUGHNESS).abs() < 0.01);
+            let blue = color.z > color.x + 0.3;
+            over += usize::from(blue && (core.roughness - STICKER_ROUGHNESS).abs() < 0.01);
+        }
+        assert!(
+            over > 150 && under > 1000 && under + over > drawn * 9 / 10,
+            "{model}: of {drawn} pixels {under} show the matte decal and {over} the sticker"
+        );
+    }
+    assert_clean();
+}
+
+/// A decal lies on the surface a linked type shows behind its triangle and tilted against it, as on
+/// the geometry that surface stands for.
+#[test]
+fn a_decal_lies_where_a_linked_surface_shows() {
+    let _serial = serial();
+    let mut w = World::new(&linked::KERNELS);
+    let [a, b, _, d] = slab_corners();
+    let normal = (b - a).cross(d - a).normalize();
+    let decal = Decal {
+        center: DVec3::new(0.0, 0.0, -0.2),
+        rotation: Quat::from_rotation_arc(Vec3::Z, normal),
+        // Neither reaches the card's triangles nor covers what faces their way.
+        half_extent: Vec3::new(0.35, 0.35, 0.05),
+        fade_angles: [0.1, 0.2],
+        material: w.material("sticker"),
+        channels: DecalChannels::BASE_COLOR | DecalChannels::ROUGHNESS | DecalChannels::NORMAL,
+        opacity: 1.0,
+        depth_fade: 0.0,
+        order: 0,
+    };
+    let [card, slab] = ["card", "slab"].map(|model| {
+        let item = Item {
+            model,
+            linear: Mat3::IDENTITY,
+            at: Vec3::ZERO,
+        };
+        let placed = place(&mut w, &[item]);
+        let shot = Shot::at(DVec3::new(0.2, 0.3, 1.2), DVec3::new(0.0, 0.0, -0.2), 1);
+        let g = shoot_with(&mut w, &placed, &shot, |s| {
+            s.add_decal(&decal).unwrap();
+        });
+        let drawn = |i: usize| (g.ids[i] != 0).then(|| decode_core(g.a[i], g.b[i]));
+        (0..g.ids.len()).map(drawn).collect::<Vec<_>>()
+    });
+    let (mut stuck, mut bare) = (0, 0);
+    for (i, (card, slab)) in card.iter().zip(&slab).enumerate() {
+        let (Some(card), Some(slab)) = (card, slab) else {
+            continue;
+        };
+        let color = card.base_color.map(srgb_encode) - slab.base_color.map(srgb_encode);
+        assert!(
+            color.abs().max_element() < 0.03
+                && (card.roughness - slab.roughness).abs() < 0.02
+                && card.normal.dot(slab.normal) > 0.9999,
+            "pixel {i}: {card:?} on the card, {slab:?} on the slab"
+        );
+        let sticker = (slab.roughness - STICKER_ROUGHNESS).abs() < 0.01;
+        *(if sticker { &mut stuck } else { &mut bare }) += 1;
+    }
+    assert!(
+        stuck > 300 && bare > 300,
+        "{stuck} pixels of the sticker, {bare} beside it"
+    );
     assert_clean();
 }
 
