@@ -30,6 +30,10 @@ import orr_lighting.nn_learn;
 [Host] public static const uint FILL_GUIDED = 8;
 /// `widen` goes on over the filled image, `FILL_LEVELS` times, and shows its result.
 [Host] public static const uint FILL_WIDE = 16;
+/// `widen` goes by its network.
+[Host] public static const uint FILL_WIDE_NETWORK = 32;
+/// The networks learn from `FillRoot.taught`, at any pixel, not from the frame's own samples.
+[Host] public static const uint FILL_TAUGHT = 64;
 /// The passes of `widen`.
 [Host] public static const uint FILL_LEVELS = 3;
 
@@ -81,8 +85,16 @@ public struct WidePixel
     uint own;        ///< as half floats, the share of it that its own path of this frame brought and `Past.noise`
 }
 
+/// What the reference shows at a pixel, summed over frames.
+public struct Taught
+{
+    float3 radiance;
+    float frames;
+}
+
 public struct FillRoot
 {
+    Taught* taught;           // or null
     ViewConstants* view;
     FillSample* samples;      // a block each
     FillSample* before;       // the last frame's pixels, or null
@@ -107,8 +119,6 @@ public struct FillRoot
     uint stride;              // blocks a thread of `learn` picks one of
     uint level;               // of `widen`, from 0
     uint reserved0;
-    uint reserved1;
-    uint reserved2;
 }
 
 public uint2 blocks(FillRoot r)
@@ -296,7 +306,7 @@ FillPixel fill_pixel(FillRoot r, uint2 pixel, bool skip_own)
         mean += w * luminance_rec2020(f.light[k]);
         held += w;
     }
-    mean = mean / max(held, 1.0) + 1e-3;
+    mean = mean / max(held, 1.0) + 1e-6;
     for (int k = 0; k <= NEAR; k++)
     {
         float l = f.weight[k] > 0.0 ? clamp(0.25 * log2((luminance_rec2020(f.light[k]) + 0.03 * mean) / mean), -1.0, 1.0) : -1.0;
@@ -323,7 +333,7 @@ FillPixel fill_pixel(FillRoot r, uint2 pixel, bool skip_own)
             }
             f.x[k] = half(l);
         }
-        float around = (mean - 1e-3) * held - (known ? own : 0.0);
+        float around = (mean - 1e-6) * held - (known ? own : 0.0);
         around /= max(held - (known ? 1.0 : 0.0), 1.0);
         f.x[NEAR] = half(known ? clamp(0.25 * log2((around + 0.03 * mean) / here), -1.0, 1.0) : 0.0);
     }
@@ -380,7 +390,11 @@ public struct FillLoss<let N : int, let O : int> : INetLoss<O>
         float w[N];
         shares(prior, y, w);
         float3 p = filled(light, w);
-        float d = 1.0 / (luminance_rec2020(p) + 0.01);
+        float mean = 0.0;
+        for (int k = 0; k < N; k++)
+            mean += luminance_rec2020(light[k]) / float(N);
+        // Over the light itself, so that shade counts as much as sunlight in any unit of light.
+        float d = 1.0 / (luminance_rec2020(p) + 0.1 * mean + 1e-6);
         // A rare bright sample would swamp the batch.
         float3 e = clamp((p - target) * d, -most, most);
         for (int k = 0; k < O; k++)
@@ -389,8 +403,45 @@ public struct FillLoss<let N : int, let O : int> : INetLoss<O>
     }
 }
 
+/// Adds what a frame of the reference shows at `pixel`.
+public void teach_body(FillRoot r, uint2 pixel)
+{
+    Taught* t = r.taught + (pixel.y * r.view.extent.x + pixel.x);
+    t.radiance += r.radiance.get<Texture2D<float4>>().Load(int3(pixel, 0)).rgb;
+    t.frames += 1.0;
+}
+
+// A pixel for sample `i` of a step to learn at, and what its light should be. The reference smooths
+// edges, so a pixel beside one teaches nothing.
+bool lesson(FillRoot r, uint i, out uint2 pixel, out float3 light)
+{
+    uint2 extent = r.view.extent;
+    uint at = pcg(i ^ pcg(r.frame ^ r.seed ^ (r.level + 1) * 0x9E3779B9)) % (extent.x * extent.y);
+    pixel = uint2(at % extent.x, at / extent.x);
+    Taught t = r.taught[at];
+    light = t.radiance / max(t.frames, 1.0) / albedo_at(r, pixel);
+    let normals = r.normal_roughness.get<Texture2D<float4>>();
+    float z = view_z(r, pixel);
+    float3 n = normalize(normals.Load(int3(pixel, 0)).xyz);
+    bool flat = t.frames > 0.0 && z > 0.0 && all(pixel > 0) && all(pixel + 1 < extent);
+    for (int k = 0; k < 4 && flat; k++)
+    {
+        uint2 q = uint2(int2(pixel) + int2((k & 1) * 2 - 1, (k & 2) - 1));
+        flat = abs(view_z(r, q) - z) < 0.03 * z && dot(normalize(normals.Load(int3(q, 0)).xyz), n) > 0.95;
+    }
+    return flat;
+}
+
 public void learn_body(FillRoot r, uint i)
 {
+    if ((r.mode & FILL_TAUGHT) != 0)
+    {
+        uint2 pixel;
+        float3 light;
+        if (lesson(r, i, pixel, light))
+            learn_at(r, pixel, all(block_turn(r.frame, r.seed, r.side, pixel / r.side) == pixel), light);
+        return;
+    }
     uint2 count = blocks(r);
     uint at = i * r.stride + pcg(i ^ pcg(r.frame ^ r.seed)) % r.stride;
     if (at >= count.x * count.y)
@@ -399,7 +450,12 @@ public void learn_body(FillRoot r, uint i)
     FillSample own = r.samples[at];
     if (!(own.z > 0.0))
         return;
-    FillPixel f = fill_pixel(r, block_turn(r.frame, r.seed, r.side, block), true);
+    learn_at(r, block_turn(r.frame, r.seed, r.side, block), true, unpack_rgb9e5(own.light));
+}
+
+void learn_at(FillRoot r, uint2 pixel, bool skip_own, float3 light)
+{
+    FillPixel f = fill_pixel(r, pixel, skip_own);
     float all = 0.0;
     for (int k = 0; k <= NEAR; k++)
         all += f.weight[k];
@@ -407,7 +463,7 @@ public void learn_body(FillRoot r, uint i)
         return;
     float prior[NEAR + 1];
     priors(f, prior);
-    FillLoss<NEAR + 1, FILL_O> loss = { f.light, prior, unpack_rgb9e5(own.light), (r.mode & FILL_GUIDED) != 0 ? 32.0 : 8.0 };
+    FillLoss<NEAR + 1, FILL_O> loss = { f.light, prior, light, (r.mode & FILL_GUIDED) != 0 ? 32.0 : 8.0 };
     net_learn<FILL_I, FILL_H, FILL_L, FILL_O, FillLoss<NEAR + 1, FILL_O>>(r.learner, f.x, loss);
 }
 
@@ -469,7 +525,7 @@ public void fill_body(FillRoot r, uint2 pixel)
         float2 spread = float2(0.0);
         for (int k = 0; k < NEAR; k++)
         {
-            float off = (luminance_rec2020(f.light[k]) - mean) / (mean + 1e-4);
+            float off = (luminance_rec2020(f.light[k]) - mean) / (mean + 1e-6);
             spread += prior[k] * float2(off * off, 1.0);
         }
         Past past;
@@ -572,7 +628,7 @@ WideTaps wide_taps(FillRoot r, uint2 pixel)
         sum += luminance_rec2020(t.light[k]);
         number += 1.0;
     }
-    float least = 0.03 * sum / number + 1e-4;
+    float least = 0.03 * sum / number + 1e-6;
     // Of the difference of two lights as noisy as this one.
     float noise = sqrt(2.0 * t.noise) + 0.01;
     float middle = luminance_rec2020(center) + least;
@@ -601,6 +657,14 @@ WideTaps wide_taps(FillRoot r, uint2 pixel)
 /// Learns from what a pixel's own path brought how `widen` should mix the others.
 public void learn_wide_body(FillRoot r, uint i)
 {
+    if ((r.mode & FILL_TAUGHT) != 0)
+    {
+        uint2 pixel;
+        float3 light;
+        if (lesson(r, i, pixel, light))
+            learn_wide_at(r, pixel, light);
+        return;
+    }
     uint2 count = blocks(r);
     uint at = i * r.stride + pcg(i ^ pcg(r.frame ^ r.seed ^ (r.level + 1) * 0x9E3779B9)) % r.stride;
     if (at >= count.x * count.y)
@@ -608,13 +672,20 @@ public void learn_wide_body(FillRoot r, uint i)
     FillSample own = r.samples[at];
     if (!(own.z > 0.0))
         return;
-    WideTaps t = wide_taps(r, block_turn(r.frame, r.seed, r.side, uint2(at % count.x, at / count.x)));
+    learn_wide_at(r, block_turn(r.frame, r.seed, r.side, uint2(at % count.x, at / count.x)), unpack_rgb9e5(own.light));
+}
+
+void learn_wide_at(FillRoot r, uint2 pixel, float3 light)
+{
+    WideTaps t = wide_taps(r, pixel);
+    if ((r.mode & FILL_TAUGHT) != 0)
+        t.light[WIDE] = t.with_own;
     float all = 0.0;
     for (int k = 0; k <= WIDE; k++)
         all += t.prior[k];
     if (!(t.z > 0.0) || all == 0.0)
         return;
-    FillLoss<WIDE + 1, WIDE_O> loss = { t.light, t.prior, unpack_rgb9e5(own.light), 32.0 };
+    FillLoss<WIDE + 1, WIDE_O> loss = { t.light, t.prior, light, 32.0 };
     net_learn<WIDE_I, FILL_H, FILL_L, WIDE_O, FillLoss<WIDE + 1, WIDE_O>>(r.learner, t.x, loss);
 }
 
@@ -624,7 +695,7 @@ public void widen_body(FillRoot r, uint2 pixel)
     uint index = pixel.y * r.view.extent.x + pixel.x;
     WideTaps t = wide_taps(r, pixel);
     float z[WIDE_O];
-    ask(r.net, t.x, (r.mode & FILL_NETWORK) != 0, z);
+    ask(r.net, t.x, (r.mode & FILL_WIDE_NETWORK) != 0, z);
     WidePixel o = WidePixel();
     if (t.z > 0.0)
     {
