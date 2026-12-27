@@ -188,7 +188,8 @@ void vector_eval<let I : int, let H : int, let L : int, let O : int>(NetGpu n, h
 }
 
 /// The outputs of network `net` at inputs `x`: `I` inputs, `L` hidden layers of `H` and `O`
-/// outputs, the sizes it was made with. All but `L` are multiples of 4.
+/// outputs, the sizes it was made with. All but `L` are multiples of 4. For compute kernels: Metal
+/// compiles no matrix multiply into ray tracing stages, which call `net_eval_stage`.
 [ForceInline]
 public void net_eval<let I : int, let H : int, let L : int, let O : int>(NetGpu* net, half x[I], out half y[O])
 {
@@ -200,6 +201,25 @@ public void net_eval<let I : int, let H : int, let L : int, let O : int>(NetGpu*
             metal_eval<I, H, L, O>(n.fast, n.matrices[0], n.matrices[1], n.biases[0], n.biases[1], x, y, I, H, L, O);
         else
             plain_eval<I, H, L, O>(n, x, y);
+        return;
+    default:
+        if (COOPERATIVE_VECTORS)
+            vector_eval<I, H, L, O>(n, x, y);
+        else
+            plain_eval<I, H, L, O>(n, x, y);
+        return;
+    }
+}
+
+/// `net_eval` for ray tracing stages.
+[ForceInline]
+public void net_eval_stage<let I : int, let H : int, let L : int, let O : int>(NetGpu* net, half x[I], out half y[O])
+{
+    NetGpu n = *net;
+    __target_switch
+    {
+    case metal:
+        plain_eval<I, H, L, O>(n, x, y);
         return;
     default:
         if (COOPERATIVE_VECTORS)
