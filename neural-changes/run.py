@@ -1,6 +1,6 @@
 """Runs scenes whose lights change or whose things move, with the recorder, and puts the videos side by side.
 
-run.py --bin DIR --out DIR --refs DIR --ffmpeg EXE [--codec ARGS] [--wrap COMMAND] [--jobs a,b] [--rows name,name] [--dry]
+run.py --bin DIR --out DIR --refs DIR --ffmpeg EXE|none [--codec ARGS] [--wrap COMMAND] [--jobs a,b] [--rows name,name] [--dry]
 """
 
 import argparse, json, os, shlex, subprocess, sys, time
@@ -58,6 +58,9 @@ S = {
     "share0": "hint=60,hint_gate=2,rr=0",
     "finalshare": FINAL + ",hint=60,hint_gate=2",
     "allshare": PATHS + "," + FINAL + ",hint=60,hint_gate=2",
+    # Cheaper for sparse paths while the cache forgets: one path in 16 feeds it, or ordinary paths.
+    "allfeed": PATHS + "," + FINAL + ",hint=60,hint_gate=2,hint_feed=4",
+    "allplain": PATHS + "," + FINAL + ",hint=60,hint_gate=2,hint_feed=7",
     "tablehint": PATHS + "," + TABLE + "," + FINAL + ",hint=60",
 }
 EACH = "main sparse bright final hint finalhint all allhint table tablehint photons search depth"
@@ -121,6 +124,8 @@ for name, (program, args, env, script, rows, frames) in JOBS.items():
         "ORR_SHADER_NEURAL": "0",
         "ORR_GPU_TIMEOUT": str(a.seconds),
     }
+    if a.ffmpeg == "none":
+        del env["ORR_REC_VIDEO"]
     exe = os.path.join(os.path.abspath(a.bin), program + (".exe" if os.name == "nt" else ""))
     extra = "," + a.extra if a.extra else ""
     most = max(1, -(-len(rows) // -(-len(rows) // 7)))
