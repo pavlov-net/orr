@@ -189,6 +189,7 @@ public static const uint RUN_INTERIOR = 8;  ///< some instance of it may show di
 public static const uint RUN_BODY = 16;     ///< its first instance is its step's body
 public static const uint RUN_STEP_SHIFT = 5; ///< 2 bits: the chain step it holds
 [Host] public static const uint RUN_CUT_SHIFT = 8;  ///< 8 bits: the cut it was written with
+public static const uint RUN_MOVED = 65536; ///< its last job wrote some instance of it
 /// `RunStateGpu.runs`: the record of the nearer chain step a copy shows, and of the farther
 /// one while it fades.
 public static const uint RUN_NEAR = 0; ///< the nearer step's run
@@ -245,7 +246,7 @@ public struct RunStateGpu
     /// (`exceeded_reach`), as f32 bits.
     uint exceed;
     uint exceed_frame;       ///< SceneRoot.frame_index of the frame that wrote `exceed`
-    uint _pad1;              ///< zero
+    uint behind;             ///< 1 where the pose may have moved instances of the near run since their last write
 }
 
 /// The pose of the part that moves a pool instance, as the instance was last written: one the views

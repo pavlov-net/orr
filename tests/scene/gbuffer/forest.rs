@@ -3,7 +3,7 @@
 
 use orr_cook::FoliageSettings;
 use orr_pack::instance::InstancePageInfo;
-use orr_scene::testing::{MARK_STANDS, RT_STOOD_IN, renderer_desc};
+use orr_scene::testing::{MARK_STANDS, REST_LOOKS, RT_STOOD_IN, renderer_desc};
 use orr_scene::{EmissiveGpu, PixelSwitch, Swaying, Wake, Wind, WindBend};
 
 use super::*;
@@ -567,6 +567,31 @@ struct SwayingTree {
 }
 
 impl SwayingTree {
+    /// Sways `copies` in `wind`, pushed aside by `wake`.
+    fn sway(
+        &self,
+        c: &mut SceneCompute<'_, '_>,
+        copies: &[InstanceRange],
+        wind: Vec2,
+        wake: Option<&Wake>,
+    ) {
+        let copies: Vec<_> = copies
+            .iter()
+            .map(|&copies| Swaying {
+                copies,
+                parts: self.parts,
+            })
+            .collect();
+        c.sway(&Wind {
+            copies: &copies,
+            wind,
+            field: None,
+            bend: self.bend.gpu(),
+            wake,
+        })
+        .unwrap();
+    }
+
     /// The width, relative to where it ends, of the narrower of part level `level`'s band at chain
     /// step `step` of model `m` and the band after it: where the copy's amplitudes blend.
     fn narrowest(&self, m: &ModelGpu, step: usize, level: usize) -> f32 {
@@ -740,19 +765,7 @@ fn wake_frame(
         &t.placed,
         &shot,
         |_| {},
-        |c| {
-            c.sway(&Wind {
-                copies: &[t.others, copies].map(|copies| Swaying {
-                    copies,
-                    parts: t.parts,
-                }),
-                wind,
-                field: None,
-                bend: t.bend.gpu(),
-                wake,
-            })
-            .unwrap();
-        },
+        |c| t.sway(c, &[t.others, copies], wind, wake),
     );
     let root: SceneRoot = read_buffer(g.view.scene, 1)[0];
     let state = read_buffer(root.slot_state, u64::from(t.placed.count))[copies.first as usize];
@@ -784,20 +797,8 @@ fn a_part_that_keeps_its_pose_shades_where_the_rays_meet_it() {
         // Hits count on pixels of even coordinates, which show other parts at either jitter.
         shot.jitter = Vec2::splat((frame / 5 % 2) as f32);
         let mut f = begin_shot(&mut w, &t.placed, &shot, |_| {});
-        f.update_scenes(&mut |c| {
-            c.sway(&Wind {
-                copies: &[Swaying {
-                    copies,
-                    parts: t.parts,
-                }],
-                wind: Vec2::new(0.0, 8.0),
-                field: None,
-                bend: t.bend.gpu(),
-                wake: None,
-            })
+        f.update_scenes(&mut |c| t.sway(c, &[copies], Vec2::new(0.0, 8.0), None))
             .unwrap();
-        })
-        .unwrap();
         let desc = shot_view(&t.placed, &shot, t.placed.history);
         let view = f.traced_view(&desc, &[], None, false).unwrap();
         wait(f.end(&[]).unwrap());
@@ -851,6 +852,59 @@ fn a_part_that_keeps_its_pose_shades_where_the_rays_meet_it() {
         kept > 0 && kept < met,
         "{kept} of {met} hits are on a part that stood still"
     );
+    assert_clean();
+}
+
+/// Parts no view meets keep an old pose while the wind moves them, and take the one it leaves them
+/// once it stands still: rays meet them where the raster draws them in the first frame that shows
+/// them.
+#[test]
+fn parts_no_view_met_trace_where_the_wind_left_them() {
+    let _serial = serial();
+    let pack = forest_pack();
+    let mut w = World::with_pack(&renderer_desc(), pack);
+    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    let t = place_tree(&mut w);
+    let blow = |c: &mut SceneCompute<'_, '_>| {
+        t.sway(c, &t.placed.ranges[..1], Vec2::new(0.0, 8.0), None);
+    };
+    let eye = DVec3::new(0.0, 2.5, 4.0);
+    let last = 12;
+    // The tree's one side at the edge of the view. Its clock stands still from frame `last` on, for
+    // longer than a copy goes between two looks at whether it rests.
+    for frame in 1..=last + 2 + REST_LOOKS {
+        let shot = Shot::at(eye, DVec3::new(2.3, 2.5, 0.7), frame.min(last));
+        let mut f = begin_shot(&mut w, &t.placed, &shot, |_| {});
+        f.update_scenes(&mut |c| blow(c)).unwrap();
+        let desc = shot_view(&t.placed, &shot, t.placed.history);
+        f.traced_view(&desc, &[], None, false).unwrap();
+        wait(f.end(&[]).unwrap());
+    }
+    let whole = Shot::at(eye, DVec3::new(0.0, 2.0, 0.0), last);
+    let mut shown = || shoot_computed(&mut w, &t.placed, &whole, |_| {}, |c| blow(c));
+    let g = shown();
+    let r = rays(&g.view, &trace::MODULE, "pixels", 0);
+    let met = r.traced.iter().filter(|t| t.instance != 0).count();
+    let (matched, drawn) = parity(&g, &r, 1e-4);
+    let apart = r.traced.len() - matched;
+    assert!(met > 500, "{met} rays meet the tree");
+    assert!(
+        apart as f64 <= 0.02 * drawn as f64,
+        "rays and raster differ in {apart} pixels where the raster draws {drawn}"
+    );
+    // Every part holds the standing pose, so the tree costs the PTLAS nothing more.
+    for _ in 0..2 {
+        shown();
+    }
+    // An empty frame takes in the completed one's figures.
+    let f = w.scenes.begin_frame(&FrameDesc {
+        time: time(last),
+        scenes: &[],
+        low_latency: None,
+    });
+    wait(f.unwrap().end(&[]).unwrap());
+    let rt = w.scenes.stats().rt;
+    assert_eq!((rt.writes, rt.rebuilt, rt.deferred), (0, 0, 0));
     assert_clean();
 }
 
