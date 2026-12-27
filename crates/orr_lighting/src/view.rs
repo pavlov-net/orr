@@ -109,7 +109,7 @@ pub struct ViewLighting {
     /// interior, and where none of those cells holds light yet, which it then adds to them unless
     /// light may reach it through the surfaces of solid glass. A glossy reflection narrower than
     /// the cell goes on too, more often the smoother the surface it left and the nearer what it
-    /// meets: always from a mirror, and from roughness 0.5 up only within the cell's diagonal.
+    /// meets: always from a mirror, and from roughness 0.5 up only within three of the cell's edges.
     ///
     /// The full paths fill the cache in place of the update paths: each adds the light it gathers
     /// to the cells of its first four opaque surfaces and the two cells above each, and ends in

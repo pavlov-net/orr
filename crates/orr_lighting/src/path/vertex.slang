@@ -1341,10 +1341,11 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     if (alive && cache && !first && !LAYER && (!UNIFORM_REORDER || input.y != PAYLOAD_MISSED))
     {
         CacheCell cell = cache_cell(r.cache, r.scene, g.position, cache_normal(g), u_cell, true);
-        // A cell holds its voxel's mean light, which a ray shorter than the voxel's diagonal can
+        // A cell holds its voxel's mean light, which a ray no longer than a few of its edges can
         // end short of: the near part of a voxel sees a corner's occlusion or a contact shadow the
-        // mean leaves out, whatever surface the ray meets, so such a path goes on. The last
-        // bounce ends in the cache regardless, since no ray past it finds the light another way.
+        // mean leaves out, whatever surface the ray meets, so such a path goes on, as it does from a
+        // cell of too few samples. The last bounce ends in the cache regardless, since no ray past
+        // it finds the light another way.
         bool last = opaque == r.max_bounces + 2;
         bool apart = t > CACHE_MIN_RAY_CELLS * cell.size;
         // Whether the path goes on where those of its block's other pixels, which feed no cell, end.
@@ -1368,11 +1369,8 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
                 alone = !ends && walks_for_block(r);
             }
         }
-        // The larger cells above it stand in for an unsettled one only where the ray is longer than
-        // their diagonal too.
-        float reach = last ? CACHE_ANY_EDGE : t / CACHE_MIN_RAY_CELLS;
         float3 cached;
-        if ((ends || alone) && cache_lookup(r.cache, r.scene, cell, g.position, cache_normal(g), reach, fed, rng, cached))
+        if ((ends || alone) && cache_lookup(r.cache, r.scene, cell, g.position, cache_normal(g), last, fed, rng, cached))
         {
             if (alone)
                 walk_alone(r, slot);

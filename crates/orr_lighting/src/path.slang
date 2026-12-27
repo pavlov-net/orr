@@ -93,7 +93,7 @@ static const uint DIELECTRIC_LINKED_MEDIUM = 1 << 4;
 // cell holds premultiplied light (`sparse_end`).
 [Host] public static const uint CACHE_SPARSE = 1 << 1;
 // Under sparse paths, the roughness from which a bounce ray that left a specular lobe ends early
-// wherever its cell holds light, once it is longer than the cell's diagonal. A smoother lobe's ray,
+// wherever its cell holds light, once it is longer than CACHE_MIN_RAY_CELLS cells. A smoother lobe's ray,
 // where its footprint is narrower than the cell, goes on more often the smoother the lobe, at a
 // mirror always: ORCA gives such pixels full paths by the same ramp.
 public static const float SPARSE_ROUGHNESS = 0.5;
@@ -1223,7 +1223,7 @@ public float3 interior_ambient(PathRoot r, float3 p, float3 dir, inout Sampler r
     {
         CacheCell cell = cache_cell(r.cache, r.scene, p, k == 0 ? dir : -dir, rng.next4().xyz, true);
         float3 cached;
-        if (cache_lookup(r.cache, r.scene, cell, p, k == 0 ? dir : -dir, CACHE_ANY_EDGE, uint3(0), rng, cached))
+        if (cache_lookup(r.cache, r.scene, cell, p, k == 0 ? dir : -dir, true, uint3(0), rng, cached))
             sum += cached;
     }
     return 0.5 * sum;
@@ -1259,7 +1259,7 @@ public Walk walk_interior(float3 from, float3 dir, InteriorMedium im, float ior,
 }
 
 // An update path: it resamples the cache from its second opaque vertex on, where its ray reached
-// past a voxel's diagonal as a view path's must, and adds to the cell of each of its first
+// past CACHE_MIN_RAY_CELLS voxels as a view path's must, and adds to the cell of each of its first
 // `UPDATE_VERTICES` opaque vertices the light that vertex scattered, over its albedo.
 public struct CacheUpdate
 {
@@ -1559,7 +1559,7 @@ public void first_vertex_view<S : ISurfaces>(PathRoot r, uint2 pixel, inout Samp
     {
         CacheCell cell = cache_cell(r.cache, r.scene, x1.surface.position, cache_normal(x1.surface), rng.next4().xyz, true);
         float3 cached;
-        bool found = cache_lookup(r.cache, r.scene, cell, x1.surface.position, cache_normal(x1.surface), CACHE_ANY_EDGE, uint3(0), rng, cached);
+        bool found = cache_lookup(r.cache, r.scene, cell, x1.surface.position, cache_normal(x1.surface), true, uint3(0), rng, cached);
         if (r.mode == PATH_CACHE)
         {
             LobeAlbedo albedo = shades_hair(x1.surface) ? strand_bsdf(r.scene, x1).albedo() : vertex_bsdf(x1, x1.surface.bsdf).albedo();
