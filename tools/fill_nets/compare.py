@@ -13,8 +13,6 @@ import os
 import pathlib
 import subprocess
 
-from filter import Design
-
 SCENES = {
     "sponza": ("sponza", ["--headless", "--extent", "EXTENT"], {}),
     "cornell": ("cornell-box", ["--headless"], {"ORR_REC_EXTENT": "EXTENT"}),
@@ -67,10 +65,10 @@ def main():
         program = programs[SCENES[scene][0]]
         rows = run(program, scene, out / scene, PLAIN, a.reference, a.extent, {})
         for name, path in nets.items():
-            told = Design(**json.loads((pathlib.Path(path) / "settings.json").read_text()))
+            told = json.loads((pathlib.Path(path) / "settings.json").read_text())
             sizes = {"tuned": [(32, 2)], "net": [(32, 2), (64, 2), (64, 3)], "block": [(64, 2), (128, 2), (128, 3)]}
-            assert (told.width, told.layers) in sizes.get(told.kind, []) and (told.reach, told.side) == (1, 2), f"orr has no kernel for {name}"
-            fill = TAUGHT + LIMIT * told.limit + EVEN * told.even
+            assert (told["width"], told["layers"]) in sizes.get(told["kind"], []) and (told["reach"], told["side"]) == (1, 2), f"orr has no kernel for {name}"
+            fill = TAUGHT + LIMIT * told["limit"] + EVEN * told["even"]
             rows += run(program, scene, out / f"{scene}-{name}", {name: f"{QUARTER}{fill}"}, a.reference, a.extent, {"ORR_FILL_NETS": str(pathlib.Path(path).absolute())})
         print(scene)
         for r in rows:
