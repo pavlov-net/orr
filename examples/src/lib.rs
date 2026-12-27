@@ -14,11 +14,11 @@ use std::time::{Duration, Instant};
 use orr::gpu::{
     AddressMode, Allocation, Device, DeviceDesc, Filter, MemoryKind, QueueRequest, SamplerDesc,
 };
-use orr::output::Screenshot;
 #[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
 use orr::output::dlss::DlssSdk;
 #[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
 use orr::output::dlss::Uuid;
+use orr::output::{Reconstruction, Screenshot, UpscaleMode, UpscaleQuality};
 use orr::pack::{Archive, AssetId, Class, Entry};
 use orr::scene::{DomeGpu, FrameTime, Lens, LoadState, Loading, MountId, PackSource, WindBend};
 use orr::{FrameDesc, Renderer};
@@ -38,6 +38,7 @@ pub mod overlay;
 pub mod perf;
 pub mod quality;
 pub mod scene;
+pub mod speedtree;
 pub mod sun_shade;
 pub mod town;
 pub mod vegetation;
@@ -69,6 +70,24 @@ pub mod terrain {
     /// orr's kernels with that ground and grass, `AtmosphereSky` and `AtmosphereMedium` linked.
     pub mod linked {
         include!(concat!(env!("OUT_DIR"), "/linked_terrain/orr_kernels.rs"));
+    }
+}
+
+/// [`terrain`]'s kernels over the nvidia-forest example's land (`nvidia-forest/land/`).
+pub mod forest {
+    /// The ground's kernels.
+    pub mod ground {
+        include!(concat!(env!("OUT_DIR"), "/forest_ground/orr_shaders.rs"));
+    }
+
+    /// The grass's.
+    pub mod grass {
+        include!(concat!(env!("OUT_DIR"), "/forest_grass/orr_shaders.rs"));
+    }
+
+    /// orr's kernels with that ground and grass, `AtmosphereSky` and `AtmosphereMedium` linked.
+    pub mod linked {
+        include!(concat!(env!("OUT_DIR"), "/linked_forest/orr_kernels.rs"));
     }
 }
 
@@ -353,6 +372,24 @@ impl Options {
     /// `--extent`'s value, or `default`.
     pub fn extent(&self, default: [u32; 2]) -> [u32; 2] {
         self.value("--extent").map_or(default, parse_extent)
+    }
+
+    /// `--reconstruction`'s value. Without it a window upscales at the size that suits its extent
+    /// and a headless run has none.
+    pub fn reconstruction(&self) -> Reconstruction {
+        let fixed = |mode| Reconstruction::Upscale(UpscaleQuality::Fixed(mode));
+        match self.value("--reconstruction") {
+            Some("off") => Reconstruction::Off,
+            Some("native") => Reconstruction::Dlaa,
+            Some("upscale") => Reconstruction::default(),
+            Some("quality") => fixed(UpscaleMode::Quality),
+            Some("performance") => fixed(UpscaleMode::Performance),
+            Some(other) => panic!(
+                "--reconstruction {other}: expected off, native, upscale, quality or performance"
+            ),
+            None if self.headless => Reconstruction::Off,
+            None => Reconstruction::default(),
+        }
     }
 
     /// `out`, or `<name>.png` beside the executable.

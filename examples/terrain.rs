@@ -27,7 +27,7 @@ use orr::lighting::{ReferenceSettings, SceneLightingSettings, ViewLighting};
 use orr::math::{DVec3, Mat4, UVec2, Vec3};
 use orr::output::{
     AccumulatedImage, Accumulator, Display, DisplayRequest, Exposure, HookPass, Reconstruction,
-    ScreenshotRequest, UpscaleMode, UpscaleQuality, ViewOutput,
+    ScreenshotRequest, ViewOutput,
 };
 use orr::pack::material::{Material, TextureBinding, slot};
 use orr::pack::{AssetId, Target};
@@ -44,7 +44,7 @@ use orr_cook::{
 use orr_examples::fetch::{TempDir, download_all};
 use orr_examples::fly::{Camera, note_view};
 use orr_examples::mesh::MeshBuilder;
-use orr_examples::perf::{pass_times, percentile};
+use orr_examples::perf::{frame_to_frame_ms, pass_times, percentile};
 use orr_examples::scene::direction;
 use orr_examples::shaders::altitude;
 use orr_examples::shaders::types::Mountains;
@@ -339,19 +339,10 @@ fn run(options: &Options) -> Option<Capture> {
     } else {
         [2560, 1440]
     });
-    let reconstruction = match options.value("--reconstruction") {
-        Some("off") => Reconstruction::Off,
-        Some("native") => Reconstruction::Dlaa,
-        Some("upscale") => Reconstruction::default(),
-        Some("quality") => Reconstruction::Upscale(UpscaleQuality::Fixed(UpscaleMode::Quality)),
-        Some("performance") => {
-            Reconstruction::Upscale(UpscaleQuality::Fixed(UpscaleMode::Performance))
-        }
-        Some(other) => panic!(
-            "--reconstruction {other}: expected off, native, upscale, quality or performance"
-        ),
-        None if options.headless || reference => Reconstruction::Off,
-        None => Reconstruction::default(),
+    let reconstruction = if reference && options.value("--reconstruction").is_none() {
+        Reconstruction::Off
+    } else {
+        options.reconstruction()
     };
     let ev100 = options
         .value("--ev100")
@@ -692,24 +683,7 @@ fn run(options: &Options) -> Option<Capture> {
     if options.has("--timings") {
         // The first frames fill caches and bring the GPU up to speed.
         let settled = &timed[timed.len() / 2..];
-        // Passes on different queues overlap, so what a frame takes is from one's end to the next's.
-        let mut ends: Vec<(u64, Instant)> = settled
-            .iter()
-            .filter_map(|f| {
-                let last = f
-                    .gpu
-                    .iter()
-                    .filter_map(|p| p.cpu)
-                    .map(|(_, end)| end)
-                    .max()?;
-                Some((f.frame, last))
-            })
-            .collect();
-        ends.dedup_by_key(|(frame, _)| *frame);
-        let apart: Vec<f64> = ends
-            .windows(2)
-            .map(|w| (w[1].1 - w[0].1).as_secs_f64() * 1e3 / (w[1].0 - w[0].0) as f64)
-            .collect();
+        let apart = frame_to_frame_ms(settled.iter());
         println!("{:32} {:.3} ms", "frame to frame", percentile(&apart, 0.5));
         for (name, ms) in pass_times(settled.iter()) {
             println!("{name:32} {:.3} ms", percentile(&ms, 0.5));

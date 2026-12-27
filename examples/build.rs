@@ -1,13 +1,19 @@
 //! Compiles the examples' kernels against orr's shader roots, with orr's Slang structs mapped to
 //! the Rust types orr publishes, orr_terrain's grass over the examples' ground (`grass/`) and its
-//! grass and ground over the terrain example's land (`terrain/`), and orr's kernels three times: with
-//! the planet's sky and medium linked, and with the grass and either ground beside them.
+//! grass and ground over the lands of the terrain example (`terrain/`) and of the nvidia-forest one
+//! (`nvidia-forest/land/`), and orr's kernels four times: with the planet's sky and medium linked,
+//! and with the grass and each of the three grounds beside them.
 
 use orr_shaders::build::{Build, Error, LinkPoint};
 
 fn main() {
     build().unwrap_or_else(|e| panic!("{e}"));
 }
+
+/// The folder of the terrain example's land.
+const TERRAIN_LAND: &str = "terrain";
+/// The folder of the nvidia-forest example's.
+const FOREST_LAND: &str = "nvidia-forest/land";
 
 fn build() -> Result<(), Error> {
     Build::new()
@@ -18,11 +24,13 @@ fn build() -> Result<(), Error> {
         .kernels_of("orr_terrain.grass")
         .out_dir("grass")
         .compile()?;
-    for (kernels, out) in [
-        ("orr_terrain.ground", "terrain_ground"),
-        ("orr_terrain.grass", "terrain_grass"),
+    for (land, kernels, out) in [
+        (TERRAIN_LAND, "orr_terrain.ground", "terrain_ground"),
+        (TERRAIN_LAND, "orr_terrain.grass", "terrain_grass"),
+        (FOREST_LAND, "orr_terrain.ground", "forest_ground"),
+        (FOREST_LAND, "orr_terrain.grass", "forest_grass"),
     ] {
-        on_mountains(Build::new())
+        on_land(Build::new(), land)
             .kernels_of(kernels)
             .out_dir(out)
             .compile()?;
@@ -37,9 +45,14 @@ fn build() -> Result<(), Error> {
         )
         .out_dir("linked_grass")
         .compile()?;
-    with_ground(with_grass(on_mountains(with_sky())))
-        .out_dir("linked_terrain")
-        .compile()?;
+    for (land, out) in [
+        (TERRAIN_LAND, "linked_terrain"),
+        (FOREST_LAND, "linked_forest"),
+    ] {
+        with_ground(with_grass(on_land(with_sky(), land)))
+            .out_dir(out)
+            .compile()?;
+    }
     Ok(())
 }
 
@@ -51,12 +64,13 @@ fn on_meadow(build: Build) -> Build {
         .include_as("orr_examples", "shaders")
 }
 
-/// `build` with orr_terrain's modules, over the terrain example's land and what grows on it.
-fn on_mountains(build: Build) -> Build {
+/// `build` with orr_terrain's modules, over the land in the folder `land` and what grows on it by
+/// the `site.slang` there.
+fn on_land(build: Build, land: &str) -> Build {
     build
         .dep("orr_terrain")
-        .include_as("orr_terrain_land", "terrain")
-        .include_as("orr_terrain_site", "terrain")
+        .include_as("orr_terrain_land", land)
+        .include_as("orr_terrain_site", land)
         .include_as("orr_examples", "shaders")
 }
 

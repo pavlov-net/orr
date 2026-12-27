@@ -982,6 +982,7 @@ fn copied_cubes() -> MeshInput {
                 .map(|k| DAffine3::from_translation(at(k).as_dvec3()))
                 .collect(),
         }),
+        ..Default::default()
     });
     m
 }
