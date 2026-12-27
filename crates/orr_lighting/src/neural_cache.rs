@@ -12,8 +12,8 @@ use orr_gpu::{
 use crate::scene::{FRAME_SLOTS, Ring, Roots, device_local};
 use crate::shaders::neural_cache::train;
 use crate::shaders::neural_tables::{
-    NEURAL_AT_1, NEURAL_AT_2, NEURAL_BOUNCE_COLUMNS, NEURAL_INPUTS, NEURAL_WEIGHTS, NEURAL_WIDTH,
-    TABLE_CELLS, TABLE_COLUMNS, TABLE_ROWS,
+    NEURAL_AT_1, NEURAL_AT_2, NEURAL_BOUNCE_COLUMNS, NEURAL_BOUNCE_ROWS, NEURAL_INPUTS,
+    NEURAL_WEIGHTS, NEURAL_WIDTH, TABLE_CELLS, TABLE_COLUMNS, TABLE_ROWS,
 };
 use crate::shaders::types::{NeuralCacheGpu, NeuralSample, NeuralState};
 use crate::{Error, KernelSet, pipeline};
@@ -195,7 +195,7 @@ impl NeuralCache {
             )?,
             bounces: device_local(
                 device,
-                u64::from(NEURAL_BOUNCE_COLUMNS).pow(2),
+                2 * u64::from(NEURAL_BOUNCE_COLUMNS * NEURAL_BOUNCE_ROWS),
                 "neural cache bounces",
             )?,
             readback: device.gpu_malloc(

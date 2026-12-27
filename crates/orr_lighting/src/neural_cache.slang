@@ -272,8 +272,8 @@ void table_add(NeuralCacheGpu* c, uint2 pixel, float3 gathered)
     {
         float* cell = (float*)(c.table + cells[l]);
         float4 v = c.table[cells[l]];
-        // A full cell loses half of what it holds.
-        float4 more = float4(light, 1.0) - (v.w >= TABLE_MOST ? 0.5 * v : float4(0.0));
+        // A full cell gives up one bounce's worth of its mean for each that comes in.
+        float4 more = float4(light, 1.0) - (v.w >= TABLE_MOST ? v / v.w : float4(0.0));
         atomic_add_f32(cell, more.x);
         atomic_add_f32(cell + 1, more.y);
         atomic_add_f32(cell + 2, more.z);
@@ -296,13 +296,11 @@ public float3 neural_incoming(WorldCacheGpu* cache, SceneRoot* s, float3 p, floa
     return neural_light(cache.neural, q);
 }
 
-// Whether `pixel`'s bounce is its block's to train on, and the block's word.
-bool neural_bounce_block(uint2 pixel, uint frame, out uint at)
+// `pixel`'s word in `NeuralCacheGpu.bounces`; false for none.
+bool neural_bounce_word(uint2 pixel, out uint at)
 {
-    uint2 block = pixel / NEURAL_BOUNCE_BLOCK;
-    at = block.y * NEURAL_BOUNCE_COLUMNS + block.x;
-    uint h = pcg3d(uint3(block, frame)).x;
-    return all(pixel % NEURAL_BOUNCE_BLOCK == uint2(h >> 30, (h >> 28) & 3)) && block.x < NEURAL_BOUNCE_COLUMNS && at < NEURAL_BOUNCE_GUIDES;
+    at = pixel.y * NEURAL_BOUNCE_COLUMNS + pixel.x;
+    return pixel.x < NEURAL_BOUNCE_COLUMNS && pixel.y < NEURAL_BOUNCE_ROWS;
 }
 
 // Leaves a view's first vertex for training, whose diffuse lobe's ray goes on toward `wi` at
@@ -320,7 +318,7 @@ public void neural_bounce_start(WorldCacheGpu* cache, SceneRoot* s, uint2 pixel,
         store_coherent(table_start(c, pixel) + 1, uint4(pack_half2x16(past.xy), pack_half2x16(float2(past.z, 0.0)), 1, 0));
     }
     uint at;
-    if ((c.mode & (NEURAL_BOUNCE | NEURAL_GUIDE)) == 0 || !neural_bounce_block(pixel, frame, at))
+    if ((c.mode & (NEURAL_BOUNCE | NEURAL_GUIDE)) == 0 || !neural_bounce_word(pixel, at))
         return;
     uint n = oct_encode_snorm16(normal);
     uint white = pack_rgb9e5(float3(1.0));
@@ -355,12 +353,12 @@ void neural_bounce_teach(WorldCacheGpu* cache, uint at, float3 gathered)
 }
 
 // `pixel`'s path ended with `gathered` past its first vertex's own light.
-public void neural_bounce_end(WorldCacheGpu* cache, uint2 pixel, uint frame, float3 gathered)
+public void neural_bounce_end(WorldCacheGpu* cache, uint2 pixel, float3 gathered)
 {
     if ((cache.neural.mode & NEURAL_TABLE) != 0 && pixel.x < TABLE_COLUMNS && pixel.y < TABLE_ROWS)
         table_add(cache.neural, pixel, gathered);
     uint at;
-    if (!neural_bounce_block(pixel, frame, at))
+    if (!neural_bounce_word(pixel, at))
         return;
     if ((cache.neural.mode & NEURAL_BOUNCE) != 0)
         neural_bounce_teach(cache, at, gathered);
