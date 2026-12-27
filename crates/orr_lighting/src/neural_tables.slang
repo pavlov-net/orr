@@ -167,4 +167,10 @@ public struct NeuralCacheGpu
     float fix_most;              // samples it remembers
     float gloss;                 // the least roughness of the reflections NEURAL_GLOSS takes
     float gloss_share;           // of their rays that are traced
+    // A bounce's deviation from the mean, times the deviations by which a wide voxel's light of late
+    // must differ from its mean before lookups follow it; 0 to never.
+    float drift;
+    float drift_frames;          // until a bounce counts half in the light of late
+    uint frame;
+    float step;                  // what the light of a bounce is multiplied by, to try the lights changing
 }

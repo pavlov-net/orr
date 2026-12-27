@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use orr_gpu::{
     Allocation, CommandList, ComputePipeline, Device, GpuPtr, Hazards, MemoryKind, Stages,
@@ -22,6 +23,10 @@ use crate::{Error, KernelSet, pipeline};
 /// Settings that replace the environment's, by the names there without `ORR_NRC_` in lower case, and
 /// how many times they changed.
 static ASKED: Mutex<(BTreeMap<String, String>, u64)> = Mutex::new((BTreeMap::new(), 0));
+
+/// Percent that the light the bounce table learns is multiplied by: what it holds when this returns to
+/// 100 is as if the lights had just changed.
+pub static STEP_TRIAL: AtomicU32 = AtomicU32::new(100);
 
 /// Makes the next frame's cache anew by `asked`, whose key `mode` is `ORR_NRC`.
 pub fn ask(asked: BTreeMap<String, String>) {
@@ -50,6 +55,10 @@ struct Settings {
     fix_most: f32,
     gloss: f32,
     gloss_share: f32,
+    /// How far a wide voxel's light of late must be from its mean for lookups to follow it, and how
+    /// many frames \"of late\" is.
+    drift: f32,
+    drift_frames: f32,
     steps: u32,
     batch: u32,
     rate: f32,
@@ -163,6 +172,8 @@ impl NeuralCache {
             fix_most: var("ORR_NRC_FMOST", 256.0),
             gloss: var("ORR_NRC_GLOSS", 0.5),
             gloss_share: var("ORR_NRC_GSHARE", 0.1),
+            drift: var("ORR_NRC_DRIFT", 6.0),
+            drift_frames: var("ORR_NRC_DFRAMES", 8.0),
             steps: var("ORR_NRC_STEPS", 4),
             batch: var("ORR_NRC_BATCH", 16384),
             rate: var("ORR_NRC_RATE", 1e-2),
@@ -278,6 +289,10 @@ impl NeuralCache {
                 fix_most: s.fix_most,
                 gloss: s.gloss,
                 gloss_share: s.gloss_share,
+                drift: s.drift,
+                drift_frames: s.drift_frames,
+                frame: frame as u32,
+                step: STEP_TRIAL.load(Ordering::Relaxed) as f32 / 100.0,
             },
         );
         let state = self.learner.state();
