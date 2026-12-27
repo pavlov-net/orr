@@ -446,6 +446,7 @@ public Blade field_blade(Field* f, uint tile, uint index)
 public void blade_cover(Field* f, inout Blade b)
 {
     Cover cover = Site.cover(f.site, b.root.xz);
+    b.root.y += cover.above;
     b.height *= cover.height;
     b.stand = cover.density;
     b.palette = palette_pick(cover.palette, b.seed + 6, f.palette_count);

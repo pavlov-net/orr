@@ -18,7 +18,7 @@ public struct Lifted : IDisplacement
 
     override static DisplacedPoint displaced_point(DisplacementInput i)
     {
-        return { displace(i), float3(0.6, 0.8, 0.0) };
+        return { displace(i), float3(0.6, 0.8, 0.0), uint4(0) };
     }
 
     override static bool displaced_sphere(SegmentInput i, inout float3 center, inout float radius)

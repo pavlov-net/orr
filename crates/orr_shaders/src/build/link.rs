@@ -99,6 +99,14 @@ const SURFACE: Switch = Switch {
             forward: true,
         },
         Method {
+            decl: "void pick(inout SurfaceInput i, inout float4 own, bool report)",
+            name: "pick",
+            args: "i, own, report",
+            optional: true,
+            declares: surface_declares::PICK,
+            forward: true,
+        },
+        Method {
             decl: "void adjust(SurfaceInput i, inout PlainSurface s, inout float depth_offset)",
             name: "adjust",
             args: "i, s, depth_offset",

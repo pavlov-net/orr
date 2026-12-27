@@ -77,7 +77,7 @@ pub struct RtStats {
     pub updates: u32,
     /// PTLAS partition translations written.
     pub translations: u32,
-    /// The clamp's unit: instances in partitions a write rebuilt, plus updates.
+    /// The clamp's unit: instances in the partitions a change may write to, plus updates.
     pub rebuilt: u32,
     /// Operations left for a later frame.
     pub deferred: u32,

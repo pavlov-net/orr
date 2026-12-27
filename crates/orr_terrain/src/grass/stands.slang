@@ -57,11 +57,10 @@ public float3 light_through(Field* f, float3 albedo)
     return f.translucency * albedo * sqrt(albedo / max(max_component(albedo), 1e-4));
 }
 
-// The stand that the field's candidates make where the ground lies at `at`, of normal `n`, drawn or
-// not. Blades stand upright on a slope, so fewer share a m^2 of it.
-public Stand stand_at(Field* f, float3 at, float3 n)
+// The stand that the field's candidates make where the ground lies at `at`, of normal `n`, and `cover`
+// grows, drawn or not. Blades stand upright on a slope, so fewer share a m^2 of it.
+Stand stand_at(Field* f, Cover cover, float3 at, float3 n)
 {
-    Cover cover = Site.cover(f.site, at.xz);
     if (cover.density <= 0.0)
         return Stand();
     float2 world = field_world(f, at.xz);
@@ -250,7 +249,7 @@ void wear(inout PlainSurface s, Field* f, Look o)
 public void wear_stand(inout PlainSurface s, Field* f, float3 at, float3 v)
 {
     float3 n = Site.normal(f.site, at.xz);
-    Stand stand = stand_at(f, at, n);
+    Stand stand = stand_at(f, Site.cover(f.site, at.xz), at, n);
     stand.depth *= 1.0 - traced_share(f, cast_distance(f, at.xz));
     stand.reflects = s.base_color;
     stand.through = light_through(f, s.base_color);
@@ -265,27 +264,55 @@ public void wear_stand(inout PlainSurface s, Field* f, float3 at, float3 v)
 /// the field draws and traces every blade, and where `f` is null, `s` stays as it is.
 public void cover_with_grass(Field* f, SurfaceInput i, inout PlainSurface s)
 {
+    Undrawn u;
+    if (undrawn_at(f, i, u))
+        cover_undrawn(f, u, Site.cover(f.site, u.at.xz), i, s);
+}
+
+/// As the one above, where `cover` is known to grow at the hit.
+public void cover_with_grass(Field* f, Cover cover, SurfaceInput i, inout PlainSurface s)
+{
+    Undrawn u;
+    if (undrawn_at(f, i, u))
+        cover_undrawn(f, u, cover, i, s);
+}
+
+// What a field leaves undrawn at a hit on its ground.
+struct Undrawn
+{
+    float3 at;    // the hit, in the field's space
+    float drawn;  // the share of the blades there that are drawn for the ray
+    float traced; // the share that rays meet
+}
+
+// Whether some of the blades at the hit `i` on the ground of `f` are not drawn or not traced.
+bool undrawn_at(Field* f, SurfaceInput i, out Undrawn u)
+{
+    u = Undrawn();
     if (f == nullptr)
-        return;
+        return false;
     GroupGpu* g = i.scene.groups + f.group;
-    float3 at = view_relative(i.cell, i.offset, g.anchor_cell, g.anchor_offset, uint(i.scene.origin_cell.w));
-    float traced = traced_share(f, cast_distance(f, at.xz));
+    u.at = view_relative(i.cell, i.offset, g.anchor_cell, g.anchor_offset, uint(i.scene.origin_cell.w));
+    u.traced = traced_share(f, cast_distance(f, u.at.xz));
     // Only the camera sees what the view's opaque hook draws.
     bool sees = i.context.kind == HIT_PRIMARY && i.view != nullptr && i.view.drawn != 0;
-    float drawn = sees ? band_drawn_share(field_bands(f), distance(field_eye(f), at)) : traced;
-    float3 n = i.geometric_normal;
+    u.drawn = sees ? band_drawn_share(field_bands(f), distance(field_eye(f), u.at)) : u.traced;
     // Nothing grows on the underside of an overhang.
-    if (min(drawn, traced) >= 1.0 || n.y <= 0.0)
-        return;
-    Stand stand = stand_at(f, at, n);
+    return min(u.drawn, u.traced) < 1.0 && i.geometric_normal.y > 0.0;
+}
+
+void cover_undrawn(Field* f, Undrawn u, Cover cover, SurfaceInput i, inout PlainSurface s)
+{
+    float3 n = i.geometric_normal;
+    Stand stand = stand_at(f, cover, u.at, n);
     if (stand.depth <= 0.0)
         return;
     float3 v = -i.view_direction;
     float cos_v = max(dot(n, v), LEAST_COS);
-    float hides = 1.0 - exp(-stand.depth * (1.0 - drawn) / cos_v);
-    stand.depth *= 1.0 - traced;
+    float hides = 1.0 - exp(-stand.depth * (1.0 - u.drawn) / cos_v);
+    stand.depth *= 1.0 - u.traced;
     Look o = look_of(f, stand, s.base_color, n, v);
-    if (uniform_noise(field_world(f, at.xz) * SPOTS) < hides)
+    if (uniform_noise(field_world(f, u.at.xz) * SPOTS) < hides)
     {
         wear(s, f, o);
         return;

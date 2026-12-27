@@ -57,6 +57,12 @@ static const uint path_may2 = 0xffffffffu;
 [Host] public static const uint MAY2_HAIR = 1 << 12;
 /// A producer entry may be a field of Gaussian splats (`SceneWriter::set_splats`).
 [Host] public static const uint MAY2_SPLATS = 1 << 13;
+/// A material's linked surface may have its hits show other materials (MATERIAL_PICKS).
+[Host] public static const uint MAY2_PICKS = 1 << 14;
+/// Such a surface may show a material that emits.
+[Host] public static const uint MAY2_PICKED_LIGHT = 1 << 15;
+/// Such a surface may be solid glass, which keeps how it bends light.
+[Host] public static const uint MAY2_PICKING_GLASS = 1 << 16;
 /// The scene may hold a sphere, point or rect light that surfaces cast no shadow from
 /// (LIGHT_UNSHADOWED).
 [Host] public static const uint MAY2_UNSHADOWED_LIGHTS = 1 << 17;

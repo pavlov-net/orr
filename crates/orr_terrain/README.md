@@ -1,10 +1,14 @@
 # orr_terrain
 
-Grows grass on the ground of an orr app: blades that sway in the wind, thin out with distance, and
-follow your terrain's height and cover. It stores nothing per blade, so a field can reach as far as
-you can see.
+Shows the land of an orr app and grows grass on it.
 
-To use it, tell it about your ground in a small Slang file, and add it to orr's shaders from your
+- **Ground:** your heights under your own materials, from the stones at your feet to the mountains.
+  The GPU dices it as finely as the screen needs, cliffs break into ledges and blocks, and textures
+  never show where they repeat. Nothing is cooked, so land that changes shows at once.
+- **Grass:** blades that sway in the wind, thin out with distance, and follow your terrain's height
+  and cover. It stores nothing per blade, so a field can reach as far as you can see.
+
+To use either, tell it about your land in a small Slang file and add it to orr's shaders from your
 `build.rs` with `orr_shaders`.
 
 orr_terrain is part of [orr](https://orr.graphics/), a path-tracing renderer in Rust for Vulkan and
