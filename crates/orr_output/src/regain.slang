@@ -29,9 +29,11 @@ struct Root
     float change;              // stops a tile's light changes by before it forgets; below 0 only darker counts
     float pixel;               // the most a traced pixel counts, in the denoised light around it; 0 for no limit
     float frame;               // the most a frame's ratio counts in a range; 0 for no limit
+    uint block;                // pixels per side of what `soften` averages; 0 to take each pixel's own range
+    float2* fresh;             // this frame's sums
+    float* soft;               // the denoised luminance averaged per block, rows of a whole number of tiles
     TextureIndex transparency; // the premultiplied layer the denoiser drew over its result, or NONE
     uint _pad0;
-    uint _pad1;
 }
 ORR_ROOT(Root);
 
@@ -71,6 +73,45 @@ float denoised_luminance(float2 uv)
     return max(luminance_rec2020(root.denoised.get<Texture2D<float4>>().SampleLevel(root.linear.get(), uv, 0.0).rgb), 0.0);
 }
 
+uint soft_columns()
+{
+    return root.columns * root.tile / root.block;
+}
+
+// The denoised luminance around `pixel` of the traced image, by which its range is chosen. Among
+// leaves a pixel's own luminance says more about where the ray went than about how much light the
+// denoiser takes: dark gaps would be filled with the light of the leaves beside them.
+float soft_luminance(float2 pixel)
+{
+    float2 at = pixel / float(root.block) - 0.5;
+    float2 base = floor(at);
+    float2 f = at - base;
+    int2 last = int2((root.sizes.xy + root.block - 1) / root.block) - 1;
+    uint2 a = uint2(clamp(int2(base), int2(0), last));
+    uint2 b = uint2(clamp(int2(base) + 1, int2(0), last));
+    uint c = soft_columns();
+    return lerp(lerp(root.soft[a.y * c + a.x], root.soft[a.y * c + b.x], f.x), lerp(root.soft[b.y * c + a.x], root.soft[b.y * c + b.x], f.x), f.y);
+}
+
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void soften(uint3 id: SV_DispatchThreadID)
+{
+    uint2 first = id.xy * root.block;
+    if (any(first >= root.sizes.xy))
+        return;
+    float sum = 0.0;
+    for (uint y = 0; y < root.block; y++)
+    {
+        for (uint x = 0; x < root.block; x++)
+        {
+            float b = denoised_luminance((float2(first + uint2(x, y)) + 0.5) / float2(root.sizes.xy));
+            sum += isfinite(b) ? b : 0.0;
+        }
+    }
+    root.soft[id.y * soft_columns() + id.x] = sum / float(root.block * root.block);
+}
+
 [shader("compute")]
 [numthreads(4, 4, 1)]
 void gather(uint3 id: SV_DispatchThreadID)
@@ -98,7 +139,8 @@ void gather(uint3 id: SV_DispatchThreadID)
             float a = luminance_rec2020(color);
             float2 uv = (float2(x, y) + 0.5) * texel;
             float b = denoised_luminance(uv);
-            float around = 0.2 * (b + denoised_luminance(uv + float2(2.0, 1.0) * texel) + denoised_luminance(uv + float2(-1.0, 2.0) * texel) +
+            float around = root.block > 0 ? soft_luminance(float2(x, y) + 0.5) :
+                           0.2 * (b + denoised_luminance(uv + float2(2.0, 1.0) * texel) + denoised_luminance(uv + float2(-1.0, 2.0) * texel) +
                                   denoised_luminance(uv + float2(-2.0, -1.0) * texel) + denoised_luminance(uv + float2(1.0, -2.0) * texel));
             // Either image can hold what overflowed a half, and the sums would keep it for good.
             if (!isfinite(a + around))
@@ -107,19 +149,47 @@ void gather(uint3 id: SV_DispatchThreadID)
             if (root.pixel > 0.0)
                 pair.x = min(pair.x, root.pixel);
             level += float2(log2(max(a, exp2(LEAST))), 1.0);
-            float range = range_of(b);
+            float range = range_of(root.block > 0 ? around : b);
             uint low = uint(range);
             float f = range - float(low);
             sums[low] += pair * (1.0 - f);
             sums[low + 1] += pair * f;
         }
     }
-    uint2 center = min((first + end) / 2, root.sizes.xy - 1);
+    uint slot = (id.y * root.columns + id.x) * SLOTS;
+    for (uint k = 0; k < RANGES; k++)
+    {
+        if (root.frame > 0.0)
+            sums[k].x = min(sums[k].x, root.frame * sums[k].y);
+        root.fresh[slot + k] = sums[k];
+    }
+    root.fresh[slot + RANGES] = level;
+}
+
+// Adds this frame's sums to what the tiles hold.
+[shader("compute")]
+[numthreads(4, 4, 1)]
+void remember(uint3 id: SV_DispatchThreadID)
+{
+    if (id.x >= root.columns || id.y >= root.rows)
+        return;
+    float2 texel = 1.0 / float2(root.sizes.xy);
+    uint2 center = min(id.xy * root.tile + root.tile / 2, root.sizes.xy - 1);
     float2 previous = (float2(center) + 0.5) * texel + root.motion.get<Texture2D<float2>>().Load(int3(center, 0));
     bool held = root.reset == 0 && all(previous >= 0.0) && all(previous < 1.0);
     float keep = 1.0 - 1.0 / max(root.frames, 1.0);
     float2 at = previous * float2(root.sizes.xy) / float(root.tile);
-    float2 before = held ? tiles_at(root.before, at, RANGES) : float2(0.0);
+    // The level of light of the tiles around it too, since that of one tile changes by chance.
+    float2 level = float2(0.0);
+    float2 before = float2(0.0);
+    for (int y = -1; y <= 1; y++)
+    {
+        for (int x = -1; x <= 1; x++)
+        {
+            level += tile_at(root.fresh, int2(id.xy) + int2(x, y), RANGES);
+            before += held ? tiles_at(root.before, at + float2(x, y), RANGES) : float2(0.0);
+        }
+    }
     if (root.change != 0.0 && before.y > 0.0 && level.y > 0.0)
     {
         // What the tile learned under other light is wrong now, and most so right after the change.
@@ -127,13 +197,10 @@ void gather(uint3 id: SV_DispatchThreadID)
         float change = root.change > 0.0 ? abs(darker) : darker;
         keep *= saturate(2.0 - change / abs(root.change));
     }
-    root.after[(id.y * root.columns + id.x) * SLOTS + RANGES] = level + keep * before;
-    for (uint k = 0; k < RANGES; k++)
+    for (uint k = 0; k < SLOTS; k++)
     {
         float2 old = held ? tiles_at(root.before, at, k) : float2(0.0);
-        if (root.frame > 0.0)
-            sums[k].x = min(sums[k].x, root.frame * sums[k].y);
-        root.after[(id.y * root.columns + id.x) * SLOTS + k] = sums[k] + keep * old;
+        root.after[(id.y * root.columns + id.x) * SLOTS + k] = tile_at(root.fresh, int2(id.xy), k) + keep * old;
     }
 }
 
@@ -165,7 +232,7 @@ void apply(uint3 id: SV_DispatchThreadID)
     RWTexture2D<float4> image = root.image.get();
     float4 c = image[id.xy];
     float2 at = (float2(id.xy) + 0.5) / float2(root.sizes.zw) * float2(root.sizes.xy) / float(root.tile);
-    float range = range_of(luminance_rec2020(c.rgb));
+    float range = range_of(root.block > 0 ? soft_luminance(at * float(root.tile)) : luminance_rec2020(c.rgb));
     uint low = uint(range);
     float f = range - float(low);
     float2 t = lerp(tiles_at(root.shown, at, low), tiles_at(root.shown, at, low + 1), f);
