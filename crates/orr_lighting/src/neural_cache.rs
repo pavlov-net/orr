@@ -13,6 +13,7 @@ use crate::scene::{FRAME_SLOTS, Ring, Roots, device_local};
 use crate::shaders::neural_cache::train;
 use crate::shaders::neural_tables::{
     NEURAL_AT_1, NEURAL_AT_2, NEURAL_BOUNCE_COLUMNS, NEURAL_INPUTS, NEURAL_WEIGHTS, NEURAL_WIDTH,
+    TABLE_CELLS, TABLE_COLUMNS, TABLE_ROWS,
 };
 use crate::shaders::types::{NeuralCacheGpu, NeuralSample, NeuralState};
 use crate::{Error, KernelSet, pipeline};
@@ -81,6 +82,8 @@ pub(crate) struct NeuralCache {
     stamps: Allocation<u32>,
     list: Allocation<u32>,
     bounces: Allocation<u32>,
+    table: Allocation<[f32; 4]>,
+    starts: Allocation<[u32; 4]>,
     readback: Allocation<f32>,
     roots: Ring<NeuralCacheGpu>,
     train_roots: Roots<train::Root, { FRAME_SLOTS * MAX_STEPS }>,
@@ -184,6 +187,12 @@ impl NeuralCache {
             trained_features: device_local(device, 4 * entries, "neural cache trained features")?,
             stamps: device_local(device, entries, "neural cache stamps")?,
             list: device_local(device, read, "neural cache read entries")?,
+            table: device_local(device, u64::from(TABLE_CELLS), "bounce table")?,
+            starts: device_local(
+                device,
+                2 * u64::from(TABLE_COLUMNS * TABLE_ROWS),
+                "bounce table starts",
+            )?,
             bounces: device_local(
                 device,
                 u64::from(NEURAL_BOUNCE_COLUMNS).pow(2),
@@ -233,7 +242,8 @@ impl NeuralCache {
                 matrices: self.fast.as_ref().map_or([0; 3], |(_, at)| *at),
                 guide: s.guide,
                 bounces: self.bounces.gpu(),
-                _pad1: 0,
+                table: self.table.gpu().cast(),
+                starts: self.starts.gpu().cast(),
             },
         );
         for step in 0..s.steps {
@@ -257,7 +267,7 @@ impl NeuralCache {
                 },
             );
         }
-        self.trains = clear || frame <= s.until;
+        self.trains = clear || frame <= s.until && s.mode != 64;
         cache
     }
 
