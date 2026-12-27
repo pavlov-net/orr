@@ -65,7 +65,8 @@ public static const uint SHADOW_MOST = 512;
 // traced, and the path ends in the table where it meets nothing nearer.
 public static const uint NEURAL_TABLE_FAR = 1 << 9;
 // The table keeps each voxel's key, mean and count together, and a bounce adds to two of the voxel
-// sizes: no NEURAL_TABLE_SPREAD or NEURAL_TABLE_FAR, and always NEURAL_TABLE_BLEND.
+// sizes: always NEURAL_TABLE_BLEND, and no NEURAL_TABLE_FAR. With NEURAL_TABLE_SPREAD the wider voxel
+// takes the place of the largest size.
 public static const uint NEURAL_TABLE_PACKED = 1 << 16;
 // Voxel sizes a table's point adds to, one twice the last.
 public static const uint TABLE_LEVELS = 4;
