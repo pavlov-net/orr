@@ -351,7 +351,7 @@ fn emit_spec(out: &mut String, spec: &[SpecConstant]) {
 }
 
 /// `c`'s value as a literal of its Rust type: the bits of its width.
-fn const_value(c: &HostConst) -> String {
+pub(super) fn const_value(c: &HostConst) -> String {
     let v = c.value;
     match c.scalar {
         Scalar::I8 => (v as i8).to_string(),
@@ -362,8 +362,9 @@ fn const_value(c: &HostConst) -> String {
         Scalar::U32 => (v as u32).to_string(),
         Scalar::I64 => v.to_string(),
         Scalar::U64 => (v as u64).to_string(),
-        Scalar::Bool | Scalar::F16 | Scalar::F32 | Scalar::F64 => {
-            unreachable!("a [Host] constant is an integer")
+        Scalar::F32 => format!("{:?}", f32::from_bits(v as u32)),
+        Scalar::Bool | Scalar::F16 | Scalar::F64 => {
+            unreachable!("a [Host] constant is an integer or a float")
         }
     }
 }

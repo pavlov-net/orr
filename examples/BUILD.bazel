@@ -3,7 +3,7 @@ load("//bazel:orr.bzl", "orr_binary", "orr_crate", "orr_test")
 
 orr_crate(
     name = "examples",
-    srcs = ["grass/mod.rs"] + glob(["src/**/*.rs"]),
+    srcs = glob(["src/**/*.rs"]),
     all_crate_deps = all_crate_deps,
     build_srcs = ["build.rs"],
     compile_data = ["grades/cinematic.grade"],
@@ -14,6 +14,7 @@ orr_crate(
     slang_deps = [
         "orr",
         "orr_atmosphere",
+        "orr_terrain",
     ],
 )
 
