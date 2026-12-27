@@ -20,7 +20,7 @@ struct Root
     float max_temporal_samples;
     uint clear;                  // 1: empty every cell and start the light estimate over
     uint frame;                  // low bits of the frame index, which the rounding draws by
-    uint _pad1;
+    uint lights_changed;         // 1: a light changed lately, and cells keep little history
 }
 
 ORR_ROOT(Root);
@@ -123,11 +123,11 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
                 {
                     // The history a cell keeps follows its light's change before this frame,
                     // which its last resolve left in its flag (a rescale scales that change with
-                    // the light), and the falls of the global light, so a frame never sets its own
-                    // weight.
+                    // the light), the falls of the global light and the lights the scene set, so a
+                    // frame never sets its own weight.
                     if (responsive)
                         limit = CACHE_RESPONSIVE_SAMPLES;
-                    if (asfloat(c.counters[COUNT_FALL]) > LIGHT_CHANGE_SHARE)
+                    if (asfloat(c.counters[COUNT_FALL]) > LIGHT_CHANGE_SHARE || root.lights_changed != 0)
                         limit = CACHE_FALL_SAMPLES;
                     history = min(history, limit);
                     float moved = n / (history + n);

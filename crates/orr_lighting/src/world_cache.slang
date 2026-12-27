@@ -55,7 +55,7 @@ public static const float CACHE_STORE_SCALE = 1.0 / 256.0;
 static const float CACHE_FIREFLY_RATIO = 256.0;
 
 // Samples of history a responsive cell keeps, and the least any cell keeps but for a while after the
-// global light fell (`CACHE_FALL_SAMPLES`). A cell that holds as many has settled.
+// global light fell or a light changed (`CACHE_FALL_SAMPLES`). A cell that holds as many has settled.
 public static const float CACHE_RESPONSIVE_SAMPLES = 8.0;
 // How many cells above its own a sample also adds to (`cache_add_up`). They stand in for a cell that
 // has yet to settle (`cache_read_up`), as ORCA reads the smallest of its multi-scale voxels that
@@ -83,7 +83,9 @@ static const float LIGHT_CHANGE_NOISE = 1.25;
 // go. While the falls of late took more than LIGHT_CHANGE_SHARE of the light, cells keep
 // CACHE_FALL_SAMPLES of history, too few to settle, so paths that can go on past them do. A frame
 // keeps CACHE_FALL_KEEP of that share: a sunset's holds for about 60 frames after it, and the slow
-// fall of an afternoon's light never reaches it.
+// fall of an afternoon's light never reaches it. They keep as many for a while after a light the
+// scene holds changes (`LIGHTS_CHANGE_FRAMES`): its share of a cell's light is unknown, and a cell
+// sees the change late in its own samples, since the change also raises their noise.
 public static const float CACHE_FALL_SAMPLES = 0.5 * CACHE_RESPONSIVE_SAMPLES;
 public static const float CACHE_FALL_KEEP = 31.0 / 32.0;
 
