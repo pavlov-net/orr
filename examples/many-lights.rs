@@ -24,6 +24,7 @@ use orr::lighting::{LightReuse, SceneLightingSettings, ViewLighting};
 use orr::math::Vec3;
 use orr::math::camera::rh::view;
 use orr::output::{Display, DisplayRequest, ScreenshotRequest, ViewOutput};
+use orr::record::moment;
 use orr::scene::{FrameTime, Lens, Light, Projection, RendererDesc, TextureFilter};
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_examples::changes::{Movers, Path, named, scaled};
@@ -148,6 +149,8 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     let mut perf = Perf::default();
     let mut last: Option<(u64, TimelinePoint)> = None;
     let mut was = [None; 4];
+    let mut city = 1.0;
+    let mut said = std::collections::BTreeSet::new();
     for i in 0.. {
         if frames.is_some_and(|n| i >= n) {
             break;
@@ -219,6 +222,29 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
                     if let Some(level) = level {
                         w.set_light(*id, &scaled(light, level)).expect("a lamp");
                     }
+                }
+            }
+            // The farthest lamps, each on or off for four seconds or so.
+            if let Some(m) = moment().filter(|m| m.what == "city")
+                && (m.seconds > 0.0 || m.light != city)
+            {
+                city = if m.seconds > 0.0 { -1.0 } else { m.light };
+                let mut far: Vec<_> = (town.lights.iter())
+                    .filter_map(|(id, l)| Some((id, l, at(l)?)))
+                    .collect();
+                far.sort_by(|a, b| b.2.total_cmp(&a.2));
+                for (i, (id, light, distance)) in far.into_iter().take(60).enumerate() {
+                    let turn = m.seconds / 4.0 + (i as f64 * 0.618).fract();
+                    let on = (turn as u64 + i as u64).is_multiple_of(2);
+                    let level = if m.seconds > 0.0 {
+                        f32::from(on)
+                    } else {
+                        m.light
+                    };
+                    if said.insert(i) {
+                        log::info!("city lamp {i} at {distance:.0} m");
+                    }
+                    w.set_light(*id, &scaled(light, level)).expect("a lamp");
                 }
             }
             movers.update(&mut w);

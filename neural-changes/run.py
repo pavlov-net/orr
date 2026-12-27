@@ -51,10 +51,18 @@ S = {
     "allramp": PATHS + "," + FINAL + ",hint=16,hint_grow=50",
     "tableramp": PATHS + "," + TABLE + "," + FINAL + ",hint=16,hint_grow=50",
     "sparsefinal": "sparse=1,exp=128," + FINAL,
+    # The fix that takes no notice of flicker, and that takes none of lights that matter little where
+    # the camera is either.
+    "range": "hint=60,hint_gate=1",
+    "share": "hint=60,hint_gate=2",
+    "share0": "hint=60,hint_gate=2,rr=0",
+    "finalshare": FINAL + ",hint=60,hint_gate=2",
+    "allshare": PATHS + "," + FINAL + ",hint=60,hint_gate=2",
     "tablehint": PATHS + "," + TABLE + "," + FINAL + ",hint=60",
 }
 EACH = "main sparse bright final hint finalhint all allhint table tablehint photons search depth"
 SHORT = "main final hint finalhint all allhint table tablehint"
+HARD = "main hint range share final finalhint finalshare all allhint allshare main0 hint0 share0"
 MOVE = "main photons sparse search bright final hint finalhint all allhint table"
 
 LAKE = ["--script", "lakeside", "--script-frames", "100000000", "--ev100", "9"]
@@ -71,6 +79,10 @@ JOBS = {
     "lake-sun": ("bench", LAKE, {"ORR_REC_TIME": "2"}, "move:sun-moves", MOVE, 512),
     "lake-walk": ("bench", LAKE, {"ORR_REC_TIME": "2"}, "move:walk", MOVE, 512),
     "lake-step": ("bench", LAKE, {"ORR_REC_TIME": "2"}, "step:sun", SHORT, 1024),
+    "town-flame": ("many-lights", [], {}, "flame:flame+step:lamps", HARD, 1024),
+    "town-city": ("many-lights", [], {}, "city:city", HARD, 1024),
+    "torch-flame": ("night-scenes", ["--view", "torch"], {}, "flame:flame", HARD, 1024),
+    "torch-step": ("night-scenes", ["--view", "torch"], {"ORR_REC_LOW": "50"}, "step:flame", HARD, 1024),
     "town-switch": ("many-lights", [], {}, "switch:some", SHORT, 2048),
     "town-fade": ("many-lights", [], {}, "fade:lamps", SHORT, 2048),
     "town-blink": ("many-lights", [], {}, "blink:some", SHORT, 2048),
@@ -87,8 +99,12 @@ for name, (program, args, env, script, rows, frames) in JOBS.items():
     rows = [r for r in rows.split() if not a.rows or r in a.rows.split(",")]
     out = os.path.abspath(os.path.join(a.out, name))
     os.makedirs(a.refs, exist_ok=True)
-    kind, what = script.split(":")
-    light = what + {"switch": "-off", "move": ""}.get(kind, "-dim")
+    kind, what = script.split(":", 1)
+    keys = (60, 61, 120, 121, 180, 181) if kind == "move" else (0, 1, 2) if "+" in script else (0, 1)
+    light = what + {"switch": "-off", "move": "", "flame": "-half"}.get(kind, "-half" if "ORR_REC_LOW" in env else "-dim")
+    light = light.replace("+", "-").replace(":", "-")
+    if "--view" in args:
+        light = args[args.index("--view") + 1] + "-" + light
     env = {
         **env,
         "ORR_REC_SCRIPT": script,
@@ -107,7 +123,7 @@ for name, (program, args, env, script, rows, frames) in JOBS.items():
     runs = [("refs", ["still:" + a.extra])]
     runs += [(f"rows{k // most}", [f"{r}:{(S[r] + (extra if 'rr=' not in S[r] else '')).strip(',')}" for r in rows[k : k + most]]) for k in range(0, len(rows), most)]
     for part, settings in runs:
-        if part == "refs" and all(os.path.exists(env["ORR_REC_REF"] + f".{k}") for k in ((0, 1) if not script.startswith("move") else (60, 61, 120, 121, 180, 181))):
+        if part == "refs" and all(os.path.exists(env["ORR_REC_REF"] + f".{k}") for k in keys):
             continue
         env["ORR_REC"] = os.path.join(out, part)
         env["ORR_REC_VARIANTS"] = "|".join([f"ref:frames={a.ref_frames or frames}", *settings])

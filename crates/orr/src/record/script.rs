@@ -6,6 +6,8 @@
 //! - `fade`: they fall over 60 frames from frame 20 on, and return over 60 from 140 on.
 //! - `blink`: from frame 20 on they are at `ORR_REC_LOW` percent for every other 15 frames.
 //! - `flame`: from frame 20 on they flicker as a flame does, down to `ORR_REC_LOW` percent (50).
+//! - `city`: from frame 20 on each is on or off, for some seconds at a time that the program draws
+//!   by [`Moment::seconds`]. Their truth is half their light, so they had better be far away.
 //! - `move`: things move, and the lights stay.
 //!
 //! A second script of lights after a plus, such as `flame:torch+step:lamps`, changes others beside
@@ -63,6 +65,7 @@ enum Kind {
     Fade,
     Blink,
     Flame,
+    City,
     Move,
 }
 
@@ -145,6 +148,7 @@ impl Script {
                 "fade" => (Kind::Fade, what, dim),
                 "blink" => (Kind::Blink, what, dim),
                 "flame" => (Kind::Flame, what, low.unwrap_or(0.5)),
+                "city" => (Kind::City, what, 0.0),
                 "move" => (Kind::Move, what, 1.0),
                 _ => panic!("ORR_REC_SCRIPT={asked}"),
             }
@@ -220,6 +224,8 @@ impl Script {
             Kind::Blink => ((frame - DOWN) / BLINK % 2) as f32,
             Kind::Flame if frame < DOWN => 1.0,
             Kind::Flame => flame((frame - DOWN) as f32 / 60.0),
+            Kind::City if frame < DOWN => 1.0,
+            Kind::City => 0.5,
             Kind::Move => 1.0,
         }
     }
@@ -229,6 +235,7 @@ impl Script {
             light: self.low + (1.0 - self.low) * Self::level(self.kind, frame),
             seconds: match self.kind {
                 Kind::Move => f64::from(frame) / 60.0,
+                Kind::City => f64::from(frame.saturating_sub(DOWN)) / 60.0,
                 _ => 0.0,
             },
             what: self.what,
