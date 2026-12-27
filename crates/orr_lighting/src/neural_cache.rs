@@ -246,7 +246,7 @@ impl NeuralCache {
                 },
             );
         }
-        self.trains = clear || frame <= s.until && s.mode != 64;
+        self.trains = clear || frame <= s.until && s.mode & 63 != 0;
         cache
     }
 
