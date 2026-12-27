@@ -2670,8 +2670,9 @@ public void view_paths(PathRoot r)
         store_coherent(record, reinterpret<uint4>(lights));
     bool carried = false;
     uint rays = 0;
-    // A surface's path runs on the view's share of pixels; the sky shows in all.
-    bool everywhere = lens || depth == 0.0;
+    // A surface's path runs on the view's share of pixels; the sky shows in all, and layers do
+    // where the other pixels are filled, as their neighbors say little of what is behind them.
+    bool everywhere = lens || depth == 0.0 || layers && fills_pixels(r);
     bool runs = own && (companion || everywhere || runs_path(r, pixel));
     // The second path starts at the G-buffer's surface behind the pixel's layers. The layer memory
     // keeps its luminance, which the frosted-glass term blurs.
