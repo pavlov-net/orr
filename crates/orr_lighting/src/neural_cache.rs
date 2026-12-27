@@ -139,9 +139,12 @@ impl NeuralCache {
         let s = &self.settings;
         if s.report && frame % 32 == 0 {
             let r = &self.readback.as_slice().unwrap()[slot * STATS..][..STATS];
-            eprintln!(
+            log::info!(
                 "neural cache frame {frame}: offered {} trained on {} scale {:.4e} loss {:.4}",
-                r[0], r[1], r[2], r[3]
+                r[0],
+                r[1],
+                r[2],
+                r[3]
             );
         }
         let entries = 1u32 << s.entries_log2;

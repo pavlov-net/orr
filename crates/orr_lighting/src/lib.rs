@@ -92,6 +92,7 @@ mod environment;
 mod launch;
 mod local_lights;
 mod mask_sets;
+mod measure;
 mod media;
 mod neural_cache;
 pub mod openpbr;
@@ -142,6 +143,9 @@ pub mod path_may {
 pub use shaders::MODULES;
 
 /// Generated kernel modules and the Rust types of the crate's Slang structs.
+#[doc(hidden)]
+pub use measure::record_measure;
+
 mod shaders {
     include!(concat!(env!("OUT_DIR"), "/orr_shaders.rs"));
 }
