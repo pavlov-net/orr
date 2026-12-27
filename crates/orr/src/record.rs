@@ -138,6 +138,11 @@ struct Recorder {
     /// Frame ids whose image, and whose pass times, are to come.
     images: HashSet<u64>,
     timed: HashSet<u64>,
+    /// Frames whose passes overlap, as `frame_ms` counts them, and of each the time that any pass was
+    /// at work on the GPU and the time of the render thread.
+    overlapping: HashSet<u64>,
+    busy: Vec<f64>,
+    cpu: Vec<f64>,
     passes: BTreeMap<&'static str, Vec<f64>>,
     totals: Vec<f64>,
     /// When the frames that pace a setting began, and how long each took.
@@ -194,6 +199,9 @@ fn recorder() -> Option<std::sync::MutexGuard<'static, Recorder>> {
             lit: 0,
             images: HashSet::new(),
             timed: HashSet::new(),
+            overlapping: HashSet::new(),
+            busy: Vec::new(),
+            cpu: Vec::new(),
             passes: BTreeMap::new(),
             totals: Vec::new(),
             paced: None,
@@ -491,25 +499,22 @@ impl Recorder {
         let n = f64::from(images.count);
         let mean: Vec<[f64; 3]> = images.sum.iter().map(|s| s.map(|v| v / n)).collect();
         let name = self.variant().name.clone();
-        save(
-            &self.dir.join(format!("{}-{name}-mean.png", self.at)),
-            images.size,
-            &mean,
-            &mean,
-        );
-        let last: Vec<[f64; 3]> = images
-            .kept
-            .last()
-            .expect("a frame")
-            .iter()
-            .map(|p| p.map(f64::from))
-            .collect();
-        save(
-            &self.dir.join(format!("{}-{name}-frame.png", self.at)),
-            images.size,
-            &last,
-            &mean,
-        );
+        // A setting of no frames is only timed.
+        if let Some(last) = images.kept.last() {
+            save(
+                &self.dir.join(format!("{}-{name}-mean.png", self.at)),
+                images.size,
+                &mean,
+                &mean,
+            );
+            let last: Vec<[f64; 3]> = last.iter().map(|p| p.map(f64::from)).collect();
+            save(
+                &self.dir.join(format!("{}-{name}-frame.png", self.at)),
+                images.size,
+                &last,
+                &mean,
+            );
+        }
         let median = |v: &[f64]| {
             let mut v = v.to_vec();
             v.sort_by(f64::total_cmp);
@@ -540,18 +545,20 @@ impl Recorder {
             images.count,
         );
         let tail = format!(
-            ",\"photons\":[{},{},{}],{},\"detail\":{:.2?},\"frame_ms\":{:.3},\"gpu_ms\":{:.3},\"passes\":{{{}}}}}",
+            ",\"photons\":[{},{},{}],{},\"detail\":{:.2?},\"frame_ms\":{:.3},\"busy_ms\":{:.3},\"cpu_ms\":{:.3},\"gpu_ms\":{:.3},\"passes\":{{{}}}}}",
             median(&self.photons[0]),
             median(&self.photons[1]),
             median(&self.photons[2]),
             memory(device),
             self.detail,
             self.pace,
+            median(&self.busy),
+            median(&self.cpu),
             median(&self.totals),
             passes.join(",")
         );
         // Scored aside, so that the GPU goes on with the next setting.
-        let reference = self.reference.clone();
+        let reference = self.reference.clone().filter(|_| images.count > 0);
         if self.variant().reference() {
             let new = Reference {
                 size: images.size,
@@ -574,6 +581,8 @@ impl Recorder {
         }));
         self.passes.clear();
         self.totals.clear();
+        self.busy.clear();
+        self.cpu.clear();
         self.photons = Default::default();
         self.lit = 0;
         self.at += 1;
@@ -823,10 +832,32 @@ pub(crate) fn begin(
             r.passes.entry(name).or_default().push(ms);
         }
     }
+    if r.overlapping.remove(&stats.frame) {
+        r.busy.push(busy(stats));
+        let cpu: std::time::Duration = stats.cpu.iter().map(|(_, took)| *took).sum();
+        r.cpu.push(1e3 * cpu.as_secs_f64());
+    }
+    r.overlapping.retain(|&f| f > stats.frame);
     r.detail = [stats.detail.memory_scale, stats.detail.rt_scale];
     r.timed.retain(|&f| f > stats.frame);
     r.close(device);
     r.times()
+}
+
+/// Milliseconds that any pass of the frame was at work, passes that overlap counted once.
+fn busy(stats: &FrameStats) -> f64 {
+    let mut spans: Vec<_> = stats.gpu.iter().filter_map(|p| p.cpu).collect();
+    spans.sort();
+    let mut all = std::time::Duration::ZERO;
+    let mut until = None;
+    for (begin, end) in spans {
+        let from = until.map_or(begin, |u| begin.max(u));
+        if end > from {
+            all += end - from;
+            until = Some(end);
+        }
+    }
+    1e3 * all.as_secs_f64()
 }
 
 fn upscale(mode: UpscaleMode) -> Reconstruction {
@@ -894,8 +925,11 @@ pub(crate) fn rendered(history: ViewHistoryId, id: u64, exact: bool) {
     if r.times() {
         r.timed.insert(id);
     }
-    r.lit += 1;
     let timed = r.warm();
+    if (timed.saturating_sub(PACED)..timed).contains(&r.lit) {
+        r.overlapping.insert(id);
+    }
+    r.lit += 1;
     if r.lit + PACED == timed {
         r.paced = Some(std::time::Instant::now());
     } else if r.lit == timed {

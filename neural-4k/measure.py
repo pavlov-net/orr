@@ -17,6 +17,7 @@ p.add_argument("--max-gib", type=float, default=27)
 p.add_argument("--extra", default="", help="keys added to every setting")
 p.add_argument("--ref-frames", type=int, default=0)
 p.add_argument("--scored", type=int, default=2, help="settings scored at once, about 6 GB each at 4K")
+p.add_argument("--rounds", type=int, default=5, help="times over that a timing group goes through its settings")
 p.add_argument("--dry", action="store_true")
 a = p.parse_args()
 
@@ -46,6 +47,22 @@ S = {
     # A quarter of the pixels traced and the denoiser left to fill them.
     "quarter": "sparse=1,photons=25,exp=128,nrc=2097152,depth=8,pixels=0.25,fill=16,regain=1",
 }
+# ALL without one of its parts, and with one of the small savings set aside.
+ALL = S["ALL"]
+S |= {
+    "no-photons": ALL.replace("photons=25,", ""),
+    "no-sparse": ALL.replace("sparse=1,", "").replace("exp=128,", ""),
+    "no-search": ALL.replace("nrc=2097152,", ""),
+    "no-depth8": ALL.replace("depth=8,", ""),
+    "no-bright": ALL.replace(",regain=1", ""),
+    "roulette": f"{ALL},view_roulette=4",
+    "glass-roulette": f"{ALL},bounce_roulette=2",
+    "block8": f"{ALL},update_block=8",
+    "early": ALL.replace("exp=128", "exp=146"),
+    "eighth": ALL.replace("photons=25", "photons=12"),
+}
+# The ones with no visible cost at 1080p, together.
+S["small"] = f"{ALL},view_roulette=4,update_block=8"
 MOVE = "yaw=20,slide=5,frames=16"
 MODES = {"native": "dlaa", "qual": "quality", "bal": "balanced", "perf": "performance", "ultra": "ultra"}
 
@@ -62,7 +79,24 @@ def rows(mode, names, still=True, moving=True, stages=False):
     return out
 
 
+def timed(settings):
+    """The settings without images, round after round and every other round backwards, so that a drift
+    of the clocks falls on all of them alike."""
+    out = []
+    for i in range(a.rounds):
+        for name, keys in settings[:: -1 if i % 2 else 1]:
+            out.append((f"{name}@{i}", f"{keys.replace(',frames=16', '')},frames=0"))
+    return out
+
+
+PARTS = "no-photons no-sparse no-search no-depth8 no-bright"
+SMALL = "roulette glass-roulette block8 early eighth small"
 GROUPS = {
+    # Times alone, to a tenth of a millisecond. budget.py prints them.
+    "time": timed(rows("perf", "main ALL") + rows("perf", f"{PARTS} {SMALL} table", still=False)),
+    "sizes": timed([v for m in ("ultra", "bal", "qual", "native") for v in rows(m, "main ALL", still=False)]),
+    # Pictures of the small savings.
+    "small": rows("perf", f"ALL {SMALL} ALL2"),
     # Memory and time alone, at the size that takes most: run first.
     "probe": rows("native", "main ALL table", moving=False),
     "perf": rows("perf", "main photons sparse search depth8 bright ALL table net fill fillnet quarter main2 ALL2"),
@@ -80,7 +114,8 @@ chosen = GROUPS[a.group]
 if a.only:
     chosen = [r for r in chosen if any(o in r[0] for o in a.only.split(","))]
 extra = f",{a.extra}" if a.extra else ""
-variants = "|".join([f"ref:frames={a.ref_frames or frames}"] + [f"{n}:{k}{extra}" for n, k in chosen])
+timing = a.group in ("time", "sizes")
+variants = "|".join(([] if timing else [f"ref:frames={a.ref_frames or frames}"]) + [f"{n}:{k}{extra}" for n, k in chosen])
 out = os.path.abspath(os.path.join(a.out, f"{a.scene}-{a.extent}-{a.group}"))
 refs = os.path.abspath(a.refs)
 exe = os.path.join(a.bin, program + (".exe" if os.name == "nt" else ""))
@@ -98,6 +133,8 @@ env = {
     "ORR_REC_SCORED": str(a.scored),
     "ORR_REC_VARIANTS": variants,
 }
+if timing:
+    del env["ORR_REC_REF"]
 if a.dry:
     print(env, command)
     sys.exit()
@@ -146,7 +183,9 @@ if run.returncode != 0:
     with open(os.path.join(out, "log.txt"), errors="replace") as log:
         print("".join(log.readlines()[-15:]))
 path = os.path.join(out, "results.jsonl")
-if os.path.exists(path):
+if timing:
+    print(f"budget.py {a.out} prints the times")
+elif os.path.exists(path):
     print("variant | frame ms | sum of passes | bias % | tile bias % | tiles>5% % | noise | FLIP frame | FLIP mean | live MiB")
     for line in open(path):
         r = json.loads(line)
