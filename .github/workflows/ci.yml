@@ -202,6 +202,11 @@ jobs:
         runner: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest", "windows-2025", "xcode-27"]' || '["ubuntu-latest"]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
+    env:
+      # Each run checks all of orr's own crates, so what Cargo keeps for faster edits only takes room.
+      CARGO_INCREMENTAL: 0
+      # The build scripts then share the Slang modules they compile, and the cache below holds them.
+      ORR_KERNEL_STORE: ${{ github.workspace }}/target/kernels
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -209,12 +214,41 @@ jobs:
       - name: Install the Rust toolchain
         run: rustup toolchain install
       - uses: ./.github/actions/slang
+      # Builds of C code and procedural macros fit the runner's image, which Cargo doesn't look at.
+      - name: Read the image's name
+        if: runner.os == 'Linux'
+        id: image
+        run: echo "name=$ImageOS" >> "$GITHUB_OUTPUT"
+      # The dependencies main built, on Linux alone, since no pull request waits for the others. Main
+      # takes only an exact match: it would save what an older cache left too, and each would be larger.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: runner.os == 'Linux'
+        id: cache
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            target
+          key: cargo-${{ steps.image.outputs.name }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', '.cargo/config.toml', 'rust-toolchain.toml') }}
+          restore-keys: ${{ github.event_name == 'pull_request' && format('cargo-{0}-', steps.image.outputs.name) || '' }}
       - name: cargo check
         run: cargo check --locked --workspace --features orr_examples/jolt
+      # A file that one of orr's build scripts no longer writes would still be there in later runs.
+      - name: Drop what orr's own crates built
+        if: runner.os == 'Linux' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        run: cargo clean --workspace
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: runner.os == 'Linux' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
 
-  # Every run restores the newest cache under its key's prefix, so older ones only take room
-  # under the repository's cache limit, which then evicts what was used least recently. Caches
-  # pull requests saved age out on their own.
+  # Runs restore only the newest cache under a key's prefix, so older ones only take room under the
+  # repository's cache limit, which then evicts what was used least recently. Caches pull requests
+  # saved age out on their own.
   drop-caches:
     needs: [test, cargo]
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
@@ -229,6 +263,6 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           gh cache list --ref refs/heads/main --limit 1000 --json id,key,createdAt | jq -r '
-            map(select(.key | test("^downloads-")))
+            map(select(.key | test("^(cargo|downloads)-")))
             | group_by(.key | split("-")[:2])[] | sort_by(.createdAt) | .[:-1][].id' |
             while read -r id; do gh cache delete "$id"; done
