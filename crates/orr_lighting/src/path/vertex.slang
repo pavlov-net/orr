@@ -31,6 +31,8 @@ import orr_lighting.froxels;
 import orr_lighting.light_sampling;
 import orr_lighting.shadow;
 import orr_lighting.specialize;
+import orr_lighting.neural_cache;
+import orr_lighting.neural_tables;
 import orr_lighting.world_cache;
 import orr_lighting.path;
 import orr_lighting.path.common;
@@ -1351,6 +1353,10 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         if (!update && !was_diffuse)
             widest = min(widest, cone.x);
         bool apart = widest > cell.size;
+        bool takes = cache_takes(b);
+        // Whether the path ends in the neural cache's light rather than the world cache's.
+        bool neural = neural_answers(r.cache, update, takes, g.bsdf.specular_roughness);
+        takes = takes || neural;
         // Whether the path goes on where those of its block's other pixels, which feed no cell, end.
         bool alone = false;
         bool ends;
@@ -1359,21 +1365,37 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         {
             // An update path also skips the cell it last added to, whose light would feed on itself.
             fed = load_coherent(path_record(r, slot) + UPDATE_CELL_AT).xyz;
-            ends = scattered >= 2 && (last || (apart && cache_takes(b))) && !cache_key_over(cell.key, fed);
+            ends = scattered >= 2 && (last || (apart && takes)) && !cache_key_over(cell.key, fed);
         }
         else
         {
             // A cell holds its voxel's mean light, not how a walk spreads light below the surface: a
             // vertex that may walk goes on.
-            ends = last || (!walks && apart && cache_takes(b));
-            if (FIRST != 1 && ends && sparse_paths(r))
+            ends = last || (!walks && apart && takes);
+            if (FIRST != 1 && ends && sparse_paths(r) && !neural)
             {
                 ends = sparse_may_end(r, slot, flags, opaque, last, cell.key, fed);
                 alone = !ends && walks_for_block(r);
             }
         }
         float3 cached;
-        if ((ends || alone) && cache_lookup(r.cache, r.scene, cell, g.position, cache_normal(g), rng, cached, last, widest, fed))
+        if (neural && ends)
+        {
+            if (along)
+            {
+                LobeAlbedo lobes = b.albedo();
+                NeuralQuery q;
+                neural_entries(r.cache.neural, r.cache, r.scene, g.position, float4(u_cell, rng.next()), q.entry);
+                q.normal = g.normal;
+                q.view = -dir;
+                q.albedo = cache_albedo(lobes, g.bsdf);
+                q.roughness = g.bsdf.specular_roughness;
+                q.specular = neural_specular_share(lobes.specular, q.albedo);
+                added += throughput * q.albedo * neural_light(r.cache.neural, q);
+            }
+            alive = false;
+        }
+        else if ((ends || alone) && cache_lookup(r.cache, r.scene, cell, g.position, cache_normal(g), rng, cached, last, widest, fed))
         {
             if (alone)
                 walk_alone(r, slot);
@@ -1407,6 +1429,12 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         uint4* record = path_record(r, slot) + UPDATE_VERTEX_AT;
         store_coherent(record, uint4(asuint(v.position), v.normal));
         store_coherent(record + 1, uint4(asuint(v.weight), v.albedo));
+        if (r.cache.neural != nullptr)
+        {
+            LobeAlbedo lobes = b.albedo();
+            float2 lobe = float2(g.bsdf.specular_roughness, neural_specular_share(lobes.specular, albedo));
+            store_coherent(record + 2, uint4(oct_encode_snorm16(-dir), pack_half2x16(lobe), oct_encode_snorm16(g.normal), 0));
+        }
         flags |= HOT_ARRIVED;
     }
     // Under sparse paths a view path feeds the cell what it gathers from here on, as an update

@@ -93,6 +93,7 @@ mod launch;
 mod local_lights;
 mod mask_sets;
 mod media;
+mod neural_cache;
 pub mod openpbr;
 mod particles;
 mod probe;

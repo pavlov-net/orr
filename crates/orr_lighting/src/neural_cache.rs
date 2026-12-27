@@ -1,0 +1,233 @@
+//! The neural radiance cache: its network, features and samples, and its training in the scene
+//! pass. An experiment that environment variables turn on.
+
+use orr_gpu::{
+    Allocation, CommandList, ComputePipeline, Device, GpuPtr, Hazards, MemoryKind, Stages,
+};
+
+use crate::scene::{FRAME_SLOTS, Ring, Roots, device_local};
+use crate::shaders::neural_cache::train;
+use crate::shaders::neural_tables::NEURAL_WEIGHTS;
+use crate::shaders::types::{NeuralCacheGpu, NeuralSample, NeuralState};
+use crate::{Error, KernelSet, pipeline};
+
+/// Steps a frame at most.
+const MAX_STEPS: usize = 16;
+const STATS: usize = 4;
+
+struct Settings {
+    mode: u32,
+    entries_log2: u32,
+    base_log2: i32,
+    lod_scale: f32,
+    smoothest: f32,
+    steps: u32,
+    batch: u32,
+    rate: f32,
+    mean: f32,
+    floor: f32,
+    seed: u32,
+    report: bool,
+    /// Train on frames of this index and below alone.
+    until: u64,
+}
+
+pub(crate) struct NeuralCache {
+    settings: Settings,
+    weights: Allocation<[u16; 4]>,
+    features: Allocation<[u16; 4]>,
+    samples: Allocation<NeuralSample>,
+    state: Allocation<NeuralState>,
+    trained_weights: Allocation<[f32; 4]>,
+    trained_features: Allocation<[f32; 4]>,
+    stamps: Allocation<u32>,
+    list: Allocation<u32>,
+    readback: Allocation<f32>,
+    roots: Ring<NeuralCacheGpu>,
+    train_roots: Roots<train::Root, { FRAME_SLOTS * MAX_STEPS }>,
+    trains: bool,
+}
+
+pub(crate) struct TrainPipelines {
+    reset: ComputePipeline,
+    measure: ComputePipeline,
+    begin: ComputePipeline,
+    gradients: ComputePipeline,
+    step_weights: ComputePipeline,
+    step_features: ComputePipeline,
+    next_step: ComputePipeline,
+    publish: ComputePipeline,
+    forget: ComputePipeline,
+}
+
+impl TrainPipelines {
+    pub(crate) fn new(device: &Device, kernels: &KernelSet) -> Result<Self, Error> {
+        let kernel = |name| pipeline(device, kernels, &train::MODULE, name);
+        Ok(Self {
+            reset: kernel("reset")?,
+            measure: kernel("measure")?,
+            begin: kernel("begin")?,
+            gradients: kernel("gradients")?,
+            step_weights: kernel("step_weights")?,
+            step_features: kernel("step_features")?,
+            next_step: kernel("next_step")?,
+            publish: kernel("publish")?,
+            forget: kernel("forget")?,
+        })
+    }
+}
+
+fn var<T: std::str::FromStr>(name: &str, default: T) -> T {
+    std::env::var(name)
+        .ok()
+        .filter(|v| !v.is_empty())
+        .map_or(default, |v| {
+            v.parse()
+                .unwrap_or_else(|_| panic!("{name} can't be {v:?}"))
+        })
+}
+
+impl NeuralCache {
+    /// The cache `ORR_NRC` asks for: `NEURAL_*` mode bits, none without it.
+    pub(crate) fn from_env(device: &Device) -> Result<Option<Self>, Error> {
+        if std::env::var("ORR_NRC").is_err() {
+            return Ok(None);
+        }
+        let settings = Settings {
+            mode: var("ORR_NRC", 1),
+            entries_log2: var("ORR_NRC_ENTRIES", 20),
+            base_log2: var("ORR_NRC_BASE", -5),
+            lod_scale: var("ORR_NRC_LOD", 3.75),
+            smoothest: var("ORR_NRC_SMOOTHEST", 0.0),
+            steps: var("ORR_NRC_STEPS", 4),
+            batch: var("ORR_NRC_BATCH", 4096),
+            rate: var("ORR_NRC_RATE", 1e-2),
+            mean: var("ORR_NRC_MEAN", 0.99),
+            floor: var("ORR_NRC_FLOOR", 0.01),
+            seed: var("ORR_NRC_SEED", 0),
+            report: var("ORR_NRC_REPORT", 0) != 0,
+            until: var("ORR_NRC_UNTIL", u64::MAX),
+        };
+        assert!((1..=MAX_STEPS as u32).contains(&settings.steps));
+        let entries = 1u64 << settings.entries_log2;
+        let capacity = u64::from(settings.steps * settings.batch) * 5 / 4;
+        let weights = u64::from(NEURAL_WEIGHTS);
+        let read = u64::from(settings.batch) * 6;
+        Ok(Some(Self {
+            weights: device_local(device, weights, "neural cache weights")?,
+            features: device_local(device, entries, "neural cache features")?,
+            samples: device_local(device, capacity, "neural cache samples")?,
+            state: device_local(device, 1, "neural cache state")?,
+            trained_weights: device_local(device, 5 * weights, "neural cache trained weights")?,
+            trained_features: device_local(device, 4 * entries, "neural cache trained features")?,
+            stamps: device_local(device, entries, "neural cache stamps")?,
+            list: device_local(device, read, "neural cache read entries")?,
+            readback: device.gpu_malloc(
+                MemoryKind::Readback,
+                (FRAME_SLOTS * STATS) as u64,
+                "neural cache readback",
+            )?,
+            roots: Ring::new(device, "neural cache roots")?,
+            train_roots: Roots::new(device, "neural cache train roots")?,
+            settings,
+            trains: true,
+        }))
+    }
+
+    /// Writes slot `slot`'s roots.
+    pub(crate) fn write(&mut self, slot: usize, frame: u64, clear: bool) -> GpuPtr<NeuralCacheGpu> {
+        let s = &self.settings;
+        if s.report && frame % 32 == 0 {
+            let r = &self.readback.as_slice().unwrap()[slot * STATS..][..STATS];
+            eprintln!(
+                "neural cache frame {frame}: offered {} trained on {} scale {:.4e} loss {:.4}",
+                r[0], r[1], r[2], r[3]
+            );
+        }
+        let entries = 1u32 << s.entries_log2;
+        let cache = self.roots.write(
+            slot,
+            NeuralCacheGpu {
+                weights: self.weights.gpu().cast(),
+                features: self.features.gpu().cast(),
+                samples: self.samples.gpu(),
+                state: self.state.gpu(),
+                entry_mask: entries - 1,
+                capacity: s.steps * s.batch * 5 / 4,
+                base_log2: s.base_log2,
+                lod_scale: s.lod_scale,
+                mode: s.mode,
+                smoothest: s.smoothest,
+            },
+        );
+        for step in 0..s.steps {
+            self.train_roots.write(
+                slot * MAX_STEPS + step as usize,
+                train::Root {
+                    cache,
+                    weights: self.trained_weights.gpu().cast(),
+                    features: self.trained_features.gpu().cast(),
+                    stamps: self.stamps.gpu(),
+                    list: self.list.gpu(),
+                    readback: self.readback.gpu().offset((slot * STATS) as u64),
+                    entries,
+                    iteration: step,
+                    iterations: s.steps,
+                    batch: s.batch,
+                    rate: s.rate,
+                    mean: s.mean,
+                    floor: s.floor,
+                    seed: s.seed,
+                },
+            );
+        }
+        self.trains = clear || frame <= s.until;
+        cache
+    }
+
+    pub(crate) fn record(
+        &self,
+        list: &mut CommandList<'_>,
+        p: &TrainPipelines,
+        slot: usize,
+        clear: bool,
+    ) {
+        let s = &self.settings;
+        let root = |step: u32| self.train_roots.at(slot * MAX_STEPS + step as usize);
+        let next = |list: &mut CommandList<'_>| {
+            list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+        };
+        let capacity = s.steps * s.batch * 5 / 4;
+        if clear {
+            list.dispatch(&p.reset, root(0), [(1 << s.entries_log2) / 256, 1, 1]);
+            list.dispatch(&p.forget, root(0), [capacity.div_ceil(64), 1, 1]);
+            return;
+        }
+        if !self.trains {
+            return;
+        }
+        list.dispatch(&p.measure, root(0), [capacity.div_ceil(64), 1, 1]);
+        next(list);
+        list.dispatch(&p.begin, root(0), [1, 1, 1]);
+        next(list);
+        for step in 0..s.steps {
+            list.dispatch(&p.gradients, root(step), [s.batch.div_ceil(32), 1, 1]);
+            next(list);
+            list.dispatch(
+                &p.step_weights,
+                root(step),
+                [NEURAL_WEIGHTS.div_ceil(32), 1, 1],
+            );
+            list.dispatch(
+                &p.step_features,
+                root(step),
+                [(s.batch * 6).div_ceil(64), 1, 1],
+            );
+            next(list);
+            list.dispatch(&p.next_step, root(step), [1, 1, 1]);
+            next(list);
+        }
+        list.dispatch(&p.publish, root(0), [NEURAL_WEIGHTS.div_ceil(32), 1, 1]);
+        list.dispatch(&p.forget, root(0), [capacity.div_ceil(64), 1, 1]);
+    }
+}

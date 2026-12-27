@@ -568,8 +568,8 @@ public static const uint PHOTON_SEEN = 1u << 31;
 [Host] public static const uint PATH_VIEW_RECORD_WORDS = 1;
 // An update path's: the key and `CacheCell.carry` of the cell it last added to in its first word's
 // first three lanes, 0 (no cell's key) before it adds to one, then the vertex its last hit left for
-// the raygen to record, two words (`UpdateVertex`).
-[Host] public static const uint PATH_UPDATE_RECORD_WORDS = 3;
+// the raygen to record, three words (`UpdateVertex`).
+[Host] public static const uint PATH_UPDATE_RECORD_WORDS = 4;
 public static const uint UPDATE_CELL_AT = 0;
 public static const uint UPDATE_VERTEX_AT = 1;
 // A view's under sparse paths: its first word, then the cell a path that is not its block's full one
