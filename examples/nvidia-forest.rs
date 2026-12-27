@@ -46,9 +46,11 @@ use orr_examples::perf::{frame_to_frame_ms, pass_times, percentile};
 use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
     Capture, Options, Workers, assert_clean, device, enable_reconstruction, fixed_time,
-    init_logging, mount_all_at, rec2020, zeroed_bend,
+    init_logging, mount_all_at, rec2020,
 };
 
+#[path = "nvidia-forest/air.rs"]
+mod air;
 #[path = "nvidia-forest/config.rs"]
 mod config;
 #[path = "nvidia-forest/cover.rs"]
@@ -64,6 +66,7 @@ mod plants;
 #[path = "nvidia-forest/props.rs"]
 mod props;
 
+use air::Air;
 use config::Config;
 use plants::{Layout, Plants, Species};
 use props::Props;
@@ -304,7 +307,7 @@ fn run(options: &Options) -> Option<Capture> {
         )
         .expect("headless target")
     });
-    let bend = zeroed_bend();
+    let air = Air::new(gpu, &ground, config.size, config.wind * WIND_TOWARD);
     let lighting = ViewLighting {
         max_bounces: MAX_BOUNCES,
         ..ViewLighting::default()
@@ -418,8 +421,8 @@ fn run(options: &Options) -> Option<Capture> {
         let wind = Wind {
             copies: &[],
             wind: config.wind * WIND_TOWARD,
-            field: None,
-            bend: bend.gpu(),
+            field: Some(air.field()),
+            bend: air.bend().gpu(),
             wake: None,
         };
         f.update_scenes(&mut |c| {
@@ -469,7 +472,7 @@ fn run(options: &Options) -> Option<Capture> {
         .and_then(|(id, _)| renderer.screenshots(history, id).pop())
         .map(|shot| Capture::from_screenshot(&shot));
     drop(headless_target);
-    drop(bend);
+    drop(air);
     drop(sky);
     drop(soil);
     drop(display);
