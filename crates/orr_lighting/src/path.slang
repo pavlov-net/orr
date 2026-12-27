@@ -1485,6 +1485,13 @@ public bool runs_path(PathRoot r, uint2 pixel)
 // The two may run side by side, so neither may write a pixel of the other's.
 public bool launch_runs(PathRoot r, uint2 pixel)
 {
+    // Experiment: launches after a frame's first run only where light reached few of a tile's surfaces.
+    if ((r.light_flags >> 24) != 0 && r.cache != nullptr && r.cache.neural != nullptr && r.cache.neural.again < 1.0)
+    {
+        LocalLights* tile = pixel_local_lights(r, pixel);
+        if (tile != nullptr && tile.share >= 0.5 * r.cache.neural.again)
+            return false;
+    }
     return full_launch(r) || !(sparse_paths(r) || walks_apart(r)) || !full_at(r, pixel);
 }
 
