@@ -2724,7 +2724,9 @@ impl LightingKernels {
                 && pixel_fraction >= 1.0
                 && !disperses(pass.scene_features, lighting));
         let first = updates && scene.first_view(pass.frame);
-        let update_block = scene.world_cache_settings().update_block * if first { 1 } else { 2 };
+        let update_block = scene.world_cache_settings().update_block
+            * if first { 1 } else { 2 }
+            * crate::neural_cache::block();
         let slot = (pass.frame % FRAME_SLOTS as u64) as usize;
         let local_share = local_share(lighting);
         let local = local_share > 0.0;
