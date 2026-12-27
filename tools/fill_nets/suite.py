@@ -36,7 +36,7 @@ FILLS = {
     # What to teach on: more or less of the noise, or plain errors.
     "pixel-64x2-bias": "--width 64 --noise 0.1",
     "pixel-64x2-noise": "--width 64 --noise 1",
-    "pixel-64x2-plain": "--width 64",
+    "pixel-64x2-plain": "--width 64 --weights 1 1 20",
     "pixel-64x2-limit": "--width 64 --noise 0.3 --limit",
     # One path in 16 pixels.
     "tuned-16th": f"--kind tuned {CONSTANTS} --noise 0.3 --side 4 --reach 2",

@@ -31,6 +31,7 @@ from filter import Design, Filter, frame_of, luminance, target_of
 
 FLOOR = 0.01
 TILE = 16
+MOST = 4
 MAGIC = b"ORNN"
 
 
@@ -112,7 +113,9 @@ def loss_of(shown, fs, target, weights, noise):
 
     The halves' noise differs, so what their errors share is bias, and what they don't is noise. A
     plain error holds both, and picking the darker lights lowers its noise at the cost of bias.
-    `noise` is what noise counts for beside bias, None for plain errors of pixels."""
+    `noise` is what noise counts for beside bias, None for plain errors of pixels. Of a pixel, a few
+    rare bright samples would outweigh all others in both, so its error ends at `MOST`, and past it
+    only the tiles tell."""
     scale = luminance(target).mean((1, 2))[:, None, None].clamp_min(1e-6)
     level = luminance(target)[..., None] + 0.05 * scale[..., None]
 
@@ -120,8 +123,9 @@ def loss_of(shown, fs, target, weights, noise):
         e = (image - target) / level
         if noise is None:
             return (soft(e) * where).sum(), where.sum() * 3
-        (a, b), both = e.chunk(2), torch.stack(where.chunk(2)).prod(0)
-        return ((a * b + noise * (a - b) ** 2 / 2) * both).sum(), both.sum() * 3
+        both = torch.stack(where.chunk(2)).prod(0)
+        (a, b), (c, d) = e.chunk(2), e.clamp(max=MOST).chunk(2)
+        return ((c * d + noise * soft(a - b) / 2) * both).sum(), both.sum() * 3
 
     pixel, count, total, number = 0, 0, 0, 0
     for s, f in zip(shown, fs):
@@ -371,7 +375,7 @@ def main():
     p.add_argument("--limit", action="store_true", help="limit rare bright samples")
     p.add_argument("--uneven", action="store_true", help="tell the network which of two lights is brighter")
     p.add_argument("--noise", type=float, help="teach on bias and this much of the noise, not on plain errors")
-    p.add_argument("--weights", type=float, nargs=3, default=[1.0, 1.0, 20.0], help="of pixels, their mean over frames, and tiles")
+    p.add_argument("--weights", type=float, nargs=3, default=[1.0, 1.0, 5.0], help="of pixels, their mean over frames, and tiles")
     p.add_argument("--batch", type=int, default=32)
     p.add_argument("--crop", type=int, default=128)
     p.add_argument("--grads", type=int, default=6)
