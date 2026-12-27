@@ -219,6 +219,7 @@ void gradients(uint3 id: SV_DispatchThreadID)
             InterlockedAdd(s.touched, 1, n);
             root.list[n] = e;
         }
+        atomic_add_field_f32(s.loss, loss);
     }
     atomic_add_field_f32(s.loss, off);
 }
