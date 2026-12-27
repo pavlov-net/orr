@@ -151,9 +151,9 @@ class Filter(nn.Module):
     """The fill, with a network or at fixed weights (None). A pixel that ran a path shows it alone;
     a denoiser comes after."""
 
-    def __init__(self, fill=None, side=2, limit=True, signed=False, angles=False):
+    def __init__(self, fill=None, side=2, limit=True, signed=False, angles=False, even=False):
         super().__init__()
-        self.fill, self.side, self.limit, self.signed, self.angles = fill, side, limit, signed, angles
+        self.fill, self.side, self.limit, self.signed, self.angles, self.even = fill, side, limit, signed, angles, even
 
     def recall(self, f, state):
         """The last frame's light and what is known of it, where the surface was; 0 frames for none."""
@@ -167,26 +167,30 @@ class Filter(nn.Module):
         slack = 0.05 * f.z + 2 * f.texel / f.normal[..., 2].abs().clamp_min(0.1)
         packed = torch.cat([state.light, torch.stack([state.frames, state.spread, state.noise], -1)], -1)
 
-        def taps(offsets, weights):
+        batch = torch.arange(b, device=f.z.device)[:, None, None].expand(b, h, w)
+
+        def taps(offsets, weights, where):
+            """Of the pixels `where`, or all."""
+            some = (lambda v: v) if where is None else (lambda v: v[where])
+            i, z, world, x0, y0, sound, near = (some(v) for v in (batch, f.z, f.world, cx, cy, inside, slack))
             total, sum_ = 0, 0
             for k, (dx, dy) in enumerate(offsets):
-                x, y = cx + dx, cy + dy
-                ok = (x >= 0) & (y >= 0) & (x < w) & (y < h) & inside
-                x, y = x.clamp(0, w - 1), y.clamp(0, h - 1)
-                z = gather(state.z, y, x)
-                ok = ok & (z > 0) & ((z - f.z).abs() < slack) & ((gather(state.world, y, x) * f.world).sum(-1) > 0.8)
+                x, y = x0 + dx, y0 + dy
+                ok = (x >= 0) & (y >= 0) & (x < w) & (y < h) & sound
+                at = (i * h + y.clamp(0, h - 1)) * w + x.clamp(0, w - 1)
+                far = state.z.reshape(-1)[at]
+                ok = ok & (far > 0) & ((far - z).abs() < near) & ((state.world.reshape(-1, 3)[at] * world).sum(-1) > 0.8)
                 q = weights[k] * ok
-                total = total + q[..., None] * gather(packed, y, x)
+                total = total + q[..., None] * packed.reshape(b * h * w, -1)[at]
                 sum_ = sum_ + q
             return total, sum_
 
         tx, ty = t[..., 0], t[..., 1]
-        near = taps([(0, 0), (1, 0), (0, 1), (1, 1)], [(1 - tx) * (1 - ty), tx * (1 - ty), (1 - tx) * ty, tx * ty])
-        ones = torch.ones_like(tx)
-        far = taps([(k % 4 - 1, k // 4 - 1) for k in range(16)], [ones] * 16)
-        lost = near[1] <= 0.01
-        total = torch.where(lost[..., None], far[0] + near[0], near[0])
-        sum_ = torch.where(lost, far[1] + near[1], near[1])
+        total, sum_ = taps([(0, 0), (1, 0), (0, 1), (1, 1)], [(1 - tx) * (1 - ty), tx * (1 - ty), (1 - tx) * ty, tx * ty], None)
+        lost = (sum_ <= 0.01) & (f.z > 0) & inside
+        if lost.any():
+            more, count = taps([(k % 4 - 1, k // 4 - 1) for k in range(16)], [1.0] * 16, lost)
+            total, sum_ = total.index_put((lost,), total[lost] + more), sum_.index_put((lost,), sum_[lost] + count)
         known = (sum_ > 0.01) & (f.z > 0)
         v = torch.where(known[..., None], total / sum_.clamp_min(0.01)[..., None], torch.zeros_like(total))
         return known, v[..., :3], v[..., 3], v[..., 4], v[..., 5], was
@@ -292,6 +296,8 @@ class Filter(nn.Module):
             y, x = y.clamp(0, h - 1), x.clamp(0, w - 1)
             shown = luminance(gather(state.light, y, x))
             g = (0.5 * torch.log2((shown + 0.03 * mean[..., None]) / here[..., None])).clamp(-1, 1)
+            if self.even:
+                g = g.abs()  # which is brighter stays unsaid, so the network can't pick the darker
             g = torch.where(gather(state.z, y, x) > 0, g, torch.ones_like(g))
             guided = torch.where(ok, g, guided)
         around = ((mean - 1e-6) * count - known * own) / (count - known.float()).clamp_min(1)
