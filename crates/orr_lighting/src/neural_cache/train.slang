@@ -373,7 +373,7 @@ void regions(uint3 id: SV_DispatchThreadID)
     float sure = root.cache.drift > 0.0 && r.late.w > 16.0 ? saturate(apart * apart / max(chance, 1e-30) - 1.0) : 0.0;
     r.ratio = 1.0 + sure * (min(r.late.x / max(r.late.y, 1e-9), REGION_RISE) - 1.0);
     r.more = sure * max(r.late.x - REGION_RISE * r.late.y, 0.0) / max(r.late.w, 1.0);
-    r.fades = sure * abs(apart) > 0.1 * r.late.y ? 1 : 0;
+    r.fades = sure > 0.5 ? 1 : 0;
     *at = r;
 }
 
