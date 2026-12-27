@@ -1077,11 +1077,11 @@ impl SlotFrames {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{BestFit, Placement, PoolSlot};
 
     /// Numbers below what each call asks, the same every run.
-    fn random() -> impl FnMut(u32) -> u32 {
+    pub(crate) fn random() -> impl FnMut(u32) -> u32 {
         let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
         move |below| {
             seed ^= seed << 13;

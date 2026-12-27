@@ -239,7 +239,16 @@ software_gpu_test(
         "gpu::",
         "pack::",
         "scene::gbuffer::changes",
+    ],
+    test = ":gpu_test",
+)
+
+# These compare what the whole process holds, so nothing may run beside them.
+software_gpu_test(
+    name = "gpu_software_shortage_test",
+    args = [
         "scene::gbuffer::shortage",
+        "--test-threads=1",
     ],
     test = ":gpu_test",
 )

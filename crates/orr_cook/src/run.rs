@@ -16,7 +16,7 @@
 use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
 use std::range::Range;
@@ -683,7 +683,7 @@ struct Run<'m, 's> {
     instances: Vec<PendingInstances<'m>>,
     meshes: Vec<PendingMesh<'m>>,
     /// Assemblies by model unit.
-    assemblies: HashMap<usize, Assembly>,
+    assemblies: BTreeMap<usize, Assembly>,
     /// The cards of done foliage proxy meshes, by mesh unit, which instance pages aggregate.
     proxy_cards: HashMap<usize, Arc<ProxyCards>>,
     assets: Vec<AssetReport>,
@@ -741,7 +741,7 @@ impl<'m, 's> Run<'m, 's> {
             searches: Vec::new(),
             instances: Vec::new(),
             meshes: Vec::new(),
-            assemblies: HashMap::new(),
+            assemblies: BTreeMap::new(),
             proxy_cards: HashMap::new(),
             assets: Vec::new(),
             details: HashMap::new(),
@@ -2661,9 +2661,6 @@ impl<'m, 's> Run<'m, 's> {
                 assets[units[u].asset].entries.extend(r);
             }
         }
-        // By unit, so models of one name keep a fixed order.
-        let mut assemblies: Vec<(usize, Assembly)> = assemblies.into_iter().collect();
-        assemblies.sort_unstable_by_key(|a| a.0);
         for (u, a) in assemblies {
             let asset = &mut assets[units[u].asset];
             let report = assembly_report(&a, &asset.entries);

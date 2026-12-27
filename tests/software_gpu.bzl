@@ -39,6 +39,9 @@ def software_gpu_test(name, test, args, env = {}, **kwargs):
             "VK_KHRONOS_VALIDATION_MESSAGE_ID_FILTER": "VUID-RuntimeSpirv-None-06343",
             "VK_KHRONOS_VALIDATION_VALIDATE_SYNC": "1",
             "VK_LAYER_PATH": _VULKAN + ":" + _LAYER,
+            # The driver keeps memory in a file there, and the usual one holds a tenth of the
+            # machine's.
+            "XDG_RUNTIME_DIR": "/dev/shm",
         } | env,
         target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
         # It keeps the kernel code it makes in the user's cache, as the GPU tests do.
