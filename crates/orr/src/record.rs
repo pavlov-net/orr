@@ -302,8 +302,8 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "nrc" => drop(neural.insert("mode".into(), value.clone())),
             k if k.starts_with("nrc_") => drop(neural.insert(k[4..].into(), value.clone())),
             // `step`: percent of today's light that the caches hold once the variant is warm.
-            "frames" | "warm" | "rr" | "yaw" | "slide" | "step" | "cut" | "away" | "each"
-            | "cams" | "spread" | "turn" | "walk" | "base" | "share" | "settle" => {}
+            "frames" | "warm" | "timed" | "rr" | "yaw" | "slide" | "step" | "cut" | "away"
+            | "each" | "cams" | "spread" | "turn" | "walk" | "base" | "share" | "settle" => {}
             _ => panic!("unknown key {key}"),
         }
     }
@@ -352,7 +352,7 @@ impl Recorder {
         if self.variant().reference() || self.variant().get("step").is_some() {
             0
         } else {
-            TIMED
+            self.number("timed", TIMED)
         }
     }
 

@@ -274,5 +274,6 @@ public struct NeuralCacheGpu
     FirstTile* first_tiles;      // FIRST_TILE_ROWS rows of FIRST_TILE_COLUMNS
     float first_sure;            // deviations by which a tile's paths must differ from the answers to move them; 0 to never
     float first_keep;
-
+    float first_doubt;           // how many of a tile's paths run whole for each part its answers are off by; 0 for the blocks' alone
+    uint _pad0;
 }
