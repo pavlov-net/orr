@@ -45,6 +45,11 @@ S = {
     "ramp0": "hint=16,hint_grow=50,rr=0",
     "snap": "snap=35,changed=4",
     "changed": "changed=4",
+    # The brightness pass that never forgets, and that forgets by the last frame's light alone, each
+    # beside the light cache's fix.
+    "keepshint": "regain=32,regain_wide=1,regain_frame=400,regain_soft=4,hint=60",
+    "lasthint": "regain=32,regain_wide=1,regain_frame=400,regain_soft=4,regain_change=35,regain_level=1,hint=60",
+    "last": "regain=32,regain_wide=1,regain_frame=400,regain_soft=4,regain_change=35,regain_level=1",
     "allhint": PATHS + "," + FORGETS + ",hint=60",
     "allramp": PATHS + "," + FORGETS + ",hint=16,hint_grow=50",
     "tableramp": PATHS + "," + TABLE + "," + FORGETS + ",hint=16,hint_grow=50",

@@ -31,7 +31,7 @@ struct Root
     float frame;               // the most a frame's ratio counts in a range; 0 for no limit
     uint block;                // pixels per side of what `soften` averages; 0 to take each pixel's own range
     TextureIndex transparency; // the premultiplied layer the denoiser drew over its result, or NONE
-    uint _pad0;
+    float level_frames;        // frames of light a tile compares its own with, to see a change
     float2* fresh;             // this frame's sums
     float* soft;               // the denoised luminance averaged per block, rows of a whole number of tiles
 }
@@ -200,7 +200,10 @@ void remember(uint3 id: SV_DispatchThreadID)
     for (uint k = 0; k < SLOTS; k++)
     {
         float2 old = held ? tiles_at(root.before, at, k) : float2(0.0);
-        root.after[(id.y * root.columns + id.x) * SLOTS + k] = tile_at(root.fresh, int2(id.xy), k) + keep * old;
+        // Every step of a moving camera blurs what the tiles hold, so that a long memory of the light
+        // differs from this frame's at every edge between dark and bright.
+        float kept = k == RANGES ? min(keep, 1.0 - 1.0 / max(root.level_frames, 1.0)) : keep;
+        root.after[(id.y * root.columns + id.x) * SLOTS + k] = tile_at(root.fresh, int2(id.xy), k) + kept * old;
     }
 }
 
