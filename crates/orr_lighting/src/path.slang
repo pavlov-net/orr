@@ -99,6 +99,9 @@ static const uint DIELECTRIC_LINKED_MEDIUM = 1 << 4;
 public static const uint EXP_NARROW_AFTER_DIFFUSE = 1 << 0;
 // It ends at the next opaque surface whatever its cell's size, where the ray left a diffuse lobe.
 public static const uint EXP_DIFFUSE_ENDS = 1 << 1;
+// Under sparse paths, where every block of two pixels on a side runs a full path for the light through
+// solid glass, one in 4 of those feeds the world cache and the others end in it as other paths do.
+public static const uint EXP_FEW_FEED = 1 << 7;
 // Four bits each: the most layers of glass a path meets once it has scattered off an opaque
 // surface, and the layers past which a path before it has, one after, and a photon goes on through
 // the next few by chance alone (EXP_GLASS_SURVIVES). 0 for none.
@@ -1520,6 +1523,15 @@ public bool walks_apart(PathRoot r)
 public bool walks_for_block(PathRoot r)
 {
     return may2(MAY2_MANIFOLDS) && walks_apart(r) && full_launch(r);
+}
+
+// Whether the full path of `pixel` feeds the world cache under sparse paths (EXP_FEW_FEED).
+public bool full_feeds(PathRoot r, uint2 pixel)
+{
+    if (!path_trial(r, EXP_FEW_FEED) || !walks_apart(r))
+        return true;
+    uint h = pcg3d(uint3(pixel / 4, r.frame)).y;
+    return all((pixel / 2) % 2 == uint2(h >> 31, (h >> 30) & 1));
 }
 
 // Whether the root's view runs sparse paths.
