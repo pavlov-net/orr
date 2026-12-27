@@ -63,6 +63,8 @@ struct Settings {
     /// How far a wide voxel's light of late must be from its mean for lookups to follow it, and how
     /// many frames \"of late\" is.
     drift: f32,
+    /// What light candidates count whose light reached none of their tile (NEURAL_HINTS).
+    unreached: f32,
     drift_frames: f32,
     steps: u32,
     batch: u32,
@@ -176,6 +178,7 @@ impl NeuralCache {
             gloss: var("ORR_NRC_GLOSS", 0.5),
             gloss_share: var("ORR_NRC_GSHARE", 0.1),
             hides: var("ORR_NRC_HIDES", 1),
+            unreached: var("ORR_NRC_UNREACHED", 0.1),
             drift: var("ORR_NRC_DRIFT", 0.0),
             drift_frames: var("ORR_NRC_DFRAMES", 16.0),
             steps: var("ORR_NRC_STEPS", 4),
@@ -304,7 +307,7 @@ impl NeuralCache {
                 frame: frame as u32,
                 hides: s.hides,
                 step,
-                _pad0: 0,
+                unreached: s.unreached,
                 seconds: self.seconds.gpu().cast(),
             },
         );
