@@ -345,6 +345,17 @@ area_test(
             ":gpu_test",
             [
                 "lighting::path",
+                "--skip=lighting::path::real_time_paths",
+                # As media's.
+                "--test-threads=1",
+            ],
+        ),
+        (
+            # Apart from the rest of path, which with these takes over five hours.
+            "path_real_time",
+            ":gpu_test",
+            [
+                "lighting::path::real_time_paths",
                 # As media's.
                 "--test-threads=1",
             ],
@@ -399,6 +410,9 @@ area_test(
             ],
             "glass": [
                 "glass/",
+                # The driver blurs the first one's wall of fine checks and the floor behind the other's glass.
+                "--skip=glass/dispersion",
+                "--skip=glass/window_texture",
             ],
             "lights": [
                 "lights/",
