@@ -92,7 +92,7 @@ fn main() {
 /// The camera at time `t`: on its orbit around the pool, or bobbing through the water.
 fn camera(t: f64, still: bool, dive: bool, from: Option<&str>) -> (Vec3, Vec3) {
     match from {
-        Some("under") => return (Vec3::new(1.5, -0.55, 1.5), Vec3::new(-0.6, -0.6, -0.7)),
+        Some("under") => return (Vec3::new(1.5, -0.5, 1.5), Vec3::new(-0.6, -0.85, -0.7)),
         Some("above") => return (Vec3::new(1.2, 1.1, 2.2), Vec3::new(-0.1, -1.0, -0.1)),
         Some(from) => panic!("--from {from}"),
         None => {}
