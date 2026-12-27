@@ -1686,6 +1686,7 @@ impl DenseVegetation {
             )
             .expect("grass");
             field.set_palettes(&[palette()]).expect("one palette");
+            field.look.soil = crate::rec2020(SOIL).to_array();
             log::info!("grass: {:?}", field.capacity());
             field
         });

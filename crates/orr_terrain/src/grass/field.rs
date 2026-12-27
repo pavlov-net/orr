@@ -709,6 +709,8 @@ impl Grass {
             group: placed.space.group.0,
             height_mean: s.mean_height(),
             depth_per_height: s.depth_per_height(),
+            soil: look.soil.map(|c| c.max(0.0)),
+            _pad0: 0,
         };
         self.written = Some(field);
         Ok(field)

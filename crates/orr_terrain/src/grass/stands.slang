@@ -19,28 +19,26 @@ import orr_terrain_site.site;
 // 120 to 750 to a m^2, that reflect up to 0.6 of the light and let through up to 0.6 of that.
 // The sky's light on a blade nothing shades, over what it does to level ground, and how fast it
 // fades on its way down.
-static const float SKY_OPEN = 0.457;
-static const float SKY_FADING = 1.589;
+static const float SKY_OPEN = 0.466;
+static const float SKY_FADING = 1.563;
 // The share of the light blades scatter that others meet again, and of what then leaves them, how
 // much goes toward an eye and how much to the ground.
-static const float MET_AGAIN = 0.514;
-static const float SCATTERED = 0.19;
-static const float DOWNWARD = 0.375;
+static const float MET_AGAIN = 0.539;
+static const float SCATTERED = 0.181;
+static const float DOWNWARD = 0.421;
 // The light the ground reflects that a blade meets.
-static const float FROM_GROUND = 0.436;
+static const float FROM_GROUND = 0.34;
 
 // The share of an even light that a blade's surface mirrors, at its index of refraction of 1.5.
 static const float MIRRORED = 0.092;
 // What blades of a roughness of about 0.6 mirror back to the light, over what they'd mirror every way
 // if they were smooth and mirrored all of it, 0.25.
-static const float ROUGH = 0.29;
+static const float ROUGH = 0.307;
 
 // The least cosine to the ground's normal that a view or a light is read at.
 static const float LEAST_COS = 0.02;
 // The least cosine between a shading normal and the view.
 static const float VIEW_MARGIN = 0.1;
-// The albedo of the ground under a blade, which its shading can't read: a common soil's.
-static const float SOIL = 0.2;
 // The spots per m of ground that show blades where others show what lies between them.
 static const float SPOTS = 12.0;
 
@@ -127,9 +125,12 @@ Lit sunlit(Stand s, float3 soil, float3 v, float3 l, float cos_v, float cos_l)
     float front = ((PI - angle) * c + across) / (1.5 * PI);
     float behind = (across - angle * c) / (1.5 * PI);
     // Blades that face every way mirror the sun every way alike but for Fresnel's reflection and for
-    // how much of it their roughness hides near grazing.
-    float half_cos = sqrt(0.5 + 0.5 * c);
-    float mirrored = ROUGH * half_cos * (0.04 + 0.96 * pow(1.0 - half_cos, 5.0));
+    // how much of it their roughness hides near grazing. As blades stand up, few faces lie level: they
+    // mirror less the higher the direction between the eye and the sun, fitted as the rest.
+    float half_cos = max(sqrt(0.5 + 0.5 * c), LEAST_COS);
+    float up = min(0.5 * (cos_v + cos_l) / half_cos, 1.0);
+    float standing = 1.0 - up * up * up * up * (1.0 - 0.5 * half_cos);
+    float mirrored = ROUGH * half_cos * standing * (0.04 + 0.96 * pow(1.0 - half_cos, 5.0));
     // Of the blades the eye sees, those the sun also reaches.
     float both = left_over(s.depth / cos_v + s.depth / cos_l) / left_over(s.depth / cos_v);
     float3 once = both * ((s.reflects * front + s.through * behind) * (1.0 - MIRRORED) + mirrored);
@@ -257,7 +258,7 @@ public bool wear_stand(inout PlainSurface s, Field* f, float3 at, float3 v, floa
     stand.depth *= untraced;
     stand.reflects = s.base_color;
     stand.through = light_through(f, s.base_color);
-    wear(s, f, look_of(f, stand, float3(SOIL), n, v));
+    wear(s, f, look_of(f, stand, f.soil, n, v));
     // A stand is lit from any side, whichever way this blade's face turns.
     s.geometric_normal = s.normal;
     return true;

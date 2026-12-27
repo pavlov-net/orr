@@ -184,6 +184,8 @@ public struct Field
     public uint group;          // the transform group the field's entry is placed in
     public float height_mean;   // m: a blade's on average, before its palette and cover scale it
     public float depth_per_height; // m: what the blades over a m^2 hide of a plane, whichever way it faces, per m of their height
+    public float3 soil;         // the albedo of the ground under the blades on the whole, linear Rec.2020
+    public uint _pad0;
 }
 
 public struct Blade

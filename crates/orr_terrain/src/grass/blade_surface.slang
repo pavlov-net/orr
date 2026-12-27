@@ -83,6 +83,8 @@ static const float THROUGH_SHARE = 0.5;
 static const float RIB = 0.13;
 // The veins to each side of it.
 static const float VEINS = 5.0;
+// How much a dry blade's blotches weigh over the whole of it.
+static const float BLOTCHED = 0.285;
 
 // The share of a span `pixel` wide about `x` that lies within `reach` of 0.
 float covered(float x, float pixel, float reach)
@@ -92,8 +94,8 @@ float covered(float x, float pixel, float reach)
 
 // Gives `s`, a blade of yaw `yaw`, what shows on its face from close up over the smooth color and normal
 // of its vertices: a pale rib along its middle that lets little light through, veins beside it, streaks
-// along it, and blotches where it has dried. Each fades out as a pixel grows over it. Returns the share
-// of the light that crosses the blade here.
+// along it, and blotches where it has dried. Each fades out as a pixel grows over it and leaves the whole
+// blade as bright as it is without. Returns the light that crosses the blade here, over its mean.
 float blade_skin(SurfaceInput i, float yaw, inout PlainSurface s)
 {
     float2 at = i.uv[0].uv;
@@ -108,13 +110,14 @@ float blade_skin(SurfaceInput i, float yaw, inout PlainSurface s)
     float near = saturate(2.0 - pixel.x);
     // A leaf that has lost its green reflects as much red as green, and its skin breaks up.
     float dried = saturate(4.0 * (s.base_color.x / max(s.base_color.y, 1e-4) - 0.8));
-    float3 blotch = lerp(float3(1.0), float3(0.72, 0.6, 0.48), near * dried * smoothstep(0.1, 0.5, noise.y));
-    s.base_color *= (1.0 + 0.35 * near * noise.x + 0.3 * rib + 0.08 * veins * cos(2.0 * turn)) * blotch;
+    float3 blotch = float3(0.72, 0.6, 0.48) - 1.0;
+    blotch = (1.0 + near * dried * smoothstep(0.1, 0.5, noise.y) * blotch) / (1.0 + near * dried * BLOTCHED * blotch);
+    s.base_color *= (1.0 + 0.35 * near * noise.x + 0.3 * (rib - RIB) + 0.08 * veins * cos(2.0 * turn)) * blotch;
     // Across the blade, square to its normal.
     float3 root = float3(cos(yaw), 0.0, sin(yaw));
     float3 across = safe_normalize(root - i.normal * dot(root, i.normal));
     s.normal = facing(safe_normalize(s.normal + across * (0.35 * veins * sin(2.0 * turn)), s.normal), -i.view_direction);
-    return 1.0 - 0.5 * rib - 0.25 * veins * (0.5 + 0.5 * cos(2.0 * turn));
+    return 1.0 - 0.5 * (rib - RIB) - 0.125 * veins * cos(2.0 * turn);
 }
 
 // A blade as a solid surface that lets no light through.

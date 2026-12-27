@@ -116,6 +116,9 @@ pub struct Look {
     /// How much light crosses a blade, over how much it reflects: what makes grass glow with
     /// the sun behind it. 0 for none.
     pub translucency: f32,
+    /// The color of the ground between the blades on the whole, linear Rec.2020: what it throws
+    /// up at blades too far off for rays to meet them.
+    pub soil: [f32; 3],
     /// Whether rays see the blades within the cast range. Off, rays see none, and every blade
     /// takes the look of the stand about it, as those past the range do.
     pub traced: bool,
@@ -129,6 +132,7 @@ impl Default for Look {
             clump_size: 5.0,
             clumpiness: 0.0,
             translucency: 0.6,
+            soil: [0.2, 0.15, 0.1],
             traced: true,
         }
     }
@@ -189,7 +193,7 @@ impl Traced {
 
 /// What a blade hides of a plane, over its height times its width, on average over the shapes blades
 /// take and the ways they face, and less for how tufts bunch them.
-const HIDES: f32 = 0.35;
+const HIDES: f32 = 0.36;
 
 impl GrassSettings {
     /// Whether a field can be made with these settings ([`Grass::new`](super::Grass::new)

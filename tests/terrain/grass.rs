@@ -359,6 +359,7 @@ fn toward(up: f32, about: f32) -> Vec3 {
 fn grass_far_off_looks_as_its_blades_do() {
     const SKY: f32 = 3000.0;
     const OVER_SKY: f32 = 5.0;
+    const SOIL: [f32; 3] = [0.2, 0.15, 0.1];
     const FRAMES: u32 = 16;
     // Every blade a view sees drawn and traced as it stands, and few that it doesn't.
     let near = GrassSettings {
@@ -398,7 +399,7 @@ fn grass_far_off_looks_as_its_blades_do() {
         roughness: [0.55, 0.85],
     };
 
-    let mut bed = Bed::new(&KERNELS, [0.2, 0.15, 0.1], SKY);
+    let mut bed = Bed::new(&KERNELS, SOIL, SKY);
     bed.r.wait_paths().unwrap();
     let usage = TextureUsage::SAMPLED | TextureUsage::STORAGE;
     let image = device()
@@ -433,6 +434,7 @@ fn grass_far_off_looks_as_its_blades_do() {
         }
         let mut field = Grass::new(device(), &desc).unwrap();
         field.look.traced = traced;
+        field.look.soil = SOIL;
         field.set_palettes(&[palette]).unwrap();
         let means = looks.iter().map(|(_, look)| {
             let history = bed.r.create_view_history().unwrap();
