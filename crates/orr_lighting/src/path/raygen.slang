@@ -2272,6 +2272,8 @@ uint run_path(PathRoot r, uint slot, PathWords at, uint next, bool live, out flo
     PathTrail trail = {};
     // Whether the path has left a vertex for the network to train on.
     bool waits = false;
+    // Whether its first vertex's shadow job has run: a ray that meets nothing leaves the depth as it was.
+    bool lit = false;
     // The hit of the path's ray or of a walk's last step, which the trace that met it records: a
     // hit object is never copied.
     Traced h = traced_nothing();
@@ -2288,7 +2290,8 @@ uint run_path(PathRoot r, uint slot, PathWords at, uint next, bool live, out flo
             trail.gather();
             trail.keep(r, slot);
             w0 = load_coherent(at);
-            bool first_job = (light_places(r.cache) != nullptr || (from_view(r) && neural_learns_bounces(r.cache))) && ((w0.w >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK) == 1;
+            bool first_job = !lit && (light_places(r.cache) != nullptr || (from_view(r) && neural_learns_bounces(r.cache))) && ((w0.w >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK) == 1;
+            lit = lit || first_job;
             bool learned = from_view(r) && neural_learns_bounces(r.cache) && !waits && neural_bounce_waits(r.cache, slot_pixel(r, slot), r.frame);
             waits = waits || learned;
             float before = first_job ? luminance_rec2020(asfloat(load_coherent(at + 3).xyz)) : 0.0;
