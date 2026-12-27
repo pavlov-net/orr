@@ -1,6 +1,9 @@
 //! The neural radiance cache: its network, features and samples, and its training in the scene
 //! pass. An experiment that environment variables turn on.
 
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
 use orr_gpu::{
     Allocation, CommandList, ComputePipeline, Device, GpuPtr, Hazards, MemoryKind, Stages,
 };
@@ -11,8 +14,21 @@ use crate::shaders::neural_tables::NEURAL_WEIGHTS;
 use crate::shaders::types::{NeuralCacheGpu, NeuralSample, NeuralState};
 use crate::{Error, KernelSet, pipeline};
 
-/// `NEURAL_*` mode bits that replace those of `ORR_NRC`, but for `NEURAL_LOG`, while set.
-pub static MODE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
+/// Settings that replace the environment's, by the names there without `ORR_NRC_` in lower case, and
+/// how many times they changed.
+static ASKED: Mutex<(BTreeMap<String, String>, u64)> = Mutex::new((BTreeMap::new(), 0));
+
+/// Makes the next frame's cache anew by `asked`, whose key `mode` is `ORR_NRC`.
+pub fn ask(asked: BTreeMap<String, String>) {
+    let mut held = ASKED.lock().unwrap();
+    if held.0 != asked {
+        *held = (asked, held.1 + 1);
+    }
+}
+
+pub(crate) fn asks() -> u64 {
+    ASKED.lock().unwrap().1
+}
 
 /// Steps a frame at most.
 const MAX_STEPS: usize = 16;
@@ -81,8 +97,12 @@ impl TrainPipelines {
 }
 
 fn var<T: std::str::FromStr>(name: &str, default: T) -> T {
-    std::env::var(name)
-        .ok()
+    let key = name
+        .strip_prefix("ORR_NRC_")
+        .map_or("mode".into(), str::to_lowercase);
+    let asked = ASKED.lock().unwrap().0.get(&key).cloned();
+    asked
+        .or_else(|| std::env::var(name).ok())
         .filter(|v| !v.is_empty())
         .map_or(default, |v| {
             v.parse()
@@ -93,7 +113,7 @@ fn var<T: std::str::FromStr>(name: &str, default: T) -> T {
 impl NeuralCache {
     /// The cache `ORR_NRC` asks for: `NEURAL_*` mode bits, none without it.
     pub(crate) fn from_env(device: &Device) -> Result<Option<Self>, Error> {
-        if std::env::var("ORR_NRC").is_err() {
+        if var("ORR_NRC", 0) == 0 {
             return Ok(None);
         }
         let settings = Settings {
@@ -142,16 +162,15 @@ impl NeuralCache {
         let s = &self.settings;
         if s.report && frame % 32 == 0 {
             let r = &self.readback.as_slice().unwrap()[slot * STATS..][..STATS];
-            eprintln!(
+            log::info!(
                 "neural cache frame {frame}: offered {} trained on {} scale {:.4e} loss {:.4}",
-                r[0], r[1], r[2], r[3]
+                r[0],
+                r[1],
+                r[2],
+                r[3]
             );
         }
         let entries = 1u32 << s.entries_log2;
-        let mode = match MODE.load(std::sync::atomic::Ordering::Relaxed) {
-            u32::MAX => s.mode,
-            m => m | s.mode & 8,
-        };
         let cache = self.roots.write(
             slot,
             NeuralCacheGpu {
@@ -163,7 +182,7 @@ impl NeuralCache {
                 capacity: s.steps * s.batch * 5 / 4,
                 base_log2: s.base_log2,
                 lod_scale: s.lod_scale,
-                mode,
+                mode: s.mode,
                 smoothest: s.smoothest,
             },
         );

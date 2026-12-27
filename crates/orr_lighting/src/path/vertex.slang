@@ -1364,10 +1364,6 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         if (!update && !was_diffuse)
             widest = min(widest, cone.x);
         bool apart = widest > cell.size;
-        bool takes = cache_takes(b);
-        // Whether the path ends in the neural cache's light rather than the world cache's.
-        bool neural = neural_answers(r.cache, update, takes, g.bsdf.specular_roughness);
-        takes = takes || neural;
         // Whether the path goes on where those of its block's other pixels, which feed no cell, end.
         bool alone = false;
         bool ends;
