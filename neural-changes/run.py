@@ -50,8 +50,8 @@ LAKE = ["--script", "lakeside", "--script-frames", "100000000", "--ev100", "9"]
 # name: program, arguments, environment, script, rows, frames of a reference
 JOBS = {
     "town-step": ("many-lights", [], {}, "step:lamps", EACH, 2048),
-    "sponza-step": ("sponza", [], {}, "step:sun", EACH, 2048),
     "glass-step": ("dielectrics", [], {}, "step:sun", EACH, 2048),
+    "sponza-step": ("sponza", [], {}, "step:sun", EACH, 2048),
     "town-moves": ("many-lights", [], {}, "move:objects", MOVE, 1024),
     "sponza-moves": ("sponza", [], {}, "move:objects", MOVE, 1024),
     "glass-moves": ("dielectrics", [], {}, "move:objects", MOVE, 1024),
