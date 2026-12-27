@@ -8,7 +8,7 @@
 //! and GPU pass times.
 //!
 //! `cornell-box [--assets DIR] [--camera NAME] [--reference] [--photons N] [--caustic-history N]
-//! [--caustic-jitter F] [--no-vsync] [--frames N] [--headless] [--out file.png]`: `DIR` holds
+//! [--caustic-jitter F] [--no-vsync] [--frames N] [--headless] [--extent WxH] [--out file.png]`: `DIR` holds
 //! the scene's `.gltf` and `.exr`; without it both download from the scene's page into a
 //! temporary directory, removed once they cook. `NAME` is the glTF camera to start from.
 //! `--reference` renders the accumulation reference at the scene's published 64 bounces. The
@@ -302,7 +302,7 @@ fn run(options: &Options) -> Option<Capture> {
     f.end().expect("end frame");
 
     let headless_target = options.headless.then(|| {
-        let [w, h] = HEADLESS_EXTENT;
+        let [w, h] = options.extent(HEADLESS_EXTENT);
         gpu.create_texture(
             &TextureDesc::d2(
                 Format::Rgba8Unorm,
@@ -398,7 +398,7 @@ fn run(options: &Options) -> Option<Capture> {
         let id = f.id();
         let telemetry = f.exposure_telemetry(history);
         let (extent, target) = match (&headless_target, f.display()) {
-            (Some(t), _) => (HEADLESS_EXTENT, ViewTarget::Texture(t)),
+            (Some(t), _) => (options.extent(HEADLESS_EXTENT), ViewTarget::Texture(t)),
             (None, Some((resolved, extent))) => {
                 let averaged = average.frames();
                 let text = perf.readout(

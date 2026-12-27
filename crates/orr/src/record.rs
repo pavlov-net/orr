@@ -9,7 +9,10 @@
 //! faces the other way for `away` frames (160) before each image, which is the `cut`th frame after
 //! it turns back at once. `each=N` goes through the cameras of the file `ORR_REC_CAMERAS`, N frames
 //! each and all but the first `settle` of them kept (`neural_cache::KEEP_FIRST`): a line has a
-//! camera's place in the world and its rotation as a quaternion, x to w. The program exits after the last one. With
+//! camera's place in the world and its rotation as a quaternion, x to w. With `cams=N` they are N
+//! places around the view's own instead, up to `spread` centimeters and `turn` degrees off, on a loop
+//! of 480 steps with `walk=N`, N of them from one to the next. `base` is added to their numbers.
+//! The program exits after the last one. With
 //! `ORR_REC_REF` the reference is kept in that file, and a later run of the same view takes it from
 //! there in place of recording `ref`. `results.jsonl` in the directory gets a
 //! line per setting.
@@ -299,7 +302,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             k if k.starts_with("nrc_") => drop(neural.insert(k[4..].into(), value.clone())),
             // `step`: percent of today's light that the caches hold once the variant is warm.
             "frames" | "warm" | "rr" | "yaw" | "slide" | "step" | "cut" | "away" | "each"
-            | "settle" => {}
+            | "cams" | "spread" | "turn" | "walk" | "base" | "settle" => {}
             _ => panic!("unknown key {key}"),
         }
     }
@@ -363,20 +366,59 @@ impl Recorder {
         )
     }
 
+    /// Cameras that `each` goes through.
+    fn cameras(&self) -> u32 {
+        match self.number("cams", 0) {
+            0 => cameras().len() as u32,
+            n => n,
+        }
+    }
+
+    /// The place and rotation of camera `i`, where the view has `position` and `rotation`.
+    fn pose(&self, i: u32, position: DVec3, rotation: Quat) -> (DVec3, Quat) {
+        if self.number("cams", 0) == 0 {
+            return cameras()[i as usize];
+        }
+        let spread = f64::from(self.number("spread", 100)) * 1e-2;
+        let turn = (self.number("turn", 20) as f32).to_radians();
+        let step = self.number("walk", 0);
+        let [x, y, z, yaw, pitch] = if step > 0 {
+            let a = f64::from(i * step) * std::f64::consts::TAU / 480.0;
+            [
+                a.sin(),
+                0.3 * (2.0 * a).sin(),
+                0.5 * (a.cos() - 1.0),
+                (1.3 * a).sin(),
+                0.0,
+            ]
+        } else {
+            // The view's own place first, then additive recurrences over the box.
+            [0.8566749, 0.7338918, 0.6287067, 0.5385973, 0.4614030].map(|g: f64| {
+                if i == 0 {
+                    0.0
+                } else {
+                    2.0 * (f64::from(i) * g).fract() - 1.0
+                }
+            })
+        };
+        let place = rotation.as_dquat() * (DVec3::new(x, 0.5 * y, z) * spread);
+        let to = Quat::from_rotation_y(turn * yaw as f32) * rotation;
+        (
+            position + place,
+            to * Quat::from_rotation_x(0.5 * turn * pitch as f32),
+        )
+    }
+
     /// The camera of `ORR_REC_CAMERAS` this frame takes, and whether it is the camera's first frame
     /// and whether it is kept.
-    fn camera(&self) -> Option<(usize, bool, bool)> {
+    fn camera(&self) -> Option<(u32, bool, bool)> {
         let each = self.number("each", 0);
         let at = self.lit.checked_sub(self.warm() + self.timed())?;
-        if each == 0 || at >= each * cameras().len() as u32 {
+        if each == 0 || at >= each * self.cameras() {
             return None;
         }
         let of = at % each;
-        Some((
-            (at / each) as usize,
-            of == 0,
-            of >= self.number("settle", 8),
-        ))
+        Some((at / each, of == 0, of >= self.number("settle", 8)))
     }
 
     fn shoots(&self) -> bool {
@@ -416,7 +458,7 @@ impl Recorder {
         let each = self.number("each", 0);
         if each > 0 {
             // A few more, until the last one's surfaces are read back.
-            return each * cameras().len() as u32 + 8;
+            return each * self.cameras() + 8;
         }
         if self.cut() > 0 {
             self.frames() * (self.away() + self.cut())
@@ -831,12 +873,34 @@ pub(crate) fn settings<'a>(
         }
         let camera = r.camera();
         neural_cache::KEEP_FIRST.store(
-            camera.map_or(0, |(i, _, keeps)| if keeps { i as u32 + 1 } else { 0 }),
+            camera.map_or(0, |(i, _, keeps)| {
+                if keeps {
+                    r.number("base", 0) + i + 1
+                } else {
+                    0
+                }
+            }),
             Ordering::Relaxed,
         );
         if let Some((i, starts, _)) = camera {
-            (view.position, view.rotation) = cameras()[i];
-            view.camera_cut |= starts;
+            (view.position, view.rotation) = r.pose(i, view.position, view.rotation);
+            if starts && let Some(dir) = std::env::var_os("ORR_FIRST_KEEP") {
+                let (p, q) = (view.position, view.rotation);
+                let mut f = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(Path::new(&dir).join("cameras.txt"))
+                    .expect("ORR_FIRST_KEEP");
+                let n = r.number("base", 0) + i + 1;
+                writeln!(
+                    f,
+                    "{n} {} {} {} {} {} {} {}",
+                    p.x, p.y, p.z, q.x, q.y, q.z, q.w
+                )
+                .expect("ORR_FIRST_KEEP");
+            }
+            // Single frames are steps of one motion.
+            view.camera_cut |= starts && (i == 0 || r.number("each", 0) > 1);
         }
         if r.moves() {
             let swing = r.swing();
