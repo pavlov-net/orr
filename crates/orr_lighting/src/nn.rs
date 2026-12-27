@@ -155,20 +155,11 @@ impl NetworkBuffer {
                     .flat_map(|row| f16s(&row[..k]))
                     .collect();
                 let bias: Vec<f32> = w.chunks_exact(k + 1).map(|row| row[k]).collect();
-                let start = bytes.len().next_multiple_of(64);
-                let size = device.matrix_bytes(r as u32, k as u32, fast)? as usize;
-                bytes.resize(start + size, 0);
-                device.convert_matrix(
-                    &MatrixConversion {
-                        rows: r as u32,
-                        columns: k as u32,
-                        src_format: MatrixFormat::new(ComponentType::F16, MatrixLayout::RowMajor),
-                        dst_format: fast,
-                    },
-                    bytemuck::cast_slice(&matrix),
-                    &mut bytes[start..],
-                )?;
-                header.matrices[l / 4][l % 4] = start as u32;
+                bytes.resize(bytes.len().next_multiple_of(64), 0);
+                header.matrices[l / 4][l % 4] = bytes.len() as u32;
+                bytes.extend_from_slice(bytemuck::cast_slice(&converted(
+                    device, &matrix, r, k, fast,
+                )?));
                 bytes.resize(bytes.len().next_multiple_of(64), 0);
                 header.biases[l / 4][l % 4] = bytes.len() as u32;
                 bytes.extend(f16s(&bias).iter().flat_map(|b| b.to_le_bytes()));
@@ -215,6 +206,33 @@ impl NetworkBuffer {
     pub fn gpu(&self) -> GpuPtr<NetGpu> {
         self.header.gpu()
     }
+}
+
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+#[repr(C, align(64))]
+struct MatrixBlock([u8; 64]);
+
+/// The row-major `matrix` in `format`, padded to whole blocks.
+fn converted(
+    device: &Device,
+    matrix: &[f16],
+    rows: usize,
+    columns: usize,
+    format: MatrixFormat,
+) -> Result<Vec<MatrixBlock>, Error> {
+    let size = device.matrix_bytes(rows as u32, columns as u32, format)? as usize;
+    let mut blocks = vec![MatrixBlock([0; 64]); size.div_ceil(size_of::<MatrixBlock>())];
+    device.convert_matrix(
+        &MatrixConversion {
+            rows: rows as u32,
+            columns: columns as u32,
+            src_format: halves(MatrixLayout::RowMajor),
+            dst_format: format,
+        },
+        bytemuck::cast_slice(matrix),
+        bytemuck::cast_slice_mut(&mut blocks),
+    )?;
+    Ok(blocks)
 }
 
 /// Device memory of `values`, which `list` copies there.
@@ -489,20 +507,10 @@ impl Learner {
                     .flat_map(|row| row[..k].iter().map(|v| f16::from_f32(*v)))
                     .collect();
                 values.resize(values.len().next_multiple_of(32), f16::ZERO);
-                let start = values.len();
-                let size = device.matrix_bytes(r as u32, k as u32, training)? as usize;
-                values.resize((start + size / 2).next_multiple_of(32), f16::ZERO);
-                device.convert_matrix(
-                    &MatrixConversion {
-                        rows: r as u32,
-                        columns: k as u32,
-                        src_format: halves(MatrixLayout::RowMajor),
-                        dst_format: halves(MatrixLayout::TrainingOptimal),
-                    },
-                    bytemuck::cast_slice(&matrix),
-                    bytemuck::cast_slice_mut(&mut values[start..]),
-                )?;
-                layout.matrices[l / 4][l % 4] = 2 * start as u32;
+                layout.matrices[l / 4][l % 4] = 2 * values.len() as u32;
+                values.extend_from_slice(bytemuck::cast_slice(&converted(
+                    device, &matrix, r, k, training,
+                )?));
                 layout.biases[l / 4][l % 4] = 2 * values.len() as u32;
                 values.extend(w.chunks_exact(k + 1).map(|row| f16::from_f32(row[k])));
             } else {
