@@ -58,8 +58,8 @@ static const float CACHE_FIREFLY_RATIO = 256.0;
 // global light fell (`CACHE_FALL_SAMPLES`). A cell that holds as many has settled.
 public static const float CACHE_RESPONSIVE_SAMPLES = 8.0;
 // How many cells above its own a sample also adds to (`cache_add_up`). They stand in for a cell that
-// has yet to settle where a path can't go on (`cache_read_up`) and under sparse paths, as ORCA reads
-// the smallest of its multi-scale voxels that holds light.
+// has yet to settle (`cache_read_up`), as ORCA reads the smallest of its multi-scale voxels that
+// holds light.
 public static const uint CACHE_UP_LEVELS = 2;
 static const uint CACHE_UP_STREAM = 0x5F356495;
 // The parts of one sample that a cell's count adds up (`cache_add`).
@@ -563,22 +563,25 @@ float cache_read(WorldCacheGpu* c, uint2 key, out float3 radiance)
 
 // The resolved E / pi at render-space `p` with normal `n`, whose cell is `cell`: the cell's where it
 // holds CACHE_RESPONSIVE_SAMPLES of history. A small cell takes few samples, and its mean of too few
-// is noise that every path ending there shares, so a path that can go on does (false). The `last`
-// to ask, for whom the light is lost otherwise, takes the finest of the CACHE_UP_LEVELS cells above
-// it that holds as many, or whichever of them all holds the most, false when none holds any; `cell`
-// becomes the cell read. Only a cell's count of samples picks it, never its light, so the choice
-// doesn't bias the light. No cell above is read that `fed`, the cell a path last added to
-// (`cache_key_over`), adds to.
-bool cache_read_up(WorldCacheGpu* c, SceneRoot* s, inout CacheCell cell, float3 p, float3 n, bool last, uint3 fed, Sampler rng, out float3 radiance)
+// is noise that every path ending there shares. The finest of the CACHE_UP_LEVELS cells above it that
+// holds as many stands in for it, where its edges are no longer than `widest`, and `cell` becomes the
+// cell read. A path that finds none goes on (false). The `last` to ask, for whom the light is lost
+// otherwise, takes a cell of any size, or whichever of them all holds the most history, false when
+// none holds any. Only a cell's count of samples picks it, never its light, so the choice doesn't bias
+// the light. No cell above is read that `fed`, the cell a path last added to (`cache_key_over`),
+// adds to.
+bool cache_read_up(WorldCacheGpu* c, SceneRoot* s, inout CacheCell cell, float3 p, float3 n, bool last, float widest, uint3 fed, Sampler rng, out float3 radiance)
 {
     // Each lookup above jitters across its own voxel, with draws that take none of the caller's.
     Sampler jitter = rng;
     jitter.seed ^= CACHE_UP_STREAM;
     CacheCell own = cell;
     float history = cache_read(c, own.key, radiance);
-    for (uint k = 1; k <= CACHE_UP_LEVELS && last && history < CACHE_RESPONSIVE_SAMPLES; k++)
+    for (uint k = 1; k <= CACHE_UP_LEVELS && history < CACHE_RESPONSIVE_SAMPLES; k++)
     {
         CacheCell above;
+        if (!last && own.size * float(1u << k) > widest)
+            break;
         if (!cache_cell_up(c, s, own, p, n, k, jitter.next2(), above) || cache_key_over(above.key, fed))
             break;
         float3 wider;
@@ -619,9 +622,9 @@ public bool cache_read_premultiplied(WorldCacheGpu* c, uint2 key, out float3 rad
 }
 
 // `cache_read_up` by a path that may end there, counted as one query.
-public bool cache_lookup(WorldCacheGpu* c, SceneRoot* s, inout CacheCell cell, float3 p, float3 n, bool last, uint3 fed, Sampler rng, out float3 radiance)
+public bool cache_lookup(WorldCacheGpu* c, SceneRoot* s, inout CacheCell cell, float3 p, float3 n, bool last, float widest, uint3 fed, Sampler rng, out float3 radiance)
 {
-    bool found = cache_read_up(c, s, cell, p, n, last, fed, rng, radiance);
+    bool found = cache_read_up(c, s, cell, p, n, last, widest, fed, rng, radiance);
     count_add(c.counters + COUNT_QUERIES, true);
     count_add(c.counters + COUNT_HITS, found);
     return found;
@@ -661,7 +664,7 @@ float3 world_cache_irradiance(WorldCacheGpu* c, SceneRoot* s, float3 position, f
 {
     CacheCell cell = cache_cell(c, s, position, normal, rng.next4().xyz, true);
     float3 radiance;
-    cache_read_up(c, s, cell, position, normal, true, uint3(0), rng, radiance);
+    cache_read_up(c, s, cell, position, normal, true, 0.0, uint3(0), rng, radiance);
     return radiance * PI;
 }
 

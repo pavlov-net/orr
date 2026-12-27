@@ -1223,7 +1223,7 @@ public float3 interior_ambient(PathRoot r, float3 p, float3 dir, inout Sampler r
     {
         CacheCell cell = cache_cell(r.cache, r.scene, p, k == 0 ? dir : -dir, rng.next4().xyz, true);
         float3 cached;
-        if (cache_lookup(r.cache, r.scene, cell, p, k == 0 ? dir : -dir, true, uint3(0), rng, cached))
+        if (cache_lookup(r.cache, r.scene, cell, p, k == 0 ? dir : -dir, true, 0.0, uint3(0), rng, cached))
             sum += cached;
     }
     return 0.5 * sum;
@@ -1559,7 +1559,7 @@ public void first_vertex_view<S : ISurfaces>(PathRoot r, uint2 pixel, inout Samp
     {
         CacheCell cell = cache_cell(r.cache, r.scene, x1.surface.position, cache_normal(x1.surface), rng.next4().xyz, true);
         float3 cached;
-        bool found = cache_lookup(r.cache, r.scene, cell, x1.surface.position, cache_normal(x1.surface), true, uint3(0), rng, cached);
+        bool found = cache_lookup(r.cache, r.scene, cell, x1.surface.position, cache_normal(x1.surface), true, 0.0, uint3(0), rng, cached);
         if (r.mode == PATH_CACHE)
         {
             LobeAlbedo albedo = shades_hair(x1.surface) ? strand_bsdf(r.scene, x1).albedo() : vertex_bsdf(x1, x1.surface.bsdf).albedo();

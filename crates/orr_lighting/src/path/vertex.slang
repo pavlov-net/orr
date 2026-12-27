@@ -1347,7 +1347,11 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         // cell of too few samples. The last bounce ends in the cache regardless, since no ray past
         // it finds the light another way.
         bool last = opaque == r.max_bounces + 2;
-        bool apart = t > CACHE_MIN_RAY_CELLS * cell.size;
+        // The longest edge of a cell this path may end in.
+        float widest = t / CACHE_MIN_RAY_CELLS;
+        if (!update && !was_diffuse)
+            widest = min(widest, cone.x);
+        bool apart = widest > cell.size;
         // Whether the path goes on where those of its block's other pixels, which feed no cell, end.
         bool alone = false;
         bool ends;
@@ -1362,7 +1366,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         {
             // A cell holds its voxel's mean light, not how a walk spreads light below the surface: a
             // vertex that may walk goes on.
-            ends = last || (!walks && (was_diffuse || cone.x > cell.size) && apart && cache_takes(b));
+            ends = last || (!walks && apart && cache_takes(b));
             if (FIRST != 1 && ends && sparse_paths(r))
             {
                 ends = sparse_may_end(r, slot, flags, opaque, last, cell.key, fed);
@@ -1370,7 +1374,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             }
         }
         float3 cached;
-        if ((ends || alone) && cache_lookup(r.cache, r.scene, cell, g.position, cache_normal(g), last, fed, rng, cached))
+        if ((ends || alone) && cache_lookup(r.cache, r.scene, cell, g.position, cache_normal(g), last, widest, fed, rng, cached))
         {
             if (alone)
                 walk_alone(r, slot);
