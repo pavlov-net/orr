@@ -1453,6 +1453,19 @@ public bool fills_pixels(PathRoot r)
     return path_trial(r, EXP_FILL_2 | EXP_FILL_4);
 }
 
+// The pixels on a side of the blocks of which one pixel runs its path, where the others are filled.
+public uint fill_side(PathRoot r)
+{
+    return path_trial(r, EXP_FILL_4) ? 4 : 2;
+}
+
+// Whether the items of the root's view launch are packed (EXP_FILL_PACKED). Blocks that the extent
+// cuts have no place in that order.
+public bool packs_paths(PathRoot r)
+{
+    return fills_pixels(r) && path_trial(r, EXP_FILL_PACKED) && all((r.gbuffer.extent & (fill_side(r) - 1)) == 0);
+}
+
 // What a path stands for of its pixel's light.
 public float path_share(PathRoot r)
 {
@@ -1464,7 +1477,7 @@ public bool runs_path(PathRoot r, uint2 pixel)
 {
     if (fills_pixels(r))
     {
-        uint side = path_trial(r, EXP_FILL_4) ? 4 : 2;
+        uint side = fill_side(r);
         return all(block_turn(r.frame, r.seed, side, pixel / side) == pixel);
     }
     Sampler subset = Sampler(pixel, r.frame, r.seed ^ SUBSET_STREAM);
@@ -1525,6 +1538,9 @@ public bool sparse_paths(PathRoot r)
 // the others.
 [Host] public static const uint EXP_FILL_2 = 1 << 6;
 [Host] public static const uint EXP_FILL_4 = 1 << 7;
+// With EXP_FILL_*, the view's launch takes the pixels that run their path first and the others after
+// them, so that the threads of a group all trace or all don't.
+[Host] public static const uint EXP_FILL_PACKED = 1 << 8;
 
 // Whether the root's view tries the experiment of bit `bit` (EXP_*).
 public bool path_trial(PathRoot r, uint bit)

@@ -45,7 +45,7 @@ use crate::shaders::{
         HOT_DEPTH_MASK, INTERIOR_POINT_WORDS, MANIFOLD_BASE_WORDS,
     },
     path::{
-        CACHE_SPARSE, CACHE_TERMINATE, EXP_FILL_2, EXP_FILL_4, EXP_SHIFT,
+        CACHE_SPARSE, CACHE_TERMINATE, EXP_FILL_2, EXP_FILL_4, EXP_FILL_PACKED, EXP_SHIFT,
         LIGHT_ENVIRONMENT_BY_RAYS, LIGHT_FEEDBACK_COUNT, LIGHT_FULL_PATHS, LIGHT_REPLAYS,
         LIGHT_WALKS_APART, SSS_FIRST_ONLY, SSS_PRIMARY_ONLY,
     },
@@ -169,7 +169,8 @@ pub struct ViewLighting {
     /// Experiment: how the pixels that [`Self::pixel_fraction`] leaves without a path are filled
     /// from the others (`pixel_fill.slang`), one of whose pixels runs its path in each block of
     /// 2 x 2, or of 4 x 4 under an eighth: 0 not at all, 1 at fixed weights, 2 with a network that
-    /// learns meanwhile; plus 4 to denoise every pixel and 8 to use nothing of the last frame.
+    /// learns meanwhile; plus 4 to denoise every pixel, 8 to use nothing of the last frame and 16
+    /// to run the paths side by side in the view's launch, before the pixels without one.
     pub pixel_fill: u32,
     /// Experiment: bits of `EXP_*` in `path.slang`, for the shaders' trial branches.
     pub experiment: u32,
@@ -557,11 +558,17 @@ fn photon_offset(index: u32, seed: u32) -> [f32; 3] {
 /// The `EXP_*` bit that says which pixels run their path where the others are filled.
 fn fill_bits(lighting: &ViewLighting) -> u32 {
     if lighting.pixel_fill == 0 || lighting.pixel_fraction >= 1.0 {
-        0
-    } else if fill_side(lighting.pixel_fraction) == 4 {
+        return 0;
+    }
+    let side = if fill_side(lighting.pixel_fraction) == 4 {
         EXP_FILL_4
     } else {
         EXP_FILL_2
+    };
+    side | if lighting.pixel_fill & 16 != 0 {
+        EXP_FILL_PACKED
+    } else {
+        0
     }
 }
 
