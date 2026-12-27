@@ -39,7 +39,7 @@ FILLS = {
     "pixel-64x2-plain": "--width 64 --weights 1 1 20",
     "pixel-64x2-limit": "--width 64 --noise 0.3 --limit",
     # One path in 16 pixels.
-    "tuned-16th": f"--kind tuned {CONSTANTS} --noise 0.3 --side 4 --reach 2",
+    "tuned-16th": f"--kind tuned {CONSTANTS} --noise 0.3 --side 4",
     "pixel-64x2-16th": "--width 64 --noise 0.3 --side 4",
     "block-128x3-16th": "--kind block --width 128 --layers 3 --noise 0.3 --side 4 --reach 2",
     # Of one finish alone, for a choice by scene.
