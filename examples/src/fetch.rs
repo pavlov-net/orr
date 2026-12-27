@@ -31,9 +31,9 @@ impl Drop for TempDir {
 
 /// Downloads `{base}{name}` for each of `names`, a few at a time, and returns the directory that
 /// holds them by name: `example`'s for `base`, under the OS temp directory, which the system may
-/// clear. A file it already holds isn't downloaded again, so what `base` serves must never change.
-/// A file takes its name there only once it is whole, and one run at a time downloads while others
-/// wait.
+/// clear. A file it already holds isn't downloaded again, even where `base` has come to serve
+/// another: name a fixed version in `base` where the site has them. A file takes its name there only
+/// once it is whole, and one run at a time downloads while others wait.
 pub fn download_all<S: AsRef<str>>(example: &str, base: &str, names: &[S]) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("orr-{example}-{}", AssetId::from_name(base)));
     std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
