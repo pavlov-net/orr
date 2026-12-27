@@ -124,10 +124,10 @@ index 6b1b977d..5892f5e7 100644
          if let Paths::Failed(e) = &self.lighting.paths {
 diff --git a/crates/orr/src/record.rs b/crates/orr/src/record.rs
 new file mode 100644
-index 00000000..b1147b4f
+index 00000000..b15ef9c8
 --- /dev/null
 +++ b/crates/orr/src/record.rs
-@@ -0,0 +1,714 @@
+@@ -0,0 +1,761 @@
 +//! Experiment: measures any program's view against the accumulation reference. With `ORR_REC` set
 +//! to a directory, the first history a program renders runs each setting of `ORR_REC_VARIANTS` in
 +//! turn, separated by `|`: a name, then after a colon `key=value` pairs separated by commas. The
@@ -164,6 +164,9 @@ index 00000000..b1147b4f
 +/// Frames before a reference's first counts: nothing it shows is kept from frame to frame but
 +/// where its photons start.
 +const REFERENCE_WARM: u32 = 8;
++/// Frames before the timed ones whose mean duration is a whole frame's, the GPU's work overlapping as
++/// it does for a program.
++const PACED: u32 = 64;
 +/// Pixels on a side of the tiles that bias is measured over.
 +const TILE: usize = 16;
 +/// Single frames kept for FLIP.
@@ -260,6 +263,12 @@ index 00000000..b1147b4f
 +    /// Frame ids whose image, and whose pass times, are to come.
 +    images: HashSet<u64>,
 +    timed: HashSet<u64>,
++    /// The frames that pace a setting, and the time that any pass of each was at work on the GPU.
++    overlapping: HashSet<u64>,
++    busy: Vec<f64>,
++    /// When the frames that pace a setting began, and how long each took on average, ms.
++    paced: Option<std::time::Instant>,
++    pace: f64,
 +    passes: BTreeMap<&'static str, Vec<f64>>,
 +    totals: Vec<f64>,
 +    /// Caustic photons started, cells read and those of them newly read, of each image's frame.
@@ -307,6 +316,10 @@ index 00000000..b1147b4f
 +            lit: 0,
 +            images: HashSet::new(),
 +            timed: HashSet::new(),
++            overlapping: HashSet::new(),
++            busy: Vec::new(),
++            paced: None,
++            pace: 0.0,
 +            passes: BTreeMap::new(),
 +            totals: Vec::new(),
 +            photons: Default::default(),
@@ -537,10 +550,12 @@ index 00000000..b1147b4f
 +            images.count,
 +        );
 +        let tail = format!(
-+            ",\"photons\":[{},{},{}],\"gpu_ms\":{:.3},\"passes\":{{{}}}}}",
++            ",\"photons\":[{},{},{}],\"frame_ms\":{:.3},\"busy_ms\":{:.3},\"gpu_ms\":{:.3},\"passes\":{{{}}}}}",
 +            median(&self.photons[0]),
 +            median(&self.photons[1]),
 +            median(&self.photons[2]),
++            self.pace,
++            median(&self.busy),
 +            median(&self.totals),
 +            passes.join(",")
 +        );
@@ -565,6 +580,8 @@ index 00000000..b1147b4f
 +        }));
 +        self.passes.clear();
 +        self.totals.clear();
++        self.busy.clear();
++        self.overlapping.clear();
 +        self.photons = Default::default();
 +        self.lit = 0;
 +        self.at += 1;
@@ -777,9 +794,29 @@ index 00000000..b1147b4f
 +            r.passes.entry(name).or_default().push(ms);
 +        }
 +    }
++    if r.overlapping.remove(&stats.frame) {
++        r.busy.push(busy(stats));
++    }
++    r.overlapping.retain(|&f| f > stats.frame);
 +    r.timed.retain(|&f| f > stats.frame);
 +    r.close(device);
 +    r.times()
++}
++
++/// Milliseconds that any pass of the frame was at work, passes that overlap counted once.
++fn busy(stats: &FrameStats) -> f64 {
++    let mut spans: Vec<_> = stats.gpu.iter().filter_map(|p| p.cpu).collect();
++    spans.sort();
++    let mut all = std::time::Duration::ZERO;
++    let mut until = None;
++    for (begin, end) in spans {
++        let from = until.map_or(begin, |u| begin.max(u));
++        if end > from {
++            all += end - from;
++            until = Some(end);
++        }
++    }
++    1e3 * all.as_secs_f64()
 +}
 +
 +fn upscale(mode: UpscaleMode) -> Reconstruction {
@@ -840,7 +877,17 @@ index 00000000..b1147b4f
 +    if r.times() {
 +        r.timed.insert(id);
 +    }
++    let warm = r.warm();
++    if (warm.saturating_sub(PACED)..warm).contains(&r.lit) {
++        r.overlapping.insert(id);
++    }
 +    r.lit += 1;
++    if r.lit + PACED == warm {
++        r.paced = Some(std::time::Instant::now());
++    } else if r.lit == warm {
++        let took = r.paced.take().map_or(0.0, |t| t.elapsed().as_secs_f64());
++        r.pace = 1e3 * took / f64::from(PACED);
++    }
 +}
 diff --git a/crates/orr_lighting/src/caustics.rs b/crates/orr_lighting/src/caustics.rs
 index b73bcd3c..d086ee14 100644
@@ -1005,7 +1052,7 @@ index 7c46c4df..7e9ee843 100644
              rays = run_path(r, slot, at, surface && (second || !layers && !started) ? NEXT_FIRST : NEXT_RAY, live);
              if (!UNIFORM_REORDER || live)
 diff --git a/crates/orr_lighting/src/view.rs b/crates/orr_lighting/src/view.rs
-index 01a1cd1f..2c9920bb 100644
+index 01a1cd1f..f8481e73 100644
 --- a/crates/orr_lighting/src/view.rs
 +++ b/crates/orr_lighting/src/view.rs
 @@ -99,24 +99,25 @@ pub struct ViewLighting {
@@ -1047,15 +1094,6 @@ index 01a1cd1f..2c9920bb 100644
      ///
      /// Pixels that report texture footprints and the extra wavelengths of a split path run as
      /// without it, and so does every path under a debug view of the paths, in a scene that may
-@@ -258,7 +259,7 @@ impl Default for ViewLighting {
-             bounce_di_candidates: 4,
-             local_light_share: 0.5,
-             max_bounces: 3,
--            dielectric_depth: 16,
-+            dielectric_depth: 8,
-             dispersion: true,
-             sss_max_steps: 64,
-             sss_depth: SubsurfaceDepth::Every,
 @@ -1335,8 +1336,8 @@ impl SupportKernels {
      }
  }
@@ -1193,9 +1231,18 @@ index 3a2cb0e0..40a3de0c 100644
              {
                  c.premultiplied_accumulated[i] = uint4(0);
 diff --git a/examples/cornell-box.rs b/examples/cornell-box.rs
-index 4bb94140..1e04b868 100644
+index 4bb94140..f851e0b8 100644
 --- a/examples/cornell-box.rs
 +++ b/examples/cornell-box.rs
+@@ -46,7 +46,7 @@ use orr_examples::{
+     fixed_time, init_logging, mount_at,
+ };
+ 
+-const HEADLESS_EXTENT: [u32; 2] = [960, 540];
++const HEADLESS_EXTENT: [u32; 2] = [1920, 1080];
+ const HEADLESS_FRAMES: u64 = 120;
+ /// The frame id the scene is created in, after the pack has mounted.
+ const FIRST_FRAME: u64 = 500;
 @@ -209,7 +209,8 @@ fn run(options: &Options) -> Option<Capture> {
          .expect("display")
      });
@@ -1207,9 +1254,18 @@ index 4bb94140..1e04b868 100644
      }
      let _workers = Workers::machine(renderer.loading());
 diff --git a/examples/dielectrics.rs b/examples/dielectrics.rs
-index 39101466..97951993 100644
+index 39101466..073105b2 100644
 --- a/examples/dielectrics.rs
 +++ b/examples/dielectrics.rs
+@@ -48,7 +48,7 @@ use orr_examples::{
+     Capture, Options, Workers, assert_clean, device, environment_map, fixed_time, mount_at,
+ };
+ 
+-const HEADLESS_EXTENT: [u32; 2] = [480, 270];
++const HEADLESS_EXTENT: [u32; 2] = [1920, 1080];
+ const HEADLESS_FRAMES: u64 = 120;
+ /// The frame id the scene is created in, after the pack has mounted.
+ const FIRST_FRAME: u64 = 500;
 @@ -118,6 +118,9 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
          .expect("display")
      });
