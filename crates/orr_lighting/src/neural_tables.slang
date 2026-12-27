@@ -97,7 +97,7 @@ public struct NeuralCacheGpu
     int base_log2;               // log2 of the finest voxel's edge in m, within `lod_scale` m
     float lod_scale;
     uint mode;                   // NEURAL_*
-    float smoothest;             // paths don't end in the network at narrow lobes of less roughness
+    float smoothest;             // paths don't end in the network at narrow lobes of less roughness; for a table, the bounces it holds where it is trusted
     uint matrices[3];            // byte offsets of the layers from `fast`
     uint guide;                  // draws that a diffuse ray is taken from
     // Per pixel of a view the sample of its bounce plus 1, and then that of its direction.

@@ -1774,9 +1774,13 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         throughput *= factor;
         uint kept = r.roulette_depth >> 16;
         bool asks = false;
+        uint4 h = pcg4d(uint4(pixel, r.frame, asuint(u_roulette)));
+        float4 draws = float4(unit_float(h.x), unit_float(h.y), unit_float(h.z), unit_float(h.w));
         if (kept != 0 && first && FIRST == 1 && !LAYER && from_view(r) && (s.lobe & LOBE_DIFFUSE) != 0)
         {
             float survive = kept <= 100 ? float(kept) / 100.0 : bounce_share(light_places(r.cache), pixel);
+            if (kept < 100 && neural_bounces(r.cache))
+                survive = max(survive, neural_least_share(r.cache, r.scene, g.position, g.normal, draws));
             goes = pcg_float(asuint(u_roulette)) < survive;
             // Where the network learns this light, it answers for the paths that end, and the light
             // is the two's blend; elsewhere those that go on stand for them.
@@ -1794,14 +1798,13 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             learns = traced != 0 && (opaque == 1 || (opaque == 2 && !was_diffuse));
             if (learns && neural_bounces(r.cache))
             {
-                goes = pcg_float(asuint(u_roulette)) < float(traced - 1) * 0.25;
+                float share = max(float(traced - 1) * 0.25, neural_least_share(r.cache, r.scene, g.position, g.normal, draws));
+                goes = pcg_float(asuint(u_roulette)) < share;
                 asks = !goes;
             }
         }
         if (asks)
         {
-            uint4 h = pcg4d(uint4(pixel, r.frame, asuint(u_roulette)));
-            float4 draws = float4(unit_float(h.x), unit_float(h.y), unit_float(h.z), unit_float(h.w));
             float4 gathered = asfloat(load_coherent(at + 3));
             gathered.xyz += throughput * neural_incoming(r.cache, r.scene, g.position, g.normal, draws);
             store_coherent(at + 3, asuint(gathered));
