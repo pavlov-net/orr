@@ -1844,6 +1844,8 @@ impl<'a> Frame<'a> {
         if record::active() {
             let (view, lighting, output) = record::settings(view, lighting, output);
             let id = self.scenes.id();
+            // An example's running average would mix the settings.
+            hooks.scene_referred = None;
             let mut rendered = self.render_view_with(&view, &lighting, &output, hooks)?;
             let exact = rendered.exact_paths && !rendered.compiling;
             record::rendered(view.history, id, exact);
