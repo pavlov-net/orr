@@ -243,6 +243,8 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
     let mut repeat = 0;
     let mut regain = [0, 16, 4, 200, 1, 0, 0, 0, 0, 0, 0];
     let mut pre_exposure = 1;
+    let mut exposure_ramp = 0;
+    let mut curve = 0;
     let mut neural: BTreeMap<String, String> = [("mode".into(), "0".into())].into();
     for (key, value) in &v.keys {
         let int = || -> u32 { value.parse().unwrap_or_else(|_| panic!("{key}={value}")) };
@@ -315,6 +317,8 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "repeat" => repeat = int(),
             // What MetalFX is told the color is pre-exposed by.
             "mfx" => pre_exposure = int(),
+            "mfx_ramp" => exposure_ramp = int(),
+            "mfx_region" => curve = int(),
             // Gives back what the denoiser takes of the light, remembering that many frames.
             "regain" => regain[0] = int(),
             "regain_tile" => regain[1] = int(),
@@ -352,9 +356,13 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
         trial.store(value, Ordering::Relaxed);
     }
     #[cfg(all(target_vendor = "apple", feature = "metalfx"))]
-    orr_output::metalfx::PRE_EXPOSURE_TRIAL.store(pre_exposure, Ordering::Relaxed);
+    {
+        orr_output::metalfx::PRE_EXPOSURE_TRIAL.store(pre_exposure, Ordering::Relaxed);
+        orr_output::metalfx::PRE_EXPOSURE_RAMP.store(exposure_ramp, Ordering::Relaxed);
+    }
     #[cfg(not(all(target_vendor = "apple", feature = "metalfx")))]
-    let _ = pre_exposure;
+    let _ = (pre_exposure, exposure_ramp);
+    orr_output::CURVE_TRIAL.store(curve, Ordering::Relaxed);
     // Each setting starts with an empty table.
     neural.insert("row".into(), v.name.clone());
     neural_cache::ask(neural);

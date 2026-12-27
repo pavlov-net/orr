@@ -50,6 +50,7 @@
 //! - `pcl-stats` — emits Windows PCL Stats markers alongside Reflex.
 
 mod accumulate;
+mod curve;
 mod display;
 #[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
 mod dlss_backend;
@@ -83,6 +84,7 @@ mod shaders {
 }
 
 pub use accumulate::{Accumulated, AccumulatedImage, Accumulator};
+pub use curve::{CURVE_TRIAL, Curve, CurvePass};
 pub use display::{CalibrationPattern, DisplayRequest, PatternLevels, ResolvedDisplay};
 pub use dof::{DepthOfFieldPass, DofHoleMask, DofPath};
 pub use exposure::{
