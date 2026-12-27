@@ -1447,12 +1447,11 @@ public struct DrawSurface
     float specular;
     float a2;
 
-    // The light `s`, resolved here as `c`, brings: never 0 for a light that may reach the surfaces
-    // around, which take the same samples.
-    public float target(LightSample s, ResolvedLightSample c)
+    // The light the resolved sample `c` brings.
+    public float target(ResolvedLightSample c)
     {
         float cos_l = dot(normal, c.dir);
-        float f = 0.05 * (diffuse + specular) * INV_PI;
+        float f = 0.0;
         if (cos_l > 0.0)
         {
             f += diffuse * INV_PI * cos_l;
@@ -1463,10 +1462,7 @@ public struct DrawSurface
                 f += specular * a2 / (PI * d * d * 4.0 * max(dot(normal, wo), 0.05));
             }
         }
-        float whole = luminance_rec2020(decode_radiance(s));
-        if (c.kind == LIGHT_SAMPLE_POINT)
-            whole /= max(c.distance * c.distance, 1e-4);
-        return f * (luminance_rec2020(c.radiance) + 0.02 * whole);
+        return f * luminance_rec2020(c.radiance);
     }
 }
 
@@ -1484,53 +1480,67 @@ public DrawSurface draw_surface(GSurface g, float3 eye)
     return s;
 }
 
+// The share of a resampled draw that takes any sample offered: the surfaces around take the draw
+// too, and what lies in the dark for one may light another.
+static const float RESAMPLE_ANY = 0.1;
+
 // One ready-drawn sample being resampled for a `DrawSurface`.
 public struct ResampledDraw
 {
+    // Kept by weight, and by chance alone, each with its weight.
     LightSample kept;
-    float kept_target;
-    float kept_density;
+    float kept_weight;
+    LightSample any;
+    float any_weight;
     float sum;
+    uint count;
 
     public static ResampledDraw none()
     {
         ResampledDraw r;
         r.kept = LightSample();
-        r.kept_target = 0.0;
-        r.kept_density = 1.0;
+        r.kept_weight = 0.0;
+        r.any = LightSample();
+        r.any_weight = 0.0;
         r.sum = 0.0;
+        r.count = 0;
         return r;
     }
 
-    // Offers `s`, drawn `drawn` times as often as its density says, by the uniform `keep`; `point`
-    // draws its point, and `seen` is how much of its light is thought to arrive, above 0.
+    // Offers `s`, drawn `drawn` times as often as its density says, by the uniforms `keep`; `point`
+    // draws its point, and `seen` is how much of its light is thought to arrive.
     [mutating]
-    public void add(LightSetGpu* set, DrawSurface at, LightSample s, float drawn, float2 point, float keep, float seen)
+    public void add(LightSetGpu* set, DrawSurface at, LightSample s, float drawn, float2 point, float2 keep, float seen)
     {
         ResolvedLightSample c = resolve_light_sample(set, s, at.position, point);
-        if (!(c.pdf > 0.0))
-            return;
-        float target = seen * at.target(s, c);
-        float density = c.pdf * drawn;
-        float w = target / density;
+        float w = c.pdf > 0.0 ? seen * at.target(c) / (c.pdf * drawn) : 0.0;
         if (!(w > 0.0) || !isfinite(w))
-            return;
+            w = 0.0;
         sum += w;
-        if (keep * sum < w)
+        count++;
+        if (keep.x * sum < w)
         {
             kept = s;
-            kept_target = target;
-            kept_density = c.pdf;
+            kept_weight = w;
+        }
+        if (keep.y * float(count) < 1.0)
+        {
+            any = s;
+            any_weight = w;
         }
     }
 
-    // The sample kept of `count` offered, which says how often it is drawn over its density
-    // (`drawn_ratio`).
-    public LightSample finish(uint count)
+    // The sample kept of those offered, by the uniform `u`, which says how often it is drawn over its
+    // density (`drawn_ratio`). An offered sample's own draw may already differ from its density,
+    // which its bits hold.
+    public LightSample finish(float u)
     {
-        LightSample s = kept;
-        if (sum > 0.0)
-            s.bits = (s.bits & 0xffff) | ratio_bits(kept_target * float(count) / (sum * kept_density));
+        bool takes_any = !(sum > 0.0) || u < RESAMPLE_ANY;
+        LightSample s = takes_any ? any : kept;
+        float w = takes_any ? any_weight : kept_weight;
+        // How likely the sample was to be kept, times as many as were offered.
+        float ratio = sum > 0.0 ? (1.0 - RESAMPLE_ANY) * w * float(count) / sum + RESAMPLE_ANY : 1.0;
+        s.bits = (s.bits & 0xffff) | ratio_bits(ratio * drawn_ratio(s));
         return s;
     }
 }

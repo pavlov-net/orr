@@ -592,9 +592,9 @@ LightSample resampled_draw<S : ISurfaces>(LightSetGpu* set, LocalLights* local, 
         float4 u = rng.next4();
         float2 point = rng.next2();
         LightSample s = mixture_sample<S>(set, local, choice, mulhi(pick, TILE_COUNT * TILE_SIZE), pick, bits, u);
-        r.add(set, at, s, 1.0, point, rng.next(), cell != nullptr ? place_visibility(cell, s.light) : 1.0);
+        r.add(set, at, s, 1.0, point, rng.next2(), cell != nullptr ? place_visibility(cell, s.light) : 1.0);
     }
-    return r.finish(count);
+    return r.finish(rng.next());
 }
 
 // One group per tile, a thread per sample its vertices read ready drawn (`local_draw`): none
