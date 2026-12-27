@@ -5,6 +5,7 @@
 import orr_shaders.abi;
 import orr_shaders.math;
 import orr_terrain.ground.detail;
+import orr_terrain.ground.form;
 import orr_terrain.ground.layers;
 
 struct Root
@@ -25,6 +26,11 @@ static const uint BLOCK_SAMPLES = SAMPLES / BLOCKS;
 static const uint ALONG = SAMPLES + 1;
 // The levels the samples tell. A segment has to be longer than what lies between two of them.
 static const uint SAMPLED = 5;
+// m per m: how far segments cut into the sides of the stones they cross, over their length.
+static const float SIDES = 0.4;
+// How far off the ground may be without its stones, over what they are apart: where more may stray, the
+// finest segments are too long for them to show.
+static const float MISSED = STRAYS * GONE / SHADED;
 
 // The bit of `mask` that has `n` set bits below it.
 uint nth_bit(uint mask, uint n)
@@ -89,7 +95,9 @@ void strays(uint3 group: SV_GroupID, uint thread: SV_GroupIndex)
         uint block = thread / 4;
         float2 place = float2(block % BLOCKS, block / BLOCKS) + 0.25 + 0.5 * float2(thread & 1, (thread >> 1) & 1);
         Roughness rough;
-        GroundPoint p = ground_point(g, corner + place * (r.wide / float(BLOCKS)), apart, rough);
+        float2 xz = corner + place * (r.wide / float(BLOCKS));
+        GroundPoint p = ground_point(g, xz, apart, rough);
+        float stones = rough.stones_apart(g, xz, 0.25 * r.wide / float(BLOCKS));
         LandCover c = p.cover;
         // Segments are measured along x and z, and what is lost of them along the ground.
         float steep = 1.0 / p.land.normal.y;
@@ -106,9 +114,10 @@ void strays(uint3 group: SV_GroupID, uint thread: SV_GroupIndex)
                     lost += share * lost_variance(g.layers[c.layers[k]], length);
             }
             float off = 2.0 * sqrt(shares > 0.0 ? lost / shares : 0.0);
-            // Segments longer than what is even of the blocks and stones cut them off.
+            // Segments longer than what is even of the blocks cut them off.
             float across = min(length / rough.even, 1.0);
             off += 0.5 * rough.apart * across * across;
+            off += min(SIDES * length, MISSED * stones);
             InterlockedMax(g_lost[block * LEVELS + level], asuint(off));
         }
     }

@@ -5,7 +5,7 @@ use orr_gpu::{Hazards, MemoryKind, QueueKind, Stages};
 use orr_scene::testing::{assert_clean, device, wait};
 use orr_terrain::gpu::{Beds, GroundGpu, GroundLayer};
 use tests::scene::pipeline;
-use tests::terrain::shaders::ground_points::{self, Lies, Root};
+use tests::terrain::shaders::ground_points::{self, ABOUT, Lies, Root};
 
 use super::upload;
 
@@ -157,6 +157,37 @@ fn stones_take_what_they_cover_of_the_ground_and_stand_in_level_water() {
         let highest = lies.iter().map(|l| l.stands).fold(0.0, f32::max);
         assert!(highest > 0.02, "stones {highest} m high");
     }
+    assert_clean();
+}
+
+/// What measures the ground finds every stone near a point, also where few lie.
+#[test]
+fn no_stone_is_missed_where_the_ground_is_measured() {
+    let mut layers = [GroundLayer::zeroed(); 4];
+    layers[0] = GroundLayer {
+        stones: 0.3,
+        stone_size: 0.7,
+        stone_layer: 1,
+        ..GroundLayer::zeroed()
+    };
+    let apart = 100.0 / POINTS as f32;
+    let lies = line(&layers, 2.0, 0, -101.0, apart, 0.0);
+    let about = (ABOUT / apart) as usize;
+    let mut found = 0;
+    for (i, l) in lies.iter().enumerate().filter(|(_, l)| l.stone > 0.0) {
+        let near = &lies[i.saturating_sub(about)..(i + about).min(lies.len())];
+        assert!(
+            near.iter().all(|n| n.stones_apart > 0.0),
+            "a stone {} m high at point {i} is not found",
+            l.stands
+        );
+        found += 1;
+    }
+    let free = lies.iter().filter(|l| l.stones_apart == 0.0).count();
+    assert!(
+        found > 100 && free > 1000,
+        "{found} points on stones, {free} away from them"
+    );
     assert_clean();
 }
 

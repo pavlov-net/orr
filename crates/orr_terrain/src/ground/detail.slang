@@ -18,6 +18,11 @@ import orr_terrain.ground.layers;
 [Host] public static const uint DETAIL_ENTRIES = DETAIL_SIDE * DETAIL_SIDE + DETAIL_HALF * DETAIL_HALF;
 
 public static const uint LEVELS = 8;
+/// How much longer than the finest the segments are at least. A hit finds the ground's own normals and
+/// layers whatever the triangles are, so they only have to be fine enough for its outlines and shadows.
+public static const float SHADED = 1.5;
+/// How far what the segments draw may be off the ground, over the longest they are where it is rough.
+public static const float STRAYS = 0.25;
 // An error is kept as steps of a 9th of its base 2 logarithm in a byte, from FINEST m.
 static const float STEPS = 9.0;
 static const float LEAST = -14.0;

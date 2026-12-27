@@ -78,10 +78,13 @@ float of_size(float3 of, uint k)
     return k == 0 ? of.x : k == 1 ? of.y : of.z;
 }
 
+/// How long the finest that shows is where nothing is left of pieces, in what they are apart.
+public static const float GONE = 0.3;
+
 // How much shows of pieces of which `per_meter` lie in a m, with what is finer than `step` m gone.
 float shown_of(float per_meter, float step)
 {
-    return 1.0 - smoothstep(0.1, 0.3, step * per_meter);
+    return 1.0 - smoothstep(0.1, GONE, step * per_meter);
 }
 
 /// Whether `rock_form` gives rock that breaks as `b` any blocks, `step` m being the finest that shows.
@@ -257,6 +260,73 @@ public Form rock_form(Beds b, int3 whole, float3 rest, float step, float back, u
     return f;
 }
 
+// The stone at a place where one may lie, but for its turn and its faces.
+struct Lying
+{
+    float half;  // half its width in what the places are apart; 0 where none lies
+    float tall;  // in halves of it
+    float under; // how far it lies in the ground, in halves of it
+}
+
+// What lies at the place of hash `h` where stones of its size cover `there` of the ground.
+Lying lying_at(uint h, float there)
+{
+    Lying s = Lying();
+    float left = there - pcg_float(h);
+    if (left <= 0.0)
+        return s;
+    // The large ones take their size from a square law, as what falls does.
+    float smaller = pcg_float(h + 1);
+    s.half = STONE_HALF * lerp(1.0, 0.45, smaller * smaller);
+    s.tall = lerp(0.35, 0.95, pcg_float(h + 6));
+    // Where there get to be too few for it, it goes under rather than end.
+    s.under = 1.5 * s.tall * saturate(1.0 - left / (BURIED * there));
+    return s;
+}
+
+// How much of the ground stones cover about `p` that are up to `size` m wide and cover `share` of it.
+float stones_cover(PlanePoint p, float size, float share, uint seed)
+{
+    // They lie in drifts, with less between.
+    float gathered = plane_noise(p, 0.11 / size, seed + 100) + 0.5 * plane_noise(p, 0.031 / size, seed + 101);
+    return share * 2.2 * smoothstep(-0.35, 0.7, gathered);
+}
+
+// The most places of a size that `stones_apart` goes through.
+static const int MOST_PLACES = 144;
+
+/// m: how far apart the places are of the largest size of which `stone_form` may put a stone within `about` m
+/// of `p` along each axis, seen from above; 0 where it puts none there.
+public float stones_apart(PlanePoint p, float about, float size, float share, uint seed)
+{
+    float covered = stones_cover(p, size, share, seed);
+    [loop]
+    for (uint k = 0; k < SIZES; k++)
+    {
+        float apart = STONES_APART * of_size(STONE_SIZE, k) * size;
+        float there = covered * of_size(STONE_SHARE, k);
+        int2 cell;
+        float2 at;
+        scaled(p, float2(1.0 / apart), cell, at);
+        // A stone's middle is up to STONE_OFF from that of its place, and it reaches STONE_HALF past it.
+        float reach = about / apart + STONE_OFF + STONE_HALF - 0.5;
+        int2 first = int2(floor(at - reach));
+        int2 across = int2(floor(at + reach)) - first + 1;
+        int places = across.x * across.y;
+        // Among so many places it is as good as sure whether one has a stone.
+        bool some = places > MOST_PLACES && there * float(places) > 1.0;
+        [loop]
+        for (int j = 0; j < places && places <= MOST_PLACES && !some; j++)
+        {
+            // One that lies under the ground here may look out of it on its other side.
+            some = lying_at(corner_hash(cell + first + int2(j % across.x, j / across.x), seed + k), there).half > 0.0;
+        }
+        if (some)
+            return apart;
+    }
+    return 0.0;
+}
+
 /// The highest of the stones at `p`, seen from above, that cover `share` of the ground and are up to
 /// `size` m wide, `step` m being the finest that shows. They are angular, as if fallen from a cliff,
 /// and lie in the ground, so none hangs over it.
@@ -265,9 +335,7 @@ public Stone stone_form(PlanePoint p, float size, float share, float step, uint 
     Stone best = Stone();
     if (!stones_show(size, step))
         return best;
-    // They lie in drifts, with less between.
-    float gathered = plane_noise(p, 0.11 / size, seed + 100) + 0.5 * plane_noise(p, 0.031 / size, seed + 101);
-    float covered = share * 2.2 * smoothstep(-0.35, 0.7, gathered);
+    float covered = stones_cover(p, size, share, seed);
     [loop]
     for (uint k = 0; k < SIZES; k++)
     {
@@ -286,22 +354,18 @@ public Stone stone_form(PlanePoint p, float size, float share, float step, uint 
         {
             int2 place = first + int2(j & 1, j >> 1);
             uint h = corner_hash(cell + place, seed + k);
-            // The large ones take their size from a square law, as what falls does.
-            float left = there - pcg_float(h);
-            if (left <= 0.0)
+            Lying s = lying_at(h, there);
+            if (s.half <= 0.0)
                 continue;
-            float smaller = pcg_float(h + 1);
-            float half = STONE_HALF * lerp(1.0, 0.45, smaller * smaller);
             float2 off = at - float2(place) - 0.5 - STONE_OFF * float2(either_way(h + 2), either_way(h + 3));
             float turn = TWO_PI * pcg_float(h + 4);
             float co = cos(turn);
             float si = sin(turn);
-            float2 q = float2(co * off.x + si * off.y, lerp(1.0, 1.4, pcg_float(h + 5)) * (co * off.y - si * off.x)) / half;
+            float2 q = float2(co * off.x + si * off.y, lerp(1.0, 1.4, pcg_float(h + 5)) * (co * off.y - si * off.x)) / s.half;
             if (dot(q, q) >= 1.0)
                 continue;
             // Its top leans.
-            float tall = lerp(0.35, 0.95, pcg_float(h + 6));
-            float height = tall * (1.0 + 0.4 * (either_way(h + 7) * q.x + either_way(h + 8) * q.y));
+            float height = s.tall * (1.0 + 0.4 * (either_way(h + 7) * q.x + either_way(h + 8) * q.y));
             float2 toward = float2(1.0, 0.0);
             for (uint f = 0; f < FACES; f++)
             {
@@ -310,19 +374,17 @@ public Stone stone_form(PlanePoint p, float size, float share, float step, uint 
                 float a = pcg_float(r + 1);
                 float b = pcg_float(r + 2);
                 float face = f % 2 == 0 ? lerp(1.2, 2.0, a) * (lerp(0.62, 0.98, b) - out)
-                    : tall * lerp(0.5, 1.0, a) + lerp(0.3, 0.8, b) * (0.45 - out);
+                    : s.tall * lerp(0.5, 1.0, a) + lerp(0.3, 0.8, b) * (0.45 - out);
                 float under = saturate(0.5 + 0.5 * (height - face) / WORN_FACES);
                 height = lerp(height, face, under) - WORN_FACES * under * (1.0 - under);
                 // Five twelfths of a turn on, which comes by every twelfth once.
                 toward = float2(-0.866 * toward.x - 0.5 * toward.y, 0.5 * toward.x - 0.866 * toward.y);
             }
-            // Where there get to be too few for it, it goes under rather than end.
-            height -= 1.5 * tall * saturate(1.0 - left / (BURIED * there));
-            height *= shown * half * apart;
+            height = (height - s.under) * shown * s.half * apart;
             if (height > best.height)
             {
                 best.height = height;
-                best.wide = 2.0 * half * apart;
+                best.wide = 2.0 * s.half * apart;
                 best.shade = either_way(h + 9 + 3 * FACES);
             }
         }

@@ -57,11 +57,6 @@ public struct GroundHeight : IDisplacement
     }
 }
 
-// How much longer than the finest the segments are at least. A hit finds the ground's own normals and
-// layers whatever the triangles are, so they only have to be fine enough for its outlines and shadows.
-static const float SHADED = 1.5;
-// How far what the segments draw may be off the ground, over the longest they are where it is rough.
-static const float STRAYS = 0.25;
 // The most that the sides of blocks and stones rise off the land per m along it, but for the few
 // places where those of several sizes meet.
 static const float STEEPEST = 3.0;

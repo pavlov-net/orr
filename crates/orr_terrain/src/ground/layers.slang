@@ -165,11 +165,31 @@ void world_point(GroundGpu* g, float3 p, out int3 whole, out float3 rest)
     rest = p - below;
 }
 
-// How rough blocks and stones make the ground.
+// How rough the blocks and stones about a point of the ground make it.
 public struct Roughness
 {
-    float apart; // m: in height
+    float apart; // m: how far apart blocks stand in height
     float even;  // m: how long what is even of them is
+    float stones; // the share of the ground that stones cover
+    uint bed;    // the layer they are of
+
+    // m: `form.slang` `stones_apart` of the stones within `about` m of `xz` along each axis.
+    float stones_apart(GroundGpu* g, float2 xz, float about)
+    {
+        if (stones <= 0.0)
+            return 0.0;
+        int3 whole;
+        float3 rest;
+        world_point(g, float3(xz.x, 0.0, xz.y), whole, rest);
+        PlanePoint above = { whole.xz, rest.xz };
+        return stones_apart(above, about, g.layers[bed].stone_size, stones, stone_seed(bed));
+    }
+}
+
+// What the stones of layer `bed` are drawn by.
+uint stone_seed(uint bed)
+{
+    return pcg(0x5709 + bed);
 }
 
 // The ground over `xz`, read no finer than `step` m.
@@ -181,7 +201,7 @@ public GroundPoint ground_point(GroundGpu* g, float2 xz, float step)
 
 public GroundPoint ground_point(GroundGpu* g, float2 xz, float step, out Roughness rough)
 {
-    rough = { 0.0, 1e30 };
+    rough = { 0.0, 1e30, 0.0, 0 };
     LandPoint broad;
     GroundPoint p = land_under(g, xz, step, broad);
     if (g.stands > 0.0)
@@ -214,14 +234,15 @@ void stand_off(GroundGpu* g, Standing s, float step, inout GroundPoint p, inout 
     if (s.beds > 0.0)
     {
         GroundLayer rock = g.layers[s.rock];
-        rough = { rock.beds.depth * s.beds, rock.beds.worn };
+        rough.apart = rock.beds.depth * s.beds;
+        rough.even = rock.beds.worn;
         shows = rock_shows(rock.beds, step);
     }
     if (s.stones > 0.0)
     {
-        float wide = g.layers[s.bed].stone_size;
-        rough = { rough.apart + 0.5 * wide * sqrt(s.stones), min(rough.even, 0.1 * wide) };
-        shows = shows || stones_show(wide, step);
+        rough.stones = s.stones;
+        rough.bed = s.bed;
+        shows = shows || stones_show(g.layers[s.bed].stone_size, step);
     }
     float3 n = p.normal;
     float3 land = p.at;
@@ -495,7 +516,7 @@ Stood stand(GroundGpu* g, Standing s, float3 land, float step)
     {
         GroundLayer l = g.layers[s.bed];
         PlanePoint above = { whole.xz, rest.xz };
-        Stone stone = stone_form(above, l.stone_size, s.stones, step, pcg(0x5709 + s.bed));
+        Stone stone = stone_form(above, l.stone_size, s.stones, step, stone_seed(s.bed));
         if (stone.height > 0.0)
         {
             out.height += stone.height;
