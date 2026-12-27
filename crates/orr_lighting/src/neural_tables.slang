@@ -213,8 +213,10 @@ public struct NeuralCacheGpu
     uint hides;                  // whether one in 16 of the paths it answers for goes on to train on
     float step;                  // what `change` multiplies the table's light by
     float unreached;
-    // A second launch of a frame runs in tiles where light reached less than this share of the surfaces.
+    // A second launch of a frame runs in tiles where light reached less than this share of the surfaces,
+    // and at least `again_least`.
     float again;
+    float again_least;
     // Per pixel of a view the shadow job of NEURAL_SECOND in three words: where it starts, and red; its
     // target, and green; `frame` + 1 with whether the target is a direction in the top bit, 0 once
     // traced, its light and blue.

@@ -65,8 +65,10 @@ struct Settings {
     drift: f32,
     /// What light candidates count whose light reached none of their tile (NEURAL_HINTS).
     unreached: f32,
-    /// The share of a tile's surfaces that light reached below which a second launch runs there.
+    /// The share of a tile's surfaces that light reached below which a second launch runs there,
+    /// and the least share at which it does.
     again: f32,
+    again_least: f32,
     drift_frames: f32,
     steps: u32,
     batch: u32,
@@ -182,6 +184,7 @@ impl NeuralCache {
             hides: var("ORR_NRC_HIDES", 1),
             unreached: var("ORR_NRC_UNREACHED", 0.1),
             again: var("ORR_NRC_AGAIN", 2.0),
+            again_least: var("ORR_NRC_AGAIN_LEAST", 0.0),
             drift: var("ORR_NRC_DRIFT", 0.0),
             drift_frames: var("ORR_NRC_DFRAMES", 16.0),
             steps: var("ORR_NRC_STEPS", 4),
@@ -312,6 +315,7 @@ impl NeuralCache {
                 step,
                 unreached: s.unreached,
                 again: s.again,
+                again_least: s.again_least,
                 seconds: self.seconds.gpu().cast(),
             },
         );

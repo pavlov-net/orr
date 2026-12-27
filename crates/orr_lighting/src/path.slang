@@ -1488,7 +1488,7 @@ public bool launch_runs(PathRoot r, uint2 pixel)
     if ((r.light_flags >> 24) != 0 && r.cache != nullptr && r.cache.neural != nullptr && r.cache.neural.again < 1.0)
     {
         LocalLights* tile = pixel_local_lights(r, pixel);
-        if (tile != nullptr && tile.share >= 0.5 * r.cache.neural.again)
+        if (tile != nullptr && (tile.share >= 0.5 * r.cache.neural.again || tile.share < 0.5 * r.cache.neural.again_least))
             return false;
     }
     return full_launch(r) || !(sparse_paths(r) || walks_apart(r)) || !full_at(r, pixel);
