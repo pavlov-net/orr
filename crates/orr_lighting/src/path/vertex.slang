@@ -1786,16 +1786,22 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         float3 lit_normal = dot(s.wi, g.normal) < 0.0 ? -g.normal : g.normal;
         uint4 h = pcg4d(uint4(pixel, r.frame, asuint(u_roulette)));
         float4 draws = float4(unit_float(h.x), unit_float(h.y), unit_float(h.z), unit_float(h.w));
+        // A bounce the network or table may answer for.
+        bool answers = !LAYER && from_view(r) && (s.lobe & LOBE_DIFFUSE) != 0 && neural_bounces(r.cache)
+            && (first ? kept != 0 && FIRST == 1 : !walking && !path_reference(r) && path_trial_seen(r) != 0 && (opaque == 1 || (opaque == 2 && !was_diffuse)));
+        NeuralPlace place = {};
+        if (answers)
+            place = neural_place(r.cache, r.scene, g.position, lit_normal, draws);
         if (kept != 0 && first && FIRST == 1 && !LAYER && from_view(r) && (s.lobe & LOBE_DIFFUSE) != 0)
         {
             float survive = kept <= 100 ? float(kept) / 100.0 : bounce_share(light_places(r.cache), pixel);
-            if (kept < 100 && neural_bounces(r.cache))
-                survive = max(survive, neural_least_share(r.cache, r.scene, g.position, lit_normal, draws));
+            if (answers && kept < 100)
+                survive = max(survive, neural_least_share(r.cache, place));
             goes = pcg_float(asuint(u_roulette)) < survive;
             // Where the network learns this light, it answers for the paths that end, and the light
             // is the two's blend; elsewhere those that go on stand for them.
-            asks = !goes && neural_bounces(r.cache);
-            if (!neural_bounces(r.cache))
+            asks = !goes && answers;
+            if (!answers)
                 throughput /= survive;
         }
         // Under sparse paths a block's full path goes on for the caches, whatever answers for it.
@@ -1829,7 +1835,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             learns = traced != 0 && (opaque == 1 || (opaque == 2 && !was_diffuse));
             if (learns && neural_bounces(r.cache))
             {
-                float share = max(float(traced - 1) * 0.25, neural_least_share(r.cache, r.scene, g.position, lit_normal, draws));
+                float share = max(float(traced - 1) * 0.25, neural_least_share(r.cache, place));
                 goes = pcg_float(asuint(u_roulette)) < share;
                 asks = !goes;
             }
@@ -1838,7 +1844,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         if (asks && !late)
         {
             float4 gathered = asfloat(load_coherent(at + 3));
-            gathered.xyz += throughput * neural_incoming(r.cache, r.scene, g.position, lit_normal, draws);
+            gathered.xyz += throughput * neural_incoming(r.cache, r.scene, g.position, lit_normal, draws, place);
             store_coherent(at + 3, asuint(gathered));
         }
         // A path the network answers for goes on where it is the block's to train on, its light
