@@ -19,7 +19,7 @@
 //! `flip_tiles` are the 95th and 99th percentile and the most of the FLIP over tiles of 16 pixels,
 //! each the mean of the kept frames; every setting's tiles are in its `.tiles` file.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -151,9 +151,13 @@ struct Recorder {
     lit: u32,
     /// Frame ids whose image, and whose pass times, are to come.
     images: HashSet<u64>,
-    timed: HashSet<u64>,
+    /// Frames whose pass times are to come, with the variant's lit frames before each.
+    timed: HashMap<u64, u32>,
     passes: BTreeMap<&'static str, Vec<f64>>,
     totals: Vec<f64>,
+    /// Of each of the script's frames: its number, the time of its passes but the readback of its
+    /// image, and that of its paths.
+    script_times: Vec<(u32, f64, f64)>,
     /// Caustic photons started, cells read and those of them newly read, of each image's frame.
     photons: [Vec<f64>; 3],
     now: Images,
@@ -215,9 +219,10 @@ fn recorder() -> Option<std::sync::MutexGuard<'static, Recorder>> {
             at: 0,
             lit: 0,
             images: HashSet::new(),
-            timed: HashSet::new(),
+            timed: HashMap::new(),
             passes: BTreeMap::new(),
             totals: Vec::new(),
+            script_times: Vec::new(),
             photons: Default::default(),
             now: Images::default(),
             reference,
@@ -497,13 +502,23 @@ impl Recorder {
         (if at <= turn / 2 { at } else { turn - at }) as f32
     }
 
+    /// Whether the next lit frame's passes are timed exactly.
     fn times(&self) -> bool {
+        if self.plays() {
+            let first = self.warm() + self.timed();
+            return (first..first + self.span()).contains(&self.lit);
+        }
+        self.counts(self.lit)
+    }
+
+    /// Whether the medians of the pass times take the frame after `lit` others of the variant.
+    fn counts(&self, lit: u32) -> bool {
         if self.plays() {
             // A step came four frames before.
             let first = self.warm() + self.timed() + 24;
-            return (first..first + TIMED).contains(&self.lit);
+            return (first..first + TIMED).contains(&lit);
         }
-        (self.warm()..self.warm() + self.timed()).contains(&self.lit)
+        (self.warm()..self.warm() + self.timed()).contains(&lit)
     }
 
     fn image(&mut self, shot: &Screenshot) {
@@ -659,8 +674,21 @@ impl Recorder {
             .iter()
             .map(|(k, v)| format!("\"{k}\":{v:.3}"))
             .collect();
+        let mut each = String::new();
+        if !self.script_times.is_empty() {
+            let list = |of: fn(&(u32, f64, f64)) -> String| {
+                let all: Vec<String> = self.script_times.iter().map(of).collect();
+                all.join(",")
+            };
+            each = format!(
+                ",\"timed_frames\":[{}],\"frame_ms\":[{}],\"paths_ms\":[{}]",
+                list(|t| t.0.to_string()),
+                list(|t| format!("{:.3}", t.1)),
+                list(|t| format!("{:.3}", t.2)),
+            );
+        }
         format!(
-            ",\"photons\":[{},{},{}],\"gpu_ms\":{:.3},\"passes\":{{{}}}}}",
+            ",\"photons\":[{},{},{}],\"gpu_ms\":{:.3}{each},\"passes\":{{{}}}}}",
             median(&self.photons[0]),
             median(&self.photons[1]),
             median(&self.photons[2]),
@@ -706,6 +734,7 @@ impl Recorder {
     fn next(&mut self, device: &Device) {
         self.passes.clear();
         self.totals.clear();
+        self.script_times.clear();
         self.photons = Default::default();
         self.lit = 0;
         self.at += 1;
@@ -963,17 +992,29 @@ pub(crate) fn begin(
             }
         }
     }
-    if r.timed.remove(&stats.frame) {
+    if let Some(lit) = r.timed.remove(&stats.frame) {
         let mut frame: BTreeMap<&'static str, f64> = BTreeMap::new();
         for p in &stats.gpu {
             *frame.entry(p.name).or_default() += p.gpu_ms;
         }
-        r.totals.push(frame.values().sum());
-        for (name, ms) in frame {
-            r.passes.entry(name).or_default().push(ms);
+        if r.plays() {
+            let at = lit - r.warm() - r.timed();
+            let of = |is: fn(&str) -> bool| -> f64 {
+                frame.iter().filter(|p| is(p.0)).map(|p| p.1).sum()
+            };
+            let all = of(|name| name != "screenshot_scene_referred");
+            // The view's paths have a pass of another name where no update paths run with them.
+            let paths = of(|name| name.ends_with(" paths"));
+            r.script_times.push((at, all, paths));
+        }
+        if r.counts(lit) {
+            r.totals.push(frame.values().sum());
+            for (name, ms) in frame {
+                r.passes.entry(name).or_default().push(ms);
+            }
         }
     }
-    r.timed.retain(|&f| f > stats.frame);
+    r.timed.retain(|&f, _| f > stats.frame);
     r.close(device);
     r.times()
 }
@@ -1051,7 +1092,8 @@ pub(crate) fn rendered(history: ViewHistoryId, id: u64, exact: bool) {
         r.images.insert(id);
     }
     if r.times() {
-        r.timed.insert(id);
+        let lit = r.lit;
+        r.timed.insert(id, lit);
     }
     r.lit += 1;
 }
