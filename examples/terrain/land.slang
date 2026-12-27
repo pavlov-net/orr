@@ -33,18 +33,18 @@ public struct Land : ILand
         float rock = 1.0 - smoothstep(0.68, 0.80, up + 0.06 * fine);
         float scree = (1.0 - rock) * (1.0 - smoothstep(0.84, 0.93, up + 0.05 * broad));
         float rest = (1.0 - rock) * (1.0 - scree);
-        float grown = smoothstep(-0.25, 0.15, broad + 0.5 * fine);
+        float grown = smoothstep(-0.42, -0.02, noise(at / 27.0 + 17.3).x + 0.5 * fine);
         c.layers = { SOIL, MEADOW, GRAVEL, ROCK };
         c.shares = { rest * (1.0 - grown), rest * grown, scree, rock };
-        // The hollows stay damp, and the lowest hold water.
-        float hollow = (1.0 - smoothstep(-0.35, 0.05, broad)) * smoothstep(0.97, 0.995, up);
-        c.wet = hollow;
-        c.water = lerp(-1.0, 0.006, hollow);
+        // Hollows stay damp, and the lowest hold water where they are level.
+        float damp = (1.0 - smoothstep(-0.5, -0.05, broad)) * smoothstep(0.96, 0.99, up);
+        c.wet = 0.4 * damp;
+        c.water = lerp(-1.0, 0.006, damp * smoothstep(0.992, 0.998, up));
         // Grass is short where it thins out, lush where the ground is damp, and hay up on the heights.
         float meadow = rest * grown;
         float high = smoothstep(-40.0, 160.0, p.height + float(g.origin_y));
-        float hay = saturate(0.25 + 0.5 * high + 0.7 * noise(at / 210.0).x + 0.5 * noise(at / 31.0).x - 0.6 * c.wet);
-        c.grass = { smoothstep(0.15, 0.7, meadow), lerp(0.55, 1.0 + 0.25 * c.wet, meadow), hay, 0.55 - 0.3 * c.wet };
+        float hay = saturate(0.35 + 0.45 * high + 0.5 * noise(at / 210.0).x + 0.25 * noise(at / 31.0).x + 0.2 * fine - 0.4 * damp);
+        c.grass = { smoothstep(0.15, 0.7, meadow), lerp(0.55, 1.0 + 0.25 * damp, meadow), hay, 0.55 - 0.3 * damp };
         return c;
     }
 }
