@@ -103,7 +103,7 @@ class Run:
         return self.pixels.shape[1:]
 
 
-def read_run(path, reference, name=None):
+def read_run(path, reference=None, name=None):
     path = pathlib.Path(path)
     raw = np.memmap(path, PIXEL, "r")
     crop = np.frombuffer(raw[:4].tobytes(), HEAD)[0]["crop"]
@@ -111,7 +111,7 @@ def read_run(path, reference, name=None):
     raw = raw[: len(raw) // each * each].reshape(-1, each)
     heads = np.frombuffer(raw[:, :4].tobytes(), HEAD)
     w, h = (int(v) for v in heads[0]["extent"])
-    taught = np.memmap(reference, "<f4", "r").reshape(h, w, 4)
+    taught = np.memmap(reference, "<f4", "r").reshape(h, w, 4) if reference else np.zeros((h, w, 4), "<f4")
     x, y = (int(v) for v in heads[0]["origin"])
     taught = np.array(taught[y : y + crop[1], x : x + crop[0]])
     light = taught[..., :3] / np.maximum(taught[..., 3:], 1)

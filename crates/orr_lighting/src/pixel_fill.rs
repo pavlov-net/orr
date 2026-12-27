@@ -311,15 +311,16 @@ impl TaughtFill {
             if (inputs, outputs) == (FILL_I as usize, FILL_O as usize) {
                 (Self::Pixels(net), format!("fill_{width}x{layers}"))
             } else {
-                assert_eq!(
-                    (inputs, outputs, side),
-                    (60, 40, 2),
-                    "no fill takes this network"
-                );
+                let of = match (inputs, outputs, side) {
+                    (60, 40, 2) => "block",
+                    (124, 104, 2) => "far_block",
+                    (172, 416, 4) => "far_block4",
+                    _ => panic!("no fill takes a network of {:?}", network.sizes),
+                };
                 let last = device_local(device, u64::from(blocks), "last light of blocks")?;
                 (
                     Self::Blocks(net, last),
-                    format!("fill_block_{width}x{layers}"),
+                    format!("fill_{of}_{width}x{layers}"),
                 )
             },
         ))

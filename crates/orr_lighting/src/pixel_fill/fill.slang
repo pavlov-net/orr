@@ -73,6 +73,21 @@ void fill_block_128x3(uint3 id: SV_DispatchThreadID)
     fill_block_body<2, 3, 10, 60, 128, 3, 40>(root, id.xy);
 }
 
+// From the 5 x 5 blocks around, and the same for blocks of 4 x 4 pixels.
+[shader("compute")]
+[numthreads(8, 4, 1)]
+void fill_far_block_128x3(uint3 id: SV_DispatchThreadID)
+{
+    fill_block_body<2, 5, 26, 124, 128, 3, 104>(root, id.xy);
+}
+
+[shader("compute")]
+[numthreads(8, 4, 1)]
+void fill_far_block4_128x3(uint3 id: SV_DispatchThreadID)
+{
+    fill_block_body<4, 5, 26, 172, 128, 3, 416>(root, id.xy);
+}
+
 [shader("compute")]
 [numthreads(32, 1, 1)]
 void learn_wide(uint3 id: SV_DispatchThreadID)

@@ -1,7 +1,7 @@
 """Checks the PyTorch fill against orr's own: a run whose frames each hold what the fill was given
 and then what it left, as `keep=N,pixels=0.25,fill=F,warm=0` keeps them.
 
-    check.py RUN.frames REFERENCE [--nets DIR]
+    check.py RUN.frames [--nets DIR]
 """
 
 import argparse
@@ -17,10 +17,9 @@ from filter import Design, Filter, frame_of, luminance
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("run")
-    p.add_argument("reference")
     p.add_argument("--nets")
     a = p.parse_args()
-    run = kept.read_run(a.run, a.reference)
+    run = kept.read_run(a.run)
     given, left = copy.copy(run), copy.copy(run)
     given.heads, given.pixels = run.heads[::2], np.array(run.pixels[::2])
     left.heads, left.pixels = run.heads[1::2], run.pixels[1::2]
@@ -37,7 +36,7 @@ def main():
             continue  # from before the view had its shaders
         head = given.heads[at]
         alpha = given.pixels[at]["radiance"][..., 3]
-        frame = frame_of([given], at, 2, [(0, 0)], size, [None], "cpu")
+        frame = frame_of([given], at, f.side, [(0, 0)], size, [None], "cpu")
         # Here layers show 1, as every pixel that ran a path does.
         frame.traced = torch.from_numpy(alpha[: size[0], : size[1]] == 1)[None] & (frame.z > 0)
         assert not (frame.turn & ~frame.traced).any(), "the pixels whose turn it is ran no path"

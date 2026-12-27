@@ -206,6 +206,17 @@ def write(path, thing):
     os.replace(part, path)
 
 
+def keep_state(out, design, fill):
+    """What `read` takes, and orr where it has a kernel for it."""
+    settings = dataclasses.asdict(design)
+    write(out / "state.pt", dict(settings, fill=fill.state_dict()))
+    (out / "settings.json").write_text(json.dumps(settings))
+    if design.kind in ("net", "block"):
+        fill.save(out / "fill.net", MAGIC)
+    if design.kind == "tuned":
+        torch.cat([fill.neighbor, fill.last]).detach().cpu().numpy().astype("<f4").tofile(out / "fill.tuned")
+
+
 def teach(a):
     if (a.out / "finished").exists():
         return
@@ -252,13 +263,7 @@ def teach(a):
         recent.clear()
         if now < at["best"]:
             at["best"] = now
-            settings = dataclasses.asdict(design)
-            write(a.out / "state.pt", dict(settings, fill=mean.module.fill.state_dict()))
-            (a.out / "settings.json").write_text(json.dumps(settings))
-            if a.kind in ("net", "block"):
-                mean.module.fill.save(a.out / "fill.net", MAGIC)
-            if a.kind == "tuned":
-                torch.cat([mean.module.fill.neighbor, mean.module.fill.last]).cpu().numpy().astype("<f4").tofile(a.out / "fill.tuned")
+            keep_state(a.out, design, mean.module.fill)
         at["waited"] = 0 if better else at["waited"] + 1
         if at["waited"] >= a.patience:
             at["cut"], at["waited"] = at["cut"] + 1, 0

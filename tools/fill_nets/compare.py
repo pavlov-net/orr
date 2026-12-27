@@ -66,10 +66,11 @@ def main():
         rows = run(program, scene, out / scene, PLAIN, a.reference, a.extent, {})
         for name, path in nets.items():
             told = json.loads((pathlib.Path(path) / "settings.json").read_text())
-            sizes = {"tuned": [(32, 2)], "net": [(32, 2), (64, 2), (64, 3)], "block": [(64, 2), (128, 2), (128, 3)]}
-            assert (told["width"], told["layers"]) in sizes.get(told["kind"], []) and (told["reach"], told["side"]) == (1, 2), f"orr has no kernel for {name}"
+            sizes = {("tuned", 1): [(32, 2)], ("net", 1): [(32, 2), (64, 2), (64, 3)], ("block", 1): [(64, 2), (128, 2), (128, 3)], ("block", 2): [(128, 3)]}
+            assert (told["width"], told["layers"]) in sizes.get((told["kind"], told["reach"]), []), f"orr has no kernel for {name}"
+            part = QUARTER if told["side"] == 2 else QUARTER.replace("0.25", "0.0625")
             fill = TAUGHT + LIMIT * told["limit"] + EVEN * told["even"]
-            rows += run(program, scene, out / f"{scene}-{name}", {name: f"{QUARTER}{fill}"}, a.reference, a.extent, {"ORR_FILL_NETS": str(pathlib.Path(path).absolute())})
+            rows += run(program, scene, out / f"{scene}-{name}", {name: f"{part}{fill}"}, a.reference, a.extent, {"ORR_FILL_NETS": str(pathlib.Path(path).absolute())})
         print(scene)
         for r in rows:
             if r["variant"] != "ref":
