@@ -298,6 +298,22 @@ ShadowCover shadow_segment(uint word)
     return c;
 }
 
+// Experiment: tells the lights by place whether the light of job `job`, from `origin` to `target`,
+// `reached` its vertex, whose normal the path's next ray keeps.
+void feed_place(PathRoot r, PathWords at, uint flags, uint job, float3 origin, float3 target, bool reached)
+{
+    LightPlacesGpu* places = light_places(r.cache);
+    if (places == nullptr || (flags & (HOT_RAY | HOT_WINDOW)) != HOT_RAY || job > feedback_environment(r.set))
+        return;
+    uint random = pcg(asuint(origin.x) ^ pcg(asuint(origin.y) ^ pcg(asuint(target.x) ^ r.frame)));
+    bool first = from_view(r) && ((flags >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK) <= 1;
+    if (random > (first ? places.feed_first : places.feed_later))
+        return;
+    float3 normal = left_normal(flags, load_coherent(at + 1));
+    if (any(normal != 0.0))
+        place_feed(places, r.cache, r.scene, origin, normal, job, reached, pcg(random));
+}
+
 // Traces the pending shadow job of `slot`'s path in hot words `at`: any hit ends it, and where
 // it met nothing the job's light, times what the ray's candidates let through, is the path's. The
 // ray's shaders know nothing of the path: they read and write the payload alone. The thin walls
@@ -411,6 +427,7 @@ ShadowWalk trace_shadow(PathRoot r, uint slot, PathWords at, uint flags, float e
     if ((p.words.w & SHADOW_MISSED) == 0)
     {
         path_shadow_blocked(r, slot, w2.w);
+        feed_place(r, at, flags, job, origin, target, false);
         return no_shadow_walk();
     }
     float3 passed = asfloat(p.words.xyz);
@@ -438,17 +455,7 @@ ShadowWalk trace_shadow(PathRoot r, uint slot, PathWords at, uint flags, float e
         path_feedback(r, slot, light, add_walked(r, slot, passed) * luminance_rec2020(passed));
     }
     path_shadow_add(r, slot, w2.w, passed);
-    // Experiment: the light reached this place, whose normal the path's next ray keeps.
-    LightPlacesGpu* places = light_places(r.cache);
-    if (places != nullptr && (flags & (HOT_RAY | HOT_WINDOW)) == HOT_RAY && job <= feedback_environment(r.set) && any(passed > 0.0))
-    {
-        uint random = pcg(asuint(origin.x) ^ pcg(asuint(origin.y) ^ pcg(asuint(target.x) ^ r.frame)));
-        uint depth = (flags >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK;
-        bool first = from_view(r) && depth <= 1;
-        float3 normal = left_normal(flags, load_coherent(at + 1));
-        if (random <= (first ? places.feed_first : places.feed_later) && any(normal != 0.0))
-            place_feed(places, r.cache, r.scene, origin, normal, job, pcg(random));
-    }
+    feed_place(r, at, flags, job, origin, target, any(passed > 0.0));
     // The straight way is one chain of a light whose estimate owns every chain to it: its seeds
     // look for the others. Where the vertex's gather drew a point whose way meets solid glass, the
     // estimate there would own the chains its cell's photons left to it, whose light through the
