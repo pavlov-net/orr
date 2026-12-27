@@ -304,7 +304,7 @@ public struct SlotStateGpu
 /// (`take_run_state`).
 public RunStateGpu* run_state(SceneRoot* s, uint runs)
 {
-    if (!may2(MAY2_RUNS) || runs == 0)
+    if (!may2(MAY2_ZONES) || runs == 0)
         return nullptr;
     return s.run_states + (runs - 1);
 }

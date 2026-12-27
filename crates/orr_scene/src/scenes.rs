@@ -2223,8 +2223,8 @@ impl Core {
         if work.opaque_caster_copies > 0 || opaque_producer {
             features |= SceneFeatures::OPAQUE_CASTERS;
         }
-        if work.run_copies > 0 || cpu.ptlas.holds_runs() {
-            features |= SceneFeatures::RUNS;
+        if work.run_copies > 0 || cpu.ptlas.has_zones() {
+            features |= SceneFeatures::ZONES;
         }
         if cpu.hides_sections() {
             features |= SceneFeatures::SECTION_MASKS;
@@ -2666,7 +2666,7 @@ impl<'a> Frame<'a> {
             let producers = cpu.producers.iter().any(Option::is_some);
             let work = cpu.work(&core.model_cpu, &core.chains, |m| core.mounts.is_live(m));
             let run_copies = u32::try_from(work.run_copies).unwrap_or(u32::MAX);
-            cpu.ptlas.follow_runs(device, run_copies, self.id)?;
+            cpu.ptlas.follow_copies(device, run_copies, self.id)?;
             cpu.ptlas.set_classes(&core.run_classes.1);
             let tlas = cpu.ptlas.tlas(device, core.fif, producers)?;
             let layout = cpu.ptlas.layout();
@@ -3214,9 +3214,9 @@ impl<'a> Frame<'a> {
         list.begin_pass("animate", false);
         let mut animated = Vec::with_capacity(roots.len());
         for &(id, root, .., (views, view_count)) in &roots {
-            let (slots, runs) = {
-                let cpu = core.scene(id)?.cpu.lock().unwrap();
-                (cpu.ptlas.high_water, cpu.ptlas.holds_runs())
+            let (slots, zones, runs) = {
+                let ptlas = &core.scene(id)?.cpu.lock().unwrap().ptlas;
+                (ptlas.high_water, ptlas.has_zones(), ptlas.holds_runs())
             };
             if slots == 0 {
                 continue;
@@ -3229,24 +3229,29 @@ impl<'a> Frame<'a> {
                 _pad0: 0,
                 _pad1: 0,
             };
-            animated.push((window.put_root(device, &r)?, slots.div_ceil(64), runs));
+            animated.push((
+                window.put_root(device, &r)?,
+                slots.div_ceil(64),
+                zones,
+                runs,
+            ));
         }
         // Page aggregates decide before their copies read the decision.
-        for &(ptr, groups, _) in &animated {
+        for &(ptr, groups, ..) in &animated {
             list.dispatch(self.pipelines.get(own.aggregates), ptr, [groups, 1, 1]);
         }
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-        for &(ptr, groups, runs) in &animated {
-            let animate = if runs {
+        for &(ptr, groups, zones, _) in &animated {
+            let animate = if zones {
                 own.animate
             } else {
-                own.animate_runless
+                own.animate_zoneless
             };
             list.dispatch(self.pipelines.get(animate), ptr, [groups, 1, 1]);
         }
-        if animated.iter().any(|a| a.2) {
+        if animated.iter().any(|a| a.3) {
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-            for &(ptr, ..) in animated.iter().filter(|a| a.2) {
+            for &(ptr, ..) in animated.iter().filter(|a| a.3) {
                 list.dispatch(self.pipelines.get(own.recycle_run_states), ptr, [1, 1, 1]);
             }
         }

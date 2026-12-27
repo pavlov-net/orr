@@ -94,8 +94,10 @@ pub struct SceneDesc {
     /// Split initial CPU placements by surface area. Uses more partitions when room
     /// permits. By default, fill partitions in Morton order.
     pub partition_sah: bool,
-    /// Instances the PTLAS global partition holds, at most: movers beyond it stay in their
-    /// cell partitions.
+    /// Instances the PTLAS global partition holds, at most: copies that move and have no parts of
+    /// their own go there, so that those at rest around them stay as built. Movers beyond it stay in
+    /// their cell partitions, and all of those that a kernel places stay among their neighbors
+    /// while more copies move than it holds.
     pub global_instances: u32,
     /// Clusters all skinned copies skin and instantiate in one frame until they ask for more:
     /// the room then grows to what they asked, and in the frames before it has, the copies
@@ -3007,7 +3009,7 @@ impl<'f> SceneWriter<'f> {
         let ranks = model.emissive_stride;
         let groups = [desc.transforms.0, desc.pose.map_or(0, |p| p.group.0)];
         let posed = groups[1] != 0;
-        let zone = model.holds_runs(posed);
+        let runs = model.holds_runs(posed);
         // Window room comes first, so nothing fails once the copies hold slots.
         let (partitions_src, partitions_out) =
             self.window.slice::<u32>(self.device, desc.copies)?;
@@ -3027,6 +3029,8 @@ impl<'f> SceneWriter<'f> {
             let cell = group.map_or(IVec3::ZERO, |g| g.anchor.cell);
             let initial = group
                 .is_some_and(|g| g.created_frame == self.frame && g.writer == GroupWriter::Cpu);
+            // Only the GPU can sort copies by place that a kernel places.
+            let zone = runs || group.is_some_and(|g| g.writer == GroupWriter::Gpu);
             cpu.ptlas
                 .reserve_place(self.device, desc.copies, cell, zone)?;
             let first = self.scene.take_slots(cpu, self.device, desc.copies)?;
@@ -3232,10 +3236,12 @@ impl<'f> SceneWriter<'f> {
             .map(|p| ((p.model.0, posed(p.model)), p.records))
             .collect();
         // The CPU cannot tell which records name which prototype, so a page with copies that may
-        // hold runs puts all its copies in the zone tree.
-        let zone = page_copies
-            .iter()
-            .any(|&((m, posed), _)| self.model_cpu[m as usize].holds_runs(posed));
+        // hold runs puts all its copies in the zone tree. So does one whose copies a kernel moves.
+        let runs_held = |p: &PagePrototype| {
+            let model = &self.model_cpu[p.model.0 as usize];
+            model.holds_runs(posed(p.model))
+        };
+        let zone = motion.is_some() || protos.iter().any(runs_held);
         cpu.ptlas.reserve_runs(self.device, &runs, zone)?;
         let first = self.scene.take_slots(cpu, self.device, count)?;
         let set_base = match self.scene.tables.page_sets.alloc(self.device, set_entries) {
