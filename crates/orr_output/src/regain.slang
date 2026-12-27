@@ -37,6 +37,10 @@ struct Root
     float4* blocks;            // per block of the cheap version: mean traced and denoised luminance, the mean of
                                // log2 of the traced, and how many pixels count
     float* gains;              // per block: what its pixels are multiplied by
+    float clean;               // the noise of a block, as a share of its light, from which it gets its whole factor; 0 for every block
+    uint _pad0;
+    uint _pad1;
+    uint _pad2;
 }
 ORR_ROOT(Root);
 
@@ -81,6 +85,38 @@ uint soft_columns()
     return root.columns * root.tile / root.block;
 }
 
+// How far the traced image is from the denoised one, as a share of its light, scaled so that 1 and more take the
+// whole factor. A denoiser takes no light from what has no noise, such as a lamp in view, but tiles
+// around it do lose some.
+float noise_of(float apart, float light, float count)
+{
+    return root.clean > 0.0 ? saturate(apart / ((light + DARK * count) * root.clean)) : 1.0;
+}
+
+float traced_luminance(uint2 pixel)
+{
+    float3 color = root.traced.get<Texture2D<float4>>().Load(int3(pixel, 0)).rgb;
+    if (root.transparency.index != IMAGE_NONE)
+    {
+        float4 layer = root.transparency.get<Texture2D<float4>>().Load(int3(pixel, 0));
+        color = layer.rgb + (1.0 - layer.a) * color;
+    }
+    return luminance_rec2020(color);
+}
+
+// The noise of the blocks around `pixel` of the traced image.
+float noise_around(float2 pixel)
+{
+    float2 at = pixel / float(root.block) - 0.5;
+    float2 base = floor(at);
+    float2 f = at - base;
+    int2 last = int2((root.sizes.xy + root.block - 1) / root.block) - 1;
+    uint2 a = uint2(clamp(int2(base), int2(0), last));
+    uint2 b = uint2(clamp(int2(base) + 1, int2(0), last));
+    uint c = soft_columns();
+    return lerp(lerp(root.blocks[a.y * c + a.x].x, root.blocks[a.y * c + b.x].x, f.x), lerp(root.blocks[b.y * c + a.x].x, root.blocks[b.y * c + b.x].x, f.x), f.y);
+}
+
 // The denoised luminance around `pixel` of the traced image, by which its range is chosen. Among
 // leaves a pixel's own luminance says more about where the ray went than about how much light the
 // denoiser takes: dark gaps would be filled with the light of the leaves beside them.
@@ -104,15 +140,25 @@ void soften(uint3 id: SV_DispatchThreadID)
     if (any(first >= root.sizes.xy))
         return;
     float sum = 0.0;
+    float apart = 0.0;
     for (uint y = 0; y < root.block; y++)
     {
         for (uint x = 0; x < root.block; x++)
         {
             float b = denoised_luminance((float2(first + uint2(x, y)) + 0.5) / float2(root.sizes.xy));
             sum += isfinite(b) ? b : 0.0;
+            if (root.clean > 0.0)
+            {
+                float a = traced_luminance(min(first + uint2(x, y), root.sizes.xy - 1));
+                apart += isfinite(a + b) ? abs(a - b) : 0.0;
+            }
         }
     }
-    root.soft[id.y * soft_columns() + id.x] = sum / float(root.block * root.block);
+    uint slot = id.y * soft_columns() + id.x;
+    float count = float(root.block * root.block);
+    root.soft[slot] = sum / count;
+    if (root.clean > 0.0)
+        root.blocks[slot] = float4(noise_of(apart, sum, count), 0.0, 0.0, 0.0);
 }
 
 [shader("compute")]
@@ -121,7 +167,6 @@ void gather(uint3 id: SV_DispatchThreadID)
 {
     if (id.x >= root.columns || id.y >= root.rows)
         return;
-    Texture2D<float4> traced = root.traced.get<Texture2D<float4>>();
     float2 texel = 1.0 / float2(root.sizes.xy);
     uint2 first = id.xy * root.tile;
     uint2 end = min(first + root.tile, root.sizes.xy);
@@ -133,13 +178,7 @@ void gather(uint3 id: SV_DispatchThreadID)
     {
         for (uint x = first.x; x < end.x; x++)
         {
-            float3 color = traced.Load(int3(x, y, 0)).rgb;
-            if (root.transparency.index != IMAGE_NONE)
-            {
-                float4 layer = root.transparency.get<Texture2D<float4>>().Load(int3(x, y, 0));
-                color = layer.rgb + (1.0 - layer.a) * color;
-            }
-            float a = luminance_rec2020(color);
+            float a = traced_luminance(uint2(x, y));
             float2 uv = (float2(x, y) + 0.5) * texel;
             float b = denoised_luminance(uv);
             float around = root.block > 0 ? soft_luminance(float2(x, y) + 0.5) :
@@ -244,6 +283,8 @@ void apply(uint3 id: SV_DispatchThreadID)
     float2 t = lerp(tiles_at(root.shown, at, low), tiles_at(root.shown, at, low + 1), f);
     float held = root.prior * float(root.tile * root.tile) / 8.0;
     float gain = clamp((t.x + held) / (t.y + held), 1.0 / root.most, root.most);
+    if (root.clean > 0.0 && root.block > 0)
+        gain = lerp(1.0, gain, noise_around(at * float(root.tile)));
     image[id.xy] = float4(c.rgb * gain, c.a);
 }
 
@@ -256,26 +297,25 @@ void gather_blocks(uint3 id: SV_DispatchThreadID)
     uint2 first = id.xy * root.block;
     if (any(first >= root.sizes.xy))
         return;
-    Texture2D<float4> traced = root.traced.get<Texture2D<float4>>();
     uint2 end = min(first + root.block, root.sizes.xy);
     float4 sum = float4(0.0);
+    float apart = 0.0;
     for (uint y = first.y; y < end.y; y++)
     {
         for (uint x = first.x; x < end.x; x++)
         {
-            float3 color = traced.Load(int3(x, y, 0)).rgb;
-            if (root.transparency.index != IMAGE_NONE)
-            {
-                float4 layer = root.transparency.get<Texture2D<float4>>().Load(int3(x, y, 0));
-                color = layer.rgb + (1.0 - layer.a) * color;
-            }
-            float a = luminance_rec2020(color);
+            float a = traced_luminance(uint2(x, y));
             float b = denoised_luminance((float2(x, y) + 0.5) / float2(root.sizes.xy));
             // Either image can hold what overflowed a half, and the sums would keep it for good.
             if (isfinite(a + b))
+            {
                 sum += float4(a, b, log2(max(a, exp2(LEAST))), 1.0);
+                apart += abs(a - b);
+            }
         }
     }
+    // `gain_blocks` puts the factor in its place.
+    root.gains[id.y * soft_columns() + id.x] = noise_of(apart, sum.y, sum.w);
     root.blocks[id.y * soft_columns() + id.x] = float4(sum.xyz / max(sum.w, 1.0), sum.w);
 }
 
@@ -331,7 +371,7 @@ void gain_blocks(uint3 id: SV_DispatchThreadID)
     float2 at = (float2(first) + 0.5 * float(root.block)) / float(root.tile);
     float2 t = lerp(tiles_at(root.shown, at, low), tiles_at(root.shown, at, low + 1), range - float(low));
     float held = root.prior * float(root.tile * root.tile) / 8.0;
-    root.gains[slot] = clamp((t.x + held) / (t.y + held), 1.0 / root.most, root.most);
+    root.gains[slot] = lerp(1.0, clamp((t.x + held) / (t.y + held), 1.0 / root.most, root.most), root.gains[slot]);
 }
 
 [shader("compute")]

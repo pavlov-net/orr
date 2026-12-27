@@ -253,7 +253,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
     let mut hint = [0, 4, 0];
     let mut gate = 0;
     let mut repeat = 0;
-    let mut regain = [0, 16, 4, 200, 1, 0, 0, 0, 0, 0, 0];
+    let mut regain = [0, 16, 4, 200, 1, 0, 0, 0, 0, 0, 0, 0];
     let mut pre_exposure = 1;
     let mut exposure_ramp = 0;
     let mut curve = [0, 1, 1, 0];
@@ -349,6 +349,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "regain_soft" => regain[8] = int(),
             "regain_level" => regain[9] = int(),
             "regain_fast" => regain[10] = int(),
+            "regain_clean" => regain[11] = int(),
             "stages" => l.stage_passes = int() != 0,
             "nrc" => drop(neural.insert("mode".into(), value.clone())),
             k if k.starts_with("nrc_") => drop(neural.insert(k[4..].into(), value.clone())),

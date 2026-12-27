@@ -18,12 +18,15 @@ use crate::shaders::regain;
 /// counts, in percent, 0 for no limit; and the pixels per side over which the luminance is averaged
 /// that chooses a pixel's range, 4 or 8, or 0 for its own;
 /// and the frames of light that a tile compares its own with to see a change, 0 for all it remembers;
-/// and whether the cheap version runs, which works on blocks of pixels.
-pub static REGAIN_TRIAL: [AtomicU32; 11] = [
+/// and whether the cheap version runs, which works on blocks of pixels;
+/// and the noise of a block, in percent of its light, from which it gets its whole factor, 0 for all
+/// blocks (needs blocks).
+pub static REGAIN_TRIAL: [AtomicU32; 12] = [
     AtomicU32::new(0),
     AtomicU32::new(16),
     AtomicU32::new(4),
     AtomicU32::new(200),
+    AtomicU32::new(0),
     AtomicU32::new(0),
     AtomicU32::new(0),
     AtomicU32::new(0),
@@ -120,7 +123,8 @@ impl Regain {
             block,
             level,
             fast,
-        ] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(|k| REGAIN_TRIAL[k].load(Ordering::Relaxed));
+            clean,
+        ] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map(|k| REGAIN_TRIAL[k].load(Ordering::Relaxed));
         if frames == 0 {
             // What a later frame would find is old.
             self.tiles = None;
@@ -190,6 +194,10 @@ impl Regain {
             soft: soft.gpu(),
             blocks: means.gpu(),
             gains: soft.gpu(),
+            clean: clean as f32 / 100.0,
+            _pad0: 0,
+            _pad1: 0,
+            _pad2: 0,
             level_frames: if level == 0 { frames } else { level } as f32,
             reset: u32::from(reset),
         };
