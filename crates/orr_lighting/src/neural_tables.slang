@@ -40,7 +40,7 @@ public static const uint NEURAL_TABLE_CLAMP = 1 << 8;
 public static const float TABLE_BRIGHTEST = 10.0;
 // Voxel sizes a table's point adds to, one twice the last.
 public static const uint TABLE_LEVELS = 4;
-[Host] public static const uint TABLE_CELLS = 1 << 21;
+[Host] public static const uint TABLE_CELLS = 1 << 23;
 // Bounces a voxel holds before a lookup takes it, and before each new one takes an old one's place.
 public static const float TABLE_NEED = 64.0;
 public static const float TABLE_MOST = 16384.0;
