@@ -439,6 +439,8 @@ fn measure(
         "name": name,
         "noise": still.noise(),
         "flicker": still.flicker(),
+        "flip_still": still.flip(&truth),
+        "flip_moving": moving.flip(&truth),
         "error_still": still.mean_relative_error(&truth),
         "error_averaged": still.averaged_error(AVERAGED_FRAMES, &truth),
         "error_moving": moving.mean_relative_error(&truth),
@@ -457,8 +459,10 @@ fn measure(
 fn print_row(r: &Value) {
     let number = |k: &str| r[k].as_f64().unwrap_or(f64::NAN);
     println!(
-        "{:<20} {:>7.3} {:>8.3} {:>8.4} {:>8.4} {:>8.4} {:>6}/{:<6} {:>7.3} {:>7.3} {:>7.3} {:>7.3} {:>4}/{}",
+        "{:<34} {:>6.4} {:>6.4} {:>7.3} {:>8.3} {:>8.4} {:>8.4} {:>8.4} {:>6}/{:<6} {:>7.3} {:>7.3} {:>7.3} {:>7.3} {:>4}/{}",
         r["name"].as_str().unwrap_or(""),
+        number("flip_still"),
+        number("flip_moving"),
         number("noise"),
         number("flicker"),
         number("error_still"),
@@ -584,8 +588,10 @@ fn main() {
     }
 
     println!(
-        "{:<20} {:>7} {:>8} {:>8} {:>8} {:>8} {:>13} {:>7} {:>7} {:>7} {:>7} {:>6}",
+        "{:<34} {:>6} {:>6} {:>7} {:>8} {:>8} {:>8} {:>8} {:>13} {:>7} {:>7} {:>7} {:>7} {:>6}",
         "",
+        "flip",
+        "flip mv",
         "noise",
         "flicker",
         "err",
