@@ -678,6 +678,70 @@ impl Learner {
         &self.net
     }
 
+    /// Records a copy of the network to memory that [`Self::copied`] reads once the list has run.
+    pub fn copy(
+        &self,
+        device: &Device,
+        list: &mut CommandList<'_>,
+    ) -> Result<Allocation<f16>, Error> {
+        let (from, count) = match &self.mean_weights {
+            Some(w) => (w.gpu().cast::<u8>(), w.len()),
+            None => {
+                let weights: usize = self.sizes.windows(2).map(|s| (s[0] + 1) * s[1]).sum();
+                (self.net.layout.plain.cast(), weights as u64)
+            }
+        };
+        let host = device.gpu_malloc::<f16>(MemoryKind::Readback, count, "network copy")?;
+        list.barrier(Stages::ALL, Stages::TRANSFER, Hazards::empty());
+        list.copy(host.gpu().cast(), from, count * 2);
+        list.barrier(Stages::TRANSFER, Stages::HOST, Hazards::empty());
+        Ok(host)
+    }
+
+    /// The network of a [`Self::copy`].
+    pub fn copied(&self, device: &Device, copy: &Allocation<f16>) -> Result<Network, Error> {
+        let from = copy.as_slice().expect("readback memory is mapped");
+        let mut weights = Vec::new();
+        let mut at = 0;
+        for (l, s) in self.sizes.windows(2).enumerate() {
+            let (k, r) = (s[0], s[1]);
+            if self.mean_weights.is_some() {
+                let of = |offsets: &[[u32; 4]; 2]| offsets[l / 4][l % 4] as usize / 2;
+                let training = halves(MatrixLayout::TrainingOptimal);
+                let start = of(&self.layout.matrices);
+                let size = device.matrix_bytes(r as u32, k as u32, training)? as usize;
+                let mut rows = vec![MatrixBlock([0; 64]); (k * r * 2).div_ceil(64)];
+                device.convert_matrix(
+                    &MatrixConversion {
+                        rows: r as u32,
+                        columns: k as u32,
+                        src_format: training,
+                        dst_format: halves(MatrixLayout::RowMajor),
+                    },
+                    bytemuck::cast_slice(&from[start..start + size / 2]),
+                    bytemuck::cast_slice_mut(&mut rows),
+                )?;
+                let rows: &[f16] = bytemuck::cast_slice(&rows);
+                let bias = &from[of(&self.layout.biases)..];
+                for (row, bias) in rows.chunks_exact(k).zip(&bias[..r]) {
+                    weights.extend(row.iter().map(|w| w.to_f32()));
+                    weights.push(bias.to_f32());
+                }
+            } else {
+                // Four outputs side by side, an input after the other.
+                for row in 0..r {
+                    let group = at + row / 4 * 4 * (k + 1);
+                    weights.extend((0..=k).map(|c| from[group + 4 * c + row % 4].to_f32()));
+                }
+                at += r * (k + 1);
+            }
+        }
+        Ok(Network {
+            sizes: self.sizes.clone(),
+            weights,
+        })
+    }
+
     /// Records a step of Adam at `rate` on the samples that compute and ray tracing work recorded
     /// before gave, and with `publish` the copy of the weights to [`Self::network`], as a running
     /// mean of which a step keeps the share `keep`: 0 for the weights themselves, 0.99 for noisy

@@ -25,7 +25,7 @@ use crate::media::{
     FroxelWalks, MediaKernels, MediaSettings, MediaStats, MediaView, fogged, links_medium, readers,
     shows_media,
 };
-use crate::pixel_fill::{FillFrame, PixelFill, fill_side};
+use crate::pixel_fill::{FillFrame, PixelFill, TEACH, Teacher, fill_side};
 use crate::scene::{FRAME_SLOTS, Ring, device_local};
 use crate::shaders::dielectric::tiles;
 use crate::shaders::guides::{frost, overlay_front};
@@ -169,12 +169,19 @@ pub struct ViewLighting {
     /// Experiment: how the pixels that [`Self::pixel_fraction`] leaves without a path are filled
     /// from the others (`pixel_fill.slang`), one of whose pixels runs its path in each block of
     /// 2 x 2, or of 4 x 4 under an eighth: 0 not at all, 1 at fixed weights, 2 with a network that
-    /// learns meanwhile; plus 4 to denoise every pixel, 8 to use nothing of the last frame, 16
-    /// to run the paths side by side in the view's launch, before the pixels without one, and 32
-    /// for a network that goes by the last frame's light, not by the samples'. With 4, 64 mixes
-    /// pixels farther apart in three more passes, by a second network under 2, and the fill also
-    /// denoises views whose pixels all run paths. With neither 1 nor 2 the other pixels stay dark and the paths that run stand for
-    /// them.
+    /// learns meanwhile. With neither 1 nor 2 the other pixels stay dark and the paths that run
+    /// stand for them. Plus:
+    /// - 4 to denoise every pixel;
+    /// - 8 to use nothing of the last frame;
+    /// - 16 to run the paths side by side in the view's launch, before the pixels without one;
+    /// - 32 for a network that goes by the last frame's light, not by the samples';
+    /// - 64, with 4, to mix pixels farther apart in three more passes, and to denoise views whose
+    ///   pixels all run paths too;
+    /// - 128 for a second network in those passes;
+    /// - 256 to take the networks from the directory `ORR_FILL_NETS` and let them learn no more;
+    /// - 512, with [`Self::reference`], to keep what it shows, in the file `ORR_FILL_TAUGHT` too;
+    /// - 1024 to go on from the networks in `ORR_FILL_NETS`, learn from what 512 kept and write
+    ///   them back.
     pub pixel_fill: u32,
     /// Experiment: bits of `EXP_*` in `path.slang`, for the shaders' trial branches.
     pub experiment: u32,
@@ -814,6 +821,7 @@ pub struct LightingView {
     /// What the view's light reuse keeps, while it runs ([`reuses_lights`]).
     reuse: Option<ReuseMemory>,
     fill: Option<PixelFill>,
+    teacher: Option<Teacher>,
 }
 
 /// What a view's light reuse ([`LightReuse`]) keeps per pixel: the reservoirs each frame leaves
@@ -973,6 +981,7 @@ impl LightingView {
             froxels_walked: None,
             reuse: None,
             fill: None,
+            teacher: None,
             media: MediaView::new(device)?,
             dof: None,
             overlay_front: None,
@@ -3456,9 +3465,29 @@ impl LightingKernels {
         pass: &ViewPass,
         lighting: &ViewLighting,
     ) -> Result<(), Error> {
-        if !lighting.fills_pixels() {
+        let teaches = lighting.reference.is_some() && lighting.pixel_fill & TEACH != 0;
+        if !teaches && !lighting.fills_pixels() {
             view.fill = None;
             return Ok(());
+        }
+        if view.teacher.is_none() && lighting.pixel_fill & (TEACH | 1024) != 0 {
+            view.teacher = Some(Teacher::new(&view.device, list, view.extent)?);
+        }
+        let frame = FillFrame {
+            view: pass.view,
+            radiance: view.targets.radiance.sampled(),
+            radiance_store: view.targets.radiance.storage(0),
+            diffuse_albedo: view.targets.diffuse_albedo.sampled(),
+            specular_albedo: view.targets.specular_albedo.sampled(),
+            normal_roughness: view.targets.normal_roughness.sampled(),
+            depth: view.targets.depth.sampled(),
+            motion: view.targets.motion.sampled(),
+            frame: pass.sample_index,
+            seed: pass.seed,
+            reset: view.history_reset,
+        };
+        if let (true, Some(teacher)) = (teaches, &mut view.teacher) {
+            return teacher.record(&view.device, list, view.extent, &frame);
         }
         let side = fill_side(lighting.pixel_fraction);
         if view
@@ -3474,26 +3503,14 @@ impl LightingKernels {
                 lighting.pixel_fill,
             )?);
         }
-        let frame = FillFrame {
-            view: pass.view,
-            radiance: view.targets.radiance.sampled(),
-            radiance_store: view.targets.radiance.storage(0),
-            diffuse_albedo: view.targets.diffuse_albedo.sampled(),
-            specular_albedo: view.targets.specular_albedo.sampled(),
-            normal_roughness: view.targets.normal_roughness.sampled(),
-            depth: view.targets.depth.sampled(),
-            motion: view.targets.motion.sampled(),
-            frame: pass.sample_index,
-            seed: pass.seed,
-            reset: view.history_reset,
-        };
         view.fill.as_mut().expect("made above").record(
+            &view.device,
             list,
             view.extent,
             &frame,
+            view.teacher.as_ref(),
             lighting.stage_passes,
-        );
-        Ok(())
+        )
     }
 
     /// Resolves `view`'s front layer into [`LightingView::overlay_depth`],
