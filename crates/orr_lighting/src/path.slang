@@ -61,6 +61,7 @@ import orr_lighting.froxels;
 import orr_lighting.rays;
 import orr_lighting.spectrum;
 import orr_lighting.caustics;
+import orr_lighting.block_turn;
 import orr_lighting.specialize;
 
 // `PathRoot.mode`: what the radiance image holds.
@@ -109,7 +110,6 @@ public static const uint EXP_FEW_FEED = 1 << 7;
 public static const uint EXP_WALKS_AT = 8;
 public static const uint EXP_VIEW_ROULETTE_AT = 12;
 public static const uint EXP_BOUNCE_ROULETTE_AT = 16;
-public static const uint EXP_PHOTON_ROULETTE_AT = 20;
 public static const float EXP_GLASS_SURVIVES = 0.6;
 // Layers that draw that chance, so that what is left weighs at most this power of its inverse more.
 public static const uint EXP_GLASS_DRAWS = 3;
@@ -1474,9 +1474,54 @@ public Interior gbuffer_interior<S : ISurfaces>(SceneRoot* s, ViewConstants* v, 
     return interior;
 }
 
+// Whether one pixel of each block of the root's view runs its path, and all of its layers.
+public bool block_paths(PathRoot r)
+{
+    return path_trial(r, EXP_FILL_2 | EXP_FILL_4);
+}
+
+// Whether the pixels of the root's view that run no path are filled from the others.
+public bool fills_pixels(PathRoot r)
+{
+    return block_paths(r) && !path_trial(r, EXP_FILL_NONE);
+}
+
+// The pixels on a side of the blocks of which one pixel runs its path, where the others are filled.
+public uint fill_side(PathRoot r)
+{
+    return path_trial(r, EXP_FILL_4) ? 4 : 2;
+}
+
+// Whether the items of the root's view launch are packed (EXP_FILL_PACKED). Blocks that the extent
+// cuts have no place in that order.
+public bool packs_paths(PathRoot r)
+{
+    return block_paths(r) && path_trial(r, EXP_FILL_PACKED) && all((r.gbuffer.extent & (fill_side(r) - 1)) == 0);
+}
+
+// What a path stands for of its pixel's light.
+public float path_share(PathRoot r)
+{
+    if (fills_pixels(r))
+        return 1.0;
+    if (!block_paths(r))
+        return 1.0 / r.pixel_fraction;
+    // A full path runs whether or not it is its pixel's turn.
+    float turn = 1.0 / float(fill_side(r) * fill_side(r));
+    float full = sparse_paths(r) || walks_apart(r) ? 1.0 / float(r.block * r.block) : 0.0;
+    return 1.0 / (turn + full - turn * full);
+}
+
 // Whether `pixel`'s path runs this frame, with probability `PathRoot.pixel_fraction`.
 public bool runs_path(PathRoot r, uint2 pixel)
 {
+    if (block_paths(r))
+    {
+        if (full_launch(r))
+            return true;
+        uint side = fill_side(r);
+        return all(block_turn(r.frame, r.seed, side, pixel / side) == pixel);
+    }
     Sampler subset = Sampler(pixel, r.frame, r.seed ^ SUBSET_STREAM);
     return r.pixel_fraction >= 1.0 || subset.next() < r.pixel_fraction;
 }
@@ -1547,6 +1592,15 @@ public bool sparse_paths(PathRoot r)
 {
     return may2(MAY2_SPARSE_PATHS) && (r.cache_flags & CACHE_SPARSE) != 0;
 }
+// Of each block of 2 x 2 pixels or 4 x 4, one runs its path (`block_turn`), and `pixel_fill` fills
+// the others.
+[Host] public static const uint EXP_FILL_2 = 1 << 20;
+[Host] public static const uint EXP_FILL_4 = 1 << 21;
+// With EXP_FILL_*, the view's launch takes the pixels that run their path first and the others after
+// them, so that the threads of a group all trace or all don't.
+[Host] public static const uint EXP_FILL_PACKED = 1 << 22;
+// With EXP_FILL_*, the others stay dark and the paths that run stand for them.
+[Host] public static const uint EXP_FILL_NONE = 1 << 23;
 
 // Whether the root's view tries the experiment of bit `bit` (EXP_*).
 public bool path_trial(PathRoot r, uint bit)

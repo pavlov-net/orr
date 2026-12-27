@@ -2638,7 +2638,7 @@ public void first_vertices(PathRoot r)
         if (!launch_runs(r, pixel) || !starts_first(r, pixel, gbuffer_depth(r, pixel)))
             return;
         store_coherent(path_record(r, slot), reinterpret<uint4>(new_view_lights(r, pixel)));
-        start_path(r, slot, pixel, path_hot(r, slot), path_cold(r, slot), 1.0 / r.pixel_fraction, false, false, splits_wavelengths(r));
+        start_path(r, slot, pixel, path_hot(r, slot), path_cold(r, slot), path_share(r), false, false, splits_wavelengths(r));
         start_feeds(r, slot, path_hot(r, slot), full_feeds(r, pixel));
     }
     PathTrail trail = {};
@@ -2887,8 +2887,9 @@ public void view_paths(PathRoot r)
         store_coherent(record, reinterpret<uint4>(lights));
     bool carried = false;
     uint rays = 0;
-    // A surface's path runs on the view's share of pixels; the sky shows in all.
-    bool everywhere = lens || depth == 0.0;
+    // A surface's path runs on the view's share of pixels; the sky shows in all, and layers do
+    // where a pixel of each block runs its path, as their neighbors say little of what is behind them.
+    bool everywhere = lens || depth == 0.0 || layers && block_paths(r);
     bool runs = own && (companion || everywhere || runs_path(r, pixel));
     // The second path starts at the G-buffer's surface behind the pixel's layers. The layer memory
     // keeps its luminance, which the frosted-glass term blurs.
@@ -2916,7 +2917,7 @@ public void view_paths(PathRoot r)
             bool starts_inside = false;
             if (!companion && (!UNIFORM_REORDER || live) && (second || !started))
             {
-                starts_inside = start_path(r, slot, pixel, at, path_cold(r, slot), surface && !second ? 1.0 / r.pixel_fraction : 1.0, layers && !second, second, splits && !second);
+                starts_inside = start_path(r, slot, pixel, at, path_cold(r, slot), surface && !second && !(layers && block_paths(r)) ? path_share(r) : 1.0, layers && !second, second, splits && !second);
                 if (lens)
                 {
                     Sampler rng = path_sampler(r, pixel);
@@ -2993,7 +2994,7 @@ public void view_paths(PathRoot r)
         bool exact = path_reference(r);
         float3 lit = pre_exposure * radiance;
         kept = { walked, guide_luminance(walked) };
-        float4 texel = float4(exact ? lit : apply_hdr_ceiling(lit), first_distance > 0.0 ? 1.0 : 0.0);
+        float4 texel = float4(exact ? lit : apply_hdr_ceiling(lit), !(first_distance > 0.0) ? 0.0 : fills_pixels(r) && !runs && !exact ? 0.5 : 1.0);
         if (may(MAY_DEBUG) && path_mode(r) == PATH_RAYS)
         {
             texel.xyz = float3(float(rays), all(isfinite(radiance)) ? 0.0 : 1.0, 0.0);

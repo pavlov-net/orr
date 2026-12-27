@@ -98,6 +98,7 @@ pub mod neural_cache;
 pub mod nn;
 pub mod openpbr;
 mod particles;
+mod pixel_fill;
 mod probe;
 mod scene;
 mod specialize;

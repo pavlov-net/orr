@@ -207,6 +207,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
         l.sparse_paths = false;
         l.light_reuse = None;
         l.pixel_fraction = 1.0;
+        l.pixel_fill = 0;
     }
     let mut caustics = [100; 3];
     let mut update_block = 0;
@@ -222,6 +223,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "bounces" => l.max_bounces = int(),
             "depth" => l.dielectric_depth = int(),
             "pixels" => l.pixel_fraction = real(),
+            "fill" => l.pixel_fill = int(),
             "sparse" => l.sparse_paths = int() != 0,
             "sss" => l.sss_max_steps = int(),
             "di" => l.primary_di_candidates = int(),
@@ -232,7 +234,6 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "walks" => l.experiment |= int() << 8,
             "view_roulette" => l.experiment |= int() << 12,
             "bounce_roulette" => l.experiment |= int() << 16,
-            "photon_roulette" => l.experiment |= int() << 20,
             "overlap" => l.overlap = int(),
             "share" => l.local_light_share = real(),
             "pick" => l.local_resample = int(),

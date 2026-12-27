@@ -1376,7 +1376,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             store_coherent(at, uint4(w0.xyz, flags));
             return 0;
         }
-        throughput /= r.pixel_fraction;
+        throughput *= path_share(r);
     }
     bool walked = may_any(MAY_WALK | MAY_SCATTERING) && (input.x & PAYLOAD_WALKED) != 0;
     // A surface of a stage that may walk shades its subsurface share as diffuse reflection where
@@ -1478,7 +1478,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             store_met_layers(cold, layers);
             uint deepest = r.dielectric_depth;
             // Past so many layers the next few go on by chance, weighed up.
-            uint start = path_trial_number(r, photon ? EXP_PHOTON_ROULETTE_AT : scattered > 0 ? EXP_BOUNCE_ROULETTE_AT : EXP_VIEW_ROULETTE_AT);
+            uint start = photon ? 0 : path_trial_number(r, scattered > 0 ? EXP_BOUNCE_ROULETTE_AT : EXP_VIEW_ROULETTE_AT);
             if (start != 0 && layers > start && layers <= min(deepest, start + EXP_GLASS_DRAWS) && !first)
             {
                 alive = rng.next() < EXP_GLASS_SURVIVES;

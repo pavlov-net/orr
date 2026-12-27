@@ -2066,6 +2066,13 @@ impl<'a> Frame<'a> {
         let exact_paths = paths_ran.as_ref().is_none_or(PathsRan::exact);
         state.samples = state.samples.wrapping_add(1);
         list.barrier(traced, Stages::COMPUTE, Hazards::empty());
+        let teaches = lighting.reference.is_some() && lighting.pixel_fill & 512 != 0;
+        let fills = lighting.fills_pixels() && lighting.reference.is_none() && look || teaches;
+        if fills {
+            kernels.record_guides(list, paths, &pass, lighting)?;
+            list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
+            kernels.record_pixel_fill(list, paths, &pass, lighting)?;
+        }
         kernels.record_media_apply(list, scene, paths, &pass, lighting)?;
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
         if let LightingDebugView::Traced(kind) = lighting.debug_view {
@@ -2102,7 +2109,7 @@ impl<'a> Frame<'a> {
             kernels.record_overlay_front(list, paths, sampled);
             list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
         }
-        if reconstructed || matches!(lighting.debug_view, LightingDebugView::Guide(_)) {
+        if !fills && reconstructed || matches!(lighting.debug_view, LightingDebugView::Guide(_)) {
             kernels.record_guides(list, paths, &pass, lighting)?;
             list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
         }
