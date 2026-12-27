@@ -61,10 +61,14 @@ public struct NeuralCacheGpu
     half4* features;             // `entry_mask` + 1
     NeuralSample* samples;       // `capacity`
     NeuralState* state;
+    half4* columns;              // `weights`, each layer's columns one after another
+    uint64_t fast;               // the layers for cooperative vectors, null where the device has none
     uint entry_mask;
     uint capacity;
     int base_log2;               // log2 of the finest voxel's edge in m, within `lod_scale` m
     float lod_scale;
     uint mode;                   // NEURAL_*
     float smoothest;             // paths don't end in the network at narrow lobes of less roughness
+    uint matrices[3];            // byte offsets of the layers from `fast`
+    uint _pad0;
 }

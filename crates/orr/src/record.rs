@@ -221,7 +221,7 @@ impl Recorder {
             .collect();
         let mut tiles = vec![[0.0; 3]; now.tiles.len()];
         for (i, p) in pixels.iter().enumerate() {
-            let y = f64::from(luminance(*p));
+            let y = luminance(*p);
             now.squares[i] += y * y;
             let tile = &mut tiles[i / size[0] / TILE * columns + i % size[0] / TILE];
             for c in 0..3 {

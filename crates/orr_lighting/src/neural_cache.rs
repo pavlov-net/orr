@@ -5,12 +5,15 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use orr_gpu::{
-    Allocation, CommandList, ComputePipeline, Device, GpuPtr, Hazards, MemoryKind, Stages,
+    Allocation, CommandList, ComponentType, ComputePipeline, Device, GpuPtr, Hazards, MATRIX_ALIGN,
+    MatrixConversion, MatrixFormat, MatrixLayout, MemoryKind, Stages,
 };
 
 use crate::scene::{FRAME_SLOTS, Ring, Roots, device_local};
 use crate::shaders::neural_cache::train;
-use crate::shaders::neural_tables::NEURAL_WEIGHTS;
+use crate::shaders::neural_tables::{
+    NEURAL_AT_1, NEURAL_AT_2, NEURAL_INPUTS, NEURAL_WEIGHTS, NEURAL_WIDTH,
+};
 use crate::shaders::types::{NeuralCacheGpu, NeuralSample, NeuralState};
 use crate::{Error, KernelSet, pipeline};
 
@@ -34,6 +37,17 @@ pub(crate) fn asks() -> u64 {
 const MAX_STEPS: usize = 16;
 const STATS: usize = 4;
 
+/// Outputs, inputs and first weight of each layer.
+const LAYERS: [[u32; 3]; 3] = [
+    [NEURAL_WIDTH, NEURAL_INPUTS, 0],
+    [NEURAL_WIDTH, NEURAL_WIDTH, NEURAL_AT_1],
+    [4, NEURAL_WIDTH, NEURAL_AT_2],
+];
+
+fn fast_format() -> MatrixFormat {
+    MatrixFormat::new(ComponentType::F16, MatrixLayout::InferencingOptimal)
+}
+
 struct Settings {
     mode: u32,
     entries_log2: u32,
@@ -54,6 +68,9 @@ struct Settings {
 pub(crate) struct NeuralCache {
     settings: Settings,
     weights: Allocation<[u16; 4]>,
+    columns: Allocation<[u16; 4]>,
+    /// The layers for cooperative vectors and each one's byte offset, where the device has them.
+    fast: Option<(Allocation<u8>, [u32; 3])>,
     features: Allocation<[u16; 4]>,
     samples: Allocation<NeuralSample>,
     state: Allocation<NeuralState>,
@@ -99,7 +116,7 @@ impl TrainPipelines {
 fn var<T: std::str::FromStr>(name: &str, default: T) -> T {
     let key = name
         .strip_prefix("ORR_NRC_")
-        .map_or("mode".into(), str::to_lowercase);
+        .map_or_else(|| "mode".into(), str::to_lowercase);
     let asked = ASKED.lock().unwrap().0.get(&key).cloned();
     asked
         .or_else(|| std::env::var(name).ok())
@@ -136,8 +153,26 @@ impl NeuralCache {
         let capacity = u64::from(settings.steps * settings.batch) * 5 / 4;
         let weights = u64::from(NEURAL_WEIGHTS);
         let read = u64::from(settings.batch) * 6;
+        let fast = if device.caps().kernels.cooperative_vectors {
+            let mut size = 0;
+            let mut offsets = [0; 3];
+            for (at, [rows, columns, _]) in offsets.iter_mut().zip(LAYERS) {
+                *at = size as u32;
+                size += device
+                    .matrix_bytes(rows, columns, fast_format())?
+                    .next_multiple_of(MATRIX_ALIGN);
+            }
+            Some((
+                device_local(device, size, "neural cache matrices")?,
+                offsets,
+            ))
+        } else {
+            None
+        };
         Ok(Some(Self {
             weights: device_local(device, weights, "neural cache weights")?,
+            columns: device_local(device, weights, "neural cache weight columns")?,
+            fast,
             features: device_local(device, entries, "neural cache features")?,
             samples: device_local(device, capacity, "neural cache samples")?,
             state: device_local(device, 1, "neural cache state")?,
@@ -178,12 +213,16 @@ impl NeuralCache {
                 features: self.features.gpu().cast(),
                 samples: self.samples.gpu(),
                 state: self.state.gpu(),
+                columns: self.columns.gpu().cast(),
+                fast: self.fast.as_ref().map_or(0, |(m, _)| m.gpu().address().0),
                 entry_mask: entries - 1,
                 capacity: s.steps * s.batch * 5 / 4,
                 base_log2: s.base_log2,
                 lod_scale: s.lod_scale,
                 mode: s.mode,
                 smoothest: s.smoothest,
+                matrices: self.fast.as_ref().map_or([0; 3], |(_, at)| *at),
+                _pad0: 0,
             },
         );
         for step in 0..s.steps {
@@ -227,6 +266,7 @@ impl NeuralCache {
         if clear {
             list.dispatch(&p.reset, root(0), [(1 << s.entries_log2) / 256, 1, 1]);
             list.dispatch(&p.forget, root(0), [capacity.div_ceil(64), 1, 1]);
+            self.convert(list);
             return;
         }
         if !self.trains {
@@ -255,5 +295,26 @@ impl NeuralCache {
         }
         list.dispatch(&p.publish, root(0), [NEURAL_WEIGHTS.div_ceil(32), 1, 1]);
         list.dispatch(&p.forget, root(0), [capacity.div_ceil(64), 1, 1]);
+        self.convert(list);
+    }
+
+    fn convert(&self, list: &mut CommandList<'_>) {
+        let Some((fast, offsets)) = &self.fast else {
+            return;
+        };
+        list.barrier(Stages::COMPUTE, Stages::TRANSFER, Hazards::empty());
+        for ([rows, columns, start], at) in LAYERS.into_iter().zip(offsets) {
+            list.convert_matrix(
+                &MatrixConversion {
+                    rows,
+                    columns,
+                    src_format: MatrixFormat::new(ComponentType::F16, MatrixLayout::ColumnMajor),
+                    dst_format: fast_format(),
+                },
+                self.columns.gpu().offset(u64::from(start)).address(),
+                fast.gpu().offset(u64::from(*at)).address(),
+            );
+        }
+        list.barrier(Stages::TRANSFER, Stages::ALL, Hazards::empty());
     }
 }
