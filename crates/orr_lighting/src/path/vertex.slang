@@ -1327,7 +1327,8 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         {
             uint layers = met_layers(cold) + 1;
             store_met_layers(cold, layers);
-            if (layers > r.dielectric_depth && !first)
+            uint deepest = scattered > 0 && !photon && path_trial(r, EXP_GLASS_SHORT) ? min(r.dielectric_depth, 2) : r.dielectric_depth;
+            if (layers > deepest && !first)
             {
                 straight_on = !photon && on.glass(b) > 0.0;
                 split = split && !straight_on;
@@ -1346,6 +1347,13 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         // cell of too few samples. The last bounce ends in the cache regardless, since no ray past
         // it finds the light another way.
         bool last = opaque == r.max_bounces + 2;
+        bool takes = cache_takes(b);
+        if (!update && !photon)
+        {
+            takes = takes || (was_diffuse && path_trial(r, EXP_NARROW_AFTER_DIFFUSE));
+            last = last || (opaque >= 2 && !walks && path_trial(r, was_diffuse ? EXP_DIFFUSE_ENDS : EXP_MIRROR_ENDS));
+            last = last || (opaque == 1 && !walks && path_trial(r, EXP_GLASS_ENDS));
+        }
         // The longest edge of a cell this path may end in.
         float widest = t / CACHE_MIN_RAY_CELLS;
         if (!update && !was_diffuse)
@@ -1359,13 +1367,13 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         {
             // An update path also skips the cell it last added to, whose light would feed on itself.
             fed = load_coherent(path_record(r, slot) + UPDATE_CELL_AT).xyz;
-            ends = scattered >= 2 && (last || (apart && cache_takes(b))) && !cache_key_over(cell.key, fed);
+            ends = scattered >= 2 && (last || (apart && takes)) && !cache_key_over(cell.key, fed);
         }
         else
         {
             // A cell holds its voxel's mean light, not how a walk spreads light below the surface: a
             // vertex that may walk goes on.
-            ends = last || (!walks && apart && cache_takes(b));
+            ends = last || (!walks && apart && takes);
             if (FIRST != 1 && ends && sparse_paths(r))
             {
                 ends = sparse_may_end(r, slot, flags, opaque, last, cell.key, fed);

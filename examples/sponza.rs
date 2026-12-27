@@ -475,6 +475,7 @@ fn run(options: &Options) -> Option<Capture> {
             primary_di_candidates: candidates.unwrap_or(defaults.primary_di_candidates),
             ..defaults
         }
+        .exp_knobs()
     };
     let out_hdr = options.value("--out-hdr").map(PathBuf::from);
     let capture = options.headless || options.out.is_some() || out_hdr.is_some();

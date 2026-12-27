@@ -92,6 +92,19 @@ static const uint DIELECTRIC_LINKED_MEDIUM = 1 << 4;
 // and every other pixel's path may end where its first bounce ray meets a surface whose world cache
 // cell holds settled premultiplied light (`sparse_end`).
 [Host] public static const uint CACHE_SPARSE = 1 << 1;
+// Experiments (`ViewLighting::experiment`), from bit EXP_SHIFT of `PathRoot.cache_flags` on. A view
+// path that left a diffuse lobe may end at a surface of narrow lobes too.
+[Host] public static const uint EXP_SHIFT = 8;
+public static const uint EXP_NARROW_AFTER_DIFFUSE = 1 << 0;
+// It ends at the next opaque surface whatever its cell's size, where the ray left a diffuse lobe.
+public static const uint EXP_DIFFUSE_ENDS = 1 << 1;
+// A path that has scattered off an opaque surface meets at most two layers of glass.
+public static const uint EXP_GLASS_SHORT = 1 << 3;
+// As EXP_DIFFUSE_ENDS, where the ray left a specular lobe.
+public static const uint EXP_MIRROR_ENDS = 1 << 4;
+// A path ends at the first opaque surface it sees through glass.
+public static const uint EXP_GLASS_ENDS = 1 << 5;
+
 // Under sparse paths, the roughness from which a bounce ray that left a specular lobe ends early
 // wherever its cell has settled, once it is longer than CACHE_MIN_RAY_CELLS cells. A smoother
 // lobe's ray, where its footprint is narrower than the cell, goes on more often the smoother the
@@ -1487,6 +1500,12 @@ public bool walks_for_block(PathRoot r)
 public bool sparse_paths(PathRoot r)
 {
     return may2(MAY2_SPARSE_PATHS) && (r.cache_flags & CACHE_SPARSE) != 0;
+}
+
+// Whether the root's view tries the experiment of bit `bit` (EXP_*).
+public bool path_trial(PathRoot r, uint bit)
+{
+    return (r.cache_flags & (bit << EXP_SHIFT)) != 0;
 }
 
 // The columns and rows of the root's blocks (`PathRoot.block`) across the G-buffer.

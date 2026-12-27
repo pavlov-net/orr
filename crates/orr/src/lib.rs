@@ -129,6 +129,7 @@ use orr_scene::{
 };
 
 mod probe;
+mod record;
 
 pub use probe::PixelProbe;
 use probe::{ProbeAt, record_probe, take_probe};
@@ -1333,6 +1334,14 @@ impl Renderer {
     /// display's slot for it.
     pub fn begin_frame<'a>(&'a mut self, desc: FrameDesc<'a>) -> Result<Frame<'a>> {
         let _zone = orr_gpu::zone!("begin_frame");
+        if record::active() {
+            let views = &mut self.output.views;
+            let exact = record::begin(self.scenes.stats(), |history, completed| {
+                let view = views.get_mut(&history);
+                view.map_or_else(Vec::new, |v| v.output.screenshots(completed))
+            });
+            self.scenes.set_exact_timing(exact);
+        }
         let poll = orr_gpu::zone!("poll path kernels");
         self.lighting.paths.poll();
         drop(poll);
@@ -1689,6 +1698,10 @@ impl<'a> Frame<'a> {
         lighting: &ViewLighting,
         output: &ViewOutput,
     ) -> Result<()> {
+        if record::active() {
+            let (view, lighting, output) = record::settings(view, lighting, output);
+            return self.resolve_view(&view, &lighting, &output).map(|_| ());
+        }
         self.resolve_view(view, lighting, output).map(|_| ())
     }
 
@@ -1820,6 +1833,26 @@ impl<'a> Frame<'a> {
     /// hook, or whose settings fail [`ViewLighting::check_reference`], is an error, as is a lens
     /// whose depth of field can't run ([`Error::DepthOfField`]).
     pub fn render_view(
+        &mut self,
+        view: &LitView<'_>,
+        lighting: &ViewLighting,
+        output: &ViewOutput,
+        hooks: &mut ViewHooks<'_>,
+    ) -> Result<RenderedView> {
+        if record::active() {
+            let (view, lighting, output) = record::settings(view, lighting, output);
+            let id = self.scenes.id();
+            let mut rendered = self.render_view_with(&view, &lighting, &output, hooks)?;
+            let exact = rendered.exact_paths && !rendered.compiling;
+            record::rendered(view.history, id, exact);
+            rendered.exact_paths = true;
+            return Ok(rendered);
+        }
+        self.render_view_with(view, lighting, output, hooks)
+    }
+
+    /// [`Frame::render_view`], with the settings it takes.
+    fn render_view_with(
         &mut self,
         view: &LitView<'_>,
         lighting: &ViewLighting,
