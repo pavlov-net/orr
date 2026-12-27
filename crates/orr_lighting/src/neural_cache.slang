@@ -106,9 +106,10 @@ public void neural_vector(uint mode, NeuralQuery q, float4 features[NEURAL_LEVEL
 }
 
 // The light surface `q` sends along `q.view` over its albedo, times `NeuralState.scale`, for a ray
-// tracing `stage` or a compute kernel.
+// tracing `stage` or a compute kernel. At a view's `first` vertex NVIDIA's driver reads through null
+// where cooperative vectors evaluate it.
 [ForceInline]
-public float3 neural_answer(NeuralCacheGpu* c, NeuralQuery q, constexpr bool stage)
+public float3 neural_answer(NeuralCacheGpu* c, NeuralQuery q, constexpr bool stage, constexpr bool first = false)
 {
     float4 features[NEURAL_LEVELS];
     [ForceUnroll]
@@ -117,7 +118,9 @@ public float3 neural_answer(NeuralCacheGpu* c, NeuralQuery q, constexpr bool sta
     half x[NEURAL_INPUTS];
     half y[NEURAL_OUTPUTS];
     neural_vector(c.mode, q, features, x);
-    if (stage)
+    if (first)
+        net_eval_plain<int(NEURAL_INPUTS), int(NEURAL_WIDTH), int(NEURAL_LAYERS), int(NEURAL_OUTPUTS)>(c.net, x, y);
+    else if (stage)
         net_eval_stage<int(NEURAL_INPUTS), int(NEURAL_WIDTH), int(NEURAL_LAYERS), int(NEURAL_OUTPUTS)>(c.net, x, y);
     else
         net_eval<int(NEURAL_INPUTS), int(NEURAL_WIDTH), int(NEURAL_LAYERS), int(NEURAL_OUTPUTS)>(c.net, x, y);
@@ -126,9 +129,9 @@ public float3 neural_answer(NeuralCacheGpu* c, NeuralQuery q, constexpr bool sta
 }
 
 // The light surface `q` sends along `q.view`, nits, over its albedo but under NEURAL_RAW.
-public float3 neural_light(NeuralCacheGpu* c, NeuralQuery q)
+public float3 neural_light(NeuralCacheGpu* c, NeuralQuery q, constexpr bool first = false)
 {
-    float3 light = neural_answer(c, q, true) / c.state.scale;
+    float3 light = neural_answer(c, q, true, first) / c.state.scale;
     if (q.fix.x < FIX_CELLS)
     {
         half4 fix = c.fixes[q.fix.x];
@@ -296,7 +299,7 @@ public float3 neural_gloss_light(WorldCacheGpu* cache, SceneRoot* s, float3 p, f
     q.albedo = float3(1.0);
     q.roughness = roughness;
     q.specular = 1.0;
-    return neural_light(cache.neural, q);
+    return neural_light(cache.neural, q, true);
 }
 
 // Leaves a view's first vertex for training, whose reflection's ray goes on at `throughput`: whether
@@ -546,7 +549,7 @@ public float3 neural_incoming(WorldCacheGpu* cache, SceneRoot* s, float3 p, floa
     q.roughness = NEURAL_INCOMING;
     q.specular = 0.0;
     q.fix = uint2(0xffffffff);
-    return neural_light(cache.neural, q);
+    return neural_light(cache.neural, q, true);
 }
 
 // The least share of the bounces to trace at `p`: all where the table holds none there, and none from
@@ -706,7 +709,7 @@ public float neural_guide<B : IBsdf>(WorldCacheGpu* cache, SceneRoot* s, B b, fl
         valid++;
         q.view = other.wi;
         // Directions the network takes for dark keep a chance.
-        float target = luminance_rec2020(neural_light(c, q)) * c.state.scale + 0.1;
+        float target = luminance_rec2020(neural_light(c, q, true)) * c.state.scale + 0.1;
         sum += target;
         if (unit_float(h.z) * sum < target)
         {

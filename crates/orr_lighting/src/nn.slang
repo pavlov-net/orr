@@ -211,6 +211,13 @@ public void net_eval<let I : int, let H : int, let L : int, let O : int>(NetGpu*
     }
 }
 
+/// `net_eval` by plain math everywhere, for a stage whose cooperative vectors fault.
+[ForceInline]
+public void net_eval_plain<let I : int, let H : int, let L : int, let O : int>(NetGpu* net, half x[I], out half y[O])
+{
+    plain_eval<I, H, L, O>(*net, x, y);
+}
+
 /// `net_eval` for ray tracing stages.
 [ForceInline]
 public void net_eval_stage<let I : int, let H : int, let L : int, let O : int>(NetGpu* net, half x[I], out half y[O])
