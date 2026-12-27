@@ -99,8 +99,14 @@ static const uint DIELECTRIC_LINKED_MEDIUM = 1 << 4;
 public static const uint EXP_NARROW_AFTER_DIFFUSE = 1 << 0;
 // It ends at the next opaque surface whatever its cell's size, where the ray left a diffuse lobe.
 public static const uint EXP_DIFFUSE_ENDS = 1 << 1;
-// A path that has scattered off an opaque surface meets at most two layers of glass.
-public static const uint EXP_GLASS_SHORT = 1 << 3;
+// Four bits each: the most layers of glass a path meets once it has scattered off an opaque
+// surface, and the layers past which a path before it has, one after, and a photon goes on through
+// each by chance alone (EXP_GLASS_SURVIVES). 0 for none.
+public static const uint EXP_BOUNCE_GLASS_AT = 8;
+public static const uint EXP_VIEW_ROULETTE_AT = 12;
+public static const uint EXP_BOUNCE_ROULETTE_AT = 16;
+public static const uint EXP_PHOTON_ROULETTE_AT = 20;
+public static const float EXP_GLASS_SURVIVES = 0.6;
 // As EXP_DIFFUSE_ENDS, where the ray left a specular lobe.
 public static const uint EXP_MIRROR_ENDS = 1 << 4;
 // A path ends at the first opaque surface it sees through glass.
@@ -1513,6 +1519,12 @@ public bool sparse_paths(PathRoot r)
 public bool path_trial(PathRoot r, uint bit)
 {
     return (r.cache_flags & (bit << EXP_SHIFT)) != 0;
+}
+
+// The number of the root's experiments at bit `at` (EXP_*_AT).
+public uint path_trial_number(PathRoot r, uint at)
+{
+    return (r.cache_flags >> (EXP_SHIFT + at)) & 15;
 }
 
 // The columns and rows of the root's blocks (`PathRoot.block`) across the G-buffer.
