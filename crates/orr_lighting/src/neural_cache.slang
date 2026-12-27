@@ -227,7 +227,7 @@ public void neural_first_weigh(WorldCacheGpu* cache, uint2 pixel, float light, f
 {
     if (!isfinite(light) || cache.neural.first_sure + cache.neural.first_doubt <= 0.0)
         return;
-    float* at = (float*)&neural_first_tile(cache.neural, int2(pixel / FIRST_TILE)).now;
+    float* at = (float*)neural_first_tile(cache.neural, int2(pixel / FIRST_TILE));
     atomic_add_f32(at, light);
     atomic_add_f32(at + 1, answer);
     atomic_add_f32(at + 2, (light - answer) * (light - answer));
