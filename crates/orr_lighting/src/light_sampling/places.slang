@@ -155,9 +155,9 @@ void main(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
     {
         LightSample s = place_sample(set, (float(m) + rng.next()) / float(root.resample), share, total, rng);
         float2 point = rng.next2();
-        r.add(set, at, s, drawn_ratio(s), point, rng.next(), place_visibility(cell, s.light));
+        r.add(set, at, s, drawn_ratio(s), point, rng.next2(), place_visibility(cell, s.light));
     }
-    cell.samples[lane] = r.finish(root.resample);
+    cell.samples[lane] = r.finish(rng.next());
 }
 
 // A sample by `choice` in [0, 1) of the mixture of the cell's lights, which take `share` of it and
