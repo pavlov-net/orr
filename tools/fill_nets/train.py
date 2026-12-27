@@ -27,7 +27,7 @@ import torch
 from torch.nn import functional as F
 
 import frames as kept
-from filter import Design, Filter, frame_of, luminance, target_of
+from filter import Design, Filter, frames_of, luminance, target_of
 
 FLOOR = 0.01
 TILE = 16
@@ -144,18 +144,15 @@ def loss_of(shown, fs, target, weights, noise):
 
 def unroll(net, runs, first, last, grads, places, size, seeds, device, others=None):
     """Shown radiance of frames `first` to `last`, the last `grads` of them with slopes."""
-    state, shown, fs = None, [], []
-    for at in range(first, last + 1):
-        f = frame_of(runs, at, net.side, places, size, seeds, device, others)
-        learns = at > last - grads
-        with torch.set_grad_enabled(learns and torch.is_grad_enabled()):
-            if state is not None and at == last - grads + 1:
-                state = state.detach()
-            light, state = net(f, state)
-        if learns:
-            shown.append(light * f.albedo)
-            fs.append(f)
-    return shown, fs
+    state, shown = None, []
+    fs = frames_of(runs, first, last, net.side, places, size, seeds, device, others)
+    for f in fs[:-grads]:
+        with torch.no_grad():
+            _, state = net(f, state)
+    for f in fs[-grads:]:
+        light, state = net(f, state)
+        shown.append(light * f.albedo)
+    return shown, fs[-grads:]
 
 
 def read(path):
@@ -383,7 +380,7 @@ def main():
     p.add_argument("--grads", type=int, default=6)
     p.add_argument("--rate", type=float, default=3e-3)
     p.add_argument("--seed", type=int, default=1)
-    p.add_argument("--room", type=int, default=100, help="runs in the device's memory")
+    p.add_argument("--room", type=int, default=60, help="runs in the device's memory")
     p.add_argument("--every", type=int, default=250, help="steps between checks")
     p.add_argument("--checks", type=int, default=48, help="runs to check on")
     p.add_argument("--check-batches", type=int, default=8)

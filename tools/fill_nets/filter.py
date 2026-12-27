@@ -162,43 +162,56 @@ class Frame:
     home: torch.Tensor  # batch
 
 
-def frame_of(runs, at, side, places, size, seeds, device, others=None):
-    """Frame `at` of `runs`, of a crop of `size` rows and columns at `places`; which pixels run
-    their path is drawn by `seeds`, None for each frame's own, and `others` (`turns`)."""
+def frames_of(runs, first, last, side, places, size, seeds, device, others=None):
+    """Frames `first` to `last` of `runs`, of a crop of `size` rows and columns at `places`; which
+    pixels run their path is drawn by `seeds`, None for each frame's own, and `others` (`turns`)."""
     rows, columns = size
-    heads = [r.heads[at] for r in runs]
+    number = last + 1 - first
+    # All in one, frame by frame: a device waits for many small steps longer than for a large one.
+    heads = np.stack([r.heads[first : last + 1] for r in runs], 1).reshape(-1)
 
-    def each(of, kind=np.float32):
-        return torch.from_numpy(np.stack([np.asarray(of(i, h), kind) for i, h in enumerate(heads)])).to(device)
+    def told(field, kind=np.float32):
+        return torch.from_numpy(np.ascontiguousarray(heads[field]).astype(kind)).to(device)
 
-    raw = torch.stack([kept.raw_of(r.pixels[at, y : y + rows, x : x + columns], device) for r, (y, x) in zip(runs, places)])
-    p = kept.decode(raw)
-    origin = each(lambda i, h: h["origin"] + np.array(places[i][::-1]), np.int64)
-    extent = each(lambda i, h: h["extent"])
-    seed = each(lambda i, h: h["seed"] if seeds[i] is None else seeds[i], np.int64)
-    turn = kept.turns(each(lambda i, h: h["frame"], np.int64), seed, side, origin, size, each(lambda i, h: others[i] if others else 0, np.int64))
+    def each(values, kind=torch.int64):
+        """A value for each run, for all its frames."""
+        return torch.tensor(values, dtype=kind).repeat(number, *[1] * (np.ndim(values) - 1)).to(device)
+
+    raw = [kept.raw_of(r.pixels[first : last + 1, y : y + rows, x : x + columns], device) for r, (y, x) in zip(runs, places)]
+    p = kept.decode(torch.stack(raw, 1).flatten(0, 1))
+    del raw
+    origin = told("origin", np.int64) + each([(x, y) for y, x in places])
+    extent = told("extent")
+    seed = told("seed", np.int64) if seeds[0] is None else each(seeds)
+    turn = kept.turns(told("frame", np.int64), seed, side, origin, size, each(others or [0] * len(runs)))
     z, radiance = p["z"], p["radiance"]
     albedo = (p["diffuse"] + p["specular"]).clamp_min(0.01)
     u = ((torch.arange(columns, device=device) + 0.5 + origin[:, :1]) / extent[:, :1])[:, None, :, None]
     v = ((torch.arange(rows, device=device) + 0.5 + origin[:, 1:]) / extent[:, 1:])[:, :, None, None]
-    corner, across, down = (each(lambda i, h: h[k])[:, None, None] for k in ("corner", "across", "down"))
+    corner, across, down = (told(k)[:, None, None] for k in ("corner", "across", "down"))
     shown = (radiance[..., 3] > 0) & (z > 0)
-    scale = each(lambda i, h: runs[i].heads[-1]["pre_exposure"] / h["pre_exposure"])[:, None, None, None]
-    return Frame(
-        light=radiance[..., :3] * scale / albedo,
+    scale = each([float(r.heads[-1]["pre_exposure"]) for r in runs], torch.float32) / told("pre_exposure")
+    whole = Frame(
+        light=radiance[..., :3] * scale[:, None, None, None] / albedo,
         traced=(turn | (radiance[..., 3] == 0.75)) & shown,
         turn=turn & shown,
         albedo=albedo,
         specular=luminance(p["specular"]) / luminance(albedo),
-        normal=torch.einsum("brcj,bij->brci", p["normal"], each(lambda i, h: h["rotation"])),
+        normal=torch.einsum("brcj,bij->brci", p["normal"], told("rotation")),
         world=p["normal"],
         z=z,
         position=(corner + u * across + v * down).float() * z[..., None],
         motion=p["motion"] * extent[:, None, None],
         roughness=p["roughness"],
-        texel=2 * z / (extent[:, 1] * each(lambda i, h: h["focal"]))[:, None, None],
-        home=each(lambda i, h: h["home"] != 0, bool),
+        texel=2 * z / (extent[:, 1] * told("focal"))[:, None, None],
+        home=told("home") != 0,
     )
+    parts = {f.name: getattr(whole, f.name).split(len(runs)) for f in dataclasses.fields(Frame)}
+    return [Frame(**{k: v[i] for k, v in parts.items()}) for i in range(number)]
+
+
+def frame_of(runs, at, side, places, size, seeds, device):
+    return frames_of(runs, at, at, side, places, size, seeds, device)[0]
 
 
 def target_of(runs, places, size, device):
