@@ -171,11 +171,11 @@ impl CpuLibrary {
             inputs.extend(module.dependencies());
             modules.push(module);
             if !links.is_empty() {
-                points.extend(sources.points(Target::Cpu, [&at]));
+                points.extend(sources.points(&[Target::Cpu], [&at]));
             }
         }
         let modules_dir = out_dir.join(format!("{name}-link"));
-        let mut linker = Linker::new(&links, &sources, Target::Cpu, &modules_dir);
+        let mut linker = Linker::new(&links, &sources, &[Target::Cpu], &modules_dir);
         for m in linker.modules(&points)?.0 {
             let module = session
                 .load(&m.module, &session.path(&m.path), &m.source)

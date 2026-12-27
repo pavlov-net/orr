@@ -5,7 +5,8 @@ use crate::abi::GpuPtr;
 /// A kernel module's interface, and what its code is found by ([`ShaderModule::code`]).
 #[derive(Debug)]
 pub struct ShaderModule {
-    /// Unique within a build: the kernel path under its shader root, without extension.
+    /// Unique within a build: the kernel path under its shader root, without extension, or
+    /// [`Self::kernel`] for one of a [`KernelSet`].
     pub name: &'static str,
     /// The kernel the module was compiled from, by its module name as dependents import it
     /// (`orr_lighting.path.staged.trace`), which no other crate's has.

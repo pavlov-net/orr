@@ -325,17 +325,22 @@ impl Sources {
         Some(out)
     }
 
-    /// The link points that `sources` declare and those that the files they read do.
+    /// The link points that `sources` declare and those that the files they read do, in the form of
+    /// any of `targets`.
     pub(super) fn points<'a>(
         &self,
-        target: Target,
+        targets: &[Target],
         sources: impl IntoIterator<Item = &'a Source>,
     ) -> BTreeSet<Declared> {
-        let closure = self.closure(target, sources.into_iter().map(|s| self.locate(s)));
+        let sources: Vec<Located> = sources.into_iter().map(|s| self.locate(s)).collect();
+        let files: BTreeSet<Located> = targets
+            .iter()
+            .flat_map(|&target| self.closure(target, sources.iter().cloned()).files)
+            .collect();
         let mut reads = self.reads.lock().expect("reads");
         let mut declared = self.declared.lock().expect("declared");
         let mut out = BTreeSet::new();
-        for Located { source, .. } in closure.files {
+        for Located { source, .. } in files {
             let points = declared.entry(source).or_insert_with_key(|source| {
                 let text = reads.text(source);
                 text.map_or_default(|text| link::declared(&text))
@@ -481,7 +486,7 @@ impl Closures {
 
     /// Each target's.
     pub(super) fn all(&self) -> impl Iterator<Item = (Target, &Closure)> {
-        [Target::Spirv, Target::Portable, Target::Metal]
+        Target::KERNEL
             .into_iter()
             .filter_map(|target| Some((target, self.of(target)?)))
     }

@@ -272,7 +272,7 @@ impl Build {
         if let Some(root) = &own_root {
             for (name, path) in find_kernels(root)? {
                 let path = mounts.kernel(&path)?;
-                let points = sources.points(Target::Spirv, [&path]);
+                let points = sources.points(&Target::KERNEL, [&path]);
                 if !points.is_empty() {
                     listed.kernels.push(KernelPoints {
                         name: name.clone(),
@@ -557,7 +557,7 @@ impl Build {
                 module: &record.module,
                 key: keys.then_some(record.key.as_str()),
                 linked: false,
-                points: link::points(&record.points),
+                points: link::distinct(record.points.iter().map(|d| d.point)),
                 // From the module's own model, as a compile of the module alone computes it.
                 interface: interface_hash(&record.model),
                 rust: rust_hash(&record.model),
@@ -578,7 +578,7 @@ impl Build {
                 module: &record.module,
                 key: keys.then_some(record.key.as_str()),
                 linked: true,
-                points: link::points(&record.points),
+                points: link::distinct(record.points.iter().map(|d| d.point)),
                 interface: interface_hash(&record.model),
                 rust: rust_hash(&record.model),
                 model: &record.model,
@@ -791,7 +791,7 @@ fn linked_jobs(
     out_dir: &Path,
 ) -> Result<Vec<Job>, Error> {
     let modules_dir = out_dir.join("orr_shaders").join("link");
-    let mut linker = Linker::new(links, sources, Target::Spirv, &modules_dir);
+    let mut linker = Linker::new(links, sources, &Target::KERNEL, &modules_dir);
     let mut jobs: Vec<Job> = Vec::new();
     for k in &listed.kernels {
         let (modules, points) = linker.modules(&k.points)?;

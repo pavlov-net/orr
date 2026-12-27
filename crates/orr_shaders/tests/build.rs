@@ -1048,7 +1048,8 @@ fn editing_a_linked_module_recompiles_only_the_kernels_it_links_into() {
 }
 
 /// A point that a module declares is one of every kernel that reads the module, the linking build's
-/// own among them, and of every kernel that a linked type which reads it is linked into.
+/// own among them, of every kernel that a linked type which reads it is linked into, and of one
+/// that reads it on one target alone.
 #[test]
 fn a_point_that_a_module_declares_is_linked_into_every_kernel_that_reads_it() {
     let point = |module: &str, interface: &str, slot: &str| {
@@ -1085,6 +1086,22 @@ fn a_point_that_a_module_declares_is_linked_into_every_kernel_that_reads_it() {
             ),
             ("src/resolve.slang", &surface_kernel()),
             ("src/plain.slang", &kernel("root.out[id.x] = 1;")),
+            (
+                "src/lib/tint.slang",
+                "module tint;\npublic float tint() { return 1; }\n",
+            ),
+            (
+                "src/lib/tint.metal.slang",
+                "module tint;\nimport orr_terrain.ground.land_inputs;\n\
+                 public float tint() { return Land.height(); }\n",
+            ),
+            (
+                "src/tinted.slang",
+                &format!(
+                    "import fixture.lib.tint;\n{}",
+                    kernel("root.out[id.x] = tint();")
+                ),
+            ),
             (
                 "app/place.slang",
                 &format!(
@@ -1133,12 +1150,19 @@ fn a_point_that_a_module_declares_is_linked_into_every_kernel_that_reads_it() {
             "place",
             "linked/fixture.grass",
             "linked/app.place",
-            "linked/fixture.resolve"
+            "linked/fixture.resolve",
+            "linked/fixture.tinted"
         ]
     );
     for name in ["app.place", "fixture.grass", "fixture.resolve"] {
         let linked = code_of(&built, name, true, PLAIN);
         assert!(reads(&linked, 7.0) && !reads(&linked, 3.0), "{name}");
+    }
+    // A program without a kernel store compiles a kernel and its linked form in one session.
+    let manifest = Manifest::read(&built.manifest).unwrap_or_else(|e| panic!("{e}"));
+    for module in manifest.modules() {
+        let compiled = manifest.compile(module, PLAIN);
+        assert!(compiled.is_ok(), "{}: {:?}", module.name(), compiled.err());
     }
 }
 

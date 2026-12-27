@@ -157,7 +157,7 @@ pub(super) fn kernel_set(kernels: &[Kernel<'_>], links: &[Link], manifest: &Path
     let surfaces = linked.len();
     let declares: Vec<u32> = linked.iter().map(|&(_, d)| d).collect();
     let types: Vec<&str> = linked.iter().map(|&(t, _)| t).collect();
-    let points = point_list(&link::linked(links));
+    let points = point_list(&link::distinct(links.iter().map(|l| l.point)));
     let _ = writeln!(
         out,
         "],\n    points: {points},\n    surfaces: {surfaces},\n    surface_declares: &{declares:?},\n    surface_types: &{types:?},"

@@ -563,15 +563,9 @@ fn declared_methods(switch: &Switch, src: &str, ty: &str) -> Option<u32> {
     Some(out)
 }
 
-/// The points of `declared`, each once.
-pub(super) fn points(declared: &BTreeSet<Declared>) -> Vec<LinkPoint> {
-    let points: BTreeSet<LinkPoint> = declared.iter().map(|d| d.point).collect();
-    points.into_iter().collect()
-}
-
-/// The points that `links` link a type at, each once.
-pub(super) fn linked(links: &[Link]) -> Vec<LinkPoint> {
-    let points: BTreeSet<LinkPoint> = links.iter().map(|l| l.point).collect();
+/// `points` in order, each once.
+pub(super) fn distinct(points: impl Iterator<Item = LinkPoint>) -> Vec<LinkPoint> {
+    let points: BTreeSet<LinkPoint> = points.collect();
     points.into_iter().collect()
 }
 
@@ -627,25 +621,25 @@ pub(super) struct LinkModule {
 pub(super) struct Linker<'a> {
     links: &'a [Link],
     sources: &'a Sources,
-    target: Target,
+    targets: &'a [Target],
     dir: &'a Path,
     /// Each point's module, where something links to it, and the points that the module uses.
     written: BTreeMap<Declared, Option<(LinkModule, BTreeSet<Declared>)>>,
 }
 
 impl<'a> Linker<'a> {
-    /// Links `links` into what `target`'s sessions read of `sources`, by modules it writes under
-    /// `dir`, which the sources' mounts hold.
+    /// Links `links` into what the sessions of `targets` read of `sources`, by modules it writes
+    /// under `dir`, which the sources' mounts hold.
     pub(super) fn new(
         links: &'a [Link],
         sources: &'a Sources,
-        target: Target,
+        targets: &'a [Target],
         dir: &'a Path,
     ) -> Self {
         Self {
             links,
             sources,
-            target,
+            targets,
             dir,
             written: BTreeMap::new(),
         }
@@ -688,7 +682,7 @@ impl<'a> Linker<'a> {
         let path = mounts
             .source(&path)
             .expect("the output directory is mounted");
-        let uses = self.sources.points(self.target, [&path]);
+        let uses = self.sources.points(self.targets, [&path]);
         let types = linked
             .iter()
             .map(|l| {

@@ -60,6 +60,9 @@ pub(crate) enum Target {
 impl Target {
     const ALL: [Self; 4] = [Self::Spirv, Self::Portable, Self::Metal, Self::Cpu];
 
+    /// Those a kernel's code is for.
+    pub(crate) const KERNEL: [Self; 3] = [Self::Spirv, Self::Portable, Self::Metal];
+
     /// The extension of a module's form for this target.
     pub(crate) fn extension(self) -> &'static str {
         match self {

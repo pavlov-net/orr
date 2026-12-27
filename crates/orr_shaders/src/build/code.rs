@@ -36,11 +36,7 @@ pub(super) struct Unit<'a> {
 
 impl Unit<'_> {
     fn load(&self, session: &Session, source: &str) -> Result<Module, String> {
-        session.load(
-            &self.name.replace('/', "."),
-            &session.path(self.path),
-            source,
-        )
+        session.load(self.module, &session.path(self.path), source)
     }
 }
 
@@ -772,7 +768,7 @@ fn compile_in(
     let read = iter::once(&entry.kernel).chain(links.iter().map(|l| &l.path));
     if !held
         .sources
-        .points(Target::Spirv, read)
+        .points(&Target::KERNEL, read)
         .is_subset(&entry.points)
     {
         return Err(
