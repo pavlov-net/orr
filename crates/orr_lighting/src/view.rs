@@ -170,6 +170,9 @@ pub struct ViewLighting {
     /// Experiment: draws that each sample a tile's first vertices share is resampled from for a
     /// surface of the tile; 0 for one draw as it comes.
     pub local_resample: u32,
+    /// Experiment: percent of the paths that go on past their first vertex by a diffuse lobe, each
+    /// weighed up for those that end; 0 for all.
+    pub bounce_percent: u32,
 }
 
 /// Experiment: the lights by place that paths' later vertices draw from.
@@ -384,6 +387,8 @@ impl Default for ViewLighting {
             light_reuse: None,
             light_places: experiment_places(),
             local_resample,
+            bounce_percent: std::env::var("ORR_GO")
+                .map_or(0, |v| v.parse().expect("ORR_GO takes a percent")),
         }
     }
 }
@@ -2916,7 +2921,12 @@ impl LightingKernels {
             candidates: lighting.primary_di_candidates | lighting.bounce_di_candidates << 16,
             first_lights,
             max_bounces: lighting.max_bounces,
-            roulette_depth,
+            roulette_depth: roulette_depth
+                | if reference {
+                    0
+                } else {
+                    lighting.bounce_percent
+                } << 16,
             mode,
             frame: pass.sample_index,
             seed: pass.seed,

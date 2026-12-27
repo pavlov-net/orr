@@ -1767,10 +1767,17 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         else if (owns && !walking && !window)
             factor = chain_scatter(s, chains, u.w, after);
         throughput *= factor;
-        if (opaque > r.roulette_depth && !LAYER)
+        uint kept = r.roulette_depth >> 16;
+        if (kept != 0 && first && FIRST == 1 && !LAYER && from_view(r) && (s.lobe & LOBE_DIFFUSE) != 0)
+        {
+            float survive = float(kept) / 100.0;
+            goes = pcg_float(asuint(u_roulette)) < survive;
+            throughput /= survive;
+        }
+        if (opaque > (r.roulette_depth & 0xffff) && !LAYER)
         {
             float survive = saturate(max_component(throughput));
-            goes = u_roulette < survive;
+            goes = goes && u_roulette < survive;
             throughput /= max(survive, 1e-6);
         }
         goes = goes && carries(throughput);
@@ -3054,7 +3061,7 @@ float3 picked_light(PathRoot r, LightPick k, float3 throughput, float run, bool 
 // path's `throughput`, which it divides by its chance: false where the path ends.
 bool roulette_survives(PathRoot r, uint opaque, float u, inout float3 throughput)
 {
-    if (opaque <= r.roulette_depth)
+    if (opaque <= (r.roulette_depth & 0xffff))
         return true;
     float survive = saturate(max_component(throughput));
     throughput /= max(survive, 1e-6);
