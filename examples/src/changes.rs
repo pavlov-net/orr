@@ -36,12 +36,21 @@ pub fn level(what: &str) -> f32 {
     moment().filter(|m| m.what == what).map_or(1.0, |m| m.light)
 }
 
+/// Seconds at which things that `carried` moves stop and go on, as in someone's hands.
+const STANDS: [f64; 2] = [0.5, 2.0];
+
 /// How long the things that `what` names have moved, of which `objects` are all; none without a
 /// script, which leaves the program its own clock, unless `ORR_REC_TIME` holds that.
 pub fn seconds(what: &str) -> Option<f64> {
     let all = |m: &str| m == what || m == "objects" && matches!(what, "glass" | "waves");
     moment()
-        .map(|m| if all(m.what) { m.seconds } else { 0.0 })
+        .map(|m| match m.what {
+            "carried" if what == "glass" => {
+                m.seconds.min(STANDS[0]) + (m.seconds - STANDS[1]).max(0.0)
+            }
+            asked if all(asked) => m.seconds,
+            _ => 0.0,
+        })
         .or_else(|| {
             let held = std::env::var("ORR_REC_TIME").ok()?;
             Some(held.parse().expect("seconds"))
@@ -58,7 +67,7 @@ pub struct Path {
     pub size: f32,
 }
 
-/// Things that move while a script moves `objects` or `glass`; there in every run of such a script,
+/// Things that move while a script moves `objects`, `glass` or `carried`; there in every run of such a script,
 /// still or not.
 pub struct Movers {
     models: Vec<(ModelId, Path)>,
@@ -73,7 +82,7 @@ impl Movers {
     /// own pack mounts. The box's lamps have `candela`.
     pub fn load(renderer: &mut Renderer, paths: [Option<Path>; 4], candela: f32) -> Self {
         let mut models = Vec::new();
-        if moment().is_some_and(|m| matches!(m.what, "objects" | "glass")) {
+        if moment().is_some_and(|m| matches!(m.what, "objects" | "glass" | "carried")) {
             let (mount, _) = mount_at(renderer, PackSource::Memory(cook()), 0);
             for (name, path) in NAMES.iter().zip(paths) {
                 let model = renderer
