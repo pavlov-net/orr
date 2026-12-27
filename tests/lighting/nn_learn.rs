@@ -43,7 +43,7 @@ fn learns_while_frames_render() {
             list.dispatch_inline(&learn, &root, [count.div_ceil(32), 1, 1]);
             list.end_pass();
             list.begin_pass("step", false);
-            learner.step(&mut list, 2e-3, true);
+            learner.step(&mut list, 2e-3, 0.98, true);
             list.end_pass();
             list.barrier(Stages::ALL, Stages::HOST, Hazards::empty());
             let point = run(list);
