@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::io::Write as _;
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use orr_lighting::{ReferenceSettings, ViewLighting};
 use orr_output::{Reconstruction, Screenshot, ScreenshotRequest, ViewOutput};
@@ -73,7 +73,8 @@ struct Recorder {
     passes: BTreeMap<&'static str, Vec<f64>>,
     totals: Vec<f64>,
     now: Images,
-    reference: Option<(Vec<[f64; 3]>, Images)>,
+    reference: Option<Arc<(Vec<[f64; 3]>, Images)>>,
+    scores: Vec<std::thread::JoinHandle<String>>,
 }
 
 fn recorder() -> Option<std::sync::MutexGuard<'static, Recorder>> {
@@ -110,6 +111,7 @@ fn recorder() -> Option<std::sync::MutexGuard<'static, Recorder>> {
             totals: Vec::new(),
             now: Images::default(),
             reference: None,
+            scores: Vec::new(),
         }))
     });
     recorder.as_ref().map(|r| r.lock().expect("recorder"))
@@ -269,26 +271,6 @@ impl Recorder {
             &last,
             &mean,
         );
-        let mut figures = String::new();
-        if let Some((truth, reference)) = &self.reference {
-            figures = compare(&images, &mean, reference, truth);
-            let error: Vec<[f64; 3]> = mean
-                .iter()
-                .zip(truth)
-                .map(|(a, b)| {
-                    let (a, b) = (luminance(*a), luminance(*b));
-                    let d = (a - b) / (b + 1e-9);
-                    [d.max(0.0), 0.0, (-d).max(0.0)]
-                })
-                .collect();
-            let one = vec![[0.2; 3]; error.len()];
-            save(
-                &self.dir.join(format!("{}-{name}-bias.png", self.at)),
-                images.size,
-                &error,
-                &one,
-            );
-        }
         let median = |v: &[f64]| {
             let mut v = v.to_vec();
             v.sort_by(f64::total_cmp);
@@ -311,30 +293,46 @@ impl Recorder {
             .iter()
             .map(|(k, v)| format!("{k}={v}"))
             .collect();
-        let line = format!(
-            "{{\"variant\":\"{name}\",\"keys\":\"{}\",\"extent\":[{},{}],\"frames\":{}{figures},\"gpu_ms\":{:.3},\"passes\":{{{}}}}}",
+        let head = format!(
+            "{{\"variant\":\"{name}\",\"keys\":\"{}\",\"extent\":[{},{}],\"frames\":{}",
             keys.join(","),
             images.size[0],
             images.size[1],
             images.count,
+        );
+        let tail = format!(
+            ",\"gpu_ms\":{:.3},\"passes\":{{{}}}}}",
             median(&self.totals),
             passes.join(",")
         );
-        log::info!("{line}");
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.dir.join("results.jsonl"))
-            .and_then(|mut f| writeln!(f, "{line}"))
-            .expect("results");
+        // Scored aside, so that the GPU goes on with the next setting.
+        let scored = Arc::new((mean, images));
+        let one = Arc::clone(&scored);
+        let reference = self.reference.clone();
+        let bias = self.dir.join(format!("{}-{name}-bias.png", self.at));
+        self.scores.push(std::thread::spawn(move || {
+            let figures =
+                reference.map_or_else(String::new, |r| score(&one.1, &one.0, &r.1, &r.0, &bias));
+            format!("{head}{figures}{tail}")
+        }));
         if self.variant().reference() {
-            self.reference = Some((mean, images));
+            self.reference = Some(scored);
         }
         self.passes.clear();
         self.totals.clear();
         self.lit = 0;
         self.at += 1;
         if self.at == self.variants.len() {
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(self.dir.join("results.jsonl"))
+                .expect("results");
+            for score in self.scores.drain(..) {
+                let line = score.join().expect("a score");
+                log::info!("{line}");
+                writeln!(file, "{line}").expect("results");
+            }
             log::info!("recorded every setting");
             std::process::exit(0);
         }
@@ -344,6 +342,28 @@ impl Recorder {
 fn luminance<T: Copy + Into<f64>>(p: [T; 3]) -> f64 {
     let [r, g, b] = p.map(Into::into);
     0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+/// [`compare`], with an image of the bias at `path`: red too bright, blue too dark.
+fn score(
+    images: &Images,
+    mean: &[[f64; 3]],
+    reference: &Images,
+    truth: &[[f64; 3]],
+    path: &std::path::Path,
+) -> String {
+    let error: Vec<[f64; 3]> = mean
+        .iter()
+        .zip(truth)
+        .map(|(a, b)| {
+            let (a, b) = (luminance(*a), luminance(*b));
+            let d = (a - b) / (b + 1e-9);
+            [d.max(0.0), 0.0, (-d).max(0.0)]
+        })
+        .collect();
+    let one = vec![[0.2; 3]; error.len()];
+    save(path, images.size, &error, &one);
+    compare(images, mean, reference, truth)
 }
 
 /// JSON fields of how `images`, whose mean is `mean`, compare with the reference `truth`.
@@ -409,18 +429,23 @@ fn compare(images: &Images, mean: &[[f64; 3]], reference: &Images, truth: &[[f64
             .collect()
     };
     let truth_flat = flat(truth);
-    let flip = |frame: &[f32]| hdr_flip(&truth_flat, frame, images.size);
-    let flips: f32 = images
-        .kept
-        .iter()
-        .map(|f| {
-            flip(
-                &f.iter()
+    let flip = &|frame: &[f32]| hdr_flip(&truth_flat, frame, images.size);
+    let (flips, flip_mean) = std::thread::scope(|scope| {
+        let frames: Vec<_> = images
+            .kept
+            .iter()
+            .map(|f| {
+                let flat = f
+                    .iter()
                     .flat_map(|p| p.map(|v| v.max(0.0)))
-                    .collect::<Vec<_>>(),
-            )
-        })
-        .sum();
+                    .collect::<Vec<_>>();
+                scope.spawn(move || flip(&flat))
+            })
+            .collect();
+        let mean = flip(&flat(mean));
+        let flips: f32 = frames.into_iter().map(|f| f.join().expect("FLIP")).sum();
+        (flips, mean)
+    });
     format!(
         ",\"bias\":{bias:.5},\"tile_bias_rms\":{:.5},\"tile_bias_mean\":{:.5},\"tiles_over_5pct\":{:.4},\"noise\":{noise:.4},\"error_frame\":{single:.4},\"error_mean\":{:.4},\"flip_frame\":{:.4},\"flip_mean\":{:.4}",
         (tile_bias / tiles).sqrt(),
@@ -428,7 +453,7 @@ fn compare(images: &Images, mean: &[[f64; 3]], reference: &Images, truth: &[[f64
         f64::from(heavy) / tiles,
         error(&mut mean.iter().map(|p| luminance(*p))),
         f64::from(flips) / kept,
-        flip(&flat(mean)),
+        flip_mean,
     )
 }
 
