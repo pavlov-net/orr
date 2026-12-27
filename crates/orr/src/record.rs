@@ -276,7 +276,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "stages" => l.stage_passes = int() != 0,
             "nrc" => drop(neural.insert("mode".into(), value.clone())),
             k if k.starts_with("nrc_") => drop(neural.insert(k[4..].into(), value.clone())),
-            // `step`: percent of today's light that the bounce table learns while the variant warms.
+            // `step`: percent of today's light that the caches hold once the variant is warm.
             "frames" | "warm" | "rr" | "yaw" | "slide" | "step" | "cut" | "away" => {}
             _ => panic!("unknown key {key}"),
         }
@@ -743,12 +743,9 @@ pub(crate) fn settings<'a>(
         && *r.history.get_or_insert(view.history) == view.history
     {
         lit = lighting(r.variant(), own);
-        let step = if r.lit < r.warm() {
-            r.number("step", 100)
-        } else {
-            100
-        };
-        neural_cache::STEP_TRIAL.store(step, Ordering::Relaxed);
+        if r.lit + 1 == r.warm() {
+            neural_cache::STEP_TRIAL.store(r.number("step", 100), Ordering::Relaxed);
+        }
         view.lens.shutter = 0.0;
         let (turned, now) = r.turned();
         view.camera_cut = r.lit == 0 || now;

@@ -1,6 +1,8 @@
 //! The scene's world cache: its cells, the resolve that runs in the scene pass, and its
 //! statistics.
 
+use std::sync::atomic::Ordering;
+
 use orr_gpu::{
     Allocation, CommandList, ComputePipeline, Device, GpuPtr, Hazards, MemoryKind, Stages,
 };
@@ -194,10 +196,15 @@ impl WorldCache {
             self.neural = NeuralCache::from_env(&self.device, list).expect("neural cache");
             neural_clear = true;
         }
+        let step = if clear {
+            1.0
+        } else {
+            neural_cache::STEP_TRIAL.swap(100, Ordering::Relaxed) as f32 / 100.0
+        };
         let neural = self
             .neural
             .as_mut()
-            .map_or(GpuPtr::NULL, |n| n.write(slot, frame, neural_clear));
+            .map_or(GpuPtr::NULL, |n| n.write(slot, frame, neural_clear, step));
         let written = WorldCacheGpu {
             checks: self.checks.gpu(),
             accumulated: self.accumulated.gpu(),
@@ -232,7 +239,7 @@ impl WorldCache {
                 max_temporal_samples: s.max_temporal_samples,
                 clear: u32::from(clear),
                 frame: frame as u32,
-                _pad1: 0,
+                step,
             },
         );
         let groups = capacity.div_ceil(RESOLVE_GROUP);
@@ -249,7 +256,7 @@ impl WorldCache {
         list.dispatch(&pipelines.finish, root, [1, 1, 1]);
         if let Some(n) = &mut self.neural {
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-            n.record(list, &pipelines.train, slot, neural_clear);
+            n.record(list, &pipelines.train, slot, neural_clear, step != 1.0);
         }
     }
 
