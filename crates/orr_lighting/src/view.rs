@@ -3,6 +3,7 @@
 //! and the guide resolve.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use orr_gpu::{
     self, Allocation, CommandList, ComputePipeline, Device, DispatchArgs, Format, GpuPtr, Hazards,
@@ -560,6 +561,10 @@ const PINHOLE: ThinLens = ThinLens {
 /// Largest [`ViewLighting::local_light_share`]: the scene's selection keeps a share, so every
 /// light stays reachable.
 pub const MAX_LOCAL_LIGHT_SHARE: f32 = 0.9;
+
+/// Experiment: the update block in place of the scene's, 0 for that.
+#[doc(hidden)]
+pub static UPDATE_BLOCK_TRIAL: AtomicU32 = AtomicU32::new(0);
 
 /// Smallest [`ViewLighting::pixel_fraction`].
 pub const MIN_PIXEL_FRACTION: f32 = 1.0 / 16.0;
@@ -2746,9 +2751,11 @@ impl LightingKernels {
                 && pixel_fraction >= 1.0
                 && !disperses(pass.scene_features, lighting));
         let first = updates && scene.first_view(pass.frame);
-        let update_block = scene.world_cache_settings().update_block
-            * if first { 1 } else { 2 }
-            * crate::neural_cache::block();
+        let block = match UPDATE_BLOCK_TRIAL.load(Ordering::Relaxed) {
+            0 => scene.world_cache_settings().update_block,
+            block => block,
+        };
+        let update_block = block * if first { 1 } else { 2 };
         let slot = (pass.frame % FRAME_SLOTS as u64) as usize;
         let local_share = local_share(lighting);
         let local = local_share > 0.0;

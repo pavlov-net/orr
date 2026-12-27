@@ -26,7 +26,7 @@ public static const uint NEURAL_UPDATES = 1 << 2;
 public static const uint NEURAL_RAW = 1 << 3;
 
 // Paths take the world cache's light where a settled cell holds it, and the network's elsewhere.
-public static const uint NEURAL_FILL = 1 << 9;
+public static const uint NEURAL_FILL = 1 << 11;
 // It learns the light that views' first vertices take from their rough reflections' rays, and answers
 // for the paths that `NeuralCacheGpu.gloss_share` ends there.
 [Host] public static const uint NEURAL_GLOSS = 1 << 10;
@@ -41,15 +41,24 @@ public static const uint NEURAL_GUIDE = 1 << 5;
 public static const uint NEURAL_TABLE = 1 << 6;
 // Its lookups blend all the voxel sizes by how many bounces each holds.
 public static const uint NEURAL_TABLE_BLEND = 1 << 7;
-// A bounce adds at most TABLE_BRIGHTEST times what the table holds there to its voxels, and the rest
-// to a wider one, whose mean every lookup in it adds.
+// A bounce adds at most `NeuralCacheGpu.brightest` times what the table holds there to its voxels, and
+// the rest to a wider one. Every lookup in that adds its share of the rest, by what it has itself.
 public static const uint NEURAL_TABLE_SPREAD = 1 << 8;
-public static const float TABLE_BRIGHTEST = 10.0;
+// It holds only the light from past `NeuralCacheGpu.near` edges of a voxel. Every bounce's ray is
+// traced, and the path ends in the table where it meets nothing nearer.
+public static const uint NEURAL_TABLE_FAR = 1 << 9;
 // Voxel sizes a table's point adds to, one twice the last.
 public static const uint TABLE_LEVELS = 4;
-// How many times the size doubles from the finest voxel to that of the light above TABLE_BRIGHTEST.
-public static const uint TABLE_WIDE = 5;
 [Host] public static const uint TABLE_CELLS = 1 << 23;
+// Pairs of cells past those, one for each wider voxel of NEURAL_TABLE_SPREAD.
+[Host] public static const uint TABLE_WIDE_PAIRS = 1 << 18;
+[Host] public static const uint TABLE_ALL_CELLS = TABLE_CELLS + 2 * TABLE_WIDE_PAIRS;
+// A voxel no bounce started in for this many times 16 frames gives its cell to another.
+public static const uint TABLE_LIFE = 8;
+// In place of a cell: the voxel has none.
+public static const uint TABLE_NONE = 0xffffffff;
+// The most a place takes of a wider voxel's light, over what the voxel holds on average.
+public static const float TABLE_SHARE = 4.0;
 // Bounces a voxel holds before a lookup takes it.
 public static const float TABLE_NEED = 64.0;
 // Pixels whose bounces add to the table.
@@ -66,6 +75,8 @@ public static const float NEURAL_INCOMING = -1.0;
 public static const uint NEURAL_BOUNCE_GUIDES = NEURAL_BOUNCE_COLUMNS * NEURAL_BOUNCE_ROWS;
 // In a pixel's word: the path's light is for training alone.
 public static const uint NEURAL_HIDDEN = 1u << 31;
+// There: the table answers for the path once its ray is traced.
+public static const uint NEURAL_ASKED = 1u << 30;
 
 // What a path leaves of a vertex for training.
 public struct NeuralSample
@@ -118,11 +129,17 @@ public struct NeuralCacheGpu
     uint guide;                  // draws that a diffuse ray is taken from
     // Per pixel of a view the sample of its bounce plus 1, and then that of its direction.
     uint* bounces;
-    float4* table;               // TABLE_CELLS sums of light, and in w how many
-    uint4* starts;               // two per pixel: the cells of its bounce; its throughput as halves, and one past the wide cell
+    float4* table;               // TABLE_ALL_CELLS sums of light, and in w how many
+    uint* keys;                  // whose voxel each cell is, and in the low 8 bits when a bounce last started there
+    uint4* starts;               // two per pixel: the cells of its bounce; its throughput and how far is near as halves, two past the wide voxel's cells (1 for none), and marks
     // Bounces a voxel of the finest size holds before each new one takes an old one's place. The next
     // larger size holds four times as many, for its four times as many pixels.
     float most;
+    float brightest;
+    // How many times the size doubles from the finest voxel to that of the light above `brightest`.
+    uint wide;
+    float near;
+    uint now;                    // sixteens of frames, in 8 bits
     uint _pad0;
     // Per cell the sums of the network's answers to samples there, and in w how many, then of the samples.
     float4* fix_sums;

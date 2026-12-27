@@ -13,7 +13,7 @@ use crate::scene::{FRAME_SLOTS, Ring, Roots, device_local};
 use crate::shaders::neural_cache::train;
 use crate::shaders::neural_tables::{
     FIX_CELLS, NEURAL_BOUNCE_COLUMNS, NEURAL_BOUNCE_ROWS, NEURAL_GLOSS, NEURAL_INPUTS,
-    NEURAL_LAYERS, NEURAL_OUTPUTS, NEURAL_WIDTH, TABLE_CELLS, TABLE_COLUMNS, TABLE_ROWS,
+    NEURAL_LAYERS, NEURAL_OUTPUTS, NEURAL_WIDTH, TABLE_ALL_CELLS, TABLE_COLUMNS, TABLE_ROWS,
 };
 use crate::shaders::types::{NeuralCacheGpu, NeuralSample, NeuralState};
 use crate::{Error, KernelSet, pipeline};
@@ -28,11 +28,6 @@ pub fn ask(asked: BTreeMap<String, String>) {
     if held.0 != asked {
         *held = (asked, held.1 + 1);
     }
-}
-
-/// What the edge of the blocks that an update path runs for each is multiplied by.
-pub(crate) fn block() -> u32 {
-    var("ORR_NRC_BLOCK", 1)
 }
 
 pub(crate) fn asks() -> u64 {
@@ -66,6 +61,12 @@ struct Settings {
     report: bool,
     /// Bounces the table's finest voxels remember.
     most: f32,
+    /// How far above the table's light one bounce may be before a wider voxel takes the rest, and how
+    /// many doublings wider.
+    brightest: f32,
+    wide: u32,
+    /// Edges of the finest voxel within which a bounce is traced (NEURAL_TABLE_FAR).
+    near: f32,
     /// Draws a diffuse ray is taken from by the network (NEURAL_GUIDE).
     guide: u32,
     /// Train on frames of this index and below alone.
@@ -83,6 +84,7 @@ pub(crate) struct NeuralCache {
     list: Allocation<u32>,
     bounces: Allocation<u32>,
     table: Allocation<[f32; 4]>,
+    keys: Allocation<u32>,
     starts: Allocation<[u32; 4]>,
     fix_sums: Allocation<[f32; 4]>,
     fixes: Allocation<[u16; 4]>,
@@ -164,6 +166,9 @@ impl NeuralCache {
             seed: var("ORR_NRC_SEED", 0),
             guide: var("ORR_NRC_GUIDE", 4),
             most: var("ORR_NRC_MOST", 16384.0),
+            brightest: var("ORR_NRC_BRIGHTEST", 30.0),
+            wide: var("ORR_NRC_WIDE", 3),
+            near: var("ORR_NRC_NEAR", 4.0),
             report: var("ORR_NRC_REPORT", 0) != 0,
             until: var("ORR_NRC_UNTIL", u64::MAX),
         };
@@ -183,7 +188,8 @@ impl NeuralCache {
             trained_features: device_local(device, 5 * entries, "neural cache trained features")?,
             stamps: device_local(device, 2 * entries, "neural cache stamps")?,
             list: device_local(device, read, "neural cache read entries")?,
-            table: device_local(device, u64::from(TABLE_CELLS), "bounce table")?,
+            table: device_local(device, u64::from(TABLE_ALL_CELLS), "bounce table")?,
+            keys: device_local(device, u64::from(TABLE_ALL_CELLS), "bounce table keys")?,
             starts: device_local(
                 device,
                 2 * u64::from(TABLE_COLUMNS * TABLE_ROWS),
@@ -243,8 +249,13 @@ impl NeuralCache {
                 guide: s.guide,
                 bounces: self.bounces.gpu(),
                 table: self.table.gpu().cast(),
+                keys: self.keys.gpu(),
                 starts: self.starts.gpu().cast(),
                 most: s.most,
+                brightest: s.brightest,
+                wide: s.wide,
+                near: s.near,
+                now: (frame / 16) as u32 & 0xff,
                 _pad0: 0,
                 fix_sums: self.fix_sums.gpu().cast(),
                 fixes: self.fixes.gpu().cast(),
