@@ -35,9 +35,9 @@ public static const uint NEURAL_TABLE = 1 << 6;
 // Voxel sizes a table's point adds to, one twice the last.
 public static const uint TABLE_LEVELS = 4;
 [Host] public static const uint TABLE_CELLS = 1 << 21;
-// Bounces a voxel holds before a lookup takes it, and before its sums are halved.
+// Bounces a voxel holds before a lookup takes it, and before each new one takes an old one's place.
 public static const float TABLE_NEED = 64.0;
-public static const float TABLE_MOST = 4096.0;
+public static const float TABLE_MOST = 16384.0;
 // Pixels whose bounces add to the table.
 [Host] public static const uint TABLE_COLUMNS = 2048;
 [Host] public static const uint TABLE_ROWS = 1152;
@@ -45,12 +45,11 @@ public static const float TABLE_MOST = 4096.0;
 public static const float NEURAL_TOWARD = -2.0;
 // The roughness of a query for a diffuse lobe's incoming light, over its cosine density.
 public static const float NEURAL_INCOMING = -1.0;
-// Of a square of this many pixels on a side, one pixel's bounce is offered for training a frame.
-public static const uint NEURAL_BOUNCE_BLOCK = 4;
+// Pixels whose bounces the network may train on, each with a word in `NeuralCacheGpu.bounces`, and as
+// many words again for its direction.
 [Host] public static const uint NEURAL_BOUNCE_COLUMNS = 2048;
-// In a block's word: the path's light is for training alone.
-public static const uint NEURAL_HIDDEN = 1u << 31;
-public static const uint NEURAL_BOUNCE_GUIDES = NEURAL_BOUNCE_COLUMNS * NEURAL_BOUNCE_COLUMNS / 2;
+[Host] public static const uint NEURAL_BOUNCE_ROWS = 1152;
+public static const uint NEURAL_BOUNCE_GUIDES = NEURAL_BOUNCE_COLUMNS * NEURAL_BOUNCE_ROWS;
 
 // What a path leaves of a vertex for training.
 public struct NeuralSample
@@ -96,8 +95,7 @@ public struct NeuralCacheGpu
     float smoothest;             // paths don't end in the network at narrow lobes of less roughness
     uint matrices[3];            // byte offsets of the layers from `fast`
     uint guide;                  // draws that a diffuse ray is taken from
-    // Per block of a view's pixels the sample of its bounce plus 1, and half the buffer on that of its
-    // direction.
+    // Per pixel of a view the sample of its bounce plus 1, and then that of its direction.
     uint* bounces;
     float4* table;               // TABLE_CELLS sums of light, and in w how many
     uint4* starts;               // two per pixel: the cells of its bounce, and its throughput as halves

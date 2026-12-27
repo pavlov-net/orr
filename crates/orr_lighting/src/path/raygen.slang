@@ -1485,6 +1485,7 @@ struct PathTrail
     // Experiment: the luminance its first vertex's shadow job brought, and the path's just after.
     float direct;
     float3 settled;
+    bool knows_first;
 
     // Takes from a vertex's `payload` what it left for the raygen beside what the path does next.
     [mutating]
@@ -2301,10 +2302,8 @@ uint run_path(PathRoot r, uint slot, PathWords at, uint next, bool live, out flo
             trail.gather();
             trail.keep(r, slot);
             w0 = load_coherent(at);
-            bool first_job = !lit && (light_places(r.cache) != nullptr || (from_view(r) && neural_learns_bounces(r.cache))) && ((w0.w >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK) == 1;
-            lit = lit || first_job;
-            bool learned = from_view(r) && neural_learns_bounces(r.cache) && !waits && neural_bounce_waits(r.cache, slot_pixel(r, slot), r.frame);
-            waits = waits || learned;
+            // Once: the path is still at its first vertex where its next ray misses or ends.
+            bool first_job = !trail.knows_first && (light_places(r.cache) != nullptr || (from_view(r) && neural_learns_bounces(r.cache))) && ((w0.w >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK) == 1;
             float before = first_job ? luminance_rec2020(asfloat(load_coherent(at + 3).xyz)) : 0.0;
             if ((w0.w & HOT_SHADOW) != 0)
             {
@@ -2313,6 +2312,7 @@ uint run_path(PathRoot r, uint slot, PathWords at, uint next, bool live, out flo
             }
             if (first_job)
             {
+                trail.knows_first = true;
                 trail.settled = asfloat(load_coherent(at + 3).xyz);
                 trail.direct = luminance_rec2020(trail.settled) - before;
             }
@@ -2771,6 +2771,8 @@ public void view_paths(PathRoot r)
                 if (from_view(r) && surface && !layers && !second && !companion && !replays)
                 {
                     bounce_add(light_places(r.cache), pixel, pre_exposure * split.w, pre_exposure * (luminance_rec2020(radiance) - luminance_rec2020(split.xyz)));
+                    if (neural_learns_bounces(r.cache))
+                        neural_bounce_end(r.cache, pixel, radiance - split.xyz);
                 }
                 if (from_view(r) && !companion && !replays && neural_learns_bounces(r.cache) && neural_bounce_end(r.cache, pixel, r.frame, radiance - split.xyz))
                     radiance = split.xyz;
