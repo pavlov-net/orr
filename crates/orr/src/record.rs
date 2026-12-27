@@ -5,12 +5,14 @@
 //! runs `ORR_REC_WARM` frames (64), 16 with exact pass times and `ORR_REC_FRAMES` (32) whose
 //! images count. With `yaw` (hundredths of a degree a frame) or `slide` (millimeters a frame, to the
 //! right) the camera swings to and fro, and the images that count are those taken as it passes the
-//! view's own place, one every 16 frames. The program exits after the last one. `results.jsonl` in the directory gets a
+//! view's own place, one every 16 frames. The program exits after the last one. With
+//! `ORR_REC_REF` the reference is kept in that file, and a later run of the same view takes it from
+//! there in place of recording `ref`. `results.jsonl` in the directory gets a
 //! line per setting.
 
 use std::collections::{BTreeMap, HashSet};
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -64,6 +66,54 @@ struct Images {
     kept: Vec<Vec<[f32; 3]>>,
 }
 
+/// A reference's mean and what tells its noise.
+struct Reference {
+    size: [usize; 2],
+    count: u32,
+    mean: Vec<[f64; 3]>,
+    tiles: Vec<[[f64; 2]; 3]>,
+}
+
+impl Reference {
+    fn save(&self, path: &Path) {
+        let head = [
+            self.size[0] as f64,
+            self.size[1] as f64,
+            f64::from(self.count),
+        ];
+        let values = head
+            .iter()
+            .chain(self.mean.as_flattened())
+            .chain(self.tiles.as_flattened().as_flattened());
+        let bytes: Vec<u8> = values.flat_map(|v| v.to_le_bytes()).collect();
+        std::fs::write(path, bytes).expect("ORR_REC_REF");
+    }
+
+    fn load(path: &Path) -> Option<Self> {
+        let bytes = std::fs::read(path).ok()?;
+        let values: Vec<f64> = bytes
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|b| f64::from_le_bytes(*b))
+            .collect();
+        let (head, rest) = values.split_at(3);
+        let size = [head[0] as usize, head[1] as usize];
+        let (mean, tiles) = rest.split_at(3 * size[0] * size[1]);
+        assert_eq!(
+            tiles.len(),
+            6 * size[0].div_ceil(TILE) * size[1].div_ceil(TILE),
+            "ORR_REC_REF"
+        );
+        Some(Self {
+            size,
+            count: head[2] as u32,
+            mean: mean.as_chunks::<3>().0.to_vec(),
+            tiles: tiles.as_chunks::<2>().0.as_chunks::<3>().0.to_vec(),
+        })
+    }
+}
+
 struct Recorder {
     dir: PathBuf,
     variants: Vec<Variant>,
@@ -79,7 +129,9 @@ struct Recorder {
     passes: BTreeMap<&'static str, Vec<f64>>,
     totals: Vec<f64>,
     now: Images,
-    reference: Option<Arc<(Vec<[f64; 3]>, Images)>>,
+    reference: Option<Arc<Reference>>,
+    /// Where the reference is kept for later runs.
+    kept: Option<PathBuf>,
     scores: Vec<std::thread::JoinHandle<String>>,
 }
 
@@ -103,9 +155,15 @@ fn recorder() -> Option<std::sync::MutexGuard<'static, Recorder>> {
                 keys: keys.collect(),
             }
         });
+        let mut variants: Vec<Variant> = variants.collect();
+        let kept = std::env::var_os("ORR_REC_REF").map(PathBuf::from);
+        let reference = kept.as_deref().and_then(Reference::load).map(Arc::new);
+        if reference.is_some() {
+            variants.retain(|v| !v.reference());
+        }
         Some(Mutex::new(Recorder {
             dir,
-            variants: variants.collect(),
+            variants,
             warm: number("ORR_REC_WARM", 64),
             frames: number("ORR_REC_FRAMES", 32),
             history: None,
@@ -116,7 +174,8 @@ fn recorder() -> Option<std::sync::MutexGuard<'static, Recorder>> {
             passes: BTreeMap::new(),
             totals: Vec::new(),
             now: Images::default(),
-            reference: None,
+            reference,
+            kept,
             scores: Vec::new(),
         }))
     });
@@ -364,18 +423,24 @@ impl Recorder {
             passes.join(",")
         );
         // Scored aside, so that the GPU goes on with the next setting.
-        let scored = Arc::new((mean, images));
-        let one = Arc::clone(&scored);
         let reference = self.reference.clone();
+        if self.variant().reference() {
+            let new = Reference {
+                size: images.size,
+                count: images.count,
+                mean: mean.clone(),
+                tiles: images.tiles.clone(),
+            };
+            if let Some(path) = &self.kept {
+                new.save(path);
+            }
+            self.reference = Some(Arc::new(new));
+        }
         let bias = self.dir.join(format!("{}-{name}-bias.png", self.at));
         self.scores.push(std::thread::spawn(move || {
-            let figures =
-                reference.map_or_else(String::new, |r| score(&one.1, &one.0, &r.1, &r.0, &bias));
+            let figures = reference.map_or_else(String::new, |r| score(&images, &mean, &r, &bias));
             format!("{head}{figures}{tail}")
         }));
-        if self.variant().reference() {
-            self.reference = Some(scored);
-        }
         self.passes.clear();
         self.totals.clear();
         self.lit = 0;
@@ -403,16 +468,10 @@ fn luminance<T: Copy + Into<f64>>(p: [T; 3]) -> f64 {
 }
 
 /// [`compare`], with an image of the bias at `path`: red too bright, blue too dark.
-fn score(
-    images: &Images,
-    mean: &[[f64; 3]],
-    reference: &Images,
-    truth: &[[f64; 3]],
-    path: &std::path::Path,
-) -> String {
+fn score(images: &Images, mean: &[[f64; 3]], reference: &Reference, path: &Path) -> String {
     let error: Vec<[f64; 3]> = mean
         .iter()
-        .zip(truth)
+        .zip(&reference.mean)
         .map(|(a, b)| {
             let (a, b) = (luminance(*a), luminance(*b));
             let d = (a - b) / (b + 1e-9);
@@ -421,11 +480,12 @@ fn score(
         .collect();
     let one = vec![[0.2; 3]; error.len()];
     save(path, images.size, &error, &one);
-    compare(images, mean, reference, truth)
+    compare(images, mean, reference)
 }
 
-/// JSON fields of how `images`, whose mean is `mean`, compare with the reference `truth`.
-fn compare(images: &Images, mean: &[[f64; 3]], reference: &Images, truth: &[[f64; 3]]) -> String {
+/// JSON fields of how `images`, whose mean is `mean`, compare with `reference`.
+fn compare(images: &Images, mean: &[[f64; 3]], reference: &Reference) -> String {
+    let truth = &reference.mean;
     assert_eq!(images.size, reference.size, "the reference's size");
     let n = f64::from(images.count);
     let count = truth.len() as f64;
@@ -534,7 +594,7 @@ fn hdr_flip(reference: &[f32], frame: &[f32], size: [usize; 2]) -> f32 {
 }
 
 /// Writes `image` tone mapped by the mean luminance of `exposed`.
-fn save(path: &std::path::Path, size: [usize; 2], image: &[[f64; 3]], exposed: &[[f64; 3]]) {
+fn save(path: &Path, size: [usize; 2], image: &[[f64; 3]], exposed: &[[f64; 3]]) {
     let light = exposed.iter().map(|p| luminance(*p)).sum::<f64>() / exposed.len() as f64;
     let bytes: Vec<u8> = image
         .iter()
