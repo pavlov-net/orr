@@ -1782,6 +1782,8 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         // The normal of the side its ray leaves from.
         float3 toward = (s.lobe & LOBE_TRANSMISSION) != 0 ? -g.normal : g.normal;
         bool asks = false;
+        // The bounce is traced though the table answers for it, to teach the table.
+        bool traces = false;
         // The side the lobe takes its light from.
         float3 lit_normal = dot(s.wi, g.normal) < 0.0 ? -g.normal : g.normal;
         uint4 h = pcg4d(uint4(pixel, r.frame, asuint(u_roulette)));
@@ -1801,6 +1803,9 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             // Where the network learns this light, it answers for the paths that end, and the light
             // is the two's blend; elsewhere those that go on stand for them.
             asks = !goes && answers;
+            traces = goes && answers && neural_answers_all(r.cache, place);
+            asks = asks || traces;
+            goes = goes && !traces;
             if (!answers)
                 throughput /= survive;
         }
@@ -1808,7 +1813,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         // Where full paths alone take the light of manifold walks, no other learns.
         bool apart = walks_apart(r);
         bool teaches = apart ? full_launch(r) && neural_hidden_block(pixel, r.frame)
-            : (sparse_paths(r) && full_launch(r)) || (from_view(r) && neural_learns_bounces(r.cache) && neural_hidden_pixel(pixel, r.frame));
+            : (sparse_paths(r) && full_launch(r)) || (from_view(r) && neural_learns_bounces(r.cache) && (traces || neural_hidden_pixel(pixel, r.frame)));
         bool sees_all = !companion_launch(r) && !replays_paths(r) && (!apart || full_launch(r));
         // Nor does one that split by wavelength, whose light is its own wavelengths'.
         sees_all = sees_all && (!path_disperses(r) || (load_coherent(path_spectral(r, slot) + 5).w & SPECTRAL_ON) == 0);
