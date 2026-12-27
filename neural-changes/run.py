@@ -16,11 +16,12 @@ p.add_argument("--extra", default="rr=1", help="keys added to every setting")
 p.add_argument("--extent", default="1920x1080")
 p.add_argument("--ref-frames", type=int, default=0)
 p.add_argument("--seconds", type=int, default=590, help="the longest one run takes")
+p.add_argument("--sponza", default="", help="the folder of Sponza's files, which else download")
 p.add_argument("--dry", action="store_true")
 a = p.parse_args()
 
 BRIGHT = "regain=32,regain_wide=1"
-FORGETS = BRIGHT + ",regain_change=50,regain_frame=400"
+FORGETS = BRIGHT + ",regain_change=50,regain_frame=400,regain_soft=4"
 PATHS = "sparse=1,photons=25,exp=128,nrc=2097152,depth=8"
 TABLE = "nrc=2163136,nrc_base=-7,nrc_hides=0,nrc_drift=0,go=10,seen=25"
 S = {
@@ -69,6 +70,8 @@ failed = []
 for name, (program, args, env, script, rows, frames) in JOBS.items():
     if a.jobs and not any(name.startswith(j) for j in a.jobs.split(",")):
         continue
+    if program == "sponza" and a.sponza:
+        args = ["--assets", a.sponza]
     rows = [r for r in rows.split() if not a.rows or r in a.rows.split(",")]
     out = os.path.abspath(os.path.join(a.out, name))
     os.makedirs(a.refs, exist_ok=True)
