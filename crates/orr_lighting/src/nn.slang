@@ -57,44 +57,43 @@ public void net_eval<let I : int, let H : int, let L : int, let O : int>(NetGpu*
     NetGpu n = *net;
     if (COOPERATIVE_VECTORS)
     {
-        Vector<I> u;
-        [ForceUnroll]
-        for (int k = 0; k < I; k++)
-            u[k] = x[k];
-        Vector<H> zero = Vector<H>(half(0.0));
-        Vector<H> v = max(fast_layer<H, I>(u, n, 0), zero);
-        [ForceUnroll]
-        for (int l = 1; l < L; l++)
-            v = max(fast_layer<H, H>(v, n, l), zero);
-        Vector<O> o = fast_layer<O, H>(v, n, L);
-        [ForceUnroll]
-        for (int k = 0; k < O; k++)
-            y[k] = o[k];
+    case metal:
+        if (H >= 32 && H % 16 == 0 && metal_together(uint64_t(net)))
+            metal_eval<I, H, L, O>(n.fast, n.matrices[0], n.matrices[1], n.biases[0], n.biases[1], x, y, I, H, L, O);
+        else
+            plain_eval<I, H, L, O>(n, x, y);
+        return;
+    default:
+        if (COOPERATIVE_VECTORS)
+            vector_eval<I, H, L, O>(n, x, y);
+        else
+            plain_eval<I, H, L, O>(n, x, y);
+        return;
     }
-    else
+}
+
+/// `net_eval` by plain math everywhere, for a stage whose cooperative vectors fault.
+[ForceInline]
+public void net_eval_plain<let I : int, let H : int, let L : int, let O : int>(NetGpu* net, half x[I], out half y[O])
+{
+    plain_eval<I, H, L, O>(*net, x, y);
+}
+
+/// `net_eval` for ray tracing stages.
+[ForceInline]
+public void net_eval_stage<let I : int, let H : int, let L : int, let O : int>(NetGpu* net, half x[I], out half y[O])
+{
+    NetGpu n = *net;
+    __target_switch
     {
-        half4 u[I / 4];
-        [ForceUnroll]
-        for (int k = 0; k < I / 4; k++)
-            u[k] = half4(x[4 * k], x[4 * k + 1], x[4 * k + 2], x[4 * k + 3]);
-        half4 v[H / 4];
-        half4 t[H / 4];
-        half4* m = plain_layer<H / 4, I / 4>(u, t, n.plain);
-        [ForceUnroll]
-        for (int l = 1; l < L; l++)
-        {
-            [ForceUnroll]
-            for (int k = 0; k < H / 4; k++)
-                v[k] = max(t[k], half4(half(0.0)));
-            m = plain_layer<H / 4, H / 4>(v, t, m);
-        }
-        [ForceUnroll]
-        for (int k = 0; k < H / 4; k++)
-            v[k] = max(t[k], half4(half(0.0)));
-        half4 o[O / 4];
-        plain_layer<O / 4, H / 4>(v, o, m);
-        [ForceUnroll]
-        for (int k = 0; k < O; k++)
-            y[k] = o[k >> 2][k & 3];
+    case metal:
+        plain_eval<I, H, L, O>(n, x, y);
+        return;
+    default:
+        if (COOPERATIVE_VECTORS)
+            vector_eval<I, H, L, O>(n, x, y);
+        else
+            plain_eval<I, H, L, O>(n, x, y);
+        return;
     }
 }
