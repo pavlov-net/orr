@@ -249,8 +249,18 @@ public bool neural_wants_first(WorldCacheGpu* cache, uint2 pixel, uint frame)
     return sum.w < 4.0 || unit_float(h.z) < max(c.first_doubt * off, c.first_least);
 }
 
-// What the answers at `pixel` are multiplied by, for the whole paths of late around it to find as much
-// light: as far as those paths' noise doesn't explain that they differ.
+// `gain` moved toward how much more light the whole paths of `sum` (as `FirstTile`) found than the
+// answers, less `sure` deviations of their noise.
+float gain_toward(float gain, float4 sum, float sure, float noisiest)
+{
+    float answers = max(sum.y, 1e-30);
+    float variance = sum.z / (answers * answers);
+    float apart = sum.x / answers - gain;
+    return gain + apart * max(1.0 - sure * sure * variance / max(apart * apart, 1e-30), 0.0) * min(noisiest / max(variance, 1e-30), 1.0);
+}
+
+// What the answers at `pixel` are multiplied by, for the whole paths around it to find as much light: by
+// those of many frames, and by those of the last few as far as they surely differ, after a change.
 public float neural_first_gain(WorldCacheGpu* cache, uint2 pixel)
 {
     NeuralCacheGpu* c = cache.neural;
@@ -259,16 +269,21 @@ public float neural_first_gain(WorldCacheGpu* cache, uint2 pixel)
     float2 at = (float2(pixel) + 0.5) / float(FIRST_TILE) - 0.5;
     int2 corner = int2(floor(at));
     float2 f = at - float2(corner);
-    float4 sum = float4(0.0);
+    float4 slow = float4(0.0);
+    float4 late = float4(0.0);
     [ForceUnroll]
     for (int i = 0; i < 4; i++)
     {
         int2 o = int2(i & 1, i >> 1);
-        sum += (o.x != 0 ? f.x : 1.0 - f.x) * (o.y != 0 ? f.y : 1.0 - f.y) * neural_first_tile(c, corner + o).late;
+        float w = (o.x != 0 ? f.x : 1.0 - f.x) * (o.y != 0 ? f.y : 1.0 - f.y);
+        FirstTile* t = neural_first_tile(c, corner + o);
+        slow += w * t.slow;
+        late += w * t.late;
     }
-    float apart = sum.x - sum.y;
-    float sure = sum.w > 8.0 ? saturate(apart * apart / max(c.first_sure * c.first_sure * sum.z, 1e-30) - 1.0) : 0.0;
-    return lerp(1.0, clamp(sum.x / max(sum.y, 1e-30), 0.0, 8.0), sure);
+    if (late.w < 4.0)
+        return 1.0;
+    float gain = gain_toward(1.0, slow, 0.75 * c.first_sure, 1e30);
+    return clamp(gain_toward(gain, late, 1.5 * c.first_sure, 0.05), 0.25, 4.0);
 }
 
 // What the network answers for the first surface `hit`, over `through`; with `teaches`, it learns that

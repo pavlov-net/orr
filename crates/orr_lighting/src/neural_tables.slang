@@ -178,6 +178,7 @@ public static const uint FIRST_PAST = 1 << 10;
 // The sides of the pixel tiles that weigh the network's answers for first surfaces, and their rows and
 // columns.
 public static const uint FIRST_TILE = 16;
+public static const float FIRST_KEEP_SLOW = 0.96;
 [Host] public static const uint FIRST_TILE_COLUMNS = 256;
 [Host] public static const uint FIRST_TILE_ROWS = 144;
 
@@ -187,6 +188,7 @@ public struct FirstTile
 {
     float4 now;                  // of this frame
     float4 late;                 // of the ones before, each counting `NeuralCacheGpu.first_keep` of the next
+    float4 slow;                 // of those, each counting FIRST_KEEP_SLOW of the next
 }
 
 public struct NeuralState
