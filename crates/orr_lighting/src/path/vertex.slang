@@ -1339,9 +1339,9 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             uint capped = path_trial_number(r, EXP_BOUNCE_GLASS_AT);
             if (scattered > 0 && !photon && capped != 0)
                 deepest = min(deepest, capped);
-            // Past so many layers each further one goes on by chance, weighed up.
+            // Past so many layers the next few go on by chance, weighed up.
             uint start = path_trial_number(r, photon ? EXP_PHOTON_ROULETTE_AT : scattered > 0 ? EXP_BOUNCE_ROULETTE_AT : EXP_VIEW_ROULETTE_AT);
-            if (start != 0 && layers > start && layers <= deepest && !first)
+            if (start != 0 && layers > start && layers <= min(deepest, start + EXP_GLASS_DRAWS) && !first)
             {
                 alive = rng.next() < EXP_GLASS_SURVIVES;
                 throughput /= EXP_GLASS_SURVIVES;
