@@ -179,6 +179,9 @@ pub struct ViewLighting {
     pub bounce_percent: u32,
     /// Experiment: bits of `EXP_*` in `path.slang`, for the shaders' trial branches.
     pub experiment: u32,
+    /// Experiment: 1 runs the caustic photons beside the view's paths, which then gather what the
+    /// frames before resolved; 2 records the update paths before the view's; 3 both.
+    pub overlap: u32,
 }
 
 /// Experiment: the lights by place that paths' later vertices draw from.
@@ -396,6 +399,7 @@ impl Default for ViewLighting {
             bounce_percent: std::env::var("ORR_GO")
                 .map_or(0, |v| v.parse().expect("ORR_GO takes a percent")),
             experiment: 0,
+            overlap: 0,
         }
     }
 }
@@ -565,6 +569,8 @@ pub const MAX_LOCAL_LIGHT_SHARE: f32 = 0.9;
 /// Experiment: the update block in place of the scene's, 0 for that.
 #[doc(hidden)]
 pub static UPDATE_BLOCK_TRIAL: AtomicU32 = AtomicU32::new(0);
+/// Experiment: launches of a view's paths a frame, whose mean the image takes; 0 for one.
+pub static REPEAT_TRIAL: AtomicU32 = AtomicU32::new(0);
 
 /// Smallest [`ViewLighting::pixel_fraction`].
 pub const MIN_PIXEL_FRACTION: f32 = 1.0 / 16.0;
@@ -3150,9 +3156,14 @@ impl LightingKernels {
             held: Vec::new(),
         };
         // The frame's caustic photons, which the paths gather where they ran.
+        let along = lighting.overlap & 1 != 0 && !reference;
         let caustics = match wanted.photons {
+            Some(_) if along => scene.caustics().root(slot),
             Some(photons) => {
-                self.record_photons(list, scene, view, pass, lighting, &path_root, hits, photons)?
+                self.record_photons(
+                    list, scene, view, pass, lighting, &path_root, hits, photons, false,
+                )?
+                .0
             }
             None => {
                 view.launched_photons = None;
@@ -3191,7 +3202,6 @@ impl LightingKernels {
             false,
         );
         let features = pass.scene_features;
-        let ran = &mut view.launched_ran;
         // A real-time view's paths that may split by wavelength list their companions, which run
         // after them.
         let lists = |parts: SlotParts| SlotParts {
@@ -3256,27 +3266,63 @@ impl LightingKernels {
                 splits.push((l.root, l.may, Arc::clone(&l.set), c));
             }
         }
+        // Nothing after this line may order the photons before the view's paths: they run beside
+        // each other.
+        let resolves = match wanted.photons {
+            Some(photons) if along => {
+                self.record_photons(
+                    list, scene, view, pass, lighting, &path_root, hits, photons, true,
+                )?
+                .1
+            }
+            _ => false,
+        };
+        let ran = &mut view.launched_ran;
+        let update_first = lighting.overlap & 2 != 0 && !lighting.stage_passes;
+        // Neither path_disperses nor path_layer_view can hold for an update source.
+        let update_parts = SlotParts {
+            spectral: false,
+            debug: false,
+            bounces: false,
+            ..parts
+        };
+        if update > 0 && update_first {
+            paths.record(
+                list,
+                hits,
+                ran,
+                features,
+                &update_root(&root, update_block),
+                may,
+                &set,
+                view.launched.update(&view.device, update, update_parts)?,
+                update,
+            )?;
+        }
         for (k, (memory, l)) in view.launched.of_view().zip(&launches).enumerate() {
             if k > 0 && lighting.stage_passes {
                 list.end_pass();
                 list.begin_pass("full paths", false);
             }
-            paths.record(
-                list, hits, ran, features, &l.root, l.may, &l.set, memory, l.items,
-            )?;
+            for repeat in 0..REPEAT_TRIAL.load(Ordering::Relaxed).max(1) {
+                if repeat > 0 {
+                    list.barrier(Stages::RAY, Stages::RAY, Hazards::empty());
+                }
+                let root = PathRoot {
+                    seed: l.root.seed ^ repeat.wrapping_mul(0x9e37_79b9),
+                    light_flags: l.root.light_flags | (repeat << 24),
+                    ..l.root
+                };
+                paths.record(
+                    list, hits, ran, features, &root, l.may, &l.set, memory, l.items,
+                )?;
+            }
         }
         if update > 0 && lighting.stage_passes {
             list.end_pass();
             list.begin_pass("update paths", false);
         }
-        if update > 0 {
-            // Neither path_disperses nor path_layer_view can hold for an update source.
-            let update_parts = SlotParts {
-                spectral: false,
-                debug: false,
-                bounces: false,
-                ..parts
-            };
+        if update > 0 && !update_first {
             paths.record(
                 list,
                 hits,
@@ -3377,6 +3423,16 @@ impl LightingKernels {
             Stages::COMPUTE | Stages::RAY,
             Hazards::empty(),
         );
+        if resolves {
+            list.begin_pass("caustic resolve", false);
+            scene.caustics().record_resolve(list, slot);
+            list.barrier(
+                Stages::COMPUTE,
+                Stages::COMPUTE | Stages::RAY,
+                Hazards::empty(),
+            );
+            list.end_pass();
+        }
         Ok(())
     }
 
@@ -3397,7 +3453,8 @@ impl LightingKernels {
         path: &PathRoot,
         hits: &HitTableWriter<'_>,
         may: u128,
-    ) -> Result<GpuPtr<CausticsGpu>, Error> {
+        along: bool,
+    ) -> Result<(GpuPtr<CausticsGpu>, bool), Error> {
         let slot = (pass.frame % FRAME_SLOTS as u64) as usize;
         let caustics = scene.caustics();
         let grid = caustics.root(slot);
@@ -3405,7 +3462,7 @@ impl LightingKernels {
         let Some(set) = self.paths.sets.ready(may, &PIPELINE) else {
             view.photon_map = None;
             view.launched_photons = None;
-            return Ok(GpuPtr::NULL);
+            return Ok((GpuPtr::NULL, false));
         };
         let (root, photons) = match lighting.reference {
             Some(r) if r.photons > 0 && grid != GpuPtr::NULL => {
@@ -3439,7 +3496,7 @@ impl LightingKernels {
             Some(_) => {
                 view.photon_map = None;
                 view.launched_photons = None;
-                return Ok(GpuPtr::NULL);
+                return Ok((GpuPtr::NULL, false));
             }
             None => {
                 view.photon_map = None;
@@ -3447,7 +3504,7 @@ impl LightingKernels {
                     // No photons of this frame run in the view: it keeps no memory for them,
                     // and the set its last ones ran is no longer among those its frame ran.
                     view.launched_photons = None;
-                    return Ok(grid);
+                    return Ok((grid, false));
                 }
                 (grid, caustics.photons())
             }
@@ -3468,7 +3525,9 @@ impl LightingKernels {
             caustics: root,
             ..*path
         };
-        list.begin_pass("caustic photons", false);
+        if !along {
+            list.begin_pass("caustic photons", false);
+        }
         // As many slots as the photons of a frame at its default count: more photons
         // than that run in slices that each hold as many.
         let slots = photons.min(PHOTON_SLOTS);
@@ -3498,6 +3557,9 @@ impl LightingKernels {
         let table = hits.table(list, pipeline, groups)?;
         launch.record(list, &table, &photon_root, memory, photons);
         view.launched_ran.held.push(Arc::clone(&set));
+        if along {
+            return Ok((root, true));
+        }
         if lighting.stage_passes {
             list.end_pass();
             list.begin_pass("caustic resolve", false);
@@ -3517,7 +3579,7 @@ impl LightingKernels {
             Hazards::empty(),
         );
         list.end_pass();
-        Ok(root)
+        Ok((root, true))
     }
 
     /// Records the tiles of `pass` that hold layers and the layer guides over them, before any

@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use orr_gpu::Device;
 use orr_lighting::{
-    CAUSTIC_TRIAL, ReferenceSettings, UPDATE_BLOCK_TRIAL, ViewLighting, neural_cache,
+    CAUSTIC_TRIAL, REPEAT_TRIAL, ReferenceSettings, UPDATE_BLOCK_TRIAL, ViewLighting, neural_cache,
 };
 use orr_math::{Quat, Vec3};
 use orr_output::{
@@ -210,6 +210,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
     }
     let mut caustics = [100; 3];
     let mut update_block = 0;
+    let mut repeat = 0;
     let mut neural: BTreeMap<String, String> = [("mode".into(), "0".into())].into();
     for (key, value) in &v.keys {
         let int = || -> u32 { value.parse().unwrap_or_else(|_| panic!("{key}={value}")) };
@@ -226,10 +227,11 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "exp" => l.experiment |= int(),
             // Percent, in quarters.
             "seen" => l.experiment |= (int() / 25 + 1).min(3) << 2,
-            "bounce_glass" => l.experiment |= int() << 8,
+            "walks" => l.experiment |= int() << 8,
             "view_roulette" => l.experiment |= int() << 12,
             "bounce_roulette" => l.experiment |= int() << 16,
             "photon_roulette" => l.experiment |= int() << 20,
+            "overlap" => l.overlap = int(),
             "share" => l.local_light_share = real(),
             "pick" => l.local_resample = int(),
             "go" => l.bounce_percent = int(),
@@ -245,15 +247,38 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
                     ..l.light_places.unwrap_or_default()
                 });
             }
+            // Light samples reused with that many candidates a pixel, 0 for none.
+            "reuse" => {
+                l.light_reuse = (int() > 0).then(|| orr_lighting::LightReuse {
+                    candidates: int(),
+                    ..l.light_reuse.unwrap_or_default()
+                });
+            }
+            "reuse_near" => {
+                l.light_reuse = Some(orr_lighting::LightReuse {
+                    neighbors: int(),
+                    ..l.light_reuse.unwrap_or_default()
+                });
+            }
+            "reuse_cap" => {
+                l.light_reuse = Some(orr_lighting::LightReuse {
+                    confidence_cap: real(),
+                    ..l.light_reuse.unwrap_or_default()
+                });
+            }
             // Percent of the scene's own.
             "cell_photons" => caustics[0] = int(),
             "photon_history" => caustics[1] = int(),
             "photons" => caustics[2] = int(),
             "update_block" => update_block = int(),
+            // Launches of the view's paths a frame, averaged before any denoiser: what light with
+            // little noise would give.
+            "repeat" => repeat = int(),
             "stages" => l.stage_passes = int() != 0,
             "nrc" => drop(neural.insert("mode".into(), value.clone())),
             k if k.starts_with("nrc_") => drop(neural.insert(k[4..].into(), value.clone())),
-            "frames" | "warm" | "rr" | "yaw" | "slide" | "cut" | "away" => {}
+            // `step`: percent of today's light that the caches hold once the variant is warm.
+            "frames" | "warm" | "rr" | "yaw" | "slide" | "step" | "cut" | "away" => {}
             _ => panic!("unknown key {key}"),
         }
     }
@@ -261,6 +286,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
         trial.store(percent, Ordering::Relaxed);
     }
     UPDATE_BLOCK_TRIAL.store(update_block, Ordering::Relaxed);
+    REPEAT_TRIAL.store(repeat, Ordering::Relaxed);
     // Each setting starts with an empty table and a new network.
     neural.insert("row".into(), v.name.clone());
     neural_cache::ask(neural);
@@ -290,7 +316,11 @@ impl Recorder {
     }
 
     fn timed(&self) -> u32 {
-        if self.variant().reference() { 0 } else { TIMED }
+        if self.variant().reference() || self.variant().get("step").is_some() {
+            0
+        } else {
+            TIMED
+        }
     }
 
     fn frames(&self) -> u32 {
@@ -716,6 +746,12 @@ pub(crate) fn settings<'a>(
         && *r.history.get_or_insert(view.history) == view.history
     {
         lit = lighting(r.variant(), own);
+        if r.lit == 0 {
+            // Nothing of the variant before.
+            neural_cache::STEP_TRIAL.store(0, Ordering::Relaxed);
+        } else if r.lit + 1 == r.warm() {
+            neural_cache::STEP_TRIAL.store(r.number("step", 100), Ordering::Relaxed);
+        }
         view.lens.shutter = 0.0;
         let (turned, now) = r.turned();
         view.camera_cut = r.lit == 0 || now;

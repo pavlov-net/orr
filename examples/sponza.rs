@@ -362,7 +362,7 @@ fn run(options: &Options) -> Option<Capture> {
         .expect("display")
     });
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
-    if reconstruction != Reconstruction::Off {
+    if reconstruction != Reconstruction::Off || std::env::var_os("ORR_REC").is_some() {
         let on = enable_reconstruction(&mut renderer);
         assert!(
             on || asked.is_none(),

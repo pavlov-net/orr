@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicU32;
 
 use orr_gpu::{
     Allocation, CommandList, ComputePipeline, Device, GpuPtr, Hazards, MemoryKind, Stages,
@@ -13,14 +14,19 @@ use crate::scene::{FRAME_SLOTS, Ring, Roots, device_local};
 use crate::shaders::neural_cache::train;
 use crate::shaders::neural_tables::{
     FIX_CELLS, NEURAL_BOUNCE_COLUMNS, NEURAL_BOUNCE_ROWS, NEURAL_GLOSS, NEURAL_INPUTS,
-    NEURAL_LAYERS, NEURAL_OUTPUTS, NEURAL_WIDTH, TABLE_ALL_CELLS, TABLE_COLUMNS, TABLE_ROWS,
+    NEURAL_LAYERS, NEURAL_OUTPUTS, NEURAL_TABLE_PACKED, NEURAL_WIDTH, SHADOW_CELLS,
+    TABLE_ALL_CELLS, TABLE_COLUMNS, TABLE_REGIONS, TABLE_ROWS,
 };
-use crate::shaders::types::{NeuralCacheGpu, NeuralSample, NeuralState};
+use crate::shaders::types::{NeuralCacheGpu, NeuralSample, NeuralState, TableRegion};
 use crate::{Error, KernelSet, pipeline};
 
 /// Settings that replace the environment's, by the names there without `ORR_NRC_` in lower case, and
 /// how many times they changed.
 static ASKED: Mutex<(BTreeMap<String, String>, u64)> = Mutex::new((BTreeMap::new(), 0));
+
+/// Percent that the light the world cache and the bounce table hold is multiplied by at the next frame,
+/// once: as if the lights had just changed by its inverse.
+pub static STEP_TRIAL: AtomicU32 = AtomicU32::new(100);
 
 /// Makes the next frame's cache anew by `asked`, whose key `mode` is `ORR_NRC`.
 pub fn ask(asked: BTreeMap<String, String>) {
@@ -49,6 +55,12 @@ struct Settings {
     fix_most: f32,
     gloss: f32,
     gloss_share: f32,
+    /// How far a wide voxel's light of late must be from its mean for lookups to follow it, and how
+    /// many frames \"of late\" is.
+    drift: f32,
+    drift_frames: f32,
+    /// Whether one in 16 of the paths it answers for goes on for training alone.
+    hides: u32,
     steps: u32,
     batch: u32,
     rate: f32,
@@ -61,6 +73,10 @@ struct Settings {
     report: bool,
     /// Bounces the table's finest voxels remember.
     most: f32,
+    /// The share of the shadow rays the table knows that is traced, and its cells' size
+    /// (NEURAL_SHADOWS).
+    shadow_keep: f32,
+    shadow_size: i32,
     /// How far above the table's light one bounce may be before a wider voxel takes the rest, and how
     /// many doublings wider.
     brightest: f32,
@@ -69,6 +85,8 @@ struct Settings {
     near: f32,
     /// Bounces' worth of the next larger voxel's mean in a voxel's blend (NEURAL_TABLE_BLEND).
     need: f32,
+    /// Bounces the largest voxel must hold for the table to answer there.
+    known: f32,
     /// Draws a diffuse ray is taken from by the network (NEURAL_GUIDE).
     guide: u32,
     /// Train on frames of this index and below alone.
@@ -86,8 +104,11 @@ pub(crate) struct NeuralCache {
     list: Allocation<u32>,
     bounces: Allocation<u32>,
     table: Allocation<[f32; 4]>,
+    shadows: Allocation<u32>,
     keys: Allocation<u32>,
     starts: Allocation<[u32; 4]>,
+    regions: Allocation<TableRegion>,
+    seconds: Allocation<[u32; 4]>,
     fix_sums: Allocation<[f32; 4]>,
     fixes: Allocation<[u16; 4]>,
     readback: Allocation<f32>,
@@ -98,6 +119,8 @@ pub(crate) struct NeuralCache {
 
 pub(crate) struct TrainPipelines {
     reset: ComputePipeline,
+    regions: ComputePipeline,
+    change: ComputePipeline,
     measure: ComputePipeline,
     begin: ComputePipeline,
     correct: ComputePipeline,
@@ -112,6 +135,8 @@ impl TrainPipelines {
         let kernel = |name| pipeline(device, kernels, &train::MODULE, name);
         Ok(Self {
             reset: kernel("reset")?,
+            regions: kernel("regions")?,
+            change: kernel("change")?,
             measure: kernel("measure")?,
             begin: kernel("begin")?,
             correct: kernel("correct")?,
@@ -157,6 +182,9 @@ impl NeuralCache {
             fix_most: var("ORR_NRC_FMOST", 2048.0),
             gloss: var("ORR_NRC_GLOSS", 0.5),
             gloss_share: var("ORR_NRC_GSHARE", 0.1),
+            hides: var("ORR_NRC_HIDES", 1),
+            drift: var("ORR_NRC_DRIFT", -6.0),
+            drift_frames: var("ORR_NRC_DFRAMES", 16.0),
             steps: var("ORR_NRC_STEPS", 4),
             batch: var("ORR_NRC_BATCH", 16384),
             rate: var("ORR_NRC_RATE", 1e-2),
@@ -168,10 +196,13 @@ impl NeuralCache {
             seed: var("ORR_NRC_SEED", 0),
             guide: var("ORR_NRC_GUIDE", 4),
             most: var("ORR_NRC_MOST", 16384.0),
+            shadow_keep: var("ORR_NRC_SHADOW_KEEP", 0.25),
+            shadow_size: var("ORR_NRC_SHADOW_SIZE", 2),
             brightest: var("ORR_NRC_BRIGHTEST", 30.0),
             wide: var("ORR_NRC_WIDE", 3),
             near: var("ORR_NRC_NEAR", 4.0),
             need: var("ORR_NRC_NEED", 64.0),
+            known: var("ORR_NRC_KNOWN", 64.0),
             report: var("ORR_NRC_REPORT", 0) != 0,
             until: var("ORR_NRC_UNTIL", u64::MAX),
         };
@@ -193,6 +224,13 @@ impl NeuralCache {
             list: device_local(device, read, "neural cache read entries")?,
             table: device_local(device, u64::from(TABLE_ALL_CELLS), "bounce table")?,
             keys: device_local(device, u64::from(TABLE_ALL_CELLS), "bounce table keys")?,
+            shadows: device_local(device, u64::from(SHADOW_CELLS), "shadow table")?,
+            regions: device_local(device, u64::from(TABLE_REGIONS), "bounce table regions")?,
+            seconds: device_local(
+                device,
+                3 * u64::from(TABLE_COLUMNS * TABLE_ROWS),
+                "second shadow jobs",
+            )?,
             starts: device_local(
                 device,
                 2 * u64::from(TABLE_COLUMNS * TABLE_ROWS),
@@ -222,7 +260,13 @@ impl NeuralCache {
     }
 
     /// Writes slot `slot`'s roots.
-    pub(crate) fn write(&mut self, slot: usize, frame: u64, clear: bool) -> GpuPtr<NeuralCacheGpu> {
+    pub(crate) fn write(
+        &mut self,
+        slot: usize,
+        frame: u64,
+        clear: bool,
+        step: f32,
+    ) -> GpuPtr<NeuralCacheGpu> {
         let s = &self.settings;
         if s.report && frame % 32 == 0 {
             let r = &self.readback.as_slice().unwrap()[slot * STATS..][..STATS];
@@ -255,6 +299,9 @@ impl NeuralCache {
                 keys: self.keys.gpu(),
                 starts: self.starts.gpu().cast(),
                 most: s.most,
+                shadow_keep: s.shadow_keep,
+                shadows: self.shadows.gpu().cast(),
+                shadow_size: s.shadow_size,
                 brightest: s.brightest,
                 wide: s.wide,
                 near: s.near,
@@ -266,6 +313,14 @@ impl NeuralCache {
                 fix_most: s.fix_most,
                 gloss: s.gloss,
                 gloss_share: s.gloss_share,
+                regions: self.regions.gpu(),
+                drift: s.drift,
+                drift_frames: s.drift_frames,
+                frame: frame as u32,
+                hides: s.hides,
+                step,
+                known: s.known,
+                seconds: self.seconds.gpu().cast(),
             },
         );
         let state = self.learner.state();
@@ -308,6 +363,7 @@ impl NeuralCache {
         p: &TrainPipelines,
         slot: usize,
         clear: bool,
+        step: bool,
     ) {
         let s = &self.settings;
         let root = |step: u32| self.train_roots.at(slot * MAX_STEPS + step as usize);
@@ -319,6 +375,13 @@ impl NeuralCache {
             list.dispatch(&p.reset, root(0), [(1 << s.entries_log2) / 256, 1, 1]);
             list.dispatch(&p.forget, root(0), [capacity.div_ceil(64), 1, 1]);
             return;
+        }
+        if step {
+            list.dispatch(&p.change, root(0), [(1 << s.entries_log2) / 256, 1, 1]);
+            next(list);
+        }
+        if s.mode & NEURAL_TABLE_PACKED != 0 {
+            list.dispatch(&p.regions, root(0), [TABLE_REGIONS / 64, 1, 1]);
         }
         if !self.trains {
             return;

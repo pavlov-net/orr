@@ -99,10 +99,14 @@ static const uint DIELECTRIC_LINKED_MEDIUM = 1 << 4;
 public static const uint EXP_NARROW_AFTER_DIFFUSE = 1 << 0;
 // It ends at the next opaque surface whatever its cell's size, where the ray left a diffuse lobe.
 public static const uint EXP_DIFFUSE_ENDS = 1 << 1;
-// Four bits each: the most layers of glass a path meets once it has scattered off an opaque
-// surface, and the layers past which a path before it has, one after, and a photon goes on through
-// the next few by chance alone (EXP_GLASS_SURVIVES). 0 for none.
-public static const uint EXP_BOUNCE_GLASS_AT = 8;
+// Under sparse paths, where every block of two pixels on a side runs a full path for the light through
+// solid glass, one in 4 of those feeds the world cache and the others end in it as other paths do.
+public static const uint EXP_FEW_FEED = 1 << 7;
+// Four bits each: one in how many jobs of a view's paths look for light through the surfaces of solid
+// glass (`walk_share`), and the layers past which a path before it has scattered off an opaque surface,
+// one after, and a photon goes on through the next few by chance alone (EXP_GLASS_SURVIVES). 0 for
+// none.
+public static const uint EXP_WALKS_AT = 8;
 public static const uint EXP_VIEW_ROULETTE_AT = 12;
 public static const uint EXP_BOUNCE_ROULETTE_AT = 16;
 public static const uint EXP_PHOTON_ROULETTE_AT = 20;
@@ -342,7 +346,9 @@ public struct PathRoot
     // Montgomery 1994, theorem 4.2; `pixel_divisor` in `view.rs`).
     uint width;
     uint width_multiplier;
-    uint light_flags;            // LIGHT_*
+    // LIGHT_*. Experiment: the top 8 bits hold how many launches of the view's paths ran before this
+    // one in the frame, whose mean the image takes.
+    uint light_flags;
     // Which of a view's launches this is: COMPANIONS_* where its paths may split by wavelength, and
     // the bounce, from 0, of one over a bounce, which no such paths run.
     uint launched;
@@ -1518,6 +1524,15 @@ public bool walks_apart(PathRoot r)
 public bool walks_for_block(PathRoot r)
 {
     return may2(MAY2_MANIFOLDS) && walks_apart(r) && full_launch(r);
+}
+
+// Whether the full path of `pixel` feeds the world cache under sparse paths (EXP_FEW_FEED).
+public bool full_feeds(PathRoot r, uint2 pixel)
+{
+    if (!path_trial(r, EXP_FEW_FEED) || !walks_apart(r))
+        return true;
+    uint h = pcg3d(uint3(pixel / 4, r.frame)).y;
+    return all((pixel / 2) % 2 == uint2(h >> 31, (h >> 30) & 1));
 }
 
 // Whether the root's view runs sparse paths.

@@ -31,7 +31,7 @@ public static const uint NEURAL_FILL = 1 << 11;
 // that end in the world cache do otherwise.
 public static const uint NEURAL_FULL_TEACHES = 1 << 12;
 // Where the table holds light, the bounces that are traced only teach it, and it answers for every one.
-public static const uint NEURAL_ANSWERS_ALL = 1 << 16;
+public static const uint NEURAL_ANSWERS_ALL = 1 << 22;
 // It learns the light that views' first vertices take from their rough reflections' rays, and answers
 // for the paths that `NeuralCacheGpu.gloss_share` ends there.
 [Host] public static const uint NEURAL_GLOSS = 1 << 10;
@@ -49,9 +49,40 @@ public static const uint NEURAL_TABLE_BLEND = 1 << 7;
 // A bounce adds at most `NeuralCacheGpu.brightest` times what the table holds there to its voxels, and
 // the rest to a wider one. Every lookup in that adds its share of the rest, by what it has itself.
 public static const uint NEURAL_TABLE_SPREAD = 1 << 8;
+// A table of how often places see each light: a view's path takes most of its shadow rays for what
+// they would find where nearly all before them found the same (`shadow_known`).
+public static const uint NEURAL_SHADOWS = 1 << 13;
+// So do the world cache's update paths.
+public static const uint NEURAL_SHADOWS_UPDATES = 1 << 14;
+// Paths' light candidates are resampled by how often the place sees each light, too.
+public static const uint NEURAL_SHADOWS_PICK = 1 << 15;
+[Host] public static const uint SHADOW_CELLS = 1 << 22;
+public static const uint SHADOW_KEY = 0xfff00000u;
+// The rays a place holds for a light before their word is taken, and before it halves them.
+public static const uint SHADOW_NEED = 32;
+public static const uint SHADOW_MOST = 512;
 // It holds only the light from past `NeuralCacheGpu.near` edges of a voxel. Every bounce's ray is
 // traced, and the path ends in the table where it meets nothing nearer.
 public static const uint NEURAL_TABLE_FAR = 1 << 9;
+// The table keeps each voxel's key, mean and count together, and a bounce adds to two of the voxel
+// sizes: always NEURAL_TABLE_BLEND, and no NEURAL_TABLE_FAR. With NEURAL_TABLE_SPREAD the wider voxel
+// takes the place of the largest size.
+[Host] public static const uint NEURAL_TABLE_PACKED = 1 << 16;
+[Host] public static const uint TABLE_REGIONS = 1 << 16;
+// Of NEURAL_TABLE_PACKED, for its times of 4 frames, as TABLE_LIFE.
+public static const uint PACKED_LIFE = 32;
+// To time its parts: lookups read nothing, or bounces add nothing.
+public static const uint NEURAL_TABLE_UNREAD = 1 << 17;
+public static const uint NEURAL_TABLE_UNTAUGHT = 1 << 18;
+// Views' paths take two of their first vertex's light candidates, each with a shadow ray.
+public static const uint NEURAL_SECOND = 1 << 19;
+// Each from half of the candidates.
+public static const uint NEURAL_HALVES = 1 << 20;
+// A view's jobs whose straight way solid glass blocks look for light through it as often as their
+// place's jobs find any (`walk_chance`).
+public static const uint NEURAL_WALKS = 1 << 21;
+// Set in the light of the cells of `shadow_cell` that count those searches.
+public static const uint SHADOW_SEARCHES = 1 << 30;
 // Voxel sizes a table's point adds to, one twice the last.
 public static const uint TABLE_LEVELS = 4;
 [Host] public static const uint TABLE_CELLS = 1 << 23;
@@ -120,6 +151,22 @@ public struct NeuralState
     float ratio;                 // what this frame changed `scale` by
 }
 
+// A block of wide voxels of NEURAL_TABLE_PACKED, whose bounces of late tell where the lights changed.
+public struct TableRegion
+{
+    // This frame's bounces: the sums of their light, of what the table held for them and of the square
+    // of the difference, and how many.
+    float4 now;
+    // The same of the frames before, each counting less than the next: over `drift_frames`, and over
+    // REGION_FAST.
+    float4 late;
+    float4 fast;
+    float ratio;                 // what the table's light is multiplied by to be today's
+    float more;                  // the light to add to that
+    uint fades;                  // whether what its voxels hold is of the past
+    uint _pad0;
+}
+
 public struct NeuralCacheGpu
 {
     NetGpu* net;
@@ -142,6 +189,9 @@ public struct NeuralCacheGpu
     // Bounces a voxel of the finest size holds before each new one takes an old one's place. The next
     // larger size holds four times as many, for its four times as many pixels.
     float most;
+    float shadow_keep;           // the share of the known shadow rays that is traced all the same
+    uint* shadows;               // SHADOW_CELLS: a key, the rays traced and those that met nothing
+    int shadow_size;             // how many times a shadow cell's size doubles from the finest voxel
     float brightest;
     // How many times the size doubles from the finest voxel to that of the light above `brightest`.
     uint wide;
@@ -156,4 +206,17 @@ public struct NeuralCacheGpu
     float fix_most;              // samples it remembers
     float gloss;                 // the least roughness of the reflections NEURAL_GLOSS takes
     float gloss_share;           // of their rays that are traced
+    TableRegion* regions;        // TABLE_REGIONS
+    // Deviations by which a region's bounces of late must differ from the table before lookups follow
+    // them; 0 to never. Below 0, frames after which all that voxels hold counts half.
+    float drift;
+    float drift_frames;          // until a bounce counts half among those of late
+    uint frame;
+    uint hides;                  // whether one in 16 of the paths it answers for goes on to train on
+    float step;                  // what `change` multiplies the table's light by
+    float known;                 // bounces the largest voxel must hold for the table to answer
+    // Per pixel of a view the shadow job of NEURAL_SECOND in three words: where it starts, and red; its
+    // target, and green; `frame` + 1 with whether the target is a direction in the top bit, 0 once
+    // traced, its light and blue.
+    uint4* seconds;
 }
