@@ -285,13 +285,16 @@ public uint emitted_clusters(ProducerBatch b)
     return min(*b.cluster_count, b.max_clusters);
 }
 
-/// Whether cluster `k` of `b` can draw and build: 1 to 128 triangles, 1 to 256 vertices, all
-/// inside the batch, triangles to read, and a topology of the batch or its own triangles.
-/// Clusters that fail are neither drawn nor traced.
+/// The most triangles a cluster that draws holds.
+public static const uint MAX_CLUSTER_TRIANGLES = 128;
+
+/// Whether cluster `k` of `b` can draw and build: 1 to `MAX_CLUSTER_TRIANGLES` triangles, 1 to 256
+/// vertices, all inside the batch, triangles to read, and a topology of the batch or its own
+/// triangles. Clusters that fail are neither drawn nor traced.
 public bool producer_cluster_valid(ProducerBatch b, ProducerClusterGpu k)
 {
     uint vertices = min(*b.vertex_count, b.max_vertices);
-    return k.tri_count > 0 && k.tri_count <= 128 && k.vertex_count > 0 && k.vertex_count <= 256
+    return k.tri_count > 0 && k.tri_count <= MAX_CLUSTER_TRIANGLES && k.vertex_count > 0 && k.vertex_count <= 256
         && uint(k.first_vertex) + uint(k.vertex_count) <= vertices && k.triangles != nullptr
         && (uint(k.topology) == DIRECT_CLUSTER || uint(k.topology) < b.topology_count);
 }
