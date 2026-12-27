@@ -21,7 +21,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use orr::gpu::QueueKind;
-use orr::lighting::{LightReuse, ReferenceSettings, SceneLightingSettings, ViewLighting};
+use orr::lighting::{
+    LightPlaces, LightReuse, ReferenceSettings, SceneLightingSettings, ViewLighting,
+};
 use orr::math::camera::rh::view;
 use orr::math::{DVec3, Vec3};
 use orr::output::{Reconstruction, ScreenshotRequest, ViewOutput};
@@ -495,6 +497,18 @@ fn lighting(name: &str) -> ViewLighting {
                 "b" => lighting.bounce_di_candidates = value,
                 "s" => lighting.local_light_share = value as f32 / 100.0,
                 "f" => lighting.pixel_fraction = value as f32 / 100.0,
+                "p" => {
+                    lighting.light_places = Some(LightPlaces {
+                        share: value,
+                        ..lighting.light_places.unwrap_or_default()
+                    });
+                }
+                "up" => {
+                    lighting.light_places = Some(LightPlaces {
+                        up: value,
+                        ..lighting.light_places.unwrap_or_default()
+                    });
+                }
                 _ => panic!("unknown setting {part}"),
             }
         }

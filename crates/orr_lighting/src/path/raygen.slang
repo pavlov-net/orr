@@ -19,6 +19,7 @@ import orr_scene.candidates;
 import orr_lighting.media;
 import orr_lighting.environment;
 import orr_lighting.light_sampling;
+import orr_lighting.light_places;
 import orr_lighting.shadow;
 import orr_lighting.specialize;
 import orr_lighting.world_cache;
@@ -439,6 +440,17 @@ ShadowWalk trace_shadow(PathRoot r, uint slot, PathWords at, uint flags, float e
         path_feedback(r, slot, light, add_walked(r, slot, passed) * luminance_rec2020(passed));
     }
     path_shadow_add(r, slot, w2.w, passed);
+    // Experiment: the light reached this place, whose normal the path's next ray keeps.
+    LightPlacesGpu* places = light_places(r.cache);
+    if (places != nullptr && (flags & (HOT_RAY | HOT_WINDOW)) == HOT_RAY && job <= feedback_environment(r.set) && any(passed > 0.0))
+    {
+        uint random = pcg(asuint(origin.x) ^ pcg(asuint(origin.y) ^ pcg(asuint(target.x) ^ r.frame)));
+        uint depth = (flags >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK;
+        bool first = from_view(r) && depth <= 1;
+        float3 normal = left_normal(flags, load_coherent(at + 1));
+        if (random <= (first ? places.feed_first : places.feed_later) && any(normal != 0.0))
+            place_feed(places, r.cache, r.scene, origin, normal, job, pcg(random));
+    }
     // The straight way is one chain of a light whose estimate owns every chain to it: its seeds
     // look for the others. Where the vertex's gather drew a point whose way meets solid glass, the
     // estimate there would own the chains its cell's photons left to it, whose light through the

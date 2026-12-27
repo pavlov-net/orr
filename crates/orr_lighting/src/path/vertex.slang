@@ -29,6 +29,7 @@ import orr_lighting.media;
 import orr_lighting.environment;
 import orr_lighting.froxels;
 import orr_lighting.light_sampling;
+import orr_lighting.light_places;
 import orr_lighting.shadow;
 import orr_lighting.specialize;
 import orr_lighting.neural_cache;
@@ -436,7 +437,7 @@ float inside_length(PathWords at, float3 dir, float t)
 
 // The normal the vertex a path's ray left draws its directional lights at (`vertex_nee_normal`), of
 // its flags `flags` and second hot word `w1`: none (0) where the ray left a point in a medium.
-float3 left_normal(uint flags, uint4 w1)
+public float3 left_normal(uint flags, uint4 w1)
 {
     if (may_scatter() && (flags & HOT_MEDIUM) != 0)
         return float3(0.0);
@@ -953,6 +954,11 @@ LightPick resample_light<let LOCAL : bool, B : ILightDensity>(PathRoot r, B b, f
         v.local = pixel_local_lights(r, pixel);
         k.local = v.local != nullptr;
     }
+    // Experiment: a vertex with no local sampler draws from the lights by place.
+    LightSample* placed = nullptr;
+    LightPlacesGpu* places = light_places(r.cache);
+    if (places != nullptr && v.local == nullptr && given == nullptr && estimates && any(normal != 0.0))
+        placed = place_samples(places, r.cache, r.scene, position, normal, pcg(asuint(position.x) ^ pcg(asuint(position.y) ^ rng.dimension)));
     if (estimates && !b.specular_only())
     {
         // The tile candidates' picks are evenly spaced from one draw, so that no two take one
@@ -981,7 +987,7 @@ LightPick resample_light<let LOCAL : bool, B : ILightDensity>(PathRoot r, B b, f
             if (directional)
                 c = nee_directional_draw(set, v, rng);
             else
-                c = nee_tile_candidate<LOCAL>(set, v, local, pick + i * stride, rng, given);
+                c = nee_tile_candidate<LOCAL>(set, v, local, pick + i * stride, rng, given, placed, PLACE_DRAWS);
             if (again)
             {
                 k.dir = c.dir;
@@ -1012,7 +1018,7 @@ LightPick resample_light<let LOCAL : bool, B : ILightDensity>(PathRoot r, B b, f
             float target = luminance_rec2020(c.radiance) * share;
             // The candidate's density in the vertex's mixture holds its technique's share, by which
             // neither is drawn here.
-            float w = target / c.pdf * (directional ? v.share : (1.0 - v.share) / float(candidates));
+            float w = target / (c.pdf * c.drawn) * (directional ? v.share : (1.0 - v.share) / float(candidates));
             // A first light drawn ahead is the lone candidate, weighed as the draw it won.
             if (given != nullptr && !directional)
                 w *= abs(given.scale);

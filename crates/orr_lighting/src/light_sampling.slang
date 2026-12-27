@@ -26,7 +26,7 @@ import orr_lighting.environment;
 import orr_lighting.specialize;
 
 // Presampled light tiles: `TILE_COUNT` tiles of `TILE_SIZE` samples, redrawn every frame.
-static const uint TILE_COUNT = 128;
+public static const uint TILE_COUNT = 128;
 public static const uint TILE_SIZE = 1024;
 // Pixels per side of the screen blocks that share one tile in a frame.
 static const uint TILE_BLOCK = 8;
@@ -343,6 +343,8 @@ public struct ResolvedLightSample
     bool view;
     // Rect, sphere, point, emissive: the point on the light, render space.
     float3 point;
+    // How much more often the candidate is drawn than `pdf` says (`drawn_ratio`).
+    float drawn;
 }
 
 // Root of the scene pass over directional lights.
@@ -1334,7 +1336,7 @@ float environment_selection(LightSetGpu* set, LocalLights* local)
 
 // Sample of the light with feedback id `id` from `bits` and `u`, the light chosen with
 // `probability`; an emissive entry draws from its list positions `first`..`first + count`.
-LightSample tile_light_sample<S : ISurfaces>(LightSetGpu* set, uint id, uint first, uint count, uint2 bits, float4 u, float probability)
+public LightSample tile_light_sample<S : ISurfaces>(LightSetGpu* set, uint id, uint first, uint count, uint2 bits, float4 u, float probability)
 {
     if (id == feedback_environment(set))
     {
@@ -1446,6 +1448,7 @@ public ResolvedLightSample no_candidate()
     r.position = 0;
     r.triangle = 0;
     r.view = false;
+    r.drawn = 1.0;
     return r;
 }
 
@@ -1461,6 +1464,20 @@ bool sphere_cone(float r2, float d2, out float one_minus_cos)
     float sin2 = r2 / d2;
     one_minus_cos = sin2 / (1.0 + sqrt(1.0 - sin2));
     return one_minus_cos >= F32_MIN_NORMAL;
+}
+
+// Bits 16-31 of `LightSample.bits` for a sample drawn `ratio` times as often as its density says:
+// its logarithm in 1/1024ths, from 2^-32 on. 0 stands for 1.
+public uint ratio_bits(float ratio)
+{
+    return uint(clamp(round((log2(ratio) + 32.0) * 1024.0), 1.0, 65535.0)) << 16;
+}
+
+// How often sample `s` is drawn over what its density says.
+public float drawn_ratio(LightSample s)
+{
+    uint k = s.bits >> 16;
+    return k == 0 ? 1.0 : exp2(float(k) / 1024.0 - 32.0);
 }
 
 // Light sample `s` of `set` seen from `x`: a sphere's point is drawn here with `u`, uniform
@@ -1698,7 +1715,7 @@ public Reservoir* kept_reservoirs(FirstLight* first_lights, uint2 extent)
 // `light_candidate` from samples ready drawn (`nee_tile_sample`), or from `given`, the vertex's
 // first light where it has one. The sample is resolved at one site, so a kernel holds one copy of
 // it. One sampler dimension.
-public ResolvedLightSample nee_tile_candidate<let LOCAL : bool>(LightSetGpu* set, NeeVertex v, bool local_sampler, uint pick, inout Sampler rng, FirstLight* given = nullptr)
+public ResolvedLightSample nee_tile_candidate<let LOCAL : bool>(LightSetGpu* set, NeeVertex v, bool local_sampler, uint pick, inout Sampler rng, FirstLight* given = nullptr, LightSample* placed = nullptr, uint placed_count = 0)
 {
     LightSample s;
     uint point;
@@ -1710,12 +1727,16 @@ public ResolvedLightSample nee_tile_candidate<let LOCAL : bool>(LightSetGpu* set
     }
     else
     {
-        s = nee_tile_sample<LOCAL>(set, v, local_sampler, pick);
+        if (placed != nullptr)
+            s = placed[mulhi(pick, placed_count)];
+        else
+            s = nee_tile_sample<LOCAL>(set, v, local_sampler, pick);
         point = nee_sample_point(s, rng);
     }
     // Resolved as a candidate of the vertex's light tile's share.
     ResolvedLightSample r = resolve_light_sample(set, s, v.position, sample_point(point));
     r.pdf *= 1.0 - v.share;
+    r.drawn = placed != nullptr ? drawn_ratio(s) : 1.0;
     return r;
 }
 
