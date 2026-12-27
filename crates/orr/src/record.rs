@@ -17,7 +17,8 @@
 //! counts. `record/script.rs` describes it.
 //!
 //! `flip_tiles` are the 95th and 99th percentile and the most of the FLIP over tiles of 16 pixels,
-//! each the mean of the kept frames; every setting's tiles are in its `.tiles` file.
+//! each the mean of the kept frames; every setting's tiles are in its `.tiles` file. Its `.light` file
+//! has five more values a tile (`compare`).
 
 use std::collections::{BTreeMap, HashSet};
 use std::io::Write as _;
@@ -879,6 +880,32 @@ fn compare(images: &Images, mean: &[[f64; 3]], reference: &Reference, tiles_file
         .flat_map(|v| (*v as f32).to_le_bytes())
         .collect();
     std::fs::write(tiles_file, bytes).expect("the tiles");
+    // Each tile's light over the reference's, how uneven it is (standard deviation over mean) in the mean, in the
+    // first kept frame and in the reference, and its flicker.
+    let mut light_bytes = Vec::with_capacity(images.tiles.len() * 20);
+    for i in 0..images.tiles.len() {
+        let (x, y) = (i % columns * TILE, i / columns * TILE);
+        let (w, h) = (TILE.min(width - x), TILE.min(images.size[1] - y));
+        let of = |value: &dyn Fn(usize) -> f64| {
+            let (mut sum, mut squares) = (0.0, 0.0);
+            for at in (y..y + h).flat_map(|y| (x..x + w).map(move |x| y * width + x)) {
+                let v = value(at);
+                sum += v;
+                squares += v * v;
+            }
+            let area = (w * h) as f64;
+            let m = sum / area;
+            (m, (squares / area - m * m).max(0.0).sqrt() / (m + floor))
+        };
+        let all = of(&|at| luminance(mean[at]));
+        let one = of(&|at| luminance(images.kept[0][at]));
+        let truth = of(&|at| luminance(truth[at]));
+        let change = images.changes[i] / (n - 1.0).max(1.0) / ((w * h) as f64 * (all.0 + floor));
+        for v in [all.0 / (truth.0 + 1e-9), all.1, one.1, truth.1, change] {
+            light_bytes.extend((v as f32).to_le_bytes());
+        }
+    }
+    std::fs::write(tiles_file.with_extension("light"), light_bytes).expect("the tiles");
     worst.sort_by(f64::total_cmp);
     let worst = [0.95, 0.99, 1.0].map(|q| worst[(q * (worst.len() - 1) as f64) as usize]);
     let flips: f32 = flips.iter().map(|f| average(f)).sum();
