@@ -351,7 +351,7 @@ ShadowWalk draw_walk(PathRoot r, uint slot, ShadowWalk s)
     if (!may2(MAY2_MANIFOLDS) || !from_view(r) || path_reference(r) || !neural_walks(r.cache))
         return s;
     uint4* words = path_manifold(r, slot);
-    float chance = walk_chance(r.cache, walk_cell(r, slot), 1.0 / float(max(path_trial_number(r, EXP_WALKS_AT), 1u)));
+    float chance = walk_chance(r.cache, walk_cell(r, slot));
     if (chance >= 1.0)
         return s;
     uint4 from = load_coherent(words + MANIFOLD_FROM_WORD);

@@ -188,6 +188,8 @@ public struct NeuralCacheGpu
     // larger size holds four times as many, for its four times as many pixels.
     float most;
     float shadow_keep;           // the share of the known shadow rays that is traced all the same
+    float walk_gain;             // times the root of a place's share of walks that find light: a walk's chance
+    float walk_least;            // but at least this
     uint* shadows;               // SHADOW_CELLS: a key, the rays traced and those that met nothing
     int shadow_size;             // how many times a shadow cell's size doubles from the finest voxel
     float brightest;
