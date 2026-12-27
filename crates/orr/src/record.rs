@@ -259,6 +259,8 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
         trial.store(percent, Ordering::Relaxed);
     }
     UPDATE_BLOCK_TRIAL.store(update_block, Ordering::Relaxed);
+    // Each setting starts with an empty table and a new network.
+    neural.insert("row".into(), v.name.clone());
     neural_cache::ask(neural);
     l
 }
