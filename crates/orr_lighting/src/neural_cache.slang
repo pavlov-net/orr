@@ -326,6 +326,46 @@ void table_put(NeuralCacheGpu* c, uint at, float3 light, uint level)
     atomic_add_f32(cell + 3, more.w);
 }
 
+public bool neural_shadows(WorldCacheGpu* cache)
+{
+    return cache != nullptr && cache.neural != nullptr && (cache.neural.mode & NEURAL_SHADOWS) != 0;
+}
+
+// The word that counts the shadow rays from about `p` toward `light`.
+public uint shadow_cell(WorldCacheGpu* cache, SceneRoot* s, float3 p, uint light)
+{
+    NeuralCacheGpu* c = cache.neural;
+    float level = log2(max(nearest_focus(s, p, cache.focus) / c.lod_scale, 1.0));
+    int k = c.base_log2 + int(floor(level)) + c.shadow_size;
+    uint3 v = voxel_coordinates(s.origin_cell, p, k);
+    return pcg(v.x ^ pcg(v.y ^ pcg(v.z ^ pcg(uint(k + 64) ^ pcg(light))))) % SHADOW_CELLS;
+}
+
+// What a shadow ray of the word `at` finds, where nearly all did: 0 or 1, else -1.
+public int shadow_known(WorldCacheGpu* cache, uint at)
+{
+    uint word = cache.neural.shadows[at];
+    uint rays = word >> 16;
+    uint lit = word & 0xffff;
+    if (rays < SHADOW_NEED)
+        return -1;
+    return lit * 100 <= rays ? 0 : lit * 100 >= rays * 99 ? 1 : -1;
+}
+
+// Counts a ray that found `lit`.
+public void shadow_teach(WorldCacheGpu* cache, uint at, bool lit)
+{
+    uint* word = cache.neural.shadows + at;
+    uint old;
+    InterlockedAdd(*word, (1u << 16) | uint(lit), old);
+    uint now = old + ((1u << 16) | uint(lit));
+    if ((now >> 16) >= SHADOW_MOST)
+    {
+        uint half = ((now >> 17) << 16) | ((now & 0xffff) >> 1);
+        InterlockedCompareExchange(*word, now, half, old);
+    }
+}
+
 // The light a diffuse lobe's ray brings the surface at `p` on average, nits.
 public float3 neural_incoming(WorldCacheGpu* cache, SceneRoot* s, float3 p, float3 normal, float4 u)
 {

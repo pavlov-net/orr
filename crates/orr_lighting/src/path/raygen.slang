@@ -334,14 +334,33 @@ ShadowWalk trace_shadow(PathRoot r, uint slot, PathWords at, uint flags, float e
     bool checked = may2(MAY2_MANIFOLDS) && may(MAY_LOCAL_LIGHTS) && job == MANIFOLD_JOB_CHECK;
     bool far = (flags & HOT_SHADOW_FAR) != 0;
     // Separate visibility, ownership checks and each side of the glass before tracing.
+    uint4 w4 = load_coherent(at + 4);
+    float3 origin = asfloat(w4.xyz);
+    uint4 w5 = load_coherent(at + 5);
+    float3 arriving = float3(asfloat(w4.w), asfloat(w5.w), asfloat(w2.y));
+    // Most rays that would find what nearly all before them did are taken for it.
+    bool counts = !walks && !checked && from_view(r) && !path_reference(r) && neural_shadows(r.cache);
+    uint count_at = 0;
+    uint draw = 0;
+    if (counts)
+    {
+        count_at = shadow_cell(r.cache, r.scene, origin, job);
+        draw = pcg3d(uint3(slot, r.frame, asuint(origin.x) ^ asuint(origin.z))).x;
+        int known = shadow_known(r.cache, count_at);
+        if (known >= 0 && unit_float(draw) >= r.cache.neural.shadow_keep)
+        {
+            if (known == 0)
+                path_shadow_blocked(r, slot, w2.w);
+            else
+                path_shadow_add(r, slot, w2.w, arriving);
+            return no_shadow_walk();
+        }
+    }
     if (may2(MAY2_MANIFOLDS) && may(MAY_LOCAL_LIGHTS) && !UNIFORM_REORDER && !from_update(r))
     {
         uint kind = walks ? (job == MANIFOLD_JOB_INSIDE ? 3 : 2) : uint(checked);
         reorder((kind << 1) | uint(far), 3);
     }
-    uint4 w4 = load_coherent(at + 4);
-    uint4 w5 = load_coherent(at + 5);
-    float3 origin = asfloat(w4.xyz);
     float3 target = asfloat(w5.xyz);
     float3 dir = target;
     float t_max = positive_infinity();
@@ -361,7 +380,7 @@ ShadowWalk trace_shadow(PathRoot r, uint slot, PathWords at, uint flags, float e
             mask = MASK_MEDIUM;
     }
     ShadowCover cover = shadow_cover(SHADOW_PATH, mask, context_depth(r, slot, flags), shadow_feedback(r, slot));
-    cover.product = float3(asfloat(w4.w), asfloat(w5.w), asfloat(w2.y));
+    cover.product = arriving;
     Payload p;
     p.words = cover.words();
     RayDesc ray = path_ray(origin, dir, t_max);
@@ -429,6 +448,8 @@ ShadowWalk trace_shadow(PathRoot r, uint slot, PathWords at, uint flags, float e
     {
         path_shadow_blocked(r, slot, w2.w);
         feed_place(r, at, flags, job, origin, target, false);
+        if (counts)
+            shadow_teach(r.cache, count_at, false);
         return no_shadow_walk();
     }
     float3 passed = asfloat(p.words.xyz);
@@ -454,6 +475,12 @@ ShadowWalk trace_shadow(PathRoot r, uint slot, PathWords at, uint flags, float e
         if (walk_owns(uint4(WALK_CALL_POINT, asuint(target))))
             return no_shadow_walk();
         path_feedback(r, slot, light, add_walked(r, slot, passed) * luminance_rec2020(passed));
+    }
+    if (counts)
+    {
+        // What let part of the light through counts for a ray that met nothing by a coin.
+        float share = luminance_rec2020(passed) / max(luminance_rec2020(arriving), 1e-12);
+        shadow_teach(r.cache, count_at, share > 0.99 || (share > 0.01 && (pcg(draw) & 1) != 0));
     }
     path_shadow_add(r, slot, w2.w, passed);
     feed_place(r, at, flags, job, origin, target, any(passed > 0.0));

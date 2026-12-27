@@ -13,7 +13,7 @@ use crate::scene::{FRAME_SLOTS, Ring, Roots, device_local};
 use crate::shaders::neural_cache::train;
 use crate::shaders::neural_tables::{
     NEURAL_AT_1, NEURAL_AT_2, NEURAL_BOUNCE_COLUMNS, NEURAL_BOUNCE_ROWS, NEURAL_INPUTS,
-    NEURAL_WEIGHTS, NEURAL_WIDTH, TABLE_CELLS, TABLE_COLUMNS, TABLE_ROWS,
+    NEURAL_WEIGHTS, NEURAL_WIDTH, SHADOW_CELLS, TABLE_CELLS, TABLE_COLUMNS, TABLE_ROWS,
 };
 use crate::shaders::types::{NeuralCacheGpu, NeuralSample, NeuralState};
 use crate::{Error, KernelSet, pipeline};
@@ -64,6 +64,10 @@ struct Settings {
     report: bool,
     /// Bounces the table's finest voxels remember.
     most: f32,
+    /// The share of the shadow rays the table knows that is traced, and its cells' size
+    /// (NEURAL_SHADOWS).
+    shadow_keep: f32,
+    shadow_size: i32,
     /// Draws a diffuse ray is taken from by the network (NEURAL_GUIDE).
     guide: u32,
     /// Train on frames of this index and below alone.
@@ -85,6 +89,7 @@ pub(crate) struct NeuralCache {
     list: Allocation<u32>,
     bounces: Allocation<u32>,
     table: Allocation<[f32; 4]>,
+    shadows: Allocation<u32>,
     starts: Allocation<[u32; 4]>,
     readback: Allocation<f32>,
     roots: Ring<NeuralCacheGpu>,
@@ -155,6 +160,8 @@ impl NeuralCache {
             seed: var("ORR_NRC_SEED", 0),
             guide: var("ORR_NRC_GUIDE", 4),
             most: var("ORR_NRC_MOST", 16384.0),
+            shadow_keep: var("ORR_NRC_SHADOW_KEEP", 0.25),
+            shadow_size: var("ORR_NRC_SHADOW_SIZE", 2),
             report: var("ORR_NRC_REPORT", 0) != 0,
             until: var("ORR_NRC_UNTIL", u64::MAX),
         };
@@ -191,6 +198,7 @@ impl NeuralCache {
             stamps: device_local(device, entries, "neural cache stamps")?,
             list: device_local(device, read, "neural cache read entries")?,
             table: device_local(device, u64::from(TABLE_CELLS), "bounce table")?,
+            shadows: device_local(device, u64::from(SHADOW_CELLS), "shadow table")?,
             starts: device_local(
                 device,
                 2 * u64::from(TABLE_COLUMNS * TABLE_ROWS),
@@ -248,6 +256,9 @@ impl NeuralCache {
                 table: self.table.gpu().cast(),
                 starts: self.starts.gpu().cast(),
                 most: s.most,
+                shadow_keep: s.shadow_keep,
+                shadows: self.shadows.gpu().cast(),
+                shadow_size: s.shadow_size,
                 _pad0: 0,
             },
         );
