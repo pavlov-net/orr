@@ -181,7 +181,7 @@ impl NeuralCache {
             gloss: var("ORR_NRC_GLOSS", 0.5),
             gloss_share: var("ORR_NRC_GSHARE", 0.1),
             hides: var("ORR_NRC_HIDES", 1),
-            drift: var("ORR_NRC_DRIFT", -6.0),
+            drift: var("ORR_NRC_DRIFT", 0.0),
             drift_frames: var("ORR_NRC_DFRAMES", 16.0),
             steps: var("ORR_NRC_STEPS", 4),
             batch: var("ORR_NRC_BATCH", 16384),
