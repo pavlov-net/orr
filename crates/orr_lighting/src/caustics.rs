@@ -1,6 +1,8 @@
 //! Caustics: what photons start from each frame, built in the scene pass; the scene's
 //! real-time grid of what they deposit and its resolve; and a reference view's photon map.
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use orr_gpu::{
     Allocation, CommandList, ComputePipeline, Device, GpuPtr, Hazards, MemoryKind, Stages,
 };
@@ -112,6 +114,19 @@ impl Default for CausticSettings {
             max_temporal_samples: 16.0,
             jitter: 1.0,
         }
+    }
+}
+
+/// Experiment: percent of the photons a cell aims for and of its frames of history.
+#[doc(hidden)]
+pub static TRIAL: [AtomicU32; 2] = [const { AtomicU32::new(100) }; 2];
+
+fn trial(settings: &CausticSettings) -> CausticSettings {
+    let percent = |i: usize| TRIAL[i].load(Ordering::Relaxed) as f32 / 100.0;
+    CausticSettings {
+        cell_photons: settings.cell_photons * percent(0),
+        max_temporal_samples: settings.max_temporal_samples * percent(1),
+        ..*settings
     }
 }
 
@@ -519,7 +534,7 @@ impl Caustics {
         set: GpuPtr<LightSetGpu>,
         focus: [f32; 3],
     ) {
-        let s = self.settings;
+        let s = trial(&self.settings);
         self.recorded[slot] = self.grid.is_some();
         let Some(grid) = &self.grid else {
             return;

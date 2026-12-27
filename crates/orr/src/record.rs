@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use orr_lighting::{ReferenceSettings, ViewLighting, neural_cache};
+use orr_lighting::{CAUSTIC_TRIAL, ReferenceSettings, ViewLighting, neural_cache};
 use orr_output::{Reconstruction, Screenshot, ScreenshotRequest, ViewOutput};
 use orr_scene::{FrameStats, ViewHistoryId};
 
@@ -134,6 +134,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
         l.light_reuse = None;
         l.pixel_fraction = 1.0;
     }
+    let mut caustics = [100, 100];
     let mut neural: BTreeMap<String, String> = [("mode".into(), "0".into())].into();
     for (key, value) in &v.keys {
         let int = || -> u32 { value.parse().unwrap_or_else(|_| panic!("{key}={value}")) };
@@ -168,12 +169,18 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
                     ..l.light_places.unwrap_or_default()
                 })
             }
+            // Percent of the scene's own.
+            "cell_photons" => caustics[0] = int(),
+            "photon_history" => caustics[1] = int(),
             "stages" => l.stage_passes = int() != 0,
             "nrc" => drop(neural.insert("mode".into(), value.clone())),
             k if k.starts_with("nrc_") => drop(neural.insert(k[4..].into(), value.clone())),
             "frames" | "warm" | "rr" => {}
             _ => panic!("unknown key {key}"),
         }
+    }
+    for (trial, percent) in CAUSTIC_TRIAL.iter().zip(caustics) {
+        trial.store(percent, Ordering::Relaxed);
     }
     neural_cache::ask(neural);
     l
