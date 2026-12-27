@@ -15,6 +15,7 @@ import orr_scene.surface;
 import orr_shaders.math;
 
 extern struct Surface : ISurfaces = StandardSurface;
+export static const bool PATH_SPECIALIZES = true;
 
 ORR_ROOT(FroxelRoot);
 
@@ -143,11 +144,12 @@ void splat_polygon(FroxelRoot r, float3 q[4], uint count, float opacity, float3 
 }
 
 // The corners of the cluster's two triangles in order around their outline, when they share an
-// edge, and in `middle` the barycentrics of that edge's middle on the first.
+// edge, and in `middle` the barycentrics of that edge's middle on the first, else a triangle's
+// centroid.
 bool quad_outline(ProducerClusterGpu k, out uint4 outline, out float2 middle)
 {
     outline = uint4(0);
-    middle = float2(0.0);
+    middle = float2(1.0 / 3.0);
     uint3 a = cluster_corners(k, 0);
     uint3 b = cluster_corners(k, 1);
     for (uint i = 0; i < 3; i++)
