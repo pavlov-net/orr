@@ -5,6 +5,7 @@
 import orr_pack.instance;
 import orr_scene.lights;
 import orr_scene.tables;
+import orr_scene.visibility;
 
 // A prototype of a placed page: what each of its copies takes.
 struct PagePrototypeGpu
@@ -43,7 +44,7 @@ ORR_ROOT(PageExpandRoot);
 [numthreads(64, 1, 1)]
 void expand(uint3 id: SV_DispatchThreadID)
 {
-    uint i = id.x;
+    uint i = grid_thread(id);
     if (i >= root.count)
         return;
     InstanceRecord r = root.records[i];

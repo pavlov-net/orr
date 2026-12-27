@@ -194,17 +194,12 @@ fn every_lint_of_the_build_has_a_failing_fixture() {
         .unwrap_or_else(|e| panic!("{e}"));
 }
 
-#[test]
-fn every_lint_on_code_has_a_failing_fixture() {
-    let step = kernel("float4* p = root.out + id.x + 2 - 1; *p = float4(1.0);");
-    let atomic = "struct Root { uint64_t* v; uint n; uint pad; }\n[[vk::binding(0, 0)]] ConstantBuffer<Root> root;\n\
-        [shader(\"compute\")] [numthreads(32, 1, 1)] void main(uint3 id: SV_DispatchThreadID) { InterlockedAdd(root.v[id.x], 1ull); }\n";
-    let cases = [(Lint::PointerStep, "step"), (Lint::Atomic64, "atomic")];
-    let dir = fixture(
-        "lints-on-code",
-        &[("src/step.slang", &step), ("src/atomic.slang", atomic)],
-    );
-    // The build passes and compiling the code fails, until the build allows the lint.
+/// Checks that a kernel of each of `sources` builds and fails to compile by its lint, until the
+/// build allows that.
+fn assert_lints_on_code(name: &str, sources: [(Lint, &str); 2]) {
+    let [(first, a), (second, b)] = sources;
+    let dir = fixture(name, &[("src/a.slang", a), ("src/b.slang", b)]);
+    let cases = [(first, "a"), (second, "b")];
     let out = build(&dir).compile().unwrap_or_else(|e| panic!("{e}"));
     for (lint, name) in cases {
         let message = code_error(&out, name, PLAIN);
@@ -218,6 +213,30 @@ fn every_lint_on_code_has_a_failing_fixture() {
     for (_, name) in cases {
         code(&out, name, PLAIN);
     }
+}
+
+#[test]
+fn lints_on_instructions_have_failing_fixtures() {
+    let step = kernel("float4* p = root.out + id.x + 2 - 1; *p = float4(1.0);");
+    let atomic = "struct Root { uint64_t* v; uint n; uint pad; }\n[[vk::binding(0, 0)]] ConstantBuffer<Root> root;\n\
+        [shader(\"compute\")] [numthreads(32, 1, 1)] void main(uint3 id: SV_DispatchThreadID) { InterlockedAdd(root.v[id.x], 1ull); }\n";
+    assert_lints_on_code(
+        "lints-on-instructions",
+        [(Lint::PointerStep, &step), (Lint::Atomic64, atomic)],
+    );
+}
+
+#[test]
+fn lints_on_values_have_failing_fixtures() {
+    let halves = kernel(
+        "uint w = asuint(root.out[id.x].x); root.out[id.x].xy = float2(f16tof32(w), f16tof32(w >> 16));",
+    );
+    let member = "struct Pair { float4 a; float4 b; }\n".to_owned()
+        + &kernel("Pair p; p.a = float4(1.0); root.out[id.x] = p.a + p.b;");
+    assert_lints_on_code(
+        "lints-on-values",
+        [(Lint::SplitHalves, &halves), (Lint::Undefined, &member)],
+    );
 }
 
 #[test]

@@ -133,6 +133,12 @@ public uint grid_index(uint3 group)
     return group.y * GRID_X + group.x;
 }
 
+/// The index of dispatched thread `id` of such a grid, of workgroups of 64 threads along x.
+public uint grid_thread(uint3 id)
+{
+    return id.y * (64 * GRID_X) + id.x;
+}
+
 /// Sizes the mesh draws over list `list`'s `n` entries: draw $i$ takes them from
 /// $i \cdot \mathit{draw\_groups}$.
 public void write_draws(RasterGpu* r, uint list, uint n)

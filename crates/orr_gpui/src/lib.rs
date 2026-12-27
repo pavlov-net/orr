@@ -27,7 +27,7 @@ mod shaders {
     include!(concat!(env!("OUT_DIR"), "/orr_shaders.rs"));
 }
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use gpui::{PlatformAtlas, Scene};
@@ -53,7 +53,7 @@ pub struct Painter {
     device: Device,
     pipeline: VertexPipeline,
     atlas: Arc<Atlas>,
-    textures: HashMap<u32, PageTexture>,
+    textures: BTreeMap<u32, PageTexture>,
     sampler: SamplerIndex,
 }
 
@@ -105,7 +105,7 @@ impl Painter {
             device: device.clone(),
             pipeline,
             atlas: Arc::new(Atlas::new(device.caps().limits.max_image_extent_2d)),
-            textures: HashMap::new(),
+            textures: BTreeMap::new(),
             sampler: device.sampler(&SamplerDesc::default())?,
         })
     }
@@ -223,7 +223,7 @@ impl Painter {
     fn upload_atlas(
         &mut self,
         pages: &[Page],
-        tiles: &HashMap<(u32, u32), Arc<Tile>>,
+        tiles: &BTreeMap<(u32, u32), Arc<Tile>>,
     ) -> Result<(), Error> {
         let mut to_upload = Vec::new();
         let mut byte_len = 0u64;
@@ -241,18 +241,18 @@ impl Painter {
         for &(page, _, _) in &to_upload {
             let page_desc = PageTexture::desc(&pages[page as usize]);
             match self.textures.entry(page) {
-                std::collections::hash_map::Entry::Vacant(entry) => {
+                std::collections::btree_map::Entry::Vacant(entry) => {
                     entry.insert(PageTexture::new(&self.device, &pages[page as usize])?);
                 }
                 // The atlas gave an emptied page a new extent before collection freed its texture.
-                std::collections::hash_map::Entry::Occupied(mut entry)
+                std::collections::btree_map::Entry::Occupied(mut entry)
                     if *entry.get().texture.desc() != page_desc =>
                 {
                     let texture = PageTexture::new(&self.device, &pages[page as usize])?;
                     let old = entry.insert(texture);
                     self.device.free_image_slot_after_submitted(old.index.0);
                 }
-                std::collections::hash_map::Entry::Occupied(_) => {}
+                std::collections::btree_map::Entry::Occupied(_) => {}
             }
         }
         let queue = self

@@ -89,9 +89,10 @@ objc2-app-kit = { workspace = true, features = [
 
 # The targets' own.
 [dev-dependencies]
-lye.workspace = true
 blake3.workspace = true
 gpui.workspace = true
+libloading.workspace = true
+lye.workspace = true
 orr = { workspace = true, features = ["compile-kernels", "hot-reload"] }
 orr_animation.workspace = true
 orr_egui.workspace = true

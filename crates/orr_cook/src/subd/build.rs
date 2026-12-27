@@ -724,6 +724,26 @@ pub(super) mod tests {
         base
     }
 
+    #[test]
+    fn drawn_faces_without_uv1_are_warned_of() {
+        let mut material = Material::default();
+        let color = &mut material.textures[orr_pack::material::slot::BASE_COLOR];
+        color.texture = orr_pack::AssetId::from_name("t");
+        color.uv_set = 1;
+        let mut cage = CageInput {
+            face_counts: vec![4; 2],
+            uvs: vec![CageUv {
+                set: 1,
+                faces: vec![0],
+                values: CageValues::Vertex(Vec::new()),
+            }],
+            ..CageInput::default()
+        };
+        assert_eq!(uv1_warnings(&cage, &[material]).len(), 1);
+        cage.holes = vec![1];
+        assert_eq!(uv1_warnings(&cage, &[material]).len(), 0);
+    }
+
     /// Adds a cube of side 2 around `at`; returns its first point.
     pub(in crate::subd) fn cube(c: &mut CageInput, at: Vec3) -> u32 {
         let base = c.positions.len() as u32;

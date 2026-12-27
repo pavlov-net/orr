@@ -30,6 +30,11 @@ const RESOLVE_ROW: u64 = 4096;
 /// Threads per workgroup of the aim cells' kernels (`caustics/casters`' `AIM_GROUP`).
 const AIM_GROUP: u32 = 256;
 
+/// The grid of `groups` workgroups or more, in whole rows (`write_grid` in `visibility.slang`).
+pub(crate) fn dispatch_grid(groups: u32) -> [u32; 3] {
+    [groups.min(GRID_X), groups.div_ceil(GRID_X), 1]
+}
+
 /// Largest [`CausticSettings::capacity_log2`]: 960 MiB of cells.
 pub const MAX_CAUSTIC_CAPACITY_LOG2: u32 = 24;
 
@@ -602,8 +607,7 @@ impl Caustics {
             let groups = self.blocks.lists.groups();
             list.dispatch_indirect(&p.lists_weigh, casters, groups);
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-            let rows = entries.div_ceil(GRID_X);
-            list.dispatch(&p.lists_place, casters, [entries.min(GRID_X), rows, 1]);
+            list.dispatch(&p.lists_place, casters, dispatch_grid(entries));
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
             list.dispatch_indirect(&p.lists_finish, casters, groups);
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());

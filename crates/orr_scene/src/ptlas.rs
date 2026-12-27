@@ -38,6 +38,7 @@ use rustc_hash::FxHashMap;
 use crate::features::SURFACE_MAY;
 use crate::memory::{SlotFrames, UploadWindow};
 use crate::pipelines::{PipelineId, Pipelines};
+use crate::raster::thread_grid;
 use crate::scene::SceneDesc;
 use crate::shaders::ptlas::{
     self as kernels, COUNTERS, DISTANCE_BUCKETS, GRANT_ROWS, LIGHT_JOB, MAX_CLASSES, PartitionGpu,
@@ -2074,7 +2075,8 @@ impl Ptlas {
     /// none free, the instances a partition holds to the fullest node and the run state table where
     /// a copy found none; keeps the box of the zone copies' positions for the next grid. Only the
     /// frames of the PTLAS the scene has now size its pool and its zone partitions: those in
-    /// flight when it was made count what the one before it held and refused.
+    /// flight when it was made, or when the pool was last told to shrink, count what the one
+    /// before held and refused.
     pub(crate) fn steer(&mut self, figures: &PtlasFigures) {
         let at = |first| Vec3::from_array(figures.counters3(first).map(unordered));
         let (lo, hi) = (at(kernels::COUNTER_BOX_LO), at(kernels::COUNTER_BOX_HI));
@@ -2088,7 +2090,8 @@ impl Ptlas {
             (cell, corner.as_vec3() + lo, corner.as_vec3() + hi)
         });
         let built = self.storage.as_ref().and_then(|s| s.built);
-        let own = built.is_some_and(|first| figures.frame >= first);
+        let shrunk = self.pool < self.layout.parts;
+        let own = !shrunk && built.is_some_and(|first| figures.frame >= first);
         let failed = figures.counter(kernels::COUNTER_ZONES_FAILED);
         if own && failed > 0 {
             self.zone_pool = self.zone_pool.max(self.layout.zones.saturating_mul(2));
@@ -2290,7 +2293,7 @@ impl Ptlas {
         };
         let nodes = grid.map_or(0, |g| g.shape.nodes);
         let root = window.put_root(device, &root)?;
-        let groups = |n: u32| [n.div_ceil(64).max(1), 1, 1];
+        let groups = |n: u32| thread_grid(n);
         let step = |list: &mut CommandList<'_>| {
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
         };

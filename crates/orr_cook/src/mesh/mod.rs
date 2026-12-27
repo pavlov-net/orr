@@ -410,6 +410,7 @@ impl MeshSource {
                         ),
                     });
                 }
+                debug_assert_eq!(m.positions.len() as u64, l.vertices, "the plan's count");
                 m.sections = l.sections;
                 Ok(m)
             }

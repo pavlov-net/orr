@@ -20,7 +20,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use orr::gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, TimelinePoint};
+use orr::gpu::{
+    AddressMode, Filter, Format, MemoryKind, QueueKind, SamplerDesc, TextureDesc, TextureMemory,
+    TextureUsage, TimelinePoint,
+};
 use orr::lighting::{CausticSettings, ReferenceSettings, SceneLightingSettings, ViewLighting};
 use orr::math::{Affine3, DVec3, Mat3, Vec3};
 use orr::output::{
@@ -28,10 +31,10 @@ use orr::output::{
     ViewOutput,
 };
 use orr::pack::layout::CameraSource;
-use orr::pack::{AssetId, Target, names};
+use orr::pack::{AffineRows, AssetId, Target, names};
 use orr::scene::{
-    FrameTime, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Lens, PackSource, Projection,
-    RendererDesc, SceneDesc, TextureFilter, TransformGroupDesc,
+    DomeGpu, FrameTime, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Lens, PackSource,
+    Projection, RendererDesc, SceneDesc, TextureFilter, TransformGroupDesc,
 };
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_cook::{
@@ -42,8 +45,8 @@ use orr_examples::overlay::Overlay;
 use orr_examples::perf::Perf;
 use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
-    Capture, Options, Workers, assert_clean, device, enable_reconstruction, environment_map,
-    fixed_time, init_logging, mount_at,
+    Capture, Options, Workers, assert_clean, device, enable_reconstruction, fixed_time,
+    init_logging, mount_at,
 };
 
 const HEADLESS_EXTENT: [u32; 2] = [960, 540];
@@ -253,13 +256,29 @@ fn run(options: &Options) -> Option<Capture> {
     let model = renderer
         .model(mount, AssetId::from_name(BOX))
         .expect("the scene's model");
-    let environment = environment_map(
-        &renderer,
-        gpu,
-        mount,
-        STUDIO,
-        Affine3::from_mat3(STUDIO_FROM_WORLD),
-    );
+    let studio = renderer
+        .dome(mount, AssetId::from_name(STUDIO))
+        .expect("the studio's map");
+    // A dome of the scene only turns.
+    let mut environment = gpu
+        .gpu_malloc::<DomeGpu>(MemoryKind::Upload, 1, "environment")
+        .expect("environment");
+    environment.as_mut_slice().expect("environment")[0] = DomeGpu {
+        map: studio.map,
+        sampler: gpu
+            .sampler(&SamplerDesc {
+                mag: Filter::Linear,
+                min: Filter::Linear,
+                mip: Filter::Linear,
+                address: [AddressMode::ClampToEdge; 3],
+                ..SamplerDesc::default()
+            })
+            .expect("environment sampler"),
+        color: studio.color.to_array(),
+        primaries: studio.primaries.into(),
+        from_world: AffineRows::from(Affine3::from_mat3(STUDIO_FROM_WORLD)).rows,
+        ..bytemuck::Zeroable::zeroed()
+    };
 
     frame += 1;
     let listed = [scene];

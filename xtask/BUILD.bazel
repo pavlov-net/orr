@@ -52,6 +52,7 @@ orr_test(
         "//examples:manifest",
         "//tests:manifest",
         "//tests/lighting_math:manifest",
+        "//tests/memory_layer:manifest",
         "//tests/openpbr_ref:manifest",
         "//tests/shader_math:manifest",
         "//tests/test_util:manifest",

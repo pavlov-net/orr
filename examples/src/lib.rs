@@ -11,16 +11,14 @@ use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use orr::gpu::{
-    AddressMode, Allocation, Device, DeviceDesc, Filter, MemoryKind, QueueRequest, SamplerDesc,
-};
+use orr::gpu::{Allocation, Device, DeviceDesc, MemoryKind, QueueRequest};
 #[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
 use orr::output::dlss::DlssSdk;
 #[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
 use orr::output::dlss::Uuid;
 use orr::output::{Reconstruction, Screenshot, UpscaleMode, UpscaleQuality};
 use orr::pack::{Archive, AssetId, Class, Entry};
-use orr::scene::{DomeGpu, FrameTime, Lens, LoadState, Loading, MountId, PackSource, WindBend};
+use orr::scene::{FrameTime, Lens, LoadState, Loading, MountId, PackSource, WindBend};
 use orr::{FrameDesc, Renderer};
 use orr_terrain::grass::SiteData;
 use orr_terrain::ground::{LandData, Relief};
@@ -592,44 +590,6 @@ pub fn mount_all_at(
         }
     }
     (mounts, frame)
-}
-
-/// The environment record of the map `name` cooked into `mount`, in the primaries the cook
-/// stored it in, for `SceneWriter::set_environment`. `from_world` takes world directions into
-/// map space.
-pub fn environment_map(
-    renderer: &Renderer,
-    gpu: &Device,
-    mount: MountId,
-    name: &str,
-    from_world: orr::math::Affine3,
-) -> Allocation<DomeGpu> {
-    let id = AssetId::from_name(name);
-    let mut environment = gpu
-        .gpu_malloc::<DomeGpu>(MemoryKind::Upload, 1, "environment")
-        .expect("environment");
-    environment.as_mut_slice().expect("environment")[0] = DomeGpu {
-        map: renderer.texture(mount, id).expect("environment texture"),
-        sampler: gpu
-            .sampler(&SamplerDesc {
-                mag: Filter::Linear,
-                min: Filter::Linear,
-                mip: Filter::Linear,
-                address: [AddressMode::ClampToEdge; 3],
-                ..SamplerDesc::default()
-            })
-            .expect("environment sampler"),
-        color: [1.0; 3],
-        primaries: renderer
-            .texture_primaries(mount, id)
-            .expect("environment texture")
-            .expect("environment maps hold color")
-            .id()
-            .into(),
-        from_world: orr::pack::AffineRows::from(from_world).rows,
-        ..bytemuck::Zeroable::zeroed()
-    };
-    environment
 }
 
 /// The bend of plants the wind has not blown on yet ([`orr::scene::Wind::bend`]).

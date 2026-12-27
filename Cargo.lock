@@ -2510,6 +2510,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "memory_layer"
+version = "0.0.3"
+dependencies = [
+ "libc",
+ "lye",
+]
+
+[[package]]
 name = "meshopt"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4710,6 +4718,7 @@ dependencies = [
  "exr",
  "gpui",
  "half",
+ "libloading 0.9.1",
  "log",
  "lye",
  "minijinja",

@@ -777,7 +777,7 @@ void clear(uint3 id: SV_DispatchThreadID)
     PtlasGpu* t = root.ptlas;
     SceneRoot* s = root.scene;
     bool anew = (root.flags & (PTLAS_FIRST | PTLAS_REBUILD)) != 0;
-    uint i = id.x;
+    uint i = grid_thread(id);
     if (i <= t.partition_count + t.zone_pool + t.spill_pool)
         t.partition_state[i] = 0;
     if (i < DISTANCE_BUCKETS)
@@ -993,7 +993,7 @@ uint zone_partition_of(uint3 leaf, out bool updated)
 [numthreads(64, 1, 1)]
 void want(uint3 id: SV_DispatchThreadID)
 {
-    uint slot = id.x;
+    uint slot = grid_thread(id);
     if (slot >= root.slots)
         return;
     SceneRoot* s = root.scene;
@@ -1324,7 +1324,7 @@ void zone_allocate(uint3 id: SV_DispatchThreadID)
     PtlasGpu* t = root.ptlas;
     SceneRoot* s = root.scene;
     ZoneGridGpu grid = *root.grid;
-    uint n = id.x;
+    uint n = grid_thread(id);
     if (n >= grid.nodes)
         return;
     uint first;
@@ -1409,7 +1409,7 @@ void zone_regrid(uint3 id: SV_DispatchThreadID)
     PtlasGpu* t = root.ptlas;
     ZoneGridGpu grid = *root.grid;
     ZoneGridGpu before = *root.grid_before;
-    uint n = id.x;
+    uint n = grid_thread(id);
     if (n >= grid.nodes)
         return;
     uint first;
@@ -1444,7 +1444,7 @@ void zone_regrid(uint3 id: SV_DispatchThreadID)
 void settle(uint3 id: SV_DispatchThreadID)
 {
     PtlasGpu* t = root.ptlas;
-    uint slot = id.x;
+    uint slot = grid_thread(id);
     if (slot >= root.slots || (t.pending[slot].op & OP_ZONE) == 0)
         return;
     PendingGpu op = t.pending[slot];
@@ -1575,7 +1575,7 @@ bool claim(uint cost)
 void admit(uint3 id: SV_DispatchThreadID)
 {
     PtlasGpu* t = root.ptlas;
-    uint p = id.x;
+    uint p = grid_thread(id);
     if (p > t.partition_count)
         return;
     uint state = t.partition_state[p];
@@ -2109,7 +2109,7 @@ uint whole_cut(SceneRoot* s, uint slot, inout InstanceGpu inst, uint cut, uint64
 [numthreads(64, 1, 1)]
 void emit(uint3 id: SV_DispatchThreadID)
 {
-    uint slot = id.x;
+    uint slot = grid_thread(id);
     if (slot >= root.slots)
         return;
     SceneRoot* s = root.scene;
@@ -2329,7 +2329,7 @@ uint producer_ray_mask(SceneRoot* s, ProducerGpu p)
 void producer_want(uint3 id: SV_DispatchThreadID)
 {
     SceneRoot* s = root.scene;
-    uint e = id.x;
+    uint e = grid_thread(id);
     if (e >= s.producer_capacity)
         return;
     ProducerGpu p = s.producers[e];
@@ -2364,7 +2364,7 @@ void producer_emit(uint3 id: SV_DispatchThreadID)
 {
     SceneRoot* s = root.scene;
     PtlasGpu* t = root.ptlas;
-    uint e = id.x;
+    uint e = grid_thread(id);
     if (e >= s.producer_capacity)
         return;
     ProducerStateGpu* st = s.producer_state + e;
@@ -2452,13 +2452,14 @@ bool light_placement(LightGpu l, out Placement pl)
 [numthreads(64, 1, 1)]
 void proxy_write(uint3 id: SV_DispatchThreadID)
 {
+    uint i = grid_thread(id);
     SceneRoot* s = root.scene;
     PtlasGpu* t = root.ptlas;
-    if (id.x >= root.proxy_job_count)
+    if (i >= root.proxy_job_count)
         return;
-    if (id.x == 0)
+    if (i == 0)
         charge_write(global_partition(), true);
-    uint e = root.proxy_jobs[id.x];
+    uint e = root.proxy_jobs[i];
     uint index;
     if (!reserve(COUNTER_WRITES, t.write_capacity, 1, index))
         return;
@@ -2491,14 +2492,15 @@ void proxy_write(uint3 id: SV_DispatchThreadID)
 [numthreads(64, 1, 1)]
 void translate(uint3 id: SV_DispatchThreadID)
 {
+    uint i = grid_thread(id);
     PtlasGpu* t = root.ptlas;
-    if (id.x >= root.translate_count)
+    if (i >= root.translate_count)
         return;
-    TranslateJob j = root.translate_jobs[id.x];
+    TranslateJob j = root.translate_jobs[i];
     PtlasTranslate r;
     r.translation = j.translation;
     r.partition = j.partition;
-    store((uint64_t)t.translates, id.x, r);
+    store((uint64_t)t.translates, i, r);
 }
 
 [shader("compute")]

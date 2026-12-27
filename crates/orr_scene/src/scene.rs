@@ -1,6 +1,6 @@
 //! A scene's GPU tables, its CPU bookkeeping and the writer consumers fill it through.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -166,7 +166,7 @@ fn page_prototypes(
 
 /// A transform group in one scene. Group 0 is the null group: it holds nothing and hides
 /// whatever names it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TransformGroupId(pub u32);
 
 /// Who writes a group's transforms.
@@ -219,7 +219,7 @@ pub struct InstanceRange {
 }
 
 /// A cooked model.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ModelId(pub u32);
 
 /// A debug hold on the level of detail of copies, in raster and ray tracing alike.
@@ -1383,7 +1383,7 @@ impl SceneCpu {
     pub(crate) fn work(
         &mut self,
         models: &[ModelCpu],
-        chains: &HashMap<ModelId, Vec<ModelId>>,
+        chains: &BTreeMap<ModelId, Vec<ModelId>>,
         live: impl Fn(ModelId) -> bool,
     ) -> Work {
         if let Some(work) = self.work {
@@ -1965,9 +1965,9 @@ impl Scene {
             };
             cpu.skins_removed.push((frame, entry, n, arrays));
         }
-        let mut rows: FxHashMap<SetKey, u32> = FxHashMap::default();
+        let mut rows: BTreeMap<SetKey, u32> = BTreeMap::new();
         let holds = &mut cpu.slot_holds[range.first as usize..end as usize];
-        let mut left: FxHashSet<u32> = FxHashSet::default();
+        let mut left: BTreeSet<u32> = BTreeSet::new();
         let mut masks = Vec::new();
         for hold in holds {
             left.extend(hold.groups);
@@ -2205,7 +2205,7 @@ impl Scene {
             field.is_some_and(|f| splats.iter().any(|s| Arc::ptr_eq(s, f)))
         };
         let shown = (0..).zip(&cpu.producers).filter(|(_, p)| shows(p));
-        let mut fields: FxHashSet<u32> = shown.map(|(i, _)| i).collect();
+        let mut fields: BTreeSet<u32> = shown.map(|(i, _)| i).collect();
         let mut held = FxHashSet::default();
         let mut placed = FxHashSet::default();
         for p in cpu.partitions.iter_mut().flatten() {
@@ -2264,7 +2264,7 @@ impl Scene {
             .map(|p| p.1)
             .collect();
         // A page's slots leave the rows and masks they hold here, and hold no gone model below.
-        let mut rows: FxHashMap<SetKey, u32> = FxHashMap::default();
+        let mut rows: BTreeMap<SetKey, u32> = BTreeMap::new();
         let mut masks = Vec::new();
         for &r in &ranges {
             let slots = r.first as usize..(r.first + r.count) as usize;
@@ -4022,7 +4022,7 @@ impl<'f> SceneWriter<'f> {
             (h.row() != to.row()).then_some(to)
         };
         // The rows of the sets copies turn to, held before any copy leaves its own.
-        let mut wanted: FxHashMap<SetKey, u32> = FxHashMap::default();
+        let mut wanted: BTreeMap<SetKey, u32> = BTreeMap::new();
         for (v, h) in variants.iter().zip(&holds) {
             if let Some(key) = moved(v, h).and_then(|to| to.row()) {
                 *wanted.entry(key).or_default() += 1;
@@ -4490,14 +4490,21 @@ impl<'f> SceneWriter<'f> {
         }
         // All but what its PTLAS instance was written with, which the scene pass compares with the
         // record.
-        for (at, words) in [
-            (0, std::mem::offset_of!(ProducerStateGpu, rt_flags) / 4),
-            (std::mem::offset_of!(ProducerStateGpu, blas), 2),
-            (std::mem::offset_of!(ProducerStateGpu, refused), 1),
+        let flags = std::mem::offset_of!(ProducerStateGpu, rt_flags);
+        let key = std::mem::offset_of!(ProducerStateGpu, rt_key);
+        let after_key = key + size_of_val(&ProducerStateGpu::zeroed().rt_key);
+        for (at, end) in [
+            (0, flags),
+            (flags + size_of::<u32>(), key),
+            (after_key, size_of::<ProducerStateGpu>()),
         ] {
             let (to, from) = (state + at as u64, built.address().0 + at as u64);
-            cpu.records
-                .push(Record::copy(self.next_seq(), to, from, words as u32));
+            cpu.records.push(Record::copy(
+                self.next_seq(),
+                to,
+                from,
+                ((end - at) / 4) as u32,
+            ));
         }
         cpu.count_users(producer.groups, 1);
         if let Some(old) = cpu.producers[index as usize].replace(producer) {

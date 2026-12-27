@@ -33,7 +33,8 @@
 //! [`Device::create_texture`] makes a [`Texture`] from a [`TextureDesc`]. Shaders reach textures
 //! and samplers through heap slots: [`Device::write_sampled`] and [`Device::write_storage`] put a
 //! view in a slot from [`Device::alloc_image_slot`] and return its [`TextureIndex`] or
-//! [`StorageImageIndex`], and [`Device::sampler`] returns a [`SamplerIndex`]. Textures stay in one
+//! [`StorageImageIndex`], [`ImageSlots`] holds such slots and frees them, and
+//! [`Device::sampler`] returns a [`SamplerIndex`]. Textures stay in one
 //! layout for their whole life; [`CommandList::discard`] starts one. A [`Swapchain`] presents
 //! frames to a window.
 //!
@@ -192,8 +193,9 @@ pub use rtas_ops::{
 pub use specialize::handed_instructions;
 pub use sync::{Hazards, Stages, TimelinePoint};
 pub use texture::{
-    AddressMode, CompareOp, Filter, PageBind, SamplerDesc, SparseLayout, TextureDesc, TextureKind,
-    TextureLayers, TextureMemory, TextureRegion, TextureUsage, TileBind, ViewDesc, ViewKind,
+    AddressMode, CompareOp, Filter, ImageSlots, PageBind, SamplerDesc, SparseLayout, TextureDesc,
+    TextureKind, TextureLayers, TextureMemory, TextureRegion, TextureUsage, TileBind, ViewDesc,
+    ViewKind,
 };
 #[cfg(all(feature = "nsight-perf", not(target_vendor = "apple")))]
 pub use vulkan::CounterSession;

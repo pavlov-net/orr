@@ -105,7 +105,7 @@ pub struct ExposureState {
 }
 
 /// A persistent camera's state between frames: its previous camera and exposure slots.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ViewHistoryId(pub u32);
 
 /// A perspective projection with reverse Z and an infinite far plane.

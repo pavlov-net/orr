@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use orr_gpu::{
     self, Allocation, CommandList, ComputePipeline, Device, DispatchArgs, Format, GpuPtr, Hazards,
-    HitTable, MemoryKind, Stages, StorageImageIndex, Texture, TextureDesc, TextureIndex,
-    TextureMemory, TextureUsage,
+    HitTable, ImageSlots, MemoryKind, Stages, StorageImageIndex, Texture, TextureDesc,
+    TextureIndex, TextureMemory, TextureUsage,
 };
 use orr_scene::{
     ArenaRequest, ArenaTexture, GBufferGpu, HitTableWriter, JobResult, LightTables, Loading,
@@ -542,7 +542,7 @@ struct OptionalTarget {
     texture: Texture,
     store: StorageImageIndex,
     sampled: TextureIndex,
-    device: Device,
+    _slots: ImageSlots,
 }
 
 impl OptionalTarget {
@@ -555,21 +555,13 @@ impl OptionalTarget {
         );
         let texture = device.create_texture(&desc, TextureMemory::Dedicated, name)?;
         let view = orr_gpu::ViewDesc::default();
-        let store = device.write_storage(device.alloc_image_slot()?, &texture, &view);
-        let sampled = device.write_sampled(device.alloc_image_slot()?, &texture, &view);
+        let mut slots = ImageSlots::new(device);
         Ok(Self {
+            store: slots.storage(&texture, &view)?,
+            sampled: slots.sampled(&texture, &view)?,
             texture,
-            store,
-            sampled,
-            device: device.clone(),
+            _slots: slots,
         })
-    }
-}
-
-impl Drop for OptionalTarget {
-    fn drop(&mut self) {
-        self.device.free_image_slot_after_submitted(self.store.0);
-        self.device.free_image_slot_after_submitted(self.sampled.0);
     }
 }
 
@@ -724,7 +716,7 @@ pub struct LightingView {
     feedback_new: bool,
     local: Allocation<LocalLights>,
     local_tiles: [u32; 2],
-    slots: Vec<u32>,
+    _slots: ImageSlots,
     /// The layer memory: each pixel's first layer for the guide
     /// resolve, the traced tiles and their arguments (`layer_tile_bits` in `path.slang`); the
     /// frame that last wrote it, and whether it kept the frosted-glass term's inputs.
@@ -849,7 +841,7 @@ impl LightingView {
         let targets = Targets::take(arena)?;
         let [w, h, _] = targets.radiance.texture().desc().extent;
         let extent = [w, h];
-        let mut slots = Vec::new();
+        let mut slots = ImageSlots::new(device);
         let mut target = |format, name: &str| -> Result<Target, Error> {
             let desc = TextureDesc::d2(
                 format,
@@ -858,9 +850,7 @@ impl LightingView {
                 TextureUsage::SAMPLED | TextureUsage::STORAGE,
             );
             let texture = device.create_texture(&desc, TextureMemory::Dedicated, name)?;
-            let slot = device.alloc_image_slot()?;
-            slots.push(slot);
-            let store = device.write_storage(slot, &texture, &orr_gpu::ViewDesc::default());
+            let store = slots.storage(&texture, &orr_gpu::ViewDesc::default())?;
             Ok(Target { texture, store })
         };
         let feedback_targets = [
@@ -868,9 +858,7 @@ impl LightingView {
             target(Format::Rg32Uint, "light feedback")?,
         ];
         let mut sampled_view = |texture: &Texture| -> Result<TextureIndex, Error> {
-            let slot = device.alloc_image_slot()?;
-            slots.push(slot);
-            Ok(device.write_sampled(slot, texture, &orr_gpu::ViewDesc::default()))
+            Ok(slots.sampled(texture, &orr_gpu::ViewDesc::default())?)
         };
         let [a, b] = feedback_targets;
         let feedback = [
@@ -902,7 +890,7 @@ impl LightingView {
             feedback_new: true,
             local,
             local_tiles,
-            slots,
+            _slots: slots,
             layers,
             layers_frame: None,
             layers_frost: false,
@@ -1162,14 +1150,6 @@ impl LightingView {
     /// [`ViewPass::particle_lighting`] was not set.
     pub fn particle_lighting(&self, frame: u64) -> GpuPtr<ParticleLighting> {
         self.media.particle_lighting(frame)
-    }
-}
-
-impl Drop for LightingView {
-    fn drop(&mut self) {
-        for &slot in &self.slots {
-            self.device.free_image_slot_after_submitted(slot);
-        }
     }
 }
 

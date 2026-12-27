@@ -5,7 +5,7 @@ use std::mem::offset_of;
 
 use orr_gpu::{
     self, AddressMode, Allocation, CommandList, ComputePipeline, DEFAULT_MEDIUM, Device, Filter,
-    Format, GpuPtr, Hazards, HitTable, MemoryKind, SamplerDesc, SamplerIndex, Stages,
+    Format, GpuPtr, Hazards, HitTable, ImageSlots, MemoryKind, SamplerDesc, SamplerIndex, Stages,
     StorageImageIndex, Texture, TextureDesc, TextureIndex, TextureKind, TextureMemory,
     TextureUsage,
 };
@@ -157,9 +157,8 @@ struct Shape {
 /// `aerial` LUT; and the list of froxels the light pass lights, with its records and shadow
 /// rays.
 struct Volumes {
-    device: Device,
     shape: Shape,
-    slots: Vec<u32>,
+    _slots: ImageSlots,
     sigma: Volume,
     words: Volume,
     incident: [Volume; 2],
@@ -254,7 +253,7 @@ impl LightRecords {
 
 impl Volumes {
     fn new(device: &Device, list: &mut CommandList<'_>, shape: Shape) -> Result<Self, Error> {
-        let mut slots = Vec::new();
+        let mut slots = ImageSlots::new(device);
         let mut sized = |extent, format, name: &str| -> Result<Volume, Error> {
             let desc = TextureDesc {
                 kind: TextureKind::D3,
@@ -267,12 +266,9 @@ impl Volumes {
             let texture = device.create_texture(&desc, TextureMemory::Dedicated, name)?;
             list.discard(&texture);
             let view = orr_gpu::ViewDesc::default();
-            let store = device.alloc_image_slot()?;
-            let sampled = device.alloc_image_slot()?;
-            slots.extend([store, sampled]);
             Ok(Volume {
-                store: device.write_storage(store, &texture, &view),
-                sampled: device.write_sampled(sampled, &texture, &view),
+                store: slots.storage(&texture, &view)?,
+                sampled: slots.sampled(&texture, &view)?,
                 _texture: texture,
             })
         };
@@ -367,18 +363,9 @@ impl Volumes {
                 "froxel eye columns",
             )?,
             light: None,
-            device: device.clone(),
             shape,
-            slots,
+            _slots: slots,
         })
-    }
-}
-
-impl Drop for Volumes {
-    fn drop(&mut self) {
-        for &slot in &self.slots {
-            self.device.free_image_slot_after_submitted(slot);
-        }
     }
 }
 

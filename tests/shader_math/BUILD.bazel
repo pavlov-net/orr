@@ -20,6 +20,8 @@ orr_test(
         "//crates/orr_gpu",
         "//tests/shader_math",
     ],
+    # For its runs on the software driver.
+    visibility = ["//tests:__pkg__"],
 )
 
 orr_tests(

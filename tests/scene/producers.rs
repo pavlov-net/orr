@@ -13,7 +13,7 @@
 //! resolve where traced swept spheres or tubes are hit and whose swept-sphere shadows match
 //! their tubes', and those that grooms fill, at rest and posed.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -1571,7 +1571,7 @@ fn batch_triangles(k: &ProducerClusterGpu, r: &GeneratedClusterGpu) -> Vec<(u32,
 }
 
 /// The counts of the patterns that dice `g`'s clusters, a batch's patch triangles each.
-fn diced_counts(g: &Generated) -> HashSet<[u32; 4]> {
+fn diced_counts(g: &Generated) -> BTreeSet<[u32; 4]> {
     assert_eq!(g.records.len(), g.clusters.len(), "dicing records");
     let pattern = |q| tessellation::factor_pattern(q).counts;
     g.clusters
@@ -1650,7 +1650,7 @@ fn vertex_weights(g: &Generated, mesh: &PatchMesh) -> Vec<Weighted> {
 
 /// The points of each patch triangle's edge vertices, by edge (its end points' bits,
 /// sorted) and patch triangle.
-type EdgePoints = HashMap<[[u32; 3]; 2], HashMap<u32, HashSet<[u32; 3]>>>;
+type EdgePoints = BTreeMap<[[u32; 3]; 2], HashMap<u32, HashSet<[u32; 3]>>>;
 
 fn edge_points(weights: &[Weighted], point: impl Fn(&Weighted) -> Vec3) -> EdgePoints {
     // Zeros of either sign are one point.
@@ -2294,7 +2294,7 @@ const ISOLATED: usize = 16;
 /// rippled plane, and the pattern counts of the first and the last frame. The plane has no
 /// seam: where a seam's sides displace differently, the weld closes it with a wall whose
 /// width follows the pattern beside it, which jumps as counts change.
-fn rate_sweep(steps: u32) -> (f32, [HashSet<[u32; 4]>; 2]) {
+fn rate_sweep(steps: u32) -> (f32, [BTreeSet<[u32; 4]>; 2]) {
     let (eye, target) = (Vec3::new(0.2, 1.4, 0.6), Vec3::new(0.0, 0.0, -3.0));
     let focus = |i: u32| eye + Vec3::Y * (2.0 * i as f32 / steps as f32);
     let mut plane = Plane::build(
@@ -3336,7 +3336,7 @@ fn assert_closed(g: &Generated) -> usize {
             .to_array()
             .map(|x| (x + 0.0).to_bits())
     };
-    let mut directed: HashMap<([u32; 3], [u32; 3]), Vec<f64>> = HashMap::new();
+    let mut directed: BTreeMap<([u32; 3], [u32; 3]), Vec<f64>> = BTreeMap::new();
     let mut triangles = 0;
     for k in &g.clusters {
         for t in &cluster_triangles(k) {
@@ -3415,7 +3415,10 @@ impl CageScene {
                 })
                 .unwrap();
             f.end(&[]).unwrap();
-            assert!(start.elapsed() < Duration::from_secs(60), "mount pending");
+            assert!(
+                start.elapsed() < tests::gpu::load_patience(),
+                "mount pending"
+            );
             std::thread::sleep(Duration::from_millis(1));
         }
         if let LoadState::Failed(e) = scenes.mount_state(mount) {
@@ -3486,8 +3489,26 @@ impl CageScene {
                 seed: 0,
             })
             .unwrap();
+        for x in (0..EXTENT[0]).step_by(8) {
+            f.probe(&view, [x, EXTENT[1] / 2]).unwrap();
+        }
+        let id = f.id();
         self.frame += 1;
         wait(f.end(&[]).unwrap());
+        // A cage's pixels name its entry, wherever the PTLAS holds it.
+        let entry = |id| self.scenes.producer_entry(self.scene, id).unwrap();
+        let entries: Vec<_> = [SMOOTH, RIPPLED]
+            .into_iter()
+            .filter_map(entry)
+            .map(|entry| format!("producer entry {entry},"))
+            .collect();
+        for probe in self.scenes.probes(self.history, id) {
+            let probe = probe.to_string();
+            assert!(
+                !probe.contains("producer entry") || entries.iter().any(|e| probe.contains(e)),
+                "{entries:?}: {probe}"
+            );
+        }
         view
     }
 

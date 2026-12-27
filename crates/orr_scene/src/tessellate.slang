@@ -1154,11 +1154,12 @@ void dice(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
 [numthreads(64, 1, 1)]
 void weld_clear(uint3 id: SV_DispatchThreadID)
 {
+    uint i = grid_thread(id);
     TessGpu* t = root.tess;
-    if (id.x <= t.weld_mask)
+    if (i <= t.weld_mask)
     {
-        t.weld[id.x] = 0;
-        t.weld_owner[id.x] = 0;
+        t.weld[i] = 0;
+        t.weld_owner[i] = 0;
     }
 }
 

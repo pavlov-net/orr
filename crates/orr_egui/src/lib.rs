@@ -20,7 +20,7 @@
 //! as linear color (an sRGB format decodes in the sampler), filtered linearly, clamped and
 //! encoded to sRGB. Custom egui paint callbacks are ignored.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::mem::{offset_of, size_of};
 
 use egui::epaint::{ImageData, Primitive, Vertex};
@@ -132,7 +132,15 @@ impl Painter {
         mut delta: TexturesDelta,
     ) -> Result<(), Error> {
         self.begin(frame_id);
-        let set = std::mem::take(&mut delta.set);
+        // In the order of their ids: the order of a hash map changes from run to run, and the slots
+        // the textures get with it.
+        let set: BTreeMap<_, _> = std::mem::take(&mut delta.set)
+            .into_iter()
+            .filter_map(|(id, deltas)| match id {
+                TextureId::Managed(id) => Some((id, deltas)),
+                TextureId::User(_) => None,
+            })
+            .collect();
         self.to_free
             .extend(delta.free.drain().filter_map(|id| match id {
                 TextureId::Managed(id) => Some(id),
@@ -140,9 +148,6 @@ impl Painter {
             }));
         let mut copied = false;
         for (id, deltas) in set {
-            let TextureId::Managed(id) = id else {
-                continue;
-            };
             for d in &deltas {
                 let ImageData::Color(image) = &d.image;
                 let [w, h] = image.resolution().map(|s| s as u32);

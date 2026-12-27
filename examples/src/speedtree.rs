@@ -6,7 +6,7 @@
 //! from outside in the space they were made in: a file whose tubes, by their volume, wind the other
 //! way is mirrored. The tubes that then still face inward are turned.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::num::ParseFloatError;
 use std::path::Path;
 use std::str::FromStr;
@@ -178,7 +178,7 @@ impl Shape {
             }
             i
         }
-        let mut edges = HashSet::new();
+        let mut edges = BTreeSet::new();
         for t in self.indices.as_chunks::<3>().0 {
             let t = t.map(|i| place[i as usize]);
             for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
