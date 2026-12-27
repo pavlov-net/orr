@@ -185,7 +185,7 @@ fn a_mount_that_runs_out_of_memory_ends_and_leaves_nothing() {
     let mut scenes = Scenes::new(device(), &renderer_desc()).unwrap();
     let _workers = Workers::start(&scenes, 2);
     let mut mount = |takes| {
-        let (state, short) = with_takes(layer, takes, true, true, || {
+        let (failed, short) = with_takes(layer, takes, true, true, || {
             let mount = scenes.mount(PackSource::Memory(Arc::clone(pack())));
             let start = Instant::now();
             // A frame without the memory to submit it leaves its work to the next.
@@ -210,21 +210,23 @@ fn a_mount_that_runs_out_of_memory_ends_and_leaves_nothing() {
             scenes.unmount(mount);
             failed
         });
-        assert!(!state || short, "takes {takes}: a mount with memory failed");
         for _ in 0..8 {
             empty_frame(&mut scenes);
         }
-        short
+        (failed, short)
     };
     // What the pools keep from their first mount on.
     for _ in 0..3 {
-        mount(u32::MAX);
+        assert!(!mount(u32::MAX).0, "a mount with memory failed");
     }
     let before = taken();
     for takes in 0.. {
-        let short = mount(takes);
+        let (failed, short) = mount(takes);
         assert_nothing_left(&before);
         if !short {
+            // A submit that fails part way is an error of the next one, here the next mount's.
+            let failed = failed && mount(u32::MAX).0;
+            assert!(!failed, "takes {takes}: a mount with memory failed");
             break;
         }
     }
