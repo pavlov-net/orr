@@ -195,7 +195,7 @@ public struct NeuralCacheGpu
     float gloss_share;           // of their rays that are traced
     TableRegion* regions;        // TABLE_REGIONS
     // Deviations by which a region's bounces of late must differ from the table before lookups follow
-    // them; 0 to never.
+    // them; 0 to never. Below 0, frames after which all that voxels hold counts half.
     float drift;
     float drift_frames;          // until a bounce counts half among those of late
     uint frame;
