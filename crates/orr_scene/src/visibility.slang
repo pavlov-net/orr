@@ -873,18 +873,11 @@ public PrimaryHit primary_hit<D : IDrawn>(SceneRoot* s, ViewConstants* v, Visibl
         orthonormal_basis(-d, t, w);
         i.geometric_normal = -d;
         i.normal = -d;
-        i.frame_normal = -d;
-        i.tangent = float4(t, 1.0);
-        i.coat_frame_normal = -d;
-        i.coat_tangent = i.tangent;
+        i.set_frame(-d, float4(t, 1.0));
+        point_input(i, s, entry, point, p.point, pl);
         i.object_position = hit.object;
         i.object_normal = unit_direction(mul(transpose(pl.linear), -d));
-        i.object_to_render = pl.linear;
         i.vertex_color = producer_vertex_color(b, point);
-        i.vertex_user = b.vertex_user != nullptr ? uint3(b.vertex_user[point], 0, 0) : uint3(0);
-        i.cluster = vc.cluster;
-        i.primitive = triangle;
-        i.user_tag = s.producers[entry].user_tag;
         hit.origin = s.producers[entry].origin;
     }
     else if (may2(MAY2_SPLATS) && producer && s.batches[entry].splats != nullptr)
@@ -999,6 +992,7 @@ public PrimaryHit primary_hit<D : IDrawn>(SceneRoot* s, ViewConstants* v, Visibl
     // offset and the resolve's normal variance across the quad sees little filter noise.
     i.context.tap = texture_tap(v, uint2(pixel_center) / 2, v.sample_index, v.seed, 0);
     i.uv[0].tap = i.uv[1].tap = i.context.tap;
+    i.context.chance = pick_chance(uint2(pixel_center), v.sample_index, v.seed, 0);
     i.instance = vc.instance;
     i.element = vc.element;
     i.material = side_material(s, material, i);

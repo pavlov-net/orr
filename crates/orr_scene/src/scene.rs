@@ -4196,6 +4196,7 @@ impl<'f> SceneWriter<'f> {
                 0 => d.displacement_reach * cage.shape.stretch,
                 _ => d.displacement_reach * cage.shape.stretch.max(1.0),
             } + cage.shape.deviation,
+            displaced_words: false,
             opacity: Opacity::Sections,
             materials,
             transform: d.transform,
