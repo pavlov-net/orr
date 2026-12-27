@@ -27,13 +27,18 @@ import orr_lighting.world_cache;
 // The code of no direction's normal.
 public static const uint PLACE_NO_NORMAL = 0x80008000;
 
+// The least share of a light a cell takes to reach it.
+public static const float PLACE_SEEN_MIN = 0.05;
+
 public struct PlaceCell
 {
-    // Per slot the light's feedback id plus 1, 0 for none; how many shadow rays found it this
-    // frame; and that count summed over earlier frames, each frame's fading by `keep`.
+    // Per slot the light's feedback id plus 1, 0 for none; how many shadow rays toward it this frame
+    // (low 16 bits), and how many reached it (high 16); and both summed over earlier frames, each
+    // frame's fading by `keep`.
     uint ids[PLACE_LIGHTS];
     uint fed[PLACE_LIGHTS];
     float weights[PLACE_LIGHTS];
+    float tries[PLACE_LIGHTS];
     // Frames since a light was fed.
     uint age;
     // Share of the samples drawn from the cell's lights; 0 for a cell without samples.
@@ -93,8 +98,34 @@ public LightSample* place_samples(LightPlacesGpu* c, WorldCacheGpu* cache, Scene
     return &cell.samples[0];
 }
 
-// Tells the cell of a surface at `p` with normal `n` that light `id` reached it.
-public void place_feed(LightPlacesGpu* c, WorldCacheGpu* cache, SceneRoot* s, float3 p, float3 n, uint id, uint random)
+// The cell of a surface at `p` with normal `n`, or null.
+public PlaceCell* place_cell(LightPlacesGpu* c, WorldCacheGpu* cache, SceneRoot* s, float3 p, float3 n, uint random)
+{
+    uint slot;
+    if (!slot_find(c.checks, c.mask, place_key(c, cache, s, p, n, place_draw(random)), slot))
+        return nullptr;
+    return c.cells + slot;
+}
+
+// How much of light `id` reaches the surfaces of cell `cell` as far as its shadow rays tell: a half
+// for a light they never tried.
+public float place_visibility(PlaceCell* cell, uint id)
+{
+    uint home = pcg(id);
+    for (uint i = 0; i < PLACE_LIGHTS; i++)
+    {
+        uint k = (home + i) % PLACE_LIGHTS;
+        uint held = cell.ids[k];
+        if (held == id + 1)
+            return max((cell.weights[k] + 0.5) / (cell.tries[k] + 1.0), PLACE_SEEN_MIN);
+        if (held == 0)
+            break;
+    }
+    return 0.5;
+}
+
+// Tells the cell of a surface at `p` with normal `n` whether light `id` `reached` it.
+public void place_feed(LightPlacesGpu* c, WorldCacheGpu* cache, SceneRoot* s, float3 p, float3 n, uint id, bool reached, uint random)
 {
     uint slot;
     if (!slot_insert(c.checks, c.mask, place_key(c, cache, s, p, n, place_draw(random)), slot))
@@ -110,7 +141,7 @@ public void place_feed(LightPlacesGpu* c, WorldCacheGpu* cache, SceneRoot* s, fl
             InterlockedCompareExchange(cell.ids[k], 0u, id + 1, held);
         if (held == 0 || held == id + 1)
         {
-            InterlockedAdd(cell.fed[k], 1u);
+            InterlockedAdd(cell.fed[k], reached ? 0x10001u : 1u);
             return;
         }
     }

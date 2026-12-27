@@ -2717,43 +2717,6 @@ impl LightingKernels {
         let written = view.feedback_index;
         view.feedback_index = 1 - written;
         view.feedback[written].tables = scene.light_tables();
-        if local {
-            let root = view.local_roots.write(
-                slot,
-                local::Root {
-                    view: pass.view,
-                    gbuffer: pass.gbuffer,
-                    set: scene.light_set(),
-                    local: view.local.gpu(),
-                    previous: view.feedback[1 - written].sampled,
-                    columns: view.local_tiles[0],
-                    share: local_share,
-                    reset: u32::from(view.history_reset),
-                    frame: pass.sample_index,
-                    seed: pass.seed,
-                    fed_lights: view.feedback[1 - written].tables.lights,
-                    fed_entries: view.feedback[1 - written].tables.entries,
-                    resample: lighting.local_resample,
-                    _pad0: 0,
-                    _pad1: 0,
-                    _pad2: 0,
-                },
-            );
-            let [w, h] = view.local_tiles;
-            list.begin_pass("local light samplers", false);
-            list.dispatch(&self.support.local, root, [w, h, 1]);
-            list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-            list.dispatch(&self.support.refine, root, [w, h, 1]);
-            // The first vertices read the samples of each sampler's mixture ready drawn.
-            list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-            list.dispatch(&self.support.presample, root, [w, h, 1]);
-            list.end_pass();
-            list.barrier(
-                Stages::COMPUTE,
-                Stages::COMPUTE | Stages::RAY,
-                Hazards::empty(),
-            );
-        }
         let cache = match lighting.light_places {
             Some(settings) if !reference && scene.world_cache_root(pass.frame).is_some() => {
                 let cells = 1u32 << settings.cells_log2;
@@ -2812,6 +2775,42 @@ impl LightingKernels {
             }
             _ => scene.world_cache(pass.frame),
         };
+        if local {
+            let root = view.local_roots.write(
+                slot,
+                local::Root {
+                    view: pass.view,
+                    gbuffer: pass.gbuffer,
+                    set: scene.light_set(),
+                    local: view.local.gpu(),
+                    previous: view.feedback[1 - written].sampled,
+                    columns: view.local_tiles[0],
+                    share: local_share,
+                    reset: u32::from(view.history_reset),
+                    frame: pass.sample_index,
+                    seed: pass.seed,
+                    fed_lights: view.feedback[1 - written].tables.lights,
+                    fed_entries: view.feedback[1 - written].tables.entries,
+                    resample: lighting.local_resample,
+                    _pad0: 0,
+                    cache,
+                },
+            );
+            let [w, h] = view.local_tiles;
+            list.begin_pass("local light samplers", false);
+            list.dispatch(&self.support.local, root, [w, h, 1]);
+            list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+            list.dispatch(&self.support.refine, root, [w, h, 1]);
+            // The first vertices read the samples of each sampler's mixture ready drawn.
+            list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+            list.dispatch(&self.support.presample, root, [w, h, 1]);
+            list.end_pass();
+            list.barrier(
+                Stages::COMPUTE,
+                Stages::COMPUTE | Stages::RAY,
+                Hazards::empty(),
+            );
+        }
         if pass.dof_background.is_none() {
             view.dof = None;
         } else if view.dof.is_none() {

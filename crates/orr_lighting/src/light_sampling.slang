@@ -1406,7 +1406,7 @@ LightSample local_sample<S : ISurfaces>(LightSetGpu* set, LocalLights* local, ui
 // density there (`light_selection`): the sampler's by `pick`, `bits` and `u` where `choice` in
 // [0, 1) falls in its share, else sample `index` of the light tiles, or none where the set has
 // no tiles.
-LightSample mixture_sample<S : ISurfaces>(LightSetGpu* set, LocalLights* local, float choice, uint index, uint pick, uint2 bits, float4 u)
+public LightSample mixture_sample<S : ISurfaces>(LightSetGpu* set, LocalLights* local, float choice, uint index, uint pick, uint2 bits, float4 u)
 {
     bool drawn = local != nullptr && choice < local.share && local.count > 0;
     LightSample s = LightSample();
@@ -1503,14 +1503,14 @@ public struct ResampledDraw
     }
 
     // Offers `s`, drawn `drawn` times as often as its density says, by the uniform `keep`; `point`
-    // draws its point.
+    // draws its point, and `seen` is how much of its light is thought to arrive, above 0.
     [mutating]
-    public void add(LightSetGpu* set, DrawSurface at, LightSample s, float drawn, float2 point, float keep)
+    public void add(LightSetGpu* set, DrawSurface at, LightSample s, float drawn, float2 point, float keep, float seen)
     {
         ResolvedLightSample c = resolve_light_sample(set, s, at.position, point);
         if (!(c.pdf > 0.0))
             return;
-        float target = at.target(s, c);
+        float target = seen * at.target(s, c);
         float density = c.pdf * drawn;
         float w = target / density;
         if (!(w > 0.0) || !isfinite(w))
@@ -1533,24 +1533,6 @@ public struct ResampledDraw
             s.bits = (s.bits & 0xffff) | ratio_bits(kept_target * float(count) / (sum * kept_density));
         return s;
     }
-}
-
-// Experiment: `local_draw`, resampled from `count` draws for surface `g` of the sampler's tile.
-public LightSample resampled_draw<S : ISurfaces>(LightSetGpu* set, LocalLights* local, GSurface g, float3 eye, uint count, inout Sampler rng)
-{
-    DrawSurface at = draw_surface(g, eye);
-    ResampledDraw r = ResampledDraw.none();
-    for (uint m = 0; m < count; m++)
-    {
-        float choice = (float(m) + rng.next()) / float(count);
-        uint pick = rng.next_bits();
-        uint2 bits = uint2(rng.next_bits(), rng.next_bits());
-        float4 u = rng.next4();
-        float2 point = rng.next2();
-        LightSample s = mixture_sample<S>(set, local, choice, mulhi(pick, TILE_COUNT * TILE_SIZE), pick, bits, u);
-        r.add(set, at, s, 1.0, point, rng.next());
-    }
-    return r.finish(count);
 }
 
 public ResolvedLightSample no_candidate()
