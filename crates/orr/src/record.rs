@@ -750,6 +750,7 @@ pub(crate) fn settings<'a>(
             Some("performance") => output.reconstruction = upscale(UpscaleMode::Performance),
             Some("ultra") => output.reconstruction = upscale(UpscaleMode::UltraPerformance),
             Some(v) => panic!("rr={v}"),
+            None => output.reconstruction = Reconstruction::Off,
         }
     }
     (view, lit, output)
