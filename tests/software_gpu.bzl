@@ -26,9 +26,8 @@ def software_gpu_test(name, test, args, **kwargs):
             # LLVM's code for AVX-512 is wrong in large kernels.
             "GALLIUM_OVERRIDE_CPU_CAPS": "avx",
             # Rays that hit apart would share the texture level of the coarsest of four, and slanted
-            # footprints read coarser levels than on a GPU. Most of a test's time goes to compiling its
-            # kernels, so they are not optimized.
-            "GALLIVM_PERF": "no_quad_lod,no_lod_ellipse,nopt",
+            # footprints read coarser levels than on a GPU.
+            "GALLIVM_PERF": "no_quad_lod,no_lod_ellipse",
             "LD_LIBRARY_PATH": _VULKAN,
             # Four threads at a time: a path pipeline takes half the memory it does with eight.
             "LP_NATIVE_VECTOR_WIDTH": "128",
