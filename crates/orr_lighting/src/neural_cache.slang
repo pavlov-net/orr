@@ -153,6 +153,12 @@ public bool neural_answers(WorldCacheGpu* cache, bool update, bool broad, float 
     return broad ? (mode & NEURAL_BROAD) != 0 : (mode & NEURAL_NARROW) != 0 && roughness >= c.smoothest;
 }
 
+// Whether the network only fills in for the world cache's cells.
+public bool neural_fills(NeuralCacheGpu* c)
+{
+    return (c.mode & NEURAL_FILL) != 0;
+}
+
 public float neural_specular_share(float3 specular, float3 all)
 {
     return saturate(luminance_rec2020(specular) / max(luminance_rec2020(all), 1e-6));
