@@ -11,7 +11,7 @@ for a in ("bin", "out", "refs", "ffmpeg"):
 p.add_argument("--codec", default="-c:v h264_nvenc -preset p5 -rc constqp -qp 14 -bf 0")
 p.add_argument("--wrap", default="", help="command that the program and its arguments follow")
 p.add_argument("--jobs", default="", help="only these, by the start of their names")
-p.add_argument("--rows", default="", help="only these settings")
+p.add_argument("--rows", default="", help="these settings instead of the job's own; ready: what may go into main")
 p.add_argument("--extra", default="rr=1", help="keys added to every setting")
 p.add_argument("--extent", default="1920x1080")
 p.add_argument("--ref-frames", type=int, default=0)
@@ -63,6 +63,8 @@ S = {
 EACH = "main sparse bright final hint finalhint all allhint table tablehint photons search depth"
 SHORT = "main final hint finalhint all allhint table tablehint"
 HARD = "main hint range share final finalhint finalshare all allhint allshare main0 hint0 share0"
+# What may go into main, and what stands beside it.
+READY = "main hint share final finalshare all allshare"
 MOVE = "main photons sparse search bright final hint finalhint all allhint table"
 
 LAKE = ["--script", "lakeside", "--script-frames", "100000000", "--ev100", "9"]
@@ -99,7 +101,7 @@ for name, (program, args, env, script, rows, frames) in JOBS.items():
         args = ["--assets", a.sponza]
     if program != "bench":
         args = ["--frames", "100000000", *args]
-    rows = [r for r in rows.split() if not a.rows or r in a.rows.split(",")]
+    rows = {"ready": READY}.get(a.rows, a.rows.replace(",", " ")).split() if a.rows else rows.split()
     out = os.path.abspath(os.path.join(a.out, name))
     os.makedirs(a.refs, exist_ok=True)
     kind, what = script.split(":", 1)
