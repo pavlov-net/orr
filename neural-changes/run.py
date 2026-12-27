@@ -39,6 +39,10 @@ S = {
     # Fixes for the light cache's own delay.
     "hint": "hint=60",
     "ramp": "hint=16,hint_grow=50",
+    # Without the denoiser.
+    "main0": "rr=0",
+    "hint0": "hint=60,rr=0",
+    "ramp0": "hint=16,hint_grow=50,rr=0",
     "snap": "snap=35,changed=4",
     "changed": "changed=4",
     "allhint": PATHS + "," + FORGETS + ",hint=60",
@@ -54,7 +58,7 @@ MOVE = "main photons sparse search bright forgets ramp all allramp table"
 LAKE = ["--script", "lakeside", "--script-frames", "100000000", "--ev100", "9"]
 # name: program, arguments, environment, script, rows, frames of a reference
 JOBS = {
-    "town-step": ("many-lights", [], {}, "step:lamps", EACH, 2048),
+    "town-step": ("many-lights", [], {}, "step:lamps", EACH + " main0 hint0 ramp0", 2048),
     "glass-step": ("dielectrics", [], {}, "step:sun", EACH, 2048),
     "sponza-step": ("sponza", [], {}, "step:sun", EACH, 2048),
     "town-moves": ("many-lights", [], {}, "move:objects", MOVE, 1024),
@@ -99,7 +103,7 @@ for name, (program, args, env, script, rows, frames) in JOBS.items():
     most = max(1, -(-len(rows) // -(-len(rows) // 7)))
     # The references in a run of their own, so that neither run is too long.
     runs = [("refs", ["still:" + a.extra])]
-    runs += [(f"rows{k // most}", [f"{r}:{(S[r] + extra).strip(',')}" for r in rows[k : k + most]]) for k in range(0, len(rows), most)]
+    runs += [(f"rows{k // most}", [f"{r}:{(S[r] + (extra if 'rr=' not in S[r] else '')).strip(',')}" for r in rows[k : k + most]]) for k in range(0, len(rows), most)]
     for part, settings in runs:
         if part == "refs" and all(os.path.exists(env["ORR_REC_REF"] + f".{k}") for k in ((0, 1) if not script.startswith("move") else (60, 61, 120, 121, 180, 181))):
             continue

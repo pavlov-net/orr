@@ -124,7 +124,10 @@ impl Script {
         let keys = std::env::var("ORR_REC_KEYS");
         let keys = keys.as_deref().unwrap_or("60,61,120,121,180,181");
         let keys = match kind {
-            Kind::Move => keys.split(',').map(|k| k.parse().expect("frames")).collect(),
+            Kind::Move => keys
+                .split(',')
+                .map(|k| k.parse().expect("frames"))
+                .collect(),
             _ => vec![0, 1],
         };
         Some(Self {
@@ -427,7 +430,14 @@ impl Judge {
             .into_iter()
             .map(|(f, v)| format!("\"{f}\":{:.4}", v.join().expect("FLIP")))
             .collect();
-        let names = ["bias", "error", "error_median", "error_p95", "flicker", "jump"];
+        let names = [
+            "bias",
+            "error",
+            "error_median",
+            "error_p95",
+            "flicker",
+            "jump",
+        ];
         let mut out = format!(",\"extent\":{:?}", self.size);
         for (name, row) in names.iter().zip(&rows) {
             let row: Vec<String> = row

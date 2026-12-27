@@ -8,8 +8,8 @@ use orr::math::{Affine3, DVec3, Vec3};
 use orr::pack::material::Material;
 use orr::pack::{AssetId, Target};
 use orr::scene::{
-    DirectionalLight, DiscProfile, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Light, LightId,
-    PackSource, SceneDesc, SceneId, Shaping, TransformGroupDesc,
+    DirectionalLight, DiscProfile, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Light,
+    LightId, PackSource, SceneDesc, SceneId, Shaping, TransformGroupDesc,
 };
 use orr::{FrameDesc, Renderer};
 use orr_cook::{ArchiveSpec, AssetSpec, Manifest, MeshSettings, Source};
