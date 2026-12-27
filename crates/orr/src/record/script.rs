@@ -10,7 +10,8 @@
 //! Light adds up, so two references, of the lights as they are and at their least, give the truth
 //! of every frame of the first four. `move` has references at the frames of `ORR_REC_KEYS`, a list
 //! with commas, and only those are judged. References are kept as `ORR_REC_REF` with their number
-//! appended. With `ORR_REC_VIDEO`, the path of an ffmpeg, every setting's frames become a video,
+//! appended. Every setting leaves a file `.blocks` too, the luminance of each of its frames over
+//! blocks as 32-bit floats, to tell how far one setting's frames lag behind another's. With `ORR_REC_VIDEO`, the path of an ffmpeg, every setting's frames become a video,
 //! encoded as `ORR_REC_CODEC` says.
 
 use std::collections::BTreeMap;
@@ -365,6 +366,7 @@ impl Judge {
             .ffmpeg
             .as_ref()
             .map(|f| encoder(f, self.size, &self.file));
+        let mut light = Vec::new();
         let mut rows: [Vec<Option<f64>>; 6] = Default::default();
         let mut before: Option<Vec<f64>> = None;
         let mut flips = Vec::new();
@@ -377,10 +379,11 @@ impl Judge {
             let mix = &self.mixes[frame as usize];
             let mut row = [None; 6];
             let mut now = None;
+            let seen = blocks(self.size, |i| {
+                luminance([pixels[i][0], pixels[i][1], pixels[i][2]])
+            });
+            light.extend(seen.iter().flat_map(|v| (*v as f32).to_le_bytes()));
             if !mix.is_empty() {
-                let seen = blocks(self.size, |i| {
-                    luminance([pixels[i][0], pixels[i][1], pixels[i][2]])
-                });
                 let n = seen.len() as f64;
                 let truth: Vec<f64> = (0..seen.len())
                     .map(|i| mix.iter().map(|(k, w)| w * self.truths[k].blocks[i]).sum())
@@ -422,6 +425,7 @@ impl Judge {
                 flips.push((frame, flip));
             }
         }
+        std::fs::write(self.file.with_extension("blocks"), light).expect("the blocks");
         if let Some(mut v) = video {
             drop(v.stdin.take());
             v.wait().expect("the video");
