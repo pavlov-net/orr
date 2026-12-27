@@ -136,7 +136,9 @@ fn compare(a: &[[f32; 4]], b: &[[f32; 4]]) -> [f64; 5] {
 fn networks_for_lookups() {
     let d = device();
     log::info!("{}", d.caps().device_name);
-    let how = if d.caps().cooperative_vector.is_empty() {
+    let how = if cfg!(target_vendor = "apple") {
+        "matrix unit from 32 wide"
+    } else if d.caps().cooperative_vector.is_empty() {
         "plain"
     } else {
         "cooperative vectors"
