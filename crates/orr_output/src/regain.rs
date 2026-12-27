@@ -20,8 +20,9 @@ use crate::shaders::regain;
 /// and the frames of light that a tile compares its own with to see a change, 0 for all it remembers;
 /// and whether the cheap version runs, which works on blocks of pixels;
 /// and the noise of a block, in percent of its light, from which it gets its whole factor, 0 for all
-/// blocks (needs blocks).
-pub static REGAIN_TRIAL: [AtomicU32; 12] = [
+/// blocks (needs blocks);
+/// and whether tiles remember in two steps of that many frames each (needs blended tiles).
+pub static REGAIN_TRIAL: [AtomicU32; 13] = [
     AtomicU32::new(0),
     AtomicU32::new(16),
     AtomicU32::new(4),
@@ -34,10 +35,11 @@ pub static REGAIN_TRIAL: [AtomicU32; 12] = [
     AtomicU32::new(0),
     AtomicU32::new(0),
     AtomicU32::new(0),
+    AtomicU32::new(0),
 ];
 
 /// What a tile holds (`SLOTS` in `regain.slang`).
-const SLOTS: u64 = 9;
+const SLOTS: u64 = 17;
 
 /// What one frame's pass reads and writes.
 pub struct RegainPass {
@@ -124,7 +126,9 @@ impl Regain {
             level,
             fast,
             clean,
-        ] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map(|k| REGAIN_TRIAL[k].load(Ordering::Relaxed));
+            twice,
+        ] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+            .map(|k| REGAIN_TRIAL[k].load(Ordering::Relaxed));
         if frames == 0 {
             // What a later frame would find is old.
             self.tiles = None;
@@ -195,7 +199,7 @@ impl Regain {
             blocks: means.gpu(),
             gains: soft.gpu(),
             clean: clean as f32 / 100.0,
-            _pad0: 0,
+            twice,
             _pad1: 0,
             _pad2: 0,
             level_frames: if level == 0 { frames } else { level } as f32,

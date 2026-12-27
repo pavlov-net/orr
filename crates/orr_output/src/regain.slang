@@ -38,7 +38,7 @@ struct Root
                                // log2 of the traced, and how many pixels count
     float* gains;              // per block: what its pixels are multiplied by
     float clean;               // the noise of a block, as a share of its light, from which it gets its whole factor; 0 for every block
-    uint _pad0;
+    uint twice;                // whether a tile remembers in two steps of `frames` each
     uint _pad1;
     uint _pad2;
 }
@@ -51,8 +51,9 @@ static const float DARK = 0.005;
 static const uint RANGES = 8;
 static const float LEAST = -10.0;
 
-// What a tile holds: the ranges, then its level of light.
-static const uint SLOTS = RANGES + 1;
+// What a tile holds: the ranges, then its level of light, then the ranges of the second step.
+static const uint SLOTS = 2 * RANGES + 1;
+static const uint SECOND = RANGES + 1;
 
 float2 tile_at(float2* tiles, int2 at, uint range)
 {
@@ -239,13 +240,22 @@ void remember(uint3 id: SV_DispatchThreadID)
         float change = root.change > 0.0 ? abs(darker) : darker;
         keep *= saturate(2.0 - change / abs(root.change));
     }
-    for (uint k = 0; k < SLOTS; k++)
+    uint slot = (id.y * root.columns + id.x) * SLOTS;
+    for (uint k = 0; k < SECOND; k++)
     {
         float2 old = held ? tiles_at(root.before, at, k) : float2(0.0);
         // Every step of a moving camera blurs what the tiles hold, so that a long memory of the light
         // differs from this frame's at every edge between dark and bright.
         float kept = k == RANGES ? min(keep, 1.0 - 1.0 / max(root.level_frames, 1.0)) : keep;
-        root.after[(id.y * root.columns + id.x) * SLOTS + k] = tile_at(root.fresh, int2(id.xy), k) + kept * old;
+        float2 sum = root.fresh[slot + k] + kept * old;
+        root.after[slot + k] = sum;
+        if (root.twice != 0 && k < RANGES)
+        {
+            // One step passes a share of each frame's chance on at once. The second takes the first's sums, so that a
+            // frame's weight grows and then falls. Its weights add up to twice `frames`, one step's of that length.
+            float2 older = held ? tiles_at(root.before, at, SECOND + k) : float2(0.0);
+            root.after[slot + SECOND + k] = 2.0 / root.frames * sum + keep * older;
+        }
     }
 }
 
@@ -262,7 +272,7 @@ void smooth(uint3 id: SV_DispatchThreadID)
         for (int y = -1; y <= 1; y++)
         {
             for (int x = -1; x <= 1; x++)
-                sum += tile_at(root.after, int2(id.xy) + int2(x, y), k) * float((2 - abs(x)) * (2 - abs(y))) / 16.0;
+                sum += tile_at(root.after, int2(id.xy) + int2(x, y), k + (root.twice != 0 ? SECOND : 0)) * float((2 - abs(x)) * (2 - abs(y))) / 16.0;
         }
         root.shown[(id.y * root.columns + id.x) * SLOTS + k] = sum;
     }
