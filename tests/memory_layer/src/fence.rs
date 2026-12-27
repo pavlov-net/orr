@@ -288,7 +288,8 @@ unsafe extern "system" fn allocate(
 }
 
 /// Fills new memory, which this driver hands out zeroed and others don't, with [`FILL`] for the
-/// images and the buffers without pages of their own in it.
+/// images and the buffers without pages of their own in it. Only its start: the driver takes
+/// memory from the system as it is written, and the larger blocks are rarely used to their end.
 ///
 /// # Safety
 ///
@@ -301,7 +302,8 @@ unsafe fn litter(device: vk::Device, memory: vk::DeviceMemory, size: vk::DeviceS
         let mut at = ptr::null_mut();
         let flags = vk::MemoryMapFlags::empty();
         if map(device, memory, 0, size, flags, &raw mut at) == vk::Result::SUCCESS {
-            at.cast::<u8>().write_bytes(FILL, size as usize);
+            at.cast::<u8>()
+                .write_bytes(FILL, size.min(64 << 20) as usize);
             unmap(device, memory);
         }
     }
