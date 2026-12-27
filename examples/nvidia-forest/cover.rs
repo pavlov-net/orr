@@ -126,12 +126,6 @@ pub(crate) struct Cover {
     cells: Vec<[u8; 4]>,
 }
 
-/// Runs `row` for every row of `out`, `width` values wide, on all threads.
-pub(crate) fn rows<T: Send>(out: &mut [T], width: usize, row: impl Fn(usize, &mut [T]) + Sync) {
-    let all = out.par_chunks_mut(width).enumerate();
-    all.for_each(|(i, r)| row(i, r));
-}
-
 /// Calls `row` with every row of the 16-bit PNG `path`, in order, as big-endian bytes.
 fn png_rows(path: &Path, channels: usize, mut row: impl FnMut(usize, &[u8])) {
     let fail = |e: &dyn std::fmt::Display| -> ! { panic!("{}: {e}", path.display()) };
@@ -175,7 +169,7 @@ pub(crate) fn heights(config: &Config) -> Vec<f32> {
     let low = raw.iter().copied().fold(f32::INFINITY, f32::min);
     raw.iter_mut().for_each(|h| *h -= low);
     let mut out = vec![0.0; raw.len()];
-    rows(&mut out, MAPS, |y, row| {
+    out.par_chunks_mut(MAPS).enumerate().for_each(|(y, row)| {
         for (x, h) in row.iter_mut().enumerate() {
             let mut near = [0.0; 25];
             for (i, n) in near.iter_mut().enumerate() {
@@ -204,7 +198,7 @@ fn rockify(kinds: &mut [u8], heights: &[f32], texel: f64) {
             .map(|(x, y, diagonal)| (y as usize * MAPS + x as usize, diagonal))
     };
     let read = &*kinds;
-    rows(&mut rock, MAPS, |y, row| {
+    rock.par_chunks_mut(MAPS).enumerate().for_each(|(y, row)| {
         for (x, rock) in row.iter_mut().enumerate() {
             let i = y * MAPS + x;
             *rock = match Kind::of(read[i]) {

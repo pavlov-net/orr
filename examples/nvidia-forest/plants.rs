@@ -289,11 +289,10 @@ fn model_name(file: &Path) -> String {
 }
 
 /// The OpenPBR material of `m`, whose maps lie in `dir`, with the textures it binds, named by their
-/// paths among the pack's plants. Its third map
-/// holds occlusion, roughness and, on leaves, how much light they let through; on bark the last is
-/// metalness, which no bark has beyond the noise of its JPEGs and which would have orr look for
-/// caustics off every tree. Leaves are as rough as the configuration says.
-/// The pack ships no opacity maps, as its leaves are cut out as geometry.
+/// paths among the pack's plants. Its third map holds occlusion, roughness and, on leaves, how much
+/// light they let through; on bark the last is metalness, which no bark has beyond the noise of its
+/// JPEGs and which would have orr look for caustics off every tree. Leaves are as rough as the
+/// configuration says. The pack ships no opacity maps, as its leaves are cut out as geometry.
 fn material(
     m: &TreeMaterial,
     dir: &Path,

@@ -29,8 +29,7 @@ public struct Site : ISite
     static Cover cover(uint64_t data, float2 xz)
     {
         ForestLand* land = (ForestLand*)data;
-        GroundGpu* g = (GroundGpu*)land.ground;
-        return ground_grass(g, xz + float2(land.origin_x - g.origin_x, land.origin_z - g.origin_z), 0.0);
+        return ground_grass((GroundGpu*)land.ground, int2(land.origin_x, land.origin_z), xz, 0.0);
     }
 
     // Many cells hold both bare and grown ones more often than not, so a wide square is not looked at.

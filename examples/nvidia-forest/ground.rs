@@ -30,9 +30,10 @@ use orr_terrain::ground::{
     self, Beds, FrameInput, GroundDesc, GroundSettings, HeightGrid, HeightMap, Kernels, Layer,
     Pipelines, Relief,
 };
+use rayon::prelude::*;
 
 use crate::config::Config;
-use crate::cover::{Cover, SIDE, rows};
+use crate::cover::{Cover, SIDE};
 
 /// The scene's producer the ground is.
 const GROUND: ProducerId = ProducerId(0);
@@ -293,7 +294,7 @@ fn colors(path: &Path) -> Vec<[u8; 4]> {
     assert_eq!(width, step * SIDE, "{}", path.display());
     let texels = image.as_raw().as_chunks::<3>().0;
     let mut out = vec![[0; 4]; SIDE * SIDE];
-    rows(&mut out, SIDE, |z, row| {
+    out.par_chunks_mut(SIDE).enumerate().for_each(|(z, row)| {
         for (x, out) in row.iter_mut().enumerate() {
             for c in 0..3 {
                 let near = (0..step * step)
@@ -383,13 +384,16 @@ impl Ground {
         let side = map.len().isqrt();
         let step = side / SIDE;
         let mut heights = vec![0.0; SIDE * SIDE];
-        rows(&mut heights, SIDE, |z, row| {
-            for (x, h) in row.iter_mut().enumerate() {
-                let texels = (0..step * step)
-                    .map(|i| map[(z * step + i / step) * side + x * step + i % step]);
-                *h = texels.sum::<f32>() / (step * step) as f32;
-            }
-        });
+        heights
+            .par_chunks_mut(SIDE)
+            .enumerate()
+            .for_each(|(z, row)| {
+                for (x, h) in row.iter_mut().enumerate() {
+                    let texels = (0..step * step)
+                        .map(|i| map[(z * step + i / step) * side + x * step + i % step]);
+                    *h = texels.sum::<f32>() / (step * step) as f32;
+                }
+            });
         Self {
             grid: Self::grid(size),
             heights,

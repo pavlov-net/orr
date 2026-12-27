@@ -383,7 +383,10 @@ impl SpeedTree {
         // The branches tell, and the leaves of a plant that has none.
         let volume = |shapes: &[Pieces]| shapes.iter().flat_map(|p| &p.volumes).sum::<f64>();
         let volume = [&branches, &meshes].map(|s| volume(s));
-        let mirrored = volume.into_iter().find(|v| *v != 0.0).unwrap_or(0.0) < 0.0;
+        let mirrored = volume
+            .into_iter()
+            .find(|v| *v != 0.0)
+            .is_some_and(|v| v < 0.0);
         let side = if mirrored { 1.0 } else { -1.0 };
         let turn = |p: Vec3| Vec3::new(p.x, p.z, side * p.y);
         let shapes = (self.branches.iter_mut().map(|b| &mut b.shape))
