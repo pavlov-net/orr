@@ -1771,6 +1771,9 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             float survive = kept <= 100 ? float(kept) / 100.0 : bounce_share(light_places(r.cache), pixel);
             if (kept < 100 && neural_bounces(r.cache))
                 survive = max(survive, neural_least_share(r.cache, r.scene, g.position, lit_normal, draws));
+            // A path that fills the world cache for its block goes on.
+            if (sparse_paths(r) && walks_for_block(r) && neural_bounces(r.cache))
+                survive = 1.0;
             goes = pcg_float(asuint(u_roulette)) < survive;
             // Where the network learns this light, it answers for the paths that end, and the light
             // is the two's blend; elsewhere those that go on stand for them.
@@ -1789,7 +1792,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             if (learns && neural_bounces(r.cache))
             {
                 float share = max(float(traced - 1) * 0.25, neural_least_share(r.cache, r.scene, g.position, lit_normal, draws));
-                goes = pcg_float(asuint(u_roulette)) < share;
+                goes = pcg_float(asuint(u_roulette)) < share || (sparse_paths(r) && walks_for_block(r));
                 asks = !goes;
             }
         }
