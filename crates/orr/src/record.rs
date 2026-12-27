@@ -161,13 +161,13 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
                 l.light_places = (int() > 0).then(|| orr_lighting::LightPlaces {
                     share: int(),
                     ..l.light_places.unwrap_or_default()
-                })
+                });
             }
             "placepick" => {
                 l.light_places = Some(orr_lighting::LightPlaces {
                     resample: int(),
                     ..l.light_places.unwrap_or_default()
-                })
+                });
             }
             // Percent of the scene's own.
             "cell_photons" => caustics[0] = int(),
@@ -579,12 +579,10 @@ pub(crate) fn settings<'a>(
             .shoots()
             .then_some(ScreenshotRequest::SceneReferred { rec709: true });
         match r.variant().get("rr") {
-            Some("0") => output.reconstruction = Reconstruction::Off,
+            Some("0") | None => output.reconstruction = Reconstruction::Off,
             Some("dlaa") => output.reconstruction = Reconstruction::Dlaa,
             Some("1") => output.reconstruction = Reconstruction::default(),
             Some(v) => panic!("rr={v}"),
-            None if r.variant().reference() => output.reconstruction = Reconstruction::Off,
-            None => {}
         }
     }
     (view, lit, output)
