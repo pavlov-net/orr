@@ -16,12 +16,14 @@ use crate::shaders::regain;
 /// around them; and the change of light after which a tile forgets, in hundredths of a stop;
 /// the most a traced pixel counts, in times the light around it; and the most one frame's ratio
 /// counts, in percent, 0 for no limit; and the pixels per side over which the luminance is averaged
-/// that chooses a pixel's range, 4 or 8, or 0 for its own.
-pub static REGAIN_TRIAL: [AtomicU32; 9] = [
+/// that chooses a pixel's range, 4 or 8, or 0 for its own;
+/// and the frames of light that a tile compares its own with to see a change, 0 for all it remembers.
+pub static REGAIN_TRIAL: [AtomicU32; 10] = [
     AtomicU32::new(0),
     AtomicU32::new(16),
     AtomicU32::new(4),
     AtomicU32::new(200),
+    AtomicU32::new(0),
     AtomicU32::new(0),
     AtomicU32::new(0),
     AtomicU32::new(0),
@@ -91,8 +93,18 @@ impl Regain {
 
     /// Records the pass, unless [`REGAIN_TRIAL`] leaves it out.
     pub fn record(&mut self, list: &mut CommandList<'_>, pass: &RegainPass) -> Result<()> {
-        let [frames, tile, prior, most, wide, change, pixel, frame, block] =
-            [0, 1, 2, 3, 4, 5, 6, 7, 8].map(|k| REGAIN_TRIAL[k].load(Ordering::Relaxed));
+        let [
+            frames,
+            tile,
+            prior,
+            most,
+            wide,
+            change,
+            pixel,
+            frame,
+            block,
+            level,
+        ] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(|k| REGAIN_TRIAL[k].load(Ordering::Relaxed));
         if frames == 0 {
             // What a later frame would find is old.
             self.tiles = None;
@@ -157,7 +169,7 @@ impl Regain {
             transparency: pass.transparency.unwrap_or(TextureIndex::NONE),
             fresh: tiles[3].gpu(),
             soft: soft.gpu(),
-            _pad0: 0,
+            level_frames: if level == 0 { frames } else { level } as f32,
             reset: u32::from(reset),
         };
         let root = self.roots.gpu().offset(slot);
