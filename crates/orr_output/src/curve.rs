@@ -10,9 +10,15 @@ use orr_gpu::{
 use crate::Result;
 use crate::shaders::curve;
 
-/// What the light of a tile with no fine geometry is divided by while the denoiser reads it; 0 or 1
-/// for no pass.
-pub static CURVE_TRIAL: AtomicU32 = AtomicU32::new(0);
+/// What the light of a tile with no fine geometry is divided by while the denoiser reads it, 0 or 1
+/// for no pass; frames a tile takes to follow a new factor; frames of the denoiser's history; and
+/// hundredths of a pixel a frame from which a pixel counts as fine geometry, 0 for never.
+pub static CURVE_TRIAL: [AtomicU32; 4] = [
+    AtomicU32::new(0),
+    AtomicU32::new(1),
+    AtomicU32::new(1),
+    AtomicU32::new(0),
+];
 
 /// Pixels per side of a tile (`TILE` in `curve.slang`).
 const TILE: u32 = 16;
@@ -21,6 +27,8 @@ const TILE: u32 = 16;
 pub struct CurvePass {
     /// The denoiser's world-space normals, sampled.
     pub normals: TextureIndex,
+    /// Its motion, sampled.
+    pub motion: TextureIndex,
     /// The radiance the denoiser reads.
     pub traced: StorageImageIndex,
     /// What it writes.
@@ -29,6 +37,8 @@ pub struct CurvePass {
     pub render: [u32; 2],
     /// The denoised image's size.
     pub output: [u32; 2],
+    /// Whether the denoiser starts anew.
+    pub reset: bool,
 }
 
 /// The passes around one view's denoiser.
@@ -40,8 +50,9 @@ pub struct Curve {
     roots: Allocation<curve::Root>,
     slots: u64,
     frame: u64,
-    /// The tiles' detail and factors, and how many there are across and down.
-    tiles: Option<(Allocation<f32>, Allocation<f32>, [u32; 2])>,
+    /// The tiles' detail, their factors in this frame and the last, and how many tiles there are
+    /// across and down.
+    tiles: Option<(Allocation<f32>, [Allocation<[f32; 2]>; 2], [u32; 2])>,
     /// Whether [`Self::before`] scaled this frame's radiance.
     scaled: bool,
 }
@@ -72,40 +83,53 @@ impl Curve {
 
     /// Records what comes before the denoiser, unless [`CURVE_TRIAL`] leaves it out.
     pub fn before(&mut self, list: &mut CommandList<'_>, pass: &CurvePass) -> Result<()> {
-        let most = CURVE_TRIAL.load(Ordering::Relaxed);
+        let [most, follow, held, fast] = CURVE_TRIAL.each_ref().map(|t| t.load(Ordering::Relaxed));
+        let ran = self.scaled;
         self.scaled = most > 1;
         if !self.scaled {
             return Ok(());
         }
         let grid = pass.render.map(|e| e.div_ceil(TILE));
-        if self.tiles.as_ref().is_none_or(|(_, _, g)| *g != grid) {
+        let fresh = self.tiles.as_ref().is_none_or(|(_, _, g)| *g != grid);
+        if fresh {
             let count = u64::from(grid[0]) * u64::from(grid[1]);
-            let make = || {
-                self.device
-                    .gpu_malloc(MemoryKind::DeviceLocal, count, "curve tiles")
-            };
-            self.tiles = Some((make()?, make()?, grid));
+            let device = &self.device;
+            let factors = || device.gpu_malloc(MemoryKind::DeviceLocal, count, "curve factors");
+            let detail = device.gpu_malloc(MemoryKind::DeviceLocal, count, "curve detail")?;
+            self.tiles = Some((detail, [factors()?, factors()?], grid));
         }
         let (detail, factors, _) = self.tiles.as_ref().expect("made above");
         self.frame += 1;
         let first = self.frame % self.slots * ROOTS;
-        let root = |image, size: [u32; 2], sign| curve::Root {
+        let turn = (self.frame % 2) as usize;
+        let root = |image, size: [u32; 2], step| curve::Root {
             detail: detail.gpu(),
-            factors: factors.gpu(),
+            factors: factors[turn].gpu().cast(),
+            last: factors[1 - turn].gpu().cast(),
             sizes: [size[0], size[1], pass.render[0], pass.render[1]],
             columns: grid[0],
             rows: grid[1],
             normals: pass.normals,
             image,
             least: -(most as f32).log2(),
-            sign,
+            step,
+            motion: pass.motion,
+            reset: u32::from(pass.reset || fresh || !ran),
+            follow: 1.0 / follow.max(1) as f32,
+            held: 1.0 / held.max(1) as f32,
+            fast: if fast == 0 {
+                f32::INFINITY
+            } else {
+                fast as f32 / 100.0
+            },
             _pad0: 0,
             _pad1: 0,
+            _pad2: 0,
         };
         let roots = [
-            root(pass.traced, pass.render, 1.0),
-            root(pass.traced, pass.render, -1.0),
-            root(pass.denoised, pass.output, -1.0),
+            root(pass.traced, pass.render, 0),
+            root(pass.traced, pass.render, 1),
+            root(pass.denoised, pass.output, 2),
         ];
         let at = first as usize;
         self.roots.as_mut_slice().expect("curve roots")[at..at + ROOTS as usize]

@@ -2179,10 +2179,12 @@ impl<'a> Frame<'a> {
                 let curve_pass =
                     (overlay.is_none() && blurred.is_none()).then(|| orr_output::CurvePass {
                         normals: paths.normal_roughness_index(),
+                        motion: paths.motion_index(),
                         traced: paths.radiance_storage(),
                         denoised: target.storage(0),
                         render,
                         output: extent,
+                        reset: anew,
                     });
                 if let Some(pass) = &curve_pass {
                     curve.before(list, pass)?;
