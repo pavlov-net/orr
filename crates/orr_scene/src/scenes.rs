@@ -195,7 +195,9 @@ pub struct Budgets {
     /// Micromaps one loading-queue submit builds, at most.
     pub micromap_pages: u32,
     /// Per-frame PTLAS work beyond mandatory work, in rebuilt instances: the full instance
-    /// count of every partition a change may write to plus one per update.
+    /// count of every partition a change may write to plus one per update. What it bounds is
+    /// copies crossing their `rt_range`, movers that come to rest, and changes of the cuts copies
+    /// trace. Copies are always traced from the frame that places or moves them.
     pub ptlas_rebuilt: u32,
     /// Resident mesh pages, the CLAS and micromaps streamed pages build, which count at an
     /// estimate from their triangles until a page's first load has built them, and resident
