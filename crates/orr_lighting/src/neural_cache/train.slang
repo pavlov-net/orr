@@ -355,7 +355,7 @@ void next_step()
         s.loss = 0.0;
 }
 
-// Multiplies what the table holds by `NeuralCacheGpu.step`.
+// Multiplies what the table holds by `NeuralCacheGpu.step`; it forgets everything at 0.
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void change(uint3 id: SV_DispatchThreadID)
@@ -365,7 +365,9 @@ void change(uint3 id: SV_DispatchThreadID)
     for (uint b = id.x; b < TABLE_ALL_CELLS; b += root.entries)
     {
         uint4* cell = (uint4*)c.table + b;
-        if (packed)
+        if (c.step == 0.0)
+            *cell = uint4(0);
+        else if (packed)
             (*cell).y = asuint(asfloat((*cell).y) * c.step);
         else
             c.table[b].xyz *= c.step;
