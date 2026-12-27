@@ -12,8 +12,8 @@ use crate::nn::{Learner, Network};
 use crate::scene::{FRAME_SLOTS, Ring, Roots, device_local};
 use crate::shaders::neural_cache::train;
 use crate::shaders::neural_tables::{
-    FIX_CELLS, NEURAL_BOUNCE_COLUMNS, NEURAL_BOUNCE_ROWS, NEURAL_GLOSS, NEURAL_INPUTS,
-    NEURAL_LAYERS, NEURAL_OUTPUTS, NEURAL_WIDTH, TABLE_CELLS, TABLE_COLUMNS, TABLE_ROWS,
+    NEURAL_AT_1, NEURAL_AT_2, NEURAL_BOUNCE_COLUMNS, NEURAL_BOUNCE_ROWS, NEURAL_INPUTS,
+    NEURAL_WEIGHTS, NEURAL_WIDTH, TABLE_ALL_CELLS, TABLE_COLUMNS, TABLE_ROWS,
 };
 use crate::shaders::types::{NeuralCacheGpu, NeuralSample, NeuralState};
 use crate::{Error, KernelSet, pipeline};
@@ -89,6 +89,7 @@ pub(crate) struct NeuralCache {
     list: Allocation<u32>,
     bounces: Allocation<u32>,
     table: Allocation<[f32; 4]>,
+    keys: Allocation<u32>,
     starts: Allocation<[u32; 4]>,
     readback: Allocation<f32>,
     roots: Ring<NeuralCacheGpu>,
@@ -188,7 +189,8 @@ impl NeuralCache {
             trained_features: device_local(device, 5 * entries, "neural cache trained features")?,
             stamps: device_local(device, 2 * entries, "neural cache stamps")?,
             list: device_local(device, read, "neural cache read entries")?,
-            table: device_local(device, u64::from(TABLE_CELLS), "bounce table")?,
+            table: device_local(device, u64::from(TABLE_ALL_CELLS), "bounce table")?,
+            keys: device_local(device, u64::from(TABLE_ALL_CELLS), "bounce table keys")?,
             starts: device_local(
                 device,
                 2 * u64::from(TABLE_COLUMNS * TABLE_ROWS),
@@ -242,11 +244,14 @@ impl NeuralCache {
                 guide: s.guide,
                 bounces: self.bounces.gpu(),
                 table: self.table.gpu().cast(),
+                keys: self.keys.gpu(),
                 starts: self.starts.gpu().cast(),
                 most: s.most,
                 brightest: s.brightest,
                 wide: s.wide,
                 near: s.near,
+                now: (frame / 16) as u32 & 0xff,
+                _pad0: 0,
             },
         );
         let state = self.learner.state();
