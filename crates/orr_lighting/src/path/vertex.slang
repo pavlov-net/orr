@@ -1563,7 +1563,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     BsdfDraw drawn = straight_on ? on.straight_on(b, dir, stray) : b.draw(u.xyz);
     bool strays = u.x < stray;
     float guided = 1.0;
-    if (FIRST == 1 && first && !LAYER && !photon && !bent && from_view(r) && drawn.drawn && (drawn.lobe & (LOBE_DIFFUSE | LOBE_REFLECTION)) == (LOBE_DIFFUSE | LOBE_REFLECTION) && neural_guides(r.cache))
+    if (FIRST == 1 && first && !LAYER && !photon && !bent && from_view(r) && drawn.drawn && (drawn.lobe & (LOBE_DIFFUSE | LOBE_REFLECTION)) == (LOBE_DIFFUSE | LOBE_REFLECTION) && !path_reference(r) && neural_guides(r.cache))
         guided = neural_guide(r.cache, r.scene, b, g.position, g.normal, uint4(pixel, r.frame, asuint(u.y)), drawn);
     bool evaluates = drawn.drawn && !drawn.delta;
     float3 wi = drawn.wi;
@@ -1771,7 +1771,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             else
                 throughput /= survive;
         }
-        if (goes && first && FIRST == 1 && !LAYER && from_view(r) && (s.lobe & (LOBE_DIFFUSE | LOBE_REFLECTION)) == (LOBE_DIFFUSE | LOBE_REFLECTION) && neural_learns_bounces(r.cache))
+        if (goes && first && FIRST == 1 && !LAYER && from_view(r) && (s.lobe & (LOBE_DIFFUSE | LOBE_REFLECTION)) == (LOBE_DIFFUSE | LOBE_REFLECTION) && !path_reference(r) && neural_learns_bounces(r.cache))
             neural_bounce_start(r.cache, r.scene, pixel, r.frame, g.position, g.normal, s.wi, throughput, guided);
         if (opaque > (r.roulette_depth & 0xffff) && !LAYER)
         {
