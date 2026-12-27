@@ -15,12 +15,14 @@ use crate::shaders::regain;
 /// ratio is held back by; the most it multiplies by, in percent; and whether tiles blend with those
 /// around them; and the change of light after which a tile forgets, in hundredths of a stop;
 /// the most a traced pixel counts, in times the light around it; and the most one frame's ratio
-/// counts, in percent. 0 for no limit.
-pub static REGAIN_TRIAL: [AtomicU32; 8] = [
+/// counts, in percent, 0 for no limit; and the pixels per side over which the luminance is averaged
+/// that chooses a pixel's range, 4 or 8, or 0 for its own.
+pub static REGAIN_TRIAL: [AtomicU32; 9] = [
     AtomicU32::new(0),
     AtomicU32::new(16),
     AtomicU32::new(4),
     AtomicU32::new(200),
+    AtomicU32::new(0),
     AtomicU32::new(0),
     AtomicU32::new(0),
     AtomicU32::new(0),
@@ -51,6 +53,7 @@ pub struct RegainPass {
 /// The pass and what it remembers of one view.
 pub struct Regain {
     device: Device,
+    soften: ComputePipeline,
     gather: ComputePipeline,
     remember: ComputePipeline,
     smooth: ComputePipeline,
@@ -58,7 +61,7 @@ pub struct Regain {
     roots: Allocation<regain::Root>,
     slots: u64,
     /// Both frames' tiles, the blended ones, this frame's sums, and what they were made for.
-    tiles: Option<([Allocation<[f32; 2]>; 4], [u32; 3])>,
+    tiles: Option<([Allocation<[f32; 2]>; 4], Allocation<f32>, [u32; 3])>,
     frame: u64,
 }
 
@@ -72,6 +75,7 @@ impl Regain {
         let slots = u64::from(frames_in_flight.max(1));
         Ok(Self {
             device: device.clone(),
+            soften: pipeline("soften")?,
             gather: pipeline("gather")?,
             remember: pipeline("remember")?,
             smooth: pipeline("smooth")?,
@@ -85,8 +89,8 @@ impl Regain {
 
     /// Records the pass, unless [`REGAIN_TRIAL`] leaves it out.
     pub fn record(&mut self, list: &mut CommandList<'_>, pass: &RegainPass) -> Result<()> {
-        let [frames, tile, prior, most, wide, change, pixel, frame] =
-            [0, 1, 2, 3, 4, 5, 6, 7].map(|k| REGAIN_TRIAL[k].load(Ordering::Relaxed));
+        let [frames, tile, prior, most, wide, change, pixel, frame, block] =
+            [0, 1, 2, 3, 4, 5, 6, 7, 8].map(|k| REGAIN_TRIAL[k].load(Ordering::Relaxed));
         if frames == 0 {
             // What a later frame would find is old.
             self.tiles = None;
@@ -95,16 +99,21 @@ impl Regain {
         let grid = pass.render.map(|e| e.div_ceil(tile));
         let key = [grid[0], grid[1], tile];
         let mut reset = pass.reset;
-        if self.tiles.as_ref().is_none_or(|(_, k)| *k != key) {
+        if self.tiles.as_ref().is_none_or(|(_, _, k)| *k != key) {
             let count = u64::from(grid[0]) * u64::from(grid[1]) * SLOTS;
             let make = || {
                 self.device
                     .gpu_malloc(MemoryKind::DeviceLocal, count, "regain tiles")
             };
-            self.tiles = Some(([make()?, make()?, make()?, make()?], key));
+            // As for blocks of 4 pixels, the smallest.
+            let blocks = u64::from(grid[0] * tile / 4) * u64::from(grid[1] * tile / 4);
+            let soft =
+                self.device
+                    .gpu_malloc(MemoryKind::DeviceLocal, blocks, "regain luminance")?;
+            self.tiles = Some(([make()?, make()?, make()?, make()?], soft, key));
             reset = true;
         }
-        let tiles = &self.tiles.as_ref().expect("made above").0;
+        let (tiles, soft, _) = self.tiles.as_ref().expect("made above");
         let now = (self.frame % 2) as usize;
         let slot = self.frame % self.slots;
         self.frame += 1;
@@ -142,12 +151,20 @@ impl Regain {
             },
             pixel: pixel as f32,
             frame: frame as f32 / 100.0,
-            _pad0: 0,
+            block,
             fresh: tiles[3].gpu(),
+            soft: soft.gpu(),
+            _pad0: 0,
+            _pad1: 0,
             reset: u32::from(reset),
         };
         let root = self.roots.gpu().offset(slot);
         list.begin_pass("regain", false);
+        if block != 0 {
+            let blocks = pass.render.map(|e| e.div_ceil(block).div_ceil(8));
+            list.dispatch(&self.soften, root, [blocks[0], blocks[1], 1]);
+            list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+        }
         list.dispatch(
             &self.gather,
             root,
