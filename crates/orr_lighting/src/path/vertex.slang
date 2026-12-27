@@ -1802,8 +1802,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         // Where full paths alone take the light of manifold walks, no other learns.
         bool apart = walks_apart(r);
         bool teaches = apart ? full_launch(r) && neural_hidden_block(pixel, r.frame)
-            : sparse_paths(r) ? full_launch(r)
-            : from_view(r) && neural_learns_bounces(r.cache) && neural_hidden_pixel(pixel, r.frame);
+            : (sparse_paths(r) && full_launch(r)) || (from_view(r) && neural_learns_bounces(r.cache) && neural_hidden_pixel(pixel, r.frame));
         bool sees_all = !companion_launch(r) && !replays_paths(r) && (!apart || full_launch(r));
         bool glosses = first && FIRST == 1 && !LAYER && from_view(r) && (s.lobe & (LOBE_DIFFUSE | LOBE_GLOSSY | LOBE_REFLECTION)) == (LOBE_GLOSSY | LOBE_REFLECTION) && !walking && !path_reference(r) && neural_glosses(r.cache, g.bsdf.specular_roughness);
         if (glosses)
@@ -1842,7 +1841,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         }
         // A path the network answers for goes on where it is the block's to train on, its light
         // for training alone.
-        if (learns && sees_all && neural_bounce_start(r.cache, r.scene, pixel, r.frame, g.position, lit_normal, s.wi, throughput, guided, asks, teaches))
+        if (learns && sees_all && neural_bounce_start(r.cache, r.scene, pixel, r.frame, g.position, lit_normal, s.wi, throughput, guided, asks, teaches, !apart && sparse_paths(r) && full_launch(r)))
             goes = true;
         if (opaque > (r.roulette_depth & 0xffff) && !LAYER && !late)
         {

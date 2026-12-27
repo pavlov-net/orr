@@ -1327,7 +1327,7 @@ impl Renderer {
         if record::active() {
             let frame = self.scenes.stats().frame;
             let lit = self.lighting.scenes.values().find_map(|s| s.stats(frame));
-            let caustics = lit.map(|l| l.caustics).unwrap_or_default();
+            let caustics = lit.map_or_default(|l| l.caustics);
             let views = &mut self.output.views;
             let exact = record::begin(
                 self.scenes.device(),
