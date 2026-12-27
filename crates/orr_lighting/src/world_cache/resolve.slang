@@ -22,9 +22,9 @@ struct Root
     uint frame;                  // low bits of the frame index, which the rounding draws by
     float step;                  // what every cell is multiplied by, to try the lights changing
     float changed_samples;       // samples of history a cell keeps while its light changes
-    uint _pad0;
-    uint _pad1;
-    uint _pad2;
+    float snap;                  // the change of a cell's light, as a share of it, that it takes over at once; 0 for none
+    float snap_noise;            // and that change's square, in variances of its frames
+    float hint;                  // samples of history a cell keeps for a while after a light changed; 0 for all
 }
 
 ORR_ROOT(Root);
@@ -133,6 +133,8 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
                         limit = root.changed_samples;
                     if (asfloat(c.counters[COUNT_FALL]) > LIGHT_CHANGE_SHARE)
                         limit = CACHE_FALL_SAMPLES;
+                    if (root.hint > 0.0)
+                        limit = min(limit, root.hint);
                     history = min(history, limit);
                     float moved = n / (history + n);
                     resolved = lerp(resolved, sum / n, moved);
@@ -160,7 +162,19 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
                 }
                 if (changes)
                 {
-                    responsive = light_changed(change, luminance_rec2020(resolved));
+                    float before = luminance_rec2020(resolved);
+                    responsive = light_changed(change, before);
+                    float d = change.fast - before;
+                    if (root.snap > 0.0 && before > 0.0 && abs(d) > root.snap * before && d * d > root.snap_noise * change.sigma * change.sigma)
+                    {
+                        // The light is now what the fast mean says: scale the old light to it, as
+                        // for a fall of the global light, and keep little of its history.
+                        float scale = change.fast / before;
+                        resolved *= scale;
+                        scattered *= scale;
+                        change.sigma *= min(scale, 1.0);
+                        history = min(history, root.changed_samples) * min(scale, 1.0 / scale);
+                    }
                     c.change[i] = pack_light_change(change);
                 }
                 uint state = life | cache_history_bits(history) | (responsive ? CACHE_FLAG_RESPONSIVE : 0u);
