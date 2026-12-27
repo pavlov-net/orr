@@ -83,7 +83,8 @@ variants = "|".join([f"ref:frames={a.ref_frames or frames}"] + [f"{n}:{k}{extra}
 out = os.path.abspath(os.path.join(a.out, f"{a.scene}-{a.extent}-{a.group}"))
 refs = os.path.abspath(a.refs)
 exe = os.path.join(a.bin, program + (".exe" if os.name == "nt" else ""))
-command = [exe, "--headless", *args]
+# Headless programs end after 120 frames otherwise.
+command = [exe, "--headless", *args] + ([] if program == "bench" else ["--frames", "100000000"])
 if program in ("bench", "sponza"):
     command += ["--extent", a.extent]
 env = {
