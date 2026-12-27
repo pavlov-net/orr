@@ -54,8 +54,9 @@ struct Shape {
 struct Pieces {
     /// Per triangle, its piece.
     of: Vec<u32>,
-    /// Per piece, six times the volume of a closed tube, open at most at its ends: negative where it
-    /// winds clockwise seen from outside. Zero for any other piece.
+    /// Per piece, six times the volume of a closed tube, its open ends closed by a fan about each
+    /// rim's middle: negative where it winds clockwise seen from outside. Zero for a piece with more
+    /// than an eighth of its edges open, which is no tube.
     volumes: Vec<f64>,
 }
 
@@ -164,13 +165,17 @@ fn key(p: Vec3) -> [u32; 3] {
 impl Shape {
     fn pieces(&self) -> Pieces {
         let mut points: HashMap<[u32; 3], u32> = HashMap::new();
+        let mut spots: Vec<DVec3> = Vec::new();
         let place: Vec<u32> = (self.positions.iter())
             .map(|&p| {
-                let next = points.len() as u32;
-                *points.entry(key(p)).or_insert(next)
+                *points.entry(key(p)).or_insert_with(|| {
+                    spots.push(p.as_dvec3());
+                    spots.len() as u32 - 1
+                })
             })
             .collect();
-        let mut piece: Vec<u32> = (0..points.len() as u32).collect();
+        let apart: Vec<u32> = (0..spots.len() as u32).collect();
+        let mut piece = apart.clone();
         fn find(piece: &mut [u32], mut i: u32) -> u32 {
             while piece[i as usize] != i {
                 piece[i as usize] = piece[piece[i as usize] as usize];
@@ -187,29 +192,54 @@ impl Shape {
                 piece[b as usize] = a;
             }
         }
-        // Each piece's edges, and those of them that only one triangle has.
+        // Each piece's edges, and those of them that only one triangle has: the rims of its ends, in
+        // the order of the triangles.
         let mut counts = vec![[0_u32; 2]; piece.len()];
-        for &(a, b) in &edges {
-            let [all, open] = &mut counts[find(&mut piece, a) as usize];
-            *all += 1;
-            *open += u32::from(!edges.contains(&(b, a)));
+        for &(a, _) in &edges {
+            counts[find(&mut piece, a) as usize][0] += 1;
+        }
+        let mut rim = apart;
+        let mut open = Vec::new();
+        for t in self.indices.as_chunks::<3>().0 {
+            let t = t.map(|i| place[i as usize]);
+            for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                if !edges.contains(&(b, a)) {
+                    counts[find(&mut piece, a) as usize][1] += 1;
+                    open.push([a, b]);
+                    let (a, b) = (find(&mut rim, a), find(&mut rim, b));
+                    rim[b as usize] = a;
+                }
+            }
+        }
+        // Per rim, the sum of its points and how many there are.
+        let mut middles = vec![(DVec3::ZERO, 0.0); rim.len()];
+        for &[a, _] in &open {
+            let (sum, count) = &mut middles[find(&mut rim, a) as usize];
+            *sum += spots[a as usize];
+            *count += 1.0;
         }
         let mut origins = vec![None; piece.len()];
         let mut volumes = vec![0.0; piece.len()];
-        let of = self.indices.as_chunks::<3>().0.iter().map(|t| {
-            let p = find(&mut piece, place[t[0] as usize]);
+        let mut add = |p: u32, [a, b, c]: [DVec3; 3]| {
             let [all, open] = counts[p as usize];
             if open * 8 <= all {
-                let at = t.map(|i| self.positions[i as usize].as_dvec3());
-                let o: DVec3 = *origins[p as usize].get_or_insert(at[0]);
-                volumes[p as usize] += (at[0] - o).dot((at[1] - o).cross(at[2] - o));
+                let o = *origins[p as usize].get_or_insert(a);
+                volumes[p as usize] += (a - o).dot((b - o).cross(c - o));
             }
-            p
-        });
-        Pieces {
-            of: of.collect(),
-            volumes,
+        };
+        let mut of = Vec::with_capacity(self.indices.len() / 3);
+        for t in self.indices.as_chunks::<3>().0 {
+            let t = t.map(|i| place[i as usize]);
+            let p = find(&mut piece, t[0]);
+            add(p, t.map(|i| spots[i as usize]));
+            of.push(p);
         }
+        for [a, b] in open {
+            let (sum, count) = middles[find(&mut rim, a) as usize];
+            let ends = [b, a].map(|i| spots[i as usize]);
+            add(find(&mut piece, a), [ends[0], ends[1], sum / count]);
+        }
+        Pieces { of, volumes }
     }
 
     /// Fills in the normals: per vertex the mean of its triangles', then of those of the vertices
