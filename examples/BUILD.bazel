@@ -84,6 +84,7 @@ orr_test(
         for name in [
             "bench",
             "cluster-rt",
+            "content",
             "cornell-box",
             "dense-vegetation",
             "dielectrics",

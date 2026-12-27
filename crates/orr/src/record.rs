@@ -5,7 +5,8 @@
 //! runs `ORR_REC_WARM` frames (64), 16 with exact pass times and `ORR_REC_FRAMES` (32) whose
 //! images count. With `yaw` (hundredths of a degree a frame) or `slide` (millimeters a frame, to the
 //! right) the camera swings to and fro, and the images that count are those taken as it passes the
-//! view's own place, one every 16 frames. With `cut` the camera
+//! view's own place, one every 16 frames. With `play` the scene's clock swings the same way, in
+//! programs that take it from [`play`]. With `cut` the camera
 //! faces the other way for `away` frames (160) before each image, which is the `cut`th frame after
 //! it turns back at once. The program exits after the last one. With
 //! `ORR_REC_REF` the reference is kept in that file, and a later run of the same view takes it from
@@ -81,6 +82,10 @@ struct Images {
     /// Per tile and color, the sum over frames of the tile's mean and of its square.
     tiles: Vec<[[f64; 2]; 3]>,
     kept: Vec<Vec<[f32; 3]>>,
+    /// Each tile's luminance in the last image, and the sum of how much it changed from one image to
+    /// the next.
+    last: Vec<f64>,
+    changes: Vec<f64>,
 }
 
 /// A reference's mean and what tells its noise.
@@ -227,7 +232,8 @@ pub(crate) fn active() -> bool {
 /// The lighting `v` asks for, over the program's own.
 fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
     let mut l = *own;
-    if v.reference() {
+    // With `own` the reference is the program's own lighting, to test what follows it.
+    if v.reference() && v.get("own").is_none() {
         l.reference = Some(ReferenceSettings::default());
         l.max_bounces = 32;
         l.dielectric_depth = 64;
@@ -319,8 +325,8 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "mfx" => pre_exposure = int(),
             "mfx_ramp" => exposure_ramp = int(),
             "mfx_region" => curve = int(),
-            // Gives back what the denoiser takes of the light, remembering that many frames.
-            "regain" => regain[0] = int(),
+            // Gives back what the denoiser takes of the light, remembering that many frames, 1 for 32.
+            "regain" => regain[0] = if int() == 1 { 32 } else { int() },
             "regain_tile" => regain[1] = int(),
             "regain_prior" => regain[2] = int(),
             "regain_most" => regain[3] = int(),
@@ -335,7 +341,8 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "nrc" => drop(neural.insert("mode".into(), value.clone())),
             k if k.starts_with("nrc_") => drop(neural.insert(k[4..].into(), value.clone())),
             // `step`: percent of today's light that the caches hold once the variant is warm.
-            "frames" | "warm" | "rr" | "yaw" | "slide" | "step" | "cut" | "away" => {}
+            "frames" | "warm" | "rr" | "yaw" | "slide" | "play" | "own" | "step" | "cut"
+            | "away" => {}
             _ => panic!("unknown key {key}"),
         }
     }
@@ -453,7 +460,10 @@ impl Recorder {
     }
 
     fn moves(&self) -> bool {
-        !self.plays() && (self.number("yaw", 0) > 0 || self.number("slide", 0) > 0)
+        !self.plays()
+            && ["yaw", "slide", "play"]
+                .iter()
+                .any(|k| self.number(k, 0) > 0)
     }
 
     /// Frames from the first whose image counts to past the last.
@@ -519,6 +529,14 @@ impl Recorder {
                 tile[c] += f64::from(p[c]);
             }
         }
+        let lights: Vec<f64> = tiles.iter().map(|t| luminance(*t)).collect();
+        if now.count == 0 {
+            now.changes = vec![0.0; lights.len()];
+        } else {
+            let changes = now.changes.iter_mut().zip(&now.last).zip(&lights);
+            changes.for_each(|((sum, a), b)| *sum += (b - a).abs());
+        }
+        now.last = lights;
         for (all, tile) in now.tiles.iter_mut().zip(&tiles) {
             for c in 0..3 {
                 all[c][0] += tile[c];
@@ -745,6 +763,16 @@ fn compare(images: &Images, mean: &[[f64; 3]], reference: &Reference) -> String 
         heavy += u32::from(real.sqrt() > 0.05);
     }
     let tiles = images.tiles.len() as f64;
+    // How much a tile's light changes from one image to the next: the median tile and the one that 95
+    // of 100 stay under.
+    let mut flicker: Vec<f64> = (images.changes.iter().zip(&images.tiles))
+        .map(|(change, t)| {
+            let light = luminance([t[0][0], t[1][0], t[2][0]]);
+            change / (n - 1.0).max(1.0) / (light / n + floor * (TILE * TILE) as f64)
+        })
+        .collect();
+    flicker.sort_by(f64::total_cmp);
+    let flicker = [0.5, 0.95].map(|q| flicker[(q * (flicker.len() - 1) as f64) as usize]);
     let noise = mean
         .iter()
         .zip(&images.squares)
@@ -816,13 +844,15 @@ fn compare(images: &Images, mean: &[[f64; 3]], reference: &Reference) -> String 
         (flips, mean)
     });
     format!(
-        ",\"bias\":{bias:.5},\"tile_bias_rms\":{:.5},\"tile_bias_mean\":{:.5},\"tiles_over_5pct\":{:.4},\"noise\":{noise:.4},\"error_frame\":{single:.4},\"error_mean\":{:.4},\"flip_frame\":{:.4},\"flip_mean\":{:.4},\"blocks\":{blocks:.4?}",
+        ",\"bias\":{bias:.5},\"tile_bias_rms\":{:.5},\"tile_bias_mean\":{:.5},\"tiles_over_5pct\":{:.4},\"noise\":{noise:.4},\"error_frame\":{single:.4},\"error_mean\":{:.4},\"flip_frame\":{:.4},\"flip_mean\":{:.4},\"flicker\":{:.5},\"flicker_95\":{:.5},\"blocks\":{blocks:.4?}",
         (tile_bias / tiles).sqrt(),
         tile_abs / tiles,
         f64::from(heavy) / tiles,
         error(&mut mean.iter().map(|p| luminance(*p))),
         f64::from(flips) / kept,
         flip_mean,
+        flicker[0],
+        flicker[1],
     )
 }
 
@@ -954,6 +984,17 @@ pub(crate) fn settings<'a>(
         }
     }
     (view, lit, output)
+}
+
+/// Frames from the moment every image of a recording shows to the one the next frame shows: 0
+/// without one, and to and fro with the camera's swing in a setting with `play`. A program that
+/// takes its scene's clock from this moves the same way past the same image every time. Asked
+/// after [`crate::Renderer::begin_frame`].
+pub fn play() -> f32 {
+    recorder().map_or(0.0, |r| match r.number("play", 0) {
+        0 => 0.0,
+        speed => r.swing() * speed as f32,
+    })
 }
 
 /// Frame `id` rendered the view of `history` with the pipelines it asked for, or didn't (`exact`).
