@@ -18,7 +18,7 @@ use crate::shaders::media::{apply, froxel_light, smoke};
 use crate::shaders::path::{resolve_companions, restir_initial, restir_spatial};
 use crate::shaders::rays::shadow;
 use crate::specialize::{MAY_ALL, PATH_MAY_ID};
-use crate::{Error, KernelSet, module};
+use crate::{Error, KernelSet};
 
 /// A support kernel made per mask.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -172,7 +172,7 @@ fn compile(
         bytes: &bytes,
     };
     let started = Instant::now();
-    let stage = ShaderStage::new(device, module(kernels, own)?, entry, spec)?;
+    let stage = ShaderStage::new(device, kernels.module(own)?, entry, spec)?;
     let pipeline = device.create_compute_pipeline(&stage, &format!("{name} {may:#x}"))?;
     log::debug!(
         "{name} for {may:#x} made in {:.1} s{}",

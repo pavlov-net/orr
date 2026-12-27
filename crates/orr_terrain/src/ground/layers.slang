@@ -16,7 +16,7 @@ import orr_terrain.grass.inputs;
 import orr_terrain.ground.form;
 import orr_terrain.ground.lattice;
 __exported import orr_terrain.ground.land_inputs;
-__exported import orr_terrain_land.land;
+__exported import orr_terrain.ground.level_land;
 
 /// A layer as the ground's kernels read it.
 public struct GroundLayer

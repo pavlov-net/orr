@@ -948,7 +948,7 @@ impl Scenes {
     }
 
     /// A compute pipeline of `module`'s `entry`, created on the calling thread from the
-    /// renderer's kernel set where it holds a module of the same kernel file. With the
+    /// renderer's kernel set where it holds a module of the same kernel. With the
     /// `hot-reload` feature, editing the kernel's sources replaces the pipeline at a later
     /// step 1 ([`Frame::reloads`]); look it up each frame with [`Frame::pipeline`] or
     /// [`SceneCompute::pipeline`].

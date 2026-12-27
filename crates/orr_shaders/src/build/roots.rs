@@ -60,6 +60,9 @@ pub(crate) enum Target {
 impl Target {
     const ALL: [Self; 4] = [Self::Spirv, Self::Portable, Self::Metal, Self::Cpu];
 
+    /// Those a kernel's code is for.
+    pub(crate) const KERNEL: [Self; 3] = [Self::Spirv, Self::Portable, Self::Metal];
+
     /// The extension of a module's form for this target.
     pub(crate) fn extension(self) -> &'static str {
         match self {
@@ -142,17 +145,6 @@ impl Root {
                 .with_extension("slang"),
             target,
         )
-    }
-
-    /// The directory whose modules this root imports as `<module>.<path>`, if it exists.
-    pub(crate) fn folder(&self, module: &str) -> Option<PathBuf> {
-        let rest = module.strip_prefix(self.prefix.as_deref()?)?;
-        if !rest.is_empty() && !rest.starts_with('.') {
-            return None;
-        }
-        let parts = rest.split('.').filter(|part| !part.is_empty());
-        let dir = real(&self.dir).join(PathBuf::from_iter(parts));
-        dir.is_dir().then_some(dir)
     }
 
     /// The module name of the file at `path` under this root, or of the module it is a target's

@@ -80,7 +80,7 @@ use orr_atmosphere::{Atmosphere, AtmosphereState, MAX_SKY_LIGHTS};
 use orr_cook::{ArchiveSpec, AssetSpec, LodMode, Manifest, MeshSettings, Source};
 use orr_cook::{TextureSettings, Usage};
 use orr_terrain::grass::{
-    self, FrameInput, Grass, GrassDesc, GrassSettings, Palette, Pipelines, Sun, Wind,
+    FrameInput, Grass, GrassDesc, GrassSettings, Palette, Pipelines, Sun, Wind,
 };
 
 use crate::field::{Heights, Slab, Terrain, patch_triangles};
@@ -1018,12 +1018,6 @@ struct DenseVegetation {
     sky: AtmosphereState,
 }
 
-const GRASS_KERNELS: grass::Kernels = grass::Kernels {
-    items: &crate::grass::blade_items::MODULE,
-    draw: &crate::grass::blade_draw::MODULE,
-    casters: &crate::grass::blade_casters::MODULE,
-};
-
 /// The meadow's grass: green, with some blades dry.
 fn palette() -> Palette {
     Palette {
@@ -1351,7 +1345,7 @@ impl DenseVegetation {
             });
         let grass_pipelines = settings
             .grass
-            .then(|| Pipelines::new(renderer, &GRASS_KERNELS).expect("grass pipelines"));
+            .then(|| Pipelines::new(renderer).expect("grass pipelines"));
         let glow = gpu
             .create_mesh_pipeline(
                 &MeshPipelineDesc {
@@ -1747,7 +1741,7 @@ impl DenseVegetation {
                 direction: sun_direction(0),
                 over_sky: SUN_OVER_SKY,
             },
-            site: self.meadow.address(),
+            site: self.meadow,
         };
         let field = grass.write(materials, w, &input).expect("grass");
         w.set_surface_data(field.address());

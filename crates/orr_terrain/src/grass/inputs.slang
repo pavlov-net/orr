@@ -1,6 +1,7 @@
-/// What a field takes from an app about the ground it grows on. The app writes a module `site`
-/// with a type `Site` that implements `ISite`, and builds the field's kernels and the kernels its
-/// geometry is linked into with that module's folder as the import root `orr_terrain_site`.
+/// What a field takes from an app about the ground it grows on. The app writes a type that
+/// implements `ISite` and links it from its build script as `LinkPoint::Site`, into the field's
+/// kernels and those its geometry and surfaces are linked into. Without one the ground is level,
+/// and grown all over.
 ///
 /// A point is its x and z in the field's space: m from the field's origin, a world point the
 /// field reports each frame. `data` is the address the app gave the frame.

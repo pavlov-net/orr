@@ -6,7 +6,7 @@ import orr_terrain;
 
 static const float PATH = 1.5;
 
-public struct Site : ISite
+public struct PathSite : ISite
 {
     static float3 origin(uint64_t data)
     {

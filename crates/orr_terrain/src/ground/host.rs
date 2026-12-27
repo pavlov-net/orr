@@ -1,6 +1,9 @@
 //! The ground: its tables, its frame's settings and the entry whose patches it emits.
 
-use orr::gpu::{Allocation, GpuAddress, GpuPtr, Hazards, MemoryKind, SpecData, Stages};
+use orr::gpu::{
+    Allocation, DEFAULT_LAND, GpuAddress, GpuPtr, Hazards, LinkPoint, MemoryKind, SpecData, Stages,
+    check_data,
+};
 use orr::pack::material::{Material, slot};
 use orr::scene::{
     BoundTexture, InstanceFlags, MaterialGpu, MaterialId, MaterialWriter, PipelineId, ProducerDesc,
@@ -8,7 +11,6 @@ use orr::scene::{
 };
 use orr::{Renderer, SceneWriter};
 use orr_math::{DVec2, DVec3, Vec2, Vec3Swizzles};
-use orr_shaders::ShaderModule;
 use orr_shaders::bytemuck::Zeroable;
 
 use super::{Relief, rings};
@@ -31,25 +33,7 @@ const BROAD: f32 = 4.0;
 /// logarithm of how many there are at most, 36.
 const SINKS: f32 = 2.8;
 
-/// The ground's kernels, compiled over the application's land: the modules of its build of this
-/// crate's kernel sources (see [the module](super)), or [`Kernels::FLAT`].
-#[derive(Clone, Copy)]
-pub struct Kernels {
-    /// `patches`.
-    pub patches: &'static ShaderModule,
-    /// `measure`.
-    pub measure: &'static ShaderModule,
-}
-
-impl Kernels {
-    /// The crate's own build of the kernels, over level ground at the height of the ground's origin.
-    pub const FLAT: Self = Self {
-        patches: &patches::MODULE,
-        measure: &measure::MODULE,
-    };
-}
-
-/// The pipelines of a build of the ground's kernels. A renderer keeps every pipeline it makes, so an
+/// The pipelines of the ground's kernels. A renderer keeps every pipeline it makes, so an
 /// application makes these once and gives them to every ground it makes.
 #[derive(Clone, Copy, Debug)]
 pub struct Pipelines {
@@ -57,20 +41,41 @@ pub struct Pipelines {
     strays: PipelineId,
     grade: PipelineId,
     halve: PipelineId,
+    /// The land they are linked with.
+    land: &'static str,
 }
 
 impl Pipelines {
-    /// The pipelines of `kernels` on `renderer`.
-    pub fn new(renderer: &mut Renderer, kernels: Kernels) -> Result<Self> {
+    /// The pipelines on `renderer`, over the land that its kernels
+    /// ([`RendererDesc::kernels`](orr::scene::RendererDesc::kernels)) have linked, or level ground
+    /// where they have none.
+    pub fn new(renderer: &mut Renderer) -> Result<Self> {
+        let land = renderer.kernels().land;
         let mut pipeline =
             |module, entry| renderer.compute_pipeline(module, entry, SpecData::default());
         Ok(Self {
-            patches: pipeline(kernels.patches, "main")?,
-            strays: pipeline(kernels.measure, "strays")?,
-            grade: pipeline(kernels.measure, "grade")?,
-            halve: pipeline(kernels.measure, "halve")?,
+            patches: pipeline(&patches::MODULE, "main")?,
+            strays: pipeline(&measure::MODULE, "strays")?,
+            grade: pipeline(&measure::MODULE, "grade")?,
+            halve: pipeline(&measure::MODULE, "halve")?,
+            land,
         })
     }
+}
+
+/// A record that a linked land reads; `TYPE` is the Slang type that reads it.
+pub trait LandData: 'static {
+    /// The Slang type's name.
+    const TYPE: &'static str;
+    /// `TYPE` is safe on a null pointer, as it reads no data or checks for null, so
+    /// [`FrameInput::land`] may be one.
+    const NULL_SAFE: bool = false;
+}
+
+/// Level ground, which is shown where the kernels link no land, reads no record.
+impl LandData for () {
+    const TYPE: &'static str = DEFAULT_LAND;
+    const NULL_SAFE: bool = true;
 }
 
 /// How the ground is shaped and what it may take.
@@ -310,7 +315,7 @@ pub struct GroundDesc {
     pub scene: SceneId,
     /// The scene's producer the ground is, which no other of the application's is.
     pub producer: ProducerId,
-    /// The pipelines of the ground's kernels, compiled over the application's land.
+    /// The pipelines of the ground's kernels.
     pub pipelines: Pipelines,
     /// The id of `GroundSurface` among the renderer's linked surfaces.
     pub surface: u8,
@@ -322,15 +327,15 @@ pub struct GroundDesc {
     pub frames_in_flight: u32,
 }
 
-/// What a frame's ground takes from the application.
+/// What a frame's ground takes from the application, whose land reads an `L`.
 #[derive(Clone, Copy, Debug)]
-pub struct FrameInput {
+pub struct FrameInput<L: 'static> {
     /// orr's id of the frame (`Frame::id`).
     pub frame: u64,
     /// The eye the patches lie about, in the world.
     pub eye: DVec3,
-    /// The address every call of the land gets as its data.
-    pub land: GpuAddress,
+    /// What every call of the land gets as its data.
+    pub land: GpuPtr<L>,
     /// The frame's grass on it, which `GrownGroundSurface` shows where the field draws no blades.
     pub grass: Option<GpuPtr<Field>>,
 }
@@ -447,12 +452,17 @@ impl Ground {
     /// On an error the frame has no ground, and [`record`](Self::record) does nothing until a later
     /// `write` succeeds. Fails for an eye that is not finite or farther from the world's zero than
     /// the layers' lattices reach.
-    pub fn write(
+    ///
+    /// Panics unless the kernels link the land that reads `L`, and on a null `input.land` unless
+    /// `L` is [`NULL_SAFE`](LandData::NULL_SAFE).
+    pub fn write<L: LandData>(
         &mut self,
         materials: &mut MaterialWriter<'_>,
         scene: &mut SceneWriter<'_>,
-        input: &FrameInput,
+        input: &FrameInput<L>,
     ) -> Result<()> {
+        let linked = self.desc.pipelines.land;
+        check_data(LinkPoint::Land, linked, L::TYPE, L::NULL_SAFE, input.land);
         self.written = None;
         if !input.eye.is_finite() || input.eye.abs().max_element() >= LATTICE_REACH {
             return Err(Error::Input(
@@ -475,7 +485,7 @@ impl Ground {
             *out = rings::ring(s.patch, ring, input.eye, origin);
         }
         self.blocks.as_mut_slice().expect("upload memory is mapped")[at as usize] = GroundGpu {
-            land: input.land.0,
+            land: input.land.address().0,
             layers: self.tables.gpu().offset(at * layers as u64),
             origin_x: origin.x as i32,
             origin_y: origin.y as i32,

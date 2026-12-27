@@ -1,13 +1,16 @@
+use std::collections::BTreeSet;
 use std::env;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::Error;
 use super::compile::{canonical, out_dir, read, required, write};
-use super::link::{self, Link, LinkPoint};
+use super::interfaces::Sources;
+use super::link::{self, Link, Linker};
 use super::paths::in_package;
 use super::roots::{self, Mounts, Root, Target};
 use super::slang::GlobalSession;
+use crate::LinkPoint;
 
 /// Options of the C++ session; include roots follow.
 const OPTIONS: &[&str] = &[
@@ -86,7 +89,7 @@ impl CpuLibrary {
     }
 
     /// Links Slang type `ty` from the module named `module` of an import root into every source
-    /// that declares `point`, with the same generated module and ids as
+    /// that uses `point`, with the same generated module and ids as
     /// [`Build::link`](super::Build::link).
     pub fn link(mut self, point: LinkPoint, name: &str, module: &str, ty: &str) -> Self {
         self.links.push(Link::new(point, name, module, ty));
@@ -146,9 +149,10 @@ impl CpuLibrary {
         let session = global
             .whole_program_session(&options, &mounts, Target::Cpu)
             .map_err(slang_err)?;
+        let sources = Sources::new(&mounts);
         let mut modules = Vec::new();
         let mut inputs = Vec::new();
-        let mut declared = Vec::new();
+        let mut points = BTreeSet::new();
         for source in &self.sources {
             let path = canonical(source)?;
             let text = read(&path)?;
@@ -166,16 +170,13 @@ impl CpuLibrary {
                 .map_err(compile_err)?;
             inputs.extend(module.dependencies());
             modules.push(module);
-            declared.extend(link::declared(&text));
+            if !links.is_empty() {
+                points.extend(sources.points(&[Target::Cpu], [&at]));
+            }
         }
-        declared.sort();
-        declared.dedup();
-        for decl in &declared {
-            let Some(m) =
-                link::write_module(decl, &links, &mounts, &out_dir.join(format!("{name}-link")))?
-            else {
-                continue;
-            };
+        let modules_dir = out_dir.join(format!("{name}-link"));
+        let mut linker = Linker::new(&links, &sources, &[Target::Cpu], &modules_dir);
+        for m in linker.modules(&points)?.0 {
             let module = session
                 .load(&m.module, &session.path(&m.path), &m.source)
                 .map_err(compile_err)?;

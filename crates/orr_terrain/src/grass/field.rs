@@ -3,8 +3,8 @@
 use std::f64::consts::TAU;
 
 use orr::gpu::{
-    Allocation, CommandList, Device, GpuAddress, GpuPtr, Hazards, MemoryKind, MeshPipeline,
-    SpecData, Stages,
+    Allocation, CommandList, DEFAULT_SITE, Device, GpuPtr, Hazards, LinkPoint, MemoryKind,
+    MeshPipeline, SpecData, Stages, check_data,
 };
 use orr::pack::material::{Material, slot};
 use orr::scene::{
@@ -14,7 +14,6 @@ use orr::scene::{
 };
 use orr::{Renderer, SceneWriter};
 use orr_math::{DVec2, DVec3, IVec2, Mat4, Vec2, Vec3, Vec3Swizzles};
-use orr_shaders::ShaderModule;
 
 use super::clearing::{
     Clearing, ClearingProfile, Clearings, FrameUpload, ProfileId, Tables, Window,
@@ -36,31 +35,8 @@ const LATTICE_REACH: f64 = (1_u64 << 30) as f64 * TILE as f64;
 /// Radians per s of the wind's gusts.
 const GUST_RATE: f64 = 0.25;
 
-/// The field's kernels, compiled over the consumer's site: the modules `blade_items`,
-/// `blade_draw` and `blade_casters` of the consumer's build of this crate's kernel sources
-/// (see the crate's documentation), or [`Kernels::FLAT`].
-#[derive(Clone, Copy)]
-pub struct Kernels {
-    /// `blade_items`.
-    pub items: &'static ShaderModule,
-    /// `blade_draw`.
-    pub draw: &'static ShaderModule,
-    /// `blade_casters`.
-    pub casters: &'static ShaderModule,
-}
-
-impl Kernels {
-    /// The crate's own build of the kernels, over level ground at the height of the field's
-    /// origin with grass everywhere.
-    pub const FLAT: Self = Self {
-        items: &blade_items::MODULE,
-        draw: &blade_draw::MODULE,
-        casters: &blade_casters::MODULE,
-    };
-}
-
-/// The pipelines of a build of the field's kernels. A renderer keeps every pipeline it makes,
-/// so an application makes these once and gives them to every field it makes.
+/// The pipelines of the field's kernels. A renderer keeps every pipeline it makes, so an
+/// application makes these once and gives them to every field it makes.
 #[derive(Clone, Copy, Debug)]
 pub struct Pipelines {
     clear: PipelineId,
@@ -68,13 +44,17 @@ pub struct Pipelines {
     size: PipelineId,
     casters: PipelineId,
     draw: MeshPipelineId,
+    /// The site they are linked with.
+    site: &'static str,
 }
 
 impl Pipelines {
-    /// The pipelines of `kernels` on `renderer`.
-    pub fn new(renderer: &mut Renderer, kernels: &Kernels) -> Result<Self> {
+    /// The pipelines on `renderer`, over the site that its kernels
+    /// ([`RendererDesc::kernels`](orr::scene::RendererDesc::kernels)) have linked, or level ground
+    /// grown all over where they have none.
+    pub fn new(renderer: &mut Renderer) -> Result<Self> {
         let draw = renderer.mesh_pipeline(
-            kernels.draw,
+            &blade_draw::MODULE,
             &MeshStages {
                 task: Some("task"),
                 pixel: Some("pixel"),
@@ -84,13 +64,29 @@ impl Pipelines {
         let mut compute =
             |module, entry| renderer.compute_pipeline(module, entry, SpecData::default());
         Ok(Self {
-            clear: compute(kernels.items, "clear")?,
-            list: compute(kernels.items, "tiles")?,
-            size: compute(kernels.items, "args")?,
-            casters: compute(kernels.casters, "main")?,
+            clear: compute(&blade_items::MODULE, "clear")?,
+            list: compute(&blade_items::MODULE, "tiles")?,
+            size: compute(&blade_items::MODULE, "args")?,
+            casters: compute(&blade_casters::MODULE, "main")?,
             draw,
+            site: renderer.kernels().site,
         })
     }
+}
+
+/// A record that a linked site reads; `TYPE` is the Slang type that reads it.
+pub trait SiteData: 'static {
+    /// The Slang type's name.
+    const TYPE: &'static str;
+    /// `TYPE` is safe on a null pointer, as it reads no data or checks for null, so
+    /// [`FrameInput::site`] may be one.
+    const NULL_SAFE: bool = false;
+}
+
+/// Level ground, which a field grows on where the kernels link no site, reads no record.
+impl SiteData for () {
+    const TYPE: &'static str = DEFAULT_SITE;
+    const NULL_SAFE: bool = true;
 }
 
 /// What a field is made with.
@@ -108,7 +104,7 @@ pub struct GrassDesc {
     pub traced_surface: Option<u8>,
     /// The id `BladeGeometry` is linked under as a drawn geometry.
     pub drawn: u8,
-    /// The pipelines of the field's kernels, compiled over the application's site.
+    /// The pipelines of the field's kernels.
     pub pipelines: Pipelines,
     /// What the field draws and traces.
     pub settings: GrassSettings,
@@ -119,9 +115,9 @@ pub struct GrassDesc {
     pub profile_capacity: u32,
 }
 
-/// What a frame's field takes from the application.
+/// What a frame's field takes from the application, whose site reads an `S`.
 #[derive(Clone, Copy, Debug)]
-pub struct FrameInput {
+pub struct FrameInput<S: 'static> {
     /// orr's id of the frame (`Frame::id`).
     pub frame: u64,
     /// The eye the field thins by and is culled for, in the world.
@@ -137,8 +133,8 @@ pub struct FrameInput {
     pub wind: Wind,
     /// The sun that lights grass too far off for rays to trace.
     pub sun: Sun,
-    /// The address every call of the site gets as its data.
-    pub site: GpuAddress,
+    /// What every call of the site gets as its data.
+    pub site: GpuPtr<S>,
 }
 
 /// The sun as grass that rays don't trace is shaded by: blades past the cast range, and the ground
@@ -563,12 +559,17 @@ impl Grass {
     /// [`draw`](Self::draw) draws nothing until a later `write` succeeds. Fails for a
     /// [`Look`] with a sway period or clump size of 0 or less, and for an input that is not
     /// finite or an eye farther from the world's zero than the lattice's i32 tiles reach.
-    pub fn write(
+    ///
+    /// Panics unless the kernels link the site that reads `S`, and on a null `input.site` unless
+    /// `S` is [`NULL_SAFE`](SiteData::NULL_SAFE).
+    pub fn write<S: SiteData>(
         &mut self,
         materials: &mut MaterialWriter<'_>,
         scene: &mut SceneWriter<'_>,
-        input: &FrameInput,
+        input: &FrameInput<S>,
     ) -> Result<GpuPtr<Field>> {
+        let linked = self.desc.pipelines.site;
+        check_data(LinkPoint::Site, linked, S::TYPE, S::NULL_SAFE, input.site);
         self.written = None;
         self.recorded = None;
         let look = self.look;
@@ -637,7 +638,7 @@ impl Grass {
         let (profile_rows, profile_stride, profile_table) = self.clearings.begin_frame();
         let sun = input.sun.direction.normalize_or_zero();
         self.fields.as_mut_slice().expect("upload memory is mapped")[slot as usize] = Field {
-            site: input.site.0,
+            site: input.site.address().0,
             items: self.items.gpu(),
             rejected: self.rejected.gpu(),
             draw_tiles: self.draw_tiles.gpu(),

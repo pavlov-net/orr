@@ -42,7 +42,7 @@ static const float DROWNED = 0.8;
 // The cosines of the slopes between which grass comes to stand.
 static const float2 GROWN = float2(0.74, 0.89);
 
-public struct Land : ILand
+public struct PackLand : ILand
 {
     static LandHeight height(uint64_t data, float2 xz, float step)
     {

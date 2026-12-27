@@ -22,10 +22,13 @@ use orr::output::{Reconstruction, Screenshot, UpscaleMode, UpscaleQuality};
 use orr::pack::{Archive, AssetId, Class, Entry};
 use orr::scene::{DomeGpu, FrameTime, Lens, LoadState, Loading, MountId, PackSource, WindBend};
 use orr::{FrameDesc, Renderer};
-use orr_terrain::ground::Relief;
+use orr_terrain::grass::SiteData;
+use orr_terrain::ground::{LandData, Relief};
 // Only an example uses it, and Cargo's unused_dependencies lint doesn't look at examples.
 #[cfg(feature = "jolt")]
 use orr_jolt as _;
+
+use crate::shaders::types::{ForestLand, Meadow, Mountains};
 
 pub mod creature;
 pub mod fetch;
@@ -55,50 +58,41 @@ pub mod linked {
     include!(concat!(env!("OUT_DIR"), "/linked/orr_kernels.rs"));
 }
 
-/// orr_terrain's ground and grass over the terrain example's land (`terrain/`).
-pub mod terrain {
-    /// The ground's kernels.
-    pub mod ground {
-        include!(concat!(env!("OUT_DIR"), "/terrain_ground/orr_shaders.rs"));
-    }
-
-    /// The grass's.
-    pub mod grass {
-        include!(concat!(env!("OUT_DIR"), "/terrain_grass/orr_shaders.rs"));
-    }
-
-    /// orr's kernels with that ground and grass, `AtmosphereSky` and `AtmosphereMedium` linked.
-    pub mod linked {
-        include!(concat!(env!("OUT_DIR"), "/linked_terrain/orr_kernels.rs"));
-    }
-}
-
-/// [`terrain`]'s kernels over the nvidia-forest example's land (`nvidia-forest/land/`).
-pub mod forest {
-    /// The ground's kernels.
-    pub mod ground {
-        include!(concat!(env!("OUT_DIR"), "/forest_ground/orr_shaders.rs"));
-    }
-
-    /// The grass's.
-    pub mod grass {
-        include!(concat!(env!("OUT_DIR"), "/forest_grass/orr_shaders.rs"));
-    }
-
-    /// orr's kernels with that ground and grass, `AtmosphereSky` and `AtmosphereMedium` linked.
-    pub mod linked {
-        include!(concat!(env!("OUT_DIR"), "/linked_forest/orr_kernels.rs"));
-    }
-}
-
-/// The kernels of orr_terrain's grass, compiled over the examples' ground (`grass/site.slang`).
-pub mod grass {
-    include!(concat!(env!("OUT_DIR"), "/grass/orr_shaders.rs"));
-}
-
-/// [`linked`]'s kernels with the grass's `BladeSurface` linked too.
+/// [`linked`]'s kernels and orr_terrain's, with its grass on the examples' meadow (`grass/`) linked
+/// too.
 pub mod linked_grass {
     include!(concat!(env!("OUT_DIR"), "/linked_grass/orr_kernels.rs"));
+}
+
+/// [`linked`]'s kernels and orr_terrain's, with its ground and grass over the terrain example's
+/// land (`terrain/`) linked too.
+pub mod linked_terrain {
+    include!(concat!(env!("OUT_DIR"), "/linked_terrain/orr_kernels.rs"));
+}
+
+/// [`linked_terrain`]'s over the nvidia-forest example's land (`nvidia-forest/land/`).
+pub mod linked_forest {
+    include!(concat!(env!("OUT_DIR"), "/linked_forest/orr_kernels.rs"));
+}
+
+impl SiteData for Meadow {
+    const TYPE: &'static str = "MeadowSite";
+}
+
+impl SiteData for Mountains {
+    const TYPE: &'static str = "MountainSite";
+}
+
+impl LandData for Mountains {
+    const TYPE: &'static str = "MountainLand";
+}
+
+impl SiteData for ForestLand {
+    const TYPE: &'static str = "PackSite";
+}
+
+impl LandData for ForestLand {
+    const TYPE: &'static str = "PackLand";
 }
 
 /// The examples' NGX project id.

@@ -34,79 +34,72 @@
 //!
 //! # The land
 //!
-//! The ground's kernels, its surface and its displacement ask a Slang type the application writes,
-//! `Land`, about its land. Its interface is `ILand` of `orr_terrain`'s Slang API:
+//! The ground's kernels, its surface and its displacement ask a Slang type the application writes
+//! about its land. Its interface is `ILand` of `orr_terrain`'s Slang API:
 //!
 //! ```text
-//! // my_shaders/ground/land.slang
-//! module land;
+//! // my_shaders/hills.slang
+//! module hills;
 //! import orr_terrain;
 //!
-//! public struct Land : ILand
+//! public struct Hills : ILand
 //! {
 //!     static LandHeight height(uint64_t data, float2 xz, float step) { /* ... */ }
 //!     static LandCover cover(uint64_t data, LandPoint p) { /* ... */ }
 //! }
 //! ```
 //!
-//! `data` is [`FrameInput::land`], an address of the application's own block. Points are in the
-//! ground's space, m from [`Ground::origin`], so that block says where the origin lies in whatever
-//! the land reads. A land gives at most four layers at a point. It reads its maps no finer than the
-//! step it is given, and says nothing of the layers' own relief. A land whose heights lie in a grid
-//! keeps them in a [`HeightMap`] and reads them with `height_surface`; [`HeightGrid::surface`] is the
-//! same surface on the CPU, for what is to stand on it.
+//! `data` is [`FrameInput::land`], a record of the application's own, whose Rust type names the
+//! land that reads it ([`LandData`]). Points are in the ground's space, m from [`Ground::origin`],
+//! so that record says where the origin lies in whatever the land reads. A land gives at most four
+//! layers at a point. It reads its maps no finer than the step it is given, and says nothing of the
+//! layers' own relief. A land whose heights lie in a grid keeps them in a [`HeightMap`] and reads
+//! them with `height_surface`; [`HeightGrid::surface`] is the same surface on the CPU, for what is
+//! to stand on it.
 //!
-//! The application's build script compiles the ground's kernels over its land, and links the ground's
-//! surface and displacement into orr's kernels over the same land. Both find the land's folder under
-//! the name `orr_terrain_land`:
+//! The application's build script links the land beside the ground's surface and displacement:
 //!
 //! ```ignore
-//! let land = manifest.join("my_shaders/ground");
-//! // The ground's kernels: `patches` and `measure`.
 //! Build::new()
 //!     .dep("orr_terrain")
-//!     .kernels_of("orr_terrain.ground")
-//!     .include_as("orr_terrain_land", &land)
-//!     .out_dir(out.join("ground"))
-//!     .compile()?;
-//! // orr's kernels with the ground linked, beside the application's other links.
-//! Build::new()
-//!     .dep("orr_terrain")
-//!     .include_as("orr_terrain_land", &land)
+//!     .include("my_shaders")
+//!     .link(LinkPoint::Land, "hills", "hills", "Hills")
 //!     .link(LinkPoint::Surface, "ground", "orr_terrain.ground.ground_surface", "GroundSurface")
 //!     .link(LinkPoint::Displacement, "ground", "orr_terrain.ground.ground_height", "GroundHeight")
-//!     .out_dir(out.join("linked"))
+//!     .out_dir("linked")
 //!     .compile()?;
 //! ```
 //!
-//! The first build's generated `orr_shaders.rs` holds the module for [`Kernels`]; the second's
-//! `orr_kernels.rs` holds the ids `surface::GROUND` and `displacement::GROUND` for [`GroundDesc`].
+//! The generated `orr_kernels.rs` holds the `KERNELS` for the renderer's
+//! [`RendererDesc`](orr::scene::RendererDesc), the ground's own among them, and the ids
+//! `surface::GROUND` and `displacement::GROUND` for [`GroundDesc`].
 //!
 //! # Grass on it
 //!
 //! A field of [`grass`](crate::grass) that grows on the ground hands it over in
 //! [`FrameInput::grass`], and the application links `GrownGroundSurface` of
 //! `orr_terrain.ground.grown_surface` in place of `GroundSurface`: where the field draws no blades,
-//! the ground takes on the look they have from there. The field's `Site` tells of the same land, and its
-//! `cover` is `ground_grass` of `orr_terrain.ground.layers`, asked of the ground at
-//! [`Ground::address`]: what the land has growing there, but for where stones lie and bedrock shows.
+//! the ground takes on the look they have from there. The field's site tells of the same land, and
+//! its `cover` is `ground_grass` of `orr_terrain.ground.layers`, asked of the ground at
+//! [`Ground::address`]: what the land has growing there, but for where stones lie and bedrock
+//! shows.
 //!
 //! # A frame
 //!
 //! ```no_run
 //! # use orr::Frame;
-//! # use orr::gpu::GpuAddress;
+//! # use orr::gpu::GpuPtr;
 //! # use orr::scene::SceneId;
-//! # use orr_terrain::ground::{FrameInput, Ground};
+//! # use orr_terrain::ground::{FrameInput, Ground, LandData};
 //! # use orr_math::DVec3;
-//! # fn frame(
+//! # fn frame<Hills: LandData>(
 //! #     frame: &mut Frame<'_>,
 //! #     scene: SceneId,
 //! #     ground: &mut Ground,
 //! #     eye: DVec3,
-//! #     land: &dyn Fn(DVec3) -> GpuAddress,
+//! #     land: &dyn Fn(DVec3) -> GpuPtr<Hills>,
 //! # ) -> Result<(), Box<dyn std::error::Error>> {
-//! // In the write phase: the land's block for the ground's origin, then the ground.
+//! // In the write phase: the land's record for the ground's origin, then the ground.
 //! let input = FrameInput {
 //!     frame: frame.id(),
 //!     eye,
@@ -129,6 +122,6 @@ mod rings;
 
 pub use height_map::{HeightGrid, HeightMap};
 pub use host::{
-    Beds, FrameInput, Ground, GroundDesc, GroundSettings, Kernels, Layer, Pipelines, Stones,
+    Beds, FrameInput, Ground, GroundDesc, GroundSettings, LandData, Layer, Pipelines, Stones,
 };
 pub use relief::Relief;

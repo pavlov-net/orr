@@ -11,61 +11,51 @@
 //! # The site
 //!
 //! A field cannot see an application's ground. Its kernels ask a Slang type the
-//! application writes, `Site`, for the ground's height and normal at a point, for what
+//! application writes, its site, for the ground's height and normal at a point, for what
 //! grows there (`Cover`: how densely, how tall, which palette entry, how dry the ground is)
 //! and for bounds on the ground's height and on the cover over a tile. Its interface is
 //! `ISite` of `orr_terrain`'s Slang API:
 //!
 //! ```text
-//! // my_shaders/grass/site.slang
-//! module site;
+//! // my_shaders/meadow.slang
+//! module meadow;
 //! import orr_terrain;
 //!
-//! public struct Site : ISite
+//! public struct Meadow : ISite
 //! {
-//!     public static float height(uint64_t data, float2 xz) { /* ... */ }
-//!     public static float2 height_span(uint64_t data, float2 lo, float2 hi) { /* ... */ }
-//!     public static float3 normal(uint64_t data, float2 xz) { /* ... */ }
-//!     public static Cover cover(uint64_t data, float2 xz) { /* ... */ }
-//!     public static float most(uint64_t data, float2 lo, float2 hi) { /* ... */ }
+//!     static float height(uint64_t data, float2 xz) { /* ... */ }
+//!     static float2 height_span(uint64_t data, float2 lo, float2 hi) { /* ... */ }
+//!     static float3 normal(uint64_t data, float2 xz) { /* ... */ }
+//!     static Cover cover(uint64_t data, float2 xz) { /* ... */ }
+//!     static float most(uint64_t data, float2 lo, float2 hi) { /* ... */ }
 //! }
 //! ```
 //!
-//! `data` is [`FrameInput::site`], an address of the application's own block. Points are in
-//! the field's space, m from [`Grass::origin`], so that block says where the origin lies in
-//! whatever the site reads.
+//! `data` is [`FrameInput::site`], a record of the application's own, whose Rust type names the
+//! site that reads it ([`SiteData`]). Points are in the field's space, m from [`Grass::origin`], so
+//! that record says where the origin lies in whatever the site reads.
 //!
-//! The application's build script compiles the field's kernels over its site, and links
-//! the blades' geometry and surface into orr's kernels over the same site. Both find the
-//! site's folder under the name `orr_terrain_site`:
+//! The application's build script links the site beside the blades' geometry and surfaces:
 //!
 //! ```ignore
-//! let site = manifest.join("my_shaders/grass");
-//! // The field's kernels: `blade_items`, `blade_draw` and `blade_casters`.
-//! Build::new()?
+//! let blades = "orr_terrain.grass.blade_surface";
+//! Build::new()
 //!     .dep("orr_terrain")
-//!     .kernels_of("orr_terrain.grass")
-//!     .include_as("orr_terrain_site", &site)
-//!     .out_dir(out.join("grass"))
-//!     .compile()?;
-//! // orr's kernels with the blades linked, beside the application's other links.
-//! Build::new()?
-//!     .dep("orr_terrain")
-//!     .include_as("orr_terrain_site", &site)
-//!     .link(LinkPoint::Drawn, "grass", "orr_terrain.grass.blade_surface", "BladeGeometry")
-//!     .link(LinkPoint::Surface, "grass", "orr_terrain.grass.blade_surface", "BladeSurface")
-//!     .link(LinkPoint::Surface, "traced_grass", "orr_terrain.grass.blade_surface", "TracedBladeSurface")
-//!     .out_dir(out.join("linked"))
+//!     .include("my_shaders")
+//!     .link(LinkPoint::Site, "meadow", "meadow", "Meadow")
+//!     .link(LinkPoint::Drawn, "grass", blades, "BladeGeometry")
+//!     .link(LinkPoint::Surface, "grass", blades, "BladeSurface")
+//!     .link(LinkPoint::Surface, "traced_grass", blades, "TracedBladeSurface")
+//!     .out_dir("linked")
 //!     .compile()?;
 //! ```
 //!
-//! The first build's generated `orr_shaders.rs` holds the modules for [`Kernels`], whose
-//! [`Pipelines`] an application makes once and gives every field; the second's
-//! `orr_kernels.rs` holds the ids for [`GrassDesc`]: `surface::GRASS`, `surface::TRACED_GRASS` and
-//! `drawn::GRASS`. An application that shades blades its own way links its own surfaces in their
-//! place: a blade's vertex word is its color and roughness there (`unpack_tone` of
-//! `orr_terrain.grass.palette`), and its uv says where on the blade it lies (`BladePlace` of
-//! `orr_terrain.grass.blades`).
+//! The generated `orr_kernels.rs` holds the `KERNELS` for the renderer's
+//! [`RendererDesc`](orr::scene::RendererDesc), the field's own among them, and the ids for
+//! [`GrassDesc`]: `surface::GRASS`, `surface::TRACED_GRASS` and `drawn::GRASS`. An application that
+//! shades blades its own way links its own surfaces in their place: a blade's vertex word is its
+//! color and roughness there (`unpack_tone` of `orr_terrain.grass.palette`), and its uv says where
+//! on the blade it lies (`BladePlace` of `orr_terrain.grass.blades`).
 //!
 //! # The ground
 //!
@@ -92,14 +82,14 @@
 //! # A frame
 //!
 //! ```no_run
-//! # use orr::gpu::{GpuAddress, GpuPtr};
+//! # use orr::gpu::GpuPtr;
 //! # use orr::{Frame, ViewHooks};
 //! # use orr::scene::{OpaquePass, SceneId};
 //! # use orr_terrain::gpu::Field;
-//! # use orr_terrain::grass::{FrameInput, Grass, Sun, Wind};
+//! # use orr_terrain::grass::{FrameInput, Grass, SiteData, Sun, Wind};
 //! # use orr_math::{DVec3, Mat4, Vec3};
 //! # #[allow(clippy::too_many_arguments)]
-//! # fn frame(
+//! # fn frame<Meadow: SiteData>(
 //! #     frame: &mut Frame<'_>,
 //! #     scene: SceneId,
 //! #     grass: &mut Grass,
@@ -107,9 +97,9 @@
 //! #     forward: Vec3,
 //! #     clip_from_eye: Mat4,
 //! #     time: f64,
-//! #     site: &dyn Fn(DVec3) -> GpuAddress,
+//! #     site: &dyn Fn(DVec3) -> GpuPtr<Meadow>,
 //! # ) -> Result<(), Box<dyn std::error::Error>> {
-//! // In the write phase: the site's block for the field's origin, then the field.
+//! // In the write phase: the site's record for the field's origin, then the field.
 //! let input = FrameInput {
 //!     frame: frame.id(),
 //!     eye,
@@ -200,6 +190,6 @@ pub use clearing::{
     Clearing, ClearingProfile, EDGE_NOISE_MAX, NO_HEIGHT_CAP, ProfileId, TILE_CLEARINGS, TILE_SIZE,
     tile_of,
 };
-pub use field::{Counts, FrameInput, Grass, GrassDesc, Kernels, Pipelines, Sun, Wind};
+pub use field::{Counts, FrameInput, Grass, GrassDesc, Pipelines, SiteData, Sun, Wind};
 pub use palette::{PALETTE_CAPACITY, Palette};
 pub use settings::{Capacity, GrassSettings, Look};

@@ -5,7 +5,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bytemuck::{Pod, Zeroable};
-use orr_gpu::{Allocation, Device, GpuAddress, GpuPtr, KernelSet, MemoryKind, MemoryPriority};
+use orr_gpu::{
+    Allocation, Device, GpuAddress, GpuPtr, KernelSet, LinkPoint, MemoryKind, MemoryPriority,
+    check_data,
+};
 use orr_math::{DVec3, IVec3};
 use orr_pack::instance::Prototype;
 use orr_pack::mesh::{Section, SurfaceClass};
@@ -4692,17 +4695,8 @@ impl<'f> SceneWriter<'f> {
     /// data takes a null pointer to its `T`. Panics unless the kernels link the type that reads
     /// `T`, and on a null pointer unless `T` is [`NULL_SAFE`](EnvironmentData::NULL_SAFE).
     pub fn set_environment<T: EnvironmentData>(&mut self, data: GpuPtr<T>) {
-        assert!(
-            self.kernels.environment == T::TYPE,
-            "the kernels link {} as the environment; this data is for {}",
-            self.kernels.environment,
-            T::TYPE
-        );
-        assert!(
-            T::NULL_SAFE || data != GpuPtr::NULL,
-            "{} reads its data, and this data is null",
-            T::TYPE
-        );
+        let linked = self.kernels.environment;
+        check_data(LinkPoint::Environment, linked, T::TYPE, T::NULL_SAFE, data);
         let mut cpu = self.scene.cpu.lock().unwrap();
         cpu.environment = Some(data.address().0);
         cpu.environment_drawn = T::DRAWN;
@@ -4713,17 +4707,8 @@ impl<'f> SceneWriter<'f> {
     /// null pointer to its `T`. Panics unless the kernels link the type that reads `T`, and on a
     /// null pointer unless `T` is [`NULL_SAFE`](MediumData::NULL_SAFE).
     pub fn set_medium<T: MediumData>(&mut self, data: GpuPtr<T>) {
-        assert!(
-            self.kernels.medium == T::TYPE,
-            "the kernels link {} as the medium; this data is for {}",
-            self.kernels.medium,
-            T::TYPE
-        );
-        assert!(
-            T::NULL_SAFE || data != GpuPtr::NULL,
-            "{} reads its data, and this data is null",
-            T::TYPE
-        );
+        let linked = self.kernels.medium;
+        check_data(LinkPoint::Medium, linked, T::TYPE, T::NULL_SAFE, data);
         self.scene.cpu.lock().unwrap().medium = Some(data.address().0);
     }
 
