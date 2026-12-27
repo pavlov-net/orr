@@ -77,8 +77,7 @@ pub struct CausticSettings {
     /// leaves the light they carry to BSDF rays.
     pub photons: u32,
     /// The photons a frame aims to deposit in each occupied cell of the grid the view read in
-    /// the last frames, above 0. At 16 a view's caustics show about a third more noise than
-    /// every photon of the default count gives them where that count is far more than they need.
+    /// the last frames, above 0.
     pub cell_photons: f32,
     /// 3 to [`MAX_CAUSTIC_CAPACITY_LOG2`].
     pub capacity_log2: u32,
@@ -103,7 +102,7 @@ pub struct CausticSettings {
 impl Default for CausticSettings {
     fn default() -> Self {
         Self {
-            photons: 1 << 18,
+            photons: 1 << 16,
             cell_photons: 16.0,
             capacity_log2: 20,
             base_cell_log2: -8,

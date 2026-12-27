@@ -1315,8 +1315,8 @@ impl SupportKernels {
     }
 }
 
-/// Slots a view keeps for the scene's photons at most: the photons of a frame at
-/// [`crate::CausticSettings`]'s default count. More photons than that run in slices of as many.
+/// Slots a view keeps for the scene's photons at most. More photons than that run in slices of as
+/// many.
 const PHOTON_SLOTS: u32 = 1 << 18;
 
 const SUPPORT: &str = "lighting compute kernels";
