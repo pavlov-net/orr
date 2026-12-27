@@ -73,6 +73,7 @@ void main(uint3 group: SV_GroupID, uint lane: SV_GroupThreadID)
         BladeShape shape = blade_shape(b.yaw);
         float3 sway = blade_sway(f, b, shape, f.wind);
         BladeTone tone = blade_tone(f, b);
+        BladePlace place = BladePlace(f, b);
         // A chord's normal is its triangle's.
         float3 across = float3(shape.across.x, 0.0, shape.across.y);
         float3 chord = normalize(cross(across, blade_point(shape, b, 0.0, sway, float2(0.0, 1.0)) - blade_point(shape, b, 0.0, sway, float2(0.0))));
@@ -83,7 +84,7 @@ void main(uint3 group: SV_GroupID, uint lane: SV_GroupThreadID)
             batch.positions[v] = blade_point(shape, b, cast, sway, at);
             // Traced blades shade by their faces' normals, unrounded.
             float3 n = exact ? blade_face_normal(shape, b, sway, at.y) : chord;
-            batch.attrs[v] = producer_attributes(n, at);
+            batch.attrs[v] = producer_attributes(n, place.uv_of(at));
             batch.vertex_user[v] = exact ? tone_word(tone, at.y) : tone_word(tone);
         }
     }

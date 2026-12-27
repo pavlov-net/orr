@@ -2,8 +2,8 @@
 // again from its record's word and its primitive's id, and `BladeSurface` shades blades, drawn or
 // traced, by the color their vertices' words carry. Drawn blades shade by their own rounded normals
 // while rays trace what shades them, and past that wear the look of a stand of them
-// (`orr_terrain.grass.stands`), as the ground does where none are drawn. Each vertex's uv is its place
-// across the blade, -1 to 1, and along it.
+// (`orr_terrain.grass.stands`), as the ground does where none are drawn. A vertex's uv is a
+// `BladePlace`.
 module blade_surface;
 
 import orr_terrain.grass.blades;
@@ -34,6 +34,7 @@ public struct BladeGeometry : IDrawn
         BladeShape s = blade_shape(b.yaw);
         float3 sway = blade_sway(f, b, s, f.wind);
         float3 before = blade_sway(f, b, s, f.wind_before);
+        BladePlace place = BladePlace(f, b);
         uint triangle = i.primitive % per;
         DrawnTriangle t;
         if (tufts)
@@ -45,7 +46,7 @@ public struct BladeGeometry : IDrawn
                 t.position[j] = tuft_point(s, b, widen, sway, 3 * triangle + j);
                 t.previous[j] = tuft_point(s, b, widen, before, 3 * triangle + j);
                 t.normal[j] = n;
-                t.uv[j] = float2(0.0, j == 2 ? 1.0 : 0.0);
+                t.uv[j] = place.uv_of(float2(0.0, j == 2 ? 1.0 : 0.0));
                 t.vertex_user[j] = word;
             }
         }
@@ -59,12 +60,12 @@ public struct BladeGeometry : IDrawn
                 t.position[j] = blade_point(s, b, widen, sway, at);
                 t.previous[j] = blade_point(s, b, widen, before, at);
                 t.normal[j] = blade_normal(s, b, sway, at);
-                t.uv[j] = at;
+                t.uv[j] = place.uv_of(at);
                 t.vertex_user[j] = tone_word(tone, at.y);
             }
         }
-        // What a blade or a tuft keeps for as long as it stands: its yaw, whose last bit says which it is.
-        t.cluster_user = asuint(b.yaw) & ~1u | (tufts ? 0u : 1u);
+        // Of traced blades, which are no tufts, it is 0.
+        t.cluster_user = tufts ? 1 : 0;
         // How far the drawn triangle may stray from what rays trace of its blade: nothing
         // where an exact cell traces it as drawn, a tuft's height from the chord through its
         // root, and a blade's sag from the chord through its root and tip.
@@ -92,13 +93,13 @@ float covered(float x, float pixel, float reach)
     return saturate((min(x + 0.5 * pixel, reach) - max(x - 0.5 * pixel, -reach)) / pixel);
 }
 
-// Gives `s`, a blade of yaw `yaw`, what shows on its face from close up over the smooth color and normal
+// Gives `s`, a blade of number `number`, what shows on its face from close up over the smooth color and normal
 // of its vertices: a pale rib along its middle that lets little light through, veins beside it, streaks
 // along it, and blotches where it has dried. Each fades out as a pixel grows over it and leaves the whole
 // blade as bright as it is without. Returns the light that crosses the blade here, over its mean.
-float blade_skin(SurfaceInput i, float yaw, inout PlainSurface s)
+float blade_skin(SurfaceInput i, BladePlace place, inout PlainSurface s)
 {
-    float2 at = i.uv[0].uv;
+    float2 at = place.at;
     float2 pixel = max(abs(i.uv[0].dx) + abs(i.uv[0].dy), 1e-4);
     if (pixel.x >= 2.0)
         return 1.0;
@@ -106,17 +107,15 @@ float blade_skin(SurfaceInput i, float yaw, inout PlainSurface s)
     float turn = PI * VEINS * at.x;
     float veins = (1.0 - rib) * saturate(1.0 - 0.5 * VEINS * pixel.x);
     // Cells of the streaks: about two across the blade and three along it.
-    float3 noise = 2.0 * value_noise3(float2(at.x, 3.0 * at.y), asuint(yaw)) - 1.0;
+    float3 noise = 2.0 * value_noise3(float2(at.x, 3.0 * at.y), place.number) - 1.0;
     float near = saturate(2.0 - pixel.x);
     // A leaf that has lost its green reflects as much red as green, and its skin breaks up.
     float dried = saturate(4.0 * (s.base_color.x / max(s.base_color.y, 1e-4) - 0.8));
     float3 blotch = float3(0.72, 0.6, 0.48) - 1.0;
     blotch = (1.0 + near * dried * smoothstep(0.1, 0.5, noise.y) * blotch) / (1.0 + near * dried * BLOTCHED * blotch);
     s.base_color *= (1.0 + 0.35 * near * noise.x + 0.3 * (rib - RIB) + 0.08 * veins * cos(2.0 * turn)) * blotch;
-    // Across the blade, square to its normal.
-    float3 root = float3(cos(yaw), 0.0, sin(yaw));
-    float3 across = safe_normalize(root - i.normal * dot(root, i.normal));
-    s.normal = facing(safe_normalize(s.normal + across * (0.35 * veins * sin(2.0 * turn)), s.normal), -i.view_direction);
+    // The tangent runs across the blade.
+    s.normal = facing(safe_normalize(s.normal + i.tangent.xyz * (0.35 * veins * sin(2.0 * turn)), s.normal), -i.view_direction);
     return 1.0 - 0.5 * (rib - RIB) - 0.125 * veins * cos(2.0 * turn);
 }
 
@@ -148,9 +147,13 @@ public struct BladeSurface : ISurface
         depth_offset = 0.0;
         s = solid_blade(i);
         Field* f = (Field*)i.data;
-        float passes = (i.cluster_user & 1) != 0 ? blade_skin(i, asfloat(i.cluster_user), s) : 1.0;
-        if (wear_stand(s, f, i.object_position, -i.view_direction, pcg_float(i.cluster_user)))
+        BladePlace place = BladePlace(i.uv[0].uv);
+        float passes = i.cluster_user == 0 ? blade_skin(i, place, s) : 1.0;
+        if (place.stands)
+        {
+            wear_stand(s, f, i.object_position, -i.view_direction);
             return true;
+        }
         float3 through = passes * light_through(f, s.base_color);
         if (any(through > 0.0))
         {

@@ -64,7 +64,8 @@
 //! `orr_kernels.rs` holds the ids for [`GrassDesc`]: `surface::GRASS`, `surface::TRACED_GRASS` and
 //! `drawn::GRASS`. An application that shades blades its own way links its own surfaces in their
 //! place: a blade's vertex word is its color and roughness there (`unpack_tone` of
-//! `orr_terrain.grass.palette`), and its uv runs from -1 to 1 across it and from root to tip.
+//! `orr_terrain.grass.palette`), and its uv says where on the blade it lies (`BladePlace` of
+//! `orr_terrain.grass.blades`).
 //!
 //! # The ground
 //!

@@ -25,7 +25,8 @@
 // Rays trace every blade the cover grows within the cast range, whatever the draw's bands
 // keep: the blades themselves in the cells nearer than `exact`, and elsewhere a chord for every
 // block's stride of ranks, a stride that grows with the block's distance past the exact cells
-// (`chord_keep`), each chord wider for the ranks it stands for and wider still facing the sun.
+// (`chord_keep`), each chord wider for the ranks it stands for, up to WIDEN_MAX times. Past that, a
+// share of the blades wears the look of a stand (`wears_stand`), which has the rest's shade.
 // Each caster item is one cluster, and a cluster's triangles stand close together, so rays
 // meet few clusters at once: an exact item holds one square of a cell's strata (`rank_square`),
 // and a chord item the smallest square of cells that holds up to CASTER_SLICE_CHORD chords.
@@ -713,7 +714,7 @@ public float3 tuft_point(BladeShape s, Blade b, float scale, float3 sway, uint k
     {
         float3 tip = (outward * TUFT_TIP.x + float3(0.0, TUFT_TIP.y, 0.0)) * b.height;
         float3 slid = tip + float3(sway.x, 0.0, sway.z);
-        return root + slid * (length(tip) / length(slid));
+        return root + slid * (BLADE_LENGTH * b.height / length(slid));
     }
     return root + across * ((corner == 0 ? -1.2 : 1.2) * b.width * scale);
 }
@@ -731,6 +732,39 @@ public float3 tuft_normal(BladeShape s, Blade b, float3 sway, uint arm)
 public BladeTone blade_tone(Field* f, Blade b)
 {
     return blade_tone(f.palettes[b.palette], b.noise, b.dryness, b.seed + 9, b.tuft + 4, f.tuft_likeness);
+}
+
+// How far apart the places across a blade of one number and the next lie in its uvs, and the places
+// along one that wears its stand's look and one that doesn't.
+static const float NUMBER_APART = 4.0;
+static const float STANDS_APART = 2.0;
+
+// What the uv of a point of a blade says, drawn or traced.
+public struct BladePlace
+{
+    float2 at;   // its place across the blade, -1 to 1, and along it
+    uint number; // the blade's own, below 256, which its markings go by
+    bool stands; // `wears_stand`
+
+    __init(Field* f, Blade b)
+    {
+        at = float2(0.0);
+        number = pcg(b.seed + 17) >> 24;
+        stands = wears_stand(f, b);
+    }
+
+    __init(float2 uv)
+    {
+        number = uint(uv.x / NUMBER_APART + 0.5);
+        stands = uv.y > 1.5;
+        at = uv - uv_of(float2(0.0));
+    }
+
+    // The uv of the point at `place` of the same blade.
+    float2 uv_of(float2 place)
+    {
+        return place + float2(NUMBER_APART * float(number), stands ? STANDS_APART : 0.0);
+    }
 }
 
 // The word of a blade's vertex `along` its length, for one of tone `t`.
@@ -865,6 +899,13 @@ public float traced_share(Field* f, float cast)
     if (cast >= f.cast_range)
         return 0.0;
     return cast_share(f.cast_fade, f.cast_range, cast) * min(WIDEN_MAX * chord_keep(f, cast), 1.0);
+}
+
+// Whether blade `b` wears the look of a stand of its kind, for as many as rays don't meet where it
+// stands: the whole of it, however far it leans.
+public bool wears_stand(Field* f, Blade b)
+{
+    return pcg_float(b.seed + 16) >= traced_share(f, cast_distance(f, b.root.xz));
 }
 
 // Whether rays trace blade `b`, whose distance by `cast_distance` is `cast`: all of them to

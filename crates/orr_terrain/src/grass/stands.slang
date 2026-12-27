@@ -246,22 +246,17 @@ void wear(inout PlainSurface s, Field* f, Look o)
     s.metalness = 0.0;
 }
 
-// Gives `s`, a drawn blade at `at` of the uniform number `chance`, the look of a stand of its kind if it
-// is one of the share of blades there that rays don't trace, and returns whether it is.
-public bool wear_stand(inout PlainSurface s, Field* f, float3 at, float3 v, float chance)
+// Gives `s`, a blade at `at`, the look of a stand of its kind (`wears_stand`).
+public void wear_stand(inout PlainSurface s, Field* f, float3 at, float3 v)
 {
-    float untraced = 1.0 - traced_share(f, cast_distance(f, at.xz));
-    if (chance >= untraced)
-        return false;
     float3 n = Site.normal(f.site, at.xz);
     Stand stand = stand_at(f, at, n);
-    stand.depth *= untraced;
+    stand.depth *= 1.0 - traced_share(f, cast_distance(f, at.xz));
     stand.reflects = s.base_color;
     stand.through = light_through(f, s.base_color);
     wear(s, f, look_of(f, stand, f.soil, n, v));
     // A stand is lit from any side, whichever way this blade's face turns.
     s.geometric_normal = s.normal;
-    return true;
 }
 
 /// Gives `s`, the application's ground at the hit `i`, the look of the grass of field `f` that stands
