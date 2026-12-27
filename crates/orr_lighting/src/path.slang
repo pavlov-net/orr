@@ -229,8 +229,9 @@ public struct ReplayList
 // go on past them run in the loop of `view_paths`.
 [Host] public static const uint PATH_BOUNCE_LAUNCHES = 4;
 
-// Words a slot keeps of its path's bounce: the hit and the payload it is invoked with.
-[Host] public static const uint PATH_BOUNCE_WORDS = 3;
+// Words a slot keeps of its path's bounce: the hit and the payload it is invoked with, and the light
+// that a cache told apart from its bounces' (`PathTrail.settle`).
+[Host] public static const uint PATH_BOUNCE_WORDS = 5;
 
 // Launches over a view's companions at most, of a launch's slots each.
 [Host] static const uint COMPANION_LAUNCHES = 32;

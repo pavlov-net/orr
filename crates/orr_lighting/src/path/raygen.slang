@@ -1486,6 +1486,58 @@ struct PathTrail
     float direct;
     float3 settled;
     bool knows_first;
+    // Whether the path has left a vertex for the network to train on, and whether the shadow job it
+    // is about to trace is its first vertex's or that one's.
+    bool waits;
+    bool first_job;
+    bool learned;
+    float before;
+
+    // Before the shadow job of hot words `at`, whose first word is `w0`, is traced.
+    [mutating]
+    void before_job(PathRoot r, uint slot, PathWords at, uint4 w0)
+    {
+        bool learns = from_view(r) && neural_learns_bounces(r.cache);
+        // Once: the path is still at its first vertex where its next ray misses or ends.
+        first_job = !knows_first && (light_places(r.cache) != nullptr || learns) && ((w0.w >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK) == 1;
+        learned = learns && !waits && neural_bounce_waits(r.cache, slot_pixel(r, slot));
+        waits = waits || learned;
+        before = first_job ? luminance_rec2020(asfloat(load_coherent(at + 3).xyz)) : 0.0;
+    }
+
+    // After it: the light the path has so far is its first vertex's own, or that of the vertex it
+    // left for training and those before it.
+    [mutating]
+    void settle(PathWords at)
+    {
+        if (!first_job && !learned)
+            return;
+        settled = asfloat(load_coherent(at + 3).xyz);
+        if (first_job)
+        {
+            knows_first = true;
+            direct = luminance_rec2020(settled) - before;
+        }
+    }
+
+    // Keeps what `settle` told apart for the launch over the path's next bounce, and takes it there.
+    void keep_settled(PathRoot r, uint slot)
+    {
+        uint4* words = path_bounce(r, slot) + 3;
+        words[0] = uint4(asuint(settled), uint(knows_first) | (uint(waits) << 1));
+        words[1] = uint4(asuint(direct), 0, 0, 0);
+    }
+
+    [mutating]
+    void take_settled(PathRoot r, uint slot)
+    {
+        uint4* words = path_bounce(r, slot) + 3;
+        uint4 w = words[0];
+        settled = asfloat(w.xyz);
+        knows_first = (w.w & 1) != 0;
+        waits = (w.w & 2) != 0;
+        direct = asfloat(words[1].x);
+    }
 
     // Takes from a vertex's `payload` what it left for the raygen beside what the path does next.
     [mutating]
@@ -2282,10 +2334,8 @@ bool fly(float t, bool escapes)
 uint run_path(PathRoot r, uint slot, PathWords at, uint next, bool live, out float4 split)
 {
     PathTrail trail = {};
-    // Whether the path has left a vertex for the network to train on.
-    bool waits = false;
-    // Whether its first vertex's shadow job has run: a ray that meets nothing leaves the depth as it was.
-    bool lit = false;
+    if (r.launch.bounces != nullptr && from_view(r) && (!UNIFORM_REORDER || live))
+        trail.take_settled(r, slot);
     // The hit of the path's ray or of a walk's last step, which the trace that met it records: a
     // hit object is never copied.
     Traced h = traced_nothing();
@@ -2302,27 +2352,18 @@ uint run_path(PathRoot r, uint slot, PathWords at, uint next, bool live, out flo
             trail.gather();
             trail.keep(r, slot);
             w0 = load_coherent(at);
-            // Once: the path is still at its first vertex where its next ray misses or ends.
-            bool first_job = !trail.knows_first && (light_places(r.cache) != nullptr || (from_view(r) && neural_learns_bounces(r.cache))) && ((w0.w >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK) == 1;
-            float before = first_job ? luminance_rec2020(asfloat(load_coherent(at + 3).xyz)) : 0.0;
+            trail.before_job(r, slot, at, w0);
             if ((w0.w & HOT_SHADOW) != 0)
             {
                 walk = trace_shadow(r, slot, at, w0.w, trail.exterior);
                 count_ray(r, trail);
             }
-            if (first_job)
-            {
-                trail.knows_first = true;
-                trail.settled = asfloat(load_coherent(at + 3).xyz);
-                trail.direct = luminance_rec2020(trail.settled) - before;
-            }
-            if (learned)
-                trail.settled = asfloat(load_coherent(at + 3).xyz);
             trail.exterior = 0.0;
         }
         run_shadow_walk(r, slot, walk);
         if (!UNIFORM_REORDER || live)
         {
+            trail.settle(at);
             // A vertex that runs in a callable is its iteration's step, which invokes nothing.
             bool called = false;
             if (may(MAY_WALK) && next == NEXT_EXIT)
@@ -2548,12 +2589,17 @@ public void trace_bounces(PathRoot r)
     Traced h = traced_nothing();
     Payload p;
     p.words = uint4(0);
+    PathTrail settled = {};
     if (starts)
     {
         PathWords at = path_hot(r, slot);
         uint4 w0 = load_coherent(at);
+        if (r.launched > 0)
+            settled.take_settled(r, slot);
+        settled.before_job(r, slot, at, w0);
         if ((w0.w & HOT_SHADOW) != 0)
             trace_shadow(r, slot, at, w0.w, 0.0);
+        settled.settle(at);
         if ((w0.w & HOT_RAY) == 0)
             end_path(at);
         else
@@ -2570,6 +2616,7 @@ public void trace_bounces(PathRoot r)
     bounce[0] = kept.w0;
     bounce[1] = kept.w1;
     bounce[2] = p.words;
+    settled.keep_settled(r, slot);
 }
 
 // The hit `trace_bounces` kept of the path of `slot`, and its payload.
