@@ -26,7 +26,10 @@ public static const uint NEURAL_UPDATES = 1 << 2;
 public static const uint NEURAL_RAW = 1 << 3;
 
 // Paths take the world cache's light where a settled cell holds it, and the network's elsewhere.
-public static const uint NEURAL_FILL = 1 << 9;
+public static const uint NEURAL_FILL = 1 << 11;
+// Under sparse paths, the paths that go on past what a cell answers teach the table, as few view paths
+// that end in the world cache do otherwise.
+public static const uint NEURAL_FULL_TEACHES = 1 << 12;
 // It learns the light that views' first vertices take from their rough reflections' rays, and answers
 // for the paths that `NeuralCacheGpu.gloss_share` ends there.
 [Host] public static const uint NEURAL_GLOSS = 1 << 10;
@@ -77,6 +80,8 @@ public static const uint NEURAL_BOUNCE_GUIDES = NEURAL_BOUNCE_COLUMNS * NEURAL_B
 public static const uint NEURAL_HIDDEN = 1u << 31;
 // There: the table answers for the path once its ray is traced.
 public static const uint NEURAL_ASKED = 1u << 30;
+// There: the path goes on for the world cache alone.
+public static const uint NEURAL_SILENT = 1u << 29;
 
 // What a path leaves of a vertex for training.
 public struct NeuralSample

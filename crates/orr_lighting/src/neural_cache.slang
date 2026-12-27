@@ -474,7 +474,7 @@ void table_add(NeuralCacheGpu* c, uint2 pixel, float3 gathered)
     store_coherent(at + 1, uint4(0));
     uint4 cells = load_coherent(at);
     float3 light = max(gathered, 0.0) / float3(unpack_half2x16(past.x), unpack_half2x16(past.y).x);
-    if (!all(isfinite(light)))
+    if (!all(isfinite(light)) || (past.w & NEURAL_SILENT) != 0)
         return (past.w & NEURAL_HIDDEN) != 0;
     if ((c.mode & NEURAL_TABLE_SPREAD) != 0)
     {
@@ -621,8 +621,8 @@ public bool neural_hidden_block(uint2 pixel, uint frame)
 // Leaves a view's first vertex for training, whose diffuse lobe's ray goes on toward `wi` at
 // `throughput`, `guided` times what it would be without `neural_guide`: whether it was taken.
 // `hidden`: its light is for training alone, where it `teaches`, or where the table answers late, the
-// table answers.
-public bool neural_bounce_start(WorldCacheGpu* cache, SceneRoot* s, uint2 pixel, uint frame, float3 p, float3 normal, float3 wi, float3 throughput, float guided, bool hidden, bool teaches)
+// table answers. `full`: it goes on past world cache cells that hold its light.
+public bool neural_bounce_start(WorldCacheGpu* cache, SceneRoot* s, uint2 pixel, uint frame, float3 p, float3 normal, float3 wi, float3 throughput, float guided, bool hidden, bool teaches, bool full)
 {
     NeuralCacheGpu* c = cache.neural;
     bool late = hidden && neural_answers_late(cache);
@@ -631,6 +631,8 @@ public bool neural_bounce_start(WorldCacheGpu* cache, SceneRoot* s, uint2 pixel,
         return false;
     bool taken = false;
     uint mark = (hidden && trains ? NEURAL_HIDDEN : 0) | (late ? NEURAL_ASKED : 0);
+    if (hidden && full && (c.mode & NEURAL_FULL_TEACHES) == 0)
+        mark |= NEURAL_SILENT;
     if (table_takes(c, pixel))
     {
         uint4 h = pcg4d(uint4(pixel, frame, 0x7461626cu));
