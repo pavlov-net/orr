@@ -171,9 +171,31 @@ impl NetworkBuffer {
                 bytes.extend(f16s(&bias).iter().flat_map(|b| b.to_le_bytes()));
             }
         }
+        let matrix_unit = cfg!(target_vendor = "apple");
+        if matrix_unit {
+            for (l, (at, k, r)) in network.layers().enumerate() {
+                let (rows, columns) = (k.next_multiple_of(16), r.next_multiple_of(16));
+                let mut matrix = vec![f16::ZERO; rows * columns];
+                let mut bias = vec![f16::ZERO; columns];
+                for (o, w) in network.weights[at..at + (k + 1) * r]
+                    .chunks_exact(k + 1)
+                    .enumerate()
+                {
+                    for (i, w) in w[..k].iter().enumerate() {
+                        matrix[i * columns + o] = f16::from_f32(*w);
+                    }
+                    bias[o] = f16::from_f32(w[k]);
+                }
+                bytes.resize(bytes.len().next_multiple_of(64), 0);
+                header.matrices[l / 4][l % 4] = bytes.len() as u32;
+                bytes.extend(matrix.iter().flat_map(|w| w.to_le_bytes()));
+                header.biases[l / 4][l % 4] = bytes.len() as u32;
+                bytes.extend(bias.iter().flat_map(|b| b.to_le_bytes()));
+            }
+        }
         let buffer = place(device, list, &bytes, "network")?;
         header.plain = buffer.gpu().cast();
-        if coop {
+        if coop || matrix_unit {
             header.fast = buffer.gpu().address().0;
         }
         let header = place(device, list, &[header], "network header")?;
