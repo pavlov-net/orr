@@ -27,7 +27,11 @@ struct Root
     float most;                // the most it multiplies by, and the inverse of the least
     float2* shown;             // what `apply` reads: `after`, or what `smooth` makes of it
     float change;              // stops a tile's light changes by before it forgets; below 0 only darker counts
+    float pixel;               // the most a traced pixel counts, in the denoised light around it; 0 for no limit
+    float frame;               // the most a frame's ratio counts in a range; 0 for no limit
+    uint _pad0;
     uint _pad1;
+    uint _pad2;
 }
 ORR_ROOT(Root);
 
@@ -93,6 +97,8 @@ void gather(uint3 id: SV_DispatchThreadID)
             float around = 0.2 * (b + denoised_luminance(uv + float2(2.0, 1.0) * texel) + denoised_luminance(uv + float2(-1.0, 2.0) * texel) +
                                   denoised_luminance(uv + float2(-2.0, -1.0) * texel) + denoised_luminance(uv + float2(1.0, -2.0) * texel));
             float2 pair = float2(a, b) / (around + DARK);
+            if (root.pixel > 0.0)
+                pair.x = min(pair.x, root.pixel);
             level += float2(log2(max(a, exp2(LEAST))), 1.0);
             float range = range_of(b);
             uint low = uint(range);
@@ -118,6 +124,8 @@ void gather(uint3 id: SV_DispatchThreadID)
     for (uint k = 0; k < RANGES; k++)
     {
         float2 old = held ? tiles_at(root.before, at, k) : float2(0.0);
+        if (root.frame > 0.0)
+            sums[k].x = min(sums[k].x, root.frame * sums[k].y);
         root.after[(id.y * root.columns + id.x) * SLOTS + k] = sums[k] + keep * old;
     }
 }
