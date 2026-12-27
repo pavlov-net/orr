@@ -248,6 +248,10 @@ public struct PhotonSourceGpu
     uint layers_before;      // the layers of the last resolved frame, and its photons' flux
     float flux_before;
     float3 focus;            // the last frame's
+    float rest_share;        // the share of their photons the resting casters start this frame
+    float move_share;        // and those that move
+    float rest_flux;         // a photon's flux over the frame's mean, of the resting casters'
+    float move_flux;         // and of those that move
     uint _pad0;
 }
 

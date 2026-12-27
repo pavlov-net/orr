@@ -80,7 +80,7 @@ struct Root
     uint resolve_x;                 // the resolve's workgroups
     uint resolve_y;
     uint new_prints;                // 1: `prints` holds nothing yet
-    uint _pad0;
+    uint spread;                    // 1: a part of the photons in each frame between shots instead of none
     uint _pad1;
 }
 ORR_ROOT(Root);
@@ -127,7 +127,7 @@ groupshared float scan_w[GROUP];
 groupshared uint scan_c[GROUP];
 groupshared float2 block_sums[BLOCK_CLUSTERS];
 groupshared uint block_print;
-groupshared uint chosen_layers;
+groupshared float2 chosen_shares;   // `rest_share` and `move_share`
 
 uint scan_uint(uint lane, uint v, out uint total)
 {
@@ -496,12 +496,16 @@ void choose_layers(uint movers, uint turns, uint lights_print, uint top)
     else if (p.restless > 0 || p.measured < CAUSTIC_READ_FRAMES)
         interval = 1;
     interval = min(interval, root.every);
-    bool rests = root.hold == 0 || p.since >= interval;
+    bool spreads = root.hold != 0 && root.spread != 0;
+    bool rests = root.hold == 0 || spreads || p.since >= interval;
     bool moves = (movers > 0 || p.settling > 0) && (rests || p.mover_since >= root.moving_every);
+    // A cut and a new finest level need the light of a whole shot at once.
+    p.rest_share = spreads && p.since < 255 ? 1.0 / float(interval) : rests ? 1.0 : 0.0;
+    p.move_share = spreads && p.settling == 0 ? 1.0 / float(root.moving_every) : 1.0;
     p.layers = (rests ? CAUSTIC_RESTS : 0) | (moves ? CAUSTIC_MOVES : 0);
-    chosen_layers = p.layers;
+    chosen_shares = float2(p.rest_share, p.move_share);
     p.rest_interval = interval;
-    p.interval = p.changing >= CAUSTIC_CHANGING || moves ? root.moving_every : 1;
+    p.interval = !spreads && (p.changing >= CAUSTIC_CHANGING || moves) ? root.moving_every : 1;
 }
 
 // The weight of caster entry `i`, a copy's whose list the pool had no room for, and in `mass`
@@ -664,10 +668,11 @@ void weigh(uint lane: SV_GroupIndex)
     if (lane == 0)
         choose_layers(movers, turns, lights_print, top);
     GroupMemoryBarrierWithGroupSync();
-    bool rests = (chosen_layers & CAUSTIC_RESTS) != 0;
+    float2 shares = chosen_shares;
 
     float carry = 0.0;
     float carry_all = 0.0;
+    float carry_shot = 0.0;         // of the entries that have photons in this frame
     float2 mass_sum = float2(0.0);
     float aimed_before = root.clear != 0 ? 1.0 : root.source.aimed;
     for (uint base = 0; base < n; base += GROUP)
@@ -688,9 +693,11 @@ void weigh(uint lane: SV_GroupIndex)
         float chunk;
         scan_float(lane, w, chunk);
         carry_all += chunk;
-        // Photons of the entries that move alone keep the density they have among all.
-        if (i < n && !rests && root.prints[i].z == 0)
-            w = 0.0;
+        // Each layer's photons keep the density they have among all, or a share of it.
+        float share = i >= n ? 0.0 : root.prints[i].z == 0 ? shares.x : shares.y;
+        scan_float(lane, share > 0.0 ? w : 0.0, chunk);
+        carry_shot += chunk;
+        w *= share;
         float cdf = carry + scan_float(lane, w, chunk);
         if (i < n)
             root.cdf[i] = cdf;
@@ -752,10 +759,15 @@ void weigh(uint lane: SV_GroupIndex)
     p.finest = min(p.next_finest, top);
     p.top = top;
 
-    if (!rests)
-        p.count = max(uint(ceil(float(p.count) * (carry / max(carry_all, F32_MIN_NORMAL)))), 1u);
+    if (carry < carry_all)
+        p.count = max(uint(ceil(float(p.count) * (carry / carry_all))), 1u);
+    // A photon of a layer carries the mean flux of all over its share, by what the shares' photons
+    // average.
+    float mean = carry > 0.0 ? carry / carry_shot : 1.0;
+    p.rest_flux = shares.x > 0.0 ? mean / shares.x : 1.0;
+    p.move_flux = mean / shares.y;
     // A shot stands for the frames since the one before it.
-    if (p.changing >= CAUSTIC_CHANGING || !rests)
+    if (p.changing >= CAUSTIC_CHANGING || shares.x == 0.0)
         p.count = min(p.count * p.interval, root.photons);
     bool shoots = p.layers != 0;
     p.launch = shoots ? uint3(p.count, 1, 1) : uint3(0);

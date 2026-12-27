@@ -46,16 +46,18 @@ pub const MAX_PHOTONS: u32 = 4096 * 65535;
 
 /// Experiment: frames between photons while nothing changes, 0 for photons in every frame; the
 /// same while something changes in every frame; the frames of history a cell keeps at rest, and
-/// those from which it can rest; and the sigmas by which a cell notices a change, in tenths.
-pub static HOLD_TRIAL: [AtomicU32; 5] = [
+/// those from which it can rest; the sigmas by which a cell notices a change, in tenths; and 1 to
+/// spread the photons of a shot over the frames to the next.
+pub static HOLD_TRIAL: [AtomicU32; 6] = [
     AtomicU32::new(0),
     AtomicU32::new(1),
     AtomicU32::new(240),
     AtomicU32::new(16),
     AtomicU32::new(40),
+    AtomicU32::new(0),
 ];
 
-fn hold_trial() -> [u32; 5] {
+fn hold_trial() -> [u32; 6] {
     std::array::from_fn(|i| HOLD_TRIAL[i].load(Ordering::Relaxed))
 }
 
@@ -283,7 +285,7 @@ pub(crate) struct Caustics {
     resolve_roots: Ring<resolve::Root>,
     clear: bool,
     /// The settings of `HOLD_TRIAL` the grid was last cleared for.
-    held_by: [u32; 5],
+    held_by: [u32; 6],
     /// Frame slots whose scene pass recorded the photon source.
     recorded: [bool; FRAME_SLOTS],
     /// The frame each slot last recorded.
@@ -430,7 +432,7 @@ impl Caustics {
             caster_roots: Ring::new(device, "caster roots")?,
             resolve_roots: Ring::new(device, "caustic resolve roots")?,
             clear: true,
-            held_by: [0; 5],
+            held_by: [0; 6],
             recorded: [false; FRAME_SLOTS],
             frames: [0; FRAME_SLOTS],
         })
@@ -574,7 +576,7 @@ impl Caustics {
         self.clear |= std::mem::replace(&mut self.held_by, trial) != trial;
         let clear = std::mem::take(&mut self.clear);
         let hold = u32::from(self.holds());
-        let [every, moving_every, steady, settled, sigmas] = trial;
+        let [every, moving_every, steady, settled, sigmas, spread] = trial;
         let resolve_groups = resolve_grid(capacity);
         let new_prints = std::mem::take(&mut self.per.new_prints);
         let per = &self.per;
@@ -636,7 +638,7 @@ impl Caustics {
                 resolve_x: resolve_groups[0],
                 resolve_y: resolve_groups[1],
                 new_prints: u32::from(new_prints),
-                _pad0: 0,
+                spread,
                 _pad1: 0,
                 focus: [focus[0], focus[1], focus[2], s.lod_scale],
                 clear: u32::from(clear),
