@@ -13,9 +13,9 @@ use crate::nn::{Learner, Network};
 use crate::scene::{FRAME_SLOTS, Ring, Roots, device_local};
 use crate::shaders::neural_cache::train;
 use crate::shaders::neural_tables::{
-    DUMP_WORDS, FIX_CELLS, NEURAL_BOUNCE_COLUMNS, NEURAL_BOUNCE_ROWS, NEURAL_GLOSS, NEURAL_INPUTS,
-    NEURAL_LAYERS, NEURAL_OUTPUTS, NEURAL_SPREADS, NEURAL_TABLE_PACKED, NEURAL_WIDTH, SHADOW_CELLS,
-    TABLE_ALL_CELLS, TABLE_COLUMNS, TABLE_REGIONS, TABLE_ROWS,
+    DUMP_WORDS, FIX_CELLS, NEURAL_BOUNCE_COLUMNS, NEURAL_BOUNCE_ROWS, NEURAL_FACING, NEURAL_GLOSS,
+    NEURAL_INPUTS, NEURAL_LAYERS, NEURAL_OUTPUTS, NEURAL_SPREADS, NEURAL_TABLE_PACKED,
+    NEURAL_WIDTH, SHADOW_CELLS, TABLE_ALL_CELLS, TABLE_COLUMNS, TABLE_REGIONS, TABLE_ROWS,
 };
 use crate::shaders::types::{NeuralCacheGpu, NeuralSample, NeuralState, TableRegion};
 use crate::{Error, KernelSet, pipeline};
@@ -117,6 +117,8 @@ struct Settings {
     /// apart have features of their own.
     net_base: i32,
     facing: u32,
+    /// `NeuralCacheGpu.lose` in percent.
+    lose: f32,
     /// Bounces to record with what the table held for them, from the first frame on, and the file that
     /// gets them when the cache goes.
     dumps: u32,
@@ -270,6 +272,7 @@ impl NeuralCache {
             ripe: var("ORR_NRC_RIPE", 0),
             net_base: var("ORR_NRC_NETBASE", var("ORR_NRC_BASE", -5)),
             facing: var("ORR_NRC_FACING", 0),
+            lose: var("ORR_NRC_LOSE", 0.0),
             dumps: var("ORR_NRC_DUMPS", 0),
             dump: var("ORR_NRC_DUMP", String::new()),
             keeps: var("ORR_NRC_KEEPS", 0),
@@ -377,7 +380,7 @@ impl NeuralCache {
                 capacity: s.steps * s.batch * 5 / 4,
                 base_log2: s.base_log2,
                 lod_scale: s.lod_scale,
-                mode: s.mode,
+                mode: s.mode | if s.facing != 0 { NEURAL_FACING } else { 0 },
                 smoothest: s.smoothest,
                 matrices: self.fast.as_ref().map_or([0; 3], |(_, at)| *at),
                 guide: s.guide,
@@ -414,7 +417,7 @@ impl NeuralCache {
                 doubt: s.doubt,
                 ripe: s.ripe / 16,
                 net_base: s.net_base,
-                facing: s.facing,
+                lose: s.lose / 100.0,
                 dumps: s.dumps,
                 dump: self.dump.gpu().cast(),
                 seconds: self.seconds.gpu().cast(),

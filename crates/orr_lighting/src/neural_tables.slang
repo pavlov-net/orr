@@ -31,7 +31,9 @@ public static const uint NEURAL_FILL = 1 << 11;
 // that end in the world cache do otherwise.
 public static const uint NEURAL_FULL_TEACHES = 1 << 12;
 // Where the table holds light, the bounces that are traced only teach it, and it answers for every one.
-public static const uint NEURAL_ANSWERS_ALL = 1 << 16;
+public static const uint NEURAL_ANSWERS_ALL = 1 << 25;
+// Whether surfaces that face apart have features of their own.
+[Host] public static const uint NEURAL_FACING = 1u << 26;
 // It learns the light that views' first vertices take from their rough reflections' rays, and answers
 // for the paths that `NeuralCacheGpu.gloss_share` ends there.
 [Host] public static const uint NEURAL_GLOSS = 1 << 10;
@@ -103,6 +105,8 @@ public static const float DOUBT_LEAST = 0.25;
 // What a voxel keeps of its first bounces once `NeuralCacheGpu.ripe`.
 public static const float TABLE_FADE = 1.0 / 16.0;
 [Host] public static const uint DUMP_WORDS = 8;
+// Bounces of the finest size from which `NeuralCacheGpu.lose` counts in full.
+public static const float TABLE_LOSES = 8.0;
 // Bounces a voxel holds before a lookup takes it.
 public static const float TABLE_NEED = 64.0;
 // Pixels whose bounces add to the table.
@@ -248,7 +252,9 @@ public struct NeuralCacheGpu
     float doubt;                 // the power of a place's doubt its share of traced bounces goes by; 0 for one share
     uint ripe;                   // sixteens of frames after which a cell of the table forgets its first bounces; 0 for never
     int net_base;                // `base_log2` of the network's features
-    uint facing;                 // whether surfaces that face apart have features of their own
+    // What a bounce makes its cell forget, over the bounces the cell holds: with c, a cell's nth bounce
+    // weighs as n^(c / (1 - c)). 0 to weigh all alike.
+    float lose;
     uint dumps;                  // records `dump` holds
     float4* dump;                // DUMP_WORDS a record: a bounce's light with what the table held for it before
     // Per pixel of a view the shadow job of NEURAL_SECOND in three words: where it starts, and red; its
