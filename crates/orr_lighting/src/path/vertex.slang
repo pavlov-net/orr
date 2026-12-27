@@ -1376,7 +1376,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             store_coherent(at, uint4(w0.xyz, flags));
             return 0;
         }
-        throughput /= r.pixel_fraction;
+        throughput *= path_share(r);
     }
     bool walked = may_any(MAY_WALK | MAY_SCATTERING) && (input.x & PAYLOAD_WALKED) != 0;
     // A surface of a stage that may walk shades its subsurface share as diffuse reflection where

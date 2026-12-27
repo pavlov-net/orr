@@ -2638,8 +2638,8 @@ public void first_vertices(PathRoot r)
         if (!launch_runs(r, pixel) || !starts_first(r, pixel, gbuffer_depth(r, pixel)))
             return;
         store_coherent(path_record(r, slot), reinterpret<uint4>(new_view_lights(r, pixel)));
-        start_path(r, slot, pixel, path_hot(r, slot), path_cold(r, slot), 1.0 / r.pixel_fraction, false, false, splits_wavelengths(r));
-        start_feeds(r, slot, path_hot(r, slot), full_feeds(r, pixel));
+        start_path(r, slot, pixel, path_hot(r, slot), path_cold(r, slot), path_share(r), false, false, splits_wavelengths(r));
+        start_feeds(r, slot, path_hot(r, slot), true);
     }
     PathTrail trail = {};
     trail.first(r, slot);
@@ -2916,7 +2916,7 @@ public void view_paths(PathRoot r)
             bool starts_inside = false;
             if (!companion && (!UNIFORM_REORDER || live) && (second || !started))
             {
-                starts_inside = start_path(r, slot, pixel, at, path_cold(r, slot), surface && !second ? 1.0 / r.pixel_fraction : 1.0, layers && !second, second, splits && !second);
+                starts_inside = start_path(r, slot, pixel, at, path_cold(r, slot), surface && !second ? path_share(r) : 1.0, layers && !second, second, splits && !second);
                 if (lens)
                 {
                     Sampler rng = path_sampler(r, pixel);
@@ -2995,7 +2995,7 @@ public void view_paths(PathRoot r)
         bool exact = path_reference(r);
         float3 lit = pre_exposure * radiance;
         kept = { walked, guide_luminance(walked) };
-        float4 texel = float4(exact ? lit : apply_hdr_ceiling(lit), first_distance > 0.0 ? 1.0 : 0.0);
+        float4 texel = float4(exact ? lit : apply_hdr_ceiling(lit), !(first_distance > 0.0) ? 0.0 : fills_pixels(r) && !runs && !exact ? 0.5 : 1.0);
         if (may(MAY_DEBUG) && path_mode(r) == PATH_RAYS)
         {
             texel.xyz = float3(float(rays), all(isfinite(radiance)) ? 0.0 : 1.0, 0.0);

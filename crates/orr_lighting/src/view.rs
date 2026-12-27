@@ -26,6 +26,7 @@ use crate::media::{
     FroxelWalks, MediaKernels, MediaSettings, MediaStats, MediaView, fogged, links_medium, readers,
     shows_media,
 };
+use crate::pixel_fill::{FillFrame, PixelFill, fill_side};
 use crate::scene::{FRAME_SLOTS, Ring, device_local};
 use crate::shaders::dielectric::tiles;
 use crate::shaders::guides::{frost, overlay_front};
@@ -47,8 +48,9 @@ use crate::shaders::{
         HOT_DEPTH_MASK, INTERIOR_POINT_WORDS, MANIFOLD_BASE_WORDS,
     },
     path::{
-        CACHE_SPARSE, CACHE_TERMINATE, EXP_SHIFT, LIGHT_ENVIRONMENT_BY_RAYS, LIGHT_FEEDBACK_COUNT,
-        LIGHT_FULL_PATHS, LIGHT_REPLAYS, LIGHT_WALKS_APART, SSS_FIRST_ONLY, SSS_PRIMARY_ONLY,
+        CACHE_SPARSE, CACHE_TERMINATE, EXP_FILL_2, EXP_FILL_4, EXP_SHIFT,
+        LIGHT_ENVIRONMENT_BY_RAYS, LIGHT_FEEDBACK_COUNT, LIGHT_FULL_PATHS, LIGHT_REPLAYS,
+        LIGHT_WALKS_APART, SSS_FIRST_ONLY, SSS_PRIMARY_ONLY,
     },
     restir::{RESTIR_DROPS_BLOCKED, RESTIR_HISTORY, RESTIR_MAX_NEIGHBORS},
 };
@@ -167,6 +169,11 @@ pub struct ViewLighting {
     /// on the G-buffer take it, but the full paths of [`Self::sparse_paths`], which fill the
     /// world cache.
     pub light_reuse: Option<LightReuse>,
+    /// Experiment: how the pixels that [`Self::pixel_fraction`] leaves without a path are filled
+    /// from the others (`pixel_fill.slang`), one of whose pixels runs its path in each block of
+    /// 2 x 2, or of 4 x 4 under an eighth: 0 not at all, 1 at fixed weights, 2 with a network that
+    /// learns meanwhile; plus 4 to denoise every pixel and 8 to use nothing of the last frame.
+    pub pixel_fill: u32,
     /// Experiment: bits of `EXP_*` in `path.slang`, for the shaders' trial branches.
     pub experiment: u32,
 }
@@ -327,6 +334,7 @@ impl Default for ViewLighting {
             stage_passes: false,
             traced_primary: true,
             light_reuse: None,
+            pixel_fill: 0,
             experiment: 0,
         }
     }
@@ -578,6 +586,17 @@ fn photon_offset(index: u32, seed: u32) -> [f32; 3] {
     })
 }
 
+/// The `EXP_*` bit that says which pixels run their path where the others are filled.
+fn fill_bits(lighting: &ViewLighting) -> u32 {
+    if lighting.pixel_fill == 0 || lighting.pixel_fraction >= 1.0 {
+        0
+    } else if fill_side(lighting.pixel_fraction) == 4 {
+        EXP_FILL_4
+    } else {
+        EXP_FILL_2
+    }
+}
+
 /// `MATERIAL_NONE`.
 pub(crate) const NO_MATERIAL: u32 = u32::MAX;
 
@@ -810,6 +829,7 @@ pub struct LightingView {
     froxels_walked: Option<Arc<MaskSet<PathPipeline>>>,
     /// What the view's light reuse keeps, while it runs ([`reuses_lights`]).
     reuse: Option<ReuseMemory>,
+    fill: Option<PixelFill>,
 }
 
 /// What a view's light reuse ([`LightReuse`]) keeps per pixel: the reservoirs each frame leaves
@@ -1009,6 +1029,7 @@ impl LightingView {
             launched_ran: LaunchedRan::default(),
             froxels_walked: None,
             reuse: None,
+            fill: None,
             media: MediaView::new(device)?,
             dof: None,
             overlay_front: None,
@@ -2935,7 +2956,7 @@ impl LightingKernels {
             } | if reference {
                 0
             } else {
-                lighting.experiment << EXP_SHIFT
+                (lighting.experiment | fill_bits(lighting)) << EXP_SHIFT
             },
             block: 1,
             feedback: view.feedback[written].target.store,
@@ -3641,6 +3662,46 @@ impl LightingKernels {
         list.begin_pass("guide resolve", false);
         list.dispatch(guides, root, [w.div_ceil(gx), h.div_ceil(gy), 1]);
         list.end_pass();
+        Ok(())
+    }
+
+    /// Fills the pixels that ran no path under [`ViewLighting::pixel_fill`], after
+    /// [`Self::record_paths`] and [`Self::record_guides`].
+    pub fn record_pixel_fill(
+        &self,
+        list: &mut CommandList<'_>,
+        view: &mut LightingView,
+        pass: &ViewPass,
+        lighting: &ViewLighting,
+    ) -> Result<(), Error> {
+        if fill_bits(lighting) == 0 {
+            view.fill = None;
+            return Ok(());
+        }
+        let side = fill_side(lighting.pixel_fraction);
+        if view.fill.as_ref().is_none_or(|f| f.side() != side) {
+            view.fill = Some(PixelFill::new(&view.device, list, view.extent, side)?);
+        }
+        let frame = FillFrame {
+            view: pass.view,
+            radiance: view.targets.radiance.sampled(),
+            radiance_store: view.targets.radiance.storage(0),
+            diffuse_albedo: view.targets.diffuse_albedo.sampled(),
+            specular_albedo: view.targets.specular_albedo.sampled(),
+            normal_roughness: view.targets.normal_roughness.sampled(),
+            depth: view.targets.depth.sampled(),
+            motion: view.targets.motion.sampled(),
+            frame: pass.sample_index,
+            seed: pass.seed,
+            reset: view.history_reset,
+        };
+        view.fill.as_mut().expect("made above").record(
+            list,
+            view.extent,
+            &frame,
+            lighting.pixel_fill,
+            lighting.stage_passes,
+        );
         Ok(())
     }
 
