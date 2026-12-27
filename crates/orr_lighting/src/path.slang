@@ -1557,6 +1557,9 @@ public bool sparse_paths(PathRoot r)
 // With EXP_FILL_*, the others stay dark and the paths that run stand for them.
 [Host] public static const uint EXP_FILL_NONE = 1 << 9;
 
+// Pixels with layers say so in the radiance image (0.75).
+[Host] public static const uint EXP_MARK_LAYERS = 1 << 10;
+
 // Whether the root's view tries the experiment of bit `bit` (EXP_*).
 public bool path_trial(PathRoot r, uint bit)
 {

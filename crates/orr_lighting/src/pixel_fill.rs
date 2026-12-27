@@ -1,5 +1,8 @@
 //! Fills the pixels a view traced no path for (`pixel_fill.slang`).
 
+use std::collections::VecDeque;
+use std::fs::File;
+use std::io::Write as _;
 use std::path::PathBuf;
 
 use half::f16;
@@ -17,7 +20,7 @@ use crate::shaders::pixel_fill::{
     FILL_NETWORK, FILL_O, FILL_SPATIAL, FILL_TAUGHT, FILL_WIDE, FILL_WIDE_NETWORK, WIDE_I, WIDE_O,
     fill,
 };
-use crate::shaders::types::{FillRoot, FillSample, Taught, WidePixel};
+use crate::shaders::types::{FillRoot, FillSample, KeptHead, KeptPixel, Taught, WidePixel};
 
 /// The samples a step of the fill's network learns from, at most.
 const SAMPLES: u32 = 32_768;
@@ -132,6 +135,112 @@ impl Teacher {
 
     pub(crate) fn taught(&self) -> GpuPtr<Taught> {
         self.taught.gpu()
+    }
+}
+
+/// Keep the paths and guides of a view's frames in files, and of this frame.
+pub(crate) const KEEPS: u32 = 1 << 16;
+const KEPT: u32 = 1 << 17;
+/// Frames after which the GPU is done with one.
+const DONE: usize = 8;
+
+/// Writes the frames of [`KEPT`] to `ORR_FILL_KEEP`, a file for each run of them: a [`KeptHead`]
+/// and the pixels of a crop each, which `ORR_FILL_CROP` may give as `x,y,width,height`.
+pub(crate) struct Keeper {
+    /// Its origin, then its size.
+    crop: [u32; 4],
+    kept: Allocation<KeptPixel>,
+    kernel: ComputePipeline,
+    waiting: VecDeque<Option<(Allocation<KeptPixel>, u32)>>,
+    file: Option<(u32, File)>,
+    runs: u32,
+    ran: bool,
+}
+
+impl Keeper {
+    pub(crate) fn new(device: &Device, extent: [u32; 2]) -> Result<Self, Error> {
+        let crop = std::env::var("ORR_FILL_CROP").map_or_else(
+            |_| vec![0, 0, extent[0], extent[1]],
+            |c| {
+                let n = c.split(',').map(|n| n.parse().expect("ORR_FILL_CROP"));
+                n.collect()
+            },
+        );
+        let [x, y, w, h] = crop[..].try_into().expect("ORR_FILL_CROP");
+        assert!(x + w <= extent[0] && y + h <= extent[1], "ORR_FILL_CROP");
+        assert_eq!(size_of::<KeptHead>(), 4 * size_of::<KeptPixel>());
+        let stage = ShaderStage::new(device, &fill::MODULE, "keep", SpecData::default())?;
+        Ok(Self {
+            crop: [x, y, w, h],
+            kept: device_local(device, 4 + u64::from(w) * u64::from(h), "kept pixels")?,
+            kernel: device.create_compute_pipeline(&stage, "keep")?,
+            waiting: VecDeque::new(),
+            file: None,
+            runs: 0,
+            ran: false,
+        })
+    }
+
+    pub(crate) fn record(
+        &mut self,
+        device: &Device,
+        list: &mut CommandList<'_>,
+        frame: &FillFrame,
+        mode: u32,
+    ) -> Result<(), Error> {
+        let keeps = mode & KEPT != 0;
+        self.runs += u32::from(keeps && !self.ran);
+        self.ran = keeps;
+        self.waiting.push_back(None);
+        if self.waiting.len() > DONE
+            && let Some((host, run)) = self.waiting.pop_front().flatten()
+        {
+            if self.file.as_ref().is_none_or(|f| f.0 != run) {
+                let dir = PathBuf::from(std::env::var_os("ORR_FILL_KEEP").expect("ORR_FILL_KEEP"));
+                let path = dir.join(format!("{}.frames", run - 1));
+                self.file = Some((run, File::create(path).expect("ORR_FILL_KEEP")));
+            }
+            let pixels = host.as_slice().expect("readback memory is mapped");
+            let (_, file) = self.file.as_mut().expect("made above");
+            file.write_all(bytemuck::cast_slice(pixels))
+                .expect("ORR_FILL_KEEP");
+        }
+        if !keeps {
+            return Ok(());
+        }
+        let root = FillRoot {
+            kept: self.kept.gpu().cast(),
+            kept_pixels: self.kept.gpu().offset(4),
+            view: frame.view,
+            radiance: frame.radiance,
+            diffuse_albedo: frame.diffuse_albedo,
+            specular_albedo: frame.specular_albedo,
+            normal_roughness: frame.normal_roughness,
+            depth: frame.depth,
+            motion: frame.motion,
+            frame: frame.frame,
+            seed: frame.seed,
+            home: u32::from(!frame.away),
+            crop: self.crop,
+            ..bytemuck::Zeroable::zeroed()
+        };
+        let [_, _, w, h] = self.crop;
+        list.dispatch_inline(&self.kernel, &root, [w.div_ceil(8), h.div_ceil(4), 1]);
+        let host =
+            device.gpu_malloc::<KeptPixel>(MemoryKind::Readback, self.kept.len(), "kept pixels")?;
+        list.barrier(Stages::COMPUTE, Stages::TRANSFER, Hazards::empty());
+        list.copy(
+            host.gpu().cast::<u8>(),
+            self.kept.gpu().cast::<u8>(),
+            host.size(),
+        );
+        list.barrier(
+            Stages::COMPUTE | Stages::TRANSFER,
+            Stages::ALL,
+            Hazards::empty(),
+        );
+        *self.waiting.back_mut().expect("pushed above") = Some((host, self.runs));
+        Ok(())
     }
 }
 
@@ -334,7 +443,7 @@ impl PixelFill {
                 | if mode & LEAVES != 0 { FILL_LEAVES } else { 0 },
             stride: self.stride,
             level: 0,
-            reserved0: 0,
+            ..bytemuck::Zeroable::zeroed()
         };
         let wait = |list: &mut CommandList<'_>| {
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());

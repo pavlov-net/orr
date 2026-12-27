@@ -7,7 +7,8 @@
 //! right) the camera swings to and fro, and the images that count are those taken as it passes the
 //! view's own place, one every 16 frames. `shake=1` spends the warm frames jumping away from
 //! that place and back, up to three such steps far, for networks that learn from what the reference
-//! showed there. The program exits after the last one. With
+//! showed there. `keep=N` keeps the first N frames after the warm ones in `ORR_FILL_KEEP`
+//! (`ViewLighting::pixel_fill`). The program exits after the last one. With
 //! `ORR_REC_REF` the reference is kept in that file, and a later run of the same view takes it from
 //! there in place of recording `ref`. `results.jsonl` in the directory gets a
 //! line per setting.
@@ -214,7 +215,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "bdi" => l.bounce_di_candidates = int(),
             "exp" => l.experiment = int(),
             "stages" => l.stage_passes = int() != 0,
-            "frames" | "warm" | "rr" | "yaw" | "slide" | "shake" => {}
+            "frames" | "warm" | "rr" | "yaw" | "slide" | "shake" | "keep" => {}
             _ => panic!("unknown key {key}"),
         }
     }
@@ -639,11 +640,16 @@ pub(crate) fn settings<'a>(
     {
         lit = lighting(r.variant(), own);
         view.lens.shutter = 0.0;
+        let keep = r.number("keep", 0);
+        if keep > 0 {
+            let kept = (r.warm()..r.warm() + keep).contains(&r.lit);
+            lit.pixel_fill = 1 << 16 | if kept { 1 << 17 } else { 0 };
+        }
         view.camera_cut = r.lit == 0;
         if r.moves() {
             let swing = r.swing();
             // What the reference showed is of the view's own place.
-            if swing != 0.0 && lit.pixel_fill & 1024 != 0 {
+            if swing != 0.0 && lit.pixel_fill & (1024 | 1 << 16) != 0 {
                 lit.pixel_fill |= 2048;
             }
             let slide = view.rotation * Vec3::X * (1e-3 * r.number("slide", 0) as f32 * swing);

@@ -1,0 +1,83 @@
+"""Keeps frames and references of every camera of generated scenes, or of any program's own view.
+
+    record.py VIEWER SCENES DATA [--width 1920] [--crop 256] [--reference 1024] [--match REGEX]
+    record.py PROGRAM DATA/NAME-0 --one [--width 1920] ... -- ARGUMENTS
+
+The program is one of orr's examples, built with the recorder (`ORR_REC`).
+"""
+
+import argparse
+import json
+import os
+import pathlib
+import random
+import re
+import subprocess
+import time
+
+
+def record(command, out, a, extent, seed):
+    rng = random.Random(seed)
+    out.mkdir(parents=True, exist_ok=True)
+    w, h = extent
+    cw, ch = min(a.crop, w) // 16 * 16, min(a.crop, h) // 16 * 16
+    x, y = rng.randrange(0, (w - cw) // 16 + 1) * 16, rng.randrange(0, (h - ch) // 16 + 1) * 16
+    moves = [f"yaw={rng.choice([5, 20, 40])},slide={rng.choice([0, 2, 5, 15])}" for _ in range(a.moving)]
+    runs = ["still:keep=33,frames=32,rr=0"] + [f"moving{i}:keep=33,frames=2,rr=0,{m}" for i, m in enumerate(moves)]
+    env = dict(
+        os.environ,
+        ORR_REC=str(out / "record"),
+        ORR_REC_WARM=str(a.warm),
+        ORR_REC_VARIANTS="|".join([f"ref:frames={a.reference},fill=512"] + runs),
+        ORR_FILL_TAUGHT=str(out / "taught.bin"),
+        ORR_FILL_KEEP=str(out),
+        ORR_FILL_CROP=f"{x},{y},{cw},{ch}",
+    )
+    started = time.time()
+    with open(out / "log.txt", "w") as log:
+        code = subprocess.run(command, env=env, stdout=log, stderr=log).returncode
+    good = code == 0 and len(list(out.glob("*.frames"))) == len(runs)
+    print(f"{out.name} {time.time() - started:.0f}s {'' if good else f'FAILED ({code}), see {out / "log.txt"}'}", flush=True)
+    return good
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("program", nargs="+")
+    p.add_argument("--one", action="store_true")
+    p.add_argument("--run-under", help="a program to start the viewer with")
+    p.add_argument("--width", type=int, default=1920)
+    p.add_argument("--crop", type=int, default=256)
+    p.add_argument("--reference", type=int, default=1024)
+    p.add_argument("--warm", type=int, default=32)
+    p.add_argument("--moving", type=int, default=2)
+    p.add_argument("--cameras", type=int, default=99)
+    p.add_argument("--match", default="")
+    a = p.parse_args()
+    under = [a.run_under] if a.run_under else []
+    extent = [a.width, round(a.width * 9 / 16)]
+    if a.one:
+        program, out, *rest = a.program
+        raise SystemExit(not record(under + [program, *rest], pathlib.Path(out).absolute(), a, extent, out))
+    viewer, scenes, data = a.program
+    scenes, data = pathlib.Path(scenes).absolute(), pathlib.Path(data).absolute()
+    failed = 0
+    for i in range(a.cameras):
+        for scene in json.loads((scenes / "manifest.json").read_text()):
+            name = scene["name"]
+            out = data / f"{name}-{i}"
+            if i >= scene["cameras"] or not re.search(a.match, name) or (out / "done").exists():
+                continue
+            command = [viewer, str(scenes / f"{name}.usda"), "--camera", f"C{i}", "--width", str(a.width), "--headless", "--frames", "100000", "--no-reconstruction"]
+            if record(under + command, out, a, extent, f"{name}-{i}"):
+                (out / "done").write_text(json.dumps(scene))
+                failed = 0
+            else:
+                failed += 1
+            # A fault may have hurt the GPU: don't go on.
+            if failed == 2:
+                raise SystemExit("two in a row failed")
+
+
+if __name__ == "__main__":
+    main()

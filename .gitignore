@@ -8,3 +8,4 @@ target/
 /.beads.gate.lock
 /.zed/
 /.vscode/
+__pycache__/

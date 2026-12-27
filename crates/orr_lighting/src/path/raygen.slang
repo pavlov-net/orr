@@ -2767,7 +2767,7 @@ public void view_paths(PathRoot r)
         bool exact = path_reference(r);
         float3 lit = pre_exposure * radiance;
         kept = { walked, guide_luminance(walked) };
-        float4 texel = float4(exact ? lit : apply_hdr_ceiling(lit), !(first_distance > 0.0) ? 0.0 : fills_pixels(r) && !runs && !exact ? 0.5 : 1.0);
+        float4 texel = float4(exact ? lit : apply_hdr_ceiling(lit), !(first_distance > 0.0) ? 0.0 : fills_pixels(r) && !runs && !exact ? 0.5 : layers && path_trial(r, EXP_MARK_LAYERS) ? 0.75 : 1.0);
         if (may(MAY_DEBUG) && path_mode(r) == PATH_RAYS)
         {
             texel.xyz = float3(float(rays), all(isfinite(radiance)) ? 0.0 : 1.0, 0.0);

@@ -96,8 +96,41 @@ public struct Taught
     float frames;
 }
 
+/// A pixel's own light and guides, for networks taught outside a frame.
+public struct KeptPixel
+{
+    uint2 radiance;  ///< half floats; the last 0 for none, 0.75 where layers always run their path
+    uint diffuse;    ///< RGB9E5
+    uint specular;   ///< RGB9E5
+    uint normal;     ///< octahedral snorm16
+    float z;         ///< m along the view axis; 0 for none
+    uint motion;     ///< half floats
+    uint roughness;  ///< a half float
+}
+
+/// What a frame's kept pixels share, as many bytes as 4 of them.
+public struct KeptHead
+{
+    float pre_exposure;
+    float since_last;
+    uint frame;
+    uint seed;
+    uint2 extent;
+    uint2 origin;
+    uint2 crop;
+    uint home;                    ///< seen from where the reference was
+    float focal;                  ///< `clip_from_view[1][1]`
+    float3 corner;                ///< the view position 1 m deep at uv (0, 0)
+    float3 across;                ///< from there to uv (1, 0)
+    float3 down;                  ///< to uv (0, 1)
+    float3 rotation[3];           ///< the rows of `view_from_world_rotation`
+    uint2 reserved0;
+}
+
 public struct FillRoot
 {
+    KeptHead* kept;
+    KeptPixel* kept_pixels;   // the crop's
     Taught* taught;           // or null
     ViewConstants* view;
     FillSample* samples;      // a block each
@@ -122,7 +155,8 @@ public struct FillRoot
     uint mode;                // FILL_*
     uint stride;              // blocks a thread of `learn` picks one of
     uint level;               // of `widen`, from 0
-    uint reserved0;
+    uint home;                // of `KeptHead`
+    uint4 crop;               // its origin, then its size
 }
 
 public uint2 blocks(FillRoot r)
@@ -462,6 +496,46 @@ public void teach_body(FillRoot r, uint2 pixel)
     Taught* t = r.taught + (pixel.y * r.view.extent.x + pixel.x);
     t.radiance += r.radiance.get<Texture2D<float4>>().Load(int3(pixel, 0)).rgb / pre_exposure(r);
     t.frames += 1.0;
+}
+
+/// Keeps the frame's paths and guides at `at` of the crop.
+public void keep_body(FillRoot r, uint2 at)
+{
+    ViewConstants* v = r.view;
+    if (all(at == 0))
+    {
+        KeptHead h = {};
+        h.pre_exposure = pre_exposure(r);
+        h.since_last = since_last(r);
+        h.frame = r.frame;
+        h.seed = r.seed;
+        h.extent = v.extent;
+        h.origin = r.crop.xy;
+        h.crop = r.crop.zw;
+        h.home = r.home;
+        h.focal = abs(v.clip_from_view[1][1]);
+        float near = v.clip_from_view[2][3];
+        h.corner = view_position(v, float2(0.0), near);
+        h.across = view_position(v, float2(1.0, 0.0), near) - h.corner;
+        h.down = view_position(v, float2(0.0, 1.0), near) - h.corner;
+        for (int k = 0; k < 3; k++)
+            h.rotation[k] = v.view_from_world_rotation[k].xyz;
+        *r.kept = h;
+    }
+    uint2 pixel = r.crop.xy + at;
+    int3 p = int3(pixel, 0);
+    float4 c = r.radiance.get<Texture2D<float4>>().Load(p);
+    float4 nr = r.normal_roughness.get<Texture2D<float4>>().Load(p);
+    float2 motion = r.motion.get<Texture2D<float2>>().Load(p);
+    KeptPixel k;
+    k.radiance = uint2(f32tof16(c.r) | f32tof16(c.g) << 16, f32tof16(c.b) | f32tof16(c.a) << 16);
+    k.diffuse = pack_rgb9e5(r.diffuse_albedo.get<Texture2D<float4>>().Load(p).rgb);
+    k.specular = pack_rgb9e5(r.specular_albedo.get<Texture2D<float4>>().Load(p).rgb);
+    k.z = view_z(r, pixel);
+    k.normal = k.z > 0.0 ? oct_encode_snorm16(normalize(nr.xyz)) : 0;
+    k.motion = f32tof16(motion.x) | f32tof16(motion.y) << 16;
+    k.roughness = f32tof16(nr.w);
+    r.kept_pixels[at.y * r.crop.z + at.x] = k;
 }
 
 // A pixel for sample `i` of a step to learn at, and what its light should be. The reference smooths

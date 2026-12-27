@@ -25,7 +25,7 @@ use crate::media::{
     FroxelWalks, MediaKernels, MediaSettings, MediaStats, MediaView, fogged, links_medium, readers,
     shows_media,
 };
-use crate::pixel_fill::{FillFrame, PixelFill, TEACH, Teacher, fill_side};
+use crate::pixel_fill::{FillFrame, KEEPS, Keeper, PixelFill, TEACH, Teacher, fill_side};
 use crate::scene::{FRAME_SLOTS, Ring, device_local};
 use crate::shaders::dielectric::tiles;
 use crate::shaders::guides::{frost, overlay_front};
@@ -46,8 +46,8 @@ use crate::shaders::{
     },
     path::{
         CACHE_SPARSE, CACHE_TERMINATE, EXP_FILL_2, EXP_FILL_4, EXP_FILL_NONE, EXP_FILL_PACKED,
-        EXP_SHIFT, LIGHT_ENVIRONMENT_BY_RAYS, LIGHT_FEEDBACK_COUNT, LIGHT_FULL_PATHS,
-        LIGHT_REPLAYS, LIGHT_WALKS_APART, SSS_FIRST_ONLY, SSS_PRIMARY_ONLY,
+        EXP_MARK_LAYERS, EXP_SHIFT, LIGHT_ENVIRONMENT_BY_RAYS, LIGHT_FEEDBACK_COUNT,
+        LIGHT_FULL_PATHS, LIGHT_REPLAYS, LIGHT_WALKS_APART, SSS_FIRST_ONLY, SSS_PRIMARY_ONLY,
     },
     restir::{RESTIR_DROPS_BLOCKED, RESTIR_HISTORY, RESTIR_MAX_NEIGHBORS},
 };
@@ -185,7 +185,8 @@ pub struct ViewLighting {
     /// - 2048 for a frame of 1024 away from the place the reference was seen from, which teaches
     ///   nothing;
     /// - 4096 to limit samples far brighter than their surface has been, which leave spots;
-    /// - 8192 to keep apart the lights of surfaces a little farther from each other, such as leaves.
+    /// - 8192 to keep apart the lights of surfaces a little farther from each other, such as leaves;
+    /// - 65536, alone, to keep frames' paths and guides in files, and 131072 for a frame it keeps.
     pub pixel_fill: u32,
     /// Experiment: bits of `EXP_*` in `path.slang`, for the shaders' trial branches.
     pub experiment: u32,
@@ -579,6 +580,9 @@ impl ViewLighting {
 
 /// The `EXP_*` bit that says which pixels run their path where the others are filled.
 fn fill_bits(lighting: &ViewLighting) -> u32 {
+    if lighting.pixel_fill & KEEPS != 0 {
+        return EXP_MARK_LAYERS;
+    }
     if lighting.pixel_fill == 0 || lighting.pixel_fraction >= 1.0 {
         return 0;
     }
@@ -826,6 +830,7 @@ pub struct LightingView {
     reuse: Option<ReuseMemory>,
     fill: Option<PixelFill>,
     teacher: Option<Teacher>,
+    keeper: Option<Keeper>,
 }
 
 /// What a view's light reuse ([`LightReuse`]) keeps per pixel: the reservoirs each frame leaves
@@ -986,6 +991,7 @@ impl LightingView {
             reuse: None,
             fill: None,
             teacher: None,
+            keeper: None,
             media: MediaView::new(device)?,
             dof: None,
             overlay_front: None,
@@ -3470,7 +3476,8 @@ impl LightingKernels {
         lighting: &ViewLighting,
     ) -> Result<(), Error> {
         let teaches = lighting.reference.is_some() && lighting.pixel_fill & TEACH != 0;
-        if !teaches && !lighting.fills_pixels() {
+        let keeps = lighting.pixel_fill & KEEPS != 0;
+        if !keeps && !teaches && !lighting.fills_pixels() {
             view.fill = None;
             return Ok(());
         }
@@ -3491,6 +3498,13 @@ impl LightingKernels {
             reset: view.history_reset,
             away: lighting.pixel_fill & 2048 != 0,
         };
+        if keeps {
+            if view.keeper.is_none() {
+                view.keeper = Some(Keeper::new(&view.device, view.extent)?);
+            }
+            let keeper = view.keeper.as_mut().expect("made above");
+            return keeper.record(&view.device, list, &frame, lighting.pixel_fill);
+        }
         if let (true, Some(teacher)) = (teaches, &mut view.teacher) {
             return teacher.record(&view.device, list, view.extent, &frame);
         }
