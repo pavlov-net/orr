@@ -186,7 +186,8 @@ pub struct ViewLighting {
     /// - 1024 to go on from the networks in `ORR_FILL_NETS`, learn from what 512 kept and write
     ///   them back;
     /// - 2048 for a frame of 1024 away from the place the reference was seen from, which teaches
-    ///   nothing.
+    ///   nothing;
+    /// - 4096 to limit samples far brighter than their surface has been, which leave spots.
     pub pixel_fill: u32,
     /// Experiment: bits of `EXP_*` in `path.slang`, for the shaders' trial branches.
     pub experiment: u32,
