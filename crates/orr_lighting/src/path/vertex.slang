@@ -1584,6 +1584,9 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     float stray = 0.0;
     BsdfDraw drawn = straight_on ? on.straight_on(b, dir, stray) : b.draw(u.xyz);
     bool strays = u.x < stray;
+    float guided = 1.0;
+    if (FIRST == 1 && first && !LAYER && !photon && !bent && from_view(r) && drawn.drawn && (drawn.lobe & (LOBE_DIFFUSE | LOBE_REFLECTION)) == (LOBE_DIFFUSE | LOBE_REFLECTION) && neural_guides(r.cache))
+        guided = neural_guide(r.cache, r.scene, b, g.position, g.normal, uint4(pixel, r.frame, asuint(u.y)), drawn);
     bool evaluates = drawn.drawn && !drawn.delta;
     float3 wi = drawn.wi;
     if (may2(MAY2_MANIFOLDS))
@@ -1616,6 +1619,8 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     // The next ray, or the walk that its subsurface lobe starts into the surface, which the path's
     // cold words take for the raygen to run.
     BsdfSample s = b.drawn_sample(drawn, scatter_f, scatter_pdf, scatter_diffuse);
+    s.weight *= guided;
+    s.diffuse *= guided;
     LayerPast past = on.meet(r, cold, inside, k.dir, k.weight > 0.0, s);
     // The blue of the job's light and its light id share a word with the ray's cone.
     float job_blue = 0.0;
@@ -1776,9 +1781,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             // is the two's blend; elsewhere those that go on stand for them.
             if (neural_bounces(r.cache))
             {
-                if (goes)
-                    neural_bounce_start(r.cache, r.scene, pixel, r.frame, g.position, g.normal, throughput);
-                else
+                if (!goes)
                 {
                     uint4 h = pcg4d(uint4(pixel, r.frame, asuint(u_roulette)));
                     float4 draws = float4(unit_float(h.x), unit_float(h.y), unit_float(h.z), unit_float(h.w));
@@ -1790,6 +1793,8 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             else
                 throughput /= survive;
         }
+        if (goes && first && FIRST == 1 && !LAYER && from_view(r) && (s.lobe & (LOBE_DIFFUSE | LOBE_REFLECTION)) == (LOBE_DIFFUSE | LOBE_REFLECTION) && neural_learns_bounces(r.cache))
+            neural_bounce_start(r.cache, r.scene, pixel, r.frame, g.position, g.normal, s.wi, throughput, guided);
         if (opaque > (r.roulette_depth & 0xffff) && !LAYER)
         {
             float survive = saturate(max_component(throughput));

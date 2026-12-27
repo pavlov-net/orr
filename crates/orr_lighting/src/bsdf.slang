@@ -349,6 +349,8 @@ public interface IBsdf : IVertexScatter
     // The direction the BSDF draws from three uniform numbers in [0, 1), and the sample of it
     // from what `eval_and_pdf` gave there, unless it is `delta`.
     BsdfDraw draw(float3 u);
+    // Another direction of the diffuse lobe that gave `d`.
+    BsdfDraw redraw(BsdfDraw d, float2 u) { return d; }
     BsdfSample drawn_sample(BsdfDraw d, float3 f, float pdf, float3 diffuse);
 }
 
@@ -916,6 +918,14 @@ public struct Bsdf : IDifferentiable, IBsdf
             : k == SPECULAR || k == THIN_SPECULAR || (k == WALK && !hemisphere) ? 2.0 * max(alpha.x, alpha.y)
             : 1.0;
         return r;
+    }
+
+    override BsdfDraw redraw(BsdfDraw d, float2 u)
+    {
+        d.l = turned(sample_cosine_hemisphere(u), float3(0.0, 0.0, 1.0), body);
+        d.wi = normalize(from_local(d.l, t, bitangent(), n));
+        d.drawn = d.l.z > 0.0;
+        return d;
     }
 
     // The sample of drawn direction `d`: a delta one from its coefficient, another from the

@@ -2297,7 +2297,7 @@ uint run_path(PathRoot r, uint slot, PathWords at, uint next, bool live, out flo
             trail.gather();
             trail.keep(r, slot);
             w0 = load_coherent(at);
-            bool first_job = (light_places(r.cache) != nullptr || (from_view(r) && neural_bounces(r.cache))) && ((w0.w >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK) == 1;
+            bool first_job = (light_places(r.cache) != nullptr || (from_view(r) && neural_learns_bounces(r.cache))) && ((w0.w >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK) == 1;
             float before = first_job ? luminance_rec2020(asfloat(load_coherent(at + 3).xyz)) : 0.0;
             if ((w0.w & HOT_SHADOW) != 0)
             {
@@ -2762,7 +2762,7 @@ public void view_paths(PathRoot r)
                 if (from_view(r) && surface && !layers && !second && !companion && !replays)
                 {
                     bounce_add(light_places(r.cache), pixel, pre_exposure * split.w, pre_exposure * (luminance_rec2020(radiance) - luminance_rec2020(split.xyz)));
-                    if (neural_bounces(r.cache))
+                    if (neural_learns_bounces(r.cache))
                         neural_bounce_end(r.cache, pixel, r.frame, radiance - split.xyz);
                 }
                 left = left || left_light(r, slot);
