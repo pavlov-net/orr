@@ -76,15 +76,15 @@ float3 mountains(float2 p, float step)
     float3 bent_x = noise(1.9 * q + 7.3);
     float3 bent_y = noise(1.9 * q - 3.1);
     q += 0.18 * float2(bent_x.x, bent_y.x);
-    // The derivatives of `q.x` and of `q.y` by `p`.
-    float2 qx = (float2(1.0, 0.0) + 0.18 * 1.9 * bent_x.yz) / WIDEST;
-    float2 qy = (float2(0.0, 1.0) + 0.18 * 1.9 * bent_y.yz) / WIDEST;
+    // How `q` changes along each axis of `p`.
+    float2 along_x = (float2(1.0, 0.0) + 0.18 * 1.9 * float2(bent_x.y, bent_y.y)) / WIDEST;
+    float2 along_y = (float2(0.0, 1.0) + 0.18 * 1.9 * float2(bent_x.z, bent_y.z)) / WIDEST;
     float wide = WIDEST;
     float weight = 1.0;
     float2 slope = float2(0.0);
-    // And of the two parts of `slope`.
-    float2 sx = float2(0.0);
-    float2 sy = float2(0.0);
+    // And `slope`.
+    float2 slope_x = float2(0.0);
+    float2 slope_y = float2(0.0);
     float3 sum = float3(0.0);
     for (uint i = 0; i < 12; i++)
     {
@@ -94,17 +94,16 @@ float3 mountains(float2 p, float step)
         float3 bends;
         float3 n = noise(q, bends);
         slope += n.yz;
-        sx += bends.x * qx + bends.z * qy;
-        sy += bends.z * qx + bends.y * qy;
+        slope_x += float2(dot(bends.xz, along_x), dot(bends.zy, along_x));
+        slope_y += float2(dot(bends.xz, along_y), dot(bends.zy, along_y));
         float worn = 1.0 / (1.0 + 1.6 * dot(slope, slope));
-        float2 wears = -3.2 * worn * worn * (slope.x * sx + slope.y * sy);
-        sum += keep * weight * float3(n.x * worn, worn * (n.y * qx + n.z * qy) + n.x * wears);
+        float2 wears = -3.2 * worn * worn * float2(dot(slope, slope_x), dot(slope, slope_y));
+        sum += keep * weight * float3(n.x * worn, worn * float2(dot(n.yz, along_x), dot(n.yz, along_y)) + n.x * wears);
         weight *= 0.52;
         wide *= 0.5;
         q = octave(q) + 5.7;
-        float2x2 turned = float2x2(octave(float2(qx.x, qy.x)), octave(float2(qx.y, qy.y)));
-        qx = float2(turned[0].x, turned[1].x);
-        qy = float2(turned[0].y, turned[1].y);
+        along_x = octave(along_x);
+        along_y = octave(along_y);
     }
     return RISE * sum;
 }

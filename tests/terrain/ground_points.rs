@@ -160,7 +160,8 @@ fn stones_take_what_they_cover_of_the_ground_and_stand_in_level_water() {
     assert_clean();
 }
 
-/// What measures the ground finds every stone near a point, also where few lie.
+/// What measures the ground finds every stone near a point, also where few lie, and none smaller than
+/// it is.
 #[test]
 fn no_stone_is_missed_where_the_ground_is_measured() {
     let mut layers = [GroundLayer::zeroed(); 4];
@@ -170,14 +171,16 @@ fn no_stone_is_missed_where_the_ground_is_measured() {
         stone_layer: 1,
         ..GroundLayer::zeroed()
     };
-    let apart = 100.0 / POINTS as f32;
-    let lies = line(&layers, 2.0, 0, -101.0, apart, 0.0);
-    let about = (ABOUT / apart) as usize;
+    let apart = 0.025;
+    let lies = line(&layers, 2.0, 0, -201.0, apart, 0.0);
+    let about = (ABOUT / apart) as usize - 1;
     let mut found = 0;
     for (i, l) in lies.iter().enumerate().filter(|(_, l)| l.stone > 0.0) {
         let near = &lies[i.saturating_sub(about)..(i + about).min(lies.len())];
+        // None is higher than this much of what the places of its size are apart.
+        let least = l.stands / 0.83;
         assert!(
-            near.iter().all(|n| n.stones_apart > 0.0),
+            near.iter().all(|n| n.stones_apart > least),
             "a stone {} m high at point {i} is not found",
             l.stands
         );

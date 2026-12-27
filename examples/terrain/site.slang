@@ -41,8 +41,7 @@ public struct Site : ISite
     public static Cover cover(uint64_t data, float2 xz)
     {
         Mountains* at = (Mountains*)data;
-        GroundGpu* g = (GroundGpu*)at.ground;
-        return ground_grass(g, xz + float2(at.origin_x - g.origin_x, at.origin_z - g.origin_z), STEP);
+        return ground_grass((GroundGpu*)at.ground, int2(at.origin_x, at.origin_z), xz, STEP);
     }
 
     public static float most(uint64_t data, float2 lo, float2 hi)

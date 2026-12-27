@@ -287,8 +287,8 @@ void stand_off(GroundGpu* g, Standing s, float step, inout GroundPoint p, inout 
     }
     p.at += here.height * p.out;
     p.stands = here.height;
-    // What lies on blocks goes by how steep they are, not the land.
     p.bare = bare_of(s);
+    // What lies on blocks goes by how steep they are, not the land.
     if (s.beds > 0.0)
         p.lies = p.normal;
     if (ledges && p.normal.y > p.out.y)
@@ -374,14 +374,14 @@ void cover_point(GroundGpu* g, inout GroundPoint p)
         p.cover.layers = select(way, uint4(p.stone_layer), p.cover.layers);
 }
 
-/// What grass grows at `xz` in the ground's space, for a field's `ISite.cover`: what the land has it, but for
-/// where stones lie and on the blocks of bedrock. The land is read as finely as `step` m.
-public Cover ground_grass(GroundGpu* g, float2 xz, float step)
+/// What grass grows at `xz` m from the world's `origin` (x and z), for a field's `ISite.cover`: what the land
+/// has it, but for where stones lie and on the blocks of bedrock. The land is read as finely as `step` m.
+public Cover ground_grass(GroundGpu* g, int2 origin, float2 xz, float step)
 {
     LandPoint broad;
-    GroundPoint p = land_under(g, xz, step, broad);
+    GroundPoint p = land_under(g, xz + float2(origin - int2(g.origin_x, g.origin_z)), step, broad);
     Cover c = Land.cover(g.land, p.land).grass;
-    if (g.stands <= 0.0)
+    if (g.stands <= 0.0 || c.density <= 0.0)
         return c;
     Standing s = standing(g, Land.cover(g.land, broad));
     c.density *= 1.0 - bare_of(s);

@@ -102,9 +102,8 @@ public struct GroundSurface : ISurface
         stops += l.bands * p.shade;
         // Of heights not read, or read coarsely, some lie under the water: as many as if they were
         // spread evenly.
-        float height = heights ? contest.height : p.room * l.rise;
         float lost = p.room * p.room * (heights ? lost_variance(*l, p.land.step) : l.spread * l.spread);
-        float water = saturate(0.5 + 0.5 * (p.cover.water - height) / (FILM + sqrt(3.0 * lost)));
+        float water = saturate(0.5 + 0.5 * (p.cover.water - contest.height) / (FILM + sqrt(3.0 * lost)));
         KeptGround k = { p.cover.tint * exp2(stops), water, saturate(p.cover.wet), p.cover.grass };
         own = k.packed();
     }

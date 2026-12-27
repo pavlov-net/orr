@@ -18,7 +18,7 @@ struct Lies
     float stones_apart; // m: how far apart the places are of the largest stones within ABOUT m of it
 }
 
-[Host] static const float ABOUT = 0.1;
+[Host] static const float ABOUT = 0.5;
 
 struct Root
 {
@@ -48,7 +48,7 @@ void main(uint3 id: SV_DispatchThreadID)
     o.noise = color_noise(root.ground, over, 0);
     o.up = p.stands * p.out.y;
     o.grass_far = p.cover.grass.density;
-    Cover grass = ground_grass(root.ground, at.xy, at.z);
+    Cover grass = ground_grass(root.ground, int2(root.ground.origin_x, root.ground.origin_z), at.xy, at.z);
     o.grass = grass.density;
     o.grass_above = grass.above;
     o.stones_apart = rough.stones_apart(root.ground, at.xy, ABOUT);
