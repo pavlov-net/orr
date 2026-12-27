@@ -11,13 +11,12 @@ module neural_cache;
 
 import orr_color.luminance;
 import orr_shaders.abi;
-import orr_shaders.coopvec;
-import orr_shaders.features;
 import orr_shaders.math;
 import orr_shaders.packing;
 import orr_shaders.random;
 import orr_scene.tables;
 import orr_lighting.neural_tables;
+import orr_lighting.nn;
 import orr_lighting.world_cache;
 
 // A surface the network answers for.
@@ -57,78 +56,35 @@ public void neural_inputs(NeuralQuery q, out float4 x[NEURAL_INPUTS / 4 - NEURAL
     x[3] = float4(q.albedo, 1.0);
 }
 
-[ForceInline]
-void neural_layer<let I : int, let O : int>(half4* w, half4 x[I], out half4 y[O])
+// The network's inputs at `q`.
+public void neural_vector(NeuralQuery q, float4 features[NEURAL_LEVELS], out half x[NEURAL_INPUTS])
 {
+    float4 rest[NEURAL_INPUTS / 4 - NEURAL_LEVELS];
+    neural_inputs(q, rest);
     [ForceUnroll]
-    for (int o = 0; o < O; o++)
-    {
-        half4 sum = half4(0.0h);
-        [ForceUnroll]
-        for (int i = 0; i < I; i++)
-        {
-            int at = (o * I + i) * 4;
-            sum += w[at] * x[i].x;
-            sum += w[at + 1] * x[i].y;
-            sum += w[at + 2] * x[i].z;
-            sum += w[at + 3] * x[i].w;
-        }
-        y[o] = sum;
-    }
+    for (uint i = 0; i < NEURAL_INPUTS; i++)
+        x[i] = half(i < 4 * NEURAL_LEVELS ? features[i >> 2][i & 3] : rest[(i >> 2) - NEURAL_LEVELS][i & 3]);
+}
+
+// The light surface `q` sends along `q.view` over its albedo, times `NeuralState.scale`.
+public float3 neural_answer(NeuralCacheGpu* c, NeuralQuery q)
+{
+    float4 features[NEURAL_LEVELS];
+    [ForceUnroll]
+    for (uint l = 0; l < NEURAL_LEVELS; l++)
+        features[l] = float4(c.features[q.entry[l]]);
+    half x[NEURAL_INPUTS];
+    half y[NEURAL_OUTPUTS];
+    neural_vector(q, features, x);
+    net_eval<int(NEURAL_INPUTS), int(NEURAL_WIDTH), int(NEURAL_LAYERS), int(NEURAL_OUTPUTS)>(c.net, x, y);
+    float3 light = max(float3(y[0], y[1], y[2]), 0.0);
+    return select(isfinite(light), light, float3(0.0));
 }
 
 // The light surface `q` sends along `q.view`, nits, over its albedo.
 public float3 neural_light(NeuralCacheGpu* c, NeuralQuery q)
 {
-    static const int I = int(NEURAL_INPUTS) / 4;
-    static const int W = int(NEURAL_WIDTH) / 4;
-    half4 x[I];
-    [ForceUnroll]
-    for (uint l = 0; l < NEURAL_LEVELS; l++)
-        x[l] = c.features[q.entry[l]];
-    float4 rest[NEURAL_INPUTS / 4 - NEURAL_LEVELS];
-    neural_inputs(q, rest);
-    [ForceUnroll]
-    for (uint i = 0; i < NEURAL_INPUTS / 4 - NEURAL_LEVELS; i++)
-        x[NEURAL_LEVELS + i] = half4(rest[i]);
-    float3 found;
-    if (COOPERATIVE_VECTORS)
-    {
-        uint64_t m = c.fast;
-        uint at[3] = c.matrices;
-        Vector<4 * I> u;
-        [ForceUnroll]
-        for (int i = 0; i < 4 * I; i++)
-            u[i] = x[i >> 2][i & 3];
-        Vector<4 * W> zero = Vector<4 * W>(0.0h);
-        Vector<4 * W> v = max(matmul<4 * W, 4 * I>(u, m, at[0], Weights.F16), zero);
-        v = max(matmul<4 * W, 4 * W>(v, m, at[1], Weights.F16), zero);
-        Vector<4> y = matmul<4, 4 * W>(v, m, at[2], Weights.F16);
-        found = float3(y[0], y[1], y[2]);
-    }
-    else
-    {
-        half4 a[W];
-        half4 b[W];
-        half4 y[1];
-        neural_layer<I, W>(c.weights, x, a);
-        [ForceUnroll]
-        for (int i = 0; i < W; i++)
-            a[i] = max(a[i], half4(0.0h));
-        neural_layer<W, W>(c.weights + NEURAL_AT_1, a, b);
-        [ForceUnroll]
-        for (int i = 0; i < W; i++)
-            b[i] = max(b[i], half4(0.0h));
-        neural_layer<W, 1>(c.weights + NEURAL_AT_2, b, y);
-        found = float3(y[0].xyz);
-    }
-    float3 light = neural_output(c.mode, found);
-    return select(isfinite(light), light, float3(0.0)) / c.state.scale;
-}
-
-public float3 neural_output(uint mode, float3 y)
-{
-    return (mode & NEURAL_LOG) != 0 ? exp(min(y, 11.0)) : max(y, 0.0);
+    return neural_answer(c, q) / c.state.scale;
 }
 
 // Whether a path that may end at a surface ends in the network rather than the world cache, which
