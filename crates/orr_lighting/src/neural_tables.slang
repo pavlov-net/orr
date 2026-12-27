@@ -21,8 +21,12 @@ public static const uint NEURAL_NARROW = 1 << 0;
 public static const uint NEURAL_BROAD = 1 << 1;
 // Update paths too.
 public static const uint NEURAL_UPDATES = 1 << 2;
-// The outputs are logarithms.
-public static const uint NEURAL_LOG = 1 << 3;
+// The network answers with the light itself, not over the albedo, from the position, the geometric normal
+// and the view alone, so a hit needs no material for it.
+public static const uint NEURAL_RAW = 1 << 3;
+
+// Paths take the world cache's light where a settled cell holds it, and the network's elsewhere.
+public static const uint NEURAL_FILL = 1 << 9;
 // It learns the light that views' first vertices take from their diffuse lobes' rays, and answers for
 // the paths that `ViewLighting::bounce_percent` ends there.
 public static const uint NEURAL_BOUNCE = 1 << 4;

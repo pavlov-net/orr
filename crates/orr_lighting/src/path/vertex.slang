@@ -1369,6 +1369,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         // Whether the path ends in the neural cache's light rather than the world cache's.
         // A block's full path teaches the caches under sparse paths, as an update path does.
         bool teaches = update || (sparse_paths(r) && full_launch(r));
+        bool broad = takes;
         bool neural = neural_answers(r.cache, teaches, takes, g.bsdf.specular_roughness);
         takes = takes || neural;
         if (!update && !photon)
@@ -1409,7 +1410,12 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         }
         else if (neural && ends)
         {
-            if (along)
+            if (broad && !first && apart && neural_fills(r.cache.neural) && cache_lookup(r.cache, r.scene, cell, g.position, cache_normal(g), rng, cached, false, widest, fed))
+            {
+                if (along)
+                    added += throughput * cache_albedo(b.albedo(), g.bsdf) * cached;
+            }
+            else if (along)
             {
                 LobeAlbedo lobes = b.albedo();
                 NeuralQuery q;
