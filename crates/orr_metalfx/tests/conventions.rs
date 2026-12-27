@@ -39,7 +39,7 @@ impl Probe {
     fn new() -> Self {
         let device = Device::new(&DeviceDesc {
             name: "orr_metalfx conventions",
-            ..DeviceDesc::default()
+            ..DeviceDesc::from_env().expect("device settings")
         })
         .expect("a device");
         let texture = |format, [w, h]: [u32; 2], name| {

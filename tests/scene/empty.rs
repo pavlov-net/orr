@@ -50,6 +50,7 @@ const STATED: &[(&str, Follows)] = &[
     ("orr sampler heap", Device),
     ("orr empty TLAS", Device),
     ("orr empty TLAS scratch", Device),
+    ("orr breadcrumbs", Setting("DeviceDesc::diagnostics")),
     ("inline roots", Fixed),
     ("texture streams", Device),
     // The renderer.
@@ -105,6 +106,7 @@ const STATED: &[(&str, Follows)] = &[
     ("view targets", Extent),
     ("view image", Extent),
     ("hzb", Extent),
+    ("visible clusters", Extent),
     ("depth", Extent),
     ("motion", Extent),
     ("path pipeline *", Fixed),

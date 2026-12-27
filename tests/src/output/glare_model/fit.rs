@@ -85,7 +85,7 @@ fn band_rings(rings: &Rings, first_level: u32) -> Vec<Vec<f64>> {
     let size = [PLANE; 2];
     let mut energy = vec![vec![0.0; rings.len()]; exact];
     // Energy of the last exact band by squared distance, for scaling to coarser levels.
-    let mut shells = std::collections::BTreeMap::<i64, f64>::new();
+    let mut shells = Vec::<f64>::new();
     for offset in IMPULSES {
         let at = [
             i64::from(PLANE / 2) + offset[0],
@@ -102,11 +102,16 @@ fn band_rings(rings: &Rings, first_level: u32) -> Vec<Vec<f64>> {
                     let v = kernel.data[wy * kernel.window[0] + wx] / IMPULSES.len() as f64;
                     let dx = kernel.origin[0] + wx as i64 - at[0];
                     let dy = kernel.origin[1] + wy as i64 - at[1];
-                    if let Some(b) = rings.ring(((dx * dx + dy * dy) as f64).sqrt()) {
+                    let d2 = dx * dx + dy * dy;
+                    if let Some(b) = rings.ring((d2 as f64).sqrt()) {
                         e[b] += v;
                     }
                     if m + 1 == exact {
-                        *shells.entry(dx * dx + dy * dy).or_default() += v;
+                        let d2 = d2 as usize;
+                        if shells.len() <= d2 {
+                            shells.resize(d2 + 1, 0.0);
+                        }
+                        shells[d2] += v;
                     }
                 }
             }
@@ -116,19 +121,16 @@ fn band_rings(rings: &Rings, first_level: u32) -> Vec<Vec<f64>> {
     let mut count = 0usize;
     let mut cumulative = vec![(0.0, 0.0)];
     let mut sum = 0.0;
-    let mut lattice = std::collections::BTreeMap::<i64, usize>::new();
-    let reach = shells
-        .keys()
-        .next_back()
-        .map_or_default(|&d2| (d2 as f64).sqrt().ceil() as i64);
+    let reach = (shells.len().saturating_sub(1) as f64).sqrt().ceil() as i64;
+    let mut lattice = vec![0usize; 2 * (reach * reach) as usize + 1];
     for y in -reach..=reach {
         for x in -reach..=reach {
-            *lattice.entry(x * x + y * y).or_default() += 1;
+            lattice[(x * x + y * y) as usize] += 1;
         }
     }
-    for (d2, n) in lattice {
+    for (d2, n) in lattice.into_iter().enumerate().filter(|&(_, n)| n > 0) {
         count += n;
-        sum += shells.get(&d2).copied().unwrap_or(0.0);
+        sum += shells.get(d2).copied().unwrap_or(0.0);
         cumulative.push(((count as f64 / std::f64::consts::PI).sqrt(), sum));
     }
     let at = |r: f64| -> f64 {
@@ -170,12 +172,16 @@ fn nnls(columns: &[Vec<f64>], target: &[f64], weight: &[f64]) -> Vec<f64> {
     let rhs: Vec<f64> = Vec::from_fn(n, |i| dot(&columns[i], target));
     let mut x = vec![0.0; n];
     for _ in 0..20000 {
+        let before = x.clone();
         for i in 0..n {
             if gram[i][i] <= 0.0 {
                 continue;
             }
             let rest: f64 = (0..n).filter(|&j| j != i).map(|j| gram[i][j] * x[j]).sum();
             x[i] = ((rhs[i] - rest) / gram[i][i]).max(0.0);
+        }
+        if x == before {
+            break;
         }
     }
     x

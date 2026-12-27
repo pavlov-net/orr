@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use orr_shaders::build::{Build, Error, LinkPoint, Lint, Manifest, Output};
+use orr_shaders::build::{Build, Error, LinkPoint, Lint, LintError, Manifest, Output};
 use orr_shaders::{Code, DebugInfo, KernelError, StageCalls, Variant};
 
 /// Writes `files` under a fresh directory named for the test and returns it.
@@ -24,7 +24,6 @@ fn fixture(name: &str, files: &[(&str, &str)]) -> PathBuf {
 
 fn build(dir: &Path) -> Build {
     Build::new()
-        .unwrap_or_else(|e| panic!("{e}"))
         .kernels(dir.join("src"))
         .prefix("fixture")
         .metal_check(false)
@@ -33,16 +32,22 @@ fn build(dir: &Path) -> Build {
 
 const PLAIN: Variant = Variant::PLAIN;
 
-/// `variant` of the build's own module `name`.
+/// `variant` of the build's own module `name`, with the build's interfaces as the kernel store.
 fn code(out: &Output, name: &str, variant: Variant) -> Code {
+    code_of(out, name, false, variant)
+}
+
+/// [`code`], of the module compiled with the build's linked types where `linked`.
+fn code_of(out: &Output, name: &str, linked: bool, variant: Variant) -> Code {
     let manifest = Manifest::read(&out.manifest).unwrap_or_else(|e| panic!("{e}"));
     let module = manifest
         .modules()
         .iter()
-        .find(|m| m.name() == name && !m.linked())
+        .find(|m| m.name() == name && m.linked() == linked)
         .unwrap_or_else(|| panic!("no module {name}"));
+    let store = out.manifest.with_file_name("interfaces");
     manifest
-        .compile(module, variant)
+        .code(&store, module, variant)
         .unwrap_or_else(|e| panic!("{e}"))
 }
 
@@ -102,42 +107,46 @@ fn clean_kernel_passes_every_lint() {
 }
 
 #[test]
-fn every_lint_has_a_failing_fixture() {
+fn every_lint_of_the_build_has_a_failing_fixture() {
     let rec_root = |rec: &str| {
         format!(
             "struct Rec {{ {rec} }}\nstruct Root {{ Rec* r; uint count; uint pad; }}\n[[vk::binding(0, 0)]] ConstantBuffer<Root> root;\n\
              [shader(\"compute\")] [numthreads(32, 1, 1)] void main(uint3 id: SV_DispatchThreadID) {{ root.r[id.x] = root.r[id.x + 1]; }}\n"
         )
     };
-    let cases: Vec<(Lint, String)> = vec![
+    // A module per case, and the lints it fails.
+    let cases: Vec<(&str, &[Lint], String)> = vec![
         (
-            Lint::SingleRoot,
+            "single_root",
+            &[Lint::SingleRoot],
             format!("RWStructuredBuffer<uint> extra;\n{}", kernel("extra[id.x] = root.count;")),
         ),
         (
-            Lint::RootLayout,
+            "root_layout",
+            &[Lint::RootLayout],
             "struct Root { float* out; float3 v; uint n; }\n[[vk::binding(0, 0)]] ConstantBuffer<Root> root;\n\
              [shader(\"compute\")] [numthreads(1, 1, 1)] void main() { root.out[0] = root.v.x + root.n; }\n"
                 .into(),
         ),
         (
-            Lint::InlineRoot,
-            "struct Root { float* out; uint n; uint pad; }\n[[vk::binding(0, 0)]] ConstantBuffer<Root> root;\n\
-             [shader(\"raygeneration\")] void main() { root.out[0] = float(root.n); }\n"
-                .into(),
+            "implicit_padding",
+            &[Lint::ImplicitPadding],
+            rec_root("uint a; uint64_t b;"),
         ),
-        (Lint::ImplicitPadding, rec_root("uint a; uint64_t b;")),
-        (Lint::Bool, rec_root("uint a; bool b;")),
+        ("bool", &[Lint::Bool], rec_root("uint a; bool b;")),
         (
-            Lint::SpecIds,
+            "spec_ids",
+            &[Lint::SpecIds],
             format!("[SpecializationConstant] const uint N = 4;\n{}", kernel("root.out[id.x] = float4(N);")),
         ),
         (
-            Lint::HeapTokens,
+            "heap_tokens",
+            &[Lint::HeapTokens],
             kernel("root.out[id.x] = getDescriptorFromHandle(DescriptorHandle<Texture2D<float4>>(uint2(root.count, 0))).Load(int3(0));"),
         ),
         (
-            Lint::RayQuery,
+            "ray_query",
+            &[Lint::RayQuery],
             "struct Root { uint64_t tlas; float4* out; }\n[[vk::binding(0, 0)]] ConstantBuffer<Root> root;\n\
              [shader(\"compute\")] [numthreads(32, 1, 1)] void main(uint3 id: SV_DispatchThreadID) {\n\
              RayDesc r; r.Origin = float3(id); r.Direction = float3(0, 0, 1); r.TMin = 0; r.TMax = 1;\n\
@@ -146,49 +155,68 @@ fn every_lint_has_a_failing_fixture() {
                 .into(),
         ),
         (
-            Lint::Pipeline,
+            "pipeline",
+            &[Lint::Pipeline, Lint::InlineRoot],
             format!("{ROOT}[shader(\"raygeneration\")] void main() {{ ReorderThread(DispatchRaysIndex().x, 1); root.out[DispatchRaysIndex().x] = 1; }}\n"),
         ),
         (
-            Lint::CoopVec,
+            "coop_vec",
+            &[Lint::CoopVec],
             kernel("CoopVec<half, 4> v = CoopVec<half, 4>(half(root.count)); root.out[id.x] = float4(v[0]);"),
         ),
-        (
-            Lint::PointerStep,
-            kernel("float4* p = root.out + id.x + 2 - 1; *p = float4(1.0);"),
-        ),
-        (
-            Lint::Atomic64,
-            "struct Root { uint64_t* v; uint n; uint pad; }\n[[vk::binding(0, 0)]] ConstantBuffer<Root> root;\n\
-             [shader(\"compute\")] [numthreads(32, 1, 1)] void main(uint3 id: SV_DispatchThreadID) { InterlockedAdd(root.v[id.x], 1ull); }\n"
-                .into(),
-        ),
     ];
-    for (lint, src) in cases {
-        let dir = fixture(&format!("lint-{lint}"), &[("src/k.slang", &src)]);
-        if lint.on_code() {
-            // The build passes and compiling the code fails, until the build allows the lint.
-            let out = build(&dir)
-                .compile()
-                .unwrap_or_else(|e| panic!("{lint}: {e}"));
-            let message = code_error(&out, "k", PLAIN);
-            assert!(message.contains(&format!(" [{lint}]")), "{lint}: {message}");
-            let out = build(&dir)
-                .allow(lint)
-                .compile()
-                .unwrap_or_else(|e| panic!("{lint} allowed: {e}"));
-            code(&out, "k", PLAIN);
-            continue;
+    let paths: Vec<String> = (cases.iter())
+        .map(|(module, ..)| format!("src/{module}.slang"))
+        .collect();
+    let files: Vec<(&str, &str)> = (paths.iter().zip(&cases))
+        .map(|(path, (.., src))| (&**path, &**src))
+        .collect();
+    let dir = fixture("lints", &files);
+    let found = match build(&dir).compile() {
+        Err(Error::Lints(found)) => found,
+        other => panic!("expected lint failures, got {other:?}"),
+    };
+    for (module, lints, _) in &cases {
+        // A lint names the module or its file.
+        let of_module = |l: &LintError| Path::new(&l.module).file_stem() == Some(module.as_ref());
+        for lint in *lints {
+            assert!(
+                found.iter().any(|l| l.lint == *lint && of_module(l)),
+                "{lint}: found {found:?}"
+            );
         }
-        let found = lints(build(&dir).compile());
-        assert!(found.contains(&lint), "{lint}: found {found:?}");
-        // Allowing the lint lets the same source through.
-        let mut b = build(&dir);
-        for l in &found {
-            b = b.allow(*l);
-        }
-        b.compile()
-            .unwrap_or_else(|e| panic!("{lint} allowed: {e}"));
+    }
+    // Allowing the lints lets the same sources through.
+    found
+        .iter()
+        .fold(build(&dir), |b, l| b.allow(l.lint))
+        .compile()
+        .unwrap_or_else(|e| panic!("{e}"));
+}
+
+#[test]
+fn every_lint_on_code_has_a_failing_fixture() {
+    let step = kernel("float4* p = root.out + id.x + 2 - 1; *p = float4(1.0);");
+    let atomic = "struct Root { uint64_t* v; uint n; uint pad; }\n[[vk::binding(0, 0)]] ConstantBuffer<Root> root;\n\
+        [shader(\"compute\")] [numthreads(32, 1, 1)] void main(uint3 id: SV_DispatchThreadID) { InterlockedAdd(root.v[id.x], 1ull); }\n";
+    let cases = [(Lint::PointerStep, "step"), (Lint::Atomic64, "atomic")];
+    let dir = fixture(
+        "lints-on-code",
+        &[("src/step.slang", &step), ("src/atomic.slang", atomic)],
+    );
+    // The build passes and compiling the code fails, until the build allows the lint.
+    let out = build(&dir).compile().unwrap_or_else(|e| panic!("{e}"));
+    for (lint, name) in cases {
+        let message = code_error(&out, name, PLAIN);
+        assert!(message.contains(&format!(" [{lint}]")), "{lint}: {message}");
+    }
+    let out = cases
+        .iter()
+        .fold(build(&dir), |b, (lint, _)| b.allow(*lint))
+        .compile()
+        .unwrap_or_else(|e| panic!("{e}"));
+    for (_, name) in cases {
+        code(&out, name, PLAIN);
     }
 }
 
@@ -345,6 +373,32 @@ fn saved_interfaces_give_another_checkout_the_same_types() {
 }
 
 #[test]
+fn a_stored_module_gives_a_kernel_the_code_and_errors_its_source_does() {
+    let source = |body: &str| format!("import fixture.common;\n{}", kernel(body));
+    let files = [
+        ("src/k.slang", &*source("root.out[id.x] = scale(id.x);")),
+        (
+            "src/common.slang",
+            "public float scale(float x) { return x * 3; }\n",
+        ),
+    ];
+    let dir = fixture("stored-module", &files);
+    let out = build(&dir).compile().unwrap_or_else(|e| panic!("{e}"));
+    let manifest = Manifest::read(&out.manifest).unwrap_or_else(|e| panic!("{e}"));
+    let module = &manifest.modules()[0];
+    let parsed = manifest
+        .compile(module, PLAIN)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(code(&out, "k", PLAIN).spirv, parsed.spirv);
+
+    // The error names the line of the import that declares what the call doesn't match.
+    fs::write(dir.join("src/k.slang"), source("root.out[id.x] = scale();")).unwrap();
+    let store = out.manifest.with_file_name("interfaces");
+    let error = manifest.code(&store, module, PLAIN).unwrap_err();
+    assert!(error.to_string().contains("/common.slang:1:"), "{error}");
+}
+
+#[test]
 fn a_kernels_struct_is_its_own_beside_an_imports_private_one_of_the_same_name() {
     let kernel = "import fixture.a_first;\n\
         /// The kernel's.\nstruct Params { float4 scale; }\n\
@@ -419,6 +473,163 @@ fn a_ray_tracing_kernel_is_kept_until_its_portable_form_changes() {
         common.replace('1', "2"),
     )
     .unwrap();
+    assert_eq!(compiled(), ["a", "b"]);
+}
+
+/// A program looks for a kernel's code by the build's key, so what it compiles has that key, also
+/// where the build read a form of the kernel that the variant leaves out.
+#[test]
+fn a_ray_tracing_kernels_code_has_the_builds_key() {
+    let kernel = "#include \"orr_root.h\"\nimport fixture.common;\n\
+        struct Root { float* out; uint64_t pad; }\nORR_ROOT_INLINE(Root);\n\
+        [shader(\"raygeneration\")] void main() { root.out[0] = scale(); }\n";
+    let common = "public float scale() { return 1; }\n";
+    let files = [
+        ("src/a.slang", kernel),
+        ("src/common.slang", common),
+        ("src/common.portable.slang", common),
+    ];
+    let dir = fixture("portable-key", &files);
+    let out = build(&dir).compile().unwrap_or_else(|e| panic!("{e}"));
+    let manifest = Manifest::read(&out.manifest).unwrap_or_else(|e| panic!("{e}"));
+    let module = &manifest.modules()[0];
+    for cluster_structures in [false, true] {
+        let variant = Variant {
+            cluster_structures,
+            ..PLAIN
+        };
+        let code = code(&out, "a", variant);
+        let key = variant.key(&manifest.key(module));
+        assert!(key.starts_with(&code.id.to_le_bytes()), "{variant}");
+    }
+}
+
+/// Bazel compiles Rust again when a file the script made changes, so an edit that leaves every
+/// interface as it was changes none, but for the keys Cargo's builds have in the Rust.
+#[test]
+fn an_edit_that_changes_no_interface_leaves_the_outputs_as_they_were() {
+    let kernel = |out: &str| {
+        format!(
+            "import fixture.shared.scale;\n{}",
+            kernel(&format!("root.out[id.x] = float4({out});"))
+        )
+    };
+    let (a, b) = (kernel("scale()"), kernel("scale() + 1"));
+    let files = [
+        ("src/a.slang", a.as_str()),
+        ("src/b.slang", b.as_str()),
+        (
+            "src/shared/scale.slang",
+            "import fixture.shared.unit;\npublic float scale() { return unit(); }\n",
+        ),
+        (
+            "src/shared/unit.slang",
+            "public float unit() { return 1; }\n",
+        ),
+    ];
+    let dir = fixture("same-outputs", &files);
+    let compile = || {
+        let out = build(&dir).compile().unwrap_or_else(|e| panic!("{e}"));
+        let manifest = Manifest::read(&out.manifest).unwrap_or_else(|e| panic!("{e}"));
+        let keys: Vec<String> = manifest.modules().iter().map(|m| manifest.key(m)).collect();
+        let mut outputs = Vec::new();
+        for path in entries(&dir.join("out")) {
+            if !path.starts_with(dir.join("out/interfaces")) {
+                let text = fs::read_to_string(&path).unwrap();
+                let lines = text.lines().filter(|l| !l.trim_start().starts_with("key:"));
+                outputs.push((path, lines.collect::<Vec<_>>().join("\n")));
+            }
+        }
+        outputs.sort();
+        (out.compiled, keys, outputs)
+    };
+    let (compiled, before, outputs) = compile();
+    assert_eq!(compiled, ["a", "b"]);
+    fs::write(dir.join("src/a.slang"), kernel("scale() * 2")).unwrap();
+    let (compiled, after, edited) = compile();
+    assert_eq!(compiled, ["a"]);
+    assert_eq!(edited, outputs);
+    assert_ne!(after[0], before[0]);
+    assert_eq!(after[1], before[1]);
+    let (compiled, _, unedited) = compile();
+    assert!(compiled.is_empty());
+    assert_eq!(unedited, outputs);
+}
+
+/// The Rust of a `[Host]` constant holds its exact value, and a program runs none of the code of
+/// sources that its Rust no longer agrees with.
+#[test]
+fn an_edited_host_constant_takes_a_rebuild() {
+    let consts = |limit: u32, step: f32| {
+        format!(
+            "[Host] public static const uint LIMIT = {limit};\n[Host] public static const float STEP = {step:?};\n"
+        )
+    };
+    let kernel = format!(
+        "import orr_shaders.abi;\n#include \"limit.h\"\n{}",
+        kernel("root.out[id.x] = float4(LIMIT * STEP);")
+    );
+    let dir = fixture(
+        "host-edit",
+        &[
+            ("src/a.slang", kernel.as_str()),
+            ("src/b.slang", kernel.as_str()),
+            ("src/limit.h", consts(7, 0.1).as_str()),
+        ],
+    );
+    let out = build(&dir).compile().unwrap_or_else(|e| panic!("{e}"));
+    let rust = fs::read_to_string(dir.join("out/orr_shaders.rs")).unwrap();
+    assert!(
+        rust.contains("const LIMIT: u32 = 7;") && rust.contains("const STEP: f32 = 0.1;"),
+        "{rust}"
+    );
+    for name in ["a", "b"] {
+        code(&out, name, PLAIN);
+    }
+    for (limit, step) in [(8, 0.1), (7, 0.2)] {
+        fs::write(dir.join("src/limit.h"), consts(limit, step)).unwrap();
+        for name in ["a", "b"] {
+            let e = code_error(&out, name, PLAIN);
+            assert!(e.contains("rebuild"), "{e}");
+        }
+    }
+}
+
+/// Slang looks for what a module imports beside the path it was imported by, of which one directory
+/// may have several.
+#[test]
+fn a_directory_under_two_prefixes_is_read_again_only_after_an_edit() {
+    let source = |value: &str| {
+        let body = format!("root.out[id.x] = height() * share() * {value};");
+        format!("import land.land;\nimport site.site;\n{}", kernel(&body))
+    };
+    let (a, b) = (source("1"), source("2"));
+    let site = "import fixture.shared.two;\npublic float share() { return two(); }\n";
+    let dir = fixture(
+        "two-prefixes",
+        &[
+            ("src/a.slang", &a),
+            ("src/b.slang", &b),
+            ("src/shared/one.slang", "public float one() { return 1; }\n"),
+            ("src/shared/two.slang", "public float two() { return 2; }\n"),
+            (
+                "app/land.slang",
+                "import fixture.shared.one;\npublic float height() { return one(); }\n",
+            ),
+            ("app/site.slang", site),
+        ],
+    );
+    let compiled = || {
+        let build = build(&dir)
+            .include_as("land", dir.join("app"))
+            .include_as("site", dir.join("app"));
+        build.compile().unwrap_or_else(|e| panic!("{e}")).compiled
+    };
+    assert_eq!(compiled(), ["a", "b"]);
+    assert!(compiled().is_empty());
+    fs::write(dir.join("src/a.slang"), source("3")).unwrap();
+    assert_eq!(compiled(), ["a"]);
+    fs::write(dir.join("app/site.slang"), site.replace("two();", "3;")).unwrap();
     assert_eq!(compiled(), ["a", "b"]);
 }
 
@@ -711,6 +922,7 @@ const SURFACE: &str = "module surface;\n\
     public struct AnisotropyLobe { float weight; }\n\
     public interface ISurface {\n\
         static bool surface(SurfaceInput i, out PlainSurface s, out float d) { s = PlainSurface(); d = 0; return false; }\n\
+        static void pick(inout SurfaceInput i, inout float4 own, bool report) {}\n\
         static void adjust(SurfaceInput i, inout PlainSurface s, inout float d) {}\n\
         static bool coverage(SurfaceInput i, out float c) { c = 0; return false; }\n\
         static void feedback(SurfaceInput i) {}\n\
@@ -745,6 +957,16 @@ const SURFACE: &str = "module surface;\n\
     }\n\
     public typealias StandardSurface = Surfaces<NoSurface, NoSurface>;\n";
 
+/// A kernel that shades with what is linked to `SURFACE`'s point.
+fn surface_kernel() -> String {
+    format!(
+        "import orr_scene.surface;\nextern struct Surface : ISurfaces = StandardSurface;\n{}",
+        kernel(
+            "SurfaceInput i = { root.count, 1.0 }; float d; root.out[id.x] = Surface.surface(i, d, false).albedo * Surface.coverage(i, false, false) + d;"
+        )
+    )
+}
+
 /// A consumer surface returning `value`.
 fn consumer_surface(ty: &str, value: &str) -> String {
     format!(
@@ -759,12 +981,6 @@ const MEDIA: &str = "module media;\n\
 /// A renderer root with a surface kernel, a medium kernel and one that links nothing, built
 /// once; returns the fixture and the renderer's output.
 fn link_fixture(name: &str) -> (PathBuf, Output) {
-    let surface_kernel = format!(
-        "import orr_scene.surface;\nextern struct Surface : ISurfaces = StandardSurface;\n{}",
-        kernel(
-            "SurfaceInput i = { root.count, 1.0 }; float d; root.out[id.x] = Surface.surface(i, d, false).albedo * Surface.coverage(i, false, false) + d;"
-        )
-    );
     let medium_kernel = format!(
         "import orr_lighting.media;\nextern struct Medium : IMedium = NoMedium;\n{}",
         kernel("root.out[id.x] = Medium.density(0);")
@@ -774,7 +990,7 @@ fn link_fixture(name: &str) -> (PathBuf, Output) {
         &[
             ("src/orr_scene/surface.slang", SURFACE),
             ("src/orr_lighting/media.slang", MEDIA),
-            ("src/resolve.slang", &surface_kernel),
+            ("src/resolve.slang", &surface_kernel()),
             ("src/fog.slang", &medium_kernel),
             ("src/plain.slang", &kernel("root.out[id.x] = 1;")),
             (
@@ -799,7 +1015,6 @@ fn link_fixture(name: &str) -> (PathBuf, Output) {
 /// imported as `consumer.<name>`.
 fn consumer(dir: &Path, renderer: &Output) -> Build {
     Build::new()
-        .unwrap_or_else(|e| panic!("{e}"))
         .roots(&renderer.shader_dirs)
         .include_as("consumer", dir.join("consumer"))
         .link_points(&renderer.link_points.display().to_string())
@@ -821,12 +1036,134 @@ fn editing_a_linked_module_recompiles_only_the_kernels_it_links_into() {
         };
         b.compile().unwrap_or_else(|e| panic!("{e}")).compiled
     };
-    assert_eq!(compiled(false), ["linked/fog", "linked/resolve"]);
+    assert_eq!(
+        compiled(false),
+        ["linked/fixture.fog", "linked/fixture.resolve"]
+    );
     assert!(compiled(false).is_empty());
     let ground = dir.join("consumer/ground.slang");
     fs::write(&ground, consumer_surface("Ground", "i.x * 4")).unwrap();
-    assert_eq!(compiled(false), ["linked/resolve"]);
-    assert_eq!(compiled(true), ["linked/resolve"]);
+    assert_eq!(compiled(false), ["linked/fixture.resolve"]);
+    assert_eq!(compiled(true), ["linked/fixture.resolve"]);
+}
+
+/// A point that a module declares is one of every kernel that reads the module, the linking build's
+/// own among them, of every kernel that a linked type which reads it is linked into, and of one
+/// that reads it on one target alone.
+#[test]
+fn a_point_that_a_module_declares_is_linked_into_every_kernel_that_reads_it() {
+    let point = |module: &str, interface: &str, slot: &str| {
+        format!(
+            "module {module};\n\
+             public interface {interface} {{ static float height(); }}\n\
+             public struct Level : {interface} {{ static float height() {{ return 3; }} }}\n\
+             public extern struct {slot} : {interface} = Level;\n"
+        )
+    };
+    let dir = fixture(
+        "link-library",
+        &[
+            ("src/orr_scene/surface.slang", SURFACE),
+            (
+                "src/orr_terrain/grass/inputs.slang",
+                &point("inputs", "ISite", "Site"),
+            ),
+            (
+                "src/orr_terrain/ground/land_inputs.slang",
+                &point("land_inputs", "ILand", "Land"),
+            ),
+            (
+                "src/blades.slang",
+                "module blades;\nimport orr_terrain.grass.inputs;\n\
+                 public float root_height() { return Site.height(); }\n",
+            ),
+            (
+                "src/grass.slang",
+                &format!(
+                    "import fixture.blades;\n{}",
+                    kernel("root.out[id.x] = root_height();")
+                ),
+            ),
+            ("src/resolve.slang", &surface_kernel()),
+            ("src/plain.slang", &kernel("root.out[id.x] = 1;")),
+            (
+                "src/lib/tint.slang",
+                "module tint;\npublic float tint() { return 1; }\n",
+            ),
+            (
+                "src/lib/tint.metal.slang",
+                "module tint;\nimport orr_terrain.ground.land_inputs;\n\
+                 public float tint() { return Land.height(); }\n",
+            ),
+            (
+                "src/tinted.slang",
+                &format!(
+                    "import fixture.lib.tint;\n{}",
+                    kernel("root.out[id.x] = tint();")
+                ),
+            ),
+            (
+                "app/place.slang",
+                &format!(
+                    "import fixture.blades;\n{}",
+                    kernel("root.out[id.x] = root_height();")
+                ),
+            ),
+            (
+                "consumer/land.slang",
+                "import orr_terrain.ground.land_inputs;\n\
+                 public struct Hills : ILand { static float height() { return 7; } }\n",
+            ),
+            (
+                "consumer/site.slang",
+                "import orr_terrain.grass.inputs;\nimport orr_terrain.ground.land_inputs;\n\
+                 public struct Meadow : ISite { static float height() { return Land.height(); } }\n",
+            ),
+            (
+                "consumer/turf.slang",
+                &format!(
+                    "import fixture.blades;\n{}",
+                    consumer_surface("Turf", "root_height()")
+                ),
+            ),
+        ],
+    );
+    let renderer = build(&dir)
+        .include(dir.join("src"))
+        .compile()
+        .unwrap_or_else(|e| panic!("{e}"));
+    let reads = |code: &Code, height: f32| code.spirv.contains(&height.to_bits());
+    let own = code(&renderer, "grass", PLAIN);
+    assert!(reads(&own, 3.0) && !reads(&own, 7.0));
+
+    let built = consumer(&dir, &renderer)
+        .kernels(dir.join("app"))
+        .prefix("app")
+        .link(LinkPoint::Site, "meadow", "consumer.site", "Meadow")
+        .link(LinkPoint::Land, "hills", "consumer.land", "Hills")
+        .link(LinkPoint::Surface, "turf", "consumer.turf", "Turf")
+        .compile()
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        built.compiled,
+        [
+            "place",
+            "linked/fixture.grass",
+            "linked/app.place",
+            "linked/fixture.resolve",
+            "linked/fixture.tinted"
+        ]
+    );
+    for name in ["app.place", "fixture.grass", "fixture.resolve"] {
+        let linked = code_of(&built, name, true, PLAIN);
+        assert!(reads(&linked, 7.0) && !reads(&linked, 3.0), "{name}");
+    }
+    // A program without a kernel store compiles a kernel and its linked form in one session.
+    let manifest = Manifest::read(&built.manifest).unwrap_or_else(|e| panic!("{e}"));
+    for module in manifest.modules() {
+        let compiled = manifest.compile(module, PLAIN);
+        assert!(compiled.is_ok(), "{}: {:?}", module.name(), compiled.err());
+    }
 }
 
 #[test]
@@ -1041,44 +1378,50 @@ fn orr_assert_aborts_with_its_location_only_when_asserts_are_linked() {
     assert_eq!(text, "/fixture/k.slang:6: thread %u past %u");
 }
 
-/// The Metal form of each ray tracing entry says what it runs: the callable records of the indices
-/// written as literals, or any; traces; and closest-hit and miss stages.
-#[test]
-fn metal_stages_record_the_stages_they_run() {
-    let src = "#include \"orr_root.h\"\nimport orr_shaders.abi;\nimport orr_shaders.pipeline;\n\
-        struct Root { uint* out; Tlas scene; uint pick; uint pad0; uint pad1; uint pad2; }\nORR_ROOT_INLINE(Root);\n\
-        RayDesc ray() { RayDesc r; r.Origin = 0; r.Direction = float3(0, 0, 1); r.TMin = 0; r.TMax = 1; return r; }\n\
-        void twice(inout Payload p) { call(9, p); call(5, p); }\n\
-        [shader(\"callable\")] void leaf(inout Payload p) { p.words.x = 1; }\n\
-        [shader(\"closesthit\")] void hit(inout Payload p, TriangleAttributes a) { call(5, p); twice(p); }\n\
-        [shader(\"miss\")] void gone(inout Payload p) { trace(root.scene, 0, 0xff, 0, 1, 0, ray(), p); call(root.pick, p); }\n\
-        [shader(\"anyhit\")] void cover(inout Payload p, TriangleAttributes a) { p.words.y = 1; }\n\
-        [shader(\"raygeneration\")] void main() {\n\
-        Payload p; p.words = 0; Traced found = trace_hit(root.scene, 0, 0xff, 0, 1, 0, ray(), p);\n\
-        if (UNIFORM_REORDER) reorder_invoke(found, p);\n\
-        root.out[0] = p.words.x; }\n\
-        [shader(\"raygeneration\")] void later() { Payload p; p.words = 0; if (UNIFORM_REORDER) call(3, p); root.out[0] = p.words.x; }\n";
-    let dir = fixture("stage-calls", &[("src/k.slang", src)]);
-    let out = build(&dir)
-        .metal_check(true)
-        .compile()
-        .unwrap_or_else(|e| panic!("{e}"));
-    let code = code(&out, "k", PLAIN);
-    let calls = |callables: Option<&[u32]>, traces, invokes| StageCalls {
-        callables: callables.map(Vec::from),
-        traces,
-        invokes,
-    };
-    let got: Vec<_> = code.stage_calls.iter().map(|(k, v)| (&**k, v)).collect();
-    assert_eq!(
-        got,
-        [
-            ("cover", &calls(Some(&[]), false, false)),
-            ("gone", &calls(None, true, true)),
-            ("hit", &calls(Some(&[5, 9]), false, false)),
-            ("later", &calls(Some(&[3]), false, false)),
-            ("leaf", &calls(Some(&[]), false, false)),
-            ("main", &calls(Some(&[]), true, true)),
-        ]
-    );
+/// `bazelisk test //crates/orr_shaders:build_slow_test` runs these.
+mod slow {
+    use super::*;
+
+    /// The Metal form of each ray tracing entry says what it runs: the callable records of the indices
+    /// written as literals, or any; traces; and closest-hit and miss stages.
+    #[test]
+    #[ignore = "slow"]
+    fn metal_stages_record_the_stages_they_run() {
+        let src = "#include \"orr_root.h\"\nimport orr_shaders.abi;\nimport orr_shaders.pipeline;\n\
+            struct Root { uint* out; Tlas scene; uint pick; uint pad0; uint pad1; uint pad2; }\nORR_ROOT_INLINE(Root);\n\
+            RayDesc ray() { RayDesc r; r.Origin = 0; r.Direction = float3(0, 0, 1); r.TMin = 0; r.TMax = 1; return r; }\n\
+            void twice(inout Payload p) { call(9, p); call(5, p); }\n\
+            [shader(\"callable\")] void leaf(inout Payload p) { p.words.x = 1; }\n\
+            [shader(\"closesthit\")] void hit(inout Payload p, TriangleAttributes a) { call(5, p); twice(p); }\n\
+            [shader(\"miss\")] void gone(inout Payload p) { trace(root.scene, 0, 0xff, 0, 1, 0, ray(), p); call(root.pick, p); }\n\
+            [shader(\"anyhit\")] void cover(inout Payload p, TriangleAttributes a) { p.words.y = 1; }\n\
+            [shader(\"raygeneration\")] void main() {\n\
+            Payload p; p.words = 0; Traced found = trace_hit(root.scene, 0, 0xff, 0, 1, 0, ray(), p);\n\
+            if (UNIFORM_REORDER) reorder_invoke(found, p);\n\
+            root.out[0] = p.words.x; }\n\
+            [shader(\"raygeneration\")] void later() { Payload p; p.words = 0; if (UNIFORM_REORDER) call(3, p); root.out[0] = p.words.x; }\n";
+        let dir = fixture("stage-calls", &[("src/k.slang", src)]);
+        let out = build(&dir)
+            .metal_check(true)
+            .compile()
+            .unwrap_or_else(|e| panic!("{e}"));
+        let code = code(&out, "k", PLAIN);
+        let calls = |callables: Option<&[u32]>, traces, invokes| StageCalls {
+            callables: callables.map(Vec::from),
+            traces,
+            invokes,
+        };
+        let got: Vec<_> = code.stage_calls.iter().map(|(k, v)| (&**k, v)).collect();
+        assert_eq!(
+            got,
+            [
+                ("cover", &calls(Some(&[]), false, false)),
+                ("gone", &calls(None, true, true)),
+                ("hit", &calls(Some(&[5, 9]), false, false)),
+                ("later", &calls(Some(&[3]), false, false)),
+                ("leaf", &calls(Some(&[]), false, false)),
+                ("main", &calls(Some(&[]), true, true)),
+            ]
+        );
+    }
 }

@@ -22,7 +22,7 @@ pub enum Diagnostics<'a> {
     /// Metal.
     #[default]
     Off,
-    /// Also GPU breadcrumbs and pass checkpoints on Vulkan; nothing on Metal.
+    /// Also GPU breadcrumbs and checkpoints of passes and labels on Vulkan; nothing on Metal.
     Checkpoints,
     /// Checkpoints and Nsight Aftermath crash dumps on Vulkan; nothing on Metal.
     Aftermath {

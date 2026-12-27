@@ -18,6 +18,7 @@ use super::{DataFormat, Img, MipFilter, Usage};
 use crate::simd;
 
 mod float16;
+mod snorm;
 mod unorm;
 
 /// Stored format of a cooked texture.
@@ -118,14 +119,14 @@ pub(crate) fn encode(
 ) -> Result<Vec<Vec<Vec<u8>>>, String> {
     let _z = crate::profile::zone!("texture.encode");
     let f = FormatInfo::of(e.vk_format()).expect("known format");
-    let out = match e {
+    let mut out = match e {
         Encoding::Raw(d) => chains
             .iter()
             .map(|c| c.iter().map(|m| raw(d, m)).collect())
             .collect(),
         _ => bc(e, q, chains)?,
     };
-    for (c, layer) in chains.iter().zip(&out) {
+    for (c, layer) in chains.iter().zip(&mut out) {
         for (m, bytes) in c.iter().zip(layer) {
             if bytes.len() != f.mip_bytes(m.w, m.h) {
                 return Err(format!(
@@ -135,21 +136,33 @@ pub(crate) fn encode(
                     m.h
                 ));
             }
+            match e {
+                Encoding::Bc4Snorm => snorm::refit::<1>(m, bytes),
+                Encoding::Bc5Snorm => snorm::refit::<2>(m, bytes),
+                _ => {}
+            }
         }
     }
     Ok(out)
 }
 
+/// `v.round()` as an integer, in operations that vectorize at every level; NaN gives 0.
+fn rounded(v: f32) -> i32 {
+    let whole = v as i32;
+    let part = v - whole as f32;
+    whole + i32::from(part >= 0.5) - i32::from(part <= -0.5)
+}
+
 fn unorm8(v: f32) -> u8 {
-    (v.clamp(0.0, 1.0) * 255.0).round() as u8
+    rounded(v.clamp(0.0, 1.0) * 255.0) as u8
 }
 
 fn snorm8(v: f32) -> u8 {
-    ((v.clamp(-1.0, 1.0) * 127.0).round() as i8).cast_unsigned()
+    (rounded(v.clamp(-1.0, 1.0) * 127.0) as i8).cast_unsigned()
 }
 
 fn snorm16(v: f32) -> [u8; 2] {
-    ((v.clamp(-1.0, 1.0) * 32767.0).round() as i16).to_le_bytes()
+    (rounded(v.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes()
 }
 
 /// `f` of every texel of `m`, one after another.
@@ -311,4 +324,20 @@ fn bc(e: Encoding, quality: Quality, chains: &[Vec<Img>]) -> Result<Vec<Vec<Vec<
         .into_iter()
         .map(|layer| layer.into_iter().map(|s| s.data).collect())
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rounded_rounds_halves_away_from_zero() {
+        for half in -65536..=65536 {
+            let v = half as f32 / 2.0;
+            for v in [v.next_down(), v, v.next_up()] {
+                assert_eq!(rounded(v), v.round() as i32, "{v}");
+            }
+        }
+        assert_eq!(rounded(f32::NAN), 0);
+    }
 }

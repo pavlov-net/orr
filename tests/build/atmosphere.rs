@@ -7,13 +7,13 @@ use orr_shaders::build::{Build, Error, LinkPoint};
 
 pub(crate) fn build(dir: &Path, out: &Path) -> Result<(), Error> {
     let sky = "orr_atmosphere.atmosphere";
-    Build::new()?
+    Build::new()
         .kernels(dir.join("kernels"))
         .prefix("atmosphere")
         .out_dir(out)
         .dep("orr_atmosphere")
         .compile()?;
-    Build::new()?
+    Build::new()
         .dep("orr_atmosphere")
         .out_dir(out.join("linked"))
         .link(LinkPoint::Environment, "sky", sky, "AtmosphereSky")

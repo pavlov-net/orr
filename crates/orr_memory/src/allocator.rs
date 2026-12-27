@@ -166,7 +166,7 @@ impl Allocator {
     ///
     /// # Safety
     ///
-    /// The handles in `desc` are live, the device has `bufferDeviceAddress`,
+    /// The handles in `desc` are live, the device has `bufferDeviceAddress`, `maintenance5`,
     /// `VK_EXT_memory_budget` and the extensions `desc` names enabled, and the device
     /// outlives the allocator and everything allocated from it.
     pub unsafe fn new(desc: &AllocatorDesc<'_>) -> Result<Self> {
@@ -186,7 +186,8 @@ impl Allocator {
             ..Default::default()
         };
         let mut flags = sys::VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT
-            | sys::VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT;
+            | sys::VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT
+            | sys::VMA_ALLOCATOR_CREATE_KHR_MAINTENANCE5_BIT;
         if desc.memory_priority {
             flags |= sys::VMA_ALLOCATOR_CREATE_EXT_MEMORY_PRIORITY_BIT;
         }

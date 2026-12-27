@@ -24,7 +24,7 @@ use crate::specialize::{
     MAY_PARTICLES, MAY_PHOTON, MAY_PROXIES, MAY_REFERENCE, MAY_SCATTERING, MAY_SOURCES, MAY_UPDATE,
     MAY_VIEW, MAY_WALK, may_manifolds, scene_bit, splits_bounce, splits_first,
 };
-use crate::{Error, KernelSet, module};
+use crate::{Error, KernelSet};
 
 /// What a stage does in the pipeline.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -69,6 +69,10 @@ pub enum Role {
     PointBox,
     /// A point's any-hit under a shadow ray.
     PointAnyHit,
+    /// A Gaussian splat's intersection shader, which draws whether the ray stops at it.
+    SplatBox,
+    /// The closest-hit of a path ray that stopped at a Gaussian splat.
+    SplatHit,
     /// A medium proxy's intersection shader under a shadow ray.
     ProxyBox,
     /// A medium proxy's any-hit under a shadow ray.
@@ -421,7 +425,10 @@ impl Table {
         let viewed = may & (MAY_VIEW | MAY_BACKGROUND | MAY_UPDATE) != 0;
         let photons = may & MAY_PHOTON != 0;
         let emits = may & MAY_EMISSIVE != 0;
-        // The stage made for a surface that may emit is the only one with `MAY_EMITTER`.
+        let splats = may & scene_bit(SceneFeatures::SPLATS) != 0;
+        // The stages made for surfaces that may emit are the only ones with `MAY_EMITTER`: among them
+        // those that start on the G-buffer, which splats' light is in too.
+        let first_emitter = if emits || splats { MAY_EMITTER } else { 0 };
         let may = may & !MAY_EMITTER;
         // Whether the scene's surfaces may have a coat, a fuzz, a thin film or subsurface, and the
         // kernel of those lobes: the one that walks where they may.
@@ -509,7 +516,7 @@ impl Table {
                 &mut specs,
                 Spec {
                     kernel: if lobes { rich } else { Kernel::Plain },
-                    may: may | if emits { MAY_EMITTER } else { 0 },
+                    may: may | first_emitter,
                     ..folded("first_vertex", Role::Hit)
                 },
             )
@@ -520,7 +527,7 @@ impl Table {
                 &mut specs,
                 Spec {
                     kernel: Kernel::Hair,
-                    may: may | if emits { MAY_EMITTER } else { 0 },
+                    may: may | first_emitter,
                     ..folded("first_vertex", Role::Hit)
                 },
             )
@@ -644,7 +651,7 @@ impl Table {
         // has it in its one stage, which every material of its id takes. The standard surface's
         // materials that emit by their own factor take a stage of their own, so the others' holds
         // none of it; a linked type's that do share their type's, unless the type shades every
-        // hit itself, where no factor of its records shows.
+        // hit itself, where no factor of its records shows. A decal adds its emission to any.
         let factors = may & scene_bit(SceneFeatures::EMISSION_FACTORS) != 0;
         let linked_factors = may & scene_bit(SceneFeatures::LINKED_EMISSION_FACTORS) != 0;
         let projected = may & scene_bit(SceneFeatures::EMISSIVE_DECALS) != 0;
@@ -653,15 +660,16 @@ impl Table {
         let emitter = |pin: u32, emissive: bool| {
             if !emits || !viewed {
                 false
+            } else if projected {
+                true
             } else if surfaces == 0 || pin == 1 {
-                projected || emissive && factors
+                emissive && factors
             } else if pin == 0 {
                 true
             } else {
                 let declared = kernels.surface_declares[pin as usize - 2];
                 let falls_back = declared & surface_declares::ALWAYS_SHADES == 0;
-                declared & surface_declares::EMISSION != 0
-                    || falls_back && (linked_factors || projected)
+                declared & surface_declares::EMISSION != 0 || falls_back && linked_factors
             }
         };
         // Whether the closest-hit of pin `pin` comes from the kernel with the rich lobes, where
@@ -975,6 +983,22 @@ impl Table {
                 intersection: Some(point_shadow_box),
             });
         }
+        // A splat is a box whose intersection stops the ray by chance.
+        if splats {
+            let splat_box = Self::stage(&mut specs, folded("splat_box_hit", Role::SplatBox));
+            groups.splat_path = Some(hit_groups.len() as u32);
+            hit_groups.push(HitGroup {
+                closest_hit: Some(Self::stage(&mut specs, folded("splat_hit", Role::SplatHit))),
+                any_hit: None,
+                intersection: Some(splat_box),
+            });
+            groups.splat_shadow = Some(hit_groups.len() as u32);
+            hit_groups.push(HitGroup {
+                closest_hit: None,
+                any_hit: None,
+                intersection: Some(splat_box),
+            });
+        }
         // A medium proxy is a box under shadow rays alone.
         if proxies {
             groups.medium_shadow = Some(hit_groups.len() as u32);
@@ -1091,8 +1115,8 @@ impl Folded {
         let specs = &table.specs;
         let modules: Vec<&'static orr_shaders::ShaderModule> = specs
             .iter()
-            .map(|spec| module(kernels, spec.kernel.own()))
-            .collect::<Result<_, Error>>()?;
+            .map(|spec| kernels.module(spec.kernel.own()))
+            .collect::<Result<_, _>>()?;
         // The folds, each once: the table's stages, then the stages they are measured against.
         let mut folds: Vec<_> = modules.iter().copied().zip(specs.iter().copied()).collect();
         let mut fold = |module: &'static orr_shaders::ShaderModule, spec: Spec| {
@@ -1133,7 +1157,7 @@ impl Folded {
                             hit_surface: 0,
                             ..*spec
                         };
-                        Ok(fold(module(kernels, standard.kernel.own())?, standard))
+                        Ok(fold(kernels.module(standard.kernel.own())?, standard))
                     })
                     .transpose()
             })
@@ -1300,7 +1324,7 @@ impl PathPipeline {
             .zip(&labels)
             .zip(&code)
             .map(|(((spec, (bytes, entries)), label), code)| {
-                let m = module(kernels, spec.kernel.own())?;
+                let m = kernels.module(spec.kernel.own())?;
                 let stage = ShaderStage::new(device, m, spec.entry, SpecData { entries, bytes })?;
                 let stage = if cfg!(target_vendor = "apple") {
                     stage
@@ -1443,5 +1467,30 @@ impl Members for PathPipelines {
             max: std::thread::available_parallelism().map_or(1, |n| n.get() as u32),
         };
         PathPipeline::new(device, &self.kernels, threads, may)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A decal's emission shows on a linked type that shades every hit itself and declares no
+    /// emission of its own.
+    #[test]
+    fn a_type_without_emission_takes_a_decals() {
+        let kernels = KernelSet {
+            surfaces: 1,
+            surface_declares: &[surface_declares::SURFACE | surface_declares::ALWAYS_SHADES],
+            ..KernelSet::NONE
+        };
+        let emits = |may: u128| {
+            let table = Table::new(may, &kernels);
+            let own = |s: &&Spec| (s.entry, s.hit_surface) == ("surface_hit", 1);
+            let stage = table.specs.iter().find(own).expect("the type's stage");
+            stage.may & MAY_EMITTER != 0
+        };
+        let may = MAY_VIEW | MAY_EMISSIVE;
+        assert!(!emits(may));
+        assert!(emits(may | scene_bit(SceneFeatures::EMISSIVE_DECALS)));
     }
 }

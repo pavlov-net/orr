@@ -3,7 +3,7 @@ load("//bazel:orr.bzl", "orr_binary", "orr_crate", "orr_test")
 
 orr_crate(
     name = "examples",
-    srcs = ["grass/mod.rs"] + glob(["src/**/*.rs"]),
+    srcs = glob(["src/**/*.rs"]),
     all_crate_deps = all_crate_deps,
     build_srcs = ["build.rs"],
     compile_data = ["grades/cinematic.grade"],
@@ -14,6 +14,7 @@ orr_crate(
     slang_deps = [
         "orr",
         "orr_atmosphere",
+        "orr_terrain",
     ],
 )
 
@@ -45,7 +46,6 @@ orr_test(
     name = "screenshots_test",
     srcs = ["tests/screenshots.rs"] + _SCREENSHOTS,
     all_crate_deps = all_crate_deps,
-    build_script = ":build_script",
     crate = crate_data(),
     data = glob(["usd/**"]),
     gpu = True,
@@ -53,12 +53,17 @@ orr_test(
     tags = ["slow"],
 )
 
+orr_test(
+    name = "speedtree_test",
+    all_crate_deps = all_crate_deps,
+    crate = crate_data(),
+)
+
 [
     orr_binary(
         name = name,
         srcs = [root] + srcs,
         all_crate_deps = all_crate_deps,
-        build_script = ":build_script",
         crate = crate_data(),
         crate_root = root,
         data = glob(["usd/**"]),
@@ -67,6 +72,11 @@ orr_test(
         lib = ":examples",
     )
     for name, root, srcs in [
+        (
+            "nvidia-forest",
+            "nvidia-forest.rs",
+            glob(["nvidia-forest/*.rs"]),
+        ),
         (
             "physics",
             "physics.rs",
@@ -102,6 +112,7 @@ orr_test(
             "sky",
             "sponza",
             "streaming-stress",
+            "terrain",
             "tree-viewer",
             "viewer",
             "zorah",

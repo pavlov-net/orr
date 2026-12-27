@@ -63,7 +63,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::par::prelude::*;
-use crate::simd;
+use crate::simd::{self, Simd, dispatch, simd};
 use ctt::Quality;
 use orr_color::RgbPrimaries;
 use orr_math::{DMat3, DVec3};
@@ -74,7 +74,10 @@ use orr_pack::tiles::{TextureTiles, Tile};
 use orr_pack::{AssetId, Class, Hash32};
 use serde::Deserialize;
 
-use super::color::{BELOW_ZERO, Codes, Decode, FileColor, ImageColor, Read, clipped, multiply};
+use super::color::{
+    BELOW_ZERO, BLOCK, Codes, Decode, Decoder, FileColor, ImageColor, Read, Reader, clipped,
+    multiply,
+};
 use super::load::{self, Blocks, Component, Gray, Source, Swizzle};
 use super::mips::{MipSpec, Toksvig, normalize, normalized, settled};
 use super::neural::{self, NeuralJob, NeuralSettings};
@@ -113,6 +116,8 @@ pub struct TextureOverride {
     pub max_size: Option<u32>,
     /// See [`super::TextureSettings::atlas_grid`].
     pub atlas_grid: Option<[u16; 2]>,
+    /// See [`super::TextureSettings::green_down`]; of the matching images' tangent space normals.
+    pub green_down: Option<bool>,
     /// Primaries of the matching images' color texels, which take the texels as they are, in
     /// place of what the image's rules say. glTF images are sRGB Rec.709, so on one any other
     /// primaries fail the cook.
@@ -297,7 +302,7 @@ impl MaterialTextures {
         .chain(self.more.values().flatten())
     }
 
-    fn refs_mut(&mut self) -> impl Iterator<Item = &mut TexRef> {
+    pub(crate) fn refs_mut(&mut self) -> impl Iterator<Item = &mut TexRef> {
         [
             self.base_color.as_mut(),
             self.opacity.as_mut(),
@@ -868,7 +873,7 @@ fn facts_of(
         None => {
             let img = &src.layers[0];
             // An infinite texel stores at an end of the range, and must not make it infinite.
-            (img.w, img.h, std::array::from_fn(|c| img.finite_range(c)))
+            (img.w, img.h, img.finite_ranges())
         }
     };
     let mut texels = src.layers.iter().flat_map(|l| &l.px);
@@ -1407,6 +1412,17 @@ impl<'a> Packer<'a> {
         (r, source)
     }
 
+    /// [`Self::normal_source`] of tangent space normal map `r`, its green turned up the image.
+    fn tangent_source(&self, r: &TexRef) -> (TexRef, NormalSource) {
+        let (mut r, source) = self.normal_source(r);
+        if self.overridden(&[r.image], |o| o.green_down) == Some(true)
+            && let Some(m) = &mut r.remap
+        {
+            m[1] = m[1].map(|v| -v);
+        }
+        (r, source)
+    }
+
     /// Vector input `r`, a normal map or a direction, with the remap that reads its components:
     /// what its material states where the image can hold that. A signed image holds the vectors
     /// themselves, so a pair that centers 0..1 at 0 doesn't apply to it, and one with no
@@ -1836,7 +1852,7 @@ impl<'a> Packer<'a> {
                 let mut channels: Vec<Channel> = rm.iter().map(channel).collect();
                 channels.resize(4, Channel::constant(0.0));
                 let toksvig = paired.filter(|_| toksvig).map(|(r, scale)| {
-                    let (r, source) = s.normal_source(&s.at(&r, cell));
+                    let (r, source) = s.tangent_source(&s.at(&r, cell));
                     (0, r, scale, source)
                 });
                 Pack {
@@ -1955,7 +1971,7 @@ impl<'a> Packer<'a> {
         if m.object_normal(s) {
             return self.object_normal_map(material, m, raw, s, role);
         }
-        let (r, source) = self.normal_source(raw);
+        let (r, source) = self.tangent_source(raw);
         let r = &r;
         let map = r.remap.expect("a normal map reads through a remap");
         let flat = [0, 1, 2].map(|c| ([0.0, 0.0, 1.0][c] - map[c][0]) / map[c][1]);
@@ -1973,7 +1989,7 @@ impl<'a> Packer<'a> {
         }
         let shrink = consts.iter().all(Option::is_some);
         let id = self.make_each(material, r, |this, cell| {
-            let (r, source) = this.normal_source(&this.at(raw, cell));
+            let (r, source) = this.tangent_source(&this.at(raw, cell));
             let channel = |c: usize, scale: f32| this.source(&r, c, c, 0.0, scale);
             Pack {
                 role,
@@ -3005,13 +3021,13 @@ impl TextureJob {
             .map(|(channel, r, scale, source)| {
                 let n = &sources[&r.image];
                 let decoder = source.decode.on(n);
-                let px = n.px.iter().map(|t| {
+                let px = simd::mapped(&n.px, |t| {
                     let [x, y, z] = r.normal(*source, *t, |v| decoder.value(v));
                     [x * scale[0], y * scale[1], z, 1.0]
                 });
                 Toksvig {
                     channel: *channel,
-                    normals: Img::of(n.w, n.h, px.collect()),
+                    normals: Img::of(n.w, n.h, px),
                 }
             });
         Ok((img, self.plan(toksvig)))
@@ -3065,70 +3081,83 @@ impl TextureJob {
         Ok((b, swizzled))
     }
 
+    /// Where a channel of the packed texture of `decoded` source images reads `texels`, with the
+    /// reads channels before it make in `reads`.
+    fn channel<'a>(
+        &'a self,
+        texels: &'a Texels,
+        decoded: &'a HashMap<usize, Arc<Img>>,
+        reads: &mut Vec<ImageRead<'a>>,
+    ) -> ChannelTexels<'a> {
+        match texels {
+            &Texels::Constant(v) => ChannelTexels::Constant(v),
+            Texels::Unused => ChannelTexels::Constant(1.0),
+            Texels::NormalZ {
+                encoded,
+                image,
+                source,
+            } => {
+                let texels = &decoded[image];
+                let (a, b) = if *encoded {
+                    (object_normal::OFFSET, object_normal::SCALE)
+                } else {
+                    (0.0, 1.0)
+                };
+                ChannelTexels::NormalZ {
+                    texels: &texels.px,
+                    r: &self.pack.refs[0],
+                    source: *source,
+                    decoder: source.decode.on(texels),
+                    a,
+                    b,
+                }
+            }
+            Texels::Image {
+                image,
+                channel,
+                read,
+                a,
+                b,
+            } => {
+                let same = |r: &ImageRead| r.image == *image && r.read.same(read);
+                let at = reads.iter().position(same).unwrap_or_else(|| {
+                    let texels = &decoded[image];
+                    reads.push(ImageRead {
+                        image: *image,
+                        read,
+                        texels: &texels.px,
+                        reader: read.on(texels),
+                    });
+                    reads.len() - 1
+                });
+                ChannelTexels::Image {
+                    read: at,
+                    channel: *channel,
+                    a: *a,
+                    b: *b,
+                }
+            }
+        }
+    }
+
     /// The packed texture of `decoded` source images, each `w` x `h`.
     fn pack(&self, decoded: &HashMap<usize, Arc<Img>>, [w, h]: [u32; 2]) -> Img {
         let limit = self.pack.limit();
         let mut img = Img::new(w, h);
-        // One ICC transform gives all three channels of a texel.
-        let mut profiled: HashMap<usize, Vec<[f32; 4]>> = HashMap::new();
-        for (c, ch) in self.pack.channels.iter().enumerate() {
-            match &ch.texels {
-                &Texels::Constant(v) => simd::update(&mut img.px, |t| t[c] = v),
-                Texels::Unused => simd::update(&mut img.px, |t| t[c] = 1.0),
-                &Texels::NormalZ {
-                    encoded,
-                    image,
-                    source,
-                } => {
-                    let r = self.pack.refs[0];
-                    let (a, b) = if encoded {
-                        (object_normal::OFFSET, object_normal::SCALE)
-                    } else {
-                        (0.0, 1.0)
-                    };
-                    let texels = &decoded[&image];
-                    if source.decode == Decode::STORED {
-                        // What `source.decode` reads of a stored value: the value itself.
-                        simd::zip(&mut img.px, &texels.px, |t, s| {
-                            t[c] = a + b * r.normal(source, *s, |v| v)[2];
-                        });
-                    } else {
-                        let decoder = source.decode.on(texels);
-                        simd::zip(&mut img.px, &texels.px, |t, s| {
-                            t[c] = a + b * r.normal(source, *s, |v| decoder.value(v))[2];
-                        });
-                    }
-                }
-                Texels::Image {
-                    image,
-                    channel,
-                    read,
-                    a,
-                    b,
-                } => {
-                    let source = &decoded[image];
-                    // Texels that read as they stand: an ICC transform's, or stored ones.
-                    let read_as_stored = match &read.icc {
-                        Some(_) => Some(&*profiled.entry(*image).or_insert_with(|| {
-                            let on = read.on(source);
-                            simd::mapped(&source.px, |s| on.color(*s, None))
-                        })),
-                        None if read.is(Decode::STORED) => Some(&source.px),
-                        None => None,
-                    };
-                    if let Some(texels) = read_as_stored {
-                        simd::zip(&mut img.px, texels, |t, s| {
-                            t[c] = stored(s[*channel], *a, *b, limit);
-                        });
-                    } else {
-                        let on = read.on(source);
-                        simd::zip(&mut img.px, &source.px, |t, s| {
-                            t[c] = stored(on.value(*s, *channel), *a, *b, limit);
-                        });
-                    }
-                }
-            }
-        }
+        let mut reads = Vec::new();
+        let channels: Vec<ChannelTexels> = self
+            .pack
+            .channels
+            .iter()
+            .map(|c| self.channel(&c.texels, decoded, &mut reads))
+            .collect();
+        img.px
+            .par_chunks_mut(simd::PIECE)
+            .enumerate()
+            .for_each(|(i, px)| {
+                let at = i * simd::PIECE;
+                dispatch!(simd::level(), s => pack_piece(s, px, at, &reads, &channels, limit));
+            });
         if let Some(m) = &self.gamut {
             simd::update(&mut img.px, |t| {
                 let [r, g, b] = multiply(m, [t[0], t[1], t[2]]);
@@ -3158,6 +3187,87 @@ impl TextureJob {
             max_size: self.max_size,
             toksvig,
             lights: Vec::new(),
+        }
+    }
+}
+
+/// A read of one image that channels of a packed texture share.
+struct ImageRead<'a> {
+    image: usize,
+    read: &'a Read,
+    texels: &'a [[f32; 4]],
+    reader: Reader<'a>,
+}
+
+/// What one channel of a packed texture reads.
+enum ChannelTexels<'a> {
+    Constant(f32),
+    /// [`Texels::NormalZ`], as `a + b * z`.
+    NormalZ {
+        texels: &'a [[f32; 4]],
+        r: &'a TexRef,
+        source: NormalSource,
+        decoder: Decoder,
+        a: f32,
+        b: f32,
+    },
+    /// [`Texels::Image`], of the [`ImageRead`] numbered `read`.
+    Image {
+        read: usize,
+        channel: usize,
+        a: f32,
+        b: f32,
+    },
+}
+
+/// Packs texels `at` on of `reads`, as `channels` take them, into `px`.
+#[simd]
+fn pack_piece<S: Simd>(
+    s: S,
+    px: &mut [[f32; 4]],
+    at: usize,
+    reads: &[ImageRead],
+    channels: &[ChannelTexels],
+    limit: Option<f32>,
+) {
+    let mut texels = [[[0.0; 4]; BLOCK]; 4];
+    let mut packed = [[0.0; BLOCK]; 4];
+    for (i, px) in px.chunks_mut(BLOCK).enumerate() {
+        let n = px.len();
+        let from = at + i * BLOCK;
+        for (to, r) in texels.iter_mut().zip(reads) {
+            r.reader.texels(s, &r.texels[from..from + n], &mut to[..n]);
+        }
+        for (out, channel) in packed.iter_mut().zip(channels) {
+            let out = &mut out[..n];
+            match channel {
+                ChannelTexels::Constant(v) => out.fill(*v),
+                ChannelTexels::NormalZ {
+                    texels,
+                    r,
+                    source,
+                    decoder,
+                    a,
+                    b,
+                } => {
+                    for (o, t) in out.iter_mut().zip(&texels[from..from + n]) {
+                        *o = a + b * r.normal(*source, *t, |v| decoder.value(v))[2];
+                    }
+                }
+                ChannelTexels::Image {
+                    read,
+                    channel,
+                    a,
+                    b,
+                } => {
+                    for (o, t) in out.iter_mut().zip(&texels[*read]) {
+                        *o = stored(t[*channel], *a, *b, limit);
+                    }
+                }
+            }
+        }
+        for (i, p) in px.iter_mut().enumerate() {
+            *p = [packed[0][i], packed[1][i], packed[2][i], packed[3][i]];
         }
     }
 }

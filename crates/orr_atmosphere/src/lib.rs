@@ -16,7 +16,7 @@
 //! ```rust,ignore
 //! use orr_shaders::build::{Build, LinkPoint};
 //!
-//! Build::new()?
+//! Build::new()
 //!     .dep("orr_atmosphere")
 //!     .link(LinkPoint::Environment, "sky", "orr_atmosphere.atmosphere", "AtmosphereSky")
 //!     .link(LinkPoint::Medium, "air", "orr_atmosphere.atmosphere", "AtmosphereMedium")

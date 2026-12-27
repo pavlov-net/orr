@@ -12,14 +12,16 @@
 //!
 //! fn main() {
 //!     Build::new()
-//!         .and_then(|b| b.kernels("shaders").dep("orr").compile())
-//!         .unwrap();
+//!         .kernels("shaders")
+//!         .dep("orr")
+//!         .compile()
+//!         .unwrap_or_else(|e| panic!("{e}"));
 //! }
 //! ```
 //!
-//! `build::Build` runs the pinned Slang compiler in process (from the Vulkan SDK in
-//! `VULKAN_SDK`), validates struct layout and ABI rules, and generates Rust
-//! bindings for every kernel's root struct, records and [`ShaderModule`] into
+//! `build::Build` runs the pinned Slang compiler in process (from the directory in
+//! `SLANG_DIR`, else the Vulkan SDK in `VULKAN_SDK`), validates struct layout and ABI
+//! rules, and generates Rust bindings for every kernel's root struct, records and [`ShaderModule`] into
 //! `$OUT_DIR/orr_shaders.rs`. Pull them into your crate with:
 //!
 //! ```rust,ignore
@@ -72,8 +74,8 @@ pub use kernel::{
     trim_kernel_store,
 };
 pub use module::{
-    DEFAULT_ENVIRONMENT, DEFAULT_MEDIUM, EntryPoint, KernelMismatch, KernelSet, Mismatch,
-    ShaderModule, Stage, surface_declares,
+    DEFAULT_ENVIRONMENT, DEFAULT_LAND, DEFAULT_MEDIUM, DEFAULT_SITE, EntryPoint, KernelMismatch,
+    KernelSet, LinkPoint, Mismatch, ShaderModule, Stage, check_data, surface_declares,
 };
 
 #[doc(hidden)]

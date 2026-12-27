@@ -9,7 +9,7 @@ use orr_shaders::build::{Build, Error, Lint};
 
 pub(crate) fn build(dir: &Path, out: &Path) -> Result<(), Error> {
     let apple = env::var("CARGO_CFG_TARGET_VENDOR").is_ok_and(|v| v == "apple");
-    Build::new()?
+    Build::new()
         .kernels(dir.join("kernels"))
         .prefix("gpu")
         .out_dir(out)

@@ -22,7 +22,7 @@ static const float SHUTTER_RATE = 100.0;
 // it down by, `pitch_ratio` the reference pitch over the view's.
 public float glare_f_number(ViewConstants* view, float hdr_shift, float pitch_ratio)
 {
-    ExposureState* next = view.exposure + (view.exposure_slot ^ 1);
+    ExposureState* next = view.exposure + view.exposure_next;
     float n = sqrt(exp2(next.adapted_ev100 - hdr_shift) / SHUTTER_RATE) * pitch_ratio;
     return clamp(n, GLARE_F_MIN, GLARE_F_MAX);
 }
@@ -70,7 +70,7 @@ public float3 glare_extract_at(Texture2D<float4> source, float2 uv, float scale)
 public float glare_exposure_scale(ViewConstants* view)
 {
     ExposureState* cur = view.exposure + view.exposure_slot;
-    ExposureState* next = view.exposure + (view.exposure_slot ^ 1);
+    ExposureState* next = view.exposure + view.exposure_next;
     return exposure_from_ev100(next.adapted_ev100) / cur.pre_exposure;
 }
 

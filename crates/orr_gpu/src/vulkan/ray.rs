@@ -677,8 +677,8 @@ impl Device {
         let (table, ptr) = shared.create_buffer(
             MemoryKind::Upload,
             size,
-            vk::BufferUsageFlags::SHADER_BINDING_TABLE_KHR
-                | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS,
+            vk::BufferUsageFlags2::SHADER_BINDING_TABLE_KHR
+                | vk::BufferUsageFlags2::SHADER_DEVICE_ADDRESS,
             base,
             name,
         )?;

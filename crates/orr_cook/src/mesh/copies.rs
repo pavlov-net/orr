@@ -4,7 +4,6 @@ use orr_math::{DAffine3, DMat3, DVec3};
 use orr_pack::Hash32;
 use orr_pack::mesh::Section;
 use rustc_hash::FxHashMap;
-use std::collections::hash_map::Entry;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use super::{CookedShape, MeshCopies, MeshData, SectionData, frame_key};
@@ -70,7 +69,7 @@ pub(crate) struct Planned {
 impl Plan {
     /// A copy shares its source's only where its placement is a turn and a uniform scale, its
     /// triangles lie in one part, in no section that emits light, casts caustics or displaces,
-    /// and repeat the source's first copy's ([`repeats`]); the rest stay with their parts.
+    /// and repeat those of the source's closest copy ([`sharing`]); the rest stay with their parts.
     /// Light and caustic lists count each cluster of a copy once, and displacement in meters
     /// would scale with the copy.
     pub(crate) fn of(m: &MeshData) -> Self {
@@ -99,49 +98,10 @@ impl Plan {
         let mut found: Vec<(u32, usize, usize)> = Vec::new();
         if let Some(e) = elements {
             let mut source_of: FxHashMap<u32, usize> = FxHashMap::default();
-            // The part and scale of an element that may share its source's triangles.
-            let shares = |i: usize, tris: &[u32]| {
-                let key = part_key(m, *tris.first()?, section_of);
-                let scale = similarity(e.placements[i])?;
-                let shared = tris.iter().all(|&t| {
-                    let sec = &m.sections[usize::from(section_of[t as usize])];
-                    part_key(m, t, section_of) == key
-                        && sec.flags & (Section::EMISSIVE | Section::CASTER) == 0
-                        && sec.maps.displacement.is_none()
-                        && sec.maps.tangent_displacement.iter().all(Option::is_none)
-                });
-                shared.then_some((key, scale))
-            };
-            let shared: Vec<Option<(u32, f64)>> = of_element
-                .par_iter()
-                .enumerate()
-                .map(|(i, tris)| shares(i, tris))
-                .collect();
-            let copy = |i: usize, scale: f64| {
-                Copy::new(m, &of_element[i], section_of, e.placements[i], scale)
-            };
-            // Per source, its first copy.
-            let mut first: FxHashMap<u32, (usize, Copy)> = FxHashMap::default();
-            for (i, shared) in shared.iter().enumerate() {
-                if let Some((_, scale)) = shared
-                    && let Entry::Vacant(v) = first.entry(e.sources[i])
-                {
-                    v.insert((i, copy(i, *scale)));
-                }
-            }
-            let kept: Vec<Option<(u32, f64)>> = shared
-                .into_par_iter()
-                .enumerate()
-                .map(|(i, shared)| {
-                    shared.filter(|&(_, scale)| {
-                        let (at, first) = &first[&e.sources[i]];
-                        *at == i || repeats(m, first, &copy(i, scale))
-                    })
-                })
-                .collect();
+            let kept = sharing(m, e, &of_element, section_of);
             for ((i, tris), kept) in of_element.into_iter().enumerate().zip(kept) {
                 match kept {
-                    Some((key, scale)) => {
+                    Some(Sharing { key, scale, .. }) => {
                         let at = copies.len();
                         let source = *source_of.entry(e.sources[i]).or_insert_with(|| {
                             found.push((e.sources[i], at, at));
@@ -265,6 +225,117 @@ impl Back {
     }
 }
 
+/// An element that may share its source's triangles, as it repeats the source's closest copy.
+struct Sharing {
+    /// The part it belongs to.
+    key: u32,
+    scale: f64,
+    /// The closest copy; for that one, itself.
+    closest: usize,
+}
+
+/// Per element of `m`, whose elements `e` hold the triangles `of_element`, how it shares its
+/// source's; none for one that does not repeat the source's closest copy or whose triangles lie in
+/// several parts, emit light, cast caustics or are displaced. The closest is the one of those left
+/// whose positions round least ([`reach`]), so one that rounds a lot stands in for no other.
+fn sharing(
+    m: &MeshData,
+    e: &MeshCopies,
+    of_element: &[Vec<u32>],
+    section_of: &[u16],
+) -> Vec<Option<Sharing>> {
+    // The part, scale and reach of an element that may share its source's triangles.
+    let shares = |i: usize, tris: &[u32]| {
+        let key = part_key(m, *tris.first()?, section_of);
+        let scale = similarity(e.placements[i])?;
+        let shared = tris.iter().all(|&t| {
+            let sec = &m.sections[usize::from(section_of[t as usize])];
+            part_key(m, t, section_of) == key
+                && sec.flags & (Section::EMISSIVE | Section::CASTER) == 0
+                && sec.maps.displacement.is_none()
+                && sec.maps.tangent_displacement.iter().all(Option::is_none)
+        });
+        shared.then(|| {
+            let vertices: Vec<u32> = (tris.iter())
+                .flat_map(|&t| m.indices[3 * t as usize..][..3].iter().copied())
+                .collect();
+            (key, scale, reach(m, &vertices, e.placements[i], scale))
+        })
+    };
+    let shared: Vec<Option<(u32, f64, f64)>> = of_element
+        .par_iter()
+        .enumerate()
+        .map(|(i, tris)| shares(i, tris))
+        .collect();
+    // Per source, its closest copy, of several the first, and that one's scale and reach.
+    let mut closest: FxHashMap<u32, (usize, f64, f64)> = FxHashMap::default();
+    for (i, shared) in shared.iter().enumerate() {
+        if let &Some((_, scale, reach)) = shared {
+            let c = closest.entry(e.sources[i]).or_insert((i, scale, reach));
+            if reach < c.2 {
+                *c = (i, scale, reach);
+            }
+        }
+    }
+    let copy = |i: usize, scale: f64, reach: f64| {
+        Copy::new(m, &of_element[i], section_of, e.placements[i], scale, reach)
+    };
+    let closest: FxHashMap<u32, (usize, Copy)> = closest
+        .into_iter()
+        .map(|(source, (i, scale, reach))| (source, (i, copy(i, scale, reach))))
+        .collect();
+    shared
+        .into_par_iter()
+        .enumerate()
+        .map(|(i, shared)| {
+            let (key, scale, reach) = shared?;
+            let (at, closest) = &closest[&e.sources[i]];
+            (*at == i || repeats(m, closest, &copy(i, scale, reach))).then_some(Sharing {
+                key,
+                scale,
+                closest: *at,
+            })
+        })
+        .collect()
+}
+
+/// Which elements of a mesh repeat their source's closest copy ([`sharing`]).
+pub(super) struct Repeats {
+    /// Per element that does, what takes that copy's directions to its own, the two alike once
+    /// each is taken back to source space.
+    pub(super) turns: Vec<Option<DMat3>>,
+    /// Per triangle of the mesh, the one it repeats, or itself.
+    pub(super) triangles: Vec<u32>,
+}
+
+impl Repeats {
+    pub(super) fn of(m: &MeshData, e: &MeshCopies) -> Self {
+        let mut triangles: Vec<u32> = (0..m.indices.len() as u32 / 3).collect();
+        let mut of_element: Vec<Vec<u32>> = vec![Vec::new(); e.sources.len()];
+        for &t in &triangles {
+            let e = e.of[m.indices[3 * t as usize] as usize];
+            if e != MeshCopies::NONE {
+                of_element[e as usize].push(t);
+            }
+        }
+        let sharing = sharing(m, e, &of_element, &triangle_sections(m));
+        let back = |i: usize| Some(Back::new(e.placements[i], sharing[i].as_ref()?.scale).turn);
+        let turns = (sharing.iter().enumerate())
+            .map(|(i, s)| {
+                let closest = s.as_ref()?.closest;
+                if closest == i {
+                    return None;
+                }
+                for (&t, &source) in of_element[i].iter().zip(&of_element[closest]) {
+                    triangles[t as usize] = source;
+                }
+                Some(back(i)?.inverse() * back(closest)?)
+            })
+            .collect();
+        Self { turns, triangles }
+    }
+}
+
 /// How far from the origin mesh vertices `vertices` of a copy and its placement's own origin
 /// lie at most along an axis, in source space: f32 positions placed there round to a few ulps of
 /// that.
@@ -282,11 +353,12 @@ impl Copy {
         section_of: &[u16],
         placement: DAffine3,
         scale: f64,
+        reach: f64,
     ) -> Self {
         let (corners, vertices) = local(m, tris);
         Self {
             sections: tris.iter().map(|&t| section_of[t as usize]).collect(),
-            reach: reach(m, &vertices, placement, scale),
+            reach,
             corners,
             vertices,
             back: Back::new(placement, scale),

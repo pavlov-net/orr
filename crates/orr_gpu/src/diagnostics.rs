@@ -92,7 +92,7 @@ impl fmt::Display for DiagnosticsReport {
     }
 }
 
-/// One queue's progress through its recent passes.
+/// One queue's progress through its recent passes and labels.
 #[derive(Clone, Debug)]
 pub struct QueueProgress {
     /// The queue.
@@ -101,23 +101,23 @@ pub struct QueueProgress {
     pub submitted: u64,
     /// The last value completed; `None` once the device can no longer report it.
     pub completed: Option<u64>,
-    /// The last pass, in submission order, known to have ended.
+    /// The last pass or label, in submission order, known to have ended.
     pub last_completed: Option<&'static str>,
-    /// Passes that began and had not ended, oldest first. Without breadcrumbs these are the
-    /// passes of submits that had not completed.
+    /// Passes and labels that began and had not ended, oldest first. Without breadcrumbs these
+    /// are the ones of submits that had not completed.
     pub in_flight: Vec<&'static str>,
     /// The queue's last checkpoint per pipeline stage; lost devices with checkpoints only.
     pub checkpoints: Vec<Checkpoint>,
 }
 
-/// The last pass marker one pipeline stage passed.
+/// The last marker one pipeline stage passed, where a pass or label begins or ends.
 #[derive(Clone, Debug)]
 pub struct Checkpoint {
     /// The pipeline stage, as the driver names it.
     pub stage: String,
-    /// `None` when the pass is older than the submits the device keeps.
+    /// The pass or label; `None` when it is older than the submits the device keeps.
     pub pass: Option<&'static str>,
-    /// The marker is the pass's end rather than its begin.
+    /// The marker is its end rather than its begin.
     pub end: bool,
 }
 

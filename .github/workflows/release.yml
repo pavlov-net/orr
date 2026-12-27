@@ -106,11 +106,8 @@ jobs:
       - name: Install the Rust toolchain
         run: rustup toolchain install
 
-      # `cargo publish` builds each packaged crate, whose build scripts load the Vulkan SDK's
-      # Slang.
-      - uses: ./.github/actions/vulkan-sdk
-        with:
-          cache: false
+      # `cargo publish` builds each packaged crate, whose build scripts load Slang.
+      - uses: ./.github/actions/slang
 
       # A rerun after a partial publish would otherwise stop at the first crate already uploaded.
       - name: List the crates not yet on crates.io

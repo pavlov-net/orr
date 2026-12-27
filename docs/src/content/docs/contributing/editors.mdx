@@ -14,7 +14,7 @@ slangd, Slang's language server, gives diagnostics, completion, hover and go to 
 - **Module prefixes.** `import orr_scene.surface;` loads `crates/orr_scene/src/surface.slang`. The
   build mounts each crate's `src` at its prefix, but slangd only takes plain search paths.
 - **Language version.** The build parses with `-std 2026`, which slangd needs as a setting.
-- **Version.** The build checks for the exact Slang of the pinned Vulkan SDK. Another slangd
+- **Version.** The build checks for one exact Slang release. Another slangd
   reports errors the build doesn't, and the other way round.
 
 ## Generate the settings
@@ -30,8 +30,7 @@ Slang roots, links each prefix to its directory under `target/slangd/roots`, and
 settings that point slangd at those links. The settings hold this checkout's absolute paths, and
 git ignores both editors' project settings, so they stay on your machine.
 
-Run it again after adding a crate with Slang modules, or after installing a newer pinned Vulkan
-SDK.
+Run it again after adding a crate with Slang modules, or after installing a newer pinned Slang.
 
 ## Install and configure
 
@@ -43,7 +42,7 @@ SDK.
        with any `lsp` settings you have there.
     3. Run `editor: restart language server` with a `.slang` file open.
 
-    The output names the pinned Vulkan SDK's slangd under `lsp.slangd.binary.path`, so the extension
+    The output names the pinned Slang's slangd under `lsp.slangd.binary.path`, so the extension
     doesn't look for one on `PATH`. It gives each setting twice, as `slang.additionalSearchPaths`
     and nested under `slang`: slangd asks Zed for each setting by its dotted name, which Zed
     answers from nested objects, and reads the flat names when Zed sends a change.
@@ -55,7 +54,7 @@ SDK.
        it with the settings you have there.
     3. Run **Developer: Reload Window**.
 
-    The output sets `slang.slangdLocation` to the pinned Vulkan SDK's slangd, in place of the one
+    The output sets `slang.slangdLocation` to the pinned Slang's slangd, in place of the one
     the extension bundles. VS Code marks `slang.predefinedLanguageVersion` as an unknown setting
     because the extension doesn't declare it, but slangd still reads it.
   </TabItem>

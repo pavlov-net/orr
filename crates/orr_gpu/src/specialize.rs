@@ -3,10 +3,10 @@
 //! The driver folds them too, but only after it has read the whole module, and a kernel made
 //! for many feature masks is mostly code its mask rules out. [`specialize`] gives the constants
 //! their values, follows them through the integer and boolean tests that read them, and removes
-//! the blocks no path of the function reaches, with every other entry point's function, the
-//! loads of local variables whose values nothing uses and the variables nothing left reads. A
-//! local with a single store that reaches every load gives those loads the stored value. It
-//! changes nothing a reachable instruction computes.
+//! the blocks no path of the function reaches, with every other entry point's function and the
+//! module's variables only those named, the loads of local variables whose values nothing uses and
+//! the variables nothing left reads. A local with a single store that reaches every load gives
+//! those loads the stored value. It changes nothing a reachable instruction computes.
 //!
 //! A test may reach its branch as a value or through a scalar local variable that only loads
 //! and stores touch. A load of such a variable reads the store that reaches it, and where the
@@ -130,6 +130,7 @@ const OP_TYPE_UNTYPED_POINTER: u32 = 4417;
 const OP_DECORATE_STRING: u32 = 5632;
 const OP_MEMBER_DECORATE_STRING: u32 = 5633;
 const DECORATION_SPEC_ID: u32 = 1;
+const MEMORY_ACCESS_ALIGNED: u32 = 0x2;
 
 /// What a pass over the function knows of an id.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -556,9 +557,13 @@ pub(crate) fn specialize(
     let mut value = vec![Value::Varying; bound];
     let mut frozen: HashMap<u32, u32> = HashMap::new();
     let mut kept_entry = None;
+    // The variables the kept entry point lists, and the declarations of the module's.
+    let mut interface: &[u32] = &[];
+    let mut variables: Vec<&[u32]> = Vec::new();
     let mut dropped: HashSet<u32> = HashSet::new();
     let mut functions_at = code.len();
     let mut glsl = u32::MAX;
+    let mut debug_info = u32::MAX;
     let mut decorated = vec![false; bound];
     for item in instructions(code, HEADER_WORDS) {
         let (at, inst) = item?;
@@ -568,11 +573,17 @@ pub(crate) fn specialize(
                 functions_at = at;
                 break;
             }
-            OP_EXT_INST_IMPORT if string(inst.get(2..)?) == b"GLSL.std.450" => glsl = id(1)?,
+            OP_EXT_INST_IMPORT => match string(inst.get(2..)?) {
+                b"GLSL.std.450" => glsl = id(1)?,
+                b"NonSemantic.Shader.DebugInfo.100" => debug_info = id(1)?,
+                _ => {}
+            },
             OP_ENTRY_POINT => {
                 let function = id(2)?;
-                if string(inst.get(3..)?) == entry {
+                let name = string(inst.get(3..)?);
+                if name == entry {
                     kept_entry = Some(function);
+                    interface = inst.get(3 + name.len() / 4 + 1..)?;
                 } else {
                     dropped.insert(function);
                 }
@@ -581,6 +592,10 @@ pub(crate) fn specialize(
                 spec_ids.insert(id(1)?, *inst.get(3)?);
             }
             OP_DECORATE | OP_DECORATE_ID | OP_DECORATE_STRING => decorated[id(1)? as usize] = true,
+            OP_VARIABLE => {
+                id(2)?;
+                variables.push(inst);
+            }
             OP_TYPE_BOOL => scalar[id(1)? as usize] = true,
             OP_TYPE_INT => scalar[id(1)? as usize] = inst.get(2) == Some(&32),
             OP_TYPE_POINTER => {
@@ -674,6 +689,42 @@ pub(crate) fn specialize(
         at = end;
     }
 
+    // The module's variables that the entry point does not list and no kept instruction names. A
+    // callable whose own payload is unused lists none, and NVIDIA's driver then takes another
+    // entry point's payload, left declared, for its input: it reads and writes memory its caller
+    // never passed.
+    let mut unnamed = vec![false; next_id as usize];
+    for variable in &variables {
+        unnamed[variable[2] as usize] = true;
+    }
+    let mut name = |id: u32| {
+        if let Some(slot) = unnamed.get_mut(id as usize) {
+            *slot = false;
+        }
+    };
+    let initializers = variables.iter().flat_map(|v| v.iter().skip(4));
+    interface
+        .iter()
+        .chain(initializers)
+        .for_each(|&id| name(id));
+    for item in instructions(&body, 0) {
+        let inst = item?.1;
+        for (place, &word) in inst.iter().enumerate().skip(1) {
+            if may_use(inst, place) {
+                name(word);
+            }
+        }
+    }
+    let unnamed = |id: u32| unnamed.get(id as usize) == Some(&true);
+    // Such a variable, or the debug instruction that describes it.
+    let goes = |inst: &[u32]| match op(inst) {
+        OP_VARIABLE => unnamed(inst[2]),
+        OP_EXT_INST if inst.get(3) == Some(&debug_info) => {
+            inst.iter().skip(5).any(|&id| unnamed(id))
+        }
+        _ => false,
+    };
+
     // What the kept instructions define decides which names and decorations stay.
     let mut defined = vec![false; next_id as usize];
     for item in instructions(code, HEADER_WORDS) {
@@ -681,7 +732,9 @@ pub(crate) fn specialize(
         if start >= functions_at {
             break;
         }
-        mark_defined(inst, &mut defined);
+        if !goes(inst) {
+            mark_defined(inst, &mut defined);
+        }
     }
     for item in instructions(&body, 0) {
         mark_defined(item?.1, &mut defined);
@@ -699,6 +752,7 @@ pub(crate) fn specialize(
         match op(inst) {
             OP_ENTRY_POINT if dropped.contains(&inst[2]) => {}
             OP_EXECUTION_MODE | OP_EXECUTION_MODE_ID if dropped.contains(&target) => {}
+            _ if goes(inst) => {}
             OP_DECORATE
                 if inst.get(2) == Some(&DECORATION_SPEC_ID) && frozen.contains_key(&target) => {}
             _ if annotation(inst) && !defined.get(target as usize).copied().unwrap_or(false) => {}
@@ -1591,16 +1645,18 @@ impl Dominance {
 /// instruction reads: `Some(false)` for a literal, a label, the result or its type, `None`
 /// for an instruction the pass does not know the operands of.
 fn reads_value(inst: &[u32], place: usize) -> Option<bool> {
-    // A memory access whose operands name a scope.
-    let scoped = |mask: Option<&u32>| mask.is_some_and(|&m| m & 0x18 != 0);
+    // A memory access's mask, at `mask`, is followed by its alignment, where it has one, and then
+    // by the ids of the scopes it names.
+    let names_scope = |mask: usize| {
+        place > mask && !(place == mask + 1 && inst[mask] & MEMORY_ACCESS_ALIGNED != 0)
+    };
     Some(match op(inst) {
         OP_LINE | OP_NO_LINE | OP_LABEL | OP_BRANCH | OP_LOOP_MERGE | OP_SELECTION_MERGE
         | OP_FUNCTION | OP_FUNCTION_END | OP_UNDEF | OP_UNREACHABLE => false,
         OP_VARIABLE => place == 4,
-        OP_LOAD if scoped(inst.get(4)) => return None,
-        OP_LOAD | OP_COMPOSITE_EXTRACT => place == 3,
-        OP_STORE if scoped(inst.get(3)) => return None,
-        OP_STORE => place <= 2,
+        OP_LOAD => place == 3 || names_scope(4),
+        OP_COMPOSITE_EXTRACT => place == 3,
+        OP_STORE => place <= 2 || names_scope(3),
         OP_COMPOSITE_INSERT | OP_VECTOR_SHUFFLE => place == 3 || place == 4,
         OP_EXT_INST => place == 3 || place >= 5,
         OP_BRANCH_CONDITIONAL | OP_SWITCH | OP_RETURN_VALUE => place == 1,
@@ -2134,6 +2190,13 @@ mod tests {
         ]
     }
 
+    /// What stays of [`sinks`] where only the uint is stored to.
+    fn uint_sink() -> Vec<Vec<u32>> {
+        let mut left = sinks();
+        left.remove(1);
+        left
+    }
+
     /// A branch on a test of the constant loses its dead side: the side's block and name go,
     /// the merge's phi keeps the live value, a loop whose body can no longer reach its
     /// continue block keeps that block as a stub with an undefined value for the header's
@@ -2195,7 +2258,7 @@ mod tests {
             named(OP_NAME, &[15], "kept"),
         ];
         want.extend(declarations(inst(OP_CONSTANT, &[4, 5, 0])));
-        want.extend(sinks());
+        want.extend(uint_sink());
         want.extend([
             inst(OP_UNDEF, &[4, 44]),
             inst(OP_FUNCTION, &[1, 8, 0, 2]),
@@ -2235,6 +2298,76 @@ mod tests {
         assert!(
             kept.windows(4)
                 .any(|w| w == inst(OP_BRANCH_CONDITIONAL, &[12, 13, 14]))
+        );
+    }
+
+    /// A callable that uses nothing of its payload lists none. The payload of the module's other
+    /// callable goes with that callable, with its name, its location and its debug description,
+    /// though the kept function's coherent store is aligned to its id's value; a variable the kept
+    /// entry point lists or its function names stays.
+    #[test]
+    fn another_entry_points_payload_goes_with_it() {
+        const CALLABLE: u32 = 5318;
+        const STORAGE_INPUT: u32 = 1;
+        const STORAGE_INCOMING_CALLABLE_DATA: u32 = 5329;
+        const DECORATION_LOCATION: u32 = 30;
+        const DEBUG_GLOBAL_VARIABLE: u32 = 18;
+        /// Aligned, made available to a scope and not private.
+        const COHERENT_STORE: u32 = 0x2a;
+        let import = named(OP_EXT_INST_IMPORT, &[8], "NonSemantic.Shader.DebugInfo.100");
+        let entry = |function: u32, name: &str, input: u32| {
+            let mut operands = vec![CALLABLE, function];
+            operands.extend(text(name));
+            operands.push(input);
+            inst(OP_ENTRY_POINT, &operands)
+        };
+        let types = [
+            inst(OP_TYPE_POINTER, &[30, STORAGE_INPUT, 4]),
+            inst(OP_VARIABLE, &[30, 31, STORAGE_INPUT]),
+            inst(OP_TYPE_POINTER, &[33, STORAGE_INCOMING_CALLABLE_DATA, 4]),
+        ];
+        let kept = [
+            inst(OP_FUNCTION, &[1, 20, 0, 2]),
+            inst(OP_LABEL, &[21]),
+            inst(OP_STORE, &[43, 6, COHERENT_STORE, 32, 6]),
+            inst(OP_RETURN, &[]),
+            inst(OP_FUNCTION_END, &[]),
+        ];
+
+        let mut parts = vec![
+            import.clone(),
+            entry(20, "keeps", 31),
+            entry(22, "takes", 32),
+            named(OP_NAME, &[32], "payload"),
+            inst(OP_DECORATE, &[32, DECORATION_LOCATION, 0]),
+        ];
+        parts.extend(declarations(inst(OP_CONSTANT, &[4, 5, 1])));
+        parts.extend(sinks());
+        parts.extend(types.clone());
+        parts.extend([
+            inst(OP_VARIABLE, &[33, 32, STORAGE_INCOMING_CALLABLE_DATA]),
+            inst(
+                OP_EXT_INST,
+                &[1, 34, 8, DEBUG_GLOBAL_VARIABLE, 6, 6, 6, 7, 7, 6, 6, 32, 7],
+            ),
+        ]);
+        parts.extend(kept.clone());
+        parts.extend([
+            inst(OP_FUNCTION, &[1, 22, 0, 2]),
+            inst(OP_LABEL, &[23]),
+            inst(OP_STORE, &[32, 6]),
+            inst(OP_RETURN, &[]),
+            inst(OP_FUNCTION_END, &[]),
+        ]);
+
+        let mut want = vec![import, entry(20, "keeps", 31)];
+        want.extend(declarations(inst(OP_CONSTANT, &[4, 5, 1])));
+        want.extend(uint_sink());
+        want.extend(types);
+        want.extend(kept);
+        assert_eq!(
+            specialize(&module(44, &parts), b"keeps", &[], &[]),
+            Some(module(44, &want))
         );
     }
 

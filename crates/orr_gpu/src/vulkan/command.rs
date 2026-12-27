@@ -8,7 +8,7 @@ use bytemuck::Pod;
 use lye::vk;
 
 use super::device::Shared;
-use super::diagnostics::next_pass_id;
+use super::diagnostics::Mark;
 use super::mesh::{MeshPipeline, VertexPipeline};
 use super::pipeline::ComputePipeline;
 use super::queue::{ListResources, Queue};
@@ -35,7 +35,6 @@ pub(super) fn address_range(address: GpuAddress, size: u64) -> vk::DeviceAddress
 }
 
 pub(super) struct PassRecord {
-    pub(super) id: u32,
     pub(super) name: &'static str,
     /// Its statistics queries: none without statistics, more than one where the list split.
     pub(super) stats: Range<u32>,
@@ -58,6 +57,7 @@ pub(super) struct Finished {
     /// Ends with the commands of `res`' last buffer.
     pub(super) work: Vec<Work>,
     pub(super) passes: Vec<PassRecord>,
+    pub(super) marks: Vec<Mark>,
     /// The list's sequence number in the device's open lists.
     pub(super) seq: u64,
 }
@@ -73,6 +73,10 @@ pub struct CommandList<'q> {
     work: Vec<Work>,
     passes: Vec<PassRecord>,
     open: bool,
+    /// The passes and labels begun so far.
+    marks: Vec<Mark>,
+    /// The open label.
+    label: Option<&'static str>,
     /// Statistics queries begun so far.
     stats_queries: u32,
     /// Passes begun now are timed exactly.
@@ -96,6 +100,8 @@ impl<'q> CommandList<'q> {
             work: Vec::new(),
             passes: Vec::new(),
             open: false,
+            marks: Vec::new(),
+            label: None,
             stats_queries: 0,
             exact: false,
             rendering: None,
@@ -213,6 +219,7 @@ impl<'q> CommandList<'q> {
     /// Ends recording and hands the resources to the submit, which has checked
     /// [`Self::assert_submittable`].
     pub(super) fn finish(mut self) -> Result<Finished, Error> {
+        self.end_label();
         let res = self.res.take().unwrap();
         // SAFETY: the buffer is recording and owned by this list.
         if let Err(e) = unsafe { self.device().end_command_buffer(res.cmd) } {
@@ -225,6 +232,7 @@ impl<'q> CommandList<'q> {
             res,
             work,
             passes: std::mem::take(&mut self.passes),
+            marks: std::mem::take(&mut self.marks),
             seq: self.seq.take().expect("a list is finished once"),
         })
     }
@@ -475,10 +483,12 @@ impl<'q> CommandList<'q> {
         let hit = if hits.count == 0 {
             vk::StridedDeviceAddressRegionKHR::default()
         } else {
+            let size = hits.stride * hits.count;
+            self.queue.shared.locate(hits.address, size);
             vk::StridedDeviceAddressRegionKHR {
                 device_address: hits.address.0,
                 stride: hits.stride,
-                size: hits.stride * hits.count,
+                size,
             }
         };
         [p.raygen(raygen, hits), p.miss, hit, p.callable]
@@ -528,13 +538,13 @@ impl<'q> CommandList<'q> {
         args: GpuPtr<DispatchArgs>,
     ) {
         let [raygen, miss, hit, callable] = self.bind_rays(p, raygen, hits, root);
-        let rt = self
-            .queue
-            .shared
+        let shared = &self.queue.shared;
+        shared.locate(args.address(), size_of::<DispatchArgs>() as u64);
+        let rt = shared
             .rt_fn
             .as_ref()
             .expect("a ray tracing pipeline exists");
-        // SAFETY: as in `trace_rays`, and the arguments are the caller's live allocation.
+        // SAFETY: as in `trace_rays`, and the arguments lie in one buffer.
         unsafe {
             rt.cmd_trace_rays_indirect(
                 self.cmd(),
@@ -719,6 +729,8 @@ impl<'q> CommandList<'q> {
         let shared = &self.queue.shared;
         let stride = size_of::<MeshArgs>() as u64;
         let args_bytes = stride * u64::from(max);
+        let (args_buffer, args_offset) = shared.locate(args.address(), args_bytes);
+        let (count_buffer, count_offset) = shared.locate(count.address(), 4);
         if let Some(dac) = &shared.dac_fn {
             let info = vk::DrawIndirectCount2InfoKHR::default()
                 .address_range(vk::StridedDeviceAddressRangeKHR {
@@ -731,12 +743,10 @@ impl<'q> CommandList<'q> {
                 .count_address_flags(ADDRESS_FLAGS)
                 .max_draw_count(max);
             // SAFETY: recording inside rendering with a mesh pipeline bound; the arguments and
-            // the count are the caller's live allocations.
+            // the count each lie in one buffer.
             unsafe { dac.cmd_draw_mesh_tasks_indirect_count2(self.cmd(), &info) };
             return;
         }
-        let (args_buffer, args_offset) = shared.locate(args.address(), args_bytes);
-        let (count_buffer, count_offset) = shared.locate(count.address(), 4);
         // SAFETY: recording inside rendering with a mesh pipeline bound; the arguments and
         // the count each lie in one buffer.
         unsafe {
@@ -782,16 +792,15 @@ impl<'q> CommandList<'q> {
     fn dispatch_indirect_bound(&mut self, args: GpuPtr<DispatchArgs>) {
         let shared = &self.queue.shared;
         let bytes = size_of::<DispatchArgs>() as u64;
+        let (buffer, offset) = shared.locate(args.address(), bytes);
         if let Some(dac) = &shared.dac_fn {
             let info = vk::DispatchIndirect2InfoKHR::default()
                 .address_range(address_range(args.address(), bytes))
                 .address_flags(ADDRESS_FLAGS);
-            // SAFETY: recording with a compute pipeline bound; the arguments are the caller's
-            // live allocation.
+            // SAFETY: recording with a compute pipeline bound; the arguments lie in one buffer.
             unsafe { dac.cmd_dispatch_indirect2(self.cmd(), &info) };
             return;
         }
-        let (buffer, offset) = shared.locate(args.address(), bytes);
         // SAFETY: recording with a compute pipeline bound; the arguments lie in one buffer.
         unsafe {
             self.device()
@@ -802,6 +811,8 @@ impl<'q> CommandList<'q> {
     /// Copies `bytes` bytes between GPU allocations.
     pub fn copy(&mut self, dst: GpuPtr<u8>, src: GpuPtr<u8>, bytes: u64) {
         let shared = &self.queue.shared;
+        let (s, so) = shared.locate(src.address(), bytes);
+        let (d, d_off) = shared.locate(dst.address(), bytes);
         if let Some(dac) = &shared.dac_fn {
             let region = [vk::DeviceMemoryCopyKHR::default()
                 .src_range(address_range(src.address(), bytes))
@@ -809,12 +820,10 @@ impl<'q> CommandList<'q> {
                 .dst_range(address_range(dst.address(), bytes))
                 .dst_flags(ADDRESS_FLAGS)];
             let info = vk::CopyDeviceMemoryInfoKHR::default().regions(&region);
-            // SAFETY: recording; both ranges are the caller's live allocations.
+            // SAFETY: recording; both ranges lie inside live buffers.
             unsafe { dac.cmd_copy_memory(self.cmd(), Some(&info)) };
             return;
         }
-        let (s, so) = shared.locate(src.address(), bytes);
-        let (d, d_off) = shared.locate(dst.address(), bytes);
         let region = [vk::BufferCopy2::default()
             .src_offset(so)
             .dst_offset(d_off)
@@ -856,6 +865,7 @@ impl<'q> CommandList<'q> {
         let shared = &self.queue.shared;
         let cmd = self.cmd();
         let layout = vk::ImageLayout::GENERAL;
+        let (buffer, offset) = shared.locate(memory.address(), bytes);
         if let Some(dac) = &shared.dac_fn {
             let regions = [vk::DeviceMemoryImageCopyKHR::default()
                 .address_range(address_range(memory.address(), bytes))
@@ -868,8 +878,7 @@ impl<'q> CommandList<'q> {
             let info = vk::CopyDeviceMemoryImageInfoKHR::default()
                 .image(t.image)
                 .regions(&regions);
-            // SAFETY: recording; the texture is in GENERAL and the memory range is the
-            // caller's live allocation.
+            // SAFETY: recording; the texture is in GENERAL and the range lies in one buffer.
             unsafe {
                 if to_texture {
                     dac.cmd_copy_memory_to_image(cmd, Some(&info));
@@ -879,7 +888,6 @@ impl<'q> CommandList<'q> {
             }
             return;
         }
-        let (buffer, offset) = shared.locate(memory.address(), bytes);
         let regions = [vk::BufferImageCopy2::default()
             .buffer_offset(offset)
             .buffer_row_length(row_texels)
@@ -955,8 +963,12 @@ impl<'q> CommandList<'q> {
             max_count <= limit,
             "{max_count} decompression regions, more than the device's {limit}"
         );
+        let stride = size_of::<DecompressRegion>() as u32;
+        let shared = &self.queue.shared;
+        shared.locate(regions.address(), u64::from(max_count) * u64::from(stride));
+        shared.locate(count.address(), 4);
         // SAFETY: recording on a graphics or compute queue with the extension enabled; the
-        // addresses are the caller's live allocations.
+        // regions and the count each lie in one buffer.
         unsafe {
             f.cmd_decompress_memory_indirect_count(
                 self.cmd(),
@@ -964,7 +976,7 @@ impl<'q> CommandList<'q> {
                 regions.address().0,
                 count.address().0,
                 max_count,
-                size_of::<DecompressRegion>() as u32,
+                stride,
             );
         }
     }
@@ -979,15 +991,17 @@ impl<'q> CommandList<'q> {
             return;
         }
         let stride = size_of::<MemoryCopy>() as u64;
+        let bytes = stride * u64::from(count);
+        self.queue.shared.locate(regions.address(), bytes);
         let info = vk::CopyMemoryIndirectInfoKHR::default()
             .copy_count(count)
             .copy_address_range(vk::StridedDeviceAddressRangeKHR {
                 address: regions.address().0,
-                size: stride * u64::from(count),
+                size: bytes,
                 stride,
             });
         // SAFETY: recording on a graphics or compute queue with the extension enabled; the
-        // list is the caller's live allocation.
+        // list lies in one buffer.
         unsafe { f.cmd_copy_memory_indirect(self.cmd(), &info) };
     }
 
@@ -1022,17 +1036,19 @@ impl<'q> CommandList<'q> {
             })
             .collect();
         let stride = size_of::<TextureCopy>() as u64;
+        let bytes = stride * layers.len() as u64;
+        self.queue.shared.locate(regions.address(), bytes);
         let info = vk::CopyMemoryToImageIndirectInfoKHR::default()
             .copy_address_range(vk::StridedDeviceAddressRangeKHR {
                 address: regions.address().0,
-                size: stride * layers.len() as u64,
+                size: bytes,
                 stride,
             })
             .dst_image(dst.image)
             .dst_image_layout(vk::ImageLayout::GENERAL)
             .image_subresources(&subresources);
         // SAFETY: recording on a graphics or compute queue with the extension enabled; the
-        // texture is in GENERAL and the list is the caller's live allocation.
+        // texture is in GENERAL and the list lies in one buffer.
         unsafe { f.cmd_copy_memory_to_image_indirect(self.cmd(), &info) };
     }
 
@@ -1071,17 +1087,28 @@ impl<'q> CommandList<'q> {
         unsafe { f.cmd_set_compute_occupancy_priority(self.cmd(), &params) };
     }
 
-    /// Opens a named pass: a debug label and GPU timestamps, and with `stats` shader invocation
-    /// counts. Passes do not nest; [`crate::Device::pass_results`] reads them. Inside a counter
-    /// frame on this list's queue the pass is also a counter range, and is timed exactly
-    /// ([`Self::set_exact_timing`]). With [`Caps::breadcrumbs`] and [`Caps::checkpoints`] the
-    /// pass's begin and end are also marked for [`crate::Device::diagnostics_report`] and crash
-    /// dumps.
-    pub fn begin_pass(&mut self, name: &'static str, stats: bool) {
-        assert!(!self.open, "pass {name} begun inside another pass");
-        let index = self.passes.len() as u32;
+    /// Names what is recorded from here to the next label or pass, or to the list's end, for
+    /// captures, [`crate::Device::diagnostics_report`] and crash dumps, as a pass does, but
+    /// without a pass's timings. The open label's own name leaves it open. Panics inside a pass.
+    pub fn label(&mut self, name: &'static str) {
+        assert!(!self.open, "label {name} inside a pass");
+        if self.label == Some(name) {
+            return;
+        }
+        self.end_label();
+        self.begin_mark(name);
+        self.label = Some(name);
+    }
+
+    fn end_label(&mut self) {
+        if self.label.take().is_some() {
+            self.end_mark();
+        }
+    }
+
+    fn begin_mark(&mut self, name: &'static str) {
         let label = CString::new(name).unwrap_or_default();
-        let id = next_pass_id();
+        let mark = Mark::new(self.queue.kind, name);
         let cmd = self.cmd();
         // SAFETY: recording.
         unsafe {
@@ -1089,8 +1116,31 @@ impl<'q> CommandList<'q> {
                 cmd,
                 &vk::DebugUtilsLabelEXT::default().label_name(&label),
             );
-            self.queue.shared.mark_pass(cmd, id, false);
         }
+        self.queue.shared.write_mark(cmd, mark.id, false);
+        self.marks.push(mark);
+    }
+
+    fn end_mark(&mut self) {
+        let shared = &self.queue.shared;
+        let cmd = self.cmd();
+        shared.write_mark(cmd, self.marks.last().expect("an open mark").id, true);
+        // SAFETY: recording; the list began the label.
+        unsafe { shared.debug_fn.cmd_end_debug_utils_label(cmd) };
+    }
+
+    /// Opens a named pass: a debug label and GPU timestamps, and with `stats` shader invocation
+    /// counts. Passes do not nest; [`crate::Device::pass_results`] reads them. Inside a counter
+    /// frame on this list's queue the pass is also a counter range, and is timed exactly
+    /// ([`Self::set_exact_timing`]). With [`crate::Diagnostics::Checkpoints`] or
+    /// [`crate::Diagnostics::Aftermath`] the pass's begin and end are also marked for
+    /// [`crate::Device::diagnostics_report`] and crash dumps.
+    pub fn begin_pass(&mut self, name: &'static str, stats: bool) {
+        assert!(!self.open, "pass {name} begun inside another pass");
+        self.end_label();
+        let index = self.passes.len() as u32;
+        self.begin_mark(name);
+        let cmd = self.cmd();
         #[cfg(feature = "nsight-perf")]
         let counters = self
             .queue
@@ -1116,7 +1166,6 @@ impl<'q> CommandList<'q> {
             }
         }
         self.passes.push(PassRecord {
-            id,
             name,
             stats: self.stats_queries..self.stats_queries,
             exact,
@@ -1157,9 +1206,7 @@ impl<'q> CommandList<'q> {
     pub fn end_pass(&mut self) {
         assert!(self.open, "end_pass without begin_pass");
         let index = self.passes.len() as u32 - 1;
-        let &PassRecord {
-            id, name, exact, ..
-        } = self.passes.last().unwrap();
+        let &PassRecord { name, exact, .. } = self.passes.last().unwrap();
         self.end_statistics();
         if exact {
             self.drain(name);
@@ -1182,9 +1229,8 @@ impl<'q> CommandList<'q> {
             {
                 p.pop_range(cmd);
             }
-            self.queue.shared.mark_pass(cmd, id, true);
-            self.queue.shared.debug_fn.cmd_end_debug_utils_label(cmd);
         }
+        self.end_mark();
         self.open = false;
     }
 }

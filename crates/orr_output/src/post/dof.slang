@@ -225,9 +225,8 @@ struct Root
     float round_at_f_number;
     // Largest CoC radius, pixels.
     float max_radius;
-    // 1 when the frame's exposure pass ran before this one, so the view's next exposure slot
-    // holds the frame's adapted exposure; 0 when the current slot's, last frame's, is the
-    // newest.
+    // 1 when the frame's exposure pass ran before this one, so the slot this render writes
+    // holds the frame's adapted exposure; 0 when the slot the last render wrote is the newest.
     uint after_exposure;
     uint _pad0;
     uint _pad1;
@@ -844,7 +843,7 @@ float exposed_scale()
 {
     ViewConstants* view = root.view;
     ExposureState* cur = view.exposure + view.exposure_slot;
-    ExposureState* newest = view.exposure + (view.exposure_slot ^ root.after_exposure);
+    ExposureState* newest = view.exposure + (root.after_exposure != 0 ? view.exposure_next : view.exposure_newest);
     return exposure_from_ev100(newest.adapted_ev100) / cur.pre_exposure;
 }
 

@@ -98,7 +98,8 @@ pub fn chi_square(
         observed[grid.cell(s.wi)] += 1.0;
     }
     let n = samples as f64;
-    let expected: Vec<f64> = integrate_cells_with(&grid, |d| {
+    // 1e-9 is 2e-4 samples at 200,000.
+    let expected: Vec<f64> = integrate_cells_with(&grid, 1e-9, |d| {
         bsdf.pdf_all(d).into_iter().map(f64::from).collect()
     })
     .into_iter()
@@ -109,14 +110,19 @@ pub fn chi_square(
 
 /// The integral of `pdf` over every cell of `grid`, by adaptive Gauss-Legendre quadrature in
 /// polar angle and azimuth: glossy lobes are narrow, and near the poles a cell spans many
-/// degrees of polar angle.
-pub fn integrate_cells(grid: &SphereGrid, pdf: impl Fn(V3) -> f64) -> Vec<f64> {
-    integrate_cells_with(grid, |d| d.iter().map(|&d| pdf(d)).collect())
+/// degrees of polar angle. A rectangle is refined until that moves its integral by at most
+/// `tolerance`.
+pub fn integrate_cells(grid: &SphereGrid, tolerance: f64, pdf: impl Fn(V3) -> f64) -> Vec<f64> {
+    integrate_cells_with(grid, tolerance, |d| d.iter().map(|&d| pdf(d)).collect())
 }
 
 /// [`integrate_cells`] with `pdf` asked for many directions at once: one call per level of
 /// refinement, covering every cell still being refined.
-pub fn integrate_cells_with(grid: &SphereGrid, mut pdf: impl FnMut(&[V3]) -> Vec<f64>) -> Vec<f64> {
+pub fn integrate_cells_with(
+    grid: &SphereGrid,
+    tolerance: f64,
+    mut pdf: impl FnMut(&[V3]) -> Vec<f64>,
+) -> Vec<f64> {
     let dphi = 2.0 * PI / grid.nphi as f64;
     let mut cells = Vec::with_capacity(grid.cells());
     for iz in 0..grid.nz {
@@ -144,8 +150,7 @@ pub fn integrate_cells_with(grid: &SphereGrid, mut pdf: impl FnMut(&[V3]) -> Vec
         for (k, &(cell, _, whole)) in open.iter().enumerate() {
             let parts = &parts[4 * k..4 * k + 4];
             let sum: f64 = parts.iter().sum();
-            // 1e-9 absolute is 2e-4 samples at 200,000.
-            if (sum - whole).abs() <= 1e-9 || depth >= 12 {
+            if (sum - whole).abs() <= tolerance || depth >= 12 {
                 out[cell] += sum;
             } else {
                 next.extend((0..4).map(|j| (cell, children[4 * k + j], parts[j])));

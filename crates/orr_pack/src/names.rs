@@ -374,6 +374,13 @@ pub fn environment(asset: &str, k: usize) -> String {
     format!("{asset}/environment/{k}")
 }
 
+/// A field of Gaussian splats of scene source `asset` ([`crate::splats`]): `N/splats/<field>`, `field`
+/// as one component. It is its prim's path in a USD source, and `<mesh>_<primitive>` by index in a
+/// glTF source.
+pub fn splats(asset: &str, field: &str) -> String {
+    format!("{asset}/splats/{}", escape(field))
+}
+
 /// The `k`th instance source of scene source `asset`.
 pub fn instances(asset: &str, k: usize) -> String {
     match k {

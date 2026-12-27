@@ -26,21 +26,20 @@ fn main() {
         h.update(&fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display())));
         h.update(&[0]);
     }
-    println!(
-        "cargo::rustc-env=ORR_SHADERS_TOOL={}",
-        h.finalize().to_hex()
-    );
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let write = |name: &str, text: &str| fs::write(out.join(name), text).unwrap();
+    write("tool.txt", h.finalize().to_hex().as_str());
     // Dev builds and the profiling profile give kernels line tables; release gives them none and
     // leaves asserts out.
     let lines = env::var("DEBUG").is_ok_and(|d| d == "true");
     let release = env::var("PROFILE").is_ok_and(|p| p == "release");
-    println!(
-        "cargo::rustc-env=ORR_SHADERS_DEFAULT_DEBUG={}",
-        if lines { "lines" } else { "off" }
-    );
-    println!(
-        "cargo::rustc-env=ORR_SHADERS_DEFAULT_ASSERTS={}",
-        u8::from(!release)
+    write(
+        "defaults.rs",
+        &format!(
+            "const DEFAULT_DEBUG: &str = {:?};\nconst DEFAULT_ASSERTS: bool = {};\n",
+            if lines { "lines" } else { "off" },
+            !release
+        ),
     );
 }
 

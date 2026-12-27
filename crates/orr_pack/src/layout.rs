@@ -3,7 +3,7 @@
 //!
 //! A layout lists the source's groups, each a name and typed attributes, and its partitions,
 //! each the content that belongs to exactly one set of groups: its instance sources, whose pages
-//! place the models it holds, the models it holds that no page places, and its lights, decals,
+//! place the models it holds, the models it holds that no page places, and its splats, lights, decals,
 //! cameras and environments in world space. A partition in no group holds what no group holds.
 //! Groups say nothing of how a consumer combines them, such as whether content in two groups
 //! shows when either is on or only when both are.
@@ -12,14 +12,14 @@
 //! private to this crate.
 
 use bytemuck::{Pod, Zeroable};
-use orr_math::{DQuat, DVec3, Quat, Vec3};
+use orr_math::{DQuat, DVec3, Mat3, Quat, Vec3};
 
 use crate::blob::{Strings, ascending, put_table, read, slice, string, table};
 use crate::{AssetId, Error, Result, Span};
 
 /// The layout class's format version, the [`Entry::schema`](crate::Entry::schema) of its
 /// entries.
-pub const SCHEMA: u16 = 1;
+pub const SCHEMA: u16 = 2;
 
 // The header's spans name tables in the same blob: `first` is a byte offset and `count` a record
 // count. Spans in records index other tables, `first` the first index, and strings are spans of
@@ -40,6 +40,7 @@ struct LayoutHeader {
     /// Instance sources, plain and posed, and posed models, an [`AssetId`] each.
     sources: Span,
     posed: Span,
+    splats: Span,
     lights: Span,
     decals: Span,
     cameras: Span,
@@ -60,10 +61,11 @@ struct GroupRecord {
 struct PartitionRecord {
     /// Indices into the membership table.
     groups: Span,
-    /// Indices into the source, posed, light, decal and camera tables.
+    /// Indices into the source, posed, splats, light, decal and camera tables.
     sources: Span,
     posed_sources: Span,
     posed: Span,
+    splats: Span,
     lights: Span,
     decals: Span,
     cameras: Span,
@@ -102,6 +104,16 @@ struct AttributeRecord {
     /// spans for strings, tokens, asset paths and path expressions, and of the real table for
     /// the rest, a quaternion as (x, y, z, w) and a matrix row by row.
     values: Span,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
+struct SplatsRecord {
+    position: [f64; 3],
+    field: AssetId,
+    /// By columns.
+    linear: [f32; 9],
+    _pad: u32,
 }
 
 /// `LightRecord::kind`.
@@ -639,6 +651,17 @@ pub struct EnvironmentSource {
     pub color: Vec3,
 }
 
+/// A field of Gaussian splats and where it stands.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SplatsSource {
+    /// The field ([`crate::splats`]).
+    pub field: AssetId,
+    /// Where the origin of its space stands.
+    pub position: DVec3,
+    /// What turns and scales it there.
+    pub linear: Mat3,
+}
+
 /// The content that belongs to exactly one set of groups.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Partition {
@@ -653,6 +676,8 @@ pub struct Partition {
     /// The models it holds that no page places, in scene space: the consumer poses them by
     /// their skeletons.
     pub posed: Vec<AssetId>,
+    /// Its fields of Gaussian splats.
+    pub splats: Vec<SplatsSource>,
     /// Its lights.
     pub lights: Vec<NamedLight>,
     /// Its decals.
@@ -809,6 +834,7 @@ impl LayoutInfo {
         let memberships: Vec<u32> = table(blob, h.memberships)?;
         let sources: Vec<AssetId> = table(blob, h.sources)?;
         let posed: Vec<AssetId> = table(blob, h.posed)?;
+        let splats: Vec<SplatsRecord> = table(blob, h.splats)?;
         let lights: Vec<LightRecord> = table(blob, h.lights)?;
         let decals: Vec<DecalRecord> = table(blob, h.decals)?;
         let cameras: Vec<CameraRecord> = table(blob, h.cameras)?;
@@ -848,6 +874,14 @@ impl LayoutInfo {
                     sources: slice(&sources, p.sources)?.to_vec(),
                     posed_sources: slice(&sources, p.posed_sources)?.to_vec(),
                     posed: slice(&posed, p.posed)?.to_vec(),
+                    splats: slice(&splats, p.splats)?
+                        .iter()
+                        .map(|s| SplatsSource {
+                            field: s.field,
+                            position: DVec3::from_array(s.position),
+                            linear: Mat3::from_cols_array(&s.linear),
+                        })
+                        .collect(),
                     lights: slice(&lights, p.lights)?
                         .iter()
                         .map(|l| light(l, &strings))
@@ -959,6 +993,7 @@ impl LayoutInfo {
         let mut memberships = Vec::new();
         let mut sources = Vec::new();
         let mut posed = Vec::new();
+        let mut splats = Vec::new();
         let mut lights = Vec::new();
         let mut decals = Vec::new();
         let mut cameras = Vec::new();
@@ -970,6 +1005,7 @@ impl LayoutInfo {
                 sources: span(sources.len(), p.sources.len()),
                 posed_sources: span(sources.len() + p.sources.len(), p.posed_sources.len()),
                 posed: span(posed.len(), p.posed.len()),
+                splats: span(splats.len(), p.splats.len()),
                 lights: span(lights.len(), p.lights.len()),
                 decals: span(decals.len(), p.decals.len()),
                 cameras: span(cameras.len(), p.cameras.len()),
@@ -979,6 +1015,12 @@ impl LayoutInfo {
             sources.extend_from_slice(&p.sources);
             sources.extend_from_slice(&p.posed_sources);
             posed.extend_from_slice(&p.posed);
+            splats.extend(p.splats.iter().map(|s| SplatsRecord {
+                position: s.position.to_array(),
+                field: s.field,
+                linear: s.linear.to_cols_array(),
+                _pad: 0,
+            }));
             lights.extend(p.lights.iter().map(|l| light_record(l, &mut strings)));
             decals.extend(p.decals.iter().map(|d| DecalRecord {
                 center: d.center.to_array(),
@@ -1033,6 +1075,7 @@ impl LayoutInfo {
         }
         let mut out = vec![0; size_of::<LayoutHeader>()];
         let h = LayoutHeader {
+            splats: put_table(&mut out, &splats),
             lights: put_table(&mut out, &lights),
             decals: put_table(&mut out, &decals),
             cameras: put_table(&mut out, &cameras),
@@ -1151,6 +1194,13 @@ mod tests {
                     sources: vec![AssetId::from_name("a"), AssetId::from_name("b")],
                     posed_sources: vec![AssetId::from_name("skinned")],
                     posed: vec![AssetId::from_name("rig")],
+                    splats: vec![SplatsSource {
+                        field: AssetId::from_name("garden"),
+                        position: DVec3::new(-1e6, 0.5, 2.0),
+                        linear: Mat3::from_cols_array(&[
+                            1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.5,
+                        ]),
+                    }],
                     lights: [
                         LightSource::Directional {
                             direction_to_light: Vec3::Y,

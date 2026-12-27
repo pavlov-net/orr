@@ -11,12 +11,11 @@
 use std::collections::{BTreeMap, HashMap, btree_map};
 use std::ffi::{CStr, c_char};
 use std::iter;
-use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use super::doc;
-use super::paths::real;
+use super::roots::Source;
 use super::slang::{Module, Session, blob_text};
 use super::spirv::{self, Type, decoration};
 use super::sys;
@@ -182,8 +181,7 @@ pub(super) struct StructDef {
     /// The size in bytes when the SPIR-V states it (an array or pointer stride).
     pub(super) size: Option<u32>,
     /// The file that declares it, when reflection finds the declaration.
-    #[serde(with = "super::paths::serde")]
-    pub(crate) file: Option<PathBuf>,
+    pub(crate) file: Option<Source>,
     /// Its `///` doc in the Slang source.
     pub(super) doc: Option<String>,
     /// Declared `public`, so other modules, a dependent crate's among them, can name it.
@@ -199,17 +197,16 @@ pub(super) struct SpecConstant {
     pub(crate) default: u64,
 }
 
-/// A module-scope integer `static const` marked `[Host]`, which the crate's Rust takes as a `const`
-/// of its name and value.
+/// A module-scope integer or `float` `static const` marked `[Host]`, which the crate's Rust takes as
+/// a `const` of its name and value.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct HostConst {
     pub(crate) name: String,
     pub(super) scalar: Scalar,
-    /// The value's bits, sign-extended from the scalar's width.
+    /// The value's bits, an integer's sign-extended from the scalar's width.
     pub(crate) value: i64,
     /// The file that declares it.
-    #[serde(with = "super::paths::serde")]
-    pub(crate) file: PathBuf,
+    pub(crate) file: Source,
     /// Its `///` doc in the Slang source.
     pub(super) doc: Option<String>,
 }
@@ -251,8 +248,7 @@ pub(crate) struct StrayParam {
     pub(crate) name: String,
     pub(super) entry: Option<String>,
     /// The file declaring a global parameter, when reflection finds it.
-    #[serde(with = "super::paths::serde")]
-    pub(crate) file: Option<PathBuf>,
+    pub(crate) file: Option<Source>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -304,9 +300,9 @@ struct Extract<'a> {
 #[derive(Default)]
 pub(super) struct Decls {
     structs: HashMap<String, StructDecl>,
-    globals: HashMap<String, PathBuf>,
+    globals: HashMap<String, Source>,
     consts: Vec<HostConst>,
-    /// Why a `[Host]` variable is no integer constant.
+    /// Why a `[Host]` variable is no constant the host can take.
     errors: Vec<String>,
 }
 
@@ -317,22 +313,20 @@ pub(super) struct ModuleDecls {
     structs: BTreeMap<String, StructDecl>,
     globals: BTreeMap<String, Global>,
     consts: Vec<HostConst>,
-    /// Why a `[Host]` variable is no integer constant, by the file it is in.
+    /// Why a `[Host]` variable is no constant the host can take, by the file it is in.
     #[serde(skip)]
-    pub(super) errors: Vec<(PathBuf, String)>,
+    pub(super) errors: Vec<(Source, String)>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct Global {
-    #[serde(with = "super::paths::serde")]
-    file: PathBuf,
+    file: Source,
 }
 
 /// What the source says of a struct declaration.
 #[derive(Clone, Serialize, Deserialize)]
 struct StructDecl {
-    #[serde(with = "super::paths::serde")]
-    file: PathBuf,
+    file: Source,
     doc: Option<String>,
     public: bool,
     /// The docs of its documented fields, by name.
@@ -477,9 +471,9 @@ pub(super) fn declarations(
     session: &Session,
     module: &Module,
     extra: &[Module],
-    inputs: &[PathBuf],
+    inputs: &[Source],
 ) -> Decls {
-    let of_program = |file: &Path| inputs.binary_search(&real(file)).is_ok();
+    let of_program = |file: &Source| inputs.binary_search(file).is_ok();
     let mut out = Decls::default();
     let mut modules = session.loaded_modules();
     let own: Vec<String> = iter::once(module).chain(extra).map(Module::name).collect();
@@ -517,7 +511,7 @@ pub(super) fn module_decls(session: &Session, module: &Module) -> ModuleDecls {
     use sys::SlangDeclKind as K;
     let api = &session.lib.api;
     let mut out = ModuleDecls::default();
-    let mut files: HashMap<PathBuf, Vec<String>> = HashMap::new();
+    let mut files: HashMap<Source, Vec<String>> = HashMap::new();
     let mut stack: Vec<(*mut sys::SlangReflectionDecl, bool)> = Vec::new();
     let top = module.reflection();
     if !top.is_null() {
@@ -560,9 +554,9 @@ pub(super) fn module_decls(session: &Session, module: &Module) -> ModuleDecls {
                         Some(Err(())) => out.errors.push((
                             file.clone(),
                             format!(
-                                "{name} in {} is marked [Host] but is no integer static const \
-                                 whose value folds",
-                                file.display()
+                                "{name} in {} is marked [Host] but is no integer or float static \
+                                 const whose value folds",
+                                session.file(&file).display()
                             ),
                         )),
                         None => {}
@@ -630,7 +624,7 @@ fn decl_key(full_name: &str) -> String {
 const HOST_ATTRIBUTE: &str = "Host";
 
 /// The scalar and value of module-scope variable `decl` where it is marked `[Host]`, or an error
-/// where it is marked but is no integer constant.
+/// where it is marked but is no integer or `float` constant.
 ///
 /// # Safety
 /// `decl` is a variable declaration of a module the session owns.
@@ -651,16 +645,22 @@ unsafe fn host_const(
         if !marked {
             return None;
         }
-        let scalar = Scalar::from_slang(
-            api.spReflectionType_GetScalarType(api.spReflectionVariable_GetType(var)),
-        )
-        .filter(|s| !matches!(s, Scalar::Bool | Scalar::F16 | Scalar::F32 | Scalar::F64));
-        let mut value = 0i64;
-        let folded = api.spReflectionVariable_GetDefaultValueInt(var, &raw mut value) >= 0;
-        Some(match scalar {
-            Some(scalar) if folded => Ok((scalar, value)),
-            _ => Err(()),
-        })
+        let ty = api.spReflectionVariable_GetType(var);
+        if api.spReflectionType_GetKind(ty) != sys::SlangTypeKind::SLANG_TYPE_KIND_SCALAR {
+            return Some(Err(()));
+        }
+        let scalar = Scalar::from_slang(api.spReflectionType_GetScalarType(ty));
+        let (mut value, mut float) = (0i64, 0f32);
+        let folded = match scalar {
+            None | Some(Scalar::Bool | Scalar::F16 | Scalar::F64) => false,
+            Some(Scalar::F32) => {
+                let folded = api.spReflectionVariable_GetDefaultValueFloat(var, &raw mut float);
+                value = i64::from(float.to_bits());
+                folded >= 0
+            }
+            Some(_) => api.spReflectionVariable_GetDefaultValueInt(var, &raw mut value) >= 0,
+        };
+        Some(scalar.filter(|_| folded).map(|s| (s, value)).ok_or(()))
     }
 }
 

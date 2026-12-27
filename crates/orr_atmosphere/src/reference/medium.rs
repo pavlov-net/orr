@@ -1,5 +1,7 @@
 //! Density profiles, rays through them, and optical-depth integration.
 
+use std::sync::OnceLock;
+
 use orr::math::DVec3;
 
 use super::Geometry;
@@ -94,13 +96,18 @@ impl Profile {
     }
 
     /// Rayleigh relative to the ground, aerosol per unit vertical column ($\mathrm{1/m}$), ozone
-    /// relative to its peak, fog relative to its base.
+    /// relative to its peak, fog relative to its base and 0 without fog.
     pub(super) fn densities(&self, h: f64) -> Densities {
+        let fog = if self.active[3] {
+            (-(h - self.fog_base) / self.fog_falloff).exp()
+        } else {
+            0.0
+        };
         [
             (-h / self.rayleigh_scale).exp(),
             (-h / self.aerosol_scale).exp() / self.aerosol_scale,
             self.tent(h),
-            (-(h - self.fog_base) / self.fog_falloff).exp(),
+            fog,
         ]
     }
 
@@ -409,22 +416,27 @@ impl Ray {
 
 /// Columns of the four components from a point to the top of the atmosphere, on
 /// Bruneton's $(r, \mu)$ mapping of the spherical planet with rows at $\sqrt{\rho / H}$, which
-/// resolves thin layers near the ground; rays that hit the ground have none.
+/// resolves thin layers near the ground; rays that hit the ground have none. A node is integrated
+/// when it is first read: rays toward one light read few of them.
 pub(super) struct Columns {
-    data: Vec<Densities>,
-    radius: f64,
-    top: f64,
+    nodes: Vec<OnceLock<Densities>>,
 }
 
 const COLUMNS_R: usize = 256;
 const COLUMNS_MU: usize = 1024;
 
 impl Columns {
-    pub(super) fn new(profile: &Profile) -> Self {
-        let (radius, top) = (profile.radius, profile.top);
-        let horizon = (top * top - radius * radius).sqrt();
-        let data = super::parallel(COLUMNS_R * COLUMNS_MU, |i| {
-            let (ir, im) = (i / COLUMNS_MU, i % COLUMNS_MU);
+    pub(super) fn new() -> Self {
+        Columns {
+            nodes: vec![OnceLock::new(); COLUMNS_R * COLUMNS_MU],
+        }
+    }
+
+    /// The column at row `ir` and cosine index `im`.
+    fn node(&self, profile: &Profile, ir: usize, im: usize) -> Densities {
+        *self.nodes[ir * COLUMNS_MU + im].get_or_init(|| {
+            let (radius, top) = (profile.radius, profile.top);
+            let horizon = (top * top - radius * radius).sqrt();
             let x = ir as f64 / (COLUMNS_R - 1) as f64;
             let rho = horizon * x * x;
             let r = (rho * rho + radius * radius).sqrt();
@@ -438,13 +450,12 @@ impl Columns {
             let dir = DVec3::new((1.0 - mu * mu).max(0.0).sqrt(), mu, 0.0);
             let ray = Ray::new(DVec3::Y * (r - radius), dir, Geometry::Sphere, radius);
             profile.column(&ray, 0.0, d)
-        });
-        Columns { data, radius, top }
+        })
     }
 
     /// The column from altitude `h` along a direction whose cosine to the zenith is `mu`.
-    pub(super) fn get(&self, h: f64, mu: f64) -> Option<Densities> {
-        let (radius, top) = (self.radius, self.top);
+    pub(super) fn get(&self, profile: &Profile, h: f64, mu: f64) -> Option<Densities> {
+        let (radius, top) = (profile.radius, profile.top);
         let r = (radius + h).clamp(radius, top);
         if mu < 0.0 && r * r * (mu * mu - 1.0) + radius * radius >= 0.0 {
             return None;
@@ -465,12 +476,11 @@ impl Columns {
             (fm as usize).min(COLUMNS_MU - 2),
         );
         let (ar, am) = (fr - ir as f64, fm - im as f64);
-        let at = |a: usize, b: usize| self.data[a * COLUMNS_MU + b];
         let (c00, c01, c10, c11) = (
-            at(ir, im),
-            at(ir, im + 1),
-            at(ir + 1, im),
-            at(ir + 1, im + 1),
+            self.node(profile, ir, im),
+            self.node(profile, ir, im + 1),
+            self.node(profile, ir + 1, im),
+            self.node(profile, ir + 1, im + 1),
         );
         Some(std::array::from_fn(|c| {
             (1.0 - ar) * ((1.0 - am) * c00[c] + am * c01[c])

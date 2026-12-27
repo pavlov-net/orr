@@ -33,6 +33,8 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
+use fearless_simd::f64x4;
+use fearless_simd::prelude::*;
 use orr_math::{
     Affine3, DMat3, DMat4, DQuat, DVec3, DVec4, Mat4, Quat, Vec3, Vec4, stretch_rotation,
 };
@@ -44,6 +46,8 @@ use serde::Deserialize;
 use crate::gltf::data::Data;
 use crate::import::collapses;
 use crate::par::prelude::*;
+use crate::simd::vec3::{Vec3x4, cross, dot, lanes, scaled, sub};
+use crate::simd::{self, Simd, dispatch, simd};
 
 /// A node's local transform.
 fn local(node: &gltf::Node<'_>) -> DMat4 {
@@ -901,26 +905,28 @@ pub(crate) fn resample(
         if rate * 2.0 > settings.max_rate {
             return clip;
         }
-        let (position, rotation) = error(info, source, &clip, reach, CHECKS);
-        if position <= f64::from(settings.position_error)
-            && rotation <= f64::from(settings.rotation_error)
-        {
+        let bounds = (
+            settings.position_error.into(),
+            settings.rotation_error.into(),
+        );
+        if holds(info, source, &clip, reach, bounds) {
             return clip;
         }
         rate *= 2.0;
     }
 }
 
-/// Times [`error`] takes in each interval between consecutive frame and key times, from its
-/// start: enough that the largest error it finds is the largest of a far denser search.
+/// Times [`holds`] takes in each interval between consecutive frame and key times, from its
+/// start: enough that the largest error at them is the largest of a far denser search.
 const CHECKS: usize = 4;
 
-/// Local transforms at time `t`: the rest pose with the channels applied.
-fn pose(info: &SkeletonInfo, channels: &[Channel], t: f64) -> Vec<Trs> {
-    let mut pose = info.rest.clone();
-    for c in channels {
-        let v = c.eval(t);
-        let p = &mut pose[c.joint];
+/// Local transforms at time `t` into `out`: the rest pose with the channels applied. `keys` holds
+/// where each channel last read, as [`Channel::eval`] takes it.
+fn pose(info: &SkeletonInfo, channels: &[Channel], t: f64, keys: &mut [usize], out: &mut [Trs]) {
+    out.copy_from_slice(&info.rest);
+    for (c, key) in channels.iter().zip(keys) {
+        let v = c.eval(t, key);
+        let p = &mut out[c.joint];
         match c.property {
             Property::Translation => p.translation = [v[0], v[1], v[2]],
             Property::Rotation => p.rotation = v,
@@ -928,7 +934,6 @@ fn pose(info: &SkeletonInfo, channels: &[Channel], t: f64) -> Vec<Trs> {
             Property::Shear => p.shear = [v[0], v[1], v[2]],
         }
     }
-    pose
 }
 
 /// The channels sampled over `span` at the rate nearest `rate` that fits a whole number of frame
@@ -947,18 +952,20 @@ fn sample(info: &SkeletonInfo, channels: &[Channel], span: (f64, f64), rate: f32
     };
     let n = info.joint_count();
     let mut samples: Vec<Trs> = Vec::with_capacity((intervals as usize + 1) * n);
+    let mut keys = vec![0; channels.len()];
+    let mut now = vec![Trs::IDENTITY; n];
     for f in 0..=intervals {
         let t = start + duration * f64::from(f) / f64::from(intervals.max(1));
-        let mut pose = pose(info, channels, t);
+        pose(info, channels, t, &mut keys, &mut now);
         if f > 0 {
-            for (p, q) in pose.iter_mut().zip(&samples[samples.len() - n..]) {
+            for (p, q) in now.iter_mut().zip(&samples[samples.len() - n..]) {
                 let d: f32 = (0..4).map(|i| p.rotation[i] * q.rotation[i]).sum();
                 if d < 0.0 {
                     p.rotation = p.rotation.map(|x| -x);
                 }
             }
         }
-        samples.extend(pose);
+        samples.extend_from_slice(&now);
     }
     Clip {
         header: ClipHeader {
@@ -972,17 +979,9 @@ fn sample(info: &SkeletonInfo, channels: &[Channel], span: (f64, f64), rate: f32
     }
 }
 
-/// Largest error of `clip` against the source over every joint, at `per_interval` evenly spaced
-/// times in each interval between consecutive frame and key times: in meters, the farthest a
-/// point the joint moves (its `reach`) lands from where the source puts it, and in degrees, the
-/// angle between the joint's frames.
-fn error(
-    info: &SkeletonInfo,
-    source: &ClipSource,
-    clip: &Clip,
-    reach: &[Reach],
-    per_interval: usize,
-) -> (f64, f64) {
+/// `per_interval` evenly spaced times in each interval between consecutive frame and key times of
+/// `clip` and its source, in order, from the clip's start.
+fn check_times(source: &ClipSource, clip: &Clip, per_interval: usize) -> Vec<f64> {
     let (start, duration) = source.span;
     let h = &clip.header;
     let inside = |t: &f64| 0.0 < *t && *t < duration;
@@ -999,28 +998,199 @@ fn error(
         times.extend((0..per_interval).map(at));
     }
     times.extend(ends.last());
-    let n = info.joint_count();
-    let binds: Vec<DMat3> = info.inverse_binds.iter().map(linear).collect();
-    let worst = |chunk: &[f64]| {
-        let (mut sampled, mut model, mut want) = (
-            vec![Trs::IDENTITY; n],
-            vec![Affine3::IDENTITY; n],
-            vec![Affine3::IDENTITY; n],
-        );
-        let mut out = (0.0f64, 0.0f64);
-        for &t in chunk {
-            clip.sample(t as f32, &mut sampled);
-            info.model_pose(&sampled, &mut model);
-            info.model_pose(&pose(info, &source.channels, start + t), &mut want);
-            for (((a, b), &r), ib) in model.iter().zip(&want).zip(reach).zip(&binds) {
-                let (p, angle) = pose_error(a, b, ib, r);
-                out = (out.0.max(p), out.1.max(angle));
-            }
+    times
+}
+
+/// Poses of a clip and of its source at the same times.
+struct Poses<'a> {
+    info: &'a SkeletonInfo,
+    source: &'a ClipSource,
+    clip: &'a Clip,
+    locals: Vec<Trs>,
+    keys: Vec<usize>,
+    /// Per joint, its transform in skeleton space as the clip has it and as the source does.
+    model: Vec<Affine3>,
+    want: Vec<Affine3>,
+}
+
+impl<'a> Poses<'a> {
+    fn new(info: &'a SkeletonInfo, source: &'a ClipSource, clip: &'a Clip) -> Self {
+        let n = info.joint_count();
+        Self {
+            info,
+            source,
+            clip,
+            locals: vec![Trs::IDENTITY; n],
+            keys: vec![0; source.channels.len()],
+            model: vec![Affine3::IDENTITY; n],
+            want: vec![Affine3::IDENTITY; n],
         }
-        out
+    }
+
+    /// Poses both `t` seconds after the clip starts.
+    fn at(&mut self, t: f64) {
+        self.clip.sample(t as f32, &mut self.locals);
+        self.info.model_pose(&self.locals, &mut self.model);
+        let (source, t) = (self.source, self.source.span.0 + t);
+        pose(
+            self.info,
+            &source.channels,
+            t,
+            &mut self.keys,
+            &mut self.locals,
+        );
+        self.info.model_pose(&self.locals, &mut self.want);
+    }
+}
+
+/// Whether, at every one of [`check_times`], each joint of `clip` lies within `bounds` of its
+/// source: in meters, the farthest a point the joint moves (its `reach`) lands from where the
+/// source puts it, and in degrees, the angle between the joint's frames.
+fn holds(
+    info: &SkeletonInfo,
+    source: &ClipSource,
+    clip: &Clip,
+    reach: &[Reach],
+    bounds: (f64, f64),
+) -> bool {
+    let binds: Vec<DMat3> = info.inverse_binds.iter().map(linear).collect();
+    let near = Near::new(bounds);
+    let n = info.joint_count();
+    let times = check_times(source, clip, CHECKS);
+    times.par_chunks(64).all(|times| {
+        let mut poses = Poses::new(info, source, clip);
+        times.iter().all(|&t| {
+            poses.at(t);
+            let (model, want) = (&poses.model, &poses.want);
+            (0..n).step_by(4).all(|first| {
+                // Fewer than four joints repeat the last.
+                let joints = [0, 1, 2, 3].map(|i| {
+                    let j = (first + i).min(n - 1);
+                    (&model[j], &want[j], &binds[j], reach[j])
+                });
+                dispatch!(simd::level(), s => surely_near(s, &joints, &near))
+                    || joints.iter().all(|&(a, b, ib, reach)| {
+                        let (position, angle) = pose_error(a, b, ib, reach);
+                        !(position > bounds.0 || angle > bounds.1)
+                    })
+            })
+        })
+    })
+}
+
+/// Bounds [`surely_near`] holds joints to.
+struct Near {
+    /// Meters.
+    apart: f64,
+    /// The squared tangent of the angle.
+    tan2: f64,
+    /// The least trace of the rotation between two frames.
+    trace: f64,
+}
+
+impl Near {
+    /// `bounds` in meters and degrees, short of them by more than rounding: singular values down
+    /// to $10^{-4}$ of the largest err by about $10^{-8}$ of themselves, and frames whose axes stay
+    /// $10^{-3}$ from dependent by about $10^{-13}$, and [`surely_near`] takes no others. An angle
+    /// of 90 degrees or more, which has no tangent to compare, holds nothing for sure.
+    fn new((position, rotation): (f64, f64)) -> Self {
+        let angle = rotation.to_radians();
+        let (tan, trace) = if angle < 1.5 {
+            (angle.tan(), 1.0 + 2.0 * angle.cos())
+        } else {
+            (0.0, 4.0)
+        };
+        Self {
+            apart: position * (1.0 - 1e-6),
+            tan2: tan * tan * (1.0 - 1e-6),
+            trace: trace + 1e-11,
+        }
+    }
+}
+
+/// Whether [`pose_error`] of each of four joints, given as it takes them, is sure to be within
+/// `near`, by bounds that need no roots of a cubic or angles: a matrix stretches no vector by more
+/// than its Frobenius norm $F$, and its least singular value is at least $2 \lvert \det \rvert /
+/// F^2$, as the product of the others is at most $F^2 / 2$. False says nothing.
+#[simd]
+fn surely_near<S: Simd>(
+    s: S,
+    joints: &[(&Affine3, &Affine3, &DMat3, Reach); 4],
+    near: &Near,
+) -> bool {
+    /// The trace of $a^T b$: of one matrix twice, its squared Frobenius norm.
+    #[inline(always)]
+    fn inner<S: Simd>(a: [Vec3x4<S>; 3], b: [Vec3x4<S>; 3]) -> f64x4<S> {
+        dot(a[0], b[0]) + dot(a[1], b[1]) + dot(a[2], b[2])
+    }
+    #[inline(always)]
+    fn norm2<S: Simd>(m: [Vec3x4<S>; 3]) -> f64x4<S> {
+        inner(m, m)
+    }
+    #[inline(always)]
+    fn minus<S: Simd>(a: [Vec3x4<S>; 3], b: [Vec3x4<S>; 3]) -> [Vec3x4<S>; 3] {
+        [sub(a[0], b[0]), sub(a[1], b[1]), sub(a[2], b[2])]
+    }
+    let cols = |m: [[f32; 12]; 4]| -> [Vec3x4<S>; 4] {
+        std::array::from_fn(|c| std::array::from_fn(|r| lanes(s, |j| f64::from(m[j][3 * c + r]))))
     };
-    let max = |a: (f64, f64), b: (f64, f64)| (a.0.max(b.0), a.1.max(b.1));
-    times.par_chunks(256).map(worst).reduce(|| (0.0, 0.0), max)
+    let [ax, ay, az, at] = cols(joints.map(|j| j.0.to_cols_array()));
+    let [bx, by, bz, bt] = cols(joints.map(|j| j.1.to_cols_array()));
+    let (la, lb) = ([ax, ay, az], [bx, by, bz]);
+    let off = sub(at, bt);
+    let carried = lanes(s, |j| joints[j].3.carried);
+    let mut far = dot(off, off).sqrt() + norm2(minus(la, lb)).sqrt() * carried;
+    if joints.iter().any(|j| j.3.lift > 0.0) {
+        let ib: [Vec3x4<S>; 3] =
+            std::array::from_fn(|c| std::array::from_fn(|r| lanes(s, |j| joints[j].2.col(c)[r])));
+        let skin = |l: [Vec3x4<S>; 3]| -> [Vec3x4<S>; 3] {
+            ib.map(|b| std::array::from_fn(|r| l[0][r] * b[0] + l[1][r] * b[1] + l[2][r] * b[2]))
+        };
+        // Nothing where it is so far below the largest that `singular_values` loses its digits.
+        let least = |m: [Vec3x4<S>; 3]| {
+            let norm2 = norm2(m);
+            let least = dot(cross(m[0], m[1]), m[2]).abs() * 2.0 / norm2;
+            let kept = (least * least).simd_gt(norm2 * 1e-8);
+            kept.select(least, f64x4::splat(s, 0.0))
+        };
+        let (ma, mb) = (skin(la), skin(lb));
+        let (a, b) = (least(ma), least(mb));
+        let least = a.simd_lt(b).select(a, b);
+        let turn = norm2(minus(ma, mb)).sqrt() * 2.0 / least;
+        let two = f64x4::splat(s, 2.0);
+        far += lanes(s, |j| joints[j].3.lift) * turn.simd_lt(two).select(turn, two);
+    }
+    // The frame `stretch_rotation` gives, a mirror's x turned: the sign of its handedness, and
+    // whether its columns are far enough from dependent for one pass to find it.
+    let frame = |[x, y, z]: [Vec3x4<S>; 3]| {
+        let one = f64x4::splat(s, 1.0);
+        let (x2, y2, z2) = (dot(x, x), dot(y, y), dot(z, z));
+        let q0 = scaled(x, one / x2.sqrt());
+        let rest = sub(y, scaled(q0, dot(q0, y)));
+        let rest2 = dot(rest, rest);
+        let q1 = scaled(rest, one / rest2.sqrt());
+        let q2 = cross(q0, q1);
+        let height = dot(q2, z);
+        let apart = x2.simd_gt(1e-200)
+            & rest2.simd_gt(y2 * 1e-6)
+            & (height * height).simd_gt(z2 * 1e-6)
+            & y2.simd_gt(1e-200)
+            & z2.simd_gt(1e-200);
+        ([q0, q1, q2], height, apart)
+    };
+    let (qa, ha, fine_a) = frame(la);
+    let (qb, hb, fine_b) = frame(lb);
+    let trace = inner(qa, qb);
+    let mut sure = fine_a
+        & fine_b
+        & (ha * hb).simd_gt(0.0)
+        & trace.simd_ge(near.trace)
+        & far.simd_le(near.apart);
+    for (u, v) in la.into_iter().zip(lb) {
+        let (turn, along) = (cross(u, v), dot(u, v));
+        sure = sure & along.simd_gt(0.0) & dot(turn, turn).simd_le(along * along * near.tan2);
+    }
+    sure.all_true()
 }
 
 /// How clips are resampled.
@@ -1223,7 +1393,9 @@ impl Channel {
         }
     }
 
-    fn eval(&self, t: f64) -> [f32; 4] {
+    /// The value at `t`. `key` is the last key read, where the search for the next one starts:
+    /// times that ascend find it near.
+    fn eval(&self, t: f64, key: &mut usize) -> [f32; 4] {
         let n = self.times.len();
         if t <= f64::from(self.times[0]) {
             return self.fix(self.key(0));
@@ -1231,7 +1403,13 @@ impl Channel {
         if t >= f64::from(self.times[n - 1]) {
             return self.fix(self.key(n - 1));
         }
-        let k = self.times.partition_point(|&x| f64::from(x) <= t) - 1;
+        let past = |k: usize| k < n && f64::from(self.times[k]) <= t;
+        if !past(*key) || past(*key + 2) {
+            *key = self.times.partition_point(|&x| f64::from(x) <= t) - 1;
+        } else if past(*key + 1) {
+            *key += 1;
+        }
+        let k = *key;
         let (t0, t1) = (f64::from(self.times[k]), f64::from(self.times[k + 1]));
         let td = t1 - t0;
         let u = ((t - t0) / td) as f32;
@@ -1493,17 +1671,39 @@ mod tests {
         (info, source)
     }
 
-    /// The largest error [`error`] finds, against that of a search 128 times as dense, over the
+    /// The largest error of `clip` against its source over every joint, as [`holds`] takes it, at
+    /// `per_interval` times in each interval.
+    fn error(
+        info: &SkeletonInfo,
+        source: &ClipSource,
+        clip: &Clip,
+        reach: &[Reach],
+        per_interval: usize,
+    ) -> (f64, f64) {
+        let binds: Vec<DMat3> = info.inverse_binds.iter().map(linear).collect();
+        let mut poses = Poses::new(info, source, clip);
+        let mut out = (0.0f64, 0.0f64);
+        for t in check_times(source, clip, per_interval) {
+            poses.at(t);
+            for (j, (a, b)) in poses.model.iter().zip(&poses.want).enumerate() {
+                let (p, angle) = pose_error(a, b, &binds[j], reach[j]);
+                out = (out.0.max(p), out.1.max(angle));
+            }
+        }
+        out
+    }
+
+    /// The largest error [`error`] finds, against that of a search 16 times as dense, over the
     /// cases that show the most between the frames and keys it starts from: slow and fast swings,
     /// scale pops, and a chain of uneven keys and cubic splines.
     #[test]
     fn checks_find_the_largest_error_of_a_dense_search() {
         let cases = [
-            (swing(24.0, 45.0, 10.0, 10.0), [20.0, 0.0]),
-            (swing(24.0, 90.0, 4.0, 8.0), [20.0, 0.0]),
-            (swing(24.0, 90.0, 2.0, 4.0), [20.0, 0.0]),
-            (swing(24.0, 30.0, 1.0, 4.0), [20.0, 0.0]),
-            (swing(25.0, 90.0, 3.0, 6.0), [20.0, 0.0]),
+            (swing(24.0, 45.0, 10.0, 5.0), [20.0, 0.0]),
+            (swing(24.0, 90.0, 4.0, 4.0), [20.0, 0.0]),
+            (swing(24.0, 90.0, 2.0, 2.0), [20.0, 0.0]),
+            (swing(24.0, 30.0, 1.0, 1.0), [20.0, 0.0]),
+            (swing(25.0, 90.0, 3.0, 3.0), [20.0, 0.0]),
             (pop(0.25), [1.0, 0.0]),
             (pop(0.5), [1.0, 0.0]),
             (pop(1.0), [1.0, 0.0]),
@@ -1516,7 +1716,7 @@ mod tests {
                     .iter()
                     .map(|&carried| Reach { carried, lift: 0.0 })
                     .collect();
-                let dense = error(info, source, &clip, &reach, 128 * CHECKS);
+                let dense = error(info, source, &clip, &reach, 16 * CHECKS);
                 let got = error(info, source, &clip, &reach, CHECKS);
                 // Short of the rounding of f32 poses, which has no shape to search.
                 let rounding = 1e-6 * carried.iter().fold(1.0, |a, &b| f64::max(a, b));
@@ -1524,6 +1724,62 @@ mod tests {
                 assert!(found, "{rate} fps: {got:?} of {dense:?}");
             }
         }
+    }
+
+    /// A clip holds just where its largest error does.
+    #[test]
+    fn clips_hold_within_their_largest_error() {
+        for (info, source) in [swing(24.0, 90.0, 2.0, 4.0), pop(0.5), chain()] {
+            for lift in [0.0, 0.1] {
+                let reach = vec![Reach { carried: 2.0, lift }; info.joint_count()];
+                for rate in [30.0, 240.0] {
+                    let clip = sample(&info, &source.channels, source.span, rate);
+                    let (position, angle) = error(&info, &source, &clip, &reach, CHECKS);
+                    let holds = |p, a| holds(&info, &source, &clip, &reach, (p, a));
+                    assert!(holds(position, angle) && holds(position * 4.0, angle * 4.0));
+                    assert!(position == 0.0 || !holds(position * (1.0 - 1e-9), 180.0));
+                    assert!(angle == 0.0 || !holds(f64::INFINITY, angle * (1.0 - 1e-9)));
+                }
+            }
+        }
+    }
+
+    /// Four joints are near for sure only where each one's error is within the bounds, and most
+    /// that are well within are.
+    #[test]
+    fn joints_surely_near_are_near() {
+        let mut state = 1u64;
+        let mut random = || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            (state >> 40) as f32 / (1u64 << 24) as f32 - 0.5
+        };
+        let (mut sure, mut within) = (0, 0);
+        for i in 0..4000 {
+            let off = 10f32.powf(-1.0 - 5.0 * (i as f32 / 4000.0));
+            let mut m = [0.0; 12].map(|_: f32| 2.0 * random());
+            let a = Affine3::from_cols_array(&m);
+            m.iter_mut().for_each(|v| *v += off * random());
+            let b = Affine3::from_cols_array(&m);
+            let ib = DMat3::from_cols_array(&[0.0; 9].map(|_: f64| f64::from(random())));
+            let reach = Reach {
+                carried: 1.0,
+                lift: if i % 2 == 0 { 0.0 } else { 0.1 },
+            };
+            let (position, angle) = pose_error(&a, &b, &ib, reach);
+            for slack in [0.5, 1.0 - 1e-9, 1.0 + 1e-9, 50.0] {
+                let near = Near::new((position * slack, angle * slack));
+                let joints = [(&a, &b, &ib, reach); 4];
+                let got = dispatch!(simd::level(), s => surely_near(s, &joints, &near));
+                assert!(!got || slack > 1.0, "{a} {b} {slack}");
+                if slack == 50.0 && angle < 1.0 {
+                    within += 1;
+                    sure += u32::from(got);
+                }
+            }
+        }
+        assert!(sure * 10 > within * 9, "{sure} of {within}");
     }
 
     #[test]

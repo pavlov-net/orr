@@ -54,9 +54,9 @@ use orr::pack::model::ModelInfo;
 use orr::pack::names::{self, Derived, ModelName};
 use orr::pack::{Archive, AssetId, Class, Target};
 use orr::scene::{
-    FrameStats, FrameTime, GroupKind, GroupWriter, InstanceFlags, InstancePageRef, InstanceRange,
-    InstancesDesc, Lens, Light, ModelId, PackSource, PixelSwitch, Pose, Projection, RendererDesc,
-    SceneDesc, SceneId, TextureFilter, TransformGroupDesc, ViewHistoryId, Wind, WindBend,
+    FrameStats, FrameTime, GroupKind, GroupWriter, InstanceFlags, InstancePageRef, InstancesDesc,
+    Lens, Light, ModelId, PackSource, PixelSwitch, Pose, Projection, RendererDesc, SceneDesc,
+    SceneId, Swaying, TextureFilter, TransformGroupDesc, ViewHistoryId, Wind, WindBend,
 };
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_atmosphere::{Atmosphere, AtmosphereState};
@@ -73,7 +73,7 @@ use orr_examples::vegetation::Rng;
 use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
     Options, Workers, assert_clean, device, enable_reconstruction, entry_head, fixed_time, git_rev,
-    mount_all_at, read_blob, report_dir,
+    mount_all_at, read_blob, report_dir, zeroed_bend,
 };
 use serde_json::{Map, Value, json};
 use test_util::images::{Image, Pixels, flip};
@@ -321,7 +321,7 @@ impl Args {
             "density": self.density,
             "half_m": self.half(),
             "pages": bench.pages,
-            "posed_copies": bench.posed.iter().map(|r| r.count).sum::<u32>(),
+            "posed_copies": bench.posed.iter().map(|s| s.copies.count).sum::<u32>(),
             "pose_block": bench.block,
             "sway_radius_m": self.sway_radius,
             "wind": [self.wind.x, self.wind.y],
@@ -501,17 +501,6 @@ fn parts(archive: &Archive, name: &str) -> u32 {
         .len() as u32
 }
 
-/// A plants' bend before its first frame.
-fn zeroed_bend() -> Allocation<WindBend> {
-    let mut bend = device()
-        .gpu_malloc::<WindBend>(MemoryKind::Readback, 1, "wind bend")
-        .expect("wind bend");
-    bend.as_mut_slice()
-        .expect("mapped")
-        .fill(bytemuck::Zeroable::zeroed());
-    bend
-}
-
 /// The renderer, the forest's scene and what each frame needs.
 struct Bench {
     renderer: Renderer,
@@ -524,7 +513,7 @@ struct Bench {
     tree: ModelId,
     steps: [ModelId; 2],
     /// The copies the wind writer sways, page by page.
-    posed: Vec<InstanceRange>,
+    posed: Vec<Swaying>,
     /// Transforms in each copy's pose block.
     block: u32,
     pages: usize,
@@ -703,7 +692,10 @@ impl Bench {
                 .expect("instance page");
             if pose.is_some() {
                 index += records;
-                posed.push(range);
+                posed.push(Swaying {
+                    copies: range,
+                    parts: block,
+                });
             }
         }
         sky.set_lights(&[w.add_light(&Light::Directional(sun())).expect("sun")]);
@@ -729,7 +721,7 @@ impl Bench {
             "{} copies on {} pages, {} posed with {block} transforms each",
             args.copies,
             pages.len(),
-            posed.iter().map(|r| r.count).sum::<u32>()
+            posed.iter().map(|s| s.copies.count).sum::<u32>()
         );
         Bench {
             renderer,
@@ -824,14 +816,14 @@ impl Bench {
         };
         let lighting = ViewLighting {
             reference: reference.then(ReferenceSettings::default),
-            traced_primary: self.traced && !reference,
+            traced_primary: self.traced,
             sparse_paths: self.sparse_paths,
             ..ViewLighting::default()
         };
         let output = ViewOutput::default();
         f.prepare_view(&view, &lighting, &output)
             .expect("prepare view");
-        let (sky, posed, block) = (&mut self.sky, &self.posed, self.block);
+        let (sky, copies) = (&mut self.sky, &self.posed);
         // A still holds the trees at rest, which the writer poses with no wind.
         let (wind, bend) = if reference {
             (Vec2::ZERO, self.still.gpu())
@@ -840,17 +832,14 @@ impl Bench {
         };
         f.update_scenes(&mut |c| {
             sky.record(c, &[]).expect("sky passes");
-            for &copies in posed {
-                c.sway(&Wind {
-                    copies,
-                    parts: block,
-                    wind,
-                    field: None,
-                    bend,
-                    wake: None,
-                })
-                .expect("sway");
-            }
+            c.sway(&Wind {
+                copies,
+                wind,
+                field: None,
+                bend,
+                wake: None,
+            })
+            .expect("sway");
         })
         .expect("update scenes");
         f.render_view(&view, &lighting, &output, &mut ViewHooks::default())

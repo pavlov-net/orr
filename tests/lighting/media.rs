@@ -19,7 +19,10 @@
 use bytemuck::{Pod, Zeroable};
 use orr_color::luminance;
 use orr_gpu::{Allocation, Hazards, KernelSet, Stages};
-use orr_lighting::path_may::{MAY_FROXELS, MAY_MEDIUM, MAY_VIEW};
+use orr_lighting::path_may::{
+    MAY_FROXELS, MAY_LOCAL_LIGHTS, MAY_MEDIUM, MAY_PARTICLES, MAY_REFERENCE, MAY_SCATTERING,
+    MAY_VIEW,
+};
 use orr_lighting::{
     AERIAL_SIZE, LightingDebugView, MediaSettings, ReferenceSettings, ViewLighting,
 };
@@ -34,10 +37,10 @@ use std::cell::RefCell;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use tests::lighting::bed::{
     Accumulated, BLACK_SPHERE, Bed, CANOPY, CLEAR_PRISM, COATED_EMITTER, EMITTER, EXTENT, FLOOR,
-    GLASS_SLAB, GLASS_SPHERE, Gate, Item, LEAF, MILK_SPHERE, MIRROR, NEAR, PLUME, POOL_IOR,
-    PRISM_HALF_HEIGHT, Particle, ParticleLook, Paths, ROUGH_TURBID_WATER, RT_RANGE, SKY, SUN, Spec,
-    TURBID_SIGMA_S, TURBID_SIGMA_T, TURBID_WATER, WATER_BOX, WHITE_SPHERE, assert_gate, fresnel,
-    look, pixel_of, plume_volume, prism_corners, rec2020, water_transmission,
+    GLASS_PANE, GLASS_SLAB, GLASS_SPHERE, Gate, Item, LEAF, MILK_SPHERE, MIRROR, NEAR, PLUME,
+    POOL_IOR, PRISM_HALF_HEIGHT, Particle, ParticleLook, Paths, ROUGH_TURBID_WATER, RT_RANGE, SKY,
+    SUN, Spec, TURBID_SIGMA_S, TURBID_SIGMA_T, TURBID_WATER, WATER_BOX, WHITE_SPHERE, assert_gate,
+    fresnel, look, pixel_of, plume_volume, prism_corners, rec2020, reference, water_transmission,
 };
 use tests::lighting::shaders::{froxel_lookup, froxel_probe, segment_probe};
 use tests::lighting::{assert_clean, finish, pipeline, readback, render, upload};
@@ -68,6 +71,13 @@ const HAZE: Fog = Fog {
     density: 2e-3,
     base_height: 0.0,
     falloff_height: 100.0,
+};
+
+/// Fog that shows over a few meters, thin enough above them for the sky and the sun to light it.
+const LOW_FOG: Fog = Fog {
+    density: 0.3,
+    base_height: 0.0,
+    falloff_height: 2.0,
 };
 
 fn directional(elevation: f32, azimuth: f32, illuminance: f32) -> Light {
@@ -256,6 +266,7 @@ fn specialized_pipelines_launch_the_paths_the_general_one_does_through_fog() {
         &Gate {
             what: "a glass sphere in haze",
             held: &[u128::from(MAY_VIEW | MAY_FROXELS | MAY_MEDIUM)],
+            ruled_out: 0,
             bed: &|| {
                 let (bed, fog) = foggy(
                     &HAZE,
@@ -276,6 +287,100 @@ fn specialized_pipelines_launch_the_paths_the_general_one_does_through_fog() {
                 Box::new(())
             },
             settings: ViewLighting::default(),
+        },
+    );
+    assert_clean();
+}
+
+/// As above, where the rays past a glass pane meet emissive particles, a sphere light and fog dense
+/// enough to show in front of the floor they hit.
+#[test]
+fn specialized_pipelines_launch_the_paths_the_general_one_does_past_particles_in_fog() {
+    let fogs = RefCell::new(Vec::new());
+    assert_gate(
+        fog_kernels(),
+        &Gate {
+            what: "particles and a sphere light in fog",
+            held: &[u128::from(
+                MAY_VIEW | MAY_FROXELS | MAY_MEDIUM | MAY_PARTICLES | MAY_LOCAL_LIGHTS,
+            )],
+            ruled_out: 0,
+            bed: &|| {
+                let (mut bed, fog) = foggy(
+                    &LOW_FOG,
+                    vec![
+                        at(FLOOR, Vec3::ZERO),
+                        at(GLASS_PANE, Vec3::new(0.0, 1.5, 0.0)),
+                    ],
+                    vec![Light::Sphere {
+                        position: DVec3::new(-0.5, 0.8, 0.0),
+                        radius: 0.25,
+                        intensity: Vec3::splat(500.0),
+                        shaping: None,
+                        shadows: true,
+                    }],
+                    None,
+                    Vec3::new(0.0, 2.5, 3.5),
+                    Vec3::new(0.0, 0.3, 0.0),
+                );
+                let column: Vec<Particle> = (0..6)
+                    .map(|k| Particle {
+                        center: Vec3::new(0.5, 0.4 + 0.12 * k as f32, 0.0),
+                        size: 0.4,
+                    })
+                    .collect();
+                let look = ParticleLook {
+                    albedo: [0.0; 3],
+                    emission: [900.0, 600.0, 400.0],
+                    opacity: 0.4,
+                    anisotropy: 0.0,
+                };
+                bed.set_particles(&column, look, Opacity::Particle);
+                fogs.borrow_mut().push(fog);
+                bed
+            },
+            setup: &|_, _| Box::new(()),
+            settings: ViewLighting::default(),
+        },
+    );
+    assert_clean();
+}
+
+/// As above, where the reference's rays fly through the fog, in a scene without an interior that
+/// scatters: the only vertices in a medium are the fog's. The light ahead of the camera shows the
+/// fog's phase function, and is so wide that the function's narrow peak seldom draws far more light
+/// than next-event estimation does.
+#[test]
+fn specialized_pipelines_launch_the_paths_the_general_one_does_in_a_reference_of_fog() {
+    let fogs = RefCell::new(Vec::new());
+    assert_gate(
+        fog_kernels(),
+        &Gate {
+            what: "the reference in fog",
+            held: &[u128::from(MAY_VIEW | MAY_REFERENCE | MAY_MEDIUM)],
+            ruled_out: MAY_SCATTERING.into(),
+            bed: &|| {
+                let (mut bed, fog) = foggy(
+                    &LOW_FOG,
+                    vec![at(FLOOR, Vec3::ZERO)],
+                    vec![Light::Directional(DirectionalLight {
+                        direction_to_light: Vec3::new(0.0, 0.6, -0.8),
+                        angular_radius: 0.2,
+                        ..SUN
+                    })],
+                    Some(SKY),
+                    Vec3::new(0.0, 1.0, 5.0),
+                    Vec3::new(0.0, 0.8, 0.0),
+                );
+                bed.keep_materials_of(&[FLOOR]);
+                fogs.borrow_mut().push(fog);
+                bed
+            },
+            setup: &|bed, _| {
+                bed.set_pre_exposure(1.0 / 64.0);
+                Box::new(())
+            },
+            settings: reference(3),
         },
     );
     assert_clean();

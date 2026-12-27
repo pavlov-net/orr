@@ -66,7 +66,10 @@ pub struct Instantiate {
 }
 
 /// One cluster BLAS over [`Self::clas_count`] CLAS addresses (u64 each) at
-/// [`Self::clas_addresses`].
+/// [`Self::clas_addresses`]. NVIDIA's driver tells clusters apart by place only coarsely for the
+/// size of the BLAS, and builds from neighbors in the list where it can't. In a BLAS much wider
+/// than its clusters, list them so that neighbors in the list are neighbors in space, or rays
+/// trace it many times slower.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct ClusterBlas {

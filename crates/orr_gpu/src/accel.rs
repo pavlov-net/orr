@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use bytemuck::{Pod, Zeroable};
 
+use crate::backend::Shared;
 use crate::{
     Allocation, ClassicAs, Device, Error, GpuAddress, GpuPtr, MemoryKind, QueueKind, RtasFlags,
 };
@@ -102,6 +103,60 @@ pub enum ClassicGeometry {
         /// How many records there are.
         capacity: u32,
     },
+}
+
+impl Shared {
+    /// Panics unless what `b` reads, and the `scratch` bytes of scratch memory it takes, lie in
+    /// live memory.
+    pub(crate) fn locate_classic(&self, b: &ClassicBuild<'_>, scratch: u64) {
+        let locate = |address: GpuAddress, stride: usize, count: u32| {
+            if count > 0 {
+                self.locate(address, stride as u64 * u64::from(count));
+            }
+        };
+        self.locate(b.scratch, scratch);
+        match b.desc.geometry {
+            ClassicGeometry::Triangles {
+                positions,
+                vertex_count,
+                indices,
+                triangle_count,
+                ..
+            } => {
+                locate(positions.address(), size_of::<[f32; 3]>(), vertex_count);
+                if indices != GpuPtr::NULL {
+                    locate(indices.address(), size_of::<[u32; 3]>(), triangle_count);
+                }
+            }
+            ClassicGeometry::Lss {
+                positions,
+                radii,
+                vertex_count,
+                indices,
+                segment_count,
+                ..
+            } => {
+                locate(positions.address(), size_of::<[f32; 3]>(), vertex_count);
+                locate(radii.address(), size_of::<f32>(), vertex_count);
+                locate(indices.address(), size_of::<u32>(), segment_count);
+            }
+            ClassicGeometry::Aabbs { boxes, count, .. } => {
+                locate(boxes.address(), size_of::<[f32; 6]>(), count);
+            }
+            ClassicGeometry::Instances { records, capacity } => {
+                locate(records, size_of::<ClassicInstance>(), capacity);
+            }
+        }
+    }
+
+    /// Panics unless the triangles `d` lists and the start of its states lie in live memory.
+    pub(crate) fn locate_micromap(&self, d: &MicromapDesc<'_>) {
+        let triangles: u64 = d.usage.iter().map(|u| u64::from(u.count)).sum();
+        let bytes = size_of::<MicromapTriangle>() as u64 * triangles;
+        self.locate(d.triangles.address(), bytes);
+        // Only the triangles say how far the states reach.
+        self.locate(d.data, 1);
+    }
 }
 
 /// One instance of a classic TLAS, laid out as `VkAccelerationStructureInstanceKHR`.

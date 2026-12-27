@@ -618,11 +618,11 @@ impl Queue {
         }
         *after_bind = false;
         timeline.submitted.fetch_max(point.value, Ordering::AcqRel);
-        let passes = finished
-            .iter()
-            .flat_map(|f| f.passes.iter().map(|p| (p.id, p.name)))
+        let marks = finished
+            .iter_mut()
+            .flat_map(|f| std::mem::take(&mut f.marks))
             .collect();
-        self.shared.record_submit(self.kind, point.value, passes);
+        self.shared.record_submit(self.kind, point.value, marks);
         self.shared
             .lists
             .lock()

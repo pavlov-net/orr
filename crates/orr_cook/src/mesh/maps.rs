@@ -718,6 +718,10 @@ fn narrow((a, b): (i64, i64), guess: f64, keep: impl Fn(i64) -> bool) -> Option<
 /// Index `v` of an axis of `n` texels under `wrap`; the nearest texel past a bounded edge.
 fn wrapped(v: i64, n: u32, wrap: Wrap) -> usize {
     let n = i64::from(n);
+    // Every wrap keeps an index inside, without its division.
+    if (0..n).contains(&v) {
+        return v as usize;
+    }
     (match wrap {
         Wrap::Repeat => v.rem_euclid(n),
         Wrap::Clamp | Wrap::Border | Wrap::Constant => v.clamp(0, n - 1),
@@ -780,17 +784,6 @@ impl Raster {
     /// Mesh uv `p` as the texture is sampled at.
     pub(super) fn mapped(&self, p: [f32; 2]) -> [f64; 2] {
         mapped(self.uv, p)
-    }
-
-    fn texel(&self, x: i64, y: i64) -> f32 {
-        let past =
-            |v: i64, n: u32, wrap: Wrap| wrap == Wrap::Border && !(0..i64::from(n)).contains(&v);
-        if past(x, self.w, self.wrap[0]) || past(y, self.h, self.wrap[1]) {
-            return self.outside;
-        }
-        let x = wrapped(x, self.w, self.wrap[0]);
-        let y = wrapped(y, self.h, self.wrap[1]);
-        self.texels[y * self.w as usize + x]
     }
 
     /// Calls `f` with every texel a bilinear sample anywhere on the triangle can read: the
@@ -965,9 +958,22 @@ impl Raster {
         let (x0, y0) = (x.floor(), y.floor());
         let (fx, fy) = ((x - x0) as f32, (y - y0) as f32);
         let (x0, y0) = (x0 as i64, y0 as i64);
-        let t = |dx, dy| self.texel(x0 + dx, y0 + dy);
-        let top = t(0, 0) + (t(1, 0) - t(0, 0)) * fx;
-        let bottom = t(0, 1) + (t(1, 1) - t(0, 1)) * fx;
+        // A texel's index along an axis, or none past a border.
+        let index = |v: i64, n: u32, wrap: Wrap| {
+            let past = wrap == Wrap::Border && !(0..i64::from(n)).contains(&v);
+            (!past).then(|| wrapped(v, n, wrap))
+        };
+        let [x0, x1] = [x0, x0 + 1].map(|x| index(x, self.w, self.wrap[0]));
+        let [y0, y1] = [y0, y0 + 1].map(|y| index(y, self.h, self.wrap[1]));
+        let row = |y: Option<usize>| {
+            let t = |x: Option<usize>| match (x, y) {
+                (Some(x), Some(y)) => self.texels[y * self.w as usize + x],
+                _ => self.outside,
+            };
+            let (a, b) = (t(x0), t(x1));
+            a + (b - a) * fx
+        };
+        let (top, bottom) = (row(y0), row(y1));
         top + (bottom - top) * fy
     }
 }

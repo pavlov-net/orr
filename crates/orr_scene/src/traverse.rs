@@ -39,8 +39,10 @@ use orr_gpu::{
 use crate::capacity::Capacity;
 use crate::detail::{Detail, Sample};
 use crate::memory::{SlotFrames, UploadWindow};
+use crate::order::{self, Sort, SortKernels};
 use crate::pipelines::{PipelineId, Pipelines};
 use crate::shaders::feedback::{self, FeedbackRoot};
+use crate::shaders::order::SORT_GRIDS;
 use crate::shaders::traverse::{self, TraverseRoot};
 use crate::work::Floors;
 use crate::{
@@ -80,7 +82,8 @@ const ARGS_GATHER: u64 = 3 * ARGS_PASSES as u64;
 const ARGS_JOBS: u64 = ARGS_GATHER + 3;
 const ARGS_ELEMENTS: u64 = ARGS_JOBS + 3;
 const ARGS_ADMIT: u64 = ARGS_ELEMENTS + 3;
-const ARGS_TOTAL: u64 = ARGS_ADMIT + 6 * (ADMIT_LEVELS - 1);
+const ARGS_SORT: u64 = ARGS_ADMIT + 6 * (ADMIT_LEVELS - 1);
+const ARGS_TOTAL: u64 = ARGS_SORT + SORT_GRIDS as u64;
 const TRAVERSE_ERRORS: u32 = 1;
 const TRAVERSE_FILL: u32 = 2;
 /// `cut.slang` `FEEDBACK_BUCKETS`, `ADMIT_LEVELS`, `ADMIT_BITS`, `ADMIT_BUCKETS` and
@@ -224,6 +227,8 @@ pub(crate) struct CutPipelines {
     place_lists: PipelineId,
     prepare: PipelineId,
     gather: PipelineId,
+    sort: SortKernels,
+    list_clas: PipelineId,
     jobs: PipelineId,
     count: PipelineId,
     feedback_select: PipelineId,
@@ -235,6 +240,7 @@ impl CutPipelines {
         device: &Device,
         kernels: &KernelSet,
         p: &mut Pipelines,
+        sort: SortKernels,
         merge_resident: bool,
     ) -> Result<Self> {
         let bytes = u32::from(merge_resident).to_le_bytes();
@@ -279,6 +285,8 @@ impl CutPipelines {
             place_lists: c(t, "place_lists")?,
             prepare: c(t, "prepare")?,
             gather: c(t, "gather")?,
+            sort,
+            list_clas: c(t, "list_clas")?,
             jobs: c(t, "jobs")?,
             count: c(f, "count")?,
             feedback_select: c(f, "select")?,
@@ -395,6 +403,16 @@ impl RtSizes {
         self.clas > 0 && self.jobs > 0
     }
 
+    /// The merges that sort the CLAS of the built cuts. Plain structures take their clusters in
+    /// the order of their ids, whatever the list's.
+    fn merges(&self, device: &Device) -> u32 {
+        if device.caps().kernels.cluster_structures {
+            order::merges(self.clas)
+        } else {
+            0
+        }
+    }
+
     /// The frame's build. The admission keeps every cut within the CLAS, so one BLAS may take
     /// them all.
     fn blas_desc(&self) -> RtasOpDesc {
@@ -421,7 +439,8 @@ impl RtSizes {
             + 4
             + u64::from(device.rtas_args_stride(RtasOp::BuildClusterBlas))
             + size_of::<PartListGpu>() as u64;
-        let tables = 16 * clas + per_job * jobs;
+        let lists = 2 + u64::from(self.merges(device) > 0);
+        let tables = (size_of::<[u32; 3]>() as u64 * lists + 8) * clas + per_job * jobs;
         if !traced || !self.builds() {
             return tables;
         }
@@ -471,8 +490,12 @@ impl RtSizes {
 struct RtTables {
     sizes: RtSizes,
     bytes: u64,
-    entries: Allocation<[u32; 2]>,
+    entries: Allocation<[u32; 3]>,
     clas: Allocation<u64>,
+    order: Allocation<[u32; 3]>,
+    /// What the merges go to, for tables that take any.
+    merged: Option<Allocation<[u32; 3]>>,
+    merges: u32,
     jobs: Allocation<BlasJob>,
     job_blas: Allocation<u64>,
     job_sizes: Allocation<u32>,
@@ -509,6 +532,11 @@ impl RtTables {
             bytes: sizes.bytes(device, traced),
             entries: device.gpu_malloc(dl, clas, "built cut clusters")?,
             clas: device.gpu_malloc(dl, clas, "cut CLAS addresses")?,
+            order: device.gpu_malloc(dl, clas, "cut CLAS order")?,
+            merged: (sizes.merges(device) > 0)
+                .then(|| device.gpu_malloc(dl, clas, "merged cut CLAS order"))
+                .transpose()?,
+            merges: sizes.merges(device),
             jobs: device.gpu_malloc(dl, jobs, "cut BLAS jobs")?,
             job_blas: device.gpu_malloc(dl, jobs, "cut BLAS addresses")?,
             job_sizes: device.gpu_malloc(dl, jobs, "cut BLAS sizes")?,
@@ -523,11 +551,17 @@ impl RtTables {
         })
     }
 
+    /// `CutGpu.order`.
+    fn order(&self) -> [GpuPtr<[u32; 3]>; 2] {
+        [&self.order, self.merged.as_ref().unwrap_or(&self.order)].map(Allocation::gpu)
+    }
+
     /// `gpu` naming these tables.
     fn name(&self, gpu: CutGpu) -> CutGpu {
         CutGpu {
             entries: self.entries.gpu(),
             clas: self.clas.gpu(),
+            order: self.order(),
             jobs: self.jobs.gpu(),
             job_blas: self.job_blas.gpu(),
             keys: self.keys.gpu(),
@@ -727,6 +761,7 @@ impl Cuts {
             candidates: lists.candidates.gpu(),
             entries: GpuPtr::NULL,
             clas: GpuPtr::NULL,
+            order: [GpuPtr::NULL; 2],
             jobs: GpuPtr::NULL,
             job_blas: GpuPtr::NULL,
             keys: GpuPtr::NULL,
@@ -1260,6 +1295,17 @@ impl Cuts {
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::DRAW_ARGUMENTS);
         }
         list.dispatch_indirect(p.get(k.gather), r0, gather);
+        step(list);
+        if device.caps().kernels.cluster_structures {
+            let order = Sort {
+                lists: self.rt.order(),
+                count: self.counters.offset(CUT_CLAS as u64),
+                grids: args.offset(ARGS_SORT).cast(),
+                merges: self.rt.merges,
+            };
+            k.sort.record(device, window, list, p, &[order])?;
+        }
+        list.dispatch_indirect(p.get(k.list_clas), r0, gather);
         let jobs = args.offset(ARGS_JOBS).cast::<DispatchArgs>();
         list.dispatch_indirect(p.get(k.jobs), r0, jobs);
         list.end_pass();

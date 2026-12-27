@@ -51,7 +51,7 @@
 
 mod accumulate;
 mod display;
-#[cfg(dlss)]
+#[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
 mod dlss_backend;
 mod dof;
 mod exposure;
@@ -102,7 +102,7 @@ pub use hooks::{
 pub use metalfx_backend::MetalFx;
 pub use motion_blur::{MOTION_BLUR_MAX_RADIUS, MotionBlurPass};
 pub use orr_color::Primaries;
-#[cfg(dlss)]
+#[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
 pub use orr_dlss as dlss;
 #[cfg(all(feature = "metalfx", target_vendor = "apple"))]
 pub use orr_metalfx as metalfx;
@@ -133,7 +133,7 @@ pub enum Error {
     #[error("present thread: {0}")]
     Thread(String),
     /// From DLSS.
-    #[cfg(dlss)]
+    #[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
     #[error(transparent)]
     Dlss(#[from] orr_dlss::DlssError),
     /// From MetalFX.

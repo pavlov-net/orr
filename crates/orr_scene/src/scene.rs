@@ -1,11 +1,14 @@
 //! A scene's GPU tables, its CPU bookkeeping and the writer consumers fill it through.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use bytemuck::{Pod, Zeroable};
-use orr_gpu::{Allocation, Device, GpuAddress, GpuPtr, KernelSet, MemoryKind, MemoryPriority};
+use orr_gpu::{
+    Allocation, Device, GpuAddress, GpuPtr, KernelSet, LinkPoint, MemoryKind, MemoryPriority,
+    check_data,
+};
 use orr_math::{DVec3, IVec3};
 use orr_pack::instance::Prototype;
 use orr_pack::mesh::{Section, SurfaceClass};
@@ -35,9 +38,12 @@ use crate::shaders::runs::{
     FIXED_RUNS, RAY_TYPES, ROW_ATTRIBUTES_SHIFT, ROW_CLASS_SHIFT, ROW_FIXED, ROW_MODEL, ROW_PAGE,
     ROW_PRODUCER, ROW_SET, ROW_SLOT_SHIFT, ROW_SOLID,
 };
-use crate::shaders::tables::{CHAIN_RUNS, CHAIN_STILL_RUNS};
+use crate::shaders::tables::{
+    CHAIN_RUNS, CHAIN_STILL_RUNS, PAGE_COPY_AGGREGATED, PAGE_COPY_FLAGGED,
+};
 use crate::shaders::types::{FocusGpu, RunGpu};
 use crate::skin::{CopyArrays, SkinFrame, SkinnedDesc};
+use crate::splats::{SplatField, SplatsDesc};
 use crate::subd::{self, SubdDesc};
 use crate::table::{Column, Table, TableCopy, grown, grown_to_hold};
 use crate::tessellate::Patterns;
@@ -71,9 +77,6 @@ const MOTION_AHEAD: f64 = 1.0;
 /// `tables.slang` `GROUP_QUANTIZED_PAGE`.
 const GROUP_QUANTIZED_PAGE: u32 = 1;
 
-/// `tables.slang` `PAGE_COPY_AGGREGATED`.
-const PAGE_COPY_AGGREGATED: u8 = 1;
-
 /// A scene in [`crate::Scenes`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SceneId(pub u32);
@@ -91,8 +94,10 @@ pub struct SceneDesc {
     /// Split initial CPU placements by surface area. Uses more partitions when room
     /// permits. By default, fill partitions in Morton order.
     pub partition_sah: bool,
-    /// Instances the PTLAS global partition holds, at most: movers beyond it stay in their
-    /// cell partitions.
+    /// Instances the PTLAS global partition holds, at most: copies that move and have no parts of
+    /// their own go there, so that those at rest around them stay as built. Movers beyond it stay in
+    /// their cell partitions, and all of those that a kernel places stay among their neighbors
+    /// while more copies move than it holds.
     pub global_instances: u32,
     /// Clusters all skinned copies skin and instantiate in one frame until they ask for more:
     /// the room then grows to what they asked, and in the frames before it has, the copies
@@ -246,11 +251,14 @@ impl DebugLod {
 pub struct InstanceFlags(pub u8);
 
 impl InstanceFlags {
-    /// Its clusters are rastered.
+    /// The camera sees its opaque and alpha-tested clusters, by its rays or by the raster
+    /// (`orr_lighting`'s `ViewLighting::traced_primary`).
     pub const RASTER: Self = Self(1);
-    /// Its clusters are traced.
+    /// The rays a path scatters and shadow rays meet its clusters, and every ray its dielectric and
+    /// presence clusters. Without it the copy is in no reflection, casts no shadow and lights
+    /// nothing.
     pub const RAY: Self = Self(2);
-    /// Its opaque clusters are traced and not rastered.
+    /// The camera does not see its opaque clusters, whatever [`Self::RASTER`] says.
     pub const CAST_ONLY: Self = Self(4);
     /// Its opaque clusters are hidden from the rays a path scatters. With [`Self::RAY`], this,
     /// [`Self::NO_SHADOW`] and [`Self::NO_CAMERA`] make a copy or a producer entry that some kinds
@@ -258,12 +266,23 @@ impl InstanceFlags {
     pub const NO_SCATTER: Self = Self(16);
     /// Its opaque clusters are hidden from shadow rays, as [`Self::NO_SCATTER`].
     pub const NO_SHADOW: Self = Self(32);
-    /// Its opaque clusters are hidden from camera rays, as [`Self::NO_SCATTER`].
+    /// Its opaque clusters are hidden from the camera, as [`Self::NO_SCATTER`].
     pub const NO_CAMERA: Self = Self(64);
     /// The bits consumers set; orr keeps the others.
     const CONSUMER: u8 = 7 | 16 | 32 | 64;
     /// `tables.slang` `INSTANCE_SKINNED`.
     const SKINNED: u8 = 8;
+
+    /// Whether some ray meets what has these (`ray_traced` in `tables.slang`).
+    pub(crate) fn traced(self) -> bool {
+        self.0 & Self::RAY.0 != 0 || self.seen()
+    }
+
+    /// Whether the camera sees the opaque clusters of what has these (`opaque_rastered` in
+    /// `tables.slang`).
+    pub(crate) fn seen(self) -> bool {
+        self.0 & Self::RASTER.0 != 0 && self.0 & (Self::CAST_ONLY.0 | Self::NO_CAMERA.0) == 0
+    }
 }
 
 impl std::ops::BitOr for InstanceFlags {
@@ -311,7 +330,9 @@ pub struct InstancePageRef<'a> {
     pub material_sets: &'a [(u16, u32)],
     /// A copy's flags are its prototype's and these; a prototype's flags of 0 take these.
     pub flags: InstanceFlags,
-    /// m from the nearest focus within which the copies are traced.
+    /// m from the nearest focus within which rays other than the camera's meet the copies: past it
+    /// they are in no reflection and cast no shadow, and the camera sees only their opaque and
+    /// alpha-tested clusters.
     pub rt_range: f32,
     /// m from the nearest focus within which the copies take their pose.
     pub animation_range: f32,
@@ -337,7 +358,9 @@ pub struct SkinnedPageRef {
     pub material_set: Option<u32>,
     /// The flags of every copy.
     pub flags: InstanceFlags,
-    /// m from the nearest focus within which the copies are traced.
+    /// m from the nearest focus within which rays other than the camera's meet the copies: past it
+    /// they are in no reflection and cast no shadow, and the camera sees only their opaque and
+    /// alpha-tested clusters.
     pub rt_range: f32,
     /// Never read by orr.
     pub user_tag: u32,
@@ -381,7 +404,9 @@ pub struct InstancesDesc {
     pub material_set: Option<u32>,
     /// The flags of every copy.
     pub flags: InstanceFlags,
-    /// m from the nearest focus within which the copies are traced.
+    /// m from the nearest focus within which rays other than the camera's meet the copies: past it
+    /// they are in no reflection and cast no shadow, and the camera sees only their opaque and
+    /// alpha-tested clusters.
     pub rt_range: f32,
     /// m from the nearest focus within which the copies take their pose; beyond it they take
     /// the rest pose in raster and ray tracing.
@@ -422,6 +447,8 @@ pub(crate) struct Tables {
     pub(crate) patches: Column<ProducerBatch>,
     pub(crate) tess_state: Column<TessStateGpu>,
     pub(crate) producer_state: Column<ProducerStateGpu>,
+    /// What the scene's lighting writes, for even and odd frames, as the output passes of the
+    /// frame before may still read theirs.
     pub(crate) sky_stats: Allocation<SkyStats>,
     /// `SceneRoot.interior`: the box of the PTLAS's instances of dielectric-class geometry.
     pub(crate) interior: Allocation<u32>,
@@ -1479,8 +1506,8 @@ impl SceneCpu {
 
 impl Scene {
     /// The first of `count` consecutive free slots. Without a free run that long the slot
-    /// tables grow as [`grown`] says. Fails past [`MAX_SLOTS`] or what a slot table can hold,
-    /// or without device memory for the grown tables, leaving them as they were.
+    /// tables grow as [`grown`] says. Fails past [`MAX_SLOTS`] or what a slot table or the device's
+    /// PTLAS can hold, or without device memory for the grown tables, leaving them as they were.
     fn take_slots(&self, cpu: &mut SceneCpu, device: &Device, count: u32) -> Result<u32> {
         // A run of no slots takes none, and its start names no slot.
         if count == 0 {
@@ -1491,7 +1518,10 @@ impl Scene {
         }
         let held = cpu.slot_holds.len() as u32;
         let t = &self.tables;
-        let limit = MAX_SLOTS.min(t.instances.limit()).min(t.slot_state.limit());
+        let limit = MAX_SLOTS
+            .min(t.instances.limit())
+            .min(t.slot_state.limit())
+            .min(cpu.ptlas.slot_limit(device));
         let slots = grown("instance slots", held, count, limit)?;
         let instances = t.instances.room(device, slots)?;
         let slot_state = t.slot_state.room(device, slots)?;
@@ -2156,20 +2186,37 @@ impl Scene {
     }
 
     /// Empties what names mount `m`, which is about to go: every decal of one of its
-    /// `materials`, every dome whose map is one of its `textures`, and the lights, decals and
-    /// domes of the partitions placed from its layouts. Their holders keep the ids.
+    /// `materials`, every dome whose map is one of its `textures`, every producer entry of one of its
+    /// `splats`, and the lights, decals, domes and splats of the partitions placed from its layouts.
+    /// Entries end as `frame` does. Their holders keep the ids of the rest.
     pub(crate) fn empty_mount(
         &self,
         m: MountId,
         materials: &FxHashSet<u32>,
         textures: &FxHashSet<u32>,
+        splats: &[Arc<SplatField>],
+        frame: u64,
         seq: &AtomicU64,
     ) {
         let cpu = &mut *self.cpu.lock().unwrap();
         let mut lights = Vec::new();
+        let shows = |p: &Option<Producer>| {
+            let field = p.as_ref().and_then(|p| p.splats.as_ref());
+            field.is_some_and(|f| splats.iter().any(|s| Arc::ptr_eq(s, f)))
+        };
+        let shown = (0..).zip(&cpu.producers).filter(|(_, p)| shows(p));
+        let mut fields: FxHashSet<u32> = shown.map(|(i, _)| i).collect();
         let mut held = FxHashSet::default();
         let mut placed = FxHashSet::default();
-        for p in cpu.partitions.iter().flatten().filter(|p| p.mount == m) {
+        for p in cpu.partitions.iter_mut().flatten() {
+            for s in &mut p.splats {
+                if let Some(i) = s.entry.take_if(|i| p.mount == m || fields.contains(i)) {
+                    fields.insert(i);
+                }
+            }
+            if p.mount != m {
+                continue;
+            }
             lights.extend_from_slice(&p.lights);
             held.extend(p.decals.iter().map(|d| d.0));
             placed.extend(p.domes.iter().map(|d| d.0));
@@ -2192,6 +2239,10 @@ impl Scene {
         }
         for id in decals {
             self.empty_decal(cpu, id, seq.fetch_add(1, Ordering::Relaxed));
+        }
+        for i in fields {
+            let seq = seq.fetch_add(1, Ordering::Relaxed);
+            self.end_producer(cpu, i as usize, frame, seq);
         }
     }
 
@@ -2472,7 +2523,7 @@ impl Scene {
             patches: Column::new(device, MemoryPriority::Normal, "producer patches", true)?,
             tess_state: Column::new(device, MemoryPriority::Normal, "tessellation state", true)?,
             producer_state: Column::new(device, MemoryPriority::Normal, "producer state", true)?,
-            sky_stats: device.gpu_malloc(dl, 1, "sky stats")?,
+            sky_stats: device.gpu_malloc(dl, 2, "sky stats")?,
             interior: device.gpu_malloc(dl, 8, "interior bounds")?,
             skinned: Column::new(device, MemoryPriority::Normal, "skinned copies", true)?,
             skin_state: Column::new(device, MemoryPriority::Normal, "skin state", true)?,
@@ -2958,7 +3009,7 @@ impl<'f> SceneWriter<'f> {
         let ranks = model.emissive_stride;
         let groups = [desc.transforms.0, desc.pose.map_or(0, |p| p.group.0)];
         let posed = groups[1] != 0;
-        let zone = model.holds_runs(posed);
+        let runs = model.holds_runs(posed);
         // Window room comes first, so nothing fails once the copies hold slots.
         let (partitions_src, partitions_out) =
             self.window.slice::<u32>(self.device, desc.copies)?;
@@ -2978,6 +3029,8 @@ impl<'f> SceneWriter<'f> {
             let cell = group.map_or(IVec3::ZERO, |g| g.anchor.cell);
             let initial = group
                 .is_some_and(|g| g.created_frame == self.frame && g.writer == GroupWriter::Cpu);
+            // Only the GPU can sort copies by place that a kernel places.
+            let zone = runs || group.is_some_and(|g| g.writer == GroupWriter::Gpu);
             cpu.ptlas
                 .reserve_place(self.device, desc.copies, cell, zone)?;
             let first = self.scene.take_slots(cpu, self.device, desc.copies)?;
@@ -3089,7 +3142,9 @@ impl<'f> SceneWriter<'f> {
     /// the instance page budget, and its copies are hidden while they are not resident. The
     /// range stays valid as the page leaves and returns. Its slots take their records from the
     /// page's prototypes the first time the records land, so their variants, flags and other
-    /// per-copy settings come from the page.
+    /// per-copy settings come from the page, but for what
+    /// [`set_instance_flags`](SceneWriter::set_instance_flags) and
+    /// [`debug_lod`](SceneWriter::debug_lod) have set by then.
     ///
     /// Panics if `r.material_sets` names a prototype the page lacks or one prototype twice, or
     /// if a group in `r.poses` is neither the null group nor one from
@@ -3181,10 +3236,12 @@ impl<'f> SceneWriter<'f> {
             .map(|p| ((p.model.0, posed(p.model)), p.records))
             .collect();
         // The CPU cannot tell which records name which prototype, so a page with copies that may
-        // hold runs puts all its copies in the zone tree.
-        let zone = page_copies
-            .iter()
-            .any(|&((m, posed), _)| self.model_cpu[m as usize].holds_runs(posed));
+        // hold runs puts all its copies in the zone tree. So does one whose copies a kernel moves.
+        let runs_held = |p: &PagePrototype| {
+            let model = &self.model_cpu[p.model.0 as usize];
+            model.holds_runs(posed(p.model))
+        };
+        let zone = motion.is_some() || protos.iter().any(runs_held);
         cpu.ptlas.reserve_runs(self.device, &runs, zone)?;
         let first = self.scene.take_slots(cpu, self.device, count)?;
         let set_base = match self.scene.tables.page_sets.alloc(self.device, set_entries) {
@@ -3286,7 +3343,7 @@ impl<'f> SceneWriter<'f> {
                     animation_range: half::f16::from_f32(r.animation_range).to_bits(),
                     flags: flags & InstanceFlags::CONSUMER,
                     page_flags: if p.flags & Prototype::AGGREGATED != 0 {
-                        PAGE_COPY_AGGREGATED
+                        PAGE_COPY_AGGREGATED as u8
                     } else {
                         0
                     },
@@ -3870,16 +3927,19 @@ impl<'f> SceneWriter<'f> {
 
     /// Replaces the flags of every copy in `range`.
     pub fn set_instance_flags(&mut self, range: InstanceRange, flags: InstanceFlags) {
-        let byte = std::mem::offset_of!(InstanceGpu, flags);
-        let shift = 8 * (byte % 4);
+        const FLAGS: usize = std::mem::offset_of!(InstanceGpu, flags);
+        const PAGE_FLAGS: usize = std::mem::offset_of!(InstanceGpu, page_flags);
+        const { assert!(FLAGS / 4 == PAGE_FLAGS / 4, "one word holds both") };
+        let shift = 8 * (FLAGS % 4);
+        let flagged = PAGE_COPY_FLAGGED << (8 * (PAGE_FLAGS % 4));
         self.push(Record {
             seq: self.next_seq(),
-            dst: self.instance_word(range.first, byte & !3),
+            dst: self.instance_word(range.first, FLAGS & !3),
             count: range.count,
             stride: words(size_of::<InstanceGpu>()),
             op: Op::Masked {
-                value: u32::from(flags.0 & InstanceFlags::CONSUMER) << shift,
-                mask: u32::from(InstanceFlags::CONSUMER) << shift,
+                value: u32::from(flags.0 & InstanceFlags::CONSUMER) << shift | flagged,
+                mask: u32::from(InstanceFlags::CONSUMER) << shift | flagged,
             },
         });
     }
@@ -4094,7 +4154,10 @@ impl<'f> SceneWriter<'f> {
     /// transform group is neither the null group nor one from
     /// [`create_transform_group`](SceneWriter::create_transform_group).
     pub fn set_producer(&mut self, id: ProducerId, desc: Option<&ProducerDesc<'_>>) -> Result<()> {
-        self.set_entry(id, desc, None)
+        match desc {
+            Some(d) => self.set_entry(Some(id), d, None, None).map(drop),
+            None => self.clear_entry(id),
+        }
     }
 
     /// The entry of the scene's producer table that producer `id` holds while it is set: what
@@ -4119,7 +4182,7 @@ impl<'f> SceneWriter<'f> {
     /// [`create_transform_group`](SceneWriter::create_transform_group).
     pub fn set_subd(&mut self, id: ProducerId, desc: Option<&SubdDesc<'_>>) -> Result<()> {
         let Some(d) = desc else {
-            return self.set_entry(id, None, None);
+            return self.clear_entry(id);
         };
         let (forms, palette) = self.forms_of(d.model, d.palette);
         let cage = subd::check(d, forms.and_then(|f| f.cage.as_ref()), palette)?;
@@ -4146,6 +4209,7 @@ impl<'f> SceneWriter<'f> {
                 0 => d.displacement_reach * cage.shape.stretch,
                 _ => d.displacement_reach * cage.shape.stretch.max(1.0),
             } + cage.shape.deviation,
+            displaced_words: false,
             opacity: Opacity::Sections,
             materials,
             transform: d.transform,
@@ -4163,7 +4227,8 @@ impl<'f> SceneWriter<'f> {
             palette,
             form: CopyForm::Cage(cage),
         };
-        self.set_entry(id, Some(&producer), Some(&copy))
+        self.set_entry(Some(id), &producer, Some(&copy), None)
+            .map(drop)
     }
 
     /// Sets or clears producer entry `id` as one copy of a section of a model's groom, whose
@@ -4177,7 +4242,7 @@ impl<'f> SceneWriter<'f> {
     /// the null group nor one from [`create_transform_group`](SceneWriter::create_transform_group).
     pub fn set_groom(&mut self, id: ProducerId, desc: Option<&GroomDesc>) -> Result<()> {
         let Some(d) = desc else {
-            return self.set_entry(id, None, None);
+            return self.clear_entry(id);
         };
         let palette = match d.pose {
             GroomPose::Palette(group, first) => Some((group, first)),
@@ -4208,7 +4273,36 @@ impl<'f> SceneWriter<'f> {
             palette,
             form: CopyForm::Groom(groom.fill(d, palette)),
         };
-        self.set_entry(id, Some(&producer), Some(&copy))
+        self.set_entry(Some(id), &producer, Some(&copy), None)
+            .map(drop)
+    }
+
+    /// Sets or clears producer entry `id` as a field of Gaussian splats, which every ray meets: the
+    /// camera's where it traces them ([`crate::ViewDesc`]), reflections, bounces and shadows. A ray
+    /// stops at a splat with its opacity as the chance, so a field shows through accumulated or
+    /// denoised frames. Its splats emit and scatter nothing: they light other surfaces through
+    /// the rays that meet them, not through light sampling, and shadow them. Panics with a transform
+    /// group that is neither the null group nor one from
+    /// [`create_transform_group`](SceneWriter::create_transform_group).
+    pub fn set_splats(&mut self, id: ProducerId, desc: Option<&SplatsDesc<'_>>) -> Result<()> {
+        match desc {
+            Some(d) => self.put_splats(Some(id), d).map(drop),
+            None => self.clear_entry(id),
+        }
+    }
+
+    /// The field of `d` as producer entry `id`, or as one without a name of its own; returns the index
+    /// of the entry.
+    pub(crate) fn put_splats(&self, id: Option<ProducerId>, d: &SplatsDesc<'_>) -> Result<u32> {
+        let producer = ProducerDesc {
+            update: ProducerUpdate::Static,
+            // For its run of hit records: its splats show nothing of the material.
+            materials: &[MaterialId(0)],
+            transform: d.transform,
+            flags: InstanceFlags(0),
+            ..ProducerDesc::default()
+        };
+        self.set_entry(id, &producer, None, Some(d))
     }
 
     /// The forms of `model`, and `palette` with the joints of the model's skeleton. Panics if the
@@ -4229,23 +4323,34 @@ impl<'f> SceneWriter<'f> {
         (self.forms.get(i), palette)
     }
 
+    fn clear_entry(&self, id: ProducerId) -> Result<()> {
+        if let Some(index) = self.scene.producer_entry(id) {
+            self.end_entry(index);
+        }
+        Ok(())
+    }
+
+    /// Clears the producer entry of index `index`.
+    pub(crate) fn end_entry(&self, index: u32) {
+        let seq = self.next_seq();
+        let cpu = &mut *self.scene.cpu.lock().unwrap();
+        self.scene
+            .end_producer(cpu, index as usize, self.frame, seq);
+    }
+
+    /// Sets the producer entry named `id`, or a new one without a name; returns its index.
     fn set_entry(
         &self,
-        id: ProducerId,
-        desc: Option<&ProducerDesc<'_>>,
+        id: Option<ProducerId>,
+        d: &ProducerDesc<'_>,
         copy: Option<&ModelCopy<'_>>,
-    ) -> Result<()> {
-        self.check_groups(desc.map(|d| (d.transform.0, GroupKind::Placements)));
-        let Some(d) = desc else {
-            let seq = self.next_seq();
-            let cpu = &mut *self.scene.cpu.lock().unwrap();
-            if let Some(&index) = cpu.producer_ids.get(&id.0) {
-                self.scene
-                    .end_producer(cpu, index as usize, self.frame, seq);
-            }
-            return Ok(());
-        };
-        let b = producer::build(self.device, d, self.patterns, copy)?;
+        splats: Option<&SplatsDesc<'_>>,
+    ) -> Result<u32> {
+        self.check_groups([(d.transform.0, GroupKind::Placements)]);
+        let mut b = producer::build(self.device, d, self.patterns, copy)?;
+        if let Some(s) = splats {
+            s.field.fill(s.white_nits, &mut b);
+        }
         // Window room comes first, then the producer's entries, so nothing is recorded unless
         // all of it is.
         let n = (b.static_bytes.len() / 4) as u32;
@@ -4256,9 +4361,11 @@ impl<'f> SceneWriter<'f> {
         let batch = self.window.put(self.device, &b.batch)?;
         let patches = self.window.put(self.device, &b.patches)?;
         let tess = self.window.put(self.device, &TessStateGpu::zeroed())?;
+        let built = self.window.put(self.device, &b.state)?;
         let t = &self.scene.tables;
         let cpu = &mut *self.scene.cpu.lock().unwrap();
-        let held = cpu.producer_ids.get(&id.0).map(|&index| {
+        let named = id.and_then(|id| cpu.producer_ids.get(&id.0));
+        let held = named.map(|&index| {
             let held = cpu.producers[index as usize].as_ref();
             let held = held.expect("a named entry holds a producer");
             (index, held.emissive, held.max_clusters, held.runs)
@@ -4315,7 +4422,9 @@ impl<'f> SceneWriter<'f> {
                 }
             }
         };
-        cpu.producer_ids.insert(id.0, index);
+        if let Some(id) = id {
+            cpu.producer_ids.insert(id.0, index);
+        }
         cpu.producer_clusters = clusters;
         cpu.producer_cluster_room = cluster_room;
         let runs = match fresh {
@@ -4356,22 +4465,12 @@ impl<'f> SceneWriter<'f> {
         }
         producer.emissive = emissive;
         producer.runs = (runs, count);
-        producer.id = Some(id);
+        producer.id = id;
         let state = t.producer_state.entry(index).address().0;
-        let blas = std::mem::offset_of!(ProducerStateGpu, blas) as u64;
-        let clusters = std::mem::offset_of!(ProducerStateGpu, clusters) as u64;
-        let refused = std::mem::offset_of!(ProducerStateGpu, refused) as u64;
         // A tessellated entry's kernel emits against its patch batch's counts.
         let patch_counts =
             (producer.emit_counts != producer.counts).then_some(producer.emit_counts);
         let counts = std::iter::once(producer.counts).chain(patch_counts);
-        // The new entry has built and refused nothing; its PTLAS instance follows from the
-        // record.
-        let zeroed = counts.map(|c| (c.address().0, 4)).chain([
-            (state + blas, 2),
-            (state + clusters, 1),
-            (state + refused, 1),
-        ]);
         cpu.records.extend([
             Record::values(self.next_seq(), b.static_at, static_src, n),
             Record::values(self.next_seq(), t.producers.entry(index), record_src, 1),
@@ -4385,16 +4484,27 @@ impl<'f> SceneWriter<'f> {
                 1,
             ),
         ]);
-        for (dst, words) in zeroed {
+        for c in counts {
             cpu.records
-                .push(Record::fill(self.next_seq(), dst, words, 0));
+                .push(Record::fill(self.next_seq(), c.address().0, 4, 0));
+        }
+        // All but what its PTLAS instance was written with, which the scene pass compares with the
+        // record.
+        for (at, words) in [
+            (0, std::mem::offset_of!(ProducerStateGpu, rt_flags) / 4),
+            (std::mem::offset_of!(ProducerStateGpu, blas), 2),
+            (std::mem::offset_of!(ProducerStateGpu, refused), 1),
+        ] {
+            let (to, from) = (state + at as u64, built.address().0 + at as u64);
+            cpu.records
+                .push(Record::copy(self.next_seq(), to, from, words as u32));
         }
         cpu.count_users(producer.groups, 1);
         if let Some(old) = cpu.producers[index as usize].replace(producer) {
             cpu.count_users(old.groups, -1);
             cpu.retired.push((self.frame, old));
         }
-        Ok(())
+        Ok(index)
     }
 
     /// Adds `light` from this frame on, under the lowest id the scene holds free: its entry in
@@ -4591,17 +4701,8 @@ impl<'f> SceneWriter<'f> {
     /// data takes a null pointer to its `T`. Panics unless the kernels link the type that reads
     /// `T`, and on a null pointer unless `T` is [`NULL_SAFE`](EnvironmentData::NULL_SAFE).
     pub fn set_environment<T: EnvironmentData>(&mut self, data: GpuPtr<T>) {
-        assert!(
-            self.kernels.environment == T::TYPE,
-            "the kernels link {} as the environment; this data is for {}",
-            self.kernels.environment,
-            T::TYPE
-        );
-        assert!(
-            T::NULL_SAFE || data != GpuPtr::NULL,
-            "{} reads its data, and this data is null",
-            T::TYPE
-        );
+        let linked = self.kernels.environment;
+        check_data(LinkPoint::Environment, linked, T::TYPE, T::NULL_SAFE, data);
         let mut cpu = self.scene.cpu.lock().unwrap();
         cpu.environment = Some(data.address().0);
         cpu.environment_drawn = T::DRAWN;
@@ -4612,17 +4713,8 @@ impl<'f> SceneWriter<'f> {
     /// null pointer to its `T`. Panics unless the kernels link the type that reads `T`, and on a
     /// null pointer unless `T` is [`NULL_SAFE`](MediumData::NULL_SAFE).
     pub fn set_medium<T: MediumData>(&mut self, data: GpuPtr<T>) {
-        assert!(
-            self.kernels.medium == T::TYPE,
-            "the kernels link {} as the medium; this data is for {}",
-            self.kernels.medium,
-            T::TYPE
-        );
-        assert!(
-            T::NULL_SAFE || data != GpuPtr::NULL,
-            "{} reads its data, and this data is null",
-            T::TYPE
-        );
+        let linked = self.kernels.medium;
+        check_data(LinkPoint::Medium, linked, T::TYPE, T::NULL_SAFE, data);
         self.scene.cpu.lock().unwrap().medium = Some(data.address().0);
     }
 

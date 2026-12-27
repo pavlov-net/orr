@@ -44,7 +44,7 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     bool own = true;
     if (frost_pass(r))
     {
-        float depth = traces_primary(r) ? 0.0 : r.gbuffer.depth.get<Texture2D<float>>().Load(int3(pixel, 0));
+        float depth = r.gbuffer.depth.get<Texture2D<float>>().Load(int3(pixel, 0));
         own = !frosted_twice(r, pixel, depth > 0.0);
         if (own)
             r.layers[pixel.y * r.gbuffer.extent.x + pixel.x].background = guide_luminance(texel);

@@ -2,34 +2,25 @@
 //! the CPU through `slang/bsdf_cpu.slang` (array LUTs), and for SPIR-V through
 //! `gpu/bsdf_cases.slang` (heap LUTs). The harness's `Inputs` come from openpbr_ref.
 
-use std::env;
-use std::path::PathBuf;
-
 use orr_shaders::build::{Build, CpuLibrary};
 
 fn main() {
-    let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
-    let result = CpuLibrary::new()
-        .and_then(|b| {
-            b.source("slang/bsdf_cpu.slang")
-                .dep("orr_lighting")
-                .dep("openpbr_ref")
-                .include_as("lighting_math", manifest.join("gpu"))
-                .define("ORR_OPENPBR_ARRAY_LUTS", "1")
-                .define("ORR_SPECTRAL_TABLE", &spectral_table())
-                .define("ORR_UNSPECIALIZED", "1")
-                .compile("lighting_bsdf")
-        })
-        .and_then(|()| Build::new())
-        .and_then(|b| {
-            b.kernels(manifest.join("gpu"))
-                .dep("orr_lighting")
-                .dep("openpbr_ref")
-                .compile()
-        });
-    if let Err(e) = result {
-        panic!("{e}");
-    }
+    CpuLibrary::new()
+        .source("slang/bsdf_cpu.slang")
+        .dep("orr_lighting")
+        .dep("openpbr_ref")
+        .include_as("lighting_math", "gpu")
+        .define("ORR_OPENPBR_ARRAY_LUTS", "1")
+        .define("ORR_SPECTRAL_TABLE", &spectral_table())
+        .define("ORR_UNSPECIALIZED", "1")
+        .compile("lighting_bsdf")
+        .unwrap_or_else(|e| panic!("{e}"));
+    Build::new()
+        .kernels("gpu")
+        .dep("orr_lighting")
+        .dep("openpbr_ref")
+        .compile()
+        .unwrap_or_else(|e| panic!("{e}"));
 }
 
 /// The spectral table's texels as Slang `float4`s: `orr_color::d65_rec2020_density` every 5 nm,

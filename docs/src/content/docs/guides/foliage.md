@@ -81,7 +81,8 @@ among the scene's ray traced instances, for the few frames that room takes to gr
 
 A tree sways when its leaves and branches are rigid parts on a skeleton. Rig the tree with glTF
 joints and set `parts_from_skin`: each piece of the mesh that follows one joint rigidly becomes a
-part. The cook works out how far each joint leans and sways from the skeleton's shape: how deep
+part. A mesh you build names its joints in [`MeshParts::joints`](/rust/orr_cook/meshparts/)
+instead. The cook works out how far each joint leans and sways from the skeleton's shape: how deep
 each joint sits and whether it ends a chain. Where a skeleton's longest chain has 3 to 11 joints,
 orr turns every joint further, up to 4 times, so that short plants bend about as far as tall ones,
 and the cook plans the levels for those turns.
@@ -174,12 +175,12 @@ let trees = s.add_instances(&InstancesDesc {
 The bend lives in a GPU buffer you allocate once and keep: one
 [`WindBend`](/rust/orr_scene/windbend/) per cell of your wind field, or one without a field, all
 zero to start. Then call [`SceneCompute::sway`](/rust/orr_scene/scenecompute/) for those copies in
-`update_scenes`:
+`update_scenes`, once with every range of them:
 
 ```rust
 use orr::gpu::MemoryKind;
 use orr::math::Vec2;
-use orr::scene::{Wind, WindBend};
+use orr::scene::{Swaying, Wind, WindBend};
 
 let mut bend = renderer.device().gpu_malloc::<WindBend>(MemoryKind::Readback, 1, "bend")?;
 bend.as_mut_slice().unwrap().fill(bytemuck::Zeroable::zeroed());
@@ -187,7 +188,8 @@ bend.as_mut_slice().unwrap().fill(bytemuck::Zeroable::zeroed());
 f.update_scenes(&mut |cx| {
     if cx.scene == scene {
         let wind = Vec2::new(3.0, 1.0);
-        cx.sway(&Wind { copies: trees, parts, wind, field: None, bend: bend.gpu(), wake: None })
+        let copies = &[Swaying { copies: trees, parts }];
+        cx.sway(&Wind { copies, wind, field: None, bend: bend.gpu(), wake: None })
             .expect("sway");
     }
 })?;
@@ -216,7 +218,7 @@ tree on it shows its proxy and stands still, as NVIDIA's sample switches a group
 cook works that distance out from each proxy's error and swing, at the foliage settings'
 `geometry_pixels` and `motion_pixels`, and the trees' sizes on the page. A page outside every
 view's frustum takes its aggregate 8 times nearer. The page's trees and its aggregate switch on
-the same frame, in the raster and in ray tracing, so you never see both or neither.
+the same frame, so you never see both or neither.
 
 Only medium and large trees go in an aggregate (`size` in the foliage settings). Smaller plants
 keep their proxies at any distance, as in NVIDIA's sample, where the terrain takes them over far

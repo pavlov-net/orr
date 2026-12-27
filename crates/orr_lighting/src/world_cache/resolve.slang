@@ -39,16 +39,15 @@ void begin()
     }
     float light = global_light(*root.scene.sky_stats);
     float last = asfloat(n[COUNT_LIGHT_ESTIMATE]);
-    float rescale = root.clear == 0 && last > 0.0 && light < last ? light / last : 1.0;
     if (!isfinite(light))
-    {
         light = last;
-        rescale = 1.0;
-    }
+    float change = last > 0.0 ? light / last : 1.0;
     n[COUNT_OCCUPIED] = 0;
     n[COUNT_EVICTED] = 0;
     n[COUNT_LIGHT_ESTIMATE] = asuint(light);
-    n[COUNT_RESCALE] = asuint(rescale);
+    n[COUNT_RESCALE] = asuint(min(change, 1.0));
+    // A rise takes back the fall it undoes, so a flicker adds up to none.
+    n[COUNT_FALL] = asuint(max(1.0 - change * (1.0 - CACHE_FALL_KEEP * asfloat(n[COUNT_FALL])), 0.0));
 }
 
 static const uint RESOLVE_GROUP = 256;
@@ -124,9 +123,12 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
                 {
                     // The history a cell keeps follows its light's change before this frame,
                     // which its last resolve left in its flag (a rescale scales that change with
-                    // the light), so a frame never sets its own weight.
+                    // the light), and the falls of the global light, so a frame never sets its own
+                    // weight.
                     if (responsive)
                         limit = CACHE_RESPONSIVE_SAMPLES;
+                    if (asfloat(c.counters[COUNT_FALL]) > LIGHT_CHANGE_SHARE)
+                        limit = CACHE_FALL_SAMPLES;
                     history = min(history, limit);
                     float moved = n / (history + n);
                     resolved = lerp(resolved, sum / n, moved);
@@ -164,9 +166,9 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
                 // large sample left it.
                 float u = unit_float(pcg(i ^ pcg(root.frame)));
                 c.resolved[i] = uint2(pack_rgb9e5(resolved * CACHE_STORE_SCALE, u), state);
-                // A lookup passes over a cell of no history as it does a tombstone.
+                // A lookup passes over a cell yet to settle as it does a tombstone.
                 if (premultiplies)
-                    c.premultiplied[i] = uint2(history > 0.0 ? c.checks[i] : CACHE_TOMBSTONE, pack_rgb9e5(scattered * CACHE_STORE_SCALE, u));
+                    c.premultiplied[i] = uint2(cache_settled(history) ? c.checks[i] : CACHE_TOMBSTONE, pack_rgb9e5(scattered * CACHE_STORE_SCALE, u));
                 occupied = true;
             }
             c.accumulated[i] = uint4(0);
@@ -203,7 +205,7 @@ void finish()
     WorldCacheStatsGpu s;
     s.occupied = n[COUNT_OCCUPIED];
     s.evicted = n[COUNT_EVICTED];
-    s.queries = n[COUNT_QUERIES];
+    s.queries = n[COUNT_HITS] + n[COUNT_MISSES];
     s.hits = n[COUNT_HITS];
     s.updates = n[COUNT_UPDATES];
     s.overflows = n[COUNT_OVERFLOWS];
@@ -212,7 +214,7 @@ void finish()
     s.sparse_candidates = n[COUNT_SPARSE_CANDIDATES];
     s.sparse_ends = n[COUNT_SPARSE_ENDS];
     *root.stats = s;
-    n[COUNT_QUERIES] = 0;
+    n[COUNT_MISSES] = 0;
     n[COUNT_HITS] = 0;
     n[COUNT_UPDATES] = 0;
     n[COUNT_OVERFLOWS] = 0;

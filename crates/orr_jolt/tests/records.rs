@@ -1,8 +1,8 @@
 //! Every kind of cooked physics record against what the world does with it.
 
 use std::f32::consts::FRAC_PI_2;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
 
 use orr::math::{Affine3, DAffine3, DVec3, Mat3, Quat, Vec3};
 use orr::pack::AssetId;
@@ -888,11 +888,14 @@ fn lent_threads_step_a_pile_to_the_same_place() {
     let spawner = Spawner::new({
         let started = Arc::clone(&started);
         move |task| {
-            let started = Arc::clone(&started);
+            started.fetch_add(1, Ordering::Relaxed);
+            let (begun, wait) = mpsc::channel();
             std::thread::spawn(move || {
-                started.fetch_add(1, Ordering::Relaxed);
+                begun.send(()).unwrap();
                 task();
             });
+            // A step does not wait for a task that has not begun, so it could end before any has.
+            wait.recv().unwrap();
         }
     });
     let lent = World::with_settings(WorldSettings {

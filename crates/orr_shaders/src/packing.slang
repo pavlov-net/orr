@@ -67,6 +67,9 @@ public uint oct_encode_tangent(float3 t, float sign)
     return (uint(q.x) & 0xFFFF) | (sign < 0.0 ? 1u << 16 : 0) | (uint(q.y) << 17);
 }
 
+/// `oct_encode_tangent` of +x with a bitangent sign of 1.
+public static const uint OCT_TANGENT_X = 0x7FFF;
+
 /// Xyz and the bitangent sign. Bit for bit `orr_pack::mesh::oct_decode_tangent` on the CPU.
 public float4 oct_decode_tangent(uint e)
 {
@@ -111,6 +114,21 @@ public float4 unpack_unorm4x16(uint2 p)
 {
     return float4(p.x & 0xFFFF, p.x >> 16, p.y & 0xFFFF, p.y >> 16) * (1.0 / 65535.0);
 }
+
+/// Four half floats, the first in the low half of `p.x`.
+public uint2 pack_half4x16(float4 v)
+{
+    return uint2(pack_half2x16(v.xy), pack_half2x16(v.zw));
+}
+
+/// The inverse of `pack_half4x16`.
+public float4 unpack_half4x16(uint2 p)
+{
+    return float4(unpack_half2x16(p.x), unpack_half2x16(p.y));
+}
+
+/// `pack_half4x16` of four ones.
+public static const uint2 HALF4_ONE = uint2(0x3C003C00);
 
 /// Two snorm16 values, x in the low 16 bits; `v` clamps to -1..1.
 public uint pack_snorm2x16(float2 v)
@@ -275,6 +293,22 @@ public uint pack_half2x16(float2 v)
 public float2 unpack_half2x16(uint p)
 {
     return float2(unpack_half(p), unpack_half(p >> 16));
+}
+
+// One instruction converts both halves: where two do, on 621.47, a path through a tinted window comes
+// out with red and green swapped in a kernel specialized to its scene.
+
+/// Two halves in a word, x in its low 16 bits, as the device converts them: some devices round them
+/// toward 0, and one below the smallest normal half may become 0.
+public uint as_halves(float2 v)
+{
+    return packHalf2x16(v);
+}
+
+/// The two halves in `w`, x in its low 16 bits, as the device converts them.
+public float2 halves(uint w)
+{
+    return unpackHalf2x16ToFloat(w);
 }
 
 // Shared exponent packed float color (VK_FORMAT_E5B9G9R9_UFLOAT_PACK32). Unsigned: negative

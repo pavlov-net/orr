@@ -42,10 +42,11 @@ public BsdfParams bsdf_params(Inputs m)
     return p;
 }
 
-public Bsdf prepare(Inputs m, float3 view, bool collapse)
+public Bsdf prepare(Inputs m, float3 view, bool collapse, float dispersion = 1.0)
 {
     BsdfParams p = bsdf_params(m);
     if (collapse)
         p = bsdf_collapse(p);
-    return bsdf_prepare(p, float3(0.0, 0.0, 1.0), view, m.exterior_ior, true);
+    float3 n = float3(0.0, 0.0, 1.0);
+    return bsdf_prepare(p, n, n, view, m.exterior_ior, true, dispersion);
 }

@@ -23,8 +23,6 @@ test_util.workspace = true
 
 [build-dependencies]
 orr_shaders = { workspace = true, features = ["build"] }
-openpbr-bsdf-src.workspace = true
-cc.workspace = true
 
 [lints]
 workspace = true

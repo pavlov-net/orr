@@ -55,6 +55,14 @@ static const uint path_may2 = 0xffffffffu;
 [Host] static const uint MAY2_LINKED = 1 << 11;
 /// A strand may show a hair material (MATERIAL_HAIR).
 [Host] public static const uint MAY2_HAIR = 1 << 12;
+/// A producer entry may be a field of Gaussian splats (`SceneWriter::set_splats`).
+[Host] public static const uint MAY2_SPLATS = 1 << 13;
+/// A material's linked surface may have its hits show other materials (MATERIAL_PICKS).
+[Host] public static const uint MAY2_PICKS = 1 << 14;
+/// Such a surface may show a material that emits.
+[Host] public static const uint MAY2_PICKED_LIGHT = 1 << 15;
+/// Such a surface may be solid glass, which keeps how it bends light.
+[Host] public static const uint MAY2_PICKING_GLASS = 1 << 16;
 /// The scene may hold a sphere, point or rect light that surfaces cast no shadow from
 /// (LIGHT_UNSHADOWED).
 [Host] public static const uint MAY2_UNSHADOWED_LIGHTS = 1 << 17;
@@ -73,6 +81,9 @@ static const uint path_may2 = 0xffffffffu;
 [Host] public static const uint MAY2_EXTENDED = 1 << 22;
 /// A medium reads textures at its entry point, including for dispersion.
 [Host] public static const uint MAY2_MEDIUM_TEXTURES = 1 << 23;
+/// A normal map may hold directions of mesh space (MATERIAL_OBJECT_NORMAL,
+/// MATERIAL_OBJECT_COAT_NORMAL), which a hit turns by its instance's transform.
+[Host] public static const uint MAY2_OBJECT_NORMALS = 1 << 24;
 /// A material may read a texture when shading a surface.
 [Host] public static const uint MAY2_SURFACE_TEXTURES = 1 << 25;
 /// A producer entry's strands may trace as tubes.
@@ -85,9 +96,10 @@ static const uint path_may2 = 0xffffffffu;
 /// A mounted mesh may hold elements (`MeshGpu.element_count`), whose copies trace and draw a
 /// shape placed per element (`run_elements`, `ElementGpu`).
 [Host] public static const uint MAY2_ELEMENTS = 1 << 29;
-/// A copy may hold runs (`may_hold_runs`): it takes a run state (`RunStateGpu`), runs of pool
-/// instances and partitions of the scene's zone tree.
-[Host] public static const uint MAY2_RUNS = 1 << 30;
+/// A copy may sit in the scene's zone tree (`SceneRoot.zone_frames`): one whose place a kernel
+/// writes, or one that may hold runs (`may_hold_runs`), which takes a run state (`RunStateGpu`) and
+/// runs of pool instances.
+[Host] public static const uint MAY2_ZONES = 1 << 30;
 /// Decided by orr_lighting's view, not the scene: a real-time view's paths may end at their first
 /// bounce's hit in the world cache's premultiplied light without shading it, while one pixel of
 /// each block runs its full path (`ViewLighting::sparse_paths`).

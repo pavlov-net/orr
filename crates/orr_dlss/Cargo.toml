@@ -10,7 +10,6 @@ homepage.workspace = true
 documentation = "https://orr.graphics/rust/orr_dlss/"
 keywords = ["dlss", "nvidia", "upscaling", "vulkan"]
 categories = ["rendering", "api-bindings"]
-links = "orr_dlss"
 
 [features]
 # No SDK: features report unsupported, and ray reconstruction copies color to the output

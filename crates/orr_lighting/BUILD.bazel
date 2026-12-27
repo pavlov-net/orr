@@ -16,6 +16,18 @@ orr_crate(
     ],
 )
 
+# `orr_lighting.openpbr` and what it imports.
+filegroup(
+    name = "openpbr_slang",
+    srcs = [
+        "src/openpbr.slang",
+        "src/openpbr_bsdf.slang",
+        "src/tables.slang",
+        "@crates//openpbr_source",
+    ],
+    visibility = ["//tests/openpbr_ref:__pkg__"],
+)
+
 # The tables orr_lighting commits, which tests check against what they come from.
 filegroup(
     name = "tables",

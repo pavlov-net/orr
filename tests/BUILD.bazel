@@ -14,6 +14,7 @@ orr_manifest(
         "//tests/render",
         "//tests/scene",
         "//tests/shaders",
+        "//tests/terrain",
     ],
 )
 
@@ -76,6 +77,7 @@ area(
 
 area(
     name = "output",
+    build_sets_flags = True,
     compile_data = [
         "//crates/orr_output:glare",
         "//crates/orr_output:src/glare_tables.rs",
@@ -115,7 +117,6 @@ area(
         "src/render/report/report.js",
         "src/render/report/style.css",
     ],
-    link_deps = ["orr_output"],
     deps = [
         "//crates/orr",
         "//crates/orr_color",
@@ -152,6 +153,7 @@ area(
 
 area(
     name = "shaders",
+    build_sets_flags = True,
     slang_deps = ["orr"],
     deps = [
         "//crates/orr",
@@ -160,6 +162,22 @@ area(
         "//crates/orr_scene",
         "//crates/orr_shaders",
         "@crates//bytemuck",
+    ],
+)
+
+area(
+    name = "terrain",
+    slang_deps = [
+        "orr",
+        "orr_scene",
+        "orr_terrain",
+    ],
+    deps = [
+        "//crates/orr",
+        "//crates/orr_pack",
+        "//crates/orr_scene",
+        "//crates/orr_shaders",
+        "//crates/orr_terrain",
     ],
 )
 
@@ -177,6 +195,7 @@ area_test(
         "//tests/pack:gpu",
         "//tests/scene:gpu",
         "//tests/shaders:gpu",
+        "//tests/terrain:gpu",
     ],
     areas = [
         "gpu",
@@ -186,6 +205,7 @@ area_test(
         "pack",
         "scene",
         "shaders",
+        "terrain",
     ],
     crate_root = "main.rs",
     kernels = [
@@ -194,6 +214,7 @@ area_test(
         "//crates/orr_egui",
         "//crates/orr_gpui",
         "//crates/orr_jolt",
+        "//crates/orr_terrain",
     ],
     tags = ["slow"],
     deps = [
@@ -212,6 +233,7 @@ area_test(
         "//crates/orr_pack",
         "//crates/orr_scene",
         "//crates/orr_shaders",
+        "//crates/orr_terrain",
         "//tests/openpbr_ref",
         "//tests/shader_math",
         "//tests/test_util",

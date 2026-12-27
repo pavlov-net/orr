@@ -57,9 +57,9 @@
 //! # Debugging
 //!
 //! [`DeviceDesc::validation`] turns on API validation, [`DeviceDesc::diagnostics`] records what
-//! a lost device was doing ([`DiagnosticsReport`]), [`Device::memory_report`] tells where memory
-//! goes, and [`profile`] marks spans for a profiler. [`interop`] gives the raw backend objects to
-//! SDKs that need them.
+//! a lost device was doing ([`DiagnosticsReport`]), and [`DeviceDesc::from_env`] takes both from
+//! the environment. [`Device::memory_report`] tells where memory goes, and [`profile`] marks spans
+//! for a profiler. [`interop`] gives the raw backend objects to SDKs that need them.
 //!
 //! # Feature flags
 //!
@@ -166,8 +166,9 @@ pub use orr_shaders::abi::{
     Tlas,
 };
 pub use orr_shaders::{
-    Code, DEFAULT_ENVIRONMENT, DEFAULT_MEDIUM, DebugInfo, EntryPoint, KernelError, KernelSet,
-    ShaderModule, Stage, Variant, add_store, set_kernel_store, trim_kernel_store,
+    Code, DEFAULT_ENVIRONMENT, DEFAULT_LAND, DEFAULT_MEDIUM, DEFAULT_SITE, DebugInfo, EntryPoint,
+    KernelError, KernelSet, LinkPoint, ShaderModule, Stage, Variant, add_store, check_data,
+    set_kernel_store, trim_kernel_store,
 };
 pub use present::{
     HdrMetadata, LatencyMarker, LatencyTimings, OutputFormat, PresentMode, Refresh, SwapchainDesc,

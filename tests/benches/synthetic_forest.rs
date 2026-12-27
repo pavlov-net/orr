@@ -231,9 +231,8 @@ impl Builder {
         m.parts = parts.map(|count| MeshParts {
             values: self.parts,
             count,
-            by_section: false,
             pivots: Some(self.pivots),
-            copies: None,
+            ..Default::default()
         });
         m
     }
@@ -1308,7 +1307,7 @@ fn main() {
                 copy: true,
                 present: true,
             },
-            ..DeviceDesc::default()
+            ..DeviceDesc::from_env().expect("device settings")
         })
         .expect("device"),
     ));

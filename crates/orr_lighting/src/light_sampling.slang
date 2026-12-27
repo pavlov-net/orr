@@ -802,7 +802,7 @@ public float producer_cluster_weight(SceneRoot* s, uint producer, uint c)
     ProducerClusterGpu k = b.clusters[c];
     uint material = producer_material(p, k);
     Placement pl;
-    if (material == MATERIAL_NONE || !producer_placement(s, p, false, s.origin_cell.xyz, float3(0.0), uint(s.origin_cell.w), pl))
+    if (material == MATERIAL_NONE || !producer_render_placement(s, p, pl))
         return 0.0;
     float area;
     float y = luminance_rec2020(cluster_light(s, b, k, material, pl.linear, area));
@@ -934,7 +934,7 @@ LightSample emissive_sample<S : ISurfaces>(LightSetGpu* set, uint entry, uint fi
     {
         EmissiveGpu owner = s.emissive[entry];
         if (owner.kind == EMISSIVE_PRODUCER && s.batches[owner.source].points != 0)
-            return point_sample(set, entry, owner.source, p, u, probability * list_step(e, p));
+            return point_sample<S>(set, entry, owner.source, p, u, probability * list_step(e, p));
     }
     uint instance_index, cluster_id, triangles, alpha_first;
     if (!list_cluster(s, e, entry, p, instance_index, cluster_id, triangles, alpha_first) || triangles == 0)
@@ -976,8 +976,8 @@ LightSample emissive_at<S : ISurfaces>(LightSetGpu* set, uint entry, uint p, uin
     }
     float3 facing = back ? -n : n;
     SurfaceInput i = emitter_input(s, t, triangle, bary, -facing);
-    MaterialGpu* shown = s.materials + i.material;
-    float3 emitted = decal_emission(surface_decals(i), surface_emission(i, shown));
+    MaterialGpu* own = s.materials + i.material;
+    float3 emitted = decal_emission(surface_decals(i), shown_emission<S>(i));
     bool tested;
     EmissiveGpu held = s.emissive[entry];
     if (held.kind == EMISSIVE_PRODUCER)
@@ -992,7 +992,7 @@ LightSample emissive_at<S : ISurfaces>(LightSetGpu* set, uint entry, uint p, uin
     SurfaceInput c = i;
     c.material = t.material;
     c.surface = section.surface;
-    c.data = section.data != 0 ? section.data : s.surface_data;
+    c.data = consumer_data(s, section);
     bool presence = (section.flags & MATERIAL_PRESENCE) != 0;
     if (presence || tested)
     {
@@ -1005,22 +1005,22 @@ LightSample emissive_at<S : ISurfaces>(LightSetGpu* set, uint entry, uint p, uin
     r.triangle = triangle;
     if ((section.flags & (MATERIAL_DOUBLE_SIDED | MATERIAL_HAS_BACK)) == MATERIAL_DOUBLE_SIDED)
         r.bits |= LIGHT_SAMPLE_TWO_SIDED;
-    if (may2(MAY2_COATED_EMITTERS) && (shown.lobes & (MATERIAL_LOBE_COAT | MATERIAL_LOBE_FUZZ)) != 0)
+    if (may2(MAY2_COATED_EMITTERS) && (own.lobes & (MATERIAL_LOBE_COAT | MATERIAL_LOBE_FUZZ)) != 0)
         r.bits |= LIGHT_SAMPLE_VIEW;
     return r;
 }
 
 // Sample of point `v` of point entry `producer`, of emissive entry `entry`, drawn with
 // `probability`: its place in the disc that will face the vertex, uniform from `u`, and what a ray
-// sees there (`point_look`): its emission times its opacity. The density per sr is drawn at
-// resolve (LIGHT_SAMPLE_ROUND).
-LightSample point_sample(LightSetGpu* set, uint entry, uint producer, uint v, float2 u, float probability)
+// sees there: its emission (`point_emission`) times its opacity (`point_opacity`). The density per
+// sr is drawn at resolve (LIGHT_SAMPLE_ROUND).
+LightSample point_sample<S : ISurfaces>(LightSetGpu* set, uint entry, uint producer, uint v, float2 u, float probability)
 {
-    return point_at(set, entry, producer, v, sample_disk_concentric(u), probability, u);
+    return point_at<S>(set, entry, producer, v, sample_disk_concentric(u), probability, u);
 }
 
 // `point_sample` at place `q` in the disc; `u` dithers the radiance's rounding.
-LightSample point_at(LightSetGpu* set, uint entry, uint producer, uint v, float2 q, float probability, float2 u)
+LightSample point_at<S : ISurfaces>(LightSetGpu* set, uint entry, uint producer, uint v, float2 q, float probability, float2 u)
 {
     SceneRoot* s = set.scene;
     LightSample none = {};
@@ -1028,10 +1028,8 @@ LightSample point_at(LightSetGpu* set, uint entry, uint producer, uint v, float2
     float radius;
     if (!render_point(s, producer, v, false, center, radius))
         return none;
-    float3 emission;
-    float opacity;
-    point_look(s, producer, v, q, emission, opacity);
-    LightSample r = light_sample(LIGHT_SAMPLE_EMISSIVE, s.light_capacity + entry, center, float3(0.0, 0.0, 1.0), emission * opacity, probability, u);
+    float3 emitted = point_emission<S>(s, producer, v, q) * point_opacity(s, producer, v, q);
+    LightSample r = light_sample(LIGHT_SAMPLE_EMISSIVE, s.light_capacity + entry, center, float3(0.0, 0.0, 1.0), emitted, probability, u);
     r.normal = asuint(radius);
     r.position = v;
     r.triangle = pack_snorm2x16(q);
@@ -1107,7 +1105,7 @@ public float3 emitter_view_layer<S : ISurfaces>(LightSetGpu* set, ResolvedLightS
     plane_coords(traced_point(t, float2(1.0, 0.0)) - p0, traced_point(t, float2(0.0, 1.0)) - p0, c.point - p0, bary);
     SurfaceInput i = emitter_input(s, t, c.triangle, bary, c.dir);
     GSurface g = S.emitter_surface(i);
-    return bsdf_emission_layer(g.bsdf, g.normal, -c.dir, exterior_ior);
+    return bsdf_emission_layer(g.bsdf, g.normal, g.geometric_normal, -c.dir, exterior_ior);
 }
 
 // What a ray finds of the emissive list on the side of a traced triangle it hit: the entry's
@@ -1181,8 +1179,8 @@ bool emitter_entry(LightSetGpu* set, uint instance_index, uint cluster_id, out u
             return false;
         InstanceGpu inst = traced_record(s, copy);
         ModelGpu* model = s.models + inst.model;
-        bool posed;
-        uint element = traced_element(s, instance_index, cluster_id, copy, s.meshes + model.mesh, posed);
+        uint pool;
+        uint element = traced_element(s, instance_index, cluster_id, copy, s.meshes + model.mesh, pool);
         // A shape mesh's sections are never ranked as emissive: copies that emit keep their own
         // clusters.
         MeshGpu* mesh = cluster_mesh(s, model, element).mesh;
@@ -2090,7 +2088,7 @@ public LightSample ref_sample<S : ISurfaces>(LightSetGpu* set, LocalLights* loca
         EmissiveGpu owner = scene.emissive[r.a];
         float probability = light_selection(set, local, lights + r.a, r.b) * list_step(set.emissive[r.a], r.b);
         float2 q = unpack_snorm2x16(r.u);
-        return point_at(set, r.a, owner.source, r.b, q, probability, q * 0.5 + 0.5);
+        return point_at<S>(set, r.a, owner.source, r.b, q, probability, q * 0.5 + 0.5);
     }
     if (kind != REF_EMISSIVE)
         return none;

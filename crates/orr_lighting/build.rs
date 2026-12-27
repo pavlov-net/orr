@@ -28,18 +28,14 @@ const OPENPBR_LUTS: [(&str, [u32; 3], bool); 8] = [
 ];
 
 fn main() {
-    let src = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("src");
     let openpbr = Path::new(openpbr_bsdf_src::SOURCE_DIR);
-    let out = Build::new().and_then(|b| {
-        b.kernels(&src)
-            .include(openpbr)
-            .dep("orr_scene")
-            .publish_types("::orr_lighting")
-            .compile()
-    });
-    if let Err(e) = out {
-        panic!("{e}");
-    }
+    Build::new()
+        .kernels("src")
+        .include(openpbr)
+        .dep("orr_scene")
+        .publish_types("::orr_lighting")
+        .compile()
+        .unwrap_or_else(|e| panic!("{e}"));
     openpbr_luts(openpbr);
     spectral_table();
 }

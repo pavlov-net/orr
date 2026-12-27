@@ -742,15 +742,14 @@ public FogLobe atmosphere_fog_lobe_terms(float g, float c)
     return t;
 }
 
-/// `atmosphere_fog_lobe` of terms `t` at scattering depth `depth`.
-public float3 atmosphere_fog_lobe_sum(FogLobe t, float3 depth)
+// `atmosphere_fog_lobe` of terms `t` at the scattering depth `depth` of one wavelength group.
+float fog_lobe_sum(FogLobe t, float depth)
 {
     float g = t.g;
-    float c = t.c;
-    float3 a = exp(-depth);
-    float3 sum = float3(0.0);
-    float3 mass = float3(0.0);
-    float3 moment = float3(0.0);
+    float a = exp(-depth);
+    float sum = 0.0;
+    float mass = 0.0;
+    float moment = 0.0;
     float lobe = g;
     [ForceUnroll]
     for (uint n = 1; n <= FOG_LOBE_TERMS; ++n)
@@ -765,29 +764,36 @@ public float3 atmosphere_fog_lobe_sum(FogLobe t, float3 depth)
     // difference of the totals below would lose it to rounding; from 1 by that difference, the
     // sums over every n of e^-depth depth^(n - 1) / n! and of the same times g^n less the terms
     // taken one by one.
-    float3 series = float3(0.0);
-    float3 series_moment = float3(0.0);
-    float tail_lobe = lobe;
-    for (uint n = FOG_LOBE_TERMS + 1; n <= FOG_LOBE_TERMS + FOG_LOBE_TAIL_TERMS; ++n)
+    float rest;
+    float rest_moment;
+    if (depth < 1.0)
     {
-        series += a;
-        series_moment += a * tail_lobe;
-        a *= depth / float(n + 1);
-        tail_lobe *= g;
+        rest = 0.0;
+        rest_moment = 0.0;
+        float tail_lobe = lobe;
+        [ForceUnroll]
+        for (uint n = FOG_LOBE_TERMS + 1; n <= FOG_LOBE_TERMS + FOG_LOBE_TAIL_TERMS; ++n)
+        {
+            rest += a;
+            rest_moment += a * tail_lobe;
+            a *= depth / float(n + 1);
+            tail_lobe *= g;
+        }
     }
-    bool3 small = depth < 1.0;
-    float3 total = (1.0 - exp(-depth)) / depth;
-    float3 total_moment = (exp(-depth * (1.0 - g)) - exp(-depth)) / depth;
-    float3 rest = select(small, series, total - mass);
-    float3 rest_moment = select(small, series_moment, total_moment - moment);
+    else
+    {
+        rest = (1.0 - exp(-depth)) / depth - mass;
+        rest_moment = (exp(-depth * (1.0 - g)) - exp(-depth)) / depth - moment;
+    }
     // The tail's mean of g^n is below g^(FOG_LOBE_TERMS + 1), which rounding in the differences
     // can break where the tail is all but empty.
-    float3 tail = clamp(rest_moment / rest, 0.0, lobe);
-    [ForceUnroll]
-    for (uint k = 0; k < 3; ++k)
-        if (rest[k] > 0.0)
-            sum[k] += rest[k] * hg_phase(tail[k], c);
-    return sum;
+    return rest > 0.0 ? sum + rest * hg_phase(clamp(rest_moment / rest, 0.0, lobe), t.c) : sum;
+}
+
+/// `atmosphere_fog_lobe` of terms `t` at scattering depth `depth`.
+public float3 atmosphere_fog_lobe_sum(FogLobe t, float3 depth)
+{
+    return float3(fog_lobe_sum(t, depth.x), fog_lobe_sum(t, depth.y), fog_lobe_sum(t, depth.z));
 }
 
 // What a point at altitude h scatters toward a view along zenith cosine mu_view by every order
@@ -1372,25 +1378,29 @@ public struct AtmosphereMedium : IMedium
         if (atmosphere_ray_hits_ground(a, h, mu))
             return float3(0.0);
         float c = dot(to_light, dir);
+        bool fog = a.fog_density > 0.0;
+        float4 droplets = fog ? fog_phase_parameters(a.fog_diameter) : float4(0.0);
+        float fog_depth = fog ? atmosphere_fog_optical_depth_to_space(a, h, mu) : 0.0;
+        // The lobe comes first: it holds the most at once.
+        float3 lobe = float3(0.0);
+        if (fog && a.multiple_scattering_scale > 0.0)
+        {
+            // Its share of the fog's extinction, and its scattering depth along the view.
+            float3 share = a.fog_albedo.rgb * (1.0 - droplets.w);
+            float3 view_depth = share * height_fog_optical_depth(a.fog_density, a.fog_base, a.fog_falloff, atmosphere_altitude(a, view_origin), dot(dir, up), dot(p_render - view_origin, dir));
+            // Its light grows along the view as e^view_depth, up to LOBE_VIEW_DEPTH, which the
+            // reader's transmittance, below e^-view_depth, takes back.
+            lobe = exp(-fog_depth * (1.0 - share) + min(view_depth, LOBE_VIEW_DEPTH))
+                * atmosphere_fog_lobe(droplets.x, c, fog_depth * share + view_depth);
+        }
+        else if (fog)
+            lobe = float3(hg_phase(droplets.x, c) * exp(-fog_depth));
         float3 rest = max(1.0 - m.phase_share - m.phase_share_second, 0.0);
         float3 phase = m.phase_share_second * cornette_shanks_phase(a.aerosol_asymmetry, c) + rest * rayleigh_phase(c);
-        float3 clear = max(transmittance_texel(a, h, mu, GROUP_PASSES), 0.0);
-        if (!(a.fog_density > 0.0))
-            return phase * clear;
-        float4 droplets = fog_phase_parameters(a.fog_diameter);
-        phase += m.phase_share * droplets.w * draine_phase(droplets.y, droplets.z, c);
-        if (!(a.multiple_scattering_scale > 0.0))
-            return (phase + m.phase_share * (1.0 - droplets.w) * hg_phase(droplets.x, c)) * clear
-                * exp(-atmosphere_fog_optical_depth_to_space(a, h, mu));
-        float fog_depth = atmosphere_fog_optical_depth_to_space(a, h, mu);
-        // The lobe's share of the fog's extinction, and its scattering depth along the view.
-        float3 share = a.fog_albedo.rgb * (1.0 - droplets.w);
-        float3 view_depth = share * height_fog_optical_depth(a.fog_density, a.fog_base, a.fog_falloff, atmosphere_altitude(a, view_origin), dot(dir, up), dot(p_render - view_origin, dir));
-        // The lobe's light grows along the view as e^view_depth, up to LOBE_VIEW_DEPTH, which the
-        // reader's transmittance, below e^-view_depth, takes back.
-        float3 kept = clear * exp(-fog_depth * (1.0 - share) + min(view_depth, LOBE_VIEW_DEPTH));
-        return phase * clear * exp(-fog_depth)
-            + m.phase_share * (1.0 - droplets.w) * kept * atmosphere_fog_lobe(droplets.x, c, fog_depth * share + view_depth);
+        if (fog)
+            phase = (phase + m.phase_share * droplets.w * draine_phase(droplets.y, droplets.z, c)) * exp(-fog_depth)
+                + m.phase_share * (1.0 - droplets.w) * lobe;
+        return phase * max(transmittance_texel(a, h, mu, GROUP_PASSES), 0.0);
     }
 
     /// `IMedium.transmittance`.

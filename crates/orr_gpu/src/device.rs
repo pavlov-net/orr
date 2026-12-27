@@ -1,8 +1,9 @@
 //! How to create a device, alike on every backend.
 
+use std::env::{self, VarError};
 use std::ffi::CStr;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::{DeviceHooks, Diagnostics, Error, QueueRequest};
@@ -107,6 +108,80 @@ impl Default for DeviceDesc<'_> {
             kernels: None,
         }
     }
+}
+
+impl DeviceDesc<'static> {
+    /// The default, with the validation and diagnostics the environment asks for:
+    ///
+    /// - `ORR_VALIDATION=full` for [`Validation::Full`].
+    /// - `ORR_DIAGNOSTICS=checkpoints` for [`Diagnostics::Checkpoints`].
+    /// - `ORR_DIAGNOSTICS=aftermath` for [`Diagnostics::Aftermath`], with its dumps in the
+    ///   directory `ORR_AFTERMATH_DIR`, which it needs.
+    /// - `ORR_CAPTURE=1` for [`Diagnostics::Capture`], which excludes `ORR_DIAGNOSTICS`; `0` is the
+    ///   same as unset.
+    ///
+    /// Fails on a value they don't take.
+    pub fn from_env() -> Result<Self, Error> {
+        Ok(Self {
+            validation: requested_validation()?,
+            diagnostics: requested_diagnostics()?,
+            ..Self::default()
+        })
+    }
+}
+
+/// What `ORR_VALIDATION` asks for.
+fn requested_validation() -> Result<Validation, Error> {
+    match variable("ORR_VALIDATION")?.as_deref() {
+        None => Ok(Validation::Environment),
+        Some("full") => Ok(Validation::Full),
+        Some(value) => Err(not_taken("ORR_VALIDATION", value, "full")),
+    }
+}
+
+/// What `ORR_DIAGNOSTICS` and `ORR_CAPTURE` ask for.
+fn requested_diagnostics() -> Result<Diagnostics<'static>, Error> {
+    let diagnostics = match variable("ORR_DIAGNOSTICS")?.as_deref() {
+        None => Diagnostics::Off,
+        Some("checkpoints") => Diagnostics::Checkpoints,
+        Some("aftermath") => {
+            let dir = env::var_os("ORR_AFTERMATH_DIR").filter(|dir| !dir.is_empty());
+            let dir = PathBuf::from(dir.ok_or_else(|| {
+                Error::Environment("ORR_DIAGNOSTICS=aftermath needs ORR_AFTERMATH_DIR".into())
+            })?);
+            Diagnostics::Aftermath {
+                dump_dir: Box::leak(dir.into_boxed_path()),
+            }
+        }
+        Some(value) => {
+            return Err(not_taken(
+                "ORR_DIAGNOSTICS",
+                value,
+                "checkpoints or aftermath",
+            ));
+        }
+    };
+    match variable("ORR_CAPTURE")?.as_deref() {
+        None | Some("0") => Ok(diagnostics),
+        Some("1") if diagnostics == Diagnostics::Off => Ok(Diagnostics::Capture),
+        Some("1") => Err(Error::Environment(
+            "ORR_CAPTURE=1 excludes ORR_DIAGNOSTICS".into(),
+        )),
+        Some(value) => Err(not_taken("ORR_CAPTURE", value, "0 or 1")),
+    }
+}
+
+/// The environment variable `name`, if it is set.
+fn variable(name: &str) -> Result<Option<String>, Error> {
+    match env::var(name) {
+        Ok(value) => Ok(Some(value)),
+        Err(VarError::NotPresent) => Ok(None),
+        Err(e) => Err(Error::Environment(format!("{name}: {e}"))),
+    }
+}
+
+fn not_taken(name: &str, value: &str, takes: &str) -> Error {
+    Error::Environment(format!("{name} is {value:?}, but takes {takes}"))
 }
 
 /// The checks a device runs on how it is used. Their messages are logged and counted

@@ -13,8 +13,8 @@ use orr_color::luminance;
 use tests::libtest::Args;
 use tests::render::compare::Then;
 use tests::render::gates::{
-    Channel, FlipGate, Gate, GateState, Measured, REAL_TIME, REFERENCE, Region, Truth, Verdict,
-    cielab, mean_over, measure, noise,
+    Channel, Expected, FlipGate, Gate, GateState, Measured, REAL_TIME, REFERENCE, Region, Truth,
+    Verdict, cielab, mean_over, measure, noise,
 };
 use tests::render::image::Image;
 use tests::render::known;
@@ -145,8 +145,9 @@ fn coverage_names_real_scenes() -> Outcome {
 }
 
 /// Every known difference is written whole, once per scene, and names a scene of the complete
-/// playlist that its reference renders gate, and gates that scene has. Each figure is far enough
-/// past the threshold that the difference vanishing would fail.
+/// playlist that its reference renders gate, and gates that scene has. Each figure is past two
+/// thirds of its threshold: held to half its figure, a smaller one allows nothing its gate fails
+/// without it.
 fn known_differences_name_real_scenes_and_gates() -> Outcome {
     let differences = match known::differences() {
         Ok(d) => d,
@@ -183,10 +184,10 @@ fn known_differences_name_real_scenes_and_gates() -> Outcome {
                 wrong.push(format!("{}: no gate {name}", d.scene));
                 continue;
             };
-            // Within twice the threshold, a vanished difference can read underpowered, not failed.
-            if size < 2.0 * limit {
+            let least = limit * 2.0 / 3.0;
+            if size <= least {
                 wrong.push(format!(
-                    "{}: {name} expects {size}, within twice its threshold {limit}",
+                    "{}: {name} expects {size}, not past {least}",
                     d.scene
                 ));
             }
@@ -203,8 +204,11 @@ fn known_differences_name_real_scenes_and_gates() -> Outcome {
 /// with the difference gone, grown past the threshold, or moved in one channel only, fails.
 fn a_known_difference_holds_at_its_figure_and_fails_off_it() -> Outcome {
     let expected = [0.08, 0.06, 0.02];
-    let gate = |bias: [f64; 3]| Gate {
-        expected: Some(expected),
+    let gate = |expected: [f64; 3], bias: [f64; 3]| Gate {
+        expected: Some(Expected {
+            figure: expected,
+            within: expected.iter().fold(0.0, |a: f64, x| a.max(x.abs())) / 2.0,
+        }),
         ..Gate::of_channels(
             "tile 2,3".into(),
             bias.map(|bias| Channel { bias, noise: 0.001 }),
@@ -222,17 +226,21 @@ fn a_known_difference_holds_at_its_figure_and_fails_off_it() -> Outcome {
         colors: Vec::new(),
     };
     let t = REFERENCE.region_tolerance;
+    // Near the threshold, where a vanished difference is within it of its figure.
+    let small = [0.004, -0.012, 0.002];
     let cases = [
-        ([0.083, 0.058, 0.021], GateState::Known),
-        ([0.0; 3], GateState::Fail),
-        (expected.map(|x| x + 3.0 * t), GateState::Fail),
-        (expected.map(|x| -x), GateState::Fail),
+        (expected, [0.083, 0.058, 0.021], GateState::Known),
+        (expected, [0.0; 3], GateState::Fail),
+        (expected, expected.map(|x| x + 3.0 * t), GateState::Fail),
+        (expected, expected.map(|x| -x), GateState::Fail),
         // Red, the worst channel, holds while green strays.
-        ([0.08, 0.06 - 3.0 * t, 0.02], GateState::Fail),
+        (expected, [0.08, 0.06 - 3.0 * t, 0.02], GateState::Fail),
+        (small, [0.005, -0.0115, 0.002], GateState::Known),
+        (small, [0.0; 3], GateState::Fail),
     ];
     let mut wrong = Vec::new();
-    for (bias, want) in cases {
-        let g = gate(bias);
+    for (expected, bias, want) in cases {
+        let g = gate(expected, bias);
         let state = g.state(t);
         let verdict = tests::render::gates::judge(&measured(g), &REFERENCE);
         let agrees = match want {
@@ -785,6 +793,7 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             earlier: None,
         }),
         real_time: None,
+        real_time_vs_reference: None,
         regions: vec![
             region("tile 0,0", [0, 0, 32, 32]),
             region("dark_skin", [8, 8, 24, 24]),
@@ -826,6 +835,7 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             earlier: None,
         }),
         real_time: None,
+        real_time_vs_reference: None,
         regions: Vec::new(),
         error: None,
     };
@@ -882,7 +892,10 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
                         expected: None,
                     },
                     Gate {
-                        expected: Some([0.05; 3]),
+                        expected: Some(Expected {
+                            figure: [0.05; 3],
+                            within: 0.025,
+                        }),
                         ..Gate::of_channels(
                             "tile 2,3".into(),
                             [0.051, 0.05, 0.049].map(|bias| Channel { bias, noise: 0.001 }),
@@ -904,8 +917,8 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             earlier: None,
         }),
         real_time: Some(ModeReport {
-            label: "orr real-time vs orr reference".into(),
-            reference_label: "orr reference".into(),
+            label: "orr real-time vs Karma".into(),
+            reference_label: "Karma".into(),
             candidate_label: "orr real-time".into(),
             verdict: Verdict::Pass,
             provisional: false,
@@ -924,6 +937,7 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
                 same_gpu: true,
             })),
         }),
+        real_time_vs_reference: None,
         regions: Region::all(&BTreeMap::new(), [256, 256]),
         error: None,
     };
@@ -972,6 +986,7 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             earlier: None,
         }),
         real_time: None,
+        real_time_vs_reference: None,
         regions: vec![region("Film", [0, 0, 64, 64])],
         error: None,
     };
@@ -1297,6 +1312,7 @@ fn single_frames(ms_per_frame: f64, tile_1_5: f64) -> SingleFrame {
     SingleFrame {
         frames: single_frame::FRAMES,
         gap: single_frame::GAP,
+        reference: String::new(),
         ms_per_frame,
         whole: figure(0.04),
         tiles: (0..8)

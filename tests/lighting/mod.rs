@@ -14,5 +14,6 @@ mod linked;
 mod media;
 mod path;
 mod shadow;
+mod splats;
 mod subsurface;
 mod world_cache;

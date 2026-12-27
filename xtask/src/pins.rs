@@ -63,11 +63,11 @@ fn bazel_builds_with_the_versions_cargo_does() {
         "the opt-levels Cargo.toml's dev profile sets"
     );
     assert_eq!(
-        quoted(MODULE, &["name = \"vulkan_sdk\"", " version = \""]),
+        quoted(MODULE, &["slang(", " version = \""]),
         quoted(
-            "crates/orr_shaders/src/build/locate.rs",
-            &["VULKAN_SDK_VERSION: &str = \""]
+            "crates/orr_shaders/src/build/slang_sys.rs",
+            &["SLANG_VERSION: &str = \""]
         ),
-        "the Vulkan SDK's version, which locate.rs sets"
+        "Slang's version, which orr_shaders' bindings are of"
     );
 }

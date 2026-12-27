@@ -13,7 +13,7 @@ use orr_scene::{MaterialId, SceneFeatures};
 
 use crate::launch::{ListedLaunches, PathPipeline};
 use crate::scene::{FRAME_SLOTS, Ring};
-use crate::shaders::media::{aerial, froxel, smoke};
+use crate::shaders::media::{aerial, froxel};
 use crate::shaders::types::{
     EyeColumn, EyeInterior, FroxelLights, FroxelQueue, FroxelRays, FroxelRoot, FroxelVolume,
     FroxelWalkList, LaunchHeader, LayerGuide, MediaApplyRoot, ParticleLighting, PathRoot, RayJob,
@@ -617,7 +617,6 @@ pub(crate) struct MediaKernels {
     eye_column: ComputePipeline,
     eye_reach: ComputePipeline,
     inject: ComputePipeline,
-    smoke: ComputePipeline,
     list: ComputePipeline,
     integrate: ComputePipeline,
     aerial: ComputePipeline,
@@ -630,12 +629,11 @@ pub(crate) struct MediaKernels {
 
 impl MediaKernels {
     /// Its pipelines, in the order [`Self::new`] takes them.
-    pub(crate) const PIPELINES: [CompilePipeline; 10] = [
+    pub(crate) const PIPELINES: [CompilePipeline; 9] = [
         |d, k| pipeline(d, k, &froxel::MODULE, "order"),
         |d, k| pipeline(d, k, &froxel::MODULE, "eye_column"),
         |d, k| pipeline(d, k, &froxel::MODULE, "eye_reach"),
         |d, k| pipeline(d, k, &froxel::MODULE, "inject"),
-        |d, k| pipeline(d, k, &smoke::MODULE, "main"),
         |d, k| pipeline(d, k, &froxel::MODULE, "list"),
         |d, k| pipeline(d, k, &froxel::MODULE, "integrate"),
         |d, k| pipeline(d, k, &aerial::MODULE, "main"),
@@ -656,7 +654,6 @@ impl MediaKernels {
             eye_column: next(),
             eye_reach: next(),
             inject: next(),
-            smoke: next(),
             list: next(),
             integrate: next(),
             aerial: next(),
@@ -983,8 +980,10 @@ impl MediaKernels {
             );
             step(list);
             if let Some(args) = pass.smoke_args {
+                let set = masked.take(Masked::FroxelSmoke)?;
+                let smoke = set.get(Masked::FroxelSmoke).expect("taken above");
                 stage(list, "froxel smoke");
-                list.dispatch_indirect(&self.smoke, root, args);
+                list.dispatch_indirect(smoke, root, args);
                 step(list);
             }
         }

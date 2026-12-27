@@ -1,23 +1,18 @@
 //! Generates NGX bindings from the DLSS SDK at `DLSS_SDK` and links NGX's static library for
 //! the target's C runtime. With the `mock` feature, or without `DLSS_SDK`, nothing is linked.
-//! Publishes `built`, so a dependent's build script can tell that Cargo resolved this crate.
-//! Sets `cfg(vulkan)` where orr_gpu has its Vulkan backend; elsewhere the crate is empty.
 
 use std::path::PathBuf;
 
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(ngx)");
-    println!("cargo::rustc-check-cfg=cfg(vulkan)");
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rerun-if-changed=wrapper.h");
     println!("cargo::rerun-if-env-changed=DLSS_SDK");
     println!("cargo::rerun-if-env-changed=VULKAN_SDK");
-    if std::env::var_os("DEP_ORR_GPU_VULKAN").is_none() {
-        return;
-    }
-    println!("cargo::rustc-cfg=vulkan");
-    println!("cargo::metadata=built=1");
-    if std::env::var_os("CARGO_FEATURE_MOCK").is_some() {
+    // On Apple targets, where orr_gpu has no Vulkan backend, the crate is empty.
+    if std::env::var("CARGO_CFG_TARGET_VENDOR").as_deref() == Ok("apple")
+        || std::env::var_os("CARGO_FEATURE_MOCK").is_some()
+    {
         return;
     }
     let Some(sdk) = std::env::var_os("DLSS_SDK")

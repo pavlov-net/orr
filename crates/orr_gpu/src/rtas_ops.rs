@@ -1,6 +1,7 @@
 //! Cluster and partitioned acceleration-structure operations over the records of
 //! [`crate::rtas`].
 
+use crate::backend::Shared;
 use crate::shaders::rtas as records;
 use crate::{CommandList, Device, GpuAddress, GpuPtr, clusters};
 
@@ -136,7 +137,7 @@ pub struct BlasLimits {
 /// Capacities of a partitioned TLAS, fixed when it is created: a change is a full rebuild.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct PtlasLimits {
-    /// Instance indices run over `[0, instances)`.
+    /// Instance indices run over `[0, instances)`, at most [`ClusterCaps::max_instances`].
     pub instances: u32,
     /// Partitions besides the global one, at most [`ClusterCaps::max_partitions`].
     pub partitions: u32,
@@ -236,11 +237,13 @@ impl RtasOpDesc {
                 "cluster limits {l:?} beyond the device's {c:?}"
             ),
             RtasLimits::Ptlas(l) => assert!(
-                u64::from(l.partitions) + u64::from(l.global_instances)
-                    <= u64::from(c.max_partitions)
+                l.instances <= c.max_instances
+                    && u64::from(l.partitions) + u64::from(l.global_instances)
+                        <= u64::from(c.max_partitions)
                     && l.max_ops <= 3,
-                "PTLAS limits {l:?}: partitions and global instances at most {} together, and 3 \
-                 commands",
+                "PTLAS limits {l:?}: at most {} instances, {} partitions and global instances \
+                 together, and 3 commands",
+                c.max_instances,
                 c.max_partitions
             ),
             _ => {}
@@ -254,6 +257,9 @@ impl RtasOpDesc {
 /// ([`Self::dst_addresses`]) and a size ([`Self::dst_sizes`]). A PTLAS build reads
 /// [`Self::count`] [`PtlasCommand`](crate::rtas::PtlasCommand) records from [`Self::args`],
 /// builds into [`Self::dst_implicit`] and starts from [`Self::src`].
+///
+/// Each array of a cluster op has room for all the `max_args` records of the desc. A PTLAS
+/// build's [`Self::args`] needs room for its [`Self::count`] commands only.
 #[derive(Clone, Copy, Debug)]
 pub struct RtasIo {
     /// The argument records, at the stride
@@ -315,6 +321,8 @@ pub struct ClusterCaps {
     pub omm_in_clusters: bool,
     /// Partitions a PTLAS holds at most ([`PtlasLimits::partitions`]).
     pub max_partitions: u32,
+    /// Instances a PTLAS holds at most ([`PtlasLimits::instances`]).
+    pub max_instances: u32,
 }
 
 impl Device {
@@ -323,11 +331,7 @@ impl Device {
     /// `result_max` is the most one of its results takes.
     pub fn rtas_sizes(&self, d: &RtasOpDesc) -> RtasSizes {
         d.check(&self.caps().cluster);
-        #[cfg(not(target_vendor = "apple"))]
-        if let Some(sizes) = self.shared.native_rtas_sizes(d) {
-            return sizes;
-        }
-        clusters::sizes(&self.shared, d)
+        self.shared.rtas_sizes(d)
     }
 
     /// Bytes the CLAS of `clusters` clusters holding `tris` triangles and `verts` vertices in
@@ -357,6 +361,47 @@ impl Device {
     }
 }
 
+impl Shared {
+    fn rtas_sizes(&self, d: &RtasOpDesc) -> RtasSizes {
+        #[cfg(not(target_vendor = "apple"))]
+        if let Some(sizes) = self.native_rtas_sizes(d) {
+            return sizes;
+        }
+        clusters::sizes(self, d)
+    }
+
+    /// Panics unless what `d` reads and writes at `io` lies in live memory. The addresses inside
+    /// the records are not checked: a kernel may have written them.
+    fn locate_rtas(&self, d: &RtasOpDesc, io: &RtasIo) {
+        let sizes = self.rtas_sizes(d);
+        self.locate(io.count.address(), 4);
+        if sizes.scratch > 0 {
+            self.locate(io.scratch, sizes.scratch);
+        }
+        if d.op == RtasOp::Ptlas {
+            // Only the GPU knows how many commands there are.
+            self.locate(io.args, 1);
+            self.locate(io.dst_implicit, sizes.result_max);
+            if io.src.0 != 0 {
+                self.locate(io.src, sizes.result_max);
+            }
+            return;
+        }
+        let n = u64::from(d.max_args());
+        let (addresses, built) = (io.dst_addresses.address(), io.dst_sizes.address());
+        self.locate(io.args, u64::from(d.op.args_stride()) * n);
+        if d.mode == RtasMode::Implicit {
+            self.locate(io.dst_implicit, sizes.result_max);
+        }
+        if d.mode == RtasMode::Explicit || addresses.0 != 0 {
+            self.locate(addresses, 8 * n);
+        }
+        if d.mode == RtasMode::GetSizes || built.0 != 0 {
+            self.locate(built, 4 * n);
+        }
+    }
+}
+
 impl CommandList<'_> {
     /// Records `d` over the records and count kernels wrote at `io`, then makes the results
     /// visible to traces, builds and kernels. Order the argument writes before it with a
@@ -380,6 +425,7 @@ impl CommandList<'_> {
             d.op,
             io.dst_implicit.0
         );
+        self.clusters().0.locate_rtas(d, io);
         if cfg!(debug_assertions)
             && let RtasLimits::Ptlas(limits) = d.limits
         {

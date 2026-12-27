@@ -1,5 +1,5 @@
 //! The `mock` backend: no features supported, and ray reconstruction upscales color.
-#![cfg(all(vulkan, feature = "mock"))]
+#![cfg(all(not(target_vendor = "apple"), feature = "mock"))]
 
 mod harness;
 

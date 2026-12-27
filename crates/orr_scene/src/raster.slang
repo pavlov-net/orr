@@ -356,10 +356,6 @@ void coverage_mesh(
     }
 }
 
-// Share of reverse-Z depth a layer fragment may lie behind the opaque depth and still mark
-// its tile.
-static const float LAYER_DEPTH_SLACK = 1e-3;
-
 // Marks the pixel's layer tile where the fragment lies in front of the opaque depth, or
 // within the slack that keeps a layer resting on an opaque surface.
 [shader("pixel")]

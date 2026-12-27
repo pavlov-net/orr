@@ -238,6 +238,8 @@ impl Harness {
         let mut constants: ViewConstants = bytemuck::Zeroable::zeroed();
         constants.exposure = self.exposure.gpu();
         constants.exposure_slot = (self.frame % 2) as u32;
+        constants.exposure_newest = constants.exposure_slot;
+        constants.exposure_next = constants.exposure_slot ^ 1;
         constants.extent = self.extent;
         constants.frame_index = self.frame as u32;
         constants.delta_time = self.dt;
@@ -314,6 +316,7 @@ impl Harness {
                     sky: self.sky.gpu(),
                     frame: self.frame,
                     completed,
+                    delayed: false,
                     output,
                 },
             )

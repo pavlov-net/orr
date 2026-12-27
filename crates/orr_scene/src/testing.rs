@@ -1,5 +1,5 @@
-//! Headless testing: one device (validated when the environment enables the layer) and
-//! readback.
+//! Headless testing: one device, with the validation and diagnostics the environment asks for,
+//! and readback.
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -13,6 +13,7 @@ use orr_gpu::{
 
 use crate::residency::InFlight;
 pub use crate::shaders::cut::{CUT_EMPTY, CUT_FALLBACK, CUT_FELL_BACK, CUT_LOST, RT_CUT_BUILT};
+pub use crate::shaders::ptlas::REST_LOOKS;
 pub use crate::shaders::tables::{
     CHAIN_FADE_FRAMES, CHAIN_SEEN, COPY_FAR, MARK_STANDS, RT_FADING, RT_STEP_SHIFT, RT_STOOD_IN,
     RT_WRITTEN, RUN_CUT_SHIFT,
@@ -61,7 +62,7 @@ pub fn device() -> &'static Device {
                 copy: true,
                 present: true,
             },
-            ..DeviceDesc::default()
+            ..DeviceDesc::from_env().expect("device settings")
         };
         Device::new(&desc).expect("test device")
     })
@@ -159,6 +160,7 @@ pub fn assert_clean_on(d: &Device) {
 }
 
 /// Waits for `point` on [`device`].
+#[track_caller]
 pub fn wait(point: TimelinePoint) {
     wait_on(device(), point);
 }
@@ -169,6 +171,7 @@ pub fn patience(d: &Device) -> Duration {
 }
 
 /// [`wait`] on device `d`.
+#[track_caller]
 pub fn wait_on(d: &Device, point: TimelinePoint) {
     let render = d.queue(QueueKind::Render).unwrap();
     render

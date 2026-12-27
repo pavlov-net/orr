@@ -432,7 +432,8 @@ pub struct ExposureTelemetry {
     /// The histogram's mean scene EV100; `None` when nothing was metered (manual exposure,
     /// or a black frame, which holds the exposure).
     pub metered_ev100: Option<f32>,
-    /// The pre-exposure the view's next render is lit with.
+    /// The pre-exposure the view's next render is lit with, or the one after it where exposure is
+    /// [delayed](crate::ExposurePass::delayed).
     pub pre_exposure: f32,
     /// The white point the view is balanced from, CIE 1931 xy; D65 without auto white
     /// balance.

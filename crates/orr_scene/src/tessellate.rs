@@ -3,7 +3,6 @@
 //! frame, before the producer builds.
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use orr_gpu::{
     Allocation, ClusterLimits, ClusterVertexFormat, CommandList, Device, DispatchArgs, GpuAddress,
@@ -12,11 +11,14 @@ use orr_gpu::{
 
 use crate::memory::UploadWindow;
 use crate::pipelines::{PipelineId, Pipelines};
-use crate::producer::{Op, curve};
+use crate::producer::Op;
 use crate::shaders::patterns::{self as patterns_kernel, TemplatesRoot};
 use crate::shaders::subd_patches::{self as subd_kernel, SubdRoot};
 use crate::shaders::tessellate::{self as tessellate_kernel, TessRoot};
-use crate::shaders::tessellation::{TESS_BATCH_BYTES, TESS_COUNTERS};
+use crate::shaders::tessellation::{
+    TESS_ARGS, TESS_ARGS_DICE, TESS_ARGS_PATCHES, TESS_ARGS_SPLIT, TESS_ARGS_WELD,
+    TESS_BATCH_BYTES, TESS_COUNTERS, TESS_CUTS, TESS_SPLITS,
+};
 use crate::shaders::types::{
     PatchItem, PatternGpu, PatternTable, SubdCopyGpu, TessGpu, TessStateGpu,
 };
@@ -24,23 +26,15 @@ use crate::subd::CageShape;
 use crate::{Result, SceneRoot, SeenView, TopologyGpu};
 
 pub(crate) use crate::pattern::PATTERNS;
-pub use crate::pattern::{BARY_ONE, Pattern, factor_pattern};
+pub use crate::pattern::{BARY_ONE, MAX_VERTICES, Pattern, factor_pattern};
 
 /// `patterns.bin`: the build script's pattern table.
 static TABLE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/patterns.bin"));
 
-/// `tessellate.slang` split passes.
-const SPLITS: u32 = 3;
-/// `tessellation.slang` `TESS_ARGS`.
-const ARGS: u64 = 12;
-const ARGS_PATCHES: u64 = 0;
-const ARGS_SPLIT: u64 = 3;
-const ARGS_DICE: u64 = 6;
-const ARGS_WELD: u64 = 9;
-
-/// The fixed-point edge factors packed in `GeneratedClusterGpu::factors`.
-pub fn unpack_factors(packed: [u32; 2]) -> [u32; 3] {
-    [packed[0] & 0xffff, packed[0] >> 16, packed[1]]
+/// The fixed-point factors packed in `GeneratedClusterGpu::factors`, of the edges and inside.
+pub fn unpack_factors(packed: [u32; 2]) -> [u32; 4] {
+    let [a, b] = packed;
+    [a & 0xffff, a >> 16, b & 0xffff, b >> 16]
 }
 
 fn word(at: usize) -> u32 {
@@ -70,8 +64,7 @@ fn largest() -> (u32, u32) {
 /// device has cluster acceleration structures, one CLAS template per pattern and opacity,
 /// built on first use.
 pub(crate) struct Patterns {
-    /// Table, topologies, the `PatternTable` record and, with cluster acceleration
-    /// structures, template positions, written once.
+    /// Table, topologies and the `PatternTable` record, written once.
     _memory: Allocation<u8>,
     table: GpuPtr<PatternTable>,
     pub(crate) topologies: GpuPtr<TopologyGpu>,
@@ -79,15 +72,21 @@ pub(crate) struct Patterns {
     /// without cluster acceleration structures.
     pub(crate) templates: GpuPtr<u64>,
     _templates: Option<Allocation<u64>>,
-    /// Template positions; null without cluster acceleration structures.
-    curve: GpuPtr<[f32; 3]>,
     /// The template build; none without cluster acceleration structures.
     desc: Option<RtasOpDesc>,
-    /// Its records and result block, made at the first build.
-    build: Mutex<Option<(Allocation<u8>, Op)>>,
-    built: AtomicBool,
+    build: Mutex<Option<TemplateBuild>>,
     pub(crate) max_vertices: u32,
     pub(crate) max_triangles: u32,
+}
+
+/// The template build in a command list.
+struct TemplateBuild {
+    /// Its records and the positions they name.
+    _records: Allocation<u8>,
+    /// Its result block.
+    _op: Op,
+    /// Whether that list was submitted: one that is dropped builds nothing.
+    submitted: bool,
 }
 
 impl Patterns {
@@ -97,15 +96,9 @@ impl Patterns {
         let table_at = 0u64;
         let topologies_at = (TABLE.len() as u64).next_multiple_of(16);
         let record_at = topologies_at + n * size_of::<TopologyGpu>() as u64;
-        let curve_at = (record_at + size_of::<PatternTable>() as u64).next_multiple_of(16);
+        let len = record_at + size_of::<PatternTable>() as u64;
         let caps = device.caps().cluster;
         let traced = caps.max_tris > 0 && caps.max_partitions > 0;
-        let curve_len = if traced {
-            12 * u64::from(max_vertices)
-        } else {
-            0
-        };
-        let len = curve_at + curve_len;
         let mut memory =
             device.gpu_malloc::<u8>(MemoryKind::Upload, len, "tessellation patterns")?;
         let base = memory.gpu();
@@ -140,11 +133,6 @@ impl Patterns {
             bytes[topologies_at as usize..][..t.len()].copy_from_slice(t);
             let r = bytemuck::bytes_of(&record);
             bytes[record_at as usize..][..r.len()].copy_from_slice(r);
-            if traced {
-                let c = curve(max_vertices as usize);
-                let c = bytemuck::cast_slice(&c);
-                bytes[curve_at as usize..][..c.len()].copy_from_slice(c);
-            }
         }
         let desc = traced.then(|| {
             let total_tris: u32 = heads().map(|h| h[3]).sum();
@@ -167,21 +155,14 @@ impl Patterns {
             }
         });
         let table = at(record_at).cast();
-        let curve = if traced {
-            at(curve_at).cast()
-        } else {
-            GpuPtr::NULL
-        };
         Ok(Self {
             _memory: memory,
             table,
             topologies: at(topologies_at).cast(),
             templates: templates.as_ref().map_or(GpuPtr::NULL, Allocation::gpu),
             _templates: templates,
-            curve,
             desc,
             build: Mutex::new(None),
-            built: AtomicBool::new(false),
             max_vertices,
             max_triangles,
         })
@@ -190,12 +171,27 @@ impl Patterns {
     /// Scratch bytes the template build takes.
     pub(crate) fn scratch(&self, device: &Device) -> u64 {
         match self.desc {
-            Some(d) if !self.built.load(Ordering::Relaxed) => device.rtas_sizes(&d).scratch,
+            Some(d) if !self.built() => device.rtas_sizes(&d).scratch,
             _ => 0,
         }
     }
 
-    /// Records the template builds once.
+    fn built(&self) -> bool {
+        self.build
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|b| b.submitted)
+    }
+
+    /// The list that carried the template build, if one was recorded, was submitted.
+    pub(crate) fn submitted(&self) {
+        if let Some(build) = &mut *self.build.lock().unwrap() {
+            build.submitted = true;
+        }
+    }
+
+    /// Records the template build, until a list that carries it is submitted.
     fn record_templates(
         &self,
         device: &Device,
@@ -205,7 +201,7 @@ impl Patterns {
         k: &TessKernels,
         scratch: GpuAddress,
     ) -> Result<()> {
-        if self.built.swap(true, Ordering::Relaxed) {
+        if self.built() {
             return Ok(());
         }
         let Some(desc) = self.desc else {
@@ -213,12 +209,15 @@ impl Patterns {
         };
         let n = 2 * PATTERNS as u64;
         let stride = u64::from(device.rtas_args_stride(RtasOp::BuildTemplates));
+        // The records, their count and the positions they name.
+        let count_at = stride * n;
+        let positions_at = count_at + 16;
         let records = device.gpu_malloc::<u8>(
             MemoryKind::DeviceLocal,
-            stride * n + 16,
+            positions_at + (size_of::<[f32; 3]>() * vertex_count()) as u64,
             "tessellation template records",
         )?;
-        let count = records.gpu().offset(stride * n).cast::<u32>();
+        let count = records.gpu().offset(count_at).cast::<u32>();
         let op = Op::new(
             device,
             desc,
@@ -232,7 +231,7 @@ impl Patterns {
             &TemplatesRoot {
                 patterns: self.table,
                 records: records.gpu(),
-                curve: self.curve.cast(),
+                positions: records.gpu().offset(positions_at).cast(),
                 count,
             },
         )?;
@@ -241,7 +240,11 @@ impl Patterns {
         list.barrier(Stages::COMPUTE, Stages::AS_BUILD, Hazards::empty());
         op.record(list, scratch);
         list.barrier(Stages::AS_BUILD, Stages::ALL, Hazards::ACCEL_STRUCT);
-        *self.build.lock().unwrap() = Some((records, op));
+        *self.build.lock().unwrap() = Some(TemplateBuild {
+            _records: records,
+            _op: op,
+            submitted: false,
+        });
         Ok(())
     }
 }
@@ -297,7 +300,7 @@ impl Layout {
             weld: take(4 * u64::from(weld_slots)),
             weld_owner: take(8 * u64::from(weld_slots)),
             counters: take(4 * u64::from(TESS_COUNTERS)),
-            args: take(4 * ARGS),
+            args: take(4 * u64::from(TESS_ARGS)),
             queue_capacity,
             dice_capacity,
             weld_slots,
@@ -438,7 +441,9 @@ pub(crate) fn record(
             })
             .collect()
     };
-    let grid = |j: &Job, offset: u64| -> GpuPtr<DispatchArgs> { j.tess.args.offset(offset).cast() };
+    let grid = |j: &Job, first: u32| -> GpuPtr<DispatchArgs> {
+        j.tess.args.offset(u64::from(first)).cast()
+    };
     let to_compute = |list: &mut CommandList<'_>| {
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
     };
@@ -446,31 +451,32 @@ pub(crate) fn record(
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::DRAW_ARGUMENTS);
     };
     record_subd(device, window, list, p, k, jobs)?;
-    let base = roots(0)?;
-    for &r in &base {
-        list.dispatch(p.get(k.begin), r, [1, 1, 1]);
-    }
-    to_indirect(list);
-    for (j, &r) in jobs.iter().zip(&base) {
-        list.dispatch_indirect(p.get(k.patches), r, grid(j, ARGS_PATCHES));
-    }
-    to_compute(list);
-    for level in 0..=SPLITS {
-        let rs = roots(level)?;
-        for &r in &rs {
-            list.dispatch(p.get(k.args), r, [1, 1, 1]);
+    let levels = (0..TESS_SPLITS.max(TESS_CUTS))
+        .map(roots)
+        .collect::<Result<Vec<_>>>()?;
+    let base = &levels[0];
+    for cut in &levels[..TESS_CUTS as usize] {
+        for &r in cut {
+            list.dispatch(p.get(k.begin), r, [1, 1, 1]);
         }
         to_indirect(list);
-        if level == SPLITS {
-            break;
+        for (j, &r) in jobs.iter().zip(base) {
+            list.dispatch_indirect(p.get(k.patches), r, grid(j, TESS_ARGS_PATCHES));
         }
-        for (j, &r) in jobs.iter().zip(&rs) {
-            list.dispatch_indirect(p.get(k.split), r, grid(j, ARGS_SPLIT));
+        for (i, level) in (0..TESS_SPLITS).zip(&levels) {
+            to_indirect(list);
+            for (j, &r) in jobs.iter().zip(level) {
+                list.dispatch_indirect(p.get(k.split), r, grid(j, TESS_ARGS_SPLIT + 3 * i));
+            }
         }
         to_compute(list);
     }
-    for (j, &r) in jobs.iter().zip(&base) {
-        list.dispatch_indirect(p.get(k.dice), r, grid(j, ARGS_DICE));
+    for &r in base {
+        list.dispatch(p.get(k.args), r, [1, 1, 1]);
+    }
+    to_indirect(list);
+    for (j, &r) in jobs.iter().zip(base) {
+        list.dispatch_indirect(p.get(k.dice), r, grid(j, TESS_ARGS_DICE));
         list.dispatch(
             p.get(k.weld_clear),
             r,
@@ -478,19 +484,19 @@ pub(crate) fn record(
         );
     }
     to_compute(list);
-    for &r in &base {
+    for &r in base {
         list.dispatch(p.get(k.weld_args), r, [1, 1, 1]);
     }
     to_indirect(list);
-    for (j, &r) in jobs.iter().zip(&base) {
-        list.dispatch_indirect(p.get(k.weld), r, grid(j, ARGS_WELD));
+    for (j, &r) in jobs.iter().zip(base) {
+        list.dispatch_indirect(p.get(k.weld), r, grid(j, TESS_ARGS_WELD));
     }
     to_compute(list);
-    for (j, &r) in jobs.iter().zip(&base) {
-        list.dispatch_indirect(p.get(k.weld_apply), r, grid(j, ARGS_WELD));
+    for (j, &r) in jobs.iter().zip(base) {
+        list.dispatch_indirect(p.get(k.weld_apply), r, grid(j, TESS_ARGS_WELD));
     }
     to_compute(list);
-    for &r in &base {
+    for &r in base {
         list.dispatch(p.get(k.finish), r, [1, 1, 1]);
     }
     list.end_pass();
@@ -569,7 +575,8 @@ pub struct TessellationStats {
     pub unseen_edges: u32,
     /// Vertices on patch edges that took another's displaced position.
     pub welded: u32,
-    /// The lowest rate scale of any entry: 1 at the full rate, lower near capacity.
+    /// The lowest rate scale of any entry: 1 at the full rate, lower near capacity, and 0 for one
+    /// whose patches were drawn whole for a frame, as nothing they were cut into fit.
     pub lowest_rate_scale: f32,
 }
 

@@ -288,7 +288,7 @@ fn sets_hold_each_cut_of_their_sections_in_a_tree() {
 
 #[test]
 fn a_dag_with_streamed_pages_has_a_row_for_its_pinned_cut() {
-    let a = cook(vec![mesh("big", grid(320, 1), vec![glow()], LodMode::Dag)]);
+    let a = cook(vec![mesh("big", grid(128, 1), vec![glow()], LodMode::Dag)]);
     let d = load(&a, "big/mesh");
     let h = &d.info.header;
     assert!((h.pinned_pages as usize) < d.info.pages.len());

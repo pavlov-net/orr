@@ -3,6 +3,7 @@
 /// raster and hit resolution share.
 module producer;
 
+import orr_pack.splats;
 import orr_shaders.abi;
 import orr_shaders.math;
 import orr_shaders.packing;
@@ -59,6 +60,7 @@ public struct ProducerBatch
     float2* uv1;          ///< uv set 1; null but on a subdivision copy that carries it
     uint2* colors;        ///< the vertex color stream, 4x f16 (`producer_color_word`); null where it reads 1
     uint* vertex_user;    ///< null unless `ProducerDesc::vertex_user`
+    uint4* displaced_words; ///< per vertex, what its displacement left for its hits; null unless `ProducerDesc::displaced_words`
     uint* cluster_count;            ///< clusters emitted, counting past `max_clusters`
     uint* vertex_count;             ///< vertices emitted, counting past `max_vertices`
     TopologyGpu* topologies;        ///< the entry's topologies
@@ -74,6 +76,12 @@ public struct ProducerBatch
     uint max_segments;              ///< the most segments the batch holds
     uint max_direct_clusters; ///< of `max_clusters`, the most `emit_direct_cluster` takes
     uint points;          ///< 1: a point entry, each of whose vertices is a point (`load_point`)
+    SplatGpu* splats;     ///< the field of a splat entry, which has nothing else of the above; null for others
+    uint* harmonics;      ///< `harmonic_words` words per splat
+    uint harmonic_words;  ///< 0 for a field without spherical harmonics past degree 0
+    uint splat_linear;    ///< 1: the field's colors are linear, else sRGB
+    float splat_nits;     ///< what the field's white emits
+    uint _pad;            ///< zero
 }
 
 /// How an entry's strands trace, `ProducerGpu.strands`.
@@ -121,8 +129,12 @@ public struct ProducerStateGpu
 /// What the GPU keeps of a tessellated entry from frame to frame, and its last figures.
 public struct TessStateGpu
 {
-    float rate_scale;     ///< edge factors' scale; steps down near capacity
-    float usage;          ///< last frame's largest share of cluster or vertex capacity asked for
+    float rate_scale;     ///< edge factors' scale, below 1 where the entry's capacity asks for it; 0 while its patches are drawn whole
+    float before;         ///< that of the frame before, or this frame's first where that had none
+    float usage;          ///< the largest share its cut patches asked for last frame of the capacity they leave uncut
+    float need;           ///< the most `usage` over the square of the scale since `held` was 0
+    float need_before;    ///< and in the frames counted before those
+    uint held;            ///< frames `need` covers
     uint patches;         ///< patch triangles emitted
     uint subpatches;      ///< diced
     uint batched;         ///< patch triangles whose edges all took at most BATCH_DICE segments, diced whole in batches
@@ -176,10 +188,10 @@ public uint3 producer_attributes(float3 normal, float2 uv)
     return uint3(oct_encode_snorm16(normal), asuint(uv));
 }
 
-/// The unit normal of attribute words `attrs`.
-public float3 producer_normal(uint3 attrs)
+/// The unit normal of attribute words `attrs`, as `oct_encode_snorm16` packs it.
+public uint producer_packed_normal(uint3 attrs)
 {
-    return oct_decode_snorm16(attrs.x);
+    return attrs.x;
 }
 
 /// The uv of attribute words `attrs`.
@@ -197,20 +209,20 @@ public float2 producer_uv1(ProducerBatch b, uint v, float2 uv)
 /// The word of a vertex with vertex color stream `color`, for `ProducerBatch.colors`.
 public uint2 producer_color_word(float4 color)
 {
-    return uint2(pack_half2x16(color.xy), pack_half2x16(color.zw));
-}
-
-/// The vertex color stream of color word `word`, the inverse of `producer_color_word`.
-float4 producer_color(uint2 word)
-{
-    return float4(unpack_half2x16(word.x), unpack_half2x16(word.y));
+    return pack_half4x16(color);
 }
 
 /// The vertex color stream of vertex `v`: 1 where the batch has none, or where no material or
 /// linked surface may read one (MAY2_VERTEX_COLORS).
 public float4 producer_vertex_color(ProducerBatch b, uint v)
 {
-    return may2(MAY2_VERTEX_COLORS) && b.colors != nullptr ? producer_color(b.colors[v]) : float4(1.0);
+    return unpack_half4x16(producer_packed_color(b, v));
+}
+
+/// `producer_vertex_color`, as `producer_color_word` packs it.
+public uint2 producer_packed_color(ProducerBatch b, uint v)
+{
+    return may2(MAY2_VERTEX_COLORS) && b.colors != nullptr ? b.colors[v] : HALF4_ONE;
 }
 
 uint emit(ProducerBatch b, ProducerClusterGpu c)

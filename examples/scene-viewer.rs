@@ -8,26 +8,27 @@
 //! the platform has it. `--reference` renders the accumulation reference instead, through the same
 //! lens, and averages its frames in a scene-referred hook.
 //!
-//! `scene-viewer SCENE [--asset NAME] [--camera NAME] [--hull] [--width W] [--fog DENSITY,FALLOFF]
-//! [--no-reconstruction] [--reference] [--photons N] [--ev100 EV] [--speed M/S] [--frames N]
-//! [--headless] [--out file.png] [--shots FILE]`: `.usd`, `.usda`, `.usdc` and `.usdz` files cook
-//! as USD, `.gltf` and `.glb` as glTF, and an `.orr` file is a pack, of which `--asset` names the
-//! scene to view where it holds several. The camera is the scene's camera `NAME`, by its name or
-//! the end of its USD prim path, or its only one; a scene with no camera is seen from one that
-//! frames what it places. `--hull` cooks a stage's Catmull-Clark meshes as their control faces. The
-//! image is `W` pixels wide, 1920 unless told otherwise, and as tall as the camera's aspect makes
-//! it, 16:9 where the camera leaves it to the output. `--fog` adds height fog whose extinction at
-//! the ground is `DENSITY` per meter, falling by e over `FALLOFF` m. `--no-reconstruction` shows
-//! real time's own frames, without ray reconstruction. `--photons` sets the reference's caustic
-//! photons each frame, 0 leaving caustics to BSDF rays. `--ev100` fixes the exposure, which is
-//! automatic without it. Headless runs render [`HEADLESS_FRAMES`] frames, or [`REFERENCE_FRAMES`]
-//! with `--reference`, unless told otherwise, and write the last as a PNG; a windowed run needs
-//! `--frames` to write one, panel included. `--shots` renders several images headless from one
-//! cook: each line of `FILE` is `OUT [--sun ELEVATION,AZIMUTH] [--fog DENSITY,FALLOFF]`, which
-//! turns the first sun to the light at `ELEVATION` and `AZIMUTH` degrees (the azimuth from -Z
-//! toward +X), or keeps the scene's, and sets the height fog, or `--fog`'s, then renders the frames
-//! afresh and writes the last to `OUT`, a path from `FILE`'s folder. The log gives the time per
-//! frame once exposure has settled.
+//! `scene-viewer SCENE [--asset NAME] [--camera NAME] [--subdivision HOW] [--width W] [--fog
+//! DENSITY,FALLOFF] [--no-reconstruction] [--reference] [--photons N] [--ev100 EV] [--speed M/S]
+//! [--frames N] [--headless] [--out file.png] [--shots FILE]`: `.usd`, `.usda`, `.usdc` and `.usdz`
+//! files cook as USD, `.gltf` and `.glb` as glTF, and an `.orr` file is a pack, of which `--asset`
+//! names the scene to view where it holds several. The camera is the scene's camera `NAME`, by its
+//! name or the end of its USD prim path, or its only one; a scene with no camera is seen from one
+//! that frames what it places. `--subdivision` cooks a stage's Catmull-Clark meshes as a `cage`,
+//! unless told otherwise, as `refined` triangles on the same surface, or as their `hull`, the
+//! control faces. The image is `W` pixels wide, 1920 unless told otherwise, and as tall as the
+//! camera's aspect makes it, 16:9 where the camera leaves it to the output. `--fog` adds height fog
+//! whose extinction at the ground is `DENSITY` per meter, falling by e over `FALLOFF` m.
+//! `--no-reconstruction` shows real time's own frames, without ray reconstruction. `--photons` sets
+//! the reference's caustic photons each frame, 0 leaving caustics to BSDF rays. `--ev100` fixes the
+//! exposure, which is automatic without it. Headless runs render [`HEADLESS_FRAMES`] frames, or
+//! [`REFERENCE_FRAMES`] with `--reference`, unless told otherwise, and write the last as a PNG; a
+//! windowed run needs `--frames` to write one, panel included. `--shots` renders several images
+//! headless from one cook: each line of `FILE` is `OUT [--sun ELEVATION,AZIMUTH] [--fog
+//! DENSITY,FALLOFF]`, which turns the first sun to the light at `ELEVATION` and `AZIMUTH` degrees
+//! (the azimuth from -Z toward +X), or keeps the scene's, and sets the height fog, or `--fog`'s,
+//! then renders the frames afresh and writes the last to `OUT`, a path from `FILE`'s folder. The
+//! log gives the time per frame once exposure has settled.
 //!
 //! In a windowed run WASD moves, Q and E sink and rise, shift moves faster and dragging with the
 //! right mouse button looks around, at [`WALK_SPEED`] until `--speed` or the panel says otherwise.
@@ -60,11 +61,12 @@ use orr::output::{
 use orr::pack::instance::{self, InstancePageInfo};
 use orr::pack::layout::{CameraFrame, CameraSource, LayoutInfo};
 use orr::pack::model::ModelInfo;
-use orr::pack::{Aabb, Archive, AssetId, Class, Entry, Target, names};
+use orr::pack::splats::SplatsHeader;
+use orr::pack::{Aabb, Archive, AssetId, Class, Target, names};
 use orr::scene::{
     DepthOfField, DirectionalLight, Focus, FrameStats, GroomDesc, GroupKind, GroupWriter,
     InstanceFlags, Layout, Lens, Light, LightId, PackSource, PartitionRef, ProducerId, Projection,
-    RendererDesc, SceneDesc, SubdDesc, TextureFilter, TransformGroupDesc,
+    RendererDesc, SceneDesc, SubdDesc, TextureFilter, TransformGroupDesc, tessellation,
 };
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_atmosphere::{
@@ -78,8 +80,8 @@ use orr_examples::perf::Perf;
 use orr_examples::scene::{FOV_Y, angles, direction, sun};
 use orr_examples::window::Window;
 use orr_examples::{
-    Options, assert_clean, device, enable_reconstruction, entry_head, fixed_time, mount_at,
-    read_blob,
+    Options, assert_clean, device, enable_reconstruction, entries, entry_head, fixed_time,
+    mount_at, read_blob,
 };
 
 const HEADLESS_FRAMES: u64 = 240;
@@ -105,8 +107,6 @@ const MAX_COC: f32 = 0.04;
 /// The clusters the tessellator may dice a stage's subdivision cages into for each 1920 by 960
 /// pixels of output; the dicing rate follows the output's pixels.
 const CAGE_CLUSTERS: u32 = 16_384;
-/// The most vertices of a diced cluster.
-const CLUSTER_VERTICES: u32 = 78;
 /// Height fog's albedo and droplets, under `--fog`'s density and falloff or the panel's.
 const FOG: HeightFog = HeightFog {
     density: 0.003,
@@ -298,6 +298,7 @@ fn main() {
                 rt_range: f32::INFINITY,
                 animation_range: 0.0,
                 user_tag: 0,
+                splat_nits: 200.0,
             })
             .expect("partition");
         let ids = w.partition_lights(id).expect("the partition's lights");
@@ -360,7 +361,7 @@ fn main() {
                     model,
                     transform: (group, 0),
                     max_clusters: cage_clusters,
-                    max_vertices: cage_clusters * CLUSTER_VERTICES,
+                    max_vertices: cage_clusters * tessellation::MAX_VERTICES,
                     ..SubdDesc::default()
                 }),
             )
@@ -673,21 +674,26 @@ impl Pack {
     /// The pack at `path`, or the one the scene at `path` cooks to.
     fn of(path: &Path, options: &Options) -> Self {
         let name = options.value("--asset");
-        let hull = options.has("--hull");
+        let subdivision = options.value("--subdivision").map(|how| match how {
+            "cage" => Subdivision::Cage,
+            "refined" => Subdivision::Refined,
+            "hull" => Subdivision::Hull,
+            _ => panic!("--subdivision takes cage, refined or hull, not {how}"),
+        });
         let is_pack = path
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("orr"));
         let (source, archive, asset) = if is_pack {
             assert!(
-                !hull,
-                "--hull applies to a stage as it cooks, not to a pack"
+                subdivision.is_none(),
+                "--subdivision applies to a stage as it cooks, not to a pack"
             );
             let archive = Archive::open(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
             let asset = pick_scene(&archive, name);
             (PackSource::File(path.to_owned()), archive, asset)
         } else {
             assert!(name.is_none(), "--asset names a scene of a pack");
-            let bytes = cook(path, hull);
+            let bytes = cook(path, subdivision);
             let archive = Archive::from_memory(Arc::clone(&bytes)).expect("the cooked pack");
             (PackSource::Memory(bytes), archive, ASSET.into())
         };
@@ -708,12 +714,6 @@ impl Pack {
     }
 }
 
-/// The entries of `class`.
-fn entries(archive: &Archive, class: Class) -> impl Iterator<Item = &Entry> {
-    let of_class = move |e: &&Entry| e.class == class as u16;
-    archive.entries().iter().filter(of_class)
-}
-
 /// The scene `name` of a pack, or its only one.
 fn pick_scene(archive: &Archive, name: Option<&str>) -> String {
     let scenes: Vec<&str> = entries(archive, Class::Layout)
@@ -728,9 +728,9 @@ fn pick_scene(archive: &Archive, name: Option<&str>) -> String {
 }
 
 /// Cooks the scene at `path` into a pack in memory, logging what the cook warned of. A stage's
-/// Catmull-Clark meshes cook as cages unless `hull`, or unless a model the viewer doesn't place
-/// holds one; they then cook as polygons.
-fn cook(path: &Path, hull: bool) -> Arc<[u8]> {
+/// Catmull-Clark meshes cook by `subdivision`, or else as cages, unless a model the viewer doesn't
+/// place holds one; they then cook as triangles on the same surface.
+fn cook(path: &Path, subdivision: Option<Subdivision>) -> Arc<[u8]> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -776,25 +776,25 @@ fn cook(path: &Path, hull: bool) -> Arc<[u8]> {
             },
         })
         .unwrap_or_else(|e| {
-            let hint = if subdivision == Subdivision::Cage {
-                "; --hull cooks Catmull-Clark meshes as polygons"
-            } else {
-                ""
+            let hint = match subdivision {
+                Subdivision::Cage => "; --subdivision refined or hull cooks its cages as triangles",
+                Subdivision::Refined => "; --subdivision hull cooks its cages' control faces",
+                Subdivision::Hull => "",
             };
             panic!("cooking {}: {e}{hint}", path.display())
         })
     };
     let (pack, warnings) = if !usd {
-        if hull {
-            log::warn!("--hull applies to USD stages only");
+        if subdivision.is_some() {
+            log::warn!("--subdivision applies to USD stages only");
         }
         let source = Source::Gltf {
             path: path.to_owned(),
             settings: GltfSettings::default(),
         };
         cook_source(source).unwrap_or_else(|e| panic!("cooking {}: {e}", path.display()))
-    } else if hull {
-        cook_usd(Subdivision::Hull)
+    } else if let Some(subdivision) = subdivision {
+        cook_usd(subdivision)
     } else {
         let cooked = cook_usd(Subdivision::Cage);
         let archive = Archive::from_memory(Arc::clone(&cooked.0)).expect("the cooked pack");
@@ -802,9 +802,9 @@ fn cook(path: &Path, hull: bool) -> Arc<[u8]> {
             Some(other) => {
                 log::warn!(
                     "{other}: the viewer places only the stage's own cage, so its Catmull-Clark \
-                     meshes cook as polygons"
+                     meshes cook as triangles"
                 );
-                cook_usd(Subdivision::Hull)
+                cook_usd(Subdivision::Refined)
             }
             None => cooked,
         }
@@ -891,6 +891,20 @@ fn framing_camera(archive: &Archive, asset: &str) -> CameraSource {
             bounds.union(&b);
         }
     }
+    let mut corners = |b: Aabb, to_scene: &dyn Fn(Vec3) -> Vec3| {
+        let (lo, hi) = (Vec3::from(b.min), Vec3::from(b.max));
+        for c in 0..8 {
+            let p = Vec3::select(BVec3::new(c & 1 != 0, c & 2 != 0, c & 4 != 0), hi, lo);
+            bounds.extend(to_scene(p).to_array());
+        }
+    };
+    for s in layout.partitions.iter().flat_map(|p| &p.splats) {
+        let head = entry_head(archive, s.field).expect("a placed splat field");
+        let header = SplatsHeader::parse(&head).expect("a splat field");
+        if header.count > 0 {
+            corners(header.bounds, &|p| s.position.as_vec3() + s.linear * p);
+        }
+    }
     let sources: HashSet<AssetId> = layout
         .partitions
         .iter()
@@ -904,19 +918,16 @@ fn framing_camera(archive: &Archive, asset: &str) -> CameraSource {
         }
         let records = read_blob(archive, e, 1);
         let (cell, records) = instance::decode(&page, &records).expect("an instance page");
-        let models: Vec<(Vec3, Vec3)> = info
+        let models: Vec<Aabb> = info
             .prototypes
             .iter()
             .map(|p| model_bounds(p.model).expect("a placed model"))
-            .map(|b| (Vec3::from(b.min), Vec3::from(b.max)))
             .collect();
         let origin = IVec3::from(cell).as_vec3() * (info.header.cell_log2 as f32).exp2();
         for (prototype, placed) in records {
-            let (lo, hi) = models[usize::from(prototype)];
-            for c in 0..8 {
-                let p = Vec3::select(BVec3::new(c & 1 != 0, c & 2 != 0, c & 4 != 0), hi, lo);
-                bounds.extend((origin + placed.transform_point3(p)).to_array());
-            }
+            corners(models[usize::from(prototype)], &|p| {
+                origin + placed.transform_point3(p)
+            });
         }
     }
     assert!(

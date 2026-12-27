@@ -7,7 +7,7 @@
 //! cuts it, and corners of the box inside it, and never those of a fan alone.
 
 use orr_math::DVec3;
-use robust::orient2d;
+use robust::{Coord, orient2d};
 use rustc_hash::FxHashMap;
 
 use crate::collision::hull::{Hull, flat};
@@ -98,10 +98,9 @@ pub(super) fn by_volume(added: f64) -> f64 {
     }
 }
 
-/// Which way `a`, `b`, `c` turn seen down `axis`: above 0 counter-clockwise. For a `c` on their
-/// line, the way they turn with a point next to it, toward `inward`.
-fn turn(axis: usize, [a, b, c]: [DVec3; 3], inward: DVec3) -> f64 {
-    let ([a, b, c], inward) = ([a, b, c].map(|p| flat(p, axis)), flat(inward, axis));
+/// Which way `a`, `b`, `c` turn: above 0 counter-clockwise. For a `c` on their line, the way they
+/// turn with a point next to it, toward `inward`.
+fn turn(a: Coord<f64>, b: Coord<f64>, c: Coord<f64>, inward: Coord<f64>) -> f64 {
     match orient2d(a, b, c) {
         0.0 if a.y != b.y => (a.y - b.y) * inward.x,
         0.0 => (b.x - a.x) * inward.y,
@@ -113,8 +112,16 @@ fn turn(axis: usize, [a, b, c]: [DVec3; 3], inward: DVec3) -> f64 {
 /// clockwise, and 0 where it doesn't hold it. A `p` on an edge counts as a point next to it,
 /// toward `inward`, does.
 pub(super) fn around(axis: usize, [a, b, c]: [DVec3; 3], p: DVec3, inward: DVec3) -> i32 {
-    let turns = [[a, b], [b, c], [c, a]].map(|[a, b]| turn(axis, [a, b, p], inward));
-    i32::from(turns.iter().all(|&t| t > 0.0)) - i32::from(turns.iter().all(|&t| t < 0.0))
+    let (a, b, c) = (flat(a, axis), flat(b, axis), flat(c, axis));
+    let (p, inward) = (flat(p, axis), flat(inward, axis));
+    let first = turn(a, b, p, inward);
+    let along = |t: f64| t != 0.0 && (t > 0.0) == (first > 0.0);
+    let holds = along(first) && along(turn(b, c, p, inward)) && along(turn(c, a, p, inward));
+    match first > 0.0 {
+        _ if !holds => 0,
+        true => 1,
+        false => -1,
+    }
 }
 
 impl Part {
@@ -217,7 +224,9 @@ impl Part {
             }
         }
         let halves: Vec<_> = cut.halves.into_iter().zip([true, false]).collect();
-        let halves = halves.into_par_iter();
+        // Waking a thread takes longer than a small half does.
+        let least = if self.points.len() < 256 { 2 } else { 1 };
+        let halves = halves.into_par_iter().with_min_len(least);
         let made = halves.map(|(half, upper)| half.closed(self, axis, upper).weighed());
         made.collect::<Vec<_>>().try_into().ok()
     }
@@ -271,6 +280,17 @@ impl Cut<'_> {
         let (axis, at) = (self.axis, self.at);
         let mut share = Vec::new();
         for polygon in polygons.iter() {
+            let along = polygon.iter().map(|&i| whole.points[i as usize][axis]);
+            let (low, high) = along.fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), p| {
+                (low.min(p), high.max(p))
+            });
+            if high < at || low > at {
+                let half = &mut self.halves[usize::from(low > at)];
+                share.clear();
+                share.extend(polygon.iter().map(|&i| half.at(whole, i)));
+                of(&mut half.part).push(&share);
+                continue;
+            }
             for (s, sign) in [(0, -1.0), (1, 1.0)] {
                 let depth = |i: u32| (whole.points[i as usize][axis] - at) * sign;
                 if polygon.iter().all(|&i| depth(i) <= 0.0) {

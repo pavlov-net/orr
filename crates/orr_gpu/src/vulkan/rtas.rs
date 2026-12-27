@@ -37,6 +37,8 @@ pub(super) fn cluster_caps(
         max_partitions: max_partitions.map_or(pt.max_partition_count, |max| {
             max.min(pt.max_partition_count)
         }),
+        // The extension limits partitions and the global one's instances alone.
+        max_instances: u32::MAX,
     }
 }
 
@@ -210,7 +212,8 @@ impl CommandList<'_> {
     /// [`Self::rtas_execute`] where the device has cluster acceleration structures of its own;
     /// returns whether it does.
     pub(crate) fn native_rtas_execute(&mut self, d: &RtasOpDesc, io: &RtasIo) -> bool {
-        let Some(native) = &self.queue().shared.native_clusters else {
+        let shared = &self.queue().shared;
+        let Some(native) = &shared.native_clusters else {
             return false;
         };
         if d.op == RtasOp::Ptlas {
@@ -224,7 +227,8 @@ impl CommandList<'_> {
                     src_infos_count: io.count.address().0,
                     ..Default::default()
                 };
-                // SAFETY: recording; every address is live device memory the caller owns.
+                // SAFETY: recording; every address is in live memory, and those the records hold
+                // are the caller's.
                 unsafe {
                     native
                         .ptlas
@@ -258,7 +262,8 @@ impl CommandList<'_> {
                     .dst_sizes_array(region(io.dst_sizes.address().0, 4))
                     .src_infos_array(region(io.args.0, stride))
                     .src_infos_count(io.count.address().0);
-                // SAFETY: recording; every address is live device memory the caller owns.
+                // SAFETY: recording; every address is in live memory, and those the records hold
+                // are the caller's.
                 unsafe {
                     native
                         .cluster

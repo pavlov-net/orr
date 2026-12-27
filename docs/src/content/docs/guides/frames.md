@@ -15,7 +15,7 @@ each step records directly into the frame's GPU command lists.
 2. f.scene(...) / materials()  Write transforms, lights, and material edits into mapped memory
    f.prepare_view(...)         Tell the scene each view's render resolution for LOD traversal
 3. f.update_scenes(...)        Apply writes on the GPU, traverse LODs, run scene compute (sky, skinning)
-4. f.render_view(...)          Rasterize visibility, path trace, denoise, expose, tonemap, draw UI
+4. f.render_view(...)          Trace camera rays, path trace, denoise, expose, tonemap, draw UI
 5. f.end()                     Record frame generation (if on), submit, and present
 ```
 

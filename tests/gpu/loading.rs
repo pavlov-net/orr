@@ -821,7 +821,7 @@ fn forced_staging_path() {
             copy: true,
             ..QueueRequest::default()
         },
-        ..DeviceDesc::default()
+        ..DeviceDesc::from_env().expect("device settings")
     })
     .unwrap();
     assert!(!d.caps().rebar && !d.caps().host_image_copy);
@@ -929,14 +929,13 @@ fn compute_queue_orders_by_timeline() {
     assert_clean();
 }
 
-/// GPU-written lists of 10,000 page copies, followed by entries that copy nothing, and 1,000
-/// sparse tile copies give the bytes and texels of the same copies recorded on the CPU, on
-/// the loading queue.
+/// GPU-written lists of 10,000 page copies, followed by entries that copy nothing, and a copy of
+/// every tile of a sparse texture, in no order, give the bytes and texels of the same copies
+/// recorded on the CPU, on the loading queue.
 #[test]
 fn indirect_copies_match_recorded_copies() {
     const PAGES: u32 = 10_000;
     const PAGE_BYTES: u32 = 2048;
-    const TILES: u32 = 1_000;
     const EMPTY: u32 = 16;
     let d = device();
     if !tests::gpu::require(
@@ -986,13 +985,13 @@ fn indirect_copies_match_recorded_copies() {
         .map(|(t, b)| bind_all(t, b, &slots))
         .collect();
     rng.shuffle(&mut tiles);
-    tiles.truncate(TILES as usize);
+    let tile_count = tiles.len() as u32;
     let tile_bytes = layout.tile_bytes;
     let staging = upload(
-        &rng.bytes((u64::from(TILES) * tile_bytes) as usize),
+        &rng.bytes((u64::from(tile_count) * tile_bytes) as usize),
         "tile staging",
     );
-    let mut slot_of: Vec<u32> = (0..TILES).collect();
+    let mut slot_of: Vec<u32> = (0..tile_count).collect();
     rng.shuffle(&mut slot_of);
     let tile_words: Vec<u32> = tiles
         .iter()
@@ -1031,7 +1030,7 @@ fn indirect_copies_match_recorded_copies() {
         )
         .unwrap();
     let tile_list = d
-        .gpu_malloc::<TextureCopy>(MemoryKind::DeviceLocal, u64::from(TILES), "tile list")
+        .gpu_malloc::<TextureCopy>(MemoryKind::DeviceLocal, u64::from(tile_count), "tile list")
         .unwrap();
     let root = upload(
         &[copy_lists::Root {
@@ -1045,7 +1044,7 @@ fn indirect_copies_match_recorded_copies() {
             pages: PAGES,
             page_entries: PAGES + EMPTY,
             page_bytes: PAGE_BYTES,
-            tile_count: TILES,
+            tile_count,
             tile_texels,
             tile_bytes: tile_bytes as u32,
             pad0: 0,
@@ -1065,7 +1064,7 @@ fn indirect_copies_match_recorded_copies() {
         root.gpu(),
         [(PAGES + EMPTY).div_ceil(64), 1, 1],
     );
-    list.dispatch(&tiles_kernel, root.gpu(), [TILES.div_ceil(64), 1, 1]);
+    list.dispatch(&tiles_kernel, root.gpu(), [tile_count.div_ceil(64), 1, 1]);
     list.barrier(Stages::COMPUTE, Stages::TRANSFER, Hazards::DRAW_ARGUMENTS);
     list.copy_indirect(page_list.gpu(), PAGES + EMPTY);
     list.copy_to_texture_indirect(&textures[1], tile_list.gpu(), &layers);

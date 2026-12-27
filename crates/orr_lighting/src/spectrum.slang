@@ -113,11 +113,28 @@ public float3 spectral_transfer(Wavelengths w, float3x4 weight)
     return t;
 }
 
-// OpenPBR's IOR at `nm` for IOR `ior` at 587.6 nm and Abbe number `abbe` over `scale`: the
-// Cauchy fit through both. `ior` unchanged where `scale` or `abbe` is not above 0.
-public float dispersed_ior(float ior, float scale, float abbe, float nm)
+// What Abbe number `abbe` over `scale` multiplies an IOR's distance from 1 by at `nm`, over that at
+// 587.6 nm: OpenPBR's Cauchy fit moves every IOR's by one factor. 1 where `scale` or `abbe` is not
+// above 0.
+public float dispersion_factor(float scale, float abbe, float nm)
 {
     if (!(scale > 0.0) || !(abbe > 0.0))
+        return 1.0;
+    // An IOR of 2 is a distance of 1.
+    return openpbr_dispersion_adjusted_ior(2.0, 20.0 * scale / abbe, nm) - 1.0;
+}
+
+// IOR `ior` at 587.6 nm where the wavelength's `dispersion_factor` is `factor`. One below 1
+// disperses as its reciprocal does.
+public float dispersed(float ior, float factor)
+{
+    if (factor == 1.0)
         return ior;
-    return openpbr_dispersion_adjusted_ior(ior, 20.0 * scale / abbe, nm);
+    return ior < 1.0 ? 1.0 / (1.0 + (1.0 / ior - 1.0) * factor) : 1.0 + (ior - 1.0) * factor;
+}
+
+// OpenPBR's IOR at `nm` for IOR `ior` at 587.6 nm and Abbe number `abbe` over `scale`.
+public float dispersed_ior(float ior, float scale, float abbe, float nm)
+{
+    return dispersed(ior, dispersion_factor(scale, abbe, nm));
 }

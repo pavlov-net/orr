@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::mem::DropGuard;
 use std::num::NonZero;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::Instant;
 use std::{env, fs, thread};
 
@@ -10,47 +10,45 @@ use jobserver::{Acquired, Client};
 use serde::{Deserialize, Serialize};
 
 use super::code::{self, Sessions, Unit};
-use super::codegen::{self, Kernel, Owner, Shared, SharedType, Vis};
+use super::codegen::{self, Kernel, Owner, Shared, SharedType, Vis, const_value};
 use super::interfaces::{Closures, Interfaces, Kept, Sources, part};
 use super::layout::{Plan, Planner};
-use super::link::{self, KernelPoints, Link, LinkModule, LinkPoint, LinkPoints};
+use super::link::{self, Declared, KernelPoints, Link, LinkModule, LinkPoints, Linker};
 use super::lint::{self, Lint, LintError};
 use super::model::{HostConst, Model, StructDef, Ty};
-use super::paths::{portable, real};
-use super::roots::{self, Mounts, Root, Target};
+use super::paths::{in_package, portable, real};
+use super::roots::{self, Mounts, Root, Source, Target};
 use super::slang::{GlobalSession, Library};
 use super::vfs::Resolved;
 use super::{Error, SLANG_VERSION, SLANGC_OPTIONS, metal};
-use crate::{Code, DebugInfo, KernelError, ShaderModule, Variant};
+use crate::{Code, DebugInfo, KernelError, LinkPoint, ShaderModule, Variant};
 
 /// The compiler's sources, hashed: every key changes with them.
-pub(super) const TOOL: &str = env!("ORR_SHADERS_TOOL");
+pub(super) const TOOL: &str = include_str!(concat!(env!("OUT_DIR"), "/tool.txt"));
 
 /// Reads a crate's Slang kernels and generates Rust for their interfaces. Used from `build.rs`.
 /// The kernels' code is compiled apart, per [`Variant`], when a program first asks for it
 /// ([`ShaderModule::code`]) or ahead by `xtask kernels`.
 ///
 /// ```no_run
-/// # fn main() -> Result<(), orr_shaders::build::Error> {
-/// let src = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("src");
-/// orr_shaders::build::Build::new()?.kernels(&src).compile()?;
-/// # Ok(())
-/// # }
+/// orr_shaders::build::Build::new()
+///     .kernels("src")
+///     .compile()
+///     .unwrap_or_else(|e| panic!("{e}"));
 /// ```
 ///
 /// and in the crate: `mod shaders { include!(concat!(env!("OUT_DIR"), "/orr_shaders.rs")); }`.
+///
+/// Relative paths of sources are under the package.
+#[derive(Default)]
 pub struct Build {
-    lib: Arc<Library>,
     kernels: Option<PathBuf>,
     prefix: Option<String>,
     includes: Vec<Root>,
     deps: Vec<String>,
     externs: BTreeMap<String, String>,
     fp_precise: bool,
-    metal_check: bool,
-    /// The SDK of the Apple target, whose Metal compiler the MSL check also builds each
-    /// module's Metal libraries with.
-    metal_sdk: Option<&'static str>,
+    metal_check: Option<bool>,
     allowed: BTreeSet<Lint>,
     out_dir: Option<PathBuf>,
     link_points: Vec<PathBuf>,
@@ -66,39 +64,21 @@ pub struct Output {
     /// `<prefix>=<dir>` or `<dir>`. [`Build::compile`] prints it as
     /// `cargo::metadata=shader_dirs`.
     pub shader_dirs: String,
-    /// The modules whose interfaces this run read, linked kernels as `linked/<kernel>`; the
+    /// The modules whose interfaces this run read, linked kernels as `linked/<crate>.<kernel>`; the
     /// others were up to date.
     pub compiled: Vec<String>,
-    /// The build manifest: every module with its key, its inputs and how to compile it.
+    /// The build manifest: every module with its inputs and how to compile it.
     pub manifest: PathBuf,
     /// `link_points.json`: the kernels of this build and of every file given to
-    /// [`Build::link_points`] that declare a link point. [`Build::compile`] prints it as
+    /// [`Build::link_points`] that use a link point. [`Build::compile`] prints it as
     /// `cargo::metadata=link_points`.
     pub link_points: PathBuf,
 }
 
 impl Build {
-    /// Locates and version-checks the pinned Slang.
-    pub fn new() -> Result<Self, Error> {
-        let metal_sdk = metal::target_sdk();
-        Ok(Self {
-            lib: super::toolchain::load()?,
-            kernels: None,
-            prefix: None,
-            includes: Vec::new(),
-            deps: Vec::new(),
-            externs: BTreeMap::new(),
-            fp_precise: false,
-            metal_check: env::var_os("ORR_METAL_CHECK")
-                .map_or_else(|| metal_sdk.is_some(), |v| v == "1"),
-            metal_sdk,
-            allowed: BTreeSet::new(),
-            out_dir: None,
-            link_points: Vec::new(),
-            links: Vec::new(),
-            type_maps: Vec::new(),
-            publish_types: None,
-        })
+    /// A build of nothing yet.
+    pub fn new() -> Self {
+        Self::default()
     }
 
     /// The crate's shader root. Every `.slang` file under it that contains `[shader(`
@@ -106,7 +86,7 @@ impl Build {
     /// as `<crate>.<path>`: `src/media/froxel.slang` under `orr_lighting` is
     /// `orr_lighting.media.froxel`, and `<crate>` has `_` where the package name has `-`.
     pub fn kernels(mut self, root: impl AsRef<Path>) -> Self {
-        self.kernels = Some(root.as_ref().to_path_buf());
+        self.kernels = Some(in_package(root.as_ref()));
         self
     }
 
@@ -119,13 +99,14 @@ impl Build {
     /// One more import root whose modules are imported by their path under it.
     /// `orr_shaders`' and `orr_color`'s Slang roots are always present.
     pub fn include(mut self, dir: impl AsRef<Path>) -> Self {
-        self.includes.push(Root::plain(dir.as_ref()));
+        self.includes.push(Root::plain(in_package(dir.as_ref())));
         self
     }
 
     /// One more import root whose modules are imported as `<prefix>.<path>`.
     pub fn include_as(mut self, prefix: &str, dir: impl AsRef<Path>) -> Self {
-        self.includes.push(Root::prefixed(prefix, dir.as_ref()));
+        self.includes
+            .push(Root::prefixed(prefix, in_package(dir.as_ref())));
         self
     }
 
@@ -152,20 +133,22 @@ impl Build {
         self
     }
 
-    /// Links Slang type `ty` from the module named `module` into every kernel of the
-    /// [`link_points`](Self::link_points) files that declares `point`. The name is found under
-    /// this build's roots, so a dependency's module needs only the dependency's
-    /// [`dep`](Self::dep) (`.dep("orr_atmosphere")` for `"orr_atmosphere.atmosphere"`), and a
-    /// crate's own module the [`include`](Self::include) or [`include_as`](Self::include_as) of
-    /// its directory. `module` declares `ty` `public`, not only re-exports it as a crate's
-    /// `lib.slang` does: a generated module imports it by name.
+    /// Links Slang type `ty` from the module named `module` into every kernel that uses
+    /// `point` ([`LinkPoint`]) of this build and of the [`link_points`](Self::link_points)
+    /// files, also where only a type linked into the kernel uses it. The name is found
+    /// under this build's roots, so a dependency's module needs only the dependency's
+    /// [`dep`](Self::dep) (`.dep("orr_atmosphere")` for `"orr_atmosphere.atmosphere"`), and
+    /// a crate's own module the [`include`](Self::include) or
+    /// [`include_as`](Self::include_as) of its directory. `module` declares `ty` `public`,
+    /// not only re-exports it as a crate's `lib.slang` does: a generated module imports it
+    /// by name.
     ///
-    /// Each such kernel is compiled once more with a generated module that exports the
-    /// kernel's `extern struct`, and goes into `KERNELS` in `orr_kernels.rs`. Surfaces,
-    /// displacements and drawn geometry become one `switch` each on the input's id: ids run
-    /// from 1 in call order, id 0 and unknown ids call the default type, and `orr_kernels.rs`
-    /// holds the ids as `surface::<NAME>`, `displacement::<NAME>` and `drawn::<NAME>`.
-    /// Environment and medium take one call each at most.
+    /// Each such kernel is compiled once more with a generated module for each point it
+    /// uses, and goes into `KERNELS` in `orr_kernels.rs`. Surfaces, displacements and drawn
+    /// geometry become one `switch` each on the input's id: ids run from 1 in call order,
+    /// id 0 and unknown ids call the default type, and `orr_kernels.rs` holds the ids as
+    /// `surface::<NAME>`, `displacement::<NAME>` and `drawn::<NAME>`. The other points take
+    /// one call each at most.
     pub fn link(mut self, point: LinkPoint, name: &str, module: &str, ty: &str) -> Self {
         self.links.push(Link::new(point, name, module, ty));
         self
@@ -211,7 +194,7 @@ impl Build {
     /// also builds the MSL into the Metal libraries of the code ([`crate::Code::metallib`]),
     /// which code built without the check lacks.
     pub fn metal_check(mut self, on: bool) -> Self {
-        self.metal_check = on;
+        self.metal_check = Some(on);
         self
     }
 
@@ -221,19 +204,27 @@ impl Build {
         self
     }
 
-    /// Writes outputs here instead of `OUT_DIR`.
+    /// Writes outputs here instead of `OUT_DIR`. A relative path is under `OUT_DIR`.
     pub fn out_dir(mut self, dir: impl AsRef<Path>) -> Self {
         self.out_dir = Some(dir.as_ref().to_path_buf());
         self
     }
 
-    /// Reads the interfaces of changed modules in parallel, checks layouts and the lints that
-    /// need no code, and writes `orr_shaders.rs`, `shaders.manifest.json` and
-    /// `link_points.json` to the output directory. With [`link`](Self::link) calls it also
-    /// reads the linked kernels; `orr_kernels.rs` holds their `KERNELS` set, empty without
-    /// links. Prints `rerun-if-changed` lines and `cargo::metadata=link_points`.
+    /// Locates and version-checks the pinned Slang, reads the interfaces of changed modules in
+    /// parallel, checks layouts and the lints that need no code, and writes `orr_shaders.rs`,
+    /// `shaders.manifest.json` and `link_points.json` to the output directory. With
+    /// [`link`](Self::link) calls it also reads the linked kernels; `orr_kernels.rs` holds their
+    /// `KERNELS` set, empty without links. Prints `rerun-if-changed` lines and
+    /// `cargo::metadata=link_points`.
     pub fn compile(mut self) -> Result<Output, Error> {
         let started = Instant::now();
+        let lib = super::toolchain::load()?;
+        let metal_sdk = metal::target_sdk();
+        let metal_check = self.metal_check.unwrap_or_else(|| {
+            env::var_os("ORR_METAL_CHECK").map_or_else(|| metal_sdk.is_some(), |v| v == "1")
+        });
+        // `None` without the check; the SDK is of an Apple target.
+        let metal = metal_check.then_some(metal_sdk);
         for dep in std::mem::take(&mut self.deps) {
             let var = |what: &str| env::var(dep_var(&dep, what));
             self = self.roots(&required(&dep, "SHADER_DIRS")?);
@@ -274,8 +265,35 @@ impl Build {
 
         let mut listed = LinkPoints::default();
         for path in &self.link_points {
-            listed.merge(LinkPoints::read(path)?);
+            listed.kernels.extend(LinkPoints::read(path)?.kernels);
         }
+        let sources = Sources::new(&mounts);
+        let mut jobs = Vec::new();
+        if let Some(root) = &own_root {
+            for (name, path) in find_kernels(root)? {
+                let path = mounts.kernel(&path)?;
+                let points = sources.points(&Target::KERNEL, [&path]);
+                if !points.is_empty() {
+                    listed.kernels.push(KernelPoints {
+                        name: name.clone(),
+                        root: Root {
+                            prefix: prefix.clone(),
+                            dir: root.clone(),
+                        },
+                        points: points.clone(),
+                    });
+                }
+                jobs.push(Job {
+                    module: qualified(prefix.as_deref(), &name),
+                    name,
+                    path,
+                    links: Vec::new(),
+                    points,
+                });
+            }
+        }
+        listed.sort();
+
         // The linked kernels compile with their own roots too, and a linked module is found
         // the way their imports find it.
         let mut linked = None;
@@ -291,55 +309,36 @@ impl Build {
                 &self.links,
                 &linked_mounts,
                 Target::Spirv,
-                self.metal_check.then_some(Target::Metal),
+                metal.map(|_| Target::Metal),
             )?;
             linked = Some((links, linked_mounts));
         }
 
-        let mut kernels = Vec::new();
-        let mut own_points = LinkPoints::default();
-        if let Some(root) = &own_root {
-            kernels = find_kernels(root)?;
-            for (name, path) in &kernels {
-                let points = link::declared(&read(path)?);
-                if !points.is_empty() {
-                    own_points.kernels.push(KernelPoints {
-                        name: name.clone(),
-                        path: path.clone(),
-                        root: Root {
-                            prefix: prefix.clone(),
-                            dir: root.clone(),
-                        },
-                        points,
-                    });
-                }
-            }
-        }
-
         let interfaces = Interfaces::new(out_dir.join("interfaces"));
-        let jobs = kernels
-            .into_iter()
-            .map(|(name, path)| Job {
-                module: qualified(prefix.as_deref(), &name),
-                name,
-                path,
-                links: Vec::new(),
-            })
-            .collect();
-        let recipe = self.recipe(&mounts)?;
+        let recipe = self.recipe(&mounts, metal)?;
         let Run {
             modules,
             mut compiled,
-        } = self.run(&recipe, jobs, &interfaces, &out_dir.join(RESOLVED[0]))?;
+        } = run(
+            &lib,
+            &recipe,
+            &sources,
+            jobs,
+            &interfaces,
+            &out_dir.join(RESOLVED[0]),
+        )?;
 
         // The listed kernels compiled once more with the linked types.
         let mut linked_modules = BTreeMap::new();
         let mut linked_recipe = recipe.clone();
         if let Some((links, linked_mounts)) = &linked {
-            let jobs = linked_jobs(links, &listed, &out_dir)?;
-            linked_recipe = self.recipe(linked_mounts)?;
-            let run = self.run(
+            let sources = Sources::new(linked_mounts);
+            let jobs = linked_jobs(links, &listed, &sources, &out_dir)?;
+            linked_recipe = self.recipe(linked_mounts, metal)?;
+            let run = run(
+                &lib,
                 &linked_recipe,
+                &sources,
                 jobs,
                 &interfaces,
                 &out_dir.join(RESOLVED[1]),
@@ -363,14 +362,15 @@ impl Build {
                 message: message.clone(),
             }));
         }
-        let mut seen_files = BTreeSet::new();
-        for record in modules.values().chain(linked_modules.values()) {
-            for input in &record.inputs {
-                if seen_files.insert(input.clone())
-                    && let Ok(src) = fs::read_to_string(input)
-                {
-                    lints.extend(lint::source_lints(input, &src));
-                }
+        let mut inputs = BTreeMap::new();
+        for (modules, recipe) in [(&modules, &recipe), (&linked_modules, &linked_recipe)] {
+            for input in modules.values().flat_map(|record| &record.inputs) {
+                inputs.insert(recipe.mounts.file(input), input);
+            }
+        }
+        for (file, input) in &inputs {
+            if let Ok(src) = fs::read_to_string(file) {
+                lints.extend(lint::source_lints(input, file, &src));
             }
         }
 
@@ -379,18 +379,22 @@ impl Build {
         let mut shared_defs: BTreeMap<String, (StructDef, String)> = BTreeMap::new();
         for (name, record) in &modules {
             let mut module_owners = HashMap::new();
-            let kernel_file = real(&record.kernel);
             for (s, def) in &record.model.structs {
                 let owner = if let Some(path) = self.externs.get(s) {
                     Owner::Extern(path.clone())
                 } else {
-                    match def.file.as_deref().map(real) {
-                        Some(file) if file == kernel_file => Owner::Kernel,
-                        Some(file) if own_root.as_ref().is_some_and(|r| file.starts_with(r)) => {
+                    match &def.file {
+                        Some(source) if *source == record.kernel => Owner::Kernel,
+                        Some(source)
+                            if own_root
+                                .as_ref()
+                                .is_some_and(|r| mounts.file(source).starts_with(r)) =>
+                        {
                             Owner::Types
                         }
                         None => Owner::Types,
-                        Some(file) => {
+                        Some(source) => {
+                            let file = mounts.file(source);
                             let root = roots.iter().find(|r| file.starts_with(&r.dir));
                             lints.push(LintError {
                                 lint: Lint::Ownership,
@@ -420,14 +424,15 @@ impl Build {
         let mut consts: BTreeMap<(String, String), &HostConst> = BTreeMap::new();
         for (name, record) in &modules {
             for c in &record.model.consts {
-                let Some(path) = const_module(own_root.as_deref(), &roots, &c.file) else {
+                let Some(path) = const_module(own_root.as_deref(), &roots, &mounts.file(&c.file))
+                else {
                     lints.push(LintError {
                         lint: Lint::HostConst,
                         module: name.clone(),
                         message: format!(
                             "[Host] constant {} is in {}, under no shader root",
                             c.name,
-                            c.file.display()
+                            mounts.file(&c.file).display()
                         ),
                     });
                     continue;
@@ -440,10 +445,10 @@ impl Build {
                             message: format!(
                                 "[Host] constant {} is {} in {} and {} in {}",
                                 c.name,
-                                seen.value,
-                                seen.file.display(),
-                                c.value,
-                                c.file.display()
+                                const_value(seen),
+                                mounts.file(&seen.file).display(),
+                                const_value(c),
+                                mounts.file(&c.file).display()
                             ),
                         });
                     }
@@ -521,7 +526,7 @@ impl Build {
                     shared.externs.insert(s.clone(), (def, plan, path.clone()));
                 }
                 None => {
-                    let module = def.file.as_deref().and_then(|f| module_of(&real(f)));
+                    let module = def.file.as_ref().and_then(|f| module_of(&mounts.file(f)));
                     // A struct whose declaration the program's files don't hold is no struct
                     // of the crate's to narrow.
                     let vis = match &module {
@@ -543,15 +548,19 @@ impl Build {
         }
 
         let manifest_path = out_dir.join("shaders.manifest.json");
+        let keys = env::var(KEYS_VAR).as_deref() != Ok("0");
         let mut kernels_out = Vec::new();
         for (name, record) in &modules {
             let model = &models[name];
             kernels_out.push(Kernel {
                 name,
                 module: &record.module,
-                key: &record.key,
+                key: keys.then_some(record.key.as_str()),
+                linked: false,
+                points: link::distinct(record.points.iter().map(|d| d.point)),
                 // From the module's own model, as a compile of the module alone computes it.
                 interface: interface_hash(&record.model),
+                rust: rust_hash(&record.model),
                 model,
                 owners: &owners[name],
                 plans: &plans[name],
@@ -567,8 +576,11 @@ impl Build {
             .map(|(name, record)| Kernel {
                 name,
                 module: &record.module,
-                key: &record.key,
+                key: keys.then_some(record.key.as_str()),
+                linked: true,
+                points: link::distinct(record.points.iter().map(|d| d.point)),
                 interface: interface_hash(&record.model),
+                rust: rust_hash(&record.model),
                 model: &record.model,
                 owners: &no_owners,
                 plans: &linked_plans[name],
@@ -579,9 +591,10 @@ impl Build {
 
         let manifest = Manifest {
             slang: SLANG_VERSION.to_owned(),
-            library: self.lib.path.clone(),
+            library: lib.path.clone(),
             recipe,
             linked_recipe,
+            hashes: OnceLock::new(),
             modules: modules
                 .iter()
                 .map(|(name, r)| (name, r, false))
@@ -591,11 +604,11 @@ impl Build {
                     module: r.module.clone(),
                     kernel: r.kernel.clone(),
                     linked,
-                    key: r.key.clone(),
-                    interface: interface_hash(&r.model),
-                    entries: entries_hash(&r.model),
+                    rust: rust_hash(&r.model),
+                    key: OnceLock::new(),
                     inputs: r.inputs.clone(),
                     links: r.links.clone(),
+                    points: r.points.clone(),
                 })
                 .collect(),
         };
@@ -607,10 +620,9 @@ impl Build {
         )?;
 
         let link_points_path = out_dir.join("link_points.json");
-        own_points.merge(listed);
         write(
             &link_points_path,
-            serde_json::to_string_pretty(&own_points)
+            serde_json::to_string_pretty(&listed)
                 .expect("link points serialize")
                 .as_bytes(),
         )?;
@@ -645,12 +657,11 @@ impl Build {
 
         let mut watched: Vec<PathBuf> = roots.into_iter().map(|r| r.dir).collect();
         watched.extend(self.link_points.iter().cloned());
-        watched.extend(links.iter().map(|l| l.file.clone()));
         watched.extend(self.type_maps.iter().cloned());
+        watched.extend(inputs.into_keys());
         print_cargo(
             &shader_dirs,
             &watched,
-            modules.values().chain(linked_modules.values()),
             &link_points_path,
             types_path.as_deref(),
             &manifest_path,
@@ -674,47 +685,14 @@ impl Build {
         })
     }
 
-    /// Reads the interfaces of `jobs` that `interfaces` has no entry for, and writes to `resolved`
-    /// what every path their sessions may ask about resolves to.
-    fn run(
-        &self,
-        recipe: &Recipe,
-        jobs: Vec<Job>,
-        interfaces: &Interfaces,
-        resolved: &Path,
-    ) -> Result<Run, Error> {
-        let sources = Sources::new(&recipe.mounts);
-        let kept = Kept::new(recipe, &sources, interfaces);
-        let mut modules = BTreeMap::new();
-        let mut todo = Vec::new();
-        for job in jobs {
-            let reads = kept.closures(&job.path, &job.links);
-            let key = record_key(recipe, &job, &sources, &reads);
-            match key.and_then(|key| interfaces.get(&recipe.mounts, &key)) {
-                Some((record, _)) => {
-                    kept.use_modules(&reads);
-                    modules.insert(job.name, record);
-                }
-                None => todo.push((job, reads, key)),
-            }
-        }
-        let compiled = todo.iter().map(|(j, ..)| j.name.clone()).collect();
-        let read = read_all(&self.lib, &kept, todo);
-        write(
-            resolved,
-            &serde_json::to_vec(&Resolutions(sources.resolved())).expect("paths serialize"),
-        )?;
-        modules.extend(read?);
-        Ok(Run { modules, compiled })
-    }
-
-    /// How the build compiles the code of modules whose sessions read through `mounts`.
-    fn recipe(&self, mounts: &Arc<Mounts>) -> Result<Recipe, Error> {
+    /// How the build compiles the code of modules whose sessions read through `mounts`, with the
+    /// MSL check when `metal` is given, and with Metal libraries when it holds an SDK.
+    fn recipe(&self, mounts: &Arc<Mounts>, metal: Option<Option<&str>>) -> Result<Recipe, Error> {
         let mut options = options(mounts);
         if self.fp_precise {
             options.extend(["-fp-mode".into(), "precise".into()]);
         }
-        let metal_sdk = match self.metal_sdk.filter(|_| self.metal_check) {
+        let metal_sdk = match metal.flatten() {
             Some(name) => Some(MetalSdk {
                 name: name.to_owned(),
                 compiler: metal::compiler_version(name).map_err(Error::MetalCompiler)?,
@@ -723,9 +701,7 @@ impl Build {
         };
         Ok(Recipe {
             options,
-            metal: self
-                .metal_check
-                .then(|| metal_session_options(&mounts.search_paths())),
+            metal: metal.map(|_| metal_session_options(&mounts.search_paths())),
             metal_sdk,
             fp_precise: self.fp_precise,
             mounts: Arc::clone(mounts),
@@ -739,25 +715,53 @@ impl Build {
     }
 }
 
+/// Reads the interfaces of `jobs` that `interfaces` has no entry for, and writes to `resolved`
+/// what every path their sessions may ask about resolves to.
+fn run(
+    lib: &Arc<Library>,
+    recipe: &Recipe,
+    sources: &Sources,
+    jobs: Vec<Job>,
+    interfaces: &Interfaces,
+    resolved: &Path,
+) -> Result<Run, Error> {
+    let kept = Kept::new(recipe, sources, interfaces);
+    let mut modules = BTreeMap::new();
+    let mut todo = Vec::new();
+    for job in jobs {
+        let reads = kept.closures(&job.path, &job.links);
+        let key = record_key(recipe, &job, sources, &reads);
+        match key.and_then(|key| interfaces.get(&key)) {
+            Some((record, _)) => {
+                kept.use_modules(&reads);
+                modules.insert(job.name, record);
+            }
+            None => todo.push((job, reads, key)),
+        }
+    }
+    let compiled = todo.iter().map(|(j, ..)| j.name.clone()).collect();
+    let read = read_all(lib, &kept, todo);
+    write(
+        resolved,
+        &serde_json::to_vec(&sources.resolved()).expect("paths serialize"),
+    )?;
+    modules.extend(read?);
+    Ok(Run { modules, compiled })
+}
+
 /// The files beside the manifest that hold what every path the build's sessions may ask about
 /// resolved to: for its own modules, then for the linked ones.
 const RESOLVED: [&str; 2] = ["orr_shaders.resolved.json", "linked.resolved.json"];
-
-/// What those files hold.
-#[derive(Serialize, Deserialize)]
-#[serde(transparent)]
-struct Resolutions(#[serde(with = "super::paths::serde")] Vec<Resolved>);
 
 /// What every path the sessions of the build that wrote the manifest at `manifest` may ask about
 /// resolved to, for its `linked` modules or its own.
 #[cfg(feature = "hot-reload")]
 pub(super) fn build_resolutions(manifest: &Path, linked: bool) -> Result<Vec<Resolved>, Error> {
     let path = manifest.with_file_name(RESOLVED[usize::from(linked)]);
-    let paths: Resolutions = serde_json::from_str(&read(&path)?).map_err(|e| Error::Io {
+    serde_json::from_str(&read(&path)?).map_err(|e| Error::Io {
         path,
         source: std::io::Error::other(e),
-    })?;
-    Ok(paths.0)
+    })
 }
 
 /// The environment variable that holds what the dependency with `links = "<links>"` published.
@@ -779,49 +783,47 @@ fn metal_session_options(search: &[String]) -> Vec<String> {
     o
 }
 
-/// One job per listed kernel that declares a linked point, with its generated link
-/// modules.
-fn linked_jobs(links: &[Link], listed: &LinkPoints, out_dir: &Path) -> Result<Vec<Job>, Error> {
-    let declared: BTreeSet<LinkPoint> = listed
-        .kernels
-        .iter()
-        .flat_map(|k| k.points.iter().map(|d| d.point))
-        .collect();
-    if let Some(l) = links.iter().find(|l| !declared.contains(&l.point)) {
+/// One job per listed kernel that uses a linked point, with its generated link modules.
+fn linked_jobs(
+    links: &[Link],
+    listed: &LinkPoints,
+    sources: &Sources,
+    out_dir: &Path,
+) -> Result<Vec<Job>, Error> {
+    let modules_dir = out_dir.join("orr_shaders").join("link");
+    let mut linker = Linker::new(links, sources, &Target::KERNEL, &modules_dir);
+    let mut jobs: Vec<Job> = Vec::new();
+    for k in &listed.kernels {
+        let (modules, points) = linker.modules(&k.points)?;
+        if modules.is_empty() {
+            continue;
+        }
+        // Several crates' kernels go into one set, and two may have the same path.
+        let module = qualified(k.root.prefix.as_deref(), &k.name);
+        if jobs.iter().any(|j| j.module == module) {
+            return Err(Error::Link {
+                message: format!("two link-points files list a kernel named {module}"),
+            });
+        }
+        jobs.push(Job {
+            name: module.clone(),
+            module,
+            path: sources
+                .mounts
+                .kernel(&k.root.dir.join(format!("{}.slang", k.name)))?,
+            links: modules,
+            points,
+        });
+    }
+    if let Some(l) = linker.unused() {
         return Err(Error::Link {
             message: format!(
-                "the {} point is linked, but no kernel in the link-points files declares it \
-                 (they list {} kernels); name the renderer's crate with Build::dep, or pass its \
+                "the {} point is linked, but no kernel uses it, of the {} that this build and the \
+                 link-points files list; name the renderer's crate with Build::dep, or pass its \
                  link points to Build::link_points",
                 l.point.label(),
                 listed.kernels.len()
             ),
-        });
-    }
-    let modules_dir = out_dir.join("orr_shaders").join("link");
-    let mut generated: BTreeMap<&link::Declared, Option<LinkModule>> = BTreeMap::new();
-    let mut jobs: Vec<Job> = Vec::new();
-    for k in &listed.kernels {
-        let mut modules = Vec::new();
-        for decl in &k.points {
-            if !generated.contains_key(decl) {
-                generated.insert(decl, link::write_module(decl, links, &modules_dir)?);
-            }
-            modules.extend(generated[decl].clone());
-        }
-        if modules.is_empty() {
-            continue;
-        }
-        if jobs.iter().any(|j| j.name == k.name) {
-            return Err(Error::Link {
-                message: format!("two link-points files list a kernel named {}", k.name),
-            });
-        }
-        jobs.push(Job {
-            name: k.name.clone(),
-            module: qualified(k.root.prefix.as_deref(), &k.name),
-            path: k.path.clone(),
-            links: modules,
         });
     }
     Ok(jobs)
@@ -839,8 +841,10 @@ fn plan(name: &str, model: &Model) -> Result<HashMap<String, Plan>, Error> {
         })
 }
 
-/// `shaders.manifest.json`: every module of a build with its key and what compiling its code
-/// takes. [`Output::manifest`] names it, and every [`ShaderModule::manifest`] of the build.
+/// `shaders.manifest.json`: every module of a build with what compiling its code takes.
+/// [`Output::manifest`] names it, and every [`ShaderModule::manifest`] of the build. It holds
+/// nothing of the sources but their paths and interfaces, so an edit that changes no interface
+/// leaves it as it was.
 #[derive(Serialize, Deserialize)]
 pub struct Manifest {
     pub(super) slang: String,
@@ -852,6 +856,9 @@ pub struct Manifest {
     /// How the linked kernels compile.
     pub(super) linked_recipe: Recipe,
     pub(super) modules: Vec<ManifestModule>,
+    /// The content of every module's inputs when [`Self::key`] first read them.
+    #[serde(skip)]
+    hashes: OnceLock<HashMap<PathBuf, blake3::Hash>>,
 }
 
 impl Manifest {
@@ -869,12 +876,12 @@ impl Manifest {
     }
 
     /// Compiles `variant` of `module`, one of [`Self::modules`], from its sources as they are
-    /// now, which must have the interface the build read. Its [`Code::id`] is the first bytes
+    /// now, from which the build would generate the same Rust. Its [`Code::id`] is the first bytes
     /// of the [`Variant::key`] of what it compiled.
     ///
     /// [`Code::id`]: crate::Code::id
     pub fn compile(&self, module: &ManifestModule, variant: Variant) -> Result<Code, KernelError> {
-        code::compile_code(self, module, variant)
+        code::compile_code(self, module, variant, None)
             .map(|fresh| fresh.code)
             .map_err(|message| KernelError::Compile {
                 module: module.name.clone(),
@@ -894,12 +901,53 @@ impl Manifest {
         code::stored_code(dir, self, module, variant)
     }
 
-    /// The index of `module`'s entry, by its name and key: a build can list a kernel both as
-    /// its own and linked.
-    fn position(&self, module: &ShaderModule) -> Option<usize> {
-        self.modules
+    /// The key of `module`, one of [`Self::modules`], as [`ShaderModule::key`], from its sources
+    /// as they were when this manifest first gave a key.
+    pub fn key(&self, module: &ManifestModule) -> String {
+        if let Some(key) = module.key.get() {
+            return key.clone();
+        }
+        let hashes = self.hashes.get_or_init(|| {
+            let files: BTreeSet<PathBuf> = self
+                .modules
+                .iter()
+                .flat_map(|m| m.inputs.iter().map(|s| self.recipe(m).mounts.file(s)))
+                .collect();
+            files
+                .into_iter()
+                .filter_map(|p| Some((p.clone(), file_hash(&p)?)))
+                .collect()
+        });
+        let key = self.key_of(module, |p| hashes.get(p).copied());
+        module.key.get_or_init(|| key).clone()
+    }
+
+    /// [`Self::key`] from the sources as they are now.
+    pub(super) fn key_now(&self, module: &ManifestModule) -> String {
+        self.key_of(module, file_hash)
+    }
+
+    fn key_of(
+        &self,
+        module: &ManifestModule,
+        hash: impl Fn(&Path) -> Option<blake3::Hash>,
+    ) -> String {
+        // An edit can drop an import and delete its file.
+        let mounts = &self.recipe(module).mounts;
+        let inputs = module
+            .inputs
             .iter()
-            .position(|m| m.name == module.name && m.key == module.key)
+            .filter_map(|s| Some((s.clone(), hash(&mounts.file(s))?)))
+            .collect();
+        module_key(self.recipe(module), module, &inputs)
+    }
+
+    /// The index of `module`'s entry. A build can list a kernel both as its own and linked, and a
+    /// later build than the program's may have generated other Rust.
+    fn position(&self, module: &ShaderModule) -> Option<usize> {
+        self.modules.iter().position(|m| {
+            m.name == module.name && m.linked == module.linked && m.rust == module.rust
+        })
     }
 
     /// The manifest that lists `module`, read once, and the index of its entry. A program
@@ -947,32 +995,26 @@ pub struct ManifestModule {
     pub(super) name: String,
     /// The kernel's module name as dependents import it.
     pub(super) module: String,
-    #[serde(with = "super::paths::serde")]
-    pub(super) kernel: PathBuf,
+    pub(super) kernel: Source,
     /// Compiled with this build's linked types; goes into `KERNELS`.
     pub(super) linked: bool,
-    /// [`module_key`] of the inputs.
-    pub(super) key: String,
-    /// [`interface_hash`] of the module's interface, which every variant of its code has.
-    pub(super) interface: u64,
-    /// [`entries_hash`] of the module's entry points.
-    pub(super) entries: u64,
+    /// [`rust_hash`] of the module, which every variant of its code has.
+    pub(super) rust: u64,
+    /// What [`Manifest::key`] gave.
+    #[serde(skip)]
+    key: OnceLock<String>,
     /// Every file compiling the module reads.
-    #[serde(with = "super::paths::serde")]
-    pub(super) inputs: Vec<PathBuf>,
+    pub(super) inputs: Vec<Source>,
     /// The generated link modules composed with the kernel.
     pub(super) links: Vec<LinkFile>,
+    /// Every link point the kernel uses with those.
+    pub(super) points: BTreeSet<Declared>,
 }
 
 impl ManifestModule {
     /// The module's name, as [`ShaderModule::name`].
     pub fn name(&self) -> &str {
         &self.name
-    }
-
-    /// The module's key, as [`ShaderModule::key`].
-    pub fn key(&self) -> &str {
-        &self.key
     }
 
     /// A kernel compiled with the build's linked types, which its `KERNELS` holds.
@@ -1025,24 +1067,21 @@ pub(super) struct MetalSdk {
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct LinkFile {
     pub(super) module: String,
-    #[serde(with = "super::paths::serde")]
-    pub(super) path: PathBuf,
+    pub(super) path: Source,
     pub(super) point: LinkPoint,
     /// The linked types, each with its module's file and what it declares.
-    #[serde(with = "super::paths::serde")]
-    pub(super) types: Vec<(String, PathBuf, u32)>,
+    pub(super) types: Vec<(String, Source, u32)>,
 }
 
 /// One module's interface as [`Interfaces`] keep it.
 #[derive(Clone, Serialize, Deserialize)]
 struct Record {
     key: String,
-    #[serde(with = "super::paths::serde")]
-    kernel: PathBuf,
+    kernel: Source,
     module: String,
-    #[serde(with = "super::paths::serde")]
-    inputs: Vec<PathBuf>,
+    inputs: Vec<Source>,
     links: Vec<LinkFile>,
+    points: BTreeSet<Declared>,
     model: Model,
     /// What the MSL check finds without code; empty when it passed or did not run.
     metal: Vec<String>,
@@ -1076,9 +1115,11 @@ struct Job {
     name: String,
     /// The kernel's module name as dependents import it, `<prefix>.<path>`.
     module: String,
-    path: PathBuf,
+    path: Source,
     /// Generated link modules composed with the kernel.
     links: Vec<LinkModule>,
+    /// Every point it uses with those.
+    points: BTreeSet<Declared>,
 }
 
 /// The prefix of the variables that name a build script's manifests to tools reading cargo's
@@ -1086,18 +1127,19 @@ struct Job {
 /// runs.
 pub const MANIFEST_VAR_PREFIX: &str = "ORR_KERNEL_MANIFEST_";
 
-fn print_cargo<'a>(
+/// `0` in this leaves [`ShaderModule::key`] out of the generated Rust, which then changes only
+/// with an interface: for a build system that compiles Rust again only when its files change.
+/// Cargo compiles a crate again whenever its build script ran.
+const KEYS_VAR: &str = "ORR_KERNEL_KEYS";
+
+fn print_cargo(
     shader_dirs: &str,
     watched: &[PathBuf],
-    modules: impl Iterator<Item = &'a Record>,
     link_points: &Path,
     types: Option<&Path>,
     manifest: &Path,
 ) {
-    let mut lines: BTreeSet<PathBuf> = watched.iter().cloned().collect();
-    for m in modules {
-        lines.extend(m.inputs.iter().cloned());
-    }
+    let lines: BTreeSet<&PathBuf> = watched.iter().collect();
     #[allow(clippy::print_stdout)]
     {
         println!("cargo::metadata=shader_dirs={shader_dirs}");
@@ -1115,7 +1157,7 @@ fn print_cargo<'a>(
         for l in lines {
             println!("cargo::rerun-if-changed={}", l.display());
         }
-        for var in ["ORR_METAL_CHECK", "ORR_SHADER_TIMINGS"] {
+        for var in ["ORR_METAL_CHECK", "ORR_SHADER_TIMINGS", KEYS_VAR] {
             println!("cargo::rerun-if-env-changed={var}");
         }
     }
@@ -1124,13 +1166,12 @@ fn print_cargo<'a>(
 /// The generated module that holds the `[Host]` constants of `file`: its path under the crate's
 /// own root, as its kernels are named, else its module name under the root it lies in.
 fn const_module(own_root: Option<&Path>, roots: &[Root], file: &Path) -> Option<String> {
-    let file = real(file);
-    if let Some(parts) = own_root.and_then(|r| roots::module_parts(r, &file)) {
+    if let Some(parts) = own_root.and_then(|r| roots::module_parts(r, file)) {
         return Some(parts.join("/"));
     }
-    roots.iter().find_map(|r| match r.module_name(&file) {
+    roots.iter().find_map(|r| match r.module_name(file) {
         Some(name) => Some(name.replace('.', "/")),
-        None if r.prefix.is_none() => roots::module_parts(&r.dir, &file).map(|p| p.join("/")),
+        None if r.prefix.is_none() => roots::module_parts(&r.dir, file).map(|p| p.join("/")),
         None => None,
     })
 }
@@ -1196,16 +1237,21 @@ fn find_kernels(root: &Path) -> Result<Vec<(String, PathBuf)>, Error> {
     Ok(out)
 }
 
-/// The key of `module` with `inputs`, each file's content hashed by `hash`
-/// ([`ShaderModule::key`]). `None` when an input is missing or in no mounted directory.
+/// The key of `module` with `inputs`, each with its content's hash ([`ShaderModule::key`]).
 pub(super) fn module_key(
     recipe: &Recipe,
     module: &ManifestModule,
-    inputs: &[PathBuf],
-    hash: impl Fn(&Path) -> Option<blake3::Hash>,
-) -> Option<String> {
+    inputs: &BTreeMap<Source, blake3::Hash>,
+) -> String {
     let links: Vec<&str> = module.links.iter().map(|l| l.module.as_str()).collect();
-    key(recipe, &module.kernel, &module.module, &links, inputs, hash)
+    key(
+        recipe,
+        &module.kernel,
+        &module.module,
+        &links,
+        module.rust,
+        inputs,
+    )
 }
 
 /// The hash of the file at `path` as it is now.
@@ -1214,37 +1260,28 @@ pub(super) fn file_hash(path: &Path) -> Option<blake3::Hash> {
 }
 
 /// Names a module's code by everything compiling it reads: the compiler, the recipe, the
-/// kernel, its links and, by virtual path, each file of `inputs` as `hash` gives its content.
+/// kernel, its links, `rust` ([`rust_hash`]) and each of `inputs`' name and content hash. With `rust` in it, a program finds no code of sources that its own
+/// Rust no longer agrees with.
 fn key(
     recipe: &Recipe,
-    kernel: &Path,
+    kernel: &Source,
     module: &str,
     links: &[&str],
-    inputs: &[PathBuf],
-    hash: impl Fn(&Path) -> Option<blake3::Hash>,
-) -> Option<String> {
-    let mut h = kernel_hasher(recipe, kernel, module, links)?;
+    rust: u64,
+    inputs: &BTreeMap<Source, blake3::Hash>,
+) -> String {
+    let mut h = kernel_hasher(recipe, kernel, module, links);
+    part(&mut h, &rust.to_le_bytes());
     part(&mut h, b"inputs");
-    // In the order of the virtual paths: a program may find the files in other directories than
-    // the build did, where their own paths sort differently.
-    let inputs: BTreeMap<String, blake3::Hash> = inputs
-        .iter()
-        .map(|input| Some((recipe.mounts.virtual_path(input)?, hash(input)?)))
-        .collect::<Option<_>>()?;
-    for (path, hash) in &inputs {
-        part(&mut h, path.as_bytes());
+    for (input, hash) in inputs {
+        part(&mut h, input.as_str().as_bytes());
         part(&mut h, hash.as_bytes());
     }
-    Some(h.finalize().to_hex().to_string())
+    h.finalize().to_hex().to_string()
 }
 
 /// Of what [`key`] hashes, all but the inputs.
-fn kernel_hasher(
-    recipe: &Recipe,
-    kernel: &Path,
-    module: &str,
-    links: &[&str],
-) -> Option<blake3::Hasher> {
+fn kernel_hasher(recipe: &Recipe, kernel: &Source, module: &str, links: &[&str]) -> blake3::Hasher {
     let mut h = blake3::Hasher::new();
     let mut part = |bytes: &[u8]| part(&mut h, bytes);
     part(TOOL.as_bytes());
@@ -1266,17 +1303,16 @@ fn kernel_hasher(
     for lint in &recipe.allowed {
         part(format!("-{lint:?}").as_bytes());
     }
-    // Prefixed mounts are in no option, and an import's file depends on them. Paths are
-    // virtual, so a key does not depend on where the sources are.
+    // Prefixed mounts are in no option, and an import's file depends on them.
     for at in recipe.mounts.layout() {
         part(at.as_bytes());
     }
-    part(recipe.mounts.virtual_path(kernel)?.as_bytes());
+    part(kernel.as_str().as_bytes());
     part(module.as_bytes());
     for l in links {
         part(l.as_bytes());
     }
-    Some(h)
+    h
 }
 
 /// Names what reading the interface of `job`'s kernel gives, by everything it `reads`.
@@ -1287,13 +1323,13 @@ fn record_key(
     reads: &Closures,
 ) -> Option<blake3::Hash> {
     let links: Vec<&str> = job.links.iter().map(|l| l.module.as_str()).collect();
-    let mut h = kernel_hasher(recipe, &job.path, &job.module, &links)?;
+    let mut h = kernel_hasher(recipe, &job.path, &job.module, &links);
     // What the record says of the links that is not in their text.
     for l in &job.links {
         part(&mut h, l.point.label().as_bytes());
         for (ty, file, declares) in &l.types {
             part(&mut h, ty.as_bytes());
-            part(&mut h, recipe.mounts.virtual_path(file)?.as_bytes());
+            part(&mut h, file.as_str().as_bytes());
             part(&mut h, &declares.to_le_bytes());
         }
     }
@@ -1320,8 +1356,7 @@ fn read_all(
     let queue = Mutex::new(jobs);
     let results = Mutex::new(Vec::new());
     let work = || {
-        // Sessions hold the global session's objects, so they go first.
-        let mut sessions: Option<(Sessions, GlobalSession)> = None;
+        let mut sessions = None;
         loop {
             let Some((job, reads, key)) = queue.lock().expect("queue").pop() else {
                 break;
@@ -1331,19 +1366,20 @@ fn read_all(
             if let Ok(record) = &result
                 && record.metal.is_empty()
                 && let Some(key) = key
-                && let Some((sessions, _)) = &sessions
+                && let Some(sessions) = &sessions
                 && kept.covers(&job.name, &reads, &sessions.all(), &record.inputs)
             {
-                kept.interfaces.put(&kept.recipe.mounts, &key, record, &[]);
+                kept.interfaces.put(&key, record, &[]);
             }
             results.lock().expect("results").push((job.name, result));
         }
     };
     thread::scope(|scope| match parallelism() {
         Parallelism::Threads(n) => {
-            for _ in 0..n.min(max) {
+            for _ in 1..n.min(max) {
                 scope.spawn(work);
             }
+            work();
         }
         Parallelism::Jobserver(client) => spawn_with_tokens(scope, client, max, work),
     });
@@ -1443,27 +1479,24 @@ fn spawn_with_tokens<'scope>(
 
 fn read_one(
     lib: &Arc<Library>,
-    slot: &mut Option<(Sessions, GlobalSession)>,
+    slot: &mut Option<Sessions>,
     kept: &Kept<'_>,
     job: &Job,
     reads: &Closures,
 ) -> Result<Record, Error> {
     let recipe = kept.recipe;
-    let (name, path) = (job.name.as_str(), job.path.as_path());
+    let (name, path) = (job.name.as_str(), &job.path);
     let slang_err = |message: String| Error::Slang {
         module: name.to_owned(),
         message,
     };
-    let open = |global: GlobalSession| {
-        Sessions::new(&global, recipe, Variant::PLAIN, &kept.sources.reads)
-            .map(|sessions| (sessions, global))
-            .map_err(slang_err)
+    let open = |global: &GlobalSession| {
+        Sessions::new(global, recipe, Variant::PLAIN, &kept.sources.reads).map_err(slang_err)
     };
-    if slot.is_none() {
-        let global = GlobalSession::new(Arc::clone(lib)).map_err(slang_err)?;
-        *slot = Some(open(global)?);
-    }
-    let (sessions, _) = slot.as_ref().expect("opened above");
+    let sessions = match slot {
+        Some(sessions) => sessions,
+        None => slot.insert(open(&GlobalSession::new(lib).map_err(slang_err)?)?),
+    };
     let source = sessions.reads().text(path).map_err(slang_err)?;
     let unit = Unit {
         name,
@@ -1475,23 +1508,20 @@ fn read_one(
     let started = Instant::now();
     let mut read = code::interface(sessions, &unit, kept, reads);
     let failed = read.as_ref().map_or(true, |(.., metal)| !metal.is_empty());
-    if failed
-        && sessions.serialized()
-        && let Some((sessions, global)) = slot.take()
-    {
+    if failed && sessions.serialized() {
         // Slang can't say where in a module that came serialized a declaration stands, which its
         // errors do.
-        drop(sessions);
-        let (sessions, _) = slot.insert(open(global)?);
+        *sessions = open(sessions.global())?;
         read = code::interface(sessions, &unit, kept, &Closures::default());
     }
     let (model, inputs, metal) = read?;
     let links: Vec<&str> = job.links.iter().map(|l| l.module.as_str()).collect();
     let reads = kept.sources.reads.lock().expect("reads");
-    let key = key(recipe, path, &job.module, &links, &inputs, |p| {
-        reads.hash(p)
-    })
-    .ok_or_else(|| slang_err("an input is under no mount, or no session read it".into()))?;
+    let rust = rust_hash(&model);
+    let hashes = reads
+        .hashes(&inputs)
+        .ok_or_else(|| slang_err("no session read an input".into()))?;
+    let key = key(recipe, path, &job.module, &links, rust, &hashes);
     if env::var_os("ORR_SHADER_TIMINGS").is_some() {
         #[allow(clippy::print_stdout)]
         {
@@ -1504,7 +1534,7 @@ fn read_one(
     }
     Ok(Record {
         key,
-        kernel: path.to_path_buf(),
+        kernel: path.clone(),
         module: job.module.clone(),
         inputs,
         links: job
@@ -1517,6 +1547,7 @@ fn read_one(
                 types: l.types.clone(),
             })
             .collect(),
+        points: job.points.clone(),
         model,
         metal,
     })
@@ -1526,7 +1557,35 @@ fn read_one(
 /// specialization constants' ids and types, and each entry's shader record size. Names do not
 /// count.
 pub(super) fn interface_hash(model: &Model) -> u64 {
-    fn walk(ty: &Ty, model: &Model, seen: &mut Vec<String>, out: &mut String) {
+    hash64(interface_text(model, false).as_bytes())
+}
+
+/// Everything of a module that the Rust generated for it has to agree with: its interface with
+/// the names of the root's fields and the constants, the `[Host]` constants' values, and the
+/// entry points' names, stages and workgroup sizes.
+pub(super) fn rust_hash(model: &Model) -> u64 {
+    let mut text = interface_text(model, true);
+    for s in &model.spec {
+        text.push_str(&format!("|{}={}", s.name, s.default));
+    }
+    let entries = model
+        .entries
+        .iter()
+        .map(|e| format!("|{} {:?} {:?}", e.name, e.stage, e.workgroup));
+    let consts = model
+        .consts
+        .iter()
+        .map(|c| format!("|{} {:?} {}", c.name, c.scalar, c.value));
+    let mut rest: Vec<String> = entries.chain(consts).collect();
+    // A file two kernels include gives its constants once for each the session loaded.
+    rest.sort();
+    rest.dedup();
+    text.extend(rest);
+    hash64(text.as_bytes())
+}
+
+fn interface_text(model: &Model, names: bool) -> String {
+    fn walk(ty: &Ty, model: &Model, names: bool, seen: &mut Vec<String>, out: &mut String) {
         match ty {
             Ty::Struct(name) => {
                 if let Some(i) = seen.iter().position(|s| s == name) {
@@ -1537,14 +1596,17 @@ pub(super) fn interface_hash(model: &Model) -> u64 {
                 let def = &model.structs[name];
                 out.push_str(&format!("{{{:?}", def.size));
                 for f in &def.fields {
+                    if names {
+                        out.push_str(&f.name);
+                    }
                     out.push_str(&format!("@{}:", f.offset));
-                    walk(&f.ty, model, seen, out);
+                    walk(&f.ty, model, names, seen, out);
                 }
                 out.push('}');
             }
             Ty::Pointer(p) => {
                 out.push('*');
-                walk(p, model, seen, out);
+                walk(p, model, names, seen, out);
             }
             Ty::Array {
                 element,
@@ -1552,14 +1614,15 @@ pub(super) fn interface_hash(model: &Model) -> u64 {
                 stride,
             } => {
                 out.push_str(&format!("[{len};{stride}]"));
-                walk(element, model, seen, out);
+                walk(element, model, names, seen, out);
             }
             other => out.push_str(&format!("{other:?}")),
         }
     }
     let mut text = format!("inline {}|", model.inline_root);
     if let Some(root) = &model.root {
-        walk(&Ty::Struct(root.clone()), model, &mut Vec::new(), &mut text);
+        let root = Ty::Struct(root.clone());
+        walk(&root, model, names, &mut Vec::new(), &mut text);
     }
     for s in &model.spec {
         text.push_str(&format!("|{}:{:?}", s.id, s.scalar));
@@ -1567,19 +1630,7 @@ pub(super) fn interface_hash(model: &Model) -> u64 {
     for e in model.entries.iter().filter(|e| e.record_bytes > 0) {
         text.push_str(&format!("|record {}", e.record_bytes));
     }
-    hash64(text.as_bytes())
-}
-
-/// The names, stages and workgroup sizes of a module's entry points, which the Rust generated
-/// for the module names its pipelines by.
-pub(super) fn entries_hash(model: &Model) -> u64 {
-    let mut entries: Vec<String> = model
-        .entries
-        .iter()
-        .map(|e| format!("{} {:?} {:?}", e.name, e.stage, e.workgroup))
-        .collect();
-    entries.sort();
-    hash64(entries.join("|").as_bytes())
+    text
 }
 
 pub(super) fn hash64(bytes: &[u8]) -> u64 {
@@ -1587,13 +1638,15 @@ pub(super) fn hash64(bytes: &[u8]) -> u64 {
     u64::from_le_bytes(h.as_bytes()[..8].try_into().expect("8 bytes"))
 }
 
-/// `dir`, else `OUT_DIR`: the build's output directory, created: sessions mount it.
+/// `dir` under `OUT_DIR`: the build's output directory, created: sessions mount it.
 pub(super) fn out_dir(dir: Option<&Path>) -> Result<PathBuf, Error> {
     let dir = match dir {
-        Some(d) => d.to_path_buf(),
-        None => env::var_os("OUT_DIR")
-            .map(PathBuf::from)
-            .ok_or(Error::NoOutDir)?,
+        Some(dir) if dir.is_absolute() => dir.to_path_buf(),
+        dir => {
+            let mut out = PathBuf::from(env::var_os("OUT_DIR").ok_or(Error::NoOutDir)?);
+            out.extend(dir);
+            out
+        }
     };
     fs::create_dir_all(&dir).map_err(|source| Error::Io {
         path: dir.clone(),
@@ -1718,33 +1771,4 @@ pub(super) fn options(mounts: &Mounts) -> Vec<String> {
         options.extend(["-I".to_owned(), path]);
     }
     options
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A program that finds a kernel's sources in other directories than its build did, where
-    /// they sort differently, looks for its code by the build's key.
-    #[test]
-    fn a_key_is_the_same_wherever_the_sources_are() {
-        let keys = [["a", "b"], ["b", "a"]].map(|names| {
-            let [lib, own] = names.map(|name| env::temp_dir().join(name));
-            let mounts = Mounts::new(&[], &[("lib", &lib), ("own", &own)]).unwrap();
-            let recipe = Recipe {
-                options: Vec::new(),
-                metal: None,
-                metal_sdk: None,
-                fp_precise: false,
-                mounts: Arc::new(mounts),
-                allowed: Vec::new(),
-            };
-            let kernel = own.join("kernel.slang");
-            let mut inputs = vec![lib.join("used.slang"), kernel.clone()];
-            inputs.sort();
-            let hash = |p: &Path| Some(blake3::hash(p.file_name()?.as_encoded_bytes()));
-            key(&recipe, &kernel, "kernel", &[], &inputs, hash).unwrap()
-        });
-        assert_eq!(keys[0], keys[1]);
-    }
 }

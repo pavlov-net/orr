@@ -58,7 +58,76 @@ fn zip_piece<S: Simd, T, U>(_: S, dst: &mut [T], src: &[U], f: &impl Fn(&mut T, 
 
 #[simd]
 fn update_piece<S: Simd, T>(_: S, v: &mut [T], f: &impl Fn(&mut T)) {
-    v.iter_mut().for_each(f);
+    for x in v {
+        f(x);
+    }
+}
+
+/// Vectors of three dimensions, four at a time.
+pub(crate) mod vec3 {
+    use fearless_simd::prelude::*;
+    use fearless_simd::{Simd, f64x4};
+
+    pub(crate) type Vec3x4<S> = [f64x4<S>; 3];
+
+    #[inline(always)]
+    pub(crate) fn lanes<S: Simd>(s: S, f: impl Fn(usize) -> f64) -> f64x4<S> {
+        f64x4::from_slice(s, &[f(0), f(1), f(2), f(3)])
+    }
+
+    #[inline(always)]
+    pub(crate) fn splat<S: Simd>(s: S, v: orr_math::DVec3) -> Vec3x4<S> {
+        v.to_array().map(|c| f64x4::splat(s, c))
+    }
+
+    #[inline(always)]
+    pub(crate) fn dot<S: Simd>(a: Vec3x4<S>, b: Vec3x4<S>) -> f64x4<S> {
+        a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+    }
+
+    #[inline(always)]
+    pub(crate) fn add<S: Simd>(a: Vec3x4<S>, b: Vec3x4<S>) -> Vec3x4<S> {
+        [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+    }
+
+    #[inline(always)]
+    pub(crate) fn sub<S: Simd>(a: Vec3x4<S>, b: Vec3x4<S>) -> Vec3x4<S> {
+        [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+    }
+
+    #[inline(always)]
+    pub(crate) fn scaled<S: Simd>(a: Vec3x4<S>, k: f64x4<S>) -> Vec3x4<S> {
+        [a[0] * k, a[1] * k, a[2] * k]
+    }
+
+    #[inline(always)]
+    pub(crate) fn cross<S: Simd>(a: Vec3x4<S>, b: Vec3x4<S>) -> Vec3x4<S> {
+        [
+            a[1] * b[2] - b[1] * a[2],
+            a[2] * b[0] - b[2] * a[0],
+            a[0] * b[1] - b[0] * a[1],
+        ]
+    }
+}
+
+/// The levels orr knows by name, with those this CPU lacks as `None`.
+fn named() -> Vec<(&'static str, Option<Level>)> {
+    let detected = Level::new();
+    [
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        ("sse2", detected.as_sse2().map(Simd::level)),
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        ("sse4.2", detected.as_sse4_2().map(Simd::level)),
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        ("avx2", detected.as_avx2().map(Simd::level)),
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        ("avx512", detected.as_avx512().map(Simd::level)),
+        #[cfg(target_arch = "aarch64")]
+        ("neon", detected.as_neon().map(Simd::level)),
+        #[cfg(feature = "simd-fallback")]
+        ("fallback", Some(Level::fallback())),
+    ]
+    .into()
 }
 
 /// Runs the cook's vector loops at the level named `name` (`sse2`, `sse4.2`, `avx2`, `avx512`
@@ -66,24 +135,19 @@ fn update_piece<S: Simd, T>(_: S, v: &mut [T], f: &impl Fn(&mut T)) {
 /// the best one, for the rest of the process. Fails if the CPU lacks the level or a cook
 /// has already selected one.
 pub fn force_level(name: &str) -> Result<(), String> {
-    let detected = Level::new();
-    let forced = match name {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        "sse2" => detected.as_sse2().map(Simd::level),
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        "sse4.2" => detected.as_sse4_2().map(Simd::level),
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        "avx2" => detected.as_avx2().map(Simd::level),
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        "avx512" => detected.as_avx512().map(Simd::level),
-        #[cfg(target_arch = "aarch64")]
-        "neon" => detected.as_neon().map(Simd::level),
-        #[cfg(feature = "simd-fallback")]
-        "fallback" => Some(Level::fallback()),
-        _ => return Err(format!("unknown SIMD level {name}")),
-    }
-    .ok_or_else(|| format!("this CPU has no {name}"))?;
+    let forced = named()
+        .into_iter()
+        .find(|(n, _)| *n == name)
+        .ok_or_else(|| format!("unknown SIMD level {name}"))?
+        .1
+        .ok_or_else(|| format!("this CPU has no {name}"))?;
     LEVEL
         .set(forced)
         .map_err(|_| "the SIMD level is already in use".to_string())
+}
+
+/// Every level this CPU has, and the fallback where it is built in.
+#[cfg(test)]
+pub(crate) fn levels() -> Vec<Level> {
+    named().into_iter().filter_map(|(_, level)| level).collect()
 }

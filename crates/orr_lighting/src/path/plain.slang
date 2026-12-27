@@ -5,7 +5,7 @@
 // manifold walk, the one that takes what a path's ray meets in front of its hit, the one that
 // marches the medium proxies with a volume a shadow ray passed, and those of the caustic photons'
 // gather, a photon's start and its deposit; the hit shaders of a plain opaque surface and of a
-// strand, the any-hit shaders of a path's ray and of its shadow ray at a candidate that is not
+// strand and of a splat, the any-hit shaders of a path's ray and of its shadow ray at a candidate that is not
 // opaque, a medium proxy's intersection and any-hit shaders under a shadow ray, the miss
 // shaders of the two, and the stage of manifold walks, which the raygens invoke as a miss.
 #include "orr_root.h"
@@ -18,7 +18,11 @@ import orr_scene.candidates;
 import orr_scene.runs;
 import orr_scene.hit;
 import orr_scene.scene_may;
+import orr_scene.splats;
+import orr_scene.view;
 import orr_lighting.path;
+import orr_lighting.path.common;
+import orr_lighting.path.state;
 import orr_lighting.path.vertex;
 import orr_lighting.path.raygen;
 import orr_lighting.path.manifold;
@@ -64,8 +68,7 @@ void backgrounds()
 [shader("raygeneration")]
 void firsts()
 {
-    if (UNIFORM_REORDER)
-        first_vertices(root);
+    first_vertices(root);
 }
 
 [shader("raygeneration")]
@@ -166,7 +169,7 @@ void manifold_end(inout Payload p)
 [shader("callable")]
 void front(inout Payload p)
 {
-    p.words.x = path_front<Medium>(root, launch_index().x, asfloat(p.words.x), p.words.y, (p.words.z & 1) != 0, p.words.w, (p.words.z & 2) != 0) ? 1 : 0;
+    p.words.x = path_front<Surface, Medium>(root, launch_index().x, asfloat(p.words.x), p.words.y, (p.words.z & 1) != 0, p.words.w, (p.words.z & 2) != 0) ? 1 : 0;
 }
 
 [shader("callable")]
@@ -256,6 +259,34 @@ void point_shadow_hit(inout Payload p, SpanAttributes a)
 {
     RayBuiltIns r = ray_builtins();
     any_hit_decides(point_any_hit(root.scene, p.words, r.instance_index(), r.primitive_index(), a.span));
+}
+
+// A splat: its box reports where the ray meets it, where the ray stops there (`splat_stops`), or
+// `splat_shows` for a lens's camera ray. Under a path ray its closest-hit takes its light; a shadow
+// ray it stops is blocked.
+[shader("intersection")]
+void splat_box_hit()
+{
+    RayBuiltIns r = ray_builtins();
+    float3 o = r.world_origin();
+    float t;
+    bool stops;
+    float from;
+    if (splats_flat(root, load_coherent(path_hot(root, launch_index().x)).w, o, from))
+        stops = splat_shows(root.scene, root.view, r.instance_index(), r.primitive_index(), o, r.world_direction(), r.object_origin(), from, t);
+    else
+        stops = splat_stops(root.scene, root.view, r.instance_index(), r.primitive_index(), o, r.world_direction(), r.object_origin(), r.object_direction(), t);
+    if (stops && t >= r.t_min() && t <= r.t())
+    {
+        SpanAttributes a = { float2(0.0) };
+        report_hit(t, 0, a);
+    }
+}
+
+[shader("closesthit")]
+void splat_hit(inout Payload p, SpanAttributes a)
+{
+    path_splat<Medium>(root, launch_index().x, p.words, ray_builtins());
 }
 
 // A medium proxy under a shadow ray: its box reports the ray's span inside it, at the span's start,

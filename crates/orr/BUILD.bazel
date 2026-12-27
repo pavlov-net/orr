@@ -7,6 +7,7 @@ orr_crate(
     build_srcs = ["build.rs"],
     crate = crate_data(),
     kernels = True,
+    kernels_test = False,
     links = "orr",
     slang = True,
     slang_deps = [

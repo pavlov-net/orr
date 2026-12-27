@@ -80,7 +80,7 @@ const _: () = {
 pub(crate) type HostStep = Box<dyn FnOnce(&mut CommandList<'_>) + Send>;
 
 /// The instances every backend's classic TLAS holds, which partitions and global instances share.
-const MAX_PARTITIONS: u32 = 1 << 24;
+const MAX_INSTANCES: u32 = (1 << 24) - 1;
 /// Alignment of builds' scratch memory.
 const WIDE_ALIGN: u32 = 256;
 /// Bytes of a [`Batch`] at the start of an operation's scratch memory, with what follows aligned.
@@ -305,7 +305,8 @@ pub(crate) fn caps(omm: bool, max_partitions: Option<u32>) -> ClusterCaps {
         // Off Metal a structure has a geometry for each index up to the highest one used.
         max_geometry_index: if TABLES { 0xffff } else { 0xff_ffff },
         omm_in_clusters: omm,
-        max_partitions: max_partitions.map_or(MAX_PARTITIONS, |max| max.min(MAX_PARTITIONS)),
+        max_partitions: max_partitions.map_or(MAX_INSTANCES, |max| max.min(MAX_INSTANCES)),
+        max_instances: MAX_INSTANCES,
     }
 }
 

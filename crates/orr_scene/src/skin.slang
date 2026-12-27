@@ -8,7 +8,8 @@
 // previous positions, normals, tangents, the cluster's box and the copy's bounds; an edit's
 // copies take last frame's rest positions for its previous positions) and writes the
 // instantiation of its cluster template; after the builds `finish` keeps each copy's BLAS. A
-// copy skins its clusters whether or not a view shows it; one inside `rt_range` is traced.
+// copy skins its clusters whether or not a view shows it; one inside `rt_range`, or that the camera
+// sees, is traced.
 #include "orr_root.h"
 import orr_shaders.abi;
 import orr_shaders.atomic;
@@ -160,7 +161,7 @@ void select(uint3 id: SV_DispatchThreadID)
     InterlockedAdd(f.buckets[bucket], n);
     InterlockedAdd(f.counters[SKIN_ASKED], n);
     float range = instance_rt_range(inst) * ((s.slot_state[k.slot].rt_flags & RT_IN_RANGE) != 0 ? SKIN_HYSTERESIS : 1.0);
-    bool traced = f.traced != 0 && (inst.flags & INSTANCE_RAY) != 0 && (!focus || distances.x <= range);
+    bool traced = f.traced != 0 && copy_traced(mesh, inst.flags, !focus || distances.x <= range);
     // What `admit` takes: the cut, its clusters, their bucket and whether the copy is traced.
     st.cut = cut;
     st.clusters = n;
@@ -329,11 +330,12 @@ void skin(uint group: SV_GroupID, uint t: SV_GroupThreadID)
         k.positions[base + i] = q;
         float3 x_was = before != data ? load_position(before, was_header, was, i, mesh.position_step) : x;
         k.previous[base + i] = clamp(transform_point(blend(palette, k, a, before_written), x_was), was_lo, was_hi);
-        k.normals[base + i] = oct_encode_snorm16(transform_normal(m, a.normal));
+        k.normals[base + i] = oct_encode_snorm16(transform_normal(m, a.normal()));
         if (tangents)
         {
-            float3 tt = safe_normalize(transform_vector(m, a.tangent.xyz), float3(1, 0, 0));
-            k.tangents[base + i] = oct_encode_tangent(tt, a.tangent.w);
+            float4 rest = a.tangent();
+            float3 tt = safe_normalize(transform_vector(m, rest.xyz), float3(1, 0, 0));
+            k.tangents[base + i] = oct_encode_tangent(tt, rest.w);
         }
         for (uint j = 0; j < 3; j++)
         {

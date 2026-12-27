@@ -225,6 +225,8 @@ impl View {
         let mut constants: ViewConstants = bytemuck::Zeroable::zeroed();
         constants.exposure = self.exposure.gpu();
         constants.exposure_slot = (self.frame % 2) as u32;
+        constants.exposure_newest = constants.exposure_slot;
+        constants.exposure_next = constants.exposure_slot ^ 1;
         constants.extent = RENDER;
         constants.jitter = JITTER;
         constants.frame_index = self.frame as u32;
@@ -252,7 +254,7 @@ impl View {
         } else {
             Vec::new()
         };
-        self.arena.layout(&requests, &mut list).unwrap();
+        self.arena.layout(&requests, false, &mut list).unwrap();
         let inputs = self
             .kernels
             .hook_inputs(
@@ -294,6 +296,7 @@ impl View {
                     sky: self.sky.gpu(),
                     frame: self.frame,
                     completed: self.frame - 1,
+                    delayed: false,
                     output: &output,
                 },
             )

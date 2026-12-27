@@ -1,4 +1,4 @@
-//! Pixel probes: for one pixel of a view, what the raster drew there and why, read back a few
+//! Pixel probes: for one pixel of a view, what the camera saw there and why, read back a few
 //! frames later like a screenshot. [`crate::Frame::probe`] records a readback of the pixel's
 //! visibility buffer word, the visible cluster, its G-buffer texels, the records of its copy,
 //! mesh and cluster and the resolve's texture taps; [`crate::Scenes::probes`] adds what the
@@ -21,14 +21,14 @@ use crate::shaders::pixel_probe::{
     PROBE_DAG, PROBE_EDIT, PROBE_FADING, PROBE_FOCUS, PROBE_FROM_GROUP, PROBE_GEOMETRY,
     PROBE_LIST_ALPHA, PROBE_LIST_OPAQUE, PROBE_LIST_SECOND, PROBE_LIST_SOFTWARE,
     PROBE_MERGED_RASTER, PROBE_MERGED_STAGE, PROBE_PAGE_KEPT, PROBE_PAGE_READ, PROBE_PAGE_STREAMS,
-    PROBE_PAGE_WANTED, PROBE_PLACED, PROBE_PRODUCER, PROBE_RT_LEVELS, PROBE_RT_MERGED_STAGE,
-    PROBE_TEXTURE_NEURAL, PROBE_TEXTURE_OUTSIDE, PROBE_TEXTURE_RECORDED, PROBE_TEXTURE_STREAMED,
-    PROBE_TEXTURE_TILED, ProbeGpu, ProbeTexture,
+    PROBE_PAGE_WANTED, PROBE_PLACED, PROBE_PRODUCER, PROBE_RAY, PROBE_RT_LEVELS,
+    PROBE_RT_MERGED_STAGE, PROBE_TEXTURE_NEURAL, PROBE_TEXTURE_OUTSIDE, PROBE_TEXTURE_RECORDED,
+    PROBE_TEXTURE_STREAMED, PROBE_TEXTURE_TILED, ProbeGpu, ProbeTexture,
 };
 use crate::shaders::tables::{
-    COPY_FAR, INSTANCE_RAY, INSTANCE_SKINNED, NO_ELEMENT, RT_ANIMATED, RT_IN_RANGE, RT_WRITTEN,
+    COPY_FAR, INSTANCE_SKINNED, NO_ELEMENT, RT_ANIMATED, RT_IN_RANGE, RT_WRITTEN,
 };
-use crate::{DetailStats, FocusPoint, MountId, ResidencyStats};
+use crate::{DetailStats, FocusPoint, InstanceFlags, MountId, ResidencyStats};
 
 /// `visibility.slang` `SLOT_*`.
 const SLOT_NAMES: [&str; 4] = [
@@ -565,7 +565,7 @@ impl fmt::Display for PixelProbe {
             let slot = g.copy & !COPY_FAR;
             writeln!(
                 f,
-                "drawn: slot {slot}{}, chain step {}{}, {} by the raster",
+                "drawn: slot {slot}{}, chain step {}{}, {}",
                 if g.copy & COPY_FAR != 0 {
                     " (far step)"
                 } else {
@@ -577,7 +577,11 @@ impl fmt::Display for PixelProbe {
                 } else {
                     ""
                 },
-                SLOT_NAMES.get(g.slot_visibility as usize).unwrap_or(&"?")
+                if g.flags & PROBE_RAY != 0 {
+                    "met by the camera ray"
+                } else {
+                    SLOT_NAMES.get(g.slot_visibility as usize).unwrap_or(&"?")
+                }
             )?;
             writeln!(
                 f,
@@ -593,8 +597,10 @@ impl fmt::Display for PixelProbe {
         }
         writeln!(
             f,
-            "raster path: {}",
-            if paths.is_empty() {
+            "drawn by: {}",
+            if g.flags & PROBE_RAY != 0 {
+                "the camera ray".to_owned()
+            } else if paths.is_empty() {
                 "not found in the opaque, alpha or software lists".to_owned()
             } else {
                 paths.join("; ")
@@ -865,12 +871,13 @@ impl PixelProbe {
         let near = format!("{near}, model {}", named(g.rt_model, &self.rt_model_name));
         // A skinned copy traces the BLAS its skinning builds, with or without cached cuts.
         let skinned = inst.flags & INSTANCE_SKINNED as u8 != 0;
-        if inst.flags & INSTANCE_RAY as u8 == 0 || (!skinned && g.rt_cut_count == 0) {
+        let met = InstanceFlags(inst.flags).traced();
+        if !met || (!skinned && g.rt_cut_count == 0) {
             return writeln!(
                 f,
                 "ray tracing ({near}): the copy is not traced ({})",
-                if inst.flags & INSTANCE_RAY as u8 == 0 {
-                    "no INSTANCE_RAY"
+                if !met {
+                    "no ray meets it"
                 } else {
                     "its mesh has no cached cuts"
                 }
@@ -884,9 +891,11 @@ impl PixelProbe {
                 } else {
                     1.0
                 };
+        // Past the range the camera's rays alone meet the copy.
+        let traced = in_range || InstanceFlags(inst.flags).seen();
         let kind = if skinned {
             "the BLAS its skinning built this frame, if its skinning took it in range".to_owned()
-        } else if !in_range {
+        } else if !traced {
             format!(
                 "out of its rt range ({:.1} m from the nearest focus, range {:.1} m)",
                 c.rt_distance, rt_range
@@ -963,7 +972,15 @@ impl PixelProbe {
             };
             format!("cached cut {} ({why})", c.rt_cut)
         };
-        writeln!(f, "ray tracing ({near}): traces {kind}")?;
+        let by = if traced && !in_range {
+            format!(
+                ", for camera rays alone ({:.1} m from the nearest focus, range {rt_range:.1} m)",
+                c.rt_distance
+            )
+        } else {
+            String::new()
+        };
+        writeln!(f, "ray tracing ({near}): traces {kind}{by}")?;
         writeln!(
             f,
             "  thresholds: cached {:.3} px{}, gathered {:.3} px (x{:.4}); {:.1} m from the nearest focus, detail distance {:.1} m, scale {:.4}",
@@ -979,7 +996,7 @@ impl PixelProbe {
             c.rt_detail,
             c.rt_scale
         )?;
-        if !skinned && in_range && c.rt_cut != RT_CUT_BUILT {
+        if !skinned && traced && c.rt_cut != RT_CUT_BUILT {
             writeln!(
                 f,
                 "  cut {}: error {:.6} m = {:.3} px at the detail distance, BLAS {:#x}{}",
@@ -1036,7 +1053,7 @@ impl PixelProbe {
         if g.far_cut_count == 0 {
             return writeln!(f, "{far}: its mesh has no cached cuts");
         }
-        if in_range {
+        if traced {
             writeln!(
                 f,
                 "{far}: cut {}, error {:.6} m = {:.3} px at a detail distance of {:.1} m, BLAS {:#x}",

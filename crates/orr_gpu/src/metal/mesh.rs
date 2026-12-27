@@ -464,6 +464,9 @@ impl CommandList<'_> {
         max: u32,
     ) {
         let stride = size_of::<MeshArgs>() as u64;
+        let shared = &self.queue.shared;
+        shared.locate(args.address(), stride * u64::from(max));
+        shared.locate(count.address(), 4);
         let gated = self.inline_bytes(&vec![0; (stride * u64::from(max)) as usize]);
         self.pass()
             .gates

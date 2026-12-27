@@ -49,7 +49,7 @@ struct AnimationRoot
 }
 ORR_ROOT(AnimationRoot);
 
-// The animation kernels are made with and without MAY2_RUNS.
+// The animation kernels are made with and without MAY2_ZONES.
 export static const bool PATH_SPECIALIZES = true;
 
 // Whether group `g` is an instance page with an aggregate.
@@ -130,7 +130,7 @@ void animate(uint3 id: SV_DispatchThreadID)
     // A copy that can hold runs keeps its runs and motion in a run state, which it gives back once
     // it holds no run and can hold none.
     RunStateGpu* runs = run_state(s, st.runs);
-    bool holds = may2(MAY2_RUNS) && inst.flags != 0 && (inst.flags & INSTANCE_SKINNED) == 0
+    bool holds = may2(MAY2_ZONES) && inst.flags != 0 && (inst.flags & INSTANCE_SKINNED) == 0
         && may_hold_runs(inst, model);
     if (holds)
     {

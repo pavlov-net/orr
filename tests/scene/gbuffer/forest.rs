@@ -3,8 +3,8 @@
 
 use orr_cook::FoliageSettings;
 use orr_pack::instance::InstancePageInfo;
-use orr_scene::testing::{MARK_STANDS, RT_STOOD_IN, renderer_desc};
-use orr_scene::{EmissiveGpu, PixelSwitch, Wake, Wind, WindBend};
+use orr_scene::testing::{MARK_STANDS, REST_LOOKS, RT_STOOD_IN, renderer_desc};
+use orr_scene::{EmissiveGpu, PixelSwitch, Swaying, Wake, Wind, WindBend};
 
 use super::*;
 
@@ -418,8 +418,8 @@ fn aggregate_stands_in(posed: bool) {
         let mut shot = Shot::at(eye, target, frame);
         shot.focus = Some(at);
         let g = shoot(&mut w, &placed, &shot);
-        let runs = orr_scene::SceneFeatures::RUNS;
-        assert_eq!(g.view.features.contains(runs), posed);
+        let zones = orr_scene::SceneFeatures::ZONES;
+        assert_eq!(g.view.features.contains(zones), posed);
         let root: SceneRoot = read_buffer(g.view.scene, 1)[0];
         let states: Vec<SlotStateGpu> = read_buffer(root.slot_state, u64::from(placed.count));
         let aside = |slot: u32| states[slot as usize].rt_flags & RT_STOOD_IN != 0;
@@ -541,16 +541,22 @@ fn placed_trees_sit_in_zone_partitions_from_their_first_frame() {
             rt.zone_partitions > 0 && rt.partitions > 0,
             "frame {frame}: {rt:?}"
         );
-        assert_eq!((rt.zone_global, rt.global), (0, 0), "frame {frame}: {rt:?}");
+        assert_eq!(
+            (rt.zone_spilled, rt.global),
+            (0, 0),
+            "frame {frame}: {rt:?}"
+        );
     }
     assert_clean();
 }
 
-/// One tree near the origin whose pose group the wind writer fills, its first animated part
-/// (earlier parts have no geometry, and nothing writes their pose entries), its part pivots'
-/// rest points (the centers of its parts' bounds) and the plants' bend the writer keeps.
-struct Swaying {
+/// One tree at the origin whose pose group the wind writer fills, others far off that sway with it,
+/// its first animated part (earlier parts have no geometry, and nothing writes their pose entries),
+/// its part pivots' rest points (the centers of its parts' bounds) and the plants' bend the writer
+/// keeps.
+struct SwayingTree {
     placed: Placed,
+    others: InstanceRange,
     parts: u32,
     pose: TransformGroupId,
     animated: usize,
@@ -560,7 +566,32 @@ struct Swaying {
     bend: orr_gpu::Allocation<WindBend>,
 }
 
-impl Swaying {
+impl SwayingTree {
+    /// Sways `copies` in `wind`, pushed aside by `wake`.
+    fn sway(
+        &self,
+        c: &mut SceneCompute<'_, '_>,
+        copies: &[InstanceRange],
+        wind: Vec2,
+        wake: Option<&Wake>,
+    ) {
+        let copies: Vec<_> = copies
+            .iter()
+            .map(|&copies| Swaying {
+                copies,
+                parts: self.parts,
+            })
+            .collect();
+        c.sway(&Wind {
+            copies: &copies,
+            wind,
+            field: None,
+            bend: self.bend.gpu(),
+            wake,
+        })
+        .unwrap();
+    }
+
     /// The width, relative to where it ends, of the narrower of part level `level`'s band at chain
     /// step `step` of model `m` and the band after it: where the copy's amplitudes blend.
     fn narrowest(&self, m: &ModelGpu, step: usize, level: usize) -> f32 {
@@ -585,7 +616,7 @@ impl Swaying {
     }
 }
 
-fn place_tree(w: &mut World) -> Swaying {
+fn place_tree(w: &mut World) -> SwayingTree {
     let a = Archive::from_memory(Arc::clone(forest_pack())).unwrap();
     let info = |name: &str| {
         let e = a.find(AssetId::from_name(name)).expect(name);
@@ -635,45 +666,48 @@ fn place_tree(w: &mut World) -> Swaying {
         .unwrap();
     let mut s = f.scene(scene).unwrap();
     f.add_focus(scene, focus_at(DVec3::ZERO)).unwrap();
-    let group = s
-        .create_transform_group(&TransformGroupDesc {
-            count: 1,
-            writer: GroupWriter::Cpu,
-            kind: GroupKind::Placements,
-            anchor: DVec3::ZERO,
-        })
-        .unwrap();
-    s.transforms(group, 0, 1).unwrap()[0] = Affine3::IDENTITY.into();
-    let pose = s
-        .create_transform_group(&TransformGroupDesc {
-            count: parts,
-            writer: GroupWriter::Gpu,
-            kind: GroupKind::Poses,
-            anchor: DVec3::ZERO,
-        })
-        .unwrap();
-    let range = s
-        .add_instances(&InstancesDesc {
-            model: tree,
-            copies: 1,
-            transforms: group,
-            first: 0,
-            pose: Some(Pose {
-                group: pose,
-                index: 0,
-                variants: 1,
-                stride: 0,
-            }),
-            material_set: None,
-            flags: InstanceFlags::RASTER | InstanceFlags::RAY,
-            rt_range: 1e4,
-            animation_range: 1e4,
-            user_tag: 0,
-        })
-        .unwrap();
+    let mut plant = |at: &[Vec3]| {
+        let count = at.len() as u32;
+        let mut group = |count, writer, kind| {
+            s.create_transform_group(&TransformGroupDesc {
+                count,
+                writer,
+                kind,
+                anchor: DVec3::ZERO,
+            })
+            .unwrap()
+        };
+        let places = group(count, GroupWriter::Cpu, GroupKind::Placements);
+        let poses = group(count * parts, GroupWriter::Gpu, GroupKind::Poses);
+        for (row, &at) in s.transforms(places, 0, count).unwrap().iter_mut().zip(at) {
+            *row = Affine3::from_translation(at).into();
+        }
+        let range = s
+            .add_instances(&InstancesDesc {
+                model: tree,
+                copies: count,
+                transforms: places,
+                first: 0,
+                pose: Some(Pose {
+                    group: poses,
+                    index: 0,
+                    variants: 1,
+                    stride: 1,
+                }),
+                material_set: None,
+                flags: InstanceFlags::RASTER | InstanceFlags::RAY,
+                rt_range: 1e4,
+                animation_range: 1e4,
+                user_tag: 0,
+            })
+            .unwrap();
+        (range, places, poses)
+    };
+    let (range, group, pose) = plant(&[Vec3::ZERO]);
+    let (others, ..) = plant(&[500.0, 520.0, 540.0].map(|x| Vec3::X * x));
     drop(s);
     wait(f.end(&[]).unwrap());
-    Swaying {
+    SwayingTree {
         placed: Placed {
             scene,
             ranges: vec![range],
@@ -681,6 +715,7 @@ fn place_tree(w: &mut World) -> Swaying {
             history,
             count: range.first + 1,
         },
+        others,
         parts,
         pose,
         animated,
@@ -705,7 +740,7 @@ fn zeroed_bend() -> orr_gpu::Allocation<WindBend> {
 /// state, its part level word (`RunStateGpu::part_level`) and its parts' pose entries.
 fn sway_frame(
     w: &mut World,
-    t: &Swaying,
+    t: &SwayingTree,
     frame: u32,
     at: DVec3,
     wind: Vec2,
@@ -716,7 +751,7 @@ fn sway_frame(
 /// [`sway_frame`] with a body brushing through the foliage.
 fn wake_frame(
     w: &mut World,
-    t: &Swaying,
+    t: &SwayingTree,
     frame: u32,
     at: DVec3,
     wind: Vec2,
@@ -730,17 +765,7 @@ fn wake_frame(
         &t.placed,
         &shot,
         |_| {},
-        |c| {
-            c.sway(&Wind {
-                copies,
-                parts: t.parts,
-                wind,
-                field: None,
-                bend: t.bend.gpu(),
-                wake,
-            })
-            .unwrap();
-        },
+        |c| t.sway(c, &[t.others, copies], wind, wake),
     );
     let root: SceneRoot = read_buffer(g.view.scene, 1)[0];
     let state = read_buffer(root.slot_state, u64::from(t.placed.count))[copies.first as usize];
@@ -751,6 +776,136 @@ fn wake_frame(
         .map(Affine3::from)
         .collect();
     (root, state, level, poses)
+}
+
+/// In a wind, camera rays that meet too little of a tree's part for it to follow its pose shade the
+/// part where they meet it, in the G-buffer and at the hit, and find it in the frame before where
+/// rays met it then.
+#[test]
+fn a_part_that_keeps_its_pose_shades_where_the_rays_meet_it() {
+    let _serial = serial();
+    let pack = forest_pack();
+    let mut w = World::with_pack(&renderer_desc(), pack);
+    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    let t = place_tree(&mut w);
+    let copies = t.placed.ranges[0];
+    let (mut met, mut kept, mut apart, mut strayed) = (0, 0, Vec::new(), Vec::new());
+    let mut last: Vec<trace::Traced> = Vec::new();
+    for frame in 1..=30 {
+        let mut shot = Shot::at(DVec3::new(0.0, 3.0, 16.0), DVec3::new(0.0, 2.0, 0.0), frame);
+        shot.focus = Some(shot.eye);
+        // Hits count on pixels of even coordinates, which show other parts at either jitter.
+        shot.jitter = Vec2::splat((frame / 5 % 2) as f32);
+        let mut f = begin_shot(&mut w, &t.placed, &shot, |_| {});
+        f.update_scenes(&mut |c| t.sway(c, &[copies], Vec2::new(0.0, 8.0), None))
+            .unwrap();
+        let desc = shot_view(&t.placed, &shot, t.placed.history);
+        let view = f.traced_view(&desc, &[], None, false).unwrap();
+        wait(f.end(&[]).unwrap());
+        if frame <= 10 {
+            continue;
+        }
+        let g = read_back(&view);
+        let now = rays(&view, &trace::MODULE, "pixels", 1).traced;
+        let before = rays(&view, &trace::MODULE, "pixels", 2).traced;
+        let constants: orr_scene::ViewConstants = read_buffer(view.view, 1)[0];
+        let eye = Vec3::from_slice(&constants.eye_render[..3]);
+        for (i, (n, b)) in now.iter().zip(&before).enumerate() {
+            if n.instance == 0 {
+                continue;
+            }
+            met += 1;
+            let at = Vec3::from(n.position);
+            kept += usize::from(at.distance(Vec3::from(b.position)) < 1e-5);
+            let hit = (at.distance(eye) - n.t).abs();
+            let resolved = (g.depth[i] / n.depth - 1.0).abs() * n.t;
+            if hit.max(resolved) > 1e-3 {
+                apart.push((frame, i, hit, resolved));
+            }
+            // The camera stands still, so a triangle met at the same pixel lay in that hit's plane.
+            if let Some(l) = last.get(i)
+                && (l.instance, l.cluster, l.primitive) == (n.instance, n.cluster, n.primitive)
+            {
+                let was = Vec3::from(b.position) - Vec3::from(l.position);
+                let off = was.dot(Vec3::from(l.geometric_normal)).abs();
+                if off > 1e-3 {
+                    strayed.push((frame, i, off));
+                }
+            }
+        }
+        last = now;
+    }
+    assert!(
+        apart.is_empty(),
+        "{} of {met} hits shade apart from where the ray met them (frame, pixel, m at the hit, m \
+         in the G-buffer): {:?}",
+        apart.len(),
+        &apart[..apart.len().min(8)]
+    );
+    assert!(
+        strayed.is_empty(),
+        "{} of {met} hits lie apart from where they were (frame, pixel, m): {:?}",
+        strayed.len(),
+        &strayed[..strayed.len().min(8)]
+    );
+    assert!(
+        kept > 0 && kept < met,
+        "{kept} of {met} hits are on a part that stood still"
+    );
+    assert_clean();
+}
+
+/// Parts no view meets keep an old pose while the wind moves them, and take the one it leaves them
+/// once it stands still: rays meet them where the raster draws them in the first frame that shows
+/// them.
+#[test]
+fn parts_no_view_met_trace_where_the_wind_left_them() {
+    let _serial = serial();
+    let pack = forest_pack();
+    let mut w = World::with_pack(&renderer_desc(), pack);
+    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    let t = place_tree(&mut w);
+    let blow = |c: &mut SceneCompute<'_, '_>| {
+        t.sway(c, &t.placed.ranges[..1], Vec2::new(0.0, 8.0), None);
+    };
+    let eye = DVec3::new(0.0, 2.5, 4.0);
+    let last = 12;
+    // The tree's one side at the edge of the view. Its clock stands still from frame `last` on, for
+    // longer than a copy goes between two looks at whether it rests.
+    for frame in 1..=last + 2 + REST_LOOKS {
+        let shot = Shot::at(eye, DVec3::new(2.3, 2.5, 0.7), frame.min(last));
+        let mut f = begin_shot(&mut w, &t.placed, &shot, |_| {});
+        f.update_scenes(&mut |c| blow(c)).unwrap();
+        let desc = shot_view(&t.placed, &shot, t.placed.history);
+        f.traced_view(&desc, &[], None, false).unwrap();
+        wait(f.end(&[]).unwrap());
+    }
+    let whole = Shot::at(eye, DVec3::new(0.0, 2.0, 0.0), last);
+    let mut shown = || shoot_computed(&mut w, &t.placed, &whole, |_| {}, |c| blow(c));
+    let g = shown();
+    let r = rays(&g.view, &trace::MODULE, "pixels", 0);
+    let met = r.traced.iter().filter(|t| t.instance != 0).count();
+    let (matched, drawn) = parity(&g, &r, 1e-4);
+    let apart = r.traced.len() - matched;
+    assert!(met > 500, "{met} rays meet the tree");
+    assert!(
+        apart as f64 <= 0.02 * drawn as f64,
+        "rays and raster differ in {apart} pixels where the raster draws {drawn}"
+    );
+    // Every part holds the standing pose, so the tree costs the PTLAS nothing more.
+    for _ in 0..2 {
+        shown();
+    }
+    // An empty frame takes in the completed one's figures.
+    let f = w.scenes.begin_frame(&FrameDesc {
+        time: time(last),
+        scenes: &[],
+        low_latency: None,
+    });
+    wait(f.unwrap().end(&[]).unwrap());
+    let rt = w.scenes.stats().rt;
+    assert_eq!((rt.writes, rt.rebuilt, rt.deferred), (0, 0, 0));
+    assert_clean();
 }
 
 /// The wind writer poses a tree's parts rigidly: still without wind, leaning downwind on
@@ -1182,6 +1337,151 @@ fn family_members_trace_their_shared_cards_where_the_raster_draws_them_in_their_
     assert_clean();
 }
 
+/// Once most of a scene's copies that hold runs leave ray tracing, its PTLAS shrinks to the runs
+/// left and stays that size: frames still in flight when it does count what the larger pool held.
+#[test]
+fn a_part_pool_shrinks_once_when_copies_leave() {
+    let _serial = serial();
+    let leaf = Material {
+        base_color: rec2020(FAMILY_LEAVES[1]),
+        double_sided: 1,
+        ..Material::default()
+    };
+    let manifest = Manifest {
+        archives: vec![ArchiveSpec::new(
+            Target::Memory,
+            vec![sprigged("sprigged", &[1.0; 24], None, leaf)],
+        )],
+    };
+    let pack = orr_cook::cook(&manifest, &Default::default())
+        .unwrap()
+        .memory
+        .remove(0);
+    let mut w = World::with_pack(&renderer_desc(), &pack);
+    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    let model = w.model("sprigged");
+    let placed = place_models_in(&mut w, &SceneDesc::default(), &[model; 16]);
+    let list = [placed.scene];
+    let mut frame = 1;
+    // Leaves the frame in flight, so later ones record before its figures are read.
+    let mut step = |w: &mut World, leaving: &[InstanceRange]| {
+        let mut f = w
+            .scenes
+            .begin_frame(&FrameDesc {
+                time: time(frame),
+                scenes: &list,
+                low_latency: None,
+            })
+            .unwrap();
+        frame += 1;
+        f.add_focus(list[0], focus(DVec3::ZERO)).unwrap();
+        let mut s = f.scene(list[0]).unwrap();
+        let rows = s.transforms(placed.group, 0, placed.count).unwrap();
+        for (k, row) in rows.iter_mut().enumerate() {
+            *row = Affine3::from_translation(Vec3::X * 1.6 * k as f32).into();
+        }
+        for &r in leaving {
+            s.set_instance_flags(r, InstanceFlags(0));
+        }
+        drop(s);
+        f.update_scenes(&mut |_| {}).unwrap();
+        f.end(&[]).unwrap();
+        w.scenes.stats().rt
+    };
+    let start = Instant::now();
+    let full = loop {
+        assert!(start.elapsed() < 6 * tests::gpu::patience(), "runs refused");
+        let rt = step(&mut w, &[]);
+        if rt.parts > 0 && rt.parts_refused == 0 {
+            break rt;
+        }
+    };
+    step(&mut w, &placed.ranges[1..]);
+    let bytes: Vec<u64> = (0..200).map(|_| step(&mut w, &[]).bytes).collect();
+    assert!(bytes[199] < full.bytes, "{full:?}, then {bytes:?}");
+    assert!(
+        bytes.is_sorted_by(|a, b| a >= b),
+        "{full:?}, then {bytes:?}"
+    );
+    assert_clean();
+}
+
+/// Copies that hold runs trace the same surfaces in the frame that takes them all outside the zone
+/// grid, where they and their runs fill more than one spill partition, as in their zone partitions
+/// before, and are back in zone partitions once a grid holds them.
+#[test]
+fn copies_moved_outside_the_zone_grid_trace_from_spill_partitions() {
+    const SIDE: u32 = 10;
+    const ELEMENTS: usize = 24;
+    // m: past the grid, and exact beside the copies' places.
+    const AWAY: f32 = 64.0;
+    let _serial = serial();
+    let leaf = Material {
+        base_color: rec2020(FAMILY_LEAVES[1]),
+        double_sided: 1,
+        ..Material::default()
+    };
+    let manifest = Manifest {
+        archives: vec![ArchiveSpec::new(
+            Target::Memory,
+            vec![sprigged("sprigged", &[1.0; ELEMENTS], None, leaf)],
+        )],
+    };
+    let pack = orr_cook::cook(&manifest, &Default::default())
+        .unwrap()
+        .memory
+        .remove(0);
+    let mut w = World::with_pack(&renderer_desc(), &pack);
+    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    let models = [w.model("sprigged"); (SIDE * SIDE) as usize];
+    let placed = place_models_in(&mut w, &SceneDesc::default(), &models);
+    let instances = placed.count * (1 + ELEMENTS as u32);
+    let shot = |frame: u32, away: f32| {
+        let at = |x: f32, y: f32, z: f32| Vec3::new(x + away, y, z);
+        let (eye, target) = (at(5.0, 2.5, 12.0), at(5.0, 1.5, 5.0));
+        let mut shot = Shot::at(eye.as_dvec3(), target.as_dvec3(), frame);
+        shot.moved = (0..placed.count)
+            .map(|k| {
+                let (x, z) = ((k % SIDE) as f32, (k / SIDE) as f32);
+                let at = at(0.875 * x + 1.0, 0.0, 0.875 * z + 1.0);
+                (k, Affine3::from_translation(at))
+            })
+            .collect();
+        shot
+    };
+    let mut frame = 1;
+    let mut settled = |w: &mut World, away: f32| {
+        let start = Instant::now();
+        loop {
+            assert!(
+                start.elapsed() < 6 * tests::gpu::patience(),
+                "never settled"
+            );
+            let g = shoot(w, &placed, &shot(frame, away));
+            let rt = last_rt(w, frame);
+            frame += 1;
+            if rt.parts_refused == 0 && rt.zone_spilled == 0 {
+                return (rays(&g.view, &trace::MODULE, "pixels", 0).traced, frame);
+            }
+        }
+    };
+    let (before, next) = settled(&mut w, 0.0);
+    let g = shoot(&mut w, &placed, &shot(next, AWAY));
+    let moved = rays(&g.view, &trace::MODULE, "pixels", 0).traced;
+    let rt = last_rt(&mut w, next);
+    assert_eq!((rt.zone_partitions, rt.dropped), (0, 0), "{rt:?}");
+    assert!(rt.zone_spilled >= instances, "{rt:?}");
+    let covered = before.iter().filter(|h| h.instance != 0).count();
+    assert!(covered > before.len() / 10, "{covered} pixels");
+    let (other, outline) = moved_hits(&before, &moved);
+    assert!(
+        other - outline <= covered / 1000,
+        "{other} of {covered} pixels hit other surfaces, {outline} of them at an edge"
+    );
+    settled(&mut w, AWAY);
+    assert_clean();
+}
+
 /// With room in the part pool for the run of one of two copies whose mesh places elements, in a
 /// scene that sets no chain, the other traces the model that stands in for its own: rays, their
 /// hits and the emissive list find what they find of a copy of that model placed there. It traces
@@ -1298,10 +1598,10 @@ fn a_foliage_copy_refused_its_run_traces_its_stand_in_until_the_pool_has_room() 
         "{same} of {covered} pixels show the stand-in's hit"
     );
 
-    // The first copy leaves ray tracing and its run with it.
+    // No ray meets the first copy any more, and its run goes with it.
     let first = refused.ranges[0];
     shoot_with(&mut w, &refused, &shot(frame), |s| {
-        s.set_instance_flags(first, InstanceFlags::RASTER);
+        s.set_instance_flags(first, InstanceFlags(0));
     });
     frame += 1;
     until_runs_held(&mut w, &mut frame, |w, frame| {

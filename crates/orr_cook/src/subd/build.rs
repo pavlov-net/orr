@@ -13,14 +13,10 @@ use orr_pack::subd::{
 use orr_pack::{Aabb, Span};
 
 use super::osd::{Patches, Refined, Stencils};
-use super::{CageData, CageInput, CageValues, Cooked, SubdSettings};
+use super::{
+    CageData, CageInput, CageValues, Cooked, SubdSettings, face_starts, linear_weights, ptex_count,
+};
 use crate::shading::stream_holds;
-
-/// Ptex faces of a cage face with `corners` corners: one for a quad, one per corner
-/// otherwise.
-fn ptex_count(corners: u32) -> u32 {
-    if corners == 4 { 1 } else { corners }
-}
 
 /// Far's packed patch param as the cooked one.
 fn param(kind: PatchKind, p: [u32; 2]) -> (u32, PatchParam) {
@@ -95,28 +91,19 @@ struct Layers<'a> {
     values: Vec<[f32; 4]>,
     /// Layers of each cage face, in order.
     of_face: Vec<Vec<u32>>,
-    /// First face corner of each cage face.
-    first_corner: Vec<u32>,
+    /// [`face_starts`].
+    starts: Vec<[u32; 2]>,
 }
 
 impl<'a> Layers<'a> {
     fn new(cage: &'a CageInput, refined: &'a Refined) -> Self {
-        let mut corner = 0;
-        let first_corner = cage
-            .face_counts
-            .iter()
-            .map(|&c| {
-                corner += c;
-                corner - c
-            })
-            .collect();
         let mut out = Self {
             cage,
             refined,
             layers: Vec::with_capacity(cage.uvs.len() + cage.colors.len()),
             values: Vec::new(),
             of_face: vec![Vec::new(); cage.face_counts.len()],
-            first_corner,
+            starts: face_starts(&cage.face_counts),
         };
         let mut fvar = refined.fvar.iter();
         for u in &cage.uvs {
@@ -236,29 +223,19 @@ impl<'a> Layers<'a> {
             unreachable!("a linear value point of a layer of another interpolation");
         };
         let f = face as usize;
-        let n = self.cage.face_counts[f] as usize;
-        let first = self.first_corner[f] as usize;
+        let n = self.cage.face_counts[f];
         // As the refiner reads the face: a left-handed one's corners after its first reverse.
-        let at = |i: usize| {
-            let i = i % n;
+        let at = |i: u32| {
             let k = if self.cage.left_handed && i != 0 {
                 n - i
             } else {
                 i
             };
-            l.first + indices[first + k]
+            l.first + indices[(self.starts[f][0] + k) as usize]
         };
-        let w = [(1.0 - u) * (1.0 - v), u * (1.0 - v), u * v, (1.0 - u) * v];
         let mut terms = Vec::new();
-        if n == 4 {
-            terms.extend((0..4).map(|i| (at(i), w[i])));
-        } else {
-            let k = corner as usize;
-            terms.push((at(k), w[0] + 0.5 * (w[1] + w[3])));
-            terms.push((at(k + 1), 0.5 * w[1]));
-            terms.push((at(k + n - 1), 0.5 * w[3]));
-            terms.extend((0..n).map(|i| (at(i), w[2] / n as f32)));
-        }
+        let uv = [u, v].map(f64::from);
+        linear_weights(n, corner, uv, |i, w| terms.push((at(i), w as f32)));
         terms.retain(|t| t.1 != 0.0);
         terms
     }
@@ -282,12 +259,7 @@ pub(super) fn build(
     let section_of = |f: u32| cage.face_sections.get(f as usize).copied().unwrap_or(0);
 
     // Patches by ptex face, in table order.
-    let mut first_ptex = Vec::with_capacity(cage.face_counts.len());
-    let mut ptex = 0u32;
-    for &c in &cage.face_counts {
-        first_ptex.push(ptex);
-        ptex += ptex_count(c);
-    }
+    let ptex: u32 = cage.face_counts.iter().map(|&c| ptex_count(c)).sum();
     let mut by_face: Vec<Vec<usize>> = vec![Vec::new(); ptex as usize];
     let patches = &refined.patches;
     for (p, &raw) in patches.params.iter().enumerate() {
@@ -314,7 +286,7 @@ pub(super) fn build(
     let mut bounds = Aabb::EMPTY;
     let mut face_count = 0u32;
     for f in order {
-        let first = first_ptex[f as usize];
+        let first = layers.starts[f as usize][1];
         let faces: Vec<u32> = (first..first + ptex_count(cage.face_counts[f as usize]))
             .filter(|&q| !by_face[q as usize].is_empty())
             .collect();
@@ -726,8 +698,8 @@ fn check_color_reach(page: &Page, values: &[[f32; 4]]) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use orr_pack::subd::{ISOLATION_MAX, Page};
+pub(super) mod tests {
+    use orr_pack::subd::Page;
 
     use super::*;
     use crate::subd::{CageColor, CageUv, Corner, Crease, FaceVarying, UvLinear, cook, osd};
@@ -752,9 +724,30 @@ mod tests {
         base
     }
 
+    /// Adds a cube of side 2 around `at`; returns its first point.
+    pub(in crate::subd) fn cube(c: &mut CageInput, at: Vec3) -> u32 {
+        let base = c.positions.len() as u32;
+        for i in 0..8 {
+            let b = |k: u32| if i & (1 << k) != 0 { 1.0 } else { -1.0 };
+            c.positions.push(at + Vec3::new(b(0), b(1), b(2)));
+        }
+        for f in [
+            [0, 2, 3, 1],
+            [4, 5, 7, 6],
+            [0, 1, 5, 4],
+            [2, 6, 7, 3],
+            [0, 4, 6, 2],
+            [1, 3, 7, 5],
+        ] {
+            c.face_counts.push(4);
+            c.face_indices.extend(f.map(|v| base + v));
+        }
+        base
+    }
+
     /// Stars of valence 3 to 8, a closed cube, and a pentagon, with creases of finite and
     /// infinite sharpness, a corner, a hole, boundaries, and planar uvs with one seam.
-    fn test_cage() -> CageInput {
+    pub(in crate::subd) fn test_cage() -> CageInput {
         let mut c = CageInput::default();
         let mut first = Vec::new();
         for k in 3..=8 {
@@ -776,23 +769,8 @@ mod tests {
         });
         let star_faces: u32 = (3..=8).sum();
         c.holes.push(star_faces - 2);
-        // A cube: valence-3 corners on a closed surface, one edge sharp.
-        let base = c.positions.len() as u32;
-        for i in 0..8 {
-            let b = |k: u32| if i & (1 << k) != 0 { 1.0 } else { -1.0 };
-            c.positions.push(Vec3::new(b(0), b(1) + 6.0, b(2)));
-        }
-        for f in [
-            [0, 2, 3, 1],
-            [4, 5, 7, 6],
-            [0, 1, 5, 4],
-            [2, 6, 7, 3],
-            [0, 4, 6, 2],
-            [1, 3, 7, 5],
-        ] {
-            c.face_counts.push(4);
-            c.face_indices.extend(f.map(|v| base + v));
-        }
+        // A closed surface of valence 3, one edge sharp.
+        let base = cube(&mut c, Vec3::new(0.0, 6.0, 0.0));
         c.creases.push(Crease {
             edge: [base, base + 1],
             sharpness: 1.0,
@@ -937,8 +915,8 @@ mod tests {
             positions: values.iter().map(|v| v.extend(0.0)).collect(),
             ..c.clone()
         };
-        let on_surface = osd::limit(&as_points, &settings, &at).unwrap().0;
-        let on_channel = osd::limit(&c, &settings, &at).unwrap().1;
+        let on_surface = osd::limit(&as_points, &settings, &at).points;
+        let on_channel = osd::limit(&c, &settings, &at).uvs;
         let bilinear = |&(f, u, v): &(u32, f32, f32)| {
             let k = &c.face_indices[4 * f as usize..4 * f as usize + 4];
             let p = |i: usize| values[k[i] as usize];
@@ -948,7 +926,7 @@ mod tests {
         for (i, place) in at.iter().enumerate() {
             let readings = [
                 Vec3::from(on_surface[i]).truncate(),
-                Vec2::from(on_channel[i]),
+                Vec2::new(on_channel[i][0], on_channel[i][1]),
                 bilinear(place),
             ];
             let which = match place.0 / N {
@@ -1049,10 +1027,9 @@ mod tests {
         let faces: u32 = cage.face_counts.iter().map(|&c| ptex_count(c)).sum();
         assert_eq!(info.header.face_count, faces - 1, "every face but the hole");
         assert!(corner_counts.contains(&5));
-        let (theirs, their_uvs) = osd::limit(&cage, &settings, &at).unwrap();
-        let their_colors = osd::limit_color(&cage, &settings, &at).unwrap();
+        let theirs = osd::limit(&cage, &settings, &at);
         for (i, (p, uv, color)) in ours.iter().enumerate() {
-            let (q, quv, qcolor) = (&theirs[i], &their_uvs[i], &their_colors[i]);
+            let (q, quv, qcolor) = (&theirs.points[i], &theirs.uvs[i], &theirs.colors[i]);
             let e = (0..3).map(|k| (p[k] - q[k]).abs()).fold(0.0, f32::max);
             assert!(
                 e <= 1e-5 * size,
@@ -1144,55 +1121,5 @@ mod tests {
             }
         }
         assert_eq!(seen, [true; 2], "quad and n-sided faces");
-    }
-
-    /// The points of the quads are OpenSubdiv's limit at even steps over each ptex face, and the
-    /// refinement stops at the first level within the tolerance.
-    #[test]
-    fn quads_stand_on_the_limit_surface() {
-        let mut cage = test_cage();
-        // Where an endlessly sharp edge ends inside the surface, OpenSubdiv gives the limit of a
-        // smooth point, which nears the surface only as the refinement goes on.
-        cage.creases.retain(|c| c.sharpness < 10.0);
-        let settings = SubdSettings {
-            isolation: ISOLATION_MAX,
-            ..SubdSettings::default()
-        };
-        let quads = |tolerance, most| crate::subd::quads(&cage, tolerance, most).unwrap();
-        let fine = quads(0.0, 2);
-        let mut ptex = 0;
-        for (f, &count) in cage.face_counts.iter().enumerate() {
-            let held = || (0..fine.faces.len()).filter(|&k| fine.faces[k] == f);
-            // A face of another count is split into quads once before its ptex faces are.
-            let steps = if count == 4 { 4 } else { 2 };
-            let faces = ptex..ptex + ptex_count(count);
-            ptex = faces.end;
-            if cage.holes.contains(&(f as u32)) {
-                assert_eq!(held().count(), 0);
-                continue;
-            }
-            assert_eq!(held().count(), faces.len() * steps * steps);
-            let at: Vec<(u32, f32, f32)> = faces
-                .flat_map(|p| (0..=steps).map(move |i| (p, i)))
-                .flat_map(|(p, i)| (0..=steps).map(move |j| (p, i, j)))
-                .map(|(p, i, j)| (p, i as f32 / steps as f32, j as f32 / steps as f32))
-                .collect();
-            let limit = osd::limit(&cage, &settings, &at).unwrap().0;
-            let own: Vec<Vec3> = held()
-                .flat_map(|k| fine.quads[k])
-                .map(|i| Vec3::from(fine.points[i]))
-                .collect();
-            for p in limit.into_iter().map(Vec3::from) {
-                let off = own.iter().map(|q| q.distance(p)).fold(f32::MAX, f32::min);
-                assert!(off < 1e-4, "face {f}: no quad has {p}, by {off}");
-            }
-        }
-        let once: u32 = cage
-            .face_counts
-            .iter()
-            .map(|&c| if c == 4 { 4 } else { c })
-            .sum();
-        assert_eq!(quads(1.0, 5).quads.len() as u32, once - 4);
-        assert!(quads(0.01, 5).quads.len() as u32 > once);
     }
 }

@@ -1115,20 +1115,31 @@ mod tests {
             (seed % u64::from(below)) as u32
         };
         let mut p = Placement::new(256, u64::from(BLOCK) * 256);
-        // Per block index, which units hold a live range, while the block lives.
-        let mut map: Vec<Option<Vec<bool>>> = Vec::new();
+        // Per block index, while the block lives, its units and a bit per unit that holds a live
+        // range.
+        let mut map: Vec<Option<(u32, u128)>> = Vec::new();
         let mut live: Vec<PoolSlot> = Vec::new();
-        let used = |m: &[bool]| m.iter().filter(|&&u| u).count() as u32;
-        let room = |m: &[bool], units: u32, align: u32| {
-            (0..m.len() as u32).step_by(align as usize).any(|at| {
-                at + units <= m.len() as u32 && !m[at as usize..][..units as usize].contains(&true)
-            })
+        let bits = |first: u32, units: u32| ((1u128 << units) - 1) << first;
+        let free = |(len, m): (u32, u128), at: u32, units: u32| {
+            at + units <= len && m & bits(at, units) == 0
+        };
+        let room = |(len, m): (u32, u128), units: u32, align: u32| {
+            // The units that start a run of `run` free ones.
+            let mut starts = bits(0, len) & !m;
+            let mut run = 1;
+            while run < units {
+                let more = run.min(units - run);
+                starts &= starts >> more;
+                run += more;
+            }
+            let aligned = u128::MAX / ((1 << align) - 1);
+            starts & aligned != 0
         };
         for step in 0..8_000 {
             if !live.is_empty() && rng(5) < 2 {
                 let slot = live.swap_remove(rng(live.len() as u32) as usize);
-                let m = map[slot.block as usize].as_mut().expect("a live block");
-                m[slot.first as usize..][..slot.units as usize].fill(false);
+                let (_, m) = map[slot.block as usize].as_mut().expect("a live block");
+                *m &= !bits(slot.first, slot.units);
                 let last = !live.iter().any(|s| s.block == slot.block);
                 assert_eq!(
                     p.free(slot, false),
@@ -1149,15 +1160,14 @@ mod tests {
             let after =
                 (!live.is_empty() && rng(3) == 0).then(|| live[rng(live.len() as u32) as usize]);
             let follows = after.is_some_and(|a| {
-                let m = map[a.block as usize].as_ref().expect("a live block");
-                let at = (a.first + a.units) as usize;
-                at + units as usize <= m.len() && !m[at..][..units as usize].contains(&true)
+                let b = map[a.block as usize].expect("a live block");
+                free(b, a.first + a.units, units)
             });
             let fullest = map
                 .iter()
                 .flatten()
-                .filter(|m| room(m, units, align))
-                .map(|m| used(m))
+                .filter(|&&b| room(b, units, align))
+                .map(|(_, m)| m.count_ones())
                 .max();
             let slot = match p.find(units, align, after) {
                 Some(s) => s,
@@ -1172,11 +1182,11 @@ mod tests {
                         map.resize(i + 1, None);
                     }
                     assert!(map[i].is_none(), "step {step}: a new block over a live one");
-                    map[i] = Some(vec![false; p.block_for(units) as usize]);
+                    map[i] = Some((p.block_for(units), 0));
                     s
                 }
             };
-            let m = map[slot.block as usize].as_mut().expect("a live block");
+            let b = map[slot.block as usize].as_mut().expect("a live block");
             if follows {
                 let a = after.expect("an earlier range");
                 assert_eq!(
@@ -1186,15 +1196,14 @@ mod tests {
                 );
             } else {
                 assert_eq!(slot.first % align, 0, "step {step}: alignment");
-                let before = used(m);
+                let before = b.1.count_ones();
                 assert!(
                     fullest.is_none_or(|f| f == before),
                     "step {step}: block of {before} used units past one of {fullest:?}"
                 );
             }
-            let range = &mut m[slot.first as usize..][..units as usize];
-            assert!(!range.contains(&true), "step {step}: ranges overlap");
-            range.fill(true);
+            assert!(free(*b, slot.first, units), "step {step}: ranges overlap");
+            b.1 |= bits(slot.first, units);
             live.push(slot);
         }
     }

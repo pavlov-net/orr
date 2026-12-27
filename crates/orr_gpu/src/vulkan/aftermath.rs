@@ -433,7 +433,7 @@ unsafe extern "C" fn on_resolve_marker(
         .devices
         .iter()
         .filter_map(Weak::upgrade)
-        .find_map(|d| d.pass_name(id))
+        .find_map(|d| d.mark_name(id))
     else {
         return;
     };

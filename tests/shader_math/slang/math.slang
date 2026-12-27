@@ -31,6 +31,12 @@ export __extern_cpp void orr_transform_normal(float* m, float* n, float* out) { 
 export __extern_cpp float orr_largest_scale(float* m) { return largest_scale(load3x3(m)); }
 export __extern_cpp float orr_sphere_scale(float* m) { return sphere_scale(load3x3(m)); }
 export __extern_cpp void orr_linear_inverse(float* m, float* out) { store3x3(out, linear_inverse(load3x3(m))); }
+export __extern_cpp void orr_hilbert_index(uint x, uint y, uint z, uint* out)
+{
+    uint2 i = hilbert_index(uint3(x, y, z));
+    out[0] = i.x;
+    out[1] = i.y;
+}
 
 // packing
 

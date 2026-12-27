@@ -94,7 +94,7 @@ static const uint CALL_FIRST_HAIR = 18;
 // before the G-buffer's surface.
 bool layered(PathRoot r, uint2 pixel)
 {
-    return may(MAY_LAYERS) && !traces_primary(r) && r.layers != nullptr && pixel_traced(r, pixel);
+    return may(MAY_LAYERS) && r.layers != nullptr && pixel_traced(r, pixel);
 }
 
 // The G-buffer's depth at `pixel`, 0 at the sky.
@@ -119,7 +119,7 @@ uint first_callable(PathRoot r, uint slot)
 // (`first_vertices`), before the one that takes the path on from there.
 bool splits_first()
 {
-    return UNIFORM_REORDER && !may_any(MAY_WHOLE);
+    return !may_any(MAY_WHOLE);
 }
 
 // Whether a raygen's loop may start on a first vertex: under `splits_first`, that of a path behind
@@ -239,13 +239,6 @@ void start_companion(PathRoot r, uint slot, PathWords at, uint start)
     store_alone(path_spectral(r, slot), sample, weighted, spectral.y, float3(0.0));
     start_walked(r, slot, shot[SNAPSHOT_SPECTRAL].z);
     start_feeds(r, slot, at, false);
-}
-
-// Whether the root's camera rays are a thin lens's, traced from a point of the lens: a view's
-// through the reference's lens, and every background layer's path.
-bool lens_paths(PathRoot r)
-{
-    return thin_lens(r) || from_background(r);
 }
 
 // Turns the camera ray of the path in hot words `at`, which `start_path` started, into a thin
@@ -634,13 +627,10 @@ struct WalkInPlace : IWalkOrder
 // out of every interior first, as above; one inside an interior,
 // whose face ray found nothing opaque short of the surface, only where shadow rays meet what face
 // rays pass (`legs_meet_more`); and the first leg of a chain the probe's surface weighed in place
-// (STEP_INNER), which no face ray traced, after the leg past it. A `check`'s walk weighs nothing
-// and ends where its next start direction lies within MANIFOLD_PREDICT of the one its through word
-// holds, the start of the chain it checks, which the walk would then follow: the surfaces' models
-// give a start within rounding of a chain across a surface the walk met. The loop keeps the walk's
-// state in its words, so little of it is live across a trace. A walk that `probes` starts with
-// its probe, any other along the direction its words hold (`seeded_start`). Returns the last step's answer: STEP_LIT,
-// STEP_FOUND, STEP_MATCH or STEP_DARK.
+// (STEP_INNER), which no face ray traced, after the leg past it. A `check`'s walk weighs
+// nothing. The loop keeps the walk's state in its words, so little of it is live across a trace. A
+// walk that `probes` starts with its probe, any other along the direction its words hold
+// (`seeded_start`). Returns the last step's answer: STEP_LIT, STEP_FOUND or STEP_DARK.
 uint manifold_walk<O : IWalkOrder>(PathRoot r, uint slot, PathWords at, uint word, bool check, bool probes)
 {
     uint4 answer;
@@ -722,22 +712,16 @@ uint manifold_walk<O : IWalkOrder>(PathRoot r, uint slot, PathWords at, uint wor
         }
         if (status != STEP_ON && status != STEP_RESTART)
             return status;
-        if (check && status == STEP_RESTART)
-        {
-            words = path_manifold(r, slot);
-            if ((load_coherent(words + WALK_START).w & WALK_PHASE) != WALK_PROBE && length(asfloat(load_coherent(words + WALK_DIR).xyz) - asfloat(load_coherent(words + MANIFOLD_THROUGH_WORD).xyz)) < MANIFOLD_PREDICT)
-                return STEP_MATCH;
-        }
     }
     return STEP_DARK;
 }
 
 // Whether a shadow ray may meet what a face ray passes, which a leg's face ray then leaves its
-// shadow ray to weigh: particles, medium proxies and smoke, triangles that are not opaque in
-// traversal, thin walls.
+// shadow ray to weigh: particles, medium proxies and smoke, splats, triangles that are not opaque
+// in traversal, thin walls.
 bool legs_meet_more()
 {
-    return may(MAY_PARTICLES) || may(MAY_PROXIES) || may(MAY_SMOKE) || may(MAY_COVERAGE) || may2(MAY2_THIN_DIELECTRICS);
+    return may(MAY_PARTICLES) || may(MAY_PROXIES) || may(MAY_SMOKE) || may2(MAY2_SPLATS) || may(MAY_COVERAGE) || may2(MAY2_THIN_DIELECTRICS);
 }
 
 // The first leg of the chain that the probe's surface of `slot`'s weighed walk weighed in place
@@ -903,7 +887,7 @@ static const uint RUN_WEIGH = 5;
 // takes the light of a sphere or rect light it meets whole where no estimate owns its chain to the
 // point it meets the light at, the stage decides the lights the ray meets past the distance in
 // the third word, up to the hit in the second, nearest first, and lists in the first bent words
-// those an estimate owns: where it would list more than PathEmission.MANIFOLD_OWNED, it stops at
+// those an estimate owns: where it would list more than MANIFOLD_OWNED, it stops at
 // the owned light past them, and answers in the second word where it stopped, before which it
 // decided every light; else the hit.
 // An estimate that owns every chain to its light adds the light of a chain other than the one its
@@ -934,7 +918,7 @@ public void path_manifold_walk(PathRoot r, uint slot, inout uint4 words)
     uint4* manifold = path_manifold(r, slot);
     if (lights)
     {
-        for (uint k = 0; k < PathEmission.MANIFOLD_OWNED / 4; k++)
+        for (uint k = 0; k < MANIFOLD_OWNED / 4; k++)
             store_coherent(manifold + MANIFOLD_BENT_WORD + k, uint4(NO_LIGHT));
         store_coherent(manifold + MANIFOLD_START_NEE, uint4(0, NO_LIGHT, words.z, 0));
     }
@@ -1121,7 +1105,7 @@ public void path_manifold_walk(PathRoot r, uint slot, inout uint4 words)
         {
             uint4 decided = load_coherent(manifold + MANIFOLD_START_NEE);
             uint count = state >> STATE_COUNT_SHIFT;
-            if (count == PathEmission.MANIFOLD_OWNED)
+            if (count == MANIFOLD_OWNED)
             {
                 words = uint4(WALK_CALL_LIGHTS, decided.z, 0, 0);
                 return;
@@ -1455,7 +1439,7 @@ float3 cross_walls(PathRoot r, uint slot, PathWords at, uint flags, RayDesc ray,
         Traced h = trace_hit(r.scene.tlas, RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, MASK_DIELECTRIC, RAY_TYPE_PATH, RAY_TYPES, MISS_SCATTER, ray, w);
         if (!h.hit())
             break;
-        ray.TMin = asfloat(asuint(h.t()) + 1);
+        ray.TMin = past(h.t());
         w.words = window_payload(exterior, cone);
         h.invoke(w);
         through *= asfloat(w.words.xyz);
@@ -1610,7 +1594,7 @@ struct Meeting
 // path's words hold exactly, so a re-run that weighs the light of a job a manifold walk bent traces
 // it again to the same hit. A walk stopped at its cap keeps its throughput, and `way` holds the
 // direction its last step went along: outside the reference the vertex where it leaves takes the
-// share the walk would yet carry out (`capped_share`). Where a step meets the interior's own
+// share the walk would yet carry out (`capped_exit`). Where a step meets the interior's own
 // surface from inside, the reference's walk ends there, which shades as the hit of a ray from
 // inside, and a real-time walk stops there (`meeting`), whose surface's stage then draws what the
 // walk does from the surface's BSDF there. Its first query starts `clear` from its origin
@@ -1743,7 +1727,8 @@ uint run_walk(PathRoot r, uint slot, PathWords at, bool interior, inout PathTrai
     if (!interior)
     {
         // The walk leaves through the face its last step met, whose shader resolves it for the
-        // vertex there, or at its cap where it entered, which the vertex that started it left.
+        // vertex there, or at its cap by `capped_exit`, with the surface it entered by, which
+        // the vertex that started it left.
         store_coherent(at, uint4(asuint(e.origin), flags));
         store_coherent(at + 1, uint4(way, w1.y, carried));
         trail.chain = false;
@@ -1774,7 +1759,7 @@ uint run_walk(PathRoot r, uint slot, PathWords at, bool interior, inout PathTrai
     }
     else
     {
-        // The way out at its cap, the point the path entered by, where the callable crosses.
+        // The way out at its cap (`capped_exit`), where the callable crosses.
         store_coherent(at, uint4(asuint(e.origin), flags));
         store_coherent(at + 1, uint4(way, 0, carried));
         Payload leave;
@@ -1797,7 +1782,10 @@ uint run_walk(PathRoot r, uint slot, PathWords at, bool interior, inout PathTrai
 // starts in its cold words. What the raygen runs next, NEXT_RAY with `on` where the ray goes on to
 // its hit.
 // A scatter on a ray that left a layer or a scatter, in a medium dense along the ray, walks the
-// medium, but outside the reference on a path that walked already.
+// medium, but outside the reference on a path that walked already. In real time one in a medium
+// dense through the interior's depth walks too (`MEDIUM_WALKS_DEEP`), as where a ray crosses a
+// corner of a solid: the vertex of one that doesn't takes the world cache's light, which is that at
+// opaque surfaces. In the reference it goes on as a path.
 uint scatter_segment(PathRoot r, uint slot, PathWords at, uint4 w0, float t, inout PathTrail trail, out bool on)
 {
     on = true;
@@ -1812,7 +1800,12 @@ uint scatter_segment(PathRoot r, uint slot, PathWords at, uint4 w0, float t, ino
     float3 offset = ray_offset(at);
     float span = length(offset + dir * t);
     uint depth = (w0.w >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK;
-    bool walks = trail.chain && (path_reference(r) || !trail.walked) && depth < r.max_bounces && max_component(sigma_s) * span >= 1.0;
+    bool may_walk = trail.chain && (path_reference(r) || !trail.walked) && depth < r.max_bounces;
+    uint kind = MEDIUM_SCATTERS;
+    if (may_walk && max_component(sigma_s) * span >= 1.0)
+        kind = MEDIUM_WALKS;
+    else if (may_walk && !path_reference(r))
+        kind = MEDIUM_WALKS_DEEP;
     float3 sigma_t = asfloat(load_coherent(cold + interior_list_words()).yzw);
     Sampler rng = path_sampler(r, slot_pixel(r, slot));
     rng.dimension = w0.w >> HOT_DIMENSION_SHIFT;
@@ -1840,10 +1833,10 @@ uint scatter_segment(PathRoot r, uint slot, PathWords at, uint4 w0, float t, ino
     on = false;
     // The callable runs the scatter's vertex, or leaves the walk the scatter starts.
     Payload p;
-    p.words = uint4(asuint(sampled), walks ? MEDIUM_WALKS : MEDIUM_SCATTERS, 0, trail.walked ? 1 : 0);
+    p.words = uint4(asuint(sampled), kind, 0, trail.walked ? 1 : 0);
     call(CALL_MEDIUM, p);
     trail.chain = true;
-    return walks ? NEXT_INTERIOR : NEXT_RAY;
+    return p.words.y == MEDIUM_WALKS ? NEXT_INTERIOR : NEXT_RAY;
 }
 
 // The instance mask of what the ray of `slot`'s path, whose first hot word is `w0`, sees in front
@@ -1877,7 +1870,7 @@ void sparse_feeds(PathWords at)
 // vertex's bounce ray, at an opaque, lit triangle whose shader would add nothing but what the cell
 // holds, where the ray left a diffuse lobe, its footprint outgrew the cell, or its lobe is rough
 // (SPARSE_ROUGHNESS) and it long enough for the pixel's draw. Where neither the cell nor the
-// SPARSE_UP_LEVELS cells above it hold light the hit runs its shader, and the path feeds those
+// CACHE_UP_LEVELS cells above it have settled the hit runs its shader, and the path feeds those
 // cells (`sparse_feed`), as a block's full path does at every opaque vertex; it doesn't where it
 // leaves manifold walks to those (LIGHT_WALKS_APART), as it gathers none of their light. A full path
 // that takes that light for its block goes on where another pixel's would end, for its own pixel
@@ -1940,7 +1933,7 @@ bool sparse_end(PathRoot r, uint slot, uint2 pixel, bool feedback, PathWords at,
     bool found = cache_read_premultiplied(r.cache, cell.key, cached);
     // Each coarser cell's lookup jitters across its own voxel with a draw of its own, as ORCA
     // dithers each scale's lookup anew.
-    for (uint k = 1; k <= SPARSE_UP_LEVELS && !found; k++)
+    for (uint k = 1; k <= CACHE_UP_LEVELS && !found; k++)
     {
         CacheCell above;
         if (!cache_cell_up(r.cache, r.scene, cell, position, n, k, rng.next2(), above))
@@ -2013,7 +2006,7 @@ void sparse_feed(PathRoot r, uint2 pixel, uint4* record, float3 radiance)
             carry = cell.carry;
         }
         // The cells above it too, as update paths add to them.
-        cache_add_up(r.cache, r.scene, key, carry, cache_up_levels(r), r.frame, sample, unpack_rgb9e5(a.z));
+        cache_add_up(r.cache, r.scene, key, carry, r.frame, sample, unpack_rgb9e5(a.z));
     }
 }
 
@@ -2036,20 +2029,18 @@ void start_feeds(PathRoot r, uint slot, PathWords at, bool feeds)
 // what the raygen runs next: the shader of what it met where it `invokes` it. A camera ray has no
 // length where the path starts on the G-buffer's surface, which a sky pixel alone traces it on; on
 // a layered tile it looks for layers up to that surface, and the path starts there where it meets
-// none; where the view's paths trace their camera rays it is the ray the camera sees along. Its
-// hit is a primary one in either. The camera sees the hits of a view path's later rays through
-// the smooth interfaces before them until their cone spreads (`seen_kind`), but past a walk, whose
-// rays a medium's scattering turns. A layered tile's ray takes only layers, since the G-buffer holds
-// the opaque surface the camera sees. Update paths, which start on the G-buffer's surface alone
-// and are no `VIEW`'s, have camera rays that look for none, take a scattering interior's
-// transmittance alone and see no particles. Every ray of a view path inside one may scatter: in
-// real time the world cache's light for the medium ends the path there, which costs no more than
-// going on. What the ray meets in front of its hit or its scatter runs in a callable first
-// (`path_front_mask`), and so does the march of the linked medium's in-scatter along the way to a
-// hit outside every interior, past the camera ray: for a ray that left a layer, a scatter or a
-// walk's way out through the view's froxels, and for any other where it is long. A `PHOTON`'s
-// rays see particles as a view path's do, take the medium's transmittance alone, and report no
-// texture feedback.
+// none; through a lens it is the ray the camera sees along. Its hit is a primary one in either. The
+// camera sees the hits of a view path's later rays through the smooth interfaces before them until
+// their cone spreads (`seen_kind`), but past a walk, whose rays a medium's scattering turns. A
+// layered tile's ray takes only layers, since the G-buffer holds the opaque surface the camera
+// sees. Update paths, which start on the G-buffer's surface alone and are no `VIEW`'s, have camera
+// rays that look for none, take a scattering interior's transmittance alone and see no particles.
+// Every ray of a view path inside one may scatter. What the ray meets in front of its hit or its
+// scatter runs in a callable first (`path_front_mask`), and so does the march of the linked
+// medium's in-scatter along the way to a hit outside every interior, past the camera ray: for a ray
+// that left a layer, a scatter or a walk's way out through the view's froxels, and for any other
+// where it is long. A `PHOTON`'s rays see particles as a view path's do, take the medium's
+// transmittance alone, and report no texture feedback.
 uint trace_ray<let VIEW : bool, let PHOTON : bool>(PathRoot r, uint slot, PathWords at, uint4 w0, inout PathTrail trail, out Traced h, out Payload p, out bool invokes)
 {
     uint4 w1 = load_coherent(at + 1);
@@ -2068,26 +2059,28 @@ uint trace_ray<let VIEW : bool, let PHOTON : bool>(PathRoot r, uint slot, PathWo
     // A camera ray reaches as far as its path's start says where the paths start on the
     // G-buffer's surface.
     float reach = asfloat(w2.z);
-    bool layers = VIEW && may(MAY_LAYERS) && camera && !traces_primary(r) && reach > 0.0;
+    bool layers = VIEW && may(MAY_LAYERS) && camera && reach > 0.0;
     // The lane keeps a ray's origin offset for the shader it reaches, which a camera ray has none of.
     if (layers)
         store_coherent(at + 2, uint4(w2.xy, 0, w2.w));
-    // A traced camera ray is the one the camera sees along: the view's, or a thin lens's.
+    // A thin lens's camera ray looks for the surface the camera sees itself.
     bool lens = VIEW && may_any(MAY_REFERENCE | MAY_BACKGROUND) && camera && lens_paths(r);
-    bool traced_camera = camera && traces_primary(r) || lens;
-    bool primary = traced_camera || layers;
-    uint mask = layers ? MASK_DIELECTRIC : (traced_camera ? MASK_CAMERA : MASK_OPAQUE) | (may(MAY_LAYERS) ? MASK_DIELECTRIC : 0);
+    bool primary = lens || layers;
+    // An entry a hook draws keeps its geometry from the camera's bit, so a lens's ray looks at
+    // every kind where the scene may hold one.
+    uint kinds = !lens ? MASK_OPAQUE : may2(MAY2_PRODUCERS) ? MASK_OPAQUE_KINDS : MASK_CAMERA;
+    uint mask = layers ? MASK_DIELECTRIC : kinds | (may(MAY_LAYERS) ? MASK_DIELECTRIC : 0);
     // What the ray sees in front of its hit it meets in its own trace, whose any-hits mark the
     // payload where it met one; the callable that takes them runs for those rays alone.
     uint front = 0;
     if (may_any(MAY_PARTICLES | MAY_LOCAL_LIGHTS))
         front = path_front_mask(r, slot, w0, VIEW || PHOTON, trail.chain);
     mask |= front;
-    float t_max = camera && !traced_camera ? reach : positive_infinity();
+    float t_max = camera && !lens ? reach : positive_infinity();
     // What the camera sees of an alpha-tested triangle is its coverage itself; a scattered
     // ray, and a layered tile's, which the layer guides trace alike, take the micromap's two
     // states for it.
-    uint flags = traced_camera ? RAY_FLAG_NONE : RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE;
+    uint flags = lens ? RAY_FLAG_NONE : RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE;
     uint depth = context_depth(r, slot, w0.w);
     RayCone c = { cone.x, cone.y };
     uint kind = primary ? HIT_PRIMARY : VIEW && !trail.walked ? seen_kind(r.view, c) : HIT_SECONDARY;
@@ -2106,16 +2099,35 @@ uint trace_ray<let VIEW : bool, let PHOTON : bool>(PathRoot r, uint slot, PathWo
     PathCover cover = new_path_cover(mask, COVER_LAYERS, PRESENCE_DRAWN, cover_draw(r, pixel, depth),
         hit_context(kind, depth, c, 0.0, float2(-1.0), feedback, weighed));
     RayDesc ray = path_ray(asfloat(w0.xyz), oct_decode_snorm16(w1.x), t_max);
-    // A model that mixes classes holds opaque geometry a layered tile's mask can't turn away: the
-    // search goes on past it.
+    // A model that mixes classes holds opaque geometry a layered tile's mask can't turn away, and
+    // a lens's ray may meet surfaces the camera does not see: the search goes on past either, and
+    // keeps whether the ray met something in front.
+    uint met_front = 0;
+    CameraSearch search = CameraSearch();
     for (;;)
     {
         p.words = path_payload(cover);
-        h = trace_hit(r.scene.tlas, flags, mask, RAY_TYPE_PATH, RAY_TYPES, MISS_SCATTER, ray, p);
+        h = trace_hit(r.scene.tlas, flags | search.flags, mask, RAY_TYPE_PATH, RAY_TYPES, MISS_SCATTER, ray, p);
         count_ray(r, trail);
-        if (!layers || !h.hit() || layer_record(h))
+        p.words.x |= met_front;
+        if (!primary)
             break;
-        ray.TMin = asfloat(asuint(h.t()) + 1);
+        bool back = false;
+        if (h.hit())
+        {
+            bool seen = layer_record(h);
+            if (lens)
+            {
+                HitData d = h.record<HitData>();
+                back = h.hit_kind() == HIT_KIND_TRIANGLE_BACK_FACE && !d.has(HIT_STRAND);
+                seen = camera_sees(r.scene, h.instance_index(), d.material, seen, back);
+            }
+            if (seen)
+                break;
+        }
+        if (!search.next(ray, h.hit(), h.t(), back))
+            break;
+        met_front = p.words.x & FRONT_MET;
     }
     invokes = false;
     // The reference's view rays outside every interior fly through the linked medium.
@@ -2626,7 +2638,7 @@ public void view_paths(PathRoot r)
         start_companion(r, slot, at, list.entries[item].y);
     }
     // A debug view of the first vertex alone runs no path; its callable writes the pixel.
-    if (may(MAY_DEBUG) && !companion && first_vertex_mode(r) && !traces_primary(r))
+    if (may(MAY_DEBUG) && !companion && first_vertex_mode(r))
     {
         if (own)
         {
@@ -2645,23 +2657,21 @@ public void view_paths(PathRoot r)
     BlockLight kept = BlockLight();
     bool left = false;
     bool shows_light = true;
-    // Where the paths trace the view's camera rays every pixel's is traced: its hit writes the
-    // G-buffer and the record's distance, and takes the view's share of pixels on from there. A
-    // thin lens's is traced from a point of the lens, and its hit writes the record's distance.
+    // A thin lens's camera ray is traced from a point of the lens in every pixel: its hit writes the
+    // record's distance and takes the view's share of pixels on from there.
     bool lens = thin_lens(r);
-    bool traced = traces_primary(r) || lens;
     bool layers = primary && !lens && layered(r, pixel);
     float depth = 0.0;
-    if (primary && !traced)
+    if (primary && !lens)
         depth = gbuffer_depth(r, pixel);
-    bool surface = !traced && depth > 0.0;
+    bool surface = !lens && depth > 0.0;
     bool started = primary && !replays && starts_first(r, pixel, depth);
     if (primary && !started)
         store_coherent(record, reinterpret<uint4>(lights));
     bool carried = false;
     uint rays = 0;
     // A surface's path runs on the view's share of pixels; the sky shows in all.
-    bool everywhere = traced || depth == 0.0;
+    bool everywhere = lens || depth == 0.0;
     bool runs = own && (companion || everywhere || runs_path(r, pixel));
     // The second path starts at the G-buffer's surface behind the pixel's layers. The layer memory
     // keeps its luminance, which the frosted-glass term blurs.
@@ -2695,7 +2705,7 @@ public void view_paths(PathRoot r)
                     Sampler rng = path_sampler(r, pixel);
                     // A pinhole's ray starts at the near plane, as the G-buffer's surfaces do.
                     float from = r.aperture_radius > 0.0 ? 0.0 : v.clip_from_view[2][3];
-                    PathStart s = lens_start(r, pixel, r.aperture_radius, r.focus_distance, from, MASK_CAMERA | MASK_DIELECTRIC, rng);
+                    PathStart s = lens_start(r, pixel, r.aperture_radius, r.focus_distance, from, rng);
                     lens_ray(at, s, rng.dimension, true);
                     starts_inside = may(MAY_INTERIORS) && (load_coherent(at).w & HOT_INTERIOR) != 0;
                 }
@@ -2742,7 +2752,7 @@ public void view_paths(PathRoot r)
         float2 uv = (float2(pixel) + 0.5) / float2(v.extent);
         // The layer a layered pixel's camera ray met first, as far from the eye as the record says.
         float layer_distance = layers ? lights.first_distance : 0.0;
-        float first_distance = traced || layer_distance > 0.0 ? lights.first_distance : surface ? length(view_position(v, uv, depth)) : 0.0;
+        float first_distance = lens || layer_distance > 0.0 ? lights.first_distance : surface ? length(view_position(v, uv, depth)) : 0.0;
         // Where the camera segment through the linked medium ends, for the media's apply: at the
         // layer the pixel shows, at its G-buffer surface or the sky (0), or nowhere where the path
         // carries it through an interior. A lens's camera ray wrote the layer it met first
@@ -3054,7 +3064,7 @@ public void photon_paths(PathRoot r)
             p.words = path_payload(new_path_cover(mask, COVER_ALPHA, PRESENCE_NONE, 0, hit_context(HIT_SECONDARY, 0, cone, 0.0)));
             // What the light sees of an alpha-tested caster is its coverage itself.
             h = trace_hit(r.scene.tlas, RAY_FLAG_NONE, mask, RAY_TYPE_PATH, RAY_TYPES, MISS_SCATTER, path_ray(asfloat(w0.xyz), oct_decode_snorm16(w1.x), asfloat(start.words.y)), p);
-            if (!h.hit())
+            if (!h.hit() || (may2(MAY2_SPLATS) && h.record<HitData>().class_id() == CLASS_SPLAT))
             {
                 if (!UNIFORM_REORDER)
                     return;

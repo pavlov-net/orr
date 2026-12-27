@@ -1,5 +1,5 @@
-//! Breadcrumbs show which passes ended and which are still running on a live device. In its
-//! own process for its own device.
+//! Breadcrumbs show which passes and labels ended and which are still running on a live device.
+//! In its own process for its own device.
 
 use std::time::{Duration, Instant};
 
@@ -26,7 +26,7 @@ fn wait_for(want: impl Fn(&QueueProgress) -> bool) -> (DiagnosticsReport, QueueP
 }
 
 #[test]
-fn breadcrumbs_track_running_passes() {
+fn breadcrumbs_track_running_passes_and_labels() {
     let d = device_with(Diagnostics::Checkpoints);
     if !d.caps().breadcrumbs {
         log::warn!("skipped: {} has no breadcrumbs", d.caps().device_name);
@@ -58,15 +58,32 @@ fn breadcrumbs_track_running_passes() {
     list.dispatch(&first, roots.gpu(), [1, 1, 1]);
     list.end_pass();
     list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-    list.begin_pass("held", false);
+    list.label("held");
     list.dispatch(&held, roots.gpu().offset(1), [1, 1, 1]);
-    list.end_pass();
     list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
+    // However much another queue submits meanwhile, the held one's names stay.
+    let loading = d.queue(QueueKind::Loading).map(|loading| {
+        let mut list = loading.command_list().unwrap();
+        for _ in 0..2048 {
+            list.label("one");
+            list.label("other");
+        }
+        (loading, list)
+    });
     let point = queue.submit(vec![list], &[]).unwrap();
+    // Nothing is waited for before the release: other queues' work may not run while this one's
+    // spins, and the system resets a GPU that is held for long.
+    let loading = loading.map(|(loading, list)| {
+        let point = loading.submit(vec![list], &[]).unwrap();
+        (loading, point)
+    });
 
     let (running, q) = wait_for(|q| q.last_completed == Some("first") && q.in_flight == ["held"]);
     shut.as_mut_slice().unwrap()[0] = 1;
     queue.wait(point, Duration::from_secs(10)).unwrap();
+    if let Some((loading, point)) = loading {
+        loading.wait(point, Duration::from_secs(10)).unwrap();
+    }
     assert_eq!(q.last_completed, Some("first"), "{running}");
     assert_eq!(q.in_flight, ["held"], "{running}");
     assert!(!running.lost);

@@ -145,7 +145,7 @@ fn instance_and_material_tables_read_back_as_written() {
             first: 600,
             pose: None,
             material_set: None,
-            flags: InstanceFlags::RASTER,
+            flags: InstanceFlags::RASTER | InstanceFlags::NO_CAMERA,
             rt_range: 0.0,
             animation_range: 0.0,
             user_tag: 3,
@@ -188,6 +188,7 @@ fn instance_and_material_tables_read_back_as_written() {
             610.. => u32::from_le_bytes([1, 2, 0xf0, 0xf0]),
             _ => 0,
         };
+        let flagged = (100..150).contains(&slot);
         let expected = if slot < 600 {
             InstanceGpu {
                 group: g.0,
@@ -198,8 +199,8 @@ fn instance_and_material_tables_read_back_as_written() {
                 pose_index: 3,
                 rt_range: 0x5cb0, // 300 as f16
                 animation_range: 0x5240,
-                flags: if (100..150).contains(&slot) { 4 } else { 3 },
-                page_flags: 0,
+                flags: if flagged { 4 } else { 3 },
+                page_flags: if flagged { 2 } else { 0 },
                 pose_variants: 4,
                 pose_stride: 4,
                 debug_lod: 0,
@@ -222,7 +223,7 @@ fn instance_and_material_tables_read_back_as_written() {
                 pose_index: 0,
                 rt_range: 0,
                 animation_range: 0,
-                flags: 1,
+                flags: 65,
                 page_flags: 0,
                 pose_variants: 0,
                 pose_stride: 0,
@@ -243,7 +244,7 @@ fn instance_and_material_tables_read_back_as_written() {
         );
     }
     // Zeroed when handed out; then the PTLAS kernel marks each slot seen, and traces none of
-    // the copies without the ray flag.
+    // the copies whose flags hide them from every ray.
     let untraced = SlotStateGpu {
         stable_frames: 255,
         rt_flags: 8,
@@ -924,7 +925,7 @@ fn view_constants_project_and_reconstruct_render_positions() {
 }
 
 #[test]
-fn exposure_slots_alternate_per_render_of_a_view() {
+fn exposure_slots_advance_per_render_of_a_view() {
     let d = device();
     let mut scenes = Scenes::new(d, &renderer_desc()).unwrap();
     let s = scenes.create_scene(&SceneDesc::default()).unwrap();
@@ -958,12 +959,16 @@ fn exposure_slots_alternate_per_render_of_a_view() {
                 .unwrap();
             wait(f.end(&[]).unwrap());
             let vc: ViewConstants = read_buffer(view.view, 1)[0];
-            slots.push(vc.exposure_slot);
+            slots.push([vc.exposure_slot, vc.exposure_newest, vc.exposure_next]);
         } else {
             wait(f.end(&[]).unwrap());
         }
     }
-    assert_eq!(slots, [0, 1, 0]);
+    // Lit with the exposure of the render two before where the last one's output passes may still
+    // be writing theirs.
+    let delayed = d.caps().occupancy_priority && d.queue(orr_gpu::QueueKind::Compute).is_some();
+    let lit = if delayed { [2, 0, 1] } else { [0, 1, 2] };
+    assert_eq!(slots, [[lit[0], 0, 1], [lit[1], 1, 2], [lit[2], 2, 0]]);
     assert_clean();
 }
 

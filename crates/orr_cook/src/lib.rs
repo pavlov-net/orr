@@ -50,6 +50,9 @@
 //! A glTF or USD source also emits its layout `N/layout` ([`orr_pack::layout`]): its groups
 //! and partitions, each partition with its instance sources and, from USD, its UsdLux lights
 //! and its domes as environments, whose textures cook as environment maps `N/environment/<k>`.
+//! Its fields of Gaussian splats, glTF's `KHR_gaussian_splatting` primitives and USD's
+//! `ParticleField` prims with a Gaussian ellipsoid kernel, cook as `N/splats/<mesh>_<primitive>` and
+//! `N/splats/<prim path>` ([`orr_pack::splats`]), which the partitions place.
 //! The part of a partition's scene no instancer places is a model of its own, `N` for the
 //! partition in no group and `N/model/partition/<p>` for partition `p`, which an identity record
 //! on the partition's instance source places at the origin, or which the layout lists as posed
@@ -211,6 +214,7 @@ mod shading;
 mod shading_model;
 mod simd;
 mod skin;
+mod splats;
 mod state;
 mod subd;
 mod texture;
@@ -227,13 +231,15 @@ pub use alloc::Metered;
 pub use assembly::AssemblySettings;
 pub use ctt::Quality;
 pub use foliage::{FoliageSettings, FoliageSize};
-pub use gltf::GltfLayout;
+pub use gltf::{GltfLayout, GltfNormals};
 pub use import::{NodeSelect, PartAttribute};
 pub use instances::{
     InstanceMotion, Instances, Linear, PageFrame, Placement, PrototypeSpec, SectionSpec,
 };
+pub use key::version;
 pub use mesh::{
-    LodMode, MeshCopies, MeshInput, MeshParts, MeshSettings, OmmSettings, StaticDisplacement,
+    LodMode, MeshCopies, MeshInput, MeshJoints, MeshMaker, MeshParts, MeshSettings, OmmSettings,
+    StaticDisplacement,
 };
 pub use patch::{MaterialPatch, MeshPatch};
 pub use quality::{gdeflate_level, zstd_level};
@@ -415,6 +421,17 @@ pub enum Source {
         /// How it cooks.
         settings: MeshSettings,
     },
+    /// A [`Mesh`](Self::Mesh) made when the cook comes to it and let go once the cook holds its
+    /// own copy, so that the meshes of a manifest never stand in memory both ways at once.
+    #[serde(skip)]
+    MakeMesh {
+        /// Makes the mesh.
+        make: MeshMaker,
+        /// A material per section.
+        materials: Vec<orr_pack::material::Material>,
+        /// How it cooks.
+        settings: MeshSettings,
+    },
     /// A Catmull-Clark cage built in memory, one material per section; library callers
     /// only.
     #[serde(skip)]
@@ -449,10 +466,20 @@ pub struct GltfSettings {
     /// Reads the file as glTF 2 whatever its `asset` says, for a file that puts its own
     /// version there.
     pub ignore_version: bool,
+    /// Reads no vertex colors, for a file whose `COLOR_0` holds something other than a tint of
+    /// its base colors.
+    pub ignore_colors: bool,
+    /// Where the vertex normals come from.
+    pub normals: GltfNormals,
     /// How the scene's meshes become models.
     pub layout: GltfLayout,
     /// Nodes that become models; empty makes the whole scene one model.
     pub models: Vec<NodeSelect>,
+    /// The instances of a node with `EXT_mesh_gpu_instancing` join the model the node is in, as
+    /// many meshes would, instead of being placed as a model of their own; those of a node in no
+    /// model that `models` selects are left out, as its meshes are. A skinned node's stay apart, as
+    /// each copy is posed on its own.
+    pub join_instances: bool,
     /// How every model's mesh cooks.
     pub mesh: MeshSettings,
     /// Applied in order to the mesh of every model whose node name contains the pattern.

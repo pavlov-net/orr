@@ -180,8 +180,11 @@ public struct CutGpu
     SlotCutGpu* slots;       ///< per instance slot
     NodeItem* queue[2];      ///< the traversal's two node queues, `queue_capacity` items each
     ClusterWork* candidates; ///< the raster candidate cut
-    uint2* entries;         ///< clusters of the cuts built this frame, `clas_capacity`: slot, cluster id
+    uint3* entries;          ///< clusters of the cuts built this frame, `clas_capacity`: slot, the cluster's place in the cook's order, cluster id
     uint64_t* clas;          ///< CLAS addresses of the BLAS built this frame, `clas_capacity`
+    /// Per CLAS address: the first of its BLAS, then its cluster's place in the cook's order and
+    /// cluster id. `gather` writes the first list, and `sorted_list` is the one in order.
+    uint3* order[2];
     BlasJob* jobs;           ///< the BLAS builds of the frame, `job_capacity`
     uint64_t* job_blas;      ///< the built BLAS addresses, by job
     CutKey* keys;            ///< `key_mask + 1` entries

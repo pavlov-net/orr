@@ -93,7 +93,6 @@ LayerGuide layer_guides<S : ISurfaces>(PathRoot r, LayerVertex l, Bsdf b, Hit h,
     ViewConstants* v = r.view;
     float exposure = v.exposure[v.exposure_slot].pre_exposure;
     LayerGuide g = LayerGuide();
-    float3 lean = l.front ? l.x.surface.normal : -l.x.surface.normal;
     float3 previous;
     if (!hit_previous_position(s, dir, h.instance_index, uint(h.cluster_id), h.primitive_index, h.barycentrics, previous))
         previous = l.x.surface.position;
@@ -103,10 +102,10 @@ LayerGuide layer_guides<S : ISurfaces>(PathRoot r, LayerVertex l, Bsdf b, Hit h,
     cone.width = cone_width(cone, eye_distance(v, l.x));
 
     // The mirror reflection's virtual point, along a ray of the path's kind and cone there.
-    float3 reflected = reflect(dir, lean);
+    float3 reflected = reflect(dir, b.facing());
     RayCone mirrored = { cone.width, cone.spread + b.mirror_spread() };
     LayerAccept<S> ra = { s, v, reflected, hit_context(seen_kind(v, mirrored), 1, mirrored, 0.0), 0, PRESENCE_ANY };
-    Hit rh = trace_closest(scene_traced(s), path_ray(vertex_origin(l.x, reflected), reflected, positive_infinity()), MASK_OPAQUE | MASK_DIELECTRIC, RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, ra);
+    Hit rh = trace_closest_boxes(scene_traced(s), path_ray(vertex_origin(l.x, reflected), reflected, positive_infinity()), MASK_OPAQUE | MASK_DIELECTRIC, RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, ra);
     float3 camera = l.x.surface.position - v.eye_render.xyz;
     g.specular_motion = rh.hit ? reprojected_motion(v, dir * (length(camera) + rh.t), 1.0) : reprojected_motion(v, dir, 0.0);
     g.specular_distance = rh.hit ? rh.t : positive_infinity();
@@ -116,7 +115,7 @@ LayerGuide layer_guides<S : ISurfaces>(PathRoot r, LayerVertex l, Bsdf b, Hit h,
         Guides own = surface_guides(l.x.surface, b, exposure);
         g.diffuse = own.diffuse + own.emission;
         g.specular = own.specular;
-        g.normal = lean;
+        g.normal = l.front ? l.x.surface.normal : -l.x.surface.normal;
         g.roughness = own.roughness;
         g.weight = coverage;
         g.dominant = coverage >= 0.5 ? 1 : 0;
@@ -197,12 +196,14 @@ public uint layer_guide_body<S : ISurfaces>(PathRoot r, uint2 pixel)
         h = trace_closest(scene_traced(s), ray, start.mask, RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, a, positions);
         if (!h.hit || is_layer(h))
             break;
-        ray.TMin = asfloat(asuint(h.t) + 1);
+        ray.TMin = past(h.t);
     }
     LayerGuide guide = LayerGuide();
     if (is_layer(h))
     {
-        SurfaceHit first = resolve_hit<S>(s, v, dir, h.instance_index, uint(h.cluster_id), h.primitive_index, h.barycentrics, positions, false, hit_context(HIT_PRIMARY, 0, cone, h.t));
+        HitContext context = hit_context(HIT_PRIMARY, 0, cone, h.t);
+        context.chance = pick_chance(pixel, r.frame, r.seed, 0);
+        SurfaceHit first = resolve_hit<S>(s, v, dir, h.instance_index, uint(h.cluster_id), h.primitive_index, h.barycentrics, positions, false, context);
         if (first.valid)
         {
             LayerVertex l = layer_vertex(v, first, dir);

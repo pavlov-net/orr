@@ -101,7 +101,7 @@ float gathered_cdf(SceneRoot* s, uint entry, uint count)
 
 // One thread per entry, for the instance entries: the cooked set of the row the copy traces, or
 // the list its traversal gathered for a cut built this frame, at the copy's nearer chain step,
-// so a copy outside ray tracing emits and casts nothing. An entry past the mesh's emissive
+// so a copy that only camera rays meet emits and casts nothing. An entry past the mesh's emissive
 // ranks is a caster rank's, which emits nothing. Area scales by |det|^(2/3), exact under
 // uniform scale, taken at unit size since a small transform's determinant underflows first.
 [shader("compute")]
@@ -126,7 +126,7 @@ void instances(uint3 id: SV_DispatchThreadID)
     bool caster = e.rank >= mesh.emissive.count;
     SetTablesGpu t = caster ? mesh.casters : mesh.emissive;
     uint rank = caster ? e.rank - mesh.emissive.count : e.rank;
-    if (inst.flags != 0 && rank < t.count && traced_row(s, e.source, inst, mesh, row, gathered))
+    if ((ranged_flags(inst.flags, s.slot_state[e.source].rt_flags) & INSTANCE_RAY) != 0 && rank < t.count && traced_row(s, e.source, inst, mesh, row, gathered))
     {
         // Every row holds a set of each rank, all of one section.
         uint at = row * t.count + rank;

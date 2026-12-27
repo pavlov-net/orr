@@ -1,9 +1,9 @@
 //! The frame through `orr::Renderer`: frames with no scene and no view, a scene frame with
 //! a view, a consumer pipeline that hot reload replaces, views whose transient targets share
 //! memory, the glare and depth of field a view's lens asks for, exposure and ray
-//! reconstruction's resets across a camera cut, views while the path kernels compile, the path
-//! mask a view asks for, the independence of a view's seeds, and the box filter its jitter gives
-//! a converged reference.
+//! reconstruction's resets across a camera cut, traced views beside the frame before, views while
+//! the path kernels compile, the path mask a view asks for, the independence of a view's seeds,
+//! and the box filter its jitter gives a converged reference.
 
 use std::assert_matches;
 use std::cell::Cell;
@@ -31,8 +31,8 @@ use orr_cook::{
     PrototypeSpec, SectionSpec, Source,
 };
 use orr_gpu::{
-    Allocation, CommandList, Format, GpuPtr, Hazards, MemoryKind, SpecData, Stages, TextureDesc,
-    TextureMemory, TextureRegion, TextureUsage,
+    Allocation, CommandList, Device, Format, GpuPtr, Hazards, MemoryKind, QueueKind, SpecData,
+    Stages, TextureDesc, TextureMemory, TextureRegion, TextureUsage,
 };
 use orr_math::{Affine3, DVec3, Quat, UVec2, Vec2, Vec3};
 use orr_pack::material::Material;
@@ -1129,10 +1129,10 @@ fn specialized_masks(pack: Arc<[u8]>, lightings: &[ViewLighting]) -> Vec<u128> {
 /// render after it.
 #[test]
 fn a_failed_path_compile_comes_back_from_render_view_and_wait_paths() {
-    let d = orr_gpu::Device::new(&orr_gpu::DeviceDesc {
+    let d = Device::new(&orr_gpu::DeviceDesc {
         name: "no ray tracing pipelines",
         skip_extensions: &[c"VK_KHR_ray_tracing_pipeline"],
-        ..orr_gpu::DeviceDesc::default()
+        ..orr_gpu::DeviceDesc::from_env().expect("device settings")
     })
     .unwrap();
     if !tests::gpu::require(
@@ -1461,14 +1461,26 @@ struct Shot {
     manual: Option<f32>,
 }
 
+/// Whether a traced view's paths may run beside the output passes of the frame before.
+fn overlaps_paths(d: &Device) -> bool {
+    d.caps().occupancy_priority && d.queue(QueueKind::Compute).is_some()
+}
+
 /// Ray reconstruction drops its history on a camera cut's frame and on the frame lit with
 /// the step from the reference to the exposure the view sets, and on no other, with every
 /// frame waited on and with frames left in flight. Each case gives its frames, then per
 /// frame whether ray reconstruction resets (`?`: either, the frame after a cut whose
 /// telemetry may not be back; `a`: on exactly one of them, by when the readback lands), then
-/// the frames lit with a step when each frame's telemetry is back before the next.
+/// the frames lit with a step when each frame's telemetry is back before the next. Where
+/// frames may overlap, all of it but the cuts comes a frame later.
 #[test]
 fn ray_reconstruction_resets_on_the_frame_pre_exposure_steps() {
+    for frames_in_flight in [renderer_desc().frames_in_flight, 1] {
+        resets_on_steps(frames_in_flight);
+    }
+}
+
+fn resets_on_steps(frames_in_flight: u32) {
     const MANUAL_EV100: f32 = 10.0;
     let auto = |lit| Shot {
         lit,
@@ -1537,7 +1549,16 @@ fn ray_reconstruction_resets_on_the_frame_pre_exposure_steps() {
     ];
 
     let d = device();
-    let desc = renderer_desc();
+    let desc = RendererDesc {
+        frames_in_flight,
+        ..renderer_desc()
+    };
+    let delayed = overlaps_paths(d);
+    // A frame later, after the case's cut.
+    let expected = |frames: &str| match delayed {
+        true => format!("{}F{}", &frames[..1], &frames[1..frames.len() - 1]),
+        false => frames.to_owned(),
+    };
     let mut r = Renderer::new(d, desc).unwrap();
     let resets = Arc::new(Mutex::new(Vec::new()));
     assert!(r.set_reconstruction(Passthrough(Arc::clone(&resets))));
@@ -1581,6 +1602,7 @@ fn ray_reconstruction_resets_on_the_frame_pre_exposure_steps() {
     let mut last = None;
     for waited in [true, false] {
         for (name, shots, reset, stepped) in &cases {
+            let (reset, stepped) = (expected(reset), expected(stepped));
             resets.lock().unwrap().clear();
             // Each frame's id, and by frame id the pre-exposure its telemetry leaves for the
             // next.
@@ -1651,22 +1673,24 @@ fn ray_reconstruction_resets_on_the_frame_pre_exposure_steps() {
                 && either == usize::from(reset.contains('a'));
             assert!(
                 fits,
-                "{name}, waited {waited}: resets {got} against {reset}"
+                "{name}, waited {waited}, delayed {delayed}: resets {got} against {reset}"
             );
             if !waited {
                 continue;
             }
-            // Waited on, a frame's telemetry is back before the next, which is lit with it;
-            // a cut's frame is lit as its exposure starts.
-            let lit: Vec<f32> = Vec::from_fn(shots.len(), |i| match shots[i].cut {
-                true => exposure(&shots[i]).start().pre_exposure,
-                false => next_pre_exposure[&ids[i - 1]],
+            // Waited on, a frame's telemetry is back before the next, which is lit with it, or
+            // the one after that; a cut's frame is lit as its exposure starts.
+            let lit: Vec<f32> = Vec::from_fn(shots.len(), |i| {
+                match i.checked_sub(1 + usize::from(delayed)) {
+                    Some(from) => next_pre_exposure[&ids[from]],
+                    None => exposure(&shots[0]).start().pre_exposure,
+                }
             });
             let steps: String = (0..shots.len())
                 .map(|i| i > 0 && (lit[i] / lit[i - 1]).log2().abs() > 0.5)
                 .map(|step| if step { 'T' } else { 'F' })
                 .collect();
-            assert_eq!(steps, *stepped, "{name}: steps");
+            assert_eq!(steps, stepped, "{name}, delayed {delayed}: steps");
             // Every reset but a cut's lands on a step, the reads of `?` and `a` included.
             for (i, shot) in shots.iter().enumerate() {
                 let reset = got.as_bytes()[i] == b'T';
@@ -1681,6 +1705,228 @@ fn ray_reconstruction_resets_on_the_frame_pre_exposure_steps() {
     wait(last.expect("a frame"));
     loading.stop_workers();
     worker.join().unwrap();
+    assert_clean();
+}
+
+/// What ray reconstruction read in one render: the radiance and the depth.
+struct Read {
+    radiance: Allocation<u8>,
+    depth: Allocation<u8>,
+}
+
+/// Ray reconstruction's stand-in that keeps the GPU busy for a while before it keeps a copy of what
+/// it reads.
+struct Late(Arc<Mutex<Vec<Read>>>);
+
+struct LateFeature {
+    size: [u32; 2],
+    ballast: [Allocation<u8>; 2],
+    reads: Arc<Mutex<Vec<Read>>>,
+}
+
+impl ReconstructionBackend for Late {
+    fn support(&self) -> ReconstructionSupport {
+        ReconstructionSupport {
+            available: true,
+            dlaa: false,
+            min_output: [1, 1],
+            scale: None,
+        }
+    }
+
+    fn reads(&self) -> GuideReads {
+        GuideReads::default()
+    }
+
+    fn feature(
+        &self,
+        output: [u32; 2],
+        _: UpscaleQuality,
+    ) -> orr_output::Result<Box<dyn ReconstructionFeature>> {
+        self.feature_at(output, output)
+    }
+
+    fn feature_at(
+        &self,
+        _: [u32; 2],
+        output: [u32; 2],
+    ) -> orr_output::Result<Box<dyn ReconstructionFeature>> {
+        let ballast = || device().gpu_malloc(MemoryKind::DeviceLocal, 128 << 20, "ballast");
+        Ok(Box::new(LateFeature {
+            size: output,
+            ballast: [ballast()?, ballast()?],
+            reads: Arc::clone(&self.0),
+        }))
+    }
+}
+
+impl ReconstructionFeature for LateFeature {
+    fn mode(&self) -> ReconstructionMode {
+        ReconstructionMode::RenderExtent
+    }
+
+    fn render_size(&self) -> [u32; 2] {
+        self.size
+    }
+
+    fn output_size(&self) -> [u32; 2] {
+        self.size
+    }
+
+    fn jitter(&self, _: u64) -> [f32; 2] {
+        [0.0; 2]
+    }
+
+    fn mip_bias(&self) -> f32 {
+        0.0
+    }
+
+    fn record(
+        &mut self,
+        list: &mut CommandList<'_>,
+        inputs: &ReconstructionInputs<'_>,
+    ) -> orr_output::Result<()> {
+        let [from, to] = &self.ballast;
+        for _ in 0..64 {
+            list.copy(to.gpu(), from.gpu(), from.size());
+            list.barrier(Stages::TRANSFER, Stages::TRANSFER, Hazards::empty());
+        }
+        let mut keep = |texture: &orr_gpu::Texture| -> orr_output::Result<Allocation<u8>> {
+            let whole = TextureRegion::whole_mip(texture.desc(), 0);
+            let bytes = whole.bytes(texture.desc().format);
+            let copy = device().gpu_malloc(MemoryKind::Readback, bytes, "late read")?;
+            list.copy_from_texture(copy.gpu(), texture, &whole);
+            Ok(copy)
+        };
+        let read = Read {
+            radiance: keep(inputs.color)?,
+            depth: keep(inputs.depth)?,
+        };
+        self.reads.lock().unwrap().push(read);
+        Ok(())
+    }
+}
+
+/// Renders `pack`'s floor and box by traced camera rays, the camera jumping around them each
+/// frame, with a slow ray reconstruction and each frame waited on or left in flight. Returns what
+/// each frame's ray reconstruction read, as linear green and as depth, and whether any frame's
+/// paths began before the ray reconstruction of the frame before had ended.
+fn late_reads(pack: &Arc<[u8]>, waited: bool) -> (Vec<[Vec<f64>; 2]>, bool) {
+    let d = device();
+    let mut r = Renderer::new(d, renderer_desc()).unwrap();
+    let reads = Arc::new(Mutex::new(Vec::new()));
+    assert!(r.set_reconstruction(Late(Arc::clone(&reads))));
+    let _workers = Workers::with_loading(r.loading(), 1);
+    let mut frame = 0;
+    let mount = mount_pack(&mut r, pack, &mut frame);
+    let models = ["floor", "box"].map(|name| r.model(mount, AssetId::from_name(name)).unwrap());
+    let scene = r
+        .create_scene(&SceneDesc::default(), &Default::default())
+        .unwrap();
+    let history = r.create_view_history().unwrap();
+    r.wait_paths().unwrap();
+    let usage = TextureUsage::SAMPLED | TextureUsage::STORAGE;
+    let image = d
+        .create_texture(
+            &TextureDesc::d2(Format::Rgba16Float, 320, 240, usage),
+            TextureMemory::Dedicated,
+            "view image",
+        )
+        .unwrap();
+    let listed = [scene];
+    // By frame, when its paths began and its ray reconstruction ended.
+    let mut times = HashMap::new();
+    let mut last = None;
+    for i in 0..10 {
+        frame += 1;
+        let mut f = r
+            .begin_frame(FrameDesc {
+                time: time(frame),
+                scenes: &listed,
+                display: None,
+            })
+            .unwrap();
+        if i == 0 {
+            place_floor_and_box(&f, scene, models);
+        }
+        f.update_scenes(&mut |_| {}).unwrap();
+        let angle = 2.0 * f64::from(i);
+        let eye = DVec3::new(4.0 * angle.sin(), 1.0 + f64::from(i % 3), 4.0 * angle.cos());
+        f.render_view(
+            &view_of(scene, history, eye, &image),
+            &ViewLighting {
+                traced_primary: true,
+                ..ViewLighting::default()
+            },
+            &ViewOutput {
+                exposure: Exposure::Manual { ev100: 12.0 },
+                ..ViewOutput::default()
+            },
+            &mut ViewHooks::default(),
+        )
+        .unwrap();
+        let end = f.end().unwrap();
+        if waited {
+            wait(end);
+        }
+        last = Some(end);
+        let stats = r.stats();
+        let pass = |name| {
+            let pass = stats.gpu.iter().find(|p| p.name == name);
+            pass.and_then(|p| p.cpu)
+        };
+        if let (Some((began, _)), Some((_, ended))) =
+            (pass("view and update paths"), pass("ray_reconstruction"))
+        {
+            times.insert(stats.frame, (began, ended));
+        }
+    }
+    wait(last.expect("a frame"));
+    let overlapped = times
+        .iter()
+        .any(|(id, (_, ended))| times.get(&(id + 1)).is_some_and(|(began, _)| began < ended));
+    let reads = reads.lock().unwrap();
+    let green = |t: &[u16; 4]| f64::from(half::f16::from_bits(t[1]).to_f32());
+    let read = |r: &Read| {
+        let radiance = r.radiance.as_slice().expect("readback memory");
+        let depth = r.depth.as_slice().expect("readback memory");
+        let radiance = bytemuck::pod_collect_to_vec::<u8, [u16; 4]>(radiance);
+        let depth = bytemuck::pod_collect_to_vec::<u8, f32>(depth);
+        [
+            radiance.iter().map(green).collect(),
+            depth.into_iter().map(f64::from).collect(),
+        ]
+    };
+    (reads.iter().map(read).collect(), overlapped)
+}
+
+/// A frame's paths run while the ray reconstruction of the frame before still works, and that ray
+/// reconstruction reads its own frame's radiance and depth.
+#[test]
+fn traced_views_overlap_the_ray_reconstruction_of_the_frame_before() {
+    let pack = floor_and_box();
+    let (waited, _) = late_reads(&pack, true);
+    let (overlapped, overlaps) = late_reads(&pack, false);
+    let d = device();
+    if d.caps().calibrated_timestamps {
+        assert_eq!(overlaps, overlaps_paths(d), "whether frames overlapped");
+    }
+    let apart = |a: &[f64], b: &[f64]| {
+        let sum: f64 = a.iter().zip(b).map(|(a, b)| (a - b).abs()).sum();
+        sum / a.len() as f64
+    };
+    assert_eq!(overlapped.len(), waited.len());
+    for i in 0..waited.len() - 1 {
+        for (k, what) in ["radiance", "depth"].into_iter().enumerate() {
+            let own = apart(&overlapped[i][k], &waited[i][k]);
+            let next = apart(&waited[i][k], &waited[i + 1][k]);
+            assert!(
+                own < 0.1 * next,
+                "frame {i}'s ray reconstruction read a {what} {own} from its own, where the next \
+                 frame's is {next} away"
+            );
+        }
+    }
     assert_clean();
 }
 

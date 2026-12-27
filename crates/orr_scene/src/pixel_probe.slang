@@ -25,6 +25,7 @@ import orr_scene.visibility;
 [Host] static const uint PROBE_MERGED_STAGE = 256;  // the mesh has a merged stage
 [Host] static const uint PROBE_MERGED_RASTER = 512; // the raster cut takes it: `merged_cuts`
 [Host] static const uint PROBE_RT_MERGED_STAGE = 1024; // the mesh of the slot's nearer step has a merged stage
+[Host] static const uint PROBE_RAY = 4096;       // the view's camera ray found the cluster
 [Host] static const uint PROBE_RT_LEVELS = 2048;  // the mesh of the slot's nearer step has discrete levels
 
 // `ProbeGpu.lists`: the raster lists holding the visible cluster, first pass in the low bits
@@ -244,7 +245,7 @@ uint page_bits(CutGpu* cut, uint entry, bool streams)
 
 void probe_cluster(SceneRoot* s, inout ProbeGpu o, VisibleCluster vc)
 {
-    InstanceGpu inst = copy_record(s, vc.instance);
+    InstanceGpu inst = visible_record(s, vc);
     uint slot = copy_slot(vc.instance);
     o.instance = s.instances[slot];
     o.state = s.slot_state[slot];
@@ -496,6 +497,8 @@ void probe(uint3 id: SV_DispatchThreadID)
         probe_cluster(s, o, vc);
     }
 
+    if (visible_traced(vc))
+        o.flags |= PROBE_RAY;
     PrimaryHit hit = primary_hit<Drawn>(s, v, vc, o.triangle, float2(pixel) + 0.5);
     o.material = hit.input.material;
     o.distance = hit.distance;

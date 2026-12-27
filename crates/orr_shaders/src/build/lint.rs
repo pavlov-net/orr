@@ -6,8 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::layout::Plan;
 use super::model::{Emitted, Model, Scalar, Ty};
-use super::paths::real;
-use super::roots::{LIB_DIR, Root, own_file};
+use super::roots::{Root, Source};
 use crate::Stage;
 use crate::abi::MAX_INLINE_ROOT_BYTES;
 
@@ -210,7 +209,8 @@ fn skipped(text: &str) -> Option<usize> {
 pub(super) fn without_comments(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(at) = rest.find(['"', '/']) {
+    // Both are ASCII, which no byte of another character is.
+    while let Some(at) = rest.bytes().position(|b| matches!(b, b'"' | b'/')) {
         out.push_str(&rest[..at]);
         rest = &rest[at..];
         let len = skipped(rest);
@@ -257,8 +257,8 @@ pub(super) fn tokens(src: &str) -> Vec<(&str, u32, bool)> {
     out
 }
 
-/// Token lints over one source file.
-pub(super) fn source_lints(path: &Path, src: &str) -> Vec<LintError> {
+/// Token lints over `source`, the file at `path` with the text `src`.
+pub(super) fn source_lints(source: &Source, path: &Path, src: &str) -> Vec<LintError> {
     let mut out = Vec::new();
     for (token, line, call) in tokens(src) {
         for rule in TOKEN_RULES {
@@ -268,7 +268,7 @@ pub(super) fn source_lints(path: &Path, src: &str) -> Vec<LintError> {
             if !hit {
                 continue;
             }
-            if rule.home.is_some_and(|home| in_library(path, home)) {
+            if rule.home.is_some_and(|home| in_library(source, home)) {
                 continue;
             }
             let place = match rule.home {
@@ -289,9 +289,9 @@ pub(super) fn source_lints(path: &Path, src: &str) -> Vec<LintError> {
     out
 }
 
-/// Whether `path` is the file of `orr_shaders.<module>`, or of a target's form of it.
-fn in_library(path: &Path, module: &str) -> bool {
-    own_file(&real(path)) == real(&Path::new(LIB_DIR).join(format!("{module}.slang")))
+/// Whether `source` is `orr_shaders.<module>`, or a target's form of it.
+fn in_library(source: &Source, module: &str) -> bool {
+    source.own().as_str() == format!("/orr_shaders/{module}.slang")
 }
 
 /// Lints read from a compiled module's model and the generated layout.
@@ -309,7 +309,7 @@ pub(super) fn model_lints(
         });
     };
     for p in &model.stray_params {
-        if p.file.as_deref().is_some_and(|f| in_library(f, "abi")) {
+        if p.file.as_ref().is_some_and(|f| in_library(f, "abi")) {
             continue;
         }
         let place = match &p.entry {

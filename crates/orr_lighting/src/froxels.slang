@@ -1590,7 +1590,7 @@ void froxel_accumulate<M : IMedium>(FroxelRoot r, uint k)
 // light with a Henyey-Greenstein response of `anisotropy`. A froxel of a dielectric's interior
 // `im` takes `im`'s phase function and its shadowed lights through their distance in it along
 // the direction they arrive along, by `arrival` (`FroxelRoot.arrival`) over their visibility.
-float3 froxel_source<M : IMedium>(LightSetGpu* set, FroxelLights lights, MediumPoint m, float3 smoke_scatter, float anisotropy, float4 incident, float4 more, float3 x, float3 dir, float3 view_origin, bool in_interior = false, InteriorMedium im = InteriorMedium(), float4 arrival[MAX_FROXEL_SHADOWED_LIGHTS] = {})
+float3 froxel_source<M : IMedium>(LightSetGpu* set, FroxelLights* lights, MediumPoint m, float3 smoke_scatter, float anisotropy, float4 incident, float4 more, float3 x, float3 dir, float3 view_origin, bool in_interior = false, InteriorMedium im = InteriorMedium(), float4 arrival[MAX_FROXEL_SHADOWED_LIGHTS] = {})
 {
     uint64_t data = set.scene.medium;
     float3 medium_light = float3(0.0);
@@ -1701,7 +1701,7 @@ public float3 froxel_segment_inscatter<M : IMedium>(FroxelVolume* volume, ViewCo
     float3 inscatter = float3(0.0);
     transmittance = float3(1.0);
     uint3 grid = volume.grid;
-    FroxelLights lights = *volume.lights;
+    FroxelLights* lights = volume.lights;
     for (uint k = 0; k < max(steps, 1u); k++)
     {
         float s = (float(k) + jitter) * dt;
@@ -1739,7 +1739,7 @@ public void froxel_integrate<M : IMedium>(FroxelRoot r, uint2 column)
     float3 dir = column_direction(r, column);
     float pre_exposure = v.exposure[v.exposure_slot].pre_exposure;
     FroxelVolume volume = *r.volume;
-    FroxelLights lights = *volume.lights;
+    FroxelLights* lights = r.volume.lights;
     uint index = column.y * volume.grid.x + column.x;
     EyeColumn eye_column = volume.eye[index];
     InteriorMedium im = interior_medium(r.scene, eye_column.interior.innermost());

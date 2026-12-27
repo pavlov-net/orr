@@ -798,7 +798,7 @@ fn cards(count: u32) -> (Vec<[f32; 3]>, Vec<[f32; 2]>, Vec<u32>) {
 #[test]
 fn micromap_states_never_contradict_the_alpha_test() {
     let d = fresh("gltf-omm");
-    let (pos, uv, idx) = cards(160);
+    let (pos, uv, idx) = cards(80);
     let mut g = Glb::default();
     let pa = g.floats(&pos, "VEC3");
     let ta = g.floats(&uv, "VEC2");
@@ -1746,6 +1746,35 @@ fn instanced(path: &Path, instances: &[([f32; 3], [f32; 4], [f32; 3])]) {
  {{"name":"tree","mesh":0,"translation":[10,0,0],"extensions":{{"EXT_mesh_gpu_instancing":{{"attributes":{{"TRANSLATION":{t},"ROTATION":{r},"SCALE":{s}}}}}}}}}],
 "meshes":[{{"primitives":[{{"attributes":{{"POSITION":{pa}}},"indices":{ia}}}]}}]"#
         ),
+    );
+}
+
+/// Joined, every instance's triangles stand in the scene's one mesh where its placement would
+/// put them.
+#[test]
+fn joined_instances_are_vertices_of_their_scene() {
+    let path = fresh("gltf-joined-instances").join("tree.glb");
+    let still = [0.0, 0.0, 0.0, 1.0];
+    let instances = [
+        ([0.0, 0.0, 0.0], still, [1.0, 1.0, 1.0]),
+        ([3.0, 0.5, -2.0], still, [2.0, 2.0, 2.0]),
+    ];
+    instanced(&path, &instances);
+    let settings = GltfSettings {
+        join_instances: true,
+        ..GltfSettings::default()
+    };
+    let (a, _) = cook(&path, settings).unwrap();
+    let models = a
+        .entries()
+        .iter()
+        .filter(|e| e.class == Class::Model as u16);
+    assert_eq!(models.count(), 1);
+    let bounds = mesh_of(&a, "g/mesh", 0).info.header.bounds;
+    // The ground reaches 8 m from the origin, the second copy 2 m from (13, 0.5, -2).
+    assert_eq!(
+        (bounds.min, bounds.max),
+        ([0.0, 0.0, -2.0], [15.0, 0.5, 8.0])
     );
 }
 

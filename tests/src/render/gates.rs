@@ -21,6 +21,9 @@
 //!
 //! A region gate with error `e`, noise `n` and threshold `t` passes when `e <= t` and
 //! `n <= t / 2`, fails when `e > t + SIGMAS n`, and is underpowered otherwise: too noisy to tell.
+//! Against a known difference ([`super::known`]) `e` is the distance from its figure, and `t` is no
+//! more than half that figure in reference mode, so a difference that vanishes fails however near the
+//! threshold it was.
 //!
 //! HDR-FLIP's error is the p99 of the mean against the reference, over the reference's exposure
 //! range. Noise raises it far from linearly, so it is judged against a floor: the same p99 for a
@@ -78,19 +81,18 @@ pub struct Thresholds {
 }
 
 /// orr's reference mode against the oracle: headroom over the error of the scenes that render
-/// correctly, with a quick run's region noise under half of the region tolerance.
+/// correctly.
 pub const REFERENCE: Thresholds = Thresholds {
     flip_p99: 0.05,
     region_tolerance: 0.01,
     delta_e: 1.5,
 };
 
-/// orr in real time against the same run's reference mode: more headroom than reference mode's,
-/// since real time approximates in ways the scenes that render correctly don't reach, such as
-/// its shorter paths ending in the world cache.
+/// orr in real time against the oracle, and in the complete test against the same run's reference
+/// mode. Lower them as real time gets closer, and don't raise them for a scene that fails.
 pub const REAL_TIME: Thresholds = Thresholds {
-    flip_p99: 0.15,
-    region_tolerance: 0.05,
+    flip_p99: 0.12,
+    region_tolerance: 0.02,
     delta_e: 1.5,
 };
 
@@ -201,7 +203,17 @@ pub struct Gate {
     /// The signed error a known difference expects in each channel, which the gate is judged
     /// against ([`super::known`]).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub expected: Option<[f64; 3]>,
+    pub expected: Option<Expected<[f64; 3]>>,
+}
+
+/// A known difference's figure for a gate.
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(transparent)]
+pub struct Expected<T> {
+    pub figure: T,
+    /// The most the gate may stray from it, whatever its threshold.
+    #[serde(skip)]
+    pub within: f64,
 }
 
 /// One color channel of a region gate.
@@ -252,7 +264,7 @@ impl Gate {
         match (self.expected, self.channels) {
             (Some(x), Some(channels)) => channels
                 .iter()
-                .zip(x)
+                .zip(x.figure)
                 .map(|(c, x)| ((c.bias - x).abs(), c.noise))
                 .fold((0.0, 0.0), |a, b| if b.0 > a.0 { b } else { a }),
             _ => (self.error, self.noise),
@@ -265,15 +277,21 @@ impl Gate {
         match (self.expected, self.channels) {
             (Some(x), Some(channels)) => channels
                 .iter()
-                .zip(x)
+                .zip(x.figure)
                 .map(|(c, x)| c.bias - x)
                 .fold(0.0, |a: f64, b| if b.abs() > a.abs() { b } else { a }),
             _ => self.bias.unwrap_or(self.error),
         }
     }
 
+    /// The most the gate may be judged off by against threshold `t`.
+    pub fn limit(&self, t: f64) -> f64 {
+        self.expected.map_or(t, |x| t.min(x.within))
+    }
+
     /// The gate against threshold `t`.
     pub fn state(&self, t: f64) -> GateState {
+        let t = self.limit(t);
         let (error, noise) = self.judged_with_noise();
         if error > t + SIGMAS * noise {
             GateState::Fail
@@ -298,19 +316,25 @@ pub struct FlipGate {
     /// The p99 a known difference expects, which the gate is judged against
     /// ([`super::known`]).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub expected: Option<f64>,
+    pub expected: Option<Expected<f64>>,
 }
 
 impl FlipGate {
+    /// The most the gate may be judged off by against threshold `t`, as [`Gate::limit`].
+    pub fn limit(&self, t: f64) -> f64 {
+        self.expected.map_or(t, |x| t.min(x.within))
+    }
+
     /// The error past which the gate fails, against threshold `t`.
     pub fn bound(&self, t: f64) -> f64 {
-        t.hypot(self.floor_high)
+        self.limit(t).hypot(self.floor_high)
     }
 
     /// The error the gate is judged on: how far it strays from a known difference's figure,
     /// where it has one.
     pub fn judged(&self) -> f64 {
-        self.expected.map_or(self.error, |x| (self.error - x).abs())
+        self.expected
+            .map_or(self.error, |x| (self.error - x.figure).abs())
     }
 
     /// The gate against threshold `t`.
@@ -318,7 +342,7 @@ impl FlipGate {
         let error = self.judged();
         if error > self.bound(t) {
             GateState::Fail
-        } else if error > t {
+        } else if error > self.limit(t) {
             GateState::Underpowered
         } else if self.expected.is_some() {
             GateState::Known
@@ -359,10 +383,15 @@ pub fn delta_e(a: [f64; 3], b: [f64; 3], white: f64) -> f64 {
     DVec3::from(cielab(a, white)).distance(DVec3::from(cielab(b, white)))
 }
 
+/// `image`'s mean luminance.
+pub fn mean_luminance(image: &Image) -> f64 {
+    let [w, h] = image.size;
+    luminance(mean_over(image, [0, 0, w, h]))
+}
+
 /// Each region's mean in `reference`, or its closed form, and the denominator of its error.
 pub(crate) fn truths(reference: &Image, regions: &[Region]) -> Vec<([f64; 3], f64)> {
-    let [w, h] = reference.size;
-    let whole = luminance(mean_over(reference, [0, 0, w, h]));
+    let whole = mean_luminance(reference);
     regions
         .iter()
         .map(|r| {
@@ -506,9 +535,9 @@ pub enum Verdict {
 }
 
 /// A gate's error as `judge` words it: with the figure it strays from, where it has one.
-fn worded(error: f64, expected: Option<f64>) -> String {
+fn worded(error: f64, expected: Option<Expected<f64>>) -> String {
     match expected {
-        Some(x) => format!("{error:.4} from its known {x:+.4}"),
+        Some(x) => format!("{error:.4} from its known {:+.4}", x.figure),
         None => format!("{error:.4}"),
     }
 }
@@ -516,7 +545,11 @@ fn worded(error: f64, expected: Option<f64>) -> String {
 /// A region gate's error as `judge` words it.
 fn worded_gate(g: &Gate) -> String {
     match g.expected {
-        Some(x) => format!("{:.4} from its known {}", g.judged(), signed_channels(x)),
+        Some(x) => format!(
+            "{:.4} from its known {}",
+            g.judged(),
+            signed_channels(x.figure)
+        ),
         None => format!("{:.4}", g.judged()),
     }
 }
@@ -530,18 +563,17 @@ pub fn signed_channels(x: [f64; 3]) -> String {
 pub fn judge(measured: &Measured, thresholds: &Thresholds) -> Verdict {
     let (mut fails, mut noisy, mut known) = (Vec::new(), Vec::new(), Vec::new());
     let f = &measured.flip;
-    let t = thresholds.flip_p99;
+    let bound = f.bound(thresholds.flip_p99);
+    let t = f.limit(thresholds.flip_p99);
     let error = worded(f.judged(), f.expected);
-    match f.state(t) {
+    match f.state(thresholds.flip_p99) {
         GateState::Fail => fails.push(format!(
             "HDR-FLIP p99: {error} over {t}, past {:.4} at noise floor {:.4}",
-            f.bound(t),
-            f.floor
+            bound, f.floor
         )),
         GateState::Underpowered => noisy.push(format!(
             "HDR-FLIP p99: at the noise floor, {error} over {t} but within {:.4} at floor {:.4}",
-            f.bound(t),
-            f.floor
+            bound, f.floor
         )),
         GateState::Known => known.push(format!("HDR-FLIP p99 {:.4}", f.error)),
         GateState::Pass => {}
@@ -552,6 +584,7 @@ pub fn judge(measured: &Measured, thresholds: &Thresholds) -> Verdict {
         .map(|g| (g, thresholds.region_tolerance))
         .chain(measured.colors.iter().map(|g| (g, thresholds.delta_e)));
     for (g, t) in gates {
+        let t = g.limit(t);
         let error = worded_gate(g);
         match g.state(t) {
             GateState::Fail => fails.push(format!("{}: {error} over {t}", g.name)),

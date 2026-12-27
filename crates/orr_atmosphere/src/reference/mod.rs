@@ -138,11 +138,10 @@ pub struct Reference {
 }
 
 impl Reference {
-    /// Builds the light-transmittance column table (a few hundred thousand optical-depth
-    /// integrals, spread over the machine's threads).
+    /// The medium of `atmosphere`.
     pub fn new(atmosphere: &Atmosphere) -> Self {
         let profile = Profile::new(atmosphere);
-        let columns = Columns::new(&profile);
+        let columns = Columns::new();
         let fog_phase = FogPhase::new(
             atmosphere
                 .height_fog
@@ -338,7 +337,7 @@ impl Run<'_> {
     /// zenith, into `out`; false when the planet hides the light. The Rec.2020 bands take it
     /// from the groups, as the medium reads it from the group-built transmittance LUT.
     fn light_transmittance(&self, h: f64, mu: f64, out: &mut [f64]) -> bool {
-        let Some(column) = self.reference.columns.get(h, mu) else {
+        let Some(column) = self.reference.columns.get(&self.reference.profile, h, mu) else {
             return false;
         };
         match &self.light_groups {

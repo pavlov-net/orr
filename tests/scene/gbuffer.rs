@@ -14,7 +14,7 @@
 //! placed at run time, and a streaming mesh's finer cached cuts.
 
 use std::assert_matches;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
@@ -47,8 +47,8 @@ use orr_scene::testing::{
     table_entries, visible_clusters, wait,
 };
 use orr_scene::{
-    BoundTexture, ClusterWork, CopyVariant, CutGpu, DebugLod, Decal, DecalChannels, DecalGpu,
-    EditDesc, EditId, EditRef, ElementGpu, FocusPoint, FrameDesc, FrameTime, GroupKind,
+    BoundTexture, ClusterRef, ClusterWork, CopyVariant, CutGpu, DebugLod, Decal, DecalChannels,
+    DecalGpu, EditDesc, EditId, EditRef, ElementGpu, FocusPoint, FrameDesc, FrameTime, GroupKind,
     GroupWriter, InstanceFlags, InstanceRange, InstancesDesc, Lens, LoadState, MaterialGpu,
     MaterialId, MeshGpu, ModelGpu, ModelId, MountId, PackSource, Pose, Projection, RasterGpu,
     RasterView, RendererDesc, RunStateGpu, SceneCompute, SceneDesc, SceneId, SceneRoot,
@@ -60,8 +60,8 @@ use orr_scene::{
 };
 use test_util::images::{Image, Pixels, flip};
 use tests::scene::shaders::{
-    codec, edit_elements, fracture, grid, pose, skin_pose, stretch, surface_at, surface_params,
-    trace, triangle_at, triangle_point,
+    codec, drift, edit_elements, fracture, grid, pose, skin_pose, stretch, surface_at,
+    surface_params, trace, triangle_at, triangle_point,
 };
 use tests::scene::{Workers, focus, linked, pipeline, texels};
 
@@ -227,6 +227,15 @@ const AXES: [[f32; 3]; 6] = [
     [0.0, 0.0, -1.0],
 ];
 
+/// `bytes` in memory that the GPU reads, named `name`.
+fn upload(bytes: &[u8], name: &str) -> orr_gpu::Allocation<u8> {
+    let mut a = device()
+        .gpu_malloc::<u8>(MemoryKind::Upload, bytes.len() as u64, name)
+        .unwrap();
+    a.as_mut_slice().unwrap().copy_from_slice(bytes);
+    a
+}
+
 struct Lcg(u64);
 
 impl Lcg {
@@ -351,27 +360,23 @@ fn gbuffer_words_decode_on_the_cpu_and_round_trip_within_their_precision() {
         }
         c
     });
-    let upload = |bytes: &[u8]| {
-        let mut a = d
-            .gpu_malloc::<u8>(MemoryKind::Upload, bytes.len() as u64, "codec input")
-            .unwrap();
-        a.as_mut_slice().unwrap().copy_from_slice(bytes);
-        a
-    };
-    let input = upload(bytemuck::cast_slice(&cases));
+    let input = upload(bytemuck::cast_slice(&cases), "codec input");
     let words = d
         .gpu_malloc::<codec::Words>(MemoryKind::Readback, N as u64, "words")
         .unwrap();
     let decoded = d
         .gpu_malloc::<codec::Case>(MemoryKind::Readback, N as u64, "decoded")
         .unwrap();
-    let root = upload(bytemuck::bytes_of(&codec::Root {
-        cases: input.gpu().cast(),
-        words: words.gpu(),
-        decoded: decoded.gpu(),
-        count: N as u32,
-        pad0: 0,
-    }));
+    let root = upload(
+        bytemuck::bytes_of(&codec::Root {
+            cases: input.gpu().cast(),
+            words: words.gpu(),
+            decoded: decoded.gpu(),
+            count: N as u32,
+            pad0: 0,
+        }),
+        "codec root",
+    );
     let p = pipeline(&codec::MODULE, "round_trip");
     let render = d.queue(QueueKind::Render).unwrap();
     let mut list = render.command_list().unwrap();
@@ -891,9 +896,8 @@ fn rig() -> MeshInput {
     m.parts = Some(MeshParts {
         values: part,
         count: RIG_PARTS as u16,
-        by_section: false,
         pivots: Some(pivot),
-        copies: None,
+        ..Default::default()
     });
     m
 }
@@ -971,13 +975,13 @@ fn tiled_copy() -> MeshInput {
     m.parts = Some(MeshParts {
         values: part,
         count: 2,
-        by_section: false,
         pivots: Some(pivot),
         copies: Some(MeshCopies {
             of,
             sources: vec![0],
             placements: vec![DAffine3::from_translation(DVec3::new(0.0, 0.02, 0.0))],
         }),
+        ..Default::default()
     });
     m
 }
@@ -1064,27 +1068,13 @@ fn cook(copied: bool) -> Arc<[u8]> {
             Vec3::new(-0.5, 0.5, 0.0),
         ])
     };
+    let encoded = |n: [f32; 3]| n.map(|c| ((c * 0.5 + 0.5) * 255.0).round() as u8).to_vec();
     let tilt = png("tilt.png", 16, 16, png::ColorType::Rgb, |_, _| {
-        TILT.map(|c| ((c * 0.5 + 0.5) * 255.0).round() as u8)
-            .to_vec()
-    });
-    // As a map of mesh space directions stores them, which the cook would write.
-    let object = |n: [f32; 3]| n.map(|c| ((127.0 * c).round() + 128.0) as u8).to_vec();
-    let tilt_object = png("tilt object.png", 16, 16, png::ColorType::Rgb, |_, _| {
-        object(TILT)
+        encoded(TILT)
     });
     // Flat on the left three quarters, whole blocks of it, and tilted on the right.
-    let half_flat = |x: u32| x < 12;
-    let flat_tangent = png("flat.png", 16, 16, png::ColorType::Rgb, |x, _| {
-        if half_flat(x) {
-            vec![128, 128, 255]
-        } else {
-            TILT.map(|c| ((c * 0.5 + 0.5) * 255.0).round() as u8)
-                .to_vec()
-        }
-    });
-    let flat_object = png("flat object.png", 16, 16, png::ColorType::Rgb, |x, _| {
-        object(if half_flat(x) { [0.0, 0.0, 1.0] } else { TILT })
+    let half_flat = png("flat.png", 16, 16, png::ColorType::Rgb, |x, _| {
+        encoded(if x < 12 { [0.0, 0.0, 1.0] } else { TILT })
     });
     let holes = png("holes.png", 128, 128, png::ColorType::Grayscale, |x, y| {
         let (u, v) = (x as f32 / 128.0 - 0.5, y as f32 / 128.0 - 0.5);
@@ -1342,10 +1332,10 @@ fn cook(copied: bool) -> Arc<[u8]> {
                 texture("tex/normal", bumps, Usage::Normal),
                 texture("tex/holes", holes, Usage::Linear1),
                 texture("tex/sticker", sticker, Usage::Color),
-                texture("tex/tilt object", tilt_object, Usage::Linear4),
+                texture("tex/tilt object", tilt.clone(), Usage::Linear4),
                 texture("tex/tilt", tilt, Usage::Normal),
-                texture("tex/flat", flat_tangent, Usage::Normal),
-                texture("tex/flat object", flat_object, Usage::Linear4),
+                texture("tex/flat", half_flat.clone(), Usage::Normal),
+                texture("tex/flat object", half_flat, Usage::Linear4),
                 model("tilted", quad(unit), vec![tilted], one()),
                 model("flat", quad(unit), vec![flat], one()),
                 model("flat object", quad(unit), vec![flat_object_material], one()),
@@ -1661,6 +1651,12 @@ impl World {
         self.scenes
             .model(self.mount, AssetId::from_name(name))
             .unwrap()
+    }
+
+    /// The first material of asset `name`.
+    fn material(&self, name: &str) -> MaterialId {
+        let id = AssetId::from_name(&MaterialName::index(0).entry(name));
+        self.scenes.material(self.mount, id).unwrap()
     }
 }
 
@@ -2970,6 +2966,56 @@ fn shoot_computed(
     shoot_probed(w, placed, shot, write, compute, &[]).0
 }
 
+/// Begins the frame of `shot` over `placed`'s scene, with its foci and moves and then `write` made.
+fn begin_shot<'a>(
+    w: &'a mut World,
+    placed: &Placed,
+    shot: &Shot,
+    write: impl FnOnce(&mut SceneWriter<'_>),
+) -> orr_scene::Frame<'a> {
+    let f = w
+        .scenes
+        .begin_frame(&FrameDesc {
+            time: time(shot.frame),
+            scenes: &[placed.scene],
+            low_latency: None,
+        })
+        .unwrap();
+    let mut s = f.scene(placed.scene).unwrap();
+    for &position in shot.focus.iter().chain(&shot.more) {
+        f.add_focus(placed.scene, focus_at(position)).unwrap();
+    }
+    for &(i, t) in &shot.moved {
+        s.transforms(placed.group, i, 1).unwrap()[0] = t.into();
+    }
+    write(&mut s);
+    drop(s);
+    f
+}
+
+/// The view of `placed`'s scene that `shot` takes, of `history`.
+fn shot_view(placed: &Placed, shot: &Shot, history: ViewHistoryId) -> ViewDesc {
+    ViewDesc {
+        scene: placed.scene,
+        history,
+        position: shot.eye,
+        rotation: look(Vec3::ZERO, (shot.target - shot.eye).as_vec3()),
+        projection: Projection {
+            fov_y: 0.9,
+            near: 0.1,
+        },
+        lens: Lens::default(),
+        render_extent: UVec2::from(EXTENT),
+        output_extent: UVec2::from(EXTENT),
+        jitter: shot.jitter,
+        camera_cut: shot.reset,
+        mip_bias: shot.mip_bias,
+        texture_filter: TextureFilter::Hardware,
+        sample_index: 0,
+        seed: 0,
+    }
+}
+
 /// [`shoot_computed`] with pixel probes of `pixels`, read once the frame completes.
 fn shoot_probed(
     w: &mut World,
@@ -2979,46 +3025,10 @@ fn shoot_probed(
     mut compute: impl FnMut(&mut SceneCompute<'_, '_>),
     pixels: &[[u32; 2]],
 ) -> (Frame, Vec<PixelProbe>) {
-    let list = [placed.scene];
-    let mut f = w
-        .scenes
-        .begin_frame(&FrameDesc {
-            time: time(shot.frame),
-            scenes: &list,
-            low_latency: None,
-        })
-        .unwrap();
-    {
-        let mut s = f.scene(placed.scene).unwrap();
-        for &position in shot.focus.iter().chain(&shot.more) {
-            f.add_focus(placed.scene, focus_at(position)).unwrap();
-        }
-        for &(i, t) in &shot.moved {
-            s.transforms(placed.group, i, 1).unwrap()[0] = t.into();
-        }
-        write(&mut s);
-    }
+    let mut f = begin_shot(w, placed, shot, write);
     f.update_scenes(&mut compute).unwrap();
     let view = f
-        .raster_view(&ViewDesc {
-            scene: placed.scene,
-            history: placed.history,
-            position: shot.eye,
-            rotation: look(Vec3::ZERO, (shot.target - shot.eye).as_vec3()),
-            projection: Projection {
-                fov_y: 0.9,
-                near: 0.1,
-            },
-            lens: Lens::default(),
-            render_extent: UVec2::from(EXTENT),
-            output_extent: UVec2::from(EXTENT),
-            jitter: shot.jitter,
-            camera_cut: shot.reset,
-            mip_bias: shot.mip_bias,
-            texture_filter: TextureFilter::Hardware,
-            sample_index: 0,
-            seed: 0,
-        })
+        .raster_view(&shot_view(placed, shot, placed.history))
         .unwrap();
     for &pixel in pixels {
         f.probe(&view, pixel).unwrap();
@@ -3157,6 +3167,21 @@ fn parity(frame: &Frame, rays: &Rays, depth: f32) -> (usize, usize) {
     (matched, frame.ids.iter().filter(|&&id| id != 0).count())
 }
 
+/// Asserts that a twentieth of the pixels are covered, and that `agree` of all hold the copy and
+/// depth that the camera rays do ([`parity`]).
+fn assert_parity(frame: &Frame, rays: &Rays, agree: f64, what: &str) {
+    let (matched, covered) = parity(frame, rays, 1e-4);
+    let total = rays.traced.len();
+    assert!(
+        covered > total / 20,
+        "{what}: {covered} of {total} pixels covered"
+    );
+    assert!(
+        matched as f64 >= agree * total as f64,
+        "{what}: {matched} of {total} pixels agree"
+    );
+}
+
 /// A second instance set for parity: scaled balls, turned leaves and a tilted ground.
 fn crowd() -> Vec<Item> {
     let mut items = vec![
@@ -3226,6 +3251,125 @@ fn camera_rays_hit_what_the_raster_drew() {
             matched as f64 >= 0.999 * total as f64,
             "{matched} of {total} pixels agree"
         );
+    }
+    assert_clean();
+}
+
+/// A frame of `placed` as `shot` moves it, seen by a view that rasters and by one that traces its
+/// camera rays, of the histories `views`.
+fn shoot_both(
+    w: &mut World,
+    placed: &Placed,
+    shot: &Shot,
+    views: [ViewHistoryId; 2],
+) -> [Frame; 2] {
+    let mut f = begin_shot(w, placed, shot, |_| {});
+    f.update_scenes(&mut |_| {}).unwrap();
+    let [raster, traced] = views.map(|history| shot_view(placed, shot, history));
+    let views = [
+        f.raster_view(&raster).unwrap(),
+        f.traced_view(&traced, &[], None, false).unwrap(),
+    ];
+    wait(f.end(&[]).unwrap());
+    views.map(|v| read_back(&v))
+}
+
+/// A view that traces its camera rays holds what one that rasters does: the same copy, cluster and
+/// surface at each pixel, at its depth, with the motion of the copy and the camera. Both show a
+/// copy that no other ray meets, and neither one that hides from the camera nor the back of a
+/// single-sided sheet, alone or at the place of one that shows its front.
+#[test]
+fn a_traced_view_holds_what_a_raster_view_does() {
+    let _serial = serial();
+    let mut w = finest_world();
+    let kept = showcase();
+    let flags = [
+        InstanceFlags::RASTER,
+        InstanceFlags::RAY,
+        InstanceFlags::RASTER | InstanceFlags::RAY | InstanceFlags::NO_CAMERA,
+        InstanceFlags::RASTER | InstanceFlags::RAY | InstanceFlags::CAST_ONLY,
+    ];
+    let flagged = (0..).zip(flags).map(|(i, _)| Item {
+        model: "ball",
+        linear: Mat3::from_diagonal(Vec3::splat(0.3)),
+        at: Vec3::new(-1.2 + 0.8 * i as f32, 0.4, 2.0),
+    });
+    let sheet = |at: Vec3, turn: f32| Item {
+        model: "ground",
+        linear: Mat3::from_rotation_x(turn) * 0.06,
+        at,
+    };
+    let turned = std::f32::consts::PI;
+    let (alone, pair) = (Vec3::new(-0.7, 1.4, 2.8), Vec3::new(0.7, 1.4, 2.8));
+    let sheets = [sheet(alone, turned), sheet(pair, turned), sheet(pair, 0.0)];
+    let items: Vec<Item> = (kept.iter().copied())
+        .chain(flagged)
+        .chain(sheets)
+        .collect();
+    let placed = place(&mut w, &items);
+    {
+        let list = [placed.scene];
+        let f = w
+            .scenes
+            .begin_frame(&FrameDesc {
+                time: time(1),
+                scenes: &list,
+                low_latency: None,
+            })
+            .unwrap();
+        let mut s = f.scene(placed.scene).unwrap();
+        for (&range, flags) in placed.ranges[kept.len()..].iter().zip(flags) {
+            s.set_instance_flags(range, flags);
+        }
+        drop(s);
+        wait(f.end(&[]).unwrap());
+    }
+    let views = [placed.history, w.scenes.create_view_history().unwrap()];
+    let target = DVec3::new(0.0, 0.6, 0.0);
+    let first = Shot::at(DVec3::new(0.3, 2.6, 5.5), target, 2);
+    shoot_both(&mut w, &placed, &first, views);
+    let mut second = Shot::at(DVec3::new(0.4, 2.5, 5.4), target, 3);
+    second.reset = false;
+    second.moved = (0..)
+        .zip(&items)
+        .skip(1)
+        .map(|(i, c)| {
+            let at = c.at + Vec3::new(0.05, 0.02, 0.0);
+            (i, Affine3::from_mat3_translation(c.linear, at))
+        })
+        .collect();
+    let [raster, traced] = shoot_both(&mut w, &placed, &second, views);
+
+    let total = raster.ids.len();
+    let agree = |what: &str, same: &dyn Fn(usize) -> bool| {
+        let n = (0..total).filter(|&i| same(i)).count();
+        assert!(
+            n as f64 >= 0.998 * total as f64,
+            "{what}: {n} of {total} pixels agree"
+        );
+    };
+    let covered = raster.ids.iter().filter(|&&id| id != 0).count();
+    assert!(covered > total / 3, "{covered} of {total} pixels covered");
+    agree("copies", &|i| raster.ids[i] == traced.ids[i]);
+    agree("clusters", &|i| raster.clusters[i] == traced.clusters[i]);
+    agree("depth", &|i| {
+        (raster.depth[i] - traced.depth[i]).abs() <= 1e-4 * raster.depth[i]
+    });
+    agree("motion", &|i| {
+        (Vec2::from(raster.motion[i]) - Vec2::from(traced.motion[i]))
+            .abs()
+            .max_element()
+            <= 1e-4
+    });
+    agree("normals", &|i| {
+        angle(arr(oct16(raster.a[i][1])), arr(oct16(traced.a[i][1]))) < 0.01
+    });
+    for (k, &range) in placed.ranges[kept.len()..].iter().enumerate() {
+        for (what, g) in [("raster", &raster), ("traced", &traced)] {
+            let shown = g.ids.iter().filter(|&&id| id == range.first + 1).count();
+            let shows = k == 0 || k + 1 == flags.len() + sheets.len();
+            assert_eq!(shown > 50, shows, "{what}: copy {k} shows {shown} pixels");
+        }
     }
     assert_clean();
 }
@@ -3726,13 +3870,14 @@ fn tilted_pixels(g: &Frame, want: Vec3, pick: impl Fn(Vec3) -> bool) -> usize {
     seen
 }
 
-/// The flat part of a normal map that is not flat everywhere reads the vertex normal exactly,
-/// in tangent space and in mesh space: its components of 0 are codes. The G-buffer's normal
-/// holds 12 bits per axis, under 0.03 degrees, where a 0 a code off would tilt it 0.32.
+/// The flat part of a normal map that is not flat everywhere reads what its format says of code
+/// 128, in tangent space and in mesh space: 1/255 along x and y, which leans the normal 0.32
+/// degrees. The G-buffer's normal holds 12 bits per axis, under 0.03 degrees.
 #[test]
-fn flat_texels_of_normal_maps_read_the_vertex_normal() {
+fn flat_texels_of_normal_maps_read_the_values_they_stand_for() {
     let _serial = serial();
     let mut w = World::new(&linked::KERNELS);
+    let want = Vec3::new(1.0 / 255.0, 1.0 / 255.0, 1.0).normalize();
     for model in ["flat", "flat object"] {
         let item = Item {
             model,
@@ -3749,9 +3894,9 @@ fn flat_texels_of_normal_maps_read_the_vertex_normal() {
                 continue;
             }
             let n = decode_core(g.a[i], g.b[i]).normal;
-            let off = n.cross(Vec3::Z).length();
-            if off < 0.035 {
-                assert!(off < 5e-4, "{model} pixel {i}: {n} is {off} rad off +z");
+            if n.cross(Vec3::Z).length() < 0.035 {
+                let off = n.cross(want).length();
+                assert!(off < 1e-3, "{model} pixel {i}: {n} is {off} rad off {want}");
                 flat += 1;
             } else {
                 tilted += 1;
@@ -3770,13 +3915,7 @@ fn flat_texels_of_normal_maps_read_the_vertex_normal() {
 fn a_replaced_material_turns_its_normal_map_with_its_own_uv_set() {
     let _serial = serial();
     let mut w = World::new(&linked::KERNELS);
-    let material = w
-        .scenes
-        .material(
-            w.mount,
-            AssetId::from_name(&MaterialName::index(0).entry("tilted on uv1")),
-        )
-        .unwrap();
+    let material = w.material("tilted on uv1");
     let [x, y, z] = TILT;
     let item = Item {
         model: "tilted sets",
@@ -3841,20 +3980,8 @@ fn normal_maps_turn_toward_the_image_up_on_meshes_and_decals() {
         }
     }
 
-    let tilted = w
-        .scenes
-        .material(
-            w.mount,
-            AssetId::from_name(&MaterialName::index(0).entry("tilted")),
-        )
-        .unwrap();
-    let object = w
-        .scenes
-        .material(
-            w.mount,
-            AssetId::from_name(&MaterialName::index(0).entry("tilted object")),
-        )
-        .unwrap();
+    let tilted = w.material("tilted");
+    let object = w.material("tilted object");
     let wall = Item {
         model: "plain",
         linear: Mat3::from_diagonal(Vec3::splat(8.0)),
@@ -3899,13 +4026,7 @@ fn normal_maps_turn_toward_the_image_up_on_meshes_and_decals() {
 fn a_decal_on_a_wall_matches_between_the_gbuffer_and_a_mirror_reflection() {
     let _serial = serial();
     let mut w = World::new(&linked::KERNELS);
-    let first = MaterialName::index(0);
-    let material = |w: &World, name: &str| {
-        w.scenes
-            .material(w.mount, AssetId::from_name(&first.entry(name)))
-            .unwrap()
-    };
-    let (matte, sticker) = (material(&w, "matte"), material(&w, "sticker"));
+    let (matte, sticker) = (w.material("matte"), w.material("sticker"));
     let wall_z = -4.0f32;
     let wall = Item {
         model: "plain",
@@ -3995,8 +4116,97 @@ fn a_decal_on_a_wall_matches_between_the_gbuffer_and_a_mirror_reflection() {
     assert_clean();
 }
 
+/// Decals lie over what a linked surface type makes of a hit, one that adjusts the standard
+/// surface and one that shades the hit itself.
 #[test]
-fn copies_leaving_their_rt_range_stop_tracing_and_trace_again_on_return() {
+fn decals_lie_over_linked_surfaces() {
+    let _serial = serial();
+    let mut w = World::new(&linked::KERNELS);
+    let (matte, sticker) = (w.material("matte"), w.material("sticker"));
+    let wall_z = -4.0;
+    let upright = Mat3::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    for (model, linear) in [("probe", Mat3::IDENTITY), ("steady ground", upright)] {
+        let at = Vec3::new(0.0, 2.0, wall_z);
+        let placed = place(&mut w, &[Item { model, linear, at }]);
+        let shot = Shot::at(DVec3::new(0.0, 1.8, 0.0), DVec3::new(0.0, 1.8, -1.0), 1);
+        let g = shoot_with(&mut w, &placed, &shot, |s| {
+            set_decals(s, matte, sticker, wall_z.into());
+        });
+        let (mut drawn, mut under, mut over) = (0, 0, 0);
+        for i in (0..g.ids.len()).filter(|&i| g.ids[i] != 0) {
+            let core = decode_core(g.a[i], g.b[i]);
+            let color = core.base_color.map(srgb_encode);
+            drawn += 1;
+            under += usize::from((core.roughness - MATTE_ROUGHNESS).abs() < 0.01);
+            let blue = color.z > color.x + 0.3;
+            over += usize::from(blue && (core.roughness - STICKER_ROUGHNESS).abs() < 0.01);
+        }
+        assert!(
+            over > 150 && under > 1000 && under + over > drawn * 9 / 10,
+            "{model}: of {drawn} pixels {under} show the matte decal and {over} the sticker"
+        );
+    }
+    assert_clean();
+}
+
+/// A decal lies on the surface a linked type shows behind its triangle and tilted against it, as on
+/// the geometry that surface stands for.
+#[test]
+fn a_decal_lies_where_a_linked_surface_shows() {
+    let _serial = serial();
+    let mut w = World::new(&linked::KERNELS);
+    let [a, b, _, d] = slab_corners();
+    let normal = (b - a).cross(d - a).normalize();
+    let decal = Decal {
+        center: DVec3::new(0.0, 0.0, -0.2),
+        rotation: Quat::from_rotation_arc(Vec3::Z, normal),
+        // Neither reaches the card's triangles nor covers what faces their way.
+        half_extent: Vec3::new(0.35, 0.35, 0.05),
+        fade_angles: [0.1, 0.2],
+        material: w.material("sticker"),
+        channels: DecalChannels::BASE_COLOR | DecalChannels::ROUGHNESS | DecalChannels::NORMAL,
+        opacity: 1.0,
+        depth_fade: 0.0,
+        order: 0,
+    };
+    let [card, slab] = ["card", "slab"].map(|model| {
+        let item = Item {
+            model,
+            linear: Mat3::IDENTITY,
+            at: Vec3::ZERO,
+        };
+        let placed = place(&mut w, &[item]);
+        let shot = Shot::at(DVec3::new(0.2, 0.3, 1.2), DVec3::new(0.0, 0.0, -0.2), 1);
+        let g = shoot_with(&mut w, &placed, &shot, |s| {
+            s.add_decal(&decal).unwrap();
+        });
+        let drawn = |i: usize| (g.ids[i] != 0).then(|| decode_core(g.a[i], g.b[i]));
+        (0..g.ids.len()).map(drawn).collect::<Vec<_>>()
+    });
+    let (mut stuck, mut bare) = (0, 0);
+    for (i, (card, slab)) in card.iter().zip(&slab).enumerate() {
+        let (Some(card), Some(slab)) = (card, slab) else {
+            continue;
+        };
+        let color = card.base_color.map(srgb_encode) - slab.base_color.map(srgb_encode);
+        assert!(
+            color.abs().max_element() < 0.03
+                && (card.roughness - slab.roughness).abs() < 0.02
+                && card.normal.dot(slab.normal) > 0.9999,
+            "pixel {i}: {card:?} on the card, {slab:?} on the slab"
+        );
+        let sticker = (slab.roughness - STICKER_ROUGHNESS).abs() < 0.01;
+        *(if sticker { &mut stuck } else { &mut bare }) += 1;
+    }
+    assert!(
+        stuck > 300 && bare > 300,
+        "{stuck} pixels of the sticker, {bare} beside it"
+    );
+    assert_clean();
+}
+
+#[test]
+fn only_camera_rays_meet_a_copy_past_its_rt_range() {
     let _serial = serial();
     let mut w = finest_world();
     let items = [
@@ -4030,23 +4240,29 @@ fn copies_leaving_their_rt_range_stop_tracing_and_trace_again_on_return() {
         let mut shot = Shot::at(eye, target, frame);
         shot.focus = Some(focus);
         let g = shoot(&mut w, &placed, &shot);
-        let r = rays(&g.view, &trace::MODULE, "pixels", 0);
         let drawn = g.ids.iter().filter(|&&id| id == probe).count();
-        let hit = r.traced.iter().filter(|t| t.instance == probe).count();
-        let agree = (0..g.ids.len())
-            .filter(|&i| g.ids[i] == probe && r.traced[i].instance == probe)
-            .count();
         assert!(
             drawn > 200,
             "frame {frame}: the probe covers {drawn} pixels"
         );
-        if traced {
-            assert!(
-                agree as f64 >= 0.99 * drawn as f64 && hit <= drawn + drawn / 100,
-                "frame {frame}: {agree} of {drawn} probe pixels traced, {hit} hits"
-            );
-        } else {
-            assert_eq!(hit, 0, "frame {frame}: traced outside its rt_range");
+        for (kind, mode, met) in [
+            ("scatter", 0, traced),
+            ("shadow", 3, traced),
+            ("camera", 4, true),
+        ] {
+            let r = rays(&g.view, &trace::MODULE, "pixels", mode);
+            let hit = r.traced.iter().filter(|t| t.instance == probe).count();
+            let agree = (0..g.ids.len())
+                .filter(|&i| g.ids[i] == probe && r.traced[i].instance == probe)
+                .count();
+            if met {
+                assert!(
+                    agree as f64 >= 0.99 * drawn as f64 && hit <= drawn + drawn / 100,
+                    "frame {frame}: {kind} rays meet {agree} of {drawn} probe pixels, {hit} hits"
+                );
+            } else {
+                assert_eq!(hit, 0, "frame {frame}: {kind} rays past the rt_range");
+            }
         }
     }
     assert_clean();
@@ -4315,6 +4531,107 @@ fn chain_steps_and_fades_follow_the_reference_over_a_distance_sweep() {
     assert_clean();
 }
 
+/// Copies that a kernel moves leave the ones at rest around them as built where the global partition
+/// holds every mover, and keep partitions of their own place where it doesn't. Rays meet them where
+/// the raster draws them.
+#[test]
+fn copies_a_kernel_moves_leave_those_at_rest_as_built() {
+    const SIDE: u32 = 24;
+    const COPIES: u32 = SIDE * SIDE;
+    const ROOM: u32 = 16;
+    /// More than the frames a copy rests before it counts as at rest.
+    const FRAMES: u32 = 40;
+    let _serial = serial();
+    let (mut w, models) = chain_world();
+    let desc = SceneDesc {
+        global_instances: ROOM,
+        ..SceneDesc::default()
+    };
+    let scene = w.scenes.create_scene(&desc).unwrap();
+    let history = w.scenes.create_view_history().unwrap();
+    let f = w
+        .scenes
+        .begin_frame(&FrameDesc {
+            time: time(0),
+            scenes: &[scene],
+            low_latency: None,
+        })
+        .unwrap();
+    let mut s = f.scene(scene).unwrap();
+    let group = s
+        .create_transform_group(&TransformGroupDesc {
+            count: COPIES,
+            writer: GroupWriter::Gpu,
+            kind: GroupKind::Placements,
+            anchor: DVec3::ZERO,
+        })
+        .unwrap();
+    let range = s
+        .add_instances(&InstancesDesc {
+            model: models[0],
+            copies: COPIES,
+            transforms: group,
+            first: 0,
+            pose: None,
+            material_set: None,
+            flags: InstanceFlags::RASTER | InstanceFlags::RAY,
+            rt_range: 1e4,
+            animation_range: 0.0,
+            user_tag: 0,
+        })
+        .unwrap();
+    drop(s);
+    wait(f.end(&[]).unwrap());
+    let placed = Placed {
+        scene,
+        ranges: vec![range],
+        group,
+        history,
+        count: range.first + COPIES,
+    };
+    let kernel = pipeline(&drift::MODULE, "main");
+    let mut frame = 0;
+    for moving in [ROOM / 2, 4 * ROOM, ROOM / 2] {
+        let mut last = None;
+        for _ in 0..FRAMES {
+            frame += 1;
+            let (eye, target) = (DVec3::new(0.0, 9.0, 24.0), DVec3::ZERO);
+            last = Some(shoot_computed(
+                &mut w,
+                &placed,
+                &Shot::at(eye, target, frame),
+                |_| {},
+                |c| {
+                    let root = c
+                        .put_root(&drift::Root {
+                            scene: c.root,
+                            group: group.0,
+                            side: SIDE,
+                            moving,
+                            time: frame as f32,
+                            _pad0: 0,
+                            _pad1: 0,
+                        })
+                        .unwrap();
+                    c.cmd.dispatch(&kernel, root, [COPIES.div_ceil(64), 1, 1]);
+                },
+            ));
+        }
+        let g = last.unwrap();
+        assert!(g.view.features.contains(orr_scene::SceneFeatures::ZONES));
+        let r = rays(&g.view, &trace::MODULE, "pixels", 0);
+        assert_parity(&g, &r, 0.995, &format!("{moving} movers"));
+        let rt = last_rt(&mut w, frame);
+        if moving <= ROOM {
+            assert_eq!((rt.global, rt.rebuilt), (moving, moving), "{rt:?}");
+        } else {
+            assert_eq!(rt.global, 0, "{moving} movers: {rt:?}");
+            assert!(rt.rebuilt >= moving, "{moving} movers: {rt:?}");
+        }
+    }
+    assert_clean();
+}
+
 /// A copy's flags hide its opaque clusters from kinds of ray: rays of a hidden kind pass it while
 /// the other kinds still meet it, once a change of flags has reached its instance.
 #[test]
@@ -4439,16 +4756,7 @@ fn each_chain_step_traces_what_the_raster_draws_and_a_fade_shows_both() {
         let root: SceneRoot = read_buffer(g.view.scene, 1)[0];
         let shown = model_materials(&root, &models[step..=step])[0];
         let r = rays(&g.view, &trace::MODULE, "pixels", 1);
-        let (matched, covered) = parity(&g, &r, 1e-4);
-        let total = r.traced.len();
-        assert!(
-            covered > total / 20,
-            "step {step}: {covered} pixels covered"
-        );
-        assert!(
-            matched as f64 >= 0.999 * total as f64,
-            "step {step}: {matched} of {total} pixels agree"
-        );
+        assert_parity(&g, &r, 0.999, &format!("step {step}"));
         // Outside a fade every pixel shows the step's model and no far step.
         let materials = pixel_materials(&g.view);
         for (i, t) in r.traced.iter().enumerate() {
@@ -4637,6 +4945,26 @@ fn a_chain_copy_hidden_past_the_ptlas_budget_stops_tracing_its_step_at_once() {
             "copy {k} is not traced"
         );
     }
+    assert_clean();
+}
+
+#[test]
+fn a_copy_moved_past_the_ptlas_budget_is_traced_where_it_is_at_once() {
+    let _serial = serial();
+    let mut c = Starved::new();
+    // The decoy's work is nearer and takes what the budget leaves.
+    let mut at = chain_copies()[1];
+    at.at += Vec3::new(0.0, 0.7, 0.4);
+    let moved = Affine3::from_mat3_translation(at.linear, at.at);
+    let g = c.shoot(vec![(1, moved)], Some(Vec3::new(0.5, 1.0, 0.0)));
+    let r = rays(&g.view, &trace::MODULE, "pixels", 0);
+    let (matched, covered) = parity(&g, &r, 1e-4);
+    let total = r.traced.len();
+    assert!(covered > total / 20, "{covered} pixels covered");
+    assert!(
+        matched as f64 >= 0.999 * total as f64,
+        "{matched} of {total} pixels agree"
+    );
     assert_clean();
 }
 
@@ -5997,6 +6325,9 @@ fn edited_rigs(
             matched as f64 >= 0.998 * total as f64,
             "frame {frame}: {matched} of {total} pixels agree"
         );
+        let unresolved = |r: &&trace::Traced| r.instance != 0 && r.valid == 0;
+        let lost = now.traced.iter().filter(unresolved).count();
+        assert_eq!(lost, 0, "frame {frame}: hits that show no surface");
         let rt = last_rt(w, frame);
         if parts.is_none() {
             assert_eq!(
@@ -8126,19 +8457,22 @@ struct CutRead {
     counters: Vec<u32>,
     candidates: Vec<ClusterWork>,
     slots: Vec<SlotCutGpu>,
-    /// The clusters of the ray-tracing cuts built this frame: the slot that built one,
-    /// cluster id.
-    entries: Vec<[u32; 2]>,
+    /// The CLAS of the ray-tracing cuts built this frame, as their BLAS take them.
+    clas: Vec<u64>,
+    /// The scene's clusters, by cluster id.
+    clusters: GpuPtr<ClusterRef>,
 }
 
 fn read_cut(view: &RasterView, slots: u32) -> CutRead {
     let (cut, counters) = cut_tables(view);
+    let root: SceneRoot = read_buffer(view.scene, 1)[0];
     let n = counters[2].min(cut.candidate_capacity);
     let e = counters[5];
     CutRead {
         candidates: read_buffer(cut.candidates, u64::from(n.max(1)))[..n as usize].to_vec(),
         slots: read_buffer(cut.slots, u64::from(slots)),
-        entries: read_buffer(cut.entries, u64::from(e.max(1)))[..e as usize].to_vec(),
+        clas: read_buffer(cut.clas, u64::from(e.max(1)))[..e as usize].to_vec(),
+        clusters: root.clusters,
         counters,
     }
 }
@@ -8159,8 +8493,9 @@ impl CutRead {
     }
 
     /// The mesh clusters of `slot`'s gathered ray-tracing cut, by the cluster ids of the
-    /// mesh's resident `pages` from their `bases`: the entries of the slot that built it, or
-    /// for a cut equal to a cached one, which builds nothing, `like`, which it must equal.
+    /// mesh's resident `pages` from their `bases`: the BLAS of the slot that built it, which must
+    /// take its CLAS in the cook's order, or for a cut equal to a cached one, which builds
+    /// nothing, `like`, which it must equal.
     fn ray(
         &self,
         m: &CpuMesh,
@@ -8183,16 +8518,23 @@ impl CutRead {
                 .unwrap()
                 .cluster_count()
         };
-        self.entries
-            .iter()
-            .filter(|e| e[0] == s.owner)
-            .map(|e| {
-                let p = (0..pages.len())
-                    .find(|&p| pages[p] != 0 && (bases[p]..bases[p] + count(p)).contains(&e[1]))
-                    .expect("a resident cluster id");
-                m.firsts[p] + e[1] - bases[p]
+        let by_clas: HashMap<u64, u32> = (0..pages.len())
+            .filter(|&p| pages[p] != 0)
+            .flat_map(|p| {
+                let first = self.clusters.offset(u64::from(bases[p]));
+                let clusters = read_buffer(first, u64::from(count(p)));
+                clusters.into_iter().map(|c| c.clas).zip(m.firsts[p]..)
             })
-            .collect()
+            .collect();
+        let owner = self.slots[s.owner as usize];
+        let clusters: Vec<u32> = self.clas[owner.rt_first as usize..][..owner.rt_count as usize]
+            .iter()
+            .map(|c| by_clas[c])
+            .collect();
+        if device().caps().kernels.cluster_structures {
+            assert!(clusters.is_sorted(), "slot {slot}'s BLAS: {clusters:?}");
+        }
+        clusters.into_iter().collect()
     }
 }
 
@@ -8337,7 +8679,7 @@ fn seen_rule_cut(
 ) -> (BTreeSet<u32>, BTreeSet<u32>, BTreeSet<u32>) {
     let p = Projector::new(item, seen.eye.as_vec3());
     let (mut cut, mut near, mut decided) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
-    let mut tests = std::collections::HashMap::new();
+    let mut tests = HashMap::new();
     let mut hidden = |s: &orr_pack::Sphere| {
         let key = (s.center.map(f32::to_bits), s.radius.to_bits());
         *tests.entry(key).or_insert_with(|| seen.hidden(item, s))
@@ -10057,7 +10399,7 @@ fn mesh_pages_move_out_of_draining_blocks_under_the_frames_that_draw_them() {
         let root: SceneRoot = read_buffer(g.view.scene, 1)[0];
         let (pages, bases, _) = mesh_pages(w, models[0]);
         let pinned = mesh.pinned_pages as usize;
-        let of_page: Vec<Vec<orr_scene::ClusterRef>> = Vec::from_fn(pages.len(), |p| {
+        let of_page: Vec<Vec<ClusterRef>> = Vec::from_fn(pages.len(), |p| {
             if p < pinned || pages[p] == 0 {
                 return Vec::new();
             }
@@ -12564,7 +12906,7 @@ fn camera_rays_hit_skinned_copies_where_the_raster_drew_them() {
             assert!(g.view.features.contains(orr_scene::SceneFeatures::SKINNING));
             assert!(!g.view.features.contains(orr_scene::SceneFeatures::DECALS));
             // A skinned copy traces its skinning's BLAS whole, with no run.
-            assert!(!g.view.features.contains(orr_scene::SceneFeatures::RUNS));
+            assert!(!g.view.features.contains(orr_scene::SceneFeatures::ZONES));
             let r = rays(&g.view, &trace::MODULE, "pixels", 0);
             let (matched, covered) = parity(&g, &r, 1e-4);
             let total = r.traced.len();
@@ -12742,13 +13084,6 @@ fn stochastic_texture_taps_average_to_the_bicubic_filter_under_magnification() {
     let texture = d
         .create_texture(&desc, TextureMemory::Dedicated, "filtered texture")
         .unwrap();
-    let upload = |bytes: &[u8], name| {
-        let mut a = d
-            .gpu_malloc::<u8>(MemoryKind::Upload, bytes.len() as u64, name)
-            .unwrap();
-        a.as_mut_slice().unwrap().copy_from_slice(bytes);
-        a
-    };
     let staging = upload(bytemuck::cast_slice(&texels), "texels");
     let footprints: Vec<Footprint> = cases.iter().map(|c| c.0).collect();
     let input = upload(bytemuck::cast_slice(&footprints), "footprints");
@@ -12995,13 +13330,6 @@ fn material_slots_read_their_wrap_and_filter_like_a_cpu_reference() {
         }
     }
 
-    let upload = |bytes: &[u8], name| {
-        let mut a = d
-            .gpu_malloc::<u8>(MemoryKind::Upload, bytes.len() as u64, name)
-            .unwrap();
-        a.as_mut_slice().unwrap().copy_from_slice(bytes);
-        a
-    };
     let levels = mips
         .each_ref()
         .map(|m| upload(bytemuck::cast_slice(m), "texels"));
@@ -13179,13 +13507,6 @@ fn material_tile_sets_read_each_square_like_a_cpu_reference() {
         ));
         textures.push((texture, desc));
     }
-    let upload = |bytes: &[u8], name| {
-        let mut a = d
-            .gpu_malloc::<u8>(MemoryKind::Upload, bytes.len() as u64, name)
-            .unwrap();
-        a.as_mut_slice().unwrap().copy_from_slice(bytes);
-        a
-    };
     let texture_id = |t: usize| AssetId::from_name(&t.to_string());
     let cells: Vec<_> = tiles
         .iter()
@@ -14846,13 +15167,6 @@ fn surface_params_under(
     list_extra: impl FnOnce(&mut orr_gpu::CommandList<'_>),
     vertex_color: [f32; 4],
 ) -> Vec<surface_params::Params> {
-    let upload = |bytes: &[u8], name| {
-        let mut a = d
-            .gpu_malloc::<u8>(MemoryKind::Upload, bytes.len() as u64, name)
-            .unwrap();
-        a.as_mut_slice().unwrap().copy_from_slice(bytes);
-        a
-    };
     let materials = upload(bytemuck::cast_slice(records), "materials");
     let decals = upload(
         bytemuck::cast_slice(&[decal.unwrap_or_else(bytemuck::Zeroable::zeroed)]),
@@ -15206,13 +15520,6 @@ fn triangle_geometry_interpolates_colors_and_keeps_a_mirror_at_any_size() {
     use orr_pack::material::slot;
     let _guard = serial();
     let d = device();
-    let upload = |bytes: &[u8], name| {
-        let mut a = d
-            .gpu_malloc::<u8>(MemoryKind::Upload, bytes.len() as u64, name)
-            .unwrap();
-        a.as_mut_slice().unwrap().copy_from_slice(bytes);
-        a
-    };
     let two_sided = Material {
         double_sided: 1,
         ..Material::default()
@@ -15280,7 +15587,7 @@ fn triangle_geometry_interpolates_colors_and_keeps_a_mirror_at_any_size() {
         (1.0, 1.0, -1.0, 7),
     ] {
         let out = d
-            .gpu_malloc::<[f32; 4]>(MemoryKind::Readback, 6, "out")
+            .gpu_malloc::<[f32; 4]>(MemoryKind::Readback, 8, "out")
             .unwrap();
         let root = upload(
             bytemuck::bytes_of(&triangle_at::Root {
@@ -15291,6 +15598,8 @@ fn triangle_geometry_interpolates_colors_and_keeps_a_mirror_at_any_size() {
                 color1: corners[1],
                 color2: corners[2],
                 point: [0.25, 0.5, size, edge],
+                shows: !0,
+                ..bytemuck::Zeroable::zeroed()
             }),
             "root",
         );
@@ -15298,9 +15607,9 @@ fn triangle_geometry_interpolates_colors_and_keeps_a_mirror_at_any_size() {
         list.dispatch(&p, root.gpu().cast::<triangle_at::Root>(), [1, 1, 1]);
         list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
         wait(render.submit(vec![list], &[]).unwrap());
-        let [color, geometric, normal, material, tangent, coat] = out.as_slice().unwrap()[..]
+        let [color, geometric, normal, material, tangent, coat, ..] = out.as_slice().unwrap()[..]
         else {
-            panic!("six rows");
+            panic!("eight rows");
         };
         assert_eq!(color, [0.25, 0.25, 0.5, 0.6875], "{size}");
         let dielectric = matches!(first, 2 | 4 | 7);
@@ -15442,13 +15751,6 @@ fn a_coat_frame_follows_a_uv_set_of_its_own() {
     use orr_pack::material::slot;
     let _guard = serial();
     let d = device();
-    let upload = |bytes: &[u8], name| {
-        let mut a = d
-            .gpu_malloc::<u8>(MemoryKind::Upload, bytes.len() as u64, name)
-            .unwrap();
-        a.as_mut_slice().unwrap().copy_from_slice(bytes);
-        a
-    };
     let p = pipeline(&triangle_at::MODULE, "main");
     let render = d.queue(QueueKind::Render).unwrap();
     for (frame, coat_frame, base, coat) in [
@@ -15476,7 +15778,7 @@ fn a_coat_frame_follows_a_uv_set_of_its_own() {
             "scene",
         );
         let out = d
-            .gpu_malloc::<[f32; 4]>(MemoryKind::Readback, 6, "out")
+            .gpu_malloc::<[f32; 4]>(MemoryKind::Readback, 8, "out")
             .unwrap();
         let root = upload(
             bytemuck::bytes_of(&triangle_at::Root {
@@ -15487,6 +15789,8 @@ fn a_coat_frame_follows_a_uv_set_of_its_own() {
                 color1: [1.0; 4],
                 color2: [1.0; 4],
                 point: [0.25, 0.5, 1.0, 1.0],
+                shows: !0,
+                ..bytemuck::Zeroable::zeroed()
             }),
             "root",
         );
@@ -15501,6 +15805,90 @@ fn a_coat_frame_follows_a_uv_set_of_its_own() {
         assert!(along(rows[4], base), "{:?}", rows[4]);
         assert!(along(rows[5], coat), "{:?}", rows[5]);
     }
+    assert_clean();
+}
+
+/// A hit that shows another material (`SurfaceInput.show`) has the frames it would have on that
+/// material itself, whichever uv sets the two and the mesh's tangents follow.
+#[test]
+fn a_hit_shows_a_material_in_the_frames_it_would_have_itself() {
+    use orr_pack::material::slot;
+    let _guard = serial();
+    let d = device();
+    let sets = [
+        Material::FRAME_UV0,
+        Material::FRAME_UV1,
+        Material::FRAME_OTHER,
+    ];
+    let records: Vec<MaterialGpu> = sets
+        .iter()
+        .flat_map(|&base| sets.map(|coat| (base, coat)))
+        .map(|(frame_uv, coat_frame_uv)| {
+            let m = Material {
+                frame_uv,
+                coat_frame_uv,
+                ..Material::default()
+            };
+            let mut m = MaterialGpu::new(&m, &[BoundTexture::NONE; slot::COUNT]);
+            m.flags |= orr_scene::material_flags::PICKS;
+            m
+        })
+        .collect();
+    let count = records.len() as u32;
+    let materials = upload(bytemuck::cast_slice(&records), "materials");
+    let scene = upload(
+        bytemuck::bytes_of(&SceneRoot {
+            materials: materials.gpu().cast(),
+            ..bytemuck::Zeroable::zeroed()
+        }),
+        "scene",
+    );
+    // By the mesh's tangents, the ray's side, the hit's own material and the one it shows.
+    let cases: Vec<(u32, f32, u32, u32)> = (0..4)
+        .flat_map(|tangents| [-1.0, 1.0].map(|toward| (tangents, toward)))
+        .flat_map(|(t, d)| (0..count * count).map(move |k| (t, d, k / count, k % count)))
+        .collect();
+    const ROWS: usize = 8;
+    let out = d
+        .gpu_malloc::<[f32; 4]>(MemoryKind::Readback, (ROWS * cases.len()) as u64, "out")
+        .unwrap();
+    let roots: Vec<_> = cases
+        .iter()
+        .enumerate()
+        .map(|(k, &(tangents, toward, own, shows))| triangle_at::Root {
+            scene: scene.gpu().cast(),
+            view: [0.0, 0.0, toward, own as f32],
+            out: out.gpu().offset((ROWS * k) as u64),
+            point: [0.25, 0.5, 1.0, 1.0],
+            tangents,
+            shows,
+            ..bytemuck::Zeroable::zeroed()
+        })
+        .collect();
+    let roots = upload(bytemuck::cast_slice(&roots), "roots");
+    let p = pipeline(&triangle_at::MODULE, "main");
+    let render = d.queue(QueueKind::Render).unwrap();
+    let mut list = render.command_list().unwrap();
+    for k in 0..cases.len() {
+        let root = roots.gpu().cast::<triangle_at::Root>().offset(k as u64);
+        list.dispatch(&p, root, [1, 1, 1]);
+    }
+    list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
+    wait(render.submit(vec![list], &[]).unwrap());
+    let rows = out.as_slice().unwrap();
+    let frames = |k: usize| &rows[ROWS * k + 4..ROWS * (k + 1)];
+    for (k, &(.., own, shows)) in cases.iter().enumerate() {
+        let itself = k + (count * shows) as usize - (count * own) as usize;
+        assert_eq!(frames(k), frames(itself), "{:?}", cases[k]);
+    }
+    // The mesh's tangents, uv set 0 and uv set 1 give three frames.
+    let distinct = |a: u32, b: u32| {
+        let at = |own: u32| frames((3 * 2 * count * count + own * count + own) as usize)[0];
+        assert_ne!(at(a), at(b), "{a} {b}");
+    };
+    distinct(0, 3);
+    distinct(3, 6);
+    distinct(6, 0);
     assert_clean();
 }
 

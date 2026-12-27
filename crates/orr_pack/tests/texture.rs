@@ -116,27 +116,22 @@ fn octahedral_map_is_equal_area_and_invertible() {
         let a = DVec3::from(a);
         0.5 * (DVec3::from(b) - a).cross(DVec3::from(c) - a).length()
     };
-    let mut areas = Vec::new();
-    for y in 0..n {
-        for x in 0..n {
-            let mut a = 0.0f64;
-            let at = |i: u32, j: u32| {
-                d(
-                    (f64::from(x) + f64::from(i) / f64::from(sub)) / f64::from(n),
-                    (f64::from(y) + f64::from(j) / f64::from(sub)) / f64::from(n),
-                )
-            };
-            for j in 0..sub {
-                for i in 0..sub {
-                    let (p00, p10, p01, p11) =
-                        (at(i, j), at(i + 1, j), at(i, j + 1), at(i + 1, j + 1));
-                    a += tri(p00, p10, p11) + tri(p00, p11, p01);
-                }
-            }
-            areas.push(a);
+    let side = n * sub;
+    let corners = |y: usize| -> Vec<[f64; 3]> {
+        let at = |i: usize| i as f64 / side as f64;
+        (0..=side).map(|x| d(at(x), at(y))).collect()
+    };
+    let mut areas = vec![0.0f64; n * n];
+    let mut top = corners(0);
+    for y in 0..side {
+        let bottom = corners(y + 1);
+        for x in 0..side {
+            let (p00, p10, p01, p11) = (top[x], top[x + 1], bottom[x], bottom[x + 1]);
+            areas[y / sub * n + x / sub] += tri(p00, p10, p11) + tri(p00, p11, p01);
         }
+        top = bottom;
     }
-    let want = 4.0 * std::f64::consts::PI / f64::from(n * n);
+    let want = 4.0 * std::f64::consts::PI / (n * n) as f64;
     for (i, a) in areas.iter().enumerate() {
         assert!(
             (a / want - 1.0).abs() < 0.02,

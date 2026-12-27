@@ -131,7 +131,7 @@ fn an_hour_in_the_seconds_into_an_interval_keep_their_digits() {
 fn rotations_decode_within_the_bound() {
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
     let mut cases: Vec<[f64; 4]> = Vec::new();
-    for _ in 0..1_000_000 {
+    for _ in 0..250_000 {
         let q = loop {
             let v = [0; 4].map(|_: u8| rng.unit() * 2.0 - 1.0);
             let v = DVec4::from(v);

@@ -44,19 +44,18 @@ use crate::shaders::{
         HOT_DEPTH_MASK, INTERIOR_POINT_WORDS, MANIFOLD_BASE_WORDS,
     },
     path::{
-        CACHE_SPARSE, CACHE_SPARSE_UP, CACHE_TERMINATE, LIGHT_ENVIRONMENT_BY_RAYS,
-        LIGHT_FEEDBACK_COUNT, LIGHT_FULL_PATHS, LIGHT_REPLAYS, LIGHT_TRACED_PRIMARY,
-        LIGHT_WALKS_APART,
+        CACHE_SPARSE, CACHE_TERMINATE, LIGHT_ENVIRONMENT_BY_RAYS, LIGHT_FEEDBACK_COUNT,
+        LIGHT_FULL_PATHS, LIGHT_REPLAYS, LIGHT_WALKS_APART, SSS_FIRST_ONLY, SSS_PRIMARY_ONLY,
     },
     restir::{RESTIR_DROPS_BLOCKED, RESTIR_HISTORY, RESTIR_MAX_NEIGHBORS},
 };
 use crate::specialize::{
-    MAY_ALL, MAY_BACKGROUND, MAY_CACHE, MAY_CAUSTICS, MAY_COAT, MAY_COVERAGE, MAY_DEBUG,
-    MAY_DIRECTIONAL, MAY_DISPERSION, MAY_EMISSIVE, MAY_FILM, MAY_FIRST_LIGHTS, MAY_FROST,
-    MAY_FROXELS, MAY_FUZZ, MAY_INTERIORS, MAY_LAYERS, MAY_LOCAL, MAY_LOCAL_LIGHTS, MAY_MEDIUM,
-    MAY_PARTICLES, MAY_PHOTON, MAY_PROXIES, MAY_REFERENCE, MAY_SCATTERING, MAY_SMOKE,
-    MAY_SPARSE_PATHS, MAY_STAGES, MAY_SUBSURFACE, MAY_TRACED, MAY_UPDATE, MAY_VIEW, MAY_WALK,
-    may_manifolds, scene_bit, scene_words, splits_bounce,
+    MAY_ALL, MAY_ANISOTROPY, MAY_BACKGROUND, MAY_CACHE, MAY_CAUSTICS, MAY_COAT, MAY_COVERAGE,
+    MAY_DEBUG, MAY_DIRECTIONAL, MAY_DISPERSION, MAY_EMISSIVE, MAY_FILM, MAY_FIRST_LIGHTS,
+    MAY_FROST, MAY_FROXELS, MAY_FUZZ, MAY_INTERIORS, MAY_LAYERS, MAY_LOCAL, MAY_LOCAL_LIGHTS,
+    MAY_MEDIUM, MAY_PARTICLES, MAY_PHOTON, MAY_PROXIES, MAY_REFERENCE, MAY_SCATTERING, MAY_SMOKE,
+    MAY_SPARSE_PATHS, MAY_STAGES, MAY_SUBSURFACE, MAY_UPDATE, MAY_VIEW, MAY_WALK, may_manifolds,
+    scene_bit, scene_words, splits_bounce,
 };
 use crate::subsurface::{SubsurfaceDepth, SubsurfaceTable};
 use crate::support::{Masked, MaskedFrame, MaskedSupport, Runs};
@@ -103,14 +102,15 @@ pub struct ViewLighting {
     /// Real time only: one pixel of each 4 x 4 block, or 2 x 2 in a scene where light may reach a
     /// path through the surfaces of solid glass, in an order drawn anew once each has had its turn,
     /// runs its full path each frame, and every other pixel's path ends where its first bounce ray
-    /// meets an opaque surface whose world cache cell, or one of the two cells above it, holds
-    /// light, taking that light without shading the surface. That surface's own texture, normal map
-    /// and glossy light then show only as the cell's mean. A path goes on as before past a surface
-    /// that emits, is unlit, may scatter light under it (subsurface) or is a foliage card, in an
-    /// interior, and where none of those cells holds light yet, which it then adds to them unless
-    /// light may reach it through the surfaces of solid glass. A glossy reflection narrower than
-    /// the cell goes on too, more often the smoother the surface it left and the nearer what it
-    /// meets: always from a mirror, and from roughness 0.5 up only within the cell's diagonal.
+    /// meets an opaque surface whose world cache cell, or one of the two cells above it, holds 8
+    /// samples of light, taking that light without shading the surface. That surface's own texture,
+    /// normal map and glossy light then show only as the cell's mean. A path goes on as before past
+    /// a surface that emits, is unlit, may scatter light under it (subsurface) or is a foliage
+    /// card, in an interior, and where none of those cells holds as many yet, to which it then adds
+    /// its light unless light may reach it through the surfaces of solid glass. A glossy reflection
+    /// narrower than the cell goes on too, more often the smoother the surface it left and the
+    /// nearer what it meets: always from a mirror, and from roughness 0.5 up only within three of
+    /// the cell's edges.
     ///
     /// The full paths fill the cache in place of the update paths: each adds the light it gathers
     /// to the cells of its first four opaque surfaces and the two cells above each, and ends in
@@ -136,8 +136,7 @@ pub struct ViewLighting {
     /// What the view's radiance target shows.
     pub debug_view: LightingDebugView,
     /// Accumulation reference instead of the real-time path. Its view's radiance target is at
-    /// [`LightingView::radiance_format`]`(true)`. Its paths trace its camera rays themselves, so
-    /// it takes no [`Self::traced_primary`].
+    /// [`LightingView::radiance_format`]`(true)`. Its paths trace camera rays of their own.
     pub reference: Option<ReferenceSettings>,
     /// The sample set the view's draws come from: renders that differ only in their seed show
     /// independent noise of the same image, but for the scene's light tiles and other draws its
@@ -156,13 +155,9 @@ pub struct ViewLighting {
     /// each froxel kernel ("froxel trace" and so on) and each light reuse kernel ("light reuse
     /// initial" and so on) record in a pass of their own, so pass timings tell them apart.
     pub stage_passes: bool,
-    /// The paths trace the view's camera rays, and their hits, the paths' first vertices, write
-    /// the view's G-buffer: the pass's raster state is of a view no raster drew
-    /// ([`orr_scene::Frame::traced_view`]). The motion they write is the camera's
-    /// alone, and the hits see the scene's ray tracing geometry and not its drawn entries. The
-    /// local light samplers run before the paths, so they take the surfaces the last frame's
-    /// camera rays met, as far as the camera's motion finds them again, and bound no normals.
-    /// The reference traces its own camera rays and does not take it.
+    /// The view sees by its camera rays ([`orr_scene::Frame::traced_view`]), which find the
+    /// surfaces its paths start on in the scene's ray tracing geometry; else by a raster of the
+    /// scene ([`orr_scene::Frame::raster_view_with`]).
     pub traced_primary: bool,
     /// Reuse of light samples at the paths' first vertices across pixels and frames; `None`
     /// draws each vertex's [`Self::primary_di_candidates`] afresh. Real-time paths that start
@@ -236,17 +231,12 @@ impl ViewLighting {
             .is_some_and(|l| l.aperture_radius > 0.0)
     }
 
-    /// An error where the reference also asks for [`Self::traced_primary`], or its lens's focus
-    /// distance is not finite and above 0 or its aperture radius not finite and at least 0.
+    /// An error where the reference's lens's focus distance is not finite and above 0 or its
+    /// aperture radius not finite and at least 0.
     pub fn check_reference(&self) -> Result<(), Error> {
         let Some(reference) = self.reference else {
             return Ok(());
         };
-        if self.traced_primary {
-            return Err(Error::Settings(
-                "the reference traces its own camera rays and takes no traced_primary",
-            ));
-        }
         if reference.lens.is_some_and(|l| {
             !l.focus_distance.is_finite()
                 || l.focus_distance <= 0.0
@@ -271,7 +261,7 @@ impl Default for ViewLighting {
             dielectric_depth: 16,
             dispersion: true,
             sss_max_steps: 64,
-            sss_depth: SubsurfaceDepth::FirstEvent,
+            sss_depth: SubsurfaceDepth::Every,
             pixel_fraction: 1.0,
             sparse_paths: false,
             camera_medium: None,
@@ -282,7 +272,7 @@ impl Default for ViewLighting {
             seed: 0,
             specialize: true,
             stage_passes: false,
-            traced_primary: false,
+            traced_primary: true,
             light_reuse: None,
         }
     }
@@ -365,8 +355,8 @@ pub enum TracedKind {
     Normal,
     /// Red where the traced hit lies nearer than the drawn surface by more than the first
     /// vertex's ray origin offset, green where it lies farther, magenta where the ray leaves
-    /// where the raster drew, cyan where it hits where the raster drew nothing; dark gray where
-    /// they agree.
+    /// where the G-buffer has a surface, cyan where it hits where the G-buffer has none; dark gray
+    /// where they agree.
     Disagreement,
     /// The drawn first vertex's ray toward the scene's first directional light, from the origin
     /// the paths give it, against opaque and alpha-tested geometry: white by the cosine where it
@@ -470,9 +460,6 @@ const LOCAL_TILE: u32 = 16;
 const ROULETTE_DEPTH: u32 = 1;
 const REFERENCE_ROULETTE_DEPTH: u32 = 64;
 
-/// The `cache_flags` of sparse paths, which roots that run none of them drop.
-const CACHE_SPARSE_ALL: u32 = CACHE_SPARSE | CACHE_SPARSE_UP;
-
 /// The layer vertices a reference path takes at least: a ray through a solid can take many.
 const REFERENCE_DIELECTRIC_DEPTH: u32 = 64;
 
@@ -530,9 +517,6 @@ fn photon_offset(index: u32, seed: u32) -> [f32; 3] {
         (h >> 8) as f32 / (1u32 << 24) as f32
     })
 }
-
-/// `path`'s `SSS_PRIMARY_ONLY`.
-const SSS_PRIMARY_ONLY: u32 = 1;
 
 /// `MATERIAL_NONE`.
 pub(crate) const NO_MATERIAL: u32 = u32::MAX;
@@ -680,9 +664,11 @@ pub struct ExtraGuides {
 }
 
 /// What the passes after ray reconstruction and the consumer read.
-const TO_FRAME_END: Span = Span::new(ViewStep::Lighting, ViewStep::After);
+const RADIANCE_TO_FRAME_END: Span = Span::new(ViewStep::Lighting, ViewStep::After);
+const GUIDE_TO_FRAME_END: Span = Span::new(ViewStep::Guides, ViewStep::After);
 /// What only ray reconstruction reads.
-const TO_RECONSTRUCTION: Span = Span::new(ViewStep::Lighting, ViewStep::Rr);
+const RADIANCE_TO_RECONSTRUCTION: Span = Span::new(ViewStep::Lighting, ViewStep::Rr);
+const GUIDE_TO_RECONSTRUCTION: Span = Span::new(ViewStep::Guides, ViewStep::Rr);
 
 /// The view's targets in its arena, taken at one layout.
 struct Targets {
@@ -828,13 +814,13 @@ impl LightingView {
         extra: ExtraGuides,
     ) -> Vec<ArenaRequest> {
         let (radiance, surface) = if reconstructed {
-            (TO_RECONSTRUCTION, TO_FRAME_END)
+            (RADIANCE_TO_RECONSTRUCTION, GUIDE_TO_FRAME_END)
         } else {
-            (TO_FRAME_END, TO_RECONSTRUCTION)
+            (RADIANCE_TO_FRAME_END, GUIDE_TO_RECONSTRUCTION)
         };
         let usage = TextureUsage::SAMPLED | TextureUsage::STORAGE;
         let d2 = |format| TextureDesc::d2(format, extent[0], extent[1], usage);
-        let guide = |name, format| ArenaRequest::texture(name, d2(format), TO_RECONSTRUCTION);
+        let guide = |name, format| ArenaRequest::texture(name, d2(format), GUIDE_TO_RECONSTRUCTION);
         let mut requests = vec![
             ArenaRequest::texture(RADIANCE, d2(Self::radiance_format(reference)), radiance),
             guide(DIFFUSE_ALBEDO, Format::Rgba16Float),
@@ -1635,7 +1621,6 @@ fn update_root(root: &PathRoot, block: u32) -> PathRoot {
         dof_background: StorageImageIndex::NONE,
         dielectric_flags: root.dielectric_flags & DIELECTRIC_DISPERSION,
         pixel_fraction: 1.0,
-        // Under sparse paths they keep CACHE_SPARSE_UP: they fill the cells above theirs too.
         cache_flags: root.cache_flags & !CACHE_SPARSE,
         ..*root
     }
@@ -1651,6 +1636,7 @@ fn scene_may(features: SceneFeatures) -> u128 {
         | bit(features.contains(SceneFeatures::FUZZ), MAY_FUZZ)
         | bit(features.contains(SceneFeatures::THIN_FILM), MAY_FILM)
         | bit(features.contains(SceneFeatures::SUBSURFACE), MAY_SUBSURFACE)
+        | bit(features.contains(SceneFeatures::ANISOTROPY), MAY_ANISOTROPY)
         | bit(features.contains(SceneFeatures::LAYERS), MAY_LAYERS)
         | bit(features.contains(SceneFeatures::COVERAGE), MAY_COVERAGE)
         | bit(features.contains(SceneFeatures::PARTICLES), MAY_PARTICLES)
@@ -1683,7 +1669,6 @@ fn root_may(root: &PathRoot) -> u128 {
         | bit(flag(DIELECTRIC_FROST), MAY_FROST)
         | bit(root.local != GpuPtr::NULL, MAY_LOCAL)
         | bit(root.first_lights != GpuPtr::NULL, MAY_FIRST_LIGHTS)
-        | bit(root.light_flags & LIGHT_TRACED_PRIMARY != 0, MAY_TRACED)
         | bit(root.froxels != GpuPtr::NULL, MAY_FROXELS)
         | bit(root.cache_flags & CACHE_TERMINATE != 0, MAY_CACHE)
         | bit(root.cache_flags & CACHE_SPARSE != 0, MAY_SPARSE_PATHS)
@@ -1771,6 +1756,7 @@ fn support_may(
         | MAY_FUZZ
         | MAY_FILM
         | MAY_SUBSURFACE
+        | MAY_ANISOTROPY
         | MAY_LAYERS
         | MAY_COVERAGE
         | MAY_PARTICLES
@@ -1825,6 +1811,7 @@ fn support_runs(
         layer_guides: features.contains(SceneFeatures::LAYERS)
             || lighting.camera_medium.is_some()
             || reference && features.contains(SceneFeatures::INTERIORS),
+        froxel_smoke: readers.fogged && features.contains(SceneFeatures::SMOKE),
         froxel_light: readers.lit,
         media_apply: readers.fogged && shows_media(lighting),
         companions: disperses(features, lighting) && !reference,
@@ -1837,7 +1824,7 @@ fn support_runs(
 fn reuses_lights(lighting: &ViewLighting) -> Option<LightReuse> {
     lighting
         .light_reuse
-        .filter(|_| lighting.reference.is_none() && !lighting.traced_primary)
+        .filter(|_| lighting.reference.is_none())
 }
 
 /// Asks for the masked support kernels a view's frame with `needs` runs under `lighting`, and
@@ -1885,7 +1872,6 @@ fn predict(
         | bit(reference, MAY_REFERENCE)
         | bit(needs.frosted_glass, MAY_FROST)
         | bit(local_share(lighting) > 0.0, MAY_LOCAL)
-        | bit(lighting.traced_primary, MAY_TRACED)
         | bit(!reference, MAY_CACHE);
     // Sparse paths' update paths add the premultiplied light their view's read. The scene pass
     // between a view's asking for its pipelines and its paths makes the cache that keeps it, so
@@ -2620,10 +2606,6 @@ impl LightingKernels {
                     seed: pass.seed,
                     fed_lights: view.feedback[1 - written].tables.lights,
                     fed_entries: view.feedback[1 - written].tables.entries,
-                    traced: u32::from(lighting.traced_primary),
-                    _pad0: 0,
-                    _pad1: 0,
-                    _pad2: 0,
                 },
             );
             let [w, h] = view.local_tiles;
@@ -2738,13 +2720,7 @@ impl LightingKernels {
         let path_root = PathRoot {
             scene: pass.scene,
             view: pass.view,
-            // A view whose paths trace its camera rays hands them the G-buffer inside its
-            // raster state, which the state begins with.
-            gbuffer: if lighting.traced_primary {
-                pass.raster.cast()
-            } else {
-                pass.gbuffer
-            },
+            gbuffer: pass.gbuffer,
             set: scene.light_set(),
             cache: scene.world_cache(pass.frame),
             local: if local {
@@ -2766,7 +2742,7 @@ impl LightingKernels {
             cache_flags: if reference {
                 0
             } else if sparse_paths {
-                CACHE_TERMINATE | CACHE_SPARSE | CACHE_SPARSE_UP
+                CACHE_TERMINATE | CACHE_SPARSE
             } else {
                 CACHE_TERMINATE
             },
@@ -2774,11 +2750,6 @@ impl LightingKernels {
             feedback: view.feedback[written].target.store,
             local_columns: view.local_tiles[0],
             light_flags: if reference { 0 } else { LIGHT_FEEDBACK_COUNT }
-                | if lighting.traced_primary {
-                    LIGHT_TRACED_PRIMARY
-                } else {
-                    0
-                }
                 | if reference
                     && pass
                         .scene_features
@@ -2800,7 +2771,8 @@ impl LightingKernels {
             },
             subsurface_table: self.support.subsurface_table.gpu(),
             sss_flags: match lighting.sss_depth {
-                SubsurfaceDepth::FirstEvent => 0,
+                SubsurfaceDepth::Every => 0,
+                SubsurfaceDepth::FirstEvent => SSS_FIRST_ONLY,
                 SubsurfaceDepth::PrimaryOnly => SSS_PRIMARY_ONLY,
             },
             pixel_fraction,
@@ -2997,8 +2969,8 @@ impl LightingKernels {
         view.launched
             .view(&view.device, view.extent, view_parts, view_sparse)?;
         let replays = view.launched.clear_replays(list);
-        // The full paths' launch, whose paths run the longest, runs beside the others': all that
-        // orders work before a launch comes before both.
+        // Nothing orders the launches of one source's paths after another's, so they may run side by
+        // side: all that orders work before a launch comes before both.
         let mut splits = Vec::new();
         for (memory, l) in view.launched.of_view().zip(&launches) {
             paths.table(list, hits, &l.set)?;
@@ -3022,10 +2994,6 @@ impl LightingKernels {
             list.begin_pass("update paths", false);
         }
         if update > 0 {
-            // Update paths start on the G-buffer, which the view paths' camera rays wrote.
-            if lighting.traced_primary {
-                list.barrier(Stages::RAY, Stages::RAY, Hazards::empty());
-            }
             // Neither path_disperses nor path_layer_view can hold for an update source.
             let update_parts = SlotParts {
                 spectral: false,
@@ -3105,7 +3073,7 @@ impl LightingKernels {
                 mode: 0,
                 first_lights: GpuPtr::NULL,
                 pixel_fraction: 1.0,
-                cache_flags: root.cache_flags & !CACHE_SPARSE_ALL,
+                cache_flags: root.cache_flags & !CACHE_SPARSE,
                 ..root
             };
             let memory = if apart {
@@ -3288,7 +3256,7 @@ impl LightingKernels {
     ) -> Result<(), Error> {
         // The layer guides run none of the view's sparse paths.
         let path = &PathRoot {
-            cache_flags: path.cache_flags & !CACHE_SPARSE_ALL,
+            cache_flags: path.cache_flags & !CACHE_SPARSE,
             ..*path
         };
         let masked = self.masked_frame(pass, lighting);

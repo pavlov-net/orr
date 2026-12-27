@@ -492,6 +492,7 @@ mod depth_of_field {
             });
             let mut c: ViewConstants = bytemuck::Zeroable::zeroed();
             c.exposure = exposure.gpu();
+            c.exposure_next = 1;
             c.clip_from_view[0][0] = 1.0 / TAN_X;
             c.clip_from_view[1][1] = -1.0 / tan_y();
             c.clip_from_view[3][2] = -1.0;
@@ -2199,6 +2200,8 @@ mod lens_distortion {
             let mut c: ViewConstants = bytemuck::Zeroable::zeroed();
             c.exposure = self.exposure.gpu();
             c.exposure_slot = (self.frame % 2) as u32;
+            c.exposure_newest = c.exposure_slot;
+            c.exposure_next = c.exposure_slot ^ 1;
             c.extent = OUT;
             c.delta_time = 1.0 / 60.0;
             self.constants.as_mut_slice().unwrap()[0] = c;
@@ -2227,6 +2230,7 @@ mod lens_distortion {
                         sky: self.sky.gpu(),
                         frame: self.frame,
                         completed: self.frame - 1,
+                        delayed: false,
                         output: &output,
                     },
                 )

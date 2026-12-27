@@ -14,6 +14,7 @@
 //! entry's points build a BLAS of a box each, which rays test as spheres.
 
 use std::assert_matches;
+use std::sync::Arc;
 
 use orr_gpu::rtas::consts::{GEOMETRY_NO_DUPLICATE_ANY_HIT, GEOMETRY_OPAQUE};
 use orr_gpu::{
@@ -26,14 +27,17 @@ use orr_gpu::{
 use crate::groom::ModelGroom;
 use crate::material::MaterialId;
 use crate::memory::{SlotFrames, UploadWindow};
+use crate::order::{self, Sort, SortKernels};
 use crate::pipelines::{PipelineId, Pipelines};
 use crate::raster::dispatch_grid;
 use crate::scene::{InstanceFlags, ModelId, TransformGroupId};
 use crate::shaders::groom_strands::GroomRoot;
+use crate::shaders::order::SORT_GRIDS;
 use crate::shaders::producer::{STRANDS_NONE, STRANDS_SWEPT, STRANDS_TUBES};
 use crate::shaders::producer_build::{self, BuildRoot, ProducerBuildGpu};
 use crate::shaders::producer_figures::{self, FiguresRoot, ProducerFigures};
-use crate::shaders::types::{GeneratedClusterGpu, SubdCopyGpu, TessGpu};
+use crate::shaders::types::{GeneratedClusterGpu, ProducerStateGpu, SubdCopyGpu, TessGpu};
+use crate::splats::SplatField;
 use crate::subd::{CageShape, ModelCage};
 use crate::tessellate::{EntryTess, Layout, PATTERNS, Patterns, TessellationStats};
 use crate::{ProducerBatch, ProducerClusterGpu, ProducerGpu, Result, SceneRoot, TopologyGpu};
@@ -45,10 +49,12 @@ const BUILD_TEMPLATES: u64 = 0;
 const BUILD_INSTANTIATED: u64 = 1;
 const BUILD_DIRECT: u64 = 2;
 const BUILD_BLAS: u64 = 3;
+const BUILD_CLAS: u64 = 4;
 const BUILD_TUBE_CLUSTERS: u64 = 5;
 const BUILD_TUBE_VERTICES: u64 = 6;
 const BUILD_GRID: u64 = 8;
-const BUILD_COUNTS: u64 = 12;
+const BUILD_SORT: u64 = 11;
+const BUILD_COUNTS: u64 = BUILD_SORT + SORT_GRIDS as u64;
 /// Template positions: one per topology vertex at most.
 const CURVE: usize = 256;
 /// `producer.slang` `TUBE_*`: sides per tube, segments per tube cluster, vertices per
@@ -86,10 +92,10 @@ pub enum ProducerUpdate {
 /// How an entry's clusters take part in visibility.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Opacity {
-    /// Rastered and traced as opaque.
+    /// Drawn and traced as opaque.
     #[default]
     Opaque,
-    /// Rastered and traced with each material's alpha test, or its linked surface's
+    /// Drawn and traced with each material's alpha test, or its linked surface's
     /// coverage.
     AlphaTested,
     /// Traced by dielectric rays only.
@@ -105,7 +111,8 @@ pub enum Opacity {
     /// the Henyey-Greenstein parameter of that scattering and its emission, so smoke there looks
     /// soft, at the froxels' resolution, and a hook's blended particles behind it are fogged by
     /// it. Past `near_range` each pixel takes the triangles on its ray as one layer at their mean
-    /// distance, lit at that point; a hook's particles there draw over it.
+    /// distance, lit at that point; a hook's particles there draw over it. Where a linked surface
+    /// picks another material (`ISurface.pick`), all but the opacity is that one's.
     Smoke,
     /// Each cluster takes the class of its material, an alpha test where the material has one.
     /// Subdivision copies take this, from whatever materials they bind; other entries name theirs.
@@ -215,9 +222,11 @@ pub struct ProducerDesc<'a> {
     /// [`max_patch_vertices`](ProducerDesc::max_patch_vertices) vertices, and orr's
     /// tessellator dices their triangles once per frame into the clusters raster and ray
     /// tracing draw: [`max_clusters`](ProducerDesc::max_clusters) and
-    /// [`max_vertices`](ProducerDesc::max_vertices) bound those. A patch cluster's triangles
-    /// whose edges all take a few segments dice whole, as many as fit, into one cluster of their
-    /// own, built directly, so rays keep room for one such cluster per patch cluster. Patch topologies index
+    /// [`max_vertices`](ProducerDesc::max_vertices) bound those, each with at most
+    /// [`tessellation::MAX_VERTICES`](crate::tessellation::MAX_VERTICES) vertices, but for one kind:
+    /// a patch cluster's triangles whose edges all take a few segments dice whole, as many as fit,
+    /// into one cluster of their own, built directly, so rays keep room for one such cluster per
+    /// patch cluster. Patch topologies index
     /// the patch batch; they build no templates. Patch triangles that share an edge, in one
     /// cluster or two, give its end points the same position bits, and the same `previous`
     /// bits where the batch keeps them: each edge's factor reads both, and ends that differ
@@ -235,6 +244,10 @@ pub struct ProducerDesc<'a> {
     /// entry's materials displace as [`MaterialWriter::update`](crate::MaterialWriter::update)
     /// changes them.
     pub displacement_reach: f32,
+    /// A tessellated entry keeps four words for each vertex the tessellator makes, which its linked
+    /// displacement leaves there (`DisplacedPoint.words`) for its linked surface to read at hits
+    /// (`displaced_words`), so that a hit need not work out again what the vertices know.
+    pub displaced_words: bool,
     /// How the entry's clusters take part in visibility.
     pub opacity: Opacity,
     /// Indexed by each cluster's material, a u16; at most [`MAX_SECTIONS`].
@@ -265,15 +278,18 @@ pub struct ProducerDesc<'a> {
     /// A tessellated entry's batch keeps a [`GeneratedClusterGpu`] per generated cluster: the
     /// subpatch the tessellator diced into it, for the CPU to read back. No kernel reads it.
     pub generated_records: bool,
-    /// Without [`RAY`](InstanceFlags::RAY) the entry builds no acceleration structures.
+    /// An entry no ray meets builds no acceleration structures: one without
+    /// [`RAY`](InstanceFlags::RAY) that the camera does not see either, or is drawn, or is a
+    /// particle, smoke, dielectric or presence entry.
     pub flags: InstanceFlags,
     /// The linked `IDrawn` id of a drawn entry; 0 for none. A drawn entry's opaque raster is not
     /// its clusters: the consumer's task and mesh stages draw it from each view's opaque hook
-    /// (`drawn_raster.slang`), and the material resolve derives every visible triangle again
-    /// through the linked type, so nothing is stored per triangle. Rays trace the clusters its
-    /// kernel emits, which may be none and need not be the triangles it draws. It is
-    /// [`Opaque`](Opacity::Opaque) or [`AlphaTested`](Opacity::AlphaTested), which is how its
-    /// clusters trace, neither strands nor tessellated, and has no vertex color stream.
+    /// (`drawn_raster.slang`), over what the view's camera rays hit where it traces them, and the
+    /// material resolve derives every visible triangle again through the linked type, so nothing
+    /// is stored per triangle. All other rays trace the clusters its kernel emits, which may be
+    /// none and need not be the triangles it draws. It is [`Opaque`](Opacity::Opaque) or
+    /// [`AlphaTested`](Opacity::AlphaTested), which is how its clusters trace, neither strands nor
+    /// tessellated, and has no vertex color stream.
     pub drawn: u8,
     /// Read by linked surfaces and hit shading through `SurfaceInput`, never by orr.
     pub user_tag: u32,
@@ -294,6 +310,7 @@ impl Default for ProducerDesc<'_> {
             max_patch_vertices: 0,
             displacement: 0,
             displacement_reach: 0.0,
+            displaced_words: false,
             opacity: Opacity::Opaque,
             materials: &[],
             transform: (TransformGroupId(0), 0),
@@ -402,8 +419,10 @@ impl Classic {
 /// `classic` alone; a tube entry builds through its one template.
 struct Accel {
     record: GpuPtr<ProducerBuildGpu>,
-    /// The workgroups of the cluster kernels, which `begin` or `strands` writes.
+    /// The workgroups of the kernels with a thread per cluster, which `begin` or `strands` writes.
     grid: GpuPtr<DispatchArgs>,
+    /// Sorts its built clusters by place; none of a swept-sphere or point entry.
+    sort: Option<Sort>,
     /// Workgroups of the `strands` kernel, 0 of an entry without strands.
     strand_groups: u32,
     points: bool,
@@ -417,6 +436,8 @@ struct Accel {
 /// A set entry's GPU memory and what the frame needs of it.
 pub(crate) struct Producer {
     pub(crate) update: ProducerUpdate,
+    /// A particle or smoke entry, which camera rays pass.
+    pub(crate) particle: bool,
     pub(crate) smoke: bool,
     /// What its geometry may show a path.
     pub(crate) features: crate::SceneFeatures,
@@ -456,6 +477,8 @@ pub(crate) struct Producer {
     /// The groups of its transform and of a copy's palette; 0 for none.
     pub(crate) groups: [u32; 2],
     accel: Option<Accel>,
+    /// The field a splat entry shows.
+    pub(crate) splats: Option<Arc<SplatField>>,
     /// Held while the entry is set.
     _memory: Allocation<u8>,
 }
@@ -480,6 +503,8 @@ pub(crate) struct Built {
     pub(crate) batch: ProducerBatch,
     /// A tessellated entry's patch batch; zero for others.
     pub(crate) patches: ProducerBatch,
+    /// Its build: zero for one the scene pass builds.
+    pub(crate) state: ProducerStateGpu,
     pub(crate) static_bytes: Vec<u8>,
     pub(crate) static_at: GpuPtr<u32>,
 }
@@ -638,6 +663,10 @@ pub(crate) fn build(
         "an entry of mixed sections is tessellated"
     );
     assert!(
+        !desc.displaced_words || desc.tessellated,
+        "only a tessellated entry's displacement leaves words"
+    );
+    assert!(
         desc.topologies.len() < 256,
         "{} topologies; at most 255",
         desc.topologies.len()
@@ -696,7 +725,8 @@ pub(crate) fn build(
     let caps = device.caps();
     let traced = caps.cluster.max_tris > 0
         && caps.cluster.max_partitions > 0
-        && desc.flags.0 & InstanceFlags::RAY.0 != 0;
+        && (desc.flags.0 & InstanceFlags::RAY.0 != 0
+            || desc.flags.seen() && desc.drawn == 0 && desc.opacity.class() == 0);
     let swept = traced && strands && caps.lss;
     let tubes = traced && strands && !caps.lss;
     let strand_kind = if tubes {
@@ -808,6 +838,9 @@ pub(crate) fn build(
         desc.vertex_colors,
         &mut take,
     );
+    let words_at = desc
+        .displaced_words
+        .then(|| take(16 * u64::from(desc.max_vertices)));
     let generated_at = (tessellated && desc.generated_records)
         .then(|| take(size_of::<GeneratedClusterGpu>() as u64 * clusters));
     let patch = tessellated.then(|| {
@@ -838,6 +871,15 @@ pub(crate) fn build(
     let boxes_at = take(24 * only(boxes, u64::from(desc.max_vertices)));
     let tube_positions_at = take(only(tubes, 12 * u64::from(TUBE_VERTICES) * clusters));
     let refs_at = take(only(traced, 4 * clusters));
+    // Plain structures take their clusters in the order of their ids, whatever this list's.
+    let merges = if caps.kernels.cluster_structures {
+        order::merges(built_clusters)
+    } else {
+        0
+    };
+    let mut order_list = || take(only(traced, 12 * clusters));
+    let order_at = order_list();
+    let merged_at = if merges > 0 { order_list() } else { order_at };
     let counts_at = take(only(traced, 4 * BUILD_COUNTS));
     let template_records_at = take(only(own_templates, stride(RtasOp::BuildTemplates) * n_topo));
     let instantiate_records_at = take(only(
@@ -859,6 +901,7 @@ pub(crate) fn build(
     let memory = device.gpu_malloc::<u8>(MemoryKind::DeviceLocal, len.max(16), "producer")?;
     let base = memory.gpu();
     let at = |offset: u64| base.offset(offset);
+    let order = [order_at, merged_at].map(|o| at(o).cast());
     let topologies: Vec<TopologyGpu> = built
         .iter()
         .zip(firsts)
@@ -925,6 +968,7 @@ pub(crate) fn build(
         clas: at(clas_at).cast(),
         blas: at(blas_at).cast(),
         refs: at(refs_at).cast(),
+        order,
         counts: counts_gpu,
         curve: at(curve_at).cast(),
         batch: tube_batch_at.map_or(GpuPtr::NULL, |o| at(o).cast()),
@@ -1008,6 +1052,7 @@ pub(crate) fn build(
         Some(Accel {
             record: at(build_at).cast(),
             grid: GpuPtr::NULL,
+            sort: None,
             strand_groups,
             points,
             templates: None,
@@ -1035,6 +1080,12 @@ pub(crate) fn build(
         Some(Accel {
             record: at(build_at).cast(),
             grid: count(BUILD_GRID).cast(),
+            sort: Some(Sort {
+                lists: order,
+                count: count(BUILD_CLAS),
+                grids: count(BUILD_SORT).cast(),
+                merges,
+            }),
             strand_groups,
             points,
             templates: own_templates
@@ -1119,6 +1170,7 @@ pub(crate) fn build(
     let mut drawn_batch = batch_gpu(&drawn, counts, desc.max_clusters, desc.max_vertices);
     drawn_batch.direct_count = counts.offset(3);
     drawn_batch.max_direct_clusters = direct_clusters;
+    drawn_batch.displaced_words = words_at.map_or(GpuPtr::NULL, |o| at(o).cast());
     if strands {
         // The clusters belong to the tube batch.
         drawn_batch.clusters = GpuPtr::NULL;
@@ -1165,10 +1217,12 @@ pub(crate) fn build(
         },
         batch: drawn_batch,
         patches,
+        state: Zeroable::zeroed(),
         static_bytes: bytes,
         static_at: base.cast(),
         producer: Producer {
             update: desc.update,
+            particle: matches!(desc.opacity, Opacity::Particle | Opacity::Smoke),
             smoke: desc.opacity == Opacity::Smoke,
             features: desc.opacity.features()
                 | crate::SceneFeatures::PRODUCERS
@@ -1229,6 +1283,7 @@ pub(crate) fn build(
             id: None,
             groups: [desc.transform.0.0, palette.map_or(0, |p| p.group)],
             accel,
+            splats: None,
             _memory: memory,
         },
     })
@@ -1241,7 +1296,9 @@ pub(crate) struct ProducerKernels {
     strands: PipelineId,
     points: PipelineId,
     records: PipelineId,
-    gather: PipelineId,
+    keys: PipelineId,
+    sort: SortKernels,
+    list_clas: PipelineId,
     seal: PipelineId,
     finish: PipelineId,
     figures: PipelineId,
@@ -1252,6 +1309,7 @@ impl ProducerKernels {
         device: &Device,
         kernels: &orr_gpu::KernelSet,
         p: &mut Pipelines,
+        sort: SortKernels,
     ) -> Result<Self> {
         let m = &producer_build::MODULE;
         let mut c = |entry| p.create(device, kernels, m, entry, Default::default());
@@ -1261,7 +1319,9 @@ impl ProducerKernels {
             strands: c("strands")?,
             points: c("points")?,
             records: c("records")?,
-            gather: c("gather")?,
+            keys: c("keys")?,
+            sort,
+            list_clas: c("list_clas")?,
             seal: c("seal")?,
             finish: c("finish")?,
             figures: p.create(
@@ -1429,10 +1489,21 @@ pub(crate) fn record(
         }
     }
     to_compute(list);
+    let step = |list: &mut CommandList<'_>| {
+        list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+    };
     for (j, &r) in clustered() {
-        list.dispatch_indirect(p.get(k.gather), r, j.accel().grid);
+        list.dispatch_indirect(p.get(k.keys), r, j.accel().grid);
     }
-    list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+    step(list);
+    if device.caps().kernels.cluster_structures {
+        let sorts: Vec<Sort> = clustered().filter_map(|(j, _)| j.accel().sort).collect();
+        k.sort.record(device, window, list, p, &sorts)?;
+    }
+    for (j, &r) in clustered() {
+        list.dispatch_indirect(p.get(k.list_clas), r, j.accel().grid);
+    }
+    step(list);
     for (_, &r) in clustered() {
         list.dispatch(p.get(k.seal), r, [1, 1, 1]);
     }

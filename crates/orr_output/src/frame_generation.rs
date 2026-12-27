@@ -8,7 +8,10 @@ use orr_scene::{Projection, SceneId};
 use crate::Result;
 
 /// The far plane frame generation backends are told; orr's projections have none.
-#[cfg(any(dlss, all(feature = "metalfx", target_vendor = "apple")))]
+#[cfg(any(
+    all(feature = "dlss", not(target_vendor = "apple")),
+    all(feature = "metalfx", target_vendor = "apple")
+))]
 pub(crate) const FAR_M: f32 = 100_000.0;
 
 /// How many images frame generation adds per rendered frame.

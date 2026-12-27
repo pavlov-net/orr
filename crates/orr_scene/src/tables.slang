@@ -16,9 +16,10 @@ import orr_scene.scene_may;
 import orr_scene.view;
 
 /// `InstanceGpu.flags`.
-public static const uint INSTANCE_RASTER = 1;
-[Host] public static const uint INSTANCE_RAY = 2;  ///< traced
-/// its opaque clusters are traced and not rastered
+public static const uint INSTANCE_RASTER = 1;      ///< the camera sees it
+/// the rays a path scatters and shadow rays meet it
+[Host] public static const uint INSTANCE_RAY = 2;
+/// the camera does not see its opaque clusters
 public static const uint INSTANCE_CAST_ONLY = 4;
 /// Set by orr on copies from `add_skinned`: `pose_group` is the palette group and
 /// `pose_index` the copy's entry in `SceneRoot.skinned`.
@@ -30,16 +31,23 @@ public static const uint INSTANCE_NO_SHADOW = 32; ///< hidden from shadow rays
 public static const uint INSTANCE_NO_CAMERA = 64; ///< hidden from camera rays
 /// `InstanceGpu.page_flags`: the page's aggregate stands in for the copy far off
 /// (`GroupGpu.aggregate_start`).
-public static const uint PAGE_COPY_AGGREGATED = 1;
-/// the INSTANCE_NO_* bits
-public static const uint INSTANCE_RAY_KINDS = INSTANCE_NO_SCATTER | INSTANCE_NO_SHADOW | INSTANCE_NO_CAMERA;
+[Host] public static const uint PAGE_COPY_AGGREGATED = 1;
+/// `InstanceGpu.page_flags`: its flags were set since it was placed, so a page's records leave them
+[Host] public static const uint PAGE_COPY_FLAGGED = 2;
 
 /// The kinds of ray the opaque clusters of a copy or producer entry with instance flags `flags`
 /// meet, as their instance mask's bits (MASK_OPAQUE_KINDS).
 public uint opaque_ray_mask(uint flags)
 {
-    return ((flags & INSTANCE_NO_SCATTER) != 0 ? 0u : MASK_OPAQUE) | ((flags & INSTANCE_NO_SHADOW) != 0 ? 0u : MASK_SHADOW)
-        | ((flags & INSTANCE_NO_CAMERA) != 0 ? 0u : MASK_CAMERA);
+    uint hidden = (flags & INSTANCE_RAY) == 0 ? INSTANCE_NO_SCATTER | INSTANCE_NO_SHADOW : flags;
+    return ((hidden & INSTANCE_NO_SCATTER) != 0 ? 0u : MASK_OPAQUE) | ((hidden & INSTANCE_NO_SHADOW) != 0 ? 0u : MASK_SHADOW)
+        | (opaque_rastered(flags) ? MASK_CAMERA : 0u);
+}
+
+/// Whether the TLAS may hold a copy or producer entry with instance flags `flags`: some ray meets it.
+public bool ray_traced(uint flags)
+{
+    return (flags & INSTANCE_RAY) != 0 || opaque_rastered(flags);
 }
 
 /// Whether candidate class `c` is a dielectric or presence layer's: its clusters raster into
@@ -49,17 +57,18 @@ public bool layer_class(uint c)
     return c == CLASS_DIELECTRIC || c == CLASS_PRESENCE;
 }
 
-/// Whether a dielectric or presence copy with instance flags `flags` may meet camera rays,
-/// which trace every one the TLAS holds.
+/// Whether rays, the camera's among them, meet the dielectric and presence clusters of a copy with
+/// instance flags `flags`.
 public bool layer_traced(uint flags)
 {
-    return (flags & (INSTANCE_RASTER | INSTANCE_RAY)) != 0;
+    return (flags & INSTANCE_RAY) != 0;
 }
 
-/// Whether the opaque clusters of a copy with instance flags `flags` raster.
+/// Whether the camera sees the opaque clusters of a copy with instance flags `flags`: they raster,
+/// and camera rays meet them.
 public bool opaque_rastered(uint flags)
 {
-    return (flags & INSTANCE_RASTER) != 0 && (flags & INSTANCE_CAST_ONLY) == 0;
+    return (flags & INSTANCE_RASTER) != 0 && (flags & (INSTANCE_CAST_ONLY | INSTANCE_NO_CAMERA)) == 0;
 }
 
 /// Whether a cluster of class `c` of a copy with instance flags `flags` raster.
@@ -106,11 +115,18 @@ public struct InstanceGpu
     uint _pad1;         ///< zero
 }
 
-/// The distance, m from the nearest focus, within which instance `inst` is in the ray tracing
-/// structure.
+/// The distance, m from the nearest focus, within which rays other than the camera's meet instance
+/// `inst`.
 public float instance_rt_range(InstanceGpu inst)
 {
     return unpack_half(inst.rt_range);
+}
+
+/// The instance flags of a copy with flags `flags` as rays meet its PTLAS instance, by its slot's
+/// `rt_flags`: past its rt_range it is one without INSTANCE_RAY.
+public uint ranged_flags(uint flags, uint rt_flags)
+{
+    return (rt_flags & RT_PAST_RANGE) != 0 ? flags & ~INSTANCE_RAY : flags;
 }
 
 /// The distance, m, within which instance `inst` animates.
@@ -138,6 +154,8 @@ public static const uint RT_WAS_ANIMATED = 32; ///< RT_ANIMATED of the previous 
 [Host] public static const uint RT_FADING = 64;    ///< its PTLAS instance was written for a chain fade
 public static const uint RT_INTERIOR = 128; ///< its PTLAS instance may show dielectric-class geometry (MASK_INTERIOR)
 public static const uint RT_RELEVEL = 2048; ///< its part level changed this frame (`RunStateGpu.part_level`)
+/// Its PTLAS instance was written past its rt_range, for camera rays alone (`ranged_flags`).
+public static const uint RT_PAST_RANGE = 4096;
 [Host] public static const uint RT_STOOD_IN = 8192; ///< neither drawn nor traced this frame: its page's aggregate stands in for it, or it is an aggregate standing in for nothing
 [Host] public static const uint RT_STEP_SHIFT = 8; ///< 2 bits: the chain step its PTLAS instance holds
 /// The pool refused its near run, and its PTLAS instance holds the `ModelGpu.stand_in` of that step's model.
@@ -173,6 +191,7 @@ public static const uint RUN_INTERIOR = 8;  ///< some instance of it may show di
 public static const uint RUN_BODY = 16;     ///< its first instance is its step's body
 public static const uint RUN_STEP_SHIFT = 5; ///< 2 bits: the chain step it holds
 [Host] public static const uint RUN_CUT_SHIFT = 8;  ///< 8 bits: the cut it was written with
+public static const uint RUN_MOVED = 65536; ///< its last job wrote some instance of it
 /// `RunStateGpu.runs`: the record of the nearer chain step a copy shows, and of the farther
 /// one while it fades.
 public static const uint RUN_NEAR = 0; ///< the nearer step's run
@@ -226,10 +245,19 @@ public struct RunStateGpu
     uint part_level;
     /// How far its joints turn past the cook's nominal angle bounds as its sway writer saw it in
     /// frame `exceed_frame`: the largest ratio of a joint's turn to its bound, less 1, at least 0
-    /// (`exceeded_reach`)
-    float exceed;
+    /// (`exceeded_reach`), as f32 bits.
+    uint exceed;
     uint exceed_frame;       ///< SceneRoot.frame_index of the frame that wrote `exceed`
-    uint _pad1;              ///< zero
+    uint behind;             ///< 1 where the pose may have moved instances of the near run since their last write
+}
+
+/// The pose of the part that moves a pool instance, as the instance was last written: one the views
+/// missed keeps it while its pose group moves on.
+public struct HeldPoseGpu
+{
+    float3x4 pose;           ///< mesh space from the part's
+    float3x4 previous;       ///< the one before it, traced in the frame before `frame`
+    uint frame;              ///< SceneRoot.frame_index of the frame that wrote it
 }
 
 /// How far the joints of a copy with run state `r` turn past their bounds this frame
@@ -237,7 +265,7 @@ public struct RunStateGpu
 /// range is not swayed or which takes no pose.
 public float run_exceed(SceneRoot* s, RunStateGpu* r)
 {
-    return r != nullptr && r.exceed_frame == s.frame_index ? r.exceed : 0.0;
+    return r != nullptr && r.exceed_frame == s.frame_index ? asfloat(r.exceed) : 0.0;
 }
 
 /// `SceneRoot.run_state_free`: run states handed out from the table's room, then the free stack's
@@ -276,7 +304,7 @@ public struct SlotStateGpu
 /// (`take_run_state`).
 public RunStateGpu* run_state(SceneRoot* s, uint runs)
 {
-    if (!may2(MAY2_RUNS) || runs == 0)
+    if (!may2(MAY2_ZONES) || runs == 0)
         return nullptr;
     return s.run_states + (runs - 1);
 }
@@ -355,7 +383,8 @@ public struct GroupGpu
     uint _pad;              ///< zero
 }
 
-bool palette_unset(float3x4 m)
+/// Whether transform `m` is all zero, as an entry nothing wrote or that hides its part is.
+public bool palette_unset(float3x4 m)
 {
     return all(m[0] == 0.0) && all(m[1] == 0.0) && all(m[2] == 0.0);
 }
@@ -647,6 +676,13 @@ public bool mesh_has_opaque(MeshGpu* mesh)
     return mesh.opaque_sections != 0;
 }
 
+/// Whether some ray meets a copy of `mesh` with instance flags `flags`, `in_range` of its rt_range
+/// or past it, where the camera alone sees its opaque clusters.
+public bool copy_traced(MeshGpu* mesh, uint flags, bool in_range)
+{
+    return in_range ? ray_traced(flags) : opaque_rastered(flags) && mesh_has_opaque(mesh);
+}
+
 /// What skinned copies of a MESH_SKIN mesh read: each cluster's place in a copy's vertex
 /// arrays, its cluster template, and the cuts a copy takes, finest first.
 public struct SkinMeshGpu
@@ -873,7 +909,9 @@ public struct SceneRoot
     uint64_t environment;     ///< consumer data for the linked environment
     uint64_t medium;          ///< consumer data for the linked medium
     uint64_t surface_data;    ///< consumer data for linked surfaces whose material has none
-    Tlas tlas;                ///< the scene's PTLAS, or the device's empty TLAS
+    /// The scene's PTLAS, or the device's empty TLAS. Each update builds it after scene compute, whose
+    /// kernels cannot trace it: it may not have been built at all yet.
+    Tlas tlas;
     /// The render-space box of every instance the PTLAS holds that may show dielectric-class
     /// geometry (MASK_INTERIOR), its low corner's coordinates in the first three lanes of two
     /// uint4s and its high one's in the second's, as `ordered` floats, which the PTLAS kernels
@@ -881,6 +919,7 @@ public struct SceneRoot
     uint* interior;
     uint* part_slots;         ///< per pool instance: the slot of the copy whose run holds it, with COPY_FAR for a far run
     uint* part_pixels;        ///< per pool instance of a pixel chain's copy: the pixels hits met it in this frame, as `SlotStateGpu.pixels` counts the copy's
+    HeldPoseGpu* part_poses;  ///< per pool instance a part moves: the part's pose as rays meet it
     int4 origin_cell;         ///< render origin cell, w = cell_log2
     float delta_time;         ///< s since the last frame
     uint frame_index;         ///< the scene's frame

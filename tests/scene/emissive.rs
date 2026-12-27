@@ -405,6 +405,16 @@ fn instance_entries_follow_scale_material_sets_hidden_sections_and_removal() {
         root.emissive_capacity
     );
     check(&root, &live);
+
+    // Only the camera sees a copy past its rt_range, so it lights nothing.
+    let mut f = scenes.begin_frame(&frame(&list)).unwrap();
+    f.add_focus(s, focus(DVec3::ZERO)).unwrap();
+    f.update_scenes(&mut |_| {}).unwrap();
+    wait(f.end(&[]).unwrap());
+    for (.., emission) in &mut live {
+        *emission = None;
+    }
+    check(&root, &live);
     assert_clean();
 }
 

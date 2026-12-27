@@ -6,8 +6,10 @@ import orr_shaders.abi;
 import orr_shaders.math;
 import orr_shaders.packing;
 import orr_pack.mesh;
+import orr_pack.splats;
 import orr_scene.producer;
 import orr_scene.scene_may;
+import orr_scene.splats;
 __exported import orr_scene.drawn;
 __exported import orr_scene.hit;
 
@@ -39,7 +41,7 @@ public static const uint RASTER_OCCLUSION = 1; // the first pass tests the previ
 
 /// `RasterGpu.slot_visibility`, per instance slot.
 public static const uint SLOT_CULLED = 0;
-public static const uint SLOT_VISIBLE = 1;    ///< the first pass draws its clusters
+public static const uint SLOT_VISIBLE = 1;    ///< the first pass draws its clusters; a traced view may show it
 public static const uint SLOT_OCCLUDED = 2;   ///< the first pass found it occluded
 public static const uint SLOT_REVEALED = 3;   ///< the second pass draws its clusters
 
@@ -101,16 +103,27 @@ public static const uint DRAW_COVERAGE = 2;  ///< dielectric and presence cluste
 public static const uint DRAW_PARTICLES = 3; ///< particle clusters
 public static const uint DRAW_LISTS = 4;     ///< the lists
 
-// Workgroup grids cover `n` groups in rows of GRID_X, the smallest maximum Vulkan allows. Every
-// row is full, so a workgroup checks `grid_index` against the count of what it reads.
-static const uint GRID_X = 65535;
+/// Share of its depth a dielectric or presence surface may lie behind the opaque surface of a pixel
+/// and still mark the pixel's layer tile, which keeps one resting on an opaque surface.
+public static const float LAYER_DEPTH_SLACK = 1e-3;
 
-/// The indirect dispatch arguments, at `args`, of a grid of `n` workgroups in rows of the
-/// largest width Vulkan allows; workgroups past `n` check `grid_index`.
+/// The width of the rows a grid of workgroups covers what it reads in: the smallest maximum Vulkan
+/// allows. Every row is full, so a workgroup checks `grid_index` against the count of what it reads.
+[Host] public static const uint GRID_X = 65535;
+
+/// The width and height of a grid of `n` workgroups in rows of the largest width Vulkan allows;
+/// workgroups past `n` check `grid_index`.
+public uint2 grid_size(uint n)
+{
+    return uint2(min(n, GRID_X), (n + GRID_X - 1) / GRID_X);
+}
+
+/// The indirect dispatch arguments, at `args`, of a grid of `n` workgroups (`grid_size`).
 public void write_grid(uint* args, uint n)
 {
-    args[0] = min(n, GRID_X);
-    args[1] = (n + GRID_X - 1) / GRID_X;
+    uint2 size = grid_size(n);
+    args[0] = size.x;
+    args[1] = size.y;
     args[2] = 1;
 }
 
@@ -597,7 +610,7 @@ public struct PrimaryHit
     float distance;     ///< m along the ray
     Placement placement; ///< the hit instance's placement relative to the eye
     float3 object;      ///< the hit in mesh or entry space
-    float error;        ///< m: the cluster's LOD error, or a drawn triangle's or a tube's (`tube_error`), times the instance scale; 0 on producer clusters
+    float error;        ///< m: the cluster's LOD error, or a drawn triangle's or a tube's (`tube_error`), times the instance scale; 0 on producer clusters and where a camera ray hit a copy
     float3 previous[3]; ///< a drawn triangle's corners last frame, in the entry's space
     uint origin;        ///< a producer entry's origin policy or ORIGIN_TUBE, else ORIGIN_DEFAULT
     float origin_scale; ///< m: `coordinate_scale` of the triangle or strand segment
@@ -614,6 +627,19 @@ public bool visible_producer(SceneRoot* s, VisibleCluster vc, out uint entry)
     return vc.page == nullptr && hit_producer(s, vc.instance, entry);
 }
 
+/// Whether visible cluster `vc` is what a camera ray hit, not one the raster drew.
+public bool visible_traced(VisibleCluster vc)
+{
+    return (vc.traced & TRACED_HIT) != 0;
+}
+
+/// The record of the copy visible cluster `vc` is of, as the camera saw it: what rays trace of the
+/// copy where a camera ray hit it, else what the raster draws of it.
+public InstanceGpu visible_record(SceneRoot* s, VisibleCluster vc)
+{
+    return visible_traced(vc) ? traced_record(s, vc.instance) : copy_record(s, vc.instance);
+}
+
 /// The view-relative placement of visible cluster `vc`, current or previous; false when its
 /// group or pose hides it.
 public bool visible_placement(SceneRoot* s, ViewConstants* v, VisibleCluster vc, bool previous, out Placement p)
@@ -621,12 +647,20 @@ public bool visible_placement(SceneRoot* s, ViewConstants* v, VisibleCluster vc,
     uint entry;
     if (visible_producer(s, vc, entry))
         return producer_placement(s, s.producers[entry], previous, v.eye_cell.xyz, v.eye_offset.xyz, uint(v.eye_cell.w), p);
-    InstanceGpu inst = copy_record(s, vc.instance);
+    InstanceGpu inst = visible_record(s, vc);
     Placement copy;
     p = Placement();
     if (!copy_placement(s, vc.instance, inst, previous, v.eye_cell.xyz, v.eye_offset.xyz, uint(v.eye_cell.w), copy))
         return false;
-    return cluster_placement(s, vc.instance, inst, load_cluster(vc.page, vc.local), vc.element, copy, previous, p);
+    Cluster c = load_cluster(vc.page, vc.local);
+    // 0 gives NO_POOL.
+    uint pool = (vc.traced >> TRACED_POOL_SHIFT) - 1;
+    bool posed = visible_traced(vc)
+        ? traced_posed(s, vc.instance, vc.element, pool != NO_POOL, previous)
+        : drawn_posed(s, vc.instance, c, vc.element, previous);
+    p = copy;
+    uint part;
+    return posed_placement(s, inst, s.meshes + s.models[inst.model].mesh, c.part, vc.element, posed, pool, previous, p, part);
 }
 
 // Triangle `triangle` of drawn record `vc` of entry `entry`, as the linked `D` derives it.
@@ -642,7 +676,7 @@ DrawnTriangle drawn_triangle<D : IDrawn>(SceneRoot* s, ViewConstants* v, Visible
     i.primitive = triangle;
     i.scene = s;
     i.view = v;
-    i.data = m.data != 0 ? m.data : s.surface_data;
+    i.data = consumer_data(s, m);
     return D.triangle(i);
 }
 
@@ -655,11 +689,11 @@ Corners drawn_corners(DrawnTriangle t)
     {
         c.position[j] = t.position[j];
         VertexAttributes a = VertexAttributes();
-        a.normal = t.normal[j];
+        a.packed_normal = oct_encode_snorm16(t.normal[j]);
         a.uv[0] = t.uv[j];
         a.uv[1] = t.uv[j];
-        a.tangent = float4(1.0, 0.0, 0.0, 1.0);
-        a.color = float4(1.0);
+        a.packed_tangent = OCT_TANGENT_X;
+        a.packed_color = HALF4_ONE;
         c.attributes[j] = a;
     }
     return c;
@@ -797,7 +831,8 @@ public bool ribbon_meets(SceneRoot* s, ViewConstants* v, VisibleCluster vc, uint
 /// On a strand entry's ribbon the ray meets the strand's swept spheres instead
 /// (`strand_ray`); the input is a strand hit's (`strand_geometry`). On a point entry's disc the
 /// hit is at the ray's nearest approach to the point's center and the input faces the eye, with
-/// the uv and coverage of the drawn disc (`point_coverage`). A drawn record's triangle is
+/// the uv and coverage of the drawn disc (`point_coverage`). On a splat it is on the plane through
+/// its center that faces the camera (`splat_distance`), and the input holds no surface. A drawn record's triangle is
 /// the one `D` derives, and the hit's error and previous corners that triangle's.
 public PrimaryHit primary_hit<D : IDrawn>(SceneRoot* s, ViewConstants* v, VisibleCluster vc, uint triangle, float2 pixel_center)
 {
@@ -838,19 +873,19 @@ public PrimaryHit primary_hit<D : IDrawn>(SceneRoot* s, ViewConstants* v, Visibl
         orthonormal_basis(-d, t, w);
         i.geometric_normal = -d;
         i.normal = -d;
-        i.frame_normal = -d;
-        i.tangent = float4(t, 1.0);
-        i.coat_frame_normal = -d;
-        i.coat_tangent = i.tangent;
+        i.set_frame(-d, float4(t, 1.0));
+        point_input(i, s, entry, point, p.point, pl);
         i.object_position = hit.object;
         i.object_normal = unit_direction(mul(transpose(pl.linear), -d));
-        i.object_to_render = pl.linear;
         i.vertex_color = producer_vertex_color(b, point);
-        i.vertex_user = b.vertex_user != nullptr ? uint3(b.vertex_user[point], 0, 0) : uint3(0);
-        i.cluster = vc.cluster;
-        i.primitive = triangle;
-        i.user_tag = s.producers[entry].user_tag;
         hit.origin = s.producers[entry].origin;
+    }
+    else if (may2(MAY2_SPLATS) && producer && s.batches[entry].splats != nullptr)
+    {
+        SplatGpu g = s.batches[entry].splats[vc.cluster];
+        hit.distance = splat_distance(g, v, pl.linear, -mul(linear_inverse(pl.linear), pl.translation), d);
+        hit.relative = hit.distance * d;
+        hit.origin_scale = coordinate_scale(pl, abs(g.position));
     }
     else if (may2(MAY2_STRANDS) && producer && s.producers[entry].strands != 0)
     {
@@ -901,7 +936,7 @@ public PrimaryHit primary_hit<D : IDrawn>(SceneRoot* s, ViewConstants* v, Visibl
         }
         else
         {
-            InstanceGpu inst = copy_record(s, vc.instance);
+            InstanceGpu inst = visible_record(s, vc);
             ModelGpu* model = s.models + inst.model;
             MeshGpu* mesh = s.meshes + model.mesh;
             ClusterMesh cm = cluster_mesh(s, model, vc.element);
@@ -914,7 +949,8 @@ public PrimaryHit primary_hit<D : IDrawn>(SceneRoot* s, ViewConstants* v, Visibl
                 pl.frame = 0.0;
             }
             attributes = cm.mesh.attributes;
-            hit.error = k.self_error * pl.scale;
+            // Rays meet the clusters a camera ray hit.
+            hit.error = visible_traced(vc) ? 0.0 : k.self_error * pl.scale;
             i.part = may2(MAY2_ELEMENTS) && vc.element != NO_ELEMENT ? element_part(mesh_element(s, mesh, vc.element)) : k.part;
             i.user_tag = inst.user_tag;
         }
@@ -934,7 +970,7 @@ public PrimaryHit primary_hit<D : IDrawn>(SceneRoot* s, ViewConstants* v, Visibl
             Cluster k = load_cluster(vc.page, vc.local);
             if ((k.flags & CLUSTER_CARDS) != 0)
             {
-                InstanceGpu inst = copy_record(s, vc.instance);
+                InstanceGpu inst = visible_record(s, vc);
                 uint card;
                 CardSetGpu* set = cluster_card(s, inst, vc.page, k, triangle, card);
                 card_input(s, inst, set, card, c, pl, b.xy, d, i, material);
@@ -956,6 +992,7 @@ public PrimaryHit primary_hit<D : IDrawn>(SceneRoot* s, ViewConstants* v, Visibl
     // offset and the resolve's normal variance across the quad sees little filter noise.
     i.context.tap = texture_tap(v, uint2(pixel_center) / 2, v.sample_index, v.seed, 0);
     i.uv[0].tap = i.uv[1].tap = i.context.tap;
+    i.context.chance = pick_chance(uint2(pixel_center), v.sample_index, v.seed, 0);
     i.instance = vc.instance;
     i.element = vc.element;
     i.material = side_material(s, material, i);
@@ -967,7 +1004,7 @@ public PrimaryHit primary_hit<D : IDrawn>(SceneRoot* s, ViewConstants* v, Visibl
     i.view_direction = d;
     i.scene = s;
     i.view = v;
-    i.data = m.data != 0 ? m.data : s.surface_data;
+    i.data = consumer_data(s, m);
     hit.input = i;
     return hit;
 }
@@ -1023,7 +1060,7 @@ public float2 visible_motion(SceneRoot* s, ViewConstants* v, VisibleCluster vc, 
     }
     else
     {
-        InstanceGpu inst = copy_record(s, vc.instance);
+        InstanceGpu inst = visible_record(s, vc);
         ModelGpu* model = s.models + inst.model;
         MeshGpu* mesh = s.meshes + model.mesh;
         deformed = copy_skin(s, inst, k);

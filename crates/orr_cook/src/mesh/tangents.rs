@@ -15,7 +15,7 @@
 
 use crate::par::prelude::*;
 use meshopt::TangentOptions;
-use orr_math::{DVec2, Vec3};
+use orr_math::{DVec2, DVec3, Vec3};
 use orr_pack::texture::normal;
 use rustc_hash::FxHashMap;
 
@@ -54,19 +54,75 @@ pub(crate) fn generate(
     tangents
 }
 
-/// [`generate`] per entry of `indices` for a surface without normals, from flat ones.
-pub(crate) fn generate_flat(
+/// [`generate`] per entry of `indices` for a surface whose `normals` are per entry too.
+pub(crate) fn generate_corners(
     indices: &[u32],
     positions: &[[f32; 3]],
+    normals: &[[f32; 3]],
     uvs: &[[f32; 2]],
 ) -> Vec<[f32; 4]> {
     let at: Vec<[f32; 3]> = indices.iter().map(|&i| positions[i as usize]).collect();
     let uv: Vec<[f32; 2]> = indices.iter().map(|&i| uvs[i as usize]).collect();
-    let faces = at.as_chunks::<3>().0.iter();
-    let flat: Vec<[f32; 3]> = faces
-        .flat_map(|t| [face_normal(t.map(Vec3::from)).to_array(); 3])
+    generate(None, &at, normals, &uv)
+}
+
+/// The normal of its triangle, per entry of `indices`.
+pub(crate) fn flat_normals(indices: &[u32], positions: &[[f32; 3]]) -> Vec<[f32; 3]> {
+    let faces = indices.as_chunks::<3>().0.iter();
+    faces
+        .flat_map(|t| {
+            let p = t.map(|i| Vec3::from(positions[i as usize]));
+            [face_normal(p).to_array(); 3]
+        })
+        .collect()
+}
+
+/// Per corner of the triangles `corners` lists the positions of, the mean normal of those around
+/// its point that lie within `degrees`, less than 90, of its own triangle, each weighted by its
+/// angle there; zero in a triangle of no area. Corners at one position are one point, so a uv seam
+/// leaves no crease.
+pub(crate) fn smooth_normals(corners: &[[f32; 3]], degrees: f32) -> Vec<[f32; 3]> {
+    let near = f64::from(degrees).to_radians().cos();
+    let at = |corner: usize| Vec3::from(corners[corner]).as_dvec3();
+    // Per triangle, its unit normal and twice its area.
+    let faces: Vec<(DVec3, f64)> = (0..corners.len() / 3)
+        .map(|t| {
+            let [p, a, b] = [0, 1, 2].map(|k| at(3 * t + k));
+            let n = (a - p).cross(b - p);
+            (n.normalize_or_zero(), n.length())
+        })
         .collect();
-    generate(None, &at, &flat, &uv)
+    // Never 0 in a triangle that has an area, however thin its tip.
+    let angle = |corner: usize| {
+        let t = corner / 3;
+        let [p, a, b] = [0, 1, 2].map(|k| at(3 * t + (corner + k) % 3));
+        faces[t].1.atan2((a - p).dot(b - p))
+    };
+    // Adding zero turns -0.0 into 0.0, the same place.
+    let mut points: Vec<([u32; 3], usize)> = (corners.iter())
+        .map(|p| p.map(|x| (x + 0.0).to_bits()))
+        .zip(0..)
+        .collect();
+    points.par_sort_unstable();
+    let points: Vec<_> = points.chunk_by(|a, b| a.0 == b.0).collect();
+    let means: Vec<(usize, [f32; 3])> = points
+        .into_par_iter()
+        .flat_map_iter(|around| {
+            around.iter().map(|&(_, c)| {
+                let own = faces[c / 3].0;
+                let sum: DVec3 = (around.iter().map(|&(_, o)| o))
+                    .filter(|&o| o == c || own.dot(faces[o / 3].0) >= near)
+                    .map(|o| angle(o) * faces[o / 3].0)
+                    .sum();
+                (c, sum.normalize_or_zero().as_vec3().to_array())
+            })
+        })
+        .collect();
+    let mut out = vec![[0.0; 3]; corners.len()];
+    for (c, n) in means {
+        out[c] = n;
+    }
+    out
 }
 
 /// The unit normal of triangle `p`, counter-clockwise; zero where it has no area.
@@ -86,12 +142,13 @@ pub(crate) fn with_copies<T: Copy>(mut v: Vec<T>, copies: &[u32]) -> Vec<T> {
 }
 
 /// One tangent per vertex from one per entry of `indices`, for `count` vertices. Corners of one
-/// vertex can differ, where uvs fold: those corners move to new vertices past `count`. Returns
-/// the tangents and, per new vertex, the vertex it copies.
+/// vertex can differ, where uvs fold or in what `of` gives them: those corners move to new vertices
+/// past `count`. Returns the tangents and, per new vertex, the vertex it copies.
 pub(crate) fn per_vertex(
     count: usize,
     indices: &mut [u32],
     corners: &[[f32; 4]],
+    of: impl Fn(usize) -> u32 + Sync,
 ) -> (Vec<[f32; 4]>, Vec<u32>) {
     // Each vertex keeps the tangent of its first corner.
     let mut first = vec![usize::MAX; count];
@@ -113,17 +170,17 @@ pub(crate) fn per_vertex(
         .light()
         .filter(|&c| {
             let v = indices[c] as usize;
-            c != first[v] && tangents[v] != corners[c]
+            c != first[v] && (tangents[v] != corners[c] || of(first[v]) != of(c))
         })
         .collect();
     let mut copies = Vec::new();
     let mut moved = Vec::new();
-    let mut copied: FxHashMap<(u32, [u32; 4]), u32> = FxHashMap::default();
+    let mut copied: FxHashMap<(u32, [u32; 4], u32), u32> = FxHashMap::default();
     for c in differ {
         let (source, t) = (indices[c], corners[c]);
         // Adding zero turns -0.0 into 0.0, which `==` counts as equal.
         let key = t.map(|x| (x + 0.0).to_bits());
-        indices[c] = *copied.entry((source, key)).or_insert_with(|| {
+        indices[c] = *copied.entry((source, key, of(c))).or_insert_with(|| {
             copies.push(source);
             moved.push(t);
             (count + copies.len() - 1) as u32
@@ -481,6 +538,13 @@ fn grid_points(p: [DVec2; 3], step: f64, phase: [f64; 2], mut f: impl FnMut(Vec3
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The tip of a triangle too thin for its angle's cosine to tell from 1 keeps its normal.
+    #[test]
+    fn a_thin_tip_has_its_triangles_normal() {
+        let thin = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 1e-9]];
+        assert_eq!(smooth_normals(&thin, 60.0), [[0.0, -1.0, 0.0]; 3]);
+    }
 
     /// Over phases spread evenly across the unit square, a lattice gives each triangle its dense
     /// weight: one per texel center it covers, and one for its centroid where it covers none or

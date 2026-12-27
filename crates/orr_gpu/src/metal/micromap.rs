@@ -75,6 +75,7 @@ impl CommandList<'_> {
     /// Builds `d` into `dst`, then makes the micromap visible to CLAS builds.
     pub fn build_micromap(&mut self, d: &MicromapDesc<'_>, dst: &Micromap, scratch: GpuAddress) {
         let _ = scratch;
+        self.queue.shared.locate_micromap(d);
         let count: u32 = d.usage.iter().map(|u| u.count).sum();
         let next = self.inline_bytes(bytemuck::bytes_of(&(ENTRY as u32 * count)));
         let state = Kernels::get(&self.queue.shared).micromap.clone();

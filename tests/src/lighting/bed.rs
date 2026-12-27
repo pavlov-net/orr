@@ -29,16 +29,17 @@ use orr_math::{Affine3, DAffine3, DVec3, Mat3, Quat, UVec2, Vec2, Vec3};
 use orr_pack::AffineRows;
 use orr_pack::material::{Hair, Material, slot};
 use orr_pack::names::MaterialName;
+use orr_pack::splats::{Splat, Splats};
 use orr_pack::{AssetId, Span, Target};
 use orr_scene::testing::{mount_pending, renderer_desc};
 use orr_scene::{
-    BoundTexture, ClusterTopology, Decal, DecalChannels, FocusPoint, FrameDesc, FrameTime,
+    BoundTexture, ClusterTopology, Decal, DecalChannels, FocusPoint, Frame, FrameDesc, FrameTime,
     GroupKind, GroupWriter, HitGroups, HitTableWriter, InstanceFlags, InstancesDesc, Lens,
-    LoadState, MaterialGpu, MaterialId, MediumProxy, MediumProxyId, ModelId, MountId, Opacity,
-    PackSource, ProducerDesc, ProducerId, ProducerUpdate, Projection, RasterView, RendererDesc,
-    SceneCompute, SceneDesc, SceneId, SceneRoot, SceneWriter, Scenes, SkinStateGpu, SkinnedDesc,
-    SlotStateGpu, TextureFilter, TransformGroupDesc, TransformGroupId, Urgency, ViewArena,
-    ViewDesc, ViewHistoryId, VolumeRef, material_flags,
+    LoadState, MaterialGpu, MaterialId, MaterialWriter, MediumProxy, MediumProxyId, ModelId,
+    MountId, Opacity, PackSource, ProducerDesc, ProducerId, ProducerUpdate, Projection, RasterView,
+    RendererDesc, SceneCompute, SceneDesc, SceneId, SceneRoot, SceneWriter, Scenes, SkinStateGpu,
+    SkinnedDesc, SlotStateGpu, SplatField, SplatsDesc, TextureFilter, TransformGroupDesc,
+    TransformGroupId, Urgency, ViewArena, ViewDesc, ViewHistoryId, VolumeRef, material_flags,
 };
 use orr_scene::{DirectionalLight, DiscProfile, DomeGpu, Light, LightId};
 use orr_shaders::bytemuck::Zeroable;
@@ -228,7 +229,7 @@ pub struct ParticleLook {
 /// What the bed's particle entry emits per [`Particle`]: a square facing the eye, `size` its half
 /// edge, or a point, `size` its radius.
 #[derive(Clone, Copy)]
-enum Emit<'a> {
+pub enum Emit<'a> {
     Quads(&'a [Particle]),
     Points(&'a [Particle]),
 }
@@ -402,6 +403,8 @@ pub const BUMPY_FLOOR: &str = "bumpy floor";
 /// blurred reflection that next-event estimation and BSDF rays both find.
 pub const GLOSSY_FLOOR: &str = "glossy floor";
 pub const GLOSSY_ROUGHNESS: f32 = 0.25;
+/// The floor as a white metal brushed along its tangent, of roughness 0.4.
+pub const BRUSHED_FLOOR: &str = "brushed floor";
 /// A 6 m square of 48 x 48 emitting tiles facing -y around its origin, each a fifth of its
 /// cell's side: a sparse field with clusters enough for its cooked set to hold a tree.
 pub const EMITTER_FIELD: &str = "emitter field";
@@ -979,6 +982,7 @@ fn copied_cubes() -> MeshInput {
                 .map(|k| DAffine3::from_translation(at(k).as_dvec3()))
                 .collect(),
         }),
+        ..Default::default()
     });
     m
 }
@@ -1112,15 +1116,21 @@ fn skinned_strip_glb() -> PathBuf {
     path
 }
 
-/// A 16 x 16 grayscale PNG, `left` where u is below 1/2 and `right` elsewhere.
-fn halves_png(name: &str, left: u8, right: u8) -> PathBuf {
+/// A 16 x 16 PNG, grayscale or of three channels, `left` where u is below 1/2 and `right` elsewhere.
+fn halves_png<const N: usize>(name: &str, left: [u8; N], right: [u8; N]) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("orr_lighting_bed_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(format!("{name}.png"));
     let mut enc = png::Encoder::new(std::fs::File::create(&path).unwrap(), 16, 16);
-    enc.set_color(png::ColorType::Grayscale);
+    enc.set_color(match N {
+        1 => png::ColorType::Grayscale,
+        3 => png::ColorType::Rgb,
+        _ => unreachable!("{N} channels"),
+    });
     enc.set_depth(png::BitDepth::Eight);
-    let data: Vec<u8> = Vec::from_fn(256, |i| if i % 16 < 8 { left } else { right });
+    let data: Vec<u8> = (0..256)
+        .flat_map(|i| if i % 16 < 8 { left } else { right })
+        .collect();
     enc.write_header().unwrap().write_image_data(&data).unwrap();
     path
 }
@@ -1304,6 +1314,13 @@ fn cook() -> Arc<[u8]> {
     let glossy = Material {
         specular_roughness: GLOSSY_ROUGHNESS,
         ..smooth
+    };
+    let brushed = Material {
+        base_color: [1.0; 3],
+        metalness: 1.0,
+        specular_roughness: 0.4,
+        specular_anisotropy: 0.9,
+        ..Material::default()
     };
     let mut bumpy = floor;
     bumpy.textures[slot::NORMAL].texture = AssetId::from_name("bumps");
@@ -1530,7 +1547,7 @@ fn cook() -> Arc<[u8]> {
                 AssetSpec {
                     name: "gray".into(),
                     source: Source::Texture {
-                        path: halves_png("gray", 128, 128),
+                        path: halves_png("gray", [128], [128]),
                         settings: TextureSettings {
                             usage: Usage::Data(orr_cook::DataFormat::R8),
                             ..TextureSettings::default()
@@ -1540,7 +1557,7 @@ fn cook() -> Arc<[u8]> {
                 AssetSpec {
                     name: "split".into(),
                     source: Source::Texture {
-                        path: halves_png("split", 128, 255),
+                        path: halves_png("split", [128], [255]),
                         settings: TextureSettings {
                             usage: Usage::Data(orr_cook::DataFormat::R8),
                             ..TextureSettings::default()
@@ -1764,6 +1781,11 @@ fn cook() -> Arc<[u8]> {
                     GLOSSY_FLOOR,
                     mesh(|b| b.quad(0, square(5.0, 0.0), y, 8)),
                     vec![glossy],
+                ),
+                model(
+                    BRUSHED_FLOOR,
+                    mesh(|b| b.quad(0, square(5.0, 0.0), y, 8)),
+                    vec![brushed],
                 ),
                 model(
                     BUMPY_FLOOR,
@@ -2038,6 +2060,10 @@ pub const TILED_FLOOR: &str = "tiled floor";
 /// ones. A model of the feature pack.
 pub const WEIGHTED_FLOOR: &str = "weighted floor";
 
+/// [`FLOOR`]'s square with a normal map of mesh space directions, up on one half and leaning on the
+/// other. A model of the feature pack.
+pub const OBJECT_NORMAL_FLOOR: &str = "object normal floor";
+
 /// The material of the feature pack that [`TILED_FLOOR`] shows.
 const TILED: &str = "tiled";
 
@@ -2091,6 +2117,9 @@ fn feature_pack() -> &'static Arc<[u8]> {
         material.textures[slot::BASE_COLOR].vertex = 1;
         let mut weighted = diffuse([0.8; 3]);
         weighted.textures[slot::BASE_WEIGHT].texture = AssetId::from_name("halves");
+        let mut object = diffuse([0.8; 3]);
+        object.object_normals = Material::OBJECT_NORMAL;
+        object.textures[slot::NORMAL].texture = AssetId::from_name("object normals");
         // Across x the tiled floor's uv runs over two unit squares, inside both.
         let mut tiled = mesh(|b| b.quad(0, square(5.0, 0.0), Vec3::Y, 8));
         for uv in tiled.uvs.iter_mut().flatten() {
@@ -2125,9 +2154,27 @@ fn feature_pack() -> &'static Arc<[u8]> {
                         },
                     },
                     AssetSpec {
+                        name: OBJECT_NORMAL_FLOOR.into(),
+                        source: Source::Mesh {
+                            mesh: mesh(|b| b.quad(0, square(5.0, 0.0), Vec3::Y, 8)),
+                            materials: vec![object],
+                            settings: MeshSettings::default(),
+                        },
+                    },
+                    AssetSpec {
+                        name: "object normals".into(),
+                        source: Source::Texture {
+                            path: halves_png("object normals", [128, 255, 128], [218, 218, 128]),
+                            settings: TextureSettings {
+                                usage: Usage::Linear4,
+                                ..TextureSettings::default()
+                            },
+                        },
+                    },
+                    AssetSpec {
                         name: "halves".into(),
                         source: Source::Texture {
-                            path: halves_png("halves", 128, 255),
+                            path: halves_png("halves", [128], [255]),
                             settings: TextureSettings {
                                 usage: Usage::Data(orr_cook::DataFormat::R8),
                                 ..TextureSettings::default()
@@ -2181,6 +2228,19 @@ pub fn pixel_of(spec: &Spec, p: Vec3) -> Vec2 {
     let aspect = EXTENT[0] as f32 / EXTENT[1] as f32;
     let ndc = Vec2::new(q.x / (-q.z * t * aspect), q.y / (-q.z * t));
     Vec2::new(0.5 + 0.5 * ndc.x, 0.5 - 0.5 * ndc.y) * Vec2::new(EXTENT[0] as f32, EXTENT[1] as f32)
+}
+
+/// The unit ray `spec`'s camera sees through image point `p`, in pixels from the top left.
+pub fn pixel_ray(spec: &Spec, p: Vec2) -> DVec3 {
+    let t = (0.5 * spec.fov_y).tan();
+    let aspect = EXTENT[0] as f32 / EXTENT[1] as f32;
+    let ndc = Vec2::new(
+        2.0 * p.x / EXTENT[0] as f32 - 1.0,
+        1.0 - 2.0 * p.y / EXTENT[1] as f32,
+    );
+    (look(spec.eye, spec.target) * Vec3::new(ndc.x * t * aspect, ndc.y * t, -1.0))
+        .normalize()
+        .as_dvec3()
 }
 
 /// Scene compute work a bed runs every frame before its scene pass.
@@ -2258,7 +2318,9 @@ fn lay_out(
     list: &mut CommandList<'_>,
     reference: bool,
 ) {
-    arena.layout(&view_requests(reference), list).unwrap();
+    arena
+        .layout(&view_requests(reference), false, list)
+        .unwrap();
     view.bind(arena).unwrap();
 }
 
@@ -2474,7 +2536,7 @@ impl Drop for Capture {
 pub struct Bed {
     pub spec: Spec,
     pub lighting: SceneLighting,
-    /// The frames' views are ones no raster draws, for paths that trace the camera rays.
+    /// The frames' views trace their camera rays (`ViewLighting::traced_primary`).
     traced_primary: bool,
     /// The views' texture level-of-detail bias, as an upscaler's (`ViewDesc::mip_bias`).
     mip_bias: f32,
@@ -2544,7 +2606,16 @@ impl Bed {
     /// As [`Self::with`], with the feature pack mounted beside the bed's, whose models `spec`
     /// may place too, and `decals` on the scene.
     pub fn with_features(spec: Spec, decals: &[FloorDecal]) -> Self {
-        Self::build(spec, &renderer_desc(), RT_RANGE, Some(decals), |_| {})
+        Self::with_linked_features(spec, &renderer_desc(), decals)
+    }
+
+    /// As [`Self::with_features`], on a renderer created with `renderer`.
+    pub fn with_linked_features(
+        spec: Spec,
+        renderer: &RendererDesc,
+        decals: &[FloorDecal],
+    ) -> Self {
+        Self::build(spec, renderer, RT_RANGE, Some(decals), |_| {})
     }
 
     /// The bed of [`Self::with_linked`]; with `features`, of [`Self::with_features`].
@@ -2717,7 +2788,9 @@ impl Bed {
         let buffer = |kind, name| d.gpu_malloc::<[f32; 4]>(kind, PIXELS, name).unwrap();
         let mut arena = ViewArena::new(d, false);
         let mut list = render().command_list().unwrap();
-        arena.layout(&view_requests(false), &mut list).unwrap();
+        arena
+            .layout(&view_requests(false), false, &mut list)
+            .unwrap();
         let point = render().submit(vec![list], &[]).unwrap();
         render().wait_while_completing(point, patience()).unwrap();
         Self {
@@ -2744,7 +2817,7 @@ impl Bed {
             frame,
             last_id: 0,
             last_root: GpuPtr::NULL,
-            traced_primary: false,
+            traced_primary: true,
             mip_bias: 0.0,
             last_overlay: None,
             lights,
@@ -2822,8 +2895,8 @@ impl Bed {
             .unwrap_or_else(|e| panic!("model {name}: {e}"))
     }
 
-    /// Runs one frame of no view in which `write` changes the scene.
-    pub fn write(&mut self, write: impl FnOnce(&mut SceneWriter<'_>)) {
+    /// Runs `change` in one frame of no view.
+    fn change<T>(&mut self, change: impl FnOnce(&Frame<'_>) -> T) -> T {
         self.frame += 1;
         let list = [self.scene];
         let f = self
@@ -2834,9 +2907,16 @@ impl Bed {
                 low_latency: None,
             })
             .unwrap();
-        write(&mut f.scene(self.scene).unwrap());
+        let changed = change(&f);
         let point = f.end(&[]).unwrap();
         render().wait_while_completing(point, patience()).unwrap();
+        changed
+    }
+
+    /// Runs one frame of no view in which `write` changes the scene.
+    pub fn write(&mut self, write: impl FnOnce(&mut SceneWriter<'_>)) {
+        let scene = self.scene;
+        self.change(|f| write(&mut f.scene(scene).unwrap()));
     }
 
     /// The root of the scene at the last frame run.
@@ -2902,7 +2982,13 @@ impl Bed {
         if matches!(opacity, Opacity::Particle | Opacity::Smoke) {
             m.flags |= material_flags::PRESENCE;
         }
-        self.set_quads(emit, m, None, Affine3::IDENTITY, color, opacity);
+        self.set_quads(
+            emit,
+            |w| w.create(&m).unwrap(),
+            Affine3::IDENTITY,
+            color,
+            opacity,
+        );
     }
 
     /// As [`Self::set_particles`], but opaque squares showing `front` on their front and `back`
@@ -2914,11 +3000,14 @@ impl Bed {
         back: ParticleLook,
         transform: Affine3,
     ) {
-        let (front, back) = (particle_material(&front), particle_material(&back));
+        let (mut front, back) = (particle_material(&front), particle_material(&back));
         self.set_quads(
             Emit::Quads(particles),
-            front,
-            Some(back),
+            |w| {
+                front.back = w.create(&back).unwrap().0;
+                front.flags |= material_flags::HAS_BACK;
+                w.create(&front).unwrap()
+            },
             transform,
             None,
             Opacity::Opaque,
@@ -2939,58 +3028,51 @@ impl Bed {
         m.flags = material_flags::DOUBLE_SIDED | material_flags::CASTER;
         self.set_quads(
             Emit::Quads(particles),
-            m,
-            None,
+            |w| w.create(&m).unwrap(),
             transform,
             None,
             Opacity::Opaque,
         );
     }
 
+    /// Makes the bed's producer entry the field `field`, placed by `transform`, its white of
+    /// `white_nits`, from the next frame on.
+    pub fn set_splats(&mut self, field: &Splats, transform: Affine3, white_nits: f32) {
+        let field = SplatField::new(device(), field).unwrap();
+        let group = self.particle_group;
+        self.write(|w| {
+            w.transforms(group, 0, 1).unwrap()[0] = transform.into();
+            w.set_splats(
+                PARTICLES,
+                Some(&SplatsDesc {
+                    field: &field,
+                    transform: (group, 0),
+                    white_nits,
+                }),
+            )
+            .unwrap();
+        });
+    }
+
+    /// Runs one frame of no view in which `write` changes the materials.
+    pub fn write_materials<T>(&mut self, write: impl FnOnce(&mut MaterialWriter<'_>) -> T) -> T {
+        self.change(|f| write(&mut f.materials()))
+    }
+
     /// Clears the bed's particle entry from the next frame on.
     pub fn clear_quads(&mut self) {
-        self.frame += 1;
-        let list = [self.scene];
-        let f = self
-            .scenes
-            .begin_frame(&FrameDesc {
-                time: time(self.frame),
-                scenes: &list,
-                low_latency: None,
-            })
-            .unwrap();
-        f.scene(self.scene)
-            .unwrap()
-            .set_producer(PARTICLES, None)
-            .unwrap();
-        let point = f.end(&[]).unwrap();
-        render().wait_while_completing(point, patience()).unwrap();
+        self.write(|s| s.set_producer(PARTICLES, None).unwrap());
         self.particles = None;
     }
 
     /// Sets a producer beside the bed's own that emits nothing: it takes an entry of the
     /// producer table and of the emissive list all the same.
     pub fn set_idle_producer(&mut self) {
-        self.frame += 1;
-        let list = [self.scene];
-        let f = self
-            .scenes
-            .begin_frame(&FrameDesc {
-                time: time(self.frame),
-                scenes: &list,
-                low_latency: None,
-            })
-            .unwrap();
         let idle = ProducerDesc {
             flags: InstanceFlags::RASTER,
             ..ProducerDesc::default()
         };
-        f.scene(self.scene)
-            .unwrap()
-            .set_producer(IDLE, Some(&idle))
-            .unwrap();
-        let point = f.end(&[]).unwrap();
-        render().wait_while_completing(point, patience()).unwrap();
+        self.write(|s| s.set_producer(IDLE, Some(&idle)).unwrap());
     }
 
     /// Places `item` for rays alone: no raster draws it, so the G-buffer never holds it.
@@ -3045,11 +3127,10 @@ impl Bed {
         (root.producer_capacity, root.emissive_capacity)
     }
 
-    fn set_quads(
+    pub fn set_quads(
         &mut self,
         emit: Emit<'_>,
-        mut m: MaterialGpu,
-        back: Option<MaterialGpu>,
+        material: impl FnOnce(&mut MaterialWriter<'_>) -> MaterialId,
         transform: Affine3,
         color: Option<[f32; 4]>,
         opacity: Opacity,
@@ -3064,11 +3145,7 @@ impl Bed {
                 low_latency: None,
             })
             .unwrap();
-        if let Some(b) = back {
-            m.back = f.materials().create(&b).unwrap().0;
-            m.flags |= material_flags::HAS_BACK;
-        }
-        let material = f.materials().create(&m).unwrap();
+        let material = material(&mut f.materials());
         let (Emit::Quads(particles) | Emit::Points(particles)) = emit;
         let count = particles.len() as u32;
         let topology = [ClusterTopology {
@@ -3331,23 +3408,38 @@ impl Bed {
             .unwrap_or_else(|e| panic!("material of {model}: {e}"))
     }
 
+    /// Empties the material record of every model of the bed's pack but `placed`, so the scene may
+    /// hold only what those show. Layers and coverage stay, which meshes are built with.
+    pub fn keep_materials_of(&mut self, placed: &[&str]) {
+        let name = |model: &&str| AssetId::from_name(&MaterialName::index(0).entry(model));
+        let placed: Vec<AssetId> = placed.iter().map(name).collect();
+        let archive = orr_pack::Archive::from_memory(Arc::clone(pack())).unwrap();
+        let emptied: Vec<MaterialId> = archive
+            .entries()
+            .iter()
+            .filter(|e| e.class == orr_pack::Class::Material as u16 && !placed.contains(&e.id))
+            .map(|e| self.scenes.material(self.mount, e.id).unwrap())
+            .collect();
+        self.frame += 1;
+        let list = [self.scene];
+        let f = self
+            .scenes
+            .begin_frame(&FrameDesc {
+                time: time(self.frame),
+                scenes: &list,
+                low_latency: None,
+            })
+            .unwrap();
+        for id in emptied {
+            f.materials().update(id, &MaterialGpu::zeroed()).unwrap();
+        }
+        let point = f.end(&[]).unwrap();
+        render().wait_while_completing(point, patience()).unwrap();
+    }
+
     /// The orr_scene frame id of the last frame run.
     pub fn last_frame(&self) -> u64 {
         self.last_id
-    }
-
-    /// The frames the bed has begun: mounting took as many of them as its loads needed.
-    pub fn frames_begun(&self) -> u64 {
-        self.frame
-    }
-
-    /// Runs frames of no view until the bed has begun `frames`, so two beds whose mounts took
-    /// different numbers of frames go on from the same scene frame id: the light tiles, which
-    /// follow it, then draw alike in both.
-    pub fn run_to(&mut self, frames: u64) {
-        while self.frame < frames {
-            self.write(|_| {});
-        }
     }
 
     /// Sets the light of the test's slot `slot` from the next frame on: adds it to an empty
@@ -3534,7 +3626,7 @@ impl Bed {
             .unwrap();
         }
         let view = if self.traced_primary {
-            f.traced_view(&desc, &[]).unwrap()
+            f.traced_view(&desc, &[], None, false).unwrap()
         } else {
             f.raster_view(&desc).unwrap()
         };
@@ -3700,6 +3792,19 @@ pub fn surface_mean(a: &Accumulated) -> [f64; 3] {
     mean_where(a, |p| p[3] > 0.5)
 }
 
+/// The mean of the image's bottom 16 rows: the floor in front of the eye.
+pub fn floor_mean(a: &Accumulated) -> [f64; 3] {
+    let [w, h] = EXTENT;
+    let rows = &a.mean[((h - 16) * w) as usize..];
+    let mut sum = [0.0f64; 3];
+    for p in rows {
+        for c in 0..3 {
+            sum[c] += f64::from(p[c]);
+        }
+    }
+    sum.map(|s| s / rows.len() as f64)
+}
+
 /// Mean rgb over the whole image.
 pub fn image_mean(a: &Accumulated) -> [f64; 3] {
     mean_where(a, |_| true)
@@ -3754,10 +3859,24 @@ fn block_max_difference(a: &Accumulated, b: &Accumulated) -> f64 {
         .fold(0.0, |m: f64, d| m.max(d.abs()))
 }
 
+/// Runs frames of no view until each of `beds` has begun as many as the others. A mount takes as
+/// many frames as its loads need, which changes from run to run, and the light tiles follow the
+/// scene's frame id: beds that go on from the same one draw the same tiles.
+pub fn line_up(beds: &mut [Bed]) {
+    let frames = beds.iter().map(|bed| bed.frame).max().unwrap();
+    for bed in beds {
+        while bed.frame < frames {
+            bed.write(|_| {});
+        }
+    }
+}
+
 /// Asserts `a` shows what `b` shows up to sampling noise, where `a` has `b`'s seed and `noise`
-/// is `b`'s scene at another seed. Block means catch a wrong shadow, too small a share of the
-/// image to lift FLIP clear of the noise; FLIP, at up to `flip_margin` times its value for
-/// `noise` and an exposure putting `b`'s mean at 0.18, catches detail finer than a block.
+/// is `b`'s scene at another seed. Images of separate beds whose light tiles draw an environment,
+/// local lights or emitters need the beds lined up first ([`line_up`]). Block means catch a wrong
+/// shadow, too small a share of the image to lift FLIP clear of the noise; FLIP, at up to
+/// `flip_margin` times its value for `noise` and an exposure putting `b`'s mean at 0.18, catches
+/// detail finer than a block.
 pub fn assert_within_noise(
     what: &str,
     a: &Accumulated,
@@ -3772,6 +3891,11 @@ pub fn assert_within_noise(
         e <= flip_margin * floor,
         "{what}: FLIP {e}, {floor} between seeds"
     );
+    assert_blocks_within_noise(what, a, b, noise);
+}
+
+/// What [`assert_within_noise`] asserts of the block means.
+fn assert_blocks_within_noise(what: &str, a: &Accumulated, b: &Accumulated, noise: &Accumulated) {
     let (e, floor) = (block_difference(a, b), block_difference(noise, b));
     assert!(floor > 0.0, "{what}: no difference between seeds");
     assert!(
@@ -3782,7 +3906,6 @@ pub fn assert_within_noise(
 
 /// `frames` frames of `paths` on `bed` from seed `seed`.
 pub fn render_paths(bed: &mut Bed, paths: &Paths, frames: u32, seed: u32) -> Accumulated {
-    // Paths that trace the view's camera rays take a view no raster drew.
     bed.traced_primary = paths.settings.traced_primary;
     bed.accumulate(frames, seed, &mut |list, f| paths.record(list, f))
 }
@@ -3792,7 +3915,8 @@ fn item_at(model: &'static str, linear: Mat3, at: Vec3) -> Item {
     Item { model, linear, at }
 }
 
-/// The glass scene named `what`: `slabs`, `frosted`, `lens`, `pane`, `prism`, `water` or `milk`.
+/// The glass scene named `what`: `slabs`, `frosted`, `frosted edge`, `lens`, `pane`, `prism`,
+/// `water` or `milk`.
 pub fn glass_scene(what: &str) -> Spec {
     let lit = |copies: Vec<Item>, lights: Vec<Light>, eye: Vec3, target: Vec3| Spec {
         copies: [vec![item_at(FLOOR, Mat3::IDENTITY, Vec3::ZERO)], copies].concat(),
@@ -3823,6 +3947,21 @@ pub fn glass_scene(what: &str) -> Spec {
             Vec3::new(0.0, 2.0, 3.5),
             Vec3::new(0.0, 0.4, 0.0),
         ),
+        // The slab's edge up close, so it blurs what shows by many pixels. The floor lies inside the
+        // slab, whose glass dims the light on it.
+        "frosted edge" => Spec {
+            fov_y: 0.04,
+            ..lit(
+                vec![item_at(
+                    ROUGH_SLAB,
+                    Mat3::IDENTITY,
+                    Vec3::new(0.0, 0.1, 0.0),
+                )],
+                Vec::new(),
+                Vec3::new(0.8, 2.0, 3.5),
+                Vec3::new(0.8, 0.1 + 0.5 * SLAB_THICKNESS, 0.0),
+            )
+        },
         "lens" => lit(
             vec![item_at(
                 GLASS_SPHERE,
@@ -3931,6 +4070,32 @@ pub fn point_bed() -> Bed {
         anisotropy: 0.0,
     };
     bed.set_points(&points, look, None);
+    bed
+}
+
+/// Solid splats over a floor of white, which they light.
+pub fn splat_bed() -> Bed {
+    let mut bed = Bed::with(Spec {
+        copies: vec![item_at(WHITE_FLOOR, Mat3::IDENTITY, Vec3::ZERO)],
+        lights: Vec::new(),
+        environment: Some(SKY.map(|c| c / 2000.0)),
+        eye: Vec3::new(0.0, 2.0, 4.0),
+        target: Vec3::ZERO,
+        fov_y: 0.8,
+        focus: None,
+    });
+    let mut field = Splats::new(0, false);
+    for x in [-0.5, 0.0, 0.5] {
+        let splat = Splat {
+            position: [x, 0.5, -1.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [0.15; 3],
+            opacity: 0.9,
+            color: [1.0, 0.8, 0.6],
+        };
+        field.push(&splat, &[]);
+    }
+    bed.set_splats(&field, Affine3::IDENTITY, 400.0);
     bed
 }
 
@@ -4100,6 +4265,8 @@ pub struct Gate<'a> {
     /// Per source whose pipeline runs the code: the source's bit with the gate's bits
     /// (`path_may2`'s in the second word).
     pub held: &'a [u128],
+    /// Bits no pipeline holds, as nothing in the scene needs them.
+    pub ruled_out: u128,
     pub bed: &'a dyn Fn() -> Bed,
     /// What the scene and its paths take before its frames, and what those must outlive.
     pub setup: &'a dyn Fn(&mut Bed, &mut Paths) -> Box<dyn Any>,
@@ -4113,22 +4280,30 @@ pub struct Gate<'a> {
 /// threshold can tip the other way and send its path elsewhere, so the two images at one seed agree
 /// up to sampling noise, not pixel for pixel. A feature a mask left out changes every pixel it
 /// lights, a bias that lifts the images' block means past the noise between two seeds of the
-/// general pipeline.
+/// general pipeline. Paths with a frosted-glass guide agree in its term alike, which the image
+/// holds none of.
 pub fn assert_gate(kernels: &KernelSet, gate: &Gate<'_>) {
     let mut beds = [(gate.bed)(), (gate.bed)()];
-    let frames = beds.iter().map(Bed::frames_begun).max().unwrap();
-    let mut images = Vec::new();
+    line_up(&mut beds);
+    let (mut images, mut frost_terms) = (Vec::new(), Vec::new());
     for (bed, specialize) in beds.iter_mut().zip([false, true]) {
-        bed.run_to(frames);
         let mut paths = Paths::new(kernels, gate.settings);
         paths.specialize = specialize;
         let _kept = (gate.setup)(bed, &mut paths);
-        images.push(render_paths(bed, &paths, 4, 1));
-        if !specialize {
-            images.push(render_paths(bed, &paths, 4, 2));
+        let seeds: &[u32] = if specialize { &[1] } else { &[1, 2] };
+        for &seed in seeds {
+            images.push(render_paths(bed, &paths, 4, seed));
+            frost_terms.extend(frost_term(bed, &paths, 32, 100 * seed));
         }
     }
     let ran = beds[1].view().paths_ran().expect("the paths ran");
+    assert!(
+        ran.ran.iter().all(|may| may & gate.ruled_out == 0),
+        "{}: the pipelines {:#x?} hold bits of {:#x}",
+        gate.what,
+        ran.ran,
+        gate.ruled_out,
+    );
     let manifolds = u128::from(orr_scene::path_may2::MAY2_MANIFOLDS) << 32;
     for &held in gate.held {
         let source = held & u128::from(MAY_VIEW | MAY_BACKGROUND | MAY_UPDATE | MAY_PHOTON);
@@ -4163,6 +4338,24 @@ pub fn assert_gate(kernels: &KernelSet, gate: &Gate<'_>) {
         "{}: a block {far} from the general pipeline's, {floor} at most between seeds",
         gate.what
     );
+    if let [general, noise, specialized] = &frost_terms[..] {
+        let what = format!("{}: frosted-glass term", gate.what);
+        assert_blocks_within_noise(&what, specialized, general, noise);
+    }
+}
+
+/// The mean over `frames` frames of `paths` on `bed` from seed `seed` of the depth-of-field guide
+/// they add the frosted-glass term into, where they have one.
+fn frost_term(bed: &mut Bed, paths: &Paths, frames: u32, seed: u32) -> Option<Accumulated> {
+    let guide = paths.frost_guide.as_ref()?;
+    let mut mean = vec![[0.0f32; 4]; PIXELS as usize];
+    for frame in 0..frames {
+        render_paths(bed, paths, 1, seed + frame);
+        for (sum, v) in mean.iter_mut().zip(guide.read()) {
+            *sum = sum.map(|s| s + v / frames as f32);
+        }
+    }
+    Some(Accumulated { mean })
 }
 
 /// Real-time frames redraw the light tiles, so runs differ by their noise: `b`'s frames at `a`'s
@@ -4540,7 +4733,9 @@ impl SpareView {
         let d = device();
         let mut arena = ViewArena::new(d, false);
         let mut list = render().command_list().unwrap();
-        arena.layout(&view_requests(false), &mut list).unwrap();
+        arena
+            .layout(&view_requests(false), false, &mut list)
+            .unwrap();
         let point = render().submit(vec![list], &[]).unwrap();
         render().wait_while_completing(point, patience()).unwrap();
         Self {

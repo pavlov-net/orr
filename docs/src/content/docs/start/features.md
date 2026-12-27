@@ -11,18 +11,23 @@ behind each area.
 
 ## Geometry
 
-- Meshlets in a cluster LOD DAG, with two-pass HZB occlusion culling
-- Mesh shaders for large triangles and compute rasterization for small ones, writing a visibility
-  buffer
-- Cluster acceleration structures and a partitioned TLAS, so ray tracing sees the same geometric
-  detail as rasterization
+- Meshlets in a cluster LOD DAG, coarser out of sight than in view
+- Camera rays traced into a visibility buffer, through cluster acceleration structures and a
+  partitioned TLAS, so the camera and the light see the same geometry
+- A raster to turn to instead ([`ViewLighting::traced_primary`](/rust/orr_lighting/viewlighting/)):
+  two-pass HZB occlusion culling, mesh shaders for large triangles and compute for small ones
 - Opacity micromaps for alpha-tested geometry
 - GPU skinning through cluster templates,
   [Catmull-Clark subdivision](https://graphics.pixar.com/opensubdiv/) and displacement as
   tessellated clusters, and strands as linear swept spheres
 - Skeletal animation playback in [`orr_animation`](/rust/orr_animation/): clips with nested
   crossfades, two-bone IK, and pools of skinned instances posed on the GPU or CPU
-- Projected decals evaluated consistently in both rasterization and ray tracing, runtime GPU mesh
+- Terrain by [`orr_terrain`](/rust/orr_terrain/): your land's heights and materials as one surface,
+  diced as finely as the screen asks, with cliffs that break into ledges, stones of real relief and
+  textures that never show a repeat
+- Fields of grass on that terrain or your own: real blades that sway in the wind, cast shadows and
+  bounce light, and a look for the ground to take on where they are too far to tell apart
+- Projected decals that every ray sees alike, runtime GPU mesh
   edits, and procedural geometry from your own GPU code
 - Large-world precision with automatic render-origin rebasing
 
@@ -108,7 +113,7 @@ See [DLSS, MetalFX, display output, and UI](/guides/output-and-ui/) and
 
 - [`orr_cook`](/rust/orr_cook/) converts glTF 2.0, OpenUSD, MaterialX, OpenVDB, and image sources
   into GPU-ready `.orr` archives ([`orr_pack`](/rust/orr_pack/)): mesh pages, LOD DAGs, opacity
-  micromaps, subdivision cages, BCn and NTC textures, sparse volume bricks, lights, domes, and
+  micromaps, subdivision surfaces, BCn and NTC textures, sparse volume bricks, lights, domes, and
   animations
 - Offline CLI or embedded library: run `orr_cook` as a build step or cook in process at run time
 - Incremental and cached: content-hashed cook keys skip unchanged assets and reuse cached outputs

@@ -138,7 +138,7 @@ fn hash_names(path: &Path) -> Result<Hash32> {
 }
 
 /// Hashes `bytes` into `h`, in parallel where that is faster.
-fn update(h: &mut blake3::Hasher, bytes: &[u8]) {
+pub(crate) fn update(h: &mut blake3::Hasher, bytes: &[u8]) {
     // Below 128 KiB blake3 advises against hashing in parallel.
     if bytes.len() < 128 << 10 {
         h.update(bytes);
