@@ -145,15 +145,17 @@ def loss_of(shown, fs, target, weights, noise):
 
 def unroll(net, runs, first, last, grads, places, size, seeds, device, others=None):
     """Shown radiance of frames `first` to `last`, the last `grads` of them with slopes."""
-    state, shown = None, []
-    fs = frames_of(runs, first, last, net.side, places, size, seeds, device, others)
-    for f in fs[:-grads]:
-        with torch.no_grad():
-            _, state = net(f, state)
-    for f in fs[-grads:]:
-        light, state = net(f, state)
-        shown.append(light * f.albedo)
-    return shown, fs[-grads:]
+    state, shown, fs = None, [], []
+    # A few frames at a time, so that a long history doesn't fill the device's memory.
+    for start in range(first, last + 1, 8):
+        for at, f in enumerate(frames_of(runs, start, min(start + 7, last), net.side, places, size, seeds, device, others), start):
+            learns = at > last - grads
+            with torch.set_grad_enabled(learns and torch.is_grad_enabled()):
+                light, state = net(f, state)
+            if learns:
+                shown.append(light * f.albedo)
+                fs.append(f)
+    return shown, fs
 
 
 def read(path):
@@ -221,6 +223,8 @@ def teach(a):
     if (a.out / "finished").exists():
         return
     torch.manual_seed(a.seed)
+    if a.device == "cuda":
+        torch.cuda.set_per_process_memory_fraction(a.share)
     design = Design(a.kind, a.width, a.layers, a.reach, a.side, a.limit, not a.uneven)
     net = design.build().to(a.device)
     if a.start:
@@ -389,13 +393,14 @@ def main():
     p.add_argument("--grads", type=int, default=6)
     p.add_argument("--rate", type=float, default=3e-3)
     p.add_argument("--seed", type=int, default=1)
-    p.add_argument("--room", type=int, default=60, help="runs in the device's memory")
+    p.add_argument("--room", type=int, default=30, help="runs in the device's memory")
     p.add_argument("--every", type=int, default=250, help="steps between checks")
-    p.add_argument("--checks", type=int, default=48, help="runs to check on")
+    p.add_argument("--checks", type=int, default=32, help="runs to check on")
     p.add_argument("--check-batches", type=int, default=8)
     p.add_argument("--patience", type=int, default=6, help="checks with no gain before the rate is cut")
     p.add_argument("--cuts", type=int, default=2, help="cuts before it counts as flat")
     p.add_argument("--compile", action="store_true")
+    p.add_argument("--share", type=float, default=1, help="the most of the device's memory to take")
     p.add_argument("--minutes", type=float, default=60)
     a = p.parse_args()
     (teach if a.what == "teach" else score)(a)

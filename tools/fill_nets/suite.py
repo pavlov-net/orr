@@ -52,6 +52,44 @@ class Stop(Exception):
     pass
 
 
+class Views:
+    """Keeps a camera's views of the scenes, a few at a time, of those that aren't kept yet."""
+
+    def __init__(self, suite, camera):
+        self.a, self.say, self.camera = suite.a, suite.say, camera
+        self.running, self.lost = {}, 0
+        scenes = json.loads((self.a.scenes / "manifest.json").read_text()) if camera is not None else []
+        self.todo = [s["name"] for s in scenes if camera < s["cameras"] and re.search(self.a.record, s["name"]) and not (self.a.data / f"{s['name']}-{camera}" / "done").exists()]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        # Those that run come to their end: a viewer killed at work may fault the GPU.
+        for r in self.running.values():
+            r.wait()
+
+    def step(self, most):
+        """Starts what fits and files what ended; whether any are left."""
+        while self.todo and len(self.running) < most:
+            name = self.todo.pop(0)
+            command = [sys.executable, HERE / "record.py", self.a.viewer, self.a.scenes, self.a.data, "--match", f"^{name}$", "--camera", self.camera, "--crop", self.a.crop]
+            self.running[name] = subprocess.Popen([str(c) for c in command], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        for name in [n for n, r in self.running.items() if r.poll() is not None]:
+            self.say(self.running.pop(name).stdout.read().strip()[-300:])
+            view = self.a.data / f"{name}-{self.camera}"
+            if (view / "done").exists():
+                self.lost = 0
+                continue
+            log = view / "log.txt"
+            if log.exists() and re.search(r"device.{0,3}lost|gpu fault", log.read_text(errors="replace"), re.IGNORECASE):
+                raise Stop(f"the GPU faulted, see {log}")
+            self.lost += 1
+            if self.lost == 3:
+                raise Stop("three views in a row failed")
+        return bool(self.todo or self.running)
+
+
 class Suite:
     def __init__(self, a):
         self.a = a
@@ -93,57 +131,35 @@ class Suite:
             os.remove(self.a.lock)
 
     def record(self, camera):
-        """A few views at a time, of those that aren't kept yet."""
-        todo = [s["name"] for s in json.loads((self.a.scenes / "manifest.json").read_text()) if camera < s["cameras"] and re.search(self.a.record, s["name"])]
-        todo = [n for n in todo if not (self.a.data / f"{n}-{camera}" / "done").exists()]
-        running, lost = {}, 0
-        if not todo:
+        """Keeps this camera's view of every scene."""
+        views = Views(self, camera)
+        if not views.todo:
             return
-        with self.gpu():
-            try:
-                while todo or running:
-                    self.check()
-                    while todo and len(running) < self.a.views:
-                        name = todo.pop(0)
-                        command = [sys.executable, HERE / "record.py", self.a.viewer, self.a.scenes, self.a.data, "--match", f"^{name}$", "--camera", camera, "--crop", self.a.crop]
-                        running[name] = subprocess.Popen([str(c) for c in command], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-                    time.sleep(0.2)
-                    for name in [n for n, r in running.items() if r.poll() is not None]:
-                        self.say(running.pop(name).stdout.read().strip()[-300:])
-                        view = self.a.data / f"{name}-{camera}"
-                        if (view / "done").exists():
-                            lost = 0
-                            continue
-                        log = view / "log.txt"
-                        if log.exists() and re.search(r"device.{0,3}lost|gpu fault", log.read_text(errors="replace"), re.IGNORECASE):
-                            raise Stop(f"the GPU faulted, see {log}")
-                        lost += 1
-                        if lost == 3:
-                            raise Stop("three views in a row failed")
-            finally:
-                # Those that run come to their end: a viewer killed at work may fault the GPU.
-                for r in running.values():
-                    r.wait()
+        with self.gpu(), views:
+            while views.step(self.a.views):
+                self.check()
+                time.sleep(0.2)
 
-    def teach(self, fills, minutes):
-        """`fills` is names and arguments, a few at a time."""
+    def teach(self, fills, minutes, jobs, camera=None):
+        """`fills` is names and arguments, `jobs` at a time; beside them views of `camera` are kept."""
         todo, running = [(n, v) for n, v in fills.items() if not (self.a.nets / n / "finished").exists()], {}
         if not todo:
             return
-        with self.gpu():
+        with self.gpu(), Views(self, camera) as views:
             try:
                 while todo or running:
                     self.check()
-                    while todo and len(running) < self.a.jobs:
+                    while todo and len(running) < jobs:
                         name, arguments = todo.pop(0)
                         # Less for each when time runs out, so that each gets some.
-                        rounds = -(-(len(todo) + 1 + len(running)) // self.a.jobs)
+                        rounds = -(-(len(todo) + 1 + len(running)) // jobs)
                         each = min(minutes, max(self.left() / rounds, 5))
-                        command = [sys.executable, HERE / "train.py", "teach", self.a.data, "--out", self.a.nets / name, "--minutes", f"{each:.1f}", *arguments.split(), *self.a.teach.split()]
+                        command = [sys.executable, HERE / "train.py", "teach", self.a.data, "--out", self.a.nets / name, "--minutes", f"{each:.1f}", "--share", f"{0.8 / jobs:.2f}", *arguments.split(), *self.a.teach.split()]
                         with open(self.a.nets / f"{name}.log", "a") as log:
                             running[name] = subprocess.Popen([str(c) for c in command], stdout=log, stderr=log)
                         self.say("teaching", name, f"for {each:.0f} minutes at most")
-                    time.sleep(2)
+                    views.step(1)
+                    time.sleep(1)
                     for name in [n for n, r in running.items() if r.poll() is not None]:
                         code = running.pop(name).returncode
                         end = self.a.nets / name / "finished"
@@ -190,16 +206,22 @@ class Suite:
                 f.write(f"| {name} | " + " | ".join(f"{m[k]:.4f}" for k in keys) + " |\n")
         self.say("scores in", self.a.nets / "board.md")
 
+    def finish(self, fills, minutes, camera=None):
+        self.teach(fills, minutes, self.a.jobs, camera)
+        # What didn't fit in memory beside the others may alone.
+        short = {n: v for n, v in fills.items() if not (self.a.nets / n / "finished").exists() and "out of memory" in (self.a.nets / f"{n}.log").read_text(errors="replace")}
+        self.teach(short, minutes, 1)
+
     def run(self):
         fills = {n: v for n, v in FILLS.items() if re.search(self.a.only, n)}
         self.record(0)
-        self.teach(fills, min(self.a.minutes, max(self.left() * 0.65 * self.a.jobs / len(fills), 5)))
+        self.finish(fills, min(self.a.minutes, max(self.left() * 0.65 * self.a.jobs / len(fills), 5)), 1)
         # The board early, in case the rest doesn't come to an end.
         self.board()
         if self.left() > 45:
             chosen = self.best()
             self.record(1)
-            self.teach({f"{n}-long": f"{FILLS[n]} --start {self.a.nets / n} --rate {0.007 if CONSTANTS in FILLS[n] else 0.001}" for n in chosen}, self.left() - 20)
+            self.finish({f"{n}-long": f"{FILLS[n]} --start {self.a.nets / n} --rate {0.007 if CONSTANTS in FILLS[n] else 0.001}" for n in chosen}, self.left() - 20)
             self.board()
         self.say("done")
 
@@ -214,7 +236,7 @@ def main():
     p.add_argument("--hours", type=float, default=7)
     p.add_argument("--minutes", type=float, default=45, help="the most for one fill, the first time")
     p.add_argument("--jobs", type=int, default=3, help="fills taught side by side")
-    p.add_argument("--views", type=int, default=3, help="views kept side by side")
+    p.add_argument("--views", type=int, default=5, help="views kept side by side")
     p.add_argument("--crop", type=int, default=192)
     p.add_argument("--only", default="", help="of the fills")
     p.add_argument("--record", default="", help="of the scenes to keep here, if another machine keeps the rest")
