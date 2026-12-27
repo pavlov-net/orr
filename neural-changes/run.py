@@ -80,6 +80,7 @@ JOBS = {
     "lake-walk": ("bench", LAKE, {"ORR_REC_TIME": "2"}, "move:walk", MOVE, 512),
     "lake-step": ("bench", LAKE, {"ORR_REC_TIME": "2"}, "step:sun", SHORT, 1024),
     "town-flame": ("many-lights", [], {}, "flame:flame+step:lamps", HARD, 1024),
+    "town-gutter": ("many-lights", [], {}, "gutter:flame", HARD, 1024),
     "town-city": ("many-lights", [], {}, "city:city", HARD, 1024),
     "torch-flame": ("night-scenes", ["--view", "torch"], {}, "flame:flame", HARD, 1024),
     "torch-step": ("night-scenes", ["--view", "torch"], {"ORR_REC_LOW": "50"}, "step:flame", HARD, 1024),
@@ -101,7 +102,7 @@ for name, (program, args, env, script, rows, frames) in JOBS.items():
     os.makedirs(a.refs, exist_ok=True)
     kind, what = script.split(":", 1)
     keys = (60, 61, 120, 121, 180, 181) if kind == "move" else (0, 1, 2) if "+" in script else (0, 1)
-    light = what + {"switch": "-off", "move": "", "flame": "-half"}.get(kind, "-half" if "ORR_REC_LOW" in env else "-dim")
+    light = what + {"switch": "-off", "move": "", "flame": "-half", "gutter": "-off"}.get(kind, "-half" if "ORR_REC_LOW" in env else "-dim")
     light = light.replace("+", "-").replace(":", "-")
     if "--view" in args:
         light = args[args.index("--view") + 1] + "-" + light

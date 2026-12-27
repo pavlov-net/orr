@@ -336,7 +336,8 @@ impl LightKinds {
 
 /// Experiment: when cells of the world cache forget after lights change: 0 when any light's
 /// brightness moves by a tenth; 1 not for a light that flickers within the range it had of late; 2
-/// and only once the lights that changed make up a tenth of what lights a scene's focus.
+/// and only for a light that gives a hundredth of what lights a scene's focus, or lights that give a
+/// tenth together.
 pub static BRIGHTNESS_GATE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// What [`brightness_changed`] knows of one light: brightness in the unit of its kind, by its color's
@@ -418,6 +419,7 @@ pub fn brightness_changed(focus: [f32; 3], anew: bool) -> bool {
     };
     let rate = 1.0 - (-1.0 / LATE).exp();
     let mut changed = 0.0;
+    let mut most = 0.0f32;
     let mut any = false;
     all.moving.retain(|id| {
         let l = all.lights.get_mut(id).unwrap();
@@ -440,7 +442,9 @@ pub fn brightness_changed(focus: [f32; 3], anew: bool) -> bool {
         }
         if moved {
             let to = if gate == 0 { v } else { l.mean };
-            changed += (to - l.counted).abs() * reach(l);
+            let by = (to - l.counted).abs() * reach(l);
+            most = most.max(by);
+            changed += by;
             l.counted = to;
             any = true;
         }
@@ -461,7 +465,7 @@ pub fn brightness_changed(focus: [f32; 3], anew: bool) -> bool {
         .map(|l| l.now.max(l.high) * reach(l))
         .sum();
     all.pending += changed / light.max(f32::MIN_POSITIVE);
-    let much = all.pending > 0.1;
+    let much = all.pending > 0.1 || most > 0.01 * light;
     if much {
         all.pending = 0.0;
     }

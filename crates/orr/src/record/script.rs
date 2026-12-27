@@ -6,6 +6,7 @@
 //! - `fade`: they fall over 60 frames from frame 20 on, and return over 60 from 140 on.
 //! - `blink`: from frame 20 on they are at `ORR_REC_LOW` percent for every other 15 frames.
 //! - `flame`: from frame 20 on they flicker as a flame does, down to `ORR_REC_LOW` percent (50).
+//! - `gutter`: from frame 20 on they flicker down to three tenths, and at 140 they go out.
 //! - `city`: from frame 20 on each is on or off, for some seconds at a time that the program draws
 //!   by [`Moment::seconds`]. Their truth is half their light, so they had better be far away.
 //! - `move`: things move, and the lights stay.
@@ -66,6 +67,7 @@ enum Kind {
     Blink,
     Flame,
     City,
+    Gutter,
     Move,
 }
 
@@ -148,6 +150,7 @@ impl Script {
                 "fade" => (Kind::Fade, what, dim),
                 "blink" => (Kind::Blink, what, dim),
                 "flame" => (Kind::Flame, what, low.unwrap_or(0.5)),
+                "gutter" => (Kind::Gutter, what, 0.0),
                 "city" => (Kind::City, what, 0.0),
                 "move" => (Kind::Move, what, 1.0),
                 _ => panic!("ORR_REC_SCRIPT={asked}"),
@@ -224,6 +227,9 @@ impl Script {
             Kind::Blink => ((frame - DOWN) / BLINK % 2) as f32,
             Kind::Flame if frame < DOWN => 1.0,
             Kind::Flame => flame((frame - DOWN) as f32 / 60.0),
+            Kind::Gutter if frame < DOWN => 1.0,
+            Kind::Gutter if frame >= UP => 0.0,
+            Kind::Gutter => 0.3 + 0.7 * flame((frame - DOWN) as f32 / 60.0),
             Kind::City if frame < DOWN => 1.0,
             Kind::City => 0.5,
             Kind::Move => 1.0,
