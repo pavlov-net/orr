@@ -19,7 +19,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use super::compile::{Recipe, TOOL, module_options};
-use super::link::LinkModule;
+use super::link::{self, Declared, LinkModule};
 use super::lint;
 use super::locate::SLANG_VERSION;
 use super::paths;
@@ -111,13 +111,15 @@ struct Import {
 
 /// What the text of a build's sources says of the files they read.
 pub(super) struct Sources {
-    mounts: Arc<Mounts>,
+    pub(super) mounts: Arc<Mounts>,
     /// What the build's sessions read, so that an entry's name holds the text they parsed.
     pub(super) reads: Arc<Mutex<Reads>>,
     /// Each virtual path a session may ask about, and what it resolves to.
     looked: Mutex<HashMap<(Target, String), Option<Source>>>,
     /// Each file's statements, which every target's sessions read alike.
     statements: Mutex<HashMap<Source, Arc<[Statement]>>>,
+    /// The link points each file declares, as far as [`Self::points`] was asked.
+    declared: Mutex<HashMap<Source, BTreeSet<Declared>>>,
     texts: Mutex<Texts>,
 }
 
@@ -140,6 +142,7 @@ impl Sources {
             reads: Reads::new(mounts),
             looked: Mutex::default(),
             statements: Mutex::default(),
+            declared: Mutex::default(),
             texts: Mutex::default(),
         }
     }
@@ -320,6 +323,26 @@ impl Sources {
             self.follow(target, &import, &found, &mut out);
         }
         Some(out)
+    }
+
+    /// The link points that `sources` declare and those that the files they read do.
+    pub(super) fn points<'a>(
+        &self,
+        target: Target,
+        sources: impl IntoIterator<Item = &'a Source>,
+    ) -> BTreeSet<Declared> {
+        let closure = self.closure(target, sources.into_iter().map(|s| self.locate(s)));
+        let mut reads = self.reads.lock().expect("reads");
+        let mut declared = self.declared.lock().expect("declared");
+        let mut out = BTreeSet::new();
+        for Located { source, .. } in closure.files {
+            let points = declared.entry(source).or_insert_with_key(|source| {
+                let text = reads.text(source);
+                text.map_or_default(|text| link::declared(&text))
+            });
+            out.extend(points.iter().cloned());
+        }
+        out
     }
 
     /// Hashes the files of `target`'s `closure` and what their statements name into `h`. `None`

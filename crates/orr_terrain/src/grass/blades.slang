@@ -41,9 +41,9 @@ import orr_shaders.random;
 __exported import orr_terrain.grass.bands;
 import orr_terrain.grass.clearing;
 import orr_terrain.grass.inputs;
+import orr_terrain.grass.level_site;
 import orr_terrain.grass.noise;
 import orr_terrain.grass.palette;
-import orr_terrain_site.site;
 
 [Host] public static const uint CELLS = 16; // per side of a tile
 [Host] public static const uint CELL_COUNT = CELLS * CELLS;

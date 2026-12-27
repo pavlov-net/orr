@@ -2,16 +2,16 @@
 // pack's map of low plants has it, thinner under trees, and none on roads, rock and steep ground.
 module site;
 
+import land;
 import orr_examples.forest_land;
 import orr_terrain;
 import orr_terrain.ground.layers;
-import orr_terrain_land.land;
 
-public struct Site : ISite
+public struct PackSite : ISite
 {
     static float height(uint64_t data, float2 xz)
     {
-        return Land.height(data, xz, 0.0).height;
+        return PackLand.height(data, xz, 0.0).height;
     }
 
     static float2 height_span(uint64_t data, float2 lo, float2 hi)
@@ -23,7 +23,7 @@ public struct Site : ISite
 
     static float3 normal(uint64_t data, float2 xz)
     {
-        return Land.height(data, xz, 0.0).normal();
+        return PackLand.height(data, xz, 0.0).normal();
     }
 
     static Cover cover(uint64_t data, float2 xz)

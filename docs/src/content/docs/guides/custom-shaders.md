@@ -16,14 +16,15 @@ automatically.
 ## Two ways to write Slang for orr
 
 1. **Link into orr's built-in kernels (`Build::link`):** plug your own Slang types into orr's
-   five extension points (surfaces, displacement, procedural geometry, environment, medium).
+   extension points (surfaces, displacement, procedural geometry, environment, medium, and the
+   ground of terrain and grass).
 2. **Compile standalone kernels (`Build::kernels`):** build your own compute or mesh shaders
    (for example to animate transforms, generate procedural fields, or run a post-processing hook)
    and invoke them through [`orr::gpu`](/rust/orr_gpu/).
 
 ## 1. Linking into orr's kernels
 
-[`orr_shaders::build::LinkPoint`](/rust/orr_shaders/build/linkpoint/) exposes five extension points:
+[`orr_shaders::build::LinkPoint`](/rust/orr_shaders/linkpoint/) exposes these extension points:
 
 | `LinkPoint` | Slang interface | What it lets you customize |
 | --- | --- | --- |
@@ -32,6 +33,8 @@ automatically.
 | `LinkPoint::Drawn` | [`IDrawn`](/slang/orr_scene/drawn/idrawn/) | Procedural geometry drawn into the visibility buffer and resolved in shading (multiple types) |
 | `LinkPoint::Environment` | [`IEnvironment`](/slang/orr_lighting/environment/ienvironment/) | Sky / background environment evaluation (at most one per build, e.g. [`AtmosphereSky`](/slang/orr_atmosphere/atmosphere/atmospheresky/)) |
 | `LinkPoint::Medium` | [`IMedium`](/slang/orr_lighting/media/imedium/) | Participating medium / atmospheric scattering (at most one per build, e.g. [`AtmosphereMedium`](/slang/orr_atmosphere/atmosphere/atmospheremedium/)) |
+| `LinkPoint::Site` | [`ISite`](/slang/orr_terrain/grass/inputs/isite/) | The ground that [`orr_terrain`](/rust/orr_terrain/)'s grass grows on, and how densely (at most one per build) |
+| `LinkPoint::Land` | [`ILand`](/slang/orr_terrain/ground/land_inputs/iland/) | The heights and layers of the land that `orr_terrain`'s ground shows (at most one per build) |
 
 ### Registering your shader directory and linking types
 
@@ -71,6 +74,12 @@ let desc = RendererDesc {
     ..RendererDesc::default()
 };
 ```
+
+A linked sky, medium, site or land that reads data takes a pointer to a record of yours. Say in Rust
+which Slang type reads the record ([`EnvironmentData`](/rust/orr_scene/environmentdata/),
+[`MediumData`](/rust/orr_scene/mediumdata/), [`SiteData`](/rust/orr_terrain/grass/sitedata/) or
+[`LandData`](/rust/orr_terrain/ground/landdata/)), and orr panics if the kernels link another type
+there, or none.
 
 For a complete working example of linking shading ([`ISurface`](/slang/orr_scene/surface/isurface/)) alongside
 [`orr_atmosphere`](/rust/orr_atmosphere/), look at how `examples/build.rs` links the grass of
@@ -139,10 +148,15 @@ mod shaders {
 (checked against SPIR-V layout at compile time), plus module descriptors you can turn into
 pipelines via `renderer.compute_pipeline(...)` or `renderer.mesh_pipeline(...)`.
 
+A kernel of yours can use a link point too, as one does that places flowers where `orr_terrain`'s
+grass grows. Compile it in the build that links the types, with `.kernels("shaders")` beside the
+`.link` calls: `KERNELS` then holds it with your types in it, and `renderer.compute_pipeline(...)`
+takes it from there. If the set lacks the kernel, that call fails and names the link point.
+
 :::tip[Multiple `Build` calls in one `build.rs`]
-If your `build.rs` compiles both standalone kernels (`orr_shaders.rs`) and linked orr kernels
-(`orr_kernels.rs`), or more than one linked kernel set, give each build its own directory under
-`OUT_DIR` with `.out_dir("linked")` so they don't overwrite each other. See `examples/build.rs`.
+If your `build.rs` compiles more than once, such as for more than one linked kernel set, give each
+build its own directory under `OUT_DIR` with `.out_dir("linked")` so they don't overwrite each other.
+See `examples/build.rs`.
 :::
 
 ## Shader hot-reload during development

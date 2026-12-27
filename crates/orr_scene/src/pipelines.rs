@@ -295,7 +295,7 @@ impl Pipelines {
         Ok(p)
     }
 
-    /// The pipeline of `own`'s `entry`, from `kernels`' module of the same kernel file when
+    /// The pipeline of `own`'s `entry`, from `kernels`' module of the same kernel when
     /// it holds one, and from the module's latest reload when it has reloaded.
     pub(crate) fn create(
         &mut self,
@@ -334,7 +334,7 @@ impl Pipelines {
         Ok(PipelineId(self.make(device, recipe)?))
     }
 
-    /// The mesh pipeline of `own`'s `stages`, from `kernels`' module of the same kernel file
+    /// The mesh pipeline of `own`'s `stages`, from `kernels`' module of the same kernel
     /// when it holds one, and from the module's latest reload when it has reloaded.
     pub(crate) fn create_mesh(
         &mut self,

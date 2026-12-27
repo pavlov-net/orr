@@ -10,9 +10,9 @@ import orr_shaders.math;
 import orr_terrain.grass.bands;
 __exported import orr_terrain.grass.blades;
 import orr_terrain.grass.inputs;
+import orr_terrain.grass.level_site;
 import orr_terrain.grass.noise;
 import orr_terrain.grass.palette;
-import orr_terrain_site.site;
 
 // The stand is a layer of leaves that face every way alike, whose single reflections of the sun
 // have a closed form. The rest is fitted to light traced through stands of the field's blades, from

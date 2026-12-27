@@ -41,7 +41,7 @@ use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_atmosphere::{Atmosphere, AtmosphereState};
 use orr_examples::fetch::TempDir;
 use orr_examples::fly::{Camera, note_view};
-use orr_examples::forest::linked::KERNELS;
+use orr_examples::linked_forest::KERNELS;
 use orr_examples::perf::{frame_to_frame_ms, pass_times, percentile};
 use orr_examples::window::{KeyCode, Window};
 use orr_examples::{

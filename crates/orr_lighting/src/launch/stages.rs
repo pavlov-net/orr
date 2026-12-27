@@ -24,7 +24,7 @@ use crate::specialize::{
     MAY_PARTICLES, MAY_PHOTON, MAY_PROXIES, MAY_REFERENCE, MAY_SCATTERING, MAY_SOURCES, MAY_UPDATE,
     MAY_VIEW, MAY_WALK, may_manifolds, scene_bit, splits_bounce, splits_first,
 };
-use crate::{Error, KernelSet, module};
+use crate::{Error, KernelSet};
 
 /// What a stage does in the pipeline.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1114,8 +1114,8 @@ impl Folded {
         let specs = &table.specs;
         let modules: Vec<&'static orr_shaders::ShaderModule> = specs
             .iter()
-            .map(|spec| module(kernels, spec.kernel.own()))
-            .collect::<Result<_, Error>>()?;
+            .map(|spec| kernels.module(spec.kernel.own()))
+            .collect::<Result<_, _>>()?;
         // The folds, each once: the table's stages, then the stages they are measured against.
         let mut folds: Vec<_> = modules.iter().copied().zip(specs.iter().copied()).collect();
         let mut fold = |module: &'static orr_shaders::ShaderModule, spec: Spec| {
@@ -1156,7 +1156,7 @@ impl Folded {
                             hit_surface: 0,
                             ..*spec
                         };
-                        Ok(fold(module(kernels, standard.kernel.own())?, standard))
+                        Ok(fold(kernels.module(standard.kernel.own())?, standard))
                     })
                     .transpose()
             })
@@ -1323,7 +1323,7 @@ impl PathPipeline {
             .zip(&labels)
             .zip(&code)
             .map(|(((spec, (bytes, entries)), label), code)| {
-                let m = module(kernels, spec.kernel.own())?;
+                let m = kernels.module(spec.kernel.own())?;
                 let stage = ShaderStage::new(device, m, spec.entry, SpecData { entries, bytes })?;
                 let stage = if cfg!(target_vendor = "apple") {
                     stage

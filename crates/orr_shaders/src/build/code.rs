@@ -769,6 +769,16 @@ fn compile_in(
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
+    let read = iter::once(&entry.kernel).chain(links.iter().map(|l| &l.path));
+    if !held
+        .sources
+        .points(Target::Spirv, read)
+        .is_subset(&entry.points)
+    {
+        return Err(
+            "rebuild required: it uses a link point that it did not at the build".to_owned(),
+        );
+    }
     let unit = Unit {
         name: &entry.name,
         module: &entry.module,
