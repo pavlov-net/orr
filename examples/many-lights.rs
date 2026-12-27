@@ -71,7 +71,11 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         .value("--candidates")
         .map(|n| n.parse().expect("--candidates N"));
     let lighting = ViewLighting {
-        local_light_share: if power { 0.0 } else { 0.5 },
+        local_light_share: if power {
+            0.0
+        } else {
+            defaults.local_light_share
+        },
         light_reuse: options.has("--light-reuse").then(|| LightReuse {
             candidates: candidates.unwrap_or(reuse.candidates),
             neighbors: options

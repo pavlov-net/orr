@@ -60,6 +60,12 @@ struct Root
     uint seed;
     uint fed_lights;
     uint fed_entries;
+    // Experiment: draws each ready-drawn sample is resampled from for a surface of its tile; 0 for
+    // one draw as it comes.
+    uint resample;
+    uint _pad0;
+    uint _pad1;
+    uint _pad2;
 }
 ORR_ROOT(Root);
 
@@ -329,6 +335,9 @@ void main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID, uint lane: SV
     {
         out.count = count;
         out.share = count > 0 ? root.share * float(surfaces[1]) / float(max(surfaces[0], 1u)) : 0.0;
+        // Resampled samples serve a tile without feedback too.
+        if (root.resample > 0 && !(out.share > 0.0))
+            out.share = 1e-6;
         // One vertex each that the light reached and missed beside those counted: a half without
         // any.
         out.directional_seen = clamp(float(surfaces[3] + 1) / float(surfaces[2] + 2), SEEN_MIN, 1.0 - SEEN_MIN);
@@ -578,5 +587,18 @@ void presample(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
     if (!(local.share > 0.0))
         return;
     Sampler rng = Sampler(uint2(tile, lane), root.frame, root.seed ^ 0x6c6f6361u);
+    if (root.resample > 0)
+    {
+        // Each sample takes a surface of its own, spread over the tile's rows.
+        uint k = 2 * lane + (rng.next_bits() & 1);
+        int2 at = int2(group.xy * LOCAL_TILE + uint2(k % LOCAL_TILE, k / LOCAL_TILE)) - int2(local_tile_offset(root.frame, root.seed));
+        uint2 pixel = uint2(max(at, int2(0)));
+        if (all(at >= 0) && all(pixel < root.gbuffer.extent) && root.gbuffer.depth.get<Texture2D<float>>().Load(int3(pixel, 0)) > 0.0)
+        {
+            GSurface g = load_gsurface(root.view, root.gbuffer, pixel);
+            local.samples[lane] = resampled_draw<Surface>(root.set, local, g, root.view.eye_render.xyz, root.resample, rng);
+            return;
+        }
+    }
     local.samples[lane] = local_draw<Surface>(root.set, local, lane, rng);
 }

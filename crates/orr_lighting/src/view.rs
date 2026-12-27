@@ -167,6 +167,9 @@ pub struct ViewLighting {
     pub light_reuse: Option<LightReuse>,
     /// Experiment: lights by place for the vertices past the first; `None` for the light tiles.
     pub light_places: Option<LightPlaces>,
+    /// Experiment: draws that each sample a tile's first vertices share is resampled from for a
+    /// surface of the tile; 0 for one draw as it comes.
+    pub local_resample: u32,
 }
 
 /// Experiment: the lights by place that paths' later vertices draw from.
@@ -184,6 +187,9 @@ pub struct LightPlaces {
     pub feed_later: u32,
     /// Two to this many cells.
     pub cells_log2: u32,
+    /// Draws each sample of a cell is resampled from for a surface of the cell; 0 for one draw as it
+    /// comes.
+    pub resample: u32,
 }
 
 impl Default for LightPlaces {
@@ -195,6 +201,7 @@ impl Default for LightPlaces {
             feed_first: 10,
             feed_later: 50,
             cells_log2: 14,
+            resample: 0,
         }
     }
 }
@@ -211,6 +218,7 @@ fn experiment_places() -> Option<LightPlaces> {
         &mut p.feed_first,
         &mut p.feed_later,
         &mut p.cells_log2,
+        &mut p.resample,
     ];
     for (d, n) in fields.into_iter().zip(v.split(',')) {
         *d = n.trim().parse().expect("ORR_PLACES takes numbers");
@@ -311,11 +319,11 @@ impl ViewLighting {
 }
 
 /// Experiment: `ORR_DI` as candidates at the first vertex, at later ones and percent of local
-/// share, such as `1,1,90`.
-fn experiment_di() -> [u32; 3] {
-    static DI: std::sync::OnceLock<[u32; 3]> = std::sync::OnceLock::new();
+/// share, and [`ViewLighting::local_resample`], such as `1,1,90,4`.
+fn experiment_di() -> [u32; 4] {
+    static DI: std::sync::OnceLock<[u32; 4]> = std::sync::OnceLock::new();
     *DI.get_or_init(|| {
-        let mut di = [8, 4, 50];
+        let mut di = [8, 4, 50, 0];
         if let Ok(v) = std::env::var("ORR_DI") {
             for (d, n) in di.iter_mut().zip(v.split(',')) {
                 *d = n.trim().parse().expect("ORR_DI takes numbers");
@@ -327,7 +335,7 @@ fn experiment_di() -> [u32; 3] {
 
 impl Default for ViewLighting {
     fn default() -> Self {
-        let [primary, bounce, share] = experiment_di();
+        let [primary, bounce, share, local_resample] = experiment_di();
         Self {
             primary_di_candidates: primary,
             bounce_di_candidates: bounce,
@@ -350,6 +358,7 @@ impl Default for ViewLighting {
             traced_primary: true,
             light_reuse: None,
             light_places: experiment_places(),
+            local_resample,
         }
     }
 }
@@ -2713,6 +2722,10 @@ impl LightingKernels {
                     seed: pass.seed,
                     fed_lights: view.feedback[1 - written].tables.lights,
                     fed_entries: view.feedback[1 - written].tables.entries,
+                    resample: lighting.local_resample,
+                    _pad0: 0,
+                    _pad1: 0,
+                    _pad2: 0,
                 },
             );
             let [w, h] = view.local_tiles;
@@ -2760,9 +2773,9 @@ impl LightingKernels {
                         reset: u32::from(std::mem::take(&mut memory.new) || reset),
                         frame: pass.sample_index,
                         seed: pass.seed,
+                        resample: settings.resample,
                         _pad0: 0,
                         _pad1: 0,
-                        _pad2: 0,
                     },
                 );
                 list.begin_pass("lights by place", false);

@@ -3,6 +3,7 @@
 #include "orr_root.h"
 import orr_shaders.abi;
 import orr_shaders.math;
+import orr_shaders.packing;
 import orr_shaders.random;
 import orr_shaders.sampling;
 import orr_scene.surface;
@@ -29,9 +30,9 @@ struct Root
     uint reset;
     uint frame;
     uint seed;
+    uint resample;
     uint _pad0;
     uint _pad1;
-    uint _pad2;
 }
 ORR_ROOT(Root);
 
@@ -68,6 +69,8 @@ void main(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
                 cell.fed[lane] = 0;
                 cell.weights[lane] = 0.0;
             }
+            if (lane < PLACE_POINTS)
+                cell.points[lane] = uint4(0);
             if (lane == 0)
             {
                 cell.age = 0;
@@ -125,9 +128,37 @@ void main(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
     if (!(share > 0.0))
         return;
 
-    // One sample a lane, spread evenly over the mixture of the cell's lights and the light set's.
+    // One sample a lane, spread evenly over the mixture of the cell's lights and the light set's, or
+    // resampled from several for one of the surfaces that fed the cell.
     Sampler rng = Sampler(uint2(group.x, lane), root.frame, root.seed ^ 0x706c6163u);
-    float choice = (float(lane) + rng.next()) / float(PLACE_DRAWS);
+    uint4 fed_point = cell.points[lane % PLACE_POINTS];
+    if (root.resample == 0 || fed_point.w == 0)
+    {
+        cell.samples[lane] = place_sample(set, (float(lane) + rng.next()) / float(PLACE_DRAWS), share, total, rng);
+        return;
+    }
+    DrawSurface at;
+    at.position = asfloat(fed_point.xyz);
+    at.normal = oct_decode_snorm16(fed_point.w ^ PLACE_NO_NORMAL);
+    at.wo = at.normal;
+    at.diffuse = 1.0;
+    at.specular = 0.0;
+    at.a2 = 1.0;
+    ResampledDraw r = ResampledDraw.none();
+    for (uint m = 0; m < root.resample; m++)
+    {
+        LightSample s = place_sample(set, (float(m) + rng.next()) / float(root.resample), share, total, rng);
+        float2 point = rng.next2();
+        r.add(set, at, s, drawn_ratio(s), point, rng.next());
+    }
+    cell.samples[lane] = r.finish(root.resample);
+}
+
+// A sample by `choice` in [0, 1) of the mixture of the cell's lights, which take `share` of it and
+// whose weights add up to `total`, and the light set's: its density the light set's alone, beside
+// how often it is drawn over that (`drawn_ratio`).
+LightSample place_sample(LightSetGpu* set, float choice, float share, float total, inout Sampler rng)
+{
     uint pick = rng.next_bits();
     uint2 bits = uint2(rng.next_bits(), rng.next_bits());
     float4 u = rng.next4();
@@ -165,5 +196,5 @@ void main(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
         float own = held < PLACE_LIGHTS ? held_weights[held] / total : 0.0;
         s.bits |= ratio_bits(share * own / global_selection(set, s.light) + 1.0 - share);
     }
-    cell.samples[lane] = s;
+    return s;
 }
