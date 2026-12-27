@@ -60,9 +60,9 @@ void keys(uint3 id: SV_DispatchThreadID)
     o.up1 = cache_key_up(key, carry, 1);
     o.up2 = cache_key_up(key, carry, 2);
     uint2 beside = uint2(key.x ^ 1, key.y);
-    o.over = (cache_key_over(key, key, carry, 2) ? 1 : 0) | (cache_key_over(o.up1, key, carry, 2) ? 2 : 0)
-        | (cache_key_over(o.up2, key, carry, 2) ? 4 : 0) | (cache_key_over(beside, key, carry, 2) ? 8 : 0)
-        | (cache_key_over(key, o.up1, 0, 2) ? 16 : 0);
+    o.over = (cache_key_over(key, uint3(key, carry)) ? 1 : 0) | (cache_key_over(o.up1, uint3(key, carry)) ? 2 : 0)
+        | (cache_key_over(o.up2, uint3(key, carry)) ? 4 : 0) | (cache_key_over(beside, uint3(key, carry)) ? 8 : 0)
+        | (cache_key_over(key, uint3(o.up1, 0)) ? 16 : 0);
     root.keys[id.x] = o;
 }
 

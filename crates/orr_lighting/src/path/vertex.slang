@@ -111,9 +111,10 @@ bool sparse_feed_set(uint4* feed)
 // Whether the view path in `slot`, whose flags are `flags`, may end in the cache's cell
 // `key` at its `opaque`th opaque vertex under sparse paths, as `last` says at the last its root lets
 // it take. A block's full path goes on past its first bounce, as ORCA's sparse paths do, and like an
-// update path no path ends in the cell it last fed, nor in one above it.
-bool sparse_may_end(PathRoot r, uint slot, uint flags, uint opaque, bool last, uint2 key)
+// update path no path ends in the cell it last fed, `fed`, nor in one above it (`cache_key_over`).
+bool sparse_may_end(PathRoot r, uint slot, uint flags, uint opaque, bool last, uint2 key, out uint3 fed)
 {
+    fed = uint3(0);
     uint4* feed = sparse_feed_words(r, slot, 1, full_launch(r));
     if ((flags & HOT_ARRIVED) != 0)
     {
@@ -121,17 +122,19 @@ bool sparse_may_end(PathRoot r, uint slot, uint flags, uint opaque, bool last, u
         if (!full_launch(r))
             return true;
         // The last vertex it fed: one that scattered too little to weigh light by fed none.
-        uint fed = min(opaque - 1, SPARSE_FEEDS);
-        while (fed > 1 && !sparse_feed_set(sparse_feed_words(r, slot, fed, true)))
-            fed--;
+        uint at = min(opaque - 1, SPARSE_FEEDS);
+        while (at > 1 && !sparse_feed_set(sparse_feed_words(r, slot, at, true)))
+            at--;
         // The first one's cell is yet to be found (SPARSE_FEED_GBUFFER). Only at its last bounce may
         // the path end in what may be that cell: it would lose the light there otherwise.
-        if (fed <= 1)
+        if (at <= 1)
             return last;
-        feed = sparse_feed_words(r, slot, fed, true);
+        feed = sparse_feed_words(r, slot, at, true);
     }
     uint w = load_coherent(feed + 1).w;
-    return (w & SPARSE_FEED_SET) == 0 || !cache_key_over(key, load_coherent(feed).xy, w >> SPARSE_FEED_CARRY_SHIFT, cache_up_levels(r));
+    if ((w & SPARSE_FEED_SET) != 0)
+        fed = uint3(load_coherent(feed).xy, w >> SPARSE_FEED_CARRY_SHIFT);
+    return !cache_key_over(key, fed);
 }
 
 // The cold words of the slice's `slot`th path, where the scene may hold a layer or an interior.
@@ -1337,34 +1340,40 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     if (alive && cache && !first && !LAYER && (!UNIFORM_REORDER || input.y != PAYLOAD_MISSED))
     {
         CacheCell cell = cache_cell(r.cache, r.scene, g.position, cache_normal(g), u_cell, true);
-        // A cell holds its voxel's mean light, which a ray shorter than the voxel's diagonal can
+        // A cell holds its voxel's mean light, which a ray no longer than a few of its edges can
         // end short of: the near part of a voxel sees a corner's occlusion or a contact shadow the
-        // mean leaves out, whatever surface the ray meets, so such a path goes on. The last
-        // bounce ends in the cache regardless, since no ray past it finds the light another way.
+        // mean leaves out, whatever surface the ray meets, so such a path goes on, as it does from a
+        // cell of too few samples. The last bounce ends in the cache regardless, since no ray past
+        // it finds the light another way.
         bool last = opaque == r.max_bounces + 2;
-        bool apart = t > CACHE_MIN_RAY_CELLS * cell.size;
+        // The longest edge of a cell this path may end in.
+        float widest = t / CACHE_MIN_RAY_CELLS;
+        if (!update && !was_diffuse)
+            widest = min(widest, cone.x);
+        bool apart = widest > cell.size;
         // Whether the path goes on where those of its block's other pixels, which feed no cell, end.
         bool alone = false;
         bool ends;
+        uint3 fed = uint3(0);
         if (update)
         {
             // An update path also skips the cell it last added to, whose light would feed on itself.
-            uint4 fed = load_coherent(path_record(r, slot) + UPDATE_CELL_AT);
-            ends = scattered >= 2 && (last || (apart && cache_takes(b))) && !cache_key_over(cell.key, fed.xy, fed.z, cache_up_levels(r));
+            fed = load_coherent(path_record(r, slot) + UPDATE_CELL_AT).xyz;
+            ends = scattered >= 2 && (last || (apart && cache_takes(b))) && !cache_key_over(cell.key, fed);
         }
         else
         {
             // A cell holds its voxel's mean light, not how a walk spreads light below the surface: a
             // vertex that may walk goes on.
-            ends = last || (!walks && (was_diffuse || cone.x > cell.size) && apart && cache_takes(b));
+            ends = last || (!walks && apart && cache_takes(b));
             if (FIRST != 1 && ends && sparse_paths(r))
             {
-                ends = sparse_may_end(r, slot, flags, opaque, last, cell.key);
+                ends = sparse_may_end(r, slot, flags, opaque, last, cell.key, fed);
                 alone = !ends && walks_for_block(r);
             }
         }
         float3 cached;
-        if ((ends || alone) && cache_lookup(r.cache, cell.key, cached))
+        if ((ends || alone) && cache_lookup(r.cache, r.scene, cell, g.position, cache_normal(g), rng, cached, last, widest, fed))
         {
             if (alone)
                 walk_alone(r, slot);
@@ -3094,17 +3103,16 @@ bool linked_flight<M : IMedium>(PathRoot r, uint slot, inout uint4 words)
 
 // The vertex of `slot`'s path in an interior's medium, which its raygen made and weighed the path
 // by, what it runs in its payload's second word (`MEDIUM_*`) and whether the path walked in its
-// last. At a scatter the first word's distance along its ray: in real time the world cache's light
-// for the interior there ends the path, as past the dielectric depth; otherwise the vertex draws a
-// light weighed by the medium's phase function, whose shadow ray the interior's transmittance dims,
-// and its next ray from the phase function. A scatter that walks the interior's dense medium leaves
-// the walk in the path's cold words (`MEDIUM_WALKS`) for its raygen to run: the walk meets what
-// light the surfaces about it send in, but no lamp, so the vertex draws its light among the lamps,
-// which its shadow ray reaches where they lie in the interior too. Where a walk stops at its cap
-// (`MEDIUM_CAPPED`) it leaves the interior where `capped_exit` says, along a cosine draw, with the
-// share it would yet carry out; the path then lies past that surface, and the vertex takes the
-// lights but the environment as `InteriorExitScatter` gathers them, which its ray meets for nothing
-// (`PDF_LIT`). The walk was the bounce of the vertex where it leaves.
+// last. At a scatter the first word's distance along its ray, the vertex draws a light weighed by
+// the medium's phase function, whose shadow ray the interior's transmittance dims, and its next ray
+// from the phase function. A scatter that walks the interior's dense medium leaves the walk in the
+// path's cold words (`MEDIUM_WALKS`) for its raygen to run: the walk meets what light the surfaces
+// about it send in, but no lamp, so the vertex draws its light among the lamps, which its shadow
+// ray reaches where they lie in the interior too. Where a walk stops at its cap (`MEDIUM_CAPPED`)
+// it leaves the interior where `capped_exit` says, along a cosine draw, with the share it would yet
+// carry out; the path then lies past that surface, and the vertex takes the lights but the
+// environment as `InteriorExitScatter` gathers them, which its ray meets for nothing (`PDF_LIT`).
+// The walk was the bounce of the vertex where it leaves.
 public void path_medium_vertex<M : IMedium>(PathRoot r, uint slot, inout uint4 words)
 {
     // The reference's flight through the linked medium runs the vertex where it scatters.
@@ -3129,7 +3137,6 @@ public void path_medium_vertex<M : IMedium>(PathRoot r, uint slot, inout uint4 w
     uint4 w1;
     uint4 w0 = start_words(at, walk, bent, w1);
     uint flags = w0.w;
-    bool along = (flags & HOT_COUNTED) != 0;
     flags &= ~(HOT_RAY | HOT_SHADOW | HOT_SHADOW_FAR | HOT_CAMERA | HOT_MEDIUM | HOT_DIFFUSE | HOT_WINDOW | HOT_ANY_SIDE);
     uint2 pixel = slot_pixel(r, slot);
     // Only an interior's dense walk stops at its cap.
@@ -3229,20 +3236,14 @@ public void path_medium_vertex<M : IMedium>(PathRoot r, uint slot, inout uint4 w
     if (!capped)
         cone.x += cone.y * asfloat(word);
     bool alive = carries(throughput) && opaque <= r.max_bounces + 1;
-    // In real time a scatter takes the cache's light for the medium, which ends the path past the
-    // vertex's next-event estimation.
-    bool cache_ends = false;
-    if (mode.cache && !capped && !dense)
+    if (!alive)
     {
-        if (along && alive)
+        // The last bounce's scatter takes the cache's light where a cell covers it, as a surface does.
+        if (mode.cache && !capped && !dense && (w0.w & HOT_COUNTED) != 0 && carries(throughput))
         {
             float4 gathered = asfloat(load_coherent(at + 3));
             store_coherent(at + 3, asuint(float4(gathered.xyz + throughput * interior_ambient(r, point, dir, rng), gathered.w)));
         }
-        cache_ends = true;
-    }
-    if (!alive)
-    {
         // No walk starts.
         words.y = MEDIUM_SCATTERS;
         store_coherent(at, uint4(0, 0, 0, hot_flags(flags, rng.dimension)));
@@ -3332,7 +3333,7 @@ public void path_medium_vertex<M : IMedium>(PathRoot r, uint slot, inout uint4 w
     }
     // The phase function draws its own density, so the next ray keeps the throughput; a way out is
     // the direction the cosine draw took.
-    bool goes = !cache_ends && (capped || scatter_pdf > 0.0) && (capped || roulette_survives(r, opaque, u_roulette, onward)) && carries(onward);
+    bool goes = (capped || scatter_pdf > 0.0) && (capped || roulette_survives(r, opaque, u_roulette, onward)) && carries(onward);
     // A scatter's next ray leaves from the point itself: no offset for the medium to cover. A way
     // out's leaves the interior, and the medium of an outer one covers its offset too.
     float3 origin = capped ? entered_origin(cold, point, normal, wi) : point;

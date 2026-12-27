@@ -44,9 +44,8 @@ use crate::shaders::{
         HOT_DEPTH_MASK, INTERIOR_POINT_WORDS, MANIFOLD_BASE_WORDS,
     },
     path::{
-        CACHE_SPARSE, CACHE_SPARSE_UP, CACHE_TERMINATE, LIGHT_ENVIRONMENT_BY_RAYS,
-        LIGHT_FEEDBACK_COUNT, LIGHT_FULL_PATHS, LIGHT_REPLAYS, LIGHT_WALKS_APART, SSS_FIRST_ONLY,
-        SSS_PRIMARY_ONLY,
+        CACHE_SPARSE, CACHE_TERMINATE, LIGHT_ENVIRONMENT_BY_RAYS, LIGHT_FEEDBACK_COUNT,
+        LIGHT_FULL_PATHS, LIGHT_REPLAYS, LIGHT_WALKS_APART, SSS_FIRST_ONLY, SSS_PRIMARY_ONLY,
     },
     restir::{RESTIR_DROPS_BLOCKED, RESTIR_HISTORY, RESTIR_MAX_NEIGHBORS},
 };
@@ -103,14 +102,15 @@ pub struct ViewLighting {
     /// Real time only: one pixel of each 4 x 4 block, or 2 x 2 in a scene where light may reach a
     /// path through the surfaces of solid glass, in an order drawn anew once each has had its turn,
     /// runs its full path each frame, and every other pixel's path ends where its first bounce ray
-    /// meets an opaque surface whose world cache cell, or one of the two cells above it, holds
-    /// light, taking that light without shading the surface. That surface's own texture, normal map
-    /// and glossy light then show only as the cell's mean. A path goes on as before past a surface
-    /// that emits, is unlit, may scatter light under it (subsurface) or is a foliage card, in an
-    /// interior, and where none of those cells holds light yet, which it then adds to them unless
-    /// light may reach it through the surfaces of solid glass. A glossy reflection narrower than
-    /// the cell goes on too, more often the smoother the surface it left and the nearer what it
-    /// meets: always from a mirror, and from roughness 0.5 up only within the cell's diagonal.
+    /// meets an opaque surface whose world cache cell, or one of the two cells above it, holds 8
+    /// samples of light, taking that light without shading the surface. That surface's own texture,
+    /// normal map and glossy light then show only as the cell's mean. A path goes on as before past
+    /// a surface that emits, is unlit, may scatter light under it (subsurface) or is a foliage
+    /// card, in an interior, and where none of those cells holds as many yet, to which it then adds
+    /// its light unless light may reach it through the surfaces of solid glass. A glossy reflection
+    /// narrower than the cell goes on too, more often the smoother the surface it left and the
+    /// nearer what it meets: always from a mirror, and from roughness 0.5 up only within three of
+    /// the cell's edges.
     ///
     /// The full paths fill the cache in place of the update paths: each adds the light it gathers
     /// to the cells of its first four opaque surfaces and the two cells above each, and ends in
@@ -459,9 +459,6 @@ const LOCAL_TILE: u32 = 16;
 /// reference.
 const ROULETTE_DEPTH: u32 = 1;
 const REFERENCE_ROULETTE_DEPTH: u32 = 64;
-
-/// The `cache_flags` of sparse paths, which roots that run none of them drop.
-const CACHE_SPARSE_ALL: u32 = CACHE_SPARSE | CACHE_SPARSE_UP;
 
 /// The layer vertices a reference path takes at least: a ray through a solid can take many.
 const REFERENCE_DIELECTRIC_DEPTH: u32 = 64;
@@ -1624,7 +1621,6 @@ fn update_root(root: &PathRoot, block: u32) -> PathRoot {
         dof_background: StorageImageIndex::NONE,
         dielectric_flags: root.dielectric_flags & DIELECTRIC_DISPERSION,
         pixel_fraction: 1.0,
-        // Under sparse paths they keep CACHE_SPARSE_UP: they fill the cells above theirs too.
         cache_flags: root.cache_flags & !CACHE_SPARSE,
         ..*root
     }
@@ -2745,7 +2741,7 @@ impl LightingKernels {
             cache_flags: if reference {
                 0
             } else if sparse_paths {
-                CACHE_TERMINATE | CACHE_SPARSE | CACHE_SPARSE_UP
+                CACHE_TERMINATE | CACHE_SPARSE
             } else {
                 CACHE_TERMINATE
             },
@@ -3076,7 +3072,7 @@ impl LightingKernels {
                 mode: 0,
                 first_lights: GpuPtr::NULL,
                 pixel_fraction: 1.0,
-                cache_flags: root.cache_flags & !CACHE_SPARSE_ALL,
+                cache_flags: root.cache_flags & !CACHE_SPARSE,
                 ..root
             };
             let memory = if apart {
@@ -3259,7 +3255,7 @@ impl LightingKernels {
     ) -> Result<(), Error> {
         // The layer guides run none of the view's sparse paths.
         let path = &PathRoot {
-            cache_flags: path.cache_flags & !CACHE_SPARSE_ALL,
+            cache_flags: path.cache_flags & !CACHE_SPARSE,
             ..*path
         };
         let masked = self.masked_frame(pass, lighting);
