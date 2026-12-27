@@ -30,6 +30,18 @@ public static const uint NEURAL_BOUNCE = 1 << 4;
 // It learns that light by its direction too, and views' first vertices take each diffuse ray from
 // `NeuralCacheGpu.guide` draws in proportion to it.
 public static const uint NEURAL_GUIDE = 1 << 5;
+// A table of means by place takes the part of the network in NEURAL_BOUNCE, for comparison: every
+// diffuse bounce adds to it.
+public static const uint NEURAL_TABLE = 1 << 6;
+// Voxel sizes a table's point adds to, one twice the last.
+public static const uint TABLE_LEVELS = 4;
+[Host] public static const uint TABLE_CELLS = 1 << 21;
+// Bounces a voxel holds before a lookup takes it, and before its sums are halved.
+public static const float TABLE_NEED = 64.0;
+public static const float TABLE_MOST = 4096.0;
+// Pixels whose bounces add to the table.
+[Host] public static const uint TABLE_COLUMNS = 2048;
+[Host] public static const uint TABLE_ROWS = 1152;
 // The roughness of a query for the light from the direction `NeuralQuery.view`.
 public static const float NEURAL_TOWARD = -2.0;
 // The roughness of a query for a diffuse lobe's incoming light, over its cosine density.
@@ -90,5 +102,6 @@ public struct NeuralCacheGpu
     // Per block of a view's pixels the sample of its bounce plus 1, and half the buffer on that of its
     // direction.
     uint* bounces;
-    uint64_t _pad1;
+    float4* table;               // TABLE_CELLS sums of light, and in w how many
+    uint4* starts;               // two per pixel: the cells of its bounce, and its throughput as halves
 }

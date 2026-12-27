@@ -83,6 +83,10 @@ void reset(uint3 id: SV_DispatchThreadID)
         root.stamps[i] = 0;
         for (uint b = i; b < NEURAL_BOUNCE_COLUMNS * NEURAL_BOUNCE_COLUMNS; b += root.entries)
             root.cache.bounces[b] = 0;
+        for (uint b = i; b < TABLE_CELLS; b += root.entries)
+            root.cache.table[b] = float4(0.0);
+        for (uint b = i; b < 2 * TABLE_COLUMNS * TABLE_ROWS; b += root.entries)
+            root.cache.starts[b] = uint4(0);
     }
     if (i == 0)
     {
@@ -109,8 +113,8 @@ void measure(uint3 id: SV_DispatchThreadID)
     sum = WaveActiveSum(sum);
     if (WaveIsFirstLane() && sum.y > 0.0)
     {
-        atomic_add_f32(&s.log_sum, sum.x);
-        atomic_add_f32(&s.log_count, sum.y);
+        atomic_add_field_f32(s.log_sum, sum.x);
+        atomic_add_field_f32(s.log_count, sum.y);
     }
 }
 
@@ -316,7 +320,7 @@ void gradients(uint3 id: SV_DispatchThreadID)
                 root.list[n] = e;
             }
         }
-        atomic_add_f32(&s.loss, loss);
+        atomic_add_field_f32(s.loss, loss);
     }
 }
 

@@ -7,6 +7,7 @@
 module light_places;
 
 import orr_shaders.abi;
+import orr_shaders.atomic;
 import orr_shaders.math;
 import orr_shaders.packing;
 import orr_shaders.random;
@@ -32,6 +33,8 @@ public static const float PLACE_SEEN_MIN = 0.05;
 
 public struct PlaceCell
 {
+    // First, for `place_samples`: MSL takes no address of a field.
+    LightSample samples[PLACE_DRAWS];
     // Per slot the light's feedback id plus 1, 0 for none; how many shadow rays toward it this frame
     // (low 16 bits), and how many reached it (high 16); and both summed over earlier frames, each
     // frame's fading by `keep`.
@@ -47,7 +50,6 @@ public struct PlaceCell
     // Surfaces that lately fed it: render-space points, and in w their normals
     // (`oct_encode_snorm16`) less a half turn of the bits, 0 for none.
     uint4 points[PLACE_POINTS];
-    LightSample samples[PLACE_DRAWS];
 }
 
 /// Pixels per side of a `BounceTile`.
@@ -91,10 +93,10 @@ public void bounce_add(LightPlacesGpu* c, uint2 pixel, float direct, float bounc
     uint h = asuint(direct) ^ pcg(asuint(bounced) ^ pixel.x);
     direct = max(direct, 0.0);
     bounced = max(bounced, 0.0);
-    InterlockedAdd(tile.sums[0], 1u);
-    InterlockedAdd(tile.sums[1], bounce_units(direct, h));
-    InterlockedAdd(tile.sums[2], bounce_units(direct * direct, h + 1));
-    InterlockedAdd(tile.sums[3], bounce_units(bounced * bounced * tile.means.w, h + 2));
+    atomic_add_at(tile.sums, 0, 1u);
+    atomic_add_at(tile.sums, 1, bounce_units(direct, h));
+    atomic_add_at(tile.sums, 2, bounce_units(direct * direct, h + 1));
+    atomic_add_at(tile.sums, 3, bounce_units(bounced * bounced * tile.means.w, h + 2));
 }
 
 public struct LightPlacesGpu
@@ -146,7 +148,7 @@ public LightSample* place_samples(LightPlacesGpu* c, WorldCacheGpu* cache, Scene
     PlaceCell* cell = c.cells + slot;
     if (!(cell.share > 0.0))
         return nullptr;
-    return &cell.samples[0];
+    return (LightSample*)cell;
 }
 
 // The cell of a surface at `p` with normal `n`, or null.
