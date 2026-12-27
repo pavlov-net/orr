@@ -40,6 +40,19 @@ cameras Bar, Counter, Window and Corner. One reference a camera, 2048 frames, ma
 
 Only yaw here: the camera must not slide through a glass. Check on the first images that DLSS is on and the output is 1920 wide.
 
+## E. A flickering lamp in the town, right after D
+
+Two trees of their own: mf (main) and pf (the six), each like m and p with recorder-with-changing-lights.patch applied last. Build
+many-lights only.
+
+`many-lights --headless --frames 100000 --extent 1920x1080` with `ORR_REC_WARM=96`, in mf first, then pf (name `six`):
+
+1. `ORR_REC_SCRIPT=flame:flame+step:lamps`, `ORR_REC_VARIANTS="ref:frames=1024|main:rr=1"`
+2. `ORR_REC_SCRIPT=blink:flame+step:lamps`, the same variants, another reference file
+
+results.jsonl has error, bias and flicker for each of 260 frames. Send the means of frames 200 to 259, where only the flame still
+changes, and of frames 20 to 139 and 140 to 199. `frame_ms` is from before the change.
+
 ## A, last view. NVIDIA's forest
 
 `nvidia-forest --scene DIR --pack FILE --headless --frames 1000000 --reconstruction upscale --extent 1920x1080` with
@@ -48,7 +61,7 @@ its numbers. Rows as in A for m and p, 1024 reference frames. Start nothing more
 
 ## Not in this turn
 
-The scripted lights, the flickering lamp (the changing lights thread has the recorder for it) and the complete render list.
+The scripted glass ball and the complete render list.
 
 ## What to send
 

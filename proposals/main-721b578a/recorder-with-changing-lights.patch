@@ -1,0 +1,1054 @@
+Lights that change, for the recorder and many-lights
+
+On top of recorder-with-forest.patch and correct-gpu-times.patch, on main 721b578a or with all-six.patch. With ORR_REC_SCRIPT the lights change
+while a setting runs, and every one of 260 frames is compared with its true picture. The header of crates/orr/src/record/script.rs describes it.
+
+    many-lights --headless --frames 100000 --extent 1920x1080     with
+    ORR_REC=<folder> ORR_REC_REF=<file, shared by the builds> ORR_REC_WARM=96 ORR_REC_SCRIPT=flame:flame+step:lamps
+    ORR_REC_VARIANTS="ref:frames=1024|main:rr=1"     (the name is only a label: six for the build with the six)
+
+flame:flame is a lamp at the middle of the square that flickers as a flame does from frame 20 on; +step:lamps has the others drop to a quarter at
+frame 20 and return at 140, which shows the delay as well. blink:flame is the same lamp at a quarter of its light for every other 15 frames.
+flame:flame and blink:flame need references of their own, since a flame falls to half its light. ORR_REC_VIDEO=<ffmpeg> also writes a video a row.
+
+results.jsonl: error, bias and flicker have a value a frame. Compare the means of frames 200 to 259: the flame still burns there, the other
+lamps have been back for a second. gpu_ms and passes are of frames 24 to 39, just after the change; frame_ms is of the frames before it.
+
+diff --git a/crates/orr/src/lib.rs b/crates/orr/src/lib.rs
+index 77ad711..97c30b8 100644
+--- a/crates/orr/src/lib.rs
++++ b/crates/orr/src/lib.rs
+@@ -129,7 +129,7 @@ use orr_scene::{
+ };
+ 
+ mod probe;
+-mod record;
++pub mod record;
+ 
+ pub use probe::PixelProbe;
+ use probe::{ProbeAt, record_probe, take_probe};
+diff --git a/crates/orr/src/record.rs b/crates/orr/src/record.rs
+index e8a8d72..1b1629c 100644
+--- a/crates/orr/src/record.rs
++++ b/crates/orr/src/record.rs
+@@ -11,6 +11,9 @@
+ //! `ORR_REC_REF` the reference is kept in that file, and a later run of the same view takes it from
+ //! there in place of recording `ref`. `results.jsonl` in the directory gets a
+ //! line per setting.
++//!
++//! With `ORR_REC_SCRIPT` the lights change while a setting runs, and every frame counts.
++//! `record/script.rs` describes it.
+ 
+ use std::collections::{BTreeMap, HashSet};
+ use std::io::Write as _;
+@@ -27,6 +30,10 @@ use orr_scene::{FrameStats, ViewHistoryId};
+ 
+ use crate::LitView;
+ 
++mod script;
++pub use script::Moment;
++use script::Script;
++
+ /// Frames with exact pass times.
+ const TIMED: u32 = 16;
+ /// Frames between a moving camera's passes of the view's own place.
+@@ -47,6 +54,8 @@ const FLOOR: f64 = 0.01;
+ struct Variant {
+     name: String,
+     keys: Vec<(String, String)>,
++    /// The script's frame a reference holds still at.
++    at: Option<u32>,
+ }
+ 
+ impl Variant {
+@@ -56,7 +65,7 @@ impl Variant {
+     }
+ 
+     fn reference(&self) -> bool {
+-        self.name == "ref"
++        self.name == "ref" || self.at.is_some()
+     }
+ }
+ 
+@@ -148,6 +157,7 @@ struct Recorder {
+     /// Where the reference is kept for later runs.
+     kept: Option<PathBuf>,
+     scores: Vec<std::thread::JoinHandle<String>>,
++    script: Option<Script>,
+ }
+ 
+ fn recorder() -> Option<std::sync::MutexGuard<'static, Recorder>> {
+@@ -168,11 +178,26 @@ fn recorder() -> Option<std::sync::MutexGuard<'static, Recorder>> {
+             Variant {
+                 name: name.trim().to_owned(),
+                 keys: keys.collect(),
++                at: None,
+             }
+         });
+         let mut variants: Vec<Variant> = variants.collect();
+         let kept = std::env::var_os("ORR_REC_REF").map(PathBuf::from);
+-        let reference = kept.as_deref().and_then(Reference::load).map(Arc::new);
++        let mut script = Script::from_env(&dir);
++        let mut reference = None;
++        if let Some(script) = &mut script {
++            let asked = variants.iter().position(|v| v.name == "ref");
++            let keys = asked.map_or_else(Vec::new, |at| variants.remove(at).keys);
++            let missing = script.load(kept.as_deref());
++            let references = missing.into_iter().map(|at| Variant {
++                name: format!("ref{at}"),
++                keys: keys.clone(),
++                at: Some(at),
++            });
++            variants.splice(0..0, references);
++        } else {
++            reference = kept.as_deref().and_then(Reference::load).map(Arc::new);
++        }
+         if reference.is_some() {
+             variants.retain(|v| !v.reference());
+         }
+@@ -197,6 +222,7 @@ fn recorder() -> Option<std::sync::MutexGuard<'static, Recorder>> {
+             reference,
+             kept,
+             scores: Vec::new(),
++            script,
+         }))
+     });
+     recorder.as_ref().map(|r| r.lock().expect("recorder"))
+@@ -245,7 +271,9 @@ impl Recorder {
+     fn warm(&self) -> u32 {
+         self.number(
+             "warm",
+-            if self.variant().reference() {
++            if self.variant().at.is_some() {
++                script::REFERENCE_WARM
++            } else if self.variant().reference() {
+                 REFERENCE_WARM
+             } else {
+                 self.warm
+@@ -268,6 +296,21 @@ impl Recorder {
+         )
+     }
+ 
++    /// Whether the variant runs the script, rather than holding still for a reference.
++    fn plays(&self) -> bool {
++        self.script.is_some() && !self.variant().reference()
++    }
++
++    /// The script's frame that the next lit frame shows.
++    fn moment(&self) -> Option<Moment> {
++        let script = self.script.as_ref()?;
++        let first = self.warm() + self.timed();
++        Some(match self.variants.get(self.at)?.at {
++            Some(at) => script.still(at),
++            None => script.moment(self.lit.saturating_sub(first)),
++        })
++    }
++
+     fn shoots(&self) -> bool {
+         let first = self.warm() + self.timed();
+         (first..first + self.span()).contains(&self.lit)
+@@ -294,12 +337,14 @@ impl Recorder {
+     }
+ 
+     fn moves(&self) -> bool {
+-        self.number("yaw", 0) > 0 || self.number("slide", 0) > 0
++        !self.plays() && (self.number("yaw", 0) > 0 || self.number("slide", 0) > 0)
+     }
+ 
+     /// Frames from the first whose image counts to past the last.
+     fn span(&self) -> u32 {
+-        if self.cut() > 0 {
++        if self.plays() {
++            self.script.as_ref().expect("a script").frames()
++        } else if self.cut() > 0 {
+             self.frames() * (self.away() + self.cut())
+         } else if self.moves() {
+             self.frames() * SWING
+@@ -317,10 +362,20 @@ impl Recorder {
+     }
+ 
+     fn times(&self) -> bool {
++        if self.plays() {
++            // A step came four frames before.
++            let first = self.warm() + self.timed() + 24;
++            return (first..first + TIMED).contains(&self.lit);
++        }
+         (self.warm()..self.warm() + self.timed()).contains(&self.lit)
+     }
+ 
+     fn image(&mut self, shot: &Screenshot) {
++        if self.plays() {
++            let name = self.variant().name.clone();
++            self.script.as_mut().expect("a script").image(&name, shot);
++            return;
++        }
+         let size = shot.size.map(|s| s as usize);
+         let frames = self.frames() as usize;
+         let now = &mut self.now;
+@@ -367,6 +422,10 @@ impl Recorder {
+         if self.lit < done || !self.images.is_empty() || !self.timed.is_empty() {
+             return;
+         }
++        if self.plays() {
++            self.close_played(device);
++            return;
++        }
+         let images = std::mem::take(&mut self.now);
+         let n = f64::from(images.count);
+         let mean: Vec<[f64; 3]> = images.sum.iter().map(|s| s.map(|v| v / n)).collect();
+@@ -377,6 +436,18 @@ impl Recorder {
+             &mean,
+             &mean,
+         );
++        if let Some(at) = self.variant().at {
++            let new = Reference {
++                size: images.size,
++                count: images.count,
++                mean,
++                tiles: images.tiles,
++            };
++            let kept = self.kept.as_deref();
++            self.script.as_mut().expect("a script").keep(at, new, kept);
++            self.next(device);
++            return;
++        }
+         let last: Vec<[f64; 3]> = images
+             .kept
+             .last()
+@@ -390,22 +461,6 @@ impl Recorder {
+             &last,
+             &mean,
+         );
+-        let median = |v: &[f64]| {
+-            let mut v = v.to_vec();
+-            v.sort_by(f64::total_cmp);
+-            v.get(v.len() / 2).copied().unwrap_or(0.0)
+-        };
+-        let mut passes: Vec<(&str, f64)> = self
+-            .passes
+-            .iter()
+-            .map(|(k, v)| (*k, median(v)))
+-            .filter(|p| p.1 >= 0.02)
+-            .collect();
+-        passes.sort_by(|a, b| b.1.total_cmp(&a.1));
+-        let passes: Vec<String> = passes
+-            .iter()
+-            .map(|(k, v)| format!("\"{k}\":{v:.3}"))
+-            .collect();
+         let keys: Vec<String> = self
+             .variant()
+             .keys
+@@ -419,16 +474,7 @@ impl Recorder {
+             images.size[1],
+             images.count,
+         );
+-        let tail = format!(
+-            ",\"photons\":[{},{},{}],\"frame_ms\":{:.3},\"busy_ms\":{:.3},\"gpu_ms\":{:.3},\"passes\":{{{}}}}}",
+-            median(&self.photons[0]),
+-            median(&self.photons[1]),
+-            median(&self.photons[2]),
+-            self.pace,
+-            median(&self.busy),
+-            median(&self.totals),
+-            passes.join(",")
+-        );
++        let tail = self.times_json();
+         // Scored aside, so that the GPU goes on with the next setting.
+         let reference = self.reference.clone();
+         if self.variant().reference() {
+@@ -448,6 +494,74 @@ impl Recorder {
+             let figures = reference.map_or_else(String::new, |r| score(&images, &mean, &r, &bias));
+             format!("{head}{figures}{tail}")
+         }));
++        self.next(device);
++    }
++
++    /// JSON fields of the variant's times, and the end of its line.
++    fn times_json(&self) -> String {
++        let median = |v: &[f64]| {
++            let mut v = v.to_vec();
++            v.sort_by(f64::total_cmp);
++            v.get(v.len() / 2).copied().unwrap_or(0.0)
++        };
++        let mut passes: Vec<(&str, f64)> = self
++            .passes
++            .iter()
++            .map(|(k, v)| (*k, median(v)))
++            .filter(|p| p.1 >= 0.02)
++            .collect();
++        passes.sort_by(|a, b| b.1.total_cmp(&a.1));
++        let passes: Vec<String> = passes
++            .iter()
++            .map(|(k, v)| format!("\"{k}\":{v:.3}"))
++            .collect();
++        format!(
++            ",\"photons\":[{},{},{}],\"frame_ms\":{:.3},\"busy_ms\":{:.3},\"gpu_ms\":{:.3},\"passes\":{{{}}}}}",
++            median(&self.photons[0]),
++            median(&self.photons[1]),
++            median(&self.photons[2]),
++            self.pace,
++            median(&self.busy),
++            median(&self.totals),
++            passes.join(",")
++        )
++    }
++
++    /// Files the variant that ran the script.
++    fn close_played(&mut self, device: &Device) {
++        let v = self.variant();
++        let keys: Vec<String> = v.keys.iter().map(|(k, v)| format!("{k}={v}")).collect();
++        let head = format!(
++            "{{\"variant\":\"{}\",\"keys\":\"{}\"",
++            v.name,
++            keys.join(",")
++        );
++        let tail = self.times_json();
++        let score = self.script.as_mut().expect("a script").score();
++        // Those before it are long done, and a run that is stopped keeps them.
++        self.file();
++        self.scores.push(std::thread::spawn(move || {
++            format!("{head}{}{tail}", score.join().expect("the frames' scores"))
++        }));
++        self.next(device);
++    }
++
++    /// Writes the scores of the variants that ended.
++    fn file(&mut self) {
++        let mut file = std::fs::OpenOptions::new()
++            .create(true)
++            .append(true)
++            .open(self.dir.join("results.jsonl"))
++            .expect("results");
++        for score in self.scores.drain(..) {
++            let line = score.join().expect("a score");
++            log::info!("{line}");
++            writeln!(file, "{line}").expect("results");
++        }
++    }
++
++    /// Goes on to the next variant, or ends the program after the last.
++    fn next(&mut self, device: &Device) {
+         self.passes.clear();
+         self.totals.clear();
+         self.busy.clear();
+@@ -456,16 +570,7 @@ impl Recorder {
+         self.lit = 0;
+         self.at += 1;
+         if self.at == self.variants.len() {
+-            let mut file = std::fs::OpenOptions::new()
+-                .create(true)
+-                .append(true)
+-                .open(self.dir.join("results.jsonl"))
+-                .expect("results");
+-            for score in self.scores.drain(..) {
+-                let line = score.join().expect("a score");
+-                log::info!("{line}");
+-                writeln!(file, "{line}").expect("results");
+-            }
++            self.file();
+             log::info!("recorded every setting");
+             // What still runs may use what the exit frees.
+             device
+@@ -778,3 +883,8 @@ pub(crate) fn rendered(history: ViewHistoryId, id: u64, exact: bool) {
+         r.pace = 1e3 * took / f64::from(PACED);
+     }
+ }
++
++/// What the script of a recorded run has the next frame show; none without one.
++pub fn moment() -> Option<Moment> {
++    recorder()?.moment()
++}
+diff --git a/crates/orr/src/record/script.rs b/crates/orr/src/record/script.rs
+new file mode 100644
+index 0000000..5f6a59d
+--- /dev/null
++++ b/crates/orr/src/record/script.rs
+@@ -0,0 +1,513 @@
++//! What changes while a recorded setting runs. `ORR_REC_SCRIPT` is a kind and, after a colon, what
++//! the program is to change ([`Moment::what`]), such as `step:sun`:
++//!
++//! - `step`: the lights fall to `ORR_REC_LOW` percent (25) at once at frame 20, and return at 140.
++//! - `switch`: the same with the lights off.
++//! - `fade`: they fall over 60 frames from frame 20 on, and return over 60 from 140 on.
++//! - `blink`: from frame 20 on they are at `ORR_REC_LOW` percent for every other 15 frames.
++//! - `flame`: from frame 20 on they flicker as a flame does, down to `ORR_REC_LOW` percent (50).
++//! - `gutter`: from frame 20 on they flicker down to three tenths, and at 140 they go out.
++//! - `city`: from frame 20 on each is on or off, for some seconds at a time that the program draws
++//!   by [`Moment::seconds`]. Their truth is half their light, so they had better be far away.
++//! - `move`: things move, and the lights stay.
++//!
++//! A second script of lights after a plus, such as `flame:torch+step:lamps`, changes others beside
++//! them ([`Moment::beside`]).
++//!
++//! Light adds up, so two references, of the lights as they are and at their least, give the truth
++//! of every frame of the first four. `move` has references at the frames of `ORR_REC_KEYS`, a list
++//! with commas, and only those are judged. References are kept as `ORR_REC_REF` with their number
++//! appended. With `ORR_REC_VIDEO`, the path of an ffmpeg, every setting's frames become a video,
++//! encoded as `ORR_REC_CODEC` says.
++
++use std::collections::BTreeMap;
++use std::io::Write as _;
++use std::path::{Path, PathBuf};
++use std::process::{Child, Command, Stdio};
++use std::sync::Arc;
++use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
++use std::thread::JoinHandle;
++
++use orr_output::Screenshot;
++
++use super::{FLOOR, Reference, hdr_flip, luminance};
++
++/// Frames before a reference's first counts: skies and photons follow what changed.
++pub(super) const REFERENCE_WARM: u32 = 64;
++/// The frames of the first change and the way back.
++const DOWN: u32 = 20;
++const UP: u32 = 140;
++const FRAMES: u32 = 260;
++/// Frames a fade takes, and a blink stays.
++const FADE: u32 = 60;
++const BLINK: u32 = 15;
++/// Pixels on a side of the blocks that errors are measured over: about what the eye takes for a
++/// patch of light rather than for grain.
++const BLOCK: usize = 24;
++/// Frames after a change whose FLIP is measured.
++const AFTER: [u32; 9] = [0, 1, 2, 4, 8, 16, 32, 64, 110];
++
++/// What a frame of a recorded run shows.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct Moment {
++    /// What the lights that change are multiplied by.
++    pub light: f32,
++    /// How long things have moved.
++    pub seconds: f64,
++    /// Which of its changes the program makes.
++    pub what: &'static str,
++    /// Other lights that change, and what they are multiplied by.
++    pub beside: Option<(&'static str, f32)>,
++}
++
++#[derive(Clone, Copy, PartialEq)]
++enum Kind {
++    Step,
++    Fade,
++    Blink,
++    Flame,
++    City,
++    Gutter,
++    Move,
++}
++
++struct Truth {
++    image: Reference,
++    /// Luminance over blocks.
++    blocks: Vec<f64>,
++}
++
++pub(super) struct Script {
++    dir: PathBuf,
++    kind: Kind,
++    what: &'static str,
++    low: f32,
++    beside: Option<(Kind, &'static str, f32)>,
++    keys: Vec<u32>,
++    truths: BTreeMap<u32, Arc<Truth>>,
++    ffmpeg: Option<PathBuf>,
++    /// Where the frames of the running setting go, how many have, and what comes of them.
++    playing: Option<(SyncSender<(u32, Vec<f32>)>, u32, JoinHandle<String>)>,
++    /// Writes the video of the true frames.
++    truth: Option<JoinHandle<()>>,
++    shown_truth: bool,
++}
++
++/// What judges one setting's frames.
++struct Judge {
++    size: [usize; 2],
++    truths: BTreeMap<u32, Arc<Truth>>,
++    /// Per frame of the script, the references whose sum by weight is its truth.
++    mixes: Vec<Vec<(u32, f64)>>,
++    flips: Vec<u32>,
++    exposure: f64,
++    ffmpeg: Option<PathBuf>,
++    file: PathBuf,
++}
++
++fn blocks(size: [usize; 2], luminance: impl Fn(usize) -> f64) -> Vec<f64> {
++    let across = size[0].div_ceil(BLOCK);
++    let mut sums = vec![[0.0, 0.0]; across * size[1].div_ceil(BLOCK)];
++    for y in 0..size[1] {
++        for x in 0..size[0] {
++            let b = &mut sums[y / BLOCK * across + x / BLOCK];
++            b[0] += luminance(y * size[0] + x);
++            b[1] += 1.0;
++        }
++    }
++    sums.iter().map(|[s, n]| s / n).collect()
++}
++
++/// How bright a flame is after `seconds`, from 0 to 1: smooth noise at three and nine changes a
++/// second.
++fn flame(seconds: f32) -> f32 {
++    let noise = |x: f32, seed: u32| {
++        let at = |i: u32| {
++            let h = (i ^ seed).wrapping_mul(0x9E37_79B1);
++            let h = (h ^ (h >> 15)).wrapping_mul(0x85EB_CA77);
++            (h ^ (h >> 13)) as f32 / u32::MAX as f32
++        };
++        let u = x.fract();
++        let u = u * u * (3.0 - 2.0 * u);
++        at(x as u32) * (1.0 - u) + at(x as u32 + 1) * u
++    };
++    let sum = 0.5 * noise(3.0 * seconds, 0x1234) + 0.5 * noise(9.0 * seconds, 0xABCD_0000);
++    ((sum - 0.5) * 1.6 + 0.5).clamp(0.0, 1.0)
++}
++
++impl Script {
++    pub(super) fn from_env(dir: &Path) -> Option<Self> {
++        let asked = std::env::var("ORR_REC_SCRIPT").ok()?;
++        let percent = |v: String| v.parse::<f32>().expect("percent") / 100.0;
++        let low = std::env::var("ORR_REC_LOW").ok().map(percent);
++        let one = |asked: &str| {
++            let (kind, what) = asked.split_once(':').unwrap_or((asked, ""));
++            let what: &'static str = String::leak(what.to_owned());
++            let dim = low.unwrap_or(0.25);
++            match kind {
++                "step" => (Kind::Step, what, dim),
++                "switch" => (Kind::Step, what, 0.0),
++                "fade" => (Kind::Fade, what, dim),
++                "blink" => (Kind::Blink, what, dim),
++                "flame" => (Kind::Flame, what, low.unwrap_or(0.5)),
++                "gutter" => (Kind::Gutter, what, 0.0),
++                "city" => (Kind::City, what, 0.0),
++                "move" => (Kind::Move, what, 1.0),
++                _ => panic!("ORR_REC_SCRIPT={asked}"),
++            }
++        };
++        let (first, beside) = match asked.split_once('+') {
++            Some((a, b)) => (one(a), Some(one(b))),
++            None => (one(&asked), None),
++        };
++        let (kind, what, low) = first;
++        let keys = std::env::var("ORR_REC_KEYS");
++        let keys = keys.as_deref().unwrap_or("60,61,120,121,180,181");
++        let keys = match kind {
++            Kind::Move => keys
++                .split(',')
++                .map(|k| k.parse().expect("frames"))
++                .collect(),
++            _ if beside.is_some() => vec![0, 1, 2],
++            _ => vec![0, 1],
++        };
++        Some(Self {
++            dir: dir.to_owned(),
++            kind,
++            what,
++            low,
++            beside,
++            keys,
++            truths: BTreeMap::new(),
++            ffmpeg: std::env::var_os("ORR_REC_VIDEO").map(PathBuf::from),
++            playing: None,
++            truth: None,
++            shown_truth: false,
++        })
++    }
++
++    /// Takes the references kept earlier, and returns the numbers of those still to render.
++    pub(super) fn load(&mut self, kept: Option<&Path>) -> Vec<u32> {
++        let mut missing = Vec::new();
++        for &key in &self.keys.clone() {
++            match kept.and_then(|k| Reference::load(&numbered(k, key))) {
++                Some(r) => self.take(key, r),
++                None => missing.push(key),
++            }
++        }
++        missing
++    }
++
++    pub(super) fn keep(&mut self, key: u32, reference: Reference, kept: Option<&Path>) {
++        if let Some(kept) = kept {
++            reference.save(&numbered(kept, key));
++        }
++        self.take(key, reference);
++    }
++
++    fn take(&mut self, key: u32, image: Reference) {
++        let blocks = blocks(image.size, |i| luminance(image.mean[i]));
++        self.truths.insert(key, Arc::new(Truth { image, blocks }));
++    }
++
++    pub(super) fn frames(&self) -> u32 {
++        match self.kind {
++            Kind::Move => self.keys.iter().max().expect("a key") + 1,
++            _ => FRAMES,
++        }
++    }
++
++    /// How far the lights are from their least at `frame`, 1 as they were.
++    fn level(kind: Kind, frame: u32) -> f32 {
++        let past = |from: u32| (frame.saturating_sub(from) as f32 / FADE as f32).min(1.0);
++        match kind {
++            Kind::Step => f32::from(u8::from(!(DOWN..UP).contains(&frame))),
++            Kind::Fade => 1.0 - past(DOWN) + past(UP),
++            Kind::Blink if frame < DOWN => 1.0,
++            Kind::Blink => ((frame - DOWN) / BLINK % 2) as f32,
++            Kind::Flame if frame < DOWN => 1.0,
++            Kind::Flame => flame((frame - DOWN) as f32 / 60.0),
++            Kind::Gutter if frame < DOWN => 1.0,
++            Kind::Gutter if frame >= UP => 0.0,
++            Kind::Gutter => 0.3 + 0.7 * flame((frame - DOWN) as f32 / 60.0),
++            Kind::City if frame < DOWN => 1.0,
++            Kind::City => 0.5,
++            Kind::Move => 1.0,
++        }
++    }
++
++    pub(super) fn moment(&self, frame: u32) -> Moment {
++        Moment {
++            light: self.low + (1.0 - self.low) * Self::level(self.kind, frame),
++            seconds: match self.kind {
++                Kind::Move => f64::from(frame) / 60.0,
++                Kind::City => f64::from(frame.saturating_sub(DOWN)) / 60.0,
++                _ => 0.0,
++            },
++            what: self.what,
++            beside: self
++                .beside
++                .map(|(kind, what, low)| (what, low + (1.0 - low) * Self::level(kind, frame))),
++        }
++    }
++
++    /// What the reference numbered `key` shows.
++    pub(super) fn still(&self, key: u32) -> Moment {
++        match self.kind {
++            Kind::Move => self.moment(key),
++            _ => Moment {
++                light: if key == 1 { self.low } else { 1.0 },
++                seconds: 0.0,
++                what: self.what,
++                beside: self
++                    .beside
++                    .map(|(_, what, low)| (what, if key == 2 { low } else { 1.0 })),
++            },
++        }
++    }
++
++    fn mix(&self, frame: u32) -> Vec<(u32, f64)> {
++        match self.kind {
++            Kind::Move if self.keys.contains(&frame) => vec![(frame, 1.0)],
++            Kind::Move => Vec::new(),
++            _ => {
++                let mut out = vec![(0, 1.0)];
++                let kinds = [Some(self.kind), self.beside.map(|b| b.0)];
++                for (key, kind) in [1, 2].into_iter().zip(kinds.into_iter().flatten()) {
++                    let fallen = 1.0 - f64::from(Self::level(kind, frame));
++                    out[0].1 -= fallen;
++                    out.push((key, fallen));
++                }
++                out
++            }
++        }
++    }
++
++    fn judge(&self, size: [usize; 2], name: &str) -> Judge {
++        let frames = self.frames();
++        let bright = &self.truths[self.keys.first().expect("a key")].blocks;
++        let mean = bright.iter().sum::<f64>() / bright.len() as f64;
++        let flips = match self.kind {
++            Kind::Move => self.keys.clone(),
++            _ => [DOWN, UP]
++                .iter()
++                .flat_map(|at| AFTER.map(|a| at + a))
++                .chain([DOWN - 1])
++                .collect(),
++        };
++        Judge {
++            size,
++            truths: self.truths.clone(),
++            mixes: (0..frames).map(|f| self.mix(f)).collect(),
++            flips,
++            exposure: 0.5 / mean,
++            ffmpeg: self.ffmpeg.clone(),
++            file: self.dir.join(format!("{name}.mp4")),
++        }
++    }
++
++    pub(super) fn image(&mut self, name: &str, shot: &Screenshot) {
++        if self.playing.is_none() {
++            let size = shot.size.map(|s| s as usize);
++            let judge = self.judge(size, name);
++            // A few frames wait, so that reading back holds the renderer up less.
++            let (send, receive) = sync_channel(8);
++            let thread = std::thread::spawn(move || judge.run(&receive));
++            self.playing = Some((send, 0, thread));
++            if !std::mem::replace(&mut self.shown_truth, true)
++                && self.kind != Kind::Move
++                && self.ffmpeg.is_some()
++            {
++                let judge = self.judge(size, "truth");
++                self.truth = Some(std::thread::spawn(move || judge.show_truth()));
++            }
++        }
++        let (send, at, _) = self.playing.as_mut().expect("made above");
++        send.send((*at, shot.rgba.clone())).expect("the judge");
++        *at += 1;
++    }
++
++    /// The scores of the setting whose last frame has come, once they are done.
++    pub(super) fn score(&mut self) -> JoinHandle<String> {
++        if let Some(truth) = self.truth.take() {
++            truth.join().expect("the video");
++        }
++        self.playing.take().expect("frames").2
++    }
++}
++
++fn numbered(path: &Path, key: u32) -> PathBuf {
++    let mut name = path.as_os_str().to_owned();
++    name.push(format!(".{key}"));
++    name.into()
++}
++
++/// An ffmpeg that takes 8-bit frames of `size`.
++fn encoder(ffmpeg: &Path, size: [usize; 2], file: &Path) -> Child {
++    let codec = std::env::var("ORR_REC_CODEC");
++    let codec = codec
++        .as_deref()
++        .unwrap_or("-c:v libx264 -preset veryfast -crf 12");
++    Command::new(ffmpeg)
++        .args(["-y", "-loglevel", "error", "-f", "rawvideo"])
++        .args(["-pix_fmt", "rgb24", "-r", "60"])
++        .args(["-s", &format!("{}x{}", size[0], size[1]), "-i", "-"])
++        .args(codec.split_whitespace())
++        .args(["-vf", "scale=out_color_matrix=bt709:out_range=tv"])
++        .args(["-colorspace", "bt709", "-color_primaries", "bt709"])
++        .args(["-color_trc", "iec61966-2-1", "-pix_fmt", "yuv420p"])
++        .arg(file)
++        .stdin(Stdio::piped())
++        .spawn()
++        .expect("ORR_REC_VIDEO")
++}
++
++impl Judge {
++    /// `rgba` tone mapped as the recorder's images are.
++    fn shown(&self, rgba: &[f32]) -> Vec<u8> {
++        const STEPS: usize = 1 << 14;
++        let table: Vec<u8> = (0..=STEPS)
++            .map(|i| ((i as f64 / STEPS as f64).powf(1.0 / 2.2) * 255.0).round() as u8)
++            .collect();
++        let exposure = self.exposure as f32;
++        rgba.as_chunks::<4>()
++            .0
++            .iter()
++            .flat_map(|p| {
++                [p[0], p[1], p[2]].map(|v| {
++                    let v = v.max(0.0) * exposure;
++                    table[(v / (1.0 + v) * STEPS as f32) as usize]
++                })
++            })
++            .collect()
++    }
++
++    /// The true image of `frame` as RGB, if it has one.
++    fn truth(&self, frame: u32) -> Option<Vec<f32>> {
++        let mix = &self.mixes[frame as usize];
++        let first = &self.truths[&mix.first()?.0].image.mean;
++        let pixel = |i: usize| {
++            let mut sum = [0.0; 3];
++            for (key, weight) in mix {
++                let p = self.truths[key].image.mean[i];
++                for c in 0..3 {
++                    sum[c] += weight * p[c];
++                }
++            }
++            sum.map(|v| v.max(0.0) as f32)
++        };
++        Some((0..first.len()).flat_map(pixel).collect())
++    }
++
++    fn show_truth(&self) {
++        let ffmpeg = self.ffmpeg.as_ref().expect("asked for");
++        let mut child = encoder(ffmpeg, self.size, &self.file);
++        let mut pipe = child.stdin.take().expect("piped");
++        let mut last: Option<(&Vec<(u32, f64)>, Vec<u8>)> = None;
++        for (frame, mix) in self.mixes.iter().enumerate() {
++            if last.as_ref().is_none_or(|(of, _)| *of != mix) {
++                let rgb = self.truth(frame as u32).expect("a truth");
++                let rgba: Vec<f32> = rgb
++                    .as_chunks::<3>()
++                    .0
++                    .iter()
++                    .flat_map(|p| [p[0], p[1], p[2], 1.0])
++                    .collect();
++                last = Some((mix, self.shown(&rgba)));
++            }
++            pipe.write_all(&last.as_ref().expect("made above").1)
++                .expect("the video");
++        }
++        drop(pipe);
++        child.wait().expect("the video");
++    }
++
++    fn run(&self, frames: &Receiver<(u32, Vec<f32>)>) -> String {
++        let mut video = self
++            .ffmpeg
++            .as_ref()
++            .map(|f| encoder(f, self.size, &self.file));
++        let mut rows: [Vec<Option<f64>>; 6] = Default::default();
++        let mut before: Option<Vec<f64>> = None;
++        let mut flips = Vec::new();
++        while let Ok((frame, rgba)) = frames.recv() {
++            if let Some(v) = &mut video {
++                let pipe = v.stdin.as_mut().expect("piped");
++                pipe.write_all(&self.shown(&rgba)).expect("the video");
++            }
++            let pixels = rgba.as_chunks::<4>().0;
++            let mix = &self.mixes[frame as usize];
++            let mut row = [None; 6];
++            let mut now = None;
++            if !mix.is_empty() {
++                let seen = blocks(self.size, |i| {
++                    luminance([pixels[i][0], pixels[i][1], pixels[i][2]])
++                });
++                let n = seen.len() as f64;
++                let truth: Vec<f64> = (0..seen.len())
++                    .map(|i| mix.iter().map(|(k, w)| w * self.truths[k].blocks[i]).sum())
++                    .collect();
++                let light = truth.iter().sum::<f64>() / n;
++                let errors: Vec<f64> = seen
++                    .iter()
++                    .zip(&truth)
++                    .map(|(a, b)| (a - b) / (b + FLOOR * light))
++                    .collect();
++                let mut sizes: Vec<f64> = errors.iter().map(|e| e.abs()).collect();
++                sizes.sort_by(f64::total_cmp);
++                let jumps: Option<Vec<f64>> = before.as_ref().map(|b: &Vec<f64>| {
++                    b.iter().zip(&errors).map(|(a, b)| (a - b).abs()).collect()
++                });
++                row = [
++                    Some(seen.iter().sum::<f64>() / n / light - 1.0),
++                    Some(sizes.iter().sum::<f64>() / n),
++                    Some(sizes[sizes.len() / 2]),
++                    Some(sizes[sizes.len() * 95 / 100]),
++                    jumps.as_ref().map(|j| j.iter().sum::<f64>() / n),
++                    jumps.map(|j| j.into_iter().fold(0.0, f64::max)),
++                ];
++                now = Some(errors);
++            }
++            before = now;
++            for (all, one) in rows.iter_mut().zip(row) {
++                all.push(one);
++            }
++            if self.flips.contains(&frame)
++                && let Some(truth) = self.truth(frame)
++            {
++                let size = self.size;
++                let image: Vec<f32> = pixels
++                    .iter()
++                    .flat_map(|p| [p[0], p[1], p[2]].map(|v| v.max(0.0)))
++                    .collect();
++                let flip = std::thread::spawn(move || hdr_flip(&truth, &image, size));
++                flips.push((frame, flip));
++            }
++        }
++        if let Some(mut v) = video {
++            drop(v.stdin.take());
++            v.wait().expect("the video");
++        }
++        let flips: Vec<String> = flips
++            .into_iter()
++            .map(|(f, v)| format!("\"{f}\":{:.4}", v.join().expect("FLIP")))
++            .collect();
++        let names = [
++            "bias",
++            "error",
++            "error_median",
++            "error_p95",
++            "flicker",
++            "jump",
++        ];
++        let mut out = format!(",\"extent\":{:?}", self.size);
++        for (name, row) in names.iter().zip(&rows) {
++            let row: Vec<String> = row
++                .iter()
++                .map(|v| v.map_or("null".into(), |v| format!("{v:.4}")))
++                .collect();
++            out += &format!(",\"{name}\":[{}]", row.join(","));
++        }
++        out + &format!(",\"flip\":{{{}}}", flips.join(","))
++    }
++}
+diff --git a/examples/many-lights.rs b/examples/many-lights.rs
+index 5ea98c8..abdf5ce 100644
+--- a/examples/many-lights.rs
++++ b/examples/many-lights.rs
+@@ -24,7 +24,8 @@ use orr::lighting::{LightReuse, SceneLightingSettings, ViewLighting};
+ use orr::math::Vec3;
+ use orr::math::camera::rh::view;
+ use orr::output::{Display, DisplayRequest, ScreenshotRequest, ViewOutput};
+-use orr::scene::{FrameTime, Lens, Projection, RendererDesc, TextureFilter};
++use orr::record::moment;
++use orr::scene::{FrameTime, Lens, Light, Projection, RendererDesc, TextureFilter};
+ use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
+ use orr_examples::perf::Perf;
+ use orr_examples::town::{FOV_Y, STILL_ANGLE, TARGET, Town, bulbs, orbit_eye};
+@@ -35,6 +36,28 @@ const HEADLESS_EXTENT: [u32; 2] = [480, 270];
+ const HEADLESS_FRAMES: u64 = 120;
+ /// Radians per second.
+ const ORBIT_RATE: f64 = 0.1;
++/// `light` with `scale` times its light.
++fn scaled(light: &Light, scale: f32) -> Light {
++    let mut light = light.clone();
++    match &mut light {
++        Light::Directional(l) => l.illuminance *= scale,
++        Light::Sphere { intensity, .. } => *intensity *= scale,
++        Light::Rect { luminance, .. } => *luminance *= scale,
++        #[allow(unreachable_patterns)]
++        _ => panic!("no scale for {light:?}"),
++    }
++    light
++}
++
++/// What the lights that `what` names are multiplied by now, if the script changes them.
++fn named(what: &str) -> Option<f32> {
++    let m = moment()?;
++    if m.what == what {
++        return Some(m.light);
++    }
++    m.beside.filter(|b| b.0 == what).map(|b| b.1)
++}
++
+ fn main() {
+     init_logging();
+     let options = Options::from_args();
+@@ -63,6 +86,9 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
+     });
+     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
+     let _workers = Workers::machine(renderer.loading());
++    if std::env::var_os("ORR_REC").is_some() {
++        orr_examples::enable_reconstruction(&mut renderer);
++    }
+ 
+     let power = options.has("--power");
+     let defaults = ViewLighting::default();
+@@ -119,6 +145,15 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
+     let mut previous = 0.0;
+     let mut perf = Perf::default();
+     let mut last: Option<(u64, TimelinePoint)> = None;
++    if let Some(m) = moment() {
++        for what in [Some(m.what), m.beside.map(|b| b.0)].into_iter().flatten() {
++            let known = ["flame", "far", "some", "lamps", "city"];
++            assert!(known.contains(&what), "ORR_REC_SCRIPT: one of {known:?}");
++        }
++    }
++    let mut was = [None; 4];
++    let mut city = 1.0;
++    let mut said = std::collections::BTreeSet::new();
+     for i in 0.. {
+         if frames.is_some_and(|n| i >= n) {
+             break;
+@@ -168,6 +203,54 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
+                 continue;
+             }
+         };
++        {
++            let mut w = f.scene(town.scene).expect("scene writer");
++            let at = |light: &Light| match light {
++                Light::Sphere { position, .. } => Some(position.with_y(0.0).length()),
++                Light::Rect { center, .. } => Some(center.with_y(0.0).length()),
++                _ => None,
++            };
++            let ends = town.lights.iter().filter_map(|(id, l)| Some((*id, at(l)?)));
++            let near = ends.clone().min_by(|a, b| a.1.total_cmp(&b.1)).map(|e| e.0);
++            let far = ends.max_by(|a, b| a.1.total_cmp(&b.1)).map(|e| e.0);
++            // Each light follows the first of these that it is and that the script changes.
++            let kinds = ["flame", "far", "some", "lamps"];
++            let levels = kinds.map(named);
++            if levels != was {
++                was = levels;
++                for (id, light) in &town.lights {
++                    let Some(distance) = at(light) else { continue };
++                    let is = [Some(*id) == near, Some(*id) == far, distance < 12.0, true];
++                    let level = (0..4).find_map(|k| levels[k].filter(|_| is[k]));
++                    if let Some(level) = level {
++                        w.set_light(*id, &scaled(light, level)).expect("a lamp");
++                    }
++                }
++            }
++            // The farthest lamps, each on or off for four seconds or so.
++            if let Some(m) = moment().filter(|m| m.what == "city")
++                && (m.seconds > 0.0 || m.light != city)
++            {
++                city = if m.seconds > 0.0 { -1.0 } else { m.light };
++                let mut far: Vec<_> = (town.lights.iter())
++                    .filter_map(|(id, l)| Some((id, l, at(l)?)))
++                    .collect();
++                far.sort_by(|a, b| b.2.total_cmp(&a.2));
++                for (i, (id, light, distance)) in far.into_iter().take(60).enumerate() {
++                    let turn = m.seconds / 4.0 + (i as f64 * 0.618).fract();
++                    let on = (turn as u64 + i as u64).is_multiple_of(2);
++                    let level = if m.seconds > 0.0 {
++                        f32::from(on)
++                    } else {
++                        m.light
++                    };
++                    if said.insert(i) {
++                        log::info!("city lamp {i} at {distance:.0} m");
++                    }
++                    w.set_light(*id, &scaled(light, level)).expect("a lamp");
++                }
++            }
++        }
+         f.render_view(
+             &LitView {
+                 scene: town.scene,
+diff --git a/examples/src/town.rs b/examples/src/town.rs
+index 8c26432..bda64c4 100644
+--- a/examples/src/town.rs
++++ b/examples/src/town.rs
+@@ -9,7 +9,7 @@ use orr::pack::material::Material;
+ use orr::pack::{AssetId, Target};
+ use orr::scene::{
+     DirectionalLight, DiscProfile, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Light,
+-    PackSource, SceneDesc, SceneId, Shaping, TransformGroupDesc,
++    LightId, PackSource, SceneDesc, SceneId, Shaping, TransformGroupDesc,
+ };
+ use orr::{FrameDesc, Renderer};
+ use orr_cook::{ArchiveSpec, AssetSpec, Manifest, MeshSettings, Source};
+@@ -46,6 +46,8 @@ pub struct Town {
+     pub scene: SceneId,
+     /// The last frame id `load` used.
+     pub frame: u64,
++    /// The lamps, spotlights and windows.
++    pub lights: Vec<(LightId, Light)>,
+ }
+ 
+ impl Town {
+@@ -100,17 +102,23 @@ impl Town {
+             user_tag: 0,
+         })
+         .expect("instances");
+-        for light in directional_lights()
++        for light in directional_lights().map(Light::Directional) {
++            w.add_light(&light).expect("light");
++        }
++        let mut added = Vec::new();
++        for light in lights(if bulbs > 0 { 0.1 } else { 1.0 })
+             .into_iter()
+-            .map(Light::Directional)
+-            .chain(lights(if bulbs > 0 { 0.1 } else { 1.0 }))
+             .chain(string_lights(bulbs))
+         {
+-            w.add_light(&light).expect("light");
++            added.push((w.add_light(&light).expect("light"), light));
+         }
+         drop(w);
+         f.end().expect("end frame");
+-        Self { scene, frame }
++        Self {
++            scene,
++            frame,
++            lights: added,
++        }
+     }
+ }
+ 
