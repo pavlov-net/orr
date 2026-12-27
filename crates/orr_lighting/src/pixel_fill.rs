@@ -13,8 +13,8 @@ use crate::Error;
 use crate::nn::{Learner, Network};
 use crate::scene::device_local;
 use crate::shaders::pixel_fill::{
-    FILL_DENOISE, FILL_GUIDED, FILL_H, FILL_I, FILL_L, FILL_LEVELS, FILL_NETWORK, FILL_O,
-    FILL_SPATIAL, FILL_TAUGHT, FILL_WIDE, FILL_WIDE_NETWORK, WIDE_I, WIDE_O, fill,
+    FILL_DENOISE, FILL_GUIDED, FILL_H, FILL_I, FILL_L, FILL_LEVELS, FILL_LIMIT, FILL_NETWORK,
+    FILL_O, FILL_SPATIAL, FILL_TAUGHT, FILL_WIDE, FILL_WIDE_NETWORK, WIDE_I, WIDE_O, fill,
 };
 use crate::shaders::types::{FillRoot, FillSample, Taught, WidePixel};
 
@@ -28,6 +28,8 @@ const WIDE: u32 = 64;
 const WIDE_NETWORK: u32 = 128;
 const LEARNED: u32 = 256;
 const TAUGHT: u32 = 1024;
+/// Limit samples far brighter than their surface has been.
+const LIMIT: u32 = 4096;
 /// Of a frame alone: learn nothing.
 const AWAY: u32 = 2048;
 /// Of a reference's lighting: keep what it shows for later settings to learn from.
@@ -324,7 +326,8 @@ impl PixelFill {
                 | if mode & 32 != 0 { FILL_GUIDED } else { 0 }
                 | if mode & WIDE != 0 { FILL_WIDE } else { 0 }
                 | if wide_network { FILL_WIDE_NETWORK } else { 0 }
-                | if mode & TAUGHT != 0 { FILL_TAUGHT } else { 0 },
+                | if mode & TAUGHT != 0 { FILL_TAUGHT } else { 0 }
+                | if mode & LIMIT != 0 { FILL_LIMIT } else { 0 },
             stride: self.stride,
             level: 0,
             reserved0: 0,
