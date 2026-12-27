@@ -1367,7 +1367,10 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         bool last = opaque == r.max_bounces + 2;
         bool takes = cache_takes(b);
         // Whether the path ends in the neural cache's light rather than the world cache's.
-        bool neural = neural_answers(r.cache, update, takes, g.bsdf.specular_roughness);
+        // A block's full path teaches the caches under sparse paths, as an update path does.
+        bool teaches = update || (sparse_paths(r) && full_launch(r));
+        bool broad = takes;
+        bool neural = neural_answers(r.cache, teaches, takes, g.bsdf.specular_roughness);
         takes = takes || neural;
         if (!update && !photon)
         {
@@ -1395,7 +1398,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             // A cell holds its voxel's mean light, not how a walk spreads light below the surface: a
             // vertex that may walk goes on.
             ends = last || (!walks && apart && takes);
-            if (FIRST != 1 && ends && sparse_paths(r) && !neural)
+            if (FIRST != 1 && ends && sparse_paths(r))
             {
                 ends = sparse_may_end(r, slot, flags, opaque, last, cell.key, fed);
                 alone = !ends && walks_for_block(r);
@@ -1407,17 +1410,25 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         }
         else if (neural && ends)
         {
-            if (along)
+            if (broad && !first && apart && neural_fills(r.cache.neural) && cache_lookup(r.cache, r.scene, cell, g.position, cache_normal(g), rng, cached, false, widest, fed))
+            {
+                if (along)
+                    added += throughput * cache_albedo(b.albedo(), g.bsdf) * cached;
+            }
+            else if (along)
             {
                 LobeAlbedo lobes = b.albedo();
                 NeuralQuery q;
-                neural_entries(r.cache.neural, r.cache, r.scene, g.position, float4(u_cell, rng.next()), q.entry);
-                q.normal = g.normal;
+                float4 u_entry = float4(u_cell, rng.next());
+                neural_entries(r.cache.neural, r.cache, r.scene, g.position, u_entry, q.entry);
+                bool raw = neural_raw(r.cache.neural);
+                q.normal = raw ? cache_normal(g) : g.normal;
+                q.fix = neural_fix_cells(r.cache.neural, r.cache, r.scene, g.position, q.normal, u_entry);
                 q.view = -dir;
                 q.albedo = cache_albedo(lobes, g.bsdf);
                 q.roughness = g.bsdf.specular_roughness;
                 q.specular = neural_specular_share(lobes.specular, q.albedo);
-                added += throughput * q.albedo * neural_light(r.cache.neural, q);
+                added += throughput * (raw ? float3(1.0) : q.albedo) * neural_light(r.cache.neural, q);
             }
             alive = false;
         }
@@ -1459,7 +1470,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         {
             LobeAlbedo lobes = b.albedo();
             float2 lobe = float2(g.bsdf.specular_roughness, neural_specular_share(lobes.specular, albedo));
-            store_coherent(record + 2, uint4(oct_encode_snorm16(-dir), pack_half2x16(lobe), oct_encode_snorm16(g.normal), 0));
+            store_coherent(record + 2, uint4(oct_encode_snorm16(-dir), pack_half2x16(lobe), oct_encode_snorm16(neural_raw(r.cache.neural) ? cache_normal(g) : g.normal), 0));
         }
         flags |= HOT_ARRIVED;
     }
@@ -1495,6 +1506,15 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             uint4* feed = sparse_feed_words(r, slot, opaque, full);
             store_coherent(feed, uint4(key, pack_rgb9e5(albedo), pack_half2x16(weight.xy)));
             store_coherent(feed + 1, uint4(asuint(before), word));
+            uint kept = 0xffffffff;
+            if (r.cache.neural != nullptr)
+            {
+                LobeAlbedo lobes = b.albedo();
+                float2 lobe = float2(g.bsdf.specular_roughness, neural_specular_share(lobes.specular, albedo));
+                float3 n = neural_raw(r.cache.neural) ? cache_normal(g) : g.normal;
+                kept = neural_keep(r.cache, r.scene, g.position, oct_encode_snorm16(n), oct_encode_snorm16(-dir), pack_rgb9e5(albedo), pack_half2x16(lobe), r.frame ^ asuint(g.position.x));
+            }
+            store_coherent(feed + 2, uint4(kept, 0, 0, 0));
         }
     }
     // A photon's light counts toward nothing: it deposits.
@@ -1771,9 +1791,6 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             float survive = kept <= 100 ? float(kept) / 100.0 : bounce_share(light_places(r.cache), pixel);
             if (kept < 100 && neural_bounces(r.cache))
                 survive = max(survive, neural_least_share(r.cache, r.scene, g.position, lit_normal, draws));
-            // A path that fills the world cache for its block goes on.
-            if (sparse_paths(r) && walks_for_block(r) && neural_bounces(r.cache))
-                survive = 1.0;
             goes = pcg_float(asuint(u_roulette)) < survive;
             // Where the network learns this light, it answers for the paths that end, and the light
             // is the two's blend; elsewhere those that go on stand for them.
@@ -1781,10 +1798,25 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             if (!neural_bounces(r.cache))
                 throughput /= survive;
         }
+        // Under sparse paths a block's full path goes on for the caches, whatever answers for it.
+        bool teaches = sparse_paths(r) ? full_launch(r) : from_view(r) && neural_learns_bounces(r.cache) && neural_hidden_pixel(pixel, r.frame);
+        bool glosses = first && FIRST == 1 && !LAYER && from_view(r) && (s.lobe & (LOBE_DIFFUSE | LOBE_GLOSSY | LOBE_REFLECTION)) == (LOBE_GLOSSY | LOBE_REFLECTION) && !walking && !path_reference(r) && neural_glosses(r.cache, g.bsdf.specular_roughness);
+        if (glosses)
+        {
+            goes = pcg_float(asuint(u_roulette)) < r.cache.neural.gloss_share;
+            if (!goes)
+            {
+                float4 gathered = asfloat(load_coherent(at + 3));
+                gathered.xyz += throughput * neural_gloss_light(r.cache, r.scene, g.position, g.normal, -dir, g.bsdf.specular_roughness, draws);
+                store_coherent(at + 3, asuint(gathered));
+            }
+            if (!companion_launch(r) && !replays_paths(r) && neural_gloss_start(r.cache, r.scene, pixel, r.frame, g.position, g.normal, -dir, g.bsdf.specular_roughness, throughput, !goes, teaches))
+                goes = true;
+        }
         // The first ordinary surface a view sees through glass or in a mirror or metal, whose
         // bounce the network answers for by a share of its own.
         bool learns = goes || asks;
-        learns = learns && !LAYER && from_view(r) && (s.lobe & LOBE_DIFFUSE) != 0 && !walking && neural_learns_bounces(r.cache) && !path_reference(r);
+        learns = learns && !LAYER && from_view(r) && (s.lobe & LOBE_DIFFUSE) != 0 && !walking && neural_learns_diffuse(r.cache) && !path_reference(r);
         if (learns && !first)
         {
             uint traced = path_trial_seen(r);
@@ -1792,7 +1824,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             if (learns && neural_bounces(r.cache))
             {
                 float share = max(float(traced - 1) * 0.25, neural_least_share(r.cache, r.scene, g.position, lit_normal, draws));
-                goes = pcg_float(asuint(u_roulette)) < share || (sparse_paths(r) && walks_for_block(r));
+                goes = pcg_float(asuint(u_roulette)) < share;
                 asks = !goes;
             }
         }
@@ -1805,7 +1837,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         }
         // A path the network answers for goes on where it is the block's to train on, its light
         // for training alone.
-        if (learns && !companion_launch(r) && !replays_paths(r) && neural_bounce_start(r.cache, r.scene, pixel, r.frame, g.position, lit_normal, s.wi, throughput, guided, asks))
+        if (learns && !companion_launch(r) && !replays_paths(r) && neural_bounce_start(r.cache, r.scene, pixel, r.frame, g.position, lit_normal, s.wi, throughput, guided, asks, teaches))
             goes = true;
         if (opaque > (r.roulette_depth & 0xffff) && !LAYER && !late)
         {

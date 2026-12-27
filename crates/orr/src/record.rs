@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use orr_gpu::Device;
 use orr_lighting::{
     CAUSTIC_TRIAL, ReferenceSettings, UPDATE_BLOCK_TRIAL, ViewLighting, neural_cache,
 };
@@ -230,13 +231,13 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
                 l.light_places = (int() > 0).then(|| orr_lighting::LightPlaces {
                     share: int(),
                     ..l.light_places.unwrap_or_default()
-                })
+                });
             }
             "placepick" => {
                 l.light_places = Some(orr_lighting::LightPlaces {
                     resample: int(),
                     ..l.light_places.unwrap_or_default()
-                })
+                });
             }
             // Percent of the scene's own.
             "cell_photons" => caustics[0] = int(),
@@ -368,7 +369,7 @@ impl Recorder {
     }
 
     /// Closes the variant once its images and times are in.
-    fn close(&mut self) {
+    fn close(&mut self, device: &Device) {
         let done = self.warm() + self.timed() + self.span();
         if self.lit < done || !self.images.is_empty() || !self.timed.is_empty() {
             return;
@@ -465,6 +466,10 @@ impl Recorder {
                 writeln!(file, "{line}").expect("results");
             }
             log::info!("recorded every setting");
+            // What still runs may use what the exit frees.
+            device
+                .wait_submitted(std::time::Duration::from_secs(10))
+                .expect("the last frames");
             std::process::exit(0);
         }
     }
@@ -629,6 +634,7 @@ fn save(path: &Path, size: [usize; 2], image: &[[f64; 3]], exposed: &[[f64; 3]])
 /// The frame about to open: files what the last ones left, and says whether this one's passes are
 /// timed exactly.
 pub(crate) fn begin(
+    device: &Device,
     stats: &FrameStats,
     mut shots: impl FnMut(ViewHistoryId, u64) -> Vec<Screenshot>,
 ) -> bool {
@@ -653,7 +659,7 @@ pub(crate) fn begin(
         }
     }
     r.timed.retain(|&f| f > stats.frame);
-    r.close();
+    r.close(device);
     r.times()
 }
 
@@ -685,15 +691,13 @@ pub(crate) fn settings<'a>(
             .shoots()
             .then_some(ScreenshotRequest::SceneReferred { rec709: true });
         match r.variant().get("rr") {
-            Some("0") => output.reconstruction = Reconstruction::Off,
+            Some("0") | None => output.reconstruction = Reconstruction::Off,
             Some("dlaa") => output.reconstruction = Reconstruction::Dlaa,
             Some("1") => output.reconstruction = Reconstruction::default(),
             Some("balanced") => output.reconstruction = upscale(UpscaleMode::Balanced),
             Some("performance") => output.reconstruction = upscale(UpscaleMode::Performance),
             Some("ultra") => output.reconstruction = upscale(UpscaleMode::UltraPerformance),
             Some(v) => panic!("rr={v}"),
-            None if r.variant().reference() => output.reconstruction = Reconstruction::Off,
-            None => {}
         }
     }
     (view, lit, output)

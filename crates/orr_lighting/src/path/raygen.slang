@@ -24,6 +24,8 @@ import orr_lighting.neural_cache;
 import orr_lighting.shadow;
 import orr_lighting.specialize;
 import orr_lighting.world_cache;
+import orr_lighting.neural_cache;
+import orr_lighting.neural_tables;
 import orr_lighting.path;
 import orr_lighting.path.common;
 import orr_lighting.path.state;
@@ -2006,15 +2008,22 @@ bool sparse_end(PathRoot r, uint slot, uint2 pixel, bool feedback, PathWords at,
             return false;
     }
     float3 cached;
-    bool found = cache_read_premultiplied(r.cache, cell.key, cached);
+    bool raw = neural_raw(r.cache.neural) && !goes_on;
+    bool net = raw && (r.cache.neural.mode & NEURAL_BROAD) != 0;
+    bool found = !net && cache_read_premultiplied(r.cache, cell.key, cached);
     // Each coarser cell's lookup jitters across its own voxel with a draw of its own, as ORCA
     // dithers each scale's lookup anew.
-    for (uint k = 1; k <= CACHE_UP_LEVELS && !found; k++)
+    for (uint k = 1; k <= CACHE_UP_LEVELS && !found && !net; k++)
     {
         CacheCell above;
         if (!cache_cell_up(r.cache, r.scene, cell, position, n, k, rng.next2(), above))
             break;
         found = cache_read_premultiplied(r.cache, above.key, cached);
+    }
+    if (raw && !found)
+    {
+        cached = neural_hit_light(r.cache, r.scene, position, n, -ray.Direction, rng.next4());
+        found = true;
     }
     if (goes_on)
     {
@@ -2054,8 +2063,8 @@ bool sparse_end(PathRoot r, uint slot, uint2 pixel, bool feedback, PathWords at,
 
 // Under sparse paths, feeds each cell the view path of `pixel`, whose record is `record`, recorded
 // at an opaque vertex what the path gathered past that vertex, as E / pi over its albedo, now that
-// it gathered `radiance` in all.
-void sparse_feed(PathRoot r, uint2 pixel, uint4* record, float3 radiance)
+// it gathered `radiance` in all, of which `own` is the first vertex's.
+void sparse_feed(PathRoot r, uint2 pixel, uint4* record, float3 radiance, float3 own)
 {
     bool full = full_launch(r);
     uint4* feeds = record + (full ? FULL_FEEDS_AT : SPARSE_FEED_AT);
@@ -2068,7 +2077,7 @@ void sparse_feed(PathRoot r, uint2 pixel, uint4* record, float3 radiance)
         uint4 a = load_coherent(feeds + i * SPARSE_FEED_WORDS);
         float3 weight = float3(unpack_half2x16(a.w), unpack_half(b.w & 0xffff));
         // A channel of no albedo adds 0, as an update path's does.
-        float3 sample = select(weight > 0.0, (radiance - asfloat(b.xyz)) / weight, float3(0.0));
+        float3 sample = select(weight > 0.0, ((i == 0 ? own : radiance) - asfloat(b.xyz)) / weight, float3(0.0));
         uint2 key = a.xy;
         uint carry = b.w >> SPARSE_FEED_CARRY_SHIFT;
         if ((b.w & SPARSE_FEED_GBUFFER) != 0)
@@ -2083,6 +2092,8 @@ void sparse_feed(PathRoot r, uint2 pixel, uint4* record, float3 radiance)
         }
         // The cells above it too, as update paths add to them.
         cache_add_up(r.cache, r.scene, key, carry, r.frame, sample, unpack_rgb9e5(a.z));
+        if (r.cache.neural != nullptr)
+            neural_teach(r.cache, load_coherent(feeds + i * SPARSE_FEED_WORDS + 2).x, sample);
     }
 }
 
@@ -2827,13 +2838,19 @@ public void view_paths(PathRoot r)
                 {
                     bounce_add(light_places(r.cache), pixel, pre_exposure * split.w, pre_exposure * (luminance_rec2020(radiance) - luminance_rec2020(split.xyz)));
                 }
-                if (from_view(r) && !companion && !replays && neural_learns_bounces(r.cache) && neural_bounce_end(r.cache, pixel, radiance - split.xyz))
+                // What the first vertex sent: the light a network or table answers with, not that of
+                // the path that went on for training.
+                bool answered = from_view(r) && !companion && !replays && neural_learns_bounces(r.cache) && neural_bounce_end(r.cache, pixel, radiance - split.xyz);
+                if (answered)
                     radiance = split.xyz;
                 left = left || left_light(r, slot);
                 if (!companion && !second)
                 {
                     if (sparse_paths(r) && !replays)
-                        sparse_feed(r, pixel, record, asfloat(load_coherent(at + 3).xyz));
+                        {
+                        float3 all = asfloat(load_coherent(at + 3).xyz);
+                        sparse_feed(r, pixel, record, all, answered ? split.xyz : all);
+                    }
                     carried = starts_inside;
                     lights = reinterpret<StoredViewLights>(load_coherent(record));
                 }
