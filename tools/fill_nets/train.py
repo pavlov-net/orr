@@ -4,7 +4,8 @@
     train.py score DATA --nets NAME=DIR,NAME=DIR,... [--match REGEX]
 
 DATA holds a directory for each view, `NAME-CAMERA`, with `taught.bin` and `RUN.frames`. `teach`
-writes `fill.net`, which `ORR_FILL_NETS` takes, and `state.pt` to NETS.
+writes `fill.net`, which `ORR_FILL_NETS` takes, and `state.pt` to NETS. REGEX searches "NAME-CAMERA
+FINISH". Every fifth scene is held out: `teach` leaves it, and `score` takes no other.
 """
 
 import argparse
@@ -26,10 +27,15 @@ TILE = 16
 MAGIC = b"ORNN"
 
 
-def load(data, match):
+def held_out(name):
+    return int(name.split("-")[2]) % 5 == 4
+
+
+def load(data, match, held):
     runs = []
-    for view in sorted(p for p in data.iterdir() if p.is_dir()):
-        if not re.search(match, view.name) or not (view / "taught.bin").exists():
+    for view in sorted(p for p in data.iterdir() if (p / "done").exists()):
+        finish = json.loads((view / "done").read_text())["finish"]
+        if not re.search(match, f"{view.name} {finish}") or held_out(view.name) != held:
             continue
         for path in sorted(view.glob("*.frames")):
             runs.append(kept.read_run(path, view / "taught.bin", f"{view.name}/{path.stem}"))
@@ -115,7 +121,7 @@ def teach(a):
     device = a.device
     torch.manual_seed(a.seed)
     rng = random.Random(a.seed)
-    runs = load(a.data, a.match)
+    runs = load(a.data, a.match, False)
     print(len(runs), "runs", flush=True)
     net = build(a, device)
     opt = torch.optim.AdamW(net.parameters(), a.rate, betas=(0.9, 0.98), weight_decay=1e-4)
@@ -190,7 +196,10 @@ def score(a):
         name, path = item.split("=")
         filters[name] = read(path)
     rows = []
-    for run in load(a.data, a.match):
+    kinds = {}
+    for run in load(a.data, a.match, True):
+        done = json.loads((a.data / run.name.split("/")[0] / "done").read_text())
+        kinds[run.name] = done["kind"], done["finish"]
         size = [s // TILE * TILE for s in run.size]
         last = int(np.flatnonzero(run.heads["home"]).max())
         still = run.heads["home"].all()
@@ -200,13 +209,20 @@ def score(a):
             row = dict(run=run.name, still=bool(still), net=name, **figures([s[0] for s, h in zip(shown, home) if h[0]], [f for f, h in zip(fs, home) if h[0]], target, not a.no_flip))
             rows.append(row)
             print(json.dumps(row), flush=True)
-    print()
+    if a.out:
+        a.out.write_text(json.dumps(rows))
     keys = [k for k in rows[0] if k not in ("run", "still", "net")]
-    for still in (True, False):
-        for name in filters:
-            of = [r for r in rows if r["net"] == name and r["still"] == still]
-            if of:
-                print("still " if still else "moving", f"{name:12}", " ".join(f"{k} {np.mean([abs(r[k]) for r in of]):.4f}" for k in keys), f"({len(of)} runs)")
+    # Of a net chosen for each run by its error there: the most a choice for each scene can give.
+    runs = {}
+    for r in rows:
+        runs.setdefault(r["run"], []).append(r)
+    rows += [dict(min(of, key=lambda r: r["error"]), net="best a run") for of in runs.values()]
+    for group in ["", *sorted({k for pair in kinds.values() for k in pair})]:
+        for still in (True, False):
+            for name in [*filters, "best a run"]:
+                of = [r for r in rows if r["net"] == name and r["still"] == still and (not group or group in kinds[r["run"]])]
+                if of:
+                    print(f"{group or 'all':8}", "still " if still else "moving", f"{name:12}", " ".join(f"{k} {np.mean([abs(r[k]) for r in of]):.4f}" for k in keys), f"({len(of)} runs)")
 
 
 def main():

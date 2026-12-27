@@ -179,7 +179,8 @@ pub struct ViewLighting {
     ///   pixels all run paths too;
     /// - 128 for a second network in those passes;
     /// - 256 to take the networks from the directory `ORR_FILL_NETS` and let them learn no more;
-    /// - 512, with [`Self::reference`], to keep what it shows, in the file `ORR_FILL_TAUGHT` too;
+    /// - 512, with [`Self::reference`] or where every pixel runs its path, to keep the mean of what
+    ///   the frames show, in the file `ORR_FILL_TAUGHT` too;
     /// - 1024 to go on from the networks in `ORR_FILL_NETS`, learn from what 512 kept and write
     ///   them back;
     /// - 2048 for a frame of 1024 away from the place the reference was seen from, which teaches
@@ -576,6 +577,11 @@ impl ViewLighting {
     /// Whether [`Self::pixel_fill`] changes the view's pixels after its paths ran.
     pub fn fills_pixels(&self) -> bool {
         self.pixel_fill & 3 != 0 && (self.pixel_fraction < 1.0 || self.pixel_fill & 4 != 0)
+    }
+
+    /// Whether the view's frames add to what networks learn to fill pixels from.
+    pub fn teaches_fill(&self) -> bool {
+        self.pixel_fill & TEACH != 0 && (self.reference.is_some() || !self.fills_pixels())
     }
 }
 
@@ -3476,7 +3482,7 @@ impl LightingKernels {
         pass: &ViewPass,
         lighting: &ViewLighting,
     ) -> Result<(), Error> {
-        let teaches = lighting.reference.is_some() && lighting.pixel_fill & TEACH != 0;
+        let teaches = lighting.teaches_fill();
         let keeps = lighting.pixel_fill & KEEPS != 0;
         if !keeps && !teaches && !lighting.fills_pixels() {
             view.fill = None;

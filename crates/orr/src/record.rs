@@ -7,8 +7,8 @@
 //! right) the camera swings to and fro, and the images that count are those taken as it passes the
 //! view's own place, one every 16 frames. `shake=1` spends the warm frames jumping away from
 //! that place and back, up to three such steps far, for networks that learn from what the reference
-//! showed there. `keep=N` keeps the first N frames after the warm ones in `ORR_FILL_KEEP`
-//! (`ViewLighting::pixel_fill`). The program exits after the last one. With
+//! showed there. `keep=N` keeps the first N frames after the warm ones in `ORR_FILL_KEEP`, and
+//! `mean=1` the mean of those after the warm ones in `ORR_FILL_TAUGHT` (`ViewLighting::pixel_fill`). The program exits after the last one. With
 //! `ORR_REC_REF` the reference is kept in that file, and a later run of the same view takes it from
 //! there in place of recording `ref`. `results.jsonl` in the directory gets a
 //! line per setting.
@@ -215,7 +215,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "bdi" => l.bounce_di_candidates = int(),
             "exp" => l.experiment = int(),
             "stages" => l.stage_passes = int() != 0,
-            "frames" | "warm" | "rr" | "yaw" | "slide" | "shake" | "keep" => {}
+            "frames" | "warm" | "rr" | "yaw" | "slide" | "shake" | "keep" | "mean" => {}
             _ => panic!("unknown key {key}"),
         }
     }
@@ -644,6 +644,9 @@ pub(crate) fn settings<'a>(
         if keep > 0 {
             let kept = (r.warm()..r.warm() + keep).contains(&r.lit);
             lit.pixel_fill |= 1 << 16 | if kept { 1 << 17 } else { 0 };
+        }
+        if r.variant().get("mean").is_some() && r.lit >= r.warm() {
+            lit.pixel_fill |= 512;
         }
         view.camera_cut = r.lit == 0;
         if r.moves() {

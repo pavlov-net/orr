@@ -1,4 +1,5 @@
-"""Keeps frames and references of every camera of generated scenes, or of any program's own view.
+"""Keeps frames of every camera of generated scenes, or of any program's own view, and the mean of
+many that run every pixel's path: what a fill of the others should come to.
 
     record.py VIEWER SCENES DATA [--width 1920] [--crop 256] [--reference 1024] [--match REGEX]
     record.py PROGRAM DATA/NAME-0 --one [--width 1920] ... -- ARGUMENTS
@@ -30,7 +31,8 @@ def record(command, out, a, extent, seed):
         os.environ,
         ORR_REC=str(out / "record"),
         ORR_REC_WARM=str(a.warm),
-        ORR_REC_VARIANTS="|".join([f"ref:frames={a.reference},fill=512"] + runs),
+        # The mean waits for the light that settles over frames, which a fill can't give back.
+        ORR_REC_VARIANTS="|".join([f"mean:frames={a.reference + 2},warm={a.settle},mean=1,fill=0,rr=0"] + runs),
         ORR_FILL_TAUGHT=str(out / "taught.bin"),
         ORR_FILL_KEEP=str(out),
         ORR_FILL_CROP=f"{x},{y},{cw},{ch}",
@@ -55,6 +57,7 @@ def main():
     p.add_argument("--width", type=int, default=1920)
     p.add_argument("--crop", type=int, default=256)
     p.add_argument("--reference", type=int, default=1024)
+    p.add_argument("--settle", type=int, default=256, help="frames before the mean's first")
     p.add_argument("--warm", type=int, default=32)
     p.add_argument("--moving", type=int, default=2)
     p.add_argument("--cameras", type=int, default=99)
