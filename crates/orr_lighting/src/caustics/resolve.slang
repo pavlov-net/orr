@@ -240,6 +240,7 @@ void finish()
     if (s.started > 0)
         p.yield = lerp(float(s.seen) / float(s.started), p.yield, SOURCE_YIELD_HISTORY);
     p.read = s.read;
+    p.occupied = s.occupied;
     // Cells too dim to hold a deposit for a cell's lifetime come and go in a still view: as many
     // new ones as were lost tell nothing of what the view newly sees.
     p.lost = lerp(float(n[CAUSTIC_LOST]), p.lost, CAUSTIC_LOST_HISTORY);

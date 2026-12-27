@@ -227,6 +227,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "view_roulette" => l.experiment |= int() << 12,
             "bounce_roulette" => l.experiment |= int() << 16,
             "photon_roulette" => l.experiment |= int() << 20,
+            "overlap" => l.overlap = int(),
             "share" => l.local_light_share = real(),
             "pick" => l.local_resample = int(),
             "go" => l.bounce_percent = int(),
