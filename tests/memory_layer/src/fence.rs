@@ -299,10 +299,11 @@ unsafe fn litter(device: vk::Device, memory: vk::DeviceMemory, size: vk::DeviceS
     unsafe {
         let map: vk::PFN_vkMapMemory = transmute(of_device(device, c"vkMapMemory"));
         let unmap: vk::PFN_vkUnmapMemory = transmute(of_device(device, c"vkUnmapMemory"));
-        let mut at = ptr::null_mut();
+        let mut at = MaybeUninit::uninit();
         let flags = vk::MemoryMapFlags::empty();
-        if map(device, memory, 0, size, flags, &raw mut at) == vk::Result::SUCCESS {
-            at.cast::<u8>()
+        if map(device, memory, 0, size, flags, at.as_mut_ptr()) == vk::Result::SUCCESS {
+            at.assume_init()
+                .cast::<u8>()
                 .write_bytes(FILL, size.min(64 << 20) as usize);
             unmap(device, memory);
         }

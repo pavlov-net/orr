@@ -53,9 +53,8 @@ def _impl(rctx):
     result = rctx.execute(["sh", "-c", copy])
     if result.return_code:
         fail(result.stderr)
-    rctx.symlink("package/share/vulkan/explicit_layer.d/VkLayer_khronos_validation.json", "layer")
-    layer = rctx.read("layer").replace('"libVkLayer_', '"./libVkLayer_')
-    rctx.delete("layer")
+    layer = rctx.read("package/share/vulkan/explicit_layer.d/VkLayer_khronos_validation.json")
+    layer = layer.replace('"libVkLayer_', '"./libVkLayer_')
     rctx.file("vulkan/layer.json", layer)
     rctx.file("vulkan/driver.json", _DRIVER)
     rctx.delete("package")

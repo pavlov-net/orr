@@ -42,7 +42,8 @@ const KINDS: [Kind; 9] = [
 #[derive(Clone, Copy, Debug)]
 struct Copy {
     kind: Kind,
-    /// Its model's or page's place in the sources.
+    asset: Asset,
+    /// The place in the sources of what it is of.
     source: usize,
     /// Its transform, and its blocks of poses.
     index: u32,
@@ -77,8 +78,7 @@ impl Ids {
 /// What copies are of: a mount's models and pages, or an edit's model.
 struct Source {
     held: Held,
-    /// By kind.
-    assets: Vec<(usize, Asset)>,
+    assets: Vec<(Kind, Asset)>,
 }
 
 enum Held {
@@ -88,19 +88,6 @@ enum Held {
 
 /// The world's mount, a second one and an edit, which come and go.
 type Sources = [Option<Source>; 3];
-
-fn asset_of(sources: &Sources, c: &Copy) -> Asset {
-    let source = sources[c.source]
-        .as_ref()
-        .expect("the source of a live copy");
-    let of = |a: &&(usize, Asset)| KINDS[a.0] == c.kind;
-    source
-        .assets
-        .iter()
-        .find(of)
-        .expect("an asset of the kind")
-        .1
-}
 
 /// A scene and the groups its copies take their transforms and poses from.
 struct Stage {
@@ -194,12 +181,12 @@ impl Stage {
         }
     }
 
-    /// Places `c`, whose model or page is `asset`; whether it had the memory in the end.
-    fn add(&mut self, s: &mut SceneWriter<'_>, c: &Copy, asset: Asset, short: Shortages) -> bool {
+    /// Places `c`; whether it had the memory in the end.
+    fn add(&mut self, s: &mut SceneWriter<'_>, c: &Copy, short: Shortages) -> bool {
         let group = self.placed.group;
         s.transforms(group, c.index, 1).unwrap()[0] = c.place.into();
         self.write_pose(s, c);
-        let made = with_shortages(short, || match asset {
+        let made = with_shortages(short, || match c.asset {
             Asset::Page(page) => s.add_instance_page(&InstancePageRef {
                 page,
                 frame: None,
@@ -276,7 +263,7 @@ fn variant(section_mask: u16) -> CopyVariant {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Asset {
     Model(ModelId),
     Page(PageId),
@@ -288,15 +275,7 @@ fn asset(w: &World, mount: MountId, kind: Kind) -> Asset {
         Kind::Rigid(name, _) => Asset::Model(model(name)),
         Kind::Door => Asset::Model(model("door")),
         Kind::Skinned => Asset::Model(model("worm")),
-        Kind::Page(name) => {
-            let a = Archive::from_memory(Arc::clone(pack())).unwrap();
-            let prefix = format!("{name}/");
-            let is_page = |e: &&Entry| {
-                e.class == Class::InstancePage as u16 && a.name(e).starts_with(&prefix)
-            };
-            let entry = a.entries().iter().find(is_page).expect("the page");
-            Asset::Page(w.scenes.instance_page(mount, entry.id).unwrap())
-        }
+        Kind::Page(name) => Asset::Page(page_named(w, mount, name)),
     }
 }
 
@@ -351,11 +330,11 @@ impl Changes {
                 .collect();
             let source = live[self.below(live.len())];
             let assets = &sources[source].as_ref().expect("a live source").assets;
-            let mut kind = KINDS[assets[self.below(assets.len())].0];
+            let (mut kind, mut asset) = assets[self.below(assets.len())];
             // A page's copies stand where it was cooked, so two would hide each other.
             let page = |k: Kind| matches!(k, Kind::Page(_));
             if page(kind) && self.copies.iter().any(|c| page(c.kind)) {
-                kind = KINDS[assets[0].0];
+                (kind, asset) = assets[0];
             }
             let sections = if let Kind::Rigid(_, n) = kind { n } else { 1 };
             let sets = matches!(kind, Kind::Rigid(..)) && self.below(3) == 0;
@@ -369,6 +348,7 @@ impl Changes {
             };
             let c = Copy {
                 kind,
+                asset,
                 source,
                 index: self.free.pop().unwrap(),
                 place: self.place(),
@@ -378,7 +358,7 @@ impl Changes {
                 mask,
                 lod: if page(kind) { None } else { self.lod() },
             };
-            if stage.add(s, &c, asset_of(sources, &c), self.shortages()) {
+            if stage.add(s, &c, self.shortages()) {
                 self.copies.push(c);
             } else {
                 self.free.push(c.index);
@@ -495,21 +475,14 @@ fn assert_probe(g: &Frame, probe: &PixelProbe) {
 
 /// Checks that `stage`, whose scene shows `g`, shows its `copies` as a scene does that has only
 /// just been given them.
-fn assert_shows(
-    w: &mut World,
-    stage: &Stage,
-    g: &Frame,
-    eye: DVec3,
-    copies: &[Copy],
-    sources: &Sources,
-) {
+fn assert_shows(w: &mut World, stage: &Stage, g: &Frame, eye: DVec3, copies: &[Copy]) {
     // Before other scenes' frames, which may free what a scene they do not list traces.
     let changed = shown(stage, g);
     let mut fresh = Stage::new(w);
     let placed = fresh.placed.placed();
     let mut now = shoot_with(w, &placed, &Shot::at(eye, DVec3::ZERO, 1), |s| {
         for c in copies {
-            assert!(fresh.add(s, c, asset_of(sources, c), Shortages::None));
+            assert!(fresh.add(s, c, Shortages::None));
         }
     });
     for frame in 2..5 {
@@ -539,7 +512,6 @@ fn assert_shows(
 fn assert_slots_free(w: &mut World, stage: &Stage, ball: ModelId) {
     settle(w);
     let before = table_entries(&w.scenes, stage.placed.scene);
-    let mut range = None;
     let shot = Shot::at(DVec3::Z, DVec3::ZERO, 1);
     shoot_with(w, &stage.placed.placed(), &shot, |s| {
         let transforms = s
@@ -550,7 +522,7 @@ fn assert_slots_free(w: &mut World, stage: &Stage, ball: ModelId) {
                 anchor: DVec3::ZERO,
             })
             .unwrap();
-        range = Some(s.add_instances(&InstancesDesc {
+        s.add_instances(&InstancesDesc {
             model: ball,
             copies: before.slots,
             transforms,
@@ -561,7 +533,8 @@ fn assert_slots_free(w: &mut World, stage: &Stage, ball: ModelId) {
             rt_range: REACH,
             animation_range: 0.0,
             user_tag: 0,
-        }));
+        })
+        .unwrap();
     });
     let after = table_entries(&w.scenes, stage.placed.scene);
     assert_eq!(
@@ -573,56 +546,34 @@ fn assert_slots_free(w: &mut World, stage: &Stage, ball: ModelId) {
 /// Runs frames until what they and the ones before let go of is free.
 fn settle(w: &mut World) {
     for _ in 0..8 {
-        let f = w
-            .scenes
-            .begin_frame(&FrameDesc {
-                time: time(0),
-                scenes: &[],
-                low_latency: None,
-            })
-            .unwrap();
-        wait(f.end(&[]).unwrap());
+        wait(try_empty_frame(&mut w.scenes).unwrap());
     }
 }
 
 /// Mounts the pack again, or makes an edit that changes nothing of a model, unless memory runs out.
 fn source(w: &mut World, c: &mut Changes, edit: bool) -> Option<Source> {
-    let start = Instant::now();
-    let held = if edit {
-        let desc = EditDesc {
-            model: w.model("ball"),
-            touched: None,
-            bounds: None,
-            shapes: &[],
-            expanded: &[],
-        };
-        Held::Edit(with_shortages(c.shortages(), || {
-            w.scenes.create_edit(&desc)
-        })?)
-    } else {
-        Held::Mount(w.scenes.mount(PackSource::Memory(Arc::clone(pack()))))
-    };
-    loop {
-        empty_frame(&mut w.scenes);
-        let state = match held {
-            Held::Mount(m) => w.scenes.mount_state(m),
-            Held::Edit(e) => w.scenes.edit_state(e),
-        };
-        match state {
-            LoadState::Pending => std::thread::sleep(Duration::from_millis(1)),
-            LoadState::Ready => break,
-            LoadState::Failed(e) => panic!("{e}"),
-        }
-        assert!(start.elapsed() < tests::gpu::load_patience(), "pending");
+    if !edit {
+        let m = mounted(&mut w.scenes, pack());
+        load_meshes(&mut w.scenes, m, empty_frame);
+        return Some(Source {
+            held: Held::Mount(m),
+            assets: assets(w, m),
+        });
     }
-    let assets = match held {
-        Held::Mount(m) => {
-            load_meshes(&mut w.scenes, m, empty_frame);
-            assets(w, m)
-        }
-        Held::Edit(e) => vec![(0, Asset::Model(w.scenes.edit(e).unwrap().model))],
+    let desc = EditDesc {
+        model: w.model("ball"),
+        touched: None,
+        bounds: None,
+        shapes: &[],
+        expanded: &[],
     };
-    Some(Source { held, assets })
+    let e = with_shortages(c.shortages(), || w.scenes.create_edit(&desc))?;
+    settle_edits(w, &[e]);
+    let model = w.scenes.edit(e).unwrap().model;
+    Some(Source {
+        held: Held::Edit(e),
+        assets: vec![(KINDS[0], Asset::Model(model))],
+    })
 }
 
 fn let_go(w: &mut World, held: &Held) {
@@ -633,9 +584,8 @@ fn let_go(w: &mut World, held: &Held) {
 }
 
 /// Every kind of `mount`.
-fn assets(w: &World, mount: MountId) -> Vec<(usize, Asset)> {
-    let of = |(i, &k)| (i, asset(w, mount, k));
-    KINDS.iter().enumerate().map(of).collect()
+fn assets(w: &World, mount: MountId) -> Vec<(Kind, Asset)> {
+    KINDS.iter().map(|&k| (k, asset(w, mount, k))).collect()
 }
 
 /// Changes a scene at random from `seed` and checks what it shows, then removes it all.
@@ -697,7 +647,7 @@ fn change_scene(w: &mut World, seed: u64) {
             last = Some(shown);
         }
         let last = last.expect("a frame");
-        assert_shows(w, &stage, &last, eye, &c.copies, &sources);
+        assert_shows(w, &stage, &last, eye, &c.copies);
     }
     let shot = Shot::at(DVec3::Z, DVec3::ZERO, frame + 1);
     shoot_with(w, &stage.placed.placed(), &shot, |s| {

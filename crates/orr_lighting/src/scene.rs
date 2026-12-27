@@ -10,7 +10,7 @@ use orr_gpu::{
 };
 use orr_scene::{ClusterBlocks, LightTables, SceneFeatures, SceneRoot, SkyStats};
 
-use crate::caustics::{CausticSettings, CausticStats, Caustics, feedback_ids};
+use crate::caustics::{CausticSettings, CausticStats, Caustics, dispatch_grid, feedback_ids};
 use crate::environment::EnvironmentBake;
 use crate::shaders::light_sampling::{directional, tiles};
 use crate::shaders::types::{
@@ -538,7 +538,8 @@ impl SceneLighting {
             let groups = self.cluster_blocks.groups();
             list.dispatch_indirect(&self.lists_weigh, tile_root, groups);
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-            list.dispatch(&self.lists_place, tile_root, [now.tables.producers, 1, 1]);
+            let producers = dispatch_grid(now.tables.producers);
+            list.dispatch(&self.lists_place, tile_root, producers);
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
             list.dispatch_indirect(&self.lists_finish, tile_root, groups);
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());

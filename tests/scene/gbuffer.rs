@@ -1592,13 +1592,13 @@ fn empty_frame(scenes: &mut Scenes) {
 }
 
 /// [`empty_frame`], which may find no memory.
-fn try_empty_frame(scenes: &mut Scenes) -> orr_scene::Result<()> {
+fn try_empty_frame(scenes: &mut Scenes) -> orr_scene::Result<orr_gpu::TimelinePoint> {
     let f = scenes.begin_frame(&FrameDesc {
         time: time(0),
         scenes: &[],
         low_latency: None,
     })?;
-    f.end(&[]).map(drop)
+    f.end(&[])
 }
 
 /// The mount of `bytes` in `scenes`, landed.
@@ -6893,13 +6893,13 @@ fn the_group_table_grows_under_frames_in_flight_and_a_hung_page_keeps_its_joint(
 }
 
 /// The page of `asset` in the pack.
-fn page_named(w: &World, asset: &str) -> PageId {
+fn page_named(w: &World, mount: MountId, asset: &str) -> PageId {
     let a = Archive::from_memory(Arc::clone(pack())).unwrap();
     let prefix = format!("{asset}/");
     let is_page =
         |e: &&Entry| e.class == Class::InstancePage as u16 && a.name(e).starts_with(&prefix);
     let entry = a.entries().iter().find(is_page).expect("the page");
-    w.scenes.instance_page(w.mount, entry.id).unwrap()
+    w.scenes.instance_page(mount, entry.id).unwrap()
 }
 
 /// A page whose second prototype wears another model's material on its first section shows it
@@ -6913,7 +6913,7 @@ fn a_page_s_cooked_material_set_reaches_its_copies_while_the_material_set_tables
     let mut w = finest_world();
     let view = (DVec3::new(0.0, 1.5, 7.0), DVec3::new(0.0, 1.0, 0.0));
     let placed = place_page(&mut w, "dressed", 0.0);
-    let away = page_named(&w, "dressed away");
+    let away = page_named(&w, w.mount, "dressed away");
     let material = |asset: &str, i: u32| {
         let id = AssetId::from_name(&MaterialName::index(i).entry(asset));
         w.scenes.material(w.mount, id).unwrap()
@@ -13695,15 +13695,7 @@ fn shoot_dirty(
 fn settle_edits(w: &mut World, edits: &[EditId]) {
     let start = Instant::now();
     loop {
-        let f = w
-            .scenes
-            .begin_frame(&FrameDesc {
-                time: time(0),
-                scenes: &[],
-                low_latency: None,
-            })
-            .unwrap();
-        wait(f.end(&[]).unwrap());
+        wait(try_empty_frame(&mut w.scenes).unwrap());
         if edits
             .iter()
             .all(|&e| matches!(w.scenes.edit_state(e), LoadState::Ready))

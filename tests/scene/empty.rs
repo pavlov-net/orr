@@ -161,7 +161,8 @@ fn holds(prefix: &str) -> bool {
     ledger.labels.iter().any(|l| l.label.starts_with(prefix))
 }
 
-/// Bytes of the smallest allocation of `kind`, by making one.
+/// Bytes of the smallest allocation of `kind`, by making one, or 256 B for a device that makes
+/// them to the byte.
 fn smallest(kind: MemoryKind) -> u64 {
     let _probe = device().gpu_malloc::<u8>(kind, 1, PROBE).unwrap();
     let ledger = device().memory_breakdown();
@@ -169,7 +170,7 @@ fn smallest(kind: MemoryKind) -> u64 {
         .labels
         .iter()
         .find(|l| &*l.label == PROBE && l.kind == kind);
-    held.expect("the probe is live").bytes
+    held.expect("the probe is live").bytes.max(256)
 }
 
 fn view(scene: orr::scene::SceneId, history: orr::scene::ViewHistoryId) -> ViewDesc {
@@ -277,7 +278,7 @@ fn an_empty_scene_holds_no_memory_for_content() {
     for l in ledger.labels.iter().filter(|l| &*l.label != PROBE) {
         let kind = kinds.iter().position(|&k| k == l.kind);
         let granule = kind.map(|k| granules[k]);
-        let empty = granule.is_some_and(|g| l.bytes == l.allocations * g);
+        let empty = granule.is_some_and(|g| l.bytes <= l.allocations * g);
         let stated = STATED.iter().find(|(label, _)| {
             label
                 .strip_suffix('*')

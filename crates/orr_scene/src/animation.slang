@@ -81,7 +81,7 @@ bool stood_in(SceneRoot* s, uint slot, InstanceGpu inst, GroupGpu* g)
 [numthreads(64, 1, 1)]
 void aggregates(uint3 id: SV_DispatchThreadID)
 {
-    uint slot = id.x;
+    uint slot = grid_thread(id);
     if (slot >= root.slots)
         return;
     SceneRoot* s = root.scene;
@@ -108,7 +108,7 @@ void aggregates(uint3 id: SV_DispatchThreadID)
 [numthreads(64, 1, 1)]
 void animate(uint3 id: SV_DispatchThreadID)
 {
-    uint slot = id.x;
+    uint slot = grid_thread(id);
     if (slot >= root.slots)
         return;
     SceneRoot* s = root.scene;

@@ -3486,7 +3486,7 @@ mod tests {
     #[test]
     fn loads_in_any_order_keep_the_totals_and_end() {
         const UNITS: u32 = 12;
-        let mut rng = random();
+        let mut rng = random(0x9e37_79b9_7f4a_7c15);
         for round in 0..60 {
             let mut limits = limits(700);
             limits.in_flight = 120;

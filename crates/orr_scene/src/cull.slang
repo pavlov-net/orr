@@ -84,7 +84,7 @@ void instances(uint3 id: SV_DispatchThreadID)
     SceneRoot* s = root.scene;
     ViewConstants* v = root.view;
     RasterGpu* r = root.raster;
-    uint slot = id.x;
+    uint slot = grid_thread(id);
     if (slot >= r.slots)
         return;
     bool second = root.value != 0;

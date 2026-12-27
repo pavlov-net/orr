@@ -86,10 +86,11 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           cache: ${{ vars.BAZEL_CACHE }}
-      # Compiling a path pipeline for the software driver can take more memory than a runner has.
+      # Compiling a path pipeline for the software driver can take more memory than a runner has, and
+      # orr keeps what it compiled there until the program ends.
       - name: Add swap
         run: |
-          sudo fallocate -l 12G /mnt/more-swap
+          sudo fallocate -l 40G /mnt/more-swap
           sudo chmod 600 /mnt/more-swap
           sudo mkswap /mnt/more-swap
           sudo swapon /mnt/more-swap
@@ -141,6 +142,7 @@ jobs:
         # it can see into. The test left out reads data that Bazel fetches.
         run: |
           mapfile -t crates < <(basename --multiple crates/*/ | sed 's/^/--package=/')
+          ln --symbolic clang .github/sanitize/clang++
           setarch --addr-no-randomize cargo test --locked --no-fail-fast -Zbuild-std \
             --target x86_64-unknown-linux-gnu --lib --tests "${crates[@]}" \
             -- --skip=committed_spectrum_data_matches_its_sources

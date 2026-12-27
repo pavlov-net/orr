@@ -38,6 +38,7 @@ use rustc_hash::FxHashMap;
 use crate::features::SURFACE_MAY;
 use crate::memory::{SlotFrames, UploadWindow};
 use crate::pipelines::{PipelineId, Pipelines};
+use crate::raster::thread_grid;
 use crate::scene::SceneDesc;
 use crate::shaders::ptlas::{
     self as kernels, COUNTERS, DISTANCE_BUCKETS, GRANT_ROWS, LIGHT_JOB, MAX_CLASSES, PartitionGpu,
@@ -2266,7 +2267,7 @@ impl Ptlas {
         };
         let nodes = grid.map_or(0, |g| g.shape.nodes);
         let root = window.put_root(device, &root)?;
-        let groups = |n: u32| [n.div_ceil(64).max(1), 1, 1];
+        let groups = |n: u32| thread_grid(n);
         let step = |list: &mut CommandList<'_>| {
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
         };

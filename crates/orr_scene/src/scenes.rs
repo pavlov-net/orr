@@ -50,6 +50,7 @@ use crate::producer_blocks::ClusterBlocks;
 use crate::ptlas::{FrameInputs, PtlasPipelines, RtStats};
 use crate::raster::{
     self, ListSizes, RasterPipelines, TargetSizes, VISIBLE_CLUSTER_LIMIT, ViewLists, ViewTargets,
+    dispatch_grid, thread_grid,
 };
 #[cfg(feature = "hot-reload")]
 use crate::reload::Reloader;
@@ -2106,6 +2107,22 @@ impl Scenes {
 }
 
 impl Core {
+    /// Submits `list` of frame `frame` after `waits` and the loading work it reads. That stays for
+    /// the next submit where this one fails.
+    fn submit_render(
+        &mut self,
+        queue: &orr_gpu::Queue,
+        list: CommandList<'_>,
+        mut waits: Vec<TimelinePoint>,
+        frame: u64,
+    ) -> Result<TimelinePoint> {
+        waits.extend(&self.loading);
+        let point = queue.submit(vec![list], &waits)?;
+        self.loading.clear();
+        self.mounts.submitted(frame);
+        Ok(point)
+    }
+
     fn next_seq(&self) -> u64 {
         self.seq.fetch_add(1, Ordering::Relaxed)
     }
@@ -2993,7 +3010,7 @@ impl<'a> Frame<'a> {
             list.dispatch(
                 self.pipelines.get(own.shift_group),
                 ptr,
-                [r.count.div_ceil(64), 1, 1],
+                thread_grid(r.count),
             );
         }
         if !shifts.is_empty() {
@@ -3151,17 +3168,17 @@ impl<'a> Frame<'a> {
             for r in &entry_jobs {
                 let ptr = window.put_root(device, r)?;
                 let p = self.pipelines.get(own.emissive_entries);
-                list.dispatch(p, ptr, [r.job_count.div_ceil(64), 1, 1]);
+                list.dispatch(p, ptr, thread_grid(r.job_count));
             }
             for r in &expansions {
                 let ptr = window.put_root(device, r)?;
                 let p = self.pipelines.get(own.expand_page);
-                list.dispatch(p, ptr, [r.count.div_ceil(64), 1, 1]);
+                list.dispatch(p, ptr, thread_grid(r.count));
             }
             for r in &motions {
                 let ptr = window.put_root(device, r)?;
                 let p = self.pipelines.get(own.page_motion);
-                list.dispatch(p, ptr, [r.count.div_ceil(64), 1, 1]);
+                list.dispatch(p, ptr, thread_grid(r.count));
             }
             list.end_pass();
             list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
@@ -3225,11 +3242,12 @@ impl<'a> Frame<'a> {
                 _pad0: 0,
                 _pad1: 0,
             };
-            animated.push((window.put_root(device, &r)?, slots.div_ceil(64), runs));
+            let groups = thread_grid(slots);
+            animated.push((window.put_root(device, &r)?, groups, runs));
         }
         // Page aggregates decide before their copies read the decision.
         for &(ptr, groups, _) in &animated {
-            list.dispatch(self.pipelines.get(own.aggregates), ptr, [groups, 1, 1]);
+            list.dispatch(self.pipelines.get(own.aggregates), ptr, groups);
         }
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
         for &(ptr, groups, runs) in &animated {
@@ -3238,7 +3256,7 @@ impl<'a> Frame<'a> {
             } else {
                 own.animate_runless
             };
-            list.dispatch(self.pipelines.get(animate), ptr, [groups, 1, 1]);
+            list.dispatch(self.pipelines.get(animate), ptr, groups);
         }
         if animated.iter().any(|a| a.2) {
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
@@ -3392,9 +3410,9 @@ impl<'a> Frame<'a> {
                     producers.push((ptr, groups, tables.producers));
                 }
                 if tables.entries > 0 {
-                    let groups = tables.entries.div_ceil(64);
+                    let groups = thread_grid(tables.entries);
                     let p = self.pipelines.get(own.emissive_instances);
-                    list.dispatch(p, ptr, [groups, 1, 1]);
+                    list.dispatch(p, ptr, groups);
                 }
             }
             // Each scene's layout before its blocks, and its blocks before their sums.
@@ -3405,7 +3423,8 @@ impl<'a> Frame<'a> {
                 }
                 list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
                 for &(ptr, _, n) in &producers {
-                    list.dispatch(self.pipelines.get(own.emissive_producers), ptr, [n, 1, 1]);
+                    let p = self.pipelines.get(own.emissive_producers);
+                    list.dispatch(p, ptr, dispatch_grid(n));
                 }
             }
             list.end_pass();
@@ -3425,13 +3444,7 @@ impl<'a> Frame<'a> {
             return Ok(());
         };
         let _zone = orr_gpu::zone!("submit scene update");
-        let render = self.device.queue(QueueKind::Render).expect("render queue");
-        let list = self.list.take().expect("frame list");
-        let waits = &self.core.loading;
-        self.submits.push(render.submit(vec![list], waits)?);
-        self.core.loading.clear();
-        self.core.mounts.submitted(self.id);
-        self.list = Some(frame_list(render, self.core.exact_timing)?);
+        self.submit_so_far(None)?;
         self.after_output = Some(previous);
         Ok(())
     }
@@ -3445,16 +3458,20 @@ impl<'a> Frame<'a> {
             return Ok(());
         }
         let _zone = orr_gpu::zone!("submit overlapping views");
+        // The last render that used this one's copies of the shared targets.
+        self.submit_so_far(self.core.outputs[1])?;
+        self.exclusive = true;
+        Ok(())
+    }
+
+    /// Submits the render work recorded so far, after `wait`, and begins a list for the rest.
+    fn submit_so_far(&mut self, wait: Option<TimelinePoint>) -> Result<()> {
         let render = self.device.queue(QueueKind::Render).expect("render queue");
         let list = self.list.take().expect("frame list");
-        let mut waits = self.core.loading.clone();
-        // The last render that used this one's copies of the shared targets.
-        waits.extend(self.core.outputs[1]);
-        self.submits.push(render.submit(vec![list], &waits)?);
-        self.core.loading.clear();
-        self.core.mounts.submitted(self.id);
+        let waits = wait.into_iter().collect();
+        let point = self.core.submit_render(render, list, waits, self.id)?;
+        self.submits.push(point);
         self.list = Some(frame_list(render, self.core.exact_timing)?);
-        self.exclusive = true;
         Ok(())
     }
 
@@ -4077,13 +4094,10 @@ impl<'a> Frame<'a> {
             .streaming
             .record_feedback(&mut list, self.id);
         let mut waits = wait.to_vec();
-        waits.extend(&self.core.loading);
         waits.extend(self.after_output);
         let mut points = std::mem::take(&mut self.submits);
-        points.push(render.submit(vec![list], &waits)?);
-        self.core.loading.clear();
+        points.push(self.core.submit_render(render, list, waits, self.id)?);
         self.core.window_open = false;
-        self.core.mounts.submitted(self.id);
         if let Some(output) = self.output.take() {
             let compute = self
                 .device

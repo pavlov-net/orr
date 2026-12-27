@@ -232,12 +232,35 @@ area_test(
 # The backend's own tests without a GPU, on Mesa's software driver under Vulkan's validation. The
 # others spend minutes on compiling kernels there, so they run each night, each `software_gpu` target
 # on a machine of its own (`slow-tests.yml`).
-software_gpu_test(
-    name = "gpu_software_test",
-    size = "large",
-    args = ["gpu::"],
-    test = ":gpu_test",
-)
+[
+    software_gpu_test(
+        name = name + "_software_test",
+        size = "large",
+        args = args,
+        test = test,
+    )
+    for name, test, args in [
+        (
+            "gpu",
+            ":gpu_test",
+            ["gpu::"],
+        ),
+        ("shader_math", "//tests/shader_math:gpu_test", []),
+    ] + [
+        (
+            name,
+            "//tests/gpu:%s_test" % name,
+            [],
+        )
+        for name in [
+            "deferred_free",
+            "diagnostics",
+            "memory",
+            "ptlas_reject",
+            "ray_pipeline_static",
+        ]
+    ]
+]
 
 [
     software_gpu_test(
@@ -245,6 +268,7 @@ software_gpu_test(
         timeout = "eternal",
         args = args,
         tags = [
+            "manual",
             "slow",
             "software_gpu",
         ],
@@ -262,6 +286,7 @@ software_gpu_test(
                 "--skip=near_range_composition",
             ],
         ),
+        ("empty", "//tests/scene:empty_test", []),
         (
             "gbuffer",
             ":gpu_test",
@@ -274,6 +299,7 @@ software_gpu_test(
                 "--skip=flat_texels_of_normal_maps_read_the_values_they_stand_for",
             ],
         ),
+        ("in_flight", "//tests/scene:in_flight_test", []),
         (
             "lighting",
             ":gpu_test",
@@ -288,6 +314,12 @@ software_gpu_test(
                 # As media's.
                 "--test-threads=1",
             ],
+        ),
+        (
+            "lighting_math",
+            "//tests/lighting_math:gpu_test",
+            # The difference of two equal lobes rounds to just under zero there.
+            ["--skip=gpu_finite_for_any_parameters_and_directions"],
         ),
         (
             "media",
@@ -346,6 +378,7 @@ software_gpu_test(
                 "--test-threads=1",
             ],
         ),
+        ("slots", "//tests/scene:slots_test", []),
     ] + [
         (
             "render_" + area,

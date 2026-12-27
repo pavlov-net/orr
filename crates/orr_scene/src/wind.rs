@@ -5,7 +5,7 @@ use orr_gpu::GpuPtr;
 use orr_math::{DVec3, UVec2, Vec2, Vec3};
 
 use crate::InstanceRange;
-use crate::raster::GRID_X;
+use crate::raster::dispatch_grid;
 use crate::shaders::wind::{WAKE_POINTS, WakeGpu, WakePoint, WindBend, WindRoot};
 
 /// The air over a rectangle of the ground, a velocity per cell.
@@ -98,10 +98,14 @@ pub(crate) fn root(
         _pad1: 0,
         wind: [wind.wind.x, wind.wind.y, corner.x as f32, corner.z as f32],
     };
-    let grid = |groups: u32| [groups.min(GRID_X), groups.div_ceil(GRID_X), 1];
     let cells = wind.bend_cells().div_ceil(64) as u32;
     let copies = wind.copies.count.div_ceil(64);
-    (root, grid(groups), grid(copies), grid(cells))
+    (
+        root,
+        dispatch_grid(groups),
+        dispatch_grid(copies),
+        dispatch_grid(cells),
+    )
 }
 
 /// A body brushing through foliage, as NVIDIA's forest sample's player wake: it pushes aside the

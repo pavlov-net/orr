@@ -4,7 +4,7 @@ use orr_gpu::{Hazards, MemoryKind, ShaderStage, SpecData, Stages};
 
 use super::{Core, Frame, PoolBytes, Scenes};
 use crate::probe::{self, PendingProbe, PixelProbe, ProbeContext, ProbeSettings, ProbeView};
-use crate::raster::GRID_X;
+use crate::raster::thread_grid;
 use crate::shaders::pixel_probe::{MODULE, ProbeGpu, ProbeRoot};
 use crate::view::{RasterView, ViewHistoryId};
 use crate::{DetailStats, Error, Result};
@@ -121,12 +121,7 @@ impl Frame<'_> {
         list.barrier(Stages::ALL, Stages::COMPUTE, Hazards::empty());
         list.dispatch(probe, root, [1, 1, 1]);
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-        let groups = entries.div_ceil(64).max(1);
-        list.dispatch(
-            lists,
-            root,
-            [groups.min(GRID_X), groups.div_ceil(GRID_X), 1],
-        );
+        list.dispatch(lists, root, thread_grid(entries));
         list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
         list.end_pass();
         core.mounts.streaming.note_outcomes(true);

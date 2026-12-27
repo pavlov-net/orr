@@ -529,13 +529,10 @@ struct Variables {
 impl Variables {
     fn of(words: &[u32]) -> Self {
         let mut v = Self::default();
-        let mut in_function = false;
         for (_, inst) in instructions(words) {
             let a = inst.args;
             match inst.op {
-                op::FUNCTION => in_function = true,
-                _ if !in_function => {}
-                op::VARIABLE if a.len() == 3 => {
+                op::VARIABLE if a.len() == 3 && a[2] == STORAGE_FUNCTION => {
                     v.into.insert(a[1], a[1]);
                 }
                 op::ACCESS_CHAIN | op::IN_BOUNDS_ACCESS_CHAIN if v.into.contains_key(&a[2]) => {

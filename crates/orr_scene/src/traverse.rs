@@ -41,7 +41,7 @@ use crate::detail::{Detail, Sample};
 use crate::memory::{SlotFrames, UploadWindow};
 use crate::order::{self, Sort, SortKernels};
 use crate::pipelines::{PipelineId, Pipelines};
-use crate::raster::dispatch_grid;
+use crate::raster::{dispatch_grid, thread_grid};
 use crate::shaders::feedback::{self, FeedbackRoot};
 use crate::shaders::order::SORT_GRIDS;
 use crate::shaders::traverse::{self, TraverseRoot};
@@ -1177,7 +1177,7 @@ impl Cuts {
             )
         };
         let r0 = root(0, false)?;
-        let groups = |n: u32| [n.div_ceil(64).max(1), 1, 1];
+        let groups = |n: u32| thread_grid(n);
         let step = |list: &mut CommandList<'_>| {
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
         };
@@ -1193,7 +1193,7 @@ impl Cuts {
             .max(errors)
             .max(FEEDBACK_BUCKETS)
             .max(4 * ADMIT_BUCKETS);
-        list.dispatch(p.get(k.clear), r0, dispatch_grid(cleared.div_ceil(64)));
+        list.dispatch(p.get(k.clear), r0, thread_grid(cleared));
         step(list);
         list.dispatch(p.get(k.init), r0, groups(f.slots));
         step(list);
@@ -1228,12 +1228,7 @@ impl Cuts {
             list.dispatch(p.get(kernel), r0, groups(f.slots));
             step(list);
         }
-        let meshes = self.sizes.models.max(1);
-        let grid = [
-            meshes.min(crate::raster::GRID_X),
-            meshes.div_ceil(crate::raster::GRID_X),
-            1,
-        ];
+        let grid = dispatch_grid(self.sizes.models.max(1));
         if let Some((measure, resident)) = k.merging {
             list.dispatch(p.get(measure), r0, groups(f.slots));
             step(list);
@@ -1266,11 +1261,11 @@ impl Cuts {
                 _pad: 0,
             },
         )?;
-        list.dispatch(p.get(k.count), fb, groups(words));
+        list.dispatch(p.get(k.count), fb, [words.div_ceil(64).max(1), 1, 1]);
         step(list);
         list.dispatch(p.get(k.feedback_select), fb, [1, 1, 1]);
         step(list);
-        list.dispatch(p.get(k.write), fb, groups(words));
+        list.dispatch(p.get(k.write), fb, [words.div_ceil(64).max(1), 1, 1]);
         step(list);
         list.end_pass();
         list.begin_pass("fill cuts", false);

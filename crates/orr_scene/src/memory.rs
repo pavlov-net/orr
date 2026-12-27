@@ -1080,9 +1080,8 @@ impl SlotFrames {
 pub(crate) mod tests {
     use super::{BestFit, Placement, PoolSlot};
 
-    /// Numbers below what each call asks, the same every run.
-    pub(crate) fn random() -> impl FnMut(u32) -> u32 {
-        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    /// Numbers below what each call asks, the same for the same `seed`, which isn't 0.
+    pub(crate) fn random(mut seed: u64) -> impl FnMut(u32) -> u32 {
         move |below| {
             seed ^= seed << 13;
             seed ^= seed >> 7;
@@ -1097,7 +1096,7 @@ pub(crate) mod tests {
     #[test]
     fn best_fit_takes_the_shortest_run_that_holds_a_request_and_frees_merge() {
         const UNITS: u32 = 64;
-        let mut rng = random();
+        let mut rng = random(0x9e37_79b9_7f4a_7c15);
         let mut a = BestFit::new(UNITS);
         let mut taken = 0_u64;
         let mut live = Vec::new();
@@ -1140,7 +1139,7 @@ pub(crate) mod tests {
     #[test]
     fn ranges_fill_the_fullest_block_with_room_and_a_block_goes_at_its_last_free() {
         const BLOCK: u32 = 64;
-        let mut rng = random();
+        let mut rng = random(0x9e37_79b9_7f4a_7c15);
         let mut p = Placement::new(256, u64::from(BLOCK) * 256);
         // Per block index, while the block lives, its units and a bit per unit that holds a live
         // range.
@@ -1245,13 +1244,7 @@ pub(crate) mod tests {
         const BLOCK: u32 = 32;
         const BLOCKS: u32 = 24;
         for (tight, keep) in [(true, 3), (false, 3), (true, 11), (false, 11)] {
-            let mut seed = 0x2545_f491_4f6c_dd1d_u64;
-            let mut rng = move |below: u32| {
-                seed ^= seed << 13;
-                seed ^= seed >> 7;
-                seed ^= seed << 17;
-                (seed % u64::from(below)) as u32
-            };
+            let mut rng = random(0x2545_f491_4f6c_dd1d);
             let mut p = Placement::new(64, u64::from(BLOCK) * 64);
             let mut live: Vec<PoolSlot> = (0..BLOCK * BLOCKS)
                 .map(|_| match p.find(1, 1, None) {
