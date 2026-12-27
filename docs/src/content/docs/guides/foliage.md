@@ -174,12 +174,12 @@ let trees = s.add_instances(&InstancesDesc {
 The bend lives in a GPU buffer you allocate once and keep: one
 [`WindBend`](/rust/orr_scene/windbend/) per cell of your wind field, or one without a field, all
 zero to start. Then call [`SceneCompute::sway`](/rust/orr_scene/scenecompute/) for those copies in
-`update_scenes`:
+`update_scenes`, once with every range of them:
 
 ```rust
 use orr::gpu::MemoryKind;
 use orr::math::Vec2;
-use orr::scene::{Wind, WindBend};
+use orr::scene::{Swaying, Wind, WindBend};
 
 let mut bend = renderer.device().gpu_malloc::<WindBend>(MemoryKind::Readback, 1, "bend")?;
 bend.as_mut_slice().unwrap().fill(bytemuck::Zeroable::zeroed());
@@ -187,7 +187,8 @@ bend.as_mut_slice().unwrap().fill(bytemuck::Zeroable::zeroed());
 f.update_scenes(&mut |cx| {
     if cx.scene == scene {
         let wind = Vec2::new(3.0, 1.0);
-        cx.sway(&Wind { copies: trees, parts, wind, field: None, bend: bend.gpu(), wake: None })
+        let copies = &[Swaying { copies: trees, parts }];
+        cx.sway(&Wind { copies, wind, field: None, bend: bend.gpu(), wake: None })
             .expect("sway");
     }
 })?;

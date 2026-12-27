@@ -4,7 +4,7 @@
 use orr_cook::FoliageSettings;
 use orr_pack::instance::InstancePageInfo;
 use orr_scene::testing::{MARK_STANDS, RT_STOOD_IN, renderer_desc};
-use orr_scene::{EmissiveGpu, PixelSwitch, Wake, Wind, WindBend};
+use orr_scene::{EmissiveGpu, PixelSwitch, Swaying, Wake, Wind, WindBend};
 
 use super::*;
 
@@ -550,11 +550,13 @@ fn placed_trees_sit_in_zone_partitions_from_their_first_frame() {
     assert_clean();
 }
 
-/// One tree near the origin whose pose group the wind writer fills, its first animated part
-/// (earlier parts have no geometry, and nothing writes their pose entries), its part pivots'
-/// rest points (the centers of its parts' bounds) and the plants' bend the writer keeps.
-struct Swaying {
+/// One tree at the origin whose pose group the wind writer fills, others far off that sway with it,
+/// its first animated part (earlier parts have no geometry, and nothing writes their pose entries),
+/// its part pivots' rest points (the centers of its parts' bounds) and the plants' bend the writer
+/// keeps.
+struct SwayingTree {
     placed: Placed,
+    others: InstanceRange,
     parts: u32,
     pose: TransformGroupId,
     animated: usize,
@@ -564,7 +566,7 @@ struct Swaying {
     bend: orr_gpu::Allocation<WindBend>,
 }
 
-impl Swaying {
+impl SwayingTree {
     /// The width, relative to where it ends, of the narrower of part level `level`'s band at chain
     /// step `step` of model `m` and the band after it: where the copy's amplitudes blend.
     fn narrowest(&self, m: &ModelGpu, step: usize, level: usize) -> f32 {
@@ -589,7 +591,7 @@ impl Swaying {
     }
 }
 
-fn place_tree(w: &mut World) -> Swaying {
+fn place_tree(w: &mut World) -> SwayingTree {
     let a = Archive::from_memory(Arc::clone(forest_pack())).unwrap();
     let info = |name: &str| {
         let e = a.find(AssetId::from_name(name)).expect(name);
@@ -639,45 +641,48 @@ fn place_tree(w: &mut World) -> Swaying {
         .unwrap();
     let mut s = f.scene(scene).unwrap();
     f.add_focus(scene, focus_at(DVec3::ZERO)).unwrap();
-    let group = s
-        .create_transform_group(&TransformGroupDesc {
-            count: 1,
-            writer: GroupWriter::Cpu,
-            kind: GroupKind::Placements,
-            anchor: DVec3::ZERO,
-        })
-        .unwrap();
-    s.transforms(group, 0, 1).unwrap()[0] = Affine3::IDENTITY.into();
-    let pose = s
-        .create_transform_group(&TransformGroupDesc {
-            count: parts,
-            writer: GroupWriter::Gpu,
-            kind: GroupKind::Poses,
-            anchor: DVec3::ZERO,
-        })
-        .unwrap();
-    let range = s
-        .add_instances(&InstancesDesc {
-            model: tree,
-            copies: 1,
-            transforms: group,
-            first: 0,
-            pose: Some(Pose {
-                group: pose,
-                index: 0,
-                variants: 1,
-                stride: 0,
-            }),
-            material_set: None,
-            flags: InstanceFlags::RASTER | InstanceFlags::RAY,
-            rt_range: 1e4,
-            animation_range: 1e4,
-            user_tag: 0,
-        })
-        .unwrap();
+    let mut plant = |at: &[Vec3]| {
+        let count = at.len() as u32;
+        let mut group = |count, writer, kind| {
+            s.create_transform_group(&TransformGroupDesc {
+                count,
+                writer,
+                kind,
+                anchor: DVec3::ZERO,
+            })
+            .unwrap()
+        };
+        let places = group(count, GroupWriter::Cpu, GroupKind::Placements);
+        let poses = group(count * parts, GroupWriter::Gpu, GroupKind::Poses);
+        for (row, &at) in s.transforms(places, 0, count).unwrap().iter_mut().zip(at) {
+            *row = Affine3::from_translation(at).into();
+        }
+        let range = s
+            .add_instances(&InstancesDesc {
+                model: tree,
+                copies: count,
+                transforms: places,
+                first: 0,
+                pose: Some(Pose {
+                    group: poses,
+                    index: 0,
+                    variants: 1,
+                    stride: 1,
+                }),
+                material_set: None,
+                flags: InstanceFlags::RASTER | InstanceFlags::RAY,
+                rt_range: 1e4,
+                animation_range: 1e4,
+                user_tag: 0,
+            })
+            .unwrap();
+        (range, places, poses)
+    };
+    let (range, group, pose) = plant(&[Vec3::ZERO]);
+    let (others, ..) = plant(&[500.0, 520.0, 540.0].map(|x| Vec3::X * x));
     drop(s);
     wait(f.end(&[]).unwrap());
-    Swaying {
+    SwayingTree {
         placed: Placed {
             scene,
             ranges: vec![range],
@@ -685,6 +690,7 @@ fn place_tree(w: &mut World) -> Swaying {
             history,
             count: range.first + 1,
         },
+        others,
         parts,
         pose,
         animated,
@@ -709,7 +715,7 @@ fn zeroed_bend() -> orr_gpu::Allocation<WindBend> {
 /// state, its part level word (`RunStateGpu::part_level`) and its parts' pose entries.
 fn sway_frame(
     w: &mut World,
-    t: &Swaying,
+    t: &SwayingTree,
     frame: u32,
     at: DVec3,
     wind: Vec2,
@@ -720,7 +726,7 @@ fn sway_frame(
 /// [`sway_frame`] with a body brushing through the foliage.
 fn wake_frame(
     w: &mut World,
-    t: &Swaying,
+    t: &SwayingTree,
     frame: u32,
     at: DVec3,
     wind: Vec2,
@@ -736,8 +742,10 @@ fn wake_frame(
         |_| {},
         |c| {
             c.sway(&Wind {
-                copies,
-                parts: t.parts,
+                copies: &[t.others, copies].map(|copies| Swaying {
+                    copies,
+                    parts: t.parts,
+                }),
                 wind,
                 field: None,
                 bend: t.bend.gpu(),
@@ -778,8 +786,10 @@ fn a_part_that_keeps_its_pose_shades_where_the_rays_meet_it() {
         let mut f = begin_shot(&mut w, &t.placed, &shot, |_| {});
         f.update_scenes(&mut |c| {
             c.sway(&Wind {
-                copies,
-                parts: t.parts,
+                copies: &[Swaying {
+                    copies,
+                    parts: t.parts,
+                }],
                 wind: Vec2::new(0.0, 8.0),
                 field: None,
                 bend: t.bend.gpu(),
