@@ -12058,6 +12058,8 @@ fn a_zero_palette_entry_collapses_its_joint_and_the_rest_skins() {
 #[test]
 fn an_unmount_takes_a_skinned_page_and_its_motion_from_the_scene() {
     let _serial = serial();
+    const TIMES: usize = 4;
+    let copies = TIMES * CROWD.len();
     let mut crowd = paced_crowd();
     crowd.prototypes[0].sections = vec![SectionSpec {
         material: None,
@@ -12150,35 +12152,38 @@ fn an_unmount_takes_a_skinned_page_and_its_motion_from_the_scene() {
                     anchor: DVec3::ZERO,
                 })
                 .unwrap();
-            // A page refused for memory leaves none of its copies.
-            with_shortages(Shortages::All, || {
-                s.add_skinned_page(&SkinnedPageRef {
-                    frame: None,
-                    page,
-                    palette,
-                    palette_first: 0,
-                    material_set: None,
-                    flags: InstanceFlags::RASTER | InstanceFlags::RAY,
-                    rt_range: 100.0,
-                    user_tag: 0,
-                })
-            });
+            // A page refused for memory leaves none of its copies. Tables that grew for one stay
+            // so, and only the later pages run out in everything after.
+            for _ in 0..TIMES {
+                with_shortages(Shortages::All, || {
+                    s.add_skinned_page(&SkinnedPageRef {
+                        frame: None,
+                        page,
+                        palette,
+                        palette_first: 0,
+                        material_set: None,
+                        flags: InstanceFlags::RASTER | InstanceFlags::RAY,
+                        rt_range: 100.0,
+                        user_tag: 0,
+                    })
+                });
+            }
         }),
         1,
     )[0];
     // Live copies, skinned entries and groups.
     let state = || {
-        let copies = read_buffer(root.instances, u64::from(root.part_base));
+        let live = read_buffer(root.instances, u64::from(root.part_base));
         let skins = read_buffer(root.skinned, u64::from(root.skinned_capacity));
-        // The null group and the three the scene made.
-        let groups = read_buffer(root.groups, 4);
+        // The null group, the palette and each page's two.
+        let groups = read_buffer(root.groups, 2 + 2 * TIMES as u64);
         [
-            copies.iter().filter(|c| c.flags != 0).count(),
+            live.iter().filter(|c| c.flags != 0).count(),
             skins.iter().filter(|k| k.positions != GpuPtr::NULL).count(),
             groups.iter().filter(|g| g.count != 0).count(),
         ]
     };
-    assert_eq!(state(), [CROWD.len(), CROWD.len(), 3]);
+    assert_eq!(state(), [copies, copies, 1 + 2 * TIMES]);
     scenes.unmount(models);
     for _ in 0..3 {
         frame(&mut scenes, &mut |_| {});
