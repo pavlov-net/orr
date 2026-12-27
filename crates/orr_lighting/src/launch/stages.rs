@@ -651,7 +651,7 @@ impl Table {
         // has it in its one stage, which every material of its id takes. The standard surface's
         // materials that emit by their own factor take a stage of their own, so the others' holds
         // none of it; a linked type's that do share their type's, unless the type shades every
-        // hit itself, where no factor of its records shows.
+        // hit itself, where no factor of its records shows. A decal adds its emission to any.
         let factors = may & scene_bit(SceneFeatures::EMISSION_FACTORS) != 0;
         let linked_factors = may & scene_bit(SceneFeatures::LINKED_EMISSION_FACTORS) != 0;
         let projected = may & scene_bit(SceneFeatures::EMISSIVE_DECALS) != 0;
@@ -660,15 +660,16 @@ impl Table {
         let emitter = |pin: u32, emissive: bool| {
             if !emits || !viewed {
                 false
+            } else if projected {
+                true
             } else if surfaces == 0 || pin == 1 {
-                projected || emissive && factors
+                emissive && factors
             } else if pin == 0 {
                 true
             } else {
                 let declared = kernels.surface_declares[pin as usize - 2];
                 let falls_back = declared & surface_declares::ALWAYS_SHADES == 0;
-                declared & surface_declares::EMISSION != 0
-                    || falls_back && (linked_factors || projected)
+                declared & surface_declares::EMISSION != 0 || falls_back && linked_factors
             }
         };
         // Whether the closest-hit of pin `pin` comes from the kernel with the rich lobes, where
@@ -1466,5 +1467,30 @@ impl Members for PathPipelines {
             max: std::thread::available_parallelism().map_or(1, |n| n.get() as u32),
         };
         PathPipeline::new(device, &self.kernels, threads, may)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A decal's emission shows on a linked type that shades every hit itself and declares no
+    /// emission of its own.
+    #[test]
+    fn a_type_without_emission_takes_a_decals() {
+        let kernels = KernelSet {
+            surfaces: 1,
+            surface_declares: &[surface_declares::SURFACE | surface_declares::ALWAYS_SHADES],
+            ..KernelSet::NONE
+        };
+        let emits = |may: u128| {
+            let table = Table::new(may, &kernels);
+            let own = |s: &&Spec| (s.entry, s.hit_surface) == ("surface_hit", 1);
+            let stage = table.specs.iter().find(own).expect("the type's stage");
+            stage.may & MAY_EMITTER != 0
+        };
+        let may = MAY_VIEW | MAY_EMISSIVE;
+        assert!(!emits(may));
+        assert!(emits(may | scene_bit(SceneFeatures::EMISSIVE_DECALS)));
     }
 }
