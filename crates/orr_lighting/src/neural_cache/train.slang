@@ -155,6 +155,74 @@ void begin()
     s.touched = 0;
 }
 
+NeuralQuery sample_query(NeuralSample sample)
+{
+    NeuralQuery q;
+    q.entry = sample.entry;
+    q.normal = oct_decode_snorm16(sample.normal);
+    q.view = oct_decode_snorm16(sample.view);
+    q.albedo = unpack_rgb9e5(sample.albedo);
+    float2 lobe = unpack_half2x16(sample.lobe);
+    q.roughness = lobe.x;
+    q.specular = lobe.y;
+    q.fix = sample.fix;
+    return q;
+}
+
+// What the network is to answer for it.
+float3 sample_light(NeuralSample sample)
+{
+    float3 light = sample.light * root.cache.state.scale;
+    return (root.cache.mode & NEURAL_RAW) != 0 ? light * unpack_rgb9e5(sample.albedo) : light;
+}
+
+void fix_add(float4* sum, float4 more)
+{
+    float* at = (float*)sum;
+    atomic_add_f32(at, more.x);
+    atomic_add_f32(at + 1, more.y);
+    atomic_add_f32(at + 2, more.z);
+    atomic_add_f32(at + 3, more.w);
+}
+
+// Weighs the frame's samples against the answers lookups get, by place. Adam's steps settle under the
+// mean of light with rare bright samples, which the ratio of the two sums makes up for.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void correct(uint3 id: SV_DispatchThreadID)
+{
+    NeuralCacheGpu* c = root.cache;
+    if (id.x >= c.state.count || c.fix_need <= 0.0)
+        return;
+    NeuralSample sample = c.samples[id.x];
+    if (sample.set == 0 || sample.fix.x >= FIX_CELLS)
+        return;
+    float3 light = sample_light(sample);
+    float3 answer = neural_answer(c, sample_query(sample), false);
+    float apart = luminance_rec2020(light - answer);
+    float3 fix = float3(1.0);
+    for (int l = 1; l >= 0; l--)
+    {
+        uint cell = sample.fix[l];
+        float4* sums = c.fix_sums + 2 * cell;
+        float4 a = sums[0];
+        float4 b = sums[1];
+        float keep = a.w >= c.fix_most ? 1.0 / a.w : 0.0;
+        float4 da = float4(answer, 1.0) - keep * a;
+        float4 db = float4(light, apart * apart) - keep * b;
+        fix_add(sums, da);
+        fix_add(sums + 1, db);
+        a += da;
+        b += db;
+        float held = c.fix_need * (luminance_rec2020(a.xyz) / max(a.w, 1.0) + 1e-4);
+        float3 to = clamp((b.xyz + held * fix) / (a.xyz + held), 0.25, 4.0);
+        // As far as the samples' noise doesn't explain it.
+        float off = luminance_rec2020(b.xyz - fix * a.xyz);
+        fix = lerp(fix, to, saturate(1.0 - 2.0 * b.w / max(off * off, 1e-12)));
+        c.fixes[cell] = half4(half3(fix), 1.0h);
+    }
+}
+
 // The squared error over the squared size of an answer: `known`, what lookups give, or if that is
 // negative the learning network's own. Adam's steps settle under the mean of light with rare bright
 // samples, and the own answer's pull upward makes up for part of it.

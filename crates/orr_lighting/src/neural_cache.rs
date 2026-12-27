@@ -155,7 +155,7 @@ impl NeuralCache {
             smoothest: var("ORR_NRC_SMOOTHEST", 0.0),
             trust: var("ORR_NRC_TRUST", 1.0),
             fix_need: var("ORR_NRC_FIX", 8.0),
-            fix_most: var("ORR_NRC_FMOST", 256.0),
+            fix_most: var("ORR_NRC_FMOST", 2048.0),
             gloss: var("ORR_NRC_GLOSS", 0.5),
             gloss_share: var("ORR_NRC_GSHARE", 0.1),
             steps: var("ORR_NRC_STEPS", 4),
