@@ -1518,7 +1518,6 @@ struct PathTrail
     bool waits;
     bool first_job;
     bool learned;
-    uint left_at;   // the opaque vertices it had met where it left that one, itself among them
     float before;
 
     // Before the shadow job of hot words `at`, whose first word is `w0`, is traced.
@@ -1530,8 +1529,6 @@ struct PathTrail
         first_job = !knows_first && (light_places(r.cache) != nullptr || learns) && ((w0.w >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK) == 1;
         learned = learns && !waits && neural_bounce_waits(r.cache, slot_pixel(r, slot));
         waits = waits || learned;
-        if (learned)
-            left_at = (w0.w >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK;
         before = first_job ? luminance_rec2020(asfloat(load_coherent(at + 3).xyz)) : 0.0;
     }
 
@@ -1558,7 +1555,7 @@ struct PathTrail
     {
         uint4* words = path_bounce(r, slot) + 3;
         words[0] = uint4(asuint(settled), uint(knows_first) | (uint(waits) << 1));
-        words[1] = uint4(asuint(direct), left_at, 0, 0);
+        words[1] = uint4(asuint(direct), 0, 0, 0);
     }
 
     [mutating]
@@ -1569,9 +1566,7 @@ struct PathTrail
         settled = asfloat(w.xyz);
         knows_first = (w.w & 1) != 0;
         waits = (w.w & 2) != 0;
-        uint4 more = words[1];
-        direct = asfloat(more.x);
-        left_at = more.y;
+        direct = asfloat(words[1].x);
     }
 
     // Takes from a vertex's `payload` what it left for the raygen beside what the path does next.
@@ -2098,8 +2093,8 @@ bool sparse_end(PathRoot r, uint slot, uint2 pixel, bool feedback, PathWords at,
 
 // Under sparse paths, feeds each cell the view path of `pixel`, whose record is `record`, recorded
 // at an opaque vertex what the path gathered past that vertex, as E / pi over its albedo, now that
-// it gathered `radiance` in all, of which `own` is that of its first `left_at` opaque vertices.
-void sparse_feed(PathRoot r, uint2 pixel, uint4* record, float3 radiance, float3 own, uint left_at)
+// it gathered `radiance` in all.
+void sparse_feed(PathRoot r, uint2 pixel, uint4* record, float3 radiance)
 {
     bool full = full_launch(r);
     uint4* feeds = record + (full ? FULL_FEEDS_AT : SPARSE_FEED_AT);
@@ -2111,11 +2106,8 @@ void sparse_feed(PathRoot r, uint2 pixel, uint4* record, float3 radiance, float3
             continue;
         uint4 a = load_coherent(feeds + i * SPARSE_FEED_WORDS);
         float3 weight = float3(unpack_half2x16(a.w), unpack_half(b.w & 0xffff));
-        // The opaque vertex it is of: a path other than its block's full one feeds where its first
-        // vertex's bounce arrives.
-        uint opaque = full ? i + 1 : 2;
         // A channel of no albedo adds 0, as an update path's does.
-        float3 sample = select(weight > 0.0, ((opaque <= left_at ? own : radiance) - asfloat(b.xyz)) / weight, float3(0.0));
+        float3 sample = select(weight > 0.0, (radiance - asfloat(b.xyz)) / weight, float3(0.0));
         uint2 key = a.xy;
         uint carry = b.w >> SPARSE_FEED_CARRY_SHIFT;
         if ((b.w & SPARSE_FEED_GBUFFER) != 0)
@@ -2385,7 +2377,7 @@ bool fly(float t, bool escapes)
 // Runs the view path in hot words `at` to its end from `next`, NEXT_FIRST where it starts on the
 // G-buffer's surface, where `live`: the rays it traced, as `count_ray` counts them. Where it is
 // not, under UNIFORM_REORDER, the thread runs its group's loop with nothing to invoke.
-uint run_path(PathRoot r, uint slot, PathWords at, uint next, bool live, out float4 split, out uint left_at)
+uint run_path(PathRoot r, uint slot, PathWords at, uint next, bool live, out float4 split)
 {
     PathTrail trail = {};
     if (r.launch.bounces != nullptr && from_view(r) && (!UNIFORM_REORDER || live))
@@ -2528,7 +2520,6 @@ uint run_path(PathRoot r, uint slot, PathWords at, uint next, bool live, out flo
         }
     }
     split = float4(trail.settled, trail.direct);
-    left_at = trail.left_at;
     return trail.rays;
 }
 
@@ -2868,8 +2859,7 @@ public void view_paths(PathRoot r)
                 start_feeds(r, slot, at, !second);
             }
             float4 split;
-            uint left_at;
-            rays = run_path(r, slot, at, surface && (second || !layers && !started) ? NEXT_FIRST : NEXT_RAY, live, split, left_at);
+            rays = run_path(r, slot, at, surface && (second || !layers && !started) ? NEXT_FIRST : NEXT_RAY, live, split);
             if (!UNIFORM_REORDER || live)
             {
                 radiance = path_radiance(r, slot, at);
@@ -2889,10 +2879,7 @@ public void view_paths(PathRoot r)
                 if (!companion && !second)
                 {
                     if (sparse_paths(r) && !replays)
-                        {
-                        float3 all = asfloat(load_coherent(at + 3).xyz);
-                        sparse_feed(r, pixel, record, all, answered ? split.xyz : all, left_at);
-                    }
+                        sparse_feed(r, pixel, record, asfloat(load_coherent(at + 3).xyz));
                     carried = starts_inside;
                     lights = reinterpret<StoredViewLights>(load_coherent(record));
                 }
@@ -3021,8 +3008,7 @@ public void background_paths<E : IEnvironment, M : IMedium>(PathRoot r)
         }
     }
     float4 split;
-    uint left_at;
-    run_path(r, slot, at, NEXT_RAY, own, split, left_at);
+    run_path(r, slot, at, NEXT_RAY, own, split);
     if (!own)
         return;
     float3 radiance = path_radiance(r, slot, at);

@@ -282,6 +282,8 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
     }
     UPDATE_BLOCK_TRIAL.store(update_block, Ordering::Relaxed);
     REPEAT_TRIAL.store(repeat, Ordering::Relaxed);
+    // Each setting starts with an empty table.
+    neural.insert("row".into(), v.name.clone());
     neural_cache::ask(neural);
     l
 }
