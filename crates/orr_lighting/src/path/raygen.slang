@@ -1533,12 +1533,15 @@ struct PathTrail
     }
 
     // After it: the light the path has so far is its first vertex's own, or that of the vertex it
-    // left for training and those before it.
+    // left for training and those before it. What it gathers past one the network or table answers
+    // for, a full path takes for its own pixel alone.
     [mutating]
-    void settle(PathWords at)
+    void settle(PathRoot r, uint slot, PathWords at)
     {
         if (!first_job && !learned)
             return;
+        if (learned && walks_for_block(r) && neural_bounce_hidden(r.cache, slot_pixel(r, slot)))
+            walk_alone(r, slot);
         settled = asfloat(load_coherent(at + 3).xyz);
         if (first_job)
         {
@@ -2406,7 +2409,7 @@ uint run_path(PathRoot r, uint slot, PathWords at, uint next, bool live, out flo
         run_shadow_walk(r, slot, walk);
         if (!UNIFORM_REORDER || live)
         {
-            trail.settle(at);
+            trail.settle(r, slot, at);
             // A vertex that runs in a callable is its iteration's step, which invokes nothing.
             bool called = false;
             if (may(MAY_WALK) && next == NEXT_EXIT)
@@ -2642,7 +2645,7 @@ public void trace_bounces(PathRoot r)
         settled.before_job(r, slot, at, w0);
         if ((w0.w & HOT_SHADOW) != 0)
             trace_shadow(r, slot, at, w0.w, 0.0);
-        settled.settle(at);
+        settled.settle(r, slot, at);
         if ((w0.w & HOT_RAY) == 0)
             end_path(at);
         else

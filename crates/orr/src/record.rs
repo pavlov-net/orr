@@ -5,7 +5,9 @@
 //! runs `ORR_REC_WARM` frames (64), 16 with exact pass times and `ORR_REC_FRAMES` (32) whose
 //! images count. With `yaw` (hundredths of a degree a frame) or `slide` (millimeters a frame, to the
 //! right) the camera swings to and fro, and the images that count are those taken as it passes the
-//! view's own place, one every 16 frames. The program exits after the last one. With
+//! view's own place, one every 16 frames. With `cut` the camera
+//! faces the other way for `away` frames (160) before each image, which is the `cut`th frame after
+//! it turns back at once. The program exits after the last one. With
 //! `ORR_REC_REF` the reference is kept in that file, and a later run of the same view takes it from
 //! there in place of recording `ref`. `results.jsonl` in the directory gets a
 //! line per setting.
@@ -133,6 +135,8 @@ struct Recorder {
     timed: HashSet<u64>,
     passes: BTreeMap<&'static str, Vec<f64>>,
     totals: Vec<f64>,
+    /// Caustic photons started, cells read and those of them newly read, of each image's frame.
+    photons: [Vec<f64>; 3],
     now: Images,
     reference: Option<Arc<Reference>>,
     /// Where the reference is kept for later runs.
@@ -178,6 +182,7 @@ fn recorder() -> Option<std::sync::MutexGuard<'static, Recorder>> {
             timed: HashSet::new(),
             passes: BTreeMap::new(),
             totals: Vec::new(),
+            photons: Default::default(),
             now: Images::default(),
             reference,
             kept,
@@ -211,6 +216,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
         let int = || -> u32 { value.parse().unwrap_or_else(|_| panic!("{key}={value}")) };
         let real = || -> f32 { value.parse().unwrap_or_else(|_| panic!("{key}={value}")) };
         match key.as_str() {
+            "seed" => l.seed = int(),
             "bounces" => l.max_bounces = int(),
             "depth" => l.dielectric_depth = int(),
             "pixels" => l.pixel_fraction = real(),
@@ -272,7 +278,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             k if k.starts_with("nrc_") => drop(neural.insert(k[4..].into(), value.clone())),
             "seed" => l.seed = int(),
             // `step`: percent of today's light that the bounce table learns while the variant warms.
-            "frames" | "warm" | "rr" | "yaw" | "slide" | "step" => {}
+            "frames" | "warm" | "rr" | "yaw" | "slide" | "step" | "cut" | "away" => {}
             _ => panic!("unknown key {key}"),
         }
     }
@@ -330,6 +336,25 @@ impl Recorder {
         let first = self.warm() + self.timed();
         (first..first + self.span()).contains(&self.lit)
             && (!self.moves() || (self.lit - first).is_multiple_of(SWING))
+            && (self.cut() == 0 || (self.lit - first + 1).is_multiple_of(self.away() + self.cut()))
+    }
+
+    fn cut(&self) -> u32 {
+        self.number("cut", 0)
+    }
+
+    fn away(&self) -> u32 {
+        self.number("away", 160)
+    }
+
+    /// Whether the camera faces the other way, and whether it has just turned.
+    fn turned(&self) -> (bool, bool) {
+        let first = self.warm() + self.timed();
+        if self.cut() == 0 || self.lit < first {
+            return (false, false);
+        }
+        let at = (self.lit - first) % (self.away() + self.cut());
+        (at < self.away(), at == 0 || at == self.away())
     }
 
     fn moves(&self) -> bool {
@@ -338,7 +363,9 @@ impl Recorder {
 
     /// Frames from the first whose image counts to past the last.
     fn span(&self) -> u32 {
-        if self.moves() {
+        if self.cut() > 0 {
+            self.frames() * (self.away() + self.cut())
+        } else if self.moves() {
             self.frames() * SWING
         } else {
             self.frames()
@@ -457,7 +484,10 @@ impl Recorder {
             images.count,
         );
         let tail = format!(
-            ",\"gpu_ms\":{:.3},\"passes\":{{{}}}}}",
+            ",\"photons\":[{},{},{}],\"gpu_ms\":{:.3},\"passes\":{{{}}}}}",
+            median(&self.photons[0]),
+            median(&self.photons[1]),
+            median(&self.photons[2]),
             median(&self.totals),
             passes.join(",")
         );
@@ -482,6 +512,7 @@ impl Recorder {
         }));
         self.passes.clear();
         self.totals.clear();
+        self.photons = Default::default();
         self.lit = 0;
         self.at += 1;
         if self.at == self.variants.len() {
@@ -662,10 +693,12 @@ fn save(path: &Path, size: [usize; 2], image: &[[f64; 3]], exposed: &[[f64; 3]])
 }
 
 /// The frame about to open: files what the last ones left, and says whether this one's passes are
-/// timed exactly.
+/// timed exactly. `photons` are those the frame of `stats` started, the caustic cells its views
+/// read and those of them newly read.
 pub(crate) fn begin(
     device: &Device,
     stats: &FrameStats,
+    photons: [u32; 3],
     mut shots: impl FnMut(ViewHistoryId, u64) -> Vec<Screenshot>,
 ) -> bool {
     let Some(mut r) = recorder() else {
@@ -674,6 +707,9 @@ pub(crate) fn begin(
     if let Some(history) = r.history {
         for shot in shots(history, stats.frame) {
             if r.images.remove(&shot.frame) {
+                for (all, n) in r.photons.iter_mut().zip(photons) {
+                    all.push(f64::from(n));
+                }
                 r.image(&shot);
             }
         }
@@ -715,7 +751,11 @@ pub(crate) fn settings<'a>(
         };
         neural_cache::STEP_TRIAL.store(step, Ordering::Relaxed);
         view.lens.shutter = 0.0;
-        view.camera_cut = r.lit == 0;
+        let (turned, now) = r.turned();
+        view.camera_cut = r.lit == 0 || now;
+        if turned {
+            view.rotation *= Quat::from_rotation_y(std::f32::consts::PI);
+        }
         if r.moves() {
             let swing = r.swing();
             let slide = view.rotation * Vec3::X * (1e-3 * r.number("slide", 0) as f32 * swing);

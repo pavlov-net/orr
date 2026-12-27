@@ -208,6 +208,7 @@ void correct(uint3 id: SV_DispatchThreadID)
         return;
     float3 light = sample_light(sample);
     float3 answer = neural_answer(c, sample_query(sample), false);
+    float apart = luminance_rec2020(light - answer);
     float3 fix = float3(1.0);
     for (int l = 1; l >= 0; l--)
     {
@@ -217,13 +218,16 @@ void correct(uint3 id: SV_DispatchThreadID)
         float4 b = sums[1];
         float keep = a.w >= c.fix_most ? 1.0 / a.w : 0.0;
         float4 da = float4(answer, 1.0) - keep * a;
-        float4 db = float4(light, 0.0) - keep * b;
+        float4 db = float4(light, apart * apart) - keep * b;
         fix_add(sums, da);
         fix_add(sums + 1, db);
         a += da;
         b += db;
         float held = c.fix_need * (luminance_rec2020(a.xyz) / max(a.w, 1.0) + 1e-4);
-        fix = clamp((b.xyz + held * fix) / (a.xyz + held), 0.25, 4.0);
+        float3 to = clamp((b.xyz + held * fix) / (a.xyz + held), 0.25, 4.0);
+        // As far as the samples' noise doesn't explain it.
+        float off = luminance_rec2020(b.xyz - fix * a.xyz);
+        fix = lerp(fix, to, saturate(1.0 - 2.0 * b.w / max(off * off, 1e-12)));
         c.fixes[cell] = half4(half3(fix), 1.0h);
     }
 }

@@ -1325,10 +1325,14 @@ impl Renderer {
     pub fn begin_frame<'a>(&'a mut self, desc: FrameDesc<'a>) -> Result<Frame<'a>> {
         let _zone = orr_gpu::zone!("begin_frame");
         if record::active() {
+            let frame = self.scenes.stats().frame;
+            let lit = self.lighting.scenes.values().find_map(|s| s.stats(frame));
+            let caustics = lit.map_or_default(|l| l.caustics);
             let views = &mut self.output.views;
             let exact = record::begin(
                 self.scenes.device(),
                 self.scenes.stats(),
+                [caustics.started, caustics.read, caustics.fresh],
                 |history, completed| {
                     let view = views.get_mut(&history);
                     view.map_or_else(Vec::new, |v| v.output.screenshots(completed))

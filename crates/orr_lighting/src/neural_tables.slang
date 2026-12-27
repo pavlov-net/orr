@@ -27,6 +27,9 @@ public static const uint NEURAL_RAW = 1 << 3;
 
 // Paths take the world cache's light where a settled cell holds it, and the network's elsewhere.
 public static const uint NEURAL_FILL = 1 << 11;
+// Under sparse paths, the paths that go on past what a cell answers teach the table, as few view paths
+// that end in the world cache do otherwise.
+public static const uint NEURAL_FULL_TEACHES = 1 << 12;
 // It learns the light that views' first vertices take from their rough reflections' rays, and answers
 // for the paths that `NeuralCacheGpu.gloss_share` ends there.
 [Host] public static const uint NEURAL_GLOSS = 1 << 10;
@@ -63,6 +66,9 @@ public static const uint NEURAL_TABLE_FAR = 1 << 9;
 // sizes: always NEURAL_TABLE_BLEND, and no NEURAL_TABLE_FAR. With NEURAL_TABLE_SPREAD the wider voxel
 // takes the place of the largest size.
 public static const uint NEURAL_TABLE_PACKED = 1 << 16;
+// To time its parts: lookups read nothing, or bounces add nothing.
+public static const uint NEURAL_TABLE_UNREAD = 1 << 17;
+public static const uint NEURAL_TABLE_UNTAUGHT = 1 << 18;
 // Voxel sizes a table's point adds to, one twice the last.
 public static const uint TABLE_LEVELS = 4;
 [Host] public static const uint TABLE_CELLS = 1 << 23;
@@ -93,6 +99,8 @@ public static const uint NEURAL_BOUNCE_GUIDES = NEURAL_BOUNCE_COLUMNS * NEURAL_B
 public static const uint NEURAL_HIDDEN = 1u << 31;
 // There: the table answers for the path once its ray is traced.
 public static const uint NEURAL_ASKED = 1u << 30;
+// There: the path goes on for the world cache alone.
+public static const uint NEURAL_SILENT = 1u << 29;
 
 // What a path leaves of a vertex for training.
 public struct NeuralSample
@@ -160,7 +168,8 @@ public struct NeuralCacheGpu
     float near;
     uint now;                    // sixteens of frames, in 8 bits
     float need;                  // bounces' worth of the next larger voxel's mean that a voxel's blend holds
-    // Per cell the sums of the network's answers to samples there, and in w how many, then of the samples.
+    // Per cell the sums of the network's answers to samples there, and in w how many, then of the samples,
+    // and in w of the squared differences in luminance.
     float4* fix_sums;
     half4* fixes;                // what an answer there is multiplied by, with 1 in w once known
     float fix_need;              // samples a cell's correction is held back by; 0 for no corrections
@@ -172,5 +181,7 @@ public struct NeuralCacheGpu
     float drift;
     float drift_frames;          // until a bounce counts half in the light of late
     uint frame;
+    uint hides;                  // whether one in 16 of the paths it answers for goes on to train on
     float step;                  // what the light of a bounce is multiplied by, to try the lights changing
+    uint _pad0;
 }

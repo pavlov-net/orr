@@ -59,6 +59,8 @@ struct Settings {
     /// many frames \"of late\" is.
     drift: f32,
     drift_frames: f32,
+    /// Whether one in 16 of the paths it answers for goes on for training alone.
+    hides: u32,
     steps: u32,
     batch: u32,
     rate: f32,
@@ -169,9 +171,10 @@ impl NeuralCache {
             smoothest: var("ORR_NRC_SMOOTHEST", 0.0),
             trust: var("ORR_NRC_TRUST", 1.0),
             fix_need: var("ORR_NRC_FIX", 8.0),
-            fix_most: var("ORR_NRC_FMOST", 256.0),
+            fix_most: var("ORR_NRC_FMOST", 2048.0),
             gloss: var("ORR_NRC_GLOSS", 0.5),
             gloss_share: var("ORR_NRC_GSHARE", 0.1),
+            hides: var("ORR_NRC_HIDES", 1),
             drift: var("ORR_NRC_DRIFT", 6.0),
             drift_frames: var("ORR_NRC_DFRAMES", 8.0),
             steps: var("ORR_NRC_STEPS", 4),
@@ -292,7 +295,9 @@ impl NeuralCache {
                 drift: s.drift,
                 drift_frames: s.drift_frames,
                 frame: frame as u32,
+                hides: s.hides,
                 step: STEP_TRIAL.load(Ordering::Relaxed) as f32 / 100.0,
+                _pad0: 0,
             },
         );
         let state = self.learner.state();
