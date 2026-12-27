@@ -536,7 +536,8 @@ pub(super) fn module_decls(session: &Session, module: &Module) -> ModuleDecls {
                     continue;
                 };
                 let lines = files.entry(file.clone()).or_insert_with(|| {
-                    match session.reads().text(&file) {
+                    let read = session.reads().text(&file);
+                    match read {
                         Ok(text) => text.lines().map(str::to_owned).collect(),
                         Err(e) => {
                             out.errors.push((file.clone(), e));

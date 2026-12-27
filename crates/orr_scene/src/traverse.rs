@@ -41,6 +41,7 @@ use crate::detail::{Detail, Sample};
 use crate::memory::{SlotFrames, UploadWindow};
 use crate::order::{self, Sort, SortKernels};
 use crate::pipelines::{PipelineId, Pipelines};
+use crate::raster::dispatch_grid;
 use crate::shaders::feedback::{self, FeedbackRoot};
 use crate::shaders::order::SORT_GRIDS;
 use crate::shaders::traverse::{self, TraverseRoot};
@@ -1192,7 +1193,7 @@ impl Cuts {
             .max(errors)
             .max(FEEDBACK_BUCKETS)
             .max(4 * ADMIT_BUCKETS);
-        list.dispatch(p.get(k.clear), r0, groups(cleared));
+        list.dispatch(p.get(k.clear), r0, dispatch_grid(cleared.div_ceil(64)));
         step(list);
         list.dispatch(p.get(k.init), r0, groups(f.slots));
         step(list);

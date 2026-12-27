@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use orr::lighting::{ReferenceSettings, ViewLighting};
 use orr::output::{
@@ -170,7 +170,7 @@ fn edit(
     out: GpuPtr<u32>,
 ) -> (ReloadReport, Vec<u32>) {
     fs::write(path, text).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + tests::gpu::load_patience();
     while Instant::now() < deadline {
         let (reports, values) = fill_frame(r, s, pipeline, out);
         let report = reports.into_iter().find(|rep| match rep {
@@ -182,7 +182,7 @@ fn edit(
             return (report, values);
         }
     }
-    panic!("no reload of {} within 60 s", fill::MODULE.name);
+    panic!("no reload of {}", fill::MODULE.name);
 }
 
 #[test]

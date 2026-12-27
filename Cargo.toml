@@ -173,6 +173,7 @@ manual_is_power_of_two = "warn"
 map_unwrap_or = "warn"
 borrow_as_ptr = "warn"
 iter_over_hash_type = "warn"
+significant_drop_in_scrutinee = "warn"
 
 # Dependencies run in tests and tools and are slow unoptimized; 1 builds faster than 3. Build
 # scripts and proc macros only run during the build, so they stay unoptimized. An opt-level in the

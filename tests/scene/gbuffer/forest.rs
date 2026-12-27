@@ -325,7 +325,7 @@ fn place_forest(w: &mut World, posed: bool) -> (Placed, f32) {
     let start = Instant::now();
     while w.scenes.page(page).unwrap().records.address().0 == 0 {
         assert!(
-            start.elapsed() < Duration::from_secs(60),
+            start.elapsed() < tests::gpu::load_patience(),
             "the page never landed"
         );
         w.scenes.prefetch_region(DVec3::new(8.0, 2.0, 8.0), 16.0);
@@ -1487,7 +1487,7 @@ fn a_foliage_copy_refused_its_run_traces_its_stand_in_until_the_pool_has_room() 
     let mut frame = 1;
     // Each copy traces from the first frame on, whether the pool holds its run or not.
     let compared = loop {
-        assert!(start.elapsed() < Duration::from_secs(60), "no run held");
+        assert!(start.elapsed() < tests::gpu::load_patience(), "no run held");
         let g = shoot(&mut w, &refused, &shot(frame));
         let rt = last_rt(&mut w, frame);
         frame += 1;

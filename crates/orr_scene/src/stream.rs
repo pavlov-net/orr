@@ -3392,12 +3392,12 @@ pub(crate) fn start(loading: &Arc<Loading>, task: &Arc<StreamTask>) {
                 }
             }
             LoadKind::MeshPage { stream, page, ids } => {
-                match task
+                let room = task
                     .pool
                     .lock()
                     .unwrap()
-                    .alloc(&task.device, slot_len, None)
-                {
+                    .alloc(&task.device, slot_len, None);
+                match room {
                     Ok((slot, block)) => {
                         let p = MeshPlaced {
                             slot,
@@ -3589,7 +3589,8 @@ fn start_gpu(
     let mut scratch = Vec::new();
     let mut at = Vec::new();
     for _ in 0..usize::from(copied) + usize::from(filtered) {
-        match task.scratch.lock().unwrap().alloc(&task.device, len, None) {
+        let room = task.scratch.lock().unwrap().alloc(&task.device, len, None);
+        match room {
             Ok((slot, s)) => {
                 scratch.push(slot);
                 at.push(s.gpu());

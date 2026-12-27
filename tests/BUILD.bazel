@@ -230,7 +230,8 @@ area_test(
 )
 
 # The backend's own tests without a GPU, on Mesa's software driver under Vulkan's validation. The
-# others spend minutes on compiling kernels there, so they run each night.
+# others spend minutes on compiling kernels there, so they run each night, each `software_gpu` target
+# on a machine of its own (`slow-tests.yml`).
 software_gpu_test(
     name = "gpu_software_test",
     size = "large",
@@ -243,26 +244,86 @@ software_gpu_test(
         name = "%s_software_slow_test" % name,
         timeout = "eternal",
         args = args,
-        tags = ["slow"],
+        tags = [
+            "slow",
+            "software_gpu",
+        ],
         test = test,
     )
     for name, test, args in [
         (
-            "changes",
+            "atmosphere",
             ":gpu_test",
             [
-                "pack::",
-                "scene::gbuffer::changes",
+                "atmosphere::",
+                # The driver's `acos` is off by a texel at the zenith.
+                "--skip=lut_parameterizations_round_trip",
             ],
         ),
         (
-            # The test left out bounds the memory of copies in flight, which end late there.
+            "gbuffer",
+            ":gpu_test",
+            [
+                "scene::gbuffer",
+                "--skip=scene::gbuffer::changes",
+                "--skip=scene::gbuffer::shortage",
+                # The driver reads the maps' signed texels as if they had 8 bits.
+                "--skip=flat_texels_of_normal_maps_read_the_values_they_stand_for",
+            ],
+        ),
+        (
+            "lighting",
+            ":gpu_test",
+            [
+                "lighting::",
+                "--skip=lighting::caustics",
+                "--skip=lighting::dielectric",
+                "--skip=lighting::media",
+                "--skip=lighting::path",
+                "--test-threads=2",
+            ],
+        ),
+        (
+            "media",
+            ":gpu_test",
+            [
+                "lighting::caustics",
+                "lighting::dielectric",
+                "lighting::media",
+                "--test-threads=2",
+            ],
+        ),
+        (
             "mount",
             "//tests/scene:mount_test",
+            # It bounds the memory of copies in flight, which end late there.
+            ["--skip=staged_mounts_past_the_in_flight_limit"],
+        ),
+        (
+            "path",
+            ":gpu_test",
             [
-                "--skip",
-                "staged_mounts_past_the_in_flight_limit",
+                "lighting::path",
+                "--test-threads=2",
             ],
+        ),
+        (
+            "scene",
+            ":gpu_test",
+            [
+                "animation::",
+                "jolt::",
+                "output::",
+                "pack::",
+                "scene::",
+                "shaders::",
+                "--skip=scene::gbuffer",
+            ],
+        ),
+        (
+            "changes",
+            ":gpu_test",
+            ["scene::gbuffer::changes"],
         ),
         (
             # These compare what the whole process holds, so nothing may run beside them.
@@ -273,6 +334,25 @@ software_gpu_test(
                 "--test-threads=1",
             ],
         ),
+    ] + [
+        (
+            "render_" + area,
+            "//tests/render:quick_test",
+            scenes,
+        )
+        for area, scenes in {
+            "geometry": [
+                "camera/",
+                "furnace/",
+                "geometry/",
+            ],
+            "glass": ["glass/"],
+            "lights": [
+                "lights/",
+                "transport/",
+            ],
+            "materials": ["materials/"],
+        }.items()
     ]
 ]
 

@@ -4355,7 +4355,7 @@ fn chain_steps_and_fades_follow_the_reference_over_a_distance_sweep() {
     let start = Instant::now();
     loop {
         assert!(
-            start.elapsed() < Duration::from_secs(60),
+            start.elapsed() < tests::gpu::load_patience(),
             "far runs refused"
         );
         let mut refused = 0;
@@ -5464,7 +5464,10 @@ fn later_mounts_and_unmounts_leave_traced_scenes_intact() {
                 })
                 .unwrap();
             f.end(&[]).unwrap();
-            assert!(start.elapsed() < Duration::from_secs(60), "mount pending");
+            assert!(
+                start.elapsed() < tests::gpu::load_patience(),
+                "mount pending"
+            );
         }
         assert_matches!(w.scenes.mount_state(m), LoadState::Ready);
         w.scenes.unmount(m);
@@ -6032,7 +6035,7 @@ fn elements_refused_runs_trace_their_baked_level_where_the_raster_draws_them() {
     let start = Instant::now();
     let mut frame = 1;
     loop {
-        assert!(start.elapsed() < Duration::from_secs(60), "no run held");
+        assert!(start.elapsed() < tests::gpu::load_patience(), "no run held");
         shoot(&mut w, frame);
         let held = last_rt(&mut w, frame).parts;
         frame += 1;
@@ -6383,7 +6386,7 @@ fn the_pool_grants_runs_to_the_copies_nearest_the_focus_first() {
     let start = Instant::now();
     let mut frame = 1;
     loop {
-        assert!(start.elapsed() < Duration::from_secs(60), "no run held");
+        assert!(start.elapsed() < tests::gpu::load_patience(), "no run held");
         let mut shot = Shot::at(eye, DVec3::ZERO, frame);
         shot.focus = Some(DVec3::new(100.0, 0.0, 0.0));
         let g = shoot(&mut w, &placed, &shot);
@@ -6793,7 +6796,7 @@ fn a_page_hung_from_a_joint_follows_its_palette_entry() {
                 return g;
             }
             assert!(
-                start.elapsed() < Duration::from_secs(60),
+                start.elapsed() < tests::gpu::load_patience(),
                 "the page never landed"
             );
         }
@@ -6838,7 +6841,7 @@ fn the_group_table_grows_under_frames_in_flight_and_a_hung_page_keeps_its_joint(
             break settled;
         }
         assert!(
-            start.elapsed() < Duration::from_secs(60),
+            start.elapsed() < tests::gpu::load_patience(),
             "the page never landed"
         );
     };
@@ -7031,7 +7034,7 @@ fn a_copy_of_an_unmounted_model_stays_hidden_when_its_id_is_reused() {
         frame += 1;
         shoot(&mut w, &placed, &Shot::at(eye, target, frame));
         assert!(
-            start.elapsed() < Duration::from_secs(60),
+            start.elapsed() < tests::gpu::load_patience(),
             "the mount never landed"
         );
     }
@@ -7089,7 +7092,7 @@ fn a_copy_of_an_unmounted_page_stays_hidden_when_its_slot_is_reused() {
             break;
         }
         assert!(
-            start.elapsed() < Duration::from_secs(60),
+            start.elapsed() < tests::gpu::load_patience(),
             "the page never landed"
         );
     }
@@ -7104,7 +7107,7 @@ fn a_copy_of_an_unmounted_page_stays_hidden_when_its_slot_is_reused() {
         frame += 1;
         shoot(&mut w, &placed, &Shot::at(eye, target, frame));
         assert!(
-            start.elapsed() < Duration::from_secs(60),
+            start.elapsed() < tests::gpu::load_patience(),
             "the mount never landed"
         );
     }
@@ -7164,7 +7167,7 @@ fn an_animated_page_follows_its_clock_and_its_joint() {
                 break g;
             }
             assert!(
-                start.elapsed() < Duration::from_secs(60),
+                start.elapsed() < tests::gpu::load_patience(),
                 "the page never landed"
             );
         };
@@ -7232,7 +7235,7 @@ fn an_animated_page_past_its_pool_streams_by_its_clock() {
                 break;
             }
             assert!(
-                start.elapsed() < Duration::from_secs(60),
+                start.elapsed() < tests::gpu::load_patience(),
                 "stuck {} px short of {t} s",
                 x - rest - want
             );
@@ -7260,7 +7263,7 @@ fn an_animated_page_with_room_for_one_window_follows_its_clock() {
             break;
         }
         assert!(
-            start.elapsed() < Duration::from_secs(60),
+            start.elapsed() < tests::gpu::load_patience(),
             "never reached {t} s"
         );
     }
@@ -7494,7 +7497,7 @@ fn the_ptlas_grows_past_its_layout_under_frames_in_flight_and_its_part_runs_hold
     let mut last: Option<Vec<trace::Traced>> = None;
     let settled = loop {
         assert!(
-            start.elapsed() < Duration::from_secs(60),
+            start.elapsed() < tests::gpu::load_patience(),
             "the rigs never settled"
         );
         let following = next(&mut w, &mut |_| {}).0;
@@ -7587,7 +7590,7 @@ fn slot_tables_grow_under_frames_in_flight_and_writes_before_a_grow_land_in_them
         let mut last: Option<Vec<trace::Traced>> = None;
         loop {
             assert!(
-                start.elapsed() < Duration::from_secs(60),
+                start.elapsed() < tests::gpu::load_patience(),
                 "the rigs never settled"
             );
             let following = next(w);
@@ -8911,7 +8914,7 @@ fn hidden_groups_take_the_culled_threshold_and_a_still_view_draws_the_rule() {
     let start = Instant::now();
     for frame in 1.. {
         assert!(
-            start.elapsed() < Duration::from_secs(120),
+            start.elapsed() < tests::gpu::load_patience(),
             "the loads never settled"
         );
         let g = shoot(&mut w, &placed, &Shot::at(eye, target, frame));
@@ -9566,7 +9569,7 @@ fn debug_level_of_a_streaming_mesh(items: &[Item], eye: Vec3, target: Vec3, leve
     let mut idle = 0;
     for frame in 1.. {
         assert!(
-            start.elapsed() < Duration::from_secs(60),
+            start.elapsed() < tests::gpu::load_patience(),
             "the level's pages never settled"
         );
         let shot = Shot::at(eye.as_dvec3(), target.as_dvec3(), frame);
@@ -9702,7 +9705,7 @@ fn repeated_copies_share_the_finest_resident_cut_as_pages_arrive() {
     let start = Instant::now();
     for frame in 1.. {
         assert!(
-            start.elapsed() < Duration::from_secs(60),
+            start.elapsed() < tests::gpu::load_patience(),
             "pages did not land"
         );
         let shot = Shot::at(DVec3::new(0.3, 1.2, 4.), DVec3::new(0., 0., -10.), frame);
@@ -9790,7 +9793,7 @@ fn stand_in(bytes: &Arc<[u8]>, paged: bool) {
     };
     for frame in 1.. {
         assert!(
-            start.elapsed() < Duration::from_secs(60),
+            start.elapsed() < tests::gpu::load_patience(),
             "frames (level, streamed pages, clusters standing in, node pages): {frames:?}"
         );
         let level = frame % 2 == 0;
@@ -9911,7 +9914,7 @@ fn pixel_probes_name_the_drawn_cluster_its_depth_and_whether_it_stands_in() {
     let start = Instant::now();
     for frame in 1.. {
         assert!(
-            start.elapsed() < Duration::from_secs(60),
+            start.elapsed() < tests::gpu::load_patience(),
             "the ground's pages never all landed; {standing} probes stood in"
         );
         let shot = Shot::at(eye.as_dvec3(), target.as_dvec3(), frame);
@@ -10109,7 +10112,7 @@ fn settled_detail(pool: PoolSize) -> (f32, u64, u64) {
     while still < 24 {
         let (_, d) = shot(&mut w);
         assert!(
-            start.elapsed() < Duration::from_secs(120),
+            start.elapsed() < tests::gpu::load_patience(),
             "pool {pool:?}: the detail never settled, at {d:?}"
         );
         // A request the budget cannot take yet waits for an unused page to pass its hold.
@@ -10231,7 +10234,10 @@ fn mesh_pages_move_out_of_draining_blocks_under_the_frames_that_draw_them() {
 
     let start = Instant::now();
     loop {
-        assert!(start.elapsed() < Duration::from_secs(120), "pages pending");
+        assert!(
+            start.elapsed() < tests::gpu::load_patience(),
+            "pages pending"
+        );
         for &m in &models {
             w.scenes.prefetch(m, 0);
         }
@@ -10263,7 +10269,7 @@ fn mesh_pages_move_out_of_draining_blocks_under_the_frames_that_draw_them() {
     let mut last = before;
     while settled < 8 {
         assert!(
-            start.elapsed() < Duration::from_secs(120),
+            start.elapsed() < tests::gpu::load_patience(),
             "the pool never settled: {:?}",
             stream_pool(&w)
         );
@@ -10369,7 +10375,10 @@ impl ClasMoves {
         };
         let start = Instant::now();
         loop {
-            assert!(start.elapsed() < Duration::from_secs(120), "pages pending");
+            assert!(
+                start.elapsed() < tests::gpu::load_patience(),
+                "pages pending"
+            );
             c.prefetch(&models);
             c.shot();
             if models.iter().all(|&m| !mesh_pages(&c.w, m).0.contains(&0)) {
@@ -10581,7 +10590,7 @@ fn settled_hits(
     let mut flight = shoot_later(w, placed, &Shot::at(eye, target, *frame));
     loop {
         assert!(
-            start.elapsed() < Duration::from_secs(60),
+            start.elapsed() < tests::gpu::load_patience(),
             "the view never settled"
         );
         *frame += 1;
@@ -10658,7 +10667,7 @@ fn global_tables_grow_under_frames_in_flight_and_every_frame_stays_exact() {
     let start = Instant::now();
     while after < 3 {
         assert!(
-            start.elapsed() < Duration::from_secs(120),
+            start.elapsed() < tests::gpu::load_patience(),
             "the mounts never landed"
         );
         frame += 1;
@@ -10975,7 +10984,7 @@ fn a_mesh_page_budget_cut_moves_the_detail_scale_to_what_fits_and_no_further() {
                 shoot(w, &placed, &Shot::at(eye, target, frame));
                 let d = w.scenes.stats().detail;
                 assert!(
-                    start.elapsed() < Duration::from_secs(120),
+                    start.elapsed() < tests::gpu::load_patience(),
                     "the detail never settled, at {d:?}"
                 );
                 let r = w.scenes.residency();
@@ -11062,7 +11071,7 @@ fn settle_walled(
             .residency()
             .class(orr_scene::ResidencyClass::MeshPages);
         assert!(
-            start.elapsed() < Duration::from_secs(120),
+            start.elapsed() < tests::gpu::load_patience(),
             "the detail never settled, at {d:?} with the mesh page pool at {pool:?}"
         );
         let idle = w.scenes.residency().loads == 0 && pool.loading_bytes == 0;
@@ -11176,7 +11185,7 @@ fn hidden_geometry_sheds_mesh_pages_first_and_a_revealed_ground_stays_whole() {
     let mut last: Option<SeenRender> = None;
     loop {
         assert!(
-            start.elapsed() < Duration::from_secs(120),
+            start.elapsed() < tests::gpu::load_patience(),
             "the reveal never settled"
         );
         frame += 1;
@@ -11564,7 +11573,7 @@ fn walk_rest(w: &mut World, placed: &Placed, frame: &mut u32) -> f64 {
             return x;
         }
         assert!(
-            start.elapsed() < Duration::from_secs(60),
+            start.elapsed() < tests::gpu::load_patience(),
             "the page never landed"
         );
     }
@@ -12365,7 +12374,7 @@ fn skinned_tables_grow_under_frames_in_flight_and_every_frame_stays_exact() {
     let mut last: Option<Vec<u8>> = None;
     let settled = loop {
         assert!(
-            start.elapsed() < Duration::from_secs(60),
+            start.elapsed() < tests::gpu::load_patience(),
             "the worms never settled"
         );
         let following = next(&mut w, 0);
@@ -12482,7 +12491,7 @@ fn skinned_copies_on_an_animated_page_follow_its_clock() {
             break shoot_at(&mut w, frame + 1);
         }
         assert!(
-            start.elapsed() < Duration::from_secs(60),
+            start.elapsed() < tests::gpu::load_patience(),
             "the page never landed"
         );
     };
@@ -12526,7 +12535,7 @@ fn skinned_copies_on_a_page_pose_like_copies_placed_by_hand() {
             break shoot_worms(&mut w, &crowd, &worm_shot(frame + 1), 0.7, 0.45);
         }
         assert!(
-            start.elapsed() < Duration::from_secs(60),
+            start.elapsed() < tests::gpu::load_patience(),
             "the page never landed"
         );
     };
@@ -13682,7 +13691,10 @@ fn settle_edits(w: &mut World, edits: &[EditId]) {
                 panic!("edit failed: {x}");
             }
         }
-        assert!(start.elapsed() < Duration::from_secs(60), "edit pending");
+        assert!(
+            start.elapsed() < tests::gpu::load_patience(),
+            "edit pending"
+        );
     }
 }
 
@@ -14787,7 +14799,7 @@ fn a_cooked_page_draws_and_traces_like_its_placements() {
             break shoot(&mut w, &placed, &Shot::at(eye, target, frame + 1));
         }
         assert!(
-            start.elapsed() < Duration::from_secs(60),
+            start.elapsed() < tests::gpu::load_patience(),
             "the page never landed"
         );
     };
@@ -14866,7 +14878,7 @@ fn instance_pages_come_nearest_first_under_their_budget_and_their_ranges_stay_va
                 return;
             }
             assert!(
-                start.elapsed() < Duration::from_secs(60),
+                start.elapsed() < tests::gpu::load_patience(),
                 "the page never landed"
             );
         }
@@ -14897,7 +14909,7 @@ fn prefetch_regions_load_the_pages_they_meet() {
     let start = Instant::now();
     while w.scenes.page(near).unwrap().records.address().0 == 0 {
         assert!(
-            start.elapsed() < Duration::from_secs(60),
+            start.elapsed() < tests::gpu::load_patience(),
             "the region never landed"
         );
         w.scenes.prefetch_region(DVec3::new(9.0, 1.0, 8.0), 10.0);

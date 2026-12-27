@@ -480,6 +480,19 @@ fn shown(stage: &Stage, g: &Frame) -> [Vec<Shown>; 2] {
     [raster, traced]
 }
 
+/// Checks that `probe` found what `g` holds at its pixel.
+fn assert_probe(g: &Frame, probe: &PixelProbe) {
+    let [x, y] = probe.pixel;
+    let i = (y * EXTENT[0] + x) as usize;
+    let seen = (probe.gpu.word != 0).then(|| {
+        assert_eq!(probe.gpu.distance, g.depth[i], "{probe}");
+        [probe.gpu.copy + 1, probe.gpu.cluster + 1]
+    });
+    let inside = x < EXTENT[0] && y < EXTENT[1];
+    let holds = inside.then(|| [g.ids[i], g.clusters[i]]);
+    assert_eq!(seen, holds.filter(|h| h[0] != 0), "{probe}");
+}
+
 /// Checks that `stage`, whose scene shows `g`, shows its `copies` as a scene does that has only
 /// just been given them.
 fn assert_shows(
@@ -600,7 +613,7 @@ fn source(w: &mut World, c: &mut Changes, edit: bool) -> Option<Source> {
             LoadState::Ready => break,
             LoadState::Failed(e) => panic!("{e}"),
         }
-        assert!(start.elapsed() < Duration::from_secs(60), "pending");
+        assert!(start.elapsed() < tests::gpu::load_patience(), "pending");
     }
     let assets = match held {
         Held::Mount(m) => {
@@ -666,6 +679,8 @@ fn change_scene(w: &mut World, seed: u64) {
         for changing in [true, true, true, false, false, false] {
             frame += 1;
             let shot = Shot::at(eye, DVec3::ZERO, frame);
+            // Some past the image's edges.
+            let probed = EXTENT.map(|n| c.below(n as usize * 9 / 8) as u32);
             let write = |s: &mut SceneWriter<'_>| {
                 // They show nothing, removed or not.
                 if changing && c.below(4) == 0 {
@@ -677,7 +692,9 @@ fn change_scene(w: &mut World, seed: u64) {
                     c.change(s, &mut stage, &sources);
                 }
             };
-            last = Some(shoot_with(w, &placed, &shot, write));
+            let (shown, probe) = shoot_probed(w, &placed, &shot, write, |_| {}, &[probed]);
+            assert_probe(&shown, &probe[0]);
+            last = Some(shown);
         }
         let last = last.expect("a frame");
         assert_shows(w, &stage, &last, eye, &c.copies, &sources);

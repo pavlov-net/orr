@@ -288,7 +288,10 @@ fn ready_whole(scenes: &mut Scenes, m: MountId, a: &Archive) {
         .collect();
     let start = Instant::now();
     for frames in 1.. {
-        assert!(start.elapsed() < Duration::from_secs(60), "tiles pending");
+        assert!(
+            start.elapsed() < tests::gpu::load_patience(),
+            "tiles pending"
+        );
         for &t in &textures {
             scenes.prefetch_texture(m, t, 0);
         }
@@ -1186,7 +1189,10 @@ fn staged_mounts_past_the_in_flight_limit_copy_in_batches_and_place_the_same_ass
             .iter()
             .any(|&k| matches!(scenes.mount_state(k), LoadState::Pending))
         {
-            assert!(start.elapsed() < Duration::from_secs(60), "mounts pending");
+            assert!(
+                start.elapsed() < tests::gpu::load_patience(),
+                "mounts pending"
+            );
             frame(&mut scenes);
             peak = peak.max(upload().saturating_sub(base));
         }
@@ -1284,7 +1290,7 @@ fn the_resident_cluster_table_binds_what_mounts_hold_and_unbinds_it_after_they_g
     let start = Instant::now();
     while table(&scenes).bytes > 0 {
         assert!(
-            start.elapsed() < Duration::from_secs(30),
+            start.elapsed() < tests::gpu::load_patience(),
             "the table kept {:?} after the mount went",
             table(&scenes)
         );
@@ -1560,7 +1566,7 @@ fn an_unmount_takes_copies_and_pages_of_its_models_from_a_scene_that_keeps_rende
     let start = Instant::now();
     while state(&gpu).1 < 2 * (2 + 3) {
         assert!(
-            start.elapsed() < Duration::from_secs(30),
+            start.elapsed() < tests::gpu::load_patience(),
             "the page's records never landed"
         );
         frame_with(&mut scenes, s, |_| {});
@@ -1717,7 +1723,7 @@ fn copies_at_one_position_past_a_partition_take_one_partition_a_run() {
             break;
         }
         assert!(
-            start.elapsed() < Duration::from_secs(30),
+            start.elapsed() < tests::gpu::load_patience(),
             "{placed} copies placed, {written} PTLAS writes, {} deferred",
             rt.deferred
         );
@@ -1815,7 +1821,7 @@ fn stream_in(
             return frames;
         }
         assert!(
-            start.elapsed() < Duration::from_secs(60),
+            start.elapsed() < tests::gpu::load_patience(),
             "the dome's pages never streamed in"
         );
         scenes.prefetch(model, 0);
@@ -1885,7 +1891,7 @@ fn node_pages_move_out_of_draining_blocks_and_their_tables_follow() {
     let (mut settled, mut drained) = (0, 0);
     while settled < 8 {
         assert!(
-            start.elapsed() < Duration::from_secs(60),
+            start.elapsed() < tests::gpu::load_patience(),
             "the unit pool never settled: {:?}",
             unit_pool(&scenes)
         );
@@ -2103,7 +2109,7 @@ fn the_mesh_page_table_grows_under_streamed_landings() {
     let mut requests = 0;
     while tables(&scenes, &gpu, last).0[1] == 0 {
         assert!(
-            start.elapsed() < Duration::from_secs(60),
+            start.elapsed() < tests::gpu::load_patience(),
             "the last mount's node page never streamed in"
         );
         requests += streamed_frame(&mut scenes, scene, |_| {}).1.page_requests;
@@ -2199,7 +2205,7 @@ fn the_traversal_requests_the_node_pages_it_needs_and_keeps_reading_them() {
     let (mut requests, mut drawn) = (0, Vec::new());
     while tables(&scenes, &gpu, models[0]).0[1] == 0 {
         assert!(
-            start.elapsed() < Duration::from_secs(60),
+            start.elapsed() < tests::gpu::load_patience(),
             "the node page never streamed in"
         );
         let c = traverse_frame(&mut scenes, scene, |_| {});
@@ -2505,7 +2511,7 @@ fn stream_tiles(scenes: &mut Scenes, m: MountId, wanted: &[usize], budget: u64) 
         .collect();
     for frames in 1.. {
         assert!(
-            start.elapsed() < Duration::from_secs(60),
+            start.elapsed() < tests::gpu::load_patience(),
             "the tiles never settled"
         );
         for &i in &indices {
@@ -2822,7 +2828,7 @@ fn taps_of_a_streamed_texture_read_its_resident_mips_and_load_the_tiles_they_wan
             break;
         }
         assert!(
-            start.elapsed() < Duration::from_secs(30),
+            start.elapsed() < tests::gpu::load_patience(),
             "the taps' tiles never arrived; raises lost by frame: {lost:?}"
         );
         std::thread::sleep(Duration::from_millis(1));
@@ -2970,7 +2976,7 @@ fn fill_textures(scenes: &mut Scenes, bytes: u64, what: &str, mut frame: impl Fn
     let start = Instant::now();
     while texture_bytes(scenes) < bytes || scenes.residency().loads > 0 {
         assert!(
-            start.elapsed() < Duration::from_secs(30),
+            start.elapsed() < tests::gpu::load_patience(),
             "{what} never arrived"
         );
         frame(scenes);
@@ -3579,7 +3585,7 @@ fn pixel_probes_report_the_mip_a_tap_wants_and_the_finest_resident_under_it() {
     let start = Instant::now();
     loop {
         assert!(
-            start.elapsed() < Duration::from_secs(30),
+            start.elapsed() < tests::gpu::load_patience(),
             "the tap's tile never arrived"
         );
         let (probe, tap) = probed(&mut scenes);
@@ -3701,7 +3707,7 @@ fn a_tile_set_mounts_as_a_table_of_streamed_textures() {
     let start = Instant::now();
     while at_tail(&scenes, b) {
         assert!(
-            start.elapsed() < Duration::from_secs(30),
+            start.elapsed() < tests::gpu::load_patience(),
             "the tile's tiles never arrived"
         );
         let mut f = scenes
@@ -3959,7 +3965,7 @@ fn taps_past_the_edges_of_a_streamed_texture_load_the_tiles_they_read() {
         let start = Instant::now();
         while bound_taps(&mut scenes, texture, &footprints, 1, &binding)[..want.len()] != want {
             assert!(
-                start.elapsed() < Duration::from_secs(30),
+                start.elapsed() < tests::gpu::load_patience(),
                 "the tiles of {columns:?} never arrived under wrap {mode}"
             );
             std::thread::sleep(Duration::from_millis(1));
@@ -4004,7 +4010,7 @@ fn taps_at_a_repeating_edge_load_the_tiles_across_the_seam() {
             break;
         }
         assert!(
-            start.elapsed() < Duration::from_secs(30),
+            start.elapsed() < tests::gpu::load_patience(),
             "the tiles across the seam never arrived"
         );
         std::thread::sleep(Duration::from_millis(1));
@@ -4021,7 +4027,10 @@ fn settle_blob(scenes: &mut Scenes, id: orr_scene::BlobId) -> LoadState {
         if !matches!(state, LoadState::Pending) {
             return state;
         }
-        assert!(start.elapsed() < Duration::from_secs(30), "blob pending");
+        assert!(
+            start.elapsed() < tests::gpu::load_patience(),
+            "blob pending"
+        );
         std::thread::sleep(Duration::from_millis(1));
     }
 }
@@ -4419,7 +4428,10 @@ fn stream_sheets(dev: &Device) {
     let (mut requests, mut drawn) = (0, Vec::new());
     let mut idle = 0;
     while idle < 8 {
-        assert!(start.elapsed() < Duration::from_secs(60), "pages pending");
+        assert!(
+            start.elapsed() < tests::gpu::load_patience(),
+            "pages pending"
+        );
         let (_, c) = streamed_frame(&mut scenes, scene, |_| {});
         requests += c.page_requests;
         drawn.push(c.candidate_clusters);
@@ -4453,7 +4465,7 @@ fn stream_sheets(dev: &Device) {
     let start = Instant::now();
     while mesh_of(&scenes, &gpu, models[0]).1.contains(&0) {
         assert!(
-            start.elapsed() < Duration::from_secs(60),
+            start.elapsed() < tests::gpu::load_patience(),
             "prefetch pending"
         );
         scenes.prefetch(models[0], 0);
@@ -4515,7 +4527,7 @@ fn stream_sheets(dev: &Device) {
             break;
         }
         assert!(
-            start.elapsed() < Duration::from_secs(60),
+            start.elapsed() < tests::gpu::load_patience(),
             "{} of {finest} clusters drawn, first mount's pages evicted: {evicted}, {pool:?}",
             c.candidate_clusters
         );
@@ -4978,7 +4990,7 @@ fn finer_cached_cuts_build_once_wanted_lock_their_pages_and_leave_after_their_ho
             "a finer cut failed to build"
         );
         assert!(
-            start.elapsed() < Duration::from_secs(60),
+            start.elapsed() < tests::gpu::load_patience(),
             "no finer cut was built"
         );
         streamed_frame(&mut scenes, scene, |_| {});
@@ -4996,7 +5008,7 @@ fn finer_cached_cuts_build_once_wanted_lock_their_pages_and_leave_after_their_ho
     let start = Instant::now();
     while built(&scenes).iter().any(|c| near.contains(&c.row)) {
         assert!(
-            start.elapsed() < Duration::from_secs(60),
+            start.elapsed() < tests::gpu::load_patience(),
             "the finer cut never left"
         );
         streamed_frame(&mut scenes, scene, |_| {});
@@ -5053,7 +5065,7 @@ fn a_finer_cut_whose_pages_no_view_loaded_builds_once_they_land() {
             "a finer cut failed to build"
         );
         assert!(
-            start.elapsed() < Duration::from_secs(60),
+            start.elapsed() < tests::gpu::load_patience(),
             "no finer cut was built"
         );
         streamed_frame(&mut scenes, scene, |_| {});
@@ -5105,7 +5117,10 @@ fn an_edit_of_a_streaming_mesh_follows_its_landings_and_evictions() {
         .unwrap();
     let start = Instant::now();
     while !matches!(scenes.edit_state(edit), LoadState::Ready) {
-        assert!(start.elapsed() < Duration::from_secs(60), "edit pending");
+        assert!(
+            start.elapsed() < tests::gpu::load_patience(),
+            "edit pending"
+        );
         frame(&mut scenes);
     }
     let model = scenes.edit(edit).unwrap().model;
@@ -5187,7 +5202,7 @@ fn an_edit_of_a_streaming_mesh_follows_its_landings_and_evictions() {
     let start = Instant::now();
     while streamed(&scenes, &skip) == 0 {
         assert!(
-            start.elapsed() < Duration::from_secs(60),
+            start.elapsed() < tests::gpu::load_patience(),
             "the source's pages never landed"
         );
         scenes.prefetch(source, 0);
@@ -5201,7 +5216,7 @@ fn an_edit_of_a_streaming_mesh_follows_its_landings_and_evictions() {
     let start = Instant::now();
     while streamed(&scenes, &kept) > 0 {
         assert!(
-            start.elapsed() < Duration::from_secs(60),
+            start.elapsed() < tests::gpu::load_patience(),
             "the source's pages never left"
         );
         for &other in &others {
@@ -5250,7 +5265,10 @@ fn tiles_apart_from_their_textures_others_move_beside_them_and_stay_exact() {
     let settle = |scenes: &mut Scenes, wanted: &[(TextureIndex, u32)]| {
         let start = Instant::now();
         for frames in 1.. {
-            assert!(start.elapsed() < Duration::from_secs(60), "tiles pending");
+            assert!(
+                start.elapsed() < tests::gpu::load_patience(),
+                "tiles pending"
+            );
             for &(t, finest) in wanted {
                 scenes.prefetch_texture(m, t, finest);
             }
@@ -5272,7 +5290,7 @@ fn tiles_apart_from_their_textures_others_move_beside_them_and_stay_exact() {
     let start = Instant::now();
     while scenes.residency().tiles_moved == 0 {
         assert!(
-            start.elapsed() < Duration::from_secs(60),
+            start.elapsed() < tests::gpu::load_patience(),
             "no tile apart from its texture's others moved"
         );
         scenes.prefetch_texture(m, array, 1);
@@ -5379,7 +5397,7 @@ impl Tiled {
         let (mut settled, mut drained) = (0, 0);
         while settled < 8 {
             assert!(
-                start.elapsed() < Duration::from_secs(60),
+                start.elapsed() < tests::gpu::load_patience(),
                 "the tile pool never settled: {:?}",
                 self.pool()
             );
@@ -5402,7 +5420,7 @@ impl Tiled {
         let start = Instant::now();
         while self.pool().draining == 0 {
             assert!(
-                start.elapsed() < Duration::from_secs(60),
+                start.elapsed() < tests::gpu::load_patience(),
                 "no block drained"
             );
             self.frame(&all);
@@ -5558,7 +5576,7 @@ fn moving_tiles_evicted_while_their_bind_waits_leave_their_move() {
         > c.tails
     {
         assert!(
-            start.elapsed() < Duration::from_secs(60),
+            start.elapsed() < tests::gpu::load_patience(),
             "the tiles stayed"
         );
         frame(&mut c.scenes);
@@ -5572,7 +5590,7 @@ fn moving_tiles_evicted_while_their_bind_waits_leave_their_move() {
             break;
         }
         assert!(
-            start.elapsed() < Duration::from_secs(60),
+            start.elapsed() < tests::gpu::load_patience(),
             "slots stayed taken: {fill:?}"
         );
     }
@@ -6207,7 +6225,7 @@ fn stream_latents(scenes: &mut Scenes, m: MountId, textures: &[TextureIndex]) {
     let start = Instant::now();
     for frames in 1.. {
         assert!(
-            start.elapsed() < Duration::from_secs(30),
+            start.elapsed() < tests::gpu::load_patience(),
             "latent tiles pending"
         );
         for &t in textures {
@@ -6276,7 +6294,7 @@ fn textures_a_neural_set_stands_in_for_decode_like_the_cpu_decoder_and_stream_on
                     break;
                 }
                 assert!(
-                    start.elapsed() < Duration::from_secs(30),
+                    start.elapsed() < tests::gpu::load_patience(),
                     "{mode:?}: {what} at mip 0 still differs by {max} at most, {mean} on average"
                 );
                 std::thread::sleep(Duration::from_millis(1));
@@ -6463,7 +6481,7 @@ fn the_resolve_writes_the_color_a_neural_set_decodes() {
             break;
         }
         assert!(
-            start.elapsed() < Duration::from_secs(30),
+            start.elapsed() < tests::gpu::load_patience(),
             "the resolve's base color differs from the decoded texels by {max} at most, {mean} on average"
         );
         std::thread::sleep(Duration::from_millis(1));
@@ -6954,7 +6972,7 @@ def Scope "Night" (
     let start = Instant::now();
     while state(&gpu).0 < 2 {
         assert!(
-            start.elapsed() < Duration::from_secs(30),
+            start.elapsed() < tests::gpu::load_patience(),
             "the partitions' records never landed"
         );
         frame_with(&mut scenes, s, |_| {});

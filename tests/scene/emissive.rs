@@ -649,7 +649,7 @@ fn a_copy_takes_the_sets_of_the_cached_cut_it_traces() {
         let start = std::time::Instant::now();
         for frames in 1.. {
             assert!(
-                start.elapsed() < std::time::Duration::from_secs(60),
+                start.elapsed() < tests::gpu::load_patience(),
                 "the cut at {x} m never came"
             );
             let mut f = scenes.begin_frame(&frame(&list)).unwrap();

@@ -12,6 +12,7 @@ use orr_gpu::{
 use crate::memory::UploadWindow;
 use crate::pipelines::{PipelineId, Pipelines};
 use crate::producer::Op;
+use crate::raster::dispatch_grid;
 use crate::shaders::patterns::{self as patterns_kernel, TemplatesRoot};
 use crate::shaders::subd_patches::{self as subd_kernel, SubdRoot};
 use crate::shaders::tessellate::{self as tessellate_kernel, TessRoot};
@@ -455,7 +456,7 @@ pub(crate) fn record(
         list.dispatch(
             p.get(k.weld_clear),
             r,
-            [j.tess.weld_slots.div_ceil(64), 1, 1],
+            dispatch_grid(j.tess.weld_slots.div_ceil(64)),
         );
     }
     to_compute(list);

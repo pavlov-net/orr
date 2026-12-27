@@ -30,6 +30,15 @@ pub struct DispatchArgs {
     pub z: u32,
 }
 
+/// Refuses more workgroups along an axis than every device runs, which the device at hand may run.
+#[track_caller]
+pub(crate) fn check_groups(groups: [u32; 3]) {
+    debug_assert!(
+        groups.iter().all(|&n| n <= 65_535),
+        "a dispatch of {groups:?} workgroups, past the 65,535 along an axis that every device runs"
+    );
+}
+
 /// Indirect mesh-draw arguments (`vkCmdDrawMeshTasksIndirectEXT`'s): task workgroup counts,
 /// or mesh workgroup counts for pipelines without a task stage.
 #[repr(C)]

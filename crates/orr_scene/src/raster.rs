@@ -1120,7 +1120,11 @@ pub(crate) fn record(
     };
     if let Some(rays) = rays {
         list.begin_pass("camera rays", false);
-        list.dispatch(pipelines.get(p.clear), r0, [cleared.div_ceil(64), 1, 1]);
+        list.dispatch(
+            pipelines.get(p.clear),
+            r0,
+            dispatch_grid(cleared.div_ceil(64)),
+        );
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
         cull_producers(list)?;
         list.dispatch(rays.rays, r0, [tx, ty, 1]);
@@ -1165,7 +1169,11 @@ pub(crate) fn record(
         }
     } else {
         list.begin_pass("cull", false);
-        list.dispatch(pipelines.get(p.clear), r0, [cleared.div_ceil(64), 1, 1]);
+        list.dispatch(
+            pipelines.get(p.clear),
+            r0,
+            dispatch_grid(cleared.div_ceil(64)),
+        );
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
         list.dispatch(pipelines.get(p.instances), r0, slot_groups);
         cull_producers(list)?;
@@ -1225,7 +1233,7 @@ pub(crate) fn record(
     }
 
     list.begin_pass("resolve", false);
-    list.dispatch(pipelines.get(p.classify), r0, [tx * ty, 1, 1]);
+    list.dispatch(pipelines.get(p.classify), r0, dispatch_grid(tx * ty));
     match resolve {
         ResolveRun::Recorded(resolve) => {
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::DRAW_ARGUMENTS);

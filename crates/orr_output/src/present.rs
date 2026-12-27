@@ -914,7 +914,8 @@ impl Display {
     pub fn present(&mut self, submits: &[TimelinePoint], exact: bool) -> Result<()> {
         let _zone = orr_gpu::zone!("hand to present thread");
         let after = *submits.last().expect("a frame submits");
-        if let Some(e) = self.shared.lock().error.take() {
+        let failed = self.shared.lock().error.take();
+        if let Some(e) = failed {
             return Err(e.into());
         }
         let Some(b) = self.begun.take() else {

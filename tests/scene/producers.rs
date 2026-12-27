@@ -3311,7 +3311,10 @@ impl CageScene {
                 })
                 .unwrap();
             f.end(&[]).unwrap();
-            assert!(start.elapsed() < Duration::from_secs(60), "mount pending");
+            assert!(
+                start.elapsed() < tests::gpu::load_patience(),
+                "mount pending"
+            );
             std::thread::sleep(Duration::from_millis(1));
         }
         if let LoadState::Failed(e) = scenes.mount_state(mount) {
