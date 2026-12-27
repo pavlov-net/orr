@@ -11,7 +11,9 @@ use orr_gpu::{
 use crate::nn::{Learner, Network};
 use crate::scene::{FRAME_SLOTS, Ring, Roots, device_local};
 use crate::shaders::neural_cache::train;
-use crate::shaders::neural_tables::{NEURAL_INPUTS, NEURAL_LAYERS, NEURAL_OUTPUTS, NEURAL_WIDTH};
+use crate::shaders::neural_tables::{
+    NEURAL_AT_1, NEURAL_AT_2, NEURAL_BOUNCE_COLUMNS, NEURAL_INPUTS, NEURAL_WEIGHTS, NEURAL_WIDTH,
+};
 use crate::shaders::types::{NeuralCacheGpu, NeuralSample, NeuralState};
 use crate::{Error, KernelSet, pipeline};
 
@@ -63,6 +65,7 @@ pub(crate) struct NeuralCache {
     trained_features: Allocation<[f32; 4]>,
     stamps: Allocation<u32>,
     list: Allocation<u32>,
+    bounces: Allocation<u32>,
     readback: Allocation<f32>,
     roots: Ring<NeuralCacheGpu>,
     train_roots: Roots<train::Root, { FRAME_SLOTS * MAX_STEPS }>,
@@ -150,6 +153,11 @@ impl NeuralCache {
             trained_features: device_local(device, 5 * entries, "neural cache trained features")?,
             stamps: device_local(device, 2 * entries, "neural cache stamps")?,
             list: device_local(device, read, "neural cache read entries")?,
+            bounces: device_local(
+                device,
+                u64::from(NEURAL_BOUNCE_COLUMNS).pow(2),
+                "neural cache bounces",
+            )?,
             readback: device.gpu_malloc(
                 MemoryKind::Readback,
                 (FRAME_SLOTS * STATS) as u64,
@@ -189,6 +197,10 @@ impl NeuralCache {
                 lod_scale: s.lod_scale,
                 mode: s.mode,
                 smoothest: s.smoothest,
+                matrices: self.fast.as_ref().map_or([0; 3], |(_, at)| *at),
+                _pad0: 0,
+                bounces: self.bounces.gpu(),
+                _pad1: 0,
             },
         );
         let state = self.learner.state();

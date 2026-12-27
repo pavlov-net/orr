@@ -1772,7 +1772,23 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         {
             float survive = kept <= 100 ? float(kept) / 100.0 : bounce_share(light_places(r.cache), pixel);
             goes = pcg_float(asuint(u_roulette)) < survive;
-            throughput /= survive;
+            // Where the network learns this light, it answers for the paths that end, and the light
+            // is the two's blend; elsewhere those that go on stand for them.
+            if (neural_bounces(r.cache))
+            {
+                if (goes)
+                    neural_bounce_start(r.cache, r.scene, pixel, r.frame, g.position, g.normal, throughput);
+                else
+                {
+                    uint4 h = pcg4d(uint4(pixel, r.frame, asuint(u_roulette)));
+                    float4 draws = float4(unit_float(h.x), unit_float(h.y), unit_float(h.z), unit_float(h.w));
+                    float4 gathered = asfloat(load_coherent(at + 3));
+                    gathered.xyz += throughput * neural_incoming(r.cache, r.scene, g.position, g.normal, draws);
+                    store_coherent(at + 3, asuint(gathered));
+                }
+            }
+            else
+                throughput /= survive;
         }
         if (opaque > (r.roulette_depth & 0xffff) && !LAYER)
         {

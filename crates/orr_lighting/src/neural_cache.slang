@@ -31,7 +31,7 @@ public struct NeuralQuery
 }
 
 // The entries of render-space `p`, drawn from `u`.
-public void neural_entries(NeuralCacheGpu* c, WorldCacheGpu* cache, SceneRoot* s, float3 p, float4 u, out uint entry[NEURAL_LEVELS])
+public void neural_entries(NeuralCacheGpu* c, WorldCacheGpu* cache, SceneRoot* s, float3 p, float4 u, out uint entry[NEURAL_LEVELS], bool incoming = false)
 {
     float level = log2(max(nearest_focus(s, p, cache.focus) / c.lod_scale, 1.0));
     int finest = c.base_log2 + int(floor(level + u.w));
@@ -42,7 +42,7 @@ public void neural_entries(NeuralCacheGpu* c, WorldCacheGpu* cache, SceneRoot* s
         uint slot = uint(k + 60) % NEURAL_LEVELS;
         float3 corner = frac(u.xyz + float(l) * float3(0.8191725, 0.6710436, 0.5497005));
         uint3 v = voxel_coordinates(s.origin_cell, p + corner * exp2(float(k)), k);
-        entry[slot] = pcg(v.x ^ pcg(v.y ^ pcg(v.z ^ pcg(uint(k + 64))))) & c.entry_mask;
+        entry[slot] = pcg(v.x ^ pcg(v.y ^ pcg(v.z ^ pcg(uint(k + 64) + (incoming ? 256 : 0))))) & c.entry_mask;
     }
 }
 
@@ -120,8 +120,13 @@ public float neural_specular_share(float3 specular, float3 all)
 public uint neural_keep(WorldCacheGpu* cache, SceneRoot* s, float3 p, uint normal, uint view, uint albedo, uint lobe, uint seed)
 {
     NeuralCacheGpu* c = cache.neural;
-    if (c == nullptr)
+    if (c == nullptr || (c.mode & (NEURAL_NARROW | NEURAL_BROAD | NEURAL_UPDATES)) == 0)
         return 0xffffffff;
+    return neural_offer(c, cache, s, p, normal, view, albedo, lobe, seed, false);
+}
+
+uint neural_offer(NeuralCacheGpu* c, WorldCacheGpu* cache, SceneRoot* s, float3 p, uint normal, uint view, uint albedo, uint lobe, uint seed, bool incoming)
+{
     InterlockedAdd(c.state.offered, 1);
     uint3 h = pcg3d(uint3(seed, normal, view));
     if (unit_float(h.x) >= c.state.accept)
@@ -132,7 +137,7 @@ public uint neural_keep(WorldCacheGpu* cache, SceneRoot* s, float3 p, uint norma
         return 0xffffffff;
     uint3 g = pcg3d(h);
     NeuralSample sample = {};
-    neural_entries(c, cache, s, p, float4(unit_float(h.y), unit_float(h.z), unit_float(g.x), unit_float(g.y)), sample.entry);
+    neural_entries(c, cache, s, p, float4(unit_float(h.y), unit_float(h.z), unit_float(g.x), unit_float(g.y)), sample.entry, incoming);
     sample.view = view;
     sample.normal = normal;
     sample.albedo = albedo;
@@ -152,19 +157,56 @@ public void neural_teach(WorldCacheGpu* cache, uint slot, float3 light)
     s.set = 1;
 }
 
-// Whether the network takes hits' light from their geometry alone.
-public bool neural_raw(NeuralCacheGpu* c)
+public bool neural_bounces(WorldCacheGpu* cache)
 {
-    return c != nullptr && (c.mode & NEURAL_RAW) != 0;
+    return cache != nullptr && cache.neural != nullptr && (cache.neural.mode & NEURAL_BOUNCE) != 0;
 }
 
-// The light of the hit at render-space `p`, whose geometric normal facing the ray is `normal`, along
-// `view`, under NEURAL_RAW.
-public float3 neural_hit_light(WorldCacheGpu* cache, SceneRoot* s, float3 p, float3 normal, float3 view, float4 u)
+// The light a diffuse lobe's ray brings the surface at `p` on average, nits.
+public float3 neural_incoming(WorldCacheGpu* cache, SceneRoot* s, float3 p, float3 normal, float4 u)
 {
-    NeuralQuery q = {};
-    neural_entries(cache.neural, cache, s, p, u, q.entry);
+    NeuralQuery q;
+    neural_entries(cache.neural, cache, s, p, u, q.entry, true);
     q.normal = normal;
-    q.view = view;
+    q.view = float3(0.0);
+    q.albedo = float3(1.0);
+    q.roughness = NEURAL_INCOMING;
+    q.specular = 0.0;
     return neural_light(cache.neural, q);
+}
+
+// Whether `pixel`'s bounce is its block's to train on, and the block's word.
+bool neural_bounce_block(uint2 pixel, uint frame, out uint at)
+{
+    uint2 block = pixel / NEURAL_BOUNCE_BLOCK;
+    at = block.y * NEURAL_BOUNCE_COLUMNS + block.x;
+    uint h = pcg3d(uint3(block, frame)).x;
+    return all(pixel % NEURAL_BOUNCE_BLOCK == uint2(h >> 30, (h >> 28) & 3)) && all(block < NEURAL_BOUNCE_COLUMNS);
+}
+
+// Leaves a view's first vertex for training, whose diffuse lobe's ray goes on at `throughput`.
+public void neural_bounce_start(WorldCacheGpu* cache, SceneRoot* s, uint2 pixel, uint frame, float3 p, float3 normal, float3 throughput)
+{
+    uint at;
+    if (!neural_bounce_block(pixel, frame, at) || any(throughput < 1e-4))
+        return;
+    NeuralCacheGpu* c = cache.neural;
+    uint slot = neural_offer(c, cache, s, p, oct_encode_snorm16(normal), 0, pack_rgb9e5(float3(1.0)), pack_half2x16(float2(NEURAL_INCOMING, 0.0)), pcg3d(uint3(pixel, frame)).z, true);
+    if (slot == 0xffffffff)
+        return;
+    c.samples[slot].light = throughput;
+    c.bounces[at] = slot + 1;
+}
+
+// `pixel`'s path ended with `gathered` past its first vertex's own light.
+public void neural_bounce_end(WorldCacheGpu* cache, uint2 pixel, uint frame, float3 gathered)
+{
+    uint at;
+    if (!neural_bounce_block(pixel, frame, at))
+        return;
+    NeuralCacheGpu* c = cache.neural;
+    uint kept;
+    InterlockedExchange(c.bounces[at], 0u, kept);
+    if (kept != 0 && kept <= c.capacity)
+        neural_teach(cache, kept - 1, max(gathered, 0.0) / c.samples[kept - 1].light);
 }

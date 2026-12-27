@@ -146,11 +146,22 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "sss" => l.sss_max_steps = int(),
             "di" => l.primary_di_candidates = int(),
             "bdi" => l.bounce_di_candidates = int(),
-            "exp" => l.experiment |= int(),
-            "bounce_glass" => l.experiment |= int() << 8,
-            "view_roulette" => l.experiment |= int() << 12,
-            "bounce_roulette" => l.experiment |= int() << 16,
-            "photon_roulette" => l.experiment |= int() << 20,
+            "exp" => l.experiment = int(),
+            "share" => l.local_light_share = real(),
+            "pick" => l.local_resample = int(),
+            "go" => l.bounce_percent = int(),
+            "places" => {
+                l.light_places = (int() > 0).then(|| orr_lighting::LightPlaces {
+                    share: int(),
+                    ..l.light_places.unwrap_or_default()
+                })
+            }
+            "placepick" => {
+                l.light_places = Some(orr_lighting::LightPlaces {
+                    resample: int(),
+                    ..l.light_places.unwrap_or_default()
+                })
+            }
             "stages" => l.stage_passes = int() != 0,
             "nrc" => drop(neural.insert("mode".into(), value.clone())),
             k if k.starts_with("nrc_") => drop(neural.insert(k[4..].into(), value.clone())),
