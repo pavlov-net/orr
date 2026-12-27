@@ -280,9 +280,9 @@ impl Recorder {
     /// Frames' worth of motion the camera is away from the view's own place.
     fn swing(&self) -> f32 {
         if self.number("shake", 0) > 0 && self.lit < self.warm() {
-            // As far for 64 frames, a fourth of the time not at all.
+            // As far for 64 frames, and not at all for the first 128 of 320.
             let hash = |n: u32| (n ^ 0x5bd1_e995).wrapping_mul(0x9e37_79b9) >> 16;
-            let far = [0.0, 0.5, 1.0, 3.0][(self.lit / 64 % 4) as usize];
+            let far = [0.0, 0.0, 0.5, 1.0, 3.0][(self.lit / 64 % 5) as usize];
             let side = 2.0 * (hash(self.lit) as f32 / 65535.0) - 1.0;
             return far * side.signum() * side.abs().sqrt() * (self.lit % 2) as f32;
         }

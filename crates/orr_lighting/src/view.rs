@@ -184,7 +184,8 @@ pub struct ViewLighting {
     ///   them back;
     /// - 2048 for a frame of 1024 away from the place the reference was seen from, which teaches
     ///   nothing;
-    /// - 4096 to limit samples far brighter than their surface has been, which leave spots.
+    /// - 4096 to limit samples far brighter than their surface has been, which leave spots;
+    /// - 8192 to keep apart the lights of surfaces a little farther from each other, such as leaves.
     pub pixel_fill: u32,
     /// Experiment: bits of `EXP_*` in `path.slang`, for the shaders' trial branches.
     pub experiment: u32,
