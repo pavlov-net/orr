@@ -42,9 +42,9 @@ S = {
     "allhint": PATHS + "," + FORGETS + ",hint=60",
     "tablehint": PATHS + "," + TABLE + "," + FORGETS + ",hint=60",
 }
-EACH = "main photons sparse search depth bright forgets hint snap all allhint table tablehint"
+EACH = "main photons sparse search depth bright forgets hint all allhint table tablehint"
 SHORT = "main bright forgets hint all allhint table tablehint"
-MOVE = "main photons sparse search bright forgets all table"
+MOVE = "main photons sparse search bright forgets hint all allhint table"
 
 LAKE = ["--script", "lakeside", "--script-frames", "100000000", "--ev100", "9"]
 # name: program, arguments, environment, script, rows, frames of a reference
