@@ -565,15 +565,28 @@ public bool neural_far(WorldCacheGpu* cache, uint2 pixel, float t, out float3 li
     return true;
 }
 
+// The table's cells for a bounce.
+public struct NeuralPlace
+{
+    uint4 cells;
+    uint wide;
+}
+
+// The table's cells at `p`, whose voxel corners `u` draws.
+public NeuralPlace neural_place(WorldCacheGpu* cache, SceneRoot* s, float3 p, float3 normal, float4 u)
+{
+    NeuralPlace place = { uint4(TABLE_NONE), TABLE_NONE };
+    if ((cache.neural.mode & NEURAL_TABLE) != 0)
+        place.cells = table_cells(cache.neural, cache, s, p, normal, u, false, place.wide);
+    return place;
+}
+
 // The light a diffuse lobe's ray brings the surface at `p` on average, nits.
-public float3 neural_incoming(WorldCacheGpu* cache, SceneRoot* s, float3 p, float3 normal, float4 u)
+// `place`: `neural_place` there.
+public float3 neural_incoming(WorldCacheGpu* cache, SceneRoot* s, float3 p, float3 normal, float4 u, NeuralPlace place)
 {
     if ((cache.neural.mode & NEURAL_TABLE) != 0)
-    {
-        uint wide;
-        uint4 cells = table_cells(cache.neural, cache, s, p, normal, u, false, wide);
-        return table_answer(cache.neural, cells, wide);
-    }
+        return table_answer(cache.neural, place.cells, place.wide);
     NeuralQuery q;
     neural_entries(cache.neural, cache, s, p, u, q.entry, 1);
     q.normal = normal;
@@ -585,16 +598,15 @@ public float3 neural_incoming(WorldCacheGpu* cache, SceneRoot* s, float3 p, floa
     return neural_light(cache.neural, q);
 }
 
-// The least share of the bounces to trace at `p`: all where the table holds none there, and none from
-// `NeuralCacheGpu.smoothest` bounces on. `u` as for the lookup.
-public float neural_least_share(WorldCacheGpu* cache, SceneRoot* s, float3 p, float3 normal, float4 u)
+// The least share of the bounces to trace at `place`: all where the table holds none there, and none
+// from `NeuralCacheGpu.trust` bounces on.
+public float neural_least_share(WorldCacheGpu* cache, NeuralPlace place)
 {
     NeuralCacheGpu* c = cache.neural;
     if ((c.mode & NEURAL_TABLE) == 0 || c.smoothest <= 0.0)
         return 0.0;
-    uint wide;
-    float held = table_cell(c, table_cells(c, cache, s, p, normal, u, false, wide)[0]).w;
-    return saturate(1.0 - held / c.smoothest);
+    float held = table_cell(c, place.cells[0]).w;
+    return saturate(1.0 - held / c.trust);
 }
 
 // `pixel`'s word in `NeuralCacheGpu.bounces`; false for none.
