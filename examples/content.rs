@@ -4,9 +4,12 @@
 //! recording swings to and fro ([`orr::play`]).
 //!
 //! `content [--view NAME] [--extent WxH] [--frames N] [--headless] [--out file.png]`: the views are
-//! `walker`, `face`, `fog`, `smoke`, `focus` and `focus-guide`, the last with the blur before the
-//! denoiser. `--stand-in FACTOR` takes the place of the denoiser with a pass that only draws the
-//! particles over the traced image and dims the result. Headless runs render 480 x 270 for 90 frames unless told otherwise.
+//! `walker`, `face`, `fog`, `lamp` (fog at dusk under a lamp), `smoke` (blended puffs and sparks),
+//! `plume` (the puffs as smoke among the froxels), `focus` and `focus-guide`, the last with the blur
+//! before the denoiser. `--stand-in FACTOR` takes the place of the denoiser with a pass that only
+//! draws the particles over the traced image and dims the result, and `--bare` leaves out the yard
+//! and the hair, whose kernels take long to compile in software. Headless runs render 480 x 270 for
+//! 90 frames unless told otherwise.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -29,7 +32,7 @@ use orr::scene::{
     BoundTexture, ClusterTopology, DepthOfField, Focus, GroomDesc, GroomPose, GroupKind,
     GroupWriter, InstanceFlags, Lens, Light, MaterialGpu, Opacity, PackSource, PartitionRef,
     ProducerDesc, ProducerId, ProducerUpdate, Projection, RendererDesc, SceneCompute, SceneDesc,
-    TextureFilter, TransformGroupDesc, TransparencyPass,
+    Shaping, TextureFilter, TransformGroupDesc, TransparencyPass,
 };
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_animation::{
@@ -62,6 +65,10 @@ const MOMENT: f32 = 0.35;
 /// Where the person is then, and m/s it walks along +Z, as fast as its feet go.
 const PLACE: DVec3 = DVec3::new(0.3, 0.0, 3.4);
 const STROLL_SPEED: f32 = 0.925;
+
+/// Over and a little behind the person, and its candela.
+const LAMP: DVec3 = DVec3::new(0.1, 3.4, 3.0);
+const LAMP_INTENSITY: f32 = 20_000.0;
 
 const PUFFS: ProducerId = ProducerId(0);
 const SPARKS: ProducerId = ProducerId(1);
@@ -102,7 +109,10 @@ struct Look {
     sun: [f32; 2],
     /// Extinction at the ground in 1/m, and m of its fall by e.
     fog: [f32; 2],
-    particles: bool,
+    /// The puffs' way into the image, where there are particles.
+    puffs: Option<Opacity>,
+    /// A lamp over the person.
+    lamp: bool,
     f_number: Option<f32>,
     dof_path: DofPath,
 }
@@ -114,7 +124,8 @@ fn look(name: &str) -> Look {
         fov: 40.0,
         sun: [24.0, 108.0],
         fog: [5e-4, 150.0],
-        particles: false,
+        puffs: None,
+        lamp: false,
         f_number: None,
         dof_path: DofPath::AfterRr,
     };
@@ -137,7 +148,18 @@ fn look(name: &str) -> Look {
             ..walker
         },
         "smoke" => Look {
-            particles: true,
+            puffs: Some(Opacity::Particle),
+            ..walker
+        },
+        "plume" => Look {
+            puffs: Some(Opacity::Smoke),
+            lamp: true,
+            ..walker
+        },
+        "lamp" => Look {
+            sun: [3.0, 60.0],
+            fog: [0.08, 6.0],
+            lamp: true,
             ..walker
         },
         "focus" => Look {
@@ -271,7 +293,9 @@ fn run(options: &Options) -> Capture {
         ]
     };
     let mut w = f.scene(scene).expect("scene writer");
-    for partition in 0..layout.partitions.len() {
+    // The yard and the hair take long to compile in software.
+    let bare = options.has("--bare");
+    for partition in 0..if bare { 0 } else { layout.partitions.len() } {
         w.add_partition(&PartitionRef {
             layout: &layout,
             partition,
@@ -294,7 +318,7 @@ fn run(options: &Options) -> Capture {
     let mut pool = SkinnedPool::new(gpu, &mut w, &pool).expect("the person");
     let person = pool.alloc().expect("a slot");
     let mut poses = PoseArrays::new(rig.joint_count(), 1);
-    for section in 0..hairs {
+    for section in 0..if bare { 0 } else { hairs } {
         let hair = GroomDesc {
             model: parts[0].0,
             section,
@@ -305,7 +329,7 @@ fn run(options: &Options) -> Capture {
         w.set_groom(ProducerId(HAIR + section), Some(&hair))
             .expect("hair");
     }
-    if look.particles {
+    if let Some(puffs) = look.puffs {
         let world = w
             .create_transform_group(&TransformGroupDesc {
                 count: 1,
@@ -328,7 +352,11 @@ fn run(options: &Options) -> Capture {
                 topologies: &topology,
                 materials: &[material],
                 transform: (world, 0),
-                opacity: Opacity::Particle,
+                opacity: if swarm.id == PUFFS {
+                    puffs
+                } else {
+                    Opacity::Particle
+                },
                 previous_positions: true,
                 ..ProducerDesc::default()
             };
@@ -338,6 +366,22 @@ fn run(options: &Options) -> Capture {
     sky.set_lights(&[w
         .add_light(&Light::Directional(solar_disc(direction(look.sun))))
         .expect("sun")]);
+    if look.lamp {
+        w.add_light(&Light::Sphere {
+            position: LAMP,
+            radius: 0.05,
+            intensity: orr_examples::rec2020([1.0, 0.78, 0.5]) * LAMP_INTENSITY,
+            shaping: Some(Shaping {
+                axis: Vec3::NEG_Y,
+                cone_angle: 0.6,
+                cone_softness: 0.3,
+                focus: 0.0,
+                focus_tint: Vec3::ZERO,
+            }),
+            shadows: true,
+        })
+        .expect("lamp");
+    }
     w.set_environment(sky.data());
     w.set_medium(sky.data());
     drop(w);
@@ -426,7 +470,7 @@ fn run(options: &Options) -> Capture {
         f.update_scenes(&mut |c: &mut SceneCompute<'_, '_>| {
             sky.record(c, &[]).expect("sky passes");
             pool.record(c, &kernels).expect("the person's pose");
-            for swarm in SWARMS.iter().filter(|_| look.particles) {
+            for swarm in SWARMS.iter().filter(|_| look.puffs.is_some()) {
                 let root = c
                     .put_root(&fireflies::Root {
                         scene: c.root,
@@ -457,7 +501,7 @@ fn run(options: &Options) -> Capture {
             blend.record(pass, lighting).expect("particles");
         };
         let mut hooks = ViewHooks {
-            transparency: look.particles.then_some(&mut particles as _),
+            transparency: look.puffs.is_some().then_some(&mut particles as _),
             ..ViewHooks::default()
         };
         f.render_view(&view, &lighting, &output, &mut hooks)
