@@ -1014,11 +1014,37 @@ LightPick resample_light<let LOCAL : bool, B : ILightDensity>(PathRoot r, B b, f
         bool halves = two && neural_halves(r.cache);
         float other_light = 0.0;
         float other_won = 1.0;
+        float sun = 0.0;
+        float sun_target = 1.0;
+        float sun_seen = 0.5;
+        float part = 0.5;
         uint other_draw = two ? pcg(rng.next_bits() ^ 0x7365636f) : 0;
         uint first = rng.dimension;
         for (uint n = 0; n <= count + (two ? 1 : 0); n++)
         {
             bool again = n >= count;
+            // The directional light has a ray of its own as often as the rays would best share out,
+            // up to always, and the halves of the other candidates then share the second.
+            if (two && n == count && sun > 0.0)
+            {
+                other_draw = pcg(other_draw);
+                float chance = min(2.0 * directional_chance(sun, 0.5 * (light + other_light), sun_seen), 1.0);
+                if (unit_float(other_draw) < chance)
+                {
+                    other_draw = pcg(other_draw);
+                    float both = light + other_light;
+                    if (unit_float(other_draw) * both < light)
+                    {
+                        other = winner;
+                        other_won = won;
+                    }
+                    other_light = 0.5 * both;
+                    winner = tiles;
+                    light = sun / chance;
+                    won = sun_target;
+                    part = 1.0;
+                }
+            }
             // The other's light alone: the first's half of the candidates brought none.
             if (two && n == count && winner == count)
             {
@@ -1087,17 +1113,24 @@ LightPick resample_light<let LOCAL : bool, B : ILightDensity>(PathRoot r, B b, f
                 w *= abs(given.scale);
             if (!(w > 0.0) || !isfinite(w))
                 continue;
-            // Each of two winners may have half of the candidates, which they then never share.
-            float others = w;
-            if (two && halves && !directional)
-            {
-                others = (i & 1) != 0 ? 2.0 * w : 0.0;
-                w = 2.0 * w - others;
-            }
             bool wins;
             float seen = 0.5;
             if (directional && LOCAL && local && v.local != nullptr)
                 seen = v.local.directional_seen;
+            // Each of two winners may have half of the candidates, which they then never share.
+            float others = w;
+            if (two && halves)
+            {
+                if (directional)
+                {
+                    sun = w;
+                    sun_target = target;
+                    sun_seen = seen;
+                    continue;
+                }
+                others = (i & 1) != 0 ? 2.0 * w : 0.0;
+                w = 2.0 * w - others;
+            }
             if (two)
             {
                 other_draw = pcg(other_draw);
@@ -1139,8 +1172,8 @@ LightPick resample_light<let LOCAL : bool, B : ILightDensity>(PathRoot r, B b, f
         k.weight = light / won;
         if (two && other != winner)
         {
-            k.weight *= 0.5;
-            k.second.weight = other != count ? 0.5 * other_light / other_won : 0.0;
+            k.weight *= part;
+            k.second.weight = other != count ? part * other_light / other_won : 0.0;
         }
     }
     rng.dimension = end;
@@ -1884,7 +1917,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         float3 e = throughput * second_f * radiance * (k.second.weight * mis / run);
         e *= medium_toward<M>(r, origin, o, inside, sigma, false);
         float3 target = far ? o.dir : g.position + o.dir * o.distance;
-        uint light = o.kind == LIGHT_SAMPLE_DIRECTIONAL ? NO_LIGHT : o.light;
+        uint light = o.kind != LIGHT_SAMPLE_DIRECTIONAL ? o.light : may(MAY_DIRECTIONAL) && k.local ? JOB_FIRST_DIRECTIONAL : NO_LIGHT;
         if (any(e > 0.0))
         {
             // The first job's place, where that has none.
