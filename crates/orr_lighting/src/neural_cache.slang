@@ -1099,6 +1099,37 @@ public bool neural_bounce_end(WorldCacheGpu* cache, uint2 pixel, float3 gathered
     return hidden;
 }
 
+// Whether each pixel's first surface is kept.
+public bool neural_keeps_first(WorldCacheGpu* cache)
+{
+    return cache.neural != nullptr && (cache.neural.mode & NEURAL_KEEPS_FIRST) != 0;
+}
+
+// Keeps `hit`, the `opaque`th opaque surface of pixel `index`'s path, where the ones before were mirrors.
+public void neural_keep_first(WorldCacheGpu* cache, uint index, uint opaque, FirstHit hit)
+{
+    FirstHit* kept = cache.neural.first_hits + index;
+    if (opaque > 1 && (kept.frame != hit.frame || kept.kind != ((opaque - 1) | FIRST_MIRROR)))
+        return;
+    float roughness = unpack_half(hit.roughness & 0xffff);
+    float3 diffuse = unpack_rgb9e5(hit.diffuse);
+    float3 specular = unpack_rgb9e5(hit.specular);
+    bool mirror = roughness < cache.neural.mirror && luminance_rec2020(diffuse) < 0.1 * luminance_rec2020(specular);
+    hit.kind = opaque | (mirror ? FIRST_MIRROR : 0);
+    *kept = hit;
+}
+
+// Pixel `index`'s path came to `light`, and to `settled` after its first vertex's shadow ray.
+public void neural_first_ends(WorldCacheGpu* cache, uint index, uint frame, float3 light, float3 settled)
+{
+    FirstHit* kept = cache.neural.first_hits + index;
+    if (kept.frame != frame + 1)
+        return;
+    kept.light = light;
+    kept.settled = settled;
+    kept.kind |= FIRST_LIT;
+}
+
 // Whether `packed_light` answers for bounces.
 public bool neural_packed(WorldCacheGpu* cache)
 {

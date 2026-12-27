@@ -524,7 +524,10 @@ impl ViewState {
         let seed = lighting.seed;
         let (jitter, mip_bias) = self.reconstruction.as_ref().map_or_else(
             || {
-                let jitter = if lighting.traces_lens() {
+                let kept = orr_lighting::neural_cache::KEEP_FIRST
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                    != 0;
+                let jitter = if lighting.traces_lens() || kept {
                     [0.0; 2]
                 } else {
                     orr_math::jitter::pixel_jitter(seed, self.samples)

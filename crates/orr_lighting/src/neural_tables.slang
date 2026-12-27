@@ -81,6 +81,8 @@ public static const uint NEURAL_HALVES = 1 << 20;
 public static const uint NEURAL_WALKS = 1 << 21;
 // Set in the light of the cells of `shadow_cell` that count those searches.
 public static const uint SHADOW_SEARCHES = 1 << 30;
+// Keeps for each pixel the first surface past its layers and mirrors, and the light it sent (`FirstHit`).
+[Host] public static const uint NEURAL_KEEPS_FIRST = 1 << 23;
 // Voxel sizes a table's point adds to, one twice the last.
 public static const uint TABLE_LEVELS = 4;
 [Host] public static const uint TABLE_CELLS = 1 << 23;
@@ -132,6 +134,29 @@ public struct NeuralSample
 [Host] public static const uint FIX_CELLS = 1 << 20;
 public static const int FIX_FINE = 1;
 public static const int FIX_COARSE = 4;
+
+// The first surface a view's path met past the layers and mirrors in front of it.
+public struct FirstHit
+{
+    float3 position;             // render space
+    uint normal;                 // `oct_encode_snorm16`
+    float3 through;              // the path's throughput there
+    uint view;                   // `oct_encode_snorm16`, away from the surface
+    float3 before;               // the light the path held there
+    uint frame;                  // `PathRoot.frame`, plus 1
+    float3 light;                // the light the path came to, of which the surface sent what is past `before`
+    uint roughness;              // a half
+    float3 settled;              // that light once the shadow ray of a path's first vertex was in
+    uint geometric;              // `oct_encode_snorm16`
+    uint diffuse;                // rgb9e5
+    uint specular;               // rgb9e5
+    uint kind;                   // opaque surfaces met so far in the low 8 bits, FIRST_*
+    uint _pad0;
+}
+// Of `FirstHit.kind`: the path goes on from it by a mirror's ray, so the next surface takes its place.
+public static const uint FIRST_MIRROR = 1 << 8;
+// The path's light is in.
+[Host] public static const uint FIRST_LIT = 1 << 9;
 
 public struct NeuralState
 {
@@ -219,4 +244,7 @@ public struct NeuralCacheGpu
     // target, and green; `frame` + 1 with whether the target is a direction in the top bit, 0 once
     // traced, its light and blue.
     uint4* seconds;
+    FirstHit* first_hits;        // of NEURAL_KEEPS_FIRST, a pixel of the G-buffer each
+    float mirror;                // the roughness below which a metal is a mirror there
+    uint _pad0;
 }

@@ -7,7 +7,9 @@
 //! right) the camera swings to and fro, and the images that count are those taken as it passes the
 //! view's own place, one every 16 frames. With `cut` the camera
 //! faces the other way for `away` frames (160) before each image, which is the `cut`th frame after
-//! it turns back at once. The program exits after the last one. With
+//! it turns back at once. `each=N` goes through the cameras of the file `ORR_REC_CAMERAS`, N frames
+//! each and all but the first `settle` of them kept (`neural_cache::KEEP_FIRST`): a line has a
+//! camera's place in the world and its rotation as a quaternion, x to w. The program exits after the last one. With
 //! `ORR_REC_REF` the reference is kept in that file, and a later run of the same view takes it from
 //! there in place of recording `ref`. `results.jsonl` in the directory gets a
 //! line per setting.
@@ -23,7 +25,7 @@ use orr_lighting::{
     CAUSTIC_TRIAL, REPEAT_TRIAL, ReferenceSettings, SWEEP_TRIAL, UPDATE_BLOCK_TRIAL, ViewLighting,
     neural_cache,
 };
-use orr_math::{Quat, Vec3};
+use orr_math::{DVec3, Quat, Vec3};
 use orr_output::{
     Reconstruction, Screenshot, ScreenshotRequest, UpscaleMode, UpscaleQuality, ViewOutput,
 };
@@ -296,7 +298,8 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "nrc" => drop(neural.insert("mode".into(), value.clone())),
             k if k.starts_with("nrc_") => drop(neural.insert(k[4..].into(), value.clone())),
             // `step`: percent of today's light that the caches hold once the variant is warm.
-            "frames" | "warm" | "rr" | "yaw" | "slide" | "step" | "cut" | "away" => {}
+            "frames" | "warm" | "rr" | "yaw" | "slide" | "step" | "cut" | "away" | "each"
+            | "settle" => {}
             _ => panic!("unknown key {key}"),
         }
     }
@@ -360,8 +363,27 @@ impl Recorder {
         )
     }
 
+    /// The camera of `ORR_REC_CAMERAS` this frame takes, and whether it is the camera's first frame
+    /// and whether it is kept.
+    fn camera(&self) -> Option<(usize, bool, bool)> {
+        let each = self.number("each", 0);
+        let at = self.lit.checked_sub(self.warm() + self.timed())?;
+        if each == 0 || at >= each * cameras().len() as u32 {
+            return None;
+        }
+        let of = at % each;
+        Some((
+            (at / each) as usize,
+            of == 0,
+            of >= self.number("settle", 8),
+        ))
+    }
+
     fn shoots(&self) -> bool {
         let first = self.warm() + self.timed();
+        if self.number("each", 0) > 0 {
+            return self.lit + 1 == first + self.span();
+        }
         (first..first + self.span()).contains(&self.lit)
             && (!self.moves() || (self.lit - first).is_multiple_of(SWING))
             && (self.cut() == 0 || (self.lit - first + 1).is_multiple_of(self.away() + self.cut()))
@@ -391,6 +413,11 @@ impl Recorder {
 
     /// Frames from the first whose image counts to past the last.
     fn span(&self) -> u32 {
+        let each = self.number("each", 0);
+        if each > 0 {
+            // A few more, until the last one's surfaces are read back.
+            return each * cameras().len() as u32 + 8;
+        }
         if self.cut() > 0 {
             self.frames() * (self.away() + self.cut())
         } else if self.moves() {
@@ -562,6 +589,24 @@ impl Recorder {
             std::process::exit(0);
         }
     }
+}
+
+fn cameras() -> &'static [(DVec3, Quat)] {
+    static CAMERAS: OnceLock<Vec<(DVec3, Quat)>> = OnceLock::new();
+    CAMERAS.get_or_init(|| {
+        let path = std::env::var_os("ORR_REC_CAMERAS").expect("ORR_REC_CAMERAS");
+        let text = std::fs::read_to_string(path).expect("ORR_REC_CAMERAS");
+        let line = |l: &str| {
+            let n: Vec<f64> = l
+                .split_whitespace()
+                .map(|n| n.parse().expect("a number"))
+                .collect();
+            let [x, y, z, qx, qy, qz, qw] = n[..].try_into().expect("7 numbers a camera");
+            let turn = [qx, qy, qz, qw].map(|v: f64| v as f32);
+            (DVec3::new(x, y, z), Quat::from_array(turn).normalize())
+        };
+        text.lines().filter(|l| !l.is_empty()).map(line).collect()
+    })
 }
 
 fn luminance<T: Copy + Into<f64>>(p: [T; 3]) -> f64 {
@@ -783,6 +828,15 @@ pub(crate) fn settings<'a>(
         view.camera_cut = r.lit == 0 || now;
         if turned {
             view.rotation *= Quat::from_rotation_y(std::f32::consts::PI);
+        }
+        let camera = r.camera();
+        neural_cache::KEEP_FIRST.store(
+            camera.map_or(0, |(i, _, keeps)| if keeps { i as u32 + 1 } else { 0 }),
+            Ordering::Relaxed,
+        );
+        if let Some((i, starts, _)) = camera {
+            (view.position, view.rotation) = cameras()[i];
+            view.camera_cut |= starts;
         }
         if r.moves() {
             let swing = r.swing();

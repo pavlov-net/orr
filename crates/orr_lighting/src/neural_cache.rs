@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
-use std::sync::atomic::AtomicU32;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use orr_gpu::{
     Allocation, CommandList, ComputePipeline, Device, GpuPtr, Hazards, MemoryKind, Stages,
@@ -13,11 +13,11 @@ use crate::nn::{Learner, Network};
 use crate::scene::{FRAME_SLOTS, Ring, Roots, device_local};
 use crate::shaders::neural_cache::train;
 use crate::shaders::neural_tables::{
-    FIX_CELLS, NEURAL_BOUNCE_COLUMNS, NEURAL_BOUNCE_ROWS, NEURAL_GLOSS, NEURAL_INPUTS,
-    NEURAL_LAYERS, NEURAL_OUTPUTS, NEURAL_TABLE_PACKED, NEURAL_WIDTH, SHADOW_CELLS,
-    TABLE_ALL_CELLS, TABLE_COLUMNS, TABLE_REGIONS, TABLE_ROWS,
+    FIRST_LIT, FIX_CELLS, NEURAL_BOUNCE_COLUMNS, NEURAL_BOUNCE_ROWS, NEURAL_GLOSS, NEURAL_INPUTS,
+    NEURAL_KEEPS_FIRST, NEURAL_LAYERS, NEURAL_OUTPUTS, NEURAL_TABLE_PACKED, NEURAL_WIDTH,
+    SHADOW_CELLS, TABLE_ALL_CELLS, TABLE_COLUMNS, TABLE_REGIONS, TABLE_ROWS,
 };
-use crate::shaders::types::{NeuralCacheGpu, NeuralSample, NeuralState, TableRegion};
+use crate::shaders::types::{FirstHit, NeuralCacheGpu, NeuralSample, NeuralState, TableRegion};
 use crate::{Error, KernelSet, pipeline};
 
 /// Settings that replace the environment's, by the names there without `ORR_NRC_` in lower case, and
@@ -27,6 +27,10 @@ static ASKED: Mutex<(BTreeMap<String, String>, u64)> = Mutex::new((BTreeMap::new
 /// Percent that the light the world cache and the bounce table hold is multiplied by at the next frame,
 /// once: as if the lights had just changed by its inverse.
 pub static STEP_TRIAL: AtomicU32 = AtomicU32::new(100);
+
+/// Under `NEURAL_KEEPS_FIRST`, the run of frames whose first surfaces go to the file of that number in
+/// `ORR_FIRST_KEEP`, 0 for none.
+pub static KEEP_FIRST: AtomicU32 = AtomicU32::new(0);
 
 /// Makes the next frame's cache anew by `asked`, whose key `mode` is `ORR_NRC`.
 pub fn ask(asked: BTreeMap<String, String>) {
@@ -92,6 +96,8 @@ struct Settings {
     known: f32,
     /// Draws a diffuse ray is taken from by the network (NEURAL_GUIDE).
     guide: u32,
+    /// The roughness below which a metal shows what it mirrors (NEURAL_KEEPS_FIRST).
+    mirror: f32,
     /// Train on frames of this index and below alone.
     until: u64,
 }
@@ -115,9 +121,137 @@ pub(crate) struct NeuralCache {
     fix_sums: Allocation<[f32; 4]>,
     fixes: Allocation<[u16; 4]>,
     readback: Allocation<f32>,
+    firsts: Option<Firsts>,
     roots: Ring<NeuralCacheGpu>,
     train_roots: Roots<train::Root, { FRAME_SLOTS * MAX_STEPS }>,
     trains: bool,
+}
+
+/// The first surfaces of a view's pixels, `ORR_NRC_PIXELS` of them, on their way to files.
+struct Firsts {
+    hits: Allocation<FirstHit>,
+    readback: Allocation<FirstHit>,
+    pixels: u64,
+    /// The run of the last frame, and of the one each slot's readback holds.
+    last: u32,
+    held: [u32; FRAME_SLOTS],
+    /// The run being added up, its frames so far and the surfaces each pixel met.
+    run: u32,
+    frames: u32,
+    met: Vec<Vec<Met>>,
+}
+
+/// A surface that a pixel met, the light of its paths added up.
+#[derive(Clone)]
+struct Met {
+    hit: FirstHit,
+    light: [f64; 3],
+    settled: [f64; 3],
+    frames: u32,
+}
+
+impl Firsts {
+    fn new(device: &Device) -> Result<Self, Error> {
+        let pixels = var("ORR_NRC_PIXELS", 0);
+        assert!(pixels > 0, "ORR_NRC_PIXELS");
+        Ok(Self {
+            hits: device_local(device, pixels, "first surfaces")?,
+            readback: device.gpu_malloc(
+                MemoryKind::Readback,
+                FRAME_SLOTS as u64 * pixels,
+                "first surfaces readback",
+            )?,
+            pixels,
+            last: 0,
+            held: [0; FRAME_SLOTS],
+            run: 0,
+            frames: 0,
+            met: Vec::new(),
+        })
+    }
+
+    /// Adds what `slot`'s last frame copied, which the GPU is done with, to its run.
+    fn file(&mut self, slot: usize) {
+        let run = std::mem::take(&mut self.held[slot]);
+        if run != self.run {
+            self.write();
+            self.run = run;
+        }
+        if run == 0 {
+            return;
+        }
+        let n = self.pixels as usize;
+        let hits = &self.readback.as_slice().unwrap()[slot * n..][..n];
+        self.frames += 1;
+        self.met.resize(n, Vec::new());
+        for (met, hit) in self.met.iter_mut().zip(hits) {
+            if hit.kind & FIRST_LIT == 0 || hit.light.iter().any(|v| !v.is_finite()) {
+                continue;
+            }
+            let near = |a: [f32; 3], b: [f32; 3], by: f32| (0..3).all(|c| (a[c] - b[c]).abs() < by);
+            let same = |m: &Met| {
+                let most = hit.through.iter().fold(0.0, |a: f32, v| a.max(*v));
+                (m.hit.normal, m.hit.view, m.hit.kind) == (hit.normal, hit.view, hit.kind)
+                    && near(m.hit.position, hit.position, 1e-4)
+                    && near(m.hit.through, hit.through, 1e-3 * most)
+            };
+            let into = met.iter().position(same);
+            let into = into.unwrap_or_else(|| {
+                met.push(Met {
+                    hit: *hit,
+                    light: [0.0; 3],
+                    settled: [0.0; 3],
+                    frames: 0,
+                });
+                met.len() - 1
+            });
+            let m = &mut met[into];
+            for c in 0..3 {
+                m.light[c] += f64::from(hit.light[c]);
+                m.settled[c] += f64::from(hit.settled[c]);
+            }
+            m.frames += 1;
+        }
+    }
+
+    /// Writes the run: per surface that a pixel met, its mean light, its pixel in place of the frame,
+    /// and in the padding the frames that met it and, from bit 16 on, the frames of the run.
+    fn write(&mut self) {
+        if self.frames == 0 {
+            return;
+        }
+        let mut out = Vec::new();
+        for (pixel, met) in self.met.iter_mut().enumerate() {
+            for m in met.drain(..) {
+                let mean = |v: [f64; 3]| v.map(|v| (v / f64::from(m.frames)) as f32);
+                out.push(FirstHit {
+                    light: mean(m.light),
+                    settled: mean(m.settled),
+                    frame: pixel as u32,
+                    _pad0: m.frames | self.frames << 16,
+                    ..m.hit
+                });
+            }
+        }
+        self.frames = 0;
+        let dir = std::env::var_os("ORR_FIRST_KEEP").expect("ORR_FIRST_KEEP");
+        let path = std::path::Path::new(&dir).join(format!("{:05}.first", self.run));
+        std::fs::write(path, bytemuck::cast_slice(&out)).expect("ORR_FIRST_KEEP");
+    }
+
+    /// Copies what the last frame's paths left.
+    fn copy(&mut self, list: &mut CommandList<'_>, slot: usize) {
+        let run = std::mem::replace(&mut self.last, KEEP_FIRST.load(Ordering::Relaxed));
+        self.held[slot] = run;
+        if run == 0 {
+            return;
+        }
+        let to = self.readback.gpu().offset(slot as u64 * self.pixels);
+        list.barrier(Stages::ALL, Stages::TRANSFER, Hazards::empty());
+        let bytes = self.pixels * size_of::<FirstHit>() as u64;
+        list.copy(to.cast(), self.hits.gpu().cast(), bytes);
+        list.barrier(Stages::TRANSFER, Stages::ALL, Hazards::empty());
+    }
 }
 
 pub(crate) struct TrainPipelines {
@@ -210,6 +344,7 @@ impl NeuralCache {
             known: var("ORR_NRC_KNOWN", 64.0),
             report: var("ORR_NRC_REPORT", 0) != 0,
             until: var("ORR_NRC_UNTIL", u64::MAX),
+            mirror: var("ORR_NRC_MIRROR", 0.25),
         };
         assert!((1..=MAX_STEPS as u32).contains(&settings.steps));
         let entries = 1u64 << settings.entries_log2;
@@ -257,6 +392,9 @@ impl NeuralCache {
                 (FRAME_SLOTS * STATS) as u64,
                 "neural cache readback",
             )?,
+            firsts: (settings.mode & NEURAL_KEEPS_FIRST != 0)
+                .then(|| Firsts::new(device))
+                .transpose()?,
             roots: Ring::new(device, "neural cache roots")?,
             train_roots: Roots::new(device, "neural cache train roots")?,
             settings,
@@ -282,6 +420,9 @@ impl NeuralCache {
                 r[2],
                 r[3]
             );
+        }
+        if let Some(firsts) = &mut self.firsts {
+            firsts.file(slot);
         }
         let entries = 1u32 << s.entries_log2;
         let cache = self.roots.write(
@@ -328,6 +469,9 @@ impl NeuralCache {
                 step,
                 known: s.known,
                 seconds: self.seconds.gpu().cast(),
+                first_hits: self.firsts.as_ref().map_or(GpuPtr::NULL, |f| f.hits.gpu()),
+                mirror: s.mirror,
+                _pad0: 0,
             },
         );
         let state = self.learner.state();
@@ -372,6 +516,9 @@ impl NeuralCache {
         clear: bool,
         step: bool,
     ) {
+        if let Some(firsts) = &mut self.firsts {
+            firsts.copy(list, slot);
+        }
         let s = &self.settings;
         let root = |step: u32| self.train_roots.at(slot * MAX_STEPS + step as usize);
         let next = |list: &mut CommandList<'_>| {

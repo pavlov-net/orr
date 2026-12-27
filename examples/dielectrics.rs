@@ -10,7 +10,7 @@
 //! more caster area than the pool. A still camera averages its frames in a scene-referred hook.
 //!
 //! `dielectrics [--dive] [--turbid] [--sea N] [--still] [--reference] [--photons N]
-//! [--roughness R] [--frames N] [--headless] [--out file.png]`: `--reference` renders the
+//! [--roughness R] [--frames N] [--headless] [--extent WxH] [--out file.png]`: `--reference` renders the
 //! accumulation reference at 64 bounces and 64 dielectric vertices, `--photons` sets the caustic
 //! photons each frame (0 turns them off) and `--roughness` the water's specular roughness, 0.02
 //! unless told otherwise. Headless runs keep the camera still, render 480 x 270 for 120 frames
@@ -238,8 +238,9 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     drop(w);
     f.end().expect("end frame");
 
+    let headless_extent = options.extent(HEADLESS_EXTENT);
     let headless_target = options.headless.then(|| {
-        let [w, h] = HEADLESS_EXTENT;
+        let [w, h] = headless_extent;
         gpu.create_texture(
             &TextureDesc::d2(
                 Format::Rgba8Unorm,
@@ -316,7 +317,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             .expect("begin frame");
         let id = f.id();
         let (extent, view_target) = match (&headless_target, f.display()) {
-            (Some(t), _) => (HEADLESS_EXTENT, ViewTarget::Texture(t)),
+            (Some(t), _) => (headless_extent, ViewTarget::Texture(t)),
             (None, Some((_, extent))) => (extent, ViewTarget::Display),
             (None, None) => {
                 last = Some((id, f.end().expect("end frame")));

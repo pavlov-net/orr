@@ -1456,6 +1456,22 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             }
         }
     }
+    if (alive && !LAYER && !photon && !bent && from_view(r) && !path_reference(r) && neural_keeps_first(r.cache))
+    {
+        LobeAlbedo lobes = b.albedo();
+        FirstHit hit = {};
+        hit.position = g.position;
+        hit.normal = oct_encode_snorm16(g.normal);
+        hit.through = throughput;
+        hit.view = oct_encode_snorm16(-dir);
+        hit.before = asfloat(load_coherent(at + 3).xyz) + added;
+        hit.frame = r.frame + 1;
+        hit.roughness = pack_half2x16(float2(g.bsdf.specular_roughness, 0.0));
+        hit.geometric = oct_encode_snorm16(cache_normal(g));
+        hit.diffuse = pack_rgb9e5(lobes.diffuse);
+        hit.specular = pack_rgb9e5(lobes.specular);
+        neural_keep_first(r.cache, pixel.y * r.gbuffer.extent.x + pixel.x, opaque, hit);
+    }
     if (alive && cache && (!first || (!photon && !update && r.cache.neural != nullptr && path_trial(r, EXP_FIRST_ENDS))) && !LAYER && (!UNIFORM_REORDER || input.y != PAYLOAD_MISSED))
     {
         CacheCell cell = cache_cell(r.cache, r.scene, g.position, cache_normal(g), u_cell, true);

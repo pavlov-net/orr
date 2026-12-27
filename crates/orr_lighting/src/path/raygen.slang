@@ -2940,6 +2940,8 @@ public void view_paths(PathRoot r)
                 }
                 // What the first vertex sent: the light a network or table answers with, not that of
                 // the path that went on for training.
+                if (from_view(r) && !path_reference(r) && !second && !companion && !replays && neural_keeps_first(r.cache))
+                    neural_first_ends(r.cache, index, r.frame, radiance, split.xyz);
                 bool answered = from_view(r) && !companion && !replays && neural_learns_bounces(r.cache) && neural_bounce_end(r.cache, pixel, radiance - split.xyz);
                 if (answered)
                     radiance = split.xyz;
