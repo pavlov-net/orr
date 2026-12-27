@@ -76,6 +76,8 @@ public static const uint NEURAL_TABLE_UNTAUGHT = 1 << 18;
 public static const uint NEURAL_SECOND = 1 << 19;
 // Each from half of the candidates.
 public static const uint NEURAL_HALVES = 1 << 20;
+// Neighboring pixels of a view share their samples' sequence.
+public static const uint NEURAL_SHARE = 1 << 21;
 // Voxel sizes a table's point adds to, one twice the last.
 public static const uint TABLE_LEVELS = 4;
 [Host] public static const uint TABLE_CELLS = 1 << 23;

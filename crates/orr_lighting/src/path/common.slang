@@ -19,6 +19,7 @@ import orr_lighting.environment;
 import orr_scene.lights;
 import orr_lighting.light_sampling;
 import orr_lighting.world_cache;
+import orr_lighting.neural_cache;
 import orr_lighting.subsurface;
 import orr_lighting.shadow;
 import orr_lighting.openpbr;
@@ -240,7 +241,10 @@ public uint path_stream(PathRoot r)
 // The sampler a path of `pixel` of the root's source starts with.
 public Sampler path_sampler(PathRoot r, uint2 pixel)
 {
-    return Sampler(pixel, r.frame, path_stream(r));
+    Sampler rng = Sampler(pixel, r.frame, path_stream(r));
+    if (from_view(r) && !path_reference(r) && neural_shares(r.cache))
+        rng.share(pixel, path_stream(r));
+    return rng;
 }
 
 // Whether `pixel` lies on a tile the view's layer guides traced.
