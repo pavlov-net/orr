@@ -35,7 +35,9 @@ use crate::shaders::runs::{
     FIXED_RUNS, RAY_TYPES, ROW_ATTRIBUTES_SHIFT, ROW_CLASS_SHIFT, ROW_FIXED, ROW_MODEL, ROW_PAGE,
     ROW_PRODUCER, ROW_SET, ROW_SLOT_SHIFT, ROW_SOLID,
 };
-use crate::shaders::tables::{CHAIN_RUNS, CHAIN_STILL_RUNS};
+use crate::shaders::tables::{
+    CHAIN_RUNS, CHAIN_STILL_RUNS, PAGE_COPY_AGGREGATED, PAGE_COPY_FLAGGED,
+};
 use crate::shaders::types::{FocusGpu, RunGpu};
 use crate::skin::{CopyArrays, SkinFrame, SkinnedDesc};
 use crate::splats::{SplatField, SplatsDesc};
@@ -71,9 +73,6 @@ const MOTION_AHEAD: f64 = 1.0;
 
 /// `tables.slang` `GROUP_QUANTIZED_PAGE`.
 const GROUP_QUANTIZED_PAGE: u32 = 1;
-
-/// `tables.slang` `PAGE_COPY_AGGREGATED`.
-const PAGE_COPY_AGGREGATED: u8 = 1;
 
 /// A scene in [`crate::Scenes`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -3136,7 +3135,9 @@ impl<'f> SceneWriter<'f> {
     /// the instance page budget, and its copies are hidden while they are not resident. The
     /// range stays valid as the page leaves and returns. Its slots take their records from the
     /// page's prototypes the first time the records land, so their variants, flags and other
-    /// per-copy settings come from the page.
+    /// per-copy settings come from the page, but for what
+    /// [`set_instance_flags`](SceneWriter::set_instance_flags) and
+    /// [`debug_lod`](SceneWriter::debug_lod) have set by then.
     ///
     /// Panics if `r.material_sets` names a prototype the page lacks or one prototype twice, or
     /// if a group in `r.poses` is neither the null group nor one from
@@ -3333,7 +3334,7 @@ impl<'f> SceneWriter<'f> {
                     animation_range: half::f16::from_f32(r.animation_range).to_bits(),
                     flags: flags & InstanceFlags::CONSUMER,
                     page_flags: if p.flags & Prototype::AGGREGATED != 0 {
-                        PAGE_COPY_AGGREGATED
+                        PAGE_COPY_AGGREGATED as u8
                     } else {
                         0
                     },
@@ -3917,16 +3918,19 @@ impl<'f> SceneWriter<'f> {
 
     /// Replaces the flags of every copy in `range`.
     pub fn set_instance_flags(&mut self, range: InstanceRange, flags: InstanceFlags) {
-        let byte = std::mem::offset_of!(InstanceGpu, flags);
-        let shift = 8 * (byte % 4);
+        const FLAGS: usize = std::mem::offset_of!(InstanceGpu, flags);
+        const PAGE_FLAGS: usize = std::mem::offset_of!(InstanceGpu, page_flags);
+        const { assert!(FLAGS / 4 == PAGE_FLAGS / 4, "one word holds both") };
+        let shift = 8 * (FLAGS % 4);
+        let flagged = PAGE_COPY_FLAGGED << (8 * (PAGE_FLAGS % 4));
         self.push(Record {
             seq: self.next_seq(),
-            dst: self.instance_word(range.first, byte & !3),
+            dst: self.instance_word(range.first, FLAGS & !3),
             count: range.count,
             stride: words(size_of::<InstanceGpu>()),
             op: Op::Masked {
-                value: u32::from(flags.0 & InstanceFlags::CONSUMER) << shift,
-                mask: u32::from(InstanceFlags::CONSUMER) << shift,
+                value: u32::from(flags.0 & InstanceFlags::CONSUMER) << shift | flagged,
+                mask: u32::from(InstanceFlags::CONSUMER) << shift | flagged,
             },
         });
     }
