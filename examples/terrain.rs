@@ -6,7 +6,7 @@
 //! `terrain [--materials DIR] [--cache DIR] [--view x,y,z,yaw,pitch,fov] [--sun ELEVATION,AZIMUTH]
 //! [--no-grass] [--reference] [--extent WxH] [--reconstruction off|native|upscale|quality|performance] [--ev100 V]
 //! [--frames N] [--headless] [--timings] [--out frame.png]`. The textures are photographs published by Poly Haven
-//! under CC0, downloaded for the run, or `--materials` reads them from
+//! under CC0, downloaded once and kept in the system's temporary directory, or `--materials` reads them from
 //! `DIR/{soil,meadow,gravel,rock}`, each holding `albedo`, `normal`, `roughness` and `height` images;
 //! `--cache` keeps what it cooks of them in a directory for the next run. Windowed runs fly the
 //! camera with WASD, Q and E and the right mouse button; `P` prints the camera as a `--view` value,
@@ -41,7 +41,7 @@ use orr_atmosphere::{Atmosphere, AtmosphereState};
 use orr_cook::{
     ArchiveSpec, AssetSpec, CookOptions, Manifest, MeshSettings, Source, TextureSettings, Usage,
 };
-use orr_examples::fetch::{TempDir, download_all};
+use orr_examples::fetch::download_all;
 use orr_examples::fly::{Camera, note_view};
 use orr_examples::linked_terrain as linked;
 use orr_examples::mesh::MeshBuilder;
@@ -215,8 +215,8 @@ fn main() {
     assert_clean();
 }
 
-/// The images of each layer, by [`MAPS`], and the directory they were downloaded to, if they were.
-fn images(options: &Options) -> (Vec<[PathBuf; 4]>, Option<TempDir>) {
+/// The images of each layer, by [`MAPS`].
+fn images(options: &Options) -> Vec<[PathBuf; 4]> {
     if let Some(dir) = options.value("--materials") {
         let find = |kind: &Kind, map: &str| {
             let dir = Path::new(dir).join(kind.name);
@@ -227,27 +227,24 @@ fn images(options: &Options) -> (Vec<[PathBuf; 4]>, Option<TempDir>) {
                 .find(|p| p.file_stem().is_some_and(|s| s == map))
                 .unwrap_or_else(|| panic!("no {map} image in {}", dir.display()))
         };
-        return (
-            KINDS
-                .iter()
-                .map(|kind| MAPS.map(|(map, _)| find(kind, map)))
-                .collect(),
-            None,
-        );
+        return KINDS
+            .iter()
+            .map(|kind| MAPS.map(|(map, _)| find(kind, map)))
+            .collect();
     }
-    let names: Vec<String> = KINDS
+    let sets: Vec<[String; 4]> = KINDS
         .iter()
-        .flat_map(|k| {
+        .map(|k| {
             MAPS.map(|(_, map)| {
                 let ending = if map == "disp" { "png" } else { "jpg" };
                 format!("{ending}/2k/{0}/{0}_{map}_2k.{ending}", k.set)
             })
         })
         .collect();
-    let dir = TempDir::new("orr-terrain");
-    let paths = download_all(FILES_URL, &names, &dir.0);
-    let sets = paths.as_chunks::<4>().0.to_vec();
-    (sets, Some(dir))
+    let dir = download_all("terrain", FILES_URL, sets.as_flattened());
+    sets.iter()
+        .map(|set| set.each_ref().map(|name| dir.join(name)))
+        .collect()
 }
 
 /// The layers' materials, on a small mesh, with what the heights of each come to.
@@ -354,9 +351,8 @@ fn run(options: &Options) -> Option<Capture> {
     let mut camera = options
         .value("--view")
         .map_or_else(|| Camera::parse("0,1.7,0,0,-6,55"), Camera::parse);
-    let (images, downloaded) = images(options);
+    let images = images(options);
     let (pack, reliefs) = cook(&images, options.value("--cache").map(PathBuf::from));
-    drop(downloaded);
 
     let gpu = device();
     camera.position.y += land_height(gpu, camera.position.x, camera.position.z);
