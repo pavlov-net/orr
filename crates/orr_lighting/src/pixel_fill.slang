@@ -36,6 +36,8 @@ import orr_lighting.nn_learn;
 [Host] public static const uint FILL_TAUGHT = 64;
 /// Samples far brighter than their surface has been count for less.
 [Host] public static const uint FILL_LIMIT = 128;
+/// Keeps lights apart that belong to leaves a little farther from each other.
+[Host] public static const uint FILL_LEAVES = 256;
 /// The passes of `widen`.
 [Host] public static const uint FILL_LEVELS = 3;
 
@@ -240,10 +242,10 @@ void limit(inout FillPixel f)
     }
     float held = luminance_rec2020(f.light[NEAR]);
     float most = 1.0 + 10.0 * sqrt(f.past.spread);
-    f.most = max(held, sum / max(number, 1e-4)) * most;
+    f.most = max(held, sum / max(number, 1e-7)) * most;
     for (int k = 0; k < NEAR; k++)
     {
-        float others = (sum - f.weight[k] * luminance_rec2020(f.light[k])) / max(number - f.weight[k], 1e-4);
+        float others = (sum - f.weight[k] * luminance_rec2020(f.light[k])) / max(number - f.weight[k], 1e-7);
         f.light[k] = limited(f.light[k], max(held, others) * most);
     }
 }
@@ -304,7 +306,10 @@ FillPixel fill_pixel(FillRoot r, uint2 pixel, bool skip_own)
         near2[k] = d2;
         from[k] = int2(q) - int2(pixel);
         f.light[k] = c;
-        f.weight[k] = max(w, 1e-4);
+        // Where nothing agrees, as among leaves, the nearest and most alike stand for the rest.
+        if ((r.mode & FILL_LEAVES) != 0)
+            w = max(w, 1e-2 * sqrt(sqrt(w)) * exp(-d2 / float(r.side * r.side)));
+        f.weight[k] = max(w, (r.mode & FILL_LEAVES) != 0 ? 1e-7 : 1e-4);
         found++;
     }
     // The last frame's, from the four pixels around where the surface was.
@@ -314,7 +319,8 @@ FillPixel fill_pixel(FillRoot r, uint2 pixel, bool skip_own)
     {
         int2 corner = int2(floor(was));
         float2 t = was - floor(was);
-        float slack = 0.05 * f.z + 2.0 * texel / max(abs(n.z), 0.1);
+        // Leaves farther apart than this have light of their own.
+        float slack = ((r.mode & FILL_LEAVES) != 0 ? 0.01 : 0.05) * f.z + 2.0 * texel / max(abs(n.z), 0.1);
         float sum = 0.0;
         for (int k = 0; k < 4; k++)
         {
@@ -378,9 +384,9 @@ FillPixel fill_pixel(FillRoot r, uint2 pixel, bool skip_own)
             }
             f.x[k] = half(l);
         }
-        float around = (mean - 1e-6) * held - (known ? own : 0.0);
-        around /= max(held - (known ? 1.0 : 0.0), 1.0);
-        f.x[NEAR] = half(known ? clamp(0.25 * log2((around + 0.03 * mean) / here), -1.0, 1.0) : 0.0);
+        // Told whether its samples are brighter or darker than the last frame, a network would take
+        // the one and leave the other, and the light would drift.
+        f.x[NEAR] = half(0.0);
     }
     f.x[26] = half(f.past.frames / (f.past.frames + 4.0));
     f.x[27] = half(nr.w);
@@ -430,7 +436,6 @@ public struct FillLoss<let N : int, let O : int> : INetLoss<O>
     float prior[N];
     float3 target;
     float most;    // of an error
-    bool clean;    // the target has no noise
     public float slopes(float y[O], out float dy[O])
     {
         float w[N];
@@ -439,14 +444,11 @@ public struct FillLoss<let N : int, let O : int> : INetLoss<O>
         float mean = 0.0;
         for (int k = 0; k < N; k++)
             mean += luminance_rec2020(light[k]) / float(N);
-        // Over the light itself, so that shade counts as much as sunlight in any unit of light. Over
-        // the fill alone, what is far too dark would count for more than what is far too bright, and
-        // over a clean target the darkest ones would count for most.
-        float l = luminance_rec2020(p);
-        if (clean)
-            l = 0.5 * (l + luminance_rec2020(target));
-        float d = 1.0 / (l + 0.1 * mean + 1e-6);
-        // A rare bright sample would swamp the batch.
+        // Over the light itself, so that shade counts as much as sunlight in any unit of light. Not
+        // over the target: of the lights a pixel may have that would favor the darkest.
+        float d = 1.0 / (luminance_rec2020(p) + 0.1 * mean + 1e-6);
+        // A rare bright sample would swamp the batch. A clean target needs no more than this, and
+        // where a shadow's edge or a speck in it is far brighter than the fill, more would lift all.
         float3 e = clamp((p - target) * d, -most, most);
         for (int k = 0; k < O; k++)
             dy[k] = k < N ? 2.0 * d * w[k] * dot(e, light[k] - p) : 0.0;
@@ -514,7 +516,7 @@ void learn_at(FillRoot r, uint2 pixel, bool skip_own, float3 light)
         return;
     float prior[NEAR + 1];
     priors(f, prior);
-    FillLoss<NEAR + 1, FILL_O> loss = { f.light, prior, light, (r.mode & FILL_GUIDED) != 0 ? 32.0 : 8.0, (r.mode & FILL_TAUGHT) != 0 };
+    FillLoss<NEAR + 1, FILL_O> loss = { f.light, prior, light, (r.mode & FILL_TAUGHT) != 0 ? 2.0 : (r.mode & FILL_GUIDED) != 0 ? 32.0 : 8.0 };
     net_learn<FILL_I, FILL_H, FILL_L, FILL_O, FillLoss<NEAR + 1, FILL_O>>(r.learner, f.x, loss);
 }
 
@@ -695,7 +697,8 @@ WideTaps wide_taps(FillRoot r, uint2 pixel)
         float light = luminance_rec2020(t.light[k]) + least;
         // What differs by more than the noise is other light, such as a shadow's edge.
         float off = has && others ? abs(light - middle) / (2.0 * noise * middle) : 0.0;
-        t.x[k] = half(has ? clamp(0.5 * log2(light / middle), -1.0, 1.0) : 0.0);
+        // Not which of the two is brighter, for the same reason.
+        t.x[k] = half(has ? min(abs(0.5 * log2(light / middle)), 1.0) : 0.0);
         t.x[WIDE + k] = half(t.prior[k]);
         t.x[2 * WIDE + k] = half(off / (1.0 + off));
         t.prior[k] *= exp(-min(off, 10.0));
@@ -707,7 +710,7 @@ WideTaps wide_taps(FillRoot r, uint2 pixel)
     t.x[16] = half(luminance_rec2020(r.specular_albedo.get<Texture2D<float4>>().Load(int3(pixel, 0)).rgb) / luminance_rec2020(t.albedo));
     t.x[17] = half(saturate(length(motion) * 0.125));
     t.x[18] = half(abs(n.z));
-    t.x[19] = half(shown >= 0.0 ? clamp(0.5 * log2((shown + least) / middle), -1.0, 1.0) : 0.0);
+    t.x[19] = half(shown >= 0.0 ? min(abs(0.5 * log2((shown + least) / middle)), 1.0) : 0.0);
     return t;
 }
 
@@ -742,7 +745,7 @@ void learn_wide_at(FillRoot r, uint2 pixel, float3 light)
         all += t.prior[k];
     if (!(t.z > 0.0) || all == 0.0)
         return;
-    FillLoss<WIDE + 1, WIDE_O> loss = { t.light, t.prior, light, 32.0, (r.mode & FILL_TAUGHT) != 0 };
+    FillLoss<WIDE + 1, WIDE_O> loss = { t.light, t.prior, light, (r.mode & FILL_TAUGHT) != 0 ? 2.0 : 32.0 };
     net_learn<WIDE_I, FILL_H, FILL_L, WIDE_O, FillLoss<WIDE + 1, WIDE_O>>(r.learner, t.x, loss);
 }
 
