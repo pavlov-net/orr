@@ -62,6 +62,9 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         .expect("display")
     });
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
+    if std::env::var_os("ORR_REC").is_some() {
+        orr_examples::enable_reconstruction(&mut renderer);
+    }
     let _workers = Workers::machine(renderer.loading());
 
     let power = options.has("--power");

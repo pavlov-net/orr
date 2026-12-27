@@ -696,8 +696,7 @@ pub(crate) fn settings<'a>(
             Some("dlaa") => output.reconstruction = Reconstruction::Dlaa,
             Some("1") => output.reconstruction = Reconstruction::default(),
             Some(v) => panic!("rr={v}"),
-            None if r.variant().reference() => output.reconstruction = Reconstruction::Off,
-            None => {}
+            None => output.reconstruction = Reconstruction::Off,
         }
     }
     (view, lit, output)
