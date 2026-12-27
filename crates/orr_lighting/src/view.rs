@@ -48,9 +48,9 @@ use crate::shaders::{
         HOT_DEPTH_MASK, INTERIOR_POINT_WORDS, MANIFOLD_BASE_WORDS,
     },
     path::{
-        CACHE_SPARSE, CACHE_TERMINATE, EXP_FILL_2, EXP_FILL_4, EXP_FILL_PACKED, EXP_SHIFT,
-        LIGHT_ENVIRONMENT_BY_RAYS, LIGHT_FEEDBACK_COUNT, LIGHT_FULL_PATHS, LIGHT_REPLAYS,
-        LIGHT_WALKS_APART, SSS_FIRST_ONLY, SSS_PRIMARY_ONLY,
+        CACHE_SPARSE, CACHE_TERMINATE, EXP_FILL_2, EXP_FILL_4, EXP_FILL_NONE, EXP_FILL_PACKED,
+        EXP_SHIFT, LIGHT_ENVIRONMENT_BY_RAYS, LIGHT_FEEDBACK_COUNT, LIGHT_FULL_PATHS,
+        LIGHT_REPLAYS, LIGHT_WALKS_APART, SSS_FIRST_ONLY, SSS_PRIMARY_ONLY,
     },
     restir::{RESTIR_DROPS_BLOCKED, RESTIR_HISTORY, RESTIR_MAX_NEIGHBORS},
 };
@@ -174,7 +174,8 @@ pub struct ViewLighting {
     /// 2 x 2, or of 4 x 4 under an eighth: 0 not at all, 1 at fixed weights, 2 with a network that
     /// learns meanwhile; plus 4 to denoise every pixel, 8 to use nothing of the last frame, 16
     /// to run the paths side by side in the view's launch, before the pixels without one, and 32
-    /// for a network that goes by the last frame's light, not by the samples'.
+    /// for a network that goes by the last frame's light, not by the samples'. With neither 1 nor
+    /// 2 the other pixels stay dark and the paths that run stand for them.
     pub pixel_fill: u32,
     /// Experiment: bits of `EXP_*` in `path.slang`, for the shaders' trial branches.
     pub experiment: u32,
@@ -598,11 +599,9 @@ fn fill_bits(lighting: &ViewLighting) -> u32 {
     } else {
         EXP_FILL_2
     };
-    side | if lighting.pixel_fill & 16 != 0 {
-        EXP_FILL_PACKED
-    } else {
-        0
-    }
+    let bit = |on, bit| if on { bit } else { 0 };
+    side | bit(lighting.pixel_fill & 16 != 0, EXP_FILL_PACKED)
+        | bit(lighting.pixel_fill & 3 == 0, EXP_FILL_NONE)
 }
 
 /// `MATERIAL_NONE`.
