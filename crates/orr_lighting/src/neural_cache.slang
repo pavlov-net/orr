@@ -72,8 +72,10 @@ public void neural_vector(uint mode, NeuralQuery q, float4 features[NEURAL_LEVEL
         x[i] = half(i < 4 * NEURAL_LEVELS ? features[i >> 2][i & 3] : rest[(i >> 2) - NEURAL_LEVELS][i & 3]);
 }
 
-// The light surface `q` sends along `q.view` over its albedo, times `NeuralState.scale`.
-public float3 neural_answer(NeuralCacheGpu* c, NeuralQuery q)
+// The light surface `q` sends along `q.view` over its albedo, times `NeuralState.scale`, for a ray
+// tracing `stage` or a compute kernel.
+[ForceInline]
+public float3 neural_answer(NeuralCacheGpu* c, NeuralQuery q, constexpr bool stage)
 {
     float4 features[NEURAL_LEVELS];
     [ForceUnroll]
@@ -82,7 +84,10 @@ public float3 neural_answer(NeuralCacheGpu* c, NeuralQuery q)
     half x[NEURAL_INPUTS];
     half y[NEURAL_OUTPUTS];
     neural_vector(c.mode, q, features, x);
-    net_eval<int(NEURAL_INPUTS), int(NEURAL_WIDTH), int(NEURAL_LAYERS), int(NEURAL_OUTPUTS)>(c.net, x, y);
+    if (stage)
+        net_eval_stage<int(NEURAL_INPUTS), int(NEURAL_WIDTH), int(NEURAL_LAYERS), int(NEURAL_OUTPUTS)>(c.net, x, y);
+    else
+        net_eval<int(NEURAL_INPUTS), int(NEURAL_WIDTH), int(NEURAL_LAYERS), int(NEURAL_OUTPUTS)>(c.net, x, y);
     float3 light = max(float3(y[0], y[1], y[2]), 0.0);
     return select(isfinite(light), light, float3(0.0));
 }
@@ -90,7 +95,7 @@ public float3 neural_answer(NeuralCacheGpu* c, NeuralQuery q)
 // The light surface `q` sends along `q.view`, nits, over its albedo but under NEURAL_RAW.
 public float3 neural_light(NeuralCacheGpu* c, NeuralQuery q)
 {
-    return neural_answer(c, q) / c.state.scale;
+    return neural_answer(c, q, true) / c.state.scale;
 }
 
 // Whether a path that may end at a surface ends in the network rather than the world cache, which
