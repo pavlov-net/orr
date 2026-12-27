@@ -139,8 +139,8 @@ pub(crate) fn root(
     }
 }
 
-/// The workgroup grids of the kernels of `root`, for `wind`: the bend's, a thread per copy's and the
-/// sway's.
+/// The workgroup grids of the kernels of `root`, for `wind`: the bend's, a thread per copy's and a
+/// thread per part of each copy's.
 pub(crate) fn grids(wind: &Wind<'_>, root: &WindRoot) -> [[u32; 3]; 3] {
     let cells = wind.bend_cells().div_ceil(64) as u32;
     [cells, root.slots.div_ceil(64), root.groups].map(dispatch_grid)

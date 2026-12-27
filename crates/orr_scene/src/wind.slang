@@ -14,7 +14,7 @@
 // (wind_update.comp.glsl).
 //
 // Where the joints turn past the angles the cook bounded their merges by, the copy is measured
-// as nearer by the largest factor by which any joint passes its bound (`exceed`), counting the
+// as nearer by the largest factor by which any joint passes its bound (`exceed_joints`), counting the
 // wind's influence, the chain compensation and the wake, as the paper scales a plant's LOD
 // distances (van Antwerpen et al. 2026, §7).
 //
@@ -308,15 +308,18 @@ float wake_angle(WakeGpu* w, MeshGpu* mesh, uint level, uint joint, float relati
     return min(pushed * w.lo.w * pow(relative, w.depth_exponent) * compensation, w.most_push);
 }
 
-// Per slot of the ranges, before `sway`: how far the joints of its copy turn past the angles the
-// cook bounds its merges by (`RunStateGpu.exceed`), by which `sway` and the animation pass
-// measure it (`exceeded_reach`). A joint turns by its lean and sway times the wind's influence and
-// the chain compensation, plus the wake's push, at most MOST_TURN; the cook bounds its turn by its
-// lean and sway at NOMINAL_WIND plus its still sway, times the same compensation. Every joint
-// counts, at the finest part level, which merges none: the joints a coarser level merges lose the
-// motion they would have there. Without the wake no joint passes its bound at an influence of
-// NOMINAL_WIND or less, which is at most 1: (lean + sway + still) * influence stays under
-// (lean + sway) * NOMINAL_WIND + still.
+// The wake where it may meet a copy of `model` placed by `pl`, else null.
+WakeGpu* wake_over(ModelGpu* model, Placement pl)
+{
+    if (root.wake == nullptr || !near_wake(root.wake, pl, model.bounds_min, model.bounds_max))
+        return nullptr;
+    return root.wake;
+}
+
+// Per slot of the ranges, before `exceed_joints`: starts the measure of its copy's joints
+// (`RunStateGpu.exceed`) where some may turn past the angles the cook bounds its merges by. Without
+// the wake none does at an influence of NOMINAL_WIND or less, which is at most 1:
+// (lean + sway + still) * influence stays under (lean + sway) * NOMINAL_WIND + still.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void exceed(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
@@ -334,20 +337,64 @@ void exceed(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
     Placement pl;
     if ((model.chain_flags & CHAIN_RUNS) == 0 || !focus_placement(s, s.groups + base.group, base.group_index, 0, pl))
         return;
-    float strength = influence(length(root.bend[cell_at(pl.translation)].deflection));
-    WakeGpu* wake = root.wake;
-    if (wake != nullptr && !near_wake(wake, pl, model.bounds_min, model.bounds_max))
-        wake = nullptr;
     // A state no writer measured this frame reads as 0 (`run_exceed`).
-    if (wake == nullptr && strength <= NOMINAL_WIND)
+    if (wake_over(model, pl) == nullptr && influence(length(root.bend[cell_at(pl.translation)].deflection)) <= NOMINAL_WIND)
         return;
     RunStateGpu* run = take_run_state(s, s.slot_state + slot);
     if (run == nullptr)
         return;
+    run.exceed = 0;
+    run.exceed_frame = s.frame_index;
+}
+
+// The slot lane `lane` of workgroup `g` of a grid with a thread per part of each slot of each range
+// works on, its part and how many threads the slot has; false past its range's last.
+bool part_thread(uint g, uint lane, out uint slot, out uint part, out uint parts)
+{
+    slot = 0;
+    part = 0;
+    parts = 0;
+    if (g >= root.groups)
+        return false;
+    uint r = upper_bound(root.groups_end, root.range_count, g);
+    WindRange range = root.ranges[r];
+    uint t = (r > 0 ? g - root.groups_end[r - 1] : g) * 64 + lane;
+    slot = range.first + t / range.parts;
+    part = t % range.parts;
+    parts = range.parts;
+    return t < range.count * range.parts;
+}
+
+// Before `sway`, on its threads: how far the joints of the copies `exceed` picked turn past the
+// angles the cook bounds their merges by (`RunStateGpu.exceed`), by which `sway` and the animation
+// pass measure them (`exceeded_reach`). A joint turns by its lean and sway times the wind's
+// influence and the chain compensation, plus the wake's push, at most MOST_TURN; the cook bounds its
+// turn by its lean and sway at NOMINAL_WIND plus its still sway, times the same compensation. Every
+// joint counts, at the finest part level, which merges none: the joints a coarser level merges lose
+// the motion they would have there. A copy's threads share its joints, which may outnumber its
+// parts.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void exceed_joints(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
+{
+    uint slot, part, parts;
+    if (!part_thread(grid_index(group), lane.x, slot, part, parts))
+        return;
+    SceneRoot* s = root.scene;
+    RunStateGpu* run = run_state(s, s.slot_state[slot].runs);
+    if (run == nullptr || run.exceed_frame != s.frame_index)
+        return;
+    InstanceGpu base = s.instances[slot];
+    ModelGpu* model = s.models + base.model;
     MeshGpu* mesh = s.meshes + model.mesh;
+    Placement pl;
+    if (part >= mesh.motion_joints || !focus_placement(s, s.groups + base.group, base.group_index, 0, pl))
+        return;
+    float strength = influence(length(root.bend[cell_at(pl.translation)].deflection));
+    WakeGpu* wake = wake_over(model, pl);
     float compensation = chain_compensation(mesh);
     float most = 1.0;
-    for (uint joint = 0; joint < mesh.motion_joints; joint++)
+    for (uint joint = part; joint < mesh.motion_joints; joint += parts)
     {
         float3 a = joint_motion(mesh, 0, joint);
         float turn = (a.x + a.y + a.z) * strength * compensation;
@@ -363,24 +410,17 @@ void exceed(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
         if (turn > most * bound)
             most = bound > 0.0 ? turn / bound : LARGEST_FLOAT;
     }
-    run.exceed = most - 1.0;
-    run.exceed_frame = s.frame_index;
+    if (most > 1.0)
+        InterlockedMax(run.exceed, asuint(most - 1.0));
 }
 
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void sway(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
 {
-    uint g = grid_index(group);
-    if (g >= root.groups)
+    uint slot, part, parts;
+    if (!part_thread(grid_index(group), lane.x, slot, part, parts))
         return;
-    uint r = upper_bound(root.groups_end, root.range_count, g);
-    WindRange range = root.ranges[r];
-    uint t = (r > 0 ? g - root.groups_end[r - 1] : g) * 64 + lane.x;
-    if (t >= range.count * range.parts)
-        return;
-    uint slot = range.first + t / range.parts;
-    uint part = t % range.parts;
     SceneRoot* s = root.scene;
     InstanceGpu base = s.instances[slot];
     if (base.flags == 0 || (base.flags & INSTANCE_SKINNED) != 0 || base.pose_group == 0)
@@ -393,7 +433,7 @@ void sway(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
     float2 wind = root.bend[cell_at(pl.translation)].deflection;
     float speed = length(wind);
     float strength = influence(speed);
-    // How far its joints pass their bounds, as `exceed` found and the animation pass reads it.
+    // How far its joints pass their bounds, as `exceed_joints` found and the animation pass reads it.
     RunStateGpu* runs = run_state(s, st.runs);
     float distance;
     float reach = copy_reach(s, root.views, root.view_count, model, pl, run_exceed(s, runs), distance);
@@ -446,9 +486,7 @@ void sway(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
     float lean_on = speed > 0.001 ? strength : 0.0;
 
     float compensation = chain_compensation(mesh);
-    WakeGpu* wake = root.wake;
-    if (wake != nullptr && !near_wake(wake, pl, model.bounds_min, model.bounds_max))
-        wake = nullptr;
+    WakeGpu* wake = wake_over(model, pl);
 
     uint joint = mesh.survivors[level * mesh.motion_joints + mesh.parts[part - mesh.first_animated].joint];
     float3x4 m = float3x4(float4(1, 0, 0, 0), float4(0, 1, 0, 0), float4(0, 0, 1, 0));

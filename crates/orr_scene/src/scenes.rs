@@ -664,6 +664,7 @@ impl<'a> SceneCompute<'a, '_> {
         };
         let [cells, copies, groups] = crate::wind::grids(wind, &root);
         let root = self.put_root(&root)?;
+        self.cmd.begin_pass("wind", false);
         if !self.bent.contains(&wind.bend) {
             self.bent.push(wind.bend);
             let pipeline = self.pipelines.get(self.pipelines.own.bend);
@@ -675,8 +676,13 @@ impl<'a> SceneCompute<'a, '_> {
         self.cmd.dispatch(pipeline, root, copies);
         self.cmd
             .barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+        let pipeline = self.pipelines.get(self.pipelines.own.exceed_joints);
+        self.cmd.dispatch(pipeline, root, groups);
+        self.cmd
+            .barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
         let pipeline = self.pipelines.get(self.pipelines.own.sway);
         self.cmd.dispatch(pipeline, root, groups);
+        self.cmd.end_pass();
         Ok(())
     }
 }

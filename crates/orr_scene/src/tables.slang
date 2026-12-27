@@ -242,8 +242,8 @@ public struct RunStateGpu
     uint part_level;
     /// How far its joints turn past the cook's nominal angle bounds as its sway writer saw it in
     /// frame `exceed_frame`: the largest ratio of a joint's turn to its bound, less 1, at least 0
-    /// (`exceeded_reach`)
-    float exceed;
+    /// (`exceeded_reach`), as f32 bits.
+    uint exceed;
     uint exceed_frame;       ///< SceneRoot.frame_index of the frame that wrote `exceed`
     uint _pad1;              ///< zero
 }
@@ -262,7 +262,7 @@ public struct HeldPoseGpu
 /// range is not swayed or which takes no pose.
 public float run_exceed(SceneRoot* s, RunStateGpu* r)
 {
-    return r != nullptr && r.exceed_frame == s.frame_index ? r.exceed : 0.0;
+    return r != nullptr && r.exceed_frame == s.frame_index ? asfloat(r.exceed) : 0.0;
 }
 
 /// `SceneRoot.run_state_free`: run states handed out from the table's room, then the free stack's
