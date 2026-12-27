@@ -223,7 +223,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "exp" => l.experiment |= int(),
             // Percent, in quarters.
             "seen" => l.experiment |= (int() / 25 + 1).min(3) << 2,
-            "bounce_glass" => l.experiment |= int() << 8,
+            "walks" => l.experiment |= int() << 8,
             "view_roulette" => l.experiment |= int() << 12,
             "bounce_roulette" => l.experiment |= int() << 16,
             "photon_roulette" => l.experiment |= int() << 20,

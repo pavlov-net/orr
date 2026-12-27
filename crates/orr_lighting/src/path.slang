@@ -102,10 +102,11 @@ public static const uint EXP_DIFFUSE_ENDS = 1 << 1;
 // Under sparse paths, where every block of two pixels on a side runs a full path for the light through
 // solid glass, one in 4 of those feeds the world cache and the others end in it as other paths do.
 public static const uint EXP_FEW_FEED = 1 << 7;
-// Four bits each: the most layers of glass a path meets once it has scattered off an opaque
-// surface, and the layers past which a path before it has, one after, and a photon goes on through
-// the next few by chance alone (EXP_GLASS_SURVIVES). 0 for none.
-public static const uint EXP_BOUNCE_GLASS_AT = 8;
+// Four bits each: one in how many jobs of a view's paths look for light through the surfaces of solid
+// glass (`walk_share`), and the layers past which a path before it has scattered off an opaque surface,
+// one after, and a photon goes on through the next few by chance alone (EXP_GLASS_SURVIVES). 0 for
+// none.
+public static const uint EXP_WALKS_AT = 8;
 public static const uint EXP_VIEW_ROULETTE_AT = 12;
 public static const uint EXP_BOUNCE_ROULETTE_AT = 16;
 public static const uint EXP_PHOTON_ROULETTE_AT = 20;
