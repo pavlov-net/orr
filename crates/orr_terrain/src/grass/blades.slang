@@ -261,7 +261,7 @@ public float blade_height_max(Field* f)
 
 public float blade_reach_max(Field* f)
 {
-    return f.height_max * BLADE_LENGTH + 0.5 * (f.width_min + f.width_span) * SUNWARD_WIDEN_MAX * CHORD_WIDTH;
+    return f.height_max * BLADE_LENGTH + 0.5 * (f.width_min + f.width_span) * WIDEN_MAX * CHORD_WIDTH;
 }
 
 // The entry-space box of the blades of `tile`.
@@ -851,15 +851,18 @@ public uint caster_candidate(Field* f, uint tile, uint item, uint lane, out uint
     return (chord * stride + pick) * CELL_COUNT + cell;
 }
 
-// The width's scale of the chord rooted at `root`, whose root tapers as a blade's, standing for
-// `stride` blades: up to WIDEN_MAX, and up to SUNWARD_WIDEN_MAX as the sun lies behind it from the
-// eye, so the shadows it casts keep their share of the light.
-public float chord_width(Field* f, float3 root, uint stride)
+// The width's scale of a chord that stands for `stride` blades, whose root tapers as a blade's.
+public float chord_width(uint stride)
 {
-    float3 sun = float3(f.sun_x, f.sun_y, f.sun_z);
-    float sunward = saturate(dot(safe_normalize(root - field_eye(f)), sun));
-    float s = float(stride);
-    return CHORD_WIDTH / ROOT_WIDTH * lerp(min(s, WIDEN_MAX), min(s, SUNWARD_WIDEN_MAX), sunward);
+    return CHORD_WIDTH / ROOT_WIDTH * min(float(stride), WIDEN_MAX);
+}
+
+// The share of the blades `cast` m away by `cast_distance` that rays meet, by the area of what they trace.
+public float traced_share(Field* f, float cast)
+{
+    if (cast >= f.cast_range)
+        return 0.0;
+    return cast_share(f.cast_fade, f.cast_range, cast) * min(WIDEN_MAX * chord_keep(f, cast), 1.0);
 }
 
 // Whether rays trace blade `b`, whose distance by `cast_distance` is `cast`: all of them to

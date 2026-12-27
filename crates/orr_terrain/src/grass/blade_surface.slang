@@ -11,6 +11,7 @@ import orr_terrain.grass.noise;
 import orr_terrain.grass.palette;
 import orr_terrain.grass.stands;
 import orr_shaders.math;
+import orr_shaders.random;
 import orr_scene.drawn;
 import orr_scene.surface;
 
@@ -62,8 +63,8 @@ public struct BladeGeometry : IDrawn
                 t.vertex_user[j] = tone_word(tone, at.y);
             }
         }
-        // The skin of a blade is drawn from its yaw, which it keeps for as long as it stands.
-        t.cluster_user = tufts ? 0 : asuint(b.yaw);
+        // What a blade or a tuft keeps for as long as it stands: its yaw, whose last bit says which it is.
+        t.cluster_user = asuint(b.yaw) & ~1u | (tufts ? 0u : 1u);
         // How far the drawn triangle may stray from what rays trace of its blade: nothing
         // where an exact cell traces it as drawn, a tuft's height from the chord through its
         // root, and a blade's sag from the chord through its root and tip.
@@ -144,15 +145,14 @@ public struct BladeSurface : ISurface
         depth_offset = 0.0;
         s = solid_blade(i);
         Field* f = (Field*)i.data;
-        float passes = i.cluster_user != 0 ? blade_skin(i, asfloat(i.cluster_user), s) : 1.0;
-        float3 albedo = s.base_color;
-        float worn = wear_stand(s, f, i.object_position, -i.view_direction, albedo);
-        float3 through = passes * light_through(f, albedo);
-        float share = THROUGH_SHARE * (1.0 - worn);
-        if (share > 0.0 && any(through > 0.0))
+        float passes = (i.cluster_user & 1) != 0 ? blade_skin(i, asfloat(i.cluster_user), s) : 1.0;
+        if (wear_stand(s, f, i.object_position, -i.view_direction, pcg_float(i.cluster_user)))
+            return true;
+        float3 through = passes * light_through(f, s.base_color);
+        if (any(through > 0.0))
         {
-            s.own = float4(min(through / THROUGH_SHARE, 1.0), share);
-            s.base_color = min(s.base_color / (1.0 - share), 1.0);
+            s.own = float4(min(through / THROUGH_SHARE, 1.0), THROUGH_SHARE);
+            s.base_color = min(s.base_color / (1.0 - THROUGH_SHARE), 1.0);
         }
         return true;
     }

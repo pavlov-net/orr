@@ -10,14 +10,12 @@ import orr_shaders.abi;
 /// The one-triangle chord that stands for a blade in what rays trace is this much wider at its
 /// root than the blade at its widest, which keeps its area.
 [Host] public static const float CHORD_WIDTH = 1.44;
-/// The most a drawn blade widens for the ones its distance drops; blades thin no further than its
-/// inverse.
+/// The most a drawn blade or a chord widens for the ones it stands for. Drawn blades thin no further than
+/// its inverse; of what more chords stand for, the stand's look takes the place.
 [Host] public static const float WIDEN_MAX = 4.0;
 /// The most a tuft widens. Past it the ground carries what the tufts leave, so their arms stay
 /// about as fine as the blades before them.
 public static const float TUFT_WIDEN_MAX = 2.5;
-/// The most a chord facing the sun widens for the blades it stands for.
-[Host] public static const float SUNWARD_WIDEN_MAX = 16.0;
 /// A tuft's area over that of a blade of the same width and height.
 [Host] public static const float TUFT_BLADE_AREA = 5.8;
 

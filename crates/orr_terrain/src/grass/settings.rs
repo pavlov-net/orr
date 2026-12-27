@@ -1,8 +1,6 @@
 //! What a field draws and traces, and the sizes that follow from it.
 
-use crate::shaders::grass::bands::{
-    CAST_NEAR, CHORD_WIDTH, SUNWARD_WIDEN_MAX, TUFT_BLADE_AREA, WIDEN_MAX,
-};
+use crate::shaders::grass::bands::{CAST_NEAR, CHORD_WIDTH, TUFT_BLADE_AREA, WIDEN_MAX};
 use crate::shaders::grass::blades::{
     BLADE_LENGTH, CASTER_SLICE_CHORD, CASTER_SLICE_EXACT, CELL_COUNT, CELLS, CHORD_BLOCK,
     CHORD_THINNING, CHORD_THINNING_AGAIN, FULL_STEPS, SLICE, TUFT_REACH,
@@ -47,7 +45,9 @@ pub struct GrassSettings {
     /// cover grows, whatever the draw's bands keep.
     pub cast_range: f32,
     /// The chords that stand for the other drawn blades in that range, at most: one for as
-    /// many of a cell's blades as keeps their number under it.
+    /// many of a cell's blades as keeps their number under it. A chord widens for the blades it
+    /// stands for only so far; what more they would shade comes from the look of the stand
+    /// about them, so fewer chords leave less of the grass's own shadows.
     pub chords: u32,
     /// Both ranges count a blade outside the view farther than it is, so most of what is
     /// traced lies where the camera looks: the half angle of the cone around the view's
@@ -318,7 +318,7 @@ impl GrassSettings {
     /// How far a tile's box reaches past its square, at most (`blade_reach_max`): a blade's
     /// arc and the widest chord.
     pub(crate) fn reach(&self) -> f32 {
-        self.height_bound() * BLADE_LENGTH + 0.5 * self.width[1] * SUNWARD_WIDEN_MAX * CHORD_WIDTH
+        self.height_bound() * BLADE_LENGTH + 0.5 * self.width[1] * WIDEN_MAX * CHORD_WIDTH
     }
 
     /// How far from the cells a tuft belongs to a blade of it may root (`Field.tuft_stray`).

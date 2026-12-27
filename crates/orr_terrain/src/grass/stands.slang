@@ -10,6 +10,7 @@ import orr_shaders.math;
 import orr_terrain.grass.bands;
 __exported import orr_terrain.grass.blades;
 import orr_terrain.grass.inputs;
+import orr_terrain.grass.noise;
 import orr_terrain.grass.palette;
 import orr_terrain_site.site;
 
@@ -40,6 +41,8 @@ static const float LEAST_COS = 0.02;
 static const float VIEW_MARGIN = 0.1;
 // The albedo of the ground under a blade, which its shading can't read: a common soil's.
 static const float SOIL = 0.2;
+// The spots per m of ground that show blades where others show what lies between them.
+static const float SPOTS = 12.0;
 
 // A stand of blades about a point.
 public struct Stand
@@ -213,9 +216,10 @@ float light_on(Field* f, Look o, float3 normal)
     return f.sun_over_sky * max(dot(normal, o.l), 0.0) + 0.5 + 0.5 * dot(normal, o.n);
 }
 
-// Gives `s` the look `o` has of its blades, by the share `weight`: a matte surface whose normal
-// splits the light between the sun and the sky as the blades do, and whose color carries their sum.
-void wear(inout PlainSurface s, Field* f, Look o, float weight)
+// Gives `s` the look `o` has of its blades: a matte surface whose normal splits the light between the
+// sun and the sky as the blades do, and whose color carries their sum. Nothing wears a part of it:
+// between the normal a surface has and this one, its gloss would mirror a sun that neither does.
+void wear(inout PlainSurface s, Field* f, Look o)
 {
     float c = dot(o.n, o.l);
     float3 normal = o.n;
@@ -234,41 +238,34 @@ void wear(inout PlainSurface s, Field* f, Look o, float weight)
         }
         normal = normal_lit(o.n, o.v, o.l, t);
     }
-    float3 color = min((f.sun_over_sky * o.sun.blades + o.sky.blades) / light_on(f, o, normal), 1.0);
-    s.base_color = lerp(s.base_color, color, weight);
-    s.normal = safe_normalize(lerp(s.normal, normal, weight));
-    s.specular_weight *= 1.0 - weight;
-    s.diffuse_roughness *= 1.0 - weight;
-    s.metalness *= 1.0 - weight;
+    s.base_color = min((f.sun_over_sky * o.sun.blades + o.sky.blades) / light_on(f, o, normal), 1.0);
+    s.normal = normal;
+    s.specular_weight = 0.0;
+    s.diffuse_roughness = 0.0;
+    s.metalness = 0.0;
 }
 
-// The share of the blades about `at` that rays trace, which shade each other and the ground on their own.
-float traced_share(Field* f, float3 at)
+// Gives `s`, a drawn blade at `at` of the uniform number `chance`, the look of a stand of its kind if it
+// is one of the share of blades there that rays don't trace, and returns whether it is.
+public bool wear_stand(inout PlainSurface s, Field* f, float3 at, float3 v, float chance)
 {
-    return f.cast_range > 0.0 ? cast_share(f.cast_fade, f.cast_range, cast_distance(f, at.xz)) : 0.0;
-}
-
-// Gives `s`, a drawn blade at `at` that reflects `albedo`, the look of a stand of its kind, the more
-// the fewer blades rays trace there to shade it, and returns how much of it.
-public float wear_stand(inout PlainSurface s, Field* f, float3 at, float3 v, float3 albedo)
-{
-    float weight = 1.0 - traced_share(f, at);
-    if (weight <= 0.0)
-        return 0.0;
+    float untraced = 1.0 - traced_share(f, cast_distance(f, at.xz));
+    if (chance >= untraced)
+        return false;
     float3 n = Site.normal(f.site, at.xz);
     Stand stand = stand_at(f, at, n);
-    stand.depth *= weight;
-    stand.reflects = albedo;
-    stand.through = light_through(f, albedo);
-    wear(s, f, look_of(f, stand, float3(SOIL), n, v), weight);
+    stand.depth *= untraced;
+    stand.reflects = s.base_color;
+    stand.through = light_through(f, s.base_color);
+    wear(s, f, look_of(f, stand, float3(SOIL), n, v));
     // A stand is lit from any side, whichever way this blade's face turns.
-    s.geometric_normal = safe_normalize(lerp(s.geometric_normal, s.normal, weight), s.normal);
-    return weight;
+    s.geometric_normal = s.normal;
+    return true;
 }
 
 /// Gives `s`, the application's ground at the hit `i`, the look of the grass of field `f` that stands
-/// there and that nothing shows: of the blades the field leaves undrawn, as much as they would hide from
-/// where the ray comes, and between them the shade of those that rays don't meet. Near the eye, where
+/// there and that nothing shows: of the blades the field leaves undrawn, in as many spots as they would
+/// hide from where the ray comes, and between those the shade of the ones rays don't meet. Near the eye, where
 /// the field draws and traces every blade, and where `f` is null, `s` stays as it is.
 public void cover_with_grass(Field* f, SurfaceInput i, inout PlainSurface s)
 {
@@ -276,7 +273,7 @@ public void cover_with_grass(Field* f, SurfaceInput i, inout PlainSurface s)
         return;
     GroupGpu* g = i.scene.groups + f.group;
     float3 at = view_relative(i.cell, i.offset, g.anchor_cell, g.anchor_offset, uint(i.scene.origin_cell.w));
-    float traced = traced_share(f, at);
+    float traced = traced_share(f, cast_distance(f, at.xz));
     // Only the camera sees what the view's opaque hook draws.
     bool sees = i.context.kind == HIT_PRIMARY && i.view != nullptr && i.view.drawn != 0;
     float drawn = sees ? band_drawn_share(field_bands(f), distance(field_eye(f), at)) : traced;
@@ -288,9 +285,16 @@ public void cover_with_grass(Field* f, SurfaceInput i, inout PlainSurface s)
     if (stand.depth <= 0.0)
         return;
     float3 v = -i.view_direction;
-    float hides = 1.0 - exp(-stand.depth * (1.0 - drawn) / max(dot(n, v), LEAST_COS));
+    float cos_v = max(dot(n, v), LEAST_COS);
+    float hides = 1.0 - exp(-stand.depth * (1.0 - drawn) / cos_v);
     stand.depth *= 1.0 - traced;
     Look o = look_of(f, stand, s.base_color, n, v);
+    if (uniform_noise(field_world(f, at.xz) * SPOTS) < hides)
+    {
+        wear(s, f, o);
+        return;
+    }
     s.base_color = (f.sun_over_sky * o.sun.ground + o.sky.ground) / light_on(f, o, n);
-    wear(s, f, o, hides);
+    // What the ground mirrors comes in as low as the ray goes out, through as many blades.
+    s.specular_weight *= exp(-stand.depth / cos_v);
 }

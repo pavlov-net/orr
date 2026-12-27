@@ -49,7 +49,7 @@ void main(uint3 group: SV_GroupID, uint lane: SV_GroupThreadID)
         b = field_blade(f, tile, blade);
         float d = cast_distance(f, b.root.xz);
         if (blade_traced(f, b, d) && blade_stands(f, tile, b, blade, 1.0))
-            cast = exact ? 1.0 : chord_width(f, b.root, stride);
+            cast = exact ? 1.0 : chord_width(stride);
         if (cast > 0.0)
             InterlockedOr(alive[lane >> 5], 1u << (lane & 31));
     }
