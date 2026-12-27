@@ -111,6 +111,24 @@ bool sparse_feed_set(uint4* feed)
     return (load_coherent(feed + 1).w & SPARSE_FEED_SET) != 0;
 }
 
+// Under sparse paths, keeps `answer`, the light a table or network gave the path in `slot` at its
+// `opaque`th opaque vertex, out of what it feeds the cells of its vertices so far: fed on each
+// other's light, the two would grow any error of theirs by all the bounces of a closed space.
+// `traced`: the path goes on for the light itself; else they get nothing.
+void feed_apart(PathRoot r, uint slot, uint opaque, float3 answer, bool traced)
+{
+    if (!sparse_paths(r) || !from_view(r) || replays_paths(r) || companion_launch(r))
+        return;
+    bool full = full_launch(r);
+    for (uint i = 1; i <= (full ? min(opaque, SPARSE_FEEDS) : 1); i++)
+    {
+        uint4* feed = sparse_feed_words(r, slot, i, full) + 1;
+        uint4 w = load_coherent(feed);
+        if ((w.w & SPARSE_FEED_SET) != 0)
+            store_coherent(feed, uint4(asuint(asfloat(w.xyz) + answer), traced ? w.w : w.w & ~SPARSE_FEED_SET));
+    }
+}
+
 // Whether the view path in `slot`, whose flags are `flags`, may end in the cache's cell
 // `key` at its `opaque`th opaque vertex under sparse paths, as `last` says at the last its root lets
 // it take. A block's full path goes on past its first bounce, as ORCA's sparse paths do, and like an
@@ -1363,7 +1381,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     }
     // Whether the table's light takes the place of the world cache's.
     bool tabled = false;
-    if (path_trial(r, EXP_TABLE_ENDS) && alive && opaque <= r.max_bounces + 1 && !LAYER && !first && was_diffuse && from_view(r) && !path_reference(r) && neural_bounces(r.cache))
+    if (path_trial(r, EXP_TABLE_ENDS) && !(sparse_paths(r) && full_launch(r)) && alive && opaque <= r.max_bounces + 1 && !LAYER && !first && was_diffuse && from_view(r) && !path_reference(r) && neural_bounces(r.cache))
     {
         uint4 h = pcg4d(uint4(pixel, r.frame, 0x656e6473u + opaque));
         float4 u = float4(unit_float(h.x), unit_float(h.y), unit_float(h.z), unit_float(h.w));
@@ -1823,14 +1841,19 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         if (glosses)
         {
             goes = pcg_float(asuint(u_roulette)) < r.cache.neural.gloss_share;
+            float3 light = float3(0.0);
             if (!goes)
             {
                 float4 gathered = asfloat(load_coherent(at + 3));
-                gathered.xyz += throughput * neural_gloss_light(r.cache, r.scene, g.position, g.normal, -dir, g.bsdf.specular_roughness, draws);
+                light = throughput * neural_gloss_light(r.cache, r.scene, g.position, g.normal, -dir, g.bsdf.specular_roughness, draws);
+                gathered.xyz += light;
                 store_coherent(at + 3, asuint(gathered));
             }
+            bool answered = !goes;
             if (sees_all && neural_gloss_start(r.cache, r.scene, pixel, r.frame, g.position, g.normal, -dir, g.bsdf.specular_roughness, throughput, !goes, teaches))
                 goes = true;
+            if (answered)
+                feed_apart(r, slot, opaque, light, goes);
         }
         // The first ordinary surface a view sees through glass or in a mirror or metal, whose
         // bounce the network answers for by a share of its own.
@@ -1839,19 +1862,23 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         bool second = path_trial(r, EXP_TABLE_ENDS) && !apart && (pcg3d(uint3(pixel, r.frame)).z & 3) == 0;
         if (second && first && goes && !asks)
             learns = false;
-        if (!first && was_diffuse && !LAYER && from_view(r) && path_trial(r, EXP_TABLE_ENDS))
+        if (!first && was_diffuse && !LAYER && from_view(r) && path_trial(r, EXP_TABLE_ENDS) && !(sparse_paths(r) && full_launch(r)))
         {
             asks = tabled && ((s.lobe & LOBE_DIFFUSE) != 0 || cache_takes(b));
             goes = !asks;
+            float3 light = float3(0.0);
             if (asks)
             {
                 float4 gathered = asfloat(load_coherent(at + 3));
-                gathered.xyz += throughput * neural_incoming(r.cache, r.scene, g.position, lit_normal, draws);
+                light = throughput * neural_incoming(r.cache, r.scene, g.position, lit_normal, draws);
+                gathered.xyz += light;
                 store_coherent(at + 3, asuint(gathered));
             }
             if (opaque == 2 && second && (s.lobe & LOBE_DIFFUSE) != 0 && !walking && sees_all && !neural_bounce_waits(r.cache, pixel)
                 && neural_bounce_start(r.cache, r.scene, pixel, r.frame, g.position, lit_normal, s.wi, throughput, guided, asks, true, false))
                 goes = true;
+            if (asks)
+                feed_apart(r, slot, opaque, light, goes);
             learns = false;
             asks = false;
         }
@@ -1882,13 +1909,16 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         if (asks && !late)
         {
             float4 gathered = asfloat(load_coherent(at + 3));
-            gathered.xyz += throughput * (neural_packed(r.cache) ? answer : neural_incoming(r.cache, r.scene, g.position, lit_normal, draws));
+            answer = throughput * (neural_packed(r.cache) ? answer : neural_incoming(r.cache, r.scene, g.position, lit_normal, draws));
+            gathered.xyz += answer;
             store_coherent(at + 3, asuint(gathered));
         }
         // A path the network answers for goes on where it is the block's to train on, its light
         // for training alone.
         if (learns && sees_all && neural_bounce_start(r.cache, r.scene, pixel, r.frame, g.position, lit_normal, s.wi, throughput, guided, asks, teaches, !apart && sparse_paths(r) && full_launch(r)))
             goes = true;
+        if (asks && !late)
+            feed_apart(r, slot, opaque, answer, goes);
         if (opaque > (r.roulette_depth & 0xffff) && !LAYER && !late)
         {
             float survive = saturate(max_component(throughput));
