@@ -370,12 +370,27 @@ void change(uint3 id: SV_DispatchThreadID)
             c.table[b].xyz *= c.step;
     }
     for (uint r = id.x; r < TABLE_REGIONS; r += root.entries)
-        c.regions[r].late *= float4(c.step, c.step, c.step * c.step, 1.0);
+    {
+        float4 by = float4(c.step, c.step, c.step * c.step, 1.0);
+        c.regions[r].late *= by;
+        c.regions[r].fast *= by;
+    }
 }
 
 // The most that a region multiplies the table's light by. What has risen further adds the same light
 // everywhere instead, as a place that was dark says little of its new light.
 static const float REGION_RISE = 4.0;
+
+// Frames until a bounce counts half in `TableRegion.fast`.
+static const float REGION_FAST = 1.5;
+
+// How sure it is that bounces of sums `n` brought other light than `ratio` times what the table held.
+float region_sure(float4 n, float ratio)
+{
+    float apart = n.x - ratio * n.y;
+    float chance = root.cache.drift * root.cache.drift * n.z;
+    return root.cache.drift > 0.0 && n.w > 16.0 ? saturate(apart * apart / max(chance, 1e-30) - 1.0) : 0.0;
+}
 
 // Finds where the bounces of late bring other light than the table holds for them.
 [shader("compute")]
@@ -385,13 +400,17 @@ void regions(uint3 id: SV_DispatchThreadID)
     TableRegion* at = root.cache.regions + id.x;
     TableRegion r = *at;
     r.late = r.late * exp2(-1.0 / root.cache.drift_frames) + r.now;
+    r.fast = r.fast * exp2(-1.0 / REGION_FAST) + r.now;
     r.now = float4(0.0);
-    float apart = r.late.x - r.late.y;
-    float chance = root.cache.drift * root.cache.drift * r.late.z;
-    float sure = root.cache.drift > 0.0 && r.late.w > 16.0 ? saturate(apart * apart / max(chance, 1e-30) - 1.0) : 0.0;
-    r.ratio = 1.0 + sure * (min(r.late.x / max(r.late.y, 1e-9), REGION_RISE) - 1.0);
-    r.more = sure * max(r.late.x - REGION_RISE * r.late.y, 0.0) / max(r.late.w, 1.0);
-    r.fades = sure > 0.5 ? 1 : 0;
+    float slow = region_sure(r.late, 1.0);
+    float ratio = lerp(1.0, r.late.x / max(r.late.y, 1e-9), slow);
+    // The last few frames alone, where they say that this is old as well.
+    float quick = region_sure(r.fast, ratio);
+    ratio = lerp(ratio, r.fast.x / max(r.fast.y, 1e-9), quick);
+    float4 n = quick > 0.5 ? r.fast : r.late;
+    r.ratio = min(ratio, REGION_RISE);
+    r.more = max(ratio - REGION_RISE, 0.0) * n.y / max(n.w, 1.0);
+    r.fades = max(slow, quick) > 0.5 ? 1 : 0;
     *at = r;
 }
 

@@ -146,7 +146,10 @@ public struct TableRegion
     // This frame's bounces: the sums of their light, of what the table held for them and of the square
     // of the difference, and how many.
     float4 now;
-    float4 late;                 // the same of the frames before, each counting less than the next
+    // The same of the frames before, each counting less than the next: over `drift_frames`, and over
+    // REGION_FAST.
+    float4 late;
+    float4 fast;
     float ratio;                 // what the table's light is multiplied by to be today's
     float more;                  // the light to add to that
     uint fades;                  // whether what its voxels hold is of the past
