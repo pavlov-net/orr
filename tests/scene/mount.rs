@@ -1721,9 +1721,9 @@ fn copies_at_one_position_past_a_partition_take_one_partition_a_run() {
         assert_eq!(rt.dropped, 0);
         assert_eq!(rt.partitions, 3, "a partition per run");
         let instances: Vec<orr_scene::InstanceGpu> = gpu.values(root.instances, root.part_base);
-        let placed = instances.iter().filter(|i| i.model != 0).count();
+        let placed = instances.iter().filter(|i| i.group != 0).count();
         if placed == COPIES as usize && written >= COPIES && rt.deferred == 0 {
-            for (slot, i) in (0..).zip(&instances).filter(|(_, i)| i.model != 0) {
+            for (slot, i) in (0..).zip(&instances).filter(|(_, i)| i.group != 0) {
                 let raster = i.flags & InstanceFlags::RASTER.0 != 0;
                 assert_eq!(raster, slot != own, "copy {slot} has flags {}", i.flags);
             }
