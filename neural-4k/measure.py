@@ -1,0 +1,155 @@
+"""Measures a list of settings in one scene at one output size, in one process, with the recorder.
+
+measure.py --bin DIR --out DIR --refs DIR --lock FILE --scene NAME --extent WxH --group NAME [--only a,b] [--dry]
+
+Takes the lock (exclusive create) for the run, stops the program if it takes too long or fills the
+card, and prints a table. results.jsonl gets a line as each setting is scored.
+"""
+
+import argparse, json, os, subprocess, sys, time
+
+p = argparse.ArgumentParser()
+for a in ("bin", "out", "refs", "lock", "scene", "extent", "group"):
+    p.add_argument("--" + a, required=a not in ("lock",))
+p.add_argument("--only", default="")
+p.add_argument("--minutes", type=float, default=25)
+p.add_argument("--max-gib", type=float, default=27)
+p.add_argument("--extra", default="", help="keys added to every setting")
+p.add_argument("--ref-frames", type=int, default=0)
+p.add_argument("--scored", type=int, default=2, help="settings scored at once, about 6 GB each at 4K")
+p.add_argument("--dry", action="store_true")
+a = p.parse_args()
+
+# scene: program, arguments, environment, frames of its reference
+SCENES = {
+    "lakeside": ("bench", ["--script", "lakeside", "--script-frames", "100000000", "--ev100", "9"], {"ORR_REC_TIME": "2"}, 1024),
+    "walk": ("bench", ["--script", "walk", "--script-frames", "100000000", "--ev100", "9"], {"ORR_REC_TIME": "50"}, 1024),
+    "glass": ("dielectrics", [], {}, 1024),
+    "cornell": ("cornell-box", [], {}, 1024),
+    "sponza": ("sponza", [], {}, 2048),
+}
+S = {
+    "main": "",
+    "photons": "photons=25",
+    "sparse": "sparse=1,photons=25,exp=128",
+    "search": "photons=25,nrc=2097152",
+    "depth8": "depth=8",
+    "bright": "regain=1",
+    "ALL": "sparse=1,photons=25,exp=128,nrc=2097152,depth=8,regain=1",
+    # ALL with the table of bounced light, half of the bounces traced.
+    "table": "sparse=1,photons=25,exp=128,nrc=2097600,nrc_base=-7,nrc_drift=0,go=50,seen=50,depth=8,regain=1",
+    # The table and the network that answers where the world cache hasn't settled.
+    "net": "sparse=1,photons=25,exp=128,nrc=2099651,nrc_base=-7,nrc_drift=0,go=50,seen=50,depth=8,regain=1",
+    # A quarter of the pixels traced: fixed weights, then weights a network learns in the frame.
+    "fill": "sparse=1,photons=25,exp=128,nrc=2097152,depth=8,pixels=0.25,fill=4181",
+    "fillnet": "sparse=1,photons=25,exp=128,nrc=2097152,depth=8,pixels=0.25,fill=213",
+    # A quarter of the pixels traced and the denoiser left to fill them.
+    "quarter": "sparse=1,photons=25,exp=128,nrc=2097152,depth=8,pixels=0.25,fill=16,regain=1",
+}
+MOVE = "yaw=20,slide=5,frames=16"
+MODES = {"native": "dlaa", "qual": "quality", "bal": "balanced", "perf": "performance", "ultra": "ultra"}
+
+
+def rows(mode, names, still=True, moving=True, stages=False):
+    out = []
+    for motion, on in (("still", still), ("moving", moving)):
+        for n in names.split() if on else []:
+            again = n.endswith("2")
+            keys = [f"rr={MODES[mode]}", S[n.removesuffix("2") if again else n]]
+            keys += [MOVE] if motion == "moving" else []
+            keys += ["stages=1"] if stages else []
+            out.append((f"{mode}-{n}-{motion}", ",".join(k for k in keys if k)))
+    return out
+
+
+GROUPS = {
+    # Memory and time alone, at the size that takes most: run first.
+    "probe": rows("native", "main ALL table", moving=False),
+    "perf": rows("perf", "main photons sparse search depth8 bright ALL table net fill fillnet quarter main2 ALL2"),
+    "qual": rows("qual", "main sparse ALL table fill main2 ALL2"),
+    "native": rows("native", "main sparse ALL table fill"),
+    "ultra": rows("ultra", "main ALL table fill"),
+    "bal": rows("bal", "main ALL table fill", still=False),
+    "mac": rows("perf", "main ALL table fill main2", still=False) + rows("perf", "main ALL", moving=False),
+    # The size of the earlier runs.
+    "control": rows("qual", "main sparse ALL table fill main2 ALL2"),
+}
+
+program, args, env, frames = SCENES[a.scene]
+chosen = GROUPS[a.group]
+if a.only:
+    chosen = [r for r in chosen if any(o in r[0] for o in a.only.split(","))]
+extra = f",{a.extra}" if a.extra else ""
+variants = "|".join([f"ref:frames={a.ref_frames or frames}"] + [f"{n}:{k}{extra}" for n, k in chosen])
+out = os.path.abspath(os.path.join(a.out, f"{a.scene}-{a.extent}-{a.group}"))
+refs = os.path.abspath(a.refs)
+exe = os.path.join(a.bin, program + (".exe" if os.name == "nt" else ""))
+# Headless programs end after 120 frames otherwise.
+command = [exe, "--headless", *args] + ([] if program == "bench" else ["--frames", "100000000"])
+if program in ("bench", "sponza"):
+    command += ["--extent", a.extent]
+env = {
+    **env,
+    "ORR_REC": out,
+    "ORR_REC_EXTENT": a.extent,
+    "ORR_REC_REF": os.path.join(refs, f"{a.scene}-{a.extent}.bin"),
+    "ORR_REC_WARM": "96",
+    "ORR_REC_FRAMES": "24",
+    "ORR_REC_SCORED": str(a.scored),
+    "ORR_REC_VARIANTS": variants,
+}
+if a.dry:
+    print(env, command)
+    sys.exit()
+os.makedirs(out, exist_ok=True)
+os.makedirs(refs, exist_ok=True)
+
+
+def used():
+    """Memory of the whole card, GiB, and how busy it is."""
+    try:
+        q = ["nvidia-smi", "--query-gpu=memory.used,utilization.gpu", "--format=csv,noheader,nounits"]
+        mib, busy = subprocess.run(q, capture_output=True, text=True, timeout=10).stdout.split(",")
+        return float(mib) / 1024, float(busy)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return 0.0, 0.0
+
+
+if a.lock:
+    while True:
+        try:
+            os.close(os.open(a.lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            break
+        except FileExistsError:
+            time.sleep(5)
+begun, most, why = time.time(), 0.0, ""
+try:
+    before = used()
+    with open(os.path.join(out, "log.txt"), "w") as log:
+        run = subprocess.Popen(command, env={**os.environ, **env}, stdout=log, stderr=subprocess.STDOUT)
+        while run.poll() is None:
+            time.sleep(1)
+            most = max(most, used()[0])
+            if most > a.max_gib:
+                why = f"stopped: {most:.1f} GiB of the card in use"
+            elif time.time() - begun > 60 * a.minutes:
+                why = "stopped: out of time"
+            if why:
+                run.kill()
+                run.wait()
+finally:
+    if a.lock:
+        os.remove(a.lock)
+print(f"{a.scene} {a.extent} {a.group}: {time.time() - begun:.0f} s, exit {run.returncode}, card at {before[0]:.1f} GiB "
+      f"and {before[1]:.0f}% before, {most:.1f} GiB at most. {why}")
+if run.returncode != 0:
+    with open(os.path.join(out, "log.txt"), errors="replace") as log:
+        print("".join(log.readlines()[-15:]))
+path = os.path.join(out, "results.jsonl")
+if os.path.exists(path):
+    print("variant | frame ms | sum of passes | bias % | tile bias % | tiles>5% % | noise | FLIP frame | FLIP mean | live MiB")
+    for line in open(path):
+        r = json.loads(line)
+        if "bias" in r:
+            print(f"{r['variant']} | {r['frame_ms']:.2f} | {r['gpu_ms']:.2f} | {100 * r['bias']:.1f} | {100 * r['tile_bias_mean']:.1f} | "
+                  f"{100 * r['tiles_over_5pct']:.0f} | {r['noise']:.4f} | {r['flip_frame']:.4f} | {r['flip_mean']:.4f} | {r['live_mib']:.0f}")

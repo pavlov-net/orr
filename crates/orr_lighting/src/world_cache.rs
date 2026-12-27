@@ -67,7 +67,8 @@ pub(crate) struct WorldCache {
     neural: Option<NeuralCache>,
     device: Device,
     asks: u64,
-    old: Vec<NeuralCache>,
+    /// Caches replaced at a frame, which lists recorded about then still read.
+    old: Vec<(u64, NeuralCache)>,
 }
 
 /// The cache's light premultiplied by albedo, where a view's sparse paths asked for it.
@@ -190,9 +191,10 @@ impl WorldCache {
         let capacity = 1u64 << s.capacity_log2;
         let clear = std::mem::take(&mut self.clear);
         let mut neural_clear = clear;
+        self.old.retain(|(replaced, _)| replaced + 8 > frame);
         if clear || self.asks != neural_cache::asks() {
             self.asks = neural_cache::asks();
-            self.old.extend(self.neural.take());
+            self.old.extend(self.neural.take().map(|n| (frame, n)));
             self.neural = NeuralCache::from_env(&self.device, list).expect("neural cache");
             neural_clear = true;
         }
