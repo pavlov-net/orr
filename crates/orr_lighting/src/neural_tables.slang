@@ -200,5 +200,5 @@ public struct NeuralCacheGpu
     uint frame;
     uint hides;                  // whether one in 16 of the paths it answers for goes on to train on
     float step;                  // what the light of a bounce is multiplied by, to try the lights changing
-    uint _pad0;
+    float known;                 // bounces the largest voxel must hold for the table to answer
 }

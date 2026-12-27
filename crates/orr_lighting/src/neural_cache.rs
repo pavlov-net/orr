@@ -85,6 +85,8 @@ struct Settings {
     near: f32,
     /// Bounces' worth of the next larger voxel's mean in a voxel's blend (NEURAL_TABLE_BLEND).
     need: f32,
+    /// Bounces the largest voxel must hold for the table to answer there.
+    known: f32,
     /// Draws a diffuse ray is taken from by the network (NEURAL_GUIDE).
     guide: u32,
     /// Train on frames of this index and below alone.
@@ -197,6 +199,7 @@ impl NeuralCache {
             wide: var("ORR_NRC_WIDE", 3),
             near: var("ORR_NRC_NEAR", 4.0),
             need: var("ORR_NRC_NEED", 64.0),
+            known: var("ORR_NRC_KNOWN", 256.0),
             report: var("ORR_NRC_REPORT", 0) != 0,
             until: var("ORR_NRC_UNTIL", u64::MAX),
         };
@@ -302,7 +305,7 @@ impl NeuralCache {
                 frame: frame as u32,
                 hides: s.hides,
                 step: STEP_TRIAL.load(Ordering::Relaxed) as f32 / 100.0,
-                _pad0: 0,
+                known: s.known,
             },
         );
         let state = self.learner.state();
