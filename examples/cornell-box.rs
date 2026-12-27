@@ -16,7 +16,7 @@
 //! `jitter`. Headless runs render 960 x 540, for 120 frames without `--frames`, and write the last
 //! frame as a PNG; a windowed run needs `--frames` to write one.
 
-use std::path::{Path, PathBuf};
+use std::path::{Path as File, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -40,6 +40,7 @@ use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_cook::{
     ArchiveSpec, AssetSpec, GltfSettings, Manifest, MeshSettings, Source, TextureSettings, Usage,
 };
+use orr_examples::changes::{Movers, Path};
 use orr_examples::fetch::download_all;
 use orr_examples::overlay::Overlay;
 use orr_examples::perf::Perf;
@@ -97,7 +98,7 @@ fn main() {
 }
 
 /// The first file in `dir` with extension `ext`.
-fn asset(dir: &Path, ext: &str) -> PathBuf {
+fn asset(dir: &File, ext: &str) -> PathBuf {
     std::fs::read_dir(dir)
         .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
         .map(|e| e.expect("directory entry").path())
@@ -182,7 +183,7 @@ fn number<T: std::str::FromStr<Err: std::fmt::Display>>(
 fn run(options: &Options) -> Option<Capture> {
     let (gltf, studio) = match options.value("--assets") {
         Some(dir) => {
-            let dir = Path::new(dir);
+            let dir = File::new(dir);
             (asset(dir, "gltf"), asset(dir, "exr"))
         }
         None => {
@@ -215,6 +216,13 @@ fn run(options: &Options) -> Option<Capture> {
         enable_reconstruction(&mut renderer);
     }
     let _workers = Workers::machine(renderer.loading());
+    // Across the floor beside the glass block, under the pendant.
+    let ball = Path {
+        from: Vec3::new(0.3, 0.08, 0.0),
+        velocity: Vec3::new(-0.2, 0.0, 0.25),
+        size: 0.08,
+    };
+    let mut movers = Movers::load(&mut renderer, [None, None, Some(ball), None], 0.0);
     let (mount, mut frame) = mount_at(
         &mut renderer,
         PackSource::Memory(cook(gltf, studio)),
@@ -243,7 +251,7 @@ fn run(options: &Options) -> Option<Capture> {
     let scene = renderer
         .create_scene(
             &SceneDesc {
-                global_instances: 1,
+                global_instances: 8,
                 ..SceneDesc::default()
             },
             &SceneLightingSettings {
@@ -318,7 +326,7 @@ fn run(options: &Options) -> Option<Capture> {
     f.end().expect("end frame");
 
     let headless_target = options.headless.then(|| {
-        let [w, h] = HEADLESS_EXTENT;
+        let [w, h] = options.extent(HEADLESS_EXTENT);
         gpu.create_texture(
             &TextureDesc::d2(
                 Format::Rgba8Unorm,
@@ -414,7 +422,7 @@ fn run(options: &Options) -> Option<Capture> {
         let id = f.id();
         let telemetry = f.exposure_telemetry(history);
         let (extent, target) = match (&headless_target, f.display()) {
-            (Some(t), _) => (HEADLESS_EXTENT, ViewTarget::Texture(t)),
+            (Some(t), _) => (options.extent(HEADLESS_EXTENT), ViewTarget::Texture(t)),
             (None, Some((resolved, extent))) => {
                 let averaged = average.frames();
                 let text = perf.readout(
@@ -453,6 +461,7 @@ fn run(options: &Options) -> Option<Capture> {
         let output = ViewOutput::default();
         f.prepare_view(&view, &lighting, &output)
             .expect("prepare view");
+        movers.update(&mut f.scene(scene).expect("scene writer"));
         f.update_scenes(&mut |_| {}).expect("update scenes");
         let mut average = average
             .hook(f.id(), extent, false)
