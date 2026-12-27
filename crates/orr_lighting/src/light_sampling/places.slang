@@ -185,15 +185,13 @@ LightSample place_sample(LightSetGpu* set, float choice, float share, float tota
     else if (light_tiles(set))
     {
         s = set.tiles[mulhi(pick, TILE_COUNT * TILE_SIZE)];
-        for (uint k = 0; k < PLACE_LIGHTS; k++)
-        {
-            if (held_ids[k] == s.light + 1)
-                held = k;
-        }
     }
     if (s.pdf != 0.0)
     {
-        float own = held < PLACE_LIGHTS ? held_weights[held] / total : 0.0;
+        // A light that left a slot open before its own may hold two.
+        float own = 0.0;
+        for (uint k = 0; k < PLACE_LIGHTS; k++)
+            own += held_ids[k] == s.light + 1 ? held_weights[k] / total : 0.0;
         s.bits |= ratio_bits(share * own / global_selection(set, s.light) + 1.0 - share);
     }
     return s;
