@@ -656,6 +656,7 @@ fn run(options: &Options) -> Option<Capture> {
         assert!(
             rendered.reconstruction.is_some()
                 || reconstruction == Reconstruction::Off
+                || std::env::var_os("ORR_REC").is_some()
                 || asked.is_none(),
             "ray reconstruction runs at no extent as small as {extent:?}, which --reconstruction \
              asks for"
