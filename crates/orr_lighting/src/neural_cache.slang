@@ -513,9 +513,10 @@ void table_put(NeuralCacheGpu* c, uint at, float3 light, uint level)
     atomic_add_f32(cell + 3, more.w);
 }
 
-public bool neural_shadows(WorldCacheGpu* cache)
+// Whether a view's paths, or the world cache's `update` paths, spare shadow rays by it.
+public bool neural_shadows(WorldCacheGpu* cache, bool update)
 {
-    return cache != nullptr && cache.neural != nullptr && (cache.neural.mode & NEURAL_SHADOWS) != 0;
+    return cache != nullptr && cache.neural != nullptr && (cache.neural.mode & (update ? NEURAL_SHADOWS_UPDATES : NEURAL_SHADOWS)) != 0;
 }
 
 // The word that counts the shadow rays from about `p` toward `light`.
