@@ -177,6 +177,8 @@ struct Field {
     /// Where `group` is anchored from the next frame on, and where it is now.
     anchor: DVec3,
     anchored: DVec3,
+    /// The producers set so far.
+    producers: Vec<ProducerId>,
 }
 
 /// Dispatches `blades.slang` for each of `emits` at the scene compute point.
@@ -256,6 +258,7 @@ impl Field {
             traced: false,
             anchor: DVec3::ZERO,
             anchored: DVec3::ZERO,
+            producers: Vec::new(),
         }
     }
 
@@ -283,6 +286,7 @@ impl Field {
             .unwrap()
             .set_producer(id, Some(desc))
             .unwrap();
+        self.producers.push(id);
         let triangles = self.triangles.gpu();
         f.update_scenes(&mut |c| emit_blades(c, triangles, emits))
             .unwrap();
@@ -357,12 +361,11 @@ impl Field {
         let id = f.id();
         self.frame += 1;
         wait(f.end(&[]).unwrap());
-        // A pixel of a producer names an entry that one set here holds.
-        let named = |e: &Emit| {
-            let entry = entry(&self.scenes, self.scene, e.id);
-            format!("producer entry {entry},")
-        };
-        let entries: Vec<_> = emits.iter().map(named).collect();
+        // A pixel of a producer names an entry that one of the scene's holds.
+        let held = |&id: &ProducerId| self.scenes.producer_entry(self.scene, id).ok().flatten();
+        let entries: Vec<_> = (self.producers.iter().filter_map(held))
+            .map(|entry| format!("producer entry {entry},"))
+            .collect();
         for probe in self.scenes.probes(self.history, id) {
             let probe = probe.to_string();
             assert!(
