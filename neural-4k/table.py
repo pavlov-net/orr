@@ -27,7 +27,8 @@ for path in sorted(glob.glob(os.path.join(a.out, "*", "results.jsonl"))):
     # A setting measured again replaces its line.
     lines = {r["variant"]: r for r in map(json.loads, open(path)) if "bias" in r}
     for name, r in lines.items():
-        mode, setting, motion = name.split("-")
+        mode, rest = name.split("-", 1)
+        setting, motion = rest.rsplit("-", 1)
         groups.setdefault((run, mode, motion), {})[setting] = r
 for (run, mode, motion), rows in groups.items():
     mains = [r for n, r in rows.items() if n in ("main", "main2")]

@@ -30,36 +30,42 @@ SCENES = {
     "cornell": ("cornell-box", [], {}, 1024),
     "sponza": ("sponza", [], {}, 2048),
 }
+# Sparse paths cost time in the Cornell box, so everything together goes without them there, and is
+# measured both ways.
+CORNELL = a.scene == "cornell"
+SPARSE = "sparse=1,photons=25,exp=128"
+BASE = "photons=25" if CORNELL else SPARSE
 S = {
     "main": "",
     "photons": "photons=25",
     "sparse": "sparse=1,photons=25,exp=128",
     "search": "photons=25,nrc=2097152",
-    "depth8": "depth=8",
     "bright": "regain=1",
-    "ALL": "sparse=1,photons=25,exp=128,nrc=2097152,depth=8,regain=1",
+    "ALL": f"{BASE},nrc=2097152,regain=1",
     # ALL with the table of bounced light, half of the bounces traced.
-    "table": "sparse=1,photons=25,exp=128,nrc=2097600,nrc_base=-7,nrc_drift=0,go=50,seen=50,depth=8,regain=1",
+    "table": f"{BASE},nrc=2097600,nrc_base=-7,nrc_drift=0,go=50,seen=50,regain=1",
     # The table and the network that answers where the world cache hasn't settled.
-    "net": "sparse=1,photons=25,exp=128,nrc=2099651,nrc_base=-7,nrc_drift=0,go=50,seen=50,depth=8,regain=1",
+    "net": f"{BASE},nrc=2099651,nrc_base=-7,nrc_drift=0,go=50,seen=50,regain=1",
     # A quarter of the pixels traced: fixed weights, then weights a network learns in the frame.
-    "fill": "sparse=1,photons=25,exp=128,nrc=2097152,depth=8,pixels=0.25,fill=4181",
-    "fillnet": "sparse=1,photons=25,exp=128,nrc=2097152,depth=8,pixels=0.25,fill=213",
+    "fill": "sparse=1,photons=25,exp=128,nrc=2097152,pixels=0.25,fill=4181",
+    "fillnet": "sparse=1,photons=25,exp=128,nrc=2097152,pixels=0.25,fill=213",
     # A quarter of the pixels traced and the denoiser left to fill them.
-    "quarter": "sparse=1,photons=25,exp=128,nrc=2097152,depth=8,pixels=0.25,fill=16,regain=1",
+    "quarter": "sparse=1,photons=25,exp=128,nrc=2097152,pixels=0.25,fill=16,regain=1",
 }
 # ALL without one of its parts, and with one of the small savings set aside.
 ALL = S["ALL"]
 S |= {
     "no-photons": ALL.replace("photons=25,", ""),
-    "no-sparse": ALL.replace("sparse=1,", "").replace("exp=128,", ""),
+    "no-sparse": ALL.replace(SPARSE, "photons=25"),
+    "with-sparse": ALL.replace(BASE, SPARSE),
     "no-search": ALL.replace("nrc=2097152,", ""),
-    "no-depth8": ALL.replace("depth=8,", ""),
     "no-bright": ALL.replace(",regain=1", ""),
     "roulette": f"{ALL},view_roulette=4",
     "glass-roulette": f"{ALL},bounce_roulette=2",
     "block8": f"{ALL},update_block=8",
-    "early": ALL.replace("exp=128", "exp=146"),
+    "early": f"{ALL},exp=18",
+    # Withdrawn: light through a rough glass ball gets 6.65% too dark. What a sound form would save.
+    "straight-8": f"{ALL},depth=8",
     "eighth": ALL.replace("photons=25", "photons=12"),
 }
 # The ones with no visible cost at 1080p, together.
@@ -90,18 +96,18 @@ def timed(settings):
     return out
 
 
-PARTS = "no-photons no-sparse no-search no-depth8 no-bright"
+PARTS = f"no-photons {'with' if CORNELL else 'no'}-sparse no-search no-bright"
 SMALL = "roulette glass-roulette block8 early eighth small"
 GROUPS = {
     # Times alone, to a tenth of a millisecond. budget.py prints them.
-    "time": timed(rows("perf", "main ALL") + rows("perf", f"{PARTS} {SMALL} table", still=False)),
+    "time": timed(rows("perf", "main ALL") + rows("perf", f"{PARTS} {SMALL} straight-8 table", still=False)),
     "sizes": timed([v for m in ("ultra", "bal", "qual", "native") for v in rows(m, "main ALL", still=False)]),
     # Pictures of the small savings.
     "small": rows("perf", f"ALL {SMALL} ALL2"),
     # Memory and time alone, at the size that takes most: run first.
     "probe": rows("native", "main ALL table", moving=False),
-    "perf": rows("perf", "main photons sparse search depth8 bright ALL table net fill fillnet quarter main2 ALL2"),
-    "qual": rows("qual", "main sparse ALL table fill main2 ALL2"),
+    "perf": rows("perf", f"main photons sparse search bright ALL {'with-sparse ' * CORNELL}table net fill fillnet quarter main2 ALL2"),
+    "qual": rows("qual", f"main sparse ALL {'with-sparse ' * CORNELL}table fill main2 ALL2"),
     "native": rows("native", "main sparse ALL table fill"),
     "ultra": rows("ultra", "main ALL table fill"),
     "bal": rows("bal", "main ALL table fill", still=False),
