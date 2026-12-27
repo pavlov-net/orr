@@ -66,10 +66,12 @@ import Metal
     }
 
     static func run(_ function: InferenceFunction, _ x: Planes, _ y: Planes) async throws {
+        let (from, to) = (x.buffer, y.buffer)
+        defer { withExtendedLifetime((from, to)) {} }
         var inputs = InferenceFunction.Inputs()
-        inputs.insert(NDArray.RawView(metalBuffer: x.buffer, scalarType: .float16, shape: shape(x), strides: strides(x)), for: "x")
+        inputs.insert(NDArray.RawView(metalBuffer: from, scalarType: .float16, shape: shape(x), strides: strides(x)), for: "x")
         var outputs = InferenceFunction.MutableViews()
-        outputs.insert(NDArray.MutableRawView(metalBuffer: y.buffer, scalarType: .float16, shape: shape(y), strides: strides(y)), for: "y")
+        outputs.insert(NDArray.MutableRawView(metalBuffer: to, scalarType: .float16, shape: shape(y), strides: strides(y)), for: "y")
         _ = try await function.run(inputs: inputs, outputViews: outputs)
     }
 
@@ -80,7 +82,7 @@ import Metal
     ) async throws {
         let stream = ComputeStream(commandQueue: gpu.queue)
         let picks = gpu.device.makeBuffer(length: Gpu.picks * 4, options: .storageModeShared)!
-        var encode: [Double] = [], between: [Double] = [], loads: [Double] = [], error: Float = 0
+        var encode: [Double] = [], between: [Double] = [], loads: [Double] = [], error: Float = 0, stale: Float = 0
         let before = energy?.sample()
         for n in 0..<frames {
             let busy = load.map { load in
@@ -107,10 +109,12 @@ import Metal
             for commands in [first, last, busy].compactMap({ $0 }) { gpu.check(commands) }
             let got = UnsafeBufferPointer(start: picks.contents().assumingMemoryBound(to: Float.self), count: Gpu.picks)
             error = max(error, worst(Array(got), expected[n % 2]))
+            if n > 0 { stale = max(stale, worst(Array(got), expected[(n + 1) % 2])) }
             between.append((last.gpuEndTime - first.gpuEndTime) * 1000)
             if let busy { loads.append((busy.gpuEndTime - busy.gpuStartTime) * 1000) }
         }
         print("    \(pad("in a queue\(load.map { ", " + $0.rawValue } ?? ""):", 17)) \(spread(between)) from pass to pass, encoding \(spread(encode)), "
-            + "load \(spread(loads)), \(energyText(energy?.since(before), calls: frames)), error \(error)")
+            + "load \(spread(loads)), \(energyText(energy?.since(before), calls: frames)), error \(error), "
+            + "against the frame before \(stale)")
     }
 }
