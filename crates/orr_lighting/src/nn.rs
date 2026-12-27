@@ -168,18 +168,7 @@ impl NetworkBuffer {
         let matrix_unit = cfg!(target_vendor = "apple");
         if matrix_unit {
             for (l, (at, k, r)) in network.layers().enumerate() {
-                let (rows, columns) = (k.next_multiple_of(16), r.next_multiple_of(16));
-                let mut matrix = vec![f16::ZERO; rows * columns];
-                let mut bias = vec![f16::ZERO; columns];
-                for (o, w) in network.weights[at..at + (k + 1) * r]
-                    .chunks_exact(k + 1)
-                    .enumerate()
-                {
-                    for (i, w) in w[..k].iter().enumerate() {
-                        matrix[i * columns + o] = f16::from_f32(*w);
-                    }
-                    bias[o] = f16::from_f32(w[k]);
-                }
+                let (matrix, bias) = padded(&network.weights[at..at + (k + 1) * r], k, r);
                 bytes.resize(bytes.len().next_multiple_of(64), 0);
                 header.matrices[l / 4][l % 4] = bytes.len() as u32;
                 bytes.extend(matrix.iter().flat_map(|w| w.to_le_bytes()));
@@ -206,6 +195,21 @@ impl NetworkBuffer {
     pub fn gpu(&self) -> GpuPtr<NetGpu> {
         self.header.gpu()
     }
+}
+
+/// A layer as Metal's matrix unit takes it: inputs x outputs, both padded to 16 with zeros, and the
+/// biases as padded.
+fn padded(weights: &[f32], inputs: usize, outputs: usize) -> (Vec<f16>, Vec<f16>) {
+    let columns = outputs.next_multiple_of(16);
+    let mut matrix = vec![f16::ZERO; inputs.next_multiple_of(16) * columns];
+    let mut bias = vec![f16::ZERO; columns];
+    for (o, w) in weights.chunks_exact(inputs + 1).enumerate() {
+        for (i, w) in w[..inputs].iter().enumerate() {
+            matrix[i * columns + o] = f16::from_f32(*w);
+        }
+        bias[o] = f16::from_f32(w[inputs]);
+    }
+    (matrix, bias)
 }
 
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -510,7 +514,6 @@ fn halves(layout: MatrixLayout) -> MatrixFormat {
 /// [`Self::gpu`], and [`Self::step`] takes a step on them, whose weights `net_eval` reads at
 /// [`Self::network`] from then on.
 pub struct Learner {
-    device: Device,
     sizes: Vec<usize>,
     net: NetworkBuffer,
     header: Allocation<NetLearnGpu>,
@@ -522,10 +525,24 @@ pub struct Learner {
     mean_weights: Option<Allocation<f16>>,
     masters: Allocation<f32>,
     moments: Allocation<f32>,
-    _slopes: Allocation<u32>,
+    /// Without `rows`.
+    _slopes: Option<Allocation<u32>>,
+    rows: Option<Rows>,
     update: ComputePipeline,
-    settle: ComputePipeline,
     steps: u32,
+}
+
+/// What `net_learn` keeps of the samples of a step on Metal, whose matrix unit multiplies them into
+/// the weights' slopes.
+struct Rows {
+    _samples: Allocation<u8>,
+    _taken: Allocation<u32>,
+    /// Per `chunk` samples, each weight's slope over them.
+    gradients: Allocation<f32>,
+    chunk: u32,
+    chunks: u32,
+    gradient: ComputePipeline,
+    publish: ComputePipeline,
 }
 
 impl Learner {
@@ -551,9 +568,17 @@ impl Learner {
             fixed: u32::from(!coop),
             matrices: [[0; 4]; 2],
             biases: [[0; 4]; 2],
+            rows: 0,
+            taken: GpuPtr::NULL,
+            capacity: samples,
+            reserved0: 0,
+            inputs: [[0; 4]; 2],
+            outputs: [[0; 4]; 2],
         };
+        let by_rows = cfg!(target_vendor = "apple");
         let training = halves(MatrixLayout::TrainingOptimal);
         let mut values: Vec<f16> = Vec::new();
+        let mut kept = 0u64;
         for (l, (at, k, r)) in network.layers().enumerate() {
             let w = &network.weights[at..at + (k + 1) * r];
             if coop {
@@ -568,6 +593,19 @@ impl Learner {
                 )?));
                 layout.biases[l / 4][l % 4] = 2 * values.len() as u32;
                 values.extend(w.chunks_exact(k + 1).map(|row| f16::from_f32(row[k])));
+            } else if by_rows {
+                let (matrix, bias) = padded(w, k, r);
+                layout.matrices[l / 4][l % 4] = 2 * values.len() as u32;
+                values.extend(matrix);
+                layout.biases[l / 4][l % 4] = 2 * values.len() as u32;
+                values.extend(&bias);
+                let mut place = |bytes: usize| {
+                    let at = u32::try_from(kept).expect("a step's samples under 4 GB");
+                    kept += (bytes as u64 * u64::from(samples)).next_multiple_of(64);
+                    at
+                };
+                layout.inputs[l / 4][l % 4] = place(2 * (k.next_multiple_of(16) + 1));
+                layout.outputs[l / 4][l % 4] = place(4 * bias.len());
             } else {
                 for row in (0..r).step_by(4) {
                     for c in 0..=k {
@@ -581,11 +619,37 @@ impl Learner {
             .then(|| place(device, list, &values, "mean weights"))
             .transpose()?;
         let masters: Vec<f32> = values.iter().map(|v| v.to_f32()).collect();
-        let slopes = place(device, list, &vec![0u32; values.len()], "slope sums")?;
-        layout.slopes = slopes.gpu().address().0;
+        let (mut slopes, mut rows) = (None, None);
+        if by_rows {
+            let device_local = MemoryKind::DeviceLocal;
+            let chunk = (samples / 8).clamp(1024, 4096);
+            let chunks = samples.div_ceil(chunk);
+            let rows = rows.insert(Rows {
+                _samples: device.gpu_malloc::<u8>(device_local, kept, "learning samples")?,
+                _taken: place(device, list, &[0], "learning sample count")?,
+                gradients: device.gpu_malloc::<f32>(
+                    device_local,
+                    values.len() as u64 * u64::from(chunks),
+                    "weight gradients",
+                )?,
+                chunk,
+                chunks,
+                gradient: pipeline("row_gradient")?,
+                publish: pipeline("publish")?,
+            });
+            layout.rows = rows._samples.gpu().address().0;
+            layout.taken = rows._taken.gpu();
+        } else {
+            let sums = slopes.insert(place(
+                device,
+                list,
+                &vec![0u32; values.len()],
+                "slope sums",
+            )?);
+            layout.slopes = sums.gpu().address().0;
+        }
         layout.weights = weights.gpu().address().0;
         let learner = Self {
-            device: device.clone(),
             sizes: network.sizes.clone(),
             net,
             header: place(device, list, &[layout], "learner")?,
@@ -596,8 +660,8 @@ impl Learner {
             moments: place(device, list, &vec![0.0; 2 * masters.len()], "moments")?,
             masters: place(device, list, &masters, "master weights")?,
             _slopes: slopes,
+            rows,
             update: pipeline("learn_step")?,
-            settle: pipeline("settle")?,
             steps: 0,
         };
         list.barrier(Stages::TRANSFER, Stages::ALL, Hazards::empty());
@@ -627,7 +691,11 @@ impl Learner {
             learner: self.header.gpu(),
             weights: self.weights.gpu().cast(),
             means: self.means.gpu(),
-            mean_weights: (self.mean_weights.as_ref()).map_or(plain.cast(), |w| w.gpu().cast()),
+            mean_weights: match (&self.mean_weights, &self.rows) {
+                (Some(w), _) => w.gpu().cast(),
+                (None, Some(_)) => GpuPtr::NULL,
+                (None, None) => plain.cast(),
+            },
             masters: self.masters.gpu(),
             moments: self.moments.gpu(),
             plain,
@@ -639,8 +707,29 @@ impl Learner {
             width: 0,
             height: 0,
             keep,
+            gradients: (self.rows.as_ref()).map_or(GpuPtr::NULL, |r| r.gradients.gpu()),
+            chunk: self.rows.as_ref().map_or(0, |r| r.chunk),
+            chunks: self.rows.as_ref().map_or(0, |r| r.chunks),
+            layer: 0,
+            reserved0: 0,
+            reserved1: 0,
+            reserved2: 0,
         };
         list.barrier(shaders, Stages::COMPUTE, Hazards::empty());
+        if let Some(rows) = &self.rows {
+            for (l, s) in self.sizes.windows(2).enumerate() {
+                let root = nn_learn_step::Root {
+                    width: s[0].next_multiple_of(16) as u32,
+                    height: s[1].next_multiple_of(16) as u32,
+                    layer: l as u32,
+                    ..root
+                };
+                let tile = nn_learn_step::GRADIENT_TILE;
+                let tiles = [(root.width + 1).div_ceil(tile), root.height.div_ceil(tile)];
+                list.dispatch_inline(&rows.gradient, &root, [tiles[0], tiles[1], rows.chunks]);
+            }
+            list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+        }
         list.dispatch_inline(&self.update, &root, [count.div_ceil(64), 1, 1]);
         list.barrier(
             Stages::COMPUTE,
@@ -673,8 +762,9 @@ impl Learner {
                     w.offset(of(&self.layout.biases)),
                     u64::from(r) * 2,
                 );
-            } else {
+            } else if let Some(rows) = &self.rows {
                 let root = nn_learn_step::Root {
+                    means: (self.means.gpu()).offset(of(&self.layout.matrices) / 2),
                     plain: plain.offset(block),
                     matrix: bytes.offset(matrix).cast(),
                     bias: bytes.offset(bias).cast(),
@@ -682,7 +772,11 @@ impl Learner {
                     height: r,
                     ..root
                 };
-                list.dispatch_inline(&self.settle, &root, [(k + 1).div_ceil(8), r.div_ceil(8), 1]);
+                list.dispatch_inline(
+                    &rows.publish,
+                    &root,
+                    [(k + 1).div_ceil(8), r.div_ceil(8), 1],
+                );
             }
             block += u64::from(r / 4 * (k + 1));
         }

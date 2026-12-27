@@ -53,7 +53,7 @@ half4* plain_layer<let M : int, let K : int>(half4 v[K], out half4 r[M], half4* 
 }
 
 // Whether all lanes of the SIMD-group are here, with one network.
-bool metal_together(uint64_t net)
+public bool metal_together(uint64_t net)
 {
     __target_switch
     {
