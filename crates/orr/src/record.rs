@@ -130,6 +130,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
         l.sparse_paths = false;
         l.light_reuse = None;
         l.pixel_fraction = 1.0;
+        l.pixel_fill = 0;
     }
     for (key, value) in &v.keys {
         let int = || -> u32 { value.parse().unwrap_or_else(|_| panic!("{key}={value}")) };
@@ -138,6 +139,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "bounces" => l.max_bounces = int(),
             "depth" => l.dielectric_depth = int(),
             "pixels" => l.pixel_fraction = real(),
+            "fill" => l.pixel_fill = int(),
             "sparse" => l.sparse_paths = int() != 0,
             "sss" => l.sss_max_steps = int(),
             "di" => l.primary_di_candidates = int(),
