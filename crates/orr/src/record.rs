@@ -208,8 +208,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
     let mut caustics = [100; 3];
     let mut update_block = 0;
     let mut repeat = 0;
-    let mut regain = 0;
-    let mut pre_exposure = 1;
+    let mut regain = [0, 16, 4, 200];
     let mut neural: BTreeMap<String, String> = [("mode".into(), "0".into())].into();
     for (key, value) in &v.keys {
         let int = || -> u32 { value.parse().unwrap_or_else(|_| panic!("{key}={value}")) };
@@ -272,10 +271,11 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             // Launches of the view's paths a frame, averaged before any denoiser: what light with
             // little noise would give.
             "repeat" => repeat = int(),
-            // Gives back the light the denoiser takes away.
-            "regain" => regain = int(),
-            // What MetalFX is told the color is pre-exposed by.
-            "mfx" => pre_exposure = int(),
+            // Gives back what the denoiser takes of the light, remembering that many frames.
+            "regain" => regain[0] = int(),
+            "regain_tile" => regain[1] = int(),
+            "regain_prior" => regain[2] = int(),
+            "regain_most" => regain[3] = int(),
             "stages" => l.stage_passes = int() != 0,
             "nrc" => drop(neural.insert("mode".into(), value.clone())),
             k if k.starts_with("nrc_") => drop(neural.insert(k[4..].into(), value.clone())),
@@ -289,11 +289,9 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
     }
     UPDATE_BLOCK_TRIAL.store(update_block, Ordering::Relaxed);
     REPEAT_TRIAL.store(repeat, Ordering::Relaxed);
-    orr_output::REGAIN_TRIAL.store(regain, Ordering::Relaxed);
-    #[cfg(all(target_vendor = "apple", feature = "metalfx"))]
-    orr_output::metalfx::PRE_EXPOSURE_TRIAL.store(pre_exposure, Ordering::Relaxed);
-    #[cfg(not(all(target_vendor = "apple", feature = "metalfx")))]
-    let _ = pre_exposure;
+    for (trial, value) in orr_output::REGAIN_TRIAL.iter().zip(regain) {
+        trial.store(value, Ordering::Relaxed);
+    }
     // Each setting starts with an empty table.
     neural.insert("row".into(), v.name.clone());
     neural_cache::ask(neural);
