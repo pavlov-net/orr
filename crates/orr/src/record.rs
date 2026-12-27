@@ -291,8 +291,9 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             // One in how many lit frames the seeds of a froxel inside the eye's interior run at
             // least, and whether the froxels leave out light scattered more than once.
             "inner_seeds" => froxels |= int().min(255),
-            // The log2 of how many of its turns a froxel there takes one of.
-            "inner_turns" => froxels |= int().min(2) << 9,
+            // The log2 of how many of its turns a froxel there takes one of, 3 by its share of what
+            // the eye sees.
+            "inner_turns" => froxels |= int().min(3) << 9,
             "scatter_once" => froxels |= int().min(1) << 8,
             // Gives back the light the denoiser takes away.
             // `regain`: frames remembered, 1 for 32.
