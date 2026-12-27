@@ -495,6 +495,7 @@ struct ViewReconstruction {
     request: Reconstruction,
     /// No render has used it yet, so it has no history.
     fresh: bool,
+    /// Gives back the light it takes away, made at the first render.
     regain: Option<orr_output::Regain>,
 }
 
@@ -2167,7 +2168,7 @@ impl<'a> Frame<'a> {
                 let target = arena.texture(RECONSTRUCTED).expect("requested above");
                 list.barrier(Stages::ALL, Stages::ALL, Hazards::empty());
                 let _zone = orr_gpu::zone!("record ray reconstruction");
-                let anew = r.fresh || history_reset || stepped;
+                let reset = std::mem::take(&mut r.fresh) || history_reset || stepped;
                 if overlaps {
                     // An even share beside the next frame's paths, as the passes of a view before
                     // this one may have raised it.

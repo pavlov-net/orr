@@ -1,4 +1,4 @@
-// Experiment: gives back the light a denoiser takes away. Denoisers dim what is noisy. `gather` sums the
+// Gives back the light a denoiser takes away. Denoisers dim what is noisy. `gather` sums the
 // traced and the denoised luminance per tile of the traced image and per range of denoised luminance,
 // over the last frames, each pixel's over the denoised image's around it. `apply` multiplies each
 // denoised pixel by the ratio of the sums at its place and luminance, blended between tiles and ranges.
@@ -24,9 +24,9 @@ struct Root
     float frames;              // frames a tile remembers
     float prior;               // frames of no change that a full tile's ratio is held back by
     float most;                // the most it multiplies by, and the inverse of the least
-    float2* shown;             // what `apply` reads: `after`, or what `smooth` makes of it
+    float2* shown;             // what `apply` reads: `after` as `smooth` blends it
+    TextureIndex transparency; // the premultiplied layer the denoiser drew over its result, or NONE
     uint _pad0;
-    uint _pad1;
 }
 ORR_ROOT(Root);
 
@@ -80,13 +80,20 @@ void gather(uint3 id: SV_DispatchThreadID)
     {
         for (uint x = first.x; x < end.x; x++)
         {
-            float a = luminance_rec2020(traced.Load(int3(x, y, 0)).rgb);
-            if (!isfinite(a))
-                continue;
+            float3 color = traced.Load(int3(x, y, 0)).rgb;
+            if (root.transparency.index != IMAGE_NONE)
+            {
+                float4 layer = root.transparency.get<Texture2D<float4>>().Load(int3(x, y, 0));
+                color = layer.rgb + (1.0 - layer.a) * color;
+            }
+            float a = luminance_rec2020(color);
             float2 uv = (float2(x, y) + 0.5) * texel;
             float b = denoised_luminance(uv);
             float around = 0.2 * (b + denoised_luminance(uv + float2(2.0, 1.0) * texel) + denoised_luminance(uv + float2(-1.0, 2.0) * texel) +
                                   denoised_luminance(uv + float2(-2.0, -1.0) * texel) + denoised_luminance(uv + float2(1.0, -2.0) * texel));
+            // Either image can hold what overflowed a half, and the sums would keep it for good.
+            if (!isfinite(a + around))
+                continue;
             float2 pair = float2(a, b) / (around + DARK);
             float range = range_of(b);
             uint low = uint(range);
