@@ -127,6 +127,7 @@ groupshared float scan_w[GROUP];
 groupshared uint scan_c[GROUP];
 groupshared float2 block_sums[BLOCK_CLUSTERS];
 groupshared uint block_print;
+groupshared uint chosen_layers;
 
 uint scan_uint(uint lane, uint v, out uint total)
 {
@@ -498,6 +499,7 @@ void choose_layers(uint movers, uint turns, uint lights_print, uint top)
     bool rests = root.hold == 0 || p.since >= interval;
     bool moves = (movers > 0 || p.settling > 0) && (rests || p.mover_since >= root.moving_every);
     p.layers = (rests ? CAUSTIC_RESTS : 0) | (moves ? CAUSTIC_MOVES : 0);
+    chosen_layers = p.layers;
     p.rest_interval = interval;
     p.interval = p.changing >= CAUSTIC_CHANGING || moves ? root.moving_every : 1;
 }
@@ -661,8 +663,8 @@ void weigh(uint lane: SV_GroupIndex)
     uint top = caustic_max_level(s, root.base_cell_log2);
     if (lane == 0)
         choose_layers(movers, turns, lights_print, top);
-    AllMemoryBarrierWithGroupSync();
-    bool rests = (root.source.layers & CAUSTIC_RESTS) != 0;
+    GroupMemoryBarrierWithGroupSync();
+    bool rests = (chosen_layers & CAUSTIC_RESTS) != 0;
 
     float carry = 0.0;
     float carry_all = 0.0;
