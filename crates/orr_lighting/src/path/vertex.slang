@@ -1807,6 +1807,8 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         bool teaches = apart ? full_launch(r) && neural_hidden_block(pixel, r.frame)
             : (sparse_paths(r) && full_launch(r)) || (from_view(r) && neural_learns_bounces(r.cache) && neural_hidden_pixel(pixel, r.frame));
         bool sees_all = !companion_launch(r) && !replays_paths(r) && (!apart || full_launch(r));
+        // Nor does one that split by wavelength, whose light is its own wavelengths'.
+        sees_all = sees_all && (!path_disperses(r) || (load_coherent(path_spectral(r, slot) + 5).w & SPECTRAL_ON) == 0);
         bool glosses = first && FIRST == 1 && !LAYER && from_view(r) && (s.lobe & (LOBE_DIFFUSE | LOBE_GLOSSY | LOBE_REFLECTION)) == (LOBE_GLOSSY | LOBE_REFLECTION) && !walking && !path_reference(r) && neural_glosses(r.cache, g.bsdf.specular_roughness);
         if (glosses)
         {
