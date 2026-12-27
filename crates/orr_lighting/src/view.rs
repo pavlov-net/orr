@@ -712,10 +712,11 @@ pub struct ExtraGuides {
 
 /// What the passes after ray reconstruction and the consumer read.
 const RADIANCE_TO_FRAME_END: Span = Span::new(ViewStep::Lighting, ViewStep::After);
-const GUIDE_TO_FRAME_END: Span = Span::new(ViewStep::Guides, ViewStep::After);
+// The guides come right after the paths where the pixel fill reads them.
+const GUIDE_TO_FRAME_END: Span = Span::new(ViewStep::Lighting, ViewStep::After);
 /// What only ray reconstruction reads.
 const RADIANCE_TO_RECONSTRUCTION: Span = Span::new(ViewStep::Lighting, ViewStep::Rr);
-const GUIDE_TO_RECONSTRUCTION: Span = Span::new(ViewStep::Guides, ViewStep::Rr);
+const GUIDE_TO_RECONSTRUCTION: Span = Span::new(ViewStep::Lighting, ViewStep::Rr);
 
 /// The view's targets in its arena, taken at one layout.
 struct Targets {
