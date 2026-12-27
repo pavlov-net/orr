@@ -83,11 +83,46 @@ void neural_layer<let I : int, let O : int>(half4* w, half4 x[I], out half4 y[O]
     }
 }
 
+[ForceInline]
+float3 neural_vectors<let I : int>(NeuralCacheGpu* c, half4 x[I])
+{
+    static const int W = int(NEURAL_WIDTH) / 4;
+    uint64_t m = c.fast;
+    uint at[3] = c.matrices;
+    Vector<4 * I> u;
+    [ForceUnroll]
+    for (int i = 0; i < 4 * I; i++)
+        u[i] = x[i >> 2][i & 3];
+    Vector<4 * W> zero = Vector<4 * W>(0.0h);
+    Vector<4 * W> v = max(matmul<4 * W, 4 * I>(u, m, at[0], Weights.F16), zero);
+    v = max(matmul<4 * W, 4 * W>(v, m, at[1], Weights.F16), zero);
+    Vector<4> y = matmul<4, 4 * W>(v, m, at[2], Weights.F16);
+    return float3(y[0], y[1], y[2]);
+}
+
+[ForceInline]
+float3 neural_plain<let I : int>(NeuralCacheGpu* c, half4 x[I])
+{
+    static const int W = int(NEURAL_WIDTH) / 4;
+    half4 a[W];
+    half4 b[W];
+    half4 y[1];
+    neural_layer<I, W>(c.weights, x, a);
+    [ForceUnroll]
+    for (int i = 0; i < W; i++)
+        a[i] = max(a[i], half4(0.0h));
+    neural_layer<W, W>(c.weights + NEURAL_AT_1, a, b);
+    [ForceUnroll]
+    for (int i = 0; i < W; i++)
+        b[i] = max(b[i], half4(0.0h));
+    neural_layer<W, 1>(c.weights + NEURAL_AT_2, b, y);
+    return float3(y[0].xyz);
+}
+
 // The light surface `q` sends along `q.view`, nits, over its albedo.
 public float3 neural_light(NeuralCacheGpu* c, NeuralQuery q)
 {
     static const int I = int(NEURAL_INPUTS) / 4;
-    static const int W = int(NEURAL_WIDTH) / 4;
     half4 x[I];
     [ForceUnroll]
     for (uint l = 0; l < NEURAL_LEVELS; l++)
@@ -98,35 +133,12 @@ public float3 neural_light(NeuralCacheGpu* c, NeuralQuery q)
     for (uint i = 0; i < NEURAL_INPUTS / 4 - NEURAL_LEVELS; i++)
         x[NEURAL_LEVELS + i] = half4(rest[i]);
     float3 found;
-    if (COOPERATIVE_VECTORS)
+    __target_switch
     {
-        uint64_t m = c.fast;
-        uint at[3] = c.matrices;
-        Vector<4 * I> u;
-        [ForceUnroll]
-        for (int i = 0; i < 4 * I; i++)
-            u[i] = x[i >> 2][i & 3];
-        Vector<4 * W> zero = Vector<4 * W>(0.0h);
-        Vector<4 * W> v = max(matmul<4 * W, 4 * I>(u, m, at[0], Weights.F16), zero);
-        v = max(matmul<4 * W, 4 * W>(v, m, at[1], Weights.F16), zero);
-        Vector<4> y = matmul<4, 4 * W>(v, m, at[2], Weights.F16);
-        found = float3(y[0], y[1], y[2]);
-    }
-    else
-    {
-        half4 a[W];
-        half4 b[W];
-        half4 y[1];
-        neural_layer<I, W>(c.weights, x, a);
-        [ForceUnroll]
-        for (int i = 0; i < W; i++)
-            a[i] = max(a[i], half4(0.0h));
-        neural_layer<W, W>(c.weights + NEURAL_AT_1, a, b);
-        [ForceUnroll]
-        for (int i = 0; i < W; i++)
-            b[i] = max(b[i], half4(0.0h));
-        neural_layer<W, 1>(c.weights + NEURAL_AT_2, b, y);
-        found = float3(y[0].xyz);
+    case metal:
+        found = neural_plain(c, x);
+    default:
+        found = COOPERATIVE_VECTORS ? neural_vectors(c, x) : neural_plain(c, x);
     }
     float3 light = neural_output(c.mode, found);
     return select(isfinite(light), light, float3(0.0)) / c.state.scale;
