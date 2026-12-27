@@ -36,3 +36,7 @@ first reaches a place where G has learned that there is none, and whether causti
 Whole frame time, FLIP, and per row the worst tiles by bias (the five worst, with their place) and the flicker between frames, besides the
 means. Keep the references (ORR_REC_REF, 2048 frames) and the images. A patch fails a scene when a tile is off by more than main's worst,
 or specks or flicker show that main lacks. Results in /mnt/project-files/neural/proposals/hard-scenes/results-5090/.
+
+2026-12-27 20:50Z: the bar scene is checked. Take glass_bar.usda again if you copied it before this: the first file had its counter in the wrong
+place. Rendered in software as the reference (main 721b578a, camera Bar) it looks right: shelves of glasses, sun on the counter,
+`--ev100 9` for Bar, 10 for Counter and Corner, 11 for Window (only Bar's was looked at).

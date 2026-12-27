@@ -12,3 +12,7 @@ together on Linux, NVIDIA's forest included. Nothing here has run on a GPU on th
 - correct-gpu-times.patch: the two timing fixes (44a0d76, 6338c9c), on top of any of these or of main.
 
 Keep references made before this main out of any comparison: the lakeshore has other grass and ground now.
+
+2026-12-27 20:30Z: light-cache-forgets-when-lights-change is the second version, which a flickering flame doesn't break. all-six, all-eight and
+all-eight-and-recorder have it; older/ keeps the first version, whose results don't count for this patch where lights change. All of it builds
+with the recorder and the timing fixes. No patch lowers the number of light candidates.

@@ -1558,7 +1558,7 @@ index 73475f7d..00281570 100644
                  straight_on = !photon && on.glass(b) > 0.0;
                  split = split && !straight_on;
 diff --git a/crates/orr_lighting/src/scene.rs b/crates/orr_lighting/src/scene.rs
-index 6fbcf1ae..3fc521d0 100644
+index 6fbcf1ae..562962dd 100644
 --- a/crates/orr_lighting/src/scene.rs
 +++ b/crates/orr_lighting/src/scene.rs
 @@ -73,7 +73,8 @@ pub struct WorldCacheSettings {
@@ -1566,8 +1566,8 @@ index 6fbcf1ae..3fc521d0 100644
      pub cell_lifetime: u32,
      /// Samples of history a cell keeps; cells whose luminance is changing keep 8, and every cell keeps
 -    /// 4 for about 60 frames after the sun, the moon or the environment dims fast.
-+    /// 4 for about 60 frames after the sun, the moon or the environment dims fast, or after a light is
-+    /// set over a tenth brighter or dimmer.
++    /// 4 for about 60 frames after the sun, the moon or the environment dims fast, or after lights
++    /// that matter to the view switch, dim or fade, but not for a flicker.
      pub max_temporal_samples: f32,
      /// Pixels per side covered by one update path in the scene's first view of a frame, a power
      /// of two no larger than 32768; later views of the scene cover twice as many per side.
@@ -2373,88 +2373,336 @@ index 00000000..1d469881
 +    float gain = clamp((t.x + held) / (t.y + held), 1.0 / root.most, root.most);
 +    image[id.xy] = float4(c.rgb * gain, c.a);
 +}
+diff --git a/crates/orr_scene/src/brightness.rs b/crates/orr_scene/src/brightness.rs
+new file mode 100644
+index 00000000..25599baa
+--- /dev/null
++++ b/crates/orr_scene/src/brightness.rs
+@@ -0,0 +1,260 @@
++//! Which changes of the lights' brightness put light kept from earlier frames out of date: a lamp
++//! that switches, dims or fades does, and a flame that flickers or a lamp too far from every focus
++//! to matter doesn't.
++
++use std::collections::{BTreeMap, BTreeSet};
++
++use orr_math::DVec3;
++
++use crate::{FocusPoint, Light};
++
++/// Frames over which a light's range and mean of late forget.
++const LATE: f32 = 60.0;
++/// A light changes where it goes past its range of late, or its mean of late away from the
++/// brightness last counted, by more than a share of its brightness and a share of the range's width,
++/// so that a flame's own range covers its flicker. The mean finds what fades. So does one that goes
++/// darker than DARK of its range of late, unless it was as dark in the LATE frames before.
++const JUMP: f32 = 0.1;
++const DRIFT: f32 = 0.2;
++const RANGE: f32 = 0.5;
++const DARK: f32 = 0.1;
++/// The share of the light at the foci that a light gives for its change to put kept light out of
++/// date, and that changed lights give together. A lamp lights what stands around it far more than
++/// the focus, so one that gives a hundredth there still lights a good part of the view.
++const SHARE_ALONE: f32 = 0.01;
++const SHARE_TOGETHER: f32 = 0.1;
++
++struct Level {
++    now: f32,
++    /// At the last frame.
++    last: f32,
++    /// At the last change.
++    counted: f32,
++    low: f32,
++    high: f32,
++    mean: f32,
++    /// Frames since it was dark.
++    lit: f32,
++    /// Where it stands, and how large it is, in square meters; none for a distant light.
++    place: Option<(DVec3, f32)>,
++}
++
++/// The lights' brightness of late.
++#[derive(Default)]
++pub(crate) struct Brightness {
++    levels: BTreeMap<u32, Level>,
++    /// The lights whose brightness of late isn't one value.
++    moving: BTreeSet<u32>,
++    /// The share of the light at the foci that changed since `changes` last rose, less what is long
++    /// ago.
++    pending: f32,
++    /// [`crate::LightTables::brightness_changes`].
++    pub(crate) changes: u32,
++}
++
++impl Level {
++    /// Lux that the light gives at the focus it is nearest to, for its body unshadowed, where its
++    /// brightness is `brightness`. Within a meter it counts as a meter away.
++    fn reaches(&self, foci: &[FocusPoint], brightness: f32) -> f32 {
++        let Some((at, size)) = self.place else {
++            return brightness;
++        };
++        let nearest = foci
++            .iter()
++            .map(|f| f.position.distance_squared(at) as f32)
++            .fold(f32::INFINITY, f32::min);
++        let squared = if foci.is_empty() { 1.0 } else { nearest };
++        brightness * size / squared.max(1.0)
++    }
++}
++
++impl Brightness {
++    /// Records what light `id` now is. A light added or removed changes nothing: worlds that stream
++    /// do both all the time.
++    pub(crate) fn set(&mut self, id: u32, light: Option<&Light>) {
++        let Some(light) = light else {
++            self.levels.remove(&id);
++            self.moving.remove(&id);
++            return;
++        };
++        let (color, place) = match *light {
++            Light::Directional(d) => (d.illuminance, None),
++            Light::Point {
++                position,
++                intensity,
++                ..
++            }
++            | Light::Sphere {
++                position,
++                intensity,
++                ..
++            } => (intensity, Some((position, 1.0))),
++            Light::Rect {
++                center,
++                edge_x,
++                edge_y,
++                luminance,
++                ..
++            } => (luminance, Some((center, edge_x.cross(edge_y).length()))),
++        };
++        let now = orr_color::luminance(color) as f32;
++        let level = self.levels.entry(id).or_insert(Level {
++            now,
++            last: now,
++            counted: now,
++            low: now,
++            high: now,
++            mean: now,
++            lit: 0.0,
++            place,
++        });
++        level.now = now;
++        level.place = place;
++        if now != level.last {
++            self.moving.insert(id);
++        }
++    }
++
++    /// Takes in a frame of what the lights are now.
++    pub(crate) fn advance(&mut self, foci: &[FocusPoint]) {
++        let rate = 1.0 - (-1.0 / LATE).exp();
++        self.pending *= 1.0 - rate;
++        let (mut changed, mut most) = (0.0, 0.0f32);
++        self.moving.retain(|id| {
++            let l = self.levels.get_mut(id).expect("a light it holds");
++            l.low += (l.last - l.low) * rate;
++            l.high += (l.last - l.high) * rate;
++            l.mean += (l.now - l.mean) * rate;
++            let flicker = RANGE * (l.high - l.low);
++            let past = JUMP * l.now.max(l.high) + flicker;
++            let dark = l.now < DARK * l.high;
++            let goes_out = dark && l.lit >= LATE;
++            let jumped = goes_out || l.now - l.high > past || l.low - l.now > past;
++            l.lit = if dark { 0.0 } else { l.lit + 1.0 };
++            if jumped {
++                l.mean = l.now;
++            }
++            let moved = (l.mean - l.counted).abs();
++            if jumped || moved > DRIFT * l.mean.max(l.counted) + flicker {
++                let by = l.reaches(foci, moved);
++                changed += by;
++                most = most.max(by);
++                l.counted = l.mean;
++            }
++            l.low = l.low.min(l.now);
++            l.high = l.high.max(l.now);
++            l.last = l.now;
++            l.high - l.low > 0.01 * l.high
++        });
++        if changed == 0.0 {
++            return;
++        }
++        let all: f32 = (self.levels.values())
++            .map(|l| l.reaches(foci, l.now.max(l.high)))
++            .sum();
++        self.pending += changed / all.max(f32::MIN_POSITIVE);
++        if most > SHARE_ALONE * all || self.pending > SHARE_TOGETHER {
++            self.pending = 0.0;
++            self.changes = self.changes.wrapping_add(1);
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use orr_math::Vec3;
++
++    use super::*;
++
++    fn lamp(meters: f64, candela: f32) -> Light {
++        Light::Point {
++            position: DVec3::X * meters,
++            intensity: Vec3::splat(candela),
++            shaping: None,
++            shadows: true,
++        }
++    }
++
++    /// The frames of `frames` whose lights count as changed, where `at` gives every light's distance
++    /// from the focus and brightness.
++    fn changes(frames: u32, at: impl Fn(u32) -> Vec<(f64, f32)>) -> Vec<u32> {
++        let mut b = Brightness::default();
++        let foci = [FocusPoint::new(DVec3::ZERO, 1000.0)];
++        (0..frames)
++            .filter(|&f| {
++                for (id, (meters, candela)) in (0..).zip(at(f)) {
++                    b.set(id, Some(&lamp(meters, candela)));
++                }
++                let before = b.changes;
++                b.advance(&foci);
++                b.changes != before
++            })
++            .collect()
++    }
++
++    /// Between 0.5 and 1, as uneven as a fire.
++    fn flame(frame: u32) -> f32 {
++        let t = frame as f32 / 60.0;
++        0.75 + 0.1 * (19.0 * t).sin() + 0.08 * (31.0 * t).sin() + 0.07 * (47.0 * t).sin()
++    }
++
++    #[test]
++    fn a_lamp_that_switches_changes_at_once_beside_a_flame() {
++        let lit = |f| !(200..400).contains(&f);
++        let found = changes(600, |f| {
++            vec![
++                (3.0, 100.0 * flame(f)),
++                (4.0, if lit(f) { 100.0 } else { 0.0 }),
++            ]
++        });
++        assert!(found.contains(&200) && found.contains(&400), "{found:?}");
++        // The flame's range takes a second or so to know.
++        let flickers = found.iter().filter(|&&f| f > 60 && f != 200 && f != 400);
++        assert_eq!(flickers.count(), 0, "{found:?}");
++    }
++
++    #[test]
++    fn a_flame_that_burns_low_and_high_changes_nothing() {
++        let found = changes(3600, |f| vec![(3.0, 100.0 * (2.0 * flame(f) - 0.9))]);
++        assert!(found.iter().all(|&f| f < 60), "{found:?}");
++    }
++
++    #[test]
++    fn a_lamp_that_blinks_soon_changes_nothing() {
++        let found = changes(3600, |f| vec![(3.0, 100.0 * (f / 20 % 2) as f32)]);
++        assert!(found.iter().all(|&f| f < 300), "{found:?}");
++    }
++
++    #[test]
++    fn a_flame_that_goes_out_changes_at_once() {
++        for at in 200..230 {
++            let found = changes(300, |f| {
++                let wild = 100.0 * (2.0 * flame(f) - 0.9);
++                vec![(3.0, if f < at { wild } else { 0.0 }), (3.0, 100.0)]
++            });
++            assert!(found.contains(&at), "out at {at}: {found:?}");
++        }
++    }
++
++    #[test]
++    fn a_slow_fade_changes() {
++        let found = changes(400, |f| {
++            vec![(3.0, 100.0 - 0.25 * (f.clamp(20, 320) - 20) as f32)]
++        });
++        assert!(found.len() >= 3 && found[0] < 200, "{found:?}");
++    }
++
++    #[test]
++    fn far_lamps_change_only_together() {
++        let near = (2.0, 100.0);
++        let one = |f| if f < 50 { 100.0 } else { 0.0 };
++        assert_eq!(changes(100, |f| vec![near, (15.0, one(f))]), [50]);
++        let alone = changes(100, |f| vec![near, (60.0, one(f))]);
++        assert!(alone.is_empty(), "{alone:?}");
++        let all = changes(100, |f| {
++            let far = std::iter::repeat_n((60.0, one(f)), 200);
++            std::iter::once(near).chain(far).collect()
++        });
++        assert_eq!(all, [50]);
++    }
++}
+diff --git a/crates/orr_scene/src/lib.rs b/crates/orr_scene/src/lib.rs
+index f4af2878..a5125f3e 100644
+--- a/crates/orr_scene/src/lib.rs
++++ b/crates/orr_scene/src/lib.rs
+@@ -74,6 +74,7 @@
+ 
+ mod accel;
+ mod arena;
++mod brightness;
+ mod capacity;
+ mod clas_pool;
+ mod clusters;
 diff --git a/crates/orr_scene/src/lights.rs b/crates/orr_scene/src/lights.rs
-index 6cbf2835..db5fdf85 100644
+index 6cbf2835..493974dd 100644
 --- a/crates/orr_scene/src/lights.rs
 +++ b/crates/orr_scene/src/lights.rs
 @@ -31,6 +31,9 @@ pub struct LightTables {
      /// Clusters the set producers' batches hold between them at most, and room to spare: it
      /// grows as the tables do, and no frame's producers emit more.
      pub producer_clusters: u32,
-+    /// How many times, wrapping, a light's color was set over a tenth off what it was when it was
-+    /// added or last counted. Light kept from earlier frames is then out of date.
++    /// How many times, wrapping, lights set anew changed enough of the light around the scene's foci
++    /// that light kept from earlier frames is out of date. Flicker doesn't count.
 +    pub brightness_changes: u32,
  }
  
  /// A light. Colors are linear Rec.2020. A point, sphere or rect light without `shadows` lights
-@@ -302,22 +305,46 @@ fn light_features(light: &Light) -> crate::SceneFeatures {
- /// The lights a scene holds by what they bring its kernels, from what was last set for each id.
- #[derive(Default)]
- pub(crate) struct LightKinds {
--    /// By id: the light's [`light_features`].
--    set: std::collections::HashMap<u32, crate::SceneFeatures>,
-+    /// By id: the light's [`light_features`], and its color when it was added or last counted in
-+    /// `brightness_changes`.
-+    set: std::collections::HashMap<u32, (crate::SceneFeatures, Vec3)>,
+@@ -306,11 +309,13 @@ pub(crate) struct LightKinds {
+     set: std::collections::HashMap<u32, crate::SceneFeatures>,
      /// Per feature bit, the lights that bring it.
      counts: std::collections::HashMap<u64, u32>,
-+    /// [`LightTables::brightness_changes`].
-+    pub(crate) brightness_changes: u32,
-+}
-+
-+/// The share of a color's largest channel that a channel's change must pass to count.
-+const BRIGHTNESS_CHANGE: f32 = 0.1;
-+
-+/// The color of `light`, in the unit of its kind.
-+fn color(light: &Light) -> Vec3 {
-+    match *light {
-+        Light::Directional(d) => d.illuminance,
-+        Light::Point { intensity, .. } | Light::Sphere { intensity, .. } => intensity,
-+        Light::Rect { luminance, .. } => luminance,
-+    }
++    pub(crate) brightness: crate::brightness::Brightness,
  }
  
  impl LightKinds {
      /// Records what light `id` now is.
      pub(crate) fn set(&mut self, id: u32, light: Option<&Light>) {
--        let now = light.map(light_features);
--        let was = match now {
--            Some(f) => self.set.insert(id, f),
--            None => self.set.remove(&id),
--        };
--        let bits = |f: Option<crate::SceneFeatures>| {
--            let f = f.map_or(0, |f| f.0);
-+        let was = self.set.remove(&id);
-+        let now = light.map(|light| {
-+            let now = color(light);
-+            let last = was.map_or(now, |(_, last)| last);
-+            let moved =
-+                (now - last).abs().max_element() > BRIGHTNESS_CHANGE * now.max(last).max_element();
-+            if moved {
-+                self.brightness_changes = self.brightness_changes.wrapping_add(1);
-+            }
-+            (light_features(light), if moved { now } else { last })
-+        });
-+        if let Some(now) = now {
-+            self.set.insert(id, now);
-+        }
-+        let bits = |f: Option<(crate::SceneFeatures, Vec3)>| {
-+            let f = f.map_or(0, |(f, _)| f.0);
-             (0..64).map(|b| 1u64 << b).filter(move |b| f & b != 0)
-         };
-         for b in bits(was) {
++        self.brightness.set(id, light);
+         let now = light.map(light_features);
+         let was = match now {
+             Some(f) => self.set.insert(id, f),
 diff --git a/crates/orr_scene/src/scene.rs b/crates/orr_scene/src/scene.rs
-index fa643927..54ac9fb6 100644
+index fa643927..845a6743 100644
 --- a/crates/orr_scene/src/scene.rs
 +++ b/crates/orr_scene/src/scene.rs
 @@ -1876,6 +1876,7 @@ impl Scene {
              entries: self.tables.emissive.capacity(),
              producers: self.tables.producers.capacity(),
              producer_clusters: cpu.producer_cluster_room,
-+            brightness_changes: cpu.lights.brightness_changes,
++            brightness_changes: cpu.lights.brightness.changes,
          }
      }
  
+diff --git a/crates/orr_scene/src/scenes.rs b/crates/orr_scene/src/scenes.rs
+index ba024d29..b5ec7543 100644
+--- a/crates/orr_scene/src/scenes.rs
++++ b/crates/orr_scene/src/scenes.rs
+@@ -2940,6 +2940,7 @@ impl<'a> Frame<'a> {
+                 &mut cpu.seen_by,
+                 self.id,
+             )?;
++            cpu.lights.brightness.advance(&cpu.foci);
+             roots.push((
+                 id,
+                 t.root.gpu(),
 diff --git a/examples/cornell-box.rs b/examples/cornell-box.rs
 index 4bb94140..f851e0b8 100644
 --- a/examples/cornell-box.rs

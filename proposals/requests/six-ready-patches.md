@@ -26,3 +26,7 @@ Added with the new main:
    with sparse paths. Moving with `yaw` and still. Watch video memory: stop if it passes 24 GB on the 5090.
    Besides the means, report the five worst tiles by bias, and the flicker.
 5. One row of all-eight.patch in glass (it adds the smooth glass patch, and the smoke patch, which glass doesn't use).
+
+2026-12-27 20:30Z: all-six.patch now has the second version of the light cache fix. Build it afresh if you took the file before that. Please add
+one check: the town with one lamp that flickers (`blink` in the changing lights thread's recorder), main against the six, for error and
+flicker, because the first version failed there.
