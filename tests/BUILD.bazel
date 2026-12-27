@@ -229,29 +229,52 @@ area_test(
     ],
 )
 
-# What of them runs without a GPU, on Mesa's software driver under Vulkan's validation. It has to
-# end within minutes, so the tests of whole renders are left to machines with a GPU and to the
-# night (`gpu_software_slow_test`).
+# The backend's own tests without a GPU, on Mesa's software driver under Vulkan's validation. The
+# others spend minutes on compiling kernels there, so they run each night.
 software_gpu_test(
     name = "gpu_software_test",
     size = "large",
-    args = [
-        "gpu::",
-        "pack::",
-        "scene::gbuffer::changes",
-    ],
+    args = ["gpu::"],
     test = ":gpu_test",
 )
 
-# These compare what the whole process holds, so nothing may run beside them.
-software_gpu_test(
-    name = "gpu_software_shortage_test",
-    args = [
-        "scene::gbuffer::shortage",
-        "--test-threads=1",
-    ],
-    test = ":gpu_test",
-)
+[
+    software_gpu_test(
+        name = "%s_software_slow_test" % name,
+        timeout = "eternal",
+        args = args,
+        tags = ["slow"],
+        test = test,
+    )
+    for name, test, args in [
+        (
+            "changes",
+            ":gpu_test",
+            [
+                "pack::",
+                "scene::gbuffer::changes",
+            ],
+        ),
+        (
+            # The test left out bounds the memory of copies in flight, which end late there.
+            "mount",
+            "//tests/scene:mount_test",
+            [
+                "--skip",
+                "staged_mounts_past_the_in_flight_limit",
+            ],
+        ),
+        (
+            # These compare what the whole process holds, so nothing may run beside them.
+            "shortage",
+            ":gpu_test",
+            [
+                "scene::gbuffer::shortage",
+                "--test-threads=1",
+            ],
+        ),
+    ]
+]
 
 [
     area_binary(

@@ -1,7 +1,9 @@
 //! A Vulkan layer for the tests on a driver that runs on the CPU. `scene::gbuffer::shortage` of
 //! the tests has it fail a chosen `vkCreateBuffer` or `vkCreateImage`, which every allocation of
 //! orr_gpu goes through, so that memory runs out there and nothing in orr has to know. And each
-//! buffer gets pages of its own ([`fence`]), so that nothing uses memory that isn't its.
+//! buffer gets pages of its own ([`fence`]), so that nothing uses memory that isn't its. Empty
+//! where that driver does not run.
+#![cfg(target_os = "linux")]
 
 mod fence;
 

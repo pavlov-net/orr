@@ -3479,10 +3479,10 @@ mod tests {
         assert_eq!(budgets(&r).0, (400.0 * (scale / SCALE_STEP)) as u64);
     }
 
-    /// Units requested, landed, failed, taken back, locked and unmounted in random order. No
-    /// plan loads a unit before what it depends on or evicts a locked one, the running totals
-    /// match the units, and a unit asked for on its own in the end is resident or says that it
-    /// failed.
+    /// Units requested, landed, failed, retried, taken back, locked and unmounted in random
+    /// order. No plan loads a unit before what it depends on or evicts a locked one, the running
+    /// totals match the units, and a unit asked for on its own in the end is resident or says
+    /// that it failed.
     #[test]
     fn loads_in_any_order_keep_the_totals_and_end() {
         const UNITS: u32 = 12;
@@ -3537,7 +3537,14 @@ mod tests {
                     if rng(4) == 0 {
                         r.built(k, 5, 0);
                     }
-                    r.landed(k, rng(30) != 0, frame);
+                    if rng(20) == 0 {
+                        let step = |r: &Residency| (r.stats().loads, r.stats().waiting);
+                        let before = step(&r);
+                        r.retry(k);
+                        assert_eq!(step(&r), before, "an earlier step started {k:?}");
+                    } else {
+                        r.landed(k, rng(30) != 0, frame);
+                    }
                     false
                 });
                 if rng(3) == 0 && r.resident(other) {
