@@ -352,6 +352,8 @@ struct Brightness {
     low: f32,
     high: f32,
     mean: f32,
+    /// Frames since it was dark.
+    lit: f32,
     /// Render space, and what `now` times its size over the distance squared lights; none for a sun.
     at: Option<([f32; 3], f32)>,
 }
@@ -384,6 +386,7 @@ pub(crate) fn note_brightness(id: u32, light: &LightGpu) {
         low: now,
         high: now,
         mean: now,
+        lit: 0.0,
         at,
     });
     held.now = now;
@@ -432,7 +435,9 @@ pub fn brightness_changed(focus: [f32; 3], anew: bool) -> bool {
             l.high += (l.last - l.high) * rate;
             l.mean += (v - l.mean) * rate;
             let past = 0.1 * v.max(l.high) + 0.5 * (l.high - l.low);
-            let jumped = v - l.high > past || l.low - v > past;
+            let dark = v < 0.1 * l.high;
+            let jumped = v - l.high > past || l.low - v > past || dark && l.lit >= LATE;
+            l.lit = if dark { 0.0 } else { l.lit + 1.0 };
             if jumped {
                 l.mean = v;
             }
