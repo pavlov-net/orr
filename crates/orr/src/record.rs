@@ -13,9 +13,10 @@
 use std::collections::{BTreeMap, HashSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use orr_lighting::{ReferenceSettings, ViewLighting};
+use orr_lighting::{CAUSTIC_TRIAL, ReferenceSettings, ViewLighting};
 use orr_math::{Quat, Vec3};
 use orr_output::{Reconstruction, Screenshot, ScreenshotRequest, ViewOutput};
 use orr_scene::{FrameStats, ViewHistoryId};
@@ -198,6 +199,8 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
         l.pixel_fraction = 1.0;
         l.pixel_fill = 0;
     }
+    let mut photons = 100;
+    let mut regain = [0, 16, 4, 200];
     for (key, value) in &v.keys {
         let int = || -> u32 { value.parse().unwrap_or_else(|_| panic!("{key}={value}")) };
         let real = || -> f32 { value.parse().unwrap_or_else(|_| panic!("{key}={value}")) };
@@ -211,10 +214,21 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "di" => l.primary_di_candidates = int(),
             "bdi" => l.bounce_di_candidates = int(),
             "exp" => l.experiment = int(),
+            // Gives back what the denoiser takes of the light, remembering that many frames.
+            "regain" => regain[0] = int(),
+            // Percent of the scene's own photons.
+            "photons" => photons = int(),
+            "regain_tile" => regain[1] = int(),
+            "regain_prior" => regain[2] = int(),
+            "regain_most" => regain[3] = int(),
             "stages" => l.stage_passes = int() != 0,
             "frames" | "warm" | "rr" | "yaw" | "slide" => {}
             _ => panic!("unknown key {key}"),
         }
+    }
+    CAUSTIC_TRIAL[2].store(photons, Ordering::Relaxed);
+    for (trial, value) in orr_output::REGAIN_TRIAL.iter().zip(regain) {
+        trial.store(value, Ordering::Relaxed);
     }
     l
 }

@@ -20,9 +20,6 @@ pub static REGAIN_TRIAL: [AtomicU32; 4] = [
     AtomicU32::new(200),
 ];
 
-/// The ranges of luminance a tile holds apart (`RANGES` in `regain.slang`).
-const RANGES: u64 = 8;
-
 /// What one frame's pass reads and writes.
 pub struct RegainPass {
     /// The pre-exposed radiance the denoiser read.
@@ -49,7 +46,7 @@ pub struct Regain {
     roots: Allocation<regain::Root>,
     slots: u64,
     /// Both frames' tiles, and what they were made for.
-    tiles: Option<([Allocation<[f32; 2]>; 2], [u32; 3])>,
+    tiles: Option<([Allocation<[f32; 4]>; 2], [u32; 3])>,
     frame: u64,
 }
 
@@ -85,7 +82,7 @@ impl Regain {
         let key = [grid[0], grid[1], tile];
         let mut reset = pass.reset;
         if self.tiles.as_ref().is_none_or(|(_, k)| *k != key) {
-            let count = u64::from(grid[0]) * u64::from(grid[1]) * RANGES;
+            let count = u64::from(grid[0]) * u64::from(grid[1]);
             let make = || {
                 self.device
                     .gpu_malloc(MemoryKind::DeviceLocal, count, "regain tiles")
