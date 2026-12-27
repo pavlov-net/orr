@@ -1499,7 +1499,7 @@ public bool launch_runs(PathRoot r, uint2 pixel)
 // (NEURAL_FIRST).
 public bool traces_first(PathRoot r, uint2 pixel)
 {
-    return !neural_lights_first(r.cache) || (full_at(r, pixel) && neural_wants_first(r.cache, pixel, r.frame));
+    return !neural_lights_first(r.cache) || full_at(r, pixel);
 }
 
 // Whether the root's launch runs its view's full paths alone, or their companion wavelengths.

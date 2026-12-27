@@ -225,28 +225,13 @@ FirstTile* neural_first_tile(NeuralCacheGpu* c, int2 tile)
 // luminances.
 public void neural_first_weigh(WorldCacheGpu* cache, uint2 pixel, float light, float answer)
 {
-    if (!isfinite(light) || cache.neural.first_sure + cache.neural.first_doubt <= 0.0)
+    if (!isfinite(light) || cache.neural.first_sure <= 0.0)
         return;
     float* at = (float*)neural_first_tile(cache.neural, int2(pixel / FIRST_TILE));
     atomic_add_f32(at, light);
     atomic_add_f32(at + 1, answer);
     atomic_add_f32(at + 2, (light - answer) * (light - answer));
     atomic_add_f32(at + 3, 1.0);
-}
-
-// Whether a block's full path at `pixel` runs whole in `frame`: more often where the answers around it are
-// off by more than the noise of the whole paths of late explains, always where too few of those tell.
-public bool neural_wants_first(WorldCacheGpu* cache, uint2 pixel, uint frame)
-{
-    NeuralCacheGpu* c = cache.neural;
-    if (c.first_doubt <= 0.0)
-        return true;
-    uint3 h = pcg3d(uint3(pixel, frame ^ 0x2D0B7));
-    int2 near = int2(pixel) + int2(h.xy % FIRST_TILE) - int(FIRST_TILE / 2);
-    float4 sum = neural_first_tile(c, near / int(FIRST_TILE)).late;
-    float apart = sum.x - sum.y;
-    float off = sqrt(max(apart * apart - 2.0 * sum.z, 0.0)) / max(sum.y, 1e-30);
-    return sum.w < 4.0 || unit_float(h.z) < max(c.first_doubt * off, c.first_least);
 }
 
 // `gain` moved toward how much more light the whole paths of `sum` (as `FirstTile`) found than the

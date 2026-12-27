@@ -133,9 +133,6 @@ struct Settings {
     /// How much of its own light a pixel whose whole path ran shows (NEURAL_FIRST).
     first_mix: f32,
     first_sure: f32,
-    first_keep: f32,
-    first_doubt: f32,
-    first_least: f32,
     /// Train on frames of this index and below alone.
     until: u64,
 }
@@ -432,9 +429,6 @@ impl NeuralCache {
             mirror: var("ORR_NRC_MIRROR", 0.25),
             first_mix: var("ORR_NRC_FIRST_MIX", 1.0),
             first_sure: var("ORR_NRC_FIRST_SURE", 0.0),
-            first_keep: var("ORR_NRC_FIRST_KEEP", 0.75),
-            first_doubt: var("ORR_NRC_FIRST_DOUBT", 0.0),
-            first_least: var("ORR_NRC_FIRST_LEAST", 0.25),
         };
         assert!((1..=MAX_STEPS as u32).contains(&settings.steps));
         let entries = 1u64 << settings.entries_log2;
@@ -584,16 +578,12 @@ impl NeuralCache {
                 unreached: s.unreached,
                 again: s.again,
                 again_least: s.again_least,
-                _pad: 0,
                 seconds: self.seconds.gpu().cast(),
                 first_hits: self.firsts.as_ref().map_or(GpuPtr::NULL, |f| f.hits.gpu()),
                 mirror: s.mirror,
                 first_mix: s.first_mix,
                 first_tiles: self.first_tiles.gpu(),
                 first_sure: s.first_sure,
-                first_keep: s.first_keep,
-                first_doubt: s.first_doubt,
-                first_least: s.first_least,
             },
         );
         let state = self.learner.state();
@@ -660,7 +650,7 @@ impl NeuralCache {
         if s.mode & NEURAL_TABLE_PACKED != 0 {
             list.dispatch(&p.regions, root(0), [TABLE_REGIONS / 64, 1, 1]);
         }
-        if s.mode & NEURAL_FIRST != 0 && s.first_sure + s.first_doubt > 0.0 {
+        if s.mode & NEURAL_FIRST != 0 && s.first_sure > 0.0 {
             let groups = (FIRST_TILE_COLUMNS * FIRST_TILE_ROWS).div_ceil(64);
             list.dispatch(&p.first_tiles, root(0), [groups, 1, 1]);
         }

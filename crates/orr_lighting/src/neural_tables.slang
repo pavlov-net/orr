@@ -178,6 +178,7 @@ public static const uint FIRST_PAST = 1 << 10;
 // The sides of the pixel tiles that weigh the network's answers for first surfaces, and their rows and
 // columns.
 public static const uint FIRST_TILE = 16;
+public static const float FIRST_KEEP = 0.75;
 public static const float FIRST_KEEP_SLOW = 0.96;
 [Host] public static const uint FIRST_TILE_COLUMNS = 256;
 [Host] public static const uint FIRST_TILE_ROWS = 144;
@@ -187,7 +188,7 @@ public static const float FIRST_KEEP_SLOW = 0.96;
 public struct FirstTile
 {
     float4 now;                  // of this frame
-    float4 late;                 // of the ones before, each counting `NeuralCacheGpu.first_keep` of the next
+    float4 late;                 // of the ones before, each counting FIRST_KEEP of the next
     float4 slow;                 // of those, each counting FIRST_KEEP_SLOW of the next
 }
 
@@ -278,7 +279,7 @@ public struct NeuralCacheGpu
     // and at least `again_least`.
     float again;
     float again_least;
-    uint _pad;
+    float first_sure;            // deviations by which a tile's paths must differ from the answers to move them; 0 to never
     // Per pixel of a view the shadow job of NEURAL_SECOND in three words: where it starts, and red; its
     // target, and green; `frame` + 1 with whether the target is a direction in the top bit, 0 once
     // traced, its light and blue.
@@ -287,8 +288,4 @@ public struct NeuralCacheGpu
     float mirror;                // the roughness below which a metal is a mirror there
     float first_mix;             // how much of its own light a pixel whose whole path ran shows
     FirstTile* first_tiles;      // FIRST_TILE_ROWS rows of FIRST_TILE_COLUMNS
-    float first_sure;            // deviations by which a tile's paths must differ from the answers to move them; 0 to never
-    float first_keep;
-    float first_doubt;           // the share of a tile's full paths that run whole for each part its answers are off by; 0 for all
-    float first_least;           // the least of that share
 }
