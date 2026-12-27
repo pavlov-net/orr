@@ -397,6 +397,7 @@ public struct FillLoss<let N : int, let O : int> : INetLoss<O>
     float prior[N];
     float3 target;
     float most;    // of an error
+    bool clean;    // the target has no noise
     public float slopes(float y[O], out float dy[O])
     {
         float w[N];
@@ -405,8 +406,9 @@ public struct FillLoss<let N : int, let O : int> : INetLoss<O>
         float mean = 0.0;
         for (int k = 0; k < N; k++)
             mean += luminance_rec2020(light[k]) / float(N);
-        // Over the light itself, so that shade counts as much as sunlight in any unit of light.
-        float d = 1.0 / (luminance_rec2020(p) + 0.1 * mean + 1e-6);
+        // Over the light itself, so that shade counts as much as sunlight in any unit of light. A
+        // light too bright would count for less than one too dark, so a clean target stands for it.
+        float d = 1.0 / (luminance_rec2020(clean ? target : p) + 0.1 * mean + 1e-6);
         // A rare bright sample would swamp the batch.
         float3 e = clamp((p - target) * d, -most, most);
         for (int k = 0; k < O; k++)
@@ -475,7 +477,7 @@ void learn_at(FillRoot r, uint2 pixel, bool skip_own, float3 light)
         return;
     float prior[NEAR + 1];
     priors(f, prior);
-    FillLoss<NEAR + 1, FILL_O> loss = { f.light, prior, light, (r.mode & FILL_GUIDED) != 0 ? 32.0 : 8.0 };
+    FillLoss<NEAR + 1, FILL_O> loss = { f.light, prior, light, (r.mode & FILL_GUIDED) != 0 ? 32.0 : 8.0, (r.mode & FILL_TAUGHT) != 0 };
     net_learn<FILL_I, FILL_H, FILL_L, FILL_O, FillLoss<NEAR + 1, FILL_O>>(r.learner, f.x, loss);
 }
 
@@ -697,7 +699,7 @@ void learn_wide_at(FillRoot r, uint2 pixel, float3 light)
         all += t.prior[k];
     if (!(t.z > 0.0) || all == 0.0)
         return;
-    FillLoss<WIDE + 1, WIDE_O> loss = { t.light, t.prior, light, 32.0 };
+    FillLoss<WIDE + 1, WIDE_O> loss = { t.light, t.prior, light, 32.0, (r.mode & FILL_TAUGHT) != 0 };
     net_learn<WIDE_I, FILL_H, FILL_L, WIDE_O, FillLoss<WIDE + 1, WIDE_O>>(r.learner, t.x, loss);
 }
 
