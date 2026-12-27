@@ -109,6 +109,8 @@ struct Settings {
     /// Frames after which it starts over once: what it learned before that rests on a world cache that
     /// held little light yet.
     restart: u64,
+    /// Frames from its start in which the network's answers follow the light's size.
+    fresh: u64,
     /// Frames after which each cell of the table forgets what it learned by then, 0 for never.
     ripe: u32,
     /// `base_log2` of the network's features, and whether surfaces that face
@@ -264,6 +266,7 @@ impl NeuralCache {
             seen: var("ORR_NRC_SEEN", 50.0),
             report: var("ORR_NRC_REPORT", 0) != 0,
             restart: var("ORR_NRC_RESTART", 0),
+            fresh: var("ORR_NRC_FRESH", 64),
             ripe: var("ORR_NRC_RIPE", 0),
             net_base: var("ORR_NRC_NETBASE", var("ORR_NRC_BASE", -5)),
             facing: var("ORR_NRC_FACING", 0),
@@ -351,7 +354,7 @@ impl NeuralCache {
         }
         let s = &self.settings;
         self.restarts = s.restart > 0 && frame == self.since + s.restart;
-        if s.report && frame % 32 == 0 {
+        if s.report && (frame % 32 == 0 || frame < self.since + 64) {
             let r = &self.readback.as_slice().unwrap()[slot * STATS..][..STATS];
             log::info!(
                 "neural cache frame {frame}: offered {} trained on {} scale {:.4e} loss {:.4}",
@@ -447,6 +450,10 @@ impl NeuralCache {
                     seen: s.seen / 100.0,
                     keeps: s.keeps,
                     replay: self.replay.gpu(),
+                    fresh: u32::from(frame < self.since + s.fresh),
+                    _pad0: 0,
+                    _pad1: 0,
+                    _pad2: 0,
                 },
             );
         }

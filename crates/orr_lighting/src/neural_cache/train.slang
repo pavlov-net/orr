@@ -40,6 +40,10 @@ struct Root
     float seen;
     uint keeps;                  // samples kept for later frames; 0 to train on the frame's own
     NeuralSample* replay;        // `keeps`
+    uint fresh;                  // whether the network started a moment ago
+    uint _pad0;
+    uint _pad1;
+    uint _pad2;
 }
 ORR_ROOT(Root);
 
@@ -146,8 +150,10 @@ void begin()
             s.scale = scale;
         else if (ratio > 2.0 || ratio < 0.5)
         {
-            // The output is linear in the last layer's weights, which take on the change.
-            for (uint i = root.last; i < root.count; i++)
+            // The output is linear in the last layer's weights, which take on the change. What is fresh
+            // stays in proportion to the light instead: the first frames' says little of what follows, and
+            // weights scaled up for it would take long to learn.
+            for (uint i = root.last; i < root.count && root.fresh == 0; i++)
             {
                 root.masters[i] *= ratio;
                 root.means[i] *= ratio;
@@ -155,7 +161,7 @@ void begin()
                 root.moments[2 * i] /= ratio;
                 root.moments[2 * i + 1] /= ratio * ratio;
             }
-            s.ratio = ratio;
+            s.ratio = root.fresh == 0 ? ratio : 1.0;
             s.scale = scale;
         }
     }
