@@ -12,12 +12,14 @@ use crate::Result;
 use crate::shaders::regain;
 
 /// Frames a tile remembers, 0 for no pass; pixels per side of a tile; frames of no change that its
-/// ratio is held back by; and the most it multiplies by, in percent.
-pub static REGAIN_TRIAL: [AtomicU32; 4] = [
+/// ratio is held back by; the most it multiplies by, in percent; and whether tiles blend with those
+/// around them.
+pub static REGAIN_TRIAL: [AtomicU32; 5] = [
     AtomicU32::new(0),
     AtomicU32::new(16),
     AtomicU32::new(4),
     AtomicU32::new(200),
+    AtomicU32::new(0),
 ];
 
 /// The ranges of luminance a tile holds apart (`RANGES` in `regain.slang`).
@@ -45,11 +47,12 @@ pub struct RegainPass {
 pub struct Regain {
     device: Device,
     gather: ComputePipeline,
+    smooth: ComputePipeline,
     apply: ComputePipeline,
     roots: Allocation<regain::Root>,
     slots: u64,
-    /// Both frames' tiles, and what they were made for.
-    tiles: Option<([Allocation<[f32; 2]>; 2], [u32; 3])>,
+    /// Both frames' tiles, the blended ones, and what they were made for.
+    tiles: Option<([Allocation<[f32; 2]>; 3], [u32; 3])>,
     frame: u64,
 }
 
@@ -64,6 +67,7 @@ impl Regain {
         Ok(Self {
             device: device.clone(),
             gather: pipeline("gather")?,
+            smooth: pipeline("smooth")?,
             apply: pipeline("apply")?,
             roots: device.gpu_malloc(MemoryKind::Upload, slots, "regain roots")?,
             slots,
@@ -74,8 +78,8 @@ impl Regain {
 
     /// Records the pass, unless [`REGAIN_TRIAL`] leaves it out.
     pub fn record(&mut self, list: &mut CommandList<'_>, pass: &RegainPass) -> Result<()> {
-        let [frames, tile, prior, most] =
-            [0, 1, 2, 3].map(|k| REGAIN_TRIAL[k].load(Ordering::Relaxed));
+        let [frames, tile, prior, most, wide] =
+            [0, 1, 2, 3, 4].map(|k| REGAIN_TRIAL[k].load(Ordering::Relaxed));
         if frames == 0 {
             // What a later frame would find is old.
             self.tiles = None;
@@ -90,7 +94,7 @@ impl Regain {
                 self.device
                     .gpu_malloc(MemoryKind::DeviceLocal, count, "regain tiles")
             };
-            self.tiles = Some(([make()?, make()?], key));
+            self.tiles = Some(([make()?, make()?, make()?], key));
             reset = true;
         }
         let tiles = &self.tiles.as_ref().expect("made above").0;
@@ -123,6 +127,9 @@ impl Regain {
             frames: frames as f32,
             prior: prior as f32,
             most: most as f32 / 100.0,
+            shown: tiles[if wide != 0 { 2 } else { now }].gpu(),
+            _pad0: 0,
+            _pad1: 0,
             reset: u32::from(reset),
         };
         let root = self.roots.gpu().offset(slot);
@@ -133,6 +140,14 @@ impl Regain {
             [grid[0].div_ceil(4), grid[1].div_ceil(4), 1],
         );
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+        if wide != 0 {
+            list.dispatch(
+                &self.smooth,
+                root,
+                [grid[0].div_ceil(4), grid[1].div_ceil(4), 1],
+            );
+            list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+        }
         list.dispatch(
             &self.apply,
             root,

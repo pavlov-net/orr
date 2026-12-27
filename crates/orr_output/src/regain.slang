@@ -24,6 +24,9 @@ struct Root
     float frames;              // frames a tile remembers
     float prior;               // frames of no change that a full tile's ratio is held back by
     float most;                // the most it multiplies by, and the inverse of the least
+    float2* shown;             // what `apply` reads: `after`, or what `smooth` makes of it
+    uint _pad0;
+    uint _pad1;
 }
 ORR_ROOT(Root);
 
@@ -103,6 +106,25 @@ void gather(uint3 id: SV_DispatchThreadID)
     }
 }
 
+// Blends every tile's sums with those of the tiles around it, so that chance in one tile shows less.
+[shader("compute")]
+[numthreads(4, 4, 1)]
+void smooth(uint3 id: SV_DispatchThreadID)
+{
+    if (id.x >= root.columns || id.y >= root.rows)
+        return;
+    for (uint k = 0; k < RANGES; k++)
+    {
+        float2 sum = float2(0.0);
+        for (int y = -1; y <= 1; y++)
+        {
+            for (int x = -1; x <= 1; x++)
+                sum += tile_at(root.after, int2(id.xy) + int2(x, y), k) * float((2 - abs(x)) * (2 - abs(y))) / 16.0;
+        }
+        root.shown[(id.y * root.columns + id.x) * RANGES + k] = sum;
+    }
+}
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void apply(uint3 id: SV_DispatchThreadID)
@@ -115,7 +137,7 @@ void apply(uint3 id: SV_DispatchThreadID)
     float range = range_of(luminance_rec2020(c.rgb));
     uint low = uint(range);
     float f = range - float(low);
-    float2 t = lerp(tiles_at(root.after, at, low), tiles_at(root.after, at, low + 1), f);
+    float2 t = lerp(tiles_at(root.shown, at, low), tiles_at(root.shown, at, low + 1), f);
     float held = root.prior * float(root.tile * root.tile) / 8.0;
     float gain = clamp((t.x + held) / (t.y + held), 1.0 / root.most, root.most);
     image[id.xy] = float4(c.rgb * gain, c.a);
