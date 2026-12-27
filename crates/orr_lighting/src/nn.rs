@@ -1,0 +1,403 @@
+//! Small fully connected networks that kernels evaluate with `orr_lighting.nn`'s `net_eval`:
+//! [`Network`] holds one, [`NetworkBuffer`] uploads it, and [`Trainer`] fits it on the GPU to
+//! batches the caller's own kernels write.
+
+use half::f16;
+use orr_gpu::{
+    Allocation, CommandList, ComponentType, ComputePipeline, Device, GpuPtr, Hazards,
+    MatrixConversion, MatrixFormat, MatrixLayout, MemoryKind, ShaderStage, SpecData, Stages,
+};
+
+use crate::Error;
+use crate::shaders::nn::NN_LAYERS;
+use crate::shaders::nn_train::{self, Root};
+use crate::shaders::types::NetGpu;
+
+const MAGIC: [u8; 4] = *b"ORNN";
+
+/// A network's sizes and weights.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Network {
+    /// Inputs, each hidden layer's width, and outputs: what `net_eval` takes as `I`, `H` (`L`
+    /// times) and `O`.
+    pub sizes: Vec<usize>,
+    /// Per layer, per output, a weight for each input and then the bias.
+    pub weights: Vec<f32>,
+}
+
+impl Network {
+    /// A network of random weights to fit, of `sizes` in multiples of 4.
+    pub fn new(sizes: &[usize], seed: u32) -> Self {
+        assert!(
+            (2..=NN_LAYERS as usize + 1).contains(&sizes.len())
+                && sizes.iter().all(|s| *s > 0 && s % 4 == 0),
+            "network sizes {sizes:?}"
+        );
+        let mut s = seed.wrapping_mul(2) | 1;
+        let mut random = || {
+            s ^= s << 13;
+            s ^= s >> 17;
+            s ^= s << 5;
+            (s >> 8) as f32 / (1u32 << 24) as f32
+        };
+        let mut weights = Vec::new();
+        for w in sizes.windows(2) {
+            // He et al.'s uniform range for layers of max(x, 0).
+            let reach = (6.0 / w[0] as f32).sqrt();
+            for _ in 0..w[1] {
+                weights.extend((0..w[0]).map(|_| (random() * 2.0 - 1.0) * reach));
+                weights.push(0.0);
+            }
+        }
+        Self {
+            sizes: sizes.to_vec(),
+            weights,
+        }
+    }
+
+    /// Where each layer's weights start.
+    fn layers(&self) -> impl Iterator<Item = (usize, usize, usize)> {
+        let mut at = 0;
+        self.sizes.windows(2).map(move |w| {
+            let start = at;
+            at += (w[0] + 1) * w[1];
+            (start, w[0], w[1])
+        })
+    }
+
+    /// The outputs at `x`, on the CPU.
+    pub fn eval(&self, x: &[f32]) -> Vec<f32> {
+        let mut v = x.to_vec();
+        let last = self.sizes.len() - 2;
+        for (l, (at, k, r)) in self.layers().enumerate() {
+            v = self.weights[at..at + (k + 1) * r]
+                .chunks_exact(k + 1)
+                .map(|w| {
+                    let s = w[k] + w.iter().zip(&v).map(|(a, b)| a * b).sum::<f32>();
+                    if l == last { s } else { s.max(0.0) }
+                })
+                .collect();
+        }
+        v
+    }
+
+    /// The network as a file.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut b = MAGIC.to_vec();
+        b.extend((self.sizes.len() as u32).to_le_bytes());
+        b.extend(self.sizes.iter().flat_map(|s| (*s as u32).to_le_bytes()));
+        b.extend(self.weights.iter().flat_map(|w| w.to_le_bytes()));
+        b
+    }
+
+    /// The network of a file [`Self::to_bytes`] wrote.
+    pub fn from_bytes(b: &[u8]) -> Option<Self> {
+        let words = b.strip_prefix(&MAGIC)?.as_chunks::<4>().0;
+        let (count, words) = words.split_first()?;
+        let count = u32::from_le_bytes(*count) as usize;
+        if !(2..=NN_LAYERS as usize + 1).contains(&count) || words.len() < count {
+            return None;
+        }
+        let (sizes, weights) = words.split_at(count);
+        let sizes: Vec<_> = sizes
+            .iter()
+            .map(|w| u32::from_le_bytes(*w) as usize)
+            .collect();
+        let expected: usize = sizes.windows(2).map(|w| (w[0] + 1) * w[1]).sum();
+        (weights.len() == expected).then(|| Self {
+            sizes,
+            weights: weights.iter().map(|w| f32::from_le_bytes(*w)).collect(),
+        })
+    }
+}
+
+/// A network on the GPU, for `net_eval`.
+pub struct NetworkBuffer {
+    header: Allocation<NetGpu>,
+    _bytes: Allocation<u8>,
+}
+
+impl NetworkBuffer {
+    /// Records the upload of `network` into `list`, with a barrier for all that reads it after.
+    pub fn new(
+        device: &Device,
+        list: &mut CommandList<'_>,
+        network: &Network,
+    ) -> Result<Self, Error> {
+        let f16s = |v: &[f32]| v.iter().map(|v| f16::from_f32(*v)).collect::<Vec<_>>();
+        let mut bytes = Vec::new();
+        for (at, k, r) in network.layers() {
+            let w = f16s(&network.weights[at..at + (k + 1) * r]);
+            for row in (0..r).step_by(4) {
+                for c in 0..=k {
+                    for i in 0..4 {
+                        bytes.extend(w[(row + i) * (k + 1) + c].to_le_bytes());
+                    }
+                }
+            }
+        }
+        let mut header = NetGpu {
+            fast: 0,
+            plain: GpuPtr::NULL,
+            matrices: [[0; 4]; 2],
+            biases: [[0; 4]; 2],
+        };
+        let coop = !device.caps().cooperative_vector.is_empty();
+        if coop {
+            let fast = MatrixFormat::new(ComponentType::F16, MatrixLayout::InferencingOptimal);
+            for (l, (at, k, r)) in network.layers().enumerate() {
+                let w = &network.weights[at..at + (k + 1) * r];
+                let matrix: Vec<f16> = w
+                    .chunks_exact(k + 1)
+                    .flat_map(|row| f16s(&row[..k]))
+                    .collect();
+                let bias: Vec<f32> = w.chunks_exact(k + 1).map(|row| row[k]).collect();
+                let start = bytes.len().next_multiple_of(64);
+                let size = device.matrix_bytes(r as u32, k as u32, fast)? as usize;
+                bytes.resize(start + size, 0);
+                device.convert_matrix(
+                    &MatrixConversion {
+                        rows: r as u32,
+                        columns: k as u32,
+                        src_format: MatrixFormat::new(ComponentType::F16, MatrixLayout::RowMajor),
+                        dst_format: fast,
+                    },
+                    bytemuck::cast_slice(&matrix),
+                    &mut bytes[start..],
+                )?;
+                header.matrices[l / 4][l % 4] = start as u32;
+                bytes.resize(bytes.len().next_multiple_of(64), 0);
+                header.biases[l / 4][l % 4] = bytes.len() as u32;
+                bytes.extend(f16s(&bias).iter().flat_map(|b| b.to_le_bytes()));
+            }
+        }
+        let buffer = place(device, list, &bytes, "network")?;
+        header.plain = buffer.gpu().cast();
+        if coop {
+            header.fast = buffer.gpu().address().0;
+        }
+        let header = place(device, list, &[header], "network header")?;
+        list.barrier(Stages::TRANSFER, Stages::ALL, Hazards::empty());
+        Ok(Self {
+            header,
+            _bytes: buffer,
+        })
+    }
+
+    /// What `net_eval` takes.
+    pub fn gpu(&self) -> GpuPtr<NetGpu> {
+        self.header.gpu()
+    }
+}
+
+/// Device memory of `values`, which `list` copies there.
+fn place<T: bytemuck::Pod>(
+    device: &Device,
+    list: &mut CommandList<'_>,
+    values: &[T],
+    name: &str,
+) -> Result<Allocation<T>, Error> {
+    let mut host = device.gpu_malloc::<T>(MemoryKind::Upload, values.len() as u64, name)?;
+    host.as_mut_slice()
+        .expect("upload memory is mapped")
+        .copy_from_slice(values);
+    let local = device.gpu_malloc::<T>(MemoryKind::DeviceLocal, values.len() as u64, name)?;
+    list.copy(
+        local.gpu().cast::<u8>(),
+        host.gpu().cast::<u8>(),
+        size_of_val(values) as u64,
+    );
+    Ok(local)
+}
+
+/// What a fit minimizes: `nn_train.slang`'s `LOSS_*`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Loss {
+    /// The squared error.
+    Squares,
+    /// The cross entropy of the outputs' softmax against targets that sum to 1.
+    Choice,
+    /// The squared error over the network's own value, which fits the mean of noisy targets of a
+    /// high range.
+    Relative,
+}
+
+/// Fits a network on the GPU. Per step the caller's kernel writes a batch into [`Self::inputs`]
+/// and [`Self::targets`], then [`Self::step`] records the rest.
+pub struct Trainer {
+    device: Device,
+    sizes: Vec<usize>,
+    count: usize,
+    weights: Allocation<f32>,
+    moments: Allocation<f32>,
+    values: Allocation<f32>,
+    slopes: Allocation<f32>,
+    targets: Allocation<f32>,
+    losses: Allocation<f32>,
+    forward: ComputePipeline,
+    loss: ComputePipeline,
+    backward: ComputePipeline,
+    update: ComputePipeline,
+    steps: u32,
+}
+
+impl Trainer {
+    /// A fit of batches of `count` samples that starts from `network`. Records its upload into
+    /// `list`.
+    pub fn new(
+        device: &Device,
+        list: &mut CommandList<'_>,
+        network: &Network,
+        count: usize,
+    ) -> Result<Self, Error> {
+        let pipeline = |entry| -> Result<_, Error> {
+            let stage = ShaderStage::new(device, &nn_train::MODULE, entry, SpecData::default())?;
+            Ok(device.create_compute_pipeline(&stage, entry)?)
+        };
+        let local = |rows: usize, name| {
+            device.gpu_malloc::<f32>(MemoryKind::DeviceLocal, (rows * count) as u64, name)
+        };
+        let units = network.sizes.iter().map(|s| s + 1).sum();
+        let trainer = Self {
+            device: device.clone(),
+            weights: place(device, list, &network.weights, "weights")?,
+            moments: place(
+                device,
+                list,
+                &vec![0.0; 2 * network.weights.len()],
+                "moments",
+            )?,
+            values: local(units, "layer values")?,
+            slopes: local(units, "layer slopes")?,
+            targets: local(network.sizes[network.sizes.len() - 1], "targets")?,
+            losses: local(1, "losses")?,
+            sizes: network.sizes.clone(),
+            count,
+            forward: pipeline("forward")?,
+            loss: pipeline("loss")?,
+            backward: pipeline("backward")?,
+            update: pipeline("step")?,
+            steps: 0,
+        };
+        // The bias's input to the first layer; `forward` writes the other layers'.
+        let ones = place(device, list, &vec![1.0f32; count], "ones")?;
+        list.barrier(Stages::TRANSFER, Stages::TRANSFER, Hazards::empty());
+        list.copy(
+            trainer
+                .values
+                .gpu()
+                .offset((trainer.sizes[0] * count) as u64)
+                .cast::<u8>(),
+            ones.gpu().cast::<u8>(),
+            (count * 4) as u64,
+        );
+        list.barrier(Stages::TRANSFER, Stages::ALL, Hazards::empty());
+        Ok(trainer)
+    }
+
+    /// Where a kernel writes input `k` of sample `i`: at `k * count + i`.
+    pub fn inputs(&self) -> GpuPtr<f32> {
+        self.values.gpu()
+    }
+
+    /// Where a kernel writes the target of output `k` of sample `i`: at `k * count + i`.
+    pub fn targets(&self) -> GpuPtr<f32> {
+        self.targets.gpu()
+    }
+
+    /// Each sample's loss as of the last step.
+    pub fn losses(&self) -> GpuPtr<f32> {
+        self.losses.gpu()
+    }
+
+    /// Records one step of Adam at `rate` on the batch written before, compute shader writes to
+    /// which it waits for. `weights` holds a weight per sample, or is null.
+    pub fn step(
+        &mut self,
+        list: &mut CommandList<'_>,
+        rate: f32,
+        loss: Loss,
+        weights: GpuPtr<f32>,
+    ) {
+        self.steps += 1;
+        let n = self.count as u32;
+        let layers = self.sizes.len() - 1;
+        let mut roots = Vec::with_capacity(layers);
+        let (mut row, mut at) = (0u64, 0u64);
+        for l in 0..layers {
+            let (k, r) = (self.sizes[l], self.sizes[l + 1]);
+            let next = row + ((k + 1) * self.count) as u64;
+            roots.push(Root {
+                weights: self.weights.gpu().offset(at),
+                moments: self.moments.gpu().offset(2 * at),
+                inputs: self.values.gpu().offset(row),
+                outputs: self.values.gpu().offset(next),
+                input_slopes: self.slopes.gpu().offset(row),
+                slopes: self.slopes.gpu().offset(next),
+                targets: self.targets.gpu(),
+                sample_weights: weights,
+                losses: self.losses.gpu(),
+                net: GpuPtr::NULL,
+                count: n,
+                width: k as u32,
+                height: r as u32,
+                last: u32::from(l + 1 == layers),
+                loss: match loss {
+                    Loss::Squares => nn_train::LOSS_SQUARES,
+                    Loss::Choice => nn_train::LOSS_CHOICE,
+                    Loss::Relative => nn_train::LOSS_RELATIVE,
+                },
+                step: self.steps,
+                rate,
+                block: (at / 4) as u32,
+            });
+            row = next;
+            at += ((k + 1) * r) as u64;
+        }
+        let groups = n.div_ceil(32);
+        let wait = |list: &mut CommandList<'_>| {
+            list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+        };
+        wait(list);
+        for r in &roots {
+            list.dispatch_inline(&self.forward, r, [groups, r.height + 1, 1]);
+            wait(list);
+        }
+        let last = roots.last().expect("a layer");
+        list.dispatch_inline(&self.loss, last, [groups, 1, 1]);
+        wait(list);
+        for r in roots[1..].iter().rev() {
+            list.dispatch_inline(&self.backward, r, [groups, r.width, 1]);
+            wait(list);
+        }
+        for r in &roots {
+            let weights = (r.width + 1) * r.height;
+            list.dispatch_inline(&self.update, r, [weights.div_ceil(32), 1, 1]);
+        }
+        wait(list);
+    }
+
+    /// The network as of the steps submitted so far, once `wait` has waited for a list.
+    pub fn network(
+        &self,
+        mut list: CommandList<'_>,
+        wait: impl FnOnce(CommandList<'_>),
+    ) -> Result<Network, Error> {
+        let count = self.weights.len();
+        let host = self
+            .device
+            .gpu_malloc::<f32>(MemoryKind::Readback, count, "fitted weights")?;
+        list.barrier(Stages::ALL, Stages::TRANSFER, Hazards::empty());
+        list.copy(
+            host.gpu().cast::<u8>(),
+            self.weights.gpu().cast::<u8>(),
+            count * 4,
+        );
+        list.barrier(Stages::TRANSFER, Stages::HOST, Hazards::empty());
+        wait(list);
+        Ok(Network {
+            sizes: self.sizes.clone(),
+            weights: host.as_slice().expect("readback memory is mapped").to_vec(),
+        })
+    }
+}
