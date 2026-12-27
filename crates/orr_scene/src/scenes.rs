@@ -14,7 +14,7 @@ use orr_gpu::{
     RayPipeline, SamplerDesc, SamplerIndex, ShaderModule, SpecData, Stages, StorageImageIndex,
     TextureIndex, TimelinePoint,
 };
-use orr_math::{DVec3, IVec3, Vec3};
+use orr_math::{DVec3, IVec3, Quat, Vec3};
 use orr_pack::AssetId;
 use orr_pack::clip::Clip;
 use orr_pack::groom::GroomSection;
@@ -26,7 +26,7 @@ use crate::arena::{ArenaReport, ArenaRequest, ViewArena, ViewStep};
 use crate::clusters::ClusterTable;
 use crate::decals::{self, build_bins};
 use crate::detail::{Detail, Sample};
-use crate::domes::dome_gpu;
+use crate::domes::{Dome, dome_gpu};
 use crate::drawn::OpaqueHook;
 use crate::features::SceneFeatures;
 use crate::groom::{self, GroomKernels};
@@ -1459,6 +1459,17 @@ impl Scenes {
     pub fn texture_primaries(&self, m: MountId, id: AssetId) -> Result<Option<Primaries>> {
         let id = self.core.mounts.lookup(m, id, |r| &r.texture_primaries)?;
         Ok(Primaries::from_id(id))
+    }
+
+    /// A dome of the cooked environment map `id` of mount `m` as it stands, for
+    /// [`SceneWriter::add_dome`]: unturned, in the primaries its header states.
+    pub fn dome(&self, m: MountId, id: AssetId) -> Result<Dome> {
+        Ok(Dome {
+            map: self.texture(m, id)?,
+            primaries: self.core.mounts.lookup(m, id, |r| &r.texture_primaries)?,
+            rotation: Quat::IDENTITY,
+            color: Vec3::ONE,
+        })
     }
 
     /// The cooked material `id` of mount `m`, for consumer data and [`MaterialWriter`] edits.

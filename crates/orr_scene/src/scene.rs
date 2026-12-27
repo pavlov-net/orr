@@ -4476,14 +4476,21 @@ impl<'f> SceneWriter<'f> {
         }
         // All but what its PTLAS instance was written with, which the scene pass compares with the
         // record.
-        for (at, words) in [
-            (0, std::mem::offset_of!(ProducerStateGpu, rt_flags) / 4),
-            (std::mem::offset_of!(ProducerStateGpu, blas), 2),
-            (std::mem::offset_of!(ProducerStateGpu, refused), 1),
+        let flags = std::mem::offset_of!(ProducerStateGpu, rt_flags);
+        let key = std::mem::offset_of!(ProducerStateGpu, rt_key);
+        let after_key = key + size_of_val(&ProducerStateGpu::zeroed().rt_key);
+        for (at, end) in [
+            (0, flags),
+            (flags + size_of::<u32>(), key),
+            (after_key, size_of::<ProducerStateGpu>()),
         ] {
             let (to, from) = (state + at as u64, built.address().0 + at as u64);
-            cpu.records
-                .push(Record::copy(self.next_seq(), to, from, words as u32));
+            cpu.records.push(Record::copy(
+                self.next_seq(),
+                to,
+                from,
+                ((end - at) / 4) as u32,
+            ));
         }
         cpu.count_users(producer.groups, 1);
         if let Some(old) = cpu.producers[index as usize].replace(producer) {

@@ -1189,6 +1189,11 @@ impl Renderer {
         Ok(self.scenes.texture_primaries(m, id)?)
     }
 
+    /// A dome of the cooked environment map `id` of mount `m` ([`scene::Scenes::dome`]).
+    pub fn dome(&self, m: MountId, id: orr_pack::AssetId) -> Result<scene::Dome> {
+        Ok(self.scenes.dome(m, id)?)
+    }
+
     /// The cooked material `id` of mount `m`, for consumer data and [`MaterialWriter`] edits.
     pub fn material(&self, m: MountId, id: orr_pack::AssetId) -> Result<MaterialId> {
         Ok(self.scenes.material(m, id)?)

@@ -67,6 +67,8 @@ use tests::scene::{Workers, focus, linked, pipeline, texels};
 
 use super::paged;
 
+use shortage::{Shortages, with_shortages};
+
 mod changes;
 mod forest;
 mod shortage;
@@ -12096,7 +12098,18 @@ fn an_unmount_takes_a_skinned_page_and_its_motion_from_the_scene() {
     let is_page = |e: &&Entry| e.class == Class::InstancePage as u16;
     let entry = archive.entries().iter().find(is_page).expect("the page");
 
-    let mut scenes = Scenes::new(device(), &renderer_desc()).unwrap();
+    // Each write of the scene allocates memory, which can run out.
+    let mut scenes = Scenes::new(
+        device(),
+        &RendererDesc {
+            budgets: Budgets {
+                upload_block: 1,
+                ..renderer_desc().budgets
+            },
+            ..renderer_desc()
+        },
+    )
+    .unwrap();
     let _workers = Workers::start(&scenes, 2);
     let scene = scenes.create_scene(&SceneDesc::default()).unwrap();
     let list = [scene];
@@ -12137,17 +12150,19 @@ fn an_unmount_takes_a_skinned_page_and_its_motion_from_the_scene() {
                     anchor: DVec3::ZERO,
                 })
                 .unwrap();
-            s.add_skinned_page(&SkinnedPageRef {
-                frame: None,
-                page,
-                palette,
-                palette_first: 0,
-                material_set: None,
-                flags: InstanceFlags::RASTER | InstanceFlags::RAY,
-                rt_range: 100.0,
-                user_tag: 0,
-            })
-            .unwrap();
+            // A page refused for memory leaves none of its copies.
+            with_shortages(Shortages::All, || {
+                s.add_skinned_page(&SkinnedPageRef {
+                    frame: None,
+                    page,
+                    palette,
+                    palette_first: 0,
+                    material_set: None,
+                    flags: InstanceFlags::RASTER | InstanceFlags::RAY,
+                    rt_range: 100.0,
+                    user_tag: 0,
+                })
+            });
         }),
         1,
     )[0];
