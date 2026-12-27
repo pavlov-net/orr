@@ -340,7 +340,7 @@ ShadowWalk trace_shadow(PathRoot r, uint slot, PathWords at, uint flags, float e
     float3 arriving = float3(asfloat(w4.w), asfloat(w5.w), asfloat(w2.y));
     // Most rays that would find what nearly all before them did are taken for it.
     bool counts = !walks && !checked && (from_view(r) || from_update(r)) && !path_reference(r) && neural_shadows(r.cache, from_update(r));
-    uint count_at = 0;
+    uint2 count_at = uint2(0);
     uint draw = 0;
     if (counts)
     {

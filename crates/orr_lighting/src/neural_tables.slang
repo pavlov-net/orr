@@ -44,6 +44,7 @@ public static const uint NEURAL_SHADOWS = 1 << 10;
 // So do the world cache's update paths.
 public static const uint NEURAL_SHADOWS_UPDATES = 1 << 11;
 [Host] public static const uint SHADOW_CELLS = 1 << 22;
+public static const uint SHADOW_KEY = 0xfff00000u;
 // The rays a place holds for a light before their word is taken, and before it halves them.
 public static const uint SHADOW_NEED = 32;
 public static const uint SHADOW_MOST = 512;
@@ -53,6 +54,15 @@ public static const uint NEURAL_TABLE_FAR = 1 << 9;
 // Voxel sizes a table's point adds to, one twice the last.
 public static const uint TABLE_LEVELS = 4;
 [Host] public static const uint TABLE_CELLS = 1 << 23;
+// Pairs of cells past those, one for each wider voxel of NEURAL_TABLE_SPREAD.
+[Host] public static const uint TABLE_WIDE_PAIRS = 1 << 18;
+[Host] public static const uint TABLE_ALL_CELLS = TABLE_CELLS + 2 * TABLE_WIDE_PAIRS;
+// A voxel no bounce started in for this many times 16 frames gives its cell to another.
+public static const uint TABLE_LIFE = 8;
+// In place of a cell: the voxel has none.
+public static const uint TABLE_NONE = 0xffffffff;
+// The most a place takes of a wider voxel's light, over what the voxel holds on average.
+public static const float TABLE_SHARE = 4.0;
 // Bounces a voxel holds before a lookup takes it.
 public static const float TABLE_NEED = 64.0;
 // Pixels whose bounces add to the table.
@@ -120,16 +130,19 @@ public struct NeuralCacheGpu
     uint guide;                  // draws that a diffuse ray is taken from
     // Per pixel of a view the sample of its bounce plus 1, and then that of its direction.
     uint* bounces;
-    float4* table;               // TABLE_CELLS sums of light, and in w how many
-    uint4* starts;               // two per pixel: the cells of its bounce; its throughput and how far is near as halves, one past the wide voxel, and marks
+    float4* table;               // TABLE_ALL_CELLS sums of light, and in w how many
+    uint* keys;                  // whose voxel each cell is, and in the low 8 bits when a bounce last started there
+    uint4* starts;               // two per pixel: the cells of its bounce; its throughput and how far is near as halves, two past the wide voxel's cells (1 for none), and marks
     // Bounces a voxel of the finest size holds before each new one takes an old one's place. The next
     // larger size holds four times as many, for its four times as many pixels.
     float most;
     float shadow_keep;           // the share of the known shadow rays that is traced all the same
-    uint* shadows;               // SHADOW_CELLS: the rays traced in the high half, those that met nothing in the low
+    uint* shadows;               // SHADOW_CELLS: a key, the rays traced and those that met nothing
     int shadow_size;             // how many times a shadow cell's size doubles from the finest voxel
     float brightest;
     // How many times the size doubles from the finest voxel to that of the light above `brightest`.
     uint wide;
     float near;
+    uint now;                    // sixteens of frames, in 8 bits
+    uint _pad0;
 }
