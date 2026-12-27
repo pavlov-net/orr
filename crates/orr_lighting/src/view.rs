@@ -187,6 +187,7 @@ pub struct ViewLighting {
     ///   nothing;
     /// - 4096 to limit samples far brighter than their surface has been, which leave spots;
     /// - 8192 to keep apart the lights of surfaces a little farther from each other, such as leaves;
+    /// - 16384, with 32, to tell the network how far apart lights are and not which is brighter;
     /// - 65536 to keep frames' paths and guides in files, and with a fill what it leaves after them;
     ///   131072 for a frame it keeps.
     pub pixel_fill: u32,

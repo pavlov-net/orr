@@ -38,6 +38,9 @@ import orr_lighting.nn_learn;
 [Host] public static const uint FILL_LIMIT = 128;
 /// Keeps lights apart that belong to leaves a little farther from each other.
 [Host] public static const uint FILL_LEAVES = 256;
+/// With `FILL_GUIDED`, the network is told how far apart lights are and not which is brighter: told
+/// that, it picks the darker ones, which hide noise, and the picture darkens.
+[Host] public static const uint FILL_EVEN = 512;
 /// The passes of `widen`.
 [Host] public static const uint FILL_LEVELS = 3;
 
@@ -416,7 +419,7 @@ FillPixel fill_pixel(FillRoot r, uint2 pixel, bool skip_own)
                 uint light = (r.mode & FILL_WIDE) != 0 ? r.shown_before[index] : s.light;
                 l = s.z > 0.0 ? clamp(0.5 * log2((since_last(r) * luminance_rec2020(unpack_rgb9e5(light)) + 0.03 * mean) / here), -1.0, 1.0) : 1.0;
             }
-            f.x[k] = half(l);
+            f.x[k] = half((r.mode & FILL_EVEN) != 0 ? abs(l) : l);
         }
         // Told whether its samples are brighter or darker than the last frame, a network would take
         // the one and leave the other, and the light would drift.

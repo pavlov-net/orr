@@ -16,9 +16,9 @@ use crate::Error;
 use crate::nn::{Learner, Network};
 use crate::scene::device_local;
 use crate::shaders::pixel_fill::{
-    FILL_DENOISE, FILL_GUIDED, FILL_H, FILL_I, FILL_L, FILL_LEAVES, FILL_LEVELS, FILL_LIMIT,
-    FILL_NETWORK, FILL_O, FILL_SPATIAL, FILL_TAUGHT, FILL_WIDE, FILL_WIDE_NETWORK, WIDE_I, WIDE_O,
-    fill,
+    FILL_DENOISE, FILL_EVEN, FILL_GUIDED, FILL_H, FILL_I, FILL_L, FILL_LEAVES, FILL_LEVELS,
+    FILL_LIMIT, FILL_NETWORK, FILL_O, FILL_SPATIAL, FILL_TAUGHT, FILL_WIDE, FILL_WIDE_NETWORK,
+    WIDE_I, WIDE_O, fill,
 };
 use crate::shaders::types::{FillRoot, FillSample, KeptHead, KeptPixel, Taught, WidePixel};
 
@@ -36,6 +36,8 @@ const TAUGHT: u32 = 1024;
 const LIMIT: u32 = 4096;
 /// Keep apart the lights of leaves.
 const LEAVES: u32 = 8192;
+/// Don't tell the network which of two lights is brighter.
+const EVEN: u32 = 16384;
 /// Of a frame alone: learn nothing.
 const AWAY: u32 = 2048;
 /// Of a reference's lighting: keep what it shows for later settings to learn from.
@@ -440,7 +442,8 @@ impl PixelFill {
                 | if wide_network { FILL_WIDE_NETWORK } else { 0 }
                 | if mode & TAUGHT != 0 { FILL_TAUGHT } else { 0 }
                 | if mode & LIMIT != 0 { FILL_LIMIT } else { 0 }
-                | if mode & LEAVES != 0 { FILL_LEAVES } else { 0 },
+                | if mode & LEAVES != 0 { FILL_LEAVES } else { 0 }
+                | if mode & EVEN != 0 { FILL_EVEN } else { 0 },
             stride: self.stride,
             level: 0,
             ..bytemuck::Zeroable::zeroed()
