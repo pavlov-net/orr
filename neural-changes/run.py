@@ -107,11 +107,13 @@ for name, (program, args, env, script, rows, frames) in JOBS.items():
             print(env, command)
             continue
         os.makedirs(env["ORR_REC"], exist_ok=True)
+        done = os.path.join(env["ORR_REC"], "results.jsonl")
+        if os.path.exists(done):
+            os.remove(done)
         begun = time.time()
         with open(os.path.join(env["ORR_REC"], "log.txt"), "w") as log:
             code = subprocess.run(command, env={**os.environ, **env}, stdout=log, stderr=subprocess.STDOUT).returncode
         print(f"  {time.time() - begun:.0f} s, exit {code}", flush=True)
-        done = os.path.join(env["ORR_REC"], "results.jsonl")
         lines = sum(1 for _ in open(done)) if os.path.exists(done) else 0
         if lines < len(settings):
             print(f"  only {lines} of {len(settings)} rows")
