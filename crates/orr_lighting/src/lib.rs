@@ -95,6 +95,7 @@ mod mask_sets;
 mod media;
 #[doc(hidden)]
 pub mod neural_cache;
+pub mod nn;
 pub mod openpbr;
 mod particles;
 mod probe;
@@ -124,8 +125,8 @@ pub use shaders::probe::OriginProbeGpu;
 pub use shaders::types::*;
 pub use subsurface::{SubsurfaceDepth, SubsurfaceTable, subsurface_albedo};
 pub use view::{
-    CompilingKernels, DofBackgroundPass, ExtraGuides, GuideKind, GuideSettings, LightReuse,
-    LightingDebugView, LightingKernels, LightingView, MAX_BOUNCES, MAX_DI_CANDIDATES,
+    CompilingKernels, DofBackgroundPass, ExtraGuides, GuideKind, GuideSettings, LightPlaces,
+    LightReuse, LightingDebugView, LightingKernels, LightingView, MAX_BOUNCES, MAX_DI_CANDIDATES,
     MAX_LOCAL_LIGHT_SHARE, MAX_REUSE_NEIGHBORS, MIN_PIXEL_FRACTION, PathNeeds, PathsRan,
     ReferenceSettings, ThinLens, TracedKind, ViewLighting, ViewPass, WaitedPaths, path_mask,
 };

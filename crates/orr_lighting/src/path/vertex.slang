@@ -29,6 +29,7 @@ import orr_lighting.media;
 import orr_lighting.environment;
 import orr_lighting.froxels;
 import orr_lighting.light_sampling;
+import orr_lighting.light_places;
 import orr_lighting.shadow;
 import orr_lighting.specialize;
 import orr_lighting.neural_cache;
@@ -436,7 +437,7 @@ float inside_length(PathWords at, float3 dir, float t)
 
 // The normal the vertex a path's ray left draws its directional lights at (`vertex_nee_normal`), of
 // its flags `flags` and second hot word `w1`: none (0) where the ray left a point in a medium.
-float3 left_normal(uint flags, uint4 w1)
+public float3 left_normal(uint flags, uint4 w1)
 {
     if (may_scatter() && (flags & HOT_MEDIUM) != 0)
         return float3(0.0);
@@ -953,6 +954,11 @@ LightPick resample_light<let LOCAL : bool, B : ILightDensity>(PathRoot r, B b, f
         v.local = pixel_local_lights(r, pixel);
         k.local = v.local != nullptr;
     }
+    // Experiment: a vertex with no local sampler draws from the lights by place.
+    LightSample* placed = nullptr;
+    LightPlacesGpu* places = light_places(r.cache);
+    if (places != nullptr && v.local == nullptr && given == nullptr && estimates && any(normal != 0.0))
+        placed = place_samples(places, r.cache, r.scene, position, normal, pcg(asuint(position.x) ^ pcg(asuint(position.y) ^ rng.dimension)));
     if (estimates && !b.specular_only())
     {
         // The tile candidates' picks are evenly spaced from one draw, so that no two take one
@@ -981,7 +987,7 @@ LightPick resample_light<let LOCAL : bool, B : ILightDensity>(PathRoot r, B b, f
             if (directional)
                 c = nee_directional_draw(set, v, rng);
             else
-                c = nee_tile_candidate<LOCAL>(set, v, local, pick + i * stride, rng, given);
+                c = nee_tile_candidate<LOCAL>(set, v, local, pick + i * stride, rng, given, placed, PLACE_DRAWS);
             if (again)
             {
                 k.dir = c.dir;
@@ -1012,7 +1018,7 @@ LightPick resample_light<let LOCAL : bool, B : ILightDensity>(PathRoot r, B b, f
             float target = luminance_rec2020(c.radiance) * share;
             // The candidate's density in the vertex's mixture holds its technique's share, by which
             // neither is drawn here.
-            float w = target / c.pdf * (directional ? v.share : (1.0 - v.share) / float(candidates));
+            float w = target / (c.pdf * c.drawn) * (directional ? v.share : (1.0 - v.share) / float(candidates));
             // A first light drawn ahead is the lone candidate, weighed as the draw it won.
             if (given != nullptr && !directional)
                 w *= abs(given.scale);
@@ -1566,6 +1572,9 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     float stray = 0.0;
     BsdfDraw drawn = straight_on ? on.straight_on(b, dir, stray) : b.draw(u.xyz);
     bool strays = u.x < stray;
+    float guided = 1.0;
+    if (FIRST == 1 && first && !LAYER && !photon && !bent && from_view(r) && drawn.drawn && (drawn.lobe & (LOBE_DIFFUSE | LOBE_REFLECTION)) == (LOBE_DIFFUSE | LOBE_REFLECTION) && !path_reference(r) && neural_guides(r.cache))
+        guided = neural_guide(r.cache, r.scene, b, g.position, g.normal, uint4(pixel, r.frame, asuint(u.y)), drawn);
     bool evaluates = drawn.drawn && !drawn.delta;
     float3 wi = drawn.wi;
     if (may2(MAY2_MANIFOLDS))
@@ -1598,6 +1607,8 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     // The next ray, or the walk that its subsurface lobe starts into the surface, which the path's
     // cold words take for the raygen to run.
     BsdfSample s = b.drawn_sample(drawn, scatter_f, scatter_pdf, scatter_diffuse);
+    s.weight *= guided;
+    s.diffuse *= guided;
     LayerPast past = on.meet(r, cold, inside, k.dir, k.weight > 0.0, s);
     // The blue of the job's light and its light id share a word with the ray's cone.
     float job_blue = 0.0;
@@ -1749,10 +1760,33 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         else if (owns && !walking && !window)
             factor = chain_scatter(s, chains, u.w, after);
         throughput *= factor;
-        if (opaque > r.roulette_depth && !LAYER)
+        uint kept = r.roulette_depth >> 16;
+        if (kept != 0 && first && FIRST == 1 && !LAYER && from_view(r) && (s.lobe & LOBE_DIFFUSE) != 0)
+        {
+            float survive = kept <= 100 ? float(kept) / 100.0 : bounce_share(light_places(r.cache), pixel);
+            goes = pcg_float(asuint(u_roulette)) < survive;
+            // Where the network learns this light, it answers for the paths that end, and the light
+            // is the two's blend; elsewhere those that go on stand for them.
+            if (neural_bounces(r.cache))
+            {
+                if (!goes)
+                {
+                    uint4 h = pcg4d(uint4(pixel, r.frame, asuint(u_roulette)));
+                    float4 draws = float4(unit_float(h.x), unit_float(h.y), unit_float(h.z), unit_float(h.w));
+                    float4 gathered = asfloat(load_coherent(at + 3));
+                    gathered.xyz += throughput * neural_incoming(r.cache, r.scene, g.position, g.normal, draws);
+                    store_coherent(at + 3, asuint(gathered));
+                }
+            }
+            else
+                throughput /= survive;
+        }
+        if (goes && first && FIRST == 1 && !LAYER && from_view(r) && (s.lobe & (LOBE_DIFFUSE | LOBE_REFLECTION)) == (LOBE_DIFFUSE | LOBE_REFLECTION) && !path_reference(r) && neural_learns_bounces(r.cache))
+            neural_bounce_start(r.cache, r.scene, pixel, r.frame, g.position, g.normal, s.wi, throughput, guided);
+        if (opaque > (r.roulette_depth & 0xffff) && !LAYER)
         {
             float survive = saturate(max_component(throughput));
-            goes = u_roulette < survive;
+            goes = goes && u_roulette < survive;
             throughput /= max(survive, 1e-6);
         }
         goes = goes && carries(throughput);
@@ -3036,7 +3070,7 @@ float3 picked_light(PathRoot r, LightPick k, float3 throughput, float run, bool 
 // path's `throughput`, which it divides by its chance: false where the path ends.
 bool roulette_survives(PathRoot r, uint opaque, float u, inout float3 throughput)
 {
-    if (opaque <= r.roulette_depth)
+    if (opaque <= (r.roulette_depth & 0xffff))
         return true;
     float survive = saturate(max_component(throughput));
     throughput /= max(survive, 1e-6);

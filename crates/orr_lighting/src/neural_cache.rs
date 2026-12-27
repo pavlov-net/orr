@@ -1,22 +1,52 @@
 //! The neural radiance cache: its network, features and samples, and its training in the scene
 //! pass. An experiment that environment variables turn on.
 
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
 use orr_gpu::{
-    Allocation, CommandList, ComputePipeline, Device, GpuPtr, Hazards, MemoryKind, Stages,
+    Allocation, CommandList, ComponentType, ComputePipeline, Device, GpuPtr, Hazards, MATRIX_ALIGN,
+    MatrixConversion, MatrixFormat, MatrixLayout, MemoryKind, Stages,
 };
 
 use crate::scene::{FRAME_SLOTS, Ring, Roots, device_local};
 use crate::shaders::neural_cache::train;
-use crate::shaders::neural_tables::NEURAL_WEIGHTS;
+use crate::shaders::neural_tables::{
+    NEURAL_AT_1, NEURAL_AT_2, NEURAL_BOUNCE_COLUMNS, NEURAL_INPUTS, NEURAL_WEIGHTS, NEURAL_WIDTH,
+};
 use crate::shaders::types::{NeuralCacheGpu, NeuralSample, NeuralState};
 use crate::{Error, KernelSet, pipeline};
 
-/// `NEURAL_*` mode bits that replace those of `ORR_NRC`, but for `NEURAL_LOG`, while set.
-pub static MODE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
+/// Settings that replace the environment's, by the names there without `ORR_NRC_` in lower case, and
+/// how many times they changed.
+static ASKED: Mutex<(BTreeMap<String, String>, u64)> = Mutex::new((BTreeMap::new(), 0));
+
+/// Makes the next frame's cache anew by `asked`, whose key `mode` is `ORR_NRC`.
+pub fn ask(asked: BTreeMap<String, String>) {
+    let mut held = ASKED.lock().unwrap();
+    if held.0 != asked {
+        *held = (asked, held.1 + 1);
+    }
+}
+
+pub(crate) fn asks() -> u64 {
+    ASKED.lock().unwrap().1
+}
 
 /// Steps a frame at most.
 const MAX_STEPS: usize = 16;
 const STATS: usize = 4;
+
+/// Outputs, inputs and first weight of each layer.
+const LAYERS: [[u32; 3]; 3] = [
+    [NEURAL_WIDTH, NEURAL_INPUTS, 0],
+    [NEURAL_WIDTH, NEURAL_WIDTH, NEURAL_AT_1],
+    [4, NEURAL_WIDTH, NEURAL_AT_2],
+];
+
+fn fast_format() -> MatrixFormat {
+    MatrixFormat::new(ComponentType::F16, MatrixLayout::InferencingOptimal)
+}
 
 struct Settings {
     mode: u32,
@@ -31,6 +61,8 @@ struct Settings {
     floor: f32,
     seed: u32,
     report: bool,
+    /// Draws a diffuse ray is taken from by the network (NEURAL_GUIDE).
+    guide: u32,
     /// Train on frames of this index and below alone.
     until: u64,
 }
@@ -38,6 +70,9 @@ struct Settings {
 pub(crate) struct NeuralCache {
     settings: Settings,
     weights: Allocation<[u16; 4]>,
+    columns: Allocation<[u16; 4]>,
+    /// The layers for cooperative vectors and each one's byte offset, where the device has them.
+    fast: Option<(Allocation<u8>, [u32; 3])>,
     features: Allocation<[u16; 4]>,
     samples: Allocation<NeuralSample>,
     state: Allocation<NeuralState>,
@@ -45,6 +80,7 @@ pub(crate) struct NeuralCache {
     trained_features: Allocation<[f32; 4]>,
     stamps: Allocation<u32>,
     list: Allocation<u32>,
+    bounces: Allocation<u32>,
     readback: Allocation<f32>,
     roots: Ring<NeuralCacheGpu>,
     train_roots: Roots<train::Root, { FRAME_SLOTS * MAX_STEPS }>,
@@ -81,8 +117,12 @@ impl TrainPipelines {
 }
 
 fn var<T: std::str::FromStr>(name: &str, default: T) -> T {
-    std::env::var(name)
-        .ok()
+    let key = name
+        .strip_prefix("ORR_NRC_")
+        .map_or_else(|| "mode".into(), str::to_lowercase);
+    let asked = ASKED.lock().unwrap().0.get(&key).cloned();
+    asked
+        .or_else(|| std::env::var(name).ok())
         .filter(|v| !v.is_empty())
         .map_or(default, |v| {
             v.parse()
@@ -93,7 +133,7 @@ fn var<T: std::str::FromStr>(name: &str, default: T) -> T {
 impl NeuralCache {
     /// The cache `ORR_NRC` asks for: `NEURAL_*` mode bits, none without it.
     pub(crate) fn from_env(device: &Device) -> Result<Option<Self>, Error> {
-        if std::env::var("ORR_NRC").is_err() {
+        if var("ORR_NRC", 0) == 0 {
             return Ok(None);
         }
         let settings = Settings {
@@ -108,6 +148,7 @@ impl NeuralCache {
             mean: var("ORR_NRC_MEAN", 0.99),
             floor: var("ORR_NRC_FLOOR", 0.01),
             seed: var("ORR_NRC_SEED", 0),
+            guide: var("ORR_NRC_GUIDE", 4),
             report: var("ORR_NRC_REPORT", 0) != 0,
             until: var("ORR_NRC_UNTIL", u64::MAX),
         };
@@ -116,8 +157,26 @@ impl NeuralCache {
         let capacity = u64::from(settings.steps * settings.batch) * 5 / 4;
         let weights = u64::from(NEURAL_WEIGHTS);
         let read = u64::from(settings.batch) * 6;
+        let fast = if device.caps().kernels.cooperative_vectors {
+            let mut size = 0;
+            let mut offsets = [0; 3];
+            for (at, [rows, columns, _]) in offsets.iter_mut().zip(LAYERS) {
+                *at = size as u32;
+                size += device
+                    .matrix_bytes(rows, columns, fast_format())?
+                    .next_multiple_of(MATRIX_ALIGN);
+            }
+            Some((
+                device_local(device, size, "neural cache matrices")?,
+                offsets,
+            ))
+        } else {
+            None
+        };
         Ok(Some(Self {
             weights: device_local(device, weights, "neural cache weights")?,
+            columns: device_local(device, weights, "neural cache weight columns")?,
+            fast,
             features: device_local(device, entries, "neural cache features")?,
             samples: device_local(device, capacity, "neural cache samples")?,
             state: device_local(device, 1, "neural cache state")?,
@@ -125,6 +184,11 @@ impl NeuralCache {
             trained_features: device_local(device, 4 * entries, "neural cache trained features")?,
             stamps: device_local(device, entries, "neural cache stamps")?,
             list: device_local(device, read, "neural cache read entries")?,
+            bounces: device_local(
+                device,
+                u64::from(NEURAL_BOUNCE_COLUMNS).pow(2),
+                "neural cache bounces",
+            )?,
             readback: device.gpu_malloc(
                 MemoryKind::Readback,
                 (FRAME_SLOTS * STATS) as u64,
@@ -142,16 +206,15 @@ impl NeuralCache {
         let s = &self.settings;
         if s.report && frame % 32 == 0 {
             let r = &self.readback.as_slice().unwrap()[slot * STATS..][..STATS];
-            eprintln!(
+            log::info!(
                 "neural cache frame {frame}: offered {} trained on {} scale {:.4e} loss {:.4}",
-                r[0], r[1], r[2], r[3]
+                r[0],
+                r[1],
+                r[2],
+                r[3]
             );
         }
         let entries = 1u32 << s.entries_log2;
-        let mode = match MODE.load(std::sync::atomic::Ordering::Relaxed) {
-            u32::MAX => s.mode,
-            m => m | s.mode & 8,
-        };
         let cache = self.roots.write(
             slot,
             NeuralCacheGpu {
@@ -159,12 +222,18 @@ impl NeuralCache {
                 features: self.features.gpu().cast(),
                 samples: self.samples.gpu(),
                 state: self.state.gpu(),
+                columns: self.columns.gpu().cast(),
+                fast: self.fast.as_ref().map_or(0, |(m, _)| m.gpu().address().0),
                 entry_mask: entries - 1,
                 capacity: s.steps * s.batch * 5 / 4,
                 base_log2: s.base_log2,
                 lod_scale: s.lod_scale,
-                mode,
+                mode: s.mode,
                 smoothest: s.smoothest,
+                matrices: self.fast.as_ref().map_or([0; 3], |(_, at)| *at),
+                guide: s.guide,
+                bounces: self.bounces.gpu(),
+                _pad1: 0,
             },
         );
         for step in 0..s.steps {
@@ -208,6 +277,7 @@ impl NeuralCache {
         if clear {
             list.dispatch(&p.reset, root(0), [(1 << s.entries_log2) / 256, 1, 1]);
             list.dispatch(&p.forget, root(0), [capacity.div_ceil(64), 1, 1]);
+            self.convert(list);
             return;
         }
         if !self.trains {
@@ -236,5 +306,26 @@ impl NeuralCache {
         }
         list.dispatch(&p.publish, root(0), [NEURAL_WEIGHTS.div_ceil(32), 1, 1]);
         list.dispatch(&p.forget, root(0), [capacity.div_ceil(64), 1, 1]);
+        self.convert(list);
+    }
+
+    fn convert(&self, list: &mut CommandList<'_>) {
+        let Some((fast, offsets)) = &self.fast else {
+            return;
+        };
+        list.barrier(Stages::COMPUTE, Stages::TRANSFER, Hazards::empty());
+        for ([rows, columns, start], at) in LAYERS.into_iter().zip(offsets) {
+            list.convert_matrix(
+                &MatrixConversion {
+                    rows,
+                    columns,
+                    src_format: MatrixFormat::new(ComponentType::F16, MatrixLayout::ColumnMajor),
+                    dst_format: fast_format(),
+                },
+                self.columns.gpu().offset(u64::from(start)).address(),
+                fast.gpu().offset(u64::from(*at)).address(),
+            );
+        }
+        list.barrier(Stages::TRANSFER, Stages::ALL, Hazards::empty());
     }
 }
