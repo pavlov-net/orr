@@ -62,6 +62,8 @@ struct Settings {
     floor: f32,
     seed: u32,
     report: bool,
+    /// Bounces the table's finest voxels remember.
+    most: f32,
     /// Draws a diffuse ray is taken from by the network (NEURAL_GUIDE).
     guide: u32,
     /// Train on frames of this index and below alone.
@@ -152,6 +154,7 @@ impl NeuralCache {
             floor: var("ORR_NRC_FLOOR", 0.01),
             seed: var("ORR_NRC_SEED", 0),
             guide: var("ORR_NRC_GUIDE", 4),
+            most: var("ORR_NRC_MOST", 16384.0),
             report: var("ORR_NRC_REPORT", 0) != 0,
             until: var("ORR_NRC_UNTIL", u64::MAX),
         };
@@ -244,6 +247,8 @@ impl NeuralCache {
                 bounces: self.bounces.gpu(),
                 table: self.table.gpu().cast(),
                 starts: self.starts.gpu().cast(),
+                most: s.most,
+                _pad0: 0,
             },
         );
         for step in 0..s.steps {
