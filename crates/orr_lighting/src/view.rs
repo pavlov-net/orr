@@ -44,7 +44,7 @@ use crate::shaders::{
         HOT_DEPTH_MASK, INTERIOR_POINT_WORDS, MANIFOLD_BASE_WORDS,
     },
     path::{
-        CACHE_SPARSE, CACHE_TERMINATE, LIGHT_ENVIRONMENT_BY_RAYS, LIGHT_FEEDBACK_COUNT,
+        CACHE_SPARSE, CACHE_TERMINATE, EXP_SHIFT, LIGHT_ENVIRONMENT_BY_RAYS, LIGHT_FEEDBACK_COUNT,
         LIGHT_FULL_PATHS, LIGHT_REPLAYS, LIGHT_WALKS_APART, SSS_FIRST_ONLY, SSS_PRIMARY_ONLY,
     },
     restir::{RESTIR_DROPS_BLOCKED, RESTIR_HISTORY, RESTIR_MAX_NEIGHBORS},
@@ -164,6 +164,8 @@ pub struct ViewLighting {
     /// on the G-buffer take it, but the full paths of [`Self::sparse_paths`], which fill the
     /// world cache.
     pub light_reuse: Option<LightReuse>,
+    /// Experiment: bits of `EXP_*` in `path.slang`, for the shaders' trial branches.
+    pub experiment: u32,
 }
 
 /// How a real-time view's first vertices reuse light samples (ReSTIR DI): each G-buffer pixel
@@ -222,6 +224,31 @@ impl Default for LightReuse {
 }
 
 impl ViewLighting {
+    /// Throwaway experiment knobs, never for main.
+    #[must_use]
+    pub fn exp_knobs(mut self) -> Self {
+        let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+        if let Some(v) = var("ORR_EXP_BOUNCES") {
+            self.max_bounces = v.parse().expect("ORR_EXP_BOUNCES");
+        }
+        if let Some(v) = var("ORR_EXP_DIELECTRIC") {
+            self.dielectric_depth = v.parse().expect("ORR_EXP_DIELECTRIC");
+        }
+        if let Some(v) = var("ORR_EXP_PIXELS") {
+            self.pixel_fraction = v.parse().expect("ORR_EXP_PIXELS");
+        }
+        if let Some(v) = var("ORR_EXP_FLAGS") {
+            self.experiment = v.parse().expect("ORR_EXP_FLAGS");
+        }
+        if let Some(v) = var("ORR_EXP_SSS") {
+            self.sss_max_steps = v.parse().expect("ORR_EXP_SSS");
+        }
+        if var("ORR_EXP_SPARSE").is_some() {
+            self.sparse_paths = true;
+        }
+        self
+    }
+
     /// Whether the reference's camera rays each draw their own point of their pixel, through a
     /// [`ThinLens`] with an aperture. A pinhole's pass through the point the raster's jitter
     /// samples, from the near plane, as the G-buffer's do.
@@ -274,6 +301,7 @@ impl Default for ViewLighting {
             stage_passes: false,
             traced_primary: true,
             light_reuse: None,
+            experiment: 0,
         }
     }
 }
@@ -2725,6 +2753,10 @@ impl LightingKernels {
                 CACHE_TERMINATE | CACHE_SPARSE
             } else {
                 CACHE_TERMINATE
+            } | if reference {
+                0
+            } else {
+                lighting.experiment << EXP_SHIFT
             },
             block: 1,
             feedback: view.feedback[written].target.store,
