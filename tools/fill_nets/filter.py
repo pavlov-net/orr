@@ -151,9 +151,9 @@ class Filter(nn.Module):
     """The fill, with a network or at fixed weights (None). A pixel that ran a path shows it alone;
     a denoiser comes after."""
 
-    def __init__(self, fill=None, side=2, limit=True, signed=False):
+    def __init__(self, fill=None, side=2, limit=True, signed=False, angles=False):
         super().__init__()
-        self.fill, self.side, self.limit, self.signed = fill, side, limit, signed
+        self.fill, self.side, self.limit, self.signed, self.angles = fill, side, limit, signed, angles
 
     def recall(self, f, state):
         """The last frame's light and what is known of it, where the surface was; 0 frames for none."""
@@ -218,7 +218,8 @@ class Filter(nn.Module):
         qy, qx = torch.gather(qy, -1, order), torch.gather(qx, -1, order)
         here = f.z > 0
         n, p = f.normal[..., None, :], f.position[..., None, :]
-        weight = agreement(p, n, gather(f.position, qy, qx), gather(f.normal, qy, qx), f.texel[..., None].clamp_min(1e-9) * side)
+        theirs = gather(f.normal, qy, qx)
+        weight = agreement(p, n, gather(f.position, qy, qx), theirs, f.texel[..., None].clamp_min(1e-9) * side)
         weight = torch.where(ok & here[..., None], weight.clamp_min(1e-4), torch.zeros_like(weight))
         light = gather(f.light, qy, qx) * ok[..., None]
         if state is None:
@@ -246,6 +247,9 @@ class Filter(nn.Module):
         z = 0
         if self.fill is not None:
             x = self.told(f, state, weights, lights, near2, qy - ys[..., None], qx - xs[..., None], was, known, age)
+            if self.angles:
+                angle = torch.acos((n * theirs).sum(-1).clamp(-0.9999, 0.9999))
+                x = torch.cat([x, torch.where(ok, (angle * 2).clamp(max=1), torch.ones_like(angle))], -1)
             z = self.fill(x)[..., : NEAR + 1]
             share = shares(prior, z)
         else:

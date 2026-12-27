@@ -643,7 +643,7 @@ pub(crate) fn settings<'a>(
         let keep = r.number("keep", 0);
         if keep > 0 {
             let kept = (r.warm()..r.warm() + keep).contains(&r.lit);
-            lit.pixel_fill = 1 << 16 | if kept { 1 << 17 } else { 0 };
+            lit.pixel_fill |= 1 << 16 | if kept { 1 << 17 } else { 0 };
         }
         view.camera_cut = r.lit == 0;
         if r.moves() {

@@ -85,6 +85,37 @@ class Shape:
         self.turned(center, [(top, height, 0, 1), (1e-4, height, 0, 1)])
         self.turned(center, [(1e-4, 0, 0, -1), (radius, 0, 0, -1)])
 
+    def relief(self, center, along, up, size, rng):
+        """A panel of shallow waves, knobs and grooves, `size` wide and high, that faces
+        `along` x `up`."""
+        out = unit(cross(along, up))
+        n = 96
+        waves = [(rng.uniform(2, 30), rng.uniform(2, 30), rng.uniform(0, 6.28), rng.choice([0.0004, 0.001, 0.003])) for _ in range(5)]
+        knobs = [(rng.random(), rng.random(), rng.uniform(0.03, 0.12), rng.uniform(-0.015, 0.03)) for _ in range(rng.randint(3, 25))]
+
+        def height(u, v):
+            h = sum(a * math.sin(6.283 * (p * u + q * v) + f) for p, q, f, a in waves)
+            for x, y, r, a in knobs:
+                d = ((u - x) ** 2 + (v - y) ** 2) / (r * r)
+                if d < 1:
+                    h += a * (1 - d) ** 2
+            return h
+
+        points, normals, faces = [], [], []
+        e = 0.5 / n
+        for j in range(n + 1):
+            for i in range(n + 1):
+                u, v = i / n, j / n
+                h = height(u, v)
+                du, dv = ((height(u + e, v) - height(u - e, v)) / (2 * e * size), (height(u, v + e) - height(u, v - e)) / (2 * e * size))
+                points.append([c + size * ((u - 0.5) * a + (v - 0.5) * b) + h * o for c, a, b, o in zip(center, along, up, out)])
+                normals.append(unit([o - du * a - dv * b for a, b, o in zip(along, up, out)]))
+        for j in range(n):
+            for i in range(n):
+                a = j * (n + 1) + i
+                faces += [[a, a + 1, a + n + 2], [a, a + n + 2, a + n + 1]]
+        self.add(points, normals, faces)
+
     def leaf(self, at, along, across, length, width):
         tip = [a + length * d for a, d in zip(at, along)]
         middle = [a + 0.45 * length * d for a, d in zip(at, along)]
@@ -155,7 +186,7 @@ class Scene:
         rng = self.rng
         s = self.surface()
         size = scale * rng.uniform(0.12, 0.5)
-        what = rng.choice(["box", "box", "sphere", "cylinder", "cone", "stack", "table", "vase"])
+        what = rng.choice(["box", "box", "sphere", "cylinder", "cone", "stack", "table", "vase", "carving", "carving"])
         if what == "box":
             half = [size * rng.uniform(0.4, 1.2) for _ in range(3)]
             s.box([x, y + half[1], z], half, rng.uniform(0, math.pi))
@@ -165,6 +196,13 @@ class Scene:
             s.cylinder([x, y, z], size * 0.5, size * rng.uniform(0.8, 3))
         elif what == "cone":
             s.cylinder([x, y, z], size * 0.8, size * 2, 0.02)
+        elif what == "carving":
+            half, turn = size * 1.2, rng.uniform(0, 6.28)
+            along = [math.cos(turn), 0, -math.sin(turn)]
+            out = cross(along, [0, 1, 0])
+            s.box([x, y + half, z], [half, half, 0.1 * half], turn)
+            for side in (1, -1):
+                s.relief([x + side * out[0] * (0.1 * half + 0.02), y + half, z + side * out[2] * (0.1 * half + 0.02)], [side * a for a in along], [0, 1, 0], 2 * half, rng)
         elif what == "stack":
             for i in range(4):
                 s.box([x, y + size * (0.15 + 0.3 * i), z], [size * (1 - 0.15 * i), size * 0.14, size * 0.7], rng.uniform(0, 0.6))
@@ -205,7 +243,7 @@ class Scene:
 
     def room(self):
         rng = self.rng
-        w, h, d = rng.uniform(2, 6), rng.uniform(2.3, 4), rng.uniform(2.5, 9)
+        w, h, d = rng.uniform(1.2, 3.5), rng.uniform(2.3, 3.5), rng.uniform(1.5, 6)
         opening = self.kind == "window"
         floor = self.surface("opaque")
         if rng.random() < 0.5:

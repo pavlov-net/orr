@@ -186,7 +186,8 @@ pub struct ViewLighting {
     ///   nothing;
     /// - 4096 to limit samples far brighter than their surface has been, which leave spots;
     /// - 8192 to keep apart the lights of surfaces a little farther from each other, such as leaves;
-    /// - 65536, alone, to keep frames' paths and guides in files, and 131072 for a frame it keeps.
+    /// - 65536 to keep frames' paths and guides in files, and with a fill what it leaves after them;
+    ///   131072 for a frame it keeps.
     pub pixel_fill: u32,
     /// Experiment: bits of `EXP_*` in `path.slang`, for the shaders' trial branches.
     pub experiment: u32,
@@ -580,7 +581,7 @@ impl ViewLighting {
 
 /// The `EXP_*` bit that says which pixels run their path where the others are filled.
 fn fill_bits(lighting: &ViewLighting) -> u32 {
-    if lighting.pixel_fill & KEEPS != 0 {
+    if lighting.pixel_fill & KEEPS != 0 && !lighting.fills_pixels() {
         return EXP_MARK_LAYERS;
     }
     if lighting.pixel_fill == 0 || lighting.pixel_fraction >= 1.0 {
@@ -3503,7 +3504,10 @@ impl LightingKernels {
                 view.keeper = Some(Keeper::new(&view.device, view.extent)?);
             }
             let keeper = view.keeper.as_mut().expect("made above");
-            return keeper.record(&view.device, list, &frame, lighting.pixel_fill);
+            keeper.record(&view.device, list, &frame, lighting.pixel_fill)?;
+            if !lighting.fills_pixels() {
+                return Ok(());
+            }
         }
         if let (true, Some(teacher)) = (teaches, &mut view.teacher) {
             return teacher.record(&view.device, list, view.extent, &frame);
@@ -3529,7 +3533,12 @@ impl LightingKernels {
             &frame,
             view.teacher.as_ref(),
             lighting.stage_passes,
-        )
+        )?;
+        // What the fill left, after what it was given.
+        if keeps && let Some(keeper) = &mut view.keeper {
+            keeper.record(&view.device, list, &frame, lighting.pixel_fill)?;
+        }
+        Ok(())
     }
 
     /// Resolves `view`'s front layer into [`LightingView::overlay_depth`],

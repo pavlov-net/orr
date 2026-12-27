@@ -141,8 +141,8 @@ impl Teacher {
 /// Keep the paths and guides of a view's frames in files, and of this frame.
 pub(crate) const KEEPS: u32 = 1 << 16;
 const KEPT: u32 = 1 << 17;
-/// Frames after which the GPU is done with one.
-const DONE: usize = 8;
+/// Records after which the GPU is done with one, of which a frame makes at most two.
+const DONE: usize = 12;
 
 /// Writes the frames of [`KEPT`] to `ORR_FILL_KEEP`, a file for each run of them: a [`KeptHead`]
 /// and the pixels of a crop each, which `ORR_FILL_CROP` may give as `x,y,width,height`.
@@ -352,7 +352,7 @@ impl PixelFill {
         };
         Ok(Self {
             side,
-            mode: mode & !AWAY,
+            mode: mode & !(AWAY | KEEPS | KEPT),
             samples: device_local(device, u64::from(count), "fill samples")?,
             pixels: [
                 device_local(device, pixels, "filled pixels")?,
@@ -374,7 +374,7 @@ impl PixelFill {
 
     /// Whether it fills blocks of `side` pixels in the way of `mode`. Its network fits one way alone.
     pub(crate) fn is_for(&self, side: u32, mode: u32) -> bool {
-        self.side == side && self.mode == mode & !AWAY
+        self.side == side && self.mode == mode & !(AWAY | KEEPS | KEPT)
     }
 
     /// Records the fill in the way of `mode`: 1 at fixed weights, 2 with the network; and with 4

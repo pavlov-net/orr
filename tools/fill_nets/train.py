@@ -97,11 +97,18 @@ def unroll(net, runs, first, last, grads, places, size, seeds, device):
 
 
 def build(a, device):
-    fill = Net(32, 12, a.width, a.layers)
+    fill = Net(40 if a.angles else 32, 12, a.width, a.layers)
     if a.start:
         s = torch.load(a.start / "state.pt", map_location="cpu")
         fill.load_state_dict(s["fill"])
-    return Filter(fill, a.side, signed=a.signed).to(device)
+    return Filter(fill, a.side, signed=a.signed, angles=a.angles).to(device)
+
+
+def read(path):
+    s = torch.load(pathlib.Path(path) / "state.pt", map_location="cpu")
+    fill = Net(40 if s["angles"] else 32, 12, s["width"], s["layers"])
+    fill.load_state_dict(s["fill"])
+    return Filter(fill, s["side"], signed=s["signed"], angles=s["angles"])
 
 
 def teach(a):
@@ -142,7 +149,7 @@ def teach(a):
             print(f"{step + 1} {time.time() - started:.0f}s pixel {recent[0]:.4f} steady {recent[1]:.4f} tile {recent[2]:.5f}", flush=True)
             m = mean.module
             m.fill.save(a.out / "fill.net", MAGIC)
-            torch.save(dict(fill=m.fill.state_dict(), width=a.width, layers=a.layers, signed=a.signed), a.out / "state.pt")
+            torch.save(dict(fill=m.fill.state_dict(), width=a.width, layers=a.layers, signed=a.signed, angles=a.angles, side=a.side), a.out / "state.pt")
 
 
 def figures(shown, fs, target, flip):
@@ -181,10 +188,7 @@ def score(a):
     filters = {"fixed": Filter(side=a.side)}
     for item in filter(None, a.nets.split(",")):
         name, path = item.split("=")
-        s = torch.load(pathlib.Path(path) / "state.pt", map_location="cpu")
-        fill = Net(32, 12, s["width"], s["layers"])
-        fill.load_state_dict(s["fill"])
-        filters[name] = Filter(fill, a.side, signed=s.get("signed", False))
+        filters[name] = read(path)
     rows = []
     for run in load(a.data, a.match):
         size = [s // TILE * TILE for s in run.size]
@@ -226,6 +230,7 @@ def main():
     p.add_argument("--every", type=int, default=50)
     p.add_argument("--weights", type=float, nargs=3, default=[1.0, 1.0, 4.0], help="of pixels, their mean over frames, and tiles")
     p.add_argument("--signed", action="store_true", help="tell the networks which lights are brighter")
+    p.add_argument("--angles", action="store_true", help="tell the network how far neighbors' normals turn")
     p.add_argument("--no-flip", action="store_true")
     a = p.parse_args()
     (teach if a.what == "teach" else score)(a)
