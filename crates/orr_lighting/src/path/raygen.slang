@@ -2206,6 +2206,22 @@ uint trace_ray<let VIEW : bool, let PHOTON : bool>(PathRoot r, uint slot, PathWo
         met_front = p.words.x & FRONT_MET;
     }
     invokes = false;
+    if (VIEW && !PHOTON && trail.learned)
+    {
+        float3 light;
+        bool on;
+        if (neural_far(r.cache, pixel, h.hit() ? h.t() : positive_infinity(), light, on))
+        {
+            float4 gathered = asfloat(load_coherent(at + 3));
+            store_coherent(at + 3, asuint(float4(gathered.xyz + light, gathered.w)));
+            trail.settled += light;
+            if (!on)
+            {
+                end_path(at);
+                return NEXT_RAY;
+            }
+        }
+    }
     // The reference's view rays outside every interior fly through the linked medium.
     bool flies = VIEW && !PHOTON && path_flies(r)
         && !(may(MAY_INTERIORS) && (w0.w & HOT_INTERIOR) != 0);
@@ -2594,8 +2610,11 @@ public void trace_bounces(PathRoot r)
         else
         {
             PathTrail trail = {};
+            trail.learned = settled.learned;
+            trail.settled = settled.settled;
             bool invokes;
             trace_ray<true, false>(r, slot, at, w0, trail, h, p, invokes);
+            settled.settled = trail.settled;
             if (!invokes)
                 h = traced_nothing();
         }
