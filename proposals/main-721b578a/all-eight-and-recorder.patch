@@ -1,0 +1,2681 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 7df952e4..03fd21cb 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -3261,6 +3261,7 @@ name = "orr"
+ version = "0.0.3"
+ dependencies = [
+  "log",
++ "nv-flip",
+  "orr_gpu",
+  "orr_lighting",
+  "orr_math",
+@@ -3268,6 +3269,7 @@ dependencies = [
+  "orr_pack",
+  "orr_scene",
+  "orr_shaders",
++ "png",
+  "thiserror 2.0.24",
+ ]
+ 
+diff --git a/crates/orr/Cargo.toml b/crates/orr/Cargo.toml
+index 77a5c2e1..48cd1d24 100644
+--- a/crates/orr/Cargo.toml
++++ b/crates/orr/Cargo.toml
+@@ -41,6 +41,8 @@ orr_output.workspace = true
+ orr_math.workspace = true
+ thiserror.workspace = true
+ log.workspace = true
++nv-flip.workspace = true
++png.workspace = true
+ 
+ [build-dependencies]
+ orr_shaders = { workspace = true, features = ["build"] }
+diff --git a/crates/orr/src/lib.rs b/crates/orr/src/lib.rs
+index 6b1b977d..b4619657 100644
+--- a/crates/orr/src/lib.rs
++++ b/crates/orr/src/lib.rs
+@@ -129,6 +129,7 @@ use orr_scene::{
+ };
+ 
+ mod probe;
++mod record;
+ 
+ pub use probe::PixelProbe;
+ use probe::{ProbeAt, record_probe, take_probe};
+@@ -494,6 +495,8 @@ struct ViewReconstruction {
+     request: Reconstruction,
+     /// No render has used it yet, so it has no history.
+     fresh: bool,
++    /// Gives back the light it takes away, made at the first render.
++    regain: Option<orr_output::Regain>,
+ }
+ 
+ /// The texture level-of-detail bias of an accumulation reference: its camera-seen hits read textures
+@@ -598,6 +601,7 @@ impl ViewState {
+             feature: feature?,
+             request,
+             fresh: true,
++            regain: None,
+         });
+         Ok(())
+     }
+@@ -1323,6 +1327,22 @@ impl Renderer {
+     /// display's slot for it.
+     pub fn begin_frame<'a>(&'a mut self, desc: FrameDesc<'a>) -> Result<Frame<'a>> {
+         let _zone = orr_gpu::zone!("begin_frame");
++        if record::active() {
++            let frame = self.scenes.stats().frame;
++            let lit = self.lighting.scenes.values().find_map(|s| s.stats(frame));
++            let caustics = lit.map_or_default(|l| l.caustics);
++            let views = &mut self.output.views;
++            let exact = record::begin(
++                self.scenes.device(),
++                self.scenes.stats(),
++                [caustics.started, caustics.read, caustics.fresh],
++                |history, completed| {
++                    let view = views.get_mut(&history);
++                    view.map_or_else(Vec::new, |v| v.output.screenshots(completed))
++                },
++            );
++            self.scenes.set_exact_timing(exact);
++        }
+         let poll = orr_gpu::zone!("poll path kernels");
+         self.lighting.paths.poll();
+         drop(poll);
+@@ -1679,6 +1699,10 @@ impl<'a> Frame<'a> {
+         lighting: &ViewLighting,
+         output: &ViewOutput,
+     ) -> Result<()> {
++        if record::active() {
++            let (view, lighting, output) = record::settings(view, lighting, output);
++            return self.resolve_view(&view, &lighting, &output).map(|_| ());
++        }
+         self.resolve_view(view, lighting, output).map(|_| ())
+     }
+ 
+@@ -1815,6 +1839,28 @@ impl<'a> Frame<'a> {
+         lighting: &ViewLighting,
+         output: &ViewOutput,
+         hooks: &mut ViewHooks<'_>,
++    ) -> Result<RenderedView> {
++        if record::active() {
++            let (view, lighting, output) = record::settings(view, lighting, output);
++            let id = self.scenes.id();
++            // An example's running average would mix the settings.
++            hooks.scene_referred = None;
++            let mut rendered = self.render_view_with(&view, &lighting, &output, hooks)?;
++            let exact = rendered.exact_paths && !rendered.compiling;
++            record::rendered(view.history, id, exact);
++            rendered.exact_paths = true;
++            return Ok(rendered);
++        }
++        self.render_view_with(view, lighting, output, hooks)
++    }
++
++    /// [`Frame::render_view`], with the settings it takes.
++    fn render_view_with(
++        &mut self,
++        view: &LitView<'_>,
++        lighting: &ViewLighting,
++        output: &ViewOutput,
++        hooks: &mut ViewHooks<'_>,
+     ) -> Result<RenderedView> {
+         let _zone = orr_gpu::zone!("render_view");
+         if let Paths::Failed(e) = &self.lighting.paths {
+@@ -2098,6 +2144,10 @@ impl<'a> Frame<'a> {
+             list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
+         }
+         let blurred = state.output.depth_of_field_color().filter(|_| dof_guides);
++        let blurred_index = state
++            .output
++            .depth_of_field_color_index()
++            .filter(|_| dof_guides);
+         let delta = self.scenes.time().delta;
+         let completed = self.scenes.completed();
+         let stepped = state.output.pre_exposure_steps(completed);
+@@ -2109,6 +2159,7 @@ impl<'a> Frame<'a> {
+                 let target = arena.texture(RECONSTRUCTED).expect("requested above");
+                 list.barrier(Stages::ALL, Stages::ALL, Hazards::empty());
+                 let _zone = orr_gpu::zone!("record ray reconstruction");
++                let reset = std::mem::take(&mut r.fresh) || history_reset || stepped;
+                 if overlaps {
+                     // An even share beside the next frame's paths, as the passes of a view before
+                     // this one may have raised it.
+@@ -2134,7 +2185,7 @@ impl<'a> Frame<'a> {
+                             .map(|(texture, _)| &**texture),
+                         depth_of_field_guide: paths.depth_of_field_guide(),
+                         output: target.texture(),
+-                        reset: std::mem::take(&mut r.fresh) || history_reset || stepped,
++                        reset,
+                         view: &desc,
+                     },
+                 );
+@@ -2146,6 +2197,28 @@ impl<'a> Frame<'a> {
+                     // some frames and not on others.
+                     list.set_occupancy(1.0, 0.0);
+                 }
++                if r.regain.is_none() {
++                    r.regain = Some(orr_output::Regain::new(
++                        &self.output.device,
++                        self.output.frames_in_flight,
++                    )?);
++                }
++                r.regain.as_mut().expect("made above").record(
++                    list,
++                    &orr_output::RegainPass {
++                        traced: blurred_index.unwrap_or_else(|| paths.radiance_index()),
++                        transparency: overlay
++                            .as_ref()
++                            .filter(|_| !dof_guides)
++                            .map(|(_, sampled)| *sampled),
++                        denoised: target.sampled(),
++                        image: target.storage(0),
++                        motion: paths.motion_index(),
++                        render,
++                        output: extent,
++                        reset,
++                    },
++                )?;
+                 (target.sampled(), target.storage(0))
+             }
+             None => (paths.radiance_index(), paths.radiance_storage()),
+diff --git a/crates/orr/src/record.rs b/crates/orr/src/record.rs
+new file mode 100644
+index 00000000..e8a8d72e
+--- /dev/null
++++ b/crates/orr/src/record.rs
+@@ -0,0 +1,780 @@
++//! Experiment: measures any program's view against the accumulation reference. With `ORR_REC` set
++//! to a directory, the first history a program renders runs each setting of `ORR_REC_VARIANTS` in
++//! turn, separated by `|`: a name, then after a colon `key=value` pairs separated by commas. The
++//! setting named `ref` is the reference the others are compared with, and must come first. Each
++//! runs `ORR_REC_WARM` frames (64), 16 with exact pass times and `ORR_REC_FRAMES` (32) whose
++//! images count. With `yaw` (hundredths of a degree a frame) or `slide` (millimeters a frame, to the
++//! right) the camera swings to and fro, and the images that count are those taken as it passes the
++//! view's own place, one every 16 frames. With `cut` the camera
++//! faces the other way for `away` frames (160) before each image, which is the `cut`th frame after
++//! it turns back at once. The program exits after the last one. With
++//! `ORR_REC_REF` the reference is kept in that file, and a later run of the same view takes it from
++//! there in place of recording `ref`. `results.jsonl` in the directory gets a
++//! line per setting.
++
++use std::collections::{BTreeMap, HashSet};
++use std::io::Write as _;
++use std::path::{Path, PathBuf};
++use std::sync::{Arc, Mutex, OnceLock};
++
++use orr_gpu::Device;
++use orr_lighting::{ReferenceSettings, ViewLighting};
++use orr_math::{Quat, Vec3};
++use orr_output::{
++    Reconstruction, Screenshot, ScreenshotRequest, UpscaleMode, UpscaleQuality, ViewOutput,
++};
++use orr_scene::{FrameStats, ViewHistoryId};
++
++use crate::LitView;
++
++/// Frames with exact pass times.
++const TIMED: u32 = 16;
++/// Frames between a moving camera's passes of the view's own place.
++const SWING: u32 = 16;
++/// Frames before a reference's first counts: nothing it shows is kept from frame to frame but
++/// where its photons start.
++const REFERENCE_WARM: u32 = 8;
++/// Frames before the timed ones whose mean duration is a whole frame's, the GPU's work overlapping as
++/// it does for a program.
++const PACED: u32 = 64;
++/// Pixels on a side of the tiles that bias is measured over.
++const TILE: usize = 16;
++/// Single frames kept for FLIP.
++const KEPT: usize = 4;
++/// Share of the mean luminance added to a ratio's denominator.
++const FLOOR: f64 = 0.01;
++
++struct Variant {
++    name: String,
++    keys: Vec<(String, String)>,
++}
++
++impl Variant {
++    fn get(&self, key: &str) -> Option<&str> {
++        let found = self.keys.iter().find(|(k, _)| k == key);
++        found.map(|(_, v)| v.as_str())
++    }
++
++    fn reference(&self) -> bool {
++        self.name == "ref"
++    }
++}
++
++#[derive(Default)]
++struct Images {
++    size: [usize; 2],
++    count: u32,
++    /// Linear Rec.709, per pixel.
++    sum: Vec<[f64; 3]>,
++    /// Of luminance.
++    squares: Vec<f64>,
++    /// Per tile and color, the sum over frames of the tile's mean and of its square.
++    tiles: Vec<[[f64; 2]; 3]>,
++    kept: Vec<Vec<[f32; 3]>>,
++}
++
++/// A reference's mean and what tells its noise.
++struct Reference {
++    size: [usize; 2],
++    count: u32,
++    mean: Vec<[f64; 3]>,
++    tiles: Vec<[[f64; 2]; 3]>,
++}
++
++impl Reference {
++    fn save(&self, path: &Path) {
++        let head = [
++            self.size[0] as f64,
++            self.size[1] as f64,
++            f64::from(self.count),
++        ];
++        let values = head
++            .iter()
++            .chain(self.mean.as_flattened())
++            .chain(self.tiles.as_flattened().as_flattened());
++        let bytes: Vec<u8> = values.flat_map(|v| v.to_le_bytes()).collect();
++        std::fs::write(path, bytes).expect("ORR_REC_REF");
++    }
++
++    fn load(path: &Path) -> Option<Self> {
++        let bytes = std::fs::read(path).ok()?;
++        let values: Vec<f64> = bytes
++            .as_chunks::<8>()
++            .0
++            .iter()
++            .map(|b| f64::from_le_bytes(*b))
++            .collect();
++        let (head, rest) = values.split_at(3);
++        let size = [head[0] as usize, head[1] as usize];
++        let (mean, tiles) = rest.split_at(3 * size[0] * size[1]);
++        assert_eq!(
++            tiles.len(),
++            6 * size[0].div_ceil(TILE) * size[1].div_ceil(TILE),
++            "ORR_REC_REF"
++        );
++        Some(Self {
++            size,
++            count: head[2] as u32,
++            mean: mean.as_chunks::<3>().0.to_vec(),
++            tiles: tiles.as_chunks::<2>().0.as_chunks::<3>().0.to_vec(),
++        })
++    }
++}
++
++struct Recorder {
++    dir: PathBuf,
++    variants: Vec<Variant>,
++    warm: u32,
++    frames: u32,
++    history: Option<ViewHistoryId>,
++    at: usize,
++    /// Lit frames of the variant so far.
++    lit: u32,
++    /// Frame ids whose image, and whose pass times, are to come.
++    images: HashSet<u64>,
++    timed: HashSet<u64>,
++    /// The frames that pace a setting, and the time that any pass of each was at work on the GPU.
++    overlapping: HashSet<u64>,
++    busy: Vec<f64>,
++    /// When the frames that pace a setting began, and how long each took on average, ms.
++    paced: Option<std::time::Instant>,
++    pace: f64,
++    passes: BTreeMap<&'static str, Vec<f64>>,
++    totals: Vec<f64>,
++    /// Caustic photons started, cells read and those of them newly read, of each image's frame.
++    photons: [Vec<f64>; 3],
++    now: Images,
++    reference: Option<Arc<Reference>>,
++    /// Where the reference is kept for later runs.
++    kept: Option<PathBuf>,
++    scores: Vec<std::thread::JoinHandle<String>>,
++}
++
++fn recorder() -> Option<std::sync::MutexGuard<'static, Recorder>> {
++    static RECORDER: OnceLock<Option<Mutex<Recorder>>> = OnceLock::new();
++    let recorder = RECORDER.get_or_init(|| {
++        let dir = PathBuf::from(std::env::var_os("ORR_REC").filter(|d| !d.is_empty())?);
++        std::fs::create_dir_all(&dir).expect("ORR_REC");
++        let number = |k: &str, or: u32| {
++            std::env::var(k).map_or(or, |v| v.parse().unwrap_or_else(|_| panic!("{k}")))
++        };
++        let variants = std::env::var("ORR_REC_VARIANTS").unwrap_or_else(|_| "ref|base".into());
++        let variants = variants.split('|').map(|v| {
++            let (name, keys) = v.split_once(':').unwrap_or((v, ""));
++            let keys = keys.split(',').filter(|k| !k.is_empty()).map(|k| {
++                let (key, value) = k.split_once('=').expect("key=value");
++                (key.trim().to_owned(), value.trim().to_owned())
++            });
++            Variant {
++                name: name.trim().to_owned(),
++                keys: keys.collect(),
++            }
++        });
++        let mut variants: Vec<Variant> = variants.collect();
++        let kept = std::env::var_os("ORR_REC_REF").map(PathBuf::from);
++        let reference = kept.as_deref().and_then(Reference::load).map(Arc::new);
++        if reference.is_some() {
++            variants.retain(|v| !v.reference());
++        }
++        Some(Mutex::new(Recorder {
++            dir,
++            variants,
++            warm: number("ORR_REC_WARM", 64),
++            frames: number("ORR_REC_FRAMES", 32),
++            history: None,
++            at: 0,
++            lit: 0,
++            images: HashSet::new(),
++            timed: HashSet::new(),
++            overlapping: HashSet::new(),
++            busy: Vec::new(),
++            paced: None,
++            pace: 0.0,
++            passes: BTreeMap::new(),
++            totals: Vec::new(),
++            photons: Default::default(),
++            now: Images::default(),
++            reference,
++            kept,
++            scores: Vec::new(),
++        }))
++    });
++    recorder.as_ref().map(|r| r.lock().expect("recorder"))
++}
++
++pub(crate) fn active() -> bool {
++    static ACTIVE: OnceLock<bool> = OnceLock::new();
++    *ACTIVE.get_or_init(|| std::env::var_os("ORR_REC").is_some_and(|d| !d.is_empty()))
++}
++
++/// The lighting `v` asks for, over the program's own.
++fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
++    let mut l = *own;
++    if v.reference() {
++        l.reference = Some(ReferenceSettings::default());
++        l.max_bounces = 32;
++        l.dielectric_depth = 64;
++        l.sparse_paths = false;
++        l.light_reuse = None;
++        l.pixel_fraction = 1.0;
++    }
++    for (key, value) in &v.keys {
++        let int = || -> u32 { value.parse().unwrap_or_else(|_| panic!("{key}={value}")) };
++        match key.as_str() {
++            "seed" => l.seed = int(),
++            "depth" => l.dielectric_depth = int(),
++            "sparse" => l.sparse_paths = int() != 0,
++            "frames" | "warm" | "rr" | "yaw" | "slide" | "cut" | "away" => {}
++            _ => panic!("unknown key {key}"),
++        }
++    }
++    l
++}
++
++impl Recorder {
++    fn variant(&self) -> &Variant {
++        &self.variants[self.at]
++    }
++
++    fn number(&self, key: &str, or: u32) -> u32 {
++        self.variant()
++            .get(key)
++            .map_or(or, |v| v.parse().expect("a number"))
++    }
++
++    fn warm(&self) -> u32 {
++        self.number(
++            "warm",
++            if self.variant().reference() {
++                REFERENCE_WARM
++            } else {
++                self.warm
++            },
++        )
++    }
++
++    fn timed(&self) -> u32 {
++        if self.variant().reference() { 0 } else { TIMED }
++    }
++
++    fn frames(&self) -> u32 {
++        self.number(
++            "frames",
++            if self.variant().reference() {
++                512
++            } else {
++                self.frames
++            },
++        )
++    }
++
++    fn shoots(&self) -> bool {
++        let first = self.warm() + self.timed();
++        (first..first + self.span()).contains(&self.lit)
++            && (!self.moves() || (self.lit - first).is_multiple_of(SWING))
++            && (self.cut() == 0 || (self.lit - first + 1).is_multiple_of(self.away() + self.cut()))
++    }
++
++    fn cut(&self) -> u32 {
++        self.number("cut", 0)
++    }
++
++    fn away(&self) -> u32 {
++        self.number("away", 160)
++    }
++
++    /// Whether the camera faces the other way, and whether it has just turned.
++    fn turned(&self) -> (bool, bool) {
++        let first = self.warm() + self.timed();
++        if self.cut() == 0 || self.lit < first {
++            return (false, false);
++        }
++        let at = (self.lit - first) % (self.away() + self.cut());
++        (at < self.away(), at == 0 || at == self.away())
++    }
++
++    fn moves(&self) -> bool {
++        self.number("yaw", 0) > 0 || self.number("slide", 0) > 0
++    }
++
++    /// Frames from the first whose image counts to past the last.
++    fn span(&self) -> u32 {
++        if self.cut() > 0 {
++            self.frames() * (self.away() + self.cut())
++        } else if self.moves() {
++            self.frames() * SWING
++        } else {
++            self.frames()
++        }
++    }
++
++    /// Frames' worth of motion the camera is away from the view's own place.
++    fn swing(&self) -> f32 {
++        let first = (self.warm() + self.timed()) as i32;
++        let turn = SWING as i32;
++        let at = (self.lit as i32 - first + turn / 2).rem_euclid(2 * turn) - turn / 2;
++        (if at <= turn / 2 { at } else { turn - at }) as f32
++    }
++
++    fn times(&self) -> bool {
++        (self.warm()..self.warm() + self.timed()).contains(&self.lit)
++    }
++
++    fn image(&mut self, shot: &Screenshot) {
++        let size = shot.size.map(|s| s as usize);
++        let frames = self.frames() as usize;
++        let now = &mut self.now;
++        let columns = size[0].div_ceil(TILE);
++        if now.count == 0 {
++            now.size = size;
++            now.sum = vec![[0.0; 3]; size[0] * size[1]];
++            now.squares = vec![0.0; size[0] * size[1]];
++            now.tiles = vec![[[0.0; 2]; 3]; columns * size[1].div_ceil(TILE)];
++        }
++        let pixels: Vec<[f32; 3]> = shot
++            .rgba
++            .as_chunks::<4>()
++            .0
++            .iter()
++            .map(|p| [p[0], p[1], p[2]])
++            .collect();
++        let mut tiles = vec![[0.0; 3]; now.tiles.len()];
++        for (i, p) in pixels.iter().enumerate() {
++            let y = luminance(*p);
++            now.squares[i] += y * y;
++            let tile = &mut tiles[i / size[0] / TILE * columns + i % size[0] / TILE];
++            for c in 0..3 {
++                now.sum[i][c] += f64::from(p[c]);
++                tile[c] += f64::from(p[c]);
++            }
++        }
++        for (all, tile) in now.tiles.iter_mut().zip(&tiles) {
++            for c in 0..3 {
++                all[c][0] += tile[c];
++                all[c][1] += tile[c] * tile[c];
++            }
++        }
++        let every = frames.div_ceil(KEPT).max(1);
++        if (now.count as usize).is_multiple_of(every) {
++            now.kept.push(pixels);
++        }
++        now.count += 1;
++    }
++
++    /// Closes the variant once its images and times are in.
++    fn close(&mut self, device: &Device) {
++        let done = self.warm() + self.timed() + self.span();
++        if self.lit < done || !self.images.is_empty() || !self.timed.is_empty() {
++            return;
++        }
++        let images = std::mem::take(&mut self.now);
++        let n = f64::from(images.count);
++        let mean: Vec<[f64; 3]> = images.sum.iter().map(|s| s.map(|v| v / n)).collect();
++        let name = self.variant().name.clone();
++        save(
++            &self.dir.join(format!("{}-{name}-mean.png", self.at)),
++            images.size,
++            &mean,
++            &mean,
++        );
++        let last: Vec<[f64; 3]> = images
++            .kept
++            .last()
++            .expect("a frame")
++            .iter()
++            .map(|p| p.map(f64::from))
++            .collect();
++        save(
++            &self.dir.join(format!("{}-{name}-frame.png", self.at)),
++            images.size,
++            &last,
++            &mean,
++        );
++        let median = |v: &[f64]| {
++            let mut v = v.to_vec();
++            v.sort_by(f64::total_cmp);
++            v.get(v.len() / 2).copied().unwrap_or(0.0)
++        };
++        let mut passes: Vec<(&str, f64)> = self
++            .passes
++            .iter()
++            .map(|(k, v)| (*k, median(v)))
++            .filter(|p| p.1 >= 0.02)
++            .collect();
++        passes.sort_by(|a, b| b.1.total_cmp(&a.1));
++        let passes: Vec<String> = passes
++            .iter()
++            .map(|(k, v)| format!("\"{k}\":{v:.3}"))
++            .collect();
++        let keys: Vec<String> = self
++            .variant()
++            .keys
++            .iter()
++            .map(|(k, v)| format!("{k}={v}"))
++            .collect();
++        let head = format!(
++            "{{\"variant\":\"{name}\",\"keys\":\"{}\",\"extent\":[{},{}],\"frames\":{}",
++            keys.join(","),
++            images.size[0],
++            images.size[1],
++            images.count,
++        );
++        let tail = format!(
++            ",\"photons\":[{},{},{}],\"frame_ms\":{:.3},\"busy_ms\":{:.3},\"gpu_ms\":{:.3},\"passes\":{{{}}}}}",
++            median(&self.photons[0]),
++            median(&self.photons[1]),
++            median(&self.photons[2]),
++            self.pace,
++            median(&self.busy),
++            median(&self.totals),
++            passes.join(",")
++        );
++        // Scored aside, so that the GPU goes on with the next setting.
++        let reference = self.reference.clone();
++        if self.variant().reference() {
++            let new = Reference {
++                size: images.size,
++                count: images.count,
++                mean: mean.clone(),
++                tiles: images.tiles.clone(),
++            };
++            if let Some(path) = &self.kept {
++                new.save(path);
++            }
++            self.reference = Some(Arc::new(new));
++        }
++        let bias = self.dir.join(format!("{}-{name}-bias.png", self.at));
++        self.scores.push(std::thread::spawn(move || {
++            let figures = reference.map_or_else(String::new, |r| score(&images, &mean, &r, &bias));
++            format!("{head}{figures}{tail}")
++        }));
++        self.passes.clear();
++        self.totals.clear();
++        self.busy.clear();
++        self.overlapping.clear();
++        self.photons = Default::default();
++        self.lit = 0;
++        self.at += 1;
++        if self.at == self.variants.len() {
++            let mut file = std::fs::OpenOptions::new()
++                .create(true)
++                .append(true)
++                .open(self.dir.join("results.jsonl"))
++                .expect("results");
++            for score in self.scores.drain(..) {
++                let line = score.join().expect("a score");
++                log::info!("{line}");
++                writeln!(file, "{line}").expect("results");
++            }
++            log::info!("recorded every setting");
++            // What still runs may use what the exit frees.
++            device
++                .wait_submitted(std::time::Duration::from_secs(10))
++                .expect("the last frames");
++            std::process::exit(0);
++        }
++    }
++}
++
++fn luminance<T: Copy + Into<f64>>(p: [T; 3]) -> f64 {
++    let [r, g, b] = p.map(Into::into);
++    0.2126 * r + 0.7152 * g + 0.0722 * b
++}
++
++/// [`compare`], with an image of the bias at `path`: red too bright, blue too dark.
++fn score(images: &Images, mean: &[[f64; 3]], reference: &Reference, path: &Path) -> String {
++    let error: Vec<[f64; 3]> = mean
++        .iter()
++        .zip(&reference.mean)
++        .map(|(a, b)| {
++            let (a, b) = (luminance(*a), luminance(*b));
++            let d = (a - b) / (b + 1e-9);
++            [d.max(0.0), 0.0, (-d).max(0.0)]
++        })
++        .collect();
++    let one = vec![[0.2; 3]; error.len()];
++    save(path, images.size, &error, &one);
++    compare(images, mean, reference)
++}
++
++/// JSON fields of how `images`, whose mean is `mean`, compare with `reference`.
++fn compare(images: &Images, mean: &[[f64; 3]], reference: &Reference) -> String {
++    let truth = &reference.mean;
++    assert_eq!(images.size, reference.size, "the reference's size");
++    let n = f64::from(images.count);
++    let count = truth.len() as f64;
++    let light: f64 = truth.iter().map(|p| luminance(*p)).sum::<f64>() / count;
++    let floor = FLOOR * light;
++    let bias = mean.iter().map(|p| luminance(*p)).sum::<f64>() / count / light - 1.0;
++    // Each tile's squared relative difference less the variance its two means have.
++    let (width, columns) = (images.size[0], images.size[0].div_ceil(TILE));
++    let variance = |[s, q]: [f64; 2], n: f64| ((q - s * s / n) / (n - 1.0)).max(0.0) / n;
++    let (mut tile_bias, mut tile_abs, mut heavy) = (0.0, 0.0, 0);
++    // Each tile's bias with its sign, and how much its light changes from frame to frame.
++    let mut worst = Vec::new();
++    let mut flicker = Vec::new();
++    for (i, (a, b)) in images.tiles.iter().zip(&reference.tiles).enumerate() {
++        let w = TILE.min(width - i % columns * TILE);
++        let h = TILE.min(images.size[1] - i / columns * TILE);
++        let area = (w * h) as f64;
++        let m = f64::from(reference.count);
++        let base = (0..3).map(|c| b[c][0] / m / area).sum::<f64>() / 3.0 + floor;
++        let (mut square, mut spread) = (0.0, 0.0);
++        let sign = (0..3)
++            .map(|c| a[c][0] / n - b[c][0] / m)
++            .sum::<f64>()
++            .signum();
++        let change = (0..3).map(|c| variance(a[c], n) * n).sum::<f64>() / 3.0;
++        flicker.push(change.sqrt() / area / base);
++        for c in 0..3 {
++            let d = (a[c][0] / n - b[c][0] / m) / area / base;
++            square += d * d / 3.0;
++            spread += (variance(a[c], n) + variance(b[c], m)) / (area * area * base * base) / 3.0;
++        }
++        let real = (square - spread).max(0.0);
++        worst.push((i % columns * TILE, i / columns * TILE, sign * real.sqrt()));
++        tile_bias += real;
++        tile_abs += real.sqrt();
++        heavy += u32::from(real.sqrt() > 0.05);
++    }
++    worst.sort_by(|a, b| b.2.abs().total_cmp(&a.2.abs()));
++    let worst: Vec<_> = worst
++        .iter()
++        .take(5)
++        .map(|(x, y, bias)| format!("[{x},{y},{bias:.4}]"))
++        .collect();
++    let flicker_worst = flicker.iter().copied().fold(0.0, f64::max);
++    let flicker = flicker.iter().sum::<f64>() / flicker.len() as f64;
++    let tiles = images.tiles.len() as f64;
++    let noise = mean
++        .iter()
++        .zip(&images.squares)
++        .map(|(p, q)| {
++            let y = luminance(*p);
++            ((q - n * y * y) / (n - 1.0)).max(0.0).sqrt() / (y + floor)
++        })
++        .sum::<f64>()
++        / count;
++    let error = |frame: &mut dyn Iterator<Item = f64>| {
++        let sum: f64 = frame
++            .zip(truth)
++            .map(|(a, b)| {
++                let b = luminance(*b);
++                ((a - b).abs() / (b + floor)).min(1.0)
++            })
++            .sum();
++        sum / count
++    };
++    let kept = images.kept.len() as f64;
++    let single = images
++        .kept
++        .iter()
++        .map(|f| error(&mut f.iter().map(|p| luminance(*p))))
++        .sum::<f64>()
++        / kept;
++    let flat = |image: &[[f64; 3]]| -> Vec<f32> {
++        image
++            .iter()
++            .flat_map(|p| p.map(|v| v.max(0.0) as f32))
++            .collect()
++    };
++    let truth_flat = flat(truth);
++    let flip = &|frame: &[f32]| hdr_flip(&truth_flat, frame, images.size);
++    let (flips, flip_mean) = std::thread::scope(|scope| {
++        let frames: Vec<_> = images
++            .kept
++            .iter()
++            .map(|f| {
++                let flat = f
++                    .iter()
++                    .flat_map(|p| p.map(|v| v.max(0.0)))
++                    .collect::<Vec<_>>();
++                scope.spawn(move || flip(&flat))
++            })
++            .collect();
++        let mean = flip(&flat(mean));
++        let flips: f32 = frames.into_iter().map(|f| f.join().expect("FLIP")).sum();
++        (flips, mean)
++    });
++    format!(
++        ",\"bias\":{bias:.5},\"tile_bias_rms\":{:.5},\"tile_bias_mean\":{:.5},\"tiles_over_5pct\":{:.4},\"noise\":{noise:.4},\"error_frame\":{single:.4},\"error_mean\":{:.4},\"flip_frame\":{:.4},\"flip_mean\":{:.4},\"flicker\":{flicker:.5},\"flicker_worst\":{flicker_worst:.4},\"worst_tiles\":[{}]",
++        (tile_bias / tiles).sqrt(),
++        tile_abs / tiles,
++        f64::from(heavy) / tiles,
++        error(&mut mean.iter().map(|p| luminance(*p))),
++        f64::from(flips) / kept,
++        flip_mean,
++        worst.join(","),
++    )
++}
++
++/// Mean HDR-FLIP of linear Rec.709 `frame` against `reference`, at the reference's exposures.
++fn hdr_flip(reference: &[f32], frame: &[f32], size: [usize; 2]) -> f32 {
++    let image = |v: &[f32]| nv_flip::FlipImageRgbF32::with_data(size[0] as u32, size[1] as u32, v);
++    let reference = image(reference);
++    let (start, stop) = reference
++        .compute_exposures(nv_flip::Tonemapper::Aces)
++        .expect("exposures");
++    let parameters = nv_flip::HdrFlipParameters {
++        pixels_per_degree: nv_flip::DEFAULT_PIXELS_PER_DEGREE,
++        tonemapper: nv_flip::Tonemapper::Aces,
++        start_exposure: Some(start),
++        stop_exposure: Some(stop),
++        num_exposures: None,
++    };
++    let out = nv_flip::flip_hdr(&reference, &image(frame), &parameters).expect("HDR-FLIP");
++    nv_flip::FlipPool::from_image(&out.error_map).mean()
++}
++
++/// Writes `image` tone mapped by the mean luminance of `exposed`.
++fn save(path: &Path, size: [usize; 2], image: &[[f64; 3]], exposed: &[[f64; 3]]) {
++    let light = exposed.iter().map(|p| luminance(*p)).sum::<f64>() / exposed.len() as f64;
++    let bytes: Vec<u8> = image
++        .iter()
++        .flat_map(|p| {
++            p.map(|v| {
++                let v = v.max(0.0) / light.max(1e-9) * 0.5;
++                ((v / (1.0 + v)).powf(1.0 / 2.2) * 255.0).round() as u8
++            })
++        })
++        .collect();
++    let file = std::fs::File::create(path).expect("image");
++    let mut enc = png::Encoder::new(
++        std::io::BufWriter::new(file),
++        size[0] as u32,
++        size[1] as u32,
++    );
++    enc.set_color(png::ColorType::Rgb);
++    enc.set_depth(png::BitDepth::Eight);
++    enc.write_header()
++        .and_then(|mut w| w.write_image_data(&bytes))
++        .expect("image");
++}
++
++/// The frame about to open: files what the last ones left, and says whether this one's passes are
++/// timed exactly. `photons` are those the frame of `stats` started, the caustic cells its views
++/// read and those of them newly read.
++pub(crate) fn begin(
++    device: &Device,
++    stats: &FrameStats,
++    photons: [u32; 3],
++    mut shots: impl FnMut(ViewHistoryId, u64) -> Vec<Screenshot>,
++) -> bool {
++    let Some(mut r) = recorder() else {
++        return false;
++    };
++    if let Some(history) = r.history {
++        for shot in shots(history, stats.frame) {
++            if r.images.remove(&shot.frame) {
++                for (all, n) in r.photons.iter_mut().zip(photons) {
++                    all.push(f64::from(n));
++                }
++                r.image(&shot);
++            }
++        }
++    }
++    if r.timed.remove(&stats.frame) {
++        let mut frame: BTreeMap<&'static str, f64> = BTreeMap::new();
++        for p in &stats.gpu {
++            *frame.entry(p.name).or_default() += p.gpu_ms;
++        }
++        r.totals.push(frame.values().sum());
++        for (name, ms) in frame {
++            r.passes.entry(name).or_default().push(ms);
++        }
++    }
++    if r.overlapping.remove(&stats.frame) {
++        r.busy.push(busy(stats));
++    }
++    r.overlapping.retain(|&f| f > stats.frame);
++    r.timed.retain(|&f| f > stats.frame);
++    r.close(device);
++    r.times()
++}
++
++/// Milliseconds that any pass of the frame was at work, passes that overlap counted once.
++fn busy(stats: &FrameStats) -> f64 {
++    let mut spans: Vec<_> = stats.gpu.iter().filter_map(|p| p.cpu).collect();
++    spans.sort();
++    let mut all = std::time::Duration::ZERO;
++    let mut until = None;
++    for (begin, end) in spans {
++        let from = until.map_or(begin, |u| begin.max(u));
++        if end > from {
++            all += end - from;
++            until = Some(end);
++        }
++    }
++    1e3 * all.as_secs_f64()
++}
++
++fn upscale(mode: UpscaleMode) -> Reconstruction {
++    Reconstruction::Upscale(UpscaleQuality::Fixed(mode))
++}
++
++/// The view, lighting and output a render of `view` takes instead.
++pub(crate) fn settings<'a>(
++    view: &LitView<'a>,
++    own: &ViewLighting,
++    output: &ViewOutput,
++) -> (LitView<'a>, ViewLighting, ViewOutput) {
++    let (mut view, mut lit, mut output) = (*view, *own, output.clone());
++    if let Some(mut r) = recorder()
++        && *r.history.get_or_insert(view.history) == view.history
++    {
++        lit = lighting(r.variant(), own);
++        view.lens.shutter = 0.0;
++        let (turned, now) = r.turned();
++        view.camera_cut = r.lit == 0 || now;
++        if turned {
++            view.rotation *= Quat::from_rotation_y(std::f32::consts::PI);
++        }
++        if r.moves() {
++            let swing = r.swing();
++            let slide = view.rotation * Vec3::X * (1e-3 * r.number("slide", 0) as f32 * swing);
++            view.position += slide.as_dvec3();
++            let yaw = (0.01 * r.number("yaw", 0) as f32 * swing).to_radians();
++            view.rotation *= Quat::from_rotation_y(yaw);
++        }
++        view.screenshot = r
++            .shoots()
++            .then_some(ScreenshotRequest::SceneReferred { rec709: true });
++        match r.variant().get("rr") {
++            Some("0") | None => output.reconstruction = Reconstruction::Off,
++            Some("dlaa") => output.reconstruction = Reconstruction::Dlaa,
++            Some("1") => output.reconstruction = Reconstruction::default(),
++            Some("balanced") => output.reconstruction = upscale(UpscaleMode::Balanced),
++            Some("performance") => output.reconstruction = upscale(UpscaleMode::Performance),
++            Some("ultra") => output.reconstruction = upscale(UpscaleMode::UltraPerformance),
++            Some(v) => panic!("rr={v}"),
++        }
++    }
++    (view, lit, output)
++}
++
++/// Frame `id` rendered the view of `history` with the pipelines it asked for, or didn't (`exact`).
++pub(crate) fn rendered(history: ViewHistoryId, id: u64, exact: bool) {
++    let Some(mut r) = recorder() else {
++        return;
++    };
++    if r.history != Some(history) || !exact {
++        return;
++    }
++    if r.shoots() {
++        r.images.insert(id);
++    }
++    if r.times() {
++        r.timed.insert(id);
++    }
++    let warm = r.warm();
++    if (warm.saturating_sub(PACED)..warm).contains(&r.lit) {
++        r.overlapping.insert(id);
++    }
++    r.lit += 1;
++    if r.lit + PACED == warm {
++        r.paced = Some(std::time::Instant::now());
++    } else if r.lit == warm {
++        let took = r.paced.take().map_or(0.0, |t| t.elapsed().as_secs_f64());
++        r.pace = 1e3 * took / f64::from(PACED);
++    }
++}
+diff --git a/crates/orr_lighting/src/caustics.rs b/crates/orr_lighting/src/caustics.rs
+index e2c1845c..a8df2b79 100644
+--- a/crates/orr_lighting/src/caustics.rs
++++ b/crates/orr_lighting/src/caustics.rs
+@@ -72,8 +72,7 @@ pub struct CausticSettings {
+     /// leaves the light they carry to BSDF rays.
+     pub photons: u32,
+     /// The photons a frame aims to deposit in each occupied cell of the grid the view read in
+-    /// the last frames, above 0. At 16 a view's caustics show about a third more noise than
+-    /// every photon of the default count gives them where that count is far more than they need.
++    /// the last frames, above 0.
+     pub cell_photons: f32,
+     /// 3 to [`MAX_CAUSTIC_CAPACITY_LOG2`].
+     pub capacity_log2: u32,
+@@ -98,7 +97,7 @@ pub struct CausticSettings {
+ impl Default for CausticSettings {
+     fn default() -> Self {
+         Self {
+-            photons: 1 << 18,
++            photons: 1 << 16,
+             cell_photons: 16.0,
+             capacity_log2: 20,
+             base_cell_log2: -8,
+diff --git a/crates/orr_lighting/src/light_sampling.slang b/crates/orr_lighting/src/light_sampling.slang
+index e5978368..ac0e7f9c 100644
+--- a/crates/orr_lighting/src/light_sampling.slang
++++ b/crates/orr_lighting/src/light_sampling.slang
+@@ -111,6 +111,14 @@ public static const uint LIGHT_SAMPLE_UNSHADOWED = 16;
+ // disc facing the vertex `triangle` holds as 2x16 snorm (`PointCone`). Its direction is drawn at
+ // resolve, where the disc faces the vertex.
+ static const uint LIGHT_SAMPLE_ROUND = 32;
++// `LightSample.bits` of a sample drawn for a local sampler that holds its light: the light reached
++// the tile in the last frame.
++static const uint LIGHT_SAMPLE_REACHED = 64;
++
++// What a light candidate counts whose light reached none of its tile's first vertices in the last
++// frame. Such a light is likely hidden, and wins less often against those that arrive. Lower makes
++// the lights it is wrong about rarer and brighter.
++public static const float UNREACHED_WEIGHT = 0.3;
+ 
+ // What lighting's scene pass derives per directional light each frame.
+ public struct DirectionalState
+@@ -174,7 +182,7 @@ public struct LightSample
+     // The light's feedback id (`feedback_environment`).
+     uint light;
+     // Bits 0-1: LIGHT_SAMPLE_*. Bit 2: LIGHT_SAMPLE_TWO_SIDED. Bit 3: LIGHT_SAMPLE_VIEW. Bit 4:
+-    // LIGHT_SAMPLE_UNSHADOWED. Bit 5: LIGHT_SAMPLE_ROUND.
++    // LIGHT_SAMPLE_UNSHADOWED. Bit 5: LIGHT_SAMPLE_ROUND. Bit 6: LIGHT_SAMPLE_REACHED.
+     // Bits 8-15: the radiance exponent + 128. A sphere's radius is its light's.
+     uint bits;
+     // Emissive: the position drawn in its entry's list; 0 for other lights.
+@@ -339,6 +347,8 @@ public struct ResolvedLightSample
+     bool view;
+     // Rect, sphere, point, emissive: the point on the light, render space.
+     float3 point;
++    // Whether its light reached the vertex's tile in the last frame, as far as known.
++    bool reached;
+ }
+ 
+ // Root of the scene pass over directional lights.
+@@ -1404,7 +1414,12 @@ LightSample mixture_sample<S : ISurfaces>(LightSetGpu* set, LocalLights* local,
+     else if (light_tiles(set))
+         s = set.tiles[index];
+     if (local != nullptr && s.pdf != 0.0)
++    {
+         s.pdf *= light_selection(set, local, s.light, s.position) / (drawn ? 1.0 : global_selection(set, s.light));
++        bool environment = (s.bits & 3) == LIGHT_SAMPLE_ENVIRONMENT;
++        if (local.count > 0 && (environment ? local.environment_gain : local_gain(local, s.light, s.position)) > 0.0)
++            s.bits |= LIGHT_SAMPLE_REACHED;
++    }
+     return s;
+ }
+ 
+@@ -1438,6 +1453,7 @@ public ResolvedLightSample no_candidate()
+     r.position = 0;
+     r.triangle = 0;
+     r.view = false;
++    r.reached = true;
+     return r;
+ }
+ 
+@@ -1708,6 +1724,8 @@ public ResolvedLightSample nee_tile_candidate<let LOCAL : bool>(LightSetGpu* set
+     // Resolved as a candidate of the vertex's light tile's share.
+     ResolvedLightSample r = resolve_light_sample(set, s, v.position, sample_point(point));
+     r.pdf *= 1.0 - v.share;
++    if (LOCAL && local_sampler && given == nullptr && v.local != nullptr && v.local.share > 0.0)
++        r.reached = (s.bits & LIGHT_SAMPLE_REACHED) != 0;
+     return r;
+ }
+ 
+diff --git a/crates/orr_lighting/src/media/smoke.slang b/crates/orr_lighting/src/media/smoke.slang
+index e0b1b38c..177fc540 100644
+--- a/crates/orr_lighting/src/media/smoke.slang
++++ b/crates/orr_lighting/src/media/smoke.slang
+@@ -5,6 +5,9 @@
+ // the triangle's uv and vertex color centroid. A cluster of two triangles on a shared edge counts as one
+ // quad, since two disjoint parts of a cell let through 1 - (c1 + c2) x opacity, not
+ // (1 - c1 x opacity) x (1 - c2 x opacity).
++//
++// A workgroup's lanes first place its polygons in the columns, then share the cells of all of them
++// evenly, so one wide polygon and many small ones both keep every lane busy.
+ #include "orr_root.h"
+ import orr_color.luminance;
+ import orr_lighting.media;
+@@ -22,12 +25,36 @@ ORR_ROOT(FroxelRoot);
+ // In front of this distance along the view's axis, m, a triangle is clipped away.
+ static const float SMOKE_NEAR = 0.01;
+ 
+-// A quad takes up to one corner from the near plane and one from each side of a cell.
+-static const uint POLYGON_CORNERS = 9;
++// Lanes of a workgroup, and the most polygons a cluster holds (`ProducerDesc`'s topologies).
++static const uint SMOKE_LANES = 64;
++static const uint SMOKE_POLYGONS = 128;
++
++// A quad clipped to the near plane takes up to one corner more.
++static const uint POLYGON_CORNERS = 5;
++
++// The least share of a cell a polygon covers there: below it the coverage is rounding.
++static const float SMOKE_MIN_COVERAGE = 1e-6;
+ 
+ // The most opacity a cell takes from one triangle, so its optical depth stays finite.
+ static const float SMOKE_MAX_OPACITY = 0.999;
+ 
++// The workgroup's polygons. Their fields are arrays of their own rather than one of a struct, whose
++// array of corners Metal's compiler has read wrong.
++// Corners in column coordinates, POLYGON_CORNERS a polygon, and how many of them it has.
++groupshared float2 shared_corners[SMOKE_POLYGONS * POLYGON_CORNERS];
++groupshared uint shared_corner_count[SMOKE_POLYGONS];
++// The unit normal of its plane in view space and the plane's distance from the eye along it; the
++// zero normal of a polygon without area.
++groupshared float4 shared_plane[SMOKE_POLYGONS];
++// Bounds of its distances from the eye.
++groupshared float2 shared_reach[SMOKE_POLYGONS];
++// The first cell of the box of cells it may cover, the box's width, and the cells in it.
++groupshared uint3 shared_box[SMOKE_POLYGONS];
++groupshared uint shared_cells[SMOKE_POLYGONS];
++// Albedo and opacity, then emission and anisotropy.
++groupshared float4 shared_tint[SMOKE_POLYGONS];
++groupshared float4 shared_glow[SMOKE_POLYGONS];
++
+ void add_smoke(FroxelRoot r, uint3 f, float3 tint, float3 emission, float anisotropy, float depth)
+ {
+     uint first = smoke_index(r, f);
+@@ -35,26 +62,25 @@ void add_smoke(FroxelRoot r, uint3 f, float3 tint, float3 emission, float anisot
+     float3 light = emission * depth * SMOKE_EMISSION_SCALE;
+     InterlockedAdd(r.smoke[first], uint(depth * SMOKE_DEPTH_SCALE + 0.5));
+     for (uint c = 0; c < 3; c++)
+-    {
+         InterlockedAdd(r.smoke[first + 1 + c], uint(scatter[c] + 0.5));
+-        InterlockedAdd(r.smoke[first + 4 + c], uint(light[c] + 0.5));
++    if (any(light > 0.0))
++    {
++        for (uint c = 0; c < 3; c++)
++            InterlockedAdd(r.smoke[first + 4 + c], uint(light[c] + 0.5));
+     }
+     InterlockedAdd(r.smoke[first + 7], uint(luminance_rec2020(scatter) * 0.5 * (1.0 + anisotropy) + 0.5));
+ }
+ 
+-// Adds to the froxels the planar polygon with view-space corners `q`, `count` of them in order
+-// around it. Its corners and each cell's part of it are arrays local to this function: written
+-// as a polygon struct with clip, area and center methods, this kernel came out of Metal's
+-// compiler with every corner past the first wrong, so a polygon covered at most one cell. The
+-// same struct in a small kernel compiles right.
+-void splat_polygon(FroxelRoot r, float3 q[4], uint count, float opacity, float3 albedo, float3 emission, float anisotropy)
++// Places polygon `p` of the workgroup, planar with view-space corners `q`, `count` of them in order
++// around it, in the columns: clipped to the near plane, with the box of cells it may cover, which
++// is empty where it adds nothing.
++void place_polygon(FroxelRoot r, uint p, float3 q[4], uint count)
+ {
+-    // The polygon in column coordinates, clipped to the near plane; `lo` bounds its distances
+-    // from the eye from below, `hi` from above.
+-    float2 corners[POLYGON_CORNERS];
+     uint n = 0;
+     float lo = positive_infinity();
+     float hi = 0.0;
++    float2 low = float2(positive_infinity());
++    float2 high = -low;
+     for (uint i = 0; i < count; i++)
+     {
+         float3 a = q[i];
+@@ -66,7 +92,10 @@ void splat_polygon(FroxelRoot r, float3 q[4], uint count, float opacity, float3
+             if (k == 0 ? !a_in : a_in == b_in)
+                 continue;
+             float3 x = k == 0 ? a : lerp(a, b, (a.z + SMOKE_NEAR) / (a.z - b.z));
+-            corners[n++] = view_column(r.volume.grid.xy, r.view, x);
++            float2 c = view_column(r.volume.grid.xy, r.view, x);
++            shared_corners[p * POLYGON_CORNERS + n++] = c;
++            low = min(low, c);
++            high = max(high, c);
+             lo = min(lo, -x.z);
+             hi = max(hi, length(x));
+         }
+@@ -78,69 +107,78 @@ void splat_polygon(FroxelRoot r, float3 q[4], uint count, float opacity, float3
+         InterlockedOr(r.volume.lights.far_smoke, 1u);
+     if (!(lo < near_range))
+         return;
+-    float2 low = corners[0];
+-    float2 high = low;
+-    for (uint i = 1; i < n; i++)
+-    {
+-        low = min(low, corners[i]);
+-        high = max(high, corners[i]);
+-    }
+-    int2 first = max(int2(floor(low + 0.5)), int2(0));
+-    int2 last = min(int2(floor(high + 0.5)), int2(r.volume.grid.xy) - 1);
+-    float3 normal = cross(q[1] - q[0], q[2] - q[0]);
+-    for (int y = first.y; y <= last.y; y++)
++    float2 grid = float2(r.volume.grid.xy);
++    int2 first = int2(clamp(floor(low + 0.5), 0.0, grid));
++    int2 last = int2(clamp(floor(high + 0.5), -1.0, grid - 1.0));
++    int2 size = max(last - first + 1, int2(0));
++    float3 normal = unit_direction(cross(q[1] - q[0], q[2] - q[0]), float3(0.0));
++    shared_corner_count[p] = n;
++    shared_plane[p] = float4(normal, dot(normal, q[0]));
++    shared_reach[p] = float2(lo, hi);
++    shared_box[p] = uint3(uint2(first), uint(size.x));
++    shared_cells[p] = uint(size.x * size.y);
++}
++
++// The area of the part of polygon `p` in the cell of column `cell`, a square of side 1 around it,
++// and in `center` that part's centroid in column coordinates. By Green's theorem both are sums over
++// the polygon's edges of integrals along x of the height of the cell below the edge, which is
++// linear in up to three stretches: where the edge runs below the cell, through it and above it.
++float cell_coverage(uint p, float2 cell, out float2 center)
++{
++    float2 corner = cell - 0.5;
++    uint n = shared_corner_count[p];
++    float3 sum = float3(0.0);
++    float2 a = shared_corners[p * POLYGON_CORNERS + n - 1] - corner;
++    for (uint i = 0; i < n; i++)
+     {
+-        for (int x = first.x; x <= last.x; x++)
++        float2 b = shared_corners[p * POLYGON_CORNERS + i] - corner;
++        float x0 = saturate(a.x);
++        float x1 = saturate(b.x);
++        if (x0 != x1)
+         {
+-            // The cell's part: the polygon clipped to each side of the cell in turn, keeping
+-            // the part with side x (corner[axis] - limit) >= 0.
+-            float2 cell[POLYGON_CORNERS] = corners;
+-            uint m = n;
+-            for (uint plane = 0; plane < 4; plane++)
+-            {
+-                uint axis = plane / 2;
+-                float side = plane % 2 == 0 ? 1.0 : -1.0;
+-                float limit = float(axis == 0 ? x : y) - 0.5 * side;
+-                float2 out[POLYGON_CORNERS];
+-                uint kept = 0;
+-                for (uint i = 0; i < m; i++)
+-                {
+-                    float2 a = cell[i];
+-                    float2 b = cell[i + 1 == m ? 0 : i + 1];
+-                    float da = side * ((axis == 0 ? a.x : a.y) - limit);
+-                    float db = side * ((axis == 0 ? b.x : b.y) - limit);
+-                    if (da >= 0.0 && kept < POLYGON_CORNERS)
+-                        out[kept++] = a;
+-                    if ((da < 0.0) != (db < 0.0) && kept < POLYGON_CORNERS)
+-                        out[kept++] = lerp(a, b, da / (da - db));
+-                }
+-                cell = out;
+-                m = kept;
+-            }
+-            float twice_area = 0.0;
+-            float2 sum = float2(0.0);
+-            for (uint i = 0; i < m; i++)
+-            {
+-                float2 a = cell[i];
+-                float2 b = cell[i + 1 == m ? 0 : i + 1];
+-                twice_area += a.x * b.y - a.y * b.x;
+-                sum += a;
+-            }
+-            float coverage = 0.5 * abs(twice_area);
+-            if (!(coverage > 0.0))
+-                continue;
+-            float2 center = sum / float(max(m, 1u));
+-            float3 ray = normalize(unjittered_ray(r.view, column_pixel(r, center)));
+-            float along = dot(normal, ray);
+-            float t = abs(along) > 1e-6 * length(normal) ? dot(normal, q[0]) / along : 0.5 * (lo + hi);
+-            t = clamp(t, lo, hi);
+-            if (!(t < near_range))
+-                continue;
+-            uint slice = min(uint(froxel_slice(t, r.volume.grid.z, near_range)), r.volume.grid.z - 1);
+-            float depth = -log(1.0 - min(saturate(coverage) * opacity, SMOKE_MAX_OPACITY));
+-            add_smoke(r, uint3(x, y, slice), albedo, emission, anisotropy, depth);
++            float slope = (b.y - a.y) / (b.x - a.x);
++            float y0 = a.y + (x0 - a.x) * slope;
++            float y1 = b.y + (x1 - b.x) * slope;
++            float rise = y1 - y0;
++            float2 cuts = rise != 0.0 ? saturate(float2(-y0, 1.0 - y0) / rise) : float2(0.0, 1.0);
++            float4 t = float4(0.0, min(cuts.x, cuts.y), max(cuts.x, cuts.y), 1.0);
++            float4 x = lerp(float4(x0), float4(x1), t);
++            float4 h = saturate(lerp(float4(y0), float4(y1), t));
++            float3 dx = x.yzw - x.xyz;
++            float3 h0 = h.xyz;
++            float3 h1 = h.yzw;
++            sum.x += dot(dx, h0 + h1) / 2.0;
++            sum.y += dot(dx, x.xyz * (2.0 * h0 + h1) + x.yzw * (h0 + 2.0 * h1)) / 6.0;
++            sum.z += dot(dx, h0 * h0 + h0 * h1 + h1 * h1) / 6.0;
+         }
++        a = b;
+     }
++    center = corner + (sum.x != 0.0 ? saturate(sum.yz / sum.x) : float2(0.5));
++    return abs(sum.x);
++}
++
++// Adds polygon `p`'s part in cell `i` of its box to the cell's froxel.
++void splat_cell(FroxelRoot r, uint p, uint i)
++{
++    uint3 box = shared_box[p];
++    uint2 cell = box.xy + uint2(i % box.z, i / box.z);
++    float2 center;
++    float coverage = cell_coverage(p, float2(cell), center);
++    if (!(coverage > SMOKE_MIN_COVERAGE))
++        return;
++    float near_range = r.scene.near_range;
++    float4 plane = shared_plane[p];
++    float2 reach = shared_reach[p];
++    float along = dot(plane.xyz, normalize(unjittered_ray(r.view, column_pixel(r, center))));
++    float t = abs(along) > 1e-6 ? plane.w / along : 0.5 * (reach.x + reach.y);
++    t = clamp(t, reach.x, reach.y);
++    if (!(t < near_range))
++        return;
++    uint slice = min(uint(froxel_slice(t, r.volume.grid.z, near_range)), r.volume.grid.z - 1);
++    float4 tint = shared_tint[p];
++    float4 glow = shared_glow[p];
++    float depth = -log(1.0 - min(saturate(coverage) * tint.w, SMOKE_MAX_OPACITY));
++    add_smoke(r, uint3(cell, slice), tint.xyz, glow.xyz, glow.w, depth);
+ }
+ 
+ // The corners of the cluster's two triangles in order around their outline, when they share an
+@@ -166,13 +204,13 @@ bool quad_outline(ProducerClusterGpu k, out uint4 outline, out float2 middle)
+     return false;
+ }
+ 
+-// Splats the polygon over the cluster-local corners `corners`, `count` of them, with the look at
+-// their uv and vertex color centroid, or where its surface picks what it shows, at `middle` of
+-// triangle `triangle`.
+-void splat_corners(ParticleDraw d, uint4 corners, uint count, uint triangle, float2 middle)
++// Places the polygon over the cluster-local corners `corners`, `count` of them, as polygon `p` of
++// the workgroup, with the look at their uv and vertex color centroid, or where its surface picks
++// what it shows, at `middle` of triangle `p` of the cluster.
++void place_corners(ParticleDraw d, uint p, uint4 corners, uint count, float2 middle)
+ {
+     float3 q[4];
+-    float3 center = float3(0.0);
++    float3 relative = float3(0.0);
+     float2 uv = float2(0.0);
+     float4 color = float4(0.0);
+     for (uint i = 0; i < count; i++)
+@@ -180,31 +218,51 @@ void splat_corners(ParticleDraw d, uint4 corners, uint count, uint triangle, flo
+         uint vertex = d.cluster.first_vertex + corners[i];
+         float3 x = place(d.placement, d.batch.positions[vertex]);
+         q[i] = view_from_relative(root.view, x);
+-        center += x;
++        relative += x;
+         uv += producer_uv(d.batch.attrs[vertex]);
+         color += producer_vertex_color(d.batch, vertex);
+     }
++    shared_cells[p] = 0;
+     float3 albedo, emission;
+     float opacity, anisotropy;
+     SurfaceInput i = particle_input(root.scene, d.vc.material, uv / float(count), color / float(count));
+-    i = smoke_input(root.scene, d.vc.instance, d.vc.cluster, triangle, middle, safe_normalize(center), i);
++    i = smoke_input(root.scene, d.vc.instance, d.vc.cluster, p, middle, safe_normalize(relative), i);
+     smoke_look<Surface>(i, albedo, emission, opacity, anisotropy);
+-    if (opacity > 0.0)
+-        splat_polygon(root, q, count, opacity, albedo, emission, anisotropy);
++    if (!(opacity > 0.0))
++        return;
++    shared_tint[p] = float4(albedo, opacity);
++    shared_glow[p] = float4(emission, anisotropy);
++    place_polygon(root, p, q, count);
+ }
+ 
+ [shader("compute")]
+-[numthreads(1, 1, 1)]
+-void main(uint3 group: SV_GroupID)
++[numthreads(SMOKE_LANES, 1, 1)]
++void main(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
+ {
+     ParticleDraw d;
+-    if (!smoke_draw(root.scene, root.view, root.raster, group, d))
+-        return;
+-    uint4 outline = uint4(0);
+-    float2 middle = float2(1.0 / 3.0);
+-    bool quad = uint(d.cluster.tri_count) == 2 && quad_outline(d.cluster, outline, middle);
+-    // What a surface shows is long, so one loop splats both.
+-    [loop]
+-    for (uint t = 0; t < (quad ? 1 : uint(d.cluster.tri_count)); t++)
+-        splat_corners(d, quad ? outline : uint4(cluster_corners(d.cluster, t), 0), quad ? 4 : 3, t, middle);
++    uint polygons = 0;
++    if (smoke_draw(root.scene, root.view, root.raster, group, d))
++    {
++        uint4 outline = uint4(0);
++        float2 middle = float2(1.0 / 3.0);
++        bool quad = uint(d.cluster.tri_count) == 2 && quad_outline(d.cluster, outline, middle);
++        polygons = quad ? 1 : min(uint(d.cluster.tri_count), SMOKE_POLYGONS);
++        for (uint p = lane; p < polygons; p += SMOKE_LANES)
++            place_corners(d, p, quad ? outline : uint4(cluster_corners(d.cluster, p), 0), quad ? 4 : 3, middle);
++    }
++    GroupMemoryBarrierWithGroupSync();
++    // Lane `lane` takes every SMOKE_LANES-th cell of the polygons' boxes, one box after the other.
++    uint p = 0;
++    uint before = 0;
++    for (uint i = lane;; i += SMOKE_LANES)
++    {
++        while (p < polygons && i - before >= shared_cells[p])
++        {
++            before += shared_cells[p];
++            p++;
++        }
++        if (p >= polygons)
++            break;
++        splat_cell(root, p, i - before);
++    }
+ }
+diff --git a/crates/orr_lighting/src/path.slang b/crates/orr_lighting/src/path.slang
+index c3ae203f..b34170ce 100644
+--- a/crates/orr_lighting/src/path.slang
++++ b/crates/orr_lighting/src/path.slang
+@@ -1484,6 +1484,17 @@ public bool walks_for_block(PathRoot r)
+     return may2(MAY2_MANIFOLDS) && walks_apart(r) && full_launch(r);
+ }
+ 
++// Whether the full path of `pixel` feeds the world cache under sparse paths: one of each 4 x 4 pixels.
++// Where full paths take the light through solid glass for smaller blocks (`walks_apart`), the others
++// end in the cache as paths that are not full do.
++public bool full_feeds(PathRoot r, uint2 pixel)
++{
++    if (!walks_apart(r))
++        return true;
++    uint h = pcg3d(uint3(pixel / 4, r.frame)).y;
++    return all((pixel / 2) % 2 == uint2(h >> 31, (h >> 30) & 1));
++}
++
+ // Whether the root's view runs sparse paths.
+ public bool sparse_paths(PathRoot r)
+ {
+@@ -1576,6 +1587,10 @@ public void first_vertex_view<S : ISurfaces>(PathRoot r, uint2 pixel, inout Samp
+     r.feedback.store(pixel, uint2(NO_LIGHT, fed_word(surface ? eye_distance(v, x1) : 0.0, 0)));
+ }
+ 
++// Layers a real-time path scatters at before it goes straight on through glass smoother than
++// CHAIN_ROUGHNESS. Rougher glass turns light inside it many more times before it lets it out.
++public static const uint SMOOTH_GLASS_DEPTH = 8;
++
+ // Whether light leaves surface `g` as a caustic: smoother than CHAIN_ROUGHNESS here, of a
+ // section material that casts, and one the caustic photons of `r` start from, which a section
+ // the cook ranks as a caster holds once its copy's caster entry lists its cluster. A far chain
+diff --git a/crates/orr_lighting/src/path/raygen.slang b/crates/orr_lighting/src/path/raygen.slang
+index 82fae4d5..6f18e600 100644
+--- a/crates/orr_lighting/src/path/raygen.slang
++++ b/crates/orr_lighting/src/path/raygen.slang
+@@ -297,6 +297,37 @@ ShadowCover shadow_segment(uint word)
+     return c;
+ }
+ 
++// Whether the manifold walks of `r`'s jobs run at a chance their place gives (`draw_walk`).
++bool draws_walks(PathRoot r)
++{
++    return may2(MAY2_MANIFOLDS) && from_view(r) && !path_reference(r);
++}
++
++// The count of the walks about the vertex whose job `slot`'s manifold words hold, toward its light.
++uint2 job_walk_count(PathRoot r, uint slot)
++{
++    uint4 from = load_coherent(path_manifold(r, slot) + MANIFOLD_FROM_WORD);
++    return walk_count(r.cache, r.scene, asfloat(from.xyz), from.w >> MANIFOLD_LIGHT_SHIFT);
++}
++
++// The walk `s` of `slot`'s job, or none: a view's walks run at a chance that follows how often those
++// about the vertex found their light (`walk_chance`), whose light then weighs its reciprocal.
++ShadowWalk draw_walk(PathRoot r, uint slot, ShadowWalk s)
++{
++    if (!draws_walks(r))
++        return s;
++    float chance = walk_chance(r.cache, job_walk_count(r, slot));
++    if (chance >= 1.0)
++        return s;
++    uint4* words = path_manifold(r, slot);
++    uint4 from = load_coherent(words + MANIFOLD_FROM_WORD);
++    if (!(unit_float(pcg3d(uint3(slot, r.frame, from.x ^ from.z)).y) < chance))
++        return no_shadow_walk();
++    uint4 light = load_coherent(words + MANIFOLD_BENT_WORD + 3);
++    store_coherent(words + MANIFOLD_BENT_WORD + 3, uint4(asuint(asfloat(light.xyz) / chance), light.w));
++    return s;
++}
++
+ // Traces the pending shadow job of `slot`'s path in hot words `at`: any hit ends it, and where
+ // it met nothing the job's light, times what the ray's candidates let through, is the path's. The
+ // ray's shaders know nothing of the path: they read and write the payload alone. The thin walls
+@@ -398,7 +429,7 @@ ShadowWalk trace_shadow(PathRoot r, uint slot, PathWords at, uint flags, float e
+             ShadowWalk s = { true, cover.word, far ? 0 : seeds_only ? ESTIMATE_POINT | ESTIMATE_SEEDS : ESTIMATE_POINT };
+             if (placed)
+                 share_owned(words, owns || seeds_only, cell_owns, aim, s);
+-            return s;
++            return draw_walk(r, slot, s);
+         }
+         // A hit object's trace runs no miss shader, whose mark the ray takes here.
+         p.words.w |= SHADOW_MISSED;
+@@ -444,13 +475,13 @@ ShadowWalk trace_shadow(PathRoot r, uint slot, PathWords at, uint flags, float e
+     if (walks && seeds_on(r, slot, at, flags))
+     {
+         ShadowWalk s = { true, cover.word, ESTIMATE_POINT | ESTIMATE_SEEDS };
+-        return s;
++        return draw_walk(r, slot, s);
+     }
+     else if (walks && cell_owns)
+     {
+         ShadowWalk s = { true, cover.word, far ? 0 : ESTIMATE_POINT };
+         share_owned(path_manifold(r, slot), false, true, aim, s);
+-        return s;
++        return draw_walk(r, slot, s);
+     }
+     return no_shadow_walk();
+ }
+@@ -470,7 +501,10 @@ void run_shadow_walk(PathRoot r, uint slot, ShadowWalk s)
+         uint4* words = path_manifold(r, slot);
+         start_estimate(r, slot, at, may(MAY_LOCAL_LIGHTS) && (s.flags & ESTIMATE_POINT) != 0, false, (s.flags & ESTIMATE_AIMED) != 0);
+         settle_walk(r, slot, words);
+-        if (manifold_walk<WalkReorder>(r, slot, at, s.cover, false, true) == STEP_LIT)
++        bool lit = manifold_walk<WalkReorder>(r, slot, at, s.cover, false, true) == STEP_LIT;
++        if (draws_walks(r))
++            count_walk(r.cache, job_walk_count(r, slot), lit);
++        if (lit)
+         {
+             reorder(load_coherent(words + MANIFOLD_BENT_WORD + 2).w, 2);
+             take_chain(r, slot, false, 0.0, false);
+@@ -483,6 +517,8 @@ void run_shadow_walk(PathRoot r, uint slot, ShadowWalk s)
+     Payload e;
+     e.words = uint4(WALK_CALL_ESTIMATE, s.cover, s.flags, 0);
+     reorder_invoke(h, e);
++    if (s.walks && draws_walks(r))
++        count_walk(r.cache, job_walk_count(r, slot), e.words.x != 0);
+ }
+ 
+ // Whether the estimate of the walking job of `slot`'s path in hot words `at` with `flags`, toward
+@@ -1877,8 +1913,8 @@ void sparse_feeds(PathWords at)
+ // alone (`walk_alone`).
+ bool sparse_end(PathRoot r, uint slot, uint2 pixel, bool feedback, PathWords at, uint4 w0, PathTrail trail, Traced h, Payload p, RayDesc ray, RayCone c)
+ {
+-    bool goes_on = walks_for_block(r);
+-    if (companion_launch(r) || feedback || (full_launch(r) && !goes_on))
++    bool goes_on = walks_for_block(r) && full_feeds(r, pixel);
++    if (companion_launch(r) || feedback || (full_launch(r) && !walks_for_block(r)))
+         return false;
+     if (((w0.w >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK) != 1 || (w0.w & HOT_CAMERA) != 0 || trail.chain || trail.walked)
+         return false;
+@@ -2439,7 +2475,7 @@ public void first_vertices(PathRoot r)
+             return;
+         store_coherent(path_record(r, slot), reinterpret<uint4>(new_view_lights(r, pixel)));
+         start_path(r, slot, pixel, path_hot(r, slot), path_cold(r, slot), 1.0 / r.pixel_fraction, false, false, splits_wavelengths(r));
+-        start_feeds(r, slot, path_hot(r, slot), true);
++        start_feeds(r, slot, path_hot(r, slot), full_feeds(r, pixel));
+     }
+     PathTrail trail = {};
+     trail.first(r, slot);
+@@ -2709,7 +2745,7 @@ public void view_paths(PathRoot r)
+                     lens_ray(at, s, rng.dimension, true);
+                     starts_inside = may(MAY_INTERIORS) && (load_coherent(at).w & HOT_INTERIOR) != 0;
+                 }
+-                start_feeds(r, slot, at, !second);
++                start_feeds(r, slot, at, !second && full_feeds(r, pixel));
+             }
+             rays = run_path(r, slot, at, surface && (second || !layers && !started) ? NEXT_FIRST : NEXT_RAY, live);
+             if (!UNIFORM_REORDER || live)
+diff --git a/crates/orr_lighting/src/path/vertex.slang b/crates/orr_lighting/src/path/vertex.slang
+index 73475f7d..00281570 100644
+--- a/crates/orr_lighting/src/path/vertex.slang
++++ b/crates/orr_lighting/src/path/vertex.slang
+@@ -1008,6 +1008,8 @@ LightPick resample_light<let LOCAL : bool, B : ILightDensity>(PathRoot r, B b, f
+             if (walks && walks_kind(c.kind))
+                 share = max(share, directional && path_manifolds(r) ? INV_FOUR_PI : min(density, INV_FOUR_PI));
+             float target = luminance_rec2020(c.radiance) * share;
++            if (!c.reached)
++                target *= UNREACHED_WEIGHT;
+             // The candidate's density in the vertex's mixture holds its technique's share, by which
+             // neither is drawn here.
+             float w = target / c.pdf * (directional ? v.share : (1.0 - v.share) / float(candidates));
+@@ -1327,7 +1329,10 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
+         {
+             uint layers = met_layers(cold) + 1;
+             store_met_layers(cold, layers);
+-            if (layers > r.dielectric_depth && !first)
++            uint deepest = r.dielectric_depth;
++            if (!path_reference(r) && g.bsdf.specular_roughness < CHAIN_ROUGHNESS)
++                deepest = min(deepest, SMOOTH_GLASS_DEPTH);
++            if (layers > deepest && !first)
+             {
+                 straight_on = !photon && on.glass(b) > 0.0;
+                 split = split && !straight_on;
+diff --git a/crates/orr_lighting/src/scene.rs b/crates/orr_lighting/src/scene.rs
+index 6fbcf1ae..3fc521d0 100644
+--- a/crates/orr_lighting/src/scene.rs
++++ b/crates/orr_lighting/src/scene.rs
+@@ -73,7 +73,8 @@ pub struct WorldCacheSettings {
+     /// Frames without an update before a cell is evicted, at most 255.
+     pub cell_lifetime: u32,
+     /// Samples of history a cell keeps; cells whose luminance is changing keep 8, and every cell keeps
+-    /// 4 for about 60 frames after the sun, the moon or the environment dims fast.
++    /// 4 for about 60 frames after the sun, the moon or the environment dims fast, or after a light is
++    /// set over a tenth brighter or dimmer.
+     pub max_temporal_samples: f32,
+     /// Pixels per side covered by one update path in the scene's first view of a frame, a power
+     /// of two no larger than 32768; later views of the scene cover twice as many per side.
+@@ -556,14 +557,7 @@ impl SceneLighting {
+             self.set.gpu(),
+             pass.focus,
+         );
+-        cache.record(
+-            list,
+-            &self.cache_pipelines,
+-            slot,
+-            pass.scene,
+-            pass.focus,
+-            pass.frame,
+-        );
++        cache.record(list, &self.cache_pipelines, slot, pass);
+         list.barrier(
+             Stages::COMPUTE,
+             Stages::ALL | Stages::HOST,
+diff --git a/crates/orr_lighting/src/view.rs b/crates/orr_lighting/src/view.rs
+index baf43e9a..0f021879 100644
+--- a/crates/orr_lighting/src/view.rs
++++ b/crates/orr_lighting/src/view.rs
+@@ -79,9 +79,10 @@ pub struct ViewLighting {
+     /// dielectrics has this many bounces after its first opaque vertex or interior scatter.
+     pub max_bounces: u32,
+     /// Dielectric and presence vertices a path scatters at, its first included, at least 64 under
+-    /// the reference. Past them it goes straight on through glass, taking the light the glass
+-    /// reflects and transmits together, or at a smooth thin wall what it transmits alone, and ends
+-    /// at any other layer in the world cache's light at that point, where a cell covers it.
++    /// the reference. In real time glass with a specular roughness under 0.1 counts at most 8.
++    /// Past them a path goes straight on through glass, taking the light the glass reflects and
++    /// transmits together, or at a smooth thin wall what it transmits alone, and ends at any other
++    /// layer in the world cache's light at that point, where a cell covers it.
+     pub dielectric_depth: u32,
+     /// Whether dielectrics with a dispersion (an Abbe number and a dispersion scale above 0)
+     /// split light by wavelength. Off, they refract at their IOR at 587.6 nm.
+@@ -99,24 +100,25 @@ pub struct ViewLighting {
+     /// the others keep their emission and add no path. Sky pixels, pixels behind a layer or
+     /// in an interior, and the media and guide passes run on every pixel.
+     pub pixel_fraction: f32,
+-    /// Real time only: one pixel of each 4 x 4 block, or 2 x 2 in a scene where light may reach a
+-    /// path through the surfaces of solid glass, in an order drawn anew once each has had its turn,
+-    /// runs its full path each frame, and every other pixel's path ends where its first bounce ray
+-    /// meets an opaque surface whose world cache cell, or one of the two cells above it, holds 8
+-    /// samples of light, taking that light without shading the surface. That surface's own texture,
+-    /// normal map and glossy light then show only as the cell's mean. A path goes on as before past
+-    /// a surface that emits, is unlit, may scatter light under it (subsurface) or is a foliage
+-    /// card, in an interior, and where none of those cells holds as many yet, to which it then adds
+-    /// its light unless light may reach it through the surfaces of solid glass. A glossy reflection
+-    /// narrower than the cell goes on too, more often the smoother the surface it left and the
+-    /// nearer what it meets: always from a mirror, and from roughness 0.5 up only within three of
+-    /// the cell's edges.
++    /// Real time only: one pixel of each 4 x 4 block, in an order drawn anew once each has had its
++    /// turn, runs its full path each frame, and every other pixel's path ends where its first
++    /// bounce ray meets an opaque surface whose world cache cell, or one of the two cells above it,
++    /// holds 8 samples of light, taking that light without shading the surface. That surface's own
++    /// texture, normal map and glossy light then show only as the cell's mean. A path goes on as
++    /// before past a surface that emits, is unlit, may scatter light under it (subsurface) or is a
++    /// foliage card, in an interior, and where none of those cells holds as many yet, to which it
++    /// then adds its light unless light may reach it through the surfaces of solid glass. A glossy
++    /// reflection narrower than the cell goes on too, more often the smoother the surface it left
++    /// and the nearer what it meets: always from a mirror, and from roughness 0.5 up only within
++    /// three of the cell's edges.
+     ///
+     /// The full paths fill the cache in place of the update paths: each adds the light it gathers
+     /// to the cells of its first four opaque surfaces and the two cells above each, and ends in
+     /// the cache at its third surface at the earliest. Update paths still run where
+     /// [`Self::pixel_fraction`] is below 1, or where paths may split by wavelength, since a path
+-    /// that adds to a cell doesn't split past it and one that split adds to none.
++    /// that adds to a cell doesn't split past it and one that split adds to none. Where light may
++    /// reach a path through the surfaces of solid glass, one pixel of each 2 x 2 block takes that
++    /// light for the block, and one in four of those runs its full path.
+     ///
+     /// Pixels that report texture footprints and the extra wavelengths of a split path run as
+     /// without it, and so does every path under a debug view of the paths, in a scene that may
+@@ -1335,8 +1337,8 @@ impl SupportKernels {
+     }
+ }
+ 
+-/// Slots a view keeps for the scene's photons at most: the photons of a frame at
+-/// [`crate::CausticSettings`]'s default count. More photons than that run in slices of as many.
++/// Slots a view keeps for the scene's photons at most. More photons than that run in slices of as
++/// many.
+ const PHOTON_SLOTS: u32 = 1 << 18;
+ 
+ const SUPPORT: &str = "lighting compute kernels";
+diff --git a/crates/orr_lighting/src/world_cache.rs b/crates/orr_lighting/src/world_cache.rs
+index 1fb9406b..9d40e8ab 100644
+--- a/crates/orr_lighting/src/world_cache.rs
++++ b/crates/orr_lighting/src/world_cache.rs
+@@ -4,9 +4,8 @@
+ use orr_gpu::{
+     Allocation, CommandList, ComputePipeline, Device, GpuPtr, Hazards, MemoryKind, Stages,
+ };
+-use orr_scene::SceneRoot;
+ 
+-use crate::scene::{FRAME_SLOTS, Ring, WorldCacheSettings, device_local};
++use crate::scene::{FRAME_SLOTS, Ring, ScenePass, WorldCacheSettings, device_local};
+ use crate::shaders::types::{WorldCacheGpu, WorldCacheStatsGpu};
+ use crate::shaders::world_cache::{COUNTERS, resolve};
+ use crate::{Error, KernelSet, pipeline};
+@@ -18,6 +17,10 @@ const RESOLVE_ROW: u64 = 4096;
+ /// Largest [`WorldCacheSettings::capacity_log2`]: 2 GiB of cells.
+ pub const MAX_CAPACITY_LOG2: u32 = 26;
+ 
++/// Frames after a light's brightness changes in which cells keep little history. They feed on each
++/// other's light, so they settle some time after the light does.
++const LIGHTS_CHANGE_FRAMES: u64 = 60;
++
+ /// The world cache after one frame's resolve.
+ #[derive(Clone, Copy, PartialEq, Debug, Default)]
+ pub struct WorldCacheStats {
+@@ -54,11 +57,16 @@ pub(crate) struct WorldCache {
+     resolved: Allocation<[u32; 2]>,
+     change: Allocation<u32>,
+     premultiplied: Option<Premultiplied>,
++    walks: Allocation<u32>,
+     counters: Allocation<u32>,
+     readback: Allocation<WorldCacheStatsGpu>,
+     roots: Ring<WorldCacheGpu>,
+     resolve_roots: Ring<resolve::Root>,
+     clear: bool,
++    /// [`orr_scene::LightTables::brightness_changes`] at the last resolve.
++    brightness_changes: u32,
++    /// The first frame whose cells keep all their history again.
++    lights_settled: u64,
+ }
+ 
+ /// The cache's light premultiplied by albedo, where a view's sparse paths asked for it.
+@@ -133,6 +141,7 @@ impl WorldCache {
+             resolved: device_local(device, capacity, "world cache radiance")?,
+             change: device_local(device, capacity, "world cache change")?,
+             premultiplied,
++            walks: device_local(device, capacity, "walks through glass")?,
+             counters: device_local(device, u64::from(COUNTERS), "world cache counters")?,
+             readback: device.gpu_malloc(
+                 MemoryKind::Readback,
+@@ -142,6 +151,8 @@ impl WorldCache {
+             roots: Ring::new(device, "world cache roots")?,
+             resolve_roots: Ring::new(device, "world cache resolve roots")?,
+             clear: true,
++            brightness_changes: 0,
++            lights_settled: 0,
+         })
+     }
+ 
+@@ -159,17 +170,20 @@ impl WorldCache {
+         self.clear = true;
+     }
+ 
+-    /// Writes slot `slot`'s cache root for a frame focused on `focus` and records its
+-    /// resolve.
++    /// Writes slot `slot`'s cache root for the frame of `pass` and records its resolve.
+     pub(crate) fn record(
+         &mut self,
+         list: &mut CommandList<'_>,
+         pipelines: &ResolvePipelines,
+         slot: usize,
+-        scene: GpuPtr<SceneRoot>,
+-        focus: [f32; 3],
+-        frame: u64,
++        pass: &ScenePass,
+     ) {
++        let (scene, focus, frame) = (pass.scene, pass.focus, pass.frame);
++        let brightness_changes = pass.tables.brightness_changes;
++        if brightness_changes != self.brightness_changes {
++            self.brightness_changes = brightness_changes;
++            self.lights_settled = frame + LIGHTS_CHANGE_FRAMES;
++        }
+         let s = &self.settings;
+         let capacity = 1u64 << s.capacity_log2;
+         let cache = self.roots.write(
+@@ -188,6 +202,7 @@ impl WorldCache {
+                     .as_ref()
+                     .map_or(GpuPtr::NULL, |p| p.resolved.gpu()),
+                 counters: self.counters.gpu(),
++                walks: self.walks.gpu(),
+                 focus,
+                 lod_scale: s.lod_scale,
+                 capacity_mask: (capacity - 1) as u32,
+@@ -205,7 +220,7 @@ impl WorldCache {
+                 max_temporal_samples: s.max_temporal_samples,
+                 clear: u32::from(std::mem::take(&mut self.clear)),
+                 frame: frame as u32,
+-                _pad1: 0,
++                lights_changed: u32::from(frame < self.lights_settled),
+             },
+         );
+         let groups = capacity.div_ceil(RESOLVE_GROUP);
+diff --git a/crates/orr_lighting/src/world_cache.slang b/crates/orr_lighting/src/world_cache.slang
+index e0913666..168c03f6 100644
+--- a/crates/orr_lighting/src/world_cache.slang
++++ b/crates/orr_lighting/src/world_cache.slang
+@@ -55,7 +55,7 @@ public static const float CACHE_STORE_SCALE = 1.0 / 256.0;
+ static const float CACHE_FIREFLY_RATIO = 256.0;
+ 
+ // Samples of history a responsive cell keeps, and the least any cell keeps but for a while after the
+-// global light fell (`CACHE_FALL_SAMPLES`). A cell that holds as many has settled.
++// global light fell or a light changed (`CACHE_FALL_SAMPLES`). A cell that holds as many has settled.
+ public static const float CACHE_RESPONSIVE_SAMPLES = 8.0;
+ // How many cells above its own a sample also adds to (`cache_add_up`). They stand in for a cell that
+ // has yet to settle (`cache_read_up`), as ORCA reads the smallest of its multi-scale voxels that
+@@ -83,7 +83,9 @@ static const float LIGHT_CHANGE_NOISE = 1.25;
+ // go. While the falls of late took more than LIGHT_CHANGE_SHARE of the light, cells keep
+ // CACHE_FALL_SAMPLES of history, too few to settle, so paths that can go on past them do. A frame
+ // keeps CACHE_FALL_KEEP of that share: a sunset's holds for about 60 frames after it, and the slow
+-// fall of an afternoon's light never reaches it.
++// fall of an afternoon's light never reaches it. They keep as many for a while after a light the
++// scene holds changes (`LIGHTS_CHANGE_FRAMES`): its share of a cell's light is unknown, and a cell
++// sees the change late in its own samples, since the change also raises their noise.
+ public static const float CACHE_FALL_SAMPLES = 0.5 * CACHE_RESPONSIVE_SAMPLES;
+ public static const float CACHE_FALL_KEEP = 31.0 / 32.0;
+ 
+@@ -152,6 +154,8 @@ public struct WorldCacheGpu
+     uint4* premultiplied_accumulated;
+     uint2* premultiplied;
+     uint* counters;              // COUNT_*
++    // Per place and light, how many of the views' walks through solid glass found it (`walk_chance`).
++    uint* walks;
+     float3 focus;                // render space: the levels' focus before the scene has one
+     float lod_scale;
+     uint capacity_mask;
+@@ -608,6 +612,71 @@ bool cache_read_up(WorldCacheGpu* c, SceneRoot* s, inout CacheCell cell, float3
+     return last ? history > 0.0 : cache_settled(history);
+ }
+ 
++// A place that counts walks is this many doublings larger than the cache's cell there.
++static const int WALK_PLACE_DOUBLINGS = 2;
++// A count of walks holds in its top bits which of the places and lights that share it it is of, then
++// how many walked and how many of those found their light. It halves both at WALK_COUNT_MOST, so that
++// it follows lights and glass that move.
++static const uint WALK_KEY = 0xfff00000u;
++static const uint WALK_COUNT_NEEDED = 32;
++static const uint WALK_COUNT_MOST = 512;
++// The least chance of a walk, where none has found light.
++static const float WALK_CHANCE_LEAST = 1.0 / 16.0;
++
++// The count of the walks from about render-space `p` toward `light`, and its key.
++public uint2 walk_count(WorldCacheGpu* c, SceneRoot* s, float3 p, uint light)
++{
++    uint level = cache_level(c, s, nearest_focus(s, p, c.focus), 0.0);
++    uint2 key = cache_key(s.origin_cell, p, c.base_cell_log2 + int(level) + WALK_PLACE_DOUBLINGS, level, 0);
++    uint h = pcg(key.x ^ pcg(key.y ^ pcg(light)));
++    return uint2(h & c.capacity_mask, pcg(h ^ 0x9e3779b9u) & WALK_KEY);
++}
++
++// The chance at which a job whose walks `count` counts walks: 1 until enough have. It goes with the
++// root of the share that found light, which for the rays they take leaves their light the least
++// noise, and twice that, since a walk that finds light brings much of it.
++public float walk_chance(WorldCacheGpu* c, uint2 count)
++{
++    uint word = c.walks[count.x];
++    uint walks = (word >> 10) & 0x3ff;
++    if ((word & WALK_KEY) != count.y || walks < WALK_COUNT_NEEDED)
++        return 1.0;
++    return clamp(2.0 * sqrt(float(word & 0x3ff) / float(walks)), WALK_CHANCE_LEAST, 1.0);
++}
++
++// Counts a walk, `lit` where it found its light. Another place's count gives way once walks that are
++// not its own have halved it to nothing. Of two threads' walks at once one may go uncounted.
++public void count_walk(WorldCacheGpu* c, uint2 count, bool lit)
++{
++    uint* word = c.walks + count.x;
++    uint old = *word;
++    uint key = old & WALK_KEY;
++    uint walks = (old >> 10) & 0x3ff;
++    uint found = old & 0x3ff;
++    if (key != count.y)
++    {
++        walks /= 2;
++        found /= 2;
++        if (walks == 0)
++        {
++            key = count.y;
++            found = 0;
++        }
++    }
++    if (key == count.y)
++    {
++        walks++;
++        found += uint(lit);
++        if (walks >= WALK_COUNT_MOST)
++        {
++            walks /= 2;
++            found /= 2;
++        }
++    }
++    uint was;
++    InterlockedCompareExchange(*word, old, key | (walks << 10) | found, was);
++}
++
+ // The resolved premultiplied light of `key`'s cell; false when the cache keeps none, or the cell is
+ // absent or has yet to settle. The words the probe reads hold the light beside the check, so a
+ // lookup waits on memory once where `cache_read` waits twice. Sparse paths count their own lookups
+diff --git a/crates/orr_lighting/src/world_cache/resolve.slang b/crates/orr_lighting/src/world_cache/resolve.slang
+index 3a2cb0e0..b5fe6f7c 100644
+--- a/crates/orr_lighting/src/world_cache/resolve.slang
++++ b/crates/orr_lighting/src/world_cache/resolve.slang
+@@ -20,7 +20,7 @@ struct Root
+     float max_temporal_samples;
+     uint clear;                  // 1: empty every cell and start the light estimate over
+     uint frame;                  // low bits of the frame index, which the rounding draws by
+-    uint _pad1;
++    uint lights_changed;         // 1: a light changed lately, and cells keep little history
+ }
+ 
+ ORR_ROOT(Root);
+@@ -69,6 +69,7 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
+             c.accumulated[i] = uint4(0);
+             c.resolved[i] = uint2(0);
+             c.change[i] = 0;
++            c.walks[i] = 0;
+             if (c.premultiplied != nullptr)
+             {
+                 c.premultiplied_accumulated[i] = uint4(0);
+@@ -123,11 +124,11 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
+                 {
+                     // The history a cell keeps follows its light's change before this frame,
+                     // which its last resolve left in its flag (a rescale scales that change with
+-                    // the light), and the falls of the global light, so a frame never sets its own
+-                    // weight.
++                    // the light), the falls of the global light and the lights the scene set, so a
++                    // frame never sets its own weight.
+                     if (responsive)
+                         limit = CACHE_RESPONSIVE_SAMPLES;
+-                    if (asfloat(c.counters[COUNT_FALL]) > LIGHT_CHANGE_SHARE)
++                    if (asfloat(c.counters[COUNT_FALL]) > LIGHT_CHANGE_SHARE || root.lights_changed != 0)
+                         limit = CACHE_FALL_SAMPLES;
+                     history = min(history, limit);
+                     float moved = n / (history + n);
+diff --git a/crates/orr_output/src/lib.rs b/crates/orr_output/src/lib.rs
+index 7db7ee6c..93be0c76 100644
+--- a/crates/orr_output/src/lib.rs
++++ b/crates/orr_output/src/lib.rs
+@@ -71,6 +71,7 @@ mod passes;
+ mod pcl_stats;
+ mod present;
+ mod reconstruction;
++mod regain;
+ mod screenshot;
+ mod ui;
+ mod upscale;
+@@ -117,6 +118,7 @@ pub use reconstruction::{
+     GuideReads, Reconstruction, ReconstructionBackend, ReconstructionFeature, ReconstructionInputs,
+     ReconstructionMode, ReconstructionSupport, UpscaleMode, UpscaleQuality,
+ };
++pub use regain::{Regain, RegainPass};
+ pub use screenshot::{Screenshot, ScreenshotRequest};
+ pub use ui::{UiLayer, UiPass};
+ pub use upscale::{UpscaleBackend, UpscaleFeature, UpscaleInputs};
+diff --git a/crates/orr_output/src/passes.rs b/crates/orr_output/src/passes.rs
+index 23d8b0a7..70006448 100644
+--- a/crates/orr_output/src/passes.rs
++++ b/crates/orr_output/src/passes.rs
+@@ -295,6 +295,12 @@ impl OutputView {
+         Some(color.texture())
+     }
+ 
++    /// The sampled view of [`Self::depth_of_field_color`].
++    pub fn depth_of_field_color_index(&self) -> Option<TextureIndex> {
++        let color = self.dof.as_ref()?.color.as_ref()?;
++        Some(color.sampled)
++    }
++
+     /// What lighting traces this frame's background layer from, for the view's next
+     /// depth-of-field pass to fill holes with: once a pass with
+     /// [`PostQuality::dof_ray_hole_fill`](crate::PostQuality::dof_ray_hole_fill) wrote the mask
+diff --git a/crates/orr_output/src/regain.rs b/crates/orr_output/src/regain.rs
+new file mode 100644
+index 00000000..9f6957cc
+--- /dev/null
++++ b/crates/orr_output/src/regain.rs
+@@ -0,0 +1,185 @@
++//! Gives back the light a denoiser takes away, per tile and over the last frames
++//! (`regain.slang`).
++
++use orr_gpu::{
++    AddressMode, Allocation, CommandList, ComputePipeline, Device, Filter, Hazards, MemoryKind,
++    SamplerDesc, ShaderStage, SpecData, Stages, StorageImageIndex, TextureIndex,
++};
++
++use crate::Result;
++use crate::shaders::regain;
++
++/// Pixels of the traced image per side of a tile.
++const TILE: u32 = 16;
++
++/// Pixels of the traced image per side of a block, whose mean luminance chooses its pixels' range.
++const BLOCK: u32 = 4;
++
++/// Frames a tile remembers: more flicker less and follow a change of light later.
++const FRAMES: f32 = 32.0;
++
++/// Frames of no change that a full tile's ratio is held back by.
++const PRIOR: f32 = 4.0;
++
++/// Stops a tile's light changes by from one frame to the next before it starts to forget; at twice that
++/// it forgets everything.
++const CHANGE: f32 = 0.35;
++
++/// The most one frame's ratio counts, so that a rare bright sample doesn't outweigh the others.
++const FRAME: f32 = 4.0;
++
++/// The most a pixel is multiplied by, and the inverse of the least.
++const MOST: f32 = 2.0;
++
++/// What a tile holds (`SLOTS` in `regain.slang`).
++const SLOTS: u64 = 9;
++
++/// What one frame's pass reads and writes.
++pub struct RegainPass {
++    /// The pre-exposed radiance the denoiser read.
++    pub traced: TextureIndex,
++    /// The premultiplied layer it drew over its result, at the traced image's size.
++    pub transparency: Option<TextureIndex>,
++    /// What it wrote, sampled and to write.
++    pub denoised: TextureIndex,
++    /// The storage view of [`Self::denoised`].
++    pub image: StorageImageIndex,
++    /// Previous UV minus current UV, at the traced image's size.
++    pub motion: TextureIndex,
++    /// The traced image's size.
++    pub render: [u32; 2],
++    /// The denoised image's size.
++    pub output: [u32; 2],
++    /// Drops what the tiles remember.
++    pub reset: bool,
++}
++
++/// The pass and what it remembers of one view.
++pub struct Regain {
++    device: Device,
++    soften: ComputePipeline,
++    gather: ComputePipeline,
++    remember: ComputePipeline,
++    smooth: ComputePipeline,
++    apply: ComputePipeline,
++    roots: Allocation<regain::Root>,
++    slots: u64,
++    /// Both frames' tiles, the blended ones, this frame's sums, and what they were made for.
++    tiles: Option<([Allocation<[f32; 2]>; 4], Allocation<f32>, [u32; 2])>,
++    frame: u64,
++}
++
++impl Regain {
++    /// A pass for a view rendered with `frames_in_flight`.
++    pub fn new(device: &Device, frames_in_flight: u32) -> Result<Self> {
++        let pipeline = |entry: &'static str| -> Result<ComputePipeline> {
++            let stage = ShaderStage::new(device, &regain::MODULE, entry, SpecData::default())?;
++            Ok(device.create_compute_pipeline(&stage, entry)?)
++        };
++        let slots = u64::from(frames_in_flight.max(1));
++        Ok(Self {
++            device: device.clone(),
++            soften: pipeline("soften")?,
++            gather: pipeline("gather")?,
++            remember: pipeline("remember")?,
++            smooth: pipeline("smooth")?,
++            apply: pipeline("apply")?,
++            roots: device.gpu_malloc(MemoryKind::Upload, slots, "regain roots")?,
++            slots,
++            tiles: None,
++            frame: 0,
++        })
++    }
++
++    /// Records the pass.
++    pub fn record(&mut self, list: &mut CommandList<'_>, pass: &RegainPass) -> Result<()> {
++        let grid = pass.render.map(|e| e.div_ceil(TILE));
++        let key = grid;
++        let mut reset = pass.reset;
++        if self.tiles.as_ref().is_none_or(|(_, _, k)| *k != key) {
++            let count = u64::from(grid[0]) * u64::from(grid[1]) * SLOTS;
++            let make = || {
++                self.device
++                    .gpu_malloc(MemoryKind::DeviceLocal, count, "regain tiles")
++            };
++            let blocks = count / SLOTS * u64::from((TILE / BLOCK).pow(2));
++            let soft =
++                self.device
++                    .gpu_malloc(MemoryKind::DeviceLocal, blocks, "regain luminance")?;
++            self.tiles = Some(([make()?, make()?, make()?, make()?], soft, key));
++            reset = true;
++        }
++        let (tiles, soft, _) = self.tiles.as_ref().expect("made above");
++        let now = (self.frame % 2) as usize;
++        let slot = self.frame % self.slots;
++        self.frame += 1;
++        self.roots.as_mut_slice().expect("regain roots")[slot as usize] = regain::Root {
++            before: tiles[1 - now].gpu(),
++            after: tiles[now].gpu(),
++            traced: pass.traced,
++            denoised: pass.denoised,
++            motion: pass.motion,
++            linear: self.device.sampler(&SamplerDesc {
++                mag: Filter::Linear,
++                min: Filter::Linear,
++                mip: Filter::Nearest,
++                address: [AddressMode::ClampToEdge; 3],
++                ..SamplerDesc::default()
++            })?,
++            image: pass.image,
++            sizes: [
++                pass.render[0],
++                pass.render[1],
++                pass.output[0],
++                pass.output[1],
++            ],
++            columns: grid[0],
++            rows: grid[1],
++            tile: TILE,
++            frames: FRAMES,
++            prior: PRIOR,
++            most: MOST,
++            shown: tiles[2].gpu(),
++            change: CHANGE,
++            frame: FRAME,
++            block: BLOCK,
++            transparency: pass.transparency.unwrap_or(TextureIndex::NONE),
++            fresh: tiles[3].gpu(),
++            soft: soft.gpu(),
++            _pad0: 0,
++            _pad1: 0,
++            reset: u32::from(reset),
++        };
++        let root = self.roots.gpu().offset(slot);
++        list.begin_pass("regain", false);
++        let blocks = pass.render.map(|e| e.div_ceil(BLOCK).div_ceil(8));
++        list.dispatch(&self.soften, root, [blocks[0], blocks[1], 1]);
++        list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
++        list.dispatch(
++            &self.gather,
++            root,
++            [grid[0].div_ceil(4), grid[1].div_ceil(4), 1],
++        );
++        list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
++        list.dispatch(
++            &self.remember,
++            root,
++            [grid[0].div_ceil(4), grid[1].div_ceil(4), 1],
++        );
++        list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
++        list.dispatch(
++            &self.smooth,
++            root,
++            [grid[0].div_ceil(4), grid[1].div_ceil(4), 1],
++        );
++        list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
++        list.dispatch(
++            &self.apply,
++            root,
++            [pass.output[0].div_ceil(8), pass.output[1].div_ceil(8), 1],
++        );
++        list.end_pass();
++        list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
++        Ok(())
++    }
++}
+diff --git a/crates/orr_output/src/regain.slang b/crates/orr_output/src/regain.slang
+new file mode 100644
+index 00000000..1d469881
+--- /dev/null
++++ b/crates/orr_output/src/regain.slang
+@@ -0,0 +1,240 @@
++// Gives back the light a denoiser takes away. Denoisers dim what is noisy. `gather` sums the
++// traced and the denoised luminance per tile of the traced image and per range of denoised luminance,
++// over the last frames, each pixel's over the denoised image's around it. `apply` multiplies each
++// denoised pixel by the ratio of the sums at its place and luminance, blended between tiles and ranges.
++#include "orr_root.h"
++import orr_shaders.abi;
++import orr_color.luminance;
++
++struct Root
++{
++    // Per tile, rows of `columns`, RANGES pairs of the traced and the denoised sum, then of the last
++    // frame alone the sum of log2 of the traced luminance and how many pixels it holds.
++    float2* before;
++    float2* after;
++    uint4 sizes;               // of the traced image, then of the denoised
++    uint columns;              // tiles across and down
++    uint rows;
++    uint tile;                 // pixels of the traced image per side of a tile
++    uint reset;
++    TextureIndex traced;       // pre-exposed radiance the denoiser read
++    TextureIndex denoised;     // what it wrote
++    TextureIndex motion;       // previous UV minus current UV, at the traced image's size
++    SamplerIndex linear;
++    RWImage2D<float4> image;   // the denoised image, to write
++    float frames;              // frames a tile remembers
++    float prior;               // frames of no change that a full tile's ratio is held back by
++    float most;                // the most it multiplies by, and the inverse of the least
++    float2* shown;             // what `apply` reads: `after` as `smooth` blends it
++    float change;              // stops a tile's light changes by before it starts to forget
++    float frame;               // the most a frame's ratio counts in a range, against rare bright samples
++    uint block;                // pixels per side of what `soften` averages
++    TextureIndex transparency; // the premultiplied layer the denoiser drew over its result, or NONE
++    float2* fresh;             // this frame's sums
++    float* soft;               // the denoised luminance averaged per block, rows of a whole number of tiles
++    uint _pad0;
++    uint _pad1;
++}
++ORR_ROOT(Root);
++
++// Denoised luminance below which pixels count less, pre-exposed.
++static const float DARK = 0.005;
++
++// Ranges of luminance, two stops each, and log2 of the least.
++static const uint RANGES = 8;
++static const float LEAST = -10.0;
++
++// What a tile holds: the ranges, then its level of light.
++static const uint SLOTS = RANGES + 1;
++
++float2 tile_at(float2* tiles, int2 at, uint range)
++{
++    uint2 t = uint2(clamp(at, int2(0), int2(root.columns, root.rows) - 1));
++    return tiles[(t.y * root.columns + t.x) * SLOTS + range];
++}
++
++float2 tiles_at(float2* tiles, float2 at, uint range)
++{
++    float2 base = floor(at - 0.5);
++    float2 f = at - 0.5 - base;
++    int2 i = int2(base);
++    return lerp(lerp(tile_at(tiles, i, range), tile_at(tiles, i + int2(1, 0), range), f.x),
++                lerp(tile_at(tiles, i + int2(0, 1), range), tile_at(tiles, i + int2(1, 1), range), f.x), f.y);
++}
++
++// Where `luminance` lies among the ranges' centers.
++float range_of(float luminance)
++{
++    return clamp((log2(max(luminance, 1e-6)) - LEAST) * 0.5 - 0.5, 0.0, float(RANGES) - 1.001);
++}
++
++float denoised_luminance(float2 uv)
++{
++    return max(luminance_rec2020(root.denoised.get<Texture2D<float4>>().SampleLevel(root.linear.get(), uv, 0.0).rgb), 0.0);
++}
++
++uint soft_columns()
++{
++    return root.columns * root.tile / root.block;
++}
++
++// The denoised luminance around `pixel` of the traced image, by which its range is chosen. Among
++// leaves a pixel's own luminance says more about where the ray went than about how much light the
++// denoiser takes: dark gaps would be filled with the light of the leaves beside them.
++float soft_luminance(float2 pixel)
++{
++    float2 at = pixel / float(root.block) - 0.5;
++    float2 base = floor(at);
++    float2 f = at - base;
++    int2 last = int2((root.sizes.xy + root.block - 1) / root.block) - 1;
++    uint2 a = uint2(clamp(int2(base), int2(0), last));
++    uint2 b = uint2(clamp(int2(base) + 1, int2(0), last));
++    uint c = soft_columns();
++    return lerp(lerp(root.soft[a.y * c + a.x], root.soft[a.y * c + b.x], f.x), lerp(root.soft[b.y * c + a.x], root.soft[b.y * c + b.x], f.x), f.y);
++}
++
++[shader("compute")]
++[numthreads(8, 8, 1)]
++void soften(uint3 id: SV_DispatchThreadID)
++{
++    uint2 first = id.xy * root.block;
++    if (any(first >= root.sizes.xy))
++        return;
++    float sum = 0.0;
++    for (uint y = 0; y < root.block; y++)
++    {
++        for (uint x = 0; x < root.block; x++)
++        {
++            float b = denoised_luminance((float2(first + uint2(x, y)) + 0.5) / float2(root.sizes.xy));
++            sum += isfinite(b) ? b : 0.0;
++        }
++    }
++    root.soft[id.y * soft_columns() + id.x] = sum / float(root.block * root.block);
++}
++
++[shader("compute")]
++[numthreads(4, 4, 1)]
++void gather(uint3 id: SV_DispatchThreadID)
++{
++    if (id.x >= root.columns || id.y >= root.rows)
++        return;
++    Texture2D<float4> traced = root.traced.get<Texture2D<float4>>();
++    float2 texel = 1.0 / float2(root.sizes.xy);
++    uint2 first = id.xy * root.tile;
++    uint2 end = min(first + root.tile, root.sizes.xy);
++    float2 sums[RANGES];
++    for (uint k = 0; k < RANGES; k++)
++        sums[k] = float2(0.0);
++    float2 level = float2(0.0);
++    for (uint y = first.y; y < end.y; y++)
++    {
++        for (uint x = first.x; x < end.x; x++)
++        {
++            float3 color = traced.Load(int3(x, y, 0)).rgb;
++            if (root.transparency.index != IMAGE_NONE)
++            {
++                float4 layer = root.transparency.get<Texture2D<float4>>().Load(int3(x, y, 0));
++                color = layer.rgb + (1.0 - layer.a) * color;
++            }
++            float a = luminance_rec2020(color);
++            float2 uv = (float2(x, y) + 0.5) * texel;
++            float b = denoised_luminance(uv);
++            float around = soft_luminance(float2(x, y) + 0.5);
++            // Either image can hold what overflowed a half, and the sums would keep it for good.
++            if (!isfinite(a + b))
++                continue;
++            float2 pair = float2(a, b) / (around + DARK);
++            level += float2(log2(max(a, exp2(LEAST))), 1.0);
++            float range = range_of(around);
++            uint low = uint(range);
++            float f = range - float(low);
++            sums[low] += pair * (1.0 - f);
++            sums[low + 1] += pair * f;
++        }
++    }
++    uint slot = (id.y * root.columns + id.x) * SLOTS;
++    for (uint k = 0; k < RANGES; k++)
++    {
++        sums[k].x = min(sums[k].x, root.frame * sums[k].y);
++        root.fresh[slot + k] = sums[k];
++    }
++    root.fresh[slot + RANGES] = level;
++}
++
++// Adds this frame's sums to what the tiles hold.
++[shader("compute")]
++[numthreads(4, 4, 1)]
++void remember(uint3 id: SV_DispatchThreadID)
++{
++    if (id.x >= root.columns || id.y >= root.rows)
++        return;
++    float2 texel = 1.0 / float2(root.sizes.xy);
++    uint2 center = min(id.xy * root.tile + root.tile / 2, root.sizes.xy - 1);
++    float2 previous = (float2(center) + 0.5) * texel + root.motion.get<Texture2D<float2>>().Load(int3(center, 0));
++    bool held = root.reset == 0 && all(previous >= 0.0) && all(previous < 1.0);
++    float keep = 1.0 - 1.0 / max(root.frames, 1.0);
++    float2 at = previous * float2(root.sizes.xy) / float(root.tile);
++    // The level of light of the tiles around it too, since that of one tile changes by chance.
++    float2 level = float2(0.0);
++    float2 before = float2(0.0);
++    for (int y = -1; y <= 1; y++)
++    {
++        for (int x = -1; x <= 1; x++)
++        {
++            level += tile_at(root.fresh, int2(id.xy) + int2(x, y), RANGES);
++            before += held ? tiles_at(root.before, at + float2(x, y), RANGES) : float2(0.0);
++        }
++    }
++    if (before.y > 0.0 && level.y > 0.0)
++    {
++        // What the tile learned under other light is wrong now, and most so right after the change.
++        float change = abs(before.x / before.y - level.x / level.y);
++        keep *= saturate(2.0 - change / root.change);
++    }
++    uint slot = (id.y * root.columns + id.x) * SLOTS;
++    for (uint k = 0; k < RANGES; k++)
++    {
++        float2 old = held ? tiles_at(root.before, at, k) : float2(0.0);
++        root.after[slot + k] = root.fresh[slot + k] + keep * old;
++    }
++    // The next frame compares with this one alone: every step of a moving camera blurs what the tiles
++    // hold, and a mean over many frames would differ from the light at every edge.
++    root.after[slot + RANGES] = root.fresh[slot + RANGES];
++}
++
++// Blends every tile's sums with those of the tiles around it, so that chance in one tile shows less.
++[shader("compute")]
++[numthreads(4, 4, 1)]
++void smooth(uint3 id: SV_DispatchThreadID)
++{
++    if (id.x >= root.columns || id.y >= root.rows)
++        return;
++    for (uint k = 0; k < RANGES; k++)
++    {
++        float2 sum = float2(0.0);
++        for (int y = -1; y <= 1; y++)
++        {
++            for (int x = -1; x <= 1; x++)
++                sum += tile_at(root.after, int2(id.xy) + int2(x, y), k) * float((2 - abs(x)) * (2 - abs(y))) / 16.0;
++        }
++        root.shown[(id.y * root.columns + id.x) * SLOTS + k] = sum;
++    }
++}
++
++[shader("compute")]
++[numthreads(8, 8, 1)]
++void apply(uint3 id: SV_DispatchThreadID)
++{
++    if (any(id.xy >= root.sizes.zw))
++        return;
++    RWTexture2D<float4> image = root.image.get();
++    float4 c = image[id.xy];
++    float2 at = (float2(id.xy) + 0.5) / float2(root.sizes.zw) * float2(root.sizes.xy) / float(root.tile);
++    float range = range_of(soft_luminance(at * float(root.tile)));
++    uint low = uint(range);
++    float f = range - float(low);
++    float2 t = lerp(tiles_at(root.shown, at, low), tiles_at(root.shown, at, low + 1), f);
++    float held = root.prior * float(root.tile * root.tile) / 8.0;
++    float gain = clamp((t.x + held) / (t.y + held), 1.0 / root.most, root.most);
++    image[id.xy] = float4(c.rgb * gain, c.a);
++}
+diff --git a/crates/orr_scene/src/lights.rs b/crates/orr_scene/src/lights.rs
+index 6cbf2835..db5fdf85 100644
+--- a/crates/orr_scene/src/lights.rs
++++ b/crates/orr_scene/src/lights.rs
+@@ -31,6 +31,9 @@ pub struct LightTables {
+     /// Clusters the set producers' batches hold between them at most, and room to spare: it
+     /// grows as the tables do, and no frame's producers emit more.
+     pub producer_clusters: u32,
++    /// How many times, wrapping, a light's color was set over a tenth off what it was when it was
++    /// added or last counted. Light kept from earlier frames is then out of date.
++    pub brightness_changes: u32,
+ }
+ 
+ /// A light. Colors are linear Rec.2020. A point, sphere or rect light without `shadows` lights
+@@ -302,22 +305,46 @@ fn light_features(light: &Light) -> crate::SceneFeatures {
+ /// The lights a scene holds by what they bring its kernels, from what was last set for each id.
+ #[derive(Default)]
+ pub(crate) struct LightKinds {
+-    /// By id: the light's [`light_features`].
+-    set: std::collections::HashMap<u32, crate::SceneFeatures>,
++    /// By id: the light's [`light_features`], and its color when it was added or last counted in
++    /// `brightness_changes`.
++    set: std::collections::HashMap<u32, (crate::SceneFeatures, Vec3)>,
+     /// Per feature bit, the lights that bring it.
+     counts: std::collections::HashMap<u64, u32>,
++    /// [`LightTables::brightness_changes`].
++    pub(crate) brightness_changes: u32,
++}
++
++/// The share of a color's largest channel that a channel's change must pass to count.
++const BRIGHTNESS_CHANGE: f32 = 0.1;
++
++/// The color of `light`, in the unit of its kind.
++fn color(light: &Light) -> Vec3 {
++    match *light {
++        Light::Directional(d) => d.illuminance,
++        Light::Point { intensity, .. } | Light::Sphere { intensity, .. } => intensity,
++        Light::Rect { luminance, .. } => luminance,
++    }
+ }
+ 
+ impl LightKinds {
+     /// Records what light `id` now is.
+     pub(crate) fn set(&mut self, id: u32, light: Option<&Light>) {
+-        let now = light.map(light_features);
+-        let was = match now {
+-            Some(f) => self.set.insert(id, f),
+-            None => self.set.remove(&id),
+-        };
+-        let bits = |f: Option<crate::SceneFeatures>| {
+-            let f = f.map_or(0, |f| f.0);
++        let was = self.set.remove(&id);
++        let now = light.map(|light| {
++            let now = color(light);
++            let last = was.map_or(now, |(_, last)| last);
++            let moved =
++                (now - last).abs().max_element() > BRIGHTNESS_CHANGE * now.max(last).max_element();
++            if moved {
++                self.brightness_changes = self.brightness_changes.wrapping_add(1);
++            }
++            (light_features(light), if moved { now } else { last })
++        });
++        if let Some(now) = now {
++            self.set.insert(id, now);
++        }
++        let bits = |f: Option<(crate::SceneFeatures, Vec3)>| {
++            let f = f.map_or(0, |(f, _)| f.0);
+             (0..64).map(|b| 1u64 << b).filter(move |b| f & b != 0)
+         };
+         for b in bits(was) {
+diff --git a/crates/orr_scene/src/scene.rs b/crates/orr_scene/src/scene.rs
+index fa643927..54ac9fb6 100644
+--- a/crates/orr_scene/src/scene.rs
++++ b/crates/orr_scene/src/scene.rs
+@@ -1876,6 +1876,7 @@ impl Scene {
+             entries: self.tables.emissive.capacity(),
+             producers: self.tables.producers.capacity(),
+             producer_clusters: cpu.producer_cluster_room,
++            brightness_changes: cpu.lights.brightness_changes,
+         }
+     }
+ 
+diff --git a/examples/cornell-box.rs b/examples/cornell-box.rs
+index 4bb94140..f851e0b8 100644
+--- a/examples/cornell-box.rs
++++ b/examples/cornell-box.rs
+@@ -46,7 +46,7 @@ use orr_examples::{
+     fixed_time, init_logging, mount_at,
+ };
+ 
+-const HEADLESS_EXTENT: [u32; 2] = [960, 540];
++const HEADLESS_EXTENT: [u32; 2] = [1920, 1080];
+ const HEADLESS_FRAMES: u64 = 120;
+ /// The frame id the scene is created in, after the pack has mounted.
+ const FIRST_FRAME: u64 = 500;
+@@ -209,7 +209,8 @@ fn run(options: &Options) -> Option<Capture> {
+         .expect("display")
+     });
+     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
+-    if !options.headless && !reference {
++    let recorded = std::env::var_os("ORR_REC").is_some();
++    if recorded || !options.headless && !reference {
+         enable_reconstruction(&mut renderer);
+     }
+     let _workers = Workers::machine(renderer.loading());
+diff --git a/examples/dielectrics.rs b/examples/dielectrics.rs
+index 39101466..073105b2 100644
+--- a/examples/dielectrics.rs
++++ b/examples/dielectrics.rs
+@@ -48,7 +48,7 @@ use orr_examples::{
+     Capture, Options, Workers, assert_clean, device, environment_map, fixed_time, mount_at,
+ };
+ 
+-const HEADLESS_EXTENT: [u32; 2] = [480, 270];
++const HEADLESS_EXTENT: [u32; 2] = [1920, 1080];
+ const HEADLESS_FRAMES: u64 = 120;
+ /// The frame id the scene is created in, after the pack has mounted.
+ const FIRST_FRAME: u64 = 500;
+@@ -118,6 +118,9 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
+         .expect("display")
+     });
+     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
++    if std::env::var_os("ORR_REC").is_some() {
++        orr_examples::enable_reconstruction(&mut renderer);
++    }
+     let _workers = Workers::machine(renderer.loading());
+     let sea: u32 = options
+         .value("--sea")
+diff --git a/examples/nvidia-forest.rs b/examples/nvidia-forest.rs
+index cfa4e8bf..72a712a9 100644
+--- a/examples/nvidia-forest.rs
++++ b/examples/nvidia-forest.rs
+@@ -340,6 +340,8 @@ fn run(options: &Options) -> Option<Capture> {
+         } else {
+             started.elapsed().as_secs_f64()
+         };
++        // Experiment: the wind held at one moment.
++        let t = std::env::var("ORR_REC_TIME").map_or(t, |v| v.parse().expect("seconds"));
+         let before = std::mem::replace(&mut previous, t);
+         let dt = t - before;
+         if let Some(w) = window.as_mut() {
+diff --git a/examples/sponza.rs b/examples/sponza.rs
+index c2c65ba0..39600633 100644
+--- a/examples/sponza.rs
++++ b/examples/sponza.rs
+@@ -362,7 +362,7 @@ fn run(options: &Options) -> Option<Capture> {
+         .expect("display")
+     });
+     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
+-    if reconstruction != Reconstruction::Off {
++    if reconstruction != Reconstruction::Off || std::env::var_os("ORR_REC").is_some() {
+         let on = enable_reconstruction(&mut renderer);
+         assert!(
+             on || asked.is_none(),
+@@ -655,7 +655,8 @@ fn run(options: &Options) -> Option<Capture> {
+         assert!(
+             rendered.reconstruction.is_some()
+                 || reconstruction == Reconstruction::Off
+-                || asked.is_none(),
++                || asked.is_none()
++                || std::env::var_os("ORR_REC").is_some(),
+             "ray reconstruction runs at no extent as small as {extent:?}, which --reconstruction \
+              asks for"
+         );
+diff --git a/examples/src/vegetation.rs b/examples/src/vegetation.rs
+index 00e8715d..52e94d03 100644
+--- a/examples/src/vegetation.rs
++++ b/examples/src/vegetation.rs
+@@ -2012,6 +2012,8 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
+             } else {
+                 wall.elapsed().as_secs_f64()
+             };
++            // Experiment: the script held at one moment.
++            let t = std::env::var("ORR_REC_TIME").map_or(t, |v| v.parse().expect("seconds"));
+             clock += 1;
+             let time = FrameTime {
+                 absolute: base + clock as f64 / 60.0,
+diff --git a/tests/lighting/caustics.rs b/tests/lighting/caustics.rs
+index a046e5a1..2d071e96 100644
+--- a/tests/lighting/caustics.rs
++++ b/tests/lighting/caustics.rs
+@@ -31,6 +31,20 @@ fn render_paths(bed: &mut Bed, paths: &Paths, frames: u32, seed: u32) -> Accumul
+     bed.accumulate(frames, seed, &mut |list, f| paths.record(list, f))
+ }
+ 
++/// Photons a frame starts at most where few of them reach what a test looks at.
++const MANY_PHOTONS: u32 = 1 << 18;
++
++fn set_photons(bed: &mut Bed, photons: u32) {
++    let settings = SceneLightingSettings {
++        caustics: CausticSettings {
++            photons,
++            ..bed.lighting.settings().caustics
++        },
++        ..*bed.lighting.settings()
++    };
++    bed.lighting.set_settings(&settings).unwrap();
++}
++
+ fn at(model: &'static str, at: Vec3) -> Item {
+     Item {
+         model,
+@@ -204,16 +218,7 @@ fn a_ball_across_a_floors_straight_way_to_a_lamp_passes_its_chain_on() {
+     let patch = pixel_of(&spec, below_floor);
+     for (photons, tolerance) in [(true, 0.15), (false, 0.04)] {
+         let mut bed = Bed::with(spec.clone());
+-        if !photons {
+-            let no_photons = SceneLightingSettings {
+-                caustics: CausticSettings {
+-                    photons: 0,
+-                    ..bed.lighting.settings().caustics
+-                },
+-                ..*bed.lighting.settings()
+-            };
+-            bed.lighting.set_settings(&no_photons).unwrap();
+-        }
++        set_photons(&mut bed, if photons { MANY_PHOTONS } else { 0 });
+         let mut sum = [0.0; 3];
+         for debug_view in [LightingDebugView::DirectOnly, LightingDebugView::Caustics] {
+             let view = ViewLighting {
+@@ -1501,6 +1506,7 @@ fn a_split_path_keeps_the_grid_s_light_where_it_splits() {
+     };
+     let lit = pixel_of(&spec, Vec3::ZERO);
+     let mut bed = Bed::with(spec);
++    set_photons(&mut bed, MANY_PHOTONS);
+     bed.set_pre_exposure(1.0 / 64.0);
+     let mut render = |dispersion| {
+         let settings = ViewLighting {
+@@ -1710,6 +1716,7 @@ fn photons_find_the_one_lit_mirror_of_a_producer() {
+         }))
+         .collect();
+     let mut bed = Bed::with(spec);
++    set_photons(&mut bed, MANY_PHOTONS);
+     let pre_exposure = 1.0 / 64.0;
+     bed.set_pre_exposure(pre_exposure);
+     bed.set_mirror_quads(&mirrors, Affine3::IDENTITY);
+@@ -1847,6 +1854,7 @@ fn photons_chain_through_two_mirrors() {
+     };
+     let lit = pixel_of(&spec, patch);
+     let mut bed = Bed::with(spec);
++    set_photons(&mut bed, MANY_PHOTONS);
+     let pre_exposure = 1.0 / 64.0;
+     bed.set_pre_exposure(pre_exposure);
+     let want = f64::from(pre_exposure) * f64::from(WHITE_FLOOR_ALBEDO) / std::f64::consts::PI
+diff --git a/tests/lighting/world_cache.rs b/tests/lighting/world_cache.rs
+index 065997db..d884d2ad 100644
+--- a/tests/lighting/world_cache.rs
++++ b/tests/lighting/world_cache.rs
+@@ -10,7 +10,7 @@ use orr_lighting::{
+     LightingDebugView, LightingStats, SceneLighting, SceneLightingSettings, ViewLighting,
+     WorldCacheSettings,
+ };
+-use orr_math::{Mat3, Vec3};
++use orr_math::{DVec3, Mat3, Vec3};
+ use orr_scene::{DirectionalLight, DiscProfile, Light};
+ use orr_scene::{SceneDesc, SceneWriter};
+ use tests::lighting::bed::{
+@@ -563,6 +563,48 @@ fn a_cell_whose_light_doubles_catches_up_within_a_second() {
+     assert_clean();
+ }
+ 
++#[test]
++fn cells_follow_a_lamp_that_dims_and_keep_their_history_while_it_holds() {
++    let mut cache = Cache::new(WorldCacheSettings {
++        max_temporal_samples: 32.0,
++        ..settings(6, 10)
++    });
++    let key = key64(&spread_keys(&cache, 1)[0]);
++    let lamp = |intensity: f32| Light::Point {
++        position: DVec3::ZERO,
++        intensity: Vec3::splat(intensity),
++        shaping: None,
++        shadows: true,
++    };
++    let mut id = None;
++    cache.frame(|w| id = Some(w.add_light(&lamp(100.0)).unwrap()), &[]);
++    let id = id.unwrap();
++    let set = |i: f32| move |w: &mut SceneWriter<'_>| w.set_light(id, &lamp(i)).unwrap();
++    // Noise that hides the change from the cell for a while.
++    let mut frame = 0;
++    let mut noisy = |mean: f32| {
++        frame += 1;
++        [(key, [if frame % 4 == 0 { 4.0 * mean } else { 0.0 }; 3])]
++    };
++    // Set every frame to what it is, or nearly.
++    for k in 0..120 {
++        cache.frame(set(100.0 + (k % 2) as f32), &noisy(1.0));
++    }
++    let steady = only_cell(cache.frame(set(100.0), &noisy(1.0)));
++    assert_eq!(steady.history, 32.0, "{steady:?}");
++    for _ in 0..24 {
++        cache.frame(set(25.0), &noisy(0.25));
++    }
++    let dimmed = only_cell(cache.frame(set(25.0), &noisy(0.25)));
++    assert!(dimmed.radiance[1] < 0.45, "{dimmed:?}");
++    for _ in 0..100 {
++        cache.frame(set(25.0), &noisy(0.25));
++    }
++    let settled = only_cell(cache.frame(set(25.0), &noisy(0.25)));
++    assert_eq!(settled.history, 32.0, "{settled:?}");
++    assert_clean();
++}
++
+ /// All samples arriving in one frame must be summed without dropping late arrivals, since
+ /// arrival order correlates with path length and dropping late samples biases cells dark.
+ #[test]

@@ -1,0 +1,14 @@
+# The patches on main 721b578a (2026-12-27, after #409, #413, #421, #430, #434, #435 and #436)
+
+Every file applies to 721b578a with `git apply`, alone or together. None needed a change to its code. The recorder needed new context
+in Cargo.lock, and the smoke patch was already moved to the new smoke kernel by its own thread. All eight and the recorder build
+together on Linux, NVIDIA's forest included. Nothing here has run on a GPU on this main.
+
+- all-six.patch: light cache fix, brightness pass, a quarter of the photons, fewer full paths behind glass, search glass, light picking.
+- all-eight.patch: those, plus smooth-glass-paths-straight-on-after-8 and smoke-cells-on-64-threads.
+- recorder-with-forest.patch: the recorder, on top of any of these or of main. Over recorder-on-main.patch it adds that `ORR_REC_TIME`
+  holds the wind still in nvidia-forest as well, which a comparison with a reference needs.
+- all-eight-and-recorder.patch: everything in one.
+- correct-gpu-times.patch: the two timing fixes (44a0d76, 6338c9c), on top of any of these or of main.
+
+Keep references made before this main out of any comparison: the lakeshore has other grass and ground now.

@@ -1,0 +1,588 @@
+Give back the light ray reconstruction takes away
+
+Against orr main b11b12fa, the same as commit 5f3de050 of pavlov/project-thread-a62elx. DLSS and MetalFX
+dim what is noisy, MetalFX by 4 to 25% of a scene's light. After either, this pass sums the luminance of
+the image the denoiser read and of the one it wrote, per 16-pixel tile and per range of luminance over the
+last 32 frames, and multiplies each denoised pixel by the ratio of the sums at its place. Reference mode
+and views without ray reconstruction don't change.
+
+- Tiles follow the motion vectors and are blended with those around them, against flicker.
+- They forget when the light of the 3x3 tiles around changes by a third of a stop or more from one frame to
+  the next, against afterglow.
+- One frame counts at most four times the denoised light, against flashes from rare bright photons.
+- A pixel's range comes from the light averaged over 4x4 pixels, so that leaves and the dark gaps between
+  them get the same ratio and keep their contrast.
+- The sums take in the transparency layer and the depth of field that the denoiser reads. No scene measured
+  has either.
+
+NEEDS light-cache-forgets-when-lights-change.patch, before it or with it (131bcc4b has both). Without that
+fix the pass holds the image at the brightness of old cached light: in the town on an M5 Pro, 64 frames after
+the lamps drop to a quarter, main is 9% too bright and the pass 17%. With it the pass is within 2%, and the
+error of 24-pixel blocks 4, 8 and 32 frames after the drop is 0.062, 0.048 and 0.044 (main 0.375, 0.300, 0.144).
+
+Measured with these settings on the prototype, M5 Pro with MetalFX, moving: Sponza at preExposure 1, bias -1.3%
+(main -24.9%), FLIP 0.288 (main 0.356 in another run). Glass and caustics views, 120 frames, everything
+combined: no glow, and about as many sudden rises as main. RTX 5090 with DLSS, close versions: town -4.6% FLIP,
+Sponza -7.1%, lakeside -5.9%; about 0.16 ms at best, up to 0.4 beside the next frame's work.
+MetalFX's preExposure is a trade: 3 is best on large smooth surfaces and flattens distant trees, 1 is the
+other way round, 2 lies between.
+
+RTX 5090 with DLSS, main against this patch with the cache's fix (131bcc4b): temporal/light_step passes, which main
+fails. Error of "down: settled" 0.055 (main 1.154, limit 0.5), "down: recovery" 0.439 (0.985, limit 1), "up:
+recovery" 0.147 (0.868, limit 1), flicker 0.042 to 0.044 (0.081 to 0.134, limit 0.5). Quick render list: 29 pass and
+none fail (main 28 and one), 7 too noisy to judge on both. This patch without the fix wasn't run. scene::renderer has
+two failures on main too (ORR-853). The complete render list has to run before a pull request.
+Figures: neural/light-selection/log.md, sections 45 to 61.
+
+diff --git a/crates/orr/src/lib.rs b/crates/orr/src/lib.rs
+index 6b1b977d..75b95863 100644
+--- a/crates/orr/src/lib.rs
++++ b/crates/orr/src/lib.rs
+@@ -494,6 +494,8 @@ struct ViewReconstruction {
+     request: Reconstruction,
+     /// No render has used it yet, so it has no history.
+     fresh: bool,
++    /// Gives back the light it takes away, made at the first render.
++    regain: Option<orr_output::Regain>,
+ }
+ 
+ /// The texture level-of-detail bias of an accumulation reference: its camera-seen hits read textures
+@@ -598,6 +600,7 @@ impl ViewState {
+             feature: feature?,
+             request,
+             fresh: true,
++            regain: None,
+         });
+         Ok(())
+     }
+@@ -2098,6 +2101,10 @@ impl<'a> Frame<'a> {
+             list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
+         }
+         let blurred = state.output.depth_of_field_color().filter(|_| dof_guides);
++        let blurred_index = state
++            .output
++            .depth_of_field_color_index()
++            .filter(|_| dof_guides);
+         let delta = self.scenes.time().delta;
+         let completed = self.scenes.completed();
+         let stepped = state.output.pre_exposure_steps(completed);
+@@ -2109,6 +2116,7 @@ impl<'a> Frame<'a> {
+                 let target = arena.texture(RECONSTRUCTED).expect("requested above");
+                 list.barrier(Stages::ALL, Stages::ALL, Hazards::empty());
+                 let _zone = orr_gpu::zone!("record ray reconstruction");
++                let reset = std::mem::take(&mut r.fresh) || history_reset || stepped;
+                 if overlaps {
+                     // An even share beside the next frame's paths, as the passes of a view before
+                     // this one may have raised it.
+@@ -2134,7 +2142,7 @@ impl<'a> Frame<'a> {
+                             .map(|(texture, _)| &**texture),
+                         depth_of_field_guide: paths.depth_of_field_guide(),
+                         output: target.texture(),
+-                        reset: std::mem::take(&mut r.fresh) || history_reset || stepped,
++                        reset,
+                         view: &desc,
+                     },
+                 );
+@@ -2146,6 +2154,28 @@ impl<'a> Frame<'a> {
+                     // some frames and not on others.
+                     list.set_occupancy(1.0, 0.0);
+                 }
++                if r.regain.is_none() {
++                    r.regain = Some(orr_output::Regain::new(
++                        &self.output.device,
++                        self.output.frames_in_flight,
++                    )?);
++                }
++                r.regain.as_mut().expect("made above").record(
++                    list,
++                    &orr_output::RegainPass {
++                        traced: blurred_index.unwrap_or_else(|| paths.radiance_index()),
++                        transparency: overlay
++                            .as_ref()
++                            .filter(|_| !dof_guides)
++                            .map(|(_, sampled)| *sampled),
++                        denoised: target.sampled(),
++                        image: target.storage(0),
++                        motion: paths.motion_index(),
++                        render,
++                        output: extent,
++                        reset,
++                    },
++                )?;
+                 (target.sampled(), target.storage(0))
+             }
+             None => (paths.radiance_index(), paths.radiance_storage()),
+diff --git a/crates/orr_output/src/lib.rs b/crates/orr_output/src/lib.rs
+index 7db7ee6c..93be0c76 100644
+--- a/crates/orr_output/src/lib.rs
++++ b/crates/orr_output/src/lib.rs
+@@ -71,6 +71,7 @@ mod passes;
+ mod pcl_stats;
+ mod present;
+ mod reconstruction;
++mod regain;
+ mod screenshot;
+ mod ui;
+ mod upscale;
+@@ -117,6 +118,7 @@ pub use reconstruction::{
+     GuideReads, Reconstruction, ReconstructionBackend, ReconstructionFeature, ReconstructionInputs,
+     ReconstructionMode, ReconstructionSupport, UpscaleMode, UpscaleQuality,
+ };
++pub use regain::{Regain, RegainPass};
+ pub use screenshot::{Screenshot, ScreenshotRequest};
+ pub use ui::{UiLayer, UiPass};
+ pub use upscale::{UpscaleBackend, UpscaleFeature, UpscaleInputs};
+diff --git a/crates/orr_output/src/passes.rs b/crates/orr_output/src/passes.rs
+index 23d8b0a7..70006448 100644
+--- a/crates/orr_output/src/passes.rs
++++ b/crates/orr_output/src/passes.rs
+@@ -295,6 +295,12 @@ impl OutputView {
+         Some(color.texture())
+     }
+ 
++    /// The sampled view of [`Self::depth_of_field_color`].
++    pub fn depth_of_field_color_index(&self) -> Option<TextureIndex> {
++        let color = self.dof.as_ref()?.color.as_ref()?;
++        Some(color.sampled)
++    }
++
+     /// What lighting traces this frame's background layer from, for the view's next
+     /// depth-of-field pass to fill holes with: once a pass with
+     /// [`PostQuality::dof_ray_hole_fill`](crate::PostQuality::dof_ray_hole_fill) wrote the mask
+diff --git a/crates/orr_output/src/regain.rs b/crates/orr_output/src/regain.rs
+new file mode 100644
+index 00000000..9f6957cc
+--- /dev/null
++++ b/crates/orr_output/src/regain.rs
+@@ -0,0 +1,185 @@
++//! Gives back the light a denoiser takes away, per tile and over the last frames
++//! (`regain.slang`).
++
++use orr_gpu::{
++    AddressMode, Allocation, CommandList, ComputePipeline, Device, Filter, Hazards, MemoryKind,
++    SamplerDesc, ShaderStage, SpecData, Stages, StorageImageIndex, TextureIndex,
++};
++
++use crate::Result;
++use crate::shaders::regain;
++
++/// Pixels of the traced image per side of a tile.
++const TILE: u32 = 16;
++
++/// Pixels of the traced image per side of a block, whose mean luminance chooses its pixels' range.
++const BLOCK: u32 = 4;
++
++/// Frames a tile remembers: more flicker less and follow a change of light later.
++const FRAMES: f32 = 32.0;
++
++/// Frames of no change that a full tile's ratio is held back by.
++const PRIOR: f32 = 4.0;
++
++/// Stops a tile's light changes by from one frame to the next before it starts to forget; at twice that
++/// it forgets everything.
++const CHANGE: f32 = 0.35;
++
++/// The most one frame's ratio counts, so that a rare bright sample doesn't outweigh the others.
++const FRAME: f32 = 4.0;
++
++/// The most a pixel is multiplied by, and the inverse of the least.
++const MOST: f32 = 2.0;
++
++/// What a tile holds (`SLOTS` in `regain.slang`).
++const SLOTS: u64 = 9;
++
++/// What one frame's pass reads and writes.
++pub struct RegainPass {
++    /// The pre-exposed radiance the denoiser read.
++    pub traced: TextureIndex,
++    /// The premultiplied layer it drew over its result, at the traced image's size.
++    pub transparency: Option<TextureIndex>,
++    /// What it wrote, sampled and to write.
++    pub denoised: TextureIndex,
++    /// The storage view of [`Self::denoised`].
++    pub image: StorageImageIndex,
++    /// Previous UV minus current UV, at the traced image's size.
++    pub motion: TextureIndex,
++    /// The traced image's size.
++    pub render: [u32; 2],
++    /// The denoised image's size.
++    pub output: [u32; 2],
++    /// Drops what the tiles remember.
++    pub reset: bool,
++}
++
++/// The pass and what it remembers of one view.
++pub struct Regain {
++    device: Device,
++    soften: ComputePipeline,
++    gather: ComputePipeline,
++    remember: ComputePipeline,
++    smooth: ComputePipeline,
++    apply: ComputePipeline,
++    roots: Allocation<regain::Root>,
++    slots: u64,
++    /// Both frames' tiles, the blended ones, this frame's sums, and what they were made for.
++    tiles: Option<([Allocation<[f32; 2]>; 4], Allocation<f32>, [u32; 2])>,
++    frame: u64,
++}
++
++impl Regain {
++    /// A pass for a view rendered with `frames_in_flight`.
++    pub fn new(device: &Device, frames_in_flight: u32) -> Result<Self> {
++        let pipeline = |entry: &'static str| -> Result<ComputePipeline> {
++            let stage = ShaderStage::new(device, &regain::MODULE, entry, SpecData::default())?;
++            Ok(device.create_compute_pipeline(&stage, entry)?)
++        };
++        let slots = u64::from(frames_in_flight.max(1));
++        Ok(Self {
++            device: device.clone(),
++            soften: pipeline("soften")?,
++            gather: pipeline("gather")?,
++            remember: pipeline("remember")?,
++            smooth: pipeline("smooth")?,
++            apply: pipeline("apply")?,
++            roots: device.gpu_malloc(MemoryKind::Upload, slots, "regain roots")?,
++            slots,
++            tiles: None,
++            frame: 0,
++        })
++    }
++
++    /// Records the pass.
++    pub fn record(&mut self, list: &mut CommandList<'_>, pass: &RegainPass) -> Result<()> {
++        let grid = pass.render.map(|e| e.div_ceil(TILE));
++        let key = grid;
++        let mut reset = pass.reset;
++        if self.tiles.as_ref().is_none_or(|(_, _, k)| *k != key) {
++            let count = u64::from(grid[0]) * u64::from(grid[1]) * SLOTS;
++            let make = || {
++                self.device
++                    .gpu_malloc(MemoryKind::DeviceLocal, count, "regain tiles")
++            };
++            let blocks = count / SLOTS * u64::from((TILE / BLOCK).pow(2));
++            let soft =
++                self.device
++                    .gpu_malloc(MemoryKind::DeviceLocal, blocks, "regain luminance")?;
++            self.tiles = Some(([make()?, make()?, make()?, make()?], soft, key));
++            reset = true;
++        }
++        let (tiles, soft, _) = self.tiles.as_ref().expect("made above");
++        let now = (self.frame % 2) as usize;
++        let slot = self.frame % self.slots;
++        self.frame += 1;
++        self.roots.as_mut_slice().expect("regain roots")[slot as usize] = regain::Root {
++            before: tiles[1 - now].gpu(),
++            after: tiles[now].gpu(),
++            traced: pass.traced,
++            denoised: pass.denoised,
++            motion: pass.motion,
++            linear: self.device.sampler(&SamplerDesc {
++                mag: Filter::Linear,
++                min: Filter::Linear,
++                mip: Filter::Nearest,
++                address: [AddressMode::ClampToEdge; 3],
++                ..SamplerDesc::default()
++            })?,
++            image: pass.image,
++            sizes: [
++                pass.render[0],
++                pass.render[1],
++                pass.output[0],
++                pass.output[1],
++            ],
++            columns: grid[0],
++            rows: grid[1],
++            tile: TILE,
++            frames: FRAMES,
++            prior: PRIOR,
++            most: MOST,
++            shown: tiles[2].gpu(),
++            change: CHANGE,
++            frame: FRAME,
++            block: BLOCK,
++            transparency: pass.transparency.unwrap_or(TextureIndex::NONE),
++            fresh: tiles[3].gpu(),
++            soft: soft.gpu(),
++            _pad0: 0,
++            _pad1: 0,
++            reset: u32::from(reset),
++        };
++        let root = self.roots.gpu().offset(slot);
++        list.begin_pass("regain", false);
++        let blocks = pass.render.map(|e| e.div_ceil(BLOCK).div_ceil(8));
++        list.dispatch(&self.soften, root, [blocks[0], blocks[1], 1]);
++        list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
++        list.dispatch(
++            &self.gather,
++            root,
++            [grid[0].div_ceil(4), grid[1].div_ceil(4), 1],
++        );
++        list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
++        list.dispatch(
++            &self.remember,
++            root,
++            [grid[0].div_ceil(4), grid[1].div_ceil(4), 1],
++        );
++        list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
++        list.dispatch(
++            &self.smooth,
++            root,
++            [grid[0].div_ceil(4), grid[1].div_ceil(4), 1],
++        );
++        list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
++        list.dispatch(
++            &self.apply,
++            root,
++            [pass.output[0].div_ceil(8), pass.output[1].div_ceil(8), 1],
++        );
++        list.end_pass();
++        list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
++        Ok(())
++    }
++}
+diff --git a/crates/orr_output/src/regain.slang b/crates/orr_output/src/regain.slang
+new file mode 100644
+index 00000000..1d469881
+--- /dev/null
++++ b/crates/orr_output/src/regain.slang
+@@ -0,0 +1,240 @@
++// Gives back the light a denoiser takes away. Denoisers dim what is noisy. `gather` sums the
++// traced and the denoised luminance per tile of the traced image and per range of denoised luminance,
++// over the last frames, each pixel's over the denoised image's around it. `apply` multiplies each
++// denoised pixel by the ratio of the sums at its place and luminance, blended between tiles and ranges.
++#include "orr_root.h"
++import orr_shaders.abi;
++import orr_color.luminance;
++
++struct Root
++{
++    // Per tile, rows of `columns`, RANGES pairs of the traced and the denoised sum, then of the last
++    // frame alone the sum of log2 of the traced luminance and how many pixels it holds.
++    float2* before;
++    float2* after;
++    uint4 sizes;               // of the traced image, then of the denoised
++    uint columns;              // tiles across and down
++    uint rows;
++    uint tile;                 // pixels of the traced image per side of a tile
++    uint reset;
++    TextureIndex traced;       // pre-exposed radiance the denoiser read
++    TextureIndex denoised;     // what it wrote
++    TextureIndex motion;       // previous UV minus current UV, at the traced image's size
++    SamplerIndex linear;
++    RWImage2D<float4> image;   // the denoised image, to write
++    float frames;              // frames a tile remembers
++    float prior;               // frames of no change that a full tile's ratio is held back by
++    float most;                // the most it multiplies by, and the inverse of the least
++    float2* shown;             // what `apply` reads: `after` as `smooth` blends it
++    float change;              // stops a tile's light changes by before it starts to forget
++    float frame;               // the most a frame's ratio counts in a range, against rare bright samples
++    uint block;                // pixels per side of what `soften` averages
++    TextureIndex transparency; // the premultiplied layer the denoiser drew over its result, or NONE
++    float2* fresh;             // this frame's sums
++    float* soft;               // the denoised luminance averaged per block, rows of a whole number of tiles
++    uint _pad0;
++    uint _pad1;
++}
++ORR_ROOT(Root);
++
++// Denoised luminance below which pixels count less, pre-exposed.
++static const float DARK = 0.005;
++
++// Ranges of luminance, two stops each, and log2 of the least.
++static const uint RANGES = 8;
++static const float LEAST = -10.0;
++
++// What a tile holds: the ranges, then its level of light.
++static const uint SLOTS = RANGES + 1;
++
++float2 tile_at(float2* tiles, int2 at, uint range)
++{
++    uint2 t = uint2(clamp(at, int2(0), int2(root.columns, root.rows) - 1));
++    return tiles[(t.y * root.columns + t.x) * SLOTS + range];
++}
++
++float2 tiles_at(float2* tiles, float2 at, uint range)
++{
++    float2 base = floor(at - 0.5);
++    float2 f = at - 0.5 - base;
++    int2 i = int2(base);
++    return lerp(lerp(tile_at(tiles, i, range), tile_at(tiles, i + int2(1, 0), range), f.x),
++                lerp(tile_at(tiles, i + int2(0, 1), range), tile_at(tiles, i + int2(1, 1), range), f.x), f.y);
++}
++
++// Where `luminance` lies among the ranges' centers.
++float range_of(float luminance)
++{
++    return clamp((log2(max(luminance, 1e-6)) - LEAST) * 0.5 - 0.5, 0.0, float(RANGES) - 1.001);
++}
++
++float denoised_luminance(float2 uv)
++{
++    return max(luminance_rec2020(root.denoised.get<Texture2D<float4>>().SampleLevel(root.linear.get(), uv, 0.0).rgb), 0.0);
++}
++
++uint soft_columns()
++{
++    return root.columns * root.tile / root.block;
++}
++
++// The denoised luminance around `pixel` of the traced image, by which its range is chosen. Among
++// leaves a pixel's own luminance says more about where the ray went than about how much light the
++// denoiser takes: dark gaps would be filled with the light of the leaves beside them.
++float soft_luminance(float2 pixel)
++{
++    float2 at = pixel / float(root.block) - 0.5;
++    float2 base = floor(at);
++    float2 f = at - base;
++    int2 last = int2((root.sizes.xy + root.block - 1) / root.block) - 1;
++    uint2 a = uint2(clamp(int2(base), int2(0), last));
++    uint2 b = uint2(clamp(int2(base) + 1, int2(0), last));
++    uint c = soft_columns();
++    return lerp(lerp(root.soft[a.y * c + a.x], root.soft[a.y * c + b.x], f.x), lerp(root.soft[b.y * c + a.x], root.soft[b.y * c + b.x], f.x), f.y);
++}
++
++[shader("compute")]
++[numthreads(8, 8, 1)]
++void soften(uint3 id: SV_DispatchThreadID)
++{
++    uint2 first = id.xy * root.block;
++    if (any(first >= root.sizes.xy))
++        return;
++    float sum = 0.0;
++    for (uint y = 0; y < root.block; y++)
++    {
++        for (uint x = 0; x < root.block; x++)
++        {
++            float b = denoised_luminance((float2(first + uint2(x, y)) + 0.5) / float2(root.sizes.xy));
++            sum += isfinite(b) ? b : 0.0;
++        }
++    }
++    root.soft[id.y * soft_columns() + id.x] = sum / float(root.block * root.block);
++}
++
++[shader("compute")]
++[numthreads(4, 4, 1)]
++void gather(uint3 id: SV_DispatchThreadID)
++{
++    if (id.x >= root.columns || id.y >= root.rows)
++        return;
++    Texture2D<float4> traced = root.traced.get<Texture2D<float4>>();
++    float2 texel = 1.0 / float2(root.sizes.xy);
++    uint2 first = id.xy * root.tile;
++    uint2 end = min(first + root.tile, root.sizes.xy);
++    float2 sums[RANGES];
++    for (uint k = 0; k < RANGES; k++)
++        sums[k] = float2(0.0);
++    float2 level = float2(0.0);
++    for (uint y = first.y; y < end.y; y++)
++    {
++        for (uint x = first.x; x < end.x; x++)
++        {
++            float3 color = traced.Load(int3(x, y, 0)).rgb;
++            if (root.transparency.index != IMAGE_NONE)
++            {
++                float4 layer = root.transparency.get<Texture2D<float4>>().Load(int3(x, y, 0));
++                color = layer.rgb + (1.0 - layer.a) * color;
++            }
++            float a = luminance_rec2020(color);
++            float2 uv = (float2(x, y) + 0.5) * texel;
++            float b = denoised_luminance(uv);
++            float around = soft_luminance(float2(x, y) + 0.5);
++            // Either image can hold what overflowed a half, and the sums would keep it for good.
++            if (!isfinite(a + b))
++                continue;
++            float2 pair = float2(a, b) / (around + DARK);
++            level += float2(log2(max(a, exp2(LEAST))), 1.0);
++            float range = range_of(around);
++            uint low = uint(range);
++            float f = range - float(low);
++            sums[low] += pair * (1.0 - f);
++            sums[low + 1] += pair * f;
++        }
++    }
++    uint slot = (id.y * root.columns + id.x) * SLOTS;
++    for (uint k = 0; k < RANGES; k++)
++    {
++        sums[k].x = min(sums[k].x, root.frame * sums[k].y);
++        root.fresh[slot + k] = sums[k];
++    }
++    root.fresh[slot + RANGES] = level;
++}
++
++// Adds this frame's sums to what the tiles hold.
++[shader("compute")]
++[numthreads(4, 4, 1)]
++void remember(uint3 id: SV_DispatchThreadID)
++{
++    if (id.x >= root.columns || id.y >= root.rows)
++        return;
++    float2 texel = 1.0 / float2(root.sizes.xy);
++    uint2 center = min(id.xy * root.tile + root.tile / 2, root.sizes.xy - 1);
++    float2 previous = (float2(center) + 0.5) * texel + root.motion.get<Texture2D<float2>>().Load(int3(center, 0));
++    bool held = root.reset == 0 && all(previous >= 0.0) && all(previous < 1.0);
++    float keep = 1.0 - 1.0 / max(root.frames, 1.0);
++    float2 at = previous * float2(root.sizes.xy) / float(root.tile);
++    // The level of light of the tiles around it too, since that of one tile changes by chance.
++    float2 level = float2(0.0);
++    float2 before = float2(0.0);
++    for (int y = -1; y <= 1; y++)
++    {
++        for (int x = -1; x <= 1; x++)
++        {
++            level += tile_at(root.fresh, int2(id.xy) + int2(x, y), RANGES);
++            before += held ? tiles_at(root.before, at + float2(x, y), RANGES) : float2(0.0);
++        }
++    }
++    if (before.y > 0.0 && level.y > 0.0)
++    {
++        // What the tile learned under other light is wrong now, and most so right after the change.
++        float change = abs(before.x / before.y - level.x / level.y);
++        keep *= saturate(2.0 - change / root.change);
++    }
++    uint slot = (id.y * root.columns + id.x) * SLOTS;
++    for (uint k = 0; k < RANGES; k++)
++    {
++        float2 old = held ? tiles_at(root.before, at, k) : float2(0.0);
++        root.after[slot + k] = root.fresh[slot + k] + keep * old;
++    }
++    // The next frame compares with this one alone: every step of a moving camera blurs what the tiles
++    // hold, and a mean over many frames would differ from the light at every edge.
++    root.after[slot + RANGES] = root.fresh[slot + RANGES];
++}
++
++// Blends every tile's sums with those of the tiles around it, so that chance in one tile shows less.
++[shader("compute")]
++[numthreads(4, 4, 1)]
++void smooth(uint3 id: SV_DispatchThreadID)
++{
++    if (id.x >= root.columns || id.y >= root.rows)
++        return;
++    for (uint k = 0; k < RANGES; k++)
++    {
++        float2 sum = float2(0.0);
++        for (int y = -1; y <= 1; y++)
++        {
++            for (int x = -1; x <= 1; x++)
++                sum += tile_at(root.after, int2(id.xy) + int2(x, y), k) * float((2 - abs(x)) * (2 - abs(y))) / 16.0;
++        }
++        root.shown[(id.y * root.columns + id.x) * SLOTS + k] = sum;
++    }
++}
++
++[shader("compute")]
++[numthreads(8, 8, 1)]
++void apply(uint3 id: SV_DispatchThreadID)
++{
++    if (any(id.xy >= root.sizes.zw))
++        return;
++    RWTexture2D<float4> image = root.image.get();
++    float4 c = image[id.xy];
++    float2 at = (float2(id.xy) + 0.5) / float2(root.sizes.zw) * float2(root.sizes.xy) / float(root.tile);
++    float range = range_of(soft_luminance(at * float(root.tile)));
++    uint low = uint(range);
++    float f = range - float(low);
++    float2 t = lerp(tiles_at(root.shown, at, low), tiles_at(root.shown, at, low + 1), f);
++    float held = root.prior * float(root.tile * root.tile) / 8.0;
++    float gain = clamp((t.x + held) / (t.y + held), 1.0 / root.most, root.most);
++    image[id.xy] = float4(c.rgb * gain, c.a);
++}

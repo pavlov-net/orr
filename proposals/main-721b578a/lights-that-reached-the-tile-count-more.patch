@@ -1,0 +1,101 @@
+Light candidates count less where their light didn't reach the tile
+
+Against orr main 721b578a. A first-vertex light candidate whose light reached none of its 16-pixel tile's
+first vertices in the last frame counts 0.3 as much when the vertex picks among its candidates. The local
+light samplers know which lights arrived; the pick by unshadowed light threw that away, so in places whose
+strongest lights are behind walls a visible lamp won rarely and stood for all of them. The picture stays
+unbiased, as resampling is with any target. Reference mode has no local samplers and doesn't change.
+
+Town (many-lights), RTX 5090, 1080p after DLSS, moving: FLIP -1.6%, no path time seen in two runs (the
+error of a run is about 0.05 ms). 16 candidates bring 2.0% but cost 0.25 ms, so the 8 of today stay. After
+MetalFX on the Mac: no difference seen. Measured on the prototype branch, not on this patch; it builds.
+
+Halving the candidates with this fix, from 8 and 4 (first hit, bounces) to 4 and 2, is unproven; this patch leaves
+them alone. RTX 5090, moving, DLSS to 1080p, paths: 0.19 ms less at the lakeside, 0.08 in the town, 0.07 in Sponza,
+none in the glass scene. No loss was seen in those four, but none was chosen to be hard for it.
+
+orr's tests on this patch with the first version of the brightness pass (97468577), RTX 5090 with DLSS:
+output, light set and lighting::path tests pass. scene::renderer has the same two failures as main (ORR-853).
+Quick render list: 29 scenes pass, 6 are too noisy to judge, temporal/light_step fails, as it does on main.
+Main's own list: 28 pass, 7 too noisy, light_step fails.
+
+diff --git a/crates/orr_lighting/src/light_sampling.slang b/crates/orr_lighting/src/light_sampling.slang
+index 107da80..bc23bf6 100644
+--- a/crates/orr_lighting/src/light_sampling.slang
++++ b/crates/orr_lighting/src/light_sampling.slang
+@@ -111,6 +111,14 @@ public static const uint LIGHT_SAMPLE_UNSHADOWED = 16;
+ // disc facing the vertex `triangle` holds as 2x16 snorm (`PointCone`). Its direction is drawn at
+ // resolve, where the disc faces the vertex.
+ static const uint LIGHT_SAMPLE_ROUND = 32;
++// `LightSample.bits` of a sample drawn for a local sampler that holds its light: the light reached
++// the tile in the last frame.
++static const uint LIGHT_SAMPLE_REACHED = 64;
++
++// What a light candidate counts whose light reached none of its tile's first vertices in the last
++// frame. Such a light is likely hidden, and wins less often against those that arrive. Lower makes
++// the lights it is wrong about rarer and brighter.
++public static const float UNREACHED_WEIGHT = 0.3;
+ 
+ // What lighting's scene pass derives per directional light each frame.
+ public struct DirectionalState
+@@ -174,7 +182,7 @@ public struct LightSample
+     // The light's feedback id (`feedback_environment`).
+     uint light;
+     // Bits 0-1: LIGHT_SAMPLE_*. Bit 2: LIGHT_SAMPLE_TWO_SIDED. Bit 3: LIGHT_SAMPLE_VIEW. Bit 4:
+-    // LIGHT_SAMPLE_UNSHADOWED. Bit 5: LIGHT_SAMPLE_ROUND.
++    // LIGHT_SAMPLE_UNSHADOWED. Bit 5: LIGHT_SAMPLE_ROUND. Bit 6: LIGHT_SAMPLE_REACHED.
+     // Bits 8-15: the radiance exponent + 128. A sphere's radius is its light's.
+     uint bits;
+     // Emissive: the position drawn in its entry's list; 0 for other lights.
+@@ -339,6 +347,8 @@ public struct ResolvedLightSample
+     bool view;
+     // Rect, sphere, point, emissive: the point on the light, render space.
+     float3 point;
++    // Whether its light reached the vertex's tile in the last frame, as far as known.
++    bool reached;
+ }
+ 
+ // Root of the scene pass over directional lights.
+@@ -1406,7 +1416,12 @@ LightSample mixture_sample<S : ISurfaces>(LightSetGpu* set, LocalLights* local,
+     else if (light_tiles(set))
+         s = set.tiles[index];
+     if (local != nullptr && s.pdf != 0.0)
++    {
+         s.pdf *= light_selection(set, local, s.light, s.position) / (drawn ? 1.0 : global_selection(set, s.light));
++        bool environment = (s.bits & 3) == LIGHT_SAMPLE_ENVIRONMENT;
++        if (local.count > 0 && (environment ? local.environment_gain : local_gain(local, s.light, s.position)) > 0.0)
++            s.bits |= LIGHT_SAMPLE_REACHED;
++    }
+     return s;
+ }
+ 
+@@ -1440,6 +1455,7 @@ public ResolvedLightSample no_candidate()
+     r.position = 0;
+     r.triangle = 0;
+     r.view = false;
++    r.reached = true;
+     return r;
+ }
+ 
+@@ -1710,6 +1726,8 @@ public ResolvedLightSample nee_tile_candidate<let LOCAL : bool>(LightSetGpu* set
+     // Resolved as a candidate of the vertex's light tile's share.
+     ResolvedLightSample r = resolve_light_sample(set, s, v.position, sample_point(point));
+     r.pdf *= 1.0 - v.share;
++    if (LOCAL && local_sampler && given == nullptr && v.local != nullptr && v.local.share > 0.0)
++        r.reached = (s.bits & LIGHT_SAMPLE_REACHED) != 0;
+     return r;
+ }
+ 
+diff --git a/crates/orr_lighting/src/path/vertex.slang b/crates/orr_lighting/src/path/vertex.slang
+index 423483d..f8ccc0e 100644
+--- a/crates/orr_lighting/src/path/vertex.slang
++++ b/crates/orr_lighting/src/path/vertex.slang
+@@ -1008,6 +1008,8 @@ LightPick resample_light<let LOCAL : bool, B : ILightDensity>(PathRoot r, B b, f
+             if (walks && walks_kind(c.kind))
+                 share = max(share, directional && path_manifolds(r) ? INV_FOUR_PI : min(density, INV_FOUR_PI));
+             float target = luminance_rec2020(c.radiance) * share;
++            if (!c.reached)
++                target *= UNREACHED_WEIGHT;
+             // The candidate's density in the vertex's mixture holds its technique's share, by which
+             // neither is drawn here.
+             float w = target / c.pdf * (directional ? v.share : (1.0 - v.share) / float(candidates));

@@ -1,0 +1,329 @@
+The world cache forgets for a while after a light changes
+
+Against orr main b11b12fa. When a light the scene holds is set over a tenth brighter or dimmer, every cell of
+the world cache keeps 4 samples of history for the next 60 frames, as it does already after the sun or the sky
+dims fast. Before, each cell had to notice the change in its own noisy samples, and the change itself raises
+that noise, so a scene stayed too bright for a second or two after its lamps dimmed.
+
+Town at night, lamps to a quarter, no denoiser, mean brightness 4 to 8 frames later: 28% too bright before,
+1.5 to 1.9% with this. After MetalFX the error of 24-pixel blocks 4 to 15 frames later falls from 0.29 to 0.10,
+and with the other proposals from 0.26 to 0.06. Those figures are of the prototype (`hint=60` in the recorder),
+which does the same; this patch itself was built, and the cache's tests ran on a software device.
+
+RTX 5090 with DLSS, together with give-back-light-the-denoiser-takes.patch (131bcc4b): temporal/light_step passes, which
+main fails, and no scene of the quick render list fails. This patch alone wasn't run there.
+
+Costs, only in those 60 frames: 0.6 ms on an M5 Pro at 1280x720 with MetalFX (7.5 to 8.1 ms), about 1.4 ms with
+the other proposals, and about a third more noise before the denoiser. Nothing changes while lights hold. Limits:
+- A lamp that keeps flickering by over a tenth keeps the whole scene's history short.
+- Only lights set anew count: not lights added, removed or moved, nor emissive materials.
+- After MetalFX the picture runs dark for half a second (up to 8% with the other proposals, more without).
+  Without a denoiser it is within 0.5% then, so that is MetalFX's.
+
+diff --git a/crates/orr_lighting/src/scene.rs b/crates/orr_lighting/src/scene.rs
+index 6fbcf1a..3fc521d 100644
+--- a/crates/orr_lighting/src/scene.rs
++++ b/crates/orr_lighting/src/scene.rs
+@@ -73,7 +73,8 @@ pub struct WorldCacheSettings {
+     /// Frames without an update before a cell is evicted, at most 255.
+     pub cell_lifetime: u32,
+     /// Samples of history a cell keeps; cells whose luminance is changing keep 8, and every cell keeps
+-    /// 4 for about 60 frames after the sun, the moon or the environment dims fast.
++    /// 4 for about 60 frames after the sun, the moon or the environment dims fast, or after a light is
++    /// set over a tenth brighter or dimmer.
+     pub max_temporal_samples: f32,
+     /// Pixels per side covered by one update path in the scene's first view of a frame, a power
+     /// of two no larger than 32768; later views of the scene cover twice as many per side.
+@@ -556,14 +557,7 @@ impl SceneLighting {
+             self.set.gpu(),
+             pass.focus,
+         );
+-        cache.record(
+-            list,
+-            &self.cache_pipelines,
+-            slot,
+-            pass.scene,
+-            pass.focus,
+-            pass.frame,
+-        );
++        cache.record(list, &self.cache_pipelines, slot, pass);
+         list.barrier(
+             Stages::COMPUTE,
+             Stages::ALL | Stages::HOST,
+diff --git a/crates/orr_lighting/src/world_cache.rs b/crates/orr_lighting/src/world_cache.rs
+index 1fb9406..28a0cea 100644
+--- a/crates/orr_lighting/src/world_cache.rs
++++ b/crates/orr_lighting/src/world_cache.rs
+@@ -4,9 +4,8 @@
+ use orr_gpu::{
+     Allocation, CommandList, ComputePipeline, Device, GpuPtr, Hazards, MemoryKind, Stages,
+ };
+-use orr_scene::SceneRoot;
+ 
+-use crate::scene::{FRAME_SLOTS, Ring, WorldCacheSettings, device_local};
++use crate::scene::{FRAME_SLOTS, Ring, ScenePass, WorldCacheSettings, device_local};
+ use crate::shaders::types::{WorldCacheGpu, WorldCacheStatsGpu};
+ use crate::shaders::world_cache::{COUNTERS, resolve};
+ use crate::{Error, KernelSet, pipeline};
+@@ -18,6 +17,10 @@ const RESOLVE_ROW: u64 = 4096;
+ /// Largest [`WorldCacheSettings::capacity_log2`]: 2 GiB of cells.
+ pub const MAX_CAPACITY_LOG2: u32 = 26;
+ 
++/// Frames after a light's brightness changes in which cells keep little history. They feed on each
++/// other's light, so they settle some time after the light does.
++const LIGHTS_CHANGE_FRAMES: u64 = 60;
++
+ /// The world cache after one frame's resolve.
+ #[derive(Clone, Copy, PartialEq, Debug, Default)]
+ pub struct WorldCacheStats {
+@@ -59,6 +62,10 @@ pub(crate) struct WorldCache {
+     roots: Ring<WorldCacheGpu>,
+     resolve_roots: Ring<resolve::Root>,
+     clear: bool,
++    /// [`orr_scene::LightTables::brightness_changes`] at the last resolve.
++    brightness_changes: u32,
++    /// The first frame whose cells keep all their history again.
++    lights_settled: u64,
+ }
+ 
+ /// The cache's light premultiplied by albedo, where a view's sparse paths asked for it.
+@@ -142,6 +149,8 @@ impl WorldCache {
+             roots: Ring::new(device, "world cache roots")?,
+             resolve_roots: Ring::new(device, "world cache resolve roots")?,
+             clear: true,
++            brightness_changes: 0,
++            lights_settled: 0,
+         })
+     }
+ 
+@@ -159,17 +168,20 @@ impl WorldCache {
+         self.clear = true;
+     }
+ 
+-    /// Writes slot `slot`'s cache root for a frame focused on `focus` and records its
+-    /// resolve.
++    /// Writes slot `slot`'s cache root for the frame of `pass` and records its resolve.
+     pub(crate) fn record(
+         &mut self,
+         list: &mut CommandList<'_>,
+         pipelines: &ResolvePipelines,
+         slot: usize,
+-        scene: GpuPtr<SceneRoot>,
+-        focus: [f32; 3],
+-        frame: u64,
++        pass: &ScenePass,
+     ) {
++        let (scene, focus, frame) = (pass.scene, pass.focus, pass.frame);
++        let brightness_changes = pass.tables.brightness_changes;
++        if brightness_changes != self.brightness_changes {
++            self.brightness_changes = brightness_changes;
++            self.lights_settled = frame + LIGHTS_CHANGE_FRAMES;
++        }
+         let s = &self.settings;
+         let capacity = 1u64 << s.capacity_log2;
+         let cache = self.roots.write(
+@@ -205,7 +217,7 @@ impl WorldCache {
+                 max_temporal_samples: s.max_temporal_samples,
+                 clear: u32::from(std::mem::take(&mut self.clear)),
+                 frame: frame as u32,
+-                _pad1: 0,
++                lights_changed: u32::from(frame < self.lights_settled),
+             },
+         );
+         let groups = capacity.div_ceil(RESOLVE_GROUP);
+diff --git a/crates/orr_lighting/src/world_cache.slang b/crates/orr_lighting/src/world_cache.slang
+index e091366..a800722 100644
+--- a/crates/orr_lighting/src/world_cache.slang
++++ b/crates/orr_lighting/src/world_cache.slang
+@@ -55,7 +55,7 @@ public static const float CACHE_STORE_SCALE = 1.0 / 256.0;
+ static const float CACHE_FIREFLY_RATIO = 256.0;
+ 
+ // Samples of history a responsive cell keeps, and the least any cell keeps but for a while after the
+-// global light fell (`CACHE_FALL_SAMPLES`). A cell that holds as many has settled.
++// global light fell or a light changed (`CACHE_FALL_SAMPLES`). A cell that holds as many has settled.
+ public static const float CACHE_RESPONSIVE_SAMPLES = 8.0;
+ // How many cells above its own a sample also adds to (`cache_add_up`). They stand in for a cell that
+ // has yet to settle (`cache_read_up`), as ORCA reads the smallest of its multi-scale voxels that
+@@ -83,7 +83,9 @@ static const float LIGHT_CHANGE_NOISE = 1.25;
+ // go. While the falls of late took more than LIGHT_CHANGE_SHARE of the light, cells keep
+ // CACHE_FALL_SAMPLES of history, too few to settle, so paths that can go on past them do. A frame
+ // keeps CACHE_FALL_KEEP of that share: a sunset's holds for about 60 frames after it, and the slow
+-// fall of an afternoon's light never reaches it.
++// fall of an afternoon's light never reaches it. They keep as many for a while after a light the
++// scene holds changes (`LIGHTS_CHANGE_FRAMES`): its share of a cell's light is unknown, and a cell
++// sees the change late in its own samples, since the change also raises their noise.
+ public static const float CACHE_FALL_SAMPLES = 0.5 * CACHE_RESPONSIVE_SAMPLES;
+ public static const float CACHE_FALL_KEEP = 31.0 / 32.0;
+ 
+diff --git a/crates/orr_lighting/src/world_cache/resolve.slang b/crates/orr_lighting/src/world_cache/resolve.slang
+index 3a2cb0e..808bbad 100644
+--- a/crates/orr_lighting/src/world_cache/resolve.slang
++++ b/crates/orr_lighting/src/world_cache/resolve.slang
+@@ -20,7 +20,7 @@ struct Root
+     float max_temporal_samples;
+     uint clear;                  // 1: empty every cell and start the light estimate over
+     uint frame;                  // low bits of the frame index, which the rounding draws by
+-    uint _pad1;
++    uint lights_changed;         // 1: a light changed lately, and cells keep little history
+ }
+ 
+ ORR_ROOT(Root);
+@@ -123,11 +123,11 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
+                 {
+                     // The history a cell keeps follows its light's change before this frame,
+                     // which its last resolve left in its flag (a rescale scales that change with
+-                    // the light), and the falls of the global light, so a frame never sets its own
+-                    // weight.
++                    // the light), the falls of the global light and the lights the scene set, so a
++                    // frame never sets its own weight.
+                     if (responsive)
+                         limit = CACHE_RESPONSIVE_SAMPLES;
+-                    if (asfloat(c.counters[COUNT_FALL]) > LIGHT_CHANGE_SHARE)
++                    if (asfloat(c.counters[COUNT_FALL]) > LIGHT_CHANGE_SHARE || root.lights_changed != 0)
+                         limit = CACHE_FALL_SAMPLES;
+                     history = min(history, limit);
+                     float moved = n / (history + n);
+diff --git a/crates/orr_scene/src/lights.rs b/crates/orr_scene/src/lights.rs
+index 6cbf283..db5fdf8 100644
+--- a/crates/orr_scene/src/lights.rs
++++ b/crates/orr_scene/src/lights.rs
+@@ -31,6 +31,9 @@ pub struct LightTables {
+     /// Clusters the set producers' batches hold between them at most, and room to spare: it
+     /// grows as the tables do, and no frame's producers emit more.
+     pub producer_clusters: u32,
++    /// How many times, wrapping, a light's color was set over a tenth off what it was when it was
++    /// added or last counted. Light kept from earlier frames is then out of date.
++    pub brightness_changes: u32,
+ }
+ 
+ /// A light. Colors are linear Rec.2020. A point, sphere or rect light without `shadows` lights
+@@ -302,22 +305,46 @@ fn light_features(light: &Light) -> crate::SceneFeatures {
+ /// The lights a scene holds by what they bring its kernels, from what was last set for each id.
+ #[derive(Default)]
+ pub(crate) struct LightKinds {
+-    /// By id: the light's [`light_features`].
+-    set: std::collections::HashMap<u32, crate::SceneFeatures>,
++    /// By id: the light's [`light_features`], and its color when it was added or last counted in
++    /// `brightness_changes`.
++    set: std::collections::HashMap<u32, (crate::SceneFeatures, Vec3)>,
+     /// Per feature bit, the lights that bring it.
+     counts: std::collections::HashMap<u64, u32>,
++    /// [`LightTables::brightness_changes`].
++    pub(crate) brightness_changes: u32,
++}
++
++/// The share of a color's largest channel that a channel's change must pass to count.
++const BRIGHTNESS_CHANGE: f32 = 0.1;
++
++/// The color of `light`, in the unit of its kind.
++fn color(light: &Light) -> Vec3 {
++    match *light {
++        Light::Directional(d) => d.illuminance,
++        Light::Point { intensity, .. } | Light::Sphere { intensity, .. } => intensity,
++        Light::Rect { luminance, .. } => luminance,
++    }
+ }
+ 
+ impl LightKinds {
+     /// Records what light `id` now is.
+     pub(crate) fn set(&mut self, id: u32, light: Option<&Light>) {
+-        let now = light.map(light_features);
+-        let was = match now {
+-            Some(f) => self.set.insert(id, f),
+-            None => self.set.remove(&id),
+-        };
+-        let bits = |f: Option<crate::SceneFeatures>| {
+-            let f = f.map_or(0, |f| f.0);
++        let was = self.set.remove(&id);
++        let now = light.map(|light| {
++            let now = color(light);
++            let last = was.map_or(now, |(_, last)| last);
++            let moved =
++                (now - last).abs().max_element() > BRIGHTNESS_CHANGE * now.max(last).max_element();
++            if moved {
++                self.brightness_changes = self.brightness_changes.wrapping_add(1);
++            }
++            (light_features(light), if moved { now } else { last })
++        });
++        if let Some(now) = now {
++            self.set.insert(id, now);
++        }
++        let bits = |f: Option<(crate::SceneFeatures, Vec3)>| {
++            let f = f.map_or(0, |(f, _)| f.0);
+             (0..64).map(|b| 1u64 << b).filter(move |b| f & b != 0)
+         };
+         for b in bits(was) {
+diff --git a/crates/orr_scene/src/scene.rs b/crates/orr_scene/src/scene.rs
+index 98be028..101238e 100644
+--- a/crates/orr_scene/src/scene.rs
++++ b/crates/orr_scene/src/scene.rs
+@@ -1877,6 +1877,7 @@ impl Scene {
+             entries: self.tables.emissive.capacity(),
+             producers: self.tables.producers.capacity(),
+             producer_clusters: cpu.producer_cluster_room,
++            brightness_changes: cpu.lights.brightness_changes,
+         }
+     }
+ 
+diff --git a/tests/lighting/world_cache.rs b/tests/lighting/world_cache.rs
+index 065997d..d884d2a 100644
+--- a/tests/lighting/world_cache.rs
++++ b/tests/lighting/world_cache.rs
+@@ -10,7 +10,7 @@ use orr_lighting::{
+     LightingDebugView, LightingStats, SceneLighting, SceneLightingSettings, ViewLighting,
+     WorldCacheSettings,
+ };
+-use orr_math::{Mat3, Vec3};
++use orr_math::{DVec3, Mat3, Vec3};
+ use orr_scene::{DirectionalLight, DiscProfile, Light};
+ use orr_scene::{SceneDesc, SceneWriter};
+ use tests::lighting::bed::{
+@@ -563,6 +563,48 @@ fn a_cell_whose_light_doubles_catches_up_within_a_second() {
+     assert_clean();
+ }
+ 
++#[test]
++fn cells_follow_a_lamp_that_dims_and_keep_their_history_while_it_holds() {
++    let mut cache = Cache::new(WorldCacheSettings {
++        max_temporal_samples: 32.0,
++        ..settings(6, 10)
++    });
++    let key = key64(&spread_keys(&cache, 1)[0]);
++    let lamp = |intensity: f32| Light::Point {
++        position: DVec3::ZERO,
++        intensity: Vec3::splat(intensity),
++        shaping: None,
++        shadows: true,
++    };
++    let mut id = None;
++    cache.frame(|w| id = Some(w.add_light(&lamp(100.0)).unwrap()), &[]);
++    let id = id.unwrap();
++    let set = |i: f32| move |w: &mut SceneWriter<'_>| w.set_light(id, &lamp(i)).unwrap();
++    // Noise that hides the change from the cell for a while.
++    let mut frame = 0;
++    let mut noisy = |mean: f32| {
++        frame += 1;
++        [(key, [if frame % 4 == 0 { 4.0 * mean } else { 0.0 }; 3])]
++    };
++    // Set every frame to what it is, or nearly.
++    for k in 0..120 {
++        cache.frame(set(100.0 + (k % 2) as f32), &noisy(1.0));
++    }
++    let steady = only_cell(cache.frame(set(100.0), &noisy(1.0)));
++    assert_eq!(steady.history, 32.0, "{steady:?}");
++    for _ in 0..24 {
++        cache.frame(set(25.0), &noisy(0.25));
++    }
++    let dimmed = only_cell(cache.frame(set(25.0), &noisy(0.25)));
++    assert!(dimmed.radiance[1] < 0.45, "{dimmed:?}");
++    for _ in 0..100 {
++        cache.frame(set(25.0), &noisy(0.25));
++    }
++    let settled = only_cell(cache.frame(set(25.0), &noisy(0.25)));
++    assert_eq!(settled.history, 32.0, "{settled:?}");
++    assert_clean();
++}
++
+ /// All samples arriving in one frame must be summed without dropping late arrivals, since
+ /// arrival order correlates with path length and dropping late samples biases cells dark.
+ #[test]
