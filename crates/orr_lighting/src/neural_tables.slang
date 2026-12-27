@@ -82,7 +82,12 @@ public static const uint NEURAL_HINTS = 1 << 22;
 // Of two launches a frame of a view's paths the first alone takes the first vertices' light, twice.
 public static const uint NEURAL_ONCE = 1 << 23;
 // Neighboring pixels of a view share their samples' sequence.
-public static const uint NEURAL_SHARE = 1 << 21;
+public static const uint NEURAL_SHARE = 1 << 24;
+// A view's jobs whose straight way solid glass blocks look for light through it as often as their
+// place's jobs find any (`walk_chance`).
+public static const uint NEURAL_WALKS = 1 << 21;
+// Set in the light of the cells of `shadow_cell` that count those searches.
+public static const uint SHADOW_SEARCHES = 1 << 30;
 // Voxel sizes a table's point adds to, one twice the last.
 public static const uint TABLE_LEVELS = 4;
 [Host] public static const uint TABLE_CELLS = 1 << 23;
@@ -190,6 +195,8 @@ public struct NeuralCacheGpu
     // larger size holds four times as many, for its four times as many pixels.
     float most;
     float shadow_keep;           // the share of the known shadow rays that is traced all the same
+    float walk_gain;             // times the root of a place's share of walks that find light: a walk's chance
+    float walk_least;            // but at least this
     uint* shadows;               // SHADOW_CELLS: a key, the rays traced and those that met nothing
     int shadow_size;             // how many times a shadow cell's size doubles from the finest voxel
     float brightest;
@@ -219,6 +226,7 @@ public struct NeuralCacheGpu
     // and at least `again_least`.
     float again;
     float again_least;
+    float known;                 // bounces the largest voxel must hold for the table to answer
     // Per pixel of a view the shadow job of NEURAL_SECOND in three words: where it starts, and red; its
     // target, and green; `frame` + 1 with whether the target is a direction in the top bit, 0 once
     // traced, its light and blue.

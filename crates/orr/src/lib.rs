@@ -495,6 +495,7 @@ struct ViewReconstruction {
     request: Reconstruction,
     /// No render has used it yet, so it has no history.
     fresh: bool,
+    /// Gives back the light it takes away, made at the first render.
     regain: Option<orr_output::Regain>,
 }
 
@@ -2143,6 +2144,10 @@ impl<'a> Frame<'a> {
             list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
         }
         let blurred = state.output.depth_of_field_color().filter(|_| dof_guides);
+        let blurred_index = state
+            .output
+            .depth_of_field_color_index()
+            .filter(|_| dof_guides);
         let delta = self.scenes.time().delta;
         let completed = self.scenes.completed();
         let stepped = state.output.pre_exposure_steps(completed);
@@ -2154,7 +2159,7 @@ impl<'a> Frame<'a> {
                 let target = arena.texture(RECONSTRUCTED).expect("requested above");
                 list.barrier(Stages::ALL, Stages::ALL, Hazards::empty());
                 let _zone = orr_gpu::zone!("record ray reconstruction");
-                let anew = r.fresh || history_reset || stepped;
+                let reset = std::mem::take(&mut r.fresh) || history_reset || stepped;
                 if overlaps {
                     // An even share beside the next frame's paths, as the passes of a view before
                     // this one may have raised it.
@@ -2180,13 +2185,18 @@ impl<'a> Frame<'a> {
                             .map(|(texture, _)| &**texture),
                         depth_of_field_guide: paths.depth_of_field_guide(),
                         output: target.texture(),
-                        reset: std::mem::take(&mut r.fresh) || history_reset || stepped,
+                        reset,
                         view: &desc,
                     },
                 );
                 list.end_pass();
                 recorded?;
                 list.barrier(Stages::ALL, Stages::ALL, Hazards::empty());
+                if overlaps && lighting.traced_primary {
+                    // Ahead of the next frame's paths, which would hold these short passes up on
+                    // some frames and not on others.
+                    list.set_occupancy(1.0, 0.0);
+                }
                 if r.regain.is_none() {
                     r.regain = Some(orr_output::Regain::new(
                         &self.output.device,
@@ -2196,20 +2206,19 @@ impl<'a> Frame<'a> {
                 r.regain.as_mut().expect("made above").record(
                     list,
                     &orr_output::RegainPass {
-                        traced: paths.radiance_index(),
+                        traced: blurred_index.unwrap_or_else(|| paths.radiance_index()),
+                        transparency: overlay
+                            .as_ref()
+                            .filter(|_| !dof_guides)
+                            .map(|(_, sampled)| *sampled),
                         denoised: target.sampled(),
                         image: target.storage(0),
                         motion: paths.motion_index(),
                         render,
                         output: extent,
-                        reset: anew,
+                        reset,
                     },
                 )?;
-                if overlaps && lighting.traced_primary {
-                    // Ahead of the next frame's paths, which would hold these short passes up on
-                    // some frames and not on others.
-                    list.set_occupancy(1.0, 0.0);
-                }
                 (target.sampled(), target.storage(0))
             }
             None => (paths.radiance_index(), paths.radiance_storage()),

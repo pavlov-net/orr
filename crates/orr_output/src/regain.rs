@@ -1,4 +1,4 @@
-//! Experiment: gives back the light a denoiser takes away, per tile and over the last frames
+//! Gives back the light a denoiser takes away, per tile and over the last frames
 //! (`regain.slang`).
 
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -11,25 +11,30 @@ use orr_gpu::{
 use crate::Result;
 use crate::shaders::regain;
 
-/// Frames a tile remembers, 0 for no pass; pixels per side of a tile; frames of no change that its
-/// ratio is held back by; the most it multiplies by, in percent; and whether tiles blend with those
-/// around them; and the change of light after which a tile forgets, in hundredths of a stop.
-pub static REGAIN_TRIAL: [AtomicU32; 6] = [
-    AtomicU32::new(0),
-    AtomicU32::new(16),
-    AtomicU32::new(4),
-    AtomicU32::new(200),
-    AtomicU32::new(0),
-    AtomicU32::new(0),
-];
+/// Whether [`Regain`] runs, set per variant by the recorder.
+pub static REGAIN_TRIAL: AtomicU32 = AtomicU32::new(0);
 
-/// What a tile holds (`SLOTS` in `regain.slang`).
-const SLOTS: u64 = 9;
+/// Pixels of the traced image per side of a tile.
+const TILE: u32 = 16;
+
+/// Frames a tile remembers: more flicker less and follow a change of light later.
+const FRAMES: f32 = 32.0;
+
+/// Frames of no change that a full tile's ratio is held back by.
+const PRIOR: f32 = 4.0;
+
+/// The most a pixel is multiplied by, and the inverse of the least.
+const MOST: f32 = 2.0;
+
+/// The ranges of luminance a tile holds apart (`RANGES` in `regain.slang`).
+const RANGES: u64 = 8;
 
 /// What one frame's pass reads and writes.
 pub struct RegainPass {
     /// The pre-exposed radiance the denoiser read.
     pub traced: TextureIndex,
+    /// The premultiplied layer it drew over its result, at the traced image's size.
+    pub transparency: Option<TextureIndex>,
     /// What it wrote, sampled and to write.
     pub denoised: TextureIndex,
     /// The storage view of [`Self::denoised`].
@@ -53,7 +58,7 @@ pub struct Regain {
     roots: Allocation<regain::Root>,
     slots: u64,
     /// Both frames' tiles, the blended ones, and what they were made for.
-    tiles: Option<([Allocation<[f32; 2]>; 3], [u32; 3])>,
+    tiles: Option<([Allocation<[f32; 2]>; 3], [u32; 2])>,
     frame: u64,
 }
 
@@ -79,18 +84,15 @@ impl Regain {
 
     /// Records the pass, unless [`REGAIN_TRIAL`] leaves it out.
     pub fn record(&mut self, list: &mut CommandList<'_>, pass: &RegainPass) -> Result<()> {
-        let [frames, tile, prior, most, wide, change] =
-            [0, 1, 2, 3, 4, 5].map(|k| REGAIN_TRIAL[k].load(Ordering::Relaxed));
-        if frames == 0 {
-            // What a later frame would find is old.
-            self.tiles = None;
+        if REGAIN_TRIAL.load(Ordering::Relaxed) == 0 {
             return Ok(());
         }
+        let tile = TILE;
         let grid = pass.render.map(|e| e.div_ceil(tile));
-        let key = [grid[0], grid[1], tile];
+        let key = grid;
         let mut reset = pass.reset;
         if self.tiles.as_ref().is_none_or(|(_, k)| *k != key) {
-            let count = u64::from(grid[0]) * u64::from(grid[1]) * SLOTS;
+            let count = u64::from(grid[0]) * u64::from(grid[1]) * RANGES;
             let make = || {
                 self.device
                     .gpu_malloc(MemoryKind::DeviceLocal, count, "regain tiles")
@@ -125,16 +127,12 @@ impl Regain {
             columns: grid[0],
             rows: grid[1],
             tile,
-            frames: frames as f32,
-            prior: prior as f32,
-            most: most as f32 / 100.0,
-            shown: tiles[if wide != 0 { 2 } else { now }].gpu(),
-            // Hundredths of a stop; 10000 more for a change to darker alone.
-            change: match change {
-                10000.. => -((change - 10000) as f32) / 100.0,
-                _ => change as f32 / 100.0,
-            },
-            _pad1: 0,
+            frames: FRAMES,
+            prior: PRIOR,
+            most: MOST,
+            shown: tiles[2].gpu(),
+            transparency: pass.transparency.unwrap_or(TextureIndex::NONE),
+            _pad0: 0,
             reset: u32::from(reset),
         };
         let root = self.roots.gpu().offset(slot);
@@ -145,14 +143,12 @@ impl Regain {
             [grid[0].div_ceil(4), grid[1].div_ceil(4), 1],
         );
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-        if wide != 0 {
-            list.dispatch(
-                &self.smooth,
-                root,
-                [grid[0].div_ceil(4), grid[1].div_ceil(4), 1],
-            );
-            list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-        }
+        list.dispatch(
+            &self.smooth,
+            root,
+            [grid[0].div_ceil(4), grid[1].div_ceil(4), 1],
+        );
+        list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
         list.dispatch(
             &self.apply,
             root,
