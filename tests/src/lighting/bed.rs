@@ -33,7 +33,7 @@ use orr_pack::splats::{Splat, Splats};
 use orr_pack::{AssetId, Span, Target};
 use orr_scene::testing::{mount_pending, renderer_desc};
 use orr_scene::{
-    BoundTexture, ClusterTopology, Decal, DecalChannels, FocusPoint, FrameDesc, FrameTime,
+    BoundTexture, ClusterTopology, Decal, DecalChannels, FocusPoint, Frame, FrameDesc, FrameTime,
     GroupKind, GroupWriter, HitGroups, HitTableWriter, InstanceFlags, InstancesDesc, Lens,
     LoadState, MaterialGpu, MaterialId, MaterialWriter, MediumProxy, MediumProxyId, ModelId,
     MountId, Opacity, PackSource, ProducerDesc, ProducerId, ProducerUpdate, Projection, RasterView,
@@ -2885,8 +2885,8 @@ impl Bed {
             .unwrap_or_else(|e| panic!("model {name}: {e}"))
     }
 
-    /// Runs one frame of no view in which `write` changes the scene.
-    pub fn write(&mut self, write: impl FnOnce(&mut SceneWriter<'_>)) {
+    /// Runs `change` in one frame of no view.
+    fn change<T>(&mut self, change: impl FnOnce(&Frame<'_>) -> T) -> T {
         self.frame += 1;
         let list = [self.scene];
         let f = self
@@ -2897,9 +2897,16 @@ impl Bed {
                 low_latency: None,
             })
             .unwrap();
-        write(&mut f.scene(self.scene).unwrap());
+        let changed = change(&f);
         let point = f.end(&[]).unwrap();
         render().wait_while_completing(point, patience()).unwrap();
+        changed
+    }
+
+    /// Runs one frame of no view in which `write` changes the scene.
+    pub fn write(&mut self, write: impl FnOnce(&mut SceneWriter<'_>)) {
+        let scene = self.scene;
+        self.change(|f| write(&mut f.scene(scene).unwrap()));
     }
 
     /// The root of the scene at the last frame run.
@@ -3039,66 +3046,23 @@ impl Bed {
 
     /// Runs one frame of no view in which `write` changes the materials.
     pub fn write_materials<T>(&mut self, write: impl FnOnce(&mut MaterialWriter<'_>) -> T) -> T {
-        self.frame += 1;
-        let list = [self.scene];
-        let f = self
-            .scenes
-            .begin_frame(&FrameDesc {
-                time: time(self.frame),
-                scenes: &list,
-                low_latency: None,
-            })
-            .unwrap();
-        let written = write(&mut f.materials());
-        let point = f.end(&[]).unwrap();
-        render().wait_while_completing(point, patience()).unwrap();
-        written
+        self.change(|f| write(&mut f.materials()))
     }
 
     /// Clears the bed's particle entry from the next frame on.
     pub fn clear_quads(&mut self) {
-        self.frame += 1;
-        let list = [self.scene];
-        let f = self
-            .scenes
-            .begin_frame(&FrameDesc {
-                time: time(self.frame),
-                scenes: &list,
-                low_latency: None,
-            })
-            .unwrap();
-        f.scene(self.scene)
-            .unwrap()
-            .set_producer(PARTICLES, None)
-            .unwrap();
-        let point = f.end(&[]).unwrap();
-        render().wait_while_completing(point, patience()).unwrap();
+        self.write(|s| s.set_producer(PARTICLES, None).unwrap());
         self.particles = None;
     }
 
     /// Sets a producer beside the bed's own that emits nothing: it takes an entry of the
     /// producer table and of the emissive list all the same.
     pub fn set_idle_producer(&mut self) {
-        self.frame += 1;
-        let list = [self.scene];
-        let f = self
-            .scenes
-            .begin_frame(&FrameDesc {
-                time: time(self.frame),
-                scenes: &list,
-                low_latency: None,
-            })
-            .unwrap();
         let idle = ProducerDesc {
             flags: InstanceFlags::RASTER,
             ..ProducerDesc::default()
         };
-        f.scene(self.scene)
-            .unwrap()
-            .set_producer(IDLE, Some(&idle))
-            .unwrap();
-        let point = f.end(&[]).unwrap();
-        render().wait_while_completing(point, patience()).unwrap();
+        self.write(|s| s.set_producer(IDLE, Some(&idle)).unwrap());
     }
 
     /// Places `item` for rays alone: no raster draws it, so the G-buffer never holds it.

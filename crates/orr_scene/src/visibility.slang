@@ -873,21 +873,11 @@ public PrimaryHit primary_hit<D : IDrawn>(SceneRoot* s, ViewConstants* v, Visibl
         orthonormal_basis(-d, t, w);
         i.geometric_normal = -d;
         i.normal = -d;
-        i.frame_normal = -d;
-        i.tangent = float4(t, 1.0);
-        i.coat_frame_normal = -d;
-        i.coat_tangent = i.tangent;
-        i.frames = one_frame(-d, i.tangent);
+        i.set_frame(-d, float4(t, 1.0));
+        point_input(i, s, entry, point, p.point, pl);
         i.object_position = hit.object;
-        i.on_point = true;
-        i.point_center = p.point.center;
         i.object_normal = unit_direction(mul(transpose(pl.linear), -d));
-        i.object_to_render = pl.linear;
         i.vertex_color = producer_vertex_color(b, point);
-        i.vertex_user = b.vertex_user != nullptr ? uint3(b.vertex_user[point], 0, 0) : uint3(0);
-        i.cluster = NO_CLUSTER;
-        i.primitive = point;
-        i.user_tag = s.producers[entry].user_tag;
         hit.origin = s.producers[entry].origin;
     }
     else if (may2(MAY2_SPLATS) && producer && s.batches[entry].splats != nullptr)

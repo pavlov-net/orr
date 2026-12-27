@@ -108,6 +108,16 @@ public struct HitContext
     uint mips;          ///< MIPS_*: which mips the hit's textures read
 }
 
+/// The context of a hit that no camera sees, with no footprint: what light sampling reads of a point.
+public HitContext unseen_context()
+{
+    HitContext c = HitContext();
+    c.kind = HIT_SECONDARY;
+    c.tap = float2(-1.0);
+    c.chance = -1.0;
+    return c;
+}
+
 /// The tangent frames a hit has to offer, one for each uv set a material's may follow.
 public struct HitFrames
 {
@@ -188,9 +198,26 @@ public struct SurfaceInput
     void show(uint id)
     {
         material = id;
-        MaterialGpu* m = scene.materials + id;
+        follow(scene.materials + id);
+    }
+
+    /// Takes the frames that the maps of `m` follow from `frames`.
+    [mutating]
+    void follow(MaterialGpu* m)
+    {
         frames.following(m.tangent_set, normal, frame_normal, tangent);
         frames.following(m.coat_tangent_set, normal, coat_frame_normal, coat_tangent);
+    }
+
+    /// Gives the hit the one frame of normal `n` and tangent `t`, whatever uv set a material follows.
+    [mutating]
+    void set_frame(float3 n, float4 t)
+    {
+        frame_normal = n;
+        tangent = t;
+        coat_frame_normal = n;
+        coat_tangent = t;
+        frames = one_frame(n, t);
     }
 }
 
@@ -763,10 +790,7 @@ public float3 shown_emission<S : ISurfaces>(SurfaceInput i, bool report = false)
         return float3(0.0);
     if (picks_light(i.scene.materials + i.material))
     {
-        i.context = HitContext();
-        i.context.kind = HIT_SECONDARY;
-        i.context.tap = float2(-1.0);
-        i.context.chance = -1.0;
+        i.context = unseen_context();
         i.uv[0] = finest_footprint(i.uv[0]);
         i.uv[1] = finest_footprint(i.uv[1]);
         i.view = nullptr;
@@ -1232,8 +1256,8 @@ bool surface_reads_point(MaterialGpu* m, uint slot, bool filtered)
     }
 }
 
-// Whether light that meets a surface of `m` enters an interior.
-bool bounds_interior(MaterialGpu* m)
+/// Whether light that meets a surface of `m` enters an interior, which only a solid dielectric has.
+public bool bounds_interior(MaterialGpu* m)
 {
     return (m.flags & (MATERIAL_DIELECTRIC | MATERIAL_THIN_WALLED)) == MATERIAL_DIELECTRIC;
 }
@@ -1287,30 +1311,6 @@ void interior_feedback(MaterialGpu* m, UvFootprint uv[2])
         UvFootprint at[2] = { point ? finest[0] : uv[0], point ? finest[1] : uv[1] };
         material_feedback(m, slot, at);
     }
-}
-
-/// Reports to the frame's texture feedback the level each streamed texture of the hit's
-/// material and of the decals over it wants where `StandardSurface` reads it, as its taps would
-/// with `TEXTURE_FEEDBACK`, and those of the medium inside it at the point a path enters it.
-/// Slots a factor of 0 leaves unread report nothing, and slots a texel of 0 leaves unread report
-/// all the same.
-public void surface_feedback(SurfaceInput i)
-{
-    MaterialGpu* m = i.scene.materials + i.material;
-    bool filtered = filtered_emission(i.context);
-    bool thin = (m.flags & MATERIAL_THIN_WALLED) != 0;
-    for (uint slot = 0; slot < TEXTURE_SLOTS; slot++)
-    {
-        if (!material_bound(m, slot))
-            continue;
-        bool point = surface_reads_point(m, slot, filtered);
-        if (!point && !surface_reads(m, thin, slot, filtered))
-            continue;
-        UvFootprint uv[2] = { reported_footprint(i.context, i.uv[0], point), reported_footprint(i.context, i.uv[1], point) };
-        material_feedback(m, slot, uv);
-    }
-    DecalFeedback d;
-    surface_decals_each(i, d);
 }
 
 /// `S` whose hits report their texture feedback, where their context asks. A kernel resolves
@@ -1397,8 +1397,10 @@ float3 slot_color(MaterialGpu* m, uint slot, bool read, float3 texel, bool strea
 // over the hit written over the material's parameters, but the flags of the lobes its weights
 // turn on (`surface_lobes`). `hit` is the hit's own material, which decides the wall and the hair
 // whatever material the hit shows (`ISurface.pick`), and `unpicked` what else it keeps.
-// With `report` it reports the texture feedback `surface_feedback` does, from the same visits of
-// its slots and of the decals over the hit.
+// With `report` it reports to the frame's texture feedback the level each streamed texture of the
+// material and of the decals over it wants where it is read, and those of the medium inside it at the
+// point a path enters it. Slots a factor of 0 leaves unread report nothing, and slots a texel of 0
+// leaves unread report all the same.
 GSurface standard_surface(SurfaceInput i, MaterialGpu* hit, Unpicked unpicked, out float depth_offset, bool report)
 {
     depth_offset = 0.0;

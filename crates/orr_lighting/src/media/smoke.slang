@@ -198,13 +198,11 @@ void main(uint3 group: SV_GroupID)
     ParticleDraw d;
     if (!smoke_draw(root.scene, root.view, root.raster, group, d))
         return;
-    uint4 outline;
-    float2 middle;
-    if (uint(d.cluster.tri_count) == 2 && quad_outline(d.cluster, outline, middle))
-    {
-        splat_corners(d, outline, 4, 0, middle);
-        return;
-    }
-    for (uint t = 0; t < uint(d.cluster.tri_count); t++)
-        splat_corners(d, uint4(cluster_corners(d.cluster, t), 0), 3, t, float2(1.0 / 3.0));
+    uint4 outline = uint4(0);
+    float2 middle = float2(1.0 / 3.0);
+    bool quad = uint(d.cluster.tri_count) == 2 && quad_outline(d.cluster, outline, middle);
+    // What a surface shows is long, so one loop splats both.
+    [loop]
+    for (uint t = 0; t < (quad ? 1 : uint(d.cluster.tri_count)); t++)
+        splat_corners(d, quad ? outline : uint4(cluster_corners(d.cluster, t), 0), quad ? 4 : 3, t, middle);
 }

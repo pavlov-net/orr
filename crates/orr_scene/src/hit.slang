@@ -501,12 +501,8 @@ public void strand_geometry(inout SurfaceInput i, ProducerBatch b, uint segment,
     i.uv[1] = i.uv[0];
     i.geometric_normal = n;
     i.normal = n;
-    i.frame_normal = n;
-    i.tangent = float4(t, 1.0);
+    i.set_frame(n, float4(t, 1.0));
     i.strand = length(mul(pl.linear, out_obj)) * t;
-    i.coat_frame_normal = n;
-    i.coat_tangent = i.tangent;
-    i.frames = one_frame(n, i.tangent);
     i.object_position = object;
     i.object_normal = n_obj;
     i.object_to_render = pl.linear;
@@ -769,8 +765,7 @@ public void triangle_geometry(inout SurfaceInput i, Corners t, uint attributes, 
     i.geometric_normal = ng;
     i.normal = n;
     i.frames = f;
-    f.following(side.tangent_set, n, i.frame_normal, i.tangent);
-    f.following(side.coat_tangent_set, n, i.coat_frame_normal, i.coat_tangent);
+    i.follow(side);
     i.object_position = w.x * t.position[0] + w.y * t.position[1] + w.z * t.position[2];
     i.object_normal = n_obj;
     i.object_to_render = pl.linear;
@@ -795,8 +790,7 @@ public uint side_material(SceneRoot* s, uint material, SurfaceInput i)
 /// through whichever side it meets.
 public bool crosses_interior(SceneRoot* s, uint material)
 {
-    uint flags = s.materials[material].flags;
-    return (flags & (MATERIAL_DIELECTRIC | MATERIAL_THIN_WALLED)) == MATERIAL_DIELECTRIC;
+    return bounds_interior(s.materials + material);
 }
 
 /// The skinned copy `inst` names; false for copies not from `add_skinned`.
@@ -1526,12 +1520,8 @@ public void card_input(SceneRoot* s, InstanceGpu inst, CardSetGpu* set, uint car
     n = normalize((1.0 - w) * n - w * d);
     i.geometric_normal = n;
     i.normal = n;
-    i.frame_normal = n;
-    i.coat_frame_normal = n;
     float3 t = unit_direction(i.tangent.xyz - n * dot(i.tangent.xyz, n), along);
-    i.tangent = float4(t, i.tangent.w);
-    i.coat_tangent = i.tangent;
-    i.frames = one_frame(n, i.tangent);
+    i.set_frame(n, float4(t, i.tangent.w));
 }
 
 /// The surface input of `t` at `bary` on the side that `d` meets, or without `sided` of the
@@ -1540,9 +1530,7 @@ public void card_input(SceneRoot* s, InstanceGpu inst, CardSetGpu* set, uint car
 public SurfaceInput emitter_input(SceneRoot* s, TracedTriangle t, uint primitive, float2 bary, float3 d, bool sided = true)
 {
     HitInput h;
-    RayCone none = { 0.0, 0.0 };
-    HitContext context = hit_context(HIT_SECONDARY, 0, none, 0.0);
-    triangle_input(s, nullptr, d, t, primitive, bary, Corners(), false, false, sided, context, h);
+    triangle_input(s, nullptr, d, t, primitive, bary, Corners(), false, false, sided, unseen_context(), h);
     return h.input;
 }
 
@@ -2354,6 +2342,20 @@ public float point_opacity(SceneRoot* s, uint entry, uint v, float2 q)
     return saturate(material_opacity(particle_input(s, material, point_uv(q), producer_vertex_color(s.batches[entry], v))));
 }
 
+/// Tells `i` which point it is on, `p` as point `v` of point entry `entry` is in its space, placed by
+/// `pl`: what `ISurface.pick` may read of it, the same for the camera as for light sampling.
+public void point_input(inout SurfaceInput i, SceneRoot* s, uint entry, uint v, Point p, Placement pl)
+{
+    ProducerBatch b = s.batches[entry];
+    i.on_point = true;
+    i.point_center = p.center;
+    i.object_to_render = pl.linear;
+    i.vertex_user = b.vertex_user != nullptr ? uint3(b.vertex_user[v], 0, 0) : uint3(0);
+    i.cluster = NO_CLUSTER;
+    i.primitive = v;
+    i.user_tag = s.producers[entry].user_tag;
+}
+
 /// What such a point emits there in nits, unexposed (`shown_emission`), whichever way a ray meets it.
 public float3 point_emission<S : ISurfaces>(SceneRoot* s, uint entry, uint v, float2 q)
 {
@@ -2368,18 +2370,11 @@ public float3 point_emission<S : ISurfaces>(SceneRoot* s, uint entry, uint v, fl
         && producer_placement(s, s.producers[entry], false, s.origin_cell.xyz, float3(0.0), uint(s.origin_cell.w), pl))
     {
         i.instance = s.producer_base + entry;
-        i.cluster = NO_CLUSTER;
         i.element = NO_ELEMENT;
-        i.primitive = v;
-        i.user_tag = s.producers[entry].user_tag;
-        i.vertex_user = b.vertex_user != nullptr ? uint3(b.vertex_user[v], 0, 0) : uint3(0);
-        i.on_point = true;
-        i.point_center = p.center;
+        point_input(i, s, entry, v, p, pl);
         i.object_position = p.center;
-        i.object_to_render = pl.linear;
-        RayCone none = { 0.0, 0.0 };
         HitInput h = HitInput();
-        finish_input(s, nullptr, float3(0.0), material, pl, false, hit_context(HIT_SECONDARY, 0, none, 0.0), i, h);
+        finish_input(s, nullptr, float3(0.0), material, pl, false, unseen_context(), i, h);
         i = h.input;
     }
     return shown_emission<S>(i);
