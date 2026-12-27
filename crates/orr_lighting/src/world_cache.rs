@@ -259,6 +259,19 @@ impl WorldCache {
         };
         let cache = self.roots.write(slot, written);
         self.written[slot] = Some(written);
+        let groups = capacity.div_ceil(RESOLVE_GROUP);
+        let rows = |groups: u64| {
+            [
+                groups.min(RESOLVE_ROW) as u32,
+                groups.div_ceil(RESOLVE_ROW) as u32,
+                1,
+            ]
+        };
+        // The sweep takes the table in this many shares, one a frame.
+        let shares = trial("ORR_EXP_CACHE_SWEEP")
+            .map_or(1, u64::from)
+            .clamp(1, groups);
+        let share = groups.div_ceil(shares);
         let root = self.resolve_roots.write(
             slot,
             resolve::Root {
@@ -275,19 +288,17 @@ impl WorldCache {
                 snap: SNAP_TRIAL[0].load(Ordering::Relaxed) as f32 / 100.0,
                 snap_noise: SNAP_TRIAL[1].load(Ordering::Relaxed) as f32 / 100.0,
                 hint: if limits { kept } else { 0.0 },
+                sweep_first: (frame % shares * share) as u32,
+                _pad0: 0,
+                _pad1: 0,
+                _pad2: 0,
             },
         );
-        let groups = capacity.div_ceil(RESOLVE_GROUP);
-        let grid = [
-            groups.min(RESOLVE_ROW) as u32,
-            groups.div_ceil(RESOLVE_ROW) as u32,
-            1,
-        ];
         list.dispatch(&pipelines.begin, root, [1, 1, 1]);
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-        list.dispatch(&pipelines.resolve, root, grid);
+        list.dispatch(&pipelines.resolve, root, rows(groups));
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-        list.dispatch(&pipelines.sweep, root, grid);
+        list.dispatch(&pipelines.sweep, root, rows(share));
         list.dispatch(&pipelines.finish, root, [1, 1, 1]);
         if let Some(n) = &mut self.neural {
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
@@ -321,4 +332,11 @@ impl WorldCache {
             sparse_ends: s.sparse_ends,
         }
     }
+}
+
+/// A number to try, from the environment.
+pub(crate) fn trial(name: &str) -> Option<u32> {
+    std::env::var(name)
+        .ok()
+        .map(|v| v.parse().unwrap_or_else(|_| panic!("{name}")))
 }

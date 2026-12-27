@@ -25,6 +25,10 @@ struct Root
     float snap;                  // the change of a cell's light, as a share of it, that it takes over at once; 0 for none
     float snap_noise;            // and that change's square, in variances of its frames
     float hint;                  // samples of history a cell keeps for a while after a light changed; 0 for all
+    uint sweep_first;            // the first of the workgroups of cells this frame's sweep looks at
+    uint _pad0;
+    uint _pad1;
+    uint _pad2;
 }
 
 ORR_ROOT(Root);
@@ -198,12 +202,13 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
     count_add(c.counters + COUNT_EVICTED, evicted);
 }
 
-// One thread per slot, after the resolve.
+// One thread per slot of this frame's share of them, after the resolve. A tombstone kept some frames
+// longer only lengthens the lookups that pass it.
 [shader("compute")]
 [numthreads(RESOLVE_GROUP, 1, 1)]
 void sweep(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
 {
-    uint i = (group.y * RESOLVE_ROW + group.x) * RESOLVE_GROUP + lane;
+    uint i = (root.sweep_first + group.y * RESOLVE_ROW + group.x) * RESOLVE_GROUP + lane;
     WorldCacheGpu* c = root.cache;
     if (i < root.capacity && c.checks[i] == CACHE_TOMBSTONE && sweeps(c.checks, c.capacity_mask, i))
     {
