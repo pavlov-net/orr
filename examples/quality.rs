@@ -10,7 +10,7 @@
 //! and 512 reference frames. The scene is the showcase, or with `--town` the many-lights example's
 //! square, with its `--bulbs`. `LIST` names the ways to sample lights at the paths' first
 //! vertices, separated by commas, each measured in turn against one reference: `fresh-N` draws `N`
-//! candidates afresh and `reuse` reuses light samples (`ViewLighting::light_reuse`), with settings
+//! candidates afresh, or with `fresh-N-bM` also `M` at later vertices, and `reuse` reuses light samples (`ViewLighting::light_reuse`), with settings
 //! after dashes where they differ from the defaults: `mN` candidates, `nN` neighbors, `radN`
 //! pixels to them, `capN` confidence, `decN` percent decorrelation, `still` for none of last
 //! frame's reservoirs and `keep` to keep blocked samples. `--sparse-paths` measures the real-time
@@ -488,8 +488,12 @@ fn lighting(name: &str) -> ViewLighting {
         let candidates = parts.next().map_or(defaults.primary_di_candidates, |n| {
             n.parse().expect("fresh-N")
         });
+        let bounce = parts.next().map_or(defaults.bounce_di_candidates, |n| {
+            n.trim_start_matches('b').parse().expect("fresh-N-bN")
+        });
         return ViewLighting {
             primary_di_candidates: candidates,
+            bounce_di_candidates: bounce,
             ..defaults
         };
     }
