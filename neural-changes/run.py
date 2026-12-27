@@ -83,6 +83,8 @@ JOBS = {
     "town-gutter": ("many-lights", [], {}, "gutter:flame", HARD, 1024),
     "town-city": ("many-lights", [], {}, "city:city", HARD, 1024),
     "torch-flame": ("night-scenes", ["--view", "torch"], {}, "flame:flame", HARD, 1024),
+    # Candles that go out by the wall while the torch burns nearer.
+    "torch-lamps": ("night-scenes", ["--view", "torch"], {}, "flame:flame+switch:lamps", HARD, 1024),
     "torch-step": ("night-scenes", ["--view", "torch"], {"ORR_REC_LOW": "50"}, "step:flame", HARD, 1024),
     "town-switch": ("many-lights", [], {}, "switch:some", SHORT, 2048),
     "town-fade": ("many-lights", [], {}, "fade:lamps", SHORT, 2048),
