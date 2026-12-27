@@ -79,6 +79,9 @@ struct Settings {
     /// The share of the shadow rays the table knows that is traced, and its cells' size
     /// (NEURAL_SHADOWS).
     shadow_keep: f32,
+    /// How a walk's chance follows the share of those about it that find light (NEURAL_WALKS).
+    walk_gain: f32,
+    walk_least: f32,
     shadow_size: i32,
     /// Draws a diffuse ray is taken from by the network (NEURAL_GUIDE).
     guide: u32,
@@ -187,6 +190,8 @@ impl NeuralCache {
             guide: var("ORR_NRC_GUIDE", 4),
             most: var("ORR_NRC_MOST", 16384.0),
             shadow_keep: var("ORR_NRC_SHADOW_KEEP", 0.25),
+            walk_gain: var("ORR_NRC_WALK_GAIN", 2.0),
+            walk_least: var("ORR_NRC_WALK_LEAST", 1.0 / 16.0),
             shadow_size: var("ORR_NRC_SHADOW_SIZE", 2),
             report: var("ORR_NRC_REPORT", 0) != 0,
             until: var("ORR_NRC_UNTIL", u64::MAX),
@@ -278,6 +283,8 @@ impl NeuralCache {
                 starts: self.starts.gpu().cast(),
                 most: s.most,
                 shadow_keep: s.shadow_keep,
+                walk_gain: s.walk_gain,
+                walk_least: s.walk_least,
                 shadows: self.shadows.gpu().cast(),
                 shadow_size: s.shadow_size,
                 brightest: s.brightest,

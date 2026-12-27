@@ -814,16 +814,16 @@ public bool neural_walks(WorldCacheGpu* cache)
     return cache != nullptr && cache.neural != nullptr && (cache.neural.mode & NEURAL_WALKS) != 0;
 }
 
-// How often a job of `cell` looks for light through solid glass, at least `least`: 1 where too few
-// have. The light such a search brings varies least for its rays where the chance goes with the root
-// of how often one finds any.
-public float walk_chance(WorldCacheGpu* cache, uint2 cell, float least)
+// How often a job of `cell` looks for light through solid glass: 1 where too few have. The light
+// such a search brings varies least for its rays where the chance goes with the root of how often
+// one finds any.
+public float walk_chance(WorldCacheGpu* cache, uint2 cell)
 {
     uint word = cache.neural.shadows[cell.x];
     uint searches = (word >> 10) & 0x3ff;
     if ((word & SHADOW_KEY) != cell.y || searches < SHADOW_NEED)
         return 1.0;
-    return clamp(2.0 * sqrt(float(word & 0x3ff) / float(searches)), least, 1.0);
+    return clamp(cache.neural.walk_gain * sqrt(float(word & 0x3ff) / float(searches)), cache.neural.walk_least, 1.0);
 }
 
 // Counts a ray that found `lit`. Another place's word gives way as it halves to nothing. A count that
