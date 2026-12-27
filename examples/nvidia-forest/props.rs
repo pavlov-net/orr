@@ -10,8 +10,8 @@ use orr::pack::Archive;
 use orr::scene::MountId;
 use orr::{Renderer, SceneWriter};
 use orr_cook::{
-    AssetSpec, FoliageSettings, FoliageSize, GltfNormals, GltfSettings, LodMode, MaterialPatch,
-    MeshSettings, Source, TextureOverride, TextureRules,
+    AssetSpec, FoliageSettings, FoliageSize, GltfNormals, GltfSettings, InputChannels, LodMode,
+    MaterialPatch, MeshSettings, Source, TextureOverride, TextureRules,
 };
 use orr_examples::rec2020;
 
@@ -54,6 +54,8 @@ const NO_NORMALS: [&str; 9] = [
     "dead_tree_trunk_02",
     "dry_branches_medium_01",
 ];
+/// Folders whose files wind their triangles against their normals.
+const WOUND_BACK: [&str; 2] = ["Bramble_A", "Nettles_A"];
 /// Degrees between two faces that their normals smooth over.
 const CREASE: f32 = 60.0;
 /// What light through a leaf leaves it as, linear Rec.709: a leaf's green, which glTF has no
@@ -62,6 +64,11 @@ const LEAF_THROUGH: [f32; 3] = [0.10, 0.17, 0.03];
 /// How much of what a leaf scatters passes through it, as the plants' maps say of leaf blades.
 const LEAF_WEIGHT: f32 = 0.4;
 const TEXTURE_SIZE: u32 = 2048;
+/// The map of the boulders on cliffs, whose roughness is of polished stone as the bedrock's is.
+/// They take its occlusion, which is near 1 all over, for their roughness.
+const POLISHED: &str = "cliff_rock_ORM";
+/// Raised whenever the same files are to cook to other props.
+pub(crate) const RECIPE: u64 = 1;
 /// Props per square meter of a kind that the cook plans a foliage model's far forms by.
 const FOLIAGE_DENSITY: f32 = 0.1;
 
@@ -92,11 +99,12 @@ pub(crate) fn assets(config: &Config) -> Vec<AssetSpec> {
         let folder = path.parent().and_then(Path::file_name);
         let among = |names: &[&str]| folder.is_some_and(|f| names.iter().any(|n| f == *n));
         let green_up = among(&GREEN_UP);
-        // Nettles and brambles wind against their normals.
         let normals = if among(&NO_NORMALS) {
             GltfNormals::Smooth(CREASE)
-        } else {
+        } else if among(&WOUND_BACK) {
             GltfNormals::Facing
+        } else {
+            GltfNormals::Stated
         };
         let mesh = if foliage {
             MeshSettings {
@@ -138,13 +146,25 @@ pub(crate) fn assets(config: &Config) -> Vec<AssetSpec> {
                     mesh,
                     textures: TextureRules {
                         max_size: Some(TEXTURE_SIZE),
-                        overrides: vec![(
-                            String::new(),
-                            TextureOverride {
-                                green_down: Some(!green_up),
-                                ..TextureOverride::default()
-                            },
-                        )],
+                        overrides: vec![
+                            (
+                                String::new(),
+                                TextureOverride {
+                                    green_down: Some(!green_up),
+                                    ..TextureOverride::default()
+                                },
+                            ),
+                            (
+                                POLISHED.into(),
+                                TextureOverride {
+                                    channels: InputChannels {
+                                        roughness: Some(0),
+                                        ..InputChannels::default()
+                                    },
+                                    ..TextureOverride::default()
+                                },
+                            ),
+                        ],
                         ..TextureRules::default()
                     },
                     material_overrides: vec![(String::new(), patch)],

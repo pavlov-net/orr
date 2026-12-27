@@ -163,9 +163,11 @@ pub(crate) fn ensure(config: &Config, path: &Path) -> (Pack, Ground, Cover) {
     let models = config.scatter.iter().flat_map(|(_, s)| s);
     let files = beside(models.map(|s| &s.path));
     let manifest = config.scatter_dir.join("scatter_manifest.json");
-    cook(&props, stamp(files.chain([manifest]), 0), || {
-        props::assets(config)
-    });
+    cook(
+        &props,
+        stamp(files.chain([manifest]), props::RECIPE),
+        || props::assets(config),
+    );
     let pack = Pack {
         soils,
         species,
