@@ -20,7 +20,7 @@ struct Root
     float max_temporal_samples;
     uint clear;                  // 1: empty every cell and start the light estimate over
     uint frame;                  // low bits of the frame index, which the rounding draws by
-    uint _pad1;
+    float step;                  // what every cell is multiplied by, to try the lights changing
 }
 
 ORR_ROOT(Root);
@@ -45,7 +45,7 @@ void begin()
     n[COUNT_OCCUPIED] = 0;
     n[COUNT_EVICTED] = 0;
     n[COUNT_LIGHT_ESTIMATE] = asuint(light);
-    n[COUNT_RESCALE] = asuint(min(change, 1.0));
+    n[COUNT_RESCALE] = asuint(min(change, 1.0) * root.step);
     // A rise takes back the fall it undoes, so a flicker adds up to none.
     n[COUNT_FALL] = asuint(max(1.0 - change * (1.0 - CACHE_FALL_KEEP * asfloat(n[COUNT_FALL])), 0.0));
 }

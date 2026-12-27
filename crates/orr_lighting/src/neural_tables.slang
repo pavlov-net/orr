@@ -194,5 +194,7 @@ public struct NeuralCacheGpu
     float drift;
     float drift_frames;          // until a bounce counts half among those of late
     uint frame;
-    float step;                  // what the light of a bounce is multiplied by, to try the lights changing
+    uint hides;                  // whether one in 16 of the paths it answers for goes on to train on
+    float step;                  // what `change` multiplies the table's light by
+    uint _pad0;
 }

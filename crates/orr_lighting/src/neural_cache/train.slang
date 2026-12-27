@@ -355,6 +355,25 @@ void next_step()
         s.loss = 0.0;
 }
 
+// Multiplies what the table holds by `NeuralCacheGpu.step`.
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void change(uint3 id: SV_DispatchThreadID)
+{
+    NeuralCacheGpu* c = root.cache;
+    bool packed = (c.mode & NEURAL_TABLE_PACKED) != 0;
+    for (uint b = id.x; b < TABLE_ALL_CELLS; b += root.entries)
+    {
+        uint4* cell = (uint4*)c.table + b;
+        if (packed)
+            (*cell).y = asuint(asfloat((*cell).y) * c.step);
+        else
+            c.table[b].xyz *= c.step;
+    }
+    for (uint r = id.x; r < TABLE_REGIONS; r += root.entries)
+        c.regions[r].late *= float4(c.step, c.step, c.step * c.step, 1.0);
+}
+
 // The most that a region multiplies the table's light by. What has risen further adds the same light
 // everywhere instead, as a place that was dark says little of its new light.
 static const float REGION_RISE = 4.0;

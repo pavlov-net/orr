@@ -632,9 +632,9 @@ bool packed_add(NeuralCacheGpu* c, uint2 pixel, float3 gathered)
     if (past.w == 0)
         return false;
     store_coherent(start, uint4(0));
-    bool hidden = (past.x & ~PACKED_HASH) != 0;
-    float3 light = max(gathered, 0.0) / packed_scale(past.w) * c.step;
-    if (!all(isfinite(light)))
+    bool hidden = (past.w & PACKED_HIDDEN) != 0;
+    float3 light = max(gathered, 0.0) / packed_scale(past.w);
+    if ((past.w & PACKED_TEACHES) == 0 || !all(isfinite(light)))
         return hidden;
     uint level = packed_level(c, past);
     bool fades = false;
@@ -688,8 +688,8 @@ bool table_add(NeuralCacheGpu* c, uint2 pixel, float3 gathered)
         return;
     store_coherent(at + 1, uint4(0));
     uint4 cells = load_coherent(at);
-    float3 light = max(gathered, 0.0) / float3(unpack_half2x16(past.x), unpack_half2x16(past.y).x) * c.step;
-    if (!all(isfinite(light)))
+    float3 light = max(gathered, 0.0) / float3(unpack_half2x16(past.x), unpack_half2x16(past.y).x);
+    if (!all(isfinite(light)) || (past.w & NEURAL_SILENT) != 0)
         return (past.w & NEURAL_HIDDEN) != 0;
     if ((c.mode & NEURAL_TABLE_SPREAD) != 0)
     {

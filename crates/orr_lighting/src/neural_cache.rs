@@ -24,8 +24,8 @@ use crate::{Error, KernelSet, pipeline};
 /// how many times they changed.
 static ASKED: Mutex<(BTreeMap<String, String>, u64)> = Mutex::new((BTreeMap::new(), 0));
 
-/// Percent that the light the bounce table learns is multiplied by: what it holds when this returns to
-/// 100 is as if the lights had just changed.
+/// Percent that the light the world cache and the bounce table hold is multiplied by at the next frame,
+/// once: as if the lights had just changed by its inverse.
 pub static STEP_TRIAL: AtomicU32 = AtomicU32::new(100);
 
 /// Makes the next frame's cache anew by `asked`, whose key `mode` is `ORR_NRC`.
@@ -111,6 +111,7 @@ pub(crate) struct NeuralCache {
 pub(crate) struct TrainPipelines {
     reset: ComputePipeline,
     regions: ComputePipeline,
+    change: ComputePipeline,
     measure: ComputePipeline,
     begin: ComputePipeline,
     gradients: ComputePipeline,
@@ -125,6 +126,7 @@ impl TrainPipelines {
         Ok(Self {
             reset: kernel("reset")?,
             regions: kernel("regions")?,
+            change: kernel("change")?,
             measure: kernel("measure")?,
             begin: kernel("begin")?,
             gradients: kernel("gradients")?,
@@ -230,7 +232,13 @@ impl NeuralCache {
     }
 
     /// Writes slot `slot`'s roots.
-    pub(crate) fn write(&mut self, slot: usize, frame: u64, clear: bool) -> GpuPtr<NeuralCacheGpu> {
+    pub(crate) fn write(
+        &mut self,
+        slot: usize,
+        frame: u64,
+        clear: bool,
+        step: f32,
+    ) -> GpuPtr<NeuralCacheGpu> {
         let s = &self.settings;
         if s.report && frame % 32 == 0 {
             let r = &self.readback.as_slice().unwrap()[slot * STATS..][..STATS];
@@ -281,7 +289,9 @@ impl NeuralCache {
                 drift: s.drift,
                 drift_frames: s.drift_frames,
                 frame: frame as u32,
-                step: STEP_TRIAL.load(Ordering::Relaxed) as f32 / 100.0,
+                hides: s.hides,
+                step,
+                _pad0: 0,
             },
         );
         let state = self.learner.state();
@@ -324,6 +334,7 @@ impl NeuralCache {
         p: &TrainPipelines,
         slot: usize,
         clear: bool,
+        step: bool,
     ) {
         let s = &self.settings;
         let root = |step: u32| self.train_roots.at(slot * MAX_STEPS + step as usize);
@@ -335,6 +346,10 @@ impl NeuralCache {
             list.dispatch(&p.reset, root(0), [(1 << s.entries_log2) / 256, 1, 1]);
             list.dispatch(&p.forget, root(0), [capacity.div_ceil(64), 1, 1]);
             return;
+        }
+        if step {
+            list.dispatch(&p.change, root(0), [(1 << s.entries_log2) / 256, 1, 1]);
+            next(list);
         }
         if s.mode & NEURAL_TABLE_PACKED != 0 {
             list.dispatch(&p.regions, root(0), [TABLE_REGIONS / 64, 1, 1]);
