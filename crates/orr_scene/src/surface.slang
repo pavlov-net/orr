@@ -1101,25 +1101,11 @@ struct DecalFeedback : IDecalVisit
     }
 }
 
-// The decals over hit `i`, each handed to `v`: those of the bin of world space holding it and
-// the scene's global ones, merged in (order, id) order by their ranks. Texture footprints are
-// a camera ray's pixel, else the hit's ray cone, carried onto the triangle's plane, with the
-// view's mip bias at hits the camera sees.
-void surface_decals_each<V : IDecalVisit>(SurfaceInput i, inout V v)
+/// What one pixel of the view covers around hit `i`, as steps `px` and `py` in m along the plane of
+/// its triangle: a camera ray's pixel, else two directions across the ray the width of its cone
+/// apart, with the view's mip bias at hits the camera sees.
+public void hit_footprint(SurfaceInput i, out float3 px, out float3 py)
 {
-    SceneRoot* s = i.scene;
-    uint globals = s.decal_globals;
-    if (!may2(MAY2_DECALS) || (globals == 0 && s.decal_bin_slots == 0))
-        return;
-    uint cell_log2 = uint(s.origin_cell.w);
-    int3 bin = (i.cell << (cell_log2 - s.decal_bin_log2)) + int3(floor(i.offset * exp2(-float(s.decal_bin_log2))));
-    uint run = decal_bin_run(s.decal_bins, s.decal_bin_slots, bin);
-    uint count = run != DECAL_BIN_EMPTY ? s.decal_refs[run] : 0;
-    if (globals == 0 && count == 0)
-        return;
-
-    // The footprint: a camera ray's pixel, else two directions across the ray the cone's width
-    // apart, carried along the ray onto the triangle's plane.
     float3 d = i.view_direction;
     float3 ng = i.geometric_normal;
     float3 x, y;
@@ -1134,10 +1120,31 @@ void surface_decals_each<V : IDecalVisit>(SurfaceInput i, inout V v)
         x *= width;
         y *= width;
     }
+    // Carried along the ray onto the triangle's plane.
     float dn = dot(d, ng);
     dn = abs(dn) < 1e-6 ? (dn < 0.0 ? -1e-6 : 1e-6) : dn;
-    float3 px = x - d * (dot(x, ng) / dn);
-    float3 py = y - d * (dot(y, ng) / dn);
+    px = x - d * (dot(x, ng) / dn);
+    py = y - d * (dot(y, ng) / dn);
+}
+
+// The decals over hit `i`, each handed to `v` with the hit's footprint (`hit_footprint`): those of
+// the bin of world space holding it and the scene's global ones, merged in (order, id) order by
+// their ranks.
+void surface_decals_each<V : IDecalVisit>(SurfaceInput i, inout V v)
+{
+    SceneRoot* s = i.scene;
+    uint globals = s.decal_globals;
+    if (!may2(MAY2_DECALS) || (globals == 0 && s.decal_bin_slots == 0))
+        return;
+    uint cell_log2 = uint(s.origin_cell.w);
+    int3 bin = (i.cell << (cell_log2 - s.decal_bin_log2)) + int3(floor(i.offset * exp2(-float(s.decal_bin_log2))));
+    uint run = decal_bin_run(s.decal_bins, s.decal_bin_slots, bin);
+    uint count = run != DECAL_BIN_EMPTY ? s.decal_refs[run] : 0;
+    if (globals == 0 && count == 0)
+        return;
+
+    float3 px, py;
+    hit_footprint(i, px, py);
 
     uint a = 0;
     uint b = 0;

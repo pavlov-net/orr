@@ -101,6 +101,7 @@ orr_test(
             "sky",
             "sponza",
             "streaming-stress",
+            "terrain",
             "tree-viewer",
             "viewer",
             "zorah",

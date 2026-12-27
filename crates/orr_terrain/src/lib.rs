@@ -1,8 +1,10 @@
-//! Terrain on orr: what grows on the ground.
+//! Terrain on orr: the ground and what grows on it.
 //!
-//! [`grass`] draws and traces fields of blades derived each frame, with nothing stored per blade.
+//! [`ground`] shows an application's land under its own materials, and [`grass`] draws and traces
+//! fields of blades derived each frame, with nothing stored per blade. Each works without the other.
 
 pub mod grass;
+pub mod ground;
 mod space;
 
 /// Generated kernel modules and the Rust types of the crate's Slang structs.

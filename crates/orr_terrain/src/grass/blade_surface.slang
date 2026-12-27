@@ -28,9 +28,11 @@ public struct BladeGeometry : IDrawn
         uint index = item_slice(item) * SLICE + first + i.primitive / per;
         uint tile = item_tile(item);
         Blade b = field_blade(f, tile, index);
+        // As `blade_drawn` has it: from before what it is rooted on raises it.
+        float away = distance(field_eye(f), b.root);
         blade_cover(f, b);
         blade_grow(f, tile, b);
-        float widen = blade_lod(f, item, b, distance(field_eye(f), b.root));
+        float widen = blade_lod(f, item, b, away);
         BladeShape s = blade_shape(b.yaw);
         float3 sway = blade_sway(f, b, s, f.wind);
         float3 before = blade_sway(f, b, s, f.wind_before);
