@@ -135,6 +135,15 @@ public struct NeuralSample
     uint _pad1;
 }
 
+// Cells of the table that corrects the network's answers by place, and doublings of its two voxel
+// sizes from the finest of the features.
+[Host] public static const uint FIX_CELLS = 1 << 20;
+public static const int FIX_FINE = 1;
+public static const int FIX_COARSE = 4;
+
+[Host] public static const uint NEURAL_SPREADS = 16;
+public static const int NEURAL_SPREAD_LEAST = -5;
+
 public struct NeuralState
 {
     uint offered;                // vertices of this frame's update paths
@@ -154,6 +163,10 @@ public struct NeuralState
     uint2 shares;
     uint2 shared;
     float2 gains;
+    // By how many doublings samples lie over the answer there, from NEURAL_SPREAD_LEAST: how many, and
+    // their summed light over the answer.
+    uint spread[NEURAL_SPREADS];
+    float spread_light[NEURAL_SPREADS];
 }
 
 // A block of wide voxels of NEURAL_TABLE_PACKED, whose bounces of late tell where the lights changed.

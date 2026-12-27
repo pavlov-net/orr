@@ -158,6 +158,11 @@ void begin()
     root.readback[1] = float(s.count);
     root.readback[2] = s.scale;
     root.readback[3] = s.loss / max(float(s.batch), 1.0);
+    for (uint i = 0; i < NEURAL_SPREADS; i++)
+    {
+        root.readback[4 + i] = float(s.spread[i]);
+        root.readback[4 + NEURAL_SPREADS + i] = s.spread_light[i];
+    }
     s.offered = 0;
     s.taken = 0;
     s.log_sum = 0.0;
@@ -211,6 +216,13 @@ void correct(uint3 id: SV_DispatchThreadID)
     float3 light = sample_light(sample);
     float3 answer = neural_answer(c, sample_query(sample), false);
     float apart = luminance_rec2020(light - answer);
+    if (c.state.step >= 256)
+    {
+        float over = luminance_rec2020(light) / max(luminance_rec2020(answer), 1e-3);
+        uint k = over > 0.0 ? uint(clamp(int(floor(log2(over))) - NEURAL_SPREAD_LEAST + 1, 1, int(NEURAL_SPREADS) - 1)) : 0;
+        InterlockedAdd(c.state.spread[k], 1u);
+        atomic_add_field_f32(c.state.spread_light[k], over);
+    }
     float3 fix = float3(1.0);
     for (int l = 1; l >= 0; l--)
     {

@@ -14,7 +14,7 @@ use crate::scene::{FRAME_SLOTS, Ring, Roots, device_local};
 use crate::shaders::neural_cache::train;
 use crate::shaders::neural_tables::{
     FIX_CELLS, NEURAL_BOUNCE_COLUMNS, NEURAL_BOUNCE_ROWS, NEURAL_GLOSS, NEURAL_INPUTS,
-    NEURAL_LAYERS, NEURAL_OUTPUTS, NEURAL_TABLE_PACKED, NEURAL_WIDTH, SHADOW_CELLS,
+    NEURAL_LAYERS, NEURAL_OUTPUTS, NEURAL_SPREADS, NEURAL_TABLE_PACKED, NEURAL_WIDTH, SHADOW_CELLS,
     TABLE_ALL_CELLS, TABLE_COLUMNS, TABLE_REGIONS, TABLE_ROWS,
 };
 use crate::shaders::types::{NeuralCacheGpu, NeuralSample, NeuralState, TableRegion};
@@ -47,7 +47,7 @@ pub(crate) fn asks() -> u64 {
 
 /// Steps a frame at most.
 const MAX_STEPS: usize = 16;
-const STATS: usize = 4;
+const STATS: usize = 4 + 2 * NEURAL_SPREADS as usize;
 
 struct Settings {
     mode: u32,
@@ -106,6 +106,9 @@ struct Settings {
     seen: f32,
     /// Draws a diffuse ray is taken from by the network (NEURAL_GUIDE).
     guide: u32,
+    /// Frames after which it starts over once: what it learned before that rests on a world cache that
+    /// held little light yet.
+    restart: u64,
     /// Train on frames of this index and below alone.
     until: u64,
 }
@@ -131,6 +134,9 @@ pub(crate) struct NeuralCache {
     roots: Ring<NeuralCacheGpu>,
     train_roots: Roots<train::Root, { FRAME_SLOTS * MAX_STEPS }>,
     trains: bool,
+    /// Its first frame.
+    since: u64,
+    restarts: bool,
 }
 
 pub(crate) struct TrainPipelines {
@@ -228,6 +234,7 @@ impl NeuralCache {
             go: var("ORR_NRC_GO", 50.0),
             seen: var("ORR_NRC_SEEN", 50.0),
             report: var("ORR_NRC_REPORT", 0) != 0,
+            restart: var("ORR_NRC_RESTART", 0),
             until: var("ORR_NRC_UNTIL", u64::MAX),
         };
         assert!((1..=MAX_STEPS as u32).contains(&settings.steps));
@@ -273,6 +280,8 @@ impl NeuralCache {
             train_roots: Roots::new(device, "neural cache train roots")?,
             settings,
             trains: true,
+            since: 0,
+            restarts: false,
         }))
     }
 
@@ -286,7 +295,11 @@ impl NeuralCache {
         // The lights changed a moment ago: hold less.
         hinted: bool,
     ) -> GpuPtr<NeuralCacheGpu> {
+        if clear {
+            self.since = frame;
+        }
         let s = &self.settings;
+        self.restarts = s.restart > 0 && frame == self.since + s.restart;
         if s.report && frame % 32 == 0 {
             let r = &self.readback.as_slice().unwrap()[slot * STATS..][..STATS];
             log::info!(
@@ -296,6 +309,7 @@ impl NeuralCache {
                 r[2],
                 r[3]
             );
+            log::info!("neural cache spread {:?}", &r[4..]);
         }
         let entries = 1u32 << s.entries_log2;
         let cache = self.roots.write(
@@ -399,7 +413,7 @@ impl NeuralCache {
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
         };
         let capacity = s.steps * s.batch * 5 / 4;
-        if clear {
+        if clear || self.restarts {
             list.dispatch(&p.reset, root(0), [(1 << s.entries_log2) / 256, 1, 1]);
             list.dispatch(&p.forget, root(0), [capacity.div_ceil(64), 1, 1]);
             return;
