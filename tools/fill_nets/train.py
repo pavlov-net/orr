@@ -77,7 +77,8 @@ class Pool:
 
     def fill(self):
         at = 0
-        while not self.stop.is_set():
+        # Slow enough to leave the steps the disk's and the interpreter's time.
+        while not self.stop.wait(0.25):
             self.held[at] = self.next()
             at = (at + 1) % len(self.held)
 
