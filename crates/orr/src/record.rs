@@ -18,7 +18,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use orr_lighting::{CAUSTIC_TRIAL, ReferenceSettings, ViewLighting, neural_cache};
 use orr_math::{Quat, Vec3};
-use orr_output::{Reconstruction, Screenshot, ScreenshotRequest, ViewOutput};
+use orr_output::{
+    Reconstruction, Screenshot, ScreenshotRequest, UpscaleMode, UpscaleQuality, ViewOutput,
+};
 use orr_scene::{FrameStats, ViewHistoryId};
 
 use crate::LitView;
@@ -649,6 +651,10 @@ pub(crate) fn begin(
     r.times()
 }
 
+fn upscale(mode: UpscaleMode) -> Reconstruction {
+    Reconstruction::Upscale(UpscaleQuality::Fixed(mode))
+}
+
 /// The view, lighting and output a render of `view` takes instead.
 pub(crate) fn settings<'a>(
     view: &LitView<'a>,
@@ -676,6 +682,9 @@ pub(crate) fn settings<'a>(
             Some("0") | None => output.reconstruction = Reconstruction::Off,
             Some("dlaa") => output.reconstruction = Reconstruction::Dlaa,
             Some("1") => output.reconstruction = Reconstruction::default(),
+            Some("balanced") => output.reconstruction = upscale(UpscaleMode::Balanced),
+            Some("performance") => output.reconstruction = upscale(UpscaleMode::Performance),
+            Some("ultra") => output.reconstruction = upscale(UpscaleMode::UltraPerformance),
             Some(v) => panic!("rr={v}"),
         }
     }
