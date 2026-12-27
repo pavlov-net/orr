@@ -1586,14 +1586,17 @@ fn time(frame: u32) -> FrameTime {
 
 /// A frame of no scene.
 fn empty_frame(scenes: &mut Scenes) {
-    let f = scenes
-        .begin_frame(&FrameDesc {
-            time: time(0),
-            scenes: &[],
-            low_latency: None,
-        })
-        .unwrap();
-    f.end(&[]).unwrap();
+    try_empty_frame(scenes).unwrap();
+}
+
+/// [`empty_frame`], which may find no memory.
+fn try_empty_frame(scenes: &mut Scenes) -> orr_scene::Result<()> {
+    let f = scenes.begin_frame(&FrameDesc {
+        time: time(0),
+        scenes: &[],
+        low_latency: None,
+    })?;
+    f.end(&[]).map(drop)
 }
 
 /// The mount of `bytes` in `scenes`, landed.

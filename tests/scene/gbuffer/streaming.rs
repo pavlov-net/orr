@@ -201,7 +201,7 @@ impl Streaming {
         };
         match shortage() {
             Some(layer) if short => {
-                let (done, ran_out) = with_takes(layer, takes, true, frame);
+                let (done, ran_out) = with_takes(layer, takes, true, false, frame);
                 assert!(done.is_ok() || ran_out, "{done:?}");
             }
             _ => frame().unwrap(),
@@ -209,7 +209,7 @@ impl Streaming {
     }
 
     /// Frames of the first view alone until what it shows has held for `STILL` frames in which
-    /// nothing loads, and what its camera rays hit.
+    /// nothing loads and the budgets are whole again, and what its camera rays hit.
     fn settle(&mut self) -> (Settled, Vec<u8>) {
         const STILL: u32 = 12;
         for other in &mut self.others {
@@ -232,7 +232,8 @@ impl Streaming {
             let r = *self.w.scenes.residency();
             let now = Settled::of(&self.w);
             let idle = r.loads + r.waiting + r.pending_cuts + r.evictions == 0
-                && r.classes.iter().all(|c| c.loading_bytes == 0);
+                && (r.classes.iter()).all(|c| c.loading_bytes == 0 && c.budget == c.configured)
+                && now.memory_scale == 1.0;
             still = if idle && now == last { still + 1 } else { 0 };
             last = now;
             assert!(

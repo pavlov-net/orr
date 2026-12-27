@@ -358,12 +358,22 @@ software_gpu_test(
                 # Past the limits where a device has no swept spheres to trace strands with.
                 "--skip=geometry/strands",
             ],
-            "glass": ["glass/"],
+            "glass": [
+                "glass/",
+                # The driver blurs minified textures at traced hits.
+                "--skip=glass/window_texture",
+            ],
             "lights": [
                 "lights/",
                 "transport/",
             ],
-            "materials": ["materials/"],
+            "materials": [
+                "materials/",
+                # As geometry/strands.
+                "--skip=materials/hair",
+                # As glass/window_texture.
+                "--skip=materials/normal_maps",
+            ],
         }.items()
     ]
 ]

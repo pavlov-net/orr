@@ -29,20 +29,23 @@ pub(super) fn shortage() -> Option<&'static Library> {
 }
 
 /// What `work` gives with memory for `takes` allocations of this thread, or of the process if
-/// `everywhere`, and those after the next, which fails; whether one did.
+/// `everywhere`, and those after the next, which fails; whether one did. Beginning a list and a
+/// submit allocate too if `commands`.
 pub(super) fn with_takes<R>(
     layer: &Library,
     takes: u32,
     everywhere: bool,
+    commands: bool,
     work: impl FnOnce() -> R,
 ) -> (R, bool) {
     // SAFETY: the types tests/memory_layer gives them.
     let (begin, end) = unsafe {
-        let begin: Symbol<'_, extern "C" fn(u32, bool)> = layer.get("shortage_begin").unwrap();
+        let begin: Symbol<'_, extern "C" fn(u32, bool, bool)> =
+            layer.get("shortage_begin").unwrap();
         let end: Symbol<'_, extern "C" fn() -> bool> = layer.get("shortage_end").unwrap();
         (begin, end)
     };
-    begin(takes, everywhere);
+    begin(takes, everywhere, commands);
     let out = work();
     (out, end())
 }
@@ -59,7 +62,7 @@ pub(super) fn with_shortages<R, E: std::fmt::Display>(
         if matches!(short, Shortages::First(n) if takes == n) {
             return None;
         }
-        match with_takes(layer, takes, false, &mut work) {
+        match with_takes(layer, takes, false, false, &mut work) {
             (Ok(out), _) => return Some(out),
             (Err(e), true) => {
                 let why = e.to_string();
@@ -79,6 +82,7 @@ struct Taken {
     /// The image slot after the last of a few that are free: later, the more are taken.
     image_slot: u32,
     threads: usize,
+    command_pools: u32,
 }
 
 fn taken() -> Taken {
@@ -91,6 +95,14 @@ fn taken() -> Taken {
     }
     d.collect_garbage();
     let report = d.memory_report();
+    let command_pools = shortage().map_or(0, |layer| {
+        // SAFETY: the type tests/memory_layer gives it.
+        unsafe {
+            layer
+                .get::<extern "C" fn() -> u32>("command_pools")
+                .unwrap()()
+        }
+    });
     Taken {
         memory: [
             MemoryKind::DeviceLocal,
@@ -100,6 +112,7 @@ fn taken() -> Taken {
         .map(|k| report.kind(k).bytes),
         image_slot: free.into_iter().max().unwrap_or(0) + 1,
         threads: std::fs::read_dir("/proc/self/task").unwrap().count(),
+        command_pools,
     }
 }
 
@@ -133,11 +146,18 @@ fn a_mount_that_runs_out_of_memory_ends_and_leaves_nothing() {
     let mut scenes = Scenes::new(device(), &renderer_desc()).unwrap();
     let _workers = Workers::start(&scenes, 2);
     let mut mount = |takes| {
-        let (state, short) = with_takes(layer, takes, true, || {
+        let (state, short) = with_takes(layer, takes, true, true, || {
             let mount = scenes.mount(PackSource::Memory(Arc::clone(pack())));
             let start = Instant::now();
+            // A frame without the memory to submit it leaves its work to the next.
+            let frame = |scenes: &mut Scenes| {
+                if let Err(e) = try_empty_frame(scenes) {
+                    let why = e.to_string();
+                    assert!(why.contains("out of device memory"), "{why}");
+                }
+            };
             while mount_pending(&scenes, mount) {
-                empty_frame(&mut scenes);
+                frame(&mut scenes);
                 std::thread::sleep(Duration::from_millis(1));
                 assert!(
                     start.elapsed() < Duration::from_secs(20),
@@ -145,7 +165,7 @@ fn a_mount_that_runs_out_of_memory_ends_and_leaves_nothing() {
                 );
             }
             if matches!(scenes.mount_state(mount), LoadState::Ready) {
-                load_meshes(&mut scenes, mount, empty_frame);
+                load_meshes(&mut scenes, mount, frame);
             }
             let failed = matches!(scenes.mount_state(mount), LoadState::Failed(_));
             scenes.unmount(mount);
@@ -167,7 +187,8 @@ fn a_mount_that_runs_out_of_memory_ends_and_leaves_nothing() {
         // The pools give back what they keep to spare when memory runs out.
         let more = (after.memory.iter().zip(&before.memory)).any(|(a, b)| a > b)
             || after.image_slot > before.image_slot
-            || after.threads > before.threads;
+            || after.threads > before.threads
+            || after.command_pools > before.command_pools;
         assert!(!more, "takes {takes}: {after:?}, {before:?} before");
         if !short {
             break;

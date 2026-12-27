@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_void};
 use std::mem::transmute;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use lye::vk;
 use lye::vk::Handle;
@@ -26,14 +26,24 @@ thread_local! {
     /// The command buffers this thread has open. orr_gpu's stand-ins for cluster structures
     /// allocate as they record, which can't fail there.
     static OPEN: Cell<i32> = const { Cell::new(0) };
+    /// Whether the next command buffer this thread begins is the first of its pool. The stand-ins
+    /// begin more, which can't fail either.
+    static FIRST: Cell<bool> = const { Cell::new(false) };
 }
 static ALL_COUNTED: AtomicBool = AtomicBool::new(false);
+/// Whether beginning a command buffer and a submit count as allocations too, which the driver
+/// may find no memory for.
+static COMMANDS_COUNTED: AtomicBool = AtomicBool::new(false);
+/// The command pools there are.
+static POOLS: AtomicU32 = AtomicU32::new(0);
 
 /// Gives this thread, or the threads that aren't recording commands if `everywhere`, memory for
-/// `takes` more allocations: the one after fails, and those after it succeed.
+/// `takes` more allocations: the one after fails, and those after it succeed. Beginning a command
+/// buffer and a submit take memory too if `commands`.
 #[unsafe(no_mangle)]
-pub extern "C" fn shortage_begin(takes: u32, everywhere: bool) {
+pub extern "C" fn shortage_begin(takes: u32, everywhere: bool, commands: bool) {
     *LEFT.lock().unwrap() = Some(takes);
+    COMMANDS_COUNTED.store(commands, Ordering::Relaxed);
     COUNTED.set(true);
     ALL_COUNTED.store(everywhere, Ordering::Relaxed);
 }
@@ -44,6 +54,16 @@ pub extern "C" fn shortage_end() -> bool {
     COUNTED.set(false);
     ALL_COUNTED.store(false, Ordering::Relaxed);
     LEFT.lock().unwrap().take().is_none()
+}
+
+/// The command pools there are.
+#[unsafe(no_mangle)]
+pub extern "C" fn command_pools() -> u32 {
+    POOLS.load(Ordering::Relaxed)
+}
+
+fn no_memory_for_commands() -> bool {
+    COMMANDS_COUNTED.load(Ordering::Relaxed) && runs_out()
 }
 
 fn runs_out() -> bool {
@@ -242,6 +262,9 @@ unsafe extern "system" fn begin_commands(
     commands: vk::CommandBuffer,
     info: *const vk::CommandBufferBeginInfo<'_>,
 ) -> vk::Result {
+    if FIRST.replace(false) && no_memory_for_commands() {
+        return vk::Result::ERROR_OUT_OF_DEVICE_MEMORY;
+    }
     OPEN.set(OPEN.get() + 1);
     // SAFETY: the caller's arguments, handed on. A command buffer has its device's table.
     unsafe {
@@ -259,6 +282,73 @@ unsafe extern "system" fn end_commands(commands: vk::CommandBuffer) -> vk::Resul
         let device = next(table(commands)).device;
         let end: vk::PFN_vkEndCommandBuffer = transmute(of_device(device, c"vkEndCommandBuffer"));
         end(commands)
+    }
+}
+
+unsafe extern "system" fn reset_command_pool(
+    device: vk::Device,
+    pool: vk::CommandPool,
+    flags: vk::CommandPoolResetFlags,
+) -> vk::Result {
+    if no_memory_for_commands() {
+        return vk::Result::ERROR_OUT_OF_DEVICE_MEMORY;
+    }
+    FIRST.set(true);
+    // SAFETY: the caller's arguments, handed on.
+    unsafe {
+        let reset: vk::PFN_vkResetCommandPool = transmute(of_device(device, c"vkResetCommandPool"));
+        reset(device, pool, flags)
+    }
+}
+
+unsafe extern "system" fn submit(
+    queue: vk::Queue,
+    count: u32,
+    infos: *const vk::SubmitInfo2<'_>,
+    fence: vk::Fence,
+) -> vk::Result {
+    if no_memory_for_commands() {
+        return vk::Result::ERROR_OUT_OF_DEVICE_MEMORY;
+    }
+    // SAFETY: the caller's arguments, handed on. A queue has its device's table.
+    unsafe {
+        let device = next(table(queue)).device;
+        let submit: vk::PFN_vkQueueSubmit2 = transmute(of_device(device, c"vkQueueSubmit2"));
+        submit(queue, count, infos, fence)
+    }
+}
+
+unsafe extern "system" fn create_command_pool(
+    device: vk::Device,
+    info: *const vk::CommandPoolCreateInfo<'_>,
+    alloc: *const vk::AllocationCallbacks<'_>,
+    out: *mut vk::CommandPool,
+) -> vk::Result {
+    // SAFETY: the caller's arguments, handed on.
+    unsafe {
+        let create: vk::PFN_vkCreateCommandPool =
+            transmute(of_device(device, c"vkCreateCommandPool"));
+        let result = create(device, info, alloc, out);
+        if result == vk::Result::SUCCESS {
+            POOLS.fetch_add(1, Ordering::Relaxed);
+        }
+        result
+    }
+}
+
+unsafe extern "system" fn destroy_command_pool(
+    device: vk::Device,
+    pool: vk::CommandPool,
+    alloc: *const vk::AllocationCallbacks<'_>,
+) {
+    if pool != vk::CommandPool::null() {
+        POOLS.fetch_sub(1, Ordering::Relaxed);
+    }
+    // SAFETY: the caller's arguments, handed on.
+    unsafe {
+        let destroy: vk::PFN_vkDestroyCommandPool =
+            transmute(of_device(device, c"vkDestroyCommandPool"));
+        destroy(device, pool, alloc);
     }
 }
 
@@ -294,6 +384,10 @@ unsafe extern "system" fn get_device_proc(
             b"vkCreateImage" => create_image as *const (),
             b"vkBeginCommandBuffer" => begin_commands as *const (),
             b"vkEndCommandBuffer" => end_commands as *const (),
+            b"vkCreateCommandPool" => create_command_pool as *const (),
+            b"vkResetCommandPool" => reset_command_pool as *const (),
+            b"vkDestroyCommandPool" => destroy_command_pool as *const (),
+            b"vkQueueSubmit2" | b"vkQueueSubmit2KHR" => submit as *const (),
             bytes => match (of_device(device, CStr::from_ptr(name)), fence::proc(bytes)) {
                 (Some(_), Some(own)) => own,
                 (next, _) => return next,
