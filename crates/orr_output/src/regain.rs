@@ -52,12 +52,13 @@ pub struct RegainPass {
 pub struct Regain {
     device: Device,
     gather: ComputePipeline,
+    remember: ComputePipeline,
     smooth: ComputePipeline,
     apply: ComputePipeline,
     roots: Allocation<regain::Root>,
     slots: u64,
-    /// Both frames' tiles, the blended ones, and what they were made for.
-    tiles: Option<([Allocation<[f32; 2]>; 3], [u32; 2])>,
+    /// Both frames' tiles, the blended ones, this frame's sums, and what they were made for.
+    tiles: Option<([Allocation<[f32; 2]>; 4], [u32; 3])>,
     frame: u64,
 }
 
@@ -72,6 +73,7 @@ impl Regain {
         Ok(Self {
             device: device.clone(),
             gather: pipeline("gather")?,
+            remember: pipeline("remember")?,
             smooth: pipeline("smooth")?,
             apply: pipeline("apply")?,
             roots: device.gpu_malloc(MemoryKind::Upload, slots, "regain roots")?,
@@ -99,7 +101,7 @@ impl Regain {
                 self.device
                     .gpu_malloc(MemoryKind::DeviceLocal, count, "regain tiles")
             };
-            self.tiles = Some(([make()?, make()?, make()?], key));
+            self.tiles = Some(([make()?, make()?, make()?, make()?], key));
             reset = true;
         }
         let tiles = &self.tiles.as_ref().expect("made above").0;
@@ -141,8 +143,7 @@ impl Regain {
             pixel: pixel as f32,
             frame: frame as f32 / 100.0,
             transparency: pass.transparency.unwrap_or(TextureIndex::NONE),
-            _pad0: 0,
-            _pad1: 0,
+            fresh: tiles[3].gpu(),
             reset: u32::from(reset),
         };
         let root = self.roots.gpu().offset(slot);
@@ -154,11 +155,19 @@ impl Regain {
         );
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
         list.dispatch(
-            &self.smooth,
+            &self.remember,
             root,
             [grid[0].div_ceil(4), grid[1].div_ceil(4), 1],
         );
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+        if wide != 0 {
+            list.dispatch(
+                &self.smooth,
+                root,
+                [grid[0].div_ceil(4), grid[1].div_ceil(4), 1],
+            );
+            list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+        }
         list.dispatch(
             &self.apply,
             root,

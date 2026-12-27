@@ -30,8 +30,7 @@ struct Root
     float pixel;               // the most a traced pixel counts, in the denoised light around it; 0 for no limit
     float frame;               // the most a frame's ratio counts in a range; 0 for no limit
     TextureIndex transparency; // the premultiplied layer the denoiser drew over its result, or NONE
-    uint _pad0;
-    uint _pad1;
+    float2* fresh;             // this frame's sums
 }
 ORR_ROOT(Root);
 
@@ -114,12 +113,40 @@ void gather(uint3 id: SV_DispatchThreadID)
             sums[low + 1] += pair * f;
         }
     }
-    uint2 center = min((first + end) / 2, root.sizes.xy - 1);
+    uint slot = (id.y * root.columns + id.x) * SLOTS;
+    for (uint k = 0; k < RANGES; k++)
+    {
+        if (root.frame > 0.0)
+            sums[k].x = min(sums[k].x, root.frame * sums[k].y);
+        root.fresh[slot + k] = sums[k];
+    }
+    root.fresh[slot + RANGES] = level;
+}
+
+// Adds this frame's sums to what the tiles hold.
+[shader("compute")]
+[numthreads(4, 4, 1)]
+void remember(uint3 id: SV_DispatchThreadID)
+{
+    if (id.x >= root.columns || id.y >= root.rows)
+        return;
+    float2 texel = 1.0 / float2(root.sizes.xy);
+    uint2 center = min(id.xy * root.tile + root.tile / 2, root.sizes.xy - 1);
     float2 previous = (float2(center) + 0.5) * texel + root.motion.get<Texture2D<float2>>().Load(int3(center, 0));
     bool held = root.reset == 0 && all(previous >= 0.0) && all(previous < 1.0);
     float keep = 1.0 - 1.0 / max(root.frames, 1.0);
     float2 at = previous * float2(root.sizes.xy) / float(root.tile);
-    float2 before = held ? tiles_at(root.before, at, RANGES) : float2(0.0);
+    // The level of light of the tiles around it too, since that of one tile changes by chance.
+    float2 level = float2(0.0);
+    float2 before = float2(0.0);
+    for (int y = -1; y <= 1; y++)
+    {
+        for (int x = -1; x <= 1; x++)
+        {
+            level += tile_at(root.fresh, int2(id.xy) + int2(x, y), RANGES);
+            before += held ? tiles_at(root.before, at + float2(x, y), RANGES) : float2(0.0);
+        }
+    }
     if (root.change != 0.0 && before.y > 0.0 && level.y > 0.0)
     {
         // What the tile learned under other light is wrong now, and most so right after the change.
@@ -127,13 +154,10 @@ void gather(uint3 id: SV_DispatchThreadID)
         float change = root.change > 0.0 ? abs(darker) : darker;
         keep *= saturate(2.0 - change / abs(root.change));
     }
-    root.after[(id.y * root.columns + id.x) * SLOTS + RANGES] = level + keep * before;
-    for (uint k = 0; k < RANGES; k++)
+    for (uint k = 0; k < SLOTS; k++)
     {
         float2 old = held ? tiles_at(root.before, at, k) : float2(0.0);
-        if (root.frame > 0.0)
-            sums[k].x = min(sums[k].x, root.frame * sums[k].y);
-        root.after[(id.y * root.columns + id.x) * SLOTS + k] = sums[k] + keep * old;
+        root.after[(id.y * root.columns + id.x) * SLOTS + k] = tile_at(root.fresh, int2(id.xy), k) + keep * old;
     }
 }
 
