@@ -177,8 +177,6 @@ struct Field {
     /// Where `group` is anchored from the next frame on, and where it is now.
     anchor: DVec3,
     anchored: DVec3,
-    /// The producers set so far.
-    producers: Vec<ProducerId>,
 }
 
 /// Dispatches `blades.slang` for each of `emits` at the scene compute point.
@@ -258,7 +256,6 @@ impl Field {
             traced: false,
             anchor: DVec3::ZERO,
             anchored: DVec3::ZERO,
-            producers: Vec::new(),
         }
     }
 
@@ -286,7 +283,6 @@ impl Field {
             .unwrap()
             .set_producer(id, Some(desc))
             .unwrap();
-        self.producers.push(id);
         let triangles = self.triangles.gpu();
         f.update_scenes(&mut |c| emit_blades(c, triangles, emits))
             .unwrap();
@@ -355,24 +351,8 @@ impl Field {
         if let Some((radiance, hook)) = hook {
             f.transparency(&view, radiance, hook).unwrap();
         }
-        for x in (0..EXTENT[0]).step_by(8) {
-            f.probe(&view, [x, EXTENT[1] / 2]).unwrap();
-        }
-        let id = f.id();
         self.frame += 1;
         wait(f.end(&[]).unwrap());
-        // A pixel of a producer names an entry that one of the scene's holds.
-        let held = |&id: &ProducerId| self.scenes.producer_entry(self.scene, id).ok().flatten();
-        let entries: Vec<_> = (self.producers.iter().filter_map(held))
-            .map(|entry| format!("producer entry {entry},"))
-            .collect();
-        for probe in self.scenes.probes(self.history, id) {
-            let probe = probe.to_string();
-            assert!(
-                !probe.contains("producer entry") || entries.iter().any(|e| probe.contains(e)),
-                "{entries:?}: {probe}"
-            );
-        }
         view
     }
 
@@ -3405,8 +3385,26 @@ impl CageScene {
                 seed: 0,
             })
             .unwrap();
+        for x in (0..EXTENT[0]).step_by(8) {
+            f.probe(&view, [x, EXTENT[1] / 2]).unwrap();
+        }
+        let id = f.id();
         self.frame += 1;
         wait(f.end(&[]).unwrap());
+        // A cage's pixels name its entry, wherever the PTLAS holds it.
+        let entry = |id| self.scenes.producer_entry(self.scene, id).unwrap();
+        let entries: Vec<_> = [SMOOTH, RIPPLED]
+            .into_iter()
+            .filter_map(entry)
+            .map(|entry| format!("producer entry {entry},"))
+            .collect();
+        for probe in self.scenes.probes(self.history, id) {
+            let probe = probe.to_string();
+            assert!(
+                !probe.contains("producer entry") || entries.iter().any(|e| probe.contains(e)),
+                "{entries:?}: {probe}"
+            );
+        }
         view
     }
 
