@@ -854,6 +854,59 @@ fn a_part_that_keeps_its_pose_shades_where_the_rays_meet_it() {
     assert_clean();
 }
 
+/// Parts no view meets keep an old pose while the wind moves them. Rays find them where the raster
+/// draws them once a view meets them, also when the wind has stood still since.
+#[test]
+fn parts_first_met_after_the_wind_stood_still_trace_where_it_left_them() {
+    let _serial = serial();
+    let pack = forest_pack();
+    let mut w = World::with_pack(&renderer_desc(), pack);
+    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    let t = place_tree(&mut w);
+    let copies = t.placed.ranges[0];
+    let blow = |c: &mut SceneCompute<'_, '_>| {
+        c.sway(&Wind {
+            copies: &[Swaying {
+                copies,
+                parts: t.parts,
+            }],
+            wind: Vec2::new(0.0, 8.0),
+            field: None,
+            bend: t.bend.gpu(),
+            wake: None,
+        })
+        .unwrap();
+    };
+    let eye = DVec3::new(0.0, 2.5, 4.0);
+    let last = 12;
+    // The tree's one side at the edge of the view. Its clock stands still from frame `last` on.
+    for frame in 1..=last + 2 {
+        let shot = Shot::at(eye, DVec3::new(2.3, 2.5, 0.7), frame.min(last));
+        let mut f = begin_shot(&mut w, &t.placed, &shot, |_| {});
+        f.update_scenes(&mut |c| blow(c)).unwrap();
+        let desc = shot_view(&t.placed, &shot, t.placed.history);
+        f.traced_view(&desc, &[], None, false).unwrap();
+        wait(f.end(&[]).unwrap());
+    }
+    let whole = Shot::at(eye, DVec3::new(0.0, 2.0, 0.0), last);
+    let mut shown = || shoot_computed(&mut w, &t.placed, &whole, |_| {}, |c| blow(c));
+    // What a frame shows of the tree decides what the next one writes.
+    for _ in 0..2 {
+        shown();
+    }
+    let g = shown();
+    let r = rays(&g.view, &trace::MODULE, "pixels", 0);
+    let met = r.traced.iter().filter(|t| t.instance != 0).count();
+    let (matched, drawn) = parity(&g, &r, 1e-4);
+    let apart = r.traced.len() - matched;
+    assert!(met > 500, "{met} rays meet the tree");
+    assert!(
+        apart as f64 <= 0.02 * drawn as f64,
+        "rays and raster differ in {apart} pixels where the raster draws {drawn}"
+    );
+    assert_clean();
+}
+
 /// The wind writer poses a tree's parts rigidly: still without wind, leaning downwind on
 /// average with it, and without a jump larger than the sway's own as the focus draws away
 /// through the cards' part levels, where joints merge and the copy stops swaying.
