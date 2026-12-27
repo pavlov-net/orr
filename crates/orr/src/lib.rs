@@ -2032,6 +2032,7 @@ impl<'a> Frame<'a> {
         list.barrier(traced, Stages::COMPUTE, Hazards::empty());
         kernels.record_media_apply(list, scene, paths, &pass, lighting)?;
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+        orr_lighting::record_measure(list, &gpu, self.lighting.kernels, pass.view, paths)?;
         if let LightingDebugView::Traced(kind) = lighting.debug_view {
             state.traced.record(
                 &gpu,
