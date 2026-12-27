@@ -196,12 +196,15 @@ bool neural_bounce_block(uint2 pixel, uint frame, out uint at)
 }
 
 // Leaves a view's first vertex for training, whose diffuse lobe's ray goes on toward `wi` at
-// `throughput`, `guided` times what it would be without `neural_guide`.
-public void neural_bounce_start(WorldCacheGpu* cache, SceneRoot* s, uint2 pixel, uint frame, float3 p, float3 normal, float3 wi, float3 throughput, float guided)
+// `throughput`, `guided` times what it would be without `neural_guide`: whether it was taken.
+// `hidden`: its light is for training alone.
+public bool neural_bounce_start(WorldCacheGpu* cache, SceneRoot* s, uint2 pixel, uint frame, float3 p, float3 normal, float3 wi, float3 throughput, float guided, bool hidden)
 {
     uint at;
     if (!neural_bounce_block(pixel, frame, at) || any(throughput < 1e-4))
-        return;
+        return false;
+    bool taken = false;
+    uint mark = hidden ? NEURAL_HIDDEN : 0;
     NeuralCacheGpu* c = cache.neural;
     uint n = oct_encode_snorm16(normal);
     uint white = pack_rgb9e5(float3(1.0));
@@ -212,7 +215,9 @@ public void neural_bounce_start(WorldCacheGpu* cache, SceneRoot* s, uint2 pixel,
         if (slot != 0xffffffff)
         {
             c.samples[slot].light = throughput / guided;
-            c.bounces[at] = slot + 1;
+            uint old;
+            InterlockedExchange(c.bounces[at], mark | (slot + 1), old);
+            taken = true;
         }
     }
     if ((c.mode & NEURAL_GUIDE) != 0)
@@ -221,30 +226,53 @@ public void neural_bounce_start(WorldCacheGpu* cache, SceneRoot* s, uint2 pixel,
         if (slot != 0xffffffff)
         {
             c.samples[slot].light = throughput;
-            c.bounces[at + NEURAL_BOUNCE_GUIDES] = slot + 1;
+            uint old;
+            InterlockedExchange(c.bounces[at + NEURAL_BOUNCE_GUIDES], mark | (slot + 1), old);
+            taken = true;
         }
     }
+    return taken;
 }
 
-void neural_bounce_teach(WorldCacheGpu* cache, uint at, float3 gathered)
+// Whether the path's light was for training alone.
+bool neural_bounce_teach(WorldCacheGpu* cache, uint at, float3 gathered)
 {
     NeuralCacheGpu* c = cache.neural;
     uint kept;
     InterlockedExchange(c.bounces[at], 0u, kept);
+    bool hidden = (kept & NEURAL_HIDDEN) != 0;
+    kept &= ~NEURAL_HIDDEN;
     if (kept != 0 && kept <= c.capacity)
         neural_teach(cache, kept - 1, max(gathered, 0.0) / c.samples[kept - 1].light);
+    return hidden;
 }
 
-// `pixel`'s path ended with `gathered` past its first vertex's own light.
-public void neural_bounce_end(WorldCacheGpu* cache, uint2 pixel, uint frame, float3 gathered)
+// Whether `pixel`'s path left a vertex for training that waits for its light.
+public bool neural_bounce_waits(WorldCacheGpu* cache, uint2 pixel, uint frame)
 {
     uint at;
     if (!neural_bounce_block(pixel, frame, at))
-        return;
+        return false;
+    uint kept = 0;
+    uint guide = 0;
+    InterlockedOr(cache.neural.bounces[at], 0u, kept);
+    InterlockedOr(cache.neural.bounces[at + NEURAL_BOUNCE_GUIDES], 0u, guide);
+    return (kept | guide) != 0;
+}
+
+// `pixel`'s path ended with `gathered` past the own light of the vertex it left: whether that light
+// was for training alone.
+public bool neural_bounce_end(WorldCacheGpu* cache, uint2 pixel, uint frame, float3 gathered)
+{
+    uint at;
+    if (!neural_bounce_block(pixel, frame, at))
+        return false;
+    bool hidden = false;
     if ((cache.neural.mode & NEURAL_BOUNCE) != 0)
-        neural_bounce_teach(cache, at, gathered);
+        hidden = neural_bounce_teach(cache, at, gathered);
     if ((cache.neural.mode & NEURAL_GUIDE) != 0)
-        neural_bounce_teach(cache, at + NEURAL_BOUNCE_GUIDES, gathered);
+        hidden = neural_bounce_teach(cache, at + NEURAL_BOUNCE_GUIDES, gathered) || hidden;
+    return hidden;
 }
 
 public bool neural_guides(WorldCacheGpu* cache)
