@@ -44,6 +44,9 @@ public static const uint NEURAL_TABLE_BLEND = 1 << 7;
 // A bounce adds at most `NeuralCacheGpu.brightest` times what the table holds there to its voxels, and
 // the rest to a wider one. Every lookup in that adds its share of the rest, by what it has itself.
 public static const uint NEURAL_TABLE_SPREAD = 1 << 8;
+// It holds only the light from past `NeuralCacheGpu.near` edges of a voxel. Every bounce's ray is
+// traced, and the path ends in the table where it meets nothing nearer.
+public static const uint NEURAL_TABLE_FAR = 1 << 9;
 // Voxel sizes a table's point adds to, one twice the last.
 public static const uint TABLE_LEVELS = 4;
 [Host] public static const uint TABLE_CELLS = 1 << 23;
@@ -61,6 +64,10 @@ public static const float NEURAL_INCOMING = -1.0;
 [Host] public static const uint NEURAL_BOUNCE_COLUMNS = 2048;
 [Host] public static const uint NEURAL_BOUNCE_ROWS = 1152;
 public static const uint NEURAL_BOUNCE_GUIDES = NEURAL_BOUNCE_COLUMNS * NEURAL_BOUNCE_ROWS;
+// In a pixel's word: the path's light is for training alone.
+public static const uint NEURAL_HIDDEN = 1u << 31;
+// There: the table answers for the path once its ray is traced.
+public static const uint NEURAL_ASKED = 1u << 30;
 
 // What a path leaves of a vertex for training.
 public struct NeuralSample
@@ -109,19 +116,12 @@ public struct NeuralCacheGpu
     // Per pixel of a view the sample of its bounce plus 1, and then that of its direction.
     uint* bounces;
     float4* table;               // TABLE_CELLS sums of light, and in w how many
-    uint4* starts;               // two per pixel: the cells of its bounce; its throughput as halves, and one past the wide voxel
+    uint4* starts;               // two per pixel: the cells of its bounce; its throughput and how far is near as halves, one past the wide voxel, and marks
     // Bounces a voxel of the finest size holds before each new one takes an old one's place. The next
     // larger size holds four times as many, for its four times as many pixels.
     float most;
     float brightest;
     // How many times the size doubles from the finest voxel to that of the light above `brightest`.
     uint wide;
-    uint _pad0;
-    // Per cell the sums of the network's answers to samples there, and in w how many, then of the samples.
-    float4* fix_sums;
-    half4* fixes;                // what an answer there is multiplied by, with 1 in w once known
-    float fix_need;              // samples a cell's correction is held back by; 0 for no corrections
-    float fix_most;              // samples it remembers
-    float gloss;                 // the least roughness of the reflections NEURAL_GLOSS takes
-    float gloss_share;           // of their rays that are traced
+    float near;
 }

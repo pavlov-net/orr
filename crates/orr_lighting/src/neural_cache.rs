@@ -70,6 +70,8 @@ struct Settings {
     /// many doublings wider.
     brightest: f32,
     wide: u32,
+    /// Edges of the finest voxel within which a bounce is traced (NEURAL_TABLE_FAR).
+    near: f32,
     /// Draws a diffuse ray is taken from by the network (NEURAL_GUIDE).
     guide: u32,
     /// Train on frames of this index and below alone.
@@ -166,6 +168,7 @@ impl NeuralCache {
             most: var("ORR_NRC_MOST", 16384.0),
             brightest: var("ORR_NRC_BRIGHTEST", 10.0),
             wide: var("ORR_NRC_WIDE", 5),
+            near: var("ORR_NRC_NEAR", 4.0),
             report: var("ORR_NRC_REPORT", 0) != 0,
             until: var("ORR_NRC_UNTIL", u64::MAX),
         };
@@ -243,13 +246,7 @@ impl NeuralCache {
                 most: s.most,
                 brightest: s.brightest,
                 wide: s.wide,
-                _pad0: 0,
-                fix_sums: self.fix_sums.gpu().cast(),
-                fixes: self.fixes.gpu().cast(),
-                fix_need: s.fix_need,
-                fix_most: s.fix_most,
-                gloss: s.gloss,
-                gloss_share: s.gloss_share,
+                near: s.near,
             },
         );
         let state = self.learner.state();
