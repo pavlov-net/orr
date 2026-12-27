@@ -83,7 +83,7 @@ pub struct WorldCacheSettings {
 impl Default for WorldCacheSettings {
     fn default() -> Self {
         Self {
-            capacity_log2: 22,
+            capacity_log2: crate::world_cache::trial("ORR_EXP_CACHE_LOG2").unwrap_or(22),
             base_cell_log2: -5,
             lod_scale: 3.75,
             cell_lifetime: 10,

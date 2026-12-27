@@ -5,7 +5,8 @@
 //! runs `ORR_REC_WARM` frames (64), 16 with exact pass times and `ORR_REC_FRAMES` (32) whose
 //! images count. With `yaw` (hundredths of a degree a frame) or `slide` (millimeters a frame, to the
 //! right) the camera swings to and fro, and the images that count are those taken as it passes the
-//! view's own place, one every 16 frames. With `cut` the camera
+//! view's own place, one every 16 frames. With `play` the scene's clock swings the same way, in
+//! programs that take it from [`play`]. With `cut` the camera
 //! faces the other way for `away` frames (160) before each image, which is the `cut`th frame after
 //! it turns back at once. The program exits after the last one. With
 //! `ORR_REC_REF` the reference is kept in that file, and a later run of the same view takes it from
@@ -14,6 +15,9 @@
 //!
 //! With `ORR_REC_SCRIPT` the lights change or things move while a setting runs, and every frame
 //! counts. `record/script.rs` describes it.
+//!
+//! `flip_tiles` are the 95th and 99th percentile and the most of the FLIP over tiles of 16 pixels,
+//! each the mean of the kept frames; every setting's tiles are in its `.tiles` file.
 
 use std::collections::{BTreeMap, HashSet};
 use std::io::Write as _;
@@ -47,7 +51,7 @@ const SWING: u32 = 16;
 const REFERENCE_WARM: u32 = 8;
 /// Pixels on a side of the tiles that bias is measured over.
 const TILE: usize = 16;
-/// Single frames kept for FLIP.
+/// Single frames kept for FLIP, unless `ORR_REC_KEPT` says.
 const KEPT: usize = 4;
 /// Share of the mean luminance added to a ratio's denominator.
 const FLOOR: f64 = 0.01;
@@ -81,6 +85,10 @@ struct Images {
     /// Per tile and color, the sum over frames of the tile's mean and of its square.
     tiles: Vec<[[f64; 2]; 3]>,
     kept: Vec<Vec<[f32; 3]>>,
+    /// Each tile's luminance in the last image, and the sum of how much it changed from one image to
+    /// the next.
+    last: Vec<f64>,
+    changes: Vec<f64>,
 }
 
 /// A reference's mean and what tells its noise.
@@ -136,6 +144,7 @@ struct Recorder {
     variants: Vec<Variant>,
     warm: u32,
     frames: u32,
+    kept_frames: usize,
     history: Option<ViewHistoryId>,
     at: usize,
     /// Lit frames of the variant so far.
@@ -201,6 +210,7 @@ fn recorder() -> Option<std::sync::MutexGuard<'static, Recorder>> {
             variants,
             warm: number("ORR_REC_WARM", 64),
             frames: number("ORR_REC_FRAMES", 32),
+            kept_frames: number("ORR_REC_KEPT", KEPT as u32) as usize,
             history: None,
             at: 0,
             lit: 0,
@@ -227,7 +237,8 @@ pub(crate) fn active() -> bool {
 /// The lighting `v` asks for, over the program's own.
 fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
     let mut l = *own;
-    if v.reference() {
+    // With `own` the reference is the program's own lighting, to test what follows it.
+    if v.reference() && v.get("own").is_none() {
         l.reference = Some(ReferenceSettings::default());
         l.max_bounces = 32;
         l.dielectric_depth = 64;
@@ -242,8 +253,10 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
     let mut hint = [0, 4, 0];
     let mut gate = 0;
     let mut repeat = 0;
-    let mut regain = [0, 16, 4, 200, 1, 0, 0, 0, 0, 0];
+    let mut regain = [0, 16, 4, 200, 1, 0, 0, 0, 0, 0, 0];
     let mut pre_exposure = 1;
+    let mut exposure_ramp = 0;
+    let mut curve = 0;
     let mut neural: BTreeMap<String, String> = [("mode".into(), "0".into())].into();
     for (key, value) in &v.keys {
         let int = || -> u32 { value.parse().unwrap_or_else(|_| panic!("{key}={value}")) };
@@ -317,8 +330,10 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "repeat" => repeat = int(),
             // What MetalFX is told the color is pre-exposed by.
             "mfx" => pre_exposure = int(),
-            // Gives back what the denoiser takes of the light, remembering that many frames.
-            "regain" => regain[0] = int(),
+            "mfx_ramp" => exposure_ramp = int(),
+            "mfx_region" => curve = int(),
+            // Gives back what the denoiser takes of the light, remembering that many frames, 1 for 32.
+            "regain" => regain[0] = if int() == 1 { 32 } else { int() },
             "regain_tile" => regain[1] = int(),
             "regain_prior" => regain[2] = int(),
             "regain_most" => regain[3] = int(),
@@ -328,11 +343,13 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "regain_frame" => regain[7] = int(),
             "regain_soft" => regain[8] = int(),
             "regain_level" => regain[9] = int(),
+            "regain_fast" => regain[10] = int(),
             "stages" => l.stage_passes = int() != 0,
             "nrc" => drop(neural.insert("mode".into(), value.clone())),
             k if k.starts_with("nrc_") => drop(neural.insert(k[4..].into(), value.clone())),
             // `step`: percent of today's light that the caches hold once the variant is warm.
-            "frames" | "warm" | "rr" | "yaw" | "slide" | "step" | "cut" | "away" => {}
+            "frames" | "warm" | "rr" | "yaw" | "slide" | "play" | "own" | "step" | "cut"
+            | "away" => {}
             _ => panic!("unknown key {key}"),
         }
     }
@@ -354,9 +371,13 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
         trial.store(value, Ordering::Relaxed);
     }
     #[cfg(all(target_vendor = "apple", feature = "metalfx"))]
-    orr_output::metalfx::PRE_EXPOSURE_TRIAL.store(pre_exposure, Ordering::Relaxed);
+    {
+        orr_output::metalfx::PRE_EXPOSURE_TRIAL.store(pre_exposure, Ordering::Relaxed);
+        orr_output::metalfx::PRE_EXPOSURE_RAMP.store(exposure_ramp, Ordering::Relaxed);
+    }
     #[cfg(not(all(target_vendor = "apple", feature = "metalfx")))]
-    let _ = pre_exposure;
+    let _ = (pre_exposure, exposure_ramp);
+    orr_output::CURVE_TRIAL.store(curve, Ordering::Relaxed);
     // Each setting starts with an empty table.
     neural.insert("row".into(), v.name.clone());
     neural_cache::ask(neural);
@@ -447,7 +468,10 @@ impl Recorder {
     }
 
     fn moves(&self) -> bool {
-        !self.plays() && (self.number("yaw", 0) > 0 || self.number("slide", 0) > 0)
+        !self.plays()
+            && ["yaw", "slide", "play"]
+                .iter()
+                .any(|k| self.number(k, 0) > 0)
     }
 
     /// Frames from the first whose image counts to past the last.
@@ -513,13 +537,21 @@ impl Recorder {
                 tile[c] += f64::from(p[c]);
             }
         }
+        let lights: Vec<f64> = tiles.iter().map(|t| luminance(*t)).collect();
+        if now.count == 0 {
+            now.changes = vec![0.0; lights.len()];
+        } else {
+            let changes = now.changes.iter_mut().zip(&now.last).zip(&lights);
+            changes.for_each(|((sum, a), b)| *sum += (b - a).abs());
+        }
+        now.last = lights;
         for (all, tile) in now.tiles.iter_mut().zip(&tiles) {
             for c in 0..3 {
                 all[c][0] += tile[c];
                 all[c][1] += tile[c] * tile[c];
             }
         }
-        let every = frames.div_ceil(KEPT).max(1);
+        let every = frames.div_ceil(self.kept_frames).max(1);
         if (now.count as usize).is_multiple_of(every) {
             now.kept.push(pixels);
         }
@@ -705,11 +737,12 @@ fn score(images: &Images, mean: &[[f64; 3]], reference: &Reference, path: &Path)
         .collect();
     let one = vec![[0.2; 3]; error.len()];
     save(path, images.size, &error, &one);
-    compare(images, mean, reference)
+    compare(images, mean, reference, &path.with_extension("tiles"))
 }
 
 /// JSON fields of how `images`, whose mean is `mean`, compare with `reference`.
-fn compare(images: &Images, mean: &[[f64; 3]], reference: &Reference) -> String {
+/// Each tile's FLIP goes to `tiles_file`, 32-bit floats row by row.
+fn compare(images: &Images, mean: &[[f64; 3]], reference: &Reference, tiles_file: &Path) -> String {
     let truth = &reference.mean;
     assert_eq!(images.size, reference.size, "the reference's size");
     let n = f64::from(images.count);
@@ -739,6 +772,16 @@ fn compare(images: &Images, mean: &[[f64; 3]], reference: &Reference) -> String 
         heavy += u32::from(real.sqrt() > 0.05);
     }
     let tiles = images.tiles.len() as f64;
+    // How much a tile's light changes from one image to the next: the median tile and the one that 95
+    // of 100 stay under.
+    let mut flicker: Vec<f64> = (images.changes.iter().zip(&images.tiles))
+        .map(|(change, t)| {
+            let light = luminance([t[0][0], t[1][0], t[2][0]]);
+            change / (n - 1.0).max(1.0) / (light / n + floor * (TILE * TILE) as f64)
+        })
+        .collect();
+    flicker.sort_by(f64::total_cmp);
+    let flicker = [0.5, 0.95].map(|q| flicker[(q * (flicker.len() - 1) as f64) as usize]);
     let noise = mean
         .iter()
         .zip(&images.squares)
@@ -792,7 +835,7 @@ fn compare(images: &Images, mean: &[[f64; 3]], reference: &Reference) -> String 
             .collect()
     };
     let truth_flat = flat(truth);
-    let flip = &|frame: &[f32]| hdr_flip(&truth_flat, frame, images.size);
+    let flip = &|frame: &[f32]| flip_map(&truth_flat, frame, images.size);
     let (flips, flip_mean) = std::thread::scope(|scope| {
         let frames: Vec<_> = images
             .kept
@@ -806,22 +849,55 @@ fn compare(images: &Images, mean: &[[f64; 3]], reference: &Reference) -> String 
             })
             .collect();
         let mean = flip(&flat(mean));
-        let flips: f32 = frames.into_iter().map(|f| f.join().expect("FLIP")).sum();
-        (flips, mean)
+        let flips: Vec<_> = frames
+            .into_iter()
+            .map(|f| f.join().expect("FLIP"))
+            .collect();
+        (flips, average(&mean))
     });
+    // The kept frames' mean FLIP over each tile, for the worst places and to compare settings by.
+    let mut worst = vec![0.0f64; images.tiles.len()];
+    for (i, sum) in worst.iter_mut().enumerate() {
+        let (x, y) = (i % columns * TILE, i / columns * TILE);
+        let (w, h) = (TILE.min(width - x), TILE.min(images.size[1] - y));
+        for map in &flips {
+            for at in (y..y + h).flat_map(|y| (x..x + w).map(move |x| y * width + x)) {
+                *sum += f64::from(map[at]) / (kept * (w * h) as f64);
+            }
+        }
+    }
+    let bytes: Vec<u8> = worst
+        .iter()
+        .flat_map(|v| (*v as f32).to_le_bytes())
+        .collect();
+    std::fs::write(tiles_file, bytes).expect("the tiles");
+    worst.sort_by(f64::total_cmp);
+    let worst = [0.95, 0.99, 1.0].map(|q| worst[(q * (worst.len() - 1) as f64) as usize]);
+    let flips: f32 = flips.iter().map(|f| average(f)).sum();
     format!(
-        ",\"bias\":{bias:.5},\"tile_bias_rms\":{:.5},\"tile_bias_mean\":{:.5},\"tiles_over_5pct\":{:.4},\"noise\":{noise:.4},\"error_frame\":{single:.4},\"error_mean\":{:.4},\"flip_frame\":{:.4},\"flip_mean\":{:.4},\"blocks\":{blocks:.4?}",
+        ",\"bias\":{bias:.5},\"tile_bias_rms\":{:.5},\"tile_bias_mean\":{:.5},\"tiles_over_5pct\":{:.4},\"noise\":{noise:.4},\"error_frame\":{single:.4},\"error_mean\":{:.4},\"flip_frame\":{:.4},\"flip_mean\":{:.4},\"flicker\":{:.5},\"flicker_95\":{:.5},\"flip_tiles\":{worst:.4?},\"blocks\":{blocks:.4?}",
         (tile_bias / tiles).sqrt(),
         tile_abs / tiles,
         f64::from(heavy) / tiles,
         error(&mut mean.iter().map(|p| luminance(*p))),
         f64::from(flips) / kept,
         flip_mean,
+        flicker[0],
+        flicker[1],
     )
 }
 
 /// Mean HDR-FLIP of linear Rec.709 `frame` against `reference`, at the reference's exposures.
 fn hdr_flip(reference: &[f32], frame: &[f32], size: [usize; 2]) -> f32 {
+    average(&flip_map(reference, frame, size))
+}
+
+fn average(map: &[f32]) -> f32 {
+    (map.iter().map(|v| f64::from(*v)).sum::<f64>() / map.len() as f64) as f32
+}
+
+/// HDR-FLIP of each pixel.
+fn flip_map(reference: &[f32], frame: &[f32], size: [usize; 2]) -> Vec<f32> {
     let image = |v: &[f32]| nv_flip::FlipImageRgbF32::with_data(size[0] as u32, size[1] as u32, v);
     let reference = image(reference);
     let (start, stop) = reference
@@ -835,7 +911,7 @@ fn hdr_flip(reference: &[f32], frame: &[f32], size: [usize; 2]) -> f32 {
         num_exposures: None,
     };
     let out = nv_flip::flip_hdr(&reference, &image(frame), &parameters).expect("HDR-FLIP");
-    nv_flip::FlipPool::from_image(&out.error_map).mean()
+    out.error_map.to_vec()
 }
 
 /// Writes `image` tone mapped by the mean luminance of `exposed`.
@@ -948,6 +1024,17 @@ pub(crate) fn settings<'a>(
         }
     }
     (view, lit, output)
+}
+
+/// Frames from the moment every image of a recording shows to the one the next frame shows: 0
+/// without one, and to and fro with the camera's swing in a setting with `play`. A program that
+/// takes its scene's clock from this moves the same way past the same image every time. Asked
+/// after [`crate::Renderer::begin_frame`].
+pub fn play() -> f32 {
+    recorder().map_or(0.0, |r| match r.number("play", 0) {
+        0 => 0.0,
+        speed => r.swing() * speed as f32,
+    })
 }
 
 /// Frame `id` rendered the view of `history` with the pipelines it asked for, or didn't (`exact`).
