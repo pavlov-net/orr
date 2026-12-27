@@ -98,8 +98,8 @@ void measure(uint3 id: SV_DispatchThreadID)
     sum = WaveActiveSum(sum);
     if (WaveIsFirstLane() && sum.y > 0.0)
     {
-        atomic_add_f32(&s.log_sum, sum.x);
-        atomic_add_f32(&s.log_count, sum.y);
+        atomic_add_field_f32(s.log_sum, sum.x);
+        atomic_add_field_f32(s.log_count, sum.y);
     }
 }
 
@@ -219,7 +219,7 @@ void gradients(uint3 id: SV_DispatchThreadID)
             root.list[n] = e;
         }
     }
-    atomic_add_f32(&s.loss, off);
+    atomic_add_field_f32(s.loss, off);
 }
 
 float4 adam(float4 g, inout float4 m, inout float4 v, float step)
