@@ -226,11 +226,16 @@ pub struct ParticleLook {
     pub anisotropy: f32,
 }
 
+/// Squares of a full cluster: two triangles each.
+pub const CROWD: usize = 64;
+
 /// What the bed's particle entry emits per [`Particle`]: a square facing the eye, `size` its half
-/// edge, or a point, `size` its radius.
+/// edge, in a cluster of its own or in one with the others of its [`CROWD`], or a point, `size` its
+/// radius.
 #[derive(Clone, Copy)]
 pub enum Emit<'a> {
     Quads(&'a [Particle]),
+    Crowds(&'a [[Particle; CROWD]]),
     Points(&'a [Particle]),
 }
 
@@ -283,6 +288,7 @@ fn streamed(mut m: MaterialGpu) -> MaterialGpu {
 struct Particles {
     list: Allocation<[f32; 4]>,
     count: u32,
+    per_cluster: u32,
     color: Option<[f32; 4]>,
     emit: ComputePipeline,
     draw: ParticleDraw,
@@ -308,8 +314,12 @@ const PARTICLES: ProducerId = ProducerId(0);
 /// The producer of [`Bed::set_idle_producer`].
 const IDLE: ProducerId = ProducerId(1);
 
-/// A particle square's two triangles.
-const PARTICLE_QUAD: [[u8; 3]; 2] = [[0, 1, 2], [0, 2, 3]];
+/// The triangles of `squares` squares, four corners each.
+fn square_triangles(squares: usize) -> Vec<[u8; 3]> {
+    (0..squares)
+        .flat_map(|i| [[0, 1, 2], [0, 2, 3]].map(|t| t.map(|c| (4 * i + c) as u8)))
+        .collect()
+}
 
 pub const SUN: DirectionalLight = DirectionalLight {
     direction_to_light: Vec3::new(0.35043832, 0.8760958, 0.26282874),
@@ -2945,6 +2955,16 @@ impl Bed {
         self.set_looked_quads(Emit::Quads(particles), look, opacity, None);
     }
 
+    /// As [`Self::set_particles`], but the squares of a [`CROWD`] share a cluster.
+    pub fn set_crowds(
+        &mut self,
+        crowds: &[[Particle; CROWD]],
+        look: ParticleLook,
+        opacity: Opacity,
+    ) {
+        self.set_looked_quads(Emit::Crowds(crowds), look, opacity, None);
+    }
+
     /// As [`Self::set_particles`], but each particle's vertices hold the vertex color `color`,
     /// which tints the material's albedo and emission by its first three channels in linear
     /// Rec.709 and fades its opacity by the fourth.
@@ -3146,11 +3166,16 @@ impl Bed {
             })
             .unwrap();
         let material = material(&mut f.materials());
-        let (Emit::Quads(particles) | Emit::Points(particles)) = emit;
-        let count = particles.len() as u32;
+        let (particles, per_cluster) = match emit {
+            Emit::Quads(particles) | Emit::Points(particles) => (particles, 1),
+            Emit::Crowds(crowds) => (crowds.as_flattened(), CROWD),
+        };
+        let count = (particles.len() / per_cluster) as u32;
+        let triangles = square_triangles(per_cluster);
+        let per_cluster = per_cluster as u32;
         let topology = [ClusterTopology {
-            vertex_count: 4,
-            triangles: &PARTICLE_QUAD,
+            vertex_count: 4 * per_cluster,
+            triangles: &triangles,
         }];
         let shape = if matches!(emit, Emit::Points(_)) {
             ProducerDesc {
@@ -3161,7 +3186,7 @@ impl Bed {
         } else {
             ProducerDesc {
                 max_clusters: count.max(1),
-                max_vertices: 4 * count.max(1),
+                max_vertices: 4 * per_cluster * count.max(1),
                 topologies: &topology,
                 ..ProducerDesc::default()
             }
@@ -3187,6 +3212,7 @@ impl Bed {
         self.particles = Some(Particles {
             list: particle_list(particles),
             count,
+            per_cluster,
             color,
             emit: pipeline(&particle_quads::MODULE, "main"),
             draw: ParticleDraw::new(device(), self.kernels).unwrap(),
@@ -3279,12 +3305,7 @@ impl Bed {
                 low_latency: None,
             })
             .unwrap();
-        let triangles: Vec<[u8; 3]> = (0..6u8)
-            .flat_map(|face| {
-                let k = 4 * face;
-                [[k, k + 1, k + 2], [k, k + 2, k + 3]]
-            })
-            .collect();
+        let triangles = square_triangles(6);
         let topology = [ClusterTopology {
             vertex_count: 24,
             triangles: &triangles,
@@ -3617,6 +3638,7 @@ impl Bed {
                         color: p.color.unwrap_or([1.0; 4]),
                         producer: c.producer_entry(PARTICLES).unwrap(),
                         count: p.count,
+                        per_cluster: p.per_cluster,
                         _pad: 0,
                     })
                     .unwrap();
