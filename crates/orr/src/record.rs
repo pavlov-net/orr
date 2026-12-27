@@ -146,9 +146,8 @@ struct Recorder {
     /// The frames that pace a setting, and the time that any pass of each was at work on the GPU.
     overlapping: HashSet<u64>,
     busy: Vec<f64>,
-    /// When the frames that pace a setting began, and how long each took on average, ms.
-    paced: Option<std::time::Instant>,
-    pace: f64,
+    /// When the frames that pace a setting began, each and the one after them.
+    paced: Vec<std::time::Instant>,
     passes: BTreeMap<&'static str, Vec<f64>>,
     totals: Vec<f64>,
     /// Caustic photons started, cells read and those of them newly read, of each image's frame.
@@ -216,8 +215,7 @@ fn recorder() -> Option<std::sync::MutexGuard<'static, Recorder>> {
             timed: HashSet::new(),
             overlapping: HashSet::new(),
             busy: Vec::new(),
-            paced: None,
-            pace: 0.0,
+            paced: Vec::new(),
             passes: BTreeMap::new(),
             totals: Vec::new(),
             photons: Default::default(),
@@ -527,6 +525,12 @@ impl Recorder {
             v.get(v.len() / 2).copied().unwrap_or(0.0)
         };
         let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len().max(1) as f64;
+        let mut paces: Vec<f64> = self
+            .paced
+            .windows(2)
+            .map(|t| 1e3 * (t[1] - t[0]).as_secs_f64())
+            .collect();
+        paces.sort_by(f64::total_cmp);
         // The share of the frames that ran photons.
         let shots = self.photons[0].iter().filter(|&&n| n > 0.0).count() as f64
             / self.photons[0].len().max(1) as f64;
@@ -543,13 +547,15 @@ impl Recorder {
             .map(|(k, v)| format!("\"{k}\":{v:.3}"))
             .collect();
         format!(
-            ",\"photons\":[{},{},{}],\"shots\":{:.4},\"photons_mean\":{:.0},\"frame_ms\":{:.3},\"busy_ms\":{:.3},\"gpu_ms\":{:.3},\"passes\":{{{}}}}}",
+            ",\"photons\":[{},{},{}],\"shots\":{:.4},\"photons_mean\":{:.0},\"frame_ms\":{:.3},\"slowest_ms\":{:.3},\"busy_ms\":{:.3},\"gpu_ms\":{:.3},\"passes\":{{{}}}}}",
             median(&self.photons[0]),
             median(&self.photons[1]),
             median(&self.photons[2]),
             shots,
             mean(&self.photons[0]),
-            self.pace,
+            mean(&paces),
+            // Of the slowest sixteenth.
+            mean(&paces[paces.len() - paces.len().div_ceil(16)..]),
             median(&self.busy),
             mean(&self.totals),
             passes.join(",")
@@ -628,6 +634,7 @@ impl Recorder {
         self.passes.clear();
         self.totals.clear();
         self.busy.clear();
+        self.paced.clear();
         self.overlapping.clear();
         self.photons = Default::default();
         self.lit = 0;
@@ -921,11 +928,8 @@ pub(crate) fn rendered(history: ViewHistoryId, id: u64, exact: bool) {
         r.overlapping.insert(id);
     }
     r.lit += 1;
-    if r.lit + PACED == warm {
-        r.paced = Some(std::time::Instant::now());
-    } else if r.lit == warm {
-        let took = r.paced.take().map_or(0.0, |t| t.elapsed().as_secs_f64());
-        r.pace = 1e3 * took / f64::from(PACED);
+    if (warm.saturating_sub(PACED)..=warm).contains(&r.lit) {
+        r.paced.push(std::time::Instant::now());
     }
 }
 
