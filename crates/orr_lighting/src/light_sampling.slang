@@ -14,6 +14,7 @@ import orr_shaders.packing;
 import orr_shaders.random;
 import orr_shaders.trace;
 import orr_pack.mesh;
+import orr_scene.gbuffer;
 import orr_scene.hit;
 import orr_scene.lights;
 import orr_scene.material;
@@ -1407,7 +1408,7 @@ LightSample local_sample<S : ISurfaces>(LightSetGpu* set, LocalLights* local, ui
 // no tiles.
 LightSample mixture_sample<S : ISurfaces>(LightSetGpu* set, LocalLights* local, float choice, uint index, uint pick, uint2 bits, float4 u)
 {
-    bool drawn = local != nullptr && choice < local.share;
+    bool drawn = local != nullptr && choice < local.share && local.count > 0;
     LightSample s = LightSample();
     if (drawn)
         s = local_sample<S>(set, local, pick, bits, u);
@@ -1433,6 +1434,123 @@ public LightSample local_draw<S : ISurfaces>(LightSetGpu* set, LocalLights* loca
 public void count_feedback(LightSetGpu* set, uint id)
 {
     InterlockedAdd(set.feedback_counts[id], 1u);
+}
+
+// Experiment: a surface that ready-drawn samples are resampled for, with a rough stand-in for its
+// BSDF: Lambert's and a GGX lobe.
+public struct DrawSurface
+{
+    float3 position;
+    float3 normal;
+    float3 wo;
+    float diffuse;
+    float specular;
+    float a2;
+
+    // The light `s`, resolved here as `c`, brings: never 0 for a light that may reach the surfaces
+    // around, which take the same samples.
+    public float target(LightSample s, ResolvedLightSample c)
+    {
+        float cos_l = dot(normal, c.dir);
+        float f = 0.05 * (diffuse + specular) * INV_PI;
+        if (cos_l > 0.0)
+        {
+            f += diffuse * INV_PI * cos_l;
+            if (specular > 0.0)
+            {
+                float nh = saturate(dot(normal, normalize(wo + c.dir)));
+                float d = nh * nh * (a2 - 1.0) + 1.0;
+                f += specular * a2 / (PI * d * d * 4.0 * max(dot(normal, wo), 0.05));
+            }
+        }
+        float whole = luminance_rec2020(decode_radiance(s));
+        if (c.kind == LIGHT_SAMPLE_POINT)
+            whole /= max(c.distance * c.distance, 1e-4);
+        return f * (luminance_rec2020(c.radiance) + 0.02 * whole);
+    }
+}
+
+public DrawSurface draw_surface(GSurface g, float3 eye)
+{
+    DrawSurface s;
+    float base = luminance_rec2020(g.bsdf.base_color);
+    float a = max(g.bsdf.specular_roughness * g.bsdf.specular_roughness, 0.05);
+    s.position = g.position;
+    s.normal = g.normal;
+    s.wo = normalize(eye - g.position);
+    s.diffuse = base * (1.0 - g.bsdf.metalness);
+    s.specular = lerp(0.04, base, g.bsdf.metalness);
+    s.a2 = a * a;
+    return s;
+}
+
+// One ready-drawn sample being resampled for a `DrawSurface`.
+public struct ResampledDraw
+{
+    LightSample kept;
+    float kept_target;
+    float kept_density;
+    float sum;
+
+    public static ResampledDraw none()
+    {
+        ResampledDraw r;
+        r.kept = LightSample();
+        r.kept_target = 0.0;
+        r.kept_density = 1.0;
+        r.sum = 0.0;
+        return r;
+    }
+
+    // Offers `s`, drawn `drawn` times as often as its density says, by the uniform `keep`; `point`
+    // draws its point.
+    [mutating]
+    public void add(LightSetGpu* set, DrawSurface at, LightSample s, float drawn, float2 point, float keep)
+    {
+        ResolvedLightSample c = resolve_light_sample(set, s, at.position, point);
+        if (!(c.pdf > 0.0))
+            return;
+        float target = at.target(s, c);
+        float density = c.pdf * drawn;
+        float w = target / density;
+        if (!(w > 0.0) || !isfinite(w))
+            return;
+        sum += w;
+        if (keep * sum < w)
+        {
+            kept = s;
+            kept_target = target;
+            kept_density = c.pdf;
+        }
+    }
+
+    // The sample kept of `count` offered, which says how often it is drawn over its density
+    // (`drawn_ratio`).
+    public LightSample finish(uint count)
+    {
+        LightSample s = kept;
+        if (sum > 0.0)
+            s.bits = (s.bits & 0xffff) | ratio_bits(kept_target * float(count) / (sum * kept_density));
+        return s;
+    }
+}
+
+// Experiment: `local_draw`, resampled from `count` draws for surface `g` of the sampler's tile.
+public LightSample resampled_draw<S : ISurfaces>(LightSetGpu* set, LocalLights* local, GSurface g, float3 eye, uint count, inout Sampler rng)
+{
+    DrawSurface at = draw_surface(g, eye);
+    ResampledDraw r = ResampledDraw.none();
+    for (uint m = 0; m < count; m++)
+    {
+        float choice = (float(m) + rng.next()) / float(count);
+        uint pick = rng.next_bits();
+        uint2 bits = uint2(rng.next_bits(), rng.next_bits());
+        float4 u = rng.next4();
+        float2 point = rng.next2();
+        LightSample s = mixture_sample<S>(set, local, choice, mulhi(pick, TILE_COUNT * TILE_SIZE), pick, bits, u);
+        r.add(set, at, s, 1.0, point, rng.next());
+    }
+    return r.finish(count);
 }
 
 public ResolvedLightSample no_candidate()
@@ -1736,7 +1854,7 @@ public ResolvedLightSample nee_tile_candidate<let LOCAL : bool>(LightSetGpu* set
     // Resolved as a candidate of the vertex's light tile's share.
     ResolvedLightSample r = resolve_light_sample(set, s, v.position, sample_point(point));
     r.pdf *= 1.0 - v.share;
-    r.drawn = placed != nullptr ? drawn_ratio(s) : 1.0;
+    r.drawn = given == nullptr ? drawn_ratio(s) : 1.0;
     return r;
 }
 

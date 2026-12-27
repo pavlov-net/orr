@@ -8,6 +8,7 @@ module light_places;
 
 import orr_shaders.abi;
 import orr_shaders.math;
+import orr_shaders.packing;
 import orr_shaders.random;
 import orr_shaders.sampling;
 import orr_scene.material;
@@ -20,6 +21,11 @@ import orr_lighting.world_cache;
 [Host] public static const uint PLACE_LIGHTS = 32;
 /// Samples one cell draws each frame.
 [Host] public static const uint PLACE_DRAWS = 64;
+/// Surfaces of a cell it remembers.
+[Host] public static const uint PLACE_POINTS = 4;
+
+// The code of no direction's normal.
+public static const uint PLACE_NO_NORMAL = 0x80008000;
 
 public struct PlaceCell
 {
@@ -33,6 +39,9 @@ public struct PlaceCell
     // Share of the samples drawn from the cell's lights; 0 for a cell without samples.
     float share;
     uint2 _pad;
+    // Surfaces that lately fed it: render-space points, and in w their normals
+    // (`oct_encode_snorm16`) less a half turn of the bits, 0 for none.
+    uint4 points[PLACE_POINTS];
     LightSample samples[PLACE_DRAWS];
 }
 
@@ -91,6 +100,7 @@ public void place_feed(LightPlacesGpu* c, WorldCacheGpu* cache, SceneRoot* s, fl
     if (!slot_insert(c.checks, c.mask, place_key(c, cache, s, p, n, place_draw(random)), slot))
         return;
     PlaceCell* cell = c.cells + slot;
+    cell.points[pcg(random) % PLACE_POINTS] = uint4(asuint(p), oct_encode_snorm16(n) ^ PLACE_NO_NORMAL);
     uint home = pcg(id);
     for (uint i = 0; i < PLACE_LIGHTS; i++)
     {
