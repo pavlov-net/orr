@@ -9,6 +9,18 @@ p = argparse.ArgumentParser()
 p.add_argument("out")
 p.add_argument("--passes", type=int, default=0, help="also the N longest passes")
 a = p.parse_args()
+
+
+def needed(r):
+    """Device memory less what the prototype holds and the setting never reads, MiB."""
+    keys = dict(k.split("=") for k in r["keys"].split(",") if k)
+    mode = int(keys.get("nrc", 0))
+    unread = ["second shadow jobs"]
+    unread += [] if mode & 64 else ["bounce table"]
+    unread += [] if mode & (1 | 2 | 4 | 1024) else ["neural cache"]
+    return r["live_mib"] - sum(v for k, v in r["memory"].items() if k.startswith(tuple(unread)))
+
+
 groups = collections.OrderedDict()
 for path in sorted(glob.glob(os.path.join(a.out, "*", "results.jsonl"))):
     run = os.path.basename(os.path.dirname(path))
@@ -30,7 +42,7 @@ for (run, mode, motion), rows in groups.items():
         off = lambda k: f"{100 * (r[k] / base[k] - 1):+.0f}%" if base[k] else ""
         print(f"| {n} | {by('frame_ms')} | {off('frame_ms')} | {by('gpu_ms')} | {off('gpu_ms')} | {by('flip_frame')} | {off('flip_frame')} "
               f"| {by('flip_mean')} | {100 * r['bias']:+.1f}% | {100 * r['tile_bias_mean']:.1f}% | {100 * r['tiles_over_5pct']:.0f}% "
-              f"| {r['noise']:.4f} | {r['live_mib']:.0f} | {r['detail']} |")
+              f"| {r['noise']:.4f} | {needed(r):.0f} | {r['detail']} |")
         if a.passes:
             top = sorted(r["passes"].items(), key=lambda kv: -kv[1])[: a.passes]
             print("  " + ", ".join(f"{k} {v:.2f}" for k, v in top))

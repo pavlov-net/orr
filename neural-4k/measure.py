@@ -16,6 +16,7 @@ p.add_argument("--minutes", type=float, default=25)
 p.add_argument("--max-gib", type=float, default=27)
 p.add_argument("--extra", default="", help="keys added to every setting")
 p.add_argument("--ref-frames", type=int, default=0)
+p.add_argument("--scored", type=int, default=2, help="settings scored at once, about 6 GB each at 4K")
 p.add_argument("--dry", action="store_true")
 a = p.parse_args()
 
@@ -94,6 +95,7 @@ env = {
     "ORR_REC_REF": os.path.join(refs, f"{a.scene}-{a.extent}.bin"),
     "ORR_REC_WARM": "96",
     "ORR_REC_FRAMES": "24",
+    "ORR_REC_SCORED": str(a.scored),
     "ORR_REC_VARIANTS": variants,
 }
 if a.dry:

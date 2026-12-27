@@ -44,8 +44,6 @@ const KEPT: usize = 4;
 /// Frames before the timed ones whose mean duration is a whole frame's, the GPU's work overlapping as
 /// it does for a program.
 const PACED: u32 = 40;
-/// Settings whose images are scored at once, which at 3840 x 2160 takes several gigabytes each.
-const SCORED: usize = 2;
 /// Least bytes of a label of device memory that a line lists.
 const LISTED: u64 = 8 << 20;
 /// Share of the mean luminance added to a ratio's denominator.
@@ -155,6 +153,9 @@ struct Recorder {
     /// Where the reference is kept for later runs.
     kept: Option<PathBuf>,
     scores: Vec<std::thread::JoinHandle<String>>,
+    /// Settings whose images are scored at once (`ORR_REC_SCORED`), which at 3840 x 2160 takes several
+    /// gigabytes each.
+    scored: u32,
 }
 
 fn recorder() -> Option<std::sync::MutexGuard<'static, Recorder>> {
@@ -203,6 +204,7 @@ fn recorder() -> Option<std::sync::MutexGuard<'static, Recorder>> {
             reference,
             kept,
             scores: Vec::new(),
+            scored: number("ORR_REC_SCORED", 2).max(1),
         }))
     });
     recorder.as_ref().map(|r| r.lock().expect("recorder"))
@@ -563,7 +565,7 @@ impl Recorder {
             self.reference = Some(Arc::new(new));
         }
         let bias = self.dir.join(format!("{}-{name}-bias.png", self.at));
-        while self.scores.len() >= SCORED {
+        while self.scores.len() >= self.scored as usize {
             self.file_score();
         }
         self.scores.push(std::thread::spawn(move || {
