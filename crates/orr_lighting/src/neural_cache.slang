@@ -624,6 +624,9 @@ uint4* packed_start(NeuralCacheGpu* c, uint2 pixel)
     return c.starts + pixel.y * TABLE_COLUMNS + pixel.x;
 }
 
+// Bounces a voxel holds before those after it tell of changes.
+static const float REGION_NEED = 16.0;
+
 // `table_add` for NEURAL_TABLE_PACKED.
 bool packed_add(NeuralCacheGpu* c, uint2 pixel, float3 gathered)
 {
@@ -652,16 +655,19 @@ bool packed_add(NeuralCacheGpu* c, uint2 pixel, float3 gathered)
             float held = lerp(asfloat(v.y), asfloat(fine.y), a);
             float most = c.brightest * (region.ratio * max(asfloat(v.y), held) + region.more);
             light *= min(1.0, most / max(luminance_rec2020(light), 1e-9));
-            if (c.drift > 0.0)
+            // Only the finest voxel's own mean is what these places brought before: where a camera moves
+            // on to brighter ones, a wider voxel's differs from their light without any change of it.
+            if (c.drift > 0.0 && asfloat(fine.w) >= REGION_NEED)
             {
                 float l = luminance_rec2020(light);
+                float before = asfloat(fine.y);
                 float* now = (float*)region;
                 atomic_add_f32(now, l);
-                atomic_add_f32(now + 1, held);
-                atomic_add_f32(now + 2, (l - held) * (l - held));
+                atomic_add_f32(now + 1, before);
+                atomic_add_f32(now + 2, (l - before) * (l - before));
                 atomic_add_f32(now + 3, 1.0);
-                fades = region.fades != 0;
             }
+            fades = c.drift > 0.0 && region.fades != 0;
         }
         if (level == 0 && (holds || packed_free(c, v)))
         {
