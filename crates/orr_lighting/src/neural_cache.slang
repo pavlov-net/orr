@@ -800,8 +800,11 @@ public void shadow_teach(WorldCacheGpu* cache, uint2 cell, bool lit)
 // `place`: `neural_place` there.
 public float3 neural_incoming(WorldCacheGpu* cache, SceneRoot* s, float3 p, float3 normal, float4 u, NeuralPlace place)
 {
-    if ((cache.neural.mode & NEURAL_TABLE_PACKED) != 0)
-        return packed_light(cache.neural, cache, s, p, normal, u);
+    if (neural_packed(cache))
+    {
+        float held;
+        return packed_light(cache, s, p, normal, u, held);
+    }
     if ((cache.neural.mode & NEURAL_TABLE) != 0)
         return table_answer(cache.neural, place.cells, place.wide);
     NeuralQuery q;
@@ -822,7 +825,7 @@ public float neural_least_share(WorldCacheGpu* cache, NeuralPlace place)
     NeuralCacheGpu* c = cache.neural;
     if ((c.mode & NEURAL_TABLE) == 0 || c.smoothest <= 0.0)
         return 0.0;
-    if ((c.mode & NEURAL_TABLE_PACKED) != 0)
+    if (neural_packed(cache))
         return saturate(1.0 - asfloat(packed_find(c, packed_hash(c, cache, s, p, normal, u, 0)).w) / c.trust);
     uint wide;
     float held = table_cell(c, table_cells(c, cache, s, p, normal, u, false, wide)[0]).w;
