@@ -13,6 +13,14 @@ bazel_dep(name = "rules_cc", version = "0.2.31")
 bazel_dep(name = "rules_rs", version = "0.2.7")
 bazel_dep(name = "rules_swift", version = "3.1.2")
 
+# apple_support asks every Xcode on the machine for its SDKs, one after the other. This has it ask
+# the default one alone, which is the one that builds.
+single_version_override(
+    module_name = "apple_support",
+    patch_strip = 1,
+    patches = ["//bazel:apple_support_default_xcode.patch"],
+)
+
 # rules_cc doesn't find Visual C++ on a machine whose only Visual Studio is the Build Tools.
 single_version_override(
     module_name = "rules_cc",
@@ -344,8 +352,7 @@ http_archive(
     url = "https://artifacts.aswf.io/io/aswf/openvdb/models/smoke1.vdb/1.0.0/smoke1.vdb-1.0.0.zip",
 )
 
-# NVIDIA's DLSS SDK, for `--dlss`: its headers, link libraries and DLLs, without the large `dev` DLLs,
-# which only orr_dlss's `debug-overlay` feature loads.
+# NVIDIA's DLSS SDK, for `--dlss`: its headers, link libraries and DLLs.
 git_repository(
     name = "dlss",
     add_prefix = "sdk",
@@ -354,8 +361,7 @@ git_repository(
     remote = "https://github.com/NVIDIA/DLSS",
     sparse_checkout_patterns = [
         "/include/",
-        "/lib/Windows_x86_64/rel/",
-        "/lib/Windows_x86_64/x64/",
+        "/lib/Windows_x86_64/",
     ],
 )
 
