@@ -27,6 +27,11 @@ pub static CHANGED_TRIAL: AtomicU32 = AtomicU32::new(8);
 
 /// Experiment: frames after a light's brightness changes in which cells keep little history (0 for
 /// none); how many samples of it; and how many more, in percent, every frame after those.
+/// Of the sparse paths that find no cell to end in, one in 2 to this many feeds that cell while the
+/// cache forgets after lights changed, and for 7 views run no sparse paths then; and what that is in
+/// this frame.
+pub static FEED_TRIAL: AtomicU32 = AtomicU32::new(0);
+pub(crate) static FEED_NOW: AtomicU32 = AtomicU32::new(0);
 pub static HINT_TRIAL: [AtomicU32; 3] = [AtomicU32::new(0), AtomicU32::new(4), AtomicU32::new(0)];
 
 /// Experiment: the change of a cell's light, in percent of it, after which the cell takes the new
@@ -223,6 +228,8 @@ impl WorldCache {
         // Until cells may keep as much as ever.
         let limits = past == 0.0 || grow != 0 && kept < s.max_temporal_samples;
         let hinted = since < if grow != 0 { 36.0 } else { hint as f32 };
+        let feed = FEED_TRIAL.load(Ordering::Relaxed).min(7);
+        FEED_NOW.store(if hinted { feed } else { 0 }, Ordering::Relaxed);
         let mut neural_clear = clear;
         self.old.retain(|(replaced, _)| replaced + 8 > frame);
         if clear || self.asks != neural_cache::asks() {

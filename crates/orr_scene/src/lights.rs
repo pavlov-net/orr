@@ -439,6 +439,8 @@ pub fn brightness_changed(focus: [f32; 3], anew: bool) -> bool {
             let jumped = v - l.high > past || l.low - v > past || dark && l.lit >= LATE;
             l.lit = if dark { 0.0 } else { l.lit + 1.0 };
             if jumped {
+                // Kept light has followed the mean of late.
+                l.counted = l.mean;
                 l.mean = v;
             }
             moved = jumped

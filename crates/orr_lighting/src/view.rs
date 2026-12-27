@@ -47,8 +47,9 @@ use crate::shaders::{
         HOT_DEPTH_MASK, INTERIOR_POINT_WORDS, MANIFOLD_BASE_WORDS,
     },
     path::{
-        CACHE_SPARSE, CACHE_TERMINATE, EXP_SHIFT, LIGHT_ENVIRONMENT_BY_RAYS, LIGHT_FEEDBACK_COUNT,
-        LIGHT_FULL_PATHS, LIGHT_REPLAYS, LIGHT_WALKS_APART, SSS_FIRST_ONLY, SSS_PRIMARY_ONLY,
+        CACHE_FEED_AT, CACHE_SPARSE, CACHE_TERMINATE, EXP_SHIFT, LIGHT_ENVIRONMENT_BY_RAYS,
+        LIGHT_FEEDBACK_COUNT, LIGHT_FULL_PATHS, LIGHT_REPLAYS, LIGHT_WALKS_APART, SSS_FIRST_ONLY,
+        SSS_PRIMARY_ONLY,
     },
     restir::{RESTIR_DROPS_BLOCKED, RESTIR_HISTORY, RESTIR_MAX_NEIGHBORS},
 };
@@ -2754,6 +2755,9 @@ impl LightingKernels {
         let mode = path_mode(lighting);
         let sparse_paths =
             sparse_paths(scene, pass.scene_features, lighting) && scene.premultiplied_cache();
+        // Experiment: no path finds a cell to end in then, so ordinary ones do as well.
+        let feed = crate::world_cache::FEED_NOW.load(std::sync::atomic::Ordering::Relaxed);
+        let sparse_paths = sparse_paths && feed != 7;
         let pixel_fraction = lighting.pixel_fraction.clamp(MIN_PIXEL_FRACTION, 1.0);
         // The full paths of sparse paths feed the world cache as update paths do, but where only
         // some run or a layer before the first surface may split them by wavelength.
@@ -3031,7 +3035,7 @@ impl LightingKernels {
             } | if reference {
                 0
             } else {
-                lighting.experiment << EXP_SHIFT
+                lighting.experiment << EXP_SHIFT | (feed % 7) << CACHE_FEED_AT
             },
             block: 1,
             feedback: view.feedback[written].target.store,

@@ -133,7 +133,9 @@ pub use view::{
     REPEAT_TRIAL, ReferenceSettings, ThinLens, TracedKind, UPDATE_BLOCK_TRIAL, ViewLighting,
     ViewPass, WaitedPaths, path_mask,
 };
-pub use world_cache::{CHANGED_TRIAL, HINT_TRIAL, MAX_CAPACITY_LOG2, SNAP_TRIAL, WorldCacheStats};
+pub use world_cache::{
+    CHANGED_TRIAL, FEED_TRIAL, HINT_TRIAL, MAX_CAPACITY_LOG2, SNAP_TRIAL, WorldCacheStats,
+};
 
 use orr_gpu::{ComputePipeline, Device, KernelSet, ShaderModule, ShaderStage, SpecData};
 

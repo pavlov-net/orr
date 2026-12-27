@@ -2122,7 +2122,12 @@ bool sparse_end(PathRoot r, uint slot, uint2 pixel, bool feedback, PathWords at,
         // A path that split by wavelength gathers light of its own wavelengths alone, which no cell
         // takes (`start_spectral`).
         if (!walks_apart(r) && (!path_disperses(r) || (load_coherent(path_spectral(r, slot) + 5).w & SPECTRAL_ON) == 0))
-            sparse_feeds(at);
+        {
+            // By chance alone, whatever the cell or the light, so that it doesn't bias the light.
+            uint one_in = 1u << ((r.cache_flags >> CACHE_FEED_AT) & 7);
+            if (one_in == 1 || rng.next() * float(one_in) < 1.0)
+                sparse_feeds(at);
+        }
         return false;
     }
     // The linked medium's transmittance over a stretch no march weighed, which the vertex would
