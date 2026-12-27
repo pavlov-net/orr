@@ -847,6 +847,11 @@ public bool neural_far(WorldCacheGpu* cache, uint2 pixel, float t, out float3 li
 // The light a diffuse lobe's ray brings the surface at `p` on average, nits.
 public float3 neural_incoming(WorldCacheGpu* cache, SceneRoot* s, float3 p, float3 normal, float4 u)
 {
+    if (neural_packed(cache))
+    {
+        float held;
+        return packed_light(cache, s, p, normal, u, held);
+    }
     if ((cache.neural.mode & NEURAL_TABLE) != 0)
     {
         uint wide;
@@ -871,6 +876,8 @@ public float neural_least_share(WorldCacheGpu* cache, SceneRoot* s, float3 p, fl
     NeuralCacheGpu* c = cache.neural;
     if ((c.mode & NEURAL_TABLE) == 0 || c.trust <= 0.0)
         return 0.0;
+    if (neural_packed(cache))
+        return saturate(1.0 - asfloat(packed_find(c, packed_hash(c, cache, s, p, normal, u, 0)).w) / c.trust);
     uint wide;
     float held = table_cell(c, table_cells(c, cache, s, p, normal, u, false, wide)[0]).w;
     return saturate(1.0 - held / c.trust);
