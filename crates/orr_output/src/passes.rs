@@ -295,6 +295,12 @@ impl OutputView {
         Some(color.texture())
     }
 
+    /// The sampled view of [`Self::depth_of_field_color`].
+    pub fn depth_of_field_color_index(&self) -> Option<TextureIndex> {
+        let color = self.dof.as_ref()?.color.as_ref()?;
+        Some(color.sampled)
+    }
+
     /// What lighting traces this frame's background layer from, for the view's next
     /// depth-of-field pass to fill holes with: once a pass with
     /// [`PostQuality::dof_ray_hole_fill`](crate::PostQuality::dof_ray_hole_fill) wrote the mask
