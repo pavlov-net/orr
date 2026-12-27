@@ -436,7 +436,9 @@ pub fn brightness_changed(focus: [f32; 3], anew: bool) -> bool {
             if jumped {
                 l.mean = v;
             }
-            moved = jumped || (l.mean - l.counted).abs() > 0.2 * l.mean.max(l.counted);
+            moved = jumped
+                || (l.mean - l.counted).abs()
+                    > 0.2 * l.mean.max(l.counted) + 0.5 * (l.high - l.low);
             l.low = l.low.min(v);
             l.high = l.high.max(v);
         }
