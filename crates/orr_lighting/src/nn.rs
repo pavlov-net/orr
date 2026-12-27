@@ -283,7 +283,18 @@ pub struct Trainer {
     loss: ComputePipeline,
     backward: ComputePipeline,
     update: ComputePipeline,
+    matrix_unit: Option<MatrixUnit>,
     steps: u32,
+}
+
+/// The multiplies of a step on Metal's matrix unit.
+struct MatrixUnit {
+    forward: ComputePipeline,
+    backward: ComputePipeline,
+    gradient: ComputePipeline,
+    /// Per `chunk` samples, each weight's derivative over them.
+    gradients: Allocation<f32>,
+    chunk: usize,
 }
 
 impl Trainer {
@@ -303,6 +314,23 @@ impl Trainer {
             device.gpu_malloc::<f32>(MemoryKind::DeviceLocal, (rows * count) as u64, name)
         };
         let units = network.sizes.iter().map(|s| s + 1).sum();
+        let matrix_unit = if cfg!(target_vendor = "apple") {
+            // Enough chunks to fill the GPU, few enough that summing them is cheap.
+            let chunk = (count / 8).clamp(1024, 4096);
+            Some(MatrixUnit {
+                forward: pipeline("matrix_forward")?,
+                backward: pipeline("matrix_backward")?,
+                gradient: pipeline("matrix_gradient")?,
+                gradients: device.gpu_malloc::<f32>(
+                    MemoryKind::DeviceLocal,
+                    (network.weights.len() * count.div_ceil(chunk)) as u64,
+                    "weight gradients",
+                )?,
+                chunk,
+            })
+        } else {
+            None
+        };
         let trainer = Self {
             device: device.clone(),
             weights: place(device, list, &network.weights, "weights")?,
@@ -322,20 +350,26 @@ impl Trainer {
             loss: pipeline("loss")?,
             backward: pipeline("backward")?,
             update: pipeline("step")?,
+            matrix_unit,
             steps: 0,
         };
-        // The bias's input to the first layer; `forward` writes the other layers'.
+        // Each layer's input to its biases.
         let ones = place(device, list, &vec![1.0f32; count], "ones")?;
         list.barrier(Stages::TRANSFER, Stages::TRANSFER, Hazards::empty());
-        list.copy(
-            trainer
-                .values
-                .gpu()
-                .offset((trainer.sizes[0] * count) as u64)
-                .cast::<u8>(),
-            ones.gpu().cast::<u8>(),
-            (count * 4) as u64,
-        );
+        let mut row = 0;
+        for width in &trainer.sizes[..trainer.sizes.len() - 1] {
+            row += width;
+            list.copy(
+                trainer
+                    .values
+                    .gpu()
+                    .offset((row * count) as u64)
+                    .cast::<u8>(),
+                ones.gpu().cast::<u8>(),
+                (count * 4) as u64,
+            );
+            row += 1;
+        }
         list.barrier(Stages::TRANSFER, Stages::ALL, Hazards::empty());
         Ok(trainer)
     }
@@ -367,6 +401,8 @@ impl Trainer {
         self.steps += 1;
         let n = self.count as u32;
         let layers = self.sizes.len() - 1;
+        let chunk = self.matrix_unit.as_ref().map_or(self.count, |m| m.chunk);
+        let chunks = self.count.div_ceil(chunk);
         let mut roots = Vec::with_capacity(layers);
         let (mut row, mut at) = (0u64, 0u64);
         for l in 0..layers {
@@ -395,24 +431,43 @@ impl Trainer {
                 step: self.steps,
                 rate,
                 block: (at / 4) as u32,
+                gradients: self.matrix_unit.as_ref().map_or(GpuPtr::NULL, |m| {
+                    m.gradients.gpu().offset(at * chunks as u64)
+                }),
+                chunk: chunk as u32,
+                chunks: chunks as u32,
             });
             row = next;
             at += ((k + 1) * r) as u64;
         }
         let groups = n.div_ceil(32);
+        let tiles = |rows: u32| rows.div_ceil(nn_train::MATRIX_TILE);
         let wait = |list: &mut CommandList<'_>| {
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
         };
         wait(list);
         for r in &roots {
-            list.dispatch_inline(&self.forward, r, [groups, r.height + 1, 1]);
+            match &self.matrix_unit {
+                Some(m) => list.dispatch_inline(&m.forward, r, [groups, tiles(r.height), 1]),
+                None => list.dispatch_inline(&self.forward, r, [groups, r.height, 1]),
+            }
             wait(list);
         }
         let last = roots.last().expect("a layer");
         list.dispatch_inline(&self.loss, last, [groups, 1, 1]);
         wait(list);
         for r in roots[1..].iter().rev() {
-            list.dispatch_inline(&self.backward, r, [groups, r.width, 1]);
+            match &self.matrix_unit {
+                Some(m) => list.dispatch_inline(&m.backward, r, [groups, tiles(r.width), 1]),
+                None => list.dispatch_inline(&self.backward, r, [groups, r.width, 1]),
+            }
+            wait(list);
+        }
+        if let Some(m) = &self.matrix_unit {
+            for r in &roots {
+                let extent = [tiles(r.width + 1), tiles(r.height), r.chunks];
+                list.dispatch_inline(&m.gradient, r, extent);
+            }
             wait(list);
         }
         for r in &roots {
