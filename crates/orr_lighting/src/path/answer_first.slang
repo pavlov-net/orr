@@ -1,6 +1,7 @@
 // Lights the first surfaces of a view's pixels by the neural cache (NEURAL_FIRST): all the light of the
 // paths that ended there, and part of that of the ones that ran whole, which teach it.
 #include "orr_root.h"
+import orr_color.luminance;
 import orr_shaders.abi;
 import orr_shaders.packing;
 import orr_shaders.random;
@@ -36,7 +37,10 @@ void main(uint3 id : SV_DispatchThreadID)
     float3 light = neural_first_light(r.cache, r.scene, hit, pcg3d(uint3(pixel, r.frame)).x, whole, sent);
     if (!live)
         return;
-    float3 answer = before + pre_exposure * through * light;
+    float gain = neural_first_gain(r.cache, pixel);
+    if (whole)
+        neural_first_weigh(r.cache, pixel, luminance_rec2020(max(texel.rgb - before, 0.0)) / pre_exposure, luminance_rec2020(through * light));
+    float3 answer = before + pre_exposure * gain * through * light;
     if (whole)
         answer = lerp(answer, texel.rgb, r.cache.neural.first_mix);
     radiance[pixel] = float4(quantize_half(apply_hdr_ceiling(max(answer, 0.0)), 0.5), texel.a);

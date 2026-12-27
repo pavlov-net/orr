@@ -13,11 +13,14 @@ use crate::nn::{Learner, Network};
 use crate::scene::{FRAME_SLOTS, Ring, Roots, device_local};
 use crate::shaders::neural_cache::train;
 use crate::shaders::neural_tables::{
-    FIRST_LIT, FIX_CELLS, NEURAL_BOUNCE_COLUMNS, NEURAL_BOUNCE_ROWS, NEURAL_FIRST, NEURAL_GLOSS,
-    NEURAL_INPUTS, NEURAL_KEEPS_FIRST, NEURAL_LAYERS, NEURAL_OUTPUTS, NEURAL_TABLE_PACKED,
-    NEURAL_WIDTH, SHADOW_CELLS, TABLE_ALL_CELLS, TABLE_COLUMNS, TABLE_REGIONS, TABLE_ROWS,
+    FIRST_LIT, FIRST_TILE_COLUMNS, FIRST_TILE_ROWS, FIX_CELLS, NEURAL_BOUNCE_COLUMNS,
+    NEURAL_BOUNCE_ROWS, NEURAL_FIRST, NEURAL_GLOSS, NEURAL_INPUTS, NEURAL_KEEPS_FIRST,
+    NEURAL_LAYERS, NEURAL_OUTPUTS, NEURAL_TABLE_PACKED, NEURAL_WIDTH, SHADOW_CELLS,
+    TABLE_ALL_CELLS, TABLE_COLUMNS, TABLE_REGIONS, TABLE_ROWS,
 };
-use crate::shaders::types::{FirstHit, NeuralCacheGpu, NeuralSample, NeuralState, TableRegion};
+use crate::shaders::types::{
+    FirstHit, FirstTile, NeuralCacheGpu, NeuralSample, NeuralState, TableRegion,
+};
 use crate::{Error, KernelSet, pipeline};
 
 /// Settings that replace the environment's, by the names there without `ORR_NRC_` in lower case, and
@@ -84,6 +87,11 @@ struct Settings {
     /// Whether one in 16 of the paths it answers for goes on for training alone.
     hides: u32,
     steps: u32,
+    /// Steps in place of those from `start` frames after the last cut or change of the lights on, in
+    /// every `every`th frame; 0 for the same.
+    rest: u32,
+    start: u64,
+    every: u64,
     batch: u32,
     rate: f32,
     mean: f32,
@@ -118,6 +126,10 @@ struct Settings {
     mirror: f32,
     /// How much of its own light a pixel whose whole path ran shows (NEURAL_FIRST).
     first_mix: f32,
+    first_sure: f32,
+    first_keep: f32,
+    first_doubt: f32,
+    first_least: f32,
     /// Train on frames of this index and below alone.
     until: u64,
 }
@@ -142,9 +154,13 @@ pub(crate) struct NeuralCache {
     fixes: Allocation<[u16; 4]>,
     readback: Allocation<f32>,
     firsts: Option<Firsts>,
+    first_tiles: Allocation<FirstTile>,
     roots: Ring<NeuralCacheGpu>,
     train_roots: Roots<train::Root, { FRAME_SLOTS * MAX_STEPS }>,
     trains: bool,
+    /// This frame's steps, and the frame the learning last started afresh.
+    steps: u32,
+    since: u64,
 }
 
 /// The first surfaces of a view's pixels, `ORR_NRC_PIXELS` of them, on their way to files.
@@ -306,6 +322,7 @@ impl Firsts {
 pub(crate) struct TrainPipelines {
     reset: ComputePipeline,
     regions: ComputePipeline,
+    first_tiles: ComputePipeline,
     change: ComputePipeline,
     measure: ComputePipeline,
     begin: ComputePipeline,
@@ -322,6 +339,7 @@ impl TrainPipelines {
         Ok(Self {
             reset: kernel("reset")?,
             regions: kernel("regions")?,
+            first_tiles: kernel("first_tiles")?,
             change: kernel("change")?,
             measure: kernel("measure")?,
             begin: kernel("begin")?,
@@ -378,6 +396,9 @@ impl NeuralCache {
             drift: var("ORR_NRC_DRIFT", -6.0),
             drift_frames: var("ORR_NRC_DFRAMES", 16.0),
             steps: var("ORR_NRC_STEPS", 4),
+            rest: var("ORR_NRC_REST", 0),
+            start: var("ORR_NRC_START", 64),
+            every: var("ORR_NRC_EVERY", 1),
             batch: var("ORR_NRC_BATCH", 16384),
             rate: var("ORR_NRC_RATE", 1e-2),
             mean: var("ORR_NRC_MEAN", 0.99),
@@ -401,6 +422,10 @@ impl NeuralCache {
             until: var("ORR_NRC_UNTIL", u64::MAX),
             mirror: var("ORR_NRC_MIRROR", 0.25),
             first_mix: var("ORR_NRC_FIRST_MIX", 1.0),
+            first_sure: var("ORR_NRC_FIRST_SURE", 0.0),
+            first_keep: var("ORR_NRC_FIRST_KEEP", 0.75),
+            first_doubt: var("ORR_NRC_FIRST_DOUBT", 0.0),
+            first_least: var("ORR_NRC_FIRST_LEAST", 0.25),
         };
         assert!((1..=MAX_STEPS as u32).contains(&settings.steps));
         let entries = 1u64 << settings.entries_log2;
@@ -409,7 +434,16 @@ impl NeuralCache {
         let mut sizes = vec![NEURAL_WIDTH as usize; NEURAL_LAYERS as usize + 2];
         sizes[0] = NEURAL_INPUTS as usize;
         sizes[NEURAL_LAYERS as usize + 1] = NEURAL_OUTPUTS as usize;
-        let network = Network::new(&sizes, settings.seed + 1);
+        let from: String = var("ORR_NRC_FROM", String::new());
+        let network = if from.is_empty() {
+            Network::new(&sizes, settings.seed + 1)
+        } else {
+            std::fs::read(&from)
+                .ok()
+                .and_then(|b| Network::from_bytes(&b))
+                .filter(|n| n.sizes == sizes)
+                .unwrap_or_else(|| panic!("ORR_NRC_FROM: {from} holds no network of {sizes:?}"))
+        };
         Ok(Some(Self {
             learner: Learner::new(device, list, &network, settings.batch)?,
             features: device_local(device, entries, "neural cache features")?,
@@ -448,13 +482,20 @@ impl NeuralCache {
                 (FRAME_SLOTS * STATS) as u64,
                 "neural cache readback",
             )?,
+            first_tiles: device_local(
+                device,
+                u64::from(FIRST_TILE_COLUMNS * FIRST_TILE_ROWS),
+                "first surface tiles",
+            )?,
             firsts: (settings.mode & (NEURAL_KEEPS_FIRST | NEURAL_FIRST) != 0)
                 .then(|| Firsts::new(device))
                 .transpose()?,
             roots: Ring::new(device, "neural cache roots")?,
             train_roots: Roots::new(device, "neural cache train roots")?,
-            settings,
             trains: true,
+            steps: settings.steps,
+            since: 0,
+            settings,
         }))
     }
 
@@ -466,7 +507,12 @@ impl NeuralCache {
         clear: bool,
         step: f32,
     ) -> GpuPtr<NeuralCacheGpu> {
+        if clear || step != 1.0 {
+            self.since = frame;
+        }
         let s = &self.settings;
+        let rests = s.rest > 0 && frame >= self.since + s.start;
+        self.steps = if rests { s.rest.min(s.steps) } else { s.steps };
         if s.report && frame % 32 == 0 {
             let r = &self.readback.as_slice().unwrap()[slot * STATS..][..STATS];
             log::info!(
@@ -489,7 +535,7 @@ impl NeuralCache {
                 samples: self.samples.gpu(),
                 state: self.state.gpu(),
                 entry_mask: entries - 1,
-                capacity: s.steps * s.batch * 5 / 4,
+                capacity: self.steps * s.batch * 5 / 4,
                 base_log2: s.base_log2,
                 lod_scale: s.lod_scale,
                 mode: s.mode,
@@ -528,10 +574,15 @@ impl NeuralCache {
                 first_hits: self.firsts.as_ref().map_or(GpuPtr::NULL, |f| f.hits.gpu()),
                 mirror: s.mirror,
                 first_mix: s.first_mix,
+                first_tiles: self.first_tiles.gpu(),
+                first_sure: s.first_sure,
+                first_keep: s.first_keep,
+                first_doubt: s.first_doubt,
+                first_least: s.first_least,
             },
         );
         let state = self.learner.state();
-        for step in 0..s.steps {
+        for step in 0..self.steps {
             self.train_roots.write(
                 slot * MAX_STEPS + step as usize,
                 train::Root {
@@ -547,7 +598,7 @@ impl NeuralCache {
                     readback: self.readback.gpu().offset((slot * STATS) as u64),
                     entries,
                     iteration: step,
-                    iterations: s.steps,
+                    iterations: self.steps,
                     batch: s.batch,
                     rate: s.feature_rate,
                     mean: s.feature_mean,
@@ -561,6 +612,7 @@ impl NeuralCache {
             );
         }
         self.trains = clear || frame <= s.until && s.mode & (63 | NEURAL_GLOSS | NEURAL_FIRST) != 0;
+        self.trains &= clear || !rests || frame.is_multiple_of(s.every);
         cache
     }
 
@@ -580,7 +632,7 @@ impl NeuralCache {
         let next = |list: &mut CommandList<'_>| {
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
         };
-        let capacity = s.steps * s.batch * 5 / 4;
+        let capacity = self.steps * s.batch * 5 / 4;
         if clear {
             list.dispatch(&p.reset, root(0), [(1 << s.entries_log2) / 256, 1, 1]);
             list.dispatch(&p.forget, root(0), [capacity.div_ceil(64), 1, 1]);
@@ -593,6 +645,10 @@ impl NeuralCache {
         if s.mode & NEURAL_TABLE_PACKED != 0 {
             list.dispatch(&p.regions, root(0), [TABLE_REGIONS / 64, 1, 1]);
         }
+        if s.mode & NEURAL_FIRST != 0 && s.first_sure + s.first_doubt > 0.0 {
+            let groups = (FIRST_TILE_COLUMNS * FIRST_TILE_ROWS).div_ceil(64);
+            list.dispatch(&p.first_tiles, root(0), [groups, 1, 1]);
+        }
         if !self.trains {
             return;
         }
@@ -604,7 +660,7 @@ impl NeuralCache {
             list.dispatch(&p.correct, root(0), [capacity.div_ceil(64), 1, 1]);
             next(list);
         }
-        for step in 0..s.steps {
+        for step in 0..self.steps {
             list.dispatch(&p.gradients, root(step), [s.batch.div_ceil(32), 1, 1]);
             next(list);
             list.dispatch(
@@ -612,7 +668,8 @@ impl NeuralCache {
                 root(step),
                 [(s.batch * 6).div_ceil(64), 1, 1],
             );
-            self.learner.step(list, s.rate, s.mean, step + 1 == s.steps);
+            self.learner
+                .step(list, s.rate, s.mean, step + 1 == self.steps);
             list.dispatch(&p.next_step, root(step), [1, 1, 1]);
             next(list);
         }

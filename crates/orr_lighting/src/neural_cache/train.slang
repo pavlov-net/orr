@@ -95,6 +95,8 @@ void reset(uint3 id: SV_DispatchThreadID)
         for (uint b = i; b < 2 * TABLE_COLUMNS * TABLE_ROWS; b += root.entries)
             root.cache.starts[b] = uint4(0);
     }
+    for (uint b = i; b < FIRST_TILE_ROWS * FIRST_TILE_COLUMNS && i < root.entries; b += root.entries)
+        root.cache.first_tiles[b] = {};
     if (i == 0)
     {
         NeuralState s = {};
@@ -423,4 +425,16 @@ void forget(uint3 id: SV_DispatchThreadID)
 {
     if (id.x < root.cache.capacity)
         root.cache.samples[id.x].set = 0;
+}
+
+// Takes in what the last frame's whole paths found (`FirstTile`).
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void first_tiles(uint3 id: SV_DispatchThreadID)
+{
+    if (id.x >= FIRST_TILE_ROWS * FIRST_TILE_COLUMNS)
+        return;
+    FirstTile* t = root.cache.first_tiles + id.x;
+    t.late = t.late * root.cache.first_keep + t.now;
+    t.now = float4(0.0);
 }
