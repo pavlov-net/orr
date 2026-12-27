@@ -12,6 +12,9 @@ use crate::shaders::regain;
 /// Pixels of the traced image per side of a tile.
 const TILE: u32 = 16;
 
+/// Pixels of the traced image per side of a block, whose mean luminance chooses its pixels' range.
+const BLOCK: u32 = 4;
+
 /// Frames a tile remembers: more flicker less and follow a change of light later.
 const FRAMES: f32 = 32.0;
 
@@ -20,6 +23,9 @@ const PRIOR: f32 = 4.0;
 
 /// Stops a tile's light changes by before it starts to forget; at twice that it forgets everything.
 const CHANGE: f32 = 0.5;
+
+/// The most one frame's ratio counts, so that a rare bright sample doesn't outweigh the others.
+const FRAME: f32 = 4.0;
 
 /// The most a pixel is multiplied by, and the inverse of the least.
 const MOST: f32 = 2.0;
@@ -50,13 +56,15 @@ pub struct RegainPass {
 /// The pass and what it remembers of one view.
 pub struct Regain {
     device: Device,
+    soften: ComputePipeline,
     gather: ComputePipeline,
+    remember: ComputePipeline,
     smooth: ComputePipeline,
     apply: ComputePipeline,
     roots: Allocation<regain::Root>,
     slots: u64,
-    /// Both frames' tiles, the blended ones, and what they were made for.
-    tiles: Option<([Allocation<[f32; 2]>; 3], [u32; 2])>,
+    /// Both frames' tiles, the blended ones, this frame's sums, and what they were made for.
+    tiles: Option<([Allocation<[f32; 2]>; 4], Allocation<f32>, [u32; 2])>,
     frame: u64,
 }
 
@@ -70,7 +78,9 @@ impl Regain {
         let slots = u64::from(frames_in_flight.max(1));
         Ok(Self {
             device: device.clone(),
+            soften: pipeline("soften")?,
             gather: pipeline("gather")?,
+            remember: pipeline("remember")?,
             smooth: pipeline("smooth")?,
             apply: pipeline("apply")?,
             roots: device.gpu_malloc(MemoryKind::Upload, slots, "regain roots")?,
@@ -82,20 +92,23 @@ impl Regain {
 
     /// Records the pass.
     pub fn record(&mut self, list: &mut CommandList<'_>, pass: &RegainPass) -> Result<()> {
-        let tile = TILE;
-        let grid = pass.render.map(|e| e.div_ceil(tile));
+        let grid = pass.render.map(|e| e.div_ceil(TILE));
         let key = grid;
         let mut reset = pass.reset;
-        if self.tiles.as_ref().is_none_or(|(_, k)| *k != key) {
+        if self.tiles.as_ref().is_none_or(|(_, _, k)| *k != key) {
             let count = u64::from(grid[0]) * u64::from(grid[1]) * SLOTS;
             let make = || {
                 self.device
                     .gpu_malloc(MemoryKind::DeviceLocal, count, "regain tiles")
             };
-            self.tiles = Some(([make()?, make()?, make()?], key));
+            let blocks = count / SLOTS * u64::from((TILE / BLOCK).pow(2));
+            let soft =
+                self.device
+                    .gpu_malloc(MemoryKind::DeviceLocal, blocks, "regain luminance")?;
+            self.tiles = Some(([make()?, make()?, make()?, make()?], soft, key));
             reset = true;
         }
-        let tiles = &self.tiles.as_ref().expect("made above").0;
+        let (tiles, soft, _) = self.tiles.as_ref().expect("made above");
         let now = (self.frame % 2) as usize;
         let slot = self.frame % self.slots;
         self.frame += 1;
@@ -121,19 +134,34 @@ impl Regain {
             ],
             columns: grid[0],
             rows: grid[1],
-            tile,
+            tile: TILE,
             frames: FRAMES,
             prior: PRIOR,
             most: MOST,
             shown: tiles[2].gpu(),
-            transparency: pass.transparency.unwrap_or(TextureIndex::NONE),
             change: CHANGE,
+            frame: FRAME,
+            block: BLOCK,
+            transparency: pass.transparency.unwrap_or(TextureIndex::NONE),
+            fresh: tiles[3].gpu(),
+            soft: soft.gpu(),
+            _pad0: 0,
+            _pad1: 0,
             reset: u32::from(reset),
         };
         let root = self.roots.gpu().offset(slot);
         list.begin_pass("regain", false);
+        let blocks = pass.render.map(|e| e.div_ceil(BLOCK).div_ceil(8));
+        list.dispatch(&self.soften, root, [blocks[0], blocks[1], 1]);
+        list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
         list.dispatch(
             &self.gather,
+            root,
+            [grid[0].div_ceil(4), grid[1].div_ceil(4), 1],
+        );
+        list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+        list.dispatch(
+            &self.remember,
             root,
             [grid[0].div_ceil(4), grid[1].div_ceil(4), 1],
         );
