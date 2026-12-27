@@ -52,11 +52,11 @@ public static const uint NEURAL_TABLE_SPREAD = 1 << 8;
 public static const float TABLE_BRIGHTEST = 10.0;
 // A table of how often places see each light: a view's path takes most of its shadow rays for what
 // they would find where nearly all before them found the same (`shadow_known`).
-public static const uint NEURAL_SHADOWS = 1 << 10;
+public static const uint NEURAL_SHADOWS = 1 << 13;
 // So do the world cache's update paths.
-public static const uint NEURAL_SHADOWS_UPDATES = 1 << 11;
+public static const uint NEURAL_SHADOWS_UPDATES = 1 << 14;
 // Paths' light candidates are resampled by how often the place sees each light, too.
-public static const uint NEURAL_SHADOWS_PICK = 1 << 12;
+public static const uint NEURAL_SHADOWS_PICK = 1 << 15;
 [Host] public static const uint SHADOW_CELLS = 1 << 22;
 // The rays a place holds for a light before their word is taken, and before it halves them.
 public static const uint SHADOW_NEED = 32;
