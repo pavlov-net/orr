@@ -1012,6 +1012,7 @@ LightPick resample_light<let LOCAL : bool, B : ILightDensity>(PathRoot r, B b, f
         // The winner stays live as the candidate it is, and is drawn once more past the last one.
         uint winner = count;
         uint other = count;
+        bool halves = two && neural_halves(r.cache);
         float other_light = 0.0;
         float other_won = 1.0;
         uint other_draw = two ? pcg(rng.next_bits() ^ 0x7365636f) : 0;
@@ -1019,6 +1020,14 @@ LightPick resample_light<let LOCAL : bool, B : ILightDensity>(PathRoot r, B b, f
         for (uint n = 0; n <= count + (two ? 1 : 0); n++)
         {
             bool again = n >= count;
+            // The other's light alone: the first's half of the candidates brought none.
+            if (two && n == count && winner == count)
+            {
+                winner = other;
+                light = other_light;
+                won = other_won;
+                other = count;
+            }
             if (again && winner == count)
                 break;
             uint i = again ? n == count ? winner : other : n;
@@ -1079,6 +1088,13 @@ LightPick resample_light<let LOCAL : bool, B : ILightDensity>(PathRoot r, B b, f
                 w *= abs(given.scale);
             if (!(w > 0.0) || !isfinite(w))
                 continue;
+            // Each of two winners may have half of the candidates, which they then never share.
+            float others = w;
+            if (two && halves && !directional)
+            {
+                others = (i & 1) != 0 ? 2.0 * w : 0.0;
+                w = 2.0 * w - others;
+            }
             bool wins;
             float seen = 0.5;
             if (directional && LOCAL && local && v.local != nullptr)
@@ -1089,14 +1105,14 @@ LightPick resample_light<let LOCAL : bool, B : ILightDensity>(PathRoot r, B b, f
                 float other_u = unit_float(other_draw);
                 if (directional)
                 {
-                    float chance = directional_chance(w, other_light, seen);
+                    float chance = directional_chance(others, other_light, seen);
                     wins = other_u < chance;
-                    other_light = wins ? w / chance : other_light / (1.0 - chance);
+                    other_light = wins ? others / chance : other_light / (1.0 - chance);
                 }
                 else
                 {
-                    other_light += w;
-                    wins = other_u * other_light < w;
+                    other_light += others;
+                    wins = other_u * other_light < others;
                 }
                 if (wins)
                 {
@@ -1122,10 +1138,10 @@ LightPick resample_light<let LOCAL : bool, B : ILightDensity>(PathRoot r, B b, f
             }
         }
         k.weight = light / won;
-        if (two && winner != count && other != count && other != winner)
+        if (two && other != winner)
         {
             k.weight *= 0.5;
-            k.second.weight = 0.5 * other_light / other_won;
+            k.second.weight = other != count ? 0.5 * other_light / other_won : 0.0;
         }
     }
     rng.dimension = end;
