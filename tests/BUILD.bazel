@@ -364,8 +364,6 @@ software_gpu_test(
             ],
             "glass": [
                 "glass/",
-                # The driver blurs minified textures at traced hits.
-                "--skip=glass/window_texture",
             ],
             "lights": [
                 "lights/",
@@ -375,8 +373,6 @@ software_gpu_test(
                 "materials/",
                 # As geometry/strands.
                 "--skip=materials/hair",
-                # As glass/window_texture.
-                "--skip=materials/normal_maps",
             ],
         }.items()
     ]

@@ -26,6 +26,8 @@ def software_gpu_test(name, test, args, env = {}, **kwargs):
         env = {
             # LLVM's code for AVX-512 is wrong in large kernels.
             "GALLIUM_OVERRIDE_CPU_CAPS": "avx",
+            # Rays that hit apart would share the texture level of the coarsest of four.
+            "GALLIVM_PERF": "no_quad_lod",
             "LD_LIBRARY_PATH": _VULKAN,
             # It would hold only machine code, which takes little of a pipeline's time to make.
             "MESA_SHADER_CACHE_DISABLE": "true",
