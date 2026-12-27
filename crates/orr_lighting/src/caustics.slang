@@ -202,7 +202,8 @@ public struct PhotonSourceGpu
     uint measured;
     // The pool positions the copies' caster lists asked for this frame (`casters`' `pool`).
     uint list_wanted;
-    uint _pad0;
+    // The cells the last resolve left occupied.
+    uint occupied;
 }
 
 // A reference photon: where it deposited, the receiver's geometric normal on its side, its flux
@@ -630,11 +631,11 @@ public float3 map_radiance<R : IPhotonReceiver>(CausticsGpu* g, float3 p, float3
     return sum / (PI * r2);
 }
 
-// Whether the caustics hold any light to gather once the frame's photons and resolve are done:
-// a grid's occupied cells, a map's deposits.
+// Whether the caustics hold any light to gather: the cells a grid's last resolve left occupied, or
+// a map's deposits of this frame.
 public bool caustics_hold_light(CausticsGpu* g)
 {
-    return g.counters[g.mode == CAUSTICS_MAP ? CAUSTIC_DEPOSITS : CAUSTIC_OCCUPIED] > 0;
+    return (g.mode == CAUSTICS_MAP ? g.counters[CAUSTIC_DEPOSITS] : g.source.occupied) > 0;
 }
 
 // The photons a frame starts, over which each carries its flux: a map's frame all it launches,
