@@ -21,7 +21,8 @@ p.add_argument("--dry", action="store_true")
 a = p.parse_args()
 
 BRIGHT = "regain=32,regain_wide=1"
-FORGETS = BRIGHT + ",regain_change=35,regain_frame=400,regain_soft=4"
+# The final one, which moves little a frame.
+FINAL = BRIGHT + ",regain_frame=400,regain_soft=4"
 PATHS = "sparse=1,photons=25,exp=128,nrc=2097152,depth=8"
 TABLE = "nrc=2163136,nrc_base=-7,nrc_hides=0,nrc_drift=0,go=10,seen=25"
 S = {
@@ -31,11 +32,11 @@ S = {
     "search": "nrc=2097152",
     "depth": "depth=8",
     "bright": BRIGHT,
-    "forgets": FORGETS,
+    "final": FINAL,
     "paths": PATHS,
-    "all": PATHS + "," + FORGETS,
+    "all": PATHS + "," + FINAL,
     # With the table of bounced light.
-    "table": PATHS + "," + TABLE + "," + FORGETS,
+    "table": PATHS + "," + TABLE + "," + FINAL,
     # Fixes for the light cache's own delay.
     "hint": "hint=60",
     "ramp": "hint=16,hint_grow=50",
@@ -45,20 +46,20 @@ S = {
     "ramp0": "hint=16,hint_grow=50,rr=0",
     "snap": "snap=35,changed=4",
     "changed": "changed=4",
-    "allhint": PATHS + "," + FORGETS + ",hint=60",
-    "allramp": PATHS + "," + FORGETS + ",hint=16,hint_grow=50",
-    "tableramp": PATHS + "," + TABLE + "," + FORGETS + ",hint=16,hint_grow=50",
-    "sparseforgets": "sparse=1,exp=128," + FORGETS,
-    "tablehint": PATHS + "," + TABLE + "," + FORGETS + ",hint=60",
+    "allhint": PATHS + "," + FINAL + ",hint=60",
+    "allramp": PATHS + "," + FINAL + ",hint=16,hint_grow=50",
+    "tableramp": PATHS + "," + TABLE + "," + FINAL + ",hint=16,hint_grow=50",
+    "sparsefinal": "sparse=1,exp=128," + FINAL,
+    "tablehint": PATHS + "," + TABLE + "," + FINAL + ",hint=60",
 }
-EACH = "main sparse bright forgets hint ramp all allhint allramp table tableramp photons search depth"
-SHORT = "main forgets ramp all allramp table tableramp"
-MOVE = "main photons sparse search bright forgets ramp all allramp table"
+EACH = "main sparse bright final hint all allhint table tablehint photons search depth"
+SHORT = "main final hint all allhint table tablehint"
+MOVE = "main photons sparse search bright final hint all allhint table"
 
 LAKE = ["--script", "lakeside", "--script-frames", "100000000", "--ev100", "9"]
 # name: program, arguments, environment, script, rows, frames of a reference
 JOBS = {
-    "town-step": ("many-lights", [], {}, "step:lamps", EACH + " main0 hint0 ramp0", 2048),
+    "town-step": ("many-lights", [], {}, "step:lamps", EACH + " main0 hint0", 2048),
     "glass-step": ("dielectrics", [], {}, "step:sun", EACH, 2048),
     "sponza-step": ("sponza", [], {}, "step:sun", EACH, 2048),
     "town-moves": ("many-lights", [], {}, "move:objects", MOVE, 1024),
