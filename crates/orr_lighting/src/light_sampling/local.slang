@@ -625,5 +625,7 @@ void presample(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
             return;
         }
     }
-    local.samples[lane] = local_draw<Surface>(root.set, local, lane, rng);
+    // Lanes that resample lie by rows, so those that find no surface aren't spread over the mixture.
+    uint draw = root.resample > 0 ? mulhi(rng.next_bits(), LOCAL_DRAWS) : lane;
+    local.samples[lane] = local_draw<Surface>(root.set, local, draw, rng);
 }
