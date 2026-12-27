@@ -619,6 +619,26 @@ fn compare(images: &Images, mean: &[[f64; 3]], reference: &Reference) -> String 
         .map(|f| error(&mut f.iter().map(|p| luminance(*p))))
         .sum::<f64>()
         / kept;
+    // How far a frame's mean over blocks of 1, 3, 6, 12 and 24 pixels on a side is from that of all
+    // frames: what noise a denoiser that averages that many pixels leaves.
+    let blocks = [1, 3, 6, 12, 24].map(|side: usize| {
+        let across = width / side;
+        let down = images.size[1] / side;
+        let mut sum = 0.0;
+        for f in &images.kept {
+            for block in 0..across * down {
+                let (x, y) = (block % across * side, block / across * side);
+                let (mut now, mut all) = (0.0, 0.0);
+                for i in (y..y + side).flat_map(|y| (x..x + side).map(move |x| y * width + x)) {
+                    now += luminance(f[i]);
+                    all += luminance(mean[i]);
+                }
+                let area = (side * side) as f64;
+                sum += (now - all).abs() / (all + floor * area);
+            }
+        }
+        sum / (kept * (across * down) as f64)
+    });
     let flat = |image: &[[f64; 3]]| -> Vec<f32> {
         image
             .iter()
@@ -644,7 +664,7 @@ fn compare(images: &Images, mean: &[[f64; 3]], reference: &Reference) -> String 
         (flips, mean)
     });
     format!(
-        ",\"bias\":{bias:.5},\"tile_bias_rms\":{:.5},\"tile_bias_mean\":{:.5},\"tiles_over_5pct\":{:.4},\"noise\":{noise:.4},\"error_frame\":{single:.4},\"error_mean\":{:.4},\"flip_frame\":{:.4},\"flip_mean\":{:.4}",
+        ",\"bias\":{bias:.5},\"tile_bias_rms\":{:.5},\"tile_bias_mean\":{:.5},\"tiles_over_5pct\":{:.4},\"noise\":{noise:.4},\"error_frame\":{single:.4},\"error_mean\":{:.4},\"flip_frame\":{:.4},\"flip_mean\":{:.4},\"blocks\":{blocks:.4?}",
         (tile_bias / tiles).sqrt(),
         tile_abs / tiles,
         f64::from(heavy) / tiles,
