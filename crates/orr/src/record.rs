@@ -212,6 +212,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
         let int = || -> u32 { value.parse().unwrap_or_else(|_| panic!("{key}={value}")) };
         let real = || -> f32 { value.parse().unwrap_or_else(|_| panic!("{key}={value}")) };
         match key.as_str() {
+            "seed" => l.seed = int(),
             "bounces" => l.max_bounces = int(),
             "depth" => l.dielectric_depth = int(),
             "pixels" => l.pixel_fraction = real(),
