@@ -214,7 +214,8 @@ def teach(a):
     if a.start:
         net.load_state_dict(read(a.start).state_dict())
     opt = torch.optim.AdamW(net.parameters(), a.rate, betas=(0.9, 0.98), weight_decay=1e-4)
-    mean = torch.optim.swa_utils.AveragedModel(net, multi_avg_fn=torch.optim.swa_utils.get_ema_multi_avg_fn(0.995))
+    # Of the last 200 steps or so, and of fewer at first.
+    mean = torch.optim.swa_utils.AveragedModel(net, avg_fn=lambda old, new, n: old + (new - old) * (4 / (4 + n)).clamp_min(0.005))
     # `cut`: how often the rate was cut; `waited`: checks since the best.
     at = dict(step=0, seconds=0.0, cut=0, waited=0, best=float("inf"), skipped=0)
     a.out.mkdir(parents=True, exist_ok=True)
