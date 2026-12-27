@@ -9,28 +9,20 @@ use orr_gpu::{
 use crate::Result;
 use crate::shaders::regain;
 
-/// Pixels of the traced image per side of a tile.
-const TILE: u32 = 16;
-
-/// Frames a tile remembers: more flicker less and follow a change of light later.
-const FRAMES: f32 = 32.0;
-
-/// Frames of no change that a full tile's ratio is held back by.
-const PRIOR: f32 = 4.0;
-
-/// The most a pixel is multiplied by, and the inverse of the least.
-const MOST: f32 = 2.0;
+/// Frames a tile remembers, 0 for no pass; pixels per side of a tile; frames of no change that its
+/// ratio is held back by; the most it multiplies by, in percent; and whether tiles blend with those
+/// around them; and the change of light after which a tile forgets, in hundredths of a stop.
+pub static REGAIN_TRIAL: [AtomicU32; 6] = [
+    AtomicU32::new(0),
+    AtomicU32::new(16),
+    AtomicU32::new(4),
+    AtomicU32::new(200),
+    AtomicU32::new(0),
+    AtomicU32::new(0),
+];
 
 /// What a tile holds (`SLOTS` in `regain.slang`).
 const SLOTS: u64 = 9;
-
-/// A setting from the environment, for trials.
-fn trial(name: &str, or: f32) -> f32 {
-    std::env::var(name)
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(or)
-}
 
 /// What one frame's pass reads and writes.
 pub struct RegainPass {
@@ -87,7 +79,13 @@ impl Regain {
 
     /// Records the pass.
     pub fn record(&mut self, list: &mut CommandList<'_>, pass: &RegainPass) -> Result<()> {
-        let tile = TILE;
+        let [frames, tile, prior, most, wide, change] =
+            [0, 1, 2, 3, 4, 5].map(|k| REGAIN_TRIAL[k].load(Ordering::Relaxed));
+        if frames == 0 {
+            // What a later frame would find is old.
+            self.tiles = None;
+            return Ok(());
+        }
         let grid = pass.render.map(|e| e.div_ceil(tile));
         let key = grid;
         let mut reset = pass.reset;
@@ -127,12 +125,16 @@ impl Regain {
             columns: grid[0],
             rows: grid[1],
             tile,
-            frames: trial("ORR_REGAIN_FRAMES", FRAMES),
-            prior: trial("ORR_REGAIN_PRIOR", PRIOR),
-            most: trial("ORR_REGAIN_MOST", MOST),
-            shown: tiles[2].gpu(),
-            transparency: pass.transparency.unwrap_or(TextureIndex::NONE),
-            change: trial("ORR_REGAIN_CHANGE", 0.0),
+            frames: frames as f32,
+            prior: prior as f32,
+            most: most as f32 / 100.0,
+            shown: tiles[if wide != 0 { 2 } else { now }].gpu(),
+            // Hundredths of a stop; 10000 more for a change to darker alone.
+            change: match change {
+                10000.. => -((change - 10000) as f32) / 100.0,
+                _ => change as f32 / 100.0,
+            },
+            _pad1: 0,
             reset: u32::from(reset),
         };
         let root = self.roots.gpu().offset(slot);

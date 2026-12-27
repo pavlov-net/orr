@@ -25,9 +25,9 @@ struct Root
     float frames;              // frames a tile remembers
     float prior;               // frames of no change that a full tile's ratio is held back by
     float most;                // the most it multiplies by, and the inverse of the least
-    float2* shown;             // what `apply` reads: `after` as `smooth` blends it
-    TextureIndex transparency; // the premultiplied layer the denoiser drew over its result, or NONE
+    float2* shown;             // what `apply` reads: `after`, or what `smooth` makes of it
     float change;              // stops a tile's light changes by before it forgets; below 0 only darker counts
+    uint _pad1;
 }
 ORR_ROOT(Root);
 
