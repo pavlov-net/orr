@@ -105,16 +105,19 @@ public static const float TABLE_SHARE = 4.0;
 // Bounces a voxel holds before a lookup takes it.
 public static const float TABLE_NEED = 64.0;
 // Pixels whose bounces add to the table.
-[Host] public static const uint TABLE_COLUMNS = 2048;
-[Host] public static const uint TABLE_ROWS = 1152;
+[Host] public static const uint TABLE_COLUMNS = 3840;
+[Host] public static const uint TABLE_ROWS = 2160;
+// Pixels with a second shadow job of their own.
+[Host] public static const uint SECOND_COLUMNS = 2048;
+[Host] public static const uint SECOND_ROWS = 1152;
 // The roughness of a query for the light from the direction `NeuralQuery.view`.
 public static const float NEURAL_TOWARD = -2.0;
 // The roughness of a query for a diffuse lobe's incoming light, over its cosine density.
 public static const float NEURAL_INCOMING = -1.0;
 // Pixels whose bounces the network may train on, each with a word in `NeuralCacheGpu.bounces`, and as
 // many words again for its direction.
-[Host] public static const uint NEURAL_BOUNCE_COLUMNS = 2048;
-[Host] public static const uint NEURAL_BOUNCE_ROWS = 1152;
+[Host] public static const uint NEURAL_BOUNCE_COLUMNS = 3840;
+[Host] public static const uint NEURAL_BOUNCE_ROWS = 2160;
 public static const uint NEURAL_BOUNCE_GUIDES = NEURAL_BOUNCE_COLUMNS * NEURAL_BOUNCE_ROWS;
 // In a pixel's word: the path's light is for training alone.
 public static const uint NEURAL_HIDDEN = 1u << 31;
@@ -229,6 +232,7 @@ public struct NeuralCacheGpu
     float again;
     float again_least;
     float known;                 // bounces the largest voxel must hold for the table to answer
+    uint _pad0;
     // Per pixel of a view the shadow job of NEURAL_SECOND in three words: where it starts, and red; its
     // target, and green; `frame` + 1 with whether the target is a direction in the top bit, 0 once
     // traced, its light and blue.

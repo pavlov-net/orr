@@ -41,6 +41,13 @@ const REFERENCE_WARM: u32 = 8;
 const TILE: usize = 16;
 /// Single frames kept for FLIP.
 const KEPT: usize = 4;
+/// Frames before the timed ones whose mean duration is a whole frame's, the GPU's work overlapping as
+/// it does for a program.
+const PACED: u32 = 40;
+/// Settings whose images are scored at once, which at 3840 x 2160 takes several gigabytes each.
+const SCORED: usize = 2;
+/// Least bytes of a label of device memory that a line lists.
+const LISTED: u64 = 8 << 20;
 /// Share of the mean luminance added to a ratio's denominator.
 const FLOOR: f64 = 0.01;
 
@@ -135,6 +142,12 @@ struct Recorder {
     timed: HashSet<u64>,
     passes: BTreeMap<&'static str, Vec<f64>>,
     totals: Vec<f64>,
+    /// When the frames that pace a setting began, and how long each took.
+    paced: Option<std::time::Instant>,
+    pace: f64,
+    /// The last frame's scales of the error thresholds geometry is chosen by, for memory and for
+    /// the cuts rays trace.
+    detail: [f32; 2],
     /// Caustic photons started, cells read and those of them newly read, of each image's frame.
     photons: [Vec<f64>; 3],
     now: Images,
@@ -182,6 +195,9 @@ fn recorder() -> Option<std::sync::MutexGuard<'static, Recorder>> {
             timed: HashSet::new(),
             passes: BTreeMap::new(),
             totals: Vec::new(),
+            paced: None,
+            pace: 0.0,
+            detail: [1.0; 2],
             photons: Default::default(),
             now: Images::default(),
             reference,
@@ -409,23 +425,35 @@ impl Recorder {
             now.squares = vec![0.0; size[0] * size[1]];
             now.tiles = vec![[[0.0; 2]; 3]; columns * size[1].div_ceil(TILE)];
         }
-        let pixels: Vec<[f32; 3]> = shot
-            .rgba
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|p| [p[0], p[1], p[2]])
-            .collect();
+        let mut pixels = vec![[0.0_f32; 3]; size[0] * size[1]];
         let mut tiles = vec![[0.0; 3]; now.tiles.len()];
-        for (i, p) in pixels.iter().enumerate() {
-            let y = luminance(*p);
-            now.squares[i] += y * y;
-            let tile = &mut tiles[i / size[0] / TILE * columns + i % size[0] / TILE];
-            for c in 0..3 {
-                now.sum[i][c] += f64::from(p[c]);
-                tile[c] += f64::from(p[c]);
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(16));
+        // Whole rows of tiles each.
+        let rows = size[1].div_ceil(TILE).div_ceil(threads);
+        let part = rows * TILE * size[0];
+        std::thread::scope(|scope| {
+            let parts = pixels
+                .chunks_mut(part)
+                .zip(shot.rgba.as_chunks::<4>().0.chunks(part))
+                .zip(now.sum.chunks_mut(part))
+                .zip(now.squares.chunks_mut(part))
+                .zip(tiles.chunks_mut(rows * columns));
+            for ((((pixels, rgba), sum), squares), tiles) in parts {
+                scope.spawn(move || {
+                    for (i, p) in rgba.iter().enumerate() {
+                        let p = [p[0], p[1], p[2]];
+                        pixels[i] = p;
+                        let y = luminance(p);
+                        squares[i] += y * y;
+                        let tile = &mut tiles[i / size[0] / TILE * columns + i % size[0] / TILE];
+                        for c in 0..3 {
+                            sum[i][c] += f64::from(p[c]);
+                            tile[c] += f64::from(p[c]);
+                        }
+                    }
+                });
             }
-        }
+        });
         for (all, tile) in now.tiles.iter_mut().zip(&tiles) {
             for c in 0..3 {
                 all[c][0] += tile[c];
@@ -437,6 +465,18 @@ impl Recorder {
             now.kept.push(pixels);
         }
         now.count += 1;
+    }
+
+    /// Writes the line of the first setting whose score is to come.
+    fn file_score(&mut self) {
+        let line = self.scores.remove(0).join().expect("a score");
+        log::info!("{line}");
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.dir.join("results.jsonl"))
+            .expect("results");
+        writeln!(file, "{line}").expect("results");
     }
 
     /// Closes the variant once its images and times are in.
@@ -498,10 +538,13 @@ impl Recorder {
             images.count,
         );
         let tail = format!(
-            ",\"photons\":[{},{},{}],\"gpu_ms\":{:.3},\"passes\":{{{}}}}}",
+            ",\"photons\":[{},{},{}],{},\"detail\":{:.2?},\"frame_ms\":{:.3},\"gpu_ms\":{:.3},\"passes\":{{{}}}}}",
             median(&self.photons[0]),
             median(&self.photons[1]),
             median(&self.photons[2]),
+            memory(device),
+            self.detail,
+            self.pace,
             median(&self.totals),
             passes.join(",")
         );
@@ -520,6 +563,9 @@ impl Recorder {
             self.reference = Some(Arc::new(new));
         }
         let bias = self.dir.join(format!("{}-{name}-bias.png", self.at));
+        while self.scores.len() >= SCORED {
+            self.file_score();
+        }
         self.scores.push(std::thread::spawn(move || {
             let figures = reference.map_or_else(String::new, |r| score(&images, &mean, &r, &bias));
             format!("{head}{figures}{tail}")
@@ -530,15 +576,8 @@ impl Recorder {
         self.lit = 0;
         self.at += 1;
         if self.at == self.variants.len() {
-            let mut file = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(self.dir.join("results.jsonl"))
-                .expect("results");
-            for score in self.scores.drain(..) {
-                let line = score.join().expect("a score");
-                log::info!("{line}");
-                writeln!(file, "{line}").expect("results");
+            while !self.scores.is_empty() {
+                self.file_score();
             }
             log::info!("recorded every setting");
             // What still runs may use what the exit frees.
@@ -548,6 +587,30 @@ impl Recorder {
             std::process::exit(0);
         }
     }
+}
+
+/// JSON fields of the device memory that lives: all of it, what the driver says the process holds, and
+/// by label.
+fn memory(device: &Device) -> String {
+    let all = device.memory_breakdown();
+    let local: Vec<_> = all
+        .labels
+        .iter()
+        .filter(|l| l.kind == orr_gpu::MemoryKind::DeviceLocal)
+        .collect();
+    let mib = |bytes: u64| bytes as f64 / f64::from(1 << 20);
+    let labels: Vec<String> = local
+        .iter()
+        .filter(|l| l.bytes >= LISTED)
+        .map(|l| format!("\"{}\":{:.0}", l.label.escape_default(), mib(l.bytes)))
+        .collect();
+    let used = all.heaps.iter().filter(|h| h.device_local);
+    format!(
+        "\"live_mib\":{:.0},\"used_mib\":{:.0},\"memory\":{{{}}}",
+        mib(local.iter().map(|l| l.bytes).sum()),
+        mib(used.map(|h| h.usage).sum()),
+        labels.join(",")
+    )
 }
 
 fn luminance<T: Copy + Into<f64>>(p: [T; 3]) -> f64 {
@@ -758,6 +821,7 @@ pub(crate) fn begin(
             r.passes.entry(name).or_default().push(ms);
         }
     }
+    r.detail = [stats.detail.memory_scale, stats.detail.rt_scale];
     r.timed.retain(|&f| f > stats.frame);
     r.close(device);
     r.times()
@@ -804,6 +868,7 @@ pub(crate) fn settings<'a>(
             Some("0") | None => output.reconstruction = Reconstruction::Off,
             Some("dlaa") => output.reconstruction = Reconstruction::Dlaa,
             Some("1") => output.reconstruction = Reconstruction::default(),
+            Some("quality") => output.reconstruction = upscale(UpscaleMode::Quality),
             Some("balanced") => output.reconstruction = upscale(UpscaleMode::Balanced),
             Some("performance") => output.reconstruction = upscale(UpscaleMode::Performance),
             Some("ultra") => output.reconstruction = upscale(UpscaleMode::UltraPerformance),
@@ -828,4 +893,11 @@ pub(crate) fn rendered(history: ViewHistoryId, id: u64, exact: bool) {
         r.timed.insert(id);
     }
     r.lit += 1;
+    let timed = r.warm();
+    if r.lit + PACED == timed {
+        r.paced = Some(std::time::Instant::now());
+    } else if r.lit == timed {
+        let took = r.paced.take().map_or(0.0, |t| t.elapsed().as_secs_f64());
+        r.pace = 1e3 * took / f64::from(PACED);
+    }
 }

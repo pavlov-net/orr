@@ -14,8 +14,8 @@ use crate::scene::{FRAME_SLOTS, Ring, Roots, device_local};
 use crate::shaders::neural_cache::train;
 use crate::shaders::neural_tables::{
     FIX_CELLS, NEURAL_BOUNCE_COLUMNS, NEURAL_BOUNCE_ROWS, NEURAL_GLOSS, NEURAL_INPUTS,
-    NEURAL_LAYERS, NEURAL_OUTPUTS, NEURAL_TABLE_PACKED, NEURAL_WIDTH, SHADOW_CELLS,
-    TABLE_ALL_CELLS, TABLE_COLUMNS, TABLE_REGIONS, TABLE_ROWS,
+    NEURAL_LAYERS, NEURAL_OUTPUTS, NEURAL_TABLE_PACKED, NEURAL_WIDTH, SECOND_COLUMNS, SECOND_ROWS,
+    SHADOW_CELLS, TABLE_ALL_CELLS, TABLE_COLUMNS, TABLE_REGIONS, TABLE_ROWS,
 };
 use crate::shaders::types::{NeuralCacheGpu, NeuralSample, NeuralState, TableRegion};
 use crate::{Error, KernelSet, pipeline};
@@ -242,7 +242,7 @@ impl NeuralCache {
             regions: device_local(device, u64::from(TABLE_REGIONS), "bounce table regions")?,
             seconds: device_local(
                 device,
-                3 * u64::from(TABLE_COLUMNS * TABLE_ROWS),
+                3 * u64::from(SECOND_COLUMNS * SECOND_ROWS),
                 "second shadow jobs",
             )?,
             starts: device_local(
@@ -339,6 +339,7 @@ impl NeuralCache {
                 again: s.again,
                 again_least: s.again_least,
                 known: s.known,
+                _pad0: 0,
                 seconds: self.seconds.gpu().cast(),
             },
         );

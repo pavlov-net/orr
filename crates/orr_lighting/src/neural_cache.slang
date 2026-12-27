@@ -764,7 +764,7 @@ public bool neural_halves(WorldCacheGpu* cache)
 // The words of `pixel`'s second shadow job (`NeuralCacheGpu.seconds`).
 public uint4* neural_second(WorldCacheGpu* cache, uint2 pixel)
 {
-    return cache.neural.seconds + 3 * ((pixel.y % TABLE_ROWS) * TABLE_COLUMNS + pixel.x % TABLE_COLUMNS);
+    return cache.neural.seconds + 3 * ((pixel.y % SECOND_ROWS) * SECOND_COLUMNS + pixel.x % SECOND_COLUMNS);
 }
 
 // Whether vertices resample their light candidates by it.
