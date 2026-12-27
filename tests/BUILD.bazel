@@ -423,13 +423,11 @@ LIGHTING_MODULES = {
         for module, skipped in LIGHTING_MODULES.items()
     ] + [
         (
+            # Only one of these tests: the program keeps the pipelines of each, and a second one's no
+            # longer fit in a runner's memory.
             "lighting_path_real_time",
             ":gpu_test",
-            [
-                "lighting::path::real_time_paths",
-                # As theirs above.
-                "--test-threads=1",
-            ],
+            ["lighting::path::real_time_paths_converge_through_an_interior_around_the_eye"],
         ),
     ] + [
         (
