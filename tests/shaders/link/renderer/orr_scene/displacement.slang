@@ -13,6 +13,7 @@ public struct DisplacedPoint
 {
     float3 offset;
     float3 normal;
+    uint4 words;
 }
 
 public struct SegmentInput

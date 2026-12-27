@@ -11,6 +11,10 @@ import orr_lighting.media;
 import orr_lighting.froxels;
 import orr_scene.particles;
 import orr_scene.producer;
+import orr_scene.surface;
+import orr_shaders.math;
+
+extern struct Surface : ISurfaces = StandardSurface;
 
 ORR_ROOT(FroxelRoot);
 
@@ -139,10 +143,11 @@ void splat_polygon(FroxelRoot r, float3 q[4], uint count, float opacity, float3 
 }
 
 // The corners of the cluster's two triangles in order around their outline, when they share an
-// edge.
-bool quad_outline(ProducerClusterGpu k, out uint4 outline)
+// edge, and in `middle` the barycentrics of that edge's middle on the first.
+bool quad_outline(ProducerClusterGpu k, out uint4 outline, out float2 middle)
 {
     outline = uint4(0);
+    middle = float2(0.0);
     uint3 a = cluster_corners(k, 0);
     uint3 b = cluster_corners(k, 1);
     for (uint i = 0; i < 3; i++)
@@ -152,6 +157,7 @@ bool quad_outline(ProducerClusterGpu k, out uint4 outline)
         if (any(b == u) && any(b == v))
         {
             outline = uint4(u, b.x + b.y + b.z - u - v, v, a[(i + 2) % 3]);
+            middle = float2(i != 2 ? 0.5 : 0.0, i != 0 ? 0.5 : 0.0);
             return true;
         }
     }
@@ -159,22 +165,28 @@ bool quad_outline(ProducerClusterGpu k, out uint4 outline)
 }
 
 // Splats the polygon over the cluster-local corners `corners`, `count` of them, with the look at
-// their uv and vertex color centroid.
-void splat_corners(ParticleDraw d, uint4 corners, uint count)
+// their uv and vertex color centroid, or where its surface picks what it shows, at `middle` of
+// triangle `triangle`.
+void splat_corners(ParticleDraw d, uint4 corners, uint count, uint triangle, float2 middle)
 {
     float3 q[4];
+    float3 center = float3(0.0);
     float2 uv = float2(0.0);
     float4 color = float4(0.0);
     for (uint i = 0; i < count; i++)
     {
         uint vertex = d.cluster.first_vertex + corners[i];
-        q[i] = view_from_relative(root.view, place(d.placement, d.batch.positions[vertex]));
+        float3 x = place(d.placement, d.batch.positions[vertex]);
+        q[i] = view_from_relative(root.view, x);
+        center += x;
         uv += producer_uv(d.batch.attrs[vertex]);
         color += producer_vertex_color(d.batch, vertex);
     }
     float3 albedo, emission;
     float opacity, anisotropy;
-    smoke_look(particle_input(root.scene, d.vc.material, uv / float(count), color / float(count)), albedo, emission, opacity, anisotropy);
+    SurfaceInput i = particle_input(root.scene, d.vc.material, uv / float(count), color / float(count));
+    i = smoke_input(root.scene, d.vc.instance, d.vc.cluster, triangle, middle, safe_normalize(center), i);
+    smoke_look<Surface>(i, albedo, emission, opacity, anisotropy);
     if (opacity > 0.0)
         splat_polygon(root, q, count, opacity, albedo, emission, anisotropy);
 }
@@ -187,11 +199,12 @@ void main(uint3 group: SV_GroupID)
     if (!smoke_draw(root.scene, root.view, root.raster, group, d))
         return;
     uint4 outline;
-    if (uint(d.cluster.tri_count) == 2 && quad_outline(d.cluster, outline))
+    float2 middle;
+    if (uint(d.cluster.tri_count) == 2 && quad_outline(d.cluster, outline, middle))
     {
-        splat_corners(d, outline, 4);
+        splat_corners(d, outline, 4, 0, middle);
         return;
     }
     for (uint t = 0; t < uint(d.cluster.tri_count); t++)
-        splat_corners(d, uint4(cluster_corners(d.cluster, t), 0), 3);
+        splat_corners(d, uint4(cluster_corners(d.cluster, t), 0), 3, t, float2(1.0 / 3.0));
 }
