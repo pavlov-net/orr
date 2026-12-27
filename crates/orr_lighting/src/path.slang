@@ -60,6 +60,7 @@ import orr_lighting.froxels;
 import orr_lighting.rays;
 import orr_lighting.spectrum;
 import orr_lighting.caustics;
+import orr_lighting.block_turn;
 import orr_lighting.specialize;
 
 // `PathRoot.mode`: what the radiance image holds.
@@ -1444,9 +1445,26 @@ public Interior gbuffer_interior<S : ISurfaces>(SceneRoot* s, ViewConstants* v, 
     return interior;
 }
 
+// Whether the pixels of the root's view that run no path are filled from the others.
+public bool fills_pixels(PathRoot r)
+{
+    return path_trial(r, EXP_FILL_2 | EXP_FILL_4);
+}
+
+// What a path stands for of its pixel's light.
+public float path_share(PathRoot r)
+{
+    return fills_pixels(r) ? 1.0 : 1.0 / r.pixel_fraction;
+}
+
 // Whether `pixel`'s path runs this frame, with probability `PathRoot.pixel_fraction`.
 public bool runs_path(PathRoot r, uint2 pixel)
 {
+    if (fills_pixels(r))
+    {
+        uint side = path_trial(r, EXP_FILL_4) ? 4 : 2;
+        return all(block_turn(r.frame, r.seed, side, pixel / side) == pixel);
+    }
     Sampler subset = Sampler(pixel, r.frame, r.seed ^ SUBSET_STREAM);
     return r.pixel_fraction >= 1.0 || subset.next() < r.pixel_fraction;
 }
@@ -1501,6 +1519,10 @@ public bool sparse_paths(PathRoot r)
 {
     return may2(MAY2_SPARSE_PATHS) && (r.cache_flags & CACHE_SPARSE) != 0;
 }
+// Of each block of 2 x 2 pixels or 4 x 4, one runs its path (`block_turn`), and `pixel_fill` fills
+// the others.
+[Host] public static const uint EXP_FILL_2 = 1 << 6;
+[Host] public static const uint EXP_FILL_4 = 1 << 7;
 
 // Whether the root's view tries the experiment of bit `bit` (EXP_*).
 public bool path_trial(PathRoot r, uint bit)
