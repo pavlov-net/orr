@@ -2,6 +2,7 @@
 //! whose door opens onto a bright hall, a workshop with large lights and small spots over metal, and
 //! a torch carried through a dark hall. Everything that moves is a function of the time, which a
 //! recording swings to and fro ([`orr::play`]) or plays from the start (`ORR_REC_SCRIPT=move:objects`).
+//! Scripts of light change `flame`, the lights that move or flicker, and `lamps`, the others.
 //!
 //! `night-scenes [--view market|door|workshop|torch] [--extent WxH] [--frames N] [--headless]
 //! [--out file.png]`. Headless runs render 480 x 270 for 90 frames unless told otherwise.
@@ -22,7 +23,7 @@ use orr::scene::{
 };
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_cook::{ArchiveSpec, AssetSpec, Manifest, MeshSettings, Source};
-use orr_examples::changes::seconds;
+use orr_examples::changes::{level, scaled, seconds};
 use orr_examples::mesh::MeshBuilder;
 use orr_examples::{
     Capture, Options, Workers, assert_clean, device, enable_reconstruction, fixed_time,
@@ -798,9 +799,9 @@ fn run(options: &Options) -> Capture {
         disc: DiscProfile::Uniform,
     }))
     .expect("the moon");
-    for light in &place.lights {
-        w.add_light(light).expect("a light");
-    }
+    let still: Vec<LightId> = (place.lights.iter())
+        .map(|light| w.add_light(light).expect("a light"))
+        .collect();
     let moving: Vec<LightId> = (place.moving.iter())
         .map(|light| w.add_light(&light(now())).expect("a light"))
         .collect();
@@ -822,6 +823,7 @@ fn run(options: &Options) -> Capture {
     let recording = std::env::var_os("ORR_REC").is_some();
     let frames = options.frames.unwrap_or(FRAMES);
     let mut last: Option<(u64, TimelinePoint)> = None;
+    let mut dimmed = 1.0;
     for i in 0.. {
         if !recording && i >= frames {
             break;
@@ -840,7 +842,15 @@ fn run(options: &Options) -> Capture {
             *to = at.into();
         }
         for (&id, light) in moving.iter().zip(&place.moving) {
-            w.set_light(id, &light(t)).expect("a light");
+            w.set_light(id, &scaled(&light(t), level("flame")))
+                .expect("a light");
+        }
+        let lamps = level("lamps");
+        if lamps != dimmed {
+            dimmed = lamps;
+            for (&id, light) in still.iter().zip(&place.lights) {
+                w.set_light(id, &scaled(light, lamps)).expect("a light");
+            }
         }
         drop(w);
         let id = f.id();
