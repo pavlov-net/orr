@@ -34,6 +34,8 @@ import orr_lighting.nn_learn;
 [Host] public static const uint FILL_WIDE_NETWORK = 32;
 /// The networks learn from `FillRoot.taught`, at any pixel, not from the frame's own samples.
 [Host] public static const uint FILL_TAUGHT = 64;
+/// Samples far brighter than their surface has been count for less.
+[Host] public static const uint FILL_LIMIT = 128;
 /// The passes of `widen`.
 [Host] public static const uint FILL_LEVELS = 3;
 
@@ -188,6 +190,7 @@ public struct FillPixel
     float3 light[NEAR + 1];
     float weight[NEAR + 1];   // how well the surfaces agree; 0 for none
     Past past;                // of the last frame's light, the last of `light`
+    float most;               // luminance a sample may have
     half x[FILL_I];
 }
 
@@ -216,6 +219,33 @@ void recall(inout FillPixel f, FillSample s, float w, inout float sum)
     f.past.frames += w * p.frames;
     f.past.spread += w * p.spread;
     f.past.noise += w * p.noise;
+}
+
+float3 limited(float3 light, float most)
+{
+    float l = luminance_rec2020(light);
+    return l > most ? light * (most / l) : light;
+}
+
+// Keeps a rare sample far outside its surface's spread from glowing for as long as the light is
+// kept. What all samples agree on isn't rare.
+void limit(inout FillPixel f)
+{
+    float sum = 0.0;
+    float number = 0.0;
+    for (int k = 0; k < NEAR; k++)
+    {
+        sum += f.weight[k] * luminance_rec2020(f.light[k]);
+        number += f.weight[k];
+    }
+    float held = luminance_rec2020(f.light[NEAR]);
+    float most = 1.0 + 10.0 * sqrt(f.past.spread);
+    f.most = max(held, sum / max(number, 1e-4)) * most;
+    for (int k = 0; k < NEAR; k++)
+    {
+        float others = (sum - f.weight[k] * luminance_rec2020(f.light[k])) / max(number - f.weight[k], 1e-4);
+        f.light[k] = limited(f.light[k], max(held, others) * most);
+    }
 }
 
 FillPixel fill_pixel(FillRoot r, uint2 pixel, bool skip_own)
@@ -309,6 +339,9 @@ FillPixel fill_pixel(FillRoot r, uint2 pixel, bool skip_own)
     }
     if (f.weight[NEAR] == 0.0)
         f.past.spread = SPREAD;
+    f.most = 1e30;
+    if ((r.mode & FILL_LIMIT) != 0 && f.weight[NEAR] > 0.0)
+        limit(f);
     // Told in logarithms about the mean, so that a change of exposure changes nothing.
     float mean = 0.0;
     float held = 0.0;
@@ -397,6 +430,7 @@ public struct FillLoss<let N : int, let O : int> : INetLoss<O>
     float prior[N];
     float3 target;
     float most;    // of an error
+    bool clean;    // the target has no noise
     public float slopes(float y[O], out float dy[O])
     {
         float w[N];
@@ -405,8 +439,13 @@ public struct FillLoss<let N : int, let O : int> : INetLoss<O>
         float mean = 0.0;
         for (int k = 0; k < N; k++)
             mean += luminance_rec2020(light[k]) / float(N);
-        // Over the light itself, so that shade counts as much as sunlight in any unit of light.
-        float d = 1.0 / (luminance_rec2020(p) + 0.1 * mean + 1e-6);
+        // Over the light itself, so that shade counts as much as sunlight in any unit of light. Over
+        // the fill alone, what is far too dark would count for more than what is far too bright, and
+        // over a clean target the darkest ones would count for most.
+        float l = luminance_rec2020(p);
+        if (clean)
+            l = 0.5 * (l + luminance_rec2020(target));
+        float d = 1.0 / (l + 0.1 * mean + 1e-6);
         // A rare bright sample would swamp the batch.
         float3 e = clamp((p - target) * d, -most, most);
         for (int k = 0; k < O; k++)
@@ -475,7 +514,7 @@ void learn_at(FillRoot r, uint2 pixel, bool skip_own, float3 light)
         return;
     float prior[NEAR + 1];
     priors(f, prior);
-    FillLoss<NEAR + 1, FILL_O> loss = { f.light, prior, light, (r.mode & FILL_GUIDED) != 0 ? 32.0 : 8.0 };
+    FillLoss<NEAR + 1, FILL_O> loss = { f.light, prior, light, (r.mode & FILL_GUIDED) != 0 ? 32.0 : 8.0, (r.mode & FILL_TAUGHT) != 0 };
     net_learn<FILL_I, FILL_H, FILL_L, FILL_O, FillLoss<NEAR + 1, FILL_O>>(r.learner, f.x, loss);
 }
 
@@ -524,6 +563,12 @@ public void fill_body(FillRoot r, uint2 pixel)
         bool ran = own_light(r, pixel, f.albedo, own);
         if (ran)
         {
+            if (luminance_rec2020(own) > f.most)
+            {
+                own = limited(own, f.most);
+                // For `widen`, which takes it out again.
+                show(r, pixel, own, f.albedo);
+            }
             // Its own sample joins those of its turns before, and at first those of its neighbors.
             float others = 0.0;
             for (int k = 0; k < NEAR; k++)
@@ -697,7 +742,7 @@ void learn_wide_at(FillRoot r, uint2 pixel, float3 light)
         all += t.prior[k];
     if (!(t.z > 0.0) || all == 0.0)
         return;
-    FillLoss<WIDE + 1, WIDE_O> loss = { t.light, t.prior, light, 32.0 };
+    FillLoss<WIDE + 1, WIDE_O> loss = { t.light, t.prior, light, 32.0, (r.mode & FILL_TAUGHT) != 0 };
     net_learn<WIDE_I, FILL_H, FILL_L, WIDE_O, FillLoss<WIDE + 1, WIDE_O>>(r.learner, t.x, loss);
 }
 

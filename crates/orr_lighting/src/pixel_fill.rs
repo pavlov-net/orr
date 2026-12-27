@@ -13,8 +13,8 @@ use crate::Error;
 use crate::nn::{Learner, Network};
 use crate::scene::device_local;
 use crate::shaders::pixel_fill::{
-    FILL_DENOISE, FILL_GUIDED, FILL_H, FILL_I, FILL_L, FILL_LEVELS, FILL_NETWORK, FILL_O,
-    FILL_SPATIAL, FILL_TAUGHT, FILL_WIDE, FILL_WIDE_NETWORK, WIDE_I, WIDE_O, fill,
+    FILL_DENOISE, FILL_GUIDED, FILL_H, FILL_I, FILL_L, FILL_LEVELS, FILL_LIMIT, FILL_NETWORK,
+    FILL_O, FILL_SPATIAL, FILL_TAUGHT, FILL_WIDE, FILL_WIDE_NETWORK, WIDE_I, WIDE_O, fill,
 };
 use crate::shaders::types::{FillRoot, FillSample, Taught, WidePixel};
 
@@ -28,6 +28,10 @@ const WIDE: u32 = 64;
 const WIDE_NETWORK: u32 = 128;
 const LEARNED: u32 = 256;
 const TAUGHT: u32 = 1024;
+/// Limit samples far brighter than their surface has been.
+const LIMIT: u32 = 4096;
+/// Of a frame alone: learn nothing.
+const AWAY: u32 = 2048;
 /// Of a reference's lighting: keep what it shows for later settings to learn from.
 pub(crate) const TEACH: u32 = 512;
 /// Steps between copies of networks that learn to `ORR_FILL_NETS`.
@@ -174,6 +178,8 @@ pub(crate) struct FillFrame {
     pub(crate) frame: u32,
     pub(crate) seed: u32,
     pub(crate) reset: bool,
+    /// Seen from elsewhere than what the teacher holds: networks that learn from it don't now.
+    pub(crate) away: bool,
 }
 
 /// The pixels on a side of the blocks of which one pixel runs its path at `fraction`.
@@ -234,7 +240,7 @@ impl PixelFill {
         };
         Ok(Self {
             side,
-            mode,
+            mode: mode & !AWAY,
             samples: device_local(device, u64::from(count), "fill samples")?,
             pixels: [
                 device_local(device, pixels, "filled pixels")?,
@@ -256,7 +262,7 @@ impl PixelFill {
 
     /// Whether it fills blocks of `side` pixels in the way of `mode`. Its network fits one way alone.
     pub(crate) fn is_for(&self, side: u32, mode: u32) -> bool {
-        self.side == side && self.mode == mode
+        self.side == side && self.mode == mode & !AWAY
     }
 
     /// Records the fill in the way of `mode`: 1 at fixed weights, 2 with the network; and with 4
@@ -275,7 +281,7 @@ impl PixelFill {
         let mode = self.mode;
         let network = mode & 2 != 0;
         let wide_network = mode & WIDE_NETWORK != 0;
-        let learns = mode & LEARNED == 0;
+        let learns = mode & LEARNED == 0 && !frame.away;
         let root = FillRoot {
             taught: teacher.map_or(GpuPtr::NULL, Teacher::taught),
             view: frame.view,
@@ -320,7 +326,8 @@ impl PixelFill {
                 | if mode & 32 != 0 { FILL_GUIDED } else { 0 }
                 | if mode & WIDE != 0 { FILL_WIDE } else { 0 }
                 | if wide_network { FILL_WIDE_NETWORK } else { 0 }
-                | if mode & TAUGHT != 0 { FILL_TAUGHT } else { 0 },
+                | if mode & TAUGHT != 0 { FILL_TAUGHT } else { 0 }
+                | if mode & LIMIT != 0 { FILL_LIMIT } else { 0 },
             stride: self.stride,
             level: 0,
             reserved0: 0,
@@ -343,7 +350,7 @@ impl PixelFill {
             [columns.div_ceil(8), rows.div_ceil(8), 1],
         );
         wait(list);
-        self.steps += 1;
+        self.steps += u32::from(!frame.away);
         // Networks learned before start from what they know.
         let rate = if self.steps < 200 && mode & TAUGHT == 0 {
             3e-3
@@ -385,7 +392,9 @@ impl PixelFill {
         wait(list);
         self.current = 1 - self.current;
         self.kept = true;
-        if let (true, Some(dir), Some(wide)) = (mode & TAUGHT != 0, nets(), &self.wide) {
+        if let (true, Some(dir), Some(wide)) =
+            (mode & TAUGHT != 0 && !frame.away, nets(), &self.wide)
+        {
             if self.steps.is_multiple_of(COPIES) {
                 self.copies = Some([
                     self.learner.copy(device, list)?,
