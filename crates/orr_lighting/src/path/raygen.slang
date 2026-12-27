@@ -2989,7 +2989,8 @@ public void view_paths(PathRoot r)
             break;
         }
         r.radiance.store(pixel, exact ? texel : float4(quantize_half(texel.rgb, 0.5), texel.a));
-        r.feedback.store(pixel, uint2(lights.feedback, fed_word(first_distance, lights.state)));
+        if (!((r.light_flags >> 24) != 0 && neural_once(r.cache)))
+            r.feedback.store(pixel, uint2(lights.feedback, fed_word(first_distance, lights.state)));
         if ((r.light_flags & LIGHT_FEEDBACK_COUNT) != 0 && lights.feedback != NO_LIGHT)
             count_feedback(r.set, lights.feedback);
         if (frost_pass(r) && !two)

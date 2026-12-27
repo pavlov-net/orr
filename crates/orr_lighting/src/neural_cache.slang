@@ -729,6 +729,12 @@ public bool neural_hints(WorldCacheGpu* cache)
     return cache != nullptr && cache.neural != nullptr && (cache.neural.mode & NEURAL_HINTS) != 0;
 }
 
+// Whether the second of two launches a frame leaves its first vertices' light to the first.
+public bool neural_once(WorldCacheGpu* cache)
+{
+    return cache != nullptr && cache.neural != nullptr && (cache.neural.mode & NEURAL_ONCE) != 0;
+}
+
 // Whether the pixels of a view share their samples' sequence (`Sampler.share`).
 public bool neural_shares(WorldCacheGpu* cache)
 {
