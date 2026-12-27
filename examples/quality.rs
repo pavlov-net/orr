@@ -508,6 +508,11 @@ fn lighting(name: &str) -> ViewLighting {
             "rad" => reuse.radius = number() as f32,
             "cap" => reuse.confidence_cap = number() as f32,
             "dec" => reuse.decorrelation = number() as f32 / 100.0,
+            "vis" => reuse.learned = number(),
+            "cell" => {
+                reuse.learned = 2;
+                reuse.learned_cell = number() as f32 / 100.0;
+            }
             "still" => reuse.temporal = false,
             "keep" => reuse.drop_blocked = false,
             _ => panic!("unknown light reuse setting {part}"),
