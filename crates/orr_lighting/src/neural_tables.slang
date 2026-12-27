@@ -83,6 +83,13 @@ public static const uint NEURAL_WALKS = 1 << 21;
 public static const uint SHADOW_SEARCHES = 1 << 30;
 // Keeps for each pixel the first surface past its layers and mirrors, and the light it sent (`FirstHit`).
 [Host] public static const uint NEURAL_KEEPS_FIRST = 1 << 23;
+// One pixel of each block of `NeuralCacheGpu.first_block` traces its whole path, which teaches the
+// network the light its first surface past layers and mirrors sends. The network answers for the others,
+// whose paths end there.
+[Host] public static const uint NEURAL_FIRST = 1 << 24;
+// Of NEURAL_FIRST: where the camera sees the surface itself, those paths end past its shadow ray and
+// caustics, and the network answers for the light past them.
+public static const uint NEURAL_FIRST_PAST = 1 << 25;
 // Voxel sizes a table's point adds to, one twice the last.
 public static const uint TABLE_LEVELS = 4;
 [Host] public static const uint TABLE_CELLS = 1 << 23;
@@ -157,6 +164,9 @@ public struct FirstHit
 public static const uint FIRST_MIRROR = 1 << 8;
 // The path's light is in.
 [Host] public static const uint FIRST_LIT = 1 << 9;
+
+// The network answers for the light past `FirstHit.settled` alone.
+public static const uint FIRST_PAST = 1 << 10;
 
 public struct NeuralState
 {
@@ -246,5 +256,6 @@ public struct NeuralCacheGpu
     uint4* seconds;
     FirstHit* first_hits;        // of NEURAL_KEEPS_FIRST, a pixel of the G-buffer each
     float mirror;                // the roughness below which a metal is a mirror there
-    uint _pad0;
+    float first_mix;             // how much of its own light a pixel whose whole path ran shows
+
 }

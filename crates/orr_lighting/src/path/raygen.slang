@@ -2934,13 +2934,13 @@ public void view_paths(PathRoot r)
             {
                 radiance = path_radiance(r, slot, at);
                 walked = pre_exposure * path_walked(r, slot);
-                if (from_view(r) && surface && !layers && !second && !companion && !replays)
+                if (from_view(r) && surface && !layers && !second && !companion && !replays && traces_first(r, pixel))
                 {
                     bounce_add(light_places(r.cache), pixel, pre_exposure * split.w, pre_exposure * (luminance_rec2020(radiance) - luminance_rec2020(split.xyz)));
                 }
                 // What the first vertex sent: the light a network or table answers with, not that of
                 // the path that went on for training.
-                if (from_view(r) && !path_reference(r) && !second && !companion && !replays && neural_keeps_first(r.cache))
+                if (from_view(r) && !path_reference(r) && !second && !companion && !replays && neural_keeps_first(r.cache) && traces_first(r, pixel))
                     neural_first_ends(r.cache, index, r.frame, radiance, split.xyz);
                 bool answered = from_view(r) && !companion && !replays && neural_learns_bounces(r.cache) && neural_bounce_end(r.cache, pixel, radiance - split.xyz);
                 if (answered)

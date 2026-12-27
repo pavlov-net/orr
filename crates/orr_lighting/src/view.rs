@@ -26,6 +26,7 @@ use crate::media::{
     FroxelWalks, MediaKernels, MediaSettings, MediaStats, MediaView, fogged, links_medium, readers,
     shows_media,
 };
+use crate::neural_cache;
 use crate::scene::{FRAME_SLOTS, Ring, device_local};
 use crate::shaders::dielectric::tiles;
 use crate::shaders::guides::{frost, overlay_front};
@@ -37,7 +38,6 @@ use crate::shaders::types::{
     Reservoir, RestirRoot, SurfaceRecord, WorldCacheGpu,
 };
 use crate::shaders::{
-    path::block_light,
     path::common::{
         COMPANIONS_NONE, COMPANIONS_RUN, PATH_SOURCE_BACKGROUND, PATH_SOURCE_FROXEL,
         PATH_SOURCE_PHOTON, PATH_SOURCE_UPDATE, PATH_SOURCE_VIEW,
@@ -50,6 +50,7 @@ use crate::shaders::{
         CACHE_SPARSE, CACHE_TERMINATE, EXP_SHIFT, LIGHT_ENVIRONMENT_BY_RAYS, LIGHT_FEEDBACK_COUNT,
         LIGHT_FULL_PATHS, LIGHT_REPLAYS, LIGHT_WALKS_APART, SSS_FIRST_ONLY, SSS_PRIMARY_ONLY,
     },
+    path::{answer_first, block_light},
     restir::{RESTIR_DROPS_BLOCKED, RESTIR_HISTORY, RESTIR_MAX_NEIGHBORS},
 };
 use crate::specialize::{
@@ -1445,6 +1446,7 @@ struct SupportKernels {
     places: ComputePipeline,
     bounce: ComputePipeline,
     block_light: ComputePipeline,
+    answer_first: ComputePipeline,
     media: MediaKernels,
     /// The guide resolve, the layer guides, the froxels' light pass and media apply, made for
     /// what a scene may hold when a view first runs them.
@@ -1455,7 +1457,7 @@ struct SupportKernels {
 impl SupportKernels {
     /// Its own pipelines that every scene runs alike, in the order [`Self::assemble`] takes
     /// them; [`MediaKernels`]' follow.
-    const PIPELINES: [CompilePipeline; 11] = [
+    const PIPELINES: [CompilePipeline; 12] = [
         |d, k| pipeline(d, k, &tiles::MODULE, "tiles"),
         |d, k| pipeline(d, k, &tiles::MODULE, "args"),
         |d, k| pipeline(d, k, &frost::MODULE, "main"),
@@ -1467,6 +1469,7 @@ impl SupportKernels {
         |d, k| pipeline(d, k, &places::MODULE, "main"),
         |d, k| pipeline(d, k, &bounce::MODULE, "main"),
         |d, k| pipeline(d, k, &block_light::MODULE, "main"),
+        |d, k| pipeline(d, k, &answer_first::MODULE, "main"),
     ];
 
     /// Every pipeline of the support kernels.
@@ -1499,6 +1502,7 @@ impl SupportKernels {
             places: next(),
             bounce: next(),
             block_light: next(),
+            answer_first: next(),
             media: MediaKernels::new(device, kernels, &mut pipelines)?,
             masked,
             subsurface_table: SubsurfaceTable::new(device)?,
@@ -3185,9 +3189,10 @@ impl LightingKernels {
         // Where the paths of a real-time view may walk to the light behind solid glass, its full
         // paths do for their blocks, and the others run through a pipeline that holds no walk.
         let apart = wanted.plain.is_some();
+        let first_block = neural_cache::first_block().filter(|_| !reference);
         let root = PathRoot {
             caustics,
-            block: path_block(apart),
+            block: first_block.unwrap_or(path_block(apart)),
             ..path_root
         };
         let background = pass.dof_background.is_some();
@@ -3377,12 +3382,27 @@ impl LightingKernels {
                 launch: replays.header,
                 ..view_root
             };
-            let kernel = &self.support.block_light;
-            let [gx, gy, _] = kernel.workgroup();
-            let [x, y] = view.extent.map(|e| e.div_ceil(root.block));
-            list.dispatch_inline(kernel, &block_root, [x.div_ceil(gx), y.div_ceil(gy), 1]);
+            if first_block.is_none() {
+                let kernel = &self.support.block_light;
+                let [gx, gy, _] = kernel.workgroup();
+                let [x, y] = view.extent.map(|e| e.div_ceil(root.block));
+                list.dispatch_inline(kernel, &block_root, [x.div_ceil(gx), y.div_ceil(gy), 1]);
+            }
         }
         list.end_pass();
+        if first_block.is_some() {
+            list.begin_pass("first surfaces", false);
+            list.barrier(
+                Stages::RAY | Stages::COMPUTE,
+                Stages::COMPUTE,
+                Hazards::empty(),
+            );
+            let kernel = &self.support.answer_first;
+            let [gx, gy, _] = kernel.workgroup();
+            let [x, y] = view.extent;
+            list.dispatch_inline(kernel, &view_root, [x.div_ceil(gx), y.div_ceil(gy), 1]);
+            list.end_pass();
+        }
         if background {
             list.begin_pass("background paths", false);
             // The background layer's paths take the slots of the view's full paths where those walk

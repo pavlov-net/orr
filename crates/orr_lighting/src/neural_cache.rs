@@ -13,9 +13,9 @@ use crate::nn::{Learner, Network};
 use crate::scene::{FRAME_SLOTS, Ring, Roots, device_local};
 use crate::shaders::neural_cache::train;
 use crate::shaders::neural_tables::{
-    FIRST_LIT, FIX_CELLS, NEURAL_BOUNCE_COLUMNS, NEURAL_BOUNCE_ROWS, NEURAL_GLOSS, NEURAL_INPUTS,
-    NEURAL_KEEPS_FIRST, NEURAL_LAYERS, NEURAL_OUTPUTS, NEURAL_TABLE_PACKED, NEURAL_WIDTH,
-    SHADOW_CELLS, TABLE_ALL_CELLS, TABLE_COLUMNS, TABLE_REGIONS, TABLE_ROWS,
+    FIRST_LIT, FIX_CELLS, NEURAL_BOUNCE_COLUMNS, NEURAL_BOUNCE_ROWS, NEURAL_FIRST, NEURAL_GLOSS,
+    NEURAL_INPUTS, NEURAL_KEEPS_FIRST, NEURAL_LAYERS, NEURAL_OUTPUTS, NEURAL_TABLE_PACKED,
+    NEURAL_WIDTH, SHADOW_CELLS, TABLE_ALL_CELLS, TABLE_COLUMNS, TABLE_REGIONS, TABLE_ROWS,
 };
 use crate::shaders::types::{FirstHit, NeuralCacheGpu, NeuralSample, NeuralState, TableRegion};
 use crate::{Error, KernelSet, pipeline};
@@ -116,6 +116,8 @@ struct Settings {
     guide: u32,
     /// The roughness below which a metal shows what it mirrors (NEURAL_KEEPS_FIRST).
     mirror: f32,
+    /// How much of its own light a pixel whose whole path ran shows (NEURAL_FIRST).
+    first_mix: f32,
     /// Train on frames of this index and below alone.
     until: u64,
 }
@@ -170,13 +172,13 @@ struct Met {
 
 impl Firsts {
     fn new(device: &Device) -> Result<Self, Error> {
-        let pixels = var("ORR_NRC_PIXELS", 0);
-        assert!(pixels > 0, "ORR_NRC_PIXELS");
+        let pixels = var("ORR_NRC_PIXELS", 1920 * 1088);
+        let keeps = var("ORR_NRC", 0) & NEURAL_KEEPS_FIRST != 0;
         Ok(Self {
             hits: device_local(device, pixels, "first surfaces")?,
             readback: device.gpu_malloc(
                 MemoryKind::Readback,
-                FRAME_SLOTS as u64 * pixels,
+                FRAME_SLOTS as u64 * if keeps { pixels } else { 1 },
                 "first surfaces readback",
             )?,
             pixels,
@@ -346,6 +348,12 @@ fn var<T: std::str::FromStr>(name: &str, default: T) -> T {
         })
 }
 
+/// The side in pixels of the blocks that run one whole path each where the network lights the rest's
+/// first surfaces (NEURAL_FIRST).
+pub(crate) fn first_block() -> Option<u32> {
+    (var("ORR_NRC", 0) & NEURAL_FIRST != 0).then(|| var("ORR_NRC_FIRST_BLOCK", 2))
+}
+
 impl NeuralCache {
     /// The cache `ORR_NRC` asks for: `NEURAL_*` mode bits, none without it.
     pub(crate) fn from_env(
@@ -392,6 +400,7 @@ impl NeuralCache {
             report: var("ORR_NRC_REPORT", 0) != 0,
             until: var("ORR_NRC_UNTIL", u64::MAX),
             mirror: var("ORR_NRC_MIRROR", 0.25),
+            first_mix: var("ORR_NRC_FIRST_MIX", 1.0),
         };
         assert!((1..=MAX_STEPS as u32).contains(&settings.steps));
         let entries = 1u64 << settings.entries_log2;
@@ -439,7 +448,7 @@ impl NeuralCache {
                 (FRAME_SLOTS * STATS) as u64,
                 "neural cache readback",
             )?,
-            firsts: (settings.mode & NEURAL_KEEPS_FIRST != 0)
+            firsts: (settings.mode & (NEURAL_KEEPS_FIRST | NEURAL_FIRST) != 0)
                 .then(|| Firsts::new(device))
                 .transpose()?,
             roots: Ring::new(device, "neural cache roots")?,
@@ -518,7 +527,7 @@ impl NeuralCache {
                 seconds: self.seconds.gpu().cast(),
                 first_hits: self.firsts.as_ref().map_or(GpuPtr::NULL, |f| f.hits.gpu()),
                 mirror: s.mirror,
-                _pad0: 0,
+                first_mix: s.first_mix,
             },
         );
         let state = self.learner.state();
@@ -551,7 +560,7 @@ impl NeuralCache {
                 },
             );
         }
-        self.trains = clear || frame <= s.until && s.mode & (63 | NEURAL_GLOSS) != 0;
+        self.trains = clear || frame <= s.until && s.mode & (63 | NEURAL_GLOSS | NEURAL_FIRST) != 0;
         cache
     }
 

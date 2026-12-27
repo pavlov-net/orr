@@ -1456,10 +1456,13 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             }
         }
     }
+    // Whether the path ends past this vertex's shadow ray.
+    bool stops = false;
     if (alive && !LAYER && !photon && !bent && from_view(r) && !path_reference(r) && neural_keeps_first(r.cache))
     {
         LobeAlbedo lobes = b.albedo();
         FirstHit hit = {};
+        hit.kind = first && neural_first_past(r.cache) ? FIRST_PAST : 0;
         hit.position = g.position;
         hit.normal = oct_encode_snorm16(g.normal);
         hit.through = throughput;
@@ -1468,9 +1471,14 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         hit.frame = r.frame + 1;
         hit.roughness = pack_half2x16(float2(g.bsdf.specular_roughness, 0.0));
         hit.geometric = oct_encode_snorm16(cache_normal(g));
-        hit.diffuse = pack_rgb9e5(lobes.diffuse);
+        hit.diffuse = pack_rgb9e5(cache_albedo(lobes, g.bsdf) - lobes.specular);
         hit.specular = pack_rgb9e5(lobes.specular);
-        neural_keep_first(r.cache, pixel.y * r.gbuffer.extent.x + pixel.x, opaque, hit);
+        bool shown = neural_keep_first(r.cache, pixel.y * r.gbuffer.extent.x + pixel.x, opaque, hit);
+        if (shown && !traces_first(r, pixel))
+        {
+            stops = first && neural_first_past(r.cache);
+            alive = stops;
+        }
     }
     if (alive && cache && (!first || (!photon && !update && r.cache.neural != nullptr && path_trial(r, EXP_FIRST_ENDS))) && !LAYER && (!UNIFORM_REORDER || input.y != PAYLOAD_MISSED))
     {
@@ -1927,6 +1935,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     bool walking = path_walks(LAYER) && walks && (s.lobe & LOBE_VOLUME) != 0;
     bool window = LAYER && may2(MAY2_THIN_DIELECTRICS) && (s.lobe & (LOBE_SPECULAR | LOBE_TRANSMISSION)) == (LOBE_SPECULAR | LOBE_TRANSMISSION) && thin_walled(g) && on.ideal(b);
     PathChain after = chain;
+    goes = goes && !stops;
     if (goes)
     {
         float3 factor = s.weight;

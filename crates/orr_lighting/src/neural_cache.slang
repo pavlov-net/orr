@@ -129,7 +129,14 @@ public float3 neural_answer(NeuralCacheGpu* c, NeuralQuery q, constexpr bool sta
 // The light surface `q` sends along `q.view`, nits, over its albedo but under NEURAL_RAW.
 public float3 neural_light(NeuralCacheGpu* c, NeuralQuery q)
 {
-    float3 light = neural_answer(c, q, true) / c.state.scale;
+    return neural_light_by(c, q, true);
+}
+
+// That, for a ray tracing `stage` or a compute kernel.
+[ForceInline]
+float3 neural_light_by(NeuralCacheGpu* c, NeuralQuery q, constexpr bool stage)
+{
+    float3 light = neural_answer(c, q, stage) / c.state.scale;
     if (q.fix.x < FIX_CELLS)
     {
         half4 fix = c.fixes[q.fix.x];
@@ -206,6 +213,32 @@ public void neural_teach(WorldCacheGpu* cache, uint slot, float3 light)
         return;
     s.light = light;
     s.set = 1;
+}
+
+// What the network answers for the first surface `hit`, over `through`; with `teaches`, it learns that
+// the surface sent `light` over the same. By draws `seed`.
+public float3 neural_first_light(WorldCacheGpu* cache, SceneRoot* s, FirstHit hit, uint seed, bool teaches, float3 light)
+{
+    NeuralCacheGpu* c = cache.neural;
+    float3 specular = unpack_rgb9e5(hit.specular);
+    float3 albedo = unpack_rgb9e5(hit.diffuse) + specular;
+    float2 lobe = float2(unpack_half(hit.roughness & 0xffff), neural_specular_share(specular, albedo));
+    if (teaches)
+    {
+        float3 sent = select(albedo > 1e-4, light / max(albedo, 1e-4), 0.0);
+        neural_teach(cache, neural_offer(c, cache, s, hit.position, hit.normal, hit.view, pack_rgb9e5(albedo), pack_half2x16(lobe), seed, 0), sent);
+    }
+    uint4 h = pcg4d(uint4(seed, hit.normal, hit.view, 0x51F15E));
+    float4 u = float4(unit_float(h.x), unit_float(h.y), unit_float(h.z), unit_float(h.w));
+    NeuralQuery q;
+    neural_entries(c, cache, s, hit.position, u, q.entry);
+    q.normal = oct_decode_snorm16(hit.normal);
+    q.fix = neural_fix_cells(c, cache, s, hit.position, q.normal, u);
+    q.view = oct_decode_snorm16(hit.view);
+    q.albedo = albedo;
+    q.roughness = lobe.x;
+    q.specular = lobe.y;
+    return albedo * neural_light_by(c, q, false);
 }
 
 // Whether the network takes hits' light from their geometry alone.
@@ -1102,21 +1135,35 @@ public bool neural_bounce_end(WorldCacheGpu* cache, uint2 pixel, float3 gathered
 // Whether each pixel's first surface is kept.
 public bool neural_keeps_first(WorldCacheGpu* cache)
 {
-    return cache.neural != nullptr && (cache.neural.mode & NEURAL_KEEPS_FIRST) != 0;
+    return cache.neural != nullptr && (cache.neural.mode & (NEURAL_KEEPS_FIRST | NEURAL_FIRST)) != 0;
 }
 
-// Keeps `hit`, the `opaque`th opaque surface of pixel `index`'s path, where the ones before were mirrors.
-public void neural_keep_first(WorldCacheGpu* cache, uint index, uint opaque, FirstHit hit)
+// Whether the network lights the first surfaces of pixels whose whole paths don't run.
+public bool neural_lights_first(WorldCacheGpu* cache)
+{
+    return cache.neural != nullptr && (cache.neural.mode & NEURAL_FIRST) != 0;
+}
+
+// Whether it leaves them their shadow rays (NEURAL_FIRST_PAST).
+public bool neural_first_past(WorldCacheGpu* cache)
+{
+    return neural_lights_first(cache) && (cache.neural.mode & NEURAL_FIRST_PAST) != 0;
+}
+
+// Keeps `hit`, the `opaque`th opaque surface of pixel `index`'s path, where the ones before were mirrors:
+// whether the path shows it as it is, and no surface past it.
+public bool neural_keep_first(WorldCacheGpu* cache, uint index, uint opaque, FirstHit hit)
 {
     FirstHit* kept = cache.neural.first_hits + index;
-    if (opaque > 1 && (kept.frame != hit.frame || kept.kind != ((opaque - 1) | FIRST_MIRROR)))
-        return;
+    if (opaque > 1 && (kept.frame != hit.frame || (kept.kind & ~FIRST_PAST) != ((opaque - 1) | FIRST_MIRROR)))
+        return false;
     float roughness = unpack_half(hit.roughness & 0xffff);
     float3 diffuse = unpack_rgb9e5(hit.diffuse);
     float3 specular = unpack_rgb9e5(hit.specular);
     bool mirror = roughness < cache.neural.mirror && luminance_rec2020(diffuse) < 0.1 * luminance_rec2020(specular);
-    hit.kind = opaque | (mirror ? FIRST_MIRROR : 0);
+    hit.kind |= opaque | (mirror ? FIRST_MIRROR : 0);
     *kept = hit;
+    return !mirror;
 }
 
 // Pixel `index`'s path came to `light`, and to `settled` after its first vertex's shadow ray.

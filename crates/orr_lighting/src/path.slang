@@ -1489,6 +1489,13 @@ public bool launch_runs(PathRoot r, uint2 pixel)
     return full_launch(r) || !(sparse_paths(r) || walks_apart(r)) || !full_at(r, pixel);
 }
 
+// Whether `pixel` runs its whole path where the network answers for the others' first surfaces
+// (NEURAL_FIRST).
+public bool traces_first(PathRoot r, uint2 pixel)
+{
+    return !neural_lights_first(r.cache) || full_at(r, pixel);
+}
+
 // Whether the root's launch runs its view's full paths alone, or their companion wavelengths.
 public bool full_launch(PathRoot r)
 {
@@ -1523,7 +1530,7 @@ public bool walks_apart(PathRoot r)
 // Whether the root's paths are full ones that take it for every pixel of their block.
 public bool walks_for_block(PathRoot r)
 {
-    return may2(MAY2_MANIFOLDS) && walks_apart(r) && full_launch(r);
+    return may2(MAY2_MANIFOLDS) && walks_apart(r) && full_launch(r) && !neural_lights_first(r.cache);
 }
 
 // Whether the full path of `pixel` feeds the world cache under sparse paths (EXP_FEW_FEED).
