@@ -19,12 +19,13 @@ import time
 import numpy as np
 
 
-def record(command, out, a, extent, seed):
+def record(command, out, a, extent, seed, aim=None):
     rng = random.Random(seed)
     out.mkdir(parents=True, exist_ok=True)
     w, h = extent
     cw, ch = min(a.crop, w) // 16 * 16, min(a.crop, h) // 16 * 16
-    x, y = rng.randrange(0, (w - cw) // 16 + 1) * 16, rng.randrange(0, (h - ch) // 16 + 1) * 16
+    # The part of the picture the scene says has most in it, or any.
+    x, y = (min(max(int(at * whole - part / 2), 0), whole - part) // 16 * 16 for at, whole, part in zip(aim or (rng.random(), rng.random()), (w, h), (cw, ch)))
     moves = [f"yaw={rng.choice([5, 20, 40])},slide={rng.choice([0, 2, 5, 15])}" for _ in range(a.moving)]
     runs = ["still:keep=33,frames=32,rr=0"] + [f"moving{i}:keep=33,frames=2,rr=0,{m}" for i, m in enumerate(moves)]
     env = dict(
@@ -78,7 +79,7 @@ def main():
             if i >= scene["cameras"] or not re.search(a.match, name) or (out / "done").exists():
                 continue
             command = [viewer, str(scenes / f"{name}.usda"), "--camera", f"C{i}", "--width", str(a.width), "--headless", "--frames", "100000", "--no-reconstruction"]
-            if record(under + command, out, a, extent, f"{name}-{i}"):
+            if record(under + command, out, a, extent, f"{name}-{i}", scene.get("aims", {i: None})[i]):
                 (out / "done").write_text(json.dumps(scene))
                 failed = 0
             else:

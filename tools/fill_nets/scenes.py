@@ -18,6 +18,10 @@ def sub(a, b):
     return [x - y for x, y in zip(a, b)]
 
 
+def dot(a, b):
+    return sum(x * y for x, y in zip(a, b))
+
+
 def cross(a, b):
     return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 
@@ -388,6 +392,43 @@ class Scene:
                 views.append((crowd(eye, z, focal), ([x, cross(z, x), z, eye], focal)))
             self.cameras.append(max(views, key=lambda v: v[0])[1])
 
+    def aim(self, m, focal):
+        """Where camera `m` sees the most, from 0 to 1 across and down its picture: the middle of the
+        fifth of its width with most points of most surfaces that no large thing hides."""
+        x, y, z, eye = m
+        cells = {}
+        for i, (shape, _) in enumerate(self.shapes):
+            for p in shape.points[:: max(1, len(shape.points) // 4000)]:
+                to = sub(p, eye)
+                ahead = -dot(to, z)
+                if ahead < 0.05:
+                    continue
+                u = 0.5 + dot(to, x) / ahead * focal * 0.5 / 0.64
+                v = 0.5 - dot(to, y) / ahead * focal * 0.5 / 0.36
+                if not (0 < u < 1 and 0 < v < 1) or any(self.hides(eye, p, c, r) for c, r in self.solids if r > 1):
+                    continue
+                cell = cells.setdefault((int(u * 16), int(v * 9)), {})
+                cell[i] = cell.get(i, 0) + 1
+
+        def seen(i, j):
+            n = {}
+            for (a, b), cell in cells.items():
+                if abs(a + 0.5 - i) < 1.6 and abs(b + 0.5 - j) < 1.6:
+                    for shape, count in cell.items():
+                        n[shape] = n.get(shape, 0) + count
+            return sum(math.log2(1 + count) for count in n.values())
+
+        i, j = max(((i / 2, j / 2) for i in range(3, 30) for j in range(3, 16)), key=lambda at: seen(*at))
+        return [i / 16, j / 9]
+
+    @staticmethod
+    def hides(eye, p, c, r):
+        """Whether a thing at `c` of radius `r`, seen from above, stands between `eye` and `p`."""
+        dx, dz = p[0] - eye[0], p[2] - eye[2]
+        long = dx * dx + dz * dz
+        t = ((c[0] - eye[0]) * dx + (c[1] - eye[2]) * dz) / max(long, 1e-9)
+        return 0 < t and t * math.sqrt(long) < math.sqrt(long) - r and math.hypot(eye[0] + t * dx - c[0], eye[2] + t * dz - c[1]) < 0.5 * r
+
     def text(self):
         def vec(v):
             return "(" + ", ".join(f"{x:.6g}" for x in v) + ")"
@@ -448,7 +489,7 @@ def main():
         s = Scene(a.seed * 100003 + i, kinds[i % len(kinds)], a.plain)
         name = f"{s.kind}-{a.seed}-{i:03}"
         (a.dir / f"{name}.usda").write_text(s.text())
-        manifest.append(dict(name=name, kind=s.kind, finish=s.finish, cameras=len(s.cameras)))
+        manifest.append(dict(name=name, kind=s.kind, finish=s.finish, cameras=len(s.cameras), aims=[s.aim(*c) for c in s.cameras]))
     (a.dir / "manifest.json").write_text(json.dumps(manifest, indent=1))
 
 
