@@ -202,7 +202,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
         l.pixel_fill = 0;
     }
     let mut photons = 100;
-    let mut regain = [0, 16, 4, 200, 0];
+    let mut regain = [0, 16, 4, 200, 0, 0];
     for (key, value) in &v.keys {
         let int = || -> u32 { value.parse().unwrap_or_else(|_| panic!("{key}={value}")) };
         let real = || -> f32 { value.parse().unwrap_or_else(|_| panic!("{key}={value}")) };
@@ -224,6 +224,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "regain_prior" => regain[2] = int(),
             "regain_most" => regain[3] = int(),
             "regain_wide" => regain[4] = int(),
+            "regain_change" => regain[5] = int(),
             "stages" => l.stage_passes = int() != 0,
             "frames" | "warm" | "rr" | "yaw" | "slide" | "shake" => {}
             _ => panic!("unknown key {key}"),

@@ -13,17 +13,18 @@ use crate::shaders::regain;
 
 /// Frames a tile remembers, 0 for no pass; pixels per side of a tile; frames of no change that its
 /// ratio is held back by; the most it multiplies by, in percent; and whether tiles blend with those
-/// around them.
-pub static REGAIN_TRIAL: [AtomicU32; 5] = [
+/// around them; and the change of light after which a tile forgets, in hundredths of a stop.
+pub static REGAIN_TRIAL: [AtomicU32; 6] = [
     AtomicU32::new(0),
     AtomicU32::new(16),
     AtomicU32::new(4),
     AtomicU32::new(200),
     AtomicU32::new(0),
+    AtomicU32::new(0),
 ];
 
-/// The ranges of luminance a tile holds apart (`RANGES` in `regain.slang`).
-const RANGES: u64 = 8;
+/// What a tile holds (`SLOTS` in `regain.slang`).
+const SLOTS: u64 = 9;
 
 /// What one frame's pass reads and writes.
 pub struct RegainPass {
@@ -78,8 +79,8 @@ impl Regain {
 
     /// Records the pass, unless [`REGAIN_TRIAL`] leaves it out.
     pub fn record(&mut self, list: &mut CommandList<'_>, pass: &RegainPass) -> Result<()> {
-        let [frames, tile, prior, most, wide] =
-            [0, 1, 2, 3, 4].map(|k| REGAIN_TRIAL[k].load(Ordering::Relaxed));
+        let [frames, tile, prior, most, wide, change] =
+            [0, 1, 2, 3, 4, 5].map(|k| REGAIN_TRIAL[k].load(Ordering::Relaxed));
         if frames == 0 {
             // What a later frame would find is old.
             self.tiles = None;
@@ -89,7 +90,7 @@ impl Regain {
         let key = [grid[0], grid[1], tile];
         let mut reset = pass.reset;
         if self.tiles.as_ref().is_none_or(|(_, k)| *k != key) {
-            let count = u64::from(grid[0]) * u64::from(grid[1]) * RANGES;
+            let count = u64::from(grid[0]) * u64::from(grid[1]) * SLOTS;
             let make = || {
                 self.device
                     .gpu_malloc(MemoryKind::DeviceLocal, count, "regain tiles")
@@ -128,7 +129,11 @@ impl Regain {
             prior: prior as f32,
             most: most as f32 / 100.0,
             shown: tiles[if wide != 0 { 2 } else { now }].gpu(),
-            _pad0: 0,
+            // Hundredths of a stop; 10000 more for a change to darker alone.
+            change: match change {
+                10000.. => -((change - 10000) as f32) / 100.0,
+                _ => change as f32 / 100.0,
+            },
             _pad1: 0,
             reset: u32::from(reset),
         };
