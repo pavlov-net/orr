@@ -857,7 +857,7 @@ pub(crate) fn lighting(
             }),
             ..base
         },
-        Mode::RealTime => base,
+        Mode::RealTime => base.exp_knobs(),
     }
 }
 
