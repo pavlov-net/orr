@@ -67,6 +67,10 @@ pub(crate) fn asks() -> u64 {
 
 /// Steps a frame at most.
 const MAX_STEPS: usize = 16;
+/// The shares of their running means that the network's weights and the voxels' features keep each step
+/// for a while after the lights change.
+const BUSY_MEAN: f32 = 0.95;
+const BUSY_FEATURE_MEAN: f32 = 0.9;
 const STATS: usize = 4;
 
 struct Settings {
@@ -88,7 +92,7 @@ struct Settings {
     /// The share of a tile's surfaces that light reached below which a second launch runs there,
     /// and the least share at which it does.
     again: f32,
-    again_least: f32,
+    first_past: f32,
     drift_frames: f32,
     /// Whether one in 16 of the paths it answers for goes on for training alone.
     hides: u32,
@@ -97,6 +101,10 @@ struct Settings {
     /// every `every`th frame; 0 for the same.
     rest: u32,
     start: u64,
+    /// Frames of `steps` steps and short running means after the lights change.
+    busy: u64,
+    /// How many times the network's own answer a sample may ask for, 0 for any.
+    clip: f32,
     every: u64,
     batch: u32,
     rate: f32,
@@ -164,6 +172,11 @@ pub(crate) struct NeuralCache {
     /// This frame's steps, and the frame the learning last started afresh.
     steps: u32,
     since: u64,
+    /// Whether the last frame's light caches held less because the lights had changed, when that began,
+    /// and whether this frame learns faster for it.
+    hinted: bool,
+    changed: Option<u64>,
+    busy: bool,
 }
 
 /// The first surfaces of a view's pixels, `ORR_NRC_PIXELS` of them, on their way to files.
@@ -398,12 +411,14 @@ impl NeuralCache {
             hides: var("ORR_NRC_HIDES", 1),
             unreached: var("ORR_NRC_UNREACHED", 0.1),
             again: var("ORR_NRC_AGAIN", 2.0),
-            again_least: var("ORR_NRC_AGAIN_LEAST", 0.0),
+            first_past: var("ORR_NRC_FIRST_PAST", 2.0),
             drift: var("ORR_NRC_DRIFT", 0.0),
             drift_frames: var("ORR_NRC_DFRAMES", 16.0),
             steps: var("ORR_NRC_STEPS", 4),
             rest: var("ORR_NRC_REST", 0),
             start: var("ORR_NRC_START", 64),
+            busy: var("ORR_NRC_BUSY", 32),
+            clip: var("ORR_NRC_CLIP", 0.0),
             every: var("ORR_NRC_EVERY", 1),
             batch: var("ORR_NRC_BATCH", 16384),
             rate: var("ORR_NRC_RATE", 1e-2),
@@ -498,6 +513,9 @@ impl NeuralCache {
             trains: true,
             steps: settings.steps,
             since: 0,
+            hinted: false,
+            changed: None,
+            busy: false,
             settings,
         }))
     }
@@ -516,7 +534,12 @@ impl NeuralCache {
             self.since = frame;
         }
         let s = &self.settings;
-        let rests = s.rest > 0 && frame >= self.since + s.start;
+        if hinted && !self.hinted {
+            self.changed = Some(frame);
+        }
+        self.hinted = hinted;
+        self.busy = self.changed.is_some_and(|at| frame < at + s.busy);
+        let rests = s.rest > 0 && frame >= self.since + s.start && !self.busy;
         self.steps = if rests { s.rest.min(s.steps) } else { s.steps };
         if s.report && frame % 32 == 0 {
             let r = &self.readback.as_slice().unwrap()[slot * STATS..][..STATS];
@@ -577,7 +600,7 @@ impl NeuralCache {
                 known: s.known,
                 unreached: s.unreached,
                 again: s.again,
-                again_least: s.again_least,
+                first_past: s.first_past,
                 seconds: self.seconds.gpu().cast(),
                 first_hits: self.firsts.as_ref().map_or(GpuPtr::NULL, |f| f.hits.gpu()),
                 mirror: s.mirror,
@@ -606,13 +629,21 @@ impl NeuralCache {
                     iterations: self.steps,
                     batch: s.batch,
                     rate: s.feature_rate,
-                    mean: s.feature_mean,
+                    mean: if self.busy {
+                        s.feature_mean.min(BUSY_FEATURE_MEAN)
+                    } else {
+                        s.feature_mean
+                    },
                     floor: s.floor,
                     own: s.own,
                     seed: s.seed,
                     last: state.outputs.start,
                     count: state.outputs.end,
+                    keep_slow: if self.busy { 0.75 } else { 0.96 },
+                    clip: s.clip,
                     _pad0: 0,
+                    _pad1: 0,
+                    _pad2: 0,
                 },
             );
         }
@@ -665,6 +696,11 @@ impl NeuralCache {
             list.dispatch(&p.correct, root(0), [capacity.div_ceil(64), 1, 1]);
             next(list);
         }
+        let mean = if self.busy {
+            s.mean.min(BUSY_MEAN)
+        } else {
+            s.mean
+        };
         for step in 0..self.steps {
             list.dispatch(&p.gradients, root(step), [s.batch.div_ceil(32), 1, 1]);
             next(list);
@@ -674,7 +710,7 @@ impl NeuralCache {
                 [(s.batch * 6).div_ceil(64), 1, 1],
             );
             self.learner
-                .step(list, s.rate, s.mean, step + 1 == self.steps);
+                .step(list, s.rate, mean, step + 1 == self.steps);
             list.dispatch(&p.next_step, root(step), [1, 1, 1]);
             next(list);
         }

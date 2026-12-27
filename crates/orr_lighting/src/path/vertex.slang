@@ -1500,7 +1500,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     {
         LobeAlbedo lobes = b.albedo();
         FirstHit hit = {};
-        hit.kind = first && neural_first_past(r.cache) ? FIRST_PAST : 0;
+        hit.kind = first && neural_first_past(r.cache, g.bsdf.specular_roughness) ? FIRST_PAST : 0;
         hit.position = g.position;
         hit.normal = oct_encode_snorm16(g.normal);
         hit.through = throughput;
@@ -1514,7 +1514,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         bool shown = neural_keep_first(r.cache, pixel.y * r.gbuffer.extent.x + pixel.x, opaque, hit);
         if (shown && !traces_first(r, pixel))
         {
-            stops = first && neural_first_past(r.cache);
+            stops = first && neural_first_past(r.cache, g.bsdf.specular_roughness);
             alive = stops;
         }
     }

@@ -87,7 +87,7 @@ public static const uint SHADOW_SEARCHES = 1 << 30;
 // network the light its first surface past layers and mirrors sends. The network answers for the others,
 // whose paths end there.
 [Host] public static const uint NEURAL_FIRST = 1 << 24;
-// Of NEURAL_FIRST: where the camera sees the surface itself, those paths end past its shadow ray and
+// Of NEURAL_FIRST: where the camera sees a surface smoother than `NeuralCacheGpu.first_past` itself, those paths end past its shadow ray and
 // caustics, and the network answers for the light past them.
 public static const uint NEURAL_FIRST_PAST = 1 << 25;
 // A view's light candidates count `NeuralCacheGpu.unreached` as much where their light reached none of
@@ -179,17 +179,16 @@ public static const uint FIRST_PAST = 1 << 10;
 // columns.
 public static const uint FIRST_TILE = 16;
 public static const float FIRST_KEEP = 0.75;
-public static const float FIRST_KEEP_SLOW = 0.96;
 [Host] public static const uint FIRST_TILE_COLUMNS = 256;
 [Host] public static const uint FIRST_TILE_ROWS = 144;
 
 // The whole paths of a tile of a view: the sums of their light's luminance, of the network's answers there
-// and of the square of the difference, and how many.
+// and of the square of the difference, all over the answer, and how many.
 public struct FirstTile
 {
     float4 now;                  // of this frame
     float4 late;                 // of the ones before, each counting FIRST_KEEP of the next
-    float4 slow;                 // of those, each counting FIRST_KEEP_SLOW of the next
+    float4 slow;                 // of those, each counting most of the next, as `late` does for a while after the lights change
 }
 
 public struct NeuralState
@@ -275,10 +274,9 @@ public struct NeuralCacheGpu
     float step;                  // what `change` multiplies the table's light by
     float known;                 // bounces the largest voxel must hold for the table to answer
     float unreached;
-    // A second launch of a frame runs in tiles where light reached less than this share of the surfaces,
-    // and at least `again_least`.
+    // A second launch of a frame runs in tiles where light reached less than this share of the surfaces.
     float again;
-    float again_least;
+    float first_past;            // the specular roughness below which NEURAL_FIRST_PAST leaves surfaces their shadow rays
     float first_sure;            // deviations by which a tile's paths must differ from the answers to move them; 0 to never
     // Per pixel of a view the shadow job of NEURAL_SECOND in three words: where it starts, and red; its
     // target, and green; `frame` + 1 with whether the target is a direction in the top bit, 0 once

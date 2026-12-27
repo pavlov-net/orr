@@ -228,9 +228,11 @@ public void neural_first_weigh(WorldCacheGpu* cache, uint2 pixel, float light, f
     if (!isfinite(light) || cache.neural.first_sure <= 0.0)
         return;
     float* at = (float*)neural_first_tile(cache.neural, int2(pixel / FIRST_TILE));
-    atomic_add_f32(at, light);
-    atomic_add_f32(at + 1, answer);
-    atomic_add_f32(at + 2, (light - answer) * (light - answer));
+    // Bright and dark surfaces of a tile count alike.
+    float even = 1.0 / max(answer, 1e-3 / cache.neural.state.scale);
+    atomic_add_f32(at, light * even);
+    atomic_add_f32(at + 1, answer * even);
+    atomic_add_f32(at + 2, (light - answer) * (light - answer) * even * even);
     atomic_add_f32(at + 3, 1.0);
 }
 
@@ -1218,10 +1220,10 @@ public bool neural_lights_first(WorldCacheGpu* cache)
     return cache.neural != nullptr && (cache.neural.mode & NEURAL_FIRST) != 0;
 }
 
-// Whether it leaves them their shadow rays (NEURAL_FIRST_PAST).
-public bool neural_first_past(WorldCacheGpu* cache)
+// Whether it leaves those of specular roughness `roughness` their shadow rays (NEURAL_FIRST_PAST).
+public bool neural_first_past(WorldCacheGpu* cache, float roughness)
 {
-    return neural_lights_first(cache) && (cache.neural.mode & NEURAL_FIRST_PAST) != 0;
+    return neural_lights_first(cache) && (cache.neural.mode & NEURAL_FIRST_PAST) != 0 && roughness < cache.neural.first_past;
 }
 
 // Keeps `hit`, the `opaque`th opaque surface of pixel `index`'s path, where the ones before were mirrors:

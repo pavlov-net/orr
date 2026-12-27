@@ -18,6 +18,7 @@ p.add_argument("--ref-frames", type=int, default=0)
 p.add_argument("--seconds", type=int, default=590, help="the longest one run takes")
 p.add_argument("--sponza", default="", help="the folder of Sponza's files, which else download")
 p.add_argument("--neural", default="0", help="1: let the GPU's matrix unit run the nets, which an NVIDIA GPU doesn't survive in paths")
+p.add_argument("--start", default="", help="a file of weights that the nets of the rows with one start from")
 p.add_argument("--dry", action="store_true")
 a = p.parse_args()
 
@@ -72,8 +73,14 @@ S |= {
     "net4quick": NET + ",nrc_first_block=4,nrc_mean=0.95,nrc_fmean=0.9",
     "net4busy": NET.replace("nrc_rest=1", "nrc_rest=4") + ",nrc_first_block=4",
     "bounce4": NET.replace("18874368", "52428800") + ",nrc_first_block=4",
+    # All but direct light at the smoother surfaces, all light at the others.
+    "mixed": NET.replace("18874368", "52428800") + ",nrc_first_past=0.5",
+    "mixed4": NET.replace("18874368", "52428800") + ",nrc_first_past=0.5,nrc_first_block=4",
 }
-NETS = "main whole net net4 net4quick net4busy bounce4"
+S |= {k + "0": S[k] + ",rr=0" for k in ("whole", "net", "mixed", "bounce4")} | {"netquick0": NET + ",nrc_mean=0.95,nrc_fmean=0.9,rr=0"}
+NETS = "main whole net net4 net4quick net4busy bounce4 mixed mixed4"
+if a.start:
+    S |= {k: v + ",nrc_from=" + os.path.abspath(a.start) for k, v in S.items() if "nrc_first_sure" in v}
 EACH = "main sparse bright final hint finalhint all allhint table tablehint photons search depth"
 SHORT = "main final hint finalhint all allhint table tablehint"
 HARD = "main hint range share final finalhint finalshare all allhint allshare main0 hint0 share0"

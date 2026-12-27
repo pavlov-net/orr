@@ -36,7 +36,11 @@ struct Root
     uint seed;
     uint last;                   // the first of `Learner`'s weights in the output layer
     uint count;                  // of all of them
+    float keep_slow;             // of `FirstTile.slow`
+    float clip;                  // how many times an answer's size a sample may ask for; 0 for any
     uint _pad0;
+    uint _pad1;
+    uint _pad2;
 }
 ORR_ROOT(Root);
 
@@ -249,11 +253,15 @@ struct CacheLoss : INetLoss<int(NEURAL_OUTPUTS)>
     bool live;
     float known;
     float floor;
+    float clip;
     float slopes(float y[NEURAL_OUTPUTS], out float dy[NEURAL_OUTPUTS])
     {
         float3 out3 = float3(y[0], y[1], y[2]);
-        float3 e = out3 - target;
         float size = known < 0.0 ? luminance_rec2020(max(out3, 0.0)) : known;
+        // A sample hundreds of times brighter than the rest would throw the weights far off.
+        float most = clip * (size + sqrt(floor));
+        float light = luminance_rec2020(target);
+        float3 e = out3 - (clip > 0.0 && light > most ? target * (most / light) : target);
         float weight = live ? 1.0 / (size * size + floor) : 0.0;
         float3 d = 2.0 * weight * e;
         dy[0] = d.x;
@@ -290,6 +298,7 @@ void gradients(uint3 id: SV_DispatchThreadID)
     loss.live = live;
     loss.known = root.own != 0 ? -1.0 : max(luminance_rec2020(neural_answer(c, q, false)) * s.ratio, 0.0);
     loss.floor = root.floor;
+    loss.clip = root.clip;
     float dx[NEURAL_INPUTS];
     float off = net_learn_inputs<int(NEURAL_INPUTS), int(NEURAL_WIDTH), int(NEURAL_LAYERS), int(NEURAL_OUTPUTS), CacheLoss>(root.learner, x, loss, dx);
     if (!live)
@@ -436,6 +445,6 @@ void first_tiles(uint3 id: SV_DispatchThreadID)
         return;
     FirstTile* t = root.cache.first_tiles + id.x;
     t.late = t.late * FIRST_KEEP + t.now;
-    t.slow = t.slow * FIRST_KEEP_SLOW + t.now;
+    t.slow = t.slow * root.keep_slow + t.now;
     t.now = float4(0.0);
 }
