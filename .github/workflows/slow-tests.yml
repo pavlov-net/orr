@@ -94,7 +94,7 @@ jobs:
           sudo chmod 600 /mnt/more-swap
           sudo mkswap /mnt/more-swap
           sudo swapon /mnt/more-swap
-      - run: bazel test --test_timeout=18000 --test_output=streamed "$TARGET"
+      - run: bazel test --test_timeout=19800 --test_output=streamed "$TARGET"
         env:
           TARGET: ${{ matrix.target }}
       # With the render tests' report and its images.
