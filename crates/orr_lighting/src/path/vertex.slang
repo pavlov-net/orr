@@ -1717,6 +1717,13 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     // The path's first scattering vertex draws with its pixel's local sampler: on the G-buffer's
     // surface, or in a hit's stage where a camera ray may reach it.
     bool local = may(MAY_LOCAL) && scattered == 0 && (FIRST == 1 || may_any(MAY_LAYERS | MAY_REFERENCE | MAY_BACKGROUND));
+    // Experiment: as many candidates as lights are known to reach the tile.
+    if (local && candidates > 1 && !path_reference(r))
+    {
+        LocalLights* near = pixel_local_lights(r, pixel);
+        if (near != nullptr)
+            candidates = neural_candidates(r.cache, near.count, candidates);
+    }
     // The scatter's dimensions come before the light's, but its direction is drawn after the
     // candidates, whose loop would hold it.
     Sampler ahead = rng;

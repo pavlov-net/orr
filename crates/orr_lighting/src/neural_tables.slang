@@ -88,6 +88,9 @@ public static const uint NEURAL_HINTS = 1 << 22;
 public static const uint NEURAL_ONCE = 1 << 23;
 // Neighboring pixels of a view share their samples' sequence.
 public static const uint NEURAL_SHARE = 1 << 24;
+// A view's first vertices draw as many light candidates as lights reached their tile in the last frame,
+// from `NeuralCacheGpu.fewest` to the view's own number.
+public static const uint NEURAL_COUNTS = 1 << 25;
 // Voxel sizes a table's point adds to, one twice the last.
 public static const uint TABLE_LEVELS = 4;
 [Host] public static const uint TABLE_CELLS = 1 << 23;
@@ -227,7 +230,7 @@ public struct NeuralCacheGpu
     // and at least `again_least`.
     float again;
     float again_least;
-    uint _pad;
+    uint fewest;
     // Per pixel of a view the shadow job of NEURAL_SECOND in three words: where it starts, and red; its
     // target, and green; `frame` + 1 with whether the target is a direction in the top bit, 0 once
     // traced, its light and blue.

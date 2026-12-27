@@ -749,6 +749,15 @@ public bool neural_shares(WorldCacheGpu* cache)
     return cache != nullptr && cache.neural != nullptr && (cache.neural.mode & NEURAL_SHARE) != 0;
 }
 
+// How many light candidates a view's first vertex draws, of up to `most`, where `lights` lights
+// reached its tile in the last frame.
+public uint neural_candidates(WorldCacheGpu* cache, uint lights, uint most)
+{
+    if (cache == nullptr || cache.neural == nullptr || (cache.neural.mode & NEURAL_COUNTS) == 0)
+        return most;
+    return min(max(lights, cache.neural.fewest), most);
+}
+
 // Whether views' first vertices take two lights.
 public bool neural_seconds(WorldCacheGpu* cache)
 {
