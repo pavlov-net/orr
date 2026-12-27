@@ -39,7 +39,7 @@ struct Root
     uint height;
     // Of 256 threads, how many run the network.
     uint live;
-    // How many different networks neighbouring threads pick from, and the bytes between them.
+    // How many different networks neighboring threads pick from, and the bytes between them.
     uint nets;
     uint net_stride;
     uint soft_stride;
@@ -119,7 +119,7 @@ float3 eval_f8<let I : int, let H : int, let L : int, let O : int>(uint h, uint6
     return float3(o[0], o[1], o[2]);
 }
 
-// Ordinary half maths. Weights are 4x4 blocks: for each block row of four outputs, one block of
+// Ordinary half math. Weights are 4x4 blocks: for each block row of four outputs, one block of
 // four half4 rows per four inputs. Sizes are multiples of 4.
 [ForceInline]
 void soft_layer<let M : int, let K : int>(half4 v[K], out half4 r[M], uint64_t base, uint w, uint b)
