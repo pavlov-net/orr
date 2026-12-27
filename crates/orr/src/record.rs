@@ -72,6 +72,10 @@ struct Images {
     /// Per tile and color, the sum over frames of the tile's mean and of its square.
     tiles: Vec<[[f64; 2]; 3]>,
     kept: Vec<Vec<[f32; 3]>>,
+    /// Each tile's luminance in the last image, and the sum of how much it changed from one image to
+    /// the next.
+    last: Vec<f64>,
+    changes: Vec<f64>,
 }
 
 /// A reference's mean and what tells its noise.
@@ -440,6 +444,14 @@ impl Recorder {
                 tile[c] += f64::from(p[c]);
             }
         }
+        let lights: Vec<f64> = tiles.iter().map(|t| luminance(*t)).collect();
+        if now.count == 0 {
+            now.changes = vec![0.0; lights.len()];
+        } else {
+            let changes = now.changes.iter_mut().zip(&now.last).zip(&lights);
+            changes.for_each(|((sum, a), b)| *sum += (b - a).abs());
+        }
+        now.last = lights;
         for (all, tile) in now.tiles.iter_mut().zip(&tiles) {
             for c in 0..3 {
                 all[c][0] += tile[c];
@@ -616,6 +628,16 @@ fn compare(images: &Images, mean: &[[f64; 3]], reference: &Reference) -> String 
         heavy += u32::from(real.sqrt() > 0.05);
     }
     let tiles = images.tiles.len() as f64;
+    // How much a tile's light changes from one image to the next: the median tile and the one that 95
+    // of 100 stay under.
+    let mut flicker: Vec<f64> = (images.changes.iter().zip(&images.tiles))
+        .map(|(change, t)| {
+            let light = luminance([t[0][0], t[1][0], t[2][0]]);
+            change / (n - 1.0).max(1.0) / (light / n + floor * (TILE * TILE) as f64)
+        })
+        .collect();
+    flicker.sort_by(f64::total_cmp);
+    let flicker = [0.5, 0.95].map(|q| flicker[(q * (flicker.len() - 1) as f64) as usize]);
     let noise = mean
         .iter()
         .zip(&images.squares)
@@ -667,13 +689,15 @@ fn compare(images: &Images, mean: &[[f64; 3]], reference: &Reference) -> String 
         (flips, mean)
     });
     format!(
-        ",\"bias\":{bias:.5},\"tile_bias_rms\":{:.5},\"tile_bias_mean\":{:.5},\"tiles_over_5pct\":{:.4},\"noise\":{noise:.4},\"error_frame\":{single:.4},\"error_mean\":{:.4},\"flip_frame\":{:.4},\"flip_mean\":{:.4}",
+        ",\"bias\":{bias:.5},\"tile_bias_rms\":{:.5},\"tile_bias_mean\":{:.5},\"tiles_over_5pct\":{:.4},\"noise\":{noise:.4},\"error_frame\":{single:.4},\"error_mean\":{:.4},\"flip_frame\":{:.4},\"flip_mean\":{:.4},\"flicker\":{:.5},\"flicker_95\":{:.5}",
         (tile_bias / tiles).sqrt(),
         tile_abs / tiles,
         f64::from(heavy) / tiles,
         error(&mut mean.iter().map(|p| luminance(*p))),
         f64::from(flips) / kept,
         flip_mean,
+        flicker[0],
+        flicker[1],
     )
 }
 
