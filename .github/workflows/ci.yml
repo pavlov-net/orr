@@ -179,8 +179,8 @@ jobs:
           name: test-logs-${{ matrix.os }}
           path: ${{ runner.temp }}/test-logs
           if-no-files-found: ignore
-      # When each step of the build ran and what it waited for, for https://ui.perfetto.dev or
-      # `bazel analyze-profile`. Losing it fails nothing.
+      # When each step of the build ran and what it waited for, which https://ui.perfetto.dev shows.
+      # Losing it fails nothing.
       - name: Gather Bazel's profiles
         if: ${{ !cancelled() }}
         continue-on-error: true
