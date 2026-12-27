@@ -140,7 +140,7 @@ public struct NeuralCacheGpu
     uint wide;
     float near;
     uint now;                    // sixteens of frames, in 8 bits
-    uint _pad0;
+    float doubt;                 // a bounce's deviation from its voxel's mean, over the mean, by which a finer voxel's difference counts as noise; 0 to go by counts
     // Per cell the sums of the network's answers to samples there, and in w how many, then of the samples.
     float4* fix_sums;
     half4* fixes;                // what an answer there is multiplied by, with 1 in w once known

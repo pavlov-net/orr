@@ -392,7 +392,8 @@ float3 table_light(NeuralCacheGpu* c, uint4 cells)
 {
     if ((c.mode & NEURAL_TABLE_BLEND) != 0)
     {
-        // Each size's mean as if it held TABLE_NEED bounces more of the next larger one's.
+        // Each size's mean as if it held TABLE_NEED bounces more of the next larger one's, or by
+        // `NeuralCacheGpu.doubt` drawn to it as far as noise explains their difference.
         float3 mean = float3(0.0);
         float held = 0.0;
         for (int l = int(TABLE_LEVELS) - 1; l >= 0; l--)
@@ -400,6 +401,14 @@ float3 table_light(NeuralCacheGpu* c, uint4 cells)
             float4 v = table_cell(c, cells[l]);
             if (!(v.w > 0.0))
                 continue;
+            if (c.doubt > 0.0 && held > 0.0)
+            {
+                float3 fine = v.xyz / v.w;
+                float light = c.doubt * luminance_rec2020(mean);
+                float apart = luminance_rec2020(fine - mean);
+                mean = lerp(mean, fine, saturate(1.0 - light * light / max(v.w * apart * apart, 1e-30)));
+                continue;
+            }
             mean = (v.xyz + held * mean) / (v.w + held);
             held = TABLE_NEED;
         }

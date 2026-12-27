@@ -67,6 +67,8 @@ struct Settings {
     wide: u32,
     /// Edges of the finest voxel within which a bounce is traced (NEURAL_TABLE_FAR).
     near: f32,
+    /// How far one bounce lies from its voxel's mean, over the mean (NEURAL_TABLE_BLEND).
+    doubt: f32,
     /// Draws a diffuse ray is taken from by the network (NEURAL_GUIDE).
     guide: u32,
     /// Train on frames of this index and below alone.
@@ -169,6 +171,7 @@ impl NeuralCache {
             brightest: var("ORR_NRC_BRIGHTEST", 30.0),
             wide: var("ORR_NRC_WIDE", 3),
             near: var("ORR_NRC_NEAR", 4.0),
+            doubt: var("ORR_NRC_DOUBT", 2.0),
             report: var("ORR_NRC_REPORT", 0) != 0,
             until: var("ORR_NRC_UNTIL", u64::MAX),
         };
@@ -256,7 +259,7 @@ impl NeuralCache {
                 wide: s.wide,
                 near: s.near,
                 now: (frame / 16) as u32 & 0xff,
-                _pad0: 0,
+                doubt: s.doubt,
                 fix_sums: self.fix_sums.gpu().cast(),
                 fixes: self.fixes.gpu().cast(),
                 fix_need: s.fix_need,
