@@ -41,9 +41,8 @@ public static const float TABLE_BRIGHTEST = 10.0;
 // Voxel sizes a table's point adds to, one twice the last.
 public static const uint TABLE_LEVELS = 4;
 [Host] public static const uint TABLE_CELLS = 1 << 23;
-// Bounces a voxel holds before a lookup takes it, and before each new one takes an old one's place.
+// Bounces a voxel holds before a lookup takes it.
 public static const float TABLE_NEED = 64.0;
-public static const float TABLE_MOST = 16384.0;
 // Pixels whose bounces add to the table.
 [Host] public static const uint TABLE_COLUMNS = 2048;
 [Host] public static const uint TABLE_ROWS = 1152;
@@ -109,4 +108,8 @@ public struct NeuralCacheGpu
     uint* bounces;
     float4* table;               // TABLE_CELLS sums of light, and in w how many
     uint4* starts;               // two per pixel: the cells of its bounce, and its throughput as halves
+    // Bounces a voxel of the finest size holds before each new one takes an old one's place. The next
+    // larger size holds four times as many, for its four times as many pixels.
+    float most;
+    uint _pad0;
 }
