@@ -67,7 +67,7 @@ for path in sorted(glob.glob(os.path.join(a.out, "*", "frames.csv"))):
 
     for what, rows in (("slow", slow), ("others", fast)):
         if rows:
-            print(f"\n{what}, {len(rows)} frames, median {st.median(r[2] for r in rows):.2f} ms: {about(rows)}")
+            print(f"\n{what}, {len(rows)} frames, median {st.median(r[2] for r in rows):.2f} ms, other passes {st.median(r[3] - r[2] for r in rows):.2f} ms: {about(rows)}")
     if a.each:
         rows = sorted((r[0], r[2], name) for name, rs in frames.items() for r in rs)
         begun, block = rows[0][0], collections.OrderedDict()
