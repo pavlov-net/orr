@@ -14,7 +14,7 @@ from torch.nn import functional as F
 
 import frames as kept
 
-NEAR = 8
+
 SPREAD = 4.0
 LUMINANCE = (0.26270021, 0.67799807, 0.05930172)
 
@@ -47,6 +47,96 @@ class Net(nn.Module):
         path.write_bytes(magic + struct.pack(f"<{len(self.sizes) + 1}I", len(self.sizes), *self.sizes) + b"".join(rows))
 
 
+class Told:
+    """Where `Filter.told` puts what it says of the `near` neighbors and of the pixel."""
+
+    def __init__(self, x, near):
+        self.apart = x[..., :near]
+        self.agree = x[..., near + 1 : 2 * near + 1]
+        self.close = x[..., 2 * near + 2 : 3 * near + 2]
+        self.age, self.roughness, self.specular, self.motion, self.facing = x[..., 3 * near + 2 : 3 * near + 7].unbind(-1)
+
+
+class Tuned(nn.Module):
+    """Fixed weights with their few constants taught, 0 for the ones set by hand."""
+
+    def __init__(self, near):
+        super().__init__()
+        self.near = near
+        self.neighbor = nn.Parameter(torch.zeros(3))
+        self.last = nn.Parameter(torch.zeros(6))
+
+    def forward(self, x):
+        t = Told(x, self.near)
+        a, l = self.neighbor, self.last
+        neighbors = a[0] * torch.log2(t.agree.clamp_min(1e-4)) + a[1] * t.close + a[2] * t.apart.abs()
+        last = l[0] + l[1] * t.age + l[2] * t.roughness + l[3] * t.specular + l[4] * t.motion + l[5] * t.apart.abs().mean(-1)
+        return torch.cat([neighbors, last[..., None]], -1)
+
+
+def look_up(table, at):
+    """Of a table (outputs, a, b, c), between its entries, at `at` (..., 3) from 0 to 1."""
+    grid = at.flip(-1).reshape(1, -1, 1, 1, 3) * 2 - 1
+    out = F.grid_sample(table[None], grid, align_corners=True, padding_mode="border")
+    return out[0, :, :, 0, 0].movedim(0, -1).reshape(*at.shape[:-1], -1)
+
+
+class Table(nn.Module):
+    """Two small tables in place of a network: a neighbor's say, and the last frame's."""
+
+    def __init__(self, near, size=16):
+        super().__init__()
+        self.near = near
+        self.neighbor = nn.Parameter(torch.zeros(1, size, size, size))
+        self.last = nn.Parameter(torch.zeros(1, size, size, size))
+        self.rough = nn.Parameter(torch.zeros(1, size, size, size))
+
+    def forward(self, x):
+        t = Told(x, self.near)
+        agree = 1 + torch.log2(t.agree.clamp_min(1e-4)) / 13.3
+        neighbors = look_up(self.neighbor, torch.stack([t.apart.abs(), agree, t.close], -1))[..., 0]
+        last = look_up(self.last, torch.stack([t.age, t.motion, t.apart.abs().mean(-1)], -1))[..., 0]
+        rough = look_up(self.rough, torch.stack([t.roughness, t.specular, t.facing], -1))[..., 0]
+        return torch.cat([neighbors, (last + rough)[..., None]], -1)
+
+
+@dataclasses.dataclass
+class Design:
+    """What fills, and how: "fixed" weights, "tuned" ones, a "table", a "net" asked for every pixel,
+    or one asked for every "block", which answers for all its pixels."""
+
+    kind: str = "net"
+    width: int = 32
+    layers: int = 2
+    reach: int = 1  # blocks around a pixel's own whose traced pixels it may take from
+    side: int = 2  # one path in each square of this many pixels a side
+    limit: bool = False
+    even: bool = True
+
+    @property
+    def near(self):
+        """The neighbors of a pixel: all in reach for a block's net, else but one."""
+        return (2 * self.reach + 1) ** 2 - (self.kind != "block")
+
+    def build(self):
+        near, pixels = self.near, self.side**2
+        fill = None
+        if self.kind in ("tuned", "table"):
+            fill = {"tuned": Tuned, "table": Table}[self.kind](near)
+        elif self.kind == "net":
+            fill = Net(3 * near + 8, 12 if near == 8 else near + 1, self.width, self.layers)
+        elif self.kind == "block":
+            fill = Net(4 * near + 6 + 4 * pixels, pixels * (near + 1), self.width, self.layers)
+        return Filter(self, fill)
+
+    def cost(self):
+        """Multiply-adds a pixel, in the sizes that the Mac's matrix unit rounds up to."""
+        if self.kind not in ("net", "block"):
+            return 0
+        sizes = [(v + 15) // 16 * 16 for v in self.build().fill.sizes]
+        return sum(a * b for a, b in zip(sizes, sizes[1:])) // (self.side**2 if self.kind == "block" else 1)
+
+
 @dataclasses.dataclass
 class Frame:
     """What a frame gives the filter, batch x rows x columns (x channels)."""
@@ -66,46 +156,43 @@ class Frame:
     home: torch.Tensor  # batch
 
 
-def frame_of(runs, at, side, places, size, seeds, device):
+def frame_of(runs, at, side, places, size, seeds, device, others=None):
     """Frame `at` of `runs`, of a crop of `size` rows and columns at `places`; which pixels run
-    their path is drawn by `seeds`, None for each frame's own."""
+    their path is drawn by `seeds`, None for each frame's own, and `others` (`turns`)."""
     rows, columns = size
-    parts = []
-    for run, (y, x), seed in zip(runs, places, seeds):
-        head = run.heads[at]
-        p = run.pixels[at, y : y + rows, x : x + columns]
-        ox, oy = int(head["origin"][0]) + x, int(head["origin"][1]) + y
-        w, h = (float(v) for v in head["extent"])
-        radiance = p["radiance"].astype(np.float32)
-        diffuse, specular = kept.rgb9e5(p["diffuse"]), kept.rgb9e5(p["specular"])
-        albedo = np.maximum(diffuse + specular, 0.01)
-        z = p["z"].astype(np.float32)
-        u = (np.arange(columns, dtype=np.float32) + ox + 0.5)[None, :, None] / w
-        v = (np.arange(rows, dtype=np.float32) + oy + 0.5)[:, None, None] / h
-        position = (head["corner"] + u * head["across"] + v * head["down"]) * z[..., None]
-        world = kept.octahedral(p["normal"])
-        turn = kept.turns(head["frame"], head["seed"] if seed is None else seed, side, (ox, oy), size)
-        shown = (radiance[..., 3] > 0) & (z > 0)
-        scale = run.heads[-1]["pre_exposure"] / head["pre_exposure"]
-        parts.append(
-            dict(
-                light=radiance[..., :3] * scale / albedo,
-                traced=(turn | (radiance[..., 3] == 0.75)) & shown,
-                turn=turn & shown,
-                albedo=albedo,
-                specular=luminance(specular) / luminance(albedo),
-                normal=world @ head["rotation"].T,
-                world=world,
-                z=z,
-                position=position,
-                motion=p["motion"].astype(np.float32) * np.array([w, h], np.float32),
-                roughness=p["roughness"].astype(np.float32),
-                texel=2 * z / (h * float(head["focal"])),
-                home=np.array(head["home"] != 0),
-            )
-        )
-    stack = {k: torch.from_numpy(np.ascontiguousarray(np.stack([q[k] for q in parts]))).to(device) for k in parts[0]}
-    return Frame(**{k: v.float() if v.is_floating_point() else v for k, v in stack.items()})
+    heads = [r.heads[at] for r in runs]
+
+    def each(of, kind=np.float32):
+        return torch.from_numpy(np.stack([np.asarray(of(i, h), kind) for i, h in enumerate(heads)])).to(device)
+
+    raw = torch.stack([kept.raw_of(r.pixels[at, y : y + rows, x : x + columns], device) for r, (y, x) in zip(runs, places)])
+    p = kept.decode(raw)
+    origin = each(lambda i, h: h["origin"] + np.array(places[i][::-1]), np.int64)
+    extent = each(lambda i, h: h["extent"])
+    seed = each(lambda i, h: h["seed"] if seeds[i] is None else seeds[i], np.int64)
+    turn = kept.turns(each(lambda i, h: h["frame"], np.int64), seed, side, origin, size, each(lambda i, h: others[i] if others else 0, np.int64))
+    z, radiance = p["z"], p["radiance"]
+    albedo = (p["diffuse"] + p["specular"]).clamp_min(0.01)
+    u = ((torch.arange(columns, device=device) + 0.5 + origin[:, :1]) / extent[:, :1])[:, None, :, None]
+    v = ((torch.arange(rows, device=device) + 0.5 + origin[:, 1:]) / extent[:, 1:])[:, :, None, None]
+    corner, across, down = (each(lambda i, h: h[k])[:, None, None] for k in ("corner", "across", "down"))
+    shown = (radiance[..., 3] > 0) & (z > 0)
+    scale = each(lambda i, h: runs[i].heads[-1]["pre_exposure"] / h["pre_exposure"])[:, None, None, None]
+    return Frame(
+        light=radiance[..., :3] * scale / albedo,
+        traced=(turn | (radiance[..., 3] == 0.75)) & shown,
+        turn=turn & shown,
+        albedo=albedo,
+        specular=luminance(p["specular"]) / luminance(albedo),
+        normal=torch.einsum("brcj,bij->brci", p["normal"], each(lambda i, h: h["rotation"])),
+        world=p["normal"],
+        z=z,
+        position=(corner + u * across + v * down).float() * z[..., None],
+        motion=p["motion"] * extent[:, None, None],
+        roughness=p["roughness"],
+        texel=2 * z / (extent[:, 1] * each(lambda i, h: h["focal"]))[:, None, None],
+        home=each(lambda i, h: h["home"] != 0, bool),
+    )
 
 
 def target_of(runs, places, size, device):
@@ -151,9 +238,11 @@ class Filter(nn.Module):
     """The fill, with a network or at fixed weights (None). A pixel that ran a path shows it alone;
     a denoiser comes after."""
 
-    def __init__(self, fill=None, side=2, limit=True, signed=False, angles=False, even=False):
+    def __init__(self, design=None, fill=None):
         super().__init__()
-        self.fill, self.side, self.limit, self.signed, self.angles, self.even = fill, side, limit, signed, angles, even
+        self.design = design or Design("fixed", limit=True)
+        self.fill = fill
+        self.side, self.near = self.design.side, self.design.near
 
     def recall(self, f, state):
         """The last frame's light and what is known of it, where the surface was; 0 frames for none."""
@@ -205,9 +294,12 @@ class Filter(nn.Module):
         has, inside = blocks.max(-1)
         block_y = torch.arange(bh, device=device)[:, None] * side + inside // side
         block_x = torch.arange(bw, device=device)[None] * side + inside % side
-        # The nine blocks around each pixel's own.
-        by = (ys // side)[..., None] + torch.arange(9, device=device) // 3 - 1
-        bx = (xs // side)[..., None] + torch.arange(9, device=device) % 3 - 1
+        # The blocks around each pixel's own.
+        NEAR = self.near
+        across = 2 * self.design.reach + 1
+        around = torch.arange(across * across, device=device)
+        by = (ys // side)[..., None] + around // across - across // 2
+        bx = (xs // side)[..., None] + around % across - across // 2
         ok = ((by >= 0) & (bx >= 0) & (by < bh) & (bx < bw)).expand(b, -1, -1, -1)
         by, bx = by.clamp(0, bh - 1).expand(b, -1, -1, -1), bx.clamp(0, bw - 1).expand(b, -1, -1, -1)
         ok = ok & gather(has, by, bx)
@@ -216,10 +308,11 @@ class Filter(nn.Module):
         d2 = (dy * dy + dx * dx).float()
         ok = ok & (d2 > 0)
         d2 = torch.where(ok, d2, torch.full_like(d2, 1e30))
-        near2, order = torch.sort(d2, dim=-1, stable=True)
-        near2, order = near2[..., :NEAR], order[..., :NEAR]
-        ok = torch.gather(ok, -1, order)
-        qy, qx = torch.gather(qy, -1, order), torch.gather(qx, -1, order)
+        if NEAR < across * across:
+            near2, order = torch.sort(d2, dim=-1, stable=True)
+            near2, order = near2[..., :NEAR], order[..., :NEAR]
+            ok = torch.gather(ok, -1, order)
+            qy, qx = torch.gather(qy, -1, order), torch.gather(qx, -1, order)
         here = f.z > 0
         n, p = f.normal[..., None, :], f.position[..., None, :]
         theirs = gather(f.normal, qy, qx)
@@ -234,7 +327,7 @@ class Filter(nn.Module):
             known, held, age, spread, noise, was = self.recall(f, state)
         spread = torch.where(known, spread, torch.full_like(spread, SPREAD))
         most = torch.full_like(f.z, 1e30)
-        if self.limit:
+        if self.design.limit:
             l = luminance(light)
             total, number = (weight * l).sum(-1), weight.sum(-1)
             top = 1 + 10 * torch.sqrt(spread)
@@ -250,11 +343,12 @@ class Filter(nn.Module):
         prior = torch.cat([weight, (known * (1 + young) * (1 + young / 8))[..., None]], -1)
         z = 0
         if self.fill is not None:
-            x = self.told(f, state, weights, lights, near2, qy - ys[..., None], qx - xs[..., None], was, known, age)
-            if self.angles:
-                angle = torch.acos((n * theirs).sum(-1).clamp(-0.9999, 0.9999))
-                x = torch.cat([x, torch.where(ok, (angle * 2).clamp(max=1), torch.ones_like(angle))], -1)
-            z = self.fill(x)[..., : NEAR + 1]
+            if self.design.kind == "block":
+                x = self.told_of_blocks(f, block_y, block_x, has, held, known, age, spread)
+                z = self.fill(x).view(b, bh, bw, side * side, NEAR + 1).view(b, bh, bw, side, side, NEAR + 1)
+                z = z.permute(0, 1, 3, 2, 4, 5).reshape(b, h, w, NEAR + 1)
+            else:
+                z = self.fill(self.told(f, state, weights, lights, near2, qy - ys[..., None], qx - xs[..., None], was, known, age))[..., : NEAR + 1]
             share = shares(prior, z)
         else:
             share = prior / prior.sum(-1, keepdim=True).clamp_min(1e-30)
@@ -279,6 +373,44 @@ class Filter(nn.Module):
         shown = torch.where((f.traced & here)[..., None], own, c)
         return shown, State(c, f.z, f.world, (age + 1).clamp(max=255), spread.clamp(1e-6, 2.0**20), noise.clamp(1e-6, 2.0**20))
 
+    def told_of_blocks(self, f, block_y, block_x, has, held, known, age, spread):
+        """What a block's network is told: how the block's traced pixel compares with those in reach,
+        what is known of it, and how each pixel of the block compares with it."""
+        b, bh, bw = has.shape
+        side, across, device = self.side, 2 * self.design.reach + 1, f.z.device
+        level = 0.03 * luminance(f.light).mean((1, 2), keepdim=True) + 1e-9
+
+        def at(image):
+            return gather(image, block_y.expand(b, bh, bw), block_x.expand(b, bh, bw))
+
+        z, normal, position, texel, had = at(f.z), at(f.normal), at(f.position), at(f.texel), at(known.float())
+        light, last = torch.log2(luminance(at(f.light)) + level), torch.log2(luminance(held) + level)
+        around = torch.arange(across * across, device=device)
+        rows = torch.arange(bh, device=device)[:, None, None] + around // across - across // 2
+        columns = torch.arange(bw, device=device)[None, :, None] + around % across - across // 2
+        ok = ((rows >= 0) & (rows < bh) & (columns >= 0) & (columns < bw)).expand(b, -1, -1, -1)
+        rows, columns = rows.clamp(0, bh - 1).expand(b, -1, bw, -1), columns.clamp(0, bw - 1).expand(b, bh, -1, -1)
+        ok = (ok & gather(has, rows, columns) & has[..., None]).float()
+
+        def apart(v, scale):
+            return ((gather(v, rows, columns) - v[..., None]).abs() * scale).clamp(max=1)
+
+        width = texel[..., None].clamp_min(1e-9) * side * 2
+        agree = agreement(position[..., None, :], normal[..., None, :], gather(position, rows, columns), gather(normal, rows, columns), width)
+        both = gather(had, rows, columns) * had[..., None]
+        old, uneven = at(age), at(spread)
+        rest = [had, old / (old + 4), at(f.roughness), at(f.specular), normal[..., 2].abs(), (0.1 * torch.log2(uneven + 1e-6) + 0.5).clamp(0, 1)]
+
+        def own(image):
+            """Of a block's own pixels, row by row."""
+            return image.view(b, bh, side, bw, side, *image.shape[3:]).transpose(2, 3).reshape(b, bh, bw, side * side, *image.shape[3:])
+
+        agrees = agreement(position[..., None, :], normal[..., None, :], own(f.position), own(f.normal), width) * has[..., None]
+        mine = own(known.float())
+        off = ((own(last) - at(last)[..., None]).abs() * 0.5).clamp(max=1) * mine * had[..., None]
+        ages = own(age)
+        return torch.cat([ok, agree * ok, apart(light, 0.25) * ok, apart(at(last), 0.5) * ok * both, torch.stack(rest, -1), agrees, mine, ages / (ages + 4), off], -1)
+
     def told(self, f, state, weight, light, near2, dy, dx, was, known, age):
         """The inputs of the fill's network, as FILL_GUIDED has them."""
         b, h, w = f.z.shape
@@ -286,6 +418,7 @@ class Filter(nn.Module):
         l = luminance(light)
         count = has.sum(-1).clamp_min(1)
         mean = (has * l).sum(-1) / count + 1e-6
+        NEAR = self.near
         own = l[..., NEAR]
         here = own + 0.03 * mean
         guided = torch.zeros_like(dy, dtype=torch.float32)
@@ -296,14 +429,11 @@ class Filter(nn.Module):
             y, x = y.clamp(0, h - 1), x.clamp(0, w - 1)
             shown = luminance(gather(state.light, y, x))
             g = (0.5 * torch.log2((shown + 0.03 * mean[..., None]) / here[..., None])).clamp(-1, 1)
-            if self.even:
+            if self.design.even:
                 g = g.abs()  # which is brighter stays unsaid, so the network can't pick the darker
             g = torch.where(gather(state.z, y, x) > 0, g, torch.ones_like(g))
             guided = torch.where(ok, g, guided)
-        around = ((mean - 1e-6) * count - known * own) / (count - known.float()).clamp_min(1)
-        # Which of the two is brighter, told only to networks whose loss keeps them from using it to
-        # pick the darker or the brighter light.
-        last = torch.where(known & self.signed, (0.25 * torch.log2((around + 0.03 * mean) / here)).clamp(-1, 1), torch.zeros_like(here))
+        last = torch.zeros_like(here)  # was whether the neighbors' samples are brighter, which nets used to pick the darker
         near = torch.where(near2 < 1e29, 1 / (1 + near2 / self.side), torch.zeros_like(near2))
         rest = [age / (age + 4), f.roughness, f.specular, (f.motion.norm(dim=-1) * 0.125).clamp(0, 1), f.normal[..., 2].abs(), torch.zeros_like(age)]
         return torch.cat([guided, last[..., None], weight, near, torch.stack(rest, -1)], -1)

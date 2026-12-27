@@ -11,7 +11,7 @@ import numpy as np
 import torch
 
 import frames as kept
-from filter import Filter, frame_of, luminance
+from filter import Design, Filter, frame_of, luminance
 
 
 def main():
@@ -29,7 +29,7 @@ def main():
         from train import read
 
         net = read(a.nets)
-    f = net or Filter()
+    f = net or Filter(Design("fixed", limit=True))
     state = None
     size = [s // 4 * 4 for s in run.size]
     for at in range(len(left.heads)):

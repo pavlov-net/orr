@@ -12,6 +12,8 @@ import os
 import pathlib
 import subprocess
 
+from filter import Design
+
 SCENES = {
     "sponza": ("sponza", ["--headless", "--extent", "EXTENT"], {}),
     "cornell": ("cornell-box", ["--headless"], {"ORR_REC_EXTENT": "EXTENT"}),
@@ -19,7 +21,7 @@ SCENES = {
 }
 # One path in each 2 x 2 pixels, side by side in the launch, and rare bright samples limited.
 QUARTER = "pixels=0.25,fill="
-PACKED, LIMIT = 16, 4096
+PACKED, LIMIT, EVEN = 16, 4096, 16384
 PLAIN = {
     "all": "",
     "dark": f"{QUARTER}{PACKED}",
@@ -63,8 +65,10 @@ def main():
         program = programs[SCENES[scene][0]]
         rows = run(program, scene, out / scene, PLAIN, a.reference, a.extent, {})
         for name, path in nets.items():
-            limit = json.loads((pathlib.Path(path) / "settings.json").read_text())["limit"]
-            rows += run(program, scene, out / f"{scene}-{name}", {name: f"{QUARTER}{TAUGHT + LIMIT * limit}"}, a.reference, a.extent, {"ORR_FILL_NETS": str(pathlib.Path(path).absolute())})
+            told = Design(**json.loads((pathlib.Path(path) / "settings.json").read_text()))
+            assert (told.kind, told.width, told.layers, told.reach, told.side) == ("net", 32, 2, 1, 2), f"orr can't run {name}"
+            fill = TAUGHT + LIMIT * told.limit + EVEN * told.even
+            rows += run(program, scene, out / f"{scene}-{name}", {name: f"{QUARTER}{fill}"}, a.reference, a.extent, {"ORR_FILL_NETS": str(pathlib.Path(path).absolute())})
         print(scene)
         for r in rows:
             if r["variant"] != "ref":

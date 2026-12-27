@@ -5,6 +5,7 @@ import dataclasses
 import pathlib
 
 import numpy as np
+import torch
 
 HEAD = np.dtype(
     [
@@ -19,45 +20,73 @@ PIXEL = np.dtype(
 assert HEAD.itemsize == 4 * PIXEL.itemsize == 128
 
 
+WORD = (1 << 32) - 1
+
+
 def rgb9e5(v):
-    scale = np.ldexp(1.0, (v >> 27).astype(np.int32) - 24).astype(np.float32)
-    return np.stack([(v >> s & 511) * scale for s in (0, 9, 18)], -1).astype(np.float32)
+    scale = torch.ldexp(torch.ones_like(v, dtype=torch.float32), (v >> 27 & 31) - 24)
+    return torch.stack([(v >> s & 511) * scale for s in (0, 9, 18)], -1)
 
 
 def octahedral(n):
-    p = np.clip(n.astype(np.float32) / 32767.0, -1, 1)
-    z = 1.0 - np.abs(p).sum(-1)
-    t = np.maximum(-z, 0)[..., None]
-    p = p - np.where(p >= 0, t, -t)
-    v = np.concatenate([p, z[..., None]], -1)
-    return v / np.maximum(np.linalg.norm(v, axis=-1, keepdims=True), 1e-9)
+    p = (n.float() / 32767.0).clamp(-1, 1)
+    z = 1.0 - p.abs().sum(-1)
+    t = (-z).clamp_min(0)[..., None]
+    p = p - torch.where(p >= 0, t, -t)
+    v = torch.cat([p, z[..., None]], -1)
+    return v / v.norm(dim=-1, keepdim=True).clamp_min(1e-9)
 
 
 def pcg3d(x, y, z):
-    x, y, z = ((v.astype(np.uint32) * np.uint32(1664525) + np.uint32(1013904223)) for v in np.broadcast_arrays(x, y, z))
-    x = x + y * z
-    y = y + z * x
-    z = z + x * y
-    x, y, z = (v ^ (v >> np.uint32(16)) for v in (x, y, z))
-    x = x + y * z
-    y = y + z * x
-    z = z + x * y
+    """In 64 bits, of which a product of two words may lose the highest."""
+    x, y, z = ((v * 1664525 + 1013904223) & WORD for v in torch.broadcast_tensors(x, y, z))
+    x = x + y * z & WORD
+    y = y + z * x & WORD
+    z = z + x * y & WORD
+    x, y, z = (v ^ (v >> 16) for v in (x, y, z))
+    x = x + y * z & WORD
+    y = y + z * x & WORD
+    z = z + x * y & WORD
     return x, y, z
 
 
-def turns(frame, seed, side, origin, size):
-    """Which pixels run their path (`block_turn`) in a crop of `size` rows and columns."""
+def turns(frame, seed, side, origin, size, other):
+    """Which pixels run their path (`block_turn`), of a batch of crops of `size` rows and columns:
+    `frame` and `seed` hold a number a crop and `origin` its first column and row. Crops that differ
+    in `other` alone, from 0 to side x side - 1, never run the same pixel's path in a frame."""
     rows, columns = size
     shift = side.bit_length() - 1
-    n = side * side
-    by, bx = np.meshgrid(np.arange(rows // side) + origin[1] // side, np.arange(columns // side) + origin[0] // side, indexing="ij")
-    with np.errstate(over="ignore"):
-        third = np.uint32(((int(seed) ^ 0x3B1F0A77) + (int(frame) >> 2 * shift)) & 0xFFFFFFFF)
-        dx, dy, dz = pcg3d(bx, by, third)
-        at = ((np.uint32(frame) ^ dx) * (np.uint32(2) * dy + np.uint32(1)) + dz) & np.uint32(n - 1)
-    inside = np.arange(side)
-    order = (inside[:, None] * side + inside[None]).astype(np.uint32)
-    return np.tile(order, (rows // side, columns // side)) == np.kron(at, np.ones((side, side), np.uint32))
+    device = origin.device
+    by = (torch.arange(rows // side, device=device) + origin[:, 1:] // side)[:, :, None]
+    bx = (torch.arange(columns // side, device=device) + origin[:, :1] // side)[:, None]
+    frame, seed, other = (v[:, None, None] for v in (frame, seed, other))
+    dx, dy, dz = pcg3d(bx, by, (seed ^ 0x3B1F0A77) + (frame >> 2 * shift) & WORD)
+    at = ((frame ^ dx) * (2 * dy + 1) + dz & side * side - 1) ^ other
+    inside = torch.arange(side, device=device)
+    order = (inside[:, None] * side + inside).repeat(rows // side, columns // side)
+    return order == at.repeat_interleave(side, 1).repeat_interleave(side, 2)
+
+
+def decode(raw):
+    """The fields of `PIXEL` from its bytes, a tensor (..., 32)."""
+    half, word, short, single = (raw.contiguous().view(t) for t in (torch.float16, torch.int32, torch.int16, torch.float32))
+    return dict(
+        radiance=half[..., 0:4].float(),
+        diffuse=rgb9e5(word[..., 2]),
+        specular=rgb9e5(word[..., 3]),
+        normal=octahedral(short[..., 8:10]),
+        z=single[..., 5],
+        motion=half[..., 12:14].float(),
+        roughness=half[..., 14].float(),
+    )
+
+
+def raw_of(pixels, device):
+    """The bytes of an array of `PIXEL`, or of a tensor that holds them."""
+    if isinstance(pixels, torch.Tensor):
+        return pixels.to(device)
+    pixels = np.ascontiguousarray(pixels)
+    return torch.from_numpy(pixels.view(np.uint8).reshape(*pixels.shape, PIXEL.itemsize)).to(device)
 
 
 @dataclasses.dataclass

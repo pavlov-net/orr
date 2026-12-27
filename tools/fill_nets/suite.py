@@ -1,59 +1,221 @@
-"""Teaches a set of networks on one data set, a few at a time, and scores them together.
+"""A long run alone: keeps views of generated scenes, teaches a set of fills on them, goes on with
+the best, and scores all on scenes none was taught on.
 
-    suite.py DATA NETS [--steps N] [--jobs N] [--only REGEX]
+    suite.py VIEWER SCENES DATA NETS [--lock FILE] [--hours 7] [--jobs 3] [--only REGEX]
+
+SCENES is what `scenes.py` wrote. Stopped and started again, it goes on from where it was. The GPU
+is shared with others who hold FILE while they use it: this waits for it, and holds it for one view
+or one round of teaching at a time. A file `stop` in NETS ends it at the next chance. NETS gets
+`board.md` with the scores, `log.txt`, and for each fill what `train.py` leaves.
 """
 
 import argparse
+import contextlib
+import json
+import os
 import pathlib
 import re
+import signal
 import subprocess
 import sys
 import time
 
-NETS = {
-    "general": [],
-    "general-64x2": ["--width", "64"],
-    "general-64x3": ["--width", "64", "--layers", "3"],
-    "unlimited": ["--no-limit"],
-    "even": ["--no-limit", "--even"],
-    "signed": ["--signed"],
-    "angles": ["--angles"],
-    "matte": ["--match", " matte"],
-    "mixed": ["--match", " mixed"],
-    "glossy": ["--match", " glossy"],
-    "garden": ["--match", "^garden"],
-    "still": ["--runs", "still"],
-    "moving": ["--runs", "moving"],
+import numpy as np
+
+HERE = pathlib.Path(__file__).parent
+CONSTANTS = "--rate 0.02"
+FILLS = {
+    "tuned": f"--kind tuned {CONSTANTS} --noise 0.3",
+    "table": f"--kind table {CONSTANTS} --noise 0.3",
+    "pixel-32x2": "--noise 0.3",
+    "pixel-64x2": "--width 64 --noise 0.3",
+    "block-64x2": "--kind block --width 64 --noise 0.3",
+    "block-128x3": "--kind block --width 128 --layers 3 --noise 0.3",
+    "block-128x3-far": "--kind block --width 128 --layers 3 --reach 2 --noise 0.3",
+    "pixel-64x3-far": "--width 64 --layers 3 --reach 2 --noise 0.3",
+    # What to teach on: more or less of the noise, or plain errors.
+    "pixel-64x2-bias": "--width 64 --noise 0.1",
+    "pixel-64x2-noise": "--width 64 --noise 1",
+    "pixel-64x2-plain": "--width 64",
+    "pixel-64x2-limit": "--width 64 --noise 0.3 --limit",
+    # One path in 16 pixels.
+    "tuned-16th": f"--kind tuned {CONSTANTS} --noise 0.3 --side 4 --reach 2",
+    "pixel-64x2-16th": "--width 64 --noise 0.3 --side 4",
+    "block-128x3-16th": "--kind block --width 128 --layers 3 --noise 0.3 --side 4 --reach 2",
+    # Of one finish alone, for a choice by scene.
+    "matte-64x2": "--width 64 --noise 0.3 --match \\bmatte",
+    "glossy-64x2": "--width 64 --noise 0.3 --match \\bglossy",
 }
+
+
+class Stop(Exception):
+    pass
+
+
+class Suite:
+    def __init__(self, a):
+        self.a = a
+        self.ends = time.time() + 3600 * a.hours
+        a.nets.mkdir(parents=True, exist_ok=True)
+
+    def say(self, *what):
+        line = " ".join([time.strftime("%H:%M:%S"), *map(str, what)])
+        print(line, flush=True)
+        with open(self.a.nets / "log.txt", "a") as f:
+            f.write(line + "\n")
+
+    def left(self):
+        return (self.ends - time.time()) / 60
+
+    def check(self):
+        if (self.a.nets / "stop").exists():
+            raise Stop("asked to stop")
+
+    @contextlib.contextmanager
+    def gpu(self):
+        if not self.a.lock:
+            yield
+            return
+        waited = False
+        while True:
+            self.check()
+            try:
+                os.close(os.open(self.a.lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+                break
+            except (FileExistsError, PermissionError):
+                if not waited:
+                    self.say("waiting for the GPU")
+                waited = True
+                time.sleep(10)
+        try:
+            yield
+        finally:
+            os.remove(self.a.lock)
+
+    def record(self, camera):
+        """One view at a time, of those that aren't kept yet."""
+        lost = 0
+        for scene in json.loads((self.a.scenes / "manifest.json").read_text()):
+            view = self.a.data / f"{scene['name']}-{camera}"
+            if camera >= scene["cameras"] or (view / "done").exists() or not re.search(self.a.record, scene["name"]):
+                continue
+            with self.gpu():
+                command = [sys.executable, HERE / "record.py", self.a.viewer, self.a.scenes, self.a.data, "--match", f"^{scene['name']}$", "--camera", camera, "--crop", self.a.crop]
+                done = subprocess.run([str(c) for c in command], capture_output=True, text=True)
+            self.say(done.stdout.strip() or done.stderr.strip()[-300:])
+            if (view / "done").exists():
+                lost = 0
+                continue
+            log = view / "log.txt"
+            if log.exists() and re.search(r"device.{0,3}lost|gpu fault", log.read_text(errors="replace"), re.IGNORECASE):
+                raise Stop(f"the GPU faulted, see {log}")
+            lost += 1
+            if lost == 3:
+                raise Stop("three views in a row failed")
+
+    def teach(self, fills, minutes):
+        """`fills` is names and arguments, a few at a time."""
+        todo, running = [(n, v) for n, v in fills.items() if not (self.a.nets / n / "finished").exists()], {}
+        if not todo:
+            return
+        with self.gpu():
+            try:
+                while todo or running:
+                    self.check()
+                    while todo and len(running) < self.a.jobs:
+                        name, arguments = todo.pop(0)
+                        # Less for each when time runs out, so that each gets some.
+                        rounds = -(-(len(todo) + 1 + len(running)) // self.a.jobs)
+                        each = min(minutes, max(self.left() / rounds, 5))
+                        command = [sys.executable, HERE / "train.py", "teach", self.a.data, "--out", self.a.nets / name, "--minutes", f"{each:.1f}", *arguments.split(), *self.a.teach.split()]
+                        with open(self.a.nets / f"{name}.log", "a") as log:
+                            running[name] = subprocess.Popen([str(c) for c in command], stdout=log, stderr=log)
+                        self.say("teaching", name, f"for {each:.0f} minutes at most")
+                    time.sleep(2)
+                    for name in [n for n, r in running.items() if r.poll() is not None]:
+                        code = running.pop(name).returncode
+                        end = self.a.nets / name / "finished"
+                        self.say(name, end.read_text() if code == 0 else f"FAILED ({code}), see {name}.log")
+            finally:
+                for r in running.values():
+                    r.kill()
+                    r.wait()
+
+    def score(self, use, flip):
+        """Rows of figures for every fill, and their means over still and moving runs."""
+        names = [p.parent.name for p in sorted(self.a.nets.glob("*/finished"))]
+        out = self.a.nets / f"rows-{use}.json"
+        command = [sys.executable, HERE / "train.py", "score", self.a.data, "--use", use, "--out", out, "--nets", ",".join(f"{n}={self.a.nets / n}" for n in names), *([] if flip else ["--no-flip"])]
+        with self.gpu(), open(self.a.nets / f"score-{use}.log", "w") as log:
+            subprocess.run([str(c) for c in command], stdout=log, stderr=log, check=True)
+        rows = json.loads(out.read_text())
+        keys = [k for k in rows[0] if k not in ("run", "still", "net")]
+        return {n: {(s, k): np.mean([abs(r[k]) for r in rows if r["net"] == n and r["still"] == s]) for s in (True, False) for k in keys} for n in dict.fromkeys(r["net"] for r in rows)}
+
+    def best(self):
+        """The best fill of one path in four, and the best of those that cost little: by their error in
+        a frame, in the mean of frames and of tiles, each against the fixed weights'."""
+        means = self.score("check", False)
+        plain = means["fixed, no limit"]
+        ranks = {n: float(np.mean([m[k] / plain[k] for k in m if k[1] in ("error", "mean_error", "tile_bias")])) for n, m in means.items() if n in FILLS and "16th" not in n and "--match" not in FILLS[n]}
+        self.say("errors against the fixed weights':", json.dumps({n: round(r, 3) for n, r in sorted(ranks.items(), key=lambda i: i[1])}))
+        order = sorted(ranks, key=ranks.get)
+        from filter import Design
+
+        def cost(name):
+            told = json.loads((self.a.nets / name / "settings.json").read_text())
+            return Design(**told).cost()
+
+        cheap = [n for n in order if cost(n) < 3000]
+        return list(dict.fromkeys(order[:2] + cheap[:1]))
+
+    def board(self):
+        means = self.score("score", True)
+        with open(self.a.nets / "board.md", "w") as f:
+            keys = list(next(iter(means.values())))
+            f.write("| fill | " + " | ".join(f"{'still' if s else 'moving'} {k}" for s, k in keys) + " |\n|" + "---|" * (len(keys) + 1) + "\n")
+            for name, m in means.items():
+                f.write(f"| {name} | " + " | ".join(f"{m[k]:.4f}" for k in keys) + " |\n")
+        self.say("scores in", self.a.nets / "board.md")
+
+    def run(self):
+        fills = {n: v for n, v in FILLS.items() if re.search(self.a.only, n)}
+        self.record(0)
+        self.teach(fills, min(self.a.minutes, max(self.left() * 0.65 * self.a.jobs / len(fills), 5)))
+        # The board early, in case the rest doesn't come to an end.
+        self.board()
+        if self.left() > 45:
+            chosen = self.best()
+            self.record(1)
+            self.teach({f"{n}-long": f"{FILLS[n]} --start {self.a.nets / n} --rate {0.007 if CONSTANTS in FILLS[n] else 0.001}" for n in chosen}, self.left() - 20)
+            self.board()
+        self.say("done")
 
 
 def main():
     p = argparse.ArgumentParser()
+    p.add_argument("viewer")
+    p.add_argument("scenes", type=pathlib.Path)
     p.add_argument("data", type=pathlib.Path)
     p.add_argument("nets", type=pathlib.Path)
-    p.add_argument("--steps", type=int, default=3000)
-    p.add_argument("--batch", type=int, default=8)
+    p.add_argument("--lock")
+    p.add_argument("--hours", type=float, default=7)
+    p.add_argument("--minutes", type=float, default=45, help="the most for one fill, the first time")
     p.add_argument("--jobs", type=int, default=3)
-    p.add_argument("--only", default="")
+    p.add_argument("--crop", type=int, default=192)
+    p.add_argument("--only", default="", help="of the fills")
+    p.add_argument("--record", default="", help="of the scenes to keep here, if another machine keeps the rest")
+    p.add_argument("--teach", default="", help="more arguments for train.py")
     a = p.parse_args()
-    a.nets.mkdir(parents=True, exist_ok=True)
-    train = [sys.executable, str(pathlib.Path(__file__).with_name("train.py"))]
-    todo = [n for n in NETS if re.search(a.only, n) and not (a.nets / n / "finished").exists()]
-    running = {}
-    while todo or running:
-        while todo and len(running) < a.jobs:
-            n = todo.pop(0)
-            command = [*train, "teach", str(a.data), "--out", str(a.nets / n), "--steps", str(a.steps), "--batch", str(a.batch), *NETS[n]]
-            with open(a.nets / f"{n}.log", "w") as log:
-                running[n] = subprocess.Popen(command, stdout=log, stderr=log)
-        time.sleep(1)
-        for n in [n for n, r in running.items() if r.poll() is not None]:
-            code = running.pop(n).returncode
-            if code == 0:
-                (a.nets / n / "finished").touch()
-            print(n, "done" if code == 0 else f"FAILED ({code}), see {a.nets / n}.log", flush=True)
-    done = ",".join(f"{n}={a.nets / n}" for n in NETS if (a.nets / n / "finished").exists())
-    subprocess.run([*train, "score", str(a.data), "--nets", done, "--out", str(a.nets / "rows.json")], check=True)
+    a.scenes, a.data, a.nets = a.scenes.absolute(), a.data.absolute(), a.nets.absolute()
+    suite = Suite(a)
+    # So that the GPU is given back.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+    try:
+        suite.run()
+    except Stop as why:
+        suite.say("stopped:", why)
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

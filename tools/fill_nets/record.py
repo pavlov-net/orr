@@ -60,8 +60,8 @@ def main():
     p.add_argument("--reference", type=int, default=1024)
     p.add_argument("--settle", type=int, default=256, help="frames before the mean's first")
     p.add_argument("--warm", type=int, default=32)
-    p.add_argument("--moving", type=int, default=2)
-    p.add_argument("--cameras", type=int, default=99)
+    p.add_argument("--moving", type=int, default=1)
+    p.add_argument("--camera", type=int, help="this one alone of each scene")
     p.add_argument("--match", default="")
     a = p.parse_args()
     under = [a.run_under] if a.run_under else []
@@ -72,7 +72,7 @@ def main():
     viewer, scenes, data = a.program
     scenes, data = pathlib.Path(scenes).absolute(), pathlib.Path(data).absolute()
     failed = 0
-    for i in range(a.cameras):
+    for i in [a.camera] if a.camera is not None else range(99):
         for scene in json.loads((scenes / "manifest.json").read_text()):
             name = scene["name"]
             out = data / f"{name}-{i}"
