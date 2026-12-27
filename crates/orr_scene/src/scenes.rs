@@ -3747,6 +3747,7 @@ impl<'a> Frame<'a> {
             core.cell_log2,
             self.id,
             self.time.delta,
+            opaque.is_some(),
         );
         let window = &core.windows[self.window];
         let list = self.list.as_mut().expect("frame list");

@@ -551,30 +551,42 @@ fn an_edit_that_changes_no_interface_leaves_the_outputs_as_they_were() {
     assert_eq!(unedited, outputs);
 }
 
-/// A program runs none of the code of sources that its Rust no longer agrees with.
+/// The Rust of a `[Host]` constant holds its exact value, and a program runs none of the code of
+/// sources that its Rust no longer agrees with.
 #[test]
 fn an_edited_host_constant_takes_a_rebuild() {
-    let limit = |n: u32| format!("[Host] public static const uint LIMIT = {n};\n");
+    let consts = |limit: u32, step: f32| {
+        format!(
+            "[Host] public static const uint LIMIT = {limit};\n[Host] public static const float STEP = {step:?};\n"
+        )
+    };
     let kernel = format!(
         "import orr_shaders.abi;\n#include \"limit.h\"\n{}",
-        kernel("root.out[id.x] = float4(LIMIT);")
+        kernel("root.out[id.x] = float4(LIMIT * STEP);")
     );
     let dir = fixture(
         "host-edit",
         &[
             ("src/a.slang", kernel.as_str()),
             ("src/b.slang", kernel.as_str()),
-            ("src/limit.h", limit(7).as_str()),
+            ("src/limit.h", consts(7, 0.1).as_str()),
         ],
     );
     let out = build(&dir).compile().unwrap_or_else(|e| panic!("{e}"));
+    let rust = fs::read_to_string(dir.join("out/orr_shaders.rs")).unwrap();
+    assert!(
+        rust.contains("const LIMIT: u32 = 7;") && rust.contains("const STEP: f32 = 0.1;"),
+        "{rust}"
+    );
     for name in ["a", "b"] {
         code(&out, name, PLAIN);
     }
-    fs::write(dir.join("src/limit.h"), limit(8)).unwrap();
-    for name in ["a", "b"] {
-        let e = code_error(&out, name, PLAIN);
-        assert!(e.contains("rebuild"), "{e}");
+    for (limit, step) in [(8, 0.1), (7, 0.2)] {
+        fs::write(dir.join("src/limit.h"), consts(limit, step)).unwrap();
+        for name in ["a", "b"] {
+            let e = code_error(&out, name, PLAIN);
+            assert!(e.contains("rebuild"), "{e}");
+        }
     }
 }
 
@@ -654,6 +666,51 @@ fn pointing_a_prefix_at_another_directory_recompiles() {
     assert_eq!(compiled("one"), ["a"]);
     assert!(compiled("one").is_empty());
     assert_eq!(compiled("two"), ["a"]);
+}
+
+/// A crate builds its kernels over its own stand-in for a module, and a dependent builds the same
+/// kernels, and only those of the folder it names, over the module it gives in its place.
+#[test]
+fn a_dependent_gives_its_own_module_in_place_of_a_stand_in() {
+    let grown = format!(
+        "import ground.site;\n{}",
+        kernel("root.out[id.x] = float4(height());")
+    );
+    let dir = fixture(
+        "stand-in",
+        &[
+            ("src/grass/blades.slang", &grown),
+            ("src/other.slang", &kernel("root.out[id.x] = 1;")),
+            ("flat/site.slang", "public float height() { return 3; }\n"),
+            ("app/site.slang", "public float height() { return 7; }\n"),
+        ],
+    );
+    let reads = |out: &Output, name: &str, height: f32| {
+        code(out, name, PLAIN).spirv.contains(&height.to_bits())
+    };
+    let own = build(&dir)
+        .stand_in("ground", dir.join("flat"))
+        .compile()
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(own.compiled, ["grass/blades", "other"]);
+    assert!(reads(&own, "grass/blades", 3.0));
+
+    let app = |module: &str| {
+        Build::new()
+            .roots(&own.shader_dirs)
+            .kernels_of(module)
+            .include_as("ground", dir.join("app"))
+            .metal_check(false)
+            .out_dir(dir.join("app-out"))
+            .compile()
+    };
+    let built = app("fixture.grass").unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(built.compiled, ["blades"]);
+    assert!(reads(&built, "blades", 7.0) && !reads(&built, "blades", 3.0));
+    match app("fixture.gras") {
+        Err(Error::NoModules(module)) => assert_eq!(module, "fixture.gras"),
+        other => panic!("expected no such folder, got {other:?}"),
+    }
 }
 
 #[test]

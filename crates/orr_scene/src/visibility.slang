@@ -107,9 +107,9 @@ public static const uint DRAW_LISTS = 4;     ///< the lists
 /// and still mark the pixel's layer tile, which keeps one resting on an opaque surface.
 public static const float LAYER_DEPTH_SLACK = 1e-3;
 
-// Workgroup grids cover `n` groups in rows of GRID_X, the smallest maximum Vulkan allows. Every
-// row is full, so a workgroup checks `grid_index` against the count of what it reads.
-static const uint GRID_X = 65535;
+/// The width of the rows a grid of workgroups covers what it reads in: the smallest maximum Vulkan
+/// allows. Every row is full, so a workgroup checks `grid_index` against the count of what it reads.
+[Host] public static const uint GRID_X = 65535;
 
 /// The width and height of a grid of `n` workgroups in rows of the largest width Vulkan allows;
 /// workgroups past `n` check `grid_index`.

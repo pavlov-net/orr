@@ -31,8 +31,6 @@ pub mod fetch;
 pub mod field;
 pub mod fly;
 pub mod grade;
-#[path = "../grass/mod.rs"]
-pub mod grass;
 pub mod made_up_tree;
 pub mod mesh;
 pub mod overlay;
@@ -55,10 +53,14 @@ pub mod linked {
     include!(concat!(env!("OUT_DIR"), "/linked/orr_kernels.rs"));
 }
 
-/// [`linked`]'s kernels with the blade field's `BladeGeometry` and `BladeSurface` linked too
-/// ([`grass`]).
-pub mod linked_blades {
-    include!(concat!(env!("OUT_DIR"), "/linked_blades/orr_kernels.rs"));
+/// The kernels of orr_terrain's grass, compiled over the examples' ground (`grass/site.slang`).
+pub mod grass {
+    include!(concat!(env!("OUT_DIR"), "/grass/orr_shaders.rs"));
+}
+
+/// [`linked`]'s kernels with the grass's `BladeSurface` linked too.
+pub mod linked_grass {
+    include!(concat!(env!("OUT_DIR"), "/linked_grass/orr_kernels.rs"));
 }
 
 /// The examples' NGX project id.

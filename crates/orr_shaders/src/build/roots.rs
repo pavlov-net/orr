@@ -144,6 +144,17 @@ impl Root {
         )
     }
 
+    /// The directory whose modules this root imports as `<module>.<path>`, if it exists.
+    pub(crate) fn folder(&self, module: &str) -> Option<PathBuf> {
+        let rest = module.strip_prefix(self.prefix.as_deref()?)?;
+        if !rest.is_empty() && !rest.starts_with('.') {
+            return None;
+        }
+        let parts = rest.split('.').filter(|part| !part.is_empty());
+        let dir = real(&self.dir).join(PathBuf::from_iter(parts));
+        dir.is_dir().then_some(dir)
+    }
+
     /// The module name of the file at `path` under this root, or of the module it is a target's
     /// form of, when the root has a prefix.
     pub(crate) fn module_name(&self, path: &Path) -> Option<String> {
