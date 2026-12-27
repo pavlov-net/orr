@@ -157,6 +157,8 @@ public struct WorldCacheGpu
     float lod_scale;
     uint capacity_mask;
     int base_cell_log2;
+    // Experiment: a view's `LightPlacesGpu`; null for none.
+    uint* places;
     // Null without the neural cache (`orr_lighting.neural_cache`).
     NeuralCacheGpu* neural;
 }

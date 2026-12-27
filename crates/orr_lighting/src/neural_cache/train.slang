@@ -71,6 +71,12 @@ void reset(uint3 id: SV_DispatchThreadID)
         root.cache.features[i] = half4(f);
         root.stamps[i] = 0;
         root.stamps[root.entries + i] = 0;
+        for (uint b = i; b < 2 * NEURAL_BOUNCE_GUIDES; b += root.entries)
+            root.cache.bounces[b] = 0;
+        for (uint b = i; b < TABLE_CELLS; b += root.entries)
+            root.cache.table[b] = float4(0.0);
+        for (uint b = i; b < 2 * TABLE_COLUMNS * TABLE_ROWS; b += root.entries)
+            root.cache.starts[b] = uint4(0);
     }
     if (i == 0)
     {

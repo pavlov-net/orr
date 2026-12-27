@@ -11,7 +11,10 @@ use orr_gpu::{
 use crate::nn::{Learner, Network};
 use crate::scene::{FRAME_SLOTS, Ring, Roots, device_local};
 use crate::shaders::neural_cache::train;
-use crate::shaders::neural_tables::{NEURAL_INPUTS, NEURAL_LAYERS, NEURAL_OUTPUTS, NEURAL_WIDTH};
+use crate::shaders::neural_tables::{
+    NEURAL_BOUNCE_COLUMNS, NEURAL_BOUNCE_ROWS, NEURAL_INPUTS, NEURAL_LAYERS, NEURAL_OUTPUTS,
+    NEURAL_WIDTH, TABLE_CELLS, TABLE_COLUMNS, TABLE_ROWS,
+};
 use crate::shaders::types::{NeuralCacheGpu, NeuralSample, NeuralState};
 use crate::{Error, KernelSet, pipeline};
 
@@ -50,6 +53,8 @@ struct Settings {
     floor: f32,
     seed: u32,
     report: bool,
+    /// Draws a diffuse ray is taken from by the network (NEURAL_GUIDE).
+    guide: u32,
     /// Train on frames of this index and below alone.
     until: u64,
 }
@@ -63,6 +68,9 @@ pub(crate) struct NeuralCache {
     trained_features: Allocation<[f32; 4]>,
     stamps: Allocation<u32>,
     list: Allocation<u32>,
+    bounces: Allocation<u32>,
+    table: Allocation<[f32; 4]>,
+    starts: Allocation<[u32; 4]>,
     readback: Allocation<f32>,
     roots: Ring<NeuralCacheGpu>,
     train_roots: Roots<train::Root, { FRAME_SLOTS * MAX_STEPS }>,
@@ -131,6 +139,7 @@ impl NeuralCache {
             feature_mean: var("ORR_NRC_FMEAN", 0.95),
             floor: var("ORR_NRC_FLOOR", 0.01),
             seed: var("ORR_NRC_SEED", 0),
+            guide: var("ORR_NRC_GUIDE", 4),
             report: var("ORR_NRC_REPORT", 0) != 0,
             until: var("ORR_NRC_UNTIL", u64::MAX),
         };
@@ -150,6 +159,17 @@ impl NeuralCache {
             trained_features: device_local(device, 5 * entries, "neural cache trained features")?,
             stamps: device_local(device, 2 * entries, "neural cache stamps")?,
             list: device_local(device, read, "neural cache read entries")?,
+            table: device_local(device, u64::from(TABLE_CELLS), "bounce table")?,
+            starts: device_local(
+                device,
+                2 * u64::from(TABLE_COLUMNS * TABLE_ROWS),
+                "bounce table starts",
+            )?,
+            bounces: device_local(
+                device,
+                2 * u64::from(NEURAL_BOUNCE_COLUMNS * NEURAL_BOUNCE_ROWS),
+                "neural cache bounces",
+            )?,
             readback: device.gpu_malloc(
                 MemoryKind::Readback,
                 (FRAME_SLOTS * STATS) as u64,
@@ -189,6 +209,11 @@ impl NeuralCache {
                 lod_scale: s.lod_scale,
                 mode: s.mode,
                 smoothest: s.smoothest,
+                guide: s.guide,
+                _pad0: 0,
+                bounces: self.bounces.gpu(),
+                table: self.table.gpu().cast(),
+                starts: self.starts.gpu().cast(),
             },
         );
         let state = self.learner.state();
@@ -221,7 +246,7 @@ impl NeuralCache {
                 },
             );
         }
-        self.trains = clear || frame <= s.until;
+        self.trains = clear || frame <= s.until && s.mode & 63 != 0;
         cache
     }
 

@@ -359,6 +359,32 @@ fn cook() -> Arc<[u8]> {
             );
         }
     }
+    // Experiment: walls across the streets every other lamp, a doorway in each, so that most lamps
+    // near a surface are hidden from it.
+    if std::env::var_os("ORR_TOWN_WALLS").is_some() {
+        let half = BLOCKS as f32 * BLOCK_SPACING * 0.5;
+        for street in 0..=BLOCKS {
+            let at = (street as f32 - BLOCKS as f32 * 0.5) * BLOCK_SPACING;
+            for k in 0..=LAMPS / 2 {
+                let along = -half + k as f32 * 4.0 * half / LAMPS as f32;
+                let door = if (street + k) % 2 == 0 { -0.8 } else { 0.8 };
+                for (a, b) in [(-2.0, door - 0.45), (door + 0.45, 2.0)] {
+                    town.cuboid(
+                        1,
+                        Vec3::new(at + a, 0.0, along - 0.05),
+                        Vec3::new(at + b, 3.8, along + 0.05),
+                        2,
+                    );
+                    town.cuboid(
+                        1,
+                        Vec3::new(along - 0.05, 0.0, at + a),
+                        Vec3::new(along + 0.05, 3.8, at + b),
+                        2,
+                    );
+                }
+            }
+        }
+    }
     let manifest = Manifest {
         archives: vec![ArchiveSpec::new(
             Target::Memory,

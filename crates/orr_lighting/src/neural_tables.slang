@@ -25,6 +25,41 @@ public static const uint NEURAL_UPDATES = 1 << 2;
 // and the view alone, so a hit needs no material for it.
 public static const uint NEURAL_RAW = 1 << 3;
 
+// It learns the light that views' first vertices take from their diffuse lobes' rays, and answers for
+// the paths that `ViewLighting::bounce_percent` ends there.
+public static const uint NEURAL_BOUNCE = 1 << 4;
+// It learns that light by its direction too, and views' first vertices take each diffuse ray from
+// `NeuralCacheGpu.guide` draws in proportion to it.
+public static const uint NEURAL_GUIDE = 1 << 5;
+// A table of means by place takes the part of the network in NEURAL_BOUNCE, for comparison: every
+// diffuse bounce adds to it.
+public static const uint NEURAL_TABLE = 1 << 6;
+// Its lookups blend all the voxel sizes by how many bounces each holds.
+public static const uint NEURAL_TABLE_BLEND = 1 << 7;
+// A bounce adds at most TABLE_BRIGHTEST times what the table holds there.
+public static const uint NEURAL_TABLE_CLAMP = 1 << 8;
+public static const float TABLE_BRIGHTEST = 10.0;
+// Voxel sizes a table's point adds to, one twice the last.
+public static const uint TABLE_LEVELS = 4;
+[Host] public static const uint TABLE_CELLS = 1 << 21;
+// Bounces a voxel holds before a lookup takes it, and before each new one takes an old one's place.
+public static const float TABLE_NEED = 64.0;
+public static const float TABLE_MOST = 16384.0;
+// Pixels whose bounces add to the table.
+[Host] public static const uint TABLE_COLUMNS = 2048;
+[Host] public static const uint TABLE_ROWS = 1152;
+// The roughness of a query for the light from the direction `NeuralQuery.view`.
+public static const float NEURAL_TOWARD = -2.0;
+// The roughness of a query for a diffuse lobe's incoming light, over its cosine density.
+public static const float NEURAL_INCOMING = -1.0;
+// Pixels whose bounces the network may train on, each with a word in `NeuralCacheGpu.bounces`, and as
+// many words again for its direction.
+[Host] public static const uint NEURAL_BOUNCE_COLUMNS = 2048;
+[Host] public static const uint NEURAL_BOUNCE_ROWS = 1152;
+public static const uint NEURAL_BOUNCE_GUIDES = NEURAL_BOUNCE_COLUMNS * NEURAL_BOUNCE_ROWS;
+// In a pixel's word: the path's light is for training alone.
+public static const uint NEURAL_HIDDEN = 1u << 31;
+
 // What a path leaves of a vertex for training.
 public struct NeuralSample
 {
@@ -67,4 +102,10 @@ public struct NeuralCacheGpu
     float lod_scale;
     uint mode;                   // NEURAL_*
     float smoothest;             // paths don't end in the network at narrow lobes of less roughness
+    uint guide;                  // draws that a diffuse ray is taken from
+    uint _pad0;
+    // Per pixel of a view the sample of its bounce plus 1, and then that of its direction.
+    uint* bounces;
+    float4* table;               // TABLE_CELLS sums of light, and in w how many
+    uint4* starts;               // two per pixel: the cells of its bounce, and its throughput as halves
 }
