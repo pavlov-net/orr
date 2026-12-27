@@ -54,7 +54,8 @@ public static const float CACHE_STORE_SCALE = 1.0 / 256.0;
 // as rare samples tens of times the mean, so the ratio stays well above that.
 static const float CACHE_FIREFLY_RATIO = 256.0;
 
-// Samples of history a responsive cell keeps, and the least any cell keeps.
+// Samples of history a responsive cell keeps, and the least any cell keeps but for a while after the
+// global light fell (`CACHE_FALL_SAMPLES`). A cell that holds as many has settled.
 public static const float CACHE_RESPONSIVE_SAMPLES = 8.0;
 // How many cells above its own a sample also adds to (`cache_add_up`). They stand in for a cell that
 // has yet to settle where a path can't go on (`cache_read_up`), and for one that holds no light under
@@ -79,10 +80,12 @@ static const float LIGHT_CHANGE_NOISE = 1.25;
 
 // A fall of the global light dims every cell, which is wrong for those lit by other light. They
 // feed on each other's light, so each takes in the others' recovery only as its own old samples
-// go: while the falls of late took more than LIGHT_CHANGE_SHARE of the light, cells keep the
-// history of responsive ones. A frame keeps this much of that share, so a sunset's holds for about
-// 120 frames after it, and the slow fall of an afternoon's light never reaches it.
-public static const float CACHE_FALL_KEEP = 63.0 / 64.0;
+// go. While the falls of late took more than LIGHT_CHANGE_SHARE of the light, cells keep
+// CACHE_FALL_SAMPLES of history, too few to settle, so paths that can go on past them do. A frame
+// keeps CACHE_FALL_KEEP of that share: a sunset's holds for about 60 frames after it, and the slow
+// fall of an afternoon's light never reaches it.
+public static const float CACHE_FALL_SAMPLES = 0.5 * CACHE_RESPONSIVE_SAMPLES;
+public static const float CACHE_FALL_KEEP = 31.0 / 32.0;
 
 // Set in `resolved.y` where the cell's light has changed (`light_changed`) as its last resolve
 // left it.

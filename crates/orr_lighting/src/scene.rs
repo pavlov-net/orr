@@ -72,8 +72,8 @@ pub struct WorldCacheSettings {
     pub lod_scale: f32,
     /// Frames without an update before a cell is evicted, at most 255.
     pub cell_lifetime: u32,
-    /// Samples of history a cell keeps; cells whose luminance is changing keep 8, as every cell does
-    /// for about 120 frames after the sun, the moon or the environment dims fast.
+    /// Samples of history a cell keeps; cells whose luminance is changing keep 8, and every cell keeps
+    /// 4 for about 60 frames after the sun, the moon or the environment dims fast.
     pub max_temporal_samples: f32,
     /// Pixels per side covered by one update path in the scene's first view of a frame, a power
     /// of two no larger than 32768; later views of the scene cover twice as many per side.

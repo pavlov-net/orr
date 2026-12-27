@@ -125,9 +125,12 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
                 {
                     // The history a cell keeps follows its light's change before this frame,
                     // which its last resolve left in its flag (a rescale scales that change with
-                    // the light), so a frame never sets its own weight.
-                    if (responsive || asfloat(c.counters[COUNT_FALL]) > LIGHT_CHANGE_SHARE)
+                    // the light), and the falls of the global light, so a frame never sets its own
+                    // weight.
+                    if (responsive)
                         limit = CACHE_RESPONSIVE_SAMPLES;
+                    if (asfloat(c.counters[COUNT_FALL]) > LIGHT_CHANGE_SHARE)
+                        limit = CACHE_FALL_SAMPLES;
                     history = min(history, limit);
                     float moved = n / (history + n);
                     resolved = lerp(resolved, sum / n, moved);
