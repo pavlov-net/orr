@@ -281,6 +281,7 @@ fn run(options: &Options) -> Capture {
         [
             create(Material {
                 base_color: [0.8; 3],
+                alpha_mode: Material::BLEND,
                 geometry_opacity: 0.12,
                 ..Material::default()
             }),
