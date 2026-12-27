@@ -51,13 +51,13 @@ public void neural_entries(NeuralCacheGpu* c, WorldCacheGpu* cache, SceneRoot* s
 }
 
 // The cells of the correction at `p`, by the `u` its entries are drawn from.
-public uint2 neural_fix_cells(NeuralCacheGpu* c, WorldCacheGpu* cache, SceneRoot* s, float3 p, float3 normal, float4 u)
+public uint2 neural_fix_cells(NeuralCacheGpu* c, WorldCacheGpu* cache, SceneRoot* s, float3 p, float3 normal, float4 u, uint kind = 0)
 {
     if (c.fix_need <= 0.0)
         return uint2(0xffffffff);
     float level = log2(max(nearest_focus(s, p, cache.focus) / c.lod_scale, 1.0));
     int finest = c.base_log2 + int(floor(level + u.w));
-    uint side = normal_side(normal);
+    uint side = normal_side(normal) + 4096 * kind;
     return uint2(fix_cell(s, p, u.xyz, finest + FIX_FINE, side), fix_cell(s, p, u.xyz, finest + FIX_COARSE, side));
 }
 
@@ -187,7 +187,7 @@ uint neural_offer(NeuralCacheGpu* c, WorldCacheGpu* cache, SceneRoot* s, float3 
     NeuralSample sample = {};
     float4 u = float4(unit_float(h.y), unit_float(h.z), unit_float(g.x), unit_float(g.y));
     neural_entries(c, cache, s, p, u, sample.entry, kind);
-    sample.fix = kind == 0 ? neural_fix_cells(c, cache, s, p, oct_decode_snorm16(normal), u) : uint2(0xffffffff);
+    sample.fix = kind == 0 || kind == 3 ? neural_fix_cells(c, cache, s, p, oct_decode_snorm16(normal), u, kind) : uint2(0xffffffff);
     sample.view = view;
     sample.normal = normal;
     sample.albedo = albedo;
@@ -232,13 +232,55 @@ public bool neural_bounces(WorldCacheGpu* cache)
 
 public bool neural_learns_bounces(WorldCacheGpu* cache)
 {
-    return cache != nullptr && cache.neural != nullptr && (cache.neural.mode & (NEURAL_BOUNCE | NEURAL_GUIDE | NEURAL_TABLE)) != 0;
+    return cache != nullptr && cache.neural != nullptr && (cache.neural.mode & (NEURAL_BOUNCE | NEURAL_GUIDE | NEURAL_TABLE | NEURAL_GLOSS)) != 0;
 }
 
 uint table_cell(SceneRoot* s, float3 p, int k, uint kind)
 {
     uint3 v = voxel_coordinates(s.origin_cell, p, k);
     return pcg(v.x ^ pcg(v.y ^ pcg(v.z ^ pcg(8 * uint(k + 64) + kind)))) % TABLE_CELLS;
+}
+
+public bool neural_learns_diffuse(WorldCacheGpu* cache)
+{
+    return neural_bounces(cache) || neural_guides(cache);
+}
+
+// Whether the network answers for the rays of a view's first vertex along a lobe of `roughness`.
+public bool neural_glosses(WorldCacheGpu* cache, float roughness)
+{
+    return cache != nullptr && cache.neural != nullptr && (cache.neural.mode & NEURAL_GLOSS) != 0 && roughness >= cache.neural.gloss;
+}
+
+// The light a reflection's ray brings the surface at `p` on average, nits.
+public float3 neural_gloss_light(WorldCacheGpu* cache, SceneRoot* s, float3 p, float3 normal, float3 view, float roughness, float4 u)
+{
+    NeuralQuery q;
+    neural_entries(cache.neural, cache, s, p, u, q.entry, 3);
+    q.fix = neural_fix_cells(cache.neural, cache, s, p, normal, u, 3);
+    q.normal = normal;
+    q.view = view;
+    q.albedo = float3(1.0);
+    q.roughness = roughness;
+    q.specular = 1.0;
+    return neural_light(cache.neural, q);
+}
+
+// Leaves a view's first vertex for training, whose reflection's ray goes on at `throughput`: whether
+// it was taken.
+public bool neural_gloss_start(WorldCacheGpu* cache, SceneRoot* s, uint2 pixel, uint frame, float3 p, float3 normal, float3 view, float roughness, float3 throughput, bool hidden)
+{
+    uint at;
+    if (any(throughput < 1e-4) || (hidden && !neural_hidden_pixel(pixel, frame)) || !neural_bounce_word(pixel, at))
+        return false;
+    NeuralCacheGpu* c = cache.neural;
+    uint slot = neural_offer(c, cache, s, p, oct_encode_snorm16(normal), oct_encode_snorm16(view), pack_rgb9e5(float3(1.0)), pack_half2x16(float2(roughness, 1.0)), pcg3d(uint3(pixel, frame)).y, 3);
+    if (slot == 0xffffffff)
+        return false;
+    c.samples[slot].light = throughput;
+    uint old;
+    InterlockedExchange(c.bounces[at], (hidden ? NEURAL_HIDDEN : 0) | (slot + 1), old);
+    return true;
 }
 
 // The table's cells for a surface at `p`, whose voxel corners `u` draws, and in `wide` that of the
@@ -477,7 +519,7 @@ public bool neural_bounce_end(WorldCacheGpu* cache, uint2 pixel, float3 gathered
     uint at;
     if (!neural_bounce_word(pixel, at))
         return hidden;
-    if ((cache.neural.mode & NEURAL_BOUNCE) != 0)
+    if ((cache.neural.mode & (NEURAL_BOUNCE | NEURAL_GLOSS)) != 0)
         hidden = neural_bounce_teach(cache, at, gathered) || hidden;
     if ((cache.neural.mode & NEURAL_GUIDE) != 0)
         hidden = neural_bounce_teach(cache, at + NEURAL_BOUNCE_GUIDES, gathered) || hidden;

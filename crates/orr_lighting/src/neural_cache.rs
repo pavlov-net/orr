@@ -12,8 +12,8 @@ use crate::nn::{Learner, Network};
 use crate::scene::{FRAME_SLOTS, Ring, Roots, device_local};
 use crate::shaders::neural_cache::train;
 use crate::shaders::neural_tables::{
-    FIX_CELLS, NEURAL_BOUNCE_COLUMNS, NEURAL_BOUNCE_ROWS, NEURAL_INPUTS, NEURAL_LAYERS,
-    NEURAL_OUTPUTS, NEURAL_WIDTH, TABLE_CELLS, TABLE_COLUMNS, TABLE_ROWS,
+    FIX_CELLS, NEURAL_BOUNCE_COLUMNS, NEURAL_BOUNCE_ROWS, NEURAL_GLOSS, NEURAL_INPUTS,
+    NEURAL_LAYERS, NEURAL_OUTPUTS, NEURAL_WIDTH, TABLE_CELLS, TABLE_COLUMNS, TABLE_ROWS,
 };
 use crate::shaders::types::{NeuralCacheGpu, NeuralSample, NeuralState};
 use crate::{Error, KernelSet, pipeline};
@@ -52,6 +52,8 @@ struct Settings {
     trust: f32,
     fix_need: f32,
     fix_most: f32,
+    gloss: f32,
+    gloss_share: f32,
     steps: u32,
     batch: u32,
     rate: f32,
@@ -149,6 +151,8 @@ impl NeuralCache {
             trust: var("ORR_NRC_TRUST", 1.0),
             fix_need: var("ORR_NRC_FIX", 8.0),
             fix_most: var("ORR_NRC_FMOST", 256.0),
+            gloss: var("ORR_NRC_GLOSS", 0.5),
+            gloss_share: var("ORR_NRC_GSHARE", 0.1),
             steps: var("ORR_NRC_STEPS", 4),
             batch: var("ORR_NRC_BATCH", 16384),
             rate: var("ORR_NRC_RATE", 1e-2),
@@ -246,6 +250,8 @@ impl NeuralCache {
                 fixes: self.fixes.gpu().cast(),
                 fix_need: s.fix_need,
                 fix_most: s.fix_most,
+                gloss: s.gloss,
+                gloss_share: s.gloss_share,
             },
         );
         let state = self.learner.state();
@@ -278,7 +284,7 @@ impl NeuralCache {
                 },
             );
         }
-        self.trains = clear || frame <= s.until && s.mode & 63 != 0;
+        self.trains = clear || frame <= s.until && s.mode & (63 | NEURAL_GLOSS) != 0;
         cache
     }
 

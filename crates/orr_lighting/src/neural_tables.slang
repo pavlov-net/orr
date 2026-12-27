@@ -27,6 +27,9 @@ public static const uint NEURAL_RAW = 1 << 3;
 
 // Paths take the world cache's light where a settled cell holds it, and the network's elsewhere.
 public static const uint NEURAL_FILL = 1 << 9;
+// It learns the light that views' first vertices take from their rough reflections' rays, and answers
+// for the paths that `NeuralCacheGpu.gloss_share` ends there.
+[Host] public static const uint NEURAL_GLOSS = 1 << 10;
 // It learns the light that views' first vertices take from their diffuse lobes' rays, and answers for
 // the paths that `ViewLighting::bounce_percent` ends there.
 public static const uint NEURAL_BOUNCE = 1 << 4;
@@ -126,4 +129,6 @@ public struct NeuralCacheGpu
     half4* fixes;                // what an answer there is multiplied by, with 1 in w once known
     float fix_need;              // samples a cell's correction is held back by; 0 for no corrections
     float fix_most;              // samples it remembers
+    float gloss;                 // the least roughness of the reflections NEURAL_GLOSS takes
+    float gloss_share;           // of their rays that are traced
 }

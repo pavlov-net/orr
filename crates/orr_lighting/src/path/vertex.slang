@@ -1781,6 +1781,8 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             factor = chain_scatter(s, chains, u.w, after);
         throughput *= factor;
         uint kept = r.roulette_depth >> 16;
+        // The normal of the side its ray leaves from.
+        float3 toward = (s.lobe & LOBE_TRANSMISSION) != 0 ? -g.normal : g.normal;
         bool asks = false;
         uint4 h = pcg4d(uint4(pixel, r.frame, asuint(u_roulette)));
         float4 draws = float4(unit_float(h.x), unit_float(h.y), unit_float(h.z), unit_float(h.w));
@@ -1788,7 +1790,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         {
             float survive = kept <= 100 ? float(kept) / 100.0 : bounce_share(light_places(r.cache), pixel);
             if (kept < 100 && neural_bounces(r.cache))
-                survive = max(survive, neural_least_share(r.cache, r.scene, g.position, g.normal, draws));
+                survive = max(survive, neural_least_share(r.cache, r.scene, g.position, toward, draws));
             goes = pcg_float(asuint(u_roulette)) < survive;
             // Where the network learns this light, it answers for the paths that end, and the light
             // is the two's blend; elsewhere those that go on stand for them.
@@ -1796,17 +1798,30 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             if (!neural_bounces(r.cache))
                 throughput /= survive;
         }
+        bool glosses = first && FIRST == 1 && !LAYER && from_view(r) && (s.lobe & (LOBE_DIFFUSE | LOBE_GLOSSY | LOBE_REFLECTION)) == (LOBE_GLOSSY | LOBE_REFLECTION) && !walking && !path_reference(r) && neural_glosses(r.cache, g.bsdf.specular_roughness);
+        if (glosses)
+        {
+            goes = pcg_float(asuint(u_roulette)) < r.cache.neural.gloss_share;
+            if (!goes)
+            {
+                float4 gathered = asfloat(load_coherent(at + 3));
+                gathered.xyz += throughput * neural_gloss_light(r.cache, r.scene, g.position, g.normal, -dir, g.bsdf.specular_roughness, draws);
+                store_coherent(at + 3, asuint(gathered));
+            }
+            if (!companion_launch(r) && !replays_paths(r) && neural_gloss_start(r.cache, r.scene, pixel, r.frame, g.position, g.normal, -dir, g.bsdf.specular_roughness, throughput, !goes))
+                goes = true;
+        }
         // The first ordinary surface a view sees through glass or in a mirror or metal, whose
         // bounce the network answers for by a share of its own.
         bool learns = goes || asks;
-        learns = learns && !LAYER && from_view(r) && (s.lobe & (LOBE_DIFFUSE | LOBE_REFLECTION)) == (LOBE_DIFFUSE | LOBE_REFLECTION) && !walking && neural_learns_bounces(r.cache) && !path_reference(r);
+        learns = learns && !LAYER && from_view(r) && (s.lobe & LOBE_DIFFUSE) != 0 && !walking && neural_learns_diffuse(r.cache) && !path_reference(r);
         if (learns && !first)
         {
             uint traced = path_trial_seen(r);
             learns = traced != 0 && (opaque == 1 || (opaque == 2 && !was_diffuse));
             if (learns && neural_bounces(r.cache))
             {
-                float share = max(float(traced - 1) * 0.25, neural_least_share(r.cache, r.scene, g.position, g.normal, draws));
+                float share = max(float(traced - 1) * 0.25, neural_least_share(r.cache, r.scene, g.position, toward, draws));
                 goes = pcg_float(asuint(u_roulette)) < share;
                 asks = !goes;
             }
@@ -1814,12 +1829,12 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         if (asks)
         {
             float4 gathered = asfloat(load_coherent(at + 3));
-            gathered.xyz += throughput * neural_incoming(r.cache, r.scene, g.position, g.normal, draws);
+            gathered.xyz += throughput * neural_incoming(r.cache, r.scene, g.position, toward, draws);
             store_coherent(at + 3, asuint(gathered));
         }
         // A path the network answers for goes on where it is the block's to train on, its light
         // for training alone.
-        if (learns && !companion_launch(r) && !replays_paths(r) && neural_bounce_start(r.cache, r.scene, pixel, r.frame, g.position, g.normal, s.wi, throughput, guided, asks))
+        if (learns && !companion_launch(r) && !replays_paths(r) && neural_bounce_start(r.cache, r.scene, pixel, r.frame, g.position, toward, s.wi, throughput, guided, asks))
             goes = true;
         if (opaque > (r.roulette_depth & 0xffff) && !LAYER)
         {
