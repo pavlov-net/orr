@@ -132,9 +132,8 @@ bool sparse_may_end(PathRoot r, uint slot, uint flags, uint opaque, bool last, u
         feed = sparse_feed_words(r, slot, at, true);
     }
     uint w = load_coherent(feed + 1).w;
-    if ((w & SPARSE_FEED_SET) == 0)
-        return true;
-    fed = uint3(load_coherent(feed).xy, w >> SPARSE_FEED_CARRY_SHIFT);
+    if ((w & SPARSE_FEED_SET) != 0)
+        fed = uint3(load_coherent(feed).xy, w >> SPARSE_FEED_CARRY_SHIFT);
     return !cache_key_over(key, fed);
 }
 
@@ -1374,7 +1373,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             }
         }
         float3 cached;
-        if ((ends || alone) && cache_lookup(r.cache, r.scene, cell, g.position, cache_normal(g), last, widest, fed, rng, cached))
+        if ((ends || alone) && cache_lookup(r.cache, r.scene, cell, g.position, cache_normal(g), rng, cached, last, widest, fed))
         {
             if (alone)
                 walk_alone(r, slot);

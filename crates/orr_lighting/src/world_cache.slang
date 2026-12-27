@@ -4,7 +4,7 @@
 // add samples to cells; the scene pass blends each frame's samples into the resolved value
 // and evicts cells left without samples; path vertices read resolved cells to end paths. Each
 // sample also reaches the two cells above its own, twice and four times as large, which stand in
-// for a cell that has too few samples yet where a path can't go on.
+// for a cell that has too few samples yet.
 //
 // Cells sit on absolute voxel coordinates: per level j the voxel edge is
 // 2^(base_cell_log2 + j) m, and a coordinate is the render origin's cell scaled to voxels
@@ -97,13 +97,13 @@ public static const uint CACHE_FLAG_RESPONSIVE = 1u << 24;
 // so the ray reaches a voxel other than its start's.
 public static const float CACHE_MIN_RAY_CELLS = 3.0;
 
-// `WorldCacheGpu.counters`, by index. The views of a frame count cache lookups that may end
-// a path, those that found a resolved cell, update samples and update samples that found no
-// slot; the resolve counts occupied and evicted cells, and keeps the scene's global light
-// estimate it last saw, the scale it applied and the share of the light its falls took lately
-// (`CACHE_FALL_KEEP`), as f32 bits. Under sparse paths the views count the
-// bounce hits that may end in the cache and those that did.
-public static const uint COUNT_QUERIES = 0;
+// `WorldCacheGpu.counters`, by index. The views of a frame count the cache lookups that may end a
+// path and found no resolved cell, those that found one, update samples, and samples that found no
+// slot, in their own cells or those above; the resolve counts occupied and evicted cells, and keeps
+// the scene's global light estimate it last saw, the scale it applied and the share of the light its
+// falls took lately (`CACHE_FALL_KEEP`), as f32 bits. Under sparse paths the views count the bounce
+// hits that may end in the cache and those that did.
+public static const uint COUNT_MISSES = 0;
 public static const uint COUNT_HITS = 1;
 public static const uint COUNT_UPDATES = 2;
 public static const uint COUNT_OVERFLOWS = 3;
@@ -114,7 +114,7 @@ public static const uint COUNT_RESCALE = 7;
 public static const uint COUNT_SPARSE_CANDIDATES = 8;
 public static const uint COUNT_SPARSE_ENDS = 9;
 public static const uint COUNT_FALL = 10;
-public static const uint COUNTERS = 11;
+[Host] public static const uint COUNTERS = 11;
 
 public struct WorldCacheStatsGpu
 {
@@ -148,7 +148,7 @@ public struct WorldCacheGpu
     // view's sparse paths read at a hit they do not shade: the frame's summed samples (f32 bits,
     // their count in `accumulated`), and rgb9e5 of the light x CACHE_STORE_SCALE in y, blended and
     // evicted with the cell's E / pi. x: `checks[i]` as the last resolve left it, but
-    // CACHE_TOMBSTONE for a cell of no history.
+    // CACHE_TOMBSTONE for a cell yet to settle.
     uint4* premultiplied_accumulated;
     uint2* premultiplied;
     uint* counters;              // COUNT_*
@@ -413,6 +413,12 @@ public uint cache_history_bits(float history)
     return min(uint(ceil(history * 256.0)), 0xFFFFu) << 8;
 }
 
+// Whether a cell of `history` samples has settled, so that paths may end in it.
+public bool cache_settled(float history)
+{
+    return history >= CACHE_RESPONSIVE_SAMPLES;
+}
+
 public bool cache_responsive_flag(uint2 r)
 {
     return (r.y & CACHE_FLAG_RESPONSIVE) != 0;
@@ -488,23 +494,23 @@ public void count_add(uint* p, bool count)
 // channels taken as 0, and samples brighter than `CACHE_FIREFLY_RATIO` times a settled cell's
 // luminance scaled down to it. Where the cache keeps premultiplied light, the sample times
 // `albedo` adds to that, from every pipeline whether or not it runs sparse paths, as the resolve
-// divides it by the cell's whole count. The sample weighs `parts` of CACHE_SAMPLE_PARTS of one.
-// Says whether the cell is settled: it holds CACHE_RESPONSIVE_SAMPLES of history, and its light
-// isn't changing.
-public bool cache_add(WorldCacheGpu* c, uint2 key, float3 sample, float3 albedo, uint parts = CACHE_SAMPLE_PARTS)
+// divides it by the cell's whole count. The sample weighs `parts` of CACHE_SAMPLE_PARTS of one,
+// and adds to COUNT_UPDATES where it `counts`. Says whether the cell is steady: it has settled, and
+// its light isn't changing.
+public bool cache_add(WorldCacheGpu* c, uint2 key, float3 sample, float3 albedo, uint parts = CACHE_SAMPLE_PARTS, bool counts = true)
 {
     bool valid = all(isfinite(sample));
     sample = max(sample, float3(0.0));
     uint slot = 0;
     bool stored = valid && cache_insert(c, key, slot);
-    count_add(c.counters + COUNT_UPDATES, valid);
+    count_add(c.counters + COUNT_UPDATES, valid && counts);
     count_add(c.counters + COUNT_OVERFLOWS, valid && !stored);
     if (!stored)
         return false;
     uint2 r = c.resolved[slot];
     float cap = CACHE_FIREFLY_RATIO * luminance_rec2020(cache_radiance(r));
-    bool settled = cache_history(r) >= CACHE_RESPONSIVE_SAMPLES && !cache_responsive_flag(r);
-    if (settled && cap > 0.0)
+    bool steady = cache_settled(cache_history(r)) && !cache_responsive_flag(r);
+    if (steady && cap > 0.0)
     {
         float y = luminance_rec2020(sample);
         if (y > cap)
@@ -525,12 +531,12 @@ public bool cache_add(WorldCacheGpu* c, uint2 key, float3 sample, float3 albedo,
         atomic_add_f32(p + 1, scattered.g);
         atomic_add_f32(p + 2, scattered.b);
     }
-    return settled;
+    return steady;
 }
 
 // `cache_add` to `key`'s cell and the CACHE_UP_LEVELS cells above it (`cache_key_up`, with the
 // key's `carry`) that lie within the scene's top level. Lookups read those above only where a cell
-// has yet to settle, so a settled cell's samples reach them in one of each CACHE_SAMPLE_PARTS
+// has yet to settle, so a steady cell's samples reach each of them in one of CACHE_SAMPLE_PARTS
 // frames, whole. Those of a new cell, or of one whose light changes, always do, each as one part, so
 // neither kind of cell counts for more above. The cell's turn is drawn anew each time around, since
 // full and update paths take their blocks' pixels in turn too. Three sites, written out: one site in
@@ -538,24 +544,30 @@ public bool cache_add(WorldCacheGpu* c, uint2 key, float3 sample, float3 albedo,
 // smaller.
 public void cache_add_up(WorldCacheGpu* c, SceneRoot* s, uint2 key, uint carry, uint frame, float3 sample, float3 albedo)
 {
+    static_assert(CACHE_UP_LEVELS == 2, "cache_add_up writes one site out per level");
     uint level = (key.y >> (CACHE_LEVEL_SHIFT - 32)) & CACHE_MAX_LEVEL;
     uint levels = min(CACHE_UP_LEVELS, cache_max_level(c, s) - min(level, cache_max_level(c, s)));
-    bool settled = cache_add(c, key, sample, albedo);
-    if (settled && (pcg(key.x ^ pcg(key.y ^ pcg(frame / CACHE_SAMPLE_PARTS))) ^ frame) % CACHE_SAMPLE_PARTS != 0)
+    bool steady = cache_add(c, key, sample, albedo);
+    if (steady && (pcg(key.x ^ pcg(key.y ^ pcg(frame / CACHE_SAMPLE_PARTS))) ^ frame) % CACHE_SAMPLE_PARTS != 0)
         levels = 0;
-    uint parts = settled ? CACHE_SAMPLE_PARTS : 1;
+    uint parts = steady ? CACHE_SAMPLE_PARTS : 1;
     if (levels >= 1)
-        cache_add(c, cache_key_up(key, carry, 1), sample, albedo, parts);
+        cache_add(c, cache_key_up(key, carry, 1), sample, albedo, parts, false);
     if (levels >= 2)
-        cache_add(c, cache_key_up(key, carry, 2), sample, albedo, parts);
+        cache_add(c, cache_key_up(key, carry, 2), sample, albedo, parts, false);
 }
 
 // The resolved E / pi of `key`'s cell, 0 when the cell is absent or has no history yet. Returns its
 // history.
 float cache_read(WorldCacheGpu* c, uint2 key, out float3 radiance)
 {
+    // Most keys sit in their home slot, whose light loads beside its check: one wait on memory.
+    uint home = cache_hash(key) & c.capacity_mask;
+    uint held = c.checks[home];
+    uint2 r = c.resolved[home];
     uint slot;
-    uint2 r = cache_find(c, key, slot) ? c.resolved[slot] : uint2(0);
+    if (held != cache_check(key))
+        r = cache_find(c, key, slot) ? c.resolved[slot] : uint2(0);
     float history = cache_history(r);
     radiance = history > 0.0 ? cache_radiance(r) : float3(0.0);
     return history;
@@ -570,14 +582,14 @@ float cache_read(WorldCacheGpu* c, uint2 key, out float3 radiance)
 // none holds any. Only a cell's count of samples picks it, never its light, so the choice doesn't bias
 // the light. No cell above is read that `fed`, the cell a path last added to (`cache_key_over`),
 // adds to.
-bool cache_read_up(WorldCacheGpu* c, SceneRoot* s, inout CacheCell cell, float3 p, float3 n, bool last, float widest, uint3 fed, Sampler rng, out float3 radiance)
+bool cache_read_up(WorldCacheGpu* c, SceneRoot* s, inout CacheCell cell, float3 p, float3 n, Sampler rng, out float3 radiance, bool last = true, float widest = 0.0, uint3 fed = uint3(0))
 {
     // Each lookup above jitters across its own voxel, with draws that take none of the caller's.
     Sampler jitter = rng;
     jitter.seed ^= CACHE_UP_STREAM;
     CacheCell own = cell;
     float history = cache_read(c, own.key, radiance);
-    for (uint k = 1; k <= CACHE_UP_LEVELS && history < CACHE_RESPONSIVE_SAMPLES; k++)
+    for (uint k = 1; k <= CACHE_UP_LEVELS && !cache_settled(history); k++)
     {
         CacheCell above;
         if (!last && own.size * float(1u << k) > widest)
@@ -593,13 +605,13 @@ bool cache_read_up(WorldCacheGpu* c, SceneRoot* s, inout CacheCell cell, float3 
             cell = above;
         }
     }
-    return last ? history > 0.0 : history >= CACHE_RESPONSIVE_SAMPLES;
+    return last ? history > 0.0 : cache_settled(history);
 }
 
 // The resolved premultiplied light of `key`'s cell; false when the cache keeps none, or the cell is
-// absent or has no history yet. The words the probe reads hold the light beside the check, so a
+// absent or has yet to settle. The words the probe reads hold the light beside the check, so a
 // lookup waits on memory once where `cache_read` waits twice. Sparse paths count their own lookups
-// (COUNT_SPARSE_CANDIDATES and COUNT_SPARSE_ENDS), which COUNT_QUERIES and COUNT_HITS leave out.
+// (COUNT_SPARSE_CANDIDATES and COUNT_SPARSE_ENDS), which COUNT_MISSES and COUNT_HITS leave out.
 public bool cache_read_premultiplied(WorldCacheGpu* c, uint2 key, out float3 radiance)
 {
     radiance = float3(0.0);
@@ -621,12 +633,11 @@ public bool cache_read_premultiplied(WorldCacheGpu* c, uint2 key, out float3 rad
     return false;
 }
 
-// `cache_read_up` by a path that may end there, counted as one query.
-public bool cache_lookup(WorldCacheGpu* c, SceneRoot* s, inout CacheCell cell, float3 p, float3 n, bool last, float widest, uint3 fed, Sampler rng, out float3 radiance)
+// `cache_read_up` by a path that may end there, counted as a hit or a miss.
+public bool cache_lookup(WorldCacheGpu* c, SceneRoot* s, inout CacheCell cell, float3 p, float3 n, Sampler rng, out float3 radiance, bool last = true, float widest = 0.0, uint3 fed = uint3(0))
 {
-    bool found = cache_read_up(c, s, cell, p, n, last, widest, fed, rng, radiance);
-    count_add(c.counters + COUNT_QUERIES, true);
-    count_add(c.counters + COUNT_HITS, found);
+    bool found = cache_read_up(c, s, cell, p, n, rng, radiance, last, widest, fed);
+    count_add(c.counters + (found ? COUNT_HITS : COUNT_MISSES), true);
     return found;
 }
 
@@ -664,7 +675,7 @@ float3 world_cache_irradiance(WorldCacheGpu* c, SceneRoot* s, float3 position, f
 {
     CacheCell cell = cache_cell(c, s, position, normal, rng.next4().xyz, true);
     float3 radiance;
-    cache_read_up(c, s, cell, position, normal, true, 0.0, uint3(0), rng, radiance);
+    cache_read_up(c, s, cell, position, normal, rng, radiance);
     return radiance * PI;
 }
 

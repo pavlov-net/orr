@@ -8,11 +8,8 @@ use orr_scene::SceneRoot;
 
 use crate::scene::{FRAME_SLOTS, Ring, WorldCacheSettings, device_local};
 use crate::shaders::types::{WorldCacheGpu, WorldCacheStatsGpu};
-use crate::shaders::world_cache::resolve;
+use crate::shaders::world_cache::{COUNTERS, resolve};
 use crate::{Error, KernelSet, pipeline};
-
-/// Counters the cache keeps on the GPU (`world_cache`'s `COUNTERS`).
-const COUNTERS: u64 = 11;
 
 /// Threads per resolve workgroup and workgroups per dispatch row (`world_cache/resolve`).
 const RESOLVE_GROUP: u64 = 256;
@@ -136,7 +133,7 @@ impl WorldCache {
             resolved: device_local(device, capacity, "world cache radiance")?,
             change: device_local(device, capacity, "world cache change")?,
             premultiplied,
-            counters: device_local(device, COUNTERS, "world cache counters")?,
+            counters: device_local(device, u64::from(COUNTERS), "world cache counters")?,
             readback: device.gpu_malloc(
                 MemoryKind::Readback,
                 FRAME_SLOTS as u64,
