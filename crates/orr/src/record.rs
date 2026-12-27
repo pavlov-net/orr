@@ -627,10 +627,26 @@ impl Recorder {
         let head = format!("{{\"variant\":\"{}\",\"keys\":\"{}\"", v.name, keys.join(","));
         let tail = self.times_json();
         let score = self.script.as_mut().expect("a script").score();
+        // Those before it are long done, and a run that is stopped keeps them.
+        self.file();
         self.scores.push(std::thread::spawn(move || {
             format!("{head}{}{tail}", score.join().expect("the frames' scores"))
         }));
         self.next(device);
+    }
+
+    /// Writes the scores of the variants that ended.
+    fn file(&mut self) {
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.dir.join("results.jsonl"))
+            .expect("results");
+        for score in self.scores.drain(..) {
+            let line = score.join().expect("a score");
+            log::info!("{line}");
+            writeln!(file, "{line}").expect("results");
+        }
     }
 
     /// Goes on to the next variant, or ends the program after the last.
@@ -641,16 +657,7 @@ impl Recorder {
         self.lit = 0;
         self.at += 1;
         if self.at == self.variants.len() {
-            let mut file = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(self.dir.join("results.jsonl"))
-                .expect("results");
-            for score in self.scores.drain(..) {
-                let line = score.join().expect("a score");
-                log::info!("{line}");
-                writeln!(file, "{line}").expect("results");
-            }
+            self.file();
             log::info!("recorded every setting");
             // What still runs may use what the exit frees.
             device

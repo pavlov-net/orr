@@ -21,7 +21,7 @@ p.add_argument("--dry", action="store_true")
 a = p.parse_args()
 
 BRIGHT = "regain=32,regain_wide=1"
-FORGETS = BRIGHT + ",regain_change=50,regain_frame=400,regain_soft=4"
+FORGETS = BRIGHT + ",regain_change=35,regain_frame=400,regain_soft=4"
 PATHS = "sparse=1,photons=25,exp=128,nrc=2097152,depth=8"
 TABLE = "nrc=2163136,nrc_base=-7,nrc_hides=0,nrc_drift=0,go=10,seen=25"
 S = {
