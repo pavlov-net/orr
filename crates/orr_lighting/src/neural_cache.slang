@@ -301,10 +301,10 @@ public float3 neural_gloss_light(WorldCacheGpu* cache, SceneRoot* s, float3 p, f
 
 // Leaves a view's first vertex for training, whose reflection's ray goes on at `throughput`: whether
 // it was taken.
-public bool neural_gloss_start(WorldCacheGpu* cache, SceneRoot* s, uint2 pixel, uint frame, float3 p, float3 normal, float3 view, float roughness, float3 throughput, bool hidden)
+public bool neural_gloss_start(WorldCacheGpu* cache, SceneRoot* s, uint2 pixel, uint frame, float3 p, float3 normal, float3 view, float roughness, float3 throughput, bool hidden, bool teaches)
 {
     uint at;
-    if (any(throughput < 1e-4) || (hidden && !neural_hidden_pixel(pixel, frame)) || !neural_bounce_word(pixel, at))
+    if (any(throughput < 1e-4) || (hidden && !teaches) || !neural_bounce_word(pixel, at))
         return false;
     NeuralCacheGpu* c = cache.neural;
     uint slot = neural_offer(c, cache, s, p, oct_encode_snorm16(normal), oct_encode_snorm16(view), pack_rgb9e5(float3(1.0)), pack_half2x16(float2(roughness, 1.0)), pcg3d(uint3(pixel, frame)).y, 3);
@@ -569,7 +569,7 @@ bool neural_bounce_word(uint2 pixel, out uint at)
 }
 
 // Whether a path of `pixel` that the network answers for goes on for training alone: one in 16.
-bool neural_hidden_pixel(uint2 pixel, uint frame)
+public bool neural_hidden_pixel(uint2 pixel, uint frame)
 {
     uint h = pcg3d(uint3(pixel / 4, frame)).x;
     return all(pixel % 4 == uint2(h >> 30, (h >> 28) & 3));
@@ -577,12 +577,13 @@ bool neural_hidden_pixel(uint2 pixel, uint frame)
 
 // Leaves a view's first vertex for training, whose diffuse lobe's ray goes on toward `wi` at
 // `throughput`, `guided` times what it would be without `neural_guide`: whether it was taken.
-// `hidden`: its light is for training alone, or where the table answers late, the table answers.
-public bool neural_bounce_start(WorldCacheGpu* cache, SceneRoot* s, uint2 pixel, uint frame, float3 p, float3 normal, float3 wi, float3 throughput, float guided, bool hidden)
+// `hidden`: its light is for training alone, where it `teaches`, or where the table answers late, the
+// table answers.
+public bool neural_bounce_start(WorldCacheGpu* cache, SceneRoot* s, uint2 pixel, uint frame, float3 p, float3 normal, float3 wi, float3 throughput, float guided, bool hidden, bool teaches)
 {
     NeuralCacheGpu* c = cache.neural;
     bool late = hidden && neural_answers_late(cache);
-    bool trains = !hidden || neural_hidden_pixel(pixel, frame);
+    bool trains = !hidden || teaches;
     if (any(throughput < 1e-4) || (!trains && !late))
         return false;
     bool taken = false;
