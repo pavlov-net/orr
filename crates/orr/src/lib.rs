@@ -495,6 +495,7 @@ struct ViewReconstruction {
     request: Reconstruction,
     /// No render has used it yet, so it has no history.
     fresh: bool,
+    regain: Option<orr_output::Regain>,
 }
 
 /// The texture level-of-detail bias of an accumulation reference: its camera-seen hits read textures
@@ -599,6 +600,7 @@ impl ViewState {
             feature: feature?,
             request,
             fresh: true,
+            regain: None,
         });
         Ok(())
     }
@@ -2151,6 +2153,7 @@ impl<'a> Frame<'a> {
                 let target = arena.texture(RECONSTRUCTED).expect("requested above");
                 list.barrier(Stages::ALL, Stages::ALL, Hazards::empty());
                 let _zone = orr_gpu::zone!("record ray reconstruction");
+                let anew = r.fresh || history_reset || stepped;
                 if overlaps {
                     // An even share beside the next frame's paths, as the passes of a view before
                     // this one may have raised it.
@@ -2183,6 +2186,24 @@ impl<'a> Frame<'a> {
                 list.end_pass();
                 recorded?;
                 list.barrier(Stages::ALL, Stages::ALL, Hazards::empty());
+                if r.regain.is_none() {
+                    r.regain = Some(orr_output::Regain::new(
+                        &self.output.device,
+                        self.output.frames_in_flight,
+                    )?);
+                }
+                r.regain.as_mut().expect("made above").record(
+                    list,
+                    &orr_output::RegainPass {
+                        traced: paths.radiance_index(),
+                        denoised: target.sampled(),
+                        image: target.storage(0),
+                        motion: paths.motion_index(),
+                        render,
+                        output: extent,
+                        reset: anew,
+                    },
+                )?;
                 if overlaps && lighting.traced_primary {
                     // Ahead of the next frame's paths, which would hold these short passes up on
                     // some frames and not on others.
