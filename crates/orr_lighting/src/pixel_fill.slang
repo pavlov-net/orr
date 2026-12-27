@@ -36,7 +36,7 @@ import orr_lighting.nn_learn;
 [Host] public static const uint FILL_TAUGHT = 64;
 /// Samples far brighter than their surface has been count for less.
 [Host] public static const uint FILL_LIMIT = 128;
-/// Keeps lights apart that belong to leaves a little farther from each other.
+/// Keeps apart the lights of leaves a little farther from each other and of the sides of a relief.
 [Host] public static const uint FILL_LEAVES = 256;
 /// The passes of `widen`.
 [Host] public static const uint FILL_LEVELS = 3;
@@ -196,9 +196,9 @@ public struct FillPixel
     half x[FILL_I];
 }
 
-float agreement(float3 p, float3 n, float3 q, float3 m, float footprint)
+float agreement(FillRoot r, float3 p, float3 n, float3 q, float3 m, float footprint)
 {
-    return exp(-abs(dot(n, q - p)) / footprint) * pow(saturate(dot(n, m)), 16.0);
+    return exp(-abs(dot(n, q - p)) / footprint) * pow(saturate(dot(n, m)), (r.mode & FILL_LEAVES) != 0 ? 64.0 : 16.0);
 }
 
 // What the last frame showed at `at`, if it was the surface at `z` with the normal `n`.
@@ -207,7 +207,7 @@ FillSample kept(FillRoot r, int2 at, float z, float3 n, float slack)
     if (any(at < 0) || any(at >= int2(r.view.extent)))
         return FillSample();
     FillSample s = r.before[at.y * int(r.view.extent.x) + at.x];
-    bool same = s.z > 0.0 && abs(s.z - z) < slack && dot(oct_decode_snorm16(s.normal), n) > 0.8;
+    bool same = s.z > 0.0 && abs(s.z - z) < slack && dot(oct_decode_snorm16(s.normal), n) > ((r.mode & FILL_LEAVES) != 0 ? 0.95 : 0.8);
     return same ? s : FillSample();
 }
 
@@ -291,7 +291,7 @@ FillPixel fill_pixel(FillRoot r, uint2 pixel, bool skip_own)
         float d2 = dot(d, d);
         float3 sp = view_position(v, (float2(q) + 0.5) / extent, near / s.z);
         float3 sn = mul((float3x3)v.view_from_world_rotation, oct_decode_snorm16(s.normal));
-        float w = agreement(p, n, sp, sn, texel * float(r.side));
+        float w = agreement(r, p, n, sp, sn, texel * float(r.side));
         float3 c = unpack_rgb9e5(s.light);
         int k = NEAR - 1;
         if (d2 >= near2[k])
@@ -308,7 +308,7 @@ FillPixel fill_pixel(FillRoot r, uint2 pixel, bool skip_own)
         f.light[k] = c;
         // Where nothing agrees, as among leaves, the nearest and most alike stand for the rest.
         if ((r.mode & FILL_LEAVES) != 0)
-            w = max(w, 1e-2 * sqrt(sqrt(w)) * exp(-d2 / float(r.side * r.side)));
+            w = max(w, 1e-2 * pow(w, 1.0 / 16.0) * exp(-d2 / float(r.side * r.side)));
         f.weight[k] = max(w, (r.mode & FILL_LEAVES) != 0 ? 1e-7 : 1e-4);
         found++;
     }
@@ -682,7 +682,7 @@ WideTaps wide_taps(FillRoot r, uint2 pixel)
             continue;
         float3 op = view_position(v, (float2(q) + 0.5) / float2(extent), near / o.z);
         float3 on = mul((float3x3)v.view_from_world_rotation, oct_decode_snorm16(o.normal));
-        t.prior[k] = max(agreement(p, n, op, on, texel * float(stride)), 1e-5);
+        t.prior[k] = max(agreement(r, p, n, op, on, texel * float(stride)), 1e-5);
         t.light[k] = unpack_rgb9e5(r.wide[at].light);
         sum += luminance_rec2020(t.light[k]);
         number += 1.0;
