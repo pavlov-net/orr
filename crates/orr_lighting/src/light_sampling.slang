@@ -111,6 +111,14 @@ public static const uint LIGHT_SAMPLE_UNSHADOWED = 16;
 // disc facing the vertex `triangle` holds as 2x16 snorm (`PointCone`). Its direction is drawn at
 // resolve, where the disc faces the vertex.
 static const uint LIGHT_SAMPLE_ROUND = 32;
+// `LightSample.bits` of a sample drawn for a local sampler that holds its light: the light reached
+// the tile in the last frame.
+static const uint LIGHT_SAMPLE_REACHED = 64;
+
+// What a light candidate counts whose light reached none of its tile's first vertices in the last
+// frame. Such a light is likely hidden, and wins less often against those that arrive. Lower makes
+// the lights it is wrong about rarer and brighter.
+public static const float UNREACHED_WEIGHT = 0.3;
 
 // What lighting's scene pass derives per directional light each frame.
 public struct DirectionalState
@@ -174,7 +182,7 @@ public struct LightSample
     // The light's feedback id (`feedback_environment`).
     uint light;
     // Bits 0-1: LIGHT_SAMPLE_*. Bit 2: LIGHT_SAMPLE_TWO_SIDED. Bit 3: LIGHT_SAMPLE_VIEW. Bit 4:
-    // LIGHT_SAMPLE_UNSHADOWED. Bit 5: LIGHT_SAMPLE_ROUND.
+    // LIGHT_SAMPLE_UNSHADOWED. Bit 5: LIGHT_SAMPLE_ROUND. Bit 6: LIGHT_SAMPLE_REACHED.
     // Bits 8-15: the radiance exponent + 128. A sphere's radius is its light's.
     uint bits;
     // Emissive: the position drawn in its entry's list; 0 for other lights.
@@ -339,6 +347,8 @@ public struct ResolvedLightSample
     bool view;
     // Rect, sphere, point, emissive: the point on the light, render space.
     float3 point;
+    // Whether its light reached the vertex's tile in the last frame, as far as known.
+    bool reached;
 }
 
 // Root of the scene pass over directional lights.
@@ -1406,7 +1416,12 @@ LightSample mixture_sample<S : ISurfaces>(LightSetGpu* set, LocalLights* local, 
     else if (light_tiles(set))
         s = set.tiles[index];
     if (local != nullptr && s.pdf != 0.0)
+    {
         s.pdf *= light_selection(set, local, s.light, s.position) / (drawn ? 1.0 : global_selection(set, s.light));
+        bool environment = (s.bits & 3) == LIGHT_SAMPLE_ENVIRONMENT;
+        if (local.count > 0 && (environment ? local.environment_gain : local_gain(local, s.light, s.position)) > 0.0)
+            s.bits |= LIGHT_SAMPLE_REACHED;
+    }
     return s;
 }
 
@@ -1440,6 +1455,7 @@ public ResolvedLightSample no_candidate()
     r.position = 0;
     r.triangle = 0;
     r.view = false;
+    r.reached = true;
     return r;
 }
 
@@ -1710,6 +1726,8 @@ public ResolvedLightSample nee_tile_candidate<let LOCAL : bool>(LightSetGpu* set
     // Resolved as a candidate of the vertex's light tile's share.
     ResolvedLightSample r = resolve_light_sample(set, s, v.position, sample_point(point));
     r.pdf *= 1.0 - v.share;
+    if (LOCAL && local_sampler && given == nullptr && v.local != nullptr && v.local.share > 0.0)
+        r.reached = (s.bits & LIGHT_SAMPLE_REACHED) != 0;
     return r;
 }
 
