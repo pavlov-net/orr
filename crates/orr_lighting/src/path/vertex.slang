@@ -1361,7 +1361,15 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             }
         }
     }
-    if (alive && cache && (!first || (!photon && !update && r.cache.neural != nullptr && path_trial(r, EXP_FIRST_ENDS))) && !LAYER && (!UNIFORM_REORDER || input.y != PAYLOAD_MISSED))
+    // Whether the table's light takes the place of the world cache's.
+    bool tabled = false;
+    if (path_trial(r, EXP_TABLE_ENDS) && alive && opaque <= r.max_bounces + 1 && !LAYER && !first && was_diffuse && from_view(r) && !path_reference(r) && neural_bounces(r.cache))
+    {
+        uint4 h = pcg4d(uint4(pixel, r.frame, 0x656e6473u + opaque));
+        float4 u = float4(unit_float(h.x), unit_float(h.y), unit_float(h.z), unit_float(h.w));
+        tabled = pcg_float(h.x ^ h.w) >= neural_least_share(r.cache, r.scene, g.position, g.normal, u);
+    }
+    if (!tabled && alive && cache && (!first || (!photon && !update && r.cache.neural != nullptr && path_trial(r, EXP_FIRST_ENDS))) && !LAYER && (!UNIFORM_REORDER || input.y != PAYLOAD_MISSED))
     {
         CacheCell cell = cache_cell(r.cache, r.scene, g.position, cache_normal(g), u_cell, true);
         // A cell holds its voxel's mean light, which a ray no longer than a few of its edges can
@@ -1809,6 +1817,8 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         bool teaches = apart ? full_launch(r) && neural_hidden_block(pixel, r.frame)
             : (sparse_paths(r) && full_launch(r)) || (from_view(r) && neural_learns_bounces(r.cache) && r.cache.neural.hides != 0 && neural_hidden_pixel(pixel, r.frame));
         bool sees_all = !companion_launch(r) && !replays_paths(r) && (!apart || full_launch(r));
+        // Nor does one that split by wavelength, whose light is its own wavelengths'.
+        sees_all = sees_all && (!path_disperses(r) || (load_coherent(path_spectral(r, slot) + 5).w & SPECTRAL_ON) == 0);
         bool glosses = first && FIRST == 1 && !LAYER && from_view(r) && (s.lobe & (LOBE_DIFFUSE | LOBE_GLOSSY | LOBE_REFLECTION)) == (LOBE_GLOSSY | LOBE_REFLECTION) && !walking && !path_reference(r) && neural_glosses(r.cache, g.bsdf.specular_roughness);
         if (glosses)
         {
@@ -1825,6 +1835,26 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         // The first ordinary surface a view sees through glass or in a mirror or metal, whose
         // bounce the network answers for by a share of its own.
         bool learns = goes || asks;
+        // One in 4 of the paths that go on teach the table their second vertex, not their first.
+        bool second = path_trial(r, EXP_TABLE_ENDS) && !apart && (pcg3d(uint3(pixel, r.frame)).z & 3) == 0;
+        if (second && first && goes && !asks)
+            learns = false;
+        if (!first && was_diffuse && !LAYER && from_view(r) && path_trial(r, EXP_TABLE_ENDS))
+        {
+            asks = tabled && ((s.lobe & LOBE_DIFFUSE) != 0 || cache_takes(b));
+            goes = !asks;
+            if (asks)
+            {
+                float4 gathered = asfloat(load_coherent(at + 3));
+                gathered.xyz += throughput * neural_incoming(r.cache, r.scene, g.position, lit_normal, draws);
+                store_coherent(at + 3, asuint(gathered));
+            }
+            if (opaque == 2 && second && (s.lobe & LOBE_DIFFUSE) != 0 && !walking && sees_all && !neural_bounce_waits(r.cache, pixel)
+                && neural_bounce_start(r.cache, r.scene, pixel, r.frame, g.position, lit_normal, s.wi, throughput, guided, asks, true, false))
+                goes = true;
+            learns = false;
+            asks = false;
+        }
         learns = learns && !LAYER && from_view(r) && (s.lobe & LOBE_DIFFUSE) != 0 && !walking && neural_learns_diffuse(r.cache) && !path_reference(r);
         if (learns && !first)
         {
