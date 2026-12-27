@@ -117,15 +117,17 @@ impl Default for CausticSettings {
     }
 }
 
-/// Experiment: percent of the photons a cell aims for and of its frames of history.
+/// Experiment: percent of the photons a cell aims for, of its frames of history and of the most
+/// photons a frame starts.
 #[doc(hidden)]
-pub static TRIAL: [AtomicU32; 2] = [const { AtomicU32::new(100) }; 2];
+pub static TRIAL: [AtomicU32; 3] = [const { AtomicU32::new(100) }; 3];
 
 fn trial(settings: &CausticSettings) -> CausticSettings {
     let percent = |i: usize| TRIAL[i].load(Ordering::Relaxed) as f32 / 100.0;
     CausticSettings {
         cell_photons: settings.cell_photons * percent(0),
         max_temporal_samples: settings.max_temporal_samples * percent(1),
+        photons: (settings.photons as f32 * percent(2)) as u32,
         ..*settings
     }
 }
@@ -639,7 +641,7 @@ impl Caustics {
 
     /// The most photons a frame starts, 0 with caustics off.
     pub(crate) fn photons(&self) -> u32 {
-        self.settings.photons
+        trial(&self.settings).photons
     }
 
     /// The grid as slot `slot`'s frame reads it, after its scene pass; null where that pass
