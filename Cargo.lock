@@ -3391,6 +3391,7 @@ dependencies = [
  "half",
  "image",
  "log",
+ "nv-flip",
  "openusd",
  "openusd-schemas",
  "orr",
