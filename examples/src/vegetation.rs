@@ -1961,10 +1961,6 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
     let (mut counted, mut counters) = (None, None);
     let mut reconstruction = None;
     let mut render_extent = [0; 2];
-    let still: Option<f64> = std::env::var("ORR_STILL")
-        .ok()
-        .map(|v| v.parse().expect("seconds"));
-    let reference = std::env::var("ORR_REFERENCE").is_ok();
     for (si, &script) in settings.scripts.iter().enumerate() {
         collected.push((script, Vec::new()));
         let final_script = si + 1 == settings.scripts.len();
@@ -2018,8 +2014,6 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
             };
             let previous = if i == 0 { t } else { previous_t };
             previous_t = t;
-            // `ORR_STILL` holds the scene and the camera at a time of the script.
-            let (t, previous) = still.map_or((t, previous), |s| (s, s));
             let (eye, target) = script.camera(&scene.heights, t as f32);
             #[cfg(feature = "nsight-perf")]
             let counting = counting && {
@@ -2123,16 +2117,7 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
                     stage_passes: settings.stage_passes,
                     sparse_paths: settings.sparse_paths,
                     traced_primary: !settings.raster,
-                    ..if reference {
-                        ViewLighting {
-                            max_bounces: 64,
-                            dielectric_depth: 64,
-                            reference: Some(orr::lighting::ReferenceSettings::default()),
-                            ..ViewLighting::default()
-                        }
-                    } else {
-                        ViewLighting::default()
-                    }
+                    ..ViewLighting::default()
                 };
                 f.prepare_view(&lit, &lighting, &output)
                     .expect("prepare view");

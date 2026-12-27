@@ -9,7 +9,6 @@
 use std::collections::{BTreeMap, HashSet};
 use std::io::Write as _;
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
 use std::sync::{Mutex, OnceLock};
 
 use orr_lighting::{ReferenceSettings, ViewLighting, neural_cache};
@@ -132,7 +131,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
         l.light_reuse = None;
         l.pixel_fraction = 1.0;
     }
-    neural_cache::MODE.store(0, Ordering::Relaxed);
+    let mut neural: BTreeMap<String, String> = [("mode".into(), "0".into())].into();
     for (key, value) in &v.keys {
         let int = || -> u32 { value.parse().unwrap_or_else(|_| panic!("{key}={value}")) };
         let real = || -> f32 { value.parse().unwrap_or_else(|_| panic!("{key}={value}")) };
@@ -146,11 +145,13 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "bdi" => l.bounce_di_candidates = int(),
             "exp" => l.experiment = int(),
             "stages" => l.stage_passes = int() != 0,
-            "nrc" => neural_cache::MODE.store(int(), Ordering::Relaxed),
+            "nrc" => drop(neural.insert("mode".into(), value.clone())),
+            k if k.starts_with("nrc_") => drop(neural.insert(k[4..].into(), value.clone())),
             "frames" | "warm" | "rr" => {}
             _ => panic!("unknown key {key}"),
         }
     }
+    neural_cache::ask(neural);
     l
 }
 

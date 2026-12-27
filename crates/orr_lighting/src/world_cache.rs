@@ -6,7 +6,7 @@ use orr_gpu::{
 };
 use orr_scene::SceneRoot;
 
-use crate::neural_cache::{NeuralCache, TrainPipelines};
+use crate::neural_cache::{self, NeuralCache, TrainPipelines};
 use crate::scene::{FRAME_SLOTS, Ring, WorldCacheSettings, device_local};
 use crate::shaders::types::{WorldCacheGpu, WorldCacheStatsGpu};
 use crate::shaders::world_cache::{COUNTERS, resolve};
@@ -61,6 +61,9 @@ pub(crate) struct WorldCache {
     resolve_roots: Ring<resolve::Root>,
     clear: bool,
     neural: Option<NeuralCache>,
+    device: Device,
+    asks: u64,
+    old: Vec<NeuralCache>,
 }
 
 /// The cache's light premultiplied by albedo, where a view's sparse paths asked for it.
@@ -147,6 +150,9 @@ impl WorldCache {
             resolve_roots: Ring::new(device, "world cache resolve roots")?,
             clear: true,
             neural: NeuralCache::from_env(device)?,
+            device: device.clone(),
+            asks: neural_cache::asks(),
+            old: Vec::new(),
         })
     }
 
@@ -178,10 +184,17 @@ impl WorldCache {
         let s = &self.settings;
         let capacity = 1u64 << s.capacity_log2;
         let clear = std::mem::take(&mut self.clear);
+        let mut neural_clear = clear;
+        if self.asks != neural_cache::asks() {
+            self.asks = neural_cache::asks();
+            self.old.extend(self.neural.take());
+            self.neural = NeuralCache::from_env(&self.device).expect("neural cache");
+            neural_clear = true;
+        }
         let neural = self
             .neural
             .as_mut()
-            .map_or(GpuPtr::NULL, |n| n.write(slot, frame, clear));
+            .map_or(GpuPtr::NULL, |n| n.write(slot, frame, neural_clear));
         let cache = self.roots.write(
             slot,
             WorldCacheGpu {
@@ -233,7 +246,7 @@ impl WorldCache {
         list.dispatch(&pipelines.finish, root, [1, 1, 1]);
         if let Some(n) = &self.neural {
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-            n.record(list, &pipelines.train, slot, clear);
+            n.record(list, &pipelines.train, slot, neural_clear);
         }
     }
 
