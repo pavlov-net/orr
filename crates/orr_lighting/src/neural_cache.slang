@@ -961,6 +961,12 @@ public float neural_least_share(WorldCacheGpu* cache, NeuralPlace place)
     return saturate(1.0 - held / c.trust);
 }
 
+// Whether the table answers even for the bounces that are traced, where it holds light at `place`.
+public bool neural_answers_all(WorldCacheGpu* cache, NeuralPlace place)
+{
+    return (cache.neural.mode & NEURAL_ANSWERS_ALL) != 0 && neural_least_share(cache, place) == 0.0;
+}
+
 // `pixel`'s word in `NeuralCacheGpu.bounces`; false for none.
 bool neural_bounce_word(uint2 pixel, out uint at)
 {

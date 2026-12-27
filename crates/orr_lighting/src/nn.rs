@@ -523,6 +523,8 @@ pub struct Learner {
     means: Allocation<f32>,
     /// The means in the training layout, with cooperative vectors.
     mean_weights: Option<Allocation<f16>>,
+    /// And their matrices row by row, on the way to `NetGpu::plain`.
+    unpacked: Option<(Allocation<u8>, ComputePipeline)>,
     masters: Allocation<f32>,
     moments: Allocation<f32>,
     /// Without `rows`.
@@ -530,6 +532,13 @@ pub struct Learner {
     rows: Option<Rows>,
     update: ComputePipeline,
     steps: u32,
+}
+
+/// Where layer `l` of a network of `sizes` starts among a [`Learner`]'s rows, in bytes; past the last
+/// one, the size of them all.
+fn unpacked_at(sizes: &[usize], l: usize) -> u64 {
+    let layer = |s: &[usize]| (2 * s[0] * s[1]).next_multiple_of(64) as u64;
+    sizes.windows(2).take(l).map(layer).sum()
 }
 
 /// Where a [`Learner`] keeps its weights.
@@ -627,6 +636,13 @@ impl Learner {
         let mean_weights = coop
             .then(|| place(device, list, &values, "mean weights"))
             .transpose()?;
+        let unpacked = coop
+            .then(|| -> Result<_, Error> {
+                let bytes = unpacked_at(&network.sizes, network.sizes.len() - 1);
+                let rows = device.gpu_malloc::<u8>(MemoryKind::DeviceLocal, bytes, "mean rows")?;
+                Ok((rows, pipeline("unpack")?))
+            })
+            .transpose()?;
         let masters: Vec<f32> = values.iter().map(|v| v.to_f32()).collect();
         let (mut slopes, mut rows) = (None, None);
         if by_rows {
@@ -666,6 +682,7 @@ impl Learner {
             weights,
             means: place(device, list, &masters, "mean weights")?,
             mean_weights,
+            unpacked,
             moments: place(device, list, &vec![0.0; 2 * masters.len()], "moments")?,
             masters: place(device, list, &masters, "master weights")?,
             _slopes: slopes,
@@ -854,6 +871,18 @@ impl Learner {
                     w.offset(of(&self.layout.biases)),
                     u64::from(r) * 2,
                 );
+                if let Some((rows, _)) = &self.unpacked {
+                    list.convert_matrix(
+                        &MatrixConversion {
+                            rows: r,
+                            columns: k,
+                            src_format: halves(MatrixLayout::TrainingOptimal),
+                            dst_format: halves(MatrixLayout::RowMajor),
+                        },
+                        w.offset(of(&self.layout.matrices)).address(),
+                        rows.gpu().offset(unpacked_at(&self.sizes, l)).address(),
+                    );
+                }
             } else if let Some(rows) = &self.rows {
                 let root = nn_learn_step::Root {
                     means: (self.means.gpu()).offset(of(&self.layout.matrices) / 2),
@@ -871,6 +900,24 @@ impl Learner {
                 );
             }
             block += u64::from(r / 4 * (k + 1));
+        }
+        if let (Some(w), Some((rows, unpack))) = (&self.mean_weights, &self.unpacked) {
+            list.barrier(Stages::TRANSFER, Stages::COMPUTE, Hazards::empty());
+            let mut block = 0;
+            for (l, s) in self.sizes.windows(2).enumerate() {
+                let (k, r) = (s[0] as u32, s[1] as u32);
+                let bias = u64::from(self.layout.biases[l / 4][l % 4]);
+                let root = nn_learn_step::Root {
+                    plain: plain.offset(block),
+                    matrix: rows.gpu().offset(unpacked_at(&self.sizes, l)).cast(),
+                    bias: w.gpu().cast::<u8>().offset(bias).cast(),
+                    width: k,
+                    height: r,
+                    ..root
+                };
+                list.dispatch_inline(unpack, &root, [(k + 1).div_ceil(8), r.div_ceil(8), 1]);
+                block += u64::from(r / 4 * (k + 1));
+            }
         }
         list.barrier(
             Stages::COMPUTE | Stages::TRANSFER,

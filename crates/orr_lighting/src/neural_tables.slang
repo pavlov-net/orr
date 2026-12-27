@@ -30,6 +30,8 @@ public static const uint NEURAL_FILL = 1 << 11;
 // Under sparse paths, the paths that go on past what a cell answers teach the table, as few view paths
 // that end in the world cache do otherwise.
 public static const uint NEURAL_FULL_TEACHES = 1 << 12;
+// Where the table holds light, the bounces that are traced only teach it, and it answers for every one.
+public static const uint NEURAL_ANSWERS_ALL = 1 << 22;
 // It learns the light that views' first vertices take from their rough reflections' rays, and answers
 // for the paths that `NeuralCacheGpu.gloss_share` ends there.
 [Host] public static const uint NEURAL_GLOSS = 1 << 10;
