@@ -3,7 +3,9 @@
 //! turn, separated by `|`: a name, then after a colon `key=value` pairs separated by commas. The
 //! setting named `ref` is the reference the others are compared with, and must come first. Each
 //! runs `ORR_REC_WARM` frames (64), 16 with exact pass times and `ORR_REC_FRAMES` (32) whose
-//! images count. The program exits after the last one. `results.jsonl` in the directory gets a
+//! images count. With `yaw` (hundredths of a degree a frame) or `slide` (millimeters a frame, to the
+//! right) the camera swings to and fro, and the images that count are those taken as it passes the
+//! view's own place, one every 16 frames. The program exits after the last one. `results.jsonl` in the directory gets a
 //! line per setting.
 
 use std::collections::{BTreeMap, HashSet};
@@ -13,6 +15,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use orr_lighting::{CAUSTIC_TRIAL, ReferenceSettings, ViewLighting, neural_cache};
+use orr_math::{Quat, Vec3};
 use orr_output::{Reconstruction, Screenshot, ScreenshotRequest, ViewOutput};
 use orr_scene::{FrameStats, ViewHistoryId};
 
@@ -20,6 +23,8 @@ use crate::LitView;
 
 /// Frames with exact pass times.
 const TIMED: u32 = 16;
+/// Frames between a moving camera's passes of the view's own place.
+const SWING: u32 = 16;
 /// Frames before a reference's first counts: nothing it shows is kept from frame to frame but
 /// where its photons start.
 const REFERENCE_WARM: u32 = 8;
@@ -175,7 +180,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "stages" => l.stage_passes = int() != 0,
             "nrc" => drop(neural.insert("mode".into(), value.clone())),
             k if k.starts_with("nrc_") => drop(neural.insert(k[4..].into(), value.clone())),
-            "frames" | "warm" | "rr" => {}
+            "frames" | "warm" | "rr" | "yaw" | "slide" => {}
             _ => panic!("unknown key {key}"),
         }
     }
@@ -225,7 +230,29 @@ impl Recorder {
 
     fn shoots(&self) -> bool {
         let first = self.warm() + self.timed();
-        (first..first + self.frames()).contains(&self.lit)
+        (first..first + self.span()).contains(&self.lit)
+            && (!self.moves() || (self.lit - first).is_multiple_of(SWING))
+    }
+
+    fn moves(&self) -> bool {
+        self.number("yaw", 0) > 0 || self.number("slide", 0) > 0
+    }
+
+    /// Frames from the first whose image counts to past the last.
+    fn span(&self) -> u32 {
+        if self.moves() {
+            self.frames() * SWING
+        } else {
+            self.frames()
+        }
+    }
+
+    /// Frames' worth of motion the camera is away from the view's own place.
+    fn swing(&self) -> f32 {
+        let first = (self.warm() + self.timed()) as i32;
+        let turn = SWING as i32;
+        let at = (self.lit as i32 - first + turn / 2).rem_euclid(2 * turn) - turn / 2;
+        (if at <= turn / 2 { at } else { turn - at }) as f32
     }
 
     fn times(&self) -> bool {
@@ -275,7 +302,7 @@ impl Recorder {
 
     /// Closes the variant once its images and times are in.
     fn close(&mut self) {
-        let done = self.warm() + self.timed() + self.frames();
+        let done = self.warm() + self.timed() + self.span();
         if self.lit < done || !self.images.is_empty() || !self.timed.is_empty() {
             return;
         }
@@ -575,6 +602,13 @@ pub(crate) fn settings<'a>(
         lit = lighting(r.variant(), own);
         view.lens.shutter = 0.0;
         view.camera_cut = r.lit == 0;
+        if r.moves() {
+            let swing = r.swing();
+            let slide = view.rotation * Vec3::X * (1e-3 * r.number("slide", 0) as f32 * swing);
+            view.position += slide.as_dvec3();
+            let yaw = (0.01 * r.number("yaw", 0) as f32 * swing).to_radians();
+            view.rotation *= Quat::from_rotation_y(yaw);
+        }
         view.screenshot = r
             .shoots()
             .then_some(ScreenshotRequest::SceneReferred { rec709: true });
