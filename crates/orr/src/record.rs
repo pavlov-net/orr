@@ -240,6 +240,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
     let mut changed = 8;
     let mut snap = [0, 125];
     let mut hint = [0, 4, 0];
+    let mut gate = 0;
     let mut repeat = 0;
     let mut regain = [0, 16, 4, 200, 1, 0, 0, 0, 0, 0];
     let mut pre_exposure = 1;
@@ -307,6 +308,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "changed" => changed = int(),
             "hint" => hint[0] = int(),
             "hint_samples" => hint[1] = int(),
+            "hint_gate" => gate = int(),
             "hint_grow" => hint[2] = int(),
             "snap" => snap[0] = int(),
             "snap_noise" => snap[1] = int(),
@@ -343,6 +345,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
         .iter()
         .zip(snap)
         .chain(HINT_TRIAL.iter().zip(hint))
+        .chain([(&orr_scene::BRIGHTNESS_GATE, gate)])
     {
         trial.store(value, Ordering::Relaxed);
     }

@@ -75,8 +75,8 @@ pub(crate) struct WorldCache {
     roots: Ring<WorldCacheGpu>,
     /// What `roots` holds.
     written: [Option<WorldCacheGpu>; FRAME_SLOTS],
-    /// The lights' changes seen (`BRIGHTNESS_CHANGES`), and the frame of the last.
-    lights_changed: (u32, Option<u64>),
+    /// The frame of the lights' last change (`brightness_changed`).
+    lights_changed: Option<u64>,
     resolve_roots: Ring<resolve::Root>,
     clear: bool,
     neural: Option<NeuralCache>,
@@ -168,7 +168,7 @@ impl WorldCache {
             )?,
             roots: Ring::new(device, "world cache roots")?,
             written: [None; FRAME_SLOTS],
-            lights_changed: (orr_scene::BRIGHTNESS_CHANGES.load(Ordering::Relaxed), None),
+            lights_changed: None,
             resolve_roots: Ring::new(device, "world cache resolve roots")?,
             clear: true,
             neural: None,
@@ -206,12 +206,15 @@ impl WorldCache {
         let s = &self.settings;
         let capacity = 1u64 << s.capacity_log2;
         let clear = std::mem::take(&mut self.clear);
-        let changes = orr_scene::BRIGHTNESS_CHANGES.load(Ordering::Relaxed);
-        if changes != self.lights_changed.0 {
-            self.lights_changed = (changes, Some(frame));
+        if clear {
+            self.lights_changed = None;
+        }
+        if orr_scene::brightness_changed(focus, clear) {
+            log::info!("lights changed at frame {frame}");
+            self.lights_changed = Some(frame);
         }
         let [hint, hint_samples, grow] = [0, 1, 2].map(|k| HINT_TRIAL[k].load(Ordering::Relaxed));
-        let since = match self.lights_changed.1 {
+        let since = match self.lights_changed {
             Some(at) if hint != 0 => (frame - at) as f32,
             _ => f32::INFINITY,
         };

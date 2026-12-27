@@ -4558,7 +4558,7 @@ impl<'f> SceneWriter<'f> {
         cpu.ptlas.set_light(id.0, proxied);
         cpu.lights.set(id.0, Some(light));
         out[0] = light_gpu(light, cpu.origin_cell, self.cell_log2);
-        crate::lights::note_brightness(id.0, out[0].color);
+        crate::lights::note_brightness(id.0, &out[0]);
         cpu.records
             .push(Record::values(self.next_seq(), table.entry(id.0), src, 1));
         Ok(())
