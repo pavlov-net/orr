@@ -174,7 +174,9 @@ pub struct ViewLighting {
     /// 2 x 2, or of 4 x 4 under an eighth: 0 not at all, 1 at fixed weights, 2 with a network that
     /// learns meanwhile; plus 4 to denoise every pixel, 8 to use nothing of the last frame, 16
     /// to run the paths side by side in the view's launch, before the pixels without one, and 32
-    /// for a network that goes by the last frame's light, not by the samples'. With neither 1 nor
+    /// for a network that goes by the last frame's light, not by the samples'. With 4, 64 mixes
+    /// pixels farther apart in three more passes, and the fill also denoises views whose pixels all
+    /// run paths. With neither 1 nor
     /// 2 the other pixels stay dark and the paths that run stand for them.
     pub pixel_fill: u32,
     /// Experiment: bits of `EXP_*` in `path.slang`, for the shaders' trial branches.
@@ -587,6 +589,13 @@ fn photon_offset(index: u32, seed: u32) -> [f32; 3] {
         h = mix(h);
         (h >> 8) as f32 / (1u32 << 24) as f32
     })
+}
+
+impl ViewLighting {
+    /// Whether [`Self::pixel_fill`] changes the view's pixels after its paths ran.
+    pub fn fills_pixels(&self) -> bool {
+        self.pixel_fill & 3 != 0 && (self.pixel_fraction < 1.0 || self.pixel_fill & 4 != 0)
+    }
 }
 
 /// The `EXP_*` bit that says which pixels run their path where the others are filled.
@@ -2689,10 +2698,10 @@ impl LightingKernels {
             sparse_paths(scene, pass.scene_features, lighting) && scene.premultiplied_cache();
         let pixel_fraction = lighting.pixel_fraction.clamp(MIN_PIXEL_FRACTION, 1.0);
         // The full paths of sparse paths feed the world cache as update paths do, but where only
-        // some run or a layer before the first surface may split them by wavelength.
+        // some run, which one path a block never leaves out, or a layer before the first surface may split them by wavelength.
         let updates = !reference
             && !(sparse_paths
-                && pixel_fraction >= 1.0
+                && (pixel_fraction >= 1.0 || fill_bits(lighting) != 0)
                 && !disperses(pass.scene_features, lighting));
         let first = updates && scene.first_view(pass.frame);
         let block = match UPDATE_BLOCK_TRIAL.load(Ordering::Relaxed) {
@@ -3682,7 +3691,7 @@ impl LightingKernels {
         pass: &ViewPass,
         lighting: &ViewLighting,
     ) -> Result<(), Error> {
-        if fill_bits(lighting) == 0 {
+        if !lighting.fills_pixels() {
             view.fill = None;
             return Ok(());
         }

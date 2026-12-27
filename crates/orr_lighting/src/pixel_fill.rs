@@ -10,12 +10,16 @@ use crate::Error;
 use crate::nn::{Learner, Network};
 use crate::scene::device_local;
 use crate::shaders::pixel_fill::{
-    FILL_DENOISE, FILL_GUIDED, FILL_H, FILL_I, FILL_L, FILL_NETWORK, FILL_O, FILL_SPATIAL, fill,
+    FILL_DENOISE, FILL_GUIDED, FILL_H, FILL_I, FILL_L, FILL_LEVELS, FILL_NETWORK, FILL_O,
+    FILL_SPATIAL, FILL_WIDE, fill,
 };
-use crate::shaders::types::{FillRoot, FillSample};
+use crate::shaders::types::{FillRoot, FillSample, WidePixel};
 
 /// The samples a step of the fill's network learns from, at most.
 const SAMPLES: u32 = 32_768;
+
+/// The bit of a fill's mode that turns `widen` on, with 2 and 4.
+const WIDE: u32 = 64;
 
 /// What a view's fill keeps between frames.
 pub(crate) struct PixelFill {
@@ -28,12 +32,24 @@ pub(crate) struct PixelFill {
     /// `pixels` holds the last frame's.
     kept: bool,
     learner: Learner,
+    wide: Option<Wide>,
     gather: ComputePipeline,
     learn: ComputePipeline,
     fill: ComputePipeline,
     count: u32,
     stride: u32,
     steps: u32,
+}
+
+/// The passes that mix pixels farther apart.
+struct Wide {
+    /// Turned to and fro within a frame.
+    pixels: [Allocation<WidePixel>; 2],
+    /// What the last frame showed and this one, which take turns.
+    shown: [Allocation<u32>; 2],
+    learner: Learner,
+    learn: ComputePipeline,
+    widen: ComputePipeline,
 }
 
 /// The view's images a fill reads and writes, and the frame it is for.
@@ -76,10 +92,30 @@ impl PixelFill {
         sizes.extend(vec![FILL_H as usize; FILL_L as usize]);
         sizes.push(FILL_O as usize);
         // Starts as the fill of fixed weights: its last layer gives 0.
-        let mut network = Network::new(&sizes, 11);
-        let last = (FILL_H + 1) as usize * FILL_O as usize;
-        let start = network.weights.len() - last;
-        network.weights[start..].iter_mut().for_each(|w| *w *= 0.01);
+        let mut learner = |seed| {
+            let mut network = Network::new(&sizes, seed);
+            let last = (FILL_H + 1) as usize * FILL_O as usize;
+            let start = network.weights.len() - last;
+            network.weights[start..].iter_mut().for_each(|w| *w *= 0.01);
+            Learner::new(device, list, &network, count.div_ceil(stride))
+        };
+        let wide = if mode & WIDE != 0 {
+            Some(Wide {
+                pixels: [
+                    device_local(device, pixels, "wide pixels")?,
+                    device_local(device, pixels, "wide pixels")?,
+                ],
+                shown: [
+                    device_local(device, pixels, "shown pixels")?,
+                    device_local(device, pixels, "shown pixels")?,
+                ],
+                learner: learner(12)?,
+                learn: pipeline("learn_wide")?,
+                widen: pipeline("widen")?,
+            })
+        } else {
+            None
+        };
         Ok(Self {
             side,
             mode,
@@ -90,7 +126,8 @@ impl PixelFill {
             ],
             current: 0,
             kept: false,
-            learner: Learner::new(device, list, &network, count.div_ceil(stride))?,
+            learner: learner(11)?,
+            wide,
             gather: pipeline("gather")?,
             learn: pipeline("learn")?,
             fill: pipeline("fill")?,
@@ -129,6 +166,22 @@ impl PixelFill {
             after: self.pixels[self.current].gpu(),
             net: self.learner.network().gpu(),
             learner: self.learner.gpu(),
+            shown_before: match &self.wide {
+                Some(w) if self.kept && !frame.reset => w.shown[1 - self.current].gpu(),
+                _ => GpuPtr::NULL,
+            },
+            shown: match &self.wide {
+                Some(w) => w.shown[self.current].gpu(),
+                None => GpuPtr::NULL,
+            },
+            wide: self
+                .wide
+                .as_ref()
+                .map_or(GpuPtr::NULL, |w| w.pixels[0].gpu()),
+            wider: self
+                .wide
+                .as_ref()
+                .map_or(GpuPtr::NULL, |w| w.pixels[1].gpu()),
             radiance: frame.radiance,
             radiance_store: frame.radiance_store,
             diffuse_albedo: frame.diffuse_albedo,
@@ -142,8 +195,13 @@ impl PixelFill {
             mode: if network { FILL_NETWORK } else { 0 }
                 | if mode & 4 != 0 { FILL_DENOISE } else { 0 }
                 | if mode & 8 != 0 { FILL_SPATIAL } else { 0 }
-                | if mode & 32 != 0 { FILL_GUIDED } else { 0 },
+                | if mode & 32 != 0 { FILL_GUIDED } else { 0 }
+                | if mode & WIDE != 0 { FILL_WIDE } else { 0 },
             stride: self.stride,
+            level: 0,
+            reserved0: 0,
+            reserved1: 0,
+            reserved2: 0,
         };
         let wait = |list: &mut CommandList<'_>| {
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
@@ -173,6 +231,27 @@ impl PixelFill {
         }
         next(list, "fill pixels");
         list.dispatch_inline(&self.fill, &root, [w.div_ceil(8), h.div_ceil(4), 1]);
+        if let Some(wide) = &mut self.wide {
+            let rate = if self.steps < 200 { 3e-3 } else { 1e-3 };
+            for level in 0..FILL_LEVELS {
+                wait(list);
+                let from = (level % 2) as usize;
+                let root = FillRoot {
+                    net: wide.learner.network().gpu(),
+                    learner: wide.learner.gpu(),
+                    wide: wide.pixels[from].gpu(),
+                    wider: wide.pixels[1 - from].gpu(),
+                    level,
+                    ..root
+                };
+                next(list, "fill learn wide");
+                let samples = self.count.div_ceil(self.stride);
+                list.dispatch_inline(&wide.learn, &root, [samples.div_ceil(32), 1, 1]);
+                wide.learner.step(list, rate, 0.98, true);
+                next(list, "fill widen");
+                list.dispatch_inline(&wide.widen, &root, [w.div_ceil(8), h.div_ceil(4), 1]);
+            }
+        }
         list.end_pass();
         wait(list);
         self.current = 1 - self.current;
