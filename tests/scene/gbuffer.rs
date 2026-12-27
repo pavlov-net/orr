@@ -896,9 +896,8 @@ fn rig() -> MeshInput {
     m.parts = Some(MeshParts {
         values: part,
         count: RIG_PARTS as u16,
-        by_section: false,
         pivots: Some(pivot),
-        copies: None,
+        ..Default::default()
     });
     m
 }
@@ -976,13 +975,13 @@ fn tiled_copy() -> MeshInput {
     m.parts = Some(MeshParts {
         values: part,
         count: 2,
-        by_section: false,
         pivots: Some(pivot),
         copies: Some(MeshCopies {
             of,
             sources: vec![0],
             placements: vec![DAffine3::from_translation(DVec3::new(0.0, 0.02, 0.0))],
         }),
+        ..Default::default()
     });
     m
 }

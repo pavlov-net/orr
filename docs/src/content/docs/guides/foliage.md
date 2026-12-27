@@ -81,7 +81,8 @@ among the scene's ray traced instances, for the few frames that room takes to gr
 
 A tree sways when its leaves and branches are rigid parts on a skeleton. Rig the tree with glTF
 joints and set `parts_from_skin`: each piece of the mesh that follows one joint rigidly becomes a
-part. The cook works out how far each joint leans and sways from the skeleton's shape: how deep
+part. A mesh you build names its joints in [`MeshParts::joints`](/rust/orr_cook/meshparts/)
+instead. The cook works out how far each joint leans and sways from the skeleton's shape: how deep
 each joint sits and whether it ends a chain. Where a skeleton's longest chain has 3 to 11 joints,
 orr turns every joint further, up to 4 times, so that short plants bend about as far as tall ones,
 and the cook plans the levels for those turns.

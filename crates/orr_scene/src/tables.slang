@@ -31,7 +31,9 @@ public static const uint INSTANCE_NO_SHADOW = 32; ///< hidden from shadow rays
 public static const uint INSTANCE_NO_CAMERA = 64; ///< hidden from camera rays
 /// `InstanceGpu.page_flags`: the page's aggregate stands in for the copy far off
 /// (`GroupGpu.aggregate_start`).
-public static const uint PAGE_COPY_AGGREGATED = 1;
+[Host] public static const uint PAGE_COPY_AGGREGATED = 1;
+/// `InstanceGpu.page_flags`: its flags were set since it was placed, so a page's records leave them
+[Host] public static const uint PAGE_COPY_FLAGGED = 2;
 
 /// The kinds of ray the opaque clusters of a copy or producer entry with instance flags `flags`
 /// meet, as their instance mask's bits (MASK_OPAQUE_KINDS).
