@@ -259,7 +259,12 @@ LIGHTING_MODULES = {
         "--skip=local_lights_over_glass_light_the_floor_by_its_apparent_depth",
     ],
     "dielectric": [],
-    "linked": [],
+    "linked": [
+        # Each of these alone makes path pipelines that take all of a runner's memory.
+        "--skip=it_picks",
+        "--skip=they_pick",
+        "--skip=picks_by",
+    ],
     "media": [],
     "path": ["--skip=lighting::path::real_time_paths"],
     "subsurface": [
