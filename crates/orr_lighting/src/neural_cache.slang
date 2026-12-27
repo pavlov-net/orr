@@ -611,6 +611,13 @@ public bool neural_hidden_pixel(uint2 pixel, uint frame)
     return all(pixel % 4 == uint2(h >> 30, (h >> 28) & 3));
 }
 
+// As `neural_hidden_pixel`, of paths that each stand for a block of two pixels on a side: one in 4.
+public bool neural_hidden_block(uint2 pixel, uint frame)
+{
+    uint h = pcg3d(uint3(pixel / 4, frame)).x;
+    return all((pixel / 2) % 2 == uint2(h >> 31, (h >> 30) & 1));
+}
+
 // Leaves a view's first vertex for training, whose diffuse lobe's ray goes on toward `wi` at
 // `throughput`, `guided` times what it would be without `neural_guide`: whether it was taken.
 // `hidden`: its light is for training alone, where it `teaches`, or where the table answers late, the
@@ -679,8 +686,23 @@ bool neural_bounce_teach(WorldCacheGpu* cache, uint at, float3 gathered)
     return hidden;
 }
 
-// `pixel`'s path ended with `gathered` past its first vertex's own light.
-public void neural_bounce_end(WorldCacheGpu* cache, uint2 pixel, float3 gathered)
+// Whether the light `pixel`'s path gathers from the vertex it left on is for training alone.
+public bool neural_bounce_hidden(WorldCacheGpu* cache, uint2 pixel)
+{
+    if (table_takes(cache.neural, pixel) && (load_coherent(table_start(cache.neural, pixel) + 1).w & NEURAL_HIDDEN) != 0)
+        return true;
+    uint at;
+    if (!neural_bounce_word(pixel, at))
+        return false;
+    uint kept = 0;
+    uint guide = 0;
+    InterlockedOr(cache.neural.bounces[at], 0u, kept);
+    InterlockedOr(cache.neural.bounces[at + NEURAL_BOUNCE_GUIDES], 0u, guide);
+    return ((kept | guide) & NEURAL_HIDDEN) != 0;
+}
+
+// Whether `pixel`'s path left a vertex for training that waits for its light.
+public bool neural_bounce_waits(WorldCacheGpu* cache, uint2 pixel)
 {
     if ((cache.neural.mode & NEURAL_TABLE) != 0 && pixel.x < TABLE_COLUMNS && pixel.y < TABLE_ROWS)
         table_add(cache.neural, pixel, gathered);
