@@ -46,8 +46,13 @@
 // traced copy whose cut holds shapes traces one instance per element of its mesh, its shape's BLAS
 // placed by the element and, while posed, by its part's pose (`run_elements`); one inside its
 // animation range whose cut has animated part clusters traces each animated part's BLAS posed by
-// `pose[part]`, its own instance tracing the cut's body BLAS, and rewrites them (mandatory work)
-// every frame the pose or the copy changes. While a copy fades between two chain steps its slot's
+// `pose[part]`, its own instance tracing the cut's body BLAS. It rewrites them all when the copy
+// changes. When only its pose may have moved it rewrites those whose part has another pose than they
+// hold (`SceneRoot.part_poses`), and while the pose still moves only the ones the views met
+// (`part_seen`): the others stay behind (`RunStateGpu.behind`), as rays trace and shade them where
+// they were written, and catch up once met or once the pose rests. All of it is mandatory work,
+// charged for a pose alone where the run's last job wrote some instance (RUN_MOVED), since a pose
+// its writer holds still writes none. While a copy fades between two chain steps its slot's
 // instance traces the nearer and a far run the farther step's cached cut, then that step's
 // elements, all written non-opaque so hits test the fade; when the fade ends at the far step the
 // far run becomes the near one, its body instance null. A copy whose run the pool refuses traces
@@ -1454,14 +1459,15 @@ void settle(uint3 id: SV_DispatchThreadID)
         op.op &= OP_INTERIOR;
     else
         op.op |= OP_MANDATORY;
-    if ((op.op & (OP_WRITE | OP_PARTS | OP_FAR)) != 0)
+    uint charged = (op.op & OP_SEEN) != 0 && (near_held.flags & RUN_MOVED) == 0 ? op.op & ~OP_POSE : op.op;
+    if ((charged & (OP_WRITE | OP_PARTS | OP_FAR)) != 0)
         charge_write(op.partition, true);
     else if ((op.op & OP_UPDATE) != 0)
         InterlockedAdd(t.counters[COUNTER_MANDATORY], 1);
     // Writes take instances out of the partitions they leave.
     if ((op.op & OP_WRITE) != 0 && written && st.rt_partition != op.partition)
         charge_write(st.rt_partition, true);
-    if ((op.op & OP_PARTS) != 0)
+    if ((charged & OP_PARTS) != 0)
         charge_run(near_held, op.partition);
     if ((op.op & (OP_FAR | OP_SWAP)) != 0)
         charge_run(far_held, op.partition);
@@ -1861,6 +1867,15 @@ uint64_t shape_blas(MeshGpu* shape, uint level, uint hidden)
     return blas != nullptr ? blas[level] : 0;
 }
 
+// Whether near run `r` of a copy with slot state `st` and sections `hidden` hidden ends in an
+// instance per part group, from `first_group` of its mesh's, rather than one per part.
+bool run_grouped(SceneRoot* s, SlotStateGpu* st, MeshGpu* mesh, HeldRun r, uint hidden, out uint first_group)
+{
+    uint groups;
+    first_group = part_groups(mesh, held_part_level(s, st.runs), run_cut(r), hidden, groups);
+    return groups == r.count - run_body(r) - held_elements(mesh, r.flags);
+}
+
 // The part whose pose instance `i` of near run `r` of a copy with slot state `st` and sections
 // `hidden` hidden takes: its element's, its part group's first or its own; ELEMENT_BODY for one the
 // pose leaves alone, its body or an element of the mesh's.
@@ -1873,9 +1888,10 @@ uint run_part(SceneRoot* s, SlotStateGpu* st, MeshGpu* mesh, HeldRun r, uint hid
     if (i - body < elements)
         return mesh_element(s, mesh, i - body).part;
     uint j = i - body - elements;
-    uint groups;
-    uint first_group = part_groups(mesh, held_part_level(s, st.runs), run_cut(r), hidden, groups);
-    return mesh.first_animated + (groups == r.count - body - elements ? mesh.part_groups[first_group + j].part : j);
+    uint first_group;
+    if (run_grouped(s, st, mesh, r, hidden, first_group))
+        j = mesh.part_groups[first_group + j].part;
+    return mesh.first_animated + j;
 }
 
 // Has pool instance `pool`, which a job of `kind` writes, hold this frame's pose of part `part`; one
@@ -1934,13 +1950,12 @@ PtlasWrite run_write(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint copy, Hel
     else
     {
         uint j = i - body - elements;
-        uint groups;
-        uint first_group = part_groups(mesh, held_part_level(s, st.runs), cut, hidden, groups);
+        uint first_group;
         // A part group's parts take the pose of its first, as its part level poses them alike.
         PartGpu part = mesh.parts[j];
         uint posed_part = j;
         uint64_t blas;
-        if (groups == r.count - body - elements)
+        if (run_grouped(s, st, mesh, r, hidden, first_group))
         {
             PartGroupGpu group = mesh.part_groups[first_group + j];
             part.bounds_min = group.bounds_min;
@@ -2007,15 +2022,19 @@ void write_runs(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
     bool written = kind == JOB_WRITE;
     if (kind == JOB_REPOSE)
     {
-        InstanceGpu inst = traced_step_record(s, s.instances[slot], run_step(r));
-        MeshGpu* mesh = s.meshes + s.models[inst.model].mesh;
-        // The pose alone moves those of its parts it moved, of which the ones not seen last frame
-        // (`part_seen`) stay behind.
-        uint part = run_part(s, st, mesh, r, hidden_sections(inst), i);
-        bool moved = part != ELEMENT_BODY && pose_moved(s, inst, mesh, part, (r.start & RUN_START) + i);
-        written = moved && part_seen(st.pixels, r, s.models + s.instances[slot].model, i);
-        if (moved && !written)
+        InstanceGpu base = s.instances[slot];
+        InstanceGpu inst = traced_step_record(s, base, run_step(r));
+        GroupGpu* poses = s.groups + inst.pose_group;
+        // While the pose moves, the parts not seen last frame (`part_seen`) stay behind. Once it
+        // rests all catch up, so that the copy needs no more writes.
+        if (poses.previous != poses.current && !part_seen(st.pixels, r, s.models + base.model, i))
             rs.behind = 1;
+        else
+        {
+            MeshGpu* mesh = s.meshes + s.models[inst.model].mesh;
+            uint part = run_part(s, st, mesh, r, hidden_sections(inst), i);
+            written = part != ELEMENT_BODY && pose_moved(s, inst, mesh, part, (r.start & RUN_START) + i);
+        }
         if (written && !reserve(COUNTER_WRITES, t.write_capacity, 1, record))
         {
             InterlockedOr(rs.runs[which].flags, RUN_STALE);
@@ -2026,7 +2045,10 @@ void write_runs(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
         return;
     PtlasWrite w = run_write(s, t, st, job.copy, r, i, written ? kind : JOB_BOUNDS);
     if (written)
+    {
         store((uint64_t)t.writes, record, w);
+        InterlockedOr(rs.runs[which].flags, RUN_MOVED);
+    }
     if (w.blas == 0 || (w.mask & MASK_INTERIOR) == 0)
         return;
     InterlockedOr(rs.runs[which].flags, RUN_INTERIOR);

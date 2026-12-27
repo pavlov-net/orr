@@ -567,6 +567,31 @@ struct SwayingTree {
 }
 
 impl SwayingTree {
+    /// Sways `copies` in `wind`, pushed aside by `wake`.
+    fn sway(
+        &self,
+        c: &mut SceneCompute<'_, '_>,
+        copies: &[InstanceRange],
+        wind: Vec2,
+        wake: Option<&Wake>,
+    ) {
+        let copies: Vec<_> = copies
+            .iter()
+            .map(|&copies| Swaying {
+                copies,
+                parts: self.parts,
+            })
+            .collect();
+        c.sway(&Wind {
+            copies: &copies,
+            wind,
+            field: None,
+            bend: self.bend.gpu(),
+            wake,
+        })
+        .unwrap();
+    }
+
     /// The width, relative to where it ends, of the narrower of part level `level`'s band at chain
     /// step `step` of model `m` and the band after it: where the copy's amplitudes blend.
     fn narrowest(&self, m: &ModelGpu, step: usize, level: usize) -> f32 {
@@ -740,19 +765,7 @@ fn wake_frame(
         &t.placed,
         &shot,
         |_| {},
-        |c| {
-            c.sway(&Wind {
-                copies: &[t.others, copies].map(|copies| Swaying {
-                    copies,
-                    parts: t.parts,
-                }),
-                wind,
-                field: None,
-                bend: t.bend.gpu(),
-                wake,
-            })
-            .unwrap();
-        },
+        |c| t.sway(c, &[t.others, copies], wind, wake),
     );
     let root: SceneRoot = read_buffer(g.view.scene, 1)[0];
     let state = read_buffer(root.slot_state, u64::from(t.placed.count))[copies.first as usize];
@@ -784,20 +797,8 @@ fn a_part_that_keeps_its_pose_shades_where_the_rays_meet_it() {
         // Hits count on pixels of even coordinates, which show other parts at either jitter.
         shot.jitter = Vec2::splat((frame / 5 % 2) as f32);
         let mut f = begin_shot(&mut w, &t.placed, &shot, |_| {});
-        f.update_scenes(&mut |c| {
-            c.sway(&Wind {
-                copies: &[Swaying {
-                    copies,
-                    parts: t.parts,
-                }],
-                wind: Vec2::new(0.0, 8.0),
-                field: None,
-                bend: t.bend.gpu(),
-                wake: None,
-            })
+        f.update_scenes(&mut |c| t.sway(c, &[copies], Vec2::new(0.0, 8.0), None))
             .unwrap();
-        })
-        .unwrap();
         let desc = shot_view(&t.placed, &shot, t.placed.history);
         let view = f.traced_view(&desc, &[], None, false).unwrap();
         wait(f.end(&[]).unwrap());
@@ -863,19 +864,8 @@ fn parts_first_met_after_the_wind_stood_still_trace_where_it_left_them() {
     let mut w = World::with_pack(&renderer_desc(), pack);
     load_meshes(&mut w.scenes, w.mount, empty_frame);
     let t = place_tree(&mut w);
-    let copies = t.placed.ranges[0];
     let blow = |c: &mut SceneCompute<'_, '_>| {
-        c.sway(&Wind {
-            copies: &[Swaying {
-                copies,
-                parts: t.parts,
-            }],
-            wind: Vec2::new(0.0, 8.0),
-            field: None,
-            bend: t.bend.gpu(),
-            wake: None,
-        })
-        .unwrap();
+        t.sway(c, &t.placed.ranges[..1], Vec2::new(0.0, 8.0), None);
     };
     let eye = DVec3::new(0.0, 2.5, 4.0);
     let last = 12;
@@ -904,6 +894,19 @@ fn parts_first_met_after_the_wind_stood_still_trace_where_it_left_them() {
         apart as f64 <= 0.02 * drawn as f64,
         "rays and raster differ in {apart} pixels where the raster draws {drawn}"
     );
+    // Every part seen holds the standing pose now, so the tree costs the PTLAS nothing more.
+    for _ in 0..2 {
+        shown();
+    }
+    // An empty frame takes in the completed one's figures.
+    let f = w.scenes.begin_frame(&FrameDesc {
+        time: time(last),
+        scenes: &[],
+        low_latency: None,
+    });
+    wait(f.unwrap().end(&[]).unwrap());
+    let rt = w.scenes.stats().rt;
+    assert_eq!((rt.writes, rt.rebuilt, rt.deferred), (0, 0, 0));
     assert_clean();
 }
 
