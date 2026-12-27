@@ -3,7 +3,7 @@
 
 use orr_cook::FoliageSettings;
 use orr_pack::instance::InstancePageInfo;
-use orr_scene::testing::{MARK_STANDS, RT_STOOD_IN, renderer_desc};
+use orr_scene::testing::{MARK_STANDS, REST_LOOKS, RT_STOOD_IN, renderer_desc};
 use orr_scene::{EmissiveGpu, PixelSwitch, Swaying, Wake, Wind, WindBend};
 
 use super::*;
@@ -855,10 +855,11 @@ fn a_part_that_keeps_its_pose_shades_where_the_rays_meet_it() {
     assert_clean();
 }
 
-/// Parts no view meets keep an old pose while the wind moves them. Rays find them where the raster
-/// draws them once a view meets them, also when the wind has stood still since.
+/// Parts no view meets keep an old pose while the wind moves them, and take the one it leaves them
+/// once it stands still: rays meet them where the raster draws them in the first frame that shows
+/// them.
 #[test]
-fn parts_first_met_after_the_wind_stood_still_trace_where_it_left_them() {
+fn parts_no_view_met_trace_where_the_wind_left_them() {
     let _serial = serial();
     let pack = forest_pack();
     let mut w = World::with_pack(&renderer_desc(), pack);
@@ -869,8 +870,9 @@ fn parts_first_met_after_the_wind_stood_still_trace_where_it_left_them() {
     };
     let eye = DVec3::new(0.0, 2.5, 4.0);
     let last = 12;
-    // The tree's one side at the edge of the view. Its clock stands still from frame `last` on.
-    for frame in 1..=last + 2 {
+    // The tree's one side at the edge of the view. Its clock stands still from frame `last` on, for
+    // longer than a copy goes between two looks at whether it rests.
+    for frame in 1..=last + 2 + REST_LOOKS {
         let shot = Shot::at(eye, DVec3::new(2.3, 2.5, 0.7), frame.min(last));
         let mut f = begin_shot(&mut w, &t.placed, &shot, |_| {});
         f.update_scenes(&mut |c| blow(c)).unwrap();
@@ -880,10 +882,6 @@ fn parts_first_met_after_the_wind_stood_still_trace_where_it_left_them() {
     }
     let whole = Shot::at(eye, DVec3::new(0.0, 2.0, 0.0), last);
     let mut shown = || shoot_computed(&mut w, &t.placed, &whole, |_| {}, |c| blow(c));
-    // What a frame shows of the tree decides what the next one writes.
-    for _ in 0..2 {
-        shown();
-    }
     let g = shown();
     let r = rays(&g.view, &trace::MODULE, "pixels", 0);
     let met = r.traced.iter().filter(|t| t.instance != 0).count();
@@ -894,7 +892,7 @@ fn parts_first_met_after_the_wind_stood_still_trace_where_it_left_them() {
         apart as f64 <= 0.02 * drawn as f64,
         "rays and raster differ in {apart} pixels where the raster draws {drawn}"
     );
-    // Every part seen holds the standing pose now, so the tree costs the PTLAS nothing more.
+    // Every part holds the standing pose, so the tree costs the PTLAS nothing more.
     for _ in 0..2 {
         shown();
     }

@@ -48,17 +48,17 @@
 // animation range whose cut has animated part clusters traces each animated part's BLAS posed by
 // `pose[part]`, its own instance tracing the cut's body BLAS. It rewrites them all when the copy
 // changes. When only its pose may have moved it rewrites those whose part has another pose than they
-// hold (`SceneRoot.part_poses`), and while the pose still moves only the ones the views met
+// hold (`SceneRoot.part_poses`), and of the parts that still move only the ones the views met
 // (`part_seen`): the others stay behind (`RunStateGpu.behind`), as rays trace and shade them where
-// they were written, and catch up once met or once the pose rests. All of it is mandatory work,
-// charged for a pose alone where the run's last job wrote some instance (RUN_MOVED), since a pose
-// its writer holds still writes none. While a copy fades between two chain steps its slot's
-// instance traces the nearer and a far run the farther step's cached cut, then that step's
-// elements, all written non-opaque so hits test the fade; when the fade ends at the far step the
-// far run becomes the near one, its body instance null. A copy whose run the pool refuses traces
-// its cut whole instead, at rest; one whose cut places elements the model that stands in for its
-// own (`ModelGpu.stand_in`, RT_REFUSED), or where none does its mesh's first level that holds them
-// in its clusters (`MeshGpu.whole_cut`).
+// they were written, and catch up once met or once they rest, which a copy the views met nothing of
+// looks for every REST_LOOKS frames. All of it is mandatory work, charged for a pose alone where the
+// run's last job wrote some instance (RUN_MOVED), since a pose its writer holds still writes none.
+// While a copy fades between two chain steps its slot's instance traces the nearer and a far run the
+// farther step's cached cut, then that step's elements, all written non-opaque so hits test the fade;
+// when the fade ends at the far step the far run becomes the near one, its body instance null. A copy
+// whose run the pool refuses traces its cut whole instead, at rest; one whose cut places elements the
+// model that stands in for its own (`ModelGpu.stand_in`, RT_REFUSED), or where none does its mesh's
+// first level that holds them in its clusters (`MeshGpu.whole_cut`).
 //
 // Runs come in the size classes the CPU derives from the scene's meshes, each the smallest class
 // that holds what the copy's current cut traces, from a free list per class filled from a bump
@@ -122,6 +122,8 @@ static const uint MOVER_FRAMES = 30;
 // Frames a cell copy's optional work waits at most: past them it is mandatory, so work the budget
 // defers frame after frame is not starved.
 static const uint DEFER_FRAMES = 30;
+/// Frames a copy whose parts no view meets goes at most between two looks at whether they rest.
+[Host] public static const uint REST_LOOKS = 16;
 
 // The zone tree. ZONE_INSTANCES is the paper's and the sample's T (`ZONES_MAX_INSTANCES`), and
 // the probe schedule the sample's (`forest_3_z2_allocate_partitions`).
@@ -680,12 +682,11 @@ bool pose_pending(SceneRoot* s, InstanceGpu inst, RunStateGpu* rs)
     return g.previous != g.current || rs.behind != 0;
 }
 
-// Whether part `part` has another pose than the one pool instance `pool` was last written with.
-bool pose_moved(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh, uint part, uint pool)
+// Whether part `part` has another pose than `held`.
+bool pose_moved(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh, uint part, float3x4 held)
 {
     float3x4 now;
     part_pose(s, inst, mesh, part, false, now);
-    float3x4 held = s.part_poses[pool].pose;
     return any(now[0] != held[0]) || any(now[1] != held[1]) || any(now[2] != held[2]);
 }
 
@@ -1207,7 +1208,10 @@ void want(uint3 id: SV_DispatchThreadID)
         || (held.flags & RUN_STALE) != 0 || (st.rt_flags & RT_RELEVEL) != 0 || posed != ((held.flags & RUN_POSED) != 0)
         || run_step(held) != near || held.model != inst.model || held.run != copy_run(s, inst);
     bool pending = posed && held.count != 0 && pose_pending(s, inst, rs);
-    bool repose = runs && held.count != 0 && (reshaped || (pending && parts_seen(st, own)));
+    // A kernel's pose group changes buffers every frame, also where it holds the pose still.
+    GroupGpu* poses = s.groups + inst.pose_group;
+    bool looks = parts_seen(st, own) || poses.previous == poses.current || (s.frame_index + slot) % REST_LOOKS == 0;
+    bool repose = runs && held.count != 0 && (reshaped || (pending && looks));
     // Until `emit` has the run written.
     if (pending)
         rs.behind = 1;
@@ -2024,16 +2028,17 @@ void write_runs(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
     {
         InstanceGpu base = s.instances[slot];
         InstanceGpu inst = traced_step_record(s, base, run_step(r));
-        GroupGpu* poses = s.groups + inst.pose_group;
-        // While the pose moves, the parts not seen last frame (`part_seen`) stay behind. Once it
-        // rests all catch up, so that the copy needs no more writes.
-        if (poses.previous != poses.current && !part_seen(st.pixels, r, s.models + base.model, i))
-            rs.behind = 1;
-        else
+        MeshGpu* mesh = s.meshes + s.models[inst.model].mesh;
+        uint part = run_part(s, st, mesh, r, hidden_sections(inst), i);
+        if (part != ELEMENT_BODY && pose_moved(s, inst, mesh, part, s.part_poses[(r.start & RUN_START) + i].pose))
         {
-            MeshGpu* mesh = s.meshes + s.models[inst.model].mesh;
-            uint part = run_part(s, st, mesh, r, hidden_sections(inst), i);
-            written = part != ELEMENT_BODY && pose_moved(s, inst, mesh, part, (r.start & RUN_START) + i);
+            // While it moves, a part not seen last frame stays behind. Once it rests it catches up, so
+            // that the copy needs no more writes.
+            float3x4 before;
+            part_pose(s, inst, mesh, part, true, before);
+            written = part_seen(st.pixels, r, s.models + base.model, i) || !pose_moved(s, inst, mesh, part, before);
+            if (!written)
+                rs.behind = 1;
         }
         if (written && !reserve(COUNTER_WRITES, t.write_capacity, 1, record))
         {
