@@ -258,7 +258,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     f.end().expect("end frame");
 
     let headless_target = options.headless.then(|| {
-        let [w, h] = HEADLESS_EXTENT;
+        let [w, h] = options.extent(HEADLESS_EXTENT);
         gpu.create_texture(
             &TextureDesc::d2(
                 Format::Rgba8Unorm,
@@ -335,7 +335,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             .expect("begin frame");
         let id = f.id();
         let (extent, view_target) = match (&headless_target, f.display()) {
-            (Some(t), _) => (HEADLESS_EXTENT, ViewTarget::Texture(t)),
+            (Some(t), _) => (options.extent(HEADLESS_EXTENT), ViewTarget::Texture(t)),
             (None, Some((_, extent))) => (extent, ViewTarget::Display),
             (None, None) => {
                 last = Some((id, f.end().expect("end frame")));
