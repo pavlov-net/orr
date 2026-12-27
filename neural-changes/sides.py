@@ -12,7 +12,7 @@ p.add_argument("--ffmpeg", required=True)
 p.add_argument("--codec", default="-c:v h264_nvenc -preset p7 -rc vbr -cq 21 -b:v 0 -bf 2")
 a = p.parse_args()
 
-PANES = ["truth", "main", "all", "allhint"]
+PANES = ["truth", "main", "all", "allramp"]
 # Where each scene is cut out of its frame: width, height, x, y as shares.
 CUTS = {}
 os.makedirs(a.page, exist_ok=True)

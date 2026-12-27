@@ -38,14 +38,18 @@ S = {
     "table": PATHS + "," + TABLE + "," + FORGETS,
     # Fixes for the light cache's own delay.
     "hint": "hint=60",
+    "ramp": "hint=16,hint_grow=50",
     "snap": "snap=35,changed=4",
     "changed": "changed=4",
     "allhint": PATHS + "," + FORGETS + ",hint=60",
+    "allramp": PATHS + "," + FORGETS + ",hint=16,hint_grow=50",
+    "tableramp": PATHS + "," + TABLE + "," + FORGETS + ",hint=16,hint_grow=50",
+    "sparseforgets": "sparse=1,exp=128," + FORGETS,
     "tablehint": PATHS + "," + TABLE + "," + FORGETS + ",hint=60",
 }
-EACH = "main photons sparse search depth bright forgets hint all allhint table tablehint"
-SHORT = "main bright forgets hint all allhint table tablehint"
-MOVE = "main photons sparse search bright forgets hint all allhint table"
+EACH = "main sparse bright forgets hint ramp all allhint allramp table tableramp photons search depth"
+SHORT = "main forgets ramp all allramp table tableramp"
+MOVE = "main photons sparse search bright forgets ramp all allramp table"
 
 LAKE = ["--script", "lakeside", "--script-frames", "100000000", "--ev100", "9"]
 # name: program, arguments, environment, script, rows, frames of a reference

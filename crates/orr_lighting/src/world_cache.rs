@@ -26,8 +26,8 @@ pub const MAX_CAPACITY_LOG2: u32 = 26;
 pub static CHANGED_TRIAL: AtomicU32 = AtomicU32::new(8);
 
 /// Experiment: frames after a light's brightness changes in which cells keep little history (0 for
-/// none), and how many samples of it.
-pub static HINT_TRIAL: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(4)];
+/// none); how many samples of it; and how many more, in percent, every frame after those.
+pub static HINT_TRIAL: [AtomicU32; 3] = [AtomicU32::new(0), AtomicU32::new(4), AtomicU32::new(0)];
 
 /// Experiment: the change of a cell's light, in percent of it, after which the cell takes the new
 /// light over at once (0 for never), and the square of that change in hundredths of the variance of
@@ -209,11 +209,17 @@ impl WorldCache {
         if changes != self.lights_changed.0 {
             self.lights_changed = (changes, Some(frame));
         }
-        let [hint, hint_samples] = [0, 1].map(|k| HINT_TRIAL[k].load(Ordering::Relaxed));
-        let hinted = self
-            .lights_changed
-            .1
-            .is_some_and(|at| frame - at < u64::from(hint));
+        let [hint, hint_samples, grow] =
+            [0, 1, 2].map(|k| HINT_TRIAL[k].load(Ordering::Relaxed));
+        let since = match self.lights_changed.1 {
+            Some(at) if hint != 0 => (frame - at) as f32,
+            _ => f32::INFINITY,
+        };
+        let past = (since - hint as f32).max(0.0);
+        let kept = hint_samples as f32 + past * grow as f32 / 100.0;
+        // Until cells may keep as much as ever.
+        let limits = past == 0.0 || grow != 0 && kept < s.max_temporal_samples;
+        let hinted = since < if grow != 0 { 36.0 } else { hint as f32 };
         let mut neural_clear = clear;
         if clear || self.asks != neural_cache::asks() {
             self.asks = neural_cache::asks();
@@ -267,7 +273,7 @@ impl WorldCache {
                 changed_samples: CHANGED_TRIAL.load(Ordering::Relaxed) as f32,
                 snap: SNAP_TRIAL[0].load(Ordering::Relaxed) as f32 / 100.0,
                 snap_noise: SNAP_TRIAL[1].load(Ordering::Relaxed) as f32 / 100.0,
-                hint: if hinted { hint_samples as f32 } else { 0.0 },
+                hint: if limits { kept } else { 0.0 },
             },
         );
         let groups = capacity.div_ceil(RESOLVE_GROUP);
