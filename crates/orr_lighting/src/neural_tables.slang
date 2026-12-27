@@ -217,6 +217,7 @@ public struct NeuralCacheGpu
     // and at least `again_least`.
     float again;
     float again_least;
+    uint _pad;
     // Per pixel of a view the shadow job of NEURAL_SECOND in three words: where it starts, and red; its
     // target, and green; `frame` + 1 with whether the target is a direction in the top bit, 0 once
     // traced, its light and blue.
