@@ -1791,7 +1791,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             && (first ? kept != 0 && FIRST == 1 : !walking && !path_reference(r) && path_trial_seen(r) != 0 && (opaque == 1 || (opaque == 2 && !was_diffuse)));
         NeuralPlace place = {};
         if (answers)
-            place = neural_place(r.cache, r.scene, g.position, lit_normal, draws);
+            place = neural_place(r.cache, r.scene, g.position, lit_normal, inside, draws);
         if (kept != 0 && first && FIRST == 1 && !LAYER && from_view(r) && (s.lobe & LOBE_DIFFUSE) != 0)
         {
             float survive = kept <= 100 ? float(kept) / 100.0 : bounce_share(light_places(r.cache), pixel);
@@ -1849,7 +1849,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         }
         // A path the network answers for goes on where it is the block's to train on, its light
         // for training alone.
-        if (learns && sees_all && neural_bounce_start(r.cache, r.scene, pixel, r.frame, g.position, lit_normal, s.wi, throughput, guided, asks, teaches, !apart && sparse_paths(r) && full_launch(r)))
+        if (learns && sees_all && neural_bounce_start(r.cache, r.scene, pixel, r.frame, g.position, lit_normal, inside, s.wi, throughput, guided, asks, teaches, !apart && sparse_paths(r) && full_launch(r)))
             goes = true;
         if (opaque > (r.roulette_depth & 0xffff) && !LAYER && !late)
         {

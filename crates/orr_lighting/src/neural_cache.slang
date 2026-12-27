@@ -370,13 +370,12 @@ int table_finest(NeuralCacheGpu* c, WorldCacheGpu* cache, SceneRoot* s, float3 p
 }
 
 // The table's cells for a surface at `p`, whose voxel corners `u` draws, and in `wide` the first of
-// the two of the voxel for light above `NeuralCacheGpu.brightest`. `claim` as `table_find` takes it.
-uint4 table_cells(NeuralCacheGpu* c, WorldCacheGpu* cache, SceneRoot* s, float3 p, float3 normal, float4 u, bool claim, out uint wide)
+// the two of the voxel for light above `NeuralCacheGpu.brightest`. A surface `inside` an interior, as
+// under water, has cells of its own. `claim` as `table_find` takes it.
+uint4 table_cells(NeuralCacheGpu* c, WorldCacheGpu* cache, SceneRoot* s, float3 p, float3 normal, bool inside, float4 u, bool claim, out uint wide)
 {
     int finest = table_finest(c, cache, s, p, u.w);
-    float3 a = abs(normal);
-    uint axis = a.x > max(a.y, a.z) ? 0 : a.y > a.z ? 1 : 2;
-    uint side = 2 * axis + (normal[axis] < 0.0 ? 1 : 0);
+    uint side = normal_side(normal) + (inside ? 4096 : 0);
     uint4 cells;
     [ForceUnroll]
     for (uint l = 0; l < TABLE_LEVELS; l++)
@@ -573,11 +572,11 @@ public struct NeuralPlace
 }
 
 // The table's cells at `p`, whose voxel corners `u` draws.
-public NeuralPlace neural_place(WorldCacheGpu* cache, SceneRoot* s, float3 p, float3 normal, float4 u)
+public NeuralPlace neural_place(WorldCacheGpu* cache, SceneRoot* s, float3 p, float3 normal, bool inside, float4 u)
 {
     NeuralPlace place = { uint4(TABLE_NONE), TABLE_NONE };
     if ((cache.neural.mode & NEURAL_TABLE) != 0)
-        place.cells = table_cells(cache.neural, cache, s, p, normal, u, false, place.wide);
+        place.cells = table_cells(cache.neural, cache, s, p, normal, inside, u, false, place.wide);
     return place;
 }
 
@@ -634,7 +633,7 @@ public bool neural_hidden_block(uint2 pixel, uint frame)
 // `throughput`, `guided` times what it would be without `neural_guide`: whether it was taken.
 // `hidden`: its light is for training alone, where it `teaches`, or where the table answers late, the
 // table answers. `full`: it goes on past world cache cells that hold its light.
-public bool neural_bounce_start(WorldCacheGpu* cache, SceneRoot* s, uint2 pixel, uint frame, float3 p, float3 normal, float3 wi, float3 throughput, float guided, bool hidden, bool teaches, bool full)
+public bool neural_bounce_start(WorldCacheGpu* cache, SceneRoot* s, uint2 pixel, uint frame, float3 p, float3 normal, bool inside, float3 wi, float3 throughput, float guided, bool hidden, bool teaches, bool full)
 {
     NeuralCacheGpu* c = cache.neural;
     bool late = hidden && neural_answers_late(cache);
@@ -651,7 +650,7 @@ public bool neural_bounce_start(WorldCacheGpu* cache, SceneRoot* s, uint2 pixel,
         float3 past = throughput / guided;
         uint wide;
         float4 u = float4(unit_float(h.x), unit_float(h.y), unit_float(h.z), unit_float(h.w));
-        store_coherent(table_start(c, pixel), table_cells(c, cache, s, p, normal, u, true, wide));
+        store_coherent(table_start(c, pixel), table_cells(c, cache, s, p, normal, inside, u, true, wide));
         float near = neural_answers_late(cache) ? c.near * exp2(float(table_finest(c, cache, s, p, u.w))) : 0.0;
         store_coherent(table_start(c, pixel) + 1, uint4(pack_half2x16(past.xy), pack_half2x16(float2(past.z, near)), wide == TABLE_NONE ? 1 : wide + 2, mark));
         taken = true;
