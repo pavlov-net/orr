@@ -184,7 +184,9 @@ pub struct ViewLighting {
     /// - 256 to take the networks from the directory `ORR_FILL_NETS` and let them learn no more;
     /// - 512, with [`Self::reference`], to keep what it shows, in the file `ORR_FILL_TAUGHT` too;
     /// - 1024 to go on from the networks in `ORR_FILL_NETS`, learn from what 512 kept and write
-    ///   them back.
+    ///   them back;
+    /// - 2048 for a frame of 1024 away from the place the reference was seen from, which teaches
+    ///   nothing.
     pub pixel_fill: u32,
     /// Experiment: bits of `EXP_*` in `path.slang`, for the shaders' trial branches.
     pub experiment: u32,
@@ -3720,6 +3722,7 @@ impl LightingKernels {
             frame: pass.sample_index,
             seed: pass.seed,
             reset: view.history_reset,
+            away: lighting.pixel_fill & 2048 != 0,
         };
         if let (true, Some(teacher)) = (teaches, &mut view.teacher) {
             return teacher.record(&view.device, list, view.extent, &frame);
