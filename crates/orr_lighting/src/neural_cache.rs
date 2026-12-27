@@ -138,8 +138,8 @@ struct Settings {
     guide: u32,
     /// The roughness below which a metal shows what it mirrors (NEURAL_KEEPS_FIRST).
     mirror: f32,
-    /// How much of its own light a pixel whose whole path ran shows (NEURAL_FIRST).
-    first_mix: f32,
+    /// How much darker answers get in creases a few pixels wide (`NeuralCacheGpu::first_crease`).
+    first_crease: f32,
     first_sure: f32,
     /// Train on frames of this index and below alone.
     until: u64,
@@ -443,7 +443,7 @@ impl NeuralCache {
             report: var("ORR_NRC_REPORT", 0) != 0,
             until: var("ORR_NRC_UNTIL", u64::MAX),
             mirror: var("ORR_NRC_MIRROR", 0.25),
-            first_mix: var("ORR_NRC_FIRST_MIX", 1.0),
+            first_crease: var("ORR_NRC_FIRST_CREASE", 0.0),
             first_sure: var("ORR_NRC_FIRST_SURE", 0.0),
         };
         assert!((1..=MAX_STEPS as u32).contains(&settings.steps));
@@ -609,7 +609,7 @@ impl NeuralCache {
                 seconds: self.seconds.gpu().cast(),
                 first_hits: self.firsts.as_ref().map_or(GpuPtr::NULL, |f| f.hits.gpu()),
                 mirror: s.mirror,
-                first_mix: s.first_mix,
+                first_crease: s.first_crease,
                 first_tiles: self.first_tiles.gpu(),
                 first_sure: s.first_sure,
             },

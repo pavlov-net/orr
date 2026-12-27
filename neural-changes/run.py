@@ -64,7 +64,7 @@ S = {
 }
 # All with the brightness pass: whole paths everywhere, or a net that lights the first surface of all but one
 # pixel in four or in sixteen, all of its light or all but direct light.
-READY_PATHS = "photons=25,depth=8," + FINAL + ",hint=60,hint_gate=2"
+READY_PATHS = "photons=25," + FINAL + ",hint=60,hint_gate=2"
 NET = READY_PATHS + ",nrc=18874368,nrc_rest=1,nrc_fix=0,nrc_first_sure=2"
 S |= {
     "whole": READY_PATHS + ",nrc=2097152",
@@ -72,13 +72,16 @@ S |= {
     "net4": NET + ",nrc_first_block=4",
     "net4quick": NET + ",nrc_first_block=4,nrc_mean=0.95,nrc_fmean=0.9",
     "net4busy": NET.replace("nrc_rest=1", "nrc_rest=4") + ",nrc_first_block=4",
+    # Darker in creases a few pixels wide, which the net's own places are too large for.
+    "net4crease": NET + ",nrc_first_block=4,nrc_first_crease=1.5",
     "bounce4": NET.replace("18874368", "52428800") + ",nrc_first_block=4",
     # All but direct light at the smoother surfaces, all light at the others.
     "mixed": NET.replace("18874368", "52428800") + ",nrc_first_past=0.5",
     "mixed4": NET.replace("18874368", "52428800") + ",nrc_first_past=0.5,nrc_first_block=4",
+    "mixed4crease": NET.replace("18874368", "52428800") + ",nrc_first_past=0.5,nrc_first_block=4,nrc_first_crease=1.5",
 }
 S |= {k + "0": S[k] + ",rr=0" for k in ("whole", "net", "mixed", "bounce4")} | {"netquick0": NET + ",nrc_mean=0.95,nrc_fmean=0.9,rr=0"}
-NETS = "main whole net net4 net4quick net4busy bounce4 mixed mixed4"
+NETS = "main whole net net4 net4quick net4busy bounce4 mixed mixed4 net4crease mixed4crease"
 if a.start:
     S |= {k: v + ",nrc_from=" + os.path.abspath(a.start) for k, v in S.items() if "nrc_first_sure" in v}
 EACH = "main sparse bright final hint finalhint all allhint table tablehint photons search depth"

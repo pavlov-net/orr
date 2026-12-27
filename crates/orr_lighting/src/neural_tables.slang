@@ -179,6 +179,9 @@ public static const uint FIRST_PAST = 1 << 10;
 // columns.
 public static const uint FIRST_TILE = 16;
 public static const float FIRST_KEEP = 0.75;
+// How many pixels away a first surface's creases are looked for, and the least light they leave it.
+public static const int CREASE_RING = 2;
+public static const float CREASE_LEAST = 0.7;
 [Host] public static const uint FIRST_TILE_COLUMNS = 256;
 [Host] public static const uint FIRST_TILE_ROWS = 144;
 
@@ -284,6 +287,8 @@ public struct NeuralCacheGpu
     uint4* seconds;
     FirstHit* first_hits;        // of NEURAL_KEEPS_FIRST, a pixel of the G-buffer each
     float mirror;                // the roughness below which a metal is a mirror there
-    float first_mix;             // how much of its own light a pixel whose whole path ran shows
+    // How much darker the network's answers get where the pixels around stand over a first surface, per mean
+    // sine they do so by; 0 for none.
+    float first_crease;
     FirstTile* first_tiles;      // FIRST_TILE_ROWS rows of FIRST_TILE_COLUMNS
 }

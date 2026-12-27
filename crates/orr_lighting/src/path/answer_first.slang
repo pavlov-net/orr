@@ -5,6 +5,7 @@ import orr_color.luminance;
 import orr_shaders.abi;
 import orr_shaders.packing;
 import orr_shaders.random;
+import orr_scene.hit;
 import orr_scene.view;
 import orr_lighting.neural_cache;
 import orr_lighting.neural_tables;
@@ -34,7 +35,9 @@ void main(uint3 id : SV_DispatchThreadID)
     float3 through = hit.through;
     float3 before = whole ? pre_exposure * ((hit.kind & FIRST_PAST) != 0 ? hit.settled : hit.before) : texel.rgb;
     float3 sent = select(through > 1e-5, max(texel.rgb - before, 0.0) / (pre_exposure * max(through, 1e-5)), 0.0);
-    float3 light = neural_first_light(r.cache, r.scene, hit, pcg3d(uint3(pixel, r.frame)).x, whole, sent);
+    float reach = 4.0 * float(CREASE_RING) * camera_cone(v).spread * length(hit.position - v.eye_render.xyz);
+    float open = live ? neural_first_open(r.cache, hit, pixel, extent, max(reach, 1e-5)) : 1.0;
+    float3 light = neural_first_light(r.cache, r.scene, hit, open, pcg3d(uint3(pixel, r.frame)).x, whole, sent);
     if (!live)
         return;
     float gain = neural_first_gain(r.cache, pixel);
@@ -42,6 +45,6 @@ void main(uint3 id : SV_DispatchThreadID)
         neural_first_weigh(r.cache, pixel, luminance_rec2020(max(texel.rgb - before, 0.0)) / pre_exposure, luminance_rec2020(through * light));
     float3 answer = before + pre_exposure * gain * through * light;
     if (whole)
-        answer = lerp(answer, texel.rgb, r.cache.neural.first_mix);
+        answer = texel.rgb;
     radiance[pixel] = float4(quantize_half(apply_hdr_ceiling(max(answer, 0.0)), 0.5), texel.a);
 }

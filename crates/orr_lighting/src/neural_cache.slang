@@ -273,9 +273,37 @@ public float neural_first_gain(WorldCacheGpu* cache, uint2 pixel)
     return clamp(gain_toward(gain, late, 1.5 * c.first_sure, 0.05), 0.25, 4.0);
 }
 
-// What the network answers for the first surface `hit`, over `through`; with `teaches`, it learns that
-// the surface sent `light` over the same. By draws `seed`.
-public float3 neural_first_light(WorldCacheGpu* cache, SceneRoot* s, FirstHit hit, uint seed, bool teaches, float3 light)
+// The share of its surroundings' light that the first surface `hit` of `pixel` gets past the pixels around
+// it that stand over it, `reach` of their widths away or less: engravings and seams are narrower than the
+// voxels of the network's features.
+public float neural_first_open(WorldCacheGpu* cache, FirstHit hit, uint2 pixel, uint2 extent, float reach)
+{
+    NeuralCacheGpu* c = cache.neural;
+    if (c.first_crease <= 0.0)
+        return 1.0;
+    float3 normal = oct_decode_snorm16(hit.geometric);
+    float over = 0.0;
+    float met = 0.0;
+    [ForceUnroll]
+    for (int i = 0; i < 9; i++)
+    {
+        int2 at = int2(pixel) + CREASE_RING * int2(i % 3 - 1, i / 3 - 1);
+        if (i == 4 || any(at < 0) || any(at >= int2(extent)))
+            continue;
+        FirstHit* near = c.first_hits + at.y * extent.x + at.x;
+        if (near.frame != hit.frame || (near.kind & 0xff) != (hit.kind & 0xff))
+            continue;
+        float3 to = near.position - hit.position;
+        float far = dot(to, to);
+        over += max(dot(to, normal), 0.0) * rsqrt(max(far, 1e-12)) / (1.0 + far / (reach * reach));
+        met += 1.0;
+    }
+    return max(1.0 - c.first_crease * over / max(met, 1.0), CREASE_LEAST);
+}
+
+// What the network answers for the first surface `hit`, over `through`, where it gets `open` of the light
+// around it; with `teaches`, it learns that the surface sent `light` over the same. By draws `seed`.
+public float3 neural_first_light(WorldCacheGpu* cache, SceneRoot* s, FirstHit hit, float open, uint seed, bool teaches, float3 light)
 {
     NeuralCacheGpu* c = cache.neural;
     float3 specular = unpack_rgb9e5(hit.specular);
@@ -283,7 +311,7 @@ public float3 neural_first_light(WorldCacheGpu* cache, SceneRoot* s, FirstHit hi
     float2 lobe = float2(unpack_half(hit.roughness & 0xffff), neural_specular_share(specular, albedo));
     if (teaches)
     {
-        float3 sent = select(albedo > 1e-4, light / max(albedo, 1e-4), 0.0);
+        float3 sent = select(albedo > 1e-4, light / (open * max(albedo, 1e-4)), 0.0);
         neural_teach(cache, neural_offer(c, cache, s, hit.position, hit.normal, hit.view, pack_rgb9e5(albedo), pack_half2x16(lobe), seed, 0), sent);
     }
     uint4 h = pcg4d(uint4(seed, hit.normal, hit.view, 0x51F15E));
@@ -296,7 +324,7 @@ public float3 neural_first_light(WorldCacheGpu* cache, SceneRoot* s, FirstHit hi
     q.albedo = albedo;
     q.roughness = lobe.x;
     q.specular = lobe.y;
-    return albedo * neural_light_by(c, q, false);
+    return open * albedo * neural_light_by(c, q, false);
 }
 
 // Whether the network takes hits' light from their geometry alone.
