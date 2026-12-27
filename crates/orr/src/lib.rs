@@ -129,7 +129,7 @@ use orr_scene::{
 };
 
 mod probe;
-mod record;
+pub mod record;
 
 pub use probe::PixelProbe;
 use probe::{ProbeAt, record_probe, take_probe};
@@ -2185,7 +2185,7 @@ impl<'a> Frame<'a> {
                             .map(|(texture, _)| &**texture),
                         depth_of_field_guide: paths.depth_of_field_guide(),
                         output: target.texture(),
-                        reset,
+                        reset: std::mem::take(&mut r.fresh) || history_reset || stepped,
                         view: &desc,
                     },
                 );

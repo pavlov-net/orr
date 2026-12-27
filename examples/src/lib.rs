@@ -26,6 +26,7 @@ use orr::{FrameDesc, Renderer};
 #[cfg(feature = "jolt")]
 use orr_jolt as _;
 
+pub mod changes;
 pub mod creature;
 pub mod fetch;
 pub mod field;

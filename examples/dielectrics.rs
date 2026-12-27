@@ -16,7 +16,7 @@
 //! unless told otherwise. Headless runs keep the camera still, render 480 x 270 for 120 frames
 //! unless told otherwise and write the last frame as a PNG.
 
-use std::path::Path;
+use std::path::Path as File;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -25,7 +25,7 @@ use orr::gpu::{
 };
 use orr::lighting::{ReferenceSettings, SceneLightingSettings, ViewLighting};
 use orr::math::camera::rh::view;
-use orr::math::{Affine3, DVec3, Vec3};
+use orr::math::{Affine3, DVec3, Quat, Vec3};
 use orr::output::{
     AccumulatedImage, Accumulator, Display, DisplayRequest, HookPass, ScreenshotRequest, ViewOutput,
 };
@@ -40,6 +40,7 @@ use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_cook::{
     ArchiveSpec, AssetSpec, Manifest, MeshInput, MeshSettings, Source, TextureSettings, Usage,
 };
+use orr_examples::changes::{Movers, Path, level, scaled, seconds};
 use orr_examples::field::{Slab, patch_triangles};
 use orr_examples::mesh::MeshBuilder;
 use orr_examples::shaders::slab;
@@ -126,12 +127,30 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         .value("--sea")
         .map_or(0, |n| n.parse().expect("--sea takes a count of rings"));
     let reach = POOL_HALF * (1 + sea) as f32;
+    // Over the pool's near rim, where the low sun shines through the glass ball.
+    let ball = |x: f32, z: f32, velocity: Vec3| {
+        Some(Path {
+            from: Vec3::new(x, 0.35, z),
+            velocity,
+            size: 0.35,
+        })
+    };
+    let mut movers = Movers::load(
+        &mut renderer,
+        [
+            ball(-2.6, 2.9, Vec3::X * 0.8),
+            None,
+            ball(2.9, 2.0, Vec3::NEG_Z * 0.8),
+            None,
+        ],
+        0.0,
+    );
     let (mount, mut frame) = mount_at(&mut renderer, PackSource::Memory(cook(reach)), FIRST_FRAME);
 
     let scene = renderer
         .create_scene(
             &SceneDesc {
-                global_instances: 8,
+                global_instances: 16,
                 ..SceneDesc::default()
             },
             &lighting_settings(options),
@@ -227,13 +246,13 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         Some(&pond.desc(&topology, &water_set, (group, models.len() as u32))),
     )
     .expect("pond");
-    w.add_light(&Light::Directional(DirectionalLight {
-        direction_to_light: SUN,
+    let sun = |direction_to_light: Vec3| DirectionalLight {
+        direction_to_light,
         illuminance: orr_examples::rec2020(SUN_ILLUMINANCE),
         angular_radius: 0.004_65,
         disc: DiscProfile::LimbDarkened,
-    }))
-    .expect("sun");
+    };
+    let sun_light = w.add_light(&Light::Directional(sun(SUN))).expect("sun");
     w.set_environment(environment.gpu());
     drop(w);
     f.end().expect("end frame");
@@ -343,6 +362,17 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         let output = ViewOutput::default();
         f.prepare_view(&view, &lighting, &output)
             .expect("prepare view");
+        {
+            let mut w = f.scene(scene).expect("scene writer");
+            // Five degrees a second about the vertical.
+            let turn = seconds("sun-moves").unwrap_or(0.0) as f32 * 5.0_f32.to_radians();
+            let light = Light::Directional(sun(Quat::from_rotation_y(turn) * SUN));
+            w.set_light(sun_light, &scaled(&light, level("sun")))
+                .expect("sun");
+            movers.update(&mut w);
+        }
+        // The waves run where the things in them move.
+        let t = seconds("objects").unwrap_or(t);
         f.update_scenes(&mut |c| pond.record(c, POND, slab_kernel, t as f32))
             .expect("update scenes");
         let mut average = average
@@ -516,7 +546,7 @@ fn cook(reach: f32) -> Arc<[u8]> {
 
 /// Writes a gradient from a bright horizon to a blue zenith with a glow around the sun, over a
 /// dim ground, as a 1024 x 512 equirectangular Radiance HDR file.
-fn write_sky(path: &Path) {
+fn write_sky(path: &File) {
     let (w, h) = (1024u32, 512u32);
     let mut bytes = format!("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y {h} +X {w}\n").into_bytes();
     for y in 0..h {

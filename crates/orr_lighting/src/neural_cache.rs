@@ -339,6 +339,7 @@ impl NeuralCache {
                 unreached: s.unreached,
                 again: s.again,
                 again_least: s.again_least,
+                _pad: 0,
                 seconds: self.seconds.gpu().cast(),
             },
         );

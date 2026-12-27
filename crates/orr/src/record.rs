@@ -11,6 +11,9 @@
 //! `ORR_REC_REF` the reference is kept in that file, and a later run of the same view takes it from
 //! there in place of recording `ref`. `results.jsonl` in the directory gets a
 //! line per setting.
+//!
+//! With `ORR_REC_SCRIPT` the lights change or things move while a setting runs, and every frame
+//! counts. `record/script.rs` describes it.
 
 use std::collections::{BTreeMap, HashSet};
 use std::io::Write as _;
@@ -20,7 +23,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use orr_gpu::Device;
 use orr_lighting::{
-    CAUSTIC_TRIAL, REPEAT_TRIAL, ReferenceSettings, UPDATE_BLOCK_TRIAL, ViewLighting, neural_cache,
+    CAUSTIC_TRIAL, CHANGED_TRIAL, REPEAT_TRIAL, ReferenceSettings, UPDATE_BLOCK_TRIAL, ViewLighting, neural_cache,
 };
 use orr_math::{Quat, Vec3};
 use orr_output::{
@@ -29,6 +32,10 @@ use orr_output::{
 use orr_scene::{FrameStats, ViewHistoryId};
 
 use crate::LitView;
+
+mod script;
+pub use script::Moment;
+use script::Script;
 
 /// Frames with exact pass times.
 const TIMED: u32 = 16;
@@ -47,6 +54,8 @@ const FLOOR: f64 = 0.01;
 struct Variant {
     name: String,
     keys: Vec<(String, String)>,
+    /// The script's frame a reference holds still at.
+    at: Option<u32>,
 }
 
 impl Variant {
@@ -56,7 +65,7 @@ impl Variant {
     }
 
     fn reference(&self) -> bool {
-        self.name == "ref"
+        self.name == "ref" || self.at.is_some()
     }
 }
 
@@ -142,6 +151,7 @@ struct Recorder {
     /// Where the reference is kept for later runs.
     kept: Option<PathBuf>,
     scores: Vec<std::thread::JoinHandle<String>>,
+    script: Option<Script>,
 }
 
 fn recorder() -> Option<std::sync::MutexGuard<'static, Recorder>> {
@@ -162,11 +172,26 @@ fn recorder() -> Option<std::sync::MutexGuard<'static, Recorder>> {
             Variant {
                 name: name.trim().to_owned(),
                 keys: keys.collect(),
+                at: None,
             }
         });
         let mut variants: Vec<Variant> = variants.collect();
         let kept = std::env::var_os("ORR_REC_REF").map(PathBuf::from);
-        let reference = kept.as_deref().and_then(Reference::load).map(Arc::new);
+        let mut script = Script::from_env(&dir);
+        let mut reference = None;
+        if let Some(script) = &mut script {
+            let asked = variants.iter().position(|v| v.name == "ref");
+            let keys = asked.map_or_else(Vec::new, |at| variants.remove(at).keys);
+            let missing = script.load(kept.as_deref());
+            let references = missing.into_iter().map(|at| Variant {
+                name: format!("ref{at}"),
+                keys: keys.clone(),
+                at: Some(at),
+            });
+            variants.splice(0..0, references);
+        } else {
+            reference = kept.as_deref().and_then(Reference::load).map(Arc::new);
+        }
         if reference.is_some() {
             variants.retain(|v| !v.reference());
         }
@@ -187,6 +212,7 @@ fn recorder() -> Option<std::sync::MutexGuard<'static, Recorder>> {
             reference,
             kept,
             scores: Vec::new(),
+            script,
         }))
     });
     recorder.as_ref().map(|r| r.lock().expect("recorder"))
@@ -210,8 +236,9 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
     }
     let mut caustics = [100; 3];
     let mut update_block = 0;
+    let mut changed = 8;
     let mut repeat = 0;
-    let mut regain = [0, 16, 4, 200, 1, 0];
+    let mut regain = [0, 16, 4, 200, 1, 0, 0, 0];
     let mut pre_exposure = 1;
     let mut neural: BTreeMap<String, String> = [("mode".into(), "0".into())].into();
     for (key, value) in &v.keys {
@@ -273,6 +300,8 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "photon_history" => caustics[1] = int(),
             "photons" => caustics[2] = int(),
             "update_block" => update_block = int(),
+            // Samples of history a world cache cell keeps while its light changes.
+            "changed" => changed = int(),
             // Launches of the view's paths a frame, averaged before any denoiser: what light with
             // little noise would give.
             "repeat" => repeat = int(),
@@ -285,6 +314,8 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "regain_most" => regain[3] = int(),
             "regain_wide" => regain[4] = int(),
             "regain_change" => regain[5] = int(),
+            "regain_pixel" => regain[6] = int(),
+            "regain_frame" => regain[7] = int(),
             "stages" => l.stage_passes = int() != 0,
             "nrc" => drop(neural.insert("mode".into(), value.clone())),
             k if k.starts_with("nrc_") => drop(neural.insert(k[4..].into(), value.clone())),
@@ -297,6 +328,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
         trial.store(percent, Ordering::Relaxed);
     }
     UPDATE_BLOCK_TRIAL.store(update_block, Ordering::Relaxed);
+    CHANGED_TRIAL.store(changed, Ordering::Relaxed);
     REPEAT_TRIAL.store(repeat, Ordering::Relaxed);
     for (trial, value) in orr_output::REGAIN_TRIAL.iter().zip(regain) {
         trial.store(value, Ordering::Relaxed);
@@ -325,7 +357,9 @@ impl Recorder {
     fn warm(&self) -> u32 {
         self.number(
             "warm",
-            if self.variant().reference() {
+            if self.variant().at.is_some() {
+                script::REFERENCE_WARM
+            } else if self.variant().reference() {
                 REFERENCE_WARM
             } else {
                 self.warm
@@ -350,6 +384,21 @@ impl Recorder {
                 self.frames
             },
         )
+    }
+
+    /// Whether the variant runs the script, rather than holding still for a reference.
+    fn plays(&self) -> bool {
+        self.script.is_some() && !self.variant().reference()
+    }
+
+    /// The script's frame that the next lit frame shows.
+    fn moment(&self) -> Option<Moment> {
+        let script = self.script.as_ref()?;
+        let first = self.warm() + self.timed();
+        Some(match self.variants.get(self.at)?.at {
+            Some(at) => script.still(at),
+            None => script.moment(self.lit.saturating_sub(first)),
+        })
     }
 
     fn shoots(&self) -> bool {
@@ -378,12 +427,14 @@ impl Recorder {
     }
 
     fn moves(&self) -> bool {
-        self.number("yaw", 0) > 0 || self.number("slide", 0) > 0
+        !self.plays() && (self.number("yaw", 0) > 0 || self.number("slide", 0) > 0)
     }
 
     /// Frames from the first whose image counts to past the last.
     fn span(&self) -> u32 {
-        if self.cut() > 0 {
+        if self.plays() {
+            self.script.as_ref().expect("a script").frames()
+        } else if self.cut() > 0 {
             self.frames() * (self.away() + self.cut())
         } else if self.moves() {
             self.frames() * SWING
@@ -405,6 +456,11 @@ impl Recorder {
     }
 
     fn image(&mut self, shot: &Screenshot) {
+        if self.plays() {
+            let name = self.variant().name.clone();
+            self.script.as_mut().expect("a script").image(&name, shot);
+            return;
+        }
         let size = shot.size.map(|s| s as usize);
         let frames = self.frames() as usize;
         let now = &mut self.now;
@@ -451,6 +507,10 @@ impl Recorder {
         if self.lit < done || !self.images.is_empty() || !self.timed.is_empty() {
             return;
         }
+        if self.plays() {
+            self.close_played(device);
+            return;
+        }
         let images = std::mem::take(&mut self.now);
         let n = f64::from(images.count);
         let mean: Vec<[f64; 3]> = images.sum.iter().map(|s| s.map(|v| v / n)).collect();
@@ -461,6 +521,18 @@ impl Recorder {
             &mean,
             &mean,
         );
+        if let Some(at) = self.variant().at {
+            let new = Reference {
+                size: images.size,
+                count: images.count,
+                mean,
+                tiles: images.tiles,
+            };
+            let kept = self.kept.as_deref();
+            self.script.as_mut().expect("a script").keep(at, new, kept);
+            self.next(device);
+            return;
+        }
         let last: Vec<[f64; 3]> = images
             .kept
             .last()
@@ -474,22 +546,6 @@ impl Recorder {
             &last,
             &mean,
         );
-        let median = |v: &[f64]| {
-            let mut v = v.to_vec();
-            v.sort_by(f64::total_cmp);
-            v.get(v.len() / 2).copied().unwrap_or(0.0)
-        };
-        let mut passes: Vec<(&str, f64)> = self
-            .passes
-            .iter()
-            .map(|(k, v)| (*k, median(v)))
-            .filter(|p| p.1 >= 0.02)
-            .collect();
-        passes.sort_by(|a, b| b.1.total_cmp(&a.1));
-        let passes: Vec<String> = passes
-            .iter()
-            .map(|(k, v)| format!("\"{k}\":{v:.3}"))
-            .collect();
         let keys: Vec<String> = self
             .variant()
             .keys
@@ -503,14 +559,7 @@ impl Recorder {
             images.size[1],
             images.count,
         );
-        let tail = format!(
-            ",\"photons\":[{},{},{}],\"gpu_ms\":{:.3},\"passes\":{{{}}}}}",
-            median(&self.photons[0]),
-            median(&self.photons[1]),
-            median(&self.photons[2]),
-            median(&self.totals),
-            passes.join(",")
-        );
+        let tail = self.times_json();
         // Scored aside, so that the GPU goes on with the next setting.
         let reference = self.reference.clone();
         if self.variant().reference() {
@@ -530,6 +579,52 @@ impl Recorder {
             let figures = reference.map_or_else(String::new, |r| score(&images, &mean, &r, &bias));
             format!("{head}{figures}{tail}")
         }));
+        self.next(device);
+    }
+
+    /// JSON fields of the variant's photons and pass times, to the end of its line.
+    fn times_json(&self) -> String {
+        let median = |v: &[f64]| {
+            let mut v = v.to_vec();
+            v.sort_by(f64::total_cmp);
+            v.get(v.len() / 2).copied().unwrap_or(0.0)
+        };
+        let mut passes: Vec<(&str, f64)> = self
+            .passes
+            .iter()
+            .map(|(k, v)| (*k, median(v)))
+            .filter(|p| p.1 >= 0.02)
+            .collect();
+        passes.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let passes: Vec<String> = passes
+            .iter()
+            .map(|(k, v)| format!("\"{k}\":{v:.3}"))
+            .collect();
+        format!(
+            ",\"photons\":[{},{},{}],\"gpu_ms\":{:.3},\"passes\":{{{}}}}}",
+            median(&self.photons[0]),
+            median(&self.photons[1]),
+            median(&self.photons[2]),
+            median(&self.totals),
+            passes.join(",")
+        )
+    }
+
+    /// Files the variant that ran the script.
+    fn close_played(&mut self, device: &Device) {
+        let v = self.variant();
+        let keys: Vec<String> = v.keys.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        let head = format!("{{\"variant\":\"{}\",\"keys\":\"{}\"", v.name, keys.join(","));
+        let tail = self.times_json();
+        let score = self.script.as_mut().expect("a script").score();
+        self.scores.push(std::thread::spawn(move || {
+            format!("{head}{}{tail}", score.join().expect("the frames' scores"))
+        }));
+        self.next(device);
+    }
+
+    /// Goes on to the next variant, or ends the program after the last.
+    fn next(&mut self, device: &Device) {
         self.passes.clear();
         self.totals.clear();
         self.photons = Default::default();
@@ -834,4 +929,9 @@ pub(crate) fn rendered(history: ViewHistoryId, id: u64, exact: bool) {
         r.timed.insert(id);
     }
     r.lit += 1;
+}
+
+/// What the script of a recorded run has the next frame show; none without one.
+pub fn moment() -> Option<Moment> {
+    recorder()?.moment()
 }

@@ -21,6 +21,10 @@ struct Root
     uint clear;                  // 1: empty every cell and start the light estimate over
     uint frame;                  // low bits of the frame index, which the rounding draws by
     float step;                  // what every cell is multiplied by, to try the lights changing
+    float changed_samples;       // samples of history a cell keeps while its light changes
+    uint _pad0;
+    uint _pad1;
+    uint _pad2;
 }
 
 ORR_ROOT(Root);
@@ -126,7 +130,7 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
                     // the light), and the falls of the global light, so a frame never sets its own
                     // weight.
                     if (responsive)
-                        limit = CACHE_RESPONSIVE_SAMPLES;
+                        limit = root.changed_samples;
                     if (asfloat(c.counters[COUNT_FALL]) > LIGHT_CHANGE_SHARE)
                         limit = CACHE_FALL_SAMPLES;
                     history = min(history, limit);

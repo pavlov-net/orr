@@ -1,7 +1,7 @@
 //! The scene's world cache: its cells, the resolve that runs in the scene pass, and its
 //! statistics.
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use orr_gpu::{
     Allocation, CommandList, ComputePipeline, Device, GpuPtr, Hazards, MemoryKind, Stages,
@@ -20,6 +20,10 @@ const RESOLVE_ROW: u64 = 4096;
 
 /// Largest [`WorldCacheSettings::capacity_log2`]: 2 GiB of cells.
 pub const MAX_CAPACITY_LOG2: u32 = 26;
+
+/// Experiment: samples of history a cell keeps while its light changes. Under 8 it doesn't settle,
+/// so paths go on past it.
+pub static CHANGED_TRIAL: AtomicU32 = AtomicU32::new(8);
 
 /// The world cache after one frame's resolve.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -240,6 +244,10 @@ impl WorldCache {
                 clear: u32::from(clear),
                 frame: frame as u32,
                 step,
+                changed_samples: CHANGED_TRIAL.load(Ordering::Relaxed) as f32,
+                _pad0: 0,
+                _pad1: 0,
+                _pad2: 0,
             },
         );
         let groups = capacity.div_ceil(RESOLVE_GROUP);
