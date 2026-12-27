@@ -98,9 +98,15 @@ public static const uint CAUSTIC_READ_FRAMES = 16;
 
 // After a change, the frames for which every cell keeps the short history of a changing light; and
 // how many cells, at least and of those read, find a change of their own before all of them do.
-public static const uint CAUSTIC_RESTLESS = 16;
+public static const uint CAUSTIC_RESTLESS = 32;
 public static const uint CAUSTIC_CHANGED_LEAST = 16;
 public static const float CAUSTIC_CHANGED_SHARE = 0.01;
+// Frames in a row in which lights change from which on they count as changing always.
+public static const uint CAUSTIC_CHANGING = 4;
+// The grid's two layers, by bit: the light of photons that start from casters at rest, which keeps
+// a long history, and that of those that start from casters that move. A read sums both.
+public static const uint CAUSTIC_RESTS = 1;
+public static const uint CAUSTIC_MOVES = 2;
 // The way a focus goes in a frame, in m, past which the view starts over elsewhere.
 public static const float CAUSTIC_CUT = 0.5;
 
@@ -148,6 +154,8 @@ public struct CausticStatsGpu
     uint unsettled;
     uint restless;
     uint interval;
+    uint layers;
+    uint movers;
 }
 
 // Weight of the history of the photons' yields against a frame's.
@@ -156,7 +164,9 @@ public static const float SOURCE_YIELD_HISTORY = 0.5;
 // `PhotonSourceGpu.aim`'s cells, and a cluster's cell where it found none in them, which a
 // photon's record holds below PHOTON_SEEN.
 [Host] public static const uint AIM_CELLS = 1 << 16;
-public static const uint AIM_NONE = 0x7fffffff;
+public static const uint AIM_NONE = 0x3fffffff;
+// Beside it in a photon's record: its caster moves.
+public static const uint PHOTON_MOVES = 1u << 30;
 
 // `PhotonSourceGpu.firsts` of an entry whose list holds no pool positions this frame: a copy's
 // cooked CDF draws its clusters, and none has an aim cell.
@@ -184,6 +194,7 @@ public struct PhotonSourceGpu
     // photons that did as a running mean (f32 bits), and the frames since a caster list last
     // held it.
     uint4* aim;
+    uint4* prints;           // `casters`' `Root.prints`
     uint entry_count;
     float total;             // the last value of `cdf`
     // The grid's finest level this frame, the frames resolved at it before this one, the level
@@ -215,23 +226,28 @@ public struct PhotonSourceGpu
     uint measured;
     // The pool positions the copies' caster lists asked for this frame (`casters`' `pool`).
     uint list_wanted;
-    // The grid's photons run only in frames that `shoots` (`casters`' `weigh`): the launch's
-    // extent and the resolve's and `finish`'s workgroups, all 0 in a held frame.
-    uint shoots;
+    // The layers that this frame's photons light, 0 in a held frame, whose launch's extent
+    // and whose resolve's and `finish`'s workgroups are all 0 (`casters`' `weigh`).
+    uint layers;
     uint3 launch;
-    uint since;              // frames since the grid last resolved
+    uint since;              // frames since the resting layer last resolved
     uint3 resolves;
-    uint restless;           // frames for which every cell still keeps a short history
+    uint restless;           // frames for which every resting cell still keeps a short history
     uint3 finishes;
-    uint changing;           // frames in a row in which a caster or a light changed
-    // What the casters' clusters add up to this frame, and what they and the lights did last frame.
-    uint print;
-    uint casters_print;
-    uint lights_print;
+    uint settling;           // frames since which light still passes from layer to layer
+    uint changing;           // frames in a row in which a light changed
+    uint movers;             // entries whose casters move
+    uint lights_print;       // what the lights added up to last frame
     uint unsettled;          // cells read of late without enough history, at the last resolve
-    uint interval;           // frames from one shot to the next, as this frame has it
-    uint still;              // shots since the nearest focus moved
+    uint interval;           // frames that this frame's photons stand for
+    uint rest_interval;      // frames from one shot of the resting casters to the next
+    uint still;              // their shots since the nearest focus moved
+    uint mover_since;        // frames since the moving layer last resolved
+    float mover_absent;      // its resolved frames, up to those a new cell weighs
+    uint layers_before;      // the layers of the last resolved frame, and its photons' flux
+    float flux_before;
     float3 focus;            // the last frame's
+    uint _pad0;
 }
 
 // A reference photon: where it deposited, the receiver's geometric normal on its side, its flux
@@ -253,17 +269,17 @@ public struct CausticsGpu
 {
     PhotonSourceGpu* source;
     uint* checks;                // grid: the check of a cell's key; 0 = empty
-    // Grid: two per cell, this frame's quanta per channel: the low words and in w the deposits,
-    // then the high words and in w the level + 1.
+    // Grid: two per cell and layer, this frame's quanta per channel: the low words and in w the
+    // deposits, then the high words and in w the level + 1.
     uint4* accumulated;
-    // Grid: x: signed9e5 of E x CAUSTIC_STORE_SCALE. y: frames since a deposit (bits 0-7), frames
+    // Grid, per cell and layer, as `photons` and `history` are: x: signed9e5 of E x CAUSTIC_STORE_SCALE. y: frames since a deposit (bits 0-7), frames
     // of history (8-15), the luminance delta as f16 (16-31).
     uint2* resolved;
     float* photons;              // grid: per cell, its deposits per frame as a running mean
     // Grid: per cell, its frames of history, in frames at the last resolved frame's photons'
     // flux (`resolve`).
     float* history;
-    uint* fast;                  // grid: per cell, a short running mean, as `resolved`'s x
+    uint* fast;                  // grid: per cell, the resting layer's short running mean, as `resolved`'s x
     // Grid: per cell, the `frame` + 1 of the last frame a read of the view found it, and of the
     // first since the cell was made; 0 for none.
     uint* reads;
@@ -385,9 +401,10 @@ public float3 wide_sum(uint3 low, uint3 high)
 // on the photon's side is `n`, in the grid: in its dominant axis's normal bucket and in every
 // other axis's whose component exceeds CAUSTIC_BUCKET_BLEND of the dominant one, where reads
 // of this normal draw that bucket, each by the cosine of `n` to its own axis, so that every
-// bucket a read draws holds the receiver's whole irradiance. `u` rounds its quanta. Returns
+// bucket a read draws holds the receiver's whole irradiance. A photon whose caster `moves` lights
+// the moving layer. `u` rounds its quanta. Returns
 // whether a cell it deposited in was read in the last CAUSTIC_READ_FRAMES frames.
-public bool grid_deposit(CausticsGpu* g, SceneRoot* s, float3 p, float3 n, float3 flux, float4 u)
+public bool grid_deposit(CausticsGpu* g, SceneRoot* s, float3 p, float3 n, float3 flux, bool moves, float4 u)
 {
     float blend;
     uint level = caustic_level(g, nearest_focus(s, p, g.focus), blend);
@@ -413,8 +430,8 @@ public bool grid_deposit(CausticsGpu* g, SceneRoot* s, float3 p, float3 n, float
                 InterlockedAdd(g.counters[CAUSTIC_OVERFLOWS], 1u);
                 continue;
             }
-            uint* low = (uint*)(g.accumulated + 2 * slot);
-            uint* high = (uint*)(g.accumulated + 2 * slot + 1);
+            uint* low = (uint*)(g.accumulated + 4 * slot + (moves ? 2 : 0));
+            uint* high = low + 4;
             add_wide(low, high, v.r, u.y);
             add_wide(low + 1, high + 1, v.g, u.z);
             add_wide(low + 2, high + 2, v.b, u.w);
@@ -460,11 +477,9 @@ float3 grid_cell(CausticsGpu* g, SceneRoot* s, float3 p, float3 n, float3 t, flo
     if (!slot_find(g.checks, g.capacity_mask, cache_key(s.origin_cell, crossing_point(q, n, axis, size), e, level, bucket), slot))
         return float3(0.0);
     g.reads[slot] = g.frame + 1;
-    uint2 r = g.resolved[slot];
-    if (caustic_history(r) == 0)
-        return float3(0.0);
-    photons = g.photons[slot];
-    return unpack_signed9e5(r.x) * (1.0 / CAUSTIC_STORE_SCALE);
+    // Both layers, of which one without a history holds zeros.
+    photons = g.photons[2 * slot] + g.photons[2 * slot + 1];
+    return (unpack_signed9e5(g.resolved[2 * slot].x) + unpack_signed9e5(g.resolved[2 * slot + 1].x)) * (1.0 / CAUSTIC_STORE_SCALE);
 }
 
 // The grid's irradiance at a receiver at render-space `p` with geometric normal `n` on the

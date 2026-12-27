@@ -60,6 +60,14 @@ uint dispatch_index(uint lane, uint3 group)
     return (group.y * RESOLVE_ROW + group.x) * RESOLVE_GROUP + lane;
 }
 
+// Empties layer `at` of a cell, counted over cells of two.
+void drop_layer(CausticsGpu* g, uint at)
+{
+    g.resolved[at] = uint2(0);
+    g.photons[at] = 0.0;
+    g.history[at] = 0.0;
+}
+
 [shader("compute")]
 [numthreads(RESOLVE_GROUP, 1, 1)]
 void clear(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
@@ -69,11 +77,10 @@ void clear(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
     if (i >= root.capacity)
         return;
     g.checks[i] = 0;
-    g.accumulated[2 * i] = uint4(0);
-    g.accumulated[2 * i + 1] = uint4(0);
-    g.resolved[i] = uint2(0);
-    g.photons[i] = 0.0;
-    g.history[i] = 0.0;
+    for (uint k = 0; k < 4; k++)
+        g.accumulated[4 * i + k] = uint4(0);
+    drop_layer(g, 2 * i);
+    drop_layer(g, 2 * i + 1);
     g.fast[i] = 0;
     g.reads[i] = 0;
     g.first_reads[i] = 0;
@@ -96,12 +103,125 @@ void heads(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
 void begin()
 {
     uint* n = root.caustics.counters;
-    if (root.caustics.source.shoots == 0)
+    if (root.caustics.source.layers == 0)
         return;
     float quantum = root.clear != 0 ? FIRST_QUANTUM : asfloat(n[CAUSTIC_QUANTUM]);
     for (uint k = 0; k < CAUSTIC_COUNTERS; k++)
         n[k] = 0;
     n[CAUSTIC_QUANTUM] = asuint(quantum);
+}
+
+// What a cell's resolve finds of its layers.
+struct CellState
+{
+    bool changed;
+    bool unsettled;
+}
+
+// Resolves layer `k` of cell `i`, the resting (0) or the moving one (1), from its quanta of this
+// frame, and empties those. A layer that no photon has lit for as long as it outlives its last
+// deposit ends.
+void resolve_layer(CausticsGpu* g, uint i, uint k, inout CellState cell)
+{
+    PhotonSourceGpu* source = g.source;
+    uint at = 2 * i + k;
+    uint sums = 4 * i + 2 * k;
+    uint4 low = g.accumulated[sums];
+    uint4 high = g.accumulated[sums + 1];
+    uint deposits = low.w;
+    uint level = high.w;
+    uint2 r = g.resolved[at];
+    bool fresh = caustic_history(r) == 0;
+    if (fresh && deposits == 0)
+        return;
+    float3 frame = float3(0.0);
+    if (deposits > 0)
+    {
+        g.accumulated[sums] = uint4(0);
+        g.accumulated[sums + 1] = uint4(0);
+        float size = exp2(float(g.base_cell_log2 + int(level) - 1));
+        float quantum = asfloat(g.counters[CAUSTIC_QUANTUM]);
+        frame = wide_sum(low.xyz, high.xyz) * (quantum / (size * size));
+    }
+    uint life = r.y & 0xFF;
+    float delta = caustic_delta(r);
+    float3 irradiance = unpack_signed9e5(r.x) * (1.0 / CAUSTIC_STORE_SCALE);
+    float limit = max(root.max_temporal_samples, CACHE_RESPONSIVE_SAMPLES);
+    float flux = frame_flux(g);
+    // While nothing changes a resting layer keeps a long history, and its own short mean tells it
+    // when its light has: photons that find a change no signal told of.
+    bool steady = root.hold != 0 && k == 0 && source.restless == 0;
+    uint lifetime = steady ? 255 : root.cell_lifetime;
+    // A frame without deposits estimates no light: it blends in as 0. A cell is made only
+    // by a deposit, so its absence says the frames before saw none in it: as many as a cell
+    // outlives its last deposit by, since the grid last changed its finest level or emptied,
+    // each weighed as this frame's photons' flux over its own, and those before any photon
+    // deposited as this frame. A held cell's history moves to this frame's flux.
+    float history;
+    if (k == 1)
+        history = fresh ? source.mover_absent
+            : g.history[at] * (source.layers == source.layers_before ? flux / source.flux_before : 1.0);
+    else if (fresh)
+        history = min(source.absent * flux + source.empty, steady ? CACHE_RESPONSIVE_SAMPLES + float(source.still) : float(lifetime + 1));
+    else
+        history = g.history[at] * (flux / source.flux);
+    // How much history a cell keeps follows its light's change before this frame, which this
+    // frame's estimate does not sway: a limit set by the frame itself would let a bright frame
+    // count for more than a dim one. A new cell's light has just changed.
+    if (steady)
+        limit = root.steady_samples;
+    else if (fresh || source.settling > 0 || abs(delta) > CAUSTIC_RESPONSIVE_DELTA)
+        limit = CACHE_RESPONSIVE_SAMPLES;
+    // As many frames of history where frames pass between the shots of a light that moves.
+    if (!steady && root.hold != 0)
+        limit = max(limit / float(source.interval), 2.0);
+    float3 fast = fresh || k == 1 ? float3(0.0) : unpack_signed9e5(g.fast[i]) * (1.0 / CAUSTIC_STORE_SCALE);
+    fast = lerp(fast, frame, 1.0 / min(history + 1.0, CACHE_RESPONSIVE_SAMPLES));
+    if (history == 0.0)
+    {
+        irradiance = frame;
+        delta = 0.0;
+    }
+    else
+    {
+        float before = luminance_rec2020(abs(irradiance));
+        float now = luminance_rec2020(abs(frame));
+        float change = clamp((now - before) / max(before, 1e-30), -1.0, CAUSTIC_CHANGE_MAX);
+        delta = lerp(delta, change, CAUSTIC_DELTA_RATE);
+        history = min(history, limit);
+        irradiance = (irradiance * history + frame) / (history + 1.0);
+        // The short mean holds about 2 / rate - 1 frames of photons. Its variance is that of
+        // as many photons of the cell's mean flux, twice over as photons differ in flux.
+        if (steady && history >= 2.0 * CACHE_RESPONSIVE_SAMPLES)
+        {
+            float quick = luminance_rec2020(abs(fast));
+            float held = 2.0 * (2.0 * CACHE_RESPONSIVE_SAMPLES - 1.0) * g.photons[at];
+            float variance = 4.0 * before * max(before, quick) / max(held, 1e-3);
+            float d = quick - before;
+            cell.changed = d * d > root.change_sigmas * root.change_sigmas * variance;
+            if (cell.changed)
+            {
+                irradiance = fast;
+                history = CACHE_RESPONSIVE_SAMPLES - 1.0;
+            }
+        }
+    }
+    history = min(history + 1.0, limit);
+    float photons = lerp(g.photons[at], float(deposits), 1.0 / history);
+    life = deposits == 0 ? life + 1 : 0;
+    if (life > lifetime)
+    {
+        drop_layer(g, at);
+        return;
+    }
+    uint state = life | (min(uint(ceil(history)), 255u) << 8) | (pack_half(delta) << 16);
+    // Rounded at random, so a dim cell's mean keeps creeping toward its frames.
+    float u = unit_float(hash_combine(g.frame, i));
+    g.resolved[at] = uint2(pack_signed9e5(irradiance * CAUSTIC_STORE_SCALE, u), state);
+    g.photons[at] = photons;
+    g.history[at] = history;
+    if (k == 0)
+        g.fast[i] = pack_signed9e5(fast * CAUSTIC_STORE_SCALE, u);
 }
 
 [shader("compute")]
@@ -114,104 +234,29 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
     bool evicted = false;
     bool read = false;
     bool newly_read = false;
-    bool changed = false;
-    bool unsettled = false;
+    CellState cell = {};
     if (i < root.capacity && g.checks[i] != 0 && g.checks[i] != CACHE_TOMBSTONE)
     {
-        uint4 low = g.accumulated[2 * i];
-        uint4 high = g.accumulated[2 * i + 1];
-        uint deposits = low.w;
-        uint level = high.w;
-        float3 frame = float3(0.0);
-        if (deposits > 0)
+        for (uint k = 0; k < 2; k++)
         {
-            float size = exp2(float(g.base_cell_log2 + int(level) - 1));
-            float quantum = asfloat(g.counters[CAUSTIC_QUANTUM]);
-            frame = wide_sum(low.xyz, high.xyz) * (quantum / (size * size));
+            if ((g.source.layers & (1u << k)) != 0)
+                resolve_layer(g, i, k, cell);
         }
-        uint2 r = g.resolved[i];
-        uint life = r.y & 0xFF;
-        float delta = caustic_delta(r);
-        float3 irradiance = unpack_signed9e5(r.x) * (1.0 / CAUSTIC_STORE_SCALE);
-        float limit = max(root.max_temporal_samples, CACHE_RESPONSIVE_SAMPLES);
-        float flux = frame_flux(g);
-        // A frame without deposits estimates no light: it blends in as 0. A cell is made only
-        // by a deposit, so its absence says the frames before saw none in it: as many as a cell
-        // outlives its last deposit by, since the grid last changed its finest level or emptied,
-        // each weighed as this frame's photons' flux over its own, and those before any photon
-        // deposited as this frame. A held cell's history moves to this frame's flux.
-        PhotonSourceGpu* source = root.caustics.source;
-        // While nothing changes a cell keeps a long history, and its own short mean tells it when
-        // its light has: photons that find a change no signal told of.
-        bool steady = root.hold != 0 && source.restless == 0;
-        uint lifetime = steady ? 255 : root.cell_lifetime;
-        bool fresh = caustic_history(r) == 0;
-        float history = fresh
-            ? min(source.absent * flux + source.empty, steady ? CACHE_RESPONSIVE_SAMPLES + float(source.still) : float(lifetime + 1))
-            : g.history[i] * (flux / source.flux);
-        // How much history a cell keeps follows its light's change before this frame, which this
-        // frame's estimate does not sway: a limit set by the frame itself would let a bright frame
-        // count for more than a dim one. A new cell's light has just changed.
-        if (steady)
-            limit = root.steady_samples;
-        else if (fresh || abs(delta) > CAUSTIC_RESPONSIVE_DELTA)
-            limit = CACHE_RESPONSIVE_SAMPLES;
-        float3 fast = fresh ? float3(0.0) : unpack_signed9e5(g.fast[i]) * (1.0 / CAUSTIC_STORE_SCALE);
-        fast = lerp(fast, frame, 1.0 / min(history + 1.0, CACHE_RESPONSIVE_SAMPLES));
-        if (history == 0.0)
-        {
-            irradiance = frame;
-            delta = 0.0;
-        }
-        else
-        {
-            float before = luminance_rec2020(abs(irradiance));
-            float now = luminance_rec2020(abs(frame));
-            float change = clamp((now - before) / max(before, 1e-30), -1.0, CAUSTIC_CHANGE_MAX);
-            delta = lerp(delta, change, CAUSTIC_DELTA_RATE);
-            history = min(history, limit);
-            irradiance = (irradiance * history + frame) / (history + 1.0);
-            // The short mean holds about 2 / rate - 1 frames of photons. Its variance is that of
-            // as many photons of the cell's mean flux, twice over as photons differ in flux.
-            if (steady && history >= 2.0 * CACHE_RESPONSIVE_SAMPLES)
-            {
-                float quick = luminance_rec2020(abs(fast));
-                float held = 2.0 * (2.0 * CACHE_RESPONSIVE_SAMPLES - 1.0) * g.photons[i];
-                float variance = 4.0 * before * max(before, quick) / max(held, 1e-3);
-                float d = quick - before;
-                changed = d * d > root.change_sigmas * root.change_sigmas * variance;
-                if (changed)
-                {
-                    irradiance = fast;
-                    history = CACHE_RESPONSIVE_SAMPLES - 1.0;
-                }
-            }
-        }
-        history = min(history + 1.0, limit);
-        float photons = g.photons[i];
-        photons = lerp(photons, float(deposits), 1.0 / history);
-        life = deposits == 0 ? life + 1 : 0;
-        evicted = life > lifetime;
+        // Where nothing moves any more all light has gone to the resting layer.
+        if (g.source.movers == 0 && g.source.settling == 0)
+            drop_layer(g, 2 * i + 1);
+        float resting = g.history[2 * i];
+        occupied = resting > 0.0 || g.history[2 * i + 1] > 0.0;
+        evicted = !occupied;
         if (evicted)
         {
             g.checks[i] = CACHE_TOMBSTONE;
-            g.resolved[i] = uint2(0);
-            g.photons[i] = 0.0;
-            g.history[i] = 0.0;
             g.fast[i] = 0;
             g.reads[i] = 0;
             g.first_reads[i] = 0;
         }
         else
         {
-            uint state = life | (min(uint(ceil(history)), 255u) << 8) | (pack_half(delta) << 16);
-            // Rounded at random, so a dim cell's mean keeps creeping toward its frames.
-            float u = unit_float(hash_combine(g.frame, i));
-            g.resolved[i] = uint2(pack_signed9e5(irradiance * CAUSTIC_STORE_SCALE, u), state);
-            g.photons[i] = photons;
-            g.history[i] = history;
-            g.fast[i] = pack_signed9e5(fast * CAUSTIC_STORE_SCALE, u);
-            occupied = true;
             uint stamp = g.reads[i];
             read = stamp != 0 && g.frame + 1 - stamp <= CAUSTIC_READ_FRAMES;
             // A cell that has held light since a read first found it has been measured, however
@@ -221,18 +266,16 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
                 first = stamp;
             g.first_reads[i] = first;
             newly_read = read && g.frame + 1 - first < CAUSTIC_READ_FRAMES;
-            changed = changed && read;
-            unsettled = read && history < root.settled_samples;
+            cell.changed = cell.changed && read;
+            cell.unsettled = read && resting > 0.0 && resting < root.settled_samples;
         }
-        g.accumulated[2 * i] = uint4(0);
-        g.accumulated[2 * i + 1] = uint4(0);
     }
     count_add(g.counters + CAUSTIC_OCCUPIED, occupied);
     count_add(g.counters + CAUSTIC_READ, read);
     count_add(g.counters + CAUSTIC_FRESH, newly_read);
     count_add(g.counters + CAUSTIC_EVICTED, evicted);
-    count_add(g.counters + CAUSTIC_CHANGED, changed);
-    count_add(g.counters + CAUSTIC_UNSETTLED, unsettled);
+    count_add(g.counters + CAUSTIC_CHANGED, cell.changed);
+    count_add(g.counters + CAUSTIC_UNSETTLED, cell.unsettled);
 }
 
 // One thread per slot, after the resolve.
@@ -270,16 +313,25 @@ void finish()
     s.changed = n[CAUSTIC_CHANGED];
     s.unsettled = n[CAUSTIC_UNSETTLED];
     s.restless = p.restless;
-    s.interval = p.interval;
+    s.interval = p.rest_interval;
+    s.layers = p.layers;
+    s.movers = p.movers;
     *root.stats = s;
-    p.since = 0;
-    p.still = min(p.still + 1, 255u);
+    float flux = frame_flux(root.caustics);
+    bool rests = (p.layers & CAUSTIC_RESTS) != 0;
+    if ((p.layers & CAUSTIC_MOVES) != 0)
+    {
+        p.mover_since = 0;
+        p.mover_absent = min(p.mover_absent + 1.0, CACHE_RESPONSIVE_SAMPLES);
+    }
+    p.layers_before = p.layers;
+    p.flux_before = flux;
     p.unsettled = s.unsettled;
     // Too many cells found their light gone for chance: whatever changed, all follow it.
     if (root.hold != 0 && s.changed > max(CAUSTIC_CHANGED_LEAST, uint(CAUSTIC_CHANGED_SHARE * float(s.read))))
         p.restless = CAUSTIC_RESTLESS;
 
-    if (s.started > 0)
+    if (s.started > 0 && rests)
         p.yield = lerp(float(s.seen) / float(s.started), p.yield, SOURCE_YIELD_HISTORY);
     p.read = s.read;
     p.fresh = s.fresh;
@@ -299,10 +351,12 @@ void finish()
     uint held = p.held + 1;
     // Frames before any photon deposited have no flux of their own: they wait to be weighed as
     // the first frame that has one.
-    float flux = frame_flux(root.caustics);
     float empty = p.empty;
     float absent = p.absent;
-    if (n[CAUSTIC_DEPOSITS] == 0 && absent == 0.0)
+    // The frames of the resting casters' photons alone tell what an absent cell of theirs lacks.
+    if (!rests)
+        flux = p.flux;
+    else if (n[CAUSTIC_DEPOSITS] == 0 && absent == 0.0)
         empty += 1.0;
     else
     {
@@ -315,6 +369,11 @@ void finish()
         held = 0;
         absent = 0.0;
         empty = 0.0;
+    }
+    if (rests)
+    {
+        p.since = 0;
+        p.still = min(p.still + 1, 255u);
     }
     p.next_finest = finest;
     p.held = held;

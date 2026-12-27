@@ -164,8 +164,12 @@ pub struct CausticStats {
     pub unsettled: u32,
     /// Frames for which every cell still keeps a short history.
     pub restless: u32,
-    /// Frames from one shot to the next.
+    /// Frames from one shot of the casters at rest to the next.
     pub interval: u32,
+    /// Whether the casters at rest (1) and those that move (2) shot, as bits.
+    pub layers: u32,
+    /// Entries whose casters move.
+    pub movers: u32,
 }
 
 pub(crate) fn check_settings(s: &CausticSettings) -> Result<(), Error> {
@@ -350,6 +354,9 @@ pub(crate) struct PerEntry {
     weights: Allocation<f32>,
     firsts: Allocation<u32>,
     masses: Allocation<[f32; 2]>,
+    prints: Allocation<[u32; 4]>,
+    /// Whether `prints` holds nothing yet.
+    new_prints: bool,
     interiors: Allocation<EyeInterior>,
 }
 
@@ -369,6 +376,8 @@ impl PerEntry {
             weights: device_local(device, entries, "caster weights")?,
             firsts: device_local(device, entries, "caster list firsts")?,
             masses: device_local(device, entries, "caster masses")?,
+            prints: device_local(device, entries, "caster prints")?,
+            new_prints: true,
             interiors: device_local(device, feedback_ids(tables), "light interiors")?,
         })
     }
@@ -379,10 +388,10 @@ impl Grid {
         let capacity = 1u64 << settings.capacity_log2;
         Ok(Self {
             checks: device_local(device, capacity, "caustic grid checks")?,
-            accumulated: device_local(device, 2 * capacity, "caustic grid deposits")?,
-            resolved: device_local(device, capacity, "caustic grid irradiance")?,
-            cell_photons: device_local(device, capacity, "caustic grid photons")?,
-            history: device_local(device, capacity, "caustic grid history")?,
+            accumulated: device_local(device, 4 * capacity, "caustic grid deposits")?,
+            resolved: device_local(device, 2 * capacity, "caustic grid irradiance")?,
+            cell_photons: device_local(device, 2 * capacity, "caustic grid photons")?,
+            history: device_local(device, 2 * capacity, "caustic grid history")?,
             fast: device_local(device, capacity, "caustic grid short means")?,
             reads: device_local(device, capacity, "caustic grid reads")?,
             first_reads: device_local(device, capacity, "caustic grid first reads")?,
@@ -565,6 +574,7 @@ impl Caustics {
         let hold = u32::from(self.holds());
         let [every, moving_every, steady, settled, sigmas] = trial;
         let resolve_groups = resolve_grid(capacity);
+        let new_prints = std::mem::take(&mut self.per.new_prints);
         let per = &self.per;
         self.roots.write(
             slot,
@@ -617,12 +627,15 @@ impl Caustics {
                 cell_photons: s.cell_photons,
                 producer_room: self.producer_room,
                 list_room: self.list_room,
+                prints: per.prints.gpu(),
                 hold,
                 every: every.max(1),
                 moving_every: moving_every.max(1),
                 resolve_x: resolve_groups[0],
                 resolve_y: resolve_groups[1],
+                new_prints: u32::from(new_prints),
                 _pad0: 0,
+                _pad1: 0,
                 focus: [focus[0], focus[1], focus[2], s.lod_scale],
                 clear: u32::from(clear),
                 base_cell_log2: s.base_cell_log2,
@@ -762,6 +775,8 @@ impl Caustics {
             unsettled: s.unsettled,
             restless: s.restless,
             interval: s.interval,
+            layers: s.layers,
+            movers: s.movers,
         }
     }
 

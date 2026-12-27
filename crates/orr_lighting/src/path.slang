@@ -1751,6 +1751,8 @@ public bool photon_caster(PathRoot r, uint index, inout Sampler rng, out PhotonC
     k.origin_scale = traced_scale(t);
     k.material = t.material;
     k.positions = t.corners.position;
+    if (!maps_photons(g) && source.prints[entry].z > 0)
+        k.cell |= PHOTON_MOVES;
     return true;
 }
 
