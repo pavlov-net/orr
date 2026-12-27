@@ -490,11 +490,15 @@ public struct FillLoss<let N : int, let O : int> : INetLoss<O>
     }
 }
 
-/// Adds what a frame of the reference shows at `pixel`.
+/// Adds what a frame of the reference shows at `pixel`. A sample that is not a number counts as none:
+/// it would leave the pixel without any light to teach.
 public void teach_body(FillRoot r, uint2 pixel)
 {
     Taught* t = r.taught + (pixel.y * r.view.extent.x + pixel.x);
-    t.radiance += r.radiance.get<Texture2D<float4>>().Load(int3(pixel, 0)).rgb / pre_exposure(r);
+    float3 light = r.radiance.get<Texture2D<float4>>().Load(int3(pixel, 0)).rgb / pre_exposure(r);
+    if (!all(isfinite(light)))
+        return;
+    t.radiance += light;
     t.frames += 1.0;
 }
 

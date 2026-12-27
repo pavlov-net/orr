@@ -15,6 +15,8 @@ import re
 import subprocess
 import time
 
+import numpy as np
+
 
 def record(command, out, a, extent, seed):
     rng = random.Random(seed)
@@ -37,7 +39,11 @@ def record(command, out, a, extent, seed):
     with open(out / "log.txt", "w") as log:
         code = subprocess.run(command, env=env, stdout=log, stderr=log).returncode
     good = code == 0 and len(list(out.glob("*.frames"))) == len(runs)
-    print(f"{out.name} {time.time() - started:.0f}s {'' if good else f'FAILED ({code}), see {out / "log.txt"}'}", flush=True)
+    lost = ""
+    if good:
+        frames = np.fromfile(out / "taught.bin", "<f4")[3::4]
+        lost = f"{1e6 * (1 - frames.mean() / frames.max()):.0f} in a million samples not numbers "
+    print(f"{out.name} {time.time() - started:.0f}s {lost}{'' if good else f'FAILED ({code}), see {out / "log.txt"}'}", flush=True)
     return good
 
 
