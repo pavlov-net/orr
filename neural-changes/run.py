@@ -21,8 +21,8 @@ p.add_argument("--dry", action="store_true")
 a = p.parse_args()
 
 BRIGHT = "regain=32,regain_wide=1"
-# The final one, which moves little a frame.
-FINAL = BRIGHT + ",regain_frame=400,regain_soft=4"
+# The final one, which moves little a frame and forgets when a tile's light changes from the last.
+FINAL = BRIGHT + ",regain_frame=400,regain_soft=4,regain_change=35,regain_level=1"
 PATHS = "sparse=1,photons=25,exp=128,nrc=2097152,depth=8"
 TABLE = "nrc=2163136,nrc_base=-7,nrc_hides=0,nrc_drift=0,go=10,seen=25"
 S = {
@@ -39,6 +39,7 @@ S = {
     "table": PATHS + "," + TABLE + "," + FINAL,
     # Fixes for the light cache's own delay.
     "hint": "hint=60",
+    "finalhint": FINAL + ",hint=60",
     "ramp": "hint=16,hint_grow=50",
     # Without the denoiser.
     "main0": "rr=0",
@@ -52,9 +53,9 @@ S = {
     "sparsefinal": "sparse=1,exp=128," + FINAL,
     "tablehint": PATHS + "," + TABLE + "," + FINAL + ",hint=60",
 }
-EACH = "main sparse bright final hint all allhint table tablehint photons search depth"
-SHORT = "main final hint all allhint table tablehint"
-MOVE = "main photons sparse search bright final hint all allhint table"
+EACH = "main sparse bright final hint finalhint all allhint table tablehint photons search depth"
+SHORT = "main final hint finalhint all allhint table tablehint"
+MOVE = "main photons sparse search bright final hint finalhint all allhint table"
 
 LAKE = ["--script", "lakeside", "--script-frames", "100000000", "--ev100", "9"]
 # name: program, arguments, environment, script, rows, frames of a reference
