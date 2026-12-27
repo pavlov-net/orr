@@ -1381,8 +1381,9 @@ impl Renderer {
     /// [`FrameStats::gpu`] is its own work's, whole, with
     /// [`PassResult::exact`](gpu::PassResult::exact) set. Otherwise a pass's time can lose
     /// its last workgroups to later passes and take in the tail of earlier ones. Passes stop
-    /// overlapping in such a frame, so it takes longer than the frames around it; turn it on
-    /// for the frames to measure and off after.
+    /// overlapping in such a frame, and it overlaps neither the frame before nor the one after, so
+    /// it takes longer than the frames around it; turn it on for the frames to measure and off
+    /// after.
     pub fn set_exact_timing(&mut self, exact: bool) {
         self.scenes.set_exact_timing(exact);
     }

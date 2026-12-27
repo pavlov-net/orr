@@ -1807,11 +1807,21 @@ impl ReconstructionFeature for LateFeature {
     }
 }
 
+/// How [`late_reads`] runs its frames.
+#[derive(Clone, Copy, PartialEq)]
+enum Pace {
+    /// Each frame completes before the next begins.
+    Waited,
+    InFlight,
+    /// In flight, every other frame timed exactly.
+    Exact,
+}
+
 /// Renders `pack`'s floor and box by traced camera rays, the camera jumping around them each
-/// frame, with a slow ray reconstruction and each frame waited on or left in flight. Returns what
-/// each frame's ray reconstruction read, as linear green and as depth, and whether any frame's
-/// paths began before the ray reconstruction of the frame before had ended.
-fn late_reads(pack: &Arc<[u8]>, waited: bool) -> (Vec<[Vec<f64>; 2]>, bool) {
+/// frame, with a slow ray reconstruction. Returns what each frame's ray reconstruction read, as
+/// linear green and as depth, and whether any frame's paths (with [`Pace::Exact`] any pass of it)
+/// began before the ray reconstruction of the frame before had ended.
+fn late_reads(pack: &Arc<[u8]>, pace: Pace) -> (Vec<[Vec<f64>; 2]>, bool) {
     let d = device();
     let mut r = Renderer::new(d, renderer_desc()).unwrap();
     let reads = Arc::new(Mutex::new(Vec::new()));
@@ -1839,6 +1849,7 @@ fn late_reads(pack: &Arc<[u8]>, waited: bool) -> (Vec<[Vec<f64>; 2]>, bool) {
     let mut last = None;
     for i in 0..10 {
         frame += 1;
+        r.set_exact_timing(pace == Pace::Exact && i % 2 == 0);
         let mut f = r
             .begin_frame(FrameDesc {
                 time: time(frame),
@@ -1866,7 +1877,7 @@ fn late_reads(pack: &Arc<[u8]>, waited: bool) -> (Vec<[Vec<f64>; 2]>, bool) {
         )
         .unwrap();
         let end = f.end().unwrap();
-        if waited {
+        if pace == Pace::Waited {
             wait(end);
         }
         last = Some(end);
@@ -1875,9 +1886,11 @@ fn late_reads(pack: &Arc<[u8]>, waited: bool) -> (Vec<[Vec<f64>; 2]>, bool) {
             let pass = stats.gpu.iter().find(|p| p.name == name);
             pass.and_then(|p| p.cpu)
         };
-        if let (Some((began, _)), Some((_, ended))) =
-            (pass("view and update paths"), pass("ray_reconstruction"))
-        {
+        let began = match pace {
+            Pace::Exact => stats.gpu.iter().filter_map(|p| Some(p.cpu?.0)).min(),
+            _ => pass("view and update paths").map(|(began, _)| began),
+        };
+        if let (Some(began), Some((_, ended))) = (began, pass("ray_reconstruction")) {
             times.insert(stats.frame, (began, ended));
         }
     }
@@ -1905,8 +1918,8 @@ fn late_reads(pack: &Arc<[u8]>, waited: bool) -> (Vec<[Vec<f64>; 2]>, bool) {
 #[test]
 fn traced_views_overlap_the_ray_reconstruction_of_the_frame_before() {
     let pack = floor_and_box();
-    let (waited, _) = late_reads(&pack, true);
-    let (overlapped, overlaps) = late_reads(&pack, false);
+    let (waited, _) = late_reads(&pack, Pace::Waited);
+    let (overlapped, overlaps) = late_reads(&pack, Pace::InFlight);
     let d = device();
     if d.caps().calibrated_timestamps {
         assert_eq!(overlaps, overlaps_paths(d), "whether frames overlapped");
@@ -1927,6 +1940,18 @@ fn traced_views_overlap_the_ray_reconstruction_of_the_frame_before() {
             );
         }
     }
+    assert_clean();
+}
+
+/// A frame timed exactly overlaps neither the frame before nor the one after, whose work on another
+/// queue would stretch its passes.
+#[test]
+fn exactly_timed_frames_run_beside_no_other_frame() {
+    let (_, overlaps) = late_reads(&floor_and_box(), Pace::Exact);
+    assert!(
+        !overlaps,
+        "a frame began beside the ray reconstruction before it"
+    );
     assert_clean();
 }
 

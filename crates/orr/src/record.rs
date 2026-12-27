@@ -139,6 +139,8 @@ struct Recorder {
     /// Frame ids whose image, and whose pass times, are to come.
     images: HashSet<u64>,
     timed: HashSet<u64>,
+    /// The figures of the last frame filed.
+    before: Option<FrameStats>,
     /// Frames whose passes overlap, as `frame_ms` counts them, and of each the time that any pass was
     /// at work on the GPU and the time of the render thread.
     overlapping: HashSet<u64>,
@@ -202,6 +204,7 @@ fn recorder() -> Option<std::sync::MutexGuard<'static, Recorder>> {
             lit: 0,
             images: HashSet::new(),
             timed: HashSet::new(),
+            before: None,
             overlapping: HashSet::new(),
             each: String::new(),
             busy: Vec::new(),
@@ -843,7 +846,12 @@ pub(crate) fn begin(
             r.passes.entry(name).or_default().push(ms);
         }
     }
-    let line = denoiser(stats);
+    // The denoiser runs beside the next frame's passes, whose figures come a frame later.
+    let before = r.before.take().filter(|b| b.frame != stats.frame);
+    let line = before
+        .as_ref()
+        .map_or_else(String::new, |b| denoiser(b, stats));
+    r.before = Some(stats.clone());
     if !line.is_empty() {
         let (name, lit) = (r.variant().name.clone(), r.lit);
         let _ = writeln!(r.each, "{name},{lit},{line}");
@@ -862,8 +870,12 @@ pub(crate) fn begin(
 
 /// Of the denoiser's pass: its frame, when it began (seconds of the Unix clock), whether it was timed
 /// on its own, its milliseconds, those of all passes together, and the milliseconds that others of its
-/// frame ran beside it, by name. Empty for a frame without one.
-fn denoiser(stats: &FrameStats) -> String {
+/// frame and of `next` ran beside it, by name. Empty for a frame without one, or whose next one's
+/// figures were never read.
+fn denoiser(stats: &FrameStats, next: &FrameStats) -> String {
+    if next.frame != stats.frame + 1 {
+        return String::new();
+    }
     let named = |p: &&orr_gpu::PassResult| matches!(p.name, "ray_reconstruction" | "metalfx");
     let Some(p) = stats.gpu.iter().find(named) else {
         return String::new();
@@ -875,7 +887,8 @@ fn denoiser(stats: &FrameStats) -> String {
     let mut beside = String::new();
     if let Some((from, to)) = p.cpu {
         began = clock.saturating_sub(from.elapsed());
-        for (other, (a, b)) in stats.gpu.iter().filter_map(|o| Some((o.name, o.cpu?))) {
+        let passes = stats.gpu.iter().chain(&next.gpu);
+        for (other, (a, b)) in passes.filter_map(|o| Some((o.name, o.cpu?))) {
             let shared = b.min(to).saturating_duration_since(a.max(from));
             if other != p.name && shared.as_micros() >= 20 {
                 let _ = write!(beside, "{other}:{:.2};", 1e3 * shared.as_secs_f64());
