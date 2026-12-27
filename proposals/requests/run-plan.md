@@ -30,9 +30,25 @@ A program that starts from a kept reference still takes `ref` as its first setti
 `main:rr=1|main-mv:MV|cut1:rr=1,cut=1,frames=8|cut8:rr=1,cut=8,frames=8|cut32:rr=1,cut=32,frames=8`, with two throwaway rows first in m,
 and in p also `sixs:rr=1,sparse=1|sixs-mv:MV,sparse=1`.
 
+## D. A bar full of glasses, right after C
+
+`scene-viewer glass_bar.usda --camera NAME --headless --frames 1000000`, unpacked from glass_bar.usda.gz beside this file, for the
+cameras Bar, Counter, Window and Corner. One reference a camera, 2048 frames, made in m.
+
+1. m: `ref:frames=2048|w1:rr=1|w2:rr=1|main:rr=1|main-mv:rr=1,yaw=20,frames=16`
+2. p: `ref|six:rr=1|six-mv:rr=1,yaw=20,frames=16|sixs:rr=1,sparse=1|sixs-mv:rr=1,yaw=20,frames=16,sparse=1`
+
+Only yaw here: the camera must not slide through a glass. Check on the first images that DLSS is on and the output is 1920 wide.
+
+## A, last view. NVIDIA's forest
+
+`nvidia-forest --scene DIR --pack FILE --headless --frames 1000000 --reconstruction upscale --extent 1920x1080` with
+`ORR_REC_TIME=10`, the pack's own view first, then one under the trees with `--stand`, in deep shade with sun spots on the ground; note
+its numbers. Rows as in A for m and p, 1024 reference frames. Start nothing more above 24 GB of video memory.
+
 ## Not in this turn
 
-The bar scene, the scripted lights, the forest (no pack on the machine) and the complete render list.
+The scripted lights, the flickering lamp (the changing lights thread has the recorder for it) and the complete render list.
 
 ## What to send
 
