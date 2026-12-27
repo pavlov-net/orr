@@ -38,9 +38,8 @@ struct Root
     uint count;                  // of all of them
     float go;                    // the average shares of bounces to trace where doubts set them
     float seen;
-    uint _pad0;
-    uint _pad1;
-    uint _pad2;
+    uint keeps;                  // samples kept for later frames; 0 to train on the frame's own
+    NeuralSample* replay;        // `keeps`
 }
 ORR_ROOT(Root);
 
@@ -129,6 +128,12 @@ void begin()
     NeuralState* s = root.cache.state;
     s.count = min(s.taken, root.cache.capacity);
     s.batch = min(s.count / root.iterations, root.batch);
+    if (root.keeps > 0)
+    {
+        s.head = (s.head + min(s.count, root.keeps)) % root.keeps;
+        s.kept = min(s.kept + s.count, root.keeps);
+        s.batch = s.kept > 0 ? root.batch : 0;
+    }
     // Aims past the samples a frame trains on, since the count wanders.
     float wanted = 1.1 * float(min(root.batch * root.iterations, root.cache.capacity));
     s.accept = s.offered > 0 ? min(wanted / float(s.offered), 1.0) : 1.0;
@@ -199,6 +204,16 @@ void fix_add(float4* sum, float4 more)
     atomic_add_f32(at + 1, more.y);
     atomic_add_f32(at + 2, more.z);
     atomic_add_f32(at + 3, more.w);
+}
+
+// Keeps the frame's samples for later ones, those before `NeuralState.head`.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void keep(uint3 id: SV_DispatchThreadID)
+{
+    NeuralState* s = root.cache.state;
+    if (id.x < min(s.count, root.keeps))
+        root.replay[(s.head + root.keeps - 1 - id.x) % root.keeps] = root.cache.samples[id.x];
 }
 
 // Weighs the frame's samples against the answers lookups get, by place. Adam's steps settle under the
@@ -281,7 +296,14 @@ void gradients(uint3 id: SV_DispatchThreadID)
     NeuralSample sample = {};
     if (live)
     {
-        sample = c.samples[id.x * root.iterations + root.iteration];
+        if (root.keeps > 0)
+        {
+            // Any of those kept, the last of which lie before `NeuralState.head`.
+            uint back = pcg3d(uint3(id.x, s.step, 0x72706c79u)).x % s.kept;
+            sample = root.replay[(s.head + root.keeps - 1 - back) % root.keeps];
+        }
+        else
+            sample = c.samples[id.x * root.iterations + root.iteration];
         live = sample.set != 0;
     }
     NeuralQuery q;

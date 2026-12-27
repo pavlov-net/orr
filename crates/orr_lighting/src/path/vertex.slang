@@ -1548,9 +1548,11 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             {
                 LobeAlbedo lobes = b.albedo();
                 NeuralQuery q;
-                neural_entries(r.cache.neural, r.cache, r.scene, g.position, float4(u_cell, rng.next()), q.entry);
+                float4 u_entry = float4(u_cell, rng.next());
                 bool raw = neural_raw(r.cache.neural);
                 q.normal = raw ? cache_normal(g) : g.normal;
+                neural_entries(r.cache.neural, r.cache, r.scene, g.position, u_entry, q.entry, neural_kind(r.cache.neural, 0, q.normal));
+                q.fix = neural_fix_cells(r.cache.neural, r.cache, r.scene, g.position, q.normal, u_entry);
                 q.view = -dir;
                 q.albedo = cache_albedo(lobes, g.bsdf);
                 q.roughness = g.bsdf.specular_roughness;

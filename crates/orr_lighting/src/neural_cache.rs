@@ -13,7 +13,7 @@ use crate::nn::{Learner, Network};
 use crate::scene::{FRAME_SLOTS, Ring, Roots, device_local};
 use crate::shaders::neural_cache::train;
 use crate::shaders::neural_tables::{
-    FIX_CELLS, NEURAL_BOUNCE_COLUMNS, NEURAL_BOUNCE_ROWS, NEURAL_GLOSS, NEURAL_INPUTS,
+    DUMP_WORDS, FIX_CELLS, NEURAL_BOUNCE_COLUMNS, NEURAL_BOUNCE_ROWS, NEURAL_GLOSS, NEURAL_INPUTS,
     NEURAL_LAYERS, NEURAL_OUTPUTS, NEURAL_SPREADS, NEURAL_TABLE_PACKED, NEURAL_WIDTH, SHADOW_CELLS,
     TABLE_ALL_CELLS, TABLE_COLUMNS, TABLE_REGIONS, TABLE_ROWS,
 };
@@ -111,6 +111,16 @@ struct Settings {
     restart: u64,
     /// Frames after which each cell of the table forgets what it learned by then, 0 for never.
     ripe: u32,
+    /// `base_log2` of the network's features, and whether surfaces that face
+    /// apart have features of their own.
+    net_base: i32,
+    facing: u32,
+    /// Bounces to record with what the table held for them, from the first frame on, and the file that
+    /// gets them when the cache goes.
+    dumps: u32,
+    dump: String,
+    /// Samples kept to train on in later frames, 0 for none.
+    keeps: u32,
     /// Train on frames of this index and below alone.
     until: u64,
 }
@@ -132,6 +142,8 @@ pub(crate) struct NeuralCache {
     seconds: Allocation<[u32; 4]>,
     fix_sums: Allocation<[f32; 4]>,
     fixes: Allocation<[u16; 4]>,
+    replay: Allocation<NeuralSample>,
+    dump: Allocation<[f32; 4]>,
     readback: Allocation<f32>,
     roots: Ring<NeuralCacheGpu>,
     train_roots: Roots<train::Root, { FRAME_SLOTS * MAX_STEPS }>,
@@ -148,6 +160,8 @@ pub(crate) struct TrainPipelines {
     change: ComputePipeline,
     measure: ComputePipeline,
     begin: ComputePipeline,
+    keep: ComputePipeline,
+    correct: ComputePipeline,
     gradients: ComputePipeline,
     step_features: ComputePipeline,
     next_step: ComputePipeline,
@@ -164,6 +178,8 @@ impl TrainPipelines {
             change: kernel("change")?,
             measure: kernel("measure")?,
             begin: kernel("begin")?,
+            keep: kernel("keep")?,
+            correct: kernel("correct")?,
             gradients: kernel("gradients")?,
             step_features: kernel("step_features")?,
             next_step: kernel("next_step")?,
@@ -184,6 +200,17 @@ fn var<T: std::str::FromStr>(name: &str, default: T) -> T {
             v.parse()
                 .unwrap_or_else(|_| panic!("{name} can't be {v:?}"))
         })
+}
+
+impl Drop for NeuralCache {
+    fn drop(&mut self) {
+        if self.settings.dumps == 0 {
+            return;
+        }
+        let held = self.dump.as_slice().unwrap();
+        let words = held.as_flattened().iter().flat_map(|v| v.to_le_bytes());
+        std::fs::write(&self.settings.dump, words.collect::<Vec<_>>()).expect("ORR_NRC_DUMP");
+    }
 }
 
 impl NeuralCache {
@@ -238,6 +265,11 @@ impl NeuralCache {
             report: var("ORR_NRC_REPORT", 0) != 0,
             restart: var("ORR_NRC_RESTART", 0),
             ripe: var("ORR_NRC_RIPE", 0),
+            net_base: var("ORR_NRC_NETBASE", var("ORR_NRC_BASE", -5)),
+            facing: var("ORR_NRC_FACING", 0),
+            dumps: var("ORR_NRC_DUMPS", 0),
+            dump: var("ORR_NRC_DUMP", String::new()),
+            keeps: var("ORR_NRC_KEEPS", 0),
             until: var("ORR_NRC_UNTIL", u64::MAX),
         };
         assert!((1..=MAX_STEPS as u32).contains(&settings.steps));
@@ -268,6 +300,22 @@ impl NeuralCache {
                 device,
                 2 * u64::from(TABLE_COLUMNS * TABLE_ROWS),
                 "bounce table starts",
+            )?,
+            fix_sums: device_local(
+                device,
+                2 * u64::from(FIX_CELLS),
+                "neural cache correction sums",
+            )?,
+            fixes: device_local(device, u64::from(FIX_CELLS), "neural cache corrections")?,
+            dump: device.gpu_malloc(
+                MemoryKind::Readback,
+                u64::from(DUMP_WORDS * settings.dumps.max(1)),
+                "bounce table records",
+            )?,
+            replay: device_local(
+                device,
+                u64::from(settings.keeps.max(1)),
+                "neural cache kept samples",
             )?,
             bounces: device_local(
                 device,
@@ -362,7 +410,10 @@ impl NeuralCache {
                 again_least: s.again_least,
                 doubt: s.doubt,
                 ripe: s.ripe / 16,
-                _pad: 0,
+                net_base: s.net_base,
+                facing: s.facing,
+                dumps: s.dumps,
+                dump: self.dump.gpu().cast(),
                 seconds: self.seconds.gpu().cast(),
             },
         );
@@ -394,9 +445,8 @@ impl NeuralCache {
                     count: state.outputs.end,
                     go: s.go / 100.0,
                     seen: s.seen / 100.0,
-                    _pad0: 0,
-                    _pad1: 0,
-                    _pad2: 0,
+                    keeps: s.keeps,
+                    replay: self.replay.gpu(),
                 },
             );
         }
@@ -440,6 +490,14 @@ impl NeuralCache {
         next(list);
         list.dispatch(&p.begin, root(0), [1, 1, 1]);
         next(list);
+        if s.keeps > 0 {
+            list.dispatch(&p.keep, root(0), [capacity.div_ceil(64), 1, 1]);
+            next(list);
+        }
+        if s.fix_need > 0.0 {
+            list.dispatch(&p.correct, root(0), [capacity.div_ceil(64), 1, 1]);
+            next(list);
+        }
         for step in 0..s.steps {
             list.dispatch(&p.gradients, root(step), [s.batch.div_ceil(32), 1, 1]);
             next(list);

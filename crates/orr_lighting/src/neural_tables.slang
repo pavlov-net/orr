@@ -41,8 +41,8 @@ public static const uint NEURAL_BOUNCE = 1 << 4;
 // It learns that light by its direction too, and views' first vertices take each diffuse ray from
 // `NeuralCacheGpu.guide` draws in proportion to it.
 public static const uint NEURAL_GUIDE = 1 << 5;
-// A table of means by place takes the part of the network in NEURAL_BOUNCE, for comparison: every
-// diffuse bounce adds to it.
+// A table of means by place takes the part of the network in NEURAL_BOUNCE, or with it answers by both:
+// every diffuse bounce adds to it.
 public static const uint NEURAL_TABLE = 1 << 6;
 // Its lookups blend all the voxel sizes by how many bounces each holds.
 public static const uint NEURAL_TABLE_BLEND = 1 << 7;
@@ -102,6 +102,7 @@ public static const float DOUBT_UNITS = 256.0;
 public static const float DOUBT_LEAST = 0.25;
 // What a voxel keeps of its first bounces once `NeuralCacheGpu.ripe`.
 public static const float TABLE_FADE = 1.0 / 16.0;
+[Host] public static const uint DUMP_WORDS = 8;
 // Bounces a voxel holds before a lookup takes it.
 public static const float TABLE_NEED = 64.0;
 // Pixels whose bounces add to the table.
@@ -165,6 +166,10 @@ public struct NeuralState
     uint2 shares;
     uint2 shared;
     float2 gains;
+    // Samples that were kept for later frames, and where the last frame's are.
+    uint kept;
+    uint head;
+    uint dumped;
     // By how many doublings samples lie over the answer there, from NEURAL_SPREAD_LEAST: how many, and
     // their summed light over the answer.
     uint spread[NEURAL_SPREADS];
@@ -242,7 +247,10 @@ public struct NeuralCacheGpu
     float again_least;
     float doubt;                 // the power of a place's doubt its share of traced bounces goes by; 0 for one share
     uint ripe;                   // sixteens of frames after which a cell of the table forgets its first bounces; 0 for never
-    uint _pad;
+    int net_base;                // `base_log2` of the network's features
+    uint facing;                 // whether surfaces that face apart have features of their own
+    uint dumps;                  // records `dump` holds
+    float4* dump;                // DUMP_WORDS a record: a bounce's light with what the table held for it before
     // Per pixel of a view the shadow job of NEURAL_SECOND in three words: where it starts, and red; its
     // target, and green; `frame` + 1 with whether the target is a direction in the top bit, 0 once
     // traced, its light and blue.
