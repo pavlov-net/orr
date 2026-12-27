@@ -10,7 +10,7 @@ use crate::Error;
 use crate::nn::{Learner, Network};
 use crate::scene::device_local;
 use crate::shaders::pixel_fill::{
-    FILL_DENOISE, FILL_H, FILL_I, FILL_L, FILL_NETWORK, FILL_O, FILL_SPATIAL, fill,
+    FILL_DENOISE, FILL_GUIDED, FILL_H, FILL_I, FILL_L, FILL_NETWORK, FILL_O, FILL_SPATIAL, fill,
 };
 use crate::shaders::types::{FillRoot, FillSample};
 
@@ -20,6 +20,7 @@ const SAMPLES: u32 = 32_768;
 /// What a view's fill keeps between frames.
 pub(crate) struct PixelFill {
     side: u32,
+    mode: u32,
     samples: Allocation<FillSample>,
     /// The last frame's pixels and this one's, which take turns.
     pixels: [Allocation<FillSample>; 2],
@@ -61,6 +62,7 @@ impl PixelFill {
         list: &mut CommandList<'_>,
         extent: [u32; 2],
         side: u32,
+        mode: u32,
     ) -> Result<Self, Error> {
         let pipeline = |entry| -> Result<_, Error> {
             let stage = ShaderStage::new(device, &fill::MODULE, entry, SpecData::default())?;
@@ -80,6 +82,7 @@ impl PixelFill {
         network.weights[start..].iter_mut().for_each(|w| *w *= 0.01);
         Ok(Self {
             side,
+            mode,
             samples: device_local(device, u64::from(count), "fill samples")?,
             pixels: [
                 device_local(device, pixels, "filled pixels")?,
@@ -97,21 +100,23 @@ impl PixelFill {
         })
     }
 
-    pub(crate) fn side(&self) -> u32 {
-        self.side
+    /// Whether it fills blocks of `side` pixels in the way of `mode`. Its network fits one way alone.
+    pub(crate) fn is_for(&self, side: u32, mode: u32) -> bool {
+        self.side == side && self.mode == mode
     }
 
     /// Records the fill in the way of `mode`: 1 at fixed weights, 2 with the network; and with 4
-    /// a denoiser for every pixel, and with 8 nothing of the last frame. Waits for compute and
+    /// a denoiser for every pixel, with 8 nothing of the last frame, and with 32 a network that goes
+    /// by the last frame's light, not by the samples'. Waits for compute and
     /// ray tracing work, and orders compute after it.
     pub(crate) fn record(
         &mut self,
         list: &mut CommandList<'_>,
         extent: [u32; 2],
         frame: &FillFrame,
-        mode: u32,
         stages: bool,
     ) {
+        let mode = self.mode;
         let network = mode & 2 != 0;
         let root = FillRoot {
             view: frame.view,
@@ -136,7 +141,8 @@ impl PixelFill {
             side: self.side,
             mode: if network { FILL_NETWORK } else { 0 }
                 | if mode & 4 != 0 { FILL_DENOISE } else { 0 }
-                | if mode & 8 != 0 { FILL_SPATIAL } else { 0 },
+                | if mode & 8 != 0 { FILL_SPATIAL } else { 0 }
+                | if mode & 32 != 0 { FILL_GUIDED } else { 0 },
             stride: self.stride,
         };
         let wait = |list: &mut CommandList<'_>| {
