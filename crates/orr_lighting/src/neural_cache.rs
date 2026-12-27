@@ -14,10 +14,10 @@ use crate::scene::{FRAME_SLOTS, Ring, Roots, device_local};
 use crate::shaders::neural_cache::train;
 use crate::shaders::neural_tables::{
     FIX_CELLS, NEURAL_BOUNCE_COLUMNS, NEURAL_BOUNCE_ROWS, NEURAL_GLOSS, NEURAL_INPUTS,
-    NEURAL_LAYERS, NEURAL_OUTPUTS, NEURAL_WIDTH, SHADOW_CELLS, TABLE_ALL_CELLS, TABLE_COLUMNS,
-    TABLE_ROWS,
+    NEURAL_LAYERS, NEURAL_OUTPUTS, NEURAL_TABLE_PACKED, NEURAL_WIDTH, SHADOW_CELLS,
+    TABLE_ALL_CELLS, TABLE_COLUMNS, TABLE_REGIONS, TABLE_ROWS,
 };
-use crate::shaders::types::{NeuralCacheGpu, NeuralSample, NeuralState};
+use crate::shaders::types::{NeuralCacheGpu, NeuralSample, NeuralState, TableRegion};
 use crate::{Error, KernelSet, pipeline};
 
 /// Settings that replace the environment's, by the names there without `ORR_NRC_` in lower case, and
@@ -105,6 +105,7 @@ pub(crate) struct NeuralCache {
     shadows: Allocation<u32>,
     keys: Allocation<u32>,
     starts: Allocation<[u32; 4]>,
+    regions: Allocation<TableRegion>,
     fix_sums: Allocation<[f32; 4]>,
     fixes: Allocation<[u16; 4]>,
     readback: Allocation<f32>,
@@ -115,6 +116,7 @@ pub(crate) struct NeuralCache {
 
 pub(crate) struct TrainPipelines {
     reset: ComputePipeline,
+    regions: ComputePipeline,
     measure: ComputePipeline,
     begin: ComputePipeline,
     correct: ComputePipeline,
@@ -129,6 +131,7 @@ impl TrainPipelines {
         let kernel = |name| pipeline(device, kernels, &train::MODULE, name);
         Ok(Self {
             reset: kernel("reset")?,
+            regions: kernel("regions")?,
             measure: kernel("measure")?,
             begin: kernel("begin")?,
             correct: kernel("correct")?,
@@ -175,7 +178,7 @@ impl NeuralCache {
             gloss: var("ORR_NRC_GLOSS", 0.5),
             gloss_share: var("ORR_NRC_GSHARE", 0.1),
             hides: var("ORR_NRC_HIDES", 1),
-            drift: var("ORR_NRC_DRIFT", 6.0),
+            drift: var("ORR_NRC_DRIFT", 4.0),
             drift_frames: var("ORR_NRC_DFRAMES", 8.0),
             steps: var("ORR_NRC_STEPS", 4),
             batch: var("ORR_NRC_BATCH", 16384),
@@ -216,6 +219,7 @@ impl NeuralCache {
             table: device_local(device, u64::from(TABLE_ALL_CELLS), "bounce table")?,
             keys: device_local(device, u64::from(TABLE_ALL_CELLS), "bounce table keys")?,
             shadows: device_local(device, u64::from(SHADOW_CELLS), "shadow table")?,
+            regions: device_local(device, u64::from(TABLE_REGIONS), "bounce table regions")?,
             starts: device_local(
                 device,
                 2 * u64::from(TABLE_COLUMNS * TABLE_ROWS),
@@ -292,6 +296,7 @@ impl NeuralCache {
                 fix_most: s.fix_most,
                 gloss: s.gloss,
                 gloss_share: s.gloss_share,
+                regions: self.regions.gpu(),
                 drift: s.drift,
                 drift_frames: s.drift_frames,
                 frame: frame as u32,
@@ -351,6 +356,9 @@ impl NeuralCache {
             list.dispatch(&p.reset, root(0), [(1 << s.entries_log2) / 256, 1, 1]);
             list.dispatch(&p.forget, root(0), [capacity.div_ceil(64), 1, 1]);
             return;
+        }
+        if s.mode & NEURAL_TABLE_PACKED != 0 {
+            list.dispatch(&p.regions, root(0), [TABLE_REGIONS / 64, 1, 1]);
         }
         if !self.trains {
             return;

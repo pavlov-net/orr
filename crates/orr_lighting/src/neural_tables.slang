@@ -65,7 +65,10 @@ public static const uint NEURAL_TABLE_FAR = 1 << 9;
 // The table keeps each voxel's key, mean and count together, and a bounce adds to two of the voxel
 // sizes: always NEURAL_TABLE_BLEND, and no NEURAL_TABLE_FAR. With NEURAL_TABLE_SPREAD the wider voxel
 // takes the place of the largest size.
-public static const uint NEURAL_TABLE_PACKED = 1 << 16;
+[Host] public static const uint NEURAL_TABLE_PACKED = 1 << 16;
+[Host] public static const uint TABLE_REGIONS = 1 << 16;
+// Of NEURAL_TABLE_PACKED, for its times of 4 frames, as TABLE_LIFE.
+public static const uint PACKED_LIFE = 32;
 // To time its parts: lookups read nothing, or bounces add nothing.
 public static const uint NEURAL_TABLE_UNREAD = 1 << 17;
 public static const uint NEURAL_TABLE_UNTAUGHT = 1 << 18;
@@ -137,6 +140,19 @@ public struct NeuralState
     float ratio;                 // what this frame changed `scale` by
 }
 
+// A block of wide voxels of NEURAL_TABLE_PACKED, whose bounces of late tell where the lights changed.
+public struct TableRegion
+{
+    // This frame's bounces: the sums of their light, of what the table held for them and of the square
+    // of the difference, and how many.
+    float4 now;
+    float4 late;                 // the same of the frames before, each counting less than the next
+    float ratio;                 // what the table's light is multiplied by to be today's
+    float more;                  // the light to add to that
+    uint fades;                  // whether what its voxels hold is of the past
+    uint _pad0;
+}
+
 public struct NeuralCacheGpu
 {
     NetGpu* net;
@@ -176,10 +192,11 @@ public struct NeuralCacheGpu
     float fix_most;              // samples it remembers
     float gloss;                 // the least roughness of the reflections NEURAL_GLOSS takes
     float gloss_share;           // of their rays that are traced
-    // A bounce's deviation from the mean, times the deviations by which a wide voxel's light of late
-    // must differ from its mean before lookups follow it; 0 to never.
+    TableRegion* regions;        // TABLE_REGIONS
+    // Deviations by which a region's bounces of late must differ from the table before lookups follow
+    // them; 0 to never.
     float drift;
-    float drift_frames;          // until a bounce counts half in the light of late
+    float drift_frames;          // until a bounce counts half among those of late
     uint frame;
     uint hides;                  // whether one in 16 of the paths it answers for goes on to train on
     float step;                  // what the light of a bounce is multiplied by, to try the lights changing

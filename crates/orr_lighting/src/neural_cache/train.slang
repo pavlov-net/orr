@@ -86,6 +86,12 @@ void reset(uint3 id: SV_DispatchThreadID)
             root.cache.table[b] = float4(0.0);
             root.cache.keys[b] = 0;
         }
+        for (uint b = i; b < TABLE_REGIONS; b += root.entries)
+        {
+            TableRegion r = {};
+            r.ratio = 1.0;
+            root.cache.regions[b] = r;
+        }
         for (uint b = i; b < 2 * TABLE_COLUMNS * TABLE_ROWS; b += root.entries)
             root.cache.starts[b] = uint4(0);
     }
@@ -346,6 +352,28 @@ void next_step()
     s.touched = 0;
     if (root.iteration + 1 < root.iterations)
         s.loss = 0.0;
+}
+
+// The most that a region multiplies the table's light by. What has risen further adds the same light
+// everywhere instead, as a place that was dark says little of its new light.
+static const float REGION_RISE = 4.0;
+
+// Finds where the bounces of late bring other light than the table holds for them.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void regions(uint3 id: SV_DispatchThreadID)
+{
+    TableRegion* at = root.cache.regions + id.x;
+    TableRegion r = *at;
+    r.late = r.late * exp2(-1.0 / root.cache.drift_frames) + r.now;
+    r.now = float4(0.0);
+    float apart = r.late.x - r.late.y;
+    float chance = root.cache.drift * root.cache.drift * r.late.z;
+    float sure = root.cache.drift > 0.0 && r.late.w > 16.0 ? saturate(apart * apart / max(chance, 1e-30) - 1.0) : 0.0;
+    r.ratio = 1.0 + sure * (min(r.late.x / max(r.late.y, 1e-9), REGION_RISE) - 1.0);
+    r.more = sure * max(r.late.x - REGION_RISE * r.late.y, 0.0) / max(r.late.w, 1.0);
+    r.fades = sure * abs(apart) > 0.1 * r.late.y ? 1 : 0;
+    *at = r;
 }
 
 // Forgets the samples the frame trained on, so the paths' slots start unset.
