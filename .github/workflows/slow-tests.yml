@@ -29,6 +29,24 @@ jobs:
           cache: ${{ vars.BAZEL_CACHE }}
       - run: bazel test --keep_going --test_output=errors --build_tests_only --test_tag_filters=slow,-gpu,-software_gpu //...
 
+  # A crate that builds only with features another crate turns on fails here, as it would for its
+  # users. A build of the workspace turns on what any crate asks for.
+  crates:
+    name: each crate alone
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+      - uses: ./.github/actions/slang
+      - run: |
+          for crate in crates/*/; do
+            cargo check --locked --package "$(basename "$crate")"
+          done
+
   software-gpu-tests:
     runs-on: ubuntu-24.04
     timeout-minutes: 20

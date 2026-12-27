@@ -351,8 +351,25 @@ impl Field {
         if let Some((radiance, hook)) = hook {
             f.transparency(&view, radiance, hook).unwrap();
         }
+        for x in (0..EXTENT[0]).step_by(8) {
+            f.probe(&view, [x, EXTENT[1] / 2]).unwrap();
+        }
+        let id = f.id();
         self.frame += 1;
         wait(f.end(&[]).unwrap());
+        // A pixel of a producer names an entry that one set here holds.
+        let named = |e: &Emit| {
+            let entry = entry(&self.scenes, self.scene, e.id);
+            format!("producer entry {entry},")
+        };
+        let entries: Vec<_> = emits.iter().map(named).collect();
+        for probe in self.scenes.probes(self.history, id) {
+            let probe = probe.to_string();
+            assert!(
+                !probe.contains("producer entry") || entries.iter().any(|e| probe.contains(e)),
+                "{entries:?}: {probe}"
+            );
+        }
         view
     }
 
