@@ -81,6 +81,8 @@ void reset(uint3 id: SV_DispatchThreadID)
         feature_part(G)[i] = float4(0.0);
         root.cache.features[i] = half4(f);
         root.stamps[i] = 0;
+        for (uint b = i; b < NEURAL_BOUNCE_COLUMNS * NEURAL_BOUNCE_COLUMNS; b += root.entries)
+            root.cache.bounces[b] = 0;
     }
     if (i == 0)
     {

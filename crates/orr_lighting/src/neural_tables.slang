@@ -24,6 +24,14 @@ public static const uint NEURAL_BROAD = 1 << 1;
 public static const uint NEURAL_UPDATES = 1 << 2;
 // The outputs are logarithms.
 public static const uint NEURAL_LOG = 1 << 3;
+// It learns the light that views' first vertices take from their diffuse lobes' rays, and answers for
+// the paths that `ViewLighting::bounce_percent` ends there.
+public static const uint NEURAL_BOUNCE = 1 << 4;
+// The roughness of a query for a diffuse lobe's incoming light, over its cosine density.
+public static const float NEURAL_INCOMING = -1.0;
+// Of a square of this many pixels on a side, one pixel's bounce is offered for training a frame.
+public static const uint NEURAL_BOUNCE_BLOCK = 4;
+[Host] public static const uint NEURAL_BOUNCE_COLUMNS = 2048;
 
 // What a path leaves of a vertex for training.
 public struct NeuralSample
@@ -71,4 +79,6 @@ public struct NeuralCacheGpu
     float smoothest;             // paths don't end in the network at narrow lobes of less roughness
     uint matrices[3];            // byte offsets of the layers from `fast`
     uint _pad0;
+    uint* bounces;               // per block of a view's pixels, the sample of its bounce plus 1
+    uint64_t _pad1;
 }
