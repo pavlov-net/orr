@@ -66,7 +66,7 @@ def main():
         rows = run(program, scene, out / scene, PLAIN, a.reference, a.extent, {})
         for name, path in nets.items():
             told = json.loads((pathlib.Path(path) / "settings.json").read_text())
-            sizes = {("tuned", 1): [(32, 2)], ("net", 1): [(32, 2), (64, 2), (64, 3)], ("block", 1): [(64, 2), (128, 2), (128, 3)], ("block", 2): [(128, 3)]}
+            sizes = {("tuned", 1): [(32, 2)], ("net", 1): [(32, 2), (64, 2), (64, 3)], ("block", 1): [(64, 2), (128, 2), (128, 3), (96, 4), (128, 4)], ("block", 2): [(128, 3)]}
             assert (told["width"], told["layers"]) in sizes.get((told["kind"], told["reach"]), []), f"orr has no kernel for {name}"
             part = QUARTER if told["side"] == 2 else QUARTER.replace("0.25", "0.0625")
             fill = TAUGHT + LIMIT * told["limit"] + EVEN * told["even"]

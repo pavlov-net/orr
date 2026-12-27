@@ -31,6 +31,8 @@ FILLS = {
     "pixel-64x2": "--width 64 --noise 0.3",
     "block-64x2": "--kind block --width 64 --noise 0.3",
     "block-128x3": "--kind block --width 128 --layers 3 --noise 0.3",
+    "block-96x4": "--kind block --width 96 --layers 4 --noise 0.3",
+    "block-128x4": "--kind block --width 128 --layers 4 --noise 0.3",
     "block-128x3-far": "--kind block --width 128 --layers 3 --reach 2 --noise 0.3",
     "pixel-64x3-far": "--width 64 --layers 3 --reach 2 --noise 0.3",
     # What to teach on: more or less of the noise, or plain errors.

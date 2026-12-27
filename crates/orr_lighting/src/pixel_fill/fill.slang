@@ -73,6 +73,20 @@ void fill_block_128x3(uint3 id: SV_DispatchThreadID)
     fill_block_body<2, 3, 10, 60, 128, 3, 40>(root, id.xy);
 }
 
+[shader("compute")]
+[numthreads(8, 4, 1)]
+void fill_block_96x4(uint3 id: SV_DispatchThreadID)
+{
+    fill_block_body<2, 3, 10, 60, 96, 4, 40>(root, id.xy);
+}
+
+[shader("compute")]
+[numthreads(8, 4, 1)]
+void fill_block_128x4(uint3 id: SV_DispatchThreadID)
+{
+    fill_block_body<2, 3, 10, 60, 128, 4, 40>(root, id.xy);
+}
+
 // From the 5 x 5 blocks around, and the same for blocks of 4 x 4 pixels.
 [shader("compute")]
 [numthreads(8, 4, 1)]

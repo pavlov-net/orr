@@ -27,6 +27,8 @@ FILLS = {
     "block-64x2": Design("block", 64, 2),
     "block-128x2": Design("block", 128, 2),
     "block-128x3": Design("block", 128, 3),
+    "block-96x4": Design("block", 96, 4),
+    "block-128x4": Design("block", 128, 4),
     "block-128x3-far": Design("block", 128, 3, 2),
     "block-128x3-16th": Design("block", 128, 3, 2, 4),
 }
