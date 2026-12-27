@@ -32,6 +32,8 @@ use tests::scene::{Workers, focus, mount_pack, time};
 use tests::terrain::shaders::{clearings, tile};
 use tests::terrain::{grass, linked_grass as linked};
 
+use super::upload;
+
 /// m to each side of z = 0 that the ground's path takes (`site/site.slang`).
 const PATH: f64 = 1.5;
 
@@ -757,12 +759,4 @@ fn run<T: bytemuck::Pod, R: bytemuck::Pod>(
     let root = upload(&[root(out.gpu())]);
     dispatch(module, root.gpu(), count.div_ceil(64));
     out.as_slice().unwrap().to_vec()
-}
-
-fn upload<T: bytemuck::Pod>(data: &[T]) -> Allocation<T> {
-    let mut a = device()
-        .gpu_malloc(MemoryKind::Upload, data.len() as u64, "upload")
-        .unwrap();
-    a.as_mut_slice().unwrap().copy_from_slice(data);
-    a
 }

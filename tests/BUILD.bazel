@@ -167,9 +167,14 @@ area(
 
 area(
     name = "terrain",
-    slang_deps = ["orr_terrain"],
+    slang_deps = [
+        "orr",
+        "orr_scene",
+        "orr_terrain",
+    ],
     deps = [
         "//crates/orr",
+        "//crates/orr_pack",
         "//crates/orr_scene",
         "//crates/orr_shaders",
         "//crates/orr_terrain",
