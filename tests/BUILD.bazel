@@ -229,6 +229,20 @@ area_test(
     ],
 )
 
+# The modules of the lighting tests that take so long on the software driver that each has a target of
+# its own there, with what the target skips.
+LIGHTING_MODULES = {
+    "caustics": [],
+    "dielectric": [],
+    "media": [],
+    "path": ["--skip=lighting::path::real_time_paths"],
+    "subsurface": [
+        # Its bumpy sphere lets out a third too much light there in real time, though not on GPUs.
+        "--skip=walks_meet_their_surface_with_its_inputs_there",
+    ],
+    "world_cache": [],
+}
+
 # The backend's own tests without a GPU, on Mesa's software driver under Vulkan's validation. The
 # others spend minutes on compiling kernels there, so they run each night, each `software_gpu` target
 # on a machine of its own (`slow-tests.yml`).
@@ -301,20 +315,18 @@ area_test(
         ),
         ("in_flight", "//tests/scene:in_flight_test", []),
         (
+            # With every module of it that has no target below.
             "lighting",
             ":gpu_test",
             [
                 "lighting::",
-                "--skip=lighting::caustics",
-                "--skip=lighting::dielectric",
-                "--skip=lighting::media",
-                "--skip=lighting::path",
                 # The driver's trigonometry puts more samples than the test allows a texel off.
                 "--skip=scene_domes_add_to_the_environment_and_sample_as_their_sum",
-                # Its bumpy sphere lets out a third too much light there in real time, though not on GPUs.
-                "--skip=walks_meet_their_surface_with_its_inputs_there",
-                # As media's.
+                # As theirs below.
                 "--test-threads=1",
+            ] + [
+                "--skip=lighting::" + module
+                for module in LIGHTING_MODULES
             ],
         ),
         (
@@ -324,41 +336,10 @@ area_test(
             ["--skip=gpu_finite_for_any_parameters_and_directions"],
         ),
         (
-            "media",
-            ":gpu_test",
-            [
-                "lighting::caustics",
-                "lighting::dielectric",
-                "lighting::media",
-                # Two path pipelines compiling at once can take all of a runner's memory.
-                "--test-threads=1",
-            ],
-        ),
-        (
             "mount",
             "//tests/scene:mount_test",
             # It bounds the memory of copies in flight, which end late there.
             ["--skip=staged_mounts_past_the_in_flight_limit"],
-        ),
-        (
-            "path",
-            ":gpu_test",
-            [
-                "lighting::path",
-                "--skip=lighting::path::real_time_paths",
-                # As media's.
-                "--test-threads=1",
-            ],
-        ),
-        (
-            # Apart from the rest of path, which with these takes over five hours.
-            "path_real_time",
-            ":gpu_test",
-            [
-                "lighting::path::real_time_paths",
-                # As media's.
-                "--test-threads=1",
-            ],
         ),
         (
             # With every module that has no target here.
@@ -392,6 +373,27 @@ area_test(
             ],
         ),
         ("slots", "//tests/scene:slots_test", []),
+    ] + [
+        (
+            "lighting_" + module,
+            ":gpu_test",
+            [
+                "lighting::" + module + "::",
+                # Two path pipelines compiling at once can take all of a runner's memory.
+                "--test-threads=1",
+            ] + skipped,
+        )
+        for module, skipped in LIGHTING_MODULES.items()
+    ] + [
+        (
+            "lighting_path_real_time",
+            ":gpu_test",
+            [
+                "lighting::path::real_time_paths",
+                # As theirs above.
+                "--test-threads=1",
+            ],
+        ),
     ] + [
         (
             "render_" + area,
