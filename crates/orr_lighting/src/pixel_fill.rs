@@ -108,7 +108,8 @@ impl Teacher {
             [extent[0].div_ceil(8), extent[1].div_ceil(4), 1],
         );
         self.frames += 1;
-        match self.frames % 32 {
+        // Seldom, once there are many.
+        match self.frames % if self.frames < 256 { 32 } else { 256 } {
             0 => {
                 let count = self.taught.len();
                 let host =

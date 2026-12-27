@@ -228,6 +228,8 @@ def teach(a):
     opt = torch.optim.AdamW(net.parameters(), a.rate, betas=(0.9, 0.98), weight_decay=1e-4)
     # Of the last 200 steps or so, and of fewer at first.
     mean = torch.optim.swa_utils.AveragedModel(net, avg_fn=lambda old, new, n: old + (new - old) * (4 / (4 + n)).clamp_min(0.005))
+    if a.compile:
+        net.forward = torch.compile(net.forward)
     # `cut`: how often the rate was cut; `waited`: checks since the best.
     at = dict(step=0, seconds=0.0, cut=0, waited=0, best=float("inf"), skipped=0)
     a.out.mkdir(parents=True, exist_ok=True)
@@ -393,6 +395,7 @@ def main():
     p.add_argument("--check-batches", type=int, default=8)
     p.add_argument("--patience", type=int, default=6, help="checks with no gain before the rate is cut")
     p.add_argument("--cuts", type=int, default=2, help="cuts before it counts as flat")
+    p.add_argument("--compile", action="store_true")
     p.add_argument("--minutes", type=float, default=60)
     a = p.parse_args()
     (teach if a.what == "teach" else score)(a)

@@ -1,7 +1,7 @@
 """Keeps frames of every camera of generated scenes, or of any program's own view, and the mean of
 many that run every pixel's path: what a fill of the others should come to.
 
-    record.py VIEWER SCENES DATA [--width 1920] [--crop 256] [--reference 1024] [--match REGEX]
+    record.py VIEWER SCENES DATA [--width 1920] [--crop 256] [--reference 512] [--match REGEX]
     record.py PROGRAM DATA/NAME-0 --one [--width 1920] ... -- ARGUMENTS
 
 The program is one of orr's examples, built with the recorder (`ORR_REC`).
@@ -57,8 +57,8 @@ def main():
     p.add_argument("--run-under", help="a program to start the viewer with")
     p.add_argument("--width", type=int, default=1920)
     p.add_argument("--crop", type=int, default=256)
-    p.add_argument("--reference", type=int, default=1024)
-    p.add_argument("--settle", type=int, default=256, help="frames before the mean's first")
+    p.add_argument("--reference", type=int, default=512)
+    p.add_argument("--settle", type=int, default=128, help="frames before the mean's first")
     p.add_argument("--warm", type=int, default=32)
     p.add_argument("--moving", type=int, default=1)
     p.add_argument("--cameras", type=int, default=99)

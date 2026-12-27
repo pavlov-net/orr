@@ -4,8 +4,8 @@ the best, and scores all on scenes none was taught on.
     suite.py VIEWER SCENES DATA NETS [--lock FILE] [--hours 7] [--jobs 3] [--only REGEX]
 
 SCENES is what `scenes.py` wrote. Stopped and started again, it goes on from where it was. The GPU
-is shared with others who hold FILE while they use it: this waits for it, and holds it for one view
-or one round of teaching at a time. A file `stop` in NETS ends it at the next chance. NETS gets
+is shared with others who hold FILE while they use it: this waits for it, and holds it for all the
+views or all the teaching of a round. A file `stop` in NETS ends it at the next chance. NETS gets
 `board.md` with the scores, `log.txt`, and for each fill what `train.py` leaves.
 """
 
@@ -93,25 +93,37 @@ class Suite:
             os.remove(self.a.lock)
 
     def record(self, camera):
-        """One view at a time, of those that aren't kept yet."""
-        lost = 0
-        for scene in json.loads((self.a.scenes / "manifest.json").read_text()):
-            view = self.a.data / f"{scene['name']}-{camera}"
-            if camera >= scene["cameras"] or (view / "done").exists() or not re.search(self.a.record, scene["name"]):
-                continue
-            with self.gpu():
-                command = [sys.executable, HERE / "record.py", self.a.viewer, self.a.scenes, self.a.data, "--match", f"^{scene['name']}$", "--camera", camera, "--crop", self.a.crop]
-                done = subprocess.run([str(c) for c in command], capture_output=True, text=True)
-            self.say(done.stdout.strip() or done.stderr.strip()[-300:])
-            if (view / "done").exists():
-                lost = 0
-                continue
-            log = view / "log.txt"
-            if log.exists() and re.search(r"device.{0,3}lost|gpu fault", log.read_text(errors="replace"), re.IGNORECASE):
-                raise Stop(f"the GPU faulted, see {log}")
-            lost += 1
-            if lost == 3:
-                raise Stop("three views in a row failed")
+        """A few views at a time, of those that aren't kept yet."""
+        todo = [s["name"] for s in json.loads((self.a.scenes / "manifest.json").read_text()) if camera < s["cameras"] and re.search(self.a.record, s["name"])]
+        todo = [n for n in todo if not (self.a.data / f"{n}-{camera}" / "done").exists()]
+        running, lost = {}, 0
+        if not todo:
+            return
+        with self.gpu():
+            try:
+                while todo or running:
+                    self.check()
+                    while todo and len(running) < self.a.views:
+                        name = todo.pop(0)
+                        command = [sys.executable, HERE / "record.py", self.a.viewer, self.a.scenes, self.a.data, "--match", f"^{name}$", "--camera", camera, "--crop", self.a.crop]
+                        running[name] = subprocess.Popen([str(c) for c in command], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                    time.sleep(0.2)
+                    for name in [n for n, r in running.items() if r.poll() is not None]:
+                        self.say(running.pop(name).stdout.read().strip()[-300:])
+                        view = self.a.data / f"{name}-{camera}"
+                        if (view / "done").exists():
+                            lost = 0
+                            continue
+                        log = view / "log.txt"
+                        if log.exists() and re.search(r"device.{0,3}lost|gpu fault", log.read_text(errors="replace"), re.IGNORECASE):
+                            raise Stop(f"the GPU faulted, see {log}")
+                        lost += 1
+                        if lost == 3:
+                            raise Stop("three views in a row failed")
+            finally:
+                # Those that run come to their end: a viewer killed at work may fault the GPU.
+                for r in running.values():
+                    r.wait()
 
     def teach(self, fills, minutes):
         """`fills` is names and arguments, a few at a time."""
@@ -201,7 +213,8 @@ def main():
     p.add_argument("--lock")
     p.add_argument("--hours", type=float, default=7)
     p.add_argument("--minutes", type=float, default=45, help="the most for one fill, the first time")
-    p.add_argument("--jobs", type=int, default=3)
+    p.add_argument("--jobs", type=int, default=3, help="fills taught side by side")
+    p.add_argument("--views", type=int, default=3, help="views kept side by side")
     p.add_argument("--crop", type=int, default=192)
     p.add_argument("--only", default="", help="of the fills")
     p.add_argument("--record", default="", help="of the scenes to keep here, if another machine keeps the rest")

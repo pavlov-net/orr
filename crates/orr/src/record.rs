@@ -8,10 +8,11 @@
 //! view's own place, one every 16 frames. `shake=1` spends the warm frames jumping away from
 //! that place and back, up to three such steps far, for networks that learn from what the reference
 //! showed there. `keep=N` keeps the first N frames after the warm ones in `ORR_FILL_KEEP`, and
-//! `mean=1` the mean of those after the warm ones in `ORR_FILL_TAUGHT` (`ViewLighting::pixel_fill`). The program exits after the last one. With
-//! `ORR_REC_REF` the reference is kept in that file, and a later run of the same view takes it from
-//! there in place of recording `ref`. `results.jsonl` in the directory gets a
-//! line per setting.
+//! `mean=1` the mean of those after the warm ones in `ORR_FILL_TAUGHT`
+//! (`ViewLighting::pixel_fill`); of the images, only the last counts then. The program exits after
+//! the last setting. With `ORR_REC_REF` the reference is kept in that file, and a later run of the
+//! same view takes it from there in place of recording `ref`. `results.jsonl` in the directory gets
+//! a line per setting.
 
 use std::collections::{BTreeMap, HashSet};
 use std::io::Write as _;
@@ -261,6 +262,11 @@ impl Recorder {
 
     fn shoots(&self) -> bool {
         let first = self.warm() + self.timed();
+        // What such a setting is for goes to a file by itself: reading back and adding up every
+        // image takes several times as long as rendering it.
+        if self.number("mean", 0) > 0 || self.number("keep", 0) > 0 && !self.moves() {
+            return self.lit + 1 == first + self.span();
+        }
         (first..first + self.span()).contains(&self.lit)
             && (!self.moves() || (self.lit - first).is_multiple_of(SWING))
     }
