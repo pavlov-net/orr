@@ -720,6 +720,18 @@ public bool neural_shadows(WorldCacheGpu* cache, bool update)
     return cache != nullptr && cache.neural != nullptr && (cache.neural.mode & (update ? NEURAL_SHADOWS_UPDATES : NEURAL_SHADOWS)) != 0;
 }
 
+// Whether views' first vertices take two lights.
+public bool neural_seconds(WorldCacheGpu* cache)
+{
+    return cache != nullptr && cache.neural != nullptr && (cache.neural.mode & NEURAL_SECOND) != 0;
+}
+
+// The words of `pixel`'s second shadow job (`NeuralCacheGpu.seconds`).
+public uint4* neural_second(WorldCacheGpu* cache, uint2 pixel)
+{
+    return cache.neural.seconds + 3 * ((pixel.y % TABLE_ROWS) * TABLE_COLUMNS + pixel.x % TABLE_COLUMNS);
+}
+
 // Whether vertices resample their light candidates by it.
 public bool neural_shadows_pick(WorldCacheGpu* cache)
 {

@@ -72,6 +72,8 @@ public static const uint PACKED_LIFE = 32;
 // To time its parts: lookups read nothing, or bounces add nothing.
 public static const uint NEURAL_TABLE_UNREAD = 1 << 17;
 public static const uint NEURAL_TABLE_UNTAUGHT = 1 << 18;
+// Views' paths take two of their first vertex's light candidates, each with a shadow ray.
+public static const uint NEURAL_SECOND = 1 << 19;
 // Voxel sizes a table's point adds to, one twice the last.
 public static const uint TABLE_LEVELS = 4;
 [Host] public static const uint TABLE_CELLS = 1 << 23;
@@ -204,4 +206,8 @@ public struct NeuralCacheGpu
     uint hides;                  // whether one in 16 of the paths it answers for goes on to train on
     float step;                  // what `change` multiplies the table's light by
     uint _pad0;
+    // Per pixel of a view the shadow job of NEURAL_SECOND in three words: where it starts, and red; its
+    // target, and green; `frame` + 1 with whether the target is a direction in the top bit, 0 once
+    // traced, its light and blue.
+    uint4* seconds;
 }

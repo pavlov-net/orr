@@ -106,6 +106,7 @@ pub(crate) struct NeuralCache {
     keys: Allocation<u32>,
     starts: Allocation<[u32; 4]>,
     regions: Allocation<TableRegion>,
+    seconds: Allocation<[u32; 4]>,
     fix_sums: Allocation<[f32; 4]>,
     fixes: Allocation<[u16; 4]>,
     readback: Allocation<f32>,
@@ -222,6 +223,11 @@ impl NeuralCache {
             keys: device_local(device, u64::from(TABLE_ALL_CELLS), "bounce table keys")?,
             shadows: device_local(device, u64::from(SHADOW_CELLS), "shadow table")?,
             regions: device_local(device, u64::from(TABLE_REGIONS), "bounce table regions")?,
+            seconds: device_local(
+                device,
+                3 * u64::from(TABLE_COLUMNS * TABLE_ROWS),
+                "second shadow jobs",
+            )?,
             starts: device_local(
                 device,
                 2 * u64::from(TABLE_COLUMNS * TABLE_ROWS),
@@ -311,6 +317,7 @@ impl NeuralCache {
                 hides: s.hides,
                 step,
                 _pad0: 0,
+                seconds: self.seconds.gpu().cast(),
             },
         );
         let state = self.learner.state();

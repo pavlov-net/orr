@@ -317,6 +317,25 @@ void feed_place(PathRoot r, PathWords at, uint flags, uint job, float3 origin, f
         place_feed(places, r.cache, r.scene, origin, normal, job, reached, pcg(random));
 }
 
+// Experiment: puts the second shadow job `slot`'s first vertex left (NEURAL_SECOND) in the place of
+// the one just traced. False where it left none.
+bool take_second(PathRoot r, uint slot, PathWords at, inout uint flags)
+{
+    if (!from_view(r) || !neural_seconds(r.cache) || ((flags >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK) > 1)
+        return false;
+    uint4* words = neural_second(r.cache, slot_pixel(r, slot));
+    uint4 mark = load_coherent(words + 2);
+    if ((mark.x & 0x7fffffff) != (r.frame & 0x3fffffff) + 1)
+        return false;
+    store_coherent(words + 2, uint4(0));
+    store_coherent(at + 4, load_coherent(words));
+    store_coherent(at + 5, load_coherent(words + 1));
+    uint4 w2 = load_coherent(at + 2);
+    store_coherent(at + 2, uint4(w2.x, mark.z, w2.z, mark.y));
+    flags = (flags & ~HOT_SHADOW_FAR) | (mark.x >> 31 != 0 ? HOT_SHADOW_FAR : 0);
+    return true;
+}
+
 // Traces the pending shadow job of `slot`'s path in hot words `at`: any hit ends it, and where
 // it met nothing the job's light, times what the ray's candidates let through, is the path's. The
 // ray's shaders know nothing of the path: they read and write the payload alone. The thin walls
@@ -2401,8 +2420,14 @@ uint run_path(PathRoot r, uint slot, PathWords at, uint next, bool live, out flo
             trail.before_job(r, slot, at, w0);
             if ((w0.w & HOT_SHADOW) != 0)
             {
-                walk = trace_shadow(r, slot, at, w0.w, trail.exterior);
-                count_ray(r, trail);
+                uint flags = w0.w;
+                for (uint job = 0; job < 2; job++)
+                {
+                    walk = trace_shadow(r, slot, at, flags, trail.exterior);
+                    count_ray(r, trail);
+                    if (!take_second(r, slot, at, flags))
+                        break;
+                }
             }
             trail.exterior = 0.0;
         }
@@ -2644,7 +2669,15 @@ public void trace_bounces(PathRoot r)
             settled.take_settled(r, slot);
         settled.before_job(r, slot, at, w0);
         if ((w0.w & HOT_SHADOW) != 0)
-            trace_shadow(r, slot, at, w0.w, 0.0);
+        {
+            uint flags = w0.w;
+            for (uint job = 0; job < 2; job++)
+            {
+                trace_shadow(r, slot, at, flags, 0.0);
+                if (!take_second(r, slot, at, flags))
+                    break;
+            }
+        }
         settled.settle(r, slot, at);
         if ((w0.w & HOT_RAY) == 0)
             end_path(at);
