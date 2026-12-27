@@ -35,8 +35,8 @@ void main(uint3 id : SV_DispatchThreadID)
     float3 through = hit.through;
     float3 before = whole ? pre_exposure * ((hit.kind & FIRST_PAST) != 0 ? hit.settled : hit.before) : texel.rgb;
     float3 sent = select(through > 1e-5, max(texel.rgb - before, 0.0) / (pre_exposure * max(through, 1e-5)), 0.0);
-    float reach = 4.0 * float(CREASE_RING) * camera_cone(v).spread * length(hit.position - v.eye_render.xyz);
-    float open = live ? neural_first_open(r.cache, hit, pixel, extent, max(reach, 1e-5)) : 1.0;
+    float width = max(camera_cone(v).spread * length(hit.position - v.eye_render.xyz), 1e-5);
+    float open = live ? neural_first_open(r.cache, hit, pixel, extent, width) : 1.0;
     float3 light = neural_first_light(r.cache, r.scene, hit, open, pcg3d(uint3(pixel, r.frame)).x, whole, sent);
     if (!live)
         return;

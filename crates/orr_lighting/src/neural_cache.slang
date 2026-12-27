@@ -273,32 +273,41 @@ public float neural_first_gain(WorldCacheGpu* cache, uint2 pixel)
     return clamp(gain_toward(gain, late, 1.5 * c.first_sure, 0.05), 0.25, 4.0);
 }
 
-// The share of its surroundings' light that the first surface `hit` of `pixel` gets past the pixels around
-// it that stand over it, `reach` of their widths away or less: engravings and seams are narrower than the
-// voxels of the network's features.
-public float neural_first_open(WorldCacheGpu* cache, FirstHit hit, uint2 pixel, uint2 extent, float reach)
+// The share of its surroundings' light that the first surface `hit` of `pixel` gets where it lies under the
+// surface that the pixels on both its sides share, `width` m a pixel there: engravings and seams are
+// narrower than the voxels of the network's features. A room's corner has another surface on each side.
+public float neural_first_open(WorldCacheGpu* cache, FirstHit hit, uint2 pixel, uint2 extent, float width)
 {
     NeuralCacheGpu* c = cache.neural;
-    if (c.first_crease <= 0.0)
+    if (c.first_groove <= 0.0)
         return 1.0;
-    float3 normal = oct_decode_snorm16(hit.geometric);
-    float over = 0.0;
+    int away = max(int(extent.y / GROOVE_ROWS), 2);
+    float under = 0.0;
     float met = 0.0;
     [ForceUnroll]
-    for (int i = 0; i < 9; i++)
+    for (int i = 0; i < 4; i++)
     {
-        int2 at = int2(pixel) + CREASE_RING * int2(i % 3 - 1, i / 3 - 1);
-        if (i == 4 || any(at < 0) || any(at >= int2(extent)))
+        int2 step = away * (i < 2 ? int2(1 - i, i) : int2(1, 2 * i - 5));
+        int2 a = int2(pixel) + step;
+        int2 b = int2(pixel) - step;
+        if (any(min(a, b) < 0) || any(max(a, b) >= int2(extent)))
             continue;
-        FirstHit* near = c.first_hits + at.y * extent.x + at.x;
-        if (near.frame != hit.frame || (near.kind & 0xff) != (hit.kind & 0xff))
+        FirstHit* one = c.first_hits + a.y * extent.x + a.x;
+        FirstHit* other = c.first_hits + b.y * extent.x + b.x;
+        if (one.frame != hit.frame || other.frame != hit.frame || ((one.kind ^ hit.kind) & 0xff) != 0 || ((other.kind ^ hit.kind) & 0xff) != 0)
             continue;
-        float3 to = near.position - hit.position;
-        float far = dot(to, to);
-        over += max(dot(to, normal), 0.0) * rsqrt(max(far, 1e-12)) / (1.0 + far / (reach * reach));
+        float3 facing = oct_decode_snorm16(one.geometric);
+        float3 turned = oct_decode_snorm16(other.geometric);
+        float3 apart = one.position - other.position;
+        float3 normal = normalize(facing + turned + 1e-6);
+        float rise = dot(apart, normal);
+        float depth = dot(0.5 * (one.position + other.position) - hit.position, normal);
+        if (dot(facing, turned) < 0.95 || rise * rise > 0.0225 * dot(apart, apart) || depth > float(away) * width)
+            continue;
+        under += max(depth, 0.0);
         met += 1.0;
     }
-    return max(1.0 - c.first_crease * over / max(met, 1.0), CREASE_LEAST);
+    return 1.0 - c.first_groove * saturate(under / (max(met, 1.0) * GROOVE_DEPTH * width));
 }
 
 // What the network answers for the first surface `hit`, over `through`, where it gets `open` of the light

@@ -72,16 +72,16 @@ S |= {
     "net4": NET + ",nrc_first_block=4",
     "net4quick": NET + ",nrc_first_block=4,nrc_mean=0.95,nrc_fmean=0.9",
     "net4busy": NET.replace("nrc_rest=1", "nrc_rest=4") + ",nrc_first_block=4",
-    # Darker in creases a few pixels wide, which the net's own places are too large for.
-    "net4crease": NET + ",nrc_first_block=4,nrc_first_crease=1.5",
+    # Darker in grooves a few pixels wide, which the net's own places are too large for.
+    "net4groove": NET + ",nrc_first_block=4,nrc_first_groove=0.25",
     "bounce4": NET.replace("18874368", "52428800") + ",nrc_first_block=4",
     # All but direct light at the smoother surfaces, all light at the others.
     "mixed": NET.replace("18874368", "52428800") + ",nrc_first_past=0.5",
     "mixed4": NET.replace("18874368", "52428800") + ",nrc_first_past=0.5,nrc_first_block=4",
-    "mixed4crease": NET.replace("18874368", "52428800") + ",nrc_first_past=0.5,nrc_first_block=4,nrc_first_crease=1.5",
+    "mixed4groove": NET.replace("18874368", "52428800") + ",nrc_first_past=0.5,nrc_first_block=4,nrc_first_groove=0.25",
 }
 S |= {k + "0": S[k] + ",rr=0" for k in ("whole", "net", "mixed", "bounce4")} | {"netquick0": NET + ",nrc_mean=0.95,nrc_fmean=0.9,rr=0"}
-NETS = "main whole net net4 net4quick net4busy bounce4 mixed mixed4 net4crease mixed4crease"
+NETS = "main whole net net4 net4quick net4busy bounce4 mixed mixed4 net4groove mixed4groove"
 if a.start:
     S |= {k: v + ",nrc_from=" + os.path.abspath(a.start) for k, v in S.items() if "nrc_first_sure" in v}
 EACH = "main sparse bright final hint finalhint all allhint table tablehint photons search depth"

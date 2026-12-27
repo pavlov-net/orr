@@ -358,7 +358,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             k if k.starts_with("nrc_") => drop(neural.insert(k[4..].into(), value.clone())),
             // `step`: percent of today's light that the caches hold once the variant is warm.
             "frames" | "warm" | "timed" | "rr" | "yaw" | "play" | "own" | "slide" | "step"
-            | "cut" | "away" | "each" | "cams" | "spread" | "turn" | "walk" | "base" | "share"
+            | "cut" | "away" | "each" | "cams" | "spread" | "turn" | "walk" | "base" | "kept"
             | "settle" => {}
             _ => panic!("unknown key {key}"),
         }
@@ -1096,7 +1096,7 @@ pub(crate) fn settings<'a>(
             view.rotation *= Quat::from_rotation_y(std::f32::consts::PI);
         }
         let camera = r.camera();
-        neural_cache::KEEP_SHARE.store(r.number("share", 100), Ordering::Relaxed);
+        neural_cache::KEEP_SHARE.store(r.number("kept", 100), Ordering::Relaxed);
         neural_cache::KEEP_FIRST.store(
             camera.map_or(0, |(i, _, keeps)| {
                 if keeps {
