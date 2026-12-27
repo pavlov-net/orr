@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use orr_gpu::Device;
 use orr_lighting::{
-    CAUSTIC_TRIAL, ReferenceSettings, UPDATE_BLOCK_TRIAL, ViewLighting, neural_cache,
+    CAUSTIC_TRIAL, REPEAT_TRIAL, ReferenceSettings, UPDATE_BLOCK_TRIAL, ViewLighting, neural_cache,
 };
 use orr_math::{Quat, Vec3};
 use orr_output::{
@@ -205,6 +205,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
     }
     let mut caustics = [100; 3];
     let mut update_block = 0;
+    let mut repeat = 0;
     let mut neural: BTreeMap<String, String> = [("mode".into(), "0".into())].into();
     for (key, value) in &v.keys {
         let int = || -> u32 { value.parse().unwrap_or_else(|_| panic!("{key}={value}")) };
@@ -263,6 +264,9 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "photon_history" => caustics[1] = int(),
             "photons" => caustics[2] = int(),
             "update_block" => update_block = int(),
+            // Launches of the view's paths a frame, averaged before any denoiser: what light with
+            // little noise would give.
+            "repeat" => repeat = int(),
             "stages" => l.stage_passes = int() != 0,
             "nrc" => drop(neural.insert("mode".into(), value.clone())),
             k if k.starts_with("nrc_") => drop(neural.insert(k[4..].into(), value.clone())),
@@ -274,6 +278,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
         trial.store(percent, Ordering::Relaxed);
     }
     UPDATE_BLOCK_TRIAL.store(update_block, Ordering::Relaxed);
+    REPEAT_TRIAL.store(repeat, Ordering::Relaxed);
     neural_cache::ask(neural);
     l
 }

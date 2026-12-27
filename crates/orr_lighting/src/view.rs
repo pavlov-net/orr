@@ -565,6 +565,8 @@ pub const MAX_LOCAL_LIGHT_SHARE: f32 = 0.9;
 /// Experiment: the update block in place of the scene's, 0 for that.
 #[doc(hidden)]
 pub static UPDATE_BLOCK_TRIAL: AtomicU32 = AtomicU32::new(0);
+/// Experiment: launches of a view's paths a frame, whose mean the image takes; 0 for one.
+pub static REPEAT_TRIAL: AtomicU32 = AtomicU32::new(0);
 
 /// Smallest [`ViewLighting::pixel_fraction`].
 pub const MIN_PIXEL_FRACTION: f32 = 1.0 / 16.0;
@@ -3261,9 +3263,19 @@ impl LightingKernels {
                 list.end_pass();
                 list.begin_pass("full paths", false);
             }
-            paths.record(
-                list, hits, ran, features, &l.root, l.may, &l.set, memory, l.items,
-            )?;
+            for repeat in 0..REPEAT_TRIAL.load(Ordering::Relaxed).max(1) {
+                if repeat > 0 {
+                    list.barrier(Stages::RAY, Stages::RAY, Hazards::empty());
+                }
+                let root = PathRoot {
+                    seed: l.root.seed ^ repeat.wrapping_mul(0x9e37_79b9),
+                    light_flags: l.root.light_flags | (repeat << 24),
+                    ..l.root
+                };
+                paths.record(
+                    list, hits, ran, features, &root, l.may, &l.set, memory, l.items,
+                )?;
+            }
         }
         if update > 0 && lighting.stage_passes {
             list.end_pass();

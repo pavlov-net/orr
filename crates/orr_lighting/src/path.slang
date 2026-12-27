@@ -342,7 +342,9 @@ public struct PathRoot
     // Montgomery 1994, theorem 4.2; `pixel_divisor` in `view.rs`).
     uint width;
     uint width_multiplier;
-    uint light_flags;            // LIGHT_*
+    // LIGHT_*. Experiment: the top 8 bits hold how many launches of the view's paths ran before this
+    // one in the frame, whose mean the image takes.
+    uint light_flags;
     // Which of a view's launches this is: COMPANIONS_* where its paths may split by wavelength, and
     // the bounce, from 0, of one over a bounce, which no such paths run.
     uint launched;

@@ -2944,6 +2944,17 @@ public void view_paths(PathRoot r)
                 shows_light = false;
             }
         }
+        // Metal reads and writes an image through one view alone, which costs every write a fence.
+        __target_switch
+        {
+        case metal:
+            break;
+        default:
+            uint before = r.light_flags >> 24;
+            if (before > 0)
+                texel.xyz = lerp(r.radiance.get()[pixel].xyz, texel.xyz, 1.0 / float(before + 1));
+            break;
+        }
         r.radiance.store(pixel, exact ? texel : float4(quantize_half(texel.rgb, 0.5), texel.a));
         r.feedback.store(pixel, uint2(lights.feedback, fed_word(first_distance, lights.state)));
         if ((r.light_flags & LIGHT_FEEDBACK_COUNT) != 0 && lights.feedback != NO_LIGHT)
