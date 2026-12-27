@@ -21,8 +21,16 @@ const PRIOR: f32 = 4.0;
 /// The most a pixel is multiplied by, and the inverse of the least.
 const MOST: f32 = 2.0;
 
-/// The ranges of luminance a tile holds apart (`RANGES` in `regain.slang`).
-const RANGES: u64 = 8;
+/// What a tile holds (`SLOTS` in `regain.slang`).
+const SLOTS: u64 = 9;
+
+/// A setting from the environment, for trials.
+fn trial(name: &str, or: f32) -> f32 {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(or)
+}
 
 /// What one frame's pass reads and writes.
 pub struct RegainPass {
@@ -84,7 +92,7 @@ impl Regain {
         let key = grid;
         let mut reset = pass.reset;
         if self.tiles.as_ref().is_none_or(|(_, k)| *k != key) {
-            let count = u64::from(grid[0]) * u64::from(grid[1]) * RANGES;
+            let count = u64::from(grid[0]) * u64::from(grid[1]) * SLOTS;
             let make = || {
                 self.device
                     .gpu_malloc(MemoryKind::DeviceLocal, count, "regain tiles")
@@ -119,12 +127,12 @@ impl Regain {
             columns: grid[0],
             rows: grid[1],
             tile,
-            frames: FRAMES,
-            prior: PRIOR,
-            most: MOST,
+            frames: trial("ORR_REGAIN_FRAMES", FRAMES),
+            prior: trial("ORR_REGAIN_PRIOR", PRIOR),
+            most: trial("ORR_REGAIN_MOST", MOST),
             shown: tiles[2].gpu(),
             transparency: pass.transparency.unwrap_or(TextureIndex::NONE),
-            _pad0: 0,
+            change: trial("ORR_REGAIN_CHANGE", 0.0),
             reset: u32::from(reset),
         };
         let root = self.roots.gpu().offset(slot);
