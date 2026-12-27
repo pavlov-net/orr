@@ -344,7 +344,7 @@ void finish()
         p.restless = CAUSTIC_RESTLESS;
 
     if (s.started > 0 && rests)
-        p.yield = lerp(float(s.seen) / float(s.started), p.yield, SOURCE_YIELD_HISTORY);
+        p.yield = lerp(p.yield, float(s.seen) / float(s.started), (1.0 - SOURCE_YIELD_HISTORY) * p.started_share);
     p.read = s.read;
     p.fresh = s.fresh;
     p.measured = min(p.measured + 1, CAUSTIC_READ_FRAMES);

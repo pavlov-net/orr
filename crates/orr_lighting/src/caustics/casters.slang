@@ -205,7 +205,7 @@ void aim(uint3 id: SV_DispatchThreadID)
     if (c.x > 0 || owned)
     {
         float frame = c.x > 0 ? float(c.y) / float(c.x) : 0.0;
-        y = y < 0.0 ? frame : lerp(frame, y, SOURCE_YIELD_HISTORY);
+        y = y < 0.0 ? frame : lerp(y, frame, (1.0 - SOURCE_YIELD_HISTORY) * root.source.started_share);
     }
     if (c.w >= AIM_LIFETIME)
     {
@@ -502,6 +502,8 @@ void choose_layers(uint movers, uint turns, uint lights_print, uint top)
     // A cut and a new finest level need the light of a whole shot at once.
     p.rest_share = spreads && p.since < 255 ? 1.0 / float(interval) : rests ? 1.0 : 0.0;
     p.move_share = spreads && p.settling == 0 ? 1.0 / float(root.moving_every) : 1.0;
+    p.rest_spread = spreads ? 1.0 / p.rest_share : 1.0;
+    p.move_spread = spreads ? 1.0 / p.move_share : 1.0;
     p.layers = (rests ? CAUSTIC_RESTS : 0) | (moves ? CAUSTIC_MOVES : 0);
     chosen_shares = float2(p.rest_share, p.move_share);
     p.rest_interval = interval;
@@ -766,6 +768,7 @@ void weigh(uint lane: SV_GroupIndex)
     float mean = carry > 0.0 ? carry / carry_shot : 1.0;
     p.rest_flux = shares.x > 0.0 ? mean / shares.x : 1.0;
     p.move_flux = mean / shares.y;
+    p.started_share = root.spread != 0 && carry < carry_all ? carry / carry_all : 1.0;
     // A shot stands for the frames since the one before it.
     if (p.changing >= CAUSTIC_CHANGING || shares.x == 0.0)
         p.count = min(p.count * p.interval, root.photons);

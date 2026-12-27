@@ -252,7 +252,10 @@ public struct PhotonSourceGpu
     float move_share;        // and those that move
     float rest_flux;         // a photon's flux over the frame's mean, of the resting casters'
     float move_flux;         // and of those that move
-    uint _pad0;
+    // The frames over which each layer's shots spread, and the share of a shot this frame starts.
+    float rest_spread;
+    float move_spread;
+    float started_share;
 }
 
 // A reference photon: where it deposited, the receiver's geometric normal on its side, its flux
@@ -470,7 +473,7 @@ public void grid_arrival(CausticsGpu* g, float3 n, float3 flux, float4 u)
 
 // The resolved irradiance of the cell of level `level` and bucket `bucket` (of axis `axis`) at
 // render-space `p` with normal `n`, jittered by `u` across `CausticsGpu.jitter` of its edge in
-// the tangent plane `t`, `b`, and in `photons` its deposits per frame; both 0 for a cell that is
+// the tangent plane `t`, `b`, and in `photons` its deposits per shot; both 0 for a cell that is
 // absent or has no history yet, which no photon has lit for as long as a cell outlives its last
 // deposit. Marks the cell read: the photons of the next CAUSTIC_READ_FRAMES frames that deposit
 // there count toward their casters' yields.
@@ -485,7 +488,7 @@ float3 grid_cell(CausticsGpu* g, SceneRoot* s, float3 p, float3 n, float3 t, flo
         return float3(0.0);
     g.reads[slot] = g.frame + 1;
     // Both layers, of which one without a history holds zeros.
-    photons = g.photons[2 * slot] + g.photons[2 * slot + 1];
+    photons = g.photons[2 * slot] * g.source.rest_spread + g.photons[2 * slot + 1] * g.source.move_spread;
     return (unpack_signed9e5(g.resolved[2 * slot].x) + unpack_signed9e5(g.resolved[2 * slot + 1].x)) * (1.0 / CAUSTIC_STORE_SCALE);
 }
 
