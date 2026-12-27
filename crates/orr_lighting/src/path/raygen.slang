@@ -2270,6 +2270,8 @@ bool fly(float t, bool escapes)
 uint run_path(PathRoot r, uint slot, PathWords at, uint next, bool live, out float4 split)
 {
     PathTrail trail = {};
+    // Whether the path has left a vertex for the network to train on.
+    bool waits = false;
     // The hit of the path's ray or of a walk's last step, which the trace that met it records: a
     // hit object is never copied.
     Traced h = traced_nothing();
@@ -2287,6 +2289,8 @@ uint run_path(PathRoot r, uint slot, PathWords at, uint next, bool live, out flo
             trail.keep(r, slot);
             w0 = load_coherent(at);
             bool first_job = (light_places(r.cache) != nullptr || (from_view(r) && neural_learns_bounces(r.cache))) && ((w0.w >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK) == 1;
+            bool learned = from_view(r) && neural_learns_bounces(r.cache) && !waits && neural_bounce_waits(r.cache, slot_pixel(r, slot), r.frame);
+            waits = waits || learned;
             float before = first_job ? luminance_rec2020(asfloat(load_coherent(at + 3).xyz)) : 0.0;
             if ((w0.w & HOT_SHADOW) != 0)
             {
@@ -2298,6 +2302,8 @@ uint run_path(PathRoot r, uint slot, PathWords at, uint next, bool live, out flo
                 trail.settled = asfloat(load_coherent(at + 3).xyz);
                 trail.direct = luminance_rec2020(trail.settled) - before;
             }
+            if (learned)
+                trail.settled = asfloat(load_coherent(at + 3).xyz);
             trail.exterior = 0.0;
         }
         run_shadow_walk(r, slot, walk);
@@ -2751,9 +2757,9 @@ public void view_paths(PathRoot r)
                 if (from_view(r) && surface && !layers && !second && !companion && !replays)
                 {
                     bounce_add(light_places(r.cache), pixel, pre_exposure * split.w, pre_exposure * (luminance_rec2020(radiance) - luminance_rec2020(split.xyz)));
-                    if (neural_learns_bounces(r.cache))
-                        neural_bounce_end(r.cache, pixel, r.frame, radiance - split.xyz);
                 }
+                if (from_view(r) && !companion && !replays && neural_learns_bounces(r.cache) && neural_bounce_end(r.cache, pixel, r.frame, radiance - split.xyz))
+                    radiance = split.xyz;
                 left = left || left_light(r, slot);
                 if (!companion && !second)
                 {

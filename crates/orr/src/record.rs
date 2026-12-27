@@ -146,6 +146,8 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "di" => l.primary_di_candidates = int(),
             "bdi" => l.bounce_di_candidates = int(),
             "exp" => l.experiment |= int(),
+            // Percent, in quarters.
+            "seen" => l.experiment |= (int() / 25 + 1).min(3) << 2,
             "bounce_glass" => l.experiment |= int() << 8,
             "view_roulette" => l.experiment |= int() << 12,
             "bounce_roulette" => l.experiment |= int() << 16,

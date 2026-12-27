@@ -107,6 +107,9 @@ public static const uint EXP_VIEW_ROULETTE_AT = 12;
 public static const uint EXP_BOUNCE_ROULETTE_AT = 16;
 public static const uint EXP_PHOTON_ROULETTE_AT = 20;
 public static const float EXP_GLASS_SURVIVES = 0.6;
+// Two bits: 0, or 1 more than the quarters of the diffuse bounces that go on from the first ordinary
+// surface a view sees through glass or in a mirror, where the network answers for the rest.
+public static const uint EXP_SEEN_AT = 2;
 // As EXP_DIFFUSE_ENDS, where the ray left a specular lobe.
 public static const uint EXP_MIRROR_ENDS = 1 << 4;
 // A path ends at the first opaque surface it sees through glass.
@@ -1524,6 +1527,11 @@ public bool sparse_paths(PathRoot r)
 public bool path_trial(PathRoot r, uint bit)
 {
     return (r.cache_flags & (bit << EXP_SHIFT)) != 0;
+}
+
+public uint path_trial_seen(PathRoot r)
+{
+    return (r.cache_flags >> (EXP_SHIFT + EXP_SEEN_AT)) & 3;
 }
 
 // The number of the root's experiments at bit `at` (EXP_*_AT).

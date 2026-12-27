@@ -37,6 +37,8 @@ public static const float NEURAL_INCOMING = -1.0;
 // Of a square of this many pixels on a side, one pixel's bounce is offered for training a frame.
 public static const uint NEURAL_BOUNCE_BLOCK = 4;
 [Host] public static const uint NEURAL_BOUNCE_COLUMNS = 2048;
+// In a block's word: the path's light is for training alone.
+public static const uint NEURAL_HIDDEN = 1u << 31;
 public static const uint NEURAL_BOUNCE_GUIDES = NEURAL_BOUNCE_COLUMNS * NEURAL_BOUNCE_COLUMNS / 2;
 
 // What a path leaves of a vertex for training.
