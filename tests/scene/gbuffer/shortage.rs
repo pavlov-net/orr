@@ -30,7 +30,7 @@ pub(super) fn shortage() -> Option<&'static Library> {
 
 /// What `work` gives with memory for `takes` allocations of this thread, or of the process if
 /// `everywhere`, and those after the next, which fails; whether one did.
-fn with_takes<R>(
+pub(super) fn with_takes<R>(
     layer: &Library,
     takes: u32,
     everywhere: bool,

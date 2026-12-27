@@ -108,6 +108,8 @@ jobs:
           CC: ${{ github.workspace }}/.github/sanitize/clang
           CXX: ${{ github.workspace }}/.github/sanitize/clang++
           RUSTFLAGS: -Zsanitizer=${{ matrix.sanitizer }}
+          # Slang leaks when it reports an error.
+          ASAN_OPTIONS: detect_leaks=0
           # For -Z options in a release of Rust.
           RUSTC_BOOTSTRAP: 1
         # The thread sanitizer needs memory at the same addresses in each run, and a standard library

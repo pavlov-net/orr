@@ -724,6 +724,13 @@ struct Core {
     scenes: Vec<Option<Scene>>,
     histories: Vec<Option<ViewHistory>>,
     windows: Vec<UploadWindow>,
+    /// The window frames write into.
+    window: usize,
+    /// No frame has submitted what `window` holds. One that was dropped leaves it to the next,
+    /// which goes on in the same window.
+    window_open: bool,
+    /// Work of the loading side that the next submit waits for.
+    loading: Vec<TimelinePoint>,
     preprocess: PreprocessArenas,
     seq: AtomicU64,
     next_frame: u64,
@@ -904,6 +911,9 @@ impl Scenes {
                 windows: (0..desc.frames_in_flight)
                     .map(|_| UploadWindow::new(desc.budgets.upload_block))
                     .collect(),
+                window: 0,
+                window_open: false,
+                loading: Vec::new(),
                 preprocess: PreprocessArenas::new(desc.frames_in_flight),
                 seq: AtomicU64::new(1),
                 next_frame: 1,
@@ -1937,8 +1947,11 @@ impl Scenes {
         core.mounts.streaming.retire(completed);
         drop(retire);
         self.device.collect_garbage();
-        let slot = (frame % u64::from(core.fif)) as usize;
-        core.windows[slot].reset();
+        if !core.window_open {
+            core.window = (core.window + 1) % core.windows.len();
+            core.windows[core.window].reset();
+            core.window_open = true;
+        }
         core.request_pages();
         // Scenes report what they hold in their updates; a skipped scene's last one bounds it.
         let settled = core
@@ -1963,7 +1976,7 @@ impl Scenes {
             .sum();
         let mut apply = Apply {
             device: &self.device,
-            window: &core.windows[slot],
+            window: &core.windows[core.window],
             seq: &core.seq,
             records: core.global.get_mut().unwrap(),
             materials: &core.materials,
@@ -1971,19 +1984,18 @@ impl Scenes {
             forms: &mut core.forms,
         };
         let landing = orr_gpu::zone!("land loading batches");
-        let mut loading_points = Vec::new();
         for batch in self.loading.take_batches(&self.device) {
-            loading_points.extend(batch.point);
+            core.loading.extend(batch.point);
             core.mounts.apply(batch, &mut apply);
         }
         for batch in self.loading.take_edits(&self.device) {
-            loading_points.extend(batch.point);
+            core.loading.extend(batch.point);
             core.mounts.land_edit(batch);
         }
         core.mounts.step_edits(&mut apply);
         drop(landing);
         let streaming = orr_gpu::zone!("streaming step");
-        loading_points.extend(core.mounts.streaming.step(
+        core.loading.extend(core.mounts.streaming.step(
             frame,
             settled,
             core.memory.scale() > 1.0,
@@ -1994,7 +2006,8 @@ impl Scenes {
         )?);
         drop(streaming);
         let binding = orr_gpu::zone!("bind clusters");
-        loading_points.extend(core.mounts.clusters().bind(&self.device)?);
+        core.loading
+            .extend(core.mounts.clusters().bind(&self.device)?);
         drop(binding);
         core.mounts.begin_edits(core.budgets.edit_triangles);
         let events = core.mounts.streaming.take_page_events();
@@ -2065,7 +2078,6 @@ impl Scenes {
                 .iter()
                 .map(|_| InitialPlacements::default())
                 .collect(),
-            window: slot,
             list: Some(list),
             output: None,
             submits: Vec::new(),
@@ -2076,7 +2088,6 @@ impl Scenes {
             step_start: now,
             scatter: Default::default(),
             latency: desc.low_latency.cloned(),
-            loading: loading_points,
             reloads,
             traced: Vec::new(),
         })
@@ -2373,7 +2384,8 @@ enum ViewKind {
 
 /// One frame, from [`begin_frame`](Scenes::begin_frame) to [`end`](Frame::end). Steps run in the
 /// fixed order: writes, then [`update_scenes`](Frame::update_scenes), then views, then
-/// [`end`](Frame::end).
+/// [`end`](Frame::end). One dropped before anything is written leaves what it began to the next;
+/// later, what it wrote is lost.
 pub struct Frame<'a> {
     device: &'a Device,
     kernels: &'static KernelSet,
@@ -2385,7 +2397,6 @@ pub struct Frame<'a> {
     time: FrameTime,
     listed: Vec<SceneId>,
     placements: Vec<InitialPlacements>,
-    window: usize,
     list: Option<CommandList<'a>>,
     /// The output list on the Compute queue, once the frame records into it.
     output: Option<CommandList<'a>>,
@@ -2401,8 +2412,6 @@ pub struct Frame<'a> {
     step_start: Instant,
     scatter: crate::upload::ScatterTotals,
     latency: Option<LowLatency>,
-    /// Loading batches taken at step 1; the frame's submit waits them.
-    loading: Vec<TimelinePoint>,
     reloads: Vec<ReloadReport>,
     /// Scenes whose PTLAS this frame builds.
     traced: Vec<SceneId>,
@@ -2521,7 +2530,7 @@ impl<'a> Frame<'a> {
             placements: &self.placements[index],
             device: self.device,
             kernels: self.kernels,
-            window: &self.core.windows[self.window],
+            window: &self.core.windows[self.core.window],
             seq: &self.core.seq,
             frame: self.id,
             cell_log2: self.core.cell_log2,
@@ -2539,7 +2548,7 @@ impl<'a> Frame<'a> {
         MaterialWriter {
             device: self.device,
             table: &self.core.materials,
-            window: &self.core.windows[self.window],
+            window: &self.core.windows[self.core.window],
             seq: &self.core.seq,
             records: &self.core.global,
         }
@@ -2588,11 +2597,11 @@ impl<'a> Frame<'a> {
                 scene,
                 &core.mounts,
                 device,
-                &mut core.windows[self.window],
+                &mut core.windows[core.window],
                 &core.seq,
             );
         }
-        let window = &core.windows[self.window];
+        let window = &core.windows[core.window];
         let mut list = self.list.take().expect("frame list");
         let mut records = std::mem::take(&mut *core.global.lock().unwrap());
         let mut copies = Vec::new();
@@ -3407,7 +3416,9 @@ impl<'a> Frame<'a> {
         let _zone = orr_gpu::zone!("submit scene update");
         let render = self.device.queue(QueueKind::Render).expect("render queue");
         let list = self.list.take().expect("frame list");
-        self.submits.push(render.submit(vec![list], &self.loading)?);
+        let waits = &self.core.loading;
+        self.submits.push(render.submit(vec![list], waits)?);
+        self.core.loading.clear();
         self.core.mounts.submitted(self.id);
         self.list = Some(frame_list(render, self.core.exact_timing)?);
         self.after_output = Some(previous);
@@ -3425,10 +3436,11 @@ impl<'a> Frame<'a> {
         let _zone = orr_gpu::zone!("submit overlapping views");
         let render = self.device.queue(QueueKind::Render).expect("render queue");
         let list = self.list.take().expect("frame list");
-        let mut waits = std::mem::take(&mut self.loading);
+        let mut waits = self.core.loading.clone();
         // The last render that used this one's copies of the shared targets.
         waits.extend(self.core.outputs[1]);
         self.submits.push(render.submit(vec![list], &waits)?);
+        self.core.loading.clear();
         self.core.mounts.submitted(self.id);
         self.list = Some(frame_list(render, self.core.exact_timing)?);
         self.exclusive = true;
@@ -3496,7 +3508,7 @@ impl<'a> Frame<'a> {
             .get(history.0 as usize)
             .and_then(Option::as_ref)
             .ok_or(Error::UnknownViewHistory(history))?;
-        let window = &self.core.windows[self.window];
+        let window = &self.core.windows[self.core.window];
         let source = window.put(self.device, &[start; EXPOSURE_SLOTS as usize])?;
         let list = self.list.as_mut().expect("frame list");
         list.barrier(Stages::ALL, Stages::TRANSFER, Hazards::empty());
@@ -3559,7 +3571,6 @@ impl<'a> Frame<'a> {
             core,
             id,
             listed,
-            window,
             list,
             ..
         } = self;
@@ -3567,7 +3578,7 @@ impl<'a> Frame<'a> {
             device,
             pipelines,
             &core.scenes,
-            &core.windows[*window],
+            &core.windows[core.window],
             &core.materials,
             *id,
             listed,
@@ -3590,7 +3601,6 @@ impl<'a> Frame<'a> {
             core,
             id,
             listed,
-            window,
             list,
             ..
         } = self;
@@ -3605,7 +3615,7 @@ impl<'a> Frame<'a> {
             device,
             pipelines,
             &core.scenes,
-            &core.windows[*window],
+            &core.windows[core.window],
             &core.materials,
             *id,
             listed,
@@ -3742,7 +3752,7 @@ impl<'a> Frame<'a> {
             self.id,
             self.time.delta,
         );
-        let window = &core.windows[self.window];
+        let window = &core.windows[core.window];
         let list = self.list.as_mut().expect("frame list");
         let mut all = ViewTargets::requests(&sizes);
         all.extend_from_slice(requests);
@@ -3930,7 +3940,7 @@ impl<'a> Frame<'a> {
         let device = self.device;
         let composite = self.pipelines.get(self.pipelines.own.composite);
         let core = &mut *self.core;
-        let window = &core.windows[self.window];
+        let window = &core.windows[core.window];
         let list = self.list.as_mut().expect("frame list");
         let history = core
             .histories
@@ -4056,10 +4066,12 @@ impl<'a> Frame<'a> {
             .streaming
             .record_feedback(&mut list, self.id);
         let mut waits = wait.to_vec();
-        waits.append(&mut self.loading);
+        waits.extend(&self.core.loading);
         waits.extend(self.after_output);
         let mut points = std::mem::take(&mut self.submits);
         points.push(render.submit(vec![list], &waits)?);
+        self.core.loading.clear();
+        self.core.window_open = false;
         self.core.mounts.submitted(self.id);
         if let Some(output) = self.output.take() {
             let compute = self
@@ -4076,7 +4088,7 @@ impl<'a> Frame<'a> {
         self.marker(LatencyMarker::RenderSubmitEnd);
         render.mark_frame_end(self.id)?;
         self.step("end");
-        let used = self.core.windows[self.window].used();
+        let used = self.core.windows[self.core.window].used();
         orr_gpu::plot!("orr upload bytes", used as f64);
         self.core.high_water = self.core.high_water.max(used);
         let stats = FrameStats {

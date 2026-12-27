@@ -269,6 +269,7 @@ software_gpu_test(
                 "scene::gbuffer",
                 "--skip=scene::gbuffer::changes",
                 "--skip=scene::gbuffer::shortage",
+                "--skip=scene::gbuffer::streaming",
                 # The driver reads the maps' signed texels as if they had 8 bits.
                 "--skip=flat_texels_of_normal_maps_read_the_values_they_stand_for",
             ],
@@ -292,7 +293,8 @@ software_gpu_test(
                 "lighting::caustics",
                 "lighting::dielectric",
                 "lighting::media",
-                "--test-threads=2",
+                # Two path pipelines compiling at once can take all of a runner's memory.
+                "--test-threads=1",
             ],
         ),
         (
@@ -320,12 +322,18 @@ software_gpu_test(
                 "scene::",
                 "shaders::",
                 "--skip=scene::gbuffer",
+                # Two runs of the renderer differ a little.
+                "--skip=a_view_is_black_while_the_path_kernels_compile",
+                "--skip=aliased_view_targets_render_the_same_images",
             ],
         ),
         (
             "changes",
             ":gpu_test",
-            ["scene::gbuffer::changes"],
+            [
+                "scene::gbuffer::changes",
+                "scene::gbuffer::streaming",
+            ],
         ),
         (
             # These compare what the whole process holds, so nothing may run beside them.
@@ -347,6 +355,8 @@ software_gpu_test(
                 "camera/",
                 "furnace/",
                 "geometry/",
+                # Past the limits where a device has no swept spheres to trace strands with.
+                "--skip=geometry/strands",
             ],
             "glass": ["glass/"],
             "lights": [

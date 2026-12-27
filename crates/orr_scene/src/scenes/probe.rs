@@ -91,7 +91,7 @@ impl Frame<'_> {
             foci,
         };
         let readback = device.gpu_malloc::<ProbeGpu>(MemoryKind::Readback, 1, "pixel probe")?;
-        let root = core.windows[self.window].put_root(
+        let root = core.windows[core.window].put_root(
             device,
             &ProbeRoot {
                 scene: view.scene,

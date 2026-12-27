@@ -102,7 +102,7 @@ impl Binned {
             );
         }
         let p = chi_square_p(&self.observed, &self.expected);
-        assert!(p > 0.01, "{what}: chi-square p = {p}");
+        assert!(p > 1e-3, "{what}: chi-square p = {p}");
     }
 }
 

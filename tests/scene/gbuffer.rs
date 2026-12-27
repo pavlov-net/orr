@@ -70,6 +70,7 @@ use super::paged;
 mod changes;
 mod forest;
 mod shortage;
+mod streaming;
 
 const EXTENT: [u32; 2] = [160, 96];
 
