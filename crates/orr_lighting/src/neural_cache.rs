@@ -172,6 +172,7 @@ pub(crate) struct NeuralCache {
     /// This frame's steps, and the frame the learning last started afresh.
     steps: u32,
     since: u64,
+    began: u64,
     /// Whether the last frame's light caches held less because the lights had changed, when that began,
     /// and whether this frame learns faster for it.
     hinted: bool,
@@ -513,6 +514,7 @@ impl NeuralCache {
             trains: true,
             steps: settings.steps,
             since: 0,
+            began: 0,
             hinted: false,
             changed: None,
             busy: false,
@@ -530,6 +532,9 @@ impl NeuralCache {
         // The lights changed a moment ago: hold less.
         hinted: bool,
     ) -> GpuPtr<NeuralCacheGpu> {
+        if clear {
+            self.began = frame;
+        }
         if clear || step != 1.0 {
             self.since = frame;
         }
@@ -541,7 +546,7 @@ impl NeuralCache {
         self.busy = self.changed.is_some_and(|at| frame < at + s.busy);
         let rests = s.rest > 0 && frame >= self.since + s.start && !self.busy;
         self.steps = if rests { s.rest.min(s.steps) } else { s.steps };
-        if s.report && frame % 32 == 0 {
+        if s.report && (frame % 32 == 0 || frame < self.began + 100) {
             let r = &self.readback.as_slice().unwrap()[slot * STATS..][..STATS];
             log::info!(
                 "neural cache frame {frame}: offered {} trained on {} scale {:.4e} loss {:.4}",
@@ -641,9 +646,9 @@ impl NeuralCache {
                     count: state.outputs.end,
                     keep_slow: if self.busy { 0.75 } else { 0.96 },
                     clip: s.clip,
+                    fresh: u32::from(self.busy || frame < self.since + s.start),
                     _pad0: 0,
                     _pad1: 0,
-                    _pad2: 0,
                 },
             );
         }
