@@ -3244,7 +3244,7 @@ public void update_paths(PathRoot r)
                 uint4 b = load_coherent(record + UPDATE_VERTEX_AT + 1);
                 state = pcg(state);
                 uint3 fed;
-                if (update.vertex(r, asfloat(b.xyz), b.w, asfloat(a.xyz), cache_normal_decode(a.w), asfloat(load_coherent(at + 3).xyz), unit_float(state), fed))
+                if (update.vertex(r, asfloat(b.xyz), b.w, asfloat(a.xyz), cache_normal_decode(a.w), asfloat(load_coherent(at + 3).xyz), unit_float(state), load_coherent(record + UPDATE_VERTEX_AT + 2).xyz, fed))
                     store_coherent(record + UPDATE_CELL_AT, uint4(fed, 0));
                 store_coherent(at, uint4(w0.xyz, w0.w & ~HOT_ARRIVED));
             }

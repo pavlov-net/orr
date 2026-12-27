@@ -31,6 +31,7 @@ import orr_scene.scene_may;
 import orr_scene.tables;
 import orr_scene.view;
 import orr_lighting.bsdf;
+import orr_lighting.neural_tables;
 
 // Slots a key may occupy from its home slot on.
 static const uint CACHE_PROBE = 8;
@@ -158,6 +159,8 @@ public struct WorldCacheGpu
     int base_cell_log2;
     // Experiment: a view's `LightPlacesGpu`; null for none.
     uint* places;
+    // Null without the neural cache (`orr_lighting.neural_cache`).
+    NeuralCacheGpu* neural;
 }
 
 // A cell of the cache: its key, level and voxel edge.
@@ -193,6 +196,12 @@ uint voxel_coordinate(int origin, uint cell_log2, float p, int k)
     int q = origin >> m;
     int r = origin - (q << m);
     return uint(q) + uint(int(floor((float(r) * exp2(float(cell_log2)) + p) * exp2(float(-k)))));
+}
+
+public uint3 voxel_coordinates(int4 origin_cell, float3 p, int k)
+{
+    uint cell_log2 = uint(origin_cell.w);
+    return uint3(voxel_coordinate(origin_cell.x, cell_log2, p.x, k), voxel_coordinate(origin_cell.y, cell_log2, p.y, k), voxel_coordinate(origin_cell.z, cell_log2, p.z, k));
 }
 
 // The key of the voxel of edge 2^k m at level `level` holding render-space `p`, with normal

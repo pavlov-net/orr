@@ -51,6 +51,7 @@ import orr_lighting.media;
 import orr_lighting.environment;
 import orr_scene.lights;
 import orr_lighting.light_sampling;
+import orr_lighting.neural_cache;
 import orr_lighting.world_cache;
 import orr_lighting.subsurface;
 import orr_lighting.shadow;
@@ -92,6 +93,21 @@ static const uint DIELECTRIC_LINKED_MEDIUM = 1 << 4;
 // and every other pixel's path may end where its first bounce ray meets a surface whose world cache
 // cell holds settled premultiplied light (`sparse_end`).
 [Host] public static const uint CACHE_SPARSE = 1 << 1;
+// Experiments (`ViewLighting::experiment`), from bit EXP_SHIFT of `PathRoot.cache_flags` on. A view
+// path that left a diffuse lobe may end at a surface of narrow lobes too.
+[Host] public static const uint EXP_SHIFT = 8;
+public static const uint EXP_NARROW_AFTER_DIFFUSE = 1 << 0;
+// It ends at the next opaque surface whatever its cell's size, where the ray left a diffuse lobe.
+public static const uint EXP_DIFFUSE_ENDS = 1 << 1;
+// A path that has scattered off an opaque surface meets at most two layers of glass.
+public static const uint EXP_GLASS_SHORT = 1 << 3;
+// As EXP_DIFFUSE_ENDS, where the ray left a specular lobe.
+public static const uint EXP_MIRROR_ENDS = 1 << 4;
+// A path ends at the first opaque surface it sees through glass.
+public static const uint EXP_GLASS_ENDS = 1 << 5;
+// A path ends where it starts, in the neural cache.
+public static const uint EXP_FIRST_ENDS = 1 << 6;
+
 // Under sparse paths, the roughness from which a bounce ray that left a specular lobe ends early
 // wherever its cell has settled, once it is longer than CACHE_MIN_RAY_CELLS cells. A smoother
 // lobe's ray, where its footprint is narrower than the cell, goes on more often the smoother the
@@ -1274,6 +1290,7 @@ public struct CacheUpdate
     private uint carry[UPDATE_VERTICES];    // the cell's `CacheCell.carry`, for the cells above it
     float3 scale[UPDATE_VERTICES];      // 1 / (throughput x albedo) per channel, 0 where the albedo is
     float3 before[UPDATE_VERTICES];     // the path's radiance on arrival
+    private uint kept[UPDATE_VERTICES];     // the neural cache's sample of it (`neural_keep`)
 
     __init()
     {
@@ -1285,6 +1302,7 @@ public struct CacheUpdate
             carry[i] = 0;
             scale[i] = float3(0.0);
             before[i] = float3(0.0);
+            kept[i] = 0xffffffff;
         }
     }
 
@@ -1293,7 +1311,7 @@ public struct CacheUpdate
     // `albedo` (`pack_rgb9e5`), with `radiance` gathered, and drew `u` for it: whether it adds to
     // a cell for the vertex, and that cell's key and `CacheCell.carry` in `fed`.
     [mutating]
-    bool vertex(PathRoot r, float3 weight, uint albedo, float3 position, float3 normal, float3 radiance, float u, out uint3 fed)
+    bool vertex(PathRoot r, float3 weight, uint albedo, float3 position, float3 normal, float3 radiance, float u, uint3 seen, out uint3 fed)
     {
         fed = uint3(0);
         if (count >= UPDATE_VERTICES || !any(weight > 1e-6))
@@ -1305,6 +1323,7 @@ public struct CacheUpdate
         this.albedo[count] = albedo;
         scale[count] = select(weight > 1e-6, 1.0 / weight, float3(0.0));
         before[count] = radiance;
+        kept[count] = neural_keep(r.cache, r.scene, position, seen.z, seen.x, albedo, seen.y, r.frame ^ asuint(position.x));
         count++;
         return true;
     }
@@ -1317,6 +1336,7 @@ public struct CacheUpdate
         {
             float3 sample = (radiance - before[i]) * scale[i];
             cache_add_up(r.cache, r.scene, keys[i], carry[i], r.frame, sample, unpack_rgb9e5(albedo[i]));
+            neural_teach(r.cache, kept[i], sample);
         }
     }
 }
@@ -1492,6 +1512,12 @@ public bool walks_for_block(PathRoot r)
 public bool sparse_paths(PathRoot r)
 {
     return may2(MAY2_SPARSE_PATHS) && (r.cache_flags & CACHE_SPARSE) != 0;
+}
+
+// Whether the root's view tries the experiment of bit `bit` (EXP_*).
+public bool path_trial(PathRoot r, uint bit)
+{
+    return (r.cache_flags & (bit << EXP_SHIFT)) != 0;
 }
 
 // The columns and rows of the root's blocks (`PathRoot.block`) across the G-buffer.

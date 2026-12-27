@@ -1,0 +1,74 @@
+// What the neural radiance cache holds (`orr_lighting.neural_cache`).
+module neural_tables;
+
+import orr_shaders.abi;
+
+[Host] public static const uint NEURAL_LEVELS = 6;
+[Host] public static const uint NEURAL_FEATURES = 4;
+// The features, normal, mirror direction, view direction, view cosine, roughness, specular share,
+// albedo and a constant.
+[Host] public static const uint NEURAL_INPUTS = 40;
+[Host] public static const uint NEURAL_WIDTH = 32;
+// Weights are 4 x 4 blocks: `weights[(o * inputs + i)]` holds what input i adds to outputs 4 o to
+// 4 o + 3. Three layers: inputs, hidden, output.
+[Host] public static const uint NEURAL_AT_1 = NEURAL_INPUTS * NEURAL_WIDTH / 4;
+[Host] public static const uint NEURAL_AT_2 = NEURAL_AT_1 + NEURAL_WIDTH * NEURAL_WIDTH / 4;
+[Host] public static const uint NEURAL_WEIGHTS = NEURAL_AT_2 + NEURAL_WIDTH;
+
+// `NeuralCacheGpu.mode`.
+// View paths end in the network at surfaces the world cache can't take.
+public static const uint NEURAL_NARROW = 1 << 0;
+// And at those it can.
+public static const uint NEURAL_BROAD = 1 << 1;
+// Update paths too.
+public static const uint NEURAL_UPDATES = 1 << 2;
+// The outputs are logarithms.
+public static const uint NEURAL_LOG = 1 << 3;
+
+// What a path leaves of a vertex for training.
+public struct NeuralSample
+{
+    uint entry[NEURAL_LEVELS];
+    uint view;                   // `oct_encode_snorm16`, away from the surface
+    uint normal;
+    float3 light;                // that the vertex sent the path, over its albedo, nits
+    uint albedo;                 // rgb9e5
+    uint lobe;                   // half floats of the roughness and the specular share
+    uint set;                    // 1 once `light` is written
+    uint _pad0;
+    uint _pad1;
+}
+
+public struct NeuralState
+{
+    uint offered;                // vertices of this frame's update paths
+    uint taken;                  // samples written, before the cap
+    float accept;                // the chance a vertex is kept
+    float scale;                 // network units per nit
+    uint step;                   // training steps so far
+    uint batch;                  // samples a step
+    uint touched;                // entries this step's samples read
+    uint count;                  // samples this frame trains on
+    float log_sum;               // sum of the samples' log luminance
+    float log_count;
+    float loss;                  // sum of the last step's losses
+    uint _pad0;
+}
+
+public struct NeuralCacheGpu
+{
+    half4* weights;              // NEURAL_WEIGHTS
+    half4* features;             // `entry_mask` + 1
+    NeuralSample* samples;       // `capacity`
+    NeuralState* state;
+    half4* columns;              // `weights`, each layer's columns one after another
+    uint64_t fast;               // the layers for cooperative vectors, null where the device has none
+    uint entry_mask;
+    uint capacity;
+    int base_log2;               // log2 of the finest voxel's edge in m, within `lod_scale` m
+    float lod_scale;
+    uint mode;                   // NEURAL_*
+    float smoothest;             // paths don't end in the network at narrow lobes of less roughness
+    uint matrices[3];            // byte offsets of the layers from `fast`
+    uint _pad0;
+}

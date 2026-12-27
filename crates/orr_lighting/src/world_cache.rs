@@ -6,6 +6,7 @@ use orr_gpu::{
 };
 use orr_scene::SceneRoot;
 
+use crate::neural_cache::{self, NeuralCache, TrainPipelines};
 use crate::scene::{FRAME_SLOTS, Ring, WorldCacheSettings, device_local};
 use crate::shaders::types::{WorldCacheGpu, WorldCacheStatsGpu};
 use crate::shaders::world_cache::{COUNTERS, resolve};
@@ -61,6 +62,10 @@ pub(crate) struct WorldCache {
     written: [Option<WorldCacheGpu>; FRAME_SLOTS],
     resolve_roots: Ring<resolve::Root>,
     clear: bool,
+    neural: Option<NeuralCache>,
+    device: Device,
+    asks: u64,
+    old: Vec<NeuralCache>,
 }
 
 /// The cache's light premultiplied by albedo, where a view's sparse paths asked for it.
@@ -75,6 +80,7 @@ pub(crate) struct ResolvePipelines {
     resolve: ComputePipeline,
     sweep: ComputePipeline,
     finish: ComputePipeline,
+    train: TrainPipelines,
 }
 
 impl ResolvePipelines {
@@ -84,6 +90,7 @@ impl ResolvePipelines {
             resolve: pipeline(device, kernels, &resolve::MODULE, "resolve")?,
             sweep: pipeline(device, kernels, &resolve::MODULE, "sweep")?,
             finish: pipeline(device, kernels, &resolve::MODULE, "finish")?,
+            train: TrainPipelines::new(device, kernels)?,
         })
     }
 }
@@ -145,6 +152,10 @@ impl WorldCache {
             written: [None; FRAME_SLOTS],
             resolve_roots: Ring::new(device, "world cache resolve roots")?,
             clear: true,
+            neural: NeuralCache::from_env(device)?,
+            device: device.clone(),
+            asks: neural_cache::asks(),
+            old: Vec::new(),
         })
     }
 
@@ -175,6 +186,18 @@ impl WorldCache {
     ) {
         let s = &self.settings;
         let capacity = 1u64 << s.capacity_log2;
+        let clear = std::mem::take(&mut self.clear);
+        let mut neural_clear = clear;
+        if self.asks != neural_cache::asks() {
+            self.asks = neural_cache::asks();
+            self.old.extend(self.neural.take());
+            self.neural = NeuralCache::from_env(&self.device).expect("neural cache");
+            neural_clear = true;
+        }
+        let neural = self
+            .neural
+            .as_mut()
+            .map_or(GpuPtr::NULL, |n| n.write(slot, frame, neural_clear));
         let written = WorldCacheGpu {
             checks: self.checks.gpu(),
             accumulated: self.accumulated.gpu(),
@@ -194,6 +217,7 @@ impl WorldCache {
             capacity_mask: (capacity - 1) as u32,
             base_cell_log2: s.base_cell_log2,
             places: GpuPtr::NULL,
+            neural,
         };
         let cache = self.roots.write(slot, written);
         self.written[slot] = Some(written);
@@ -206,7 +230,7 @@ impl WorldCache {
                 capacity: capacity as u32,
                 cell_lifetime: s.cell_lifetime,
                 max_temporal_samples: s.max_temporal_samples,
-                clear: u32::from(std::mem::take(&mut self.clear)),
+                clear: u32::from(clear),
                 frame: frame as u32,
                 _pad1: 0,
             },
@@ -223,6 +247,10 @@ impl WorldCache {
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
         list.dispatch(&pipelines.sweep, root, grid);
         list.dispatch(&pipelines.finish, root, [1, 1, 1]);
+        if let Some(n) = &self.neural {
+            list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+            n.record(list, &pipelines.train, slot, neural_clear);
+        }
     }
 
     /// The cache as slot `slot`'s frame reads it.
