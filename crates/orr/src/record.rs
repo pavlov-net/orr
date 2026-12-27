@@ -169,6 +169,25 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
                     ..l.light_places.unwrap_or_default()
                 })
             }
+            // Light samples reused with that many candidates a pixel, 0 for none.
+            "reuse" => {
+                l.light_reuse = (int() > 0).then(|| orr_lighting::LightReuse {
+                    candidates: int(),
+                    ..l.light_reuse.unwrap_or_default()
+                })
+            }
+            "reuse_near" => {
+                l.light_reuse = Some(orr_lighting::LightReuse {
+                    neighbors: int(),
+                    ..l.light_reuse.unwrap_or_default()
+                })
+            }
+            "reuse_cap" => {
+                l.light_reuse = Some(orr_lighting::LightReuse {
+                    confidence_cap: real(),
+                    ..l.light_reuse.unwrap_or_default()
+                })
+            }
             // Percent of the scene's own.
             "cell_photons" => caustics[0] = int(),
             "photon_history" => caustics[1] = int(),
