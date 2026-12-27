@@ -65,6 +65,10 @@ S = {
     # or its second (1), update paths from their third too (4 more).
     **{f"finalyoung{k}": FINAL + f",hint=60,hint_gate=2,hint_young={k}" for k in (1, 2, 5, 6)},
     **{f"allyoung{k}": PATHS + "," + FINAL + f",hint=60,hint_gate=2,hint_feed=7,hint_young={k}" for k in (1, 2, 5, 6)},
+    # Every cell forgets at once instead, and paths end in it as soon as it settled anew.
+    "fresh": "hint=60,hint_gate=2,hint_fresh=25",
+    "finalfresh": FINAL + ",hint=60,hint_gate=2,hint_fresh=25",
+    "allfresh": PATHS + "," + FINAL + ",hint=60,hint_gate=2,hint_fresh=25",
     "tablehint": PATHS + "," + TABLE + "," + FINAL + ",hint=60",
 }
 EACH = "main sparse bright final hint finalhint all allhint table tablehint photons search depth"

@@ -25,10 +25,10 @@ struct Root
     float snap;                  // the change of a cell's light, as a share of it, that it takes over at once; 0 for none
     float snap_noise;            // and that change's square, in variances of its frames
     float hint;                  // samples of history a cell keeps for a while after a light changed; 0 for all
+    float fresh;                 // samples of history that every cell keeps at once, as lights changed; 0 for all
     uint sweep_first;            // the first of the workgroups of cells this frame's sweep looks at
     uint _pad0;
     uint _pad1;
-    uint _pad2;
 }
 
 ORR_ROOT(Root);
@@ -181,6 +181,9 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
                     }
                     c.change[i] = pack_light_change(change);
                 }
+                // Its old light stays for whom any light will do until its next samples outweigh it.
+                if (root.fresh > 0.0)
+                    history = min(history, root.fresh);
                 uint state = life | cache_history_bits(history) | (responsive ? CACHE_FLAG_RESPONSIVE : 0u);
                 // Rounded at random: a frame's move toward its samples is often under half a step
                 // of a channel well below the cell's brightest (one shared exponent), which
