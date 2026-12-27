@@ -305,8 +305,9 @@ void table_add(NeuralCacheGpu* c, uint2 pixel, float3 gathered)
     {
         float* cell = (float*)(c.table + cells[l]);
         float4 v = c.table[cells[l]];
-        // A full cell gives up one bounce's worth of its mean for each that comes in.
-        float4 more = float4(light, 1.0) - (v.w >= TABLE_MOST ? v / v.w : float4(0.0));
+        // A full cell gives up one bounce's worth of its light for each that comes in.
+        float most = c.most * float(1u << (2 * l));
+        float4 more = float4(light, 1.0) - (v.w >= most ? v / most : float4(0.0));
         atomic_add_f32(cell, more.x);
         atomic_add_f32(cell + 1, more.y);
         atomic_add_f32(cell + 2, more.z);
