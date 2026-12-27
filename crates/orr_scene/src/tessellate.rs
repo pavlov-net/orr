@@ -11,11 +11,14 @@ use orr_gpu::{
 
 use crate::memory::UploadWindow;
 use crate::pipelines::{PipelineId, Pipelines};
-use crate::producer::{Op, ProducerDesc};
+use crate::producer::Op;
 use crate::shaders::patterns::{self as patterns_kernel, TemplatesRoot};
 use crate::shaders::subd_patches::{self as subd_kernel, SubdRoot};
 use crate::shaders::tessellate::{self as tessellate_kernel, TessRoot};
-use crate::shaders::tessellation::{TESS_BATCH_BYTES, TESS_COUNTERS, TESS_CUTS};
+use crate::shaders::tessellation::{
+    TESS_ARGS, TESS_ARGS_DICE, TESS_ARGS_PATCHES, TESS_ARGS_SPLIT, TESS_ARGS_WELD,
+    TESS_BATCH_BYTES, TESS_COUNTERS, TESS_CUTS, TESS_SPLITS,
+};
 use crate::shaders::types::{
     PatchItem, PatternGpu, PatternTable, SubdCopyGpu, TessGpu, TessStateGpu,
 };
@@ -28,22 +31,10 @@ pub use crate::pattern::{BARY_ONE, MAX_VERTICES, Pattern, factor_pattern};
 /// `patterns.bin`: the build script's pattern table.
 static TABLE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/patterns.bin"));
 
-/// `tessellate.slang` split passes.
-const SPLITS: u32 = 3;
-/// `tessellation.slang` `TESS_ARGS`.
-const ARGS: u64 = 12;
-const ARGS_PATCHES: u64 = 0;
-const ARGS_SPLIT: u64 = 3;
-const ARGS_DICE: u64 = 6;
-const ARGS_WELD: u64 = 9;
-
 /// The fixed-point factors packed in `GeneratedClusterGpu::factors`, of the edges and inside.
 pub fn unpack_factors(packed: [u32; 2]) -> [u32; 4] {
-    packed
-        .map(|p| [p & 0xffff, p >> 16])
-        .as_flattened()
-        .try_into()
-        .expect("four factors")
+    let [a, b] = packed;
+    [a & 0xffff, a >> 16, b & 0xffff, b >> 16]
 }
 
 fn word(at: usize) -> u32 {
@@ -309,7 +300,7 @@ impl Layout {
             weld: take(4 * u64::from(weld_slots)),
             weld_owner: take(8 * u64::from(weld_slots)),
             counters: take(4 * u64::from(TESS_COUNTERS)),
-            args: take(4 * ARGS),
+            args: take(4 * u64::from(TESS_ARGS)),
             queue_capacity,
             dice_capacity,
             weld_slots,
@@ -319,7 +310,7 @@ impl Layout {
     pub(crate) fn record(
         &self,
         at: impl Fn(u64) -> GpuPtr<u8>,
-        desc: &ProducerDesc<'_>,
+        reach: f32,
         subd: GpuPtr<SubdCopyGpu>,
     ) -> TessGpu {
         TessGpu {
@@ -336,7 +327,7 @@ impl Layout {
             queue_capacity: self.queue_capacity,
             dice_capacity: self.dice_capacity,
             weld_mask: self.weld_slots - 1,
-            reach: desc.displacement_reach,
+            reach,
         }
     }
 }
@@ -450,7 +441,9 @@ pub(crate) fn record(
             })
             .collect()
     };
-    let grid = |j: &Job, offset: u64| -> GpuPtr<DispatchArgs> { j.tess.args.offset(offset).cast() };
+    let grid = |j: &Job, first: u32| -> GpuPtr<DispatchArgs> {
+        j.tess.args.offset(u64::from(first)).cast()
+    };
     let to_compute = |list: &mut CommandList<'_>| {
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
     };
@@ -458,7 +451,7 @@ pub(crate) fn record(
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::DRAW_ARGUMENTS);
     };
     record_subd(device, window, list, p, k, jobs)?;
-    let levels = (0..=SPLITS.max(TESS_CUTS - 1))
+    let levels = (0..TESS_SPLITS.max(TESS_CUTS))
         .map(roots)
         .collect::<Result<Vec<_>>>()?;
     let base = &levels[0];
@@ -468,26 +461,22 @@ pub(crate) fn record(
         }
         to_indirect(list);
         for (j, &r) in jobs.iter().zip(base) {
-            list.dispatch_indirect(p.get(k.patches), r, grid(j, ARGS_PATCHES));
+            list.dispatch_indirect(p.get(k.patches), r, grid(j, TESS_ARGS_PATCHES));
         }
-        to_compute(list);
-        for level in &levels[..SPLITS as usize] {
-            for &r in level {
-                list.dispatch(p.get(k.args), r, [1, 1, 1]);
-            }
+        for (i, level) in (0..TESS_SPLITS).zip(&levels) {
             to_indirect(list);
             for (j, &r) in jobs.iter().zip(level) {
-                list.dispatch_indirect(p.get(k.split), r, grid(j, ARGS_SPLIT));
+                list.dispatch_indirect(p.get(k.split), r, grid(j, TESS_ARGS_SPLIT + 3 * i));
             }
-            to_compute(list);
         }
+        to_compute(list);
     }
-    for &r in &levels[SPLITS as usize] {
+    for &r in base {
         list.dispatch(p.get(k.args), r, [1, 1, 1]);
     }
     to_indirect(list);
     for (j, &r) in jobs.iter().zip(base) {
-        list.dispatch_indirect(p.get(k.dice), r, grid(j, ARGS_DICE));
+        list.dispatch_indirect(p.get(k.dice), r, grid(j, TESS_ARGS_DICE));
         list.dispatch(
             p.get(k.weld_clear),
             r,
@@ -500,11 +489,11 @@ pub(crate) fn record(
     }
     to_indirect(list);
     for (j, &r) in jobs.iter().zip(base) {
-        list.dispatch_indirect(p.get(k.weld), r, grid(j, ARGS_WELD));
+        list.dispatch_indirect(p.get(k.weld), r, grid(j, TESS_ARGS_WELD));
     }
     to_compute(list);
     for (j, &r) in jobs.iter().zip(base) {
-        list.dispatch_indirect(p.get(k.weld_apply), r, grid(j, ARGS_WELD));
+        list.dispatch_indirect(p.get(k.weld_apply), r, grid(j, TESS_ARGS_WELD));
     }
     to_compute(list);
     for &r in base {

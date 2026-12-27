@@ -989,7 +989,9 @@ pub(crate) fn build(
     } else {
         GpuPtr::NULL
     };
-    let tess_record = tess_layout.as_ref().map(|l| l.record(at, desc, copy_ptr));
+    let tess_record = tess_layout
+        .as_ref()
+        .map(|l| l.record(at, desc.displacement_reach, copy_ptr));
     let mut bytes = vec![0u8; static_len];
     let mut put = |offset: u64, data: &[u8]| {
         bytes[offset as usize..][..data.len()].copy_from_slice(data);

@@ -757,6 +757,12 @@ public void triangle_geometry(inout SurfaceInput i, Corners t, uint attributes, 
     i.vertex_color = may2(MAY2_VERTEX_COLORS) ? w.x * a0.color() + w.y * a1.color() + w.z * a2.color() : float4(1.0);
 }
 
+/// The consumer data of a surface of `m`: the material's own, else the scene's.
+public uint64_t consumer_data(SceneRoot* s, MaterialGpu* m)
+{
+    return m.data != 0 ? m.data : s.surface_data;
+}
+
 /// The material shading the side of `material` that `i` shows: its back's on a back face.
 public uint side_material(SceneRoot* s, uint material, SurfaceInput i)
 {
@@ -1358,7 +1364,7 @@ void finish_input(SceneRoot* s, ViewConstants* v, float3 d, uint material, Place
     i.view_direction = d;
     i.scene = s;
     i.view = v;
-    i.data = m.data != 0 ? m.data : s.surface_data;
+    i.data = consumer_data(s, m);
     h.input = i;
     h.placement = pl;
 }
@@ -2149,7 +2155,7 @@ bool coverage_input<S : ISurfaces>(SceneRoot* s, ViewConstants* v, float3 d, uin
     i.barycentrics = bary;
     i.material = material;
     i.surface = surface;
-    i.data = m.data != 0 ? m.data : s.surface_data;
+    i.data = consumer_data(s, m);
     i.scene = s;
     i.view = v;
     i.view_direction = d;

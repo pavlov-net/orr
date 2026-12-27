@@ -304,32 +304,34 @@ public struct PatchItem
     uint zeros;      ///< its corners' zero weights, as PATCH_ZEROS
 }
 
+/// The passes that split patches: a patch triangle takes up to $\mathit{MAX\_DICE}^{\mathit{TESS\_SPLITS} + 1}$ segments per edge.
+[Host] public static const uint TESS_SPLITS = 3;
+
 // `TessGpu.counters`, reset each time the patches are cut.
-public static const uint TESS_QUEUE = 0;         ///< two: items in each split queue
-public static const uint TESS_DICE = 2;          ///< items in the dice list
-public static const uint TESS_PATCHES = 3;       ///< patch triangles read
-public static const uint TESS_SPLIT_DROPPED = 4; ///< subpatches past a split queue, diced unsplit
-public static const uint TESS_DICE_DROPPED = 5;  ///< subpatches and batched patch triangles past the dice list, dropped
-public static const uint TESS_UNSEEN = 6;        ///< edges last frame's view did not see
-public static const uint TESS_WELDED = 7;           ///< edge vertices given another's displaced position
-public static const uint TESS_WELD_DROPPED = 8;  ///< edge vertices past the weld table
-public static const uint TESS_SUBPATCHES = 9;    ///< subpatches to dice
-public static const uint TESS_BATCHED = 10;      ///< patch triangles read in batches
-public static const uint TESS_SMALL = 11;        ///< items in the small dice list
-public static const uint TESS_VERTICES = 12;     ///< vertices of the subpatches to dice
-public static const uint TESS_FITS = 13;         ///< 1 once what the patches are cut into fits
-[Host] public static const uint TESS_COUNTERS = 14;     ///< counters
+public static const uint TESS_QUEUE = 0;         ///< TESS_SPLITS: items for each split pass
+public static const uint TESS_DICE = 3;          ///< items in the dice list
+public static const uint TESS_PATCHES = 4;       ///< patch triangles read
+public static const uint TESS_SPLIT_DROPPED = 5; ///< subpatches past a split queue, diced unsplit
+public static const uint TESS_DICE_DROPPED = 6;  ///< subpatches and batched patch triangles past the dice list, dropped
+public static const uint TESS_UNSEEN = 7;        ///< edges last frame's view did not see
+public static const uint TESS_WELDED = 8;        ///< edge vertices given another's displaced position
+public static const uint TESS_WELD_DROPPED = 9;  ///< edge vertices past the weld table
+public static const uint TESS_SUBPATCHES = 10;   ///< subpatches to dice
+public static const uint TESS_BATCHED = 11;      ///< patch triangles read in batches
+public static const uint TESS_SMALL = 12;        ///< items in the small dice list
+public static const uint TESS_VERTICES = 13;     ///< vertices of the subpatches to dice
+[Host] public static const uint TESS_COUNTERS = 14; ///< counters
 
 /// How often the patches are cut in a frame at most, each time at a lower rate, for what they are
 /// cut into to fit; the last time they stay whole.
 [Host] public static const uint TESS_CUTS = 5;
 
 /// `TessGpu.args` grids, three words each.
-public static const uint TESS_ARGS_PATCHES = 0;
-public static const uint TESS_ARGS_SPLIT = 3; ///< the grid over a split queue
-public static const uint TESS_ARGS_DICE = 6;  ///< the grid over the dice list
-public static const uint TESS_ARGS_WELD = 9;  ///< the grid over the weld pass
-static const uint TESS_ARGS = 12;
+[Host] public static const uint TESS_ARGS_PATCHES = 0;
+[Host] public static const uint TESS_ARGS_DICE = 3;  ///< the grid over the dice list
+[Host] public static const uint TESS_ARGS_WELD = 6;  ///< the grid over the weld pass
+[Host] public static const uint TESS_ARGS_SPLIT = 9; ///< TESS_SPLITS: the grid of each split pass
+[Host] public static const uint TESS_ARGS = TESS_ARGS_SPLIT + 3 * TESS_SPLITS; ///< words of all of them
 
 /// The most segments a batched patch triangle's edges take: larger patterns would crowd small
 /// ones out of a batch, and fill a cluster of their own.
@@ -346,7 +348,7 @@ public static const uint TESS_BATCH_OWNERS = 3 * 128;
 /// A tessellated entry's work memory.
 public struct TessGpu
 {
-    PatchItem* queue[2];  ///< the two split queues, `queue_capacity` items each
+    PatchItem* queue[2];  ///< the split passes take turns in them: `queue_capacity` items each
     PatchItem* dice;      ///< the dice list, `dice_capacity` items
     PatchItem* small;     ///< the small dice list, `dice_capacity` items: subpatches of few vertices
     float4* undisplaced;  ///< per generated vertex: its point before displacement; w the frame's weld tag on a patch triangle's edge, else 0
