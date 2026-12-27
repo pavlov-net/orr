@@ -504,7 +504,7 @@ bool packed_holds(uint4 v, uint h)
 
 bool packed_free(NeuralCacheGpu* c, uint4 v)
 {
-    return v.x == 0 || ((c.now - v.x) & 0xff) > TABLE_LIFE;
+    return v.x == 0 || ((packed_time(c) - v.x) & 0xff) > PACKED_LIFE;
 }
 
 float3 packed_mean(uint4 v)
@@ -551,52 +551,39 @@ float3 packed_light(NeuralCacheGpu* c, WorldCacheGpu* cache, SceneRoot* s, float
     light += clamp(luminance_rec2020(light) / mean, 0.0, TABLE_SHARE) * max(packed_mean(rest), 0.0);
     if (!(c.drift > 0.0))
         return light;
-    float now = wide_light(c, held, rest);
-    return light * min(now / mean, WIDE_RISE) + max(now - WIDE_RISE * mean, 0.0) / mean * max(packed_mean(held), 0.0);
+    TableRegion* region = packed_region(c, h);
+    return light * region.ratio + region.more / mean * max(packed_mean(held), 0.0);
 }
 
-// The most a lookup's light is multiplied by to follow the lights. What has risen further adds the wide
-// voxel's light instead, as a place that was dark says little of its new light.
-static const float WIDE_RISE = 4.0;
-
-// The bounces in a wide voxel's light of late, which its second cell holds in sixteenths in the low bits of
-// x, below the frame of the last one, and the light itself in w.
-static const uint WIDE_BITS = 20;
-
-float wide_recent(uint4 rest)
+// The region of a wide voxel of hash `h`: its block of four on a side.
+TableRegion* packed_region(NeuralCacheGpu* c, uint h)
 {
-    return float(rest.x & ((1 << WIDE_BITS) - 1)) / 16.0;
+    return c.regions + (h >> 6) % TABLE_REGIONS;
 }
 
-// The luminance of a wide voxel of cells `held` and `rest` now: its mean, or its light of late where
-// chance doesn't explain their difference.
-float wide_light(NeuralCacheGpu* c, uint4 held, uint4 rest)
+// Times of 4 frames, in 8 bits.
+uint packed_time(NeuralCacheGpu* c)
 {
-    float mean = asfloat(held.y);
-    float late = asfloat(rest.w);
-    float n = wide_recent(rest);
-    float chance = c.drift * max(mean, late);
-    float apart = late - mean;
-    return mean + saturate(n * apart * apart / max(chance * chance, 1e-30) - 1.0) * apart;
+    return (c.frame >> 2) & 0xff;
 }
 
 // `v` with one bounce's `light` more, for a voxel of hash `h` that holds at most `most`. Where the
-// light `drifts`, what it held counts half every 16 frames.
-uint4 packed_more(NeuralCacheGpu* c, uint4 v, uint h, float3 light, float most, bool drifts)
+// light `fades`, what it held counts half after every 4 frames.
+uint4 packed_more(NeuralCacheGpu* c, uint4 v, uint h, float3 light, float most, bool fades)
 {
-    float n = min((drifts && (v.x & 0xff) != c.now ? 0.5 : 1.0) * asfloat(v.w) + 1.0, most);
+    float n = min((fades && (v.x & 0xff) != packed_time(c) ? 0.5 : 1.0) * asfloat(v.w) + 1.0, most);
     float held = asfloat(v.y);
     float l = luminance_rec2020(light);
     // A half can't hold smaller steps of the color.
     float a = max(1.0 / n, 1.0 / 1024.0);
     float all = lerp(held, l, a);
     float2 rb = all > 0.0 ? lerp(held * unpack_half2x16(v.z), light.rb, a) / all : float2(1.0);
-    return uint4(packed_key(h) | c.now, asuint(lerp(held, l, 1.0 / n)), pack_half2x16(rb), asuint(n));
+    return uint4(packed_key(h) | packed_time(c), asuint(lerp(held, l, 1.0 / n)), pack_half2x16(rb), asuint(n));
 }
 
 // Adds one bounce's `light` to a voxel of hash `h`. A bounce that another thread adds to it at the same
 // time is lost.
-void packed_put(NeuralCacheGpu* c, uint h, float3 light, uint level, bool drifts)
+void packed_put(NeuralCacheGpu* c, uint h, float3 light, uint level, bool fades)
 {
     uint4* at = packed_cells(c, h);
     uint4 v = at[0];
@@ -615,7 +602,7 @@ void packed_put(NeuralCacheGpu* c, uint h, float3 light, uint level, bool drifts
             v = uint4(0);
         }
     }
-    *at = packed_more(c, v, h, light, c.most * float(1u << (2 * level)), drifts);
+    *at = packed_more(c, v, h, light, c.most * float(1u << (2 * level)), fades);
 }
 
 // A throughput of 2^-14 to 2^6 in each channel to within 0.7%, never 0.
@@ -649,40 +636,44 @@ bool packed_add(NeuralCacheGpu* c, uint2 pixel, float3 gathered)
     float3 light = max(gathered, 0.0) / packed_scale(past.w) * c.step;
     if (!all(isfinite(light)))
         return hidden;
-    uint finest = past.x & PACKED_HASH;
-    uint level = past.y >> PACKED_BITS;
-    bool drifts = false;
+    uint level = packed_level(c, past);
+    bool fades = false;
     if ((c.mode & NEURAL_TABLE_SPREAD) != 0)
     {
         float3 all = light;
         uint4* at = packed_wide(c, past.z);
         uint4 v = at[0];
         bool holds = packed_holds(v, past.z);
-        if (!holds)
-            v = packed_free(c, v) ? uint4(0) : uint4(~0u);
-        uint4 rest = holds ? at[1] : uint4(0);
         if (holds && asfloat(v.w) >= TABLE_NEED)
         {
-            uint4 fine = packed_find(c, finest);
-            float most = c.brightest * max(max(asfloat(v.y), asfloat(rest.w)), asfloat(fine.w) >= TABLE_NEED ? asfloat(fine.y) : 0.0);
+            TableRegion* region = packed_region(c, past.z);
+            uint4 fine = packed_find(c, past.x);
+            float a = asfloat(fine.w) / (asfloat(fine.w) + c.need);
+            float held = lerp(asfloat(v.y), asfloat(fine.y), a);
+            float most = c.brightest * (region.ratio * max(asfloat(v.y), held) + region.more);
             light *= min(1.0, most / max(luminance_rec2020(light), 1e-9));
             if (c.drift > 0.0)
-                drifts = abs(wide_light(c, v, rest) - asfloat(v.y)) > 0.1 * asfloat(v.y);
+            {
+                float l = luminance_rec2020(light);
+                float* now = (float*)region;
+                atomic_add_f32(now, l);
+                atomic_add_f32(now + 1, held);
+                atomic_add_f32(now + 2, (l - held) * (l - held));
+                atomic_add_f32(now + 3, 1.0);
+                fades = region.fades != 0;
+            }
         }
-        if (level == 0 && v.x != ~0u)
+        if (level == 0 && (holds || packed_free(c, v)))
         {
             float most = c.most * float(1u << (2 * c.wide));
-            uint past_frames = (c.frame - (rest.x >> WIDE_BITS)) & 0xfff;
-            float n = min(wide_recent(rest) * exp2(-float(past_frames) / c.drift_frames) + 1.0, 65535.0);
-            float late = lerp(asfloat(rest.w), luminance_rec2020(light), 1.0 / n);
-            uint4 more = packed_more(c, uint4(v.x, rest.yz, v.w), past.z, all - light, most, drifts);
-            at[0] = packed_more(c, v, past.z, light, most, drifts);
-            at[1] = uint4((c.frame << WIDE_BITS) | uint(n * 16.0 + 0.5), more.yz, asuint(late));
+            uint4 rest = holds ? at[1] : uint4(0);
+            at[0] = packed_more(c, holds ? v : uint4(0), past.z, light, most, fades);
+            at[1] = packed_more(c, rest, past.z, all - light, most, fades);
         }
     }
-    packed_put(c, finest, light, 0, drifts);
+    packed_put(c, past.x, light, 0, fades);
     if (level != 0)
-        packed_put(c, past.y & PACKED_HASH, light, level, drifts);
+        packed_put(c, past.y, light, level, fades);
     return hidden;
 }
 

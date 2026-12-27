@@ -272,7 +272,6 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "stages" => l.stage_passes = int() != 0,
             "nrc" => drop(neural.insert("mode".into(), value.clone())),
             k if k.starts_with("nrc_") => drop(neural.insert(k[4..].into(), value.clone())),
-            "seed" => l.seed = int(),
             // `step`: percent of today's light that the bounce table learns while the variant warms.
             "frames" | "warm" | "rr" | "yaw" | "slide" | "step" => {}
             _ => panic!("unknown key {key}"),
