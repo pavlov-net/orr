@@ -146,7 +146,11 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "sss" => l.sss_max_steps = int(),
             "di" => l.primary_di_candidates = int(),
             "bdi" => l.bounce_di_candidates = int(),
-            "exp" => l.experiment = int(),
+            "exp" => l.experiment |= int(),
+            "bounce_glass" => l.experiment |= int() << 8,
+            "view_roulette" => l.experiment |= int() << 12,
+            "bounce_roulette" => l.experiment |= int() << 16,
+            "photon_roulette" => l.experiment |= int() << 20,
             "stages" => l.stage_passes = int() != 0,
             "nrc" => neural_cache::MODE.store(int(), Ordering::Relaxed),
             "frames" | "warm" | "rr" => {}

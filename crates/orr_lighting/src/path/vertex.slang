@@ -1329,7 +1329,17 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         {
             uint layers = met_layers(cold) + 1;
             store_met_layers(cold, layers);
-            uint deepest = scattered > 0 && !photon && path_trial(r, EXP_GLASS_SHORT) ? min(r.dielectric_depth, 2) : r.dielectric_depth;
+            uint deepest = r.dielectric_depth;
+            uint capped = path_trial_number(r, EXP_BOUNCE_GLASS_AT);
+            if (scattered > 0 && !photon && capped != 0)
+                deepest = min(deepest, capped);
+            // Past so many layers each further one goes on by chance, weighed up.
+            uint start = path_trial_number(r, photon ? EXP_PHOTON_ROULETTE_AT : scattered > 0 ? EXP_BOUNCE_ROULETTE_AT : EXP_VIEW_ROULETTE_AT);
+            if (start != 0 && layers > start && layers <= deepest && !first)
+            {
+                alive = rng.next() < EXP_GLASS_SURVIVES;
+                throughput /= EXP_GLASS_SURVIVES;
+            }
             if (layers > deepest && !first)
             {
                 straight_on = !photon && on.glass(b) > 0.0;

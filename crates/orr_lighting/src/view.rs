@@ -3213,7 +3213,7 @@ impl LightingKernels {
             local: GpuPtr::NULL,
             first_lights: GpuPtr::NULL,
             light_flags: 0,
-            cache_flags: 0,
+            cache_flags: path.cache_flags & !(CACHE_TERMINATE | CACHE_SPARSE),
             roulette_depth: REFERENCE_ROULETTE_DEPTH,
             max_bounces: photon_bounces(pass.scene_features),
             dof_background: StorageImageIndex::NONE,
