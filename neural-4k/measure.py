@@ -91,8 +91,12 @@ S |= {
     "lite": f"{ALL},lite=1,cone=30",
     "lite-raster400": f"{ALL},lite=1,cone=30,raster=1,rt=400",
     "full": ALL.replace(SPARSE, "photons=25"),
+    # The first bounce's ray ends in the world cache where a cell covers its hit, which still reads
+    # its material.
+    "zero": f"{ALL},bounces=0",
+    "zero-lite": f"{ALL},bounces=0,lite=1,cone=30",
 }
-S |= {f"full-{k}": f"{S['full']}{S[k].removeprefix(ALL)}" for k in ("twice", "noshadow", "gray", "ownmips", "flat", "both", "lite")}
+S |= {f"full-{k}": f"{S['full']}{S[k].removeprefix(ALL)}" for k in ("twice", "noshadow", "gray", "ownmips", "flat", "both", "lite", "zero", "zero-lite")}
 # The ones with no visible cost at 1080p, together.
 S["small"] = f"{ALL},view_roulette=4,update_block=8"
 MOVE = "yaw=20,slide=5,frames=16"
@@ -139,9 +143,9 @@ GROUPS = {
     "mac": rows("perf", "main ALL table fill main2", still=False) + rows("perf", "main ALL", moving=False),
     # What a path's parts cost, and what simpler scenes at bounces save, without images.
     "parts": timed(rows("perf", "ALL twice noshadow gray reach4 reach4-shadow8 rt400 raster raster200 raster400 raster800", moving=False)),
-    "parts-full": timed(rows("perf", "full full-twice full-noshadow full-gray full-ownmips full-flat full-both full-lite", moving=False)),
+    "parts-full": timed(rows("perf", "full full-twice full-noshadow full-gray full-ownmips full-flat full-both full-lite full-zero full-zero-lite", moving=False)),
     "bounces": rows("perf", "ALL ownmips flat both lite raster raster200 raster400 lite-raster400 ALL2"),
-    "bounces-full": rows("perf", "full full-ownmips full-flat full-both full-lite full2", moving=False),
+    "bounces-full": rows("perf", "full full-ownmips full-flat full-both full-lite full-zero full-zero-lite full2", moving=False),
     # One pass a launch, whose times then don't overlap.
     "launches": [(f"{n}-launches", f"rr=performance,{S[n]},stages=2,frames=0") for n in ("ALL", "lite", "gray", "full", "full-lite", "full-gray")],
     # The size of the earlier runs.
