@@ -9809,11 +9809,17 @@ fn debug_level_of_a_streaming_mesh(items: &[Item], eye: Vec3, target: Vec3, leve
     assert_eq!(w.scenes.residency().failed, 0);
 }
 
+/// The record of `model` as the last frame left it.
+fn model_record(w: &World, model: ModelId) -> ModelGpu {
+    let (models, ..) = orr_scene::testing::global_tables(&w.scenes);
+    read_buffer(models.offset(u64::from(model.0)), 1)[0]
+}
+
 /// The record of `model`'s mesh as the last frame left it.
 fn mesh_record(w: &World, model: ModelId) -> MeshGpu {
-    let (models, meshes, _) = orr_scene::testing::global_tables(&w.scenes);
-    let model: ModelGpu = read_buffer(models.offset(u64::from(model.0)), 1)[0];
-    read_buffer(meshes.offset(u64::from(model.mesh)), 1)[0]
+    let (_, meshes, _) = orr_scene::testing::global_tables(&w.scenes);
+    let mesh = model_record(w, model).mesh;
+    read_buffer(meshes.offset(u64::from(mesh)), 1)[0]
 }
 
 /// The page table, page bases and node page table of `model`'s mesh as the last frame left

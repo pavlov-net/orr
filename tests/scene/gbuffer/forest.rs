@@ -3,7 +3,7 @@
 
 use orr_cook::FoliageSettings;
 use orr_pack::instance::InstancePageInfo;
-use orr_scene::testing::{MARK_STANDS, REST_LOOKS, RT_STOOD_IN, renderer_desc};
+use orr_scene::testing::{MARK_STANDS, REST_LOOKS, RT_ANIMATED, RT_STOOD_IN, renderer_desc};
 use orr_scene::{EmissiveGpu, PixelSwitch, Swaying, Wake, Wind, WindBend};
 
 use super::*;
@@ -616,7 +616,8 @@ impl SwayingTree {
     }
 }
 
-fn place_tree(w: &mut World) -> SwayingTree {
+/// Places the tree, which sways to `range` m.
+fn place_tree(w: &mut World, range: f32) -> SwayingTree {
     let a = Archive::from_memory(Arc::clone(forest_pack())).unwrap();
     let info = |name: &str| {
         let e = a.find(AssetId::from_name(name)).expect(name);
@@ -697,7 +698,7 @@ fn place_tree(w: &mut World) -> SwayingTree {
                 material_set: None,
                 flags: InstanceFlags::RASTER | InstanceFlags::RAY,
                 rt_range: 1e4,
-                animation_range: 1e4,
+                animation_range: range,
                 user_tag: 0,
             })
             .unwrap();
@@ -787,7 +788,7 @@ fn a_part_that_keeps_its_pose_shades_where_the_rays_meet_it() {
     let pack = forest_pack();
     let mut w = World::with_pack(&renderer_desc(), pack);
     load_meshes(&mut w.scenes, w.mount, empty_frame);
-    let t = place_tree(&mut w);
+    let t = place_tree(&mut w, 1e4);
     let copies = t.placed.ranges[0];
     let (mut met, mut kept, mut apart, mut strayed) = (0, 0, Vec::new(), Vec::new());
     let mut last: Vec<trace::Traced> = Vec::new();
@@ -864,7 +865,7 @@ fn parts_no_view_met_trace_where_the_wind_left_them() {
     let pack = forest_pack();
     let mut w = World::with_pack(&renderer_desc(), pack);
     load_meshes(&mut w.scenes, w.mount, empty_frame);
-    let t = place_tree(&mut w);
+    let t = place_tree(&mut w, 1e4);
     let blow = |c: &mut SceneCompute<'_, '_>| {
         t.sway(c, &t.placed.ranges[..1], Vec2::new(0.0, 8.0), None);
     };
@@ -917,7 +918,7 @@ fn wind_sways_a_trees_parts_rigidly_downwind_and_without_a_jump_across_its_level
     let pack = forest_pack();
     let mut w = World::with_pack(&renderer_desc(), pack);
     load_meshes(&mut w.scenes, w.mount, empty_frame);
-    let t = place_tree(&mut w);
+    let t = place_tree(&mut w, 1e4);
     let near = DVec3::new(0.0, 2.0, 6.0);
     let wind = Vec2::new(4.0, 0.0);
     let mut frame = 0;
@@ -930,7 +931,7 @@ fn wind_sways_a_trees_parts_rigidly_downwind_and_without_a_jump_across_its_level
     for _ in 0..3 {
         let (_, state, level, poses) = sway_frame(&mut w, &t, next(), near, Vec2::ZERO);
         assert!(
-            state.rt_flags & 16 != 0,
+            state.rt_flags & RT_ANIMATED != 0,
             "the copy takes its pose: flags {:#x}, step {:#x}, part level {:#x}",
             state.rt_flags,
             state.chain_step,
@@ -1000,11 +1001,11 @@ fn wind_sways_a_trees_parts_rigidly_downwind_and_without_a_jump_across_its_level
         z *= rate;
         let (root, state, level, poses) =
             sway_frame(&mut w, &t, next(), DVec3::new(0.0, 2.0, z), wind);
-        let m: ModelGpu = read_buffer(root.models.offset(u64::from(w.model("tree").0)), 1)[0];
+        let m = model_record(&w, w.model("tree"));
         let step = usize::from(state.chain_step & 3);
         let narrow = t.narrowest(&m, step, (level & 0x3f) as usize);
         rate = 1.0 + f64::from(narrow / 8.0).clamp(2e-4, 0.0025);
-        let animated = state.rt_flags & 16 != 0;
+        let animated = state.rt_flags & RT_ANIMATED != 0;
         if !animated || state.chain_step & 3 >= 2 {
             break;
         }
@@ -1034,6 +1035,61 @@ fn wind_sways_a_trees_parts_rigidly_downwind_and_without_a_jump_across_its_level
     assert_clean();
 }
 
+/// In a wind, a tree comes to rest by the end of its animation range, without a jump on the way: past
+/// it the tree stands as it was cooked.
+#[test]
+fn a_swaying_tree_comes_to_rest_by_the_end_of_its_animation_range() {
+    let _serial = serial();
+    let mut w = World::with_pack(&renderer_desc(), forest_pack());
+    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    let range = 30.0;
+    let t = place_tree(&mut w, range);
+    let wind = Vec2::new(4.0, 0.0);
+    let m = model_record(&w, w.model("tree"));
+    let [lo, hi] = [m.bounds_min, m.bounds_max].map(Vec3::from);
+    // The center of the tree's box, and where the focus is `share` of its range from the sphere
+    // around it.
+    let center = 0.5 * (lo + hi);
+    let at =
+        |share: f32| (center + Vec3::Z * (0.5 * (hi - lo).length() + share * range)).as_dvec3();
+    let steps = 40;
+    let mut last: Option<Vec<Vec3>> = None;
+    let mut lean = 0.0f32;
+    for k in 0..=steps {
+        let share = 0.4 + 0.65 * k as f32 / steps as f32;
+        let (_, state, _, poses) = sway_frame(&mut w, &t, k + 1, at(share), wind);
+        assert!(
+            state.rt_flags & RT_ANIMATED != 0,
+            "the tree takes its pose at {share} of its range: flags {:#x}",
+            state.rt_flags
+        );
+        let moved: Vec<Vec3> = (t.centers.iter().zip(&poses).skip(t.animated))
+            .map(|(&c, p)| p.transform_point3(c) - c)
+            .collect();
+        let most = moved.iter().map(|d| d.length()).fold(0.0, f32::max);
+        if k == 0 {
+            lean = most;
+            assert!(lean > 0.05, "the tree leans {lean} m");
+        }
+        if let Some(l) = &last {
+            let jump = (moved.iter().zip(l)).map(|(a, b)| (*a - *b).length());
+            let jump = jump.fold(0.0, f32::max);
+            assert!(
+                jump < 0.2 * lean,
+                "a part jumps {jump} m at {share} of the range, where the tree leans {lean} m"
+            );
+        }
+        if share >= 1.0 {
+            assert!(
+                most < 1e-5,
+                "a part is {most} m off at {share} of the range"
+            );
+        }
+        last = Some(moved);
+    }
+    assert_clean();
+}
+
 /// A body beside the joint where a branch meets its twig, with no wind, turns both about the
 /// horizontal axis across its push, as NVIDIA's player wake does, so the leaves above them lean
 /// away from the body, and leaves the far side of the tree still.
@@ -1043,7 +1099,7 @@ fn a_body_beside_a_branch_turns_it_across_its_push_and_leaves_the_far_side_still
     let pack = forest_pack();
     let mut w = World::with_pack(&renderer_desc(), pack);
     load_meshes(&mut w.scenes, w.mount, empty_frame);
-    let t = place_tree(&mut w);
+    let t = place_tree(&mut w, 1e4);
     // The first branch runs along +x to its twig, whose shaft runs on along +x. The body stands
     // beside the twig's pivot, where both shafts meet, and pushes them along +z; the focus is
     // there too, so the copy holds its whole skeleton.
@@ -1099,7 +1155,7 @@ fn a_pixel_chain_takes_each_step_where_its_cooked_error_fits_the_pixel_budgets()
     let pack = forest_pack();
     let mut w = World::with_pack(&renderer_desc(), pack);
     load_meshes(&mut w.scenes, w.mount, empty_frame);
-    let t = place_tree(&mut w);
+    let t = place_tree(&mut w, 1e4);
     let a = Archive::from_memory(Arc::clone(forest_pack())).unwrap();
     // m per pixel past which each farther step stands in.
     let switches: Vec<f32> = ["tree/cards/mesh", "tree/proxy/mesh"]
@@ -1119,7 +1175,7 @@ fn a_pixel_chain_takes_each_step_where_its_cooked_error_fits_the_pixel_budgets()
         z *= 1.03;
         let at = DVec3::new(0.0, 2.0, z);
         let (root, state, _, _) = sway_frame(&mut w, &t, frame, at, Vec2::ZERO);
-        let m: ModelGpu = read_buffer(root.models.offset(u64::from(w.model("tree").0)), 1)[0];
+        let m = model_record(&w, w.model("tree"));
         let lo = Vec3::from(m.bounds_min);
         let hi = Vec3::from(m.bounds_max);
         let center = ((lo + hi) * 0.5).as_dvec3();

@@ -334,7 +334,8 @@ pub struct InstancePageRef<'a> {
     /// they are in no reflection and cast no shadow, and the camera sees only their opaque and
     /// alpha-tested clusters.
     pub rt_range: f32,
-    /// m from the nearest focus within which the copies take their pose.
+    /// m from the nearest focus within which the copies take their pose, as
+    /// [`InstancesDesc::animation_range`].
     pub animation_range: f32,
     /// Never read by orr.
     pub user_tag: u32,
@@ -409,7 +410,10 @@ pub struct InstancesDesc {
     /// alpha-tested clusters.
     pub rt_range: f32,
     /// m from the nearest focus within which the copies take their pose; beyond it they take
-    /// the rest pose in raster and ray tracing.
+    /// the rest pose in raster and ray tracing. Copies that sway in the wind
+    /// ([`SceneCompute::sway`]) come to rest over its outer half.
+    ///
+    /// [`SceneCompute::sway`]: crate::SceneCompute::sway
     pub animation_range: f32,
     /// Never read by orr.
     pub user_tag: u32,
