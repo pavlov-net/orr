@@ -3,9 +3,6 @@
 // run once a layer, `loss` between them, and `step` runs a thread per weight, which sums its
 // derivative over the batch and takes an Adam step. No atomics, so the same samples give the same
 // network again.
-//
-// Each of these sums is a matrix product, which Metal's matrix unit takes: there `matrix_forward`,
-// `matrix_backward` and `matrix_gradient` find them, each SIMD-group a tile of MATRIX_TILE squared.
 module nn_train;
 
 #include "orr_root.h"
@@ -45,10 +42,6 @@ struct Root
     uint step;                   // from 1
     float rate;
     uint block;
-    // Where `matrix_gradient` leaves the layer's derivatives over each `chunk` samples, or null.
-    float* gradients;
-    uint chunk;
-    uint chunks;
 }
 ORR_ROOT_INLINE(Root);
 
@@ -57,8 +50,13 @@ ORR_ROOT_INLINE(Root);
 void forward(uint3 id: SV_DispatchThreadID)
 {
     uint i = id.x, r = id.y, n = root.count;
-    if (i >= n || r >= root.height)
+    if (i >= n)
         return;
+    if (r == root.height)
+    {
+        root.outputs[r * n + i] = 1.0;
+        return;
+    }
     float* w = root.weights + r * (root.width + 1);
     float s = w[root.width];
     for (uint k = 0; k < root.width; k++)
@@ -130,19 +128,11 @@ void step(uint3 id: SV_DispatchThreadID)
     uint p = id.x, n = root.count, wide = root.width + 1;
     if (p >= wide * root.height)
         return;
+    float* a = root.inputs + (p % wide) * n;
+    float* d = root.slopes + (p / wide) * n;
     float g = 0.0;
-    if (root.gradients != nullptr)
-    {
-        for (uint c = 0; c < root.chunks; c++)
-            g += root.gradients[c * wide * root.height + p];
-    }
-    else
-    {
-        float* a = root.inputs + (p % wide) * n;
-        float* d = root.slopes + (p / wide) * n;
-        for (uint i = 0; i < n; i++)
-            g += a[i] * d[i];
-    }
+    for (uint i = 0; i < n; i++)
+        g += a[i] * d[i];
     float m = lerp(g, root.moments[2 * p], 0.9);
     float v = lerp(g * g, root.moments[2 * p + 1], 0.999);
     root.moments[2 * p] = m;
@@ -150,134 +140,6 @@ void step(uint3 id: SV_DispatchThreadID)
     float t = float(root.step);
     float scale = sqrt(1.0 - pow(0.999, t)) / (1.0 - pow(0.9, t));
     root.weights[p] -= root.rate * scale * m / (sqrt(v) + 1e-10);
-}
-
-/// Rows, and samples or columns, that one threadgroup of the `matrix_` kernels takes.
-[Host] public static const uint MATRIX_TILE = 32;
-
-static const String MATRIX_PRELUDE = R"(
-#include <metal_tensor>
-#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
-using orr_train_extents = metal::dextents<int, 2>;
-using orr_train_matrix = metal::tensor<device float, orr_train_extents, metal::tensor_inline>;
-template <typename T> struct orr_train_bare { using type = T; };
-template <typename T> struct orr_train_bare<thread T> { using type = T; };
-// The tile at column `i`, row `r` of outputs = max(weights x inputs, floor).
-inline void orr_train_forward(device float* weights, device float* inputs, device float* outputs, int width, int height, int count, int i, int r, float floor)
-{
-    using namespace metal;
-    using namespace mpp::tensor_ops;
-    constexpr auto shape = matmul2d_descriptor(32, 32, static_cast<int>(dynamic_extent));
-    matmul2d<shape, execution_simdgroup> op;
-    auto w = orr_train_matrix(weights, orr_train_extents(width, height)).slice(0, r);
-    auto x = orr_train_matrix(inputs, orr_train_extents(count, width)).slice(i, 0);
-    auto y = orr_train_matrix(outputs, orr_train_extents(count, height)).slice(i, r);
-    auto c = op.template get_destination_cooperative_tensor<typename orr_train_bare<decltype(w)>::type, typename orr_train_bare<decltype(x)>::type, float>();
-    op.run(w, x, c);
-    #pragma clang loop unroll(full)
-    for (ushort k = 0; k < c.get_capacity(); k++)
-        if (c.is_valid_element(k))
-            c[k] = max(c[k], floor);
-    c.store(y);
-}
-// The tile at column `i`, row `k` of input_slopes = weights^T x slopes, 0 where the input is.
-inline void orr_train_backward(device float* weights, device float* slopes, device float* inputs, device float* input_slopes, int width, int height, int count, int i, int k)
-{
-    using namespace metal;
-    using namespace mpp::tensor_ops;
-    constexpr auto shape = matmul2d_descriptor(32, 32, static_cast<int>(dynamic_extent), true, false);
-    matmul2d<shape, execution_simdgroup> op;
-    auto w = orr_train_matrix(weights, orr_train_extents(width, height)).slice(k, 0);
-    auto s = orr_train_matrix(slopes, orr_train_extents(count, height)).slice(i, 0);
-    auto x = orr_train_matrix(inputs, orr_train_extents(count, width - 1)).slice(i, k);
-    auto y = orr_train_matrix(input_slopes, orr_train_extents(count, width - 1)).slice(i, k);
-    using W = typename orr_train_bare<decltype(w)>::type;
-    using S = typename orr_train_bare<decltype(s)>::type;
-    auto c = op.template get_destination_cooperative_tensor<W, S, float>();
-    auto on = op.template get_destination_cooperative_tensor<W, S, float>();
-    op.run(w, s, c);
-    on.load(x);
-    #pragma clang loop unroll(full)
-    for (ushort j = 0; j < c.get_capacity(); j++)
-        if (c.is_valid_element(j))
-            c[j] = on[j] > 0 ? c[j] : 0;
-    c.store(y);
-}
-// The tile at column `k`, row `r` of gradients = slopes x inputs^T over `chunk` samples from `from`.
-inline void orr_train_gradient(device float* slopes, device float* inputs, device float* gradients, int width, int height, int count, int from, int chunk, int k, int r)
-{
-    using namespace metal;
-    using namespace mpp::tensor_ops;
-    constexpr auto shape = matmul2d_descriptor(32, 32, static_cast<int>(dynamic_extent), false, true);
-    matmul2d<shape, execution_simdgroup> op;
-    array<int, 2> rows = {1, count};
-    int n = min(chunk, count - from);
-    auto s = orr_train_matrix(slopes + from, orr_train_extents(n, height), rows).slice(0, r);
-    auto x = orr_train_matrix(inputs + from, orr_train_extents(n, width), rows).slice(0, k);
-    auto g = orr_train_matrix(gradients, orr_train_extents(width, height)).slice(k, r);
-    op.run(s, x, g);
-}
-)";
-
-void metal_forward(float* weights, float* inputs, float* outputs, int width, int height, int count, int i, int r, float least)
-{
-    __target_switch
-    {
-    case metal:
-        __requirePrelude(MATRIX_PRELUDE);
-        __intrinsic_asm "orr_train_forward($0, $1, $2, $3, $4, $5, $6, $7, $8)";
-    default:
-        return;
-    }
-}
-
-void metal_backward(float* weights, float* slopes, float* inputs, float* input_slopes, int width, int height, int count, int i, int k)
-{
-    __target_switch
-    {
-    case metal:
-        __requirePrelude(MATRIX_PRELUDE);
-        __intrinsic_asm "orr_train_backward($0, $1, $2, $3, $4, $5, $6, $7, $8)";
-    default:
-        return;
-    }
-}
-
-void metal_gradient(float* slopes, float* inputs, float* gradients, int width, int height, int count, int from, int chunk, int k, int r)
-{
-    __target_switch
-    {
-    case metal:
-        __requirePrelude(MATRIX_PRELUDE);
-        __intrinsic_asm "orr_train_gradient($0, $1, $2, $3, $4, $5, $6, $7, $8, $9)";
-    default:
-        return;
-    }
-}
-
-[shader("compute")]
-[numthreads(MATRIX_TILE, 1, 1)]
-void matrix_forward(uint3 group: SV_GroupID)
-{
-    int2 at = int2(group.xy * MATRIX_TILE);
-    metal_forward(root.weights, root.inputs, root.outputs, int(root.width + 1), int(root.height), int(root.count), at.x, at.y, root.last != 0 ? -3.4e38 : 0.0);
-}
-
-[shader("compute")]
-[numthreads(MATRIX_TILE, 1, 1)]
-void matrix_backward(uint3 group: SV_GroupID)
-{
-    int2 at = int2(group.xy * MATRIX_TILE);
-    metal_backward(root.weights, root.slopes, root.inputs, root.input_slopes, int(root.width + 1), int(root.height), int(root.count), at.x, at.y);
-}
-
-[shader("compute")]
-[numthreads(MATRIX_TILE, 1, 1)]
-void matrix_gradient(uint3 group: SV_GroupID)
-{
-    int2 at = int2(group.xy * MATRIX_TILE);
-    uint wide = root.width + 1;
-    metal_gradient(root.slopes, root.inputs, root.gradients + group.z * wide * root.height, int(wide), int(root.height), int(root.count), int(group.z * root.chunk), int(root.chunk), at.x, at.y);
 }
 
 // Writes the layer into a network that kernels evaluate, for plain math.

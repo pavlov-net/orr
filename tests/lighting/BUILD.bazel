@@ -17,7 +17,6 @@ area_test(
         "//crates/orr_lighting",
         "//crates/orr_scene",
         "@crates//bytemuck",
-        "@crates//half",
         "@crates//log",
     ],
 )
