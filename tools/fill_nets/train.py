@@ -81,9 +81,10 @@ def loss_of(shown, fs, target, home, weights):
     e = (mean - target) / level
     steady = (((torch.sqrt(1 + (e / 2) ** 2) - 1) * 4) * seen).sum() / (seen.sum() * 3).clamp_min(1)
     a, b = tiles(mean * seen), tiles(target * seen)
-    # The reference's own noise and a frame's is small over a tile; what is left is bias.
-    t = (a - b) / (tiles(level * 1.0) + 1e-6)
-    tile = (t**2).mean()
+    # The batch's halves show the same frames with other pixels traced, so their noise differs, and what
+    # their errors share is bias. A square would also hold the noise, which picking darker lights lowers.
+    t, other = ((a - b) / (tiles(level * 1.0) + 1e-6)).chunk(2)
+    tile = (t * other).mean()
     return weights[0] * pixel / count.clamp_min(1) + weights[1] * steady + weights[2] * tile, (pixel / count.clamp_min(1)).item(), steady.item(), tile.item()
 
 
@@ -132,9 +133,10 @@ def teach(a):
     a.out.mkdir(parents=True, exist_ok=True)
     started, log = time.time(), []
     for step in range(a.steps):
-        batch = [rng.choice(runs) for _ in range(a.batch)]
+        batch = [rng.choice(runs) for _ in range(a.batch // 2)]
         size = [min(a.crop, min(r.size[k] for r in batch)) // TILE * TILE for k in (0, 1)]
         places = [tuple(rng.randrange(0, (r.size[k] - size[k]) // 16 + 1) * 16 for k in (0, 1)) for r in batch]
+        batch, places = batch * 2, places * 2
         # Ends where all show the reference's view, after a short or a long history.
         homes = [set(np.flatnonzero(r.heads["home"]).tolist()) for r in batch]
         ends = sorted(set.intersection(*homes) - set(range(3)))

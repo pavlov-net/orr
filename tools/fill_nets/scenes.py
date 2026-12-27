@@ -361,16 +361,32 @@ class Scene:
 
     def look(self, w, d, low, high):
         rng = self.rng
-        while len(self.cameras) < CAMERAS:
-            eye = [rng.uniform(-w, w), rng.uniform(low, high), rng.uniform(-d, d)]
-            if any(math.hypot(eye[0] - c[0], eye[2] - c[1]) < r + 0.25 for c, r in self.solids) and rng.random() < 0.98:
-                continue
-            at = [rng.uniform(-0.6, 0.6) * w, rng.uniform(0.2, 0.7) * high, rng.uniform(-0.6, 0.6) * d]
-            if math.dist(eye, at) < 0.4 * math.hypot(w, d):
-                continue
-            z = unit(sub(eye, at))
-            x = unit(cross([0, 1, 0], z))
-            self.cameras.append(([x, cross(z, x), z, eye], rng.uniform(0.5, 1.3)))
+
+        def crowd(eye, z, focal):
+            """How much a camera sees: things in its view, less for one that hides the rest."""
+            n = 0
+            for c, r in self.solids:
+                to = [c[0] - eye[0], c[1] - eye[2]]
+                far = math.hypot(*to)
+                ahead = -(to[0] * z[0] + to[1] * z[2])
+                if ahead > 0 and abs(to[0] * z[2] - to[1] * z[0]) < ahead * 0.64 / focal:
+                    n += 1 if r < 0.3 * far * 0.64 / focal else -2
+            return n + rng.random()
+
+        for _ in range(CAMERAS):
+            views = []
+            while len(views) < 12:
+                eye = [rng.uniform(-w, w), rng.uniform(low, high), rng.uniform(-d, d)]
+                if any(math.hypot(eye[0] - c[0], eye[2] - c[1]) < r + 0.25 for c, r in self.solids) and rng.random() < 0.98:
+                    continue
+                at = [rng.uniform(-0.6, 0.6) * w, rng.uniform(0.2, 0.7) * high, rng.uniform(-0.6, 0.6) * d]
+                if math.dist(eye, at) < 0.4 * math.hypot(w, d):
+                    continue
+                z = unit(sub(eye, at))
+                x = unit(cross([0, 1, 0], z))
+                focal = rng.uniform(0.5, 1.3)
+                views.append((crowd(eye, z, focal), ([x, cross(z, x), z, eye], focal)))
+            self.cameras.append(max(views, key=lambda v: v[0])[1])
 
     def text(self):
         def vec(v):
