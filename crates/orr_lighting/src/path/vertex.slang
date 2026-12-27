@@ -1770,7 +1770,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         uint kept = r.roulette_depth >> 16;
         if (kept != 0 && first && FIRST == 1 && !LAYER && from_view(r) && (s.lobe & LOBE_DIFFUSE) != 0)
         {
-            float survive = float(kept) / 100.0;
+            float survive = kept <= 100 ? float(kept) / 100.0 : bounce_share(light_places(r.cache), pixel);
             goes = pcg_float(asuint(u_roulette)) < survive;
             throughput /= survive;
         }
