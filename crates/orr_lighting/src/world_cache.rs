@@ -149,9 +149,9 @@ impl WorldCache {
             roots: Ring::new(device, "world cache roots")?,
             resolve_roots: Ring::new(device, "world cache resolve roots")?,
             clear: true,
-            neural: NeuralCache::from_env(device)?,
+            neural: None,
             device: device.clone(),
-            asks: neural_cache::asks(),
+            asks: u64::MAX,
             old: Vec::new(),
         })
     }
@@ -185,10 +185,10 @@ impl WorldCache {
         let capacity = 1u64 << s.capacity_log2;
         let clear = std::mem::take(&mut self.clear);
         let mut neural_clear = clear;
-        if self.asks != neural_cache::asks() {
+        if clear || self.asks != neural_cache::asks() {
             self.asks = neural_cache::asks();
             self.old.extend(self.neural.take());
-            self.neural = NeuralCache::from_env(&self.device).expect("neural cache");
+            self.neural = NeuralCache::from_env(&self.device, list).expect("neural cache");
             neural_clear = true;
         }
         let neural = self
@@ -244,7 +244,7 @@ impl WorldCache {
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
         list.dispatch(&pipelines.sweep, root, grid);
         list.dispatch(&pipelines.finish, root, [1, 1, 1]);
-        if let Some(n) = &self.neural {
+        if let Some(n) = &mut self.neural {
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
             n.record(list, &pipelines.train, slot, neural_clear);
         }

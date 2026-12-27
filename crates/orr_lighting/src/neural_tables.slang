@@ -2,6 +2,7 @@
 module neural_tables;
 
 import orr_shaders.abi;
+import orr_lighting.nn;
 
 [Host] public static const uint NEURAL_LEVELS = 6;
 [Host] public static const uint NEURAL_FEATURES = 4;
@@ -9,11 +10,9 @@ import orr_shaders.abi;
 // albedo and a constant.
 [Host] public static const uint NEURAL_INPUTS = 40;
 [Host] public static const uint NEURAL_WIDTH = 32;
-// Weights are 4 x 4 blocks: `weights[(o * inputs + i)]` holds what input i adds to outputs 4 o to
-// 4 o + 3. Three layers: inputs, hidden, output.
-[Host] public static const uint NEURAL_AT_1 = NEURAL_INPUTS * NEURAL_WIDTH / 4;
-[Host] public static const uint NEURAL_AT_2 = NEURAL_AT_1 + NEURAL_WIDTH * NEURAL_WIDTH / 4;
-[Host] public static const uint NEURAL_WEIGHTS = NEURAL_AT_2 + NEURAL_WIDTH;
+[Host] public static const uint NEURAL_OUTPUTS = 4;
+// Hidden layers.
+[Host] public static const uint NEURAL_LAYERS = 2;
 
 // `NeuralCacheGpu.mode`.
 // View paths end in the network at surfaces the world cache can't take.
@@ -22,8 +21,6 @@ public static const uint NEURAL_NARROW = 1 << 0;
 public static const uint NEURAL_BROAD = 1 << 1;
 // Update paths too.
 public static const uint NEURAL_UPDATES = 1 << 2;
-// The outputs are logarithms.
-public static const uint NEURAL_LOG = 1 << 3;
 
 // What a path leaves of a vertex for training.
 public struct NeuralSample
@@ -52,23 +49,19 @@ public struct NeuralState
     float log_sum;               // sum of the samples' log luminance
     float log_count;
     float loss;                  // sum of the last step's losses
-    uint _pad0;
+    float ratio;                 // what this frame changed `scale` by
 }
 
 public struct NeuralCacheGpu
 {
-    half4* weights;              // NEURAL_WEIGHTS
-    half4* features;             // `entry_mask` + 1
+    NetGpu* net;
+    half4* features;             // `entry_mask` + 1, running means
     NeuralSample* samples;       // `capacity`
     NeuralState* state;
-    half4* columns;              // `weights`, each layer's columns one after another
-    uint64_t fast;               // the layers for cooperative vectors, null where the device has none
     uint entry_mask;
     uint capacity;
     int base_log2;               // log2 of the finest voxel's edge in m, within `lod_scale` m
     float lod_scale;
     uint mode;                   // NEURAL_*
     float smoothest;             // paths don't end in the network at narrow lobes of less roughness
-    uint matrices[3];            // byte offsets of the layers from `fast`
-    uint _pad0;
 }

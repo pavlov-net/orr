@@ -455,7 +455,6 @@ fn halves(layout: MatrixLayout) -> MatrixFormat {
 /// [`Self::gpu`], and [`Self::step`] takes a step on them, whose weights `net_eval` reads at
 /// [`Self::network`] from then on.
 pub struct Learner {
-    device: Device,
     sizes: Vec<usize>,
     net: NetworkBuffer,
     header: Allocation<NetLearnGpu>,
@@ -471,6 +470,15 @@ pub struct Learner {
     update: ComputePipeline,
     settle: ComputePipeline,
     steps: u32,
+}
+
+/// Where a [`Learner`] keeps its weights.
+pub(crate) struct LearnerState {
+    pub weights: GpuPtr<f16>,
+    pub masters: GpuPtr<f32>,
+    pub moments: GpuPtr<f32>,
+    pub means: GpuPtr<f32>,
+    pub outputs: std::ops::Range<u32>,
 }
 
 impl Learner {
@@ -530,7 +538,6 @@ impl Learner {
         layout.slopes = slopes.gpu().address().0;
         layout.weights = weights.gpu().address().0;
         let learner = Self {
-            device: device.clone(),
             sizes: network.sizes.clone(),
             net,
             header: place(device, list, &[layout], "learner")?,
@@ -554,6 +561,25 @@ impl Learner {
         self.header.gpu()
     }
 
+    /// The training copy, the masters it rounds, their two moments and running means, all in one
+    /// order, the output layer's part of which starts at the first index and ends at the second.
+    pub(crate) fn state(&self) -> LearnerState {
+        let count = self.masters.len() as u32;
+        let last = self.sizes.len() - 2;
+        let start = if self.layout.fixed == 0 {
+            self.layout.matrices[last / 4][last % 4] / 2
+        } else {
+            count - ((self.sizes[last] + 1) * self.sizes[last + 1]) as u32
+        };
+        LearnerState {
+            weights: self.weights.gpu().cast(),
+            masters: self.masters.gpu(),
+            moments: self.moments.gpu(),
+            means: self.means.gpu(),
+            outputs: start..count,
+        }
+    }
+
     /// The network as `net_eval` reads it.
     pub fn network(&self) -> &NetworkBuffer {
         &self.net
@@ -572,7 +598,8 @@ impl Learner {
             learner: self.header.gpu(),
             weights: self.weights.gpu().cast(),
             means: self.means.gpu(),
-            mean_weights: (self.mean_weights.as_ref()).map_or(plain.cast(), |w| w.gpu().cast()),
+            mean_weights: (self.mean_weights.as_ref())
+                .map_or_else(|| plain.cast(), |w| w.gpu().cast()),
             masters: self.masters.gpu(),
             moments: self.moments.gpu(),
             plain,
