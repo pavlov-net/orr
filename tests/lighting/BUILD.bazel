@@ -5,6 +5,7 @@ area_package(gpu_srcs = glob(
     exclude = [
         "nn_fit.rs",
         "nn_learn.rs",
+        "nn_sizes.rs",
     ],
 ))
 
@@ -34,6 +35,21 @@ area_test(
     deps = [
         "//crates/orr_gpu",
         "//crates/orr_lighting",
+        "@crates//log",
+    ],
+)
+
+area_test(
+    name = "nn_sizes_test",
+    areas = [
+        "lighting",
+        "gpu",
+    ],
+    crate_root = "nn_sizes.rs",
+    deps = [
+        "//crates/orr_gpu",
+        "//crates/orr_lighting",
+        "@crates//half",
         "@crates//log",
     ],
 )

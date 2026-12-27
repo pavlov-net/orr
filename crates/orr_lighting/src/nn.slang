@@ -211,6 +211,29 @@ public void net_eval<let I : int, let H : int, let L : int, let O : int>(NetGpu*
     }
 }
 
+/// `net_eval` where every SIMD-group is full and all its lanes make the call together on one network,
+/// as in a compute dispatch of whole groups of 32 threads whose branches are the same for all. `H` is a
+/// multiple of 16. It has no plain math to fall back to from 64 wide up, whose code takes compilers
+/// minutes: there Vulkan needs cooperative vectors. On Metal a lane that is missing makes the others'
+/// results undefined.
+[ForceInline]
+public void net_eval_together<let I : int, let H : int, let L : int, let O : int>(NetGpu* net, half x[I], out half y[O])
+{
+    __target_switch
+    {
+    case metal:
+        NetGpu n = *net;
+        metal_eval<I, H, L, O>(n.fast, n.matrices[0], n.matrices[1], n.biases[0], n.biases[1], x, y, I, H, L, O);
+        return;
+    default:
+        if (H >= 64)
+            vector_eval<I, H, L, O>(*net, x, y);
+        else
+            net_eval<I, H, L, O>(net, x, y);
+        return;
+    }
+}
+
 /// `net_eval` for ray tracing stages.
 [ForceInline]
 public void net_eval_stage<let I : int, let H : int, let L : int, let O : int>(NetGpu* net, half x[I], out half y[O])
