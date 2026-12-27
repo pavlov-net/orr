@@ -11,7 +11,7 @@ use crate::nn::{Learner, Network};
 use crate::scene::device_local;
 use crate::shaders::pixel_fill::{
     FILL_DENOISE, FILL_GUIDED, FILL_H, FILL_I, FILL_L, FILL_LEVELS, FILL_NETWORK, FILL_O,
-    FILL_SPATIAL, FILL_WIDE, fill,
+    FILL_SPATIAL, FILL_WIDE, WIDE_I, WIDE_O, fill,
 };
 use crate::shaders::types::{FillRoot, FillSample, WidePixel};
 
@@ -88,13 +88,13 @@ impl PixelFill {
         let count = columns * rows;
         let stride = count.div_ceil(SAMPLES);
         let pixels = u64::from(extent[0]) * u64::from(extent[1]);
-        let mut sizes = vec![FILL_I as usize];
-        sizes.extend(vec![FILL_H as usize; FILL_L as usize]);
-        sizes.push(FILL_O as usize);
         // Starts as the fill of fixed weights: its last layer gives 0.
-        let mut learner = |seed| {
+        let mut learner = |inputs, outputs, seed| {
+            let mut sizes = vec![inputs as usize];
+            sizes.extend(vec![FILL_H as usize; FILL_L as usize]);
+            sizes.push(outputs as usize);
             let mut network = Network::new(&sizes, seed);
-            let last = (FILL_H + 1) as usize * FILL_O as usize;
+            let last = (FILL_H + 1) as usize * outputs as usize;
             let start = network.weights.len() - last;
             network.weights[start..].iter_mut().for_each(|w| *w *= 0.01);
             Learner::new(device, list, &network, count.div_ceil(stride))
@@ -109,7 +109,7 @@ impl PixelFill {
                     device_local(device, pixels, "shown pixels")?,
                     device_local(device, pixels, "shown pixels")?,
                 ],
-                learner: learner(12)?,
+                learner: learner(WIDE_I, WIDE_O, 12)?,
                 learn: pipeline("learn_wide")?,
                 widen: pipeline("widen")?,
             })
@@ -126,7 +126,7 @@ impl PixelFill {
             ],
             current: 0,
             kept: false,
-            learner: learner(11)?,
+            learner: learner(FILL_I, FILL_O, 11)?,
             wide,
             gather: pipeline("gather")?,
             learn: pipeline("learn")?,
@@ -244,10 +244,13 @@ impl PixelFill {
                     level,
                     ..root
                 };
-                next(list, "fill learn wide");
-                let samples = self.count.div_ceil(self.stride);
-                list.dispatch_inline(&wide.learn, &root, [samples.div_ceil(32), 1, 1]);
-                wide.learner.step(list, rate, 0.98, true);
+                // Its network learns from one pass a frame.
+                if network && self.steps % FILL_LEVELS == level {
+                    next(list, "fill learn wide");
+                    let samples = self.count.div_ceil(self.stride);
+                    list.dispatch_inline(&wide.learn, &root, [samples.div_ceil(32), 1, 1]);
+                    wide.learner.step(list, rate, 0.98, true);
+                }
                 next(list, "fill widen");
                 list.dispatch_inline(&wide.widen, &root, [w.div_ceil(8), h.div_ceil(4), 1]);
             }
