@@ -138,6 +138,18 @@ float view_z(FillRoot r, uint2 pixel)
     return d > 0.0 ? r.view.clip_from_view[2][3] / d : 0.0;
 }
 
+float pre_exposure(FillRoot r)
+{
+    return r.view.exposure[r.view.exposure_slot].pre_exposure;
+}
+
+// Brings light the last frame left to this frame's exposure.
+float since_last(FillRoot r)
+{
+    ExposureState e = r.view.exposure[r.view.exposure_slot];
+    return e.prev_pre_exposure > 0.0 ? e.pre_exposure / e.prev_pre_exposure : 1.0;
+}
+
 public void gather_body(FillRoot r, uint2 block)
 {
     uint2 extent = r.view.extent;
@@ -288,7 +300,7 @@ FillPixel fill_pixel(FillRoot r, uint2 pixel, bool skip_own)
         }
         if (sum > 0.01)
         {
-            f.light[NEAR] /= sum;
+            f.light[NEAR] *= since_last(r) / sum;
             f.past.frames /= sum;
             f.past.spread /= sum;
             f.past.noise /= sum;
@@ -329,7 +341,7 @@ FillPixel fill_pixel(FillRoot r, uint2 pixel, bool skip_own)
                 int index = at.y * int(v.extent.x) + at.x;
                 FillSample s = r.before[index];
                 uint light = (r.mode & FILL_WIDE) != 0 ? r.shown_before[index] : s.light;
-                l = s.z > 0.0 ? clamp(0.5 * log2((luminance_rec2020(unpack_rgb9e5(light)) + 0.03 * mean) / here), -1.0, 1.0) : 1.0;
+                l = s.z > 0.0 ? clamp(0.5 * log2((since_last(r) * luminance_rec2020(unpack_rgb9e5(light)) + 0.03 * mean) / here), -1.0, 1.0) : 1.0;
             }
             f.x[k] = half(l);
         }
@@ -407,7 +419,7 @@ public struct FillLoss<let N : int, let O : int> : INetLoss<O>
 public void teach_body(FillRoot r, uint2 pixel)
 {
     Taught* t = r.taught + (pixel.y * r.view.extent.x + pixel.x);
-    t.radiance += r.radiance.get<Texture2D<float4>>().Load(int3(pixel, 0)).rgb;
+    t.radiance += r.radiance.get<Texture2D<float4>>().Load(int3(pixel, 0)).rgb / pre_exposure(r);
     t.frames += 1.0;
 }
 
@@ -419,7 +431,7 @@ bool lesson(FillRoot r, uint i, out uint2 pixel, out float3 light)
     uint at = pcg(i ^ pcg(r.frame ^ r.seed ^ (r.level + 1) * 0x9E3779B9)) % (extent.x * extent.y);
     pixel = uint2(at % extent.x, at / extent.x);
     Taught t = r.taught[at];
-    light = t.radiance / max(t.frames, 1.0) / albedo_at(r, pixel);
+    light = pre_exposure(r) * t.radiance / max(t.frames, 1.0) / albedo_at(r, pixel);
     let normals = r.normal_roughness.get<Texture2D<float4>>();
     float z = view_z(r, pixel);
     float3 n = normalize(normals.Load(int3(pixel, 0)).xyz);
@@ -606,7 +618,7 @@ WideTaps wide_taps(FillRoot r, uint2 pixel)
     int2 was = int2(floor(float2(pixel) + 0.5 + motion));
     float shown = -1.0;
     if (r.shown_before != nullptr && all(was >= 0) && all(was < extent))
-        shown = luminance_rec2020(unpack_rgb9e5(r.shown_before[was.y * extent.x + was.x]));
+        shown = since_last(r) * luminance_rec2020(unpack_rgb9e5(r.shown_before[was.y * extent.x + was.x]));
     int stride = wide_step(r);
     float sum = luminance_rec2020(center);
     float number = 1.0;
