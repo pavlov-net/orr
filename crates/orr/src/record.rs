@@ -240,7 +240,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
     let mut snap = [0, 125];
     let mut hint = [0, 4];
     let mut repeat = 0;
-    let mut regain = [0, 16, 4, 200, 1, 0, 0, 0];
+    let mut regain = [0, 16, 4, 200, 1, 0, 0, 0, 0];
     let mut pre_exposure = 1;
     let mut neural: BTreeMap<String, String> = [("mode".into(), "0".into())].into();
     for (key, value) in &v.keys {
@@ -322,6 +322,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "regain_change" => regain[5] = int(),
             "regain_pixel" => regain[6] = int(),
             "regain_frame" => regain[7] = int(),
+            "regain_soft" => regain[8] = int(),
             "stages" => l.stage_passes = int() != 0,
             "nrc" => drop(neural.insert("mode".into(), value.clone())),
             k if k.starts_with("nrc_") => drop(neural.insert(k[4..].into(), value.clone())),
