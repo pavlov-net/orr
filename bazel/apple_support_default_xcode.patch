@@ -1,18 +1,17 @@
-Asks only the default Xcode for its SDKs, not every Xcode on the machine.
+Asks only the default Xcode for its SDKs on CI, whose Macs have several.
 --- a/xcode/xcode_configure.bzl
 +++ b/xcode/xcode_configure.bzl
-@@ -231,6 +231,14 @@
+@@ -231,6 +231,13 @@
              "Build version ",
              "\n",
          )
-+    default_toolchains = [
-+        toolchain
-+        for toolchain in toolchains
-+        if toolchain.version.startswith(default_xcode_version) and
-+           toolchain.version.endswith(default_xcode_build_version)
-+    ]
-+    if default_xcode_version and default_toolchains:
-+        toolchains = default_toolchains
++    if default_xcode_version and repository_ctx.getenv("CI"):
++        toolchains = [
++            toolchain
++            for toolchain in toolchains
++            if toolchain.version.startswith(default_xcode_version) and
++               toolchain.version.endswith(default_xcode_build_version)
++        ] or toolchains
      default_xcode_target = ""
      target_names = []
      buildcontents = """
