@@ -99,6 +99,9 @@ static const uint DIELECTRIC_LINKED_MEDIUM = 1 << 4;
 public static const uint EXP_NARROW_AFTER_DIFFUSE = 1 << 0;
 // It ends at the next opaque surface whatever its cell's size, where the ray left a diffuse lobe.
 public static const uint EXP_DIFFUSE_ENDS = 1 << 1;
+// A path that left a diffuse lobe ends at the next opaque surface in the table's light there, where
+// that holds enough, and its own direct light, rather than in the world cache.
+public static const uint EXP_TABLE_ENDS = 1 << 7;
 // Four bits each: the most layers of glass a path meets once it has scattered off an opaque
 // surface, and the layers past which a path before it has, one after, and a photon goes on through
 // the next few by chance alone (EXP_GLASS_SURVIVES). 0 for none.
