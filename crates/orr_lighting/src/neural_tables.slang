@@ -97,6 +97,9 @@ public static const uint TABLE_LIFE = 8;
 public static const uint TABLE_NONE = 0xffffffff;
 // The most a place takes of a wider voxel's light, over what the voxel holds on average.
 public static const float TABLE_SHARE = 4.0;
+public static const float DOUBT_UNITS = 256.0;
+// The least a place traces, over the average share.
+public static const float DOUBT_LEAST = 0.25;
 // Bounces a voxel holds before a lookup takes it.
 public static const float TABLE_NEED = 64.0;
 // Pixels whose bounces add to the table.
@@ -146,6 +149,11 @@ public struct NeuralState
     float log_count;
     float loss;                  // sum of the last step's losses
     float ratio;                 // what this frame changed `scale` by
+    // For the bounces from first vertices and for those past glass and mirrors: the summed shares of a
+    // frame's in DOUBT_UNITS, how many, and what doubts are multiplied by for the next one's.
+    uint2 shares;
+    uint2 shared;
+    float2 gains;
 }
 
 // A block of wide voxels of NEURAL_TABLE_PACKED, whose bounces of late tell where the lights changed.
@@ -217,7 +225,7 @@ public struct NeuralCacheGpu
     // and at least `again_least`.
     float again;
     float again_least;
-    uint _pad;
+    float doubt;                 // the power of a place's doubt its share of traced bounces goes by; 0 for one share
     // Per pixel of a view the shadow job of NEURAL_SECOND in three words: where it starts, and red; its
     // target, and green; `frame` + 1 with whether the target is a direction in the top bit, 0 once
     // traced, its light and blue.

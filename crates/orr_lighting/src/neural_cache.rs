@@ -89,6 +89,21 @@ struct Settings {
     walk_gain: f32,
     walk_least: f32,
     shadow_size: i32,
+    /// How far above the table's light one bounce may be before a wider voxel takes the rest, and how
+    /// many doublings wider.
+    brightest: f32,
+    wide: u32,
+    /// Edges of the finest voxel within which a bounce is traced (NEURAL_TABLE_FAR).
+    near: f32,
+    /// Bounces' worth of the next larger voxel's mean in a voxel's blend (NEURAL_TABLE_BLEND).
+    need: f32,
+    /// Bounces the largest voxel must hold for the table to answer there.
+    known: f32,
+    /// The power of a place's doubt that its share of traced bounces goes by, 0 for one share, and what
+    /// the shares are to come to in percent.
+    doubt: f32,
+    go: f32,
+    seen: f32,
     /// Draws a diffuse ray is taken from by the network (NEURAL_GUIDE).
     guide: u32,
     /// Train on frames of this index and below alone.
@@ -121,6 +136,7 @@ pub(crate) struct NeuralCache {
 pub(crate) struct TrainPipelines {
     reset: ComputePipeline,
     regions: ComputePipeline,
+    doubts: ComputePipeline,
     change: ComputePipeline,
     measure: ComputePipeline,
     begin: ComputePipeline,
@@ -136,6 +152,7 @@ impl TrainPipelines {
         Ok(Self {
             reset: kernel("reset")?,
             regions: kernel("regions")?,
+            doubts: kernel("doubts")?,
             change: kernel("change")?,
             measure: kernel("measure")?,
             begin: kernel("begin")?,
@@ -202,6 +219,14 @@ impl NeuralCache {
             walk_gain: var("ORR_NRC_WALK_GAIN", 2.0),
             walk_least: var("ORR_NRC_WALK_LEAST", 1.0 / 16.0),
             shadow_size: var("ORR_NRC_SHADOW_SIZE", 2),
+            brightest: var("ORR_NRC_BRIGHTEST", 30.0),
+            wide: var("ORR_NRC_WIDE", 3),
+            near: var("ORR_NRC_NEAR", 4.0),
+            need: var("ORR_NRC_NEED", 64.0),
+            known: var("ORR_NRC_KNOWN", 64.0),
+            doubt: var("ORR_NRC_DOUBT", 0.0),
+            go: var("ORR_NRC_GO", 50.0),
+            seen: var("ORR_NRC_SEEN", 50.0),
             report: var("ORR_NRC_REPORT", 0) != 0,
             until: var("ORR_NRC_UNTIL", u64::MAX),
         };
@@ -318,7 +343,7 @@ impl NeuralCache {
                 unreached: s.unreached,
                 again: s.again,
                 again_least: s.again_least,
-                _pad: 0,
+                doubt: s.doubt,
                 seconds: self.seconds.gpu().cast(),
             },
         );
@@ -348,7 +373,11 @@ impl NeuralCache {
                     seed: s.seed,
                     last: state.outputs.start,
                     count: state.outputs.end,
+                    go: s.go / 100.0,
+                    seen: s.seen / 100.0,
                     _pad0: 0,
+                    _pad1: 0,
+                    _pad2: 0,
                 },
             );
         }
@@ -381,6 +410,9 @@ impl NeuralCache {
         }
         if s.mode & NEURAL_TABLE_PACKED != 0 {
             list.dispatch(&p.regions, root(0), [TABLE_REGIONS / 64, 1, 1]);
+        }
+        if s.doubt > 0.0 {
+            list.dispatch(&p.doubts, root(0), [1, 1, 1]);
         }
         if !self.trains {
             return;

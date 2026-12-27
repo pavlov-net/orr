@@ -345,6 +345,18 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
     for (trial, value) in orr_output::REGAIN_TRIAL.iter().zip(regain) {
         trial.store(value, Ordering::Relaxed);
     }
+    #[cfg(all(target_vendor = "apple", feature = "metalfx"))]
+    orr_output::metalfx::PRE_EXPOSURE_TRIAL.store(pre_exposure, Ordering::Relaxed);
+    #[cfg(not(all(target_vendor = "apple", feature = "metalfx")))]
+    let _ = pre_exposure;
+    // Each setting starts with an empty table and a new network.
+    neural.insert("row".into(), v.name.clone());
+    if neural.contains_key("doubt") {
+        let seen = ((l.experiment >> 2 & 3).max(1) - 1) * 25;
+        neural.insert("go".into(), l.bounce_percent.to_string());
+        neural.insert("seen".into(), seen.to_string());
+    }
+    neural_cache::ask(neural);
     l
 }
 

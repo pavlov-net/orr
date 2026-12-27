@@ -36,7 +36,11 @@ struct Root
     uint seed;
     uint last;                   // the first of `Learner`'s weights in the output layer
     uint count;                  // of all of them
+    float go;                    // the average shares of bounces to trace where doubts set them
+    float seen;
     uint _pad0;
+    uint _pad1;
+    uint _pad2;
 }
 ORR_ROOT(Root);
 
@@ -415,6 +419,25 @@ void regions(uint3 id: SV_DispatchThreadID)
     r.more = max(ratio - REGION_RISE, 0.0) * n.y / max(n.w, 1.0);
     r.fades = max(slow, quick) > 0.5 ? 1 : 0;
     *at = r;
+}
+
+// Sets what doubts are multiplied by so that the next frame's shares come to `Root.go` and `Root.seen` on
+// average.
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void doubts()
+{
+    NeuralState* s = root.cache.state;
+    float2 aims = float2(root.go, root.seen);
+    for (uint i = 0; i < 2; i++)
+    {
+        float gain = s.gains[i] > 0.0 ? s.gains[i] : aims[i];
+        if (s.shared[i] > 0)
+            gain *= clamp(aims[i] * DOUBT_UNITS * float(s.shared[i]) / max(float(s.shares[i]), 1.0), 0.5, 2.0);
+        s.gains[i] = clamp(gain, 1e-3, 1e3);
+        s.shares[i] = 0;
+        s.shared[i] = 0;
+    }
 }
 
 // Forgets the samples the frame trained on, so the paths' slots start unset.

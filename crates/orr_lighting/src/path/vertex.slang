@@ -1969,8 +1969,8 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         if (kept != 0 && first && FIRST == 1 && !LAYER && from_view(r) && (s.lobe & LOBE_DIFFUSE) != 0)
         {
             float survive = kept <= 100 ? float(kept) / 100.0 : bounce_share(light_places(r.cache), pixel);
-            if (answers && kept < 100)
-                survive = max(survive, neural_least_share(r.cache, place));
+            if (answers && kept < 100 && !neural_packed(r.cache))
+                survive = max(neural_doubts(r.cache) ? neural_doubt_share(r.cache, place, pixel, survive, 0) : survive, neural_least_share(r.cache, place));
             goes = pcg_float(asuint(u_roulette)) < survive;
             // Where the network learns this light, it answers for the paths that end, and the light
             // is the two's blend; elsewhere those that go on stand for them.
@@ -2041,7 +2041,9 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             learns = traced != 0 && (opaque == 1 || (opaque == 2 && !was_diffuse));
             if (learns && neural_bounces(r.cache))
             {
-                float share = max(float(traced - 1) * 0.25, neural_least_share(r.cache, place));
+                float share = float(traced - 1) * 0.25;
+                if (!neural_packed(r.cache))
+                    share = max(share < 1.0 && neural_doubts(r.cache) ? neural_doubt_share(r.cache, place, pixel, share, 1) : share, neural_least_share(r.cache, place));
                 goes = pcg_float(asuint(u_roulette)) < share;
                 asks = !goes;
             }

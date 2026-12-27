@@ -881,8 +881,46 @@ public float3 neural_incoming(WorldCacheGpu* cache, SceneRoot* s, float3 p, floa
     return neural_light(cache.neural, q);
 }
 
-// The least share of the bounces to trace at `place`: all where the table holds none there, and none
-// from `NeuralCacheGpu.trust` bounces on.
+// How far off the table's answer at `place` may be, over the answer: how much its two finest sizes
+// differ, which is by as much as the light changes over a voxel, and the noise of the bounces it rests on.
+float neural_doubt(NeuralCacheGpu* c, NeuralPlace place)
+{
+    float4 fine = table_cell(c, place.cells[0]);
+    float4 next = table_cell(c, place.cells[1]);
+    if (!(fine.w > 0.0) || !(next.w > 0.0))
+        return 1.0;
+    float a = luminance_rec2020(fine.xyz) / fine.w;
+    float b = luminance_rec2020(next.xyz) / next.w;
+    float noise = 1.0 / fine.w + 1.0 / next.w;
+    float differs = abs(a - b) / max(0.5 * (a + b), 1e-9);
+    float held = 1.0 / (fine.w + next.w * c.need / (fine.w + c.need));
+    // What the noise of the two alone makes them differ by says nothing of the light.
+    return min(sqrt(max(differs * differs - noise, 0.0) + held), 1.0);
+}
+
+// Whether places that the table is less sure of trace more of their bounces.
+public bool neural_doubts(WorldCacheGpu* cache)
+{
+    return cache.neural.doubt > 0.0 && (cache.neural.mode & NEURAL_TABLE) != 0 && !neural_packed(cache);
+}
+
+// The share of the bounces to trace at `place`, `share` on average over the view. `seen`: 1 past
+// glass and mirrors, else 0.
+public float neural_doubt_share(WorldCacheGpu* cache, NeuralPlace place, uint2 pixel, float share, uint seen)
+{
+    NeuralCacheGpu* c = cache.neural;
+    float gain = c.state.gains[seen];
+    float p = clamp((gain > 0.0 ? gain : share) * pow(neural_doubt(c, place), c.doubt), DOUBT_LEAST * share, 1.0);
+    if (all((pixel & 1) == 0))
+    {
+        atomic_add_at(c.state.shares, seen, uint(p * DOUBT_UNITS + 0.5));
+        atomic_add_at(c.state.shared, seen, 1u);
+    }
+    return p;
+}
+
+// The least share of the bounces to trace at `place`: all where the table holds none there or fewer
+// than `NeuralCacheGpu.known` in its largest voxel, and none from `NeuralCacheGpu.trust` bounces on.
 public float neural_least_share(WorldCacheGpu* cache, NeuralPlace place)
 {
     NeuralCacheGpu* c = cache.neural;
