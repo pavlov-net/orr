@@ -6,8 +6,8 @@
 DATA holds a directory for each view, `NAME-CAMERA`, with `taught.bin` and `RUN.frames`. `teach`
 goes on until its error on scenes it isn't taught on stops falling, and from where it was if it is
 stopped and started again. It leaves in NET: `curve.jsonl`, a line for each time it was checked;
-`state.pt`, the best so far; `last.pt`, to go on from; `finished`; and `fill.net`, which
-`ORR_FILL_NETS` takes, of a network. REGEX searches "NAME-CAMERA FINISH".
+`state.pt`, the best so far; `last.pt`, to go on from; `finished`; and `fill.net` or
+`fill.tuned`, which `ORR_FILL_NETS` takes. REGEX searches "NAME-CAMERA FINISH".
 
 One scene in ten is for those checks and one in ten for `score`, neither ever taught on.
 """
@@ -258,6 +258,8 @@ def teach(a):
             (a.out / "settings.json").write_text(json.dumps(settings))
             if a.kind in ("net", "block"):
                 mean.module.fill.save(a.out / "fill.net", MAGIC)
+            if a.kind == "tuned":
+                torch.cat([mean.module.fill.neighbor, mean.module.fill.last]).cpu().numpy().astype("<f4").tofile(a.out / "fill.tuned")
         at["waited"] = 0 if better else at["waited"] + 1
         if at["waited"] >= a.patience:
             at["cut"], at["waited"] = at["cut"] + 1, 0

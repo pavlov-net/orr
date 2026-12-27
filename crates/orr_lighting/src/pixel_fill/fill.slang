@@ -24,7 +24,53 @@ void learn(uint3 id: SV_DispatchThreadID)
 void fill(uint3 id: SV_DispatchThreadID)
 {
     if (all(id.xy < root.view.extent))
-        fill_body(root, id.xy);
+        fill_body<FILL_H, FILL_L>(root, id.xy);
+}
+
+[shader("compute")]
+[numthreads(8, 4, 1)]
+void fill_tuned(uint3 id: SV_DispatchThreadID)
+{
+    if (all(id.xy < root.view.extent))
+        fill_tuned_body(root, id.xy);
+}
+
+[shader("compute")]
+[numthreads(8, 4, 1)]
+void fill_64x2(uint3 id: SV_DispatchThreadID)
+{
+    if (all(id.xy < root.view.extent))
+        fill_body<64, 2>(root, id.xy);
+}
+
+[shader("compute")]
+[numthreads(8, 4, 1)]
+void fill_64x3(uint3 id: SV_DispatchThreadID)
+{
+    if (all(id.xy < root.view.extent))
+        fill_body<64, 3>(root, id.xy);
+}
+
+// One thread a block, which fills all its pixels.
+[shader("compute")]
+[numthreads(8, 4, 1)]
+void fill_block_64x2(uint3 id: SV_DispatchThreadID)
+{
+    fill_block_body<2, 3, 10, 60, 64, 2, 40>(root, id.xy);
+}
+
+[shader("compute")]
+[numthreads(8, 4, 1)]
+void fill_block_128x2(uint3 id: SV_DispatchThreadID)
+{
+    fill_block_body<2, 3, 10, 60, 128, 2, 40>(root, id.xy);
+}
+
+[shader("compute")]
+[numthreads(8, 4, 1)]
+void fill_block_128x3(uint3 id: SV_DispatchThreadID)
+{
+    fill_block_body<2, 3, 10, 60, 128, 3, 40>(root, id.xy);
 }
 
 [shader("compute")]

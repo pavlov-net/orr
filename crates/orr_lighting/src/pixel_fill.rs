@@ -13,7 +13,7 @@ use orr_gpu::{
 use orr_scene::ViewConstants;
 
 use crate::Error;
-use crate::nn::{Learner, Network};
+use crate::nn::{Learner, Network, NetworkBuffer, place};
 use crate::scene::device_local;
 use crate::shaders::pixel_fill::{
     FILL_DENOISE, FILL_EVEN, FILL_GUIDED, FILL_H, FILL_I, FILL_L, FILL_LEAVES, FILL_LEVELS,
@@ -257,6 +257,7 @@ pub(crate) struct PixelFill {
     /// `pixels` holds the last frame's.
     kept: bool,
     learner: Learner,
+    taught: Option<TaughtFill>,
     /// Copies of the networks that learn, the fill's and `widen`'s, on their way to `ORR_FILL_NETS`.
     copies: Option<[Allocation<f16>; 2]>,
     wide: Option<Wide>,
@@ -266,6 +267,63 @@ pub(crate) struct PixelFill {
     count: u32,
     stride: u32,
     steps: u32,
+}
+
+/// A fill taught outside a frame that isn't the one that learns while frames render.
+enum TaughtFill {
+    /// The constants of the fixed weights.
+    Tuned(Allocation<f32>),
+    /// A network asked for every pixel.
+    Pixels(NetworkBuffer),
+    /// One asked for every block, and what [`FillRoot::last`] points to.
+    Blocks(NetworkBuffer, Allocation<f32>),
+}
+
+impl TaughtFill {
+    /// What `ORR_FILL_NETS` holds, with the kernel that fills by it, if it isn't of the sizes of the
+    /// network that learns.
+    fn read(
+        device: &Device,
+        list: &mut CommandList<'_>,
+        side: u32,
+        blocks: u32,
+    ) -> Result<Option<(Self, String)>, Error> {
+        let read = |file| nets().and_then(|d| std::fs::read(d.join(file)).ok());
+        if let Some(bytes) = read("fill.tuned") {
+            let tuned: [f32; 9] = bytemuck::pod_read_unaligned(&bytes);
+            let tuned = place(device, list, &tuned, "tuned weights")?;
+            list.barrier(Stages::TRANSFER, Stages::ALL, Hazards::empty());
+            return Ok(Some((Self::Tuned(tuned), "fill_tuned".into())));
+        }
+        let Some(bytes) = read("fill.net") else {
+            return Ok(None);
+        };
+        let network = Network::from_bytes(&bytes).expect("a network");
+        let [inputs, width, .., outputs] = network.sizes[..] else {
+            panic!("a network has layers");
+        };
+        let layers = network.sizes.len() - 2;
+        if (inputs, width, layers) == (FILL_I as usize, FILL_H as usize, FILL_L as usize) {
+            return Ok(None);
+        }
+        let net = NetworkBuffer::new(device, list, &network)?;
+        Ok(Some(
+            if (inputs, outputs) == (FILL_I as usize, FILL_O as usize) {
+                (Self::Pixels(net), format!("fill_{width}x{layers}"))
+            } else {
+                assert_eq!(
+                    (inputs, outputs, side),
+                    (60, 40, 2),
+                    "no fill takes this network"
+                );
+                let last = device_local(device, u64::from(blocks), "last light of blocks")?;
+                (
+                    Self::Blocks(net, last),
+                    format!("fill_block_{width}x{layers}"),
+                )
+            },
+        ))
+    }
 }
 
 /// The passes that mix pixels farther apart.
@@ -309,7 +367,7 @@ impl PixelFill {
         side: u32,
         mode: u32,
     ) -> Result<Self, Error> {
-        let pipeline = |entry| -> Result<_, Error> {
+        let pipeline = |entry: &str| -> Result<_, Error> {
             let stage = ShaderStage::new(device, &fill::MODULE, entry, SpecData::default())?;
             Ok(device.create_compute_pipeline(&stage, entry)?)
         };
@@ -317,6 +375,15 @@ impl PixelFill {
         let count = columns * rows;
         let stride = count.div_ceil(SAMPLES);
         let pixels = u64::from(extent[0]) * u64::from(extent[1]);
+        let taught = if mode & LEARNED != 0 {
+            TaughtFill::read(device, list, side, count)?
+        } else {
+            None
+        };
+        let (taught, entry) = match taught {
+            Some((t, entry)) => (Some(t), entry),
+            None => (None, "fill".into()),
+        };
         // Starts as the fill of fixed weights: its last layer gives 0.
         let mut learner = |inputs, outputs, seed, file| {
             let mut sizes = vec![inputs as usize];
@@ -362,12 +429,18 @@ impl PixelFill {
             ],
             current: 0,
             kept: false,
-            learner: learner(FILL_I, FILL_O, 11, "fill.net")?,
+            learner: learner(
+                FILL_I,
+                FILL_O,
+                11,
+                if taught.is_some() { "" } else { "fill.net" },
+            )?,
+            taught,
             copies: None,
             wide,
             gather: pipeline("gather")?,
             learn: pipeline("learn")?,
-            fill: pipeline("fill")?,
+            fill: pipeline(&entry)?,
             count,
             stride,
             steps: 0,
@@ -406,7 +479,18 @@ impl PixelFill {
                 GpuPtr::NULL
             },
             after: self.pixels[self.current].gpu(),
-            net: self.learner.network().gpu(),
+            last: match &self.taught {
+                Some(TaughtFill::Blocks(_, last)) => last.gpu(),
+                _ => GpuPtr::NULL,
+            },
+            net: match &self.taught {
+                Some(TaughtFill::Pixels(net) | TaughtFill::Blocks(net, _)) => net.gpu(),
+                _ => self.learner.network().gpu(),
+            },
+            tuned: match &self.taught {
+                Some(TaughtFill::Tuned(tuned)) => tuned.gpu(),
+                _ => GpuPtr::NULL,
+            },
             learner: self.learner.gpu(),
             shown_before: match &self.wide {
                 Some(w) if self.kept && !frame.reset => w.shown[1 - self.current].gpu(),
@@ -480,7 +564,11 @@ impl PixelFill {
             self.learner.step(list, rate, 0.98, true);
         }
         next(list, "fill pixels");
-        list.dispatch_inline(&self.fill, &root, [w.div_ceil(8), h.div_ceil(4), 1]);
+        let [across, down] = match &self.taught {
+            Some(TaughtFill::Blocks(..)) => [columns, rows],
+            _ => [w, h],
+        };
+        list.dispatch_inline(&self.fill, &root, [across.div_ceil(8), down.div_ceil(4), 1]);
         if let Some(wide) = &mut self.wide {
             for level in 0..FILL_LEVELS {
                 wait(list);

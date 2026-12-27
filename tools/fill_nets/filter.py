@@ -417,9 +417,9 @@ class Filter(nn.Module):
 
         agrees = agreement(position[..., None, :], normal[..., None, :], own(f.position), own(f.normal), width) * has[..., None]
         mine = own(known.float())
-        off = apart(own(last), at(last), 0.5) * mine * had[..., None]
+        off = apart(own(last), at(last), 0.5) * mine * (had * has)[..., None]
         ages = own(age)
-        return torch.cat([ok, agree * ok, apart(gather(light, rows, columns), light, 0.25) * ok, apart(gather(at(last), rows, columns), at(last), 0.5) * both, torch.stack(rest, -1), agrees, mine, ages / (ages + 4), off], -1)
+        return torch.cat([ok, agree * ok, apart(gather(light, rows, columns), light, 0.25) * ok, apart(gather(at(last), rows, columns), at(last), 0.5) * both, torch.stack(rest, -1) * has[..., None], agrees, mine, ages / (ages + 4), off], -1)
 
     def told(self, f, state, weight, light, near2, dy, dx, was, known, age):
         """The inputs of the fill's network, as FILL_GUIDED has them."""

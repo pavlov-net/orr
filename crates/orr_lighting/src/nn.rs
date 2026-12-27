@@ -240,7 +240,7 @@ fn converted(
 }
 
 /// Device memory of `values`, which `list` copies there.
-fn place<T: bytemuck::Pod>(
+pub(crate) fn place<T: bytemuck::Pod>(
     device: &Device,
     list: &mut CommandList<'_>,
     values: &[T],

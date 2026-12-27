@@ -139,6 +139,8 @@ public struct FillRoot
     FillSample* samples;      // a block each
     FillSample* before;       // the last frame's pixels, or null
     FillSample* after;        // this frame's
+    float* last;              // luminance the last frame showed at each block's path, less than 0 for none; or null
+    float* tuned;             // the constants of `fill_tuned_body`, or null
     NetGpu* net;
     NetLearnGpu* learner;
     uint* shown_before;       // what the last frame showed, as RGB9E5 over albedo, or null
@@ -214,23 +216,69 @@ public void gather_body(FillRoot r, uint2 block)
             s.z = z;
         }
     }
-    r.samples[block.y * blocks(r).x + block.x] = s;
+    uint index = block.y * blocks(r).x + block.x;
+    r.samples[index] = s;
+    if (r.last != nullptr)
+    {
+        Recalled l = {};
+        if (s.z > 0.0)
+            l = recall_at(r, pixel, surface_at(r, pixel));
+        r.last[index] = l.known ? luminance_rec2020(l.light) : -1.0;
+    }
 }
 
 // The spread of samples on a surface not seen before, until enough of them tell: a few that are all
 // dark say nothing of their noise.
 static const float SPREAD = 4.0;
 
-// What a pixel is filled from, sorted by distance, and what the network is told of it.
-public struct FillPixel
+// What a pixel is filled from: `M - 1` neighbors' light and the last frame's.
+struct FillPixel<let M : int>
 {
     float z;
     float3 albedo;
-    float3 light[NEAR + 1];
-    float weight[NEAR + 1];   // how well the surfaces agree; 0 for none
+    float3 light[M];
+    float weight[M];          // how well the surfaces agree; 0 for none
     Past past;                // of the last frame's light, the last of `light`
     float most;               // luminance a sample may have
-    half x[FILL_I];
+}
+
+// A pixel's surface.
+struct Surface
+{
+    float z;                  // 0 for none
+    float3 p;                 // in view space, as `n`
+    float3 n;
+    float3 world_n;
+    float roughness;
+    float texel;              // m a pixel spans there
+}
+
+Surface surface_at(FillRoot r, uint2 pixel)
+{
+    Surface s = {};
+    ViewConstants* v = r.view;
+    float2 extent = float2(v.extent);
+    s.z = view_z(r, pixel);
+    if (!(s.z > 0.0))
+        return s;
+    float4 nr = r.normal_roughness.get<Texture2D<float4>>().Load(int3(pixel, 0));
+    s.world_n = normalize(nr.xyz);
+    s.n = normalize(mul((float3x3)v.view_from_world_rotation, s.world_n));
+    s.p = view_position(v, (float2(pixel) + 0.5) / extent, v.clip_from_view[2][3] / s.z);
+    s.roughness = nr.w;
+    s.texel = 2.0 * s.z / (extent.y * abs(v.clip_from_view[1][1]));
+    return s;
+}
+
+// A block's sample at its pixel `q`, with its surface.
+Surface surface_of(FillRoot r, FillSample s, uint2 q)
+{
+    ViewConstants* v = r.view;
+    Surface o = {};
+    o.z = s.z;
+    o.p = view_position(v, (float2(q) + 0.5) / float2(v.extent), v.clip_from_view[2][3] / s.z);
+    o.n = mul((float3x3)v.view_from_world_rotation, oct_decode_snorm16(s.normal));
+    return o;
 }
 
 float agreement(float3 p, float3 n, float3 q, float3 m, float footprint)
@@ -248,12 +296,20 @@ FillSample kept(FillRoot r, int2 at, float z, float3 n, float slack)
     return same ? s : FillSample();
 }
 
-void recall(inout FillPixel f, FillSample s, float w, inout float sum)
+// The last frame's light on a surface.
+struct Recalled
+{
+    float3 light;
+    Past past;
+    bool known;
+}
+
+void recall(inout Recalled f, FillSample s, float w, inout float sum)
 {
     if (!(s.z > 0.0))
         return;
     sum += w;
-    f.light[NEAR] += w * unpack_rgb9e5(s.light);
+    f.light += w * unpack_rgb9e5(s.light);
     Past p = unpack_past(s.more);
     f.past.frames += w * p.frames;
     f.past.spread += w * p.spread;
@@ -268,7 +324,7 @@ float3 limited(float3 light, float most)
 
 // Keeps a rare sample far outside its surface's spread from glowing for as long as the light is
 // kept. What all samples agree on isn't rare.
-void limit(inout FillPixel f)
+void limit(inout FillPixel<NEAR + 1> f)
 {
     float sum = 0.0;
     float number = 0.0;
@@ -287,24 +343,64 @@ void limit(inout FillPixel f)
     }
 }
 
-FillPixel fill_pixel(FillRoot r, uint2 pixel, bool skip_own)
+float2 motion_at(FillRoot r, uint2 pixel)
 {
-    FillPixel f = {};
+    return r.motion.get<Texture2D<float2>>().Load(int3(pixel, 0)) * float2(r.view.extent);
+}
+
+// The last frame's, from the four pixels around where the surface was.
+Recalled recall_at(FillRoot r, uint2 pixel, Surface here)
+{
+    Recalled f = {};
+    float2 was = float2(pixel) + motion_at(r, pixel);
+    if (r.before != nullptr && here.z > 0.0 && (r.mode & FILL_SPATIAL) == 0 && all(was > -1.0) && all(was < float2(r.view.extent)))
+    {
+        int2 corner = int2(floor(was));
+        float2 t = was - floor(was);
+        // Leaves farther apart than this have light of their own.
+        float slack = ((r.mode & FILL_LEAVES) != 0 ? 0.01 : 0.05) * here.z + 2.0 * here.texel / max(abs(here.n.z), 0.1);
+        float sum = 0.0;
+        for (int k = 0; k < 4; k++)
+        {
+            FillSample s = kept(r, corner + int2(k & 1, k >> 1), here.z, here.world_n, slack);
+            float bilinear = ((k & 1) != 0 ? t.x : 1.0 - t.x) * ((k >> 1) != 0 ? t.y : 1.0 - t.y);
+            recall(f, s, bilinear, sum);
+        }
+        // Along an edge the jitter shows one surface, then the other: what this one had is beside it.
+        if (sum <= 0.01)
+        {
+            for (int k = 0; k < 16; k++)
+                recall(f, kept(r, corner + int2(k & 3, k >> 2) - 1, here.z, here.world_n, slack), 1.0, sum);
+        }
+        if (sum > 0.01)
+        {
+            f.light *= since_last(r) / sum;
+            f.past.frames /= sum;
+            f.past.spread /= sum;
+            f.past.noise /= sum;
+            f.known = true;
+        }
+    }
+    if (!f.known)
+        f.past.spread = SPREAD;
+    return f;
+}
+
+// Also what the network is told of it. The nearest neighbors come first.
+FillPixel<NEAR + 1> fill_pixel(FillRoot r, uint2 pixel, bool skip_own, out half x[FILL_I])
+{
+    FillPixel<NEAR + 1> f = {};
+    x = {};
     ViewConstants* v = r.view;
     float2 extent = float2(v.extent);
-    f.z = view_z(r, pixel);
+    Surface here = surface_at(r, pixel);
+    f.z = here.z;
     if (!(f.z > 0.0))
         return f;
     f.albedo = albedo_at(r, pixel);
-    float near = v.clip_from_view[2][3];
-    float4 nr = r.normal_roughness.get<Texture2D<float4>>().Load(int3(pixel, 0));
-    float3 world_n = normalize(nr.xyz);
-    float3 n = normalize(mul((float3x3)v.view_from_world_rotation, world_n));
-    float3 p = view_position(v, (float2(pixel) + 0.5) / extent, near / f.z);
-    float texel = 2.0 * f.z / (extent.y * abs(v.clip_from_view[1][1]));
     uint2 count = blocks(r);
     int2 block = int2(pixel / r.side);
-    // The nearest first, by insertion.
+    // By insertion.
     float near2[NEAR];
     int2 from[NEAR];
     uint found = 0;
@@ -326,9 +422,8 @@ FillPixel fill_pixel(FillRoot r, uint2 pixel, bool skip_own)
             continue;
         float2 d = float2(int2(q) - int2(pixel));
         float d2 = dot(d, d);
-        float3 sp = view_position(v, (float2(q) + 0.5) / extent, near / s.z);
-        float3 sn = mul((float3x3)v.view_from_world_rotation, oct_decode_snorm16(s.normal));
-        float w = agreement(p, n, sp, sn, texel * float(r.side));
+        Surface there = surface_of(r, s, q);
+        float w = agreement(here.p, here.n, there.p, there.n, here.texel * float(r.side));
         float3 c = unpack_rgb9e5(s.light);
         int k = NEAR - 1;
         if (d2 >= near2[k])
@@ -349,39 +444,10 @@ FillPixel fill_pixel(FillRoot r, uint2 pixel, bool skip_own)
         f.weight[k] = max(w, (r.mode & FILL_LEAVES) != 0 ? 1e-7 : 1e-4);
         found++;
     }
-    // The last frame's, from the four pixels around where the surface was.
-    float2 motion = r.motion.get<Texture2D<float2>>().Load(int3(pixel, 0));
-    float2 was = ((float2(pixel) + 0.5) / extent + motion) * extent - 0.5;
-    if (r.before != nullptr && (r.mode & FILL_SPATIAL) == 0 && all(was > -1.0) && all(was < extent))
-    {
-        int2 corner = int2(floor(was));
-        float2 t = was - floor(was);
-        // Leaves farther apart than this have light of their own.
-        float slack = ((r.mode & FILL_LEAVES) != 0 ? 0.01 : 0.05) * f.z + 2.0 * texel / max(abs(n.z), 0.1);
-        float sum = 0.0;
-        for (int k = 0; k < 4; k++)
-        {
-            FillSample s = kept(r, corner + int2(k & 1, k >> 1), f.z, world_n, slack);
-            float bilinear = ((k & 1) != 0 ? t.x : 1.0 - t.x) * ((k >> 1) != 0 ? t.y : 1.0 - t.y);
-            recall(f, s, bilinear, sum);
-        }
-        // Along an edge the jitter shows one surface, then the other: what this one had is beside it.
-        if (sum <= 0.01)
-        {
-            for (int k = 0; k < 16; k++)
-                recall(f, kept(r, corner + int2(k & 3, k >> 2) - 1, f.z, world_n, slack), 1.0, sum);
-        }
-        if (sum > 0.01)
-        {
-            f.light[NEAR] *= since_last(r) / sum;
-            f.past.frames /= sum;
-            f.past.spread /= sum;
-            f.past.noise /= sum;
-            f.weight[NEAR] = 1.0;
-        }
-    }
-    if (f.weight[NEAR] == 0.0)
-        f.past.spread = SPREAD;
+    Recalled last = recall_at(r, pixel, here);
+    f.light[NEAR] = last.light;
+    f.weight[NEAR] = last.known ? 1.0 : 0.0;
+    f.past = last.past;
     f.most = 1e30;
     if ((r.mode & FILL_LIMIT) != 0 && f.weight[NEAR] > 0.0)
         limit(f);
@@ -398,16 +464,18 @@ FillPixel fill_pixel(FillRoot r, uint2 pixel, bool skip_own)
     for (int k = 0; k <= NEAR; k++)
     {
         float l = f.weight[k] > 0.0 ? clamp(0.25 * log2((luminance_rec2020(f.light[k]) + 0.03 * mean) / mean), -1.0, 1.0) : -1.0;
-        f.x[k] = half(l);
-        f.x[NEAR + 1 + k] = half(f.weight[k]);
+        x[k] = half(l);
+        x[NEAR + 1 + k] = half(f.weight[k]);
         if (k < NEAR)
-            f.x[2 * NEAR + 2 + k] = half(near2[k] < 1e29 ? 1.0 / (1.0 + near2[k] / float(r.side)) : 0.0);
+            x[2 * NEAR + 2 + k] = half(near2[k] < 1e29 ? 1.0 / (1.0 + near2[k] / float(r.side)) : 0.0);
     }
+    float2 motion = motion_at(r, pixel);
     if ((r.mode & FILL_GUIDED) != 0)
     {
+        float2 was = float2(pixel) + motion;
         bool known = f.weight[NEAR] > 0.0;
         float own = luminance_rec2020(f.light[NEAR]);
-        float here = own + 0.03 * mean;
+        float middle = own + 0.03 * mean;
         for (int k = 0; k < NEAR; k++)
         {
             int2 at = int2(floor(was + 0.5)) + from[k];
@@ -417,31 +485,31 @@ FillPixel fill_pixel(FillRoot r, uint2 pixel, bool skip_own)
                 int index = at.y * int(v.extent.x) + at.x;
                 FillSample s = r.before[index];
                 uint light = (r.mode & FILL_WIDE) != 0 ? r.shown_before[index] : s.light;
-                l = s.z > 0.0 ? clamp(0.5 * log2((since_last(r) * luminance_rec2020(unpack_rgb9e5(light)) + 0.03 * mean) / here), -1.0, 1.0) : 1.0;
+                l = s.z > 0.0 ? clamp(0.5 * log2((since_last(r) * luminance_rec2020(unpack_rgb9e5(light)) + 0.03 * mean) / middle), -1.0, 1.0) : 1.0;
             }
-            f.x[k] = half((r.mode & FILL_EVEN) != 0 ? abs(l) : l);
+            x[k] = half((r.mode & FILL_EVEN) != 0 ? abs(l) : l);
         }
         // Told whether its samples are brighter or darker than the last frame, a network would take
         // the one and leave the other, and the light would drift.
-        f.x[NEAR] = half(0.0);
+        x[NEAR] = half(0.0);
     }
-    f.x[26] = half(f.past.frames / (f.past.frames + 4.0));
-    f.x[27] = half(nr.w);
-    f.x[28] = half(luminance_rec2020(r.specular_albedo.get<Texture2D<float4>>().Load(int3(pixel, 0)).rgb) / luminance_rec2020(f.albedo));
-    f.x[29] = half(saturate(length(motion * extent) * 0.125));
-    f.x[30] = half(abs(n.z));
-    f.x[31] = half(0.0);
+    x[26] = half(f.past.frames / (f.past.frames + 4.0));
+    x[27] = half(here.roughness);
+    x[28] = half(specular_share(r, pixel));
+    x[29] = half(saturate(length(motion) * 0.125));
+    x[30] = half(abs(here.n.z));
+    x[31] = half(0.0);
     return f;
 }
 
 // How much of a fill each light is before the network's say: how well its surface agrees, and for
 // the last frame's more the more frames are behind it. Mixing in as much of the neighbors at every
 // frame would blur it on and on.
-void priors(FillPixel f, out float w[NEAR + 1])
+void priors<let M : int>(FillPixel<M> f, out float w[M])
 {
     float age = min(f.past.frames, 32.0);
-    for (int k = 0; k <= NEAR; k++)
-        w[k] = f.weight[k] * (k == NEAR ? (1.0 + age) * (1.0 + age / 8.0) : 1.0);
+    for (int k = 0; k < M; k++)
+        w[k] = f.weight[k] * (k == M - 1 ? (1.0 + age) * (1.0 + age / 8.0) : 1.0);
 }
 
 // The lights' shares: their priors times e to the network's outputs, which can't lift the light of
@@ -589,7 +657,8 @@ public void learn_body(FillRoot r, uint i)
 
 void learn_at(FillRoot r, uint2 pixel, bool skip_own, float3 light)
 {
-    FillPixel f = fill_pixel(r, pixel, skip_own);
+    half x[FILL_I];
+    FillPixel<NEAR + 1> f = fill_pixel(r, pixel, skip_own, x);
     float all = 0.0;
     for (int k = 0; k <= NEAR; k++)
         all += f.weight[k];
@@ -598,7 +667,7 @@ void learn_at(FillRoot r, uint2 pixel, bool skip_own, float3 light)
     float prior[NEAR + 1];
     priors(f, prior);
     FillLoss<NEAR + 1, FILL_O> loss = { f.light, prior, light, (r.mode & FILL_TAUGHT) != 0 ? 2.0 : (r.mode & FILL_GUIDED) != 0 ? 32.0 : 8.0 };
-    net_learn<FILL_I, FILL_H, FILL_L, FILL_O, FillLoss<NEAR + 1, FILL_O>>(r.learner, f.x, loss);
+    net_learn<FILL_I, FILL_H, FILL_L, FILL_O, FillLoss<NEAR + 1, FILL_O>>(r.learner, x, loss);
 }
 
 // What the pixel's own path brought, over its albedo; false where it ran none.
@@ -614,30 +683,184 @@ void show(FillRoot r, uint2 pixel, float3 light, float3 albedo)
     r.radiance_store.store(pixel, float4(quantize_half(apply_hdr_ceiling(light * albedo), 0.5), 1.0));
 }
 
-void ask<let I : int, let O : int>(NetGpu* net, half x[I], bool asks, out float z[O])
+void ask<let I : int, let H : int, let L : int, let O : int>(NetGpu* net, half x[I], bool asks, out float z[O])
 {
     half y[O] = {};
     if (asks)
-        net_eval<I, FILL_H, FILL_L, O>(net, x, y);
+        net_eval<I, H, L, O>(net, x, y);
     for (int k = 0; k < O; k++)
         z[k] = float(y[k]);
 }
 
-public void fill_body(FillRoot r, uint2 pixel)
+public void fill_body<let H : int, let L : int>(FillRoot r, uint2 pixel)
 {
-    uint2 count = blocks(r);
-    uint2 block = pixel / r.side;
-    uint index = pixel.y * r.view.extent.x + pixel.x;
-    bool turn = r.samples[block.y * count.x + block.x].z > 0.0 && all(block_turn(r.frame, r.seed, r.side, block) == pixel);
-    FillPixel f = fill_pixel(r, pixel, turn);
+    half x[FILL_I];
+    FillPixel<NEAR + 1> f = fill_pixel(r, pixel, is_turn(r, pixel), x);
     float z[FILL_O];
-    ask(r.net, f.x, (r.mode & FILL_NETWORK) != 0, z);
+    ask<FILL_I, H, L, FILL_O>(r.net, x, (r.mode & FILL_NETWORK) != 0, z);
+    finish(r, pixel, f, z);
+}
+
+/// Fixed weights whose constants (`FillRoot.tuned`) were fit outside a frame, in place of a network.
+public void fill_tuned_body(FillRoot r, uint2 pixel)
+{
+    half x[FILL_I];
+    FillPixel<NEAR + 1> f = fill_pixel(r, pixel, is_turn(r, pixel), x);
+    float z[NEAR + 1];
+    float apart = 0.0;
+    for (int k = 0; k < NEAR; k++)
+    {
+        z[k] = r.tuned[0] * log2(max(float(x[NEAR + 1 + k]), 1e-4)) + r.tuned[1] * float(x[2 * NEAR + 2 + k]) + r.tuned[2] * abs(float(x[k]));
+        apart += abs(float(x[k])) / float(NEAR);
+    }
+    z[NEAR] = r.tuned[3] + r.tuned[4] * float(x[26]) + r.tuned[5] * float(x[27]) + r.tuned[6] * float(x[28]) + r.tuned[7] * float(x[29]) + r.tuned[8] * apart;
+    finish(r, pixel, f, z);
+}
+
+// How far apart two lights are, not which is brighter.
+half apart(float a, float b, float level, float scale)
+{
+    return half(min(abs(log2((a + level) / (b + level))) * scale, 1.0));
+}
+
+/// Fills all `S` x `S` pixels of a block by one call of a network, from the traced pixels of the
+/// `A` x `A` blocks around it, one fewer than `M`.
+public void fill_block_body<let S : int, let A : int, let M : int, let I : int, let H : int, let L : int, let O : int>(FillRoot r, uint2 block)
+{
+    static const int N = M - 1;
+    uint2 count = blocks(r);
+    uint2 extent = r.view.extent;
+    // The traced pixels around.
+    FillSample from[M];
+    Surface there[M];
+    uint2 q[M];
+    float brought[M];
+    float last[M];            // luminance of what the last frame showed there, less than 0 for none
+    bool inside = all(block < count);
+    bool has = inside && r.samples[block.y * count.x + block.x].z > 0.0;
+    for (int b = 0; b < N; b++)
+    {
+        int2 at = int2(block) + int2(b % A, b / A) - A / 2;
+        from[b] = FillSample();
+        there[b] = {};
+        q[b] = uint2(0xFFFFFFFF);
+        brought[b] = 0.0;
+        last[b] = -1.0;
+        if (!inside || any(at < 0) || any(at >= int2(count)))
+            continue;
+        uint index = uint(at.y) * count.x + uint(at.x);
+        from[b] = r.samples[index];
+        if (!(from[b].z > 0.0))
+            continue;
+        q[b] = block_turn(r.frame, r.seed, r.side, uint2(at));
+        there[b] = surface_of(r, from[b], q[b]);
+        brought[b] = luminance_rec2020(unpack_rgb9e5(from[b].light));
+        last[b] = r.last[index];
+    }
+    static const int OWN = N / 2;
+    float total = 0.0;
+    float number = 0.0;
+    bool had = has && last[OWN] >= 0.0;
+    for (int b = 0; b < N && has; b++)
+    {
+        if (!(from[b].z > 0.0))
+            continue;
+        bool both = had && last[b] >= 0.0;
+        total += brought[b] + (both ? last[b] : 0.0);
+        number += both ? 2.0 : 1.0;
+    }
+    float level = 0.03 * total / max(number, 1.0) + 1e-6;
+    // The block's own pixels.
+    Surface here[S * S];
+    Recalled held[S * S];
+    float footprint = 2.0 * float(S) * 2.0 * there[OWN].z / (float(extent.y) * abs(r.view.clip_from_view[1][1]));
+    half x[I] = {};
+    for (int i = 0; i < S * S; i++)
+    {
+        uint2 pixel = block * S + uint2(i % S, i / S);
+        here[i] = {};
+        if (inside && all(pixel < extent))
+            here[i] = surface_at(r, pixel);
+        held[i] = recall_at(r, pixel, here[i]);
+        bool known = held[i].known;
+        float frames = known ? held[i].past.frames : 0.0;
+        static const int AT = 4 * N + 6;
+        x[AT + i] = half(has && here[i].z > 0.0 ? agreement(there[OWN].p, there[OWN].n, here[i].p, here[i].n, footprint) : 0.0);
+        x[AT + S * S + i] = half(known ? 1.0 : 0.0);
+        x[AT + 2 * S * S + i] = half(frames / (frames + 4.0));
+        x[AT + 3 * S * S + i] = known && had ? apart(luminance_rec2020(held[i].light), last[OWN], level, 0.5) : half(0.0);
+        if (has && all(pixel == q[OWN]))
+        {
+            x[4 * N] = half(had ? 1.0 : 0.0);
+            x[4 * N + 1] = half(frames / (frames + 4.0));
+            x[4 * N + 2] = half(here[i].roughness);
+            x[4 * N + 3] = half(specular_share(r, pixel));
+            x[4 * N + 4] = half(abs(here[i].n.z));
+            x[4 * N + 5] = half(saturate(0.1 * log2(held[i].past.spread + 1e-6) + 0.5));
+        }
+    }
+    for (int b = 0; b < N; b++)
+    {
+        if (!has || !(from[b].z > 0.0))
+            continue;
+        x[b] = half(1.0);
+        x[N + b] = half(agreement(there[OWN].p, there[OWN].n, there[b].p, there[b].n, footprint));
+        x[2 * N + b] = apart(brought[b], brought[OWN], level, 0.25);
+        x[3 * N + b] = had && last[b] >= 0.0 ? apart(last[b], last[OWN], level, 0.5) : half(0.0);
+    }
+    float z[O];
+    ask<I, H, L, O>(r.net, x, (r.mode & FILL_NETWORK) != 0, z);
+    for (int i = 0; i < S * S; i++)
+    {
+        uint2 pixel = block * S + uint2(i % S, i / S);
+        if (!inside || any(pixel >= extent))
+            continue;
+        FillPixel<M> f = {};
+        f.z = here[i].z;
+        f.most = 1e30;
+        float share[M];
+        for (int b = 0; b < M; b++)
+            share[b] = z[i * M + b];
+        if (f.z > 0.0)
+        {
+            f.albedo = albedo_at(r, pixel);
+            for (int b = 0; b < N; b++)
+            {
+                if (!(from[b].z > 0.0) || all(q[b] == pixel))
+                    continue;
+                f.light[b] = unpack_rgb9e5(from[b].light);
+                f.weight[b] = max(agreement(here[i].p, here[i].n, there[b].p, there[b].n, here[i].texel * float(S)), 1e-4);
+            }
+            f.light[M - 1] = held[i].light;
+            f.weight[M - 1] = held[i].known ? 1.0 : 0.0;
+            f.past = held[i].past;
+        }
+        finish(r, pixel, f, share);
+    }
+}
+
+// Whether the pixel ran its block's path, and it brought something.
+bool is_turn(FillRoot r, uint2 pixel)
+{
+    uint2 block = pixel / r.side;
+    return r.samples[block.y * blocks(r).x + block.x].z > 0.0 && all(block_turn(r.frame, r.seed, r.side, block) == pixel);
+}
+
+float specular_share(FillRoot r, uint2 pixel)
+{
+    return luminance_rec2020(r.specular_albedo.get<Texture2D<float4>>().Load(int3(pixel, 0)).rgb) / luminance_rec2020(albedo_at(r, pixel));
+}
+
+// Shows and keeps the pixel's light, its neighbors' weighed by what a network said, `z`.
+void finish<let M : int, let O : int>(FillRoot r, uint2 pixel, FillPixel<M> f, float z[O])
+{
+    uint index = pixel.y * r.view.extent.x + pixel.x;
     FillSample s = FillSample();
     WidePixel wide = WidePixel();
     if (f.z > 0.0)
     {
-        float prior[NEAR + 1];
-        float w[NEAR + 1];
+        float prior[M];
+        float w[M];
         priors(f, prior);
         shares(prior, z, w);
         float3 c = filled(f.light, w);
@@ -654,7 +877,7 @@ public void fill_body(FillRoot r, uint2 pixel)
             }
             // Its own sample joins those of its turns before, and at first those of its neighbors.
             float others = 0.0;
-            for (int k = 0; k < NEAR; k++)
+            for (int k = 0; k < M - 1; k++)
                 others += f.weight[k];
             float turns = f.past.frames / float(r.side * r.side);
             float held = others / (1.0 + turns) + min(turns, 16.0);
@@ -663,7 +886,7 @@ public void fill_body(FillRoot r, uint2 pixel)
         }
         float mean = luminance_rec2020(c);
         float2 spread = float2(0.0);
-        for (int k = 0; k < NEAR; k++)
+        for (int k = 0; k < M - 1; k++)
         {
             float off = (luminance_rec2020(f.light[k]) - mean) / (mean + 1e-6);
             spread += prior[k] * float2(off * off, 1.0);
@@ -672,8 +895,8 @@ public void fill_body(FillRoot r, uint2 pixel)
         past.frames = f.past.frames + 1.0;
         past.spread = lerp(f.past.spread, spread.y > 0.0 ? spread.x / spread.y : f.past.spread, 1.0 / (2.0 + min(f.past.frames, 30.0)));
         // Of lights that know nothing of each other the noise adds by the squares of their shares.
-        past.noise = w[NEAR] * w[NEAR] * f.past.noise;
-        for (int k = 0; k < NEAR; k++)
+        past.noise = w[M - 1] * w[M - 1] * f.past.noise;
+        for (int k = 0; k < M - 1; k++)
             past.noise += w[k] * w[k] * past.spread;
         past.noise = (1.0 - share) * (1.0 - share) * past.noise + share * share * past.spread;
         s.light = pack_rgb9e5(c);
@@ -836,7 +1059,7 @@ public void widen_body(FillRoot r, uint2 pixel)
     uint index = pixel.y * r.view.extent.x + pixel.x;
     WideTaps t = wide_taps(r, pixel);
     float z[WIDE_O];
-    ask(r.net, t.x, (r.mode & FILL_WIDE_NETWORK) != 0, z);
+    ask<WIDE_I, FILL_H, FILL_L, WIDE_O>(r.net, t.x, (r.mode & FILL_WIDE_NETWORK) != 0, z);
     WidePixel o = WidePixel();
     if (t.z > 0.0)
     {
