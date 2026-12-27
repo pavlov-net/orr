@@ -278,8 +278,8 @@ bool table_add(NeuralCacheGpu* c, uint2 pixel, float3 gathered)
     {
         float* cell = (float*)(c.table + cells[l]);
         float4 v = c.table[cells[l]];
-        // A full cell loses half of what it holds.
-        float4 more = float4(light, 1.0) - (v.w >= TABLE_MOST ? 0.5 * v : float4(0.0));
+        // A full cell gives up one bounce's worth of its mean for each that comes in.
+        float4 more = float4(light, 1.0) - (v.w >= TABLE_MOST ? v / v.w : float4(0.0));
         atomic_add_f32(cell, more.x);
         atomic_add_f32(cell + 1, more.y);
         atomic_add_f32(cell + 2, more.z);
@@ -303,13 +303,18 @@ public float3 neural_incoming(WorldCacheGpu* cache, SceneRoot* s, float3 p, floa
     return neural_light(cache.neural, q);
 }
 
-// Whether `pixel`'s bounce is its block's to train on, and the block's word.
-bool neural_bounce_block(uint2 pixel, uint frame, out uint at)
+// `pixel`'s word in `NeuralCacheGpu.bounces`; false for none.
+bool neural_bounce_word(uint2 pixel, out uint at)
 {
-    uint2 block = pixel / NEURAL_BOUNCE_BLOCK;
-    at = block.y * NEURAL_BOUNCE_COLUMNS + block.x;
-    uint h = pcg3d(uint3(block, frame)).x;
-    return all(pixel % NEURAL_BOUNCE_BLOCK == uint2(h >> 30, (h >> 28) & 3)) && block.x < NEURAL_BOUNCE_COLUMNS && at < NEURAL_BOUNCE_GUIDES;
+    at = pixel.y * NEURAL_BOUNCE_COLUMNS + pixel.x;
+    return pixel.x < NEURAL_BOUNCE_COLUMNS && pixel.y < NEURAL_BOUNCE_ROWS;
+}
+
+// Whether a path of `pixel` that the network answers for goes on for training alone: one in 16.
+bool neural_hidden_pixel(uint2 pixel, uint frame)
+{
+    uint h = pcg3d(uint3(pixel / 4, frame)).x;
+    return all(pixel % 4 == uint2(h >> 30, (h >> 28) & 3));
 }
 
 // Leaves a view's first vertex for training, whose diffuse lobe's ray goes on toward `wi` at
@@ -317,9 +322,7 @@ bool neural_bounce_block(uint2 pixel, uint frame, out uint at)
 // `hidden`: its light is for training alone.
 public bool neural_bounce_start(WorldCacheGpu* cache, SceneRoot* s, uint2 pixel, uint frame, float3 p, float3 normal, float3 wi, float3 throughput, float guided, bool hidden)
 {
-    uint at;
-    bool block = neural_bounce_block(pixel, frame, at);
-    if (any(throughput < 1e-4) || (hidden && !block))
+    if (any(throughput < 1e-4) || (hidden && !neural_hidden_pixel(pixel, frame)))
         return false;
     bool taken = false;
     uint mark = hidden ? NEURAL_HIDDEN : 0;
@@ -332,7 +335,8 @@ public bool neural_bounce_start(WorldCacheGpu* cache, SceneRoot* s, uint2 pixel,
         store_coherent(table_start(c, pixel) + 1, uint4(pack_half2x16(past.xy), pack_half2x16(float2(past.z, 0.0)), 1, mark));
         taken = true;
     }
-    if ((c.mode & (NEURAL_BOUNCE | NEURAL_GUIDE)) == 0 || !block)
+    uint at;
+    if ((c.mode & (NEURAL_BOUNCE | NEURAL_GUIDE)) == 0 || !neural_bounce_word(pixel, at))
         return taken;
     uint n = oct_encode_snorm16(normal);
     uint white = pack_rgb9e5(float3(1.0));
@@ -376,12 +380,12 @@ bool neural_bounce_teach(WorldCacheGpu* cache, uint at, float3 gathered)
 }
 
 // Whether `pixel`'s path left a vertex for training that waits for its light.
-public bool neural_bounce_waits(WorldCacheGpu* cache, uint2 pixel, uint frame)
+public bool neural_bounce_waits(WorldCacheGpu* cache, uint2 pixel)
 {
     if (table_takes(cache.neural, pixel) && load_coherent(table_start(cache.neural, pixel) + 1).z != 0)
         return true;
     uint at;
-    if (!neural_bounce_block(pixel, frame, at))
+    if (!neural_bounce_word(pixel, at))
         return false;
     uint kept = 0;
     uint guide = 0;
@@ -392,11 +396,11 @@ public bool neural_bounce_waits(WorldCacheGpu* cache, uint2 pixel, uint frame)
 
 // `pixel`'s path ended with `gathered` past the own light of the vertex it left: whether that light
 // was for training alone.
-public bool neural_bounce_end(WorldCacheGpu* cache, uint2 pixel, uint frame, float3 gathered)
+public bool neural_bounce_end(WorldCacheGpu* cache, uint2 pixel, float3 gathered)
 {
     bool hidden = table_takes(cache.neural, pixel) && table_add(cache.neural, pixel, gathered);
     uint at;
-    if (!neural_bounce_block(pixel, frame, at))
+    if (!neural_bounce_word(pixel, at))
         return hidden;
     if ((cache.neural.mode & NEURAL_BOUNCE) != 0)
         hidden = neural_bounce_teach(cache, at, gathered) || hidden;
