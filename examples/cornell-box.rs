@@ -49,7 +49,13 @@ use orr_examples::{
     init_logging, mount_at,
 };
 
-const HEADLESS_EXTENT: [u32; 2] = [960, 540];
+/// The extent of a headless run: 960 x 540, or the recorder's `ORR_REC_EXTENT`, as `WxH`.
+static HEADLESS_EXTENT: std::sync::LazyLock<[u32; 2]> = std::sync::LazyLock::new(|| {
+    std::env::var("ORR_REC_EXTENT").map_or([960, 540], |v| {
+        let (w, h) = v.split_once('x').expect("ORR_REC_EXTENT is WxH");
+        [w, h].map(|n| n.parse().expect("ORR_REC_EXTENT is WxH"))
+    })
+});
 const HEADLESS_FRAMES: u64 = 120;
 /// The frame id the scene is created in, after the pack has mounted.
 const FIRST_FRAME: u64 = 500;
@@ -210,7 +216,7 @@ fn run(options: &Options) -> Option<Capture> {
         .expect("display")
     });
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
-    if !options.headless && !reference {
+    if (!options.headless || std::env::var_os("ORR_REC").is_some()) && !reference {
         enable_reconstruction(&mut renderer);
     }
     let _workers = Workers::machine(renderer.loading());
@@ -317,7 +323,7 @@ fn run(options: &Options) -> Option<Capture> {
     f.end().expect("end frame");
 
     let headless_target = options.headless.then(|| {
-        let [w, h] = HEADLESS_EXTENT;
+        let [w, h] = *HEADLESS_EXTENT;
         gpu.create_texture(
             &TextureDesc::d2(
                 Format::Rgba8Unorm,
@@ -413,7 +419,7 @@ fn run(options: &Options) -> Option<Capture> {
         let id = f.id();
         let telemetry = f.exposure_telemetry(history);
         let (extent, target) = match (&headless_target, f.display()) {
-            (Some(t), _) => (HEADLESS_EXTENT, ViewTarget::Texture(t)),
+            (Some(t), _) => (*HEADLESS_EXTENT, ViewTarget::Texture(t)),
             (None, Some((resolved, extent))) => {
                 let averaged = average.frames();
                 let text = perf.readout(
