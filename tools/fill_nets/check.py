@@ -33,6 +33,8 @@ def main():
     state = None
     size = [s // 4 * 4 for s in run.size]
     for at in range(len(left.heads)):
+        if not (given.pixels[at]["z"] > 0).any():
+            continue  # from before the view had its shaders
         head = given.heads[at]
         alpha = given.pixels[at]["radiance"][..., 3]
         frame = frame_of([given], at, 2, [(0, 0)], size, [None], "cpu")
