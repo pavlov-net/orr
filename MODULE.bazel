@@ -11,7 +11,6 @@ bazel_dep(name = "llvm", version = "0.8.28")
 bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "rules_cc", version = "0.2.31")
 bazel_dep(name = "rules_rs", version = "0.2.7")
-bazel_dep(name = "rules_swift", version = "3.1.2")
 
 # apple_support asks every Xcode on the machine for its SDKs, one after the other. This has it ask
 # the default one alone, which is the one that builds.
@@ -26,19 +25,6 @@ single_version_override(
     module_name = "rules_cc",
     patch_strip = 1,
     patches = ["//bazel:rules_cc_build_tools.patch"],
-)
-
-# Bazel's own tools depend on rules_swift, which slowly looks at the machine's Swift compiler in every
-# build. Nothing here is written in Swift, so it finds an empty repository instead.
-no_swift = use_repo_rule("//bazel:no_swift.bzl", "no_swift")
-
-no_swift(name = "no_swift")
-
-swift = use_extension("@rules_swift//swift:extensions.bzl", "non_module_deps")
-
-override_repo(
-    swift,
-    build_bazel_rules_swift_local_config = "no_swift",
 )
 
 # Rust: the release rust-toolchain.toml pins.
