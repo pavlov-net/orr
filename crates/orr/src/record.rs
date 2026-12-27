@@ -202,7 +202,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
         l.light_reuse = None;
         l.pixel_fraction = 1.0;
     }
-    let mut caustics = [100, 100];
+    let mut caustics = [100; 3];
     let mut update_block = 0;
     let mut neural: BTreeMap<String, String> = [("mode".into(), "0".into())].into();
     for (key, value) in &v.keys {
@@ -241,6 +241,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             // Percent of the scene's own.
             "cell_photons" => caustics[0] = int(),
             "photon_history" => caustics[1] = int(),
+            "photons" => caustics[2] = int(),
             "update_block" => update_block = int(),
             "stages" => l.stage_passes = int() != 0,
             "nrc" => drop(neural.insert("mode".into(), value.clone())),
