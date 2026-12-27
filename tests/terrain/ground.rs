@@ -13,11 +13,11 @@ use orr_scene::{
     ViewDesc, tessellation,
 };
 use orr_terrain::ground::{
-    Beds, FrameInput, Ground, GroundDesc, GroundSettings, Kernels, Layer, Pipelines,
+    Beds, FrameInput, Ground, GroundDesc, GroundSettings, LandData, Layer, Pipelines,
 };
 use tests::scene::{pipeline, time};
+use tests::terrain::linked_ground;
 use tests::terrain::shaders::ground_rays::{self, Seen};
-use tests::terrain::{ground, linked_ground, seen};
 
 const EXTENT: [u32; 2] = [480, 270];
 /// How far off what it draws the ground is diced to be.
@@ -59,6 +59,13 @@ fn meets(eye: DVec3, dir: DVec3, fov_y: f32, off: f64) -> Option<f64> {
         t += 0.5 * above;
     }
     None
+}
+
+/// The record that `HillyLand` reads, a `float4`.
+struct Hilly;
+
+impl LandData for Hilly {
+    const TYPE: &'static str = "HillyLand";
 }
 
 /// The scene the ground lies in, the land's own zero in the world and the frames so far.
@@ -110,14 +117,7 @@ impl Site {
             })
         });
         wait(f.end().unwrap());
-        let pipelines = Pipelines::new(
-            &mut r,
-            Kernels {
-                patches: &ground::patches::MODULE,
-                measure: &ground::measure::MODULE,
-            },
-        )
-        .unwrap();
+        let pipelines = Pipelines::new(&mut r).unwrap();
         let ground = Ground::new(
             &r,
             &GroundDesc {
@@ -214,7 +214,7 @@ impl Site {
             let input = FrameInput {
                 frame: f.id(),
                 eye: at,
-                land: self.place.gpu().offset(block).address(),
+                land: self.place.gpu().offset(block).cast::<Hilly>(),
                 grass: None,
             };
             let entry = {
@@ -291,7 +291,7 @@ fn rays(view: &RasterView) -> Vec<Seen> {
         gbuffer: view.gbuffer,
         out: out.gpu(),
     };
-    let module = seen::KERNELS.module(&ground_rays::MODULE).unwrap();
+    let module = linked_ground::KERNELS.module(&ground_rays::MODULE).unwrap();
     let p = pipeline(module, "main");
     let render = d.queue(QueueKind::Render).unwrap();
     let mut list = render.command_list().unwrap();

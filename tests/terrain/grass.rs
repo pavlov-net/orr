@@ -24,24 +24,18 @@ use orr_pack::{AssetId, Span, Target};
 use orr_scene::testing::{assert_clean, device, read_texture, renderer_desc, wait};
 use orr_terrain::gpu::Field;
 use orr_terrain::grass::{
-    Clearing, ClearingProfile, FrameInput, Grass, GrassDesc, GrassSettings, Kernels, Palette,
-    Pipelines, Sun, TILE_SIZE, Wind, tile_of,
+    Clearing, ClearingProfile, FrameInput, Grass, GrassDesc, GrassSettings, Palette, Pipelines,
+    SiteData, Sun, TILE_SIZE, Wind, tile_of,
 };
 use tests::pack::dispatch;
 use tests::scene::{Workers, focus, mount_pack, time};
+use tests::terrain::linked_grass as linked;
 use tests::terrain::shaders::{clearings, tile};
-use tests::terrain::{grass, linked_grass as linked};
 
 use super::upload;
 
 /// m to each side of z = 0 that the ground's path takes (`site/site.slang`).
 const PATH: f64 = 1.5;
-
-const KERNELS: Kernels = Kernels {
-    items: &grass::blade_items::MODULE,
-    draw: &grass::blade_draw::MODULE,
-    casters: &grass::blade_casters::MODULE,
-};
 
 /// The render size of a view.
 const EXTENT: UVec2 = UVec2::new(192, 64);
@@ -79,6 +73,13 @@ impl Look {
     }
 }
 
+/// The record that `PathSite` reads, a `float4`.
+struct PathData;
+
+impl SiteData for PathData {
+    const TYPE: &'static str = "PathSite";
+}
+
 /// A renderer whose scene holds the level half of the ground, for fields of grass to grow on.
 struct Bed {
     _workers: Workers,
@@ -95,7 +96,7 @@ struct Bed {
 
 impl Bed {
     /// Ground of `soil` under a sky as bright as `sky` from every side.
-    fn new(kernels: &Kernels, soil: [f32; 3], sky: f32) -> Self {
+    fn new(soil: [f32; 3], sky: f32) -> Self {
         let desc = RendererDesc {
             kernels: &linked::KERNELS,
             ..renderer_desc()
@@ -134,7 +135,7 @@ impl Bed {
         let mut frame = 0;
         let mount = mount_pack(&mut r, &pack, &mut frame);
         let model = r.model(mount, AssetId::from_name("ground")).unwrap();
-        let pipelines = Pipelines::new(&mut r, kernels).unwrap();
+        let pipelines = Pipelines::new(&mut r).unwrap();
         let scene = r
             .create_scene(&SceneDesc::default(), &Default::default())
             .unwrap();
@@ -248,7 +249,7 @@ impl Bed {
                 time: 0.0,
                 wind: Wind::default(),
                 sun: look.sun,
-                site: self.grounds.gpu().offset(slot).address(),
+                site: self.grounds.gpu().offset(slot).cast::<PathData>(),
             };
             let written = field.write(&mut f.materials(), &mut s, &input).unwrap();
             s.set_surface_data(written.address());
@@ -401,7 +402,7 @@ fn grass_far_off_looks_as_its_blades_do() {
         roughness: [0.55, 0.85],
     };
 
-    let mut bed = Bed::new(&KERNELS, SOIL, SKY);
+    let mut bed = Bed::new(SOIL, SKY);
     bed.r.wait_paths().unwrap();
     let usage = TextureUsage::SAMPLED | TextureUsage::STORAGE;
     let image = device()
@@ -500,7 +501,7 @@ fn mean(image: &Texture) -> Vec3 {
 #[test]
 fn a_tile_grows_the_same_blades_for_every_eye() {
     let settings = GrassSettings::default();
-    let mut bed = Bed::new(&KERNELS, [0.2; 3], 0.0);
+    let mut bed = Bed::new([0.2; 3], 0.0);
     let mut field = Grass::new(device(), &bed.desc(settings)).unwrap();
     let candidates = (f64::from(settings.density) * TILE_SIZE * TILE_SIZE).round() as u32;
     let level = IVec2::new(-3, 2);
@@ -575,7 +576,9 @@ fn standing(field: GpuPtr<Field>, at: IVec2, count: u32, origin: DVec3) -> Vec<[
 /// the eye stands in a tile and whichever way it looks.
 #[test]
 fn a_frame_lists_no_more_than_it_has_room_for() {
-    let mut bed = Bed::new(&Kernels::FLAT, [0.2; 3], 0.0);
+    let mut bed = Bed::new([0.2; 3], 0.0);
+    // Where the ground is level and grown all over, as far as the field reaches.
+    let plain = DVec2::new(-1024.0, 1024.0);
     let dense = GrassSettings {
         density: 1500.0,
         cast_cone: 2.0,
@@ -596,7 +599,7 @@ fn a_frame_lists_no_more_than_it_has_room_for() {
                 Vec3::new(0.6, -0.2, 0.7).normalize(),
                 Vec3::NEG_Y,
             ] {
-                let look = Look::from(at.into(), forward);
+                let look = Look::from(plain + DVec2::from(at), forward);
                 let (_, id) = bed.frame(&mut field, look, None);
                 let listed = field.counts(id);
                 assert!(
@@ -612,7 +615,7 @@ fn a_frame_lists_no_more_than_it_has_room_for() {
         }
         // The counts of the frames above have landed by now.
         for _ in 0..4 {
-            bed.frame(&mut field, Look::from(DVec2::splat(4.0), Vec3::X), None);
+            bed.frame(&mut field, Look::from(plain + 4.0, Vec3::X), None);
         }
         let batch = &bed.r.stats().producers;
         assert!(batch.vertices > 0 && batch.clusters > 0, "{batch:?}");
@@ -656,7 +659,7 @@ fn a_profile_caps_the_grass_about_a_clearing() {
     const RING: f32 = 1.5;
     const LIFT: f32 = 0.05;
 
-    let mut bed = Bed::new(&KERNELS, [0.2; 3], 0.0);
+    let mut bed = Bed::new([0.2; 3], 0.0);
     let desc = GrassDesc {
         profile_capacity: 64,
         ..bed.desc(GrassSettings::default())
@@ -747,7 +750,8 @@ fn left_at(field: GpuPtr<Field>, points: &[[f32; 4]]) -> Vec<[f32; 2]> {
     })
 }
 
-/// What `main` of `module` writes at `count` places, with the root that `root` makes for them.
+/// What `main` of `module` writes at `count` places over the site, with the root that `root` makes
+/// for them.
 fn run<T: bytemuck::Pod, R: bytemuck::Pod>(
     module: &'static ShaderModule,
     count: u32,
@@ -757,6 +761,7 @@ fn run<T: bytemuck::Pod, R: bytemuck::Pod>(
         .gpu_malloc::<T>(MemoryKind::Readback, count.into(), "written")
         .unwrap();
     let root = upload(&[root(out.gpu())]);
+    let module = linked::KERNELS.module(module).unwrap();
     dispatch(module, root.gpu(), count.div_ceil(64));
     out.as_slice().unwrap().to_vec()
 }

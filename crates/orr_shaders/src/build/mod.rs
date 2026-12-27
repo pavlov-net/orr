@@ -27,6 +27,7 @@ mod sys;
 mod toolchain;
 mod vfs;
 
+pub use crate::LinkPoint;
 pub use api::{ApiDecl, ApiModule, SlangApi};
 pub(crate) use code::{compile_variant, source_key};
 pub use compile::{
@@ -34,7 +35,6 @@ pub use compile::{
 };
 pub use cpu::CpuLibrary;
 pub use editor::Editor;
-pub use link::LinkPoint;
 pub use lint::{Lint, LintError};
 use locate::{GET_SLANG, SLANG_VERSION};
 pub use paths::real as real_path;
@@ -107,11 +107,6 @@ pub enum Error {
         /// The variable the dependency's build script would set.
         var: String,
     },
-    /// [`Build::kernels_of`] names a folder that no dependency's Slang has.
-    #[error(
-        "no shader root has a folder of modules {0}; it is a dependency's, given by Build::dep"
-    )]
-    NoModules(String),
     /// `OUT_DIR` is unset and [`Build::out_dir`] was given no absolute path.
     #[error("OUT_DIR is unset; run from a build script or give Build::out_dir an absolute path")]
     NoOutDir,

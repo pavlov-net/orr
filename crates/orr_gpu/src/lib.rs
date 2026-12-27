@@ -167,8 +167,9 @@ pub use orr_shaders::abi::{
     Tlas,
 };
 pub use orr_shaders::{
-    Code, DEFAULT_ENVIRONMENT, DEFAULT_MEDIUM, DebugInfo, EntryPoint, KernelError, KernelSet,
-    ShaderModule, Stage, Variant, add_store, set_kernel_store, trim_kernel_store,
+    Code, DEFAULT_ENVIRONMENT, DEFAULT_LAND, DEFAULT_MEDIUM, DEFAULT_SITE, DebugInfo, EntryPoint,
+    KernelError, KernelSet, LinkPoint, ShaderModule, Stage, Variant, add_store, check_data,
+    set_kernel_store, trim_kernel_store,
 };
 pub use present::{
     HdrMetadata, LatencyMarker, LatencyTimings, OutputFormat, PresentMode, Refresh, SwapchainDesc,

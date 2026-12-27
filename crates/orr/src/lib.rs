@@ -1299,6 +1299,11 @@ impl Renderer {
         self.scenes.memory()
     }
 
+    /// The kernels it was made with ([`RendererDesc::kernels`]).
+    pub fn kernels(&self) -> &'static KernelSet {
+        self.lighting.kernels
+    }
+
     /// A compute pipeline of `module`'s `entry`, created on the calling thread. With the
     /// `hot-reload` feature, editing the kernel's sources replaces it at a later step 1
     /// ([`Frame::reloads`]); look it up each frame with [`Frame::pipeline`] or

@@ -1,7 +1,7 @@
-/// What the ground takes from an app: its height and what lies on it. The app writes a module `land`
-/// with a type `Land` that implements `ILand`, and builds the ground's kernels and the kernels its
-/// surface and displacement are linked into with that module's folder as the import root
-/// `orr_terrain_land`.
+/// What the ground takes from an app: its height and what lies on it. The app writes a type that
+/// implements `ILand` and links it from its build script as `LinkPoint::Land`, into the ground's
+/// kernels and those its surface and displacement are linked into. Without one the ground is level,
+/// and its first layer lies all over it.
 ///
 /// A point is its x and z in the ground's space: m from the ground's origin, a world point the
 /// ground reports each frame. `data` is the address the app gave the frame.

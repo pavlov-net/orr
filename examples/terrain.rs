@@ -43,19 +43,19 @@ use orr_cook::{
 };
 use orr_examples::fetch::{TempDir, download_all};
 use orr_examples::fly::{Camera, note_view};
+use orr_examples::linked_terrain as linked;
 use orr_examples::mesh::MeshBuilder;
 use orr_examples::perf::{frame_to_frame_ms, pass_times, percentile};
 use orr_examples::scene::direction;
 use orr_examples::shaders::altitude;
 use orr_examples::shaders::types::Mountains;
-use orr_examples::terrain::{grass as grass_kernels, ground as ground_kernels, linked};
 use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
     Capture, Options, Workers, assert_clean, device, enable_reconstruction, fixed_time, mount_at,
 };
 use orr_terrain::grass::{self, Grass, GrassDesc, GrassSettings, Palette, Sun, Wind};
 use orr_terrain::ground::{
-    Beds, FrameInput, Ground, GroundDesc, GroundSettings, Kernels, Layer, Pipelines, Relief, Stones,
+    Beds, FrameInput, Ground, GroundDesc, GroundSettings, Layer, Pipelines, Relief, Stones,
 };
 
 const HEADLESS_EXTENT: [u32; 2] = [1920, 1080];
@@ -408,11 +408,7 @@ fn run(options: &Options) -> Option<Capture> {
             }
         })
         .collect();
-    let compiled = Kernels {
-        patches: &ground_kernels::patches::MODULE,
-        measure: &ground_kernels::measure::MODULE,
-    };
-    let pipelines = Pipelines::new(&mut renderer, compiled).expect("ground pipelines");
+    let pipelines = Pipelines::new(&mut renderer).expect("ground pipelines");
     let mut ground = Ground::new(
         &renderer,
         &GroundDesc {
@@ -427,14 +423,8 @@ fn run(options: &Options) -> Option<Capture> {
         &layers,
     )
     .expect("ground");
-    let grass_pipelines = (!options.has("--no-grass")).then(|| {
-        let kernels = grass::Kernels {
-            items: &grass_kernels::blade_items::MODULE,
-            draw: &grass_kernels::blade_draw::MODULE,
-            casters: &grass_kernels::blade_casters::MODULE,
-        };
-        grass::Pipelines::new(&mut renderer, &kernels).expect("grass pipelines")
-    });
+    let grass_pipelines = (!options.has("--no-grass"))
+        .then(|| grass::Pipelines::new(&mut renderer).expect("grass pipelines"));
     let blocks = u64::from(desc.frames_in_flight) + 1;
     // Two for each frame, the ground's and the grass's, in turn: each has an origin of its own.
     let mut lands: Allocation<Mountains> = gpu
@@ -580,7 +570,7 @@ fn run(options: &Options) -> Option<Capture> {
                 _pad: 0,
                 ground,
             };
-            lands.gpu().offset(at).address()
+            lands.gpu().offset(at)
         };
         let field = grass.as_mut().map(|grass| {
             let to_view = camera.rotation().inverse();

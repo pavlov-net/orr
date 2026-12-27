@@ -5,6 +5,7 @@ use orr_gpu::{Hazards, MemoryKind, QueueKind, Stages};
 use orr_scene::testing::{assert_clean, device, wait};
 use orr_terrain::gpu::{Beds, GroundGpu, GroundLayer};
 use tests::scene::pipeline;
+use tests::terrain::linked_ground;
 use tests::terrain::shaders::ground_points::{self, ABOUT, Lies, Root};
 
 use super::upload;
@@ -47,7 +48,10 @@ fn line(
         out: out.gpu(),
         _pad: 0,
     }]);
-    let p = pipeline(&ground_points::MODULE, "main");
+    let module = linked_ground::KERNELS
+        .module(&ground_points::MODULE)
+        .unwrap();
+    let p = pipeline(module, "main");
     let render = d.queue(QueueKind::Render).unwrap();
     let mut list = render.command_list().unwrap();
     list.dispatch(&p, root.gpu(), [POINTS / 64, 1, 1]);

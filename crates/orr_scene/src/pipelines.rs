@@ -206,8 +206,8 @@ pub(crate) struct Own {
     pub(crate) emissive_producers: PipelineId,
     pub(crate) emissive_entries: PipelineId,
     pub(crate) animate: PipelineId,
-    /// `animate` for scenes that hold no run ([`SceneFeatures::RUNS`] clear).
-    pub(crate) animate_runless: PipelineId,
+    /// `animate` for scenes with no zone tree ([`SceneFeatures::ZONES`] clear).
+    pub(crate) animate_zoneless: PipelineId,
     pub(crate) recycle_run_states: PipelineId,
     pub(crate) aggregates: PipelineId,
     pub(crate) composite: PipelineId,
@@ -247,7 +247,7 @@ impl Pipelines {
                 emissive_producers: PipelineId(0),
                 emissive_entries: PipelineId(0),
                 animate: PipelineId(0),
-                animate_runless: PipelineId(0),
+                animate_zoneless: PipelineId(0),
                 recycle_run_states: PipelineId(0),
                 aggregates: PipelineId(0),
                 composite: PipelineId(0),
@@ -271,14 +271,14 @@ impl Pipelines {
             emissive_producers: p.create(device, kernels, &emissive::MODULE, "producers", none)?,
             emissive_entries: p.create(device, kernels, &emissive::MODULE, "entries", none)?,
             animate: p.create(device, kernels, &animation::MODULE, "animate", none)?,
-            animate_runless: p.create(
+            animate_zoneless: p.create(
                 device,
                 kernels,
                 &animation::MODULE,
                 "animate",
                 SpecData {
                     entries: &SURFACE_MAY,
-                    bytes: &SceneFeatures::RUNS.ruled_out(),
+                    bytes: &SceneFeatures::ZONES.ruled_out(),
                 },
             )?,
             recycle_run_states: p.create(
@@ -295,7 +295,7 @@ impl Pipelines {
         Ok(p)
     }
 
-    /// The pipeline of `own`'s `entry`, from `kernels`' module of the same kernel file when
+    /// The pipeline of `own`'s `entry`, from `kernels`' module of the same kernel when
     /// it holds one, and from the module's latest reload when it has reloaded.
     pub(crate) fn create(
         &mut self,
@@ -334,7 +334,7 @@ impl Pipelines {
         Ok(PipelineId(self.make(device, recipe)?))
     }
 
-    /// The mesh pipeline of `own`'s `stages`, from `kernels`' module of the same kernel file
+    /// The mesh pipeline of `own`'s `stages`, from `kernels`' module of the same kernel
     /// when it holds one, and from the module's latest reload when it has reloaded.
     pub(crate) fn create_mesh(
         &mut self,

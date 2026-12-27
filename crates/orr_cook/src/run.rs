@@ -2897,19 +2897,19 @@ fn texture_file_working_set(
 fn import(name: &str, path: &Path, kind: ImportKind<'_>, shared: &Shared) -> Result<Imported> {
     let memo = &shared.memo;
     // Before the importer, which reads them as it goes.
-    let check = |clips: &crate::ClipSettings| {
-        clips.check().map_err(|message| Error::Import {
+    let check = |checked: std::result::Result<(), String>| {
+        checked.map_err(|message| Error::Import {
             asset: name.into(),
             message,
         })
     };
     let (scene, rules) = match kind {
         ImportKind::Gltf(s) => {
-            check(&s.clips)?;
+            check(s.clips.check())?;
             (crate::gltf::import(name, path, memo, s)?, &s.textures)
         }
         ImportKind::Usd(s) => {
-            check(&s.clips)?;
+            check(s.check())?;
             (
                 crate::usd::import(name, path, s, shared.cache.as_ref())?,
                 &s.textures,

@@ -34,11 +34,16 @@ const PLAIN: Variant = Variant::PLAIN;
 
 /// `variant` of the build's own module `name`, with the build's interfaces as the kernel store.
 fn code(out: &Output, name: &str, variant: Variant) -> Code {
+    code_of(out, name, false, variant)
+}
+
+/// [`code`], of the module compiled with the build's linked types where `linked`.
+fn code_of(out: &Output, name: &str, linked: bool, variant: Variant) -> Code {
     let manifest = Manifest::read(&out.manifest).unwrap_or_else(|e| panic!("{e}"));
     let module = manifest
         .modules()
         .iter()
-        .find(|m| m.name() == name && !m.linked())
+        .find(|m| m.name() == name && m.linked() == linked)
         .unwrap_or_else(|| panic!("no module {name}"));
     let store = out.manifest.with_file_name("interfaces");
     manifest
@@ -687,51 +692,6 @@ fn pointing_a_prefix_at_another_directory_recompiles() {
     assert_eq!(compiled("two"), ["a"]);
 }
 
-/// A crate builds its kernels over its own stand-in for a module, and a dependent builds the same
-/// kernels, and only those of the folder it names, over the module it gives in its place.
-#[test]
-fn a_dependent_gives_its_own_module_in_place_of_a_stand_in() {
-    let grown = format!(
-        "import ground.site;\n{}",
-        kernel("root.out[id.x] = float4(height());")
-    );
-    let dir = fixture(
-        "stand-in",
-        &[
-            ("src/grass/blades.slang", &grown),
-            ("src/other.slang", &kernel("root.out[id.x] = 1;")),
-            ("flat/site.slang", "public float height() { return 3; }\n"),
-            ("app/site.slang", "public float height() { return 7; }\n"),
-        ],
-    );
-    let reads = |out: &Output, name: &str, height: f32| {
-        code(out, name, PLAIN).spirv.contains(&height.to_bits())
-    };
-    let own = build(&dir)
-        .stand_in("ground", dir.join("flat"))
-        .compile()
-        .unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(own.compiled, ["grass/blades", "other"]);
-    assert!(reads(&own, "grass/blades", 3.0));
-
-    let app = |module: &str| {
-        Build::new()
-            .roots(&own.shader_dirs)
-            .kernels_of(module)
-            .include_as("ground", dir.join("app"))
-            .metal_check(false)
-            .out_dir(dir.join("app-out"))
-            .compile()
-    };
-    let built = app("fixture.grass").unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(built.compiled, ["blades"]);
-    assert!(reads(&built, "blades", 7.0) && !reads(&built, "blades", 3.0));
-    match app("fixture.gras") {
-        Err(Error::NoModules(module)) => assert_eq!(module, "fixture.gras"),
-        other => panic!("expected no such folder, got {other:?}"),
-    }
-}
-
 #[test]
 fn a_prefix_imports_its_lib_slang_and_no_name_reaches_it_as_a_module() {
     let built = |name: &str, import: &str| {
@@ -1016,6 +976,16 @@ const SURFACE: &str = "module surface;\n\
     }\n\
     public typealias StandardSurface = Surfaces<NoSurface, NoSurface>;\n";
 
+/// A kernel that shades with what is linked to `SURFACE`'s point.
+fn surface_kernel() -> String {
+    format!(
+        "import orr_scene.surface;\nextern struct Surface : ISurfaces = StandardSurface;\n{}",
+        kernel(
+            "SurfaceInput i = { root.count, 1.0 }; float d; root.out[id.x] = Surface.surface(i, d, false).albedo * Surface.coverage(i, false, false) + d;"
+        )
+    )
+}
+
 /// A consumer surface returning `value`.
 fn consumer_surface(ty: &str, value: &str) -> String {
     format!(
@@ -1030,12 +1000,6 @@ const MEDIA: &str = "module media;\n\
 /// A renderer root with a surface kernel, a medium kernel and one that links nothing, built
 /// once; returns the fixture and the renderer's output.
 fn link_fixture(name: &str) -> (PathBuf, Output) {
-    let surface_kernel = format!(
-        "import orr_scene.surface;\nextern struct Surface : ISurfaces = StandardSurface;\n{}",
-        kernel(
-            "SurfaceInput i = { root.count, 1.0 }; float d; root.out[id.x] = Surface.surface(i, d, false).albedo * Surface.coverage(i, false, false) + d;"
-        )
-    );
     let medium_kernel = format!(
         "import orr_lighting.media;\nextern struct Medium : IMedium = NoMedium;\n{}",
         kernel("root.out[id.x] = Medium.density(0);")
@@ -1045,7 +1009,7 @@ fn link_fixture(name: &str) -> (PathBuf, Output) {
         &[
             ("src/orr_scene/surface.slang", SURFACE),
             ("src/orr_lighting/media.slang", MEDIA),
-            ("src/resolve.slang", &surface_kernel),
+            ("src/resolve.slang", &surface_kernel()),
             ("src/fog.slang", &medium_kernel),
             ("src/plain.slang", &kernel("root.out[id.x] = 1;")),
             (
@@ -1091,12 +1055,134 @@ fn editing_a_linked_module_recompiles_only_the_kernels_it_links_into() {
         };
         b.compile().unwrap_or_else(|e| panic!("{e}")).compiled
     };
-    assert_eq!(compiled(false), ["linked/fog", "linked/resolve"]);
+    assert_eq!(
+        compiled(false),
+        ["linked/fixture.fog", "linked/fixture.resolve"]
+    );
     assert!(compiled(false).is_empty());
     let ground = dir.join("consumer/ground.slang");
     fs::write(&ground, consumer_surface("Ground", "i.x * 4")).unwrap();
-    assert_eq!(compiled(false), ["linked/resolve"]);
-    assert_eq!(compiled(true), ["linked/resolve"]);
+    assert_eq!(compiled(false), ["linked/fixture.resolve"]);
+    assert_eq!(compiled(true), ["linked/fixture.resolve"]);
+}
+
+/// A point that a module declares is one of every kernel that reads the module, the linking build's
+/// own among them, of every kernel that a linked type which reads it is linked into, and of one
+/// that reads it on one target alone.
+#[test]
+fn a_point_that_a_module_declares_is_linked_into_every_kernel_that_reads_it() {
+    let point = |module: &str, interface: &str, slot: &str| {
+        format!(
+            "module {module};\n\
+             public interface {interface} {{ static float height(); }}\n\
+             public struct Level : {interface} {{ static float height() {{ return 3; }} }}\n\
+             public extern struct {slot} : {interface} = Level;\n"
+        )
+    };
+    let dir = fixture(
+        "link-library",
+        &[
+            ("src/orr_scene/surface.slang", SURFACE),
+            (
+                "src/orr_terrain/grass/inputs.slang",
+                &point("inputs", "ISite", "Site"),
+            ),
+            (
+                "src/orr_terrain/ground/land_inputs.slang",
+                &point("land_inputs", "ILand", "Land"),
+            ),
+            (
+                "src/blades.slang",
+                "module blades;\nimport orr_terrain.grass.inputs;\n\
+                 public float root_height() { return Site.height(); }\n",
+            ),
+            (
+                "src/grass.slang",
+                &format!(
+                    "import fixture.blades;\n{}",
+                    kernel("root.out[id.x] = root_height();")
+                ),
+            ),
+            ("src/resolve.slang", &surface_kernel()),
+            ("src/plain.slang", &kernel("root.out[id.x] = 1;")),
+            (
+                "src/lib/tint.slang",
+                "module tint;\npublic float tint() { return 1; }\n",
+            ),
+            (
+                "src/lib/tint.metal.slang",
+                "module tint;\nimport orr_terrain.ground.land_inputs;\n\
+                 public float tint() { return Land.height(); }\n",
+            ),
+            (
+                "src/tinted.slang",
+                &format!(
+                    "import fixture.lib.tint;\n{}",
+                    kernel("root.out[id.x] = tint();")
+                ),
+            ),
+            (
+                "app/place.slang",
+                &format!(
+                    "import fixture.blades;\n{}",
+                    kernel("root.out[id.x] = root_height();")
+                ),
+            ),
+            (
+                "consumer/land.slang",
+                "import orr_terrain.ground.land_inputs;\n\
+                 public struct Hills : ILand { static float height() { return 7; } }\n",
+            ),
+            (
+                "consumer/site.slang",
+                "import orr_terrain.grass.inputs;\nimport orr_terrain.ground.land_inputs;\n\
+                 public struct Meadow : ISite { static float height() { return Land.height(); } }\n",
+            ),
+            (
+                "consumer/turf.slang",
+                &format!(
+                    "import fixture.blades;\n{}",
+                    consumer_surface("Turf", "root_height()")
+                ),
+            ),
+        ],
+    );
+    let renderer = build(&dir)
+        .include(dir.join("src"))
+        .compile()
+        .unwrap_or_else(|e| panic!("{e}"));
+    let reads = |code: &Code, height: f32| code.spirv.contains(&height.to_bits());
+    let own = code(&renderer, "grass", PLAIN);
+    assert!(reads(&own, 3.0) && !reads(&own, 7.0));
+
+    let built = consumer(&dir, &renderer)
+        .kernels(dir.join("app"))
+        .prefix("app")
+        .link(LinkPoint::Site, "meadow", "consumer.site", "Meadow")
+        .link(LinkPoint::Land, "hills", "consumer.land", "Hills")
+        .link(LinkPoint::Surface, "turf", "consumer.turf", "Turf")
+        .compile()
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        built.compiled,
+        [
+            "place",
+            "linked/fixture.grass",
+            "linked/app.place",
+            "linked/fixture.resolve",
+            "linked/fixture.tinted"
+        ]
+    );
+    for name in ["app.place", "fixture.grass", "fixture.resolve"] {
+        let linked = code_of(&built, name, true, PLAIN);
+        assert!(reads(&linked, 7.0) && !reads(&linked, 3.0), "{name}");
+    }
+    // A program without a kernel store compiles a kernel and its linked form in one session.
+    let manifest = Manifest::read(&built.manifest).unwrap_or_else(|e| panic!("{e}"));
+    for module in manifest.modules() {
+        let compiled = manifest.compile(module, PLAIN);
+        assert!(compiled.is_ok(), "{}: {:?}", module.name(), compiled.err());
+    }
 }
 
 #[test]

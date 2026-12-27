@@ -11,7 +11,7 @@ static const uint MEADOW = 1;
 static const uint GRAVEL = 2;
 static const uint ROCK = 3;
 
-public struct Land : ILand
+public struct MountainLand : ILand
 {
     static LandHeight height(uint64_t data, float2 xz, float step)
     {

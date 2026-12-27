@@ -15,11 +15,11 @@ use orr_scene::{
 };
 use orr_scene::{DirectionalLight, DomeGpu, EnvironmentData, RendererDesc, SceneDesc, SceneWriter};
 use tests::lighting::bed::{
-    Accumulated, BARE_LEAF, BLURRY_MIRROR, Bed, CONVERGES, EXTENT, Emit, FLOOR, GLASS_SLAB, Item,
-    LAYERED_SPHERE, MIRROR, PANEL, Particle, ParticleLook, Paths, RINGS_LEAF, SKINNED_EMITTER, SKY,
-    SMOOTH_MIRROR, SMOOTH_WINDOW, SUN, Spec, StrandRow, WHITE_SPHERE, assert_close,
-    assert_converges, assert_within_noise, floor_mean, image_mean, line_up, luminance, mean_where,
-    quad_scene, reference, render_paths, surface_mean,
+    Accumulated, BARE_LEAF, BLURRY_MIRROR, Bed, CONVERGES, EXTENT, Emit, FLOOR, FURNACE_RADIANCE,
+    FloorDecal, GLASS_SLAB, Item, LAYERED_SPHERE, MIRROR, PANEL, Particle, ParticleLook, Paths,
+    RINGS_LEAF, SKINNED_EMITTER, SKY, SMOOTH_MIRROR, SMOOTH_WINDOW, SUN, Spec, StrandRow,
+    WHITE_SPHERE, assert_close, assert_converges, assert_within_noise, floor_mean, image_mean,
+    line_up, luminance, mean_where, pixel_of, quad_scene, reference, render_paths, surface_mean,
 };
 use tests::lighting::{TestScene, assert_clean, linked};
 
@@ -34,15 +34,16 @@ fn debug(view: LightingDebugView, max_bounces: u32) -> ViewLighting {
     }
 }
 
-/// The bed with `spec`, its panels' surface linked as `surfaces/context.slang`.
+/// A renderer whose beds' panels have `surfaces/context.slang` as their surface.
+fn linked_renderer() -> RendererDesc {
+    RendererDesc {
+        kernels: &linked::KERNELS,
+        ..renderer_desc()
+    }
+}
+
 fn linked_bed(spec: Spec) -> Bed {
-    Bed::with_renderer(
-        spec,
-        &RendererDesc {
-            kernels: &linked::KERNELS,
-            ..renderer_desc()
-        },
-    )
+    Bed::with_renderer(spec, &linked_renderer())
 }
 
 fn linked_paths(settings: ViewLighting) -> Paths {
@@ -98,6 +99,35 @@ fn null_data_for_a_type_that_reads_it_panics() {
 #[should_panic(expected = "has no data for the environment its kernels link: call set_environment")]
 fn a_linked_environment_never_set_panics() {
     dome_frame(|_| {});
+}
+
+/// A metal decal over an unlit linked surface is lit as on a plain floor.
+#[test]
+fn a_decal_over_an_unlit_surface_is_lit() {
+    let decal = FloorDecal {
+        material: BLURRY_MIRROR,
+        channels: orr_scene::DecalChannels::ALL,
+        center: Vec3::ZERO,
+        half_extent: Vec3::new(0.4, 0.4, 0.2),
+    };
+    let patch = |model, linear| {
+        let spec = Spec {
+            copies: vec![at(model, linear, Vec3::ZERO)],
+            lights: Vec::new(),
+            environment: Some(FURNACE_RADIANCE),
+            eye: Vec3::new(0.0, 2.0, 2.0),
+            target: Vec3::ZERO,
+            fov_y: 0.6,
+            focus: None,
+        };
+        let middle = pixel_of(&spec, Vec3::ZERO);
+        let mut bed = Bed::with_linked_features(spec, &linked_renderer(), &[decal]);
+        render_paths(&mut bed, &linked_paths(reference(2)), 64, 1).around(middle, 8)
+    };
+    let floor = patch(FLOOR, Mat3::IDENTITY);
+    let up = Mat3::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+    assert_close("the decal", patch(PANEL, up), floor, 0.02);
+    assert_clean();
 }
 
 #[test]
@@ -874,17 +904,20 @@ fn requested() -> orr_shaders::Variant {
 
 /// The largest pipeline a scene's own mask makes, from the kernels that link the suite's surface
 /// types: a stage made for one linked type holds that type's code alone. One that shades its own
-/// hits is the smaller for the standard surface it leaves out. One that only covers shades with the
-/// standard surface's closest-hits, and one that only shades covers with the standard surface's
-/// any-hits, so neither has a copy of a standard stage of its own. Neither declares its other side,
-/// so no stage serves any type.
+/// hits leaves the standard surface out, and what a material's textures add to it. One that only
+/// covers shades with the standard surface's closest-hits, and one that only shades covers with the
+/// standard surface's any-hits, so neither has a copy of a standard stage of its own. Neither
+/// declares its other side, so no stage serves any type.
 #[test]
 fn each_linked_type_gets_stages_of_its_own_code() {
     use linked::surface::{CONTEXT, RINGS};
-    let sizes = orr_lighting::path_stage_sizes(&linked::KERNELS, SCENE_MOST, requested())
-        .unwrap()
-        .stages;
-    let own = |entry: &str, geometry: &str, surface: u8| {
+    let stages = |may: u128| {
+        orr_lighting::path_stage_sizes(&linked::KERNELS, may, requested())
+            .unwrap()
+            .stages
+    };
+    let sizes = stages(SCENE_MOST);
+    let own_of = |sizes: &[orr_lighting::StageSize], entry: &str, geometry: &str, surface: u8| {
         let stage = sizes
             .iter()
             .find(|s| (s.entry, s.geometry, s.hit_surface) == (entry, geometry, surface.into()));
@@ -892,9 +925,14 @@ fn each_linked_type_gets_stages_of_its_own_code() {
             .and_then(|s| Some((s.own?, i64::from(s.instructions))))
             .expect("a stage made for the type")
     };
-    assert!(own("surface_hit", ".triangles", CONTEXT).0 < 0);
+    // A copy of the standard surface would grow with textures as much as the standard stage does.
+    let untextured =
+        stages(SCENE_MOST & !(u128::from(orr_scene::path_may2::MAY2_SURFACE_TEXTURES) << 32));
+    let past_standard = |sizes| own_of(sizes, "surface_hit", ".triangles", CONTEXT).0;
+    let (textured, plain) = (past_standard(&sizes), past_standard(&untextured));
+    assert!(textured < plain, "{textured} against {plain}");
     // A copy of the standard stage would add at least the standard stage's own size.
-    let (rings, whole) = own("cover_hit", ".copies", RINGS);
+    let (rings, whole) = own_of(&sizes, "cover_hit", ".copies", RINGS);
     assert!(0 < rings && rings < whole - rings, "{rings} of {whole}");
     let made_for = |surface: u8, role: orr_lighting::Role| {
         sizes

@@ -60,8 +60,8 @@ use orr_scene::{
 };
 use test_util::images::{Image, Pixels, flip};
 use tests::scene::shaders::{
-    codec, edit_elements, fracture, grid, pose, skin_pose, stretch, surface_at, surface_params,
-    trace, triangle_at, triangle_point,
+    codec, drift, edit_elements, fracture, grid, pose, skin_pose, stretch, surface_at,
+    surface_params, trace, triangle_at, triangle_point,
 };
 use tests::scene::{Workers, focus, linked, pipeline, texels};
 
@@ -1660,6 +1660,12 @@ impl World {
             .model(self.mount, AssetId::from_name(name))
             .unwrap()
     }
+
+    /// The first material of asset `name`.
+    fn material(&self, name: &str) -> MaterialId {
+        let id = AssetId::from_name(&MaterialName::index(0).entry(name));
+        self.scenes.material(self.mount, id).unwrap()
+    }
 }
 
 /// World from view for a camera at `eye` looking at `target`, y up.
@@ -3169,6 +3175,21 @@ fn parity(frame: &Frame, rays: &Rays, depth: f32) -> (usize, usize) {
     (matched, frame.ids.iter().filter(|&&id| id != 0).count())
 }
 
+/// Asserts that a twentieth of the pixels are covered, and that `agree` of all hold the copy and
+/// depth that the camera rays do ([`parity`]).
+fn assert_parity(frame: &Frame, rays: &Rays, agree: f64, what: &str) {
+    let (matched, covered) = parity(frame, rays, 1e-4);
+    let total = rays.traced.len();
+    assert!(
+        covered > total / 20,
+        "{what}: {covered} of {total} pixels covered"
+    );
+    assert!(
+        matched as f64 >= agree * total as f64,
+        "{what}: {matched} of {total} pixels agree"
+    );
+}
+
 /// A second instance set for parity: scaled balls, turned leaves and a tilted ground.
 fn crowd() -> Vec<Item> {
     let mut items = vec![
@@ -3902,13 +3923,7 @@ fn flat_texels_of_normal_maps_read_the_values_they_stand_for() {
 fn a_replaced_material_turns_its_normal_map_with_its_own_uv_set() {
     let _serial = serial();
     let mut w = World::new(&linked::KERNELS);
-    let material = w
-        .scenes
-        .material(
-            w.mount,
-            AssetId::from_name(&MaterialName::index(0).entry("tilted on uv1")),
-        )
-        .unwrap();
+    let material = w.material("tilted on uv1");
     let [x, y, z] = TILT;
     let item = Item {
         model: "tilted sets",
@@ -3973,20 +3988,8 @@ fn normal_maps_turn_toward_the_image_up_on_meshes_and_decals() {
         }
     }
 
-    let tilted = w
-        .scenes
-        .material(
-            w.mount,
-            AssetId::from_name(&MaterialName::index(0).entry("tilted")),
-        )
-        .unwrap();
-    let object = w
-        .scenes
-        .material(
-            w.mount,
-            AssetId::from_name(&MaterialName::index(0).entry("tilted object")),
-        )
-        .unwrap();
+    let tilted = w.material("tilted");
+    let object = w.material("tilted object");
     let wall = Item {
         model: "plain",
         linear: Mat3::from_diagonal(Vec3::splat(8.0)),
@@ -4031,13 +4034,7 @@ fn normal_maps_turn_toward_the_image_up_on_meshes_and_decals() {
 fn a_decal_on_a_wall_matches_between_the_gbuffer_and_a_mirror_reflection() {
     let _serial = serial();
     let mut w = World::new(&linked::KERNELS);
-    let first = MaterialName::index(0);
-    let material = |w: &World, name: &str| {
-        w.scenes
-            .material(w.mount, AssetId::from_name(&first.entry(name)))
-            .unwrap()
-    };
-    let (matte, sticker) = (material(&w, "matte"), material(&w, "sticker"));
+    let (matte, sticker) = (w.material("matte"), w.material("sticker"));
     let wall_z = -4.0f32;
     let wall = Item {
         model: "plain",
@@ -4124,6 +4121,95 @@ fn a_decal_on_a_wall_matches_between_the_gbuffer_and_a_mirror_reflection() {
         let e = flip(&image(|i| a[i]), &image(|i| b[i]));
         assert!(e.mean <= 0.01 && e.p99 <= 0.1, "{name}: FLIP {e:?}");
     }
+    assert_clean();
+}
+
+/// Decals lie over what a linked surface type makes of a hit, one that adjusts the standard
+/// surface and one that shades the hit itself.
+#[test]
+fn decals_lie_over_linked_surfaces() {
+    let _serial = serial();
+    let mut w = World::new(&linked::KERNELS);
+    let (matte, sticker) = (w.material("matte"), w.material("sticker"));
+    let wall_z = -4.0;
+    let upright = Mat3::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    for (model, linear) in [("probe", Mat3::IDENTITY), ("steady ground", upright)] {
+        let at = Vec3::new(0.0, 2.0, wall_z);
+        let placed = place(&mut w, &[Item { model, linear, at }]);
+        let shot = Shot::at(DVec3::new(0.0, 1.8, 0.0), DVec3::new(0.0, 1.8, -1.0), 1);
+        let g = shoot_with(&mut w, &placed, &shot, |s| {
+            set_decals(s, matte, sticker, wall_z.into());
+        });
+        let (mut drawn, mut under, mut over) = (0, 0, 0);
+        for i in (0..g.ids.len()).filter(|&i| g.ids[i] != 0) {
+            let core = decode_core(g.a[i], g.b[i]);
+            let color = core.base_color.map(srgb_encode);
+            drawn += 1;
+            under += usize::from((core.roughness - MATTE_ROUGHNESS).abs() < 0.01);
+            let blue = color.z > color.x + 0.3;
+            over += usize::from(blue && (core.roughness - STICKER_ROUGHNESS).abs() < 0.01);
+        }
+        assert!(
+            over > 150 && under > 1000 && under + over > drawn * 9 / 10,
+            "{model}: of {drawn} pixels {under} show the matte decal and {over} the sticker"
+        );
+    }
+    assert_clean();
+}
+
+/// A decal lies on the surface a linked type shows behind its triangle and tilted against it, as on
+/// the geometry that surface stands for.
+#[test]
+fn a_decal_lies_where_a_linked_surface_shows() {
+    let _serial = serial();
+    let mut w = World::new(&linked::KERNELS);
+    let [a, b, _, d] = slab_corners();
+    let normal = (b - a).cross(d - a).normalize();
+    let decal = Decal {
+        center: DVec3::new(0.0, 0.0, -0.2),
+        rotation: Quat::from_rotation_arc(Vec3::Z, normal),
+        // Neither reaches the card's triangles nor covers what faces their way.
+        half_extent: Vec3::new(0.35, 0.35, 0.05),
+        fade_angles: [0.1, 0.2],
+        material: w.material("sticker"),
+        channels: DecalChannels::BASE_COLOR | DecalChannels::ROUGHNESS | DecalChannels::NORMAL,
+        opacity: 1.0,
+        depth_fade: 0.0,
+        order: 0,
+    };
+    let [card, slab] = ["card", "slab"].map(|model| {
+        let item = Item {
+            model,
+            linear: Mat3::IDENTITY,
+            at: Vec3::ZERO,
+        };
+        let placed = place(&mut w, &[item]);
+        let shot = Shot::at(DVec3::new(0.2, 0.3, 1.2), DVec3::new(0.0, 0.0, -0.2), 1);
+        let g = shoot_with(&mut w, &placed, &shot, |s| {
+            s.add_decal(&decal).unwrap();
+        });
+        let drawn = |i: usize| (g.ids[i] != 0).then(|| decode_core(g.a[i], g.b[i]));
+        (0..g.ids.len()).map(drawn).collect::<Vec<_>>()
+    });
+    let (mut stuck, mut bare) = (0, 0);
+    for (i, (card, slab)) in card.iter().zip(&slab).enumerate() {
+        let (Some(card), Some(slab)) = (card, slab) else {
+            continue;
+        };
+        let color = card.base_color.map(srgb_encode) - slab.base_color.map(srgb_encode);
+        assert!(
+            color.abs().max_element() < 0.03
+                && (card.roughness - slab.roughness).abs() < 0.02
+                && card.normal.dot(slab.normal) > 0.9999,
+            "pixel {i}: {card:?} on the card, {slab:?} on the slab"
+        );
+        let sticker = (slab.roughness - STICKER_ROUGHNESS).abs() < 0.01;
+        *(if sticker { &mut stuck } else { &mut bare }) += 1;
+    }
+    assert!(
+        stuck > 300 && bare > 300,
+        "{stuck} pixels of the sticker, {bare} beside it"
+    );
     assert_clean();
 }
 
@@ -4453,6 +4539,107 @@ fn chain_steps_and_fades_follow_the_reference_over_a_distance_sweep() {
     assert_clean();
 }
 
+/// Copies that a kernel moves leave the ones at rest around them as built where the global partition
+/// holds every mover, and keep partitions of their own place where it doesn't. Rays meet them where
+/// the raster draws them.
+#[test]
+fn copies_a_kernel_moves_leave_those_at_rest_as_built() {
+    const SIDE: u32 = 24;
+    const COPIES: u32 = SIDE * SIDE;
+    const ROOM: u32 = 16;
+    /// More than the frames a copy rests before it counts as at rest.
+    const FRAMES: u32 = 40;
+    let _serial = serial();
+    let (mut w, models) = chain_world();
+    let desc = SceneDesc {
+        global_instances: ROOM,
+        ..SceneDesc::default()
+    };
+    let scene = w.scenes.create_scene(&desc).unwrap();
+    let history = w.scenes.create_view_history().unwrap();
+    let f = w
+        .scenes
+        .begin_frame(&FrameDesc {
+            time: time(0),
+            scenes: &[scene],
+            low_latency: None,
+        })
+        .unwrap();
+    let mut s = f.scene(scene).unwrap();
+    let group = s
+        .create_transform_group(&TransformGroupDesc {
+            count: COPIES,
+            writer: GroupWriter::Gpu,
+            kind: GroupKind::Placements,
+            anchor: DVec3::ZERO,
+        })
+        .unwrap();
+    let range = s
+        .add_instances(&InstancesDesc {
+            model: models[0],
+            copies: COPIES,
+            transforms: group,
+            first: 0,
+            pose: None,
+            material_set: None,
+            flags: InstanceFlags::RASTER | InstanceFlags::RAY,
+            rt_range: 1e4,
+            animation_range: 0.0,
+            user_tag: 0,
+        })
+        .unwrap();
+    drop(s);
+    wait(f.end(&[]).unwrap());
+    let placed = Placed {
+        scene,
+        ranges: vec![range],
+        group,
+        history,
+        count: range.first + COPIES,
+    };
+    let kernel = pipeline(&drift::MODULE, "main");
+    let mut frame = 0;
+    for moving in [ROOM / 2, 4 * ROOM, ROOM / 2] {
+        let mut last = None;
+        for _ in 0..FRAMES {
+            frame += 1;
+            let (eye, target) = (DVec3::new(0.0, 9.0, 24.0), DVec3::ZERO);
+            last = Some(shoot_computed(
+                &mut w,
+                &placed,
+                &Shot::at(eye, target, frame),
+                |_| {},
+                |c| {
+                    let root = c
+                        .put_root(&drift::Root {
+                            scene: c.root,
+                            group: group.0,
+                            side: SIDE,
+                            moving,
+                            time: frame as f32,
+                            _pad0: 0,
+                            _pad1: 0,
+                        })
+                        .unwrap();
+                    c.cmd.dispatch(&kernel, root, [COPIES.div_ceil(64), 1, 1]);
+                },
+            ));
+        }
+        let g = last.unwrap();
+        assert!(g.view.features.contains(orr_scene::SceneFeatures::ZONES));
+        let r = rays(&g.view, &trace::MODULE, "pixels", 0);
+        assert_parity(&g, &r, 0.995, &format!("{moving} movers"));
+        let rt = last_rt(&mut w, frame);
+        if moving <= ROOM {
+            assert_eq!((rt.global, rt.rebuilt), (moving, moving), "{rt:?}");
+        } else {
+            assert_eq!(rt.global, 0, "{moving} movers: {rt:?}");
+            assert!(rt.rebuilt >= moving, "{moving} movers: {rt:?}");
+        }
+    }
+    assert_clean();
+}
+
 /// A copy's flags hide its opaque clusters from kinds of ray: rays of a hidden kind pass it while
 /// the other kinds still meet it, once a change of flags has reached its instance.
 #[test]
@@ -4577,16 +4764,7 @@ fn each_chain_step_traces_what_the_raster_draws_and_a_fade_shows_both() {
         let root: SceneRoot = read_buffer(g.view.scene, 1)[0];
         let shown = model_materials(&root, &models[step..=step])[0];
         let r = rays(&g.view, &trace::MODULE, "pixels", 1);
-        let (matched, covered) = parity(&g, &r, 1e-4);
-        let total = r.traced.len();
-        assert!(
-            covered > total / 20,
-            "step {step}: {covered} pixels covered"
-        );
-        assert!(
-            matched as f64 >= 0.999 * total as f64,
-            "step {step}: {matched} of {total} pixels agree"
-        );
+        assert_parity(&g, &r, 0.999, &format!("step {step}"));
         // Outside a fade every pixel shows the step's model and no far step.
         let materials = pixel_materials(&g.view);
         for (i, t) in r.traced.iter().enumerate() {
@@ -12763,7 +12941,7 @@ fn camera_rays_hit_skinned_copies_where_the_raster_drew_them() {
             assert!(g.view.features.contains(orr_scene::SceneFeatures::SKINNING));
             assert!(!g.view.features.contains(orr_scene::SceneFeatures::DECALS));
             // A skinned copy traces its skinning's BLAS whole, with no run.
-            assert!(!g.view.features.contains(orr_scene::SceneFeatures::RUNS));
+            assert!(!g.view.features.contains(orr_scene::SceneFeatures::ZONES));
             let r = rays(&g.view, &trace::MODULE, "pixels", 0);
             let (matched, covered) = parity(&g, &r, 1e-4);
             let total = r.traced.len();

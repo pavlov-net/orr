@@ -15,7 +15,7 @@ public struct Place
     float mixed; // under 1, how much of the ground the second of two layers has; 1 for two bedrocks that meet where x is -10, 2 for four layers
 }
 
-public struct Land : ILand
+public struct HillyLand : ILand
 {
     static LandHeight height(uint64_t data, float2 xz, float step)
     {

@@ -28,7 +28,7 @@ bool raster_meets(Heights h, float2 lo, float2 hi)
     return all(raster_place(h, hi) >= 0.0) && all(raster_place(h, lo) <= float(h.side) - 1.0);
 }
 
-public struct Site : ISite
+public struct MeadowSite : ISite
 {
     public static float height(uint64_t data, float2 xz)
     {

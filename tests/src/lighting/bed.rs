@@ -2606,7 +2606,16 @@ impl Bed {
     /// As [`Self::with`], with the feature pack mounted beside the bed's, whose models `spec`
     /// may place too, and `decals` on the scene.
     pub fn with_features(spec: Spec, decals: &[FloorDecal]) -> Self {
-        Self::build(spec, &renderer_desc(), RT_RANGE, Some(decals), |_| {})
+        Self::with_linked_features(spec, &renderer_desc(), decals)
+    }
+
+    /// As [`Self::with_features`], on a renderer created with `renderer`.
+    pub fn with_linked_features(
+        spec: Spec,
+        renderer: &RendererDesc,
+        decals: &[FloorDecal],
+    ) -> Self {
+        Self::build(spec, renderer, RT_RANGE, Some(decals), |_| {})
     }
 
     /// The bed of [`Self::with_linked`]; with `features`, of [`Self::with_features`].

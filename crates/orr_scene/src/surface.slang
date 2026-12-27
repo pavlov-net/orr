@@ -307,7 +307,7 @@ public struct ThinFilmLobe
 public struct EmissionLobe
 {
     float3 emission;         ///< linear Rec.2020 nits
-    bool unlit;              ///< the surface shows its emission alone
+    bool unlit;              ///< the surface shows its emission alone, beside the lit base color of a decal over it
 }
 
 /// The specular layer's anisotropy.
@@ -323,7 +323,9 @@ public struct AnisotropyLobe
 /// type that leaves shading to it and adjusts the result costs its own code alone, where one
 /// that computes the standard surface itself adds a whole copy at every site of every kernel.
 /// Light sampling draws an emitter's points by the emission of the material each shows (`pick`,
-/// `surface_emission`), whatever else a linked surface makes of it.
+/// `surface_emission`) and the decals over its triangle, whatever else a linked surface makes of it.
+/// Decals are written over a type's plain surface, before its lobe methods but `emission` get it, and
+/// over its emission, at the point and on the plane the type shows.
 ///
 /// A type declares what its materials may show by the methods it has. One with a lobe method
 /// (`transmission` to `anisotropy`) may show that lobe, and the build counts its materials for
@@ -400,7 +402,8 @@ public interface ISurface
     {
     }
 
-    /// The emission of the hit whose plain surface is `s`, as `transmission`.
+    /// The emission of the hit whose plain surface is `s` without the decals over it, as
+    /// `transmission`.
     static void emission(SurfaceInput i, PlainSurface s, inout EmissionLobe lobe)
     {
     }
@@ -551,7 +554,38 @@ public struct Surfaces<L : ISurface, E : ISurface> : ISurfaces
             s.own = kept;
             L.adjust(i, s, depth_offset);
         }
+        EmissionLobe emission = { g.bsdf.emission, (g.flags & GBUFFER_UNLIT) != 0 };
+        L.emission(i, s, emission);
+        bool unlit = emission.unlit;
+        if (may2(MAY2_DECALS))
+        {
+            DecalLayer decals = surface_decals(shown_input(i, s, depth_offset), report);
+            // Paint on an unlit surface is lit, over a black one whose specular layer, OpenPBR's
+            // default, comes in with the paint. A strand of hair stays unlit: it reflects by its
+            // material's `hair` alone, which no decal writes.
+            if (unlit && decals.base_color_cover > 0.0 && !gsurface_hair(g))
+            {
+                emission.unlit = false;
+                s.base_color = float3(0.0);
+                s.metalness = 0.0;
+                s.specular_color = float3(1.0);
+                s.specular_weight = decals.base_color_cover;
+                s.specular_roughness = 0.3;
+                s.specular_ior = 1.5;
+                s.diffuse_roughness = 0.0;
+            }
+            apply_decals(decals, s);
+            emission.emission = decal_emission(decals, emission.emission);
+        }
         set_plain_surface(g, s);
+        g.bsdf.emission = emission.emission;
+        g.flags = (g.flags & ~GBUFFER_UNLIT) | (emission.unlit ? GBUFFER_UNLIT : 0);
+        // A microfacet lobe about as wide along the strand as what the strand reflects, for what
+        // reads one number: a facet turns light by twice its own tilt.
+        if (gsurface_hair(g))
+            g.bsdf.specular_roughness = sqrt(sqrt(0.5 * hit.hair.roughness_r.x));
+        if (!own && (g.bsdf.flags & BSDF_ANISOTROPY) != 0)
+            g.bsdf.tangent_angle = surface_tangent_angle(i.tangent, s.normal, g.bsdf.tangent_angle);
 
         TransmissionLobe transmission = { g.bsdf.transmission_weight, g.bsdf.transmission_color };
         L.transmission(i, s, transmission);
@@ -588,10 +622,15 @@ public struct Surfaces<L : ISurface, E : ISurface> : ISurfaces
         g.bsdf.thin_film_thickness = film.thickness;
         g.bsdf.thin_film_ior = film.ior;
 
-        EmissionLobe emission = { g.bsdf.emission, (g.flags & GBUFFER_UNLIT) != 0 };
-        L.emission(i, s, emission);
-        g.bsdf.emission = emission.emission;
-        g.flags = (g.flags & ~GBUFFER_UNLIT) | (emission.unlit ? GBUFFER_UNLIT : 0);
+        // Nothing over an unlit surface dims its emission.
+        if (unlit)
+        {
+            g.bsdf.transmission_weight = 0.0;
+            g.bsdf.subsurface_weight = 0.0;
+            g.bsdf.coat_weight = 0.0;
+            g.bsdf.fuzz_weight = 0.0;
+            g.bsdf.thin_film_weight = 0.0;
+        }
 
         AnisotropyLobe anisotropy = { g.bsdf.specular_anisotropy, g.bsdf.tangent_angle };
         L.anisotropy(i, s, anisotropy);
@@ -1162,6 +1201,32 @@ void surface_decals_each<V : IDecalVisit>(SurfaceInput i, inout V v)
     }
 }
 
+// Hit `i` as the decals over it take it, where its surface `s` shows: `depth_offset` m past the
+// triangle, its vertex normal turned with the plane where a linked type gives another than the
+// triangle's.
+SurfaceInput shown_input(SurfaceInput i, PlainSurface s, float depth_offset)
+{
+    // The standard surface shows on its triangle.
+    bool linked = surface_id(i) != 0;
+    if (linked)
+    {
+        i.offset += i.view_direction * depth_offset;
+        i.context.cone_width += i.context.cone_spread * depth_offset;
+    }
+    float3 from = i.geometric_normal;
+    float3 to = s.geometric_normal;
+    if (linked && any(from != to))
+    {
+        // On a dielectric's back face the triangle's faces away from the viewer, and a type's
+        // toward them. Decals lie on the side the triangle's faces, and their normals follow the
+        // type's.
+        float side = dot(from, to) < 0.0 ? -1.0 : 1.0;
+        i.normal = turned(side * i.normal, side * from, to);
+        i.geometric_normal = side * to;
+    }
+    return i;
+}
+
 /// The decals over hit `i` (`surface_decals_each`) blended in (order, id) order.
 public DecalLayer surface_decals(SurfaceInput i)
 {
@@ -1176,22 +1241,20 @@ DecalLayer surface_decals(SurfaceInput i, bool report)
     return b.layer;
 }
 
-/// Emission `emission` with `layer` written over it: what `apply_decals` leaves, and what light
-/// sampling takes of an emitter's point.
+/// Emission `emission` with `layer` written over it.
 public float3 decal_emission(DecalLayer layer, float3 emission)
 {
     return emission * (1.0 - layer.emission_cover) + layer.emission;
 }
 
-/// `layer` written over a surface's parameters and shading normal.
-void apply_decals(DecalLayer layer, inout BsdfParams p, inout float3 normal)
+// `layer` written over plain surface `s`.
+void apply_decals(DecalLayer layer, inout PlainSurface s)
 {
-    p.base_color = p.base_color * (1.0 - layer.base_color_cover) + layer.base_color;
-    p.specular_roughness = p.specular_roughness * (1.0 - layer.roughness_cover) + layer.roughness;
-    p.metalness = p.metalness * (1.0 - layer.metalness_cover) + layer.metalness;
-    p.emission = decal_emission(layer, p.emission);
+    s.base_color = s.base_color * (1.0 - layer.base_color_cover) + layer.base_color;
+    s.specular_roughness = s.specular_roughness * (1.0 - layer.roughness_cover) + layer.roughness;
+    s.metalness = s.metalness * (1.0 - layer.metalness_cover) + layer.metalness;
     if (layer.normal_cover > 0.0)
-        normal = safe_normalize(normal * (1.0 - layer.normal_cover) + layer.normal, normal);
+        s.normal = safe_normalize(s.normal * (1.0 - layer.normal_cover) + layer.normal, s.normal);
 }
 
 // The direction `rotation` turns from `tangent` about `normal`, measured from
@@ -1400,14 +1463,15 @@ float3 slot_color(MaterialGpu* m, uint slot, bool read, float3 texel, bool strea
     return streamed ? streamed_color(c, stream) : c;
 }
 
-// The standard surface: OpenPBR from the hit's `MaterialGpu` and its textures, with the decals
-// over the hit written over the material's parameters, but the flags of the lobes its weights
-// turn on (`surface_lobes`). `hit` is the hit's own material, which decides the wall and the hair
-// whatever material the hit shows (`ISurface.pick`), and `unpicked` what else it keeps.
+// The standard surface: OpenPBR from the hit's `MaterialGpu` and its textures, but the flags of the
+// lobes its weights turn on (`surface_lobes`) and the decals over the hit. Its `tangent_angle` is
+// still measured from the hit's tangent: `Surfaces.surface` measures it on the final normal. `hit` is
+// the hit's own material, which decides the wall and the hair whatever material the hit shows
+// (`ISurface.pick`), and `unpicked` what else it keeps.
 // With `report` it reports to the frame's texture feedback the level each streamed texture of the
-// material and of the decals over it wants where it is read, and those of the medium inside it at the
-// point a path enters it. Slots a factor of 0 leaves unread report nothing, and slots a texel of 0
-// leaves unread report all the same.
+// material wants where it is read, and those of the medium inside it at the point a path enters it.
+// Slots a factor of 0 leaves unread report nothing, and slots a texel of 0 leaves unread report all
+// the same.
 GSurface standard_surface(SurfaceInput i, MaterialGpu* hit, Unpicked unpicked, out float depth_offset, bool report)
 {
     depth_offset = 0.0;
@@ -1599,7 +1663,6 @@ GSurface standard_surface(SurfaceInput i, MaterialGpu* hit, Unpicked unpicked, o
 
     GSurface s = GSurface();
     s.normal = may2(MAY2_SURFACE_TEXTURES) && material_bound(m, TEXTURE_NORMAL) ? material_texel_normal(i, m, TEXTURE_NORMAL, normal) : i.normal;
-    apply_decals(surface_decals(i, report), p, s.normal);
     s.geometric_normal = i.geometric_normal;
     p.specular_anisotropy = 0.0;
     p.tangent_angle = 0.0;
@@ -1608,7 +1671,7 @@ GSurface standard_surface(SurfaceInput i, MaterialGpu* hit, Unpicked unpicked, o
     {
         p.specular_anisotropy = m.specular_anisotropy * specular_anisotropy;
         float direction = more && material_bound(m, TEXTURE_TANGENT) ? material_texel_direction(m, TEXTURE_TANGENT, tangent) : 0.0;
-        p.tangent_angle = surface_tangent_angle(i.tangent, s.normal, m.specular_rotation + direction);
+        p.tangent_angle = m.specular_rotation + direction;
         p.flags |= BSDF_ANISOTROPY;
     }
     p.coat_normal = i.normal;
@@ -1626,9 +1689,6 @@ GSurface standard_surface(SurfaceInput i, MaterialGpu* hit, Unpicked unpicked, o
     {
         s.flags |= GBUFFER_HAIR;
         s.strand = i.strand;
-        // A microfacet lobe about as wide along the strand as what the strand reflects, for what
-        // reads one number: a facet turns light by twice its own tilt.
-        p.specular_roughness = sqrt(sqrt(0.5 * hit.hair.roughness_r.x));
     }
     s.bsdf = p;
     return s;

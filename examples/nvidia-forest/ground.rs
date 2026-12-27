@@ -17,7 +17,7 @@ use orr::scene::{MeshPipelineId, MountId, OpaquePass, ProducerId, SceneId};
 use orr::{Frame, Renderer};
 use orr_color::srgb8_decode;
 use orr_cook::{AssetSpec, MeshSettings, Source, TextureSettings, Usage};
-use orr_examples::forest::{grass as kernels_of_grass, ground as kernels, linked};
+use orr_examples::linked_forest as linked;
 use orr_examples::mesh::MeshBuilder;
 use orr_examples::shaders::forest_land::{
     FOREST_LAYERS, LAYER_HIGH_VEGETATION, LAYER_LOW_VEGETATION, LAYER_MEDIUM_VEGETATION,
@@ -27,8 +27,8 @@ use orr_examples::shaders::types::ForestLand;
 use orr_examples::{gray_png, image_texels, measure_relief, rec2020};
 use orr_terrain::grass::{self, Grass, GrassDesc, GrassSettings, Palette, Sun, Wind};
 use orr_terrain::ground::{
-    self, Beds, FrameInput, GroundDesc, GroundSettings, HeightGrid, HeightMap, Kernels, Layer,
-    Pipelines, Relief,
+    self, Beds, FrameInput, GroundDesc, GroundSettings, HeightGrid, HeightMap, Layer, Pipelines,
+    Relief,
 };
 use rayon::prelude::*;
 
@@ -478,11 +478,7 @@ impl Shown {
                 }
             })
             .collect();
-        let compiled = Kernels {
-            patches: &kernels::patches::MODULE,
-            measure: &kernels::measure::MODULE,
-        };
-        let pipelines = Pipelines::new(renderer, compiled).expect("ground pipelines");
+        let pipelines = Pipelines::new(renderer).expect("ground pipelines");
         let desc = GroundDesc {
             scene,
             producer: GROUND,
@@ -503,12 +499,7 @@ impl Shown {
         };
         let heights = HeightMap::new(gpu, ground.grid).expect("height map");
         let grass = grown.then(|| {
-            let kernels = grass::Kernels {
-                items: &kernels_of_grass::blade_items::MODULE,
-                draw: &kernels_of_grass::blade_draw::MODULE,
-                casters: &kernels_of_grass::blade_casters::MODULE,
-            };
-            let pipelines = grass::Pipelines::new(renderer, &kernels).expect("grass pipelines");
+            let pipelines = grass::Pipelines::new(renderer).expect("grass pipelines");
             let desc = GrassDesc {
                 scene,
                 producer: GRASS,
@@ -596,7 +587,7 @@ impl Shown {
         let scene = &mut f.scene(scene).expect("scene writer");
         let site = (self.grass.as_ref().map(|g| g.origin(eye))).map(|origin| {
             let ground = self.ground.address(frame).0;
-            self.land(2 * frame + 1, origin, ground).address()
+            self.land(2 * frame + 1, origin, ground)
         });
         let field = self.grass.as_mut().zip(site).map(|(grass, site)| {
             let input = grass::FrameInput {
@@ -620,7 +611,7 @@ impl Shown {
         let input = FrameInput {
             frame,
             eye,
-            land: self.land(2 * frame, origin, 0).address(),
+            land: self.land(2 * frame, origin, 0),
             grass: field,
         };
         self.ground
