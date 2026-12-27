@@ -13,7 +13,7 @@ use crate::scene::{FRAME_SLOTS, Ring, Roots, device_local};
 use crate::shaders::neural_cache::train;
 use crate::shaders::neural_tables::{
     NEURAL_AT_1, NEURAL_AT_2, NEURAL_BOUNCE_COLUMNS, NEURAL_BOUNCE_ROWS, NEURAL_INPUTS,
-    NEURAL_WEIGHTS, NEURAL_WIDTH, TABLE_ALL_CELLS, TABLE_COLUMNS, TABLE_ROWS,
+    NEURAL_WEIGHTS, NEURAL_WIDTH, SHADOW_CELLS, TABLE_CELLS, TABLE_COLUMNS, TABLE_ROWS,
 };
 use crate::shaders::types::{NeuralCacheGpu, NeuralSample, NeuralState};
 use crate::{Error, KernelSet, pipeline};
@@ -66,14 +66,10 @@ struct Settings {
     report: bool,
     /// Bounces the table's finest voxels remember.
     most: f32,
-    /// How far above the table's light one bounce may be before a wider voxel takes the rest, and how
-    /// many doublings wider.
-    brightest: f32,
-    wide: u32,
-    /// Edges of the finest voxel within which a bounce is traced (NEURAL_TABLE_FAR).
-    near: f32,
-    /// Bounces' worth of the next larger voxel's mean in a voxel's blend (NEURAL_TABLE_BLEND).
-    need: f32,
+    /// The share of the shadow rays the table knows that is traced, and its cells' size
+    /// (NEURAL_SHADOWS).
+    shadow_keep: f32,
+    shadow_size: i32,
     /// Draws a diffuse ray is taken from by the network (NEURAL_GUIDE).
     guide: u32,
     /// Train on frames of this index and below alone.
@@ -91,7 +87,7 @@ pub(crate) struct NeuralCache {
     list: Allocation<u32>,
     bounces: Allocation<u32>,
     table: Allocation<[f32; 4]>,
-    keys: Allocation<u32>,
+    shadows: Allocation<u32>,
     starts: Allocation<[u32; 4]>,
     readback: Allocation<f32>,
     roots: Ring<NeuralCacheGpu>,
@@ -169,10 +165,8 @@ impl NeuralCache {
             seed: var("ORR_NRC_SEED", 0),
             guide: var("ORR_NRC_GUIDE", 4),
             most: var("ORR_NRC_MOST", 16384.0),
-            brightest: var("ORR_NRC_BRIGHTEST", 30.0),
-            wide: var("ORR_NRC_WIDE", 3),
-            near: var("ORR_NRC_NEAR", 4.0),
-            need: var("ORR_NRC_NEED", 64.0),
+            shadow_keep: var("ORR_NRC_SHADOW_KEEP", 0.25),
+            shadow_size: var("ORR_NRC_SHADOW_SIZE", 2),
             report: var("ORR_NRC_REPORT", 0) != 0,
             until: var("ORR_NRC_UNTIL", u64::MAX),
         };
@@ -192,8 +186,8 @@ impl NeuralCache {
             trained_features: device_local(device, 5 * entries, "neural cache trained features")?,
             stamps: device_local(device, 2 * entries, "neural cache stamps")?,
             list: device_local(device, read, "neural cache read entries")?,
-            table: device_local(device, u64::from(TABLE_ALL_CELLS), "bounce table")?,
-            keys: device_local(device, u64::from(TABLE_ALL_CELLS), "bounce table keys")?,
+            table: device_local(device, u64::from(TABLE_CELLS), "bounce table")?,
+            shadows: device_local(device, u64::from(SHADOW_CELLS), "shadow table")?,
             starts: device_local(
                 device,
                 2 * u64::from(TABLE_COLUMNS * TABLE_ROWS),
@@ -250,17 +244,10 @@ impl NeuralCache {
                 keys: self.keys.gpu(),
                 starts: self.starts.gpu().cast(),
                 most: s.most,
-                brightest: s.brightest,
-                wide: s.wide,
-                near: s.near,
-                now: (frame / 16) as u32 & 0xff,
-                need: s.need,
-                fix_sums: self.fix_sums.gpu().cast(),
-                fixes: self.fixes.gpu().cast(),
-                fix_need: s.fix_need,
-                fix_most: s.fix_most,
-                gloss: s.gloss,
-                gloss_share: s.gloss_share,
+                shadow_keep: s.shadow_keep,
+                shadows: self.shadows.gpu().cast(),
+                shadow_size: s.shadow_size,
+                _pad0: 0,
             },
         );
         let state = self.learner.state();

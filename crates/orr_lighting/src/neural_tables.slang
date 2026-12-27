@@ -49,9 +49,14 @@ public static const uint NEURAL_TABLE_BLEND = 1 << 7;
 // A bounce adds at most `NeuralCacheGpu.brightest` times what the table holds there to its voxels, and
 // the rest to a wider one. Every lookup in that adds its share of the rest, by what it has itself.
 public static const uint NEURAL_TABLE_SPREAD = 1 << 8;
-// It holds only the light from past `NeuralCacheGpu.near` edges of a voxel. Every bounce's ray is
-// traced, and the path ends in the table where it meets nothing nearer.
-public static const uint NEURAL_TABLE_FAR = 1 << 9;
+public static const float TABLE_BRIGHTEST = 10.0;
+// A table of how often places see each light: a view's path takes most of its shadow rays for what
+// they would find where nearly all before them found the same (`shadow_known`).
+public static const uint NEURAL_SHADOWS = 1 << 10;
+[Host] public static const uint SHADOW_CELLS = 1 << 22;
+// The rays a place holds for a light before their word is taken, and before it halves them.
+public static const uint SHADOW_NEED = 32;
+public static const uint SHADOW_MOST = 512;
 // Voxel sizes a table's point adds to, one twice the last.
 public static const uint TABLE_LEVELS = 4;
 [Host] public static const uint TABLE_CELLS = 1 << 23;
@@ -137,17 +142,8 @@ public struct NeuralCacheGpu
     // Bounces a voxel of the finest size holds before each new one takes an old one's place. The next
     // larger size holds four times as many, for its four times as many pixels.
     float most;
-    float brightest;
-    // How many times the size doubles from the finest voxel to that of the light above `brightest`.
-    uint wide;
-    float near;
-    uint now;                    // sixteens of frames, in 8 bits
-    float need;                  // bounces' worth of the next larger voxel's mean that a voxel's blend holds
-    // Per cell the sums of the network's answers to samples there, and in w how many, then of the samples.
-    float4* fix_sums;
-    half4* fixes;                // what an answer there is multiplied by, with 1 in w once known
-    float fix_need;              // samples a cell's correction is held back by; 0 for no corrections
-    float fix_most;              // samples it remembers
-    float gloss;                 // the least roughness of the reflections NEURAL_GLOSS takes
-    float gloss_share;           // of their rays that are traced
+    float shadow_keep;           // the share of the known shadow rays that is traced all the same
+    uint* shadows;               // SHADOW_CELLS: the rays traced in the high half, those that met nothing in the low
+    int shadow_size;             // how many times a shadow cell's size doubles from the finest voxel
+    uint _pad0;
 }

@@ -513,71 +513,44 @@ void table_put(NeuralCacheGpu* c, uint at, float3 light, uint level)
     atomic_add_f32(cell + 3, more.w);
 }
 
-float3 table_answer(NeuralCacheGpu* c, uint4 cells, uint wide)
+public bool neural_shadows(WorldCacheGpu* cache)
 {
-    float3 light = table_light(c, cells);
-    if (wide != TABLE_NONE)
-    {
-        float4 held = c.table[wide];
-        float4 rest = c.table[wide + 1];
-        if (held.w > 0.0 && rest.w > 0.0)
-        {
-            float share = luminance_rec2020(light) * held.w / max(luminance_rec2020(held.xyz), 1e-9);
-            light += clamp(share, 0.0, TABLE_SHARE) * max(rest.xyz / rest.w, 0.0);
-        }
-    }
-    return light;
+    return cache != nullptr && cache.neural != nullptr && (cache.neural.mode & NEURAL_SHADOWS) != 0;
 }
 
-// Whether the table answers for bounces only once their rays are traced.
-public bool neural_answers_late(WorldCacheGpu* cache)
+// The word that counts the shadow rays from about `p` toward `light`.
+public uint shadow_cell(WorldCacheGpu* cache, SceneRoot* s, float3 p, uint light)
 {
-    return (cache.neural.mode & (NEURAL_TABLE | NEURAL_TABLE_FAR)) == (NEURAL_TABLE | NEURAL_TABLE_FAR);
-}
-
-// Whether the table answers for the path of `pixel`, whose ray from the vertex it left for training
-// went `t`: `light` is what the path gathers for it, and `on` whether it goes on for training alone.
-public bool neural_far(WorldCacheGpu* cache, uint2 pixel, float t, out float3 light, out bool on)
-{
-    light = float3(0.0);
-    on = true;
     NeuralCacheGpu* c = cache.neural;
-    if (!neural_answers_late(cache) || !table_takes(c, pixel))
-        return false;
-    uint4* at = table_start(c, pixel);
-    uint4 past = load_coherent(at + 1);
-    if (past.z == 0)
-        return false;
-    float2 rest = unpack_half2x16(past.y);
-    // What a ray meets near by is none of the table's.
-    if (t < rest.y)
+    float level = log2(max(nearest_focus(s, p, cache.focus) / c.lod_scale, 1.0));
+    int k = c.base_log2 + int(floor(level)) + c.shadow_size;
+    uint3 v = voxel_coordinates(s.origin_cell, p, k);
+    return pcg(v.x ^ pcg(v.y ^ pcg(v.z ^ pcg(uint(k + 64) ^ pcg(light))))) % SHADOW_CELLS;
+}
+
+// What a shadow ray of the word `at` finds, where nearly all did: 0 or 1, else -1.
+public int shadow_known(WorldCacheGpu* cache, uint at)
+{
+    uint word = cache.neural.shadows[at];
+    uint rays = word >> 16;
+    uint lit = word & 0xffff;
+    if (rays < SHADOW_NEED)
+        return -1;
+    return lit * 100 <= rays ? 0 : lit * 100 >= rays * 99 ? 1 : -1;
+}
+
+// Counts a ray that found `lit`.
+public void shadow_teach(WorldCacheGpu* cache, uint at, bool lit)
+{
+    uint* word = cache.neural.shadows + at;
+    uint old;
+    InterlockedAdd(*word, (1u << 16) | uint(lit), old);
+    uint now = old + ((1u << 16) | uint(lit));
+    if ((now >> 16) >= SHADOW_MOST)
     {
-        store_coherent(at + 1, uint4(0));
-        return false;
+        uint half = ((now >> 17) << 16) | ((now & 0xffff) >> 1);
+        InterlockedCompareExchange(*word, now, half, old);
     }
-    if ((past.w & NEURAL_ASKED) == 0)
-        return false;
-    light = float3(unpack_half2x16(past.x), rest.x) * table_answer(c, load_coherent(at), start_wide(past));
-    on = (past.w & NEURAL_HIDDEN) != 0;
-    if (!on)
-        store_coherent(at + 1, uint4(0));
-    return true;
-}
-
-// The table's cells for a bounce.
-public struct NeuralPlace
-{
-    uint4 cells;
-    uint wide;
-}
-
-// The table's cells at `p`, whose voxel corners `u` draws.
-public NeuralPlace neural_place(WorldCacheGpu* cache, SceneRoot* s, float3 p, float3 normal, bool inside, float4 u)
-{
-    NeuralPlace place = { uint4(TABLE_NONE), TABLE_NONE };
-    if ((cache.neural.mode & NEURAL_TABLE) != 0)
-        place.cells = table_cells(cache.neural, cache, s, p, normal, inside, u, false, place.wide);
-    return place;
 }
 
 // The light a diffuse lobe's ray brings the surface at `p` on average, nits.
