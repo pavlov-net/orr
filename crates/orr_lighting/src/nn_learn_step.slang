@@ -11,6 +11,9 @@ struct Root
     half* weights;
     float* masters;
     float* moments;
+    // The weights' running means, and the copy of them in the order of `weights`.
+    float* means;
+    half* mean_weights;
     // `settle`'s layer: from `NetGpu::plain` to Metal's padded matrix and bias.
     half4* plain;
     half* matrix;
@@ -20,7 +23,7 @@ struct Root
     float rate;
     uint width;                  // inputs
     uint height;                 // outputs
-    uint _pad0;
+    float keep;                  // the share of the means that a step keeps
 }
 ORR_ROOT_INLINE(Root);
 
@@ -34,7 +37,7 @@ void learn_step(uint3 id: SV_DispatchThreadID)
         return;
     NetLearnGpu n = *root.learner;
     float g;
-    if (n.weights == 0)
+    if (n.fixed != 0)
     {
         int* s = (int*)n.slopes;
         g = float(s[i]) / FIXED;
@@ -46,18 +49,24 @@ void learn_step(uint3 id: SV_DispatchThreadID)
         g = float(s[i]) / HALVES;
         s[i] = half(0.0);
     }
+    float p = root.masters[i];
     // A sum past FP16's range teaches nothing.
-    if (!(abs(g) < 1e4))
-        return;
-    float m = lerp(g, root.moments[2 * i], 0.9);
-    float v = lerp(g * g, root.moments[2 * i + 1], 0.999);
-    root.moments[2 * i] = m;
-    root.moments[2 * i + 1] = v;
-    float t = float(root.step);
-    float scale = sqrt(1.0 - pow(0.999, t)) / (1.0 - pow(0.9, t));
-    float p = root.masters[i] - root.rate * scale * m / (sqrt(v) + 1e-8);
-    root.masters[i] = p;
-    root.weights[i] = half(p);
+    if (abs(g) < 1e4)
+    {
+        float m = lerp(g, root.moments[2 * i], 0.9);
+        float v = lerp(g * g, root.moments[2 * i + 1], 0.999);
+        root.moments[2 * i] = m;
+        root.moments[2 * i + 1] = v;
+        float t = float(root.step);
+        float scale = sqrt(1.0 - pow(0.999, t)) / (1.0 - pow(0.9, t));
+        p -= root.rate * scale * m / (sqrt(v) + 1e-8);
+        root.masters[i] = p;
+        root.weights[i] = half(p);
+    }
+    // Early steps move far, so the mean forgets the first ones faster.
+    float mean = lerp(p, root.means[i], min(root.keep, float(root.step) / (float(root.step) + 9.0)));
+    root.means[i] = mean;
+    root.mean_weights[i] = half(mean);
 }
 
 // Copies one layer from plain math's weights to those of Metal's matrix multiply.

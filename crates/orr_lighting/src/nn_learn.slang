@@ -19,11 +19,11 @@ public static const float HALVES = 256.0;
 /// A network that learns.
 public struct NetLearnGpu
 {
-    uint64_t weights;    ///< FP16 layers in the training layout, or null for plain math on `net`
+    uint64_t weights;    ///< FP16 layers, in the training layout or as `NetGpu::plain`
     uint64_t slopes;     ///< sums in the same order, FP16 or fixed point
-    NetGpu* net;         ///< what `net_eval` takes: the weights as of the last step
+    NetGpu* net;         ///< what `net_eval` takes: the running mean of the weights
     float share;         ///< one over the samples of a step
-    uint _pad0;
+    uint fixed;          ///< whether the sums are fixed point, from plain math
     uint4 matrices[2];   ///< byte offsets of the layers' weights and their sums
     uint4 biases[2];     ///< byte offsets of the layers' biases and their sums
 }
@@ -91,7 +91,7 @@ void add_layer<let M : int, let K : int>(NetLearnGpu n, int l, Vector<M> d, Vect
 }
 
 [ForceInline]
-float vector_learn<let I : int, let H : int, let L : int, let O : int, F : INetLoss<O>>(NetLearnGpu n, half x[I], F loss)
+float vector_learn<let I : int, let H : int, let L : int, let O : int, F : INetLoss<O>>(NetLearnGpu n, half x[I], F loss, constexpr bool inputs, out float dx[I])
 {
     Vector<I> u;
     [ForceUnroll]
@@ -124,6 +124,19 @@ float vector_learn<let I : int, let H : int, let L : int, let O : int, F : INetL
         d = positive<H>(training_matmul_back<H, H>(d, n.weights + n.matrices[l >> 2][l & 3]), a[l - 1]);
     }
     add_layer<H, I>(n, 0, d, u);
+    if (inputs)
+    {
+        Vector<I> g = training_matmul_back<H, I>(d, n.weights + n.matrices[0].x);
+        [ForceUnroll]
+        for (int k = 0; k < I; k++)
+            dx[k] = float(g[k]) / (HALVES * n.share);
+    }
+    else
+    {
+        [ForceUnroll]
+        for (int k = 0; k < I; k++)
+            dx[k] = 0.0;
+    }
     return sum;
 }
 
@@ -147,8 +160,8 @@ void plain_forward<let M : int, let K : int>(half4* m, float v[K], out float r[M
 }
 
 // Adds the layer's slopes to `sums` and gives the loss's derivative by its inputs `v`, before their
-// max(x, 0).
-void plain_backward<let M : int, let K : int>(half4* m, uint* sums, float d[M], float v[K], out float r[K])
+// max(x, 0) if `clamped`.
+void plain_backward<let M : int, let K : int>(half4* m, uint* sums, float d[M], float v[K], out float r[K], bool clamped)
 {
     for (int k = 0; k < K; k++)
         r[k] = 0.0;
@@ -158,7 +171,7 @@ void plain_backward<let M : int, let K : int>(half4* m, uint* sums, float d[M], 
         uint* sum = sums + 4 * (i / 4 * (K + 1)) + i % 4;
         for (int k = 0; k < K; k++)
         {
-            r[k] += v[k] > 0.0 ? d[i] * float(row[k][i % 4]) : 0.0;
+            r[k] += v[k] > 0.0 || !clamped ? d[i] * float(row[k][i % 4]) : 0.0;
             int g = int(round(clamp(d[i] * v[k] * FIXED, -1e8, 1e8)));
             if (g != 0)
                 InterlockedAdd(sum[4 * k], uint(g));
@@ -167,12 +180,12 @@ void plain_backward<let M : int, let K : int>(half4* m, uint* sums, float d[M], 
     }
 }
 
-float plain_learn<let I : int, let H : int, let L : int, let O : int, F : INetLoss<O>>(NetLearnGpu n, half x[I], F loss)
+float plain_learn<let I : int, let H : int, let L : int, let O : int, F : INetLoss<O>>(NetLearnGpu n, half x[I], F loss, out float dx[I])
 {
     float u[I];
     for (int k = 0; k < I; k++)
         u[k] = float(x[k]);
-    half4* m = n.net.plain;
+    half4* m = (half4*)n.weights;
     uint* s = (uint*)n.slopes;
     let first = plain_size(I, H);
     let size = plain_size(H, H);
@@ -189,16 +202,33 @@ float plain_learn<let I : int, let H : int, let L : int, let O : int, F : INetLo
         dy[k] *= n.share;
     float d[H];
     float e[H];
-    plain_backward<O, H>(m + at, s + 4 * at, dy, a[L - 1], d);
+    plain_backward<O, H>(m + at, s + 4 * at, dy, a[L - 1], d, true);
     for (int l = L - 1; l > 0; l--)
     {
         let here = first + (l - 1) * size;
-        plain_backward<H, H>(m + here, s + 4 * here, d, a[l - 1], e);
+        plain_backward<H, H>(m + here, s + 4 * here, d, a[l - 1], e, true);
         d = e;
     }
-    float unused[I];
-    plain_backward<H, I>(m, s, d, u, unused);
+    plain_backward<H, I>(m, s, d, u, dx, false);
+    for (int k = 0; k < I; k++)
+        dx[k] /= n.share;
     return sum;
+}
+
+[ForceInline]
+float learn<let I : int, let H : int, let L : int, let O : int, F : INetLoss<O>>(NetLearnGpu* net, half x[I], F loss, constexpr bool inputs, out float dx[I])
+{
+    NetLearnGpu n = *net;
+    __target_switch
+    {
+    case metal:
+        return plain_learn<I, H, L, O, F>(n, x, loss, dx);
+    default:
+        if (COOPERATIVE_VECTORS)
+            return vector_learn<I, H, L, O, F>(n, x, loss, inputs, dx);
+        else
+            return plain_learn<I, H, L, O, F>(n, x, loss, dx);
+    }
 }
 
 /// Teaches network `net` one sample: its inputs `x` and what `loss` makes of its outputs. Returns
@@ -206,15 +236,13 @@ float plain_learn<let I : int, let H : int, let L : int, let O : int, F : INetLo
 [ForceInline]
 public float net_learn<let I : int, let H : int, let L : int, let O : int, F : INetLoss<O>>(NetLearnGpu* net, half x[I], F loss)
 {
-    NetLearnGpu n = *net;
-    __target_switch
-    {
-    case metal:
-        return plain_learn<I, H, L, O, F>(n, x, loss);
-    default:
-        if (COOPERATIVE_VECTORS)
-            return vector_learn<I, H, L, O, F>(n, x, loss);
-        else
-            return plain_learn<I, H, L, O, F>(n, x, loss);
-    }
+    float dx[I];
+    return learn<I, H, L, O, F>(net, x, loss, false, dx);
+}
+
+/// `net_learn` that also gives the loss's derivative by each input, to train what they came from.
+[ForceInline]
+public float net_learn_inputs<let I : int, let H : int, let L : int, let O : int, F : INetLoss<O>>(NetLearnGpu* net, half x[I], F loss, out float dx[I])
+{
+    return learn<I, H, L, O, F>(net, x, loss, true, dx);
 }
