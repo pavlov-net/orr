@@ -68,6 +68,12 @@ struct Settings {
     /// (NEURAL_SHADOWS).
     shadow_keep: f32,
     shadow_size: i32,
+    /// How far above the table's light one bounce may be before a wider voxel takes the rest, and how
+    /// many doublings wider.
+    brightest: f32,
+    wide: u32,
+    /// Edges of the finest voxel within which a bounce is traced (NEURAL_TABLE_FAR).
+    near: f32,
     /// Draws a diffuse ray is taken from by the network (NEURAL_GUIDE).
     guide: u32,
     /// Train on frames of this index and below alone.
@@ -162,6 +168,9 @@ impl NeuralCache {
             most: var("ORR_NRC_MOST", 16384.0),
             shadow_keep: var("ORR_NRC_SHADOW_KEEP", 0.25),
             shadow_size: var("ORR_NRC_SHADOW_SIZE", 2),
+            brightest: var("ORR_NRC_BRIGHTEST", 30.0),
+            wide: var("ORR_NRC_WIDE", 3),
+            near: var("ORR_NRC_NEAR", 4.0),
             report: var("ORR_NRC_REPORT", 0) != 0,
             until: var("ORR_NRC_UNTIL", u64::MAX),
         };
@@ -259,7 +268,9 @@ impl NeuralCache {
                 shadow_keep: s.shadow_keep,
                 shadows: self.shadows.gpu().cast(),
                 shadow_size: s.shadow_size,
-                _pad0: 0,
+                brightest: s.brightest,
+                wide: s.wide,
+                near: s.near,
             },
         );
         for step in 0..s.steps {

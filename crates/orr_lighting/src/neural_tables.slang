@@ -35,10 +35,9 @@ public static const uint NEURAL_GUIDE = 1 << 5;
 public static const uint NEURAL_TABLE = 1 << 6;
 // Its lookups blend all the voxel sizes by how many bounces each holds.
 public static const uint NEURAL_TABLE_BLEND = 1 << 7;
-// A bounce adds at most TABLE_BRIGHTEST times what the table holds there to its voxels, and the rest
-// to a wider one, whose mean every lookup in it adds.
+// A bounce adds at most `NeuralCacheGpu.brightest` times what the table holds there to its voxels, and
+// the rest to a wider one. Every lookup in that adds its share of the rest, by what it has itself.
 public static const uint NEURAL_TABLE_SPREAD = 1 << 8;
-public static const float TABLE_BRIGHTEST = 10.0;
 // A table of how often places see each light: a view's path takes most of its shadow rays for what
 // they would find where nearly all before them found the same (`shadow_known`).
 public static const uint NEURAL_SHADOWS = 1 << 10;
@@ -46,10 +45,11 @@ public static const uint NEURAL_SHADOWS = 1 << 10;
 // The rays a place holds for a light before their word is taken, and before it halves them.
 public static const uint SHADOW_NEED = 32;
 public static const uint SHADOW_MOST = 512;
+// It holds only the light from past `NeuralCacheGpu.near` edges of a voxel. Every bounce's ray is
+// traced, and the path ends in the table where it meets nothing nearer.
+public static const uint NEURAL_TABLE_FAR = 1 << 9;
 // Voxel sizes a table's point adds to, one twice the last.
 public static const uint TABLE_LEVELS = 4;
-// How many times the size doubles from the finest voxel to that of the light above TABLE_BRIGHTEST.
-public static const uint TABLE_WIDE = 5;
 [Host] public static const uint TABLE_CELLS = 1 << 23;
 // Bounces a voxel holds before a lookup takes it.
 public static const float TABLE_NEED = 64.0;
@@ -67,6 +67,8 @@ public static const float NEURAL_INCOMING = -1.0;
 public static const uint NEURAL_BOUNCE_GUIDES = NEURAL_BOUNCE_COLUMNS * NEURAL_BOUNCE_ROWS;
 // In a pixel's word: the path's light is for training alone.
 public static const uint NEURAL_HIDDEN = 1u << 31;
+// There: the table answers for the path once its ray is traced.
+public static const uint NEURAL_ASKED = 1u << 30;
 
 // What a path leaves of a vertex for training.
 public struct NeuralSample
@@ -117,12 +119,15 @@ public struct NeuralCacheGpu
     // Per pixel of a view the sample of its bounce plus 1, and then that of its direction.
     uint* bounces;
     float4* table;               // TABLE_CELLS sums of light, and in w how many
-    uint4* starts;               // two per pixel: the cells of its bounce; its throughput as halves, and one past the wide cell
+    uint4* starts;               // two per pixel: the cells of its bounce; its throughput and how far is near as halves, one past the wide voxel, and marks
     // Bounces a voxel of the finest size holds before each new one takes an old one's place. The next
     // larger size holds four times as many, for its four times as many pixels.
     float most;
     float shadow_keep;           // the share of the known shadow rays that is traced all the same
     uint* shadows;               // SHADOW_CELLS: the rays traced in the high half, those that met nothing in the low
     int shadow_size;             // how many times a shadow cell's size doubles from the finest voxel
-    uint _pad0;
+    float brightest;
+    // How many times the size doubles from the finest voxel to that of the light above `brightest`.
+    uint wide;
+    float near;
 }
