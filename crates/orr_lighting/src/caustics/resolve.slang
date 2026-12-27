@@ -316,6 +316,7 @@ void finish()
     s.interval = p.rest_interval;
     s.layers = p.layers;
     s.movers = p.movers;
+    s.still = p.still;
     *root.stats = s;
     float flux = frame_flux(root.caustics);
     bool rests = (p.layers & CAUSTIC_RESTS) != 0;

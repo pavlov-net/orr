@@ -170,6 +170,8 @@ pub struct CausticStats {
     pub layers: u32,
     /// Entries whose casters move.
     pub movers: u32,
+    /// Shots since the nearest focus moved.
+    pub still: u32,
 }
 
 pub(crate) fn check_settings(s: &CausticSettings) -> Result<(), Error> {
@@ -777,6 +779,7 @@ impl Caustics {
             interval: s.interval,
             layers: s.layers,
             movers: s.movers,
+            still: s.still,
         }
     }
 

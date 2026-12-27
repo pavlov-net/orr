@@ -588,7 +588,7 @@ impl Recorder {
             .expect("the caustics");
         writeln!(
             file,
-            "{at},{lit},{},{},{},{},{},{},{},{},{},{},{}",
+            "{at},{lit},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             stats.frame,
             c.started,
             c.deposits,
@@ -599,7 +599,10 @@ impl Recorder {
             c.restless,
             c.interval,
             c.layers,
-            c.movers
+            c.movers,
+            c.still,
+            c.occupied,
+            c.finest
         )
         .expect("the caustics");
     }

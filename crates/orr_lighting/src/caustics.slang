@@ -156,6 +156,7 @@ public struct CausticStatsGpu
     uint interval;
     uint layers;
     uint movers;
+    uint still;
 }
 
 // Weight of the history of the photons' yields against a frame's.
