@@ -129,6 +129,7 @@ struct Settings {
     first_sure: f32,
     first_keep: f32,
     first_doubt: f32,
+    first_least: f32,
     /// Train on frames of this index and below alone.
     until: u64,
 }
@@ -424,6 +425,7 @@ impl NeuralCache {
             first_sure: var("ORR_NRC_FIRST_SURE", 0.0),
             first_keep: var("ORR_NRC_FIRST_KEEP", 0.75),
             first_doubt: var("ORR_NRC_FIRST_DOUBT", 0.0),
+            first_least: var("ORR_NRC_FIRST_LEAST", 0.25),
         };
         assert!((1..=MAX_STEPS as u32).contains(&settings.steps));
         let entries = 1u64 << settings.entries_log2;
@@ -576,7 +578,7 @@ impl NeuralCache {
                 first_sure: s.first_sure,
                 first_keep: s.first_keep,
                 first_doubt: s.first_doubt,
-                _pad0: 0,
+                first_least: s.first_least,
             },
         );
         let state = self.learner.state();
