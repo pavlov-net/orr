@@ -333,3 +333,19 @@ impl LightKinds {
         crate::SceneFeatures(held.fold(0, |out, (&b, _)| out | b))
     }
 }
+
+/// Experiment: how many times a light's brightness has moved by a tenth or more.
+pub static BRIGHTNESS_CHANGES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Counts in [`BRIGHTNESS_CHANGES`] a light whose color is more than a tenth off the last it counted.
+pub(crate) fn note_brightness(id: u32, color: [f32; 3]) {
+    static LAST: std::sync::Mutex<std::collections::BTreeMap<u32, f32>> =
+        std::sync::Mutex::new(std::collections::BTreeMap::new());
+    let now = color[0] + color[1] + color[2];
+    let mut last = LAST.lock().unwrap();
+    let was = last.entry(id).or_insert(now);
+    if (now - *was).abs() > 0.1 * now.max(*was) {
+        *was = now;
+        BRIGHTNESS_CHANGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}

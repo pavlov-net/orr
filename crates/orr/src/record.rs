@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use orr_gpu::Device;
 use orr_lighting::{
-    CAUSTIC_TRIAL, CHANGED_TRIAL, REPEAT_TRIAL, ReferenceSettings, UPDATE_BLOCK_TRIAL, ViewLighting, neural_cache,
+    CAUSTIC_TRIAL, CHANGED_TRIAL, HINT_TRIAL, REPEAT_TRIAL, ReferenceSettings, SNAP_TRIAL, UPDATE_BLOCK_TRIAL, ViewLighting, neural_cache,
 };
 use orr_math::{Quat, Vec3};
 use orr_output::{Reconstruction, Screenshot, ScreenshotRequest, ViewOutput};
@@ -233,6 +233,8 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
     let mut caustics = [100; 3];
     let mut update_block = 0;
     let mut changed = 8;
+    let mut snap = [0, 125];
+    let mut hint = [0, 4];
     let mut repeat = 0;
     let mut regain = [0, 16, 4, 200, 1, 0, 0, 0];
     let mut pre_exposure = 1;
@@ -298,6 +300,10 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "update_block" => update_block = int(),
             // Samples of history a world cache cell keeps while its light changes.
             "changed" => changed = int(),
+            "hint" => hint[0] = int(),
+            "hint_samples" => hint[1] = int(),
+            "snap" => snap[0] = int(),
+            "snap_noise" => snap[1] = int(),
             // Launches of the view's paths a frame, averaged before any denoiser: what light with
             // little noise would give.
             "repeat" => repeat = int(),
@@ -324,6 +330,9 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
     }
     UPDATE_BLOCK_TRIAL.store(update_block, Ordering::Relaxed);
     CHANGED_TRIAL.store(changed, Ordering::Relaxed);
+    for (trial, value) in SNAP_TRIAL.iter().zip(snap).chain(HINT_TRIAL.iter().zip(hint)) {
+        trial.store(value, Ordering::Relaxed);
+    }
     REPEAT_TRIAL.store(repeat, Ordering::Relaxed);
     for (trial, value) in orr_output::REGAIN_TRIAL.iter().zip(regain) {
         trial.store(value, Ordering::Relaxed);
