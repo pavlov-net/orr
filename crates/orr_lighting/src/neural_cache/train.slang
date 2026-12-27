@@ -436,5 +436,6 @@ void first_tiles(uint3 id: SV_DispatchThreadID)
         return;
     FirstTile* t = root.cache.first_tiles + id.x;
     t.late = t.late * root.cache.first_keep + t.now;
+    t.slow = t.slow * FIRST_KEEP_SLOW + t.now;
     t.now = float4(0.0);
 }
