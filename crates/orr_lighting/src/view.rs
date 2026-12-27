@@ -28,11 +28,12 @@ use crate::media::{
 use crate::scene::{FRAME_SLOTS, Ring, device_local};
 use crate::shaders::dielectric::tiles;
 use crate::shaders::guides::{frost, overlay_front};
-use crate::shaders::light_sampling::{local, places};
+use crate::shaders::light_places::BOUNCE_TILE;
+use crate::shaders::light_sampling::{bounce, local, places};
 use crate::shaders::types::{
-    CausticsGpu, FirstLight, FrostRoot, GuideRoot, LayerGuide, LayerTilesRoot, LightPlacesGpu,
-    LocalLights, OverlayFrontRoot, ParticleLighting, PathRoot, PlaceCell, Reservoir, RestirRoot,
-    SurfaceRecord, WorldCacheGpu,
+    BounceTile, CausticsGpu, FirstLight, FrostRoot, GuideRoot, LayerGuide, LayerTilesRoot,
+    LightPlacesGpu, LocalLights, OverlayFrontRoot, ParticleLighting, PathRoot, PlaceCell,
+    Reservoir, RestirRoot, SurfaceRecord, WorldCacheGpu,
 };
 use crate::shaders::{
     path::block_light,
@@ -171,7 +172,9 @@ pub struct ViewLighting {
     /// surface of the tile; 0 for one draw as it comes.
     pub local_resample: u32,
     /// Experiment: percent of the paths that go on past their first vertex by a diffuse lobe, each
-    /// weighed up for those that end; 0 for all.
+    /// weighed up for those that end; 0 for all, and above 100 a share for each screen tile by the
+    /// noise of its bounced and direct light, times a tenth of what is above 100, which needs
+    /// [`Self::light_places`].
     pub bounce_percent: u32,
 }
 
@@ -888,6 +891,11 @@ struct PlaceMemory {
     checks: Allocation<u32>,
     cells: Allocation<PlaceCell>,
     cells_count: u32,
+    /// This frame's tiles and the last's, which take turns.
+    tiles: [Allocation<BounceTile>; 2],
+    /// Columns and rows of them.
+    tile_extent: [u32; 2],
+    tile_roots: Ring<bounce::Root>,
     places: Ring<LightPlacesGpu>,
     /// The scene's world cache with these places.
     caches: Ring<WorldCacheGpu>,
@@ -897,8 +905,16 @@ struct PlaceMemory {
 }
 
 impl PlaceMemory {
-    fn new(device: &Device, cells: u32) -> Result<Self, Error> {
+    fn new(device: &Device, cells: u32, extent: [u32; 2]) -> Result<Self, Error> {
+        let tile_extent = extent.map(|e| e.div_ceil(BOUNCE_TILE));
+        let tiles = u64::from(tile_extent[0]) * u64::from(tile_extent[1]);
         Ok(Self {
+            tiles: [
+                device_local(device, tiles, "bounce tiles")?,
+                device_local(device, tiles, "bounce tiles")?,
+            ],
+            tile_extent,
+            tile_roots: Ring::new(device, "bounce tile roots")?,
             checks: device_local(device, u64::from(cells), "light place checks")?,
             cells: device_local(device, u64::from(cells), "light place cells")?,
             cells_count: cells,
@@ -1388,6 +1404,7 @@ struct SupportKernels {
     refine: ComputePipeline,
     presample: ComputePipeline,
     places: ComputePipeline,
+    bounce: ComputePipeline,
     block_light: ComputePipeline,
     media: MediaKernels,
     /// The guide resolve, the layer guides, the froxels' light pass and media apply, made for
@@ -1399,7 +1416,7 @@ struct SupportKernels {
 impl SupportKernels {
     /// Its own pipelines that every scene runs alike, in the order [`Self::assemble`] takes
     /// them; [`MediaKernels`]' follow.
-    const PIPELINES: [CompilePipeline; 10] = [
+    const PIPELINES: [CompilePipeline; 11] = [
         |d, k| pipeline(d, k, &tiles::MODULE, "tiles"),
         |d, k| pipeline(d, k, &tiles::MODULE, "args"),
         |d, k| pipeline(d, k, &frost::MODULE, "main"),
@@ -1409,6 +1426,7 @@ impl SupportKernels {
         |d, k| pipeline(d, k, &local::MODULE, "refine"),
         |d, k| pipeline(d, k, &local::MODULE, "presample"),
         |d, k| pipeline(d, k, &places::MODULE, "main"),
+        |d, k| pipeline(d, k, &bounce::MODULE, "main"),
         |d, k| pipeline(d, k, &block_light::MODULE, "main"),
     ];
 
@@ -1440,6 +1458,7 @@ impl SupportKernels {
             refine: next(),
             presample: next(),
             places: next(),
+            bounce: next(),
             block_light: next(),
             media: MediaKernels::new(device, kernels, &mut pipelines)?,
             masked,
@@ -2715,14 +2734,25 @@ impl LightingKernels {
             Some(settings) if !reference && scene.world_cache_root(pass.frame).is_some() => {
                 let cells = 1u32 << settings.cells_log2;
                 if view.places.as_ref().is_none_or(|p| p.cells_count != cells) {
-                    view.places = Some(PlaceMemory::new(&view.device, cells)?);
+                    view.places = Some(PlaceMemory::new(&view.device, cells, view.extent)?);
                 }
                 let reset = view.history_reset;
                 let memory = view.places.as_mut().expect("made above");
                 let chance = |percent: u32| (percent as f32 / 100.0 * u32::MAX as f32) as u32;
+                let reset = std::mem::take(&mut memory.new) || reset;
+                let adapts = lighting.bounce_percent > 100;
+                memory.tiles.swap(0, 1);
+                let [columns, rows] = memory.tile_extent;
                 let gpu = memory.places.write(
                     slot,
                     LightPlacesGpu {
+                        bounce: if adapts {
+                            memory.tiles[0].gpu()
+                        } else {
+                            GpuPtr::NULL
+                        },
+                        bounce_columns: columns,
+                        _pad: 0,
                         checks: memory.checks.gpu(),
                         cells: memory.cells.gpu(),
                         mask: cells - 1,
@@ -2738,7 +2768,7 @@ impl LightingKernels {
                         places: gpu,
                         share: settings.share as f32 / 100.0,
                         keep: settings.keep as f32 / 100.0,
-                        reset: u32::from(std::mem::take(&mut memory.new) || reset),
+                        reset: u32::from(reset),
                         frame: pass.sample_index,
                         seed: pass.seed,
                         resample: settings.resample,
@@ -2753,6 +2783,24 @@ impl LightingKernels {
                     Hazards::empty(),
                 );
                 list.dispatch(&self.support.places, root, [cells, 1, 1]);
+                if adapts {
+                    let root = memory.tile_roots.write(
+                        slot,
+                        bounce::Root {
+                            gbuffer: pass.gbuffer,
+                            now: memory.tiles[0].gpu(),
+                            before: memory.tiles[1].gpu(),
+                            columns,
+                            rows,
+                            scale: (lighting.bounce_percent - 100) as f32 / 10.0,
+                            least: 0.1,
+                            reset: u32::from(reset),
+                            _pad: 0,
+                        },
+                    );
+                    let groups = [columns.div_ceil(8), rows.div_ceil(8), 1];
+                    list.dispatch(&self.support.bounce, root, groups);
+                }
                 list.end_pass();
                 list.barrier(
                     Stages::COMPUTE,

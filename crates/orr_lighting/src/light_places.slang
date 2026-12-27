@@ -50,8 +50,59 @@ public struct PlaceCell
     LightSample samples[PLACE_DRAWS];
 }
 
+/// Pixels per side of a `BounceTile`.
+[Host] public static const uint BOUNCE_TILE = 16;
+/// Units per 1 of a `BounceTile`'s sums, whose terms stop at BOUNCE_MOST.
+public static const float BOUNCE_UNITS = 4096.0;
+static const float BOUNCE_MOST = 64.0;
+
+// A tile of a view and the noise of its paths, in pre-exposed luminance.
+public struct BounceTile
+{
+    // This frame's paths, and their summed direct light, its square and the square of the light
+    // past their first vertex, as if every path went on.
+    uint4 sums;
+    // Their means over earlier frames, and in w the share of the tile's diffuse paths to go on.
+    float4 means;
+}
+
+uint bounce_units(float x, uint random)
+{
+    return uint(min(x, BOUNCE_MOST) * BOUNCE_UNITS + pcg_float(random));
+}
+
+// The share of the diffuse paths of `pixel`'s tile that go on past their first vertex; 1 without
+// tiles.
+public float bounce_share(LightPlacesGpu* c, uint2 pixel)
+{
+    if (c == nullptr || c.bounce == nullptr)
+        return 1.0;
+    uint2 t = pixel / BOUNCE_TILE;
+    return c.bounce[t.y * c.bounce_columns + t.x].means.w;
+}
+
+// Adds a path of `pixel` whose first vertex took `direct` and whose later ones brought `bounced`.
+public void bounce_add(LightPlacesGpu* c, uint2 pixel, float direct, float bounced)
+{
+    if (c == nullptr || c.bounce == nullptr || !isfinite(direct + bounced))
+        return;
+    uint2 t = pixel / BOUNCE_TILE;
+    BounceTile* tile = c.bounce + t.y * c.bounce_columns + t.x;
+    uint h = asuint(direct) ^ pcg(asuint(bounced) ^ pixel.x);
+    direct = max(direct, 0.0);
+    bounced = max(bounced, 0.0);
+    InterlockedAdd(tile.sums[0], 1u);
+    InterlockedAdd(tile.sums[1], bounce_units(direct, h));
+    InterlockedAdd(tile.sums[2], bounce_units(direct * direct, h + 1));
+    InterlockedAdd(tile.sums[3], bounce_units(bounced * bounced * tile.means.w, h + 2));
+}
+
 public struct LightPlacesGpu
 {
+    // The view's tiles, `bounce_columns` to a row; null for none.
+    BounceTile* bounce;
+    uint bounce_columns;
+    uint _pad;
     uint* checks;                // the check of the cell's key; 0 = empty
     PlaceCell* cells;
     uint mask;                   // the cells less 1

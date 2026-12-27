@@ -1479,6 +1479,9 @@ struct PathTrail
     bool gathers;   // its last vertex left a gather of the caustic photons to run
 
     uint snapshot;  // 1 past its snapshot where its last vertex split it, else 0
+    // Experiment: the luminance its first vertex's shadow job brought, and the path's just after.
+    float direct;
+    float settled;
 
     // Takes from a vertex's `payload` what it left for the raygen beside what the path does next.
     [mutating]
@@ -2263,7 +2266,7 @@ bool fly(float t, bool escapes)
 // Runs the view path in hot words `at` to its end from `next`, NEXT_FIRST where it starts on the
 // G-buffer's surface, where `live`: the rays it traced, as `count_ray` counts them. Where it is
 // not, under UNIFORM_REORDER, the thread runs its group's loop with nothing to invoke.
-uint run_path(PathRoot r, uint slot, PathWords at, uint next, bool live)
+uint run_path(PathRoot r, uint slot, PathWords at, uint next, bool live, out float2 split)
 {
     PathTrail trail = {};
     // The hit of the path's ray or of a walk's last step, which the trace that met it records: a
@@ -2282,10 +2285,17 @@ uint run_path(PathRoot r, uint slot, PathWords at, uint next, bool live)
             trail.gather();
             trail.keep(r, slot);
             w0 = load_coherent(at);
+            bool first_job = light_places(r.cache) != nullptr && ((w0.w >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK) == 1;
+            float before = first_job ? luminance_rec2020(asfloat(load_coherent(at + 3).xyz)) : 0.0;
             if ((w0.w & HOT_SHADOW) != 0)
             {
                 walk = trace_shadow(r, slot, at, w0.w, trail.exterior);
                 count_ray(r, trail);
+            }
+            if (first_job)
+            {
+                trail.settled = luminance_rec2020(asfloat(load_coherent(at + 3).xyz));
+                trail.direct = trail.settled - before;
             }
             trail.exterior = 0.0;
         }
@@ -2401,6 +2411,7 @@ uint run_path(PathRoot r, uint slot, PathWords at, uint next, bool live)
             trail.take(e);
         }
     }
+    split = float2(trail.direct, trail.settled);
     return trail.rays;
 }
 
@@ -2730,11 +2741,14 @@ public void view_paths(PathRoot r)
                 }
                 start_feeds(r, slot, at, !second);
             }
-            rays = run_path(r, slot, at, surface && (second || !layers && !started) ? NEXT_FIRST : NEXT_RAY, live);
+            float2 split;
+            rays = run_path(r, slot, at, surface && (second || !layers && !started) ? NEXT_FIRST : NEXT_RAY, live, split);
             if (!UNIFORM_REORDER || live)
             {
                 radiance = path_radiance(r, slot, at);
                 walked = pre_exposure * path_walked(r, slot);
+                if (from_view(r) && surface && !layers && !second && !companion && !replays)
+                    bounce_add(light_places(r.cache), pixel, pre_exposure * split.x, pre_exposure * (luminance_rec2020(radiance) - split.y));
                 left = left || left_light(r, slot);
                 if (!companion && !second)
                 {
@@ -2856,7 +2870,8 @@ public void background_paths<E : IEnvironment, M : IMedium>(PathRoot r)
             own = false;
         }
     }
-    run_path(r, slot, at, NEXT_RAY, own);
+    float2 split;
+    run_path(r, slot, at, NEXT_RAY, own, split);
     if (!own)
         return;
     float3 radiance = path_radiance(r, slot, at);
