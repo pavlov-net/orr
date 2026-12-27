@@ -156,6 +156,8 @@ public struct WorldCacheGpu
     float lod_scale;
     uint capacity_mask;
     int base_cell_log2;
+    // Experiment: a view's `LightPlacesGpu`; null for none.
+    uint* places;
 }
 
 // A cell of the cache: its key, level and voxel edge.

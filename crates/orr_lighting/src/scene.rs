@@ -650,6 +650,12 @@ impl SceneLighting {
             .map_or(GpuPtr::NULL, |cache| cache.root(slot))
     }
 
+    /// What [`Self::world_cache`] points to.
+    pub(crate) fn world_cache_root(&self, frame: u64) -> Option<WorldCacheGpu> {
+        let slot = (frame % FRAME_SLOTS as u64) as usize;
+        self.cache.as_ref().and_then(|cache| cache.written(slot))
+    }
+
     /// Whether the world cache keeps light premultiplied by albedo, which a view's sparse paths
     /// read.
     pub(crate) fn premultiplied_cache(&self) -> bool {

@@ -57,6 +57,8 @@ pub(crate) struct WorldCache {
     counters: Allocation<u32>,
     readback: Allocation<WorldCacheStatsGpu>,
     roots: Ring<WorldCacheGpu>,
+    /// What `roots` holds.
+    written: [Option<WorldCacheGpu>; FRAME_SLOTS],
     resolve_roots: Ring<resolve::Root>,
     clear: bool,
 }
@@ -140,6 +142,7 @@ impl WorldCache {
                 "world cache stats readback",
             )?,
             roots: Ring::new(device, "world cache roots")?,
+            written: [None; FRAME_SLOTS],
             resolve_roots: Ring::new(device, "world cache resolve roots")?,
             clear: true,
         })
@@ -172,28 +175,28 @@ impl WorldCache {
     ) {
         let s = &self.settings;
         let capacity = 1u64 << s.capacity_log2;
-        let cache = self.roots.write(
-            slot,
-            WorldCacheGpu {
-                checks: self.checks.gpu(),
-                accumulated: self.accumulated.gpu(),
-                resolved: self.resolved.gpu(),
-                change: self.change.gpu(),
-                premultiplied_accumulated: self
-                    .premultiplied
-                    .as_ref()
-                    .map_or(GpuPtr::NULL, |p| p.accumulated.gpu()),
-                premultiplied: self
-                    .premultiplied
-                    .as_ref()
-                    .map_or(GpuPtr::NULL, |p| p.resolved.gpu()),
-                counters: self.counters.gpu(),
-                focus,
-                lod_scale: s.lod_scale,
-                capacity_mask: (capacity - 1) as u32,
-                base_cell_log2: s.base_cell_log2,
-            },
-        );
+        let written = WorldCacheGpu {
+            checks: self.checks.gpu(),
+            accumulated: self.accumulated.gpu(),
+            resolved: self.resolved.gpu(),
+            change: self.change.gpu(),
+            premultiplied_accumulated: self
+                .premultiplied
+                .as_ref()
+                .map_or(GpuPtr::NULL, |p| p.accumulated.gpu()),
+            premultiplied: self
+                .premultiplied
+                .as_ref()
+                .map_or(GpuPtr::NULL, |p| p.resolved.gpu()),
+            counters: self.counters.gpu(),
+            focus,
+            lod_scale: s.lod_scale,
+            capacity_mask: (capacity - 1) as u32,
+            base_cell_log2: s.base_cell_log2,
+            places: GpuPtr::NULL,
+        };
+        let cache = self.roots.write(slot, written);
+        self.written[slot] = Some(written);
         let root = self.resolve_roots.write(
             slot,
             resolve::Root {
@@ -225,6 +228,11 @@ impl WorldCache {
     /// The cache as slot `slot`'s frame reads it.
     pub(crate) fn root(&self, slot: usize) -> GpuPtr<WorldCacheGpu> {
         self.roots.at(slot)
+    }
+
+    /// What [`Self::root`] points to.
+    pub(crate) fn written(&self, slot: usize) -> Option<WorldCacheGpu> {
+        self.written[slot]
     }
 
     pub(crate) fn stats(&self, slot: usize) -> WorldCacheStats {

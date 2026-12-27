@@ -28,10 +28,11 @@ use crate::media::{
 use crate::scene::{FRAME_SLOTS, Ring, device_local};
 use crate::shaders::dielectric::tiles;
 use crate::shaders::guides::{frost, overlay_front};
-use crate::shaders::light_sampling::local;
+use crate::shaders::light_sampling::{local, places};
 use crate::shaders::types::{
-    CausticsGpu, FirstLight, FrostRoot, GuideRoot, LayerGuide, LayerTilesRoot, LocalLights,
-    OverlayFrontRoot, ParticleLighting, PathRoot, Reservoir, RestirRoot, SurfaceRecord,
+    CausticsGpu, FirstLight, FrostRoot, GuideRoot, LayerGuide, LayerTilesRoot, LightPlacesGpu,
+    LocalLights, OverlayFrontRoot, ParticleLighting, PathRoot, PlaceCell, Reservoir, RestirRoot,
+    SurfaceRecord, WorldCacheGpu,
 };
 use crate::shaders::{
     path::block_light,
@@ -164,6 +165,57 @@ pub struct ViewLighting {
     /// on the G-buffer take it, but the full paths of [`Self::sparse_paths`], which fill the
     /// world cache.
     pub light_reuse: Option<LightReuse>,
+    /// Experiment: lights by place for the vertices past the first; `None` for the light tiles.
+    pub light_places: Option<LightPlaces>,
+}
+
+/// Experiment: the lights by place that paths' later vertices draw from.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct LightPlaces {
+    /// Percent of a well fed cell's samples drawn from its own lights, below 100.
+    pub share: u32,
+    /// Levels a cell lies above the world cache's.
+    pub up: u32,
+    /// Percent of a light's weight kept each frame.
+    pub keep: u32,
+    /// Percent of the shadow rays of views' first vertices that feed the cells.
+    pub feed_first: u32,
+    /// Percent of every other vertex's.
+    pub feed_later: u32,
+    /// Two to this many cells.
+    pub cells_log2: u32,
+}
+
+impl Default for LightPlaces {
+    fn default() -> Self {
+        Self {
+            share: 75,
+            up: 3,
+            keep: 90,
+            feed_first: 10,
+            feed_later: 50,
+            cells_log2: 14,
+        }
+    }
+}
+
+/// Experiment: `ORR_PLACES` as the numbers of [`LightPlaces`] in order, the last ones left out for
+/// their defaults, such as `75,3`.
+fn experiment_places() -> Option<LightPlaces> {
+    let v = std::env::var("ORR_PLACES").ok()?;
+    let mut p = LightPlaces::default();
+    let fields = [
+        &mut p.share,
+        &mut p.up,
+        &mut p.keep,
+        &mut p.feed_first,
+        &mut p.feed_later,
+        &mut p.cells_log2,
+    ];
+    for (d, n) in fields.into_iter().zip(v.split(',')) {
+        *d = n.trim().parse().expect("ORR_PLACES takes numbers");
+    }
+    Some(p)
 }
 
 /// How a real-time view's first vertices reuse light samples (ReSTIR DI): each G-buffer pixel
@@ -297,6 +349,7 @@ impl Default for ViewLighting {
             stage_passes: false,
             traced_primary: true,
             light_reuse: None,
+            light_places: experiment_places(),
         }
     }
 }
@@ -756,6 +809,7 @@ pub struct LightingView {
     layers_frost: bool,
     layer_tile_roots: Ring<LayerTilesRoot>,
     local_roots: Ring<local::Root>,
+    places: Option<PlaceMemory>,
     guide_roots: Ring<GuideRoot>,
     frost_roots: Ring<FrostRoot>,
     previous: Option<ViewDesc>,
@@ -811,6 +865,33 @@ impl ReuseMemory {
                 "first lights",
             )?,
             current: 0,
+        })
+    }
+}
+
+/// Experiment: what a view's lights by place ([`LightPlaces`]) keep.
+struct PlaceMemory {
+    checks: Allocation<u32>,
+    cells: Allocation<PlaceCell>,
+    cells_count: u32,
+    places: Ring<LightPlacesGpu>,
+    /// The scene's world cache with these places.
+    caches: Ring<WorldCacheGpu>,
+    roots: Ring<places::Root>,
+    /// No dispatch has emptied it yet.
+    new: bool,
+}
+
+impl PlaceMemory {
+    fn new(device: &Device, cells: u32) -> Result<Self, Error> {
+        Ok(Self {
+            checks: device_local(device, u64::from(cells), "light place checks")?,
+            cells: device_local(device, u64::from(cells), "light place cells")?,
+            cells_count: cells,
+            places: Ring::new(device, "light places")?,
+            caches: Ring::new(device, "world cache with light places")?,
+            roots: Ring::new(device, "light place roots")?,
+            new: true,
         })
     }
 }
@@ -931,6 +1012,7 @@ impl LightingView {
             layers_frost: false,
             layer_tile_roots: Ring::new(device, "layer tile roots")?,
             local_roots: Ring::new(device, "local light sampler roots")?,
+            places: None,
             guide_roots: Ring::new(device, "guide roots")?,
             frost_roots: Ring::new(device, "frosted glass roots")?,
             previous: None,
@@ -1291,6 +1373,7 @@ struct SupportKernels {
     local: ComputePipeline,
     refine: ComputePipeline,
     presample: ComputePipeline,
+    places: ComputePipeline,
     block_light: ComputePipeline,
     media: MediaKernels,
     /// The guide resolve, the layer guides, the froxels' light pass and media apply, made for
@@ -1302,7 +1385,7 @@ struct SupportKernels {
 impl SupportKernels {
     /// Its own pipelines that every scene runs alike, in the order [`Self::assemble`] takes
     /// them; [`MediaKernels`]' follow.
-    const PIPELINES: [CompilePipeline; 9] = [
+    const PIPELINES: [CompilePipeline; 10] = [
         |d, k| pipeline(d, k, &tiles::MODULE, "tiles"),
         |d, k| pipeline(d, k, &tiles::MODULE, "args"),
         |d, k| pipeline(d, k, &frost::MODULE, "main"),
@@ -1311,6 +1394,7 @@ impl SupportKernels {
         |d, k| pipeline(d, k, &local::MODULE, "main"),
         |d, k| pipeline(d, k, &local::MODULE, "refine"),
         |d, k| pipeline(d, k, &local::MODULE, "presample"),
+        |d, k| pipeline(d, k, &places::MODULE, "main"),
         |d, k| pipeline(d, k, &block_light::MODULE, "main"),
     ];
 
@@ -1341,6 +1425,7 @@ impl SupportKernels {
             local: next(),
             refine: next(),
             presample: next(),
+            places: next(),
             block_light: next(),
             media: MediaKernels::new(device, kernels, &mut pipelines)?,
             masked,
@@ -2645,6 +2730,64 @@ impl LightingKernels {
                 Hazards::empty(),
             );
         }
+        let cache = match lighting.light_places {
+            Some(settings) if !reference && scene.world_cache_root(pass.frame).is_some() => {
+                let cells = 1u32 << settings.cells_log2;
+                if view.places.as_ref().is_none_or(|p| p.cells_count != cells) {
+                    view.places = Some(PlaceMemory::new(&view.device, cells)?);
+                }
+                let reset = view.history_reset;
+                let memory = view.places.as_mut().expect("made above");
+                let chance = |percent: u32| (percent as f32 / 100.0 * u32::MAX as f32) as u32;
+                let gpu = memory.places.write(
+                    slot,
+                    LightPlacesGpu {
+                        checks: memory.checks.gpu(),
+                        cells: memory.cells.gpu(),
+                        mask: cells - 1,
+                        up: settings.up,
+                        feed_first: chance(settings.feed_first),
+                        feed_later: chance(settings.feed_later),
+                    },
+                );
+                let root = memory.roots.write(
+                    slot,
+                    places::Root {
+                        set: scene.light_set(),
+                        places: gpu,
+                        share: settings.share as f32 / 100.0,
+                        keep: settings.keep as f32 / 100.0,
+                        reset: u32::from(std::mem::take(&mut memory.new) || reset),
+                        frame: pass.sample_index,
+                        seed: pass.seed,
+                        _pad0: 0,
+                        _pad1: 0,
+                        _pad2: 0,
+                    },
+                );
+                list.begin_pass("lights by place", false);
+                list.barrier(
+                    Stages::COMPUTE | Stages::RAY,
+                    Stages::COMPUTE,
+                    Hazards::empty(),
+                );
+                list.dispatch(&self.support.places, root, [cells, 1, 1]);
+                list.end_pass();
+                list.barrier(
+                    Stages::COMPUTE,
+                    Stages::COMPUTE | Stages::RAY,
+                    Hazards::empty(),
+                );
+                memory.caches.write(
+                    slot,
+                    WorldCacheGpu {
+                        places: gpu.cast(),
+                        ..scene.world_cache_root(pass.frame).expect("checked above")
+                    },
+                )
+            }
+            _ => scene.world_cache(pass.frame),
+        };
         if pass.dof_background.is_none() {
             view.dof = None;
         } else if view.dof.is_none() {
@@ -2744,7 +2887,7 @@ impl LightingKernels {
             view: pass.view,
             gbuffer: pass.gbuffer,
             set: scene.light_set(),
-            cache: scene.world_cache(pass.frame),
+            cache,
             local: if local {
                 view.local.gpu()
             } else {
