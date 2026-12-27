@@ -46,6 +46,16 @@ float4 draw(uint i)
     return float4(unit_float(h.x), unit_float(h.y), unit_float(h.z), unit_float(h.w)) * 2.0 - 1.0;
 }
 
+// Leaves lookups weight `i`.
+void put_weight(uint i, half4 w)
+{
+    root.cache.weights[i] = w;
+    uint start = i < NEURAL_AT_1 ? 0 : i < NEURAL_AT_2 ? NEURAL_AT_1 : NEURAL_AT_2;
+    uint inputs = i < NEURAL_AT_1 ? NEURAL_INPUTS : NEURAL_WIDTH;
+    uint blocks = i < NEURAL_AT_2 ? NEURAL_WIDTH / 4 : 1;
+    root.cache.columns[start + (i - start) % inputs * blocks + (i - start) / inputs] = w;
+}
+
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void reset(uint3 id: SV_DispatchThreadID)
@@ -60,7 +70,7 @@ void reset(uint3 id: SV_DispatchThreadID)
         weight_part(V)[i] = float4(0.0);
         weight_part(G)[i] = float4(0.0);
         weight_part(E)[i] = w;
-        root.cache.weights[i] = half4(w);
+        put_weight(i, half4(w));
     }
     if (i < root.entries)
     {
@@ -370,7 +380,7 @@ void next_step()
 void publish(uint3 id: SV_DispatchThreadID)
 {
     if (id.x < NEURAL_WEIGHTS)
-        root.cache.weights[id.x] = half4(weight_part(E)[id.x]);
+        put_weight(id.x, half4(weight_part(E)[id.x]));
 }
 
 // Forgets the samples the frame trained on, so the paths' slots start unset.
