@@ -11,6 +11,9 @@ use crate::shaders::neural_tables::NEURAL_WEIGHTS;
 use crate::shaders::types::{NeuralCacheGpu, NeuralSample, NeuralState};
 use crate::{Error, KernelSet, pipeline};
 
+/// `NEURAL_*` mode bits that replace those of `ORR_NRC`, but for `NEURAL_LOG`, while set.
+pub static MODE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
+
 /// Steps a frame at most.
 const MAX_STEPS: usize = 16;
 const STATS: usize = 4;
@@ -139,15 +142,16 @@ impl NeuralCache {
         let s = &self.settings;
         if s.report && frame % 32 == 0 {
             let r = &self.readback.as_slice().unwrap()[slot * STATS..][..STATS];
-            log::info!(
+            eprintln!(
                 "neural cache frame {frame}: offered {} trained on {} scale {:.4e} loss {:.4}",
-                r[0],
-                r[1],
-                r[2],
-                r[3]
+                r[0], r[1], r[2], r[3]
             );
         }
         let entries = 1u32 << s.entries_log2;
+        let mode = match MODE.load(std::sync::atomic::Ordering::Relaxed) {
+            u32::MAX => s.mode,
+            m => m | s.mode & 8,
+        };
         let cache = self.roots.write(
             slot,
             NeuralCacheGpu {
@@ -159,7 +163,7 @@ impl NeuralCache {
                 capacity: s.steps * s.batch * 5 / 4,
                 base_log2: s.base_log2,
                 lod_scale: s.lod_scale,
-                mode: s.mode,
+                mode,
                 smoothest: s.smoothest,
             },
         );

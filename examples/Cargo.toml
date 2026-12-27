@@ -42,6 +42,7 @@ png.workspace = true
 gltf = { version = "1.4.1", default-features = false }
 openusd.workspace = true
 openusd-schemas = { workspace = true, features = ["geom"] }
+nv-flip.workspace = true
 serde_json.workspace = true
 # Downloads scenes published online.
 ureq.workspace = true

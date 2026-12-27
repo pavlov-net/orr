@@ -1,0 +1,553 @@
+//! Experiment: measures any program's view against the accumulation reference. With `ORR_REC` set
+//! to a directory, the first history a program renders runs each setting of `ORR_REC_VARIANTS` in
+//! turn, separated by `|`: a name, then after a colon `key=value` pairs separated by commas. The
+//! setting named `ref` is the reference the others are compared with, and must come first. Each
+//! runs `ORR_REC_WARM` frames (64), 16 with exact pass times and `ORR_REC_FRAMES` (32) whose
+//! images count. The program exits after the last one. `results.jsonl` in the directory gets a
+//! line per setting.
+
+use std::collections::{BTreeMap, HashSet};
+use std::io::Write as _;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::{Mutex, OnceLock};
+
+use orr_lighting::{ReferenceSettings, ViewLighting, neural_cache};
+use orr_output::{Reconstruction, Screenshot, ScreenshotRequest, ViewOutput};
+use orr_scene::{FrameStats, ViewHistoryId};
+
+use crate::LitView;
+
+/// Frames with exact pass times.
+const TIMED: u32 = 16;
+/// Frames before a reference's first counts: nothing it shows is kept from frame to frame but
+/// where its photons start.
+const REFERENCE_WARM: u32 = 8;
+/// Pixels on a side of the tiles that bias is measured over.
+const TILE: usize = 16;
+/// Single frames kept for FLIP.
+const KEPT: usize = 4;
+/// Share of the mean luminance added to a ratio's denominator.
+const FLOOR: f64 = 0.01;
+
+struct Variant {
+    name: String,
+    keys: Vec<(String, String)>,
+}
+
+impl Variant {
+    fn get(&self, key: &str) -> Option<&str> {
+        let found = self.keys.iter().find(|(k, _)| k == key);
+        found.map(|(_, v)| v.as_str())
+    }
+
+    fn reference(&self) -> bool {
+        self.name == "ref"
+    }
+}
+
+#[derive(Default)]
+struct Images {
+    size: [usize; 2],
+    count: u32,
+    /// Linear Rec.709, per pixel.
+    sum: Vec<[f64; 3]>,
+    /// Of luminance.
+    squares: Vec<f64>,
+    /// Per tile and color, the sum over frames of the tile's mean and of its square.
+    tiles: Vec<[[f64; 2]; 3]>,
+    kept: Vec<Vec<[f32; 3]>>,
+}
+
+struct Recorder {
+    dir: PathBuf,
+    variants: Vec<Variant>,
+    warm: u32,
+    frames: u32,
+    history: Option<ViewHistoryId>,
+    at: usize,
+    /// Lit frames of the variant so far.
+    lit: u32,
+    /// Frame ids whose image, and whose pass times, are to come.
+    images: HashSet<u64>,
+    timed: HashSet<u64>,
+    passes: BTreeMap<&'static str, Vec<f64>>,
+    totals: Vec<f64>,
+    now: Images,
+    reference: Option<(Vec<[f64; 3]>, Images)>,
+}
+
+fn recorder() -> Option<std::sync::MutexGuard<'static, Recorder>> {
+    static RECORDER: OnceLock<Option<Mutex<Recorder>>> = OnceLock::new();
+    let recorder = RECORDER.get_or_init(|| {
+        let dir = PathBuf::from(std::env::var_os("ORR_REC").filter(|d| !d.is_empty())?);
+        std::fs::create_dir_all(&dir).expect("ORR_REC");
+        let number = |k: &str, or: u32| {
+            std::env::var(k).map_or(or, |v| v.parse().unwrap_or_else(|_| panic!("{k}")))
+        };
+        let variants = std::env::var("ORR_REC_VARIANTS").unwrap_or_else(|_| "ref|base".into());
+        let variants = variants.split('|').map(|v| {
+            let (name, keys) = v.split_once(':').unwrap_or((v, ""));
+            let keys = keys.split(',').filter(|k| !k.is_empty()).map(|k| {
+                let (key, value) = k.split_once('=').expect("key=value");
+                (key.trim().to_owned(), value.trim().to_owned())
+            });
+            Variant {
+                name: name.trim().to_owned(),
+                keys: keys.collect(),
+            }
+        });
+        Some(Mutex::new(Recorder {
+            dir,
+            variants: variants.collect(),
+            warm: number("ORR_REC_WARM", 64),
+            frames: number("ORR_REC_FRAMES", 32),
+            history: None,
+            at: 0,
+            lit: 0,
+            images: HashSet::new(),
+            timed: HashSet::new(),
+            passes: BTreeMap::new(),
+            totals: Vec::new(),
+            now: Images::default(),
+            reference: None,
+        }))
+    });
+    recorder.as_ref().map(|r| r.lock().expect("recorder"))
+}
+
+pub(crate) fn active() -> bool {
+    static ACTIVE: OnceLock<bool> = OnceLock::new();
+    *ACTIVE.get_or_init(|| std::env::var_os("ORR_REC").is_some_and(|d| !d.is_empty()))
+}
+
+/// The lighting `v` asks for, over the program's own.
+fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
+    let mut l = *own;
+    if v.reference() {
+        l.reference = Some(ReferenceSettings::default());
+        l.max_bounces = 32;
+        l.dielectric_depth = 64;
+        l.sparse_paths = false;
+        l.light_reuse = None;
+        l.pixel_fraction = 1.0;
+    }
+    neural_cache::MODE.store(0, Ordering::Relaxed);
+    for (key, value) in &v.keys {
+        let int = || -> u32 { value.parse().unwrap_or_else(|_| panic!("{key}={value}")) };
+        let real = || -> f32 { value.parse().unwrap_or_else(|_| panic!("{key}={value}")) };
+        match key.as_str() {
+            "bounces" => l.max_bounces = int(),
+            "depth" => l.dielectric_depth = int(),
+            "pixels" => l.pixel_fraction = real(),
+            "sparse" => l.sparse_paths = int() != 0,
+            "sss" => l.sss_max_steps = int(),
+            "di" => l.primary_di_candidates = int(),
+            "bdi" => l.bounce_di_candidates = int(),
+            "exp" => l.experiment = int(),
+            "stages" => l.stage_passes = int() != 0,
+            "nrc" => neural_cache::MODE.store(int(), Ordering::Relaxed),
+            "frames" | "warm" | "rr" => {}
+            _ => panic!("unknown key {key}"),
+        }
+    }
+    l
+}
+
+impl Recorder {
+    fn variant(&self) -> &Variant {
+        &self.variants[self.at]
+    }
+
+    fn number(&self, key: &str, or: u32) -> u32 {
+        self.variant()
+            .get(key)
+            .map_or(or, |v| v.parse().expect("a number"))
+    }
+
+    fn warm(&self) -> u32 {
+        self.number(
+            "warm",
+            if self.variant().reference() {
+                REFERENCE_WARM
+            } else {
+                self.warm
+            },
+        )
+    }
+
+    fn timed(&self) -> u32 {
+        if self.variant().reference() { 0 } else { TIMED }
+    }
+
+    fn frames(&self) -> u32 {
+        self.number(
+            "frames",
+            if self.variant().reference() {
+                512
+            } else {
+                self.frames
+            },
+        )
+    }
+
+    fn shoots(&self) -> bool {
+        let first = self.warm() + self.timed();
+        (first..first + self.frames()).contains(&self.lit)
+    }
+
+    fn times(&self) -> bool {
+        (self.warm()..self.warm() + self.timed()).contains(&self.lit)
+    }
+
+    fn image(&mut self, shot: &Screenshot) {
+        let size = shot.size.map(|s| s as usize);
+        let frames = self.frames() as usize;
+        let now = &mut self.now;
+        let columns = size[0].div_ceil(TILE);
+        if now.count == 0 {
+            now.size = size;
+            now.sum = vec![[0.0; 3]; size[0] * size[1]];
+            now.squares = vec![0.0; size[0] * size[1]];
+            now.tiles = vec![[[0.0; 2]; 3]; columns * size[1].div_ceil(TILE)];
+        }
+        let pixels: Vec<[f32; 3]> = shot
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| [p[0], p[1], p[2]])
+            .collect();
+        let mut tiles = vec![[0.0; 3]; now.tiles.len()];
+        for (i, p) in pixels.iter().enumerate() {
+            let y = f64::from(luminance(*p));
+            now.squares[i] += y * y;
+            let tile = &mut tiles[i / size[0] / TILE * columns + i % size[0] / TILE];
+            for c in 0..3 {
+                now.sum[i][c] += f64::from(p[c]);
+                tile[c] += f64::from(p[c]);
+            }
+        }
+        for (all, tile) in now.tiles.iter_mut().zip(&tiles) {
+            for c in 0..3 {
+                all[c][0] += tile[c];
+                all[c][1] += tile[c] * tile[c];
+            }
+        }
+        let every = frames.div_ceil(KEPT).max(1);
+        if (now.count as usize).is_multiple_of(every) {
+            now.kept.push(pixels);
+        }
+        now.count += 1;
+    }
+
+    /// Closes the variant once its images and times are in.
+    fn close(&mut self) {
+        let done = self.warm() + self.timed() + self.frames();
+        if self.lit < done || !self.images.is_empty() || !self.timed.is_empty() {
+            return;
+        }
+        let images = std::mem::take(&mut self.now);
+        let n = f64::from(images.count);
+        let mean: Vec<[f64; 3]> = images.sum.iter().map(|s| s.map(|v| v / n)).collect();
+        let name = self.variant().name.clone();
+        save(
+            &self.dir.join(format!("{}-{name}-mean.png", self.at)),
+            images.size,
+            &mean,
+            &mean,
+        );
+        let last: Vec<[f64; 3]> = images
+            .kept
+            .last()
+            .expect("a frame")
+            .iter()
+            .map(|p| p.map(f64::from))
+            .collect();
+        save(
+            &self.dir.join(format!("{}-{name}-frame.png", self.at)),
+            images.size,
+            &last,
+            &mean,
+        );
+        let mut figures = String::new();
+        if let Some((truth, reference)) = &self.reference {
+            figures = compare(&images, &mean, reference, truth);
+            let error: Vec<[f64; 3]> = mean
+                .iter()
+                .zip(truth)
+                .map(|(a, b)| {
+                    let (a, b) = (luminance(*a), luminance(*b));
+                    let d = (a - b) / (b + 1e-9);
+                    [d.max(0.0), 0.0, (-d).max(0.0)]
+                })
+                .collect();
+            let one = vec![[0.2; 3]; error.len()];
+            save(
+                &self.dir.join(format!("{}-{name}-bias.png", self.at)),
+                images.size,
+                &error,
+                &one,
+            );
+        }
+        let median = |v: &[f64]| {
+            let mut v = v.to_vec();
+            v.sort_by(f64::total_cmp);
+            v.get(v.len() / 2).copied().unwrap_or(0.0)
+        };
+        let mut passes: Vec<(&str, f64)> = self
+            .passes
+            .iter()
+            .map(|(k, v)| (*k, median(v)))
+            .filter(|p| p.1 >= 0.02)
+            .collect();
+        passes.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let passes: Vec<String> = passes
+            .iter()
+            .map(|(k, v)| format!("\"{k}\":{v:.3}"))
+            .collect();
+        let keys: Vec<String> = self
+            .variant()
+            .keys
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect();
+        let line = format!(
+            "{{\"variant\":\"{name}\",\"keys\":\"{}\",\"extent\":[{},{}],\"frames\":{}{figures},\"gpu_ms\":{:.3},\"passes\":{{{}}}}}",
+            keys.join(","),
+            images.size[0],
+            images.size[1],
+            images.count,
+            median(&self.totals),
+            passes.join(",")
+        );
+        log::info!("{line}");
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.dir.join("results.jsonl"))
+            .and_then(|mut f| writeln!(f, "{line}"))
+            .expect("results");
+        if self.variant().reference() {
+            self.reference = Some((mean, images));
+        }
+        self.passes.clear();
+        self.totals.clear();
+        self.lit = 0;
+        self.at += 1;
+        if self.at == self.variants.len() {
+            log::info!("recorded every setting");
+            std::process::exit(0);
+        }
+    }
+}
+
+fn luminance<T: Copy + Into<f64>>(p: [T; 3]) -> f64 {
+    let [r, g, b] = p.map(Into::into);
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+/// JSON fields of how `images`, whose mean is `mean`, compare with the reference `truth`.
+fn compare(images: &Images, mean: &[[f64; 3]], reference: &Images, truth: &[[f64; 3]]) -> String {
+    assert_eq!(images.size, reference.size, "the reference's size");
+    let n = f64::from(images.count);
+    let count = truth.len() as f64;
+    let light: f64 = truth.iter().map(|p| luminance(*p)).sum::<f64>() / count;
+    let floor = FLOOR * light;
+    let bias = mean.iter().map(|p| luminance(*p)).sum::<f64>() / count / light - 1.0;
+    // Each tile's squared relative difference less the variance its two means have.
+    let (width, columns) = (images.size[0], images.size[0].div_ceil(TILE));
+    let variance = |[s, q]: [f64; 2], n: f64| ((q - s * s / n) / (n - 1.0)).max(0.0) / n;
+    let (mut tile_bias, mut tile_abs, mut heavy) = (0.0, 0.0, 0);
+    for (i, (a, b)) in images.tiles.iter().zip(&reference.tiles).enumerate() {
+        let w = TILE.min(width - i % columns * TILE);
+        let h = TILE.min(images.size[1] - i / columns * TILE);
+        let area = (w * h) as f64;
+        let m = f64::from(reference.count);
+        let base = (0..3).map(|c| b[c][0] / m / area).sum::<f64>() / 3.0 + floor;
+        let (mut square, mut spread) = (0.0, 0.0);
+        for c in 0..3 {
+            let d = (a[c][0] / n - b[c][0] / m) / area / base;
+            square += d * d / 3.0;
+            spread += (variance(a[c], n) + variance(b[c], m)) / (area * area * base * base) / 3.0;
+        }
+        let real = (square - spread).max(0.0);
+        tile_bias += real;
+        tile_abs += real.sqrt();
+        heavy += u32::from(real.sqrt() > 0.05);
+    }
+    let tiles = images.tiles.len() as f64;
+    let noise = mean
+        .iter()
+        .zip(&images.squares)
+        .map(|(p, q)| {
+            let y = luminance(*p);
+            ((q - n * y * y) / (n - 1.0)).max(0.0).sqrt() / (y + floor)
+        })
+        .sum::<f64>()
+        / count;
+    let error = |frame: &mut dyn Iterator<Item = f64>| {
+        let sum: f64 = frame
+            .zip(truth)
+            .map(|(a, b)| {
+                let b = luminance(*b);
+                ((a - b).abs() / (b + floor)).min(1.0)
+            })
+            .sum();
+        sum / count
+    };
+    let kept = images.kept.len() as f64;
+    let single = images
+        .kept
+        .iter()
+        .map(|f| error(&mut f.iter().map(|p| luminance(*p))))
+        .sum::<f64>()
+        / kept;
+    let flat = |image: &[[f64; 3]]| -> Vec<f32> {
+        image
+            .iter()
+            .flat_map(|p| p.map(|v| v.max(0.0) as f32))
+            .collect()
+    };
+    let truth_flat = flat(truth);
+    let flip = |frame: &[f32]| hdr_flip(&truth_flat, frame, images.size);
+    let flips: f32 = images
+        .kept
+        .iter()
+        .map(|f| {
+            flip(
+                &f.iter()
+                    .flat_map(|p| p.map(|v| v.max(0.0)))
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .sum();
+    format!(
+        ",\"bias\":{bias:.5},\"tile_bias_rms\":{:.5},\"tile_bias_mean\":{:.5},\"tiles_over_5pct\":{:.4},\"noise\":{noise:.4},\"error_frame\":{single:.4},\"error_mean\":{:.4},\"flip_frame\":{:.4},\"flip_mean\":{:.4}",
+        (tile_bias / tiles).sqrt(),
+        tile_abs / tiles,
+        f64::from(heavy) / tiles,
+        error(&mut mean.iter().map(|p| luminance(*p))),
+        f64::from(flips) / kept,
+        flip(&flat(mean)),
+    )
+}
+
+/// Mean HDR-FLIP of linear Rec.709 `frame` against `reference`, at the reference's exposures.
+fn hdr_flip(reference: &[f32], frame: &[f32], size: [usize; 2]) -> f32 {
+    let image = |v: &[f32]| nv_flip::FlipImageRgbF32::with_data(size[0] as u32, size[1] as u32, v);
+    let reference = image(reference);
+    let (start, stop) = reference
+        .compute_exposures(nv_flip::Tonemapper::Aces)
+        .expect("exposures");
+    let parameters = nv_flip::HdrFlipParameters {
+        pixels_per_degree: nv_flip::DEFAULT_PIXELS_PER_DEGREE,
+        tonemapper: nv_flip::Tonemapper::Aces,
+        start_exposure: Some(start),
+        stop_exposure: Some(stop),
+        num_exposures: None,
+    };
+    let out = nv_flip::flip_hdr(&reference, &image(frame), &parameters).expect("HDR-FLIP");
+    nv_flip::FlipPool::from_image(&out.error_map).mean()
+}
+
+/// Writes `image` tone mapped by the mean luminance of `exposed`.
+fn save(path: &std::path::Path, size: [usize; 2], image: &[[f64; 3]], exposed: &[[f64; 3]]) {
+    let light = exposed.iter().map(|p| luminance(*p)).sum::<f64>() / exposed.len() as f64;
+    let bytes: Vec<u8> = image
+        .iter()
+        .flat_map(|p| {
+            p.map(|v| {
+                let v = v.max(0.0) / light.max(1e-9) * 0.5;
+                ((v / (1.0 + v)).powf(1.0 / 2.2) * 255.0).round() as u8
+            })
+        })
+        .collect();
+    let file = std::fs::File::create(path).expect("image");
+    let mut enc = png::Encoder::new(
+        std::io::BufWriter::new(file),
+        size[0] as u32,
+        size[1] as u32,
+    );
+    enc.set_color(png::ColorType::Rgb);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header()
+        .and_then(|mut w| w.write_image_data(&bytes))
+        .expect("image");
+}
+
+/// The frame about to open: files what the last ones left, and says whether this one's passes are
+/// timed exactly.
+pub(crate) fn begin(
+    stats: &FrameStats,
+    mut shots: impl FnMut(ViewHistoryId, u64) -> Vec<Screenshot>,
+) -> bool {
+    let Some(mut r) = recorder() else {
+        return false;
+    };
+    if let Some(history) = r.history {
+        for shot in shots(history, stats.frame) {
+            if r.images.remove(&shot.frame) {
+                r.image(&shot);
+            }
+        }
+    }
+    if r.timed.remove(&stats.frame) {
+        let mut frame: BTreeMap<&'static str, f64> = BTreeMap::new();
+        for p in &stats.gpu {
+            *frame.entry(p.name).or_default() += p.gpu_ms;
+        }
+        r.totals.push(frame.values().sum());
+        for (name, ms) in frame {
+            r.passes.entry(name).or_default().push(ms);
+        }
+    }
+    r.timed.retain(|&f| f > stats.frame);
+    r.close();
+    r.times()
+}
+
+/// The view, lighting and output a render of `view` takes instead.
+pub(crate) fn settings<'a>(
+    view: &LitView<'a>,
+    own: &ViewLighting,
+    output: &ViewOutput,
+) -> (LitView<'a>, ViewLighting, ViewOutput) {
+    let (mut view, mut lit, mut output) = (*view, *own, output.clone());
+    if let Some(mut r) = recorder()
+        && *r.history.get_or_insert(view.history) == view.history
+    {
+        lit = lighting(r.variant(), own);
+        view.lens.shutter = 0.0;
+        view.camera_cut = r.lit == 0;
+        view.screenshot = r
+            .shoots()
+            .then_some(ScreenshotRequest::SceneReferred { rec709: true });
+        match r.variant().get("rr") {
+            Some("0") => output.reconstruction = Reconstruction::Off,
+            Some("dlaa") => output.reconstruction = Reconstruction::Dlaa,
+            Some("1") => output.reconstruction = Reconstruction::default(),
+            Some(v) => panic!("rr={v}"),
+            None if r.variant().reference() => output.reconstruction = Reconstruction::Off,
+            None => {}
+        }
+    }
+    (view, lit, output)
+}
+
+/// Frame `id` rendered the view of `history` with the pipelines it asked for, or didn't (`exact`).
+pub(crate) fn rendered(history: ViewHistoryId, id: u64, exact: bool) {
+    let Some(mut r) = recorder() else {
+        return;
+    };
+    if r.history != Some(history) || !exact {
+        return;
+    }
+    if r.shoots() {
+        r.images.insert(id);
+    }
+    if r.times() {
+        r.timed.insert(id);
+    }
+    r.lit += 1;
+}
