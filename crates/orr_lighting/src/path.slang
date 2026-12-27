@@ -1447,10 +1447,16 @@ public Interior gbuffer_interior<S : ISurfaces>(SceneRoot* s, ViewConstants* v, 
     return interior;
 }
 
+// Whether one pixel of each block of the root's view runs its path, and all of its layers.
+public bool block_paths(PathRoot r)
+{
+    return path_trial(r, EXP_FILL_2 | EXP_FILL_4);
+}
+
 // Whether the pixels of the root's view that run no path are filled from the others.
 public bool fills_pixels(PathRoot r)
 {
-    return path_trial(r, EXP_FILL_2 | EXP_FILL_4);
+    return block_paths(r) && !path_trial(r, EXP_FILL_NONE);
 }
 
 // The pixels on a side of the blocks of which one pixel runs its path, where the others are filled.
@@ -1463,20 +1469,29 @@ public uint fill_side(PathRoot r)
 // cuts have no place in that order.
 public bool packs_paths(PathRoot r)
 {
-    return fills_pixels(r) && path_trial(r, EXP_FILL_PACKED) && all((r.gbuffer.extent & (fill_side(r) - 1)) == 0);
+    return block_paths(r) && path_trial(r, EXP_FILL_PACKED) && all((r.gbuffer.extent & (fill_side(r) - 1)) == 0);
 }
 
 // What a path stands for of its pixel's light.
 public float path_share(PathRoot r)
 {
-    return fills_pixels(r) ? 1.0 : 1.0 / r.pixel_fraction;
+    if (fills_pixels(r))
+        return 1.0;
+    if (!block_paths(r))
+        return 1.0 / r.pixel_fraction;
+    // A full path runs whether or not it is its pixel's turn.
+    float turn = 1.0 / float(fill_side(r) * fill_side(r));
+    float full = sparse_paths(r) || walks_apart(r) ? 1.0 / float(r.block * r.block) : 0.0;
+    return 1.0 / (turn + full - turn * full);
 }
 
 // Whether `pixel`'s path runs this frame, with probability `PathRoot.pixel_fraction`.
 public bool runs_path(PathRoot r, uint2 pixel)
 {
-    if (fills_pixels(r))
+    if (block_paths(r))
     {
+        if (full_launch(r))
+            return true;
         uint side = fill_side(r);
         return all(block_turn(r.frame, r.seed, side, pixel / side) == pixel);
     }
@@ -1541,6 +1556,8 @@ public bool sparse_paths(PathRoot r)
 // With EXP_FILL_*, the view's launch takes the pixels that run their path first and the others after
 // them, so that the threads of a group all trace or all don't.
 [Host] public static const uint EXP_FILL_PACKED = 1 << 8;
+// With EXP_FILL_*, the others stay dark and the paths that run stand for them.
+[Host] public static const uint EXP_FILL_NONE = 1 << 9;
 
 // Whether the root's view tries the experiment of bit `bit` (EXP_*).
 public bool path_trial(PathRoot r, uint bit)
