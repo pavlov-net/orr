@@ -346,7 +346,7 @@ ShadowWalk trace_shadow(PathRoot r, uint slot, PathWords at, uint flags, float e
     uint draw = 0;
     if (counts)
     {
-        count_at = shadow_cell(r.cache, r.scene, origin, job);
+        count_at = shadow_cell(shadow_place(r.cache, r.scene, origin), far && job != feedback_environment(r.set) ? JOB_FIRST_DIRECTIONAL : job);
         draw = pcg3d(uint3(slot, r.frame, asuint(origin.x) ^ asuint(origin.z))).x;
         int known = shadow_known(r.cache, count_at);
         if (known >= 0 && unit_float(draw) >= r.cache.neural.shadow_keep)

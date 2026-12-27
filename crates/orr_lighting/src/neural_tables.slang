@@ -55,6 +55,8 @@ public static const float TABLE_BRIGHTEST = 10.0;
 public static const uint NEURAL_SHADOWS = 1 << 10;
 // So do the world cache's update paths.
 public static const uint NEURAL_SHADOWS_UPDATES = 1 << 11;
+// Paths' light candidates are resampled by how often the place sees each light, too.
+public static const uint NEURAL_SHADOWS_PICK = 1 << 12;
 [Host] public static const uint SHADOW_CELLS = 1 << 22;
 // The rays a place holds for a light before their word is taken, and before it halves them.
 public static const uint SHADOW_NEED = 32;
