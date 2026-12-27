@@ -258,6 +258,8 @@ impl NeuralCache {
         frame: u64,
         clear: bool,
         step: f32,
+        // The lights changed a moment ago: hold less.
+        hinted: bool,
     ) -> GpuPtr<NeuralCacheGpu> {
         let s = &self.settings;
         if s.report && frame % 32 == 0 {
@@ -308,7 +310,7 @@ impl NeuralCache {
                 gloss: s.gloss,
                 gloss_share: s.gloss_share,
                 regions: self.regions.gpu(),
-                drift: s.drift,
+                drift: if hinted { -6.0 } else { s.drift },
                 drift_frames: s.drift_frames,
                 frame: frame as u32,
                 hides: s.hides,

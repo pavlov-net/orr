@@ -22,6 +22,7 @@ a = p.parse_args()
 BRIGHT = "regain=32,regain_wide=1"
 FORGETS = BRIGHT + ",regain_change=50,regain_frame=400"
 PATHS = "sparse=1,photons=25,exp=128,nrc=2097152,depth=8"
+TABLE = "nrc=2163136,nrc_base=-7,nrc_hides=0,nrc_drift=0,go=10,seen=25"
 S = {
     "main": "",
     "photons": "photons=25",
@@ -32,15 +33,18 @@ S = {
     "forgets": FORGETS,
     "paths": PATHS,
     "all": PATHS + "," + FORGETS,
+    # With the table of bounced light.
+    "table": PATHS + "," + TABLE + "," + FORGETS,
     # Fixes for the light cache's own delay.
     "hint": "hint=60",
     "snap": "snap=35,changed=4",
     "changed": "changed=4",
     "allhint": PATHS + "," + FORGETS + ",hint=60",
+    "tablehint": PATHS + "," + TABLE + "," + FORGETS + ",hint=60",
 }
-EACH = "main photons sparse search depth bright forgets hint snap all allhint"
-SHORT = "main sparse bright forgets hint all allhint"
-MOVE = "main photons sparse search bright forgets all"
+EACH = "main photons sparse search depth bright forgets hint snap all allhint table tablehint"
+SHORT = "main bright forgets hint all allhint table tablehint"
+MOVE = "main photons sparse search bright forgets all table"
 
 LAKE = ["--script", "lakeside", "--script-frames", "100000000", "--ev100", "9"]
 # name: program, arguments, environment, script, rows, frames of a reference
@@ -83,9 +87,10 @@ for name, (program, args, env, script, rows, frames) in JOBS.items():
     }
     exe = os.path.join(os.path.abspath(a.bin), program + (".exe" if os.name == "nt" else ""))
     extra = "," + a.extra if a.extra else ""
+    most = max(1, -(-len(rows) // -(-len(rows) // 7)))
     # The references in a run of their own, so that neither run is too long.
     runs = [("refs", ["still:" + a.extra])]
-    runs += [(f"rows{k // 6}", [f"{r}:{(S[r] + extra).strip(',')}" for r in rows[k : k + 6]]) for k in range(0, len(rows), 6)]
+    runs += [(f"rows{k // most}", [f"{r}:{(S[r] + extra).strip(',')}" for r in rows[k : k + most]]) for k in range(0, len(rows), most)]
     for part, settings in runs:
         if part == "refs" and all(os.path.exists(env["ORR_REC_REF"] + f".{k}") for k in ((0, 1) if not script.startswith("move") else (60, 61, 120, 121, 180, 181))):
             continue
