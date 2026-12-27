@@ -2065,10 +2065,7 @@ impl<'a> Frame<'a> {
         let exact_paths = paths_ran.as_ref().is_none_or(PathsRan::exact);
         state.samples = state.samples.wrapping_add(1);
         list.barrier(traced, Stages::COMPUTE, Hazards::empty());
-        let fills = lighting.pixel_fill & 3 != 0
-            && lighting.pixel_fraction < 1.0
-            && lighting.reference.is_none()
-            && look;
+        let fills = lighting.fills_pixels() && lighting.reference.is_none() && look;
         if fills {
             kernels.record_guides(list, paths, &pass, lighting)?;
             list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());

@@ -1,4 +1,4 @@
-// `pixel_fill`'s three kernels, in the order they run.
+// `pixel_fill`'s kernels, in the order they run.
 #include "orr_root.h"
 import orr_lighting.pixel_fill;
 
@@ -25,4 +25,19 @@ void fill(uint3 id: SV_DispatchThreadID)
 {
     if (all(id.xy < root.view.extent))
         fill_body(root, id.xy);
+}
+
+[shader("compute")]
+[numthreads(32, 1, 1)]
+void learn_wide(uint3 id: SV_DispatchThreadID)
+{
+    learn_wide_body(root, id.x);
+}
+
+[shader("compute")]
+[numthreads(8, 4, 1)]
+void widen(uint3 id: SV_DispatchThreadID)
+{
+    if (all(id.xy < root.view.extent))
+        widen_body(root, id.xy);
 }
