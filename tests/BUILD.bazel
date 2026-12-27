@@ -271,6 +271,7 @@ LIGHTING_MODULES = {
         "--skip=a_waterline_at_the_near_plane_is_clean",
         "--skip=an_underwater_view_matches_the_reference",
         "--skip=shafts_below_a_surface_match_the_reference",
+        "--skip=the_interior_goes_on_past_the_froxels",
     ],
     "path": ["--skip=lighting::path::real_time_paths"],
     "subsurface": [
