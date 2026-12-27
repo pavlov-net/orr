@@ -574,7 +574,7 @@ public static const uint UPDATE_CELL_AT = 0;
 public static const uint UPDATE_VERTEX_AT = 1;
 // A view's under sparse paths: its first word, then the cell a path that is not its block's full one
 // feeds, that of its first bounce's hit.
-[Host] public static const uint PATH_SPARSE_VIEW_RECORD_WORDS = 3;
+[Host] public static const uint PATH_SPARSE_VIEW_RECORD_WORDS = 4;
 public static const uint SPARSE_FEED_AT = 1;
 // A full path's (LIGHT_FULL_PATHS): its first word, then its pixel (`slot_pixel`), and where it takes
 // the light of manifold walks for its whole block, what of that light it gathered, with
@@ -594,8 +594,9 @@ public static const uint FULL_FEEDS_AT = PATH_FULL_RECORD_WORDS;
 // floats), the radiance the path had gathered there, SPARSE_FEED_SET where it feeds one, and the
 // cell's `CacheCell.carry` from SPARSE_FEED_CARRY_SHIFT. The first vertex on the G-buffer's surface,
 // whose stage every path runs, leaves its cell for `sparse_feed` to find (SPARSE_FEED_GBUFFER),
-// with its normal there (`cache_normal_encode`) in place of the key.
-[Host] public static const uint SPARSE_FEED_WORDS = 2;
+// with its normal there (`cache_normal_encode`) in place of the key. The last word holds the neural
+// cache's sample of the vertex (`neural_keep`).
+[Host] public static const uint SPARSE_FEED_WORDS = 3;
 public static const uint SPARSE_FEED_SET = 1u << 16;
 public static const uint SPARSE_FEED_CARRY_SHIFT = 17;
 public static const uint SPARSE_FEED_GBUFFER = 1u << 31;

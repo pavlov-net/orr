@@ -22,6 +22,8 @@ import orr_lighting.light_sampling;
 import orr_lighting.shadow;
 import orr_lighting.specialize;
 import orr_lighting.world_cache;
+import orr_lighting.neural_cache;
+import orr_lighting.neural_tables;
 import orr_lighting.path;
 import orr_lighting.path.common;
 import orr_lighting.path.state;
@@ -1930,15 +1932,22 @@ bool sparse_end(PathRoot r, uint slot, uint2 pixel, bool feedback, PathWords at,
             return false;
     }
     float3 cached;
-    bool found = cache_read_premultiplied(r.cache, cell.key, cached);
+    bool raw = neural_raw(r.cache.neural) && !goes_on;
+    bool net = raw && (r.cache.neural.mode & NEURAL_BROAD) != 0;
+    bool found = !net && cache_read_premultiplied(r.cache, cell.key, cached);
     // Each coarser cell's lookup jitters across its own voxel with a draw of its own, as ORCA
     // dithers each scale's lookup anew.
-    for (uint k = 1; k <= CACHE_UP_LEVELS && !found; k++)
+    for (uint k = 1; k <= CACHE_UP_LEVELS && !found && !net; k++)
     {
         CacheCell above;
         if (!cache_cell_up(r.cache, r.scene, cell, position, n, k, rng.next2(), above))
             break;
         found = cache_read_premultiplied(r.cache, above.key, cached);
+    }
+    if (raw && !found)
+    {
+        cached = neural_hit_light(r.cache, r.scene, position, n, -ray.Direction, rng.next4());
+        found = true;
     }
     if (goes_on)
     {
@@ -2007,6 +2016,8 @@ void sparse_feed(PathRoot r, uint2 pixel, uint4* record, float3 radiance)
         }
         // The cells above it too, as update paths add to them.
         cache_add_up(r.cache, r.scene, key, carry, r.frame, sample, unpack_rgb9e5(a.z));
+        if (r.cache.neural != nullptr)
+            neural_teach(r.cache, load_coherent(feeds + i * SPARSE_FEED_WORDS + 2).x, sample);
     }
 }
 

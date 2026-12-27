@@ -56,9 +56,15 @@ public void neural_inputs(NeuralQuery q, out float4 x[NEURAL_INPUTS / 4 - NEURAL
     x[3] = float4(q.albedo, 1.0);
 }
 
-// The network's inputs at `q`.
-public void neural_vector(NeuralQuery q, float4 features[NEURAL_LEVELS], out half x[NEURAL_INPUTS])
+// The network's inputs at `q`, in mode `mode`.
+public void neural_vector(uint mode, NeuralQuery q, float4 features[NEURAL_LEVELS], out half x[NEURAL_INPUTS])
 {
+    if ((mode & NEURAL_RAW) != 0)
+    {
+        q.roughness = 0.0;
+        q.specular = 1.0;
+        q.albedo = float3(0.0);
+    }
     float4 rest[NEURAL_INPUTS / 4 - NEURAL_LEVELS];
     neural_inputs(q, rest);
     [ForceUnroll]
@@ -75,13 +81,13 @@ public float3 neural_answer(NeuralCacheGpu* c, NeuralQuery q)
         features[l] = float4(c.features[q.entry[l]]);
     half x[NEURAL_INPUTS];
     half y[NEURAL_OUTPUTS];
-    neural_vector(q, features, x);
+    neural_vector(c.mode, q, features, x);
     net_eval<int(NEURAL_INPUTS), int(NEURAL_WIDTH), int(NEURAL_LAYERS), int(NEURAL_OUTPUTS)>(c.net, x, y);
     float3 light = max(float3(y[0], y[1], y[2]), 0.0);
     return select(isfinite(light), light, float3(0.0));
 }
 
-// The light surface `q` sends along `q.view`, nits, over its albedo.
+// The light surface `q` sends along `q.view`, nits, over its albedo but under NEURAL_RAW.
 public float3 neural_light(NeuralCacheGpu* c, NeuralQuery q)
 {
     return neural_answer(c, q) / c.state.scale;
@@ -139,4 +145,21 @@ public void neural_teach(WorldCacheGpu* cache, uint slot, float3 light)
         return;
     s.light = light;
     s.set = 1;
+}
+
+// Whether the network takes hits' light from their geometry alone.
+public bool neural_raw(NeuralCacheGpu* c)
+{
+    return c != nullptr && (c.mode & NEURAL_RAW) != 0;
+}
+
+// The light of the hit at render-space `p`, whose geometric normal facing the ray is `normal`, along
+// `view`, under NEURAL_RAW.
+public float3 neural_hit_light(WorldCacheGpu* cache, SceneRoot* s, float3 p, float3 normal, float3 view, float4 u)
+{
+    NeuralQuery q = {};
+    neural_entries(cache.neural, cache, s, p, u, q.entry);
+    q.normal = normal;
+    q.view = view;
+    return neural_light(cache.neural, q);
 }
