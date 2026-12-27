@@ -48,7 +48,7 @@ index 77a5c2e1..48cd1d24 100644
  [build-dependencies]
  orr_shaders = { workspace = true, features = ["build"] }
 diff --git a/crates/orr/src/lib.rs b/crates/orr/src/lib.rs
-index 6b1b977d..5892f5e7 100644
+index 75b95863..b4619657 100644
 --- a/crates/orr/src/lib.rs
 +++ b/crates/orr/src/lib.rs
 @@ -129,6 +129,7 @@ use orr_scene::{
@@ -59,7 +59,7 @@ index 6b1b977d..5892f5e7 100644
  
  pub use probe::PixelProbe;
  use probe::{ProbeAt, record_probe, take_probe};
-@@ -1323,6 +1324,22 @@ impl Renderer {
+@@ -1326,6 +1327,22 @@ impl Renderer {
      /// display's slot for it.
      pub fn begin_frame<'a>(&'a mut self, desc: FrameDesc<'a>) -> Result<Frame<'a>> {
          let _zone = orr_gpu::zone!("begin_frame");
@@ -82,7 +82,7 @@ index 6b1b977d..5892f5e7 100644
          let poll = orr_gpu::zone!("poll path kernels");
          self.lighting.paths.poll();
          drop(poll);
-@@ -1679,6 +1696,10 @@ impl<'a> Frame<'a> {
+@@ -1682,6 +1699,10 @@ impl<'a> Frame<'a> {
          lighting: &ViewLighting,
          output: &ViewOutput,
      ) -> Result<()> {
@@ -93,7 +93,7 @@ index 6b1b977d..5892f5e7 100644
          self.resolve_view(view, lighting, output).map(|_| ())
      }
  
-@@ -1815,6 +1836,28 @@ impl<'a> Frame<'a> {
+@@ -1818,6 +1839,28 @@ impl<'a> Frame<'a> {
          lighting: &ViewLighting,
          output: &ViewOutput,
          hooks: &mut ViewHooks<'_>,
@@ -124,10 +124,10 @@ index 6b1b977d..5892f5e7 100644
          if let Paths::Failed(e) = &self.lighting.paths {
 diff --git a/crates/orr/src/record.rs b/crates/orr/src/record.rs
 new file mode 100644
-index 00000000..b15ef9c8
+index 00000000..e8a8d72e
 --- /dev/null
 +++ b/crates/orr/src/record.rs
-@@ -0,0 +1,761 @@
+@@ -0,0 +1,780 @@
 +//! Experiment: measures any program's view against the accumulation reference. With `ORR_REC` set
 +//! to a directory, the first history a program renders runs each setting of `ORR_REC_VARIANTS` in
 +//! turn, separated by `|`: a name, then after a colon `key=value` pairs separated by commas. The
@@ -640,6 +640,9 @@ index 00000000..b15ef9c8
 +    let (width, columns) = (images.size[0], images.size[0].div_ceil(TILE));
 +    let variance = |[s, q]: [f64; 2], n: f64| ((q - s * s / n) / (n - 1.0)).max(0.0) / n;
 +    let (mut tile_bias, mut tile_abs, mut heavy) = (0.0, 0.0, 0);
++    // Each tile's bias with its sign, and how much its light changes from frame to frame.
++    let mut worst = Vec::new();
++    let mut flicker = Vec::new();
 +    for (i, (a, b)) in images.tiles.iter().zip(&reference.tiles).enumerate() {
 +        let w = TILE.min(width - i % columns * TILE);
 +        let h = TILE.min(images.size[1] - i / columns * TILE);
@@ -647,16 +650,31 @@ index 00000000..b15ef9c8
 +        let m = f64::from(reference.count);
 +        let base = (0..3).map(|c| b[c][0] / m / area).sum::<f64>() / 3.0 + floor;
 +        let (mut square, mut spread) = (0.0, 0.0);
++        let sign = (0..3)
++            .map(|c| a[c][0] / n - b[c][0] / m)
++            .sum::<f64>()
++            .signum();
++        let change = (0..3).map(|c| variance(a[c], n) * n).sum::<f64>() / 3.0;
++        flicker.push(change.sqrt() / area / base);
 +        for c in 0..3 {
 +            let d = (a[c][0] / n - b[c][0] / m) / area / base;
 +            square += d * d / 3.0;
 +            spread += (variance(a[c], n) + variance(b[c], m)) / (area * area * base * base) / 3.0;
 +        }
 +        let real = (square - spread).max(0.0);
++        worst.push((i % columns * TILE, i / columns * TILE, sign * real.sqrt()));
 +        tile_bias += real;
 +        tile_abs += real.sqrt();
 +        heavy += u32::from(real.sqrt() > 0.05);
 +    }
++    worst.sort_by(|a, b| b.2.abs().total_cmp(&a.2.abs()));
++    let worst: Vec<_> = worst
++        .iter()
++        .take(5)
++        .map(|(x, y, bias)| format!("[{x},{y},{bias:.4}]"))
++        .collect();
++    let flicker_worst = flicker.iter().copied().fold(0.0, f64::max);
++    let flicker = flicker.iter().sum::<f64>() / flicker.len() as f64;
 +    let tiles = images.tiles.len() as f64;
 +    let noise = mean
 +        .iter()
@@ -709,13 +727,14 @@ index 00000000..b15ef9c8
 +        (flips, mean)
 +    });
 +    format!(
-+        ",\"bias\":{bias:.5},\"tile_bias_rms\":{:.5},\"tile_bias_mean\":{:.5},\"tiles_over_5pct\":{:.4},\"noise\":{noise:.4},\"error_frame\":{single:.4},\"error_mean\":{:.4},\"flip_frame\":{:.4},\"flip_mean\":{:.4}",
++        ",\"bias\":{bias:.5},\"tile_bias_rms\":{:.5},\"tile_bias_mean\":{:.5},\"tiles_over_5pct\":{:.4},\"noise\":{noise:.4},\"error_frame\":{single:.4},\"error_mean\":{:.4},\"flip_frame\":{:.4},\"flip_mean\":{:.4},\"flicker\":{flicker:.5},\"flicker_worst\":{flicker_worst:.4},\"worst_tiles\":[{}]",
 +        (tile_bias / tiles).sqrt(),
 +        tile_abs / tiles,
 +        f64::from(heavy) / tiles,
 +        error(&mut mean.iter().map(|p| luminance(*p))),
 +        f64::from(flips) / kept,
 +        flip_mean,
++        worst.join(","),
 +    )
 +}
 +
