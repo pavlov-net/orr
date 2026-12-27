@@ -51,6 +51,7 @@ import orr_lighting.media;
 import orr_lighting.environment;
 import orr_scene.lights;
 import orr_lighting.light_sampling;
+import orr_lighting.neural_cache;
 import orr_lighting.world_cache;
 import orr_lighting.subsurface;
 import orr_lighting.shadow;
@@ -1271,6 +1272,7 @@ public struct CacheUpdate
     private uint carry[UPDATE_VERTICES];    // the cell's `CacheCell.carry`, for the cells above it
     float3 scale[UPDATE_VERTICES];      // 1 / (throughput x albedo) per channel, 0 where the albedo is
     float3 before[UPDATE_VERTICES];     // the path's radiance on arrival
+    private uint kept[UPDATE_VERTICES];     // the neural cache's sample of it (`neural_keep`)
 
     __init()
     {
@@ -1282,6 +1284,7 @@ public struct CacheUpdate
             carry[i] = 0;
             scale[i] = float3(0.0);
             before[i] = float3(0.0);
+            kept[i] = 0xffffffff;
         }
     }
 
@@ -1290,7 +1293,7 @@ public struct CacheUpdate
     // `albedo` (`pack_rgb9e5`), with `radiance` gathered, and drew `u` for it: whether it adds to
     // a cell for the vertex, and that cell's key and `CacheCell.carry` in `fed`.
     [mutating]
-    bool vertex(PathRoot r, float3 weight, uint albedo, float3 position, float3 normal, float3 radiance, float u, out uint3 fed)
+    bool vertex(PathRoot r, float3 weight, uint albedo, float3 position, float3 normal, float3 radiance, float u, uint3 seen, out uint3 fed)
     {
         fed = uint3(0);
         if (count >= UPDATE_VERTICES || !any(weight > 1e-6))
@@ -1302,6 +1305,7 @@ public struct CacheUpdate
         this.albedo[count] = albedo;
         scale[count] = select(weight > 1e-6, 1.0 / weight, float3(0.0));
         before[count] = radiance;
+        kept[count] = neural_keep(r.cache, r.scene, position, seen.z, seen.x, albedo, seen.y, r.frame ^ asuint(position.x));
         count++;
         return true;
     }
@@ -1314,6 +1318,7 @@ public struct CacheUpdate
         {
             float3 sample = (radiance - before[i]) * scale[i];
             cache_add_up(r.cache, r.scene, keys[i], carry[i], r.frame, sample, unpack_rgb9e5(albedo[i]));
+            neural_teach(r.cache, kept[i], sample);
         }
     }
 }
