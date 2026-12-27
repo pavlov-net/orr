@@ -5,8 +5,9 @@ use orr_gpu::GpuPtr;
 use orr_math::{DVec3, UVec2, Vec2, Vec3};
 
 use crate::InstanceRange;
-use crate::raster::GRID_X;
-use crate::shaders::wind::{WAKE_POINTS, WakeGpu, WakePoint, WindBend, WindRoot};
+use crate::raster::dispatch_grid;
+use crate::shaders::types::{SceneRoot, SeenView};
+use crate::shaders::wind::{WAKE_POINTS, WakeGpu, WakePoint, WindBend, WindRange, WindRoot};
 
 /// The air over a rectangle of the ground, a velocity per cell.
 #[derive(Clone, Copy, Debug)]
@@ -23,10 +24,10 @@ pub struct WindField {
     pub cell: f32,
 }
 
-/// What [`SceneCompute::sway`](crate::SceneCompute::sway) poses the copies of a range by.
+/// Copies that sway ([`Wind::copies`]).
 #[derive(Clone, Copy, Debug)]
-pub struct Wind<'a> {
-    /// The copies: each with its own pose block, in a pose group written by [`GroupWriter::Gpu`].
+pub struct Swaying {
+    /// Each with its own pose block, in a pose group written by [`GroupWriter::Gpu`].
     ///
     /// [`GroupWriter::Gpu`]: crate::GroupWriter::Gpu
     pub copies: InstanceRange,
@@ -34,6 +35,14 @@ pub struct Wind<'a> {
     ///
     /// [`Scenes::pose_block`]: crate::Scenes::pose_block
     pub parts: u32,
+}
+
+/// What [`SceneCompute::sway`](crate::SceneCompute::sway) poses copies by.
+#[derive(Clone, Copy, Debug)]
+pub struct Wind<'a> {
+    /// The copies, every range's in one pass over the GPU: a call for each range has the GPU wait
+    /// between them.
+    pub copies: &'a [Swaying],
     /// The prevailing wind, world x and z: the air's velocity without `field`, and the breeze the
     /// plants bend to on top of the air, 0.15 of it, as NVIDIA's forest sample adds its ambient
     /// breeze.
@@ -64,44 +73,77 @@ fn live_field(wind: &Wind<'_>) -> Option<WindField> {
     wind.field.filter(|f| f.size.x > 0 && f.size.y > 0)
 }
 
+/// The ranges of a [`Wind`] that have something to pose, with the running totals of their slots and
+/// of the workgroups the sway gives them.
+#[derive(Default)]
+pub(crate) struct Ranges {
+    pub(crate) ranges: Vec<WindRange>,
+    pub(crate) slots_end: Vec<u32>,
+    pub(crate) groups_end: Vec<u32>,
+}
+
+impl Ranges {
+    pub(crate) fn of(copies: &[Swaying]) -> Self {
+        let mut out = Self::default();
+        let (mut slots, mut groups) = (0, 0);
+        for s in copies {
+            if s.copies.count == 0 || s.parts == 0 {
+                continue;
+            }
+            slots += s.copies.count;
+            groups += (u64::from(s.copies.count) * u64::from(s.parts)).div_ceil(64) as u32;
+            out.ranges.push(WindRange {
+                first: s.copies.first,
+                count: s.copies.count,
+                parts: s.parts,
+                _pad0: 0,
+            });
+            out.slots_end.push(slots);
+            out.groups_end.push(groups);
+        }
+        out
+    }
+}
+
 /// The kernels' root for `wind` at time `time` s, which measures copies through `views`, in the
-/// frame of the scene's first focus `origin`, and the grids of workgroups of the sway, of a thread
-/// per copy and of the bend.
+/// frame of the scene's first focus `origin`; [`Ranges`]' part of it stays empty.
 pub(crate) fn root(
-    scene: GpuPtr<crate::shaders::types::SceneRoot>,
-    (views, view_count): (GpuPtr<crate::shaders::types::SeenView>, u32),
+    scene: GpuPtr<SceneRoot>,
+    (views, view_count): (GpuPtr<SeenView>, u32),
     wind: &Wind<'_>,
     wake: GpuPtr<WakeGpu>,
     time: f64,
     origin: DVec3,
-) -> (WindRoot, [u32; 3], [u32; 3], [u32; 3]) {
+) -> WindRoot {
     let field = live_field(wind);
     let corner = field.map_or(DVec3::ZERO, |f| f.corner - origin);
-    let threads = u64::from(wind.copies.count) * u64::from(wind.parts);
-    let groups = threads.div_ceil(64) as u32;
-    let root = WindRoot {
+    WindRoot {
         scene,
         field: field.map_or(GpuPtr::NULL, |f| f.cells.cast()),
         views,
         bend: wind.bend,
         wake,
-        first: wind.copies.first,
-        count: wind.copies.count,
-        parts: wind.parts,
+        ranges: GpuPtr::NULL,
+        slots_end: GpuPtr::NULL,
+        groups_end: GpuPtr::NULL,
+        range_count: 0,
+        slots: 0,
+        groups: 0,
         view_count,
         size_x: field.map_or(1, |f| f.size.x),
         size_z: field.map_or(1, |f| f.size.y),
         cell: field.map_or(1.0, |f| f.cell),
         // The kernel's waves repeat every 1000 s.
         time: time.rem_euclid(1000.0) as f32,
-        _pad0: 0,
-        _pad1: 0,
         wind: [wind.wind.x, wind.wind.y, corner.x as f32, corner.z as f32],
-    };
-    let grid = |groups: u32| [groups.min(GRID_X), groups.div_ceil(GRID_X), 1];
+    }
+}
+
+/// The workgroup grids of the kernels of `root`, for `wind`: the bend's, a thread per copy's and the
+/// sway's.
+pub(crate) fn grids(wind: &Wind<'_>, root: &WindRoot) -> [[u32; 3]; 3] {
     let cells = wind.bend_cells().div_ceil(64) as u32;
-    let copies = wind.copies.count.div_ceil(64);
-    (root, grid(groups), grid(copies), grid(cells))
+    [cells, root.slots.div_ceil(64), root.groups].map(dispatch_grid)
 }
 
 /// A body brushing through foliage, as NVIDIA's forest sample's player wake: it pushes aside the

@@ -1,7 +1,8 @@
 // Sways the parts of copies whose joints sway in the wind, as NVIDIA's forest sample does in its
 // wind simulation mode (vk_forest_ray_tracing, Apache 2.0: forest_shaderio.h
-// computeLocalBoneTransform3x4, plant_sway.h). One thread per part of each slot of a range; each
-// writes its part's transform into the copy's pose block of its pose group.
+// computeLocalBoneTransform3x4, plant_sway.h). One thread per part of each slot of each range, a
+// range in workgroups of its own; each writes its part's transform into the copy's pose block of its
+// pose group.
 //
 // Every joint turns about its pivot by its lean and a sway wave, both scaled by the influence of
 // the plants' bend at the copy's root, about the axis across that bend; a part takes the turns of
@@ -28,6 +29,7 @@
 import orr_shaders.abi;
 import orr_shaders.math;
 import orr_shaders.random;
+import orr_shaders.sampling;
 import orr_scene.tables;
 import orr_scene.hit;
 import orr_scene.visibility;
@@ -73,6 +75,15 @@ public struct WakeGpu
     WakePoint points[WAKE_POINTS];
 }
 
+// Slots whose copies sway.
+struct WindRange
+{
+    uint first; // the first slot
+    uint count; // slots
+    uint parts; // threads per slot: the most parts of its copies' meshes
+    uint _pad0;
+}
+
 struct WindRoot
 {
     SceneRoot* scene;
@@ -80,16 +91,17 @@ struct WindRoot
     SeenView* views;     // `view_count`: each view's last render of the scene
     WindBend* bend;      // per field cell; one without a field
     WakeGpu* wake;       // null: none
-    uint first;          // the first slot
-    uint count;          // slots
-    uint parts;          // threads per slot: the most parts of its copies' meshes
+    WindRange* ranges;   // `range_count`
+    uint* slots_end;     // per range, the slots of those up to it
+    uint* groups_end;    // per range, the workgroups `sway` gives those up to it
+    uint range_count;
+    uint slots;          // in every range
+    uint groups;         // workgroups of `sway` in every range
     uint view_count;
     uint size_x;         // field cells along x; 1 without a field
     uint size_z;         // field cells along z; 1 without a field
     float cell;          // m per field cell edge
     float time;          // s, in a 1000 s cycle
-    uint _pad0;
-    uint _pad1;
     float4 wind;         // xy: the prevailing wind; zw: the field's corner, x and z in the frame of
                          // the scene's first focus
 }
@@ -296,7 +308,7 @@ float wake_angle(WakeGpu* w, MeshGpu* mesh, uint level, uint joint, float relati
     return min(pushed * w.lo.w * pow(relative, w.depth_exponent) * compensation, w.most_push);
 }
 
-// Per slot of the range, before `sway`: how far the joints of its copy turn past the angles the
+// Per slot of the ranges, before `sway`: how far the joints of its copy turn past the angles the
 // cook bounds its merges by (`RunStateGpu.exceed`), by which `sway` and the animation pass
 // measure it (`exceeded_reach`). A joint turns by its lean and sway times the wind's influence and
 // the chain compensation, plus the wake's push, at most MOST_TURN; the cook bounds its turn by its
@@ -310,9 +322,10 @@ float wake_angle(WakeGpu* w, MeshGpu* mesh, uint level, uint joint, float relati
 void exceed(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
 {
     uint t = grid_index(group) * 64 + lane.x;
-    if (t >= root.count)
+    if (t >= root.slots)
         return;
-    uint slot = root.first + t;
+    uint r = upper_bound(root.slots_end, root.range_count, t);
+    uint slot = root.ranges[r].first + (r > 0 ? t - root.slots_end[r - 1] : t);
     SceneRoot* s = root.scene;
     InstanceGpu base = s.instances[slot];
     if (base.flags == 0 || (base.flags & INSTANCE_SKINNED) != 0 || base.pose_group == 0)
@@ -328,8 +341,8 @@ void exceed(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
     // A state no writer measured this frame reads as 0 (`run_exceed`).
     if (wake == nullptr && strength <= NOMINAL_WIND)
         return;
-    RunStateGpu* r = take_run_state(s, s.slot_state + slot);
-    if (r == nullptr)
+    RunStateGpu* run = take_run_state(s, s.slot_state + slot);
+    if (run == nullptr)
         return;
     MeshGpu* mesh = s.meshes + model.mesh;
     float compensation = chain_compensation(mesh);
@@ -350,19 +363,24 @@ void exceed(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
         if (turn > most * bound)
             most = bound > 0.0 ? turn / bound : LARGEST_FLOAT;
     }
-    r.exceed = most - 1.0;
-    r.exceed_frame = s.frame_index;
+    run.exceed = most - 1.0;
+    run.exceed_frame = s.frame_index;
 }
 
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void sway(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
 {
-    uint t = grid_index(group) * 64 + lane.x;
-    if (t >= root.count * root.parts)
+    uint g = grid_index(group);
+    if (g >= root.groups)
         return;
-    uint slot = root.first + t / root.parts;
-    uint part = t % root.parts;
+    uint r = upper_bound(root.groups_end, root.range_count, g);
+    WindRange range = root.ranges[r];
+    uint t = (r > 0 ? g - root.groups_end[r - 1] : g) * 64 + lane.x;
+    if (t >= range.count * range.parts)
+        return;
+    uint slot = range.first + t / range.parts;
+    uint part = t % range.parts;
     SceneRoot* s = root.scene;
     InstanceGpu base = s.instances[slot];
     if (base.flags == 0 || (base.flags & INSTANCE_SKINNED) != 0 || base.pose_group == 0)

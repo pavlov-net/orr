@@ -16,8 +16,8 @@ use orr::pack::material::{Material, slot};
 use orr::pack::{AffineRows, Archive, AssetId, Class, Target, instance};
 use orr::scene::{
     GroupKind, GroupWriter, InstanceFlags, InstanceRange, InstancesDesc, ModelId, MountId,
-    PixelSwitch, Pose, SceneCompute, SceneWriter, TransformGroupDesc, TransformGroupId, Wind,
-    WindBend,
+    PixelSwitch, Pose, SceneCompute, SceneWriter, Swaying, TransformGroupDesc, TransformGroupId,
+    Wind, WindBend,
 };
 use orr_cook::{
     ArchiveSpec, AssetSpec, CookOptions, FoliageSettings, FoliageSize, GltfLayout, GltfSettings,
@@ -427,25 +427,22 @@ pub(super) fn trees(renderer: &Renderer, mount: MountId, pack: &Archive) -> Vec<
         .collect()
 }
 
-/// The grove's copies that sway, each range with the transforms in a copy's pose block.
+/// The grove's copies that sway.
 pub(super) struct Sway {
-    copies: Vec<(InstanceRange, u32)>,
+    copies: Vec<Swaying>,
     bend: Allocation<WindBend>,
 }
 
 impl Sway {
     pub(super) fn record(&self, c: &mut SceneCompute<'_, '_>) {
-        for &(copies, parts) in &self.copies {
-            c.sway(&Wind {
-                copies,
-                parts,
-                wind: WIND,
-                field: None,
-                bend: self.bend.gpu(),
-                wake: None,
-            })
-            .expect("sway");
-        }
+        c.sway(&Wind {
+            copies: &self.copies,
+            wind: WIND,
+            field: None,
+            bend: self.bend.gpu(),
+            wake: None,
+        })
+        .expect("sway");
     }
 }
 
@@ -529,7 +526,10 @@ pub(super) fn plant_grove(
                 }
             }
             if pose.is_some() {
-                swaying.push((range, part.block));
+                swaying.push(Swaying {
+                    copies: range,
+                    parts: part.block,
+                });
             }
         }
     }
