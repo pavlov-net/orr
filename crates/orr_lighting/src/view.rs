@@ -204,6 +204,11 @@ pub struct LightReuse {
     /// suits MetalFX. DLSS Ray Reconstruction, which keeps such patterns for longer, does better
     /// with about 0.6.
     pub decorrelation: f32,
+    /// Experiment: what candidates know of their visibility. 0 nothing, 1 all, 2 the mean over a
+    /// cell of [`Self::learned_cell`] m.
+    pub learned: u32,
+    /// Experiment: the cell of `learned` 2, m.
+    pub learned_cell: f32,
 }
 
 /// Most neighbors [`LightReuse::neighbors`] takes.
@@ -219,6 +224,8 @@ impl Default for LightReuse {
             confidence_cap: 10.0,
             drop_blocked: true,
             decorrelation: 0.1,
+            learned: 0,
+            learned_cell: 0.0,
         }
     }
 }
@@ -2840,8 +2847,8 @@ impl LightingKernels {
                 confidence_cap: settings.confidence_cap,
                 flags,
                 decorrelation: settings.decorrelation,
-                _pad0: 0,
-                _pad1: 0,
+                learned: settings.learned,
+                learned_cell: settings.learned_cell,
             };
             let passes = [
                 (Masked::ReuseInitial, "light reuse initial"),
