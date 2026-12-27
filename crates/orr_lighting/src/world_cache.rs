@@ -32,6 +32,10 @@ pub static CHANGED_TRIAL: AtomicU32 = AtomicU32::new(8);
 /// this frame.
 pub static FEED_TRIAL: AtomicU32 = AtomicU32::new(0);
 pub(crate) static FEED_NOW: AtomicU32 = AtomicU32::new(0);
+/// Experiment: `CACHE_YOUNG_AT`'s two bits and `CACHE_YOUNG_UPDATE` while the cache forgets after
+/// lights changed, and in this frame.
+pub static YOUNG_TRIAL: AtomicU32 = AtomicU32::new(0);
+pub(crate) static YOUNG_NOW: AtomicU32 = AtomicU32::new(0);
 pub static HINT_TRIAL: [AtomicU32; 3] = [AtomicU32::new(0), AtomicU32::new(4), AtomicU32::new(0)];
 
 /// Experiment: the change of a cell's light, in percent of it, after which the cell takes the new
@@ -230,6 +234,8 @@ impl WorldCache {
         let hinted = since < if grow != 0 { 36.0 } else { hint as f32 };
         let feed = FEED_TRIAL.load(Ordering::Relaxed).min(7);
         FEED_NOW.store(if hinted { feed } else { 0 }, Ordering::Relaxed);
+        let young = YOUNG_TRIAL.load(Ordering::Relaxed).min(7);
+        YOUNG_NOW.store(if hinted { young } else { 0 }, Ordering::Relaxed);
         let mut neural_clear = clear;
         self.old.retain(|(replaced, _)| replaced + 8 > frame);
         if clear || self.asks != neural_cache::asks() {

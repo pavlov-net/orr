@@ -96,6 +96,10 @@ static const uint DIELECTRIC_LINKED_MEDIUM = 1 << 4;
 // Three bits: of the paths other than full ones that find no settled cell to end in, one in 2 to this
 // many feeds that cell.
 [Host] public static const uint CACHE_FEED_AT = 2;
+// Two bits: N for view paths to end in a cell that has yet to settle too, from their opaque vertex
+// N + 1 on; 0 for none. The next bit says so of update paths, from their third.
+[Host] public static const uint CACHE_YOUNG_AT = 5;
+[Host] public static const uint CACHE_YOUNG_UPDATE = 1 << 7;
 // Experiments (`ViewLighting::experiment`), from bit EXP_SHIFT of `PathRoot.cache_flags` on. A view
 // path that left a diffuse lobe may end at a surface of narrow lobes too.
 [Host] public static const uint EXP_SHIFT = 8;

@@ -592,8 +592,8 @@ float cache_read(WorldCacheGpu* c, uint2 key, out float3 radiance)
 // otherwise, takes a cell of any size, or whichever of them all holds the most history, false when
 // none holds any. Only a cell's count of samples picks it, never its light, so the choice doesn't bias
 // the light. No cell above is read that `fed`, the cell a path last added to (`cache_key_over`),
-// adds to.
-bool cache_read_up(WorldCacheGpu* c, SceneRoot* s, inout CacheCell cell, float3 p, float3 n, Sampler rng, out float3 radiance, bool last = true, float widest = 0.0, uint3 fed = uint3(0))
+// adds to. A path for which a `young` cell will do ends in one that has yet to settle.
+bool cache_read_up(WorldCacheGpu* c, SceneRoot* s, inout CacheCell cell, float3 p, float3 n, Sampler rng, out float3 radiance, bool last = true, float widest = 0.0, uint3 fed = uint3(0), bool young = false)
 {
     // Each lookup above jitters across its own voxel, with draws that take none of the caller's.
     Sampler jitter = rng;
@@ -616,7 +616,7 @@ bool cache_read_up(WorldCacheGpu* c, SceneRoot* s, inout CacheCell cell, float3 
             cell = above;
         }
     }
-    return last ? history > 0.0 : cache_settled(history);
+    return last || young ? history > 0.0 : cache_settled(history);
 }
 
 // The resolved premultiplied light of `key`'s cell; false when the cache keeps none, or the cell is
@@ -645,9 +645,9 @@ public bool cache_read_premultiplied(WorldCacheGpu* c, uint2 key, out float3 rad
 }
 
 // `cache_read_up` by a path that may end there, counted as a hit or a miss.
-public bool cache_lookup(WorldCacheGpu* c, SceneRoot* s, inout CacheCell cell, float3 p, float3 n, Sampler rng, out float3 radiance, bool last = true, float widest = 0.0, uint3 fed = uint3(0))
+public bool cache_lookup(WorldCacheGpu* c, SceneRoot* s, inout CacheCell cell, float3 p, float3 n, Sampler rng, out float3 radiance, bool last = true, float widest = 0.0, uint3 fed = uint3(0), bool young = false)
 {
-    bool found = cache_read_up(c, s, cell, p, n, rng, radiance, last, widest, fed);
+    bool found = cache_read_up(c, s, cell, p, n, rng, radiance, last, widest, fed, young);
     count_add(c.counters + (found ? COUNT_HITS : COUNT_MISSES), true);
     return found;
 }

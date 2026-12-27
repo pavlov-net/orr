@@ -61,6 +61,10 @@ S = {
     # Cheaper for sparse paths while the cache forgets: one path in 16 feeds it, or ordinary paths.
     "allfeed": PATHS + "," + FINAL + ",hint=60,hint_gate=2,hint_feed=4",
     "allplain": PATHS + "," + FINAL + ",hint=60,hint_gate=2,hint_feed=7",
+    # And paths that may end in cells of little history then: a view's from its third surface on (2)
+    # or its second (1), update paths from their third too (4 more).
+    **{f"finalyoung{k}": FINAL + f",hint=60,hint_gate=2,hint_young={k}" for k in (1, 2, 5, 6)},
+    **{f"allyoung{k}": PATHS + "," + FINAL + f",hint=60,hint_gate=2,hint_feed=7,hint_young={k}" for k in (1, 2, 5, 6)},
     "tablehint": PATHS + "," + TABLE + "," + FINAL + ",hint=60",
 }
 EACH = "main sparse bright final hint finalhint all allhint table tablehint photons search depth"

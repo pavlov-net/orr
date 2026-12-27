@@ -135,6 +135,7 @@ pub use view::{
 };
 pub use world_cache::{
     CHANGED_TRIAL, FEED_TRIAL, HINT_TRIAL, MAX_CAPACITY_LOG2, SNAP_TRIAL, WorldCacheStats,
+    YOUNG_TRIAL,
 };
 
 use orr_gpu::{ComputePipeline, Device, KernelSet, ShaderModule, ShaderStage, SpecData};

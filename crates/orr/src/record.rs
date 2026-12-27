@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use orr_gpu::Device;
 use orr_lighting::{
     CAUSTIC_TRIAL, CHANGED_TRIAL, FEED_TRIAL, HINT_TRIAL, REPEAT_TRIAL, ReferenceSettings,
-    SNAP_TRIAL, UPDATE_BLOCK_TRIAL, ViewLighting, neural_cache,
+    SNAP_TRIAL, UPDATE_BLOCK_TRIAL, ViewLighting, YOUNG_TRIAL, neural_cache,
 };
 use orr_math::{Quat, Vec3};
 use orr_output::{
@@ -258,6 +258,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
     let mut hint = [0, 4, 0];
     let mut gate = 0;
     let mut feed = 0;
+    let mut young = 0;
     let mut repeat = 0;
     let mut regain = [0, 16, 4, 200, 1, 0, 0, 0, 0, 0, 0];
     let mut pre_exposure = 1;
@@ -330,6 +331,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "hint_gate" => gate = int(),
             "hint_grow" => hint[2] = int(),
             "hint_feed" => feed = int(),
+            "hint_young" => young = int(),
             "snap" => snap[0] = int(),
             "snap_noise" => snap[1] = int(),
             // Launches of the view's paths a frame, averaged before any denoiser: what light with
@@ -369,7 +371,11 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
         .iter()
         .zip(snap)
         .chain(HINT_TRIAL.iter().zip(hint))
-        .chain([(&orr_scene::BRIGHTNESS_GATE, gate), (&FEED_TRIAL, feed)])
+        .chain([
+            (&orr_scene::BRIGHTNESS_GATE, gate),
+            (&FEED_TRIAL, feed),
+            (&YOUNG_TRIAL, young),
+        ])
     {
         trial.store(value, Ordering::Relaxed);
     }

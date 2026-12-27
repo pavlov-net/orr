@@ -47,9 +47,9 @@ use crate::shaders::{
         HOT_DEPTH_MASK, INTERIOR_POINT_WORDS, MANIFOLD_BASE_WORDS,
     },
     path::{
-        CACHE_FEED_AT, CACHE_SPARSE, CACHE_TERMINATE, EXP_SHIFT, LIGHT_ENVIRONMENT_BY_RAYS,
-        LIGHT_FEEDBACK_COUNT, LIGHT_FULL_PATHS, LIGHT_REPLAYS, LIGHT_WALKS_APART, SSS_FIRST_ONLY,
-        SSS_PRIMARY_ONLY,
+        CACHE_FEED_AT, CACHE_SPARSE, CACHE_TERMINATE, CACHE_YOUNG_AT, EXP_SHIFT,
+        LIGHT_ENVIRONMENT_BY_RAYS, LIGHT_FEEDBACK_COUNT, LIGHT_FULL_PATHS, LIGHT_REPLAYS,
+        LIGHT_WALKS_APART, SSS_FIRST_ONLY, SSS_PRIMARY_ONLY,
     },
     restir::{RESTIR_DROPS_BLOCKED, RESTIR_HISTORY, RESTIR_MAX_NEIGHBORS},
 };
@@ -3035,7 +3035,10 @@ impl LightingKernels {
             } | if reference {
                 0
             } else {
-                lighting.experiment << EXP_SHIFT | (feed % 7) << CACHE_FEED_AT
+                lighting.experiment << EXP_SHIFT
+                    | (feed % 7) << CACHE_FEED_AT
+                    | crate::world_cache::YOUNG_NOW.load(std::sync::atomic::Ordering::Relaxed)
+                        << CACHE_YOUNG_AT
             },
             block: 1,
             feedback: view.feedback[written].target.store,

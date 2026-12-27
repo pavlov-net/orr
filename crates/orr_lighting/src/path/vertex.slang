@@ -1542,6 +1542,8 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
                 alone = !ends && walks_for_block(r);
             }
         }
+        uint from = (r.cache_flags >> CACHE_YOUNG_AT) & 3;
+        bool young = update ? opaque >= 3 && (r.cache_flags & CACHE_YOUNG_UPDATE) != 0 : from != 0 && opaque > from;
         float3 cached;
         if (first && !(neural && ends))
         {
@@ -1570,7 +1572,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             }
             alive = false;
         }
-        else if ((ends || alone) && cache_lookup(r.cache, r.scene, cell, g.position, cache_normal(g), rng, cached, last, widest, fed))
+        else if ((ends || alone) && cache_lookup(r.cache, r.scene, cell, g.position, cache_normal(g), rng, cached, last, widest, fed, young))
         {
             if (alone)
                 walk_alone(r, slot);
