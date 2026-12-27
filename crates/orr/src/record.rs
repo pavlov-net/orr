@@ -15,6 +15,9 @@
 //!
 //! With `ORR_REC_SCRIPT` the lights change or things move while a setting runs, and every frame
 //! counts. `record/script.rs` describes it.
+//!
+//! `flip_tiles` are the 95th and 99th percentile and the most of the FLIP over tiles of 16 pixels,
+//! each the mean of the kept frames; every setting's tiles are in its `.tiles` file.
 
 use std::collections::{BTreeMap, HashSet};
 use std::io::Write as _;
@@ -48,7 +51,7 @@ const SWING: u32 = 16;
 const REFERENCE_WARM: u32 = 8;
 /// Pixels on a side of the tiles that bias is measured over.
 const TILE: usize = 16;
-/// Single frames kept for FLIP.
+/// Single frames kept for FLIP, unless `ORR_REC_KEPT` says.
 const KEPT: usize = 4;
 /// Share of the mean luminance added to a ratio's denominator.
 const FLOOR: f64 = 0.01;
@@ -141,6 +144,7 @@ struct Recorder {
     variants: Vec<Variant>,
     warm: u32,
     frames: u32,
+    kept_frames: usize,
     history: Option<ViewHistoryId>,
     at: usize,
     /// Lit frames of the variant so far.
@@ -206,6 +210,7 @@ fn recorder() -> Option<std::sync::MutexGuard<'static, Recorder>> {
             variants,
             warm: number("ORR_REC_WARM", 64),
             frames: number("ORR_REC_FRAMES", 32),
+            kept_frames: number("ORR_REC_KEPT", KEPT as u32) as usize,
             history: None,
             at: 0,
             lit: 0,
@@ -543,7 +548,7 @@ impl Recorder {
                 all[c][1] += tile[c] * tile[c];
             }
         }
-        let every = frames.div_ceil(KEPT).max(1);
+        let every = frames.div_ceil(self.kept_frames).max(1);
         if (now.count as usize).is_multiple_of(every) {
             now.kept.push(pixels);
         }
@@ -729,11 +734,12 @@ fn score(images: &Images, mean: &[[f64; 3]], reference: &Reference, path: &Path)
         .collect();
     let one = vec![[0.2; 3]; error.len()];
     save(path, images.size, &error, &one);
-    compare(images, mean, reference)
+    compare(images, mean, reference, &path.with_extension("tiles"))
 }
 
 /// JSON fields of how `images`, whose mean is `mean`, compare with `reference`.
-fn compare(images: &Images, mean: &[[f64; 3]], reference: &Reference) -> String {
+/// Each tile's FLIP goes to `tiles_file`, 32-bit floats row by row.
+fn compare(images: &Images, mean: &[[f64; 3]], reference: &Reference, tiles_file: &Path) -> String {
     let truth = &reference.mean;
     assert_eq!(images.size, reference.size, "the reference's size");
     let n = f64::from(images.count);
@@ -826,7 +832,7 @@ fn compare(images: &Images, mean: &[[f64; 3]], reference: &Reference) -> String 
             .collect()
     };
     let truth_flat = flat(truth);
-    let flip = &|frame: &[f32]| hdr_flip(&truth_flat, frame, images.size);
+    let flip = &|frame: &[f32]| flip_map(&truth_flat, frame, images.size);
     let (flips, flip_mean) = std::thread::scope(|scope| {
         let frames: Vec<_> = images
             .kept
@@ -840,11 +846,33 @@ fn compare(images: &Images, mean: &[[f64; 3]], reference: &Reference) -> String 
             })
             .collect();
         let mean = flip(&flat(mean));
-        let flips: f32 = frames.into_iter().map(|f| f.join().expect("FLIP")).sum();
-        (flips, mean)
+        let flips: Vec<_> = frames
+            .into_iter()
+            .map(|f| f.join().expect("FLIP"))
+            .collect();
+        (flips, average(&mean))
     });
+    // The kept frames' mean FLIP over each tile, for the worst places and to compare settings by.
+    let mut worst = vec![0.0f64; images.tiles.len()];
+    for (i, sum) in worst.iter_mut().enumerate() {
+        let (x, y) = (i % columns * TILE, i / columns * TILE);
+        let (w, h) = (TILE.min(width - x), TILE.min(images.size[1] - y));
+        for map in &flips {
+            for at in (y..y + h).flat_map(|y| (x..x + w).map(move |x| y * width + x)) {
+                *sum += f64::from(map[at]) / (kept * (w * h) as f64);
+            }
+        }
+    }
+    let bytes: Vec<u8> = worst
+        .iter()
+        .flat_map(|v| (*v as f32).to_le_bytes())
+        .collect();
+    std::fs::write(tiles_file, bytes).expect("the tiles");
+    worst.sort_by(f64::total_cmp);
+    let worst = [0.95, 0.99, 1.0].map(|q| worst[(q * (worst.len() - 1) as f64) as usize]);
+    let flips: f32 = flips.iter().map(|f| average(f)).sum();
     format!(
-        ",\"bias\":{bias:.5},\"tile_bias_rms\":{:.5},\"tile_bias_mean\":{:.5},\"tiles_over_5pct\":{:.4},\"noise\":{noise:.4},\"error_frame\":{single:.4},\"error_mean\":{:.4},\"flip_frame\":{:.4},\"flip_mean\":{:.4},\"flicker\":{:.5},\"flicker_95\":{:.5},\"blocks\":{blocks:.4?}",
+        ",\"bias\":{bias:.5},\"tile_bias_rms\":{:.5},\"tile_bias_mean\":{:.5},\"tiles_over_5pct\":{:.4},\"noise\":{noise:.4},\"error_frame\":{single:.4},\"error_mean\":{:.4},\"flip_frame\":{:.4},\"flip_mean\":{:.4},\"flicker\":{:.5},\"flicker_95\":{:.5},\"flip_tiles\":{worst:.4?},\"blocks\":{blocks:.4?}",
         (tile_bias / tiles).sqrt(),
         tile_abs / tiles,
         f64::from(heavy) / tiles,
@@ -858,6 +886,15 @@ fn compare(images: &Images, mean: &[[f64; 3]], reference: &Reference) -> String 
 
 /// Mean HDR-FLIP of linear Rec.709 `frame` against `reference`, at the reference's exposures.
 fn hdr_flip(reference: &[f32], frame: &[f32], size: [usize; 2]) -> f32 {
+    average(&flip_map(reference, frame, size))
+}
+
+fn average(map: &[f32]) -> f32 {
+    (map.iter().map(|v| f64::from(*v)).sum::<f64>() / map.len() as f64) as f32
+}
+
+/// HDR-FLIP of each pixel.
+fn flip_map(reference: &[f32], frame: &[f32], size: [usize; 2]) -> Vec<f32> {
     let image = |v: &[f32]| nv_flip::FlipImageRgbF32::with_data(size[0] as u32, size[1] as u32, v);
     let reference = image(reference);
     let (start, stop) = reference
@@ -871,7 +908,7 @@ fn hdr_flip(reference: &[f32], frame: &[f32], size: [usize; 2]) -> f32 {
         num_exposures: None,
     };
     let out = nv_flip::flip_hdr(&reference, &image(frame), &parameters).expect("HDR-FLIP");
-    nv_flip::FlipPool::from_image(&out.error_map).mean()
+    out.error_map.to_vec()
 }
 
 /// Writes `image` tone mapped by the mean luminance of `exposed`.
