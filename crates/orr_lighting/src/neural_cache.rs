@@ -30,6 +30,11 @@ pub fn ask(asked: BTreeMap<String, String>) {
     }
 }
 
+/// What the edge of the blocks that an update path runs for each is multiplied by.
+pub(crate) fn block() -> u32 {
+    var("ORR_NRC_BLOCK", 1)
+}
+
 pub(crate) fn asks() -> u64 {
     ASKED.lock().unwrap().1
 }
