@@ -5,9 +5,9 @@ It replaces the order and the trees of run-plan.md. Settings, commands, referenc
 ## Trees, all on 721b578a, recorder-with-forest and correct-gpu-times applied last
 
 - m: main. Unchanged.
-- t: **three**, a new tree: sparse-paths-fewer-full-paths-behind-glass, search-glass-where-light-comes, fewer-caustic-photons.
-- q: **four**, was eight: the three and smooth-glass-paths-straight-on-after-8.
-- n: **two**, was the six without photons: sparse-paths-fewer-full-paths-behind-glass and search-glass-where-light-comes.
+- t: **pr**, a new tree: cheaper-caustics-glass-and-light-picking, the pull request's own patch.
+- q: **prs**, was eight: the same and smooth-glass-paths-straight-on-after-8.
+- n: **prk**, was the six without photons: the pull request's patch, then fewer-caustic-photons reversed (`git apply -R`).
 - p: **six**. Unchanged until a new brightness patch comes.
 - mf and pf: unchanged.
 
@@ -19,8 +19,8 @@ Build in t, q and n: dielectrics, cornell-box, scene-viewer, and the GPU tests i
 
 1. **Glass scene and Cornell box** (dielectrics, cornell-box, cornell-box camera_caustics), for each view:
    m `ref:frames=2048|w1:rr=1|w2:rr=1|main:rr=1|main-mv:MV`,
-   t `ref|three:rr=1|three-mv:MV|threes:rr=1,sparse=1|threes-mv:MV,sparse=1`,
-   q `ref|four:rr=1|four-mv:MV`,
+   t `ref|pr:rr=1|pr-mv:MV|prsp:rr=1,sparse=1|prsp-mv:MV,sparse=1`,
+   q `ref|prs:rr=1|prs-mv:MV`,
    m `ref|main2:rr=1|main2-mv:MV`.
 2. **Tests**: the caustics and dielectric tests of the lighting area in t, then the dielectric and caustics tests in q. What fails there
    also runs in m.

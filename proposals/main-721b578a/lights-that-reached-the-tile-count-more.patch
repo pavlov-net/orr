@@ -10,9 +10,11 @@ Town (many-lights), RTX 5090, 1080p after DLSS, moving: FLIP -1.6%, no path time
 error of a run is about 0.05 ms). 16 candidates bring 2.0% but cost 0.25 ms, so the 8 of today stay. After
 MetalFX on the Mac: no difference seen. Measured on the prototype branch, not on this patch; it builds.
 
-Halving the candidates with this fix, from 8 and 4 (first hit, bounces) to 4 and 2, is unproven; this patch leaves
-them alone. RTX 5090, moving, DLSS to 1080p, paths: 0.19 ms less at the lakeside, 0.08 in the town, 0.07 in Sponza,
-none in the glass scene. No loss was seen in those four, but none was chosen to be hard for it.
+In four night scenes (RTX 5090, DLSS to 1080p, moving): FLIP -2.4% in a dim room whose door opens onto a bright hall, no change in
+a market with 248 lamps. In a workshop and with a torch in a dark hall the difference is within chance.
+
+Keep the 8 and 4 candidates (first hit, bounces) of today. 4 and 2 save up to 0.19 ms but cost 4% more error in the market, and 8% more
+there right after a fast turn, with this fix or without it.
 
 orr's tests on this patch with the first version of the brightness pass (97468577), RTX 5090 with DLSS:
 output, light set and lighting::path tests pass. scene::renderer has the same two failures as main (ORR-853).

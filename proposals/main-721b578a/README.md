@@ -16,3 +16,13 @@ Keep references made before this main out of any comparison: the lakeshore has o
 2026-12-27 20:30Z: light-cache-forgets-when-lights-change is the second version, which a flickering flame doesn't break. all-six, all-eight and
 all-eight-and-recorder have it; older/ keeps the first version, whose results don't count for this patch where lights change. All of it builds
 with the recorder and the timing fixes. No patch lowers the number of light candidates.
+
+2026-12-27 20:48Z: recorder-with-changing-lights.patch adds lights that flicker, blink, dim or switch (`ORR_REC_SCRIPT`) to the recorder and to
+many-lights. It goes on last, after recorder-with-forest and correct-gpu-times, with or without the six or the eight. Its head has the command.
+
+2026-12-27 21:25Z: the brightness pass (give-back-light-the-denoiser-takes) will get a new version: today's makes a lit shop sign 4 to 5% too bright and
+varies more between frames. all-six and all-eight still hold today's. 4 and 2 light candidates are dropped after the hard scenes on the 5090.
+
+2026-12-27 21:50Z: cheaper-caustics-glass-and-light-picking.patch is the third pull request by itself: a quarter of the photons, both glass
+patches and the light picking fix, without the light cache fix and the brightness pass. It builds, every lighting shader compiles for
+Vulkan, and the CPU tests of orr_lighting and orr_scene pass. correct-gpu-times.patch is the first pull request.
