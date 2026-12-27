@@ -439,14 +439,14 @@ impl<'a> Form<'a> {
             }
         }
         // With a third edge a point takes the rule of a tip.
-        let mut at: FxHashMap<u32, u32> = FxHashMap::default();
-        for (spot, _) in &breaks.edges {
-            if let Spot::Point(p) = *spot {
-                *at.entry(p).or_default() += 1;
-            }
-        }
-        let many = at.into_iter().filter(|(_, edges)| *edges > 2);
-        breaks.tips.extend(many.map(|(p, _)| p));
+        let points = breaks.edges.iter().filter_map(|(spot, _)| match *spot {
+            Spot::Point(p) => Some(p),
+            _ => None,
+        });
+        let mut points: Vec<u32> = points.collect();
+        points.sort_unstable();
+        let many = points.windows(3).filter(|w| w[0] == w[2]);
+        breaks.tips.extend(many.map(|w| w[0]));
         breaks
     }
 
