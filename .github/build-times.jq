@@ -1,8 +1,9 @@
 # Where a Bazel command's time went, from the profile it writes: the chain of steps it waited for, the
-# steps that ran longest, and the repositories that took longest to set up. Steps have two times in
-# seconds: how long they ran, and how long they waited for a free core before that.
+# steps that ran longest, and the repositories that took longest to set up. The times are in seconds:
+# when each started, how long it ran, and for a step how long it had waited for a free core.
 def seconds: . / 1e6 * 10 | round / 10 | tostring | " " * (7 - length) + .;
-def longest(n; time): sort_by(-time)[:n][];
+def longest(n; time): map(select(time >= 1e6)) | sort_by(-time)[:n][];
+def step($wait): "\(.ts + $wait | seconds)\(.dur - $wait | seconds)\($wait | seconds)";
 
 [.traceEvents[] | select(.ph == "X")] as $events
 # A wait is on its step's thread, and starts after it.
@@ -12,13 +13,12 @@ def longest(n; time): sort_by(-time)[:n][];
     elif . == [] then .
     else .[-1].wait += $event.dur end)) as $steps
 | ($steps | map({key: .name, value: .wait}) | from_entries) as $waits
-| "Steps that waited for each other:",
+| "Steps that waited for each other:", "  start    ran waited",
   ($events[] | select(.cat == "critical path component" and .dur >= 1e6)
     | (.name | ltrimstr("action '") | rtrimstr("'")) as $name
-    | ($waits[$name] // 0) as $wait
-    | "\(.dur - $wait | seconds)\($wait | seconds)  \($name)"),
-  "Steps that ran longest:",
-  ($steps | longest(40; .dur - .wait) | "\(.dur - .wait | seconds)\(.wait | seconds)  \(.name)"),
-  "Repositories that took longest:",
+    | "\(step($waits[$name] // 0))  \($name)"),
+  "Steps that ran longest:", "  start    ran waited",
+  ($steps | longest(40; .dur - .wait) | "\(step(.wait))  \(.name)"),
+  "Repositories that took longest:", "  start    ran",
   ($events | map(select(.cat == "Fetching repository" or (.name | startswith("evaluate module extension"))))
-    | longest(20; .dur) | "\(.dur | seconds)  \(.name)")
+    | longest(20; .dur) | "\(.ts | seconds)\(.dur | seconds)  \(.name)")
