@@ -205,7 +205,7 @@ public static const uint HOT_COUNTED = 1 << 5;      // light its ray meets count
 public static const uint HOT_MEDIUM = 1 << 6;       // the ray left a point in a medium, which has no normal
 // An update path's hit, or a photon's, left its vertex for the raygen to record; on a view path
 // under sparse paths, the opaque vertex its ray reaches records the cell the path feeds: every one
-// of a block's full path, and of another the first bounce's hit whose cell holds no light yet
+// of a block's full path, and of another the first bounce's hit whose cell has yet to settle
 // (`sparse_end`).
 public static const uint HOT_ARRIVED = 1 << 7;
 // The ray's vertex drew its directional lights with no normal, as a point in a medium does, which

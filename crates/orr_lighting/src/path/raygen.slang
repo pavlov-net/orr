@@ -1870,7 +1870,7 @@ void sparse_feeds(PathWords at)
 // vertex's bounce ray, at an opaque, lit triangle whose shader would add nothing but what the cell
 // holds, where the ray left a diffuse lobe, its footprint outgrew the cell, or its lobe is rough
 // (SPARSE_ROUGHNESS) and it long enough for the pixel's draw. Where neither the cell nor the
-// SPARSE_UP_LEVELS cells above it hold light the hit runs its shader, and the path feeds those
+// CACHE_UP_LEVELS cells above it have settled the hit runs its shader, and the path feeds those
 // cells (`sparse_feed`), as a block's full path does at every opaque vertex; it doesn't where it
 // leaves manifold walks to those (LIGHT_WALKS_APART), as it gathers none of their light. A full path
 // that takes that light for its block goes on where another pixel's would end, for its own pixel
@@ -1933,7 +1933,7 @@ bool sparse_end(PathRoot r, uint slot, uint2 pixel, bool feedback, PathWords at,
     bool found = cache_read_premultiplied(r.cache, cell.key, cached);
     // Each coarser cell's lookup jitters across its own voxel with a draw of its own, as ORCA
     // dithers each scale's lookup anew.
-    for (uint k = 1; k <= SPARSE_UP_LEVELS && !found; k++)
+    for (uint k = 1; k <= CACHE_UP_LEVELS && !found; k++)
     {
         CacheCell above;
         if (!cache_cell_up(r.cache, r.scene, cell, position, n, k, rng.next2(), above))
@@ -2006,7 +2006,7 @@ void sparse_feed(PathRoot r, uint2 pixel, uint4* record, float3 radiance)
             carry = cell.carry;
         }
         // The cells above it too, as update paths add to them.
-        cache_add_up(r.cache, r.scene, key, carry, cache_up_levels(r), r.frame, sample, unpack_rgb9e5(a.z));
+        cache_add_up(r.cache, r.scene, key, carry, r.frame, sample, unpack_rgb9e5(a.z));
     }
 }
 
@@ -2033,16 +2033,14 @@ void start_feeds(PathRoot r, uint slot, PathWords at, bool feeds)
 // camera sees the hits of a view path's later rays through the smooth interfaces before them until
 // their cone spreads (`seen_kind`), but past a walk, whose rays a medium's scattering turns. A
 // layered tile's ray takes only layers, since the G-buffer holds the opaque surface the camera
-// sees. Update paths, which start on the G-buffer's surface alone
-// and are no `VIEW`'s, have camera rays that look for none, take a scattering interior's
-// transmittance alone and see no particles. Every ray of a view path inside one may scatter: in
-// real time the world cache's light for the medium ends the path there, which costs no more than
-// going on. What the ray meets in front of its hit or its scatter runs in a callable first
-// (`path_front_mask`), and so does the march of the linked medium's in-scatter along the way to a
-// hit outside every interior, past the camera ray: for a ray that left a layer, a scatter or a
-// walk's way out through the view's froxels, and for any other where it is long. A `PHOTON`'s
-// rays see particles as a view path's do, take the medium's transmittance alone, and report no
-// texture feedback.
+// sees. Update paths, which start on the G-buffer's surface alone and are no `VIEW`'s, have camera
+// rays that look for none, take a scattering interior's transmittance alone and see no particles.
+// Every ray of a view path inside one may scatter. What the ray meets in front of its hit or its
+// scatter runs in a callable first (`path_front_mask`), and so does the march of the linked
+// medium's in-scatter along the way to a hit outside every interior, past the camera ray: for a ray
+// that left a layer, a scatter or a walk's way out through the view's froxels, and for any other
+// where it is long. A `PHOTON`'s rays see particles as a view path's do, take the medium's
+// transmittance alone, and report no texture feedback.
 uint trace_ray<let VIEW : bool, let PHOTON : bool>(PathRoot r, uint slot, PathWords at, uint4 w0, inout PathTrail trail, out Traced h, out Payload p, out bool invokes)
 {
     uint4 w1 = load_coherent(at + 1);
