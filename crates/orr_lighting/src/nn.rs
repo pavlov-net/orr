@@ -497,8 +497,11 @@ pub struct Learner {
     net: NetworkBuffer,
     header: Allocation<NetLearnGpu>,
     layout: NetLearnGpu,
-    /// The training copy's halves, with cooperative vectors.
-    weights: Option<Allocation<f16>>,
+    /// The training copy.
+    weights: Allocation<f16>,
+    means: Allocation<f32>,
+    /// The means in the training layout, with cooperative vectors.
+    mean_weights: Option<Allocation<f16>>,
     masters: Allocation<f32>,
     moments: Allocation<f32>,
     _slopes: Allocation<u32>,
@@ -521,18 +524,18 @@ impl Learner {
             Ok(device.create_compute_pipeline(&stage, entry)?)
         };
         let net = NetworkBuffer::new(device, list, network)?;
+        let coop = !device.caps().cooperative_vector.is_empty();
         let mut layout = NetLearnGpu {
             weights: 0,
             slopes: 0,
             net: net.gpu(),
             share: 1.0 / samples as f32,
-            _pad0: 0,
+            fixed: u32::from(!coop),
             matrices: [[0; 4]; 2],
             biases: [[0; 4]; 2],
         };
         let training = halves(MatrixLayout::TrainingOptimal);
         let mut values: Vec<f16> = Vec::new();
-        let coop = !device.caps().cooperative_vector.is_empty();
         for (l, (at, k, r)) in network.layers().enumerate() {
             let w = &network.weights[at..at + (k + 1) * r];
             if coop {
@@ -565,12 +568,14 @@ impl Learner {
                 }
             }
         }
-        let weights =
-            (coop.then(|| place(device, list, &values, "learning weights"))).transpose()?;
+        let weights = place(device, list, &values, "learning weights")?;
+        let mean_weights = coop
+            .then(|| place(device, list, &values, "mean weights"))
+            .transpose()?;
         let masters: Vec<f32> = values.iter().map(|v| v.to_f32()).collect();
         let slopes = place(device, list, &vec![0u32; values.len()], "slope sums")?;
         layout.slopes = slopes.gpu().address().0;
-        layout.weights = weights.as_ref().map_or(0, |w| w.gpu().address().0);
+        layout.weights = weights.gpu().address().0;
         let learner = Self {
             device: device.clone(),
             sizes: network.sizes.clone(),
@@ -578,6 +583,8 @@ impl Learner {
             header: place(device, list, &[layout], "learner")?,
             layout,
             weights,
+            means: place(device, list, &masters, "mean weights")?,
+            mean_weights,
             moments: place(device, list, &vec![0.0; 2 * masters.len()], "moments")?,
             masters: place(device, list, &masters, "master weights")?,
             _slopes: slopes,
@@ -600,16 +607,19 @@ impl Learner {
     }
 
     /// Records a step of Adam at `rate` on the samples that compute and ray tracing work recorded
-    /// before gave, and with `publish` the copy of the weights to [`Self::network`]. `net_eval`
-    /// must not run on other queues meanwhile.
-    pub fn step(&mut self, list: &mut CommandList<'_>, rate: f32, publish: bool) {
+    /// before gave, and with `publish` the copy of the weights to [`Self::network`], as a running
+    /// mean of which a step keeps the share `keep`: 0 for the weights themselves, 0.99 for noisy
+    /// samples. `net_eval` must not run on other queues meanwhile.
+    pub fn step(&mut self, list: &mut CommandList<'_>, rate: f32, keep: f32, publish: bool) {
         let shaders = Stages::COMPUTE | Stages::RAY;
         self.steps += 1;
         let count = self.masters.len() as u32;
         let plain = self.net.layout.plain;
         let root = nn_learn_step::Root {
             learner: self.header.gpu(),
-            weights: (self.weights.as_ref()).map_or(plain.cast(), |w| w.gpu().cast()),
+            weights: self.weights.gpu().cast(),
+            means: self.means.gpu(),
+            mean_weights: (self.mean_weights.as_ref()).map_or(plain.cast(), |w| w.gpu().cast()),
             masters: self.masters.gpu(),
             moments: self.moments.gpu(),
             plain,
@@ -620,7 +630,7 @@ impl Learner {
             rate,
             width: 0,
             height: 0,
-            _pad0: 0,
+            keep,
         };
         list.barrier(shaders, Stages::COMPUTE, Hazards::empty());
         list.dispatch_inline(&self.update, &root, [count.div_ceil(64), 1, 1]);
@@ -638,7 +648,7 @@ impl Learner {
             let of = |offsets: &[[u32; 4]; 2]| u64::from(offsets[l / 4][l % 4]);
             let bytes = self.net.bytes.gpu();
             let (matrix, bias) = (of(&self.net.layout.matrices), of(&self.net.layout.biases));
-            if let Some(w) = &self.weights {
+            if let Some(w) = &self.mean_weights {
                 let w = w.gpu().cast::<u8>();
                 list.convert_matrix(
                     &MatrixConversion {
