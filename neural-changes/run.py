@@ -72,6 +72,8 @@ for name, (program, args, env, script, rows, frames) in JOBS.items():
         continue
     if program == "sponza" and a.sponza:
         args = ["--assets", a.sponza]
+    if program != "bench":
+        args = ["--frames", "100000000", *args]
     rows = [r for r in rows.split() if not a.rows or r in a.rows.split(",")]
     out = os.path.abspath(os.path.join(a.out, name))
     os.makedirs(a.refs, exist_ok=True)
@@ -109,6 +111,11 @@ for name, (program, args, env, script, rows, frames) in JOBS.items():
         with open(os.path.join(env["ORR_REC"], "log.txt"), "w") as log:
             code = subprocess.run(command, env={**os.environ, **env}, stdout=log, stderr=subprocess.STDOUT).returncode
         print(f"  {time.time() - begun:.0f} s, exit {code}", flush=True)
+        done = os.path.join(env["ORR_REC"], "results.jsonl")
+        lines = sum(1 for _ in open(done)) if os.path.exists(done) else 0
+        if lines < len(settings):
+            print(f"  only {lines} of {len(settings)} rows")
+            code = code or -1
         if code:
             failed.append((name, part, code))
             if code == 125:
