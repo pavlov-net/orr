@@ -13,6 +13,7 @@
 //! line per setting.
 
 use std::collections::{BTreeMap, HashSet};
+use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -141,6 +142,8 @@ struct Recorder {
     /// Frames whose passes overlap, as `frame_ms` counts them, and of each the time that any pass was
     /// at work on the GPU and the time of the render thread.
     overlapping: HashSet<u64>,
+    /// A line for each frame in frames.csv: what the denoiser took and what ran beside it.
+    each: String,
     busy: Vec<f64>,
     cpu: Vec<f64>,
     passes: BTreeMap<&'static str, Vec<f64>>,
@@ -200,6 +203,7 @@ fn recorder() -> Option<std::sync::MutexGuard<'static, Recorder>> {
             images: HashSet::new(),
             timed: HashSet::new(),
             overlapping: HashSet::new(),
+            each: String::new(),
             busy: Vec::new(),
             cpu: Vec::new(),
             passes: BTreeMap::new(),
@@ -579,6 +583,13 @@ impl Recorder {
             let figures = reference.map_or_else(String::new, |r| score(&images, &mean, &r, &bias));
             format!("{head}{figures}{tail}")
         }));
+        let each = std::mem::take(&mut self.each);
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.dir.join("frames.csv"))
+            .and_then(|mut file| file.write_all(each.as_bytes()))
+            .expect("frames.csv");
         self.passes.clear();
         self.totals.clear();
         self.busy.clear();
@@ -832,6 +843,11 @@ pub(crate) fn begin(
             r.passes.entry(name).or_default().push(ms);
         }
     }
+    let line = denoiser(stats);
+    if !line.is_empty() {
+        let (name, lit) = (r.variant().name.clone(), r.lit);
+        let _ = writeln!(r.each, "{name},{lit},{line}");
+    }
     if r.overlapping.remove(&stats.frame) {
         r.busy.push(busy(stats));
         let cpu: std::time::Duration = stats.cpu.iter().map(|(_, took)| *took).sum();
@@ -842,6 +858,39 @@ pub(crate) fn begin(
     r.timed.retain(|&f| f > stats.frame);
     r.close(device);
     r.times()
+}
+
+/// Of the denoiser's pass: its frame, when it began (seconds of the Unix clock), whether it was timed
+/// on its own, its milliseconds, those of all passes together, and the milliseconds that others of its
+/// frame ran beside it, by name. Empty for a frame without one.
+fn denoiser(stats: &FrameStats) -> String {
+    let named = |p: &&orr_gpu::PassResult| matches!(p.name, "ray_reconstruction" | "metalfx");
+    let Some(p) = stats.gpu.iter().find(named) else {
+        return String::new();
+    };
+    let clock = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let mut began = clock;
+    let mut beside = String::new();
+    if let Some((from, to)) = p.cpu {
+        began = clock.saturating_sub(from.elapsed());
+        for (other, (a, b)) in stats.gpu.iter().filter_map(|o| Some((o.name, o.cpu?))) {
+            let shared = b.min(to).saturating_duration_since(a.max(from));
+            if other != p.name && shared.as_micros() >= 20 {
+                let _ = write!(beside, "{other}:{:.2};", 1e3 * shared.as_secs_f64());
+            }
+        }
+    }
+    let all: f64 = stats.gpu.iter().map(|p| p.gpu_ms).sum();
+    format!(
+        "{},{:.4},{},{:.3},{all:.3},{}",
+        stats.frame,
+        began.as_secs_f64(),
+        u8::from(p.exact),
+        p.gpu_ms,
+        beside
+    )
 }
 
 /// Milliseconds that any pass of the frame was at work, passes that overlap counted once.

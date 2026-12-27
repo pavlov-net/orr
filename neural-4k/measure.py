@@ -6,7 +6,7 @@ Takes the lock (exclusive create) for the run, stops the program if it takes too
 card, and prints a table. results.jsonl gets a line as each setting is scored.
 """
 
-import argparse, json, os, subprocess, sys, time
+import argparse, json, os, subprocess, sys, threading, time
 
 p = argparse.ArgumentParser()
 for a in ("bin", "out", "refs", "lock", "scene", "extent", "group"):
@@ -18,6 +18,7 @@ p.add_argument("--extra", default="", help="keys added to every setting")
 p.add_argument("--ref-frames", type=int, default=0)
 p.add_argument("--scored", type=int, default=2, help="settings scored at once, about 6 GB each at 4K")
 p.add_argument("--rounds", type=int, default=5, help="times over that a timing group goes through its settings")
+p.add_argument("--quiet", action="store_true", help="no log of the card's clocks, to see whether reading them slows a frame")
 p.add_argument("--dry", action="store_true")
 a = p.parse_args()
 
@@ -142,6 +143,10 @@ os.makedirs(out, exist_ok=True)
 os.makedirs(refs, exist_ok=True)
 
 
+CARD = "timestamp,memory.used,utilization.gpu,clocks.gr,clocks.mem,power.draw,temperature.gpu,pstate,clocks_throttle_reasons.active"
+latest = {"used": 0.0, "busy": 0.0}
+
+
 def used():
     """Memory of the whole card, GiB, and how busy it is."""
     try:
@@ -152,6 +157,26 @@ def used():
         return 0.0, 0.0
 
 
+def watch(card, log):
+    """Copies the card's state to card.csv, and keeps its memory for the limit."""
+    for line in card.stdout:
+        log.write(line)
+        log.flush()
+        try:
+            latest["used"] = float(line.split(",")[1]) / 1024
+        except (IndexError, ValueError):
+            pass
+
+
+def programs():
+    """The programs that hold the card."""
+    try:
+        q = ["nvidia-smi", "--query-compute-apps=pid,process_name,used_memory", "--format=csv,noheader"]
+        return subprocess.run(q, capture_output=True, text=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
 if a.lock:
     while True:
         try:
@@ -159,14 +184,19 @@ if a.lock:
             break
         except FileExistsError:
             time.sleep(5)
-begun, most, why = time.time(), 0.0, ""
+begun, most, why, card = time.time(), 0.0, "", None
 try:
     before = used()
+    others = programs()
+    if before[0] and not a.quiet:
+        q = ["nvidia-smi", f"--query-gpu={CARD}", "--format=csv,noheader,nounits", "-lms", "500"]
+        card = subprocess.Popen(q, stdout=subprocess.PIPE, text=True)
+        threading.Thread(target=watch, args=(card, open(os.path.join(out, "card.csv"), "a")), daemon=True).start()
     with open(os.path.join(out, "log.txt"), "w") as log:
         run = subprocess.Popen(command, env={**os.environ, **env}, stdout=log, stderr=subprocess.STDOUT)
         while run.poll() is None:
-            time.sleep(1)
-            most = max(most, used()[0])
+            time.sleep(1 if card else 5)
+            most = max(most, latest["used"] if card and card.poll() is None else used()[0])
             if most > a.max_gib:
                 why = f"stopped: {most:.1f} GiB of the card in use"
             elif time.time() - begun > 60 * a.minutes:
@@ -175,10 +205,13 @@ try:
                 run.kill()
                 run.wait()
 finally:
+    if card:
+        card.kill()
     if a.lock:
         os.remove(a.lock)
 print(f"{a.scene} {a.extent} {a.group}: {time.time() - begun:.0f} s, exit {run.returncode}, card at {before[0]:.1f} GiB "
       f"and {before[1]:.0f}% before, {most:.1f} GiB at most. {why}")
+print("programs on the card before: " + (others.replace("\n", "; ") or "none listed"))
 if run.returncode != 0:
     with open(os.path.join(out, "log.txt"), errors="replace") as log:
         print("".join(log.readlines()[-15:]))
