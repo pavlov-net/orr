@@ -975,13 +975,16 @@ fn a_flickering_sun_leaves_cells_settled() {
         &[(key, [10.0; 3])],
     );
     let id = id.unwrap();
-    let mut history = 0.0;
-    for i in 0..200 {
+    let mut lowest = f32::INFINITY;
+    for i in 0..120 {
         let lux = if i % 2 == 0 { 97_000.0 } else { 100_000.0 };
         let cells = cache.frame(|w| w.set_light(id, &sun(lux)).unwrap(), &[(key, [10.0; 3])]);
-        history = only_cell(cells).history;
+        if i >= 20 {
+            lowest = lowest.min(only_cell(cells).history);
+        }
     }
-    assert!(history > 16.0, "{history} samples of history");
+    // As many as a path may end in.
+    assert!(lowest >= 8.0, "{lowest} samples of history");
     assert_clean();
 }
 
