@@ -3381,6 +3381,7 @@ dependencies = [
  "gpui",
  "half",
  "log",
+ "nv-flip",
  "openusd",
  "openusd-schemas",
  "orr",
