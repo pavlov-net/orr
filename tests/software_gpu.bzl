@@ -46,7 +46,11 @@ def software_gpu_test(name, test, args, **kwargs):
         },
         target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
         # It keeps the kernel code it makes in the user's cache, as the GPU tests do.
-        exec_properties = {"test.no-sandbox": ""},
+        exec_properties = {
+            # The driver runs shaders on threads of its own.
+            "test.cpu:2": "",
+            "test.no-sandbox": "",
+        },
         test = test,
         **kwargs,
     )
