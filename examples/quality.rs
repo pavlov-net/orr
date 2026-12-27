@@ -10,7 +10,7 @@
 //! and 512 reference frames. The scene is the showcase, or with `--town` the many-lights example's
 //! square, with its `--bulbs`. `LIST` names the ways to sample lights at the paths' first
 //! vertices, separated by commas, each measured in turn against one reference: `fresh-N` draws `N`
-//! candidates afresh, or with `fresh-N-bM` also `M` at later vertices, and `reuse` reuses light samples (`ViewLighting::light_reuse`), with settings
+//! candidates afresh, with `-bM` also `M` at later vertices, `-sP` percent of local share and `-fP` percent of paths, and `reuse` reuses light samples (`ViewLighting::light_reuse`), with settings
 //! after dashes where they differ from the defaults: `mN` candidates, `nN` neighbors, `radN`
 //! pixels to them, `capN` confidence, `decN` percent decorrelation, `still` for none of last
 //! frame's reservoirs and `keep` to keep blocked samples. `--sparse-paths` measures the real-time
@@ -485,17 +485,20 @@ fn lighting(name: &str) -> ViewLighting {
     let kind = parts.next();
     let defaults = ViewLighting::default();
     if kind == Some("fresh") {
-        let candidates = parts.next().map_or(defaults.primary_di_candidates, |n| {
-            n.parse().expect("fresh-N")
-        });
-        let bounce = parts.next().map_or(defaults.bounce_di_candidates, |n| {
-            n.trim_start_matches('b').parse().expect("fresh-N-bN")
-        });
-        return ViewLighting {
-            primary_di_candidates: candidates,
-            bounce_di_candidates: bounce,
-            ..defaults
-        };
+        let mut lighting = defaults;
+        for part in parts {
+            let digits = part.find(|c: char| c.is_ascii_digit()).expect("a number");
+            let (key, value) = part.split_at(digits);
+            let value: u32 = value.parse().expect("a number");
+            match key {
+                "" => lighting.primary_di_candidates = value,
+                "b" => lighting.bounce_di_candidates = value,
+                "s" => lighting.local_light_share = value as f32 / 100.0,
+                "f" => lighting.pixel_fraction = value as f32 / 100.0,
+                _ => panic!("unknown setting {part}"),
+            }
+        }
+        return lighting;
     }
     assert_eq!(kind, Some("reuse"), "--lights takes fresh-N and reuse");
     let mut reuse = LightReuse::default();

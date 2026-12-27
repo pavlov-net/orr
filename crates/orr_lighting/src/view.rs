@@ -258,12 +258,28 @@ impl ViewLighting {
     }
 }
 
+/// Experiment: `ORR_DI` as candidates at the first vertex, at later ones and percent of local
+/// share, such as `1,1,90`.
+fn experiment_di() -> [u32; 3] {
+    static DI: std::sync::OnceLock<[u32; 3]> = std::sync::OnceLock::new();
+    *DI.get_or_init(|| {
+        let mut di = [8, 4, 50];
+        if let Ok(v) = std::env::var("ORR_DI") {
+            for (d, n) in di.iter_mut().zip(v.split(',')) {
+                *d = n.trim().parse().expect("ORR_DI takes numbers");
+            }
+        }
+        di
+    })
+}
+
 impl Default for ViewLighting {
     fn default() -> Self {
+        let [primary, bounce, share] = experiment_di();
         Self {
-            primary_di_candidates: 8,
-            bounce_di_candidates: 4,
-            local_light_share: 0.5,
+            primary_di_candidates: primary,
+            bounce_di_candidates: bounce,
+            local_light_share: share as f32 / 100.0,
             max_bounces: 3,
             dielectric_depth: 16,
             dispersion: true,
