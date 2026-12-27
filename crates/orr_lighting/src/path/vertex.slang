@@ -1340,7 +1340,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             }
         }
     }
-    if (alive && cache && !first && !LAYER && (!UNIFORM_REORDER || input.y != PAYLOAD_MISSED))
+    if (alive && cache && (!first || (!photon && !update && r.cache.neural != nullptr && path_trial(r, EXP_FIRST_ENDS))) && !LAYER && (!UNIFORM_REORDER || input.y != PAYLOAD_MISSED))
     {
         CacheCell cell = cache_cell(r.cache, r.scene, g.position, cache_normal(g), u_cell, true);
         // A cell holds its voxel's mean light, which a ray no longer than a few of its edges can
@@ -1350,11 +1350,14 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         // it finds the light another way.
         bool last = opaque == r.max_bounces + 2;
         bool takes = cache_takes(b);
+        // Whether the path ends in the neural cache's light rather than the world cache's.
+        bool neural = neural_answers(r.cache, update, takes, g.bsdf.specular_roughness);
+        takes = takes || neural;
         if (!update && !photon)
         {
             takes = takes || (was_diffuse && path_trial(r, EXP_NARROW_AFTER_DIFFUSE));
-            last = last || (opaque >= 2 && !walks && path_trial(r, was_diffuse ? EXP_DIFFUSE_ENDS : EXP_MIRROR_ENDS));
-            last = last || (opaque == 1 && !walks && path_trial(r, EXP_GLASS_ENDS));
+            uint trial = first ? EXP_FIRST_ENDS : opaque == 1 ? EXP_GLASS_ENDS : was_diffuse ? EXP_DIFFUSE_ENDS : EXP_MIRROR_ENDS;
+            last = last || (takes && !walks && path_trial(r, trial));
         }
         // The longest edge of a cell this path may end in.
         float widest = t / CACHE_MIN_RAY_CELLS;
@@ -1380,14 +1383,17 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             // A cell holds its voxel's mean light, not how a walk spreads light below the surface: a
             // vertex that may walk goes on.
             ends = last || (!walks && apart && takes);
-            if (FIRST != 1 && ends && sparse_paths(r))
+            if (FIRST != 1 && ends && sparse_paths(r) && !neural)
             {
                 ends = sparse_may_end(r, slot, flags, opaque, last, cell.key, fed);
                 alone = !ends && walks_for_block(r);
             }
         }
         float3 cached;
-        if (neural && ends)
+        if (first && !(neural && ends))
+        {
+        }
+        else if (neural && ends)
         {
             if (along)
             {

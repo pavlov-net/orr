@@ -105,6 +105,8 @@ public static const uint EXP_GLASS_SHORT = 1 << 3;
 public static const uint EXP_MIRROR_ENDS = 1 << 4;
 // A path ends at the first opaque surface it sees through glass.
 public static const uint EXP_GLASS_ENDS = 1 << 5;
+// A path ends where it starts, in the neural cache.
+public static const uint EXP_FIRST_ENDS = 1 << 6;
 
 // Under sparse paths, the roughness from which a bounce ray that left a specular lobe ends early
 // wherever its cell has settled, once it is longer than CACHE_MIN_RAY_CELLS cells. A smoother

@@ -94,7 +94,8 @@ mod local_lights;
 mod mask_sets;
 mod measure;
 mod media;
-mod neural_cache;
+#[doc(hidden)]
+pub mod neural_cache;
 pub mod openpbr;
 mod particles;
 mod probe;
