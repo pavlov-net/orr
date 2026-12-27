@@ -1870,7 +1870,7 @@ void sparse_feeds(PathWords at)
 // vertex's bounce ray, at an opaque, lit triangle whose shader would add nothing but what the cell
 // holds, where the ray left a diffuse lobe, its footprint outgrew the cell, or its lobe is rough
 // (SPARSE_ROUGHNESS) and it long enough for the pixel's draw. Where neither the cell nor the
-// CACHE_UP_LEVELS cells above it hold light the hit runs its shader, and the path feeds those
+// CACHE_UP_LEVELS cells above it have settled the hit runs its shader, and the path feeds those
 // cells (`sparse_feed`), as a block's full path does at every opaque vertex; it doesn't where it
 // leaves manifold walks to those (LIGHT_WALKS_APART), as it gathers none of their light. A full path
 // that takes that light for its block goes on where another pixel's would end, for its own pixel

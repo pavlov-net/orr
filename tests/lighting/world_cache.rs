@@ -963,6 +963,28 @@ fn sunken_cloud_sphere() -> Spec {
     }
 }
 
+/// A sun that flickers without dimming leaves cells settled: only a net fall of the global light,
+/// which leaves cells lit by other light too dark, makes them forget faster.
+#[test]
+fn a_flickering_sun_leaves_cells_settled() {
+    let mut cache = Cache::new(settings(6, 30));
+    let key = key64(&spread_keys(&cache, 1)[0]);
+    let mut id = None;
+    cache.frame(
+        |w| id = Some(w.add_light(&sun(100_000.0)).unwrap()),
+        &[(key, [10.0; 3])],
+    );
+    let id = id.unwrap();
+    let mut history = 0.0;
+    for i in 0..200 {
+        let lux = if i % 2 == 0 { 97_000.0 } else { 100_000.0 };
+        let cells = cache.frame(|w| w.set_light(id, &sun(lux)).unwrap(), &[(key, [10.0; 3])]);
+        history = only_cell(cells).history;
+    }
+    assert!(history > 16.0, "{history} samples of history");
+    assert_clean();
+}
+
 /// How far real-time frames of [`sunken_cloud_sphere`] lie from the reference's. Measured 1.7% off
 /// on the image and 12% on a block, where the floor in the sphere's medium reads cells whose light
 /// the medium's scatters lean on: this is about twice that.

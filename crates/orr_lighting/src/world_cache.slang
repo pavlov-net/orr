@@ -58,8 +58,8 @@ static const float CACHE_FIREFLY_RATIO = 256.0;
 // global light fell (`CACHE_FALL_SAMPLES`). A cell that holds as many has settled.
 public static const float CACHE_RESPONSIVE_SAMPLES = 8.0;
 // How many cells above its own a sample also adds to (`cache_add_up`). They stand in for a cell that
-// has yet to settle where a path can't go on (`cache_read_up`), and for one that holds no light under
-// sparse paths, as ORCA reads the smallest of its multi-scale voxels that holds light.
+// has yet to settle where a path can't go on (`cache_read_up`) and under sparse paths, as ORCA reads
+// the smallest of its multi-scale voxels that holds light.
 public static const uint CACHE_UP_LEVELS = 2;
 static const uint CACHE_UP_STREAM = 0x5F356495;
 // The parts of one sample that a cell's count adds up (`cache_add`).

@@ -90,12 +90,12 @@ static const uint DIELECTRIC_LINKED_MEDIUM = 1 << 4;
 // A view's sparse paths (`ViewLighting::sparse_paths`, under MAY2_SPARSE_PATHS): each block's full
 // path (LIGHT_FULL_PATHS) feeds the cells of the opaque vertices it meets as an update path does,
 // and every other pixel's path may end where its first bounce ray meets a surface whose world cache
-// cell holds premultiplied light (`sparse_end`).
+// cell holds settled premultiplied light (`sparse_end`).
 [Host] public static const uint CACHE_SPARSE = 1 << 1;
 // Under sparse paths, the roughness from which a bounce ray that left a specular lobe ends early
-// wherever its cell holds light, once it is longer than CACHE_MIN_RAY_CELLS cells. A smoother lobe's ray,
-// where its footprint is narrower than the cell, goes on more often the smoother the lobe, at a
-// mirror always: ORCA gives such pixels full paths by the same ramp.
+// wherever its cell has settled, once it is longer than CACHE_MIN_RAY_CELLS cells. A smoother
+// lobe's ray, where its footprint is narrower than the cell, goes on more often the smoother the
+// lobe, at a mirror always: ORCA gives such pixels full paths by the same ramp.
 public static const float SPARSE_ROUGHNESS = 0.5;
 
 // `PathRoot.light_flags`: the view dispatch counts each pixel's light feedback into the
@@ -1214,8 +1214,8 @@ public float wavelength_sample(PathRoot r, uint2 pixel)
     return rng.next();
 }
 
-// The incident radiance a layer at `p` past the path's dielectric depth takes from the world cache:
-// the mean of its cells facing along and against `dir`. Draws eight sampler dimensions.
+// The incident radiance the last point of a path in an interior, or at a layer past its dielectric
+// depth, takes from the world cache at `p`: the mean of its cells facing along and against `dir`. Draws eight sampler dimensions.
 public float3 interior_ambient(PathRoot r, float3 p, float3 dir, inout Sampler rng)
 {
     float3 sum = float3(0.0);

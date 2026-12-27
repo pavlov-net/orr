@@ -102,14 +102,15 @@ pub struct ViewLighting {
     /// Real time only: one pixel of each 4 x 4 block, or 2 x 2 in a scene where light may reach a
     /// path through the surfaces of solid glass, in an order drawn anew once each has had its turn,
     /// runs its full path each frame, and every other pixel's path ends where its first bounce ray
-    /// meets an opaque surface whose world cache cell, or one of the two cells above it, holds
-    /// light, taking that light without shading the surface. That surface's own texture, normal map
-    /// and glossy light then show only as the cell's mean. A path goes on as before past a surface
-    /// that emits, is unlit, may scatter light under it (subsurface) or is a foliage card, in an
-    /// interior, and where none of those cells holds light yet, which it then adds to them unless
-    /// light may reach it through the surfaces of solid glass. A glossy reflection narrower than
-    /// the cell goes on too, more often the smoother the surface it left and the nearer what it
-    /// meets: always from a mirror, and from roughness 0.5 up only within three of the cell's edges.
+    /// meets an opaque surface whose world cache cell, or one of the two cells above it, holds 8
+    /// samples of light, taking that light without shading the surface. That surface's own texture,
+    /// normal map and glossy light then show only as the cell's mean. A path goes on as before past
+    /// a surface that emits, is unlit, may scatter light under it (subsurface) or is a foliage
+    /// card, in an interior, and where none of those cells holds as many yet, to which it then adds
+    /// its light unless light may reach it through the surfaces of solid glass. A glossy reflection
+    /// narrower than the cell goes on too, more often the smoother the surface it left and the
+    /// nearer what it meets: always from a mirror, and from roughness 0.5 up only within three of
+    /// the cell's edges.
     ///
     /// The full paths fill the cache in place of the update paths: each adds the light it gathers
     /// to the cells of its first four opaque surfaces and the two cells above each, and ends in

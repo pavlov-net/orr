@@ -3235,6 +3235,12 @@ public void path_medium_vertex<M : IMedium>(PathRoot r, uint slot, inout uint4 w
     bool alive = carries(throughput) && opaque <= r.max_bounces + 1;
     if (!alive)
     {
+        // The last bounce's scatter takes the cache's light where a cell covers it, as a surface does.
+        if (mode.cache && !capped && !dense && (w0.w & HOT_COUNTED) != 0 && carries(throughput))
+        {
+            float4 gathered = asfloat(load_coherent(at + 3));
+            store_coherent(at + 3, asuint(float4(gathered.xyz + throughput * interior_ambient(r, point, dir, rng), gathered.w)));
+        }
         // No walk starts.
         words.y = MEDIUM_SCATTERS;
         store_coherent(at, uint4(0, 0, 0, hot_flags(flags, rng.dimension)));
