@@ -1108,12 +1108,8 @@ LightPick resample_light<let LOCAL : bool, B : ILightDensity>(PathRoot r, B b, f
             if (walks && walks_kind(c.kind))
                 share = max(share, directional && path_manifolds(r) ? INV_FOUR_PI : min(density, INV_FOUR_PI));
             float target = luminance_rec2020(c.radiance) * share;
-            // Experiment: a light that reached none of the tile's vertices in the last frame is likely
-            // hidden from this one too.
-            if (!c.reached && hints)
-                target *= r.cache.neural.unreached;
-            if (sees)
-                target *= shadow_share(r.cache, shadow_cell(place, directional ? JOB_FIRST_DIRECTIONAL : c.light));
+            if (!c.reached)
+                target *= UNREACHED_WEIGHT;
             // The candidate's density in the vertex's mixture holds its technique's share, by which
             // neither is drawn here.
             float w = target / (c.pdf * c.drawn) * (directional ? v.share : (1.0 - v.share) / float(candidates));
