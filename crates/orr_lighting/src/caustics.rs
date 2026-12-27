@@ -46,18 +46,21 @@ pub const MAX_PHOTONS: u32 = 4096 * 65535;
 
 /// Experiment: frames between photons while nothing changes, 0 for photons in every frame; the
 /// same while something changes in every frame; the frames of history a cell keeps at rest, and
-/// those from which it can rest; the sigmas by which a cell notices a change, in tenths; and 1 to
-/// spread the photons of a shot over the frames to the next.
-pub static HOLD_TRIAL: [AtomicU32; 6] = [
+/// those from which it can rest; the sigmas by which a cell notices a change, in tenths; 1 to
+/// spread the photons of a shot over the frames to the next; the percent of the photons that a shot
+/// has; and the least photons that moving casters start in a frame where shots spread.
+pub static HOLD_TRIAL: [AtomicU32; 8] = [
     AtomicU32::new(0),
     AtomicU32::new(1),
     AtomicU32::new(240),
     AtomicU32::new(16),
     AtomicU32::new(40),
     AtomicU32::new(0),
+    AtomicU32::new(100),
+    AtomicU32::new(0),
 ];
 
-fn hold_trial() -> [u32; 6] {
+fn hold_trial() -> [u32; 8] {
     std::array::from_fn(|i| HOLD_TRIAL[i].load(Ordering::Relaxed))
 }
 
@@ -285,7 +288,7 @@ pub(crate) struct Caustics {
     resolve_roots: Ring<resolve::Root>,
     clear: bool,
     /// The settings of `HOLD_TRIAL` the grid was last cleared for.
-    held_by: [u32; 6],
+    held_by: [u32; 8],
     /// Frame slots whose scene pass recorded the photon source.
     recorded: [bool; FRAME_SLOTS],
     /// The frame each slot last recorded.
@@ -432,7 +435,7 @@ impl Caustics {
             caster_roots: Ring::new(device, "caster roots")?,
             resolve_roots: Ring::new(device, "caustic resolve roots")?,
             clear: true,
-            held_by: [0; 6],
+            held_by: [0; 8],
             recorded: [false; FRAME_SLOTS],
             frames: [0; FRAME_SLOTS],
         })
@@ -576,7 +579,16 @@ impl Caustics {
         self.clear |= std::mem::replace(&mut self.held_by, trial) != trial;
         let clear = std::mem::take(&mut self.clear);
         let hold = u32::from(self.holds());
-        let [every, moving_every, steady, settled, sigmas, spread] = trial;
+        let [
+            every,
+            moving_every,
+            steady,
+            settled,
+            sigmas,
+            spread,
+            percent,
+            moving_photons,
+        ] = trial;
         let resolve_groups = resolve_grid(capacity);
         let new_prints = std::mem::take(&mut self.per.new_prints);
         let per = &self.per;
@@ -627,7 +639,7 @@ impl Caustics {
                 interiors: per.interiors.gpu(),
                 aim_checks: grid.aim_checks.gpu(),
                 aim: grid.aim.gpu(),
-                photons: s.photons,
+                photons: (u64::from(s.photons) * u64::from(percent) / 100).max(1) as u32,
                 cell_photons: s.cell_photons,
                 producer_room: self.producer_room,
                 list_room: self.list_room,
@@ -639,7 +651,11 @@ impl Caustics {
                 resolve_y: resolve_groups[1],
                 new_prints: u32::from(new_prints),
                 spread,
+                moving_photons,
+                most_photons: s.photons,
+                _pad0: 0,
                 _pad1: 0,
+                _pad2: 0,
                 focus: [focus[0], focus[1], focus[2], s.lod_scale],
                 clear: u32::from(clear),
                 base_cell_log2: s.base_cell_log2,

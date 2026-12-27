@@ -48,6 +48,7 @@ pub fn seconds(what: &str) -> Option<f64> {
             "carried" if what == "glass" => {
                 m.seconds.min(STANDS[0]) + (m.seconds - STANDS[1]).max(0.0)
             }
+            "small" if what == "glass" => m.seconds,
             asked if all(asked) => m.seconds,
             _ => 0.0,
         })
@@ -67,7 +68,8 @@ pub struct Path {
     pub size: f32,
 }
 
-/// Things that move while a script moves `objects`, `glass` or `carried`; there in every run of such a script,
+/// Things that move while a script moves `objects`, `glass`, `carried` or, a third as large,
+/// `small`; there in every run of such a script,
 /// still or not.
 pub struct Movers {
     models: Vec<(ModelId, Path)>,
@@ -82,13 +84,19 @@ impl Movers {
     /// own pack mounts. The box's lamps have `candela`.
     pub fn load(renderer: &mut Renderer, paths: [Option<Path>; 4], candela: f32) -> Self {
         let mut models = Vec::new();
-        if moment().is_some_and(|m| matches!(m.what, "objects" | "glass" | "carried")) {
+        if moment().is_some_and(|m| matches!(m.what, "objects" | "glass" | "carried" | "small")) {
             let (mount, _) = mount_at(renderer, PackSource::Memory(cook()), 0);
             for (name, path) in NAMES.iter().zip(paths) {
                 let model = renderer
                     .model(mount, AssetId::from_name(name))
                     .expect("a mover");
-                models.extend(path.map(|p| (model, p)));
+                models.extend(path.map(|p| {
+                    let small = moment().is_some_and(|m| m.what == "small");
+                    let size = if small { p.size / 3.0 } else { p.size };
+                    // It stays on the floor, at a height of 0.
+                    let from = p.from - Vec3::Y * (p.size - size);
+                    (model, Path { from, size, ..p })
+                }));
             }
         }
         let lamps = if paths[3].is_some() { candela } else { 0.0 };

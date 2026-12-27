@@ -247,7 +247,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
         l.pixel_fraction = 1.0;
     }
     // Photons in every frame, and how the grid holds between shots where they are not.
-    let mut hold = [0, 1, 240, 16, 40, 0];
+    let mut hold = [0, 1, 240, 16, 40, 0, 100, 0];
     for (key, value) in &v.keys {
         let int = || -> u32 { value.parse().unwrap_or_else(|_| panic!("{key}={value}")) };
         match key.as_str() {
@@ -262,6 +262,9 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "hold_sigma" => hold[4] = int(),
             // A part of the photons in each frame between shots instead of none.
             "hold_spread" => hold[5] = int(),
+            // Percent of the photons, and the least at casters that move.
+            "hold_photons" => hold[6] = int(),
+            "hold_least" => hold[7] = int(),
             "stages" => l.stage_passes = int() != 0,
             "frames" | "warm" | "rr" | "yaw" | "slide" | "cut" | "away" | "roll" => {}
             _ => panic!("unknown key {key}"),

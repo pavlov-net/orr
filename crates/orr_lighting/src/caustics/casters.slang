@@ -81,7 +81,11 @@ struct Root
     uint resolve_y;
     uint new_prints;                // 1: `prints` holds nothing yet
     uint spread;                    // 1: a part of the photons in each frame between shots instead of none
+    uint moving_photons;            // the least that moving casters start in a frame then
+    uint most_photons;              // the most a frame launches
+    uint _pad0;
     uint _pad1;
+    uint _pad2;
 }
 ORR_ROOT(Root);
 
@@ -502,8 +506,12 @@ void choose_layers(uint movers, uint turns, uint lights_print, uint top)
     // A cut and a new finest level need the light of a whole shot at once.
     p.rest_share = spreads && p.since < 255 ? 1.0 / float(interval) : rests ? 1.0 : 0.0;
     p.move_share = spreads && p.settling == 0 ? 1.0 / float(root.moving_every) : 1.0;
+    // What moves in a scene may be small, and has no light of the frames before to go by.
+    float own = float(p.shot) * p.mover_part;
+    if (spreads && own > 0.0)
+        p.move_share = max(p.move_share, min(float(root.moving_photons) / own, CAUSTIC_MOVE_BOOST));
     p.rest_spread = spreads ? 1.0 / p.rest_share : 1.0;
-    p.move_spread = spreads ? 1.0 / p.move_share : 1.0;
+    p.move_spread = spreads ? max(1.0 / p.move_share, 1.0) : 1.0;
     p.layers = (rests ? CAUSTIC_RESTS : 0) | (moves ? CAUSTIC_MOVES : 0);
     chosen_shares = float2(p.rest_share, p.move_share);
     p.rest_interval = interval;
@@ -674,6 +682,7 @@ void weigh(uint lane: SV_GroupIndex)
 
     float carry = 0.0;
     float carry_all = 0.0;
+    float carry_moves = 0.0;
     float carry_shot = 0.0;         // of the entries that have photons in this frame
     float2 mass_sum = float2(0.0);
     float aimed_before = root.clear != 0 ? 1.0 : root.source.aimed;
@@ -695,6 +704,8 @@ void weigh(uint lane: SV_GroupIndex)
         float chunk;
         scan_float(lane, w, chunk);
         carry_all += chunk;
+        scan_float(lane, i < n && root.prints[i].z > 0 ? w : 0.0, chunk);
+        carry_moves += chunk;
         // Each layer's photons keep the density they have among all, or a share of it.
         float share = i >= n ? 0.0 : root.prints[i].z == 0 ? shares.x : shares.y;
         scan_float(lane, share > 0.0 ? w : 0.0, chunk);
@@ -761,8 +772,10 @@ void weigh(uint lane: SV_GroupIndex)
     p.finest = min(p.next_finest, top);
     p.top = top;
 
-    if (carry < carry_all)
-        p.count = max(uint(ceil(float(p.count) * (carry / carry_all))), 1u);
+    p.shot = p.count;
+    p.mover_part = carry_all > 0.0 ? carry_moves / carry_all : 0.0;
+    if (carry != carry_all)
+        p.count = clamp(uint(ceil(float(p.count) * (carry / carry_all))), 1u, root.most_photons);
     // A photon of a layer carries the mean flux of all over its share, by what the shares' photons
     // average.
     float mean = carry > 0.0 ? carry / carry_shot : 1.0;

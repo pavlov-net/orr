@@ -99,6 +99,9 @@ public static const uint CAUSTIC_READ_FRAMES = 16;
 // After a change, the frames for which every cell keeps the short history of a changing light; and
 // how many cells, at least and of those read, find a change of their own before all of them do.
 public static const uint CAUSTIC_RESTLESS = 32;
+
+// The most by which moving casters start more photons than their part of a shot.
+public static const float CAUSTIC_MOVE_BOOST = 16.0;
 public static const uint CAUSTIC_CHANGED_LEAST = 16;
 public static const float CAUSTIC_CHANGED_SHARE = 0.01;
 // Frames in a row in which lights change from which on they count as changing always.
@@ -256,6 +259,10 @@ public struct PhotonSourceGpu
     float rest_spread;
     float move_spread;
     float started_share;
+    uint shot;               // the photons of a whole shot, and the part of them at casters that move
+    float mover_part;
+    uint _pad0;
+    uint _pad1;
 }
 
 // A reference photon: where it deposited, the receiver's geometric normal on its side, its flux
