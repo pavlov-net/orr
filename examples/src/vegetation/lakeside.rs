@@ -13,6 +13,7 @@ use orr::Renderer;
 use orr::gpu::Allocation;
 use orr::math::{Affine3, DMat4, DQuat, DVec3, Mat3, Vec2, Vec3};
 use orr::pack::material::{Material, slot};
+use orr::pack::model::ModelInfo;
 use orr::pack::{AffineRows, Archive, AssetId, Class, Target, instance};
 use orr::scene::{
     GroupKind, GroupWriter, InstanceFlags, InstanceRange, InstancesDesc, ModelId, MountId,
@@ -25,7 +26,7 @@ use orr_cook::{
 };
 use serde_json::{Value, json};
 
-use super::{CELL, EYE_HEIGHT, Heights, Rng, Settings, Stand, anchor, cell_of, water_level};
+use super::{CELL, EYE_HEIGHT, Heights, Rng, Settings, Stand, anchor, cell_of, crown, water_level};
 use crate::{entries, gray_png, mesh::MeshBuilder, read_blob, zeroed_bend};
 
 pub(super) const MEADOW: [f32; 2] = [65.0, -121.0];
@@ -331,7 +332,11 @@ pub(super) fn cook_grove(settings: &Settings) -> Option<PathBuf> {
 }
 
 /// A tree of the grove: everything its file places.
-pub(super) struct Tree(Vec<Part>);
+pub(super) struct Tree {
+    /// How far it reaches from its trunk, m.
+    pub(super) crown: f32,
+    parts: Vec<Part>,
+}
 
 /// A model of a tree.
 struct Part {
@@ -370,6 +375,15 @@ pub(super) fn trees(renderer: &Renderer, mount: MountId, pack: &Archive) -> Vec<
         };
         Part { model, block, at }
     };
+    let bounds: HashMap<ModelId, _> = entries(pack, Class::Model)
+        .map(|e| {
+            let info = ModelInfo::parse(&read_blob(pack, e, 0)).expect("grove model");
+            (
+                renderer.model(mount, e.id).expect("grove model"),
+                info.header.bounds,
+            )
+        })
+        .collect();
     let pages: HashMap<_, _> = entries(pack, Class::InstancePage)
         .map(|e| (renderer.instance_page(mount, e.id).expect("grove page"), e))
         .collect();
@@ -422,7 +436,13 @@ pub(super) fn trees(renderer: &Renderer, mount: MountId, pack: &Archive) -> Vec<
                 !parts.is_empty(),
                 "no grove geometry, check the scene and --grove-node"
             );
-            Tree(parts)
+            let reach = parts
+                .iter()
+                .flat_map(|p| p.at.iter().map(|&at| (bounds[&p.model], at)));
+            Tree {
+                crown: crown(reach),
+                parts,
+            }
         })
         .collect()
 }
@@ -490,7 +510,7 @@ pub(super) fn plant_grove(
 ) -> Sway {
     let mut swaying = Vec::new();
     for stand in stands {
-        let parts = &trees[stand.model].0;
+        let parts = &trees[stand.model].parts;
         let each = parts.iter().map(|p| p.at.len()).sum::<usize>();
         log::info!(
             "grove tree {}: {} places, {} models in {each} copies at each",

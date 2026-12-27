@@ -9,6 +9,7 @@ use orr_scene::{ClusterBlocks, LightTables, SceneRoot};
 use crate::scene::{FRAME_SLOTS, Retired, Ring, device_local};
 use crate::shaders::caustics::AIM_CELLS;
 use crate::shaders::caustics::{casters, resolve};
+use crate::shaders::orr_scene::visibility::GRID_X;
 use crate::shaders::types::{
     CausticStatsGpu, CausticsGpu, EmissiveSelection, EyeInterior, LightSetGpu, ListBlock,
     PhotonGpu, PhotonSourceGpu,
@@ -31,7 +32,6 @@ const AIM_GROUP: u32 = 256;
 
 /// The grid of `groups` workgroups or more, in whole rows (`write_grid` in `visibility.slang`).
 pub(crate) fn dispatch_grid(groups: u32) -> [u32; 3] {
-    const GRID_X: u32 = 65535;
     [groups.min(GRID_X), groups.div_ceil(GRID_X), 1]
 }
 

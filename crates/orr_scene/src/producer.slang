@@ -128,8 +128,12 @@ public struct ProducerStateGpu
 /// What the GPU keeps of a tessellated entry from frame to frame, and its last figures.
 public struct TessStateGpu
 {
-    float rate_scale;     ///< edge factors' scale; steps down near capacity
-    float usage;          ///< last frame's largest share of cluster or vertex capacity asked for
+    float rate_scale;     ///< edge factors' scale, below 1 where the entry's capacity asks for it; 0 while its patches are drawn whole
+    float before;         ///< that of the frame before, or this frame's first where that had none
+    float usage;          ///< the largest share its cut patches asked for last frame of the capacity they leave uncut
+    float need;           ///< the most `usage` over the square of the scale since `held` was 0
+    float need_before;    ///< and in the frames counted before those
+    uint held;            ///< frames `need` covers
     uint patches;         ///< patch triangles emitted
     uint subpatches;      ///< diced
     uint batched;         ///< patch triangles whose edges all took at most BATCH_DICE segments, diced whole in batches

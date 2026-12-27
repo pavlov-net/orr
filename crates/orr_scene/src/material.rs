@@ -672,6 +672,12 @@ impl MaterialWriter<'_> {
         Ok(id)
     }
 
+    /// Gives back material `id`, one of [`create`](Self::create)'s, whose place a new one may take:
+    /// nothing shows it from this frame on.
+    pub fn remove(&mut self, id: MaterialId) {
+        self.table.free(id);
+    }
+
     /// Replaces material `id` from this frame on. Its triangles stay as opaque or
     /// micromapped in traversal as their mount cooked them: coverage that changes at run time
     /// goes through a linked surface's `coverage`. A tessellated entry's `displacement_reach` must

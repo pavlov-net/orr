@@ -992,7 +992,7 @@ LightSample emissive_at<S : ISurfaces>(LightSetGpu* set, uint entry, uint p, uin
     SurfaceInput c = i;
     c.material = t.material;
     c.surface = section.surface;
-    c.data = section.data != 0 ? section.data : s.surface_data;
+    c.data = consumer_data(s, section);
     bool presence = (section.flags & MATERIAL_PRESENCE) != 0;
     if (presence || tested)
     {

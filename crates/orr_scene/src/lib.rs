@@ -193,7 +193,9 @@ pub mod tessellation {
     /// [`ProducerClusterGpu::triangles`](crate::ProducerClusterGpu::triangles), one per triangle
     /// of its patch cluster.
     pub const BATCH_FACTORS: u64 = crate::shaders::tessellation::TESS_BATCH_FACTORS as u64;
-    pub use crate::tessellate::{BARY_ONE, Pattern, factor_pattern, pattern, unpack_factors};
+    pub use crate::tessellate::{
+        BARY_ONE, MAX_VERTICES, Pattern, factor_pattern, pattern, unpack_factors,
+    };
 }
 
 /// `scene_may.slang`'s bits of `path_may2`, what a path pipeline's surface evaluations and hit

@@ -2120,6 +2120,7 @@ impl Core {
         let point = queue.submit(vec![list], &waits)?;
         self.loading.clear();
         self.mounts.submitted(frame);
+        self.patterns.submitted();
         Ok(point)
     }
 
@@ -3779,6 +3780,7 @@ impl<'a> Frame<'a> {
             core.cell_log2,
             self.id,
             self.time.delta,
+            opaque.is_some(),
         );
         let window = &core.windows[core.window];
         let list = self.list.as_mut().expect("frame list");

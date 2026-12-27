@@ -66,8 +66,9 @@ pub struct ViewConstants {
     pub exposure_newest: u32,
     /// The slot this render writes.
     pub exposure_next: u32,
-    /// Zero.
-    pub _pad: u32,
+    /// 1 where the view's [`OpaqueHook`](crate::OpaqueHook) draws over what its camera rays or its
+    /// raster found.
+    pub drawn: u32,
 }
 
 /// How a view's material textures are filtered.
@@ -423,6 +424,7 @@ pub(crate) fn view_constants(
     cell_log2: u32,
     frame: u64,
     delta_time: f32,
+    drawn: bool,
 ) -> ViewConstants {
     let clip = clip_from_view(desc.projection, desc.output_extent);
     let clip_jittered = jittered(clip, desc.jitter, desc.render_extent);
@@ -474,6 +476,6 @@ pub(crate) fn view_constants(
         seed: desc.seed,
         exposure_newest,
         exposure_next,
-        _pad: 0,
+        drawn: drawn.into(),
     }
 }
