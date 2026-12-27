@@ -194,10 +194,20 @@ fn every_lint_on_code_has_a_failing_fixture() {
     let step = kernel("float4* p = root.out + id.x + 2 - 1; *p = float4(1.0);");
     let atomic = "struct Root { uint64_t* v; uint n; uint pad; }\n[[vk::binding(0, 0)]] ConstantBuffer<Root> root;\n\
         [shader(\"compute\")] [numthreads(32, 1, 1)] void main(uint3 id: SV_DispatchThreadID) { InterlockedAdd(root.v[id.x], 1ull); }\n";
-    let cases = [(Lint::PointerStep, "step"), (Lint::Atomic64, "atomic")];
+    let member = "struct Pair { float4 a; float4 b; }\n".to_owned()
+        + &kernel("Pair p; p.a = float4(1.0); root.out[id.x] = p.a + p.b;");
+    let cases = [
+        (Lint::PointerStep, "step"),
+        (Lint::Atomic64, "atomic"),
+        (Lint::Undefined, "member"),
+    ];
     let dir = fixture(
         "lints-on-code",
-        &[("src/step.slang", &step), ("src/atomic.slang", atomic)],
+        &[
+            ("src/step.slang", &step),
+            ("src/atomic.slang", atomic),
+            ("src/member.slang", &member),
+        ],
     );
     // The build passes and compiling the code fails, until the build allows the lint.
     let out = build(&dir).compile().unwrap_or_else(|e| panic!("{e}"));

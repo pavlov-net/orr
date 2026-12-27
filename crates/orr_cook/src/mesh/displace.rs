@@ -11,6 +11,8 @@
 //! uvs give there, which the frame stretches. Normals become the area-weighted face normals at
 //! each position. The baked sections are then simplified to `target_error`.
 
+use std::collections::BTreeMap;
+
 use orr_math::{DMat3, DVec3, Vec3};
 use rustc_hash::FxHashMap;
 
@@ -122,8 +124,8 @@ fn tangent_move(inverse: Option<DMat3>, t: DVec3, h: f32) -> DVec3 {
 
 /// Per vertex of triangle list `indices`, unit directions in the surface where u grows and where
 /// st's t grows, which is against the cook's v.
-fn uv_frames(w: &Welded, indices: &[u32], set: usize) -> FxHashMap<u32, [DVec3; 2]> {
-    let mut sums: FxHashMap<u32, [DVec3; 2]> = FxHashMap::default();
+fn uv_frames(w: &Welded, indices: &[u32], set: usize) -> BTreeMap<u32, [DVec3; 2]> {
+    let mut sums: BTreeMap<u32, [DVec3; 2]> = BTreeMap::new();
     for t in indices.as_chunks::<3>().0 {
         let [a, b, c] = t.map(|v| v as usize);
         let point = |i: usize| Vec3::from(w.positions[i]).as_dvec3();

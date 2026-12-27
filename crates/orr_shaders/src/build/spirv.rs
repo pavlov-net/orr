@@ -1,7 +1,7 @@
 //! A SPIR-V reader for the few instructions the build needs and the string pass over
 //! stripped modules. Unknown instructions are skipped by their word count.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 const MAGIC: u32 = 0x0723_0203;
 const HEADER_WORDS: usize = 5;
@@ -14,6 +14,7 @@ pub(super) mod op {
     pub(crate) const NAME: u16 = 5;
     pub(crate) const MEMBER_NAME: u16 = 6;
     pub(crate) const STRING: u16 = 7;
+    pub(crate) const LINE: u16 = 8;
     pub(crate) const EXTENSION: u16 = 10;
     pub(crate) const EXT_INST_IMPORT: u16 = 11;
     pub(crate) const EXT_INST: u16 = 12;
@@ -38,10 +39,15 @@ pub(super) mod op {
     pub(crate) const SPEC_CONSTANT_TRUE: u16 = 48;
     pub(crate) const SPEC_CONSTANT_FALSE: u16 = 49;
     pub(crate) const SPEC_CONSTANT: u16 = 50;
+    pub(crate) const CONSTANT_COMPOSITE: u16 = 44;
     pub(crate) const FUNCTION: u16 = 54;
     pub(crate) const FUNCTION_END: u16 = 56;
     pub(crate) const FUNCTION_CALL: u16 = 57;
     pub(crate) const VARIABLE: u16 = 59;
+    pub(crate) const LOAD: u16 = 61;
+    pub(crate) const STORE: u16 = 62;
+    pub(crate) const ACCESS_CHAIN: u16 = 65;
+    pub(crate) const IN_BOUNDS_ACCESS_CHAIN: u16 = 66;
     pub(crate) const PTR_ACCESS_CHAIN: u16 = 67;
     pub(crate) const DECORATE: u16 = 71;
     pub(crate) const MEMBER_DECORATE: u16 = 72;
@@ -63,8 +69,10 @@ pub(super) mod op {
     pub(crate) const ATOMIC_FADD_EXT: u16 = 6035;
     pub(crate) const RAY_QUERY_PROCEED_KHR: u16 = 4477;
     pub(crate) const VECTOR_SHUFFLE: u16 = 79;
+    pub(crate) const COMPOSITE_CONSTRUCT: u16 = 80;
     pub(crate) const COMPOSITE_EXTRACT: u16 = 81;
     pub(crate) const COMPOSITE_INSERT: u16 = 82;
+    pub(crate) const PHI: u16 = 245;
     pub(crate) const SWITCH: u16 = 251;
     pub(crate) const TYPE_TENSOR_ARM: u16 = 4163;
     pub(crate) const TYPE_ACCELERATION_STRUCTURE_KHR: u16 = 5341;
@@ -83,6 +91,8 @@ pub(super) mod decoration {
 }
 
 const STORAGE_UNIFORM: u32 = 2;
+const STORAGE_PRIVATE: u32 = 6;
+const STORAGE_FUNCTION: u32 = 7;
 const STORAGE_PUSH_CONSTANT: u32 = 9;
 pub(super) const STORAGE_PHYSICAL: u32 = 5349;
 const EXECUTION_MODE_OMM_ID: u32 = 6031;
@@ -169,6 +179,8 @@ pub(super) struct Module {
     pub(crate) atomics64: Vec<Atomic64>,
     /// Pointers stepped by a negative constant.
     pub(crate) negative_steps: u32,
+    /// The lines of the instructions that take a value nothing set.
+    pub(crate) undefined: BTreeSet<String>,
 }
 
 impl Module {
@@ -302,6 +314,7 @@ impl Module {
                 _ => uses.extend(inst.args),
             }
         }
+        m.undefined = undefined_uses(words, &m);
         for element in steps {
             let ty = m.constant_types.get(&element).and_then(|t| m.types.get(t));
             let negative = match (ty, m.constants.get(&element)) {
@@ -390,6 +403,184 @@ impl Module {
     }
 }
 
+/// The lines, as `file:line`, of the instructions that take a value nothing has set, or store one
+/// where another invocation or stage can read it. A module without debug info has one empty line
+/// for all.
+///
+/// A variable that nothing stores to counts as read where it is loaded, though it may be a copy: a
+/// function that returns a struct sets all of its members, each of which is a variable here.
+/// These are no uses of an undefined value: a phi of it and others, as the compiler makes one
+/// where a function returns early of each variable the rest of it sets; and a struct with it as a
+/// member, before that member is read.
+fn undefined_uses(words: &[u32], m: &Module) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    let undefined = Undefined::of(words);
+    let unset = unset_variables(words);
+    if undefined.whole.is_empty() && unset.is_empty() {
+        return found;
+    }
+    let mut debug_info: HashSet<u32> = HashSet::new();
+    let mut strings: HashMap<u32, String> = HashMap::new();
+    // What a pointer points into, by the pointer.
+    let mut storages: HashMap<u32, u32> = HashMap::new();
+    let mut in_function = false;
+    let mut line = String::new();
+    for (_, inst) in instructions(words) {
+        let a = inst.args;
+        if let [ty, id, ..] = a
+            && let Some(Type::Pointer { storage, .. }) = m.types.get(ty)
+        {
+            storages.insert(*id, *storage);
+        }
+        let ids = match inst.op {
+            op::STRING => {
+                strings.insert(a[0], string(&a[1..]).0);
+                continue;
+            }
+            op::EXT_INST_IMPORT => {
+                if string(&a[1..]).0.starts_with("NonSemantic.") {
+                    debug_info.insert(a[0]);
+                }
+                continue;
+            }
+            op::FUNCTION => {
+                in_function = true;
+                continue;
+            }
+            op::LINE => {
+                line = match strings.get(&a[0]) {
+                    Some(file) => format!("{file}:{}", a[1]),
+                    None => String::new(),
+                };
+                continue;
+            }
+            _ if !in_function => continue,
+            op::UNDEF | op::PHI | op::COMPOSITE_CONSTRUCT | op::COMPOSITE_INSERT => continue,
+            op::EXT_INST if debug_info.contains(&a[2]) => continue,
+            op::EXT_INST => &a[4..],
+            op::LOAD => {
+                if unset.contains(&a[2]) {
+                    found.insert(line.clone());
+                }
+                continue;
+            }
+            op::COMPOSITE_EXTRACT => &a[2..3],
+            op::STORE => {
+                let own = matches!(
+                    storages.get(&a[0]),
+                    Some(&(STORAGE_FUNCTION | STORAGE_PRIVATE))
+                );
+                if !own && undefined.members.contains_key(&a[1]) {
+                    found.insert(line.clone());
+                }
+                if own { &a[..1] } else { &a[..2] }
+            }
+            // A shuffle of one vector names an undefined one of the same type as its second.
+            op::VECTOR_SHUFFLE => {
+                let size = match undefined.whole.get(&a[3]).and_then(|ty| m.types.get(ty)) {
+                    Some(Type::Vector { count, .. }) => *count,
+                    _ => u32::MAX,
+                };
+                let both = a[4..].iter().any(|&c| c >= size);
+                &a[2..if both { 4 } else { 3 }]
+            }
+            op::SWITCH => &a[..1],
+            _ => a,
+        };
+        if ids.iter().any(|id| undefined.whole.contains_key(id)) {
+            found.insert(line.clone());
+        }
+    }
+    found
+}
+
+/// The variables of functions that are only loaded, and the pointers to parts of them.
+fn unset_variables(words: &[u32]) -> HashSet<u32> {
+    // The variable each pointer is into.
+    let mut variables: HashMap<u32, u32> = HashMap::new();
+    let mut set: HashSet<u32> = HashSet::new();
+    let mut in_function = false;
+    for (_, inst) in instructions(words) {
+        let a = inst.args;
+        match inst.op {
+            op::FUNCTION => in_function = true,
+            _ if !in_function => {}
+            op::VARIABLE if a.len() == 3 => {
+                variables.insert(a[1], a[1]);
+            }
+            op::ACCESS_CHAIN | op::IN_BOUNDS_ACCESS_CHAIN if variables.contains_key(&a[2]) => {
+                variables.insert(a[1], variables[&a[2]]);
+            }
+            op::LOAD | op::LINE => {}
+            _ => set.extend(a.iter().filter_map(|id| variables.get(id))),
+        }
+    }
+    variables.retain(|_, variable| !set.contains(variable));
+    variables.into_keys().collect()
+}
+
+/// The values of a module that nothing has set.
+struct Undefined {
+    /// Those with no part that is set, with their types.
+    whole: HashMap<u32, u32>,
+    /// The members nothing has set of the composites that have others.
+    members: HashMap<u32, HashSet<u32>>,
+}
+
+impl Undefined {
+    fn of(words: &[u32]) -> Self {
+        let mut whole: HashMap<u32, u32> = HashMap::new();
+        let mut members: HashMap<u32, HashSet<u32>> = HashMap::new();
+        let mut makers: Vec<Inst<'_>> = Vec::new();
+        for (_, inst) in instructions(words) {
+            match inst.op {
+                op::UNDEF => {
+                    whole.insert(inst.args[1], inst.args[0]);
+                }
+                op::PHI
+                | op::COMPOSITE_CONSTRUCT
+                | op::CONSTANT_COMPOSITE
+                | op::COMPOSITE_EXTRACT => makers.push(inst),
+                _ => {}
+            }
+        }
+        // A phi may take what a later instruction makes, so again until there are no more.
+        let mut before = usize::MAX;
+        while before != whole.len() + members.len() && !whole.is_empty() {
+            before = whole.len() + members.len();
+            for inst in &makers {
+                let (ty, id, a) = (inst.args[0], inst.args[1], &inst.args[2..]);
+                let none = match inst.op {
+                    op::PHI => {
+                        let mut values = a.iter().step_by(2);
+                        values.all(|v| *v == id || whole.contains_key(v))
+                    }
+                    op::COMPOSITE_EXTRACT => match (members.get(&a[0]), a.get(1)) {
+                        (Some(unset), Some(member)) => unset.contains(member),
+                        _ => false,
+                    },
+                    _ => {
+                        let unset: HashSet<u32> = (0u32..)
+                            .zip(a)
+                            .filter(|(_, v)| whole.contains_key(v))
+                            .map(|(at, _)| at)
+                            .collect();
+                        let none = unset.len() == a.len();
+                        if !none && !unset.is_empty() {
+                            members.insert(id, unset);
+                        }
+                        none
+                    }
+                };
+                if none {
+                    whole.insert(id, ty);
+                }
+            }
+        }
+        Self { whole, members }
+    }
+}
+
 /// Atomics with a result type; `OpAtomicStore` has none and is not checked.
 fn is_atomic(o: u16) -> bool {
     (op::ATOMIC_LOAD..=op::ATOMIC_XOR).contains(&o) && o != op::ATOMIC_STORE
@@ -409,7 +600,7 @@ fn takes_literals(o: u16) -> bool {
             | 11 // OpExtInstImport
             | 3 // OpSource
             | 7 // OpString
-            | 8 // OpLine
+            | op::LINE
             | op::MEMORY_MODEL
             | op::EXECUTION_MODE
             | op::CAPABILITY

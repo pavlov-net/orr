@@ -1605,7 +1605,7 @@ impl<'s> Importer<'s> {
         }
 
         // Per instanced model its placements by where they go.
-        let mut placed: HashMap<usize, Vec<Copies>> = HashMap::new();
+        let mut placed: BTreeMap<usize, Vec<Copies>> = BTreeMap::new();
         let mut bakes = Bakes::default();
         // Per body, by its site and node, the models it carries and where they start.
         let mut carries = Carries::new();

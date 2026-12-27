@@ -13,7 +13,7 @@
 //! resolve where traced swept spheres or tubes are hit and whose swept-sphere shadows match
 //! their tubes', and those that grooms fill, at rest and posed.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -1650,7 +1650,7 @@ fn vertex_weights(g: &Generated, mesh: &PatchMesh) -> Vec<Weighted> {
 
 /// The points of each patch triangle's edge vertices, by edge (its end points' bits,
 /// sorted) and patch triangle.
-type EdgePoints = HashMap<[[u32; 3]; 2], HashMap<u32, HashSet<[u32; 3]>>>;
+type EdgePoints = BTreeMap<[[u32; 3]; 2], HashMap<u32, HashSet<[u32; 3]>>>;
 
 fn edge_points(weights: &[Weighted], point: impl Fn(&Weighted) -> Vec3) -> EdgePoints {
     // Zeros of either sign are one point.
@@ -3232,7 +3232,7 @@ fn assert_closed(g: &Generated) -> usize {
             .to_array()
             .map(|x| (x + 0.0).to_bits())
     };
-    let mut directed: HashMap<([u32; 3], [u32; 3]), Vec<f64>> = HashMap::new();
+    let mut directed: BTreeMap<([u32; 3], [u32; 3]), Vec<f64>> = BTreeMap::new();
     let mut triangles = 0;
     for k in &g.clusters {
         for t in &cluster_triangles(k) {

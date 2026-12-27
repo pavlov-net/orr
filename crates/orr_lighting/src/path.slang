@@ -1082,7 +1082,6 @@ public struct LayerVertex
     uint section;            // a layer's section material, which owns its interior
     bool front;              // a layer reached from its front side
     float anisotropy;        // a scatter's phase function
-    bool chains;             // light leaves it as a caustic by its non-diffuse lobes (`surface_chains`)
 }
 
 // The layer vertex of surface `g` of section material `section`, as `vertex_on` places it, reached

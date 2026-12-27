@@ -2251,7 +2251,8 @@ public BaseRefraction bsdf_base_refraction(BsdfParams p, float3 n, float3 wo, fl
 // `bsdf_prepare_layers` of a surface that has no lobe but `lobes` (CLASS_*).
 Bsdf prepare_layers(BsdfParams p, float3 n, float3 ng, float3 wo, float exterior_ior, bool adjoint, out BsdfLayers layers, uint lobes, float dispersion)
 {
-    Bsdf s;
+    // `finish` sets the rest of it.
+    Bsdf s = {};
     // What `lobes` rules out is a constant, never a product with a weight of 0: safe math keeps
     // `x * 0.0`, and the registers of every value made from one.
     bool coat = (lobes & CLASS_COAT) != 0;

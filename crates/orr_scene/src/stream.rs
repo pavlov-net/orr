@@ -576,7 +576,7 @@ pub(crate) struct Streaming {
     /// Finer cuts whose records no scene update has taken yet, by mount, mesh and slot: their
     /// section-mask BLAS are to build.
     published: Vec<(MountId, u32, usize)>,
-    mounts: FxHashMap<MountId, MountStreams>,
+    mounts: BTreeMap<MountId, MountStreams>,
     resident: FxHashMap<Key, Placed>,
     /// The resident mesh pages by block of the stream pool, the other pool units by block of
     /// theirs, and the resident tiles by block of the tile pool.
@@ -750,7 +750,7 @@ impl Streaming {
                     .collect()
             },
             retired_cuts: Vec::new(),
-            mounts: FxHashMap::default(),
+            mounts: BTreeMap::new(),
             resident: FxHashMap::default(),
             page_blocks: BlockUnits::default(),
             unit_blocks: BlockUnits::default(),

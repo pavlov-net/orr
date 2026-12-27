@@ -8,7 +8,7 @@
 //! arguments, `bool`, matrix shapes, array lengths), and fails when the two disagree; it also
 //! gives the facts only the code has ([`Emitted`]).
 
-use std::collections::{BTreeMap, HashMap, btree_map};
+use std::collections::{BTreeMap, BTreeSet, HashMap, btree_map};
 use std::ffi::{CStr, c_char};
 use std::iter;
 
@@ -271,6 +271,8 @@ pub(crate) struct Emitted {
     pub(super) bad_atomics: Vec<u16>,
     /// Pointers stepped by a negative constant.
     pub(super) negative_steps: u32,
+    /// The lines of the instructions that take a value nothing set.
+    pub(super) undefined: BTreeSet<String>,
     /// The module declares a micromap capability.
     pub(super) omm: bool,
 }
@@ -425,6 +427,7 @@ pub(super) fn check(
             .map(|a| a.op)
             .collect(),
         negative_steps: spv.negative_steps,
+        undefined: spv.undefined,
         omm: spv.micromaps,
     })
 }

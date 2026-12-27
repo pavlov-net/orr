@@ -67,7 +67,9 @@ use tests::scene::{Workers, focus, linked, pipeline, texels};
 
 use super::paged;
 
+mod changes;
 mod forest;
+mod shortage;
 
 const EXTENT: [u32; 2] = [160, 96];
 

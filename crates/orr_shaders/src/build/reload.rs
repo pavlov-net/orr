@@ -2,7 +2,7 @@
 //! path their compiles asked about resolves to another file, as a program compiles a module the
 //! store lacks, into the kernel store if the program names one.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -32,7 +32,7 @@ struct Lookups {
     manifest: &'static str,
     linked: bool,
     mounts: Arc<Mounts>,
-    resolved: HashMap<(Target, String), Option<Source>>,
+    resolved: BTreeMap<(Target, String), Option<Source>>,
 }
 
 impl Lookups {

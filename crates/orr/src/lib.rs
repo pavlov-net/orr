@@ -84,7 +84,7 @@
 //! - `nsight-perf` — enables per-pass NVIDIA Nsight Perf hardware counters (Vulkan only).
 //! - `tracy` — enables Tracy profiling zones across orr crates.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -617,7 +617,7 @@ struct Output {
     linear: Option<Image>,
     /// What makes ray reconstruction features, while it offers them, and what it offers.
     reconstruction: Option<(Box<dyn ReconstructionBackend>, ReconstructionSupport)>,
-    views: HashMap<ViewHistoryId, ViewState>,
+    views: BTreeMap<ViewHistoryId, ViewState>,
 }
 
 fn compose_roots(gpu: &Device, frames_in_flight: u32) -> Result<Vec<ComposeRoot>> {
@@ -656,7 +656,7 @@ impl Output {
             compose: compose_roots(gpu, frames_in_flight)?,
             linear: None,
             reconstruction: None,
-            views: HashMap::new(),
+            views: BTreeMap::new(),
         })
     }
 

@@ -5,7 +5,7 @@
 mod vdb;
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use crate::par::prelude::*;
@@ -243,7 +243,7 @@ pub(crate) fn plan<'m>(
 struct SourceGrid<'a> {
     name: String,
     background: f32,
-    blocks: HashMap<[i32; 3], Cow<'a, Block>>,
+    blocks: BTreeMap<[i32; 3], Cow<'a, Block>>,
 }
 
 impl SourceGrid<'_> {
@@ -277,7 +277,7 @@ fn from_memory<'a>(asset: &str, g: &'a VolumeGrids) -> Result<SourceVolume<'a>> 
         if !bg.is_finite() {
             return Err(fail("the background is not finite".into()));
         }
-        let mut blocks = HashMap::new();
+        let mut blocks = BTreeMap::new();
         match &input.voxels {
             GridVoxels::Dense { min, size, values } => {
                 let n = size.map(|s| s as usize);
@@ -351,15 +351,14 @@ struct Brick {
 /// The bricks of `g` with a texel other than its background: candidates are its blocks
 /// and their neighbors, whose aprons may reach them.
 fn gather(g: &SourceGrid) -> Vec<Brick> {
-    let mut candidates = HashSet::new();
+    let mut candidates = BTreeSet::new();
     for c in g.blocks.keys() {
         for d in 0..27 {
             let o = [d % 3 - 1, d / 3 % 3 - 1, d / 9 - 1];
             candidates.insert([c[0] + o[0], c[1] + o[1], c[2] + o[2]]);
         }
     }
-    let mut candidates: Vec<[i32; 3]> = candidates.into_iter().collect();
-    candidates.sort_unstable();
+    let candidates: Vec<[i32; 3]> = candidates.into_iter().collect();
     let n = BRICK_TEXELS as usize;
     candidates
         .par_iter()

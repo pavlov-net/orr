@@ -5,7 +5,7 @@
 //! of 0.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::io::Cursor;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
@@ -116,14 +116,14 @@ fn read_grids(bytes: &[u8], names: &[&str]) -> Result<Vec<Grid<f32>>, String> {
 
 /// The grid's $8^3$ blocks with a value other than 0: leaf buffers, and the tiles of
 /// internal nodes filled out.
-fn blocks(g: &Grid<f32>) -> Result<HashMap<[i32; 3], Cow<'static, Block>>, String> {
+fn blocks(g: &Grid<f32>) -> Result<BTreeMap<[i32; 3], Cow<'static, Block>>, String> {
     let compact = g.descriptor.file_version < vdb_rs::OPENVDB_FILE_VERSION_NODE_MASK_COMPRESSION;
     // Files before OpenVDB's node mask compression store values only for entries without a
     // child.
     let slot = |idx: usize, children_before: usize| {
         if compact { idx - children_before } else { idx }
     };
-    let mut out = HashMap::new();
+    let mut out = BTreeMap::new();
     let mut fill = |min: [i32; 3], blocks_per_axis: i32, v: f32| -> Result<(), String> {
         if !v.is_finite() {
             return Err(format!("tile at {min:?} is not finite"));

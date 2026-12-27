@@ -1,6 +1,6 @@
 //! `Scenes`, the frame and its fixed order.
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -707,7 +707,7 @@ struct Core {
     /// What producer entries draw of each model, by `ModelId`.
     forms: Vec<ModelForms>,
     /// The farther models of every model with a representation chain.
-    chains: HashMap<ModelId, Vec<ModelId>>,
+    chains: BTreeMap<ModelId, Vec<ModelId>>,
     /// A model has had a chain: a copy that fades between two steps is written with every
     /// triangle a candidate, and stays so until its instance is next written.
     chained: bool,
@@ -893,7 +893,7 @@ impl Scenes {
                 materials,
                 model_cpu: Vec::new(),
                 forms: Vec::new(),
-                chains: HashMap::new(),
+                chains: BTreeMap::new(),
                 chained: false,
                 run_classes: Default::default(),
                 run_classes_epoch: None,

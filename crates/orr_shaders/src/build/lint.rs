@@ -47,6 +47,9 @@ pub enum Lint {
     /// No pointer is stepped back by a constant (`p - 1`, `p + N - 1`): NVIDIA's driver adds the
     /// step's bytes as an unsigned 32-bit offset, 4 GiB past where the pointer should land.
     PointerStep,
+    /// No instruction takes an undefined value: a variable, or a member of a struct, that is read
+    /// where nothing has set it.
+    Undefined,
     /// No two shader roots define the same top-level import name: a prefix, or a file or
     /// directory directly under a root without one.
     DuplicateImport,
@@ -71,7 +74,10 @@ impl Lint {
     /// A lint on a module's code, which compiling a variant of it checks, not the build: a
     /// build that allows one gives its modules other keys.
     pub fn on_code(self) -> bool {
-        matches!(self, Self::Atomic64 | Self::PointerStep | Self::Metal)
+        matches!(
+            self,
+            Self::Atomic64 | Self::PointerStep | Self::Undefined | Self::Metal
+        )
     }
 }
 
@@ -423,6 +429,17 @@ pub(super) fn emitted_lints(module: &str, emitted: &Emitted) -> Vec<LintError> {
             format!(
                 "{} pointers stepped back by a constant; fold the constants first, as in `p + (N - 1)`",
                 emitted.negative_steps
+            ),
+        );
+    }
+    if !emitted.undefined.is_empty() {
+        let lines: Vec<&str> = emitted.undefined.iter().map(String::as_str).collect();
+        push(
+            Lint::Undefined,
+            format!(
+                "a value that nothing has set is read, such as a variable declared without one, a \
+                 member left out or a switch without a default: {}",
+                lines.join(", ")
             ),
         );
     }

@@ -1,5 +1,6 @@
 load("//bazel:orr.bzl", "orr_manifest")
 load(":area.bzl", "area", "area_binary", "area_test")
+load(":software_gpu.bzl", "software_gpu_test")
 
 orr_manifest(
     packages = [
@@ -221,10 +222,26 @@ area_test(
         "@crates//egui",
         "@crates//gpui",
         "@crates//half",
+        "@crates//libloading",
         "@crates//log",
         "@crates//lye",
         "@crates//png",
     ],
+)
+
+# What of them runs without a GPU, on Mesa's software driver under Vulkan's validation. It has to
+# end within minutes, so the tests of whole renders are left to machines with a GPU and to the
+# night (`gpu_software_slow_test`).
+software_gpu_test(
+    name = "gpu_software_test",
+    size = "large",
+    args = [
+        "gpu::",
+        "pack::",
+        "scene::gbuffer::changes",
+        "scene::gbuffer::shortage",
+    ],
+    test = ":gpu_test",
 )
 
 [

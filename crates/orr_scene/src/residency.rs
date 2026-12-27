@@ -63,7 +63,7 @@
 //! and go when there is none. What a frame's detail asks for beyond the budget shows there, which
 //! the requests a plan turns down do not.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 
@@ -330,6 +330,7 @@ struct Release {
 
 impl Release {
     /// Takes the releases of `d`, made over these, as its own.
+    #[expect(clippy::iter_over_hash_type, reason = "sums are the same in any order")]
     fn merge(&mut self, d: Release) {
         for (k, n) in d.locks {
             *self.locks.entry(k).or_default() += n;
@@ -775,7 +776,7 @@ pub(crate) struct Residency {
     budgets: [u64; CLASSES],
     /// Per heap, the frame of its budgets' last cut since it was last under its mark.
     cut: Vec<Option<u64>>,
-    mounts: FxHashMap<MountId, Vec<Unit>>,
+    mounts: BTreeMap<MountId, Vec<Unit>>,
     evictable: [Evictable; CLASSES],
     /// Resident plus loading bytes per class.
     used: [u64; CLASSES],
@@ -832,7 +833,7 @@ impl Residency {
             quiet: [0; CLASSES],
             budgets: limits.budgets,
             cut: Vec::new(),
-            mounts: FxHashMap::default(),
+            mounts: BTreeMap::new(),
             evictable: Default::default(),
             used: [0; CLASSES],
             loading_bytes: [0; CLASSES],
@@ -1877,6 +1878,7 @@ impl Residency {
     /// queue order. Classes over their budget first evict units past their hold.
     pub(crate) fn plan(&mut self, frame: u64, blobs: impl IntoIterator<Item = u64>) -> Plan {
         let mut lanes: [Vec<(Key, Priority)>; SOURCES] = Default::default();
+        #[expect(clippy::iter_over_hash_type, reason = "each lane is sorted next")]
         for (k, (p, source)) in self.requests.drain() {
             lanes[source as usize].push((k, p));
         }
