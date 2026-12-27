@@ -11,7 +11,8 @@
 //! of every frame of the first four. `move` has references at the frames of `ORR_REC_KEYS`, a list
 //! with commas, and only those are judged. References are kept as `ORR_REC_REF` with their number
 //! appended. Every setting leaves a file `.blocks` too, the luminance of each of its frames over
-//! blocks as 32-bit floats, to tell how far one setting's frames lag behind another's. With `ORR_REC_VIDEO`, the path of an ffmpeg, every setting's frames become a video,
+//! blocks as 32-bit floats, to tell how far one setting's frames lag behind another's, as do the
+//! references, by their numbers. With `ORR_REC_VIDEO`, the path of an ffmpeg, every setting's frames become a video,
 //! encoded as `ORR_REC_CODEC` says.
 
 use std::collections::BTreeMap;
@@ -166,6 +167,9 @@ impl Script {
 
     fn take(&mut self, key: u32, image: Reference) {
         let blocks = blocks(image.size, |i| luminance(image.mean[i]));
+        let light = blocks.iter().flat_map(|v| (*v as f32).to_le_bytes());
+        let file = self.dir.join(format!("truth{key}.blocks"));
+        std::fs::write(file, light.collect::<Vec<u8>>()).expect("the blocks");
         self.truths.insert(key, Arc::new(Truth { image, blocks }));
     }
 
