@@ -337,6 +337,8 @@ fn run(options: &Options) -> Option<Capture> {
         } else {
             started.elapsed().as_secs_f64()
         };
+        // Experiment: the wind held at one moment.
+        let t = std::env::var("ORR_REC_TIME").map_or(t, |v| v.parse().expect("seconds"));
         let before = std::mem::replace(&mut previous, t);
         let dt = t - before;
         if let Some(w) = window.as_mut() {
