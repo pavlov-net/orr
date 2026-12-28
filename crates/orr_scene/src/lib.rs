@@ -73,6 +73,7 @@
 //! has its strands.
 
 mod accel;
+mod air;
 mod arena;
 mod capacity;
 mod clas_pool;
@@ -125,6 +126,7 @@ mod wind;
 mod work;
 mod world;
 
+pub use air::{Wind, WindField};
 pub use arena::{ArenaReport, ArenaRequest, ArenaTarget, ArenaTexture, Span, ViewArena, ViewStep};
 pub use decals::{Decal, DecalChannels, DecalId};
 pub use domes::{Dome, DomeId};
@@ -166,7 +168,6 @@ pub use scenes::{
 };
 pub use shaders::pixel_probe::{ProbeGpu, ProbeTexture};
 pub use shaders::types::*;
-pub use shaders::wind::WindBend;
 pub use skin::{SkinStats, SkinnedDesc};
 pub use splats::{SplatField, SplatsDesc};
 pub use stream::{BlobId, BlobTarget};
@@ -179,7 +180,7 @@ pub use view::{
     DepthOfField, ExposureState, Focus, Glare, Lens, LensDistortion, Projection, RasterView,
     TextureFilter, ViewConstants, ViewDesc, ViewHistoryId,
 };
-pub use wind::{Swaying, Wake, Wind, WindField};
+pub use wind::{Swaying, Wake};
 pub use world::WorldPos;
 
 /// The tessellation pattern table that a generated cluster's [`ProducerClusterGpu::topology`]

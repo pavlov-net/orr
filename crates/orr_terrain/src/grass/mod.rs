@@ -86,7 +86,7 @@
 //! # use orr::{Frame, ViewHooks};
 //! # use orr::scene::{OpaquePass, SceneId};
 //! # use orr_terrain::gpu::Field;
-//! # use orr_terrain::grass::{FrameInput, Grass, SiteData, Sun, Wind};
+//! # use orr_terrain::grass::{FrameInput, Grass, SiteData, Sun};
 //! # use orr_math::{DVec3, Mat4, Vec3};
 //! # #[allow(clippy::too_many_arguments)]
 //! # fn frame<Meadow: SiteData>(
@@ -96,7 +96,6 @@
 //! #     eye: DVec3,
 //! #     forward: Vec3,
 //! #     clip_from_eye: Mat4,
-//! #     time: f64,
 //! #     site: &dyn Fn(DVec3) -> GpuPtr<Meadow>,
 //! # ) -> Result<(), Box<dyn std::error::Error>> {
 //! // In the write phase: the site's record for the field's origin, then the field.
@@ -105,8 +104,6 @@
 //!     eye,
 //!     forward,
 //!     clip_from_eye,
-//!     time,
-//!     wind: Wind::default(),
 //!     sun: Sun { direction: Vec3::new(0.3, 0.8, 0.5), over_sky: 4.0 },
 //!     site: site(grass.origin(eye)),
 //! };
@@ -162,11 +159,10 @@
 //!
 //! # Wind
 //!
-//! Each frame passes the [`Wind`] and its clock. Blades sway along the wind in crests that
-//! travel downwind, under gusts that swell and slacken across the field. A blade's motion
-//! vectors come from deriving it again at last frame's clock. The clock is f64 and the
-//! kernels get the sway's and the gusts' phases at the frame's time, so a long session
-//! keeps the sway smooth.
+//! Blades lean and swing in the wind over the scene
+//! ([`SceneWriter::set_wind`](orr::SceneWriter::set_wind)), by [`Look::sway`] and
+//! [`Look::stiffness`], and its gusts cross the field as waves. A blade's motion vectors come from
+//! deriving it again in the air of the frame before.
 //!
 //! # Large worlds
 //!
@@ -176,10 +172,8 @@
 //! in the world. Blades are derived, not stored, so a step moves nothing: the frame after
 //! it derives every blade, and where it stood last frame, in the new space.
 //!
-//! The noises that clump the cover, lay dead patches and shape the gusts read a blade's
-//! world position as f32, so they are exact to f32's step at the field's distance from the
-//! world's zero. The sway's phase is kept in f64 on the CPU and handed to the kernels at
-//! the origin.
+//! The noises that clump the cover and lay dead patches read a blade's world position as f32, so
+//! they are exact to f32's step at the field's distance from the world's zero.
 
 mod clearing;
 mod field;
@@ -190,6 +184,6 @@ pub use clearing::{
     Clearing, ClearingProfile, EDGE_NOISE_MAX, NO_HEIGHT_CAP, ProfileId, TILE_CLEARINGS, TILE_SIZE,
     tile_of,
 };
-pub use field::{Counts, FrameInput, Grass, GrassDesc, Pipelines, SiteData, Sun, Wind};
+pub use field::{Counts, FrameInput, Grass, GrassDesc, Pipelines, SiteData, Sun};
 pub use palette::{PALETTE_CAPACITY, Palette};
 pub use settings::{Capacity, GrassSettings, Look};

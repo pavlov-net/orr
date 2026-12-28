@@ -15,6 +15,7 @@ use orr_pack::mesh::{Section, SurfaceClass};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::FocusPoint;
+use crate::air::{Air, Wind};
 use crate::decals::{Bins, Decal, DecalChannels, DecalId, Listing, decal_gpu, listing};
 use crate::domes::{Dome, DomeId};
 use crate::groom::{self, GroomDesc, GroomPose};
@@ -1167,6 +1168,9 @@ pub(crate) struct SceneCpu {
     /// `None` until `set_medium`: a data-free type's call sets null.
     pub(crate) medium: Option<u64>,
     pub(crate) surface_data: u64,
+    pub(crate) air: Air,
+    /// The frame before's.
+    pub(crate) air_before: Air,
     pub(crate) near_range: f32,
     pub(crate) ptlas: Ptlas,
     pub(crate) lights: crate::lights::LightKinds,
@@ -2667,6 +2671,8 @@ impl Scene {
                 environment_drawn: false,
                 medium: None,
                 surface_data: 0,
+                air: Air::default(),
+                air_before: Air::default(),
                 near_range: 256.0,
                 ptlas: Ptlas::new(device, desc)?,
                 lights: crate::lights::LightKinds::default(),
@@ -4843,6 +4849,17 @@ impl<'f> SceneWriter<'f> {
     /// Consumer data for linked surfaces whose material names none (`MaterialGpu::data`).
     pub fn set_surface_data(&mut self, data: GpuAddress) {
         self.scene.cpu.lock().unwrap().surface_data = data.0;
+    }
+
+    /// Sets the wind over the scene from this frame on. Panics on a field without cells.
+    pub fn set_wind(&mut self, wind: &Wind) {
+        if let Some(field) = &wind.field {
+            assert!(
+                field.size.min_element() > 0,
+                "the wind's field has no cells"
+            );
+        }
+        self.scene.cpu.lock().unwrap().air.wind = *wind;
     }
 }
 

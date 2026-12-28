@@ -71,7 +71,7 @@ use orr::scene::{
     FrameTime, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Lens, Light, LightId,
     LoadState, MaterialGpu, MaterialWriter, ModelId, MountId, Opacity, OpaquePass, PackSource,
     PipelineId, Pose, ProducerDesc, ProducerId, ProducerUpdate, Projection, RendererDesc,
-    SceneCompute, SceneDesc, SceneId, TextureFilter, TransformGroupDesc, TransformGroupId,
+    SceneCompute, SceneDesc, SceneId, Swaying, TextureFilter, TransformGroupDesc, TransformGroupId,
     TransparencyPass, ViewHistoryId,
 };
 use orr::{FrameDesc, LitView, Renderer, SceneWriter, ViewHooks, ViewTarget};
@@ -79,9 +79,7 @@ use orr_atmosphere::presets::solar_disc;
 use orr_atmosphere::{Atmosphere, AtmosphereState, MAX_SKY_LIGHTS};
 use orr_cook::{ArchiveSpec, AssetSpec, LodMode, Manifest, MeshSettings, Source};
 use orr_cook::{TextureSettings, Usage};
-use orr_terrain::grass::{
-    FrameInput, Grass, GrassDesc, GrassSettings, Palette, Pipelines, Sun, Wind,
-};
+use orr_terrain::grass::{FrameInput, Grass, GrassDesc, GrassSettings, Palette, Pipelines, Sun};
 
 use crate::field::{Heights, Slab, Terrain, patch_triangles};
 use crate::linked_grass::{KERNELS, drawn, surface};
@@ -89,7 +87,7 @@ use crate::mesh::MeshBuilder;
 use crate::shaders::types::Meadow;
 use crate::shaders::{fireflies, glow, slab, sway, terrain};
 use crate::window::Window;
-use crate::{Capture, Options, Workers, device, entry_head, fixed_time, gray_png};
+use crate::{Capture, Options, Workers, breeze, device, entry_head, fixed_time, gray_png};
 
 mod lakeside;
 
@@ -1010,7 +1008,8 @@ struct DenseVegetation {
     grass: Option<Grass>,
     water: Option<Slab>,
     poses: Vec<Poses>,
-    grove_sway: Option<lakeside::Sway>,
+    /// The grove's copies that sway.
+    grove_sway: Vec<Swaying>,
     kernels: Kernels,
     glow: MeshPipeline,
     stream_pack: Option<PackSource>,
@@ -1424,12 +1423,12 @@ impl DenseVegetation {
             )
         };
         let mut poses = Vec::new();
-        let mut grove_sway = None;
+        let mut grove_sway = Vec::new();
         {
             let mut w = f.scene(scene).expect("scene writer");
             if lakeside {
                 if !grove.is_empty() {
-                    grove_sway = Some(lakeside::plant_grove(&mut w, &grove, &imported, settings));
+                    grove_sway = lakeside::plant_grove(&mut w, &grove, &imported, settings);
                 }
                 lakeside::scatter(&mut w, &heights, &stones, settings);
             }
@@ -1647,6 +1646,7 @@ impl DenseVegetation {
                 .collect();
             sky.set_lights(&candidates);
             w.set_environment(sky.data());
+            w.set_wind(&breeze());
             w.set_medium(sky.data());
         }
         let land_kernel = kernels.terrain;
@@ -1717,7 +1717,6 @@ impl DenseVegetation {
         w: &mut SceneWriter<'_>,
         id: u64,
         (eye, forward, clip_from_eye): (Vec3, Vec3, Mat4),
-        time: f64,
     ) {
         let slot = id % self.meadows.len();
         self.meadow = self.meadows.gpu().offset(slot);
@@ -1735,8 +1734,6 @@ impl DenseVegetation {
             eye,
             forward,
             clip_from_eye,
-            time,
-            wind: Wind::default(),
             sun: Sun {
                 direction: sun_direction(0),
                 over_sky: SUN_OVER_SKY,
@@ -1778,9 +1775,7 @@ impl DenseVegetation {
                 [clusters.div_ceil(64), 1, 1],
             );
         }
-        if let Some(g) = &self.grove_sway {
-            g.record(c);
-        }
+        c.sway(&self.grove_sway, None).expect("sway");
         for p in self.poses.iter().filter(|p| p.group != TransformGroupId(0)) {
             let root = c
                 .put_root(&sway::Root {
@@ -2086,7 +2081,6 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
                     &mut w,
                     id,
                     (eye, forward, clip_from_eye),
-                    t,
                 );
                 drop(w);
                 if final_frame && let Some(e) = f.exposure_telemetry(scene.history) {

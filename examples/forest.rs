@@ -40,9 +40,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use orr::gpu::{
-    Allocation, Format, MemoryKind, QueueKind, Texture, TextureDesc, TextureMemory, TextureUsage,
-};
+use orr::gpu::{Format, MemoryKind, QueueKind, Texture, TextureDesc, TextureMemory, TextureUsage};
 use orr::lighting::{ReferenceSettings, SceneLightingSettings, ViewLighting};
 use orr::math::camera::rh::view;
 use orr::math::{Affine3, DVec3, Quat, Vec2, Vec3};
@@ -56,7 +54,7 @@ use orr::pack::{Archive, AssetId, Class, Target};
 use orr::scene::{
     FrameStats, FrameTime, GroupKind, GroupWriter, InstanceFlags, InstancePageRef, InstancesDesc,
     Lens, Light, ModelId, PackSource, PixelSwitch, Pose, Projection, RendererDesc, SceneDesc,
-    SceneId, Swaying, TextureFilter, TransformGroupDesc, ViewHistoryId, Wind, WindBend,
+    SceneId, Swaying, TextureFilter, TransformGroupDesc, ViewHistoryId, Wind,
 };
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_atmosphere::{Atmosphere, AtmosphereState};
@@ -73,7 +71,7 @@ use orr_examples::vegetation::Rng;
 use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
     Options, Workers, assert_clean, device, enable_reconstruction, entry_head, fixed_time, git_rev,
-    mount_all_at, read_blob, report_dir, zeroed_bend,
+    mount_all_at, read_blob, report_dir,
 };
 use serde_json::{Map, Value, json};
 use test_util::images::{Image, Pixels, flip};
@@ -92,7 +90,8 @@ const COPIES: u32 = 100_000;
 /// Copies per square meter: 100,000 copies cover about 3.2 km square.
 const DENSITY: f32 = 0.01;
 const SWAY_RADIUS: f64 = 400.0;
-const WIND: Vec2 = Vec2::new(3.0, 1.5);
+/// m/s along x and z: a fresh breeze.
+const WIND: Vec2 = Vec2::new(9.0, 4.5);
 const EXTENT: [u32; 2] = [1920, 1080];
 const SCRIPT_FRAMES: u64 = 300;
 /// Frames at the start of each script left out of its figures, while streaming and the PTLAS
@@ -518,9 +517,6 @@ struct Bench {
     block: u32,
     pages: usize,
     wind: Vec2,
-    /// The trees' bend in the wind, and in the still air of reference frames.
-    bend: Allocation<WindBend>,
-    still: Allocation<WindBend>,
     traced: bool,
     sparse_paths: bool,
     half: f64,
@@ -737,8 +733,6 @@ impl Bench {
             block,
             pages: pages.len(),
             wind: args.wind,
-            bend: zeroed_bend(),
-            still: zeroed_bend(),
             traced: args.traced,
             sparse_paths: args.sparse_paths,
             half,
@@ -823,23 +817,16 @@ impl Bench {
         let output = ViewOutput::default();
         f.prepare_view(&view, &lighting, &output)
             .expect("prepare view");
+        // A still holds the trees at rest.
+        let velocity = if reference { Vec2::ZERO } else { self.wind };
+        f.scene(self.scene).expect("scene writer").set_wind(&Wind {
+            velocity,
+            ..Wind::default()
+        });
         let (sky, copies) = (&mut self.sky, &self.posed);
-        // A still holds the trees at rest, which the writer poses with no wind.
-        let (wind, bend) = if reference {
-            (Vec2::ZERO, self.still.gpu())
-        } else {
-            (self.wind, self.bend.gpu())
-        };
         f.update_scenes(&mut |c| {
             sky.record(c, &[]).expect("sky passes");
-            c.sway(&Wind {
-                copies,
-                wind,
-                field: None,
-                bend,
-                wake: None,
-            })
-            .expect("sway");
+            c.sway(copies, None).expect("sway");
         })
         .expect("update scenes");
         f.render_view(&view, &lighting, &output, &mut ViewHooks::default())

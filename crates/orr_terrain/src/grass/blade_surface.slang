@@ -34,8 +34,8 @@ public struct BladeGeometry : IDrawn
         blade_grow(f, tile, b);
         float widen = blade_lod(f, item, b, away);
         BladeShape s = blade_shape(b.yaw);
-        float3 sway = blade_sway(f, b, s, f.wind);
-        float3 before = blade_sway(f, b, s, f.wind_before);
+        float3 sway = blade_sway(f, b, s, i.scene, i.scene.air);
+        float3 before = blade_sway(f, b, s, i.scene, i.scene.air_before);
         BladePlace place = BladePlace(f, b);
         uint triangle = i.primitive % per;
         DrawnTriangle t;

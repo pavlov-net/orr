@@ -7,6 +7,7 @@ import orr_shaders.math;
 import orr_shaders.packing;
 import orr_shaders.trace;
 import orr_pack.instance;
+import orr_scene.air;
 __exported import orr_scene.cut;
 __exported import orr_scene.decal;
 __exported import orr_scene.medium_proxy;
@@ -910,6 +911,8 @@ public struct SceneRoot
     uint64_t environment;     ///< consumer data for the linked environment
     uint64_t medium;          ///< consumer data for the linked medium
     uint64_t surface_data;    ///< consumer data for linked surfaces whose material has none
+    AirGpu* air;              ///< the air, in render space
+    AirGpu* air_before;       ///< the frame before's, in this frame's render space
     /// The scene's PTLAS, or the device's empty TLAS. Each update builds it after scene compute, whose
     /// kernels cannot trace it: it may not have been built at all yet.
     Tlas tlas;
@@ -1705,4 +1708,10 @@ public uint2 cluster_hash(uint mesh_cluster)
 public float3 view_relative(int3 cell, float3 offset, int3 eye_cell, float3 eye_offset, uint cell_log2)
 {
     return float3((cell - eye_cell) << cell_log2) + (offset - eye_offset);
+}
+
+/// Where the anchor of `g` lies in the render space of `s`.
+public float3 anchor_in_render_space(SceneRoot* s, GroupGpu* g)
+{
+    return view_relative(g.anchor_cell, g.anchor_offset, s.origin_cell.xyz, float3(0.0), uint(s.origin_cell.w));
 }

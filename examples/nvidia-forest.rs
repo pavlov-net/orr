@@ -49,8 +49,6 @@ use orr_examples::{
     init_logging, mount_all_at, rec2020,
 };
 
-#[path = "nvidia-forest/air.rs"]
-mod air;
 #[path = "nvidia-forest/config.rs"]
 mod config;
 #[path = "nvidia-forest/cover.rs"]
@@ -66,7 +64,6 @@ mod plants;
 #[path = "nvidia-forest/props.rs"]
 mod props;
 
-use air::Air;
 use config::Config;
 use plants::{Layout, Plants, Species};
 use props::Props;
@@ -75,10 +72,6 @@ const HEADLESS_EXTENT: [u32; 2] = [1920, 1080];
 const HEADLESS_FRAMES: u64 = 600;
 /// The frame id the scene is created in, after the packs have mounted.
 const FIRST_FRAME: u64 = 500;
-/// Along x and z.
-const WIND_TOWARD: Vec2 = Vec2::X;
-/// m/s: the wind in which the grass sways as far as its look says, a gentle breeze.
-const BREEZE: f32 = 5.0;
 /// m/s, eight times faster with shift.
 const FLY_SPEED: f32 = 4.0;
 /// m over the ground of an eye that `--stand` places.
@@ -291,6 +284,10 @@ fn run(options: &Options) -> Option<Capture> {
     sky.set_lights(&[w.add_light(&Light::Directional(sun)).expect("sun")]);
     w.set_environment(sky.data());
     w.set_medium(sky.data());
+    w.set_wind(&Wind {
+        velocity: Vec2::new(config.wind, 0.0),
+        ..Wind::default()
+    });
     drop(w);
     f.end().expect("end frame");
 
@@ -307,7 +304,6 @@ fn run(options: &Options) -> Option<Capture> {
         )
         .expect("headless target")
     });
-    let air = Air::new(gpu, &ground, config.size, config.wind * WIND_TOWARD);
     let lighting = ViewLighting {
         max_bounces: MAX_BOUNCES,
         ..ViewLighting::default()
@@ -387,13 +383,7 @@ fn run(options: &Options) -> Option<Capture> {
             forward: camera.rotation() * Vec3::NEG_Z,
             clip_from_eye: projection.clip_from_view(extent.into())
                 * Mat4::from_quat(camera.rotation().inverse()),
-            time: t,
             toward_sun: config.toward_sun(),
-            wind: orr_terrain::grass::Wind {
-                direction: WIND_TOWARD,
-                speed: config.wind / BREEZE,
-                ..Default::default()
-            },
         };
         soil.write(&mut f, scene, seen);
         let mut w = f.scene(scene).expect("scene writer");
@@ -418,17 +408,10 @@ fn run(options: &Options) -> Option<Capture> {
         };
         f.prepare_view(&view, &lighting, &output)
             .expect("prepare view");
-        let wind = Wind {
-            copies: &[],
-            wind: config.wind * WIND_TOWARD,
-            field: Some(air.field()),
-            bend: air.bend().gpu(),
-            wake: None,
-        };
         f.update_scenes(&mut |c| {
             sky.record(c, &[]).expect("sky passes");
             soil.record(c);
-            plants.sway(c, &wind);
+            plants.sway(c);
         })
         .expect("update scenes");
         let blades = soil.pipeline().map(|p| f.mesh_pipeline(p));
@@ -472,7 +455,6 @@ fn run(options: &Options) -> Option<Capture> {
         .and_then(|(id, _)| renderer.screenshots(history, id).pop())
         .map(|shot| Capture::from_screenshot(&shot));
     drop(headless_target);
-    drop(air);
     drop(sky);
     drop(soil);
     drop(display);

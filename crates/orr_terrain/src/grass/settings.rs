@@ -103,10 +103,12 @@ impl Default for GrassSettings {
 /// ([`Grass::look`](super::Grass::look)).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look {
-    /// How far a blade's tip slides at a wind speed of 1, in m per m of its height. The blade
-    /// keeps its length.
+    /// How far the strongest wind slides a blade's tip, in m per m of its height. The blade keeps
+    /// its length.
     pub sway: f32,
-    /// Seconds a blade takes to sway there and back.
+    /// The wind that slides it half as far, m/s.
+    pub stiffness: f32,
+    /// Seconds a blade takes to swing there and back by itself.
     pub sway_period: f32,
     /// The size in m of the clumps that blades stand or fail in where the cover is partial.
     pub clump_size: f32,
@@ -127,7 +129,8 @@ pub struct Look {
 impl Default for Look {
     fn default() -> Self {
         Self {
-            sway: 0.36,
+            sway: 0.8,
+            stiffness: 8.0,
             sway_period: 4.0,
             clump_size: 5.0,
             clumpiness: 0.0,

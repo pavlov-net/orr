@@ -11,7 +11,7 @@ use orr::pack::instance::InstancePageInfo;
 use orr::pack::material::{Material, slot};
 use orr::pack::{Archive, AssetId, Class};
 use orr::scene::{
-    InstanceFlags, InstancePageRef, InstanceRange, MountId, PageId, SceneCompute, Swaying, Wind,
+    InstanceFlags, InstancePageRef, InstanceRange, MountId, PageId, SceneCompute, Swaying,
 };
 use orr::{Renderer, SceneWriter};
 use orr_cook::{
@@ -687,14 +687,10 @@ impl Plants<'_> {
         );
     }
 
-    /// Sways the copies planted by hand in `wind`.
-    pub(crate) fn sway(&self, c: &mut SceneCompute<'_, '_>, wind: &Wind<'_>) {
+    /// Sways the copies planted by hand.
+    pub(crate) fn sway(&self, c: &mut SceneCompute<'_, '_>) {
         let copies: Vec<Swaying> = self.trees.swaying().chain(self.cover.swaying()).collect();
-        c.sway(&Wind {
-            copies: &copies,
-            ..*wind
-        })
-        .expect("sway");
+        c.sway(&copies, None).expect("sway");
     }
 
     /// How many plants of each kind stand: by hand, and the pages.

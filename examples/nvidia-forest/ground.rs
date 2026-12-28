@@ -25,7 +25,7 @@ use orr_examples::shaders::forest_land::{
 use orr_examples::shaders::forest_maps;
 use orr_examples::shaders::types::ForestLand;
 use orr_examples::{gray_png, image_texels, measure_relief, rec2020};
-use orr_terrain::grass::{self, Grass, GrassDesc, GrassSettings, Palette, Sun, Wind};
+use orr_terrain::grass::{self, Grass, GrassDesc, GrassSettings, Palette, Sun};
 use orr_terrain::ground::{
     self, Beds, FrameInput, GroundDesc, GroundSettings, HeightGrid, HeightMap, Layer, Pipelines,
     Relief,
@@ -428,10 +428,7 @@ pub(crate) struct Seen {
     pub(crate) eye: DVec3,
     pub(crate) forward: Vec3,
     pub(crate) clip_from_eye: Mat4,
-    /// s: the frame's clock.
-    pub(crate) time: f64,
     pub(crate) toward_sun: Vec3,
-    pub(crate) wind: Wind,
 }
 
 /// The ground as the scene shows it.
@@ -595,8 +592,6 @@ impl Shown {
                 eye,
                 forward: seen.forward,
                 clip_from_eye: seen.clip_from_eye,
-                time: seen.time,
-                wind: seen.wind,
                 sun: Sun {
                     direction: seen.toward_sun,
                     over_sky: SUN_OVER_SKY,

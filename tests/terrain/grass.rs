@@ -25,7 +25,7 @@ use orr_scene::testing::{assert_clean, device, read_texture, renderer_desc, wait
 use orr_terrain::gpu::Field;
 use orr_terrain::grass::{
     Clearing, ClearingProfile, FrameInput, Grass, GrassDesc, GrassSettings, Palette, Pipelines,
-    SiteData, Sun, TILE_SIZE, Wind, tile_of,
+    SiteData, Sun, TILE_SIZE, tile_of,
 };
 use tests::pack::dispatch;
 use tests::scene::{Workers, focus, mount_pack, time};
@@ -246,8 +246,6 @@ impl Bed {
                 eye: look.eye,
                 forward: look.forward,
                 clip_from_eye: PROJECTION.clip_from_view(EXTENT) * Mat4::from_quat(rotation),
-                time: 0.0,
-                wind: Wind::default(),
                 sun: look.sun,
                 site: self.grounds.gpu().offset(slot).cast::<PathData>(),
             };

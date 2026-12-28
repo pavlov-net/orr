@@ -39,6 +39,8 @@ import orr_shaders.abi;
 import orr_shaders.math;
 import orr_shaders.random;
 __exported import orr_terrain.grass.bands;
+import orr_scene.air;
+import orr_scene.tables;
 import orr_terrain.grass.clearing;
 import orr_terrain.grass.inputs;
 import orr_terrain.grass.level_site;
@@ -102,16 +104,6 @@ public struct DrawTile
     public uint2 windows;       // one frustum bit per square of four cells, in Morton order
 }
 
-// The wind over a field at one time.
-public struct FieldWind
-{
-    public float2 slide;        // how far a tip slides along x and z at the most, over its blade's height
-    public float2 crest;        // rad per m along x and z: how fast the sway's phase falls, so crests travel downwind
-    public float phase;         // rad: the sway's phase at the entry space's origin
-    public float gust;          // 0 to 1: how much slow gusts swell and slacken the sway
-    public float gust_phase;    // rad
-}
-
 // The field this frame.
 public struct Field
 {
@@ -159,8 +151,9 @@ public struct Field
     public float width_min;     // m: a blade's width at its widest, from this
     public float width_span;    // to this more
     public float height_max;    // m: the tallest a blade's height comes out, before its arc
-    public FieldWind wind;
-    public FieldWind wind_before; // the frame before's, in this frame's entry space
+    public float sway;          // m per m of a blade's height: how far the strongest wind slides its tip
+    public float stiffness;     // m/s: the wind that slides it half as far
+    public float sway_period;   // s a blade takes to swing there and back by itself
     public float survival_scale; // 1 over the m a clump of the survival noise spans
     public float clumpiness;    // 0 to 1: the survival noise's share of a blade's threshold
     public float tuft_least;    // 0 to 1: how tightly blades gather in tufts where they do least
@@ -186,7 +179,7 @@ public struct Field
     public float height_mean;   // m: a blade's on average, before its palette and cover scale it
     public float depth_per_height; // m: what the blades over a m^2 hide of a plane, whichever way it faces, per m of their height
     public float3 soil;         // the albedo of the ground under the blades on the whole, linear Rec.2020
-    public uint _pad0;
+    public uint2 _pad0;
 }
 
 public struct Blade
@@ -549,16 +542,17 @@ public uint kept_ranks(uint ranks, float keep)
     return min(uint(ceil(keep * float(ranks))), ranks);
 }
 
-// The sway of blade `b` of shape `s` in `wind`: its tip's sideways slide in m, in x and z, and in y the
-// factor that then keeps the blade as long as it stands. It slides along the wind, in a phase that falls
-// downwind so crests travel with it, each blade a little out of step, under gusts that swell and slacken
-// across the field.
-public float3 blade_sway(Field* f, Blade b, BladeShape s, FieldWind wind)
+// The share of its slide by which a blade swings back and forth by itself.
+static const float SWINGS = 0.35;
+
+// The sway of blade `b` of shape `s` in `air`, the scene's of this frame or the one before: its tip's
+// sideways slide in m, in x and z, and in y the factor that then keeps the blade as long as it
+// stands. Each blade swings in a phase of its own.
+public float3 blade_sway(Field* f, Blade b, BladeShape s, SceneRoot* scene, AirGpu* air)
 {
-    float2 w = field_world(f, b.root.xz);
-    float phase = wind.phase + pcg_float(b.seed + 14) * 1.57 - dot(b.root.xz, wind.crest);
-    float gust = lerp(1.0, 0.6 + 0.4 * sin(wind.gust_phase + w.x * 0.11 + w.y * 0.09), wind.gust);
-    float2 slide = wind.slide * (b.height * gust * sin(phase));
+    float3 at = b.root + anchor_in_render_space(scene, scene.groups + f.group);
+    float own = 1.0 - SWINGS + SWINGS * air_swing(air, f.sway_period, TWO_PI * pcg_float(b.seed + 14));
+    float2 slide = air_bend(air, at, f.stiffness) * (f.sway * b.height * own);
     float3 tip = blade_arc(s, b.height, 1.0);
     return float3(slide.x, length(tip) / length(tip + float3(slide.x, 0.0, slide.y)), slide.y);
 }

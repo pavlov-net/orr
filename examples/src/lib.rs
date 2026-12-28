@@ -11,14 +11,15 @@ use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use orr::gpu::{Allocation, Device, DeviceDesc, MemoryKind, QueueRequest};
+use orr::gpu::{Allocation, Device, DeviceDesc, QueueRequest};
+use orr::math::Vec2;
 #[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
 use orr::output::dlss::DlssSdk;
 #[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
 use orr::output::dlss::Uuid;
 use orr::output::{Reconstruction, Screenshot, UpscaleMode, UpscaleQuality};
 use orr::pack::{Archive, AssetId, Class, Entry};
-use orr::scene::{FrameTime, Lens, LoadState, Loading, MountId, PackSource, WindBend};
+use orr::scene::{FrameTime, Lens, LoadState, Loading, MountId, PackSource, Wind};
 use orr::{FrameDesc, Renderer};
 use orr_terrain::grass::SiteData;
 use orr_terrain::ground::{LandData, Relief};
@@ -592,15 +593,12 @@ pub fn mount_all_at(
     (mounts, frame)
 }
 
-/// The bend of plants the wind has not blown on yet ([`orr::scene::Wind::bend`]).
-pub fn zeroed_bend() -> Allocation<WindBend> {
-    let mut bend = device()
-        .gpu_malloc::<WindBend>(MemoryKind::Readback, 1, "wind bend")
-        .expect("wind bend");
-    bend.as_mut_slice()
-        .expect("mapped")
-        .fill(bytemuck::Zeroable::zeroed());
-    bend
+/// The wind over an example's scene: a gentle breeze.
+pub fn breeze() -> Wind {
+    Wind {
+        velocity: Vec2::new(4.5, 2.2),
+        ..Wind::default()
+    }
 }
 
 /// The entries of `class` in `archive`.
