@@ -74,6 +74,8 @@ def main():
         print(scene)
         for r in rows:
             if r["variant"] != "ref":
+                if not any("reconstruction" in p or "metalfx" in p.lower() for p in r["passes"]):
+                    print("  NOT VALID, no denoiser ran:")
                 print(f"  {r['variant']:32} FLIP {r['flip_frame']:.4f} error {r['error_frame']:.4f} bias {r['bias']:+.4f} tile bias {r['tile_bias_rms']:.4f} noise {r['noise']:.4f} {r['frame_ms']:.2f} ms a frame, {r['gpu_ms']:.2f} in passes", flush=True)
 
 
