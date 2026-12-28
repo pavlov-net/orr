@@ -41,7 +41,7 @@ struct Root
     uint keeps;                  // samples kept for later frames; 0 to train on the frame's own
     NeuralSample* replay;        // `keeps`
     uint fresh;                  // whether the network started a moment ago
-    uint _pad0;
+    float fade;                  // steps an entry is read in until its features count half; 0 to count in full
     uint _pad1;
     uint _pad2;
 }
@@ -55,6 +55,13 @@ static const float BETA_1 = 0.9;
 static const float BETA_2 = 0.999;
 
 float4* feature_part(uint part) { return root.features + part * root.entries; }
+
+// How much an entry's features count that `reads` steps have read: what few samples taught says little
+// yet, so the coarser levels tell the light there.
+float feature_share(uint reads)
+{
+    return root.fade > 0.0 ? float(reads) / (float(reads) + root.fade) : 1.0;
+}
 
 float4 draw(uint i)
 {
@@ -148,7 +155,7 @@ void begin()
         float ratio = scale / s.scale;
         if (s.step == 0)
             s.scale = scale;
-        else if (ratio > 2.0 || ratio < 0.5)
+        else if ((ratio > 2.0 || ratio < 0.5) && (root.fresh != 0 || (root.cache.mode & NEURAL_LOG) == 0))
         {
             // The output is linear in the last layer's weights, which take on the change. What is fresh
             // stays in proportion to the light instead: the first frames' says little of what follows, and
@@ -276,13 +283,16 @@ struct CacheLoss : INetLoss<int(NEURAL_OUTPUTS)>
     bool live;
     float known;
     float floor;
+    bool logs;                   // whether the network answers with the light's logarithm
     float slopes(float y[NEURAL_OUTPUTS], out float dy[NEURAL_OUTPUTS])
     {
         float3 out3 = float3(y[0], y[1], y[2]);
+        if (logs)
+            out3 = exp(min(out3, NEURAL_LOG_MOST));
         float3 e = out3 - target;
         float size = known < 0.0 ? luminance_rec2020(max(out3, 0.0)) : known;
         float weight = live ? 1.0 / (size * size + floor) : 0.0;
-        float3 d = 2.0 * weight * e;
+        float3 d = 2.0 * weight * e * (logs ? out3 : 1.0);
         dy[0] = d.x;
         dy[1] = d.y;
         dy[2] = d.z;
@@ -321,9 +331,14 @@ void gradients(uint3 id: SV_DispatchThreadID)
     q.roughness = lobe.x;
     q.specular = lobe.y;
     float4 features[NEURAL_LEVELS];
+    float shares[NEURAL_LEVELS];
     [ForceUnroll]
     for (uint l = 0; l < NEURAL_LEVELS; l++)
-        features[l] = feature_part(0)[q.entry[l]];
+    {
+        uint e = q.entry[l];
+        shares[l] = feature_share(root.stamps[root.entries + e]);
+        features[l] = feature_part(0)[e] * shares[l];
+    }
     half x[NEURAL_INPUTS];
     neural_vector(c.mode, q, features, x);
     CacheLoss loss;
@@ -332,6 +347,7 @@ void gradients(uint3 id: SV_DispatchThreadID)
     loss.live = live;
     loss.known = root.own != 0 ? -1.0 : max(luminance_rec2020(neural_answer(c, q, false)) * s.ratio, 0.0);
     loss.floor = root.floor;
+    loss.logs = (c.mode & NEURAL_LOG) != 0;
     float dx[NEURAL_INPUTS];
     float off = net_learn_inputs<int(NEURAL_INPUTS), int(NEURAL_WIDTH), int(NEURAL_LAYERS), int(NEURAL_OUTPUTS), CacheLoss>(root.learner, x, loss, dx);
     if (!live)
@@ -342,7 +358,7 @@ void gradients(uint3 id: SV_DispatchThreadID)
         uint e = sample.entry[l];
         float* at = (float*)(feature_part(G) + e);
         for (uint k = 0; k < 4; k++)
-            atomic_add_f32(at + k, dx[4 * l + k]);
+            atomic_add_f32(at + k, dx[4 * l + k] * shares[l]);
         uint before;
         InterlockedExchange(root.stamps[e], stamp, before);
         if (before != stamp)
@@ -383,7 +399,7 @@ void step_features(uint3 id: SV_DispatchThreadID)
     feature_part(V)[e] = v;
     feature_part(G)[e] = float4(0.0);
     feature_part(E)[e] = mean;
-    root.cache.features[e] = half4(mean);
+    root.cache.features[e] = half4(mean * feature_share(reads));
 }
 
 // After each step.

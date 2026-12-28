@@ -185,7 +185,8 @@ public float3 neural_answer(NeuralCacheGpu* c, NeuralQuery q, constexpr bool sta
         net_eval_plain<int(NEURAL_INPUTS), int(NEURAL_WIDTH), int(NEURAL_LAYERS), int(NEURAL_OUTPUTS)>(c.net, x, y);
     else
         net_eval<int(NEURAL_INPUTS), int(NEURAL_WIDTH), int(NEURAL_LAYERS), int(NEURAL_OUTPUTS)>(c.net, x, y);
-    float3 light = max(float3(y[0], y[1], y[2]), 0.0);
+    float3 light = float3(y[0], y[1], y[2]);
+    light = (c.mode & NEURAL_LOG) != 0 ? exp(min(light, NEURAL_LOG_MOST)) : max(light, 0.0);
     return select(isfinite(light), light, float3(0.0));
 }
 

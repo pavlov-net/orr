@@ -34,6 +34,9 @@ public static const uint NEURAL_FULL_TEACHES = 1 << 12;
 public static const uint NEURAL_ANSWERS_ALL = 1 << 25;
 // Whether surfaces that face apart have features of their own.
 [Host] public static const uint NEURAL_FACING = 1u << 26;
+// The network answers with the logarithm of the light, to tell apart what is dark.
+[Host] public static const uint NEURAL_LOG = 1u << 27;
+public static const float NEURAL_LOG_MOST = 12.0;
 // It learns the light that views' first vertices take from their rough reflections' rays, and answers
 // for the paths that `NeuralCacheGpu.gloss_share` ends there.
 [Host] public static const uint NEURAL_GLOSS = 1 << 10;

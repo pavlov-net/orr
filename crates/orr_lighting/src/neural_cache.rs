@@ -14,7 +14,7 @@ use crate::scene::{FRAME_SLOTS, Ring, Roots, device_local};
 use crate::shaders::neural_cache::train;
 use crate::shaders::neural_tables::{
     DUMP_WORDS, FIX_CELLS, NEURAL_BOUNCE_COLUMNS, NEURAL_BOUNCE_ROWS, NEURAL_FACING, NEURAL_GLOSS,
-    NEURAL_INPUTS, NEURAL_LAYERS, NEURAL_OUTPUTS, NEURAL_SPREADS, NEURAL_TABLE_PACKED,
+    NEURAL_INPUTS, NEURAL_LAYERS, NEURAL_LOG, NEURAL_OUTPUTS, NEURAL_SPREADS, NEURAL_TABLE_PACKED,
     NEURAL_WIDTH, SHADOW_CELLS, TABLE_ALL_CELLS, TABLE_COLUMNS, TABLE_REGIONS, TABLE_ROWS,
 };
 use crate::shaders::types::{NeuralCacheGpu, NeuralSample, NeuralState, TableRegion};
@@ -109,6 +109,8 @@ struct Settings {
     /// Frames after which it starts over once: what it learned before that rests on a world cache that
     /// held little light yet.
     restart: u64,
+    /// Steps an entry of the features is read in until they count half, 0 to count in full.
+    fade: f32,
     /// Frames from its start in which the network's answers follow the light's size.
     fresh: u64,
     /// Frames after which each cell of the table forgets what it learned by then, 0 for never.
@@ -117,6 +119,8 @@ struct Settings {
     /// apart have features of their own.
     net_base: i32,
     facing: u32,
+    /// Whether the network answers with the logarithm of the light.
+    logs: u32,
     /// `NeuralCacheGpu.lose` in percent.
     lose: f32,
     /// Bounces to record with what the table held for them, from the first frame on, and the file that
@@ -269,9 +273,11 @@ impl NeuralCache {
             report: var("ORR_NRC_REPORT", 0) != 0,
             restart: var("ORR_NRC_RESTART", 0),
             fresh: var("ORR_NRC_FRESH", 64),
+            fade: var("ORR_NRC_FADE", 0.0),
             ripe: var("ORR_NRC_RIPE", 0),
             net_base: var("ORR_NRC_NETBASE", var("ORR_NRC_BASE", -5)),
             facing: var("ORR_NRC_FACING", 0),
+            logs: var("ORR_NRC_LOGS", 0),
             lose: var("ORR_NRC_LOSE", 0.0),
             dumps: var("ORR_NRC_DUMPS", 0),
             dump: var("ORR_NRC_DUMP", String::new()),
@@ -380,7 +386,9 @@ impl NeuralCache {
                 capacity: s.steps * s.batch * 5 / 4,
                 base_log2: s.base_log2,
                 lod_scale: s.lod_scale,
-                mode: s.mode | if s.facing != 0 { NEURAL_FACING } else { 0 },
+                mode: s.mode
+                    | if s.facing != 0 { NEURAL_FACING } else { 0 }
+                    | if s.logs != 0 { NEURAL_LOG } else { 0 },
                 smoothest: s.smoothest,
                 matrices: self.fast.as_ref().map_or([0; 3], |(_, at)| *at),
                 guide: s.guide,
@@ -454,7 +462,7 @@ impl NeuralCache {
                     keeps: s.keeps,
                     replay: self.replay.gpu(),
                     fresh: u32::from(frame < self.since + s.fresh),
-                    _pad0: 0,
+                    fade: s.fade,
                     _pad1: 0,
                     _pad2: 0,
                 },
