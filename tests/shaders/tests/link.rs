@@ -325,4 +325,40 @@ mod hot_reload {
             assert_eq!(reloaded(&mut w), ["shaders_link.resolve"], "without {file}");
         }
     }
+
+    /// An edit imports a module that isn't there yet, and then has a mistake.
+    #[test]
+    fn mending_what_a_rejected_edit_imports_reloads_the_kernel() {
+        let resolve = linked::KERNELS
+            .modules
+            .iter()
+            .find(|m| m.name == "shaders_link.resolve");
+        let resolve = *resolve.unwrap();
+        let hot = Editable::new(resolve, "ground.slang");
+        let mut w = watcher(&hot, &[resolve]);
+        let mut rejected = |when: &str| match &w.scan()[..] {
+            [Reload::Rejected { .. }] => {}
+            other => panic!("expected a rejected kernel {when}, got {other:?}"),
+        };
+        let _ground = Edit::new(
+            &hot.src,
+            "ground.slang",
+            "import ground_offset;",
+            "import ground_added;",
+        );
+        rejected("without the module");
+        let added = NewFile::new(
+            &hot.src,
+            "ground_added.slang",
+            "public static const float GROUND_DEPTH_OFFSET = ;\n",
+        );
+        rejected("with a mistake in it");
+        fs::write(
+            &added.0,
+            "public static const float GROUND_DEPTH_OFFSET = 0.375;\n",
+        )
+        .unwrap();
+        assert_eq!(reloaded(&mut w), ["shaders_link.resolve"]);
+        assert!(reloaded(&mut w).is_empty());
+    }
 }

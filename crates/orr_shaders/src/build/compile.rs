@@ -883,9 +883,9 @@ impl Manifest {
     pub fn compile(&self, module: &ManifestModule, variant: Variant) -> Result<Code, KernelError> {
         code::compile_code(self, module, variant, None)
             .map(|fresh| fresh.code)
-            .map_err(|message| KernelError::Compile {
+            .map_err(|rejected| KernelError::Compile {
                 module: module.name.clone(),
-                message,
+                message: rejected.message,
             })
     }
 

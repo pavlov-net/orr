@@ -696,6 +696,25 @@ pub(super) struct Fresh {
     pub(super) resolved: Vec<super::vfs::Resolved>,
 }
 
+/// Why a module has no code from its sources.
+pub(super) struct Rejected {
+    pub(super) message: String,
+    /// What every path the sessions asked about resolved to, for this module and those before it.
+    #[cfg(feature = "hot-reload")]
+    pub(super) resolved: Vec<super::vfs::Resolved>,
+}
+
+/// Before the sessions read anything.
+impl From<String> for Rejected {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            #[cfg(feature = "hot-reload")]
+            resolved: Vec::new(),
+        }
+    }
+}
+
 impl Held {
     fn open(
         global: &GlobalSession,
@@ -720,7 +739,7 @@ pub(super) fn compile_code(
     entry: &ManifestModule,
     variant: Variant,
     store: Option<&Path>,
-) -> Result<Fresh, String> {
+) -> Result<Fresh, Rejected> {
     let recipe = manifest.recipe(entry);
     let json = serde_json::to_vec(recipe).map_err(|e| e.to_string())?;
     let id = (
@@ -736,7 +755,12 @@ pub(super) fn compile_code(
             Held::open(&GlobalSession::new(&lib)?, id, recipe)?
         }
     };
-    let fresh = compile_in(&mut held, recipe, entry, variant, store)?;
+    let fresh =
+        compile_in(&mut held, recipe, entry, variant, store).map_err(|message| Rejected {
+            message,
+            #[cfg(feature = "hot-reload")]
+            resolved: held.sources.resolved(),
+        })?;
     // A failed compile can leave a module half loaded, so only these are used again.
     HELD.set(Some(held));
     Ok(fresh)
@@ -942,10 +966,10 @@ pub(super) fn stored_code(
 ) -> Result<Code, KernelError> {
     let key = manifest.key_now(entry);
     crate::kernel::stored(dir, &variant.key(&key), || {
-        let fresh = compile_code(manifest, entry, variant, Some(dir)).map_err(|message| {
+        let fresh = compile_code(manifest, entry, variant, Some(dir)).map_err(|rejected| {
             KernelError::Compile {
                 module: entry.name.clone(),
-                message,
+                message: rejected.message,
             }
         })?;
         Ok((fresh.code, fresh.key))
