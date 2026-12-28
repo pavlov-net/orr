@@ -1196,7 +1196,11 @@ impl<'a, 'q> Recorder<'a, 'q> {
             let now: [u32; WORDS] = std::array::from_fn(|i| unsafe {
                 read.mapped_ptr().unwrap().add(i).read_volatile()
             });
-            let mean = |i: usize| now[1 + i].wrapping_sub(before[1 + i]) / EVERY;
+            // A PTLAS in new memory starts the totals over.
+            if now[1..].iter().zip(&before[1..]).any(|(n, b)| n < b) {
+                before[1..].fill(0);
+            }
+            let mean = |i: usize| (now[1 + i] - before[1 + i]) / EVERY;
             log::info!(
                 "PTLAS build {n}: {} live instances of {}; on average {} partitions changed of {} \
                  in use, which hold {} instances; {} records, {} of them births or deaths",

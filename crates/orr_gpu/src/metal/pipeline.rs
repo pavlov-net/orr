@@ -406,7 +406,7 @@ impl Shared {
             raw,
             inline_root_bytes: s.inline_root_bytes,
             workgroup: s.entry.workgroup,
-            name: name.into(),
+            name: format!("{name}:{}", s.entry.name.to_string_lossy()).into(),
         })
     }
 }

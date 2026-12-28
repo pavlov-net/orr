@@ -53,7 +53,7 @@ use crate::{
 };
 
 /// `CutGpu.counters` entries (`cut.slang`), the BLAS build count after them.
-const COUNTERS: usize = 34;
+const COUNTERS: usize = 42;
 const CUT_CANDIDATES: usize = 2;
 const CUT_CANDIDATE_CLUSTERS: usize = 3;
 const CUT_SHEDDABLE: usize = 4;
@@ -78,7 +78,8 @@ const CUT_EMPTY: usize = 27;
 const CUT_HIDDEN_TESTS: usize = 29;
 const CUT_HIDDEN_LEAVES: usize = 30;
 const CUT_RASTER_QUEUE_PEAK: usize = 31;
-const CUT_BUILDS: u64 = 33;
+const CUT_CENSUS: usize = 33;
+const CUT_BUILDS: u64 = 41;
 /// `traverse.slang` args layout.
 const ARGS_PASSES: u32 = 64;
 const ARGS_GATHER: u64 = 3 * ARGS_PASSES as u64;
@@ -172,6 +173,9 @@ pub struct CutStats {
     pub hidden_leaves: u32,
     /// The clusters of entered leaves that a hidden sphere's threshold decided.
     pub hidden_clusters: u32,
+    /// Slots with no copy, stood in, hidden, out of range, written and awake, and the groups of 64
+    /// with one awake, of all; with `ORR_CENSUS` set.
+    pub census: [u32; 8],
 }
 
 impl CutStats {
@@ -199,6 +203,9 @@ impl CutStats {
         self.hidden_tests += c[CUT_HIDDEN_TESTS];
         self.hidden_leaves += c[CUT_HIDDEN_LEAVES];
         self.hidden_clusters += c[CUT_HIDDEN_RULES];
+        for (total, &n) in self.census.iter_mut().zip(&c[CUT_CENSUS..]) {
+            *total += n;
+        }
     }
 }
 
@@ -215,6 +222,7 @@ pub(crate) struct CutPipelines {
     clear: PipelineId,
     init: PipelineId,
     list_args: PipelineId,
+    census: PipelineId,
     raster_init: PipelineId,
     element_args: PipelineId,
     raster_elements: PipelineId,
@@ -271,6 +279,7 @@ impl CutPipelines {
             clear: c(t, "clear")?,
             init: c(t, "init")?,
             list_args: c(t, "list_args")?,
+            census: c(t, "census")?,
             raster_init: c(t, "raster_init")?,
             element_args: c(t, "element_args")?,
             raster_elements: c(t, "raster_elements")?,
@@ -1352,6 +1361,9 @@ impl Cuts {
         step(list);
         let args = self.args;
         list.dispatch(p.get(k.list_args), r0, [1, 1, 1]);
+        if std::env::var_os("ORR_CENSUS").is_some() {
+            list.dispatch(p.get(k.census), r0, groups(f.slots));
+        }
         self.walk(list, p, k, f.passes, &count);
         list.end_pass();
         list.begin_pass("admit cuts", false);

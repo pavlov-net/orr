@@ -705,6 +705,51 @@ void init(uint3 id: SV_DispatchThreadID)
     push_roots(cut, slot, mesh, merged);
 }
 
+groupshared uint g_awake;
+
+// Counts, for a test, the slots by why they have no work this frame: no copy, stood in, a hidden
+// step, out of range; those written, those awake, and the groups of 64 with one awake, of all.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void census(uint3 id: SV_DispatchThreadID, uint thread: SV_GroupIndex)
+{
+    if (thread == 0)
+        g_awake = 0;
+    GroupMemoryBarrierWithGroupSync();
+    uint slot = grid_thread(id);
+    SceneRoot* s = root.scene;
+    CutGpu* cut = root.cut;
+    if (slot < root.slots)
+    {
+        SlotStateGpu st = s.slot_state[slot];
+        InstanceGpu inst = s.instances[slot];
+        bool written = (st.rt_flags & RT_WRITTEN) != 0;
+        uint why = 4;
+        if (inst.flags == 0)
+            why = 0;
+        else if ((st.rt_flags & RT_STOOD_IN) != 0)
+            why = 1;
+        else if (traced_step_record(s, inst, chain_near(st)).flags == 0)
+            why = 2;
+        else if (!written)
+            why = 3;
+        InterlockedAdd(cut.counters[CUT_CENSUS + why], 1);
+        bool awake = written || st.runs != 0 || st.fade != 0 || (st.rt_flags & RT_ANIMATED) != 0 || st.pixels != 0
+            || (cut.slots[slot].flags & (CUT_TRAVERSED | CUT_DISTANT)) != 0;
+        if (awake)
+        {
+            InterlockedAdd(cut.counters[CUT_CENSUS + 5], 1);
+            InterlockedOr(g_awake, 1);
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (thread == 0 && slot < root.slots)
+    {
+        InterlockedAdd(cut.counters[CUT_CENSUS + 6], g_awake);
+        InterlockedAdd(cut.counters[CUT_CENSUS + 7], 1);
+    }
+}
+
 // Sizes the passes over the slots `init` listed.
 [shader("compute")]
 [numthreads(1, 1, 1)]

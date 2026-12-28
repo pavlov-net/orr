@@ -67,7 +67,8 @@ public static const uint CUT_HIDDEN_TESTS = 29;      ///< group spheres tested a
 public static const uint CUT_HIDDEN_LEAVES = 30;      ///< leaves the hidden threshold left out of a cut
 public static const uint CUT_RASTER_QUEUE_PEAK = 31;  ///< the most items a pass of the raster candidates' walk was to hold, past capacity too
 public static const uint CUT_LISTED = 32;            ///< slots in `CutGpu.listed`
-public static const uint CUT_COUNTERS = 33;          ///< counters
+public static const uint CUT_CENSUS = 33;            ///< 8 counts of `census`
+public static const uint CUT_COUNTERS = 41;          ///< counters
 
 /// The cuts' admission takes their keys a digit of ADMIT_BITS bits at a time, each digit's
 /// values its buckets. The first digit is the top bits of a distance's f32 bits, which order

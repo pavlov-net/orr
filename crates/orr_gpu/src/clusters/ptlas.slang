@@ -93,6 +93,8 @@ void clear(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
     if (i <= root.partitions)
     {
         root.translations[i] = float4(0);
+        if (i < TOTALS)
+            root.parts[i] = 0;
         root.parts[TOTALS + 2 * i] = 0;
         root.parts[TOTALS + 2 * i + 1] = 0;
     }
