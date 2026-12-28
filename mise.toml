@@ -1,6 +1,10 @@
 # The first release known to read the template below.
 min_version = "2026.10.10"
 
+# For the docs site, which the commit hooks check.
+[tools.bun]
+version = "{{ read_file(path=config_root ~ '/docs/.bun-version') | trim }}"
+
 # The Slang release MODULE.bazel pins, for Cargo's builds. tools/update-slang.sh sets both.
 [tools."http:slang"]
 version = "2026.24.2"
