@@ -61,9 +61,6 @@ impl Default for Exposure {
     }
 }
 
-/// 1 as a half float, for [`ExposureState::level`].
-const LEVEL_ONE: u32 = 0x3C00;
-
 impl Exposure {
     /// The exposure state a view starts with, on its first render and on a camera cut's
     /// frame: no exposure set, and the view lit and shown at the manual exposure or at
@@ -83,7 +80,6 @@ impl Exposure {
             adapted_ev100: ev100,
             target_ev100: ev100,
             long_term_ev100: ev100,
-            level: LEVEL_ONE,
             ..ExposureState::default()
         }
     }
@@ -105,18 +101,14 @@ impl Exposure {
 ///
 /// What the view is lit with, its pre-exposure, keeps still while the exposure adapts, so that a
 /// denoiser's history keeps its unit. It steps to the exposure the start frame sets, when that has
-/// light to meter. Later it steps toward the target when both the exposure and its target have
-/// moved more than four stops away from it, and stays within four stops of the exposure, or more
-/// where metering a much darker scene takes it. On frames with nothing to meter it rises by eight
-/// stops at a time to look for light. [`OutputView::pre_exposure_steps`] tells of every step.
-///
-/// [`OutputView::pre_exposure_steps`]: crate::OutputView::pre_exposure_steps
+/// light to meter, and later to the target when both the exposure and its target have moved more
+/// than four stops away from it, or by eight stops at a time to look for light on a frame with
+/// nothing to meter ([`OutputView::pre_exposure_step`](crate::OutputView::pre_exposure_step)).
 #[derive(Clone, Debug, PartialEq)]
 pub struct AutoExposure {
-    /// The exposure a view is lit with from its start until its pre-exposure steps. Lit at exposure
-    /// `s`, RGBA16F holds luminance from $2^{-24} / s$ to the HDR ceiling's `16384 / s`: at the
-    /// default, scene EV100 from about -18 to 20. Light above that meters as the top, and light
-    /// below it is black.
+    /// The exposure a view is lit with from its start until its pre-exposure steps. Lit at exposure `s`, RGBA16F holds luminance from $2^{-24} / s$ to the
+    /// HDR ceiling's `16384 / s`: at the default, scene EV100 from about -18 to 20. Light
+    /// above that meters as the top, and light below it is black.
     pub reference_ev100: f32,
     /// The histogram's range of scene EV100; luminance outside it counts in the end bins.
     pub range_ev100: RangeInclusive<f32>,

@@ -28,7 +28,7 @@ use orr::gpu::{
 };
 use orr::lighting::{SceneLightingSettings, ViewLighting};
 use orr::math::{DVec3, Vec2, Vec3};
-use orr::output::{DisplayRequest, HookPass, ScreenshotRequest, UiPass, ViewOutput};
+use orr::output::{Display, DisplayRequest, HookPass, ScreenshotRequest, UiPass, ViewOutput};
 use orr::pack::names::{self, ModelName};
 use orr::pack::{Archive, AssetId, Target};
 use orr::scene::{
@@ -146,9 +146,16 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         kernels: &KERNELS,
         ..RendererDesc::default()
     };
-    let mut display = window
-        .as_ref()
-        .map(|w| w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight));
+    let mut display = window.as_ref().map(|w| {
+        Display::new(
+            gpu,
+            w.window_handle(),
+            w.display_handle(),
+            &DisplayRequest::default(),
+            desc.frames_in_flight,
+        )
+        .expect("display")
+    });
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     if !options.headless {
         enable_reconstruction(&mut renderer);

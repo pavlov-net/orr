@@ -23,10 +23,11 @@ use orr::gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, Time
 use orr::lighting::{LightReuse, SceneLightingSettings, ViewLighting};
 use orr::math::Vec3;
 use orr::math::camera::rh::view;
-use orr::output::{DisplayRequest, ScreenshotRequest, ViewOutput};
+use orr::output::{Display, DisplayRequest, ScreenshotRequest, ViewOutput};
 use orr::record::moment;
 use orr::scene::{FrameTime, Lens, Light, Projection, RendererDesc, TextureFilter};
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
+use orr_examples::changes::{Movers, Path, named, scaled};
 use orr_examples::perf::Perf;
 use orr_examples::town::{FOV_Y, STILL_ANGLE, TARGET, Town, bulbs, orbit_eye};
 use orr_examples::window::Window;
@@ -36,28 +37,6 @@ const HEADLESS_EXTENT: [u32; 2] = [480, 270];
 const HEADLESS_FRAMES: u64 = 120;
 /// Radians per second.
 const ORBIT_RATE: f64 = 0.1;
-/// `light` with `scale` times its light.
-fn scaled(light: &Light, scale: f32) -> Light {
-    let mut light = *light;
-    match &mut light {
-        Light::Directional(l) => l.illuminance *= scale,
-        Light::Sphere { intensity, .. } => *intensity *= scale,
-        Light::Rect { luminance, .. } => *luminance *= scale,
-        #[allow(unreachable_patterns)]
-        _ => panic!("no scale for {light:?}"),
-    }
-    light
-}
-
-/// What the lights that `what` names are multiplied by now, if the script changes them.
-fn named(what: &str) -> Option<f32> {
-    let m = moment()?;
-    if m.what == what {
-        return Some(m.light);
-    }
-    m.beside.filter(|b| b.0 == what).map(|b| b.1)
-}
-
 fn main() {
     init_logging();
     let options = Options::from_args();
@@ -74,14 +53,21 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     let gpu = device();
     let mut window = (!options.headless).then(|| Window::new("orr many-lights", 1920, 1080));
     let desc = RendererDesc::default();
-    let mut display = window
-        .as_ref()
-        .map(|w| w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight));
+    let mut display = window.as_ref().map(|w| {
+        Display::new(
+            gpu,
+            w.window_handle(),
+            w.display_handle(),
+            &DisplayRequest::default(),
+            desc.frames_in_flight,
+        )
+        .expect("display")
+    });
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
-    let _workers = Workers::machine(renderer.loading());
     if std::env::var_os("ORR_REC").is_some() {
         orr_examples::enable_reconstruction(&mut renderer);
     }
+    let _workers = Workers::machine(renderer.loading());
 
     let power = options.has("--power");
     let defaults = ViewLighting::default();
@@ -90,7 +76,11 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         .value("--candidates")
         .map(|n| n.parse().expect("--candidates N"));
     let lighting = ViewLighting {
-        local_light_share: if power { 0.0 } else { 0.5 },
+        local_light_share: if power {
+            0.0
+        } else {
+            defaults.local_light_share
+        },
         light_reuse: options.has("--light-reuse").then(|| LightReuse {
             candidates: candidates.unwrap_or(reuse.candidates),
             neighbors: options
@@ -103,6 +93,26 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         primary_di_candidates: candidates.unwrap_or(defaults.primary_di_candidates),
         ..defaults
     };
+    // Along the street in front of the camera's side of the square, as fast as a car in a town.
+    let street = |at: f32, y: f32| Vec3::new(-14.0, y, at);
+    let mut movers = Movers::load(
+        &mut renderer,
+        [
+            Some(Path {
+                from: street(20.5, 1.0),
+                velocity: Vec3::X * 5.0,
+                size: 1.0,
+            }),
+            None,
+            None,
+            Some(Path {
+                from: Vec3::new(9.0, 0.0, 24.0),
+                velocity: Vec3::NEG_Z * 9.0,
+                size: 2.0,
+            }),
+        ],
+        20_000.0,
+    );
     let town = Town::load(
         &mut renderer,
         &SceneLightingSettings {
@@ -138,12 +148,6 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     let mut previous = 0.0;
     let mut perf = Perf::default();
     let mut last: Option<(u64, TimelinePoint)> = None;
-    if let Some(m) = moment() {
-        for what in [Some(m.what), m.beside.map(|b| b.0)].into_iter().flatten() {
-            let known = ["flame", "far", "some", "lamps", "city"];
-            assert!(known.contains(&what), "ORR_REC_SCRIPT: one of {known:?}");
-        }
-    }
     let mut was = [None; 4];
     let mut city = 1.0;
     let mut said = std::collections::BTreeSet::new();
@@ -243,6 +247,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
                     w.set_light(*id, &scaled(light, level)).expect("a lamp");
                 }
             }
+            movers.update(&mut w);
         }
         f.render_view(
             &LitView {

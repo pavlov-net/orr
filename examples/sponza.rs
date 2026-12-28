@@ -13,8 +13,8 @@
 //! [--light-reuse] [--candidates N] [--sparse-paths] [--raster]
 //! [--stage-passes] [--no-vsync] [--sdr] [--grade FILE] [--frames N] [--update-block N] [--ev100 V]
 //! [--headless] [--out file.png] [--out-hdr file.png]`: `DIR` holds the sample's `glTF` directory;
-//! without it the files download from the sample's repository into a directory under the OS temp
-//! directory, where later runs find them. `--fabric` cooks the cloth as fabric, which the sample's opaque materials leave
+//! without it the files download from the sample's repository into a temporary directory, removed
+//! once they cook. `--fabric` cooks the cloth as fabric, which the sample's opaque materials leave
 //! out: translucent and with sheen, both colored by the cloth's own base color, and seen from both
 //! sides. `NAME` is the view to start from, `--view` one logged by L. The sun's angles are in
 //! degrees, its azimuth from -Z toward +X. `--reference` renders the accumulation reference at 64
@@ -50,8 +50,8 @@ use orr::lighting::{
 };
 use orr::math::{Affine3, DVec3, Vec3};
 use orr::output::{
-    AccumulatedImage, Accumulator, AutoExposure, DisplayRequest, Exposure, Gt7Params, HookPass,
-    LocalExposure, MeterWeights, Reconstruction, ScreenshotRequest, UiPass, ViewOutput,
+    AccumulatedImage, Accumulator, AutoExposure, Display, DisplayRequest, Exposure, Gt7Params,
+    HookPass, LocalExposure, MeterWeights, Reconstruction, ScreenshotRequest, UiPass, ViewOutput,
 };
 use orr::pack::{AssetId, Target};
 use orr::scene::{
@@ -62,6 +62,7 @@ use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_atmosphere::presets::solar_disc;
 use orr_atmosphere::{Atmosphere, AtmosphereState};
 use orr_cook::{ArchiveSpec, AssetSpec, GltfSettings, Manifest, Source};
+use orr_examples::changes::{Movers, Path as Way, level, scaled, seconds};
 use orr_examples::fetch::{TempDir, download_all};
 use orr_examples::fly::{Camera, note_view};
 use orr_examples::grade::GradeFile;
@@ -234,25 +235,31 @@ fn fabric(gltf: &mut Value) {
     used.extend([DIFFUSE_TRANSMISSION, SHEEN].map(Value::from));
 }
 
-/// The scene's glTF, from `--assets` or downloaded. With `--fabric` it is a patched copy in a
-/// temporary directory, beside copies of the files it names.
+/// The scene's glTF, from `--assets` or downloaded into a temporary directory. With `--fabric`
+/// it is a patched copy in a temporary directory, beside copies of the files it names.
 fn fetch(options: &Options) -> (PathBuf, Option<TempDir>) {
-    let dir = match options.value("--assets") {
-        Some(dir) => PathBuf::from(dir),
-        None => {
-            let dir = download_all("sponza", FILES_URL, &[GLTF_FILE]);
-            let named = gltf_files(&read_json(&dir.join(GLTF_FILE)));
-            download_all("sponza", FILES_URL, &named)
-        }
-    };
-    let gltf = dir.join(GLTF_FILE);
-    if !options.has("--fabric") {
-        return (gltf, None);
+    let assets = options.value("--assets").map(Path::new);
+    let fabric_on = options.has("--fabric");
+    if let Some(dir) = assets.filter(|_| !fabric_on) {
+        return (dir.join(GLTF_FILE), None);
     }
     let temp = TempDir::new("orr-sponza");
-    for name in gltf_files(&read_json(&gltf)) {
-        let (from, to) = (dir.join(&name), temp.0.join(&name));
-        std::fs::copy(&from, &to).unwrap_or_else(|e| panic!("{}: {e}", from.display()));
+    let gltf = temp.0.join(GLTF_FILE);
+    match assets {
+        Some(dir) => {
+            let names = gltf_files(&read_json(&dir.join(GLTF_FILE)));
+            for name in names.iter().map(String::as_str).chain([GLTF_FILE]) {
+                let (from, to) = (dir.join(name), temp.0.join(name));
+                std::fs::copy(&from, &to).unwrap_or_else(|e| panic!("{}: {e}", from.display()));
+            }
+        }
+        None => {
+            download_all(FILES_URL, &[GLTF_FILE], &temp.0);
+            download_all(FILES_URL, &gltf_files(&read_json(&gltf)), &temp.0);
+        }
+    }
+    if !fabric_on {
+        return (gltf, Some(temp));
     }
     let mut json = read_json(&gltf);
     fabric(&mut json);
@@ -327,7 +334,7 @@ fn run(options: &Options) -> Option<Capture> {
         "--reference renders without reconstruction"
     );
     let title = |camera: &Camera| format!("orr sponza: {}", camera.name);
-    let (gltf, copied) = fetch(options);
+    let (gltf, downloaded) = fetch(options);
 
     let gpu = device();
     let mut window =
@@ -345,9 +352,16 @@ fn run(options: &Options) -> Option<Capture> {
     let mut grade = options
         .value("--grade")
         .map(|p| GradeFile::new(Path::new(p), TONEMAP));
-    let mut display = window
-        .as_ref()
-        .map(|w| w.open_display(gpu, &request(hdr), desc.frames_in_flight));
+    let mut display = window.as_ref().map(|w| {
+        Display::new(
+            gpu,
+            w.window_handle(),
+            w.display_handle(),
+            &request(hdr),
+            desc.frames_in_flight,
+        )
+        .expect("display")
+    });
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     if reconstruction != Reconstruction::Off || std::env::var_os("ORR_REC").is_some() {
         let on = enable_reconstruction(&mut renderer);
@@ -357,8 +371,26 @@ fn run(options: &Options) -> Option<Capture> {
         );
     }
     let _workers = Workers::machine(renderer.loading());
+    let ball = |x: f32, y: f32, z: f32, velocity: Vec3| {
+        Some(Way {
+            from: Vec3::new(x, y, z),
+            velocity,
+            size: 0.4,
+        })
+    };
+    // At walking pace over the court's floor, which lies about 1 m under the origin.
+    let mut movers = Movers::load(
+        &mut renderer,
+        [
+            ball(-1.0, FLOOR as f32 + 0.45, -2.2, Vec3::Z * 1.4),
+            ball(1.0, FLOOR as f32 + 0.45, 1.6, Vec3::NEG_Z * 1.0),
+            ball(2.6, 0.0, -1.6, Vec3::Z * 0.6),
+            None,
+        ],
+        0.0,
+    );
     let (mount, mut frame) = mount_at(&mut renderer, PackSource::Memory(cook(gltf)), FIRST_FRAME);
-    drop(copied);
+    drop(downloaded);
 
     let mut sky = AtmosphereState::new(
         gpu,
@@ -371,7 +403,7 @@ fn run(options: &Options) -> Option<Capture> {
     let scene = renderer
         .create_scene(
             &SceneDesc {
-                global_instances: 1,
+                global_instances: 8,
                 ..SceneDesc::default()
             },
             &SceneLightingSettings {
@@ -468,6 +500,7 @@ fn run(options: &Options) -> Option<Capture> {
             primary_di_candidates: candidates.unwrap_or(defaults.primary_di_candidates),
             ..defaults
         }
+        .exp_knobs()
     };
     let out_hdr = options.value("--out-hdr").map(PathBuf::from);
     let capture = options.headless || options.out.is_some() || out_hdr.is_some();
@@ -580,8 +613,12 @@ fn run(options: &Options) -> Option<Capture> {
         let position = camera.position;
         {
             let mut w = f.scene(scene).expect("scene writer");
-            w.set_light(sun_light, &Light::Directional(solar_disc(direction(sun))))
+            // Three degrees a second, about 700 times as fast as the real one.
+            let along = seconds("sun-moves").unwrap_or(0.0) as f32 * 3.0;
+            let light = Light::Directional(solar_disc(direction([sun[0] - along, sun[1]])));
+            w.set_light(sun_light, &scaled(&light, level("sun")))
                 .expect("sun");
+            movers.update(&mut w);
         }
         let view = LitView {
             scene,

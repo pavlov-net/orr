@@ -1,6 +1,8 @@
 //! Denoising and upscaling of path-traced radiance: `MTL4FXTemporalDenoisedScaler` on orr
 //! textures.
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{MTLPixelFormat, MTLTexture};
@@ -15,15 +17,19 @@ use crate::{
     Error, Float4x4, Input, Keep, ScaleRange, check_usage, encode_after_list, held, support,
 };
 
+/// What the effect is told its color is pre-exposed by, set per variant by the recorder.
+pub static PRE_EXPOSURE_TRIAL: AtomicU32 = AtomicU32::new(1);
+
+/// Frames over which the pre-exposure goes from 1 to [`PRE_EXPOSURE_TRIAL`], and then as many back;
+/// 0 to stay there.
+pub static PRE_EXPOSURE_RAMP: AtomicU32 = AtomicU32::new(0);
+
 /// Ray reconstruction's inputs at render resolution and its output at output resolution, with
 /// orr's conventions.
 #[derive(Clone, Copy)]
 pub struct DenoisedInputs<'a> {
     /// Pre-exposed HDR radiance.
     pub color: &'a Texture,
-    /// $1 \times 1$, R16F: what brings [`Self::color`] to the brightness it is shown at. The output is
-    /// in the units of `color`, whatever this is.
-    pub exposure: &'a Texture,
     /// Reverse-Z device depth.
     pub depth: &'a Texture,
     /// Unjittered motion, previous UV minus current UV.
@@ -60,6 +66,7 @@ pub struct DenoisedScaler {
     render: [u32; 2],
     output: [u32; 2],
     made: Option<Made>,
+    frame: u32,
 }
 
 struct Made {
@@ -98,6 +105,7 @@ impl DenoisedScaler {
             render,
             output,
             made: None,
+            frame: 0,
         })
     }
 
@@ -168,7 +176,6 @@ impl DenoisedScaler {
         check_usage(Input::Output, raw(inputs.output), need[3])?;
         let effect = Keep(s.clone());
         let (color, depth) = (held(inputs.color), held(inputs.depth));
-        let exposure = held(inputs.exposure);
         let (motion, output) = (held(inputs.motion), held(inputs.output));
         let (diffuse, specular) = (held(inputs.diffuse_albedo), held(inputs.specular_albedo));
         let (normal, roughness) = (held(inputs.normal), held(inputs.roughness));
@@ -177,6 +184,15 @@ impl DenoisedScaler {
         let [x, y] = crate::conventions::jitter(inputs.jitter);
         let [mx, my] = crate::conventions::motion_scale(self.render);
         let (world_to_view, view_to_clip) = (inputs.world_to_view, inputs.view_to_clip);
+        let most = PRE_EXPOSURE_TRIAL.load(Ordering::Relaxed) as f32;
+        let pre_exposure = match PRE_EXPOSURE_RAMP.load(Ordering::Relaxed) {
+            0 => most,
+            ramp => {
+                self.frame += 1;
+                let at = (self.frame % (2 * ramp)) as f32 / ramp as f32;
+                most.powf(if at > 1.0 { 2.0 - at } else { at })
+            }
+        };
         encode_after_list(list, move |buffer| {
             let s = effect.get();
             // SAFETY: setters of a live effect, with textures of the formats and sizes it was
@@ -192,11 +208,10 @@ impl DenoisedScaler {
                 s.setSpecularHitDistanceTexture(hit_distance.as_ref().map(Keep::get));
                 s.setTransparencyOverlayTexture(transparency.as_ref().map(Keep::get));
                 s.setOutputTexture(Some(output.get()));
-                // The history drops at each step of the pre-exposure. MetalFX takes light off a
-                // picture that is too bright for it, so without the exposure a view would show as
-                // bright as its pre-exposure happened to leave it.
-                s.setExposureTexture(Some(exposure.get()));
-                s.setPreExposure(1.0);
+                // The color is pre-exposed, and the history drops at each step of the
+                // pre-exposure.
+                s.setExposureTexture(None);
+                s.setPreExposure(pre_exposure);
                 s.setJitterOffsetX(x);
                 s.setJitterOffsetY(y);
                 s.setMotionVectorScaleX(mx);
