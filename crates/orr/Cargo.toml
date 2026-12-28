@@ -41,6 +41,8 @@ orr_output.workspace = true
 orr_math.workspace = true
 thiserror.workspace = true
 log.workspace = true
+nv-flip.workspace = true
+png.workspace = true
 
 [build-dependencies]
 orr_shaders = { workspace = true, features = ["build"] }
