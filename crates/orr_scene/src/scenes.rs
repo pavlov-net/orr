@@ -63,7 +63,7 @@ use crate::shaders::groom_strands::GroomRoot;
 use crate::shaders::tables::{CHAIN_PIXELS, CHAIN_POSED};
 use crate::shaders::transparency::CompositeRoot;
 use crate::shaders::{
-    animation, emissive, group_shift, instance_page, page_motion, world as world_kernel,
+    animation, emissive, group_shift, gusts, instance_page, page_motion, world as world_kernel,
 };
 use crate::skin::{SkinFrame, SkinKernels, SkinStats};
 use crate::splats::SplatField;
@@ -652,7 +652,7 @@ impl<'a> SceneCompute<'a, '_> {
         let air = self.entries.cpu.lock().unwrap().air;
         let root = self.put_root(&WindRoot {
             scene: self.root,
-            air: self.put(&air.followed(origin))?,
+            air: self.put(&air.about(origin))?,
             views,
             wake,
             ranges: self.put_slice(&listed.ranges)?,
@@ -2679,6 +2679,8 @@ impl<'a> Frame<'a> {
         let mut records = std::mem::take(&mut *core.global.lock().unwrap());
         let mut copies = Vec::new();
         let mut shifts = Vec::new();
+        // Steps of the gusts over wind fields and their cells.
+        let mut carried = Vec::new();
         // Entries written without motion: their final transforms, copied to the previous
         // buffer after the frame's writes and a move's shift.
         let mut stills = Vec::new();
@@ -2910,8 +2912,26 @@ impl<'a> Frame<'a> {
             let (run_states, run_state_free, run_state_released, run_state_capacity) =
                 cpu.ptlas.run_state_tables();
             let origin = crate::world::render_origin(cpu.origin_cell, core.cell_log2);
-            let air = cpu.air;
-            let before = cpu.air_shown.replace(air).unwrap_or(air);
+            let lead = cpu.air.lead(device, &mut cpu.lead_cells)?;
+            let shown = cpu.air_shown.replace(cpu.air);
+            let air = window.put(device, &cpu.air.about(origin))?;
+            let air_before = match shown {
+                Some(shown) => window.put(device, &shown.about(origin))?,
+                None => air,
+            };
+            if let Some((since, elapsed, drift)) = lead {
+                let led = shown.is_some_and(|a| a.lead_count() > 0);
+                let root = gusts::Root {
+                    air,
+                    before: if led { air_before } else { GpuPtr::NULL },
+                    since,
+                    elapsed: if led { elapsed } else { 0.0 },
+                    drift,
+                    _pad0: 0,
+                    _pad1: 0,
+                };
+                carried.push((root, cpu.air.lead_count()));
+            }
             let root = SceneRoot {
                 instances: t.instances.gpu(),
                 slot_state: t.slot_state.gpu(),
@@ -2940,8 +2960,8 @@ impl<'a> Frame<'a> {
                 environment: cpu.environment.unwrap_or(0),
                 medium: cpu.medium.unwrap_or(0),
                 surface_data: cpu.surface_data,
-                air: window.put(device, &air.about(origin))?,
-                air_before: window.put(device, &before.about(origin))?,
+                air,
+                air_before,
                 tlas: tlas.unwrap_or_else(|| device.empty_tlas()),
                 part_slots: cpu.ptlas.part_slots(),
                 part_pixels: cpu.ptlas.part_pixels(),
@@ -3095,6 +3115,16 @@ impl<'a> Frame<'a> {
                 let ptr = window.put_root(device, &r)?;
                 let p = self.pipelines.get(own.rebase);
                 list.dispatch(p, ptr, [lights.div_ceil(64), 1, 1]);
+            }
+            list.end_pass();
+            list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
+        }
+        if !carried.is_empty() {
+            list.begin_pass("gusts", false);
+            for (r, cells) in &carried {
+                let ptr = window.put_root(device, r)?;
+                let p = self.pipelines.get(own.carry_gusts);
+                list.dispatch(p, ptr, thread_grid(*cells));
             }
             list.end_pass();
             list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());

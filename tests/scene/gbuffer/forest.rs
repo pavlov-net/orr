@@ -5,7 +5,7 @@ use orr_cook::FoliageSettings;
 use orr_gpu::Allocation;
 use orr_pack::instance::InstancePageInfo;
 use orr_scene::testing::{MARK_STANDS, REST_LOOKS, RT_ANIMATED, RT_STOOD_IN, renderer_desc};
-use orr_scene::{AirGpu, EmissiveGpu, PixelSwitch, Swaying, Wake, Wind, WindField};
+use orr_scene::{EmissiveGpu, PixelSwitch, Swaying, Wake, Wind, WindField};
 use tests::scene::shaders::air_over;
 
 use super::*;
@@ -1105,11 +1105,10 @@ fn a_tree_sways_by_the_wind_of_the_field_at_its_place() {
 struct Swells {
     w: World,
     scene: SceneId,
-    kernels: [ComputePipeline; 2],
+    kernel: ComputePipeline,
     grid: Vec<Vec2>,
     points: Allocation<[f32; 2]>,
     winds: Allocation<[f32; 2]>,
-    air: Allocation<AirGpu>,
     /// The one cell of a wind field.
     cell: Allocation<[f32; 2]>,
     clock: f64,
@@ -1127,12 +1126,9 @@ impl Swells {
         Self {
             w,
             scene,
-            kernels: ["trail", "main"].map(|entry| pipeline(&air_over::MODULE, entry)),
+            kernel: pipeline(&air_over::MODULE, "main"),
             points: buffer(MemoryKind::Upload, count),
             winds: buffer(MemoryKind::Readback, count),
-            air: device()
-                .gpu_malloc(MemoryKind::DeviceLocal, 1, "air")
-                .unwrap(),
             cell: buffer(MemoryKind::Upload, 1),
             grid,
             clock: 0.0,
@@ -1181,20 +1177,14 @@ impl Swells {
             let root = c
                 .put_root(&air_over::Root {
                     scene: c.root,
-                    air: self.air.gpu(),
                     points: self.points.gpu(),
                     winds: self.winds.gpu(),
                     count,
                     lag,
-                    _pad0: 0,
-                    _pad1: 0,
                 })
                 .unwrap();
-            c.cmd.dispatch(&self.kernels[0], root, [1, 1, 1]);
             c.cmd
-                .barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-            c.cmd
-                .dispatch(&self.kernels[1], root, [count.div_ceil(64), 1, 1]);
+                .dispatch(&self.kernel, root, [count.div_ceil(64), 1, 1]);
         })
         .unwrap();
         wait(f.end(&[]).unwrap());
@@ -1210,17 +1200,25 @@ fn apart(a: &[f32], b: &[f32]) -> f32 {
     (squares / a.len() as f32).sqrt()
 }
 
-/// Gusts cross a field with the field's wind, whichever way the scene's `velocity` blows, and leave
-/// out those the field holds itself.
+/// Gusts cross a field with the field's wind, whichever way the scene's `velocity` blows, go on from
+/// where they are when either changes, and leave out those the field holds itself.
 #[test]
 fn gusts_travel_with_the_wind_of_the_field() {
     let _serial = serial();
     let mut s = Swells::new();
-    let (blows, velocity) = (Vec2::new(-3.0, 7.0), Vec2::new(6.0, 0.0));
-    let wind = s.field(blows, velocity, f32::INFINITY);
-    // Each drift's start lies between some of these.
-    for lead in [5.0, 6.0, 6.0] {
-        let before = s.after(lead, &wind, blows, Vec2::ZERO, 0.0);
+    let (mut blows, mut velocity) = (Vec2::new(-3.0, 7.0), Vec2::new(6.0, 0.0));
+    // Drifts set out within some of these.
+    for lead in [5.0, 6.0, 6.0, 6.0] {
+        let wind = s.field(blows, velocity, f32::INFINITY);
+        let old = s.after(lead, &wind, blows, Vec2::ZERO, 0.0);
+        (blows, velocity) = (
+            Vec2::new(blows.y, -blows.x),
+            velocity + Vec2::new(-4.0, 2.0),
+        );
+        let wind = s.field(blows, velocity, f32::INFINITY);
+        let before = s.after(0.0, &wind, blows, Vec2::ZERO, 0.0);
+        let jump = apart(&old, &before);
+        assert!(jump < 1e-4, "the gusts jump by {jump} as the wind changes");
         let carried = s.after(0.4, &wind, blows, blows * 0.4, 0.0);
         let still = s.after(0.0, &wind, blows, Vec2::ZERO, 0.0);
         let [along, at_a_place] = [&carried, &still].map(|now| apart(&before, now));
@@ -1228,6 +1226,21 @@ fn gusts_travel_with_the_wind_of_the_field() {
             along < 0.25 * at_a_place && at_a_place > 0.05,
             "the gusts change by {along} going along with the wind and by {at_a_place} at a place"
         );
+    }
+    // One whose last field is gone goes on from there too.
+    let wind = s.field(blows, velocity, f32::INFINITY);
+    let old = s.after(0.0, &wind, blows, Vec2::ZERO, 0.0);
+    let bare = Wind {
+        field: None,
+        ..wind
+    };
+    let jump = apart(&old, &s.after(0.0, &bare, velocity, Vec2::ZERO, 0.0));
+    assert!(jump < 1e-4, "the gusts jump by {jump} as the field goes");
+    for _ in 0..20 {
+        let old = s.after(1.0, &bare, velocity, Vec2::ZERO, 0.0);
+        let now = s.after(0.02, &bare, velocity, velocity * 0.02, 0.0);
+        let jump = apart(&old, &now);
+        assert!(jump < 0.02, "the gusts change by {jump} in 0.02 s");
     }
     let [all, short, none] = [f32::INFINITY, 20.0, 1.0].map(|gusts| {
         let wind = s.field(blows, velocity, gusts);
@@ -1237,6 +1250,30 @@ fn gusts_travel_with_the_wind_of_the_field() {
     assert!(
         none < 1e-5 && short > 0.05 && short < 0.6 * all,
         "gusts swell the wind by {all}, by {short} under 20 m and by {none} under 1 m"
+    );
+    assert_clean();
+}
+
+/// Gusts blow on over a field at about one strength, though the drifts that take turns in them may
+/// cancel each other out.
+#[test]
+fn gusts_keep_their_strength_over_a_field() {
+    let _serial = serial();
+    let mut s = Swells::new();
+    let blows = Vec2::new(5.54, 2.3);
+    let wind = s.field(blows, Vec2::ZERO, f32::INFINITY);
+    s.after(16.0, &wind, blows, Vec2::ZERO, 0.0);
+    let strengths: Vec<f32> = (0..32)
+        .map(|_| {
+            let swells = s.after(0.5, &wind, blows, Vec2::ZERO, 0.0);
+            apart(&swells, &vec![0.0; swells.len()])
+        })
+        .collect();
+    let [least, most] =
+        [f32::min, f32::max].map(|of| strengths.iter().copied().reduce(of).unwrap());
+    assert!(
+        least > 0.5 * most && most > 0.1,
+        "the gusts swell the wind by {least} to {most}"
     );
     assert_clean();
 }
