@@ -66,7 +66,8 @@ public static const uint CUT_ADMITTED = 28;           ///< the first distance bu
 public static const uint CUT_HIDDEN_TESTS = 29;      ///< group spheres tested against the views
 public static const uint CUT_HIDDEN_LEAVES = 30;      ///< leaves the hidden threshold left out of a cut
 public static const uint CUT_RASTER_QUEUE_PEAK = 31;  ///< the most items a pass of the raster candidates' walk was to hold, past capacity too
-public static const uint CUT_COUNTERS = 32;          ///< counters
+public static const uint CUT_LISTED = 32;            ///< slots in `CutGpu.listed`
+public static const uint CUT_COUNTERS = 33;          ///< counters
 
 /// The cuts' admission takes their keys a digit of ADMIT_BITS bits at a time, each digit's
 /// values its buckets. The first digit is the top bits of a distance's f32 bits, which order
@@ -179,6 +180,7 @@ public struct ResidentCut
 public struct CutGpu
 {
     SlotCutGpu* slots;       ///< per instance slot
+    uint* listed;            ///< the slots that gather a cut or trace their model's merged one, which are few of a large scene's
     uint3* entries;          ///< clusters of the cuts built this frame, `clas_capacity`: slot, the cluster's place in the cook's order, cluster id
     uint64_t* clas;          ///< CLAS addresses of the BLAS built this frame, `clas_capacity`
     /// Per CLAS address: the first of its BLAS, then its cluster's place in the cook's order and
