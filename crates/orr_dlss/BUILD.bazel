@@ -44,6 +44,7 @@ orr_crate(
         gpu = True,
     )
     for name in [
+        "brightness",
         "fg",
         "rr",
     ]

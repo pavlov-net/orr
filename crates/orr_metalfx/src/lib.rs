@@ -26,7 +26,9 @@ mod ext;
 mod interpolator;
 mod temporal;
 
-pub use denoised::{DenoisedInputs, DenoisedScaler, PRE_EXPOSURE_RAMP, PRE_EXPOSURE_TRIAL};
+pub use denoised::{
+    DenoisedInputs, DenoisedScaler, PRE_EXPOSURE_RAMP, PRE_EXPOSURE_TRIAL, TRIAL, Trial,
+};
 pub use error::Error;
 pub use ext::Float4x4;
 pub use interpolator::{FrameInterpolator, InterpolatorInputs};

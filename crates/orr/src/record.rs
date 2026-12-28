@@ -19,6 +19,8 @@
 //! `flip_tiles` are the 95th and 99th percentile and the most of the FLIP over tiles of 16 pixels,
 //! each the mean of the kept frames; every setting's tiles are in its `.tiles` file. Its `.light` file
 //! has five more values a tile (`compare`).
+//! With `ORR_REC_LINEAR` a setting's `.linear` file holds the luminance of its mean and of each kept
+//! frame, 32-bit floats row by row.
 
 use std::collections::{BTreeMap, HashSet};
 use std::io::Write as _;
@@ -29,7 +31,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use orr_gpu::Device;
 use orr_lighting::{
     CAUSTIC_TRIAL, CHANGED_TRIAL, FRESH_TRIAL, HINT_TRIAL, REPEAT_TRIAL, ReferenceSettings,
-    SNAP_TRIAL, UPDATE_BLOCK_TRIAL, ViewLighting, neural_cache,
+    SEEN_TRIAL, SNAP_TRIAL, UPDATE_BLOCK_TRIAL, ViewLighting, neural_cache,
 };
 use orr_math::{Quat, Vec3};
 use orr_output::{
@@ -258,6 +260,11 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
     let mut regain = [0, 16, 4, 200, 1, 0, 0, 0, 0, 0, 0, 0, 0];
     let mut pre_exposure = 1;
     let mut exposure_ramp = 0;
+    let mut mean = 0;
+    let mut spill = [0, 200, 0];
+    let mut flat = 0;
+    let mut masks = [None; 3];
+    let mut seen_prior = 0;
     let mut curve = [0, 1, 1, 0];
     let mut neural: BTreeMap<String, String> = [("mode".into(), "0".into())].into();
     for (key, value) in &v.keys {
@@ -275,6 +282,14 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "exp" => l.experiment |= int(),
             // Percent, in quarters.
             "seen" => l.experiment |= (int() / 25 + 1).min(3) << 2,
+            // Hundredths; 0 for today's estimate of whether the sun reaches a tile.
+            "seen_prior" => seen_prior |= int().min(4095),
+            // Percent that a pixel of the tiles around counts for in it.
+            "seen_near" => seen_prior |= int().min(255) << 12,
+            // Pixels read the share of their own tile, not of the one they take lights from.
+            "seen_own" => seen_prior |= int().min(1) << 31,
+            // Two lights (`nrc=1572864`) only in tiles that the sun reaches in part; with `seen_own`.
+            "seen_split" => seen_prior |= int().min(1) << 30,
             "walks" => l.experiment |= int() << 8,
             "view_roulette" => l.experiment |= int() << 12,
             "bounce_roulette" => l.experiment |= int() << 16,
@@ -314,6 +329,13 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
                     ..l.light_reuse.unwrap_or_default()
                 })
             }
+            // 0: reuse keeps samples whose shadow ray found them blocked, which is unbiased.
+            "reuse_drop" => {
+                l.light_reuse = Some(orr_lighting::LightReuse {
+                    drop_blocked: int() != 0,
+                    ..l.light_reuse.unwrap_or_default()
+                })
+            }
             // Percent of the scene's own.
             "cell_photons" => caustics[0] = int(),
             "photon_history" => caustics[1] = int(),
@@ -333,6 +355,19 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "repeat" => repeat = int(),
             // What MetalFX is told the color is pre-exposed by.
             "mfx" => pre_exposure = int(),
+            // Light of rare bright pixels handed to those up to that many pixels away, before the
+            // denoiser; a pixel keeps that many hundredths of the mean around it.
+            "spill" => spill[0] = int(),
+            "spill_most" => spill[1] = int(),
+            "spill_over" => spill[2] = int(),
+            // Mean of that many frames in place of each before MetalFX, for a still camera.
+            "mfx_mean" => mean = int(),
+            // The sum of what `orr_metalfx::Trial` leaves out or replaces of MetalFX's inputs.
+            "mfx_flat" => flat = int(),
+            // An exposure texture, a denoise strength and a reactive mask of one value.
+            "mfx_exposure" => masks[0] = Some(real()),
+            "mfx_strength" => masks[1] = Some(real()),
+            "mfx_reactive" => masks[2] = Some(real()),
             "mfx_ramp" => exposure_ramp = int(),
             // An exposure per region, frames it takes to change, frames MetalFX remembers, and
             // hundredths of a pixel a frame from which what moves keeps an exposure of 1.
@@ -376,6 +411,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
     {
         trial.store(value, Ordering::Relaxed);
     }
+    SEEN_TRIAL.store(seen_prior, Ordering::Relaxed);
     REPEAT_TRIAL.store(repeat, Ordering::Relaxed);
     for (trial, value) in orr_output::REGAIN_TRIAL.iter().zip(regain) {
         trial.store(value, Ordering::Relaxed);
@@ -384,9 +420,20 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
     {
         orr_output::metalfx::PRE_EXPOSURE_TRIAL.store(pre_exposure, Ordering::Relaxed);
         orr_output::metalfx::PRE_EXPOSURE_RAMP.store(exposure_ramp, Ordering::Relaxed);
+        *orr_output::metalfx::TRIAL.lock().expect("trial") = orr_output::metalfx::Trial {
+            flat,
+            pre_exposure: None,
+            exposure: masks[0],
+            strength: masks[1],
+            reactive: masks[2],
+        };
     }
     #[cfg(not(all(target_vendor = "apple", feature = "metalfx")))]
-    let _ = (pre_exposure, exposure_ramp);
+    let _ = (pre_exposure, exposure_ramp, flat, masks);
+    orr_output::MEAN_TRIAL.store(mean, Ordering::Relaxed);
+    for (trial, value) in orr_output::SPILL_TRIAL.iter().zip(spill) {
+        trial.store(value, Ordering::Relaxed);
+    }
     for (trial, value) in orr_output::CURVE_TRIAL.iter().zip(curve) {
         trial.store(value, Ordering::Relaxed);
     }
@@ -615,6 +662,13 @@ impl Recorder {
             &last,
             &mean,
         );
+        if std::env::var_os("ORR_REC_LINEAR").is_some() {
+            let mean = mean.iter().map(|p| luminance(*p) as f32);
+            let kept = images.kept.iter().flatten().map(|p| luminance(*p) as f32);
+            let bytes: Vec<u8> = mean.chain(kept).flat_map(f32::to_le_bytes).collect();
+            std::fs::write(self.dir.join(format!("{}-{name}.linear", self.at)), bytes)
+                .expect("ORR_REC_LINEAR");
+        }
         let keys: Vec<String> = self
             .variant()
             .keys
@@ -840,6 +894,66 @@ fn compare(images: &Images, mean: &[[f64; 3]], reference: &Reference, tiles_file
         }
         sum / (kept * (across * down) as f64)
     });
+    // The share of the light that lies over 4, 16 and 64 times what the reference has at its pixel:
+    // what rare bright pixels carry.
+    let spikes = [4.0, 16.0, 64.0].map(|most| {
+        let (mut over, mut all) = (0.0, 0.0);
+        for (p, truth) in images.kept.iter().flat_map(|f| f.iter().zip(truth)) {
+            let y = luminance(*p);
+            over += (y - most * (luminance(*truth) + floor)).max(0.0);
+            all += y;
+        }
+        over / all.max(f64::MIN_POSITIVE)
+    });
+    // The bias of the darkest fifth of the reference's tiles, of the next, and so on; and the share
+    // of all light that lies in the wrong tile once the image is as bright as the reference.
+    let light_in = |tiles: &[[[f64; 2]; 3]], n: f64| -> Vec<f64> {
+        let sums = |t: &[[f64; 2]; 3]| luminance([t[0][0], t[1][0], t[2][0]]) / n;
+        tiles.iter().map(sums).collect()
+    };
+    let (own, right) = (
+        light_in(&images.tiles, n),
+        light_in(&reference.tiles, f64::from(reference.count)),
+    );
+    let mut order: Vec<usize> = (0..right.len()).collect();
+    order.sort_by(|a, b| right[*a].total_cmp(&right[*b]));
+    let bias_by_light: Vec<f64> = order
+        .chunks(right.len().div_ceil(5))
+        .map(|of| {
+            let sum = |v: &[f64]| of.iter().map(|&i| v[i]).sum::<f64>();
+            sum(&own) / sum(&right).max(f64::MIN_POSITIVE) - 1.0
+        })
+        .collect();
+    let misplaced = own
+        .iter()
+        .zip(&right)
+        .map(|(a, b)| (a / (1.0 + bias) - b).abs())
+        .sum::<f64>()
+        / 2.0
+        / right.iter().sum::<f64>();
+    // How much of the reference's steps from pixel to pixel the mean image has, in the logarithm
+    // of the light: under 1 where edges and texture are softer.
+    let down = images.size[1];
+    let logs = |image: &[[f64; 3]]| -> Vec<f64> {
+        let log = |p: &[f64; 3]| (luminance(*p).max(0.0) + floor).ln();
+        image.iter().map(log).collect()
+    };
+    let (soft, sharp) = (logs(mean), logs(truth));
+    let (mut both, mut square) = (0.0, 0.0);
+    for i in 0..sharp.len() {
+        let (x, y) = (i % width, i / width);
+        for next in [
+            (x + 1 < width).then_some(i + 1),
+            (y + 1 < down).then_some(i + width),
+        ] {
+            if let Some(next) = next {
+                let step = sharp[next] - sharp[i];
+                both += step * (soft[next] - soft[i]);
+                square += step * step;
+            }
+        }
+    }
+    let sharpness = both / square.max(f64::MIN_POSITIVE);
     let flat = |image: &[[f64; 3]]| -> Vec<f32> {
         image
             .iter()
@@ -913,7 +1027,7 @@ fn compare(images: &Images, mean: &[[f64; 3]], reference: &Reference, tiles_file
     let worst = [0.95, 0.99, 1.0].map(|q| worst[(q * (worst.len() - 1) as f64) as usize]);
     let flips: f32 = flips.iter().map(|f| average(f)).sum();
     format!(
-        ",\"bias\":{bias:.5},\"tile_bias_rms\":{:.5},\"tile_bias_mean\":{:.5},\"tiles_over_5pct\":{:.4},\"noise\":{noise:.4},\"error_frame\":{single:.4},\"error_mean\":{:.4},\"flip_frame\":{:.4},\"flip_mean\":{:.4},\"flicker\":{:.5},\"flicker_95\":{:.5},\"flip_tiles\":{worst:.4?},\"blocks\":{blocks:.4?}",
+        ",\"bias\":{bias:.5},\"tile_bias_rms\":{:.5},\"tile_bias_mean\":{:.5},\"tiles_over_5pct\":{:.4},\"noise\":{noise:.4},\"error_frame\":{single:.4},\"error_mean\":{:.4},\"flip_frame\":{:.4},\"flip_mean\":{:.4},\"flicker\":{:.5},\"flicker_95\":{:.5},\"flip_tiles\":{worst:.4?},\"blocks\":{blocks:.4?},\"spikes\":{spikes:.4?},\"bias_by_light\":{bias_by_light:.4?},\"misplaced\":{misplaced:.5},\"sharpness\":{sharpness:.4}",
         (tile_bias / tiles).sqrt(),
         tile_abs / tiles,
         f64::from(heavy) / tiles,

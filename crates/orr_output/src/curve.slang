@@ -136,3 +136,21 @@ void scale(uint3 id: SV_DispatchThreadID)
     float4 c = image[id.xy];
     image[id.xy] = float4(c.rgb * exp2(k), c.a);
 }
+
+// Replaces the image by the mean of a still camera's frames, kept in `factors` as two float2 a pixel:
+// `least` is the weight of this frame.
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void mean(uint3 id: SV_DispatchThreadID)
+{
+    if (any(id.xy >= root.sizes.xy))
+        return;
+    RWTexture2D<float4> image = root.image.get();
+    float4 c = image[id.xy];
+    uint at = 2 * (id.y * root.sizes.x + id.x);
+    if (root.reset == 0)
+        c = lerp(float4(root.factors[at], root.factors[at + 1]), c, root.least);
+    root.factors[at] = c.xy;
+    root.factors[at + 1] = c.zw;
+    image[id.xy] = c;
+}

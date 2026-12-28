@@ -499,6 +499,7 @@ struct ViewReconstruction {
     /// Gives back the light it takes away, made at the first render.
     regain: Option<orr_output::Regain>,
     curve: Option<orr_output::Curve>,
+    spill: Option<orr_output::Spill>,
 }
 
 /// The texture level-of-detail bias of an accumulation reference: its camera-seen hits read textures
@@ -605,6 +606,7 @@ impl ViewState {
             fresh: true,
             regain: None,
             curve: None,
+            spill: None,
         });
         Ok(())
     }
@@ -2167,6 +2169,25 @@ impl<'a> Frame<'a> {
                     // An even share beside the next frame's paths, as the passes of a view before
                     // this one may have raised it.
                     list.set_occupancy(0.5, 0.0);
+                }
+                if r.spill.is_none() {
+                    r.spill = Some(orr_output::Spill::new(
+                        &self.output.device,
+                        self.output.frames_in_flight,
+                    )?);
+                }
+                if blurred.is_none() {
+                    let [diffuse, specular] = paths.albedo_indices();
+                    let pass = orr_output::SpillPass {
+                        traced: paths.radiance_storage(),
+                        diffuse,
+                        specular,
+                        normals: paths.normal_roughness_index(),
+                        depth: paths.depth_index(),
+                        size: render,
+                    };
+                    let spill = r.spill.as_mut().expect("made above");
+                    spill.record(list, &pass)?;
                 }
                 if r.curve.is_none() {
                     r.curve = Some(orr_output::Curve::new(

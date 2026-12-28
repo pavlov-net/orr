@@ -566,6 +566,11 @@ const PINHOLE: ThinLens = ThinLens {
 /// light stays reachable.
 pub const MAX_LOCAL_LIGHT_SHARE: f32 = 0.9;
 
+/// Experiment: hundredths of a vertex that the directional light is taken to have reached, and as
+/// much to have missed, beside a tile's own; 0 for one each and a cap of 95% on the share. The
+/// bits from 12 on are the root's (`local::Root::seen_prior`).
+pub static SEEN_TRIAL: AtomicU32 = AtomicU32::new(0);
+
 /// Experiment: the update block in place of the scene's, 0 for that.
 #[doc(hidden)]
 pub static UPDATE_BLOCK_TRIAL: AtomicU32 = AtomicU32::new(0);
@@ -1185,6 +1190,14 @@ impl LightingView {
     /// RGBA16F: specular albedo; 0 on sky pixels.
     pub fn specular_albedo(&self) -> &Texture {
         self.targets.specular_albedo.texture()
+    }
+
+    /// The sampled views of [`Self::diffuse_albedo`] and [`Self::specular_albedo`].
+    pub fn albedo_indices(&self) -> [TextureIndex; 2] {
+        [
+            self.targets.diffuse_albedo.sampled(),
+            self.targets.specular_albedo.sampled(),
+        ]
     }
 
     /// RGBA16F: world normal in RGB and linear roughness in A; 0 on sky pixels.
@@ -2882,7 +2895,7 @@ impl LightingKernels {
                     fed_lights: view.feedback[1 - written].tables.lights,
                     fed_entries: view.feedback[1 - written].tables.entries,
                     resample: lighting.local_resample,
-                    _pad0: 0,
+                    seen_prior: SEEN_TRIAL.load(Ordering::Relaxed),
                     cache,
                 },
             );

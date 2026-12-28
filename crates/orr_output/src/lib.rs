@@ -74,6 +74,7 @@ mod present;
 mod reconstruction;
 mod regain;
 mod screenshot;
+mod spill;
 mod ui;
 mod upscale;
 mod view;
@@ -84,7 +85,7 @@ mod shaders {
 }
 
 pub use accumulate::{Accumulated, AccumulatedImage, Accumulator};
-pub use curve::{CURVE_TRIAL, Curve, CurvePass};
+pub use curve::{CURVE_TRIAL, Curve, CurvePass, MEAN_TRIAL};
 pub use display::{CalibrationPattern, DisplayRequest, PatternLevels, ResolvedDisplay};
 pub use dof::{DepthOfFieldPass, DofHoleMask, DofPath};
 pub use exposure::{
@@ -122,6 +123,7 @@ pub use reconstruction::{
 };
 pub use regain::{REGAIN_TRIAL, Regain, RegainPass};
 pub use screenshot::{Screenshot, ScreenshotRequest};
+pub use spill::{SPILL_TRIAL, Spill, SpillPass};
 pub use ui::{UiLayer, UiPass};
 pub use upscale::{UpscaleBackend, UpscaleFeature, UpscaleInputs};
 pub use view::{GlareMethod, OutputDebug, PostQuality, ViewOutput};

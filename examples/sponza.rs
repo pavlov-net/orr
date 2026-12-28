@@ -614,7 +614,8 @@ fn run(options: &Options) -> Option<Capture> {
         {
             let mut w = f.scene(scene).expect("scene writer");
             // Three degrees a second, about 700 times as fast as the real one.
-            let along = seconds("sun-moves").unwrap_or(0.0) as f32 * 3.0;
+            // In a recording's setting with `play`, a twentieth of a degree a frame, to and fro.
+            let along = seconds("sun-moves").unwrap_or(0.0) as f32 * 3.0 + orr::play() * 0.05;
             let light = Light::Directional(solar_disc(direction([sun[0] - along, sun[1]])));
             w.set_light(sun_light, &scaled(&light, level("sun")))
                 .expect("sun");
