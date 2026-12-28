@@ -42,23 +42,27 @@ w.add_dome(&Dome {
 ### Cooked HDRI environment map
 
 To use an `.exr` or `.hdr` panorama, cook it with [`orr_cook`](/rust/orr_cook/) as an environment texture (or let a
-USD stage's dome light cook it automatically), mount the pack, and pass its dome, turned and scaled as you like,
-to `add_dome`:
+USD stage's dome light cook it automatically), mount the pack, and pass its [`TextureIndex`](/rust/orr_shaders/abi/textureindex/) to
+`add_dome`:
 
 ```rust
 use orr::math::{Quat, Vec3};
 use orr::pack::AssetId;
 use orr::scene::Dome;
 
-let dome = renderer
-    .dome(mount, AssetId::from_name("sky_dome"))
-    .expect("environment texture");
+let id = AssetId::from_name("sky_dome");
+let map = renderer.texture(mount, id).expect("environment texture");
+let primaries = renderer
+    .texture_primaries(mount, id)
+    .expect("texture primaries")
+    .map_or(0, |p| p.id());
 
 // Inside a frame with `mut w = f.scene(scene)?`:
 w.add_dome(&Dome {
-    rotation: Quat::from_rotation_y(1.0),
-    color: Vec3::splat(0.5),
-    ..dome
+    map,
+    primaries,
+    rotation: Quat::IDENTITY,
+    color: Vec3::ONE,
 });
 ```
 

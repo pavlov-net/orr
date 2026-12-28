@@ -188,7 +188,6 @@ fn instance_and_material_tables_read_back_as_written() {
             610.. => u32::from_le_bytes([1, 2, 0xf0, 0xf0]),
             _ => 0,
         };
-        let flagged = (100..150).contains(&slot);
         let expected = if slot < 600 {
             InstanceGpu {
                 group: g.0,
@@ -199,8 +198,8 @@ fn instance_and_material_tables_read_back_as_written() {
                 pose_index: 3,
                 rt_range: 0x5cb0, // 300 as f16
                 animation_range: 0x5240,
-                flags: if flagged { 4 } else { 3 },
-                page_flags: if flagged { 2 } else { 0 },
+                flags: if (100..150).contains(&slot) { 4 } else { 3 },
+                page_flags: 0,
                 pose_variants: 4,
                 pose_stride: 4,
                 debug_lod: 0,
@@ -210,8 +209,8 @@ fn instance_and_material_tables_read_back_as_written() {
                 emissive_count: 0,
                 // Copies of one material set show one row of runs.
                 run: got[0].run,
-                choices: 0,
-                choice_count: 0,
+                _pad1: 0,
+                _pad0: 0,
             }
         } else {
             InstanceGpu {
@@ -233,8 +232,8 @@ fn instance_and_material_tables_read_back_as_written() {
                 first_emissive: u32::MAX,
                 emissive_count: 0,
                 run: 0,
-                choices: 0,
-                choice_count: 0,
+                _pad1: 0,
+                _pad0: 0,
             }
         };
         assert_eq!(

@@ -47,13 +47,6 @@ pub enum Lint {
     /// No pointer is stepped back by a constant (`p - 1`, `p + N - 1`): NVIDIA's driver adds the
     /// step's bytes as an unsigned 32-bit offset, 4 GiB past where the pointer should land.
     PointerStep,
-    /// No word's halves are converted by two instructions, `f16tof32(w)` and `f16tof32(w >> 16)`:
-    /// a kernel specialized to its scene can come out with them swapped on NVIDIA's driver.
-    /// `unpackHalf2x16ToFloat(w)` takes one for both.
-    SplitHalves,
-    /// No instruction takes an undefined value: a variable, or a member of a struct, that is read
-    /// where nothing has set it.
-    Undefined,
     /// No two shader roots define the same top-level import name: a prefix, or a file or
     /// directory directly under a root without one.
     DuplicateImport,
@@ -78,10 +71,7 @@ impl Lint {
     /// A lint on a module's code, which compiling a variant of it checks, not the build: a
     /// build that allows one gives its modules other keys.
     pub fn on_code(self) -> bool {
-        matches!(
-            self,
-            Self::Atomic64 | Self::PointerStep | Self::SplitHalves | Self::Undefined | Self::Metal
-        )
+        matches!(self, Self::Atomic64 | Self::PointerStep | Self::Metal)
     }
 }
 
@@ -433,26 +423,6 @@ pub(super) fn emitted_lints(module: &str, emitted: &Emitted) -> Vec<LintError> {
             format!(
                 "{} pointers stepped back by a constant; fold the constants first, as in `p + (N - 1)`",
                 emitted.negative_steps
-            ),
-        );
-    }
-    if emitted.split_halves > 0 {
-        push(
-            Lint::SplitHalves,
-            format!(
-                "the two halves of {} words are converted one by one; use unpackHalf2x16ToFloat",
-                emitted.split_halves
-            ),
-        );
-    }
-    if !emitted.undefined.is_empty() {
-        let lines: Vec<&str> = emitted.undefined.iter().map(String::as_str).collect();
-        push(
-            Lint::Undefined,
-            format!(
-                "a value that nothing has set is read, such as a variable declared without one, a \
-                 member left out or a switch without a default: {}",
-                lines.join(", ")
             ),
         );
     }

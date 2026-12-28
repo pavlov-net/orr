@@ -81,8 +81,7 @@ among the scene's ray traced instances, for the few frames that room takes to gr
 
 A tree sways when its leaves and branches are rigid parts on a skeleton. Rig the tree with glTF
 joints and set `parts_from_skin`: each piece of the mesh that follows one joint rigidly becomes a
-part. A mesh you build names its joints in [`MeshParts::joints`](/rust/orr_cook/meshparts/)
-instead. The cook works out how far each joint leans and sways from the skeleton's shape: how deep
+part. The cook works out how far each joint leans and sways from the skeleton's shape: how deep
 each joint sits and whether it ends a chain. Where a skeleton's longest chain has 3 to 11 joints,
 orr turns every joint further, up to 4 times, so that short plants bend about as far as tall ones,
 and the cook plans the levels for those turns.
@@ -175,39 +174,36 @@ let trees = s.add_instances(&InstancesDesc {
 The bend lives in a GPU buffer you allocate once and keep: one
 [`WindBend`](/rust/orr_scene/windbend/) per cell of your wind field, or one without a field, all
 zero to start. Then call [`SceneCompute::sway`](/rust/orr_scene/scenecompute/) for those copies in
-`update_scenes`, once with every range of them:
+`update_scenes`:
 
 ```rust
 use orr::gpu::MemoryKind;
 use orr::math::Vec2;
-use orr::scene::{Swaying, Wind, WindBend};
+use orr::scene::{Wind, WindBend};
 
 let mut bend = renderer.device().gpu_malloc::<WindBend>(MemoryKind::Readback, 1, "bend")?;
 bend.as_mut_slice().unwrap().fill(bytemuck::Zeroable::zeroed());
 
 f.update_scenes(&mut |cx| {
     if cx.scene == scene {
-        let wind = Vec2::new(0.35, 0.1);
-        let copies = &[Swaying { copies: trees, parts }];
-        cx.sway(&Wind { copies, wind, field: None, bend: bend.gpu(), wake: None })
+        let wind = Vec2::new(3.0, 1.0);
+        cx.sway(&Wind { copies: trees, parts, wind, field: None, bend: bend.gpu(), wake: None })
             .expect("sway");
     }
 })?;
 ```
 
-`wind` is the prevailing wind's velocity along world x and z, as it is among the plants: 0.2 to 0.4
-moves a forest gently, and a few m/s lean its trees as a storm does. For air that changes over the
-ground, pass a [`WindField`](/rust/orr_scene/windfield/): a grid of velocities in a GPU buffer
+`wind` is the prevailing wind's velocity along world x and z, in m/s. For air that changes over
+the ground, pass a [`WindField`](/rust/orr_scene/windfield/): a grid of velocities in a GPU buffer
 you write, sampled at each copy's root. Trees bend toward the air there plus a light breeze along
 `wind`. Gusts, shelter, and how the air moves are yours to model in that field; how trees answer
 it is orr's.
 
 A copy merges joints into their parents as it gets smaller on screen, and stops swaying once its
 swing fits within `PixelSwitch::motion` pixels; a swaying copy holds on 15% farther, so one at the
-edge doesn't flicker. It blends across each change, and comes to rest over the outer half of its
-`animation_range`, so nothing pops. Where a copy's joints turn further than the cook planned for,
-in stronger wind or where a body pushes them, the copy keeps its finer levels farther out, by the
-largest factor any joint turns past its planned angle.
+edge doesn't flicker. It blends across each change, so nothing pops. Where a copy's joints turn
+further than the cook planned for, in stronger wind or where a body pushes them, the copy keeps
+its finer levels farther out, by the largest factor any joint turns past its planned angle.
 
 ## Forests on instance pages
 

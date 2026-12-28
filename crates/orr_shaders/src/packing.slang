@@ -295,22 +295,6 @@ public float2 unpack_half2x16(uint p)
     return float2(unpack_half(p), unpack_half(p >> 16));
 }
 
-// One instruction converts both halves: where two do, on 621.47, a path through a tinted window comes
-// out with red and green swapped in a kernel specialized to its scene.
-
-/// Two halves in a word, x in its low 16 bits, as the device converts them: some devices round them
-/// toward 0, and one below the smallest normal half may become 0.
-public uint as_halves(float2 v)
-{
-    return packHalf2x16(v);
-}
-
-/// The two halves in `w`, x in its low 16 bits, as the device converts them.
-public float2 halves(uint w)
-{
-    return unpackHalf2x16ToFloat(w);
-}
-
 // Shared exponent packed float color (VK_FORMAT_E5B9G9R9_UFLOAT_PACK32). Unsigned: negative
 // values and NaN store 0, values past the largest finite one store the largest finite one.
 

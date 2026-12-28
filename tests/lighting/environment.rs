@@ -20,7 +20,7 @@ use tests::lighting::{
     linear_clamp, pipeline, read, readback, render, texture, upload,
 };
 
-const DIRECTIONAL: &str = "orr_lighting.light_sampling.directional";
+const DIRECTIONAL: &str = "light_sampling/directional";
 
 /// The slab's extinction and height (`media_types.slang`).
 const SLAB_SIGMA_T: [f64; 3] = [2e-4, 4e-4, 8e-4];

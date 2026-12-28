@@ -187,10 +187,16 @@ pub struct ReconstructionInputs<'a> {
     /// such as depth of field on the guide path ([`DofPath::Guide`](crate::DofPath::Guide)),
     /// where the backend [`reads`](ReconstructionBackend::reads) it.
     pub depth_of_field_guide: Option<&'a Texture>,
+    /// Experiment: how fast the output follows the input, from -1 to 1, 0 for as usual.
+    pub responsivity: Option<&'a Texture>,
     /// The reconstructed radiance, at output resolution.
     pub output: &'a Texture,
     /// Drops the history.
     pub reset: bool,
+    /// The pre-exposure of [`Self::color`] over that of the last evaluation's: 1 but on the rare
+    /// frames a view's pre-exposure steps on. A backend that can't rescale its history by it
+    /// drops the history there.
+    pub pre_exposure_step: f32,
     /// The view as it rendered: its camera, and its jitter from
     /// [`ReconstructionFeature::jitter`].
     pub view: &'a ViewDesc,

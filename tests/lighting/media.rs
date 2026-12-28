@@ -36,12 +36,11 @@ use orr_scene::{
 use std::cell::RefCell;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use tests::lighting::bed::{
-    Accumulated, BLACK_SPHERE, Bed, CANOPY, CLEAR_PRISM, COATED_EMITTER, CROWD, EMITTER, EXTENT,
-    FLOOR, GLASS_PANE, GLASS_SLAB, GLASS_SPHERE, Gate, Item, LEAF, MILK_SPHERE, MIRROR, NEAR,
-    PLUME, POOL_IOR, PRISM_HALF_HEIGHT, Particle, ParticleLook, Paths, ROUGH_TURBID_WATER,
-    RT_RANGE, SKY, SUN, Spec, TURBID_SIGMA_S, TURBID_SIGMA_T, TURBID_WATER, WATER_BOX,
-    WHITE_SPHERE, assert_gate, fresnel, look, pixel_of, plume_volume, prism_corners, rec2020,
-    reference, water_transmission,
+    Accumulated, BLACK_SPHERE, Bed, CANOPY, CLEAR_PRISM, COATED_EMITTER, EMITTER, EXTENT, FLOOR,
+    GLASS_PANE, GLASS_SLAB, GLASS_SPHERE, Gate, Item, LEAF, MILK_SPHERE, MIRROR, NEAR, PLUME,
+    POOL_IOR, PRISM_HALF_HEIGHT, Particle, ParticleLook, Paths, ROUGH_TURBID_WATER, RT_RANGE, SKY,
+    SUN, Spec, TURBID_SIGMA_S, TURBID_SIGMA_T, TURBID_WATER, WATER_BOX, WHITE_SPHERE, assert_gate,
+    fresnel, look, pixel_of, plume_volume, prism_corners, rec2020, reference, water_transmission,
 };
 use tests::lighting::shaders::{froxel_lookup, froxel_probe, segment_probe};
 use tests::lighting::{assert_clean, finish, pipeline, readback, render, upload};
@@ -2340,54 +2339,6 @@ fn smoke_takes_its_opacity_from_the_camera_ray() {
         (got - wanted).abs() < 0.01,
         "specks covering {share:.3} let through {got:.3}, not {wanted:.3}"
     );
-    assert_clean();
-}
-
-/// Smoke filling a room around the eye, from specks to sheets wider than the view, some of it
-/// behind the eye or beside the view, lets through the same whether each square is a cluster or 64
-/// of them share one.
-#[test]
-fn smoke_of_full_clusters_lets_through_what_its_squares_do_one_by_one() {
-    let eye = Vec3::new(0.0, 1.5, 0.0);
-    let target = Vec3::new(0.0, 1.5, -1.0);
-    // Points of a low-discrepancy sequence, so sizes and places mix within each cluster.
-    let at = |i: usize, step: f64| (((i + 1) as f64 * step).fract() * 2.0 - 1.0) as f32;
-    let crowds: Vec<[Particle; CROWD]> = Vec::from_fn(4, |c| {
-        std::array::from_fn(|k| {
-            let i = c * CROWD + k;
-            let way = Vec3::new(at(i, 0.856_675), at(i, 0.733_892), at(i, 0.628_707));
-            Particle {
-                center: eye + 4.0 * way,
-                size: if k % 32 == 5 {
-                    40.0
-                } else {
-                    0.8 * at(i, 0.538_597).powi(4) + 0.01
-                },
-            }
-        })
-    });
-    let look = smoke_look(0.05, 0.0);
-    let [apart, crowded] = [false, true].map(|crowded| {
-        let (mut bed, _fog) = foggy(&CLEAR, Vec::new(), Vec::new(), None, eye, target);
-        if crowded {
-            bed.set_crowds(&crowds, look, Opacity::Smoke);
-        } else {
-            bed.set_particles(crowds.as_flattened(), look, Opacity::Smoke);
-        }
-        camera_transmittance(&mut bed, 1)
-    });
-    let (least, most) =
-        (apart.iter().copied()).fold((1.0f64, 0.0f64), |(l, m), t| (l.min(t), m.max(t)));
-    assert!(
-        least > 0.2 && most < 0.9 && most - least > 0.05,
-        "the smoke lets through {least:.3} to {most:.3}"
-    );
-    for (i, (a, c)) in apart.iter().zip(&crowded).enumerate() {
-        assert!(
-            (a - c).abs() < 0.003,
-            "pixel {i}: full clusters let through {c:.4}, their squares {a:.4}"
-        );
-    }
     assert_clean();
 }
 

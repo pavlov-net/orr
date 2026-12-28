@@ -10,7 +10,7 @@
 //! and 512 reference frames. The scene is the showcase, or with `--town` the many-lights example's
 //! square, with its `--bulbs`. `LIST` names the ways to sample lights at the paths' first
 //! vertices, separated by commas, each measured in turn against one reference: `fresh-N` draws `N`
-//! candidates afresh and `reuse` reuses light samples (`ViewLighting::light_reuse`), with settings
+//! candidates afresh, with `-bM` also `M` at later vertices, `-sP` percent of local share and `-fP` percent of paths, and `reuse` reuses light samples (`ViewLighting::light_reuse`), with settings
 //! after dashes where they differ from the defaults: `mN` candidates, `nN` neighbors, `radN`
 //! pixels to them, `capN` confidence, `decN` percent decorrelation, `still` for none of last
 //! frame's reservoirs and `keep` to keep blocked samples. `--sparse-paths` measures the real-time
@@ -21,7 +21,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use orr::gpu::QueueKind;
-use orr::lighting::{LightReuse, ReferenceSettings, SceneLightingSettings, ViewLighting};
+use orr::lighting::{
+    LightPlaces, LightReuse, ReferenceSettings, SceneLightingSettings, ViewLighting,
+};
 use orr::math::camera::rh::view;
 use orr::math::{DVec3, Vec3};
 use orr::output::{Reconstruction, ScreenshotRequest, ViewOutput};
@@ -439,6 +441,8 @@ fn measure(
         "name": name,
         "noise": still.noise(),
         "flicker": still.flicker(),
+        "flip_still": still.flip(&truth),
+        "flip_moving": moving.flip(&truth),
         "error_still": still.mean_relative_error(&truth),
         "error_averaged": still.averaged_error(AVERAGED_FRAMES, &truth),
         "error_moving": moving.mean_relative_error(&truth),
@@ -457,8 +461,10 @@ fn measure(
 fn print_row(r: &Value) {
     let number = |k: &str| r[k].as_f64().unwrap_or(f64::NAN);
     println!(
-        "{:<20} {:>7.3} {:>8.3} {:>8.4} {:>8.4} {:>8.4} {:>6}/{:<6} {:>7.3} {:>7.3} {:>7.3} {:>7.3} {:>4}/{}",
+        "{:<34} {:>6.4} {:>6.4} {:>7.3} {:>8.3} {:>8.4} {:>8.4} {:>8.4} {:>6}/{:<6} {:>7.3} {:>7.3} {:>7.3} {:>7.3} {:>4}/{}",
         r["name"].as_str().unwrap_or(""),
+        number("flip_still"),
+        number("flip_moving"),
         number("noise"),
         number("flicker"),
         number("error_still"),
@@ -481,13 +487,40 @@ fn lighting(name: &str) -> ViewLighting {
     let kind = parts.next();
     let defaults = ViewLighting::default();
     if kind == Some("fresh") {
-        let candidates = parts.next().map_or(defaults.primary_di_candidates, |n| {
-            n.parse().expect("fresh-N")
-        });
-        return ViewLighting {
-            primary_di_candidates: candidates,
-            ..defaults
-        };
+        let mut lighting = defaults;
+        for part in parts {
+            let digits = part.find(|c: char| c.is_ascii_digit()).expect("a number");
+            let (key, value) = part.split_at(digits);
+            let value: u32 = value.parse().expect("a number");
+            match key {
+                "" => lighting.primary_di_candidates = value,
+                "b" => lighting.bounce_di_candidates = value,
+                "s" => lighting.local_light_share = value as f32 / 100.0,
+                "f" => lighting.pixel_fraction = value as f32 / 100.0,
+                "r" => lighting.local_resample = value,
+                "g" => lighting.bounce_percent = value,
+                "p" => {
+                    lighting.light_places = Some(LightPlaces {
+                        share: value,
+                        ..lighting.light_places.unwrap_or_default()
+                    });
+                }
+                "pr" => {
+                    lighting.light_places = Some(LightPlaces {
+                        resample: value,
+                        ..lighting.light_places.unwrap_or_default()
+                    });
+                }
+                "up" => {
+                    lighting.light_places = Some(LightPlaces {
+                        up: value,
+                        ..lighting.light_places.unwrap_or_default()
+                    });
+                }
+                _ => panic!("unknown setting {part}"),
+            }
+        }
+        return lighting;
     }
     assert_eq!(kind, Some("reuse"), "--lights takes fresh-N and reuse");
     let mut reuse = LightReuse::default();
@@ -508,6 +541,11 @@ fn lighting(name: &str) -> ViewLighting {
             "rad" => reuse.radius = number() as f32,
             "cap" => reuse.confidence_cap = number() as f32,
             "dec" => reuse.decorrelation = number() as f32 / 100.0,
+            "vis" => reuse.learned = number(),
+            "cell" => {
+                reuse.learned = 2;
+                reuse.learned_cell = number() as f32 / 100.0;
+            }
             "still" => reuse.temporal = false,
             "keep" => reuse.drop_blocked = false,
             _ => panic!("unknown light reuse setting {part}"),
@@ -579,8 +617,10 @@ fn main() {
     }
 
     println!(
-        "{:<20} {:>7} {:>8} {:>8} {:>8} {:>8} {:>13} {:>7} {:>7} {:>7} {:>7} {:>6}",
+        "{:<34} {:>6} {:>6} {:>7} {:>8} {:>8} {:>8} {:>8} {:>13} {:>7} {:>7} {:>7} {:>7} {:>6}",
         "",
+        "flip",
+        "flip mv",
         "noise",
         "flicker",
         "err",

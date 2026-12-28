@@ -171,22 +171,21 @@ impl Rig {
     /// root bone NVIDIA's sample puts there (`importXmlBones`): the other roots hang from it, so
     /// the whole plant sways about its origin as well as about each trunk's pivot.
     pub(crate) fn of(info: &orr_pack::skeleton::SkeletonInfo) -> Self {
-        let origin = |ib: &orr_math::Affine3| ib.inverse().translation.to_array();
-        Self::new(
-            info.parents.clone(),
-            info.inverse_binds.iter().map(origin).collect(),
-        )
-    }
-
-    /// The rig of joints with these parents and rest positions, rooted as [`Self::of`] says.
-    pub(crate) fn new(mut parents: Vec<u16>, pivots: Vec<[f32; 3]>) -> Self {
+        let mut parents = info.parents.clone();
         if parents.first() == Some(&NO_PARENT) {
             parents[1..]
                 .iter_mut()
                 .filter(|p| **p == NO_PARENT)
                 .for_each(|p| *p = 0);
         }
-        Self { parents, pivots }
+        Self {
+            parents,
+            pivots: info
+                .inverse_binds
+                .iter()
+                .map(|ib| ib.inverse().translation.to_array())
+                .collect(),
+        }
     }
 }
 

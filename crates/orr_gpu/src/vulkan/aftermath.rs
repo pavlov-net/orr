@@ -1,7 +1,7 @@
 //! Nsight Aftermath GPU crash dumps: the library loaded from its SDK, crash dumps written to
 //! the dump directory, and decoding with shader lookups by hash and debug name.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::ffi::{CString, c_char, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError, Weak};
@@ -26,7 +26,7 @@ const DUMP_TIMEOUT: Duration = Duration::from_secs(20);
 const START_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[repr(C)]
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct DebugInfoId([u64; 2]);
 
 #[repr(C)]
@@ -91,7 +91,7 @@ struct State {
     app: CString,
     /// Dumps written, not yet decoded.
     dumps: Vec<(PathBuf, Vec<u8>)>,
-    debug_info: BTreeMap<DebugInfoId, Vec<u8>>,
+    debug_info: HashMap<DebugInfoId, Vec<u8>>,
     shaders: HashMap<u64, Vec<u8>>,
     sidecars: HashMap<Vec<u8>, Vec<u8>>,
     devices: Vec<Weak<Shared>>,
