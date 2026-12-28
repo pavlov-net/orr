@@ -197,7 +197,7 @@ fn ray_pipeline(entry: &str) -> (RayPipeline, Allocation<u8>, HitTable) {
 }
 
 fn has(module_entry: &str) -> bool {
-    device().caps().cooperative_vector.len() > 0 || module_entry.contains("soft") || module_entry == "null"
+    !device().caps().cooperative_vector.is_empty() || module_entry.contains("soft") || module_entry == "null"
 }
 
 #[test]
