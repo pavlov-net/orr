@@ -8,13 +8,13 @@
 //! and GPU pass times.
 //!
 //! `cornell-box [--assets DIR] [--camera NAME] [--reference] [--photons N] [--caustic-history N]
-//! [--caustic-jitter F] [--no-vsync] [--frames N] [--headless] [--out file.png]`: `DIR` holds
-//! the scene's `.gltf` and `.exr`; without it both download from its page's repository into a
-//! directory under the OS temp directory, where later runs find them. `NAME` is the glTF camera to
-//! start from. `--reference` renders the accumulation reference at the scene's published 64
-//! bounces. The caustic options set `CausticSettings::photons`, `max_temporal_samples` and
-//! `jitter`. Headless runs render 960 x 540, for 120 frames without `--frames`, and write the last
-//! frame as a PNG; a windowed run needs `--frames` to write one.
+//! [--caustic-jitter F] [--no-vsync] [--frames N] [--headless] [--extent WxH] [--out file.png]`:
+//! `DIR` holds the scene's `.gltf` and `.exr`; without it both download from its page's repository
+//! into a directory under the OS temp directory, where later runs find them. `NAME` is the glTF
+//! camera to start from. `--reference` renders the accumulation reference at the scene's published
+//! 64 bounces. The caustic options set `CausticSettings::photons`, `max_temporal_samples` and
+//! `jitter`. Headless runs render 960 x 540 unless `--extent` says, for 120 frames without
+//! `--frames`, and write the last frame as a PNG; a windowed run needs `--frames` to write one.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -190,6 +190,7 @@ fn run(options: &Options) -> Option<Capture> {
         }
     };
     let reference = options.has("--reference");
+    let headless_extent = options.extent(HEADLESS_EXTENT);
     let title = |camera: &CameraSource| format!("orr cornell-box: {}", camera.name);
 
     let gpu = device();
@@ -206,7 +207,8 @@ fn run(options: &Options) -> Option<Capture> {
         )
     });
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
-    if !options.headless && !reference {
+    let recorded = std::env::var_os("ORR_REC").is_some();
+    if recorded || !options.headless && !reference {
         enable_reconstruction(&mut renderer);
     }
     let _workers = Workers::machine(renderer.loading());
@@ -313,7 +315,7 @@ fn run(options: &Options) -> Option<Capture> {
     f.end().expect("end frame");
 
     let headless_target = options.headless.then(|| {
-        let [w, h] = HEADLESS_EXTENT;
+        let [w, h] = headless_extent;
         gpu.create_texture(
             &TextureDesc::d2(
                 Format::Rgba8Unorm,
@@ -409,7 +411,7 @@ fn run(options: &Options) -> Option<Capture> {
         let id = f.id();
         let telemetry = f.exposure_telemetry(history);
         let (extent, target) = match (&headless_target, f.display()) {
-            (Some(t), _) => (HEADLESS_EXTENT, ViewTarget::Texture(t)),
+            (Some(t), _) => (headless_extent, ViewTarget::Texture(t)),
             (None, Some((resolved, extent))) => {
                 let averaged = average.frames();
                 let text = perf.readout(
