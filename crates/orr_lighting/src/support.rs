@@ -14,17 +14,18 @@ use crate::mask_sets::{Late, driver_cost};
 use crate::media::links_medium;
 use crate::shaders::dielectric::layer_guides;
 use crate::shaders::guides::resolve;
-use crate::shaders::media::{apply, froxel_light};
+use crate::shaders::media::{apply, apply_reference, froxel_light, smoke};
 use crate::shaders::path::{resolve_companions, restir_initial, restir_spatial};
 use crate::shaders::rays::shadow;
 use crate::specialize::{MAY_ALL, PATH_MAY_ID};
-use crate::{Error, KernelSet, module};
+use crate::{Error, KernelSet};
 
 /// A support kernel made per mask.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Masked {
     Guides,
     LayerGuides,
+    FroxelSmoke,
     FroxelWalk,
     FroxelSample,
     FroxelView,
@@ -32,14 +33,16 @@ pub(crate) enum Masked {
     FroxelRetrace,
     FroxelAccumulate,
     MediaApply,
+    MediaReference,
     Companions,
     ReuseInitial,
     ReuseSpatial,
 }
 
-const MASKED: [Masked; 12] = [
+const MASKED: [Masked; 14] = [
     Masked::Guides,
     Masked::LayerGuides,
+    Masked::FroxelSmoke,
     Masked::FroxelWalk,
     Masked::FroxelSample,
     Masked::FroxelView,
@@ -47,6 +50,7 @@ const MASKED: [Masked; 12] = [
     Masked::FroxelRetrace,
     Masked::FroxelAccumulate,
     Masked::MediaApply,
+    Masked::MediaReference,
     Masked::Companions,
     Masked::ReuseInitial,
     Masked::ReuseSpatial,
@@ -98,6 +102,13 @@ impl Masked {
                 "main",
                 "layer guides",
             ),
+            Self::FroxelSmoke => (
+                &smoke::MODULE,
+                smoke::Spec::ENTRIES,
+                smoke::Spec::default().bytes().to_vec(),
+                "main",
+                "froxel smoke",
+            ),
             Self::FroxelWalk => froxel("walk_main", "froxel walk"),
             Self::FroxelSample => froxel("sample_main", "froxel sample"),
             Self::FroxelView => froxel("view_main", "froxel view"),
@@ -138,6 +149,13 @@ impl Masked {
                 "main",
                 "media apply",
             ),
+            Self::MediaReference => (
+                &apply_reference::MODULE,
+                apply_reference::Spec::ENTRIES,
+                apply_reference::Spec::default().bytes().to_vec(),
+                "main",
+                "reference media apply",
+            ),
         }
     }
 }
@@ -163,7 +181,7 @@ fn compile(
         bytes: &bytes,
     };
     let started = Instant::now();
-    let stage = ShaderStage::new(device, module(kernels, own)?, entry, spec)?;
+    let stage = ShaderStage::new(device, kernels.module(own)?, entry, spec)?;
     let pipeline = device.create_compute_pipeline(&stage, &format!("{name} {may:#x}"))?;
     log::debug!(
         "{name} for {may:#x} made in {:.1} s{}",
@@ -178,17 +196,23 @@ fn compile(
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Runs {
     pub(crate) layer_guides: bool,
+    pub(crate) froxel_smoke: bool,
     pub(crate) froxel_light: bool,
     pub(crate) media_apply: bool,
+    /// Media apply of a reference view, in place of `media_apply`.
+    pub(crate) media_reference: bool,
     pub(crate) companions: bool,
     pub(crate) light_reuse: bool,
 }
 
 impl Runs {
-    const ALL: Self = Self {
+    /// What a real-time view may come to run.
+    const REAL_TIME: Self = Self {
         layer_guides: true,
+        froxel_smoke: true,
         froxel_light: true,
         media_apply: true,
+        media_reference: false,
         companions: true,
         light_reuse: true,
     };
@@ -197,6 +221,7 @@ impl Runs {
         MASKED.into_iter().filter(move |k| match k {
             Masked::Guides => true,
             Masked::LayerGuides => self.layer_guides,
+            Masked::FroxelSmoke => self.froxel_smoke,
             Masked::FroxelWalk
             | Masked::FroxelSample
             | Masked::FroxelView
@@ -204,6 +229,7 @@ impl Runs {
             | Masked::FroxelRetrace
             | Masked::FroxelAccumulate => self.froxel_light,
             Masked::MediaApply => self.media_apply,
+            Masked::MediaReference => self.media_reference,
             Masked::Companions => self.companions,
             Masked::ReuseInitial | Masked::ReuseSpatial => self.light_reuse,
         })
@@ -358,14 +384,20 @@ impl MaskedSupport {
             return Ok(false);
         }
         let all = self.set(MAY_ALL);
-        self.start(&all, Runs::ALL, Urgency::Useful);
+        let useful = Runs {
+            media_apply: !runs.media_reference,
+            media_reference: runs.media_reference,
+            ..Runs::REAL_TIME
+        };
+        self.start(&all, useful, Urgency::Useful);
         Ok(all.holds(runs))
     }
 
-    /// Queues every pipeline that may meet everything, behind what views cannot render without.
+    /// Queues the pipelines that may meet everything of what a real-time view may run, behind what
+    /// views cannot render without. A reference view asks for its own ([`Self::ask`]).
     pub(crate) fn start_general(&self) {
         if self.compiler.get().is_some() {
-            self.start(&self.set(MAY_ALL), Runs::ALL, Urgency::Useful);
+            self.start(&self.set(MAY_ALL), Runs::REAL_TIME, Urgency::Useful);
         }
     }
 

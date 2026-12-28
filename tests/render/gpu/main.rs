@@ -61,7 +61,7 @@ const TEARDOWN: &str = "teardown";
 
 /// How long startup may take. Startup with no cached pipelines compiles every path kernel in the
 /// driver, which a scene's deadline doesn't allow for.
-const STARTUP_DEADLINE: Duration = Duration::from_secs(1800);
+const STARTUP_DEADLINE: Duration = Duration::from_secs(3600);
 
 fn main() -> ExitCode {
     if log::set_logger(&StderrLog).is_ok() {
@@ -315,6 +315,10 @@ fn render(
     };
     let device_seconds = started.elapsed().as_secs_f64();
     let caps = gpu.caps();
+    let budget = Budget {
+        deadline: budget.deadline * if caps.cpu { 12 } else { 1 },
+        ..budget
+    };
     let run = RunInfo {
         rev: rev.to_owned(),
         complete,

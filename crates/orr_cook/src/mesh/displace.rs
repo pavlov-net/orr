@@ -143,6 +143,7 @@ fn uv_frames(w: &Welded, indices: &[u32], set: usize) -> FxHashMap<u32, [DVec3; 
             sum[1] += across;
         }
     }
+    #[expect(clippy::iter_over_hash_type, reason = "each frame is its own")]
     for (&v, frame) in &mut sums {
         let n = Vec3::from(w.normals[v as usize])
             .normalize_or_zero()

@@ -16,7 +16,6 @@ pub(crate) fn build(dir: &Path, out: &Path) -> Result<(), Error> {
         .dep("orr_gpu")
         .metal_check(apple)
         .allow(Lint::Metal)
-        .allow(Lint::CoopVec)
         .compile()?;
     Ok(())
 }

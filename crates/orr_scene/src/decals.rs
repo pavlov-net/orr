@@ -17,7 +17,8 @@ pub struct DecalId(pub u32);
 pub struct DecalChannels(pub u32);
 
 impl DecalChannels {
-    /// Base color.
+    /// Base color. An unlit surface reflects light by it, beside its emission, which only
+    /// [`EMISSION`](Self::EMISSION) covers.
     pub const BASE_COLOR: Self = Self(1);
     /// The shading normal.
     pub const NORMAL: Self = Self(2);
@@ -39,10 +40,10 @@ impl std::ops::BitOr for DecalChannels {
 }
 
 /// A box that projects [`material`](Decal::material) onto the surfaces inside it, in raster and at
-/// every ray hit. The box's local x and y span the material's uv (u along +x, v down +y over [0,
-/// 1]); it projects along its local -z onto surfaces facing +z. Its blend mask is
-/// [`opacity`](Decal::opacity) times the material's opacity: `geometry_opacity` times its opacity
-/// texture, else its base color alpha. Where decals overlap, those of higher
+/// every ray hit, those of linked surface types too. The box's local x and y span the material's
+/// uv (u along +x, v down +y over [0, 1]); it projects along its local -z onto surfaces facing +z.
+/// Its blend mask is [`opacity`](Decal::opacity) times the material's opacity: `geometry_opacity`
+/// times its opacity texture, else its base color alpha. Where decals overlap, those of higher
 /// [`order`](Decal::order) are written over those of lower, and of equal orders those of higher
 /// ids.
 #[derive(Clone, Copy, Debug, PartialEq)]

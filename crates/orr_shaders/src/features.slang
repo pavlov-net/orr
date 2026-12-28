@@ -12,3 +12,5 @@ public extern static const bool COOPERATIVE_VECTORS = false;
 /// (`Tlas.cluster_triangle`), and ray tracing pipelines use no hit objects, which the devices with
 /// the structures have (`pipeline.portable.slang`).
 public extern static const bool CLUSTER_STRUCTURES = false;
+/// The device adds an f32 to one in memory in one atomic (`atomic.atomic_add_f32`).
+public extern static const bool FLOAT_ATOMIC_ADD = false;

@@ -172,7 +172,7 @@ impl fmt::Display for OriginProbe {
         if g.hit == ORIGIN_PROBE_SKY {
             return writeln!(f, "lighting: no first vertex (sky)");
         }
-        let policy = ["default", "surface", "triangle", "?"][g.policy.min(3) as usize];
+        let policy = ["default", "surface", "triangle", "strand"][g.policy.min(3) as usize];
         let p = g.position;
         let n = g.normal;
         let of = if g.hit == ORIGIN_PROBE_PRODUCER {
