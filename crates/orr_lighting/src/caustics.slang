@@ -52,11 +52,12 @@ public static const float CAUSTIC_STORE_SCALE = 1.0 / 2048.0;
 
 // A grid cell's luminance delta is a running mean, at this rate, of each frame's change of
 // luminance over the resolved luminance, clamped to [-1, `CAUSTIC_CHANGE_MAX`]; a cell whose
-// delta exceeds `CAUSTIC_RESPONSIVE_DELTA` either way keeps `CACHE_RESPONSIVE_SAMPLES` of history.
+// delta exceeds `CAUSTIC_RESPONSIVE_DELTA` either way keeps `CAUSTIC_RESPONSIVE_SAMPLES` of history.
 // Both take the luminance of the channels' magnitudes: a cell lit by a narrow band of wavelengths
 // can have its own near 0 or below.
 public static const float CAUSTIC_DELTA_RATE = 0.25;
 public static const float CAUSTIC_RESPONSIVE_DELTA = 0.3;
+public static const float CAUSTIC_RESPONSIVE_SAMPLES = 8.0;
 public static const float CAUSTIC_CHANGE_MAX = 64.0;
 
 // Frames of history in a grid cell's resolved word.

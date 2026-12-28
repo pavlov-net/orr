@@ -48,10 +48,10 @@ public static const uint CACHE_MAX_LEVEL = 15;
 // Resolved radiance is stored as rgb9e5 of E / pi x 2^-8: 1.5e-5 to 1.7e7 nits.
 public static const float CACHE_STORE_SCALE = 1.0 / 256.0;
 
-// Samples of history a responsive cell keeps, and the least any cell keeps but for a while after the
-// global light fell (`CACHE_FALL_SHARE`) and as lights change (`CACHE_FORGOTTEN_SAMPLES`). A cell
-// that holds as many has settled (`WorldCacheGpu.settles`).
-[Host] public static const float CACHE_RESPONSIVE_SAMPLES = 8.0;
+// The least samples of history a cell keeps, but for a while after the global light fell
+// (`CACHE_FALL_SHARE`) and as lights change (`CACHE_FORGOTTEN_SAMPLES`). A cell that holds as many
+// has settled (`WorldCacheGpu.settles`).
+[Host] public static const float CACHE_SETTLED_SAMPLES = 8.0;
 // How many cells above its own a sample also adds to (`cache_add_up`). They stand in for a cell that
 // has yet to settle (`cache_read_up`), as ORCA reads the smallest of its multi-scale voxels that
 // holds light.
@@ -60,25 +60,13 @@ static const uint CACHE_UP_STREAM = 0x5F356495;
 // The parts of one sample that a cell's count adds up (`cache_add`).
 public static const uint CACHE_SAMPLE_PARTS = 4;
 
-// How a cell's light moves, which decides how much history its resolve keeps (`LightChange`):
-// running means of each frame's luminance at `LIGHT_FAST_RATE` and of its squared distance from
-// that mean at `LIGHT_SIGMA_RATE`. The light has changed where the fast mean stands off the
-// resolved luminance by more than `LIGHT_CHANGE_SHARE` of it and by more than its noise, whose
-// variance `LIGHT_CHANGE_NOISE` scales. Decided on earlier frames alone, it rarely fires while a
-// cell's light holds, however skewed its samples, so such a cell keeps its whole history and its
-// mean stays unbiased. A limit that a frame's own estimate sets, or that an estimate's change
-// relative to the mean moves, fires on skewed noise and biases the cell.
-static const float LIGHT_FAST_RATE = 0.25;
-static const float LIGHT_SIGMA_RATE = 0.06;
-public static const float LIGHT_CHANGE_SHARE = 0.15;
-static const float LIGHT_CHANGE_NOISE = 1.25;
-
 // A fall of the global light dims every cell, which is wrong for those lit by other light. They
 // feed on each other's light, so each takes in the others' recovery only as its own old samples
-// go. While the falls of late took more than LIGHT_CHANGE_SHARE of the light, cells keep
+// go. While the falls of late took more than CACHE_FALL_LEAST of the light, cells keep
 // CACHE_FALL_SHARE of the samples that settle one, so paths that can go on past them do. A frame
 // keeps CACHE_FALL_KEEP of that share: a sunset's holds for about 60 frames after it, and the slow
 // fall of an afternoon's light never reaches it.
+public static const float CACHE_FALL_LEAST = 0.15;
 public static const float CACHE_FALL_SHARE = 0.5;
 public static const float CACHE_FALL_KEEP = 31.0 / 32.0;
 // Samples of history every cell keeps in the frame that lights of the scene change: their share of a
@@ -91,10 +79,6 @@ public static const float CACHE_FALL_KEEP = 31.0 / 32.0;
 public static const float CACHE_FORGOTTEN_SAMPLES = 1.0 / 32.0;
 [Host] public static const float CACHE_ANEW_SAMPLES = 2.0;
 [Host] public static const uint CACHE_ANEW_FRAMES = 60;
-
-// Set in `resolved.y` where the cell's light has changed (`light_changed`) as its last resolve
-// left it.
-public static const uint CACHE_FLAG_RESPONSIVE = 1u << 24;
 
 // How many of a cell's edges a ray must be longer than for its path to end there. Within them the
 // light its start takes depends on where in the cell the ray lands, which the cell's mean hides: a
@@ -150,9 +134,9 @@ public struct WalkCount
 
 [Host] public static const uint CELLS_PER_WALK_COUNT = 4;
 
-// One scene's cache for one frame. Cell i is `checks[i]`, `accumulated[i]`, `resolved[i]`,
-// `change[i]` and a quarter of a `WalkCount`: 36 B, and `premultiplied_accumulated[i]` and
-// `premultiplied[i]` where the cache keeps premultiplied light: 24 B more.
+// One scene's cache for one frame. Cell i is `checks[i]`, `accumulated[i]`, `resolved[i]` and a
+// quarter of a `WalkCount`: 32 B, and `premultiplied_accumulated[i]` and `premultiplied[i]` where the
+// cache keeps premultiplied light: 24 B more.
 public struct WorldCacheGpu
 {
     uint* checks;                // the check of the cell's key; 0 = empty
@@ -160,10 +144,8 @@ public struct WorldCacheGpu
     // (CACHE_SAMPLE_PARTS); cleared by the resolve.
     uint4* accumulated;
     // x: rgb9e5 of E / pi x CACHE_STORE_SCALE. y: frames since the last sample (bits 0-7),
-    // samples of history in 1/256ths (8-23, `cache_history`), CACHE_FLAG_RESPONSIVE.
+    // samples of history in 1/256ths (8-23, `cache_history`).
     uint2* resolved;
-    // The cell's `LightChange` (`pack_light_change`); read and written by the resolve.
-    uint* change;
     // Null, or the same light premultiplied by the albedo of the surfaces that sent it, which a
     // view's sparse paths read at a hit they do not shade: the frame's summed samples (f32 bits,
     // their count in `accumulated`), and rgb9e5 of the light x CACHE_STORE_SCALE in y, blended and
@@ -177,7 +159,7 @@ public struct WorldCacheGpu
     float lod_scale;
     uint capacity_mask;
     int base_cell_log2;
-    // The samples of history a cell settles with: CACHE_RESPONSIVE_SAMPLES, or CACHE_ANEW_SAMPLES for a
+    // The samples of history a cell settles with: CACHE_SETTLED_SAMPLES, or CACHE_ANEW_SAMPLES for a
     // while after lights changed, unless the cache was emptied since.
     float settles;
     // Frames without a sample from which a path's first vertex adds to any cell (`cache_add`).
@@ -445,63 +427,6 @@ public bool cache_settled(WorldCacheGpu* c, float history)
     return history >= c.settles;
 }
 
-public bool cache_responsive_flag(uint2 r)
-{
-    return (r.y & CACHE_FLAG_RESPONSIVE) != 0;
-}
-
-// A cell's recent light (`LIGHT_FAST_RATE`): the fast mean of its frames' luminance and the RMS
-// of their distance from it.
-public struct LightChange
-{
-    float fast;
-    float sigma;
-}
-
-// `x` >= 0 as a 16-bit code of its log2 in steps of 1/1024 octave from 2^-32 nits, 0 for 0: a
-// step of 0.07% of the value, as fine for the dimmest light a cell holds as for the brightest,
-// which saturates at 2^32 nits. Running means at `LIGHT_SIGMA_RATE` move by less than a half
-// float's or a bfloat16's step near their target and would stall there.
-uint light_code(float x)
-{
-    return x > 0.0 ? uint(clamp(round((log2(x) + 32.0) * 1024.0), 1.0, 65535.0)) : 0;
-}
-
-float from_light_code(uint c)
-{
-    return c == 0 ? 0.0 : exp2(float(c) / 1024.0 - 32.0);
-}
-
-// The change a cell held, as `pack_light_change` packs it.
-public LightChange unpack_light_change(uint w)
-{
-    LightChange c = { from_light_code(w & 0xffff), from_light_code(w >> 16) };
-    return c;
-}
-
-public uint pack_light_change(LightChange c)
-{
-    return light_code(c.fast) | (light_code(c.sigma) << 16);
-}
-
-// Whether the light of a cell whose resolved luminance is `before` has changed.
-public bool light_changed(LightChange c, float before)
-{
-    float d = abs(c.fast - before);
-    return d > LIGHT_CHANGE_SHARE * before && d * d > LIGHT_CHANGE_NOISE * c.sigma * c.sigma;
-}
-
-// `c` after a frame of luminance `now` that moved the resolved estimate by `moved` of the way to
-// it: the fast mean moves at least as far, so a frame that sways the estimate more than the fast
-// mean (many samples against little history) can't trip `light_changed` on its own.
-public LightChange light_change_after(LightChange c, float now, float moved)
-{
-    float e = now - c.fast;
-    c.sigma = sqrt(lerp(c.sigma * c.sigma, e * e, LIGHT_SIGMA_RATE));
-    c.fast = lerp(c.fast, now, max(LIGHT_FAST_RATE, moved));
-    return c;
-}
-
 public float3 cache_radiance(uint2 r)
 {
     return unpack_rgb9e5(r.x) * (1.0 / CACHE_STORE_SCALE);
@@ -522,10 +447,10 @@ public void count_add(uint* p, bool count)
 // sample times `albedo` adds to that, from every pipeline whether or not it runs sparse paths, as
 // the resolve divides it by the cell's whole count. The sample weighs `parts` of CACHE_SAMPLE_PARTS
 // of one, and adds to COUNT_UPDATES where it `counts`. One that `fills` is left out of a cell with
-// CACHE_RESPONSIVE_SAMPLES of history that had a sample in the last `idle` frames: a path's first
+// CACHE_SETTLED_SAMPLES of history that had a sample in the last `idle` frames: a path's first
 // vertex is seen from the camera, often at a flat angle where a floor shows little of the light it
 // sends up, while the paths that end in its cell come as the bounces that feed it do, from every
-// side. Says whether the cell is steady: it has as much history, and its light isn't changing.
+// side. Says whether the cell is steady: it has as much history.
 public bool cache_add(WorldCacheGpu* c, uint2 key, float3 sample, float3 albedo, uint parts = CACHE_SAMPLE_PARTS, bool counts = true, bool fills = false)
 {
     bool valid = all(isfinite(sample));
@@ -537,9 +462,8 @@ public bool cache_add(WorldCacheGpu* c, uint2 key, float3 sample, float3 albedo,
     if (!stored)
         return false;
     uint2 r = c.resolved[slot];
-    bool filled = cache_history(r) >= CACHE_RESPONSIVE_SAMPLES;
-    bool steady = filled && !cache_responsive_flag(r);
-    if (fills && filled && (r.y & 0xFF) < c.idle)
+    bool steady = cache_history(r) >= CACHE_SETTLED_SAMPLES;
+    if (fills && steady && (r.y & 0xFF) < c.idle)
         return steady;
     sample *= float(parts) / float(CACHE_SAMPLE_PARTS);
     uint* a = (uint*)(c.accumulated + slot);
@@ -562,11 +486,10 @@ public bool cache_add(WorldCacheGpu* c, uint2 key, float3 sample, float3 albedo,
 // `cache_add` to `key`'s cell and the CACHE_UP_LEVELS cells above it (`cache_key_up`, with the
 // key's `carry`) that lie within the scene's top level. Lookups read those above only where a cell
 // has yet to settle, so a steady cell's samples reach each of them in one of CACHE_SAMPLE_PARTS
-// frames, whole. Those of a new cell, or of one whose light changes, always do, each as one part, so
-// neither kind of cell counts for more above. The cell's turn is drawn anew each time around, since
-// full and update paths take their blocks' pixels in turn too. Three sites, written out: one site in
-// a loop slowed Metal's view paths by 2.6 ms of 152 on the lakeshore bench, though the code is
-// smaller.
+// frames, whole. Those of a new cell always do, each as one part, so neither kind of cell counts
+// for more above. The cell's turn is drawn anew each time around, since full and update paths take
+// their blocks' pixels in turn too. Three sites, written out: one site in a loop slowed Metal's
+// view paths by 2.6 ms of 152 on the lakeshore bench, though the code is smaller.
 public void cache_add_up(WorldCacheGpu* c, SceneRoot* s, uint2 key, uint carry, uint frame, float3 sample, float3 albedo, bool fills)
 {
     static_assert(CACHE_UP_LEVELS == 2, "cache_add_up writes one site out per level");
