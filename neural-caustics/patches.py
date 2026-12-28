@@ -53,7 +53,7 @@ def run(name, build, folder, ref, reference_only):
     out = os.path.abspath(os.path.join(a.out, name, "refs" if reference_only else build))
     keys = ",".join(k for k in (a.extra, "" if scripted else script, f"warm={a.warm}", "" if scripted else f"frames={a.frames}") if k)
     # Nobody reads the first three: a program's first rows are slow, and its third has slow frames.
-    rows = [f"none:{a.extra},warm=64,frames=1"] if reference_only else [f"{r}:{keys}" for r in ("first", "second", "third", "row", "row2")]
+    rows = [f"none:{a.extra},warm=64,frames=1"] if reference_only else [f"{r}:{keys}" for r in ("first", "second", "third", "row", "row2", "row3", "row4")]
     e = {**env, "ORR_REC": out, "ORR_SHADER_NEURAL": "0", "ORR_GPU_TIMEOUT": str(a.seconds)}
     if ref:
         e["ORR_REC_REF"] = ref
@@ -66,13 +66,15 @@ def run(name, build, folder, ref, reference_only):
         e |= {"ORR_REC_SCRIPT": script, "ORR_REC_KEYS": "60,90,120"}
     e["ORR_REC_VARIANTS"] = "|".join(rows)
     if program == "cornell-box" and a.cornell:
-        args = [*args, "--assets", a.cornell]
+        args = [*args, "--assets", os.path.abspath(a.cornell)]
     if program == "scene-viewer":
         args = [os.path.abspath(a.bar), *args]
     exe = program + (".exe" if os.name == "nt" else "")
     # Bazel puts a program in a folder of its own.
     apart = os.path.join(os.path.abspath(folder), program + "_", exe)
     exe = apart if os.path.exists(apart) else os.path.join(os.path.abspath(folder), exe)
+    # A program that Bazel built reads its shaders by paths in its own folder of files.
+    files = os.path.join(os.path.abspath(folder), program + "_", program + ".runfiles", "_main")
     size = ["--width", str(w)] if program == "scene-viewer" else ["--extent", a.extent]
     command = [*shlex.split(a.wrap), exe, "--headless", *size, "--frames", "100000000", *args]
     print(name, "reference" if reference_only else build, flush=True)
@@ -87,11 +89,11 @@ def run(name, build, folder, ref, reference_only):
             os.remove(f)
     begun = time.time()
     with open(os.path.join(out, "log.txt"), "w") as log:
-        code = subprocess.run(command, env={**os.environ, **e}, stdout=log, stderr=subprocess.STDOUT).returncode
+        code = subprocess.run(command, env={**os.environ, **e}, stdout=log, stderr=subprocess.STDOUT, cwd=files if os.path.isdir(files) else None).returncode
     print(f"  {time.time() - begun:.0f} s, exit {code}", flush=True)
     for line in open(done) if os.path.exists(done) else []:
         r = json.loads(line)
-        if r["variant"] in ("second", "third", "row", "row2"):
+        if r["variant"] in ("row", "row2", "row3", "row4"):
             print("  ", r["variant"], *(f"{k}={r[k]}" for k in ("frame_ms", "slowest_ms", "busy_ms", "shots", "photons_mean", "bias", "noise", "flip_frame", "flip_mean", "flip", "error", "grain", "brightest_tiles") if k in r), {k: v for k, v in r["passes"].items() if "caustic" in k or k == "lighting scene"})
     if code == 125:
         sys.exit(f"the GPU faulted in {name} {build}: stopping")
