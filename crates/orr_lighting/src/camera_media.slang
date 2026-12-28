@@ -50,9 +50,9 @@ public struct MediaApplyRoot
     RWImage2D<float4> radiance;          // the view's: RGBA16F, the reference's RGBA32F
     RWImage2D<float4> dof_background;    // the background dispatch's layer, NONE for none
     uint mode;                           // MEDIA_*
-    uint reference;                      // 1: marches the camera segment
-    uint segment_steps;                  // steps of that march and of the march past `ap_range`; most steps per stretch of proxies
+    uint segment_steps;                  // steps of the march past `ap_range`; most steps per stretch of proxies
     uint proxy_rays;                     // shadow rays per light over a stretch of proxies, at most MAX_PROXY_RAYS; 0 takes the froxels' visibility
+    uint _pad0;
 }
 
 // The linked medium's in-scatter and transmittance from the eye to `t` m along unit `dir`, the
@@ -210,9 +210,19 @@ ProxySpans camera_spans(FroxelRoot* f, float3 dir, float t_max)
     return s;
 }
 
+// A point of a camera ray that scatters its light toward the eye alone.
+struct LitPoint
+{
+    float t;            // m along the ray; 0 for none
+    float3 clear;       // `particle_shadow_rays`
+    float anisotropy;   // Henyey-Greenstein
+}
+
 // A camera ray's march through the linked medium and its proxies, front to back: between
 // steps it adds the linked medium's in-scatter over the distance covered, seen through the
-// proxies so far.
+// proxies so far. Or, where `point` is one, its only step, whose `inscatter` is the light the
+// point scatters per unit albedo, unexposed: a march lights both, so that a kernel holds their
+// shadow rays, with every linked surface, once.
 struct ProxyMarch<S : ISurfaces, M : IMedium> : IProxyStep
 {
     MediaApplyRoot root;
@@ -221,6 +231,7 @@ struct ProxyMarch<S : ISurfaces, M : IMedium> : IProxyStep
     float3 dir;
     bool sky;
     ProxySpans spans;
+    LitPoint point;
     uint active;
     Sampler rng;
     float pre_exposure;
@@ -241,22 +252,36 @@ struct ProxyMarch<S : ISurfaces, M : IMedium> : IProxyStep
     // environment holds it too.
     float3 past;
 
+    // Without proxies there is nothing else to march for.
+    bool lights_point()
+    {
+        return may(MAY_SMOKE) && (!may(MAY_PROXIES) || point.t > 0.0);
+    }
+
     [mutating]
     void advance(float x)
     {
         float near_range = froxels.scene.near_range;
-        Fog g = linked_fog<M>(root, froxels, pixel, dir, x);
-        float3 added = max(g.inscatter - fog.inscatter, 0.0);
-        inscatter += through * added;
+        bool leaves = sky && at < near_range && x > near_range;
+        float3 near = fog.inscatter;
+        Fog g;
+        // One call site, as each holds the linked medium's march.
+        for (uint k = leaves ? 0 : 1; k < 2; k++)
+        {
+            g = linked_fog<M>(root, froxels, pixel, dir, k == 0 ? near_range : x);
+            if (k == 0)
+                near = g.inscatter;
+        }
+        inscatter += through * max(g.inscatter - fog.inscatter, 0.0);
         if (sky && x > near_range)
-            past += at < near_range ? max(g.inscatter - linked_fog<M>(root, froxels, pixel, dir, near_range).inscatter, 0.0) : added;
+            past += max(g.inscatter - near, 0.0);
         fog = g;
         at = x;
     }
 
     float majorant(float t, out float t_exit)
     {
-        float m = 0.0;
+        float m = lights_point() ? 1.0 : 0.0;
         t_exit = positive_infinity();
         for (uint i = 0; i < spans.count; i++)
         {
@@ -280,24 +305,37 @@ struct ProxyMarch<S : ISurfaces, M : IMedium> : IProxyStep
         ray_end = x1 - ray_clearance(x1);
     }
 
+    // The stretch of the step at `point`, whose one ray per light leaves from there.
+    [mutating]
+    void begin_point()
+    {
+        active = 0;
+        traced = 0;
+        ray_spacing = 1.0;
+        ray_start = point.t;
+        ray_end = point.t;
+    }
+
     // Light at `p`, `x` m along the ray, scattering toward the eye per unit albedo with a
     // Henyey-Greenstein response of `anisotropy`. The froxels' visibility stands where no rays
-    // are asked for; past the froxels there is none, so one ray is traced, and the linked
-    // medium's multiple scattering stands in for the sky's light that the froxels' incident light
-    // holds.
+    // are asked for, and at `point`; past the froxels there is none, so one ray is traced, and
+    // the linked medium's multiple scattering stands in for the sky's light that the froxels'
+    // incident light holds.
     [mutating]
     float3 light(float3 p, float x, float anisotropy)
     {
+        bool at_point = lights_point();
+        uint rays = at_point ? 0 : root.proxy_rays;
         bool inside;
         float3 vis[MAX_FROXEL_SHADOWED_LIGHTS];
         float3 arrives[MAX_FROXEL_SHADOWED_LIGHTS];
         // Where the step's shadow rays stand for the froxels' visibility, it reads none of it.
-        float3 ambient = particle_ambient(root.lighting, p, -dir, rng, inside, vis, arrives, root.proxy_rays == 0);
-        if (root.proxy_rays > 0 || !inside)
+        float3 ambient = particle_ambient(root.lighting, p, -dir, rng, inside, vis, arrives, rays == 0);
+        if (rays > 0 || !inside)
         {
             // Between the two nearest rays, optical depth being what runs linearly along the
             // ray; steps before the first and past the last take theirs.
-            uint last = max(root.proxy_rays, 1u) - 1;
+            uint last = max(rays, 1u) - 1;
             float u = clamp((x - ray_start) / ray_spacing, 0.0, float(last));
             uint a = uint(u);
             uint b = min(a + 1, last);
@@ -308,13 +346,13 @@ struct ProxyMarch<S : ISurfaces, M : IMedium> : IProxyStep
                 traced |= 1u << i;
                 float3 traced_vis[MAX_FROXEL_SHADOWED_LIGHTS];
                 float along = min(ray_start + float(i) * ray_spacing, ray_end);
-                particle_shadow_rays<S, M>(root.lighting, froxels.view.eye_render.xyz + dir * along, float3(0.0), traced_vis);
+                particle_shadow_rays<S, M>(root.lighting, froxels.view.eye_render.xyz + dir * along, at_point ? point.clear : float3(0.0), traced_vis);
                 ray_vis[i] = traced_vis;
             }
             // The rays are unbent, so the lights arrive along their own directions, as
             // `particle_ambient` leaves them where it reads no visibility.
             for (uint j = 0; j < froxels.volume.lights.count; j++)
-                vis[j] = exp(lerp(log(max(ray_vis[a][j], 1e-4)), log(max(ray_vis[b][j], 1e-4)), u - float(a)));
+                vis[j] = at_point ? ray_vis[0][j] : exp(lerp(log(max(ray_vis[a][j], 1e-4)), log(max(ray_vis[b][j], 1e-4)), u - float(a)));
         }
         if (!inside)
             ambient += multiple_scattered<M>(froxels.set, p, dir);
@@ -325,21 +363,31 @@ struct ProxyMarch<S : ISurfaces, M : IMedium> : IProxyStep
     void step(float x, float h)
     {
         // Past `ap_range` a lookup marches, so steps there keep the last one.
-        if (at == 0.0 || x <= max(froxels.ap_range, froxels.scene.near_range))
+        bool at_point = lights_point();
+        if (!at_point && (at == 0.0 || x <= max(froxels.ap_range, froxels.scene.near_range)))
             advance(x);
         SceneRoot* s = froxels.scene;
         float3 p = froxels.view.eye_render.xyz + dir * x;
         float3 sigma_t = float3(0.0);
         float3 source = float3(0.0);
-        for (uint i = 0; i < spans.count; i++)
+        for (uint i = 0; i < (at_point ? 1 : spans.count); i++)
         {
-            if (((active >> i) & 1u) == 0)
-                continue;
-            ProxySpan span = spans.spans[i];
-            ProxyMedium m = proxy_medium(scene_proxy(s, span.instance), span.origin + span.direction * x);
+            ProxyMedium m = { float3(0.0), float3(1.0), point.anisotropy };
+            if (!at_point)
+            {
+                if (((active >> i) & 1u) == 0)
+                    continue;
+                ProxySpan span = spans.spans[i];
+                m = proxy_medium(scene_proxy(s, span.instance), span.origin + span.direction * x);
+            }
             sigma_t += m.sigma_t;
             if (any(m.sigma_s > 0.0))
                 source += m.sigma_s * light(p, x, m.anisotropy);
+        }
+        if (at_point)
+        {
+            inscatter = source;
+            return;
         }
         march_step(sigma_t, source * fog.transmittance * pre_exposure, h, inscatter, through);
     }
@@ -348,7 +396,8 @@ struct ProxyMarch<S : ISurfaces, M : IMedium> : IProxyStep
 // The camera segment over `t` m (+inf on sky pixels) along unit `dir`, through the proxies of
 // `spans`. A sky pixel's environment holds the linked medium past `near_range`, so its
 // stretches in front of a proxy past `near_range` come back out of what the proxy lets through.
-Fog proxy_fog<S : ISurfaces, M : IMedium>(MediaApplyRoot r, FroxelRoot* f, uint2 pixel, float3 dir, float t, ProxySpans spans)
+// Where `point` is one, the light it scatters instead (`ProxyMarch`), as the in-scatter.
+Fog proxy_fog<S : ISurfaces, M : IMedium>(MediaApplyRoot r, FroxelRoot* f, uint2 pixel, float3 dir, float t, ProxySpans spans, LitPoint point)
 {
     ViewConstants* v = f.view;
     bool sky = isinf(t);
@@ -360,43 +409,52 @@ Fog proxy_fog<S : ISurfaces, M : IMedium>(MediaApplyRoot r, FroxelRoot* f, uint2
     march.dir = dir;
     march.sky = sky;
     march.spans = spans;
-    march.rng = Sampler(pixel, f.frame, f.seed ^ MEDIA_STREAM);
+    march.point = point;
+    bool at_point = march.lights_point();
+    march.rng = Sampler(pixel, f.frame, f.seed ^ (at_point ? PARTICLE_STREAM : MEDIA_STREAM));
     march.pre_exposure = v.exposure[v.exposure_slot].pre_exposure;
     march.inscatter = float3(0.0);
     march.through = float3(1.0);
     march.fog = clear;
     march.at = 0.0;
     march.past = float3(0.0);
-    float end = sky ? spans.end() : t;
-    float x = 0.0;
+    // Over [t, 2 t) in steps of `t`, a march steps once, at `point`.
+    float end = at_point ? 2.0 * point.t : sky ? spans.end() : t;
+    float x = at_point ? point.t : 0.0;
     for (uint k = 0; k < 2 * MAX_PROXY_SPANS + 1 && x < end; k++)
     {
-        float next;
-        uint active = spans.piece(x, end, next);
-        if (active != 0)
+        float next = end;
+        float h = x;
+        float jitter = 0.0;
+        uint active = 0;
+        if (at_point)
+            march.begin_point();
+        else
         {
-            float jitter = march.rng.next();
-            march.begin_stretch(x, next, active, march.rng.next());
-            float h = spans.step_size(f.scene, active, next - x, r.segment_steps);
-            proxy_march(x, next, h, jitter, march);
+            active = spans.piece(x, end, next);
+            if (active != 0)
+            {
+                jitter = march.rng.next();
+                march.begin_stretch(x, next, active, march.rng.next());
+                h = spans.step_size(f.scene, active, next - x, r.segment_steps);
+            }
         }
+        if (at_point || active != 0)
+            proxy_march(x, next, h, jitter, march);
         x = next;
     }
     Fog out;
-    if (sky)
+    if (at_point)
     {
-        float near_range = f.scene.near_range;
-        if (march.at < near_range)
-            march.advance(near_range);
-        out.inscatter = max(march.inscatter - march.through * march.past, 0.0);
-        out.transmittance = march.through * linked_fog<M>(r, f, pixel, dir, near_range).transmittance;
-    }
-    else
-    {
-        march.advance(t);
         out.inscatter = march.inscatter;
-        out.transmittance = march.through * march.fog.transmittance;
+        out.transmittance = float3(1.0);
+        return out;
     }
+    float near_range = f.scene.near_range;
+    if (!sky || march.at < near_range)
+        march.advance(sky ? near_range : t);
+    out.inscatter = sky ? max(march.inscatter - march.through * march.past, 0.0) : march.inscatter;
+    out.transmittance = march.through * (sky ? linked_fog<M>(r, f, pixel, dir, near_range) : march.fog).transmittance;
     return out;
 }
 
@@ -632,13 +690,12 @@ struct FarSmoke<S : ISurfaces> : ICandidate
 
 // The camera segment's in-scatter (pre-exposed) and transmittance over `t` m along unit `dir`,
 // the ray through `pixel`: `linked_fog`, or through the proxies of `spans` where it crosses
-// any. Sky pixels (`t` infinite) take the froxels alone; the environment carries the rest.
-Fog camera_fog<S : ISurfaces, M : IMedium>(MediaApplyRoot r, FroxelRoot* f, uint2 pixel, float3 dir, float t, ProxySpans spans)
+// any. Sky pixels (`t` infinite) take the froxels alone; the environment carries the rest. Where
+// `point` is one, the light it scatters instead (`proxy_fog`).
+Fog camera_fog<S : ISurfaces, M : IMedium>(MediaApplyRoot r, FroxelRoot* f, uint2 pixel, float3 dir, float t, ProxySpans spans, LitPoint point)
 {
-    if (may(MAY_REFERENCE) && r.reference != 0)
-        return reference_fog<S, M>(r, f, pixel, dir, t, spans);
-    if (may(MAY_PROXIES) && spans.count != 0 && t > 0.0)
-        return proxy_fog<S, M>(r, f, pixel, dir, t, spans);
+    if (may(MAY_PROXIES) && spans.count != 0 && t > 0.0 || may(MAY_SMOKE) && point.t > 0.0)
+        return proxy_fog<S, M>(r, f, pixel, dir, t, spans, point);
     return linked_fog<M>(r, f, pixel, dir, isinf(t) ? f.scene.near_range : t);
 }
 
@@ -651,27 +708,33 @@ Fog smoky_fog<S : ISurfaces, M : IMedium>(MediaApplyRoot r, FroxelRoot* f, uint2
 {
     float near_range = f.scene.near_range;
     FarSmoke<S> smoke = { f.scene, dir };
-    if (may(MAY_SMOKE) && r.reference == 0 && f.volume.lights.far_smoke != 0 && t > near_range)
+    if (may(MAY_SMOKE) && f.volume.lights.far_smoke != 0 && t > near_range)
         trace_camera(f, dir, MASK_PARTICLE, near_range, t, smoke);
     bool layer = may(MAY_SMOKE) && smoke.weight > 0.0;
     float smoke_t = layer ? smoke.distance / smoke.weight : t;
+    ViewConstants* v = f.view;
+    float3 light = float3(0.0);
     Fog front = Fog();
     Fog fog = Fog();
     // One call site: a linked surface and shadow ray compile once per call.
-    for (uint k = layer ? 0 : 1; k < 2; k++)
+    for (uint k = layer ? 0 : 2; k < 3; k++)
     {
-        front = fog;
-        fog = camera_fog<S, M>(r, f, pixel, dir, k == 0 ? smoke_t : t, spans);
+        LitPoint point = LitPoint();
+        if (k == 0)
+        {
+            // The point lies on the sheet where one alone makes the layer, so its shadow rays
+            // leave by the sheets' normal.
+            float scale = max(max_component(abs(v.eye_render.xyz + dir * smoke_t)), max(smoke_t, smoke.scale));
+            point = { smoke_t, safe_normalize(smoke.normal) * ray_clearance(scale), smoke.anisotropy() };
+        }
+        else
+            front = fog;
+        fog = camera_fog<S, M>(r, f, pixel, dir, k == 2 ? t : smoke_t, spans, point);
+        if (k == 0)
+            light = fog.inscatter;
     }
     if (!layer)
         return fog;
-    ViewConstants* v = f.view;
-    Sampler rng = Sampler(pixel, f.frame, f.seed ^ PARTICLE_STREAM);
-    float3 p = v.eye_render.xyz + dir * smoke_t;
-    // The point lies on the sheet where one alone makes the layer, so its shadow rays leave by
-    // the sheets' normal.
-    float3 clear = safe_normalize(smoke.normal) * ray_clearance(max(max_component(abs(p)), max(smoke_t, smoke.scale)));
-    float3 light = particle_light<S, M>(r.lighting, p, clear, -dir, smoke.anisotropy(), rng) + multiple_scattered<M>(f.set, p, dir);
     float3 color = (smoke.albedo * light + smoke.emission) / smoke.weight;
     float pre_exposure = v.exposure[v.exposure_slot].pre_exposure;
     fog.inscatter = front.inscatter + front.transmittance * (1.0 - smoke.through) * color * pre_exposure
@@ -684,8 +747,9 @@ Fog smoky_fog<S : ISurfaces, M : IMedium>(MediaApplyRoot r, FroxelRoot* f, uint2
 // the dielectric or presence layer it shades; sky pixels take the froxels' whole range, and
 // pixels whose path carried the segment through an interior nothing. Marked pixels of the
 // background layer take the same over the segment to their layer's depth. One ray finds the
-// pixel's proxy spans for both.
-public void media_apply<S : ISurfaces, M : IMedium>(MediaApplyRoot r, uint2 pixel)
+// pixel's proxy spans for both. With `REFERENCE` it marches the segment as the reference
+// (`reference_fog`).
+public void media_apply<S : ISurfaces, M : IMedium, let REFERENCE : bool>(MediaApplyRoot r, uint2 pixel)
 {
     FroxelRoot* f = r.froxels;
     ViewConstants* v = f.view;
@@ -710,21 +774,25 @@ public void media_apply<S : ISurfaces, M : IMedium>(MediaApplyRoot r, uint2 pixe
     // One call site: a linked surface and shadow ray compile once per call.
     for (uint layer = 0; layer < (layered ? 2u : 1u); layer++)
     {
-        Fog fog = smoky_fog<S, M>(r, f, pixel, dir, layer == 0 ? t : tb, spans);
+        float reach = layer == 0 ? t : tb;
+        Fog fog;
+        if (REFERENCE)
+            fog = reference_fog<S, M>(r, f, pixel, dir, reach, spans);
+        else
+            fog = smoky_fog<S, M>(r, f, pixel, dir, reach, spans);
         if (layer == 1)
         {
             r.dof_background.get()[pixel] = float4(quantize_half(apply_hdr_ceiling(fog.inscatter + fog.transmittance * b.rgb), 0.5), b.a);
             continue;
         }
         // The reference's RGBA32F target takes the pixel as it is, as its paths wrote it.
-        bool exact = may(MAY_REFERENCE) && r.reference != 0;
         float3 lit = r.mode == MEDIA_INSCATTER ? fog.inscatter : fog.inscatter + fog.transmittance * l.rgb;
-        float4 out = float4(exact ? lit : apply_hdr_ceiling(lit), l.a);
+        float4 out = float4(REFERENCE ? lit : apply_hdr_ceiling(lit), l.a);
         if (r.mode == MEDIA_FROXELS)
         {
             uint2 column = uint2(round((float2(pixel) + 0.5) / column_spacing(*f)));
             out.rgb = float3(luminance_rec2020(fog.transmittance), froxel_slice(t, f.volume.grid.z, f.scene.near_range) / float(f.volume.grid.z), float((column.x + column.y) & 1));
         }
-        radiance[pixel] = exact ? out : float4(quantize_half(out.rgb, 0.5), out.a);
+        radiance[pixel] = REFERENCE ? out : float4(quantize_half(out.rgb, 0.5), out.a);
     }
 }
