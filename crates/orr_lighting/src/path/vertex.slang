@@ -2435,7 +2435,7 @@ public void path_deposit(PathRoot r, uint slot, bool owned)
     if (maps_photons(c))
         map_deposit(c, position, n, flux, oct_decode_snorm16(b.z));
     else
-        seen = grid_deposit(c, r.scene, position, n, flux, u);
+        seen = grid_deposit(c, r.scene, position, n, flux, (photon.w & PHOTON_MOVES) != 0, u);
     if (seen)
         store_coherent(record, uint4(photon.xyz, photon.w | PHOTON_SEEN));
 }
