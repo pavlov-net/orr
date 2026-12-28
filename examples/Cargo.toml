@@ -135,6 +135,10 @@ name = "forest"
 path = "forest.rs"
 
 [[example]]
+name = "night-scenes"
+path = "night-scenes.rs"
+
+[[example]]
 name = "cornell-box"
 path = "cornell-box.rs"
 

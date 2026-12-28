@@ -5,8 +5,9 @@
 //! runs `ORR_REC_WARM` frames (64), 16 with exact pass times and `ORR_REC_FRAMES` (32) whose
 //! images count. With `yaw` (hundredths of a degree a frame) or `slide` (millimeters a frame, to the
 //! right) the camera swings to and fro, and the images that count are those taken as it passes the
-//! view's own place, one every 16 frames. With `cut` the camera
-//! faces the other way for `away` frames (160) before each image, which is the `cut`th frame after
+//! view's own place, one every 16 frames. With `play` the scene's clock swings the same way, that
+//! many times as fast as at 60 frames a second, in programs that take it from [`play`]. With `cut`
+//! the camera faces the other way for `away` frames (160) before each image, which is the `cut`th frame after
 //! it turns back at once. The program exits after the last one. With
 //! `ORR_REC_REF` the reference is kept in that file, and a later run of the same view takes it from
 //! there in place of recording `ref`. `results.jsonl` in the directory gets a
@@ -260,7 +261,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
                 }
             }
             "stages" => l.stage_passes = int() != 0,
-            "frames" | "warm" | "rr" | "yaw" | "slide" | "cut" | "away" => {}
+            "frames" | "warm" | "rr" | "yaw" | "slide" | "play" | "cut" | "away" => {}
             _ => panic!("unknown key {key}"),
         }
     }
@@ -334,7 +335,9 @@ impl Recorder {
     }
 
     fn moves(&self) -> bool {
-        self.number("yaw", 0) > 0 || self.number("slide", 0) > 0
+        ["yaw", "slide", "play"]
+            .iter()
+            .any(|k| self.number(k, 0) > 0)
     }
 
     /// Frames from the first whose image counts to past the last.
@@ -758,6 +761,17 @@ pub(crate) fn settings<'a>(
         }
     }
     (view, lit, output)
+}
+
+/// Frames from the moment every image of a recording shows to the one the next frame shows: 0
+/// without one, and to and fro with the camera's swing in a setting with `play`. A program that
+/// takes its scene's clock from this moves the same way past the same image every time. Asked
+/// after [`crate::Renderer::begin_frame`].
+pub fn play() -> f32 {
+    recorder().map_or(0.0, |r| match r.number("play", 0) {
+        0 => 0.0,
+        speed => r.swing() * speed as f32,
+    })
 }
 
 /// Frame `id` rendered the view of `history` with the pipelines it asked for, or didn't (`exact`).
