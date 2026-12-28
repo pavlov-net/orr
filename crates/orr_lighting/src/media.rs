@@ -5,7 +5,7 @@ use std::mem::offset_of;
 
 use orr_gpu::{
     self, AddressMode, Allocation, CommandList, ComputePipeline, DEFAULT_MEDIUM, Device, Filter,
-    Format, GpuPtr, Hazards, HitTable, MemoryKind, SamplerDesc, SamplerIndex, Stages,
+    Format, GpuPtr, Hazards, HitTable, ImageSlots, MemoryKind, SamplerDesc, SamplerIndex, Stages,
     StorageImageIndex, Texture, TextureDesc, TextureIndex, TextureKind, TextureMemory,
     TextureUsage,
 };
@@ -13,7 +13,7 @@ use orr_scene::{MaterialId, SceneFeatures};
 
 use crate::launch::{ListedLaunches, PathPipeline};
 use crate::scene::{FRAME_SLOTS, Ring};
-use crate::shaders::media::{aerial, froxel, smoke};
+use crate::shaders::media::{aerial, froxel};
 use crate::shaders::types::{
     EyeColumn, EyeInterior, FroxelLights, FroxelQueue, FroxelRays, FroxelRoot, FroxelVolume,
     FroxelWalkList, LaunchHeader, LayerGuide, MediaApplyRoot, ParticleLighting, PathRoot, RayJob,
@@ -157,9 +157,8 @@ struct Shape {
 /// `aerial` LUT; and the list of froxels the light pass lights, with its records and shadow
 /// rays.
 struct Volumes {
-    device: Device,
     shape: Shape,
-    slots: Vec<u32>,
+    _slots: ImageSlots,
     sigma: Volume,
     words: Volume,
     incident: [Volume; 2],
@@ -254,7 +253,7 @@ impl LightRecords {
 
 impl Volumes {
     fn new(device: &Device, list: &mut CommandList<'_>, shape: Shape) -> Result<Self, Error> {
-        let mut slots = Vec::new();
+        let mut slots = ImageSlots::new(device);
         let mut sized = |extent, format, name: &str| -> Result<Volume, Error> {
             let desc = TextureDesc {
                 kind: TextureKind::D3,
@@ -267,12 +266,9 @@ impl Volumes {
             let texture = device.create_texture(&desc, TextureMemory::Dedicated, name)?;
             list.discard(&texture);
             let view = orr_gpu::ViewDesc::default();
-            let store = device.alloc_image_slot()?;
-            let sampled = device.alloc_image_slot()?;
-            slots.extend([store, sampled]);
             Ok(Volume {
-                store: device.write_storage(store, &texture, &view),
-                sampled: device.write_sampled(sampled, &texture, &view),
+                store: slots.storage(&texture, &view)?,
+                sampled: slots.sampled(&texture, &view)?,
                 _texture: texture,
             })
         };
@@ -367,18 +363,9 @@ impl Volumes {
                 "froxel eye columns",
             )?,
             light: None,
-            device: device.clone(),
             shape,
-            slots,
+            _slots: slots,
         })
-    }
-}
-
-impl Drop for Volumes {
-    fn drop(&mut self) {
-        for &slot in &self.slots {
-            self.device.free_image_slot_after_submitted(slot);
-        }
     }
 }
 
@@ -617,7 +604,6 @@ pub(crate) struct MediaKernels {
     eye_column: ComputePipeline,
     eye_reach: ComputePipeline,
     inject: ComputePipeline,
-    smoke: ComputePipeline,
     list: ComputePipeline,
     integrate: ComputePipeline,
     aerial: ComputePipeline,
@@ -630,12 +616,11 @@ pub(crate) struct MediaKernels {
 
 impl MediaKernels {
     /// Its pipelines, in the order [`Self::new`] takes them.
-    pub(crate) const PIPELINES: [CompilePipeline; 10] = [
+    pub(crate) const PIPELINES: [CompilePipeline; 9] = [
         |d, k| pipeline(d, k, &froxel::MODULE, "order"),
         |d, k| pipeline(d, k, &froxel::MODULE, "eye_column"),
         |d, k| pipeline(d, k, &froxel::MODULE, "eye_reach"),
         |d, k| pipeline(d, k, &froxel::MODULE, "inject"),
-        |d, k| pipeline(d, k, &smoke::MODULE, "main"),
         |d, k| pipeline(d, k, &froxel::MODULE, "list"),
         |d, k| pipeline(d, k, &froxel::MODULE, "integrate"),
         |d, k| pipeline(d, k, &aerial::MODULE, "main"),
@@ -656,7 +641,6 @@ impl MediaKernels {
             eye_column: next(),
             eye_reach: next(),
             inject: next(),
-            smoke: next(),
             list: next(),
             integrate: next(),
             aerial: next(),
@@ -983,8 +967,10 @@ impl MediaKernels {
             );
             step(list);
             if let Some(args) = pass.smoke_args {
+                let set = masked.take(Masked::FroxelSmoke)?;
+                let smoke = set.get(Masked::FroxelSmoke).expect("taken above");
                 stage(list, "froxel smoke");
-                list.dispatch_indirect(&self.smoke, root, args);
+                list.dispatch_indirect(smoke, root, args);
                 step(list);
             }
         }

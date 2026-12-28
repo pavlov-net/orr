@@ -130,6 +130,11 @@ pub fn patience() -> Duration {
     Duration::from_secs(if device().caps().cpu { 3600 } else { 10 })
 }
 
+/// How long to wait for a scene's loads, which on a software device wait for its shaders' compiles.
+pub fn load_patience() -> Duration {
+    Duration::from_secs(if on_cpu() { 900 } else { 120 })
+}
+
 /// `cond`; when false, logs one line saying the calling test is skipped because of `why`.
 pub fn require(cond: bool, why: &str) -> bool {
     if !cond {

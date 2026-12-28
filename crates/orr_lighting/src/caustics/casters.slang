@@ -567,9 +567,7 @@ void weigh(uint lane: SV_GroupIndex)
         p.yield = 1.0;
         p.read = 0;
         p.fresh = 0;
-        p.lost = 0.0;
         p.measured = 0;
-        p.occupied = 0;
     }
     uint measured = p.read - p.fresh;
     float wanted = p.read == 0 ? 0.0

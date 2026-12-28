@@ -19,13 +19,9 @@ import orr_scene.candidates;
 import orr_lighting.media;
 import orr_lighting.environment;
 import orr_lighting.light_sampling;
-import orr_lighting.light_places;
-import orr_lighting.neural_cache;
 import orr_lighting.shadow;
 import orr_lighting.specialize;
 import orr_lighting.world_cache;
-import orr_lighting.neural_cache;
-import orr_lighting.neural_tables;
 import orr_lighting.path;
 import orr_lighting.path.common;
 import orr_lighting.path.state;
@@ -301,74 +297,6 @@ ShadowCover shadow_segment(uint word)
     return c;
 }
 
-// Experiment: tells the lights by place whether the light of job `job`, from `origin` to `target`,
-// `reached` its vertex, whose normal the path's next ray keeps.
-void feed_place(PathRoot r, PathWords at, uint flags, uint job, float3 origin, float3 target, bool reached)
-{
-    LightPlacesGpu* places = light_places(r.cache);
-    if (places == nullptr || (flags & (HOT_RAY | HOT_WINDOW)) != HOT_RAY || job > feedback_environment(r.set))
-        return;
-    uint random = pcg(asuint(origin.x) ^ pcg(asuint(origin.y) ^ pcg(asuint(target.x) ^ r.frame)));
-    bool first = from_view(r) && ((flags >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK) <= 1;
-    if (random > (first ? places.feed_first : places.feed_later))
-        return;
-    float3 normal = left_normal(flags, load_coherent(at + 1));
-    if (any(normal != 0.0))
-        place_feed(places, r.cache, r.scene, origin, normal, job, reached, pcg(random));
-}
-
-// Experiment: puts the second shadow job `slot`'s first vertex left (NEURAL_SECOND) in the place of
-// the one just traced. False where it left none.
-bool take_second(PathRoot r, uint slot, PathWords at, inout uint flags)
-{
-    if (!from_view(r) || !neural_seconds(r.cache) || ((flags >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK) > 1)
-        return false;
-    uint4* words = neural_second(r.cache, slot_pixel(r, slot));
-    uint4 mark = load_coherent(words + 2);
-    if ((mark.x & 0x7fffffff) != (r.frame & 0x3fffffff) + 1)
-        return false;
-    store_coherent(words + 2, uint4(0));
-    store_coherent(at + 4, load_coherent(words));
-    store_coherent(at + 5, load_coherent(words + 1));
-    uint4 w2 = load_coherent(at + 2);
-    store_coherent(at + 2, uint4(w2.x, mark.z, w2.z, mark.y));
-    flags = (flags & ~HOT_SHADOW_FAR) | (mark.x >> 31 != 0 ? HOT_SHADOW_FAR : 0);
-    return true;
-}
-
-// The cell that counts the searches for light through solid glass of the jobs about the vertex whose
-// job `slot`'s manifold words hold, toward its light.
-uint2 walk_cell(PathRoot r, uint slot)
-{
-    uint4 from = load_coherent(path_manifold(r, slot) + MANIFOLD_FROM_WORD);
-    return shadow_cell(shadow_place(r.cache, r.scene, asfloat(from.xyz)), SHADOW_SEARCHES | (from.w >> MANIFOLD_LIGHT_SHIFT));
-}
-
-// The walk `s` of `slot`'s job, or none: drawn by how often such walks about it reach their light,
-// whose weight it takes over that chance.
-ShadowWalk draw_walk(PathRoot r, uint slot, ShadowWalk s)
-{
-    if (!may2(MAY2_MANIFOLDS) || !from_view(r) || path_reference(r) || !neural_walks(r.cache))
-        return s;
-    uint4* words = path_manifold(r, slot);
-    float chance = walk_chance(r.cache, walk_cell(r, slot));
-    if (chance >= 1.0)
-        return s;
-    uint4 from = load_coherent(words + MANIFOLD_FROM_WORD);
-    if (!(unit_float(pcg3d(uint3(slot, r.frame, from.x ^ from.z)).y) < chance))
-        return no_shadow_walk();
-    uint4 light = load_coherent(words + MANIFOLD_BENT_WORD + 3);
-    store_coherent(words + MANIFOLD_BENT_WORD + 3, uint4(asuint(asfloat(light.xyz) / chance), light.w));
-    return s;
-}
-
-// Counts the walk of `slot`'s job, which reached its light where `lit`.
-void teach_walk(PathRoot r, uint slot, bool lit)
-{
-    if (from_view(r) && !path_reference(r) && neural_walks(r.cache))
-        shadow_teach(r.cache, walk_cell(r, slot), lit);
-}
-
 // Traces the pending shadow job of `slot`'s path in hot words `at`: any hit ends it, and where
 // it met nothing the job's light, times what the ray's candidates let through, is the path's. The
 // ray's shaders know nothing of the path: they read and write the payload alone. The thin walls
@@ -388,33 +316,14 @@ ShadowWalk trace_shadow(PathRoot r, uint slot, PathWords at, uint flags, float e
     bool checked = may2(MAY2_MANIFOLDS) && may(MAY_LOCAL_LIGHTS) && job == MANIFOLD_JOB_CHECK;
     bool far = (flags & HOT_SHADOW_FAR) != 0;
     // Separate visibility, ownership checks and each side of the glass before tracing.
-    uint4 w4 = load_coherent(at + 4);
-    float3 origin = asfloat(w4.xyz);
-    uint4 w5 = load_coherent(at + 5);
-    float3 arriving = float3(asfloat(w4.w), asfloat(w5.w), asfloat(w2.y));
-    // Most rays that would find what nearly all before them did are taken for it.
-    bool counts = !walks && !checked && (from_view(r) || from_update(r)) && !path_reference(r) && neural_shadows(r.cache, from_update(r));
-    uint2 count_at = uint2(0);
-    uint draw = 0;
-    if (counts)
-    {
-        count_at = shadow_cell(shadow_place(r.cache, r.scene, origin), far && job != feedback_environment(r.set) ? JOB_FIRST_DIRECTIONAL : job);
-        draw = pcg3d(uint3(slot, r.frame, asuint(origin.x) ^ asuint(origin.z))).x;
-        int known = shadow_known(r.cache, count_at);
-        if (known >= 0 && unit_float(draw) >= r.cache.neural.shadow_keep)
-        {
-            if (known == 0)
-                path_shadow_blocked(r, slot, w2.w);
-            else
-                path_shadow_add(r, slot, w2.w, arriving);
-            return no_shadow_walk();
-        }
-    }
     if (may2(MAY2_MANIFOLDS) && may(MAY_LOCAL_LIGHTS) && !UNIFORM_REORDER && !from_update(r))
     {
         uint kind = walks ? (job == MANIFOLD_JOB_INSIDE ? 3 : 2) : uint(checked);
         reorder((kind << 1) | uint(far), 3);
     }
+    uint4 w4 = load_coherent(at + 4);
+    uint4 w5 = load_coherent(at + 5);
+    float3 origin = asfloat(w4.xyz);
     float3 target = asfloat(w5.xyz);
     float3 dir = target;
     float t_max = positive_infinity();
@@ -434,7 +343,7 @@ ShadowWalk trace_shadow(PathRoot r, uint slot, PathWords at, uint flags, float e
             mask = MASK_MEDIUM;
     }
     ShadowCover cover = shadow_cover(SHADOW_PATH, mask, context_depth(r, slot, flags), shadow_feedback(r, slot));
-    cover.product = arriving;
+    cover.product = float3(asfloat(w4.w), asfloat(w5.w), asfloat(w2.y));
     Payload p;
     p.words = cover.words();
     RayDesc ray = path_ray(origin, dir, t_max);
@@ -489,7 +398,7 @@ ShadowWalk trace_shadow(PathRoot r, uint slot, PathWords at, uint flags, float e
             ShadowWalk s = { true, cover.word, far ? 0 : seeds_only ? ESTIMATE_POINT | ESTIMATE_SEEDS : ESTIMATE_POINT };
             if (placed)
                 share_owned(words, owns || seeds_only, cell_owns, aim, s);
-            return draw_walk(r, slot, s);
+            return s;
         }
         // A hit object's trace runs no miss shader, whose mark the ray takes here.
         p.words.w |= SHADOW_MISSED;
@@ -501,9 +410,6 @@ ShadowWalk trace_shadow(PathRoot r, uint slot, PathWords at, uint flags, float e
     if ((p.words.w & SHADOW_MISSED) == 0)
     {
         path_shadow_blocked(r, slot, w2.w);
-        feed_place(r, at, flags, job, origin, target, false);
-        if (counts)
-            shadow_teach(r.cache, count_at, false);
         return no_shadow_walk();
     }
     float3 passed = asfloat(p.words.xyz);
@@ -530,14 +436,7 @@ ShadowWalk trace_shadow(PathRoot r, uint slot, PathWords at, uint flags, float e
             return no_shadow_walk();
         path_feedback(r, slot, light, add_walked(r, slot, passed) * luminance_rec2020(passed));
     }
-    if (counts)
-    {
-        // What let part of the light through counts for a ray that met nothing by a coin.
-        float share = luminance_rec2020(passed) / max(luminance_rec2020(arriving), 1e-12);
-        shadow_teach(r.cache, count_at, share > 0.99 || (share > 0.01 && (pcg(draw) & 1) != 0));
-    }
     path_shadow_add(r, slot, w2.w, passed);
-    feed_place(r, at, flags, job, origin, target, any(passed > 0.0));
     // The straight way is one chain of a light whose estimate owns every chain to it: its seeds
     // look for the others. Where the vertex's gather drew a point whose way meets solid glass, the
     // estimate there would own the chains its cell's photons left to it, whose light through the
@@ -545,13 +444,13 @@ ShadowWalk trace_shadow(PathRoot r, uint slot, PathWords at, uint flags, float e
     if (walks && seeds_on(r, slot, at, flags))
     {
         ShadowWalk s = { true, cover.word, ESTIMATE_POINT | ESTIMATE_SEEDS };
-        return draw_walk(r, slot, s);
+        return s;
     }
     else if (walks && cell_owns)
     {
         ShadowWalk s = { true, cover.word, far ? 0 : ESTIMATE_POINT };
         share_owned(path_manifold(r, slot), false, true, aim, s);
-        return draw_walk(r, slot, s);
+        return s;
     }
     return no_shadow_walk();
 }
@@ -571,9 +470,7 @@ void run_shadow_walk(PathRoot r, uint slot, ShadowWalk s)
         uint4* words = path_manifold(r, slot);
         start_estimate(r, slot, at, may(MAY_LOCAL_LIGHTS) && (s.flags & ESTIMATE_POINT) != 0, false, (s.flags & ESTIMATE_AIMED) != 0);
         settle_walk(r, slot, words);
-        bool lit = manifold_walk<WalkReorder>(r, slot, at, s.cover, false, true) == STEP_LIT;
-        teach_walk(r, slot, lit);
-        if (lit)
+        if (manifold_walk<WalkReorder>(r, slot, at, s.cover, false, true) == STEP_LIT)
         {
             reorder(load_coherent(words + MANIFOLD_BENT_WORD + 2).w, 2);
             take_chain(r, slot, false, 0.0, false);
@@ -586,8 +483,6 @@ void run_shadow_walk(PathRoot r, uint slot, ShadowWalk s)
     Payload e;
     e.words = uint4(WALK_CALL_ESTIMATE, s.cover, s.flags, 0);
     reorder_invoke(h, e);
-    if (s.walks)
-        teach_walk(r, slot, e.words.x != 0);
 }
 
 // Whether the estimate of the walking job of `slot`'s path in hot words `at` with `flags`, toward
@@ -992,7 +887,7 @@ static const uint RUN_WEIGH = 5;
 // takes the light of a sphere or rect light it meets whole where no estimate owns its chain to the
 // point it meets the light at, the stage decides the lights the ray meets past the distance in
 // the third word, up to the hit in the second, nearest first, and lists in the first bent words
-// those an estimate owns: where it would list more than PathEmission.MANIFOLD_OWNED, it stops at
+// those an estimate owns: where it would list more than MANIFOLD_OWNED, it stops at
 // the owned light past them, and answers in the second word where it stopped, before which it
 // decided every light; else the hit.
 // An estimate that owns every chain to its light adds the light of a chain other than the one its
@@ -1023,7 +918,7 @@ public void path_manifold_walk(PathRoot r, uint slot, inout uint4 words)
     uint4* manifold = path_manifold(r, slot);
     if (lights)
     {
-        for (uint k = 0; k < PathEmission.MANIFOLD_OWNED / 4; k++)
+        for (uint k = 0; k < MANIFOLD_OWNED / 4; k++)
             store_coherent(manifold + MANIFOLD_BENT_WORD + k, uint4(NO_LIGHT));
         store_coherent(manifold + MANIFOLD_START_NEE, uint4(0, NO_LIGHT, words.z, 0));
     }
@@ -1210,7 +1105,7 @@ public void path_manifold_walk(PathRoot r, uint slot, inout uint4 words)
         {
             uint4 decided = load_coherent(manifold + MANIFOLD_START_NEE);
             uint count = state >> STATE_COUNT_SHIFT;
-            if (count == PathEmission.MANIFOLD_OWNED)
+            if (count == MANIFOLD_OWNED)
             {
                 words = uint4(WALK_CALL_LIGHTS, decided.z, 0, 0);
                 return;
@@ -1565,65 +1460,6 @@ struct PathTrail
     bool gathers;   // its last vertex left a gather of the caustic photons to run
 
     uint snapshot;  // 1 past its snapshot where its last vertex split it, else 0
-    // Experiment: the luminance its first vertex's shadow job brought, and the path's just after.
-    float direct;
-    float3 settled;
-    bool knows_first;
-    // Whether the path has left a vertex for the network to train on, and whether the shadow job it
-    // is about to trace is its first vertex's or that one's.
-    bool waits;
-    bool first_job;
-    bool learned;
-    float before;
-
-    // Before the shadow job of hot words `at`, whose first word is `w0`, is traced.
-    [mutating]
-    void before_job(PathRoot r, uint slot, PathWords at, uint4 w0)
-    {
-        bool learns = from_view(r) && neural_learns_bounces(r.cache);
-        // Once: the path is still at its first vertex where its next ray misses or ends.
-        first_job = !knows_first && (light_places(r.cache) != nullptr || learns) && ((w0.w >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK) == 1;
-        learned = learns && !waits && neural_bounce_waits(r.cache, slot_pixel(r, slot));
-        waits = waits || learned;
-        before = first_job ? luminance_rec2020(asfloat(load_coherent(at + 3).xyz)) : 0.0;
-    }
-
-    // After it: the light the path has so far is its first vertex's own, or that of the vertex it
-    // left for training and those before it. What it gathers past one the network or table answers
-    // for, a full path takes for its own pixel alone.
-    [mutating]
-    void settle(PathRoot r, uint slot, PathWords at)
-    {
-        if (!first_job && !learned)
-            return;
-        if (learned && walks_for_block(r) && neural_bounce_hidden(r.cache, slot_pixel(r, slot)))
-            walk_alone(r, slot);
-        settled = path_radiance(r, slot, at);
-        if (first_job)
-        {
-            knows_first = true;
-            direct = luminance_rec2020(settled) - before;
-        }
-    }
-
-    // Keeps what `settle` told apart for the launch over the path's next bounce, and takes it there.
-    void keep_settled(PathRoot r, uint slot)
-    {
-        uint4* words = path_bounce(r, slot) + 3;
-        words[0] = uint4(asuint(settled), uint(knows_first) | (uint(waits) << 1));
-        words[1] = uint4(asuint(direct), 0, 0, 0);
-    }
-
-    [mutating]
-    void take_settled(PathRoot r, uint slot)
-    {
-        uint4* words = path_bounce(r, slot) + 3;
-        uint4 w = words[0];
-        settled = asfloat(w.xyz);
-        knows_first = (w.w & 1) != 0;
-        waits = (w.w & 2) != 0;
-        direct = asfloat(words[1].x);
-    }
 
     // Takes from a vertex's `payload` what it left for the raygen beside what the path does next.
     [mutating]
@@ -2041,8 +1877,8 @@ void sparse_feeds(PathWords at)
 // alone (`walk_alone`).
 bool sparse_end(PathRoot r, uint slot, uint2 pixel, bool feedback, PathWords at, uint4 w0, PathTrail trail, Traced h, Payload p, RayDesc ray, RayCone c)
 {
-    bool goes_on = walks_for_block(r) && full_feeds(r, pixel);
-    if (companion_launch(r) || feedback || (full_launch(r) && !walks_for_block(r)))
+    bool goes_on = walks_for_block(r);
+    if (companion_launch(r) || feedback || (full_launch(r) && !goes_on))
         return false;
     if (((w0.w >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK) != 1 || (w0.w & HOT_CAMERA) != 0 || trail.chain || trail.walked)
         return false;
@@ -2094,22 +1930,15 @@ bool sparse_end(PathRoot r, uint slot, uint2 pixel, bool feedback, PathWords at,
             return false;
     }
     float3 cached;
-    bool raw = neural_raw(r.cache.neural) && !goes_on;
-    bool net = raw && (r.cache.neural.mode & NEURAL_BROAD) != 0;
-    bool found = !net && cache_read_premultiplied(r.cache, cell.key, cached);
+    bool found = cache_read_premultiplied(r.cache, cell.key, cached);
     // Each coarser cell's lookup jitters across its own voxel with a draw of its own, as ORCA
     // dithers each scale's lookup anew.
-    for (uint k = 1; k <= CACHE_UP_LEVELS && !found && !net; k++)
+    for (uint k = 1; k <= CACHE_UP_LEVELS && !found; k++)
     {
         CacheCell above;
         if (!cache_cell_up(r.cache, r.scene, cell, position, n, k, rng.next2(), above))
             break;
         found = cache_read_premultiplied(r.cache, above.key, cached);
-    }
-    if (raw && !found)
-    {
-        cached = neural_hit_light(r.cache, r.scene, position, n, -ray.Direction, rng.next4());
-        found = true;
     }
     if (goes_on)
     {
@@ -2122,12 +1951,7 @@ bool sparse_end(PathRoot r, uint slot, uint2 pixel, bool feedback, PathWords at,
         // A path that split by wavelength gathers light of its own wavelengths alone, which no cell
         // takes (`start_spectral`).
         if (!walks_apart(r) && (!path_disperses(r) || (load_coherent(path_spectral(r, slot) + 5).w & SPECTRAL_ON) == 0))
-        {
-            // By chance alone, whatever the cell or the light, so that it doesn't bias the light.
-            uint one_in = 1u << ((r.cache_flags >> CACHE_FEED_AT) & 7);
-            if (one_in == 1 || rng.next() * float(one_in) < 1.0)
-                sparse_feeds(at);
-        }
+            sparse_feeds(at);
         return false;
     }
     // The linked medium's transmittance over a stretch no march weighed, which the vertex would
@@ -2183,8 +2007,6 @@ void sparse_feed(PathRoot r, uint2 pixel, uint4* record, float3 radiance)
         }
         // The cells above it too, as update paths add to them.
         cache_add_up(r.cache, r.scene, key, carry, r.frame, sample, unpack_rgb9e5(a.z));
-        if (r.cache.neural != nullptr)
-            neural_teach(r.cache, load_coherent(feeds + i * SPARSE_FEED_WORDS + 2).x, sample);
     }
 }
 
@@ -2308,22 +2130,6 @@ uint trace_ray<let VIEW : bool, let PHOTON : bool>(PathRoot r, uint slot, PathWo
         met_front = p.words.x & FRONT_MET;
     }
     invokes = false;
-    if (VIEW && !PHOTON && trail.learned)
-    {
-        float3 light;
-        bool on;
-        if (neural_far(r.cache, pixel, h.hit() ? h.t() : positive_infinity(), light, on))
-        {
-            float4 gathered = asfloat(load_coherent(at + 3));
-            store_coherent(at + 3, asuint(float4(gathered.xyz + light, gathered.w)));
-            trail.settled += light;
-            if (!on)
-            {
-                end_path(at);
-                return NEXT_RAY;
-            }
-        }
-    }
     // The reference's view rays outside every interior fly through the linked medium.
     bool flies = VIEW && !PHOTON && path_flies(r)
         && !(may(MAY_INTERIORS) && (w0.w & HOT_INTERIOR) != 0);
@@ -2438,11 +2244,9 @@ bool fly(float t, bool escapes)
 // Runs the view path in hot words `at` to its end from `next`, NEXT_FIRST where it starts on the
 // G-buffer's surface, where `live`: the rays it traced, as `count_ray` counts them. Where it is
 // not, under UNIFORM_REORDER, the thread runs its group's loop with nothing to invoke.
-uint run_path(PathRoot r, uint slot, PathWords at, uint next, bool live, out float4 split)
+uint run_path(PathRoot r, uint slot, PathWords at, uint next, bool live)
 {
     PathTrail trail = {};
-    if (r.launch.bounces != nullptr && from_view(r) && (!UNIFORM_REORDER || live))
-        trail.take_settled(r, slot);
     // The hit of the path's ray or of a walk's last step, which the trace that met it records: a
     // hit object is never copied.
     Traced h = traced_nothing();
@@ -2459,24 +2263,16 @@ uint run_path(PathRoot r, uint slot, PathWords at, uint next, bool live, out flo
             trail.gather();
             trail.keep(r, slot);
             w0 = load_coherent(at);
-            trail.before_job(r, slot, at, w0);
             if ((w0.w & HOT_SHADOW) != 0)
             {
-                uint flags = w0.w;
-                for (uint job = 0; job < 2; job++)
-                {
-                    walk = trace_shadow(r, slot, at, flags, trail.exterior);
-                    count_ray(r, trail);
-                    if (!take_second(r, slot, at, flags))
-                        break;
-                }
+                walk = trace_shadow(r, slot, at, w0.w, trail.exterior);
+                count_ray(r, trail);
             }
             trail.exterior = 0.0;
         }
         run_shadow_walk(r, slot, walk);
         if (!UNIFORM_REORDER || live)
         {
-            trail.settle(r, slot, at);
             // A vertex that runs in a callable is its iteration's step, which invokes nothing.
             bool called = false;
             if (may(MAY_WALK) && next == NEXT_EXIT)
@@ -2586,7 +2382,6 @@ uint run_path(PathRoot r, uint slot, PathWords at, uint next, bool live, out flo
             trail.take(e);
         }
     }
-    split = float4(trail.settled, trail.direct);
     return trail.rays;
 }
 
@@ -2644,7 +2439,7 @@ public void first_vertices(PathRoot r)
             return;
         store_coherent(path_record(r, slot), reinterpret<uint4>(new_view_lights(r, pixel)));
         start_path(r, slot, pixel, path_hot(r, slot), path_cold(r, slot), 1.0 / r.pixel_fraction, false, false, splits_wavelengths(r));
-        start_feeds(r, slot, path_hot(r, slot), full_feeds(r, pixel));
+        start_feeds(r, slot, path_hot(r, slot), true);
     }
     PathTrail trail = {};
     trail.first(r, slot);
@@ -2702,35 +2497,19 @@ public void trace_bounces(PathRoot r)
     Traced h = traced_nothing();
     Payload p;
     p.words = uint4(0);
-    PathTrail settled = {};
     if (starts)
     {
         PathWords at = path_hot(r, slot);
         uint4 w0 = load_coherent(at);
-        if (r.launched > 0)
-            settled.take_settled(r, slot);
-        settled.before_job(r, slot, at, w0);
         if ((w0.w & HOT_SHADOW) != 0)
-        {
-            uint flags = w0.w;
-            for (uint job = 0; job < 2; job++)
-            {
-                trace_shadow(r, slot, at, flags, 0.0);
-                if (!take_second(r, slot, at, flags))
-                    break;
-            }
-        }
-        settled.settle(r, slot, at);
+            trace_shadow(r, slot, at, w0.w, 0.0);
         if ((w0.w & HOT_RAY) == 0)
             end_path(at);
         else
         {
             PathTrail trail = {};
-            trail.learned = settled.learned;
-            trail.settled = settled.settled;
             bool invokes;
             trace_ray<true, false>(r, slot, at, w0, trail, h, p, invokes);
-            settled.settled = trail.settled;
             if (!invokes)
                 h = traced_nothing();
         }
@@ -2740,7 +2519,6 @@ public void trace_bounces(PathRoot r)
     bounce[0] = kept.w0;
     bounce[1] = kept.w1;
     bounce[2] = p.words;
-    settled.keep_settled(r, slot);
 }
 
 // The hit `trace_bounces` kept of the path of `slot`, and its payload.
@@ -2931,23 +2709,13 @@ public void view_paths(PathRoot r)
                     lens_ray(at, s, rng.dimension, true);
                     starts_inside = may(MAY_INTERIORS) && (load_coherent(at).w & HOT_INTERIOR) != 0;
                 }
-                start_feeds(r, slot, at, !second && full_feeds(r, pixel));
+                start_feeds(r, slot, at, !second);
             }
-            float4 split;
-            rays = run_path(r, slot, at, surface && (second || !layers && !started) ? NEXT_FIRST : NEXT_RAY, live, split);
+            rays = run_path(r, slot, at, surface && (second || !layers && !started) ? NEXT_FIRST : NEXT_RAY, live);
             if (!UNIFORM_REORDER || live)
             {
                 radiance = path_radiance(r, slot, at);
                 walked = pre_exposure * path_walked(r, slot);
-                if (from_view(r) && surface && !layers && !second && !companion && !replays)
-                {
-                    bounce_add(light_places(r.cache), pixel, pre_exposure * split.w, pre_exposure * (luminance_rec2020(radiance) - luminance_rec2020(split.xyz)));
-                }
-                // What the first vertex sent: the light a network or table answers with, not that of
-                // the path that went on for training.
-                bool answered = from_view(r) && !companion && !replays && neural_learns_bounces(r.cache) && neural_bounce_end(r.cache, pixel, radiance - split.xyz);
-                if (answered)
-                    radiance = split.xyz;
                 left = left || left_light(r, slot);
                 if (!companion && !second)
                 {
@@ -3019,20 +2787,8 @@ public void view_paths(PathRoot r)
                 shows_light = false;
             }
         }
-        // Metal reads and writes an image through one view alone, which costs every write a fence.
-        __target_switch
-        {
-        case metal:
-            break;
-        default:
-            uint before = r.light_flags >> 24;
-            if (before > 0)
-                texel.xyz = lerp(r.radiance.get()[pixel].xyz, texel.xyz, 1.0 / float(before + 1));
-            break;
-        }
         r.radiance.store(pixel, exact ? texel : float4(quantize_half(texel.rgb, 0.5), texel.a));
-        if (!((r.light_flags >> 24) != 0 && neural_once(r.cache)))
-            r.feedback.store(pixel, uint2(lights.feedback, fed_word(first_distance, lights.state)));
+        r.feedback.store(pixel, uint2(lights.feedback, fed_word(first_distance, lights.state)));
         if ((r.light_flags & LIGHT_FEEDBACK_COUNT) != 0 && lights.feedback != NO_LIGHT)
             count_feedback(r.set, lights.feedback);
         if (frost_pass(r) && !two)
@@ -3081,8 +2837,7 @@ public void background_paths<E : IEnvironment, M : IMedium>(PathRoot r)
             own = false;
         }
     }
-    float4 split;
-    run_path(r, slot, at, NEXT_RAY, own, split);
+    run_path(r, slot, at, NEXT_RAY, own);
     if (!own)
         return;
     float3 radiance = path_radiance(r, slot, at);
@@ -3455,7 +3210,7 @@ public void update_paths(PathRoot r)
                 uint4 b = load_coherent(record + UPDATE_VERTEX_AT + 1);
                 state = pcg(state);
                 uint3 fed;
-                if (update.vertex(r, asfloat(b.xyz), b.w, asfloat(a.xyz), cache_normal_decode(a.w), asfloat(load_coherent(at + 3).xyz), unit_float(state), load_coherent(record + UPDATE_VERTEX_AT + 2).xyz, fed))
+                if (update.vertex(r, asfloat(b.xyz), b.w, asfloat(a.xyz), cache_normal_decode(a.w), asfloat(load_coherent(at + 3).xyz), unit_float(state), fed))
                     store_coherent(record + UPDATE_CELL_AT, uint4(fed, 0));
                 store_coherent(at, uint4(w0.xyz, w0.w & ~HOT_ARRIVED));
             }

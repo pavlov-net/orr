@@ -6,8 +6,9 @@ use std::path::Path;
 
 use super::compile::entry_symbol;
 use super::layout::{Plan, Slot};
-use super::link::{self, Link, LinkPoint};
+use super::link::{self, Link};
 use super::model::{HostConst, Model, Scalar, SpecConstant, StructDef, Ty};
+use crate::LinkPoint;
 
 /// Where a struct's Rust type lives.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,6 +32,8 @@ pub(super) struct Kernel<'a> {
     pub(super) rust: u64,
     /// Compiled with the build's linked types.
     pub(super) linked: bool,
+    /// The link points it uses.
+    pub(super) points: Vec<LinkPoint>,
     /// Shared by every entry point: they share the root and the constants.
     pub(super) interface: u64,
     pub(super) model: &'a Model,
@@ -154,13 +157,15 @@ pub(super) fn kernel_set(kernels: &[Kernel<'_>], links: &[Link], manifest: &Path
     let surfaces = linked.len();
     let declares: Vec<u32> = linked.iter().map(|&(_, d)| d).collect();
     let types: Vec<&str> = linked.iter().map(|&(t, _)| t).collect();
-    let environment =
-        link::single_type(links, LinkPoint::Environment).unwrap_or(crate::DEFAULT_ENVIRONMENT);
-    let medium = link::single_type(links, LinkPoint::Medium).unwrap_or(crate::DEFAULT_MEDIUM);
+    let points = point_list(&link::distinct(links.iter().map(|l| l.point)));
     let _ = writeln!(
         out,
-        "],\n    surfaces: {surfaces},\n    surface_declares: &{declares:?},\n    surface_types: &{types:?},\n    environment: {environment:?},\n    medium: {medium:?},\n}};"
+        "],\n    points: {points},\n    surfaces: {surfaces},\n    surface_declares: &{declares:?},\n    surface_types: &{types:?},"
     );
+    for (point, ty) in link::single_types(links) {
+        let _ = writeln!(out, "    {point}: {ty:?},");
+    }
+    out.push_str("};\n");
     for (point, list) in &ids {
         let _ = writeln!(
             out,
@@ -259,13 +264,24 @@ fn emit_kernel(
 }
 
 /// The `ShaderModule` static of one kernel, declared as `item`.
+/// `points` as a Rust slice.
+fn point_list(points: &[LinkPoint]) -> String {
+    let list: Vec<String> = points
+        .iter()
+        .map(|p| format!("::orr_shaders::LinkPoint::{p:?}"))
+        .collect();
+    format!("&[{}]", list.join(", "))
+}
+
 fn emit_module(out: &mut String, item: &str, k: &Kernel<'_>, manifest: &Path) {
     let _ = writeln!(
         out,
-        "{item}: ::orr_shaders::ShaderModule = ::orr_shaders::ShaderModule {{\n    name: {name:?},\n    kernel: {name:?},\n    key: {key:?},\n    linked: {linked},\n    rust: {rust:#018x},\n    inline_root_bytes: {inline_root_bytes},\n    manifest: {manifest:?},\n    entry_points: &[",
+        "{item}: ::orr_shaders::ShaderModule = ::orr_shaders::ShaderModule {{\n    name: {name:?},\n    kernel: {kernel:?},\n    key: {key:?},\n    linked: {linked},\n    points: {points},\n    rust: {rust:#018x},\n    inline_root_bytes: {inline_root_bytes},\n    manifest: {manifest:?},\n    entry_points: &[",
         name = k.name,
+        kernel = k.module,
         key = k.key,
         linked = k.linked,
+        points = point_list(&k.points),
         rust = k.rust,
         inline_root_bytes = match &k.model.root {
             Some(root) if k.model.inline_root => k.plans[root].size,
@@ -351,7 +367,7 @@ fn emit_spec(out: &mut String, spec: &[SpecConstant]) {
 }
 
 /// `c`'s value as a literal of its Rust type: the bits of its width.
-fn const_value(c: &HostConst) -> String {
+pub(super) fn const_value(c: &HostConst) -> String {
     let v = c.value;
     match c.scalar {
         Scalar::I8 => (v as i8).to_string(),
@@ -362,8 +378,9 @@ fn const_value(c: &HostConst) -> String {
         Scalar::U32 => (v as u32).to_string(),
         Scalar::I64 => v.to_string(),
         Scalar::U64 => (v as u64).to_string(),
-        Scalar::Bool | Scalar::F16 | Scalar::F32 | Scalar::F64 => {
-            unreachable!("a [Host] constant is an integer")
+        Scalar::F32 => format!("{:?}", f32::from_bits(v as u32)),
+        Scalar::Bool | Scalar::F16 | Scalar::F64 => {
+            unreachable!("a [Host] constant is an integer or a float")
         }
     }
 }

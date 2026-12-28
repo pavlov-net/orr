@@ -81,6 +81,10 @@ pub(crate) struct Shared {
     messages: Box<MessageCount>,
     pub(crate) caps: Caps,
     pub(super) creations: Creations,
+    /// On a CPU device, every pipeline made, by what it was made of, until the device goes:
+    /// lavapipe's cache holds machine code alone, so it takes nearly as long to make a pipeline
+    /// again. Destroying one leaves it here.
+    pub(super) held: Option<Mutex<HashMap<blake3::Hash, vk::Pipeline>>>,
     /// The file of `DeviceDesc::compile_records`, opened to append.
     pub(super) compile_records: Option<std::fs::File>,
     /// The keys of the pipelines from a cache the file has a record of: a pipeline created
@@ -173,6 +177,14 @@ impl Drop for Shared {
             }
             for item in self.garbage.get_mut().unwrap().take_all() {
                 self.destroy(item);
+            }
+            for (_, p) in self
+                .held
+                .take()
+                .into_iter()
+                .flat_map(|h| h.into_inner().unwrap())
+            {
+                self.device.destroy_pipeline(p, None);
             }
             if let Some(b) = self.breadcrumbs.take() {
                 self.destroy(Item::Buffer(b.raw));
@@ -714,6 +726,7 @@ impl Device {
             }),
             messenger,
             messages,
+            held: caps.cpu.then(Mutex::default),
             caps,
             creations: Creations::default(),
             compile_records,

@@ -36,11 +36,7 @@ pub(super) struct Unit<'a> {
 
 impl Unit<'_> {
     fn load(&self, session: &Session, source: &str) -> Result<Module, String> {
-        session.load(
-            &self.name.replace('/', "."),
-            &session.path(self.path),
-            source,
-        )
+        session.load(self.module, &session.path(self.path), source)
     }
 }
 
@@ -769,6 +765,16 @@ fn compile_in(
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
+    let read = iter::once(&entry.kernel).chain(links.iter().map(|l| &l.path));
+    if !held
+        .sources
+        .points(&Target::KERNEL, read)
+        .is_subset(&entry.points)
+    {
+        return Err(
+            "rebuild required: it uses a link point that it did not at the build".to_owned(),
+        );
+    }
     let unit = Unit {
         name: &entry.name,
         module: &entry.module,

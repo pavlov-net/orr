@@ -14,3 +14,4 @@ mod pack;
 mod scene;
 #[path = "shaders/gpu/mod.rs"]
 mod shaders;
+mod terrain;

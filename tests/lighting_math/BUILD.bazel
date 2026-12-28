@@ -23,6 +23,8 @@ orr_test(
     kernels = [
         "//tests/lighting_math",
     ],
+    # For its runs on the software driver.
+    visibility = ["//tests:__pkg__"],
 )
 
 orr_tests(

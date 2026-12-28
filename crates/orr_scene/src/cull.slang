@@ -33,16 +33,17 @@ ORR_ROOT(RasterRoot);
 [numthreads(64, 1, 1)]
 void clear(uint3 id: SV_DispatchThreadID)
 {
+    uint i = grid_thread(id);
     RasterGpu* r = root.raster;
     uint pixels = r.gbuffer.extent.x * r.gbuffer.extent.y;
-    if (id.x < pixels)
-        r.gbuffer.visibility[id.x] = 0;
-    if (id.x < COUNTS)
-        r.counts[id.x] = id.x == COUNT_DRAWS ? 1 : id.x == COUNT_VISIBLE && r.gbuffer.traced != 0 ? pixels : 0;
-    if (id.x <= 3 * r.bins)
-        r.bin_args[id.x] = id.x % 3 == 0 ? 0 : 1;
-    if (id.x <= layer_tile_count(r.gbuffer.extent))
-        r.gbuffer.layer_tiles[id.x] = 0;
+    if (i < pixels)
+        r.gbuffer.visibility[i] = 0;
+    if (i < COUNTS)
+        r.counts[i] = i == COUNT_DRAWS ? 1 : i == COUNT_VISIBLE && r.gbuffer.traced != 0 ? pixels : 0;
+    if (i <= 3 * r.bins)
+        r.bin_args[i] = i % 3 == 0 ? 0 : 1;
+    if (i <= layer_tile_count(r.gbuffer.extent))
+        r.gbuffer.layer_tiles[i] = 0;
 }
 
 // Whether the sphere at eye-relative `center` of `radius` m passes the frustum test. One holding
@@ -83,7 +84,7 @@ void instances(uint3 id: SV_DispatchThreadID)
     SceneRoot* s = root.scene;
     ViewConstants* v = root.view;
     RasterGpu* r = root.raster;
-    uint slot = id.x;
+    uint slot = grid_thread(id);
     if (slot >= r.slots)
         return;
     bool second = root.value != 0;

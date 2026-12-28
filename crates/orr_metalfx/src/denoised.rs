@@ -1,8 +1,6 @@
 //! Denoising and upscaling of path-traced radiance: `MTL4FXTemporalDenoisedScaler` on orr
 //! textures.
 
-use std::sync::atomic::{AtomicU32, Ordering};
-
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{MTLPixelFormat, MTLTexture};
@@ -16,13 +14,6 @@ use orr_gpu::{CommandList, Device, Texture};
 use crate::{
     Error, Float4x4, Input, Keep, ScaleRange, check_usage, encode_after_list, held, support,
 };
-
-/// What the effect is told its color is pre-exposed by, set per variant by the recorder.
-pub static PRE_EXPOSURE_TRIAL: AtomicU32 = AtomicU32::new(1);
-
-/// Frames over which the pre-exposure goes from 1 to [`PRE_EXPOSURE_TRIAL`], and then as many back;
-/// 0 to stay there.
-pub static PRE_EXPOSURE_RAMP: AtomicU32 = AtomicU32::new(0);
 
 /// Ray reconstruction's inputs at render resolution and its output at output resolution, with
 /// orr's conventions.
@@ -66,7 +57,6 @@ pub struct DenoisedScaler {
     render: [u32; 2],
     output: [u32; 2],
     made: Option<Made>,
-    frame: u32,
 }
 
 struct Made {
@@ -105,7 +95,6 @@ impl DenoisedScaler {
             render,
             output,
             made: None,
-            frame: 0,
         })
     }
 
@@ -184,15 +173,6 @@ impl DenoisedScaler {
         let [x, y] = crate::conventions::jitter(inputs.jitter);
         let [mx, my] = crate::conventions::motion_scale(self.render);
         let (world_to_view, view_to_clip) = (inputs.world_to_view, inputs.view_to_clip);
-        let most = PRE_EXPOSURE_TRIAL.load(Ordering::Relaxed) as f32;
-        let pre_exposure = match PRE_EXPOSURE_RAMP.load(Ordering::Relaxed) {
-            0 => most,
-            ramp => {
-                self.frame += 1;
-                let at = (self.frame % (2 * ramp)) as f32 / ramp as f32;
-                most.powf(if at > 1.0 { 2.0 - at } else { at })
-            }
-        };
         encode_after_list(list, move |buffer| {
             let s = effect.get();
             // SAFETY: setters of a live effect, with textures of the formats and sizes it was
@@ -211,7 +191,7 @@ impl DenoisedScaler {
                 // The color is pre-exposed, and the history drops at each step of the
                 // pre-exposure.
                 s.setExposureTexture(None);
-                s.setPreExposure(pre_exposure);
+                s.setPreExposure(1.0);
                 s.setJitterOffsetX(x);
                 s.setJitterOffsetY(y);
                 s.setMotionVectorScaleX(mx);
