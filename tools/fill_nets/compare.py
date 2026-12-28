@@ -13,10 +13,12 @@ import os
 import pathlib
 import subprocess
 
+# Programs without a window end after a few frames unless told otherwise; the recorder ends them.
+LONG = ["--frames", "100000000"]
 SCENES = {
-    "sponza": ("sponza", ["--headless", "--extent", "EXTENT"], {}),
-    "cornell": ("cornell-box", ["--headless"], {"ORR_REC_EXTENT": "EXTENT"}),
-    "lakeside": ("bench", ["--headless", "--script", "lakeside", "--synthetic", "--extent", "EXTENT", "--ev100", "9"], {"ORR_REC_TIME": "6"}),
+    "sponza": ("sponza", ["--headless", *LONG, "--extent", "EXTENT", "--reconstruction", "upscale"], {}),
+    "cornell": ("cornell-box", ["--headless", *LONG], {"ORR_REC_EXTENT": "EXTENT"}),
+    "lakeside": ("bench", ["--headless", "--script-frames", LONG[1], "--script", "lakeside", "--synthetic", "--extent", "EXTENT", "--ev100", "9"], {"ORR_REC_TIME": "6"}),
 }
 # One path in each 2 x 2 pixels, side by side in the launch, and rare bright samples limited.
 QUARTER = "pixels=0.25,fill="
