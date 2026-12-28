@@ -17,6 +17,7 @@ public struct ExposureState
     float long_term_ev100;   ///< the slow-moving exposure local exposure is relative to
     float2 white_point_xy;   ///< the white point the view is balanced from, CIE 1931 xy
     uint initialized;        ///< 0: no exposure set; 1: set, adapting
+    uint level;              ///< the lower of the adapted and the target exposure over `pre_exposure`, a half float
 }
 
 /// The sky's statistics for exposure and white balance.
@@ -53,7 +54,7 @@ public struct ViewConstants
     uint seed;                         ///< `ViewDesc::seed`
     uint exposure_newest;              ///< the slot the last render wrote
     uint exposure_next;                ///< the slot this render writes
-    uint _pad;                         ///< zero
+    uint drawn;                        ///< 1 where the view's opaque hook draws over what its camera rays or its raster found
 }
 
 /// `ViewConstants.texture_filter`.

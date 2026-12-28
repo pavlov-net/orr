@@ -571,7 +571,7 @@ impl<'a> Functions<'a> {
     /// runs a stage or traces is in none of their bodies, which means the MSL has a shape this
     /// doesn't read and what a stage runs would go uncounted.
     pub(super) fn new(msl: &'a str) -> Result<Self, String> {
-        let mut bodies: HashMap<&str, Vec<&str>> = HashMap::new();
+        let mut bodies: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         let mut header = "";
         let mut body = 0;
         let mut depth = 0;
@@ -599,7 +599,7 @@ impl<'a> Functions<'a> {
         }
         // How often the functions' bodies call each name.
         let mut called: HashMap<&str, usize> = HashMap::new();
-        let own: HashMap<&str, Own<'_>> = (bodies.iter())
+        let own: BTreeMap<&str, Own<'_>> = (bodies.iter())
             .map(|(&name, texts)| {
                 let mut own = Own::default();
                 for (callee, arguments) in texts.iter().flat_map(|text| calls(text)) {

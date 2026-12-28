@@ -22,7 +22,7 @@ use orr::scene::{
 use orr::{FrameDesc, LitView, Renderer, SceneWriter, ViewHooks, ViewTarget};
 use orr_cook::{
     ArchiveSpec, AssetSpec, CookOptions, Manifest, MeshSettings, Source, StaticDisplacement,
-    UsdSettings,
+    Subdivision, UsdSettings,
 };
 use tests::render::gates::mean_luminance;
 use tests::render::image::Image;
@@ -857,7 +857,7 @@ pub(crate) fn lighting(
             }),
             ..base
         },
-        Mode::RealTime => base.exp_knobs(),
+        Mode::RealTime => base,
     }
 }
 
@@ -940,6 +940,10 @@ const DISPLACE_STATIC: StaticDisplacement = StaticDisplacement {
     target_error: 0.0005,
 };
 
+/// How far the triangles of a subdivision surface may lie from it, m: as far as those of a
+/// displaced one.
+const SUBDIVISION_ERROR: f64 = 0.0005;
+
 /// Cooks the scene's stage to a pack in memory, with the files the cook read or looked for. A
 /// cook warning fails the scene, since the scene then renders something other than what its
 /// oracle did.
@@ -957,6 +961,8 @@ fn cook(scene: &Scene, cache: &Path) -> Result<(Arc<[u8]>, Vec<PathBuf>), String
                             displace_static: Some(DISPLACE_STATIC),
                             ..MeshSettings::default()
                         },
+                        subdivision: Subdivision::Refined,
+                        subdivision_error: SUBDIVISION_ERROR,
                         uv1: scene.header.uv1.clone(),
                         ..UsdSettings::default()
                     },

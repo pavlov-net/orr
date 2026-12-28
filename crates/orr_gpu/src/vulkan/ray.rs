@@ -656,7 +656,7 @@ impl Device {
             desc.threads
         );
         // SAFETY: nothing uses the pipeline until it is returned.
-        let raw = DropGuard::new(raw, |p| unsafe { shared.device.destroy_pipeline(p, None) });
+        let raw = DropGuard::new(raw, |p| shared.destroy(Item::Pipeline(p)));
         // SAFETY: the pipeline has `groups.len()` groups.
         let handles = unsafe {
             rt.get_ray_tracing_shader_group_handles(
