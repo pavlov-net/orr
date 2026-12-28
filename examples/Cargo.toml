@@ -41,6 +41,7 @@ exr.workspace = true
 half.workspace = true
 image = { workspace = true, features = ["png", "jpeg"] }
 log.workspace = true
+mimalloc.workspace = true
 png.workspace = true
 gltf = { version = "1.4.1", default-features = false }
 openusd.workspace = true
