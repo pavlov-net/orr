@@ -101,6 +101,10 @@ name = "many-lights"
 path = "many-lights.rs"
 
 [[example]]
+name = "ocean"
+path = "ocean.rs"
+
+[[example]]
 name = "sky"
 path = "sky.rs"
 

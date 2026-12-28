@@ -10,6 +10,7 @@ orr_manifest(
         "//tests/gpu",
         "//tests/jolt",
         "//tests/lighting",
+        "//tests/ocean",
         "//tests/output",
         "//tests/pack",
         "//tests/render",
@@ -74,6 +75,22 @@ area(
         "@crates//bytemuck",
         "@crates//half",
         "@crates//png",
+    ],
+)
+
+area(
+    name = "ocean",
+    slang_deps = [
+        "orr",
+        "orr_terrain",
+    ],
+    deps = [
+        "//crates/orr",
+        "//crates/orr_math",
+        "//crates/orr_scene",
+        "//crates/orr_shaders",
+        "//crates/orr_terrain",
+        "@crates//half",
     ],
 )
 
@@ -193,6 +210,7 @@ area_test(
         "//tests/gpu",
         "//tests/jolt:gpu",
         "//tests/lighting:gpu",
+        "//tests/ocean:gpu",
         "//tests/output:gpu",
         "//tests/pack:gpu",
         "//tests/scene:gpu",
@@ -203,6 +221,7 @@ area_test(
         "gpu",
         "atmosphere",
         "lighting",
+        "ocean",
         "output",
         "pack",
         "scene",

@@ -44,6 +44,7 @@ pub mod overlay;
 pub mod perf;
 pub mod quality;
 pub mod scene;
+pub mod sea;
 pub mod speedtree;
 pub mod sun_shade;
 pub mod town;
@@ -77,6 +78,12 @@ pub mod linked_terrain {
     include!(concat!(env!("OUT_DIR"), "/linked_terrain/orr_kernels.rs"));
 }
 
+/// [`linked`]'s kernels and orr_terrain's, with its ground and its ocean over the ocean example's
+/// land (`ocean/`) linked too.
+pub mod linked_ocean {
+    include!(concat!(env!("OUT_DIR"), "/linked_ocean/orr_kernels.rs"));
+}
+
 /// [`linked_terrain`]'s over the nvidia-forest example's land (`nvidia-forest/land/`).
 pub mod linked_forest {
     include!(concat!(env!("OUT_DIR"), "/linked_forest/orr_kernels.rs"));
@@ -92,6 +99,13 @@ impl SiteData for Mountains {
 
 impl LandData for Mountains {
     const TYPE: &'static str = "MountainLand";
+}
+
+/// The record the ocean example's land reads, an `int4`.
+pub struct Islet;
+
+impl LandData for Islet {
+    const TYPE: &'static str = "IsletLand";
 }
 
 impl SiteData for ForestLand {

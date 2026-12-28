@@ -10,6 +10,7 @@ _AREAS = [
     "atmosphere",
     "gpu",
     "lighting",
+    "ocean",
     "output",
     "pack",
     "render",
