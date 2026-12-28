@@ -1,10 +1,9 @@
 //! Auto and manual exposure on the GPU against CPU models of the meter and adapt.
 
-use half::f16;
 use orr_color::{Chromaticity, rec709_to_rec2020};
-use orr_gpu::{OutputFormat, TextureIndex};
+use orr_gpu::OutputFormat;
 use orr_output::{
-    AutoExposure, CalibrationPattern, Denoised, DisplayRequest, Exposure, ExposureTelemetry, Grade,
+    AutoExposure, CalibrationPattern, DisplayRequest, Exposure, ExposureTelemetry, Grade,
     GradeCurve, MID_GRAY, MeterWeights, OutputDebug, Physiological, ViewOutput,
     ev100_from_exposure, ev100_from_luminance, exposure_from_ev100, luminance_from_ev100,
 };
@@ -42,83 +41,6 @@ fn a_cut_shows_a_uniform_field_at_mid_gray_on_its_own_frame() {
     assert_clean();
 }
 
-/// Ray reconstruction leaves faint light in a black sky, and a view is exposed as if there were none.
-/// Light there counts where the frame it read had some or a surface, where a hook drew it, and where
-/// it is far brighter than the rest of that sky, as from a lamp the frame's samples missed.
-#[test]
-fn light_a_denoiser_leaves_in_a_black_sky_is_not_metered() {
-    const HALF: usize = SIDE as usize / 2;
-    let mut h = Harness::new(SIDE, SIDE);
-    // The top 40 rows of the frame at half the size are sky, 80 of the image.
-    let sky = 40 * HALF;
-    let image = |sky_nits: f32, rest: f32| {
-        let mut nits = vec![rest; 4 * HALF * HALF];
-        nits[..4 * sky].fill(sky_nits);
-        nits
-    };
-    let read = |h: &mut Harness, sky_texel: [f32; 4], rest: f32| {
-        let mut texels = vec![[rest; 4]; HALF * HALF];
-        texels[..sky].fill(sky_texel);
-        h.texture("read by the denoiser", [SIDE / 2; 2], &texels)
-    };
-    let metered = |h: &mut Harness, nits: &[f32]| {
-        h.set_image(nits);
-        let t = settle(h, 1.0, &ViewOutput::default());
-        t.metered_ev100.unwrap()
-    };
-    let black = metered(&mut h, &image(0.0, 10.0));
-    let glow = metered(&mut h, &image(1e-3, 10.0));
-    assert!(glow < black - 5.0, "{glow} of {black}");
-
-    let none = TextureIndex::NONE;
-    let empty = read(&mut h, [0.0; 4], 1.0);
-    let covered = read(&mut h, [0.0, 0.0, 0.0, 1.0], 1.0);
-    let lit = read(&mut h, [1.0; 4], 1.0);
-    let nothing = read(&mut h, [0.0; 4], 0.0);
-    // What the denoiser left, pre-exposed: no darker than the image, or far darker, as before a hook
-    // drew the light.
-    let left = [1.0, 1e-6].map(|v| h.texture("denoised", [SIDE; 2], &vec![[v; 4]; h.pixels()]));
-    let cases = [
-        ("a black sky", empty, none, none, black),
-        ("smoke without light", empty, covered, none, black),
-        ("a hook that kept it", empty, none, left[0], black),
-        ("a surface", covered, none, none, glow),
-        ("smoke with light", empty, lit, none, glow),
-        ("light from a hook", empty, none, left[1], glow),
-        ("a lamp not sampled", nothing, none, none, black),
-    ];
-    for (name, radiance, overlay, output, expected) in cases {
-        let denoised = Denoised {
-            radiance,
-            overlay,
-            output,
-        };
-        h.set_denoised([SIDE / 2; 2], denoised);
-        let ev100 = metered(&mut h, &image(1e-3, 10.0));
-        let off = ev100 - expected;
-        assert!(off.abs() < 0.01, "{name}: {ev100} of {expected}");
-    }
-
-    // A hook's light above a range narrower than those stops still counts, in the top bin.
-    let denoised = Denoised {
-        radiance: nothing,
-        overlay: none,
-        output: left[1],
-    };
-    h.set_denoised([SIDE / 2; 2], denoised);
-    h.set_image(&vec![1e3; h.pixels()]);
-    let narrow = ViewOutput {
-        exposure: Exposure::Auto(AutoExposure {
-            range_ev100: (4.0..=7.0).into(),
-            ..Default::default()
-        }),
-        ..Default::default()
-    };
-    let top = settle(&mut h, 1.0, &narrow).metered_ev100;
-    assert!(top.is_some_and(|ev100| ev100 > 6.9), "{top:?}");
-    assert_clean();
-}
-
 /// A view sets its exposure once. On the frame after the one that set it, a scene four stops
 /// brighter or darker moves the exposure by the adaptation step and no further, whether the
 /// frame that set it was a cut's or the first with light after a cut into black, whose
@@ -150,36 +72,6 @@ fn the_frame_after_the_one_that_sets_the_exposure_only_adapts() {
             );
         }
     }
-    assert_clean();
-}
-
-/// While the pre-exposure keeps still, the level says how bright the next frame is shown: it follows
-/// the exposure as the view opens up to a scene three stops darker, and goes back at once with the
-/// light, though the view shows that too bright until it has adapted.
-#[test]
-fn the_level_tells_how_bright_a_frame_is_shown_or_soon_will_be() {
-    let mut h = Harness::new(SIDE, SIDE);
-    let output = ViewOutput::default();
-    h.set_image(&vec![100.0; h.pixels()]);
-    settle(&mut h, 1.0, &output);
-    let level = |h: &Harness| f16::from_bits(h.next_exposure().level as u16).to_f32();
-    let lit = h.next_exposure().pre_exposure;
-    assert!((level(&h) - 1.0).abs() < 0.01, "{} at first", level(&h));
-    h.dt = 0.25;
-    for f in 0..40 {
-        let t = h.frame(0.125, &output, None);
-        let expected = exposure_from_ev100(t.adapted_ev100) / lit;
-        let off = level(&h) / expected - 1.0;
-        assert!(
-            off.abs() < 2e-3,
-            "frame {f} in the dark: {off} off {expected}"
-        );
-    }
-    assert!(level(&h) > 7.0, "{} in the dark", level(&h));
-    let t = h.frame(1.0, &output, None);
-    assert_eq!(h.next_exposure().pre_exposure, lit);
-    assert!(exposure_from_ev100(t.adapted_ev100) > 1.5 * lit);
-    assert!((level(&h) - 1.0).abs() < 0.01, "{} in the light", level(&h));
     assert_clean();
 }
 
@@ -254,8 +146,7 @@ fn history_starts_over_where_pre_exposure_steps(lag: u64) {
 }
 
 /// An adapting view whose scene falls under RGBA16F at its pre-exposure holds its exposure on
-/// the black frame and meters the light once a frame has read that back and let the next be lit
-/// eight stops higher.
+/// the black frame and meters the light on the next, lit eight stops higher.
 #[test]
 fn an_adapting_view_finds_light_that_underflowed() {
     let mut h = Harness::new(SIDE, SIDE);
@@ -267,7 +158,6 @@ fn an_adapting_view_finds_light_that_underflowed() {
     let black = h.frame(scale, &output, None);
     assert_eq!(black.metered_ev100, None);
     assert_eq!(black.adapted_ev100, settled.adapted_ev100);
-    assert_eq!(h.frame(scale, &output, None).metered_ev100, None);
     let found = h.frame(scale, &output, None);
     let metered = found
         .metered_ev100
@@ -276,116 +166,6 @@ fn an_adapting_view_finds_light_that_underflowed() {
     let off = metered - ev100_from_luminance(nits * scale);
     assert!(off.abs() < 0.1, "metered {off} EV from the scene");
     assert!(found.adapted_ev100 < settled.adapted_ev100);
-    for _ in 0..4 {
-        let t = h.frame(scale, &output, None);
-        assert_eq!(t.pre_exposure, found.pre_exposure);
-    }
-    assert_clean();
-}
-
-/// A view that looked for light on black frames shows its scene, not one clipped by RGBA16F, as soon
-/// as a frame has read back that there is light again.
-#[test]
-fn light_that_returns_after_black_shows_at_once() {
-    let mut h = Harness::new(SIDE, SIDE);
-    let nits = 1e4f32;
-    h.set_image(&vec![nits; h.pixels()]);
-    let display = DisplayRequest::default().resolve(&[OutputFormat::Hdr10Pq], None, false);
-    let output = ViewOutput {
-        debug: OutputDebug::Linear,
-        ..ViewOutput::default()
-    };
-    let settled = settle(&mut h, 1.0, &output);
-    for _ in 0..20 {
-        h.frame(0.0, &output, Some(&display));
-    }
-    for _ in 0..2 {
-        h.frame(1.0, &output, Some(&display));
-    }
-    for f in 2..60 {
-        let t = h.frame(1.0, &output, Some(&display));
-        let off = h.display_linear()[0][1] / (nits * exposure_from_ev100(t.adapted_ev100)) - 1.0;
-        assert!(off.abs() < 2e-3, "frame {f}: shown {off} off");
-        let moved = (t.adapted_ev100 - settled.adapted_ev100).abs();
-        assert!(moved < 0.5, "frame {f}: {moved} EV off");
-    }
-    assert_clean();
-}
-
-/// A view that looked for light on black frames and finds a far darker scene comes back down as far as
-/// it can meter the scene, so that RGBA16F doesn't clip what it shows bright while it adapts.
-#[test]
-fn a_dark_scene_after_black_leaves_room_for_highlights() {
-    for stops in [6.0f32, 15.0, 22.0] {
-        let mut h = Harness::new(SIDE, SIDE);
-        h.set_image(&vec![1e4; h.pixels()]);
-        let output = ViewOutput::default();
-        settle(&mut h, 1.0, &output);
-        for _ in 0..20 {
-            h.frame(0.0, &output, None);
-        }
-        for f in 0..1200 {
-            let t = h.frame((-stops).exp2(), &output, None);
-            let above = (t.pre_exposure / exposure_from_ev100(t.adapted_ev100)).log2();
-            let room = 4.0f32.max(stops - 12.0) + 4.0;
-            assert!(
-                f < 3 || above <= room,
-                "{stops} stops darker, frame {f}: pre-exposure {above} stops above the exposure"
-            );
-            assert!(
-                t.metered_ev100.is_some(),
-                "{stops} stops darker, frame {f}: black"
-            );
-        }
-    }
-    assert_clean();
-}
-
-/// While a view adapts from daylight to a cave, 20 stops darker, its pre-exposure never rises so far
-/// above its exposure that RGBA16F clips what it shows bright, and it takes two steps.
-#[test]
-fn a_deep_fall_of_light_leaves_room_for_highlights() {
-    let mut h = Harness::new(SIDE, SIDE);
-    h.set_image(&vec![1e4; h.pixels()]);
-    let output = ViewOutput::default();
-    let mut last = settle(&mut h, 1.0, &output);
-    let mut steps = 0;
-    for f in 0..600 {
-        let t = h.frame((-20.0f32).exp2(), &output, None);
-        let above = (t.pre_exposure / exposure_from_ev100(t.adapted_ev100)).log2();
-        assert!(
-            above <= 8.0,
-            "frame {f}: pre-exposure {above} stops above the exposure"
-        );
-        steps += usize::from(t.pre_exposure != last.pre_exposure);
-        last = t;
-    }
-    assert_eq!(steps, 2);
-    assert_clean();
-}
-
-/// With a bound on how far the exposure goes from what the view is used to, night after daylight is
-/// found once, and not lost again by a pre-exposure that fits the bounded exposure.
-#[test]
-fn night_after_daylight_is_found_once_under_a_bound() {
-    let mut h = Harness::new(SIDE, SIDE);
-    h.set_image(&vec![1e4; h.pixels()]);
-    let output = ViewOutput {
-        exposure: Exposure::Auto(AutoExposure {
-            physiological: Some(Physiological::default()),
-            ..AutoExposure::default()
-        }),
-        ..ViewOutput::default()
-    };
-    let mut last = settle(&mut h, 1.0, &output);
-    let mut steps = 0;
-    for f in 0..120 {
-        let t = h.frame(5e-9, &output, None);
-        steps += usize::from(t.pre_exposure != last.pre_exposure);
-        assert!(f < 20 || t.metered_ev100.is_some(), "frame {f}: {t:?}");
-        last = t;
-    }
-    assert!(steps <= 4, "{steps} steps");
     assert_clean();
 }
 
@@ -732,44 +512,43 @@ fn a_moving_pre_exposure_never_shows() {
     assert_clean();
 }
 
-/// A history that keeps its last image whatever its pre-exposure, as ray reconstruction's does,
-/// holds the scene's light in one unit while the exposure moves: every frame shows what a history
-/// of the scene's own light would, at the frame's exposure. Such a history starts over where the
-/// pre-exposure steps, which it does once each way over eight stops and not over three.
+/// Through a history that keeps its last image whatever its pre-exposure, as ray
+/// reconstruction's does, the image changes from frame to frame by no more than the scene
+/// and the adaptation rate move it. A step in pre-exposure would show as a flash.
 #[test]
-fn a_history_unaware_of_pre_exposure_holds_the_scenes_light() {
-    const KEPT: f32 = 0.9;
+fn a_history_unaware_of_pre_exposure_shows_no_flash() {
+    const MARGIN_EV: f32 = 0.05;
+    let mut h = Harness::new(SIDE, SIDE);
     let nits = 50.0;
+    h.set_image(&vec![nits; h.pixels()]);
     let display = DisplayRequest::default().resolve(&[OutputFormat::Hdr10Pq], None, false);
     let output = ViewOutput {
         debug: OutputDebug::Linear,
         ..ViewOutput::default()
     };
-    for (stops, steps) in [(3.0, 0), (8.0, 2)] {
-        let mut h = Harness::new(SIDE, SIDE);
-        h.set_image(&vec![nits; h.pixels()]);
-        // The history starts on a frame lit with the exposure the cut set.
-        settle(&mut h, 1.0, &output);
-        let mut lit = h.frame(1.0, &output, Some(&display)).pre_exposure;
-        let mut next = lit;
-        h.history = KEPT;
-        let (mut held, mut stepped) = (nits, 0);
-        for f in 0..480 {
-            let scale = down_and_up(f, 60, stops);
-            let t = h.frame(scale, &output, Some(&display));
-            let kept = if next == lit { KEPT } else { 0.0 };
-            stepped += usize::from(next != lit);
-            held = held * kept + nits * scale * (1.0 - kept);
-            let shown = h.display_linear()[0][1] / exposure_from_ev100(t.adapted_ev100);
-            // Each of the ten or so frames the history averages rounds to RGBA16F.
-            assert!(
-                (shown / held - 1.0).abs() < 1.5e-2,
-                "{stops} stops, frame {f}: {shown} cd/m2 shown, {held} held"
-            );
-            (lit, next) = (next, t.pre_exposure);
-        }
-        assert_eq!(stepped, steps, "steps over {stops} stops");
+    let auto = AutoExposure::default();
+    let fastest = auto.speed_brighten.max(auto.speed_darken) * h.dt;
+    // The history starts on frames lit with the exposure the cut set.
+    settle(&mut h, 1.0, &output);
+    h.history = 0.9;
+    h.frame(1.0, &output, Some(&display));
+    let (mut scene, mut shown) = (1.0f32, h.display_linear()[0][1]);
+    let mut worst = 0.0f32;
+    // Four stops down at 2 stops/s and back.
+    for f in 0..240 {
+        let next = down_and_up(f, 60, 4.0);
+        h.frame(next, &output, Some(&display));
+        let now = h.display_linear()[0][1];
+        let change = (now / shown).log2().abs();
+        let allowed = (next / scene).log2().abs() + fastest + MARGIN_EV;
+        assert!(
+            change <= allowed,
+            "frame {f}: the image moved {change} EV, {allowed} allowed"
+        );
+        worst = worst.max(change - allowed + MARGIN_EV);
+        (scene, shown) = (next, now);
     }
+    log::info!("largest change past the scene's and the adaptation's: {worst} EV");
     assert_clean();
 }
 

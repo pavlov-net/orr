@@ -350,11 +350,6 @@ impl<'a> StageParts<'a> {
                 "{name}: the code uses cooperative vectors, which the device has none of; create it with the device's variant (Caps::kernels)"
             )));
         }
-        if shared.caps.cooperative_matrix.is_empty() && spirv::cooperative_matrices(&code) {
-            return Err(Error::Shader(format!(
-                "{name}: the code uses cooperative matrices, which the device has none of (Caps::cooperative_matrix)"
-            )));
-        }
         if !shared.caps.shader_abort && spirv::aborts(&code) {
             return Err(Error::Shader(format!(
                 "{name}: the code has asserts, which need shaderAbort, and the device has none; create it with the device's variant (Caps::kernels)"

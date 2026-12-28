@@ -11,8 +11,8 @@ use orr_gpu::{
 
 use crate::features::SURFACE_MAY;
 use crate::shaders::{
-    animation, emissive, group_shift, gusts, instance_page, page_motion, sbt, transparency, upload,
-    wind, world,
+    animation, emissive, group_shift, instance_page, page_motion, sbt, transparency, upload, wind,
+    world,
 };
 use crate::{Result, SceneFeatures};
 
@@ -194,8 +194,6 @@ pub(crate) struct Own {
     pub(crate) rebase: PipelineId,
     /// Moves a moved group's previous transforms to its new anchor.
     pub(crate) shift_group: PipelineId,
-    /// Carries the gusts over a wind field.
-    pub(crate) carry_gusts: PipelineId,
     pub(crate) sway: PipelineId,
     /// Picks the copies whose joints may turn past their bounds, before `exceed_joints`.
     pub(crate) exceed: PipelineId,
@@ -236,7 +234,6 @@ impl Pipelines {
                 scatter: PipelineId(0),
                 rebase: PipelineId(0),
                 shift_group: PipelineId(0),
-                carry_gusts: PipelineId(0),
                 sway: PipelineId(0),
                 exceed: PipelineId(0),
                 exceed_joints: PipelineId(0),
@@ -260,7 +257,6 @@ impl Pipelines {
             scatter: p.create(device, kernels, &upload::MODULE, "scatter", none)?,
             rebase: p.create(device, kernels, &world::MODULE, "rebase_lights", none)?,
             shift_group: p.create(device, kernels, &group_shift::MODULE, "shift", none)?,
-            carry_gusts: p.create(device, kernels, &gusts::MODULE, "carry", none)?,
             sway: p.create(device, kernels, &wind::MODULE, "sway", none)?,
             exceed: p.create(device, kernels, &wind::MODULE, "exceed", none)?,
             exceed_joints: p.create(device, kernels, &wind::MODULE, "exceed_joints", none)?,

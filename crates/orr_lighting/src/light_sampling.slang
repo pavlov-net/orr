@@ -14,6 +14,7 @@ import orr_shaders.packing;
 import orr_shaders.random;
 import orr_shaders.trace;
 import orr_pack.mesh;
+import orr_scene.gbuffer;
 import orr_scene.hit;
 import orr_scene.lights;
 import orr_scene.material;
@@ -26,7 +27,7 @@ import orr_lighting.environment;
 import orr_lighting.specialize;
 
 // Presampled light tiles: `TILE_COUNT` tiles of `TILE_SIZE` samples, redrawn every frame.
-static const uint TILE_COUNT = 128;
+public static const uint TILE_COUNT = 128;
 public static const uint TILE_SIZE = 1024;
 // Pixels per side of the screen blocks that share one tile in a frame.
 static const uint TILE_BLOCK = 8;
@@ -114,14 +115,9 @@ public static const uint LIGHT_SAMPLE_UNSHADOWED = 16;
 // disc facing the vertex `triangle` holds as 2x16 snorm (`PointCone`). Its direction is drawn at
 // resolve, where the disc faces the vertex.
 static const uint LIGHT_SAMPLE_ROUND = 32;
-// `LightSample.bits` of a sample drawn for a local sampler that holds its light: the light reached
-// the tile in the last frame.
+// `LightSample.bits` of a sample drawn for a local sampler: a slot of it holds the light, which so
+// reached the tile in the last frame.
 static const uint LIGHT_SAMPLE_REACHED = 64;
-
-// What a light candidate counts whose light reached none of its tile's first vertices in the last
-// frame. Such a light is likely hidden, and wins less often against those that arrive. Lower makes
-// the lights it is wrong about rarer and brighter.
-public static const float UNREACHED_WEIGHT = 0.3;
 
 // What lighting's scene pass derives per directional light each frame.
 public struct DirectionalState
@@ -185,7 +181,7 @@ public struct LightSample
     // The light's feedback id (`feedback_environment`).
     uint light;
     // Bits 0-1: LIGHT_SAMPLE_*. Bit 2: LIGHT_SAMPLE_TWO_SIDED. Bit 3: LIGHT_SAMPLE_VIEW. Bit 4:
-    // LIGHT_SAMPLE_UNSHADOWED. Bit 5: LIGHT_SAMPLE_ROUND. Bit 6: LIGHT_SAMPLE_REACHED.
+    // LIGHT_SAMPLE_UNSHADOWED. Bit 5: LIGHT_SAMPLE_ROUND.
     // Bits 8-15: the radiance exponent + 128. A sphere's radius is its light's.
     uint bits;
     // Emissive: the position drawn in its entry's list; 0 for other lights.
@@ -294,9 +290,6 @@ public struct LocalLights
     // them, as an estimate of at least `SEEN_MIN` and less than 1: a half where they took none. A
     // pixel reads its own tile's, as the one it draws its lights from may lie across a shadow's edge.
     float directional_seen;
-    // Whether it reached some of those vertices and missed others: 1 or 0.
-    uint directional_parts;
-    uint _pad[3];
     // The tile's surfaces this frame, where a slot's entry holds a tree: a sphere around their
     // points (render space, radius in w; radius below 0 for none or not bounded) and a cone
     // around their normals (axis, cosine of its half angle in w).
@@ -354,7 +347,9 @@ public struct ResolvedLightSample
     bool view;
     // Rect, sphere, point, emissive: the point on the light, render space.
     float3 point;
-    // Whether its light reached the vertex's tile in the last frame, as far as known.
+    // How much more often the candidate is drawn than `pdf` says (`drawn_ratio`).
+    float drawn;
+    /// Whether its light reached the vertex's tile in the last frame, as far as known.
     bool reached;
 }
 
@@ -1347,7 +1342,7 @@ float environment_selection(LightSetGpu* set, LocalLights* local)
 
 // Sample of the light with feedback id `id` from `bits` and `u`, the light chosen with
 // `probability`; an emissive entry draws from its list positions `first`..`first + count`.
-LightSample tile_light_sample<S : ISurfaces>(LightSetGpu* set, uint id, uint first, uint count, uint2 bits, float4 u, float probability)
+public LightSample tile_light_sample<S : ISurfaces>(LightSetGpu* set, uint id, uint first, uint count, uint2 bits, float4 u, float probability)
 {
     if (id == feedback_environment(set))
     {
@@ -1416,9 +1411,9 @@ LightSample local_sample<S : ISurfaces>(LightSetGpu* set, LocalLights* local, ui
 // density there (`light_selection`): the sampler's by `pick`, `bits` and `u` where `choice` in
 // [0, 1) falls in its share, else sample `index` of the light tiles, or none where the set has
 // no tiles.
-LightSample mixture_sample<S : ISurfaces>(LightSetGpu* set, LocalLights* local, float choice, uint index, uint pick, uint2 bits, float4 u)
+public LightSample mixture_sample<S : ISurfaces>(LightSetGpu* set, LocalLights* local, float choice, uint index, uint pick, uint2 bits, float4 u)
 {
-    bool drawn = local != nullptr && choice < local.share;
+    bool drawn = local != nullptr && choice < local.share && local.count > 0;
     LightSample s = LightSample();
     if (drawn)
         s = local_sample<S>(set, local, pick, bits, u);
@@ -1451,6 +1446,115 @@ public void count_feedback(LightSetGpu* set, uint id)
     InterlockedAdd(set.feedback_counts[id], 1u);
 }
 
+// Experiment: a surface that ready-drawn samples are resampled for, with a rough stand-in for its
+// BSDF: Lambert's and a GGX lobe.
+public struct DrawSurface
+{
+    float3 position;
+    float3 normal;
+    float3 wo;
+    float diffuse;
+    float specular;
+    float a2;
+
+    // The light the resolved sample `c` brings.
+    public float target(ResolvedLightSample c)
+    {
+        float cos_l = dot(normal, c.dir);
+        float f = 0.0;
+        if (cos_l > 0.0)
+        {
+            f += diffuse * INV_PI * cos_l;
+            if (specular > 0.0)
+            {
+                float nh = saturate(dot(normal, normalize(wo + c.dir)));
+                float d = nh * nh * (a2 - 1.0) + 1.0;
+                f += specular * a2 / (PI * d * d * 4.0 * max(dot(normal, wo), 0.05));
+            }
+        }
+        return f * luminance_rec2020(c.radiance);
+    }
+}
+
+public DrawSurface draw_surface(GSurface g, float3 eye)
+{
+    DrawSurface s;
+    float base = luminance_rec2020(g.bsdf.base_color);
+    float a = max(g.bsdf.specular_roughness * g.bsdf.specular_roughness, 0.05);
+    s.position = g.position;
+    s.normal = g.normal;
+    s.wo = normalize(eye - g.position);
+    s.diffuse = base * (1.0 - g.bsdf.metalness);
+    s.specular = lerp(0.04, base, g.bsdf.metalness);
+    s.a2 = a * a;
+    return s;
+}
+
+// The share of a resampled draw that takes any sample offered: the surfaces around take the draw
+// too, and what lies in the dark for one may light another.
+static const float RESAMPLE_ANY = 0.1;
+
+// One ready-drawn sample being resampled for a `DrawSurface`.
+public struct ResampledDraw
+{
+    // Kept by weight, and by chance alone, each with its weight.
+    LightSample kept;
+    float kept_weight;
+    LightSample any;
+    float any_weight;
+    float sum;
+    uint count;
+
+    public static ResampledDraw none()
+    {
+        ResampledDraw r;
+        r.kept = LightSample();
+        r.kept_weight = 0.0;
+        r.any = LightSample();
+        r.any_weight = 0.0;
+        r.sum = 0.0;
+        r.count = 0;
+        return r;
+    }
+
+    // Offers `s`, drawn `drawn` times as often as its density says, by the uniforms `keep`; `point`
+    // draws its point, and `seen` is how much of its light is thought to arrive.
+    [mutating]
+    public void add(LightSetGpu* set, DrawSurface at, LightSample s, float drawn, float2 point, float2 keep, float seen)
+    {
+        ResolvedLightSample c = resolve_light_sample(set, s, at.position, point);
+        float w = c.pdf > 0.0 ? seen * at.target(c) / (c.pdf * drawn) : 0.0;
+        if (!(w > 0.0) || !isfinite(w))
+            w = 0.0;
+        sum += w;
+        count++;
+        if (keep.x * sum < w)
+        {
+            kept = s;
+            kept_weight = w;
+        }
+        if (keep.y * float(count) < 1.0)
+        {
+            any = s;
+            any_weight = w;
+        }
+    }
+
+    // The sample kept of those offered, by the uniform `u`, which says how often it is drawn over its
+    // density (`drawn_ratio`). An offered sample's own draw may already differ from its density,
+    // which its bits hold.
+    public LightSample finish(float u)
+    {
+        bool takes_any = !(sum > 0.0) || u < RESAMPLE_ANY;
+        LightSample s = takes_any ? any : kept;
+        float w = takes_any ? any_weight : kept_weight;
+        // How likely the sample was to be kept, times as many as were offered.
+        float ratio = sum > 0.0 ? (1.0 - RESAMPLE_ANY) * w * float(count) / sum + RESAMPLE_ANY : 1.0;
+        s.bits = (s.bits & 0xffff) | ratio_bits(ratio * drawn_ratio(s));
+        return s;
+    }
+}
+
 public ResolvedLightSample no_candidate()
 {
     ResolvedLightSample r;
@@ -1464,6 +1568,7 @@ public ResolvedLightSample no_candidate()
     r.position = 0;
     r.triangle = 0;
     r.view = false;
+    r.drawn = 1.0;
     r.reached = true;
     return r;
 }
@@ -1480,6 +1585,20 @@ bool sphere_cone(float r2, float d2, out float one_minus_cos)
     float sin2 = r2 / d2;
     one_minus_cos = sin2 / (1.0 + sqrt(1.0 - sin2));
     return one_minus_cos >= F32_MIN_NORMAL;
+}
+
+// Bits 16-31 of `LightSample.bits` for a sample drawn `ratio` times as often as its density says:
+// its logarithm in 1/1024ths, from 2^-32 on. 0 stands for 1.
+public uint ratio_bits(float ratio)
+{
+    return uint(clamp(round((log2(ratio) + 32.0) * 1024.0), 1.0, 65535.0)) << 16;
+}
+
+// How often sample `s` is drawn over what its density says.
+public float drawn_ratio(LightSample s)
+{
+    uint k = s.bits >> 16;
+    return k == 0 ? 1.0 : exp2(float(k) / 1024.0 - 32.0);
 }
 
 // Light sample `s` of `set` seen from `x`: a sphere's point is drawn here with `u`, uniform
@@ -1717,7 +1836,7 @@ public Reservoir* kept_reservoirs(FirstLight* first_lights, uint2 extent)
 // `light_candidate` from samples ready drawn (`nee_tile_sample`), or from `given`, the vertex's
 // first light where it has one. The sample is resolved at one site, so a kernel holds one copy of
 // it. One sampler dimension.
-public ResolvedLightSample nee_tile_candidate<let LOCAL : bool>(LightSetGpu* set, NeeVertex v, bool local_sampler, uint pick, inout Sampler rng, FirstLight* given = nullptr)
+public ResolvedLightSample nee_tile_candidate<let LOCAL : bool>(LightSetGpu* set, NeeVertex v, bool local_sampler, uint pick, inout Sampler rng, FirstLight* given = nullptr, LightSample* placed = nullptr, uint placed_count = 0)
 {
     LightSample s;
     uint point;
@@ -1729,14 +1848,17 @@ public ResolvedLightSample nee_tile_candidate<let LOCAL : bool>(LightSetGpu* set
     }
     else
     {
-        s = nee_tile_sample<LOCAL>(set, v, local_sampler, pick);
+        if (placed != nullptr)
+            s = placed[mulhi(pick, placed_count)];
+        else
+            s = nee_tile_sample<LOCAL>(set, v, local_sampler, pick);
         point = nee_sample_point(s, rng);
     }
     // Resolved as a candidate of the vertex's light tile's share.
     ResolvedLightSample r = resolve_light_sample(set, s, v.position, sample_point(point));
     r.pdf *= 1.0 - v.share;
-    if (LOCAL && local_sampler && given == nullptr && v.local != nullptr && v.local.share > 0.0)
-        r.reached = (s.bits & LIGHT_SAMPLE_REACHED) != 0;
+    r.drawn = given == nullptr ? drawn_ratio(s) : 1.0;
+    r.reached = !(LOCAL && local_sampler && given == nullptr && v.local != nullptr && v.local.share > 0.0) || (s.bits & LIGHT_SAMPLE_REACHED) != 0;
     return r;
 }
 

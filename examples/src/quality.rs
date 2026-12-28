@@ -125,6 +125,17 @@ impl Series {
         self.previous.as_ref().expect("a frame")
     }
 
+    /// Mean HDR-FLIP of four of the kept frames against `reference`, both gray.
+    pub fn flip(&self, reference: &[f32]) -> f32 {
+        let height = reference.len() as u32 / self.width;
+        let picks = [0, 1, 2, 3].map(|i| i * (self.kept.len() - 1) / 3);
+        picks
+            .iter()
+            .map(|&i| hdr_flip(reference, &self.kept[i], self.width, height))
+            .sum::<f32>()
+            / picks.len() as f32
+    }
+
     /// Mean of [`relative_error`] of the kept frames against `reference`.
     pub fn mean_relative_error(&self, reference: &[f32]) -> f64 {
         let total: f64 = self.kept.iter().map(|f| relative_error(f, reference)).sum();
@@ -270,6 +281,27 @@ fn tile_means(width: u32, tiles: usize, frame: &[f32]) -> Vec<f64> {
         }
     }
     sums.iter().map(|&(s, n)| s / f64::from(n)).collect()
+}
+
+/// Mean HDR-FLIP of the luminance `frame` against `reference`, at the reference's exposures.
+pub fn hdr_flip(reference: &[f32], frame: &[f32], width: u32, height: u32) -> f32 {
+    let image = |values: &[f32]| {
+        let rgb: Vec<f32> = values.iter().flat_map(|&v| [v.max(0.0); 3]).collect();
+        nv_flip::FlipImageRgbF32::with_data(width, height, &rgb)
+    };
+    let reference = image(reference);
+    let (start, stop) = reference
+        .compute_exposures(nv_flip::Tonemapper::Aces)
+        .expect("exposures");
+    let parameters = nv_flip::HdrFlipParameters {
+        pixels_per_degree: nv_flip::DEFAULT_PIXELS_PER_DEGREE,
+        tonemapper: nv_flip::Tonemapper::Aces,
+        start_exposure: Some(start),
+        stop_exposure: Some(stop),
+        num_exposures: None,
+    };
+    let out = nv_flip::flip_hdr(&reference, &image(frame), &parameters).expect("HDR-FLIP");
+    nv_flip::FlipPool::from_image(&out.error_map).mean()
 }
 
 /// The mean of each pixel's difference from `reference` over the reference, each capped at 1 so

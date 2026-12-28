@@ -7,43 +7,35 @@ sidebar:
 
 import { Tabs, TabItem } from "@astrojs/starlight/components";
 
-Before building an app with orr (or running its examples), you need Rust, a few OS tools and
+Before building an app with orr (or running its examples), you need a few OS tools and
 the Slang compiler orr compiles its shaders with. You only have to do this once per machine, and
-update Rust and Slang when a newer commit of orr changes the versions it needs.
+update Slang when a newer commit of orr changes the version it needs.
 
-To run only the built-in examples, skip the first step: Bazel downloads Rust and Slang itself, as
-[Try the examples](/start/examples/) shows.
+## 1. Install Rust
 
-## 1. Install Rust and Slang
+Install Rust with [rustup](https://rustup.rs/). orr tracks a recent Rust release (pinned in its
+`rust-toolchain.toml` and checked via `rust-version` in `Cargo.toml`).
 
-orr needs a recent Rust release, which its `rust-toolchain.toml` pins, and one exact version of
-[Slang](https://shader-slang.org/). In a checkout of orr, [mise](https://mise.jdx.dev/) installs
-both and sets `SLANG_DIR`, which tells the build where Slang is:
+Make sure your toolchain is up to date:
 
 ```sh
-mise trust
-mise install
+rustup update
 ```
 
-[Activate mise](https://mise.jdx.dev/getting-started.html) in your shell for `cargo` to see
-`SLANG_DIR`, or run it as `mise exec -- cargo build`. After pulling a commit that changes either
-version, run `mise install` again. It also installs the [Bun](https://bun.sh/) release the docs site
-is built with.
+When you run commands inside a checkout of `orr`, `rustup` automatically installs the toolchain
+listed in `rust-toolchain.toml`.
 
-### Without mise
-
-Install Rust with [rustup](https://rustup.rs/), or run `rustup update` if you have it. Inside a
-checkout of orr, `rustup` installs the toolchain `rust-toolchain.toml` lists by itself.
+## 2. Install Slang
 
 Download the [Slang release](https://github.com/shader-slang/slang/releases) for your platform,
-unpack it, and set the `SLANG_DIR` environment variable to the directory's absolute path. A build
-without the right version says which it needs. On macOS, download with `curl`, because the system
-can refuse to load libraries a browser downloaded.
+unpack it, and set the `SLANG_DIR` environment variable to the directory's absolute path. orr needs
+one exact version of [Slang](https://shader-slang.org/), and a build without it says which. On
+macOS, download with `curl`, because the system can refuse to load libraries a browser downloaded.
 
 If you have the [Vulkan SDK](https://vulkan.lunarg.com/sdk/home) that ships that version, its Slang
 works too: with `SLANG_DIR` unset, orr uses the SDK that `VULKAN_SDK` names.
 
-## 2. Install OS dependencies and platform SDKs
+## 3. Install OS dependencies and platform SDKs
 
 Choose your operating system below.
 
@@ -111,22 +103,11 @@ Choose your operating system below.
     Install a C++ compiler (`g++` or `clang++`), a current NVIDIA Vulkan driver and the Vulkan
     loader (`libvulkan1` on Debian and Ubuntu).
 
-    ### DLSS (x86-64 only)
-
-    DLSS denoises and upscales real-time path tracing on an NVIDIA RTX GPU, and generates frames. To
-    build with it:
-
-    1. Clone [NVIDIA/DLSS](https://github.com/NVIDIA/DLSS) at the tag `crates/orr_dlss/README.md`
-       names, and set `DLSS_SDK` to its absolute path. At run time, orr finds NVIDIA's shared
-       libraries there too.
-    2. Install the Vulkan headers (`libvulkan-dev` on Debian and Ubuntu), or set `VULKAN_SDK` to a
-       [Vulkan SDK](https://vulkan.lunarg.com/sdk/home).
-    3. Install `libclang` (`libclang-dev`), which generates the bindings to DLSS.
-
-    Without `DLSS_SDK`, orr builds and runs without DLSS. Its examples denoise with Open Image
-    Denoise 3 instead: Bazel fetches the network's weights, and under Cargo `OIDN_WEIGHTS` names the
-    file, or `OIDN_PRUNED_WEIGHTS` the smaller network's (see
-    [Output and UI](/guides/output-and-ui/#other-vulkan-gpus-open-image-denoise)).
+    :::note[DLSS on Linux]
+    `orr_dlss` links NVIDIA NGX on Windows only, so leave `DLSS_SDK` unset on Linux. orr builds and
+    runs without DLSS (use `--reference` or accumulation for noise-free renders, or view raw
+    real-time output).
+    :::
   </TabItem>
 </Tabs>
 

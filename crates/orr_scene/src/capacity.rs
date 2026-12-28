@@ -13,11 +13,10 @@
 //! steady moves neither way, so the size cannot swing between two. A list never holds more
 //! than its limit, the most entries its readers can name.
 
-use crate::Result;
 use crate::table::grown;
 
 /// Completed frames a list waits before it gives memory back.
-pub(crate) const SHRINK_FRAMES: u32 = 1024;
+const SHRINK_FRAMES: u32 = 1024;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Capacity {
@@ -30,8 +29,6 @@ pub(crate) struct Capacity {
     /// The most a frame of the current window wanted, and the frames it has seen.
     peak: u32,
     frames: u32,
-    /// The frame from which a size [`Self::refit`] found no memory for may be tried again.
-    retry: u64,
 }
 
 impl Capacity {
@@ -44,7 +41,6 @@ impl Capacity {
             asked: 0,
             peak: 0,
             frames: 0,
-            retry: 0,
         }
     }
 
@@ -92,33 +88,6 @@ impl Capacity {
     pub(crate) fn resize(&self) -> Option<u32> {
         let wanted = self.wanted();
         (wanted != self.held).then_some(wanted)
-    }
-
-    /// What `make` gives of [`Self::wanted`] at `frame`, which the list's memory holds then; None
-    /// where it holds that already. Where `make` finds no device memory the list keeps what it
-    /// has, and None is given until `period` frames have passed.
-    pub(crate) fn refit<T>(
-        &mut self,
-        frame: u64,
-        period: u64,
-        make: impl FnOnce(u32) -> Result<T>,
-    ) -> Result<Option<T>> {
-        let Some(wanted) = self.resize().filter(|_| frame >= self.retry) else {
-            return Ok(None);
-        };
-        let made = make(wanted).inspect_err(|e| {
-            if e.is_out_of_memory() {
-                self.retry = frame + period;
-            }
-        })?;
-        self.set(wanted);
-        Ok(Some(made))
-    }
-
-    /// The list's memory is given back: it holds nothing until the next [`Self::refit`], which
-    /// takes the size it had.
-    pub(crate) fn release(&mut self) {
-        self.held = 0;
     }
 
     /// The list's memory holds `n` now.
@@ -186,10 +155,6 @@ mod tests {
         assert_eq!(c.wanted(), 1050);
         run(&mut c, 0, SHRINK_FRAMES);
         assert_eq!(c.wanted(), 100, "never under its floor");
-
-        run(&mut c, 400, 1);
-        c.release();
-        assert_eq!((c.held(), c.resize()), (0, Some(600)), "the size it had");
 
         let mut c = Capacity::new(250);
         c.floor(100);

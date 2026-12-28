@@ -41,7 +41,7 @@ public static const uint RASTER_OCCLUSION = 1; // the first pass tests the previ
 
 /// `RasterGpu.slot_visibility`, per instance slot.
 public static const uint SLOT_CULLED = 0;
-public static const uint SLOT_VISIBLE = 1;    ///< the first pass draws its clusters
+public static const uint SLOT_VISIBLE = 1;    ///< the first pass draws its clusters; a traced view may show it
 public static const uint SLOT_OCCLUDED = 2;   ///< the first pass found it occluded
 public static const uint SLOT_REVEALED = 3;   ///< the second pass draws its clusters
 
@@ -53,7 +53,6 @@ static const float SOFTWARE_MAX_PIXELS = 128.0;
 public struct RasterGpu
 {
     GBufferGpu gbuffer;       ///< what later passes read
-    ClusterWork* candidates;  ///< the scene's raster candidate cut, which the first pass culls; null in a traced view
     ClusterWork* work;        ///< what the second pass retests
     uint* args;               ///< workgroups x, y, z: work, software, smoke
     uint* draw_args;          ///< per DRAW_* list, each of its `draws` mesh draws' workgroups x, y, z
@@ -64,7 +63,7 @@ public struct RasterGpu
     uint* coverage;           ///< visible dielectric and presence clusters, for the layer tiles
     uint* smoke;              ///< visible clusters of smoke entries, for the froxels
     uint* counts;             ///< COUNT_*
-    uint* slot_visibility;    ///< per instance slot: SLOT_*; null in a traced view
+    uint* slot_visibility;    ///< per instance slot: SLOT_*
     uint* bin_args;           ///< per surface bin: x, y, z; then the resolve's sequence count
     uint* bin_tiles;          ///< per bin: tile_capacity tile indices
     uint64_t sequences;       ///< the resolve's device-generated sequences, one per bin at most
@@ -78,7 +77,6 @@ public struct RasterGpu
     WImage2D<float> hzb[16];   ///< `gbuffer.hzb`, per mip
     uint tiles_x;             ///< $8 \times 8$ tiles per row
     uint tile_capacity;        ///< tiles each bin's list holds
-    uint candidate_capacity;   ///< entries of `candidates`
     uint work_capacity;        ///< second-pass work items the list holds
     uint visible_capacity;     ///< visible clusters the list holds
     uint bins;                ///< surface bins: linked surfaces + 1
@@ -88,7 +86,6 @@ public struct RasterGpu
     uint draws;               ///< mesh draws over each DRAW_* list
     uint draw_groups;         ///< list entries one of them covers at most, whole rows of GRID_X
     uint draw_first;          ///< in the record a mesh draw takes: the first list entry it covers
-    uint _pad;                ///< zero
 }
 
 /// `RasterGpu.args` offsets.
@@ -401,14 +398,11 @@ public bool box_near_eye(ViewConstants* v, Placement p, float3 lo, float3 hi)
     return true;
 }
 
-/// A view's last render of a scene, for kernels outside its raster that test what it saw: where
-/// that render placed the scene's copies.
+/// A view's last render of a scene, for kernels outside its raster that test what it saw.
 public struct SeenView
 {
     ViewConstants* view; ///< the view's constants
     Hzb hzb;             ///< its HZB (`GBufferGpu.hzb`) while that still holds the render, else none
-    uint current;        ///< nonzero for a render of this frame, which places copies as the frame does; else it placed them at their previous transforms
-    uint _pad;           ///< padding
 }
 
 /// Whether render `seen` saw none of the sphere at eye-relative `center` of `radius` m: it
@@ -918,7 +912,7 @@ public PrimaryHit primary_hit<D : IDrawn>(SceneRoot* s, ViewConstants* v, Visibl
         }
         hit.origin_scale = coordinate_scale(pl, vmax);
         i.user_tag = s.producers[entry].user_tag;
-        hit.origin = s.producers[entry].origin;
+        hit.origin = s.producers[entry].strands == STRANDS_TUBES ? ORIGIN_TUBE : s.producers[entry].origin;
     }
     else
     {
@@ -1032,8 +1026,8 @@ public PrimaryHit primary_hit(SceneRoot* s, ViewConstants* v, VisibleCluster vc,
 /// transform of the same mesh-space point. A producer batch with previous positions, a skinned
 /// copy skinned by last frame's palette, or an edit whose vertices a kernel moved, moves the
 /// point by its vertices' motion too, as does a drawn triangle, by the corners `hit` holds of
-/// last frame's draw. `depth_change` gets its linear depth then less that now.
-public float2 visible_motion(SceneRoot* s, ViewConstants* v, VisibleCluster vc, PrimaryHit hit, uint triangle, float3 relative, out float depth_change)
+/// last frame's draw.
+public float2 visible_motion(SceneRoot* s, ViewConstants* v, VisibleCluster vc, PrimaryHit hit, uint triangle, float3 relative)
 {
     float4 current = mul(v.clip_from_view, float4(view_from_relative(v, relative), 1.0));
     Placement p = hit.placement;
@@ -1088,6 +1082,5 @@ public float2 visible_motion(SceneRoot* s, ViewConstants* v, VisibleCluster vc, 
     }
     float3 prev_relative = place(prev, object) + v.eye_motion.xyz;
     float4 previous = mul(v.prev_clip_from_view, float4(mul(v.prev_view_from_world_rotation, float4(prev_relative, 0.0)), 1.0));
-    depth_change = previous.w - current.w;
     return motion_between(previous, current);
 }

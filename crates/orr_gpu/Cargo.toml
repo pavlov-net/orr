@@ -52,7 +52,6 @@ objc2.workspace = true
 objc2-foundation.workspace = true
 objc2-metal.workspace = true
 objc2-quartz-core = { workspace = true, features = [
-    "CABase",
     "CAEDRMetadata",
     "CALayer",
     "CAMetalLayer",

@@ -1,8 +1,8 @@
 //! Compiles the examples' kernels against orr's shader roots, with orr's Slang structs mapped to
-//! the Rust types orr publishes, and orr's kernels five times: with the planet's sky and medium
-//! linked, and beside them orr_terrain's grass on the examples' meadow (`grass/`), its ground and
-//! ocean about the ocean example's islet (`ocean/`), and its grass and ground over the lands of the
-//! terrain example (`terrain/`) and of the nvidia-forest one (`nvidia-forest/land/`).
+//! the Rust types orr publishes, and orr's kernels four times: with the planet's sky and medium
+//! linked, and beside them orr_terrain's grass on the examples' meadow (`grass/`) and its grass and
+//! ground over the lands of the terrain example (`terrain/`) and of the nvidia-forest one
+//! (`nvidia-forest/land/`).
 
 use orr_shaders::build::{Build, Error, LinkPoint};
 
@@ -22,37 +22,6 @@ fn build() -> Result<(), Error> {
         .compile()?;
     with_ground("terrain", "MountainSite", "MountainLand")
         .out_dir("linked_terrain")
-        .compile()?;
-    with_sky()
-        .dep("orr_terrain")
-        .include("ocean")
-        .include_as("orr_examples", "shaders")
-        .link(LinkPoint::Land, "land", "land", "IsletLand")
-        .link(
-            LinkPoint::Surface,
-            "ground",
-            "orr_terrain.ground.ground_surface",
-            "GroundSurface",
-        )
-        .link(
-            LinkPoint::Displacement,
-            "ground",
-            "orr_terrain.ground.ground_height",
-            "GroundHeight",
-        )
-        .link(
-            LinkPoint::Surface,
-            "ocean",
-            "orr_terrain.ocean.ocean_surface",
-            "OceanSurface",
-        )
-        .link(
-            LinkPoint::Displacement,
-            "ocean",
-            "orr_terrain.ocean.ocean_height",
-            "OceanDisplacement",
-        )
-        .out_dir("linked_ocean")
         .compile()?;
     with_ground("nvidia-forest/land", "PackSite", "PackLand")
         .out_dir("linked_forest")

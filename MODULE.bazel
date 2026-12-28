@@ -368,43 +368,17 @@ http_archive(
     url = "https://artifacts.aswf.io/io/aswf/openvdb/models/smoke1.vdb/1.0.0/smoke1.vdb-1.0.0.zip",
 )
 
-# NVIDIA's DLSS SDK, for `--dlss`: its headers, and the system's link libraries and shared ones. The
-# `dev` ones, which draw the debug overlay, load only in builds with a feature that Bazel's don't have.
-[
-    git_repository(
-        name = "dlss_" + os.lower(),
-        add_prefix = "sdk",
-        build_file = "//bazel:dlss.BUILD.bazel",
-        commit = "9981c6350dc58c0ce21f024fd65e31e851c31689",  # v310.9.16
-        remote = "https://github.com/NVIDIA/DLSS",
-        sparse_checkout_patterns = [
-            "/include/",
-            "/lib/%s_x86_64/" % os,
-            "!/lib/%s_x86_64/dev/" % os,
-        ],
-    )
-    for os in [
-        "Linux",
-        "Windows",
-    ]
-]
-
-# The weights of Open Image Denoise 3's temporal denoiser (Apache 2.0), as 8-bit integers: Intel's
-# network, and a smaller one that ZDisket pruned from it. Renovate follows both repositories'
-# branches.
-http_file(
-    name = "oidn_weights",
-    downloaded_file_path = "rtvtdu_col_dsalb_nrm_rgh_z_mvzb_i8.tza",
-    sha256 = "24d1eb050a86b5b0c35ccdeb5b7c317297415ff6c1d3cab93650a979c5211b1f",
-    # raw.githubusercontent.com has only the file's Git LFS pointer.
-    url = "https://media.githubusercontent.com/media/RenderKit/oidn-weights/8dbb37d77409ddc85afe581898600b2d6e175358/rtvtdu_col_dsalb_nrm_rgh_z_mvzb_i8.tza",
-)
-
-http_file(
-    name = "oidn_pruned_weights",
-    downloaded_file_path = "rtvtdu_col_dsalb_nrm_rgh_z_mvzb_game_i8.tza",
-    sha256 = "8ba517693123a81b0cf33bb5c2c243c557b3bcbbe86a145a22ca83f00764b52e",
-    url = "https://raw.githubusercontent.com/ZDisket/oidn3-vulkan/3b14ebc78fcdcc1868d96edeb2a87dd73e4e045a/weights/rtvtdu_col_dsalb_nrm_rgh_z_mvzb_game_i8.tza",
+# NVIDIA's DLSS SDK, for `--dlss`: its headers, link libraries and DLLs.
+git_repository(
+    name = "dlss",
+    add_prefix = "sdk",
+    build_file = "//bazel:dlss.BUILD.bazel",
+    commit = "9981c6350dc58c0ce21f024fd65e31e851c31689",  # v310.9.16
+    remote = "https://github.com/NVIDIA/DLSS",
+    sparse_checkout_patterns = [
+        "/include/",
+        "/lib/Windows_x86_64/",
+    ],
 )
 
 # The Vulkan headers that DLSS's include, which need no particular version.

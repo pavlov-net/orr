@@ -110,24 +110,6 @@
     },
     {
       "customType": "regex",
-      "description": "The weights of Open Image Denoise's network, at a commit of the branch Intel keeps them on",
-      "managerFilePatterns": ["/^MODULE\\.bazel$/"],
-      "matchStrings": ["/(?<depName>RenderKit/oidn-weights)/(?<currentDigest>[0-9a-f]{40})/"],
-      "datasourceTemplate": "git-refs",
-      "packageNameTemplate": "https://github.com/{{{depName}}}",
-      "currentValueTemplate": "oidn3"
-    },
-    {
-      "customType": "regex",
-      "description": "The weights of the smaller network pruned from it",
-      "managerFilePatterns": ["/^MODULE\\.bazel$/"],
-      "matchStrings": ["/(?<depName>ZDisket/oidn3-vulkan)/(?<currentDigest>[0-9a-f]{40})/"],
-      "datasourceTemplate": "git-refs",
-      "packageNameTemplate": "https://github.com/{{{depName}}}",
-      "currentValueTemplate": "main"
-    },
-    {
-      "customType": "regex",
       "description": "The Slang grammar the docs site highlights with, by its tag",
       "managerFilePatterns": ["/^docs/package\\.json$/"],
       "matchStrings": [
@@ -173,17 +155,6 @@
       "matchDepNames": ["NVIDIA-RTX/RTXNTC"],
       "versioning": "regex:^v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)(?:-beta)?$",
       "prBodyNotes": ["Check that orr_cook builds with its `ntc` feature against this release."]
-    },
-    {
-      "description": "A branch gives no release dates, so Renovate would hold its commits for good",
-      "matchDatasources": ["git-refs"],
-      "minimumReleaseAge": null,
-      "prBodyNotes": ["Update the file's sha256 in `MODULE.bazel`. If it is the same as before, the weights didn't change."]
-    },
-    {
-      "description": "Its branch holds the code too, and changes most days",
-      "matchDepNames": ["ZDisket/oidn3-vulkan"],
-      "schedule": ["* 0-8 1 * *"]
     },
     {
       "matchDepNames": ["shader-slang/slang-vscode-extension"],

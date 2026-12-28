@@ -1,25 +1,38 @@
 //! The scene's world cache: its cells, the resolve that runs in the scene pass, and its
 //! statistics.
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use orr_gpu::{
     Allocation, CommandList, ComputePipeline, Device, GpuPtr, Hazards, MemoryKind, Stages,
 };
-use orr_scene::SceneFeatures;
+use orr_scene::SceneRoot;
 
-use crate::scene::{FRAME_SLOTS, Ring, ScenePass, WorldCacheSettings, device_local};
-use crate::shaders::types::{WalkCount, WorldCacheGpu, WorldCacheStatsGpu};
-use crate::shaders::world_cache::{
-    CACHE_ANEW_FRAMES, CACHE_ANEW_SAMPLES, CACHE_SETTLED_SAMPLES, CELLS_PER_WALK_COUNT, COUNTERS,
-    resolve,
-};
+use crate::neural_cache::{self, NeuralCache, TrainPipelines};
+use crate::scene::{FRAME_SLOTS, Ring, WorldCacheSettings, device_local};
+use crate::shaders::types::{WorldCacheGpu, WorldCacheStatsGpu};
+use crate::shaders::world_cache::{COUNTERS, resolve};
 use crate::{Error, KernelSet, pipeline};
 
 /// Threads per resolve workgroup and workgroups per dispatch row (`world_cache/resolve`).
 const RESOLVE_GROUP: u64 = 256;
 const RESOLVE_ROW: u64 = 4096;
 
-/// Largest [`WorldCacheSettings::capacity_log2`]: 2.25 GiB of cells.
+/// Largest [`WorldCacheSettings::capacity_log2`]: 2 GiB of cells.
 pub const MAX_CAPACITY_LOG2: u32 = 26;
+
+/// Experiment: samples of history a cell keeps while its light changes. Under 8 it doesn't settle,
+/// so paths go on past it.
+pub static CHANGED_TRIAL: AtomicU32 = AtomicU32::new(8);
+
+/// Experiment: frames after a light's brightness changes in which cells keep little history (0 for
+/// none); how many samples of it; and how many more, in percent, every frame after those.
+pub static HINT_TRIAL: [AtomicU32; 3] = [AtomicU32::new(0), AtomicU32::new(4), AtomicU32::new(0)];
+
+/// Experiment: the change of a cell's light, in percent of it, after which the cell takes the new
+/// light over at once (0 for never), and the square of that change in hundredths of the variance of
+/// its frames.
+pub static SNAP_TRIAL: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(300)];
 
 /// The world cache after one frame's resolve.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -55,17 +68,22 @@ pub(crate) struct WorldCache {
     checks: Allocation<u32>,
     accumulated: Allocation<[u32; 4]>,
     resolved: Allocation<[u32; 2]>,
+    change: Allocation<u32>,
     premultiplied: Option<Premultiplied>,
-    walks: Allocation<WalkCount>,
     counters: Allocation<u32>,
     readback: Allocation<WorldCacheStatsGpu>,
     roots: Ring<WorldCacheGpu>,
+    /// What `roots` holds.
+    written: [Option<WorldCacheGpu>; FRAME_SLOTS],
+    /// The lights' changes seen (`BRIGHTNESS_CHANGES`), and the frame of the last.
+    lights_changed: (u32, Option<u64>),
     resolve_roots: Ring<resolve::Root>,
     clear: bool,
-    /// [`orr_scene::LightTables::brightness_changes`] at the last resolve.
-    brightness_changes: u32,
-    /// Frames since they last changed with light in the cache, or [`CACHE_ANEW_FRAMES`] and more.
-    since_change: u32,
+    neural: Option<NeuralCache>,
+    device: Device,
+    asks: u64,
+    /// Caches replaced at a frame, which lists recorded about then still read.
+    old: Vec<(u64, NeuralCache)>,
 }
 
 /// The cache's light premultiplied by albedo, where a view's sparse paths asked for it.
@@ -80,6 +98,7 @@ pub(crate) struct ResolvePipelines {
     resolve: ComputePipeline,
     sweep: ComputePipeline,
     finish: ComputePipeline,
+    train: TrainPipelines,
 }
 
 impl ResolvePipelines {
@@ -89,6 +108,7 @@ impl ResolvePipelines {
             resolve: pipeline(device, kernels, &resolve::MODULE, "resolve")?,
             sweep: pipeline(device, kernels, &resolve::MODULE, "sweep")?,
             finish: pipeline(device, kernels, &resolve::MODULE, "finish")?,
+            train: TrainPipelines::new(device, kernels)?,
         })
     }
 }
@@ -138,12 +158,8 @@ impl WorldCache {
             checks: device_local(device, capacity, "world cache checks")?,
             accumulated: device_local(device, capacity, "world cache samples")?,
             resolved: device_local(device, capacity, "world cache radiance")?,
+            change: device_local(device, capacity, "world cache change")?,
             premultiplied,
-            walks: device_local(
-                device,
-                capacity / u64::from(CELLS_PER_WALK_COUNT),
-                "walks through glass",
-            )?,
             counters: device_local(device, u64::from(COUNTERS), "world cache counters")?,
             readback: device.gpu_malloc(
                 MemoryKind::Readback,
@@ -151,10 +167,14 @@ impl WorldCache {
                 "world cache stats readback",
             )?,
             roots: Ring::new(device, "world cache roots")?,
+            written: [None; FRAME_SLOTS],
+            lights_changed: (orr_scene::BRIGHTNESS_CHANGES.load(Ordering::Relaxed), None),
             resolve_roots: Ring::new(device, "world cache resolve roots")?,
             clear: true,
-            brightness_changes: 0,
-            since_change: CACHE_ANEW_FRAMES,
+            neural: None,
+            device: device.clone(),
+            asks: u64::MAX,
+            old: Vec::new(),
         })
     }
 
@@ -172,73 +192,89 @@ impl WorldCache {
         self.clear = true;
     }
 
-    /// Writes slot `slot`'s cache root for the frame of `pass` and records its resolve.
+    /// Writes slot `slot`'s cache root for a frame focused on `focus` and records its
+    /// resolve.
     pub(crate) fn record(
         &mut self,
         list: &mut CommandList<'_>,
         pipelines: &ResolvePipelines,
         slot: usize,
-        pass: &ScenePass,
+        scene: GpuPtr<SceneRoot>,
+        focus: [f32; 3],
+        frame: u64,
     ) {
-        let changes =
-            std::mem::replace(&mut self.brightness_changes, pass.tables.brightness_changes);
-        let clear = std::mem::take(&mut self.clear);
-        self.since_change = if clear {
-            // Nothing in it is out of date.
-            CACHE_ANEW_FRAMES
-        } else if changes == self.brightness_changes {
-            self.since_change.saturating_add(1)
-        } else {
-            0
-        };
-        let anew = self.since_change < CACHE_ANEW_FRAMES;
         let s = &self.settings;
         let capacity = 1u64 << s.capacity_log2;
-        let cache = self.roots.write(
-            slot,
-            WorldCacheGpu {
-                checks: self.checks.gpu(),
-                accumulated: self.accumulated.gpu(),
-                resolved: self.resolved.gpu(),
-                premultiplied_accumulated: self
-                    .premultiplied
-                    .as_ref()
-                    .map_or(GpuPtr::NULL, |p| p.accumulated.gpu()),
-                premultiplied: self
-                    .premultiplied
-                    .as_ref()
-                    .map_or(GpuPtr::NULL, |p| p.resolved.gpu()),
-                counters: self.counters.gpu(),
-                walks: self.walks.gpu(),
-                focus: pass.focus,
-                lod_scale: s.lod_scale,
-                capacity_mask: (capacity - 1) as u32,
-                base_cell_log2: s.base_cell_log2,
-                settles: if anew {
-                    CACHE_ANEW_SAMPLES
-                } else {
-                    CACHE_SETTLED_SAMPLES
-                },
-                // Well before the resolve evicts it, so a cell only the camera sees stays.
-                idle: s.cell_lifetime / 2,
-            },
-        );
+        let clear = std::mem::take(&mut self.clear);
+        let changes = orr_scene::BRIGHTNESS_CHANGES.load(Ordering::Relaxed);
+        if changes != self.lights_changed.0 {
+            self.lights_changed = (changes, Some(frame));
+        }
+        let [hint, hint_samples, grow] = [0, 1, 2].map(|k| HINT_TRIAL[k].load(Ordering::Relaxed));
+        let since = match self.lights_changed.1 {
+            Some(at) if hint != 0 => (frame - at) as f32,
+            _ => f32::INFINITY,
+        };
+        let past = (since - hint as f32).max(0.0);
+        let kept = hint_samples as f32 + past * grow as f32 / 100.0;
+        // Until cells may keep as much as ever.
+        let limits = past == 0.0 || grow != 0 && kept < s.max_temporal_samples;
+        let hinted = since < if grow != 0 { 36.0 } else { hint as f32 };
+        let mut neural_clear = clear;
+        self.old.retain(|(replaced, _)| replaced + 8 > frame);
+        if clear || self.asks != neural_cache::asks() {
+            self.asks = neural_cache::asks();
+            self.old.extend(self.neural.take().map(|n| (frame, n)));
+            self.neural = NeuralCache::from_env(&self.device, list).expect("neural cache");
+            neural_clear = true;
+        }
+        let step = if clear {
+            1.0
+        } else {
+            neural_cache::STEP_TRIAL.swap(100, Ordering::Relaxed) as f32 / 100.0
+        };
+        let neural = self.neural.as_mut().map_or(GpuPtr::NULL, |n| {
+            n.write(slot, frame, neural_clear, step, hinted, since)
+        });
+        let written = WorldCacheGpu {
+            checks: self.checks.gpu(),
+            accumulated: self.accumulated.gpu(),
+            resolved: self.resolved.gpu(),
+            change: self.change.gpu(),
+            premultiplied_accumulated: self
+                .premultiplied
+                .as_ref()
+                .map_or(GpuPtr::NULL, |p| p.accumulated.gpu()),
+            premultiplied: self
+                .premultiplied
+                .as_ref()
+                .map_or(GpuPtr::NULL, |p| p.resolved.gpu()),
+            counters: self.counters.gpu(),
+            focus,
+            lod_scale: s.lod_scale,
+            capacity_mask: (capacity - 1) as u32,
+            base_cell_log2: s.base_cell_log2,
+            places: GpuPtr::NULL,
+            neural,
+        };
+        let cache = self.roots.write(slot, written);
+        self.written[slot] = Some(written);
         let root = self.resolve_roots.write(
             slot,
             resolve::Root {
                 cache,
-                scene: pass.scene,
+                scene,
                 stats: self.readback.gpu().offset(slot as u64),
                 capacity: capacity as u32,
                 cell_lifetime: s.cell_lifetime,
                 max_temporal_samples: s.max_temporal_samples,
                 clear: u32::from(clear),
-                frame: pass.frame as u32,
-                lights_changed: u32::from(self.since_change == 0),
-                folds: u32::from(pass.features.contains(SceneFeatures::INTERIORS)),
-                _pad0: 0,
-                _pad1: 0,
-                _pad2: 0,
+                frame: frame as u32,
+                step,
+                changed_samples: CHANGED_TRIAL.load(Ordering::Relaxed) as f32,
+                snap: SNAP_TRIAL[0].load(Ordering::Relaxed) as f32 / 100.0,
+                snap_noise: SNAP_TRIAL[1].load(Ordering::Relaxed) as f32 / 100.0,
+                hint: if limits { kept } else { 0.0 },
             },
         );
         let groups = capacity.div_ceil(RESOLVE_GROUP);
@@ -253,11 +289,20 @@ impl WorldCache {
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
         list.dispatch(&pipelines.sweep, root, grid);
         list.dispatch(&pipelines.finish, root, [1, 1, 1]);
+        if let Some(n) = &mut self.neural {
+            list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+            n.record(list, &pipelines.train, slot, neural_clear, step != 1.0);
+        }
     }
 
     /// The cache as slot `slot`'s frame reads it.
     pub(crate) fn root(&self, slot: usize) -> GpuPtr<WorldCacheGpu> {
         self.roots.at(slot)
+    }
+
+    /// What [`Self::root`] points to.
+    pub(crate) fn written(&self, slot: usize) -> Option<WorldCacheGpu> {
+        self.written[slot]
     }
 
     pub(crate) fn stats(&self, slot: usize) -> WorldCacheStats {

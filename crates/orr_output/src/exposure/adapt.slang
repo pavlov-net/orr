@@ -17,24 +17,29 @@ static const uint MODE_AUTO = 1;
 // ExposureState::initialized. A camera cut starts the state over, unset, before the frame is
 // lit. An unset state holds the exposure the view is lit with as its adapted exposure, so
 // the view is shown at its pre-exposure. A view's first frame with something to meter sets
-// the exposure by taking the target, and from then on it adapts.
+// the exposure by taking the target, and from then on it adapts. Its pre-exposure stays
+// where it started until a frame with `AdaptParams::step`, then follows the adapted
+// exposure: STATE_SET waits for that frame, STATE_ADAPTING has had it.
 static const uint STATE_UNSET = 0;
 static const uint STATE_SET = 1;
+static const uint STATE_ADAPTING = 2;
+// An adapting view's frame with nothing to meter may hide light that underflowed RGBA16F.
+// Pre-exposure does not show on a black frame, so it rises by this many stops a frame to
+// find it.
+static const float SEARCH_STOPS = 8.0;
 // The white point's range: correlated color temperature and distance from the locus.
 static const float CCT_MIN = 2500.0;
 static const float CCT_MAX = 7000.0;
 static const float DUV_LIMIT = 0.05;
-// Stops above the mean light a denoiser leaves in a black sky from which light there counts as the
-// scene's: what it leaves spreads over a few stops about its mean.
-static const float LEFT_STOPS = 4.0;
 
 struct AdaptParams
 {
     uint mode;
     float manual_ev100;
     uint physiological;
-    // 1 on the frame the view starts over on under auto exposure: with light to meter, the
-    // pre-exposure steps to the exposure it sets.
+    // 1 on a frame whose next one drops the histories that cannot rescale by the change of
+    // pre-exposure, ray reconstruction's: a view whose pre-exposure waits where it started
+    // may step it to its exposure.
     uint step;
     // Histogram range: EV100 at the bottom of bin 0 and EV per bin.
     float ev_min;
@@ -65,9 +70,8 @@ struct AdaptParams
     float white_histogram;
     float white_dome;
     float white_directional;
-    // The pre-exposure to step to, 0 to keep the last.
-    float pre_exposure;
     uint _pad0;
+    uint _pad1;
 }
 
 // What adapt read and wrote for one render, read back by the CPU.
@@ -85,8 +89,7 @@ struct ExposureTelemetryGpu
     uint metered;
     // `ExposureState::initialized` as this render left it.
     uint state;
-    // 1 where auto exposure had nothing to meter.
-    uint dark;
+    uint _pad0;
     SkyStats sky;
 }
 
@@ -142,51 +145,6 @@ struct Metered
     float2 xy;
 }
 
-// The meter's sums of one bin.
-struct Bin
-{
-    float weight;
-    float offset;
-    float2 xy;
-}
-
-// The histogram, read by a lane for each bin.
-static groupshared Bin bins[HISTOGRAM_BINS];
-
-// The sums at `words`, which are cleared for the next frame.
-Bin take_bin(uint* words)
-{
-    Bin bin = { float(*words), wide(words + 1), float2(wide(words + 3), wide(words + 5)) };
-    for (uint w = 0; w < HISTOGRAM_WORDS; w++)
-        *(words + w) = 0;
-    return bin;
-}
-
-// Takes bin `b`, with the light in a black sky where that isn't below `sky_ev100`.
-Bin metered_bin(AdaptParams* p, uint b, float sky_ev100)
-{
-    Bin bin = take_bin(root.histogram + HISTOGRAM_WORDS * b);
-    Bin sky = take_bin(root.histogram + HISTOGRAM_WORDS * (HISTOGRAM_BINS + b));
-    if (p.ev_min + float(b) * p.bin_ev >= sky_ev100)
-    {
-        bin.weight += sky.weight;
-        bin.offset += sky.offset;
-        bin.xy += sky.xy;
-    }
-    return bin;
-}
-
-// The EV100 from which light in a black sky counts, no higher than the top bin, which holds all light
-// above the range.
-float black_sky_ev100(AdaptParams* p)
-{
-    uint* left = root.histogram + HISTOGRAM_LEFT;
-    if (*left == 0)
-        return p.ev_min;
-    float mean = wide(left + 1) / (float(*left) * BIN_OFFSET_STEPS);
-    return p.ev_min + min(mean * p.bin_ev + LEFT_STOPS, float(HISTOGRAM_BINS - 1) * p.bin_ev);
-}
-
 // False when the histogram is empty.
 bool histogram_mean(AdaptParams* p, out Metered m)
 {
@@ -195,7 +153,7 @@ bool histogram_mean(AdaptParams* p, out Metered m)
     m.xy = D65_XY;
     float total = 0.0;
     for (uint b = 0; b < HISTOGRAM_BINS; b++)
-        total += bins[b].weight;
+        total += float(*(root.histogram + HISTOGRAM_WORDS * b));
     if (total == 0.0)
         return false;
     float low = p.filter_low * total;
@@ -206,18 +164,18 @@ bool histogram_mean(AdaptParams* p, out Metered m)
     float3 yxy = 0.0;
     for (uint b = 0; b < HISTOGRAM_BINS; b++)
     {
-        Bin bin = bins[b];
-        float count = bin.weight;
+        uint* bin = root.histogram + HISTOGRAM_WORDS * b;
+        float count = float(*bin);
         if (count == 0.0)
             continue;
         float w = min(below + count, high) - max(below, low);
         below += count;
         if (w <= 0.0)
             continue;
-        float ev = p.ev_min + (float(b) + (bin.offset / count + 0.5) / BIN_OFFSET_STEPS) * p.bin_ev;
+        float ev = p.ev_min + (float(b) + (wide(bin + 1) / count + 0.5) / BIN_OFFSET_STEPS) * p.bin_ev;
         sum += w * ev;
         weight += w;
-        float2 xy = bin.xy / (count * CHROMA_STEPS);
+        float2 xy = float2(wide(bin + 3), wide(bin + 5)) / (count * CHROMA_STEPS);
         yxy += w * luminance_from_ev100(ev) * float3(xy, 1.0);
     }
     if (weight <= 0.0)
@@ -274,16 +232,10 @@ float2 white_target(AdaptParams* p, Metered m, SkyStats sky)
 }
 
 [shader("compute")]
-[numthreads(HISTOGRAM_BINS, 1, 1)]
-void main(uint lane: SV_GroupIndex)
+[numthreads(1, 1, 1)]
+void main()
 {
     AdaptParams* p = root.params;
-    bins[lane] = metered_bin(p, lane, black_sky_ev100(p));
-    AllMemoryBarrierWithGroupSync();
-    if (lane != 0)
-        return;
-    for (uint w = 0; w < 3; w++)
-        *(root.histogram + HISTOGRAM_LEFT + w) = 0;
     ViewConstants* view = root.view;
     ExposureState cur = *(view.exposure + view.exposure_newest);
     float dt = view.delta_time;
@@ -308,12 +260,13 @@ void main(uint lane: SV_GroupIndex)
     ExposureState next = cur;
     next.prev_pre_exposure = cur.pre_exposure;
     bool snap = cur.initialized == STATE_UNSET;
+    bool hold = false;
     if (p.mode == MODE_MANUAL)
     {
         next.adapted_ev100 = p.manual_ev100;
         next.target_ev100 = p.manual_ev100;
         next.long_term_ev100 = p.manual_ev100;
-        next.initialized = STATE_SET;
+        next.initialized = STATE_ADAPTING;
     }
     else if (metered)
     {
@@ -335,21 +288,30 @@ void main(uint lane: SV_GroupIndex)
         next.adapted_ev100 = clamp(adapted, p.clamp_min, p.clamp_max);
         next.target_ev100 = clamp(target, p.clamp_min, p.clamp_max);
         next.long_term_ev100 = long_term;
-        next.initialized = STATE_SET;
+        next.initialized = cur.initialized == STATE_ADAPTING || p.step != 0 ? STATE_ADAPTING : STATE_SET;
     }
-    // With nothing to meter the exposure holds.
+    else
+    {
+        // Nothing to meter: hold the exposure.
+        hold = true;
+        if (cur.initialized == STATE_SET && p.step != 0)
+            next.initialized = STATE_ADAPTING;
+    }
 
-    // The pre-exposure keeps still while the view adapts. Ray reconstruction neither rescales its
-    // history nor takes the pre-exposure, so one that followed the adapted exposure would show
-    // old light in the wrong unit for as long as it moved. The CPU chooses its rare steps, on which
-    // that history drops. The histories orr keeps rescale by `pre_exposure / prev_pre_exposure`.
-    if (p.pre_exposure > 0.0)
-        next.pre_exposure = p.pre_exposure;
-    else if (p.step != 0 && metered)
-        next.pre_exposure = exposure_from_ev100(next.target_ev100);
-    // Light that comes back shows too bright until the view adapts, which is no reason for a denoiser
-    // to filter it as a brighter picture.
-    next.level = f32tof16(exposure_from_ev100(max(next.adapted_ev100, next.target_ev100)) / next.pre_exposure);
+    // Once a view adapts, pre-exposure follows the adapted exposure every frame. Ray
+    // reconstruction neither rescales its history nor takes the pre-exposure, so a step in
+    // it shows as a flash through that history: the one step a view takes, from the
+    // pre-exposure it started with to its first exposure, waits for a frame whose next one
+    // drops it. The histories orr keeps rescale by `pre_exposure / prev_pre_exposure`.
+    if (hold && cur.initialized == STATE_ADAPTING)
+    {
+        // An adapting view searches upward, no further than the exposure that keys the
+        // bottom of the histogram.
+        float highest = exposure_from_ev100(keyed(p, p.ev_min));
+        next.pre_exposure = max(cur.pre_exposure, min(cur.pre_exposure * exp2(SEARCH_STOPS), highest));
+    }
+    else if (next.initialized == STATE_ADAPTING)
+        next.pre_exposure = exposure_from_ev100(next.adapted_ev100);
 
     // White point: (0, 0) is unset and snaps at the next frame with light.
     bool white_set = cur.white_point_xy.y > 0.0;
@@ -381,7 +343,9 @@ void main(uint lane: SV_GroupIndex)
     t.pre_exposure = next.pre_exposure;
     t.metered = metered ? 1 : 0;
     t.state = next.initialized;
-    t.dark = p.mode == MODE_AUTO && !metered ? 1 : 0;
+    t._pad0 = 0;
     t.sky = sky;
     *root.telemetry = t;
+    for (uint w = 0; w < HISTOGRAM_BINS * HISTOGRAM_WORDS; w++)
+        *(root.histogram + w) = 0;
 }

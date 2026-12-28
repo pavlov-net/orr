@@ -3,6 +3,7 @@
 // stale cells, leaving tombstones, `sweep` empties the tombstones no key lies past, `finish`
 // writes the frame's statistics.
 #include "orr_root.h"
+import orr_color.luminance;
 import orr_shaders.packing;
 import orr_shaders.random;
 import orr_scene.tables;
@@ -19,11 +20,11 @@ struct Root
     float max_temporal_samples;
     uint clear;                  // 1: empty every cell and start the light estimate over
     uint frame;                  // low bits of the frame index, which the rounding draws by
-    uint lights_changed;         // 1: lights changed since the last frame, and every cell forgets
-    uint folds;                  // 1: the scene may hold solid glass, toward whose light views walk
-    uint _pad0;
-    uint _pad1;
-    uint _pad2;
+    float step;                  // what every cell is multiplied by, to try the lights changing
+    float changed_samples;       // samples of history a cell keeps while its light changes
+    float snap;                  // the change of a cell's light, as a share of it, that it takes over at once; 0 for none
+    float snap_noise;            // and that change's square, in variances of its frames
+    float hint;                  // samples of history a cell keeps for a while after a light changed; 0 for all
 }
 
 ORR_ROOT(Root);
@@ -48,7 +49,7 @@ void begin()
     n[COUNT_OCCUPIED] = 0;
     n[COUNT_EVICTED] = 0;
     n[COUNT_LIGHT_ESTIMATE] = asuint(light);
-    n[COUNT_RESCALE] = asuint(min(change, 1.0));
+    n[COUNT_RESCALE] = asuint(min(change, 1.0) * root.step);
     // A rise takes back the fall it undoes, so a flicker adds up to none.
     n[COUNT_FALL] = asuint(max(1.0 - change * (1.0 - CACHE_FALL_KEEP * asfloat(n[COUNT_FALL])), 0.0));
 }
@@ -66,18 +67,12 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
     bool evicted = false;
     if (i < root.capacity)
     {
-        if (i < root.capacity / CELLS_PER_WALK_COUNT)
-        {
-            if (root.clear != 0)
-                c.walks[i] = { 0, 0, 0, 0 };
-            else if (root.folds != 0)
-                fold_walks(c.walks + i);
-        }
         if (root.clear != 0)
         {
             c.checks[i] = 0;
             c.accumulated[i] = uint4(0);
             c.resolved[i] = uint2(0);
+            c.change[i] = 0;
             if (c.premultiplied != nullptr)
             {
                 c.premultiplied_accumulated[i] = uint4(0);
@@ -91,6 +86,7 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
             uint2 r = c.resolved[i];
             uint life = r.y & 0xFF;
             float history = cache_history(r);
+            bool responsive = cache_responsive_flag(r);
             float3 resolved = cache_radiance(r) * rescale;
             // The premultiplied light follows the cell's E / pi: the same weights, the same life.
             bool premultiplies = c.premultiplied != nullptr;
@@ -100,6 +96,15 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
             // history that the global light kept, however small, which the next samples outweigh.
             if (rescale < 1.0)
                 history *= rescale;
+            // A cell's light change moves only with its samples and the global light.
+            bool changes = a.w != 0 || rescale != 1.0;
+            LightChange change = LightChange();
+            if (changes)
+            {
+                change = unpack_light_change(c.change[i]);
+                change.fast *= rescale;
+                change.sigma *= rescale;
+            }
             if (a.w == 0)
             {
                 life += 1;
@@ -109,22 +114,32 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
             {
                 float n = float(a.w) / float(CACHE_SAMPLE_PARTS);
                 float3 sum = asfloat(a.xyz) * rescale;
-                float limit = max(root.max_temporal_samples, CACHE_SETTLED_SAMPLES);
+                float now = luminance_rec2020(sum) / n;
+                float limit = max(root.max_temporal_samples, CACHE_RESPONSIVE_SAMPLES);
                 if (history == 0.0)
                 {
                     resolved = sum / n;
                     scattered = scattered_sum / n;
+                    change.fast = now;
+                    change.sigma = 0.0;
                 }
                 else
                 {
-                    // A frame's own samples never set its weight, which would bias a cell whose
-                    // noise is skewed.
-                    if (asfloat(c.counters[COUNT_FALL]) > CACHE_FALL_LEAST)
-                        limit = CACHE_FALL_SHARE * c.settles;
+                    // The history a cell keeps follows its light's change before this frame,
+                    // which its last resolve left in its flag (a rescale scales that change with
+                    // the light), and the falls of the global light, so a frame never sets its own
+                    // weight.
+                    if (responsive)
+                        limit = root.changed_samples;
+                    if (asfloat(c.counters[COUNT_FALL]) > LIGHT_CHANGE_SHARE)
+                        limit = CACHE_FALL_SAMPLES;
+                    if (root.hint > 0.0)
+                        limit = min(limit, root.hint);
                     history = min(history, limit);
                     float moved = n / (history + n);
                     resolved = lerp(resolved, sum / n, moved);
                     scattered = lerp(scattered, scattered_sum / n, moved);
+                    change = light_change_after(change, now, moved);
                 }
                 history = min(min(history + n, limit), 255.0);
                 life = 0;
@@ -143,10 +158,26 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
                     resolved = float3(0.0);
                     scattered = float3(0.0);
                     history = 0.0;
+                    change = LightChange();
                 }
-                if (root.lights_changed != 0)
-                    history = min(history, CACHE_FORGOTTEN_SAMPLES);
-                uint state = life | cache_history_bits(history);
+                if (changes)
+                {
+                    float before = luminance_rec2020(resolved);
+                    responsive = light_changed(change, before);
+                    float d = change.fast - before;
+                    if (root.snap > 0.0 && before > 0.0 && abs(d) > root.snap * before && d * d > root.snap_noise * change.sigma * change.sigma)
+                    {
+                        // The light is now what the fast mean says: scale the old light to it, as
+                        // for a fall of the global light, and keep little of its history.
+                        float scale = change.fast / before;
+                        resolved *= scale;
+                        scattered *= scale;
+                        change.sigma *= min(scale, 1.0);
+                        history = min(history, root.changed_samples) * min(scale, 1.0 / scale);
+                    }
+                    c.change[i] = pack_light_change(change);
+                }
+                uint state = life | cache_history_bits(history) | (responsive ? CACHE_FLAG_RESPONSIVE : 0u);
                 // Rounded at random: a frame's move toward its samples is often under half a step
                 // of a channel well below the cell's brightest (one shared exponent), which
                 // rounding to nearest would drop every frame, holding the channel where the last
@@ -155,7 +186,7 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
                 c.resolved[i] = uint2(pack_rgb9e5(resolved * CACHE_STORE_SCALE, u), state);
                 // A lookup passes over a cell yet to settle as it does a tombstone.
                 if (premultiplies)
-                    c.premultiplied[i] = uint2(cache_settled(c, history) ? c.checks[i] : CACHE_TOMBSTONE, pack_rgb9e5(scattered * CACHE_STORE_SCALE, u));
+                    c.premultiplied[i] = uint2(cache_settled(history) ? c.checks[i] : CACHE_TOMBSTONE, pack_rgb9e5(scattered * CACHE_STORE_SCALE, u));
                 occupied = true;
             }
             c.accumulated[i] = uint4(0);

@@ -5,7 +5,6 @@ mod accel;
 mod aftermath;
 mod cache;
 mod command;
-mod coopmat;
 mod coopvec;
 mod debug;
 mod device;
@@ -28,7 +27,6 @@ mod ray;
 mod rtas;
 mod sparse;
 mod spirv;
-mod surface;
 mod swapchain;
 mod texture;
 #[cfg(windows)]

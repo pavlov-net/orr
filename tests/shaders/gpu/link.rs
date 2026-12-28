@@ -250,7 +250,6 @@ fn renderer_accepts_a_set_built_against_its_kernels() {
             "orr_lighting.light_sampling.directional",
             "orr_lighting.media.aerial",
             "orr_lighting.media.apply",
-            "orr_lighting.media.apply_reference",
             "orr_lighting.media.froxel",
             "orr_lighting.media.froxel_light",
             "orr_lighting.media.particle_draw",

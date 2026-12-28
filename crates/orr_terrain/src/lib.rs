@@ -1,12 +1,10 @@
-//! Terrain on orr: the ground, what grows on it and the sea beside it.
+//! Terrain on orr: the ground and what grows on it.
 //!
-//! [`ground`] shows an application's land under its own materials, [`grass`] draws and traces
-//! fields of blades derived each frame, with nothing stored per blade, and [`ocean`] lays a wind sea
-//! out to the horizon, whose waves calm toward the land's shores. Each works without the others.
+//! [`ground`] shows an application's land under its own materials, and [`grass`] draws and traces
+//! fields of blades derived each frame, with nothing stored per blade. Each works without the other.
 
 pub mod grass;
 pub mod ground;
-pub mod ocean;
 mod space;
 
 /// Generated kernel modules and the Rust types of the crate's Slang structs.

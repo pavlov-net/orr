@@ -116,72 +116,20 @@ def _run_env(program):
         "//conditions:default": {"ORR_PATH_MAP": ".="},
     })
 
-def _with_dlss(value, otherwise):
-    """`value` of the DLSS SDK's repository for the target, or `otherwise` in a build without it."""
-    return select({
-        "//bazel:dlss_linux": value("@dlss_linux"),
-        "//bazel:dlss_windows": value("@dlss_windows"),
-        "//conditions:default": otherwise,
-    })
-
-# What building orr_dlss reads, and its build script's environment.
-DLSS_BUILD_FILES = _with_dlss(
-    lambda sdk: [
-        sdk + "//:build",
-        "@vulkan_headers//:headers",
+# NVIDIA's DLLs, which orr_dlss loads as a program runs.
+_DLSS_DLLS = select({
+    "//bazel:dlss_windows": [
+        "@dlss//:dlls",
+        "@dlss//:sdk",
     ],
-    [],
-)
-DLSS_BUILD_ENV = _with_dlss(
-    lambda sdk: {
-        "CLANG_PATH": "$(CLANG_PATH)",
-        "DLSS_SDK": sdk_directory(sdk + "//:build"),
-        "LIBCLANG_PATH": "$(LIBCLANG_PATH)",
-        "VULKAN_SDK": sdk_directory("@vulkan_headers//:headers"),
-    },
-    {},
-)
-
-# NVIDIA's shared libraries, which orr_dlss loads as a program runs.
-_DLSS_SHARED_LIBRARIES = _with_dlss(
-    lambda sdk: [
-        sdk + "//:sdk",
-        sdk + "//:shared_libraries",
-    ],
-    [],
-)
-
-def _dlss_env(root):
-    """Where those are, by the way to the directory the build runs in, for Windows (`_run_env`)."""
-    return select({
-        "//bazel:dlss_linux": {"DLSS_SDK": "$(rootpath @dlss_linux//:sdk)"},
-        "//bazel:dlss_windows": {"DLSS_SDK": root + "external/$(rlocationpath @dlss_windows//:sdk)"},
-        "//conditions:default": {},
-    })
-
-_OIDN_WEIGHTS = {
-    "OIDN_PRUNED_WEIGHTS": "@oidn_pruned_weights//file",
-    "OIDN_WEIGHTS": "@oidn_weights//file",
-}
-
-# The weights of Open Image Denoise's networks, which nothing runs on a Mac.
-OIDN_WEIGHTS = select({
-    "@platforms//os:macos": [],
-    "//conditions:default": _OIDN_WEIGHTS.values(),
+    "//conditions:default": [],
 })
 
-def oidn_env(root = ""):
-    """The variables that name them.
-
-    Args:
-      root: The way to the directory the build runs in, for Windows (`_run_env`); tests start there."""
+def _dlss_env(root):
+    """Where those are, by the way to the directory the build runs in."""
     return select({
-        "@platforms//os:macos": {},
-        "@platforms//os:windows": {
-            name: root + "external/$(rlocationpath %s)" % file
-            for name, file in _OIDN_WEIGHTS.items()
-        },
-        "//conditions:default": {name: "$(rootpath %s)" % file for name, file in _OIDN_WEIGHTS.items()},
+        "//bazel:dlss_windows": {"DLSS_SDK": root + "external/$(rlocationpath @dlss//:sdk)"},
+        "//conditions:default": {},
     })
 
 # What the loader, the driver and the window system read, and the settings of the tests' devices.
@@ -195,13 +143,11 @@ _GPU_ENV = [
     "NV_ALLOW_RAYTRACING_VALIDATION",
     "ORR_AFTERMATH_DIR",
     "ORR_CAPTURE",
-    "ORR_DENOISER",
     "ORR_DIAGNOSTICS",
     "ORR_GPU_EXPECT_FAULT",
     "ORR_SHADER_ASSERTS",
     "ORR_SHADER_CLUSTERS",
     "ORR_SHADER_DEBUG_INFO",
-    "ORR_SHADER_FLOAT_ADD",
     "ORR_SHADER_NEURAL",
     "ORR_SHADER_OMM",
     "ORR_TEST_SPECIALIZED",
@@ -212,7 +158,6 @@ _GPU_ENV = [
     "VK_KHRONOS_VALIDATION_VALIDATE_SYNC",
     "VK_LAYER_PATH",
     "WAYLAND_DISPLAY",
-    "XAUTHORITY",
     "XDG_CACHE_HOME",
     "XDG_RUNTIME_DIR",
     "__GL_SHADER_DISK_CACHE_PATH",
@@ -663,7 +608,7 @@ def orr_test(
         } | _dlss_env("") | env
 
         # Bazel can't see the driver, whose version is in the file.
-        data = data + _DLSS_SHARED_LIBRARIES + ["@host_tools//:gpu.txt"]
+        data = data + _DLSS_DLLS + ["@host_tools//:gpu.txt"]
 
         # A driver with nothing cached can compile for longer than a `medium` test's 5 minutes.
         kwargs = {"timeout": "long"} | kwargs
@@ -834,8 +779,8 @@ def orr_binary(
         binary_name = binary_name,
         srcs = srcs,
         crate_root = crate_root,
-        data = data + _DLSS_SHARED_LIBRARIES + (OIDN_WEIGHTS if dev else []) + ["%s:kernels" % package for package in kernels],
-        env = _run_env(binary_name) | _dlss_env(_build_directory(binary_name) + "/") | (oidn_env(_build_directory(binary_name) + "/") if dev else {}),
+        data = data + _DLSS_DLLS + ["%s:kernels" % package for package in kernels],
+        env = _run_env(binary_name) | _dlss_env(_build_directory(binary_name) + "/"),
         rustc_env = _rustc_env(),
         deps = all_crate_deps(normal = True, normal_dev = dev) + ([lib] if lib else []),
         **(_program_attributes(crate) | kwargs),

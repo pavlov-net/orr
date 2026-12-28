@@ -15,7 +15,7 @@ Ray reconstruction denoises path-traced radiance and upscales it to the window's
 in a single pass. Enabling it makes the single biggest visual and performance difference in a
 real-time orr app.
 
-### Windows and Linux: DLSS (NVIDIA NGX)
+### Windows: DLSS (NVIDIA NGX)
 
 Make sure you configured `DLSS_SDK`, `VULKAN_SDK`, and LLVM/clang as described in
 [Setup](/start/setup/).
@@ -57,10 +57,11 @@ if let Ok(dlss) = DlssSdk::new(&gpu, PROJECT_ID) {
 If the user is on a machine without DLSS support (or `DLSS_SDK` wasn't set at build time),
 `DlssSdk::new` returns an `Err` and your app gracefully keeps running without ray reconstruction.
 
-:::note[Shipping DLSS with your app]
-During development, NGX automatically finds its shared libraries inside `DLSS_SDK`. When
-distributing your app, copy them next to your executable. `crates/orr_dlss/README.md` lists the files
-for each system, and NVIDIA's license and attribution requirements.
+:::note[Shipping DLSS with your Windows app]
+During development, NGX automatically finds its feature DLLs inside `DLSS_SDK`. When distributing
+your app, copy `nvngx_dlss.dll`, `nvngx_dlssd.dll`, and `nvngx_dlssg.dll` from
+`$DLSS_SDK/lib/Windows_x86_64/rel/` next to your executable (never ship the `dev` DLLs). Check
+`crates/orr_dlss/README.md` for NVIDIA's license and attribution requirements.
 :::
 
 ### macOS: MetalFX (Apple silicon)
@@ -75,27 +76,6 @@ the renderer:
     renderer.set_reconstruction(metalfx);
 }
 ```
-
-### Other Vulkan GPUs: Open Image Denoise
-
-[`orr::output::Oidn`](/rust/orr_output/oidn/) runs the temporal denoiser and upscaler of Intel's
-Open Image Denoise 3 on any Vulkan GPU orr supports, and uses the GPU's matrix units where the
-driver offers them. It upscales up to 3 times per axis and has no frame generation.
-
-Ship the network's weights with your app: `rtvtdu_col_dsalb_nrm_rgh_z_mvzb_i8.tza` from
-[its weights repository](https://github.com/RenderKit/oidn-weights/tree/oidn3). A smaller network
-pruned from it, which is faster and less exact, loads the same way.
-
-```rust
-#[cfg(not(target_vendor = "apple"))]
-{
-    let weights = std::fs::read("rtvtdu_col_dsalb_nrm_rgh_z_mvzb_i8.tza")?;
-    renderer.set_reconstruction(orr::output::Oidn::new(&gpu, &weights)?);
-}
-```
-
-orr's examples use it where the GPU has no DLSS. Set `ORR_DENOISER=oidn`, or `oidn-pruned` for the
-smaller network, to use it on an NVIDIA GPU too.
 
 ### Choosing a quality preset
 

@@ -23,9 +23,10 @@ use orr::gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, Time
 use orr::lighting::{LightReuse, SceneLightingSettings, ViewLighting};
 use orr::math::Vec3;
 use orr::math::camera::rh::view;
-use orr::output::{DisplayRequest, ScreenshotRequest, ViewOutput};
-use orr::scene::{FrameTime, Lens, Projection, RendererDesc, TextureFilter};
+use orr::output::{Display, DisplayRequest, ScreenshotRequest, ViewOutput};
+use orr::scene::{FrameTime, Lens, Light, Projection, RendererDesc, TextureFilter};
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
+use orr_examples::changes::{Movers, Path, level, scaled};
 use orr_examples::perf::Perf;
 use orr_examples::town::{FOV_Y, STILL_ANGLE, TARGET, Town, bulbs, orbit_eye};
 use orr_examples::window::Window;
@@ -51,10 +52,20 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     let gpu = device();
     let mut window = (!options.headless).then(|| Window::new("orr many-lights", 1920, 1080));
     let desc = RendererDesc::default();
-    let mut display = window
-        .as_ref()
-        .map(|w| w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight));
+    let mut display = window.as_ref().map(|w| {
+        Display::new(
+            gpu,
+            w.window_handle(),
+            w.display_handle(),
+            &DisplayRequest::default(),
+            desc.frames_in_flight,
+        )
+        .expect("display")
+    });
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
+    if std::env::var_os("ORR_REC").is_some() {
+        orr_examples::enable_reconstruction(&mut renderer);
+    }
     let _workers = Workers::machine(renderer.loading());
 
     let power = options.has("--power");
@@ -64,7 +75,11 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         .value("--candidates")
         .map(|n| n.parse().expect("--candidates N"));
     let lighting = ViewLighting {
-        local_light_share: if power { 0.0 } else { 0.5 },
+        local_light_share: if power {
+            0.0
+        } else {
+            defaults.local_light_share
+        },
         light_reuse: options.has("--light-reuse").then(|| LightReuse {
             candidates: candidates.unwrap_or(reuse.candidates),
             neighbors: options
@@ -77,6 +92,26 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         primary_di_candidates: candidates.unwrap_or(defaults.primary_di_candidates),
         ..defaults
     };
+    // Along the street in front of the camera's side of the square, as fast as a car in a town.
+    let street = |at: f32, y: f32| Vec3::new(-14.0, y, at);
+    let mut movers = Movers::load(
+        &mut renderer,
+        [
+            Some(Path {
+                from: street(20.5, 1.0),
+                velocity: Vec3::X * 5.0,
+                size: 1.0,
+            }),
+            None,
+            None,
+            Some(Path {
+                from: Vec3::new(9.0, 0.0, 24.0),
+                velocity: Vec3::NEG_Z * 9.0,
+                size: 2.0,
+            }),
+        ],
+        20_000.0,
+    );
     let town = Town::load(
         &mut renderer,
         &SceneLightingSettings {
@@ -112,6 +147,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     let mut previous = 0.0;
     let mut perf = Perf::default();
     let mut last: Option<(u64, TimelinePoint)> = None;
+    let mut was = [1.0; 2];
     for i in 0.. {
         if frames.is_some_and(|n| i >= n) {
             break;
@@ -161,6 +197,27 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
                 continue;
             }
         };
+        {
+            let mut w = f.scene(town.scene).expect("scene writer");
+            for (what, near) in [("lamps", f64::INFINITY), ("some", 12.0)] {
+                let level = level(what);
+                if level == was[usize::from(what == "some")] {
+                    continue;
+                }
+                was[usize::from(what == "some")] = level;
+                for (id, light) in &town.lights {
+                    let p = match light {
+                        Light::Sphere { position, .. } => *position,
+                        Light::Rect { center, .. } => *center,
+                        _ => continue,
+                    };
+                    if p.with_y(0.0).length() < near {
+                        w.set_light(*id, &scaled(light, level)).expect("a lamp");
+                    }
+                }
+            }
+            movers.update(&mut w);
+        }
         f.render_view(
             &LitView {
                 scene: town.scene,

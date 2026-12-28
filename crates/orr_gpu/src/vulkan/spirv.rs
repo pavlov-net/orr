@@ -5,7 +5,6 @@ use std::borrow::Cow;
 const OP_CAPABILITY: u32 = 17;
 const CAPABILITY_ABORT: u32 = 5120;
 const CAPABILITY_COOPERATIVE_VECTOR: u32 = 5394;
-const CAPABILITY_COOPERATIVE_MATRIX: u32 = 6022;
 const OP_ENTRY_POINT: u32 = 15;
 const OP_VARIABLE: u32 = 59;
 const STORAGE_TASK_PAYLOAD: u32 = 5402;
@@ -39,11 +38,6 @@ pub(super) fn aborts(code: &[u32]) -> bool {
 /// Whether the module declares `CooperativeVectorNV`, which needs cooperative vectors.
 pub(super) fn cooperative_vectors(code: &[u32]) -> bool {
     declares(code, CAPABILITY_COOPERATIVE_VECTOR)
-}
-
-/// Whether the module declares `CooperativeMatrixKHR`, which needs cooperative matrices.
-pub(super) fn cooperative_matrices(code: &[u32]) -> bool {
-    declares(code, CAPABILITY_COOPERATIVE_MATRIX)
 }
 
 /// The interface ids of entry point `name`.

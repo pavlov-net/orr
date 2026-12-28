@@ -12,9 +12,9 @@ use orr_gpu::{
 };
 use orr_math::{DMat3, DVec3};
 use orr_output::{
-    CapturePass, ComposeSource, Denoised, DisplayRequest, ExposurePass, ExposureTelemetry,
-    GlareComposite, GlareMethod, GlarePass, OutputKernels, OutputView, ResolvedDisplay,
-    SceneCapturePass, Screenshot, ScreenshotRequest, TonemapImages, TonemapPass, ViewOutput,
+    CapturePass, ComposeSource, DisplayRequest, ExposurePass, ExposureTelemetry, GlareComposite,
+    GlareMethod, GlarePass, OutputKernels, OutputView, ResolvedDisplay, SceneCapturePass,
+    Screenshot, ScreenshotRequest, TonemapImages, TonemapPass, ViewOutput,
 };
 use orr_scene::testing::{device, read_buffer, read_texture, wait};
 use orr_scene::{ExposureState, Glare, SkyStats, ViewConstants};
@@ -60,8 +60,7 @@ pub struct Harness {
     sky: Allocation<SkyStats>,
     radiance: Texture,
     linear: Texture,
-    textures: Vec<Texture>,
-    denoised: Option<(Denoised, [u32; 2])>,
+    masks: Vec<Texture>,
     radiance_store: StorageImageIndex,
     radiance_index: TextureIndex,
     linear_store: StorageImageIndex,
@@ -143,8 +142,7 @@ impl Harness {
             sky,
             radiance,
             linear,
-            textures: Vec::new(),
-            denoised: None,
+            masks: Vec::new(),
             radiance_store,
             radiance_index,
             linear_store,
@@ -190,38 +188,25 @@ impl Harness {
 
     /// A metering mask that weighs every pixel `weight`.
     pub fn uniform_mask(&mut self, weight: f32) -> TextureIndex {
-        self.texture("metering mask", [1, 1], &[[weight; 4]])
-    }
-
-    /// Makes the image a denoiser's from here on, which read and wrote `denoised` at `extent`.
-    pub fn set_denoised(&mut self, extent: [u32; 2], denoised: Denoised) {
-        self.denoised = Some((denoised, extent));
-    }
-
-    /// An RGBA16F texture of `texels`, row by row, which the harness keeps.
-    pub fn texture(&mut self, name: &str, extent: [u32; 2], texels: &[[f32; 4]]) -> TextureIndex {
         let gpu = device();
         let usage = TextureUsage::SAMPLED | TextureUsage::STORAGE;
-        let desc = TextureDesc::d2(Format::Rgba16Float, extent[0], extent[1], usage);
-        let texture = gpu
-            .create_texture(&desc, TextureMemory::Dedicated, name)
+        let desc = TextureDesc::d2(Format::Rgba16Float, 1, 1, usage);
+        let mask = gpu
+            .create_texture(&desc, TextureMemory::Dedicated, "metering mask")
             .unwrap();
-        let mut upload = gpu
-            .gpu_malloc::<[f16; 4]>(MemoryKind::Upload, texels.len() as u64, name)
+        let mut texel = gpu
+            .gpu_malloc::<[f16; 4]>(MemoryKind::Upload, 1, "metering mask texel")
             .unwrap();
-        for (to, from) in upload.as_mut_slice().unwrap().iter_mut().zip(texels) {
-            *to = from.map(f16::from_f32);
-        }
+        texel.as_mut_slice().unwrap()[0] = [f16::from_f32(weight); 4];
         let queue = gpu.queue(QueueKind::Render).unwrap();
         let mut list = queue.command_list().unwrap();
-        list.discard(&texture);
-        let whole = TextureRegion::whole_mip(texture.desc(), 0);
-        list.copy_to_texture(&texture, &whole, upload.gpu().cast());
+        list.discard(&mask);
+        let whole = TextureRegion::whole_mip(mask.desc(), 0);
+        list.copy_to_texture(&mask, &whole, texel.gpu().cast());
         list.barrier(Stages::TRANSFER, Stages::ALL, Hazards::empty());
         wait(queue.submit(vec![list], &[]).unwrap());
-        let slot = gpu.alloc_image_slot().unwrap();
-        let index = gpu.write_sampled(slot, &texture, &ViewDesc::default());
-        self.textures.push(texture);
+        let index = gpu.write_sampled(gpu.alloc_image_slot().unwrap(), &mask, &ViewDesc::default());
+        self.masks.push(mask);
         index
     }
 
@@ -255,7 +240,7 @@ impl Harness {
         constants.exposure_slot = (self.frame % 2) as u32;
         constants.exposure_newest = constants.exposure_slot;
         constants.exposure_next = constants.exposure_slot ^ 1;
-        constants.extent = self.denoised.map_or(self.extent, |(_, extent)| extent);
+        constants.extent = self.extent;
         constants.frame_index = self.frame as u32;
         constants.delta_time = self.dt;
         self.constants.as_mut_slice().unwrap()[0] = constants;
@@ -276,7 +261,7 @@ impl Harness {
             r,
             g,
             b,
-            history: if cut || self.output.pre_exposure_steps() {
+            history: if cut || self.output.pre_exposure_steps(completed) {
                 0.0
             } else {
                 self.history
@@ -327,7 +312,6 @@ impl Harness {
                 &ExposurePass {
                     source: self.radiance_index,
                     extent: self.extent,
-                    denoised: self.denoised.map(|(denoised, _)| denoised),
                     view,
                     sky: self.sky.gpu(),
                     frame: self.frame,
@@ -417,11 +401,6 @@ impl Harness {
             };
             read_buffer(c.weights, entries)
         })
-    }
-
-    /// The exposure the next frame is lit with, unless it is a cut.
-    pub fn next_exposure(&self) -> ExposureState {
-        read_buffer(self.exposure.gpu(), 2)[(self.frame % 2) as usize ^ 1]
     }
 
     /// The view's output state.

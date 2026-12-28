@@ -2,10 +2,11 @@
 //! a glowing panel on a ground, under `orr_atmosphere`'s sky and medium and a sun. Each frame
 //! traces one path per pixel, auto exposure meters and adapts to the result, and an egui
 //! overlay shows the exposure. The camera orbits the scene; a still camera averages its
-//! frames in a scene-referred hook. Windowed runs denoise with ray reconstruction.
+//! frames in a scene-referred hook. Windowed runs denoise with DLSS ray reconstruction where
+//! NGX is available.
 //!
 //! `viewer [--still] [--reference] [--frames N] [--headless] [--out file.png]`. `--reference`
-//! renders the accumulation reference at 64 bounces and 64 dielectric vertices, without a denoiser.
+//! renders the accumulation reference at 64 bounces and 64 dielectric vertices, without DLSS.
 //! Headless runs keep the camera still, render 480 x 270 for 120 frames unless told otherwise
 //! and write the last frame as a PNG; windowed runs with `--out` write their last frame as the
 //! window shows it, overlay included.
@@ -17,8 +18,8 @@ use orr::lighting::{ReferenceSettings, ViewLighting};
 use orr::math::Vec3;
 use orr::math::camera::rh::view;
 use orr::output::{
-    AccumulatedImage, Accumulator, DisplayRequest, ExposureTelemetry, HookPass, ResolvedDisplay,
-    ScreenshotRequest, ViewOutput,
+    AccumulatedImage, Accumulator, Display, DisplayRequest, ExposureTelemetry, HookPass,
+    ResolvedDisplay, ScreenshotRequest, ViewOutput,
 };
 use orr::scene::{FrameTime, Lens, Projection, RendererDesc, TextureFilter};
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
@@ -59,9 +60,16 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         kernels: &KERNELS,
         ..RendererDesc::default()
     };
-    let mut display = window
-        .as_ref()
-        .map(|w| w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight));
+    let mut display = window.as_ref().map(|w| {
+        Display::new(
+            gpu,
+            w.window_handle(),
+            w.display_handle(),
+            &DisplayRequest::default(),
+            desc.frames_in_flight,
+        )
+        .expect("display")
+    });
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     let reference = options.has("--reference");
     if !options.headless && !reference {

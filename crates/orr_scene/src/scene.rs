@@ -15,7 +15,7 @@ use orr_pack::mesh::{Section, SurfaceClass};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::FocusPoint;
-use crate::air::{Air, HeldCells, Wind};
+use crate::air::{Air, Wind};
 use crate::decals::{Bins, Decal, DecalChannels, DecalId, Listing, decal_gpu, listing};
 use crate::domes::{Dome, DomeId};
 use crate::groom::{self, GroomDesc, GroomPose};
@@ -1172,10 +1172,6 @@ pub(crate) struct SceneCpu {
     pub(crate) air: Air,
     /// The air of the scene's last update.
     pub(crate) air_shown: Option<Air>,
-    /// The frame of that update, and `air` and `air_shown` before it, which come back if the frame
-    /// is dropped: what fills the cells of its air never ran.
-    pub(crate) air_before: Option<(u64, Air, Option<Air>)>,
-    pub(crate) air_cells: HeldCells,
     pub(crate) near_range: f32,
     pub(crate) ptlas: Ptlas,
     pub(crate) lights: crate::lights::LightKinds,
@@ -1981,7 +1977,6 @@ impl Scene {
             entries: self.tables.emissive.capacity(),
             producers: self.tables.producers.capacity(),
             producer_clusters: cpu.producer_cluster_room,
-            brightness_changes: cpu.lights.brightness.changes,
         }
     }
 
@@ -2679,8 +2674,6 @@ impl Scene {
                 surface_data: 0,
                 air: Air::default(),
                 air_shown: None,
-                air_before: None,
-                air_cells: HeldCells::default(),
                 near_range: 256.0,
                 ptlas: Ptlas::new(device, desc)?,
                 lights: crate::lights::LightKinds::default(),
@@ -4391,6 +4384,7 @@ impl<'f> SceneWriter<'f> {
             },
             materials: &[d.material.unwrap_or(groom.materials[d.section as usize])],
             transform: d.transform,
+            origin: d.origin,
             previous_positions: moves,
             vertex_colors: groom.colored(),
             flags: d.flags,
@@ -4708,6 +4702,7 @@ impl<'f> SceneWriter<'f> {
         cpu.ptlas.set_light(id.0, proxied);
         cpu.lights.set(id.0, Some(light));
         out[0] = light_gpu(light, cpu.origin_cell, self.cell_log2);
+        crate::lights::note_brightness(id.0, out[0].color);
         cpu.records
             .push(Record::values(self.next_seq(), table.entry(id.0), src, 1));
         Ok(())
@@ -4865,7 +4860,7 @@ impl<'f> SceneWriter<'f> {
     }
 
     /// Sets the wind over the scene from this frame on. Panics on a wind that is not finite and on a
-    /// field without cells, whose cells have no size or whose shortest gusts have no length.
+    /// field without cells or whose cells have no size.
     pub fn set_wind(&mut self, wind: &Wind) {
         let field = wind.field.as_ref().is_none_or(|f| {
             f.cells != GpuPtr::NULL
@@ -4873,7 +4868,6 @@ impl<'f> SceneWriter<'f> {
                 && f.cell > 0.0
                 && f.cell.is_finite()
                 && f.corner.is_finite()
-                && f.gusts > 0.0
         });
         assert!(
             wind.velocity.is_finite() && wind.gustiness.is_finite() && field,

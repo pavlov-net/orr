@@ -1,17 +1,17 @@
 //! The archives the pack's assets cook into: the ground with what covers it, its materials, each
-//! species of plants, and the props. One that would come out the same stays as it is, and the others
-//! cook together, so that none waits for the largest plant of another.
+//! species of plants, and the props. Each cooks alone, so the cook holds one at a time, and one that
+//! would come out the same stays as it is.
 
+use std::cell::LazyCell;
 use std::collections::BTreeSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::time::Instant;
 
 use orr::pack::{Archive, AssetId, Class, Target};
 use orr_cook::{ArchiveSpec, AssetSpec, CookOptions, Manifest, Source};
 use orr_examples::fetch::TempDir;
 use orr_examples::read_blob;
-use rayon::prelude::*;
 
 use crate::config::{Config, SIZES};
 use crate::cover::{self, Cover};
@@ -24,6 +24,8 @@ const RECIPE: u32 = 5;
 const STAMP: &str = "stamp";
 const COVER: &str = "cover";
 const HEIGHTS: &str = "heights";
+/// Of the working set orr's cook plans its jobs by.
+const WORKING_SET: u64 = 8 << 30;
 
 /// The archives, by path.
 pub(crate) struct Pack {
@@ -69,35 +71,39 @@ fn fresh(path: &Path, stamp: u64) -> bool {
     Archive::open(path).is_ok_and(|a| blob(&a, STAMP).as_deref() == Some(&stamp.to_le_bytes()))
 }
 
-/// `assets` as the archive at `path`, unless it holds them already.
-fn due(path: &Path, stamp: u64, assets: impl FnOnce() -> Vec<AssetSpec>) -> Option<ArchiveSpec> {
+/// Cooks `assets` to `path`, unless it holds them already.
+fn cook(path: &Path, stamp: u64, assets: impl FnOnce() -> Vec<AssetSpec>) {
     if fresh(path, stamp) {
-        return None;
+        return;
     }
     let mut assets = assets();
     assets.push(user(STAMP, stamp.to_le_bytes().to_vec()));
-    Some(ArchiveSpec {
-        cell_log2: plants::CELL_LOG2,
-        ..ArchiveSpec::new(Target::File(path.to_owned()), assets)
-    })
+    write(path, assets);
 }
 
-/// Cooks `archives`. The directory `done` holds what is finished of them until all are whole, so
-/// that a cook cut short goes on from there.
-fn cook(archives: Vec<ArchiveSpec>, done: &Path) {
-    if archives.is_empty() {
-        return;
-    }
-    log::info!("cooking {} archives", archives.len());
+/// Cooks to `path` what of `assets` the archive there does not hold as they are.
+fn write(path: &Path, assets: Vec<AssetSpec>) {
+    let started = Instant::now();
+    log::info!("cooking {}", path.display());
+    let manifest = Manifest {
+        archives: vec![ArchiveSpec {
+            cell_log2: plants::CELL_LOG2,
+            ..ArchiveSpec::new(Target::File(path.to_owned()), assets)
+        }],
+    };
     let options = CookOptions {
-        cache: Some(done.to_owned()),
+        working_set: WORKING_SET,
         ..CookOptions::default()
     };
-    orr_cook::cook(&Manifest { archives }, &options)
-        .unwrap_or_else(|e| panic!("cooking the pack: {e}"));
-    if let Err(e) = std::fs::remove_dir_all(done) {
-        log::warn!("could not remove {}: {e}", done.display());
-    }
+    orr_cook::cook(&manifest, &options)
+        .unwrap_or_else(|e| panic!("cooking {}: {e}", path.display()));
+    let size = std::fs::metadata(path).map_or(0, |m| m.len());
+    log::info!(
+        "cooked {}: {:.0} s, {:.0} MiB",
+        path.display(),
+        started.elapsed().as_secs_f64(),
+        size as f64 / f64::from(1 << 20)
+    );
 }
 
 /// The files of the directories that `models` lie in: they and the textures and buffers they name.
@@ -119,7 +125,7 @@ pub(crate) fn ensure(config: &Config, path: &Path) -> (Pack, Ground, Cover) {
     let maps = maps.chain(config.attributes.iter().map(|a| &a.0)).cloned();
     let settings = config.dir.join("nvidia_forest.nvforest");
     let ground_stamp = stamp(maps.chain([settings]), 0);
-    let covered = due(path, ground_stamp, || {
+    cook(path, ground_stamp, || {
         let heights = cover::heights(config);
         let cover = Cover::read(config, &heights);
         let ground = Ground::new(config.size, &heights);
@@ -128,8 +134,6 @@ pub(crate) fn ensure(config: &Config, path: &Path) -> (Pack, Ground, Cover) {
             user(COVER, cover.bytes().to_vec()),
         ]
     });
-    let done = path.with_extension("cooking");
-    cook(covered.into_iter().collect(), &done);
     let archive = Archive::open(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let read = |name: &str| blob(&archive, name).unwrap_or_else(|| panic!("no {name} in the pack"));
     let ground = Ground::from_bytes(config.size, &read(HEIGHTS));
@@ -140,36 +144,30 @@ pub(crate) fn ensure(config: &Config, path: &Path) -> (Pack, Ground, Cover) {
         .expect("a pack's file name")
         .to_string_lossy();
     let named = |part: &str| path.with_file_name(format!("{stem}.{part}.orr"));
-    let layout = LazyLock::new(|| Layout::new(config, &cover, &ground));
+    let layout = LazyCell::new(|| Layout::new(config, &cover, &ground));
     let sizes = config.biome.join(SIZES);
-    let groups = plants::groups(config);
-    let (species, mut stale): (Vec<_>, Vec<_>) = (groups.into_par_iter())
-        .map(|(name, plants)| {
-            let path = named(&name);
-            let files = plants.iter().map(|&(s, i)| &config.plants[s as usize][i]);
-            let stamp = stamp(beside(files).chain([sizes.clone()]), ground_stamp);
-            let archive = due(&path, stamp, || plants::assets(config, &plants, &layout));
-            ((name, path), archive)
-        })
-        .unzip();
-    drop(layout);
+    let species = plants::groups(config).into_iter().map(|(name, plants)| {
+        let path = named(&name);
+        let files = plants.iter().map(|&(s, i)| &config.plants[s as usize][i]);
+        let stamp = stamp(beside(files).chain([sizes.clone()]), ground_stamp);
+        cook(&path, stamp, || plants::assets(config, &plants, &layout));
+        (name, path)
+    });
+    let species = species.collect();
     let soils = named("soils");
     let made = TempDir::new("orr-nvidia-forest-soils");
-    stale.push(due(
-        &soils,
-        stamp(ground::files(config), ground::RECIPE),
-        || ground::assets(config, &made.0, user),
-    ));
+    cook(&soils, stamp(ground::files(config), ground::RECIPE), || {
+        ground::assets(config, &made.0, user)
+    });
     let props = named("props");
     let models = config.scatter.iter().flat_map(|(_, s)| s);
     let files = beside(models.map(|s| &s.path));
     let manifest = config.scatter_dir.join("scatter_manifest.json");
-    stale.push(due(
+    cook(
         &props,
         stamp(files.chain([manifest]), props::RECIPE),
         || props::assets(config),
-    ));
-    cook(stale.into_iter().flatten().collect(), &done);
+    );
     let pack = Pack {
         soils,
         species,

@@ -78,8 +78,6 @@
 //!   targets (`orr_output/dlss`).
 //! - `metalfx` *(default)* — enables MetalFX ray reconstruction, upscaling and frame
 //!   interpolation on Apple targets (`orr_output/metalfx`).
-//! - `oidn` *(default)* — enables Open Image Denoise's ray reconstruction on Vulkan targets, for
-//!   GPUs without DLSS (`orr_output/oidn`).
 //! - `hot-reload` — watches and reloads modified Slang kernels between frames in dev builds.
 //! - `dlss-debug-overlay` — loads NVIDIA NGX development DLLs to draw the DLSS overlay.
 //! - `pcl-stats` — emits Windows PCL Stats markers alongside Reflex.
@@ -131,6 +129,7 @@ use orr_scene::{
 };
 
 mod probe;
+pub mod record;
 
 pub use probe::PixelProbe;
 use probe::{ProbeAt, record_probe, take_probe};
@@ -281,11 +280,14 @@ pub struct LitView<'a> {
     /// A camera cut: the previous camera is taken to be this one; motion blur shows nothing, frame
     /// generation, ray reconstruction and lighting drop their history, and exposure and white
     /// balance start over: the frame is lit as [`output::Exposure::start`] gives and shown at the
-    /// exposure and white point it meters. Under auto exposure ray reconstruction drops its history
-    /// again on the first frame lit with what the cut's frame metered, and, on this view as on any,
-    /// wherever the pre-exposure steps later
-    /// ([`OutputView::pre_exposure_steps`](output::OutputView::pre_exposure_steps)). Under manual
-    /// exposure the view starts at its exposure. A view's first render, its first on another scene and its
+    /// exposure and white point it meters. Ray reconstruction drops its history again on the frame
+    /// first lit at the exposure the view sets. Under auto exposure that is the frame after the
+    /// cut's when the cut's frame has light to meter. Otherwise the view stays lit at the reference
+    /// through its first frame with light, up to and including the first frame whose exposure pass
+    /// has read back that the exposure is set, and the frame after that one drops the history. The
+    /// frame after the cut's drops it too, unless the cut frame's telemetry is read back by then
+    /// and shows no exposure set. Under manual exposure the view starts at its exposure and only
+    /// the cut's frame drops the history. A view's first render, its first on another scene and its
     /// first after [`SceneWriter::reset_lighting_history`] are cuts without it. Set it where the
     /// camera teleports or cuts to another shot: history carries over however far a camera moves
     /// without one.
@@ -493,6 +495,8 @@ struct ViewReconstruction {
     request: Reconstruction,
     /// No render has used it yet, so it has no history.
     fresh: bool,
+    /// Gives back the light it takes away, made at the first render.
+    regain: Option<orr_output::Regain>,
 }
 
 /// The texture level-of-detail bias of an accumulation reference: its camera-seen hits read textures
@@ -597,6 +601,7 @@ impl ViewState {
             feature: feature?,
             request,
             fresh: true,
+            regain: None,
         });
         Ok(())
     }
@@ -1332,6 +1337,22 @@ impl Renderer {
     /// display's slot for it.
     pub fn begin_frame<'a>(&'a mut self, desc: FrameDesc<'a>) -> Result<Frame<'a>> {
         let _zone = orr_gpu::zone!("begin_frame");
+        if record::active() {
+            let frame = self.scenes.stats().frame;
+            let lit = self.lighting.scenes.values().find_map(|s| s.stats(frame));
+            let caustics = lit.map_or_default(|l| l.caustics);
+            let views = &mut self.output.views;
+            let exact = record::begin(
+                self.scenes.device(),
+                self.scenes.stats(),
+                [caustics.started, caustics.read, caustics.fresh],
+                |history, completed| {
+                    let view = views.get_mut(&history);
+                    view.map_or_else(Vec::new, |v| v.output.screenshots(completed))
+                },
+            );
+            self.scenes.set_exact_timing(exact);
+        }
         let poll = orr_gpu::zone!("poll path kernels");
         self.lighting.paths.poll();
         drop(poll);
@@ -1370,9 +1391,8 @@ impl Renderer {
     /// [`FrameStats::gpu`] is its own work's, whole, with
     /// [`PassResult::exact`](gpu::PassResult::exact) set. Otherwise a pass's time can lose
     /// its last workgroups to later passes and take in the tail of earlier ones. Passes stop
-    /// overlapping in such a frame, and it overlaps neither the frame before nor the one after, so
-    /// it takes longer than the frames around it; turn it on for the frames to measure and off
-    /// after.
+    /// overlapping in such a frame, so it takes longer than the frames around it; turn it on
+    /// for the frames to measure and off after.
     pub fn set_exact_timing(&mut self, exact: bool) {
         self.scenes.set_exact_timing(exact);
     }
@@ -1410,12 +1430,6 @@ impl<'a> Frame<'a> {
     /// orr's frame id: strictly increasing from 1.
     pub fn id(&self) -> u64 {
         self.scenes.id()
-    }
-
-    /// The newest frame whose work had completed when this one began: what a readback recorded
-    /// into that frame or an earlier one holds can be read.
-    pub fn completed(&self) -> u64 {
-        self.scenes.completed()
     }
 
     /// The exposure telemetry of the view's newest completed render. Read it before the
@@ -1695,6 +1709,10 @@ impl<'a> Frame<'a> {
         lighting: &ViewLighting,
         output: &ViewOutput,
     ) -> Result<()> {
+        if record::active() {
+            let (view, lighting, output) = record::settings(view, lighting, output);
+            return self.resolve_view(&view, &lighting, &output).map(|_| ());
+        }
         self.resolve_view(view, lighting, output).map(|_| ())
     }
 
@@ -1832,6 +1850,28 @@ impl<'a> Frame<'a> {
         output: &ViewOutput,
         hooks: &mut ViewHooks<'_>,
     ) -> Result<RenderedView> {
+        if record::active() {
+            let (view, lighting, output) = record::settings(view, lighting, output);
+            let id = self.scenes.id();
+            // An example's running average would mix the settings.
+            hooks.scene_referred = None;
+            let mut rendered = self.render_view_with(&view, &lighting, &output, hooks)?;
+            let exact = rendered.exact_paths && !rendered.compiling;
+            record::rendered(view.history, id, exact);
+            rendered.exact_paths = true;
+            return Ok(rendered);
+        }
+        self.render_view_with(view, lighting, output, hooks)
+    }
+
+    /// [`Frame::render_view`], with the settings it takes.
+    fn render_view_with(
+        &mut self,
+        view: &LitView<'_>,
+        lighting: &ViewLighting,
+        output: &ViewOutput,
+        hooks: &mut ViewHooks<'_>,
+    ) -> Result<RenderedView> {
         let _zone = orr_gpu::zone!("render_view");
         if let Paths::Failed(e) = &self.lighting.paths {
             return Err(Error::PathKernels(Arc::clone(e)));
@@ -1912,7 +1952,6 @@ impl<'a> Frame<'a> {
             roughness: reads.roughness,
             specular_hit_distance: reads.specular_hit_distance,
             depth_of_field: reads.depth_of_field_guide,
-            depth_change: reads.depth_change,
         };
         let reference = lighting.reference.is_some();
         let mut requests = LightingView::requests(render, reconstructed, reference, extra);
@@ -2115,9 +2154,13 @@ impl<'a> Frame<'a> {
             list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
         }
         let blurred = state.output.depth_of_field_color().filter(|_| dof_guides);
+        let blurred_index = state
+            .output
+            .depth_of_field_color_index()
+            .filter(|_| dof_guides);
         let delta = self.scenes.time().delta;
         let completed = self.scenes.completed();
-        let stepped = state.output.pre_exposure_steps();
+        let stepped = state.output.pre_exposure_steps(completed);
         let overlaps = self.scenes.output_overlaps_paths();
         let (list, arena) = self.scenes.output_list_and_arena(view.history)?;
         let (rr_output, rr_output_store) = match state.reconstruction.as_mut() {
@@ -2126,6 +2169,7 @@ impl<'a> Frame<'a> {
                 let target = arena.texture(RECONSTRUCTED).expect("requested above");
                 list.barrier(Stages::ALL, Stages::ALL, Hazards::empty());
                 let _zone = orr_gpu::zone!("record ray reconstruction");
+                let anew = r.fresh || history_reset || stepped;
                 if overlaps {
                     // An even share beside the next frame's paths, as the passes of a view before
                     // this one may have raised it.
@@ -2136,11 +2180,9 @@ impl<'a> Frame<'a> {
                     list,
                     &ReconstructionInputs {
                         color: blurred.unwrap_or_else(|| paths.radiance()),
-                        exposure: raster.exposure,
                         color_before_transparency: None,
                         depth: paths.depth(),
                         motion: paths.motion(),
-                        depth_change: paths.depth_change(),
                         diffuse_albedo: paths.diffuse_albedo(),
                         specular_albedo: paths.specular_albedo(),
                         normal_roughness: paths.normal_roughness(),
@@ -2165,6 +2207,28 @@ impl<'a> Frame<'a> {
                     // some frames and not on others.
                     list.set_occupancy(1.0, 0.0);
                 }
+                if r.regain.is_none() {
+                    r.regain = Some(orr_output::Regain::new(
+                        &self.output.device,
+                        self.output.frames_in_flight,
+                    )?);
+                }
+                r.regain.as_mut().expect("made above").record(
+                    list,
+                    &orr_output::RegainPass {
+                        traced: blurred_index.unwrap_or_else(|| paths.radiance_index()),
+                        transparency: overlay
+                            .as_ref()
+                            .filter(|_| !dof_guides)
+                            .map(|(_, sampled)| *sampled),
+                        denoised: target.sampled(),
+                        image: target.storage(0),
+                        motion: paths.motion_index(),
+                        render,
+                        output: extent,
+                        reset: anew,
+                    },
+                )?;
                 (target.sampled(), target.storage(0))
             }
             None => (paths.radiance_index(), paths.radiance_storage()),
@@ -2245,27 +2309,12 @@ impl<'a> Frame<'a> {
             )?;
         }
         arena.enter(ViewStep::Exposure, list);
-        let denoised = reconstructed.then(|| output::Denoised {
-            radiance: match state.output.depth_of_field_color_index() {
-                Some(blurred) if dof_guides => blurred,
-                _ => paths.radiance_index(),
-            },
-            overlay: overlay
-                .as_ref()
-                .filter(|_| !dof_guides)
-                .map_or(TextureIndex::NONE, |(_, sampled)| *sampled),
-            output: match set.scene_referred {
-                true => chain.linear,
-                false => TextureIndex::NONE,
-            },
-        });
         kernels.exposure(
             list,
             &mut state.output,
             &ExposurePass {
                 source: chain.rr_output,
                 extent,
-                denoised,
                 view: raster.view,
                 sky: raster.sky_stats,
                 frame: id,

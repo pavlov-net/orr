@@ -4,7 +4,6 @@ paths:
   - "crates/orr_memory/**"
   - "crates/orr_dlss/**"
   - "crates/orr_metalfx/**"
-  - "crates/orr_oidn/**"
 ---
 
 Use the vulkan skill for the Vulkan backend and orr_dlss, the metal skill for the Metal backend

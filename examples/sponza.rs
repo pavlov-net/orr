@@ -9,9 +9,7 @@
 //! pass times.
 //!
 //! `sponza [--assets DIR] [--fabric] [--camera NAME] [--view x,y,z,yaw,pitch,fov]
-//! [--sun ELEVATION,AZIMUTH] [--reference] [--extent WxH]
-//! [--reconstruction off|native|upscale|quality|balanced|performance|ultra-performance]
-//! [--frame-generation]
+//! [--sun ELEVATION,AZIMUTH] [--reference] [--extent WxH] [--reconstruction off|native|upscale]
 //! [--light-reuse] [--candidates N] [--sparse-paths] [--raster]
 //! [--stage-passes] [--no-vsync] [--sdr] [--grade FILE] [--frames N] [--update-block N] [--ev100 V]
 //! [--headless] [--out file.png] [--out-hdr file.png]`: `DIR` holds the sample's `glTF` directory;
@@ -21,14 +19,12 @@
 //! sides. `NAME` is the view to start from, `--view` one logged by L. The sun's angles are in
 //! degrees, its azimuth from -Z toward +X. `--reference` renders the accumulation reference at 64
 //! bounces and 64 dielectric vertices. Keys 1 to 3 jump between the views, WASD moves, Q and E sink
-//! and rise, shift moves faster and dragging with the right mouse button looks around; on macOS a left
-//! click also locks the pointer to look around until Escape. The arrow
+//! and rise, shift moves faster and dragging with the right mouse button looks around. The arrow
 //! keys move the sun. L logs the view as a `--view` value and appends it to `sponza-views.txt`
 //! beside the executable. `--sdr` presents SDR even with the OS's HDR on, and H switches between
 //! SDR and HDR. `--extent` sizes the window or the headless image, and `--reconstruction` turns ray
 //! reconstruction off, has it denoise at the output size, or has it upscale too, the default in a
-//! window, from a size that suits the output or the one named; headless runs default to off.
-//! `--frame-generation` presents a generated image between rendered frames, and F switches it. `--light-reuse` has the first vertices reuse light samples
+//! window; headless runs default to off. `--light-reuse` has the first vertices reuse light samples
 //! across pixels and frames, and `--candidates N` sets how many candidates they draw, afresh or
 //! into their reservoirs. `--stage-passes` times
 //! each light reuse kernel in a pass of its own. `--grade FILE` grades the view from a text file
@@ -54,8 +50,8 @@ use orr::lighting::{
 };
 use orr::math::{Affine3, DVec3, Vec3};
 use orr::output::{
-    AccumulatedImage, Accumulator, AutoExposure, DisplayRequest, Exposure, Gt7Params, HookPass,
-    LocalExposure, MeterWeights, Reconstruction, ScreenshotRequest, UiPass, ViewOutput,
+    AccumulatedImage, Accumulator, AutoExposure, Display, DisplayRequest, Exposure, Gt7Params,
+    HookPass, LocalExposure, MeterWeights, Reconstruction, ScreenshotRequest, UiPass, ViewOutput,
 };
 use orr::pack::{AssetId, Target};
 use orr::scene::{
@@ -66,6 +62,7 @@ use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_atmosphere::presets::solar_disc;
 use orr_atmosphere::{Atmosphere, AtmosphereState};
 use orr_cook::{ArchiveSpec, AssetSpec, GltfSettings, Manifest, Source};
+use orr_examples::changes::{Movers, Path as Way, level, scaled, seconds};
 use orr_examples::fetch::{TempDir, download_all};
 use orr_examples::fly::{Camera, note_view};
 use orr_examples::grade::GradeFile;
@@ -75,8 +72,8 @@ use orr_examples::perf::Perf;
 use orr_examples::scene::direction;
 use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
-    Capture, FrameGenerationSwitch, Options, Workers, assert_clean, device, enable_reconstruction,
-    fixed_time, init_logging, mount_at,
+    Capture, Options, Workers, assert_clean, device, enable_reconstruction, fixed_time,
+    init_logging, mount_at,
 };
 use serde_json::{Value, json};
 
@@ -318,10 +315,13 @@ fn run(options: &Options) -> Option<Capture> {
         WINDOW_EXTENT
     });
     let asked = options.value("--reconstruction");
-    let reconstruction = if reference && asked.is_none() {
-        Reconstruction::Off
-    } else {
-        options.reconstruction()
+    let reconstruction = match asked {
+        Some("off") => Reconstruction::Off,
+        Some("native") => Reconstruction::Dlaa,
+        Some("upscale") => Reconstruction::default(),
+        Some(other) => panic!("--reconstruction {other}: expected off, native or upscale"),
+        None if options.headless || reference => Reconstruction::Off,
+        None => Reconstruction::default(),
     };
     assert!(
         !reference || reconstruction == Reconstruction::Off,
@@ -331,8 +331,8 @@ fn run(options: &Options) -> Option<Capture> {
     let (gltf, copied) = fetch(options);
 
     let gpu = device();
-    let mut window = (!options.headless)
-        .then(|| Window::new(&title(&camera), extent[0], extent[1]).lock_on_click());
+    let mut window =
+        (!options.headless).then(|| Window::new(&title(&camera), extent[0], extent[1]));
     let desc = RendererDesc {
         kernels: &KERNELS,
         ..RendererDesc::default()
@@ -346,12 +346,18 @@ fn run(options: &Options) -> Option<Capture> {
     let mut grade = options
         .value("--grade")
         .map(|p| GradeFile::new(Path::new(p), TONEMAP));
-    let mut display = window
-        .as_ref()
-        .map(|w| w.open_display(gpu, &request(hdr), desc.frames_in_flight));
-    let mut frame_generation = FrameGenerationSwitch::new(display.as_mut(), options);
+    let mut display = window.as_ref().map(|w| {
+        Display::new(
+            gpu,
+            w.window_handle(),
+            w.display_handle(),
+            &request(hdr),
+            desc.frames_in_flight,
+        )
+        .expect("display")
+    });
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
-    if reconstruction != Reconstruction::Off {
+    if reconstruction != Reconstruction::Off || std::env::var_os("ORR_REC").is_some() {
         let on = enable_reconstruction(&mut renderer);
         assert!(
             on || asked.is_none(),
@@ -359,6 +365,24 @@ fn run(options: &Options) -> Option<Capture> {
         );
     }
     let _workers = Workers::machine(renderer.loading());
+    let ball = |x: f32, y: f32, z: f32, velocity: Vec3| {
+        Some(Way {
+            from: Vec3::new(x, y, z),
+            velocity,
+            size: 0.4,
+        })
+    };
+    // At walking pace over the court's floor, which lies about 1 m under the origin.
+    let mut movers = Movers::load(
+        &mut renderer,
+        [
+            ball(-1.0, FLOOR as f32 + 0.45, -2.2, Vec3::Z * 1.4),
+            ball(1.0, FLOOR as f32 + 0.45, 1.6, Vec3::NEG_Z * 1.0),
+            ball(2.6, 0.0, -1.6, Vec3::Z * 0.6),
+            None,
+        ],
+        0.0,
+    );
     let (mount, mut frame) = mount_at(&mut renderer, PackSource::Memory(cook(gltf)), FIRST_FRAME);
     drop(copied);
 
@@ -373,7 +397,7 @@ fn run(options: &Options) -> Option<Capture> {
     let scene = renderer
         .create_scene(
             &SceneDesc {
-                global_instances: 1,
+                global_instances: 8,
                 ..SceneDesc::default()
             },
             &SceneLightingSettings {
@@ -470,6 +494,7 @@ fn run(options: &Options) -> Option<Capture> {
             primary_di_candidates: candidates.unwrap_or(defaults.primary_di_candidates),
             ..defaults
         }
+        .exp_knobs()
     };
     let out_hdr = options.value("--out-hdr").map(PathBuf::from);
     let capture = options.headless || options.out.is_some() || out_hdr.is_some();
@@ -522,9 +547,6 @@ fn run(options: &Options) -> Option<Capture> {
                     hdr = !hdr;
                     log::info!("HDR requested: {hdr}");
                     d.set_request(&request(hdr));
-                }
-                if let Some(d) = display.as_mut() {
-                    frame_generation.press(d, key);
                 }
                 if let Some(g) = grade.as_mut() {
                     g.key(key);
@@ -585,8 +607,12 @@ fn run(options: &Options) -> Option<Capture> {
         let position = camera.position;
         {
             let mut w = f.scene(scene).expect("scene writer");
-            w.set_light(sun_light, &Light::Directional(solar_disc(direction(sun))))
+            // Three degrees a second, about 700 times as fast as the real one.
+            let along = seconds("sun-moves").unwrap_or(0.0) as f32 * 3.0;
+            let light = Light::Directional(solar_disc(direction([sun[0] - along, sun[1]])));
+            w.set_light(sun_light, &scaled(&light, level("sun")))
                 .expect("sun");
+            movers.update(&mut w);
         }
         let view = LitView {
             scene,
@@ -647,7 +673,8 @@ fn run(options: &Options) -> Option<Capture> {
         assert!(
             rendered.reconstruction.is_some()
                 || reconstruction == Reconstruction::Off
-                || asked.is_none(),
+                || asked.is_none()
+                || std::env::var_os("ORR_REC").is_some(),
             "ray reconstruction runs at no extent as small as {extent:?}, which --reconstruction \
              asks for"
         );

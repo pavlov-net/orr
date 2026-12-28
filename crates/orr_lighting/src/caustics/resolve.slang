@@ -36,6 +36,9 @@ ORR_ROOT(Root);
 // the cells' signed 64-bit sums allow.
 static const float FIRST_QUANTUM = 2e-10;
 
+// Weight of the history of the cells lost a frame against a frame's.
+static const float CAUSTIC_LOST_HISTORY = 0.9;
+
 static const uint RESOLVE_GROUP = 256;
 static const uint RESOLVE_ROW = 4096;   // workgroups per row of the dispatch
 
@@ -105,6 +108,7 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
     CausticsGpu* g = root.caustics;
     bool occupied = false;
     bool evicted = false;
+    bool lost = false;
     bool read = false;
     bool newly_read = false;
     if (i < root.capacity && g.checks[i] != 0 && g.checks[i] != CACHE_TOMBSTONE)
@@ -124,7 +128,7 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
         uint life = r.y & 0xFF;
         float delta = caustic_delta(r);
         float3 irradiance = unpack_signed9e5(r.x) * (1.0 / CAUSTIC_STORE_SCALE);
-        float limit = max(root.max_temporal_samples, CACHE_SETTLED_SAMPLES);
+        float limit = max(root.max_temporal_samples, CACHE_RESPONSIVE_SAMPLES);
         float flux = frame_flux(g);
         // A frame without deposits estimates no light: it blends in as 0. A cell is made only
         // by a deposit, so its absence says the frames before saw none in it: as many as a cell
@@ -140,7 +144,7 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
         // frame's estimate does not sway: a limit set by the frame itself would let a bright frame
         // count for more than a dim one. A new cell's light has just changed.
         if (fresh || abs(delta) > CAUSTIC_RESPONSIVE_DELTA)
-            limit = CACHE_SETTLED_SAMPLES;
+            limit = CACHE_RESPONSIVE_SAMPLES;
         if (history == 0.0)
         {
             irradiance = frame;
@@ -160,6 +164,7 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
         photons = lerp(photons, float(deposits), 1.0 / history);
         life = deposits == 0 ? life + 1 : 0;
         evicted = life > root.cell_lifetime;
+        lost = evicted && g.first_reads[i] != 0;
         if (evicted)
         {
             g.checks[i] = CACHE_TOMBSTONE;
@@ -195,6 +200,7 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
     count_add(g.counters + CAUSTIC_READ, read);
     count_add(g.counters + CAUSTIC_FRESH, newly_read);
     count_add(g.counters + CAUSTIC_EVICTED, evicted);
+    count_add(g.counters + CAUSTIC_LOST, lost);
 }
 
 // One thread per slot, after the resolve.
@@ -234,7 +240,11 @@ void finish()
     if (s.started > 0)
         p.yield = lerp(float(s.seen) / float(s.started), p.yield, SOURCE_YIELD_HISTORY);
     p.read = s.read;
-    p.fresh = s.fresh;
+    p.occupied = s.occupied;
+    // Cells too dim to hold a deposit for a cell's lifetime come and go in a still view: as many
+    // new ones as were lost tell nothing of what the view newly sees.
+    p.lost = lerp(float(n[CAUSTIC_LOST]), p.lost, CAUSTIC_LOST_HISTORY);
+    p.fresh = uint(max(float(s.fresh) - p.lost * float(CAUSTIC_READ_FRAMES), 0.0));
     p.measured = min(p.measured + 1, CAUSTIC_READ_FRAMES);
 
     // The grid's finest level: one coarser while the resolve leaves more than CAUSTIC_LOAD_HIGH

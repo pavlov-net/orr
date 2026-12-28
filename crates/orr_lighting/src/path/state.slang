@@ -122,32 +122,6 @@ public static const uint JOB_KEPT_LIGHT = 1u << 31;
 // draws with its pixel's local sampler, whose tiles count how many such jobs' light arrives.
 public static const uint JOB_FIRST_DIRECTIONAL = 0xfffffffbu;
 
-// Whether a view's first vertex on a G-buffer surface may take a directional light by a shadow job
-// of its own, beside its other lights' (`LightPick.apart`): on Metal, whose denoiser is MetalFX. It
-// averages neighbors on a scale that flattens toward bright light, so in sunlight the pixels that
-// drew a lamp or the sky, dark among bright ones, darken the picture along shadow edges. DLSS keeps
-// that light.
-public bool directional_apart()
-{
-    __target_switch
-    {
-    case metal:
-        return may(MAY_DIRECTIONAL) && may(MAY_LOCAL);
-    default:
-        return false;
-    }
-}
-
-// In the light word of a job toward a light that is no directional one, with its id: a
-// JOB_FIRST_DIRECTIONAL job waits in the same words (`PathWords` 2, 4 and 5, below).
-public static const uint JOB_BESIDE_DIRECTIONAL = 1u << 30;
-
-// Whether the job of light word `word` shares its words with a directional one.
-public bool beside_directional(uint word)
-{
-    return directional_apart() && word < JOB_FIRST_DIRECTIONAL && (word & JOB_BESIDE_DIRECTIONAL) != 0;
-}
-
 // Whether light word `word` of a job is JOB_FIRST_DIRECTIONAL.
 public bool first_directional_job(uint word)
 {
@@ -222,7 +196,7 @@ public static const uint CALL_SKY = 16;
 public static const uint PHOTON_UNSHADOWED = 1;
 
 // `PathHot.flags`.
-public static const uint HOT_SHADOW = 1 << 0;       // a shadow job is pending, or two in the same words (JOB_BESIDE_DIRECTIONAL): the raygen traces them before the path's ray
+public static const uint HOT_SHADOW = 1 << 0;       // a shadow job is pending: the raygen traces it before the path's ray
 public static const uint HOT_SHADOW_FAR = 1 << 1;   // its target is a direction: the light lies at infinity
 public static const uint HOT_RAY = 1 << 2;          // the path has a ray to trace
 public static const uint HOT_CAMERA = 1 << 3;       // which is its camera ray: its vertex is the path's first
@@ -386,9 +360,6 @@ public bool ran_local(float run)
 //   3  radiance, pdf
 //   4  shadow origin, the red of the job's light
 //   5  shadow target, the green of the job's light
-// Under JOB_BESIDE_DIRECTIONAL the light of word 4's job is RGBE in that word's last lane, and the
-// directional job's in word 5's, with its direction as an octahedral code in the blue's lane and in
-// the spare word its origin's offset from the other's, as `pack_signed9e5` packs it.
 // A direction keeps 16 bits a component: under 4e-5 rad, which no scatter's lobe resolves.
 public PathHot load_hot(PathWords at)
 {
@@ -597,13 +568,13 @@ public static const uint PHOTON_SEEN = 1u << 31;
 [Host] public static const uint PATH_VIEW_RECORD_WORDS = 1;
 // An update path's: the key and `CacheCell.carry` of the cell it last added to in its first word's
 // first three lanes, 0 (no cell's key) before it adds to one, then the vertex its last hit left for
-// the raygen to record, two words (`UpdateVertex`).
-[Host] public static const uint PATH_UPDATE_RECORD_WORDS = 3;
+// the raygen to record, three words (`UpdateVertex`).
+[Host] public static const uint PATH_UPDATE_RECORD_WORDS = 4;
 public static const uint UPDATE_CELL_AT = 0;
 public static const uint UPDATE_VERTEX_AT = 1;
 // A view's under sparse paths: its first word, then the cell a path that is not its block's full one
 // feeds, that of its first bounce's hit.
-[Host] public static const uint PATH_SPARSE_VIEW_RECORD_WORDS = 3;
+[Host] public static const uint PATH_SPARSE_VIEW_RECORD_WORDS = 4;
 public static const uint SPARSE_FEED_AT = 1;
 // A full path's (LIGHT_FULL_PATHS): its first word, then its pixel (`slot_pixel`), and where it takes
 // the light of manifold walks for its whole block, what of that light it gathered, with
@@ -623,8 +594,9 @@ public static const uint FULL_FEEDS_AT = PATH_FULL_RECORD_WORDS;
 // floats), the radiance the path had gathered there, SPARSE_FEED_SET where it feeds one, and the
 // cell's `CacheCell.carry` from SPARSE_FEED_CARRY_SHIFT. The first vertex on the G-buffer's surface,
 // whose stage every path runs, leaves its cell for `sparse_feed` to find (SPARSE_FEED_GBUFFER),
-// with its normal there (`cache_normal_encode`) in place of the key.
-[Host] public static const uint SPARSE_FEED_WORDS = 2;
+// with its normal there (`cache_normal_encode`) in place of the key. The last word holds the neural
+// cache's sample of the vertex (`neural_keep`).
+[Host] public static const uint SPARSE_FEED_WORDS = 3;
 public static const uint SPARSE_FEED_SET = 1u << 16;
 public static const uint SPARSE_FEED_CARRY_SHIFT = 17;
 public static const uint SPARSE_FEED_GBUFFER = 1u << 31;

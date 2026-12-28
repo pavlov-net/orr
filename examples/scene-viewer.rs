@@ -31,8 +31,7 @@
 //! log gives the time per frame once exposure has settled.
 //!
 //! In a windowed run WASD moves, Q and E sink and rise, shift moves faster and dragging with the
-//! right mouse button looks around, at [`WALK_SPEED`] until `--speed` or the panel says otherwise. On
-//! macOS a left click also locks the pointer to look around until Escape.
+//! right mouse button looks around, at [`WALK_SPEED`] until `--speed` or the panel says otherwise.
 //! A panel over the view, starting where the flags put it, changes while the view runs: the
 //! atmosphere's aerosol, air, ground and height fog; the sky's suns, where the scene's own distant
 //! lights can be turned and dimmed and others added and removed; the exposure; how fast the keys
@@ -56,7 +55,7 @@ use orr::lighting::{ReferenceSettings, SceneLightingSettings, ThinLens, ViewLigh
 use orr::math::camera::rh::view;
 use orr::math::{Affine3, BVec3, DVec3, IVec3, Vec3};
 use orr::output::{
-    AccumulatedImage, Accumulator, DisplayRequest, Exposure, ExposureTelemetry, HookPass,
+    AccumulatedImage, Accumulator, Display, DisplayRequest, Exposure, ExposureTelemetry, HookPass,
     Reconstruction, ScreenshotRequest, ViewOutput,
 };
 use orr::pack::instance::{self, InstancePageInfo};
@@ -235,8 +234,8 @@ fn main() {
         ),
     };
 
-    let mut window = (!options.headless)
-        .then(|| Window::new("orr scene-viewer", extent[0], extent[1]).lock_on_click());
+    let mut window =
+        (!options.headless).then(|| Window::new("orr scene-viewer", extent[0], extent[1]));
     let mut panel = window.as_mut().map(|w| {
         let overlay = Overlay::new(desc.frames_in_flight);
         w.attach_egui(overlay.context());
@@ -254,9 +253,16 @@ fn main() {
             telemetry: None,
         }
     });
-    let mut display = window
-        .as_ref()
-        .map(|w| w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight));
+    let mut display = window.as_ref().map(|w| {
+        Display::new(
+            gpu,
+            w.window_handle(),
+            w.display_handle(),
+            &DisplayRequest::default(),
+            desc.frames_in_flight,
+        )
+        .expect("display")
+    });
     let scene = renderer
         .create_scene(&SceneDesc::default(), &SceneLightingSettings::default())
         .expect("scene");

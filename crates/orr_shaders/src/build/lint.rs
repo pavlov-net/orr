@@ -376,7 +376,7 @@ pub(super) fn model_lints(
                 None => push(
                     Lint::RootLayout,
                     format!(
-                        "root field {} is {}; roots hold 32/64-bit scalars, 4-vectors, matrices with 4-wide rows, arrays of 16-byte ones, heap slots, Tlas and pointers",
+                        "root field {} is {}; roots hold 32/64-bit scalars, 4-vectors, matrices with 4-wide rows, heap slots, Tlas and pointers",
                         f.name,
                         describe(&f.ty)
                     ),
@@ -485,8 +485,6 @@ fn root_member_alignment(ty: &Ty) -> Option<u32> {
         } if scalar.size() == 4 => Some(16),
         Ty::Handle(h) => Some(h.scalar().size()),
         Ty::Pointer(_) => Some(8),
-        // Elements of 16 bytes lie as close in a uniform buffer as they do in Rust.
-        Ty::Array { element, .. } if root_member_alignment(element) == Some(16) => Some(16),
         _ => None,
     }
 }

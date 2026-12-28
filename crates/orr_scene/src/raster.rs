@@ -549,21 +549,17 @@ impl VisibleLists {
     }
 }
 
-/// Room for `capacity` items of clusters to draw.
-pub(crate) fn work_list(
-    device: &Device,
-    capacity: u32,
-    name: &str,
-) -> Result<Allocation<ClusterWork>> {
+fn work_list(device: &Device, capacity: u32) -> Result<Allocation<ClusterWork>> {
     let (dl, high) = LIST_MEMORY;
-    Ok(device.gpu_malloc_with_priority(dl, high, u64::from(capacity.max(1)), name)?)
+    let n = u64::from(capacity.max(1));
+    Ok(device.gpu_malloc_with_priority(dl, high, n, "cluster work")?)
 }
 
 impl ViewLists {
     pub(crate) fn new(device: &Device, sizes: ListSizes) -> Result<Self> {
         Ok(Self {
             visible: VisibleLists::new(device, sizes.visible_clusters, sizes.listed)?,
-            work: work_list(device, sizes.work, "cluster work")?,
+            work: work_list(device, sizes.work)?,
             work_capacity: sizes.work,
         })
     }
@@ -581,7 +577,7 @@ impl ViewLists {
     /// with the error, beside the lists that took theirs.
     pub(crate) fn resize(&mut self, device: &Device, sizes: ListSizes) -> Result<()> {
         if sizes.work != self.work_capacity {
-            self.work = work_list(device, sizes.work, "cluster work")?;
+            self.work = work_list(device, sizes.work)?;
             self.work_capacity = sizes.work;
         }
         if (sizes.visible_clusters, sizes.listed) != (self.visible.capacity, self.visible.listed) {
@@ -610,17 +606,13 @@ const GBUF_B: &str = "gbuf_b";
 const GBUF_X: &str = "gbuf_x";
 const GBUF_Y: &str = "gbuf_y";
 const OVERLAY: &str = "transparency overlay";
-/// The arena name of the R16F target a view's raster half writes
-/// [`GBufferGpu::depth_change`] to where the view asks for it.
-pub const DEPTH_CHANGE: &str = "depth change";
 
 /// Raster's bins and the depth it resolves, which only the raster half reads.
 const CULL: Span = Span::new(ViewStep::Raster, ViewStep::Raster);
 /// The G-buffer and what `load_gsurface` and the transparency point read beside it.
 const GBUFFER: Span = Span::new(ViewStep::Raster, ViewStep::Transparency);
-/// Ray reconstruction may composite the overlay itself, and the exposure meter then reads where it is
-/// empty.
-const OVERLAY_SPAN: Span = Span::new(ViewStep::Transparency, ViewStep::Exposure);
+/// Ray reconstruction may composite the overlay itself.
+const OVERLAY_SPAN: Span = Span::new(ViewStep::Transparency, ViewStep::Rr);
 
 /// The raster's targets in the view's arena, taken at one layout.
 struct Transient {
@@ -637,7 +629,6 @@ struct Transient {
     x: Option<ArenaTexture>,
     y: Option<ArenaTexture>,
     overlay: ArenaTexture,
-    depth_change: Option<ArenaTexture>,
 }
 
 impl Transient {
@@ -658,7 +649,6 @@ impl Transient {
             x: texture(GBUF_X),
             y: texture(GBUF_Y),
             overlay: texture(OVERLAY).expect("raster target"),
-            depth_change: texture(DEPTH_CHANGE),
         }
     }
 }
@@ -667,9 +657,8 @@ impl Transient {
 /// after the view's render or by its next frame, and the transient ones of its arena.
 pub(crate) struct ViewTargets {
     pub(crate) sizes: TargetSizes,
-    /// Per instance slot of the scene drawn, written by every render that draws one before it is
-    /// read; none until a render does.
-    slot_visibility: Option<Allocation<u32>>,
+    /// Per instance slot of the scene rendered, written by every render before it is read.
+    slot_visibility: Allocation<u32>,
     slots: u32,
     /// The slot visibility a render of this frame may read, replaced by a larger one.
     replaced: Vec<(u64, Allocation<u32>)>,
@@ -693,6 +682,15 @@ fn hzb_mips(extent: [u32; 2]) -> u32 {
         .max(1)
         .bit_width()
         .min(MAX_HZB_MIPS)
+}
+
+/// The visibility of `slots` instance slots.
+fn slot_visibility(device: &Device, slots: u32) -> Result<Allocation<u32>> {
+    Ok(device.gpu_malloc(
+        MemoryKind::DeviceLocal,
+        u64::from(slots.max(1)),
+        "slot visibility",
+    )?)
 }
 
 impl ViewTargets {
@@ -746,11 +744,13 @@ impl ViewTargets {
         r
     }
 
-    /// New targets beside the transient ones of `arena`, which [`Self::requests`] laid out;
-    /// discarded into `list` so their first use sees `GENERAL`.
+    /// New targets beside the transient ones of `arena`, which [`Self::requests`] laid out,
+    /// with the visibility of `slots` instance slots; discarded into `list` so their first use
+    /// sees `GENERAL`.
     pub(crate) fn new(
         device: &Device,
         s: TargetSizes,
+        slots: u32,
         arena: &ViewArena,
         list: &mut CommandList<'_>,
     ) -> Result<Self> {
@@ -781,8 +781,8 @@ impl ViewTargets {
         )?;
         let t = Self {
             sizes: s,
-            slot_visibility: None,
-            slots: 0,
+            slot_visibility: slot_visibility(device, slots)?,
+            slots,
             replaced: Vec::new(),
             args: device.gpu_malloc(dl, ARGS + COUNTS, "raster args")?,
             depth,
@@ -797,16 +797,14 @@ impl ViewTargets {
         Ok(t)
     }
 
-    /// Gives the slot visibility room for the `slots` instance slots `frame` draws next, 0 for a
-    /// render that draws none.
+    /// Gives the slot visibility room for the `slots` instance slots of the scene `frame`
+    /// renders next.
     pub(crate) fn follow_slots(&mut self, device: &Device, slots: u32, frame: u64) -> Result<()> {
         // The lists of the frames before are submitted, so their memory outlives them.
         self.replaced.retain(|&(replaced, _)| replaced == frame);
         if slots > self.slots {
-            let n = u64::from(slots);
-            let new = device.gpu_malloc(MemoryKind::DeviceLocal, n, "slot visibility")?;
-            let old = self.slot_visibility.replace(new);
-            self.replaced.extend(old.map(|old| (frame, old)));
+            let old = std::mem::replace(&mut self.slot_visibility, slot_visibility(device, slots)?);
+            self.replaced.push((frame, old));
             self.slots = slots;
         }
         Ok(())
@@ -840,10 +838,7 @@ impl ViewTargets {
             extent: self.sizes.extent,
             layer_tiles: t.layer_tiles.gpu(),
             traced: u32::from(traced),
-            depth_change: t
-                .depth_change
-                .as_ref()
-                .map_or(StorageImageIndex::NONE, |t| t.storage(0)),
+            _pad: 0,
         }
     }
 
@@ -882,7 +877,6 @@ impl ViewTargets {
         let visible_capacity = lists.visible.capacity.min(own + lists.visible.listed);
         RasterGpu {
             gbuffer: self.gbuffer(lists, traced),
-            candidates: GpuPtr::NULL,
             work: lists.work.gpu(),
             args: self.args.gpu(),
             draw_args: lists.visible.draw_args.gpu().cast(),
@@ -893,7 +887,7 @@ impl ViewTargets {
             coverage: lists.visible.coverage.gpu(),
             smoke: lists.visible.smoke.gpu(),
             counts: self.counts(),
-            slot_visibility: (self.slot_visibility.as_ref()).map_or(GpuPtr::NULL, Allocation::gpu),
+            slot_visibility: self.slot_visibility.gpu(),
             bin_args: t.bin_args.gpu(),
             bin_tiles: t.bin_tiles.gpu(),
             sequences: t.bin_sequences.gpu::<u8>().address().0,
@@ -911,7 +905,6 @@ impl ViewTargets {
             hzb,
             tiles_x: tx,
             tile_capacity: tx * ty,
-            candidate_capacity: 0,
             work_capacity: lists.work_capacity,
             visible_capacity,
             bins: self.sizes.bins,
@@ -921,7 +914,6 @@ impl ViewTargets {
             draws: lists.visible.draws,
             draw_groups: lists.visible.draw_groups,
             draw_first: 0,
-            _pad: 0,
         }
     }
 
@@ -996,8 +988,7 @@ fn bin_root(roots: GpuPtr<RasterRoot>, bin: u32) -> GpuPtr<RasterRoot> {
 /// Records one view's raster half into `list`. With `occlusion` the first pass tests the
 /// previous frame's HZB, which the view's previous render left. `resolve` runs the material
 /// resolve, and `preprocess` is memory of its [`ResolveRun::preprocess_layout`], when it gives
-/// one. `candidates` is the scene's raster candidate cut and the items it holds at most, none for a
-/// traced view. `producers` are the entries whose clusters the view culls, each with the most it
+/// one. `producers` are the entries whose clusters the view culls, each with the most it
 /// holds. `features` is what the scene may hold. With `rays` the view traces its camera rays, else
 /// it rasters; `opaque` draws after them, or in each pass after the lists' draws. Returns the raster
 /// record of each mesh draw over a list, the first of which every other pass takes.
@@ -1013,7 +1004,6 @@ pub(crate) fn record(
     lists: &ViewLists,
     scene: GpuPtr<SceneRoot>,
     slots: u32,
-    candidates: (GpuPtr<ClusterWork>, u32),
     producers: &[(u32, u32)],
     features: SceneFeatures,
     view: GpuPtr<ViewConstants>,
@@ -1035,18 +1025,14 @@ pub(crate) fn record(
     };
     // The bins' roots; bin 0's is also the root of every pass with value 0.
     let roots = window.put_roots(device, s.bins, root_of)?;
-    record[0] = RasterGpu {
-        candidates: candidates.0,
-        candidate_capacity: candidates.1,
-        ..targets.record(
-            lists,
-            software_pixels,
-            occlusion,
-            slots,
-            roots,
-            rays.is_some(),
-        )
-    };
+    record[0] = targets.record(
+        lists,
+        software_pixels,
+        occlusion,
+        slots,
+        roots,
+        rays.is_some(),
+    );
     let first = record[0];
     let hook = opaque.is_some();
     let mut draws = vec![raster];

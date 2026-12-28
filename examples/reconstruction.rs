@@ -54,7 +54,7 @@ use orr_examples::shaders::sun_shadow;
 use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
     LensSwitches, LinearCapture, Options, PlatformBackend, Workers, assert_clean, device,
-    enable_reconstruction, fixed_time, platform_backend,
+    fixed_time, platform_backend,
 };
 
 /// Radians per second.
@@ -132,7 +132,14 @@ fn run(options: &Options) {
         ..DisplayRequest::default()
     };
     let mut hdr = !options.has("--sdr");
-    let mut display = window.open_display(gpu, &request(None, hdr), desc.frames_in_flight);
+    let mut display = Display::new(
+        gpu,
+        window.window_handle(),
+        window.display_handle(),
+        &request(None, hdr),
+        desc.frames_in_flight,
+    )
+    .expect("display");
     let sdk = platform_backend();
     let max_generated = sdk.as_ref().map_or(0, |b| {
         b.max_generated(gpu, display.latency().is_some())
@@ -174,7 +181,9 @@ fn run(options: &Options) {
     display.set_ui_per_present(options.has("--ui-per-present"));
 
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
-    enable_reconstruction(&mut renderer);
+    if let Some(sdk) = &sdk {
+        renderer.set_reconstruction(sdk.clone());
+    }
     let _workers = Workers::machine(renderer.loading());
     let mut showcase = Showcase::load(&mut renderer, gpu);
     let scene = showcase.scene;
@@ -423,9 +432,16 @@ pub(crate) fn run_sr(options: &Options) -> Option<SrRun> {
         kernels: &KERNELS,
         ..RendererDesc::default()
     };
-    let mut display = window
-        .as_ref()
-        .map(|w| w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight));
+    let mut display = window.as_ref().map(|w| {
+        Display::new(
+            gpu,
+            w.window_handle(),
+            w.display_handle(),
+            &DisplayRequest::default(),
+            desc.frames_in_flight,
+        )
+        .expect("display")
+    });
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     let _workers = Workers::new(renderer.loading(), 2);
     let showcase = Showcase::load(&mut renderer, gpu);

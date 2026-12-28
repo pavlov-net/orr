@@ -6,8 +6,8 @@
 //!
 //! `nvidia-forest --scene DIR [--pack FILE] [--cook-only] [--headless] [--frames N]
 //! [--out file.png] [--view x,y,z,yaw,pitch,fov] [--stand x,z,yaw,pitch,fov] [--extent WxH]
-//! [--ev100 EV] [--reconstruction off|native|upscale|quality|balanced|performance|ultra-performance]
-//! [--frame-generation] [--no-vsync] [--no-grass]`: `DIR` holds `nvidia_forest.nvforest`. Without `--pack` the archives cook into a
+//! [--ev100 EV] [--reconstruction off|native|upscale|quality|performance] [--no-vsync]
+//! [--no-grass]`: `DIR` holds `nvidia_forest.nvforest`. Without `--pack` the archives cook into a
 //! temporary directory, removed when the run ends; with it they are kept as `FILE` and `FILE`'s
 //! name with the part it holds beside it, and a later run cooks only what changed. `--cook-only`
 //! exits once they are written. The ground is `orr_terrain`'s under the pack's materials, and so
@@ -15,14 +15,12 @@
 //!
 //! The view is the configuration's until `--view` gives another, or `--stand` one from 1.7 m over
 //! the ground. Key 1 jumps back to it, WASD moves, Q and E sink and rise, shift moves faster and
-//! dragging with the right mouse button looks around; on macOS a left click also locks the pointer to
-//! look around until Escape. C logs the view as a `--view` value and
+//! dragging with the right mouse button looks around. C logs the view as a `--view` value and
 //! appends it to `nvidia-forest-views.txt` beside the executable. Headless runs render 1920 x 1080,
 //! for 600 frames without `--frames`, write the last frame as a PNG and log the GPU's time per
 //! frame. `--ev100` fixes the exposure, which is automatic without it. `--reconstruction` picks
 //! the ray reconstruction, where the device has one: without it a window's frames are upscaled at
-//! the size that suits them and a headless run's go without. `--frame-generation` presents a generated
-//! image between rendered frames, and F switches it.
+//! the size that suits them and a headless run's go without.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -32,7 +30,7 @@ use orr::gpu::{Format, MemoryKind, QueueKind, TextureDesc, TextureMemory, Textur
 use orr::lighting::{SceneLightingSettings, ViewLighting};
 use orr::math::{DVec3, Mat4, Vec2, Vec3};
 use orr::output::{
-    DisplayRequest, Exposure, LocalExposure, Reconstruction, ScreenshotRequest, ViewOutput,
+    Display, DisplayRequest, Exposure, LocalExposure, Reconstruction, ScreenshotRequest, ViewOutput,
 };
 use orr::pack::Archive;
 use orr::scene::{
@@ -47,8 +45,8 @@ use orr_examples::linked_forest::KERNELS;
 use orr_examples::perf::{frame_to_frame_ms, pass_times, percentile};
 use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
-    Capture, FrameGenerationSwitch, Options, Workers, assert_clean, device, enable_reconstruction,
-    fixed_time, init_logging, mount_all_at, rec2020,
+    Capture, Options, Workers, assert_clean, device, enable_reconstruction, fixed_time,
+    init_logging, mount_all_at, rec2020,
 };
 
 #[path = "nvidia-forest/config.rs"]
@@ -184,8 +182,8 @@ fn run(options: &Options) -> Option<Capture> {
 
     let gpu = device();
     let extent = options.extent(HEADLESS_EXTENT);
-    let mut window = (!options.headless)
-        .then(|| Window::new("orr nvidia-forest", extent[0], extent[1]).lock_on_click());
+    let mut window =
+        (!options.headless).then(|| Window::new("orr nvidia-forest", extent[0], extent[1]));
     let desc = RendererDesc {
         kernels: &KERNELS,
         cell_log2: u32::from(plants::CELL_LOG2),
@@ -198,17 +196,19 @@ fn run(options: &Options) -> Option<Capture> {
         ..RendererDesc::default()
     };
     let mut display = window.as_ref().map(|w| {
-        w.open_display(
+        Display::new(
             gpu,
+            w.window_handle(),
+            w.display_handle(),
             &DisplayRequest {
                 vsync: !options.has("--no-vsync"),
                 ..DisplayRequest::default()
             },
             desc.frames_in_flight,
         )
+        .expect("display")
     });
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
-    let mut frame_generation = FrameGenerationSwitch::new(display.as_mut(), options);
     let reconstruction = options.reconstruction();
     if reconstruction != Reconstruction::Off {
         enable_reconstruction(&mut renderer);
@@ -351,9 +351,6 @@ fn run(options: &Options) -> Option<Capture> {
                     }
                     KeyCode::KeyC => note_view("nvidia-forest", &camera),
                     _ => {}
-                }
-                if let Some(d) = display.as_mut() {
-                    frame_generation.press(d, key);
                 }
             }
             camera.fly(w, FLY_SPEED, dt as f32);

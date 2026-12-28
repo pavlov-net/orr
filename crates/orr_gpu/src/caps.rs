@@ -82,9 +82,6 @@ pub struct Caps {
     /// Cooperative-vector type combinations; empty without cooperative vectors or replicated
     /// composites.
     pub cooperative_vector: Vec<CooperativeVectorCombination>,
-    /// The cooperative matrices compute shaders multiply (`VK_KHR_cooperative_matrix`); empty
-    /// without them.
-    pub cooperative_matrix: Vec<CooperativeMatrixCombination>,
     /// 8-bit float shader types (`shaderFloat8`).
     pub shader_float8: bool,
     /// Passes that ask for statistics count shader invocations
@@ -135,12 +132,6 @@ pub struct Limits {
     pub max_sampler_slots: u32,
     /// Nanoseconds per timestamp tick.
     pub timestamp_period_ns: f32,
-    /// Bytes of workgroup-shared memory a compute shader may declare.
-    pub max_shared_bytes: u32,
-    /// The fewest invocations of a subgroup.
-    pub min_subgroup_size: u32,
-    /// The most invocations of a subgroup.
-    pub max_subgroup_size: u32,
     /// The largest width and height of a 2D texture.
     pub max_image_extent_2d: u32,
     /// The largest width and height of a cube's faces.
@@ -185,7 +176,7 @@ pub struct Limits {
     pub max_generated_sequences: u32,
 }
 
-/// A component type of a cooperative-vector or cooperative-matrix operation.
+/// A component type of a cooperative-vector operation.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ComponentType {
     /// 16-bit float.
@@ -216,28 +207,6 @@ pub enum ComponentType {
     E5m2,
     /// A type this crate does not name.
     Other(i32),
-}
-
-/// The sizes and component types of one supported matrix multiply and add, `a * b + c`, that a
-/// subgroup's invocations run together (`VkCooperativeMatrixPropertiesKHR`).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct CooperativeMatrixCombination {
-    /// Rows of `a`, `c` and the result (M).
-    pub rows: u32,
-    /// Columns of `b`, `c` and the result (N).
-    pub columns: u32,
-    /// Columns of `a` and rows of `b` (K).
-    pub inner: u32,
-    /// The type of `a`'s components.
-    pub a: ComponentType,
-    /// The type of `b`'s components.
-    pub b: ComponentType,
-    /// The type of `c`'s components.
-    pub c: ComponentType,
-    /// The type of the result's components.
-    pub result: ComponentType,
-    /// The sums saturate.
-    pub saturating: bool,
 }
 
 /// One supported cooperative-vector matrix-multiply type combination

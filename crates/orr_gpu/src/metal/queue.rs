@@ -1,7 +1,7 @@
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use block2::RcBlock;
 use objc2::rc::{Retained, autoreleasepool};
@@ -12,7 +12,7 @@ use objc2_metal::{
     MTL4CounterHeapDescriptor, MTL4CounterHeapType, MTLDevice, MTLDrawable, MTLEvent,
     MTLSharedEvent,
 };
-use objc2_quartz_core::{CACurrentMediaTime, CAMetalDrawable};
+use objc2_quartz_core::CAMetalDrawable;
 
 use super::command::{CommandList, Finished};
 use super::device::{Device, Shared};
@@ -57,22 +57,13 @@ impl TimestampRing {
     }
 
     /// The timings of a completed submit's passes. A pass whose entries later passes may
-    /// have overwritten (the ring went round before its results were read) reads 0 ms, at no
-    /// time. A pass that `clock` places before `submitted` or in the future has no time either.
-    fn resolve(
-        &self,
-        passes: &[(&'static str, u64)],
-        submitted: Instant,
-        clock: HeapClock,
-    ) -> Vec<PassResult> {
-        // The CPU's clocks are read one after the other, so a pass can seem to lie a little outside.
-        const SLACK: Duration = Duration::from_millis(1);
+    /// have overwritten (the ring went round before its results were read) reads 0 ms.
+    fn resolve(&self, passes: &[(&'static str, u64)], ms_per_tick: f64) -> Vec<PassResult> {
         let next = self.next.load(Ordering::Relaxed);
         passes
             .iter()
             .map(|&(name, seq)| {
                 let mut gpu_ms = 0.0;
-                let mut cpu = None;
                 if next - seq <= Self::ENTRIES {
                     // SAFETY: two entries inside the heap, which the completed submit wrote.
                     let data = unsafe {
@@ -87,57 +78,18 @@ impl TimestampRing {
                             .iter()
                             .map(|&c| u64::from_le_bytes(c))
                             .collect();
-                        gpu_ms = t[1].saturating_sub(t[0]) as f64 * 1e3 / clock.ticks_per_second;
-                        cpu = clock.to_instant(t[0]).zip(clock.to_instant(t[1])).filter(
-                            |&(begin, end)| submitted <= begin + SLACK && end <= clock.at + SLACK,
-                        );
+                        gpu_ms = t[1].saturating_sub(t[0]) as f64 * ms_per_tick;
                     }
                 }
                 PassResult {
                     name,
                     gpu_ms,
-                    cpu,
+                    cpu: None,
                     stats: None,
                     exact: true,
                 }
             })
             .collect()
-    }
-}
-
-/// Places the counter heap's ticks on the CPU's clock.
-///
-/// Metal gives the heap's frequency but not its zero. This assumes that the heap counts from the
-/// zero of the uptime clock ([`CACurrentMediaTime`]), which Metal doesn't promise. A heap that
-/// counted from elsewhere would put a pass outside the time between its submit and its
-/// completion, so [`TimestampRing::resolve`] leaves such a pass without a place.
-/// `MTLDevice::sampleTimestamps` doesn't settle it: its GPU time is in nanoseconds, and Metal
-/// doesn't tie it to the heap's ticks.
-#[derive(Clone, Copy)]
-struct HeapClock {
-    ticks_per_second: f64,
-    /// Seconds on the uptime clock at `at`.
-    uptime: f64,
-    at: Instant,
-}
-
-impl HeapClock {
-    fn now(device: &ProtocolObject<dyn MTLDevice>) -> Self {
-        Self {
-            ticks_per_second: device.queryTimestampFrequency() as f64,
-            uptime: CACurrentMediaTime(),
-            at: Instant::now(),
-        }
-    }
-
-    fn to_instant(self, ticks: u64) -> Option<Instant> {
-        let ahead = ticks as f64 / self.ticks_per_second - self.uptime;
-        let apart = Duration::from_secs_f64(ahead.abs());
-        if ahead >= 0.0 {
-            self.at.checked_add(apart)
-        } else {
-            self.at.checked_sub(apart)
-        }
     }
 }
 
@@ -301,11 +253,10 @@ impl Queue {
     /// Keeps the timings of `passes` once the submit signaling `point` completes.
     fn resolve_passes(&self, point: TimelinePoint, passes: Vec<(&'static str, u64)>) {
         if !passes.is_empty() {
-            let submitted = Instant::now();
             // Read once the submit completes, before the ring goes round.
             let resolve = move |shared: &Shared| {
-                let clock = HeapClock::now(&shared.device);
-                let results = shared.timestamps.resolve(&passes, submitted, clock);
+                let ms_per_tick = 1e3 / shared.device.queryTimestampFrequency() as f64;
+                let results = shared.timestamps.resolve(&passes, ms_per_tick);
                 let mut r = lock(&shared.results);
                 if r.len() == MAX_RESULTS {
                     r.pop_front();

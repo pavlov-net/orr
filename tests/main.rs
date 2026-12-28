@@ -8,7 +8,6 @@ mod atmosphere;
 mod gpu;
 mod jolt;
 mod lighting;
-mod ocean;
 #[path = "output/gpu/mod.rs"]
 mod output;
 mod pack;

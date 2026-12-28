@@ -12,13 +12,12 @@ build = "build/main.rs"
 test = false
 
 [features]
-default = ["dlss", "metalfx", "oidn", "atmosphere", "gpu", "lighting", "ocean", "output", "pack", "render", "scene", "shaders", "terrain"]
+default = ["dlss", "metalfx", "atmosphere", "gpu", "lighting", "output", "pack", "render", "scene", "shaders", "terrain"]
 # The areas, each a module of the library with the Slang its tests compile. Bazel builds every
 # area by itself, so that a test depends on the areas it uses alone.
 atmosphere = []
 gpu = []
 lighting = ["gpu"]
-ocean = []
 output = []
 pack = []
 render = []
@@ -29,7 +28,6 @@ terrain = []
 # without `dlss` or `metalfx` are not assessed.
 dlss = ["orr_output/dlss", "orr/dlss"]
 metalfx = ["orr_output/metalfx", "orr/metalfx"]
-oidn = ["orr_output/oidn", "orr/oidn"]
 # Runs the gpu_counters target, which reads orr_gpu's per-pass hardware counters.
 nsight-perf = ["orr_gpu/nsight-perf"]
 
@@ -68,9 +66,6 @@ toml.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-link.workspace = true
-
-[target.'cfg(target_os = "linux")'.dependencies]
-winit.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true

@@ -734,14 +734,13 @@ fn spirv_validation_runs_in_process() {
 /// A root held in the push data is reflected like a bound one.
 #[test]
 fn an_inline_root_generates_its_rust_type() {
-    let src = "struct Root { float4* out; uint count; uint pad; float4 rows[2]; }\n\
+    let src = "struct Root { float4* out; uint count; uint pad; }\n\
         #include \"orr_root.h\"\nORR_ROOT_INLINE(Root);\n\
-        [shader(\"compute\")] [numthreads(1, 1, 1)] void main() { root.out[root.count] = root.rows[1]; }\n";
+        [shader(\"compute\")] [numthreads(1, 1, 1)] void main() { root.out[root.count] = float4(0.0); }\n";
     let dir = fixture("inline-root", &[("src/k.slang", src)]);
     build(&dir).compile().unwrap_or_else(|e| panic!("{e}"));
     let rust = fs::read_to_string(dir.join("out/orr_shaders.rs")).unwrap();
     assert!(rust.contains("pub struct Root"), "{rust}");
-    assert!(rust.contains("pub rows: [[f32; 4]; 2]"), "{rust}");
 }
 
 #[test]

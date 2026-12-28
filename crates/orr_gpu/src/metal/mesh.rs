@@ -27,6 +27,10 @@ use crate::{
     Rendering, Stage, Stages, StoreOp, VertexPipelineDesc,
 };
 
+/// Object payload bytes a task stage may write: Metal's limit, since the build does not
+/// record each kernel's payload size yet.
+const PAYLOAD_BYTES: usize = 16 << 10;
+
 /// A task/mesh/pixel pipeline drawn by [`CommandList::draw_mesh_tasks`] inside
 /// [`CommandList::begin_rendering`]. Command lists keep the pipelines they draw with until
 /// their submit completes.
@@ -62,6 +66,7 @@ impl Device {
             let f = task.function(shared)?;
             desc.setObjectFunctionDescriptor(Some(&f));
             desc.setRequiredThreadsPerObjectThreadgroup(size(task.entry.workgroup));
+            desc.setPayloadMemoryLength(PAYLOAD_BYTES);
         }
         let mesh = d.mesh.function(shared)?;
         desc.setMeshFunctionDescriptor(Some(&mesh));
