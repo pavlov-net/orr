@@ -2,7 +2,8 @@
 //! real-time grid of what they deposit and its resolve; and a reference view's photon map.
 
 use orr_gpu::{
-    Allocation, CommandList, ComputePipeline, Device, GpuPtr, Hazards, MemoryKind, Stages,
+    Allocation, CommandList, ComputePipeline, Device, DispatchArgs, GpuPtr, Hazards, MemoryKind,
+    Stages,
 };
 use orr_scene::{ClusterBlocks, LightTables, SceneRoot};
 
@@ -12,12 +13,12 @@ use crate::shaders::caustics::{casters, resolve};
 use crate::shaders::orr_scene::visibility::GRID_X;
 use crate::shaders::types::{
     CausticStatsGpu, CausticsGpu, EmissiveSelection, EyeInterior, LightSetGpu, ListBlock,
-    PhotonGpu, PhotonSourceGpu,
+    PhotonGpu, PhotonSourceGpu, RayList,
 };
 use crate::{Error, KernelSet, pipeline};
 
 /// Counters the caustics keep on the GPU (`caustics`' `CAUSTIC_COUNTERS`).
-const COUNTERS: u64 = 11;
+const COUNTERS: u64 = 13;
 
 /// `caustics`' `CAUSTICS_GRID` and `CAUSTICS_MAP`.
 const CAUSTICS_GRID: u32 = 0;
@@ -118,7 +119,8 @@ impl Default for CausticSettings {
 /// The caustics after one frame's resolve.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct CausticStats {
-    /// Photons started from caster entries, as [`CausticSettings::cell_photons`] asks.
+    /// Photons started from caster entries, as [`CausticSettings::cell_photons`] asks; 0 in a frame
+    /// whose photons did not run, which leaves the rest as the slot's last frame whose did.
     pub started: u32,
     /// Photons that deposited.
     pub deposits: u32,
@@ -253,6 +255,8 @@ pub(crate) struct Caustics {
     clear: bool,
     /// Frame slots whose scene pass recorded the photon source.
     recorded: [bool; FRAME_SLOTS],
+    /// The frame each slot last recorded.
+    frames: [u32; FRAME_SLOTS],
 }
 
 /// The cells of a scene's real-time grid, and the aim cells its photons start by.
@@ -391,6 +395,7 @@ impl Caustics {
             resolve_roots: Ring::new(device, "caustic resolve roots")?,
             clear: true,
             recorded: [false; FRAME_SLOTS],
+            frames: [0; FRAME_SLOTS],
         })
     }
 
@@ -523,11 +528,13 @@ impl Caustics {
     ) {
         let s = self.settings;
         self.recorded[slot] = self.grid.is_some();
+        self.frames[slot] = frame as u32;
         let Some(grid) = &self.grid else {
             return;
         };
         let capacity = 1u64 << s.capacity_log2;
         let clear = std::mem::take(&mut self.clear);
+        let [resolve_x, resolve_y, _] = resolve_grid(capacity);
         let per = &self.per;
         self.roots.write(
             slot,
@@ -580,8 +587,12 @@ impl Caustics {
                 cell_photons: s.cell_photons,
                 producer_room: self.producer_room,
                 list_room: self.list_room,
+                pauses: u32::from(self.pauses()),
+                resolve_x,
+                resolve_y,
                 _pad0: 0,
                 _pad1: 0,
+                _pad2: 0,
                 focus: [focus[0], focus[1], focus[2], s.lod_scale],
                 clear: u32::from(clear),
                 base_cell_log2: s.base_cell_log2,
@@ -623,6 +634,27 @@ impl Caustics {
         }
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
         list.dispatch(&p.begin, grid, [1, 1, 1]);
+        list.barrier(
+            Stages::COMPUTE,
+            Stages::COMPUTE | Stages::RAY,
+            Hazards::DRAW_ARGUMENTS,
+        );
+    }
+
+    /// Whether the GPU chooses the frames whose photons run, which one launch must hold.
+    fn pauses(&self) -> bool {
+        self.settings.photons <= crate::view::PHOTON_SLOTS
+    }
+
+    /// The extent of the frame's photons where the GPU chooses it.
+    pub(crate) fn launch(&self) -> Option<GpuPtr<RayList>> {
+        self.pauses()
+            .then(|| self.source_field(std::mem::offset_of!(PhotonSourceGpu, launch)))
+    }
+
+    fn source_field<T>(&self, offset: usize) -> GpuPtr<T> {
+        let words = self.source.gpu().cast::<u32>();
+        words.offset(offset as u64 / 4).cast()
     }
 
     /// The most photons a frame starts, 0 with caustics off.
@@ -645,12 +677,14 @@ impl Caustics {
         if !self.recorded[slot] {
             return;
         }
-        let capacity = 1u64 << self.settings.capacity_log2;
         let root = self.resolve_roots.at(slot);
-        list.dispatch(&self.pipelines.resolve, root, resolve_grid(capacity));
+        let cells: GpuPtr<DispatchArgs> =
+            self.source_field(std::mem::offset_of!(PhotonSourceGpu, resolves));
+        let once = self.source_field(std::mem::offset_of!(PhotonSourceGpu, finishes));
+        list.dispatch_indirect(&self.pipelines.resolve, root, cells);
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-        list.dispatch(&self.pipelines.sweep, root, resolve_grid(capacity));
-        list.dispatch(&self.pipelines.finish, root, [1, 1, 1]);
+        list.dispatch_indirect(&self.pipelines.sweep, root, cells);
+        list.dispatch_indirect(&self.pipelines.finish, root, once);
     }
 
     /// The statistics of slot `slot`'s frame; none where its scene pass recorded no caustics.
@@ -660,7 +694,11 @@ impl Caustics {
         }
         let s = self.readback.as_slice().unwrap()[slot];
         CausticStats {
-            started: s.started,
+            started: if s.frame == self.frames[slot] {
+                s.started
+            } else {
+                0
+            },
             deposits: s.deposits,
             overflows: s.overflows,
             occupied: s.occupied,

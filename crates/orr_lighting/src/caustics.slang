@@ -102,6 +102,13 @@ public static const uint CAUSTIC_READ_FRAMES = 16;
 
 // Frames for which rarely lit cells keep a short history after a light or a copy changed.
 public static const uint CAUSTIC_RESTLESS = 32;
+// Frames from one shot of the photons to the next while nothing changes and the cells the view reads
+// have settled.
+public static const uint CAUSTIC_PAUSE = 8;
+// Cells that find a change of their own, at least and of those the view reads, past which every
+// rarely lit cell keeps a short history: whatever changed, the lights and copies do not show it.
+public static const uint CAUSTIC_CHANGED_LEAST = 16;
+public static const float CAUSTIC_CHANGED_SHARE = 0.01;
 // The way the focus goes in a frame, in m, past which the view starts over elsewhere.
 public static const float CAUSTIC_CUT = 0.5;
 
@@ -130,7 +137,11 @@ public static const uint CAUSTIC_EVICTED = 7;
 public static const uint CAUSTIC_SEEN = 8;
 public static const uint CAUSTIC_READ = 9;
 public static const uint CAUSTIC_FRESH = 10;
-public static const uint CAUSTIC_COUNTERS = 11;
+// Cells the view read in those frames whose light left their long mean, and those that hold too little
+// history to rest on.
+public static const uint CAUSTIC_CHANGED = 11;
+public static const uint CAUSTIC_UNSETTLED = 12;
+public static const uint CAUSTIC_COUNTERS = 13;
 
 public struct CausticStatsGpu
 {
@@ -145,7 +156,7 @@ public struct CausticStatsGpu
     uint read;
     uint fresh;
     uint list_wanted;
-    uint _pad2;
+    uint frame;              // the frame that resolved
 }
 
 // Weight of the history of the photons' yields against a frame's.
@@ -221,7 +232,23 @@ public struct PhotonSourceGpu
     uint still;
     float room;              // 0 to 1: the share of its long history a rarely lit cell may keep
     float3 focus;            // the last frame's, render space
-    uint _pad0;
+    // Whether this frame's photons run, the frames since the last whose did, and the cells the view
+    // read that the last resolve found unsettled.
+    uint shoots;
+    uint since;
+    uint unsettled;
+    // What the producers' caster clusters add up to this frame and the last, and the frames for which
+    // their surfaces still count as moving after that changed.
+    uint surfaces;
+    uint surfaces_before;
+    uint flows;
+    // The extent of the photons' launch and the workgroups of the resolve and of its single ones, 0 in
+    // a frame whose photons do not run.
+    uint3 launch;
+    uint _pad0;              // `RayList.count`
+    uint3 resolves;
+    uint3 finishes;
+    uint _pad1;
 }
 
 // A reference photon: where it deposited, the receiver's geometric normal on its side, its flux
