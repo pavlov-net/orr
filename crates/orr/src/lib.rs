@@ -2216,10 +2216,19 @@ impl<'a> Frame<'a> {
             }
             None => {
                 list.barrier(Stages::ALL, Stages::ALL, Hazards::empty());
-                self.output.kernels.relight(list, &mut state.output, &RelightPass {
-                    source: paths.radiance_index(), motion: paths.motion_index(), extent: render,
-                    view: raster.view, frame: id, completed, cut: history_reset,
-                });
+                self.output.kernels.relight(
+                    list,
+                    &mut state.output,
+                    &RelightPass {
+                        source: paths.radiance_index(),
+                        motion: paths.motion_index(),
+                        extent: render,
+                        view: raster.view,
+                        frame: id,
+                        completed,
+                        cut: history_reset,
+                    },
+                );
                 (paths.radiance_index(), paths.radiance_storage())
             }
         };
