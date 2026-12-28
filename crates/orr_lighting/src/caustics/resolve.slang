@@ -162,8 +162,9 @@ void resolve_layer(CausticsGpu* g, uint i, uint k, inout CellState cell)
     // when its light has: photons that find a change no signal told of.
     bool steady = root.hold != 0 && k == 0 && source.restless == 0;
     // A cell that a photon reaches only now and then holds single photons unless its history is
-    // long, which light that passes on with a copy would trail in. Water stays where it is.
-    bool faint = root.faint_samples > 0.0 && (root.hold == 0 || k == 1) && source.moving_copies == 0;
+    // long, which light that passes on with a copy, or goes out, would trail in. Water stays
+    // where it is.
+    bool faint = root.faint_samples > 0.0 && (root.hold == 0 || k == 1) && source.moving_copies == 0 && source.restless == 0;
     uint lifetime = steady ? 255 : root.cell_lifetime;
     if (faint)
         lifetime = max(lifetime, min(uint(4.0 * root.faint_samples), 255u));
