@@ -5458,14 +5458,9 @@ fn moving_a_group_s_anchor_changes_nothing_a_frame_shows() {
     assert_clean();
 }
 
-/// Copies settled in their cell's partition, their group moved to another cell with their
-/// transforms rewritten to stay put, trace where the raster draws them on a budget that defers
-/// optional PTLAS work; and the partition they left traces none of them once another cell's
-/// copies take it.
-#[test]
-fn copies_moved_to_another_cell_leave_nothing_in_the_partition_they_left() {
-    let _serial = serial();
-    let mut w = World::with(&RendererDesc {
+/// [`finest_world`] on a budget that defers all PTLAS work that can wait.
+fn starved_world() -> World {
+    World::with(&RendererDesc {
         raster_error_pixels: 1e-3,
         rt_error_pixels: 1e-3,
         budgets: Budgets {
@@ -5473,26 +5468,73 @@ fn copies_moved_to_another_cell_leave_nothing_in_the_partition_they_left() {
             ..renderer_desc().budgets
         },
         ..renderer_desc()
-    });
+    })
+}
+
+/// Asserts that the camera's rays meet what the raster drew in `g`.
+fn assert_traced_as_drawn(g: &Frame, what: &str) {
+    let r = rays(&g.view, &trace::MODULE, "pixels", 0);
+    let (matched, _) = parity(g, &r, 1e-4);
+    assert!(
+        matched as f64 >= 0.999 * r.traced.len() as f64,
+        "{what}: {matched} of {} pixels trace what the raster drew",
+        r.traced.len()
+    );
+}
+
+/// Movers' instances are in render space. They come to rest where the raster draws them while the
+/// render origin moves every frame, which leaves nothing of the budget for their return to their
+/// cell's partition.
+#[test]
+fn movers_come_to_rest_in_place_while_the_render_origin_moves() {
+    let _serial = serial();
+    let mut w = starved_world();
+    let items = showcase();
+    let placed = place_at(&mut w, &items, DVec3::ZERO, 1e4);
+    let (eye, target) = (DVec3::new(0.3, 2.6, 5.5), DVec3::new(0.0, 0.6, 0.0));
+    let mut origins = Vec::new();
+    for frame in 1..=40u32 {
+        let mut shot = Shot::at(eye, target, frame);
+        // The render origin follows the first focus, and the detail the nearest.
+        shot.focus = Some(eye + DVec3::X * 1000.0 * f64::from(frame % 2));
+        shot.more = vec![eye];
+        if (2..6).contains(&frame) {
+            let by = Vec3::X * 0.02 * frame as f32;
+            shot.moved = (0..)
+                .zip(&items)
+                .map(|(i, c)| (i, Affine3::from_mat3_translation(c.linear, c.at + by)))
+                .collect();
+        }
+        let g = shoot(&mut w, &placed, &shot);
+        if frame > 30 {
+            assert_traced_as_drawn(&g, &format!("frame {frame}"));
+        }
+        let root: Vec<SceneRoot> = read_buffer(g.view.scene, 1);
+        origins.push(root[0].origin_cell);
+    }
+    origins.dedup();
+    assert_eq!(origins.len(), 40, "the render origin moves every frame");
+    assert_clean();
+}
+
+/// Copies settled in their cell's partition, their group moved to another cell with their
+/// transforms rewritten to stay put, trace where the raster draws them on a budget that defers
+/// optional PTLAS work; and the partition they left traces none of them once another cell's
+/// copies take it.
+#[test]
+fn copies_moved_to_another_cell_leave_nothing_in_the_partition_they_left() {
+    let _serial = serial();
+    let mut w = starved_world();
     let items = showcase();
     let (from, to) = (DVec3::new(0.375, 0.0, 0.0), DVec3::new(300.375, 0.0, 0.0));
     let placed = place_at(&mut w, &items, from, 100.0);
     let (eye, target) = (DVec3::new(0.3, 2.6, 5.5), DVec3::new(0.0, 0.6, 0.0));
-    let agree = |g: &Frame, what: &str| {
-        let r = rays(&g.view, &trace::MODULE, "pixels", 0);
-        let (matched, _) = parity(g, &r, 1e-4);
-        assert!(
-            matched as f64 >= 0.999 * r.traced.len() as f64,
-            "{what}: {matched} of {} pixels trace what the raster drew",
-            r.traced.len()
-        );
-    };
     // Still past MOVER_FRAMES, so the copies sit in cell 0's partition.
     let mut frame = 1;
     while frame <= 40 {
         let g = shoot(&mut w, &placed, &Shot::at(eye, target, frame));
         if frame == 40 {
-            agree(&g, "settled");
+            assert_traced_as_drawn(&g, "settled");
         }
         frame += 1;
     }
@@ -5508,7 +5550,7 @@ fn copies_moved_to_another_cell_leave_nothing_in_the_partition_they_left() {
                 }
             }
         });
-        agree(&g, &format!("{k} frames after the move"));
+        assert_traced_as_drawn(&g, &format!("{k} frames after the move"));
         frame += 1;
     }
     // A ball in cell 2 takes a free partition, perhaps the one cell 0's copies left; a copy left
@@ -5544,8 +5586,11 @@ fn copies_moved_to_another_cell_leave_nothing_in_the_partition_they_left() {
     assert_clean();
 }
 
+/// Every new copy is written in the frame that places it, whatever the budget: until then rays pass
+/// through where it stands. Copies that come within their ray range as the focus nears them wait
+/// for the budget, the nearest to it first.
 #[test]
-fn ptlas_work_past_the_budget_waits_and_lands_nearest_first() {
+fn new_copies_are_written_at_once_and_changes_past_the_budget_wait_nearest_first() {
     let _serial = serial();
     let mut w = World::with(&RendererDesc {
         budgets: Budgets {
@@ -5567,11 +5612,12 @@ fn ptlas_work_past_the_budget_waits_and_lands_nearest_first() {
                 low_latency: None,
             })
             .unwrap();
+        let x = if frame == 1 { -120.0 } else { 80.0 };
+        f.add_focus(scene, focus_at(DVec3::new(x, 1.0, 5.0)))
+            .unwrap();
         if frame == 1 {
             let mut s = f.scene(scene).unwrap();
-            f.add_focus(scene, focus_at(DVec3::new(5.0, 1.0, 5.0)))
-                .unwrap();
-            // Three cells of 40 copies, 0, 2 and 5 cells from the focus.
+            // Three cells of 40 copies, which come within their ray range as the focus moves.
             for cell in [0.0, 2.0, 5.0] {
                 let g = s
                     .create_transform_group(&TransformGroupDesc {
@@ -5592,7 +5638,7 @@ fn ptlas_work_past_the_budget_waits_and_lands_nearest_first() {
                     pose: None,
                     material_set: None,
                     flags: InstanceFlags::RASTER | InstanceFlags::RAY,
-                    rt_range: 10_000.0,
+                    rt_range: (cell * 256.0 + 100.0) as f32,
                     animation_range: 0.0,
                     user_tag: 0,
                 })
@@ -5615,7 +5661,7 @@ fn ptlas_work_past_the_budget_waits_and_lands_nearest_first() {
     }
     assert_eq!(
         seen,
-        [(40, 80, 1), (40, 40, 2), (40, 0, 0), (0, 0, 0), (0, 0, 0)],
+        [(120, 0, 0), (40, 80, 1), (40, 40, 2), (40, 0, 0), (0, 0, 0)],
         "writes, deferred and the oldest wait per frame"
     );
     assert_eq!(w.scenes.stats().rt.partitions, 3, "one partition per cell");

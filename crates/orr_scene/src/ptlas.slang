@@ -78,9 +78,12 @@
 //
 // Chain work is mandatory, a chain replacing a step's model included, so ray tracing changes step
 // and model in the frame the copy does. So is the write of a copy whose placement, model or flags
-// changed since its instance was written, and the null write of one no ray meets any more: a view's
-// camera rays would show it where it no longer is, and every hit resolves through its record as it
-// is now.
+// changed since its instance was written, or whose instance a rebase moves, and the null write of
+// one no ray meets any more: a view's camera rays would show it where it no longer is, and every hit
+// resolves through its record as it is now. And so is the first write of a copy, which camera rays
+// pass through until then: what it takes the place of, a page's aggregate or copies removed in the
+// same frame, is gone already. What can wait is a copy crossing its ray range, one at rest leaving
+// the global partition for its cell's, and an update to another cut.
 #include "orr_root.h"
 import orr_shaders.abi;
 import orr_shaders.math;
@@ -1133,12 +1136,15 @@ void want(uint3 id: SV_DispatchThreadID)
     // Any work of these is mandatory, whichever it is.
     bool must = zoned || held_built || remask || recelled || aged;
 
+    // Whether rays would meet the slot's instance where or as the copy isn't, or miss the copy: a
+    // rebase moves what the global partition holds, which is in render space.
+    bool in_global = written && (st.rt_flags & RT_GLOBAL) != 0;
+    bool wrong = !written || restep || any(st.rt_key != op.key) || (in_global && (root.flags & PTLAS_REBASE) != 0);
+    // What no ray meets any more goes now, a removed slot's instances among it: the slot may be
+    // handed out again.
+    bool mandatory = must || interior || wrong || !met;
     if (!active)
     {
-        // What no ray meets any more goes now, a removed slot's instances among it: the slot may
-        // be handed out again. So does one holding another chain step than the copy's, whose hits
-        // resolve through the copy's, and one whose contribution names another row's hit records.
-        bool mandatory = must || interior || !met || stepped || rerun;
         if (written)
             op.op = OP_WRITE | OP_NULL;
         if (near_held.count != 0)
@@ -1161,7 +1167,6 @@ void want(uint3 id: SV_DispatchThreadID)
     }
 
     uint target = cell;
-    bool in_global = written && (st.rt_flags & RT_GLOBAL) != 0;
     // A mover in the global partition leaves the instances at rest around it as built. Those of the
     // zone tree go there while it has room for every mover: their partitions follow them, so a crowd
     // too large for it is better sorted by place than partly there.
@@ -1180,20 +1185,16 @@ void want(uint3 id: SV_DispatchThreadID)
     bool in_tree = zone && target != global_partition();
     if (posed)
         op.blas = body;
-    // Global instances are in render space, so a rebase rewrites every one of them now.
-    bool rebased = (root.flags & PTLAS_REBASE) != 0;
     // An update cannot take an instance to or from an empty body. `emit_slot` writes a copy that
     // holds its stand-in once the pool grants its run.
     bool body_held = refused ? runs : parted_built ? op.blas != 0 && st.rt_blas != 0
                                   : (op.blas != 0) == (st.rt_blas != 0);
     bool ranged = in_range == ((st.rt_flags & RT_PAST_RANGE) == 0);
-    bool same = written && !restep && all(st.rt_key == op.key) && ranged && body_held;
+    bool same = !wrong && ranged && body_held;
     bool update = false;
     // The partition of a copy in the tree is `settle`'s to compare.
-    if (in_tree ? !same : (!same || st.rt_partition != target || (target == global_partition() && rebased)))
+    if (!same || (!in_tree && st.rt_partition != target))
     {
-        bool stale = written && any(st.rt_key != op.key);
-        bool mandatory = must || interior || restep || stale || (in_global && target == global_partition() && rebased);
         op.op = OP_WRITE | (mandatory ? OP_MANDATORY : 0);
         if (!zoned)
         {
