@@ -65,7 +65,9 @@ struct Root
     // Experiment: draws each ready-drawn sample is resampled from for a surface of its tile; 0 for
     // one draw as it comes.
     uint resample;
-    uint _pad0;
+    // Experiment: in hundredths, the vertices the directional light is taken to have reached and
+    // missed beside those counted, and no least share it misses; 0 for one each and SEEN_MIN.
+    uint seen_prior;
     // The world cache with the view's lights by place.
     WorldCacheGpu* cache;
 }
@@ -343,6 +345,11 @@ void main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID, uint lane: SV
         // One vertex each that the light reached and missed beside those counted: a half without
         // any.
         out.directional_seen = clamp(float(surfaces[3] + 1) / float(surfaces[2] + 2), SEEN_MIN, 1.0 - SEEN_MIN);
+        if (root.seen_prior > 0)
+        {
+            float prior = 0.01 * float(root.seen_prior);
+            out.directional_seen = max((float(surfaces[3]) + prior) / (float(surfaces[2]) + 2.0 * prior), SEEN_MIN);
+        }
         if (!bounded)
         {
             out.receiver = float4(0.0, 0.0, 0.0, -1.0);

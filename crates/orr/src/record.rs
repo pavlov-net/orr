@@ -27,8 +27,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use orr_gpu::Device;
 use orr_lighting::{
-    CAUSTIC_TRIAL, CHANGED_TRIAL, HINT_TRIAL, REPEAT_TRIAL, ReferenceSettings, SNAP_TRIAL,
-    UPDATE_BLOCK_TRIAL, ViewLighting, neural_cache,
+    CAUSTIC_TRIAL, CHANGED_TRIAL, HINT_TRIAL, REPEAT_TRIAL, ReferenceSettings, SEEN_TRIAL,
+    SNAP_TRIAL, UPDATE_BLOCK_TRIAL, ViewLighting, neural_cache,
 };
 use orr_math::{Quat, Vec3};
 use orr_output::{
@@ -260,6 +260,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
     let mut spill = [0, 200, 0];
     let mut flat = 0;
     let mut masks = [None; 3];
+    let mut seen_prior = 0;
     let mut curve = [0, 1, 1, 0];
     let mut neural: BTreeMap<String, String> = [("mode".into(), "0".into())].into();
     for (key, value) in &v.keys {
@@ -277,6 +278,8 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "exp" => l.experiment |= int(),
             // Percent, in quarters.
             "seen" => l.experiment |= (int() / 25 + 1).min(3) << 2,
+            // Hundredths; 0 for today's estimate of whether the sun reaches a tile.
+            "seen_prior" => seen_prior = int(),
             "walks" => l.experiment |= int() << 8,
             "view_roulette" => l.experiment |= int() << 12,
             "bounce_roulette" => l.experiment |= int() << 16,
@@ -388,6 +391,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
     {
         trial.store(value, Ordering::Relaxed);
     }
+    SEEN_TRIAL.store(seen_prior, Ordering::Relaxed);
     REPEAT_TRIAL.store(repeat, Ordering::Relaxed);
     for (trial, value) in orr_output::REGAIN_TRIAL.iter().zip(regain) {
         trial.store(value, Ordering::Relaxed);
