@@ -1613,6 +1613,7 @@ fn specialized_pipelines_gather_the_grid_s_light_under_a_caster() {
     let mut render = |spec: &Spec, specialize| {
         paths.specialize = specialize;
         let mut bed = Bed::with(spec.clone());
+        set_photons(&mut bed, MANY_PHOTONS);
         let image = render_paths(&mut bed, &paths, 8, 1);
         let stats = bed.lighting.stats(bed.last_frame()).unwrap().caustics;
         (image.around(focus, 8)[1], stats)
