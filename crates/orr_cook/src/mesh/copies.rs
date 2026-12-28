@@ -51,8 +51,8 @@ pub(crate) struct PlannedSource {
     pub(crate) first: usize,
     /// Its geometry: its widest copy's here, or its family's ([`crate::foliage::family`]).
     pub(crate) source: Arc<Source>,
-    /// Whether the mesh's cards model counts the source's micromaps in its bytes: of the models of
-    /// a family with far forms one does.
+    /// Whether the mesh's cards model counts the source's micromaps in its bytes: of the models
+    /// of a family with far forms one does, as the sample counts a geometry's micromap array once.
     pub(crate) maps: bool,
 }
 
@@ -171,7 +171,8 @@ pub(crate) struct Source {
     /// Its copies' largest scale, by which its shape's levels shrink.
     pub(crate) scale: f64,
     /// The largest scale and the number of its copies in models with far forms, by which their
-    /// cards models simplify and price it.
+    /// cards models simplify and price it (the sample's `maxElementTransformScale` and
+    /// `referenceCount`).
     pub(crate) cards: (f64, u32),
     /// Its shape mesh, once a model's cook has made it: every model's is the same.
     pub(crate) shape: Mutex<Option<Arc<CookedShape>>>,
@@ -454,10 +455,11 @@ fn part_key(m: &MeshData, t: u32, section_of: &[u16]) -> u32 {
     }
 }
 
-/// How a discrete mesh traces and draws its copies of source geometry: the copies of a source that
-/// can share its triangles ([`Plan`]) place one shape, a mesh of their source's triangles in its
-/// own space that every model placing the same geometry shares. The copies stay in the mesh only
-/// for the levels whose parts merge into the body.
+/// How a discrete mesh traces and draws its copies of source geometry, as NVIDIA's foliage sample
+/// does a plant's elements: the copies of a source that can share its triangles ([`Plan`]) place
+/// one shape, a mesh of their source's triangles in its own space that every model placing the
+/// same geometry shares. The copies stay in the mesh only for the levels whose parts merge into
+/// the body.
 pub(crate) struct Instanced {
     /// Per triangle, whether it is of a copy that places a shape.
     pub(crate) placed: Vec<bool>,
@@ -654,7 +656,8 @@ impl Canonical {
 }
 
 /// Per source of `plan`, what any copy of the same geometry in a mesh cooked alike holds exactly,
-/// to find it among other meshes' by content: the mesh's settings, which `settings` names, a copy's
+/// to find it among other meshes' (NVIDIA's sample shares a geometry between the plants that
+/// reference it by name; here, by content): the mesh's settings, which `settings` names, a copy's
 /// triangles' corners, their sections and the order those put them in, and per vertex its uvs,
 /// color and tangent sign.
 pub(crate) fn source_keys(m: &MeshData, plan: &Plan, settings: &str) -> Vec<Hash32> {

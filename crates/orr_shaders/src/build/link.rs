@@ -7,13 +7,30 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use super::Error;
-use super::interfaces::Sources;
 use super::lint::tokens;
 use super::model;
 use super::roots::{Mounts, Root, Source, Target};
 use super::slang::Session;
 use super::sys;
-use crate::{LinkPoint, surface_declares};
+use crate::surface_declares;
+
+/// A link-time extension point of orr's kernels. A kernel uses a point when its source
+/// declares `extern struct <Name> : I<Point> = <Default>;`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkPoint {
+    /// `ISurface`: one switch on the surface id, `NoSurface` for id 0, which the kernels'
+    /// `ISurfaces` takes through `Surfaces`.
+    Surface,
+    /// `IDisplacement`: one switch on the displacement id, `TextureDisplacement` for id 0.
+    Displacement,
+    /// `IDrawn`: one switch on the drawn id, `NoDrawn` for id 0.
+    Drawn,
+    /// `IEnvironment`: at most one type per build.
+    Environment,
+    /// `IMedium`: at most one type per build.
+    Medium,
+}
 
 /// One method of the linked types' interface that the generated switch forwards.
 struct Method {
@@ -79,14 +96,6 @@ const SURFACE: Switch = Switch {
             args: "i, s, depth_offset",
             optional: true,
             declares: surface_declares::SURFACE,
-            forward: true,
-        },
-        Method {
-            decl: "void pick(inout SurfaceInput i, inout float4 own, bool report)",
-            name: "pick",
-            args: "i, own, report",
-            optional: true,
-            declares: surface_declares::PICK,
             forward: true,
         },
         Method {
@@ -207,40 +216,14 @@ const DISPLACEMENT: Switch = Switch {
     id: "i.displacement",
     default: "TextureDisplacement",
     linked: "IDisplacement",
-    methods: &[
-        Method {
-            decl: "float3 displace(DisplacementInput i)",
-            name: "displace",
-            args: "i",
-            optional: false,
-            declares: 0,
-            forward: true,
-        },
-        Method {
-            decl: "float longest_segment(SegmentInput i)",
-            name: "longest_segment",
-            args: "i",
-            optional: true,
-            declares: 0,
-            forward: true,
-        },
-        Method {
-            decl: "DisplacedPoint displaced_point(DisplacementInput i)",
-            name: "displaced_point",
-            args: "i",
-            optional: true,
-            declares: 0,
-            forward: true,
-        },
-        Method {
-            decl: "bool displaced_sphere(SegmentInput i, inout float3 center, inout float radius)",
-            name: "displaced_sphere",
-            args: "i, center, radius",
-            optional: true,
-            declares: 0,
-            forward: true,
-        },
-    ],
+    methods: &[Method {
+        decl: "float3 displace(DisplacementInput i)",
+        name: "displace",
+        args: "i",
+        optional: false,
+        declares: 0,
+        forward: true,
+    }],
     with: &[],
     wrap: None,
     narrowed: None,
@@ -263,81 +246,53 @@ const DRAWN: Switch = Switch {
     narrowed: None,
 };
 
-/// What the build knows of a link point.
-struct Point {
-    point: LinkPoint,
-    /// The interface of the kernels' `extern struct`.
-    interface: &'static str,
-    /// The module that declares the interface.
-    module: &'static str,
-    types: Types,
-}
-
-/// How many types a link point takes.
-enum Types {
-    /// Up to 255, chosen by this switch.
-    Many(&'static Switch),
-    /// One, in place of this type.
-    One(&'static str),
-}
-
-static POINTS: [Point; 7] = [
-    Point {
-        point: LinkPoint::Surface,
-        interface: "ISurfaces",
-        module: "orr_scene.surface",
-        types: Types::Many(&SURFACE),
-    },
-    Point {
-        point: LinkPoint::Displacement,
-        interface: "IDisplacement",
-        module: "orr_scene.displacement",
-        types: Types::Many(&DISPLACEMENT),
-    },
-    Point {
-        point: LinkPoint::Drawn,
-        interface: "IDrawn",
-        module: "orr_scene.drawn",
-        types: Types::Many(&DRAWN),
-    },
-    Point {
-        point: LinkPoint::Environment,
-        interface: "IEnvironment",
-        module: "orr_lighting.environment",
-        types: Types::One(crate::DEFAULT_ENVIRONMENT),
-    },
-    Point {
-        point: LinkPoint::Medium,
-        interface: "IMedium",
-        module: "orr_lighting.media",
-        types: Types::One(crate::DEFAULT_MEDIUM),
-    },
-    Point {
-        point: LinkPoint::Site,
-        interface: "ISite",
-        module: "orr_terrain.grass.inputs",
-        types: Types::One(crate::DEFAULT_SITE),
-    },
-    Point {
-        point: LinkPoint::Land,
-        interface: "ILand",
-        module: "orr_terrain.ground.land_inputs",
-        types: Types::One(crate::DEFAULT_LAND),
-    },
-];
-
 impl LinkPoint {
-    fn about(self) -> &'static Point {
-        POINTS
-            .iter()
-            .find(|p| p.point == self)
-            .expect("every link point is in the list")
+    const ALL: [Self; 5] = [
+        Self::Surface,
+        Self::Displacement,
+        Self::Drawn,
+        Self::Environment,
+        Self::Medium,
+    ];
+
+    /// The interface of the kernels' `extern struct`.
+    fn interface(self) -> &'static str {
+        match self {
+            Self::Surface => "ISurfaces",
+            Self::Displacement => "IDisplacement",
+            Self::Drawn => "IDrawn",
+            Self::Environment => "IEnvironment",
+            Self::Medium => "IMedium",
+        }
+    }
+
+    /// The module that declares the interface.
+    fn module(self) -> &'static str {
+        match self {
+            Self::Surface => "orr_scene.surface",
+            Self::Displacement => "orr_scene.displacement",
+            Self::Drawn => "orr_scene.drawn",
+            Self::Environment => "orr_lighting.environment",
+            Self::Medium => "orr_lighting.media",
+        }
     }
 
     fn switch(self) -> Option<&'static Switch> {
-        match self.about().types {
-            Types::Many(switch) => Some(switch),
-            Types::One(_) => None,
+        match self {
+            Self::Surface => Some(&SURFACE),
+            Self::Displacement => Some(&DISPLACEMENT),
+            Self::Drawn => Some(&DRAWN),
+            Self::Environment | Self::Medium => None,
+        }
+    }
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Surface => "surface",
+            Self::Displacement => "displacement",
+            Self::Drawn => "drawn",
+            Self::Environment => "environment",
+            Self::Medium => "medium",
         }
     }
 }
@@ -369,7 +324,7 @@ impl Link {
     }
 }
 
-/// A point a source declares, with the name of its `extern struct`.
+/// A point a kernel declares, with the name of its `extern struct`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub(super) struct Declared {
     pub(crate) point: LinkPoint,
@@ -382,11 +337,10 @@ pub(super) struct KernelPoints {
     /// The kernel's path under its root, without extension.
     pub(crate) name: String,
     pub(super) root: Root,
-    /// The points its source declares, and those the modules it reads do.
-    pub(super) points: BTreeSet<Declared>,
+    pub(super) points: Vec<Declared>,
 }
 
-/// `link_points.json`: every kernel file that uses a link point.
+/// `link_points.json`: every kernel file that declares a link point.
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct LinkPoints {
     pub(super) kernels: Vec<KernelPoints>,
@@ -399,32 +353,31 @@ impl LinkPoints {
         })
     }
 
-    /// Orders the kernels, and keeps one that was listed twice once.
-    pub(super) fn sort(&mut self) {
+    /// Adds `other`'s kernels; a kernel file listed twice is kept once.
+    pub(super) fn merge(&mut self, other: Self) {
+        self.kernels.extend(other.kernels);
         self.kernels.sort();
         self.kernels.dedup();
     }
 }
 
-/// The link points `src` declares, apart from the files it reads.
-pub(super) fn declared(src: &str) -> BTreeSet<Declared> {
-    let mut out = BTreeSet::new();
-    // Few sources do, and a build asks of every one.
-    if !src.contains("extern") {
-        return out;
-    }
+/// The link points `src` declares.
+pub(super) fn declared(src: &str) -> Vec<Declared> {
     let t = tokens(src);
+    let mut out = Vec::new();
     for w in t.windows(4) {
         if w[0].0 != "extern" || w[1].0 != "struct" {
             continue;
         }
-        if let Some(p) = POINTS.iter().find(|p| p.interface == w[3].0) {
-            out.insert(Declared {
-                point: p.point,
+        if let Some(point) = LinkPoint::ALL.into_iter().find(|p| p.interface() == w[3].0) {
+            out.push(Declared {
+                point,
                 name: w[2].0.to_owned(),
             });
         }
     }
+    out.sort();
+    out.dedup();
     out
 }
 
@@ -522,16 +475,13 @@ fn check(links: &[Link]) -> Result<(), Error> {
             return fail(format!("{} {:?} is linked twice", l.point.label(), l.name));
         }
     }
-    for p in &POINTS {
-        let n = links.iter().filter(|l| l.point == p.point).count();
-        let max = match p.types {
-            Types::Many(_) => 255,
-            Types::One(_) => 1,
-        };
+    for point in LinkPoint::ALL {
+        let n = links.iter().filter(|l| l.point == point).count();
+        let max = if point.switch().is_some() { 255 } else { 1 };
         if n > max {
             return fail(format!(
                 "{n} {} types are linked; at most {max} fit",
-                p.point.label()
+                point.label()
             ));
         }
     }
@@ -563,12 +513,6 @@ fn declared_methods(switch: &Switch, src: &str, ty: &str) -> Option<u32> {
     Some(out)
 }
 
-/// `points` in order, each once.
-pub(super) fn distinct(points: impl Iterator<Item = LinkPoint>) -> Vec<LinkPoint> {
-    let points: BTreeSet<LinkPoint> = points.collect();
-    points.into_iter().collect()
-}
-
 /// The type linked as each surface and what it declares, by id from 1.
 pub(super) fn surfaces(links: &[Link]) -> Vec<(&str, u32)> {
     links
@@ -580,11 +524,10 @@ pub(super) fn surfaces(links: &[Link]) -> Vec<(&str, u32)> {
 
 /// The id constants of each switch point, in link order from 1.
 pub(super) fn ids(links: &[Link]) -> BTreeMap<LinkPoint, Vec<(&str, u8)>> {
-    let mut out: BTreeMap<LinkPoint, Vec<(&str, u8)>> = POINTS
-        .iter()
-        .filter(|p| matches!(p.types, Types::Many(_)))
-        .map(|p| (p.point, Vec::new()))
-        .collect();
+    let mut out: BTreeMap<LinkPoint, Vec<(&str, u8)>> = BTreeMap::new();
+    for point in LinkPoint::ALL.into_iter().filter(|p| p.switch().is_some()) {
+        out.insert(point, Vec::new());
+    }
     for l in links {
         if let Some(list) = out.get_mut(&l.point) {
             let id = u8::try_from(list.len() + 1).expect("checked: at most 255");
@@ -594,15 +537,12 @@ pub(super) fn ids(links: &[Link]) -> BTreeMap<LinkPoint, Vec<(&str, u8)>> {
     out
 }
 
-/// Each point that takes one type, by its label, and the type it has.
-pub(super) fn single_types(links: &[Link]) -> impl Iterator<Item = (&'static str, &str)> {
-    POINTS.iter().filter_map(|p| match p.types {
-        Types::Many(_) => None,
-        Types::One(default) => {
-            let linked = links.iter().find(|l| l.point == p.point);
-            Some((p.point.label(), linked.map_or(default, |l| l.ty.as_str())))
-        }
-    })
+/// The type linked at `point`, which holds at most one.
+pub(super) fn single_type(links: &[Link], point: LinkPoint) -> Option<&str> {
+    links
+        .iter()
+        .find(|l| l.point == point)
+        .map(|l| l.ty.as_str())
 }
 
 /// A generated link module: one per point and declared name.
@@ -617,114 +557,58 @@ pub(super) struct LinkModule {
     pub(super) types: Vec<(String, Source, u32)>,
 }
 
-/// Gives kernels the link modules of the points they use.
-pub(super) struct Linker<'a> {
-    links: &'a [Link],
-    sources: &'a Sources,
-    targets: &'a [Target],
-    dir: &'a Path,
-    /// Each point's module, where something links to it, and the points that the module uses.
-    written: BTreeMap<Declared, Option<(LinkModule, BTreeSet<Declared>)>>,
-}
-
-impl<'a> Linker<'a> {
-    /// Links `links` into what the sessions of `targets` read of `sources`, by modules it writes
-    /// under `dir`, which the sources' mounts hold.
-    pub(super) fn new(
-        links: &'a [Link],
-        sources: &'a Sources,
-        targets: &'a [Target],
-        dir: &'a Path,
-    ) -> Self {
-        Self {
-            links,
-            sources,
-            targets,
-            dir,
-            written: BTreeMap::new(),
-        }
+/// Writes the link module for `decl` under `dir`, which `mounts` hold, and returns it; `None` when
+/// nothing links to its point.
+pub(super) fn write_module(
+    decl: &Declared,
+    links: &[Link],
+    mounts: &Mounts,
+    dir: &Path,
+) -> Result<Option<LinkModule>, Error> {
+    let linked: Vec<&Link> = links.iter().filter(|l| l.point == decl.point).collect();
+    if linked.is_empty() {
+        return Ok(None);
     }
-
-    /// The modules for a kernel that uses `points`, and every point it uses with them: `points`, and
-    /// those that the types linked there use in turn.
-    pub(super) fn modules(
-        &mut self,
-        points: &BTreeSet<Declared>,
-    ) -> Result<(Vec<LinkModule>, BTreeSet<Declared>), Error> {
-        let mut used = points.clone();
-        let mut todo: Vec<Declared> = used.iter().cloned().collect();
-        while let Some(decl) = todo.pop() {
-            if !self.written.contains_key(&decl) {
-                let module = self.write(&decl)?;
-                self.written.insert(decl.clone(), module);
-            }
-            if let Some((_, uses)) = &self.written[&decl] {
-                todo.extend(uses.iter().filter(|&p| used.insert(p.clone())).cloned());
-            }
-        }
-        let modules = used.iter().filter_map(|p| self.written[p].as_ref());
-        Ok((modules.map(|(m, _)| m.clone()).collect(), used))
-    }
-
-    /// Writes the module for `decl`, and returns it with the points it uses; `None` when nothing
-    /// links to its point.
-    fn write(&self, decl: &Declared) -> Result<Option<(LinkModule, BTreeSet<Declared>)>, Error> {
-        let point = decl.point;
-        let linked: Vec<&Link> = self.links.iter().filter(|l| l.point == point).collect();
-        if linked.is_empty() {
-            return Ok(None);
-        }
-        let module = format!("orr_link_{}_{}", point.label(), decl.name);
-        let path = self.dir.join(format!("{module}.slang"));
-        let source = source(decl, &linked);
-        super::compile::write(&path, source.as_bytes())?;
-        let mounts = &self.sources.mounts;
-        let path = mounts
+    let module = format!("orr_link_{}_{}", decl.point.label(), decl.name);
+    let path = dir.join(format!("{module}.slang"));
+    let source = source(decl, &linked);
+    super::compile::write(&path, source.as_bytes())?;
+    Ok(Some(LinkModule {
+        module,
+        path: mounts
             .source(&path)
-            .expect("the output directory is mounted");
-        let uses = self.sources.points(self.targets, [&path]);
-        let types = linked
+            .expect("the output directory is mounted"),
+        source,
+        point: decl.point,
+        types: linked
             .iter()
             .map(|l| {
                 let source = l.source.clone().expect("a resolved link");
                 (l.ty.clone(), source, l.declares)
             })
-            .collect();
-        let module = LinkModule {
-            module,
-            path,
-            source,
-            point,
-            types,
-        };
-        Ok(Some((module, uses)))
-    }
-
-    /// A link to a point that no kernel given its modules uses.
-    pub(super) fn unused(&self) -> Option<&'a Link> {
-        self.links
-            .iter()
-            .find(|l| !self.written.keys().any(|d| d.point == l.point))
-    }
+            .collect(),
+    }))
 }
 
 /// The Slang of one link module.
 fn source(decl: &Declared, linked: &[&Link]) -> String {
-    let point = decl.point.about();
+    let point = decl.point;
     let mut out = format!(
         "// Generated by orr_shaders::build: the {} link point. Do not edit.\nimport {};\n",
-        decl.point.label(),
-        point.module
+        point.label(),
+        point.module()
     );
     let imports: BTreeSet<&str> = linked.iter().map(|l| l.module.as_str()).collect();
     for i in imports {
         let _ = writeln!(out, "import {i};");
     }
-    let Types::Many(switch) = point.types else {
+    let Some(switch) = point.switch() else {
         let _ = writeln!(
             out,
             "\nexport struct {} : {} = {};",
-            decl.name, point.interface, linked[0].ty
+            decl.name,
+            point.interface(),
+            linked[0].ty
         );
         return out;
     };
@@ -744,7 +628,8 @@ fn source(decl: &Declared, linked: &[&Link]) -> String {
         let _ = writeln!(
             out,
             "\nexport struct {} : {} = {wrap}<{wrapped}>;",
-            decl.name, point.interface
+            decl.name,
+            point.interface()
         );
     }
     out
@@ -919,16 +804,8 @@ unsafe fn signature(api: &sys::SlangLib, f: *mut sys::SlangReflectionFunction) -
     use sys::SlangModifierID as M;
     // SAFETY: the caller's.
     unsafe {
-        // A vector's own name says neither its scalar nor its length.
-        let named = |ty| {
-            let name = |ty| model::text(api.spReflectionType_GetName(ty));
-            if api.spReflectionType_GetKind(ty) != sys::SlangTypeKind::SLANG_TYPE_KIND_VECTOR {
-                return name(ty);
-            }
-            let scalar = name(api.spReflectionType_GetElementType(ty));
-            format!("{scalar}{}", api.spReflectionType_GetElementCount(ty))
-        };
-        let ret = named(api.spReflectionFunction_GetResultType(f));
+        let ret =
+            model::text(api.spReflectionType_GetName(api.spReflectionFunction_GetResultType(f)));
         let name = model::text(api.spReflectionFunction_GetName(f));
         let params: Vec<String> = (0..api.spReflectionFunction_GetParameterCount(f))
             .map(|k| {
@@ -946,7 +823,9 @@ unsafe fn signature(api: &sys::SlangLib, f: *mut sys::SlangReflectionFunction) -
                 } else {
                     ""
                 };
-                format!("{modifier}{}", named(api.spReflectionVariable_GetType(p)))
+                let ty =
+                    model::text(api.spReflectionType_GetName(api.spReflectionVariable_GetType(p)));
+                format!("{modifier}{ty}")
             })
             .collect();
         format!("{ret} {name}({})", params.join(", "))
@@ -981,7 +860,7 @@ mod tests {
                    extern struct Medium : IMedium = NoMedium;\n";
         assert_eq!(
             declared(src),
-            BTreeSet::from([
+            [
                 Declared {
                     point: LinkPoint::Surface,
                     name: "Surface".into()
@@ -990,7 +869,7 @@ mod tests {
                     point: LinkPoint::Medium,
                     name: "Medium".into()
                 },
-            ])
+            ]
         );
     }
 

@@ -7,9 +7,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
 use orr_gpu::{
-    Allocation, CommandList, Device, GpuPtr, Hazards, ImageSlots, MemoryKind, MemoryPriority,
-    Stages, StorageImageIndex, Texture, TextureDesc, TextureIndex, TextureMemory, TextureUsage,
-    ViewDesc,
+    Allocation, CommandList, Device, GpuPtr, Hazards, MemoryKind, MemoryPriority, Stages,
+    StorageImageIndex, Texture, TextureDesc, TextureIndex, TextureMemory, TextureUsage, ViewDesc,
 };
 
 use crate::Result;
@@ -191,7 +190,6 @@ pub struct ArenaTexture {
     texture: Arc<Texture>,
     sampled: TextureIndex,
     storage: Vec<StorageImageIndex>,
-    _slots: Arc<ImageSlots>,
     place: Place,
 }
 
@@ -540,7 +538,15 @@ impl ViewArena {
 
     /// Drops every target, freeing their views once submitted work is done with them.
     fn release(&mut self) {
-        self.entries.clear();
+        for e in self.entries.drain(..) {
+            if let Made::Texture(t) = &e.made {
+                let d = &self.device;
+                d.free_image_slot_after_submitted(t.sampled.0);
+                for s in &t.storage {
+                    d.free_image_slot_after_submitted(s.0);
+                }
+            }
+        }
         self.block = None;
         self.requests.clear();
     }
@@ -562,8 +568,8 @@ impl ViewArena {
     }
 
     fn views(&self, texture: Texture, desc: &TextureDesc, place: Place) -> Result<ArenaTexture> {
-        let mut slots = ImageSlots::new(&self.device);
-        let sampled = slots.sampled(&texture, &ViewDesc::default())?;
+        let d = &self.device;
+        let sampled = d.write_sampled(d.alloc_image_slot()?, &texture, &ViewDesc::default());
         let mut storage = Vec::new();
         if desc.usage.contains(TextureUsage::STORAGE) {
             for mip in 0..desc.mips {
@@ -572,14 +578,13 @@ impl ViewArena {
                     mips: 1,
                     ..ViewDesc::default()
                 };
-                storage.push(slots.storage(&texture, &view)?);
+                storage.push(d.write_storage(d.alloc_image_slot()?, &texture, &view));
             }
         }
         Ok(ArenaTexture {
             texture: Arc::new(texture),
             sampled,
             storage,
-            _slots: Arc::new(slots),
             place,
         })
     }

@@ -236,10 +236,8 @@ pub use import::{NodeSelect, PartAttribute};
 pub use instances::{
     InstanceMotion, Instances, Linear, PageFrame, Placement, PrototypeSpec, SectionSpec,
 };
-pub use key::version;
 pub use mesh::{
-    LodMode, MeshCopies, MeshInput, MeshJoints, MeshMaker, MeshParts, MeshSettings, OmmSettings,
-    StaticDisplacement,
+    LodMode, MeshCopies, MeshInput, MeshParts, MeshSettings, OmmSettings, StaticDisplacement,
 };
 pub use patch::{MaterialPatch, MeshPatch};
 pub use quality::{gdeflate_level, zstd_level};
@@ -416,17 +414,6 @@ pub enum Source {
     Mesh {
         /// The mesh.
         mesh: MeshInput,
-        /// A material per section.
-        materials: Vec<orr_pack::material::Material>,
-        /// How it cooks.
-        settings: MeshSettings,
-    },
-    /// A [`Mesh`](Self::Mesh) made when the cook comes to it and let go once the cook holds its
-    /// own copy, so that the meshes of a manifest never stand in memory both ways at once.
-    #[serde(skip)]
-    MakeMesh {
-        /// Makes the mesh.
-        make: MeshMaker,
         /// A material per section.
         materials: Vec<orr_pack::material::Material>,
         /// How it cooks.

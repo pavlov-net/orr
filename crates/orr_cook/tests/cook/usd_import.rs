@@ -2700,14 +2700,12 @@ def Mesh "Quads" (
     for (face, [_, uv]) in cage {
         near(uv, face == 1);
     }
-    for subdivision in [orr_cook::Subdivision::Hull, orr_cook::Subdivision::Refined] {
-        let (info, triangles) = triangles_of_set(&cook(subdivision), "u/mesh", 1);
-        assert_eq!(triangles.len(), 4, "it is flat");
-        let middle = info.header.bounds.max[0].midpoint(info.header.bounds.min[0]);
-        for (p, uvs) in triangles {
-            let x = p.iter().map(|p| p[0]).sum::<f32>() / 3.0;
-            uvs.into_iter().for_each(|uv| near(uv, x > middle));
-        }
+    let (info, triangles) = triangles_of_set(&cook(orr_cook::Subdivision::Hull), "u/mesh", 1);
+    assert_eq!(triangles.len(), 4);
+    let middle = info.header.bounds.max[0].midpoint(info.header.bounds.min[0]);
+    for (p, uvs) in triangles {
+        let x = p.iter().map(|p| p[0]).sum::<f32>() / 3.0;
+        uvs.into_iter().for_each(|uv| near(uv, x > middle));
     }
 }
 

@@ -6,7 +6,7 @@ use std::ops::{BitOr, BitOrAssign};
 use orr_gpu::SpecEntry;
 
 use crate::MaterialGpu;
-use crate::material::{Shown, TILED, material_flags as f};
+use crate::material::{TILED, material_flags as f};
 
 /// The specialization constant of a kernel made for a [`SceneFeatures::surface_may`] alone.
 pub(crate) const SURFACE_MAY: [SpecEntry; 1] = [SpecEntry {
@@ -167,10 +167,9 @@ impl SceneFeatures {
     pub const PIXEL_CHAINS: Self = Self(1 << 50);
     /// A mounted mesh holds elements, whose copies trace and draw a shape placed per element.
     pub const ELEMENTS: Self = Self(1 << 51);
-    /// A copy sits in the PTLAS's zone tree: one whose place a kernel writes, or one that may hold
-    /// runs of pool instances, as some step of its model's chain has elements, or animated parts
-    /// where the copy takes a pose, or the chain fades.
-    pub const ZONES: Self = Self(1 << 52);
+    /// A copy may hold runs of pool instances: some step of its model's chain has elements, or
+    /// animated parts where the copy takes a pose, or the chain fades.
+    pub const RUNS: Self = Self(1 << 52);
     /// A copy hides sections. The PTLAS kernels alone are made for it, by a constant of their own,
     /// so no other kernel's mask holds it.
     pub const SECTION_MASKS: Self = Self(1 << 53);
@@ -182,12 +181,6 @@ impl SceneFeatures {
     pub const SPLATS: Self = Self(1 << 56);
     /// A material's specular lobe or coat is anisotropic.
     pub const ANISOTROPY: Self = Self(1 << 57);
-    /// A material's linked surface type may have its hits show other materials.
-    pub const PICKS: Self = Self(1 << 58);
-    /// Such a surface may show a material that emits.
-    pub const PICKED_LIGHT: Self = Self(1 << 59);
-    /// Such a surface may be of solid glass, which keeps how it bends light.
-    pub const PICKING_GLASS: Self = Self(1 << 60);
     /// What a mesh keeps from the material it was built with, whatever the record holds now:
     /// once a record has shown one of these, the table keeps it.
     const BUILT: Self = Self(Self::LAYERS.0 | Self::COVERAGE.0);
@@ -213,9 +206,6 @@ impl SceneFeatures {
             (Self::NEURAL_TEXTURES, 1 << 10),
             (Self::LINKED_SURFACES, 1 << 11),
             (Self::SPLATS, 1 << 13),
-            (Self::PICKS, 1 << 14),
-            (Self::PICKED_LIGHT, 1 << 15),
-            (Self::PICKING_GLASS, 1 << 16),
             (Self::UNSHADOWED_LIGHTS, 1 << 17),
             (Self::SHAPED_LIGHTS, 1 << 18),
             (Self::DOMES, 1 << 20),
@@ -228,7 +218,7 @@ impl SceneFeatures {
             (Self::CARDS, 1 << 27),
             (Self::PIXEL_CHAINS, 1 << 28),
             (Self::ELEMENTS, 1 << 29),
-            (Self::ZONES, 1 << 30),
+            (Self::RUNS, 1 << 30),
         ]);
         // Manifold walks take a directional, sphere, point or rect light through the surfaces of
         // the interiors' solid glass.
@@ -283,9 +273,8 @@ impl SceneFeatures {
 
     /// What record `m`, as the material table stores it, may show: the lobes of its record and
     /// of its linked surface type (`MaterialGpu::lobes`), and what its flags and its own medium
-    /// decide, with the linked types' `declares` by id from 1. `picked` is what the materials its
-    /// surface may pick bring.
-    pub(crate) fn of_material(m: &MaterialGpu, declares: &[u32], picked: Shown) -> Self {
+    /// decide, with the linked types' `declares` by id from 1.
+    pub(crate) fn of_material(m: &MaterialGpu, declares: &[u32]) -> Self {
         use crate::material::material_lobes as l;
         let lobe = |lobe: u32| m.lobes & lobe != 0;
         let thin = m.flags & f::THIN_WALLED != 0;
@@ -295,22 +284,19 @@ impl SceneFeatures {
         let walks = !thin && (lobe(l::SUBSURFACE) || (lobe(l::TRANSMISSION) && scatters));
         let disperses =
             m.transmission_dispersion_scale > 0.0 && m.transmission_dispersion_abbe_number > 0.0;
-        // What the standard surface shows of it, and whether a linked type shades it.
-        let own = crate::material::shown_lobes(m, declares, picked.lobes);
+        // What the record's own weights show, and whether a linked type shades it.
+        let own = crate::material::shown_lobes(m, declares);
         let linked = crate::material::linked_type(declares, m.surface);
         let factors = own & l::RICH != 0;
         let emits = own & l::EMISSION != 0;
-        // Light sampling reads the record's emission, and that of the materials its surface may
-        // pick, whatever a linked surface makes of it. The coat and fuzz belong to the same side
-        // as the sample.
-        let picks = m.flags & f::PICKS != 0;
-        let picked_light = picks && m.picked_light > 0.0;
-        let emissive = lobe(l::EMISSION) || m.flags & f::EMISSIVE != 0 || picked_light;
+        // Light sampling reads the record's emission even where a linked surface shades
+        // every hit itself. The coat and fuzz belong to the same side as the sample.
+        let emissive = lobe(l::EMISSION) || m.flags & f::EMISSIVE != 0;
         // A linked type that declares a coat may make it anisotropic.
         let declared = crate::material::declared_lobes(declares, m.surface);
         let anisotropic = lobe(l::ANISOTROPY)
             || declared & l::COAT != 0
-            || own & l::COAT != 0 && (m.coat_anisotropy > 0.0 || picked.anisotropic_coat);
+            || own & l::COAT != 0 && m.coat_anisotropy > 0.0;
         let mut out = Self::NONE;
         for (on, bit) in [
             (walks, Self::WALKING),
@@ -350,18 +336,12 @@ impl SceneFeatures {
                 Self::THIN_DIELECTRICS,
             ),
             (m.surface != 0, Self::LINKED_SURFACES),
-            (picks, Self::PICKS),
-            (picked_light, Self::PICKED_LIGHT),
-            (picks && bounds, Self::PICKING_GLASS),
             (m.flags & f::HAIR != 0, Self::HAIR),
             (
                 m.flags & (f::OBJECT_NORMAL | f::OBJECT_COAT_NORMAL) != 0,
                 Self::OBJECT_NORMALS,
             ),
-            (
-                crate::material::needs_extended(m, declares, picked.lobes),
-                Self::EXTENDED,
-            ),
+            (crate::material::needs_extended(m, declares), Self::EXTENDED),
             (emits && !linked, Self::EMISSION_FACTORS),
             (emits && linked, Self::LINKED_EMISSION_FACTORS),
             (factors && !linked, Self::LOBE_FACTORS),
@@ -506,8 +486,8 @@ mod tests {
     fn record(edit: impl FnOnce(&mut MaterialGpu)) -> SceneFeatures {
         let mut m: MaterialGpu = bytemuck::Zeroable::zeroed();
         edit(&mut m);
-        m.lobes = crate::material::record_lobes(&m, &[0], 0);
-        SceneFeatures::of_material(&m, &[0], Shown::default())
+        m.lobes = crate::material::record_lobes(&m, &[0]);
+        SceneFeatures::of_material(&m, &[0])
     }
 
     /// Each surface feature a record decides is set by the flag or sampler mode the shaders
@@ -618,8 +598,8 @@ mod tests {
             m.emission_luminance = 1.0;
             m.coat_weight = coat_weight;
             m.flags = f::EMISSIVE;
-            m.lobes = crate::material::record_lobes(&m, &[declares], 0);
-            SceneFeatures::of_material(&m, &[declares], Shown::default())
+            m.lobes = crate::material::record_lobes(&m, &[declares]);
+            SceneFeatures::of_material(&m, &[declares])
         };
         use orr_shaders::surface_declares as d;
         let mut t = MaterialFeatures::default();

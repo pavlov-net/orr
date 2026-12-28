@@ -1,12 +1,13 @@
 //! The far forms of a foliage mesh, as van Antwerpen et al., "Real-time Path Tracing of Massive
-//! Dynamic Foliage" (HPG 2026) §6-7 makes a plant's LOD 1+ geometry and its last level: every part
-//! and source geometry simplified at one LOD 1 error by conservative contraction, then its chunks
+//! Dynamic Foliage" (HPG 2026) §6-7 makes a plant's LOD 1+ geometry and its last level, after
+//! NVIDIA's sample (vk_forest_ray_tracing, `plant_lod_bake.cpp`, Apache 2.0): every part and
+//! source geometry simplified at one LOD 1 error by conservative contraction, then its chunks
 //! that pay for it turned into baked cards; or three baked cards over the whole plant's box.
 //!
-//! A source's copies share its chunks and their micromaps, as the paper's do, or flatten into the
-//! parts that hold them, where their triangles chunk with their neighbors': sharing pays for each
-//! micromap once, flattening makes fewer and fuller chunks. [`choose`] takes the cheaper per
-//! source.
+//! A source's copies share its chunks and their micromaps, as the paper's and the sample's do, or
+//! flatten into the parts that hold them, where their triangles chunk with their neighbors':
+//! sharing pays for each micromap once, flattening makes fewer and fuller chunks. [`choose`]
+//! takes the cheaper per source.
 //!
 //! The result is an ordinary mesh: the source's vertices and sections with the triangles kept,
 //! then one more section holding the cards. Each card has three vertices of its own, its uv set 0
@@ -64,7 +65,7 @@ pub(crate) struct PlacedCard {
     pub(crate) set: u32,
     pub(crate) card: u32,
     /// Per corner, both uv sets the page stores: the card's plane at the source's mean uv density,
-    /// so that a hit's texture footprint is the source's.
+    /// so that a hit's texture footprint is the source's, as NVIDIA's sample takes it.
     pub(crate) uvs: [[f32; 2]; 3],
 }
 
@@ -148,7 +149,8 @@ struct Merged {
 }
 
 /// The parts of a foliage mesh at one [`Lod`], and per source whose copies share its cards, the
-/// source in its own space for every copy of it at once.
+/// source in its own space for every copy of it at once, as the sample prices a geometry for all
+/// its references.
 pub(crate) struct Pieces {
     parts: Vec<Merged>,
     sources: Vec<Option<Piece>>,
@@ -167,7 +169,8 @@ struct Tally {
     copies: Vec<(usize, f64)>,
 }
 
-/// A source geometry copies place, in its own space, simplified and baked once for all of them.
+/// A source geometry copies place, in its own space: the sample simplifies and bakes a geometry
+/// once for every element that references it.
 pub(crate) struct Shared {
     /// Over its first copy's triangles and vertices, positions and normals in its own space.
     chains: Chains,
@@ -500,8 +503,8 @@ impl<'a> Foliage<'a> {
     }
 
     /// The proxy, its cards standing in where [`Self::proxy_bound`] spans `pixels`: the mesh to
-    /// cook and its cards, baked into one set. The proxy bakes the source. `opacity` is per section
-    /// of the mesh.
+    /// cook and its cards, baked into one set. The proxy bakes the source, as the sample's does.
+    /// `opacity` is per section of the mesh.
     pub(crate) fn proxy(&self, opacity: &[Option<&Opacity>], pixels: f64) -> (MeshData, Cards) {
         let m = self.m;
         let whole = |c: &Chains| {
@@ -530,7 +533,7 @@ impl<'a> Foliage<'a> {
         out.begin_set(sections);
         let placed = out.add_cards(&carded, &baked);
         // The cards take any part's place: at the proxy's level every joint has merged into its
-        // root.
+        // root, the joint NVIDIA's sample moves its last level by.
         let anchor = whole.vertices[whole.indices[0] as usize];
         for (card, &at) in carded.cards.iter().zip(&placed) {
             out.card(card, at, anchor);
@@ -622,7 +625,7 @@ pub(crate) fn choose(
         for &(copy, bytes) in parts.iter().flat_map(|t| &t.copies) {
             apart[of[f.copies[copy].source]] += bytes;
         }
-        let mut held: BTreeMap<(u16, usize), u64> = BTreeMap::new();
+        let mut held: FxHashMap<(u16, usize), u64> = FxHashMap::default();
         for c in &f.copies {
             *held.entry((c.joint, of[c.source])).or_insert(0) += 1;
         }
@@ -767,7 +770,8 @@ impl Copy {
     }
 }
 
-/// The area-weighted geometric mean of `m`'s uv set 0 length per meter; 0 without uvs.
+/// The area-weighted geometric mean of `m`'s uv set 0 length per meter, NVIDIA's average texture
+/// uv density; 0 without uvs.
 fn uv_density(m: &MeshData) -> f64 {
     let Some(uvs) = m.uvs.first() else { return 0.0 };
     let (mut log_sum, mut area_sum) = (0.0f64, 0.0f64);
@@ -881,7 +885,8 @@ pub(crate) fn elements(
     Ok((out, keys.len()))
 }
 
-/// The plant's box: the union of the corners of its elements' boxes, each placed.
+/// The plant's box: the union of the corners of its elements' boxes, each placed, as the sample
+/// bounds a plant for its last level and the search.
 pub(crate) fn plant_box(elements: &[Element]) -> (DVec3, DVec3) {
     bounds(elements.iter().flat_map(Element::corners))
 }

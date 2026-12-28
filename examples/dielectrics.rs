@@ -9,14 +9,17 @@
 //! patches around the pool, under a ground that grows to cover them, so the producer holds far
 //! more caster area than the pool. A still camera averages its frames in a scene-referred hook.
 //!
-//! `dielectrics [--dive] [--turbid] [--sea N] [--still] [--reference] [--photons N]
+//! `--from under` and `--from above` look at the pool's floor from below its surface and from over it.
+//! There the water stands still.
+//!
+//! `dielectrics [--dive] [--from under|above] [--extent WxH] [--turbid] [--sea N] [--still] [--reference] [--photons N]
 //! [--roughness R] [--frames N] [--headless] [--out file.png]`: `--reference` renders the
 //! accumulation reference at 64 bounces and 64 dielectric vertices, `--photons` sets the caustic
 //! photons each frame (0 turns them off) and `--roughness` the water's specular roughness, 0.02
 //! unless told otherwise. Headless runs keep the camera still, render 480 x 270 for 120 frames
 //! unless told otherwise and write the last frame as a PNG.
 
-use std::path::Path;
+use std::path::Path as File;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -25,7 +28,7 @@ use orr::gpu::{
 };
 use orr::lighting::{ReferenceSettings, SceneLightingSettings, ViewLighting};
 use orr::math::camera::rh::view;
-use orr::math::{Affine3, DVec3, Vec3};
+use orr::math::{Affine3, DVec3, Quat, Vec3};
 use orr::output::{
     AccumulatedImage, Accumulator, Display, DisplayRequest, HookPass, ScreenshotRequest, ViewOutput,
 };
@@ -40,14 +43,19 @@ use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_cook::{
     ArchiveSpec, AssetSpec, Manifest, MeshInput, MeshSettings, Source, TextureSettings, Usage,
 };
+use orr_examples::changes::{Movers, Path, level, scaled, seconds};
 use orr_examples::field::{Slab, patch_triangles};
 use orr_examples::mesh::MeshBuilder;
 use orr_examples::shaders::slab;
 use orr_examples::window::Window;
-use orr_examples::{Capture, Options, Workers, assert_clean, device, fixed_time, mount_at};
+use orr_examples::{
+    Capture, Options, Workers, assert_clean, device, environment_map, fixed_time, mount_at,
+};
 
-const HEADLESS_EXTENT: [u32; 2] = [1920, 1080];
+const HEADLESS_EXTENT: [u32; 2] = [480, 270];
 const HEADLESS_FRAMES: u64 = 120;
+/// s of the waves that a recording shows.
+const RECORDED_AT: f64 = 2.0;
 /// The frame id the scene is created in, after the pack has mounted.
 const FIRST_FRAME: u64 = 500;
 const FOV_Y: f32 = 0.8;
@@ -83,7 +91,13 @@ fn main() {
 }
 
 /// The camera at time `t`: on its orbit around the pool, or bobbing through the water.
-fn camera(t: f64, still: bool, dive: bool) -> (Vec3, Vec3) {
+fn camera(t: f64, still: bool, dive: bool, from: Option<&str>) -> (Vec3, Vec3) {
+    match from {
+        Some("under") => return (Vec3::new(1.5, -0.5, 1.5), Vec3::new(-0.6, -0.85, -0.7)),
+        Some("above") => return (Vec3::new(1.2, 1.1, 2.2), Vec3::new(-0.1, -1.0, -0.1)),
+        Some(from) => panic!("--from {from}"),
+        None => {}
+    }
     if dive {
         let y = WATER_LEVEL + 0.45 * (t * 0.7).sin() as f32;
         return (
@@ -124,12 +138,30 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         .value("--sea")
         .map_or(0, |n| n.parse().expect("--sea takes a count of rings"));
     let reach = POOL_HALF * (1 + sea) as f32;
+    // Over the pool's near rim, where the low sun shines through the glass ball.
+    let ball = |x: f32, z: f32, velocity: Vec3| {
+        Some(Path {
+            from: Vec3::new(x, 0.35, z),
+            velocity,
+            size: 0.35,
+        })
+    };
+    let mut movers = Movers::load(
+        &mut renderer,
+        [
+            ball(-2.6, 2.9, Vec3::X * 0.8),
+            None,
+            ball(2.9, 2.0, Vec3::NEG_Z * 0.8),
+            None,
+        ],
+        0.0,
+    );
     let (mount, mut frame) = mount_at(&mut renderer, PackSource::Memory(cook(reach)), FIRST_FRAME);
 
     let scene = renderer
         .create_scene(
             &SceneDesc {
-                global_instances: 8,
+                global_instances: 16,
                 ..SceneDesc::default()
             },
             &lighting_settings(options),
@@ -142,9 +174,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             .model(mount, AssetId::from_name(name))
             .unwrap_or_else(|e| panic!("model {name}: {e}"))
     });
-    let sky = renderer
-        .dome(mount, AssetId::from_name(SKY))
-        .expect("the sky's map");
+    let environment = environment_map(&renderer, gpu, mount, SKY, Affine3::IDENTITY);
     let slab_kernel = renderer
         .compute_pipeline(&slab::MODULE, "main", SpecData::default())
         .expect("slab pipeline");
@@ -227,19 +257,19 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         Some(&pond.desc(&topology, &water_set, (group, models.len() as u32))),
     )
     .expect("pond");
-    w.add_light(&Light::Directional(DirectionalLight {
-        direction_to_light: SUN,
+    let sun = |direction_to_light: Vec3| DirectionalLight {
+        direction_to_light,
         illuminance: orr_examples::rec2020(SUN_ILLUMINANCE),
         angular_radius: 0.004_65,
         disc: DiscProfile::LimbDarkened,
-    }))
-    .expect("sun");
-    w.add_dome(&sky);
+    };
+    let sun_light = w.add_light(&Light::Directional(sun(SUN))).expect("sun");
+    w.set_environment(environment.gpu());
     drop(w);
     f.end().expect("end frame");
 
     let headless_target = options.headless.then(|| {
-        let [w, h] = HEADLESS_EXTENT;
+        let [w, h] = options.extent(HEADLESS_EXTENT);
         gpu.create_texture(
             &TextureDesc::d2(
                 Format::Rgba8Unorm,
@@ -255,7 +285,10 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     let capture = options.headless || options.out.is_some();
     let still = options.headless || options.has("--still");
     let dive = options.has("--dive");
-    let average_frames = still && !dive;
+    let from = options.value("--from");
+    let headless_extent = options.extent(HEADLESS_EXTENT);
+    let recording = std::env::var_os("ORR_REC").is_some();
+    let average_frames = still && !dive && from.is_none();
     let lighting = if options.has("--reference") {
         ViewLighting {
             max_bounces: REFERENCE_DEPTH,
@@ -280,7 +313,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     let mut previous = 0.0;
     let mut last: Option<(u64, TimelinePoint)> = None;
     for i in 0.. {
-        if frames.is_some_and(|n| i >= n) {
+        if !recording && frames.is_some_and(|n| i >= n) {
             break;
         }
         if let Some(w) = window.as_mut()
@@ -288,9 +321,11 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         {
             break;
         }
-        let final_frame = frames.is_some_and(|n| i + 1 == n);
+        let final_frame = !recording && frames.is_some_and(|n| i + 1 == n);
         // Headless runs step a fixed clock, so they repeat exactly.
-        let t = if options.headless {
+        let t = if from.is_some() {
+            RECORDED_AT
+        } else if options.headless {
             fixed_time(i).absolute
         } else {
             started.elapsed().as_secs_f64()
@@ -300,10 +335,11 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             delta: (t - previous) as f32,
         };
         previous = t;
-        let (eye, target) = camera(t, still, dive);
+        let (eye, target) = camera(t, still, dive, from);
         // The pixels flip the eye's medium where the near plane crosses the surface.
         let lighting = ViewLighting {
-            camera_medium: (dive && eye.y < WATER_LEVEL).then_some(water),
+            camera_medium: ((dive || from == Some("under")) && eye.y < WATER_LEVEL)
+                .then_some(water),
             ..lighting
         };
 
@@ -316,7 +352,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             .expect("begin frame");
         let id = f.id();
         let (extent, view_target) = match (&headless_target, f.display()) {
-            (Some(t), _) => (HEADLESS_EXTENT, ViewTarget::Texture(t)),
+            (Some(t), _) => (headless_extent, ViewTarget::Texture(t)),
             (None, Some((_, extent))) => (extent, ViewTarget::Display),
             (None, None) => {
                 last = Some((id, f.end().expect("end frame")));
@@ -343,6 +379,17 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         let output = ViewOutput::default();
         f.prepare_view(&view, &lighting, &output)
             .expect("prepare view");
+        {
+            let mut w = f.scene(scene).expect("scene writer");
+            // Five degrees a second about the vertical.
+            let turn = seconds("sun-moves").unwrap_or(0.0) as f32 * 5.0_f32.to_radians();
+            let light = Light::Directional(sun(Quat::from_rotation_y(turn) * SUN));
+            w.set_light(sun_light, &scaled(&light, level("sun")))
+                .expect("sun");
+            movers.update(&mut w);
+        }
+        // The waves run where the things in them move.
+        let t = seconds("objects").unwrap_or(t);
         f.update_scenes(&mut |c| pond.record(c, POND, slab_kernel, t as f32))
             .expect("update scenes");
         let mut average = average
@@ -373,6 +420,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         .map(|shot| Capture::from_screenshot(&shot));
     drop(average);
     drop(headless_target);
+    drop(environment);
     drop(display);
     drop(renderer);
     drop(window);
@@ -515,7 +563,7 @@ fn cook(reach: f32) -> Arc<[u8]> {
 
 /// Writes a gradient from a bright horizon to a blue zenith with a glow around the sun, over a
 /// dim ground, as a 1024 x 512 equirectangular Radiance HDR file.
-fn write_sky(path: &Path) {
+fn write_sky(path: &File) {
     let (w, h) = (1024u32, 512u32);
     let mut bytes = format!("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y {h} +X {w}\n").into_bytes();
     for y in 0..h {

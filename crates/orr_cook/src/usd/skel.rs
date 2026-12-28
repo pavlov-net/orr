@@ -35,7 +35,7 @@ use std::collections::HashMap;
 
 use openusd::usd;
 use openusd_schemas::skel::{self as usd_skel, SkeletonSchema};
-use orr_math::{Affine3, DMat3, DMat4, DQuat, DVec3, DVec4, Mat4};
+use orr_math::{Affine3, DMat3, DMat4, DQuat, DVec3, DVec4};
 use orr_pack::skeleton::{MAX_JOINTS, MAX_SKINNED_JOINTS, NO_PARENT, SkeletonInfo, Trs};
 
 use super::Timeline;
@@ -527,89 +527,6 @@ impl Skel {
             .collect()
     }
 
-    /// The joint that each one an animation orders is here, where it is one.
-    fn joints_of(&self, query: &usd_skel::AnimQuery) -> Vec<Option<u16>> {
-        let names = query.joint_order().iter();
-        names.map(|n| self.by_name.get(n).copied()).collect()
-    }
-
-    /// The local transform at `time` of each joint an animation orders, once the skeleton is
-    /// settled in `space`; the identity for one that is none of its own. None where the animation
-    /// is not valid.
-    fn locals(
-        &self,
-        query: &usd_skel::AnimQuery,
-        space: &RigSpace,
-        time: usd::TimeCode,
-    ) -> openusd::Result<Option<Vec<Trs>>> {
-        let joints = self.joints_of(query);
-        let n = joints.len();
-        let made = query.joint_transform_components(time)?;
-        let made = made.filter(|(tr, ro, sc)| tr.len() == n && ro.len() == n && sc.len() == n);
-        let Some((translations, rotations, scales)) = made else {
-            return Ok(None);
-        };
-        let local = |(i, j): (usize, Option<u16>)| {
-            let Some(j) = j else { return Trs::IDENTITY };
-            let q = rotations[i];
-            let [x, y, z, w] = [q.x, q.y, q.z, q.w].map(f64::from);
-            let translation = <[f32; 3]>::from(translations[i]);
-            Trs {
-                rotation: DQuat::from_xyzw(x, y, z, w)
-                    .normalize()
-                    .as_quat()
-                    .to_array(),
-                translation: space.translation(&self.info, usize::from(j), translation),
-                scale: <[f32; 3]>::from(scales[i]),
-                shear: [0.0; 3],
-            }
-        };
-        Ok(Some(joints.into_iter().enumerate().map(local).collect()))
-    }
-
-    /// The linear part of what each joint of the skeleton, settled in `space`, takes bind space
-    /// by, in the pose that each of `anims` gives at `time`, or at rest without a valid one.
-    pub(super) fn posed(
-        &self,
-        anims: &[usd::Prim],
-        space: &RigSpace,
-        time: usd::TimeCode,
-    ) -> Result<Vec<Vec<DMat3>>, String> {
-        let mut poses = Vec::new();
-        for anim in anims {
-            let query = anim_query(anim)?;
-            let made = self.locals(&query, space, time);
-            if let Some(made) = made.map_err(|e| format!("{}: {e}", anim.path().as_str()))? {
-                let mut pose = self.info.rest.clone();
-                for (j, local) in self.joints_of(&query).into_iter().zip(made) {
-                    if let Some(j) = j {
-                        pose[usize::from(j)] = local;
-                    }
-                }
-                poses.push(pose);
-            }
-        }
-        if poses.is_empty() {
-            poses.push(self.info.rest.clone());
-        }
-        let linear = |m: Affine3| DMat3::from_mat4(Mat4::from(m).as_dmat4());
-        let root = linear(self.info.root);
-        let taken = |pose: Vec<Trs>| {
-            let mut joints: Vec<DMat3> = Vec::with_capacity(pose.len());
-            for (local, &parent) in pose.iter().zip(&self.info.parents) {
-                let above = match parent {
-                    NO_PARENT => root,
-                    p => joints[usize::from(p)],
-                };
-                joints.push(above * linear(local.to_affine()));
-            }
-            let binds = self.inverse_binds.iter();
-            let binds = binds.map(|&ib| DMat3::from_mat4(ib));
-            joints.iter().zip(binds).map(|(&j, ib)| j * ib).collect()
-        };
-        Ok(poses.into_iter().map(taken).collect())
-    }
-
     /// The clip of one animation prim beside the channels `xforms` of the prims above, over the
     /// stage's `timeline`, or `None` when it names none of the joints, has no time samples or is
     /// not valid at any of them. The skeleton is settled in `space`, and `xforms` with it.
@@ -623,7 +540,7 @@ impl Skel {
         let path = anim.path().as_str().to_string();
         let query = anim_query(anim)?;
         let names = query.joint_order();
-        let joints = self.joints_of(&query);
+        let joints: Vec<Option<u16>> = names.iter().map(|n| self.by_name.get(n).copied()).collect();
         if joints.iter().all(Option::is_none) {
             return Ok(None);
         }
@@ -632,17 +549,42 @@ impl Skel {
         if times.is_empty() {
             return Ok(None);
         }
+        let n = names.len();
         let mut keys: Vec<Vec<Trs>> = Vec::with_capacity(times.len());
         let mut valid = false;
         for &t in &times {
-            let made = self.locals(&query, space, usd::TimeCode::new(t));
-            let made = made.map_err(fail)?;
-            valid |= made.is_some();
-            keys.push(made.unwrap_or_else(|| {
-                let rest = |j: &Option<u16>| j.map(|j| self.info.rest[usize::from(j)]);
-                let rest = joints.iter().map(rest);
-                rest.map(|r| r.unwrap_or(Trs::IDENTITY)).collect()
-            }));
+            let trs = query.joint_transform_components(usd::TimeCode::new(t));
+            let trs = trs
+                .map_err(fail)?
+                .filter(|(tr, ro, sc)| tr.len() == n && ro.len() == n && sc.len() == n);
+            let mut locals = Vec::with_capacity(n);
+            for (i, j) in joints.iter().enumerate() {
+                let Some(j) = *j else {
+                    locals.push(Trs::IDENTITY);
+                    continue;
+                };
+                locals.push(match &trs {
+                    Some((tr, ro, sc)) => {
+                        let q = ro[i];
+                        let rotation = DQuat::from_xyzw(
+                            f64::from(q.x),
+                            f64::from(q.y),
+                            f64::from(q.z),
+                            f64::from(q.w),
+                        );
+                        let translation = <[f32; 3]>::from(tr[i]);
+                        Trs {
+                            rotation: rotation.normalize().as_quat().to_array(),
+                            translation: space.translation(&self.info, usize::from(j), translation),
+                            scale: <[f32; 3]>::from(sc[i]),
+                            shear: [0.0; 3],
+                        }
+                    }
+                    None => self.info.rest[usize::from(j)],
+                });
+            }
+            valid |= trs.is_some();
+            keys.push(locals);
         }
         if !valid {
             return Ok(None);

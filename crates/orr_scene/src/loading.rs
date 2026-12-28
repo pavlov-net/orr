@@ -31,7 +31,6 @@ use crate::edit::{self, EditBatch, EditTask};
 use crate::memory::Block;
 use crate::mount::{Batch, MountRead, MountTask, finish, start, submit_staged};
 use crate::residency::InFlight;
-use crate::scenes::patience;
 use crate::shaders::unfilter::{UnfilterChunk, UnfilterRoot};
 use crate::stream::{self, CutBatch, CutTask, StreamBatch, StreamTask};
 use crate::{Error, PackSource, Result};
@@ -695,12 +694,10 @@ thread_local! {
     static UNTIL: Cell<Option<TimelinePoint>> = const { Cell::new(None) };
 }
 
-/// How long loading work waits for a point of its own submits on `d` before it fails.
-pub(crate) fn wait_limit(d: &Device) -> Duration {
-    patience(d).max(Duration::from_secs(60))
-}
+/// How long loading work waits for a point of its own submits before it fails.
+const WAIT: Duration = Duration::from_secs(60);
 
-/// Completes once `point` has; fails once the device is lost or [`wait_limit`] has passed.
+/// Completes once `point` has; fails once the device is lost or [`WAIT`] has passed.
 pub(crate) fn completion(device: &Device, point: TimelinePoint) -> Completion<'_> {
     Completion {
         device,
@@ -726,7 +723,7 @@ impl Future for Completion<'_> {
             Err(orr_gpu::Error::Timeout) if self.device.is_lost() => {
                 Poll::Ready(Err(orr_gpu::Error::DeviceLost.into()))
             }
-            Err(orr_gpu::Error::Timeout) if self.since.elapsed() >= wait_limit(self.device) => {
+            Err(orr_gpu::Error::Timeout) if self.since.elapsed() >= WAIT => {
                 Poll::Ready(Err(orr_gpu::Error::Timeout.into()))
             }
             Err(orr_gpu::Error::Timeout) => {
@@ -791,7 +788,7 @@ impl Watch {
     }
 
     /// Sets `wake` each time the point `watcher` was given completes, the device is lost or
-    /// [`wait_limit`] passes, until [`Watch::stop`]. Its wait starts after the [`Completion`] of that
+    /// [`WAIT`] passes, until [`Watch::stop`]. Its wait starts after the [`Completion`] of that
     /// point was made, so it ends no sooner than that one's time runs out.
     fn run(&self, watcher: usize, device: &Device, wake: &Wake) {
         orr_gpu::name_thread!(&format!("orr loading watch {watcher}"));
@@ -807,7 +804,7 @@ impl Watch {
             };
             drop(state);
             // The loading thread's poll tells which way it ended.
-            let _ = render.wait(point, wait_limit(device));
+            let _ = render.wait(point, WAIT);
             state = self.state.lock().unwrap();
             if state.0[watcher] == Some(point) {
                 state.0[watcher] = None;
