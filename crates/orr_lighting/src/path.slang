@@ -253,7 +253,10 @@ public struct PathRoot
     // A view's first lights (`FirstLight`), one per pixel at the G-buffer's extent, which its
     // paths' first vertices on the G-buffer take in place of their candidates; null for none.
     FirstLight* first_lights;
-    uint max_bounces;
+    // The bounces after which a path ends in the low 16 bits, and those after which one ends at a
+    // strand of hair or a surface that a ray off one meets, no fewer, in the high 16
+    // (`max_bounces`, `strand_bounces`).
+    uint bounces;
     uint roulette_depth;         // Russian roulette ends paths from this bounce on
     uint mode;                   // PATH_*
     uint frame;
@@ -849,6 +852,18 @@ interface IScatter
     float3 eval_and_pdf(float3 wi, out float pdf, out float3 diffuse);
     // Whether `eval_and_pdf` gives 0 toward every direction.
     bool specular_only();
+}
+
+// The bounces after which a path ends, and those after which one ends at a strand of hair or a
+// surface that a ray off one meets.
+public uint max_bounces(PathRoot r)
+{
+    return r.bounces & 0xFFFF;
+}
+
+public uint strand_bounces(PathRoot r)
+{
+    return r.bounces >> 16;
 }
 
 // Light candidates a path's first vertex draws, and each later vertex.

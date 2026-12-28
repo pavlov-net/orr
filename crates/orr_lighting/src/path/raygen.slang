@@ -1863,7 +1863,7 @@ uint scatter_segment(PathRoot r, uint slot, PathWords at, uint4 w0, float t, ino
     float3 offset = ray_offset(at);
     float span = length(offset + dir * t);
     uint depth = (w0.w >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK;
-    bool may_walk = trail.chain && (path_reference(r) || !trail.walked) && depth < r.max_bounces;
+    bool may_walk = trail.chain && (path_reference(r) || !trail.walked) && depth < max_bounces(r);
     uint kind = MEDIUM_SCATTERS;
     if (may_walk && max_component(sigma_s) * span >= 1.0)
         kind = MEDIUM_WALKS;

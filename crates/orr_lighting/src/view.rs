@@ -76,12 +76,16 @@ pub struct ViewLighting {
     pub local_light_share: f32,
     /// BSDF bounces after the first vertex's, at most [`MAX_BOUNCES`]; the last bounce still adds
     /// the emission and sky its ray reaches. Dielectric vertices do not count: a path through
-    /// dielectrics has this many bounces after its first opaque vertex or interior scatter.
+    /// dielectrics has this many bounces after its first opaque vertex or interior scatter. In real
+    /// time a path among strands of hair, or at the skin under them, goes on for up to
+    /// [`Self::dielectric_depth`] more, and ends at the next interior scatter, or the next opaque
+    /// surface that it doesn't reach from hair.
     pub max_bounces: u32,
     /// Dielectric and presence vertices a path scatters at, its first included, at least 64 under
     /// the reference. Past them it goes straight on through glass, taking the light the glass
     /// reflects and transmits together, or at a smooth thin wall what it transmits alone, and ends
     /// at any other layer in the world cache's light at that point, where a cell covers it.
+    /// In real time also the bounces a path has among strands of hair past [`Self::max_bounces`].
     pub dielectric_depth: u32,
     /// Whether dielectrics with a dispersion (an Abbe number and a dispersion scale above 0)
     /// split light by wavelength. Off, they refract at their IOR at 587.6 nm.
@@ -478,6 +482,18 @@ fn dielectric_depth(lighting: &ViewLighting) -> u32 {
     }
 }
 
+/// `PathRoot::bounces` of `lighting`'s paths in a scene that may hold `features`: in real time more
+/// among strands of hair, since light in fur scatters off many of them before it leaves.
+fn path_bounces(lighting: &ViewLighting, features: SceneFeatures) -> u32 {
+    let more = if lighting.reference.is_none() && features.contains(SceneFeatures::HAIR) {
+        lighting.dielectric_depth
+    } else {
+        0
+    };
+    let strands = lighting.max_bounces.saturating_add(more).min(MAX_BOUNCES);
+    lighting.max_bounces | strands << 16
+}
+
 /// `path`'s `DIELECTRIC_REFERENCE`, `DIELECTRIC_DEBUG_LAYER`, `DIELECTRIC_DISPERSION` and
 /// `DIELECTRIC_FROST`.
 const DIELECTRIC_REFERENCE: u32 = 1;
@@ -491,11 +507,11 @@ const DIELECTRIC_LINKED_MEDIUM: u32 = 16;
 /// it meets one more, the surface after them (`iteration_runs`).
 const PHOTON_BOUNCES: u32 = 16;
 
-/// [`PHOTON_BOUNCES`] in a scene that may hold `features`: none where no caster lies at an
-/// opaque vertex, so a photon meets only the surface after its chain.
+/// `PathRoot::bounces` of the photons in a scene that may hold `features`: none where no caster
+/// lies at an opaque vertex, so a photon meets only the surface after its chain.
 fn photon_bounces(features: SceneFeatures) -> u32 {
     if features.contains(SceneFeatures::OPAQUE_CASTERS) {
-        PHOTON_BOUNCES
+        PHOTON_BOUNCES | PHOTON_BOUNCES << 16
     } else {
         0
     }
@@ -1565,7 +1581,7 @@ fn froxel_walk_root(
         radiance: StorageImageIndex::NONE,
         candidates: 0,
         first_lights: GpuPtr::NULL,
-        max_bounces: 0,
+        bounces: 0,
         roulette_depth: 0,
         mode: 0,
         frame: pass.sample_index,
@@ -2732,7 +2748,7 @@ impl LightingKernels {
             radiance: view.targets.radiance.storage(0),
             candidates: lighting.primary_di_candidates | lighting.bounce_di_candidates << 16,
             first_lights,
-            max_bounces: lighting.max_bounces,
+            bounces: path_bounces(lighting, pass.scene_features),
             roulette_depth,
             mode,
             frame: pass.sample_index,
@@ -3185,7 +3201,7 @@ impl LightingKernels {
             light_flags: 0,
             cache_flags: 0,
             roulette_depth: REFERENCE_ROULETTE_DEPTH,
-            max_bounces: photon_bounces(pass.scene_features),
+            bounces: photon_bounces(pass.scene_features),
             dof_background: StorageImageIndex::NONE,
             dielectric_flags: path.dielectric_flags
                 & (DIELECTRIC_DISPERSION | DIELECTRIC_REFERENCE),
