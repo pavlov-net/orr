@@ -3437,6 +3437,7 @@ dependencies = [
  "png",
  "rayon",
  "roxmltree",
+ "serde",
  "serde_json",
  "test_util",
  "ureq",

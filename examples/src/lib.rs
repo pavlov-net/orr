@@ -43,6 +43,7 @@ pub mod field;
 pub mod film;
 pub mod fly;
 pub mod grade;
+pub mod lod;
 pub mod made_up_tree;
 pub mod mesh;
 pub mod overlay;

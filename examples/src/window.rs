@@ -66,7 +66,10 @@ impl ApplicationHandler for App {
             _ => false,
         };
         match event {
-            WindowEvent::CloseRequested | WindowEvent::Destroyed => self.closed = true,
+            WindowEvent::CloseRequested | WindowEvent::Destroyed => {
+                self.lock(false);
+                self.closed = true;
+            }
             WindowEvent::Resized(size) => {
                 if let Some(extent) = self.extent.get() {
                     extent.set(size.into());
@@ -76,7 +79,7 @@ impl ApplicationHandler for App {
                 event,
                 is_synthetic: false,
                 ..
-            } if !taken || event.state == ElementState::Released => {
+            } if self.locked || !taken || event.state == ElementState::Released => {
                 if let PhysicalKey::Code(key) = event.physical_key {
                     if event.state == ElementState::Released {
                         self.held.remove(&key);
@@ -291,6 +294,11 @@ impl Window {
         self
     }
 
+    /// Whether the pointer is locked to the window and looks around.
+    pub fn pointer_locked(&self) -> bool {
+        self.app.locked
+    }
+
     /// Pointer motion, in device units, while the right mouse button was down or the pointer was
     /// locked since the last call.
     pub fn take_look(&mut self) -> [f64; 2] {
@@ -323,7 +331,10 @@ impl Window {
     pub fn run_egui(&mut self, ui: impl FnOnce(egui::RawInput) -> egui::PlatformOutput) {
         let window = self.app.window.as_ref().expect("window");
         let egui = self.app.egui.as_mut().expect("an attached egui context");
-        let output = ui(egui.take_egui_input(window));
+        let mut output = ui(egui.take_egui_input(window));
+        if self.app.locked {
+            output.cursor_icon = egui::CursorIcon::None;
+        }
         egui.handle_platform_output(window, output);
     }
 

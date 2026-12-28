@@ -51,6 +51,7 @@ openusd.workspace = true
 openusd-schemas = { workspace = true, features = ["geom"] }
 rayon.workspace = true
 roxmltree.workspace = true
+serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 # Downloads scenes published online.
 ureq.workspace = true
