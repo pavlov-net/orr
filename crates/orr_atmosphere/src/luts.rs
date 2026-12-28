@@ -2,9 +2,9 @@
 
 use orr::Result;
 use orr::gpu::{
-    AddressMode, Allocation, ComputePipeline, Device, Filter, Format, GpuPtr, Hazards, ImageSlots,
-    MemoryKind, SamplerDesc, ShaderStage, SpecData, Stages, StorageImageIndex, Texture,
-    TextureDesc, TextureIndex, TextureKind, TextureMemory, TextureUsage, ViewDesc,
+    AddressMode, Allocation, ComputePipeline, Device, Filter, Format, GpuPtr, Hazards, MemoryKind,
+    SamplerDesc, ShaderStage, SpecData, Stages, StorageImageIndex, Texture, TextureDesc,
+    TextureIndex, TextureKind, TextureMemory, TextureUsage, TimelinePoint, ViewDesc,
 };
 use orr::math::DVec3;
 use orr::scene::{LightId, SceneCompute};
@@ -94,7 +94,7 @@ struct Lut {
     texture: Texture,
     sampled: TextureIndex,
     storage: StorageImageIndex,
-    _slots: ImageSlots,
+    slots: [u32; 2],
 }
 
 impl Lut {
@@ -126,12 +126,12 @@ impl Lut {
 
     fn with(device: &Device, desc: &TextureDesc, name: &str) -> Result<Self> {
         let texture = device.create_texture(desc, TextureMemory::Dedicated, name)?;
-        let mut slots = ImageSlots::new(device);
+        let slots = [device.alloc_image_slot()?, device.alloc_image_slot()?];
         Ok(Self {
-            sampled: slots.sampled(&texture, &ViewDesc::default())?,
-            storage: slots.storage(&texture, &ViewDesc::default())?,
+            sampled: device.write_sampled(slots[0], &texture, &ViewDesc::default()),
+            storage: device.write_storage(slots[1], &texture, &ViewDesc::default()),
             texture,
-            _slots: slots,
+            slots,
         })
     }
 }
@@ -595,6 +595,19 @@ impl AtmosphereState {
             .barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
         cx.cmd.end_pass();
         Ok(())
+    }
+
+    /// Frees the LUTs' heap slots once `after` has completed; the rest is freed when
+    /// dropped.
+    pub fn free(self, device: &Device, after: TimelinePoint) {
+        let luts = [self.transmittance, self.multiple_scattering, self.ms_march]
+            .into_iter()
+            .chain(self.sky_views);
+        for lut in luts {
+            for slot in lut.slots {
+                device.free_image_slot(slot, after);
+            }
+        }
     }
 }
 

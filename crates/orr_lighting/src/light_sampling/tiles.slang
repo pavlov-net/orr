@@ -412,10 +412,9 @@ void lists_weigh(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
 [numthreads(BLOCK_CLUSTERS, 1, 1)]
 void lists_place(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
 {
-    uint i = grid_index(group);
     uint entry;
-    if (producer_emissive(root.scene, i, entry))
-        place_blocks(root.block_layout, root.blocks, i, lane);
+    if (producer_emissive(root.scene, group.x, entry))
+        place_blocks(root.block_layout, root.blocks, group.x, lane);
 }
 
 // One workgroup per block of the producer entries' lists' clusters: their fixed-point CDF.

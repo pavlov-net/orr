@@ -10,7 +10,11 @@ import orr_scene;
 struct Root
 {
     SceneRoot* scene;
-    Meadow* meadow;      // its rasters' space is the entry's
+    float* heights;      // the height raster: side x side samples, spacing m apart from (origin_x, origin_z)
+    uint side;
+    float spacing;
+    float origin_x;
+    float origin_z;
     uint producer;
     uint clusters;
     float center_x;      // entry space
@@ -48,7 +52,7 @@ void main(uint3 id: SV_DispatchThreadID)
     uint first = alloc_vertices(b, PARTICLES * 6);
     if (first == NO_ROOM)
         return;
-    Heights h = root.meadow.ground;
+    Heights h = { root.heights, root.side, root.spacing, root.origin_x, root.origin_z };
     float3 tips[6] = { float3(1, 0, 0), float3(-1, 0, 0), float3(0, 1, 0), float3(0, -1, 0), float3(0, 0, 1), float3(0, 0, -1) };
     for (uint k = 0; k < PARTICLES; k++)
     {

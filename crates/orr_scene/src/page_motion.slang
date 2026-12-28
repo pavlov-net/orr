@@ -2,7 +2,6 @@
 #include "orr_root.h"
 import orr_pack.instance;
 import orr_scene.tables;
-import orr_scene.visibility;
 
 // An animated page at one time: the `orr_pack::instance::MotionRow`s of the interval it falls in.
 struct PageMotionRoot
@@ -29,7 +28,7 @@ ORR_ROOT(PageMotionRoot);
 [numthreads(64, 1, 1)]
 void motion(uint3 id: SV_DispatchThreadID)
 {
-    uint i = grid_thread(id);
+    uint i = id.x;
     if (i >= root.count)
         return;
     float3x4* out = (float3x4*)(root.scene.groups + root.group).current;

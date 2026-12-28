@@ -13,7 +13,11 @@ orr_crate(
 cc_library(
     name = "osd",
     srcs = ["src/subd/osd.cpp"],
-    copts = CXX_COPTS,
+    # OpenSubdiv keeps its asserts in every Bazel build, and its headers' code is compiled here too.
+    copts = CXX_COPTS + select({
+        "@platforms//os:windows": ["/UNDEBUG"],
+        "//conditions:default": ["-UNDEBUG"],
+    }),
     # A shared library, which tests take by default, would need OpenSubdiv itself to link.
     linkstatic = True,
     local_defines = [

@@ -32,7 +32,9 @@ macro_rules! fields {
 }
 
 const NO_SCENE: &str = "no scene sets it yet";
-const NO_CAGES: &str = "the render area cooks subdivision surfaces as triangles, not as cages";
+/// Why the subdivision scene renders nothing of its own yet.
+const HULLS: &str = "the cook gives geometry/subdivision's cages as their hulls until orr draws \
+                     cages as ordinary instances";
 /// The scenes whose materials displace their meshes. The render area's cook bakes their
 /// displacement into the meshes, so these scenes check the fields the bake reads.
 const DISPLACED: &[&str] = &[
@@ -44,7 +46,7 @@ const DISPLACED: &[&str] = &[
 ];
 
 /// Scenes the render area doesn't render yet, each with why. A run counts them not assessed.
-pub const WAITING: &[(&str, &str)] = &[];
+pub const WAITING: &[(&str, &str)] = &[("geometry/subdivision", HULLS)];
 
 /// Why the render area doesn't render the scene at `path` yet, if it doesn't.
 pub fn waiting(path: &str) -> Option<&'static str> {
@@ -162,7 +164,7 @@ pub fn table() -> Vec<(String, Cover)> {
             _pad: Uncovered("padding"),
             bounds: Every,
             mesh: Every,
-            subd: Uncovered(NO_CAGES),
+            subd: Uncovered(HULLS),
             groom: By(&["geometry/strands", "materials/hair"]),
             skeleton: Uncovered(NO_SCENE),
             stand_in: Uncovered(NO_SCENE),

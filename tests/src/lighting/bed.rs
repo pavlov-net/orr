@@ -33,13 +33,13 @@ use orr_pack::splats::{Splat, Splats};
 use orr_pack::{AssetId, Span, Target};
 use orr_scene::testing::{mount_pending, renderer_desc};
 use orr_scene::{
-    BoundTexture, ClusterTopology, Decal, DecalChannels, FocusPoint, Frame, FrameDesc, FrameTime,
+    BoundTexture, ClusterTopology, Decal, DecalChannels, FocusPoint, FrameDesc, FrameTime,
     GroupKind, GroupWriter, HitGroups, HitTableWriter, InstanceFlags, InstancesDesc, Lens,
-    LoadState, MaterialGpu, MaterialId, MaterialWriter, MediumProxy, MediumProxyId, ModelId,
-    MountId, Opacity, PackSource, ProducerDesc, ProducerId, ProducerUpdate, Projection, RasterView,
-    RendererDesc, SceneCompute, SceneDesc, SceneId, SceneRoot, SceneWriter, Scenes, SkinStateGpu,
-    SkinnedDesc, SlotStateGpu, SplatField, SplatsDesc, TextureFilter, TransformGroupDesc,
-    TransformGroupId, Urgency, ViewArena, ViewDesc, ViewHistoryId, VolumeRef, material_flags,
+    LoadState, MaterialGpu, MaterialId, MediumProxy, MediumProxyId, ModelId, MountId, Opacity,
+    PackSource, ProducerDesc, ProducerId, ProducerUpdate, Projection, RasterView, RendererDesc,
+    SceneCompute, SceneDesc, SceneId, SceneRoot, SceneWriter, Scenes, SkinStateGpu, SkinnedDesc,
+    SlotStateGpu, SplatField, SplatsDesc, TextureFilter, TransformGroupDesc, TransformGroupId,
+    Urgency, ViewArena, ViewDesc, ViewHistoryId, VolumeRef, material_flags,
 };
 use orr_scene::{DirectionalLight, DiscProfile, DomeGpu, Light, LightId};
 use orr_shaders::bytemuck::Zeroable;
@@ -226,16 +226,11 @@ pub struct ParticleLook {
     pub anisotropy: f32,
 }
 
-/// Squares of a full cluster: two triangles each.
-pub const CROWD: usize = 64;
-
 /// What the bed's particle entry emits per [`Particle`]: a square facing the eye, `size` its half
-/// edge, in a cluster of its own or in one with the others of its [`CROWD`], or a point, `size` its
-/// radius.
+/// edge, or a point, `size` its radius.
 #[derive(Clone, Copy)]
-pub enum Emit<'a> {
+enum Emit<'a> {
     Quads(&'a [Particle]),
-    Crowds(&'a [[Particle; CROWD]]),
     Points(&'a [Particle]),
 }
 
@@ -288,7 +283,6 @@ fn streamed(mut m: MaterialGpu) -> MaterialGpu {
 struct Particles {
     list: Allocation<[f32; 4]>,
     count: u32,
-    per_cluster: u32,
     color: Option<[f32; 4]>,
     emit: ComputePipeline,
     draw: ParticleDraw,
@@ -314,12 +308,8 @@ const PARTICLES: ProducerId = ProducerId(0);
 /// The producer of [`Bed::set_idle_producer`].
 const IDLE: ProducerId = ProducerId(1);
 
-/// The triangles of `squares` squares, four corners each.
-fn square_triangles(squares: usize) -> Vec<[u8; 3]> {
-    (0..squares)
-        .flat_map(|i| [[0, 1, 2], [0, 2, 3]].map(|t| t.map(|c| (4 * i + c) as u8)))
-        .collect()
-}
+/// A particle square's two triangles.
+const PARTICLE_QUAD: [[u8; 3]; 2] = [[0, 1, 2], [0, 2, 3]];
 
 pub const SUN: DirectionalLight = DirectionalLight {
     direction_to_light: Vec3::new(0.35043832, 0.8760958, 0.26282874),
@@ -992,7 +982,6 @@ fn copied_cubes() -> MeshInput {
                 .map(|k| DAffine3::from_translation(at(k).as_dvec3()))
                 .collect(),
         }),
-        ..Default::default()
     });
     m
 }
@@ -2616,16 +2605,7 @@ impl Bed {
     /// As [`Self::with`], with the feature pack mounted beside the bed's, whose models `spec`
     /// may place too, and `decals` on the scene.
     pub fn with_features(spec: Spec, decals: &[FloorDecal]) -> Self {
-        Self::with_linked_features(spec, &renderer_desc(), decals)
-    }
-
-    /// As [`Self::with_features`], on a renderer created with `renderer`.
-    pub fn with_linked_features(
-        spec: Spec,
-        renderer: &RendererDesc,
-        decals: &[FloorDecal],
-    ) -> Self {
-        Self::build(spec, renderer, RT_RANGE, Some(decals), |_| {})
+        Self::build(spec, &renderer_desc(), RT_RANGE, Some(decals), |_| {})
     }
 
     /// The bed of [`Self::with_linked`]; with `features`, of [`Self::with_features`].
@@ -2905,8 +2885,8 @@ impl Bed {
             .unwrap_or_else(|e| panic!("model {name}: {e}"))
     }
 
-    /// Runs `change` in one frame of no view.
-    fn change<T>(&mut self, change: impl FnOnce(&Frame<'_>) -> T) -> T {
+    /// Runs one frame of no view in which `write` changes the scene.
+    pub fn write(&mut self, write: impl FnOnce(&mut SceneWriter<'_>)) {
         self.frame += 1;
         let list = [self.scene];
         let f = self
@@ -2917,16 +2897,9 @@ impl Bed {
                 low_latency: None,
             })
             .unwrap();
-        let changed = change(&f);
+        write(&mut f.scene(self.scene).unwrap());
         let point = f.end(&[]).unwrap();
         render().wait_while_completing(point, patience()).unwrap();
-        changed
-    }
-
-    /// Runs one frame of no view in which `write` changes the scene.
-    pub fn write(&mut self, write: impl FnOnce(&mut SceneWriter<'_>)) {
-        let scene = self.scene;
-        self.change(|f| write(&mut f.scene(scene).unwrap()));
     }
 
     /// The root of the scene at the last frame run.
@@ -2953,16 +2926,6 @@ impl Bed {
     /// wrote one.
     pub fn set_particles(&mut self, particles: &[Particle], look: ParticleLook, opacity: Opacity) {
         self.set_looked_quads(Emit::Quads(particles), look, opacity, None);
-    }
-
-    /// As [`Self::set_particles`], but the squares of a [`CROWD`] share a cluster.
-    pub fn set_crowds(
-        &mut self,
-        crowds: &[[Particle; CROWD]],
-        look: ParticleLook,
-        opacity: Opacity,
-    ) {
-        self.set_looked_quads(Emit::Crowds(crowds), look, opacity, None);
     }
 
     /// As [`Self::set_particles`], but each particle's vertices hold the vertex color `color`,
@@ -3002,13 +2965,7 @@ impl Bed {
         if matches!(opacity, Opacity::Particle | Opacity::Smoke) {
             m.flags |= material_flags::PRESENCE;
         }
-        self.set_quads(
-            emit,
-            |w| w.create(&m).unwrap(),
-            Affine3::IDENTITY,
-            color,
-            opacity,
-        );
+        self.set_quads(emit, m, None, Affine3::IDENTITY, color, opacity);
     }
 
     /// As [`Self::set_particles`], but opaque squares showing `front` on their front and `back`
@@ -3020,14 +2977,11 @@ impl Bed {
         back: ParticleLook,
         transform: Affine3,
     ) {
-        let (mut front, back) = (particle_material(&front), particle_material(&back));
+        let (front, back) = (particle_material(&front), particle_material(&back));
         self.set_quads(
             Emit::Quads(particles),
-            |w| {
-                front.back = w.create(&back).unwrap().0;
-                front.flags |= material_flags::HAS_BACK;
-                w.create(&front).unwrap()
-            },
+            front,
+            Some(back),
             transform,
             None,
             Opacity::Opaque,
@@ -3048,7 +3002,8 @@ impl Bed {
         m.flags = material_flags::DOUBLE_SIDED | material_flags::CASTER;
         self.set_quads(
             Emit::Quads(particles),
-            |w| w.create(&m).unwrap(),
+            m,
+            None,
             transform,
             None,
             Opacity::Opaque,
@@ -3074,25 +3029,50 @@ impl Bed {
         });
     }
 
-    /// Runs one frame of no view in which `write` changes the materials.
-    pub fn write_materials<T>(&mut self, write: impl FnOnce(&mut MaterialWriter<'_>) -> T) -> T {
-        self.change(|f| write(&mut f.materials()))
-    }
-
     /// Clears the bed's particle entry from the next frame on.
     pub fn clear_quads(&mut self) {
-        self.write(|s| s.set_producer(PARTICLES, None).unwrap());
+        self.frame += 1;
+        let list = [self.scene];
+        let f = self
+            .scenes
+            .begin_frame(&FrameDesc {
+                time: time(self.frame),
+                scenes: &list,
+                low_latency: None,
+            })
+            .unwrap();
+        f.scene(self.scene)
+            .unwrap()
+            .set_producer(PARTICLES, None)
+            .unwrap();
+        let point = f.end(&[]).unwrap();
+        render().wait_while_completing(point, patience()).unwrap();
         self.particles = None;
     }
 
     /// Sets a producer beside the bed's own that emits nothing: it takes an entry of the
     /// producer table and of the emissive list all the same.
     pub fn set_idle_producer(&mut self) {
+        self.frame += 1;
+        let list = [self.scene];
+        let f = self
+            .scenes
+            .begin_frame(&FrameDesc {
+                time: time(self.frame),
+                scenes: &list,
+                low_latency: None,
+            })
+            .unwrap();
         let idle = ProducerDesc {
             flags: InstanceFlags::RASTER,
             ..ProducerDesc::default()
         };
-        self.write(|s| s.set_producer(IDLE, Some(&idle)).unwrap());
+        f.scene(self.scene)
+            .unwrap()
+            .set_producer(IDLE, Some(&idle))
+            .unwrap();
+        let point = f.end(&[]).unwrap();
+        render().wait_while_completing(point, patience()).unwrap();
     }
 
     /// Places `item` for rays alone: no raster draws it, so the G-buffer never holds it.
@@ -3147,10 +3127,11 @@ impl Bed {
         (root.producer_capacity, root.emissive_capacity)
     }
 
-    pub fn set_quads(
+    fn set_quads(
         &mut self,
         emit: Emit<'_>,
-        material: impl FnOnce(&mut MaterialWriter<'_>) -> MaterialId,
+        mut m: MaterialGpu,
+        back: Option<MaterialGpu>,
         transform: Affine3,
         color: Option<[f32; 4]>,
         opacity: Opacity,
@@ -3165,17 +3146,16 @@ impl Bed {
                 low_latency: None,
             })
             .unwrap();
-        let material = material(&mut f.materials());
-        let (particles, per_cluster) = match emit {
-            Emit::Quads(particles) | Emit::Points(particles) => (particles, 1),
-            Emit::Crowds(crowds) => (crowds.as_flattened(), CROWD),
-        };
-        let count = (particles.len() / per_cluster) as u32;
-        let triangles = square_triangles(per_cluster);
-        let per_cluster = per_cluster as u32;
+        if let Some(b) = back {
+            m.back = f.materials().create(&b).unwrap().0;
+            m.flags |= material_flags::HAS_BACK;
+        }
+        let material = f.materials().create(&m).unwrap();
+        let (Emit::Quads(particles) | Emit::Points(particles)) = emit;
+        let count = particles.len() as u32;
         let topology = [ClusterTopology {
-            vertex_count: 4 * per_cluster,
-            triangles: &triangles,
+            vertex_count: 4,
+            triangles: &PARTICLE_QUAD,
         }];
         let shape = if matches!(emit, Emit::Points(_)) {
             ProducerDesc {
@@ -3186,7 +3166,7 @@ impl Bed {
         } else {
             ProducerDesc {
                 max_clusters: count.max(1),
-                max_vertices: 4 * per_cluster * count.max(1),
+                max_vertices: 4 * count.max(1),
                 topologies: &topology,
                 ..ProducerDesc::default()
             }
@@ -3212,7 +3192,6 @@ impl Bed {
         self.particles = Some(Particles {
             list: particle_list(particles),
             count,
-            per_cluster,
             color,
             emit: pipeline(&particle_quads::MODULE, "main"),
             draw: ParticleDraw::new(device(), self.kernels).unwrap(),
@@ -3305,7 +3284,12 @@ impl Bed {
                 low_latency: None,
             })
             .unwrap();
-        let triangles = square_triangles(6);
+        let triangles: Vec<[u8; 3]> = (0..6u8)
+            .flat_map(|face| {
+                let k = 4 * face;
+                [[k, k + 1, k + 2], [k, k + 2, k + 3]]
+            })
+            .collect();
         let topology = [ClusterTopology {
             vertex_count: 24,
             triangles: &triangles,
@@ -3638,7 +3622,6 @@ impl Bed {
                         color: p.color.unwrap_or([1.0; 4]),
                         producer: c.producer_entry(PARTICLES).unwrap(),
                         count: p.count,
-                        per_cluster: p.per_cluster,
                         _pad: 0,
                     })
                     .unwrap();
@@ -3812,19 +3795,6 @@ pub fn mean_where(a: &Accumulated, keep: impl Fn(&[f32; 4]) -> bool) -> [f64; 3]
 /// Mean rgb over the pixels a surface or layer was drawn on.
 pub fn surface_mean(a: &Accumulated) -> [f64; 3] {
     mean_where(a, |p| p[3] > 0.5)
-}
-
-/// The mean of the image's bottom 16 rows: the floor in front of the eye.
-pub fn floor_mean(a: &Accumulated) -> [f64; 3] {
-    let [w, h] = EXTENT;
-    let rows = &a.mean[((h - 16) * w) as usize..];
-    let mut sum = [0.0f64; 3];
-    for p in rows {
-        for c in 0..3 {
-            sum[c] += f64::from(p[c]);
-        }
-    }
-    sum.map(|s| s / rows.len() as f64)
 }
 
 /// Mean rgb over the whole image.
