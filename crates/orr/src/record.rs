@@ -257,7 +257,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
     let mut pre_exposure = 1;
     let mut exposure_ramp = 0;
     let mut mean = 0;
-    let mut spill = [0, 200];
+    let mut spill = [0, 200, 0];
     let mut flat = 0;
     let mut masks = [None; 3];
     let mut curve = [0, 1, 1, 0];
@@ -338,6 +338,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             // denoiser; a pixel keeps that many hundredths of the mean around it.
             "spill" => spill[0] = int(),
             "spill_most" => spill[1] = int(),
+            "spill_over" => spill[2] = int(),
             // Mean of that many frames in place of each before MetalFX, for a still camera.
             "mfx_mean" => mean = int(),
             // The sum of what `orr_metalfx::Trial` leaves out or replaces of MetalFX's inputs.

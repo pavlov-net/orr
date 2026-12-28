@@ -19,7 +19,7 @@ struct Root
     TextureIndex depth;        // reverse-Z device depth, infinitely far at 0
     int radius;                // pixels
     float most;
-    uint _pad0;
+    float over;                // pre-exposed luminance a pixel keeps over the mean at most, 0 for any
     uint _pad1;
     uint _pad2;
 }
@@ -84,9 +84,13 @@ void take(uint3 id: SV_DispatchThreadID)
     }
     float y = luminance_rec2020(light);
     float4 taken = float4(0.0, 0.0, 0.0, 1.0);
-    if (count > 0.0 && y > root.most * sum / count)
+    float mean = sum / max(count, 1.0);
+    float keeps = root.most * mean;
+    if (root.over > 0.0)
+        keeps = min(keeps, mean + root.over / luminance_rec2020(albedo(p)));
+    if (count > 0.0 && y > keeps)
     {
-        taken.w = root.most * sum / count / y;
+        taken.w = keeps / y;
         // The pixel gets its own share of it too.
         taken.rgb = light * (1.0 - taken.w) / (count + 1.0);
     }

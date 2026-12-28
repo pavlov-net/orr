@@ -12,8 +12,11 @@ use crate::Result;
 use crate::shaders::spill;
 
 /// Pixels that light moves at most, 0 for no pass, and how many hundredths of the mean around it a
-/// pixel keeps at most.
-pub static SPILL_TRIAL: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(200)];
+/// pixel keeps at most; and how many hundredths of pre-exposed luminance it keeps over that mean at
+/// most, 0 for no such limit. A denoiser that averages in a bounded scale darkens noise more the
+/// brighter it is.
+pub static SPILL_TRIAL: [AtomicU32; 3] =
+    [AtomicU32::new(0), AtomicU32::new(200), AtomicU32::new(0)];
 
 /// The images of one frame, all of one size.
 pub struct SpillPass {
@@ -63,7 +66,7 @@ impl Spill {
 
     /// Records the pass, unless [`SPILL_TRIAL`] leaves it out.
     pub fn record(&mut self, list: &mut CommandList<'_>, pass: &SpillPass) -> Result<()> {
-        let [radius, most] = SPILL_TRIAL.each_ref().map(|t| t.load(Ordering::Relaxed));
+        let [radius, most, over] = SPILL_TRIAL.each_ref().map(|t| t.load(Ordering::Relaxed));
         if radius == 0 {
             return Ok(());
         }
@@ -88,7 +91,7 @@ impl Spill {
             depth: pass.depth,
             radius: radius as i32,
             most: most as f32 / 100.0,
-            _pad0: 0,
+            over: over as f32 / 100.0,
             _pad1: 0,
             _pad2: 0,
         };
