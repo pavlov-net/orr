@@ -324,6 +324,8 @@ void finish()
     p.since = 0;
     if (n[CAUSTIC_CHANGED] > max(CAUSTIC_CHANGED_LEAST, uint(CAUSTIC_CHANGED_SHARE * float(s.read))))
         p.restless = CAUSTIC_RESTLESS;
+    if (n[CAUSTIC_MOVED] >= CAUSTIC_MOVED_LEAST)
+        p.flows = CAUSTIC_RESTLESS;
 
     // The grid's finest level: one coarser while the resolve leaves more than CAUSTIC_LOAD_HIGH
     // of the grid occupied, one finer below CAUSTIC_LOAD_LOW, so that casters too wide for the

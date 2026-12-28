@@ -18,7 +18,7 @@ use crate::shaders::types::{
 use crate::{Error, KernelSet, pipeline};
 
 /// Counters the caustics keep on the GPU (`caustics`' `CAUSTIC_COUNTERS`).
-const COUNTERS: u64 = 13;
+const COUNTERS: u64 = 14;
 
 /// `caustics`' `CAUSTICS_GRID` and `CAUSTICS_MAP`.
 const CAUSTICS_GRID: u32 = 0;

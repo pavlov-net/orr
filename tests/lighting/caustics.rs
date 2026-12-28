@@ -11,7 +11,10 @@ use orr_lighting::{
     CausticSettings, CausticStats, LightingDebugView, SceneLightingSettings, ViewLighting,
 };
 use orr_math::{Affine3, DVec2, DVec3, Mat3, Vec2, Vec3};
-use orr_scene::{DirectionalLight, DiscProfile, Light};
+use orr_scene::{
+    DirectionalLight, DiscProfile, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Light,
+    TransformGroupDesc,
+};
 use tests::lighting::assert_clean;
 use tests::lighting::bed::{
     Accumulated, BLACK_SPHERE, Bed, CLEAR_POOL, DISPERSIVE_SPHERE, EMITTER, FINE_GLASS_SPHERE,
@@ -1699,6 +1702,103 @@ fn the_grid_comes_with_a_scene_s_first_caster_and_goes_with_its_last() {
     assert!(
         image.around(third, 6)[1] > 0.0,
         "the third mirror lights nothing"
+    );
+    assert_clean();
+}
+
+/// The photons of a scene at rest pause once the light they brought has settled, until a ball
+/// crosses the sun's way to the mirror they start on: while light and mirror rest, the mirror's
+/// patch on the floor goes dark as fast as with photons in every frame.
+#[test]
+fn a_ball_across_the_sun_s_way_to_a_mirror_ends_the_photons_pause() {
+    let center = Vec3::new(0.0, 0.5, -1.0);
+    let spec = Spec {
+        copies: vec![
+            at(WHITE_FLOOR, Vec3::ZERO),
+            mirror(center, Vec3::new(0.0, 2.5, 5.0).normalize(), 0.6),
+        ],
+        lights: vec![Light::Directional(SUN)],
+        environment: None,
+        eye: Vec3::new(0.0, 3.0, 4.0),
+        target: Vec3::new(0.0, 0.0, -0.5),
+        fov_y: 0.9,
+        focus: None,
+    };
+    let normal = (spec.eye - center).normalize();
+    let to_sun = SUN.direction_to_light.normalize();
+    let off = 2.0 * to_sun.dot(normal) * normal - to_sun;
+    let lit = pixel_of(&spec, center - off * (center.y / off.y));
+    let mut bed = Bed::with(spec);
+    bed.set_pre_exposure(1.0 / 64.0);
+    let gathered = paths(gathered());
+    let started = |bed: &Bed| {
+        bed.lighting
+            .stats(bed.last_frame())
+            .unwrap()
+            .caustics
+            .started
+    };
+
+    // The ball rests beside the beam.
+    let across = Vec3::X.cross(to_sun).normalize();
+    let ball = |way: f32| {
+        Affine3::from_mat3_translation(
+            Mat3::from_diagonal(Vec3::splat(0.5)),
+            center + 1.2 * to_sun + 1.5 * (1.0 - way) * across,
+        )
+    };
+    let model = bed.model(BLACK_SPHERE);
+    let mut group = None;
+    bed.write(|w| {
+        let g = w
+            .create_transform_group(&TransformGroupDesc {
+                count: 1,
+                writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
+                anchor: DVec3::ZERO,
+            })
+            .unwrap();
+        w.transforms(g, 0, 1).unwrap()[0] = ball(0.0).into();
+        w.add_instances(&InstancesDesc {
+            model,
+            copies: 1,
+            transforms: g,
+            first: 0,
+            pose: None,
+            material_set: None,
+            flags: InstanceFlags::RAY,
+            rt_range: 1000.0,
+            animation_range: 0.0,
+            user_tag: 0,
+        })
+        .unwrap();
+        group = Some(g);
+    });
+    let group = group.unwrap();
+
+    render_paths(&mut bed, &gathered, 160, 1);
+    let mut paused = 0;
+    let mut before = 0.0;
+    for seed in 0..8 {
+        before = render_paths(&mut bed, &gathered, 1, 2 + seed).around(lit, 2)[1];
+        paused += u32::from(started(&bed) == 0);
+    }
+    assert!(
+        paused > 3,
+        "photons ran in {} of 8 frames at rest",
+        8 - paused
+    );
+
+    for step in 1..=8 {
+        bed.write(|w| w.transforms(group, 0, 1).unwrap()[0] = ball(step as f32 / 8.0).into());
+        render_paths(&mut bed, &gathered, 1, 10 + step);
+    }
+    render_paths(&mut bed, &gathered, 23, 19);
+    let after = render_paths(&mut bed, &gathered, 1, 20).around(lit, 2)[1];
+    println!("paused {paused} of 8, before {before}, after {after}");
+    assert!(
+        after < 0.2 * before,
+        "{after} of {before} left 24 frames after the ball cut off the sun"
     );
     assert_clean();
 }

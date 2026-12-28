@@ -109,6 +109,9 @@ public static const uint CAUSTIC_PAUSE = 8;
 // rarely lit cell keeps a short history: whatever changed, the lights and copies do not show it.
 public static const uint CAUSTIC_CHANGED_LEAST = 16;
 public static const float CAUSTIC_CHANGED_SHARE = 0.01;
+// Meetings of a frame's photons with surfaces that move past which the light they carry counts as
+// moving with them.
+public static const uint CAUSTIC_MOVED_LEAST = 8;
 // The way the focus goes in a frame, in m, past which the view starts over elsewhere.
 public static const float CAUSTIC_CUT = 0.5;
 
@@ -141,7 +144,9 @@ public static const uint CAUSTIC_FRESH = 10;
 // history to rest on.
 public static const uint CAUSTIC_CHANGED = 11;
 public static const uint CAUSTIC_UNSETTLED = 12;
-public static const uint CAUSTIC_COUNTERS = 13;
+// Surfaces that move, which photons met.
+public static const uint CAUSTIC_MOVED = 13;
+public static const uint CAUSTIC_COUNTERS = 14;
 
 public struct CausticStatsGpu
 {
@@ -238,7 +243,7 @@ public struct PhotonSourceGpu
     uint since;
     uint unsettled;
     // What the producers' caster clusters add up to this frame and the last, and the frames for which
-    // their surfaces still count as moving after that changed.
+    // surfaces still count as moving after that changed or photons met one that moves.
     uint surfaces;
     uint surfaces_before;
     uint flows;
@@ -709,6 +714,12 @@ public uint photons_started(CausticsGpu* g)
 public void count_started(CausticsGpu* g)
 {
     InterlockedAdd(g.counters[CAUSTIC_STARTED], 1u);
+}
+
+// Counts a photon's meeting with a surface that moves.
+public void count_moved(CausticsGpu* g)
+{
+    InterlockedAdd(g.counters[CAUSTIC_MOVED], 1u);
 }
 
 // Counts a photon started from a cluster of aim cell `cell`.
