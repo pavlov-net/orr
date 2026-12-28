@@ -460,8 +460,7 @@ impl Queue {
         for list in &lists {
             list.assert_submittable(self);
         }
-        let failed = self.step_error.lock().unwrap().take();
-        if let Some(e) = failed {
+        if let Some(e) = self.step_error.lock().unwrap().take() {
             return Err(e);
         }
         let mut finished: Vec<Finished> = Vec::with_capacity(lists.len());

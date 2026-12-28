@@ -34,16 +34,11 @@ const PLAIN: Variant = Variant::PLAIN;
 
 /// `variant` of the build's own module `name`, with the build's interfaces as the kernel store.
 fn code(out: &Output, name: &str, variant: Variant) -> Code {
-    code_of(out, name, false, variant)
-}
-
-/// [`code`], of the module compiled with the build's linked types where `linked`.
-fn code_of(out: &Output, name: &str, linked: bool, variant: Variant) -> Code {
     let manifest = Manifest::read(&out.manifest).unwrap_or_else(|e| panic!("{e}"));
     let module = manifest
         .modules()
         .iter()
-        .find(|m| m.name() == name && m.linked() == linked)
+        .find(|m| m.name() == name && !m.linked())
         .unwrap_or_else(|| panic!("no module {name}"));
     let store = out.manifest.with_file_name("interfaces");
     manifest
@@ -194,12 +189,17 @@ fn every_lint_of_the_build_has_a_failing_fixture() {
         .unwrap_or_else(|e| panic!("{e}"));
 }
 
-/// Checks that a kernel of each of `sources` builds and fails to compile by its lint, until the
-/// build allows that.
-fn assert_lints_on_code(name: &str, sources: [(Lint, &str); 2]) {
-    let [(first, a), (second, b)] = sources;
-    let dir = fixture(name, &[("src/a.slang", a), ("src/b.slang", b)]);
-    let cases = [(first, "a"), (second, "b")];
+#[test]
+fn every_lint_on_code_has_a_failing_fixture() {
+    let step = kernel("float4* p = root.out + id.x + 2 - 1; *p = float4(1.0);");
+    let atomic = "struct Root { uint64_t* v; uint n; uint pad; }\n[[vk::binding(0, 0)]] ConstantBuffer<Root> root;\n\
+        [shader(\"compute\")] [numthreads(32, 1, 1)] void main(uint3 id: SV_DispatchThreadID) { InterlockedAdd(root.v[id.x], 1ull); }\n";
+    let cases = [(Lint::PointerStep, "step"), (Lint::Atomic64, "atomic")];
+    let dir = fixture(
+        "lints-on-code",
+        &[("src/step.slang", &step), ("src/atomic.slang", atomic)],
+    );
+    // The build passes and compiling the code fails, until the build allows the lint.
     let out = build(&dir).compile().unwrap_or_else(|e| panic!("{e}"));
     for (lint, name) in cases {
         let message = code_error(&out, name, PLAIN);
@@ -213,30 +213,6 @@ fn assert_lints_on_code(name: &str, sources: [(Lint, &str); 2]) {
     for (_, name) in cases {
         code(&out, name, PLAIN);
     }
-}
-
-#[test]
-fn lints_on_instructions_have_failing_fixtures() {
-    let step = kernel("float4* p = root.out + id.x + 2 - 1; *p = float4(1.0);");
-    let atomic = "struct Root { uint64_t* v; uint n; uint pad; }\n[[vk::binding(0, 0)]] ConstantBuffer<Root> root;\n\
-        [shader(\"compute\")] [numthreads(32, 1, 1)] void main(uint3 id: SV_DispatchThreadID) { InterlockedAdd(root.v[id.x], 1ull); }\n";
-    assert_lints_on_code(
-        "lints-on-instructions",
-        [(Lint::PointerStep, &step), (Lint::Atomic64, atomic)],
-    );
-}
-
-#[test]
-fn lints_on_values_have_failing_fixtures() {
-    let halves = kernel(
-        "uint w = asuint(root.out[id.x].x); root.out[id.x].xy = float2(f16tof32(w), f16tof32(w >> 16));",
-    );
-    let member = "struct Pair { float4 a; float4 b; }\n".to_owned()
-        + &kernel("Pair p; p.a = float4(1.0); root.out[id.x] = p.a + p.b;");
-    assert_lints_on_code(
-        "lints-on-values",
-        [(Lint::SplitHalves, &halves), (Lint::Undefined, &member)],
-    );
 }
 
 #[test]
@@ -575,42 +551,30 @@ fn an_edit_that_changes_no_interface_leaves_the_outputs_as_they_were() {
     assert_eq!(unedited, outputs);
 }
 
-/// The Rust of a `[Host]` constant holds its exact value, and a program runs none of the code of
-/// sources that its Rust no longer agrees with.
+/// A program runs none of the code of sources that its Rust no longer agrees with.
 #[test]
 fn an_edited_host_constant_takes_a_rebuild() {
-    let consts = |limit: u32, step: f32| {
-        format!(
-            "[Host] public static const uint LIMIT = {limit};\n[Host] public static const float STEP = {step:?};\n"
-        )
-    };
+    let limit = |n: u32| format!("[Host] public static const uint LIMIT = {n};\n");
     let kernel = format!(
         "import orr_shaders.abi;\n#include \"limit.h\"\n{}",
-        kernel("root.out[id.x] = float4(LIMIT * STEP);")
+        kernel("root.out[id.x] = float4(LIMIT);")
     );
     let dir = fixture(
         "host-edit",
         &[
             ("src/a.slang", kernel.as_str()),
             ("src/b.slang", kernel.as_str()),
-            ("src/limit.h", consts(7, 0.1).as_str()),
+            ("src/limit.h", limit(7).as_str()),
         ],
     );
     let out = build(&dir).compile().unwrap_or_else(|e| panic!("{e}"));
-    let rust = fs::read_to_string(dir.join("out/orr_shaders.rs")).unwrap();
-    assert!(
-        rust.contains("const LIMIT: u32 = 7;") && rust.contains("const STEP: f32 = 0.1;"),
-        "{rust}"
-    );
     for name in ["a", "b"] {
         code(&out, name, PLAIN);
     }
-    for (limit, step) in [(8, 0.1), (7, 0.2)] {
-        fs::write(dir.join("src/limit.h"), consts(limit, step)).unwrap();
-        for name in ["a", "b"] {
-            let e = code_error(&out, name, PLAIN);
-            assert!(e.contains("rebuild"), "{e}");
-        }
+    fs::write(dir.join("src/limit.h"), limit(8)).unwrap();
+    for name in ["a", "b"] {
+        let e = code_error(&out, name, PLAIN);
+        assert!(e.contains("rebuild"), "{e}");
     }
 }
 
@@ -941,7 +905,6 @@ const SURFACE: &str = "module surface;\n\
     public struct AnisotropyLobe { float weight; }\n\
     public interface ISurface {\n\
         static bool surface(SurfaceInput i, out PlainSurface s, out float d) { s = PlainSurface(); d = 0; return false; }\n\
-        static void pick(inout SurfaceInput i, inout float4 own, bool report) {}\n\
         static void adjust(SurfaceInput i, inout PlainSurface s, inout float d) {}\n\
         static bool coverage(SurfaceInput i, out float c) { c = 0; return false; }\n\
         static void feedback(SurfaceInput i) {}\n\
@@ -976,16 +939,6 @@ const SURFACE: &str = "module surface;\n\
     }\n\
     public typealias StandardSurface = Surfaces<NoSurface, NoSurface>;\n";
 
-/// A kernel that shades with what is linked to `SURFACE`'s point.
-fn surface_kernel() -> String {
-    format!(
-        "import orr_scene.surface;\nextern struct Surface : ISurfaces = StandardSurface;\n{}",
-        kernel(
-            "SurfaceInput i = { root.count, 1.0 }; float d; root.out[id.x] = Surface.surface(i, d, false).albedo * Surface.coverage(i, false, false) + d;"
-        )
-    )
-}
-
 /// A consumer surface returning `value`.
 fn consumer_surface(ty: &str, value: &str) -> String {
     format!(
@@ -1000,6 +953,12 @@ const MEDIA: &str = "module media;\n\
 /// A renderer root with a surface kernel, a medium kernel and one that links nothing, built
 /// once; returns the fixture and the renderer's output.
 fn link_fixture(name: &str) -> (PathBuf, Output) {
+    let surface_kernel = format!(
+        "import orr_scene.surface;\nextern struct Surface : ISurfaces = StandardSurface;\n{}",
+        kernel(
+            "SurfaceInput i = { root.count, 1.0 }; float d; root.out[id.x] = Surface.surface(i, d, false).albedo * Surface.coverage(i, false, false) + d;"
+        )
+    );
     let medium_kernel = format!(
         "import orr_lighting.media;\nextern struct Medium : IMedium = NoMedium;\n{}",
         kernel("root.out[id.x] = Medium.density(0);")
@@ -1009,7 +968,7 @@ fn link_fixture(name: &str) -> (PathBuf, Output) {
         &[
             ("src/orr_scene/surface.slang", SURFACE),
             ("src/orr_lighting/media.slang", MEDIA),
-            ("src/resolve.slang", &surface_kernel()),
+            ("src/resolve.slang", &surface_kernel),
             ("src/fog.slang", &medium_kernel),
             ("src/plain.slang", &kernel("root.out[id.x] = 1;")),
             (
@@ -1055,134 +1014,12 @@ fn editing_a_linked_module_recompiles_only_the_kernels_it_links_into() {
         };
         b.compile().unwrap_or_else(|e| panic!("{e}")).compiled
     };
-    assert_eq!(
-        compiled(false),
-        ["linked/fixture.fog", "linked/fixture.resolve"]
-    );
+    assert_eq!(compiled(false), ["linked/fog", "linked/resolve"]);
     assert!(compiled(false).is_empty());
     let ground = dir.join("consumer/ground.slang");
     fs::write(&ground, consumer_surface("Ground", "i.x * 4")).unwrap();
-    assert_eq!(compiled(false), ["linked/fixture.resolve"]);
-    assert_eq!(compiled(true), ["linked/fixture.resolve"]);
-}
-
-/// A point that a module declares is one of every kernel that reads the module, the linking build's
-/// own among them, of every kernel that a linked type which reads it is linked into, and of one
-/// that reads it on one target alone.
-#[test]
-fn a_point_that_a_module_declares_is_linked_into_every_kernel_that_reads_it() {
-    let point = |module: &str, interface: &str, slot: &str| {
-        format!(
-            "module {module};\n\
-             public interface {interface} {{ static float height(); }}\n\
-             public struct Level : {interface} {{ static float height() {{ return 3; }} }}\n\
-             public extern struct {slot} : {interface} = Level;\n"
-        )
-    };
-    let dir = fixture(
-        "link-library",
-        &[
-            ("src/orr_scene/surface.slang", SURFACE),
-            (
-                "src/orr_terrain/grass/inputs.slang",
-                &point("inputs", "ISite", "Site"),
-            ),
-            (
-                "src/orr_terrain/ground/land_inputs.slang",
-                &point("land_inputs", "ILand", "Land"),
-            ),
-            (
-                "src/blades.slang",
-                "module blades;\nimport orr_terrain.grass.inputs;\n\
-                 public float root_height() { return Site.height(); }\n",
-            ),
-            (
-                "src/grass.slang",
-                &format!(
-                    "import fixture.blades;\n{}",
-                    kernel("root.out[id.x] = root_height();")
-                ),
-            ),
-            ("src/resolve.slang", &surface_kernel()),
-            ("src/plain.slang", &kernel("root.out[id.x] = 1;")),
-            (
-                "src/lib/tint.slang",
-                "module tint;\npublic float tint() { return 1; }\n",
-            ),
-            (
-                "src/lib/tint.metal.slang",
-                "module tint;\nimport orr_terrain.ground.land_inputs;\n\
-                 public float tint() { return Land.height(); }\n",
-            ),
-            (
-                "src/tinted.slang",
-                &format!(
-                    "import fixture.lib.tint;\n{}",
-                    kernel("root.out[id.x] = tint();")
-                ),
-            ),
-            (
-                "app/place.slang",
-                &format!(
-                    "import fixture.blades;\n{}",
-                    kernel("root.out[id.x] = root_height();")
-                ),
-            ),
-            (
-                "consumer/land.slang",
-                "import orr_terrain.ground.land_inputs;\n\
-                 public struct Hills : ILand { static float height() { return 7; } }\n",
-            ),
-            (
-                "consumer/site.slang",
-                "import orr_terrain.grass.inputs;\nimport orr_terrain.ground.land_inputs;\n\
-                 public struct Meadow : ISite { static float height() { return Land.height(); } }\n",
-            ),
-            (
-                "consumer/turf.slang",
-                &format!(
-                    "import fixture.blades;\n{}",
-                    consumer_surface("Turf", "root_height()")
-                ),
-            ),
-        ],
-    );
-    let renderer = build(&dir)
-        .include(dir.join("src"))
-        .compile()
-        .unwrap_or_else(|e| panic!("{e}"));
-    let reads = |code: &Code, height: f32| code.spirv.contains(&height.to_bits());
-    let own = code(&renderer, "grass", PLAIN);
-    assert!(reads(&own, 3.0) && !reads(&own, 7.0));
-
-    let built = consumer(&dir, &renderer)
-        .kernels(dir.join("app"))
-        .prefix("app")
-        .link(LinkPoint::Site, "meadow", "consumer.site", "Meadow")
-        .link(LinkPoint::Land, "hills", "consumer.land", "Hills")
-        .link(LinkPoint::Surface, "turf", "consumer.turf", "Turf")
-        .compile()
-        .unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(
-        built.compiled,
-        [
-            "place",
-            "linked/fixture.grass",
-            "linked/app.place",
-            "linked/fixture.resolve",
-            "linked/fixture.tinted"
-        ]
-    );
-    for name in ["app.place", "fixture.grass", "fixture.resolve"] {
-        let linked = code_of(&built, name, true, PLAIN);
-        assert!(reads(&linked, 7.0) && !reads(&linked, 3.0), "{name}");
-    }
-    // A program without a kernel store compiles a kernel and its linked form in one session.
-    let manifest = Manifest::read(&built.manifest).unwrap_or_else(|e| panic!("{e}"));
-    for module in manifest.modules() {
-        let compiled = manifest.compile(module, PLAIN);
-        assert!(compiled.is_ok(), "{}: {:?}", module.name(), compiled.err());
-    }
+    assert_eq!(compiled(false), ["linked/resolve"]);
+    assert_eq!(compiled(true), ["linked/resolve"]);
 }
 
 #[test]

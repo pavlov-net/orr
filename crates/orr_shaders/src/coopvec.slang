@@ -57,3 +57,36 @@ public Vector<M> matmul_add<let M : int, let K : int>(Vector<K> v, uint64_t weig
         result: $$Vector<M> = OpCooperativeVectorMatrixMulAddNV $v $(t) $w $offset $(t) $b $bias_offset $(FLOAT16) $(M) $(K) $(INFERENCING_OPTIMAL) $(false) $(0u);
     };
 }
+
+// Training. Weights and the sums of their slopes are FP16: M x K matrices in the device's training
+// layout at multiples of 64 bytes, and vectors of M at multiples of 16.
+
+/// `weights * v + bias`.
+[ForceInline]
+public Vector<M> training_matmul_add<let M : int, let K : int>(Vector<K> v, uint64_t weights, uint64_t bias)
+{
+    return coopVecMatMulAdd<half, M, K>(v, CoopVecComponentType::Float16, (void*)weights, CoopVecComponentType::Float16, (void*)bias,
+        CoopVecComponentType::Float16, CoopVecMatrixLayout::TrainingOptimal, false, 0);
+}
+
+/// The transpose of `weights` times `d`.
+[ForceInline]
+public Vector<K> training_matmul_back<let M : int, let K : int>(Vector<M> d, uint64_t weights)
+{
+    return coopVecMatMul<half, K, M>(d, CoopVecComponentType::Float16, (void*)weights, CoopVecComponentType::Float16,
+        CoopVecMatrixLayout::TrainingOptimal, true, 0);
+}
+
+/// Adds `d` times the transpose of `v` to the matrix at `sum`, atomically by element.
+[ForceInline]
+public void training_add_outer<let M : int, let K : int>(Vector<M> d, Vector<K> v, uint64_t sum)
+{
+    coopVecOuterProductAccumulate<half, M, K>(d, v, (void*)sum, 0, CoopVecMatrixLayout::TrainingOptimal, CoopVecComponentType::Float16);
+}
+
+/// Adds `d` to the vector at `sum`, atomically by element.
+[ForceInline]
+public void training_add<let M : int>(Vector<M> d, uint64_t sum)
+{
+    coopVecReduceSumAccumulate<half, M>(d, (void*)sum);
+}

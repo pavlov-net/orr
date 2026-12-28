@@ -54,9 +54,9 @@ use orr::pack::model::ModelInfo;
 use orr::pack::names::{self, Derived, ModelName};
 use orr::pack::{Archive, AssetId, Class, Target};
 use orr::scene::{
-    FrameStats, FrameTime, GroupKind, GroupWriter, InstanceFlags, InstancePageRef, InstancesDesc,
-    Lens, Light, ModelId, PackSource, PixelSwitch, Pose, Projection, RendererDesc, SceneDesc,
-    SceneId, Swaying, TextureFilter, TransformGroupDesc, ViewHistoryId, Wind, WindBend,
+    FrameStats, FrameTime, GroupKind, GroupWriter, InstanceFlags, InstancePageRef, InstanceRange,
+    InstancesDesc, Lens, Light, ModelId, PackSource, PixelSwitch, Pose, Projection, RendererDesc,
+    SceneDesc, SceneId, TextureFilter, TransformGroupDesc, ViewHistoryId, Wind, WindBend,
 };
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_atmosphere::{Atmosphere, AtmosphereState};
@@ -321,7 +321,7 @@ impl Args {
             "density": self.density,
             "half_m": self.half(),
             "pages": bench.pages,
-            "posed_copies": bench.posed.iter().map(|s| s.copies.count).sum::<u32>(),
+            "posed_copies": bench.posed.iter().map(|r| r.count).sum::<u32>(),
             "pose_block": bench.block,
             "sway_radius_m": self.sway_radius,
             "wind": [self.wind.x, self.wind.y],
@@ -513,7 +513,7 @@ struct Bench {
     tree: ModelId,
     steps: [ModelId; 2],
     /// The copies the wind writer sways, page by page.
-    posed: Vec<Swaying>,
+    posed: Vec<InstanceRange>,
     /// Transforms in each copy's pose block.
     block: u32,
     pages: usize,
@@ -692,10 +692,7 @@ impl Bench {
                 .expect("instance page");
             if pose.is_some() {
                 index += records;
-                posed.push(Swaying {
-                    copies: range,
-                    parts: block,
-                });
+                posed.push(range);
             }
         }
         sky.set_lights(&[w.add_light(&Light::Directional(sun())).expect("sun")]);
@@ -721,7 +718,7 @@ impl Bench {
             "{} copies on {} pages, {} posed with {block} transforms each",
             args.copies,
             pages.len(),
-            posed.iter().map(|s| s.copies.count).sum::<u32>()
+            posed.iter().map(|r| r.count).sum::<u32>()
         );
         Bench {
             renderer,
@@ -823,7 +820,7 @@ impl Bench {
         let output = ViewOutput::default();
         f.prepare_view(&view, &lighting, &output)
             .expect("prepare view");
-        let (sky, copies) = (&mut self.sky, &self.posed);
+        let (sky, posed, block) = (&mut self.sky, &self.posed, self.block);
         // A still holds the trees at rest, which the writer poses with no wind.
         let (wind, bend) = if reference {
             (Vec2::ZERO, self.still.gpu())
@@ -832,14 +829,17 @@ impl Bench {
         };
         f.update_scenes(&mut |c| {
             sky.record(c, &[]).expect("sky passes");
-            c.sway(&Wind {
-                copies,
-                wind,
-                field: None,
-                bend,
-                wake: None,
-            })
-            .expect("sway");
+            for &copies in posed {
+                c.sway(&Wind {
+                    copies,
+                    parts: block,
+                    wind,
+                    field: None,
+                    bend,
+                    wake: None,
+                })
+                .expect("sway");
+            }
         })
         .expect("update scenes");
         f.render_view(&view, &lighting, &output, &mut ViewHooks::default())

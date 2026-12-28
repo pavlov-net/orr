@@ -74,7 +74,6 @@
 
 mod accel;
 mod arena;
-mod brightness;
 mod capacity;
 mod clas_pool;
 mod clusters;
@@ -134,7 +133,10 @@ pub use edit::{EditDesc, EditId, EditRef};
 pub use features::{SceneFeatures, stage_may};
 pub use groom::{GroomDesc, GroomPose};
 pub use hits::HitGroups;
-pub use lights::{DirectionalLight, DiscProfile, Light, LightId, LightTables, Shaping};
+pub use lights::{
+    BRIGHTNESS_GATE, DirectionalLight, DiscProfile, LIGHTS_CHANGED, Light, LightId, LightTables,
+    Shaping, brightness_changed,
+};
 pub use loading::{JobResult, Loading, Urgency};
 pub use material::{
     BoundTexture, MaterialId, MaterialWriter, binding_sampler, material_flags, material_lobes,
@@ -157,9 +159,9 @@ pub use producer_blocks::{BLOCK_CLUSTERS, ClusterBlocks};
 pub use ptlas::RtStats;
 pub use residency::{ClassStats, RequestSource, ResidencyClass, ResidencyStats};
 pub use scene::{
-    ChosenInstancesDesc, CopyVariant, DebugLod, EnvironmentData, GroupKind, GroupWriter,
-    InstanceFlags, InstancePageRef, InstanceRange, InstancesDesc, MediumData, ModelId, Pose,
-    SceneDesc, SceneId, SceneWriter, SkinnedPageRef, TransformGroupDesc, TransformGroupId,
+    CopyVariant, DebugLod, EnvironmentData, GroupKind, GroupWriter, InstanceFlags, InstancePageRef,
+    InstanceRange, InstancesDesc, MediumData, ModelId, Pose, SceneDesc, SceneId, SceneWriter,
+    SkinnedPageRef, TransformGroupDesc, TransformGroupId,
 };
 pub use scenes::{
     Budgets, ConsumerMarker, DetailStats, FocusPoint, Frame, FrameDesc, FrameStats, HitTableWriter,
@@ -180,7 +182,7 @@ pub use view::{
     DepthOfField, ExposureState, Focus, Glare, Lens, LensDistortion, Projection, RasterView,
     TextureFilter, ViewConstants, ViewDesc, ViewHistoryId,
 };
-pub use wind::{Swaying, Wake, Wind, WindField};
+pub use wind::{Wake, Wind, WindField};
 pub use world::WorldPos;
 
 /// The tessellation pattern table that a generated cluster's [`ProducerClusterGpu::topology`]
@@ -194,9 +196,7 @@ pub mod tessellation {
     /// [`ProducerClusterGpu::triangles`](crate::ProducerClusterGpu::triangles), one per triangle
     /// of its patch cluster.
     pub const BATCH_FACTORS: u64 = crate::shaders::tessellation::TESS_BATCH_FACTORS as u64;
-    pub use crate::tessellate::{
-        BARY_ONE, MAX_VERTICES, Pattern, factor_pattern, pattern, unpack_factors,
-    };
+    pub use crate::tessellate::{BARY_ONE, Pattern, factor_pattern, pattern, unpack_factors};
 }
 
 /// `scene_may.slang`'s bits of `path_may2`, what a path pipeline's surface evaluations and hit
@@ -365,22 +365,6 @@ pub enum Error {
         front: MaterialId,
         /// Its back.
         back: MaterialId,
-    },
-    /// The material's surface was given others to pick, and its linked surface type has no
-    /// `ISurface.pick`, or it does not exist.
-    #[error("{0:?} is of no linked surface type that picks materials")]
-    UndeclaredPick(MaterialId),
-    /// The material table did not hand the material id out, or it was freed.
-    #[error("{0:?} does not exist")]
-    UnknownMaterial(MaterialId),
-    /// A linked surface would show a dielectric at hits on a material that is none, which let no
-    /// light through.
-    #[error("{by:?} may pick {picked:?}, a dielectric, and is none itself")]
-    PickedDielectric {
-        /// The material whose surface picks.
-        by: MaterialId,
-        /// The dielectric.
-        picked: MaterialId,
     },
     /// A page hangs from an entry of a transform group that is not a page's.
     #[error("{0:?} holds no palette entry {1}")]

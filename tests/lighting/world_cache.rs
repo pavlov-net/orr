@@ -10,7 +10,7 @@ use orr_lighting::{
     LightingDebugView, LightingStats, SceneLighting, SceneLightingSettings, ViewLighting,
     WorldCacheSettings,
 };
-use orr_math::{DVec3, Mat3, Vec3};
+use orr_math::{Mat3, Vec3};
 use orr_scene::{DirectionalLight, DiscProfile, Light};
 use orr_scene::{SceneDesc, SceneWriter};
 use tests::lighting::bed::{
@@ -560,51 +560,6 @@ fn a_cell_whose_light_doubles_catches_up_within_a_second() {
     }
     let r = cell.unwrap().radiance;
     assert!(r[1] > 1.9, "{r:?} after 60 frames of twice the light");
-    assert_clean();
-}
-
-#[test]
-fn cells_forget_as_a_lamp_dims_and_keep_their_history_while_it_holds() {
-    let mut cache = Cache::new(WorldCacheSettings {
-        max_temporal_samples: 32.0,
-        ..settings(6, 10)
-    });
-    let key = key64(&spread_keys(&cache, 1)[0]);
-    let lamp = |intensity: f32| Light::Point {
-        position: DVec3::ZERO,
-        intensity: Vec3::splat(intensity),
-        shaping: None,
-        shadows: true,
-    };
-    let mut id = None;
-    cache.frame(|w| id = Some(w.add_light(&lamp(100.0)).unwrap()), &[]);
-    let id = id.unwrap();
-    let set = |i: f32| move |w: &mut SceneWriter<'_>| w.set_light(id, &lamp(i)).unwrap();
-    // Noise that hides the change from the cell for a while.
-    let mut frame = 0;
-    let mut noisy = |mean: f32| {
-        frame += 1;
-        [(key, [if frame % 4 == 0 { 4.0 * mean } else { 0.0 }; 3])]
-    };
-    // Set every frame to what it is, or nearly.
-    for k in 0..120 {
-        cache.frame(set(100.0 + (k % 2) as f32), &noisy(1.0));
-    }
-    let steady = only_cell(cache.frame(set(100.0), &noisy(1.0)));
-    assert_eq!(steady.history, 32.0, "{steady:?}");
-    // The last frame's samples hold the old light, so they go too.
-    let forgot = only_cell(cache.frame(set(25.0), &noisy(0.25)));
-    assert_eq!(forgot.history, 0.25, "{forgot:?}");
-    for _ in 0..12 {
-        cache.frame(set(25.0), &noisy(0.25));
-    }
-    let dimmed = only_cell(cache.frame(set(25.0), &noisy(0.25)));
-    assert!(dimmed.radiance[1] < 0.45, "{dimmed:?}");
-    for _ in 0..100 {
-        cache.frame(set(25.0), &noisy(0.25));
-    }
-    let settled = only_cell(cache.frame(set(25.0), &noisy(0.25)));
-    assert_eq!(settled.history, 32.0, "{settled:?}");
     assert_clean();
 }
 

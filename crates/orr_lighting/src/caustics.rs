@@ -1,6 +1,8 @@
 //! Caustics: what photons start from each frame, built in the scene pass; the scene's
 //! real-time grid of what they deposit and its resolve; and a reference view's photon map.
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use orr_gpu::{
     Allocation, CommandList, ComputePipeline, Device, GpuPtr, Hazards, MemoryKind, Stages,
 };
@@ -9,7 +11,6 @@ use orr_scene::{ClusterBlocks, LightTables, SceneRoot};
 use crate::scene::{FRAME_SLOTS, Retired, Ring, device_local};
 use crate::shaders::caustics::AIM_CELLS;
 use crate::shaders::caustics::{casters, resolve};
-use crate::shaders::orr_scene::visibility::GRID_X;
 use crate::shaders::types::{
     CausticStatsGpu, CausticsGpu, EmissiveSelection, EyeInterior, LightSetGpu, ListBlock,
     PhotonGpu, PhotonSourceGpu,
@@ -30,10 +31,8 @@ const RESOLVE_ROW: u64 = 4096;
 /// Threads per workgroup of the aim cells' kernels (`caustics/casters`' `AIM_GROUP`).
 const AIM_GROUP: u32 = 256;
 
-/// The grid of `groups` workgroups or more, in whole rows (`write_grid` in `visibility.slang`).
-pub(crate) fn dispatch_grid(groups: u32) -> [u32; 3] {
-    [groups.min(GRID_X), groups.div_ceil(GRID_X), 1]
-}
+/// Workgroups per row of a grid over a count of them (`visibility`'s `GRID_X`).
+const GRID_X: u32 = 65535;
 
 /// Largest [`CausticSettings::capacity_log2`]: 960 MiB of cells.
 pub const MAX_CAUSTIC_CAPACITY_LOG2: u32 = 24;
@@ -112,6 +111,21 @@ impl Default for CausticSettings {
             max_temporal_samples: 16.0,
             jitter: 1.0,
         }
+    }
+}
+
+/// Experiment: percent of the photons a cell aims for, of its frames of history and of the most
+/// photons a frame starts.
+#[doc(hidden)]
+pub static TRIAL: [AtomicU32; 3] = [const { AtomicU32::new(100) }; 3];
+
+fn trial(settings: &CausticSettings) -> CausticSettings {
+    let percent = |i: usize| TRIAL[i].load(Ordering::Relaxed) as f32 / 100.0;
+    CausticSettings {
+        cell_photons: settings.cell_photons * percent(0),
+        max_temporal_samples: settings.max_temporal_samples * percent(1),
+        photons: (settings.photons as f32 * percent(2)) as u32,
+        ..*settings
     }
 }
 
@@ -519,7 +533,7 @@ impl Caustics {
         set: GpuPtr<LightSetGpu>,
         focus: [f32; 3],
     ) {
-        let s = self.settings;
+        let s = trial(&self.settings);
         self.recorded[slot] = self.grid.is_some();
         let Some(grid) = &self.grid else {
             return;
@@ -607,7 +621,8 @@ impl Caustics {
             let groups = self.blocks.lists.groups();
             list.dispatch_indirect(&p.lists_weigh, casters, groups);
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-            list.dispatch(&p.lists_place, casters, dispatch_grid(entries));
+            let rows = entries.div_ceil(GRID_X);
+            list.dispatch(&p.lists_place, casters, [entries.min(GRID_X), rows, 1]);
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
             list.dispatch_indirect(&p.lists_finish, casters, groups);
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
@@ -624,7 +639,7 @@ impl Caustics {
 
     /// The most photons a frame starts, 0 with caustics off.
     pub(crate) fn photons(&self) -> u32 {
-        self.settings.photons
+        trial(&self.settings).photons
     }
 
     /// The grid as slot `slot`'s frame reads it, after its scene pass; null where that pass

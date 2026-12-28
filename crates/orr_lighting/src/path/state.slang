@@ -352,10 +352,23 @@ public bool ran_local(float run)
     return (asuint(run) >> 31) != 0;
 }
 
+// Two halves in a word, x in its low 16 bits, as the device converts them: a path's throughput
+// past the largest half is infinite, which ends it (`carries`). One instruction converts both:
+// where two do, on 621.47, a path through a tinted window comes out with red and green swapped in
+// a kernel specialized to its scene.
+public float2 halves(uint w)
+{
+    return unpackHalf2x16ToFloat(w);
+}
+
+public uint as_halves(float2 v)
+{
+    return packHalf2x16(v);
+}
+
 // The hot words of a path, in order:
 //   0  origin, flags
-//   1  dir as a 2 x 16-bit octahedral code, normal as one, throughput as three halves, infinite past the
-//      largest, which ends the path (`carries`), and run as a half
+//   1  dir as a 2 x 16-bit octahedral code, normal as one, throughput as three halves and run as a half
 //   2  the cone as two halves, the blue of the shadow job's light, a spare word, the job's light id
 //   3  radiance, pdf
 //   4  shadow origin, the red of the job's light
@@ -568,13 +581,13 @@ public static const uint PHOTON_SEEN = 1u << 31;
 [Host] public static const uint PATH_VIEW_RECORD_WORDS = 1;
 // An update path's: the key and `CacheCell.carry` of the cell it last added to in its first word's
 // first three lanes, 0 (no cell's key) before it adds to one, then the vertex its last hit left for
-// the raygen to record, two words (`UpdateVertex`).
-[Host] public static const uint PATH_UPDATE_RECORD_WORDS = 3;
+// the raygen to record, three words (`UpdateVertex`).
+[Host] public static const uint PATH_UPDATE_RECORD_WORDS = 4;
 public static const uint UPDATE_CELL_AT = 0;
 public static const uint UPDATE_VERTEX_AT = 1;
 // A view's under sparse paths: its first word, then the cell a path that is not its block's full one
 // feeds, that of its first bounce's hit.
-[Host] public static const uint PATH_SPARSE_VIEW_RECORD_WORDS = 3;
+[Host] public static const uint PATH_SPARSE_VIEW_RECORD_WORDS = 4;
 public static const uint SPARSE_FEED_AT = 1;
 // A full path's (LIGHT_FULL_PATHS): its first word, then its pixel (`slot_pixel`), and where it takes
 // the light of manifold walks for its whole block, what of that light it gathered, with
@@ -594,8 +607,9 @@ public static const uint FULL_FEEDS_AT = PATH_FULL_RECORD_WORDS;
 // floats), the radiance the path had gathered there, SPARSE_FEED_SET where it feeds one, and the
 // cell's `CacheCell.carry` from SPARSE_FEED_CARRY_SHIFT. The first vertex on the G-buffer's surface,
 // whose stage every path runs, leaves its cell for `sparse_feed` to find (SPARSE_FEED_GBUFFER),
-// with its normal there (`cache_normal_encode`) in place of the key.
-[Host] public static const uint SPARSE_FEED_WORDS = 2;
+// with its normal there (`cache_normal_encode`) in place of the key. The last word holds the neural
+// cache's sample of the vertex (`neural_keep`).
+[Host] public static const uint SPARSE_FEED_WORDS = 3;
 public static const uint SPARSE_FEED_SET = 1u << 16;
 public static const uint SPARSE_FEED_CARRY_SHIFT = 17;
 public static const uint SPARSE_FEED_GBUFFER = 1u << 31;

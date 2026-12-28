@@ -33,8 +33,7 @@
 //! [`Device::create_texture`] makes a [`Texture`] from a [`TextureDesc`]. Shaders reach textures
 //! and samplers through heap slots: [`Device::write_sampled`] and [`Device::write_storage`] put a
 //! view in a slot from [`Device::alloc_image_slot`] and return its [`TextureIndex`] or
-//! [`StorageImageIndex`], [`ImageSlots`] holds such slots and frees them, and
-//! [`Device::sampler`] returns a [`SamplerIndex`]. Textures stay in one
+//! [`StorageImageIndex`], and [`Device::sampler`] returns a [`SamplerIndex`]. Textures stay in one
 //! layout for their whole life; [`CommandList::discard`] starts one. A [`Swapchain`] presents
 //! frames to a window.
 //!
@@ -167,14 +166,13 @@ pub use orr_shaders::abi::{
     Tlas,
 };
 pub use orr_shaders::{
-    Code, DEFAULT_ENVIRONMENT, DEFAULT_LAND, DEFAULT_MEDIUM, DEFAULT_SITE, DebugInfo, EntryPoint,
-    KernelError, KernelSet, LinkPoint, ShaderModule, Stage, Variant, add_store, check_data,
-    set_kernel_store, trim_kernel_store,
+    Code, DEFAULT_ENVIRONMENT, DEFAULT_MEDIUM, DebugInfo, EntryPoint, KernelError, KernelSet,
+    ShaderModule, Stage, Variant, add_store, set_kernel_store, trim_kernel_store,
 };
 pub use present::{
     HdrMetadata, LatencyMarker, LatencyTimings, OutputFormat, PresentMode, Refresh, SwapchainDesc,
 };
-pub use queue::{GpuBusy, PassResult, PipelineStats, QueueKind, QueueRequest};
+pub use queue::{PassResult, PipelineStats, QueueKind, QueueRequest};
 pub use raster::{
     Blend, BlendEquation, BlendFactor, BlendOp, ClearColor, ClearTarget, ColorAttachment,
     ColorLoad, ColorMask, ColorTarget, Cull, DepthAttachment, DepthBias, DepthLoad, DepthTarget,
@@ -193,9 +191,8 @@ pub use rtas_ops::{
 pub use specialize::handed_instructions;
 pub use sync::{Hazards, Stages, TimelinePoint};
 pub use texture::{
-    AddressMode, CompareOp, Filter, ImageSlots, PageBind, SamplerDesc, SparseLayout, TextureDesc,
-    TextureKind, TextureLayers, TextureMemory, TextureRegion, TextureUsage, TileBind, ViewDesc,
-    ViewKind,
+    AddressMode, CompareOp, Filter, PageBind, SamplerDesc, SparseLayout, TextureDesc, TextureKind,
+    TextureLayers, TextureMemory, TextureRegion, TextureUsage, TileBind, ViewDesc, ViewKind,
 };
 #[cfg(all(feature = "nsight-perf", not(target_vendor = "apple")))]
 pub use vulkan::CounterSession;

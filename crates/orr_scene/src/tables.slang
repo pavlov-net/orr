@@ -2,7 +2,6 @@
 module tables;
 
 import orr_shaders.abi;
-import orr_shaders.debug;
 import orr_shaders.math;
 import orr_shaders.packing;
 import orr_shaders.trace;
@@ -15,7 +14,6 @@ import orr_scene.lights;
 import orr_scene.producer;
 import orr_scene.scene_may;
 import orr_scene.view;
-#include "orr_debug.h"
 
 /// `InstanceGpu.flags`.
 public static const uint INSTANCE_RASTER = 1;      ///< the camera sees it
@@ -33,9 +31,7 @@ public static const uint INSTANCE_NO_SHADOW = 32; ///< hidden from shadow rays
 public static const uint INSTANCE_NO_CAMERA = 64; ///< hidden from camera rays
 /// `InstanceGpu.page_flags`: the page's aggregate stands in for the copy far off
 /// (`GroupGpu.aggregate_start`).
-[Host] public static const uint PAGE_COPY_AGGREGATED = 1;
-/// `InstanceGpu.page_flags`: its flags were set since it was placed, so a page's records leave them
-[Host] public static const uint PAGE_COPY_FLAGGED = 2;
+public static const uint PAGE_COPY_AGGREGATED = 1;
 
 /// The kinds of ray the opaque clusters of a copy or producer entry with instance flags `flags`
 /// meet, as their instance mask's bits (MASK_OPAQUE_KINDS).
@@ -113,8 +109,8 @@ public struct InstanceGpu
     /// Entries from it: one per emissive section rank of its model, then one per caster rank.
     uint emissive_count;
     uint run;           ///< with a material set, the first run of the row its set shows (`orr_scene.runs`)
-    uint choices;       ///< the first in `SceneRoot.choices` of the models a kernel chooses from
-    uint choice_count;  ///< how many it chooses from (`choose_model`); 0 for a copy of one model
+    uint _pad0;         ///< zero
+    uint _pad1;         ///< zero
 }
 
 /// The distance, m from the nearest focus, within which rays other than the camera's meet instance
@@ -193,7 +189,6 @@ public static const uint RUN_INTERIOR = 8;  ///< some instance of it may show di
 public static const uint RUN_BODY = 16;     ///< its first instance is its step's body
 public static const uint RUN_STEP_SHIFT = 5; ///< 2 bits: the chain step it holds
 [Host] public static const uint RUN_CUT_SHIFT = 8;  ///< 8 bits: the cut it was written with
-public static const uint RUN_MOVED = 65536; ///< its last job wrote some instance of it
 /// `RunStateGpu.runs`: the record of the nearer chain step a copy shows, and of the farther
 /// one while it fades.
 public static const uint RUN_NEAR = 0; ///< the nearer step's run
@@ -247,10 +242,10 @@ public struct RunStateGpu
     uint part_level;
     /// How far its joints turn past the cook's nominal angle bounds as its sway writer saw it in
     /// frame `exceed_frame`: the largest ratio of a joint's turn to its bound, less 1, at least 0
-    /// (`exceeded_reach`), as f32 bits.
-    uint exceed;
+    /// (`exceeded_reach`)
+    float exceed;
     uint exceed_frame;       ///< SceneRoot.frame_index of the frame that wrote `exceed`
-    uint behind;             ///< 1 where the pose may have moved instances of the near run since their last write
+    uint _pad1;              ///< zero
 }
 
 /// The pose of the part that moves a pool instance, as the instance was last written: one the views
@@ -267,7 +262,7 @@ public struct HeldPoseGpu
 /// range is not swayed or which takes no pose.
 public float run_exceed(SceneRoot* s, RunStateGpu* r)
 {
-    return r != nullptr && r.exceed_frame == s.frame_index ? asfloat(r.exceed) : 0.0;
+    return r != nullptr && r.exceed_frame == s.frame_index ? r.exceed : 0.0;
 }
 
 /// `SceneRoot.run_state_free`: run states handed out from the table's room, then the free stack's
@@ -306,7 +301,7 @@ public struct SlotStateGpu
 /// (`take_run_state`).
 public RunStateGpu* run_state(SceneRoot* s, uint runs)
 {
-    if (!may2(MAY2_ZONES) || runs == 0)
+    if (!may2(MAY2_RUNS) || runs == 0)
         return nullptr;
     return s.run_states + (runs - 1);
 }
@@ -900,7 +895,6 @@ public struct SceneRoot
     CardSetGpu* card_sets;    ///< global, each mesh's card sets from MeshGpu.card_sets
     uint* material_sets;      ///< the consumer's: MaterialId per model section per set
     uint* page_material_sets; ///< the placed pages': MaterialId per model section
-    uint* choices;            ///< the ModelIds kernels choose from (`InstanceGpu.choices`)
     LightGpu* lights;                 ///< by LightId, `light_capacity` entries
     EmissiveGpu* emissive;    ///< `emissive_capacity` entries
     ProducerGpu* producers;   ///< `producer_capacity` entries
@@ -1279,29 +1273,6 @@ void to_model(inout InstanceGpu inst, uint model)
     inst.material_base = NO_MATERIAL_SET;
     inst.pose_group = 0;
     inst.variant = 0;
-}
-
-/// Has the copy in `slot` show another of the models its range was added with
-/// (`SceneWriter::add_chosen_instances`) from this frame on, by its place `choice` among them, from
-/// a kernel in scene compute. A copy that enters or moves far takes its new transform for
-/// `previous` too (`GroupGpu`).
-public void choose_model(SceneRoot* s, uint slot, uint choice)
-{
-    InstanceGpu* inst = s.instances + slot;
-    if (choice >= inst.choice_count)
-    {
-        // A slot that an unmount emptied has nothing to choose from.
-        orr_assert(inst.flags == 0, "slot %u has %u models to choose from, not number %u", slot,
-            inst.choice_count, choice);
-        return;
-    }
-    uint model = s.choices[inst.choices + choice];
-    if (inst.model == model)
-        return;
-    inst.model = model;
-    // The step it was at is one of the other model's chain.
-    s.slot_state[slot].chain_step = uint8_t(0);
-    s.slot_state[slot].fade = uint8_t(0);
 }
 
 /// Record `inst` of a copy at the chain step it traces as the record its slot's PTLAS instance

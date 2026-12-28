@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use orr::lighting::{ReferenceSettings, ViewLighting};
 use orr::output::{
@@ -78,7 +78,6 @@ fn empty_frames_and_scene_frames_submit_in_order() {
             })
             .unwrap();
         f.update_scenes(&mut |_| {}).unwrap();
-        f.probe(history, [1279, 719]);
         f.raster_view(&ViewDesc {
             scene: s,
             history,
@@ -90,7 +89,7 @@ fn empty_frames_and_scene_frames_submit_in_order() {
             },
             lens: Lens::default(),
             render_extent: UVec2::new(1280, 720),
-            output_extent: UVec2::new(2560, 1440),
+            output_extent: UVec2::new(1280, 720),
             jitter: Vec2::ZERO,
             camera_cut: false,
             mip_bias: 0.0,
@@ -102,10 +101,6 @@ fn empty_frames_and_scene_frames_submit_in_order() {
         last = Some(f.end().unwrap());
     }
     wait(last.unwrap());
-    // A view only rasterized has no output, so its probe is in render pixels.
-    let probe = r.probes(history, 7).pop().unwrap();
-    assert_eq!(probe.output_pixel, [1279, 719]);
-    assert_eq!(probe.output_extent, [1280, 720]);
     let f = r
         .begin_frame(FrameDesc {
             time: FrameTime::default(),
@@ -175,7 +170,7 @@ fn edit(
     out: GpuPtr<u32>,
 ) -> (ReloadReport, Vec<u32>) {
     fs::write(path, text).unwrap();
-    let deadline = Instant::now() + tests::gpu::load_patience();
+    let deadline = Instant::now() + Duration::from_secs(60);
     while Instant::now() < deadline {
         let (reports, values) = fill_frame(r, s, pipeline, out);
         let report = reports.into_iter().find(|rep| match rep {
@@ -187,7 +182,7 @@ fn edit(
             return (report, values);
         }
     }
-    panic!("no reload of {}", fill::MODULE.name);
+    panic!("no reload of {} within 60 s", fill::MODULE.name);
 }
 
 #[test]
@@ -1448,7 +1443,8 @@ impl ReconstructionFeature for PassthroughFeature {
         list: &mut CommandList<'_>,
         inputs: &ReconstructionInputs<'_>,
     ) -> orr_output::Result<()> {
-        self.resets.lock().unwrap().push(inputs.reset);
+        let reset = inputs.reset || inputs.pre_exposure_step != 1.0;
+        self.resets.lock().unwrap().push(reset);
         let whole = TextureRegion::whole_mip(inputs.color.desc(), 0);
         list.copy_from_texture(self.texels.gpu().cast(), inputs.color, &whole);
         list.barrier(Stages::TRANSFER, Stages::TRANSFER, Hazards::empty());
@@ -1810,21 +1806,11 @@ impl ReconstructionFeature for LateFeature {
     }
 }
 
-/// How [`late_reads`] runs its frames.
-#[derive(Clone, Copy, PartialEq)]
-enum Pace {
-    /// Each frame completes before the next begins.
-    Waited,
-    InFlight,
-    /// In flight, every other frame timed exactly.
-    Exact,
-}
-
 /// Renders `pack`'s floor and box by traced camera rays, the camera jumping around them each
-/// frame, with a slow ray reconstruction. Returns what each frame's ray reconstruction read, as
-/// linear green and as depth, and whether any frame's paths (with [`Pace::Exact`] any pass of it)
-/// began before the ray reconstruction of the frame before had ended.
-fn late_reads(pack: &Arc<[u8]>, pace: Pace) -> (Vec<[Vec<f64>; 2]>, bool) {
+/// frame, with a slow ray reconstruction and each frame waited on or left in flight. Returns what
+/// each frame's ray reconstruction read, as linear green and as depth, and whether any frame's
+/// paths began before the ray reconstruction of the frame before had ended.
+fn late_reads(pack: &Arc<[u8]>, waited: bool) -> (Vec<[Vec<f64>; 2]>, bool) {
     let d = device();
     let mut r = Renderer::new(d, renderer_desc()).unwrap();
     let reads = Arc::new(Mutex::new(Vec::new()));
@@ -1852,7 +1838,6 @@ fn late_reads(pack: &Arc<[u8]>, pace: Pace) -> (Vec<[Vec<f64>; 2]>, bool) {
     let mut last = None;
     for i in 0..10 {
         frame += 1;
-        r.set_exact_timing(pace == Pace::Exact && i % 2 == 0);
         let mut f = r
             .begin_frame(FrameDesc {
                 time: time(frame),
@@ -1880,7 +1865,7 @@ fn late_reads(pack: &Arc<[u8]>, pace: Pace) -> (Vec<[Vec<f64>; 2]>, bool) {
         )
         .unwrap();
         let end = f.end().unwrap();
-        if pace == Pace::Waited {
+        if waited {
             wait(end);
         }
         last = Some(end);
@@ -1889,11 +1874,9 @@ fn late_reads(pack: &Arc<[u8]>, pace: Pace) -> (Vec<[Vec<f64>; 2]>, bool) {
             let pass = stats.gpu.iter().find(|p| p.name == name);
             pass.and_then(|p| p.cpu)
         };
-        let began = match pace {
-            Pace::Exact => stats.gpu.iter().filter_map(|p| Some(p.cpu?.0)).min(),
-            _ => pass("view and update paths").map(|(began, _)| began),
-        };
-        if let (Some(began), Some((_, ended))) = (began, pass("ray_reconstruction")) {
+        if let (Some((began, _)), Some((_, ended))) =
+            (pass("view and update paths"), pass("ray_reconstruction"))
+        {
             times.insert(stats.frame, (began, ended));
         }
     }
@@ -1921,8 +1904,8 @@ fn late_reads(pack: &Arc<[u8]>, pace: Pace) -> (Vec<[Vec<f64>; 2]>, bool) {
 #[test]
 fn traced_views_overlap_the_ray_reconstruction_of_the_frame_before() {
     let pack = floor_and_box();
-    let (waited, _) = late_reads(&pack, Pace::Waited);
-    let (overlapped, overlaps) = late_reads(&pack, Pace::InFlight);
+    let (waited, _) = late_reads(&pack, true);
+    let (overlapped, overlaps) = late_reads(&pack, false);
     let d = device();
     if d.caps().calibrated_timestamps {
         assert_eq!(overlaps, overlaps_paths(d), "whether frames overlapped");
@@ -1943,18 +1926,6 @@ fn traced_views_overlap_the_ray_reconstruction_of_the_frame_before() {
             );
         }
     }
-    assert_clean();
-}
-
-/// A frame timed exactly overlaps neither the frame before nor the one after, whose work on another
-/// queue would stretch its passes.
-#[test]
-fn exactly_timed_frames_run_beside_no_other_frame() {
-    let (_, overlaps) = late_reads(&floor_and_box(), Pace::Exact);
-    assert!(
-        !overlaps,
-        "a frame began beside the ray reconstruction before it"
-    );
     assert_clean();
 }
 
