@@ -1978,7 +1978,6 @@ impl Scene {
             producers: self.tables.producers.capacity(),
             producer_clusters: cpu.producer_cluster_room,
             brightness_changes: cpu.lights.brightness.changes,
-            relights: cpu.lights.brightness.relights,
         }
     }
 

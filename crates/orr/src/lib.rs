@@ -478,8 +478,6 @@ struct ViewState {
     samples: u32,
     /// The scene of the view's last lit render and that scene's lighting resets then.
     scene_resets: Option<(SceneId, u64)>,
-    /// That scene's `LightTables::relights` then.
-    relights: u32,
     reconstruction: Option<ViewReconstruction>,
     /// The lighting side of the view's pixel probes, and what each probe's render was.
     origin_probes: OriginProbes,
@@ -949,7 +947,6 @@ impl Renderer {
             compose: compose_roots(&gpu, fif)?,
             samples: 0,
             scene_resets: None,
-            relights: 0,
             reconstruction: None,
             origin_probes: OriginProbes::default(),
             traced: TracedViews::default(),
@@ -2155,9 +2152,6 @@ impl<'a> Frame<'a> {
         let delta = self.scenes.time().delta;
         let completed = self.scenes.completed();
         let stepped = state.output.pre_exposure_steps();
-        // Ray reconstruction would show the old light for tens of frames.
-        let relights = raster.light_tables.relights;
-        let relit = std::mem::replace(&mut state.relights, relights) != relights;
         let overlaps = self.scenes.output_overlaps_paths();
         let (list, arena) = self.scenes.output_list_and_arena(view.history)?;
         let (rr_output, rr_output_store) = match state.reconstruction.as_mut() {
@@ -2191,7 +2185,7 @@ impl<'a> Frame<'a> {
                             .map(|(texture, _)| &**texture),
                         depth_of_field_guide: paths.depth_of_field_guide(),
                         output: target.texture(),
-                        reset: std::mem::take(&mut r.fresh) || history_reset || stepped || relit,
+                        reset: std::mem::take(&mut r.fresh) || history_reset || stepped,
                         view: &desc,
                     },
                 );

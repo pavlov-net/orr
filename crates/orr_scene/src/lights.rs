@@ -35,10 +35,6 @@ pub struct LightTables {
     /// around the scene's foci that light kept from earlier frames is out of date. Flicker doesn't
     /// count, nor does an emissive surface.
     pub brightness_changes: u32,
-    /// How many times, wrapping, such lights changed most of the light at a focus in one frame, that of
-    /// the distant lights included, so that a denoiser does better without its history. A view of a
-    /// scene lit by its sky alone counts as dark.
-    pub relights: u32,
 }
 
 /// A light. Colors are linear Rec.2020. A point, sphere or rect light without `shadows` lights
