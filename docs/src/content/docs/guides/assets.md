@@ -52,10 +52,18 @@ orr_cook::cook(&manifest, &CookOptions::default()).expect("cook assets");
 [`Source`](/rust/orr_cook/source/) also supports:
 
 - `Source::Usd { path, settings }`: `.usd`, `.usda`, `.usdc`, `.usdz` stages (including UsdLux
-  lights, cameras, domes, Catmull-Clark subdivision meshes, and hair and fur authored as
+  lights, cameras, domes, subdivision meshes, and hair and fur authored as
   `BasisCurves`, which each model holds as its groom). UsdPhysics rigid bodies,
   colliders, and joints cook to [`PhysicsInfo`](/rust/orr_pack/physics/) entries, which
   [`orr_jolt`](/rust/orr_jolt/) simulates with Jolt.
+
+  [`UsdSettings::subdivision`](/rust/orr_cook/usdsettings/) says what a subdivision mesh cooks as.
+  By default it is the mesh's control faces, unsmoothed. `Subdivision::Refined` cooks its smooth
+  surface as an ordinary mesh with levels of detail, which partitions place like any other, with
+  triangles that lie within `UsdSettings::subdivision_error` of it (0.1 mm by default).
+  `Subdivision::Cage` leaves the cutting to the GPU, each frame as finely as the view needs, for a
+  Catmull-Clark mesh that is seen up close or changes its shape. You
+  [place those copy by copy](/guides/scenes/#hair-and-subdivision-cages).
 
   glTF and USD files can also hold captures as [Gaussian splats](/guides/scenes/#gaussian-splats),
   glTF's as `KHR_gaussian_splatting` and USD's as `ParticleField3DGaussianSplat`. orr_cook doesn't read
@@ -66,7 +74,9 @@ orr_cook::cook(&manifest, &CookOptions::default()).expect("cook assets");
 - `Source::Volume { input, settings }`: OpenVDB `.vdb` volumes.
 - `Source::Mesh { mesh, materials, settings }`: procedural geometry constructed directly in Rust
   (with [`Target::Memory`](/rust/orr_pack/target/), you don't even have to write a file to disk;
-  `examples/src/scene.rs` does this).
+  `examples/src/scene.rs` does this). `Source::MakeMesh` takes a function that makes the mesh
+  instead, called when the cook comes to it, so that your copy of a large mesh does not stand in
+  memory beside the cook's.
 
 ### Option B: Cook offline with the `orr_cook` CLI
 

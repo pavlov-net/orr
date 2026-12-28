@@ -50,7 +50,6 @@
 //! - `pcl-stats` — emits Windows PCL Stats markers alongside Reflex.
 
 mod accumulate;
-mod curve;
 mod display;
 #[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
 mod dlss_backend;
@@ -72,8 +71,6 @@ mod passes;
 mod pcl_stats;
 mod present;
 mod reconstruction;
-mod regain;
-mod respond;
 mod screenshot;
 mod ui;
 mod upscale;
@@ -85,7 +82,6 @@ mod shaders {
 }
 
 pub use accumulate::{Accumulated, AccumulatedImage, Accumulator};
-pub use curve::{CURVE_TRIAL, Curve, CurvePass};
 pub use display::{CalibrationPattern, DisplayRequest, PatternLevels, ResolvedDisplay};
 pub use dof::{DepthOfFieldPass, DofHoleMask, DofPath};
 pub use exposure::{
@@ -121,8 +117,6 @@ pub use reconstruction::{
     GuideReads, Reconstruction, ReconstructionBackend, ReconstructionFeature, ReconstructionInputs,
     ReconstructionMode, ReconstructionSupport, UpscaleMode, UpscaleQuality,
 };
-pub use regain::{HOLD_TRIAL, REGAIN_TRIAL, Regain, RegainPass, SHIFT_TRIAL};
-pub use respond::{RESPOND_TRIAL, Respond, drops_history};
 pub use screenshot::{Screenshot, ScreenshotRequest};
 pub use ui::{UiLayer, UiPass};
 pub use upscale::{UpscaleBackend, UpscaleFeature, UpscaleInputs};

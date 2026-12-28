@@ -2,6 +2,7 @@
 // keep their place in the world. All-zero entries stay hidden.
 #include "orr_root.h"
 import orr_shaders.math;
+import orr_scene.visibility;
 
 struct Root
 {
@@ -18,12 +19,13 @@ ORR_ROOT(Root);
 [numthreads(64, 1, 1)]
 void shift(uint3 id: SV_DispatchThreadID)
 {
-    if (id.x >= root.count)
+    uint i = grid_thread(id);
+    if (i >= root.count)
         return;
-    float3x4 m = root.entries[id.x];
+    float3x4 m = root.entries[i];
     if (all(m[0] == 0.0) && all(m[1] == 0.0) && all(m[2] == 0.0))
         return;
     // As `placement` places an entry.
     float3 t = rebased(affine_translation(m), root.cells.xyz, uint(root.cells.w), root.from.xyz, root.to.xyz);
-    root.entries[id.x] = affine(affine_linear(m), t);
+    root.entries[i] = affine(affine_linear(m), t);
 }

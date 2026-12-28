@@ -77,7 +77,7 @@ pub struct Harness {
     /// The share of its last image the radiance keeps as it stands, whatever the pre-exposure
     /// it was lit with, as ray reconstruction's history does; 0 by default. It is dropped on
     /// the frames a renderer resets ray reconstruction on: a camera cut and a frame
-    /// [`OutputView::pre_exposure_step`] tells.
+    /// [`OutputView::pre_exposure_steps`] tells.
     pub history: f32,
     /// The lens's glare, run before tonemap; off by default.
     pub glare: Option<Glare>,
@@ -261,7 +261,7 @@ impl Harness {
             r,
             g,
             b,
-            history: if cut || self.output.pre_exposure_step() != Some(1.0) {
+            history: if cut || self.output.pre_exposure_steps() {
                 0.0
             } else {
                 self.history

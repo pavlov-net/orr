@@ -74,8 +74,8 @@ pub use kernel::{
     trim_kernel_store,
 };
 pub use module::{
-    DEFAULT_ENVIRONMENT, DEFAULT_MEDIUM, EntryPoint, KernelMismatch, KernelSet, Mismatch,
-    ShaderModule, Stage, surface_declares,
+    DEFAULT_ENVIRONMENT, DEFAULT_LAND, DEFAULT_MEDIUM, DEFAULT_SITE, EntryPoint, KernelMismatch,
+    KernelSet, LinkPoint, Mismatch, ShaderModule, Stage, check_data, surface_declares,
 };
 
 #[doc(hidden)]
