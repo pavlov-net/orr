@@ -1,8 +1,8 @@
 diff --git a/crates/orr_lighting/src/light_sampling.slang b/crates/orr_lighting/src/light_sampling.slang
-index e5978368..ac0e7f9c 100644
+index ef5d9299..2cbfea54 100644
 --- a/crates/orr_lighting/src/light_sampling.slang
 +++ b/crates/orr_lighting/src/light_sampling.slang
-@@ -111,6 +111,14 @@ public static const uint LIGHT_SAMPLE_UNSHADOWED = 16;
+@@ -114,6 +114,14 @@ public static const uint LIGHT_SAMPLE_UNSHADOWED = 16;
  // disc facing the vertex `triangle` holds as 2x16 snorm (`PointCone`). Its direction is drawn at
  // resolve, where the disc faces the vertex.
  static const uint LIGHT_SAMPLE_ROUND = 32;
@@ -17,7 +17,7 @@ index e5978368..ac0e7f9c 100644
  
  // What lighting's scene pass derives per directional light each frame.
  public struct DirectionalState
-@@ -174,7 +182,7 @@ public struct LightSample
+@@ -177,7 +185,7 @@ public struct LightSample
      // The light's feedback id (`feedback_environment`).
      uint light;
      // Bits 0-1: LIGHT_SAMPLE_*. Bit 2: LIGHT_SAMPLE_TWO_SIDED. Bit 3: LIGHT_SAMPLE_VIEW. Bit 4:
@@ -26,7 +26,7 @@ index e5978368..ac0e7f9c 100644
      // Bits 8-15: the radiance exponent + 128. A sphere's radius is its light's.
      uint bits;
      // Emissive: the position drawn in its entry's list; 0 for other lights.
-@@ -339,6 +347,8 @@ public struct ResolvedLightSample
+@@ -343,6 +351,8 @@ public struct ResolvedLightSample
      bool view;
      // Rect, sphere, point, emissive: the point on the light, render space.
      float3 point;
@@ -35,7 +35,7 @@ index e5978368..ac0e7f9c 100644
  }
  
  // Root of the scene pass over directional lights.
-@@ -1404,7 +1414,12 @@ LightSample mixture_sample<S : ISurfaces>(LightSetGpu* set, LocalLights* local,
+@@ -1412,7 +1422,12 @@ LightSample mixture_sample<S : ISurfaces>(LightSetGpu* set, LocalLights* local,
      else if (light_tiles(set))
          s = set.tiles[index];
      if (local != nullptr && s.pdf != 0.0)
@@ -48,7 +48,7 @@ index e5978368..ac0e7f9c 100644
      return s;
  }
  
-@@ -1438,6 +1453,7 @@ public ResolvedLightSample no_candidate()
+@@ -1446,6 +1461,7 @@ public ResolvedLightSample no_candidate()
      r.position = 0;
      r.triangle = 0;
      r.view = false;
@@ -56,7 +56,7 @@ index e5978368..ac0e7f9c 100644
      return r;
  }
  
-@@ -1708,6 +1724,8 @@ public ResolvedLightSample nee_tile_candidate<let LOCAL : bool>(LightSetGpu* set
+@@ -1716,6 +1732,8 @@ public ResolvedLightSample nee_tile_candidate<let LOCAL : bool>(LightSetGpu* set
      // Resolved as a candidate of the vertex's light tile's share.
      ResolvedLightSample r = resolve_light_sample(set, s, v.position, sample_point(point));
      r.pdf *= 1.0 - v.share;
@@ -66,45 +66,73 @@ index e5978368..ac0e7f9c 100644
  }
  
 diff --git a/crates/orr_lighting/src/path.slang b/crates/orr_lighting/src/path.slang
-index 99e69792..931799a4 100644
+index 99e69792..f55e0176 100644
 --- a/crates/orr_lighting/src/path.slang
 +++ b/crates/orr_lighting/src/path.slang
-@@ -1483,6 +1483,17 @@ public bool walks_for_block(PathRoot r)
+@@ -87,10 +87,10 @@ static const uint DIELECTRIC_LINKED_MEDIUM = 1 << 4;
+ 
+ // `PathRoot.cache_flags`: paths may end in the world cache.
+ [Host] public static const uint CACHE_TERMINATE = 1 << 0;
+-// A view's sparse paths (`ViewLighting::sparse_paths`, under MAY2_SPARSE_PATHS): each block's full
+-// path (LIGHT_FULL_PATHS) feeds the cells of the opaque vertices it meets as an update path does,
+-// and every other pixel's path may end where its first bounce ray meets a surface whose world cache
+-// cell holds settled premultiplied light (`sparse_end`).
++// A view's sparse paths (`ViewLighting::sparse_paths`, under MAY2_SPARSE_PATHS): a full path
++// (LIGHT_FULL_PATHS, `full_feeds`) feeds the cells of the opaque vertices it meets as an update path
++// does, and every other pixel's path may end where its first bounce ray meets a surface whose world
++// cache cell holds settled premultiplied light (`sparse_end`).
+ [Host] public static const uint CACHE_SPARSE = 1 << 1;
+ // Under sparse paths, the roughness from which a bounce ray that left a specular lobe ends early
+ // wherever its cell has settled, once it is longer than CACHE_MIN_RAY_CELLS cells. A smoother
+@@ -140,6 +140,9 @@ static const uint WALK_STREAM = 0x85EBCA6B;
+ // Separates the pixel subset's sample from the path's.
+ static const uint SUBSET_STREAM = 0x27D4EB2F;
+ 
++// Separates the draw of the full path that feeds the world cache (`full_feeds`) from the others.
++static const uint FEED_STREAM = 0x7ED558CD;
++
+ // Separates an update path's samples from the view path's of the same pixel.
+ public static const uint UPDATE_STREAM = 0x9E3779B9;
+ 
+@@ -1483,6 +1486,18 @@ public bool walks_for_block(PathRoot r)
      return may2(MAY2_MANIFOLDS) && walks_apart(r) && full_launch(r);
  }
  
-+// Whether the full path of `pixel` feeds the world cache under sparse paths: one of each 4 x 4 pixels.
-+// Where full paths take the light through solid glass for smaller blocks (`walks_apart`), the others
-+// end in the cache as paths that are not full do.
++// Whether the full path of `pixel` feeds the world cache under sparse paths: every one, or one of
++// each 2 x 2 blocks' where full paths take the light through solid glass for smaller blocks
++// (`walks_apart`). The others end in the cache as paths that are not full do.
 +public bool full_feeds(PathRoot r, uint2 pixel)
 +{
 +    if (!walks_apart(r))
 +        return true;
-+    uint h = pcg3d(uint3(pixel / 4, r.frame)).y;
-+    return all((pixel / 2) % 2 == uint2(h >> 31, (h >> 30) & 1));
++    uint2 block = pixel >> firstbitlow(r.block);
++    uint h = pcg3d(uint3(block / 2, hash_combine(r.seed ^ FEED_STREAM, r.frame))).y;
++    return all(block % 2 == uint2(h >> 31, (h >> 30) & 1));
 +}
 +
  // Whether the root's view runs sparse paths.
  public bool sparse_paths(PathRoot r)
  {
 diff --git a/crates/orr_lighting/src/path/raygen.slang b/crates/orr_lighting/src/path/raygen.slang
-index 82fae4d5..6f18e600 100644
+index 82fae4d5..5b96fd02 100644
 --- a/crates/orr_lighting/src/path/raygen.slang
 +++ b/crates/orr_lighting/src/path/raygen.slang
-@@ -297,6 +297,37 @@ ShadowCover shadow_segment(uint word)
+@@ -297,6 +297,39 @@ ShadowCover shadow_segment(uint word)
      return c;
  }
  
++static const uint WALK_DRAW_STREAM = 0x3A8F05C5;
++
 +// Whether the manifold walks of `r`'s jobs run at a chance their place gives (`draw_walk`).
 +bool draws_walks(PathRoot r)
 +{
 +    return may2(MAY2_MANIFOLDS) && from_view(r) && !path_reference(r);
 +}
 +
-+// The count of the walks about the vertex whose job `slot`'s manifold words hold, toward its light.
-+uint2 job_walk_count(PathRoot r, uint slot)
++// The count of the walks about the vertex and toward the light of a job whose word MANIFOLD_FROM_WORD
++// is `from`.
++uint2 job_walk_count(PathRoot r, uint4 from)
 +{
-+    uint4 from = load_coherent(path_manifold(r, slot) + MANIFOLD_FROM_WORD);
 +    return walk_count(r.cache, r.scene, asfloat(from.xyz), from.w >> MANIFOLD_LIGHT_SHIFT);
 +}
 +
@@ -114,12 +142,12 @@ index 82fae4d5..6f18e600 100644
 +{
 +    if (!draws_walks(r))
 +        return s;
-+    float chance = walk_chance(r.cache, job_walk_count(r, slot));
-+    if (chance >= 1.0)
-+        return s;
 +    uint4* words = path_manifold(r, slot);
 +    uint4 from = load_coherent(words + MANIFOLD_FROM_WORD);
-+    if (!(unit_float(pcg3d(uint3(slot, r.frame, from.x ^ from.z)).y) < chance))
++    float chance = walk_chance(r.cache, job_walk_count(r, from));
++    if (chance >= 1.0)
++        return s;
++    if (!(unit_float(pcg3d(uint3(slot, hash_combine(r.seed ^ WALK_DRAW_STREAM, r.frame), from.x ^ from.z)).y) < chance))
 +        return no_shadow_walk();
 +    uint4 light = load_coherent(words + MANIFOLD_BENT_WORD + 3);
 +    store_coherent(words + MANIFOLD_BENT_WORD + 3, uint4(asuint(asfloat(light.xyz) / chance), light.w));
@@ -129,64 +157,98 @@ index 82fae4d5..6f18e600 100644
  // Traces the pending shadow job of `slot`'s path in hot words `at`: any hit ends it, and where
  // it met nothing the job's light, times what the ray's candidates let through, is the path's. The
  // ray's shaders know nothing of the path: they read and write the payload alone. The thin walls
-@@ -398,7 +429,7 @@ ShadowWalk trace_shadow(PathRoot r, uint slot, PathWords at, uint flags, float e
-             ShadowWalk s = { true, cover.word, far ? 0 : seeds_only ? ESTIMATE_POINT | ESTIMATE_SEEDS : ESTIMATE_POINT };
-             if (placed)
-                 share_owned(words, owns || seeds_only, cell_owns, aim, s);
--            return s;
-+            return draw_walk(r, slot, s);
-         }
-         // A hit object's trace runs no miss shader, whose mark the ray takes here.
-         p.words.w |= SHADOW_MISSED;
-@@ -444,13 +475,13 @@ ShadowWalk trace_shadow(PathRoot r, uint slot, PathWords at, uint flags, float e
-     if (walks && seeds_on(r, slot, at, flags))
+@@ -461,7 +494,11 @@ ShadowWalk trace_shadow(PathRoot r, uint slot, PathWords at, uint flags, float e
+ // the whole group reaches the invoke together.
+ void run_shadow_walk(PathRoot r, uint slot, ShadowWalk s)
+ {
+-    if (!may2(MAY2_MANIFOLDS) || (!UNIFORM_REORDER && !s.walks))
++    if (!may2(MAY2_MANIFOLDS))
++        return;
++    if (s.walks)
++        s = draw_walk(r, slot, s);
++    if (!UNIFORM_REORDER && !s.walks)
+         return;
+     if (!UNIFORM_REORDER && !from_update(r) && may(MAY_LOCAL_LIGHTS) && !seeds_chains(r, path_manifold(r, slot), false))
      {
-         ShadowWalk s = { true, cover.word, ESTIMATE_POINT | ESTIMATE_SEEDS };
--        return s;
-+        return draw_walk(r, slot, s);
-     }
-     else if (walks && cell_owns)
-     {
-         ShadowWalk s = { true, cover.word, far ? 0 : ESTIMATE_POINT };
-         share_owned(path_manifold(r, slot), false, true, aim, s);
--        return s;
-+        return draw_walk(r, slot, s);
-     }
-     return no_shadow_walk();
- }
-@@ -470,7 +501,10 @@ void run_shadow_walk(PathRoot r, uint slot, ShadowWalk s)
+@@ -470,7 +507,10 @@ void run_shadow_walk(PathRoot r, uint slot, ShadowWalk s)
          uint4* words = path_manifold(r, slot);
          start_estimate(r, slot, at, may(MAY_LOCAL_LIGHTS) && (s.flags & ESTIMATE_POINT) != 0, false, (s.flags & ESTIMATE_AIMED) != 0);
          settle_walk(r, slot, words);
 -        if (manifold_walk<WalkReorder>(r, slot, at, s.cover, false, true) == STEP_LIT)
 +        bool lit = manifold_walk<WalkReorder>(r, slot, at, s.cover, false, true) == STEP_LIT;
 +        if (draws_walks(r))
-+            count_walk(r.cache, job_walk_count(r, slot), lit);
++            count_walk(r.cache, job_walk_count(r, load_coherent(words + MANIFOLD_FROM_WORD)), lit);
 +        if (lit)
          {
              reorder(load_coherent(words + MANIFOLD_BENT_WORD + 2).w, 2);
              take_chain(r, slot, false, 0.0, false);
-@@ -483,6 +517,8 @@ void run_shadow_walk(PathRoot r, uint slot, ShadowWalk s)
+@@ -483,6 +523,8 @@ void run_shadow_walk(PathRoot r, uint slot, ShadowWalk s)
      Payload e;
      e.words = uint4(WALK_CALL_ESTIMATE, s.cover, s.flags, 0);
      reorder_invoke(h, e);
 +    if (s.walks && draws_walks(r))
-+        count_walk(r.cache, job_walk_count(r, slot), e.words.x != 0);
++        count_walk(r.cache, job_walk_count(r, load_coherent(path_manifold(r, slot) + MANIFOLD_FROM_WORD)), e.words.x != 0);
  }
  
  // Whether the estimate of the walking job of `slot`'s path in hot words `at` with `flags`, toward
-@@ -1877,8 +1913,8 @@ void sparse_feeds(PathWords at)
- // alone (`walk_alone`).
+@@ -1857,7 +1899,7 @@ static const uint SPARSE_END_STREAM = 0x68E31DA4;
+ static const uint SPARSE_FEED_STREAM = 0x1D8E4E27;
+ 
+ // Marks the view path in hot words `at` to feed the cell of the opaque vertex its ray reaches
+-// (`HOT_ARRIVED`), which the vertex records: a block's full path, of every one it reaches.
++// (`HOT_ARRIVED`), which the vertex records: a full path (`full_feeds`), of every one it reaches.
+ void sparse_feeds(PathWords at)
+ {
+     uint4 now = load_coherent(at);
+@@ -1866,19 +1908,19 @@ void sparse_feeds(PathWords at)
+ 
+ // Under sparse paths, whether the view path of `pixel` in hot words `at`, which traced ray `ray`
+ // from words `w0` to `h` with payload `p` and cone `c`, ends at the hit in its cell's
+-// premultiplied light, without its shader: a pixel other than its block's full path, on its first
+-// vertex's bounce ray, at an opaque, lit triangle whose shader would add nothing but what the cell
+-// holds, where the ray left a diffuse lobe, its footprint outgrew the cell, or its lobe is rough
+-// (SPARSE_ROUGHNESS) and it long enough for the pixel's draw. Where neither the cell nor the
+-// CACHE_UP_LEVELS cells above it have settled the hit runs its shader, and the path feeds those
+-// cells (`sparse_feed`), as a block's full path does at every opaque vertex; it doesn't where it
+-// leaves manifold walks to those (LIGHT_WALKS_APART), as it gathers none of their light. A full path
+-// that takes that light for its block goes on where another pixel's would end, for its own pixel
+-// alone (`walk_alone`).
++// premultiplied light, without its shader: any path but a full one that feeds the cache
++// (`full_feeds`), on its first vertex's bounce ray, at an opaque, lit triangle whose shader would
++// add nothing but what the cell holds, where the ray left a diffuse lobe, its footprint outgrew the
++// cell, or its lobe is rough (SPARSE_ROUGHNESS) and it long enough for the pixel's draw. Where
++// neither the cell nor the CACHE_UP_LEVELS cells above it have settled the hit runs its shader, and
++// the path feeds those cells (`sparse_feed`), as a full path that feeds the cache does at every
++// opaque vertex; it doesn't where it leaves manifold walks to full paths (LIGHT_WALKS_APART), as it
++// gathers none of their light. There the full paths that feed the cache go on where another would
++// end, for their own pixel alone (`walk_alone`).
  bool sparse_end(PathRoot r, uint slot, uint2 pixel, bool feedback, PathWords at, uint4 w0, PathTrail trail, Traced h, Payload p, RayDesc ray, RayCone c)
  {
 -    bool goes_on = walks_for_block(r);
 -    if (companion_launch(r) || feedback || (full_launch(r) && !goes_on))
-+    bool goes_on = walks_for_block(r) && full_feeds(r, pixel);
-+    if (companion_launch(r) || feedback || (full_launch(r) && !walks_for_block(r)))
++    bool walks = walks_for_block(r);
++    if (companion_launch(r) || feedback || (full_launch(r) && !walks))
          return false;
      if (((w0.w >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK) != 1 || (w0.w & HOT_CAMERA) != 0 || trail.chain || trail.walked)
          return false;
-@@ -2439,7 +2475,7 @@ public void first_vertices(PathRoot r)
+@@ -1903,6 +1945,7 @@ bool sparse_end(PathRoot r, uint slot, uint2 pixel, bool feedback, PathWords at,
+         if ((lobes & MATERIAL_LOBE_SUBSURFACE) != 0)
+             return false;
+     }
++    bool goes_on = walks && full_feeds(r, pixel);
+     bool counts = !replays_paths(r);
+     count_add(r.cache.counters + COUNT_SPARSE_CANDIDATES, !goes_on && counts);
+     // The hit in render space, and its geometric normal facing the ray: 0 for a degenerate
+@@ -1950,7 +1993,7 @@ bool sparse_end(PathRoot r, uint slot, uint2 pixel, bool feedback, PathWords at,
+     {
+         // A path that split by wavelength gathers light of its own wavelengths alone, which no cell
+         // takes (`start_spectral`).
+-        if (!walks_apart(r) && (!path_disperses(r) || (load_coherent(path_spectral(r, slot) + 5).w & SPECTRAL_ON) == 0))
++        if ((full_launch(r) || !walks_apart(r)) && (!path_disperses(r) || (load_coherent(path_spectral(r, slot) + 5).w & SPECTRAL_ON) == 0))
+             sparse_feeds(at);
+         return false;
+     }
+@@ -2439,7 +2482,7 @@ public void first_vertices(PathRoot r)
              return;
          store_coherent(path_record(r, slot), reinterpret<uint4>(new_view_lights(r, pixel)));
          start_path(r, slot, pixel, path_hot(r, slot), path_cold(r, slot), 1.0 / r.pixel_fraction, false, false, splits_wavelengths(r));
@@ -195,7 +257,7 @@ index 82fae4d5..6f18e600 100644
      }
      PathTrail trail = {};
      trail.first(r, slot);
-@@ -2709,7 +2745,7 @@ public void view_paths(PathRoot r)
+@@ -2709,7 +2752,7 @@ public void view_paths(PathRoot r)
                      lens_ray(at, s, rng.dimension, true);
                      starts_inside = may(MAY_INTERIORS) && (load_coherent(at).w & HOT_INTERIOR) != 0;
                  }
@@ -205,7 +267,7 @@ index 82fae4d5..6f18e600 100644
              rays = run_path(r, slot, at, surface && (second || !layers && !started) ? NEXT_FIRST : NEXT_RAY, live);
              if (!UNIFORM_REORDER || live)
 diff --git a/crates/orr_lighting/src/path/vertex.slang b/crates/orr_lighting/src/path/vertex.slang
-index 73475f7d..4044c6cd 100644
+index 4f66ccc9..d5f52c3b 100644
 --- a/crates/orr_lighting/src/path/vertex.slang
 +++ b/crates/orr_lighting/src/path/vertex.slang
 @@ -1008,6 +1008,8 @@ LightPick resample_light<let LOCAL : bool, B : ILightDensity>(PathRoot r, B b, f
@@ -217,8 +279,37 @@ index 73475f7d..4044c6cd 100644
              // The candidate's density in the vertex's mixture holds its technique's share, by which
              // neither is drawn here.
              float w = target / c.pdf * (directional ? v.share : (1.0 - v.share) / float(candidates));
+diff --git a/crates/orr_lighting/src/scene.rs b/crates/orr_lighting/src/scene.rs
+index d5f75eb8..2a44bd19 100644
+--- a/crates/orr_lighting/src/scene.rs
++++ b/crates/orr_lighting/src/scene.rs
+@@ -56,7 +56,7 @@ impl Default for SceneLightingSettings {
+ }
+ 
+ /// The scene's world-space radiance cache: a hash grid of 2^[`capacity_log2`](Self::capacity_log2)
+-/// cells of 32 B on voxels whose edge doubles with each level, from
++/// cells of 36 B on voxels whose edge doubles with each level, from
+ /// 2^[`base_cell_log2`](Self::base_cell_log2) m within [`lod_scale`](Self::lod_scale) m of the
+ /// nearest focus of the scene's set, and 24 B more a cell from the first scene pass after a view
+ /// asks for [sparse paths](crate::ViewLighting::sparse_paths), which empties it. A scene holds it
+@@ -557,14 +557,7 @@ impl SceneLighting {
+             self.set.gpu(),
+             pass.focus,
+         );
+-        cache.record(
+-            list,
+-            &self.cache_pipelines,
+-            slot,
+-            pass.scene,
+-            pass.focus,
+-            pass.frame,
+-        );
++        cache.record(list, &self.cache_pipelines, slot, pass);
+         list.barrier(
+             Stages::COMPUTE,
+             Stages::ALL | Stages::HOST,
 diff --git a/crates/orr_lighting/src/view.rs b/crates/orr_lighting/src/view.rs
-index 68618488..91fbc8b9 100644
+index 88d7eedd..96907c80 100644
 --- a/crates/orr_lighting/src/view.rs
 +++ b/crates/orr_lighting/src/view.rs
 @@ -99,24 +99,25 @@ pub struct ViewLighting {
@@ -261,68 +352,162 @@ index 68618488..91fbc8b9 100644
      /// Pixels that report texture footprints and the extra wavelengths of a split path run as
      /// without it, and so does every path under a debug view of the paths, in a scene that may
 diff --git a/crates/orr_lighting/src/world_cache.rs b/crates/orr_lighting/src/world_cache.rs
-index 875d5edb..d89eb7ad 100644
+index 1fb9406b..ef1804b9 100644
 --- a/crates/orr_lighting/src/world_cache.rs
 +++ b/crates/orr_lighting/src/world_cache.rs
-@@ -53,6 +53,7 @@ pub(crate) struct WorldCache {
+@@ -4,18 +4,18 @@
+ use orr_gpu::{
+     Allocation, CommandList, ComputePipeline, Device, GpuPtr, Hazards, MemoryKind, Stages,
+ };
+-use orr_scene::SceneRoot;
++use orr_scene::SceneFeatures;
+ 
+-use crate::scene::{FRAME_SLOTS, Ring, WorldCacheSettings, device_local};
+-use crate::shaders::types::{WorldCacheGpu, WorldCacheStatsGpu};
+-use crate::shaders::world_cache::{COUNTERS, resolve};
++use crate::scene::{FRAME_SLOTS, Ring, ScenePass, WorldCacheSettings, device_local};
++use crate::shaders::types::{WalkCount, WorldCacheGpu, WorldCacheStatsGpu};
++use crate::shaders::world_cache::{CELLS_PER_WALK_COUNT, COUNTERS, resolve};
+ use crate::{Error, KernelSet, pipeline};
+ 
+ /// Threads per resolve workgroup and workgroups per dispatch row (`world_cache/resolve`).
+ const RESOLVE_GROUP: u64 = 256;
+ const RESOLVE_ROW: u64 = 4096;
+ 
+-/// Largest [`WorldCacheSettings::capacity_log2`]: 2 GiB of cells.
++/// Largest [`WorldCacheSettings::capacity_log2`]: 2.25 GiB of cells.
+ pub const MAX_CAPACITY_LOG2: u32 = 26;
+ 
+ /// The world cache after one frame's resolve.
+@@ -54,6 +54,7 @@ pub(crate) struct WorldCache {
      resolved: Allocation<[u32; 2]>,
      change: Allocation<u32>,
      premultiplied: Option<Premultiplied>,
-+    walks: Allocation<u32>,
++    walks: Allocation<WalkCount>,
      counters: Allocation<u32>,
      readback: Allocation<WorldCacheStatsGpu>,
      roots: Ring<WorldCacheGpu>,
-@@ -134,6 +135,7 @@ impl WorldCache {
+@@ -133,6 +134,11 @@ impl WorldCache {
              resolved: device_local(device, capacity, "world cache radiance")?,
              change: device_local(device, capacity, "world cache change")?,
              premultiplied,
-+            walks: device_local(device, capacity, "walks through glass")?,
++            walks: device_local(
++                device,
++                capacity / u64::from(CELLS_PER_WALK_COUNT),
++                "walks through glass",
++            )?,
              counters: device_local(device, u64::from(COUNTERS), "world cache counters")?,
              readback: device.gpu_malloc(
                  MemoryKind::Readback,
-@@ -190,6 +192,7 @@ impl WorldCache {
+@@ -159,16 +165,13 @@ impl WorldCache {
+         self.clear = true;
+     }
+ 
+-    /// Writes slot `slot`'s cache root for a frame focused on `focus` and records its
+-    /// resolve.
++    /// Writes slot `slot`'s cache root for the frame of `pass` and records its resolve.
+     pub(crate) fn record(
+         &mut self,
+         list: &mut CommandList<'_>,
+         pipelines: &ResolvePipelines,
+         slot: usize,
+-        scene: GpuPtr<SceneRoot>,
+-        focus: [f32; 3],
+-        frame: u64,
++        pass: &ScenePass,
+     ) {
+         let s = &self.settings;
+         let capacity = 1u64 << s.capacity_log2;
+@@ -188,7 +191,8 @@ impl WorldCache {
                      .as_ref()
                      .map_or(GpuPtr::NULL, |p| p.resolved.gpu()),
                  counters: self.counters.gpu(),
+-                focus,
 +                walks: self.walks.gpu(),
-                 focus,
++                focus: pass.focus,
                  lod_scale: s.lod_scale,
                  capacity_mask: (capacity - 1) as u32,
+                 base_cell_log2: s.base_cell_log2,
+@@ -198,14 +202,14 @@ impl WorldCache {
+             slot,
+             resolve::Root {
+                 cache,
+-                scene,
++                scene: pass.scene,
+                 stats: self.readback.gpu().offset(slot as u64),
+                 capacity: capacity as u32,
+                 cell_lifetime: s.cell_lifetime,
+                 max_temporal_samples: s.max_temporal_samples,
+                 clear: u32::from(std::mem::take(&mut self.clear)),
+-                frame: frame as u32,
+-                _pad1: 0,
++                frame: pass.frame as u32,
++                folds: u32::from(pass.features.contains(SceneFeatures::INTERIORS)),
+             },
+         );
+         let groups = capacity.div_ceil(RESOLVE_GROUP);
 diff --git a/crates/orr_lighting/src/world_cache.slang b/crates/orr_lighting/src/world_cache.slang
-index bdf4978e..eed33686 100644
+index e0913666..43bc33f0 100644
 --- a/crates/orr_lighting/src/world_cache.slang
 +++ b/crates/orr_lighting/src/world_cache.slang
-@@ -158,6 +158,8 @@ public struct WorldCacheGpu
+@@ -130,9 +130,24 @@ public struct WorldCacheStatsGpu
+     uint sparse_ends;
+ }
+ 
+-// One scene's cache for one frame. Cell i is `checks[i]`, `accumulated[i]`, `resolved[i]` and
+-// `change[i]`: 32 B, and `premultiplied_accumulated[i]` and `premultiplied[i]` where the cache
+-// keeps premultiplied light: 24 B more.
++// How many of the views' walks through solid glass from one place toward one light found it.
++public struct WalkCount
++{
++    // Which of the places and lights that share it it is of (WALK_KEY), then how many walked and how
++    // many of those found their light, 10 bits each.
++    uint total;
++    // The frame's walks, which the scene pass adds to `total` (`fold_walks`): the greatest key of
++    // those that walked, how many did and how many found their light.
++    uint key;
++    uint walks;
++    uint found;
++}
++
++[Host] public static const uint CELLS_PER_WALK_COUNT = 4;
++
++// One scene's cache for one frame. Cell i is `checks[i]`, `accumulated[i]`, `resolved[i]`,
++// `change[i]` and a quarter of a `WalkCount`: 36 B, and `premultiplied_accumulated[i]` and
++// `premultiplied[i]` where the cache keeps premultiplied light: 24 B more.
+ public struct WorldCacheGpu
+ {
+     uint* checks;                // the check of the cell's key; 0 = empty
+@@ -152,6 +167,7 @@ public struct WorldCacheGpu
      uint4* premultiplied_accumulated;
      uint2* premultiplied;
      uint* counters;              // COUNT_*
-+    // Per place and light, how many of the views' walks through solid glass found it (`walk_chance`).
-+    uint* walks;
++    WalkCount* walks;            // one for every CELLS_PER_WALK_COUNT cells
      float3 focus;                // render space: the levels' focus before the scene has one
      float lod_scale;
      uint capacity_mask;
-@@ -614,6 +616,71 @@ bool cache_read_up(WorldCacheGpu* c, SceneRoot* s, inout CacheCell cell, float3
+@@ -608,6 +624,79 @@ bool cache_read_up(WorldCacheGpu* c, SceneRoot* s, inout CacheCell cell, float3
      return last ? history > 0.0 : cache_settled(history);
  }
  
 +// A place that counts walks is this many doublings larger than the cache's cell there.
 +static const int WALK_PLACE_DOUBLINGS = 2;
-+// A count of walks holds in its top bits which of the places and lights that share it it is of, then
-+// how many walked and how many of those found their light. It halves both at WALK_COUNT_MOST, so that
-+// it follows lights and glass that move.
 +static const uint WALK_KEY = 0xfff00000u;
 +static const uint WALK_COUNT_NEEDED = 32;
++// At this many walks a count halves them and those that found light, so that it follows lights and
++// glass that move.
 +static const uint WALK_COUNT_MOST = 512;
 +// The least chance of a walk, where none has found light.
 +static const float WALK_CHANCE_LEAST = 1.0 / 16.0;
 +
-+// The count of the walks from about render-space `p` toward `light`, and its key.
++// The index of the count of the walks from about render-space `p` toward `light`, 0 for every
++// directional light, and its key.
 +public uint2 walk_count(WorldCacheGpu* c, SceneRoot* s, float3 p, uint light)
 +{
 +    uint level = cache_level(c, s, nearest_focus(s, p, c.focus), 0.0);
 +    uint2 key = cache_key(s.origin_cell, p, c.base_cell_log2 + int(level) + WALK_PLACE_DOUBLINGS, level, 0);
-+    uint h = pcg(key.x ^ pcg(key.y ^ pcg(light)));
-+    return uint2(h & c.capacity_mask, pcg(h ^ 0x9e3779b9u) & WALK_KEY);
++    uint h = cache_hash(uint2(key.x, key.y ^ pcg(light)));
++    return uint2(h & (c.capacity_mask / CELLS_PER_WALK_COUNT), pcg(h ^ 0x9e3779b9u) & WALK_KEY);
 +}
 +
 +// The chance at which a job whose walks `count` counts walks: 1 until enough have. It goes with the
@@ -330,58 +515,81 @@ index bdf4978e..eed33686 100644
 +// noise, and twice that, since a walk that finds light brings much of it.
 +public float walk_chance(WorldCacheGpu* c, uint2 count)
 +{
-+    uint word = c.walks[count.x];
-+    uint walks = (word >> 10) & 0x3ff;
-+    if ((word & WALK_KEY) != count.y || walks < WALK_COUNT_NEEDED)
++    uint total = c.walks[count.x].total;
++    uint walks = (total >> 10) & 0x3ff;
++    if ((total & WALK_KEY) != count.y || walks < WALK_COUNT_NEEDED)
 +        return 1.0;
-+    return clamp(2.0 * sqrt(float(word & 0x3ff) / float(walks)), WALK_CHANCE_LEAST, 1.0);
++    return clamp(2.0 * sqrt(float(total & 0x3ff) / float(walks)), WALK_CHANCE_LEAST, 1.0);
 +}
 +
-+// Counts a walk, `lit` where it found its light. Another place's count gives way once walks that are
-+// not its own have halved it to nothing. Of two threads' walks at once one may go uncounted.
++// Counts a walk, `lit` where it found its light, from the next frame on.
 +public void count_walk(WorldCacheGpu* c, uint2 count, bool lit)
 +{
-+    uint* word = c.walks + count.x;
-+    uint old = *word;
++    WalkCount* w = c.walks + count.x;
++    InterlockedMax(w.key, count.y);
++    InterlockedAdd(w.walks, 1);
++    if (lit)
++        InterlockedAdd(w.found, 1);
++}
++
++// Adds the last frame's walks to the total of `w`. Another place's count gives way once walks
++// that are not its own have halved it to nothing.
++public void fold_walks(WalkCount* w)
++{
++    WalkCount last = *w;
++    if (last.walks == 0)
++        return;
++    uint old = last.total;
 +    uint key = old & WALK_KEY;
 +    uint walks = (old >> 10) & 0x3ff;
 +    uint found = old & 0x3ff;
-+    if (key != count.y)
++    if (key != last.key)
 +    {
 +        walks /= 2;
 +        found /= 2;
 +        if (walks == 0)
-+        {
-+            key = count.y;
-+            found = 0;
-+        }
++            key = last.key;
 +    }
-+    if (key == count.y)
++    if (key == last.key)
 +    {
-+        walks++;
-+        found += uint(lit);
-+        if (walks >= WALK_COUNT_MOST)
++        walks += last.walks;
++        found += last.found;
++        while (walks >= WALK_COUNT_MOST)
 +        {
 +            walks /= 2;
 +            found /= 2;
 +        }
 +    }
-+    uint was;
-+    InterlockedCompareExchange(*word, old, key | (walks << 10) | found, was);
++    *w = { key | (walks << 10) | found, 0, 0, 0 };
 +}
 +
  // The resolved premultiplied light of `key`'s cell; false when the cache keeps none, or the cell is
  // absent or has yet to settle. The words the probe reads hold the light beside the check, so a
  // lookup waits on memory once where `cache_read` waits twice. Sparse paths count their own lookups
 diff --git a/crates/orr_lighting/src/world_cache/resolve.slang b/crates/orr_lighting/src/world_cache/resolve.slang
-index e4bd8bc6..cae78032 100644
+index 3a2cb0e0..fc94154e 100644
 --- a/crates/orr_lighting/src/world_cache/resolve.slang
 +++ b/crates/orr_lighting/src/world_cache/resolve.slang
-@@ -69,6 +69,7 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
-             c.accumulated[i] = uint4(0);
-             c.resolved[i] = uint2(0);
-             c.change[i] = 0;
-+            c.walks[i] = 0;
-             if (c.premultiplied != nullptr)
-             {
-                 c.premultiplied_accumulated[i] = uint4(0);
+@@ -20,7 +20,7 @@ struct Root
+     float max_temporal_samples;
+     uint clear;                  // 1: empty every cell and start the light estimate over
+     uint frame;                  // low bits of the frame index, which the rounding draws by
+-    uint _pad1;
++    uint folds;                  // 1: the scene may hold solid glass, toward whose light views walk
+ }
+ 
+ ORR_ROOT(Root);
+@@ -63,6 +63,13 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
+     bool evicted = false;
+     if (i < root.capacity)
+     {
++        if (i < root.capacity / CELLS_PER_WALK_COUNT)
++        {
++            if (root.clear != 0)
++                c.walks[i] = { 0, 0, 0, 0 };
++            else if (root.folds != 0)
++                fold_walks(c.walks + i);
++        }
+         if (root.clear != 0)
+         {
+             c.checks[i] = 0;
