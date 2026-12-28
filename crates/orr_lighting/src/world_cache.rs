@@ -234,7 +234,7 @@ impl WorldCache {
             neural_cache::STEP_TRIAL.swap(100, Ordering::Relaxed) as f32 / 100.0
         };
         let neural = self.neural.as_mut().map_or(GpuPtr::NULL, |n| {
-            n.write(slot, frame, neural_clear, step, hinted)
+            n.write(slot, frame, neural_clear, step, hinted, since)
         });
         let written = WorldCacheGpu {
             checks: self.checks.gpu(),

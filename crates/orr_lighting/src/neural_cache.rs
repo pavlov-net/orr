@@ -14,9 +14,9 @@ use crate::scene::{FRAME_SLOTS, Ring, Roots, device_local};
 use crate::shaders::neural_cache::train;
 use crate::shaders::neural_tables::{
     DUMP_WORDS, FIX_CELLS, NEURAL_BOUNCE_COLUMNS, NEURAL_BOUNCE_ROWS, NEURAL_FACING, NEURAL_GLOSS,
-    NEURAL_INPUTS, NEURAL_LAYERS, NEURAL_LOG, NEURAL_OUTPUTS, NEURAL_SPREADS, NEURAL_TABLE_PACKED,
-    NEURAL_TABLE_TAMES, NEURAL_WIDTH, SHADOW_CELLS, TABLE_ALL_CELLS, TABLE_COLUMNS, TABLE_REGIONS,
-    TABLE_ROWS,
+    NEURAL_INPUTS, NEURAL_LAYERS, NEURAL_LOG, NEURAL_OUTPUTS, NEURAL_SPREADS, NEURAL_TABLE,
+    NEURAL_TABLE_PACKED, NEURAL_TABLE_TAMES, NEURAL_WIDTH, SHADOW_CELLS, TABLE_ALL_CELLS,
+    TABLE_COLUMNS, TABLE_REGIONS, TABLE_ROWS,
 };
 use crate::shaders::types::{NeuralCacheGpu, NeuralSample, NeuralState, TableRegion};
 use crate::{Error, KernelSet, pipeline};
@@ -160,6 +160,8 @@ pub(crate) struct NeuralCache {
     /// Its first frame.
     since: u64,
     restarts: bool,
+    /// Whether the table forgets most of what it holds this frame, as a light has changed.
+    forgets: bool,
 }
 
 pub(crate) struct TrainPipelines {
@@ -348,6 +350,7 @@ impl NeuralCache {
             trains: true,
             since: 0,
             restarts: false,
+            forgets: false,
         }))
     }
 
@@ -360,6 +363,8 @@ impl NeuralCache {
         step: f32,
         // The lights changed a moment ago: hold less.
         hinted: bool,
+        // Frames since they did.
+        changed: f32,
     ) -> GpuPtr<NeuralCacheGpu> {
         if clear {
             self.since = frame;
@@ -378,6 +383,10 @@ impl NeuralCache {
             log::info!("neural cache spread {:?}", &r[4..]);
         }
         let entries = 1u32 << s.entries_log2;
+        let table = s.mode & NEURAL_TABLE != 0 && s.mode & NEURAL_TABLE_PACKED == 0;
+        // Voxels then hold next to nothing of the old light, so paths trace until they know the new one.
+        let holds = if table && changed == 0.0 { 0.25 } else { 0.0 };
+        self.forgets = holds > 0.0;
         let cache = self.roots.write(
             slot,
             NeuralCacheGpu {
@@ -394,7 +403,11 @@ impl NeuralCache {
                     | if s.logs != 0 { NEURAL_LOG } else { 0 }
                     | if s.tames != 0 { NEURAL_TABLE_TAMES } else { 0 },
                 smoothest: s.smoothest,
-                trust: s.trust,
+                trust: if table && hinted {
+                    s.trust.max(4.0)
+                } else {
+                    s.trust
+                },
                 guide: s.guide,
                 bounces: self.bounces.gpu(),
                 table: self.table.gpu().cast(),
@@ -468,7 +481,7 @@ impl NeuralCache {
                     replay: self.replay.gpu(),
                     fresh: u32::from(frame < self.since + s.fresh),
                     fade: s.fade,
-                    _pad1: 0,
+                    holds,
                     _pad2: 0,
                 },
             );
@@ -496,7 +509,7 @@ impl NeuralCache {
             list.dispatch(&p.forget, root(0), [capacity.div_ceil(64), 1, 1]);
             return;
         }
-        if step {
+        if step || self.forgets {
             list.dispatch(&p.change, root(0), [(1 << s.entries_log2) / 256, 1, 1]);
             next(list);
         }

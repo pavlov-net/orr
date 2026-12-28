@@ -42,7 +42,7 @@ struct Root
     NeuralSample* replay;        // `keeps`
     uint fresh;                  // whether the network started a moment ago
     float fade;                  // steps an entry is read in until its features count half; 0 to count in full
-    uint _pad1;
+    float holds;                 // the most bounces that `change` leaves in a voxel of the table; 0 for no limit
     uint _pad2;
 }
 ORR_ROOT(Root);
@@ -414,7 +414,8 @@ void next_step()
         s.loss = 0.0;
 }
 
-// Multiplies what the table holds by `NeuralCacheGpu.step`; it forgets everything at 0.
+// Multiplies what the table holds by `NeuralCacheGpu.step`; it forgets everything at 0. Leaves each
+// voxel at most `Root.holds` bounces.
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void change(uint3 id: SV_DispatchThreadID)
@@ -429,7 +430,7 @@ void change(uint3 id: SV_DispatchThreadID)
         else if (packed)
             (*cell).y = asuint(asfloat((*cell).y) * c.step);
         else
-            c.table[b].xyz *= c.step;
+            c.table[b] *= float4(float3(c.step), 1.0) * (root.holds > 0.0 ? min(1.0, root.holds / max(c.table[b].w, 1e-9)) : 1.0);
     }
     for (uint r = id.x; r < TABLE_REGIONS; r += root.entries)
     {

@@ -54,7 +54,7 @@ public static const uint NEURAL_BOUNCE = 1 << 4;
 public static const uint NEURAL_GUIDE = 1 << 5;
 // A table of means by place takes the part of the network in NEURAL_BOUNCE, or with it answers by both:
 // every diffuse bounce adds to it.
-public static const uint NEURAL_TABLE = 1 << 6;
+[Host] public static const uint NEURAL_TABLE = 1 << 6;
 // Its lookups blend all the voxel sizes by how many bounces each holds.
 public static const uint NEURAL_TABLE_BLEND = 1 << 7;
 // A bounce adds at most `NeuralCacheGpu.brightest` times what the table holds there to its voxels, and
