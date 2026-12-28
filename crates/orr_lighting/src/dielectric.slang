@@ -79,7 +79,8 @@ public void layer_args_body(LayerTilesRoot r)
     write_grid(args + 1, 2 * args[0]);
 }
 
-// What a pixel's guides take from its first layer itself, once its chain has ended.
+// What a pixel keeps while its chain's hits shade: what its guides take from its first layer itself,
+// and its near-plane interiors, written before a layer is known.
 struct FirstLayer
 {
     Guides guides;
@@ -92,8 +93,7 @@ struct FirstLayer
 
 // Each thread's, by its index in the workgroup. In shared memory, so that no register holds it
 // while the chain's hits shade.
-static const uint LAYER_GROUP = 32;
-static groupshared FirstLayer first_layers[LAYER_GROUP];
+static groupshared FirstLayer first_layers[LAYER_GROUP_X * LAYER_GROUP_Y];
 
 // The guides, in `g`, of a pixel whose first layer is hit `h`, with triangle corners `positions`
 // and context `context`, of its camera `ray` with `interior` the eye's list, which its chain

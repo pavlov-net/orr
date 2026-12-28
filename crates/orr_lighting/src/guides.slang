@@ -228,18 +228,13 @@ public float2 moved_motion(ViewConstants* v, float3 q, float3 previous_q, float 
     return motion_between(previous, current);
 }
 
-// `moved_motion` of a static point or a direction.
-public float2 reprojected_motion(ViewConstants* v, float3 q, float w)
-{
-    return moved_motion(v, q, q, w);
-}
-
-// `reprojected_motion` of the point seen `distance` m along `dir` from the eye, infinite toward the
-// sky.
+// `moved_motion` of the static point seen `distance` m along `dir` from the eye, infinite toward
+// the sky.
 public float2 seen_motion(ViewConstants* v, float3 dir, float distance)
 {
     bool ends = isfinite(distance);
-    return reprojected_motion(v, ends ? dir * distance : dir, ends ? 1.0 : 0.0);
+    float3 q = ends ? dir * distance : dir;
+    return moved_motion(v, q, q, ends ? 1.0 : 0.0);
 }
 
 // A reflection through the plane of unit normal n is the half turn about n, negated, and half

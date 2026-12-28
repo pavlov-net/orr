@@ -14,7 +14,7 @@ ORR_ROOT_INLINE(PathRoot);
 
 // Two workgroups per listed tile, its upper and lower half.
 [shader("compute")]
-[numthreads(8, 4, 1)]
+[numthreads(LAYER_GROUP_X, LAYER_GROUP_Y, 1)]
 void main(uint3 group: SV_GroupID, uint3 id: SV_GroupThreadID, uint thread: SV_GroupIndex)
 {
     uint2 pixel;

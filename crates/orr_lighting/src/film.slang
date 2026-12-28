@@ -88,6 +88,18 @@ struct FilmPass
         float2 d = float2(1.0, 0.0) - w * (g4 * g2 * g);
         return dot(n, d) / dot(d, d);
     }
+
+    // Adds what weighs S(x), S(2 x) and S(3 x), as complex numbers.
+    void add_orders(inout float2 orders[FILM_ORDERS])
+    {
+        float2 power = weight * q;
+        [ForceUnroll]
+        for (uint m = 0; m < FILM_ORDERS; m++)
+        {
+            orders[m] += power;
+            power = openpbr_complex_multiply(power, q);
+        }
+    }
 }
 
 // exp(-width x^2), and exp(i frequency x) in `z`.
@@ -147,18 +159,14 @@ public FilmReflectance film_reflectance(float cos_i, float eta_exterior, float e
             float g = film_lobe(FILM_TAIL_FREQUENCY[c], FILM_TAIL_WIDTH[c], opd, z);
             out.dielectric[c] += passes[0].weight * passes[0].tail(z, g) + passes[1].weight * passes[1].tail(z, g);
         }
+        float2 orders[FILM_ORDERS] = {};
+        passes[0].add_orders(orders);
+        passes[1].add_orders(orders);
         [ForceUnroll]
-        for (uint i = 0; i < 2; i++)
+        for (uint m = 0; m < FILM_ORDERS; m++)
         {
-            FilmPass f = passes[i];
-            float2 power = f.weight * f.q;
-            [ForceUnroll]
-            for (uint m = 0; m < FILM_ORDERS; m++)
-            {
-                re[m].w += power.x;
-                im[m].w += power.y;
-                power = openpbr_complex_multiply(power, f.q);
-            }
+            re[m].w = orders[m].x;
+            im[m].w = orders[m].y;
         }
     }
     if (metal)
@@ -184,13 +192,7 @@ public FilmReflectance film_reflectance(float cos_i, float eta_exterior, float e
             {
                 FilmPass f = passes[i];
                 rest += f.flat + f.weight * f.tail(z, g);
-                float2 power = f.weight * f.q;
-                [ForceUnroll]
-                for (uint m = 0; m < FILM_ORDERS; m++)
-                {
-                    orders[m] += power;
-                    power = openpbr_complex_multiply(power, f.q);
-                }
+                f.add_orders(orders);
             }
             out.metal = float3(out.metal.yz, rest);
             [ForceUnroll]
