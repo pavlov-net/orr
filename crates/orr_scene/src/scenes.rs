@@ -2976,6 +2976,7 @@ impl<'a> Frame<'a> {
                 &mut cpu.seen_by,
                 self.id,
             )?;
+            cpu.lights.brightness.advance(&cpu.foci, self.time.delta);
             roots.push((
                 id,
                 t.root.gpu(),

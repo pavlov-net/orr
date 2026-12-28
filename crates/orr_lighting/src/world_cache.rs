@@ -4,11 +4,12 @@
 use orr_gpu::{
     Allocation, CommandList, ComputePipeline, Device, GpuPtr, Hazards, MemoryKind, Stages,
 };
-use orr_scene::SceneRoot;
 
-use crate::scene::{FRAME_SLOTS, Ring, WorldCacheSettings, device_local};
+use crate::scene::{FRAME_SLOTS, Ring, ScenePass, WorldCacheSettings, device_local};
 use crate::shaders::types::{WorldCacheGpu, WorldCacheStatsGpu};
-use crate::shaders::world_cache::{COUNTERS, resolve};
+use crate::shaders::world_cache::{
+    CACHE_ANEW_FRAMES, CACHE_ANEW_SAMPLES, CACHE_RESPONSIVE_SAMPLES, COUNTERS, resolve,
+};
 use crate::{Error, KernelSet, pipeline};
 
 /// Threads per resolve workgroup and workgroups per dispatch row (`world_cache/resolve`).
@@ -59,6 +60,10 @@ pub(crate) struct WorldCache {
     roots: Ring<WorldCacheGpu>,
     resolve_roots: Ring<resolve::Root>,
     clear: bool,
+    /// [`orr_scene::LightTables::brightness_changes`] at the last resolve.
+    brightness_changes: u32,
+    /// Frames since they last changed.
+    since_change: u32,
 }
 
 /// The cache's light premultiplied by albedo, where a view's sparse paths asked for it.
@@ -142,6 +147,8 @@ impl WorldCache {
             roots: Ring::new(device, "world cache roots")?,
             resolve_roots: Ring::new(device, "world cache resolve roots")?,
             clear: true,
+            brightness_changes: 0,
+            since_change: CACHE_ANEW_FRAMES,
         })
     }
 
@@ -159,17 +166,22 @@ impl WorldCache {
         self.clear = true;
     }
 
-    /// Writes slot `slot`'s cache root for a frame focused on `focus` and records its
-    /// resolve.
+    /// Writes slot `slot`'s cache root for the frame of `pass` and records its resolve.
     pub(crate) fn record(
         &mut self,
         list: &mut CommandList<'_>,
         pipelines: &ResolvePipelines,
         slot: usize,
-        scene: GpuPtr<SceneRoot>,
-        focus: [f32; 3],
-        frame: u64,
+        pass: &ScenePass,
     ) {
+        let (scene, focus, frame) = (pass.scene, pass.focus, pass.frame);
+        let changes =
+            std::mem::replace(&mut self.brightness_changes, pass.tables.brightness_changes);
+        self.since_change = match changes == self.brightness_changes {
+            true => self.since_change.saturating_add(1),
+            false => 0,
+        };
+        let anew = self.since_change < CACHE_ANEW_FRAMES;
         let s = &self.settings;
         let capacity = 1u64 << s.capacity_log2;
         let cache = self.roots.write(
@@ -192,6 +204,12 @@ impl WorldCache {
                 lod_scale: s.lod_scale,
                 capacity_mask: (capacity - 1) as u32,
                 base_cell_log2: s.base_cell_log2,
+                settles: if anew {
+                    CACHE_ANEW_SAMPLES
+                } else {
+                    CACHE_RESPONSIVE_SAMPLES
+                },
+                _pad0: 0,
             },
         );
         let root = self.resolve_roots.write(
@@ -205,7 +223,7 @@ impl WorldCache {
                 max_temporal_samples: s.max_temporal_samples,
                 clear: u32::from(std::mem::take(&mut self.clear)),
                 frame: frame as u32,
-                _pad1: 0,
+                lights_changed: u32::from(self.since_change == 0),
             },
         );
         let groups = capacity.div_ceil(RESOLVE_GROUP);
