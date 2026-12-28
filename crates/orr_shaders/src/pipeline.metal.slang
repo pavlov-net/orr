@@ -100,7 +100,8 @@ public struct Traced : ITracedHit
 
     uint instance_index()
     {
-        return w0.z;
+        Tlas t = { tlas() };
+        return t.metal_instance(w0.z);
     }
 
     uint custom_index()
@@ -176,19 +177,19 @@ public struct Traced : ITracedHit
     // `v` to `mul(linear, v)`.
     float3x3 object_to_world()
     {
-        return instance_linear(instance_descriptor(tlas(), instance_index()));
+        return instance_linear(instance_descriptor(tlas(), w0.z));
     }
 
     // The ray in the hit instance's object space.
     float3 object_origin()
     {
-        uint64_t d = instance_descriptor(tlas(), instance_index());
+        uint64_t d = instance_descriptor(tlas(), w0.z);
         return mul(linear_inverse(instance_linear(d)), world_origin() - instance_column(d, 3));
     }
 
     float3 object_direction()
     {
-        uint64_t d = instance_descriptor(tlas(), instance_index());
+        uint64_t d = instance_descriptor(tlas(), w0.z);
         return mul(linear_inverse(instance_linear(d)), world_direction());
     }
 
@@ -383,7 +384,7 @@ public Traced trace_hit<P>(Tlas tlas, uint flags, uint mask, uint ray_type, uint
     h.w0.x = function_id;
     if (ASSERTS)
     {
-        uint64_t d = instance_descriptor(tlas.address, h.instance_index());
+        uint64_t d = instance_descriptor(tlas.address, h.w0.z);
         if (function_id != instance_contribution(d) + h.geometry_index() * (ray_types & 15) + (ray_type & 15))
             pipeline_check_failed(PIPELINE_CHECK_FUNCTION_ID);
     }

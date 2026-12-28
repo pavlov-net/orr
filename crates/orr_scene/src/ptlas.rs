@@ -2372,6 +2372,8 @@ impl Ptlas {
             Hazards::empty(),
         );
         let tlas = tlas.address();
+        list.end_pass();
+        list.begin_pass("ptlas build", false);
         list.rtas_execute(
             &desc(limits),
             &RtasIo {

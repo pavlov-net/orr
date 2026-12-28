@@ -44,13 +44,17 @@ pub(crate) use crate::shaders::clusters::object::CLASSIC_TAG;
 /// their triangles, as on Metal.
 const TABLES: bool = cfg!(not(target_vendor = "apple"));
 
+/// Whether a build takes its instance count from the GPU, so that a PTLAS's stand-in is built from the
+/// instances that hold a BLAS alone.
+const COMPACT: bool = !TABLES;
+
 /// Bytes of a triangle's data (`gather.slang`), of an instance (`instance.slang`) and of its entry
-/// in the instance table, which Metal has none of.
+/// in the instance table, which on Metal only a PTLAS has: the PTLAS instance each one built is.
 #[cfg(target_vendor = "apple")]
 const LAYOUT: Layout = Layout {
     triangle: 4 * gather::METAL_WORDS as u64,
     instance: instance::METAL_INSTANCE_BYTES as u64,
-    entry: 0,
+    entry: 4,
 };
 #[cfg(not(target_vendor = "apple"))]
 const LAYOUT: Layout = Layout {
@@ -157,12 +161,13 @@ struct Build {
 /// doesn't hold it, but only refers to it weakly.
 #[derive(Default)]
 pub(crate) struct Clusters {
-    pipelines: [OnceLock<ComputePipeline>; Kernel::Place as usize + 1],
+    pipelines: [OnceLock<ComputePipeline>; Kernel::PlaceLive as usize + 1],
     objects: Mutex<BTreeMap<u64, Object>>,
     /// The most runs a build of cluster BLAS has had, and the most per CLAS it had room for.
     most_runs: AtomicU32,
     most_runs_per_clas: AtomicU32,
     rejected: OnceLock<Rejected>,
+    live: OnceLock<(Allocation<u32>, AtomicU32)>,
 }
 
 /// The count of PTLAS builds the debug check has rejected, which the GPU adds to.
@@ -187,6 +192,11 @@ enum Kernel {
     Clear,
     Apply,
     Place,
+    ApplyGrids,
+    Count,
+    AddGroups,
+    Total,
+    PlaceLive,
 }
 
 impl Kernel {
@@ -206,6 +216,11 @@ impl Kernel {
             Self::Clear => (&ptlas_kernels::MODULE, "clear"),
             Self::Apply => (&ptlas_kernels::MODULE, "apply"),
             Self::Place => (&ptlas_kernels::MODULE, "place"),
+            Self::ApplyGrids => (&ptlas_kernels::MODULE, "apply_grids"),
+            Self::Count => (&ptlas_kernels::MODULE, "count"),
+            Self::AddGroups => (&ptlas_kernels::MODULE, "add_groups"),
+            Self::Total => (&ptlas_kernels::MODULE, "total"),
+            Self::PlaceLive => (&ptlas_kernels::MODULE, "place_live"),
         }
     }
 }
@@ -321,6 +336,7 @@ struct Ptlas {
     writes: u64,
     instances: u64,
     table: u64,
+    counts: u64,
     bytes: u64,
 }
 
@@ -331,13 +347,17 @@ impl Ptlas {
         let writes = translations + TRANSLATION_BYTES * (u64::from(limits.partitions) + 1);
         let instances = (writes + u64::from(PTLAS_WRITE_STRIDE) * n).next_multiple_of(16);
         let table = instances + LAYOUT.instance * n;
+        let counts = table + LAYOUT.entry * n;
+        let groups = u64::from(limits.instances.div_ceil(ITEMS));
+        let words = u64::from(ptlas_kernels::COUNTS_AT + ptlas_kernels::COUNT_BLOCKS) + groups;
         Self {
             limits,
             translations,
             writes,
             instances,
             table,
-            bytes: table + LAYOUT.entry * n,
+            counts,
+            bytes: counts + if COMPACT { 4 * words } else { 0 },
         }
     }
 }
@@ -476,7 +496,8 @@ impl TlasMemory {
         count: u32,
     ) -> GpuAddress {
         let table_at = LAYOUT.instance * u64::from(count);
-        let bytes = table_at + LAYOUT.entry * u64::from(count);
+        let entry = if TABLES { LAYOUT.entry } else { 0 };
+        let bytes = table_at + entry * u64::from(count);
         let made = {
             let mut kept = self.instances();
             // Traces of an earlier build keep the memory a larger one replaces, as does a TLAS
@@ -519,7 +540,11 @@ impl TlasMemory {
         let root = convert::Root {
             records: records.0,
             instances,
-            table: pointer(instances + to.table_at),
+            table: if TABLES {
+                pointer(instances + to.table_at)
+            } else {
+                GpuPtr::NULL
+            },
             header: pointer(self.address().0),
             structure: id,
             count,
@@ -1036,7 +1061,7 @@ impl<'a, 'q> Recorder<'a, 'q> {
             op: 0,
             header: pointer(state),
             structure: 0,
-            pad: 0,
+            counts: pointer(state + p.counts),
         }
     }
 
@@ -1088,23 +1113,83 @@ impl<'a, 'q> Recorder<'a, 'q> {
         }
         self.compute_after(Stages::COMPUTE | Stages::TRANSFER);
         // Updates follow writes. Translations are apart from both.
-        root.op = PTLAS_TRANSLATE;
-        self.dispatch(Kernel::Apply, &root, partitions);
-        for op in [PTLAS_WRITE, PTLAS_UPDATE] {
-            root.op = op;
-            self.dispatch(Kernel::Apply, &root, instances);
+        let grids: GpuPtr<u32> = pointer(state + p.counts + 4);
+        if COMPACT {
+            self.dispatch(Kernel::ApplyGrids, &root, [1, 1, 1]);
             self.compute_after(Stages::COMPUTE);
         }
-        self.dispatch(Kernel::Place, &root, threads(limits.instances.max(1)));
+        for (op, groups, last) in [
+            (PTLAS_TRANSLATE, partitions, false),
+            (PTLAS_WRITE, instances, true),
+            (PTLAS_UPDATE, instances, true),
+        ] {
+            root.op = op;
+            if COMPACT {
+                let pipeline = self.clusters.pipeline(&self.shared, Kernel::Apply);
+                let grid = grids.offset(3 * u64::from(op)).cast();
+                self.list.dispatch_indirect_inline(pipeline, &root, grid);
+            } else {
+                self.dispatch(Kernel::Apply, &root, groups);
+            }
+            if last {
+                self.compute_after(Stages::COMPUTE);
+            }
+        }
+        let compact = COMPACT && experiment("ORR_PTLAS") != Some("whole");
+        if compact {
+            let blocks = threads(limits.instances)[..2].iter().product::<u32>();
+            self.dispatch(Kernel::Count, &root, instances);
+            self.compute_after(Stages::COMPUTE);
+            let blocks = rows(blocks.div_ceil(ptlas_kernels::COUNT_BLOCK) as usize);
+            self.dispatch(Kernel::AddGroups, &root, blocks);
+            self.compute_after(Stages::COMPUTE);
+            self.dispatch(Kernel::Total, &root, [1, 1, 1]);
+            self.compute_after(Stages::COMPUTE);
+            self.dispatch(Kernel::PlaceLive, &root, threads(limits.instances.max(1)));
+            self.log_count(pointer(state + p.counts), limits.instances);
+        } else {
+            if COMPACT {
+                root.table = GpuPtr::NULL;
+            }
+            self.dispatch(Kernel::Place, &root, threads(limits.instances.max(1)));
+        }
         self.list
             .barrier(Stages::COMPUTE, Stages::AS_BUILD, Hazards::empty());
         self.list.build_tlas(
             &structure.accel,
             GpuAddress(state + p.instances),
             limits.instances,
+            compact.then(|| GpuAddress(state + p.counts)),
             io.scratch,
         );
     }
+
+    /// Logs now and then how many instances the PTLAS builds have had, of the `capacity`.
+    fn log_count(&mut self, count: GpuPtr<u32>, capacity: u32) {
+        let (read, builds) = self.clusters.live.get_or_init(|| {
+            let mut m = allocate::<u32>(&self.shared, MemoryKind::Readback, 1, "PTLAS live");
+            m.as_mut_slice().unwrap()[0] = 0;
+            (m, AtomicU32::new(0))
+        });
+        let n = builds.fetch_add(1, Ordering::Relaxed);
+        if n % 100 == 99 {
+            // SAFETY: the mapping holds one word, which the GPU only copies to.
+            let live = unsafe { read.mapped_ptr().unwrap().read_volatile() };
+            log::info!("PTLAS build {n}: {live} live instances of {capacity}");
+        }
+        self.list
+            .barrier(Stages::COMPUTE, Stages::TRANSFER, Hazards::empty());
+        self.list.copy(read.gpu().cast(), count.cast(), 4);
+    }
+}
+
+/// The value of an experiment's variable, read once.
+pub(crate) fn experiment(name: &'static str) -> Option<&'static str> {
+    static SEEN: Mutex<BTreeMap<&'static str, Option<&'static str>>> = Mutex::new(BTreeMap::new());
+    *SEEN.lock().unwrap().entry(name).or_insert_with(|| {
+        let v = std::env::var(name).ok()?;
+        Some(Box::leak(v.into_boxed_str()))
+    })
 }
 
 /// How many triangles `r` has.
