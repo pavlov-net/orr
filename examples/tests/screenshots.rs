@@ -15,6 +15,9 @@ mod dielectrics;
 #[path = "../gpu-basics.rs"]
 mod gpu_basics;
 #[allow(dead_code)]
+#[path = "../night-scenes.rs"]
+mod night_scenes;
+#[allow(dead_code)]
 #[path = "../ocean.rs"]
 mod ocean;
 #[allow(dead_code)]
@@ -186,10 +189,10 @@ fn skinned_runs() {
 #[test]
 fn physics_runs() {
     let _serial = serial();
-    smoke(
-        "physics --shapes",
-        physics::run(&headless(&["--shapes"])).expect("headless capture"),
-    );
+    for rest in [&["--shapes"][..], &["--view", "smoke"]] {
+        let capture = physics::run(&headless(rest)).expect("headless capture");
+        smoke(&format!("physics {rest:?}"), capture);
+    }
     assert_clean();
 }
 
@@ -197,6 +200,16 @@ fn physics_runs() {
 fn sky_runs() {
     let _serial = serial();
     smoke("sky", sky::run(&headless(&[])).expect("headless capture"));
+    assert_clean();
+}
+
+#[test]
+fn night_scenes_runs() {
+    let _serial = serial();
+    smoke(
+        "night-scenes",
+        night_scenes::run(&headless(&[])).expect("headless capture"),
+    );
     assert_clean();
 }
 

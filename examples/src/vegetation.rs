@@ -116,7 +116,7 @@ const FOV_Y: f32 = 0.9;
 /// World cells, 2^8 = 256 m.
 const CELL_LOG2: u32 = 8;
 const CELL: f32 = 256.0;
-const PARTICLES_PER_CLUSTER: u32 = 16;
+pub const PARTICLES_PER_CLUSTER: u32 = 16;
 /// The swarm of particles: its center and radius over the meadow.
 const SWARM_RADIUS: f32 = 40.0;
 
@@ -1825,7 +1825,7 @@ fn compute(renderer: &mut Renderer, module: &'static orr::gpu::ShaderModule) -> 
 }
 
 /// The triangles of a particle cluster: 16 octahedra of six vertices, eight faces each.
-fn octahedra_triangles() -> Vec<[u8; 3]> {
+pub fn octahedra_triangles() -> Vec<[u8; 3]> {
     // Vertices +x, -x, +y, -y, +z, -z.
     let faces = [
         [0, 2, 4],
