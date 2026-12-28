@@ -157,7 +157,7 @@ def motion(out, rows, extent):
 failed = []
 started = time.time()
 # In the order asked for.
-asked = [n for j in a.jobs.split(",") for n in JOBS if n.startswith(j)]
+asked = [n for j in a.jobs.split(",") for n in ([j] if j in JOBS else JOBS) if n.startswith(j)]
 for name in dict.fromkeys(asked):
     program, args, env, script, rows, clean = JOBS[name]
     if program == "cornell-box" and a.cornell:
