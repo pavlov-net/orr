@@ -256,19 +256,19 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
                 l.light_reuse = (int() > 0).then(|| orr_lighting::LightReuse {
                     candidates: int(),
                     ..l.light_reuse.unwrap_or_default()
-                })
+                });
             }
             "reuse_near" => {
                 l.light_reuse = Some(orr_lighting::LightReuse {
                     neighbors: int(),
                     ..l.light_reuse.unwrap_or_default()
-                })
+                });
             }
             "reuse_cap" => {
                 l.light_reuse = Some(orr_lighting::LightReuse {
                     confidence_cap: real(),
                     ..l.light_reuse.unwrap_or_default()
-                })
+                });
             }
             // Percent of the scene's own.
             "cell_photons" => caustics[0] = int(),

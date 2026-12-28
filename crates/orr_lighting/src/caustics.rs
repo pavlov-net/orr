@@ -107,7 +107,7 @@ impl Default for CausticSettings {
         Self {
             photons: 1 << 18,
             cell_photons: 16.0,
-            capacity_log2: crate::caustics::grid_trial(),
+            capacity_log2: grid_trial(),
             base_cell_log2: -8,
             lod_scale: 2.0,
             cell_lifetime: 32,
