@@ -124,10 +124,8 @@ impl ReconstructionFeature for RayReconstruction {
             specular_motion: inputs.specular_motion,
             transparency: inputs.transparency,
             depth_of_field_guide: inputs.depth_of_field_guide,
-            responsivity: inputs.responsivity,
             output: inputs.output,
-            // It takes no pre-exposure, and its history keeps the one it was made with.
-            reset: inputs.reset || inputs.pre_exposure_step != 1.0,
+            reset: inputs.reset,
             jitter: inputs.view.jitter.to_array(),
         };
         Ok(RayReconstruction::record(self, list, &inputs)?)

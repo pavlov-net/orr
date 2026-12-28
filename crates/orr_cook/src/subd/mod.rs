@@ -1,5 +1,6 @@
 //! Subdivision cages: Catmull-Clark topology refined by OpenSubdiv Far into feature-adaptive
-//! patches, cooked as a [`orr_pack::subd`] entry.
+//! patches, cooked as a [`orr_pack::subd`] entry, or the limit surface that a [`Scheme`] gives a
+//! cage as triangles, which cook as any mesh's ([`dice()`]).
 //!
 //! Every ptex face's patches come from one patch table refined to
 //! [`SubdSettings::isolation`] around creases, corners and boundaries and to
@@ -12,8 +13,10 @@
 //! states ([`CageValues`]).
 
 mod build;
+mod dice;
 pub(crate) mod osd;
 
+pub(crate) use dice::{Value, dice};
 use orr_math::{Vec2, Vec3, Vec4};
 use orr_pack::material::Material;
 use orr_pack::mesh::{Frame, MAX_SECTIONS};
@@ -237,6 +240,53 @@ pub(crate) struct Cooked {
     pub(crate) warnings: Vec<String>,
 }
 
+/// The rules a cage's surface follows, for what cooks as triangles; the renderer's own cut takes
+/// Catmull-Clark alone.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Scheme {
+    /// Catmull-Clark's.
+    CatmullClark,
+    /// Loop's, over triangles.
+    Loop,
+}
+
+/// Ptex faces that Catmull-Clark makes of a cage face with `corners` corners: one for a quad, one
+/// per corner otherwise.
+fn ptex_count(corners: u32) -> u32 {
+    if corners == 4 { 1 } else { corners }
+}
+
+/// Per face of a cage with these corner `counts`, its first face corner and its first ptex face
+/// ([`ptex_count`]).
+fn face_starts(counts: &[u32]) -> Vec<[u32; 2]> {
+    let mut next = [0, 0];
+    let starts = counts.iter().map(|&count| {
+        let first = next;
+        next = [next[0] + count, next[1] + ptex_count(count)];
+        first
+    });
+    starts.collect()
+}
+
+/// Calls `put` with corners of a face of `count`, each with a part of its weight at `uv` of the
+/// quad at corner `quad` of the face, where values are linear over it: a face's center and the
+/// middles of its edges are the averages of its corners. A face of four is one quad.
+fn linear_weights(count: u32, quad: u32, uv: [f64; 2], mut put: impl FnMut(u32, f64)) {
+    let [u, v] = uv;
+    let w = [(1.0 - u) * (1.0 - v), u * (1.0 - v), u * v, (1.0 - u) * v];
+    if count == 4 {
+        (0..).zip(w).for_each(|(k, w)| put(k, w));
+        return;
+    }
+    // Its points are the corner, the middle of the edge from it, the center, and the middle of the
+    // edge to it.
+    let [own, next, center, last] = w;
+    put(quad, own + (next + last) / 2.0);
+    put((quad + 1) % count, next / 2.0);
+    put((quad + count - 1) % count, last / 2.0);
+    (0..count).for_each(|k| put(k, center / f64::from(count)));
+}
+
 /// Checks the cage against its section count.
 pub(crate) fn check(cage: &CageInput, sections: usize) -> Result<(), String> {
     if sections > MAX_SECTIONS {
@@ -260,6 +310,10 @@ pub(crate) fn check(cage: &CageInput, sections: usize) -> Result<(), String> {
     }
     if let Some(i) = cage.face_indices.iter().find(|&&i| i as usize >= n) {
         return Err(format!("face corner names point {i} of {n}"));
+    }
+    let finite = |&&i: &&u32| cage.positions[i as usize].is_finite();
+    if let Some(i) = cage.face_indices.iter().find(|i| !finite(i)) {
+        return Err(format!("point {i} is not finite"));
     }
     if !cage.face_sections.is_empty() && cage.face_sections.len() != cage.face_counts.len() {
         return Err(format!(
@@ -393,20 +447,4 @@ pub(crate) fn cook(
     }
     let refined = osd::refine(cage, settings)?;
     build::build(data, materials, settings, &refined)
-}
-
-/// Quads over a cage's limit surface.
-pub(crate) struct Quads {
-    /// On the surface.
-    pub(crate) points: Vec<[f32; 3]>,
-    /// Wound as the cage's faces.
-    pub(crate) quads: Vec<[usize; 4]>,
-    /// Per quad, the cage face it is part of.
-    pub(crate) faces: Vec<usize>,
-}
-
-/// The limit surface of `cage`, without its holes, as the quads of the first refinement whose
-/// edges stand within `tolerance` of it at their middles, or of the `most`th.
-pub(crate) fn quads(cage: &CageInput, tolerance: f64, most: u8) -> Result<Quads, String> {
-    osd::quads(cage, tolerance, most)
 }

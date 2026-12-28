@@ -185,6 +185,27 @@ impl Default for LodMode {
     }
 }
 
+/// Makes the mesh of a [`crate::Source::MakeMesh`], the same one every time.
+#[derive(Clone)]
+pub struct MeshMaker(Arc<dyn Fn() -> MeshInput + Send + Sync>);
+
+impl MeshMaker {
+    /// A maker that calls `make`.
+    pub fn new(make: impl Fn() -> MeshInput + Send + Sync + 'static) -> Self {
+        Self(Arc::new(make))
+    }
+
+    pub(crate) fn make(&self) -> MeshInput {
+        (self.0)()
+    }
+}
+
+impl std::fmt::Debug for MeshMaker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MeshMaker")
+    }
+}
+
 /// A mesh built by a library caller ([`crate::Source::Mesh`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MeshInput {
@@ -227,9 +248,23 @@ pub struct MeshParts {
     /// Per vertex: the pivot of its part, alike for every vertex of a part within one grid
     /// step. Without it pivots are the model origin.
     pub pivots: Option<Vec<Vec3>>,
+    /// The joints the parts follow, one per value, in place of [`pivots`](Self::pivots).
+    pub joints: Option<MeshJoints>,
     /// Copies of source geometry among the parts, which the cook may hold once per source and
     /// place per copy.
     pub copies: Option<MeshCopies>,
+}
+
+/// The skeleton of a [`MeshInput`]'s parts, whose value names a joint. A
+/// [foliage](MeshSettings::foliage) mesh sways by it as one from glTF does by its skin's.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MeshJoints {
+    /// Per joint: the joint it hangs from, which comes before it, or
+    /// [`NO_PARENT`](orr_pack::skeleton::NO_PARENT), as for the first joint, from which the
+    /// others without one hang.
+    pub parents: Vec<u16>,
+    /// Per joint: its rest position, mesh space, meters.
+    pub pivots: Vec<Vec3>,
 }
 
 /// Copies of source geometry in a mesh's parts, as an instancer places them. A copy
@@ -375,6 +410,7 @@ impl MeshSource {
                         ),
                     });
                 }
+                debug_assert_eq!(m.positions.len() as u64, l.vertices, "the plan's count");
                 m.sections = l.sections;
                 Ok(m)
             }
@@ -398,8 +434,7 @@ pub(crate) struct PartData {
     pub(crate) pivots: Pivots,
     /// `Part::joint` per value; the value itself without it.
     pub(crate) joints: Option<Vec<u16>>,
-    /// Copies of source geometry the parts hold, as an instancer places them: what NVIDIA's
-    /// foliage sample calls a plant's elements.
+    /// Copies of source geometry the parts hold, as an instancer places them.
     pub(crate) elements: Option<MeshCopies>,
 }
 
@@ -3174,8 +3209,7 @@ impl MeshData {
         self.indices.len() as u64 / 3
     }
 
-    /// Copies each triangle whose corners carry several part values into each of their parts,
-    /// as NVIDIA's foliage sample splits a skinned mesh by bone (`splitMeshesByBoneId`): a
+    /// Copies each triangle whose corners carry several part values into each of their parts: a
     /// copy's corners all carry its part's value, so each part stays rigid and the parts overlap
     /// where they meet.
     pub(crate) fn split_parts(&mut self) {

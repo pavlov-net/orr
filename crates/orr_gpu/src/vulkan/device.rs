@@ -13,7 +13,7 @@ use lye::vk::TaggedStructure as _;
 use super::coopvec::component;
 use super::debug::{MessageCount, messenger_info, name_object};
 use super::diagnostics::{Breadcrumbs, Diagnostics, FaultFns, Trail};
-use super::features::{self, SURFACE_INSTANCE_EXTENSIONS, Selection};
+use super::features::{self, SURFACE_INSTANCE_EXTENSIONS, Selection, has};
 use super::garbage::{Garbage, Item, MAX_TIMELINES};
 use super::heap::Heaps;
 use super::host_memory;
@@ -24,15 +24,16 @@ use super::perf::{self, Perf};
 use super::portable;
 use super::queue::{Calibration, Queue, Timeline};
 use super::rtas::{NativeClusters, cluster_caps};
+use super::surface;
 use super::texture::{image_info, vk_format};
 use crate::accel::{EmptyTlas, build_empty_tlas};
 use crate::clusters::{self, Clusters};
 use crate::compile::Creations;
 use crate::steps::Issued;
 use crate::{
-    Caps, CooperativeVectorCombination, DeviceDesc, DiagnosticsReport, Error, Format, Limits,
-    MemoryKind, PassResult, QueueKind, QueueRequest, TextureDesc, TextureUsage, TimelinePoint,
-    Tlas, Validation, Variant,
+    Caps, CooperativeVectorCombination, DebugInfo, DeviceDesc, DiagnosticsReport, Error, Format,
+    Limits, MemoryKind, PassResult, QueueKind, QueueRequest, TextureDesc, TextureUsage,
+    TimelinePoint, Tlas, Validation, Variant,
 };
 use orr_memory::AllocatorDesc;
 
@@ -70,6 +71,8 @@ pub(crate) struct Shared {
     /// `maxMemoryAllocationSize`.
     pub(super) max_allocation: u64,
     pub(super) mesh_fn: lye::ext::mesh_shader::Device,
+    /// Pass statistics count task and mesh shader invocations.
+    pub(super) mesh_queries: bool,
     pub(super) rt_fn: Option<lye::khr::ray_tracing_pipeline::Device>,
     pub(super) deferred_fn: lye::khr::deferred_host_operations::Device,
     pub(super) debug_fn: lye::ext::debug_utils::Device,
@@ -81,6 +84,10 @@ pub(crate) struct Shared {
     messages: Box<MessageCount>,
     pub(crate) caps: Caps,
     pub(super) creations: Creations,
+    /// On a CPU device, every pipeline made, by what it was made of, until the device goes:
+    /// lavapipe's cache holds machine code alone, so it takes nearly as long to make a pipeline
+    /// again. Destroying one leaves it here.
+    pub(super) held: Option<Mutex<HashMap<blake3::Hash, vk::Pipeline>>>,
     /// The file of `DeviceDesc::compile_records`, opened to append.
     pub(super) compile_records: Option<std::fs::File>,
     /// The keys of the pipelines from a cache the file has a record of: a pipeline created
@@ -138,7 +145,8 @@ pub(crate) struct Shared {
 /// Surface and swapchain entry points of a device that presents.
 pub(super) struct PresentFns {
     pub(super) surface: lye::khr::surface::Instance,
-    pub(super) win32: lye::khr::win32_surface::Instance,
+    /// Those of [`surface::EXTENSIONS`] the instance has.
+    pub(super) window_systems: Vec<&'static CStr>,
     pub(super) caps2: lye::khr::get_surface_capabilities2::Instance,
     pub(super) swapchain: lye::khr::swapchain::Device,
     pub(super) wait2: Option<lye::khr::present_wait2::Device>,
@@ -173,6 +181,14 @@ impl Drop for Shared {
             }
             for item in self.garbage.get_mut().unwrap().take_all() {
                 self.destroy(item);
+            }
+            for (_, p) in self
+                .held
+                .take()
+                .into_iter()
+                .flat_map(|h| h.into_inner().unwrap())
+            {
+                self.device.destroy_pipeline(p, None);
             }
             if let Some(b) = self.breadcrumbs.take() {
                 self.destroy(Item::Buffer(b.raw));
@@ -313,7 +329,7 @@ impl Device {
             .perf_counters
             .and_then(|c| perf::Library::load(&c, &entry))
             .unzip();
-        let instance = create_instance(
+        let (instance, window_systems) = create_instance(
             &entry,
             desc,
             #[cfg(feature = "nsight-perf")]
@@ -334,7 +350,7 @@ impl Device {
             // SAFETY: nothing else uses the messenger.
             unsafe { d.destroy_debug_utils_messenger(m, None) }
         });
-        let requested = desc.requested_kernels()?;
+        let mut requested = desc.requested_kernels()?;
         let (physical, selection) = pick_device(&instance, desc, requested)?;
         #[cfg(feature = "nsight-perf")]
         let (perf_library, perf_device) = perf_library
@@ -452,12 +468,23 @@ impl Device {
                 }
             },
         );
+        if matches!(requested.debug, DebugInfo::Embedded | DebugInfo::Separate)
+            && !optional.relaxed_extended
+        {
+            log::warn!(
+                "{device_name} lacks VK_KHR_shader_relaxed_extended_instruction, so kernels carry \
+                 line tables in place of {} debug info",
+                requested.debug.name()
+            );
+            requested.debug = DebugInfo::Lines;
+        }
         let p = &heap_props;
         let caps = Caps {
             kernels: requested.narrowed(Variant {
                 micromaps: optional.omm,
                 cooperative_vectors: !coop.is_empty(),
                 cluster_structures: optional.clusters,
+                float_atomic_add: optional.float_atomic_add,
                 asserts: optional.shader_abort,
                 ..Variant::PLAIN
             }),
@@ -683,6 +710,7 @@ impl Device {
             non_coherent_atom: props.limits.non_coherent_atom_size,
             max_allocation: v11_props.max_memory_allocation_size,
             mesh_fn: lye::ext::mesh_shader::Device::load(&instance, &device),
+            mesh_queries: optional.mesh_queries,
             rt_fn: optional
                 .ray_dispatch
                 .then(|| lye::khr::ray_tracing_pipeline::Device::load(&instance, &device)),
@@ -696,7 +724,7 @@ impl Device {
             }),
             present_fn: optional.surface.then(|| PresentFns {
                 surface: lye::khr::surface::Instance::load(&entry, &instance),
-                win32: lye::khr::win32_surface::Instance::load(&entry, &instance),
+                window_systems,
                 caps2: lye::khr::get_surface_capabilities2::Instance::load(&entry, &instance),
                 swapchain: lye::khr::swapchain::Device::load(&instance, &device),
                 wait2: optional
@@ -714,6 +742,7 @@ impl Device {
             }),
             messenger,
             messages,
+            held: caps.cpu.then(Mutex::default),
             caps,
             creations: Creations::default(),
             compile_records,
@@ -886,38 +915,40 @@ impl Device {
     }
 }
 
+/// The instance, and the extensions of [`surface::EXTENSIONS`] it has.
 fn create_instance(
     entry: &lye::Entry,
     desc: &DeviceDesc<'_>,
     #[cfg(feature = "nsight-perf")] perf_extensions: &[CString],
     messages: &MessageCount,
-) -> Result<lye::Instance, Error> {
+) -> Result<(lye::Instance, Vec<&'static CStr>), Error> {
     // SAFETY: plain query.
     let exts = unsafe { entry.enumerate_instance_extension_properties(None) }
         .map_err(Error::vk("vkEnumerateInstanceExtensionProperties"))?;
-    if !exts
-        .iter()
-        .any(|e| e.extension_name_as_c_str() == Ok(lye::ext::debug_utils::NAME))
-    {
+    if has(&exts, lye::ext::debug_utils::NAME).is_none() {
         return Err(Error::Unsupported {
             device: "instance".into(),
             missing: "VK_EXT_debug_utils".into(),
         });
     }
     let mut ext_names = vec![lye::ext::debug_utils::NAME.as_ptr()];
+    let mut window_systems = Vec::new();
     if desc.queues.present {
         for name in SURFACE_INSTANCE_EXTENSIONS {
-            if !exts
-                .iter()
-                .any(|e| e.extension_name_as_c_str() == Ok(*name))
-            {
-                return Err(Error::Unsupported {
-                    device: "instance".into(),
-                    missing: name.to_string_lossy().into_owned(),
-                });
+            if has(&exts, name).is_none() {
+                return Err(features::unsupported(
+                    "instance",
+                    name.to_string_lossy().into_owned(),
+                ));
             }
             ext_names.push(name.as_ptr());
         }
+        window_systems.extend(
+            surface::EXTENSIONS
+                .into_iter()
+                .filter(|name| has(&exts, name).is_some()),
+        );
+        ext_names.extend(window_systems.iter().map(|name| name.as_ptr()));
     }
     let hooked = desc.hooks.map_or_default(|h| h.instance_extensions(entry));
     #[cfg(feature = "nsight-perf")]
@@ -972,7 +1003,9 @@ fn create_instance(
         info = info.push(&mut layer_settings);
     }
     // SAFETY: valid create info; the messenger's count outlives the instance.
-    unsafe { entry.create_instance(&info, None) }.map_err(Error::vk("vkCreateInstance"))
+    let instance =
+        unsafe { entry.create_instance(&info, None) }.map_err(Error::vk("vkCreateInstance"))?;
+    Ok((instance, window_systems))
 }
 
 const VALIDATION_LAYER: &CStr = c"VK_LAYER_KHRONOS_validation";

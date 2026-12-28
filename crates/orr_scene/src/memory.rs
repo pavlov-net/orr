@@ -1077,27 +1077,59 @@ impl SlotFrames {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{BestFit, Placement, PoolSlot};
 
+    /// Numbers below what each call asks, the same for the same `seed`, which isn't 0.
+    pub(crate) fn random(mut seed: u64) -> impl FnMut(u32) -> u32 {
+        move |below| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % u64::from(below)) as u32
+        }
+    }
+
+    /// Runs of random lengths, none among them, taken and freed at random against a map of the
+    /// taken units: each is the start of the shortest free run that holds it, and none is refused
+    /// that one would hold.
     #[test]
     fn best_fit_takes_the_shortest_run_that_holds_a_request_and_frees_merge() {
-        let mut a = BestFit::new(100);
-        let taken = [10, 20, 5, 30].map(|n| a.alloc(n).unwrap());
-        assert_eq!(taken, [0, 10, 30, 35]);
-        a.free(0, 10);
-        a.free(30, 5);
-        // Free runs of 10 at 0, 5 at 30 and 35 at 65.
-        assert_eq!(a.alloc(4), Some(30), "the 5-run");
-        assert_eq!(a.alloc(8), Some(0), "the 10-run, not the 35-run");
-        assert_eq!(a.alloc(30), Some(65));
-        assert_eq!(a.alloc(6), None);
-        a.free(10, 20);
-        a.free(65, 30);
-        a.free(0, 8);
-        a.free(35, 30);
-        a.free(30, 4);
-        assert_eq!(a.alloc(100), Some(0), "every run merged back");
+        const UNITS: u32 = 64;
+        let mut rng = random(0x9e37_79b9_7f4a_7c15);
+        let mut a = BestFit::new(UNITS);
+        let mut taken = 0_u64;
+        let mut live = Vec::new();
+        let units = |start: u32, count: u32| (((1_u128 << count) - 1) << start) as u64;
+        for step in 0..8_000 {
+            if !live.is_empty() && rng(2) == 0 {
+                let (start, count) = live.swap_remove(rng(live.len() as u32) as usize);
+                a.free(start, count);
+                taken &= !units(start, count);
+                continue;
+            }
+            let count = rng(12);
+            // The start and the length of each free run.
+            let mut runs = Vec::new();
+            let mut at = 0;
+            while at < UNITS {
+                let len = (taken >> at).trailing_zeros().min(UNITS - at);
+                runs.push((len, at));
+                at += len;
+                at += (!(taken.checked_shr(at).unwrap_or(0))).trailing_zeros();
+            }
+            let best = runs.into_iter().filter(|r| r.0 >= count).min();
+            let start = a.alloc(count);
+            if count == 0 {
+                assert!(start.is_some(), "step {step}: no room for nothing");
+            } else {
+                assert_eq!(start, best.map(|r| r.1), "step {step}: {count} units");
+            }
+            if let Some(start) = start {
+                taken |= units(start, count);
+                live.push((start, count));
+            }
+        }
     }
 
     /// Ranges of random sizes and alignments, some asked right after a live one, placed and
@@ -1107,13 +1139,7 @@ mod tests {
     #[test]
     fn ranges_fill_the_fullest_block_with_room_and_a_block_goes_at_its_last_free() {
         const BLOCK: u32 = 64;
-        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
-        let mut rng = move |below: u32| {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            (seed % u64::from(below)) as u32
-        };
+        let mut rng = random(0x9e37_79b9_7f4a_7c15);
         let mut p = Placement::new(256, u64::from(BLOCK) * 256);
         // Per block index, while the block lives, its units and a bit per unit that holds a live
         // range.
@@ -1218,13 +1244,7 @@ mod tests {
         const BLOCK: u32 = 32;
         const BLOCKS: u32 = 24;
         for (tight, keep) in [(true, 3), (false, 3), (true, 11), (false, 11)] {
-            let mut seed = 0x2545_f491_4f6c_dd1d_u64;
-            let mut rng = move |below: u32| {
-                seed ^= seed << 13;
-                seed ^= seed >> 7;
-                seed ^= seed << 17;
-                (seed % u64::from(below)) as u32
-            };
+            let mut rng = random(0x2545_f491_4f6c_dd1d);
             let mut p = Placement::new(64, u64::from(BLOCK) * 64);
             let mut live: Vec<PoolSlot> = (0..BLOCK * BLOCKS)
                 .map(|_| match p.find(1, 1, None) {

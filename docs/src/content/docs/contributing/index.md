@@ -105,14 +105,19 @@ once. Its modules are the directories `tests/main.rs` names: `--test_arg=scene::
 program's file name, and gives programs that run at the same time a cache each. So Bazel names the
 program of every GPU test `gpu_test`, and runs one at a time.
 
+Without a GPU, on x86-64 Linux, `//tests:gpu_software_test` runs the backend's tests on Mesa's
+software driver, with validation, as CI does for each push. The others are slow there, so CI runs
+them each night, as targets that run only when you name them, such as
+`//tests:lighting_software_slow_test`. Those that trace paths can take 10 GB of memory.
+
 A failing test's log is in `bazel-testlogs/<package>/<test>/test.log`, with any files it wrote
 beside it in `test.outputs`. After a GPU run, `cargo run -p xtask -- compiles` lists the pipelines
 that took the driver longest to compile.
 
 A test's label is its directory and what it tests, as in `//tests/render:quick_test`. The few tests
 that need a large download run only when you name them. One is `//tests/render:complete_test`, which
-renders every scene in place of the quick set. On Windows, `--dlss` downloads NVIDIA's DLSS SDK and
-builds with it. Without it, the frame generation test is skipped.
+renders every scene in place of the quick set. On Windows and Linux, `--dlss` downloads NVIDIA's DLSS
+SDK and builds with it. The frame generation test runs only on Windows with it.
 
 A feature that needs an SDK you download yourself is tested with Cargo, as in
 `cargo test -p tests --features nsight-perf --test gpu_counters`.

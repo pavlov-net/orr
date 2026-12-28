@@ -11,8 +11,8 @@ use orr_gpu::{
 
 use crate::features::SURFACE_MAY;
 use crate::shaders::{
-    animation, emissive, group_shift, instance_page, page_motion, sbt, transparency, upload, wind,
-    world,
+    animation, emissive, group_shift, gusts, instance_page, page_motion, sbt, transparency, upload,
+    wind, world,
 };
 use crate::{Result, SceneFeatures};
 
@@ -194,18 +194,21 @@ pub(crate) struct Own {
     pub(crate) rebase: PipelineId,
     /// Moves a moved group's previous transforms to its new anchor.
     pub(crate) shift_group: PipelineId,
+    /// Carries the gusts over a wind field.
+    pub(crate) carry_gusts: PipelineId,
     pub(crate) sway: PipelineId,
-    /// How far each copy's joints turn past their bounds, before `sway`.
+    /// Picks the copies whose joints may turn past their bounds, before `exceed_joints`.
     pub(crate) exceed: PipelineId,
-    pub(crate) bend: PipelineId,
+    /// How far they do, before `sway`.
+    pub(crate) exceed_joints: PipelineId,
     pub(crate) emissive_instances: PipelineId,
     pub(crate) emissive_layout: PipelineId,
     pub(crate) emissive_blocks: PipelineId,
     pub(crate) emissive_producers: PipelineId,
     pub(crate) emissive_entries: PipelineId,
     pub(crate) animate: PipelineId,
-    /// `animate` for scenes that hold no run ([`SceneFeatures::RUNS`] clear).
-    pub(crate) animate_runless: PipelineId,
+    /// `animate` for scenes with no zone tree ([`SceneFeatures::ZONES`] clear).
+    pub(crate) animate_zoneless: PipelineId,
     pub(crate) recycle_run_states: PipelineId,
     pub(crate) aggregates: PipelineId,
     pub(crate) composite: PipelineId,
@@ -233,9 +236,10 @@ impl Pipelines {
                 scatter: PipelineId(0),
                 rebase: PipelineId(0),
                 shift_group: PipelineId(0),
+                carry_gusts: PipelineId(0),
                 sway: PipelineId(0),
                 exceed: PipelineId(0),
-                bend: PipelineId(0),
+                exceed_joints: PipelineId(0),
                 expand_page: PipelineId(0),
                 page_motion: PipelineId(0),
                 emissive_instances: PipelineId(0),
@@ -244,7 +248,7 @@ impl Pipelines {
                 emissive_producers: PipelineId(0),
                 emissive_entries: PipelineId(0),
                 animate: PipelineId(0),
-                animate_runless: PipelineId(0),
+                animate_zoneless: PipelineId(0),
                 recycle_run_states: PipelineId(0),
                 aggregates: PipelineId(0),
                 composite: PipelineId(0),
@@ -256,9 +260,10 @@ impl Pipelines {
             scatter: p.create(device, kernels, &upload::MODULE, "scatter", none)?,
             rebase: p.create(device, kernels, &world::MODULE, "rebase_lights", none)?,
             shift_group: p.create(device, kernels, &group_shift::MODULE, "shift", none)?,
+            carry_gusts: p.create(device, kernels, &gusts::MODULE, "carry", none)?,
             sway: p.create(device, kernels, &wind::MODULE, "sway", none)?,
             exceed: p.create(device, kernels, &wind::MODULE, "exceed", none)?,
-            bend: p.create(device, kernels, &wind::MODULE, "bend", none)?,
+            exceed_joints: p.create(device, kernels, &wind::MODULE, "exceed_joints", none)?,
             expand_page: p.create(device, kernels, &instance_page::MODULE, "expand", none)?,
             page_motion: p.create(device, kernels, &page_motion::MODULE, "motion", none)?,
             emissive_instances: p.create(device, kernels, &emissive::MODULE, "instances", none)?,
@@ -267,14 +272,14 @@ impl Pipelines {
             emissive_producers: p.create(device, kernels, &emissive::MODULE, "producers", none)?,
             emissive_entries: p.create(device, kernels, &emissive::MODULE, "entries", none)?,
             animate: p.create(device, kernels, &animation::MODULE, "animate", none)?,
-            animate_runless: p.create(
+            animate_zoneless: p.create(
                 device,
                 kernels,
                 &animation::MODULE,
                 "animate",
                 SpecData {
                     entries: &SURFACE_MAY,
-                    bytes: &SceneFeatures::RUNS.ruled_out(),
+                    bytes: &SceneFeatures::ZONES.ruled_out(),
                 },
             )?,
             recycle_run_states: p.create(
@@ -291,7 +296,7 @@ impl Pipelines {
         Ok(p)
     }
 
-    /// The pipeline of `own`'s `entry`, from `kernels`' module of the same kernel file when
+    /// The pipeline of `own`'s `entry`, from `kernels`' module of the same kernel when
     /// it holds one, and from the module's latest reload when it has reloaded.
     pub(crate) fn create(
         &mut self,
@@ -330,7 +335,7 @@ impl Pipelines {
         Ok(PipelineId(self.make(device, recipe)?))
     }
 
-    /// The mesh pipeline of `own`'s `stages`, from `kernels`' module of the same kernel file
+    /// The mesh pipeline of `own`'s `stages`, from `kernels`' module of the same kernel
     /// when it holds one, and from the module's latest reload when it has reloaded.
     pub(crate) fn create_mesh(
         &mut self,

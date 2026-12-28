@@ -246,18 +246,18 @@ fn renderer_accepts_a_set_built_against_its_kernels() {
     assert_eq!(
         kernels,
         [
-            "environment/bake",
-            "light_sampling/directional",
-            "media/aerial",
-            "media/apply",
-            "media/froxel",
-            "media/froxel_light",
-            "media/particle_draw",
-            "path/hair",
-            "path/layer",
-            "path/plain",
-            "path/rich",
-            "path/walk"
+            "orr_lighting.environment.bake",
+            "orr_lighting.light_sampling.directional",
+            "orr_lighting.media.aerial",
+            "orr_lighting.media.apply",
+            "orr_lighting.media.froxel",
+            "orr_lighting.media.froxel_light",
+            "orr_lighting.media.particle_draw",
+            "orr_lighting.path.hair",
+            "orr_lighting.path.layer",
+            "orr_lighting.path.plain",
+            "orr_lighting.path.rich",
+            "orr_lighting.path.walk",
         ]
     );
     if let Some(e) = renderer_error(&orr_linked::KERNELS) {
@@ -279,19 +279,17 @@ fn renderer_accepts_a_set_built_against_its_kernels() {
 fn renderer_rejects_a_set_built_against_other_kernels() {
     match renderer_error(&orr_edited::KERNELS) {
         Some(orr::Error::Scene(orr::scene::Error::Kernels(e))) => {
-            assert_eq!(e.kernel, "environment/bake");
+            assert_eq!(e.kernel, "orr_lighting.environment.bake");
             assert_matches!(e.reason, Mismatch::Interface { .. }, "{e}");
         }
         other => panic!("expected an interface mismatch, got {other:?}"),
     }
-    // The fixture's `resolve` shares its kernel name with orr_scene's material resolve, so
-    // its entry points are compared and differ.
+    // The fixture's set links surfaces, and has none of orr's kernels.
     match renderer_error(&linked::KERNELS) {
         Some(orr::Error::Scene(orr::scene::Error::Kernels(e))) => {
-            assert_eq!(e.kernel, "resolve");
-            assert_eq!(e.reason, Mismatch::EntryPoints, "{e}");
+            assert_matches!(e.reason, Mismatch::NotLinked { .. }, "{e}");
         }
-        other => panic!("expected different entry points, got {other:?}"),
+        other => panic!("expected kernels that are not linked, got {other:?}"),
     }
     assert_clean();
 }

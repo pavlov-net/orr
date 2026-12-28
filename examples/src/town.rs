@@ -9,7 +9,7 @@ use orr::pack::material::Material;
 use orr::pack::{AssetId, Target};
 use orr::scene::{
     DirectionalLight, DiscProfile, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Light,
-    LightId, PackSource, SceneDesc, SceneId, Shaping, TransformGroupDesc,
+    PackSource, SceneDesc, SceneId, Shaping, TransformGroupDesc,
 };
 use orr::{FrameDesc, Renderer};
 use orr_cook::{ArchiveSpec, AssetSpec, Manifest, MeshSettings, Source};
@@ -46,8 +46,6 @@ pub struct Town {
     pub scene: SceneId,
     /// The last frame id `load` used.
     pub frame: u64,
-    /// The lamps, spotlights and windows.
-    pub lights: Vec<(LightId, Light)>,
 }
 
 impl Town {
@@ -102,23 +100,17 @@ impl Town {
             user_tag: 0,
         })
         .expect("instances");
-        for light in directional_lights().map(Light::Directional) {
-            w.add_light(&light).expect("light");
-        }
-        let mut added = Vec::new();
-        for light in lights(if bulbs > 0 { 0.1 } else { 1.0 })
+        for light in directional_lights()
             .into_iter()
+            .map(Light::Directional)
+            .chain(lights(if bulbs > 0 { 0.1 } else { 1.0 }))
             .chain(string_lights(bulbs))
         {
-            added.push((w.add_light(&light).expect("light"), light));
+            w.add_light(&light).expect("light");
         }
         drop(w);
         f.end().expect("end frame");
-        Self {
-            scene,
-            frame,
-            lights: added,
-        }
+        Self { scene, frame }
     }
 }
 
@@ -365,32 +357,6 @@ fn cook() -> Arc<[u8]> {
                 Vec3::new(p.x + 0.05, p.y - 0.15, p.z + 0.05),
                 1,
             );
-        }
-    }
-    // Experiment: walls across the streets every other lamp, a doorway in each, so that most lamps
-    // near a surface are hidden from it.
-    if std::env::var_os("ORR_TOWN_WALLS").is_some() {
-        let half = BLOCKS as f32 * BLOCK_SPACING * 0.5;
-        for street in 0..=BLOCKS {
-            let at = (street as f32 - BLOCKS as f32 * 0.5) * BLOCK_SPACING;
-            for k in 0..=LAMPS / 2 {
-                let along = -half + k as f32 * 4.0 * half / LAMPS as f32;
-                let door = if (street + k) % 2 == 0 { -0.8 } else { 0.8 };
-                for (a, b) in [(-2.0, door - 0.45), (door + 0.45, 2.0)] {
-                    town.cuboid(
-                        1,
-                        Vec3::new(at + a, 0.0, along - 0.05),
-                        Vec3::new(at + b, 3.8, along + 0.05),
-                        2,
-                    );
-                    town.cuboid(
-                        1,
-                        Vec3::new(along - 0.05, 0.0, at + a),
-                        Vec3::new(along + 0.05, 3.8, at + b),
-                        2,
-                    );
-                }
-            }
         }
     }
     let manifest = Manifest {

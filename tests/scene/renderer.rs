@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use orr::lighting::{ReferenceSettings, ViewLighting};
 use orr::output::{
@@ -78,6 +78,7 @@ fn empty_frames_and_scene_frames_submit_in_order() {
             })
             .unwrap();
         f.update_scenes(&mut |_| {}).unwrap();
+        f.probe(history, [1279, 719]);
         f.raster_view(&ViewDesc {
             scene: s,
             history,
@@ -89,7 +90,7 @@ fn empty_frames_and_scene_frames_submit_in_order() {
             },
             lens: Lens::default(),
             render_extent: UVec2::new(1280, 720),
-            output_extent: UVec2::new(1280, 720),
+            output_extent: UVec2::new(2560, 1440),
             jitter: Vec2::ZERO,
             camera_cut: false,
             mip_bias: 0.0,
@@ -101,6 +102,10 @@ fn empty_frames_and_scene_frames_submit_in_order() {
         last = Some(f.end().unwrap());
     }
     wait(last.unwrap());
+    // A view only rasterized has no output, so its probe is in render pixels.
+    let probe = r.probes(history, 7).pop().unwrap();
+    assert_eq!(probe.output_pixel, [1279, 719]);
+    assert_eq!(probe.output_extent, [1280, 720]);
     let f = r
         .begin_frame(FrameDesc {
             time: FrameTime::default(),
@@ -170,7 +175,7 @@ fn edit(
     out: GpuPtr<u32>,
 ) -> (ReloadReport, Vec<u32>) {
     fs::write(path, text).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + tests::gpu::load_patience();
     while Instant::now() < deadline {
         let (reports, values) = fill_frame(r, s, pipeline, out);
         let report = reports.into_iter().find(|rep| match rep {
@@ -182,7 +187,7 @@ fn edit(
             return (report, values);
         }
     }
-    panic!("no reload of {} within 60 s", fill::MODULE.name);
+    panic!("no reload of {}", fill::MODULE.name);
 }
 
 #[test]
@@ -1443,8 +1448,7 @@ impl ReconstructionFeature for PassthroughFeature {
         list: &mut CommandList<'_>,
         inputs: &ReconstructionInputs<'_>,
     ) -> orr_output::Result<()> {
-        let reset = inputs.reset || inputs.pre_exposure_step != 1.0;
-        self.resets.lock().unwrap().push(reset);
+        self.resets.lock().unwrap().push(inputs.reset);
         let whole = TextureRegion::whole_mip(inputs.color.desc(), 0);
         list.copy_from_texture(self.texels.gpu().cast(), inputs.color, &whole);
         list.barrier(Stages::TRANSFER, Stages::TRANSFER, Hazards::empty());
@@ -1467,14 +1471,15 @@ fn overlaps_paths(d: &Device) -> bool {
     d.caps().occupancy_priority && d.queue(QueueKind::Compute).is_some()
 }
 
-/// Ray reconstruction drops its history on a camera cut's frame and on the frame lit with
-/// a step in pre-exposure, and on no other but the frame lit with what an automatic cut's frame left,
-/// with every frame waited on and with frames left in flight. Each case gives its frames, then per
-/// frame whether ray reconstruction resets (`a`: on exactly one of them, by when the readback
-/// lands), then the frames lit with a step when each frame's telemetry is back before the next.
-/// Where frames may overlap, all of it but the cuts comes a frame later.
+/// Ray reconstruction drops its history on a camera cut's frame, on the frame lit with a step in
+/// pre-exposure, and once a frame has completed whose light came or went, and on no other but the
+/// frame lit with what an automatic cut's frame left, with every frame waited on and with frames left
+/// in flight. Each case gives its frames, then per frame whether ray reconstruction resets (`a`: on
+/// exactly one of the `a`s beside it, by when the readback lands; `s`: on at least one), then the
+/// frames lit with a step when each frame's telemetry is back before the next. Where frames may
+/// overlap, steps come a frame later.
 #[test]
-fn ray_reconstruction_resets_on_the_frame_pre_exposure_steps() {
+fn ray_reconstruction_resets_on_steps_in_pre_exposure_and_changes_of_light() {
     for frames_in_flight in [renderer_desc().frames_in_flight, 1] {
         resets_on_steps(frames_in_flight);
     }
@@ -1493,7 +1498,11 @@ fn resets_on_steps(frames_in_flight: u32) {
         manual: Some(MANUAL_EV100),
     };
     let cut = |shot: Shot| Shot { cut: true, ..shot };
-    let cases: [(&str, Vec<Shot>, &str, &str); 6] = [
+    let dark = Shot {
+        lit: false,
+        ..manual
+    };
+    let cases: [(&str, Vec<Shot>, &str, &str); 7] = [
         (
             "a cut with light",
             vec![cut(auto(true)), auto(true), auto(true), auto(true)],
@@ -1511,7 +1520,7 @@ fn resets_on_steps(frames_in_flight: u32) {
                 auto(true),
                 auto(true),
             ],
-            "TTFFaaF",
+            "TTFsssF",
             "FFFFTFF",
         ),
         (
@@ -1523,13 +1532,13 @@ fn resets_on_steps(frames_in_flight: u32) {
         (
             "manual exposure over an unset view",
             vec![cut(auto(false)), manual, manual, manual],
-            "TTTF",
+            "TTss",
             "FFTF",
         ),
         (
             "manual exposure over a view whose pre-exposure waits",
             vec![cut(auto(false)), auto(true), manual, manual, manual],
-            "TTFTF",
+            "TTssF",
             "FFFTF",
         ),
         (
@@ -1545,6 +1554,18 @@ fn resets_on_steps(frames_in_flight: u32) {
             "TTFFFT",
             "FTFFFT",
         ),
+        (
+            "light that goes out and comes back under manual exposure",
+            [
+                vec![cut(manual)],
+                vec![manual; 3],
+                vec![dark; 4],
+                vec![manual; 4],
+            ]
+            .concat(),
+            "TFFFFaaFFaaF",
+            "FFFFFFFFFFFF",
+        ),
     ];
 
     let d = device();
@@ -1553,9 +1574,14 @@ fn resets_on_steps(frames_in_flight: u32) {
         ..renderer_desc()
     };
     let delayed = overlaps_paths(d);
-    // A frame later, after the case's cut.
-    let expected = |frames: &str| match delayed {
-        true => format!("{}F{}", &frames[..1], &frames[1..frames.len() - 1]),
+    // A step comes a frame later, after the case's cut; a change of light doesn't.
+    let expected = |frames: &str| match delayed && !frames.contains('a') {
+        true => (frames[..1].chars())
+            .chain("F".chars())
+            .chain(frames[1..frames.len() - 1].chars())
+            .zip(frames.chars())
+            .map(|(later, now)| if now == 's' { now } else { later })
+            .collect(),
         false => frames.to_owned(),
     };
     let mut r = Renderer::new(d, desc).unwrap();
@@ -1658,18 +1684,20 @@ fn resets_on_steps(frames_in_flight: u32) {
                 .iter()
                 .map(|&r| if r { 'T' } else { 'F' })
                 .collect();
-            let either = got
-                .chars()
-                .zip(reset.chars())
-                .filter(|(_, want)| *want == 'a')
-                .filter(|(got, _)| *got == 'T')
-                .count();
-            let fits = got.len() == reset.len()
-                && got
-                    .chars()
-                    .zip(reset.chars())
-                    .all(|(got, want)| want == 'a' || got == want)
-                && either == usize::from(reset.contains('a'));
+            // Runs of frames that ask alike.
+            let mut fits = got.len() == reset.len();
+            let mut at = 0;
+            for run in reset.as_bytes().chunk_by(|a, b| a == b) {
+                let frames = &got[at..at + run.len()];
+                let resets = frames.matches('T').count();
+                fits &= match run[0] {
+                    b'a' => resets == 1,
+                    b's' => resets >= 1,
+                    b'T' => resets == run.len(),
+                    _ => resets == 0,
+                };
+                at += run.len();
+            }
             assert!(
                 fits,
                 "{name}, waited {waited}, delayed {delayed}: resets {got} against {reset}"
@@ -1690,13 +1718,16 @@ fn resets_on_steps(frames_in_flight: u32) {
                 .map(|step| if step { 'T' } else { 'F' })
                 .collect();
             assert_eq!(steps, stepped, "{name}, delayed {delayed}: steps");
-            // Every other reset than a cut's and the one after it lands on a step, wherever `a` read it.
+            // Every step resets, and nothing else does but a cut, the frame after it and a change of
+            // light.
             for (i, shot) in shots.iter().enumerate() {
                 let reset = got.as_bytes()[i] == b'T';
                 let step = steps.as_bytes()[i] == b'T';
+                let relit = i > 1 && shots[i - 1].lit != shots[i - 2].lit;
+                assert!(!step || reset, "{name}: frame {i} steps with no reset");
                 assert!(
-                    !reset || shot.cut || i == 1 + usize::from(delayed) || step,
-                    "{name}: frame {i} resets with no step"
+                    step || !reset || shot.cut || i == 1 + usize::from(delayed) || relit,
+                    "{name}: frame {i} resets for nothing"
                 );
             }
         }

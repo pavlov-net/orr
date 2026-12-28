@@ -222,8 +222,12 @@ fn gbuffer_matches_cpu_reference() {
 
     if d.caps().pass_statistics {
         let stats = d.pass_results(point).unwrap()[0].stats.unwrap();
-        assert_eq!(stats.task, 2 * u64::from(groups) * 32, "task invocations");
-        assert_eq!(stats.mesh, 2 * visible * 3, "mesh invocations");
+        if let Some(task) = stats.task {
+            assert_eq!(task, 2 * u64::from(groups) * 32, "task invocations");
+        }
+        if let Some(mesh) = stats.mesh {
+            assert_eq!(mesh, 2 * visible * 3, "mesh invocations");
+        }
     }
 
     let expected = reference(&tris);

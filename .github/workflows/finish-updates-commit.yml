@@ -53,7 +53,7 @@ jobs:
           [ -z "$(find made -type l)" ]
           files=(MODULE.bazel.lock)
           if [ "$BRANCH" = renovate/slang ]; then
-            files+=(MODULE.bazel crates/orr_shaders/src/build/slang_sys.rs)
+            files+=(MODULE.bazel crates/orr_shaders/src/build/slang_sys.rs mise.toml)
           fi
           additions=()
           for file in "${files[@]}"; do
