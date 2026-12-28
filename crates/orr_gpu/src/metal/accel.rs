@@ -19,13 +19,13 @@ use objc2_metal::{
     MTL4AccelerationStructureCurveGeometryDescriptor, MTL4AccelerationStructureDescriptor,
     MTL4AccelerationStructureGeometryDescriptor,
     MTL4AccelerationStructureTriangleGeometryDescriptor, MTL4BufferRange,
-    MTL4ComputeCommandEncoder, MTL4IndirectInstanceAccelerationStructureDescriptor,
-    MTL4InstanceAccelerationStructureDescriptor, MTL4LibraryFunctionDescriptor,
-    MTL4PrimitiveAccelerationStructureDescriptor, MTLAccelerationStructure,
-    MTLAccelerationStructureDescriptor, MTLAccelerationStructureInstanceDescriptorType,
-    MTLAccelerationStructureRefitOptions, MTLAccelerationStructureUsage, MTLAttributeFormat,
-    MTLComputePipelineState, MTLCurveBasis, MTLCurveEndCaps, MTLCurveType, MTLDevice, MTLHeap,
-    MTLIndexType, MTLIndirectAccelerationStructureInstanceDescriptor, MTLResource,
+    MTL4ComputeCommandEncoder, MTL4InstanceAccelerationStructureDescriptor,
+    MTL4LibraryFunctionDescriptor, MTL4PrimitiveAccelerationStructureDescriptor,
+    MTLAccelerationStructure, MTLAccelerationStructureDescriptor,
+    MTLAccelerationStructureInstanceDescriptorType, MTLAccelerationStructureRefitOptions,
+    MTLAccelerationStructureUsage, MTLAttributeFormat, MTLComputePipelineState, MTLCurveBasis,
+    MTLCurveEndCaps, MTLCurveType, MTLDevice, MTLHeap, MTLIndexType,
+    MTLIndirectAccelerationStructureInstanceDescriptor, MTLResource,
 };
 
 use orr_shaders::abi::{METAL_TRIANGLE_WORDS, metal_defines};
@@ -228,12 +228,7 @@ impl Shared {
 
     /// Sizes of what stands in for a PTLAS of `instances` instances.
     pub(crate) fn tlas_sizes(&self, instances: u32) -> RtasSizes {
-        let whole = self.build_sizes(&ptlas_descriptor(0, instances, None));
-        let counted = self.build_sizes(&ptlas_descriptor(0, instances, Some(0)));
-        RtasSizes {
-            result_max: whole.result_max.max(counted.result_max),
-            scratch: whole.scratch.max(counted.scratch),
-        }
+        self.build_sizes(&ptlas_descriptor(0, instances))
     }
 }
 
@@ -327,19 +322,15 @@ impl CommandList<'_> {
         }
     }
 
-    /// Records the build of what stands in for a PTLAS from its `count` instances, or from as many
-    /// as `counted` holds then.
+    /// Records the build of what stands in for a PTLAS from its `count` instances.
     pub(crate) fn build_tlas(
         &mut self,
         dst: &ClassicAs,
         instances: GpuAddress,
         count: u32,
-        counted: Option<GpuAddress>,
         scratch: GpuAddress,
     ) {
-        let desc = ptlas_descriptor(instances.0, count, counted.map(|c| c.0));
-        self.time_step("build");
-        self.build_accel(dst, desc, false, scratch);
+        self.build_accel(dst, ptlas_descriptor(instances.0, count), false, scratch);
     }
 
     /// Writes the per-triangle data of a classic triangle BLAS, in memory the list keeps;
@@ -535,35 +526,10 @@ fn cluster_descriptor(
     d
 }
 
-/// What builds a PTLAS's stand-in from its `count` Metal instances at `instances`, or from as many as
-/// the word at `counted` says.
-fn ptlas_descriptor(
-    instances: u64,
-    count: u32,
-    counted: Option<u64>,
-) -> Retained<MTL4AccelerationStructureDescriptor> {
-    let d = match counted {
-        None => instances_descriptor(instances, count),
-        Some(counted) => {
-            let t = MTL4IndirectInstanceAccelerationStructureDescriptor::new();
-            // SAFETY: a kernel writes the count, at most `count`, and as many descriptors before
-            // the build.
-            unsafe {
-                let bytes = INSTANCE_BYTES * u64::from(count);
-                t.setInstanceDescriptorBuffer(range(instances, bytes));
-                t.setInstanceDescriptorStride(INSTANCE_BYTES as usize);
-                t.setMaxInstanceCount(count as usize);
-                t.setInstanceCountBuffer(range(counted, 4));
-            }
-            t.setInstanceDescriptorType(MTLAccelerationStructureInstanceDescriptorType::Indirect);
-            Retained::into_super(t)
-        }
-    };
-    d.setUsage(match crate::clusters::experiment("ORR_TLAS") {
-        Some("trace") => MTLAccelerationStructureUsage::PreferFastIntersection,
-        Some("plain") => MTLAccelerationStructureUsage::None,
-        _ => MTLAccelerationStructureUsage::PreferFastBuild,
-    });
+/// What builds a PTLAS's stand-in from its `count` Metal instances at `instances`.
+fn ptlas_descriptor(instances: u64, count: u32) -> Retained<MTL4AccelerationStructureDescriptor> {
+    let d = instances_descriptor(instances, count);
+    d.setUsage(MTLAccelerationStructureUsage::PreferFastBuild);
     d
 }
 

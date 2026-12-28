@@ -338,7 +338,6 @@ pub struct ComputePipeline {
     /// The size of the root the kernel holds inline; 0 for a root in GPU memory.
     pub(super) inline_root_bytes: u32,
     workgroup: [u32; 3],
-    pub(super) name: Box<str>,
 }
 
 impl ComputePipeline {
@@ -406,7 +405,6 @@ impl Shared {
             raw,
             inline_root_bytes: s.inline_root_bytes,
             workgroup: s.entry.workgroup,
-            name: format!("{name}:{}", s.entry.name.to_string_lossy()).into(),
         })
     }
 }

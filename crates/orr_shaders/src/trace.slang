@@ -592,7 +592,6 @@ Candidate candidate<T : ITraced>(inout RayQuery<RAY_FLAG_NONE> q, T traced)
             c.primitive_index = d[2];
         }
         c.custom_index &= 0xffffff;
-        c.instance_index = traced.tlas().metal_instance(c.instance_index);
     default:
         if (CLUSTER_STRUCTURES)
         {
@@ -740,8 +739,6 @@ Hit committed<T : ITraced>(inout RayQuery<RAY_FLAG_NONE> q, T traced)
             h.primitive_index = d[2];
         }
         h.custom_index &= 0xffffff;
-        if (h.hit)
-            h.instance_index = traced.tlas().metal_instance(h.instance_index);
     default:
         if (CLUSTER_STRUCTURES)
         {

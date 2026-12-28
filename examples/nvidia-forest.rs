@@ -116,7 +116,7 @@ fn report(samples: &[orr::scene::FrameStats]) {
         .collect();
     passes.sort_unstable_by(|a, b| b.1.total_cmp(&a.1));
     let apart = frame_to_frame_ms(samples.iter());
-    let listed = passes.iter().map(|(n, ms)| format!("{n} {ms:.2}"));
+    let listed = passes.iter().take(12).map(|(n, ms)| format!("{n} {ms:.2}"));
     log::info!(
         "{:.2} ms from one frame to the next in the median of {}; its passes, which overlap: {}",
         percentile(&apart, 0.5),

@@ -474,10 +474,8 @@ impl CommandList<'_> {
         dst: &ClassicAs,
         instances: GpuAddress,
         count: u32,
-        counted: Option<GpuAddress>,
         scratch: GpuAddress,
     ) {
-        assert!(counted.is_none(), "a build takes its count from the CPU");
         let geometries = [instances_geometry(instances)];
         let info = build_info(dst, PTLAS_FLAGS, &geometries, scratch);
         self.record_builds(&[info], &[&[count]]);
