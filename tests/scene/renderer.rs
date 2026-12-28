@@ -1472,12 +1472,11 @@ fn overlaps_paths(d: &Device) -> bool {
 }
 
 /// Ray reconstruction drops its history on a camera cut's frame and on the frame lit with
-/// the step from the reference to the exposure the view sets, and on no other, with every
-/// frame waited on and with frames left in flight. Each case gives its frames, then per
-/// frame whether ray reconstruction resets (`?`: either, the frame after a cut whose
-/// telemetry may not be back; `a`: on exactly one of them, by when the readback lands), then
-/// the frames lit with a step when each frame's telemetry is back before the next. Where
-/// frames may overlap, all of it but the cuts comes a frame later.
+/// a step in pre-exposure, and on no other but the frame lit with what an automatic cut's frame left,
+/// with every frame waited on and with frames left in flight. Each case gives its frames, then per
+/// frame whether ray reconstruction resets (`a`: on exactly one of them, by when the readback
+/// lands), then the frames lit with a step when each frame's telemetry is back before the next.
+/// Where frames may overlap, all of it but the cuts comes a frame later.
 #[test]
 fn ray_reconstruction_resets_on_the_frame_pre_exposure_steps() {
     for frames_in_flight in [renderer_desc().frames_in_flight, 1] {
@@ -1516,7 +1515,7 @@ fn resets_on_steps(frames_in_flight: u32) {
                 auto(true),
                 auto(true),
             ],
-            "T?FFaaF",
+            "TTFFaaF",
             "FFFFTFF",
         ),
         (
@@ -1528,16 +1527,15 @@ fn resets_on_steps(frames_in_flight: u32) {
         (
             "manual exposure over an unset view",
             vec![cut(auto(false)), manual, manual, manual],
-            "T?TF",
+            "TTTF",
             "FFTF",
         ),
         (
             "manual exposure over a view whose pre-exposure waits",
             vec![cut(auto(false)), auto(true), manual, manual, manual],
-            "T?FTF",
+            "TTFTF",
             "FFFTF",
         ),
-        // The step to the manual exposure is no cut's: nothing resets on it.
         (
             "manual exposure over an adapting view",
             vec![
@@ -1548,7 +1546,7 @@ fn resets_on_steps(frames_in_flight: u32) {
                 manual,
                 manual,
             ],
-            "TTFFFF",
+            "TTFFFT",
             "FTFFFT",
         ),
     ];
@@ -1674,7 +1672,7 @@ fn resets_on_steps(frames_in_flight: u32) {
                 && got
                     .chars()
                     .zip(reset.chars())
-                    .all(|(got, want)| matches!(want, '?' | 'a') || got == want)
+                    .all(|(got, want)| want == 'a' || got == want)
                 && either == usize::from(reset.contains('a'));
             assert!(
                 fits,
@@ -1696,12 +1694,12 @@ fn resets_on_steps(frames_in_flight: u32) {
                 .map(|step| if step { 'T' } else { 'F' })
                 .collect();
             assert_eq!(steps, stepped, "{name}, delayed {delayed}: steps");
-            // Every reset but a cut's lands on a step, the reads of `?` and `a` included.
+            // Every other reset than a cut's and the one after it lands on a step, wherever `a` read it.
             for (i, shot) in shots.iter().enumerate() {
                 let reset = got.as_bytes()[i] == b'T';
                 let step = steps.as_bytes()[i] == b'T';
                 assert!(
-                    !reset || shot.cut || step,
+                    !reset || shot.cut || i == 1 + usize::from(delayed) || step,
                     "{name}: frame {i} resets with no step"
                 );
             }
