@@ -255,8 +255,9 @@ area_test(
 # its own there, with what the target skips.
 LIGHTING_MODULES = {
     "caustics": [
-        # Their noise is wider than their limits, so they pass or fail by how the device rounds.
+        # Its noise is wider than its limit, so it passes or fails by how the device rounds.
         "--skip=a_ball_across_a_floors_straight_way_to_a_lamp_passes_its_chain_on",
+        # Takes longer than the others leave of the job's limit.
         "--skip=local_lights_over_glass_light_the_floor_by_its_apparent_depth",
     ],
     "dielectric": [],
