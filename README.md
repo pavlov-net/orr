@@ -55,8 +55,10 @@ See the [full feature list](https://orr.graphics/start/features/) on the docs si
 
 ## Getting started
 
+With [Bazelisk](https://github.com/bazelbuild/bazelisk) installed:
+
 ```sh
-cargo run -p orr_examples --example viewer
+bazelisk run //examples:viewer
 ```
 
 [Setup](https://orr.graphics/start/setup/) covers prerequisites (including DLSS on Windows and

@@ -96,6 +96,6 @@ apps start with three or four:
 1. **Build your own app (recommended):** Follow [Setup](/start/setup/) to install the prerequisites
    and fetch orr's build tools, then follow [Create your app](/start/your-app/) to wire up a fresh
    Cargo project.
-2. **Try the examples first:** If you want to see orr running before writing code, complete
-   [Setup](/start/setup/) and jump straight to [Try the examples](/start/examples/) to run `viewer`
-   or inspect your own glTF/USD models with `scene-viewer`.
+2. **Try the examples first:** If you want to see orr running before writing code, jump
+   straight to [Try the examples](/start/examples/) to run `viewer` or inspect your own glTF/USD
+   models with `scene-viewer`.

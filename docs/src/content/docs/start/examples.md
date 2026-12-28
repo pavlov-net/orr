@@ -8,17 +8,31 @@ sidebar:
 If you want to see orr running right away, or check a working reference for a specific feature,
 the repository includes a set of runnable programs in `examples/`.
 
-Make sure you've completed [Setup](/start/setup/) in your `orr` checkout first, then run any
-example from the repository root:
+Install [Bazelisk](https://github.com/bazelbuild/bazelisk) (`winget install Bazel.Bazelisk` on
+Windows, or `brew install bazelisk`) and your system's
+[OS dependencies](/start/setup/#2-install-os-dependencies-and-platform-sdks). Then run any example
+from anywhere in your `orr` checkout:
 
 ```sh
-cargo run -p orr_examples --example <name>
+bazelisk run //examples:<name>
 ```
+
+[Bazel](https://bazel.build/) downloads the Rust and Slang versions orr needs. On Windows and
+Linux, add `--dlss` before the example's name to download NVIDIA's DLSS SDK and build with it.
+
+An example's own flags go after `--`. Bazel starts it in a directory of its own, so give every file
+an absolute path, such as `$PWD/scene.glb` in a shell or PowerShell.
+
+:::note[With Cargo]
+After all of [Setup](/start/setup/), Cargo runs the examples too, from the repository root, and takes
+relative paths: `cargo run -p orr_examples --example <name> -- <flags>`. `physics` also needs
+`--features jolt`, and `gpui-overlay` needs `--features gpui`.
+:::
 
 ## Start with `viewer`
 
 ```sh
-cargo run -p orr_examples --example viewer
+bazelisk run //examples:viewer
 ```
 
 `viewer` path traces a small cooked showcase scene (gold knot, glossy and mirror spheres, glowing
@@ -39,16 +53,16 @@ displays it through its cameras (or frames the scene automatically if it has non
 interactive control panel for the sky, sun, fog, exposure, and real-time vs reference mode:
 
 ```sh
-cargo run -p orr_examples --example scene-viewer -- path/to/scene.glb
+bazelisk run //examples:scene-viewer -- $PWD/path/to/scene.glb
 ```
 
 It also opens a `.orr` pack, without cooking anything. Cook a large scene once with the
-[`orr_cook` command](/guides/assets/#option-b-cook-offline-with-the-orr_cook-cli), then view the
-pack:
+[`orr_cook` command](/guides/assets/#option-b-cook-offline-with-the-orr_cook-cli), which runs with
+Cargo and so needs all of [Setup](/start/setup/), then view the pack:
 
 ```sh
 cargo run --release -p orr_cook -- build assets/manifest.toml
-cargo run --release -p orr_examples --example scene-viewer -- assets/out/world.orr
+bazelisk run --config=release //examples:scene-viewer -- $PWD/assets/out/world.orr
 ```
 
 For a large glTF scene, set two options on the source in the manifest:
@@ -111,7 +125,7 @@ Most examples accept:
 | `dense-vegetation` | Forest, a meadow of `orr_terrain`'s grass, pond, and particles over a large heightfield (pass `--synthetic` to generate stand-in trees without external content). |
 | `bench` | GPU timings along fixed camera routes. Try `--script lakeside` with optional GLB or USD trees, static or rigged, via `--grove FILE`, and `--grove-node NAME` to pick trees out of a file that holds several. |
 | `rigid-parts` | Articulated rigid-part animation. |
-| `physics` | A USD stage simulated with Jolt through `orr_jolt`: crates, a lantern on a chain, a motor, a bridge that breaks, a cloth, and a person with hair and loose clothes who falls over when something hits them. Space throws balls, the left mouse button drags things around, and `C` (or `--shapes`) draws the collision shapes. Run with `--features jolt`. |
+| `physics` | A USD stage simulated with Jolt through `orr_jolt`: crates, a lantern on a chain, a motor, a bridge that breaks, a cloth, and a person with hair and loose clothes who falls over when something hits them. Space throws balls, the left mouse button drags things around, and `C` (or `--shapes`) draws the collision shapes. |
 | `nvidia-forest` | The content pack of NVIDIA's forest ray tracing sample, from a copy you download (`--scene DIR`): SpeedTree plants on instance pages across 5 km of `orr_terrain`'s ground and grass, swaying near the camera, with ferns and stones scattered around it. `--stand X,Z,YAW,PITCH,FOV` puts the camera at eye height. |
 | `streaming-stress` | Heavy meshlet and texture streaming under VRAM budgets. |
 
@@ -121,7 +135,7 @@ Most examples accept:
 | --- | --- |
 | `reconstruction` | DLSS (Windows and Linux) or MetalFX (macOS) ray reconstruction and frame generation with live hotkeys (`F` frame gen, `R` ray reconstruction, `H` HDR/SDR, `G` glare, `B` motion blur). |
 | `hdr-calibration` | HDR/SDR display encodings and calibration patterns. |
-| `gpui-overlay` | Compositing a GPUI interface through orr's UI hook (run with `--features gpui`). |
+| `gpui-overlay` | Compositing a GPUI interface through orr's UI hook. |
 
 Check the doc comment at the top of any file in `examples/` for its full list of flags and
 controls.
