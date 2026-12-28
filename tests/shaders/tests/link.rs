@@ -1,8 +1,8 @@
 use std::assert_matches;
 
-use orr_shaders::{DEFAULT_ENVIRONMENT, DEFAULT_MEDIUM, KernelSet, Mismatch};
+use orr_shaders::{DEFAULT_ENVIRONMENT, DEFAULT_MEDIUM, KernelSet, LinkPoint, Mismatch};
 use tests::shaders::link::renderer::MODULES as RENDERER;
-use tests::shaders::link::{AirData, edited, linked, unlinked};
+use tests::shaders::link::{AirData, edited, linked, orr_linked, unlinked};
 
 const PRIMARY: u32 = 0;
 const SECONDARY: u32 = 1;
@@ -93,13 +93,20 @@ fn displacement_environment_and_medium_reach_the_linked_types() {
 fn kernel_set_holds_the_kernels_that_declare_a_linked_point() {
     let mut kernels: Vec<&str> = linked::KERNELS.modules.iter().map(|m| m.kernel).collect();
     kernels.sort_unstable();
-    assert_eq!(kernels, ["resolve", "sky", "tessellate"]);
+    assert_eq!(
+        kernels,
+        [
+            "shaders_link.resolve",
+            "shaders_link.sky",
+            "shaders_link.tessellate"
+        ]
+    );
     linked::KERNELS
         .check(RENDERER)
         .unwrap_or_else(|e| panic!("{e}"));
     for &own in RENDERER {
         let m = linked::KERNELS.module(own).unwrap();
-        if own.kernel == "plain" {
+        if own.kernel == "shaders_link.plain" {
             assert!(core::ptr::eq(m, own));
         } else {
             assert!(m.linked && !own.linked, "{}", own.kernel);
@@ -132,8 +139,37 @@ fn kernel_set_names_its_linked_types() {
 #[test]
 fn a_set_built_against_an_edited_root_is_rejected() {
     let e = edited::KERNELS.check(RENDERER).unwrap_err();
-    assert_eq!(e.kernel, "resolve");
+    assert_eq!(e.kernel, "shaders_link.resolve");
     assert_matches!(e.reason, Mismatch::Interface { .. }, "{e}");
+}
+
+/// A set may hold several crates' kernels, and each crate checks its own.
+#[test]
+fn a_set_is_checked_against_the_kernels_of_the_crates_given() {
+    let modules = [linked::KERNELS.modules, orr_linked::KERNELS.modules].concat();
+    let both = KernelSet {
+        modules: modules.leak(),
+        ..linked::KERNELS
+    };
+    both.check(RENDERER).unwrap_or_else(|e| panic!("{e}"));
+
+    let all_but_resolve: Vec<_> = RENDERER
+        .iter()
+        .copied()
+        .filter(|m| m.kernel != "shaders_link.resolve")
+        .collect();
+    let e = linked::KERNELS.check(&all_but_resolve).unwrap_err();
+    assert_eq!(e.kernel, "shaders_link.resolve");
+    assert_eq!(e.reason, Mismatch::UnknownKernel);
+}
+
+/// The sky's kernel would otherwise keep the default environment and medium.
+#[test]
+fn a_set_built_without_a_kernel_that_uses_a_point_it_links_is_rejected() {
+    let e = orr_linked::KERNELS.check(RENDERER).unwrap_err();
+    assert_eq!(e.kernel, "shaders_link.sky");
+    let point = LinkPoint::Environment;
+    assert_eq!(e.reason, Mismatch::NotLinked { point });
 }
 
 mod hot_reload {
@@ -221,24 +257,53 @@ mod hot_reload {
                 "depth_offset = GROUND_DEPTH_OFFSET;",
                 "depth_offset = 0.25;",
             );
-            assert_eq!(reloaded(&mut w), ["resolve"]);
+            assert_eq!(reloaded(&mut w), ["shaders_link.resolve"]);
             assert!(reloaded(&mut w).is_empty());
         }
-        assert_eq!(reloaded(&mut w), ["resolve"]);
+        assert_eq!(reloaded(&mut w), ["shaders_link.resolve"]);
         let _air = Edit::new(
             src,
             "air.slang",
             "return exp(-(d.scattering + d.absorption) * t);",
             "return exp(-(d.scattering + d.absorption) * t * 0.5);",
         );
-        assert_eq!(reloaded(&mut w), ["sky"]);
+        assert_eq!(reloaded(&mut w), ["shaders_link.sky"]);
+    }
+
+    /// The build linked no medium into the kernel, which would run with the default one.
+    #[test]
+    fn an_edit_that_uses_another_link_point_takes_a_rebuild() {
+        let resolve = linked::KERNELS
+            .modules
+            .iter()
+            .find(|m| m.name == "shaders_link.resolve");
+        let resolve = *resolve.unwrap();
+        let hot = Editable::new(resolve, "ground.slang");
+        let mut w = watcher(&hot, &[resolve]);
+        let _ground = Edit::new(
+            &hot.src,
+            "ground.slang",
+            "import ground_offset;",
+            "import ground_offset;\nimport orr_lighting.media;\n\
+             extern struct Medium : IMedium = NoMedium;",
+        );
+        match &w.scan()[..] {
+            [Reload::Rejected { module, reason }] => {
+                assert_eq!(module.name, "shaders_link.resolve");
+                assert!(reason.contains("rebuild required"), "{reason}");
+            }
+            other => panic!("expected a rejected kernel, got {other:?}"),
+        }
     }
 
     /// The imports then find these, which no compile read: a SPIR-V form, and a file that comes
     /// before `ground-unit.slang`, whose import is in a module that comes from the kernel store.
     #[test]
     fn a_new_file_that_an_import_finds_reloads_the_kernel() {
-        let resolve = linked::KERNELS.modules.iter().find(|m| m.name == "resolve");
+        let resolve = linked::KERNELS
+            .modules
+            .iter()
+            .find(|m| m.name == "shaders_link.resolve");
         let resolve = *resolve.unwrap();
         let hot = Editable::new(resolve, "ground_offset.slang");
         let mut w = watcher(&hot, &[resolve]);
@@ -254,10 +319,10 @@ mod hot_reload {
         ] {
             {
                 let _new = NewFile::new(&hot.src, file, text);
-                assert_eq!(reloaded(&mut w), ["resolve"], "{file}");
+                assert_eq!(reloaded(&mut w), ["shaders_link.resolve"], "{file}");
                 assert!(reloaded(&mut w).is_empty(), "{file}");
             }
-            assert_eq!(reloaded(&mut w), ["resolve"], "without {file}");
+            assert_eq!(reloaded(&mut w), ["shaders_link.resolve"], "without {file}");
         }
     }
 }

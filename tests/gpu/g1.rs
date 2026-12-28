@@ -950,6 +950,12 @@ fn full_validation_reports_a_missing_barrier() {
     use orr_gpu::{
         ClearColor, ColorAttachment, ColorLoad, QueueKind, Rendering, StoreOp, Validation,
     };
+    if !tests::gpu::require(
+        !on_cpu(),
+        "the driver crashes on the shaders the layer instruments",
+    ) {
+        return;
+    }
     let d = match Device::new(&DeviceDesc {
         name: "tests full validation",
         validation: Validation::Full,

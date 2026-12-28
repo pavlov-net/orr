@@ -88,24 +88,6 @@ public void atomic_add_f32(float* p, float v)
     }
 }
 
-/// Adds `x` to `v`, which is in GPU memory, as a field of a struct there can be.
-[ForceInline]
-public void atomic_add_field_f32(__ref float v, float x)
-{
-    __target_switch
-    {
-    case metal:
-        metal_atomic_add_field_f32(v, x);
-    default:
-        InterlockedAdd(v, x);
-    }
-}
-
-void metal_atomic_add_field_f32(__ref float v, float x)
-{
-    __intrinsic_asm "atomic_fetch_add_explicit((device atomic_float*)($0), $1, memory_order_relaxed)";
-}
-
 void metal_atomic_add_f32(float* p, float v)
 {
     __intrinsic_asm "atomic_fetch_add_explicit((device atomic_float*)($0), $1, memory_order_relaxed)";

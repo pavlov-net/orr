@@ -3,8 +3,9 @@
 //! sampling.
 
 use orr_gpu::{
-    Allocation, CommandList, ComputePipeline, Device, Format, GpuPtr, Hazards, MemoryKind, Stages,
-    StorageImageIndex, Texture, TextureDesc, TextureMemory, TextureUsage, ViewDesc,
+    Allocation, CommandList, ComputePipeline, Device, Format, GpuPtr, Hazards, ImageSlots,
+    MemoryKind, Stages, StorageImageIndex, Texture, TextureDesc, TextureMemory, TextureUsage,
+    ViewDesc,
 };
 use orr_scene::SceneRoot;
 
@@ -24,12 +25,11 @@ const PYRAMID_ROOTS: usize = LEVELS as usize + 1;
 const PYRAMID_LEN: u64 = (4 * ENVIRONMENT_SIZE as u64 * ENVIRONMENT_SIZE as u64 - 1) / 3;
 
 pub(crate) struct EnvironmentBake {
-    device: Device,
     bake: ComputePipeline,
     mean: ComputePipeline,
     build: ComputePipeline,
     map: Texture,
-    map_slots: [u32; 2],
+    _slots: ImageSlots,
     storage: StorageImageIndex,
     pyramid: Allocation<f32>,
     partials: Allocation<[f32; 4]>,
@@ -48,9 +48,9 @@ impl EnvironmentBake {
             TextureUsage::SAMPLED | TextureUsage::STORAGE,
         );
         let map = device.create_texture(&desc, TextureMemory::Dedicated, "environment map")?;
-        let map_slots = [device.alloc_image_slot()?, device.alloc_image_slot()?];
-        let storage = device.write_storage(map_slots[0], &map, &ViewDesc::default());
-        let sampled = device.write_sampled(map_slots[1], &map, &ViewDesc::default());
+        let mut slots = ImageSlots::new(device);
+        let storage = slots.storage(&map, &ViewDesc::default())?;
+        let sampled = slots.sampled(&map, &ViewDesc::default())?;
         let pyramid = device.gpu_malloc::<f32>(
             MemoryKind::DeviceLocal,
             PYRAMID_LEN,
@@ -87,12 +87,11 @@ impl EnvironmentBake {
             );
         }
         Ok(Self {
-            device: device.clone(),
             bake: pipeline(device, kernels, &bake::MODULE, "main")?,
             mean: pipeline(device, kernels, &pyramid::MODULE, "mean")?,
             build: pipeline(device, kernels, &pyramid::MODULE, "build")?,
             map,
-            map_slots,
+            _slots: slots,
             storage,
             pyramid,
             partials,
@@ -138,13 +137,5 @@ impl EnvironmentBake {
 
     pub(crate) fn environment(&self) -> GpuPtr<EnvironmentGpu> {
         self.record.gpu()
-    }
-}
-
-impl Drop for EnvironmentBake {
-    fn drop(&mut self) {
-        for slot in self.map_slots {
-            self.device.free_image_slot_after_submitted(slot);
-        }
     }
 }

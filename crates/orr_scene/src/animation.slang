@@ -49,7 +49,7 @@ struct AnimationRoot
 }
 ORR_ROOT(AnimationRoot);
 
-// The animation kernels are made with and without MAY2_RUNS.
+// The animation kernels are made with and without MAY2_ZONES.
 export static const bool PATH_SPECIALIZES = true;
 
 // Whether group `g` is an instance page with an aggregate.
@@ -81,7 +81,7 @@ bool stood_in(SceneRoot* s, uint slot, InstanceGpu inst, GroupGpu* g)
 [numthreads(64, 1, 1)]
 void aggregates(uint3 id: SV_DispatchThreadID)
 {
-    uint slot = id.x;
+    uint slot = grid_thread(id);
     if (slot >= root.slots)
         return;
     SceneRoot* s = root.scene;
@@ -108,7 +108,7 @@ void aggregates(uint3 id: SV_DispatchThreadID)
 [numthreads(64, 1, 1)]
 void animate(uint3 id: SV_DispatchThreadID)
 {
-    uint slot = id.x;
+    uint slot = grid_thread(id);
     if (slot >= root.slots)
         return;
     SceneRoot* s = root.scene;
@@ -130,7 +130,7 @@ void animate(uint3 id: SV_DispatchThreadID)
     // A copy that can hold runs keeps its runs and motion in a run state, which it gives back once
     // it holds no run and can hold none.
     RunStateGpu* runs = run_state(s, st.runs);
-    bool holds = may2(MAY2_RUNS) && inst.flags != 0 && (inst.flags & INSTANCE_SKINNED) == 0
+    bool holds = may2(MAY2_ZONES) && inst.flags != 0 && (inst.flags & INSTANCE_SKINNED) == 0
         && may_hold_runs(inst, model);
     if (holds)
     {

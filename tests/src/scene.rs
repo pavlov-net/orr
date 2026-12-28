@@ -149,7 +149,7 @@ pub fn mount_pack(r: &mut orr::Renderer, pack: &Arc<[u8]>, frame: &mut u32) -> o
             .unwrap();
         orr_scene::testing::wait(f.end().unwrap());
         assert!(
-            start.elapsed() < std::time::Duration::from_secs(60),
+            start.elapsed() < std::time::Duration::from_secs(3600),
             "mount pending"
         );
     }

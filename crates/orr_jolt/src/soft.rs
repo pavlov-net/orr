@@ -1,5 +1,6 @@
 //! Soft bodies in a scene, and what they hang from.
 
+use std::collections::BTreeMap;
 use std::slice;
 use std::sync::Arc;
 
@@ -119,12 +120,13 @@ pub(crate) struct SoftBodies {
     /// Where the joints of each body that follows some were expected after the last step, in the
     /// world.
     pub(crate) skins: FxHashMap<BodyId, Vec<DAffine3>>,
-    pub(crate) worn: FxHashMap<BodyId, Garment>,
+    /// By [`BodyId::bits`], the order they step in.
+    pub(crate) worn: BTreeMap<u32, Garment>,
 }
 
 /// Wakes `soft_body`. Jolt doesn't step the `worn` ones, and mustn't have them awake.
-pub(crate) fn wake(worn: &mut FxHashMap<BodyId, Garment>, world: &mut World, soft_body: &BodyId) {
-    match worn.get_mut(soft_body) {
+pub(crate) fn wake(worn: &mut BTreeMap<u32, Garment>, world: &mut World, soft_body: &BodyId) {
+    match worn.get_mut(&soft_body.bits()) {
         Some(garment) => garment.still = 0.0,
         None => {
             world.activate(soft_body);
@@ -135,10 +137,10 @@ pub(crate) fn wake(worn: &mut FxHashMap<BodyId, Garment>, world: &mut World, sof
 impl SoftBodies {
     /// Sends the held vertices to where the bodies they are attached to will be after a step.
     pub(crate) fn pull(&mut self, world: &mut World, seconds: f32) {
-        for (soft_body, garment) in &mut self.worn {
+        for garment in self.worn.values_mut() {
             // A force has woken it, or it was restored from before it was worn.
-            if world.is_active(soft_body) {
-                world.deactivate(soft_body);
+            if world.is_active(&garment.body) {
+                world.deactivate(&garment.body);
                 garment.still = 0.0;
             }
         }
@@ -172,7 +174,7 @@ impl SoftBodies {
     /// Shows what `world` has now, without motion from what it had before.
     pub(crate) fn jump_all(&mut self, world: &mut World) {
         let Self { skins, worn, .. } = self;
-        skins.retain(|body, expected| match worn.get(body) {
+        skins.retain(|body, expected| match worn.get(&body.bits()) {
             // The next `Step::skin` places it, and until then it is about right.
             Some(garment) => {
                 let joints = garment.on.joints(world, expected);
@@ -203,7 +205,7 @@ impl SoftBodies {
         self.drawn.retain(|drawn| drawn.body != *body);
         self.skins.remove(body);
         // Jolt would leave it among the bodies that are awake, since it is out of its broad phase.
-        if self.worn.remove(body).is_some() && world.is_active(body) {
+        if self.worn.remove(&body.bits()).is_some() && world.is_active(body) {
             world.deactivate(body);
         }
         for garment in self.worn.values_mut() {

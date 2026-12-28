@@ -576,6 +576,73 @@ fn sprig(n: u32, reach: f32) -> (Vec<Vec3>, Vec<Vec3>, Vec<Vec2>, Vec<u32>) {
     (p, normals, uv, tris)
 }
 
+/// A library mesh's joints pose it as a skin's do a glTF tree: its mesh and its cards model name
+/// each with its pivot and what it hangs from, the first roots of a plant from its first joint.
+#[test]
+fn library_joints_sway() {
+    use orr_cook::{MeshJoints, MeshMaker};
+    use orr_pack::skeleton::NO_PARENT;
+    let mut mesh = leafy(&leaf(7), &[0.8, 1.0, 1.2]);
+    let parts = mesh.parts.as_mut().unwrap();
+    // The ground, the trunk from it, and each leaf from the trunk.
+    let copies = parts.copies.as_ref().unwrap();
+    parts.count = 2 + copies.placements.len() as u16;
+    parts.values = (copies.of.iter())
+        .map(|&c| {
+            if c == orr_cook::MeshCopies::NONE {
+                1
+            } else {
+                2 + c as u16
+            }
+        })
+        .collect();
+    let [a, b, c] = copies.placements[..] else {
+        panic!("three leaves");
+    };
+    let [a, b, c] = [a, b, c].map(|p| p.translation.as_vec3());
+    let pivots = [Vec3::ZERO, Vec3::Y * 0.1, a, b, c];
+    parts.joints = Some(MeshJoints {
+        parents: vec![NO_PARENT, NO_PARENT, 1, 1, 1],
+        pivots: pivots.to_vec(),
+    });
+    let leaves = Material {
+        double_sided: 1,
+        ..Material::default()
+    };
+    let manifest = Manifest {
+        archives: vec![ArchiveSpec::new(
+            Target::Memory,
+            vec![AssetSpec {
+                name: "m".into(),
+                source: Source::MakeMesh {
+                    make: MeshMaker::new(move || mesh.clone()),
+                    materials: vec![Material::default(), leaves],
+                    settings: MeshSettings {
+                        foliage: Some(FoliageSettings {
+                            density: Some(0.05),
+                            ..FoliageSettings::default()
+                        }),
+                        ..MeshSettings::default()
+                    },
+                },
+            }],
+        )],
+    };
+    let mut cooked = orr_cook::cook(&manifest, &Default::default()).unwrap();
+    let a = Archive::from_memory(cooked.memory.remove(0)).unwrap();
+    let info = |name: &str| {
+        let e = a.find(AssetId::from_name(name)).unwrap();
+        MeshInfo::parse(&read(&a, &a.blobs(e)[0])).unwrap()
+    };
+    let (tree, cards) = (info("m/mesh"), info("m/cards/mesh"));
+    let parents: Vec<u16> = tree.joints.iter().map(|j| j.parent).collect();
+    assert_eq!(parents, [NO_PARENT, 0, 1, 1, 1]);
+    let rests: Vec<[f32; 3]> = tree.joints.iter().map(|j| j.pivot).collect();
+    assert_eq!(rests, pivots.map(|p| p.to_array()));
+    assert!(tree.joint_motion[2..].iter().all(|m| m.sway_still > 0.0));
+    assert_eq!(cards.joints, tree.joints);
+}
+
 /// Two foliage models whose copies place one leaf geometry bake as one family: both place one
 /// shape of it, shrunk by the larger scale either places it at, and their cards models take one
 /// error. A model that shares nothing cooks as it does where no family forms.
