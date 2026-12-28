@@ -65,8 +65,10 @@ struct Root
     // Experiment: draws each ready-drawn sample is resampled from for a surface of its tile; 0 for
     // one draw as it comes.
     uint resample;
-    // Experiment: in hundredths, the vertices the directional light is taken to have reached and
-    // missed beside those counted, and no least share it misses; 0 for one each and SEEN_MIN.
+    // Experiment, in the low 12 bits: in hundredths, the vertices the directional light is taken to
+    // have reached and missed beside those counted, and no least share it misses; 0 for one each and
+    // SEEN_MIN. In the next 8, what a pixel of the tiles around counts for, in percent; in the top
+    // one, whether pixels read their own tile's share (`LocalLights.directional_seen` below 0).
     uint seen_prior;
     // The world cache with the view's lights by place.
     WorldCacheGpu* cache;
@@ -85,7 +87,7 @@ groupshared uint chosen[LOCAL_LIGHTS];
 groupshared uint tree;
 // Surfaces in the tile, those that found feedback, those whose first vertex took a directional
 // light, and those of them it reached.
-groupshared uint surfaces[4];
+groupshared uint surfaces[6];
 // The tile's surface points' box as `ordered` floats, the largest distance from its center,
 // and the smallest cosine of their normals to their mean.
 groupshared uint bounds_lo[3];
@@ -240,7 +242,7 @@ void main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID, uint lane: SV
         gathered_ids[lane] = NO_LIGHT;
         gathered_counts[lane] = 0;
     }
-    if (lane < 4)
+    if (lane < 6)
         surfaces[lane] = 0;
     if (lane < 3)
     {
@@ -273,6 +275,18 @@ void main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID, uint lane: SV
     }
     if (id != NO_LIGHT)
         gather(id);
+    float around = 0.01 * float((root.seen_prior >> 12) & 0xff);
+    if (around > 0.0 && lane % 4 == 0)
+    {
+        uint2 drawn = pcg3d(uint3(group.xy * LOCAL_TILE + thread.xy, root.frame ^ pcg(root.seed))).xy % (3 * LOCAL_TILE);
+        int2 near = int2(group.xy * LOCAL_TILE + drawn) - int(LOCAL_TILE) - int2(local_tile_offset(root.frame, root.seed));
+        Fed other = { NO_LIGHT, 0 };
+        if (all(near >= 0) && all(uint2(max(near, int2(0))) < root.gbuffer.extent) && reprojected(uint2(near), other) && fed_directional(other.word))
+        {
+            InterlockedAdd(surfaces[4], 4);
+            InterlockedAdd(surfaces[5], fed_seen(other.word) ? 4 : 0);
+        }
+    }
     GroupMemoryBarrierWithGroupSync();
 
     // A lane per gathered light. Feedback is the last frame's: an entry this frame's selection
@@ -345,11 +359,15 @@ void main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID, uint lane: SV
         // One vertex each that the light reached and missed beside those counted: a half without
         // any.
         out.directional_seen = clamp(float(surfaces[3] + 1) / float(surfaces[2] + 2), SEEN_MIN, 1.0 - SEEN_MIN);
-        if (root.seen_prior > 0)
+        float prior = 0.01 * float(root.seen_prior & 0xfff);
+        if (prior > 0.0)
         {
-            float prior = 0.01 * float(root.seen_prior);
-            out.directional_seen = max((float(surfaces[3]) + prior) / (float(surfaces[2]) + 2.0 * prior), SEEN_MIN);
+            float hits = float(surfaces[3]) + around * float(surfaces[5]) + prior;
+            float tries = float(surfaces[2]) + around * float(surfaces[4]) + 2.0 * prior;
+            out.directional_seen = max(hits / tries, SEEN_MIN);
         }
+        if ((root.seen_prior >> 31) != 0)
+            out.directional_seen = -out.directional_seen;
         if (!bounded)
         {
             out.receiver = float4(0.0, 0.0, 0.0, -1.0);

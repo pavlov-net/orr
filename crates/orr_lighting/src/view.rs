@@ -567,7 +567,8 @@ const PINHOLE: ThinLens = ThinLens {
 pub const MAX_LOCAL_LIGHT_SHARE: f32 = 0.9;
 
 /// Experiment: hundredths of a vertex that the directional light is taken to have reached, and as
-/// much to have missed, beside a tile's own; 0 for one each and a cap of 95% on the share.
+/// much to have missed, beside a tile's own; 0 for one each and a cap of 95% on the share. The
+/// bits from 12 on are the root's (`local::Root::seen_prior`).
 pub static SEEN_TRIAL: AtomicU32 = AtomicU32::new(0);
 
 /// Experiment: the update block in place of the scene's, 0 for that.

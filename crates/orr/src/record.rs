@@ -279,7 +279,11 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             // Percent, in quarters.
             "seen" => l.experiment |= (int() / 25 + 1).min(3) << 2,
             // Hundredths; 0 for today's estimate of whether the sun reaches a tile.
-            "seen_prior" => seen_prior = int(),
+            "seen_prior" => seen_prior |= int().min(4095),
+            // Percent that a pixel of the tiles around counts for in it.
+            "seen_near" => seen_prior |= int().min(255) << 12,
+            // Pixels read the share of their own tile, not of the one they take lights from.
+            "seen_own" => seen_prior |= int().min(1) << 31,
             "walks" => l.experiment |= int() << 8,
             "view_roulette" => l.experiment |= int() << 12,
             "bounce_roulette" => l.experiment |= int() << 16,

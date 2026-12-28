@@ -857,6 +857,16 @@ public LocalLights* pixel_local_lights(PathRoot r, uint2 pixel)
     return tile_local_lights(r.local, r.local_columns, r.frame, r.seed, pixel, r.gbuffer.extent);
 }
 
+// `LocalLights.directional_seen` of the sampler `local` that `pixel` reads, or of its own tile's.
+public float tile_seen(PathRoot r, LocalLights* local, uint2 pixel)
+{
+    float seen = local.directional_seen;
+    if (seen >= 0.0)
+        return seen;
+    uint2 t = (pixel + local_tile_offset(r.frame, r.seed)) / LOCAL_TILE;
+    return abs(r.local[t.y * r.local_columns + t.x].directional_seen);
+}
+
 // What next-event estimation weighs light by at a vertex: a surface's BSDF or a medium's
 // phase function.
 interface IScatter

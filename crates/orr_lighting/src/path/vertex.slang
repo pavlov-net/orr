@@ -1125,7 +1125,7 @@ LightPick resample_light<let LOCAL : bool, B : ILightDensity>(PathRoot r, B b, f
             bool wins;
             float seen = 0.5;
             if (directional && LOCAL && local && v.local != nullptr)
-                seen = v.local.directional_seen;
+                seen = tile_seen(r, v.local, pixel);
             // Each of two winners may have half of the candidates, which they then never share.
             float others = w;
             if (two && halves)
