@@ -29,11 +29,6 @@ common:windows --features=-fastbuild
 # A short name for the setting in bazel/BUILD.bazel.
 common --flag_alias=dlss=//bazel:dlss
 
-# Only orr's own MODULE.bazel and the module that defines a language's toolchains register any for it.
-# Without this Bazel fetches those of every language its tools' modules know, and inspects the
-# machine's Swift compiler in every build.
-common --incompatible_restrict_non_root_registrations
-
 # In every build, as a build with other settings than the last loads the workspace again.
 build --@rules_rust//rust/settings:clippy.toml=//:clippy.toml
 build --@rules_rust//rust/settings:clippy_flag=-Dwarnings

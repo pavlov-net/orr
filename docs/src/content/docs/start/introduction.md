@@ -37,13 +37,9 @@ orr targets modern GPU features:
 | --- | --- | --- |
 | Windows | NVIDIA RTX GPU with a current driver | DLSS (Ray Reconstruction, Super Resolution, DLAA, Frame Generation) via NVIDIA's DLSS SDK |
 | macOS | Apple silicon on a current macOS with Xcode and its Metal toolchain | MetalFX (Ray Reconstruction, upscaling, frame interpolation) built into the macOS SDK |
-| Linux | NVIDIA RTX GPU with a current driver | DLSS, as on Windows |
+| Linux | NVIDIA RTX GPU with a current driver | Runs without DLSS (orr links NVIDIA NGX on Windows only) |
 
-On Windows and Linux, orr starts on any GPU whose Vulkan driver has the features it requires, and
-names the missing ones where it can't. It isn't tested on AMD or Intel GPUs. On Linux it presents to
-X11 and Wayland windows, in SDR.
-
-On a Linux machine without a GPU, orr also runs on
+On a Linux machine without such a GPU, orr also runs on
 [lavapipe](https://docs.mesa3d.org/drivers/llvmpipe.html), the Vulkan driver of Mesa 26.3 that
 renders on the CPU. That is enough to run tests, but far too slow for real time.
 
@@ -68,7 +64,6 @@ apps start with three or four:
 | Crate | When to add it |
 | --- | --- |
 | [`orr_atmosphere`](/rust/orr_atmosphere/) | Physically based spectral sky, sun, moon, and aerial perspective (haze/fog). |
-| [`orr_terrain`](/rust/orr_terrain/) | Your land under your own materials, from stones to mountains, and fields of grass that sway in the wind. |
 | [`orr_shaders`](/rust/orr_shaders/) | Used in `build.rs` to link `orr_atmosphere` or your own Slang shaders into orr's kernels. |
 | [`orr_animation`](/rust/orr_animation/) | Skeletal animation playback, nested crossfades, two-bone IK, and GPU skinning pools. |
 | [`orr_jolt`](/rust/orr_jolt/) | Physics with [Jolt](https://github.com/jrouwe/JoltPhysics): rigid bodies, joints, and collision shapes cooked from USD, moving orr's models, cloth, and hair. |
@@ -96,6 +91,6 @@ apps start with three or four:
 1. **Build your own app (recommended):** Follow [Setup](/start/setup/) to install the prerequisites
    and fetch orr's build tools, then follow [Create your app](/start/your-app/) to wire up a fresh
    Cargo project.
-2. **Try the examples first:** If you want to see orr running before writing code, jump
-   straight to [Try the examples](/start/examples/) to run `viewer` or inspect your own glTF/USD
-   models with `scene-viewer`.
+2. **Try the examples first:** If you want to see orr running before writing code, complete
+   [Setup](/start/setup/) and jump straight to [Try the examples](/start/examples/) to run `viewer`
+   or inspect your own glTF/USD models with `scene-viewer`.

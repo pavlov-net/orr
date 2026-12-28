@@ -12,8 +12,8 @@ use orr_pack::groom::{GroomHeader, GroomInfo, GroomSection, StrandVertex};
 use crate::material::MaterialId;
 use crate::memory::UploadWindow;
 use crate::pipelines::{PipelineId, Pipelines};
-use crate::producer::Palette;
-use crate::raster::thread_grid;
+use crate::producer::{OriginPolicy, Palette};
+use crate::raster::dispatch_grid;
 use crate::scene::{InstanceFlags, ModelId, TransformGroupId};
 use crate::shaders::groom_strands::{self, GroomRoot};
 use crate::{Error, Result};
@@ -32,6 +32,8 @@ pub struct GroomDesc {
     pub pose: GroomPose,
     /// `None` takes the model's.
     pub material: Option<MaterialId>,
+    /// Where rays leaving the copy's surface start.
+    pub origin: OriginPolicy,
     /// The copy's flags.
     pub flags: InstanceFlags,
     /// Read by linked surfaces and hit shading through `SurfaceInput`, never by orr.
@@ -46,6 +48,7 @@ impl Default for GroomDesc {
             transform: (TransformGroupId(0), 0),
             pose: GroomPose::Rest,
             material: None,
+            origin: OriginPolicy::Default,
             flags: InstanceFlags::RASTER | InstanceFlags::RAY,
             user_tag: 0,
         }
@@ -213,7 +216,7 @@ pub(crate) fn record(
     list.begin_pass("grooms", false);
     for r in roots {
         let root = window.put_root(device, r)?;
-        let groups = thread_grid(r.strand_count);
+        let groups = dispatch_grid(r.strand_count.div_ceil(64));
         if r.fresh != 0 {
             list.dispatch(p.get(k.strands), root, groups);
         }

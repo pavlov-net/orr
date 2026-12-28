@@ -197,15 +197,6 @@ public float unit_factor(float3x3 m)
     return unit_factor(max(abs(m[0]), max(abs(m[1]), abs(m[2]))));
 }
 
-/// `l` turned by the rotation that takes the unit vector `from` the shortest way to `to`, which
-/// isn't its opposite.
-[TreatAsDifferentiable]
-public float3 turned(float3 l, float3 from, float3 to)
-{
-    float3 half_way = from + to;
-    return l - dot(l, half_way) / (1.0 + dot(from, to)) * half_way + 2.0 * dot(l, from) * to;
-}
-
 /// The direction of `v` at any size, where `safe_normalize` takes a small one for zero, and
 /// `fallback` where `v` is 0 or not finite.
 public float3 unit_direction(float3 v, float3 fallback = float3(0, 0, 1))

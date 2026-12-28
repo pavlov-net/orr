@@ -334,12 +334,6 @@ fn damaged_archives_fail_by_name() {
     toc[index as usize + 200] ^= 1;
     assert_matches!(from(toc).err(), Some(Error::CorruptToc));
 
-    // Files are read through the index's copy of the header, so the two have to agree.
-    let mut head = good.to_vec();
-    let reserved = std::mem::offset_of!(orr_pack::Header, _reserved);
-    head[reserved] ^= 1;
-    assert_matches!(from(head).err(), Some(Error::CorruptToc));
-
     let short = good[..good.len() - 4096].to_vec();
     assert_matches!(from(short).err(), Some(Error::Truncated { .. }));
     assert_matches!(

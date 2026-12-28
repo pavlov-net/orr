@@ -418,303 +418,6 @@ fn varying_subdivision_rules_read_at_the_time_read() {
     assert!(a.is_ok_and(|a| has(&a, "u/subd")));
 }
 
-/// Settings that cut subdivision surfaces to within 5 mm.
-fn refined() -> UsdSettings {
-    UsdSettings {
-        subdivision: Subdivision::Refined,
-        subdivision_error: 0.005,
-        ..Default::default()
-    }
-}
-
-fn cook_refined(d: &std::path::Path, body: &str) -> (Archive, Vec<String>) {
-    cook_and_warn(d, HEAD, body, refined()).unwrap()
-}
-
-/// `mesh.h`: `catmullClark` is "The default, Catmull-Clark subdivision", and "Normals should not
-/// be authored on a subdivision mesh, since subdivision algorithms define their own normals". The
-/// surface of a cube with corners at 1 has a corner of the cube at $(9 v + 4 \sum e + \sum f) / 24$
-/// over the points around it, 1/2 on each axis, and the middles of its faces farthest out, at
-/// 68/81. Its uvs, which are its x and y at every point and join everywhere, stay so under a
-/// `faceVaryingLinearInterpolation` of `none`: "No interpolation is linear".
-#[test]
-fn a_refined_cube_is_its_limit_surface_on_either_winding() {
-    let points = Vec::from_fn(8, |i| {
-        [0, 1, 2].map(|k| if i >> k & 1 == 1 { 1.0 } else { -1.0f32 })
-    });
-    let faces: [[u32; 4]; 6] = [
-        [0, 2, 3, 1],
-        [4, 5, 7, 6],
-        [0, 1, 5, 4],
-        [2, 6, 7, 3],
-        [0, 4, 6, 2],
-        [1, 3, 7, 5],
-    ];
-    for orientation in ["rightHanded", "leftHanded"] {
-        let turned = faces.map(|[a, b, c, d]| match orientation {
-            "leftHanded" => [a, d, c, b],
-            _ => [a, b, c, d],
-        });
-        let indices = format!("{:?}", turned.as_flattened());
-        let body = format!(
-            r#"def Mesh "Cube"
-{{
-    uniform token orientation = "{orientation}"
-    int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
-    int[] faceVertexIndices = {indices}
-    int[] holeIndices = [2]
-    token faceVaryingLinearInterpolation = "none"
-    point3f[] points = {}
-    normal3f[] normals = [(0, 1, 0)] (
-        interpolation = "constant"
-    )
-    texCoord2f[] primvars:st = {} (
-        interpolation = "faceVarying"
-    )
-    int[] primvars:st:indices = {indices}
-}}"#,
-            usd_list(points.iter().copied()),
-            usd_list(points.iter().map(|p| [p[0], p[1]])),
-        );
-        let (a, warnings) = cook_refined(&dir(&format!("refined-{orientation}")), &body);
-        assert!(warnings.is_empty(), "{warnings:?}");
-        assert!(!has(&a, "u/subd"));
-        let corners = corners(&a, "u/mesh");
-        let mut far = [0.0f32; 3];
-        for (p, _, uv) in &corners {
-            assert!(
-                (uv[0] - p.x).abs() < 2e-3 && (uv[1] - (1.0 - p.y)).abs() < 2e-3,
-                "{orientation}: uv {uv:?} at {p}"
-            );
-            far = std::array::from_fn(|k| far[k].max(p[k].abs()));
-        }
-        assert!(
-            far.iter().all(|f| (f - 68.0 / 81.0).abs() < 1e-3),
-            "{orientation}: reaches {far:?}"
-        );
-        for tri in corners.as_chunks::<3>().0 {
-            let flat = (tri[1].0 - tri[0].0).cross(tri[2].0 - tri[0].0).normalize();
-            assert!(
-                tri.iter().all(|c| c.1.dot(flat) > 0.9),
-                "{orientation}: {tri:?} faces {flat}"
-            );
-        }
-        let middle = Vec3::NEG_Y * (68.0 / 81.0);
-        let near = |to: Vec3| corners.iter().find(|c| c.0.distance(to) < 1e-3);
-        assert!(near(middle).is_none(), "{orientation}: the hole is drawn");
-        let corner = near(Vec3::splat(0.5)).expect("a corner of the cube");
-        assert!(corner.1.dot(Vec3::ONE.normalize()) > 0.9999, "{corner:?}");
-    }
-}
-
-/// The error is a length in the scene, whatever scales the mesh there, and a collider keeps to it
-/// where it is allowed none of its own.
-#[test]
-fn a_refined_mesh_is_as_fine_as_its_size_in_the_scene_asks() {
-    let triangles = |name: &str, unit: f32, size: f32, scale: f32, instanced: bool| {
-        let points = Vec::from_fn(4, |i| {
-            [(i & 1) as f32, (i >> 1) as f32, (i % 3).min(1) as f32].map(|x| x * size)
-        });
-        let scales = format!("({scale}, {scale}, {scale})");
-        let place = match instanced {
-            true => String::new(),
-            false => format!(
-                r#"float3 xformOp:scale = {scales}
-    uniform token[] xformOpOrder = ["xformOp:scale"]"#
-            ),
-        };
-        let sheet = format!(
-            r#"def Mesh "Sheet" (
-    prepend apiSchemas = ["PhysicsCollisionAPI"]
-)
-{{
-    int[] faceVertexCounts = [4]
-    int[] faceVertexIndices = [0, 1, 3, 2]
-    token interpolateBoundary = "edgeOnly"
-    point3f[] points = {}
-    {place}
-}}"#,
-            usd_list(points.into_iter())
-        );
-        let (body, mesh) = match instanced {
-            false => (sheet, "u/mesh".into()),
-            true => (
-                format!(
-                    r#"def PointInstancer "I"
-{{
-    rel prototypes = [</I/Sheet>]
-    int[] protoIndices = [0, 0]
-    point3f[] positions = [(0, 0, 0), (9, 0, 0)]
-    float3[] scales = [(1, 1, 1), {scales}]
-{sheet}
-}}"#
-                ),
-                ModelName::source("Sheet").mesh("u"),
-            ),
-        };
-        let head = HEAD.replace("metersPerUnit = 1", &format!("metersPerUnit = {unit}"));
-        let settings = UsdSettings {
-            physics: PhysicsSettings {
-                error: 0.0,
-                ..Default::default()
-            },
-            ..refined()
-        };
-        let (a, _) = simulated_with(&format!("refined-scale-{name}"), &head, &body, settings);
-        let collided = collided(&a, &physics_of(&a, "u").shapes[0]);
-        let drawn = corners(&a, &mesh).len() / 3;
-        assert_eq!(collided, drawn, "{name}");
-        drawn
-    };
-    let large = triangles("points", 1.0, 8.0, 1.0, false);
-    assert_eq!(large, triangles("xform", 1.0, 1.0, 8.0, false));
-    assert_eq!(large, triangles("unit", 0.5, 2.0, 8.0, false));
-    assert_eq!(large, triangles("instance", 1.0, 1.0, 8.0, true));
-    assert!(large > triangles("small", 1.0, 1.0, 1.0, false));
-}
-
-/// `schemas.dox`: skinning takes `jointIndices` and `jointWeights` per point, "vertex" primvars,
-/// and `primvar.h` gives those "the same basis functions as the surface". Weights that rise with x
-/// over the points of a bent strip then rise with x over its surface.
-#[test]
-fn a_refined_meshs_skin_follows_the_surface() {
-    let points: [[f32; 3]; 8] =
-        std::array::from_fn(|i| [(i / 2) as f32, [0.0, 1.0, 1.0, 0.0][i / 2], (i % 2) as f32]);
-    let weights = usd_list(points.iter().map(|p| [1.0 - p[0] / 3.0, p[0] / 3.0]));
-    let weights = weights.replace("), (", ", ").replace(['(', ')'], "");
-    let strip = format!(
-        r#"uniform token subdivisionScheme = "catmullClark"
-        int[] faceVertexCounts = [4, 4, 4]
-        int[] faceVertexIndices = [0, 1, 3, 2, 2, 3, 5, 4, 4, 5, 7, 6]
-        point3f[] points = {}"#,
-        usd_list(points.iter().copied())
-    );
-    let influences = format!(
-        r#"int[] primvars:skel:jointIndices = [0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1] (
-            elementSize = 2
-            interpolation = "vertex"
-        )
-        float[] primvars:skel:jointWeights = {weights} (
-            elementSize = 2
-            interpolation = "vertex"
-        )"#
-    );
-    let body = skinned("", "")
-        .replace(TRIANGLE, &strip)
-        .replace(INFLUENCES, &influences);
-    let (a, warnings) = cook_refined(&dir("refined-skin"), &body);
-    assert!(warnings.is_empty(), "{warnings:?}");
-    let name = ModelName::source("Hero").mesh("u");
-    let (skin, corners) = (skin_of(&a, &name), corners(&a, &name));
-    assert!(corners.len() > 3 * 6, "it is not refined");
-    for ((joints, weights), (p, ..)) in skin.iter().zip(&corners) {
-        let arm: f32 = (0..4).filter(|&k| joints[k] == 1).map(|k| weights[k]).sum();
-        assert!((arm - p.x / 3.0).abs() < 2e-3, "{arm} at {p}");
-    }
-}
-
-/// `schemas.dox`: a skinned point goes through each joint's `inverse(bind) * jointSkelTransform`,
-/// from the skeleton's animation, or else its rest pose. A mesh that the pose makes larger is cut
-/// for the size it has there.
-#[test]
-fn a_refined_mesh_is_as_fine_as_its_pose_asks() {
-    const ONE: &str = "((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1))";
-    let triangles = |name: &str, size: f32, rest: f32, scales: Option<f32>| {
-        let sheet = format!(
-            r#"int[] faceVertexCounts = [4]
-        int[] faceVertexIndices = [0, 1, 3, 2]
-        token interpolateBoundary = "edgeOnly"
-        point3f[] points = {}"#,
-            usd_list(
-                [[0.0; 3], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0], [1.0; 3]]
-                    .map(|p| p.map(|x| x * size))
-                    .into_iter()
-            )
-        );
-        let arm =
-            format!("(({rest}, 0, 0, 0), (0, {rest}, 0, 0), (0, 0, {rest}, 0), (0, 0, 0, 1))");
-        let pose = format!("uniform matrix4d[] restTransforms = [{ONE}, {arm}]\n    }}");
-        let rig = RIG.strip_suffix('}').unwrap().to_owned() + &pose;
-        let animation = scales.map(|s| {
-            format!(
-                r#"def SkelAnimation "Anim"
-    {{
-        uniform token[] joints = ["Root/Arm"]
-        {TRANSLATIONS}
-        {ROTATIONS}
-        half3[] scales = [({s}, {s}, {s})]
-    }}"#
-            )
-        });
-        let bind = match scales {
-            Some(_) => "rel skel:animationSource = </Hero/Anim>",
-            None => "",
-        };
-        let body = skinned(bind, &animation.unwrap_or_default())
-            .replace(RIG, &rig)
-            .replace(TRIANGLE, &sheet);
-        let (a, _) = cook_refined(&dir(&format!("refined-pose-{name}")), &body);
-        corners(&a, &ModelName::source("Hero").mesh("u")).len() / 3
-    };
-    let large = triangles("points", 8.0, 1.0, None);
-    assert!(large > triangles("small", 1.0, 1.0, None));
-    assert_eq!(large, triangles("rest", 1.0, 8.0, None));
-    assert_eq!(large, triangles("animation", 1.0, 1.0, Some(8.0)));
-    assert_eq!(large, triangles("over-rest", 1.0, 0.5, Some(8.0)));
-}
-
-/// `mesh.h`: "none" of `interpolateBoundary` makes every face at the boundary a hole, which can
-/// leave a mesh no surface; a mesh may also have no faces. Neither keeps the rest of the stage from
-/// cooking, as a point that is no number does.
-#[test]
-fn a_mesh_without_a_surface_adds_nothing() {
-    let quad = r#"int[] faceVertexCounts = [4]
-        int[] faceVertexIndices = [0, 1, 3, 2]
-        point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0)]"#;
-    let holes = format!("{quad}\n        token interpolateBoundary = \"none\"");
-    let body = |empty: &str| {
-        let hero = skinned("", "").replace(TRIANGLE, &holes);
-        format!("{hero}\ndef Mesh \"Quad\"\n{{\n{quad}\n}}\ndef Mesh \"M\"\n{{\n{empty}\n}}")
-    };
-    let (a, _) = cook_refined(&dir("refined-empty"), &body("point3f[] points = []"));
-    assert!(!corners(&a, "u/mesh").is_empty());
-    let nan = quad.replace("(1, 1, 0)", "(1, nan, 0)");
-    let e = cook_at(&dir("refined-nan"), &body(&nan), refined());
-    let e = e.err().unwrap().to_string();
-    assert!(e.contains("/M: point 3 is not finite"), "{e}");
-}
-
-/// `schema.usda`, `subdivisionScheme`: "Loop subdivision; preferred for purely triangular meshes".
-/// Loop's rule leaves a tip of an octahedron, whose other neighbors cancel out, at
-/// $1/(1 + 32\beta/3)$ of the way from its center, $\beta$ being
-/// $(5/8 - (3/8 + \cos(\pi/2)/4)^2)/4$. The renderer's own cut has no such rule.
-#[test]
-fn a_loop_surface_cooks_as_triangles_alone() {
-    let body = r#"def Mesh "M"
-{
-    uniform token subdivisionScheme = "loop"
-    int[] faceVertexCounts = [3, 3, 3, 3, 3, 3, 3, 3]
-    int[] faceVertexIndices = [0, 2, 4, 2, 1, 4, 1, 3, 4, 3, 0, 4, 2, 0, 5, 1, 2, 5, 3, 1, 5, 0, 3, 5]
-    point3f[] points = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)]
-}"#;
-    let (a, warnings) = cook_refined(&dir("scheme-loop"), body);
-    assert!(warnings.is_empty(), "{warnings:?}");
-    let beta = (5.0 / 8.0 - 9.0 / 64.0) / 4.0;
-    let tip = 1.0 / (1.0 + 32.0 * beta / 3.0);
-    let far = corners(&a, "u/mesh").into_iter().map(|c| c.0.length());
-    let far = far.fold(0.0, f32::max);
-    assert!((far - tip).abs() < 1e-3, "{far}, not {tip}");
-
-    let settings = UsdSettings {
-        subdivision: Subdivision::Cage,
-        ..Default::default()
-    };
-    let e = cook_at(&dir("scheme-loop-cage"), body, settings);
-    let e = e.err().unwrap().to_string();
-    let says = "/M: subdivision scheme loop; subdivision cages cook as Catmull-Clark";
-    assert!(e.contains(says), "{e}");
-}
-
 /// `primvar.h`: "Return the Primvar's interpolation, which is UsdGeomTokens->constant if
 /// unauthored". `pointBased.h`: the plain `normals` attribute falls back to `vertex`.
 #[test]
@@ -1277,8 +980,8 @@ const INFLUENCES: &str = r#"int[] primvars:skel:jointIndices = [1] (
             interpolation = "constant"
         )"#;
 
-/// The joints and weights of each triangle corner of `name`.
-fn skin_of(a: &Archive, name: &str) -> Vec<([u8; 4], [f32; 4])> {
+/// The joint each vertex of `name` binds, by its largest weight.
+fn joints_of(a: &Archive, name: &str) -> Vec<u8> {
     let info = MeshInfo::parse(&blob(a, name, 0)).unwrap();
     let mut out = Vec::new();
     for p in &info.pages {
@@ -1292,21 +995,13 @@ fn skin_of(a: &Archive, name: &str) -> Vec<([u8; 4], [f32; 4])> {
                     let (j, w) = (view.joints(&c, v).unwrap(), view.weights(&c, v).unwrap());
                     let codes: u32 = w.iter().map(|w| (w * 65535.0).round() as u32).sum();
                     assert_eq!(codes, 65535, "weights {w:?}");
-                    out.push((j, w));
+                    let k = (0..4).max_by(|&a, &b| w[a].total_cmp(&w[b])).unwrap();
+                    out.push(j[k]);
                 }
             }
         }
     }
     out
-}
-
-/// The joint each triangle corner of `name` binds, by its largest weight.
-fn joints_of(a: &Archive, name: &str) -> Vec<u8> {
-    let most = |(j, w): ([u8; 4], [f32; 4])| {
-        let k = (0..4).max_by(|&a, &b| w[a].total_cmp(&w[b])).unwrap();
-        j[k]
-    };
-    skin_of(a, name).into_iter().map(most).collect()
 }
 
 /// `bindingAPI.h`: `skel:joints` "If undefined on a primitive, the primitive inherits the value of
@@ -3166,11 +2861,9 @@ fn tangents_on_a_cage_warn_that_they_are_not_read() {
         "vector3f[] primvars:tangents = [(0, 1, 0)] (\n        interpolation = \"constant\"\n    \
          )\n    rel material:binding = </Plain>\n\n    def GeomSubset",
     );
-    for subdivision in [Subdivision::Cage, Subdivision::Refined] {
-        let (_, warnings) = cook_with_warnings(&d, &stage, subdivision);
-        let says = |w: &&String| w.contains("on a subdivision cage is not read");
-        assert_eq!(warnings.iter().filter(says).count(), 1, "{warnings:?}");
-    }
+    let (_, warnings) = cook_with_warnings(&d, &stage, Subdivision::Cage);
+    let says = |w: &&String| w.contains("on a subdivision cage is not read");
+    assert_eq!(warnings.iter().filter(says).count(), 1, "{warnings:?}");
 }
 
 /// A tangent's declared type says how wide it is: four components hold a bitangent sign last,
@@ -7846,14 +7539,6 @@ fn geometry_of(a: &Archive, s: &Shape) -> CollisionGeometry {
     CollisionGeometry::parse(&read(a, &a.blobs(e)[0])).unwrap()
 }
 
-/// How many triangles `s` collides as.
-fn collided(a: &Archive, s: &Shape) -> usize {
-    match geometry_of(a, s) {
-        CollisionGeometry::Triangles { triangles, .. } => triangles.len(),
-        _ => panic!("not triangles"),
-    }
-}
-
 /// `schema.usda`, PhysicsScene: a zero `gravityDirection` "is a request to use the negative
 /// upAxis" and a negative `gravityMagnitude`, as its fallback is, one "to use a value equivalent
 /// to earth gravity regardless of the metersPerUnit scaling"; and RigidBodyAPI: "Linear velocity in the
@@ -8111,9 +7796,12 @@ fn each_collider_type_is_its_shape_at_its_scale() {
 /// faces, or whose faces are no mesh, with nothing.
 #[test]
 fn a_collider_without_a_limit_surface_collides_as_its_faces() {
+    let faces = r#"int[] faceVertexCounts = [3]
+    int[] faceVertexIndices = [0, 1, 2]"#;
     let edge = r#"int[] faceVertexCounts = [3, 2]
     int[] faceVertexIndices = [0, 1, 2, 0, 1]"#;
     for (name, scheme, faces, says, shapes) in [
+        ("loop", "loop", faces, "control faces", 1),
         ("edge", "catmullClark", edge, "control faces", 1),
         ("none", "catmullClark", "", "has no extent", 0),
         (
@@ -8125,7 +7813,7 @@ fn a_collider_without_a_limit_surface_collides_as_its_faces() {
         ),
     ] {
         let settings = UsdSettings {
-            subdivision: Subdivision::Refined,
+            subdivision: Subdivision::Cage,
             ..Default::default()
         };
         let (a, warnings) = simulated_with(
@@ -8157,35 +7845,6 @@ def Mesh "M" (
         let p = physics_of(&a, "u");
         assert_eq!(p.shapes.len(), 1 + shapes, "{name}");
     }
-}
-
-/// `schema.usda`, `physics:approximation` of `none`: "The mesh geometry is used directly as a
-/// collider without any approximation". For a subdivision mesh that is its surface, but for the
-/// error the settings allow a collider.
-#[test]
-fn a_subdivision_mesh_collides_as_its_surface() {
-    let body = r#"def Mesh "M" (
-    prepend apiSchemas = ["PhysicsCollisionAPI"]
-)
-{
-    int[] faceVertexCounts = [4]
-    int[] faceVertexIndices = [0, 1, 3, 2]
-    token interpolateBoundary = "edgeOnly"
-    point3f[] points = [(0, 0, 0), (4, 0, 4), (0, 4, 4), (4, 4, 0)]
-}"#;
-    let count = |error: f32| {
-        let settings = UsdSettings {
-            physics: PhysicsSettings {
-                error,
-                ..Default::default()
-            },
-            ..refined()
-        };
-        let (a, _) = simulated_with(&format!("collides-refined-{error}"), HEAD, body, settings);
-        collided(&a, shape_at(&physics_of(&a, "u"), "/M"))
-    };
-    let (exact, coarse) = (count(0.0), count(0.02));
-    assert!((3..exact).contains(&coarse), "{coarse} of {exact}");
 }
 
 /// `schema.usda`, MeshCollisionAPI: what `physics:approximation` takes for a mesh, one that isn't
