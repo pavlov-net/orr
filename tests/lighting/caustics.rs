@@ -1996,9 +1996,9 @@ fn photons_chain_through_two_mirrors() {
         debug_view: LightingDebugView::Caustics,
         ..reference(2)
     });
-    for (what, settings, frames) in [("grid", &paths(gathered()), 8), ("map", &map, 32)] {
+    for (what, settings) in [("grid", &paths(gathered())), ("map", &map)] {
         // The beam's footprint on the floor is a few pixels across, so its middle alone.
-        let got = render_paths(&mut bed, settings, frames, 1).around(lit, 1)[1];
+        let got = render_paths(&mut bed, settings, 32, 1).around(lit, 1)[1];
         assert!(
             (got / want - 1.0).abs() < 0.03,
             "the {what}'s patch by both mirrors shows {got}, not {want}"
@@ -2012,7 +2012,7 @@ fn photons_chain_through_two_mirrors() {
         ..*bed.lighting.settings()
     };
     bed.lighting.set_settings(&wide).unwrap();
-    let got = render_paths(&mut bed, &paths(gathered()), 8, 2).around(lit, 1)[1];
+    let got = render_paths(&mut bed, &paths(gathered()), 32, 2).around(lit, 1)[1];
     assert!(
         (got / want - 1.0).abs() < 0.03,
         "the grid of wide cells' patch shows {got}, not {want}"
