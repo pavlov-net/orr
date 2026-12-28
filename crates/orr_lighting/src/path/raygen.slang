@@ -297,6 +297,39 @@ ShadowCover shadow_segment(uint word)
     return c;
 }
 
+static const uint WALK_DRAW_STREAM = 0x3A8F05C5;
+
+// Whether the manifold walks of `r`'s jobs run at a chance their place gives (`draw_walk`).
+bool draws_walks(PathRoot r)
+{
+    return may2(MAY2_MANIFOLDS) && from_view(r) && !path_reference(r);
+}
+
+// The count of the walks about the vertex and toward the light of a job whose word MANIFOLD_FROM_WORD
+// is `from`.
+uint2 job_walk_count(PathRoot r, uint4 from)
+{
+    return walk_count(r.cache, r.scene, asfloat(from.xyz), from.w >> MANIFOLD_LIGHT_SHIFT);
+}
+
+// The walk `s` of `slot`'s job, or none: a view's walks run at a chance that follows how often those
+// about the vertex found their light (`walk_chance`), whose light then weighs its reciprocal.
+ShadowWalk draw_walk(PathRoot r, uint slot, ShadowWalk s)
+{
+    if (!draws_walks(r))
+        return s;
+    uint4* words = path_manifold(r, slot);
+    uint4 from = load_coherent(words + MANIFOLD_FROM_WORD);
+    float chance = walk_chance(r.cache, job_walk_count(r, from));
+    if (chance >= 1.0)
+        return s;
+    if (!(unit_float(pcg3d(uint3(slot, hash_combine(r.seed ^ WALK_DRAW_STREAM, r.frame), from.x ^ from.z)).y) < chance))
+        return no_shadow_walk();
+    uint4 light = load_coherent(words + MANIFOLD_BENT_WORD + 3);
+    store_coherent(words + MANIFOLD_BENT_WORD + 3, uint4(asuint(asfloat(light.xyz) / chance), light.w));
+    return s;
+}
+
 // Traces the pending shadow job of `slot`'s path in hot words `at`: any hit ends it, and where
 // it met nothing the job's light, times what the ray's candidates let through, is the path's. The
 // ray's shaders know nothing of the path: they read and write the payload alone. The thin walls
@@ -461,7 +494,11 @@ ShadowWalk trace_shadow(PathRoot r, uint slot, PathWords at, uint flags, float e
 // the whole group reaches the invoke together.
 void run_shadow_walk(PathRoot r, uint slot, ShadowWalk s)
 {
-    if (!may2(MAY2_MANIFOLDS) || (!UNIFORM_REORDER && !s.walks))
+    if (!may2(MAY2_MANIFOLDS))
+        return;
+    if (s.walks)
+        s = draw_walk(r, slot, s);
+    if (!UNIFORM_REORDER && !s.walks)
         return;
     if (!UNIFORM_REORDER && !from_update(r) && may(MAY_LOCAL_LIGHTS) && !seeds_chains(r, path_manifold(r, slot), false))
     {
@@ -470,7 +507,10 @@ void run_shadow_walk(PathRoot r, uint slot, ShadowWalk s)
         uint4* words = path_manifold(r, slot);
         start_estimate(r, slot, at, may(MAY_LOCAL_LIGHTS) && (s.flags & ESTIMATE_POINT) != 0, false, (s.flags & ESTIMATE_AIMED) != 0);
         settle_walk(r, slot, words);
-        if (manifold_walk<WalkReorder>(r, slot, at, s.cover, false, true) == STEP_LIT)
+        bool lit = manifold_walk<WalkReorder>(r, slot, at, s.cover, false, true) == STEP_LIT;
+        if (draws_walks(r))
+            count_walk(r.cache, job_walk_count(r, load_coherent(words + MANIFOLD_FROM_WORD)), lit);
+        if (lit)
         {
             reorder(load_coherent(words + MANIFOLD_BENT_WORD + 2).w, 2);
             take_chain(r, slot, false, 0.0, false);
@@ -483,6 +523,8 @@ void run_shadow_walk(PathRoot r, uint slot, ShadowWalk s)
     Payload e;
     e.words = uint4(WALK_CALL_ESTIMATE, s.cover, s.flags, 0);
     reorder_invoke(h, e);
+    if (s.walks && draws_walks(r))
+        count_walk(r.cache, job_walk_count(r, load_coherent(path_manifold(r, slot) + MANIFOLD_FROM_WORD)), e.words.x != 0);
 }
 
 // Whether the estimate of the walking job of `slot`'s path in hot words `at` with `flags`, toward
@@ -1857,7 +1899,7 @@ static const uint SPARSE_END_STREAM = 0x68E31DA4;
 static const uint SPARSE_FEED_STREAM = 0x1D8E4E27;
 
 // Marks the view path in hot words `at` to feed the cell of the opaque vertex its ray reaches
-// (`HOT_ARRIVED`), which the vertex records: a block's full path, of every one it reaches.
+// (`HOT_ARRIVED`), which the vertex records: a full path (`full_feeds`), of every one it reaches.
 void sparse_feeds(PathWords at)
 {
     uint4 now = load_coherent(at);
@@ -1866,19 +1908,19 @@ void sparse_feeds(PathWords at)
 
 // Under sparse paths, whether the view path of `pixel` in hot words `at`, which traced ray `ray`
 // from words `w0` to `h` with payload `p` and cone `c`, ends at the hit in its cell's
-// premultiplied light, without its shader: a pixel other than its block's full path, on its first
-// vertex's bounce ray, at an opaque, lit triangle whose shader would add nothing but what the cell
-// holds, where the ray left a diffuse lobe, its footprint outgrew the cell, or its lobe is rough
-// (SPARSE_ROUGHNESS) and it long enough for the pixel's draw. Where neither the cell nor the
-// CACHE_UP_LEVELS cells above it have settled the hit runs its shader, and the path feeds those
-// cells (`sparse_feed`), as a block's full path does at every opaque vertex; it doesn't where it
-// leaves manifold walks to those (LIGHT_WALKS_APART), as it gathers none of their light. A full path
-// that takes that light for its block goes on where another pixel's would end, for its own pixel
-// alone (`walk_alone`).
+// premultiplied light, without its shader: any path but a full one that feeds the cache
+// (`full_feeds`), on its first vertex's bounce ray, at an opaque, lit triangle whose shader would
+// add nothing but what the cell holds, where the ray left a diffuse lobe, its footprint outgrew the
+// cell, or its lobe is rough (SPARSE_ROUGHNESS) and it long enough for the pixel's draw. Where
+// neither the cell nor the CACHE_UP_LEVELS cells above it have settled the hit runs its shader, and
+// the path feeds those cells (`sparse_feed`), as a full path that feeds the cache does at every
+// opaque vertex; it doesn't where it leaves manifold walks to full paths (LIGHT_WALKS_APART), as it
+// gathers none of their light. There the full paths that feed the cache go on where another would
+// end, for their own pixel alone (`walk_alone`).
 bool sparse_end(PathRoot r, uint slot, uint2 pixel, bool feedback, PathWords at, uint4 w0, PathTrail trail, Traced h, Payload p, RayDesc ray, RayCone c)
 {
-    bool goes_on = walks_for_block(r);
-    if (companion_launch(r) || feedback || (full_launch(r) && !goes_on))
+    bool walks = walks_for_block(r);
+    if (companion_launch(r) || feedback || (full_launch(r) && !walks))
         return false;
     if (((w0.w >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK) != 1 || (w0.w & HOT_CAMERA) != 0 || trail.chain || trail.walked)
         return false;
@@ -1903,6 +1945,7 @@ bool sparse_end(PathRoot r, uint slot, uint2 pixel, bool feedback, PathWords at,
         if ((lobes & MATERIAL_LOBE_SUBSURFACE) != 0)
             return false;
     }
+    bool goes_on = walks && full_feeds(r, pixel);
     bool counts = !replays_paths(r);
     count_add(r.cache.counters + COUNT_SPARSE_CANDIDATES, !goes_on && counts);
     // The hit in render space, and its geometric normal facing the ray: 0 for a degenerate
@@ -1950,7 +1993,7 @@ bool sparse_end(PathRoot r, uint slot, uint2 pixel, bool feedback, PathWords at,
     {
         // A path that split by wavelength gathers light of its own wavelengths alone, which no cell
         // takes (`start_spectral`).
-        if (!walks_apart(r) && (!path_disperses(r) || (load_coherent(path_spectral(r, slot) + 5).w & SPECTRAL_ON) == 0))
+        if ((full_launch(r) || !walks_apart(r)) && (!path_disperses(r) || (load_coherent(path_spectral(r, slot) + 5).w & SPECTRAL_ON) == 0))
             sparse_feeds(at);
         return false;
     }
@@ -2439,7 +2482,7 @@ public void first_vertices(PathRoot r)
             return;
         store_coherent(path_record(r, slot), reinterpret<uint4>(new_view_lights(r, pixel)));
         start_path(r, slot, pixel, path_hot(r, slot), path_cold(r, slot), 1.0 / r.pixel_fraction, false, false, splits_wavelengths(r));
-        start_feeds(r, slot, path_hot(r, slot), true);
+        start_feeds(r, slot, path_hot(r, slot), full_feeds(r, pixel));
     }
     PathTrail trail = {};
     trail.first(r, slot);
@@ -2709,7 +2752,7 @@ public void view_paths(PathRoot r)
                     lens_ray(at, s, rng.dimension, true);
                     starts_inside = may(MAY_INTERIORS) && (load_coherent(at).w & HOT_INTERIOR) != 0;
                 }
-                start_feeds(r, slot, at, !second);
+                start_feeds(r, slot, at, !second && full_feeds(r, pixel));
             }
             rays = run_path(r, slot, at, surface && (second || !layers && !started) ? NEXT_FIRST : NEXT_RAY, live);
             if (!UNIFORM_REORDER || live)

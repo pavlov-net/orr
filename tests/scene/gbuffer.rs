@@ -3264,23 +3264,37 @@ fn camera_rays_hit_what_the_raster_drew() {
     assert_clean();
 }
 
-/// A frame of `placed` as `shot` moves it, seen by a view that rasters and by one that traces its
-/// camera rays, of the histories `views`.
+/// A frame of `placed` as `shot` moves it, seen by a view of each history of `views`, which draws
+/// the scene or, where its flag is not set, traces its camera rays.
+fn shoot_views<const N: usize>(
+    w: &mut World,
+    placed: &Placed,
+    shot: &Shot,
+    views: [(ViewHistoryId, bool); N],
+) -> [RasterView; N] {
+    let mut f = begin_shot(w, placed, shot, |_| {});
+    f.update_scenes(&mut |_| {}).unwrap();
+    let views = views.map(|(history, drawn)| {
+        let view = shot_view(placed, shot, history);
+        if drawn {
+            f.raster_view(&view).unwrap()
+        } else {
+            f.traced_view(&view, &[], None, false).unwrap()
+        }
+    });
+    wait(f.end(&[]).unwrap());
+    views
+}
+
+/// What a view that draws the scene and one that traces its camera rays hold of `shot`, of the
+/// histories `views`.
 fn shoot_both(
     w: &mut World,
     placed: &Placed,
     shot: &Shot,
-    views: [ViewHistoryId; 2],
+    [raster, traced]: [ViewHistoryId; 2],
 ) -> [Frame; 2] {
-    let mut f = begin_shot(w, placed, shot, |_| {});
-    f.update_scenes(&mut |_| {}).unwrap();
-    let [raster, traced] = views.map(|history| shot_view(placed, shot, history));
-    let views = [
-        f.raster_view(&raster).unwrap(),
-        f.traced_view(&traced, &[], None, false).unwrap(),
-    ];
-    wait(f.end(&[]).unwrap());
-    views.map(|v| read_back(&v))
+    shoot_views(w, placed, shot, [(raster, true), (traced, false)]).map(|v| read_back(&v))
 }
 
 /// A view that traces its camera rays holds what one that rasters does: the same copy, cluster and
@@ -8618,13 +8632,15 @@ struct CutRead {
     clusters: GpuPtr<ClusterRef>,
 }
 
+/// The cut tables of the scene that `view` drew.
 fn read_cut(view: &RasterView, slots: u32) -> CutRead {
     let (cut, counters) = cut_tables(view);
     let root: SceneRoot = read_buffer(view.scene, 1)[0];
-    let n = counters[2].min(cut.candidate_capacity);
+    let raster: RasterGpu = read_buffer(view.raster, 1)[0];
+    let n = counters[2].min(raster.candidate_capacity);
     let e = counters[5];
     CutRead {
-        candidates: read_buffer(cut.candidates, u64::from(n.max(1)))[..n as usize].to_vec(),
+        candidates: read_buffer(raster.candidates, u64::from(n.max(1)))[..n as usize].to_vec(),
         slots: read_buffer(cut.slots, u64::from(slots)),
         clas: read_buffer(cut.clas, u64::from(e.max(1)))[..e as usize].to_vec(),
         clusters: root.clusters,
@@ -8968,6 +8984,45 @@ fn the_traversal_takes_the_cluster_rule_over_every_cluster() {
     }
     assert!(levels.len() >= 3, "the cut spans levels {levels:?}");
     assert_eq!(cut.counters[8], 0, "no node dropped");
+    assert_clean();
+}
+
+/// A frame whose views all trace their camera rays writes no raster candidates and gathers its
+/// ray-tracing cuts all the same. One with views that draw the scene writes them once however many
+/// they are, whole, after a view that traces its rays too.
+#[test]
+fn raster_candidates_are_written_once_in_the_frames_whose_views_draw_the_scene() {
+    let _serial = serial();
+    let mut w = traversed_world();
+    let items = dag_items();
+    let placed = place(&mut w, &items);
+    let [a, b] = [(); 2].map(|()| w.scenes.create_view_history().unwrap());
+    let shot = |frame| {
+        let (eye, target) = (DVec3::new(0.3, 1.2, 4.0), DVec3::new(0.0, 0.0, -10.0));
+        Shot::at(eye, target, frame)
+    };
+    let cuts = |view: &RasterView| {
+        let cut = read_cut(view, placed.count);
+        assert_eq!(cut.counters[9], 0, "candidate items dropped");
+        let of = |(range, item): (&InstanceRange, &Item)| {
+            cut.raster(&CpuMesh::of(item.model), range.first)
+        };
+        let copies: Vec<BTreeSet<u32>> = placed.ranges.iter().zip(&items).map(of).collect();
+        assert!(copies.iter().all(|c| !c.is_empty()), "every copy is drawn");
+        (cut.counters[2], copies)
+    };
+    for frame in 1..3 {
+        let [_, last] = shoot_views(&mut w, &placed, &shot(frame), [(a, false), (b, false)]);
+        let (_, counters) = cut_tables(&last);
+        assert_eq!(counters[2], 0, "candidate items no view draws");
+        assert!(counters[5] > 0, "clusters of the ray-tracing cuts");
+    }
+    let [_, after] = shoot_views(&mut w, &placed, &shot(3), [(a, false), (b, true)]);
+    let want = cuts(&after);
+    let both = shoot_views(&mut w, &placed, &shot(4), [(a, true), (b, true)]);
+    assert_eq!(both.each_ref().map(cuts), [want.clone(), want.clone()]);
+    let [alone] = shoot_views(&mut w, &placed, &shot(5), [(a, true)]);
+    assert_eq!(cuts(&alone), want);
     assert_clean();
 }
 
@@ -11424,6 +11479,72 @@ fn settle_walled(
             return (g, d);
         }
     }
+}
+
+/// A copy that comes into view is cut as the views the frame rendered before saw it: after a view
+/// that traces its camera rays, the one that draws the scene takes the hidden threshold over what
+/// that render hid, as a CPU reference over its camera and HZB says, though the copy stood far
+/// off in the frame before.
+#[test]
+fn raster_candidates_follow_what_the_frames_earlier_views_saw() {
+    let _serial = serial();
+    const ERROR_PIXELS: f32 = 0.004;
+    let bytes = fine_ground_pack();
+    // A band between the thresholds wide enough to take groups of several levels.
+    let desc = RendererDesc {
+        raster_error_pixels: ERROR_PIXELS,
+        rt_error_pixels: ERROR_PIXELS,
+        culled_error_scale: 4.0,
+        ..renderer_desc()
+    };
+    let mut w = World::with_pack(&desc, bytes);
+    let items = walled_fine_ground();
+    let placed = place(&mut w, &items);
+    let mut frame = 0;
+    settle_walled(&mut w, &placed, &mut frame, &[]);
+    let views = [
+        (w.scenes.create_view_history().unwrap(), false),
+        (w.scenes.create_view_history().unwrap(), true),
+    ];
+    let eye = DVec3::new(0.3, 1.2, 4.0);
+    let mut shot = |x: f32| {
+        frame += 1;
+        let at = items[0].at + x * Vec3::X;
+        let mut shot = Shot::at(eye, DVec3::new(0.0, 0.0, -10.0), frame);
+        shot.moved = vec![(0, Affine3::from_mat3_translation(items[0].linear, at))];
+        shoot_views(&mut w, &placed, &shot, views)
+    };
+    for _ in 0..2 {
+        shot(1000.0);
+    }
+    let [traced, drawn] = shot(0.0);
+    let cut = read_cut(&drawn, placed.count);
+    let (pages, _, nodes) = mesh_pages(&w, w.model("fine ground"));
+    let resident = Resident {
+        pages: pages.iter().map(|&a| a != 0).collect(),
+        nodes: nodes.iter().map(|&a| a != 0).collect(),
+    };
+    let m = CpuMesh::of_pack(bytes, "fine ground");
+    let clusters = m.clusters();
+    let raster = cut.raster(&m, placed.ranges[0].first);
+    assert_whole(&m, &clusters, &raster, "the returned ground");
+    let seen = SeenRender::of(&traced, eye);
+    let culled = desc.culled_error_scale;
+    let (want, near, decided) = seen_rule_cut(
+        &m,
+        &clusters,
+        &items[0],
+        ERROR_PIXELS,
+        culled,
+        &seen,
+        &resident,
+    );
+    assert_cut(&raster, &want, &near, "the returned ground");
+    assert!(
+        decided.difference(&near).next().is_some(),
+        "no cluster is the hidden threshold's"
+    );
+    assert_clean();
 }
 
 /// The streaming grounds behind and before a wall. Under an ample mesh page pool the view

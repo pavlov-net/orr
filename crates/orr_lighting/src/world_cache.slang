@@ -141,9 +141,24 @@ public struct WorldCacheStatsGpu
     uint sparse_ends;
 }
 
-// One scene's cache for one frame. Cell i is `checks[i]`, `accumulated[i]`, `resolved[i]` and
-// `change[i]`: 32 B, and `premultiplied_accumulated[i]` and `premultiplied[i]` where the cache
-// keeps premultiplied light: 24 B more.
+// How many of the views' walks through solid glass from one place toward one light found it.
+public struct WalkCount
+{
+    // Which of the places and lights that share it it is of (WALK_KEY), then how many walked and how
+    // many of those found their light, 10 bits each.
+    uint total;
+    // The frame's walks, which the scene pass adds to `total` (`fold_walks`): the greatest key of
+    // those that walked, how many did and how many found their light.
+    uint key;
+    uint walks;
+    uint found;
+}
+
+[Host] public static const uint CELLS_PER_WALK_COUNT = 4;
+
+// One scene's cache for one frame. Cell i is `checks[i]`, `accumulated[i]`, `resolved[i]`,
+// `change[i]` and a quarter of a `WalkCount`: 36 B, and `premultiplied_accumulated[i]` and
+// `premultiplied[i]` where the cache keeps premultiplied light: 24 B more.
 public struct WorldCacheGpu
 {
     uint* checks;                // the check of the cell's key; 0 = empty
@@ -163,6 +178,7 @@ public struct WorldCacheGpu
     uint4* premultiplied_accumulated;
     uint2* premultiplied;
     uint* counters;              // COUNT_*
+    WalkCount* walks;            // one for every CELLS_PER_WALK_COUNT cells
     float3 focus;                // render space: the levels' focus before the scene has one
     float lod_scale;
     uint capacity_mask;
@@ -621,6 +637,79 @@ bool cache_read_up(WorldCacheGpu* c, SceneRoot* s, inout CacheCell cell, float3 
         }
     }
     return last ? history > 0.0 : cache_settled(c, history);
+}
+
+// A place that counts walks is this many doublings larger than the cache's cell there.
+static const int WALK_PLACE_DOUBLINGS = 2;
+static const uint WALK_KEY = 0xfff00000u;
+static const uint WALK_COUNT_NEEDED = 32;
+// At this many walks a count halves them and those that found light, so that it follows lights and
+// glass that move.
+static const uint WALK_COUNT_MOST = 512;
+// The least chance of a walk, where none has found light.
+static const float WALK_CHANCE_LEAST = 1.0 / 16.0;
+
+// The index of the count of the walks from about render-space `p` toward `light`, 0 for every
+// directional light, and its key.
+public uint2 walk_count(WorldCacheGpu* c, SceneRoot* s, float3 p, uint light)
+{
+    uint level = cache_level(c, s, nearest_focus(s, p, c.focus), 0.0);
+    uint2 key = cache_key(s.origin_cell, p, c.base_cell_log2 + int(level) + WALK_PLACE_DOUBLINGS, level, 0);
+    uint h = cache_hash(uint2(key.x, key.y ^ pcg(light)));
+    return uint2(h & (c.capacity_mask / CELLS_PER_WALK_COUNT), pcg(h ^ 0x9e3779b9u) & WALK_KEY);
+}
+
+// The chance at which a job whose walks `count` counts walks: 1 until enough have. It goes with the
+// root of the share that found light, which for the rays they take leaves their light the least
+// noise, and twice that, since a walk that finds light brings much of it.
+public float walk_chance(WorldCacheGpu* c, uint2 count)
+{
+    uint total = c.walks[count.x].total;
+    uint walks = (total >> 10) & 0x3ff;
+    if ((total & WALK_KEY) != count.y || walks < WALK_COUNT_NEEDED)
+        return 1.0;
+    return clamp(2.0 * sqrt(float(total & 0x3ff) / float(walks)), WALK_CHANCE_LEAST, 1.0);
+}
+
+// Counts a walk, `lit` where it found its light, from the next frame on.
+public void count_walk(WorldCacheGpu* c, uint2 count, bool lit)
+{
+    WalkCount* w = c.walks + count.x;
+    InterlockedMax(w.key, count.y);
+    InterlockedAdd(w.walks, 1);
+    if (lit)
+        InterlockedAdd(w.found, 1);
+}
+
+// Adds the last frame's walks to the total of `w`. Another place's count gives way once walks
+// that are not its own have halved it to nothing.
+public void fold_walks(WalkCount* w)
+{
+    WalkCount last = *w;
+    if (last.walks == 0)
+        return;
+    uint old = last.total;
+    uint key = old & WALK_KEY;
+    uint walks = (old >> 10) & 0x3ff;
+    uint found = old & 0x3ff;
+    if (key != last.key)
+    {
+        walks /= 2;
+        found /= 2;
+        if (walks == 0)
+            key = last.key;
+    }
+    if (key == last.key)
+    {
+        walks += last.walks;
+        found += last.found;
+        while (walks >= WALK_COUNT_MOST)
+        {
+            walks /= 2;
+            found /= 2;
+        }
+    }
+    *w = { key | (walks << 10) | found, 0, 0, 0 };
 }
 
 // The resolved premultiplied light of `key`'s cell; false when the cache keeps none, or the cell is

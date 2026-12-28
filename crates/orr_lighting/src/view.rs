@@ -99,24 +99,25 @@ pub struct ViewLighting {
     /// the others keep their emission and add no path. Sky pixels, pixels behind a layer or
     /// in an interior, and the media and guide passes run on every pixel.
     pub pixel_fraction: f32,
-    /// Real time only: one pixel of each 4 x 4 block, or 2 x 2 in a scene where light may reach a
-    /// path through the surfaces of solid glass, in an order drawn anew once each has had its turn,
-    /// runs its full path each frame, and every other pixel's path ends where its first bounce ray
-    /// meets an opaque surface whose world cache cell, or one of the two cells above it, holds 8
-    /// samples of light, taking that light without shading the surface. That surface's own texture,
-    /// normal map and glossy light then show only as the cell's mean. A path goes on as before past
-    /// a surface that emits, is unlit, may scatter light under it (subsurface) or is a foliage
-    /// card, in an interior, and where none of those cells holds as many yet, to which it then adds
-    /// its light unless light may reach it through the surfaces of solid glass. A glossy reflection
-    /// narrower than the cell goes on too, more often the smoother the surface it left and the
-    /// nearer what it meets: always from a mirror, and from roughness 0.5 up only within three of
-    /// the cell's edges.
+    /// Real time only: one pixel of each 4 x 4 block, in an order drawn anew once each has had its
+    /// turn, runs its full path each frame, and every other pixel's path ends where its first
+    /// bounce ray meets an opaque surface whose world cache cell, or one of the two cells above it,
+    /// holds 8 samples of light, taking that light without shading the surface. That surface's own
+    /// texture, normal map and glossy light then show only as the cell's mean. A path goes on as
+    /// before past a surface that emits, is unlit, may scatter light under it (subsurface) or is a
+    /// foliage card, in an interior, and where none of those cells holds as many yet, to which it
+    /// then adds its light unless light may reach it through the surfaces of solid glass. A glossy
+    /// reflection narrower than the cell goes on too, more often the smoother the surface it left
+    /// and the nearer what it meets: always from a mirror, and from roughness 0.5 up only within
+    /// three of the cell's edges.
     ///
     /// The full paths fill the cache in place of the update paths: each adds the light it gathers
     /// to the cells of its first four opaque surfaces and the two cells above each, and ends in
     /// the cache at its third surface at the earliest. Update paths still run where
     /// [`Self::pixel_fraction`] is below 1, or where paths may split by wavelength, since a path
-    /// that adds to a cell doesn't split past it and one that split adds to none.
+    /// that adds to a cell doesn't split past it and one that split adds to none. Where light may
+    /// reach a path through the surfaces of solid glass, one pixel of each 2 x 2 block takes that
+    /// light for the block, and one in four of those runs its full path.
     ///
     /// Pixels that report texture footprints and the extra wavelengths of a split path run as
     /// without it, and so does every path under a debug view of the paths, in a scene that may
