@@ -1355,7 +1355,10 @@ fn the_sun_and_lamps_add_up_as_tiles_learn_where_the_sun_reaches() {
     let (bed, together) = render(both);
     let tiles = local_samplers(&bed);
     for (what, learned) in [
-        ("in the sun", tiles.iter().any(|t| t.directional_seen > 0.9)),
+        (
+            "in the sun",
+            tiles.iter().any(|t| t.directional_seen > 0.97),
+        ),
         ("in shadow", tiles.iter().any(|t| t.directional_seen < 0.1)),
     ] {
         assert!(learned, "no tile learned it lies {what}");

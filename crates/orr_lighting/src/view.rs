@@ -72,7 +72,7 @@ pub struct ViewLighting {
     /// Share of the first vertex's candidates drawn from the lights that the pixels of a screen
     /// tile near it found in the view's last frame, at most [`MAX_LOCAL_LIGHT_SHARE`]; the rest
     /// come from the scene's light selection. 0 turns the local samplers off, by which the vertex
-    /// also knows how much of the directional light reached that tile.
+    /// also knows how much of the directional light reached its own tile.
     pub local_light_share: f32,
     /// BSDF bounces after the first vertex's, at most [`MAX_BOUNCES`]; the last bounce still adds
     /// the emission and sky its ray reaches. Dielectric vertices do not count: a path through

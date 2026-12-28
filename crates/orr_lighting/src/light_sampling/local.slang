@@ -329,9 +329,7 @@ void main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID, uint lane: SV
     {
         out.count = count;
         out.share = count > 0 ? root.share * float(surfaces[1]) / float(max(surfaces[0], 1u)) : 0.0;
-        // One vertex each that the light reached and missed beside those counted: a half without
-        // any.
-        out.directional_seen = clamp(float(surfaces[3] + 1) / float(surfaces[2] + 2), SEEN_MIN, 1.0 - SEEN_MIN);
+        out.directional_seen = max((float(surfaces[3]) + SEEN_PRIOR) / (float(surfaces[2]) + 2.0 * SEEN_PRIOR), SEEN_MIN);
         if (!bounded)
         {
             out.receiver = float4(0.0, 0.0, 0.0, -1.0);
