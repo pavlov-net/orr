@@ -70,46 +70,34 @@ struct Patch<S> {
     swaying: Vec<Swaying>,
 }
 
-/// Square patches of ground around the camera, each at a stage `S` that its place gives it.
+/// Square patches of ground around the camera, each at a stage `S` that its distance gives it.
 pub(crate) struct Lattice<S> {
-    /// m
-    edge: f64,
     patches: BTreeMap<[i32; 2], Patch<S>>,
 }
 
-/// m from an eye `above` m over the ground to the nearest point of the square of edge `edge` and
-/// index `at`, level with the ground under the eye.
-pub(crate) fn distance(eye: DVec3, above: f64, edge: f64, at: [i32; 2]) -> f64 {
-    let gap = |e: f64, i: i32| {
-        let low = f64::from(i) * edge;
-        (low - e).max(e - low - edge).max(0.0)
-    };
-    DVec3::new(gap(eye.x, at[0]), above.max(0.0), gap(eye.z, at[1])).length()
-}
-
 impl<S: PartialEq + Send + Sync> Lattice<S> {
-    pub(crate) fn new(edge: f64) -> Self {
+    pub(crate) fn new() -> Self {
         Self {
-            edge,
             patches: BTreeMap::new(),
         }
     }
 
-    /// Brings the patches within `reach` m of `center` to the stage that `stage` gives their
-    /// index, those it gives none taken away: `grow` gives a patch's anchor and copies, and `sway`
-    /// how far from the camera they sway, if they do. Plants at most `most` patches, the nearest
-    /// first, and keeps the others as they are until their turn. Returns whether anything changed.
+    /// Brings the patches `near` the camera, each with how many m off it is, to the stage that
+    /// `stage` gives that distance, and takes away the others and those it gives none: `grow` gives
+    /// a patch's anchor and copies, and `sway` how far from the camera they sway, if they do. Plants
+    /// at most `most` patches, the nearest first, and keeps the others as they are until their turn.
+    /// Returns whether anything changed.
     pub(crate) fn update(
         &mut self,
         w: &mut SceneWriter<'_>,
-        (center, reach): ([f64; 2], f64),
+        near: &BTreeMap<[i32; 2], f64>,
         most: usize,
-        stage: impl Fn([i32; 2]) -> Option<S>,
-        grow: impl Fn([i32; 2], &S) -> (DVec3, Vec<Copy>) + Sync,
+        stage: impl Fn(f64) -> Option<S>,
+        grow: impl Fn([i32; 2]) -> (DVec3, Vec<Copy>) + Sync,
         sway: impl Fn(&S) -> Option<f32>,
     ) -> bool {
         let gone: Vec<[i32; 2]> = (self.patches.keys().copied())
-            .filter(|&at| stage(at).is_none())
+            .filter(|at| near.get(at).and_then(|&d| stage(d)).is_none())
             .collect();
         let mut changed = !gone.is_empty();
         for at in gone {
@@ -117,21 +105,16 @@ impl<S: PartialEq + Send + Sync> Lattice<S> {
                 p.clear(w);
             }
         }
-        let [[x0, x1], [z0, z1]] =
-            center.map(|c| [c - reach, c + reach].map(|v| (v / self.edge).floor() as i32));
-        let mut due: Vec<([i32; 2], S)> = (z0..=z1)
-            .flat_map(|z| (x0..=x1).map(move |x| [x, z]))
-            .filter_map(|at| Some((at, stage(at)?)))
+        let mut due: Vec<([i32; 2], S)> = (near.iter())
+            .filter_map(|(&at, &d)| Some((at, stage(d)?)))
             .filter(|(at, s)| self.patches.get(at).is_none_or(|p| p.stage != *s))
             .collect();
         if due.len() > most {
-            let middle = center.map(|c| (c / self.edge).floor() as i32);
-            let far = |at: [i32; 2]| (at[0] - middle[0]).pow(2) + (at[1] - middle[1]).pow(2);
-            due.sort_unstable_by_key(|d| far(d.0));
+            due.sort_by(|(a, _), (b, _)| near[a].total_cmp(&near[b]));
             due.truncate(most);
         }
         changed |= !due.is_empty();
-        let grown: Vec<_> = due.par_iter().map(|(at, s)| grow(*at, s)).collect();
+        let grown: Vec<_> = due.par_iter().map(|(at, _)| grow(*at)).collect();
         for ((at, stage), (anchor, copies)) in due.into_iter().zip(grown) {
             if let Some(p) = self.patches.remove(&at) {
                 p.clear(w);

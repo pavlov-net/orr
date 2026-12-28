@@ -76,7 +76,8 @@ const FIRST_FRAME: u64 = 500;
 const FLY_SPEED: f32 = 4.0;
 /// m over the ground of an eye that `--stand` places.
 const EYE_HEIGHT: f64 = 1.7;
-/// Patches of each kind planted in a frame at most, past the first and a jump.
+/// Patches of trees, of each layer of the small plants and of each ring of props planted in a frame
+/// at most, past the first and a jump.
 const PATCHES: usize = 24;
 /// The albedo of the ground past the terrain, linear Rec.709: a forest's.
 const FAR_GROUND: [f32; 3] = [0.05, 0.07, 0.03];

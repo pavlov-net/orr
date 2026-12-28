@@ -14,11 +14,12 @@ use orr_cook::{
     MaterialPatch, MeshSettings, Source, TextureOverride, TextureRules,
 };
 use orr_examples::rec2020;
+use rayon::prelude::*;
 
 use crate::config::{Config, Scattered};
 use crate::cover::{Cover, Kind};
 use crate::ground::Ground;
-use crate::planting::{self, Copy, Lattice, bits, distance};
+use crate::planting::{self, Copy, Lattice, bits};
 
 /// m
 const CELL: f64 = 0.5;
@@ -34,8 +35,9 @@ const VERGE_REACH: f64 = 2.0 * 2.2 * 5000.0 / 2048.0;
 const LAST_PIXELS: f64 = 24.0;
 /// m that a prop shows from at least.
 const LEAST_REACH: f64 = 12.0;
-/// Between two of these distances a tile holds the props that reach past the nearer one.
-const RINGS: [f64; 8] = [0.0, 12.0, 24.0, 48.0, 96.0, 192.0, 384.0, 768.0];
+/// How many rings lie between a distance and twice that. More of them thin the props out in smaller
+/// steps.
+const RINGS: f64 = 3.0;
 /// The share of a prop's height that its model stands in the ground.
 const SUNK: f32 = 0.15;
 /// Folders whose normal maps have their green up the image, as glTF has it; the others' run down
@@ -253,8 +255,14 @@ struct Scatter<'a> {
 
 pub(crate) struct Props<'a> {
     scatter: Scatter<'a>,
-    /// By the ring they lie in and the reach they were planted for.
-    tiles: Lattice<(usize, f64)>,
+    /// Per [`ring`], the props whose own reach ends in it, on the tiles nearer than its end. A
+    /// tile's stage is the [`Scatter::reach`] it was planted for.
+    rings: Vec<Lattice<f64>>,
+}
+
+/// m from the camera at which ring `i` begins and ends. The nearest ends at the least reach.
+fn ring(i: usize) -> [f64; 2] {
+    [i as f64 - 1.0, i as f64].map(|i| LEAST_REACH * (i / RINGS).exp2())
 }
 
 /// A number of 0 to 1 that is always the same for (`x`, `z`, `salt`).
@@ -279,6 +287,16 @@ fn clump(x: f64, z: f64, size: f64, strength: f64, salt: u32) -> f64 {
     let value = mix(row(0), row(1), smooth(z));
     let shaped = ((value - 0.5) / (1.0 - strength) + 0.5).clamp(0.0, 1.0);
     mix(1.0, 2.0 * shaped, strength)
+}
+
+/// m along the edge of the tiles that hold ring `i`'s props: a few times as large far off, where the
+/// ring is as much wider.
+fn edge(i: usize) -> f64 {
+    TILE * (ring(i)[1] / (8.0 * TILE))
+        .log2()
+        .floor()
+        .clamp(0.0, 2.0)
+        .exp2()
 }
 
 impl<'a> Props<'a> {
@@ -352,7 +370,10 @@ impl<'a> Props<'a> {
                 reach: 0.0,
                 radius: config.scatter_radius,
             },
-            tiles: Lattice::new(TILE),
+            rings: (0..)
+                .take_while(|&i| ring(i)[0] < 2.0 * config.scatter_radius)
+                .map(|_| Lattice::new())
+                .collect(),
         }
     }
 }
@@ -372,8 +393,31 @@ impl Scatter<'_> {
         mix(1.0, VERGE, (hits / 1.5).min(1.0))
     }
 
-    /// The prop in cell (`i`, `j`) if it shows from farther than `least` m, from `anchor` on.
-    fn prop(&self, i: i32, j: i32, verges: bool, least: f64, anchor: DVec3) -> Option<Copy> {
+    /// The props on the tile of index `at` and edge [`TILE`] that show from within `ring`, from
+    /// `anchor` on.
+    fn tile(
+        &self,
+        at: [i32; 2],
+        ring: [f64; 2],
+        anchor: DVec3,
+    ) -> impl Iterator<Item = Copy> + use<'_> {
+        let cells = (TILE / CELL) as i32;
+        let verges = self.verges.contains(&at);
+        (0..cells * cells).filter_map(move |c| {
+            let cell = [at[0] * cells + c % cells, at[1] * cells + c / cells];
+            self.prop(cell, verges, ring, anchor)
+        })
+    }
+
+    /// The prop in cell (`i`, `j`) if it shows from farther than `least` m and no farther than
+    /// `farthest`, from `anchor` on.
+    fn prop(
+        &self,
+        [i, j]: [i32; 2],
+        verges: bool,
+        [least, farthest]: [f64; 2],
+        anchor: DVec3,
+    ) -> Option<Copy> {
         let chance = unit(i, j, 0);
         let along = |i: i32, salt: u32, c: (i32, i32)| (f64::from(i) + unit(c.0, c.1, salt)) * CELL;
         let (x, z) = (along(i, 1, (i, j)), along(j, 2, (i, j)));
@@ -432,7 +476,8 @@ impl Scatter<'_> {
         if !prop.cliff {
             scale *= mix(1.0, 0.35, slope);
         }
-        if reach(scale) <= least {
+        let shows = reach(scale);
+        if shows <= least || shows > farthest {
             return None;
         }
         let steep = if prop.cliff {
@@ -484,7 +529,8 @@ impl Scatter<'_> {
 
 impl Props<'_> {
     /// Places the props around `eye` and takes away those that no longer show, at most `most` tiles
-    /// at once, in a view of `rows` pixels and a vertical field of view of `fov_y` radians.
+    /// of a ring at once, in a view of `rows` pixels and a vertical field of view of `fov_y`
+    /// radians.
     pub(crate) fn update(
         &mut self,
         w: &mut SceneWriter<'_>,
@@ -492,35 +538,32 @@ impl Props<'_> {
         (rows, fov_y): (u32, f32),
         most: usize,
     ) {
-        let Self { scatter, tiles } = self;
+        let Self { scatter, rings } = self;
         scatter.reach = f64::from(rows) / (0.5 * f64::from(fov_y)).tan() / LAST_PIXELS;
         let scatter = &*scatter;
-        let below = eye.y - scatter.ground.height(eye.x, eye.z);
-        let reach = 2.0 * scatter.radius;
-        tiles.update(
-            w,
-            ([eye.x, eye.z], reach),
-            most,
-            |at| {
-                let d = distance(eye, below, TILE, at);
-                (d < reach).then(|| (RINGS.partition_point(|&r| r <= d) - 1, scatter.reach))
-            },
-            |at, &(ring, _)| {
-                let [x, z] = at.map(|i| (f64::from(i) + 0.5) * TILE);
-                let anchor = DVec3::new(x, scatter.ground.height(x, z), z);
-                let cells = (TILE / CELL) as i32;
-                let verges = scatter.verges.contains(&at);
-                let props = (0..cells * cells).filter_map(|c| {
-                    let [i, j] = [at[0] * cells + c % cells, at[1] * cells + c / cells];
-                    scatter.prop(i, j, verges, RINGS[ring], anchor)
-                });
-                (anchor, props.collect())
-            },
-            |_| None,
-        );
+        for (i, tiles) in rings.iter_mut().enumerate() {
+            let (ring, edge) = (ring(i), edge(i));
+            let reach = ring[1].min(2.0 * scatter.radius);
+            tiles.update(
+                w,
+                &scatter.ground.near(eye, edge, reach),
+                most,
+                |_| Some(scatter.reach),
+                |at| {
+                    let anchor = scatter.ground.anchor(edge, at);
+                    let across = (edge / TILE) as i32;
+                    let props = (0..across * across).into_par_iter().flat_map_iter(|t| {
+                        let tile = [at[0] * across + t % across, at[1] * across + t / across];
+                        scatter.tile(tile, ring, anchor)
+                    });
+                    (anchor, props.collect())
+                },
+                |_| None,
+            );
+        }
     }
 
     pub(crate) fn copies(&self) -> u32 {
-        self.tiles.copies()
+        self.rings.iter().map(Lattice::copies).sum()
     }
 }

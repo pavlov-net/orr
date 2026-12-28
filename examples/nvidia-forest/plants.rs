@@ -26,7 +26,7 @@ use rayon::prelude::*;
 use crate::config::Config;
 use crate::cover::{Cover, Kind};
 use crate::ground::Ground;
-use crate::planting::{self, Copy, Lattice, bits, distance};
+use crate::planting::{self, Copy, Lattice, bits};
 
 /// log2 m of the pages' cells.
 pub(crate) const CELL_LOG2: u8 = 7;
@@ -34,9 +34,9 @@ pub(crate) const CELL_LOG2: u8 = 7;
 const CELL: f64 = (1u32 << CELL_LOG2) as f64;
 /// m, the edge of the squares that the plants are counted over, whole parts of a cell.
 const SQUARE: f64 = 32.0;
-/// m, the edge of the patches the small plants and the ground cover grow in, whole parts of a
-/// [`SQUARE`].
-const PATCH: f64 = 8.0;
+/// m, the edge of the patches the ground cover and the small plants grow in, by [`Size`], whole
+/// parts of a [`SQUARE`].
+const PATCH: [f64; 2] = [8.0, 16.0];
 /// m from the camera within which trees are planted by hand and sway.
 const TREES_SWAY: f64 = 60.0;
 /// m from the camera within which the ground cover and the small plants sway.
@@ -44,8 +44,9 @@ const COVER_SWAY: f64 = 16.0;
 /// m from the camera to which the ground cover stands as densely as the configuration says, and
 /// to which it thins out, by [`Size`].
 const COVER_REACH: [[f64; 2]; 2] = [[40.0, 120.0], [120.0, 250.0]];
-/// Steps in which the ground cover thins out.
-const THINNING: u32 = 16;
+/// Layers in which the ground cover and the small plants grow, each to a reach of its own, so they
+/// thin out in as many steps.
+const LAYERS: u32 = 16;
 /// The share of its height that a plant stands in the ground.
 const SUNK: f64 = 0.02;
 /// Tries at a place that grows a plant within its square.
@@ -206,8 +207,9 @@ impl<'a> Layout<'a> {
     }
 
     /// The plants of `size` that stand in the square of index `at` in the lattice of squares of
-    /// `edge` m, a whole part of [`SQUARE`]: the same every time.
-    fn stands(&self, size: Size, edge: f64, at: [i32; 2]) -> Vec<Stand> {
+    /// `edge` m, a whole part of [`SQUARE`], in layer `layer` of `layers` that hold as many each:
+    /// the same every time.
+    fn stands(&self, size: Size, [layer, layers]: [u32; 2], edge: f64, at: [i32; 2]) -> Vec<Stand> {
         let corner = at.map(|i| f64::from(i) * edge);
         let [x, z] = corner.map(|c| (c / SQUARE).floor() as i32 + self.half);
         let side = 2 * self.half;
@@ -223,8 +225,9 @@ impl<'a> Layout<'a> {
             expected *= self.share(size, corner, edge) * edge * edge
                 / f64::from(self.grown[size as usize][square]);
         }
-        let mut rng = Rng::new(bits(at[0], at[1], size as u32));
-        let count = (expected + f64::from(rng.unit())) as usize;
+        let salt = size as u32 + Size::ALL.len() as u32 * layer;
+        let mut rng = Rng::new(bits(at[0], at[1], salt));
+        let count = (expected / f64::from(layers) + f64::from(rng.unit())) as usize;
         let mut stands = Vec::with_capacity(count);
         for _ in 0..count {
             let plant = (rng.unit() * self.plants[size as usize] as f32) as usize;
@@ -427,7 +430,7 @@ pub(crate) fn assets(
             let square = |i| {
                 let at = [i % side, i / side].map(|v| v - layout.half);
                 layout
-                    .stands(size, SQUARE, at)
+                    .stands(size, [0, 1], SQUARE, at)
                     .into_iter()
                     .filter_map(place)
             };
@@ -484,6 +487,9 @@ struct Stock<'a> {
     layout: Layout<'a>,
     /// By [`Size`].
     plants: [Vec<Plant>; 4],
+    /// By [`Size`], m from a plant's foot to the farthest point of the sphere around its box, by
+    /// which orr measures how far off it is: the most there is.
+    spread: [f64; 4],
 }
 
 /// The plants in a scene.
@@ -492,15 +498,23 @@ pub(crate) struct Plants<'a> {
     pages: Vec<Page>,
     /// Trees planted by hand, whether they sway.
     trees: Lattice<bool>,
-    /// The small plants and the ground cover: how many of the [`THINNING`] steps of each stand,
-    /// and whether they sway.
-    cover: Lattice<([u32; 2], bool)>,
+    cover: Vec<CoverLayer>,
+}
+
+/// One of the [`LAYERS`] of the ground cover or the small plants.
+struct CoverLayer {
+    size: Size,
+    index: u32,
+    /// m from the camera to which it stands.
+    reach: f64,
+    /// Whether they sway.
+    patches: Lattice<bool>,
 }
 
 /// What a species' archive holds for the renderer, read before it is mounted.
 pub(crate) struct Species {
-    /// Per model its size, its index in the size's list, its name and its height.
-    models: Vec<(Size, usize, String, f32)>,
+    /// Per model its size, its index in the size's list, its name and the corners of its box.
+    models: Vec<(Size, usize, String, [Vec3; 2])>,
     /// Per page its cell's index along x and z, and how many trees it holds.
     pages: Vec<(AssetId, [i32; 2], u32)>,
 }
@@ -509,8 +523,8 @@ impl Species {
     pub(crate) fn read(config: &Config, plants: &[(Size, usize)], archive: &Archive) -> Self {
         let models = plants.iter().map(|&(size, index)| {
             let name = model_name(&config.plants[size as usize][index]);
-            let [low, high] = planting::bounds(archive, &name);
-            (size, index, name, high.y - low.y)
+            let bounds = planting::bounds(archive, &name);
+            (size, index, name, bounds)
         });
         let pages = (archive.entries().iter())
             .filter(|e| e.class == Class::InstancePage as u16)
@@ -536,11 +550,14 @@ impl<'a> Plants<'a> {
         layout: Layout<'a>,
     ) -> Self {
         let mut plants = Size::ALL.map(|_| Vec::new());
+        let mut spread = [0.0; 4];
         let mut pages = Vec::new();
         for (mount, s) in species {
-            for (size, index, name, height) in s.models {
+            for (size, index, name, [low, high]) in s.models {
                 let forms = planting::foliage(renderer, mount, &name);
                 let block = forms.map(|m| renderer.pose_block(m).expect("a pose block"));
+                let most: &mut f64 = &mut spread[size as usize];
+                *most = most.max(0.5 * f64::from((low + high).length() + (high - low).length()));
                 plants[size as usize].push((
                     index,
                     Plant {
@@ -549,7 +566,7 @@ impl<'a> Plants<'a> {
                             block: block[0].max(block[1]),
                             at: Affine3::IDENTITY,
                         },
-                        height,
+                        height: high.y - low.y,
                     },
                 ));
             }
@@ -566,23 +583,43 @@ impl<'a> Plants<'a> {
             p.into_iter().map(|p| p.1).collect()
         });
         Self {
-            stock: Stock { layout, plants },
+            stock: Stock {
+                layout,
+                plants,
+                spread,
+            },
             pages,
-            trees: Lattice::new(SQUARE),
-            cover: Lattice::new(PATCH),
+            trees: Lattice::new(),
+            cover: [Size::GroundCover, Size::Small]
+                .into_iter()
+                .flat_map(|size| (0..LAYERS).map(move |index| (size, index)))
+                .map(|(size, index)| {
+                    let [whole, none] = COVER_REACH[size as usize];
+                    CoverLayer {
+                        size,
+                        index,
+                        reach: none - f64::from(index) / f64::from(LAYERS) * (none - whole),
+                        patches: Lattice::new(),
+                    }
+                })
+                .collect(),
         }
     }
 }
 
 impl Stock<'_> {
-    /// The copies of the plants of `size` in the square of edge `edge` and index `at`, their
-    /// places from `anchor` on, the `steps` first of every [`THINNING`].
-    fn copies(&self, size: Size, edge: f64, at: [i32; 2], anchor: DVec3, steps: u32) -> Vec<Copy> {
-        let mut copies = Vec::new();
-        for (i, s) in self.layout.stands(size, edge, at).into_iter().enumerate() {
-            if i as u32 % THINNING >= steps {
-                continue;
-            }
+    /// The copies of the plants of `size` in `layer` ([`Layout::stands`]) of the square of edge
+    /// `edge` and index `at`, their places from `anchor` on.
+    fn copies(
+        &self,
+        size: Size,
+        layer: [u32; 2],
+        edge: f64,
+        at: [i32; 2],
+        anchor: DVec3,
+    ) -> impl Iterator<Item = Copy> {
+        let stands = self.layout.stands(size, layer, edge, at).into_iter();
+        stands.map(move |s| {
             let plant = &self.plants[size as usize][s.plant];
             let mut turn = Quat::from_rotation_y(s.yaw);
             if size == Size::GroundCover {
@@ -590,24 +627,17 @@ impl Stock<'_> {
                 turn = Quat::from_rotation_arc(Vec3::Y, up) * turn;
             }
             let foot = (s.foot(plant.height) - anchor).as_vec3();
-            copies.push(Copy {
+            Copy {
                 at: Affine3::from_scale_rotation_translation(Vec3::splat(s.scale), turn, foot),
                 ..plant.copy
-            });
-        }
-        copies
-    }
-
-    /// The point the copies of the square of edge `edge` and index `at` are placed from.
-    fn anchor(&self, edge: f64, at: [i32; 2]) -> DVec3 {
-        let [x, z] = at.map(|i| (f64::from(i) + 0.5) * edge);
-        DVec3::new(x, self.layout.ground.height(x, z), z)
+            }
+        })
     }
 }
 
 impl Plants<'_> {
     /// Plants what stands around `eye`, and takes away what no longer does; at most `most` patches
-    /// of each kind, the nearest first.
+    /// of trees and of each layer of the others, the nearest first.
     pub(crate) fn update(&mut self, w: &mut SceneWriter<'_>, eye: DVec3, most: usize) {
         let Self {
             stock,
@@ -615,31 +645,35 @@ impl Plants<'_> {
             trees,
             cover,
         } = self;
-        let below = eye.y - stock.layout.ground.height(eye.x, eye.z);
-        let near = |column: [i32; 2]| distance(eye, below, CELL, column) < TREES_SWAY;
+        let ground = stock.layout.ground;
+        const TREES: [Size; 2] = [Size::Medium, Size::Large];
+        // Past these a tree is out of its range wherever on a square it stands.
+        let [.., medium, large] = stock.spread;
+        let sway = TREES_SWAY + medium.max(large);
         let cell = (CELL / SQUARE) as i32;
+        let squares = |[x, z]: [i32; 2]| {
+            (0..cell * cell).map(move |i| [x * cell + i % cell, z * cell + i / cell])
+        };
+        let near = (ground.near(eye, CELL, sway).into_keys().flat_map(squares))
+            .map(|at| (at, ground.distance(eye, SQUARE, at)))
+            .collect();
 
         let planted = trees.update(
             w,
-            ([eye.x, eye.z], TREES_SWAY + 2f64.sqrt() * CELL),
+            &near,
             most,
+            |d| Some(d < sway),
             |at| {
-                let column = at.map(|i| i.div_euclid(cell));
-                near(column).then(|| distance(eye, below, SQUARE, at) < TREES_SWAY)
-            },
-            |at, _| {
-                let anchor = stock.anchor(SQUARE, at);
-                let of = |s| stock.copies(s, SQUARE, at, anchor, THINNING);
-                let copies = [Size::Medium, Size::Large].into_iter().flat_map(of);
-                (anchor, copies.collect())
+                let anchor = ground.anchor(SQUARE, at);
+                let of = |s| stock.copies(s, [0, 1], SQUARE, at, anchor);
+                (anchor, TREES.into_iter().flat_map(of).collect())
             },
             |&sways| sways.then_some(TREES_SWAY as f32),
         );
         // A page gives way once all its squares are planted, and shows again as they go.
         let pages = pages.iter_mut().filter(|p| planted || p.placed.is_none());
         for page in pages {
-            let [x, z] = page.column.map(|c| c * cell);
-            let shown = !(0..cell * cell).all(|i| trees.stands([x + i % cell, z + i / cell]));
+            let shown = !squares(page.column).all(|at| trees.stands(at));
             let flags = if shown {
                 InstanceFlags::RASTER | InstanceFlags::RAY
             } else {
@@ -665,31 +699,29 @@ impl Plants<'_> {
             page.shown = shown;
         }
 
-        cover.update(
-            w,
-            ([eye.x, eye.z], COVER_REACH[1][1]),
-            most,
-            |at| {
-                let d = distance(eye, below, PATCH, at);
-                let steps = COVER_REACH.map(|[whole, none]| {
-                    let share = ((none - d) / (none - whole)).clamp(0.0, 1.0);
-                    (share * f64::from(THINNING)).ceil() as u32
-                });
-                (steps != [0; 2]).then_some((steps, d < COVER_SWAY))
-            },
-            |at, &(steps, _)| {
-                let anchor = stock.anchor(PATCH, at);
-                let of = |(s, n)| stock.copies(s, PATCH, at, anchor, n);
-                let sizes = [Size::GroundCover, Size::Small].into_iter().zip(steps);
-                (anchor, sizes.flat_map(of).collect())
-            },
-            |&(_, sways)| sways.then_some(COVER_SWAY as f32),
-        );
+        let near = [0, 1].map(|size| ground.near(eye, PATCH[size], COVER_REACH[size][1]));
+        for layer in cover {
+            let (size, reach, edge) = (layer.size, layer.reach, PATCH[layer.size as usize]);
+            let sway = COVER_SWAY + stock.spread[size as usize];
+            layer.patches.update(
+                w,
+                &near[size as usize],
+                most,
+                |d| (d < reach).then_some(d < sway),
+                |at| {
+                    let anchor = ground.anchor(edge, at);
+                    let copies = stock.copies(size, [layer.index, LAYERS], edge, at, anchor);
+                    (anchor, copies.collect())
+                },
+                |&sways| sways.then_some(COVER_SWAY as f32),
+            );
+        }
     }
 
     /// Sways the copies planted by hand.
     pub(crate) fn sway(&self, c: &mut SceneCompute<'_, '_>) {
-        let copies: Vec<Swaying> = self.trees.swaying().chain(self.cover.swaying()).collect();
+        let cover = self.cover.iter().flat_map(|l| l.patches.swaying());
+        let copies: Vec<Swaying> = self.trees.swaying().chain(cover).collect();
         c.sway(&copies, None).expect("sway");
     }
 
@@ -699,7 +731,7 @@ impl Plants<'_> {
         format!(
             "{} trees and {} other plants by hand, {} trees on {} pages",
             self.trees.copies(),
-            self.cover.copies(),
+            self.cover.iter().map(|l| l.patches.copies()).sum::<u32>(),
             pages.clone().map(|p| p.trees).sum::<u32>(),
             pages.count()
         )
