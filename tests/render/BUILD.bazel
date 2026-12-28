@@ -50,6 +50,7 @@ area_test(
     ],
     harness = False,
     kernels = ["//crates/orr"],
+    visibility = ["//tests:__pkg__"],
     deps = [
         "//crates/orr",
         "//crates/orr_cook",

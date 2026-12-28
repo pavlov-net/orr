@@ -93,7 +93,7 @@ pub const BITS: &[GateBit] = bits![
     path_may2::MAY2_CARDS => "no quick scene cooks foliage",
     path_may2::MAY2_PIXEL_CHAINS => "no quick scene sets a pixel chain",
     path_may2::MAY2_ELEMENTS => "no quick scene cooks foliage",
-    path_may2::MAY2_RUNS => "no quick scene has elements, posed parts or a fading chain",
+    path_may2::MAY2_ZONES => "no quick scene has copies with runs or ones a kernel places",
     path_may2::MAY2_SPARSE_PATHS => "the harness renders every pixel's full path",
     stage_may::MAY_EMISSION_FACTORS,
     stage_may::MAY_LINKED_EMISSION_FACTORS => "linked surface types are the consumer's",

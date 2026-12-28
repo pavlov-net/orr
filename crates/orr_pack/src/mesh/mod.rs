@@ -159,9 +159,9 @@ pub struct MeshHeader {
     /// The depth of the deepest joint in [`Self::joints`].
     pub deepest_joint: u32,
     /// A foliage proxy's ([`Self::PROXY`]): meters off per pixel at one pixel per radian, mesh
-    /// space, past which an instance page's aggregate stands in for a copy, where the proxy
-    /// stands in and the copy stands still (NVIDIA's forest sample's group start distance). 0 for
-    /// other meshes and for proxies of plants smaller than medium, which no aggregate takes.
+    /// space, past which an instance page's aggregate stands in for a copy, where the proxy stands
+    /// in and the copy stands still. 0 for other meshes and for proxies of plants smaller than
+    /// medium, which no aggregate takes.
     pub aggregate_reach: f32,
     /// Discrete mode: [`ShapeRef`] table, the shape meshes its [`Element`]s place.
     pub shapes: Span,
@@ -178,10 +178,9 @@ pub struct MeshHeader {
     pub card_sections: Span,
 }
 
-/// A joint's wind amplitudes in radians, after NVIDIA's foliage sample: it leans `lean` and sways
-/// `sway` about the axis across the wind at full wind influence, and keeps a sway of
-/// `sway_still` as the wind dies. With `end`, the far end of its shaft at its level, which a body
-/// brushing through it pushes (`BoneData::objectEnd`).
+/// A joint's wind amplitudes in radians: it leans `lean` and sways `sway` about the axis across the
+/// wind at full wind influence, and keeps a sway of `sway_still` as the wind dies. With `end`, the
+/// far end of its shaft at its level, which a body brushing through it pushes.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct JointMotion {
@@ -197,9 +196,8 @@ pub struct JointMotion {
     pub end: [f32; 3],
 }
 
-/// A skeleton joint of a model whose joints sway in the wind, at rest: what NVIDIA's foliage sample
-/// keeps per bone besides its amplitudes (`BoneData`), its period and phase coming from its depth
-/// and whether it ends a chain.
+/// A skeleton joint of a model whose joints sway in the wind, at rest. Its period and phase come
+/// from its depth and whether it ends a chain.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct JointRest {
@@ -381,8 +379,7 @@ pub struct Part {
 }
 
 /// A shape mesh ([`MeshHeader::SHAPE`]) of the same pack whose geometry a mesh's [`Element`]s
-/// place, as NVIDIA's foliage sample instances a geometry its plants share. Stored in the
-/// [`MeshHeader::shapes`] table of blob 0.
+/// place. Stored in the [`MeshHeader::shapes`] table of blob 0.
 ///
 /// Meshes that place the same geometry name the same shape mesh. Each section of the shape mesh
 /// shows the section of the placing mesh that [`MeshHeader::shape_sections`] names, so a copy's
@@ -419,9 +416,8 @@ pub struct CardSetRef {
     pub _pad: [u32; 2],
 }
 
-/// A placement of a shape mesh ([`ShapeRef`]): what NVIDIA's foliage sample calls an element, a
-/// shared geometry, the bone that moves it and its transform. Stored in the
-/// [`MeshHeader::elements`] table of blob 0.
+/// A placement of a shape mesh ([`ShapeRef`]): a shared geometry, the joint that moves it and its
+/// transform. Stored in the [`MeshHeader::elements`] table of blob 0.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub struct Element {

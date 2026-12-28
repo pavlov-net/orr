@@ -436,6 +436,16 @@ impl Judge {
                 pipe.write_all(&self.shown(&rgba)).expect("the video");
             }
             let pixels = rgba.as_chunks::<4>().0;
+            if frame % 20 == 19 && std::env::var_os("ORR_REC_DARK").is_some() {
+                // Pixels by the power of two of their luminance, from 2^-40 on.
+                let mut counts = BTreeMap::<i32, u32>::new();
+                for p in pixels {
+                    let y = luminance([p[0], p[1], p[2]]);
+                    let bin = if y > 0.0 { y.log2().floor().max(-40.0) as i32 } else { -99 };
+                    *counts.entry(bin + i32::from(y < 0.0) * -100).or_default() += 1;
+                }
+                println!("DARK {} frame {frame} {counts:?}", self.file.display());
+            }
             let mix = &self.mixes[frame as usize];
             let mut row = [None; 6];
             let mut now = None;

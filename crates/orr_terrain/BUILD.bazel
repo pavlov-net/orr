@@ -1,0 +1,13 @@
+load("@crates//orr_terrain:data.bzl", "all_crate_deps", "crate_data")
+load("//bazel:orr.bzl", "orr_crate")
+
+orr_crate(
+    name = "orr_terrain",
+    all_crate_deps = all_crate_deps,
+    build_srcs = ["build.rs"],
+    crate = crate_data(),
+    kernels = True,
+    links = "orr_terrain",
+    slang = True,
+    slang_deps = ["orr"],
+)

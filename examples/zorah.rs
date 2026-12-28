@@ -39,15 +39,15 @@ use orr::gpu::{
     Device, Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, TimelinePoint,
 };
 use orr::lighting::{SceneLightingSettings, ViewLighting};
-use orr::math::{Affine3, DMat3, DQuat, DVec3, Mat3, Vec3};
+use orr::math::{DMat3, DQuat, DVec3, Mat3, Quat, Vec3};
 use orr::output::{Display, DisplayRequest, Exposure, ScreenshotRequest, UiPass, ViewOutput};
 use orr::pack::layout::{AttributeValue, Group};
 use orr::pack::texture::TextureInfo;
 use orr::pack::{Archive, AssetId, Target, names};
 use orr::scene::{
-    Budgets, DirectionalLight, DiscProfile, FrameTime, InstanceFlags, Layout, Lens, Light, LightId,
-    LoadState, PackSource, PartitionRef, Projection, RendererDesc, RequestSource, ResidencyClass,
-    ResidencyStats, SceneDesc, TextureFilter,
+    Budgets, DirectionalLight, DiscProfile, Dome, FrameTime, InstanceFlags, Layout, Lens, Light,
+    LightId, LoadState, PackSource, PartitionRef, Projection, RendererDesc, RequestSource,
+    ResidencyClass, ResidencyStats, SceneDesc, TextureFilter,
 };
 use orr::{FrameDesc, LitView, Renderer, SceneWriter, ViewHooks, ViewTarget};
 use orr_atmosphere::{Atmosphere, AtmosphereState};
@@ -61,8 +61,8 @@ use orr_examples::linked::KERNELS;
 use orr_examples::overlay::Overlay;
 use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
-    Capture, Options, Workers, assert_clean, device, enable_reconstruction, entry_head,
-    environment_map, fixed_time, init_logging,
+    Capture, Options, Workers, assert_clean, device, enable_reconstruction, entry_head, fixed_time,
+    init_logging,
 };
 use serde_json::Value;
 
@@ -580,14 +580,20 @@ impl Streaming {
 }
 
 /// The passes of a scene's DAG traversal and ray-tracing cuts.
-const CUT_PASSES: [&str; 4] = ["traverse", "admit cuts", "fill cuts", "build cuts"];
+const CUT_PASSES: [&str; 5] = [
+    "traverse",
+    "admit cuts",
+    "fill cuts",
+    "build cuts",
+    "cut feedback",
+];
 
 /// Frame rate and residency, averaged over each `READOUT_PERIOD`.
 struct Readout {
     frames: u32,
     seconds: f64,
     /// GPU milliseconds of the scenes' passes named in `CUT_PASSES`, summed over the period.
-    cut_ms: [f64; 4],
+    cut_ms: [f64; CUT_PASSES.len()],
     /// The residency figures at the start of the period.
     start: ResidencyStats,
     text: String,
@@ -598,7 +604,7 @@ impl Readout {
         Self {
             frames: 0,
             seconds: 0.0,
-            cut_ms: [0.0; 4],
+            cut_ms: [0.0; CUT_PASSES.len()],
             start: *renderer.residency(),
             text: String::new(),
         }
@@ -631,13 +637,14 @@ impl Readout {
         let rate = |n: f64| n / self.seconds;
         let dropped = |source| r.dropped_from(source);
         self.text = format!(
-            "{:.1} fps  {:.2} ms; GPU ms: traversal {:.2}, cut admission {:.2}, fill {:.2}, BLAS build {:.2}\ndetail x{:.3} (visible x{:.3}, hidden x{:.3}), gathers x{:.3}, mesh pages {:.0} of {:.0} MiB wanted, {:.0} MiB more held by ray cuts\nmesh pages {}\ntextures {}\ninstance pages {}\nCLAS {:.0} / {:.0} MiB used, {:.0} retries/s, range full {} times, cluster ids full {} times\nread {:.0} MiB/s, {:.0} loads/s landed\n{} loads  {} evictions  {} failed  {} out of memory  {} pages over budget\ndropped: {} traversal, {} finer cuts, {} textures, {} instance pages, {} hints\n{} waiting  longest closure {}\nfeedback lost: {} requests, {} texture raises\nray cuts: {} gathered ({} cached, {} shared, {} fell back, {} past a full queue, {} empty), {} merged, {} BLAS built of {} CLAS; wanted {} BLAS of {} CLAS, tables hold {} BLAS of {} CLAS in {:.1} MiB\nraster: {} candidate items, {} dropped, {} nodes dropped\nhidden test: {} spheres, {} leaves and {} clusters taken by the hidden thresholds",
+            "{:.1} fps  {:.2} ms; GPU ms: traversal {:.2}, cut admission {:.2}, fill {:.2}, BLAS build {:.2}, feedback {:.2}\ndetail x{:.3} (visible x{:.3}, hidden x{:.3}), gathers x{:.3}, mesh pages {:.0} of {:.0} MiB wanted, {:.0} MiB more held by ray cuts\nmesh pages {}\ntextures {}\ninstance pages {}\nCLAS {:.0} / {:.0} MiB used, {:.0} retries/s, range full {} times, cluster ids full {} times\nread {:.0} MiB/s, {:.0} loads/s landed\n{} loads  {} evictions  {} failed  {} out of memory  {} pages over budget\ndropped: {} traversal, {} finer cuts, {} textures, {} instance pages, {} hints\n{} waiting  longest closure {}\nfeedback lost: {} requests, {} texture raises\nray cuts: {} gathered ({} cached, {} shared, {} fell back, {} past a full queue, {} empty), {} merged, {} BLAS built of {} CLAS; wanted {} BLAS of {} CLAS, tables hold {} BLAS of {} CLAS in {:.1} MiB; {} nodes dropped\nhidden test: {} spheres, {} leaves and {} clusters taken by the hidden thresholds",
             f64::from(self.frames) / self.seconds,
             self.seconds * 1000.0 / f64::from(self.frames),
             self.cut_ms[0] / f64::from(self.frames),
             self.cut_ms[1] / f64::from(self.frames),
             self.cut_ms[2] / f64::from(self.frames),
             self.cut_ms[3] / f64::from(self.frames),
+            self.cut_ms[4] / f64::from(self.frames),
             detail.memory_scale,
             detail.visible_scale,
             detail.hidden_scale,
@@ -683,8 +690,6 @@ impl Readout {
             cuts.rt_blas_capacity,
             cuts.rt_clas_capacity,
             mib(cuts.rt_table_bytes),
-            cuts.candidate_items,
-            cuts.candidates_dropped,
             cuts.nodes_dropped,
             cuts.hidden_tests,
             cuts.hidden_leaves,
@@ -719,7 +724,7 @@ allocated: {}",
         self.start = *r;
         self.frames = 0;
         self.seconds = 0.0;
-        self.cut_ms = [0.0; 4];
+        self.cut_ms = [0.0; CUT_PASSES.len()];
     }
 }
 
@@ -941,17 +946,14 @@ fn run(options: &Options) -> Option<Capture> {
         ..defaults
     };
     let mut display = window.as_ref().map(|w| {
-        Display::new(
+        w.open_display(
             gpu,
-            w.window_handle(),
-            w.display_handle(),
             &DisplayRequest {
                 vsync: !options.has("--no-vsync"),
                 ..DisplayRequest::default()
             },
             desc.frames_in_flight,
         )
-        .expect("display")
     });
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     if !options.headless {
@@ -999,7 +1001,12 @@ fn run(options: &Options) -> Option<Capture> {
             // RTX MG looks the map up at `Ry(-rotation)` of the world direction, with `u` from
             // `atan2(z, x)`, a quarter turn from the cook's `atan2(x, -z) + pi`.
             let from_world = Mat3::from_rotation_y(-(export.sky_rotation + 90.0).to_radians());
-            let map = environment_map(&renderer, gpu, mount, SKY, Affine3::from_mat3(from_world));
+            let map = Dome {
+                rotation: Quat::from_mat3(&from_world),
+                ..renderer
+                    .dome(mount, AssetId::from_name(SKY))
+                    .expect("the sky's map")
+            };
             (Some(map), None, sun(&pack, from_world))
         }
         None => {
@@ -1042,7 +1049,7 @@ fn run(options: &Options) -> Option<Capture> {
         sky.set_lights(&suns);
     }
     if let Some(map) = &environment {
-        w.set_environment(map.gpu());
+        w.add_dome(map);
     }
     if let Some(sky) = &sky {
         w.set_environment(sky.data());
@@ -1327,7 +1334,6 @@ fn run(options: &Options) -> Option<Capture> {
     drop(overlay);
     drop(headless_target);
     drop(held);
-    drop(environment);
     drop(sky);
     end(gpu, display, renderer, window, workers, temp);
     captured

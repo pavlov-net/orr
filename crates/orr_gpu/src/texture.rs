@@ -1,4 +1,4 @@
-use crate::{Allocation, Format};
+use crate::{Allocation, Device, Error, Format, StorageImageIndex, Texture, TextureIndex};
 
 /// The shape of a texture.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -354,4 +354,52 @@ pub struct TileBind<'a> {
     /// A [`MemoryKind::DeviceLocal`](crate::MemoryKind::DeviceLocal) block and an offset into
     /// it, a multiple of [`SparseLayout::tile_bytes`]; `None` unbinds the tile.
     pub memory: Option<(&'a Allocation<u8>, u64)>,
+}
+
+/// Views in image slots of a device's heap, for what holds their textures to keep. The slots return
+/// to the device once the work submitted before this drops has completed, also where what was to
+/// hold it fails to be made.
+pub struct ImageSlots {
+    device: Device,
+    slots: Vec<u32>,
+}
+
+impl ImageSlots {
+    /// No slots yet.
+    pub fn new(device: &Device) -> Self {
+        Self {
+            device: device.clone(),
+            slots: Vec::new(),
+        }
+    }
+
+    /// A sampled view of `texture` in a slot of its own.
+    pub fn sampled(&mut self, texture: &Texture, view: &ViewDesc) -> Result<TextureIndex, Error> {
+        let slot = self.take()?;
+        Ok(self.device.write_sampled(slot, texture, view))
+    }
+
+    /// A storage view of `texture` in a slot of its own; `texture` has [`TextureUsage::STORAGE`].
+    pub fn storage(
+        &mut self,
+        texture: &Texture,
+        view: &ViewDesc,
+    ) -> Result<StorageImageIndex, Error> {
+        let slot = self.take()?;
+        Ok(self.device.write_storage(slot, texture, view))
+    }
+
+    fn take(&mut self) -> Result<u32, Error> {
+        let slot = self.device.alloc_image_slot()?;
+        self.slots.push(slot);
+        Ok(slot)
+    }
+}
+
+impl Drop for ImageSlots {
+    fn drop(&mut self) {
+        for &slot in &self.slots {
+            self.device.free_image_slot_after_submitted(slot);
+        }
+    }
 }
