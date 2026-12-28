@@ -14,6 +14,7 @@ use std::{fs, io, ptr};
 use super::code;
 use super::compile::{self, Manifest, ManifestModule};
 use super::roots::{Mounts, Source, Target};
+use super::vfs::Resolved;
 use crate::{Code, KernelError, ShaderModule, Variant};
 
 /// Watches the inputs of modules and compiles a module's code of one variant again when one of
@@ -60,6 +61,15 @@ impl Lookups {
             }
         }
         changed
+    }
+
+    /// Adds what a compile's paths resolved to. One that resolves otherwise by now is left for the
+    /// next scan to find, as other modules may ask about it.
+    fn add(&mut self, resolved: Vec<Resolved>) {
+        self.directories.clear();
+        for (target, path, found) in resolved {
+            self.resolved.entry((target, path)).or_insert(found);
+        }
     }
 }
 
@@ -242,25 +252,31 @@ impl Watcher {
         let variant = self.variant;
         let w = &mut self.modules[i];
         let manifest = Arc::clone(&w.manifest);
-        let fresh = code::compile_code(
-            &manifest,
-            &manifest.modules[w.index],
-            variant,
-            crate::kernel_store().as_deref(),
-        )?;
-        let lookups = &mut self.lookups[w.lookups];
-        lookups.directories.clear();
-        for (target, path, found) in fresh.resolved {
-            // One that resolves otherwise by now is left for the next scan to find, as other
-            // modules may ask about it.
-            lookups.resolved.entry((target, path)).or_insert(found);
-        }
-        w.inputs = files(&manifest, &manifest.modules[w.index], &fresh.inputs);
+        let module = &manifest.modules[w.index];
+        let store = crate::kernel_store();
+        let fresh = match code::compile_code(&manifest, module, variant, store.as_deref()) {
+            Ok(fresh) => fresh,
+            Err(rejected) => {
+                // The mistake may be in a file that the module did not import before.
+                let found = rejected
+                    .resolved
+                    .iter()
+                    .filter_map(|(_, _, found)| found.as_ref());
+                w.inputs.extend(files(&manifest, module, found));
+                w.inputs.sort();
+                w.inputs.dedup();
+                w.stamps = w.inputs.iter().map(|p| now(p)).collect();
+                self.lookups[w.lookups].add(rejected.resolved);
+                return Err(rejected.message);
+            }
+        };
+        self.lookups[w.lookups].add(fresh.resolved);
+        w.inputs = files(&manifest, module, &fresh.inputs);
         w.stamps = w.inputs.iter().map(|p| now(p)).collect();
         if runs_alike(w.reloaded.as_deref().unwrap_or(w.built), &fresh.code) {
             return Ok(None);
         }
-        if let Some(store) = crate::kernel_store() {
+        if let Some(store) = store {
             crate::kernel::put(&store, &fresh.key, &fresh.code).map_err(|e| e.to_string())?;
         }
         let code = Arc::new(fresh.code);
@@ -277,9 +293,13 @@ fn runs_alike(a: &Code, b: &Code) -> bool {
         && a.metallib_stages == b.metallib_stages
 }
 
-fn files(manifest: &Manifest, module: &ManifestModule, sources: &[Source]) -> Vec<PathBuf> {
+fn files<'a>(
+    manifest: &Manifest,
+    module: &ManifestModule,
+    sources: impl IntoIterator<Item = &'a Source>,
+) -> Vec<PathBuf> {
     let mounts = &manifest.recipe(module).mounts;
-    sources.iter().map(|s| mounts.file(s)).collect()
+    sources.into_iter().map(|s| mounts.file(s)).collect()
 }
 
 fn stamp(path: &Path) -> Option<SystemTime> {
