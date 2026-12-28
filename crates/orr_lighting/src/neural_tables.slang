@@ -37,6 +37,10 @@ public static const uint NEURAL_ANSWERS_ALL = 1 << 25;
 // The network answers with the logarithm of the light, to tell apart what is dark.
 [Host] public static const uint NEURAL_LOG = 1u << 27;
 public static const float NEURAL_LOG_MOST = 12.0;
+// What a bounce adds above `NeuralCacheGpu.brightest` is at most `TABLE_TAME` of all the light its voxel
+// holds: one alone would leave a bright spot as large as the voxel.
+[Host] public static const uint NEURAL_TABLE_TAMES = 1u << 28;
+public static const float TABLE_TAME = 1.0 / 32.0;
 // It learns the light that views' first vertices take from their rough reflections' rays, and answers
 // for the paths that `NeuralCacheGpu.gloss_share` ends there.
 [Host] public static const uint NEURAL_GLOSS = 1 << 10;

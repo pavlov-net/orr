@@ -778,7 +778,13 @@ bool table_add(NeuralCacheGpu* c, uint2 pixel, float3 gathered)
                 table_fade(c, wide + 1);
             }
             table_put(c, wide, light, c.wide);
-            table_put(c, wide + 1, all - light, c.wide);
+            float3 rest = all - light;
+            if ((c.mode & NEURAL_TABLE_TAMES) != 0)
+            {
+                float held = luminance_rec2020(max(c.table[wide].xyz + c.table[wide + 1].xyz, 0.0));
+                rest *= min(1.0, TABLE_TAME * held / max(luminance_rec2020(rest), 1e-9));
+            }
+            table_put(c, wide + 1, rest, c.wide);
         }
     }
     [ForceUnroll]

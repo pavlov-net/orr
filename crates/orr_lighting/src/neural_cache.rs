@@ -15,7 +15,8 @@ use crate::shaders::neural_cache::train;
 use crate::shaders::neural_tables::{
     DUMP_WORDS, FIX_CELLS, NEURAL_BOUNCE_COLUMNS, NEURAL_BOUNCE_ROWS, NEURAL_FACING, NEURAL_GLOSS,
     NEURAL_INPUTS, NEURAL_LAYERS, NEURAL_LOG, NEURAL_OUTPUTS, NEURAL_SPREADS, NEURAL_TABLE_PACKED,
-    NEURAL_WIDTH, SHADOW_CELLS, TABLE_ALL_CELLS, TABLE_COLUMNS, TABLE_REGIONS, TABLE_ROWS,
+    NEURAL_TABLE_TAMES, NEURAL_WIDTH, SHADOW_CELLS, TABLE_ALL_CELLS, TABLE_COLUMNS, TABLE_REGIONS,
+    TABLE_ROWS,
 };
 use crate::shaders::types::{NeuralCacheGpu, NeuralSample, NeuralState, TableRegion};
 use crate::{Error, KernelSet, pipeline};
@@ -118,6 +119,8 @@ struct Settings {
     facing: u32,
     /// Whether the network answers with the logarithm of the light.
     logs: u32,
+    /// Whether single bright bounces leave the table no spots (`NEURAL_TABLE_TAMES`).
+    tames: u32,
     /// `NeuralCacheGpu.lose` in percent.
     lose: f32,
     /// Bounces to record with what the table held for them, from the first frame on, and the file that
@@ -276,6 +279,7 @@ impl NeuralCache {
             net_base: var("ORR_NRC_NETBASE", var("ORR_NRC_BASE", -5)),
             facing: var("ORR_NRC_FACING", 0),
             logs: var("ORR_NRC_LOGS", 0),
+            tames: var("ORR_NRC_TAMES", 0),
             lose: var("ORR_NRC_LOSE", 0.0),
             dumps: var("ORR_NRC_DUMPS", 0),
             dump: var("ORR_NRC_DUMP", String::new()),
@@ -387,7 +391,8 @@ impl NeuralCache {
                 lod_scale: s.lod_scale,
                 mode: s.mode
                     | if s.facing != 0 { NEURAL_FACING } else { 0 }
-                    | if s.logs != 0 { NEURAL_LOG } else { 0 },
+                    | if s.logs != 0 { NEURAL_LOG } else { 0 }
+                    | if s.tames != 0 { NEURAL_TABLE_TAMES } else { 0 },
                 smoothest: s.smoothest,
                 trust: s.trust,
                 guide: s.guide,
