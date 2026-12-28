@@ -511,6 +511,11 @@ fn sections_carry_their_class_and_shape_and_clusters_their_class() {
         geometry_opacity: 0.5,
         ..Material::default()
     };
+    let mut vertex_presence = Material {
+        alpha_mode: Material::BLEND,
+        ..Material::default()
+    };
+    vertex_presence.textures[slot::OPACITY].vertex = 4;
     let none = || LodMode::Discrete { errors: Vec::new() };
     let mut many_sections = vec![Material::default(); 17];
     many_sections.push(glass());
@@ -520,6 +525,7 @@ fn sections_carry_their_class_and_shape_and_clusters_their_class() {
         mesh("wall", cube(false), vec![Material::default()], none()),
         mesh("ball", sphere(), vec![glass()], none()),
         mesh("veil", grid(8, 1), vec![presence], none()),
+        mesh("vertex_veil", grid(8, 1), vec![vertex_presence], none()),
         mesh(
             "mixed",
             grid(16, 3),
@@ -540,7 +546,9 @@ fn sections_carry_their_class_and_shape_and_clusters_their_class() {
     assert_eq!(section("open_box").flags & Section::CLOSED, 0);
     assert_eq!(section("wall").class(), Some(SurfaceClass::Opaque));
     assert_eq!(section("wall").flags & Section::CASTER, 0);
-    assert_eq!(section("veil").class(), Some(SurfaceClass::Presence));
+    for veil in ["veil", "vertex_veil"] {
+        assert_eq!(section(veil).class(), Some(SurfaceClass::Presence));
+    }
 
     // Every triangle of a cube of a caster section is flat, none of a sphere; other sections
     // keep no count. Flat triangles come before alpha-tested ones.

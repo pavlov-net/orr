@@ -446,32 +446,13 @@ impl GlobalSession {
 
     /// A session configured by slangc command-line options, which name the search paths, that
     /// reads sources for `target` through the mounts of `reads` and records there what it reads.
+    /// One for [`Target::Cpu`] emits every `export`ed function, entry point or not: what slangc
+    /// does for a source target given no entry points.
     pub(super) fn session(
         &self,
         args: &[String],
         target: Target,
         reads: &Arc<Mutex<Reads>>,
-    ) -> Result<Session, String> {
-        self.session_with(args, target, false, Arc::clone(reads))
-    }
-
-    /// A session whose targets emit every `export`ed function, entry point or not: what
-    /// slangc does for a source target given no entry points.
-    pub(super) fn whole_program_session(
-        &self,
-        args: &[String],
-        mounts: &Arc<Mounts>,
-        target: Target,
-    ) -> Result<Session, String> {
-        self.session_with(args, target, true, Reads::new(mounts))
-    }
-
-    fn session_with(
-        &self,
-        args: &[String],
-        target: Target,
-        whole_program: bool,
-        reads: Arc<Mutex<Reads>>,
     ) -> Result<Session, String> {
         let mounts = Arc::clone(&reads.lock().expect("reads").mounts);
         let args: Vec<CString> = args
@@ -501,7 +482,7 @@ impl GlobalSession {
                 return Err(format!("Slang rejected the options {args:?}: {r:#x}"));
             }
             let mut targets = Vec::new();
-            if whole_program && !desc.targets.is_null() {
+            if target == Target::Cpu && !desc.targets.is_null() {
                 targets.extend_from_slice(std::slice::from_raw_parts(
                     desc.targets,
                     desc.targetCount as usize,
@@ -516,7 +497,7 @@ impl GlobalSession {
             let view = View {
                 mounts: Arc::clone(&mounts),
                 target,
-                reads: Arc::clone(&reads),
+                reads: Arc::clone(reads),
                 asked: Arc::clone(&asked),
             };
             // The session takes its own reference.
@@ -527,7 +508,7 @@ impl GlobalSession {
             match Com::from_raw(out) {
                 Some(com) if !failed(r) => Ok(Session {
                     com,
-                    reads,
+                    reads: Arc::clone(reads),
                     asked,
                     lib: Arc::clone(lib),
                     paths: Rc::new(Paths {

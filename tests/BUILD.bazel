@@ -1,5 +1,6 @@
 load("//bazel:orr.bzl", "orr_manifest")
 load(":area.bzl", "area", "area_binary", "area_test")
+load(":software_gpu.bzl", "software_gpu_test")
 
 orr_manifest(
     packages = [
@@ -14,6 +15,7 @@ orr_manifest(
         "//tests/render",
         "//tests/scene",
         "//tests/shaders",
+        "//tests/terrain",
     ],
 )
 
@@ -43,6 +45,7 @@ area(
         "@crates//log",
         "@crates//raw-window-handle",
     ] + select({
+        "@platforms//os:linux": ["@crates//winit"],
         "@platforms//os:macos": [
             "@crates//objc2",
             "@crates//objc2-app-kit",
@@ -164,6 +167,22 @@ area(
     ],
 )
 
+area(
+    name = "terrain",
+    slang_deps = [
+        "orr",
+        "orr_scene",
+        "orr_terrain",
+    ],
+    deps = [
+        "//crates/orr",
+        "//crates/orr_pack",
+        "//crates/orr_scene",
+        "//crates/orr_shaders",
+        "//crates/orr_terrain",
+    ],
+)
+
 area_test(
     name = "gpu_test",
     timeout = "eternal",
@@ -178,6 +197,7 @@ area_test(
         "//tests/pack:gpu",
         "//tests/scene:gpu",
         "//tests/shaders:gpu",
+        "//tests/terrain:gpu",
     ],
     areas = [
         "gpu",
@@ -187,6 +207,7 @@ area_test(
         "pack",
         "scene",
         "shaders",
+        "terrain",
     ],
     crate_root = "main.rs",
     kernels = [
@@ -195,6 +216,7 @@ area_test(
         "//crates/orr_egui",
         "//crates/orr_gpui",
         "//crates/orr_jolt",
+        "//crates/orr_terrain",
     ],
     tags = ["slow"],
     deps = [
@@ -213,6 +235,7 @@ area_test(
         "//crates/orr_pack",
         "//crates/orr_scene",
         "//crates/orr_shaders",
+        "//crates/orr_terrain",
         "//tests/openpbr_ref",
         "//tests/shader_math",
         "//tests/test_util",
@@ -221,11 +244,236 @@ area_test(
         "@crates//egui",
         "@crates//gpui",
         "@crates//half",
+        "@crates//libloading",
         "@crates//log",
         "@crates//lye",
         "@crates//png",
     ],
 )
+
+# The modules of the lighting tests that take so long on the software driver that each has a target of
+# its own there, with what the target skips.
+LIGHTING_MODULES = {
+    "caustics": [
+        # Its noise is wider than its limit, so it passes or fails by how the device rounds.
+        "--skip=a_ball_across_a_floors_straight_way_to_a_lamp_passes_its_chain_on",
+        # Takes longer than the others leave of the job's limit.
+        "--skip=local_lights_over_glass_light_the_floor_by_its_apparent_depth",
+    ],
+    "dielectric": [],
+    "linked": [
+        # Each of these alone makes path pipelines that take all of a runner's memory.
+        "--skip=it_picks",
+        "--skip=they_pick",
+        "--skip=picks_by",
+    ],
+    "media": [
+        # Each of these views of water takes an hour or more there.
+        "--skip=a_body_in_the_water_leaves_no_halo",
+        "--skip=a_waterline_at_the_near_plane_is_clean",
+        "--skip=an_underwater_view_matches_the_reference",
+        "--skip=shafts_below_a_surface_match_the_reference",
+        "--skip=the_interior_goes_on_past_the_froxels",
+    ],
+    "path": ["--skip=lighting::path::real_time_paths"],
+    "subsurface": [
+        # Its bumpy sphere lets out a third too much light there in real time, though not on GPUs.
+        "--skip=walks_meet_their_surface_with_its_inputs_there",
+    ],
+    "world_cache": [],
+}
+
+# The backend's own tests without a GPU, on Mesa's software driver under Vulkan's validation. The
+# others spend minutes on compiling kernels there, so they run each night, each `software_gpu` target
+# on a machine of its own (`slow-tests.yml`).
+[
+    software_gpu_test(
+        name = name + "_software_test",
+        size = "large",
+        args = args,
+        test = test,
+    )
+    for name, test, args in [
+        (
+            "gpu",
+            ":gpu_test",
+            ["gpu::"],
+        ),
+        ("shader_math", "//tests/shader_math:gpu_test", []),
+    ] + [
+        (
+            name,
+            "//tests/gpu:%s_test" % name,
+            [],
+        )
+        for name in [
+            "deferred_free",
+            "diagnostics",
+            "memory",
+            "ptlas_reject",
+            "ray_pipeline_static",
+        ]
+    ]
+]
+
+software_gpu_test(
+    name = "float_add_software_test",
+    args = ["gpu::g1::atomic_add_f32_matches_cpu"],
+    # The driver has the atomic, which some cards lack.
+    env = {"ORR_SHADER_FLOAT_ADD": "0"},
+    test = ":gpu_test",
+)
+
+[
+    software_gpu_test(
+        name = "%s_software_slow_test" % name,
+        timeout = "eternal",
+        args = args,
+        tags = [
+            "manual",
+            "slow",
+            "software_gpu",
+        ],
+        test = test,
+    )
+    for name, test, args in [
+        (
+            "atmosphere",
+            ":gpu_test",
+            [
+                "atmosphere::",
+                # The driver's `acos` is too coarse at the zenith and the horizon.
+                "--skip=horizon_matches_reference",
+                "--skip=lut_parameterizations_round_trip",
+                "--skip=near_range_composition",
+            ],
+        ),
+        ("empty", "//tests/scene:empty_test", []),
+        (
+            "gbuffer",
+            ":gpu_test",
+            [
+                "scene::gbuffer",
+                "--skip=scene::gbuffer::changes",
+                "--skip=scene::gbuffer::shortage",
+                "--skip=scene::gbuffer::streaming",
+                # The driver reads the maps' signed texels as if they had 8 bits.
+                "--skip=flat_texels_of_normal_maps_read_the_values_they_stand_for",
+            ],
+        ),
+        ("in_flight", "//tests/scene:in_flight_test", []),
+        (
+            # With every module of it that has no target below.
+            "lighting",
+            ":gpu_test",
+            [
+                "lighting::",
+                # The driver's trigonometry puts more samples than the test allows a texel off.
+                "--skip=scene_domes_add_to_the_environment_and_sample_as_their_sum",
+                # As theirs below.
+                "--test-threads=1",
+            ] + [
+                "--skip=lighting::" + module
+                for module in LIGHTING_MODULES
+            ],
+        ),
+        (
+            "lighting_math",
+            "//tests/lighting_math:gpu_test",
+            # The difference of two equal lobes rounds to just under zero there.
+            ["--skip=gpu_finite_for_any_parameters_and_directions"],
+        ),
+        (
+            "mount",
+            "//tests/scene:mount_test",
+            # It bounds the memory of copies in flight, which end late there.
+            ["--skip=staged_mounts_past_the_in_flight_limit"],
+        ),
+        (
+            # With every module that has no target here.
+            "scene",
+            ":gpu_test",
+            [
+                "--skip=atmosphere::",
+                "--skip=gpu::",
+                "--skip=lighting::",
+                "--skip=scene::gbuffer",
+                # Two runs of the renderer differ a little.
+                "--skip=a_view_is_black_while_the_path_kernels_compile",
+                "--skip=aliased_view_targets_render_the_same_images",
+            ],
+        ),
+        (
+            "changes",
+            ":gpu_test",
+            [
+                "scene::gbuffer::changes",
+                "scene::gbuffer::streaming",
+            ],
+        ),
+        (
+            # These compare what the whole process holds, so nothing may run beside them.
+            "shortage",
+            ":gpu_test",
+            [
+                "scene::gbuffer::shortage",
+                "--test-threads=1",
+            ],
+        ),
+        ("slots", "//tests/scene:slots_test", []),
+    ] + [
+        (
+            "lighting_" + module,
+            ":gpu_test",
+            [
+                "lighting::" + module + "::",
+                # Two path pipelines compiling at once can take all of a runner's memory.
+                "--test-threads=1",
+            ] + skipped,
+        )
+        for module, skipped in LIGHTING_MODULES.items()
+    ] + [
+        (
+            # Only one of these tests: the program keeps the pipelines of each, and a second one's no
+            # longer fit in a runner's memory.
+            "lighting_path_real_time",
+            ":gpu_test",
+            ["lighting::path::real_time_paths_converge_through_an_interior_around_the_eye"],
+        ),
+    ] + [
+        (
+            "render_" + area,
+            "//tests/render:quick_test",
+            scenes,
+        )
+        for area, scenes in {
+            # With every other directory of scenes.
+            "geometry": [
+                "--skip=glass/",
+                "--skip=lights/",
+                "--skip=materials/",
+                "--skip=transport/",
+                # Past the limits where a device has no swept spheres to trace strands with.
+                "--skip=geometry/strands",
+            ],
+            "glass": [
+                "glass/",
+                # The driver blurs the first one's wall of fine checks and the floor behind the other's glass.
+                "--skip=glass/dispersion",
+                "--skip=glass/window_texture",
+            ],
+            "lights": [
+                "lights/",
+                "transport/",
+            ],
+            "materials": [
+                "materials/",
+                # As geometry/strands.
+                "--skip=materials/hair",
+            ],
+        }.items()
+    ]
+]
 
 [
     area_binary(

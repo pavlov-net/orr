@@ -56,7 +56,7 @@ A change to the layer code changes what they fit, so refit them with it.
   `tests/lighting_math` runs the real-time `bsdf` through the same harness, against adobe's BSDF
   with the spec's departures from it (`openpbr_ref::spec`).
 - After a BSDF change, run `bazelisk test //tests/lighting_math/... //tests/openpbr_ref/...`. CI
-  leaves the `slow` ones, such as the albedo grid and the white furnaces, to main.
+  runs the `slow` ones, such as the albedo grid and some white furnaces, only each night.
 - Render test scenes compare with a closed form their metadata names or with a third-party
   renderer's renders, which orr_assets makes and its playlists list. A third-party renderer has
   errors of its own (Karma, for one, loses energy on rough metal and rough glass in the white

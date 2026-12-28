@@ -16,14 +16,15 @@ automatically.
 ## Two ways to write Slang for orr
 
 1. **Link into orr's built-in kernels (`Build::link`):** plug your own Slang types into orr's
-   five extension points (surfaces, displacement, procedural geometry, environment, medium).
+   extension points (surfaces, displacement, procedural geometry, environment, medium, and the
+   ground of terrain and grass).
 2. **Compile standalone kernels (`Build::kernels`):** build your own compute or mesh shaders
    (for example to animate transforms, generate procedural fields, or run a post-processing hook)
    and invoke them through [`orr::gpu`](/rust/orr_gpu/).
 
 ## 1. Linking into orr's kernels
 
-[`orr_shaders::build::LinkPoint`](/rust/orr_shaders/build/linkpoint/) exposes five extension points:
+[`orr_shaders::build::LinkPoint`](/rust/orr_shaders/linkpoint/) exposes these extension points:
 
 | `LinkPoint` | Slang interface | What it lets you customize |
 | --- | --- | --- |
@@ -32,6 +33,8 @@ automatically.
 | `LinkPoint::Drawn` | [`IDrawn`](/slang/orr_scene/drawn/idrawn/) | Procedural geometry drawn into the visibility buffer and resolved in shading (multiple types) |
 | `LinkPoint::Environment` | [`IEnvironment`](/slang/orr_lighting/environment/ienvironment/) | Sky / background environment evaluation (at most one per build, e.g. [`AtmosphereSky`](/slang/orr_atmosphere/atmosphere/atmospheresky/)) |
 | `LinkPoint::Medium` | [`IMedium`](/slang/orr_lighting/media/imedium/) | Participating medium / atmospheric scattering (at most one per build, e.g. [`AtmosphereMedium`](/slang/orr_atmosphere/atmosphere/atmospheremedium/)) |
+| `LinkPoint::Site` | [`ISite`](/slang/orr_terrain/grass/inputs/isite/) | The ground that [`orr_terrain`](/rust/orr_terrain/)'s grass grows on, and how densely (at most one per build) |
+| `LinkPoint::Land` | [`ILand`](/slang/orr_terrain/ground/land_inputs/iland/) | The heights and layers of the land that `orr_terrain`'s ground shows (at most one per build) |
 
 ### Registering your shader directory and linking types
 
@@ -72,9 +75,46 @@ let desc = RendererDesc {
 };
 ```
 
-For a complete working example of linking custom procedural geometry ([`IDrawn`](/slang/orr_scene/drawn/idrawn/)) and shading
-([`ISurface`](/slang/orr_scene/surface/isurface/)) alongside [`orr_atmosphere`](/rust/orr_atmosphere/), look at `examples/build.rs` and `examples/grass/` in the
-repository.
+A linked sky, medium, site or land that reads data takes a pointer to a record of yours. Say in Rust
+which Slang type reads the record ([`EnvironmentData`](/rust/orr_scene/environmentdata/),
+[`MediumData`](/rust/orr_scene/mediumdata/), [`SiteData`](/rust/orr_terrain/grass/sitedata/) or
+[`LandData`](/rust/orr_terrain/ground/landdata/)), and orr panics if the kernels link another type
+there, or none.
+
+For a complete working example of linking shading ([`ISurface`](/slang/orr_scene/surface/isurface/)) alongside
+[`orr_atmosphere`](/rust/orr_atmosphere/), look at how `examples/build.rs` links the grass of
+[`orr_terrain`](/rust/orr_terrain/) in the repository.
+
+### What a surface or displacement may leave to orr
+
+`IDisplacement` needs only `displace`, and `ISurface` only what your surface changes. The rest have
+defaults that are right for any type, and are worth writing where your type knows better:
+
+- **`IDisplacement.longest_segment`** says how long the segments along an edge may be for the drawn surface to lie
+  within an error of the displaced one. By default they are as short as the error itself. A type that
+  knows where its surface is smooth gets the same picture from far fewer triangles, and one that pulls
+  points far apart can ask for shorter ones there. The patches on both sides of an edge ask separately
+  and must get the same bits, so mark the arithmetic `precise`.
+- **`IDisplacement.displaced_point`** gives a vertex its place together with the displaced surface's
+  normal, which orr otherwise finds by displacing four more points around it. It may also leave four
+  words there. With `ProducerDesc::displaced_words` the entry keeps them, and a linked surface reads
+  those of its hit's corners by `displaced_words`, so what is costly to work out is worked out once
+  for each vertex and not again at every hit.
+- **`IDisplacement.displaced_sphere`** bounds where the points of a sphere are moved to. orr dices what is out of
+  sight coarser, and by default only knows that the surface lies within the entry's
+  `displacement_reach`. A close bound keeps triangles from going to what isn't seen.
+- **`ISurface.pick`** chooses another material of the scene for a hit, textures and all, such as the
+  layer of ground that lies there: `i.show(id)`. It comes before the methods that shade the hit. Give
+  the materials it may pick to `MaterialWriter::set_picks`, and orr keeps the code they need and finds
+  the light they give, also when they change later. The hit's own material still says what its walls,
+  interior and coverage are, so only a dielectric may show another, and solid glass keeps bending light
+  by its own index and specular weight. Where several materials share a point, pick one by chance with
+  `i.context.chance`, a random number from 0 to 1 of the hit's own, and the likeliest where it is
+  negative. Light sampling asks for the material with no footprint and no view, so where one of them
+  emits, the choice must not depend on who looks at the point or from which side. It expects each
+  point to be as bright as the brightest of them, so a surface that glows only here and there is
+  noisier than one split into sections by what glows. Of a cooked mesh it takes the sections that were
+  cooked as emissive, as with any material, and leaves the others to the rays that meet them.
 
 ## 2. Compiling standalone compute or mesh kernels
 
@@ -108,10 +148,15 @@ mod shaders {
 (checked against SPIR-V layout at compile time), plus module descriptors you can turn into
 pipelines via `renderer.compute_pipeline(...)` or `renderer.mesh_pipeline(...)`.
 
+A kernel of yours can use a link point too, as one does that places flowers where `orr_terrain`'s
+grass grows. Compile it in the build that links the types, with `.kernels("shaders")` beside the
+`.link` calls: `KERNELS` then holds it with your types in it, and `renderer.compute_pipeline(...)`
+takes it from there. If the set lacks the kernel, that call fails and names the link point.
+
 :::tip[Multiple `Build` calls in one `build.rs`]
-If your `build.rs` compiles both standalone kernels (`orr_shaders.rs`) and linked orr kernels
-(`orr_kernels.rs`), or more than one linked kernel set, give each build its own directory under
-`OUT_DIR` with `.out_dir("linked")` so they don't overwrite each other. See `examples/build.rs`.
+If your `build.rs` compiles more than once, such as for more than one linked kernel set, give each
+build its own directory under `OUT_DIR` with `.out_dir("linked")` so they don't overwrite each other.
+See `examples/build.rs`.
 :::
 
 ## Shader hot-reload during development

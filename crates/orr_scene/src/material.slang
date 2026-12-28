@@ -29,8 +29,8 @@ public static const uint MATERIAL_ANISOTROPY = 1 << 12; ///< the specular lobe i
 public static const uint MATERIAL_ORIGIN_SHIFT = 13;
 public static const uint MATERIAL_ORIGIN_MASK = 3 << 13;  ///< the ray origin policy's bits
 /// `MaterialGpu.lobes` (`orr_scene::material_lobes`): what the material's surface may show beyond
-/// the plain part, by its record's weights where the standard surface shades it and by what its
-/// linked surface type declares.
+/// the plain part, by the weights of its record and of those its surface may pick (`ISurface.pick`)
+/// where the standard surface shades it and by what its linked surface type declares.
 public static const uint MATERIAL_LOBE_TRANSMISSION = 1 << 0;
 public static const uint MATERIAL_LOBE_SUBSURFACE = 1 << 1; ///< subsurface scattering
 public static const uint MATERIAL_LOBE_COAT = 1 << 2;       ///< a coat
@@ -38,6 +38,7 @@ public static const uint MATERIAL_LOBE_FUZZ = 1 << 3;       ///< fuzz
 public static const uint MATERIAL_LOBE_THIN_FILM = 1 << 4;  ///< a thin film
 public static const uint MATERIAL_LOBE_EMISSION = 1 << 5;   ///< emission
 public static const uint MATERIAL_LOBE_ANISOTROPY = 1 << 6; ///< anisotropic specular
+public static const uint MATERIAL_LOBE_UNLIT = 1 << 7;      ///< its emission alone (`MATERIAL_UNLIT`)
 /// The lobes a path's rich stages hold.
 public static const uint MATERIAL_LOBES_RICH = MATERIAL_LOBE_SUBSURFACE | MATERIAL_LOBE_COAT | MATERIAL_LOBE_FUZZ | MATERIAL_LOBE_THIN_FILM;
 /// A slot reads the vertex color stream.
@@ -61,6 +62,8 @@ public static const uint MATERIAL_MORE_TEXTURES = 1 << 22;
 /// Its strands scatter light as hair does (`MaterialGpu.hair`), their color its base color. No
 /// material of a linked surface has it.
 public static const uint MATERIAL_HAIR = 1 << 23;
+/// Its surface may have hits show another material (`ISurface.pick`); orr sets it.
+public static const uint MATERIAL_PICKS = 1 << 27;
 
 /// `MaterialGpu.textures` slots.
 public static const uint TEXTURE_BASE_COLOR = 0;
@@ -277,7 +280,7 @@ public struct MaterialGpu
     float transmission_dispersion_abbe_number;   ///< OpenPBR `transmission_dispersion_abbe_number`
     uint coat_tangent_set;           ///< what the coat's normal map and tangent follow, as `tangent_set`
     uint lobes;                      ///< MATERIAL_LOBE_*: what its surface may show beyond the plain part; orr sets it
-    uint _pad;                                   ///< zero
+    float picked_light;              ///< with MATERIAL_PICKS, the luminance in nits of the brightest emission its hits may show; orr sets it
     uint2 surface_slots;             ///< texture or vertex inputs in surface evaluation order; orr sets it
     uint2 shared_slots;              ///< those of `surface_slots` that read the texel of the one before them; orr sets it
     uint64_t data;                   ///< consumer data for the linked surface; 0 = the scene's
@@ -490,11 +493,28 @@ public float3 material_emission(MaterialGpu* m)
     return (m.flags & MATERIAL_EMISSIVE) != 0 ? m.emission_color * m.emission_luminance : float3(0.0);
 }
 
+/// Whether a hit on `m` may emit: `m` does, or a material its surface may pick, where the standard
+/// surface shades it, or its linked surface type has an emission of its own.
+public bool material_emits(MaterialGpu* m)
+{
+    return (m.lobes & MATERIAL_LOBE_EMISSION) != 0;
+}
+
+/// Whether a surface of `m` may pick what its hits show (`ISurface.pick`), where one that does may
+/// show a material that emits.
+public bool picks_light(MaterialGpu* m)
+{
+    return may2(MAY2_PICKED_LIGHT) && (m.flags & MATERIAL_PICKS) != 0;
+}
+
 /// What `m` emits as a light, in nits: `material_emission`, times `geometry_opacity` for
-/// presence materials, which rays see in that share.
+/// presence materials, which rays see in that share. Where its surface picks what a hit shows
+/// (`ISurface.pick`), white of the brightest it may show. 0 where no hit emits (`material_emits`).
 public float3 material_light_emission(MaterialGpu* m)
 {
-    float3 e = material_emission(m);
+    if (!material_emits(m))
+        return float3(0.0);
+    float3 e = picks_light(m) ? float3(m.picked_light) : material_emission(m);
     return (m.flags & MATERIAL_PRESENCE) != 0 ? e * saturate(m.geometry_opacity) : e;
 }
 

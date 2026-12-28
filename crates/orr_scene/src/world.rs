@@ -44,11 +44,18 @@ pub(crate) fn origin_for(focus: DVec3, cell_log2: u32) -> IVec3 {
     ((focus / grid).round() * grid / f64::from(1u32 << cell_log2)).as_ivec3()
 }
 
+/// The world position of the render origin at `origin_cell`.
+pub(crate) fn render_origin(origin_cell: IVec3, cell_log2: u32) -> DVec3 {
+    origin_cell.as_dvec3() * f64::from(1u32 << cell_log2)
+}
+
 /// Whether `focus` is more than one grid step from the origin at `origin_cell` along any
 /// axis.
 pub(crate) fn needs_rebase(origin_cell: IVec3, focus: DVec3, cell_log2: u32) -> bool {
-    let origin = origin_cell.as_dvec3() * f64::from(1u32 << cell_log2);
-    (focus - origin).abs().max_element() > f64::from(1u32 << grid_log2(cell_log2))
+    (focus - render_origin(origin_cell, cell_log2))
+        .abs()
+        .max_element()
+        > f64::from(1u32 << grid_log2(cell_log2))
 }
 
 /// `p` in the render space of the origin at `origin_cell`.

@@ -19,7 +19,7 @@ use orr::gpu::{
 use orr::lighting::{SceneLightingSettings, ViewLighting};
 use orr::math::camera::rh::view;
 use orr::math::{Affine3, DVec3, Mat3, Vec3};
-use orr::output::{Display, DisplayRequest, ScreenshotRequest, ViewOutput};
+use orr::output::{DisplayRequest, ScreenshotRequest, ViewOutput};
 use orr::pack::material::{Material, slot};
 use orr::pack::mesh::MeshInfo;
 use orr::pack::{Archive, AssetId, Class, Target};
@@ -266,16 +266,9 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         ..RendererDesc::default()
     };
     let mut window = (!options.headless).then(|| Window::new("orr streaming stress", 1920, 1080));
-    let mut display = window.as_ref().map(|w| {
-        Display::new(
-            gpu,
-            w.window_handle(),
-            w.display_handle(),
-            &DisplayRequest::default(),
-            desc.frames_in_flight,
-        )
-        .expect("display")
-    });
+    let mut display = window
+        .as_ref()
+        .map(|w| w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight));
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     let _workers = Workers::machine(renderer.loading());
     let (mount, mut frame) = mount_at(&mut renderer, PackSource::Memory(pack), FIRST_FRAME);

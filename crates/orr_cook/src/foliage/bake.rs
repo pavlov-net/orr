@@ -1,7 +1,5 @@
-//! The card bake: van Antwerpen et al., "Real-time Path Tracing of Massive Dynamic Foliage"
-//! (HPG 2026) §6.2-6.3, as NVIDIA's CPU bake builds it (vk_forest_ray_tracing,
-//! `libs/ommlod/src/ommlod_omm_bake_cpu.cpp`, a port of `shaders/ommlod_omm_bake.slang`,
-//! Apache 2.0).
+//! The card bake: van Antwerpen et al., "Real-time Path Tracing of Massive Dynamic Foliage" (HPG
+//! 2026) §6.2-6.3.
 //!
 //! Each card's micromap has `4^(level + SUPER_SAMPLE)` micro-triangles; each aligned run of
 //! `4^SUPER_SAMPLE` of them is one shading fragment. Every micro-triangle casts one ray through a
@@ -12,16 +10,15 @@
 //! for each fragment opaque enough, front and back: the nearest and farthest source hit's texture
 //! coordinates, shading normal in the card's frame and material offset.
 //!
-//! NVIDIA's leaves are always modeled; this bake also takes alpha-tested ones, whose hits count
-//! only where the source triangle's opacity passes, so `opaque` samples the cooked opacity there.
-//! NVIDIA's leaves also shade alike on both sides; a record here also says which side of the
-//! source it saw, so that a two-sided material shows the side the source would.
+//! Hits on alpha-tested leaves count only where the source triangle's opacity passes, so `opaque`
+//! samples the cooked opacity there. A record also says which side of the source it saw, so that a
+//! two-sided material shows the side the source would.
 //!
-//! Unlike NVIDIA's, the records hold no ambient occlusion ratio: the paper bakes no lighting into
-//! the micromaps and leaves the cards' dense triangles to cast the plant's own occlusion.
+//! The records hold no ambient occlusion: the paper bakes no lighting into the micromaps and leaves
+//! the cards' dense triangles to cast the plant's own occlusion.
 
 use orr_math::DVec3;
-use orr_pack::cards::{CARD_SOURCE_BACK, CardBlock as Block, CardRecord as Record};
+use orr_pack::cards::{CARD_NO_NORMAL, CARD_SOURCE_BACK, CardBlock as Block, CardRecord as Record};
 
 use super::cards::{Card, Carded, SUPER_SAMPLE};
 use super::math::bounds;
@@ -322,8 +319,7 @@ impl Context<'_> {
                 }
                 hits.push((h.triangle, share));
             });
-            // NVIDIA's bake takes each sample's hits until the fragment turns opaque, so the first
-            // opaque sample's stay.
+            // The fragment shows what its first opaque sample hit, or without one, its last hit.
             if mask == 0 && near.is_some() {
                 front = near;
                 back = far;
@@ -429,9 +425,9 @@ impl Context<'_> {
 }
 
 /// Packs a record, `back` where the source shows its back. A zero normal (a hit with no sample)
-/// takes the reserved code.
+/// takes [`CARD_NO_NORMAL`].
 fn encode(uv: [f32; 2], normal: DVec3, material: u32, back: bool) -> Record {
-    let n = octahedral(normal.as_vec3().to_array(), NORMAL_BITS);
+    let n = octahedral(normal.as_vec3().to_array());
     let [u, v] = uv.map(|x| (saturate(x) * UV_MASK) as u32);
     Record {
         normal_section: n | (material << MATERIAL_SHIFT) | if back { CARD_SOURCE_BACK } else { 0 },
@@ -444,16 +440,14 @@ fn saturate(x: f32) -> f32 {
     if x >= 0.0 { x.min(1.0) } else { 0.0 }
 }
 
-/// A unit vector in `2 × bits` bits, octahedral; a zero or non-finite vector takes the all-ones
-/// code, which no unit vector does.
-fn octahedral(n: [f32; 3], bits: u32) -> u32 {
-    let reserved = u32::MAX >> (32 - 2 * bits);
+/// A unit vector in `2 × NORMAL_BITS` bits, octahedral; a zero or non-finite vector takes
+/// [`CARD_NO_NORMAL`], which no unit vector does.
+fn octahedral(n: [f32; 3]) -> u32 {
     let sum = n[0].abs() + n[1].abs() + n[2].abs();
     if !(sum > 0.0 && sum.is_finite()) {
-        return reserved;
+        return CARD_NO_NORMAL;
     }
-    let mask = (1u32 << bits) - 1;
-    let max_q = (mask >> 1) as i32;
+    let max_q = (1 << (NORMAL_BITS - 1)) - 1;
     let d = max_q as f32 / sum;
     let mut x = (n[0] * d).round() as i32;
     let mut y = (n[1] * d).round() as i32;
@@ -464,12 +458,7 @@ fn octahedral(n: [f32; 3], bits: u32) -> u32 {
         x = (tmp - (y ^ my)) ^ mx;
         y = (tmp - (tx ^ mx)) ^ my;
     }
-    let packed = (((y + max_q) as u32 & mask) << bits) | ((x + max_q) as u32 & mask);
-    if packed == reserved {
-        reserved - 1
-    } else {
-        packed
-    }
+    ((y + max_q) as u32) << NORMAL_BITS | (x + max_q) as u32
 }
 
 fn wang_hash(mut seed: u32) -> u32 {
@@ -599,7 +588,7 @@ mod tests {
             [0.6, -0.48, 0.64],
             [-0.36, 0.48, -0.8],
         ] {
-            let d = decode(octahedral(n, NORMAL_BITS));
+            let d = decode(octahedral(n));
             let dot = n[0] * d[0] + n[1] * d[1] + n[2] * d[2];
             assert!(dot > 0.9999, "{n:?} -> {d:?}");
         }

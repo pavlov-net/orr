@@ -33,16 +33,17 @@ ORR_ROOT(RasterRoot);
 [numthreads(64, 1, 1)]
 void clear(uint3 id: SV_DispatchThreadID)
 {
+    uint i = grid_thread(id);
     RasterGpu* r = root.raster;
     uint pixels = r.gbuffer.extent.x * r.gbuffer.extent.y;
-    if (id.x < pixels)
-        r.gbuffer.visibility[id.x] = 0;
-    if (id.x < COUNTS)
-        r.counts[id.x] = id.x == COUNT_DRAWS ? 1 : id.x == COUNT_VISIBLE && r.gbuffer.traced != 0 ? pixels : 0;
-    if (id.x <= 3 * r.bins)
-        r.bin_args[id.x] = id.x % 3 == 0 ? 0 : 1;
-    if (id.x <= layer_tile_count(r.gbuffer.extent))
-        r.gbuffer.layer_tiles[id.x] = 0;
+    if (i < pixels)
+        r.gbuffer.visibility[i] = 0;
+    if (i < COUNTS)
+        r.counts[i] = i == COUNT_DRAWS ? 1 : i == COUNT_VISIBLE && r.gbuffer.traced != 0 ? pixels : 0;
+    if (i <= 3 * r.bins)
+        r.bin_args[i] = i % 3 == 0 ? 0 : 1;
+    if (i <= layer_tile_count(r.gbuffer.extent))
+        r.gbuffer.layer_tiles[i] = 0;
 }
 
 // Whether the sphere at eye-relative `center` of `radius` m passes the frustum test. One holding
@@ -83,26 +84,19 @@ void instances(uint3 id: SV_DispatchThreadID)
     SceneRoot* s = root.scene;
     ViewConstants* v = root.view;
     RasterGpu* r = root.raster;
-    uint slot = id.x;
+    uint slot = grid_thread(id);
     if (slot >= r.slots)
         return;
     bool second = root.value != 0;
     bool seen = root.value == SEEN_PASS;
-    if (second && !seen)
-    {
-        if (r.slot_visibility[slot] != SLOT_OCCLUDED)
-            return;
-    }
-    else
-    {
+    if (!second)
         r.slot_visibility[slot] = SLOT_CULLED;
-    }
-    if ((s.cut.slots[slot].flags & CUT_RASTER) == 0)
+    else if (!seen && r.slot_visibility[slot] != SLOT_OCCLUDED)
         return;
     InstanceGpu inst = copy_record(s, slot);
     Placement p;
     float3 lo, hi;
-    if (!instance_placement(s, inst, v, p) || !copy_bounds(s, inst, lo, hi))
+    if (!copy_rastered(s, slot, inst) || !instance_placement(s, inst, v, p) || !copy_bounds(s, inst, lo, hi))
         return;
     // A fading copy draws both its steps.
     if (copy_fading(s, slot))
@@ -120,8 +114,9 @@ void instances(uint3 id: SV_DispatchThreadID)
     if (second)
     {
         bool occluded = !posed && box_occluded(v, r.gbuffer.hzb, p, lo, hi, false);
-        r.slot_visibility[slot] = occluded ? SLOT_CULLED : seen ? SLOT_VISIBLE : SLOT_REVEALED;
-        if (seen && !occluded)
+        if (!seen)
+            r.slot_visibility[slot] = occluded ? SLOT_CULLED : SLOT_REVEALED;
+        else if (!occluded)
             s.slot_state[slot].last_visible_frame = s.frame_index;
         return;
     }
@@ -146,10 +141,9 @@ void instances(uint3 id: SV_DispatchThreadID)
 void cap(uint3 id: SV_DispatchThreadID)
 {
     RasterGpu* r = root.raster;
-    CutGpu* cut = root.scene.cut;
     if (root.value == 0)
     {
-        write_grid(r.args + ARGS_WORK, min(cut.counters[CUT_CANDIDATES], cut.candidate_capacity));
+        write_grid(r.args + ARGS_WORK, min(root.scene.cut.counters[CUT_CANDIDATES], r.candidate_capacity));
         return;
     }
     write_grid(r.args + ARGS_WORK, min(r.counts[COUNT_WORK], r.work_capacity));
@@ -266,16 +260,15 @@ void clusters(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
     SceneRoot* s = root.scene;
     ViewConstants* v = root.view;
     RasterGpu* r = root.raster;
-    CutGpu* cut = s.cut;
     bool second = root.value != 0;
     if (thread == 0)
         rejected = 0;
     GroupMemoryBarrierWithGroupSync();
     uint index = grid_index(group);
-    uint n = second ? min(r.counts[COUNT_WORK], r.work_capacity) : min(cut.counters[CUT_CANDIDATES], cut.candidate_capacity);
+    uint n = second ? min(r.counts[COUNT_WORK], r.work_capacity) : min(s.cut.counters[CUT_CANDIDATES], r.candidate_capacity);
     ClusterWork w = ClusterWork();
     if (index < n)
-        w = second ? r.work[index] : cut.candidates[index];
+        w = second ? r.work[index] : r.candidates[index];
     uint copy = w.instance;
     uint slot = copy_slot(copy);
     uint local = w.first + thread;
