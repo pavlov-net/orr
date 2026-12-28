@@ -843,7 +843,6 @@ pub(super) fn select(
     e.abort.shader_abort = 1;
     e.constant_data.shader_constant_data = 1;
     e.coop.cooperative_vector = 1;
-    e.coop.cooperative_vector_training = 1;
     e.replicated.shader_replicated_composites = 1;
     e.float8.shader_float8 = 1;
     e.decompression.memory_decompression = 1;

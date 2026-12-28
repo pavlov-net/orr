@@ -20,15 +20,7 @@ struct Root
     float max_temporal_samples;
     uint clear;                  // 1: empty every cell and start the light estimate over
     uint frame;                  // low bits of the frame index, which the rounding draws by
-    float step;                  // what every cell is multiplied by, to try the lights changing
-    float changed_samples;       // samples of history a cell keeps while its light changes
-    float snap;                  // the change of a cell's light, as a share of it, that it takes over at once; 0 for none
-    float snap_noise;            // and that change's square, in variances of its frames
-    float hint;                  // samples of history a cell keeps for a while after a light changed; 0 for all
-    float fresh;                 // samples of history that every cell keeps at once, as lights changed; 0 for all
-    uint sweep_first;            // the first of the workgroups of cells this frame's sweep looks at
-    uint _pad0;
-    uint _pad1;
+    uint lights_changed;         // 1: lights changed since the last frame, and every cell forgets
 }
 
 ORR_ROOT(Root);
@@ -53,7 +45,7 @@ void begin()
     n[COUNT_OCCUPIED] = 0;
     n[COUNT_EVICTED] = 0;
     n[COUNT_LIGHT_ESTIMATE] = asuint(light);
-    n[COUNT_RESCALE] = asuint(min(change, 1.0) * root.step);
+    n[COUNT_RESCALE] = asuint(min(change, 1.0));
     // A rise takes back the fall it undoes, so a flicker adds up to none.
     n[COUNT_FALL] = asuint(max(1.0 - change * (1.0 - CACHE_FALL_KEEP * asfloat(n[COUNT_FALL])), 0.0));
 }
@@ -77,6 +69,7 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
             c.accumulated[i] = uint4(0);
             c.resolved[i] = uint2(0);
             c.change[i] = 0;
+            c.walks[i] = 0;
             if (c.premultiplied != nullptr)
             {
                 c.premultiplied_accumulated[i] = uint4(0);
@@ -134,11 +127,9 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
                     // the light), and the falls of the global light, so a frame never sets its own
                     // weight.
                     if (responsive)
-                        limit = root.changed_samples;
+                        limit = CACHE_RESPONSIVE_SAMPLES;
                     if (asfloat(c.counters[COUNT_FALL]) > LIGHT_CHANGE_SHARE)
                         limit = CACHE_FALL_SAMPLES;
-                    if (root.hint > 0.0)
-                        limit = min(limit, root.hint);
                     history = min(history, limit);
                     float moved = n / (history + n);
                     resolved = lerp(resolved, sum / n, moved);
@@ -166,24 +157,11 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
                 }
                 if (changes)
                 {
-                    float before = luminance_rec2020(resolved);
-                    responsive = light_changed(change, before);
-                    float d = change.fast - before;
-                    if (root.snap > 0.0 && before > 0.0 && abs(d) > root.snap * before && d * d > root.snap_noise * change.sigma * change.sigma)
-                    {
-                        // The light is now what the fast mean says: scale the old light to it, as
-                        // for a fall of the global light, and keep little of its history.
-                        float scale = change.fast / before;
-                        resolved *= scale;
-                        scattered *= scale;
-                        change.sigma *= min(scale, 1.0);
-                        history = min(history, root.changed_samples) * min(scale, 1.0 / scale);
-                    }
+                    responsive = light_changed(change, luminance_rec2020(resolved));
                     c.change[i] = pack_light_change(change);
                 }
-                // Its old light stays for whom any light will do until its next samples outweigh it.
-                if (root.fresh > 0.0)
-                    history = min(history, root.fresh);
+                if (root.lights_changed != 0)
+                    history = min(history, CACHE_FORGOTTEN_SAMPLES);
                 uint state = life | cache_history_bits(history) | (responsive ? CACHE_FLAG_RESPONSIVE : 0u);
                 // Rounded at random: a frame's move toward its samples is often under half a step
                 // of a channel well below the cell's brightest (one shared exponent), which
@@ -205,13 +183,12 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
     count_add(c.counters + COUNT_EVICTED, evicted);
 }
 
-// One thread per slot of this frame's share of them, after the resolve. A tombstone kept some frames
-// longer only lengthens the lookups that pass it.
+// One thread per slot, after the resolve.
 [shader("compute")]
 [numthreads(RESOLVE_GROUP, 1, 1)]
 void sweep(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
 {
-    uint i = (root.sweep_first + group.y * RESOLVE_ROW + group.x) * RESOLVE_GROUP + lane;
+    uint i = (group.y * RESOLVE_ROW + group.x) * RESOLVE_GROUP + lane;
     WorldCacheGpu* c = root.cache;
     if (i < root.capacity && c.checks[i] == CACHE_TOMBSTONE && sweeps(c.checks, c.capacity_mask, i))
     {

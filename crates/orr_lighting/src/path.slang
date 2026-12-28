@@ -51,7 +51,6 @@ import orr_lighting.media;
 import orr_lighting.environment;
 import orr_scene.lights;
 import orr_lighting.light_sampling;
-import orr_lighting.neural_cache;
 import orr_lighting.world_cache;
 import orr_lighting.subsurface;
 import orr_lighting.shadow;
@@ -93,43 +92,6 @@ static const uint DIELECTRIC_LINKED_MEDIUM = 1 << 4;
 // and every other pixel's path may end where its first bounce ray meets a surface whose world cache
 // cell holds settled premultiplied light (`sparse_end`).
 [Host] public static const uint CACHE_SPARSE = 1 << 1;
-// Three bits: of the paths other than full ones that find no settled cell to end in, one in 2 to this
-// many feeds that cell.
-[Host] public static const uint CACHE_FEED_AT = 2;
-// Two bits: N for view paths to end in a cell that has yet to settle too, from their opaque vertex
-// N + 1 on; 0 for none. The next bit says so of update paths, from their third.
-[Host] public static const uint CACHE_YOUNG_AT = 5;
-[Host] public static const uint CACHE_YOUNG_UPDATE = 1 << 7;
-// Experiments (`ViewLighting::experiment`), from bit EXP_SHIFT of `PathRoot.cache_flags` on. A view
-// path that left a diffuse lobe may end at a surface of narrow lobes too.
-[Host] public static const uint EXP_SHIFT = 8;
-public static const uint EXP_NARROW_AFTER_DIFFUSE = 1 << 0;
-// It ends at the next opaque surface whatever its cell's size, where the ray left a diffuse lobe.
-public static const uint EXP_DIFFUSE_ENDS = 1 << 1;
-// Under sparse paths, where every block of two pixels on a side runs a full path for the light through
-// solid glass, one in 4 of those feeds the world cache and the others end in it as other paths do.
-public static const uint EXP_FEW_FEED = 1 << 7;
-// Four bits each: one in how many jobs of a view's paths look for light through the surfaces of solid
-// glass (`walk_share`), and the layers past which a path before it has scattered off an opaque surface,
-// one after, and a photon goes on through the next few by chance alone (EXP_GLASS_SURVIVES). 0 for
-// none.
-public static const uint EXP_WALKS_AT = 8;
-public static const uint EXP_VIEW_ROULETTE_AT = 12;
-public static const uint EXP_BOUNCE_ROULETTE_AT = 16;
-public static const uint EXP_PHOTON_ROULETTE_AT = 20;
-public static const float EXP_GLASS_SURVIVES = 0.6;
-// Layers that draw that chance, so that what is left weighs at most this power of its inverse more.
-public static const uint EXP_GLASS_DRAWS = 3;
-// Two bits: 0, or 1 more than the quarters of the diffuse bounces that go on from the first ordinary
-// surface a view sees through glass or in a mirror, where the network answers for the rest.
-public static const uint EXP_SEEN_AT = 2;
-// As EXP_DIFFUSE_ENDS, where the ray left a specular lobe.
-public static const uint EXP_MIRROR_ENDS = 1 << 4;
-// A path ends at the first opaque surface it sees through glass.
-public static const uint EXP_GLASS_ENDS = 1 << 5;
-// A path ends where it starts, in the neural cache.
-public static const uint EXP_FIRST_ENDS = 1 << 6;
-
 // Under sparse paths, the roughness from which a bounce ray that left a specular lobe ends early
 // wherever its cell has settled, once it is longer than CACHE_MIN_RAY_CELLS cells. A smoother
 // lobe's ray, where its footprint is narrower than the cell, goes on more often the smoother the
@@ -242,9 +204,8 @@ public struct ReplayList
 // go on past them run in the loop of `view_paths`.
 [Host] public static const uint PATH_BOUNCE_LAUNCHES = 4;
 
-// Words a slot keeps of its path's bounce: the hit and the payload it is invoked with, and the light
-// that a cache told apart from its bounces' (`PathTrail.settle`).
-[Host] public static const uint PATH_BOUNCE_WORDS = 5;
+// Words a slot keeps of its path's bounce: the hit and the payload it is invoked with.
+[Host] public static const uint PATH_BOUNCE_WORDS = 3;
 
 // Launches over a view's companions at most, of a launch's slots each.
 [Host] static const uint COMPANION_LAUNCHES = 32;
@@ -290,10 +251,7 @@ public struct PathRoot
     // paths' first vertices on the G-buffer take in place of their candidates; null for none.
     FirstLight* first_lights;
     uint max_bounces;
-    // Russian roulette ends paths from the bounce in the low 16 bits on. Experiment: the high 16
-    // hold the percent of a view's paths that go on past their first vertex by a diffuse lobe, 0
-    // for all.
-    uint roulette_depth;
+    uint roulette_depth;         // Russian roulette ends paths from this bounce on
     uint mode;                   // PATH_*
     uint frame;
     uint seed;
@@ -353,9 +311,7 @@ public struct PathRoot
     // Montgomery 1994, theorem 4.2; `pixel_divisor` in `view.rs`).
     uint width;
     uint width_multiplier;
-    // LIGHT_*. Experiment: the top 8 bits hold how many launches of the view's paths ran before this
-    // one in the frame, whose mean the image takes.
-    uint light_flags;
+    uint light_flags;            // LIGHT_*
     // Which of a view's launches this is: COMPANIONS_* where its paths may split by wavelength, and
     // the bounce, from 0, of one over a bounce, which no such paths run.
     uint launched;
@@ -691,6 +647,11 @@ public struct Alpha<S : ISurfaces> : IAnyHit
 // Most candidates a ray that resolves particles and light proxies visits.
 public static const uint PARTICLE_CANDIDATES = 64;
 
+// Lights a ray tracked past an ideal surface meets whose light an estimate owns, listed in
+// the first three of a path's manifold words, nearest first: the walks' stage decides a ray's
+// lights in rounds of as many owned ones.
+public static const uint MANIFOLD_OWNED = 12;
+
 // What a BSDF ray meets in front of its hit, as `trace_resolve_translucent` layers it: each
 // particle is a layer of its emission at its opacity, and each sphere or rect light's proxy a
 // layer that only emits, unexposed. Emission is weighed by the balance heuristic against the
@@ -698,7 +659,7 @@ public static const uint PARTICLE_CANDIDATES = 64;
 // the distance and direction from the vertex at `from`. A particle lights its front, and its
 // back where it is double-sided or has a back of its own, as light sampling takes it. What
 // light sampling draws keeps `own` of its emission; `adds` is false where the ray adds none.
-public struct PathEmission : ITranslucent
+public struct PathEmission<S : ISurfaces> : ITranslucent
 {
     SceneRoot* scene;
     LightSetGpu* set;
@@ -724,11 +685,6 @@ public struct PathEmission : ITranslucent
     float lo;
     float hi;
     bool lights_only;
-
-    // Lights a ray tracked past an ideal surface meets whose light an estimate owns, listed in
-    // the first three of a path's manifold words, nearest first: the walks' stage decides a ray's
-    // lights in rounds of as many owned ones.
-    static const uint MANIFOLD_OWNED = 12;
 
     private bool owns(uint id)
     {
@@ -765,7 +721,7 @@ public struct PathEmission : ITranslucent
         float3 e;
         float a;
         if (c.class_id != CLASS_PARTICLE || c.cluster_id < 0
-            || !resolve_particle(scene, c.instance_index, uint(c.cluster_id), c.primitive_index, c.barycentrics, dir, material, n, e, a))
+            || !resolve_particle<S>(scene, c.instance_index, uint(c.cluster_id), c.primitive_index, c.barycentrics, dir, material, n, e, a))
             return float4(0.0);
         a = saturate(a);
         uint flags = scene.materials[material].flags;
@@ -802,11 +758,10 @@ public struct PathEmission : ITranslucent
         if (!point_box(scene, c.instance_index, c.primitive_index, origin, dir, t_max, false, entry, t, q))
             return float4(0.0);
         c.t = t;
-        float3 e;
-        float a;
-        point_look(scene, entry, c.primitive_index, q, e, a);
+        float a = point_opacity(scene, entry, c.primitive_index, q);
         if (!adds || lights_only)
             return float4(0.0, 0.0, 0.0, a);
+        float3 e = point_emission<S>(scene, entry, c.primitive_index, q);
         float3 w = float3(1.0);
         if ((pdf > 0.0 || any(own != 1.0)) && any(e > 0.0))
         {
@@ -1121,7 +1076,6 @@ public struct LayerVertex
     uint section;            // a layer's section material, which owns its interior
     bool front;              // a layer reached from its front side
     float anisotropy;        // a scatter's phase function
-    bool chains;             // light leaves it as a caustic by its non-diffuse lobes (`surface_chains`)
 }
 
 // The layer vertex of surface `g` of section material `section`, as `vertex_on` places it, reached
@@ -1315,7 +1269,6 @@ public struct CacheUpdate
     private uint carry[UPDATE_VERTICES];    // the cell's `CacheCell.carry`, for the cells above it
     float3 scale[UPDATE_VERTICES];      // 1 / (throughput x albedo) per channel, 0 where the albedo is
     float3 before[UPDATE_VERTICES];     // the path's radiance on arrival
-    private uint kept[UPDATE_VERTICES];     // the neural cache's sample of it (`neural_keep`)
 
     __init()
     {
@@ -1327,7 +1280,6 @@ public struct CacheUpdate
             carry[i] = 0;
             scale[i] = float3(0.0);
             before[i] = float3(0.0);
-            kept[i] = 0xffffffff;
         }
     }
 
@@ -1336,7 +1288,7 @@ public struct CacheUpdate
     // `albedo` (`pack_rgb9e5`), with `radiance` gathered, and drew `u` for it: whether it adds to
     // a cell for the vertex, and that cell's key and `CacheCell.carry` in `fed`.
     [mutating]
-    bool vertex(PathRoot r, float3 weight, uint albedo, float3 position, float3 normal, float3 radiance, float u, uint3 seen, out uint3 fed)
+    bool vertex(PathRoot r, float3 weight, uint albedo, float3 position, float3 normal, float3 radiance, float u, out uint3 fed)
     {
         fed = uint3(0);
         if (count >= UPDATE_VERTICES || !any(weight > 1e-6))
@@ -1348,7 +1300,6 @@ public struct CacheUpdate
         this.albedo[count] = albedo;
         scale[count] = select(weight > 1e-6, 1.0 / weight, float3(0.0));
         before[count] = radiance;
-        kept[count] = neural_keep(r.cache, r.scene, position, seen.z, seen.x, albedo, seen.y, r.frame ^ asuint(position.x));
         count++;
         return true;
     }
@@ -1361,7 +1312,6 @@ public struct CacheUpdate
         {
             float3 sample = (radiance - before[i]) * scale[i];
             cache_add_up(r.cache, r.scene, keys[i], carry[i], r.frame, sample, unpack_rgb9e5(albedo[i]));
-            neural_teach(r.cache, kept[i], sample);
         }
     }
 }
@@ -1493,13 +1443,6 @@ public bool runs_path(PathRoot r, uint2 pixel)
 // The two may run side by side, so neither may write a pixel of the other's.
 public bool launch_runs(PathRoot r, uint2 pixel)
 {
-    // Experiment: launches after a frame's first run only where light reached few of a tile's surfaces.
-    if ((r.light_flags >> 24) != 0 && r.cache != nullptr && r.cache.neural != nullptr && r.cache.neural.again < 1.0)
-    {
-        LocalLights* tile = pixel_local_lights(r, pixel);
-        if (tile != nullptr && (tile.share >= 0.5 * r.cache.neural.again || tile.share < 0.5 * r.cache.neural.again_least))
-            return false;
-    }
     return full_launch(r) || !(sparse_paths(r) || walks_apart(r)) || !full_at(r, pixel);
 }
 
@@ -1540,10 +1483,12 @@ public bool walks_for_block(PathRoot r)
     return may2(MAY2_MANIFOLDS) && walks_apart(r) && full_launch(r);
 }
 
-// Whether the full path of `pixel` feeds the world cache under sparse paths (EXP_FEW_FEED).
+// Whether the full path of `pixel` feeds the world cache under sparse paths: one of each 4 x 4 pixels.
+// Where full paths take the light through solid glass for smaller blocks (`walks_apart`), the others
+// end in the cache as paths that are not full do.
 public bool full_feeds(PathRoot r, uint2 pixel)
 {
-    if (!path_trial(r, EXP_FEW_FEED) || !walks_apart(r))
+    if (!walks_apart(r))
         return true;
     uint h = pcg3d(uint3(pixel / 4, r.frame)).y;
     return all((pixel / 2) % 2 == uint2(h >> 31, (h >> 30) & 1));
@@ -1553,23 +1498,6 @@ public bool full_feeds(PathRoot r, uint2 pixel)
 public bool sparse_paths(PathRoot r)
 {
     return may2(MAY2_SPARSE_PATHS) && (r.cache_flags & CACHE_SPARSE) != 0;
-}
-
-// Whether the root's view tries the experiment of bit `bit` (EXP_*).
-public bool path_trial(PathRoot r, uint bit)
-{
-    return (r.cache_flags & (bit << EXP_SHIFT)) != 0;
-}
-
-public uint path_trial_seen(PathRoot r)
-{
-    return (r.cache_flags >> (EXP_SHIFT + EXP_SEEN_AT)) & 3;
-}
-
-// The number of the root's experiments at bit `at` (EXP_*_AT).
-public uint path_trial_number(PathRoot r, uint at)
-{
-    return (r.cache_flags >> (EXP_SHIFT + at)) & 15;
 }
 
 // The columns and rows of the root's blocks (`PathRoot.block`) across the G-buffer.

@@ -35,7 +35,8 @@ export __extern_cpp void link_displace(uint id, float* position, float* normal, 
     i.position = float3(position[0], position[1], position[2]);
     i.normal = float3(normal[0], normal[1], normal[2]);
     i.displacement = id;
-    float3 d = Displace.displace(i);
+    // Of a type with `displace` alone, the interface's own `displaced_point` finds it.
+    float3 d = Displace.displaced_point(i).offset;
     out[0] = d.x;
     out[1] = d.y;
     out[2] = d.z;

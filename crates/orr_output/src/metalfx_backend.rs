@@ -1,12 +1,18 @@
 //! MetalFX as the backend of ray reconstruction, temporal upscaling and frame generation.
 
-use orr_gpu::{CommandList, Device, Texture};
+use std::mem::offset_of;
+
+use orr_gpu::{
+    CommandList, Device, Format, Hazards, Stages, Texture, TextureDesc, TextureMemory,
+    TextureRegion, TextureUsage,
+};
 use orr_math::jitter::{jitter, jitter_phases, mip_bias};
 use orr_math::{DMat4, DVec3};
 use orr_metalfx::{
     DenoisedInputs, DenoisedScaler, Float4x4, FrameInterpolator, InterpolatorInputs, ScaleRange,
     TemporalInputs, TemporalScaler,
 };
+use orr_scene::ExposureState;
 
 use crate::frame_generation::FAR_M;
 use crate::{
@@ -48,6 +54,11 @@ impl MetalFx {
             mode,
             phases: jitter_phases(render, output),
             anchor: None,
+            level: self.device.create_texture(
+                &TextureDesc::d2(Format::R16Float, 1, 1, TextureUsage::SAMPLED),
+                TextureMemory::Dedicated,
+                "exposure level",
+            )?,
         }))
     }
 }
@@ -164,6 +175,8 @@ struct Denoiser {
     phases: u32,
     /// The camera position the matrices' world is relative to, from the last history reset.
     anchor: Option<DVec3>,
+    /// [`ExposureState::level`] of the frame.
+    level: Texture,
 }
 
 impl ReconstructionFeature for Denoiser {
@@ -204,10 +217,21 @@ impl ReconstructionFeature for Denoiser {
         let roughness = inputs
             .roughness
             .expect("MetalFX reads the roughness guide, which views then hold");
+        // Trial: ORR_LEVEL=none, shown or settled.
+        let told = std::env::var("ORR_LEVEL").unwrap_or_default();
+        let half = if told == "settled" { 2 } else { 0 };
+        let level = offset_of!(ExposureState, level) as u64 + half;
+        list.copy_to_texture(
+            &self.level,
+            &TextureRegion::whole_mip(self.level.desc(), 0),
+            inputs.exposure.cast::<u8>().offset(level),
+        );
+        list.barrier(Stages::TRANSFER, Stages::ALL, Hazards::empty());
         self.scaler.record(
             list,
             &DenoisedInputs {
                 color: inputs.color,
+                exposure: (told == "shown" || told == "settled").then_some(&self.level),
                 depth: inputs.depth,
                 motion: inputs.motion,
                 diffuse_albedo: inputs.diffuse_albedo,
@@ -217,7 +241,7 @@ impl ReconstructionFeature for Denoiser {
                 specular_hit_distance: inputs.specular_hit_distance,
                 transparency: inputs.transparency,
                 output: inputs.output,
-                reset: inputs.reset || inputs.pre_exposure_step != 1.0,
+                reset: inputs.reset,
                 jitter: view.jitter.to_array(),
                 world_to_view: cols(world_from_view.inverse()),
                 view_to_clip: Float4x4::from_cols_array_2d(&clip_from_view.to_cols_array_2d()),

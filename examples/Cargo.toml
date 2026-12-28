@@ -33,16 +33,20 @@ orr_cook.workspace = true
 orr_color.workspace = true
 orr_shaders.workspace = true
 orr_atmosphere.workspace = true
+orr_terrain.workspace = true
 test_util.workspace = true
 bytemuck.workspace = true
 env_logger.workspace = true
+exr.workspace = true
 half.workspace = true
+image = { workspace = true, features = ["png", "jpeg"] }
 log.workspace = true
 png.workspace = true
 gltf = { version = "1.4.1", default-features = false }
 openusd.workspace = true
 openusd-schemas = { workspace = true, features = ["geom"] }
-nv-flip.workspace = true
+rayon.workspace = true
+roxmltree.workspace = true
 serde_json.workspace = true
 # Downloads scenes published online.
 ureq.workspace = true
@@ -118,16 +122,16 @@ name = "skinned"
 path = "skinned.rs"
 
 [[example]]
+name = "terrain"
+path = "terrain.rs"
+
+[[example]]
 name = "tree-viewer"
 path = "tree-viewer.rs"
 
 [[example]]
 name = "forest"
 path = "forest.rs"
-
-[[example]]
-name = "night-scenes"
-path = "night-scenes.rs"
 
 [[example]]
 name = "content"
@@ -144,6 +148,10 @@ path = "sponza.rs"
 [[example]]
 name = "zorah"
 path = "zorah.rs"
+
+[[example]]
+name = "nvidia-forest"
+path = "nvidia-forest.rs"
 
 [[example]]
 name = "scene-viewer"

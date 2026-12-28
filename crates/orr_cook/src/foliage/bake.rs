@@ -1,7 +1,5 @@
-//! The card bake: van Antwerpen et al., "Real-time Path Tracing of Massive Dynamic Foliage"
-//! (HPG 2026) §6.2-6.3, as NVIDIA's CPU bake builds it (vk_forest_ray_tracing,
-//! `libs/ommlod/src/ommlod_omm_bake_cpu.cpp`, a port of `shaders/ommlod_omm_bake.slang`,
-//! Apache 2.0).
+//! The card bake: van Antwerpen et al., "Real-time Path Tracing of Massive Dynamic Foliage" (HPG
+//! 2026) §6.2-6.3.
 //!
 //! Each card's micromap has `4^(level + SUPER_SAMPLE)` micro-triangles; each aligned run of
 //! `4^SUPER_SAMPLE` of them is one shading fragment. Every micro-triangle casts one ray through a
@@ -12,13 +10,12 @@
 //! for each fragment opaque enough, front and back: the nearest and farthest source hit's texture
 //! coordinates, shading normal in the card's frame and material offset.
 //!
-//! NVIDIA's leaves are always modeled; this bake also takes alpha-tested ones, whose hits count
-//! only where the source triangle's opacity passes, so `opaque` samples the cooked opacity there.
-//! NVIDIA's leaves also shade alike on both sides; a record here also says which side of the
-//! source it saw, so that a two-sided material shows the side the source would.
+//! Hits on alpha-tested leaves count only where the source triangle's opacity passes, so `opaque`
+//! samples the cooked opacity there. A record also says which side of the source it saw, so that a
+//! two-sided material shows the side the source would.
 //!
-//! Unlike NVIDIA's, the records hold no ambient occlusion ratio: the paper bakes no lighting into
-//! the micromaps and leaves the cards' dense triangles to cast the plant's own occlusion.
+//! The records hold no ambient occlusion: the paper bakes no lighting into the micromaps and leaves
+//! the cards' dense triangles to cast the plant's own occlusion.
 
 use orr_math::DVec3;
 use orr_pack::cards::{CARD_SOURCE_BACK, CardBlock as Block, CardRecord as Record};
@@ -322,8 +319,7 @@ impl Context<'_> {
                 }
                 hits.push((h.triangle, share));
             });
-            // NVIDIA's bake takes each sample's hits until the fragment turns opaque, so the first
-            // opaque sample's stay.
+            // The fragment shows what its first opaque sample hit, or without one, its last hit.
             if mask == 0 && near.is_some() {
                 front = near;
                 back = far;

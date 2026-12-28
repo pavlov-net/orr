@@ -5,8 +5,9 @@
 //!
 //! `content [--view NAME] [--extent WxH] [--frames N] [--headless] [--out file.png]`: the views are
 //! `walker`, `face`, `fog`, `lamp` (fog at dusk under a lamp), `smoke` (blended puffs and sparks),
-//! `plume` (the puffs as smoke among the froxels), `focus` and `focus-guide`, the last with the blur
-//! before the denoiser. `--stand-in FACTOR` takes the place of the denoiser with a pass that only
+//! `plume` (the puffs as smoke among the froxels), `puffs` (smoke of many small ones), `room` (large
+//! ones, dense and around the eye), `specks` (thousands of clusters of a single small one), `focus`
+//! and `focus-guide`, the last with the blur before the denoiser. `--stand-in FACTOR` takes the place of the denoiser with a pass that only
 //! draws the particles over the traced image and dims the result, and `--bare` leaves out the yard
 //! and the hair, whose kernels take long to compile in software. Headless runs render 480 x 270 for
 //! 90 frames unless told otherwise.
@@ -14,6 +15,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use bytemuck::Zeroable;
 use orr::gpu::{
     Allocation, CommandList, ComputePipeline, Format, Hazards, MemoryKind, QueueKind, ShaderStage,
     SpecData, Stages, Texture, TextureDesc, TextureIndex, TextureMemory, TextureUsage,
@@ -46,6 +48,7 @@ use orr_examples::field::Heights;
 use orr_examples::fly::Camera;
 use orr_examples::linked::KERNELS;
 use orr_examples::scene::direction;
+use orr_examples::shaders::types::Meadow;
 use orr_examples::shaders::{fireflies, stand_in};
 use orr_examples::{
     Capture, Options, Workers, assert_clean, device, enable_reconstruction, fixed_time, mount_at,
@@ -73,33 +76,36 @@ const LAMP_INTENSITY: f32 = 20_000.0;
 const PUFFS: ProducerId = ProducerId(0);
 const SPARKS: ProducerId = ProducerId(1);
 const HAIR: u32 = 2;
-/// Particles of a cluster, as the kernel has it.
-const PER_CLUSTER: u32 = 16;
 /// nits
 const SPARK: f32 = 4000.0;
 
 /// Particles of one kind.
+#[derive(Clone, Copy)]
 struct Swarm {
     id: ProducerId,
     clusters: u32,
+    per_cluster: u32,
     radius: f32,
     size: f32,
+    opacity: f32,
 }
 
-const SWARMS: [Swarm; 2] = [
-    Swarm {
-        id: PUFFS,
-        clusters: 24,
-        radius: 1.6,
-        size: 0.16,
-    },
-    Swarm {
-        id: SPARKS,
-        clusters: 16,
-        radius: 2.5,
-        size: 0.012,
-    },
-];
+const SMOKE: Swarm = Swarm {
+    id: PUFFS,
+    clusters: 24,
+    per_cluster: 16,
+    radius: 1.6,
+    size: 0.16,
+    opacity: 0.12,
+};
+const SPARKLE: Swarm = Swarm {
+    id: SPARKS,
+    clusters: 16,
+    per_cluster: 16,
+    radius: 2.5,
+    size: 0.012,
+    opacity: 1.0,
+};
 
 struct Look {
     eye: Vec3,
@@ -111,6 +117,7 @@ struct Look {
     fog: [f32; 2],
     /// The puffs' way into the image, where there are particles.
     puffs: Option<Opacity>,
+    smoke: Swarm,
     /// A lamp over the person.
     lamp: bool,
     f_number: Option<f32>,
@@ -125,6 +132,7 @@ fn look(name: &str) -> Look {
         sun: [24.0, 108.0],
         fog: [5e-4, 150.0],
         puffs: None,
+        smoke: SMOKE,
         lamp: false,
         f_number: None,
         dof_path: DofPath::AfterRr,
@@ -155,6 +163,34 @@ fn look(name: &str) -> Look {
             puffs: Some(Opacity::Smoke),
             lamp: true,
             ..walker
+        },
+        "puffs" => Look {
+            smoke: Swarm {
+                clusters: 256,
+                size: 0.05,
+                opacity: 0.3,
+                ..SMOKE
+            },
+            ..look("plume")
+        },
+        "room" => Look {
+            smoke: Swarm {
+                clusters: 48,
+                radius: 4.0,
+                size: 0.3,
+                ..SMOKE
+            },
+            ..look("plume")
+        },
+        "specks" => Look {
+            smoke: Swarm {
+                clusters: 4096,
+                per_cluster: 1,
+                size: 0.03,
+                opacity: 0.4,
+                ..SMOKE
+            },
+            ..look("plume")
         },
         "lamp" => Look {
             sun: [3.0, 60.0],
@@ -230,6 +266,13 @@ fn run(options: &Options) -> Capture {
         .layout(mount, AssetId::from_name(&names::layout(YARD)))
         .expect("the yard");
     let ground = Heights::new(gpu, 2, 100.0, [-50.0; 2], |_, _| 0.0).expect("heights");
+    let mut meadow = gpu
+        .gpu_malloc::<Meadow>(MemoryKind::Upload, 1, "meadow")
+        .expect("meadow");
+    meadow.as_mut_slice().expect("upload is mapped")[0] = Meadow {
+        ground: ground.raster(),
+        ..Zeroable::zeroed()
+    };
 
     let part = |stage: &str, name: &str| {
         let id = AssetId::from_name(&ModelName::source(name).entry(stage));
@@ -282,7 +325,7 @@ fn run(options: &Options) -> Capture {
             create(Material {
                 base_color: [0.8; 3],
                 alpha_mode: Material::BLEND,
-                geometry_opacity: 0.12,
+                geometry_opacity: look.smoke.opacity,
                 ..Material::default()
             }),
             create(Material {
@@ -340,15 +383,15 @@ fn run(options: &Options) -> Capture {
             })
             .expect("transform group");
         w.transforms(world, 0, 1).expect("transforms")[0] = orr::math::Affine3::IDENTITY.into();
-        let triangles = octahedra();
-        let topology = [ClusterTopology {
-            vertex_count: 6 * PER_CLUSTER,
-            triangles: &triangles,
-        }];
-        for (swarm, material) in SWARMS.iter().zip(swarms) {
+        for (swarm, material) in [&look.smoke, &SPARKLE].into_iter().zip(swarms) {
+            let triangles = octahedra(swarm.per_cluster);
+            let topology = [ClusterTopology {
+                vertex_count: 6 * swarm.per_cluster,
+                triangles: &triangles,
+            }];
             let desc = ProducerDesc {
                 max_clusters: swarm.clusters,
-                max_vertices: swarm.clusters * 6 * PER_CLUSTER,
+                max_vertices: swarm.clusters * 6 * swarm.per_cluster,
                 update: ProducerUpdate::EveryFrame,
                 topologies: &topology,
                 materials: &[material],
@@ -398,16 +441,18 @@ fn run(options: &Options) -> Capture {
         .expect("target")
     };
     let eye = Camera::looking("eye", look.eye, look.target, look.fov);
-    let mut lens = Lens::default();
-    lens.depth_of_field = look.f_number.map(|f_number| DepthOfField {
-        f_number,
-        focus: Focus::Manual {
-            distance_m: (look.target - look.eye).length() - 0.1,
-        },
-        blades: 0,
-        round_at_f_number: 0.0,
-        max_coc: 0.1,
-    });
+    let lens = Lens {
+        depth_of_field: look.f_number.map(|f_number| DepthOfField {
+            f_number,
+            focus: Focus::Manual {
+                distance_m: (look.target - look.eye).length() - 0.1,
+            },
+            blades: 0,
+            round_at_f_number: 0.0,
+            max_coc: 0.1,
+        }),
+        ..Lens::default()
+    };
     let mut output = ViewOutput::default();
     output.post.dof_path = look.dof_path;
     let lighting = ViewLighting::default();
@@ -471,15 +516,14 @@ fn run(options: &Options) -> Capture {
         f.update_scenes(&mut |c: &mut SceneCompute<'_, '_>| {
             sky.record(c, &[]).expect("sky passes");
             pool.record(c, &kernels).expect("the person's pose");
-            for swarm in SWARMS.iter().filter(|_| look.puffs.is_some()) {
+            for swarm in [&look.smoke, &SPARKLE]
+                .into_iter()
+                .filter(|_| look.puffs.is_some())
+            {
                 let root = c
                     .put_root(&fireflies::Root {
                         scene: c.root,
-                        heights: ground.samples(),
-                        side: ground.side,
-                        spacing: ground.spacing,
-                        origin_x: ground.origin[0],
-                        origin_z: ground.origin[1],
+                        meadow: meadow.gpu(),
                         producer: c.producer_entry(swarm.id).expect("the particles are set"),
                         clusters: swarm.clusters,
                         center_x: PLACE.x as f32,
@@ -488,6 +532,10 @@ fn run(options: &Options) -> Capture {
                         size: swarm.size,
                         time: now,
                         previous_time: previous,
+                        per_cluster: swarm.per_cluster,
+                        _pad0: 0,
+                        _pad1: 0,
+                        _pad2: 0,
                     })
                     .expect("the particles' root");
                 let groups = [swarm.clusters.div_ceil(64), 1, 1];
@@ -525,7 +573,7 @@ fn run(options: &Options) -> Capture {
 }
 
 /// The triangles of a particle cluster: octahedra of the vertices +x, -x, +y, -y, +z and -z.
-fn octahedra() -> Vec<[u8; 3]> {
+fn octahedra(count: u32) -> Vec<[u8; 3]> {
     let faces = [
         [0, 2, 4],
         [2, 1, 4],
@@ -536,7 +584,7 @@ fn octahedra() -> Vec<[u8; 3]> {
         [3, 1, 5],
         [0, 3, 5],
     ];
-    (0..PER_CLUSTER)
+    (0..count)
         .flat_map(|p| faces.map(|f| f.map(|k| (p * 6 + k) as u8)))
         .collect()
 }

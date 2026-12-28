@@ -1,6 +1,7 @@
 //! CPU placements on creation. The caller may fill the transforms after adding the copies,
 //! so the frame assigns their partitions once all the writers have finished.
 
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -16,7 +17,7 @@ use crate::mount::Mounts;
 use crate::upload::Record;
 
 #[derive(Default)]
-pub(crate) struct InitialPlacements(Mutex<FxHashMap<TransformGroupId, Batch>>);
+pub(crate) struct InitialPlacements(Mutex<BTreeMap<TransformGroupId, Batch>>);
 
 #[derive(Default)]
 struct Batch {
@@ -82,7 +83,7 @@ impl InitialPlacements {
             return;
         }
         let cpu = &mut *scene.cpu.lock().unwrap();
-        let mut sets = FxHashMap::default();
+        let mut sets = BTreeMap::new();
         for (&id, batch) in &batches {
             let mut positions = FxHashMap::default();
             let mut extent = Aabb::EMPTY;
@@ -114,7 +115,7 @@ impl InitialPlacements {
                         continue;
                     };
                     if cpu.ptlas.placed(slot) {
-                        sets.entry(anchor.cell)
+                        sets.entry(anchor.cell.to_array())
                             .or_insert_with(Vec::new)
                             .push((slot, bounds(p, anchor.offset, mesh)));
                     } else {
@@ -128,7 +129,7 @@ impl InitialPlacements {
             }
         }
         for (cell, mut points) in sets {
-            cpu.ptlas.group_spatially(cell, device, &mut points);
+            cpu.ptlas.group_spatially(cell.into(), device, &mut points);
         }
         for batch in batches.values() {
             for &(range, _, _, src) in &batch.copies {

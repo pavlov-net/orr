@@ -19,6 +19,8 @@ area_package(
         areas = areas,
         crate_root = "%s.rs" % name,
         kernels = ["//crates/orr"],
+        # For its runs on the software driver.
+        visibility = ["//tests:__pkg__"],
         deps = [
             "//crates/orr",
             "//crates/orr_gpu",
