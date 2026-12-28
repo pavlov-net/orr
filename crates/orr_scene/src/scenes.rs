@@ -293,7 +293,6 @@ pub struct PixelSwitch {
 }
 
 impl Default for PixelSwitch {
-    /// NVIDIA's forest sample's budgets (`forest_lod_config.h`), posed.
     fn default() -> Self {
         Self {
             geometry: 1.0,
@@ -629,15 +628,14 @@ impl<'a> SceneCompute<'a, '_> {
         self.window.put_root(self.device, root)
     }
 
-    /// Records orr's wind writer for `wind`: it writes the pose of every part of each copy in
-    /// its ranges whose model's joints sway ([`orr_pack::mesh::MeshHeader::joints`]) and which the
-    /// scene may pose this frame, as NVIDIA's forest sample sways its plants. The first call of a
-    /// frame for a [`Wind::bend`] steps it toward the air by the frame's time. Each joint leans
-    /// along the bend and sways in a wave of its own, both by the bend's effect at the copy; a copy
-    /// takes the part level of its model at its distance, in finer ones where its joints turn past
-    /// the angles the cook bounded them by, blending toward the next level, the next chain
-    /// step's first, or rest where it stops swaying. A [`Wind::wake`] pushes the joints it meets
-    /// aside. Copies of other models are left alone.
+    /// Records orr's wind writer for `wind`: it writes the pose of every part of each copy in its
+    /// ranges whose model's joints sway ([`orr_pack::mesh::MeshHeader::joints`]) and which the
+    /// scene may pose this frame. The first call of a frame for a [`Wind::bend`] steps it toward
+    /// the air by the frame's time. Each joint leans along the bend and sways in a wave of its own,
+    /// both by the bend's effect at the copy; a copy takes the part level of its model at its
+    /// distance, in finer ones where its joints turn past the angles the cook bounded them by,
+    /// blending toward the next level, the next chain step's first, or rest where it stops swaying.
+    /// A [`Wind::wake`] pushes the joints it meets aside. Copies of other models are left alone.
     pub fn sway(&mut self, wind: &Wind<'_>) -> Result<()> {
         let listed = crate::wind::Ranges::of(wind.copies);
         let (Some(&slots), Some(&groups)) = (listed.slots_end.last(), listed.groups_end.last())
@@ -1173,13 +1171,12 @@ impl Scenes {
     }
 
     /// Gives every copy of `model` up to 3 farther models, ascending, each taken where its cooked
-    /// error projects within `switch`'s budgets, as NVIDIA's forest sample switches a plant's
-    /// levels: a foliage model's cards model and then its proxy. A step's error is the
-    /// geometric error of its single discrete level and the swing its first part level loses;
-    /// a copy's projection is from its box at the focus that sees it largest, through
-    /// [`FocusPoint::foliage_pixels_per_radian`], 8 times farther off where no view's frustum
-    /// holds the box. Copies switch steps without a fade or hysteresis, and stop swaying where
-    /// the swing the model loses standing still is within `switch.motion` pixels, 15% farther
+    /// error projects within `switch`'s budgets: a foliage model's cards model and then its proxy.
+    /// A step's error is the geometric error of its single discrete level and the swing its first
+    /// part level loses; a copy's projection is from its box at the focus that sees it largest,
+    /// through [`FocusPoint::foliage_pixels_per_radian`], 8 times farther off where no view's
+    /// frustum holds the box. Copies switch steps without a fade or hysteresis, and stop swaying
+    /// where the swing the model loses standing still is within `switch.motion` pixels, 15% farther
     /// once swaying. With `switch.posed`, steps whose mesh has the model's parts take the copy's
     /// pose. Past the last step, an instance page's aggregate stands in for the page's copies past
     /// its cooked start. Otherwise as [`Self::set_chain`].

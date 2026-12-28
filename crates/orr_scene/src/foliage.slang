@@ -1,7 +1,5 @@
-// How pixel chains and page aggregates measure what they stand in for, as NVIDIA's forest sample
-// measures its plants and groups (vk_forest_ray_tracing, Apache 2.0: `distanceToAABB`,
-// `intersectsFrustum`): a box's distance from the foci, 8 times farther off where no view's
-// frustum holds it.
+// How pixel chains and page aggregates measure what they stand in for: a box's distance from the
+// foci, 8 times farther off where no view's frustum holds it.
 module foliage;
 
 import orr_scene.tables;
@@ -59,7 +57,7 @@ public bool box_in_views(SceneRoot* s, SeenView* views, uint count, float3 cente
         {
             float3 corner = c + half * float3((j & 1) != 0 ? 1.0 : -1.0, (j & 2) != 0 ? 1.0 : -1.0, (j & 4) != 0 ? 1.0 : -1.0);
             float4 clip = mul(v.clip_from_view, float4(view_from_relative(v, corner), 1.0));
-            // Corners behind the eye drop out, as the sample's do.
+            // Corners behind the eye drop out.
             if (clip.w <= 1e-4)
                 continue;
             float2 ndc = clip.xy / clip.w;
@@ -84,9 +82,8 @@ public float copy_distance(SceneRoot* s, ModelGpu* model, Placement p)
 /// whose joints turn past their nominal bounds by `exceed` (`exceeded_reach`): the m from its box
 /// to the focus that sees it largest per foliage pixel at one pixel per radian (`foliage_measure`),
 /// in mesh space, over `SceneRoot.part_throttle`; `CHAIN_UNSEEN_SCALE` times that where no view's
-/// frustum holds the box and that changes its representation (`unseen_changes`), as the sample
-/// tests the frustum only where that changes its plant's LOD. `distance` gets the m from its sphere
-/// to the nearest focus, as other chains measure. Both 0 without a focus.
+/// frustum holds the box and that changes its representation (`unseen_changes`). `distance` gets
+/// the m from its sphere to the nearest focus, as other chains measure. Both 0 without a focus.
 public float copy_reach(SceneRoot* s, SeenView* views, uint view_count, ModelGpu* model, Placement p, float exceed, out float distance)
 {
     distance = 0.0;

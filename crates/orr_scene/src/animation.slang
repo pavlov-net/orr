@@ -8,10 +8,9 @@
 // reverses the fade. A fade from a step its chain loses ends at once.
 //
 // Both distances are from the nearest focus of the scene's set. A CHAIN_PIXELS chain instead
-// measures a copy by how far off it is per pixel of the focus that sees it largest, 8 times
-// that out of view and less where its joints turn past the cook's bounds (`exceeded_reach`), and
-// switches as soon as a step's error is small enough there, without a fade, as NVIDIA's forest
-// sample does.
+// measures a copy by how far off it is per pixel of the focus that sees it largest, 8 times that
+// out of view and less where its joints turn past the cook's bounds (`exceeded_reach`), and
+// switches as soon as a step's error is small enough there, without a fade.
 //
 // A copy with animated parts inside its `animation_range` of the focus takes its pose, every
 // such copy without a focus, skinned copies aside, while its nearer step is the model itself or
@@ -25,12 +24,11 @@
 // pass also turns over the copy's pixel count and whether hits met an instance of its near run in
 // enough pixels (MARK_SEEN), by which the PTLAS kernels hold its pose.
 //
-// A page's aggregate stands in for the page's PAGE_COPY_AGGREGATED copies once its box is more
-// than `GroupGpu.aggregate_start` off per foliage pixel, or that only where taken 8 times farther
-// off and no view's frustum holds it, as NVIDIA's forest sample switches a group of plants to its
-// merged proxy (`forest_2_update_groups`): a pass of its own decides before this one, so the
-// aggregate and its copies take one decision, and the side that stands aside takes RT_STOOD_IN,
-// which the raster and ray tracing leave out.
+// A page's aggregate stands in for the page's PAGE_COPY_AGGREGATED copies once its box is more than
+// `GroupGpu.aggregate_start` off per foliage pixel, or that only where taken 8 times farther off
+// and no view's frustum holds it: a pass of its own decides before this one, so the aggregate and
+// its copies take one decision, and the side that stands aside takes RT_STOOD_IN, which the raster
+// and ray tracing leave out.
 #include "orr_root.h"
 import orr_scene.scene_may;
 import orr_scene.tables;

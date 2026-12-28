@@ -1141,8 +1141,8 @@ public bool hit_copy(SceneRoot* s, uint index, out uint copy)
 }
 
 // Counts a camera ray's or first bounce's hit at `pixel` on slot copy `copy` towards its pixels,
-// where its chain is a pixel chain: 4 for each pixel with even coordinates, as NVIDIA's forest
-// sample counts (`updatePixelCounter`). Its slot state, or null where it counts none.
+// where its chain is a pixel chain: 4 for each pixel with even coordinates. Its slot state, or null
+// where it counts none.
 SlotStateGpu* count_copy_pixel(SceneRoot* s, uint copy, uint2 pixel)
 {
     uint slot = copy_slot(copy);
@@ -1163,10 +1163,10 @@ public void count_drawn_pixel(SceneRoot* s, uint copy, uint2 pixel)
         InterlockedOr(st.pixels, PIXELS_DRAWN);
 }
 
-/// Counts a traced camera ray's or first bounce's hit at `pixel` on PTLAS instance `index`
-/// towards its copy's pixels where the copy's chain is a pixel chain, and towards the instance's
-/// own where it is one of the copy's near run, as NVIDIA's forest sample counts each of its
-/// instances'; the hit that brings the instance to COVERAGE_PIXELS marks the copy MARK_SEEN.
+/// Counts a traced camera ray's or first bounce's hit at `pixel` on PTLAS instance `index` towards
+/// its copy's pixels where the copy's chain is a pixel chain, and towards the instance's own where
+/// it is one of the copy's near run; the hit that brings the instance to COVERAGE_PIXELS marks the
+/// copy MARK_SEEN.
 public void count_traced_pixel(SceneRoot* s, uint index, uint2 pixel)
 {
     uint copy;
@@ -1470,13 +1470,12 @@ public CardSetGpu* cluster_card(SceneRoot* s, InstanceGpu inst, uint8_t* page, C
 }
 
 /// What a card triangle with `corners`, the corners of card `card` of card set `set` in order, on
-/// copy record `inst` placed by `pl`, shows at `bary` seen along `d`, of the source it stands
-/// for: the material of the section its record names, the source's uv there, and its shading normal
-/// nudged toward the viewer against the bias the projection onto cards gives the normals seen
-/// (van Antwerpen et al. 2026, §6.2). A fragment whose block holds no record, which a hit can
-/// meet where its micro-triangle rounds otherwise than the bake's, shows the least section of
-/// the card's group at uv (0.5, 0.5) with the card's own normal, as NVIDIA's forest sample
-/// shades it (`lookUpOmmSparseData`).
+/// copy record `inst` placed by `pl`, shows at `bary` seen along `d`, of the source it stands for:
+/// the material of the section its record names, the source's uv there, and its shading normal
+/// nudged toward the viewer against the bias the projection onto cards gives the normals seen (van
+/// Antwerpen et al. 2026, §6.2). A fragment whose block holds no record, which a hit can meet where
+/// its micro-triangle rounds otherwise than the bake's, shows the least section of the card's group
+/// at uv (0.5, 0.5) with the card's own normal.
 public void card_input(SceneRoot* s, InstanceGpu inst, CardSetGpu* set, uint card, Corners corners, Placement pl, float2 bary, float3 d, inout SurfaceInput i, inout uint material)
 {
     CardShade cs;

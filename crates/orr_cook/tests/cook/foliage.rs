@@ -235,7 +235,7 @@ fn foliage_cooks_baked_cards_and_a_proxy() {
 }
 
 /// A plant with no leaves, every section opaque and single-sided, still takes its far forms,
-/// their cards showing its first section's material as the sample's show its geometry's first.
+/// their cards showing its first section's material.
 #[test]
 fn leafless_foliage_takes_far_forms_of_its_first_material() {
     let settings = MeshSettings {

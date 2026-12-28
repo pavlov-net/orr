@@ -4,16 +4,16 @@
 //! transform has rested for 30 frames. What a copy traces beyond its own instance (its elements,
 //! its posed parts, the farther step of a fade) it holds in runs of pool instances. Copies that can
 //! hold runs, and those whose places a kernel writes, take the partitions of a zone tree instead,
-//! as Benthin et al. 2026 and NVIDIA's forest sample partition plants: the GPU counts their
-//! instances in a grid of cubic leaves over the box of their positions, which the CPU sizes from
-//! where it places them and the box the frames read back, and gives each node of the tree's cut a
-//! partition of a fixed pool, placed relative to the node's corner. Zone copies without such a
-//! partition in a frame take spill partitions, which have room for every slot and the whole pool.
-//! The `ptlas` kernels decide each frame's writes, null writes, BLAS updates, runs and zone
-//! partitions on the GPU and spend the frame's budget of rebuilt instances from the foci outward,
-//! mandatory work first. Producer entries, medium proxies (from `proxy_base`) and light proxies
-//! (from `light_base`) sit in the global partition and their writes are mandatory; the PTLAS
-//! reserves an instance for each entry of the three tables up to the highest in use.
+//! as Benthin et al. 2026 partition plants: the GPU counts their instances in a grid of cubic
+//! leaves over the box of their positions, which the CPU sizes from where it places them and the
+//! box the frames read back, and gives each node of the tree's cut a partition of a fixed pool,
+//! placed relative to the node's corner. Zone copies without such a partition in a frame take spill
+//! partitions, which have room for every slot and the whole pool. The `ptlas` kernels decide each
+//! frame's writes, null writes, BLAS updates, runs and zone partitions on the GPU and spend the
+//! frame's budget of rebuilt instances from the foci outward, mandatory work first. Producer
+//! entries, medium proxies (from `proxy_base`) and light proxies (from `light_base`) sit in the
+//! global partition and their writes are mandatory; the PTLAS reserves an instance for each entry
+//! of the three tables up to the highest in use.
 //!
 //! The PTLAS holds what the copies placed take: a slot for each handed out, the cell partitions
 //! they fill, a pool of run instances in size classes from the scene's meshes, sized by what the
@@ -49,11 +49,10 @@ use crate::table::{Column, TableCopy, grown};
 use crate::upload::Record;
 use crate::{Error, HeldPoseGpu, Result, RunStateGpu, SceneFeatures};
 
-/// m: the edge of a zone grid's leaf, as NVIDIA's forest sample's zone of a 512th of its terrain
-/// (`getLeafZoneIndex`), about the 100 m² the paper's grid cells cover. A grid's leaves are this
-/// times a power of two.
+/// m: the edge of a zone grid's leaf, about the 100 m² the paper's grid cells cover. A grid's
+/// leaves are this times a power of two.
 const ZONE_EDGE: i64 = 10;
-/// Leaves a zone grid holds at most: the sample's 512².
+/// Leaves a zone grid holds at most.
 const ZONE_LEAVES: f64 = (1 << 18) as f64;
 /// The number a zone grid whose leaves are `ZONE_EDGE` wide gives the leaf at the center of the box
 /// of the zone copies it is first made for, halved for each doubling of the edge: its nearest
@@ -542,11 +541,11 @@ pub(crate) struct Layout {
     zone_capacity: u32,
 }
 
-/// NVIDIA's forest sample's adaptive budget (`ForestVk::updateLodBudgetThrottle`): while the
-/// pool of run instances is nearly full or refuses runs, pixel chains measure copies as farther
-/// off and meshes with elements take coarser cuts, so they take coarser steps, part levels and
-/// run-free cuts, and recover once it has room. The pool grows to what the copies' runs ask of
-/// it, up to [`crate::SceneDesc::part_instances`]; only there do its refusals steer.
+/// How much coarser the plants are taken than their budgets ask: while the pool of run instances is
+/// nearly full or refuses runs, pixel chains measure copies as farther off and meshes with elements
+/// take coarser cuts, so they take coarser steps, part levels and run-free cuts, and recover once
+/// it has room. The pool grows to what the copies' runs ask of it, up to
+/// [`crate::SceneDesc::part_instances`]; only there do its refusals steer.
 #[derive(Clone, Copy, Debug)]
 struct Throttle {
     /// What pixel chains' measures divide by, `LEAST` to 1.
@@ -1745,12 +1744,11 @@ impl Ptlas {
 
     /// The layout the copies placed so far take: room for every slot handed out, the pool the
     /// frames' runs ask for within its cap and what the device leaves, the zone partitions for the
-    /// zone copies and the pool, as NVIDIA's forest sample sizes them (`getPartitionCount`), and
-    /// the spill partitions ([`Budget::tree`]). Slots that grow take a quarter more than they must,
-    /// or [`SLOTS_AHEAD`], up to what the scene's slot tables hold, and zone partitions that grow
-    /// twice what they held, so the builds that grow them stay few; zone partitions shrink to what
-    /// they must hold once that is under a quarter of them. Fails when the device's PTLAS cannot
-    /// hold the slots handed out and the entries in use.
+    /// zone copies and the pool, and the spill partitions ([`Budget::tree`]). Slots that grow take
+    /// a quarter more than they must, or [`SLOTS_AHEAD`], up to what the scene's slot tables hold,
+    /// and zone partitions that grow twice what they held, so the builds that grow them stay few;
+    /// zone partitions shrink to what they must hold once that is under a quarter of them. Fails
+    /// when the device's PTLAS cannot hold the slots handed out and the entries in use.
     fn wanted(&mut self, budget: Budget) -> Result<Layout> {
         let mut layout = self.layout;
         let mut shares = self.shares();

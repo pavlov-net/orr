@@ -44,9 +44,8 @@ pub struct Wind<'a> {
     /// between them.
     pub copies: &'a [Swaying],
     /// The prevailing wind, world x and z: the air's velocity without `field`, and the breeze the
-    /// plants bend to on top of the air, 0.15 of it, as NVIDIA's forest sample adds its ambient
-    /// breeze. Plants answer to it by that sample's scale, on which its normal wind is 0.4 and the
-    /// few m/s of a breeze in the open lean them as a storm does.
+    /// plants bend to on top of the air, 0.15 of it. It is no speed in m/s: a normal wind is 0.4,
+    /// and the few m/s of a breeze in the open lean plants as a storm does.
     pub wind: Vec2,
     /// The air by place: each copy takes the cell under its origin, clamped to the edge.
     pub field: Option<WindField>,
@@ -147,12 +146,12 @@ pub(crate) fn grids(wind: &Wind<'_>, root: &WindRoot) -> [[u32; 3]; 3] {
     [cells, root.slots.div_ceil(64), root.groups].map(dispatch_grid)
 }
 
-/// A body brushing through foliage, as NVIDIA's forest sample's player wake: it pushes aside the
-/// joints whose shafts it meets, the trunk hardly at all, along a trail of where it was lately, and
-/// lets them spring back, swinging a little past rest, as the trail ages. Feed it the body's
-/// position each frame ([`Self::update`]) and pass it to [`Wind::wake`].
+/// A body brushing through foliage: it pushes aside the joints whose shafts it meets, the trunk
+/// hardly at all, along a trail of where it was lately, and lets them spring back, swinging a
+/// little past rest, as the trail ages. Feed it the body's position each frame ([`Self::update`])
+/// and pass it to [`Wind::wake`].
 ///
-/// The defaults are the sample's for a person walking: its eyes at the position given.
+/// The defaults are for a person walking, whose eyes are at the position given.
 #[derive(Clone, Debug)]
 pub struct Wake {
     /// How hard it pushes; 0 turns it off.
