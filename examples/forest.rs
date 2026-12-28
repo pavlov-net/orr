@@ -40,7 +40,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use orr::gpu::{Format, MemoryKind, QueueKind, Texture, TextureDesc, TextureMemory, TextureUsage};
+use orr::gpu::{
+    Format, GpuBusy, MemoryKind, QueueKind, Texture, TextureDesc, TextureMemory, TextureUsage,
+};
 use orr::lighting::{ReferenceSettings, SceneLightingSettings, ViewLighting};
 use orr::math::camera::rh::view;
 use orr::math::{Affine3, DVec3, Quat, Vec2, Vec3};
@@ -65,7 +67,7 @@ use orr_cook::{
 use orr_examples::fly::{Camera, note_view};
 use orr_examples::linked::KERNELS;
 use orr_examples::mesh::MeshBuilder;
-use orr_examples::perf::{pass_times, percentile};
+use orr_examples::perf::{frame_gpu_ms, pass_times, percentile};
 use orr_examples::scene::{FOV_Y, sun};
 use orr_examples::vegetation::Rng;
 use orr_examples::window::{KeyCode, Window};
@@ -993,7 +995,7 @@ impl Bench {
                     } else {
                         "tree only"
                     },
-                    frame_ms(stats),
+                    GpuBusy::default().add(&stats.gpu),
                     stats.rt.parts
                 );
                 if let Some(w) = self.window.as_mut() {
@@ -1072,10 +1074,6 @@ fn series(samples: &[FrameStats], f: impl Fn(&FrameStats) -> f64) -> Vec<f64> {
     samples.iter().map(f).collect()
 }
 
-fn frame_ms(s: &FrameStats) -> f64 {
-    s.gpu.iter().map(|p| p.gpu_ms).sum()
-}
-
 /// The PTLAS figures, by name, each a function of a frame's figures.
 type Figure = (&'static str, fn(&FrameStats) -> f64);
 const RT_FIGURES: [Figure; 8] = [
@@ -1090,7 +1088,7 @@ const RT_FIGURES: [Figure; 8] = [
 ];
 
 fn print_script(script: Script, samples: &[FrameStats]) {
-    let frames = series(samples, frame_ms);
+    let frames = frame_gpu_ms(samples.iter());
     println!(
         "\n{}: {} frames, GPU frame {:.3} ms median, {:.3} ms p90",
         script.name(),
@@ -1119,7 +1117,7 @@ fn print_script(script: Script, samples: &[FrameStats]) {
 }
 
 fn script_report(script: Script, samples: &[FrameStats]) -> Value {
-    let frames = series(samples, frame_ms);
+    let frames = frame_gpu_ms(samples.iter());
     let passes: Map<String, Value> = pass_times(samples.iter())
         .into_iter()
         .map(|(n, v)| (n.to_owned(), percentile(&v, 0.5).into()))
