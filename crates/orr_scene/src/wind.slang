@@ -23,6 +23,9 @@
 // (player_wake_shaderio.h); a joint's turn by the wind and by the wake add as rotation vectors
 // before the turn is clamped.
 //
+// A copy's turns fade out over the outer half of its animation range, so it stands as it rests
+// where it stops taking its pose (`moving_share`).
+//
 // This runs before the animation pass decides which copies take their pose and at which chain
 // step, so it takes the step that pass will and writes a copy wherever that pass may pose it.
 #include "orr_root.h"
@@ -308,6 +311,16 @@ float wake_angle(WakeGpu* w, MeshGpu* mesh, uint level, uint joint, float relati
     return min(pushed * w.lo.w * pow(relative, w.depth_exponent) * compensation, w.most_push);
 }
 
+// The share of its turns that a copy `distance` m from the nearest focus shows: all of them to half
+// its animation range, none from the range on, and all of them in a scene without a focus.
+float moving_share(SceneRoot* s, InstanceGpu inst, float distance)
+{
+    if (s.focus_count == 0)
+        return 1.0;
+    float range = instance_animation_range(inst);
+    return distance < range ? 1.0 - smoothstep(0.5, 1.0, distance / range) : 0.0;
+}
+
 // The wake where it may meet a copy of `model` placed by `pl`, else null.
 WakeGpu* wake_over(ModelGpu* model, Placement pl)
 {
@@ -337,8 +350,10 @@ void exceed(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
     Placement pl;
     if ((model.chain_flags & CHAIN_RUNS) == 0 || !focus_placement(s, s.groups + base.group, base.group_index, 0, pl))
         return;
+    float share = moving_share(s, base, copy_distance(s, model, pl));
+    float strength = influence(length(root.bend[cell_at(pl.translation)].deflection)) * share;
     // A state no writer measured this frame reads as 0 (`run_exceed`).
-    if (wake_over(model, pl) == nullptr && influence(length(root.bend[cell_at(pl.translation)].deflection)) <= NOMINAL_WIND)
+    if (share == 0.0 || (wake_over(model, pl) == nullptr && strength <= NOMINAL_WIND))
         return;
     RunStateGpu* run = take_run_state(s, s.slot_state + slot);
     if (run == nullptr)
@@ -368,11 +383,11 @@ bool part_thread(uint g, uint lane, out uint slot, out uint part, out uint parts
 // Before `sway`, on its threads: how far the joints of the copies `exceed` picked turn past the
 // angles the cook bounds their merges by (`RunStateGpu.exceed`), by which `sway` and the animation
 // pass measure them (`exceeded_reach`). A joint turns by its lean and sway times the wind's
-// influence and the chain compensation, plus the wake's push, at most MOST_TURN; the cook bounds its
-// turn by its lean and sway at NOMINAL_WIND plus its still sway, times the same compensation. Every
-// joint counts, at the finest part level, which merges none: the joints a coarser level merges lose
-// the motion they would have there. A copy's threads share its joints, which may outnumber its
-// parts.
+// influence and the chain compensation, plus the wake's push, at most MOST_TURN, all times
+// `moving_share`; the cook bounds its turn by its lean and sway at NOMINAL_WIND plus its still sway,
+// times the same compensation. Every joint counts, at the finest part level, which merges none: the
+// joints a coarser level merges lose the motion they would have there. A copy's threads share its
+// joints, which may outnumber its parts.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void exceed_joints(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
@@ -393,6 +408,7 @@ void exceed_joints(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
     float strength = influence(length(root.bend[cell_at(pl.translation)].deflection));
     WakeGpu* wake = wake_over(model, pl);
     float compensation = chain_compensation(mesh);
+    float share = moving_share(s, base, copy_distance(s, model, pl));
     float most = 1.0;
     for (uint joint = part; joint < mesh.motion_joints; joint += parts)
     {
@@ -404,7 +420,7 @@ void exceed_joints(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
             uint depth = (mesh.joints[joint].packed >> 16) & 0xff;
             turn += wake_angle(wake, mesh, 0, joint, relative_depth(mesh, depth), pl, compensation, along);
         }
-        turn = min(turn, MOST_TURN);
+        turn = min(turn, MOST_TURN) * share;
         float bound = ((a.x + a.y) * NOMINAL_WIND + a.z) * compensation;
         // A joint the cook bounds at no turn, which only the wake turns, passes it by any turn.
         if (turn > most * bound)
@@ -430,6 +446,9 @@ void sway(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
     Placement pl;
     if (!focus_placement(s, s.groups + base.group, base.group_index, 0, pl))
         return;
+    // Most copies of a range may lie past where the animation pass poses any.
+    if (s.focus_count != 0 && copy_distance(s, model, pl) > instance_animation_range(base) * ANIMATION_HYSTERESIS)
+        return;
     float2 wind = root.bend[cell_at(pl.translation)].deflection;
     float speed = length(wind);
     float strength = influence(speed);
@@ -437,6 +456,9 @@ void sway(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
     RunStateGpu* runs = run_state(s, st.runs);
     float distance;
     float reach = copy_reach(s, root.views, root.view_count, model, pl, run_exceed(s, runs), distance);
+    // Where the animation pass may pose the copy.
+    if (s.focus_count != 0 && !pose_in_reach(base, model, distance, reach, ANIMATION_HYSTERESIS))
+        return;
     // The step the animation pass gives the copy this frame, whose pose block this writes.
     SlotStateGpu now = *st;
     uint step;
@@ -456,10 +478,6 @@ void sway(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
     uint block = inst.pose_index + inst.group_index * uint(inst.pose_stride) + variant;
     uint index = block * mesh.part_count + part;
     if (poses.current == nullptr || index >= poses.count)
-        return;
-
-    // Where the animation pass may pose the copy.
-    if (s.focus_count != 0 && !pose_in_reach(base, model, distance, reach, ANIMATION_HYSTERESIS))
         return;
 
     // The part level the animation pass takes this frame, and what its amplitudes blend toward.
@@ -487,10 +505,11 @@ void sway(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
 
     float compensation = chain_compensation(mesh);
     WakeGpu* wake = wake_over(model, pl);
+    float share = moving_share(s, base, distance);
 
     uint joint = mesh.survivors[level * mesh.motion_joints + mesh.parts[part - mesh.first_animated].joint];
     float3x4 m = float3x4(float4(1, 0, 0, 0), float4(0, 1, 0, 0), float4(0, 0, 1, 0));
-    while (joint != JOINT_NO_PARENT)
+    while (share > 0.0 && joint != JOINT_NO_PARENT)
     {
         JointRestGpu rest = mesh.joints[joint];
         if (mesh.survivors[level * mesh.motion_joints + joint] == joint)
@@ -526,7 +545,7 @@ void sway(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
             float turned = length(turn);
             if (turned > 1e-6)
             {
-                float half_angle = 0.5 * min(turned, MOST_TURN);
+                float half_angle = 0.5 * min(turned, MOST_TURN) * share;
                 float3x3 r = quat_to_matrix(float4(turn / turned * sin(half_angle), cos(half_angle)));
                 m = affine_mul(affine(r, rest.pivot - mul(r, rest.pivot)), m);
             }

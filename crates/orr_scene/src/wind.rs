@@ -45,7 +45,8 @@ pub struct Wind<'a> {
     pub copies: &'a [Swaying],
     /// The prevailing wind, world x and z: the air's velocity without `field`, and the breeze the
     /// plants bend to on top of the air, 0.15 of it, as NVIDIA's forest sample adds its ambient
-    /// breeze.
+    /// breeze. Plants answer to it by that sample's scale, on which its normal wind is 0.4 and the
+    /// few m/s of a breeze in the open lean them as a storm does.
     pub wind: Vec2,
     /// The air by place: each copy takes the cell under its origin, clamped to the edge.
     pub field: Option<WindField>,
