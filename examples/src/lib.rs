@@ -47,10 +47,6 @@ pub mod town;
 pub mod vegetation;
 pub mod window;
 
-/// mimalloc, as in the `orr_cook` command: many examples cook what they show.
-#[global_allocator]
-static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
-
 /// The examples' compiled kernels and the Rust types of their Slang structs.
 pub mod shaders {
     include!(concat!(env!("OUT_DIR"), "/orr_shaders.rs"));

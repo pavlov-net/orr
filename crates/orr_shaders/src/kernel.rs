@@ -77,11 +77,6 @@ pub struct Variant {
     /// pipelines take no hit objects, which the devices with the structures have. Metal code finds
     /// them in the data of its triangles in either variant.
     pub cluster_structures: bool,
-    /// Links `orr_shaders.features`' `FLOAT_ATOMIC_ADD = true`, so `atomic_add_f32` is one atomic,
-    /// and pipelines from code that calls it need a device with `shaderBufferFloat32AtomicAdd`.
-    /// Without, it exchanges the sum in until no other thread came between. Metal code has the
-    /// atomic in either variant.
-    pub float_atomic_add: bool,
     /// Links `orr_shaders.debug`'s `ASSERTS = true`, so `orr_assert` and checks such as
     /// `Tlas.get()` on address 0 abort. Pipelines from code that aborts need a device with
     /// `shaderAbort`.
@@ -97,17 +92,16 @@ impl Variant {
         micromaps: false,
         cooperative_vectors: false,
         cluster_structures: false,
-        float_atomic_add: false,
         asserts: false,
         debug: DebugInfo::Off,
     };
 
     /// What the process asks for before a device leaves out what it lacks: micromaps, cooperative
-    /// vectors, cluster structures and atomic float adds, asserts unless the profile is `release`,
-    /// and line tables when the Rust code has debug info, as in dev builds and the workspace's
-    /// `profiling` profile. `ORR_SHADER_OMM`, `ORR_SHADER_NEURAL`, `ORR_SHADER_CLUSTERS`,
-    /// `ORR_SHADER_FLOAT_ADD` and `ORR_SHADER_ASSERTS` (`0` or `1`) and `ORR_SHADER_DEBUG_INFO`
-    /// (`off`, `lines`, `embedded` or `separate`) override them.
+    /// vectors and cluster structures, asserts unless the profile is `release`, and line tables
+    /// when the Rust code has debug info, as in dev builds and the workspace's `profiling`
+    /// profile. `ORR_SHADER_OMM`, `ORR_SHADER_NEURAL`, `ORR_SHADER_CLUSTERS` and
+    /// `ORR_SHADER_ASSERTS` (`0` or `1`) and `ORR_SHADER_DEBUG_INFO` (`off`, `lines`, `embedded`
+    /// or `separate`) override them.
     pub fn requested() -> Result<Self, KernelError> {
         let flag = |var: &str, default: bool| match std::env::var(var).as_deref() {
             Err(_) => Ok(default),
@@ -124,7 +118,6 @@ impl Variant {
             micromaps: flag("ORR_SHADER_OMM", true)?,
             cooperative_vectors: flag("ORR_SHADER_NEURAL", true)?,
             cluster_structures: flag("ORR_SHADER_CLUSTERS", true)?,
-            float_atomic_add: flag("ORR_SHADER_FLOAT_ADD", true)?,
             asserts: flag("ORR_SHADER_ASSERTS", DEFAULT_ASSERTS)?,
             debug: DebugInfo::parse(debug).ok_or_else(|| KernelError::Variable {
                 var: "ORR_SHADER_DEBUG_INFO".to_owned(),
@@ -140,7 +133,6 @@ impl Variant {
             micromaps: self.micromaps && device.micromaps,
             cooperative_vectors: self.cooperative_vectors && device.cooperative_vectors,
             cluster_structures: self.cluster_structures && device.cluster_structures,
-            float_atomic_add: self.float_atomic_add && device.float_atomic_add,
             asserts: self.asserts && device.asserts,
             debug: self.debug,
         }
@@ -156,12 +148,11 @@ impl Variant {
     }
 
     /// The variant's part of a variant key.
-    pub(crate) fn tag(self) -> [u8; 6] {
+    pub(crate) fn tag(self) -> [u8; 5] {
         [
             u8::from(self.micromaps),
             u8::from(self.cooperative_vectors),
             u8::from(self.cluster_structures),
-            u8::from(self.float_atomic_add),
             u8::from(self.asserts),
             self.debug as u8,
         ]
@@ -182,11 +173,10 @@ impl fmt::Display for Variant {
         let on = |b: bool| if b { "on" } else { "off" };
         write!(
             f,
-            "micromaps {}, cooperative vectors {}, cluster structures {}, atomic float adds {}, asserts {}, debug info {}",
+            "micromaps {}, cooperative vectors {}, cluster structures {}, asserts {}, debug info {}",
             on(self.micromaps),
             on(self.cooperative_vectors),
             on(self.cluster_structures),
-            on(self.float_atomic_add),
             on(self.asserts),
             self.debug.name()
         )

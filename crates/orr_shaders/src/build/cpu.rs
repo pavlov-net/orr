@@ -10,7 +10,6 @@ use super::link::{self, Link, Linker};
 use super::paths::in_package;
 use super::roots::{self, Mounts, Root, Target};
 use super::slang::GlobalSession;
-use super::vfs::Reads;
 use crate::LinkPoint;
 
 /// Options of the C++ session; include roots follow.
@@ -148,7 +147,7 @@ impl CpuLibrary {
         };
         let global = GlobalSession::new(&lib).map_err(slang_err)?;
         let session = global
-            .session(&options, Target::Cpu, &Reads::new(&mounts))
+            .whole_program_session(&options, &mounts, Target::Cpu)
             .map_err(slang_err)?;
         let sources = Sources::new(&mounts);
         let mut modules = Vec::new();

@@ -40,9 +40,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use orr::gpu::{
-    Format, GpuBusy, MemoryKind, QueueKind, Texture, TextureDesc, TextureMemory, TextureUsage,
-};
+use orr::gpu::{Format, MemoryKind, QueueKind, Texture, TextureDesc, TextureMemory, TextureUsage};
 use orr::lighting::{ReferenceSettings, SceneLightingSettings, ViewLighting};
 use orr::math::camera::rh::view;
 use orr::math::{Affine3, DVec3, Quat, Vec2, Vec3};
@@ -67,7 +65,7 @@ use orr_cook::{
 use orr_examples::fly::{Camera, note_view};
 use orr_examples::linked::KERNELS;
 use orr_examples::mesh::MeshBuilder;
-use orr_examples::perf::{frame_gpu_ms, pass_times, percentile};
+use orr_examples::perf::{pass_times, percentile};
 use orr_examples::scene::{FOV_Y, sun};
 use orr_examples::vegetation::Rng;
 use orr_examples::window::{KeyCode, Window};
@@ -559,9 +557,16 @@ impl Bench {
         let window = args
             .window
             .then(|| Window::new("orr forest", args.extent[0], args.extent[1]));
-        let display = window
-            .as_ref()
-            .map(|w| w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight));
+        let display = window.as_ref().map(|w| {
+            Display::new(
+                gpu,
+                w.window_handle(),
+                w.display_handle(),
+                &DisplayRequest::default(),
+                desc.frames_in_flight,
+            )
+            .expect("display")
+        });
         let mut renderer = Renderer::new(gpu, desc).expect("renderer");
         if window.is_some() {
             enable_reconstruction(&mut renderer);
@@ -692,15 +697,6 @@ impl Bench {
         sky.set_lights(&[w.add_light(&Light::Directional(sun())).expect("sun")]);
         w.set_environment(sky.data());
         w.set_medium(sky.data());
-        // Trees start out as they stand in it.
-        w.set_wind(&Wind {
-            velocity: if args.compare.is_some() {
-                Vec2::ZERO
-            } else {
-                args.wind
-            },
-            ..Wind::default()
-        });
         drop(w);
         f.end().expect("end frame");
 
@@ -1004,7 +1000,7 @@ impl Bench {
                     } else {
                         "tree only"
                     },
-                    GpuBusy::default().add(&stats.gpu),
+                    frame_ms(stats),
                     stats.rt.parts
                 );
                 if let Some(w) = self.window.as_mut() {
@@ -1083,6 +1079,10 @@ fn series(samples: &[FrameStats], f: impl Fn(&FrameStats) -> f64) -> Vec<f64> {
     samples.iter().map(f).collect()
 }
 
+fn frame_ms(s: &FrameStats) -> f64 {
+    s.gpu.iter().map(|p| p.gpu_ms).sum()
+}
+
 /// The PTLAS figures, by name, each a function of a frame's figures.
 type Figure = (&'static str, fn(&FrameStats) -> f64);
 const RT_FIGURES: [Figure; 8] = [
@@ -1097,7 +1097,7 @@ const RT_FIGURES: [Figure; 8] = [
 ];
 
 fn print_script(script: Script, samples: &[FrameStats]) {
-    let frames = frame_gpu_ms(samples.iter());
+    let frames = series(samples, frame_ms);
     println!(
         "\n{}: {} frames, GPU frame {:.3} ms median, {:.3} ms p90",
         script.name(),
@@ -1126,7 +1126,7 @@ fn print_script(script: Script, samples: &[FrameStats]) {
 }
 
 fn script_report(script: Script, samples: &[FrameStats]) -> Value {
-    let frames = frame_gpu_ms(samples.iter());
+    let frames = series(samples, frame_ms);
     let passes: Map<String, Value> = pass_times(samples.iter())
         .into_iter()
         .map(|(n, v)| (n.to_owned(), percentile(&v, 0.5).into()))

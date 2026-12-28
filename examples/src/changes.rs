@@ -33,16 +33,7 @@ pub fn scaled(light: &Light, scale: f32) -> Light {
 
 /// What the lights that `what` names are multiplied by now; 1 without a script.
 pub fn level(what: &str) -> f32 {
-    named(what).unwrap_or(1.0)
-}
-
-/// What the lights that `what` names are multiplied by now, if the script changes them.
-pub fn named(what: &str) -> Option<f32> {
-    let m = moment()?;
-    if m.what == what {
-        return Some(m.light);
-    }
-    m.beside.filter(|b| b.0 == what).map(|b| b.1)
+    moment().filter(|m| m.what == what).map_or(1.0, |m| m.light)
 }
 
 /// How long the things that `what` names have moved; none without a script, which leaves the

@@ -48,11 +48,6 @@ required. Check `Caps` before using an optional one.
   every mesh in the pack naming it, a posed foliage copy
   traces its parts as one BLAS per merged part group of its part level (`accel.rs`
   `PartGroups`), and a page's aggregate and its copies take turns in the PTLAS (`RT_STOOD_IN`).
-- **Atomic float adds.** Kernels add through `atomic_add_f32`, a compare-and-exchange loop where the
-  device lacks `shaderBufferFloat32AtomicAdd` (`Variant::float_atomic_add`).
-  `ORR_SHADER_FLOAT_ADD=0` runs a device that has it that way.
-- **Windows.** `vulkan/surface.rs` makes the surface of a Win32, X11 or Wayland window. Wayland's
-  don't report their size, so `WindowExtent::set` passes it.
 - **Optional `Caps`**: opacity micromaps, linear swept spheres for strands, ray tracing pipelines,
   device-generated commands and cooperative vectors, among others. `features.rs` is the list.
 

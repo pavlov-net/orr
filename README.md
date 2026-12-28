@@ -55,14 +55,12 @@ See the [full feature list](https://orr.graphics/start/features/) on the docs si
 
 ## Getting started
 
-With [Bazelisk](https://github.com/bazelbuild/bazelisk) installed:
-
 ```sh
-bazelisk run //examples:viewer
+cargo run -p orr_examples --example viewer
 ```
 
 [Setup](https://orr.graphics/start/setup/) covers prerequisites (including DLSS on Windows and
-Linux and MetalFX on macOS), [Create your app](https://orr.graphics/start/your-app/) walks through depending
+MetalFX on macOS), [Create your app](https://orr.graphics/start/your-app/) walks through depending
 on orr from your own project, and [Try the examples](https://orr.graphics/start/examples/) lists
 the other demos.
 

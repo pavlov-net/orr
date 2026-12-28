@@ -580,20 +580,14 @@ impl Streaming {
 }
 
 /// The passes of a scene's DAG traversal and ray-tracing cuts.
-const CUT_PASSES: [&str; 5] = [
-    "traverse",
-    "admit cuts",
-    "fill cuts",
-    "build cuts",
-    "cut feedback",
-];
+const CUT_PASSES: [&str; 4] = ["traverse", "admit cuts", "fill cuts", "build cuts"];
 
 /// Frame rate and residency, averaged over each `READOUT_PERIOD`.
 struct Readout {
     frames: u32,
     seconds: f64,
     /// GPU milliseconds of the scenes' passes named in `CUT_PASSES`, summed over the period.
-    cut_ms: [f64; CUT_PASSES.len()],
+    cut_ms: [f64; 4],
     /// The residency figures at the start of the period.
     start: ResidencyStats,
     text: String,
@@ -604,7 +598,7 @@ impl Readout {
         Self {
             frames: 0,
             seconds: 0.0,
-            cut_ms: [0.0; CUT_PASSES.len()],
+            cut_ms: [0.0; 4],
             start: *renderer.residency(),
             text: String::new(),
         }
@@ -637,14 +631,13 @@ impl Readout {
         let rate = |n: f64| n / self.seconds;
         let dropped = |source| r.dropped_from(source);
         self.text = format!(
-            "{:.1} fps  {:.2} ms; GPU ms: traversal {:.2}, cut admission {:.2}, fill {:.2}, BLAS build {:.2}, feedback {:.2}\ndetail x{:.3} (visible x{:.3}, hidden x{:.3}), gathers x{:.3}, mesh pages {:.0} of {:.0} MiB wanted, {:.0} MiB more held by ray cuts\nmesh pages {}\ntextures {}\ninstance pages {}\nCLAS {:.0} / {:.0} MiB used, {:.0} retries/s, range full {} times, cluster ids full {} times\nread {:.0} MiB/s, {:.0} loads/s landed\n{} loads  {} evictions  {} failed  {} out of memory  {} pages over budget\ndropped: {} traversal, {} finer cuts, {} textures, {} instance pages, {} hints\n{} waiting  longest closure {}\nfeedback lost: {} requests, {} texture raises\nray cuts: {} gathered ({} cached, {} shared, {} fell back, {} past a full queue, {} empty), {} merged, {} BLAS built of {} CLAS; wanted {} BLAS of {} CLAS, tables hold {} BLAS of {} CLAS in {:.1} MiB; {} nodes dropped\nhidden test: {} spheres, {} leaves and {} clusters taken by the hidden thresholds",
+            "{:.1} fps  {:.2} ms; GPU ms: traversal {:.2}, cut admission {:.2}, fill {:.2}, BLAS build {:.2}\ndetail x{:.3} (visible x{:.3}, hidden x{:.3}), gathers x{:.3}, mesh pages {:.0} of {:.0} MiB wanted, {:.0} MiB more held by ray cuts\nmesh pages {}\ntextures {}\ninstance pages {}\nCLAS {:.0} / {:.0} MiB used, {:.0} retries/s, range full {} times, cluster ids full {} times\nread {:.0} MiB/s, {:.0} loads/s landed\n{} loads  {} evictions  {} failed  {} out of memory  {} pages over budget\ndropped: {} traversal, {} finer cuts, {} textures, {} instance pages, {} hints\n{} waiting  longest closure {}\nfeedback lost: {} requests, {} texture raises\nray cuts: {} gathered ({} cached, {} shared, {} fell back, {} past a full queue, {} empty), {} merged, {} BLAS built of {} CLAS; wanted {} BLAS of {} CLAS, tables hold {} BLAS of {} CLAS in {:.1} MiB\nraster: {} candidate items, {} dropped, {} nodes dropped\nhidden test: {} spheres, {} leaves and {} clusters taken by the hidden thresholds",
             f64::from(self.frames) / self.seconds,
             self.seconds * 1000.0 / f64::from(self.frames),
             self.cut_ms[0] / f64::from(self.frames),
             self.cut_ms[1] / f64::from(self.frames),
             self.cut_ms[2] / f64::from(self.frames),
             self.cut_ms[3] / f64::from(self.frames),
-            self.cut_ms[4] / f64::from(self.frames),
             detail.memory_scale,
             detail.visible_scale,
             detail.hidden_scale,
@@ -690,6 +683,8 @@ impl Readout {
             cuts.rt_blas_capacity,
             cuts.rt_clas_capacity,
             mib(cuts.rt_table_bytes),
+            cuts.candidate_items,
+            cuts.candidates_dropped,
             cuts.nodes_dropped,
             cuts.hidden_tests,
             cuts.hidden_leaves,
@@ -724,7 +719,7 @@ allocated: {}",
         self.start = *r;
         self.frames = 0;
         self.seconds = 0.0;
-        self.cut_ms = [0.0; CUT_PASSES.len()];
+        self.cut_ms = [0.0; 4];
     }
 }
 
@@ -946,14 +941,17 @@ fn run(options: &Options) -> Option<Capture> {
         ..defaults
     };
     let mut display = window.as_ref().map(|w| {
-        w.open_display(
+        Display::new(
             gpu,
+            w.window_handle(),
+            w.display_handle(),
             &DisplayRequest {
                 vsync: !options.has("--no-vsync"),
                 ..DisplayRequest::default()
             },
             desc.frames_in_flight,
         )
+        .expect("display")
     });
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     if !options.headless {

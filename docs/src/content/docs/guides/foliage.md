@@ -154,20 +154,13 @@ use orr::scene::Wind;
 s.set_wind(&Wind { velocity: Vec2::new(5.0, 1.5), ..Wind::default() });
 ```
 
-`velocity` is in m/s along world x and z, 10 m above the ground, as weather reports give it. At 5 m/s,
-a gentle breeze, leaves and twigs stir; 15 m/s, a near gale, bends trees half as far as any wind does.
-Trees take up a new wind over a second or two and grass at once, so change it over seconds, as
-weather does. `gustiness` is how far gusts swell and slacken the wind. They
+`velocity` is in m/s along world x and z. At 5 m/s, a gentle breeze, leaves and twigs stir; 15 m/s, a
+near gale, bends trees half as far as any wind does. Everything takes a new wind at once, so change
+it over seconds, as weather does. `gustiness` is how far gusts swell and slacken the wind. They
 cross the scene at the wind's speed, so you see them pass over the grass and through the trees.
 
 For wind that differs over the ground, such as in the lee of a hill, add a
-[`WindField`](/rust/orr_scene/windfield/): a grid of velocities in a GPU buffer you write. The gusts
-then cross each place with the wind there, so they turn with a valley. The grid must hold the wind
-before `update_scenes`: a kernel of yours that runs in it writes the grid of a later frame. Move a
-grid that follows the camera by whole cells: trees remember the wind per cell, so while a grid moves
-by anything else, they feel a smoother wind than it holds. If the grid holds gusts of its own, such
-as from a simulation, say how long the shortest of them are in `gusts`, and the scene adds only
-shorter ones. Set `gusts` to `f32::INFINITY` for a grid without any.
+[`WindField`](/rust/orr_scene/windfield/): a grid of velocities in a GPU buffer you write.
 
 orr's wind writer fills the poses of swaying trees on the GPU each frame. Each joint leans downwind
 and sways in a wave of its own, both by the wind at the tree.

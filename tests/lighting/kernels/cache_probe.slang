@@ -27,8 +27,8 @@ struct KeyOut
 struct CacheSample
 {
     uint2 key;
-    uint fills;             // 1: of a path's first vertex
     uint _pad0;
+    uint _pad1;
     float4 value;
 }
 
@@ -38,7 +38,7 @@ struct Root
     KeyCase* cases;
     KeyOut* keys;
     CacheSample* samples;
-    uint4* cells;           // check, resolved rgb9e5, resolved state, 1 where it has settled
+    uint4* cells;           // check, resolved rgb9e5, resolved state, samples this frame
     uint count;
     uint capacity;
 }
@@ -71,7 +71,7 @@ void keys(uint3 id: SV_DispatchThreadID)
 void add()
 {
     for (uint i = 0; i < root.count; i++)
-        cache_add(root.cache, root.samples[i].key, root.samples[i].value.xyz, float3(1.0), CACHE_SAMPLE_PARTS, true, root.samples[i].fills != 0);
+        cache_add(root.cache, root.samples[i].key, root.samples[i].value.xyz, float3(1.0));
 }
 
 [shader("compute")]
@@ -82,6 +82,5 @@ void cells(uint3 id: SV_DispatchThreadID)
     if (i >= root.capacity)
         return;
     WorldCacheGpu* c = root.cache;
-    uint2 r = c.resolved[i];
-    root.cells[i] = uint4(c.checks[i], r, cache_settled(c, cache_history(r)) ? 1 : 0);
+    root.cells[i] = uint4(c.checks[i], c.resolved[i], c.accumulated[i].w);
 }

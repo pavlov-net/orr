@@ -10,8 +10,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use orr_gpu::{
-    self, Allocation, CommandList, Device, Format, GpuBusy, Hazards, HdrMetadata, ImageSlots,
-    LatencyMarker, LowLatency, MemoryKind, OutputFormat, PresentMode, QueueKind, Refresh, Stages,
+    self, Allocation, CommandList, Device, Format, Hazards, HdrMetadata, ImageSlots, LatencyMarker,
+    LowLatency, MemoryKind, OutputFormat, PresentMode, QueueKind, Refresh, Stages,
     StorageImageIndex, Swapchain, SwapchainDesc, Texture, TextureDesc, TextureIndex, TextureMemory,
     TextureUsage, TimelinePoint, ViewDesc, WindowExtent,
 };
@@ -68,7 +68,6 @@ pub struct Display {
     fg: Option<Fg>,
     ui_per_present: bool,
     costs: VecDeque<Cost>,
-    busy: GpuBusy,
     started: Instant,
     shared: Arc<Shared>,
     jobs: Option<Sender<Job>>,
@@ -464,7 +463,6 @@ impl Display {
             fg: None,
             ui_per_present: false,
             costs: VecDeque::new(),
-            busy: GpuBusy::default(),
             started: Instant::now(),
             shared,
             jobs: Some(jobs),
@@ -473,11 +471,6 @@ impl Display {
             #[cfg(all(windows, feature = "pcl-stats"))]
             _pcl_stats: pcl_stats,
         })
-    }
-
-    /// The window's size, from any thread. A Wayland window needs [`WindowExtent::set`].
-    pub fn window_extent(&self) -> &WindowExtent {
-        &self.window_extent
     }
 
     /// What the consumer last asked of the display.
@@ -734,26 +727,37 @@ impl Display {
             let Some(compose) = &c.compose else {
                 break;
             };
-            let mut passes = Vec::new();
-            for &point in c.submits.iter().chain(compose) {
-                let Some(p) = self.device.pass_results(point) else {
+            let mut gpu_ms = 0.0;
+            let mut fg_ms = 0.0;
+            let mut ui_ms = 0.0;
+            for &point in &c.submits {
+                let Some(passes) = self.device.pass_results(point) else {
                     break 'frames;
                 };
-                passes.extend(p);
+                for p in &passes {
+                    gpu_ms += p.gpu_ms;
+                    if p.name == FG_PASS {
+                        fg_ms += p.gpu_ms;
+                    } else if p.name == UI_PASS {
+                        ui_ms += p.gpu_ms;
+                    }
+                }
             }
-            let ms = |name| -> f64 {
-                let named = passes.iter().filter(|p| p.name == name);
-                named.map(|p| p.gpu_ms).sum()
-            };
             let paint_ms = if c.paints_per_present > 0 {
-                ms(UI_PASS) / f64::from(c.paints_per_present)
+                ui_ms / f64::from(c.paints_per_present)
             } else {
                 0.0
             };
+            for &point in compose {
+                let Some(passes) = self.device.pass_results(point) else {
+                    break 'frames;
+                };
+                gpu_ms += passes.iter().map(|p| p.gpu_ms).sum::<f64>();
+            }
             dynamic.measure(
                 self.started.elapsed().as_secs_f64(),
-                self.busy.add(&passes),
-                ms(FG_PASS),
+                gpu_ms,
+                fg_ms,
                 c.generated,
                 paint_ms,
             );

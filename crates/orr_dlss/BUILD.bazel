@@ -1,16 +1,33 @@
 load("@crates//orr_dlss:data.bzl", "all_crate_deps", "crate_data")
-load("//bazel:orr.bzl", "DLSS_BUILD_ENV", "DLSS_BUILD_FILES", "orr_build_script", "orr_crate", "orr_library", "orr_test")
+load("//bazel:orr.bzl", "orr_build_script", "orr_crate", "orr_library", "orr_test", "sdk_directory")
 
 orr_crate(
     name = "orr_dlss",
     all_crate_deps = all_crate_deps,
-    build_data = ["wrapper.h"] + DLSS_BUILD_FILES,
-    build_env = DLSS_BUILD_ENV,
+    build_data = ["wrapper.h"] + select({
+        "//bazel:dlss_windows": [
+            "@dlss//:build",
+            "@vulkan_headers//:headers",
+        ],
+        "//conditions:default": [],
+    }),
+    build_env = select({
+        "//bazel:dlss_windows": {
+            "CLANG_PATH": "$(CLANG_PATH)",
+            "DLSS_SDK": sdk_directory("@dlss//:build"),
+            "LIBCLANG_PATH": "$(LIBCLANG_PATH)",
+            "VULKAN_SDK": sdk_directory("@vulkan_headers//:headers"),
+        },
+        "//conditions:default": {},
+    }),
     build_sets_flags = True,
     build_srcs = ["build.rs"],
     build_toolchains = ["@host_tools//:vars"],
     # NGX's static library, which rustc puts in the crate.
-    compile_data = DLSS_BUILD_FILES,
+    compile_data = select({
+        "//bazel:dlss_windows": ["@dlss//:build"],
+        "//conditions:default": [],
+    }),
     crate = crate_data(),
 )
 

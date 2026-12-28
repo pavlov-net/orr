@@ -1472,11 +1472,12 @@ fn overlaps_paths(d: &Device) -> bool {
 }
 
 /// Ray reconstruction drops its history on a camera cut's frame and on the frame lit with
-/// a step in pre-exposure, and on no other but the frame lit with what an automatic cut's frame left,
-/// with every frame waited on and with frames left in flight. Each case gives its frames, then per
-/// frame whether ray reconstruction resets (`a`: on exactly one of them, by when the readback
-/// lands), then the frames lit with a step when each frame's telemetry is back before the next.
-/// Where frames may overlap, all of it but the cuts comes a frame later.
+/// the step from the reference to the exposure the view sets, and on no other, with every
+/// frame waited on and with frames left in flight. Each case gives its frames, then per
+/// frame whether ray reconstruction resets (`?`: either, the frame after a cut whose
+/// telemetry may not be back; `a`: on exactly one of them, by when the readback lands), then
+/// the frames lit with a step when each frame's telemetry is back before the next. Where
+/// frames may overlap, all of it but the cuts comes a frame later.
 #[test]
 fn ray_reconstruction_resets_on_the_frame_pre_exposure_steps() {
     for frames_in_flight in [renderer_desc().frames_in_flight, 1] {
@@ -1515,7 +1516,7 @@ fn resets_on_steps(frames_in_flight: u32) {
                 auto(true),
                 auto(true),
             ],
-            "TTFFaaF",
+            "T?FFaaF",
             "FFFFTFF",
         ),
         (
@@ -1527,15 +1528,16 @@ fn resets_on_steps(frames_in_flight: u32) {
         (
             "manual exposure over an unset view",
             vec![cut(auto(false)), manual, manual, manual],
-            "TTTF",
+            "T?TF",
             "FFTF",
         ),
         (
             "manual exposure over a view whose pre-exposure waits",
             vec![cut(auto(false)), auto(true), manual, manual, manual],
-            "TTFTF",
+            "T?FTF",
             "FFFTF",
         ),
+        // The step to the manual exposure is no cut's: nothing resets on it.
         (
             "manual exposure over an adapting view",
             vec![
@@ -1546,7 +1548,7 @@ fn resets_on_steps(frames_in_flight: u32) {
                 manual,
                 manual,
             ],
-            "TTFFFT",
+            "TTFFFF",
             "FTFFFT",
         ),
     ];
@@ -1672,7 +1674,7 @@ fn resets_on_steps(frames_in_flight: u32) {
                 && got
                     .chars()
                     .zip(reset.chars())
-                    .all(|(got, want)| want == 'a' || got == want)
+                    .all(|(got, want)| matches!(want, '?' | 'a') || got == want)
                 && either == usize::from(reset.contains('a'));
             assert!(
                 fits,
@@ -1694,12 +1696,12 @@ fn resets_on_steps(frames_in_flight: u32) {
                 .map(|step| if step { 'T' } else { 'F' })
                 .collect();
             assert_eq!(steps, stepped, "{name}, delayed {delayed}: steps");
-            // Every other reset than a cut's and the one after it lands on a step, wherever `a` read it.
+            // Every reset but a cut's lands on a step, the reads of `?` and `a` included.
             for (i, shot) in shots.iter().enumerate() {
                 let reset = got.as_bytes()[i] == b'T';
                 let step = steps.as_bytes()[i] == b'T';
                 assert!(
-                    !reset || shot.cut || i == 1 + usize::from(delayed) || step,
+                    !reset || shot.cut || step,
                     "{name}: frame {i} resets with no step"
                 );
             }
@@ -1810,21 +1812,11 @@ impl ReconstructionFeature for LateFeature {
     }
 }
 
-/// How [`late_reads`] runs its frames.
-#[derive(Clone, Copy, PartialEq)]
-enum Pace {
-    /// Each frame completes before the next begins.
-    Waited,
-    InFlight,
-    /// In flight, every other frame timed exactly.
-    Exact,
-}
-
 /// Renders `pack`'s floor and box by traced camera rays, the camera jumping around them each
-/// frame, with a slow ray reconstruction. Returns what each frame's ray reconstruction read, as
-/// linear green and as depth, and whether any frame's paths (with [`Pace::Exact`] any pass of it)
-/// began before the ray reconstruction of the frame before had ended.
-fn late_reads(pack: &Arc<[u8]>, pace: Pace) -> (Vec<[Vec<f64>; 2]>, bool) {
+/// frame, with a slow ray reconstruction and each frame waited on or left in flight. Returns what
+/// each frame's ray reconstruction read, as linear green and as depth, and whether any frame's
+/// paths began before the ray reconstruction of the frame before had ended.
+fn late_reads(pack: &Arc<[u8]>, waited: bool) -> (Vec<[Vec<f64>; 2]>, bool) {
     let d = device();
     let mut r = Renderer::new(d, renderer_desc()).unwrap();
     let reads = Arc::new(Mutex::new(Vec::new()));
@@ -1852,7 +1844,6 @@ fn late_reads(pack: &Arc<[u8]>, pace: Pace) -> (Vec<[Vec<f64>; 2]>, bool) {
     let mut last = None;
     for i in 0..10 {
         frame += 1;
-        r.set_exact_timing(pace == Pace::Exact && i % 2 == 0);
         let mut f = r
             .begin_frame(FrameDesc {
                 time: time(frame),
@@ -1880,7 +1871,7 @@ fn late_reads(pack: &Arc<[u8]>, pace: Pace) -> (Vec<[Vec<f64>; 2]>, bool) {
         )
         .unwrap();
         let end = f.end().unwrap();
-        if pace == Pace::Waited {
+        if waited {
             wait(end);
         }
         last = Some(end);
@@ -1889,11 +1880,9 @@ fn late_reads(pack: &Arc<[u8]>, pace: Pace) -> (Vec<[Vec<f64>; 2]>, bool) {
             let pass = stats.gpu.iter().find(|p| p.name == name);
             pass.and_then(|p| p.cpu)
         };
-        let began = match pace {
-            Pace::Exact => stats.gpu.iter().filter_map(|p| Some(p.cpu?.0)).min(),
-            _ => pass("view and update paths").map(|(began, _)| began),
-        };
-        if let (Some(began), Some((_, ended))) = (began, pass("ray_reconstruction")) {
+        if let (Some((began, _)), Some((_, ended))) =
+            (pass("view and update paths"), pass("ray_reconstruction"))
+        {
             times.insert(stats.frame, (began, ended));
         }
     }
@@ -1921,8 +1910,8 @@ fn late_reads(pack: &Arc<[u8]>, pace: Pace) -> (Vec<[Vec<f64>; 2]>, bool) {
 #[test]
 fn traced_views_overlap_the_ray_reconstruction_of_the_frame_before() {
     let pack = floor_and_box();
-    let (waited, _) = late_reads(&pack, Pace::Waited);
-    let (overlapped, overlaps) = late_reads(&pack, Pace::InFlight);
+    let (waited, _) = late_reads(&pack, true);
+    let (overlapped, overlaps) = late_reads(&pack, false);
     let d = device();
     if d.caps().calibrated_timestamps {
         assert_eq!(overlaps, overlaps_paths(d), "whether frames overlapped");
@@ -1943,18 +1932,6 @@ fn traced_views_overlap_the_ray_reconstruction_of_the_frame_before() {
             );
         }
     }
-    assert_clean();
-}
-
-/// A frame timed exactly overlaps neither the frame before nor the one after, whose work on another
-/// queue would stretch its passes.
-#[test]
-fn exactly_timed_frames_run_beside_no_other_frame() {
-    let (_, overlaps) = late_reads(&floor_and_box(), Pace::Exact);
-    assert!(
-        !overlaps,
-        "a frame began beside the ray reconstruction before it"
-    );
     assert_clean();
 }
 

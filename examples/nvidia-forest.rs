@@ -30,7 +30,7 @@ use orr::gpu::{Format, MemoryKind, QueueKind, TextureDesc, TextureMemory, Textur
 use orr::lighting::{SceneLightingSettings, ViewLighting};
 use orr::math::{DVec3, Mat4, Vec2, Vec3};
 use orr::output::{
-    DisplayRequest, Exposure, LocalExposure, Reconstruction, ScreenshotRequest, ViewOutput,
+    Display, DisplayRequest, Exposure, LocalExposure, Reconstruction, ScreenshotRequest, ViewOutput,
 };
 use orr::pack::Archive;
 use orr::scene::{
@@ -196,14 +196,17 @@ fn run(options: &Options) -> Option<Capture> {
         ..RendererDesc::default()
     };
     let mut display = window.as_ref().map(|w| {
-        w.open_display(
+        Display::new(
             gpu,
+            w.window_handle(),
+            w.display_handle(),
             &DisplayRequest {
                 vsync: !options.has("--no-vsync"),
                 ..DisplayRequest::default()
             },
             desc.frames_in_flight,
         )
+        .expect("display")
     });
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     let reconstruction = options.reconstruction();
@@ -334,8 +337,6 @@ fn run(options: &Options) -> Option<Capture> {
         } else {
             started.elapsed().as_secs_f64()
         };
-        // Experiment: the wind held at one moment.
-        let t = std::env::var("ORR_REC_TIME").map_or(t, |v| v.parse().expect("seconds"));
         let before = std::mem::replace(&mut previous, t);
         let dt = t - before;
         if let Some(w) = window.as_mut() {

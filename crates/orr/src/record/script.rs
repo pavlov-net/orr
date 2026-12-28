@@ -5,14 +5,7 @@
 //! - `switch`: the same with the lights off.
 //! - `fade`: they fall over 60 frames from frame 20 on, and return over 60 from 140 on.
 //! - `blink`: from frame 20 on they are at `ORR_REC_LOW` percent for every other 15 frames.
-//! - `flame`: from frame 20 on they flicker as a flame does, down to `ORR_REC_LOW` percent (50).
-//! - `gutter`: from frame 20 on they flicker down to three tenths, and at 140 they go out.
-//! - `city`: from frame 20 on each is on or off, for some seconds at a time that the program draws
-//!   by [`Moment::seconds`]. Their truth is half their light, so they had better be far away.
 //! - `move`: things move, and the lights stay.
-//!
-//! A second script of lights after a plus, such as `flame:torch+step:lamps`, changes others beside
-//! them ([`Moment::beside`]).
 //!
 //! Light adds up, so two references, of the lights as they are and at their least, give the truth
 //! of every frame of the first four. `move` has references at the frames of `ORR_REC_KEYS`, a list
@@ -56,8 +49,6 @@ pub struct Moment {
     pub seconds: f64,
     /// Which of its changes the program makes.
     pub what: &'static str,
-    /// Other lights that change, and what they are multiplied by.
-    pub beside: Option<(&'static str, f32)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -65,9 +56,6 @@ enum Kind {
     Step,
     Fade,
     Blink,
-    Flame,
-    City,
-    Gutter,
     Move,
 }
 
@@ -77,17 +65,21 @@ struct Truth {
     blocks: Vec<f64>,
 }
 
+/// The frames' sender, how many went, and what writes them.
+type Playing = (SyncSender<(u32, Vec<f32>)>, u32, JoinHandle<String>);
+/// Truths by number, and the weight of each.
+type Mix = Vec<(u32, f64)>;
+
 pub(super) struct Script {
     dir: PathBuf,
     kind: Kind,
     what: &'static str,
     low: f32,
-    beside: Option<(Kind, &'static str, f32)>,
     keys: Vec<u32>,
     truths: BTreeMap<u32, Arc<Truth>>,
     ffmpeg: Option<PathBuf>,
     /// Where the frames of the running setting go, how many have, and what comes of them.
-    playing: Option<(SyncSender<(u32, Vec<f32>)>, u32, JoinHandle<String>)>,
+    playing: Option<Playing>,
     /// Writes the video of the true frames.
     truth: Option<JoinHandle<()>>,
     shown_truth: bool,
@@ -118,49 +110,22 @@ fn blocks(size: [usize; 2], luminance: impl Fn(usize) -> f64) -> Vec<f64> {
     sums.iter().map(|[s, n]| s / n).collect()
 }
 
-/// How bright a flame is after `seconds`, from 0 to 1: smooth noise at three and nine changes a
-/// second.
-fn flame(seconds: f32) -> f32 {
-    let noise = |x: f32, seed: u32| {
-        let at = |i: u32| {
-            let h = (i ^ seed).wrapping_mul(0x9E37_79B1);
-            let h = (h ^ (h >> 15)).wrapping_mul(0x85EB_CA77);
-            (h ^ (h >> 13)) as f32 / u32::MAX as f32
-        };
-        let u = x.fract();
-        let u = u * u * (3.0 - 2.0 * u);
-        at(x as u32) * (1.0 - u) + at(x as u32 + 1) * u
-    };
-    let sum = 0.5 * noise(3.0 * seconds, 0x1234) + 0.5 * noise(9.0 * seconds, 0xABCD_0000);
-    ((sum - 0.5) * 1.6 + 0.5).clamp(0.0, 1.0)
-}
-
 impl Script {
     pub(super) fn from_env(dir: &Path) -> Option<Self> {
         let asked = std::env::var("ORR_REC_SCRIPT").ok()?;
-        let percent = |v: String| v.parse::<f32>().expect("percent") / 100.0;
-        let low = std::env::var("ORR_REC_LOW").ok().map(percent);
-        let one = |asked: &str| {
-            let (kind, what) = asked.split_once(':').unwrap_or((asked, ""));
-            let what: &'static str = String::leak(what.to_owned());
-            let dim = low.unwrap_or(0.25);
-            match kind {
-                "step" => (Kind::Step, what, dim),
-                "switch" => (Kind::Step, what, 0.0),
-                "fade" => (Kind::Fade, what, dim),
-                "blink" => (Kind::Blink, what, dim),
-                "flame" => (Kind::Flame, what, low.unwrap_or(0.5)),
-                "gutter" => (Kind::Gutter, what, 0.0),
-                "city" => (Kind::City, what, 0.0),
-                "move" => (Kind::Move, what, 1.0),
-                _ => panic!("ORR_REC_SCRIPT={asked}"),
+        let (kind, what) = asked.split_once(':').unwrap_or((&asked, ""));
+        let mut low = std::env::var("ORR_REC_LOW").map_or(25.0, |v| v.parse().expect("percent"));
+        let kind = match kind {
+            "step" => Kind::Step,
+            "switch" => {
+                low = 0.0;
+                Kind::Step
             }
+            "fade" => Kind::Fade,
+            "blink" => Kind::Blink,
+            "move" => Kind::Move,
+            _ => panic!("ORR_REC_SCRIPT={asked}"),
         };
-        let (first, beside) = match asked.split_once('+') {
-            Some((a, b)) => (one(a), Some(one(b))),
-            None => (one(&asked), None),
-        };
-        let (kind, what, low) = first;
         let keys = std::env::var("ORR_REC_KEYS");
         let keys = keys.as_deref().unwrap_or("60,61,120,121,180,181");
         let keys = match kind {
@@ -168,15 +133,13 @@ impl Script {
                 .split(',')
                 .map(|k| k.parse().expect("frames"))
                 .collect(),
-            _ if beside.is_some() => vec![0, 1, 2],
             _ => vec![0, 1],
         };
         Some(Self {
             dir: dir.to_owned(),
             kind,
-            what,
-            low,
-            beside,
+            what: String::leak(what.to_owned()),
+            low: low / 100.0,
             keys,
             truths: BTreeMap::new(),
             ffmpeg: std::env::var_os("ORR_REC_VIDEO").map(PathBuf::from),
@@ -218,36 +181,25 @@ impl Script {
     }
 
     /// How far the lights are from their least at `frame`, 1 as they were.
-    fn level(kind: Kind, frame: u32) -> f32 {
+    fn level(&self, frame: u32) -> f32 {
         let past = |from: u32| (frame.saturating_sub(from) as f32 / FADE as f32).min(1.0);
-        match kind {
+        match self.kind {
             Kind::Step => f32::from(u8::from(!(DOWN..UP).contains(&frame))),
             Kind::Fade => 1.0 - past(DOWN) + past(UP),
             Kind::Blink if frame < DOWN => 1.0,
             Kind::Blink => ((frame - DOWN) / BLINK % 2) as f32,
-            Kind::Flame if frame < DOWN => 1.0,
-            Kind::Flame => flame((frame - DOWN) as f32 / 60.0),
-            Kind::Gutter if frame < DOWN => 1.0,
-            Kind::Gutter if frame >= UP => 0.0,
-            Kind::Gutter => 0.3 + 0.7 * flame((frame - DOWN) as f32 / 60.0),
-            Kind::City if frame < DOWN => 1.0,
-            Kind::City => 0.5,
             Kind::Move => 1.0,
         }
     }
 
     pub(super) fn moment(&self, frame: u32) -> Moment {
         Moment {
-            light: self.low + (1.0 - self.low) * Self::level(self.kind, frame),
+            light: self.low + (1.0 - self.low) * self.level(frame),
             seconds: match self.kind {
                 Kind::Move => f64::from(frame) / 60.0,
-                Kind::City => f64::from(frame.saturating_sub(DOWN)) / 60.0,
                 _ => 0.0,
             },
             what: self.what,
-            beside: self
-                .beside
-                .map(|(kind, what, low)| (what, low + (1.0 - low) * Self::level(kind, frame))),
         }
     }
 
@@ -256,12 +208,9 @@ impl Script {
         match self.kind {
             Kind::Move => self.moment(key),
             _ => Moment {
-                light: if key == 1 { self.low } else { 1.0 },
+                light: if key == 0 { 1.0 } else { self.low },
                 seconds: 0.0,
                 what: self.what,
-                beside: self
-                    .beside
-                    .map(|(_, what, low)| (what, if key == 2 { low } else { 1.0 })),
             },
         }
     }
@@ -271,14 +220,8 @@ impl Script {
             Kind::Move if self.keys.contains(&frame) => vec![(frame, 1.0)],
             Kind::Move => Vec::new(),
             _ => {
-                let mut out = vec![(0, 1.0)];
-                let kinds = [Some(self.kind), self.beside.map(|b| b.0)];
-                for (key, kind) in [1, 2].into_iter().zip(kinds.into_iter().flatten()) {
-                    let fallen = 1.0 - f64::from(Self::level(kind, frame));
-                    out[0].1 -= fallen;
-                    out.push((key, fallen));
-                }
-                out
+                let level = f64::from(self.level(frame));
+                vec![(0, level), (1, 1.0 - level)]
             }
         }
     }
@@ -403,7 +346,7 @@ impl Judge {
         let ffmpeg = self.ffmpeg.as_ref().expect("asked for");
         let mut child = encoder(ffmpeg, self.size, &self.file);
         let mut pipe = child.stdin.take().expect("piped");
-        let mut last: Option<(&Vec<(u32, f64)>, Vec<u8>)> = None;
+        let mut last: Option<(&Mix, Vec<u8>)> = None;
         for (frame, mix) in self.mixes.iter().enumerate() {
             if last.as_ref().is_none_or(|(of, _)| *of != mix) {
                 let rgb = self.truth(frame as u32).expect("a truth");

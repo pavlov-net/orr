@@ -79,129 +79,53 @@ public void layer_args_body(LayerTilesRoot r)
     write_grid(args + 1, 2 * args[0]);
 }
 
-// What a pixel keeps while its chain's hits shade: what its guides take from its first layer itself,
-// and its near-plane interiors, written before a layer is known.
-struct FirstLayer
-{
-    Guides guides;
-    float2 motion;
-    float depth;
-    float distance;            // m from the eye
-    float reflection_distance; // m to what its mirror reflection hits
-    EyeInterior near_interior; // `LayerGuide.near_interior`
-}
-
-// Each thread's, by its index in the workgroup. In shared memory, so that no register holds it
-// while the chain's hits shade.
-static groupshared FirstLayer first_layers[LAYER_GROUP_X * LAYER_GROUP_Y];
-
-// The guides, in `g`, of a pixel whose first layer is hit `h`, with triangle corners `positions`
-// and context `context`, of its camera `ray` with `interior` the eye's list, which its chain
-// changes. False where the hit has no surface. Presence layers give their own guides at their
-// opacity. A dielectric gives its `LayerChain`; the dominant one of its reflection and its chain
-// gives depth and motion: the hit's own where reflection carries more, the virtual point of the
-// chain otherwise. Diffuse albedo holds emission. Specular motion follows the mirror reflection's
-// virtual point. Where transmission dominates, `frost` gets the blur the chain's rough interfaces
-// give what it reaches, the widths adding in quadrature. `front` is the layer's overlay front word
-// where the dominant layer lies behind it, else 0.
-bool layer_guides<S : ISurfaces>(PathRoot r, Hit h, float3 positions[3], HitContext context, RayDesc ray, inout Interior interior, uint thread, out LayerGuide g, out uint64_t front)
+// The guides of a pixel whose first layer `l` (prepared as `b`) was hit by the camera ray
+// along `dir` with `interior` the eye's list. Presence layers give their own guides at their
+// opacity `coverage`. A dielectric gives its `layer_chain`; the dominant one of its reflection
+// and its chain gives depth and motion: the hit's own where reflection carries more, the
+// virtual point of the chain otherwise. Diffuse albedo holds emission. Specular motion follows
+// the mirror reflection's virtual point. Where transmission dominates, `frost` gets the blur
+// the chain's rough interfaces give what it reaches, the widths adding in quadrature.
+// `front` is the layer's overlay front word where the dominant layer lies behind it, else 0.
+LayerGuide layer_guides<S : ISurfaces>(PathRoot r, LayerVertex l, Bsdf b, Hit h, float3 dir, Interior interior, float coverage, out uint64_t front)
 {
     SceneRoot* s = r.scene;
     ViewConstants* v = r.view;
     float exposure = v.exposure[v.exposure_slot].pre_exposure;
-    g = LayerGuide();
-    front = 0;
-    float3 dir = ray.Direction;
+    LayerGuide g = LayerGuide();
+    float3 previous;
+    if (!hit_previous_position(s, dir, h.instance_index, uint(h.cluster_id), h.primitive_index, h.barycentrics, previous))
+        previous = l.x.surface.position;
+    float own_depth = device_depth(v, l.x.surface.position);
+    float2 own_motion = moved_motion(v, l.x.surface.position - v.eye_render.xyz, previous - v.eye_render.xyz, 1.0);
     RayCone cone = camera_cone(v);
-    LayerWalk walk = LayerWalk();
-    // The chain's direction.
-    float3 along = dir;
-    // The layer's hit, then those of its refraction chain. Each turn ends in the chain's next ray,
-    // which then holds nothing of the hit it leaves.
-    for (uint k = 0;; k++)
+    cone.width = cone_width(cone, eye_distance(v, l.x));
+
+    // The mirror reflection's virtual point, along a ray of the path's kind and cone there.
+    float3 reflected = reflect(dir, b.facing());
+    RayCone mirrored = { cone.width, cone.spread + b.mirror_spread() };
+    LayerAccept<S> ra = { s, v, reflected, hit_context(seen_kind(v, mirrored), 1, mirrored, 0.0), 0, PRESENCE_ANY };
+    Hit rh = trace_closest_boxes(scene_traced(s), path_ray(vertex_origin(l.x, reflected), reflected, positive_infinity()), MASK_OPAQUE | MASK_DIELECTRIC, RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, ra);
+    float3 camera = l.x.surface.position - v.eye_render.xyz;
+    g.specular_motion = rh.hit ? reprojected_motion(v, dir * (length(camera) + rh.t), 1.0) : reprojected_motion(v, dir, 0.0);
+    g.specular_distance = rh.hit ? rh.t : positive_infinity();
+
+    if (h.class_id == CLASS_PRESENCE)
     {
-        GuideHit m;
-        if (!shade_guide_hit<S>(s, v, h, positions, context, ray, interior, k > 1, exposure, m))
-        {
-            if (k == 0)
-                return false;
-            break;
-        }
-        bool goes_on;
-        if (k > 0)
-        {
-            if (!is_layer(h))
-            {
-                walk.arrive(m, h.t);
-                break;
-            }
-            goes_on = walk.meet(s, m, h.t, along, interior, cone);
-        }
-        else
-        {
-            PathVertex x = m.vertex.x;
-            float3 previous;
-            if (!hit_previous_position(s, dir, h.instance_index, uint(h.cluster_id), h.primitive_index, h.barycentrics, previous))
-                previous = x.surface.position;
-            float3 camera = x.surface.position - v.eye_render.xyz;
-            float distance = length(camera);
-            float own_depth = device_depth(v, x.surface.position);
-            float2 own_motion = moved_motion(v, camera, previous - v.eye_render.xyz, 1.0);
-            cone.width = cone_width(cone, distance);
-
-            Guides own = layer_own_guides(m);
-            bool presence = h.class_id == CLASS_PRESENCE;
-            float coverage = 1.0;
-            if (presence)
-            {
-                HitContext primary = hit_context(HIT_PRIMARY, 0, camera_cone(v), 0.0);
-                coverage = resolve_coverage<S>(s, v, dir, h.instance_index, uint(h.cluster_id), h.primitive_index, h.barycentrics, primary);
-            }
-
-            // The mirror reflection's virtual point, along a ray of the path's kind and cone there.
-            // The walk begins ahead of the trace, which then holds none of the hit's shading.
-            float3 reflected = reflect(dir, m.bsdf.facing());
-            RayCone mirrored = { cone.width, cone.spread + m.bsdf.mirror_spread() };
-            goes_on = !presence && walk.begin(s, m, along, interior, cone);
-            RayDesc mirror_ray;
-            float3 mirror_positions[3];
-            HitContext mirror_context;
-            if (!presence)
-            {
-                first_layers[thread].guides = own;
-                first_layers[thread].motion = own_motion;
-                first_layers[thread].depth = own_depth;
-                first_layers[thread].distance = distance;
-            }
-            Hit rh = trace_guide_ray<S>(s, v, vertex_origin(x, reflected), reflected, 1, PRESENCE_ANY, mirrored, mirror_ray, mirror_positions, mirror_context);
-            float reflection_distance = rh.hit ? rh.t : positive_infinity();
-            if (presence)
-            {
-                g.diffuse = own.diffuse;
-                g.specular = own.specular;
-                g.normal = own.normal;
-                g.roughness = own.roughness;
-                g.weight = coverage;
-                g.dominant = coverage >= 0.5 ? 1 : 0;
-                g.depth = own_depth;
-                g.motion = own_motion;
-                g.specular_motion = seen_motion(v, dir, distance + reflection_distance);
-                g.specular_distance = reflection_distance;
-                front = g.dominant == 0 ? overlay_front_word(own_depth, own_motion, coverage) : 0;
-                return true;
-            }
-            first_layers[thread].reflection_distance = reflection_distance;
-        }
-        if (!goes_on || k >= r.dielectric_depth)
-            break;
-        h = trace_guide_ray<S>(s, v, vertex_origin(m.vertex.x, along), along, k + 1, PRESENCE_ANY, cone, ray, positions, context);
-        first_layers[thread].guides.diffuse += walk.absorb(s, h, interior);
-        if (!h.hit)
-            break;
+        Guides own = surface_guides(l.x.surface, b, exposure);
+        g.diffuse = own.diffuse + own.emission;
+        g.specular = own.specular;
+        g.normal = l.front ? l.x.surface.normal : -l.x.surface.normal;
+        g.roughness = own.roughness;
+        g.weight = coverage;
+        g.dominant = coverage >= 0.5 ? 1 : 0;
+        g.depth = own_depth;
+        g.motion = own_motion;
+        front = g.dominant == 0 ? overlay_front_word(own_depth, own_motion, coverage) : 0;
+        return g;
     }
 
-    FirstLayer first = first_layers[thread];
-    LayerChain c = walk.end(first.guides);
+    LayerChain c = layer_chain<S>(s, v, l, b, dir, interior, r.dielectric_depth, cone, exposure);
     float wr = c.reflected;
     float wt = c.transmitted;
     g.diffuse = c.guides.diffuse;
@@ -210,39 +134,42 @@ bool layer_guides<S : ISurfaces>(PathRoot r, Hit h, float3 positions[3], HitCont
     g.roughness = c.guides.roughness;
     g.weight = 1.0;
     g.dominant = 1;
-    front = wr < wt ? overlay_front_word(first.depth, first.motion, wr / (wr + wt)) : 0;
+    front = wr < wt ? overlay_front_word(own_depth, own_motion, wr / (wr + wt)) : 0;
     float traveled = c.traveled;
-    g.specular_motion = seen_motion(v, dir, first.distance + first.reflection_distance);
-    g.specular_distance = first.reflection_distance;
     if (wr >= wt)
     {
-        g.depth = first.depth;
-        g.motion = first.motion;
+        g.depth = own_depth;
+        g.motion = own_motion;
+    }
+    else if (isfinite(traveled))
+    {
+        float3 q = dir * (length(camera) + traveled);
+        g.depth = device_depth(v, q + v.eye_render.xyz);
+        g.motion = reprojected_motion(v, q, 1.0);
     }
     else
     {
-        g.depth = isfinite(traveled) ? device_depth(v, dir * (first.distance + traveled) + v.eye_render.xyz) : 0.0;
-        g.motion = seen_motion(v, dir, first.distance + traveled);
+        g.depth = 0.0;
+        g.motion = reprojected_motion(v, dir, 0.0);
     }
     float3 blur = c.blur;
     if ((r.dielectric_flags & DIELECTRIC_FROST) != 0 && wt > wr && blur.x > 0.0)
     {
-        float spread = camera_cone(v).spread;
         // The blur's radius over the width of a pixel where the chain ends; the angle alone
         // toward the sky.
         float radius = isfinite(traveled)
-            ? sqrt(max(traveled * traveled * blur.x - 2.0 * traveled * blur.y + blur.z, 0.0)) / (spread * (first.distance + traveled))
-            : sqrt(blur.x) / spread;
+            ? sqrt(max(traveled * traveled * blur.x - 2.0 * traveled * blur.y + blur.z, 0.0)) / (cone.spread * (length(camera) + traveled))
+            : sqrt(blur.x) / cone.spread;
         g.frost = pack_half(min(radius, FROST_MAX_RADIUS)) | (pack_half(guide_luminance(c.through)) << 16);
     }
-    return true;
+    return g;
 }
 
 // The layer guide dispatch's body for `pixel`, in a traced tile: `camera_medium`, flipped at each
 // surface between the eye and the near-plane point where a layer may lie there, so a near plane
 // straddling a surface works; the camera ray up to the opaque depth; and the guide of its first
 // layer, past opaque geometry of models that mix classes. Returns the guide's `frost`.
-public uint layer_guide_body<S : ISurfaces>(PathRoot r, uint2 pixel, uint thread)
+public uint layer_guide_body<S : ISurfaces>(PathRoot r, uint2 pixel)
 {
     SceneRoot* s = r.scene;
     ViewConstants* v = r.view;
@@ -272,16 +199,23 @@ public uint layer_guide_body<S : ISurfaces>(PathRoot r, uint2 pixel, uint thread
         ray.TMin = past(h.t);
     }
     LayerGuide guide = LayerGuide();
-    first_layers[thread].near_interior = EyeInterior(interior);
     if (is_layer(h))
     {
         HitContext context = hit_context(HIT_PRIMARY, 0, cone, h.t);
         context.chance = pick_chance(pixel, r.frame, r.seed, 0);
-        uint64_t front;
-        if (layer_guides<S>(r, h, positions, context, ray, interior, thread, guide, front) && r.overlay_front != nullptr)
-            r.overlay_front[index] = front;
+        SurfaceHit first = resolve_hit<S>(s, v, dir, h.instance_index, uint(h.cluster_id), h.primitive_index, h.barycentrics, positions, false, context);
+        if (first.valid)
+        {
+            LayerVertex l = layer_vertex(v, first, dir);
+            Bsdf b = prepare_vertex(s, l, interior, false, true, false, 0.0);
+            float coverage = h.class_id == CLASS_PRESENCE ? resolve_coverage<S>(s, v, dir, h.instance_index, uint(h.cluster_id), h.primitive_index, h.barycentrics, primary) : 1.0;
+            uint64_t front;
+            guide = layer_guides<S>(r, l, b, h, dir, interior, coverage, front);
+            if (r.overlay_front != nullptr)
+                r.overlay_front[index] = front;
+        }
     }
-    guide.near_interior = first_layers[thread].near_interior;
+    guide.near_interior = EyeInterior(interior);
     r.layers[index] = guide;
     return guide.frost;
 }

@@ -10,7 +10,8 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 
 use orr_gpu::{
-    Device, GpuPtr, MemoryKind, QueueKind, SparseAllocation, SparseBinds, TimelinePoint,
+    Device, GpuPtr, MemoryKind, MemoryPriority, QueueKind, SparseAllocation, SparseBinds,
+    TimelinePoint,
 };
 use rustc_hash::FxHashMap;
 
@@ -53,8 +54,8 @@ impl ClusterTable {
         let ids = Self::ids_for(pool);
         let range = device.gpu_malloc_sparse::<ClusterRef>(u64::from(ids), "resident clusters")?;
         let page = range.page_size;
-        let backing =
-            Pool::new(MemoryKind::DeviceLocal, page, block, "resident clusters").high_priority();
+        let backing = Pool::new(MemoryKind::DeviceLocal, page, block, "resident clusters")
+            .priority(MemoryPriority::High);
         Ok(Self {
             range,
             ids,

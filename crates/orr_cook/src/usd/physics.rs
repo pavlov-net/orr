@@ -1166,7 +1166,7 @@ impl Importer<'_> {
     }
 
     /// The world node `n` names, else the first.
-    fn world(&mut self, records: &Records, n: usize) -> Result<Option<u32>, String> {
+    fn world(&mut self, records: &mut Records, n: usize) -> Result<Option<u32>, String> {
         let owners = self.targets(n, tokens::PHYSICS_SIMULATION_OWNER)?;
         let first = (!records.worlds.is_empty()).then_some(0);
         let Some(owner) = owners.first() else {

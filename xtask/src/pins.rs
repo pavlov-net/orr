@@ -70,37 +70,4 @@ fn bazel_builds_with_the_versions_cargo_does() {
         ),
         "Slang's version, which orr_shaders' bindings are of"
     );
-    let mise = read(&root().join("mise.toml"));
-    let slang = &mise["tools"]["http:slang"];
-    assert_eq!(
-        quoted(MODULE, &["slang(", " version = \""]),
-        string(&slang["version"]),
-        "Slang's version, which mise.toml installs for Cargo"
-    );
-    let mut archives: Vec<_> = slang["platforms"]
-        .as_table()
-        .expect("platforms")
-        .values()
-        .map(|archive| {
-            let url = string(&archive["url"]);
-            let platform = url
-                .rsplit_once("{{ version }}-")
-                .and_then(|(_, file)| file.strip_suffix(".tar.gz"))
-                .expect("a Slang archive's URL");
-            let sha256 = string(&archive["checksum"]).replace("sha256:", "");
-            format!("\"{platform}\": \"{sha256}\",")
-        })
-        .collect();
-    archives.sort_unstable();
-    let pinned = text(MODULE, &["slang(", "sha256 = {"], "}");
-    let mut pinned: Vec<_> = pinned
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect();
-    pinned.sort_unstable();
-    assert_eq!(
-        archives, pinned,
-        "Slang's archives, which mise.toml installs for Cargo"
-    );
 }

@@ -817,43 +817,41 @@ fn local_lights_over_glass_light_the_floor_by_its_apparent_depth() {
                     focus: None,
                 };
                 let patch = pixel_of(&spec, below_floor);
-                let render = |specialize| {
-                    let mut bed = Bed::with(spec.clone());
-                    if !photons {
-                        let no_photons = SceneLightingSettings {
-                            caustics: CausticSettings {
-                                photons: 0,
-                                ..bed.lighting.settings().caustics
-                            },
-                            ..*bed.lighting.settings()
-                        };
-                        bed.lighting.set_settings(&no_photons).unwrap();
-                    }
-                    let camera_medium = (glass == CLEAR_POOL).then(|| bed.material(CLEAR_POOL));
-                    let mut walks = paths(ViewLighting {
-                        camera_medium,
-                        ..first_vertex()
-                    });
-                    walks.specialize = specialize;
-                    render_paths(&mut bed, &walks, 64, 1).around(patch, 4)
+                let mut bed = Bed::with(spec);
+                if !photons {
+                    let no_photons = SceneLightingSettings {
+                        caustics: CausticSettings {
+                            photons: 0,
+                            ..bed.lighting.settings().caustics
+                        },
+                        ..*bed.lighting.settings()
+                    };
+                    bed.lighting.set_settings(&no_photons).unwrap();
+                }
+                let camera_medium = (glass == CLEAR_POOL).then(|| bed.material(CLEAR_POOL));
+                let view = ViewLighting {
+                    camera_medium,
+                    ..first_vertex()
                 };
-                let general = render(false);
+                let mut walks = paths(view);
+                let image = render_paths(&mut bed, &walks, 64, 1);
                 // The scene's own pipelines, which a scene of local lights alone gives the walks,
-                // bring the same from the same frames of a scene as new.
+                // bring the same.
                 if name == "point" && !photons {
-                    let specialized = render(true);
+                    walks.specialize = true;
+                    let general = image.around(patch, 4);
+                    let specialized = render_paths(&mut bed, &walks, 64, 1).around(patch, 4);
                     for c in 0..3 {
                         assert!(
                             (specialized[c] - general[c]).abs() <= 1e-3 * general[c],
-                            "{scene}, channel {c}: the scene's own pipelines bring {}, the \
-                             general ones {}",
+                            "{scene}, channel {c}: the scene's own pipelines bring {}, the                              general ones {}",
                             specialized[c],
                             general[c]
                         );
                     }
                 }
                 let wanted = f64::from(intensity) * through;
-                for (c, &radiance) in general.iter().enumerate() {
+                for (c, &radiance) in image.around(patch, 4).iter().enumerate() {
                     let e = irradiance(radiance);
                     assert!(
                         (e - wanted).abs() <= 0.04 * wanted,

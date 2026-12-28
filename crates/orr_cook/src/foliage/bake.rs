@@ -18,7 +18,7 @@
 //! the cards' dense triangles to cast the plant's own occlusion.
 
 use orr_math::DVec3;
-use orr_pack::cards::{CARD_NO_NORMAL, CARD_SOURCE_BACK, CardBlock as Block, CardRecord as Record};
+use orr_pack::cards::{CARD_SOURCE_BACK, CardBlock as Block, CardRecord as Record};
 
 use super::cards::{Card, Carded, SUPER_SAMPLE};
 use super::math::bounds;
@@ -425,9 +425,9 @@ impl Context<'_> {
 }
 
 /// Packs a record, `back` where the source shows its back. A zero normal (a hit with no sample)
-/// takes [`CARD_NO_NORMAL`].
+/// takes the reserved code.
 fn encode(uv: [f32; 2], normal: DVec3, material: u32, back: bool) -> Record {
-    let n = octahedral(normal.as_vec3().to_array());
+    let n = octahedral(normal.as_vec3().to_array(), NORMAL_BITS);
     let [u, v] = uv.map(|x| (saturate(x) * UV_MASK) as u32);
     Record {
         normal_section: n | (material << MATERIAL_SHIFT) | if back { CARD_SOURCE_BACK } else { 0 },
@@ -440,14 +440,16 @@ fn saturate(x: f32) -> f32 {
     if x >= 0.0 { x.min(1.0) } else { 0.0 }
 }
 
-/// A unit vector in `2 × NORMAL_BITS` bits, octahedral; a zero or non-finite vector takes
-/// [`CARD_NO_NORMAL`], which no unit vector does.
-fn octahedral(n: [f32; 3]) -> u32 {
+/// A unit vector in `2 × bits` bits, octahedral; a zero or non-finite vector takes the all-ones
+/// code, which no unit vector does.
+fn octahedral(n: [f32; 3], bits: u32) -> u32 {
+    let reserved = u32::MAX >> (32 - 2 * bits);
     let sum = n[0].abs() + n[1].abs() + n[2].abs();
     if !(sum > 0.0 && sum.is_finite()) {
-        return CARD_NO_NORMAL;
+        return reserved;
     }
-    let max_q = (1 << (NORMAL_BITS - 1)) - 1;
+    let mask = (1u32 << bits) - 1;
+    let max_q = (mask >> 1) as i32;
     let d = max_q as f32 / sum;
     let mut x = (n[0] * d).round() as i32;
     let mut y = (n[1] * d).round() as i32;
@@ -458,7 +460,12 @@ fn octahedral(n: [f32; 3]) -> u32 {
         x = (tmp - (y ^ my)) ^ mx;
         y = (tmp - (tx ^ mx)) ^ my;
     }
-    ((y + max_q) as u32) << NORMAL_BITS | (x + max_q) as u32
+    let packed = (((y + max_q) as u32 & mask) << bits) | ((x + max_q) as u32 & mask);
+    if packed == reserved {
+        reserved - 1
+    } else {
+        packed
+    }
 }
 
 fn wang_hash(mut seed: u32) -> u32 {
@@ -588,7 +595,7 @@ mod tests {
             [0.6, -0.48, 0.64],
             [-0.36, 0.48, -0.8],
         ] {
-            let d = decode(octahedral(n));
+            let d = decode(octahedral(n, NORMAL_BITS));
             let dot = n[0] * d[0] + n[1] * d[1] + n[2] * d[2];
             assert!(dot > 0.9999, "{n:?} -> {d:?}");
         }

@@ -9,7 +9,7 @@
 // Order m weighs (R12 R23)^(m/2), which near grazing over a metal, or over a base close to the
 // exterior's IOR, stays near 1 for many orders. Belcour and Barla's sum stops after the third and
 // loses up to a sixth of the light there; this one sums orders 1 to 3 exactly and the rest in
-// closed form (`FilmPass.tail`).
+// closed form (`film_series_sum`).
 module film;
 
 import orr_lighting.openpbr;
@@ -47,66 +47,130 @@ static const uint FILM_ORDERS = 3;
 static const float3 FILM_TAIL_FREQUENCY = float3(0.0104821602, 0.0114132701, 0.0139430403);
 static const float3 FILM_TAIL_WIDTH = float3(1.88583854e-07, 1.96713308e-07, 3.50913782e-07);
 
-// Half of one polarization's reflectance in one channel, by Belcour and Barla's equation 10, with
-// r12 the exterior-to-film amplitude and r23 the film-to-base one, complex for a metal or past the
-// critical angle:
-// `flat + weight * sum over m >= 1 of Re(q^m S(m x))`, with x the optical path difference, q =
-// -r12 r23 = r21 r23 the amplitude and phase of a round trip beside x's, and `flat` R12 plus the
-// light the film returns after one pass or more, summed incoherently.
-struct FilmPass
+// The channels' sensitivities at a path difference x: S(m x), exp(i 2 pi m x / lambda) averaged
+// over each channel's color matching function, for orders 1 to FILM_ORDERS, and the tail lobe's
+// factors.
+struct FilmSensitivity
 {
-    float2 q;
-    float flat;
-    float weight;
+    float3 re[FILM_ORDERS];
+    float3 im[FILM_ORDERS];
+    // The tail lobe's phase at x and at 4x, and its envelope g to the 7th and 16th powers.
+    float3 phase_x;
+    float3 phase_y;
+    float3 phase4_x;
+    float3 phase4_y;
+    float3 g7;
+    float3 g16;
+}
 
-    __init(float r12, float2 r23)
+// Each lobe takes one exponential and one sine and cosine; the orders follow by products, as
+// exp(-w (m x)^2) = exp(-w x^2)^(m^2).
+FilmSensitivity film_sensitivity(float opd)
+{
+    FilmSensitivity t = FilmSensitivity();
+    [ForceUnroll]
+    for (uint k = 0; k < FILM_LOBES; k++)
     {
-        q = -r12 * r23;
-        float big_r12 = r12 * r12;
-        float through = 1.0 - big_r12;
-        float big_r23 = dot(r23, r23);
-        float r123 = big_r12 * big_r23;
-        float returned = through * through * big_r23 / (1.0 - r123);
-        // Both interfaces reflect everything where r123 is 1: grazing from a denser exterior over
-        // a base past its critical angle.
-        bool all_of_it = r123 >= 1.0 - 1e-6;
-        flat = select(all_of_it, 0.5, 0.5 * (big_r12 + returned));
-        weight = select(all_of_it, 0.0, returned - through);
-    }
-
-    // The orders past FILM_ORDERS, without `weight`, in a channel whose tail lobe has phase `z`
-    // and envelope `g` at x. With w = q z, g^(m^2) becomes g^(7m - 12), equal to it at orders 3
-    // and 4 and above it after, which makes them a geometric series: (w g^4)^4 / (1 - w g^7).
-    float tail(float2 z, float g)
-    {
+        float g = exp(-FILM_WIDTH[k] * opd * opd);
+        float s, c;
+        sincos(FILM_FREQUENCY[k] * opd, s, c);
+        // g^(m^2) and exp(i m phase) for m = 1, 2, 3.
         float g2 = g * g;
         float g4 = g2 * g2;
-        float g8 = g4 * g4;
-        float2 w = openpbr_complex_multiply(q, z);
-        float2 w2 = openpbr_complex_multiply(w, w);
-        float2 n = openpbr_complex_multiply(w2, w2) * (g8 * g8);
-        float2 d = float2(1.0, 0.0) - w * (g4 * g2 * g);
-        return dot(n, d) / dot(d, d);
-    }
-
-    // Adds what weighs S(x), S(2 x) and S(3 x), as complex numbers.
-    void add_orders(inout float2 orders[FILM_ORDERS])
-    {
-        float2 power = weight * q;
+        float envelope[FILM_ORDERS] = { g, g4, g4 * g4 * g };
+        float2 z = float2(c, s);
+        float2 zm = z;
         [ForceUnroll]
         for (uint m = 0; m < FILM_ORDERS; m++)
         {
-            orders[m] += power;
-            power = openpbr_complex_multiply(power, q);
+            t.re[m] += FILM_WEIGHT[k] * (envelope[m] * zm.x);
+            t.im[m] += FILM_WEIGHT[k] * (envelope[m] * zm.y);
+            zm = float2(zm.x * z.x - zm.y * z.y, zm.x * z.y + zm.y * z.x);
         }
     }
+    float3 g = exp(-FILM_TAIL_WIDTH * opd * opd);
+    float3 g2 = g * g;
+    float3 g4 = g2 * g2;
+    float3 g8 = g4 * g4;
+    t.g7 = g4 * g2 * g;
+    t.g16 = g8 * g8;
+    sincos(FILM_TAIL_FREQUENCY * opd, t.phase_y, t.phase_x);
+    sincos(4.0 * FILM_TAIL_FREQUENCY * opd, t.phase4_y, t.phase4_x);
+    return t;
 }
 
-// exp(-width x^2), and exp(i frequency x) in `z`.
-float film_lobe(float frequency, float width, float opd, out float2 z)
+// One polarization of Belcour and Barla's equation 10, per channel: the reflectance is
+// `incoherent + weight * sum over m >= 1 of Re(q^m S(m x))`.
+struct FilmSeries
 {
-    sincos(frequency * opd, z.y, z.x);
-    return exp(-width * opd * opd);
+    // R12 plus the light the film returns after one pass or more, summed incoherently.
+    float3 incoherent;
+    float3 weight;
+    // -r12 r23 = r21 r23, the amplitude and phase of a round trip beside the path difference's,
+    // as real and imaginary parts.
+    float3 qx;
+    float3 qy;
+}
+
+// One channel's factors, with r12 the exterior-to-film amplitude and r23 the film-to-base one
+// (complex, as real and imaginary parts, for a metal or past the critical angle).
+void film_factors(float r12, float2 r23, out float incoherent, out float weight, out float2 q)
+{
+    float big_r12 = r12 * r12;
+    float t = 1.0 - big_r12;
+    float big_r23 = openpbr_complex_magnitude_squared(r23);
+    float r123 = big_r12 * big_r23;
+    if (r123 >= 1.0 - 1e-6)
+    {
+        // Both interfaces reflect everything: grazing from a denser exterior over a base past its
+        // critical angle.
+        incoherent = 1.0;
+        weight = 0.0;
+        q = float2(0.0);
+        return;
+    }
+    float returned = t * t * big_r23 / (1.0 - r123);
+    incoherent = big_r12 + returned;
+    weight = 2.0 * (returned - t);
+    q = -r12 * r23;
+}
+
+FilmSeries film_series(float r12, float2 r23)
+{
+    FilmSeries s = FilmSeries();
+    float incoherent, weight;
+    float2 q;
+    film_factors(r12, r23, incoherent, weight, q);
+    s.incoherent = float3(incoherent);
+    s.weight = float3(weight);
+    s.qx = float3(q.x);
+    s.qy = float3(q.y);
+    return s;
+}
+
+// The series' reflectance. Orders 1 to FILM_ORDERS are exact. From the fourth on, with w = q z for
+// the tail lobe's phase z and envelope g, g^(m^2) becomes g^(7m - 12), equal to it at orders 3 and
+// 4 and above it after, which makes the rest a geometric series: (w g^4)^4 / (1 - w g^7).
+float3 film_series_sum(FilmSeries s, FilmSensitivity t)
+{
+    float3 sum = float3(0.0);
+    float3 px = s.qx;
+    float3 py = s.qy;
+    [ForceUnroll]
+    for (uint m = 0; m < FILM_ORDERS; m++)
+    {
+        sum += px * t.re[m] - py * t.im[m];
+        float3 x = px * s.qx - py * s.qy;
+        py = px * s.qy + py * s.qx;
+        px = x;
+    }
+    // px + i py is q^4 now.
+    float3 nx = (px * t.phase4_x - py * t.phase4_y) * t.g16;
+    float3 ny = (px * t.phase4_y + py * t.phase4_x) * t.g16;
+    float3 dx = 1.0 - (s.qx * t.phase_x - s.qy * t.phase_y) * t.g7;
+    float3 dy = -(s.qx * t.phase_y + s.qy * t.phase_x) * t.g7;
+    sum += (nx * dx + ny * dy) / (dx * dx + dy * dy);
+    return s.incoherent + s.weight * sum;
 }
 
 // A film's reflectance over each kind of base, per channel.
@@ -122,9 +186,6 @@ public struct FilmReflectance
 // adobe's `openpbr_thin_film_and_base_reflectance`, with the same Fresnel amplitudes and the
 // metal's complex IOR by Gulbrandsen, but integrated over the spectrum. A base whose flag is
 // false gets 0.
-//
-// A BSDF with a film is at its most registers here, so the sum over the lobes comes last and takes
-// both polarizations and bases at once: it then holds only what weighs the orders.
 public FilmReflectance film_reflectance(float cos_i, float eta_exterior, float eta_film, float eta_base, float3 metal_f0, float3 metal_f82, bool dielectric, bool metal, float thickness_nm)
 {
     FilmReflectance out = FilmReflectance();
@@ -141,97 +202,34 @@ public FilmReflectance film_reflectance(float cos_i, float eta_exterior, float e
         out.metal = float3(metal ? 1.0 : 0.0);
         return out;
     }
-    float opd = 2.0 * eta_film * thickness_nm * cos_film;
-    // What weighs S(x), S(2 x) and S(3 x), real and imaginary parts: the metal's by channel, then
-    // the dielectric's, which all channels share.
-    float4 re[FILM_ORDERS] = {};
-    float4 im[FILM_ORDERS] = {};
+    FilmSensitivity t = film_sensitivity(2.0 * eta_film * thickness_nm * cos_film);
+    // Rec.2020's color matching functions dip below 0, so a channel's integral can stray a little
+    // past 0 or 1; the layers take it as a share of the light.
     if (dielectric)
     {
         OpenPBR_PolarizedComplex r23;
         openpbr_compute_fresnel_unified_polarized_reflection_amplitude(cos_film, eta_film, float2(eta_base, 0.0), r23);
-        FilmPass passes[2] = { FilmPass(r12.s, r23.s), FilmPass(r12.p, r23.p) };
-        out.dielectric = float3(passes[0].flat + passes[1].flat);
-        [ForceUnroll]
-        for (uint c = 0; c < 3; c++)
-        {
-            float2 z;
-            float g = film_lobe(FILM_TAIL_FREQUENCY[c], FILM_TAIL_WIDTH[c], opd, z);
-            out.dielectric[c] += passes[0].weight * passes[0].tail(z, g) + passes[1].weight * passes[1].tail(z, g);
-        }
-        float2 orders[FILM_ORDERS] = {};
-        passes[0].add_orders(orders);
-        passes[1].add_orders(orders);
-        [ForceUnroll]
-        for (uint m = 0; m < FILM_ORDERS; m++)
-        {
-            re[m].w = orders[m].x;
-            im[m].w = orders[m].y;
-        }
+        out.dielectric = saturate(0.5 * (film_series_sum(film_series(r12.s, r23.s), t) + film_series_sum(film_series(r12.p, r23.p), t)));
     }
     if (metal)
     {
-        // Each turn shifts its channel in, so that nothing is indexed at run time.
-        float3 f0 = metal_f0;
-        float3 f82 = metal_f82;
-        float3 frequency = FILM_TAIL_FREQUENCY;
-        float3 width = FILM_TAIL_WIDTH;
+        FilmSeries s = FilmSeries();
+        FilmSeries p = FilmSeries();
         [loop]
         for (uint c = 0; c < 3; c++)
         {
             OpenPBR_PolarizedComplex r23;
             openpbr_compute_fresnel_unified_polarized_reflection_amplitude(
-                cos_film, eta_film, openpbr_compute_gulbrandsen_n_and_k(f0.x, f82.x), r23);
-            FilmPass passes[2] = { FilmPass(r12.s, r23.s), FilmPass(r12.p, r23.p) };
-            float2 z;
-            float g = film_lobe(frequency.x, width.x, opd, z);
-            float rest = 0.0;
-            float2 orders[FILM_ORDERS] = {};
-            [ForceUnroll]
-            for (uint i = 0; i < 2; i++)
-            {
-                FilmPass f = passes[i];
-                rest += f.flat + f.weight * f.tail(z, g);
-                f.add_orders(orders);
-            }
-            out.metal = float3(out.metal.yz, rest);
-            [ForceUnroll]
-            for (uint m = 0; m < FILM_ORDERS; m++)
-            {
-                re[m].xyz = float3(re[m].yz, orders[m].x);
-                im[m].xyz = float3(im[m].yz, orders[m].y);
-            }
-            f0 = f0.yzx;
-            f82 = f82.yzx;
-            frequency = frequency.yzx;
-            width = width.yzx;
+                cos_film, eta_film, openpbr_compute_gulbrandsen_n_and_k(metal_f0[c], metal_f82[c]), r23);
+            float2 q;
+            film_factors(r12.s, r23.s, s.incoherent[c], s.weight[c], q);
+            s.qx[c] = q.x;
+            s.qy[c] = q.y;
+            film_factors(r12.p, r23.p, p.incoherent[c], p.weight[c], q);
+            p.qx[c] = q.x;
+            p.qy[c] = q.y;
         }
+        out.metal = saturate(0.5 * (film_series_sum(s, t) + film_series_sum(p, t)));
     }
-    // Each lobe takes one exponential and one sine and cosine; the orders follow by products, as
-    // exp(-w (m x)^2) = exp(-w x^2)^(m^2).
-    [ForceUnroll]
-    for (uint k = 0; k < FILM_LOBES; k++)
-    {
-        float2 z;
-        float g = film_lobe(FILM_FREQUENCY[k], FILM_WIDTH[k], opd, z);
-        // g^(m^2) for m = 1, 2, 3.
-        float g2 = g * g;
-        float g4 = g2 * g2;
-        float envelope[FILM_ORDERS] = { g, g4, g4 * g4 * g };
-        float4 sum = float4(0.0);
-        float2 zm = z;
-        [ForceUnroll]
-        for (uint m = 0; m < FILM_ORDERS; m++)
-        {
-            sum += envelope[m] * (re[m] * zm.x - im[m] * zm.y);
-            zm = openpbr_complex_multiply(zm, z);
-        }
-        out.metal += FILM_WEIGHT[k] * sum.xyz;
-        out.dielectric += FILM_WEIGHT[k] * sum.w;
-    }
-    // Rec.2020's color matching functions dip below 0, so a channel's integral can stray a little
-    // past 0 or 1; the layers take it as a share of the light.
-    out.dielectric = saturate(out.dielectric);
-    out.metal = saturate(out.metal);
     return out;
 }

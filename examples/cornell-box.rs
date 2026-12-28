@@ -27,7 +27,8 @@ use orr::gpu::{
 use orr::lighting::{CausticSettings, ReferenceSettings, SceneLightingSettings, ViewLighting};
 use orr::math::{Affine3, DVec3, Mat3, Vec3};
 use orr::output::{
-    AccumulatedImage, Accumulator, DisplayRequest, HookPass, ScreenshotRequest, UiPass, ViewOutput,
+    AccumulatedImage, Accumulator, Display, DisplayRequest, HookPass, ScreenshotRequest, UiPass,
+    ViewOutput,
 };
 use orr::pack::layout::CameraSource;
 use orr::pack::{AffineRows, AssetId, Target, names};
@@ -48,7 +49,7 @@ use orr_examples::{
     init_logging, mount_at,
 };
 
-const HEADLESS_EXTENT: [u32; 2] = [1920, 1080];
+const HEADLESS_EXTENT: [u32; 2] = [960, 540];
 const HEADLESS_FRAMES: u64 = 120;
 /// The frame id the scene is created in, after the pack has mounted.
 const FIRST_FRAME: u64 = 500;
@@ -196,14 +197,17 @@ fn run(options: &Options) -> Option<Capture> {
     let mut window = (!options.headless).then(|| Window::new("orr cornell-box", 1920, 1080));
     let desc = RendererDesc::default();
     let mut display = window.as_ref().map(|w| {
-        w.open_display(
+        Display::new(
             gpu,
+            w.window_handle(),
+            w.display_handle(),
             &DisplayRequest {
                 vsync: !options.has("--no-vsync"),
                 ..DisplayRequest::default()
             },
             desc.frames_in_flight,
         )
+        .expect("display")
     });
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     let recorded = std::env::var_os("ORR_REC").is_some();
@@ -314,7 +318,7 @@ fn run(options: &Options) -> Option<Capture> {
     f.end().expect("end frame");
 
     let headless_target = options.headless.then(|| {
-        let [w, h] = options.extent(HEADLESS_EXTENT);
+        let [w, h] = HEADLESS_EXTENT;
         gpu.create_texture(
             &TextureDesc::d2(
                 Format::Rgba8Unorm,
@@ -410,7 +414,7 @@ fn run(options: &Options) -> Option<Capture> {
         let id = f.id();
         let telemetry = f.exposure_telemetry(history);
         let (extent, target) = match (&headless_target, f.display()) {
-            (Some(t), _) => (options.extent(HEADLESS_EXTENT), ViewTarget::Texture(t)),
+            (Some(t), _) => (HEADLESS_EXTENT, ViewTarget::Texture(t)),
             (None, Some((resolved, extent))) => {
                 let averaged = average.frames();
                 let text = perf.readout(
