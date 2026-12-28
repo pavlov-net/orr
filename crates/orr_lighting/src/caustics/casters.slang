@@ -487,9 +487,9 @@ void choose_layers(uint movers, uint turns, uint lights_print, uint top)
     }
     p.since = clears ? 255 : min(p.since + 1, 255u);
     p.mover_since = clears ? 255 : min(p.mover_since + 1, 255u);
-    // A focus that moves brings levels to where no photon deposited in them before.
+    // Cells forget the frames before a change, and those of a view elsewhere have none.
     float moved = distance(root.focus.xyz, p.focus);
-    if (moved > 0.0 || dims || turns > 0 || clears)
+    if (moved > CAUSTIC_CUT || p.restless > 0)
         p.still = 0;
     p.focus = root.focus.xyz;
     // Neither did one in a finest level the grid now takes.

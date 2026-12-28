@@ -50,6 +50,13 @@ static const float CAUSTIC_SPREAD_SAMPLES = 32.0;
 // Photons over the history of a faint cell: one that has more keeps a shorter history.
 static const float CAUSTIC_FAINT_PHOTONS = 64.0;
 
+// Shots of history that a resting cell keeps at least, all it keeps where photons are rare, and
+// the photons a shot from which on it keeps the longest.
+static const float CAUSTIC_RARE_SAMPLES = 64.0;
+static const float CAUSTIC_RARE_PHOTONS = 0.25;
+// Histories that a cell outlives its last deposit by, so that nearly all of its light has shown.
+static const float CAUSTIC_RARE_LIVES = 4.0;
+
 static const uint RESOLVE_GROUP = 256;
 static const uint RESOLVE_ROW = 4096;   // workgroups per row of the dispatch
 
@@ -165,29 +172,37 @@ void resolve_layer(CausticsGpu* g, uint i, uint k, inout CellState cell)
     // long, which light that passes on with a copy, or goes out, would trail in. Water stays
     // where it is.
     bool faint = root.faint_samples > 0.0 && (root.hold == 0 || k == 1) && source.moving_copies == 0 && source.restless == 0;
-    uint lifetime = steady ? 255 : root.cell_lifetime;
-    if (faint)
-        lifetime = max(lifetime, min(uint(4.0 * root.faint_samples), 255u));
+    bool longer = steady || faint;
+    // The history of a cell that few photons reach, and how often a frame without a deposit ages
+    // it: `life` has 8 bits.
+    float rare = steady ? CAUSTIC_RARE_SAMPLES / source.rest_share : root.faint_samples;
+    uint lifetime = longer ? 255 : root.cell_lifetime;
+    float ages = longer ? min(255.0 / (CAUSTIC_RARE_LIVES * rare), 1.0) : 1.0;
     // A frame without deposits estimates no light: it blends in as 0. A cell is made only
     // by a deposit, so its absence says the frames before saw none in it: as many as a cell
     // outlives its last deposit by, since the grid last changed its finest level or emptied,
     // each weighed as this frame's photons' flux over its own, and those before any photon
-    // deposited as this frame. A held cell's history moves to this frame's flux.
+    // deposited as this frame. A held cell's history moves to this frame's flux. Cells forgot
+    // the frames before the last change, so a long history starts after it, and is short where
+    // more photons land at once than chance brings to a cell that gets few.
     float history;
     if (k == 1)
         history = fresh ? source.mover_absent
             : g.history[at] * (source.layers == source.layers_before ? flux / source.flux_before : 1.0);
     else if (fresh)
-        history = min(source.absent * flux + source.empty, steady ? CACHE_RESPONSIVE_SAMPLES / source.rest_share + float(source.still) : float(lifetime + 1));
+        history = min(source.absent * flux + source.empty, longer ? CACHE_RESPONSIVE_SAMPLES / source.rest_share + float(source.still) : float(lifetime + 1));
     else
         history = g.history[at] * (flux / source.flux);
+    float held_photons = fresh ? float(deposits) : g.photons[at];
+    if (fresh && longer)
+        history = min(history, max(rare / (float(deposits) * float(deposits)), CACHE_RESPONSIVE_SAMPLES / (steady ? source.rest_share : 1.0)));
     // How much history a cell keeps follows its light's change before this frame, which this
     // frame's estimate does not sway: a limit set by the frame itself would let a bright frame
     // count for more than a dim one. A new cell's light has just changed.
     if (steady)
-        limit = root.steady_samples / source.rest_share;
-    else if (faint && source.settling == 0 && CAUSTIC_FAINT_PHOTONS / max(g.photons[at], 1e-3) > limit)
-        limit = clamp(CAUSTIC_FAINT_PHOTONS / max(g.photons[at], 1e-3), limit, root.faint_samples);
+        limit = clamp(root.steady_samples * g.photons[at] / (source.rest_share * CAUSTIC_RARE_PHOTONS), min(CAUSTIC_RARE_SAMPLES, root.steady_samples), root.steady_samples) / source.rest_share;
+    else if (faint && source.settling == 0 && CAUSTIC_FAINT_PHOTONS / max(held_photons, 1e-3) > limit)
+        limit = clamp(CAUSTIC_FAINT_PHOTONS / max(held_photons, 1e-3), limit, root.faint_samples);
     else if (fresh || source.settling > 0 || abs(delta) > CAUSTIC_RESPONSIVE_DELTA)
         limit = CACHE_RESPONSIVE_SAMPLES;
     // As many frames of history where frames pass between the shots of a light that moves.
@@ -234,7 +249,7 @@ void resolve_layer(CausticsGpu* g, uint i, uint k, inout CellState cell)
     }
     history = min(history + 1.0, limit);
     float photons = lerp(before_photons, float(deposits), 1.0 / history);
-    life = deposits == 0 ? life + 1 : 0;
+    life = deposits > 0 ? 0 : life + (unit_float(hash_combine(hash_combine(g.frame, i), k + 1)) < ages ? 1 : 0);
     if (life > lifetime)
     {
         drop_layer(g, at);
@@ -291,7 +306,7 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
             g.first_reads[i] = first;
             newly_read = read && g.frame + 1 - first < CAUSTIC_READ_FRAMES;
             cell.changed = cell.changed && read;
-            cell.unsettled = read && resting > 0.0 && resting * g.source.rest_share < root.settled_samples;
+            cell.unsettled = read && resting > 0.0 && resting * g.source.rest_share < min(root.settled_samples, CAUSTIC_RARE_SAMPLES);
         }
     }
     count_add(g.counters + CAUSTIC_OCCUPIED, occupied);
@@ -347,7 +362,7 @@ void finish()
     if ((p.layers & CAUSTIC_MOVES) != 0)
     {
         p.mover_since = 0;
-        p.mover_absent = min(p.mover_absent + 1.0, CACHE_RESPONSIVE_SAMPLES);
+        p.mover_absent = min(p.mover_absent + 1.0, 255.0);
     }
     p.layers_before = p.layers;
     p.flux_before = flux * p.move_flux;
