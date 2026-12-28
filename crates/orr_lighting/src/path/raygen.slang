@@ -340,14 +340,20 @@ ShadowWalk draw_walk(PathRoot r, uint slot, ShadowWalk s)
 // the job's light comes by the manifold walk that solid glass starts (`path_manifold_walk`); one
 // that starts in an interior and meets nothing left that interior through none of its surfaces:
 // it lies in no closed interior and takes no light. Every other job's ray marks a miss
-// in the payload. Returns the walk the job asks for, which the caller runs.
-ShadowWalk trace_shadow(PathRoot r, uint slot, PathWords at, uint flags, float exterior)
+// in the payload. Returns the walk the job asks for, which the caller runs. With `directional` it
+// traces the directional job that waits in the same words (JOB_BESIDE_DIRECTIONAL).
+ShadowWalk trace_shadow(PathRoot r, uint slot, PathWords at, uint flags, float exterior, bool directional = false)
 {
     uint4 w2 = load_coherent(at + 2);
-    uint job = job_light_id(w2.w);
+    bool beside = beside_directional(w2.w);
+    directional = beside && directional;
+    uint word = w2.w;
+    if (beside)
+        word = directional ? JOB_FIRST_DIRECTIONAL : word & ~JOB_BESIDE_DIRECTIONAL;
+    uint job = job_light_id(word);
     bool walks = may2(MAY2_MANIFOLDS) && (job == MANIFOLD_JOB_INSIDE || job == MANIFOLD_JOB_OUTSIDE) && path_manifolds(r);
     bool checked = may2(MAY2_MANIFOLDS) && may(MAY_LOCAL_LIGHTS) && job == MANIFOLD_JOB_CHECK;
-    bool far = (flags & HOT_SHADOW_FAR) != 0;
+    bool far = directional || (flags & HOT_SHADOW_FAR) != 0;
     // Separate visibility, ownership checks and each side of the glass before tracing.
     if (may2(MAY2_MANIFOLDS) && may(MAY_LOCAL_LIGHTS) && !UNIFORM_REORDER && !from_update(r))
     {
@@ -358,6 +364,14 @@ ShadowWalk trace_shadow(PathRoot r, uint slot, PathWords at, uint flags, float e
     uint4 w5 = load_coherent(at + 5);
     float3 origin = asfloat(w4.xyz);
     float3 target = asfloat(w5.xyz);
+    float3 light = asfloat(uint3(w4.w, w5.w, w2.y));
+    if (beside)
+        light = unpack_rgbe(directional ? w5.w : w4.w);
+    if (directional)
+    {
+        origin += unpack_signed9e5(w2.z);
+        target = oct_decode_snorm16(w2.y);
+    }
     float3 dir = target;
     float t_max = positive_infinity();
     if (!far)
@@ -376,7 +390,7 @@ ShadowWalk trace_shadow(PathRoot r, uint slot, PathWords at, uint flags, float e
             mask = MASK_MEDIUM;
     }
     ShadowCover cover = shadow_cover(SHADOW_PATH, mask, context_depth(r, slot, flags), shadow_feedback(r, slot));
-    cover.product = float3(asfloat(w4.w), asfloat(w5.w), asfloat(w2.y));
+    cover.product = light;
     Payload p;
     p.words = cover.words();
     RayDesc ray = path_ray(origin, dir, t_max);
@@ -442,7 +456,7 @@ ShadowWalk trace_shadow(PathRoot r, uint slot, PathWords at, uint flags, float e
         trace_visibility(r, mask, ray, p);
     if ((p.words.w & SHADOW_MISSED) == 0)
     {
-        path_shadow_blocked(r, slot, w2.w);
+        path_shadow_blocked(r, slot, word);
         return no_shadow_walk();
     }
     float3 passed = asfloat(p.words.xyz);
@@ -469,7 +483,7 @@ ShadowWalk trace_shadow(PathRoot r, uint slot, PathWords at, uint flags, float e
             return no_shadow_walk();
         path_feedback(r, slot, light, add_walked(r, slot, passed) * luminance_rec2020(passed));
     }
-    path_shadow_add(r, slot, w2.w, passed);
+    path_shadow_add(r, slot, word, passed);
     // The straight way is one chain of a light whose estimate owns every chain to it: its seeds
     // look for the others. Where the vertex's gather drew a point whose way meets solid glass, the
     // estimate there would own the chains its cell's photons left to it, whose light through the
@@ -486,6 +500,13 @@ ShadowWalk trace_shadow(PathRoot r, uint slot, PathWords at, uint flags, float e
         return s;
     }
     return no_shadow_walk();
+}
+
+// Whether a directional job waits beside the one of the path in hot words `at` that
+// `trace_shadow` just ran, unless that one was `directional` itself.
+bool next_shadow(PathWords at, bool directional)
+{
+    return directional_apart() && !directional && beside_directional(load_coherent(at + 2).w);
 }
 
 // Local lights mix point targets and ownership checks into the view's directional jobs.
@@ -2308,8 +2329,14 @@ uint run_path(PathRoot r, uint slot, PathWords at, uint next, bool live)
             w0 = load_coherent(at);
             if ((w0.w & HOT_SHADOW) != 0)
             {
-                walk = trace_shadow(r, slot, at, w0.w, trail.exterior);
-                count_ray(r, trail);
+                bool directional = false;
+                do
+                {
+                    walk = trace_shadow(r, slot, at, w0.w, trail.exterior, directional);
+                    count_ray(r, trail);
+                    directional = next_shadow(at, directional);
+                }
+                while (directional);
             }
             trail.exterior = 0.0;
         }
@@ -2545,7 +2572,15 @@ public void trace_bounces(PathRoot r)
         PathWords at = path_hot(r, slot);
         uint4 w0 = load_coherent(at);
         if ((w0.w & HOT_SHADOW) != 0)
-            trace_shadow(r, slot, at, w0.w, 0.0);
+        {
+            bool directional = false;
+            do
+            {
+                trace_shadow(r, slot, at, w0.w, 0.0, directional);
+                directional = next_shadow(at, directional);
+            }
+            while (directional);
+        }
         if ((w0.w & HOT_RAY) == 0)
             end_path(at);
         else
