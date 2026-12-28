@@ -84,7 +84,8 @@ struct WindRoot
     uint slots;          // in every range
     uint groups;         // workgroups of `sway` in every range
     uint view_count;
-    uint64_t _pad0;
+    float time;          // s, in a 1000 s cycle
+    uint _pad0;
 }
 ORR_ROOT(WindRoot);
 
@@ -102,6 +103,14 @@ static const uint LEAST_COMPENSATED_DEPTH = 2;
 // The wind influence the cook bounds a model's merges at (orr_cook's `WIND_INFLUENCE`).
 static const float NOMINAL_WIND = 1.0 / 6.0;
 static const float LARGEST_FLOAT = 3.4028235e38;
+
+// sin(2 pi t / period + phase) at `time` in a 1000 s cycle, the period snapped to a whole number of
+// them in a cycle.
+float sway_wave(float time, float period, float phase)
+{
+    float cycles = max(round(1000.0 / period), 1.0);
+    return sin(time * cycles * (2.0 * PI / 1000.0) + phase);
+}
 
 // The floats per entry of `MeshGpu.joint_motion`.
 static const uint JOINT_MOTION_FLOATS = 6;
@@ -437,7 +446,7 @@ void sway(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
                 r0 = 1.0;
             float period = depth == 0 ? 6.0 + r3 * 3.0 : leaf ? 1.2 + r3 * 0.6 : 4.0 - relative * 2.0 + r3;
             float phase = (r0 + r1) * PI + float(block & 0xff) * 0.1;
-            float angle = (air_swing(root.air, period, phase) * (a.y + a.z) + a.x) * strength;
+            float angle = (sway_wave(root.time, period, phase) * (a.y + a.z) + a.x) * strength;
             // The wake turns the joint sideways by the push on its shaft, gated off toward the
             // trunk; both turns add as rotation vectors.
             float3 turn = axis * angle;

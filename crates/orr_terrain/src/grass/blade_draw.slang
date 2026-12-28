@@ -139,7 +139,7 @@ void task(uint3 group: SV_GroupID, uint lane: SV_GroupThreadID)
             k.width = b.width * widen;
             k.lane = lane;
             k.yaw = b.yaw;
-            k.sway = blade_sway(f, b, blade_shape(b.yaw), root.scene, root.scene.air);
+            k.sway = blade_sway(f, b, blade_shape(b.yaw), root.scene, false);
             InterlockedOr(survivors[lane / RECORD_BLADES], 1u << (lane & 31));
         }
     }

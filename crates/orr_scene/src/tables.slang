@@ -912,7 +912,7 @@ public struct SceneRoot
     uint64_t medium;          ///< consumer data for the linked medium
     uint64_t surface_data;    ///< consumer data for linked surfaces whose material has none
     AirGpu* air;              ///< the air, in render space
-    AirGpu* air_before;       ///< the frame before's, in this frame's render space
+    AirGpu* air_before;       ///< the air of the scene's update before, in this frame's render space
     /// The scene's PTLAS, or the device's empty TLAS. Each update builds it after scene compute, whose
     /// kernels cannot trace it: it may not have been built at all yet.
     Tlas tlas;

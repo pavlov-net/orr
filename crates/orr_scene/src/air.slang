@@ -2,12 +2,9 @@
 module air;
 
 import orr_shaders.abi;
-import orr_shaders.math;
 
 /// Waves in a scene's gusts.
 [Host] public static const uint GUST_WAVES = 4;
-/// s: `AirGpu.clock` starts over after this long.
-[Host] public static const float AIR_CYCLE = 1000.0;
 
 /// A wave of the gusts.
 public struct GustGpu
@@ -26,7 +23,7 @@ public struct AirGpu
     float2 corner;             ///< the field's least x and z
     uint2 size;                ///< the field's cells along x and z
     float cell;                ///< m: the edge of a cell of the field
-    float clock;               ///< the time, 0 to 1 over `AIR_CYCLE`
+    uint _pad0;                ///< padding
 }
 
 /// The velocity of `air` at `p`, m/s along world x and z.
@@ -60,12 +57,4 @@ public float2 air_bend(AirGpu* air, float3 p, float half_bent)
 {
     float2 wind = air_at(air, p);
     return wind * (length(wind) / (dot(wind, wind) + half_bent * half_bent));
-}
-
-/// A swing there and back in about `period` s, -1 to 1 at the time of `air`, `phase` rad ahead. The
-/// period is a whole number of swings in `AIR_CYCLE`, so none jumps as the clock starts over.
-public float air_swing(AirGpu* air, float period, float phase)
-{
-    float swings = max(round(AIR_CYCLE / period), 1.0);
-    return sin(TWO_PI * (swings * air.clock) + phase);
 }

@@ -1,5 +1,7 @@
 //! The field: its lists and per-frame blocks, and the frame's three steps.
 
+use std::f64::consts::TAU;
+
 use orr::gpu::{
     Allocation, CommandList, DEFAULT_SITE, Device, GpuPtr, Hazards, LinkPoint, MemoryKind,
     MeshPipeline, SpecData, Stages, check_data,
@@ -18,7 +20,7 @@ use super::clearing::{
 };
 use super::palette::{PALETTE_CAPACITY, Palette};
 use super::settings::{Capacity, GrassSettings, Look, TILE, Traced, capacity};
-use crate::gpu::{DrawTile, Field, PaletteEntry};
+use crate::gpu::{BladeSway, DrawTile, Field, PaletteEntry};
 use crate::shaders::grass::blades::{CASTER_SLICE_CHORD, CASTER_SLICE_EXACT, FULL_STEPS};
 use crate::shaders::grass::{blade_casters, blade_draw, blade_items, blades};
 use crate::shaders::orr_scene::visibility::GRID_X;
@@ -191,6 +193,8 @@ pub struct Grass {
     clearings: Clearings,
     clearing_tables: Tables,
     placed: Option<Placed>,
+    /// When the field was last written, s, and how its blades swayed then.
+    sway: Option<(f64, BladeSway)>,
     /// The frame `write` prepared, until `record` has recorded it.
     written: Option<GpuPtr<Field>>,
     /// The scene's root and the field as of the last frame recorded, for `draw`.
@@ -283,6 +287,7 @@ impl Grass {
             clearing_tables: Tables::new(gpu, clearings.side(), desc.profile_capacity)?,
             clearings,
             placed: None,
+            sway: None,
             written: None,
             recorded: None,
         })
@@ -313,6 +318,7 @@ impl Grass {
     ) -> Result<()> {
         self.written = None;
         self.recorded = None;
+        self.sway = None;
         if let Some(placed) = self.placed.take() {
             scene.set_producer(self.desc.producer, None)?;
             scene.remove_transform_group(placed.space.group);
@@ -530,6 +536,15 @@ impl Grass {
             .iter()
             .map(Palette::variance)
             .fold(0.0, f32::max);
+        let now = scene.time().absolute;
+        let (then, swing) = (self.sway).map_or((now, 0.0), |(then, was)| (then, was.swing.into()));
+        let turned = TAU * (now - then) / f64::from(look.sway_period);
+        let sway = BladeSway {
+            slide: look.sway,
+            stiffness: look.stiffness,
+            swing: (swing + turned).rem_euclid(TAU) as f32,
+        };
+        let sway_before = self.sway.replace((now, sway)).map_or(sway, |(_, was)| was);
         let (profile_rows, profile_stride, profile_table) = self.clearings.begin_frame();
         let sun = input.sun.direction.normalize_or_zero();
         self.fields.as_mut_slice().expect("upload memory is mapped")[slot as usize] = Field {
@@ -577,9 +592,8 @@ impl Grass {
             width_min: s.width[0],
             width_span: s.width[1] - s.width[0],
             height_max: s.height_most(variance),
-            sway: look.sway,
-            stiffness: look.stiffness,
-            sway_period: look.sway_period,
+            sway,
+            sway_before,
             survival_scale: look.clump_size.recip(),
             clumpiness: look.clumpiness,
             tuft_least: s.tuftedness[0],
@@ -607,7 +621,7 @@ impl Grass {
             height_mean: s.mean_height(),
             depth_per_height: s.depth_per_height(),
             soil: look.soil.map(|c| c.max(0.0)),
-            _pad0: [0; 2],
+            _pad0: [0; 3],
         };
         self.written = Some(field);
         Ok(field)

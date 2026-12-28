@@ -661,6 +661,8 @@ impl<'a> SceneCompute<'a, '_> {
             slots,
             groups,
             view_count,
+            // The kernel's waves repeat every 1000 s.
+            time: self.time.absolute.rem_euclid(1000.0) as f32,
             _pad0: 0,
         })?;
         self.cmd.begin_pass("wind", false);
@@ -1964,8 +1966,7 @@ impl Scenes {
                 scene.free_skinned(cpu, first, count);
             }
             cpu.ptlas.retire(completed);
-            cpu.air_before = cpu.air;
-            cpu.air = cpu.air.after(desc.time);
+            cpu.air.step(desc.time.delta);
             scene.retire(cpu, completed);
         }
         core.mounts.retire(completed, &core.materials);
@@ -2576,6 +2577,7 @@ impl<'a> Frame<'a> {
             window: &self.core.windows[self.core.window],
             seq: &self.core.seq,
             frame: self.id,
+            time: self.time,
             cell_log2: self.core.cell_log2,
             model_cpu: &self.core.model_cpu,
             forms: &self.core.forms,
@@ -2880,6 +2882,8 @@ impl<'a> Frame<'a> {
             let (run_states, run_state_free, run_state_released, run_state_capacity) =
                 cpu.ptlas.run_state_tables();
             let origin = crate::world::render_origin(cpu.origin_cell, core.cell_log2);
+            let air = cpu.air;
+            let before = cpu.air_shown.replace(air).unwrap_or(air);
             let root = SceneRoot {
                 instances: t.instances.gpu(),
                 slot_state: t.slot_state.gpu(),
@@ -2908,8 +2912,8 @@ impl<'a> Frame<'a> {
                 environment: cpu.environment.unwrap_or(0),
                 medium: cpu.medium.unwrap_or(0),
                 surface_data: cpu.surface_data,
-                air: window.put(device, &cpu.air.about(origin))?,
-                air_before: window.put(device, &cpu.air_before.about(origin))?,
+                air: window.put(device, &air.about(origin))?,
+                air_before: window.put(device, &before.about(origin))?,
                 tlas: tlas.unwrap_or_else(|| device.empty_tlas()),
                 part_slots: cpu.ptlas.part_slots(),
                 part_pixels: cpu.ptlas.part_pixels(),

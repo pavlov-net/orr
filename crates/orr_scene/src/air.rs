@@ -9,9 +9,8 @@ use bytemuck::Zeroable;
 use orr_gpu::GpuPtr;
 use orr_math::{DVec2, DVec3, UVec2, Vec2, Vec3Swizzles};
 
-use crate::shaders::air::{AIR_CYCLE, GUST_WAVES};
+use crate::shaders::air::GUST_WAVES;
 use crate::shaders::types::{AirGpu, GustGpu};
-use crate::time::FrameTime;
 
 /// The wind over a scene ([`SceneWriter::set_wind`](crate::SceneWriter::set_wind)).
 ///
@@ -45,8 +44,9 @@ impl Default for Wind {
 /// goes from one to the other, and past the rectangle it is as at the edge.
 #[derive(Clone, Copy, Debug)]
 pub struct WindField {
-    /// m/s along world x and z, cell rows along x one after another along z. Read until the frame
-    /// after the last that had this field completes: motion vectors take the frame before's wind.
+    /// m/s along world x and z, cell rows along x one after another along z. Read until the scene's
+    /// next update after the last with this field completes: motion vectors take the wind of the
+    /// update before.
     pub cells: GpuPtr<[f32; 2]>,
     /// Cells along x and z, each at least 1.
     pub size: UVec2,
@@ -72,7 +72,6 @@ pub(crate) struct Air {
     pub(crate) wind: Wind,
     /// m the wind has carried the gusts along x and z.
     carried: DVec2,
-    time: FrameTime,
 }
 
 impl Air {
@@ -107,7 +106,6 @@ impl Air {
                 }
             }),
             velocity: wind.velocity.to_array(),
-            clock: self.time.phase(f64::from(AIR_CYCLE)),
             ..AirGpu::zeroed()
         };
         if let Some(field) = &wind.field {
@@ -119,11 +117,9 @@ impl Air {
         air
     }
 
-    /// The air of the frame at `time`, after this one's.
-    pub(crate) fn after(mut self, time: FrameTime) -> Self {
-        self.carried += self.wind.velocity.as_dvec2() * f64::from(time.delta);
-        self.time = time;
-        self
+    /// The air goes on for `delta` s.
+    pub(crate) fn step(&mut self, delta: f32) {
+        self.carried += self.wind.velocity.as_dvec2() * f64::from(delta);
     }
 }
 
@@ -144,13 +140,6 @@ mod tests {
             .map(|g| f64::from(g.phase) + p.dot(Vec2::from(g.across).as_dvec2()))
     }
 
-    fn frame(delta: f32) -> FrameTime {
-        FrameTime {
-            absolute: 0.0,
-            delta,
-        }
-    }
-
     /// Far from the world's zero the gusts are the same from any origin, travel at the wind's
     /// velocity and stay where they are as the wind turns.
     #[test]
@@ -159,7 +148,7 @@ mod tests {
         let [here, there] = [point + DVec3::X * 60.0, point - DVec3::Z * 45.0];
         let mut air = Air::default();
         air.wind.velocity = Vec2::new(6.0, 8.0);
-        air = air.after(frame(1.0e6));
+        air.step(1.0e6);
         let first = phases(&air.about(here), here, point);
         let same = |found: [f64; GUST_WAVES as usize]| {
             for (a, b) in first.into_iter().zip(found) {
@@ -169,7 +158,7 @@ mod tests {
         same(phases(&air.about(there), there, point));
         air.wind.velocity = Vec2::new(-5.0, 0.5);
         same(phases(&air.about(here), here, point));
-        air = air.after(frame(2.0));
+        air.step(2.0);
         let along = point + DVec3::new(-10.0, 0.0, 1.0);
         same(phases(&air.about(here), here, along));
     }
@@ -186,7 +175,7 @@ mod tests {
         let mut spring = [[0.0f64; 2]; GUST_WAVES as usize];
         let delta = 1.0 / 512.0;
         for _ in 0..512 * 12 {
-            air = air.after(frame(delta));
+            air.step(delta);
             let pushed = air.about(DVec3::ZERO);
             for (i, [x, v]) in spring.iter_mut().enumerate() {
                 let pull = TREES_SWING * TREES_SWING * (wave(pushed, i) - *x);
