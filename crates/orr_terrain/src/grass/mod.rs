@@ -160,7 +160,7 @@
 //! # Wind
 //!
 //! Blades lean and swing in the wind over the scene
-//! ([`SceneWriter::set_wind`](orr::SceneWriter::set_wind)), by [`Look::sway`] and
+//! ([`SceneWriter::set_wind`](orr::scene::SceneWriter::set_wind)), by [`Look::sway`] and
 //! [`Look::stiffness`], and its gusts cross the field as waves. A blade's motion vectors come from
 //! deriving it again as it swayed in the last frame.
 //!
