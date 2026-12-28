@@ -234,8 +234,7 @@ impl Shared {
                         None => d.destroy_image(image, None),
                     }
                 }
-                Item::Pipeline(p) if self.held.is_none() => d.destroy_pipeline(p, None),
-                Item::Pipeline(_) => {}
+                Item::Pipeline(p) => d.destroy_pipeline(p, None),
                 Item::Accel(a) => self.accel_fn.destroy_acceleration_structure(a, None),
                 Item::SparseBuffer {
                     buffer,
@@ -262,7 +261,7 @@ impl Shared {
                         f.destroy_indirect_commands_layout(l, None);
                     }
                     for p in pipelines {
-                        self.destroy(Item::Pipeline(p));
+                        d.destroy_pipeline(p, None);
                     }
                 }
                 Item::ImageSlot(slot) => self.heaps().release_image_slot(slot),

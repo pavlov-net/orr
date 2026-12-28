@@ -1741,9 +1741,14 @@ mod tests {
     /// leaves at most its reservation of wholly free pages partly used, the wholly free pages
     /// kept stay within the reservations in flight and their recent peak, and once the CLAS
     /// stop coming, and then free, the pool gives back every page they leave free.
-    fn stream(seed: u64, page_count: u32, streamed: u32, page_clas: u32) {
+    fn stream(mut seed: u64, page_count: u32, streamed: u32, page_clas: u32) {
         const N: u32 = 512;
-        let mut rng = crate::memory::tests::random(seed);
+        let mut rng = move |below: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % u64::from(below)) as u32
+        };
         let mut s = PoolState::new(page_count, N);
         let mut kernel = RangeAllocator::new(page_count * N);
         kernel.take(0, page_count * N);

@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use orr_gpu::{
     Allocation, Code, ColorTarget, CommandList, CompareOp, ComputePipeline, DepthAttachment,
     DepthLoad, DepthTarget, Device, DispatchArgs, ExecutionSet, Format, Generated, GpuPtr, Hazards,
-    ImageSlots, KernelSet, MemoryKind, MemoryPriority, MeshArgs, MeshPipeline, MeshPipelineDesc,
-    ROOT_ALIGN, RasterState, Rendering, Sequence, ShaderModule, ShaderStage, SpecData, Stages,
+    KernelSet, MemoryKind, MemoryPriority, MeshArgs, MeshPipeline, MeshPipelineDesc, ROOT_ALIGN,
+    RasterState, Rendering, Sequence, ShaderModule, ShaderStage, SpecData, Stages,
     StorageImageIndex, StoreOp, Texture, TextureDesc, TextureIndex, TextureMemory, TextureUsage,
     ViewDesc,
 };
@@ -24,7 +24,6 @@ use crate::features::SURFACE_MAY;
 use crate::loading::{JobResult, Loading, Urgency};
 use crate::memory::UploadWindow;
 use crate::pipelines::{Made, PipelineId, Pipelines, Recipe};
-pub(crate) use crate::shaders::visibility::GRID_X;
 use crate::shaders::{camera, cull, hzb, raster, resolve};
 use crate::transparency::ParticleDraws;
 use crate::{
@@ -48,16 +47,12 @@ const DRAW_ALPHA: u32 = 1;
 const DRAW_COVERAGE: u32 = 2;
 const DRAW_PARTICLES: u32 = 3;
 const DRAW_LISTS: u32 = 4;
+/// Workgroups per row of a workgroup grid (`GRID_X` in `visibility.slang`).
+pub(crate) const GRID_X: u32 = 65535;
 
 /// The grid of `groups` workgroups or more, in whole rows (`write_grid` in `visibility.slang`).
 pub(crate) fn dispatch_grid(groups: u32) -> [u32; 3] {
     [groups.min(GRID_X), groups.div_ceil(GRID_X), 1]
-}
-
-/// The grid of enough workgroups of 64 threads along x for `threads`, one or more (`grid_thread` in
-/// `visibility.slang`).
-pub(crate) fn thread_grid(threads: u32) -> [u32; 3] {
-    dispatch_grid(threads.div_ceil(64).max(1))
 }
 
 const MAX_HZB_MIPS: u32 = 16;
@@ -419,14 +414,14 @@ pub(crate) struct Target {
     pub(crate) texture: Arc<Texture>,
     pub(crate) sampled: TextureIndex,
     storage: Vec<StorageImageIndex>,
-    _slots: ImageSlots,
+    device: Device,
 }
 
 impl Target {
     fn new(device: &Device, desc: &TextureDesc, name: &str) -> Result<Self> {
         let texture = device.create_texture(desc, TextureMemory::Dedicated, name)?;
-        let mut slots = ImageSlots::new(device);
-        let sampled = slots.sampled(&texture, &ViewDesc::default())?;
+        let sampled =
+            device.write_sampled(device.alloc_image_slot()?, &texture, &ViewDesc::default());
         let mut storage = Vec::new();
         if desc.usage.contains(TextureUsage::STORAGE) {
             for mip in 0..desc.mips {
@@ -435,14 +430,14 @@ impl Target {
                     mips: 1,
                     ..ViewDesc::default()
                 };
-                storage.push(slots.storage(&texture, &view)?);
+                storage.push(device.write_storage(device.alloc_image_slot()?, &texture, &view));
             }
         }
         Ok(Self {
             texture: Arc::new(texture),
             sampled,
             storage,
-            _slots: slots,
+            device: device.clone(),
         })
     }
 
@@ -453,6 +448,15 @@ impl Target {
             &TextureDesc::d2(format, extent[0], extent[1], usage),
             name,
         )
+    }
+}
+
+impl Drop for Target {
+    fn drop(&mut self) {
+        self.device.free_image_slot_after_submitted(self.sampled.0);
+        for s in &self.storage {
+            self.device.free_image_slot_after_submitted(s.0);
+        }
     }
 }
 
@@ -1086,7 +1090,7 @@ pub(crate) fn record(
             Hazards::DRAW_ARGUMENTS,
         );
     };
-    let slot_groups = thread_grid(slots);
+    let slot_groups = [slots.div_ceil(64).max(1), 1, 1];
     let cleared = pixels
         .max(3 * s.bins + 1)
         .max(COUNTS as u32)
@@ -1094,7 +1098,7 @@ pub(crate) fn record(
     let cull_producers = |list: &mut CommandList<'_>| {
         for &(entry, clusters) in producers {
             // Threads past the entry's clusters find none.
-            let groups = thread_grid(clusters);
+            let groups = dispatch_grid(clusters.div_ceil(64));
             list.dispatch(pipelines.get(p.producers), root(entry)?, groups);
         }
         Ok::<_, crate::Error>(())
@@ -1116,7 +1120,7 @@ pub(crate) fn record(
     };
     if let Some(rays) = rays {
         list.begin_pass("camera rays", false);
-        list.dispatch(pipelines.get(p.clear), r0, thread_grid(cleared));
+        list.dispatch(pipelines.get(p.clear), r0, [cleared.div_ceil(64), 1, 1]);
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
         cull_producers(list)?;
         list.dispatch(rays.rays, r0, [tx, ty, 1]);
@@ -1161,7 +1165,7 @@ pub(crate) fn record(
         }
     } else {
         list.begin_pass("cull", false);
-        list.dispatch(pipelines.get(p.clear), r0, thread_grid(cleared));
+        list.dispatch(pipelines.get(p.clear), r0, [cleared.div_ceil(64), 1, 1]);
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
         list.dispatch(pipelines.get(p.instances), r0, slot_groups);
         cull_producers(list)?;
@@ -1221,7 +1225,7 @@ pub(crate) fn record(
     }
 
     list.begin_pass("resolve", false);
-    list.dispatch(pipelines.get(p.classify), r0, dispatch_grid(tx * ty));
+    list.dispatch(pipelines.get(p.classify), r0, [tx * ty, 1, 1]);
     match resolve {
         ResolveRun::Recorded(resolve) => {
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::DRAW_ARGUMENTS);

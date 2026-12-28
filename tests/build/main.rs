@@ -23,8 +23,6 @@ mod pack;
 mod scene;
 #[cfg(feature = "shaders")]
 mod shaders;
-#[cfg(feature = "terrain")]
-mod terrain;
 
 /// A test area's Slang.
 struct Area {
@@ -74,11 +72,6 @@ const AREAS: &[Area] = &[
     Area {
         name: "shaders",
         build: shaders::build,
-    },
-    #[cfg(feature = "terrain")]
-    Area {
-        name: "terrain",
-        build: terrain::build,
     },
 ];
 

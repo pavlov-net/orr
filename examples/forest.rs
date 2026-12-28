@@ -40,7 +40,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use orr::gpu::{Format, MemoryKind, QueueKind, Texture, TextureDesc, TextureMemory, TextureUsage};
+use orr::gpu::{
+    Allocation, Format, MemoryKind, QueueKind, Texture, TextureDesc, TextureMemory, TextureUsage,
+};
 use orr::lighting::{ReferenceSettings, SceneLightingSettings, ViewLighting};
 use orr::math::camera::rh::view;
 use orr::math::{Affine3, DVec3, Quat, Vec2, Vec3};
@@ -52,9 +54,9 @@ use orr::pack::model::ModelInfo;
 use orr::pack::names::{self, Derived, ModelName};
 use orr::pack::{Archive, AssetId, Class, Target};
 use orr::scene::{
-    FrameStats, FrameTime, GroupKind, GroupWriter, InstanceFlags, InstancePageRef, InstancesDesc,
-    Lens, Light, ModelId, PackSource, PixelSwitch, Pose, Projection, RendererDesc, SceneDesc,
-    SceneId, Swaying, TextureFilter, TransformGroupDesc, ViewHistoryId, Wind,
+    FrameStats, FrameTime, GroupKind, GroupWriter, InstanceFlags, InstancePageRef, InstanceRange,
+    InstancesDesc, Lens, Light, ModelId, PackSource, PixelSwitch, Pose, Projection, RendererDesc,
+    SceneDesc, SceneId, TextureFilter, TransformGroupDesc, ViewHistoryId, Wind, WindBend,
 };
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_atmosphere::{Atmosphere, AtmosphereState};
@@ -71,7 +73,7 @@ use orr_examples::vegetation::Rng;
 use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
     Options, Workers, assert_clean, device, enable_reconstruction, entry_head, fixed_time, git_rev,
-    mount_all_at, read_blob, report_dir,
+    mount_all_at, read_blob, report_dir, zeroed_bend,
 };
 use serde_json::{Map, Value, json};
 use test_util::images::{Image, Pixels, flip};
@@ -90,8 +92,7 @@ const COPIES: u32 = 100_000;
 /// Copies per square meter: 100,000 copies cover about 3.2 km square.
 const DENSITY: f32 = 0.01;
 const SWAY_RADIUS: f64 = 400.0;
-/// m/s along x and z: a fresh breeze.
-const WIND: Vec2 = Vec2::new(9.0, 4.5);
+const WIND: Vec2 = Vec2::new(3.0, 1.5);
 const EXTENT: [u32; 2] = [1920, 1080];
 const SCRIPT_FRAMES: u64 = 300;
 /// Frames at the start of each script left out of its figures, while streaming and the PTLAS
@@ -320,7 +321,7 @@ impl Args {
             "density": self.density,
             "half_m": self.half(),
             "pages": bench.pages,
-            "posed_copies": bench.posed.iter().map(|s| s.copies.count).sum::<u32>(),
+            "posed_copies": bench.posed.iter().map(|r| r.count).sum::<u32>(),
             "pose_block": bench.block,
             "sway_radius_m": self.sway_radius,
             "wind": [self.wind.x, self.wind.y],
@@ -512,11 +513,14 @@ struct Bench {
     tree: ModelId,
     steps: [ModelId; 2],
     /// The copies the wind writer sways, page by page.
-    posed: Vec<Swaying>,
+    posed: Vec<InstanceRange>,
     /// Transforms in each copy's pose block.
     block: u32,
     pages: usize,
     wind: Vec2,
+    /// The trees' bend in the wind, and in the still air of reference frames.
+    bend: Allocation<WindBend>,
+    still: Allocation<WindBend>,
     traced: bool,
     sparse_paths: bool,
     half: f64,
@@ -688,10 +692,7 @@ impl Bench {
                 .expect("instance page");
             if pose.is_some() {
                 index += records;
-                posed.push(Swaying {
-                    copies: range,
-                    parts: block,
-                });
+                posed.push(range);
             }
         }
         sky.set_lights(&[w.add_light(&Light::Directional(sun())).expect("sun")]);
@@ -717,7 +718,7 @@ impl Bench {
             "{} copies on {} pages, {} posed with {block} transforms each",
             args.copies,
             pages.len(),
-            posed.iter().map(|s| s.copies.count).sum::<u32>()
+            posed.iter().map(|r| r.count).sum::<u32>()
         );
         Bench {
             renderer,
@@ -733,6 +734,8 @@ impl Bench {
             block,
             pages: pages.len(),
             wind: args.wind,
+            bend: zeroed_bend(),
+            still: zeroed_bend(),
             traced: args.traced,
             sparse_paths: args.sparse_paths,
             half,
@@ -817,16 +820,26 @@ impl Bench {
         let output = ViewOutput::default();
         f.prepare_view(&view, &lighting, &output)
             .expect("prepare view");
-        // A still holds the trees at rest.
-        let velocity = if reference { Vec2::ZERO } else { self.wind };
-        f.scene(self.scene).expect("scene writer").set_wind(&Wind {
-            velocity,
-            ..Wind::default()
-        });
-        let (sky, copies) = (&mut self.sky, &self.posed);
+        let (sky, posed, block) = (&mut self.sky, &self.posed, self.block);
+        // A still holds the trees at rest, which the writer poses with no wind.
+        let (wind, bend) = if reference {
+            (Vec2::ZERO, self.still.gpu())
+        } else {
+            (self.wind, self.bend.gpu())
+        };
         f.update_scenes(&mut |c| {
             sky.record(c, &[]).expect("sky passes");
-            c.sway(copies, None).expect("sway");
+            for &copies in posed {
+                c.sway(&Wind {
+                    copies,
+                    parts: block,
+                    wind,
+                    field: None,
+                    bend,
+                    wake: None,
+                })
+                .expect("sway");
+            }
         })
         .expect("update scenes");
         f.render_view(&view, &lighting, &output, &mut ViewHooks::default())

@@ -46,11 +46,10 @@ ORR_ROOT(Root);
 [numthreads(64, 1, 1)]
 void entries(uint3 id: SV_DispatchThreadID)
 {
-    uint i = grid_thread(id);
-    if (i >= root.job_count)
+    if (id.x >= root.job_count)
         return;
     SceneRoot* s = root.scene;
-    uint4 j = root.jobs[i];
+    uint4 j = root.jobs[id.x];
     uint first = j.y;
     s.instances[j.x].first_emissive = j.z != 0 ? first : NO_EMISSIVE;
     s.instances[j.x].emissive_count = j.z;
@@ -109,11 +108,10 @@ float gathered_cdf(SceneRoot* s, uint entry, uint count)
 [numthreads(GROUP, 1, 1)]
 void instances(uint3 id: SV_DispatchThreadID)
 {
-    uint i = grid_thread(id);
     SceneRoot* s = root.scene;
-    if (i >= s.emissive_capacity)
+    if (id.x >= s.emissive_capacity)
         return;
-    EmissiveGpu* e = s.emissive + i;
+    EmissiveGpu* e = s.emissive + id.x;
     if (e.kind != EMISSIVE_INSTANCE)
         return;
     InstanceGpu inst = traced_record(s, e.source);
@@ -138,7 +136,7 @@ void instances(uint3 id: SV_DispatchThreadID)
         if (gathered)
         {
             count = min(e.gathered, GATHERED_CLUSTERS);
-            total = count > 0 ? gathered_cdf(s, i, count) : 0.0;
+            total = count > 0 ? gathered_cdf(s, id.x, count) : 0.0;
         }
         if (!section_hidden(inst, k.section) && total > 0.0)
         {
@@ -274,15 +272,14 @@ void sum_blocks(uint3 group: SV_GroupID, uint t: SV_GroupIndex)
 // One workgroup per producer entry with an emissive list entry: the sums of its blocks.
 [shader("compute")]
 [numthreads(BLOCK_CLUSTERS, 1, 1)]
-void producers(uint3 group: SV_GroupID, uint t: SV_GroupIndex)
+void producers(uint3 entry: SV_GroupID, uint t: SV_GroupIndex)
 {
-    uint entry = grid_index(group);
     SceneRoot* s = root.scene;
     uint held;
-    if (!producer_emissive(s, entry, held))
+    if (!producer_emissive(s, entry.x, held))
         return;
     uint first, end;
-    entry_blocks(root.block_layout, entry, first, end);
+    entry_blocks(root.block_layout, entry.x, first, end);
     float4 sum = 0.0;
     uint count = 0;
     for (uint b = first + t; b < end; b += BLOCK_CLUSTERS)
