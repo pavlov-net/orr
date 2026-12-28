@@ -25,6 +25,10 @@ pub const MAX_CAPACITY_LOG2: u32 = 26;
 /// so paths go on past it.
 pub static CHANGED_TRIAL: AtomicU32 = AtomicU32::new(8);
 
+/// Experiment: instead of keeping little history for some frames, cells keep this many percent of a
+/// sample at the change alone, and paths end in them once they settled anew; 0 for not.
+pub static FRESH_TRIAL: AtomicU32 = AtomicU32::new(0);
+
 /// Experiment: frames after a light's brightness changes in which cells keep little history (0 for
 /// none); how many samples of it; and how many more, in percent, every frame after those.
 pub static HINT_TRIAL: [AtomicU32; 3] = [AtomicU32::new(0), AtomicU32::new(4), AtomicU32::new(0)];
@@ -221,8 +225,9 @@ impl WorldCache {
         let past = (since - hint as f32).max(0.0);
         let kept = hint_samples as f32 + past * grow as f32 / 100.0;
         // Until cells may keep as much as ever.
-        let limits = past == 0.0 || grow != 0 && kept < s.max_temporal_samples;
-        let hinted = since < if grow != 0 { 36.0 } else { hint as f32 };
+        let fresh = FRESH_TRIAL.load(Ordering::Relaxed);
+        let limits = fresh == 0 && past == 0.0 || grow != 0 && kept < s.max_temporal_samples;
+        let hinted = fresh == 0 && since < if grow != 0 { 36.0 } else { hint as f32 };
         let mut neural_clear = clear;
         self.old.retain(|(replaced, _)| replaced + 8 > frame);
         if clear || self.asks != neural_cache::asks() {
@@ -291,10 +296,14 @@ impl WorldCache {
                 snap: SNAP_TRIAL[0].load(Ordering::Relaxed) as f32 / 100.0,
                 snap_noise: SNAP_TRIAL[1].load(Ordering::Relaxed) as f32 / 100.0,
                 hint: if limits { kept } else { 0.0 },
+                fresh: if since == 0.0 {
+                    fresh as f32 / 100.0
+                } else {
+                    0.0
+                },
                 sweep_first: (frame % shares * share) as u32,
                 _pad0: 0,
                 _pad1: 0,
-                _pad2: 0,
             },
         );
         list.dispatch(&pipelines.begin, root, [1, 1, 1]);
