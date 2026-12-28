@@ -263,6 +263,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
     let mut repeat = 0;
     let mut hold = 0;
     let mut shift = 0.0f32;
+    let mut respond = [0, 0, 0];
     let mut regain = [0, 16, 4, 200, 1, 0, 0, 0, 0, 0, 0];
     let mut pre_exposure = 1;
     let mut exposure_ramp = 0;
@@ -349,6 +350,11 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             // it, 0 for a factor that follows every frame; and the stops it stays above it by.
             "hold" => hold = int(),
             "shift" => shift = real(),
+            // How fast ray reconstruction is asked to follow its input, in percent, for that many
+            // frames after lights change, 0 for always; or whether it drops its history then.
+            "respond" => respond[0] = (real() as i32).cast_unsigned(),
+            "respond_for" => respond[1] = int(),
+            "drop" => respond[2] = int(),
             // Gives back what the denoiser takes of the light, remembering that many frames, 1 for 32.
             "regain" => regain[0] = if int() == 1 { 32 } else { int() },
             "regain_tile" => regain[1] = int(),
@@ -390,6 +396,9 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
     }
     REPEAT_TRIAL.store(repeat, Ordering::Relaxed);
     orr_output::HOLD_TRIAL.store(hold, Ordering::Relaxed);
+    for (trial, value) in orr_output::RESPOND_TRIAL.iter().zip(respond) {
+        trial.store(value, Ordering::Relaxed);
+    }
     orr_output::SHIFT_TRIAL.store(shift.to_bits(), Ordering::Relaxed);
     for (trial, value) in orr_output::REGAIN_TRIAL.iter().zip(regain) {
         trial.store(value, Ordering::Relaxed);

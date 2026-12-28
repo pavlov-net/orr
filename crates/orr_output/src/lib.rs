@@ -73,6 +73,7 @@ mod pcl_stats;
 mod present;
 mod reconstruction;
 mod regain;
+mod respond;
 mod screenshot;
 mod ui;
 mod upscale;
@@ -121,6 +122,7 @@ pub use reconstruction::{
     ReconstructionMode, ReconstructionSupport, UpscaleMode, UpscaleQuality,
 };
 pub use regain::{HOLD_TRIAL, REGAIN_TRIAL, Regain, RegainPass, SHIFT_TRIAL};
+pub use respond::{RESPOND_TRIAL, Respond, drops_history};
 pub use screenshot::{Screenshot, ScreenshotRequest};
 pub use ui::{UiLayer, UiPass};
 pub use upscale::{UpscaleBackend, UpscaleFeature, UpscaleInputs};

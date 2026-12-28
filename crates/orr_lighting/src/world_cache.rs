@@ -224,6 +224,7 @@ impl WorldCache {
         if orr_scene::brightness_changed(focus, clear) {
             log::info!("lights changed at frame {frame}");
             self.lights_changed = Some(frame);
+            orr_scene::LIGHTS_CHANGED.store(frame + 1, Ordering::Relaxed);
         }
         let [hint, hint_samples, grow] = [0, 1, 2].map(|k| HINT_TRIAL[k].load(Ordering::Relaxed));
         let since = match self.lights_changed {

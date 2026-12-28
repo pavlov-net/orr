@@ -187,6 +187,8 @@ pub struct ReconstructionInputs<'a> {
     /// such as depth of field on the guide path ([`DofPath::Guide`](crate::DofPath::Guide)),
     /// where the backend [`reads`](ReconstructionBackend::reads) it.
     pub depth_of_field_guide: Option<&'a Texture>,
+    /// Experiment: how fast the output follows the input, from -1 to 1, 0 for as usual.
+    pub responsivity: Option<&'a Texture>,
     /// The reconstructed radiance, at output resolution.
     pub output: &'a Texture,
     /// Drops the history.

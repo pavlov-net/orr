@@ -176,6 +176,8 @@ pub struct RrInputs<'a> {
     /// How much of each pixel's radiance changed in ways the other guides don't show, such
     /// as depth of field.
     pub depth_of_field_guide: Option<&'a Image>,
+    /// Experiment: how fast the output follows the input, from -1 to 1, 0 for as usual.
+    pub responsivity: Option<&'a Image>,
     /// The denoised radiance, at output resolution.
     pub output: &'a Image,
     /// Drops the history.

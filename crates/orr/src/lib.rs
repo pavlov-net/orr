@@ -499,6 +499,7 @@ struct ViewReconstruction {
     /// Gives back the light it takes away, made at the first render.
     regain: Option<orr_output::Regain>,
     curve: Option<orr_output::Curve>,
+    respond: Option<orr_output::Respond>,
 }
 
 /// The texture level-of-detail bias of an accumulation reference: its camera-seen hits read textures
@@ -605,6 +606,7 @@ impl ViewState {
             fresh: true,
             regain: None,
             curve: None,
+            respond: None,
         });
         Ok(())
     }
@@ -2162,7 +2164,8 @@ impl<'a> Frame<'a> {
                 let target = arena.texture(RECONSTRUCTED).expect("requested above");
                 list.barrier(Stages::ALL, Stages::ALL, Hazards::empty());
                 let _zone = orr_gpu::zone!("record ray reconstruction");
-                let anew = r.fresh || history_reset || step != Some(1.0);
+                let lights = orr_output::drops_history(id);
+                let anew = r.fresh || lights || history_reset || step != Some(1.0);
                 if overlaps {
                     // An even share beside the next frame's paths, as the passes of a view before
                     // this one may have raised it.
@@ -2184,6 +2187,14 @@ impl<'a> Frame<'a> {
                         render,
                         output: extent,
                     });
+                if r.respond.as_ref().is_none_or(|m| m.render() != render) {
+                    r.respond = Some(orr_output::Respond::new(
+                        &self.output.device,
+                        render,
+                        self.output.frames_in_flight,
+                    )?);
+                }
+                let responsivity = r.respond.as_mut().expect("made above").record(list, id);
                 if let Some(pass) = &curve_pass {
                     curve.before(list, pass)?;
                 }
@@ -2206,8 +2217,12 @@ impl<'a> Frame<'a> {
                             .filter(|_| !dof_guides)
                             .map(|(texture, _)| &**texture),
                         depth_of_field_guide: paths.depth_of_field_guide(),
+                        responsivity,
                         output: target.texture(),
-                        reset: std::mem::take(&mut r.fresh) || history_reset || step.is_none(),
+                        reset: std::mem::take(&mut r.fresh)
+                            || lights
+                            || history_reset
+                            || step.is_none(),
                         pre_exposure_step: step.unwrap_or(1.0),
                         view: &desc,
                     },

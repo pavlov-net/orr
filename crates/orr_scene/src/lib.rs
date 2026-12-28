@@ -134,8 +134,8 @@ pub use features::{SceneFeatures, stage_may};
 pub use groom::{GroomDesc, GroomPose};
 pub use hits::HitGroups;
 pub use lights::{
-    BRIGHTNESS_GATE, DirectionalLight, DiscProfile, Light, LightId, LightTables, Shaping,
-    brightness_changed,
+    BRIGHTNESS_GATE, DirectionalLight, DiscProfile, LIGHTS_CHANGED, Light, LightId, LightTables,
+    Shaping, brightness_changed,
 };
 pub use loading::{JobResult, Loading, Urgency};
 pub use material::{

@@ -76,6 +76,11 @@ S = {
     "finalfreshhold": FINAL + ",hint=60,hint_gate=2,hint_fresh=25,hold=4",
     # With a step, which drops the denoiser's history, wherever the exposure moved by a stop.
     "freshhold1": "hint=60,hint_gate=2,hint_fresh=25,hold=1",
+    # And the denoiser told to follow its input faster after a change, or to drop its history then.
+    "freshdrop": "hint=60,hint_gate=2,hint_fresh=25,hold=4,drop=1",
+    "freshquick": "hint=60,hint_gate=2,hint_fresh=25,hold=4,respond=100",
+    **{f"freshquick{k}": f"hint=60,hint_gate=2,hint_fresh=25,hold=4,respond=100,respond_for={k}" for k in (8, 30)},
+    "freshhalf30": "hint=60,hint_gate=2,hint_fresh=25,hold=4,respond=50,respond_for=30",
     # At other levels than the exposure's, in stops.
     **{f"freshhold{k:+d}": f"hint=60,hint_gate=2,hint_fresh=25,hold=4,shift={k}" for k in (-4, -2, 2, 4)},
     "fresh0": "hint=60,hint_gate=2,hint_fresh=25,rr=0",

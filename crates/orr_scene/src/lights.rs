@@ -339,6 +339,8 @@ impl LightKinds {
 /// and only for a light that gives a hundredth of what lights a scene's focus, or lights that give a
 /// tenth together.
 pub static BRIGHTNESS_GATE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Experiment: the frame lights last changed in, plus one.
+pub static LIGHTS_CHANGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// What [`brightness_changed`] knows of one light: brightness in the unit of its kind, by its color's
 /// channels added up.
