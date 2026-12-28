@@ -17,16 +17,9 @@ static const uint MODE_AUTO = 1;
 // ExposureState::initialized. A camera cut starts the state over, unset, before the frame is
 // lit. An unset state holds the exposure the view is lit with as its adapted exposure, so
 // the view is shown at its pre-exposure. A view's first frame with something to meter sets
-// the exposure by taking the target, and from then on it adapts. Its pre-exposure stays
-// where it started until a frame with `AdaptParams::step`, then follows the adapted
-// exposure: STATE_SET waits for that frame, STATE_ADAPTING has had it.
+// the exposure by taking the target, and from then on it adapts.
 static const uint STATE_UNSET = 0;
 static const uint STATE_SET = 1;
-static const uint STATE_ADAPTING = 2;
-// An adapting view's frame with nothing to meter may hide light that underflowed RGBA16F.
-// Pre-exposure does not show on a black frame, so it rises by this many stops a frame to
-// find it.
-static const float SEARCH_STOPS = 8.0;
 // The white point's range: correlated color temperature and distance from the locus.
 static const float CCT_MIN = 2500.0;
 static const float CCT_MAX = 7000.0;
@@ -37,9 +30,8 @@ struct AdaptParams
     uint mode;
     float manual_ev100;
     uint physiological;
-    // 1 on a frame whose next one drops the histories that cannot rescale by the change of
-    // pre-exposure, ray reconstruction's: a view whose pre-exposure waits where it started
-    // may step it to its exposure.
+    // 1 on the frame the view starts over on under auto exposure: with light to meter, the
+    // pre-exposure steps to the exposure it sets.
     uint step;
     // Histogram range: EV100 at the bottom of bin 0 and EV per bin.
     float ev_min;
@@ -70,8 +62,9 @@ struct AdaptParams
     float white_histogram;
     float white_dome;
     float white_directional;
+    // The pre-exposure to step to, 0 to keep the last.
+    float pre_exposure;
     uint _pad0;
-    uint _pad1;
 }
 
 // What adapt read and wrote for one render, read back by the CPU.
@@ -89,7 +82,8 @@ struct ExposureTelemetryGpu
     uint metered;
     // `ExposureState::initialized` as this render left it.
     uint state;
-    uint _pad0;
+    // 1 where auto exposure had nothing to meter.
+    uint dark;
     SkyStats sky;
 }
 
@@ -260,13 +254,12 @@ void main()
     ExposureState next = cur;
     next.prev_pre_exposure = cur.pre_exposure;
     bool snap = cur.initialized == STATE_UNSET;
-    bool hold = false;
     if (p.mode == MODE_MANUAL)
     {
         next.adapted_ev100 = p.manual_ev100;
         next.target_ev100 = p.manual_ev100;
         next.long_term_ev100 = p.manual_ev100;
-        next.initialized = STATE_ADAPTING;
+        next.initialized = STATE_SET;
     }
     else if (metered)
     {
@@ -288,30 +281,19 @@ void main()
         next.adapted_ev100 = clamp(adapted, p.clamp_min, p.clamp_max);
         next.target_ev100 = clamp(target, p.clamp_min, p.clamp_max);
         next.long_term_ev100 = long_term;
-        next.initialized = cur.initialized == STATE_ADAPTING || p.step != 0 ? STATE_ADAPTING : STATE_SET;
+        next.initialized = STATE_SET;
     }
-    else
-    {
-        // Nothing to meter: hold the exposure.
-        hold = true;
-        if (cur.initialized == STATE_SET && p.step != 0)
-            next.initialized = STATE_ADAPTING;
-    }
+    // With nothing to meter the exposure holds.
 
-    // Once a view adapts, pre-exposure follows the adapted exposure every frame. Ray
-    // reconstruction neither rescales its history nor takes the pre-exposure, so a step in
-    // it shows as a flash through that history: the one step a view takes, from the
-    // pre-exposure it started with to its first exposure, waits for a frame whose next one
-    // drops it. The histories orr keeps rescale by `pre_exposure / prev_pre_exposure`.
-    if (hold && cur.initialized == STATE_ADAPTING)
-    {
-        // An adapting view searches upward, no further than the exposure that keys the
-        // bottom of the histogram.
-        float highest = exposure_from_ev100(keyed(p, p.ev_min));
-        next.pre_exposure = max(cur.pre_exposure, min(cur.pre_exposure * exp2(SEARCH_STOPS), highest));
-    }
-    else if (next.initialized == STATE_ADAPTING)
-        next.pre_exposure = exposure_from_ev100(next.adapted_ev100);
+    // The pre-exposure keeps still while the view adapts. Ray reconstruction neither rescales its
+    // history nor takes the pre-exposure, so one that followed the adapted exposure would show
+    // old light in the wrong unit for as long as it moved. The CPU chooses its rare steps, on which
+    // that history drops. The histories orr keeps rescale by `pre_exposure / prev_pre_exposure`.
+    if (p.pre_exposure > 0.0)
+        next.pre_exposure = p.pre_exposure;
+    else if (p.step != 0 && metered)
+        next.pre_exposure = exposure_from_ev100(next.target_ev100);
+    next.level = f32tof16(exposure_from_ev100(next.adapted_ev100) / next.pre_exposure);
 
     // White point: (0, 0) is unset and snaps at the next frame with light.
     bool white_set = cur.white_point_xy.y > 0.0;
@@ -343,7 +325,7 @@ void main()
     t.pre_exposure = next.pre_exposure;
     t.metered = metered ? 1 : 0;
     t.state = next.initialized;
-    t._pad0 = 0;
+    t.dark = p.mode == MODE_AUTO && !metered ? 1 : 0;
     t.sky = sky;
     *root.telemetry = t;
     for (uint w = 0; w < HISTOGRAM_BINS * HISTOGRAM_WORDS; w++)

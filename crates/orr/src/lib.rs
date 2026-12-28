@@ -279,14 +279,11 @@ pub struct LitView<'a> {
     /// A camera cut: the previous camera is taken to be this one; motion blur shows nothing, frame
     /// generation, ray reconstruction and lighting drop their history, and exposure and white
     /// balance start over: the frame is lit as [`output::Exposure::start`] gives and shown at the
-    /// exposure and white point it meters. Ray reconstruction drops its history again on the frame
-    /// first lit at the exposure the view sets. Under auto exposure that is the frame after the
-    /// cut's when the cut's frame has light to meter. Otherwise the view stays lit at the reference
-    /// through its first frame with light, up to and including the first frame whose exposure pass
-    /// has read back that the exposure is set, and the frame after that one drops the history. The
-    /// frame after the cut's drops it too, unless the cut frame's telemetry is read back by then
-    /// and shows no exposure set. Under manual exposure the view starts at its exposure and only
-    /// the cut's frame drops the history. A view's first render, its first on another scene and its
+    /// exposure and white point it meters. Under auto exposure ray reconstruction drops its history
+    /// again on the first frame lit with what the cut's frame metered, and, on this view as on any,
+    /// wherever the pre-exposure steps later
+    /// ([`OutputView::pre_exposure_steps`](output::OutputView::pre_exposure_steps)). Under manual
+    /// exposure the view starts at its exposure. A view's first render, its first on another scene and its
     /// first after [`SceneWriter::reset_lighting_history`] are cuts without it. Set it where the
     /// camera teleports or cuts to another shot: history carries over however far a camera moves
     /// without one.
@@ -2110,7 +2107,7 @@ impl<'a> Frame<'a> {
         let blurred = state.output.depth_of_field_color().filter(|_| dof_guides);
         let delta = self.scenes.time().delta;
         let completed = self.scenes.completed();
-        let stepped = state.output.pre_exposure_steps(completed);
+        let stepped = state.output.pre_exposure_steps();
         let overlaps = self.scenes.output_overlaps_paths();
         let (list, arena) = self.scenes.output_list_and_arena(view.history)?;
         let (rr_output, rr_output_store) = match state.reconstruction.as_mut() {
@@ -2129,6 +2126,7 @@ impl<'a> Frame<'a> {
                     list,
                     &ReconstructionInputs {
                         color: blurred.unwrap_or_else(|| paths.radiance()),
+                        exposure: raster.exposure,
                         color_before_transparency: None,
                         depth: paths.depth(),
                         motion: paths.motion(),

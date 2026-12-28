@@ -16,7 +16,8 @@ public struct ExposureState
     float target_ev100;      ///< the exposure adaptation moves toward
     float long_term_ev100;   ///< the slow-moving exposure local exposure is relative to
     float2 white_point_xy;   ///< the white point the view is balanced from, CIE 1931 xy
-    uint initialized;        ///< 0: no exposure set; 1: set, the pre-exposure waiting; 2: adapting
+    uint initialized;        ///< 0: no exposure set; 1: set, adapting
+    uint level;              ///< the adapted exposure over `pre_exposure`, a half float
 }
 
 /// The sky's statistics for exposure and white balance.

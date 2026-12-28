@@ -261,7 +261,7 @@ impl Harness {
             r,
             g,
             b,
-            history: if cut || self.output.pre_exposure_steps(completed) {
+            history: if cut || self.output.pre_exposure_steps() {
                 0.0
             } else {
                 self.history
