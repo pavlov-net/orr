@@ -27,10 +27,23 @@ listed in `rust-toolchain.toml`.
 
 ## 2. Install Slang
 
-Download the [Slang release](https://github.com/shader-slang/slang/releases) for your platform,
-unpack it, and set the `SLANG_DIR` environment variable to the directory's absolute path. orr needs
-one exact version of [Slang](https://shader-slang.org/), and a build without it says which. On
-macOS, download with `curl`, because the system can refuse to load libraries a browser downloaded.
+orr needs one exact version of [Slang](https://shader-slang.org/), and a build without it says
+which. In a checkout of orr, [mise](https://mise.jdx.dev/) installs that version and sets
+`SLANG_DIR` to it:
+
+```sh
+mise trust
+mise install
+```
+
+[Activate mise](https://mise.jdx.dev/getting-started.html) in your shell for `cargo` to see
+`SLANG_DIR`, or run it as `mise exec -- cargo build`. After pulling a commit that changes the
+version, run `mise install` again.
+
+Without mise, download the [Slang release](https://github.com/shader-slang/slang/releases) for your
+platform, unpack it, and set the `SLANG_DIR` environment variable to the directory's absolute path.
+On macOS, download with `curl`, because the system can refuse to load libraries a browser
+downloaded.
 
 If you have the [Vulkan SDK](https://vulkan.lunarg.com/sdk/home) that ships that version, its Slang
 works too: with `SLANG_DIR` unset, orr uses the SDK that `VULKAN_SDK` names.
