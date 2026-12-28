@@ -156,7 +156,8 @@ s.set_wind(&Wind { velocity: Vec2::new(5.0, 1.5), ..Wind::default() });
 
 `velocity` is in m/s along world x and z, 10 m above the ground, as weather reports give it. At 5 m/s,
 a gentle breeze, leaves and twigs stir; 15 m/s, a near gale, bends trees half as far as any wind does.
-Everything takes a new wind at once, so change it over seconds, as weather does. `gustiness` is how far gusts swell and slacken the wind. They
+Trees take up a new wind over a second or two and grass at once, so change it over seconds, as
+weather does. `gustiness` is how far gusts swell and slacken the wind. They
 cross the scene at the wind's speed, so you see them pass over the grass and through the trees.
 
 For wind that differs over the ground, such as in the lee of a hill, add a

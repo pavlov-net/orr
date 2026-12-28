@@ -4,7 +4,9 @@
 use orr_cook::FoliageSettings;
 use orr_gpu::Allocation;
 use orr_pack::instance::InstancePageInfo;
-use orr_scene::testing::{MARK_STANDS, REST_LOOKS, RT_ANIMATED, RT_STOOD_IN, renderer_desc};
+use orr_scene::testing::{
+    MARK_STANDS, REST_LOOKS, RT_ANIMATED, RT_STOOD_IN, TREES_LAG, renderer_desc,
+};
 use orr_scene::{EmissiveGpu, PixelSwitch, Swaying, Wake, Wind, WindField};
 use tests::scene::shaders::air_over;
 
@@ -579,6 +581,16 @@ impl SwayingTree {
         c.sway(&copies, wake).unwrap();
     }
 
+    /// That `found` are the poses `expected`, up to `within`.
+    fn assert_poses(&self, found: &[Affine3], expected: &[Affine3], within: f32, what: &str) {
+        for (k, (a, b)) in (found.iter().zip(expected).enumerate()).skip(self.animated) {
+            assert!(
+                a.abs_diff_eq(*b, within),
+                "{what}, part {k}: {a:?} and {b:?}"
+            );
+        }
+    }
+
     /// How far `poses` move each animated part's center, m.
     fn moved(&self, poses: &[Affine3]) -> Vec<Vec3> {
         (self.centers.iter().zip(poses).skip(self.animated))
@@ -619,8 +631,8 @@ fn steady(velocity: Vec2) -> Wind {
     }
 }
 
-/// Places the tree, which sways to `range` m.
-fn place_tree(w: &mut World, range: f32) -> SwayingTree {
+/// Places the tree, which sways to `range` m, in a `wind` it has stood in for long.
+fn place_tree(w: &mut World, range: f32, wind: &Wind) -> SwayingTree {
     let a = Archive::from_memory(Arc::clone(forest_pack())).unwrap();
     let info = |name: &str| {
         let e = a.find(AssetId::from_name(name)).expect(name);
@@ -669,6 +681,7 @@ fn place_tree(w: &mut World, range: f32) -> SwayingTree {
         })
         .unwrap();
     let mut s = f.scene(scene).unwrap();
+    s.set_wind(wind);
     f.add_focus(scene, focus_at(DVec3::ZERO)).unwrap();
     let mut plant = |at: &[Vec3]| {
         let count = at.len() as u32;
@@ -779,7 +792,8 @@ fn a_part_that_keeps_its_pose_shades_where_the_rays_meet_it() {
     let pack = forest_pack();
     let mut w = World::with_pack(&renderer_desc(), pack);
     load_meshes(&mut w.scenes, w.mount, empty_frame);
-    let t = place_tree(&mut w, 1e4);
+    let wind = steady(Vec2::new(0.0, 32.0));
+    let t = place_tree(&mut w, 1e4, &wind);
     let copies = t.placed.ranges[0];
     let (mut met, mut kept, mut apart, mut strayed) = (0, 0, Vec::new(), Vec::new());
     let mut last: Vec<trace::Traced> = Vec::new();
@@ -789,7 +803,7 @@ fn a_part_that_keeps_its_pose_shades_where_the_rays_meet_it() {
         // Hits count on pixels of even coordinates, which show other parts at either jitter.
         shot.jitter = Vec2::splat((frame / 5 % 2) as f32);
         let mut f = begin_shot(&mut w, &t.placed, &shot, |s| {
-            s.set_wind(&steady(Vec2::new(0.0, 32.0)));
+            s.set_wind(&wind);
         });
         f.update_scenes(&mut |c| t.sway(c, &[copies], None))
             .unwrap();
@@ -858,7 +872,8 @@ fn parts_no_view_met_trace_where_the_wind_left_them() {
     let pack = forest_pack();
     let mut w = World::with_pack(&renderer_desc(), pack);
     load_meshes(&mut w.scenes, w.mount, empty_frame);
-    let t = place_tree(&mut w, 1e4);
+    let wind = steady(Vec2::new(0.0, 32.0));
+    let t = place_tree(&mut w, 1e4, &wind);
     let blow = |c: &mut SceneCompute<'_, '_>| {
         t.sway(c, &t.placed.ranges[..1], None);
     };
@@ -869,7 +884,7 @@ fn parts_no_view_met_trace_where_the_wind_left_them() {
     for frame in 1..=last + 2 + REST_LOOKS {
         let shot = Shot::at(eye, DVec3::new(2.3, 2.5, 0.7), frame.min(last));
         let mut f = begin_shot(&mut w, &t.placed, &shot, |s| {
-            s.set_wind(&steady(Vec2::new(0.0, 32.0)));
+            s.set_wind(&wind);
         });
         f.update_scenes(&mut |c| blow(c)).unwrap();
         let desc = shot_view(&t.placed, &shot, t.placed.history);
@@ -913,18 +928,18 @@ fn wind_sways_a_trees_parts_rigidly_downwind_and_without_a_jump_across_its_level
     let pack = forest_pack();
     let mut w = World::with_pack(&renderer_desc(), pack);
     load_meshes(&mut w.scenes, w.mount, empty_frame);
-    let t = place_tree(&mut w, 1e4);
-    let near = DVec3::new(0.0, 2.0, 6.0);
     let wind = Vec2::new(23.0, 0.0);
+    let [still, t] = [Vec2::ZERO, wind].map(|wind| place_tree(&mut w, 1e4, &steady(wind)));
+    let near = DVec3::new(0.0, 2.0, 6.0);
     let mut frame = 0;
     let mut next = || {
         frame += 1;
         frame
     };
     // Placing the copy drew it in no view, so it counts as unseen until a frame draws it.
-    sway_frame(&mut w, &t, next(), near, Vec2::ZERO);
+    sway_frame(&mut w, &still, next(), near, Vec2::ZERO);
     for _ in 0..3 {
-        let (_, state, level, poses) = sway_frame(&mut w, &t, next(), near, Vec2::ZERO);
+        let (_, state, level, poses) = sway_frame(&mut w, &still, next(), near, Vec2::ZERO);
         assert!(
             state.rt_flags & RT_ANIMATED != 0,
             "the copy takes its pose: flags {:#x}, step {:#x}, part level {:#x}",
@@ -939,6 +954,7 @@ fn wind_sways_a_trees_parts_rigidly_downwind_and_without_a_jump_across_its_level
             );
         }
     }
+    sway_frame(&mut w, &t, next(), near, wind);
     // Where each part's center is, per frame.
     let posed = |poses: &[Affine3]| -> Vec<Vec3> {
         t.centers
@@ -1036,9 +1052,9 @@ fn a_gentle_breeze_only_stirs_a_tree() {
     let _serial = serial();
     let mut w = World::with_pack(&renderer_desc(), forest_pack());
     load_meshes(&mut w.scenes, w.mount, empty_frame);
-    let t = place_tree(&mut w, 1e4);
     let mut frame = 0;
     let [breeze, storm] = [5.0, 25.0].map(|speed| {
+        let t = place_tree(&mut w, 1e4, &steady(Vec2::new(speed, 0.0)));
         let mut most = 0.0f32;
         for _ in 0..20 {
             frame += 1;
@@ -1062,7 +1078,6 @@ fn a_tree_sways_by_the_wind_of_the_field_at_its_place() {
     let _serial = serial();
     let mut w = World::with_pack(&renderer_desc(), forest_pack());
     load_meshes(&mut w.scenes, w.mount, empty_frame);
-    let t = place_tree(&mut w, 1e4);
     let mut cells = device()
         .gpu_malloc::<[f32; 2]>(MemoryKind::Upload, 4, "wind field")
         .unwrap();
@@ -1084,20 +1099,88 @@ fn a_tree_sways_by_the_wind_of_the_field_at_its_place() {
         }),
         ..steady(Vec2::ZERO)
     };
-    let near = DVec3::new(0.0, 2.0, 6.0);
-    let mean = steady(Vec2::new(4.0, 24.0));
-    let [by_field, by_mean] = [field, mean].map(|wind| {
-        // The frame that places the copy draws it in no view, so it holds no pose yet.
-        (1..=3)
-            .map(|frame| wake_frame(&mut w, &t, frame, near, &wind, None).3)
-            .last()
-            .unwrap()
-    });
-    for (k, (a, b)) in by_field.iter().zip(&by_mean).enumerate().skip(t.animated) {
-        assert!(a.abs_diff_eq(*b, 1e-5), "part {k}: {a:?} and {b:?}");
-    }
+    let t = place_tree(&mut w, 1e4, &field);
+    let by_field = stood(&mut w, 3, &field);
+    let by_mean = stood(&mut w, 3, &steady(Vec2::new(4.0, 24.0)));
+    t.assert_poses(&by_field, &by_mean, 1e-5, "a field");
     let most = (t.moved(&by_field).iter().map(|d| d.length())).fold(0.0, f32::max);
     assert!(most > 0.05, "the field moves the tree {most} m");
+    assert_clean();
+}
+
+/// The poses at `frame` of a tree that has stood in `wind` for long.
+fn stood(w: &mut World, frame: u32, wind: &Wind) -> Vec<Affine3> {
+    let t = place_tree(w, 1e4, wind);
+    // The frame that places the copy draws it in no view, so it holds no pose yet.
+    (frame - 2..=frame)
+        .map(|frame| wake_frame(w, &t, frame, NEAR_TREE, wind, None).3)
+        .last()
+        .unwrap()
+}
+
+/// A focus from which the tree sways by its finest part level.
+const NEAR_TREE: DVec3 = DVec3::new(0.0, 2.0, 6.0);
+
+/// A tree takes up a sudden wind as a critically damped spring that the wind pushes, whether the
+/// wind is the scene's own or that of a field, which may lie elsewhere each frame.
+#[test]
+fn a_tree_takes_up_a_sudden_wind_as_a_spring() {
+    const SIDE: u32 = 64;
+    let _serial = serial();
+    let mut w = World::with_pack(&renderer_desc(), forest_pack());
+    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    let mut cells = device()
+        .gpu_malloc::<[f32; 2]>(MemoryKind::Upload, u64::from(SIDE * SIDE), "wind field")
+        .unwrap();
+    // The wind `at_tree` at the tree, everywhere or by a field that lies about the tree another way
+    // each frame and over which the wind grows evenly.
+    let mut wind = |at_tree: Vec2, by_field: bool, frame: u32| {
+        if !by_field {
+            return steady(at_tree);
+        }
+        let cell = 10.0;
+        let corner = Vec2::new(-326.0, -311.0) + Vec2::new(3.7, -5.3) * (frame % 5) as f32;
+        for (i, to) in cells.as_mut_slice().unwrap().iter_mut().enumerate() {
+            let i = i as u32;
+            let center = corner + (Vec2::new((i % SIDE) as f32, (i / SIDE) as f32) + 0.5) * cell;
+            *to = (at_tree + 0.02 * center).to_array();
+        }
+        Wind {
+            field: Some(WindField {
+                cells: cells.gpu(),
+                size: UVec2::splat(SIDE),
+                corner: DVec3::new(f64::from(corner.x), 0.0, f64::from(corner.y)),
+                cell,
+                gusts: f32::INFINITY,
+            }),
+            ..steady(at_tree)
+        }
+    };
+    let [before, after] = [Vec2::new(12.0, -5.0), Vec2::new(-3.0, 20.0)];
+    let start = 3;
+    for (from_field, to_field) in [(false, false), (true, true), (false, true), (true, false)] {
+        let t = place_tree(&mut w, 1e4, &wind(before, from_field, 0));
+        let mut poses = Vec::new();
+        for frame in 1..=start + 60 {
+            let wind = if frame <= start {
+                wind(before, from_field, frame)
+            } else {
+                wind(after, to_field, frame)
+            };
+            poses.push(wake_frame(&mut w, &t, frame, NEAR_TREE, &wind, None).3);
+        }
+        // Time passes for all scenes in each frame, so the trees to compare with come afterwards.
+        for steps in [0, 1, 12, 30, 60] {
+            let frame = start + steps;
+            let swung = steps as f32 / 60.0 / TREES_LAG;
+            let taken_up = after + (before - after) * ((1.0 + swung) * (-swung).exp());
+            let expected = stood(&mut w, frame, &steady(taken_up));
+            let what = format!(
+                "{steps} frames after the wind, by a field before: {from_field}, after: {to_field}"
+            );
+            t.assert_poses(&poses[frame as usize - 1], &expected, 1e-4, &what);
+        }
+    }
     assert_clean();
 }
 
@@ -1161,15 +1244,15 @@ impl Swells {
     }
 
     /// How far gusts swell `wind`, which blows as `blows`, `delta` s after the last call, at each
-    /// point of the grid once it has gone along with that wind for `along` s, for what trails them by
-    /// `lag` s.
+    /// point of the grid once it has gone along with that wind for `along` s, or how `trees` there feel
+    /// them.
     fn after(
         &mut self,
         delta: f32,
         wind: &Wind,
         blows: impl Fn(Vec2) -> Vec2,
         along: f32,
-        lag: f32,
+        trees: bool,
     ) -> Vec<f32> {
         let points: Vec<Vec2> = (self.grid.iter())
             .map(|&at| {
@@ -1203,7 +1286,7 @@ impl Swells {
                     points: self.points.gpu(),
                     winds: self.winds.gpu(),
                     count,
-                    lag,
+                    trees: u32::from(trees),
                 })
                 .unwrap();
             c.cmd
@@ -1222,8 +1305,8 @@ impl Swells {
     /// That the gusts of `wind`, which blows as `blows` and in which they swelled as `before` at the
     /// last call, go along with it over the next moments.
     fn assert_along(&mut self, before: &[f32], wind: &Wind, blows: impl Fn(Vec2) -> Vec2 + Copy) {
-        let carried = self.after(0.2, wind, blows, 0.2, 0.0);
-        let still = self.after(0.0, wind, blows, 0.0, 0.0);
+        let carried = self.after(0.2, wind, blows, 0.2, false);
+        let still = self.after(0.0, wind, blows, 0.0, false);
         let [along, at_a_place] = [&carried, &still].map(|now| apart(before, now));
         assert!(
             along < 0.25 * at_a_place && at_a_place > 0.05,
@@ -1249,10 +1332,10 @@ fn gusts_travel_with_the_wind_of_the_field() {
     // Drifts set out within some of these.
     for lead in [5.0, 6.0, 6.0, 6.0] {
         let wind = s.field(|_| blows, velocity, f32::INFINITY);
-        let old = s.after(lead, &wind, |_| blows, 0.0, 0.0);
+        let old = s.after(lead, &wind, |_| blows, 0.0, false);
         (blows, velocity) = (blows.perp(), velocity + Vec2::new(-12.0, 6.0));
         let wind = s.field(|_| blows, velocity, f32::INFINITY);
-        let before = s.after(0.0, &wind, |_| blows, 0.0, 0.0);
+        let before = s.after(0.0, &wind, |_| blows, 0.0, false);
         let jump = apart(&old, &before);
         assert!(jump < 1e-4, "the gusts jump by {jump} as the wind changes");
         velocity += Vec2::new(15.0, -9.0);
@@ -1261,22 +1344,22 @@ fn gusts_travel_with_the_wind_of_the_field() {
     }
     // One whose last field is gone goes on from there too.
     let wind = s.field(|_| blows, velocity, f32::INFINITY);
-    let old = s.after(0.0, &wind, |_| blows, 0.0, 0.0);
+    let old = s.after(0.0, &wind, |_| blows, 0.0, false);
     let bare = Wind {
         field: None,
         ..wind
     };
-    let jump = apart(&old, &s.after(0.0, &bare, |_| velocity, 0.0, 0.0));
+    let jump = apart(&old, &s.after(0.0, &bare, |_| velocity, 0.0, false));
     assert!(jump < 1e-4, "the gusts jump by {jump} as the field goes");
     for _ in 0..20 {
-        let old = s.after(1.0, &bare, |_| velocity, 0.0, 0.0);
-        let now = s.after(0.02, &bare, |_| velocity, 0.02, 0.0);
+        let old = s.after(1.0, &bare, |_| velocity, 0.0, false);
+        let now = s.after(0.02, &bare, |_| velocity, 0.02, false);
         let jump = apart(&old, &now);
         assert!(jump < 0.02, "the gusts change by {jump} in 0.02 s");
     }
     let [all, short, none] = [f32::INFINITY, 20.0, 1.0].map(|gusts| {
         let wind = s.field(|_| blows, velocity, gusts);
-        let swells = s.after(0.0, &wind, |_| blows, 0.0, 0.0);
+        let swells = s.after(0.0, &wind, |_| blows, 0.0, false);
         swells.into_iter().fold(0.0, |m: f32, s| m.max(s.abs()))
     });
     assert!(
@@ -1296,9 +1379,9 @@ fn gusts_pick_up_with_the_wind_of_the_field() {
     // Past the first turns of the drifts, then through all of them.
     for k in 0..4 {
         for _ in 0..if k == 0 { 256 } else { 64 } {
-            s.after(1.0 / 16.0, &wind, blows, 0.0, 0.0);
+            s.after(1.0 / 16.0, &wind, blows, 0.0, false);
         }
-        let before = s.after(0.0, &wind, blows, 0.0, 0.0);
+        let before = s.after(0.0, &wind, blows, 0.0, false);
         s.assert_along(&before, &wind, blows);
     }
     assert_clean();
@@ -1312,10 +1395,10 @@ fn gusts_keep_their_strength_over_a_field() {
     let mut s = Swells::new();
     let blows = Vec2::new(5.54, 2.3);
     let wind = s.field(|_| blows, Vec2::ZERO, f32::INFINITY);
-    s.after(16.0, &wind, |_| blows, 0.0, 0.0);
+    s.after(16.0, &wind, |_| blows, 0.0, false);
     let strengths: Vec<f32> = (0..32)
         .map(|_| {
-            let swells = s.after(0.5, &wind, |_| blows, 0.0, 0.0);
+            let swells = s.after(0.5, &wind, |_| blows, 0.0, false);
             apart(&swells, &vec![0.0; swells.len()])
         })
         .collect();
@@ -1334,7 +1417,6 @@ fn gusts_keep_their_strength_over_a_field() {
 fn trees_trail_gusts_as_a_spring() {
     let _serial = serial();
     let mut s = Swells::new();
-    let lag = 0.5;
     let velocity = Vec2::new(5.0, 6.0);
     let everywhere = Wind {
         velocity,
@@ -1342,24 +1424,24 @@ fn trees_trail_gusts_as_a_spring() {
         field: None,
     };
     for wind in [everywhere, s.field(|_| velocity, velocity, f32::INFINITY)] {
-        let mut push = s.after(0.0, &wind, |_| velocity, 0.0, 0.0);
+        let mut push = s.after(0.0, &wind, |_| velocity, 0.0, false);
         let mut springs = vec![[0.0f32; 2]; push.len()];
         // The springs forget how they started within 10 lags.
         let (steps, delta) = (320, 1.0 / 64.0);
         for _ in 0..steps {
-            let now = s.after(delta, &wind, |_| velocity, 0.0, 0.0);
+            let now = s.after(delta, &wind, |_| velocity, 0.0, false);
             for ([x, v], (was, now)) in springs.iter_mut().zip(push.iter().zip(&now)) {
                 // Exactly, for a push that holds through the step.
                 let push = 0.5 * (was + now);
-                let decay = (-delta / lag).exp();
-                let drift = *v + (*x - push) / lag;
+                let decay = (-delta / TREES_LAG).exp();
+                let drift = *v + (*x - push) / TREES_LAG;
                 *x = push + (*x - push + drift * delta) * decay;
-                *v = (*v - drift * delta / lag) * decay;
+                *v = (*v - drift * delta / TREES_LAG) * decay;
             }
             push = now;
         }
         let sprung: Vec<f32> = springs.iter().map(|s| s[0]).collect();
-        let trailed = s.after(0.0, &wind, |_| velocity, 0.0, lag);
+        let trailed = s.after(0.0, &wind, |_| velocity, 0.0, true);
         let [off, moved] = [apart(&trailed, &sprung), apart(&trailed, &push)];
         assert!(
             off < 0.005 && moved > 0.1,
@@ -1377,8 +1459,8 @@ fn a_swaying_tree_comes_to_rest_by_the_end_of_its_animation_range() {
     let mut w = World::with_pack(&renderer_desc(), forest_pack());
     load_meshes(&mut w.scenes, w.mount, empty_frame);
     let range = 30.0;
-    let t = place_tree(&mut w, range);
     let wind = Vec2::new(23.0, 0.0);
+    let t = place_tree(&mut w, range, &steady(wind));
     let m = model_record(&w, w.model("tree"));
     let [lo, hi] = [m.bounds_min, m.bounds_max].map(Vec3::from);
     // The center of the tree's box, and where the focus is `share` of its range from the sphere
@@ -1431,7 +1513,7 @@ fn a_body_beside_a_branch_turns_it_across_its_push_and_leaves_the_far_side_still
     let pack = forest_pack();
     let mut w = World::with_pack(&renderer_desc(), pack);
     load_meshes(&mut w.scenes, w.mount, empty_frame);
-    let t = place_tree(&mut w, 1e4);
+    let t = place_tree(&mut w, 1e4, &Wind::default());
     // The first branch runs along +x to its twig, whose shaft runs on along +x. The body stands
     // beside the twig's pivot, where both shafts meet, and pushes them along +z; the focus is
     // there too, so the copy holds its whole skeleton.
@@ -1493,7 +1575,7 @@ fn a_pixel_chain_takes_each_step_where_its_cooked_error_fits_the_pixel_budgets()
     let pack = forest_pack();
     let mut w = World::with_pack(&renderer_desc(), pack);
     load_meshes(&mut w.scenes, w.mount, empty_frame);
-    let t = place_tree(&mut w, 1e4);
+    let t = place_tree(&mut w, 1e4, &steady(Vec2::ZERO));
     let a = Archive::from_memory(Arc::clone(forest_pack())).unwrap();
     // m per pixel past which each farther step stands in.
     let switches: Vec<f32> = ["tree/cards/mesh", "tree/proxy/mesh"]
