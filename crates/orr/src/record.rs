@@ -35,7 +35,7 @@ pub use script::Moment;
 use script::Script;
 
 /// Frames with exact pass times.
-const TIMED: u32 = 2;
+const TIMED: u32 = 16;
 /// Frames between a moving camera's passes of the view's own place.
 const SWING: u32 = 16;
 /// Frames before a reference's first counts: nothing it shows is kept from frame to frame but
@@ -43,7 +43,7 @@ const SWING: u32 = 16;
 const REFERENCE_WARM: u32 = 8;
 /// Frames before the timed ones whose mean duration is a whole frame's, the GPU's work overlapping as
 /// it does for a program.
-const PACED: u32 = 2;
+const PACED: u32 = 64;
 /// Pixels on a side of the tiles that bias is measured over.
 const TILE: usize = 16;
 /// Single frames kept for FLIP.
