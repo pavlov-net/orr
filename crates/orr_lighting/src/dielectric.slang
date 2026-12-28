@@ -80,14 +80,14 @@ public void layer_args_body(LayerTilesRoot r)
 }
 
 // The guides, in `g`, of a pixel whose first layer is hit `h`, with triangle corners `positions` and
-// context `context`, of its camera `ray` with `interior` the eye's list. False where the hit has no
-// surface. Presence layers give their own guides at their opacity. A dielectric gives its `LayerChain`; the dominant one of its reflection
+// context `context`, of its camera `ray` with `interior` the eye's list, which its chain changes.
+// False where the hit has no surface. Presence layers give their own guides at their opacity. A dielectric gives its `LayerChain`; the dominant one of its reflection
 // and its chain gives depth and motion: the hit's own where reflection carries more, the
 // virtual point of the chain otherwise. Diffuse albedo holds emission. Specular motion follows
 // the mirror reflection's virtual point. Where transmission dominates, `frost` gets the blur
 // the chain's rough interfaces give what it reaches, the widths adding in quadrature.
 // `front` is the layer's overlay front word where the dominant layer lies behind it, else 0.
-bool layer_guides<S : ISurfaces>(PathRoot r, Hit h, float3 positions[3], HitContext context, RayDesc ray, Interior interior, out LayerGuide g, out uint64_t front)
+bool layer_guides<S : ISurfaces>(PathRoot r, Hit h, float3 positions[3], HitContext context, RayDesc ray, inout Interior interior, out LayerGuide g, out uint64_t front)
 {
     SceneRoot* s = r.scene;
     ViewConstants* v = r.view;
@@ -107,17 +107,15 @@ bool layer_guides<S : ISurfaces>(PathRoot r, Hit h, float3 positions[3], HitCont
     // The camera's ray, then those of the layer's refraction chain.
     for (uint k = 0; k <= r.dielectric_depth; k++)
     {
-        Interior list = interior;
         if (k > 0)
         {
-            list = walk.list;
             h = trace_guide_ray<S>(s, v, x, walk.dir, k, PRESENCE_ANY, cone, ray, positions, context);
-            walk.absorb(s, h);
+            walk.absorb(s, h, interior);
             if (!h.hit)
                 break;
         }
         GuideHit m;
-        if (!shade_guide_hit<S>(s, v, h, positions, context, ray, list, k > 1, exposure, m))
+        if (!shade_guide_hit<S>(s, v, h, positions, context, ray, interior, k > 1, exposure, m))
         {
             if (k == 0)
                 return false;
@@ -126,7 +124,7 @@ bool layer_guides<S : ISurfaces>(PathRoot r, Hit h, float3 positions[3], HitCont
         x = m.vertex.x;
         if (k > 0)
         {
-            if (!walk.meet(s, h, m, cone))
+            if (!walk.meet(s, h, m, interior, cone))
                 break;
             continue;
         }
@@ -139,22 +137,10 @@ bool layer_guides<S : ISurfaces>(PathRoot r, Hit h, float3 positions[3], HitCont
         own_motion = moved_motion(v, camera, previous - v.eye_render.xyz, 1.0);
         cone.width = cone_width(cone, eye_distance(v, x));
 
-        float coverage = 1.0;
-        if (h.class_id == CLASS_PRESENCE)
-            coverage = resolve_coverage<S>(s, v, dir, h.instance_index, uint(h.cluster_id), h.primitive_index, h.barycentrics, primary);
-
-        // The mirror reflection's virtual point, along a ray of the path's kind and cone there.
-        float3 reflected = reflect(dir, m.bsdf.facing());
-        RayCone mirrored = { cone.width, cone.spread + m.bsdf.mirror_spread() };
-        RayDesc mirror_ray;
-        float3 mirror_positions[3];
-        HitContext mirror_context;
-        Hit rh = trace_guide_ray<S>(s, v, x, reflected, 1, PRESENCE_ANY, mirrored, mirror_ray, mirror_positions, mirror_context);
-        g.specular_motion = rh.hit ? reprojected_motion(v, dir * (length(camera) + rh.t), 1.0) : reprojected_motion(v, dir, 0.0);
-        g.specular_distance = rh.hit ? rh.t : positive_infinity();
-
-        if (h.class_id == CLASS_PRESENCE)
+        bool presence = h.class_id == CLASS_PRESENCE;
+        if (presence)
         {
+            float coverage = resolve_coverage<S>(s, v, dir, h.instance_index, uint(h.cluster_id), h.primitive_index, h.barycentrics, primary);
             g.diffuse = m.guides.diffuse + m.guides.emission;
             g.specular = m.guides.specular;
             g.normal = m.vertex.front ? x.surface.normal : -x.surface.normal;
@@ -164,9 +150,23 @@ bool layer_guides<S : ISurfaces>(PathRoot r, Hit h, float3 positions[3], HitCont
             g.depth = own_depth;
             g.motion = own_motion;
             front = g.dominant == 0 ? overlay_front_word(own_depth, own_motion, coverage) : 0;
-            return true;
         }
-        if (!walk.begin(s, m, dir, interior, cone))
+
+        // The mirror reflection's virtual point, along a ray of the path's kind and cone there.
+        // The walk begins ahead of the trace, which then holds none of the hit's shading.
+        float3 reflected = reflect(dir, m.bsdf.facing());
+        RayCone mirrored = { cone.width, cone.spread + m.bsdf.mirror_spread() };
+        bool goes_on = !presence && walk.begin(s, m, dir, interior, cone);
+        RayDesc mirror_ray;
+        float3 mirror_positions[3];
+        HitContext mirror_context;
+        Hit rh = trace_guide_ray<S>(s, v, x, reflected, 1, PRESENCE_ANY, mirrored, mirror_ray, mirror_positions, mirror_context);
+        g.specular_motion = rh.hit ? reprojected_motion(v, dir * (length(camera) + rh.t), 1.0) : reprojected_motion(v, dir, 0.0);
+        g.specular_distance = rh.hit ? rh.t : positive_infinity();
+
+        if (presence)
+            return true;
+        if (!goes_on)
             break;
     }
 
@@ -244,6 +244,7 @@ public uint layer_guide_body<S : ISurfaces>(PathRoot r, uint2 pixel)
         ray.TMin = past(h.t);
     }
     LayerGuide guide = LayerGuide();
+    EyeInterior near_interior = EyeInterior(interior);
     if (is_layer(h))
     {
         HitContext context = hit_context(HIT_PRIMARY, 0, cone, h.t);
@@ -252,7 +253,7 @@ public uint layer_guide_body<S : ISurfaces>(PathRoot r, uint2 pixel)
         if (layer_guides<S>(r, h, positions, context, ray, interior, guide, front) && r.overlay_front != nullptr)
             r.overlay_front[index] = front;
     }
-    guide.near_interior = EyeInterior(interior);
+    guide.near_interior = near_interior;
     r.layers[index] = guide;
     return guide.frost;
 }

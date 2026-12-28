@@ -372,12 +372,13 @@ public bool shade_guide_hit<S : ISurfaces>(SceneRoot* s, ViewConstants* v, Hit h
 // the layer, then while the chain goes on, a ray from the last vertex along `dir`, `absorb`, and
 // `meet` where it hits. The caller traces, so that one place in a kernel shades the layer and
 // what lies past it. Each rough interface widens the chain by its roughness squared per m beyond it
-// (half the cone spread a rough lobe gives a path).
+// (half the cone spread a rough lobe gives a path). `list`, the interiors around the ray, is the
+// caller's, which shades the hits with it: a kernel that copies a list holds both in local memory,
+// as their points are indexed at run time.
 public struct LayerWalk
 {
-    // The next ray's direction, and the list around it.
+    // The next ray's direction.
     float3 dir;
-    Interior list;
     float3 through;
     float traveled;
     float3 blur;
@@ -392,13 +393,12 @@ public struct LayerWalk
     float own_roughness;
     float3 lean;
 
-    // Starts at dielectric layer `m`, met along `ray_dir` with `interior` the list around the ray
-    // before it and `cone` the ray's cone there. False where the chain ends there.
+    // Starts at dielectric layer `m`, met along `ray_dir`, with `cone` the ray's cone there. False
+    // where the chain ends there.
     [mutating]
-    bool begin(SceneRoot* s, GuideHit m, float3 ray_dir, Interior interior, inout RayCone cone)
+    bool begin(SceneRoot* s, GuideHit m, float3 ray_dir, inout Interior list, inout RayCone cone)
     {
         dir = ray_dir;
-        list = interior;
         through = m.albedo.transmission;
         traveled = positive_infinity();
         blur = float3(0.0);
@@ -410,12 +410,12 @@ public struct LayerWalk
         own_specular = m.guides.specular;
         own_roughness = m.guides.roughness;
         lean = m.vertex.front ? m.vertex.x.surface.normal : -m.vertex.x.surface.normal;
-        return pass(s, m, cone);
+        return pass(s, m, list, cone);
     }
 
     // Goes through layer `m`; false where nothing does.
     [mutating]
-    private bool pass(SceneRoot* s, GuideHit m, inout RayCone cone)
+    private bool pass(SceneRoot* s, GuideHit m, inout Interior list, inout RayCone cone)
     {
         float3 bent = dir;
         bool open = any(through > 0.0) && layer_refraction(s, m.vertex, list, dir, bent);
@@ -434,7 +434,7 @@ public struct LayerWalk
 
     // Takes the interior the chain's ray crosses up to its hit `h`.
     [mutating]
-    void absorb(SceneRoot* s, Hit h)
+    void absorb(SceneRoot* s, Hit h, Interior list)
     {
         InteriorMedium im = interior_medium(s, list.innermost(), list.point(list.innermost()));
         float3 tr = beer(im.sigma_t, h.hit ? h.t : positive_infinity());
@@ -445,7 +445,7 @@ public struct LayerWalk
     // Takes the chain's hit `h`, shaded as `m`, where its ray's cone is `cone`; false where the
     // chain ends there.
     [mutating]
-    bool meet(SceneRoot* s, Hit h, GuideHit m, inout RayCone cone)
+    bool meet(SceneRoot* s, Hit h, GuideHit m, inout Interior list, inout RayCone cone)
     {
         length_so_far += h.t;
         if (!is_layer(h))
@@ -455,7 +455,7 @@ public struct LayerWalk
             return false;
         }
         through *= m.albedo.transmission;
-        return pass(s, m, cone);
+        return pass(s, m, list, cone);
     }
 
     LayerChain end()
@@ -513,6 +513,7 @@ Reflection mirror_chain<S : ISurfaces>(GuideRoot r, uint2 pixel, PathVertex x1, 
     // Past the mirrors' last ray where it met a dielectric, the rays are of its refraction chain.
     bool refracts = false;
     LayerWalk walk = LayerWalk();
+    Interior list = Interior();
     uint i = 0;
     uint rays = MIRROR_CHAIN;
     while (i < rays)
@@ -533,7 +534,7 @@ Reflection mirror_chain<S : ISurfaces>(GuideRoot r, uint2 pixel, PathVertex x1, 
         bool layer = is_layer(h);
         if (in_layer)
         {
-            walk.absorb(s, h);
+            walk.absorb(s, h, list);
             if (!h.hit)
                 break;
         }
@@ -556,10 +557,7 @@ Reflection mirror_chain<S : ISurfaces>(GuideRoot r, uint2 pixel, PathVertex x1, 
             if (!chain && !layer)
                 return out;
         }
-        Interior list = Interior();
-        if (in_layer)
-            list = walk.list;
-        else if (layer)
+        if (layer && !in_layer)
         {
             // The chain's surfaces are opaque, so the interiors around the ray are x1's.
             list = gbuffer_interior<S>(s, v, r.layers, r.gbuffer.extent, pixel, pinhole_start(v, r.gbuffer, pixel, true));
@@ -577,7 +575,7 @@ Reflection mirror_chain<S : ISurfaces>(GuideRoot r, uint2 pixel, PathVertex x1, 
         i++;
         if (in_layer)
         {
-            if (!walk.meet(s, h, m, cone))
+            if (!walk.meet(s, h, m, list, cone))
                 break;
             continue;
         }
