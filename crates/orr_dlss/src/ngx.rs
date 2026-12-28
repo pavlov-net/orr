@@ -1,4 +1,4 @@
-use crate::raw::{FgInputs, Image, RrInputs, SrInputs, Upscaler, Vulkan};
+use crate::raw::{FgInputs, Image, RR_TRIAL, RrInputs, RrTrial, SrInputs, Upscaler, Vulkan};
 use crate::sys::*;
 use crate::{DlssError, Mode, Support, Uuid};
 use lye::vk::{self, Handle, TaggedStructure};
@@ -552,7 +552,22 @@ impl Upscale {
             // SAFETY: allocated above and not shared.
             unsafe { NVSDK_NGX_VULKAN_DestroyParameters(p) };
         });
-        let flags = NVSDK_NGX_DLSS_Feature_Flags_NVSDK_NGX_DLSS_Feature_Flags_IsHDR
+        let trial = match upscaler {
+            Upscaler::Rr => *RR_TRIAL.lock().expect("trial"),
+            Upscaler::Sr => RrTrial::default(),
+        };
+        let hdr = if trial.ldr {
+            0
+        } else {
+            NVSDK_NGX_DLSS_Feature_Flags_NVSDK_NGX_DLSS_Feature_Flags_IsHDR
+        };
+        let auto_exposure = if trial.auto_exposure {
+            NVSDK_NGX_DLSS_Feature_Flags_NVSDK_NGX_DLSS_Feature_Flags_AutoExposure
+        } else {
+            0
+        };
+        let flags = hdr
+            | auto_exposure
             | NVSDK_NGX_DLSS_Feature_Flags_NVSDK_NGX_DLSS_Feature_Flags_MVLowRes
             | NVSDK_NGX_DLSS_Feature_Flags_NVSDK_NGX_DLSS_Feature_Flags_DepthInverted;
         let mut handle = ptr::null_mut();
@@ -657,8 +672,26 @@ impl Upscale {
                 false,
             ),
         ];
+        let trial = *RR_TRIAL.lock().expect("trial");
+        let values = |p: *mut NVSDK_NGX_Parameter| {
+            for (name, value) in [
+                (
+                    &NVSDK_NGX_Parameter_DLSS_Pre_Exposure[..],
+                    trial.pre_exposure,
+                ),
+                (
+                    &NVSDK_NGX_Parameter_DLSS_Exposure_Scale[..],
+                    trial.exposure_scale,
+                ),
+            ] {
+                if let Some(value) = value {
+                    // SAFETY: `evaluate` passes this feature's live map.
+                    unsafe { NVSDK_NGX_Parameter_SetF(p, key(name), value) };
+                }
+            }
+        };
         // SAFETY: forwarded from the caller.
-        unsafe { self.evaluate(cmd, &slots, inputs.jitter, inputs.reset, render, |_| {}) }
+        unsafe { self.evaluate(cmd, &slots, inputs.jitter, inputs.reset, render, values) }
     }
 
     pub(crate) unsafe fn record_sr(

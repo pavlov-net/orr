@@ -18,6 +18,28 @@ use crate::mock as imp;
 #[cfg(ngx)]
 use crate::ngx as imp;
 
+/// Experiment: what ray reconstruction gets that orr doesn't give it. NVIDIA's guide says that
+/// ray reconstruction takes no exposure.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RrTrial {
+    /// NGX's pre-exposure; left out when `None`.
+    pub pre_exposure: Option<f32>,
+    /// NGX's exposure scale; left out when `None`.
+    pub exposure_scale: Option<f32>,
+    /// Creates the feature with NGX's automatic exposure.
+    pub auto_exposure: bool,
+    /// Creates the feature without NGX's flag for HDR color.
+    pub ldr: bool,
+}
+
+/// What the next features and evaluates use.
+pub static RR_TRIAL: std::sync::Mutex<RrTrial> = std::sync::Mutex::new(RrTrial {
+    pre_exposure: None,
+    exposure_scale: None,
+    auto_exposure: false,
+    ldr: false,
+});
+
 /// The Vulkan objects NGX runs on.
 #[derive(Clone, Copy)]
 pub struct Vulkan<'a> {

@@ -21,6 +21,8 @@ const FRAMES: u32 = 128;
 const COUNTED: u32 = 32;
 const DISTANCE: f32 = 5.0;
 const NEAR: f32 = 0.1;
+/// The frame at which [`Row::step`] takes effect.
+const STEP: u32 = 64;
 
 /// Light of mean 1.
 #[derive(Clone, Copy, Debug)]
@@ -65,6 +67,10 @@ struct Row {
     /// Whether the camera's samples move within their pixels.
     jitter: bool,
     trial: Trial,
+    /// From [`STEP`] on the color is multiplied by this, as when an exposure changes.
+    step: Option<f32>,
+    /// Whether the scaler is told so by its pre-exposure and by its exposure texture.
+    told: [bool; 2],
     /// Light over this many times the mean of the pixels up to so many away goes to them first.
     spill: Option<(usize, f32)>,
 }
@@ -81,6 +87,8 @@ const ROW: Row = Row {
     squares: false,
     jitter: true,
     trial: Trial::NONE,
+    step: None,
+    told: [false; 2],
     spill: None,
 };
 
@@ -235,6 +243,25 @@ fn rows() -> Vec<(String, Row)> {
             ..ROW
         },
     );
+    for (kind, noise, level) in [
+        ("no noise", Noise::Rare(1.0), 0.18),
+        ("even noise", Noise::Even, 0.18),
+        ("base", ROW.noise, 0.18),
+    ] {
+        for step in [4.0, 0.25] {
+            for told in [[false; 2], [true, false], [true; 2]] {
+                let step = Some(step);
+                let row = Row {
+                    noise,
+                    level,
+                    step,
+                    told,
+                    ..ROW
+                };
+                rows.push((format!("step {step:?} told {told:?}: {kind}"), row));
+            }
+        }
+    }
     for (radius, most) in [(1, 2.0), (2, 1.0), (2, 2.0), (2, 4.0), (3, 2.0)] {
         for (name, row) in [
             ("base", ROW),
@@ -410,6 +437,16 @@ fn run(device: &Device, row: &Row) -> (Vec<f64>, f64) {
     let mut noise = 0.0;
     let out = row.output as usize;
     for frame in 0..FRAMES {
+        let exposed = row.step.filter(|_| frame >= STEP).unwrap_or(1.0);
+        {
+            let mut trial = TRIAL.lock().expect("trial");
+            if row.told[0] {
+                trial.pre_exposure = Some(exposed);
+            }
+            if row.told[1] {
+                trial.exposure = Some(exposed);
+            }
+        }
         let mut list = queue.command_list().expect("a list");
         let mut held = Vec::new();
         let mut put = |list: &mut orr_gpu::CommandList<'_>, t: &Texture, bytes: &[u8]| {
@@ -455,7 +492,7 @@ fn run(device: &Device, row: &Row) -> (Vec<f64>, f64) {
             light = spilled(&light, radius, most);
         }
         let c = each(&|x, y| {
-            let v = row.level * square(row, x, y) * light[y * SIZE + x];
+            let v = exposed * row.level * square(row, x, y) * light[y * SIZE + x];
             [v, v, v, 1.0]
         });
         put(&mut list, &color, bytemuck::cast_slice(&c));
@@ -512,7 +549,7 @@ fn run(device: &Device, row: &Row) -> (Vec<f64>, f64) {
             }
         }
         let mean: f64 = sum / count;
-        ratios.push(mean / f64::from(row.level));
+        ratios.push(mean / f64::from(exposed * row.level));
         noise = (squares / count - mean * mean).max(0.0).sqrt() / mean.max(1e-12);
     }
     (ratios, noise)
@@ -530,6 +567,14 @@ fn brightness() {
     for (name, row) in rows().iter().filter(|(n, _)| n.contains(&only)) {
         let (ratios, noise) = run(&device, row);
         let last: f64 = ratios[(FRAMES - COUNTED) as usize..].iter().sum();
+        if row.step.is_some() {
+            let after = [0, 1, 2, 4, 8, 16, 32].map(|k| ratios[STEP as usize + k]);
+            println!(
+                "{name} | before {:.3} | 0, 1, 2, 4, 8, 16, 32 frames after {after:.3?}",
+                ratios[STEP as usize - 1]
+            );
+            continue;
+        }
         println!(
             "{name} | {:.2} | {:.3} | {:.3} | {:.3} | {:.3} | {:.3} | {noise:.3}",
             row.noise.variance(),
