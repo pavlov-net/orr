@@ -33,8 +33,7 @@
 //!
 //! Each asset names exactly one source: `gltf`, `usd`, `materialx`, `texture`, `instances`,
 //! `raster`, `volume`, `material` or `user`, with the fields of the matching [`Source`] variant
-//! (`Source::Mesh` and `Source::MakeMesh` are for library callers). Settings fields left out take
-//! their defaults.
+//! (`Source::Mesh` is for library callers). Settings fields left out take their defaults.
 
 use std::path::{Path, PathBuf};
 
@@ -86,7 +85,6 @@ impl Manifest {
                     | Source::Volume { .. }
                     | Source::User { .. }
                     | Source::Mesh { .. }
-                    | Source::MakeMesh { .. }
                     | Source::Subd { .. }
                     | Source::Material(_) => {}
                 }

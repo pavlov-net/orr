@@ -625,7 +625,7 @@ pub(crate) fn choose(
         for &(copy, bytes) in parts.iter().flat_map(|t| &t.copies) {
             apart[of[f.copies[copy].source]] += bytes;
         }
-        let mut held: BTreeMap<(u16, usize), u64> = BTreeMap::new();
+        let mut held: FxHashMap<(u16, usize), u64> = FxHashMap::default();
         for c in &f.copies {
             *held.entry((c.joint, of[c.source])).or_insert(0) += 1;
         }

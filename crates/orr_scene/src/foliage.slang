@@ -72,14 +72,6 @@ public bool box_in_views(SceneRoot* s, SeenView* views, uint count, float3 cente
     return false;
 }
 
-/// The m from the nearest focus to the sphere around a copy of `model` placed by `p` relative to
-/// the scene's first focus. 0 without a focus.
-public float copy_distance(SceneRoot* s, ModelGpu* model, Placement p)
-{
-    float4 sphere = model_sphere(model);
-    return focus_distances(s, place(p, sphere.xyz), sphere.w * p.scale).x;
-}
-
 /// A pixel chain's measure of a copy of `model` placed by `p` relative to the scene's first focus,
 /// whose joints turn past their nominal bounds by `exceed` (`exceeded_reach`): the m from its box
 /// to the focus that sees it largest per foliage pixel at one pixel per radian (`foliage_measure`),
@@ -92,9 +84,11 @@ public float copy_reach(SceneRoot* s, SeenView* views, uint view_count, ModelGpu
     distance = 0.0;
     if (s.focus_count == 0)
         return 0.0;
-    distance = copy_distance(s, model, p);
+    float3 lo = model.bounds_min;
+    float3 hi = model.bounds_max;
     float3 center, half;
-    placed_box(p, model.bounds_min, model.bounds_max, center, half);
+    placed_box(p, lo, hi, center, half);
+    distance = focus_distances(s, center, 0.5 * length(hi - lo) * p.scale).x;
     float reach = exceeded_reach(foliage_measure(s, center, half) / (p.scale * s.part_throttle), exceed);
     if (unseen_changes(s, model, reach) && !box_in_views(s, views, view_count, center, half))
         return reach * CHAIN_UNSEEN_SCALE;

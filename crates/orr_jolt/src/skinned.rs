@@ -129,7 +129,7 @@ impl Step<'_> {
         joints: &[Affine3],
     ) -> Result<(), jolt::Error> {
         let last = self.soft_bodies.skins.get(soft_body);
-        let worn = self.soft_bodies.worn.contains_key(&soft_body.bits());
+        let worn = self.soft_bodies.worn.contains_key(soft_body);
         let placed = match worn {
             true => last.is_some(),
             false => is_skinned(self.world, soft_body),
@@ -174,7 +174,7 @@ impl Step<'_> {
     /// Remembers that `joints`, which are in the world, are where `soft_body` follows them to in this
     /// step.
     fn expect(&mut self, soft_body: &BodyId, joints: Vec<DAffine3>) {
-        let garment = self.soft_bodies.worn.get_mut(&soft_body.bits());
+        let garment = self.soft_bodies.worn.get_mut(soft_body);
         let rides = garment
             .into_iter()
             .flat_map(|garment| &mut garment.on.rides);
@@ -259,7 +259,6 @@ impl Worn {
 /// A soft body that is worn. Jolt has it but doesn't step it: that would happen along with its wearer,
 /// before anything can say where the step leads that.
 pub(crate) struct Garment {
-    pub(crate) body: BodyId,
     pub(crate) on: Worn,
     /// Where the last step had the joints, in the world.
     joints: Vec<DAffine3>,
@@ -276,8 +275,7 @@ impl SoftBodies {
             let slow = sys::PhysicsSettings_mPointVelocitySleepThreshold(settings);
             (slow, sys::PhysicsSettings_mTimeBeforeSleep(settings))
         };
-        for garment in self.worn.values_mut() {
-            let soft_body = &garment.body;
+        for (soft_body, garment) in &mut self.worn {
             let Some(expected) = self.skins.get(soft_body) else {
                 continue;
             };
@@ -360,12 +358,11 @@ impl Simulation {
     ) {
         self.pass_through(soft_body, wearer.bodies());
         let garment = Garment {
-            body: soft_body.clone(),
             on: Worn::new(&self.world, wearer, skeleton, skeleton_info),
             joints: Vec::new(),
             still: 0.0,
         };
-        self.soft_bodies.worn.insert(soft_body.bits(), garment);
+        self.soft_bodies.worn.insert(soft_body.clone(), garment);
         // SAFETY: The body is live, and the world is borrowed exclusively. Jolt does nothing if the
         // body is out already.
         unsafe {
