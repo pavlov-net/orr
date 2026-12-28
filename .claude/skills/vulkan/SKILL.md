@@ -53,14 +53,12 @@ required. Check `Caps` before using an optional one.
 
 ## Rules that are easy to get wrong
 
-- **Device limits.** Debug builds refuse a dispatch past the least `maxComputeWorkGroupCount` Vulkan
-  promises. Check sizes the GPU writes for indirect dispatches against it yourself, and PTLAS
+- **Device limits.** Check dispatch sizes against `maxComputeWorkGroupCount`, and PTLAS
   partitions and global partition instances against the device's partition limit.
   `DeviceDesc::max_partitions` lowers the reported limit so tests can reach it. Check image
   sizes against the device's limits at mount.
-- **Heap slots.** Hold image slots in `ImageSlots`, which returns them when it drops, also when what
-  takes them fails halfway. A slot leak doesn't fault, so nothing shows one held by hand but a
-  review.
+- **Heap slots.** Every slot a resource takes is returned when it drops: atmosphere LUTs, frame
+  storage views, mounted textures. A slot leak doesn't fault, so nothing catches it but a review.
 - **Results per submit.** Pass timings and queries belong to the submit that recorded them until
   they're read, or tests sharing a device lose them.
 - **Pointer steps.** NVIDIA's driver treats `p - 1` on a device pointer as an unsigned 32-bit

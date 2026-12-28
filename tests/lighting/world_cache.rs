@@ -10,7 +10,7 @@ use orr_lighting::{
     LightingDebugView, LightingStats, SceneLighting, SceneLightingSettings, ViewLighting,
     WorldCacheSettings,
 };
-use orr_math::{DVec3, Mat3, Vec3};
+use orr_math::{Mat3, Vec3};
 use orr_scene::{DirectionalLight, DiscProfile, Light};
 use orr_scene::{SceneDesc, SceneWriter};
 use tests::lighting::bed::{
@@ -39,7 +39,6 @@ struct Cell {
     radiance: [f32; 3],
     life: u32,
     history: f32,
-    settled: bool,
 }
 
 impl Cell {
@@ -49,7 +48,6 @@ impl Cell {
             radiance: rgb9e5(c[1]),
             life: c[2] & 0xFF,
             history: ((c[2] >> 8) & 0xFFFF) as f32 / 256.0,
-            settled: c[3] != 0,
         }
     }
 }
@@ -562,111 +560,6 @@ fn a_cell_whose_light_doubles_catches_up_within_a_second() {
     }
     let r = cell.unwrap().radiance;
     assert!(r[1] > 1.9, "{r:?} after 60 frames of twice the light");
-    assert_clean();
-}
-
-fn lamp(intensity: f32) -> Light {
-    Light::Point {
-        position: DVec3::ZERO,
-        intensity: Vec3::splat(intensity),
-        shaping: None,
-        shadows: true,
-    }
-}
-
-#[test]
-fn cells_forget_as_a_lamp_dims_and_keep_their_history_while_it_holds() {
-    let mut cache = Cache::new(WorldCacheSettings {
-        max_temporal_samples: 32.0,
-        ..settings(6, 10)
-    });
-    let key = key64(&spread_keys(&cache, 1)[0]);
-    let mut id = None;
-    cache.frame(|w| id = Some(w.add_light(&lamp(100.0)).unwrap()), &[]);
-    let id = id.unwrap();
-    let set = |i: f32| move |w: &mut SceneWriter<'_>| w.set_light(id, &lamp(i)).unwrap();
-    // Noise that hides the change from the cell for a while.
-    let mut frame = 0;
-    let mut noisy = |mean: f32| {
-        frame += 1;
-        [(key, [if frame % 4 == 0 { 4.0 * mean } else { 0.0 }; 3])]
-    };
-    // Set every frame to what it is, or nearly.
-    for k in 0..120 {
-        let cell = cache.frame(set(100.0 + (k % 2) as f32), &noisy(1.0));
-        // The first frame's samples count from the next on.
-        assert_eq!(k > 0 && only_cell(cell).settled, k >= 8, "frame {k}");
-    }
-    let steady = only_cell(cache.frame(set(100.0), &noisy(1.0)));
-    assert_eq!(steady.history, 32.0, "{steady:?}");
-    // The last frame's samples hold the old light, so they go too.
-    let forgot = only_cell(cache.frame(set(25.0), &noisy(0.25)));
-    assert_eq!(forgot.history, 1.0 / 32.0, "{forgot:?}");
-    assert!(!forgot.settled);
-    for k in 1..13 {
-        let cell = only_cell(cache.frame(set(25.0), &noisy(0.25)));
-        assert_eq!(cell.settled, k >= 2, "{k} frames on: {cell:?}");
-    }
-    let dimmed = only_cell(cache.frame(set(25.0), &noisy(0.25)));
-    assert!(dimmed.radiance[1] < 0.45, "{dimmed:?}");
-    for _ in 0..100 {
-        cache.frame(set(25.0), &noisy(0.25));
-    }
-    let settled = only_cell(cache.frame(set(25.0), &noisy(0.25)));
-    assert_eq!(settled.history, 32.0, "{settled:?}");
-    assert_clean();
-}
-
-/// Two samples settle a cell after a lamp dims, and hold next to nothing of what it was.
-#[test]
-fn a_cell_settles_free_of_a_far_brighter_lamps_light() {
-    let mut cache = Cache::new(settings(6, 10));
-    let key = key64(&spread_keys(&cache, 1)[0]);
-    let mut id = None;
-    cache.frame(|w| id = Some(w.add_light(&lamp(100.0)).unwrap()), &[]);
-    let id = id.unwrap();
-    for _ in 0..70 {
-        cache.frame(|_| {}, &[(key, [1.0; 3])]);
-    }
-    let dim = |w: &mut SceneWriter<'_>| w.set_light(id, &lamp(5.0)).unwrap();
-    cache.frame(dim, &[(key, [0.05; 3])]);
-    let mut cell = only_cell(cache.frame(|_| {}, &[(key, [0.05; 3])]));
-    while !cell.settled {
-        cell = only_cell(cache.frame(|_| {}, &[(key, [0.05; 3])]));
-    }
-    assert!(cell.radiance[1] < 0.07, "{cell:?}");
-    assert_clean();
-}
-
-/// A fall of the sun dims every cell, so for a while none settles, though few samples do that
-/// after a lamp's switch.
-#[test]
-fn a_sunset_after_a_lamps_switch_leaves_cells_unsettled() {
-    let mut cache = Cache::new(settings(6, 10));
-    let key = key64(&spread_keys(&cache, 1)[0]);
-    let mut ids = None;
-    let samples = [(key, [1.0; 3])];
-    cache.frame(
-        |w| {
-            let lamp = w.add_light(&lamp(100.0)).unwrap();
-            ids = Some((lamp, w.add_light(&sun(100_000.0)).unwrap()));
-        },
-        &samples,
-    );
-    let (id, sun_id) = ids.unwrap();
-    for _ in 0..70 {
-        cache.frame(|_| {}, &samples);
-    }
-    cache.frame(|w| w.set_light(id, &lamp(25.0)).unwrap(), &samples);
-    for _ in 0..8 {
-        cache.frame(|_| {}, &samples);
-    }
-    assert!(only_cell(cache.frame(|_| {}, &samples)).settled);
-    cache.frame(|w| w.set_light(sun_id, &sun(50_000.0)).unwrap(), &samples);
-    for k in 1..8 {
-        let cell = only_cell(cache.frame(|_| {}, &samples));
-        assert!(!cell.settled, "{k} frames after the sun fell: {cell:?}");
-    }
     assert_clean();
 }
 

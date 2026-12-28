@@ -522,45 +522,44 @@ bool skinned_candidates(SceneRoot* s, CutGpu* cut, MeshGpu* mesh, uint slot, Ins
 [numthreads(64, 1, 1)]
 void clear(uint3 id: SV_DispatchThreadID)
 {
-    uint i = grid_thread(id);
     CutGpu* cut = root.cut;
-    if (i <= CUT_BUILDS)
-        cut.counters[i] = 0;
-    if (i <= cut.key_mask)
+    if (id.x <= CUT_BUILDS)
+        cut.counters[id.x] = 0;
+    if (id.x <= cut.key_mask)
     {
-        cut.keys[i].digest = 0;
-        cut.keys[i].rank = 0xffffffff;
-        cut.keys[i].collided = 0;
+        cut.keys[id.x].digest = 0;
+        cut.keys[id.x].rank = 0xffffffff;
+        cut.keys[id.x].collided = 0;
     }
-    if (i < ADMIT_STOPS)
-        cut.admit[i] = 0;
-    if (i < root.models)
+    if (id.x < ADMIT_STOPS)
+        cut.admit[id.x] = 0;
+    if (id.x < root.models)
     {
-        cut.model_cut[i] = 0xffffffff;
+        cut.model_cut[id.x] = 0xffffffff;
         if (merge_resident != 0)
         {
-            ResidentCut* r = cut.resident + i;
+            ResidentCut* r = cut.resident + id.x;
             *r = ResidentCut();
             r.owner = NO_KEY;
             r.rank = NO_KEY;
         }
     }
-    if (i < cut.feedback_words)
+    if (id.x < cut.feedback_words)
     {
-        cut.touched[i] = 0;
-        cut.wanted[i] = 0;
+        cut.touched[id.x] = 0;
+        cut.wanted[id.x] = 0;
     }
-    if ((root.flags & TRAVERSE_ERRORS) != 0 && i < 32 * cut.feedback_words)
-        cut.wanted_errors[i] = 0;
-    if (i < FEEDBACK_BUCKETS)
-        cut.histogram[i] = 0;
+    if ((root.flags & TRAVERSE_ERRORS) != 0 && id.x < 32 * cut.feedback_words)
+        cut.wanted_errors[id.x] = 0;
+    if (id.x < FEEDBACK_BUCKETS)
+        cut.histogram[id.x] = 0;
 }
 
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void init(uint3 id: SV_DispatchThreadID)
 {
-    uint slot = grid_thread(id);
+    uint slot = id.x;
     if (slot >= root.slots)
         return;
     SceneRoot* s = root.scene;
@@ -1351,7 +1350,7 @@ uint cut_jobs(SceneRoot* s, uint slot, SlotCutGpu c)
 [numthreads(64, 1, 1)]
 void assign(uint3 id: SV_DispatchThreadID)
 {
-    uint slot = grid_thread(id);
+    uint slot = id.x;
     if (slot >= root.slots)
         return;
     SceneRoot* s = root.scene;
@@ -1417,7 +1416,7 @@ void assign(uint3 id: SV_DispatchThreadID)
 [numthreads(64, 1, 1)]
 void insert(uint3 id: SV_DispatchThreadID)
 {
-    uint slot = grid_thread(id);
+    uint slot = id.x;
     if (slot >= root.slots)
         return;
     SceneRoot* s = root.scene;
@@ -1455,7 +1454,7 @@ void insert(uint3 id: SV_DispatchThreadID)
 [numthreads(64, 1, 1)]
 void rank(uint3 id: SV_DispatchThreadID)
 {
-    uint slot = grid_thread(id);
+    uint slot = id.x;
     if (slot >= root.slots)
         return;
     SceneRoot* s = root.scene;
@@ -1480,7 +1479,7 @@ void rank(uint3 id: SV_DispatchThreadID)
 [numthreads(64, 1, 1)]
 void measure(uint3 id: SV_DispatchThreadID)
 {
-    uint slot = grid_thread(id);
+    uint slot = id.x;
     if (slot >= root.slots)
         return;
     SceneRoot* s = root.scene;
@@ -1568,7 +1567,7 @@ void resident_groups(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
 [numthreads(64, 1, 1)]
 void own(uint3 id: SV_DispatchThreadID)
 {
-    uint slot = grid_thread(id);
+    uint slot = id.x;
     if (slot >= root.slots)
         return;
     SceneRoot* s = root.scene;
@@ -1759,7 +1758,7 @@ bool admit_builds(CutGpu* cut, uint64_t key)
 [numthreads(64, 1, 1)]
 void admit(uint3 id: SV_DispatchThreadID)
 {
-    uint slot = grid_thread(id);
+    uint slot = id.x;
     if (slot >= root.slots)
         return;
     SceneRoot* s = root.scene;
@@ -1803,7 +1802,7 @@ void admit(uint3 id: SV_DispatchThreadID)
 [numthreads(64, 1, 1)]
 void link(uint3 id: SV_DispatchThreadID)
 {
-    uint slot = grid_thread(id);
+    uint slot = id.x;
     if (slot >= root.slots)
         return;
     CutGpu* cut = root.cut;
@@ -1837,7 +1836,7 @@ bool gathers_emissive(InstanceGpu inst, MeshGpu* mesh)
 [numthreads(64, 1, 1)]
 void fill_roots(uint3 id: SV_DispatchThreadID)
 {
-    uint slot = grid_thread(id);
+    uint slot = id.x;
     if (slot >= root.slots)
         return;
     SceneRoot* s = root.scene;
@@ -1918,7 +1917,7 @@ void split(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
 [numthreads(64, 1, 1)]
 void place_lists(uint3 id: SV_DispatchThreadID)
 {
-    uint slot = grid_thread(id);
+    uint slot = id.x;
     if (slot >= root.slots)
         return;
     SceneRoot* s = root.scene;

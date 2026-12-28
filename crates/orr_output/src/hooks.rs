@@ -2,8 +2,8 @@
 //! motion, a read-only source and the distortion field.
 
 use orr_gpu::{
-    CommandList, Device, Format, GpuPtr, Hazards, ImageSlots, Stages, StorageImageIndex, Texture,
-    TextureDesc, TextureIndex, TextureMemory, TextureUsage, ViewDesc,
+    CommandList, Device, Format, GpuPtr, Hazards, Stages, StorageImageIndex, Texture, TextureDesc,
+    TextureIndex, TextureMemory, TextureUsage, ViewDesc,
 };
 use orr_scene::{ArenaRequest, Span, ViewConstants, ViewStep};
 
@@ -105,7 +105,7 @@ pub struct Image {
     /// The storage view, of mip 0.
     pub storage: StorageImageIndex,
     bytes: u64,
-    _slots: ImageSlots,
+    device: Device,
 }
 
 impl Image {
@@ -124,19 +124,18 @@ impl Image {
     /// mip, the storage view mip 0.
     pub fn with_desc(gpu: &Device, desc: &TextureDesc, name: &str) -> Result<Self> {
         let texture = gpu.create_texture(desc, TextureMemory::Dedicated, name)?;
-        let mut slots = ImageSlots::new(gpu);
-        let sampled = slots.sampled(&texture, &ViewDesc::default())?;
+        let sampled = gpu.write_sampled(gpu.alloc_image_slot()?, &texture, &ViewDesc::default());
         let mip0 = ViewDesc {
             mips: 1,
             ..ViewDesc::default()
         };
-        let storage = slots.storage(&texture, &mip0)?;
+        let storage = gpu.write_storage(gpu.alloc_image_slot()?, &texture, &mip0);
         Ok(Self {
             bytes: gpu.texture_requirements(desc).0,
             texture,
             sampled,
             storage,
-            _slots: slots,
+            device: gpu.clone(),
         })
     }
 
@@ -147,6 +146,13 @@ impl Image {
 
     pub(crate) fn bytes(&self) -> u64 {
         self.bytes
+    }
+}
+
+impl Drop for Image {
+    fn drop(&mut self) {
+        self.device.free_image_slot_after_submitted(self.sampled.0);
+        self.device.free_image_slot_after_submitted(self.storage.0);
     }
 }
 

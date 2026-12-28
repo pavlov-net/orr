@@ -21,7 +21,6 @@ use orr_gpu::{
 use crate::accel::{self, MeshInput};
 use crate::memory::{SlotFrames, UploadWindow};
 use crate::pipelines::{PipelineId, Pipelines};
-use crate::raster::thread_grid;
 use crate::scene::{InstanceFlags, ModelId, TransformGroupId};
 use crate::shaders::skin::{self, SkinFrameGpu, SkinRoot};
 use crate::{Result, SceneRoot, SkinMeshGpu};
@@ -448,15 +447,15 @@ impl SkinFrame {
                 _pad: 0,
             },
         )?;
-        let groups = thread_grid(entries);
+        let groups = entries.div_ceil(64).max(1);
         list.begin_pass("skin", false);
         list.dispatch(p.get(k.begin), root, [1, 1, 1]);
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-        list.dispatch(p.get(k.select), root, groups);
+        list.dispatch(p.get(k.select), root, [groups, 1, 1]);
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
         list.dispatch(p.get(k.cutoff), root, [1, 1, 1]);
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-        list.dispatch(p.get(k.admit), root, groups);
+        list.dispatch(p.get(k.admit), root, [groups, 1, 1]);
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
         list.dispatch(p.get(k.args), root, [1, 1, 1]);
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::DRAW_ARGUMENTS);
@@ -500,7 +499,7 @@ impl SkinFrame {
         } else {
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
         }
-        list.dispatch(p.get(k.finish), root, groups);
+        list.dispatch(p.get(k.finish), root, [groups, 1, 1]);
         list.barrier(
             Stages::COMPUTE,
             Stages::COMPUTE | Stages::TRANSFER,

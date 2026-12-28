@@ -129,8 +129,9 @@ pub struct InstancePageHeader {
     /// m off per pixel at one pixel per radian: past this from the box of the page's last record,
     /// that record, the page's aggregate ([`crate::names::aggregate`]: the proxies' cards of its
     /// copies of [`Prototype::AGGREGATED`] prototypes, in the page's cell), stands in for those
-    /// copies. It is the largest [`aggregate_reach`](crate::mesh::MeshHeader::aggregate_reach) of
-    /// those proxies as the page places them. 0 on a page without one.
+    /// copies, as NVIDIA's forest sample switches a group of plants. It is the largest
+    /// [`aggregate_reach`](crate::mesh::MeshHeader::aggregate_reach) of those proxies as the page
+    /// places them. 0 on a page without one.
     pub aggregate_start: f32,
     /// Zero.
     pub _pad: u32,

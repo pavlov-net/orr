@@ -2510,14 +2510,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "memory_layer"
-version = "0.0.3"
-dependencies = [
- "libc",
- "lye",
-]
-
-[[package]]
 name = "meshopt"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3387,12 +3379,11 @@ dependencies = [
  "egui",
  "egui-winit",
  "env_logger",
- "exr",
  "gltf",
  "gpui",
  "half",
- "image",
  "log",
+ "nv-flip",
  "openusd",
  "openusd-schemas",
  "orr",
@@ -3404,10 +3395,7 @@ dependencies = [
  "orr_gpui",
  "orr_jolt",
  "orr_shaders",
- "orr_terrain",
  "png",
- "rayon",
- "roxmltree",
  "serde_json",
  "test_util",
  "ureq",
@@ -3485,6 +3473,7 @@ name = "orr_lighting"
 version = "0.0.3"
 dependencies = [
  "bytemuck",
+ "half",
  "log",
  "openpbr-bsdf-src",
  "orr_color",
@@ -3599,17 +3588,6 @@ dependencies = [
  "orr_color",
  "serde",
  "serde_json",
- "thiserror 2.0.24",
-]
-
-[[package]]
-name = "orr_terrain"
-version = "0.0.3"
-dependencies = [
- "orr",
- "orr_color",
- "orr_math",
- "orr_shaders",
  "thiserror 2.0.24",
 ]
 
@@ -4720,7 +4698,6 @@ dependencies = [
  "exr",
  "gpui",
  "half",
- "libloading 0.9.1",
  "log",
  "lye",
  "minijinja",
@@ -4745,7 +4722,6 @@ dependencies = [
  "orr_pack",
  "orr_scene",
  "orr_shaders",
- "orr_terrain",
  "png",
  "raw-window-handle",
  "serde",

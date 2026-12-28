@@ -39,15 +39,15 @@ use orr::gpu::{
     Device, Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, TimelinePoint,
 };
 use orr::lighting::{SceneLightingSettings, ViewLighting};
-use orr::math::{DMat3, DQuat, DVec3, Mat3, Quat, Vec3};
+use orr::math::{Affine3, DMat3, DQuat, DVec3, Mat3, Vec3};
 use orr::output::{Display, DisplayRequest, Exposure, ScreenshotRequest, UiPass, ViewOutput};
 use orr::pack::layout::{AttributeValue, Group};
 use orr::pack::texture::TextureInfo;
 use orr::pack::{Archive, AssetId, Target, names};
 use orr::scene::{
-    Budgets, DirectionalLight, DiscProfile, Dome, FrameTime, InstanceFlags, Layout, Lens, Light,
-    LightId, LoadState, PackSource, PartitionRef, Projection, RendererDesc, RequestSource,
-    ResidencyClass, ResidencyStats, SceneDesc, TextureFilter,
+    Budgets, DirectionalLight, DiscProfile, FrameTime, InstanceFlags, Layout, Lens, Light, LightId,
+    LoadState, PackSource, PartitionRef, Projection, RendererDesc, RequestSource, ResidencyClass,
+    ResidencyStats, SceneDesc, TextureFilter,
 };
 use orr::{FrameDesc, LitView, Renderer, SceneWriter, ViewHooks, ViewTarget};
 use orr_atmosphere::{Atmosphere, AtmosphereState};
@@ -61,8 +61,8 @@ use orr_examples::linked::KERNELS;
 use orr_examples::overlay::Overlay;
 use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
-    Capture, Options, Workers, assert_clean, device, enable_reconstruction, entry_head, fixed_time,
-    init_logging,
+    Capture, Options, Workers, assert_clean, device, enable_reconstruction, entry_head,
+    environment_map, fixed_time, init_logging,
 };
 use serde_json::Value;
 
@@ -999,12 +999,7 @@ fn run(options: &Options) -> Option<Capture> {
             // RTX MG looks the map up at `Ry(-rotation)` of the world direction, with `u` from
             // `atan2(z, x)`, a quarter turn from the cook's `atan2(x, -z) + pi`.
             let from_world = Mat3::from_rotation_y(-(export.sky_rotation + 90.0).to_radians());
-            let map = Dome {
-                rotation: Quat::from_mat3(&from_world),
-                ..renderer
-                    .dome(mount, AssetId::from_name(SKY))
-                    .expect("the sky's map")
-            };
+            let map = environment_map(&renderer, gpu, mount, SKY, Affine3::from_mat3(from_world));
             (Some(map), None, sun(&pack, from_world))
         }
         None => {
@@ -1047,7 +1042,7 @@ fn run(options: &Options) -> Option<Capture> {
         sky.set_lights(&suns);
     }
     if let Some(map) = &environment {
-        w.add_dome(map);
+        w.set_environment(map.gpu());
     }
     if let Some(sky) = &sky {
         w.set_environment(sky.data());
@@ -1332,6 +1327,7 @@ fn run(options: &Options) -> Option<Capture> {
     drop(overlay);
     drop(headless_target);
     drop(held);
+    drop(environment);
     drop(sky);
     end(gpu, display, renderer, window, workers, temp);
     captured

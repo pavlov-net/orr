@@ -27,7 +27,6 @@ mod sys;
 mod toolchain;
 mod vfs;
 
-pub use crate::LinkPoint;
 pub use api::{ApiDecl, ApiModule, SlangApi};
 pub(crate) use code::{compile_variant, source_key};
 pub use compile::{
@@ -35,6 +34,7 @@ pub use compile::{
 };
 pub use cpu::CpuLibrary;
 pub use editor::Editor;
+pub use link::LinkPoint;
 pub use lint::{Lint, LintError};
 use locate::{GET_SLANG, SLANG_VERSION};
 pub use paths::real as real_path;
