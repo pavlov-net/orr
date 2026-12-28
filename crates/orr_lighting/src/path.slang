@@ -409,7 +409,11 @@ uint2 layer_tile_pixel(PathRoot r, uint entry, uint2 lane)
     return uint2(index % columns, index / columns) * LAYER_TILE + lane;
 }
 
-// The pixel of invocation `lane` of an 8 x 4 workgroup of the dispatch over the listed tiles,
+// The workgroup of the dispatch over the listed tiles: half a tile.
+public static const uint LAYER_GROUP_X = LAYER_TILE;
+public static const uint LAYER_GROUP_Y = LAYER_TILE / 2;
+
+// The pixel of invocation `lane` of a workgroup of the dispatch over the listed tiles,
 // two workgroups to a tile; false past the list or the extent.
 public bool layer_group_pixel(PathRoot r, uint3 group, uint2 lane, out uint2 pixel)
 {
@@ -418,7 +422,7 @@ public bool layer_group_pixel(PathRoot r, uint3 group, uint2 lane, out uint2 pix
     pixel = uint2(0);
     if ((g >> 1) >= layer_tile_args(r.layers, extent)[0])
         return false;
-    pixel = layer_tile_pixel(r, g >> 1, lane + uint2(0, 4 * (g & 1)));
+    pixel = layer_tile_pixel(r, g >> 1, lane + uint2(0, LAYER_GROUP_Y * (g & 1)));
     return all(pixel < extent);
 }
 

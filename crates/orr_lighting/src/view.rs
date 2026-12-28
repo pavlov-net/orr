@@ -1788,13 +1788,15 @@ fn support_runs(
         particle_lighting,
         lighting,
     );
+    let shows = readers.fogged && shows_media(lighting);
     Runs {
         layer_guides: features.contains(SceneFeatures::LAYERS)
             || lighting.camera_medium.is_some()
             || reference && features.contains(SceneFeatures::INTERIORS),
         froxel_smoke: readers.fogged && features.contains(SceneFeatures::SMOKE),
         froxel_light: readers.lit,
-        media_apply: readers.fogged && shows_media(lighting),
+        media_apply: shows && !reference,
+        media_reference: shows && reference,
         companions: disperses(features, lighting) && !reference,
         light_reuse: reuses_lights(lighting).is_some(),
     }
