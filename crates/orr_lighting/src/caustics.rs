@@ -1,7 +1,7 @@
 //! Caustics: what photons start from each frame, built in the scene pass; the scene's
 //! real-time grid of what they deposit and its resolve; and a reference view's photon map.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use orr_gpu::{
     Allocation, CommandList, ComputePipeline, Device, DispatchArgs, GpuPtr, Hazards, MemoryKind,
@@ -295,6 +295,11 @@ pub(crate) struct Caustics {
     clear: bool,
     /// The settings of `HOLD_TRIAL` the grid was last cleared for.
     held_by: [u32; 11],
+    /// One past the last frame a view's photon map was recorded in.
+    mapped: AtomicU64,
+    /// Whether the last scene pass came right after such a frame. A map keeps no light of the
+    /// frames before, so its photons run in every frame.
+    maps: bool,
     /// Frame slots whose scene pass recorded the photon source.
     recorded: [bool; FRAME_SLOTS],
     /// The frame each slot last recorded.
@@ -442,6 +447,8 @@ impl Caustics {
             resolve_roots: Ring::new(device, "caustic resolve roots")?,
             clear: true,
             held_by: [0; 11],
+            mapped: AtomicU64::new(0),
+            maps: false,
             recorded: [false; FRAME_SLOTS],
             frames: [0; FRAME_SLOTS],
         })
@@ -584,6 +591,7 @@ impl Caustics {
         let trial = hold_trial();
         self.clear |= std::mem::replace(&mut self.held_by, trial) != trial;
         let clear = std::mem::take(&mut self.clear);
+        self.maps = self.mapped.load(Ordering::Relaxed) >= frame.max(1);
         let hold = u32::from(self.holds());
         let [
             every,
@@ -725,7 +733,7 @@ impl Caustics {
 
     /// Whether the GPU says which frames' photons run, which one launch must hold.
     fn holds(&self) -> bool {
-        self.held_by[0] > 0 && self.settings.photons <= crate::view::PHOTON_SLOTS
+        self.held_by[0] > 0 && !self.maps && self.settings.photons <= crate::view::PHOTON_SLOTS
     }
 
     /// The extent of the frame's launch of photons where the GPU says it.
@@ -820,10 +828,12 @@ impl Caustics {
         &self,
         list: &mut CommandList<'_>,
         map: &mut PhotonMap,
-        slot: usize,
+        frame: u64,
         photons: u32,
         offset: [f32; 3],
     ) -> GpuPtr<CausticsGpu> {
+        self.mapped.store(frame + 1, Ordering::Relaxed);
+        let slot = (frame % FRAME_SLOTS as u64) as usize;
         let heads = 1u64 << map.heads_log2;
         let radius = map.radius();
         let root = map.roots.write(

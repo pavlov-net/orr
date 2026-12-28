@@ -3131,7 +3131,7 @@ impl LightingKernels {
                     Stages::COMPUTE,
                     Hazards::empty(),
                 );
-                let root = caustics.record_map(list, map, slot, r.photons, offset);
+                let root = caustics.record_map(list, map, pass.frame, r.photons, offset);
                 list.barrier(
                     Stages::COMPUTE,
                     Stages::COMPUTE | Stages::RAY,
