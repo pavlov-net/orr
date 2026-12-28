@@ -93,10 +93,11 @@ mod launch;
 mod local_lights;
 mod mask_sets;
 mod media;
+#[doc(hidden)]
+pub mod neural_cache;
 pub mod nn;
 pub mod openpbr;
 mod particles;
-mod pixel_fill;
 mod probe;
 mod scene;
 mod specialize;

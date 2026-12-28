@@ -54,7 +54,6 @@ public static const uint NEURAL_TABLE_BLEND = 1 << 7;
 // A bounce adds at most `NeuralCacheGpu.brightest` times what the table holds there to its voxels, and
 // the rest to a wider one. Every lookup in that adds its share of the rest, by what it has itself.
 public static const uint NEURAL_TABLE_SPREAD = 1 << 8;
-public static const float TABLE_BRIGHTEST = 10.0;
 // A table of how often places see each light: a view's path takes most of its shadow rays for what
 // they would find where nearly all before them found the same (`shadow_known`).
 public static const uint NEURAL_SHADOWS = 1 << 13;
@@ -63,6 +62,7 @@ public static const uint NEURAL_SHADOWS_UPDATES = 1 << 14;
 // Paths' light candidates are resampled by how often the place sees each light, too.
 public static const uint NEURAL_SHADOWS_PICK = 1 << 15;
 [Host] public static const uint SHADOW_CELLS = 1 << 22;
+public static const uint SHADOW_KEY = 0xfff00000u;
 // The rays a place holds for a light before their word is taken, and before it halves them.
 public static const uint SHADOW_NEED = 32;
 public static const uint SHADOW_MOST = 512;
@@ -83,13 +83,18 @@ public static const uint NEURAL_TABLE_UNTAUGHT = 1 << 18;
 public static const uint NEURAL_SECOND = 1 << 19;
 // Each from half of the candidates.
 public static const uint NEURAL_HALVES = 1 << 20;
+// A view's jobs whose straight way solid glass blocks look for light through it as often as their
+// place's jobs find any (`walk_chance`).
+public static const uint NEURAL_WALKS = 1 << 21;
+// Set in the light of the cells of `shadow_cell` that count those searches.
+public static const uint SHADOW_SEARCHES = 1 << 30;
 // A view's light candidates count `NeuralCacheGpu.unreached` as much where their light reached none of
 // their tile's vertices in the last frame.
 public static const uint NEURAL_HINTS = 1 << 22;
 // Of two launches a frame of a view's paths the first alone takes the first vertices' light, twice.
 public static const uint NEURAL_ONCE = 1 << 23;
 // Neighboring pixels of a view share their samples' sequence.
-public static const uint NEURAL_SHARE = 1 << 21;
+public static const uint NEURAL_SHARE = 1 << 24;
 // Voxel sizes a table's point adds to, one twice the last.
 public static const uint TABLE_LEVELS = 4;
 [Host] public static const uint TABLE_CELLS = 1 << 23;
@@ -141,8 +146,7 @@ public struct NeuralSample
     uint albedo;                 // rgb9e5
     uint lobe;                   // half floats of the roughness and the specular share
     uint set;                    // 1 once `light` is written
-    uint _pad0;
-    uint _pad1;
+    uint2 fix;                   // its `NeuralQuery.fix`
 }
 
 // Cells of the table that corrects the network's answers by place, and doublings of its two voxel
@@ -210,8 +214,8 @@ public struct NeuralCacheGpu
     int base_log2;               // log2 of the finest voxel's edge in m, within `lod_scale` m
     float lod_scale;
     uint mode;                   // NEURAL_*
-    float smoothest;             // paths don't end in the network at narrow lobes of less roughness; for a table, the bounces it holds where it is trusted
-    uint matrices[3];            // byte offsets of the layers from `fast`
+    float smoothest;             // paths don't end in the network at narrow lobes of less roughness
+    float trust;                 // bounces the table holds where none need tracing
     uint guide;                  // draws that a diffuse ray is taken from
     // Per pixel of a view the sample of its bounce plus 1, and then that of its direction.
     uint* bounces;
@@ -232,7 +236,8 @@ public struct NeuralCacheGpu
     float near;
     uint now;                    // sixteens of frames, in 8 bits
     float need;                  // bounces' worth of the next larger voxel's mean that a voxel's blend holds
-    // Per cell the sums of the network's answers to samples there, and in w how many, then of the samples.
+    // Per cell the sums of the network's answers to samples there, and in w how many, then of the samples,
+    // and in w of the squared differences in luminance.
     float4* fix_sums;
     half4* fixes;                // what an answer there is multiplied by, with 1 in w once known
     float fix_need;              // samples a cell's correction is held back by; 0 for no corrections
@@ -247,6 +252,7 @@ public struct NeuralCacheGpu
     uint frame;
     uint hides;                  // whether one in 16 of the paths it answers for goes on to train on
     float step;                  // what `change` multiplies the table's light by
+    float known;                 // bounces the largest voxel must hold for the table to answer
     float unreached;
     // A second launch of a frame runs in tiles where light reached less than this share of the surfaces,
     // and at least `again_least`.

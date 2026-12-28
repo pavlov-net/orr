@@ -28,7 +28,6 @@ import orr_lighting.froxels;
 import orr_lighting.spectrum;
 import orr_lighting.caustics;
 import orr_lighting.guides;
-import orr_lighting.block_turn;
 import orr_lighting.path;
 import orr_lighting.path.state;
 import orr_lighting.specialize;
@@ -187,8 +186,6 @@ public uint2 item_pixel(PathRoot r, uint index)
         return uint2(index % PHOTON_ROW, index / PHOTON_ROW);
     if (from_update(r))
         return update_pixel(r, index);
-    if (packs_paths(r))
-        return packed_pixel(r, index);
     uint y = uint((uint64_t(index) * r.width_multiplier) >> (31 + firstbithigh(r.width)));
     return strip_place(index, y, r.width, r.gbuffer.extent.y);
 }
@@ -205,52 +202,6 @@ uint2 strip_place(uint index, uint y, uint columns, uint rows)
     return uint2(along / PATH_TILE, row + along % PATH_TILE);
 }
 
-// The place of an item in `strip_place`'s order.
-uint strip_index(uint2 place, uint columns, uint rows)
-{
-    uint row = place.y & ~(PATH_TILE - 1);
-    if (row + PATH_TILE > rows)
-        return place.y * columns + place.x;
-    return row * columns + place.x * PATH_TILE + (place.y - row);
-}
-
-// `item_pixel` where the pixels that run their path come first (`packs_paths`), a block each, and
-// then the rest of every block.
-uint2 packed_pixel(PathRoot r, uint index)
-{
-    uint side = fill_side(r);
-    uint2 count = r.gbuffer.extent / side;
-    uint blocks = count.x * count.y;
-    bool turn = index < blocks;
-    uint rest = side * side - 1;
-    uint at = turn ? index : (index - blocks) / rest;
-    uint2 block = strip_place(at, at / count.x, count.x, count.y);
-    uint2 first = block_turn(r.frame, r.seed, side, block);
-    if (turn)
-        return first;
-    uint2 inside = first - block * side;
-    uint offset = (index - blocks) % rest;
-    offset += offset >= inside.y * side + inside.x ? 1 : 0;
-    return block * side + uint2(offset & (side - 1), offset >> firstbitlow(side));
-}
-
-// `packed_pixel`'s inverse.
-uint packed_item(PathRoot r, uint2 pixel)
-{
-    uint side = fill_side(r);
-    uint2 count = r.gbuffer.extent / side;
-    uint2 block = pixel / side;
-    uint at = strip_index(block, count.x, count.y);
-    uint2 first = block_turn(r.frame, r.seed, side, block);
-    if (all(first == pixel))
-        return at;
-    uint2 inside = first - block * side;
-    uint2 own = pixel - block * side;
-    uint offset = own.y * side + own.x;
-    offset -= offset > inside.y * side + inside.x ? 1 : 0;
-    return count.x * count.y + at * (side * side - 1) + offset;
-}
-
 // The pixel of the full path of item `index` of a launch of a view's full paths
 // (LIGHT_FULL_PATHS), whose items take the view's blocks as a view's take its pixels.
 public uint2 full_pixel(PathRoot r, uint index)
@@ -262,7 +213,10 @@ public uint2 full_pixel(PathRoot r, uint index)
 // The view item whose pixel is `pixel`: `item_pixel`'s inverse over a view's strips.
 public uint view_item(PathRoot r, uint2 pixel)
 {
-    return packs_paths(r) ? packed_item(r, pixel) : strip_index(pixel, r.width, r.gbuffer.extent.y);
+    uint row = pixel.y & ~(PATH_TILE - 1);
+    if (row + PATH_TILE > r.gbuffer.extent.y)
+        return pixel.y * r.width + pixel.x;
+    return row * r.width + pixel.x * PATH_TILE + (pixel.y - row);
 }
 
 // The pixel of the update path of the view's `index`th block: one of the block's, rotating

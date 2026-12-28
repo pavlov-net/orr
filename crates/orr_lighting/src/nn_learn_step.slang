@@ -14,7 +14,8 @@ struct Root
     // The weights' running means, and the copy of them in the order of `weights`.
     float* means;
     half* mean_weights;
-    // `publish`'s layer in `NetGpu::plain` and in Metal's padded matrix and bias.
+    // `publish`'s layer in `NetGpu::plain` and in Metal's padded matrix and bias, or `unpack`'s, whose
+    // matrix goes output by output.
     half4* plain;
     half* matrix;
     half* bias;
@@ -159,4 +160,16 @@ void publish(uint3 id: SV_DispatchThreadID)
         root.bias[o] = w;
     else
         root.matrix[i * outputs + o] = w;
+}
+
+// Copies one layer's means from where a cooperative vector matrix was converted to rows to where plain
+// math reads them.
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void unpack(uint3 id: SV_DispatchThreadID)
+{
+    uint i = id.x, o = id.y;
+    if (i > root.width || o >= root.height)
+        return;
+    root.plain[o / 4 * (root.width + 1) + i][o & 3] = i == root.width ? root.bias[o] : root.matrix[o * root.width + i];
 }

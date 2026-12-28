@@ -84,11 +84,19 @@ void reset(uint3 id: SV_DispatchThreadID)
         feature_part(E)[i] = f;
         root.cache.features[i] = half4(f);
         root.stamps[i] = 0;
+        root.stamps[root.entries + i] = 0;
         for (uint b = i; b < 2 * NEURAL_BOUNCE_GUIDES; b += root.entries)
             root.cache.bounces[b] = 0;
         for (uint b = i; b < SHADOW_CELLS; b += root.entries)
             root.cache.shadows[b] = 0;
-        for (uint b = i; b < TABLE_CELLS; b += root.entries)
+        for (uint b = i; b < FIX_CELLS; b += root.entries)
+        {
+            root.cache.fix_sums[2 * b] = float4(0.0);
+            root.cache.fix_sums[2 * b + 1] = float4(0.0);
+            root.cache.fixes[b] = half4(0.0);
+        }
+        for (uint b = i; b < TABLE_ALL_CELLS; b += root.entries)
+        {
             root.cache.table[b] = float4(0.0);
             root.cache.keys[b] = 0;
         }
@@ -322,14 +330,7 @@ void gradients(uint3 id: SV_DispatchThreadID)
             sample = c.samples[id.x * root.iterations + root.iteration];
         live = sample.set != 0;
     }
-    NeuralQuery q;
-    q.entry = sample.entry;
-    q.normal = oct_decode_snorm16(sample.normal);
-    q.view = oct_decode_snorm16(sample.view);
-    q.albedo = unpack_rgb9e5(sample.albedo);
-    float2 lobe = unpack_half2x16(sample.lobe);
-    q.roughness = lobe.x;
-    q.specular = lobe.y;
+    NeuralQuery q = sample_query(sample);
     float4 features[NEURAL_LEVELS];
     float shares[NEURAL_LEVELS];
     [ForceUnroll]
@@ -342,8 +343,7 @@ void gradients(uint3 id: SV_DispatchThreadID)
     half x[NEURAL_INPUTS];
     neural_vector(c.mode, q, features, x);
     CacheLoss loss;
-    float3 light = (c.mode & NEURAL_RAW) != 0 ? sample.light * q.albedo : sample.light;
-    loss.target = live ? light * s.scale : float3(0.0);
+    loss.target = live ? sample_light(sample) : float3(0.0);
     loss.live = live;
     loss.known = root.own != 0 ? -1.0 : max(luminance_rec2020(neural_answer(c, q, false)) * s.ratio, 0.0);
     loss.floor = root.floor;
@@ -367,7 +367,6 @@ void gradients(uint3 id: SV_DispatchThreadID)
             InterlockedAdd(s.touched, 1, n);
             root.list[n] = e;
         }
-        atomic_add_field_f32(s.loss, loss);
     }
     atomic_add_field_f32(s.loss, off);
 }

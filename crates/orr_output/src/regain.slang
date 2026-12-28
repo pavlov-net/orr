@@ -1,4 +1,4 @@
-// Gives back the light a denoiser takes away. Denoisers dim what is noisy. `gather` sums the
+// Experiment: gives back the light a denoiser takes away. Denoisers dim what is noisy. `gather` sums the
 // traced and the denoised luminance per tile of the traced image and per range of denoised luminance,
 // over the last frames, each pixel's over the denoised image's around it. `apply` multiplies each
 // denoised pixel by the ratio of the sums at its place and luminance, blended between tiles and ranges.

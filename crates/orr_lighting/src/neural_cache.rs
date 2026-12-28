@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::AtomicU32;
 
 use orr_gpu::{
     Allocation, CommandList, ComputePipeline, Device, GpuPtr, Hazards, MemoryKind, Stages,
@@ -36,11 +36,6 @@ pub fn ask(asked: BTreeMap<String, String>) {
     }
 }
 
-/// What the edge of the blocks that an update path runs for each is multiplied by.
-pub(crate) fn block() -> u32 {
-    var("ORR_NRC_BLOCK", 1)
-}
-
 pub(crate) fn asks() -> u64 {
     ASKED.lock().unwrap().1
 }
@@ -70,6 +65,8 @@ struct Settings {
     again: f32,
     again_least: f32,
     drift_frames: f32,
+    /// Whether one in 16 of the paths it answers for goes on for training alone.
+    hides: u32,
     steps: u32,
     batch: u32,
     rate: f32,
@@ -145,6 +142,7 @@ pub(crate) struct NeuralCache {
     bounces: Allocation<u32>,
     table: Allocation<[f32; 4]>,
     shadows: Allocation<u32>,
+    keys: Allocation<u32>,
     starts: Allocation<[u32; 4]>,
     regions: Allocation<TableRegion>,
     seconds: Allocation<[u32; 4]>,
@@ -300,7 +298,8 @@ impl NeuralCache {
             trained_features: device_local(device, 5 * entries, "neural cache trained features")?,
             stamps: device_local(device, 2 * entries, "neural cache stamps")?,
             list: device_local(device, read, "neural cache read entries")?,
-            table: device_local(device, u64::from(TABLE_CELLS), "bounce table")?,
+            table: device_local(device, u64::from(TABLE_ALL_CELLS), "bounce table")?,
+            keys: device_local(device, u64::from(TABLE_ALL_CELLS), "bounce table keys")?,
             shadows: device_local(device, u64::from(SHADOW_CELLS), "shadow table")?,
             regions: device_local(device, u64::from(TABLE_REGIONS), "bounce table regions")?,
             seconds: device_local(
@@ -390,7 +389,7 @@ impl NeuralCache {
                     | if s.facing != 0 { NEURAL_FACING } else { 0 }
                     | if s.logs != 0 { NEURAL_LOG } else { 0 },
                 smoothest: s.smoothest,
-                matrices: self.fast.as_ref().map_or([0; 3], |(_, at)| *at),
+                trust: s.trust,
                 guide: s.guide,
                 bounces: self.bounces.gpu(),
                 table: self.table.gpu().cast(),
@@ -419,6 +418,7 @@ impl NeuralCache {
                 frame: frame as u32,
                 hides: s.hides,
                 step,
+                known: s.known,
                 unreached: s.unreached,
                 again: s.again,
                 again_least: s.again_least,

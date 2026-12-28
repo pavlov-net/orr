@@ -54,10 +54,15 @@ void ask<let H : int, let L : int>(uint i)
     float t[O];
     sample(i, x, t);
     net_eval<I, H, L, O>(root.net, x, y);
-    float sum = 0.0;
+    half z[O];
+    net_eval_plain<I, H, L, O>(root.net, x, z);
+    float2 sum = float2(0.0);
     for (int k = 0; k < O; k++)
-        sum += (float(y[k]) - t[k]) * (float(y[k]) - t[k]);
-    root.out[i] = sum;
+    {
+        float2 off = float2(y[k], z[k]) - t[k];
+        sum += off * off;
+    }
+    root.out[i] = max(sum.x, sum.y);
 }
 
 // The slopes of a layer's inputs `v`, before their max(x, 0) if `clamped`, by float math.

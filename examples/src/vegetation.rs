@@ -1425,7 +1425,7 @@ impl DenseVegetation {
             )
         };
         let mut poses = Vec::new();
-        let mut grove_sway = None;
+        let mut grove_sway = Vec::new();
         let sun;
         {
             let mut w = f.scene(scene).expect("scene writer");
@@ -2082,9 +2082,6 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
                 };
                 let view_from_world = view::look_at_quat(eye, target, Vec3::Y);
                 let mut w = f.scene(scene.scene).expect("scene writer");
-                if let Some(field) = field {
-                    w.set_surface_data(field.address());
-                }
                 if let (Some(id), Some(moved)) = (scene.sun, crate::changes::seconds("sun-moves")) {
                     // Three degrees a second.
                     let turn = Quat::from_rotation_y((moved as f32 * 3.0).to_radians());
@@ -2095,6 +2092,15 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
                     )
                     .expect("sun");
                 }
+                let clip_from_eye = projection.clip_from_view(UVec2::from(extent))
+                    * Mat4::from_quat(view_from_world);
+                let forward = view_from_world.inverse() * Vec3::NEG_Z;
+                scene.write(
+                    &mut f.materials(),
+                    &mut w,
+                    id,
+                    (eye, forward, clip_from_eye),
+                );
                 drop(w);
                 if final_frame && let Some(e) = f.exposure_telemetry(scene.history) {
                     log::info!("exposure adapted_ev100 {:.3}", e.adapted_ev100);

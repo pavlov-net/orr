@@ -253,7 +253,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         disc: DiscProfile::LimbDarkened,
     };
     let sun_light = w.add_light(&Light::Directional(sun(SUN))).expect("sun");
-    w.set_environment(environment.gpu());
+    w.add_dome(&sky);
     drop(w);
     f.end().expect("end frame");
 

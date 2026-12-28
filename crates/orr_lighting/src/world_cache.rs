@@ -255,6 +255,7 @@ impl WorldCache {
             capacity_mask: (capacity - 1) as u32,
             base_cell_log2: s.base_cell_log2,
             places: GpuPtr::NULL,
+            neural,
         };
         let cache = self.roots.write(slot, written);
         self.written[slot] = Some(written);

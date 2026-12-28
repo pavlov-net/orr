@@ -340,9 +340,7 @@ void main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID, uint lane: SV
         // Resampled samples serve a tile without feedback too.
         if (root.resample > 0 && !(out.share > 0.0))
             out.share = 1e-6;
-        // One vertex each that the light reached and missed beside those counted: a half without
-        // any.
-        out.directional_seen = clamp(float(surfaces[3] + 1) / float(surfaces[2] + 2), SEEN_MIN, 1.0 - SEEN_MIN);
+        out.directional_seen = max((float(surfaces[3]) + SEEN_PRIOR) / (float(surfaces[2]) + 2.0 * SEEN_PRIOR), SEEN_MIN);
         if (!bounded)
         {
             out.receiver = float4(0.0, 0.0, 0.0, -1.0);

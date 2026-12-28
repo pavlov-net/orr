@@ -523,6 +523,8 @@ pub struct Learner {
     means: Allocation<f32>,
     /// The means in the training layout, with cooperative vectors.
     mean_weights: Option<Allocation<f16>>,
+    /// And their matrices row by row, on the way to `NetGpu::plain`.
+    unpacked: Option<(Allocation<u8>, ComputePipeline)>,
     masters: Allocation<f32>,
     moments: Allocation<f32>,
     /// Without `rows`.
@@ -530,6 +532,22 @@ pub struct Learner {
     rows: Option<Rows>,
     update: ComputePipeline,
     steps: u32,
+}
+
+/// Where layer `l` of a network of `sizes` starts among a [`Learner`]'s rows, in bytes; past the last
+/// one, the size of them all.
+fn unpacked_at(sizes: &[usize], l: usize) -> u64 {
+    let layer = |s: &[usize]| (2 * s[0] * s[1]).next_multiple_of(64) as u64;
+    sizes.windows(2).take(l).map(layer).sum()
+}
+
+/// Where a [`Learner`] keeps its weights.
+pub(crate) struct LearnerState {
+    pub weights: GpuPtr<f16>,
+    pub masters: GpuPtr<f32>,
+    pub moments: GpuPtr<f32>,
+    pub means: GpuPtr<f32>,
+    pub outputs: std::ops::Range<u32>,
 }
 
 /// What `net_learn` keeps of the samples of a step on Metal, whose matrix unit multiplies them into
@@ -618,6 +636,13 @@ impl Learner {
         let mean_weights = coop
             .then(|| place(device, list, &values, "mean weights"))
             .transpose()?;
+        let unpacked = coop
+            .then(|| -> Result<_, Error> {
+                let bytes = unpacked_at(&network.sizes, network.sizes.len() - 1);
+                let rows = device.gpu_malloc::<u8>(MemoryKind::DeviceLocal, bytes, "mean rows")?;
+                Ok((rows, pipeline("unpack")?))
+            })
+            .transpose()?;
         let masters: Vec<f32> = values.iter().map(|v| v.to_f32()).collect();
         let (mut slopes, mut rows) = (None, None);
         if by_rows {
@@ -657,6 +682,7 @@ impl Learner {
             weights,
             means: place(device, list, &masters, "mean weights")?,
             mean_weights,
+            unpacked,
             moments: place(device, list, &vec![0.0; 2 * masters.len()], "moments")?,
             masters: place(device, list, &masters, "master weights")?,
             _slopes: slopes,
@@ -673,73 +699,28 @@ impl Learner {
         self.header.gpu()
     }
 
+    /// The training copy, the masters it rounds, their two moments and running means, all in one
+    /// order, the output layer's part of which starts at the first index and ends at the second.
+    pub(crate) fn state(&self) -> LearnerState {
+        let count = self.masters.len() as u32;
+        let last = self.sizes.len() - 2;
+        let start = if self.layout.fixed == 0 || self.rows.is_some() {
+            self.layout.matrices[last / 4][last % 4] / 2
+        } else {
+            count - ((self.sizes[last] + 1) * self.sizes[last + 1]) as u32
+        };
+        LearnerState {
+            weights: self.weights.gpu().cast(),
+            masters: self.masters.gpu(),
+            moments: self.moments.gpu(),
+            means: self.means.gpu(),
+            outputs: start..count,
+        }
+    }
+
     /// The network as `net_eval` reads it.
     pub fn network(&self) -> &NetworkBuffer {
         &self.net
-    }
-
-    /// Records a copy of the network to memory that [`Self::copied`] reads once the list has run.
-    pub fn copy(
-        &self,
-        device: &Device,
-        list: &mut CommandList<'_>,
-    ) -> Result<Allocation<f16>, Error> {
-        let (from, count) = match &self.mean_weights {
-            Some(w) => (w.gpu().cast::<u8>(), w.len()),
-            None => {
-                let weights: usize = self.sizes.windows(2).map(|s| (s[0] + 1) * s[1]).sum();
-                (self.net.layout.plain.cast(), weights as u64)
-            }
-        };
-        let host = device.gpu_malloc::<f16>(MemoryKind::Readback, count, "network copy")?;
-        list.barrier(Stages::ALL, Stages::TRANSFER, Hazards::empty());
-        list.copy(host.gpu().cast(), from, count * 2);
-        list.barrier(Stages::TRANSFER, Stages::HOST, Hazards::empty());
-        Ok(host)
-    }
-
-    /// The network of a [`Self::copy`].
-    pub fn copied(&self, device: &Device, copy: &Allocation<f16>) -> Result<Network, Error> {
-        let from = copy.as_slice().expect("readback memory is mapped");
-        let mut weights = Vec::new();
-        let mut at = 0;
-        for (l, s) in self.sizes.windows(2).enumerate() {
-            let (k, r) = (s[0], s[1]);
-            if self.mean_weights.is_some() {
-                let of = |offsets: &[[u32; 4]; 2]| offsets[l / 4][l % 4] as usize / 2;
-                let training = halves(MatrixLayout::TrainingOptimal);
-                let start = of(&self.layout.matrices);
-                let size = device.matrix_bytes(r as u32, k as u32, training)? as usize;
-                let mut rows = vec![MatrixBlock([0; 64]); (k * r * 2).div_ceil(64)];
-                device.convert_matrix(
-                    &MatrixConversion {
-                        rows: r as u32,
-                        columns: k as u32,
-                        src_format: training,
-                        dst_format: halves(MatrixLayout::RowMajor),
-                    },
-                    bytemuck::cast_slice(&from[start..start + size / 2]),
-                    bytemuck::cast_slice_mut(&mut rows),
-                )?;
-                let rows: &[f16] = bytemuck::cast_slice(&rows);
-                let bias = &from[of(&self.layout.biases)..];
-                for (row, bias) in rows.chunks_exact(k).zip(&bias[..r]) {
-                    weights.extend(row.iter().map(|w| w.to_f32()));
-                    weights.push(bias.to_f32());
-                }
-            } else {
-                // Four outputs side by side, an input after the other.
-                for row in 0..r {
-                    let group = at + row / 4 * 4 * (k + 1);
-                    weights.extend((0..=k).map(|c| from[group + 4 * c + row % 4].to_f32()));
-                }
-                at += r * (k + 1);
-            }
-        }
-        Ok(Network {
-            sizes: self.sizes.clone(),
-            weights,
-        })
     }
 
     /// Records a step of Adam at `rate` on the samples that compute and ray tracing work recorded
@@ -826,6 +807,18 @@ impl Learner {
                     w.offset(of(&self.layout.biases)),
                     u64::from(r) * 2,
                 );
+                if let Some((rows, _)) = &self.unpacked {
+                    list.convert_matrix(
+                        &MatrixConversion {
+                            rows: r,
+                            columns: k,
+                            src_format: halves(MatrixLayout::TrainingOptimal),
+                            dst_format: halves(MatrixLayout::RowMajor),
+                        },
+                        w.offset(of(&self.layout.matrices)).address(),
+                        rows.gpu().offset(unpacked_at(&self.sizes, l)).address(),
+                    );
+                }
             } else if let Some(rows) = &self.rows {
                 let root = nn_learn_step::Root {
                     means: (self.means.gpu()).offset(of(&self.layout.matrices) / 2),
@@ -843,6 +836,24 @@ impl Learner {
                 );
             }
             block += u64::from(r / 4 * (k + 1));
+        }
+        if let (Some(w), Some((rows, unpack))) = (&self.mean_weights, &self.unpacked) {
+            list.barrier(Stages::TRANSFER, Stages::COMPUTE, Hazards::empty());
+            let mut block = 0;
+            for (l, s) in self.sizes.windows(2).enumerate() {
+                let (k, r) = (s[0] as u32, s[1] as u32);
+                let bias = u64::from(self.layout.biases[l / 4][l % 4]);
+                let root = nn_learn_step::Root {
+                    plain: plain.offset(block),
+                    matrix: rows.gpu().offset(unpacked_at(&self.sizes, l)).cast(),
+                    bias: w.gpu().cast::<u8>().offset(bias).cast(),
+                    width: k,
+                    height: r,
+                    ..root
+                };
+                list.dispatch_inline(unpack, &root, [(k + 1).div_ceil(8), r.div_ceil(8), 1]);
+                block += u64::from(r / 4 * (k + 1));
+            }
         }
         list.barrier(
             Stages::COMPUTE | Stages::TRANSFER,

@@ -26,7 +26,6 @@ use crate::media::{
     FroxelWalks, MediaKernels, MediaSettings, MediaStats, MediaView, fogged, links_medium, readers,
     shows_media,
 };
-use crate::pixel_fill::{FillFrame, PixelFill, TEACH, Teacher, fill_side};
 use crate::scene::{FRAME_SLOTS, Ring, device_local};
 use crate::shaders::dielectric::tiles;
 use crate::shaders::guides::{frost, overlay_front};
@@ -48,9 +47,8 @@ use crate::shaders::{
         HOT_DEPTH_MASK, INTERIOR_POINT_WORDS, MANIFOLD_BASE_WORDS,
     },
     path::{
-        CACHE_SPARSE, CACHE_TERMINATE, EXP_FILL_2, EXP_FILL_4, EXP_FILL_NONE, EXP_FILL_PACKED,
-        EXP_SHIFT, LIGHT_ENVIRONMENT_BY_RAYS, LIGHT_FEEDBACK_COUNT, LIGHT_FULL_PATHS,
-        LIGHT_REPLAYS, LIGHT_WALKS_APART, SSS_FIRST_ONLY, SSS_PRIMARY_ONLY,
+        CACHE_SPARSE, CACHE_TERMINATE, EXP_SHIFT, LIGHT_ENVIRONMENT_BY_RAYS, LIGHT_FEEDBACK_COUNT,
+        LIGHT_FULL_PATHS, LIGHT_REPLAYS, LIGHT_WALKS_APART, SSS_FIRST_ONLY, SSS_PRIMARY_ONLY,
     },
     restir::{RESTIR_DROPS_BLOCKED, RESTIR_HISTORY, RESTIR_MAX_NEIGHBORS},
 };
@@ -169,28 +167,75 @@ pub struct ViewLighting {
     /// on the G-buffer take it, but the full paths of [`Self::sparse_paths`], which fill the
     /// world cache.
     pub light_reuse: Option<LightReuse>,
-    /// Experiment: how the pixels that [`Self::pixel_fraction`] leaves without a path are filled
-    /// from the others (`pixel_fill.slang`), one of whose pixels runs its path in each block of
-    /// 2 x 2, or of 4 x 4 under an eighth: 0 not at all, 1 at fixed weights, 2 with a network that
-    /// learns meanwhile. With neither 1 nor 2 the other pixels stay dark and the paths that run
-    /// stand for them. Plus:
-    /// - 4 to denoise every pixel;
-    /// - 8 to use nothing of the last frame;
-    /// - 16 to run the paths side by side in the view's launch, before the pixels without one;
-    /// - 32 for a network that goes by the last frame's light, not by the samples';
-    /// - 64, with 4, to mix pixels farther apart in three more passes, and to denoise views whose
-    ///   pixels all run paths too;
-    /// - 128 for a second network in those passes;
-    /// - 256 to take the networks from the directory `ORR_FILL_NETS` and let them learn no more;
-    /// - 512, with [`Self::reference`], to keep what it shows, in the file `ORR_FILL_TAUGHT` too;
-    /// - 1024 to go on from the networks in `ORR_FILL_NETS`, learn from what 512 kept and write
-    ///   them back;
-    /// - 2048 for a frame of 1024 away from the place the reference was seen from, which teaches
-    ///   nothing;
-    /// - 4096 to limit samples far brighter than their surface has been, which leave spots.
-    pub pixel_fill: u32,
+    /// Experiment: lights by place for the vertices past the first; `None` for the light tiles.
+    pub light_places: Option<LightPlaces>,
+    /// Experiment: draws that each sample a tile's first vertices share is resampled from for a
+    /// surface of the tile; 0 for one draw as it comes.
+    pub local_resample: u32,
+    /// Experiment: percent of the paths that go on past their first vertex by a diffuse lobe, each
+    /// weighed up for those that end; 0 for all, and above 100 a share for each screen tile by the
+    /// noise of its bounced and direct light, times a tenth of what is above 100, which needs
+    /// [`Self::light_places`].
+    pub bounce_percent: u32,
     /// Experiment: bits of `EXP_*` in `path.slang`, for the shaders' trial branches.
     pub experiment: u32,
+    /// Experiment: 1 runs the caustic photons beside the view's paths, which then gather what the
+    /// frames before resolved; 2 records the update paths before the view's; 3 both.
+    pub overlap: u32,
+}
+
+/// Experiment: the lights by place that paths' later vertices draw from.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct LightPlaces {
+    /// Percent of a well fed cell's samples drawn from its own lights, below 100.
+    pub share: u32,
+    /// Levels a cell lies above the world cache's.
+    pub up: u32,
+    /// Percent of a light's weight kept each frame.
+    pub keep: u32,
+    /// Percent of the shadow rays of views' first vertices that feed the cells.
+    pub feed_first: u32,
+    /// Percent of every other vertex's.
+    pub feed_later: u32,
+    /// Two to this many cells.
+    pub cells_log2: u32,
+    /// Draws each sample of a cell is resampled from for a surface of the cell; 0 for one draw as it
+    /// comes.
+    pub resample: u32,
+}
+
+impl Default for LightPlaces {
+    fn default() -> Self {
+        Self {
+            share: 75,
+            up: 3,
+            keep: 90,
+            feed_first: 10,
+            feed_later: 50,
+            cells_log2: 14,
+            resample: 0,
+        }
+    }
+}
+
+/// Experiment: `ORR_PLACES` as the numbers of [`LightPlaces`] in order, the last ones left out for
+/// their defaults, such as `75,3`.
+fn experiment_places() -> Option<LightPlaces> {
+    let v = std::env::var("ORR_PLACES").ok()?;
+    let mut p = LightPlaces::default();
+    let fields = [
+        &mut p.share,
+        &mut p.up,
+        &mut p.keep,
+        &mut p.feed_first,
+        &mut p.feed_later,
+        &mut p.cells_log2,
+        &mut p.resample,
+    ];
+    for (d, n) in fields.into_iter().zip(v.split(',')) {
+        *d = n.trim().parse().expect("ORR_PLACES takes numbers");
+    }
+    Some(p)
 }
 
 /// How a real-time view's first vertices reuse light samples (ReSTIR DI): each G-buffer pixel
@@ -349,8 +394,12 @@ impl Default for ViewLighting {
             stage_passes: false,
             traced_primary: true,
             light_reuse: None,
-            pixel_fill: 0,
+            light_places: experiment_places(),
+            local_resample,
+            bounce_percent: std::env::var("ORR_GO")
+                .map_or(0, |v| v.parse().expect("ORR_GO takes a percent")),
             experiment: 0,
+            overlap: 0,
         }
     }
 }
@@ -601,28 +650,6 @@ fn photon_offset(index: u32, seed: u32) -> [f32; 3] {
     })
 }
 
-impl ViewLighting {
-    /// Whether [`Self::pixel_fill`] changes the view's pixels after its paths ran.
-    pub fn fills_pixels(&self) -> bool {
-        self.pixel_fill & 3 != 0 && (self.pixel_fraction < 1.0 || self.pixel_fill & 4 != 0)
-    }
-}
-
-/// The `EXP_*` bit that says which pixels run their path where the others are filled.
-fn fill_bits(lighting: &ViewLighting) -> u32 {
-    if lighting.pixel_fill == 0 || lighting.pixel_fraction >= 1.0 {
-        return 0;
-    }
-    let side = if fill_side(lighting.pixel_fraction) == 4 {
-        EXP_FILL_4
-    } else {
-        EXP_FILL_2
-    };
-    let bit = |on, bit| if on { bit } else { 0 };
-    side | bit(lighting.pixel_fill & 16 != 0, EXP_FILL_PACKED)
-        | bit(lighting.pixel_fill & 3 == 0, EXP_FILL_NONE)
-}
-
 /// `MATERIAL_NONE`.
 pub(crate) const NO_MATERIAL: u32 = u32::MAX;
 
@@ -762,11 +789,10 @@ pub struct ExtraGuides {
 
 /// What the passes after ray reconstruction and the consumer read.
 const RADIANCE_TO_FRAME_END: Span = Span::new(ViewStep::Lighting, ViewStep::After);
-// The guides come right after the paths where the pixel fill reads them.
-const GUIDE_TO_FRAME_END: Span = Span::new(ViewStep::Lighting, ViewStep::After);
+const GUIDE_TO_FRAME_END: Span = Span::new(ViewStep::Guides, ViewStep::After);
 /// What only ray reconstruction reads.
 const RADIANCE_TO_RECONSTRUCTION: Span = Span::new(ViewStep::Lighting, ViewStep::Rr);
-const GUIDE_TO_RECONSTRUCTION: Span = Span::new(ViewStep::Lighting, ViewStep::Rr);
+const GUIDE_TO_RECONSTRUCTION: Span = Span::new(ViewStep::Guides, ViewStep::Rr);
 
 /// The view's targets in its arena, taken at one layout.
 struct Targets {
@@ -856,8 +882,6 @@ pub struct LightingView {
     froxels_walked: Option<Arc<MaskSet<PathPipeline>>>,
     /// What the view's light reuse keeps, while it runs ([`reuses_lights`]).
     reuse: Option<ReuseMemory>,
-    fill: Option<PixelFill>,
-    teacher: Option<Teacher>,
 }
 
 /// What a view's light reuse ([`LightReuse`]) keeps per pixel: the reservoirs each frame leaves
@@ -1057,8 +1081,6 @@ impl LightingView {
             launched_ran: LaunchedRan::default(),
             froxels_walked: None,
             reuse: None,
-            fill: None,
-            teacher: None,
             media: MediaView::new(device)?,
             dof: None,
             overlay_front: None,
@@ -2710,10 +2732,10 @@ impl LightingKernels {
             sparse_paths(scene, pass.scene_features, lighting) && scene.premultiplied_cache();
         let pixel_fraction = lighting.pixel_fraction.clamp(MIN_PIXEL_FRACTION, 1.0);
         // The full paths of sparse paths feed the world cache as update paths do, but where only
-        // some run, which one path a block never leaves out, or a layer before the first surface may split them by wavelength.
+        // some run or a layer before the first surface may split them by wavelength.
         let updates = !reference
             && !(sparse_paths
-                && (pixel_fraction >= 1.0 || fill_bits(lighting) != 0)
+                && pixel_fraction >= 1.0
                 && !disperses(pass.scene_features, lighting));
         let first = updates && scene.first_view(pass.frame);
         let block = match UPDATE_BLOCK_TRIAL.load(Ordering::Relaxed) {
@@ -2985,7 +3007,7 @@ impl LightingKernels {
             } | if reference {
                 0
             } else {
-                (lighting.experiment | fill_bits(lighting)) << EXP_SHIFT
+                lighting.experiment << EXP_SHIFT
             },
             block: 1,
             feedback: view.feedback[written].target.store,
@@ -3692,64 +3714,6 @@ impl LightingKernels {
         list.dispatch(guides, root, [w.div_ceil(gx), h.div_ceil(gy), 1]);
         list.end_pass();
         Ok(())
-    }
-
-    /// Fills the pixels that ran no path under [`ViewLighting::pixel_fill`], after
-    /// [`Self::record_paths`] and [`Self::record_guides`].
-    pub fn record_pixel_fill(
-        &self,
-        list: &mut CommandList<'_>,
-        view: &mut LightingView,
-        pass: &ViewPass,
-        lighting: &ViewLighting,
-    ) -> Result<(), Error> {
-        let teaches = lighting.reference.is_some() && lighting.pixel_fill & TEACH != 0;
-        if !teaches && !lighting.fills_pixels() {
-            view.fill = None;
-            return Ok(());
-        }
-        if view.teacher.is_none() && lighting.pixel_fill & (TEACH | 1024) != 0 {
-            view.teacher = Some(Teacher::new(&view.device, list, view.extent)?);
-        }
-        let frame = FillFrame {
-            view: pass.view,
-            radiance: view.targets.radiance.sampled(),
-            radiance_store: view.targets.radiance.storage(0),
-            diffuse_albedo: view.targets.diffuse_albedo.sampled(),
-            specular_albedo: view.targets.specular_albedo.sampled(),
-            normal_roughness: view.targets.normal_roughness.sampled(),
-            depth: view.targets.depth.sampled(),
-            motion: view.targets.motion.sampled(),
-            frame: pass.sample_index,
-            seed: pass.seed,
-            reset: view.history_reset,
-            away: lighting.pixel_fill & 2048 != 0,
-        };
-        if let (true, Some(teacher)) = (teaches, &mut view.teacher) {
-            return teacher.record(&view.device, list, view.extent, &frame);
-        }
-        let side = fill_side(lighting.pixel_fraction);
-        if view
-            .fill
-            .as_ref()
-            .is_none_or(|f| !f.is_for(side, lighting.pixel_fill))
-        {
-            view.fill = Some(PixelFill::new(
-                &view.device,
-                list,
-                view.extent,
-                side,
-                lighting.pixel_fill,
-            )?);
-        }
-        view.fill.as_mut().expect("made above").record(
-            &view.device,
-            list,
-            view.extent,
-            &frame,
-            view.teacher.as_ref(),
-            lighting.stage_passes,
-        )
     }
 
     /// Resolves `view`'s front layer into [`LightingView::overlay_depth`],

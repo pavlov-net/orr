@@ -61,7 +61,6 @@ import orr_lighting.froxels;
 import orr_lighting.rays;
 import orr_lighting.spectrum;
 import orr_lighting.caustics;
-import orr_lighting.block_turn;
 import orr_lighting.specialize;
 
 // `PathRoot.mode`: what the radiance image holds.
@@ -100,12 +99,29 @@ static const uint DIELECTRIC_LINKED_MEDIUM = 1 << 4;
 public static const uint EXP_NARROW_AFTER_DIFFUSE = 1 << 0;
 // It ends at the next opaque surface whatever its cell's size, where the ray left a diffuse lobe.
 public static const uint EXP_DIFFUSE_ENDS = 1 << 1;
-// A path that has scattered off an opaque surface meets at most two layers of glass.
-public static const uint EXP_GLASS_SHORT = 1 << 3;
+// Under sparse paths, where every block of two pixels on a side runs a full path for the light through
+// solid glass, one in 4 of those feeds the world cache and the others end in it as other paths do.
+public static const uint EXP_FEW_FEED = 1 << 7;
+// Four bits each: one in how many jobs of a view's paths look for light through the surfaces of solid
+// glass (`walk_share`), and the layers past which a path before it has scattered off an opaque surface,
+// one after, and a photon goes on through the next few by chance alone (EXP_GLASS_SURVIVES). 0 for
+// none.
+public static const uint EXP_WALKS_AT = 8;
+public static const uint EXP_VIEW_ROULETTE_AT = 12;
+public static const uint EXP_BOUNCE_ROULETTE_AT = 16;
+public static const uint EXP_PHOTON_ROULETTE_AT = 20;
+public static const float EXP_GLASS_SURVIVES = 0.6;
+// Layers that draw that chance, so that what is left weighs at most this power of its inverse more.
+public static const uint EXP_GLASS_DRAWS = 3;
+// Two bits: 0, or 1 more than the quarters of the diffuse bounces that go on from the first ordinary
+// surface a view sees through glass or in a mirror, where the network answers for the rest.
+public static const uint EXP_SEEN_AT = 2;
 // As EXP_DIFFUSE_ENDS, where the ray left a specular lobe.
 public static const uint EXP_MIRROR_ENDS = 1 << 4;
 // A path ends at the first opaque surface it sees through glass.
 public static const uint EXP_GLASS_ENDS = 1 << 5;
+// A path ends where it starts, in the neural cache.
+public static const uint EXP_FIRST_ENDS = 1 << 6;
 
 // Under sparse paths, the roughness from which a bounce ray that left a specular lobe ends early
 // wherever its cell has settled, once it is longer than CACHE_MIN_RAY_CELLS cells. A smoother
@@ -1456,54 +1472,9 @@ public Interior gbuffer_interior<S : ISurfaces>(SceneRoot* s, ViewConstants* v, 
     return interior;
 }
 
-// Whether one pixel of each block of the root's view runs its path, and all of its layers.
-public bool block_paths(PathRoot r)
-{
-    return path_trial(r, EXP_FILL_2 | EXP_FILL_4);
-}
-
-// Whether the pixels of the root's view that run no path are filled from the others.
-public bool fills_pixels(PathRoot r)
-{
-    return block_paths(r) && !path_trial(r, EXP_FILL_NONE);
-}
-
-// The pixels on a side of the blocks of which one pixel runs its path, where the others are filled.
-public uint fill_side(PathRoot r)
-{
-    return path_trial(r, EXP_FILL_4) ? 4 : 2;
-}
-
-// Whether the items of the root's view launch are packed (EXP_FILL_PACKED). Blocks that the extent
-// cuts have no place in that order.
-public bool packs_paths(PathRoot r)
-{
-    return block_paths(r) && path_trial(r, EXP_FILL_PACKED) && all((r.gbuffer.extent & (fill_side(r) - 1)) == 0);
-}
-
-// What a path stands for of its pixel's light.
-public float path_share(PathRoot r)
-{
-    if (fills_pixels(r))
-        return 1.0;
-    if (!block_paths(r))
-        return 1.0 / r.pixel_fraction;
-    // A full path runs whether or not it is its pixel's turn.
-    float turn = 1.0 / float(fill_side(r) * fill_side(r));
-    float full = sparse_paths(r) || walks_apart(r) ? 1.0 / float(r.block * r.block) : 0.0;
-    return 1.0 / (turn + full - turn * full);
-}
-
 // Whether `pixel`'s path runs this frame, with probability `PathRoot.pixel_fraction`.
 public bool runs_path(PathRoot r, uint2 pixel)
 {
-    if (block_paths(r))
-    {
-        if (full_launch(r))
-            return true;
-        uint side = fill_side(r);
-        return all(block_turn(r.frame, r.seed, side, pixel / side) == pixel);
-    }
     Sampler subset = Sampler(pixel, r.frame, r.seed ^ SUBSET_STREAM);
     return r.pixel_fraction >= 1.0 || subset.next() < r.pixel_fraction;
 }
@@ -1574,20 +1545,22 @@ public bool sparse_paths(PathRoot r)
 {
     return may2(MAY2_SPARSE_PATHS) && (r.cache_flags & CACHE_SPARSE) != 0;
 }
-// Of each block of 2 x 2 pixels or 4 x 4, one runs its path (`block_turn`), and `pixel_fill` fills
-// the others.
-[Host] public static const uint EXP_FILL_2 = 1 << 6;
-[Host] public static const uint EXP_FILL_4 = 1 << 7;
-// With EXP_FILL_*, the view's launch takes the pixels that run their path first and the others after
-// them, so that the threads of a group all trace or all don't.
-[Host] public static const uint EXP_FILL_PACKED = 1 << 8;
-// With EXP_FILL_*, the others stay dark and the paths that run stand for them.
-[Host] public static const uint EXP_FILL_NONE = 1 << 9;
 
 // Whether the root's view tries the experiment of bit `bit` (EXP_*).
 public bool path_trial(PathRoot r, uint bit)
 {
     return (r.cache_flags & (bit << EXP_SHIFT)) != 0;
+}
+
+public uint path_trial_seen(PathRoot r)
+{
+    return (r.cache_flags >> (EXP_SHIFT + EXP_SEEN_AT)) & 3;
+}
+
+// The number of the root's experiments at bit `at` (EXP_*_AT).
+public uint path_trial_number(PathRoot r, uint at)
+{
+    return (r.cache_flags >> (EXP_SHIFT + at)) & 15;
 }
 
 // The columns and rows of the root's blocks (`PathRoot.block`) across the G-buffer.

@@ -1,5 +1,7 @@
-//! Gives back the light a denoiser takes away, per tile and over the last frames
+//! Experiment: gives back the light a denoiser takes away, per tile and over the last frames
 //! (`regain.slang`).
+
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use orr_gpu::{
     AddressMode, Allocation, CommandList, ComputePipeline, Device, Filter, Hazards, MemoryKind,
@@ -89,7 +91,7 @@ impl Regain {
         })
     }
 
-    /// Records the pass.
+    /// Records the pass, unless [`REGAIN_TRIAL`] leaves it out.
     pub fn record(&mut self, list: &mut CommandList<'_>, pass: &RegainPass) -> Result<()> {
         let [
             frames,
@@ -109,7 +111,7 @@ impl Regain {
             return Ok(());
         }
         let grid = pass.render.map(|e| e.div_ceil(tile));
-        let key = grid;
+        let key = [grid[0], grid[1], tile];
         let mut reset = pass.reset;
         if self.tiles.as_ref().is_none_or(|(_, _, k)| *k != key) {
             let count = u64::from(grid[0]) * u64::from(grid[1]) * SLOTS;

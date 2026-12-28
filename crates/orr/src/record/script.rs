@@ -65,6 +65,11 @@ struct Truth {
     blocks: Vec<f64>,
 }
 
+/// The frames' sender, how many went, and what writes them.
+type Playing = (SyncSender<(u32, Vec<f32>)>, u32, JoinHandle<String>);
+/// Truths by number, and the weight of each.
+type Mix = Vec<(u32, f64)>;
+
 pub(super) struct Script {
     dir: PathBuf,
     kind: Kind,
@@ -74,7 +79,7 @@ pub(super) struct Script {
     truths: BTreeMap<u32, Arc<Truth>>,
     ffmpeg: Option<PathBuf>,
     /// Where the frames of the running setting go, how many have, and what comes of them.
-    playing: Option<(SyncSender<(u32, Vec<f32>)>, u32, JoinHandle<String>)>,
+    playing: Option<Playing>,
     /// Writes the video of the true frames.
     truth: Option<JoinHandle<()>>,
     shown_truth: bool,
@@ -341,7 +346,7 @@ impl Judge {
         let ffmpeg = self.ffmpeg.as_ref().expect("asked for");
         let mut child = encoder(ffmpeg, self.size, &self.file);
         let mut pipe = child.stdin.take().expect("piped");
-        let mut last: Option<(&Vec<(u32, f64)>, Vec<u8>)> = None;
+        let mut last: Option<(&Mix, Vec<u8>)> = None;
         for (frame, mix) in self.mixes.iter().enumerate() {
             if last.as_ref().is_none_or(|(of, _)| *of != mix) {
                 let rgb = self.truth(frame as u32).expect("a truth");

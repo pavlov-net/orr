@@ -5,9 +5,9 @@
 //! runs `ORR_REC_WARM` frames (64), 16 with exact pass times and `ORR_REC_FRAMES` (32) whose
 //! images count. With `yaw` (hundredths of a degree a frame) or `slide` (millimeters a frame, to the
 //! right) the camera swings to and fro, and the images that count are those taken as it passes the
-//! view's own place, one every 16 frames. `shake=1` spends the warm frames jumping away from
-//! that place and back, up to three such steps far, for networks that learn from what the reference
-//! showed there. The program exits after the last one. With
+//! view's own place, one every 16 frames. With `cut` the camera
+//! faces the other way for `away` frames (160) before each image, which is the `cut`th frame after
+//! it turns back at once. The program exits after the last one. With
 //! `ORR_REC_REF` the reference is kept in that file, and a later run of the same view takes it from
 //! there in place of recording `ref`. `results.jsonl` in the directory gets a
 //! line per setting.
@@ -27,7 +27,9 @@ use orr_lighting::{
     UPDATE_BLOCK_TRIAL, ViewLighting, neural_cache,
 };
 use orr_math::{Quat, Vec3};
-use orr_output::{Reconstruction, Screenshot, ScreenshotRequest, ViewOutput};
+use orr_output::{
+    Reconstruction, Screenshot, ScreenshotRequest, UpscaleMode, UpscaleQuality, ViewOutput,
+};
 use orr_scene::{FrameStats, ViewHistoryId};
 
 use crate::LitView;
@@ -143,6 +145,8 @@ struct Recorder {
     timed: HashSet<u64>,
     passes: BTreeMap<&'static str, Vec<f64>>,
     totals: Vec<f64>,
+    /// Caustic photons started, cells read and those of them newly read, of each image's frame.
+    photons: [Vec<f64>; 3],
     now: Images,
     reference: Option<Arc<Reference>>,
     /// Where the reference is kept for later runs.
@@ -204,6 +208,7 @@ fn recorder() -> Option<std::sync::MutexGuard<'static, Recorder>> {
             timed: HashSet::new(),
             passes: BTreeMap::new(),
             totals: Vec::new(),
+            photons: Default::default(),
             now: Images::default(),
             reference,
             kept,
@@ -229,7 +234,6 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
         l.sparse_paths = false;
         l.light_reuse = None;
         l.pixel_fraction = 1.0;
-        l.pixel_fill = 0;
     }
     let mut caustics = [100; 3];
     let mut update_block = 0;
@@ -244,10 +248,10 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
         let int = || -> u32 { value.parse().unwrap_or_else(|_| panic!("{key}={value}")) };
         let real = || -> f32 { value.parse().unwrap_or_else(|_| panic!("{key}={value}")) };
         match key.as_str() {
+            "seed" => l.seed = int(),
             "bounces" => l.max_bounces = int(),
             "depth" => l.dielectric_depth = int(),
             "pixels" => l.pixel_fraction = real(),
-            "fill" => l.pixel_fill = int(),
             "sparse" => l.sparse_paths = int() != 0,
             "sss" => l.sss_max_steps = int(),
             "di" => l.primary_di_candidates = int(),
@@ -280,19 +284,19 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
                 l.light_reuse = (int() > 0).then(|| orr_lighting::LightReuse {
                     candidates: int(),
                     ..l.light_reuse.unwrap_or_default()
-                })
+                });
             }
             "reuse_near" => {
                 l.light_reuse = Some(orr_lighting::LightReuse {
                     neighbors: int(),
                     ..l.light_reuse.unwrap_or_default()
-                })
+                });
             }
             "reuse_cap" => {
                 l.light_reuse = Some(orr_lighting::LightReuse {
                     confidence_cap: real(),
                     ..l.light_reuse.unwrap_or_default()
-                })
+                });
             }
             // Percent of the scene's own.
             "cell_photons" => caustics[0] = int(),
@@ -313,8 +317,6 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "mfx" => pre_exposure = int(),
             // Gives back what the denoiser takes of the light, remembering that many frames.
             "regain" => regain[0] = int(),
-            // Percent of the scene's own photons.
-            "photons" => photons = int(),
             "regain_tile" => regain[1] = int(),
             "regain_prior" => regain[2] = int(),
             "regain_most" => regain[3] = int(),
@@ -325,7 +327,10 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "regain_soft" => regain[8] = int(),
             "regain_level" => regain[9] = int(),
             "stages" => l.stage_passes = int() != 0,
-            "frames" | "warm" | "rr" | "yaw" | "slide" | "shake" => {}
+            "nrc" => drop(neural.insert("mode".into(), value.clone())),
+            k if k.starts_with("nrc_") => drop(neural.insert(k[4..].into(), value.clone())),
+            // `step`: percent of today's light that the caches hold once the variant is warm.
+            "frames" | "warm" | "rr" | "yaw" | "slide" | "step" | "cut" | "away" => {}
             _ => panic!("unknown key {key}"),
         }
     }
@@ -385,7 +390,11 @@ impl Recorder {
     }
 
     fn timed(&self) -> u32 {
-        if self.variant().reference() { 0 } else { TIMED }
+        if self.variant().reference() || self.variant().get("step").is_some() {
+            0
+        } else {
+            TIMED
+        }
     }
 
     fn frames(&self) -> u32 {
@@ -418,6 +427,25 @@ impl Recorder {
         let first = self.warm() + self.timed();
         (first..first + self.span()).contains(&self.lit)
             && (!self.moves() || (self.lit - first).is_multiple_of(SWING))
+            && (self.cut() == 0 || (self.lit - first + 1).is_multiple_of(self.away() + self.cut()))
+    }
+
+    fn cut(&self) -> u32 {
+        self.number("cut", 0)
+    }
+
+    fn away(&self) -> u32 {
+        self.number("away", 160)
+    }
+
+    /// Whether the camera faces the other way, and whether it has just turned.
+    fn turned(&self) -> (bool, bool) {
+        let first = self.warm() + self.timed();
+        if self.cut() == 0 || self.lit < first {
+            return (false, false);
+        }
+        let at = (self.lit - first) % (self.away() + self.cut());
+        (at < self.away(), at == 0 || at == self.away())
     }
 
     fn moves(&self) -> bool {
@@ -439,13 +467,6 @@ impl Recorder {
 
     /// Frames' worth of motion the camera is away from the view's own place.
     fn swing(&self) -> f32 {
-        if self.number("shake", 0) > 0 && self.lit < self.warm() {
-            // As far for 64 frames, a fourth of the time not at all.
-            let hash = |n: u32| (n ^ 0x5bd1_e995).wrapping_mul(0x9e37_79b9) >> 16;
-            let far = [0.0, 0.5, 1.0, 3.0][(self.lit / 64 % 4) as usize];
-            let side = 2.0 * (hash(self.lit) as f32 / 65535.0) - 1.0;
-            return far * side.signum() * side.abs().sqrt() * (self.lit % 2) as f32;
-        }
         let first = (self.warm() + self.timed()) as i32;
         let turn = SWING as i32;
         let at = (self.lit as i32 - first + turn / 2).rem_euclid(2 * turn) - turn / 2;
@@ -508,7 +529,7 @@ impl Recorder {
     }
 
     /// Closes the variant once its images and times are in.
-    fn close(&mut self) {
+    fn close(&mut self, device: &Device) {
         let done = self.warm() + self.timed() + self.span();
         if self.lit < done || !self.images.is_empty() || !self.timed.is_empty() {
             return;
@@ -653,11 +674,16 @@ impl Recorder {
     fn next(&mut self, device: &Device) {
         self.passes.clear();
         self.totals.clear();
+        self.photons = Default::default();
         self.lit = 0;
         self.at += 1;
         if self.at == self.variants.len() {
             self.file();
             log::info!("recorded every setting");
+            // What still runs may use what the exit frees.
+            device
+                .wait_submitted(std::time::Duration::from_secs(10))
+                .expect("the last frames");
             std::process::exit(0);
         }
     }
@@ -741,6 +767,26 @@ fn compare(images: &Images, mean: &[[f64; 3]], reference: &Reference) -> String 
         .map(|f| error(&mut f.iter().map(|p| luminance(*p))))
         .sum::<f64>()
         / kept;
+    // How far a frame's mean over blocks of 1, 3, 6, 12 and 24 pixels on a side is from that of all
+    // frames: what noise a denoiser that averages that many pixels leaves.
+    let blocks = [1, 3, 6, 12, 24].map(|side: usize| {
+        let across = width / side;
+        let down = images.size[1] / side;
+        let mut sum = 0.0;
+        for f in &images.kept {
+            for block in 0..across * down {
+                let (x, y) = (block % across * side, block / across * side);
+                let (mut now, mut all) = (0.0, 0.0);
+                for i in (y..y + side).flat_map(|y| (x..x + side).map(move |x| y * width + x)) {
+                    now += luminance(f[i]);
+                    all += luminance(mean[i]);
+                }
+                let area = (side * side) as f64;
+                sum += (now - all).abs() / (all + floor * area);
+            }
+        }
+        sum / (kept * (across * down) as f64)
+    });
     let flat = |image: &[[f64; 3]]| -> Vec<f32> {
         image
             .iter()
@@ -766,7 +812,7 @@ fn compare(images: &Images, mean: &[[f64; 3]], reference: &Reference) -> String 
         (flips, mean)
     });
     format!(
-        ",\"bias\":{bias:.5},\"tile_bias_rms\":{:.5},\"tile_bias_mean\":{:.5},\"tiles_over_5pct\":{:.4},\"noise\":{noise:.4},\"error_frame\":{single:.4},\"error_mean\":{:.4},\"flip_frame\":{:.4},\"flip_mean\":{:.4}",
+        ",\"bias\":{bias:.5},\"tile_bias_rms\":{:.5},\"tile_bias_mean\":{:.5},\"tiles_over_5pct\":{:.4},\"noise\":{noise:.4},\"error_frame\":{single:.4},\"error_mean\":{:.4},\"flip_frame\":{:.4},\"flip_mean\":{:.4},\"blocks\":{blocks:.4?}",
         (tile_bias / tiles).sqrt(),
         tile_abs / tiles,
         f64::from(heavy) / tiles,
@@ -820,9 +866,12 @@ fn save(path: &Path, size: [usize; 2], image: &[[f64; 3]], exposed: &[[f64; 3]])
 }
 
 /// The frame about to open: files what the last ones left, and says whether this one's passes are
-/// timed exactly.
+/// timed exactly. `photons` are those the frame of `stats` started, the caustic cells its views
+/// read and those of them newly read.
 pub(crate) fn begin(
+    device: &Device,
     stats: &FrameStats,
+    photons: [u32; 3],
     mut shots: impl FnMut(ViewHistoryId, u64) -> Vec<Screenshot>,
 ) -> bool {
     let Some(mut r) = recorder() else {
@@ -831,6 +880,9 @@ pub(crate) fn begin(
     if let Some(history) = r.history {
         for shot in shots(history, stats.frame) {
             if r.images.remove(&shot.frame) {
+                for (all, n) in r.photons.iter_mut().zip(photons) {
+                    all.push(f64::from(n));
+                }
                 r.image(&shot);
             }
         }
@@ -846,8 +898,12 @@ pub(crate) fn begin(
         }
     }
     r.timed.retain(|&f| f > stats.frame);
-    r.close();
+    r.close(device);
     r.times()
+}
+
+fn upscale(mode: UpscaleMode) -> Reconstruction {
+    Reconstruction::Upscale(UpscaleQuality::Fixed(mode))
 }
 
 /// The view, lighting and output a render of `view` takes instead.
@@ -861,14 +917,20 @@ pub(crate) fn settings<'a>(
         && *r.history.get_or_insert(view.history) == view.history
     {
         lit = lighting(r.variant(), own);
+        if r.lit == 0 {
+            // Nothing of the variant before.
+            neural_cache::STEP_TRIAL.store(0, Ordering::Relaxed);
+        } else if r.lit + 1 == r.warm() {
+            neural_cache::STEP_TRIAL.store(r.number("step", 100), Ordering::Relaxed);
+        }
         view.lens.shutter = 0.0;
-        view.camera_cut = r.lit == 0;
+        let (turned, now) = r.turned();
+        view.camera_cut = r.lit == 0 || now;
+        if turned {
+            view.rotation *= Quat::from_rotation_y(std::f32::consts::PI);
+        }
         if r.moves() {
             let swing = r.swing();
-            // What the reference showed is of the view's own place.
-            if swing != 0.0 && lit.pixel_fill & 1024 != 0 {
-                lit.pixel_fill |= 2048;
-            }
             let slide = view.rotation * Vec3::X * (1e-3 * r.number("slide", 0) as f32 * swing);
             view.position += slide.as_dvec3();
             let yaw = (0.01 * r.number("yaw", 0) as f32 * swing).to_radians();
@@ -878,12 +940,13 @@ pub(crate) fn settings<'a>(
             .shoots()
             .then_some(ScreenshotRequest::SceneReferred { rec709: true });
         match r.variant().get("rr") {
-            Some("0") => output.reconstruction = Reconstruction::Off,
+            Some("0") | None => output.reconstruction = Reconstruction::Off,
             Some("dlaa") => output.reconstruction = Reconstruction::Dlaa,
             Some("1") => output.reconstruction = Reconstruction::default(),
+            Some("balanced") => output.reconstruction = upscale(UpscaleMode::Balanced),
+            Some("performance") => output.reconstruction = upscale(UpscaleMode::Performance),
+            Some("ultra") => output.reconstruction = upscale(UpscaleMode::UltraPerformance),
             Some(v) => panic!("rr={v}"),
-            None if r.variant().reference() => output.reconstruction = Reconstruction::Off,
-            None => {}
         }
     }
     (view, lit, output)

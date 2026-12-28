@@ -1338,11 +1338,19 @@ impl Renderer {
     pub fn begin_frame<'a>(&'a mut self, desc: FrameDesc<'a>) -> Result<Frame<'a>> {
         let _zone = orr_gpu::zone!("begin_frame");
         if record::active() {
+            let frame = self.scenes.stats().frame;
+            let lit = self.lighting.scenes.values().find_map(|s| s.stats(frame));
+            let caustics = lit.map_or_default(|l| l.caustics);
             let views = &mut self.output.views;
-            let exact = record::begin(self.scenes.stats(), |history, completed| {
-                let view = views.get_mut(&history);
-                view.map_or_else(Vec::new, |v| v.output.screenshots(completed))
-            });
+            let exact = record::begin(
+                self.scenes.device(),
+                self.scenes.stats(),
+                [caustics.started, caustics.read, caustics.fresh],
+                |history, completed| {
+                    let view = views.get_mut(&history);
+                    view.map_or_else(Vec::new, |v| v.output.screenshots(completed))
+                },
+            );
             self.scenes.set_exact_timing(exact);
         }
         let poll = orr_gpu::zone!("poll path kernels");
@@ -2068,13 +2076,6 @@ impl<'a> Frame<'a> {
         let exact_paths = paths_ran.as_ref().is_none_or(PathsRan::exact);
         state.samples = state.samples.wrapping_add(1);
         list.barrier(traced, Stages::COMPUTE, Hazards::empty());
-        let teaches = lighting.reference.is_some() && lighting.pixel_fill & 512 != 0;
-        let fills = lighting.fills_pixels() && lighting.reference.is_none() && look || teaches;
-        if fills {
-            kernels.record_guides(list, paths, &pass, lighting)?;
-            list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
-            kernels.record_pixel_fill(list, paths, &pass, lighting)?;
-        }
         kernels.record_media_apply(list, scene, paths, &pass, lighting)?;
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
         if let LightingDebugView::Traced(kind) = lighting.debug_view {
@@ -2111,7 +2112,7 @@ impl<'a> Frame<'a> {
             kernels.record_overlay_front(list, paths, sampled);
             list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
         }
-        if !fills && reconstructed || matches!(lighting.debug_view, LightingDebugView::Guide(_)) {
+        if reconstructed || matches!(lighting.debug_view, LightingDebugView::Guide(_)) {
             kernels.record_guides(list, paths, &pass, lighting)?;
             list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
         }
@@ -2168,7 +2169,7 @@ impl<'a> Frame<'a> {
                 let target = arena.texture(RECONSTRUCTED).expect("requested above");
                 list.barrier(Stages::ALL, Stages::ALL, Hazards::empty());
                 let _zone = orr_gpu::zone!("record ray reconstruction");
-                let reset = std::mem::take(&mut r.fresh) || history_reset || stepped;
+                let anew = r.fresh || history_reset || stepped;
                 if overlaps {
                     // An even share beside the next frame's paths, as the passes of a view before
                     // this one may have raised it.
@@ -2201,24 +2202,6 @@ impl<'a> Frame<'a> {
                 list.end_pass();
                 recorded?;
                 list.barrier(Stages::ALL, Stages::ALL, Hazards::empty());
-                if r.regain.is_none() {
-                    r.regain = Some(orr_output::Regain::new(
-                        &self.output.device,
-                        self.output.frames_in_flight,
-                    )?);
-                }
-                r.regain.as_mut().expect("made above").record(
-                    list,
-                    &orr_output::RegainPass {
-                        traced: paths.radiance_index(),
-                        denoised: target.sampled(),
-                        image: target.storage(0),
-                        motion: paths.motion_index(),
-                        render,
-                        output: extent,
-                        reset: anew,
-                    },
-                )?;
                 if overlaps && lighting.traced_primary {
                     // Ahead of the next frame's paths, which would hold these short passes up on
                     // some frames and not on others.
@@ -2243,7 +2226,7 @@ impl<'a> Frame<'a> {
                         motion: paths.motion_index(),
                         render,
                         output: extent,
-                        reset,
+                        reset: anew,
                     },
                 )?;
                 (target.sampled(), target.storage(0))
