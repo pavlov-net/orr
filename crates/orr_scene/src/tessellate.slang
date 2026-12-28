@@ -47,7 +47,7 @@ static const uint SPLIT_GROWS = 4;
 // How far from an edge's middle the triangles on both sides of it reach, by its length, where they
 // are half squares: one whose edge is out of sight but not all of it is seen with it.
 static const float TRIANGLES_ABOUT = 1.12;
-// Edges no view saw last frame ask for segments at this share of the rate, before their displacement
+// Edges no view sees ask for segments at this share of the rate, before their displacement
 // takes longer ones: what they cast shows still.
 static const float UNSEEN_RATE = 1.0 / 8.0;
 // How long a segment is where the screen asks for none, in the entry's space: as good as no limit to
@@ -68,13 +68,20 @@ static const uint WELD_PROBES = 32;
 // A `dice` workgroup places one vertex per thread, of up to DICE_PACK items.
 static const uint DICE_THREADS = 128;
 
+// A view whose sight sets how finely edges are diced.
+struct EdgeView
+{
+    ViewConstants* now; ///< the camera it renders with this frame, `camera_constants`; null where the update did not know it
+    SeenView* last;     ///< its last render of the scene; null at a camera cut and before its first
+}
+
 struct TessRoot
 {
     SceneRoot* scene;
     TessGpu* tess;
     TessStateGpu* state;      // the entry's
     PatternTable* patterns;
-    SeenView* views;          // `view_count`: each view's last render of the scene
+    EdgeView* views;          // `view_count`
     uint view_count;
     uint entry;
     uint level;               // the split pass; of `begin`, how often the patches were cut before
@@ -138,15 +145,17 @@ Patch load_patch(uint code)
 }
 
 // What edge factors read: the entry's group entry, placed relative to the first focus where
-// `placed`, and as the first view's last render placed it.
+// `placed`, and relative to the first view (`EdgeView`) as it is now and as its last render had it.
 struct Rates
 {
     GroupGpu* group;
     uint index;
     Placement focus;
     bool placed;
-    Placement view;
-    bool view_known;
+    Placement now;
+    bool now_known;
+    Placement last;
+    bool last_known;
     float scale;
     float reach;
 }
@@ -170,38 +179,60 @@ Rates rates()
     r.placed = focus_placement(s, r.group, r.index, 0, r.focus);
     if (!r.placed)
         r.focus = Placement();
-    r.view_known = root.view_count > 0 && view_placement(r, root.views[0].view, r.view);
+    r.now = Placement();
+    r.last = Placement();
+    EdgeView* v = root.views;
+    r.now_known = root.view_count > 0 && v.now != nullptr && placement(r.group, false, r.index, v.now, r.now);
+    r.last_known = root.view_count > 0 && v.last != nullptr && view_placement(r, v.last.view, r.last);
     return r;
 }
 
-// Whether some view's last render saw the sphere of `radius` m (entry space) around `center`,
-// both where they were then. Without a view, or with one that cannot tell, it is seen.
-bool seen(Rates r, float3 center, float radius)
+// A sphere in entry space.
+struct Sphere
 {
-    if (!r.view_known)
-        return true;
-    if (!sphere_unseen(root.views, false, place(r.view, center), radius * r.view.scale))
-        return true;
-    SeenView* views = root.views;
-    for (uint i = 1; i < root.view_count; i++)
-    {
-        ViewConstants* v = views[i].view;
-        Placement p;
-        if (!view_placement(r, v, p) || !sphere_unseen(views + i, false, place(p, center), radius * p.scale))
-            return true;
-    }
-    return false;
+    float3 center;
+    float radius;
 }
 
-// Whether some view's last render saw what the undisplaced points within `radius` of the middle of
-// `i` were moved to.
-bool displaced_seen(Rates r, SegmentInput i, float radius)
+// Whether view `i` sees `sphere`, which was `before` last frame. A placement not known is seen.
+bool seen_by(Rates r, uint i, Sphere sphere, Sphere before)
+{
+    EdgeView v = root.views[i];
+    Placement last = r.last;
+    bool last_known = i == 0 ? r.last_known : v.last != nullptr && view_placement(r, v.last.view, last);
+    float3 center = place(last, before.center);
+    precise float radius = before.radius * last.scale;
+    if (v.now == nullptr)
+        return !last_known || !sphere_unseen(v.last, false, center, radius);
+    Placement now = r.now;
+    if (!(i == 0 ? r.now_known : placement(r.group, false, r.index, v.now, now)))
+        return true;
+    precise float around = sphere.radius * now.scale;
+    if (!sphere_visible(v.now, place(now, sphere.center), around))
+        return false;
+    // The HZB tells nothing of what lay outside its render's frustum.
+    return !last_known || !sphere_visible(v.last.view, center, radius) || !sphere_unseen(v.last, false, center, radius);
+}
+
+// Whether some view sees `sphere`, which was `before` last frame. Without a view, it is seen.
+bool seen(Rates r, Sphere sphere, Sphere before)
+{
+    for (uint i = 0; i < root.view_count; i++)
+    {
+        if (seen_by(r, i, sphere, before))
+            return true;
+    }
+    return root.view_count == 0;
+}
+
+// The sphere that holds what the undisplaced points within `radius` of the middle of `i` are moved to.
+Sphere displaced_about(Rates r, SegmentInput i, float radius)
 {
     precise float3 center = 0.5 * (i.from + i.to);
     precise float around = radius;
     if (!Displace.displaced_sphere(i, center, around))
         around = radius + r.reach;
-    return seen(r, center, around);
+    return { center, around };
 }
 
 // The segments an edge asks for per m of the world where its nearer end is that of `a` and `b` (entry
@@ -256,8 +287,9 @@ float edge_factor(Rates r, float3 a, float3 b, float3 a0, float3 b0, uint64_t da
     t *= error / longest;
     if (t <= 1.0)
         return t;
-    precise float radius = TRIANGLES_ABOUT * length(a0 - b0);
-    if (displaced_seen(r, segment_input(a0, b0, error, data), radius))
+    precise float radius = TRIANGLES_ABOUT * whole;
+    precise float before = TRIANGLES_ABOUT * length(a0 - b0);
+    if (seen(r, displaced_about(r, segment_input(a, b, error, data), radius), displaced_about(r, segment_input(a0, b0, error, data), before)))
         return t;
     InterlockedAdd(root.tess.counters[TESS_UNSEEN], 1);
     precise float coarse = whole / Displace.longest_segment(segment_input(a, b, error / UNSEEN_RATE, data));
@@ -915,17 +947,19 @@ struct Footprint
     float segment;   // its length in the entry's space
 }
 
-// Whether no view's last render saw the point at fixed-point weights `wi`, displaced, where the screen
+// Whether no view sees the point at fixed-point weights `wi`, displaced, where the screen
 // asks for `per_m` segments per m.
 bool point_unseen(Rates r, Patch pt, uint3 wi, float per_m)
 {
     if (per_m <= 0.0)
         return false;
     float error = 1.0 / (per_m * r.focus.scale);
+    float3 position = corner_point(pt, wi, false);
     float3 before = corner_point(pt, wi, true);
-    uint material = patch_material(pt.cluster);
+    uint64_t data = consumer_data(root.scene, root.scene.materials + patch_material(pt.cluster));
     // What lies within a segment of the coarse rate may be a triangle that is seen.
-    return !displaced_seen(r, segment_input(before, before, error, consumer_data(root.scene, root.scene.materials + material)), error / UNSEEN_RATE);
+    float radius = error / UNSEEN_RATE;
+    return !seen(r, displaced_about(r, segment_input(position, position, error, data), radius), displaced_about(r, segment_input(before, before, error, data), radius));
 }
 
 // That where segments are `per_m` to the m, 0 where the entry has no focus or its patches are uncut.

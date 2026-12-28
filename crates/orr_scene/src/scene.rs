@@ -52,7 +52,7 @@ use crate::tessellate::Patterns;
 use crate::time::FrameTime;
 use crate::traverse::Cuts;
 use crate::upload::{Op, Record};
-use crate::view::ViewHistoryId;
+use crate::view::{ViewDesc, ViewHistoryId};
 use crate::work::{CopyWork, DetailTarget, Work};
 use crate::world::WorldPos;
 use crate::{
@@ -1312,6 +1312,8 @@ pub(crate) struct SceneCpu {
     /// The foci added since the last update, each with its place in the next update's set
     /// ([`crate::scenes::focus_rank`]) and the frame that added it.
     pub(crate) pending_foci: Vec<(u8, u64, FocusPoint)>,
+    /// The views added ahead of an update, each with its frame.
+    pub(crate) pending_views: Vec<(u64, ViewDesc)>,
     /// `foci` as kernels read them (`SceneRoot::foci`).
     pub(crate) focus_table: Allocation<FocusGpu>,
     pub(crate) origin_cell: IVec3,
@@ -1347,8 +1349,7 @@ pub(crate) struct SceneCpu {
     /// Made at the first update with skinned copies.
     pub(crate) skin_frame: Option<SkinFrame>,
     /// Each view history's last render of the scene, in the order the renders ran: the
-    /// traversal tests what they saw, the tessellator's edge factors what last frame's first
-    /// saw.
+    /// traversal and the tessellator's edge factors test what they saw.
     pub(crate) seen_by: Vec<LastView>,
     /// The last frame that rendered the scene, and `seen_by` as it found it.
     seen_before: (u64, Vec<LastView>),
@@ -2931,6 +2932,7 @@ impl Scene {
                 records,
                 foci: Vec::new(),
                 pending_foci: Vec::new(),
+                pending_views: Vec::new(),
                 focus_table: device.gpu_malloc(dl, 1, "foci")?,
                 origin_cell: IVec3::ZERO,
                 environment: None,

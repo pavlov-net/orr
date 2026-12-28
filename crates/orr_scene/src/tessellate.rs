@@ -15,7 +15,7 @@ use crate::producer::Op;
 use crate::raster::thread_grid;
 use crate::shaders::patterns::{self as patterns_kernel, TemplatesRoot};
 use crate::shaders::subd_patches::{self as subd_kernel, SubdRoot};
-use crate::shaders::tessellate::{self as tessellate_kernel, TessRoot};
+use crate::shaders::tessellate::{self as tessellate_kernel, EdgeView, TessRoot};
 use crate::shaders::tessellation::{
     DICE_PACK, TESS_ARGS, TESS_ARGS_DICE, TESS_ARGS_PATCHES, TESS_ARGS_SIGHT, TESS_ARGS_SPLIT,
     TESS_ARGS_WELD, TESS_BATCH_BYTES, TESS_COUNTERS, TESS_CUTS, TESS_SPLITS,
@@ -24,7 +24,7 @@ use crate::shaders::types::{
     PatchItem, PatternGpu, PatternTable, SubdCopyGpu, TessGpu, TessStateGpu,
 };
 use crate::subd::CageShape;
-use crate::{Result, SceneRoot, SeenView, TopologyGpu};
+use crate::{Result, SceneRoot, TopologyGpu};
 
 pub(crate) use crate::pattern::PATTERNS;
 pub use crate::pattern::{BARY_ONE, MAX_VERTICES, Pattern, factor_pattern};
@@ -411,9 +411,8 @@ pub(crate) struct Job {
     pub(crate) entry: u32,
     pub(crate) tess: EntryTess,
     pub(crate) state: GpuPtr<TessStateGpu>,
-    /// Each view's last render of the scene and their count (the traversal's), which edge
-    /// factors test for what they saw; a null HZB tests the frustum alone.
-    pub(crate) views: (GpuPtr<SeenView>, u32),
+    /// The views edge factors test for what they see, and their count.
+    pub(crate) views: (GpuPtr<EdgeView>, u32),
     /// A subdivision copy's record and its cage's sizes.
     pub(crate) subd: Option<(GpuPtr<SubdCopyGpu>, CageShape)>,
 }

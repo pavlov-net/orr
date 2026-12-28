@@ -1229,6 +1229,8 @@ struct Plane {
     before: Vec<Vec3>,
     /// A second view each frame renders after its own: its history, eye and target.
     second: Option<(ViewHistoryId, Vec3, Vec3)>,
+    /// Whether each frame's update knows its own view.
+    prepared: bool,
 }
 
 impl Plane {
@@ -1316,6 +1318,7 @@ impl Plane {
             frame: 1,
             before: Vec::new(),
             second: None,
+            prepared: false,
         }
     }
 
@@ -1378,6 +1381,26 @@ impl Plane {
                 .unwrap();
             }
         }
+        let (scene, frame) = (self.scene, self.frame);
+        let view_desc = |history, eye: Vec3, target| ViewDesc {
+            scene,
+            history,
+            position: eye.as_dvec3(),
+            rotation: look(eye, target),
+            projection: PROJECTION,
+            lens: Lens::default(),
+            render_extent: UVec2::from(EXTENT),
+            output_extent: UVec2::from(EXTENT),
+            jitter: Vec2::ZERO,
+            camera_cut: frame <= 2,
+            mip_bias: 0.0,
+            texture_filter: TextureFilter::Hardware,
+            sample_index: frame,
+            seed: 0,
+        };
+        if self.prepared {
+            f.add_view(&view_desc(self.history, eye, target)).unwrap();
+        }
         let emit = desc.is_some();
         let g = self.gpu.each_ref().map(orr_gpu::Allocation::gpu);
         let clusters = self.mesh.clusters.len() as u32;
@@ -1399,22 +1422,6 @@ impl Plane {
             c.cmd.dispatch(&p, r, [1, 1, 1]);
         })
         .unwrap();
-        let view_desc = |history, eye: Vec3, target| ViewDesc {
-            scene: self.scene,
-            history,
-            position: eye.as_dvec3(),
-            rotation: look(eye, target),
-            projection: PROJECTION,
-            lens: Lens::default(),
-            render_extent: UVec2::from(EXTENT),
-            output_extent: UVec2::from(EXTENT),
-            jitter: Vec2::ZERO,
-            camera_cut: self.frame <= 2,
-            mip_bias: 0.0,
-            texture_filter: TextureFilter::Hardware,
-            sample_index: self.frame,
-            seed: 0,
-        };
         let view = f
             .raster_view(&view_desc(self.history, eye, target))
             .unwrap();
@@ -2151,6 +2158,26 @@ fn an_entry_moving_away_from_last_frames_view_keeps_the_rate_of_what_it_saw() {
     assert_eq!(still, 0, "edges unseen on the still plane");
     let receding = unseen_after_move(Vec3::ZERO, end);
     assert_eq!(receding, still, "edges unseen on the receding plane");
+    assert_clean();
+}
+
+#[test]
+fn a_view_known_to_the_update_dices_what_a_turn_brings_into_it_at_once() {
+    let mut plane = Plane::new(1.0);
+    plane.prepared = true;
+    let materials = [plane.material];
+    let desc = plane.desc(&materials, 0, 8192);
+    let eye = Vec3::new(0.0, 5.0, 2.5);
+    let (away, at) = (Vec3::new(0.0, 5.5, 8.0), Vec3::new(0.0, -0.5, -3.0));
+    for i in 0..4 {
+        plane.frame((i == 0).then_some(&desc), eye, away, eye);
+    }
+    let stats = plane.stats();
+    assert_eq!(stats.unseen_edges, 3 * stats.patches, "{stats:?}");
+    plane.frame(None, eye, at, eye);
+    let stats = plane.stats();
+    assert_eq!(stats.unseen_edges, 0, "{stats:?}");
+    assert!(stats.subpatches > 0, "{stats:?}");
     assert_clean();
 }
 

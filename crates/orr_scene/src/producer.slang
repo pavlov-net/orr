@@ -141,7 +141,7 @@ public struct TessStateGpu
     uint split_dropped;   ///< subpatches past a split queue, diced at clamped factors
     uint dice_dropped;    ///< subpatches and batched patch triangles past the dice list, dropped
     uint weld_dropped;    ///< vertices on patch edges past the weld table, left unwelded
-    uint unseen;          ///< edges no view saw last frame, diced at the coarse rate
+    uint unseen;          ///< edges no view sees, diced at the coarse rate
     uint welded;          ///< vertices on patch edges that took another's displaced position
 }
 
