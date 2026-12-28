@@ -22,29 +22,38 @@ SCENES = {
 }
 # One path in each 2 x 2 pixels, side by side in the launch, and rare bright samples limited.
 QUARTER = "pixels=0.25,fill="
-PACKED, LIMIT, EVEN = 16, 4096, 16384
+PACKED, LIMIT, LEAVES, EVEN = 16, 4096, 8192, 16384
 PLAIN = {
     "all": "",
     "sparse": "sparse=1",
     "fixed": f"{QUARTER}{1 + PACKED + LIMIT}",
     "fixed-unlimited": f"{QUARTER}{1 + PACKED}",
 }
+# For a 1920 x 1080 output, render sizes at which one takes about as long as another at 1280 x 720.
+EQUAL = {
+    **{f"sparse-{h}": f"sparse=1,rr={h * 16 // 9}x{h}" for h in (720, 612, 540)},
+    **{f"fixed-unlimited-{h}": f"{QUARTER}{1 + PACKED},rr={h * 16 // 9}x{h}" for h in (720, 828)},
+    "fixed-720": f"{QUARTER}{1 + PACKED + LIMIT},rr=1280x720",
+    "fixed-leaves-720": f"{QUARTER}{1 + PACKED + LIMIT + LEAVES},rr=1280x720",
+    "sparse-fixed-unlimited-720": f"sparse=1,{QUARTER}{1 + PACKED},rr=1280x720",
+}
+# These once more, at the end, to see how much a row moves by itself.
+AGAIN = ("sparse-720", "fixed-unlimited-720")
 TAUGHT = 2 + 32 + PACKED + 256
-# The platform's denoiser upscales, or takes every pixel of the output. A quarter of the paths at the
-# output's size is as many as all of them at half of it.
+# The platform's denoiser upscales from the size it chooses, or takes every pixel of the output.
 SIZES = {"upscaled": "rr=1", "native": "rr=dlaa"}
 MOVES = {"still": "", "moving": "yaw=20,slide=5,frames=16"}
 
 
-def run(program, scene, out, variants, frames, extent, extra):
+def run(program, scene, out, variants, frames, extent, extra, references, sizes=SIZES):
     _, arguments, env = SCENES[scene]
     arguments = [extent if v == "EXTENT" else v for v in arguments]
     env = {k: extent if v == "EXTENT" else v for k, v in env.items()}
     listed = [f"ref:frames={frames}"]
     for name, keys in variants.items():
-        for (size, mode), (move, along) in itertools.product(SIZES.items(), MOVES.items()):
-            listed.append(f"{name}-{size}-{move}:{','.join(k for k in (keys, along, mode, 'stages=1') if k)}")
-    env = dict(os.environ, **env, **extra, ORR_REC=str(out), ORR_REC_REF=str(out.parent / f"{scene}.ref"), ORR_REC_WARM="160", ORR_REC_FRAMES="32", ORR_REC_VARIANTS="|".join(listed))
+        for (size, mode), (move, along) in itertools.product(sizes.items(), MOVES.items()):
+            listed.append(f"{'-'.join(k for k in (name, size, move) if k)}:{','.join(k for k in (keys, along, mode, 'stages=1') if k)}")
+    env = dict(os.environ, **env, **extra, ORR_REC=str(out), ORR_REC_REF=str(references / f"{scene}.ref"), ORR_REC_WARM="160", ORR_REC_FRAMES="32", ORR_REC_VARIANTS="|".join(listed))
     out.mkdir(parents=True, exist_ok=True)
     with open(out / "log.txt", "w") as log:
         subprocess.run([program, *arguments], env=env, stdout=log, stderr=log, check=True)
@@ -59,20 +68,27 @@ def main():
     p.add_argument("--scenes", default=",".join(SCENES))
     p.add_argument("--reference", type=int, default=2048)
     p.add_argument("--extent", default="1920x1080")
+    p.add_argument("--references", type=pathlib.Path, help="where they are kept, OUT unless told")
+    p.add_argument("--equal", action="store_true", help="fixed weights and sparse paths at sizes that take as long")
     a = p.parse_args()
     out = a.out.absolute()
+    references = (a.references or out).absolute()
     programs = dict(item.split("=", 1) for item in a.program)
     nets = dict(item.split("=", 1) for item in a.nets.split(",") if item)
     for scene in a.scenes.split(","):
         program = programs[SCENES[scene][0]]
-        rows = run(program, scene, out / scene, PLAIN, a.reference, a.extent, {})
+        if a.equal:
+            again = {f"{name}-again": EQUAL[name] for name in AGAIN}
+            rows = run(program, scene, out / scene, EQUAL | again, a.reference, a.extent, {}, references, {"": ""})
+        else:
+            rows = run(program, scene, out / scene, PLAIN, a.reference, a.extent, {}, references)
         for name, path in nets.items():
             told = json.loads((pathlib.Path(path) / "settings.json").read_text())
             sizes = {("tuned", 1): [(32, 2)], ("net", 1): [(32, 2), (64, 2), (64, 3)], ("block", 1): [(64, 2), (128, 2), (128, 3), (96, 4), (128, 4)], ("block", 2): [(128, 3)]}
             assert (told["width"], told["layers"]) in sizes.get((told["kind"], told["reach"]), []), f"orr has no kernel for {name}"
             part = QUARTER if told["side"] == 2 else QUARTER.replace("0.25", "0.0625")
             fill = TAUGHT + LIMIT * told["limit"] + EVEN * told["even"]
-            rows += run(program, scene, out / f"{scene}-{name}", {name: f"{part}{fill}"}, a.reference, a.extent, {"ORR_FILL_NETS": str(pathlib.Path(path).absolute())})
+            rows += run(program, scene, out / f"{scene}-{name}", {name: f"{part}{fill}"}, a.reference, a.extent, {"ORR_FILL_NETS": str(pathlib.Path(path).absolute())}, references)
         print(scene)
         for r in rows:
             if r["variant"] != "ref":

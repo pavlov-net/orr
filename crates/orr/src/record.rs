@@ -9,8 +9,9 @@
 //! that place and back, up to three such steps far, for networks that learn from what the reference
 //! showed there. `keep=N` keeps the first N frames after the warm ones in `ORR_FILL_KEEP`, and
 //! `mean=1` the mean of those after the warm ones in `ORR_FILL_TAUGHT`
-//! (`ViewLighting::pixel_fill`); of the images, only the last counts then. The program exits after
-//! the last setting. With `ORR_REC_REF` the reference is kept in that file, and a later run of the
+//! (`ViewLighting::pixel_fill`); of the images, only the last counts then. `rr` is the denoiser:
+//! 0 for none, 1 for its own render size, `dlaa` for the output's, or a render size as `WxH`. The
+//! program exits after the last setting. With `ORR_REC_REF` the reference is kept in that file, and a later run of the
 //! same view takes it from there in place of recording `ref`. `results.jsonl` in the directory gets
 //! a line per setting: `frame_ms` is the time from one frame to the next, `gpu_ms` the sum of the
 //! passes, which counts what runs side by side twice.
@@ -684,7 +685,11 @@ pub(crate) fn settings<'a>(
             Some("0") => output.reconstruction = Reconstruction::Off,
             Some("dlaa") => output.reconstruction = Reconstruction::Dlaa,
             Some("1") => output.reconstruction = Reconstruction::default(),
-            Some(v) => panic!("rr={v}"),
+            Some(v) => {
+                let (w, h) = v.split_once('x').expect("rr=WxH");
+                let side = |n: &str| n.parse().expect("rr=WxH");
+                output.reconstruction = Reconstruction::RenderExtent([side(w), side(h)]);
+            }
             None if r.variant().reference() => output.reconstruction = Reconstruction::Off,
             None => {}
         }
