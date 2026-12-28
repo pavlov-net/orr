@@ -122,8 +122,8 @@ pub use shaders::probe::OriginProbeGpu;
 pub use shaders::types::*;
 pub use subsurface::{SubsurfaceDepth, SubsurfaceTable, subsurface_albedo};
 pub use view::{
-    CompilingKernels, DofBackgroundPass, ExtraGuides, GuideKind, GuideSettings, LightReuse,
-    LightingDebugView, LightingKernels, LightingView, MAX_BOUNCES, MAX_DI_CANDIDATES,
+    CompilingKernels, DofBackgroundPass, ExtraGuides, FROXEL_TRIAL, GuideKind, GuideSettings,
+    LightReuse, LightingDebugView, LightingKernels, LightingView, MAX_BOUNCES, MAX_DI_CANDIDATES,
     MAX_LOCAL_LIGHT_SHARE, MAX_REUSE_NEIGHBORS, MIN_PIXEL_FRACTION, PathNeeds, PathsRan,
     ReferenceSettings, ThinLens, TracedKind, ViewLighting, ViewPass, WaitedPaths, path_mask,
 };

@@ -1834,7 +1834,7 @@ uint scatter_segment(PathRoot r, uint slot, PathWords at, uint4 w0, float t, ino
     uint4* cold = path_cold(r, slot);
     float4 scatter = asfloat(load_coherent(cold + cold_scatter_word()));
     float3 sigma_s = scatter.xyz;
-    if (!any(sigma_s > 0.0))
+    if (!path_scatters(r, cold, asfloat(w0.xyz)))
         return NEXT_RAY;
     // The ray's stretch in the medium runs from the surface its origin lies off.
     uint4 w1 = load_coherent(at + 1);
@@ -1842,7 +1842,7 @@ uint scatter_segment(PathRoot r, uint slot, PathWords at, uint4 w0, float t, ino
     float3 offset = ray_offset(at);
     float span = length(offset + dir * t);
     uint depth = (w0.w >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK;
-    bool may_walk = trail.chain && (path_reference(r) || !trail.walked) && depth < r.max_bounces;
+    bool may_walk = !from_update(r) && trail.chain && (path_reference(r) || !trail.walked) && depth < r.max_bounces;
     uint kind = MEDIUM_SCATTERS;
     if (may_walk && max_component(sigma_s) * span >= 1.0)
         kind = MEDIUM_WALKS;
@@ -2077,8 +2077,8 @@ void start_feeds(PathRoot r, uint slot, PathWords at, bool feeds)
 // their cone spreads (`seen_kind`), but past a walk, whose rays a medium's scattering turns. A
 // layered tile's ray takes only layers, since the G-buffer holds the opaque surface the camera
 // sees. Update paths, which start on the G-buffer's surface alone and are no `VIEW`'s, have camera
-// rays that look for none, take a scattering interior's transmittance alone and see no particles.
-// Every ray of a view path inside one may scatter. What the ray meets in front of its hit or its
+// rays that look for none and see no particles.
+// Every ray of a view's or an update path inside an interior may scatter (`path_scatters`). What the ray meets in front of its hit or its
 // scatter runs in a callable first (`path_front_mask`), and so does the march of the linked
 // medium's in-scatter along the way to a hit outside every interior, past the camera ray: for a ray
 // that left a layer, a scatter or a walk's way out through the view's froxels, and for any other
@@ -2245,7 +2245,7 @@ uint trace_ray<let VIEW : bool, let PHOTON : bool>(PathRoot r, uint slot, PathWo
                 p.words.x |= PAYLOAD_WEIGHED;
         }
     }
-    if (VIEW && may(MAY_SCATTERING) && (w0.w & HOT_INTERIOR) != 0)
+    if (!PHOTON && may(MAY_SCATTERING) && (w0.w & HOT_INTERIOR) != 0)
     {
         bool on;
         uint next = scatter_segment(r, slot, at, w0, h.hit() ? h.t() : positive_infinity(), trail, on);
@@ -3251,9 +3251,16 @@ public void update_paths(PathRoot r)
                 // The vertex the path's last shader left, with the radiance the path arrived with.
                 uint4 a = load_coherent(record + UPDATE_VERTEX_AT);
                 uint4 b = load_coherent(record + UPDATE_VERTEX_AT + 1);
+                uint kind = may(MAY_SCATTERING) ? load_coherent(record + UPDATE_VERTEX_AT + 2).x : UPDATE_AT_SURFACE;
                 state = pcg(state);
                 uint3 fed;
-                if (update.vertex(r, asfloat(b.xyz), b.w, asfloat(a.xyz), cache_normal_decode(a.w), asfloat(load_coherent(at + 3).xyz), unit_float(state), fed))
+                float4 gathered = asfloat(load_coherent(at + 3));
+                if (may(MAY_SCATTERING) && kind == UPDATE_AT_END)
+                {
+                    update.reached(gathered.xyz);
+                    store_coherent(at + 3, asuint(float4(gathered.xyz + asfloat(b.xyz), gathered.w)));
+                }
+                else if (update.vertex(r, asfloat(b.xyz), b.w, asfloat(a.xyz), cache_normal_decode(a.w), gathered.xyz, unit_float(state), may(MAY_SCATTERING) && kind == UPDATE_AT_SCATTER, fed))
                     store_coherent(record + UPDATE_CELL_AT, uint4(fed, 0));
                 store_coherent(at, uint4(w0.xyz, w0.w & ~HOT_ARRIVED));
             }
