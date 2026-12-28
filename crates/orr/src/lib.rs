@@ -2239,12 +2239,27 @@ impl<'a> Frame<'a> {
             )?;
         }
         arena.enter(ViewStep::Exposure, list);
+        let denoised = reconstructed.then(|| output::Denoised {
+            radiance: match state.output.depth_of_field_color_index() {
+                Some(blurred) if dof_guides => blurred,
+                _ => paths.radiance_index(),
+            },
+            overlay: overlay
+                .as_ref()
+                .filter(|_| !dof_guides)
+                .map_or(TextureIndex::NONE, |(_, sampled)| *sampled),
+            output: match set.scene_referred {
+                true => chain.linear,
+                false => TextureIndex::NONE,
+            },
+        });
         kernels.exposure(
             list,
             &mut state.output,
             &ExposurePass {
                 source: chain.rr_output,
                 extent,
+                denoised,
                 view: raster.view,
                 sky: raster.sky_stats,
                 frame: id,
