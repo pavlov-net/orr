@@ -40,9 +40,9 @@ use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_cook::{
     ArchiveSpec, AssetSpec, Manifest, MeshInput, MeshSettings, Source, TextureSettings, Usage,
 };
+use orr_examples::changes::{level, scaled};
 use orr_examples::field::{Slab, patch_triangles};
 use orr_examples::mesh::MeshBuilder;
-use orr_examples::changes::{level, scaled};
 use orr_examples::shaders::slab;
 use orr_examples::window::Window;
 use orr_examples::{Capture, Options, Workers, assert_clean, device, fixed_time, mount_at};

@@ -2,9 +2,9 @@
 
 use half::f16;
 use orr_color::{Chromaticity, rec709_to_rec2020};
-use orr_gpu::OutputFormat;
+use orr_gpu::{OutputFormat, TextureIndex};
 use orr_output::{
-    AutoExposure, CalibrationPattern, DisplayRequest, Exposure, ExposureTelemetry, Grade,
+    AutoExposure, CalibrationPattern, Denoised, DisplayRequest, Exposure, ExposureTelemetry, Grade,
     GradeCurve, MID_GRAY, MeterWeights, OutputDebug, Physiological, ViewOutput,
     ev100_from_exposure, ev100_from_luminance, exposure_from_ev100, luminance_from_ev100,
 };
@@ -38,6 +38,65 @@ fn a_cut_shows_a_uniform_field_at_mid_gray_on_its_own_frame() {
         let t = h.frame(1.0, &ViewOutput::default(), None);
         let off = stops_from_mid_gray(nits, &t);
         assert!(off.abs() < 0.01, "{nits} cd/m2: {off} stops from mid gray");
+    }
+    assert_clean();
+}
+
+/// Ray reconstruction leaves faint light in a black sky, and a view is exposed as if there were none.
+/// Light there counts where the frame it read had some or a surface, where a hook drew it, and where
+/// it is far brighter than the rest of that sky, as from a lamp the frame's samples missed.
+#[test]
+fn light_a_denoiser_leaves_in_a_black_sky_is_not_metered() {
+    const HALF: usize = SIDE as usize / 2;
+    let mut h = Harness::new(SIDE, SIDE);
+    // The top 40 rows of the frame at half the size are sky, 80 of the image.
+    let sky = 40 * HALF;
+    let image = |sky_nits: f32, rest: f32| {
+        let mut nits = vec![rest; 4 * HALF * HALF];
+        nits[..4 * sky].fill(sky_nits);
+        nits
+    };
+    let read = |h: &mut Harness, sky_texel: [f32; 4], rest: f32| {
+        let mut texels = vec![[rest; 4]; HALF * HALF];
+        texels[..sky].fill(sky_texel);
+        h.texture("read by the denoiser", [SIDE / 2; 2], &texels)
+    };
+    let metered = |h: &mut Harness, nits: &[f32]| {
+        h.set_image(nits);
+        let t = settle(h, 1.0, &ViewOutput::default());
+        t.metered_ev100.unwrap()
+    };
+    let black = metered(&mut h, &image(0.0, 10.0));
+    let glow = metered(&mut h, &image(1e-3, 10.0));
+    assert!(glow < black - 5.0, "{glow} of {black}");
+
+    let none = TextureIndex::NONE;
+    let empty = read(&mut h, [0.0; 4], 1.0);
+    let covered = read(&mut h, [0.0, 0.0, 0.0, 1.0], 1.0);
+    let lit = read(&mut h, [1.0; 4], 1.0);
+    let nothing = read(&mut h, [0.0; 4], 0.0);
+    // What the denoiser left, pre-exposed: no darker than the image, or far darker, as before a hook
+    // drew the light.
+    let left = [1.0, 1e-6].map(|v| h.texture("denoised", [SIDE; 2], &vec![[v; 4]; h.pixels()]));
+    let cases = [
+        ("a black sky", empty, none, none, black),
+        ("smoke without light", empty, covered, none, black),
+        ("a hook that kept it", empty, none, left[0], black),
+        ("a surface", covered, none, none, glow),
+        ("smoke with light", empty, lit, none, glow),
+        ("light from a hook", empty, none, left[1], glow),
+        ("a lamp not sampled", nothing, none, none, black),
+    ];
+    for (name, radiance, overlay, output, expected) in cases {
+        let denoised = Denoised {
+            radiance,
+            overlay,
+            output,
+        };
+        h.set_denoised([SIDE / 2; 2], denoised);
+        let ev100 = metered(&mut h, &image(1e-3, 10.0));
+        let off = ev100 - expected;
+        assert!(off.abs() < 0.01, "{name}: {ev100} of {expected}");
     }
     assert_clean();
 }

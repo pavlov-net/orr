@@ -4061,7 +4061,7 @@ impl<'a> Frame<'a> {
 
     /// [`Self::transparency`] without the composite: the overlay, RGBA16F at the render extent,
     /// is for ray reconstruction to composite after denoising, and holds its contents through
-    /// [`ViewStep::Rr`]. Always returns an initialized overlay (clearing it if `hook` drew
+    /// [`ViewStep::Exposure`]. Always returns an initialized overlay (clearing it if `hook` drew
     /// nothing) so reconstruction's input set stays steady across frames.
     pub fn transparency_overlay(
         &mut self,
