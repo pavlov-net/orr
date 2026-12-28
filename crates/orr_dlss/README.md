@@ -11,9 +11,9 @@ Applications using `orr` get DLSS through its default `dlss` feature, as `orr::o
 ## Building
 
 The DLSS SDK is not part of this crate. Download it from NVIDIA under its license and set
-`DLSS_SDK` to the absolute path of the copy. The build generates bindings from its headers
-with bindgen, so it needs clang and the Vulkan headers, from `VULKAN_SDK` or the system. It links
-NGX for x86-64 Windows and Linux.
+`DLSS_SDK` to the absolute path of the copy, or run `mise run dlss` in a checkout of orr, which
+does both. The build generates bindings from its headers with bindgen, so it needs clang and the
+Vulkan headers, from `VULKAN_SDK` or the system. It links NGX for x86-64 Windows and Linux.
 
 | orr_dlss | DLSS SDK |
 | --- | --- |

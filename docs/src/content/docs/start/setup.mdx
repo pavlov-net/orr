@@ -60,8 +60,11 @@ Choose your operating system below.
 
     To build **and run** with DLSS, you need three things:
 
-    1. **NVIDIA DLSS SDK:** Clone or download [NVIDIA/DLSS](https://github.com/NVIDIA/DLSS) at
-       the tag `crates/orr_dlss/README.md` names. Set the `DLSS_SDK` environment variable to its absolute path.
+    1. **NVIDIA DLSS SDK:** In a checkout of orr, `mise run dlss` downloads the parts orr needs from
+       [NVIDIA/DLSS](https://github.com/NVIDIA/DLSS), under NVIDIA's license, and mise sets
+       `DLSS_SDK` to them. Run it again after pulling a commit that changes the SDK's version.
+       Without mise, clone or download that repository at the tag `crates/orr_dlss/README.md` names,
+       and set the `DLSS_SDK` environment variable to its absolute path.
     2. **Vulkan SDK:** The [Vulkan SDK](https://vulkan.lunarg.com/sdk/home) provides the Vulkan
        headers needed to generate NGX bindings (and also gives you the Khronos validation layers
        for debugging). Its installer sets `VULKAN_SDK`.
@@ -113,9 +116,11 @@ Choose your operating system below.
     DLSS denoises and upscales real-time path tracing on an NVIDIA RTX GPU, and generates frames. To
     build with it:
 
-    1. Clone [NVIDIA/DLSS](https://github.com/NVIDIA/DLSS) at the tag `crates/orr_dlss/README.md`
-       names, and set `DLSS_SDK` to its absolute path. At run time, orr finds NVIDIA's shared
-       libraries there too.
+    1. In a checkout of orr, run `mise run dlss`. It downloads the parts orr needs from
+       [NVIDIA/DLSS](https://github.com/NVIDIA/DLSS), under NVIDIA's license, and mise sets
+       `DLSS_SDK` to them. Run it again after pulling a commit that changes the SDK's version.
+       Without mise, clone that repository at the tag `crates/orr_dlss/README.md` names, and set
+       `DLSS_SDK` to its absolute path. At run time, orr finds NVIDIA's shared libraries there too.
     2. Install the Vulkan headers (`libvulkan-dev` on Debian and Ubuntu), or set `VULKAN_SDK` to a
        [Vulkan SDK](https://vulkan.lunarg.com/sdk/home).
     3. Install `libclang` (`libclang-dev`), which generates the bindings to DLSS.

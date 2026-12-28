@@ -21,10 +21,30 @@ checksum = "sha256:e32ec16326f23a1fe707d8006c185497f74e85075645ecf87c628d7d7b1f3
 url = "https://github.com/shader-slang/slang/releases/download/v{{ version }}/slang-{{ version }}-windows-x86_64.tar.gz"
 checksum = "sha256:b02d0ed88d9268734266d41f42b9b813aa55df7aef0d7356bce8f27eaf14bf60"
 
+# The DLSS SDK at the commit MODULE.bazel pins, in a directory every checkout shares.
+[vars]
+dlss_commit = "{{ read_file(path=config_root ~ '/MODULE.bazel') | split(pat='https://github.com/NVIDIA/DLSS') | first | split(pat='commit = \"') | last | split(pat='\"') | first }}"
+dlss = "{{ xdg_data_home }}/orr/dlss-{{ vars.dlss_commit }}"
+dlss_libraries = "lib/{% if os() == 'windows' %}Windows{% else %}Linux{% endif %}_x86_64"
+
 # mise knows no path until this version is installed, and an error here would fail its every command.
 # orr takes an empty SLANG_DIR as unset.
 [env]
 SLANG_DIR = { value = "{{ tools['http:slang']?.path | default(value='') }}", tools = true }
+# Set where `mise run dlss` has finished: git writes the branch after the files.
+DLSS_SDK = "{% if vars.dlss ~ '/.git/refs/heads/sdk' is exists %}{{ vars.dlss }}{% else %}{{ env.DLSS_SDK | default(value='') }}{% endif %}"
+
+# A task of its own, as the SDK is large, has NVIDIA's license, and orr builds without it.
+[tasks.dlss]
+description = "Download the DLSS SDK from NVIDIA under its license, for x86-64 Windows and Linux"
+env = { GIT_DEFAULT_REF_FORMAT = "files" }
+run = [
+  'git init --quiet "{{ vars.dlss }}"',
+  'git -C "{{ vars.dlss }}" config remote.origin.url https://github.com/NVIDIA/DLSS',
+  'git -C "{{ vars.dlss }}" sparse-checkout set include {{ vars.dlss_libraries }}',
+  'git -C "{{ vars.dlss }}" fetch --depth 1 --filter=blob:none origin {{ vars.dlss_commit }}',
+  'git -C "{{ vars.dlss }}" checkout --quiet -B sdk FETCH_HEAD',
+]
 
 # Installs Rust at the version and with the components rust-toolchain.toml gives.
 [settings]
