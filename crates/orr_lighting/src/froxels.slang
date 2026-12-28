@@ -501,6 +501,7 @@ public void froxel_eye_column<S : ISurfaces>(FroxelRoot r, uint2 column)
     EyeColumn out = EyeColumn();
     out.interior = EyeInterior();
     out.end = positive_infinity();
+    out.seen = farthest_surface(r, column);
     uint index = column.y * r.volume.grid.x + column.x;
     bool near = eye_may_be_inside(r);
     uint kept = 0;
@@ -649,6 +650,13 @@ public void froxel_eye_reach(FroxelRoot r, uint2 column)
 bool eye_holds(EyeColumn c, uint k, uint slices, float near_range)
 {
     return k < c.slices && froxel_distance(float(k + 1), slices, near_range) > c.start;
+}
+
+// Whether slice `k` of column `c`, of `slices` to `near_range`, starts in front of the farthest
+// surface its lookups see, so that the light pass lights it.
+bool eye_sees(EyeColumn c, uint k, uint slices, float near_range)
+{
+    return froxel_distance(float(k), slices, near_range) < c.seen;
 }
 
 // Whether froxel `f`, in column `c`, keeps the distance its chains spend in the eye's interior
@@ -994,7 +1002,7 @@ public void froxel_list(FroxelRoot r, uint3 f, bool valid)
         float3 coord;
         bool held = froxel_was_held(r, f, coord);
         lit = (froxel_turn(r, f) || !froxel_steady(r, held))
-            && froxel_distance(float(f.z), r.volume.grid.z, r.scene.near_range) < farthest_surface(r, f.xy);
+            && eye_sees(r.volume.eye[f.y * r.volume.grid.x + f.x], f.z, r.volume.grid.z, r.scene.near_range);
         if (!lit)
         {
             uint lights = r.volume.lights.count;
@@ -1687,42 +1695,120 @@ float4 volume_light(FroxelVolume v, uint lights, uint3 f, out float4 more)
     return v.incident.get<Texture3D<float4>>().Load(int4(f, 0));
 }
 
+// The optical depth at which `froxel_segment_inscatter` stops: about a thousandth of the light past
+// it comes through.
+static const float MARCH_DEPTH = 7.0;
+
+// The length, m, from which a segment lies under the open sky, whatever shades a point of it.
+static const float OPEN_SEGMENT = 500.0;
+
 // The light the linked medium `M` scatters toward `origin` along the `t` m segment from it along
-// unit `dir`, marched as `segment_inscatter` does, except that steps inside `volume`, the froxels
-// of view `v`, take their froxel's medium and light, so the shadowed directional lights carry their
-// visibility, and `transmittance` is the march's, with the froxels' medium in it. The layers of
-// `cover` lie across the segment: each step's light takes the share of the layers in front of it
-// that passes them.
-public float3 froxel_segment_inscatter<M : IMedium>(FroxelVolume* volume, ViewConstants* v, LightSetGpu* set, float3 origin, float3 dir, float t, uint steps, float jitter, LayerCover cover, out float3 transmittance)
+// unit `dir`, and the segment's `transmittance`, marched in `steps` steps offset by `u.x` as far as
+// light comes through (MARCH_DEPTH). Steps in the lit froxels of `volume`, those of view `v`, take
+// their froxel's medium and light. The others, out of the view or behind what it sees, take the
+// medium's emission and its directional lights, through one shadow ray for them all: from the step
+// and toward the light that `u.y` picks by what they add. It shades what the medium scattered before
+// too, as under a roof, but less so the longer the segment (OPEN_SEGMENT). The layers of `cover` lie
+// across the segment: each step's light takes the share of the layers in front of it that passes
+// them.
+public float3 froxel_segment_inscatter<S : ISurfaces, M : IMedium>(FroxelVolume* volume, ViewConstants* v, LightSetGpu* set, float3 origin, float3 dir, float t, uint steps, float2 u, LayerCover cover, out float3 transmittance)
 {
-    uint64_t data = set.scene.medium;
-    float near_range = set.scene.near_range;
-    float dt = t / float(max(steps, 1u));
-    float3 inscatter = float3(0.0);
-    transmittance = float3(1.0);
+    SceneRoot* scene = set.scene;
+    uint64_t data = scene.medium;
+    float near_range = scene.near_range;
     uint3 grid = volume.grid;
     FroxelLights* lights = volume.lights;
+    transmittance = medium_transmittance<M>(data, origin, dir, t);
+    float end = t;
+    if (all(transmittance < exp(-MARCH_DEPTH)))
+    {
+        end = 0.0;
+        for (uint c = 0; c < 3; c++)
+            end = max(end, min(t, M.distance(data, origin, dir, t, c, MARCH_DEPTH)));
+    }
+    float under_sky = saturate(t / OPEN_SEGMENT);
+    under_sky *= under_sky;
+    float dt = end / float(max(steps, 1u));
+    float3 inscatter = float3(0.0);
+    float3 through = float3(1.0);
+    // The step outside the lit froxels and the directional light there that the shadow ray stands
+    // for: what they add over their weight, and the sum of every one's weight.
+    float3 picked = float3(0.0);
+    float weights = 0.0;
+    float3 from = float3(0.0);
+    uint light = NO_LIGHT;
     for (uint k = 0; k < max(steps, 1u); k++)
     {
-        float s = (float(k) + jitter) * dt;
+        float s = (float(k) + u.x) * dt;
         float3 x = origin + dir * s;
+        float3 passed = cover.passed(s);
         uint3 f;
+        bool lit = froxel_at(grid, v, near_range, x, f);
+        if (lit)
+        {
+            // These segments lie outside every interior, so an interior's slices do not serve them.
+            EyeColumn column = volume.eye[f.y * grid.x + f.x];
+            lit = eye_sees(column, f.z, grid.z, near_range) && !eye_holds(column, f.z, grid.z, near_range);
+        }
         MediumPoint m;
-        float3 source;
-        // These segments lie outside every interior, so an interior's slices do not serve them.
-        if (froxel_at(grid, v, near_range, x, f) && !eye_holds(volume.eye[f.y * grid.x + f.x], f.z, grid.z, near_range))
-        {
+        if (lit)
             m = volume_point(*volume, f);
-            float4 more;
-            float4 incident = volume_light(*volume, lights.count, f, more);
-            source = any(m.sigma_s > 0.0) ? froxel_source<M>(set, lights, m, float3(0.0), 0.0, incident, more, x, dir, origin) : m.emission;
-        }
         else
-        {
             m = M.sample(data, x);
-            source = medium_source<M>(set, m, x, dir, origin);
+        float3 source = m.emission;
+        if (any(m.sigma_s > 0.0))
+        {
+            if (lit)
+            {
+                float4 more;
+                float4 incident = volume_light(*volume, lights.count, f, more);
+                source = froxel_source<M>(set, lights, m, float3(0.0), 0.0, incident, more, x, dir, origin);
+            }
+            else
+            {
+                float3 weight = through * passed * attenuated_length(m.sigma_t, dt);
+                for (uint j = 0; j < set.directional_count; j++)
+                {
+                    uint id = set.directional_ids[j];
+                    float3 multiple;
+                    float3 e = directional_source<M>(set, m, x, dir, origin, id, multiple);
+                    source += multiple * under_sky;
+                    e = weight * (e + multiple * (1.0 - under_sky));
+                    float w = luminance_rec2020(e);
+                    if (!(w >= F32_MIN_NORMAL))
+                        continue;
+                    weights += w;
+                    float p = w / weights;
+                    if (u.y < p)
+                    {
+                        picked = e / w;
+                        from = x;
+                        light = id;
+                        u.y /= p;
+                    }
+                    else
+                        u.y = (u.y - p) / (1.0 - p);
+                }
+            }
         }
-        march_step(m.sigma_t, source * cover.passed(s), dt, inscatter, transmittance);
+        march_step(m.sigma_t, source * passed, dt, inscatter, through);
+    }
+    if (light != NO_LIGHT)
+    {
+        // The thin tracer alone keeps the callable small: what it flags, solid glass and medium
+        // proxies with a volume, passes the light. It stops at the first solid glass it commits, so
+        // a second trace looks for what blocks the light past it, taking everything as non-opaque.
+        uint ray_flags = FROXEL_RAY_FLAGS;
+        ShadowResult r;
+        for (uint pass = 0; pass < 2; pass++)
+        {
+            RayJob job = shadow_job(from, scene.lights[light].direction, positive_infinity(), ray_flags, SHADOW_UNBENT, froxel_ray_context(), false, 0);
+            r = trace_shadow<S>(scene, v, job, set.shadow_overflows);
+            if (r.status != SHADOW_FLAGGED)
+                break;
+            ray_flags |= RAY_FLAG_FORCE_NON_OPAQUE;
+        }
+        inscatter += picked * weights * (r.status == SHADOW_FLAGGED ? float3(1.0) : r.transmittance);
     }
     return inscatter;
 }

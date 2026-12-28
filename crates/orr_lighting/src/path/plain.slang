@@ -38,7 +38,7 @@ ORR_ROOT_INLINE(PathRoot);
 [shader("raygeneration")]
 void paths()
 {
-    view_paths(root);
+    view_paths<Medium>(root);
 }
 
 [shader("closesthit")]
@@ -75,7 +75,7 @@ void firsts()
 void bounce_rays()
 {
     if (UNIFORM_REORDER)
-        trace_bounces(root);
+        trace_bounces<Medium>(root);
 }
 
 [shader("raygeneration")]

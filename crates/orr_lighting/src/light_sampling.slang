@@ -1873,21 +1873,31 @@ public float3 directional_illuminance(LightSetGpu* set, uint id)
     return emitted_illuminance(set.scene.lights[id], set.directional[id].integral);
 }
 
+// Light of directional light `id`, unshadowed, that point `x` of the linked medium `M`, sampled as
+// `m`, scatters back along unit `dir` per m, toward a view that runs from `view_origin`: what comes
+// straight from the light, and in `multiple` what the medium scattered before.
+public float3 directional_source<M : IMedium>(LightSetGpu* set, MediumPoint m, float3 x, float3 dir, float3 view_origin, uint id, out float3 multiple)
+{
+    uint64_t data = set.scene.medium;
+    float3 to_light = set.scene.lights[id].direction;
+    float3 e = m.sigma_s * directional_illuminance(set, id);
+    multiple = e * M.multiple_scattering(data, x, to_light, dir);
+    return e * M.light_scattering(data, m, x, to_light, dir, view_origin);
+}
+
 // Light point `x` of the linked medium `M`, sampled as `m`, emits and scatters back along
 // unit `dir` per m, toward a view that runs from `view_origin`: its emission and every
 // directional light, unshadowed.
 public float3 medium_source<M : IMedium>(LightSetGpu* set, MediumPoint m, float3 x, float3 dir, float3 view_origin)
 {
-    uint64_t data = set.scene.medium;
     float3 source = m.emission;
     if (!any(m.sigma_s > 0.0))
         return source;
     for (uint j = 0; j < set.directional_count; j++)
     {
-        uint id = set.directional_ids[j];
-        float3 to_light = set.scene.lights[id].direction;
-        float3 e = directional_illuminance(set, id);
-        source += m.sigma_s * e * (M.light_scattering(data, m, x, to_light, dir, view_origin) + M.multiple_scattering(data, x, to_light, dir));
+        float3 multiple;
+        source += directional_source<M>(set, m, x, dir, view_origin, set.directional_ids[j], multiple);
+        source += multiple;
     }
     return source;
 }

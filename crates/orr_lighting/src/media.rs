@@ -66,10 +66,10 @@ pub struct MediaSettings {
     /// from the LUT up to it and from a march past it. At most
     /// `near_range` turns the LUT off.
     pub ap_range: f32,
-    /// Steps of the in-scatter march on path segments of 500 m or more, on camera segments past
-    /// [`ap_range`](Self::ap_range), and of the reference's camera segment. Also the most steps a
-    /// camera ray takes over a stretch through medium proxies, which it otherwise marches at their
-    /// voxel spacing.
+    /// Steps of the in-scatter march on path segments of 500 m or more and shorter ones through
+    /// thick fog, on camera segments past [`ap_range`](Self::ap_range), and of the reference's
+    /// camera segment. Also the most steps a camera ray takes over a stretch through medium proxies,
+    /// which it otherwise marches at their voxel spacing.
     pub segment_steps: u32,
     /// The froxels' transmittance per channel instead of its luminance.
     pub chromatic_transmittance: bool,
