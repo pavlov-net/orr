@@ -319,6 +319,13 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
                     ..l.light_reuse.unwrap_or_default()
                 })
             }
+            // 0: reuse keeps samples whose shadow ray found them blocked, which is unbiased.
+            "reuse_drop" => {
+                l.light_reuse = Some(orr_lighting::LightReuse {
+                    drop_blocked: int() != 0,
+                    ..l.light_reuse.unwrap_or_default()
+                })
+            }
             // Percent of the scene's own.
             "cell_photons" => caustics[0] = int(),
             "photon_history" => caustics[1] = int(),
