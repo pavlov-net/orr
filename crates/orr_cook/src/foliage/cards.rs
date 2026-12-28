@@ -21,7 +21,7 @@ use super::levels::{CARD_BYTES, KEPT_BYTES, micromap_bytes};
 use super::math::{bounds, covariance, eigen};
 use crate::par::prelude::*;
 
-/// Deepest micromap level: Vulkan's limit for 2-state micromaps, and the sample's.
+/// Deepest micromap level: Vulkan's limit for 2-state micromaps.
 pub(crate) const MAX_LEVEL: u32 = 12;
 
 /// Shading fragments per pixel a card has where it stands in, the paper's.
@@ -38,8 +38,7 @@ pub(crate) struct CardSettings {
     pub(crate) bound: f64,
     /// Shading fragments per square meter of card.
     pub(crate) density: f64,
-    /// Copies of the geometry placed: their triangles each cost, their micromaps are shared
-    /// (the sample's `referenceCount`).
+    /// Copies of the geometry placed: their triangles each cost, their micromaps are shared.
     pub(crate) copies: f64,
     /// Keep a chunk's triangles where that costs fewer bytes than cards.
     pub(crate) flatten: bool,

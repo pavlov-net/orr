@@ -352,23 +352,10 @@ public bool ran_local(float run)
     return (asuint(run) >> 31) != 0;
 }
 
-// Two halves in a word, x in its low 16 bits, as the device converts them: a path's throughput
-// past the largest half is infinite, which ends it (`carries`). One instruction converts both:
-// where two do, on 621.47, a path through a tinted window comes out with red and green swapped in
-// a kernel specialized to its scene.
-public float2 halves(uint w)
-{
-    return unpackHalf2x16ToFloat(w);
-}
-
-public uint as_halves(float2 v)
-{
-    return packHalf2x16(v);
-}
-
 // The hot words of a path, in order:
 //   0  origin, flags
-//   1  dir as a 2 x 16-bit octahedral code, normal as one, throughput as three halves and run as a half
+//   1  dir as a 2 x 16-bit octahedral code, normal as one, throughput as three halves, infinite past the
+//      largest, which ends the path (`carries`), and run as a half
 //   2  the cone as two halves, the blue of the shadow job's light, a spare word, the job's light id
 //   3  radiance, pdf
 //   4  shadow origin, the red of the job's light

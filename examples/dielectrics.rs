@@ -44,9 +44,7 @@ use orr_examples::field::{Slab, patch_triangles};
 use orr_examples::mesh::MeshBuilder;
 use orr_examples::shaders::slab;
 use orr_examples::window::Window;
-use orr_examples::{
-    Capture, Options, Workers, assert_clean, device, environment_map, fixed_time, mount_at,
-};
+use orr_examples::{Capture, Options, Workers, assert_clean, device, fixed_time, mount_at};
 
 const HEADLESS_EXTENT: [u32; 2] = [480, 270];
 const HEADLESS_FRAMES: u64 = 120;
@@ -144,7 +142,9 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             .model(mount, AssetId::from_name(name))
             .unwrap_or_else(|e| panic!("model {name}: {e}"))
     });
-    let environment = environment_map(&renderer, gpu, mount, SKY, Affine3::IDENTITY);
+    let sky = renderer
+        .dome(mount, AssetId::from_name(SKY))
+        .expect("the sky's map");
     let slab_kernel = renderer
         .compute_pipeline(&slab::MODULE, "main", SpecData::default())
         .expect("slab pipeline");
@@ -234,7 +234,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         disc: DiscProfile::LimbDarkened,
     }))
     .expect("sun");
-    w.set_environment(environment.gpu());
+    w.add_dome(&sky);
     drop(w);
     f.end().expect("end frame");
 
@@ -373,7 +373,6 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         .map(|shot| Capture::from_screenshot(&shot));
     drop(average);
     drop(headless_target);
-    drop(environment);
     drop(display);
     drop(renderer);
     drop(window);

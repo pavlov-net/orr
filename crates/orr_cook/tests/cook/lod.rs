@@ -60,9 +60,8 @@ fn wavy(n: u32, bands: u16) -> MeshInput {
     m.parts = Some(MeshParts {
         values,
         count: bands + 1,
-        by_section: false,
         pivots: Some(pivots),
-        copies: None,
+        ..Default::default()
     });
     m
 }
@@ -309,9 +308,7 @@ fn triangles(values: &[[u16; 3]], sections: usize) -> MeshInput {
     m.parts = Some(MeshParts {
         values: vals,
         count: 4,
-        by_section: false,
-        pivots: None,
-        copies: None,
+        ..Default::default()
     });
     m
 }

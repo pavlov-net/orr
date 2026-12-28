@@ -11,6 +11,7 @@ use orr_scene::{ClusterBlocks, LightTables, SceneRoot};
 use crate::scene::{FRAME_SLOTS, Retired, Ring, device_local};
 use crate::shaders::caustics::AIM_CELLS;
 use crate::shaders::caustics::{casters, resolve};
+use crate::shaders::orr_scene::visibility::GRID_X;
 use crate::shaders::types::{
     CausticStatsGpu, CausticsGpu, EmissiveSelection, EyeInterior, LightSetGpu, ListBlock,
     PhotonGpu, PhotonSourceGpu,
@@ -31,8 +32,10 @@ const RESOLVE_ROW: u64 = 4096;
 /// Threads per workgroup of the aim cells' kernels (`caustics/casters`' `AIM_GROUP`).
 const AIM_GROUP: u32 = 256;
 
-/// Workgroups per row of a grid over a count of them (`visibility`'s `GRID_X`).
-const GRID_X: u32 = 65535;
+/// The grid of `groups` workgroups or more, in whole rows (`write_grid` in `visibility.slang`).
+pub(crate) fn dispatch_grid(groups: u32) -> [u32; 3] {
+    [groups.min(GRID_X), groups.div_ceil(GRID_X), 1]
+}
 
 /// Largest [`CausticSettings::capacity_log2`]: 960 MiB of cells.
 pub const MAX_CAUSTIC_CAPACITY_LOG2: u32 = 24;
@@ -642,8 +645,7 @@ impl Caustics {
             let groups = self.blocks.lists.groups();
             list.dispatch_indirect(&p.lists_weigh, casters, groups);
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-            let rows = entries.div_ceil(GRID_X);
-            list.dispatch(&p.lists_place, casters, [entries.min(GRID_X), rows, 1]);
+            list.dispatch(&p.lists_place, casters, dispatch_grid(entries));
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
             list.dispatch_indirect(&p.lists_finish, casters, groups);
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());

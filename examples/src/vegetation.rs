@@ -9,47 +9,43 @@
 //! cross-fading between them. Camera scripts walk, turn, look from above, fly through it and fly
 //! out from it on a fixed clock, so runs repeat; each frame's figures go into a [`Run`].
 //!
-//! Switches (all optional):
-//! `--synthetic`, `--trees N`, `--species N`, `--grass-density D` (blades per m^2),
-//! `--grass-radius M`, `--grass producer|drawn|stored|none` (the grass as clusters a kernel
-//! emits every frame; as blades of [`crate::grass`] drawn from the opaque hook with nothing
-//! stored; as the same blades stored in a batch; or none), `--no-grass-rays` (only the
-//! camera sees the grass), `--blade-full M`, `--blade-detail M`,
-//! `--exact-blades N`, `--cast-fade M`, `--cast-range M`, `--chords N`, `--cast-stretch S` (see
-//! [`crate::grass::BladeSettings`]), `--dlss` (ray reconstruction at the render size that
-//! suits the extent), `--upscale quality|balanced|performance` (that render size as a named mode),
-//! `--parts all|trunk`, `--poses-per-variant N`, `--pose-stride`,
-//! `--no-part-animation`, `--rt-range M`, `--animation-range M`, `--directional-lights L,T`,
-//! `--sw-raster-px P`, `--lod0-only`, `--world-km K`, `--world-density N` (trees per km^2
-//! outside the tile), `--particles N`, `--pond-lamps N` (shadowed sphere lights 1 m over the pond
-//! in front of the shore, which light the water's bed and its in-scatter through its surface),
-//! `--no-pond` (no water: the scene holds no solid glass), `--stream-load`, `--no-chain`, `--extent WxH`,
-//! `--partition-sah`, `--merge-resident` (share nearby static DAG builds),
-//! `--script NAME` (walk, turn, overview, flythrough, flyout, shore, lakeside), `--script-frames N`,
-//! `--pond-dispersion` (split wavelengths at the pond), `--grove FILE` (repeat for each GLB or USD
-//! tree, Y up in meters: its foliage switches to cards and a proxy with distance, and what a
-//! skin moves rigidly sways in the wind). `--grove-node NAME` selects matching GLB subtrees, each a
-//! tree of its own, or a prim path relative to the USD default prim, wherever they stand in the
-//! file. Otherwise the GLB scene or USD stage is one tree, so a file of several variants or levels
-//! of detail needs it, or they all stand in one place. With no `ORR_CONTENT`, Lakeside uses
-//! generated trees for the surrounding forest.
-//! `--exact-frame N` and `--exact-frames K` (the first of the first script's frames whose
-//! passes are timed exactly, with `Renderer::set_exact_timing`, and how many, 3 unless given;
-//! they are not samples), `--stage-passes` (`ViewLighting::stage_passes`: each stage of the path
-//! loop and each froxel kernel in a pass of its own), `--sparse-paths` (`ViewLighting::sparse_paths`),
-//! `--raster` (raster the view in place of tracing its camera rays),
-//! `--update-block N` (`WorldCacheSettings::update_block`), `--ev100 V` (a fixed exposure, so images of two runs compare like with like; the last frame
-//! logs the adapted one to pick it from),
-//! `--froxel-shadowed-lights N`
-//! (`MediaSettings::froxel_shadowed_lights`), `--counter-frame N` (with the `nsight-perf`
-//! feature: the frame of the first script whose per-pass Nsight Perf SDK counters the run
-//! collects, when the device has `Caps::perf_counters`) and `--counter-metrics A,B,...` (the
-//! metrics it collects, by the SDK's names, `DEFAULT_COUNTER_METRICS` unless given).
+//! Switches (all optional): `--synthetic`, `--trees N`, `--species N`, `--grass-density D` (blades
+//! per m^2), `--no-grass`, `--grass-range M`, `--grass-full M`, `--grass-tufts M`, `--exact-blades N`,
+//! `--chords N`, `--cast-fade M`, `--cast-range M` (see [`GrassSettings`]), `--dlss` (ray reconstruction
+//! at the render size that suits the extent), `--upscale quality|balanced|performance` (that render
+//! size as a named mode), `--parts all|trunk`, `--poses-per-variant N`,
+//! `--pose-stride`, `--no-part-animation`, `--rt-range M`, `--animation-range M`,
+//! `--directional-lights L,T`, `--sw-raster-px P`, `--lod0-only`, `--world-km K`, `--world-density
+//! N` (trees per km^2 outside the tile), `--particles N`, `--pond-lamps N` (shadowed sphere lights
+//! 1 m over the pond in front of the shore, which light the water's bed and its in-scatter through
+//! its surface), `--no-pond` (no water: the scene holds no solid glass), `--stream-load`,
+//! `--no-chain`, `--extent WxH`, `--partition-sah`, `--merge-resident` (share nearby static DAG
+//! builds), `--script NAME` (walk, turn, overview, flythrough, flyout, shore, lakeside),
+//! `--script-frames N`, `--pond-dispersion` (split wavelengths at the pond), `--grove FILE` (repeat
+//! for each GLB or USD tree, Y up in meters: its foliage switches to cards and a proxy with
+//! distance, and what a skin moves rigidly sways in the wind). `--grove-node NAME` selects matching
+//! GLB subtrees, each a tree of its own, or a prim path relative to the USD default prim, wherever
+//! they stand in the file. Otherwise the GLB scene or USD stage is one tree, so a file of several
+//! variants or levels of detail needs it, or they all stand in one place. With no `ORR_CONTENT`,
+//! Lakeside uses generated trees for the surrounding forest. `--exact-frame N` and `--exact-frames
+//! K` (the first of the first script's frames whose passes are timed exactly, with
+//! `Renderer::set_exact_timing`, and how many, 3 unless given; they are not samples),
+//! `--stage-passes`
+//! (`ViewLighting::stage_passes`: each stage of the path loop and each froxel kernel in a pass of
+//! its own), `--sparse-paths` (`ViewLighting::sparse_paths`), `--raster` (raster the view in place
+//! of tracing its camera rays), `--update-block N`
+//! (`WorldCacheSettings::update_block`), `--ev100 V` (a fixed exposure, so images of two runs
+//! compare like with like; the last frame logs the adapted one to pick it from),
+//! `--froxel-shadowed-lights N` (`MediaSettings::froxel_shadowed_lights`), `--counter-frame N`
+//! (with the `nsight-perf` feature: the frame of the first script whose per-pass Nsight Perf SDK
+//! counters the run collects, when the device has `Caps::perf_counters`) and `--counter-metrics
+//! A,B,...` (the metrics it collects, by the SDK's names, `DEFAULT_COUNTER_METRICS` unless given).
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use bytemuck::Zeroable;
 use orr::gpu::{
     Allocation, Blend, ColorMask, ColorTarget, CompareOp, DepthAttachment, DepthLoad, DepthTarget,
     Device, Format, GpuPtr, Hazards, MemoryKind, MeshPipeline, MeshPipelineDesc, QueueKind,
@@ -69,28 +65,29 @@ use orr::output::{
 use orr::pack::material::{Material, slot};
 use orr::pack::mesh::MeshInfo;
 use orr::pack::model::ModelInfo;
-use orr::pack::{AffineRows, Archive, AssetId, Target};
+use orr::pack::{Aabb, AffineRows, Archive, AssetId, Target};
 use orr::scene::{
     BoundTexture, ClusterTopology, CopyVariant, DirectionalLight, DiscProfile, FrameStats,
     FrameTime, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Lens, Light, LightId,
-    LoadState, MaterialGpu, ModelId, MountId, Opacity, OpaquePass, PackSource, PipelineId, Pose,
-    ProducerDesc, ProducerId, ProducerUpdate, Projection, RendererDesc, SceneCompute, SceneDesc,
-    SceneId, TextureFilter, TransformGroupDesc, TransformGroupId, TransparencyPass, ViewHistoryId,
+    LoadState, MaterialGpu, MaterialWriter, ModelId, MountId, Opacity, OpaquePass, PackSource,
+    PipelineId, Pose, ProducerDesc, ProducerId, ProducerUpdate, Projection, RendererDesc,
+    SceneCompute, SceneDesc, SceneId, Swaying, TextureFilter, TransformGroupDesc, TransformGroupId,
+    TransparencyPass, ViewHistoryId,
 };
-use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
+use orr::{FrameDesc, LitView, Renderer, SceneWriter, ViewHooks, ViewTarget};
 use orr_atmosphere::presets::solar_disc;
 use orr_atmosphere::{Atmosphere, AtmosphereState, MAX_SKY_LIGHTS};
 use orr_cook::{ArchiveSpec, AssetSpec, LodMode, Manifest, MeshSettings, Source};
 use orr_cook::{TextureSettings, Usage};
+use orr_terrain::grass::{FrameInput, Grass, GrassDesc, GrassSettings, Palette, Pipelines, Sun};
 
-use crate::field::{Grass, Heights, Slab, Terrain, blade_triangles, patch_triangles};
-use crate::grass::shaders::types::Field;
-use crate::grass::{BladeSettings, Blades, Capacity, FIELD_COUNTS};
-use crate::linked::KERNELS;
+use crate::field::{Heights, Slab, Terrain, patch_triangles};
+use crate::linked_grass::{KERNELS, drawn, surface};
 use crate::mesh::MeshBuilder;
-use crate::shaders::{fireflies, glow, grass, slab, sway, terrain};
+use crate::shaders::types::Meadow;
+use crate::shaders::{fireflies, glow, slab, sway, terrain};
 use crate::window::Window;
-use crate::{Capture, Options, Workers, device, entry_head, fixed_time, gray_png};
+use crate::{Capture, Options, Workers, breeze, device, entry_head, fixed_time, gray_png};
 
 mod lakeside;
 
@@ -103,7 +100,7 @@ const TILE_PATCH: f32 = 8.0;
 /// Far terrain, past the tile under `--world-km`: samples and patches.
 const FAR_SPACING: f32 = 8.0;
 const FAR_PATCH: f32 = 64.0;
-/// The meadow: a 100 m square of grass from its first corner, across the trail.
+/// The meadow: a 100 m square free of trees from its first corner, across the trail.
 const MEADOW: [f32; 2] = [-150.0, -70.0];
 const MEADOW_SIDE: f32 = 100.0;
 /// The pond: a 200 m square of water around its center, in a basin.
@@ -119,7 +116,6 @@ const FOV_Y: f32 = 0.9;
 /// World cells, 2^8 = 256 m.
 const CELL_LOG2: u32 = 8;
 const CELL: f32 = 256.0;
-const BLADES_PER_CLUSTER: f32 = 8.0;
 const PARTICLES_PER_CLUSTER: u32 = 16;
 /// The swarm of particles: its center and radius over the meadow.
 const SWARM_RADIUS: f32 = 40.0;
@@ -136,6 +132,9 @@ const LEAF: &str = "tex/leaf";
 /// The sun: low in the south-west, ahead and left of the walk.
 const SUN_ELEVATION: f32 = 0.2;
 const SUN_AZIMUTH: f32 = 2.6;
+/// The sun's beam over the sky's light on level ground, about what a clear sky gives with the sun
+/// this low.
+const SUN_OVER_SKY: f32 = 5.0;
 const MOON_ILLUMINANCE: Vec3 = Vec3::new(0.3, 0.3, 0.3);
 const MOON_RADIUS: f32 = 0.004_5;
 /// The terrain's color, which the atmosphere's ground carries on to the horizon.
@@ -239,18 +238,6 @@ impl Script {
     }
 }
 
-/// What the meadow's grass is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GrassMode {
-    /// Clusters `shaders/grass.slang` emits around the camera every frame.
-    Producer,
-    /// [`crate::grass`], drawn from the opaque hook.
-    Drawn,
-    /// [`crate::grass`], every drawn blade stored in the entry's batch.
-    Stored,
-    None,
-}
-
 /// Which parts the animation kernel moves; deeper parts always ride on their parents.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Parts {
@@ -266,14 +253,9 @@ pub struct Settings {
     pub synthetic: bool,
     pub trees: u32,
     pub species: u32,
-    pub grass_density: f32,
-    pub grass_radius: f32,
-    pub grass: GrassMode,
-    /// Rays trace the grass.
-    pub grass_rays: bool,
-    /// The blade field's, with `grass_density` as its density, `grass_radius` as its range
-    /// and `stored` from `grass`.
-    pub blades: BladeSettings,
+    /// Whether the meadow has grass.
+    pub grass: bool,
+    pub blades: GrassSettings,
     /// Lit views go through DLSS ray reconstruction.
     pub dlss: bool,
     /// How far below its output a view that goes through it renders.
@@ -338,11 +320,8 @@ impl Settings {
             synthetic: false,
             trees: 10_000,
             species: 4,
-            grass_density: 500.0,
-            grass_radius: 75.0,
-            grass: GrassMode::Producer,
-            grass_rays: true,
-            blades: BladeSettings::default(),
+            grass: true,
+            blades: GrassSettings::default(),
             dlss: false,
             upscale: UpscaleQuality::Auto,
             parts: Parts::All,
@@ -397,25 +376,16 @@ impl Settings {
                 "--synthetic" => s.synthetic = true,
                 "--trees" => s.trees = number(value()) as u32,
                 "--species" => s.species = number(value()) as u32,
-                "--grass-density" => s.grass_density = number(value()),
-                "--grass-radius" => s.grass_radius = number(value()),
-                "--grass" => {
-                    s.grass = match value() {
-                        "producer" => GrassMode::Producer,
-                        "drawn" => GrassMode::Drawn,
-                        "stored" => GrassMode::Stored,
-                        "none" => GrassMode::None,
-                        v => panic!("--grass producer|drawn|stored|none, not {v}"),
-                    }
-                }
-                "--no-grass-rays" => s.grass_rays = false,
-                "--blade-full" => s.blades.full = number(value()),
-                "--blade-detail" => s.blades.detail = number(value()),
+                "--grass-density" => s.blades.density = number(value()),
+                "--grass-range" => s.blades.range = number(value()),
+                "--grass-full" => s.blades.full = number(value()),
+                "--grass-tufts" => s.blades.tuft_start = number(value()),
+                "--tuftedness" => s.blades.tuftedness = [0.0, 1.0].map(|_| number(value())),
                 "--exact-blades" => s.blades.exact_blades = number(value()) as u32,
+                "--chords" => s.blades.chords = number(value()) as u32,
                 "--cast-fade" => s.blades.cast_fade = number(value()),
                 "--cast-range" => s.blades.cast_range = number(value()),
-                "--chords" => s.blades.chords = number(value()) as u32,
-                "--cast-stretch" => s.blades.cast_stretch = number(value()),
+                "--no-grass" => s.grass = false,
                 "--dlss" => s.dlss = true,
                 "--upscale" => {
                     s.upscale = UpscaleQuality::Fixed(match value() {
@@ -488,10 +458,6 @@ impl Settings {
             s.species > 0 && s.poses_per_variant <= 256,
             "at least one species and at most 256 poses per variant"
         );
-        s.blades.density = s.grass_density;
-        s.blades.range = s.grass_radius;
-        s.blades.stored = s.grass == GrassMode::Stored;
-        s.blades.rays = s.grass_rays;
         let lakeside = s.scripts.contains(&Script::Lakeside);
         s.synthetic |= lakeside && std::env::var_os("ORR_CONTENT").is_none();
         assert!(
@@ -803,17 +769,35 @@ fn cooked_archives() -> Vec<PathBuf> {
 /// tilts about.
 struct TreeModel {
     model: ModelId,
+    /// How far it reaches from its trunk, m.
+    crown: f32,
     parts: u32,
     joints: Vec<sway::Joint>,
 }
 
-/// The parts of model `name` in `archive`, from its mesh header. Each part flutters about
+/// The mesh header of model `name` in `archive`.
+fn mesh_info(archive: &Archive, name: &str) -> Option<MeshInfo> {
+    let model = ModelInfo::parse(&entry_head(archive, AssetId::from_name(name))?).ok()?;
+    MeshInfo::parse(&entry_head(archive, model.header.mesh)?).ok()
+}
+
+/// How far a tree of `parts`, each its bounds and its transform in the tree's space, reaches from
+/// its trunk, m.
+fn crown(parts: impl IntoIterator<Item = (Aabb, Affine3)>) -> f32 {
+    let ends = parts.into_iter().flat_map(|(b, at)| {
+        let (lo, hi) = (Vec3::from(b.min), Vec3::from(b.max));
+        let center = at.transform_point3((lo + hi) / 2.0);
+        let half = at.matrix3.abs() * ((hi - lo) / 2.0);
+        [center - half, center + half]
+    });
+    ends.fold(0.0, |r, p| r.max(p.x.abs()).max(p.z.abs()))
+}
+
+/// The parts of a tree, from its mesh header. Each part flutters about
 /// its pivot, tilting about the horizontal axis across its limb: the line from its pivot to
 /// its bounds' center. A part pivoted inside the body's bounds hangs on the body; any other
 /// on the body-hung part whose bounds hold its pivot and whose limb passes nearest it.
-fn tree_parts(archive: &Archive, name: &str) -> Option<(u32, Vec<sway::Joint>)> {
-    let model = ModelInfo::parse(&entry_head(archive, AssetId::from_name(name))?).ok()?;
-    let mesh = MeshInfo::parse(&entry_head(archive, model.header.mesh)?).ok()?;
+fn tree_parts(mesh: &MeshInfo) -> (u32, Vec<sway::Joint>) {
     struct Limb {
         pivot: Vec3,
         center: Vec3,
@@ -874,7 +858,7 @@ fn tree_parts(archive: &Archive, name: &str) -> Option<(u32, Vec<sway::Joint>)> 
             _pad0: 0.0,
         });
     }
-    Some((mesh.parts.len() as u32, joints))
+    (mesh.parts.len() as u32, joints)
 }
 
 // --- Terrain ------------------------------------------------------------------------------
@@ -931,6 +915,46 @@ fn plantable(x: f32, z: f32) -> bool {
 
 // --- Directional lights --------------------------------------------------------------------
 
+/// The grass over the tile, 0 to 1 at each sample of its height raster: full in the open, thin
+/// under the crowns of `trees`, each a stand with its models' crowns, and none on the trail or
+/// under the pond.
+fn grass_cover(heights: &Heights, pond: bool, trees: &[(&Stand, f32)]) -> Vec<f32> {
+    let side = heights.side as usize;
+    let at = |i: usize, k: usize| heights.origin[k] + i as f32 * heights.spacing;
+    let mut light = vec![1.0_f32; side * side];
+    for (stand, crown) in trees {
+        for t in &stand.at {
+            let t = Affine3::from(*t);
+            let (p, r) = (
+                anchor(stand.cell) + t.translation,
+                crown * t.matrix3.y_axis.length(),
+            );
+            let texels = |k: usize, v: f32| {
+                let to =
+                    |v: f32| ((v - heights.origin[k]) / heights.spacing).clamp(0.0, side as f32);
+                to(v - r).ceil() as usize..to(v + r).ceil() as usize
+            };
+            for z in texels(1, p.z) {
+                for x in texels(0, p.x) {
+                    let d = (at(x, 0) - p.x).hypot(at(z, 1) - p.z);
+                    light[z * side + x] *= 0.3 + 0.7 * smoothstep(0.3 * r, r, d);
+                }
+            }
+        }
+    }
+    let corner = POND.map(|c| c - POND_SIDE / 2.0);
+    for (i, v) in light.iter_mut().enumerate() {
+        let (x, z) = (at(i % side, 0), at(i / side, 1));
+        let shore = if pond && inside([x, z], corner, POND_SIDE, 0.0) {
+            smoothstep(0.0, 0.4, heights.at(x, z) - water_level())
+        } else {
+            1.0
+        };
+        *v = smoothstep(0.1, 0.9, *v) * smoothstep(0.5, 1.8, (z - TRAIL_Z).abs()) * shore;
+    }
+    light
+}
+
 /// Unit direction to limb-darkened light `i`: the sun, then others spread around the sky.
 fn sun_direction(i: u32) -> Vec3 {
     let az = SUN_AZIMUTH + i as f32 * 2.1;
@@ -973,13 +997,19 @@ struct DenseVegetation {
     heights: Heights,
     far: Option<(Heights, Terrain)>,
     land: Terrain,
-    grass: Grass,
-    blades: Option<Blades>,
-    /// This frame's blade field.
-    field: GpuPtr<Field>,
+    /// The middle of the meadow.
+    swarm: [f32; 2],
+    /// The ground as the grass and the swarm read it, one for each frame in flight and one more.
+    meadows: Allocation<Meadow>,
+    /// This frame's.
+    meadow: GpuPtr<Meadow>,
+    /// How much grass grows over the tile (`grass_cover`).
+    _cover: Option<Heights>,
+    grass: Option<Grass>,
     water: Option<Slab>,
     poses: Vec<Poses>,
-    grove_sway: Option<lakeside::Sway>,
+    /// The grove's copies that sway.
+    grove_sway: Vec<Swaying>,
     kernels: Kernels,
     glow: MeshPipeline,
     stream_pack: Option<PackSource>,
@@ -987,9 +1017,23 @@ struct DenseVegetation {
     sky: AtmosphereState,
 }
 
+/// The meadow's grass: green, with some blades dry.
+fn palette() -> Palette {
+    Palette {
+        live: [0.222, 0.343, 0.106],
+        dry: [0.414, 0.435, 0.171],
+        dead_share: 0.25,
+        color_jitter: 0.15,
+        height_variance: 0.3,
+        dead_patch_size: 6.0,
+        root: [0.333, 0.409, 0.185],
+        tip_dryness: 0.8,
+        roughness: [0.55, 0.85],
+    }
+}
+
 struct Kernels {
     terrain: PipelineId,
-    grass: PipelineId,
     water: PipelineId,
     fireflies: PipelineId,
     sway: PipelineId,
@@ -1093,10 +1137,7 @@ const FIRST_FRAME: u64 = 1000;
 fn renderer_desc(settings: &Settings) -> RendererDesc {
     RendererDesc {
         rt_merge_resident: settings.merge_resident,
-        kernels: match settings.grass {
-            GrassMode::Drawn | GrassMode::Stored => &crate::linked_blades::KERNELS,
-            GrassMode::Producer | GrassMode::None => &KERNELS,
-        },
+        kernels: &KERNELS,
         cell_log2: CELL_LOG2,
         software_raster_pixels: settings.sw_raster_px,
         raster_error_pixels: if settings.lod0_only {
@@ -1141,7 +1182,8 @@ impl DenseVegetation {
             for v in 0..VARIANTS {
                 let name = tree_name(s, v);
                 let found = archives.iter().find_map(|(m, a, _)| {
-                    let (parts, joints) = tree_parts(a, &name)?;
+                    let mesh = mesh_info(a, &name)?;
+                    let (parts, joints) = tree_parts(&mesh);
                     let model = renderer.model(*m, AssetId::from_name(&name)).ok()?;
                     // The species' stand-ins in the same pack, when it holds them all.
                     let chain: Option<Vec<(ModelId, f32)>> = (1..=CHAIN_DISTANCES.len() as u32)
@@ -1156,6 +1198,7 @@ impl DenseVegetation {
                     }
                     Some(TreeModel {
                         model,
+                        crown: crown(mesh.parts.iter().map(|p| (p.bounds, Affine3::IDENTITY))),
                         parts,
                         joints,
                     })
@@ -1217,18 +1260,7 @@ impl DenseVegetation {
             };
             (h, t)
         });
-        let cell = (BLADES_PER_CLUSTER / settings.grass_density.max(1e-3)).sqrt();
-        let cells = (MEADOW_SIDE / cell).ceil() as u32;
-        let reach = (std::f32::consts::PI * settings.grass_radius.powi(2) / (cell * cell)) as u64;
         let meadow = if lakeside { lakeside::MEADOW } else { MEADOW };
-        let grass_field = Grass {
-            cells,
-            cell_size: MEADOW_SIDE / cells as f32,
-            corner: meadow,
-            radius: settings.grass_radius,
-            capacity: reach.min(u64::from(cells) * u64::from(cells)).max(1) as u32,
-            traced: settings.grass_rays,
-        };
         let water = settings.pond.then(|| Slab {
             patches: (POND_SIDE / TILE_PATCH) as u32,
             patch_size: TILE_PATCH,
@@ -1258,6 +1290,16 @@ impl DenseVegetation {
             .chain(&imported)
             .map(|s| s.at.len() as u32)
             .sum();
+        let cover = settings.grass.then(|| {
+            let shading: Vec<(&Stand, f32)> = stands
+                .iter()
+                .map(|s| (s, trees[s.model].crown))
+                .chain(imported.iter().map(|s| (s, grove[s.model].crown)))
+                .collect();
+            let (side, spacing, origin) = (heights.side, heights.spacing, heights.origin);
+            let cover = grass_cover(&heights, settings.pond, &shading);
+            Heights::of(gpu, side, spacing, origin, cover).expect("grass cover")
+        });
         let mut per_model = vec![0u32; trees.len()];
         for s in &stands {
             per_model[s.model] += s.at.len() as u32;
@@ -1281,16 +1323,28 @@ impl DenseVegetation {
         let history = renderer.create_view_history().expect("view history");
         let kernels = Kernels {
             terrain: compute(renderer, &terrain::MODULE),
-            grass: compute(renderer, &grass::MODULE),
             water: compute(renderer, &slab::MODULE),
             fireflies: compute(renderer, &fireflies::MODULE),
             sway: compute(renderer, &sway::MODULE),
         };
-        let blade_field =
-            matches!(settings.grass, GrassMode::Drawn | GrassMode::Stored).then(|| {
-                let fif = RendererDesc::default().frames_in_flight;
-                Blades::new(renderer, gpu, meadow, MEADOW_SIDE, settings.blades, fif)
+        let slots = u64::from(RendererDesc::default().frames_in_flight) + 1;
+        let mut meadows = gpu
+            .gpu_malloc::<Meadow>(MemoryKind::Upload, slots, "meadows")
+            .expect("meadows");
+        let raster = |h: Option<&Heights>| h.map_or_else(Zeroable::zeroed, Heights::raster);
+        meadows
+            .as_mut_slice()
+            .expect("upload memory is mapped")
+            .fill(Meadow {
+                ground: heights.raster(),
+                cover: raster(cover.as_ref()),
+                far: raster(far.as_ref().map(|(heights, _)| heights)),
+                origin: [0.0; 3],
+                _pad0: 0,
             });
+        let grass_pipelines = settings
+            .grass
+            .then(|| Pipelines::new(renderer).expect("grass pipelines"));
         let glow = gpu
             .create_mesh_pipeline(
                 &MeshPipelineDesc {
@@ -1342,23 +1396,15 @@ impl DenseVegetation {
             })
             .expect("begin frame");
         let material = |m: Material| MaterialGpu::new(&m, &[BoundTexture::NONE; slot::COUNT]);
-        let (soil, blades, pond, glowing) = {
+        let (soil, pond, glowing) = {
             let mut mats = f.materials();
             let mut create = |m: Material| mats.create(&material(m)).expect("material");
             (
                 create(Material {
                     base_color: crate::rec2020(SOIL).to_array(),
                     specular_roughness: 0.9,
+                    surface: if settings.grass { surface::GROUND } else { 0 },
                     ..Material::default()
-                }),
-                create(match blade_field {
-                    Some(_) => Blades::material(),
-                    None => Material {
-                        base_color: crate::rec2020([0.25, 0.45, 0.15]).to_array(),
-                        specular_roughness: 0.6,
-                        double_sided: 1,
-                        ..Material::default()
-                    },
                 }),
                 create(Material {
                     base_color: [1.0; 3],
@@ -1377,12 +1423,12 @@ impl DenseVegetation {
             )
         };
         let mut poses = Vec::new();
-        let mut grove_sway = None;
+        let mut grove_sway = Vec::new();
         {
             let mut w = f.scene(scene).expect("scene writer");
             if lakeside {
                 if !grove.is_empty() {
-                    grove_sway = Some(lakeside::plant_grove(&mut w, &grove, &imported, settings));
+                    grove_sway = lakeside::plant_grove(&mut w, &grove, &imported, settings);
                 }
                 lakeside::scatter(&mut w, &heights, &stones, settings);
             }
@@ -1496,23 +1542,12 @@ impl DenseVegetation {
                 vertex_count: 81,
                 triangles: &patch,
             }];
-            let (tall, short) = (blade_triangles(true), blade_triangles(false));
-            let blade_topologies = [
-                ClusterTopology {
-                    vertex_count: 40,
-                    triangles: &tall,
-                },
-                ClusterTopology {
-                    vertex_count: 24,
-                    triangles: &short,
-                },
-            ];
             let octahedra = octahedra_triangles();
             let particle_topology = [ClusterTopology {
                 vertex_count: 6 * PARTICLES_PER_CLUSTER,
                 triangles: &octahedra,
             }];
-            let (soil, blades, pond, glowing) = ([soil], [blades], [pond], [glowing]);
+            let (soil, pond, glowing) = ([soil], [pond], [glowing]);
             w.set_producer(
                 TERRAIN,
                 Some(&land.desc(&patch_topology, &soil, (world, 0))),
@@ -1525,15 +1560,6 @@ impl DenseVegetation {
                 )
                 .expect("far terrain");
             }
-            let field_topologies = blade_field.as_ref().map(Blades::topologies);
-            let grass = match (settings.grass, &blade_field, &field_topologies) {
-                (GrassMode::Producer, ..) => {
-                    Some(grass_field.desc(&blade_topologies, &blades, (world, 0)))
-                }
-                (_, Some(b), Some(t)) => Some(b.desc(t, &blades, (world, 0))),
-                _ => None,
-            };
-            w.set_producer(GRASS, grass.as_ref()).expect("grass");
             let slab = water
                 .as_ref()
                 .map(|s| s.desc(&patch_topology, &pond, (world, 0)));
@@ -1620,6 +1646,7 @@ impl DenseVegetation {
                 .collect();
             sky.set_lights(&candidates);
             w.set_environment(sky.data());
+            w.set_wind(&breeze());
             w.set_medium(sky.data());
         }
         let land_kernel = kernels.terrain;
@@ -1632,14 +1659,31 @@ impl DenseVegetation {
         .expect("update scenes");
         f.end().expect("end frame");
         log::info!(
-            "{tree_count} trees of {} models in {} stands, {} grass clusters at most",
+            "{tree_count} trees of {} models in {} stands",
             trees.len() + grove.len(),
-            stands.len() + imported.len(),
-            grass_field.capacity
+            stands.len() + imported.len()
         );
-        if let Some(b) = &blade_field {
-            log::info!("blade field: {:?}, {:?}", b.capacity, b.traced);
-        }
+        let grass = grass_pipelines.map(|pipelines| {
+            let mut field = Grass::new(
+                renderer.device(),
+                &GrassDesc {
+                    scene,
+                    producer: GRASS,
+                    surface: surface::GRASS,
+                    traced_surface: Some(surface::TRACED_GRASS),
+                    drawn: drawn::GRASS,
+                    pipelines,
+                    settings: settings.blades,
+                    frames_in_flight: RendererDesc::default().frames_in_flight,
+                    profile_capacity: 0,
+                },
+            )
+            .expect("grass");
+            field.set_palettes(&[palette()]).expect("one palette");
+            field.look.soil = crate::rec2020(SOIL).to_array();
+            log::info!("grass: {:?}", field.capacity());
+            field
+        });
 
         Self {
             scene,
@@ -1648,11 +1692,13 @@ impl DenseVegetation {
             tree_count,
             settings: settings.clone(),
             heights,
+            _cover: cover,
             far,
             land,
-            grass: grass_field,
-            blades: blade_field,
-            field: GpuPtr::NULL,
+            swarm: meadow.map(|v| v + MEADOW_SIDE / 2.0),
+            meadow: meadows.gpu(),
+            meadows,
+            grass,
             water,
             poses,
             grove_sway,
@@ -1664,41 +1710,59 @@ impl DenseVegetation {
         }
     }
 
-    /// Records the scene's kernels for a camera at `eye` at times `t` and `previous`.
-    fn record(&mut self, c: &mut SceneCompute<'_, '_>, eye: Vec3, t: f32, previous: f32) {
+    /// The write phase of frame `id`, for a view from `eye` along `forward`.
+    fn write(
+        &mut self,
+        materials: &mut MaterialWriter<'_>,
+        w: &mut SceneWriter<'_>,
+        id: u64,
+        (eye, forward, clip_from_eye): (Vec3, Vec3, Mat4),
+    ) {
+        let slot = id % self.meadows.len();
+        self.meadow = self.meadows.gpu().offset(slot);
+        let Some(grass) = &mut self.grass else {
+            return;
+        };
+        let eye = eye.as_dvec3();
+        // The rasters' space is the world's.
+        self.meadows
+            .as_mut_slice()
+            .expect("upload memory is mapped")[slot as usize]
+            .origin = grass.origin(eye).as_vec3().to_array();
+        let input = FrameInput {
+            frame: id,
+            eye,
+            forward,
+            clip_from_eye,
+            sun: Sun {
+                direction: sun_direction(0),
+                over_sky: SUN_OVER_SKY,
+            },
+            site: self.meadow,
+        };
+        let field = grass.write(materials, w, &input).expect("grass");
+        w.set_surface_data(field.address());
+    }
+
+    /// Records the scene's kernels at times `t` and `previous`.
+    fn record(&mut self, c: &mut SceneCompute<'_, '_>, t: f32, previous: f32) {
         self.sky.record(c, &[]).expect("sky passes");
-        if self.settings.grass == GrassMode::Producer {
-            self.grass.record(
-                c,
-                GRASS,
-                self.kernels.grass,
-                &self.heights,
-                [eye.x, eye.z],
-                t,
-                previous,
-            );
-        }
-        if let Some(b) = &self.blades {
-            b.record(c, self.field);
+        if let Some(grass) = &mut self.grass {
+            grass.record(c).expect("grass kernels");
         }
         if let Some(s) = &self.water {
             s.record(c, WATER, self.kernels.water, t);
         }
         let clusters = self.settings.particles.div_ceil(PARTICLES_PER_CLUSTER);
         if clusters > 0 {
-            let center = self.grass.corner.map(|v| v + MEADOW_SIDE / 2.0);
             let root = c
                 .put_root(&fireflies::Root {
                     scene: c.root,
-                    heights: self.heights.samples(),
-                    side: self.heights.side,
-                    spacing: self.heights.spacing,
-                    origin_x: self.heights.origin[0],
-                    origin_z: self.heights.origin[1],
+                    meadow: self.meadow,
                     producer: c.producer_entry(PARTICLES).expect("the particles are set"),
                     clusters,
-                    center_x: center[0],
-                    center_z: center[1],
+                    center_x: self.swarm[0],
+                    center_z: self.swarm[1],
                     radius: SWARM_RADIUS,
                     size: 0.05,
                     time: t,
@@ -1711,9 +1775,7 @@ impl DenseVegetation {
                 [clusters.div_ceil(64), 1, 1],
             );
         }
-        if let Some(g) = &self.grove_sway {
-            g.record(c);
-        }
+        c.sway(&self.grove_sway, None).expect("sway");
         for p in self.poses.iter().filter(|p| p.group != TransformGroupId(0)) {
             let root = c
                 .put_root(&sway::Root {
@@ -1795,8 +1857,6 @@ pub struct Run {
     pub counters: Option<(Vec<orr::gpu::CounterMetric>, Vec<orr::gpu::PassResult>)>,
     /// The figures of the first script's exactly timed frames, in order.
     pub exact: Vec<FrameStats>,
-    /// The blade field's capacities and the bytes of its own lists, when the grass is one.
-    pub blades: Option<(Capacity, u64)>,
     /// What ray reconstruction ran as in the last frame; `None` without it.
     pub reconstruction: Option<String>,
     /// The extent the last frame rendered at.
@@ -1813,8 +1873,6 @@ pub struct Sample {
     pub media: Option<MediaStats>,
     /// `RasterView::counts`.
     pub counts: [u32; COUNTS],
-    /// The blade field's draw items, caster items and blades drawn; 0 without one.
-    pub blades: [u32; FIELD_COUNTS],
 }
 
 /// Words of `RasterView::counts` read back.
@@ -2016,30 +2074,16 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
                     near: 0.1,
                 };
                 let view_from_world = view::look_at_quat(eye, target, Vec3::Y);
-                // The meadow's entry sits at the world's origin, so its space is the world's.
-                let clip_from_world = projection.clip_from_view(UVec2::from(extent))
-                    * Mat4::from_quat(view_from_world)
-                    * Mat4::from_translation(-eye);
-                let heights = &scene.heights;
-                let forward = view_from_world.inverse() * Vec3::NEG_Z;
-                let grass = f.producer_entry(scene.scene, GRASS).expect("scene");
-                let field = scene.blades.as_mut().zip(grass).map(|(b, grass)| {
-                    b.write(
-                        id,
-                        heights,
-                        grass,
-                        eye,
-                        forward,
-                        clip_from_world,
-                        t,
-                        previous,
-                    )
-                });
-                scene.field = field.unwrap_or(GpuPtr::NULL);
                 let mut w = f.scene(scene.scene).expect("scene writer");
-                if let Some(field) = field {
-                    w.set_surface_data(field.address());
-                }
+                let clip_from_eye = projection.clip_from_view(UVec2::from(extent))
+                    * Mat4::from_quat(view_from_world);
+                let forward = view_from_world.inverse() * Vec3::NEG_Z;
+                scene.write(
+                    &mut f.materials(),
+                    &mut w,
+                    id,
+                    (eye, forward, clip_from_eye),
+                );
                 drop(w);
                 if final_frame && let Some(e) = f.exposure_telemetry(scene.history) {
                     log::info!("exposure adapted_ev100 {:.3}", e.adapted_ev100);
@@ -2077,7 +2121,7 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
                 };
                 f.prepare_view(&lit, &lighting, &output)
                     .expect("prepare view");
-                f.update_scenes(&mut |c| scene.record(c, eye, t as f32, previous as f32))
+                f.update_scenes(&mut |c| scene.record(c, t as f32, previous as f32))
                     .expect("update scenes");
                 let slot = id % slots;
                 let glow = &scene.glow;
@@ -2101,15 +2145,15 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
                     .expect("particle draws");
                     pass.cmd.end_rendering();
                 };
-                let drawn = scene.blades.as_ref().filter(|b| !b.settings.stored);
-                let blade_draw = drawn.map(|b| f.mesh_pipeline(b.pipeline));
+                let grass = scene.grass.as_ref();
+                let blade_draw = grass.map(|g| f.mesh_pipeline(g.pipeline()));
                 let mut blades = |pass: &mut OpaquePass<'_, '_>| {
-                    if let (Some(b), Some(draw), Some(field)) = (drawn, blade_draw, field) {
-                        b.draw(pass, draw, field);
+                    if let (Some(g), Some(pipeline)) = (grass, blade_draw) {
+                        g.draw(pass, pipeline).expect("grass draw");
                     }
                 };
                 let mut hooks = ViewHooks {
-                    opaque: match drawn {
+                    opaque: match grass {
                         Some(_) => Some(&mut blades),
                         None => None,
                     },
@@ -2122,9 +2166,6 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
                 reconstruction = rendered.reconstruction.map(|r| format!("{r:?}"));
                 render_extent = rendered.render_extent;
                 let list = f.list().expect("frame list");
-                if let Some(b) = &scene.blades {
-                    b.read_counts(list, id);
-                }
                 list.barrier(Stages::ALL, Stages::TRANSFER, Hazards::empty());
                 list.copy(
                     readback.gpu().offset(slot).cast(),
@@ -2246,7 +2287,6 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
         #[cfg(feature = "nsight-perf")]
         counters,
         exact,
-        blades: scene.blades.as_ref().map(|b| (b.capacity, b.bytes())),
         reconstruction,
         render_extent,
     };
@@ -2286,10 +2326,6 @@ fn take_sample(
         lighting: renderer.lighting_stats(scene.scene, id),
         media: renderer.media_stats(scene.history, id),
         counts,
-        blades: scene
-            .blades
-            .as_ref()
-            .map_or([0; FIELD_COUNTS], |b| b.counts(id)),
     });
 }
 

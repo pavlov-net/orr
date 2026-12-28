@@ -1,0 +1,371 @@
+diff --git a/crates/orr/src/lib.rs b/crates/orr/src/lib.rs
+index 6ba86e3d..76433c2c 100644
+--- a/crates/orr/src/lib.rs
++++ b/crates/orr/src/lib.rs
+@@ -1388,8 +1388,9 @@ impl Renderer {
+     /// [`FrameStats::gpu`] is its own work's, whole, with
+     /// [`PassResult::exact`](gpu::PassResult::exact) set. Otherwise a pass's time can lose
+     /// its last workgroups to later passes and take in the tail of earlier ones. Passes stop
+-    /// overlapping in such a frame, so it takes longer than the frames around it; turn it on
+-    /// for the frames to measure and off after.
++    /// overlapping in such a frame, and it overlaps neither the frame before nor the one after, so
++    /// it takes longer than the frames around it; turn it on for the frames to measure and off
++    /// after.
+     pub fn set_exact_timing(&mut self, exact: bool) {
+         self.scenes.set_exact_timing(exact);
+     }
+diff --git a/crates/orr_gpu/src/lib.rs b/crates/orr_gpu/src/lib.rs
+index 80e895ea..989cf166 100644
+--- a/crates/orr_gpu/src/lib.rs
++++ b/crates/orr_gpu/src/lib.rs
+@@ -174,7 +174,7 @@ pub use orr_shaders::{
+ pub use present::{
+     HdrMetadata, LatencyMarker, LatencyTimings, OutputFormat, PresentMode, Refresh, SwapchainDesc,
+ };
+-pub use queue::{PassResult, PipelineStats, QueueKind, QueueRequest};
++pub use queue::{GpuBusy, PassResult, PipelineStats, QueueKind, QueueRequest};
+ pub use raster::{
+     Blend, BlendEquation, BlendFactor, BlendOp, ClearColor, ClearTarget, ColorAttachment,
+     ColorLoad, ColorMask, ColorTarget, Cull, DepthAttachment, DepthBias, DepthLoad, DepthTarget,
+diff --git a/crates/orr_gpu/src/queue.rs b/crates/orr_gpu/src/queue.rs
+index 541b45cb..0128808c 100644
+--- a/crates/orr_gpu/src/queue.rs
++++ b/crates/orr_gpu/src/queue.rs
+@@ -184,6 +184,57 @@ pub struct PassResult {
+     pub counters: Option<crate::PassCounters>,
+ }
+ 
++/// The time the GPU was at work, where passes that overlap count once, whichever frames and queues
++/// they belong to. A pass's own [`PassResult::gpu_ms`] includes what it shared with others, so a
++/// sum of them counts shared time more than once.
++#[derive(Clone, Debug, Default)]
++pub struct GpuBusy {
++    /// Times counted so far, apart and in order.
++    counted: Vec<(Instant, Instant)>,
++}
++
++impl GpuBusy {
++    /// How far back [`Self::add`] looks for work that `passes` ran beside.
++    const KEPT: Duration = Duration::from_secs(1);
++
++    /// Milliseconds that `passes`, of one frame, were at work and no pass of an earlier call was.
++    /// Give it every frame in order. A pass without [`PassResult::cpu`] counts whole.
++    pub fn add<'a>(&mut self, passes: impl IntoIterator<Item = &'a PassResult>) -> f64 {
++        let mut unplaced = 0.0;
++        let mut spans = Vec::new();
++        for p in passes {
++            match p.cpu {
++                Some(span) => spans.push(span),
++                None => unplaced += p.gpu_ms,
++            }
++        }
++        unplaced + 1e3 * self.add_spans(spans).as_secs_f64()
++    }
++
++    fn add_spans(&mut self, spans: Vec<(Instant, Instant)>) -> Duration {
++        let length = |spans: &[(Instant, Instant)]| -> Duration {
++            spans.iter().map(|(begin, end)| *end - *begin).sum()
++        };
++        let before = length(&self.counted);
++        self.counted
++            .extend(spans.into_iter().filter(|(begin, end)| begin < end));
++        self.counted.sort();
++        self.counted.dedup_by(|next, last| {
++            let joined = next.0 <= last.1;
++            if joined {
++                last.1 = last.1.max(next.1);
++            }
++            joined
++        });
++        let added = length(&self.counted) - before;
++        if let Some(&(_, newest)) = self.counted.last() {
++            self.counted
++                .retain(|&(_, end)| newest.duration_since(end) < Self::KEPT);
++        }
++        added
++    }
++}
++
+ /// Shader invocation counts of a pass.
+ #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+ pub struct PipelineStats {
+@@ -196,3 +247,27 @@ pub struct PipelineStats {
+     /// Pixel shader invocations.
+     pub pixel: u64,
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn busy_time_counts_work_side_by_side_once() {
++        let start = Instant::now();
++        let at = |ms| start + Duration::from_millis(ms);
++        let mut busy = GpuBusy::default();
++        let mut add = |spans: &[(u64, u64)]| {
++            let spans = spans.iter().map(|&(a, b)| (at(a), at(b))).collect();
++            busy.add_spans(spans).as_millis()
++        };
++        // Paths, then output passes, then compose after an idle gap.
++        assert_eq!(add(&[(0, 6), (6, 10), (14, 15)]), 11);
++        // The next frame's paths run beside those output passes, through the gap and past compose.
++        assert_eq!(add(&[(7, 16), (16, 20)]), 9);
++        assert_eq!(add(&[(5, 18)]), 0);
++        // Long after, nothing older is kept.
++        assert_eq!(add(&[(5000, 5003)]), 3);
++        assert_eq!(busy.counted.len(), 1);
++    }
++}
+diff --git a/crates/orr_output/src/present.rs b/crates/orr_output/src/present.rs
+index a4628c32..58d1d225 100644
+--- a/crates/orr_output/src/present.rs
++++ b/crates/orr_output/src/present.rs
+@@ -10,8 +10,8 @@ use std::thread::JoinHandle;
+ use std::time::{Duration, Instant};
+ 
+ use orr_gpu::{
+-    self, Allocation, CommandList, Device, Format, Hazards, HdrMetadata, ImageSlots, LatencyMarker,
+-    LowLatency, MemoryKind, OutputFormat, PresentMode, QueueKind, Refresh, Stages,
++    self, Allocation, CommandList, Device, Format, GpuBusy, Hazards, HdrMetadata, ImageSlots,
++    LatencyMarker, LowLatency, MemoryKind, OutputFormat, PresentMode, QueueKind, Refresh, Stages,
+     StorageImageIndex, Swapchain, SwapchainDesc, Texture, TextureDesc, TextureIndex, TextureMemory,
+     TextureUsage, TimelinePoint, ViewDesc, WindowExtent,
+ };
+@@ -68,6 +68,7 @@ pub struct Display {
+     fg: Option<Fg>,
+     ui_per_present: bool,
+     costs: VecDeque<Cost>,
++    busy: GpuBusy,
+     started: Instant,
+     shared: Arc<Shared>,
+     jobs: Option<Sender<Job>>,
+@@ -463,6 +464,7 @@ impl Display {
+             fg: None,
+             ui_per_present: false,
+             costs: VecDeque::new(),
++            busy: GpuBusy::default(),
+             started: Instant::now(),
+             shared,
+             jobs: Some(jobs),
+@@ -727,7 +729,7 @@ impl Display {
+             let Some(compose) = &c.compose else {
+                 break;
+             };
+-            let mut gpu_ms = 0.0;
++            let mut all = Vec::new();
+             let mut fg_ms = 0.0;
+             let mut ui_ms = 0.0;
+             for &point in &c.submits {
+@@ -735,13 +737,13 @@ impl Display {
+                     break 'frames;
+                 };
+                 for p in &passes {
+-                    gpu_ms += p.gpu_ms;
+                     if p.name == FG_PASS {
+                         fg_ms += p.gpu_ms;
+                     } else if p.name == UI_PASS {
+                         ui_ms += p.gpu_ms;
+                     }
+                 }
++                all.extend(passes);
+             }
+             let paint_ms = if c.paints_per_present > 0 {
+                 ui_ms / f64::from(c.paints_per_present)
+@@ -752,8 +754,10 @@ impl Display {
+                 let Some(passes) = self.device.pass_results(point) else {
+                     break 'frames;
+                 };
+-                gpu_ms += passes.iter().map(|p| p.gpu_ms).sum::<f64>();
++                all.extend(passes);
+             }
++            // Output passes run beside the next frame's paths, so a sum would count that time twice.
++            let gpu_ms = self.busy.add(&all);
+             dynamic.measure(
+                 self.started.elapsed().as_secs_f64(),
+                 gpu_ms,
+diff --git a/crates/orr_scene/src/scenes.rs b/crates/orr_scene/src/scenes.rs
+index 4bee991b..631fa9d1 100644
+--- a/crates/orr_scene/src/scenes.rs
++++ b/crates/orr_scene/src/scenes.rs
+@@ -754,6 +754,8 @@ struct Core {
+     in_flight: VecDeque<InFlight>,
+     /// The last two output lists submitted on the Compute queue, newest first.
+     outputs: [Option<TimelinePoint>; 2],
++    /// The newest of [`Self::outputs`] times its passes exactly.
++    exact_output: bool,
+     stats: FrameStats,
+     high_water: u64,
+     /// Frames begun now time their passes exactly.
+@@ -936,6 +938,7 @@ impl Scenes {
+                 completed_frame: 0,
+                 in_flight: VecDeque::new(),
+                 outputs: [None; 2],
++                exact_output: false,
+                 stats: FrameStats::default(),
+                 high_water: 0,
+                 exact_timing: false,
+@@ -1791,7 +1794,9 @@ impl Scenes {
+     /// Times every pass of the frames begun from now on exactly while `exact`, on every queue
+     /// they use ([`orr_gpu::CommandList::set_exact_timing`]): their passes stop overlapping
+     /// one another, so such a frame takes longer, and each pass's time in
+-    /// [`FrameStats::gpu`] is its own, with [`orr_gpu::PassResult::exact`] set.
++    /// [`FrameStats::gpu`] is its own, with [`orr_gpu::PassResult::exact`] set. The frame's work
++    /// doesn't run beside the output list of the frame before, nor its output list beside the
++    /// frame after; only loading and presenting still do.
+     pub fn set_exact_timing(&mut self, exact: bool) {
+         self.core.exact_timing = exact;
+     }
+@@ -3463,15 +3468,19 @@ impl<'a> Frame<'a> {
+ 
+     /// While the previous frame's output list may still run on the Compute queue, submits
+     /// the scene update so it overlaps that work, and has the rest of the frame's render
+-    /// work, which overwrites the targets the output passes read, wait for it.
++    /// work, which overwrites the targets the output passes read, wait for it. Where either
++    /// frame is timed exactly, the scene update waits too.
+     fn overlap_output(&mut self) -> Result<()> {
+         let Some(previous) = self.core.outputs[0].filter(|p| !self.device.is_complete(*p)) else {
+             return Ok(());
+         };
+-        let _zone = orr_gpu::zone!("submit scene update");
+-        self.submit_so_far(None)?;
+         self.after_output = Some(previous);
+-        Ok(())
++        if self.core.exact_timing || self.core.exact_output {
++            self.exclusive = true;
++            return Ok(());
++        }
++        let _zone = orr_gpu::zone!("submit scene update");
++        self.submit_so_far(None)
+     }
+ 
+     /// Submits the render work recorded so far to run beside the previous frame's output list,
+@@ -4132,6 +4141,7 @@ impl<'a> Frame<'a> {
+             let point = compute.submit(vec![output], &points[points.len() - 1..])?;
+             points.push(point);
+             self.core.outputs = [Some(point), self.core.outputs[0]];
++            self.core.exact_output = self.core.exact_timing;
+         }
+         self.core
+             .preprocess
+diff --git a/examples/bench.rs b/examples/bench.rs
+index b16644cd..ba1f5302 100644
+--- a/examples/bench.rs
++++ b/examples/bench.rs
+@@ -21,9 +21,9 @@
+ use std::collections::BTreeMap;
+ use std::path::PathBuf;
+ 
+-use orr::gpu::MemoryKind;
+ #[cfg(feature = "nsight-perf")]
+ use orr::gpu::{CounterMetric, PassCounters, PassResult};
++use orr::gpu::{GpuBusy, MemoryKind};
+ use orr::lighting::{LightingStats, MediaStats};
+ use orr::scene::FrameStats;
+ use orr_examples::perf::{pass_times, percentile};
+@@ -91,10 +91,10 @@ fn cpu_times(samples: &[Sample]) -> BTreeMap<&'static str, Vec<f64>> {
+     out
+ }
+ 
++/// Milliseconds the GPU was at work for each frame, passes that ran side by side counted once.
+ fn frame_gpu_ms<'a>(frames: impl Iterator<Item = &'a FrameStats>) -> Vec<f64> {
+-    frames
+-        .map(|f| f.gpu.iter().map(|p| p.gpu_ms).sum())
+-        .collect()
++    let mut busy = GpuBusy::default();
++    frames.map(|f| busy.add(&f.gpu)).collect()
+ }
+ 
+ /// Sum the launches in each frame before taking percentiles. A slow view and a slow
+diff --git a/tests/scene/renderer.rs b/tests/scene/renderer.rs
+index dea3ce95..63b1efe7 100644
+--- a/tests/scene/renderer.rs
++++ b/tests/scene/renderer.rs
+@@ -1812,11 +1812,21 @@ impl ReconstructionFeature for LateFeature {
+     }
+ }
+ 
++/// How [`late_reads`] runs its frames.
++#[derive(Clone, Copy, PartialEq)]
++enum Pace {
++    /// Each frame completes before the next begins.
++    Waited,
++    InFlight,
++    /// In flight, every other frame timed exactly.
++    Exact,
++}
++
+ /// Renders `pack`'s floor and box by traced camera rays, the camera jumping around them each
+-/// frame, with a slow ray reconstruction and each frame waited on or left in flight. Returns what
+-/// each frame's ray reconstruction read, as linear green and as depth, and whether any frame's
+-/// paths began before the ray reconstruction of the frame before had ended.
+-fn late_reads(pack: &Arc<[u8]>, waited: bool) -> (Vec<[Vec<f64>; 2]>, bool) {
++/// frame, with a slow ray reconstruction. Returns what each frame's ray reconstruction read, as
++/// linear green and as depth, and whether any frame's paths (with [`Pace::Exact`] any pass of it)
++/// began before the ray reconstruction of the frame before had ended.
++fn late_reads(pack: &Arc<[u8]>, pace: Pace) -> (Vec<[Vec<f64>; 2]>, bool) {
+     let d = device();
+     let mut r = Renderer::new(d, renderer_desc()).unwrap();
+     let reads = Arc::new(Mutex::new(Vec::new()));
+@@ -1844,6 +1854,7 @@ fn late_reads(pack: &Arc<[u8]>, waited: bool) -> (Vec<[Vec<f64>; 2]>, bool) {
+     let mut last = None;
+     for i in 0..10 {
+         frame += 1;
++        r.set_exact_timing(pace == Pace::Exact && i % 2 == 0);
+         let mut f = r
+             .begin_frame(FrameDesc {
+                 time: time(frame),
+@@ -1871,7 +1882,7 @@ fn late_reads(pack: &Arc<[u8]>, waited: bool) -> (Vec<[Vec<f64>; 2]>, bool) {
+         )
+         .unwrap();
+         let end = f.end().unwrap();
+-        if waited {
++        if pace == Pace::Waited {
+             wait(end);
+         }
+         last = Some(end);
+@@ -1880,9 +1891,11 @@ fn late_reads(pack: &Arc<[u8]>, waited: bool) -> (Vec<[Vec<f64>; 2]>, bool) {
+             let pass = stats.gpu.iter().find(|p| p.name == name);
+             pass.and_then(|p| p.cpu)
+         };
+-        if let (Some((began, _)), Some((_, ended))) =
+-            (pass("view and update paths"), pass("ray_reconstruction"))
+-        {
++        let began = match pace {
++            Pace::Exact => stats.gpu.iter().filter_map(|p| Some(p.cpu?.0)).min(),
++            _ => pass("view and update paths").map(|(began, _)| began),
++        };
++        if let (Some(began), Some((_, ended))) = (began, pass("ray_reconstruction")) {
+             times.insert(stats.frame, (began, ended));
+         }
+     }
+@@ -1910,8 +1923,8 @@ fn late_reads(pack: &Arc<[u8]>, waited: bool) -> (Vec<[Vec<f64>; 2]>, bool) {
+ #[test]
+ fn traced_views_overlap_the_ray_reconstruction_of_the_frame_before() {
+     let pack = floor_and_box();
+-    let (waited, _) = late_reads(&pack, true);
+-    let (overlapped, overlaps) = late_reads(&pack, false);
++    let (waited, _) = late_reads(&pack, Pace::Waited);
++    let (overlapped, overlaps) = late_reads(&pack, Pace::InFlight);
+     let d = device();
+     if d.caps().calibrated_timestamps {
+         assert_eq!(overlaps, overlaps_paths(d), "whether frames overlapped");
+@@ -1935,6 +1948,18 @@ fn traced_views_overlap_the_ray_reconstruction_of_the_frame_before() {
+     assert_clean();
+ }
+ 
++/// A frame timed exactly overlaps neither the frame before nor the one after, whose work on another
++/// queue would stretch its passes.
++#[test]
++fn exactly_timed_frames_run_beside_no_other_frame() {
++    let (_, overlaps) = late_reads(&floor_and_box(), Pace::Exact);
++    assert!(
++        !overlaps,
++        "a frame began beside the ray reconstruction before it"
++    );
++    assert_clean();
++}
++
+ #[test]
+ fn render_view_runs_the_glare_its_lens_asks_for() {
+     let d = device();

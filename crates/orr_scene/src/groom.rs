@@ -13,7 +13,7 @@ use crate::material::MaterialId;
 use crate::memory::UploadWindow;
 use crate::pipelines::{PipelineId, Pipelines};
 use crate::producer::{OriginPolicy, Palette};
-use crate::raster::dispatch_grid;
+use crate::raster::thread_grid;
 use crate::scene::{InstanceFlags, ModelId, TransformGroupId};
 use crate::shaders::groom_strands::{self, GroomRoot};
 use crate::{Error, Result};
@@ -216,7 +216,7 @@ pub(crate) fn record(
     list.begin_pass("grooms", false);
     for r in roots {
         let root = window.put_root(device, r)?;
-        let groups = dispatch_grid(r.strand_count.div_ceil(64));
+        let groups = thread_grid(r.strand_count);
         if r.fresh != 0 {
             list.dispatch(p.get(k.strands), root, groups);
         }

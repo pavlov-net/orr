@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use orr_gpu::{
     self, Allocation, CommandList, ComputePipeline, Device, DispatchArgs, Format, GpuPtr, Hazards,
-    HitTable, MemoryKind, Stages, StorageImageIndex, Texture, TextureDesc, TextureIndex,
-    TextureMemory, TextureUsage,
+    HitTable, ImageSlots, MemoryKind, Stages, StorageImageIndex, Texture, TextureDesc,
+    TextureIndex, TextureMemory, TextureUsage,
 };
 use orr_scene::{
     ArenaRequest, ArenaTexture, GBufferGpu, HitTableWriter, JobResult, LightTables, Loading,
@@ -75,7 +75,7 @@ pub struct ViewLighting {
     /// Share of the first vertex's candidates drawn from the lights that the pixels of a screen
     /// tile near it found in the view's last frame, at most [`MAX_LOCAL_LIGHT_SHARE`]; the rest
     /// come from the scene's light selection. 0 turns the local samplers off, by which the vertex
-    /// also knows how much of the directional light reached that tile.
+    /// also knows how much of the directional light reached its own tile.
     pub local_light_share: f32,
     /// BSDF bounces after the first vertex's, at most [`MAX_BOUNCES`]; the last bounce still adds
     /// the emission and sky its ray reaches. Dielectric vertices do not count: a path through
@@ -674,7 +674,7 @@ struct OptionalTarget {
     texture: Texture,
     store: StorageImageIndex,
     sampled: TextureIndex,
-    device: Device,
+    _slots: ImageSlots,
 }
 
 impl OptionalTarget {
@@ -687,21 +687,13 @@ impl OptionalTarget {
         );
         let texture = device.create_texture(&desc, TextureMemory::Dedicated, name)?;
         let view = orr_gpu::ViewDesc::default();
-        let store = device.write_storage(device.alloc_image_slot()?, &texture, &view);
-        let sampled = device.write_sampled(device.alloc_image_slot()?, &texture, &view);
+        let mut slots = ImageSlots::new(device);
         Ok(Self {
+            store: slots.storage(&texture, &view)?,
+            sampled: slots.sampled(&texture, &view)?,
             texture,
-            store,
-            sampled,
-            device: device.clone(),
+            _slots: slots,
         })
-    }
-}
-
-impl Drop for OptionalTarget {
-    fn drop(&mut self) {
-        self.device.free_image_slot_after_submitted(self.store.0);
-        self.device.free_image_slot_after_submitted(self.sampled.0);
     }
 }
 
@@ -856,7 +848,7 @@ pub struct LightingView {
     feedback_new: bool,
     local: Allocation<LocalLights>,
     local_tiles: [u32; 2],
-    slots: Vec<u32>,
+    _slots: ImageSlots,
     /// The layer memory: each pixel's first layer for the guide
     /// resolve, the traced tiles and their arguments (`layer_tile_bits` in `path.slang`); the
     /// frame that last wrote it, and whether it kept the frosted-glass term's inputs.
@@ -1022,7 +1014,7 @@ impl LightingView {
         let targets = Targets::take(arena)?;
         let [w, h, _] = targets.radiance.texture().desc().extent;
         let extent = [w, h];
-        let mut slots = Vec::new();
+        let mut slots = ImageSlots::new(device);
         let mut target = |format, name: &str| -> Result<Target, Error> {
             let desc = TextureDesc::d2(
                 format,
@@ -1031,9 +1023,7 @@ impl LightingView {
                 TextureUsage::SAMPLED | TextureUsage::STORAGE,
             );
             let texture = device.create_texture(&desc, TextureMemory::Dedicated, name)?;
-            let slot = device.alloc_image_slot()?;
-            slots.push(slot);
-            let store = device.write_storage(slot, &texture, &orr_gpu::ViewDesc::default());
+            let store = slots.storage(&texture, &orr_gpu::ViewDesc::default())?;
             Ok(Target { texture, store })
         };
         let feedback_targets = [
@@ -1041,9 +1031,7 @@ impl LightingView {
             target(Format::Rg32Uint, "light feedback")?,
         ];
         let mut sampled_view = |texture: &Texture| -> Result<TextureIndex, Error> {
-            let slot = device.alloc_image_slot()?;
-            slots.push(slot);
-            Ok(device.write_sampled(slot, texture, &orr_gpu::ViewDesc::default()))
+            Ok(slots.sampled(texture, &orr_gpu::ViewDesc::default())?)
         };
         let [a, b] = feedback_targets;
         let feedback = [
@@ -1075,7 +1063,7 @@ impl LightingView {
             feedback_new: true,
             local,
             local_tiles,
-            slots,
+            _slots: slots,
             layers,
             layers_frame: None,
             layers_frost: false,
@@ -1336,14 +1324,6 @@ impl LightingView {
     /// [`ViewPass::particle_lighting`] was not set.
     pub fn particle_lighting(&self, frame: u64) -> GpuPtr<ParticleLighting> {
         self.media.particle_lighting(frame)
-    }
-}
-
-impl Drop for LightingView {
-    fn drop(&mut self) {
-        for &slot in &self.slots {
-            self.device.free_image_slot_after_submitted(slot);
-        }
     }
 }
 
@@ -1991,6 +1971,7 @@ fn support_runs(
         layer_guides: features.contains(SceneFeatures::LAYERS)
             || lighting.camera_medium.is_some()
             || reference && features.contains(SceneFeatures::INTERIORS),
+        froxel_smoke: readers.fogged && features.contains(SceneFeatures::SMOKE),
         froxel_light: readers.lit,
         media_apply: readers.fogged && shows_media(lighting),
         companions: disperses(features, lighting) && !reference,

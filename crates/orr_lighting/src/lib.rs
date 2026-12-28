@@ -189,40 +189,8 @@ pub enum Error {
         message: String,
     },
     /// A replacement kernel does not match the module it replaces.
-    #[error("kernel {kernel}: {reason}")]
-    Kernel {
-        /// The kernel file of the module.
-        kernel: &'static str,
-        /// What differs.
-        reason: &'static str,
-    },
-}
-
-/// `own`, or the module of `kernels` compiled from the same kernel file, after checking that
-/// its entry points match.
-fn module(kernels: &KernelSet, own: &'static ShaderModule) -> Result<&'static ShaderModule, Error> {
-    let Some(m) = kernels.modules.iter().find(|m| m.kernel == own.kernel) else {
-        return Ok(own);
-    };
-    let mismatch = |reason| Error::Kernel {
-        kernel: own.kernel,
-        reason,
-    };
-    if m.entry_points.len() != own.entry_points.len() {
-        return Err(mismatch("entry points differ"));
-    }
-    for e in own.entry_points {
-        let r = m
-            .entry_point(e.name.to_str().unwrap_or_default())
-            .ok_or_else(|| mismatch("entry point missing"))?;
-        if r.stage != e.stage || r.workgroup != e.workgroup {
-            return Err(mismatch("entry point stage or workgroup differs"));
-        }
-        if r.interface != e.interface {
-            return Err(mismatch("root or specialization constants differ"));
-        }
-    }
-    Ok(m)
+    #[error(transparent)]
+    Kernels(#[from] orr_shaders::KernelMismatch),
 }
 
 /// How one compute pipeline compiles.
@@ -234,7 +202,7 @@ fn pipeline(
     own: &'static ShaderModule,
     entry: &str,
 ) -> Result<ComputePipeline, Error> {
-    let m = module(kernels, own)?;
+    let m = kernels.module(own)?;
     let stage = ShaderStage::new(device, m, entry, SpecData::default())?;
     Ok(device.create_compute_pipeline(&stage, m.name)?)
 }

@@ -1640,14 +1640,6 @@ float3 view_aligned(float3 l, float2 xy)
     return float3(c * l.x - s * l.y, c * l.y + s * l.x, l.z);
 }
 
-// `l` turned by the rotation that takes the unit vector `from` the shortest way to `to`.
-[TreatAsDifferentiable]
-float3 turned(float3 l, float3 from, float3 to)
-{
-    float3 half_way = from + to;
-    return l - dot(l, half_way) / (1.0 + dot(from, to)) * half_way + 2.0 * dot(l, from) * to;
-}
-
 // The normal a surface's specular reflection shades about, seen along `wo`: its shading normal `n`,
 // but where a tilt away from the geometric normal `ng` turns the view's mirror direction below the
 // surface, where the light would be lost, the normal between the two that keeps it just above.
@@ -2261,7 +2253,8 @@ public BaseRefraction bsdf_base_refraction(BsdfParams p, float3 n, float3 wo, fl
 // `bsdf_prepare_layers` of a surface that has no lobe but `lobes` (CLASS_*).
 Bsdf prepare_layers(BsdfParams p, float3 n, float3 ng, float3 wo, float exterior_ior, bool adjoint, out BsdfLayers layers, uint lobes, float dispersion)
 {
-    Bsdf s;
+    // `finish` sets the rest of it.
+    Bsdf s = {};
     // What `lobes` rules out is a constant, never a product with a weight of 0: safe math keeps
     // `x * 0.0`, and the registers of every value made from one.
     bool coat = (lobes & CLASS_COAT) != 0;
