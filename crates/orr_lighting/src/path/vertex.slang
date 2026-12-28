@@ -1721,6 +1721,20 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             walk_light = MANIFOLD_JOB_CHECK;
             manifold_track(r, slot, at, w0, on.slope(x, b, k.dir), on.section(), dot(x.surface.geometric_normal, k.dir) < 0.0, k.light);
         }
+        // A strand of hair reflects most of a light into a few directions, so most shadow rays off
+        // one would check light that adds next to nothing. Past a real-time path's first vertex, a
+        // light that adds less than a quarter of what it would if the strand scattered evenly has
+        // its ray run at a chance of its share of that quarter, and brings its light over that
+        // chance. A higher bar saves few more rays and shows as noise, as a chance at the strands
+        // the eye sees would, and reference mode keeps its frames free of both. The path's
+        // throughput has no part in it: a cell the path feeds takes the vertex's light without it.
+        // `u_run` lies below `run` here.
+        if (shades_hair(g) && !first && !path_reference(r) && walk_light == NO_LIGHT)
+        {
+            float even = max_component(b.mean_albedo(g.bsdf)) / (4.0 * PI);
+            float chance = min(max_component(k.f) / max(0.25 * even, 1e-6), 1.0);
+            e = u_run < run * chance ? e / chance : float3(0.0);
+        }
         if (any(e > 0.0) || walk_light != NO_LIGHT)
         {
             // Resolve the light's side before the scatter changes the interior list.
