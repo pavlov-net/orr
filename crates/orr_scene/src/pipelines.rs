@@ -199,7 +199,6 @@ pub(crate) struct Own {
     pub(crate) exceed: PipelineId,
     /// How far they do, before `sway`.
     pub(crate) exceed_joints: PipelineId,
-    pub(crate) bend: PipelineId,
     pub(crate) emissive_instances: PipelineId,
     pub(crate) emissive_layout: PipelineId,
     pub(crate) emissive_blocks: PipelineId,
@@ -238,7 +237,6 @@ impl Pipelines {
                 sway: PipelineId(0),
                 exceed: PipelineId(0),
                 exceed_joints: PipelineId(0),
-                bend: PipelineId(0),
                 expand_page: PipelineId(0),
                 page_motion: PipelineId(0),
                 emissive_instances: PipelineId(0),
@@ -262,7 +260,6 @@ impl Pipelines {
             sway: p.create(device, kernels, &wind::MODULE, "sway", none)?,
             exceed: p.create(device, kernels, &wind::MODULE, "exceed", none)?,
             exceed_joints: p.create(device, kernels, &wind::MODULE, "exceed_joints", none)?,
-            bend: p.create(device, kernels, &wind::MODULE, "bend", none)?,
             expand_page: p.create(device, kernels, &instance_page::MODULE, "expand", none)?,
             page_motion: p.create(device, kernels, &page_motion::MODULE, "motion", none)?,
             emissive_instances: p.create(device, kernels, &emissive::MODULE, "instances", none)?,

@@ -45,7 +45,7 @@ pub(crate) fn chain_compensation(deepest: u32) -> f64 {
 }
 
 /// The wind influence the schedule is made for (`wind.slang` `NOMINAL_WIND`).
-pub(crate) const WIND_INFLUENCE: f64 = 0.4 / 2.4;
+pub(crate) const WIND_INFLUENCE: f64 = 1.0 / 6.0;
 
 /// How stiff a model's twigs and leaves are, 0 to 1: a stiffness halves the amplitude at most.
 #[derive(Copy, Clone, Debug, Default)]

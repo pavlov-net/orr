@@ -13,14 +13,14 @@ use orr::scene::{
     SceneCompute, SceneId, SceneRoot,
 };
 use orr::{Renderer, SceneWriter};
-use orr_math::{DVec2, DVec3, IVec2, Mat4, Vec2, Vec3, Vec3Swizzles};
+use orr_math::{DVec3, IVec2, Mat4, Vec2, Vec3, Vec3Swizzles};
 
 use super::clearing::{
     Clearing, ClearingProfile, Clearings, FrameUpload, ProfileId, Tables, Window,
 };
 use super::palette::{PALETTE_CAPACITY, Palette};
 use super::settings::{Capacity, GrassSettings, Look, TILE, Traced, capacity};
-use crate::gpu::{DrawTile, Field, FieldWind, PaletteEntry};
+use crate::gpu::{BladeSway, DrawTile, Field, PaletteEntry};
 use crate::shaders::grass::blades::{CASTER_SLICE_CHORD, CASTER_SLICE_EXACT, FULL_STEPS};
 use crate::shaders::grass::{blade_casters, blade_draw, blade_items, blades};
 use crate::shaders::orr_scene::visibility::GRID_X;
@@ -32,8 +32,6 @@ const FIELD_COUNTS: usize = blades::FIELD_COUNTS as usize;
 /// How far from the world's zero, in m along an axis, the eye may be: the lattice names its
 /// tiles in i32, and the window reaches past the eye's.
 const LATTICE_REACH: f64 = (1_u64 << 30) as f64 * TILE as f64;
-/// Radians per s of the wind's gusts.
-const GUST_RATE: f64 = 0.25;
 
 /// The pipelines of the field's kernels. A renderer keeps every pipeline it makes, so an
 /// application makes these once and gives them to every field it makes.
@@ -127,10 +125,6 @@ pub struct FrameInput<S: 'static> {
     /// The view's clip space from the world about the eye: its projection times its
     /// rotation, with reverse Z, and no translation.
     pub clip_from_eye: Mat4,
-    /// The wind's clock in seconds. Hold it to still the grass.
-    pub time: f64,
-    /// The wind over the field this frame.
-    pub wind: Wind,
     /// The sun that lights grass too far off for rays to trace.
     pub sun: Sun,
     /// What every call of the site gets as its data.
@@ -147,31 +141,6 @@ pub struct Sun {
     pub over_sky: f32,
 }
 
-/// The wind over the field.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Wind {
-    /// Where the wind blows to, on the ground plane (x, z); its length does not count.
-    pub direction: Vec2,
-    /// A factor on [`Look::sway`]; 0 stills the grass.
-    pub speed: f32,
-    /// How much slow gusts swell and slacken the sway, 0 to 1.
-    pub gustiness: f32,
-    /// Radians of sway phase per m along the wind: crests of sway travel downwind this close
-    /// together. 0 sways the whole field in step.
-    pub crest_wavenumber: f32,
-}
-
-impl Default for Wind {
-    fn default() -> Self {
-        Self {
-            direction: Vec2::X,
-            speed: 1.0,
-            gustiness: 0.5,
-            crest_wavenumber: 0.3,
-        }
-    }
-}
-
 /// What a completed frame listed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
@@ -183,67 +152,6 @@ pub struct Counts {
     /// Blades the first of the raster's passes drew: all of them but those behind what the
     /// frame before drew, which the second pass draws.
     pub blades: u32,
-}
-
-/// The sway of a field's blades in the last frame written, which the next one's motion vectors are
-/// from.
-#[derive(Clone, Copy)]
-struct Sway {
-    /// The wind's clock.
-    time: f64,
-    /// Radians at `origin`.
-    phase: f64,
-    origin: DVec3,
-    /// Radians the phase falls by per m, in x and z.
-    crest: DVec2,
-    /// How far a tip slides at the most, in x and z, over its blade's height.
-    slide: Vec2,
-    gust: f32,
-}
-
-impl Sway {
-    /// The sway of `wind` under `look` at `time`, given at `origin`. At `eye` the phase runs on from
-    /// `was` whatever of the wind has changed, so a turn of the wind far from the world's zero does
-    /// not jump it; under an unchanged wind that holds at every point, wherever the origin goes.
-    fn new(
-        was: Option<&Self>,
-        time: f64,
-        wind: &Wind,
-        look: &Look,
-        eye: DVec3,
-        origin: DVec3,
-    ) -> Self {
-        let along = wind.direction.normalize_or_zero();
-        let mut next = Self {
-            time,
-            phase: 0.0,
-            origin,
-            crest: along.as_dvec2() * f64::from(wind.crest_wavenumber),
-            slide: along * (look.sway * wind.speed).max(0.0),
-            gust: wind.gustiness.clamp(0.0, 1.0),
-        };
-        if let Some(was) = was {
-            let turned = (time - was.time) * TAU / f64::from(look.sway_period);
-            next.phase = was.at(eye) + turned - next.at(eye);
-        }
-        next
-    }
-
-    /// The phase at the world point `at`.
-    fn at(&self, at: DVec3) -> f64 {
-        self.phase - (at - self.origin).xz().dot(self.crest)
-    }
-
-    /// What the kernels read, in a space about `origin`.
-    fn wind(&self, origin: DVec3) -> FieldWind {
-        FieldWind {
-            slide: self.slide.to_array(),
-            crest: self.crest.as_vec2().to_array(),
-            phase: self.at(origin).rem_euclid(TAU) as f32,
-            gust: self.gust,
-            gust_phase: (self.time * GUST_RATE).rem_euclid(TAU) as f32,
-        }
-    }
 }
 
 /// The field's place in its scene.
@@ -285,7 +193,8 @@ pub struct Grass {
     clearings: Clearings,
     clearing_tables: Tables,
     placed: Option<Placed>,
-    sway: Option<Sway>,
+    /// When the field was last written, s, and how its blades swayed then.
+    sway: Option<(f64, BladeSway)>,
     /// The frame `write` prepared, until `record` has recorded it.
     written: Option<GpuPtr<Field>>,
     /// The scene's root and the field as of the last frame recorded, for `draw`.
@@ -409,6 +318,7 @@ impl Grass {
     ) -> Result<()> {
         self.written = None;
         self.recorded = None;
+        self.sway = None;
         if let Some(placed) = self.placed.take() {
             scene.set_producer(self.desc.producer, None)?;
             scene.remove_transform_group(placed.space.group);
@@ -557,7 +467,7 @@ impl Grass {
     ///
     /// On an error the frame has no field: [`record`](Self::record) then does nothing and
     /// [`draw`](Self::draw) draws nothing until a later `write` succeeds. Fails for a
-    /// [`Look`] with a sway period or clump size of 0 or less, and for an input that is not
+    /// [`Look`] with a sway period, stiffness or clump size of 0 or less, and for an input that is not
     /// finite or an eye farther from the world's zero than the lattice's i32 tiles reach.
     ///
     /// Panics unless the kernels link the site that reads `S`, and on a null `input.site` unless
@@ -574,25 +484,20 @@ impl Grass {
         self.recorded = None;
         let look = self.look;
         let usable = look.sway_period > 0.0
+            && look.stiffness > 0.0
             && look.clump_size > 0.0
             && look.sway.is_finite()
             && look.clumpiness.is_finite();
         if !usable {
             return Err(Error::Input(
-                "the look needs a sway period and a clump size above 0, and a finite sway and clumpiness",
+                "the look needs a sway period, a stiffness and a clump size above 0, and a finite sway and clumpiness",
             ));
         }
-        let w = input.wind;
         let finite = input.eye.abs().max_element() < LATTICE_REACH
             && input.forward.is_finite()
             && input.clip_from_eye.is_finite()
-            && w.direction.is_finite()
             && input.sun.direction.is_finite()
-            && input.sun.over_sky.is_finite()
-            && input.time.is_finite()
-            && [w.speed, w.gustiness, w.crest_wavenumber]
-                .iter()
-                .all(|v| v.is_finite());
+            && input.sun.over_sky.is_finite();
         if !finite {
             return Err(Error::Input(
                 "the frame's input is not finite, or its eye is past the lattice's reach",
@@ -631,10 +536,15 @@ impl Grass {
             .iter()
             .map(Palette::variance)
             .fold(0.0, f32::max);
-        let was = self.sway.as_ref();
-        let sway = Sway::new(was, input.time, &input.wind, &look, input.eye, origin);
-        let wind_before = was.unwrap_or(&sway).wind(origin);
-        self.sway = Some(sway);
+        let now = scene.time().absolute;
+        let (then, swing) = (self.sway).map_or((0.0, 0.0), |(then, was)| (then, was.swing.into()));
+        let turned = TAU * (now - then) / f64::from(look.sway_period);
+        let sway = BladeSway {
+            slide: look.sway,
+            stiffness: look.stiffness,
+            swing: (swing + turned).rem_euclid(TAU) as f32,
+        };
+        let sway_before = self.sway.replace((now, sway)).map_or(sway, |(_, was)| was);
         let (profile_rows, profile_stride, profile_table) = self.clearings.begin_frame();
         let sun = input.sun.direction.normalize_or_zero();
         self.fields.as_mut_slice().expect("upload memory is mapped")[slot as usize] = Field {
@@ -682,8 +592,8 @@ impl Grass {
             width_min: s.width[0],
             width_span: s.width[1] - s.width[0],
             height_max: s.height_most(variance),
-            wind: sway.wind(origin),
-            wind_before,
+            sway,
+            sway_before,
             survival_scale: look.clump_size.recip(),
             clumpiness: look.clumpiness,
             tuft_least: s.tuftedness[0],
@@ -711,7 +621,7 @@ impl Grass {
             height_mean: s.mean_height(),
             depth_per_height: s.depth_per_height(),
             soil: look.soil.map(|c| c.max(0.0)),
-            _pad0: 0,
+            _pad0: [0; 3],
         };
         self.written = Some(field);
         Ok(field)
@@ -839,63 +749,5 @@ impl Grass {
             + (size_of::<Field>() + size_of::<[PaletteEntry; PALETTE_CAPACITY]>()) as u64
                 * self.fields.len()
             + size_of::<crate::gpu::ClearingTile>() as u64 * self.clearing_tables.tiles.len()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::space::GRID;
-
-    /// Radians between two phases, around the circle.
-    fn apart(a: f64, b: f64) -> f64 {
-        let d = (a - b).rem_euclid(TAU);
-        d.min(TAU - d)
-    }
-
-    /// Far from the world's zero the sway's phase advances by the frame's share at every
-    /// point while the origin steps under an unchanged wind, and when the wind turns it
-    /// runs on at the eye. The frame before's, read about the new origin, stays what it was.
-    #[test]
-    fn sway_phase_runs_on_through_origin_steps_and_wind_turns() {
-        let eye = DVec3::new(2.0e7 + 3.0, 80.0, -1.5e7 + 40.0);
-        let point = eye + DVec3::new(-35.0, 2.0, 61.0);
-        let look = Look {
-            sway_period: 4.0,
-            ..Look::default()
-        };
-        // Two fifths of a second turn the phase by a tenth of a circle.
-        let (step, turn) = (0.4, TAU / 10.0);
-        let wind = Wind {
-            direction: Vec2::new(0.6, 0.8),
-            ..Wind::default()
-        };
-        let origin = (eye / GRID).round() * GRID;
-        let first = Sway::new(None, 9.0, &wind, &look, eye, origin);
-
-        let moved = eye + DVec3::new(130.0, 0.0, -70.0);
-        let stepped = (moved / GRID).round() * GRID;
-        assert_ne!(stepped, origin);
-        let second = Sway::new(Some(&first), 9.0 + step, &wind, &look, moved, stepped);
-        assert!(apart(second.at(point), first.at(point) + turn) < 1e-6);
-        assert!(apart(second.at(moved), first.at(moved) + turn) < 1e-6);
-        let before = first.wind(stepped);
-        let along = (point - stepped).xz().dot(first.crest);
-        assert!(apart(f64::from(before.phase) - along, first.at(point)) < 1e-4);
-
-        let turned = Wind {
-            direction: Vec2::new(0.8, -0.6),
-            crest_wavenumber: 0.5,
-            ..wind
-        };
-        let third = Sway::new(
-            Some(&second),
-            9.0 + 2.0 * step,
-            &turned,
-            &look,
-            moved,
-            stepped,
-        );
-        assert!(apart(third.at(moved), second.at(moved) + turn) < 1e-6);
     }
 }

@@ -10,15 +10,13 @@ use gltf::binary::Glb;
 use openusd::usd;
 use openusd_schemas::geom::XformCache;
 use orr::Renderer;
-use orr::gpu::Allocation;
-use orr::math::{Affine3, DMat4, DQuat, DVec3, Mat3, Vec2, Vec3};
+use orr::math::{Affine3, DMat4, DQuat, DVec3, Mat3, Vec3};
 use orr::pack::material::{Material, slot};
 use orr::pack::model::ModelInfo;
 use orr::pack::{AffineRows, Archive, AssetId, Class, Target, instance};
 use orr::scene::{
     GroupKind, GroupWriter, InstanceFlags, InstanceRange, InstancesDesc, ModelId, MountId,
-    PixelSwitch, Pose, SceneCompute, SceneWriter, Swaying, TransformGroupDesc, TransformGroupId,
-    Wind, WindBend,
+    PixelSwitch, Pose, SceneWriter, Swaying, TransformGroupDesc, TransformGroupId,
 };
 use orr_cook::{
     ArchiveSpec, AssetSpec, CookOptions, FoliageSettings, FoliageSize, GltfLayout, GltfSettings,
@@ -27,7 +25,7 @@ use orr_cook::{
 use serde_json::{Value, json};
 
 use super::{CELL, EYE_HEIGHT, Heights, Rng, Settings, Stand, anchor, cell_of, crown, water_level};
-use crate::{entries, gray_png, mesh::MeshBuilder, read_blob, zeroed_bend};
+use crate::{entries, gray_png, mesh::MeshBuilder, read_blob};
 
 pub(super) const MEADOW: [f32; 2] = [65.0, -121.0];
 
@@ -42,8 +40,6 @@ pub(super) fn camera(h: &Heights, t: f32) -> (Vec3, Vec3) {
 
 /// m between the grove's trees.
 const GROVE_SPACING: f32 = 6.0;
-/// The air over the grove, m/s along world x and z.
-const WIND: Vec2 = Vec2::new(3.0, 1.5);
 
 /// The transform of a glTF node in its parent's space.
 fn local(node: &Value) -> DMat4 {
@@ -447,25 +443,6 @@ pub(super) fn trees(renderer: &Renderer, mount: MountId, pack: &Archive) -> Vec<
         .collect()
 }
 
-/// The grove's copies that sway.
-pub(super) struct Sway {
-    copies: Vec<Swaying>,
-    bend: Allocation<WindBend>,
-}
-
-impl Sway {
-    pub(super) fn record(&self, c: &mut SceneCompute<'_, '_>) {
-        c.sway(&Wind {
-            copies: &self.copies,
-            wind: WIND,
-            field: None,
-            bend: self.bend.gpu(),
-            wake: None,
-        })
-        .expect("sway");
-    }
-}
-
 fn placements<'f>(
     w: &mut SceneWriter<'f>,
     group: TransformGroupId,
@@ -498,13 +475,13 @@ fn placements<'f>(
     (range, out)
 }
 
-/// Plants `stands` of `trees`, each copy that sways with a pose of its own.
+/// Plants `stands` of `trees`, each copy that sways with a pose of its own. Returns those that sway.
 pub(super) fn plant_grove(
     w: &mut SceneWriter<'_>,
     trees: &[Tree],
     stands: &[Stand],
     settings: &Settings,
-) -> Sway {
+) -> Vec<Swaying> {
     let mut swaying = Vec::new();
     for stand in stands {
         let parts = &trees[stand.model].parts;
@@ -553,10 +530,7 @@ pub(super) fn plant_grove(
             }
         }
     }
-    Sway {
-        copies: swaying,
-        bend: zeroed_bend(),
-    }
+    swaying
 }
 
 pub(super) fn grove(h: &Heights, models: usize) -> Vec<Stand> {

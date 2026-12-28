@@ -51,9 +51,10 @@ use orr_examples::shaders::altitude;
 use orr_examples::shaders::types::Mountains;
 use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
-    Capture, Options, Workers, assert_clean, device, enable_reconstruction, fixed_time, mount_at,
+    Capture, Options, Workers, assert_clean, breeze, device, enable_reconstruction, fixed_time,
+    mount_at,
 };
-use orr_terrain::grass::{self, Grass, GrassDesc, GrassSettings, Palette, Sun, Wind};
+use orr_terrain::grass::{self, Grass, GrassDesc, GrassSettings, Palette, Sun};
 use orr_terrain::ground::{
     Beds, FrameInput, Ground, GroundDesc, GroundSettings, Layer, Pipelines, Relief, Stones,
 };
@@ -441,6 +442,7 @@ fn run(options: &Options) -> Option<Capture> {
     sky.set_lights(&[w.add_light(&light).expect("sun")]);
     w.set_environment(sky.data());
     w.set_medium(sky.data());
+    w.set_wind(&breeze());
     drop(w);
     f.end().expect("end frame");
     let mut grass = grass_pipelines.map(|pipelines| {
@@ -576,8 +578,6 @@ fn run(options: &Options) -> Option<Capture> {
                 forward: camera.rotation() * Vec3::NEG_Z,
                 clip_from_eye: projection.clip_from_view(UVec2::from(extent))
                     * Mat4::from_quat(to_view),
-                time: t,
-                wind: Wind::default(),
                 sun: Sun {
                     direction: direction(sun),
                     over_sky: SUN_OVER_SKY,

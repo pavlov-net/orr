@@ -143,10 +143,27 @@ itself, so a tree keeps swaying when its cards stand in.
 
 ## Sway trees in the wind
 
-orr's wind writer fills the poses of swaying copies on the GPU each frame. The trees bend toward
-the wind with some inertia, as if on a spring, so they lag behind a change and overshoot a little.
-Each joint leans along that bend and sways in a wave of its own, both growing with its speed: half
-their largest at 2 m/s.
+A scene has one wind. Trees, fields of grass, and anything of your own that reads the scene's air
+move in it. Set it with [`SceneWriter::set_wind`](/rust/orr_scene/scenewriter/), once or whenever it
+changes:
+
+```rust
+use orr::math::Vec2;
+use orr::scene::Wind;
+
+s.set_wind(&Wind { velocity: Vec2::new(5.0, 1.5), ..Wind::default() });
+```
+
+`velocity` is in m/s along world x and z. At 5 m/s, a gentle breeze, leaves and twigs stir; 15 m/s, a
+near gale, bends trees half as far as any wind does. Everything takes a new wind at once, so change
+it over seconds, as weather does. `gustiness` is how far gusts swell and slacken the wind. They
+cross the scene at the wind's speed, so you see them pass over the grass and through the trees.
+
+For wind that differs over the ground, such as in the lee of a hill, add a
+[`WindField`](/rust/orr_scene/windfield/): a grid of velocities in a GPU buffer you write.
+
+orr's wind writer fills the poses of swaying trees on the GPU each frame. Each joint leans downwind
+and sways in a wave of its own, both by the wind at the tree.
 
 Give the copies a pose group that the GPU writes, with one pose block per copy, and turn on their
 pose within an `animation_range`:
@@ -173,35 +190,23 @@ let trees = s.add_instances(&InstancesDesc {
 })?;
 ```
 
-The bend lives in a GPU buffer you allocate once and keep: one
-[`WindBend`](/rust/orr_scene/windbend/) per cell of your wind field, or one without a field, all
-zero to start. Then call [`SceneCompute::sway`](/rust/orr_scene/scenecompute/) for those copies in
-`update_scenes`, once with every range of them:
+Then call [`SceneCompute::sway`](/rust/orr_scene/scenecompute/) for those copies in `update_scenes`,
+once with every range of them:
 
 ```rust
-use orr::gpu::MemoryKind;
-use orr::math::Vec2;
-use orr::scene::{Swaying, Wind, WindBend};
-
-let mut bend = renderer.device().gpu_malloc::<WindBend>(MemoryKind::Readback, 1, "bend")?;
-bend.as_mut_slice().unwrap().fill(bytemuck::Zeroable::zeroed());
+use orr::scene::Swaying;
 
 f.update_scenes(&mut |cx| {
     if cx.scene == scene {
-        let wind = Vec2::new(0.35, 0.1);
-        let copies = &[Swaying { copies: trees, parts }];
-        cx.sway(&Wind { copies, wind, field: None, bend: bend.gpu(), wake: None })
-            .expect("sway");
+        cx.sway(&[Swaying { copies: trees, parts }], None).expect("sway");
     }
 })?;
 ```
 
-`wind` is the prevailing wind's velocity along world x and z, as it is among the plants: 0.2 to 0.4
-moves a forest gently, and a few m/s lean its trees as a storm does. For air that changes over the
-ground, pass a [`WindField`](/rust/orr_scene/windfield/): a grid of velocities in a GPU buffer
-you write, sampled at each copy's root. Trees bend toward the air there plus a light breeze along
-`wind`. Gusts, shelter, and how the air moves are yours to model in that field; how trees answer
-it is orr's.
+To move something of your own in the same air, read it in your kernel with `air_at` from the Slang
+module `orr_scene`. `SceneRoot.air` is the frame's air and `SceneRoot.air_before` that of the scene's
+update before, for motion vectors. Both take positions about the render origin, from which
+`anchor_in_render_space` gives the place of a transform group's anchor.
 
 A copy merges joints into their parents as it gets smaller on screen, and stops swaying once its
 swing fits within `PixelSwitch::motion` pixels; a swaying copy holds on 15% farther, so one at the
@@ -236,6 +241,6 @@ have no aggregate.
 ## What stays in your app
 
 - **Placement**: where trees stand, and at what density.
-- **The wind field**: the air's speed and direction over the ground, and how it changes over
-  time.
+- **The weather**: how fast and which way the wind blows, how it changes over time, and where the
+  ground shelters from it.
 - **Terrain**: what the ground looks like under and between distant trees.

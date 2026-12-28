@@ -1,6 +1,6 @@
 //! orr_terrain's field of grass on the GPU: how bright the grass it leaves undrawn looks beside the
-//! blades themselves, where blades stand as the eye moves, how much a frame lists, and what clearings
-//! leave.
+//! blades themselves, where blades stand as the eye moves, how wind bends them, how much a frame
+//! lists, and what clearings leave.
 
 use std::f32::consts::{PI, TAU};
 
@@ -24,13 +24,13 @@ use orr_pack::{AssetId, Span, Target};
 use orr_scene::testing::{assert_clean, device, read_texture, renderer_desc, wait};
 use orr_terrain::gpu::Field;
 use orr_terrain::grass::{
-    Clearing, ClearingProfile, FrameInput, Grass, GrassDesc, GrassSettings, Palette, Pipelines,
-    SiteData, Sun, TILE_SIZE, Wind, tile_of,
+    Clearing, ClearingProfile, FrameInput, Grass, GrassDesc, GrassSettings, Look as Sways, Palette,
+    Pipelines, SiteData, Sun, TILE_SIZE, tile_of,
 };
 use tests::pack::dispatch;
 use tests::scene::{Workers, focus, mount_pack, time};
 use tests::terrain::linked_grass as linked;
-use tests::terrain::shaders::{clearings, tile};
+use tests::terrain::shaders::{clearings, slid, tile};
 
 use super::upload;
 
@@ -246,8 +246,6 @@ impl Bed {
                 eye: look.eye,
                 forward: look.forward,
                 clip_from_eye: PROJECTION.clip_from_view(EXTENT) * Mat4::from_quat(rotation),
-                time: 0.0,
-                wind: Wind::default(),
                 sun: look.sun,
                 site: self.grounds.gpu().offset(slot).cast::<PathData>(),
             };
@@ -582,6 +580,23 @@ fn standing(field: GpuPtr<Field>, at: IVec2, count: u32, origin: DVec3) -> Vec<[
             [p.x, p.y, p.z, b[3].into()]
         })
         .collect()
+}
+
+/// Wind bends a blade and leaves it as long as it was, so none outgrows the box it is culled by, and
+/// strays from the chord that rays trace no further than its triangles' `error` says.
+#[test]
+fn wind_leaves_a_blade_as_long_as_it_was() {
+    let count = 1 << 14;
+    let blades = run(&slid::MODULE, count, |blades| slid::Root {
+        blades,
+        count,
+        slide: Sways::default().sway,
+    });
+    for [length, top, stray] in blades {
+        assert!((length - 1.0).abs() < 0.04, "a blade is {length} as long");
+        assert!(top <= 1.0, "a blade rises to {top} of its length");
+        assert!(stray < 1.001, "a blade strays {stray} times its sag");
+    }
 }
 
 /// What a frame lists fits what the field makes room for, over ground that is grown all over, wherever

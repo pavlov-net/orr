@@ -71,7 +71,7 @@ void main(uint3 group: SV_GroupID, uint lane: SV_GroupThreadID)
     {
         uint below = lane < 32 ? countbits(alive[0] & ((1u << lane) - 1)) : countbits(alive[0]) + countbits(alive[1] & ((1u << (lane - 32)) - 1));
         BladeShape shape = blade_shape(b.yaw);
-        float3 sway = blade_sway(f, b, shape, f.wind);
+        float3 sway = blade_sway(f, b, shape, root.scene, false);
         BladeTone tone = blade_tone(f, b);
         BladePlace place = BladePlace(f, b);
         // A chord's normal is its triangle's.

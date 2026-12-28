@@ -81,10 +81,9 @@ use crate::world::{WorldPos, needs_rebase, origin_for};
 use orr_pack::AffineRows;
 mod probe;
 
-use crate::WindBend;
 use crate::shaders::types::FocusGpu;
 use crate::shaders::wind::WindRoot;
-use crate::wind::Wind;
+use crate::wind::{Ranges, Swaying, Wake};
 use crate::{
     BlobId, BlobTarget, DomeGpu, EditDesc, EditId, EditRef, Error, ExposureState, ProducerBatch,
     Result, SceneRoot, SeenView, TextureStreamEntry,
@@ -591,8 +590,6 @@ pub struct SceneCompute<'a, 'q> {
     pub features: SceneFeatures,
     /// Each view's last render of the scene, and their count.
     views: (GpuPtr<SeenView>, u32),
-    /// The wind bends [`Self::sway`] has stepped this frame, in any scene.
-    bent: Vec<GpuPtr<WindBend>>,
     device: &'a Device,
     window: &'a UploadWindow,
     pipelines: &'a Pipelines,
@@ -628,61 +625,61 @@ impl<'a> SceneCompute<'a, '_> {
         self.window.put_root(self.device, root)
     }
 
-    /// Records orr's wind writer for `wind`: it writes the pose of every part of each copy in its
-    /// ranges whose model's joints sway ([`orr_pack::mesh::MeshHeader::joints`]) and which the
-    /// scene may pose this frame. The first call of a frame for a [`Wind::bend`] steps it toward
-    /// the air by the frame's time. Each joint leans along the bend and sways in a wave of its own,
-    /// both by the bend's effect at the copy; a copy takes the part level of its model at its
+    /// Records orr's wind writer for `copies`: it writes the pose of every part of each copy whose
+    /// model's joints sway ([`orr_pack::mesh::MeshHeader::joints`]) and which the scene may pose
+    /// this frame. Each joint leans downwind and sways in a wave of its own, by the scene's wind
+    /// ([`SceneWriter::set_wind`]) at the copy; a copy takes the part level of its model at its
     /// distance, in finer ones where its joints turn past the angles the cook bounded them by,
     /// blending toward the next level, the next chain step's first, or rest where it stops swaying.
-    /// A [`Wind::wake`] pushes the joints it meets aside. Copies of other models are left alone.
-    pub fn sway(&mut self, wind: &Wind<'_>) -> Result<()> {
-        let listed = crate::wind::Ranges::of(wind.copies);
+    /// `wake`, a body brushing through the copies, pushes the joints it meets aside. Copies of
+    /// other models are left alone.
+    ///
+    /// One call for all of a scene's copies is one pass over the GPU; each further call has the GPU
+    /// wait between them.
+    pub fn sway(&mut self, copies: &[Swaying], wake: Option<&Wake>) -> Result<()> {
+        let listed = Ranges::of(copies);
         let (Some(&slots), Some(&groups)) = (listed.slots_end.last(), listed.groups_end.last())
         else {
             return Ok(());
         };
         let origin = self.foci.first().map_or(DVec3::ZERO, |f| f.position);
-        let wake = match wind.wake.and_then(|w| w.gpu(origin)) {
+        let wake = match wake.and_then(|w| w.gpu(origin)) {
             Some(w) => self.put(&w)?,
             None => GpuPtr::NULL,
         };
-        let root = WindRoot {
+        let (views, view_count) = self.views;
+        let air = self.entries.cpu.lock().unwrap().air;
+        let root = self.put_root(&WindRoot {
+            scene: self.root,
+            air: self.put(&air.followed(origin))?,
+            views,
+            wake,
             ranges: self.put_slice(&listed.ranges)?,
             slots_end: self.put_slice(&listed.slots_end)?,
             groups_end: self.put_slice(&listed.groups_end)?,
             range_count: listed.ranges.len() as u32,
             slots,
             groups,
-            ..crate::wind::root(
-                self.root,
-                self.views,
-                wind,
-                wake,
-                self.time.absolute,
-                origin,
-            )
-        };
-        let [cells, copies, groups] = crate::wind::grids(wind, &root);
-        let root = self.put_root(&root)?;
+            view_count,
+            // The kernel's waves repeat every 1000 s.
+            time: self.time.absolute.rem_euclid(1000.0) as f32,
+            _pad0: 0,
+        })?;
         self.cmd.begin_pass("wind", false);
-        if !self.bent.contains(&wind.bend) {
-            self.bent.push(wind.bend);
-            let pipeline = self.pipelines.get(self.pipelines.own.bend);
-            self.cmd.dispatch(pipeline, root, cells);
-            self.cmd
-                .barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-        }
-        let pipeline = self.pipelines.get(self.pipelines.own.exceed);
-        self.cmd.dispatch(pipeline, root, copies);
+        let own = &self.pipelines.own;
+        let parts = dispatch_grid(groups);
+        let between =
+            |cmd: &mut CommandList| cmd.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+        self.cmd.dispatch(
+            self.pipelines.get(own.exceed),
+            root,
+            dispatch_grid(slots.div_ceil(64)),
+        );
+        between(self.cmd);
         self.cmd
-            .barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-        let pipeline = self.pipelines.get(self.pipelines.own.exceed_joints);
-        self.cmd.dispatch(pipeline, root, groups);
-        self.cmd
-            .barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-        let pipeline = self.pipelines.get(self.pipelines.own.sway);
-        self.cmd.dispatch(pipeline, root, groups);
+            .dispatch(self.pipelines.get(own.exceed_joints), root, parts);
+        between(self.cmd);
+        self.cmd.dispatch(self.pipelines.get(own.sway), root, parts);
         self.cmd.end_pass();
         Ok(())
     }
@@ -1969,6 +1966,7 @@ impl Scenes {
                 scene.free_skinned(cpu, first, count);
             }
             cpu.ptlas.retire(completed);
+            cpu.air.step(desc.time.delta);
             scene.retire(cpu, completed);
         }
         core.mounts.retire(completed, &core.materials);
@@ -2579,6 +2577,7 @@ impl<'a> Frame<'a> {
             window: &self.core.windows[self.core.window],
             seq: &self.core.seq,
             frame: self.id,
+            time: self.time,
             cell_log2: self.core.cell_log2,
             model_cpu: &self.core.model_cpu,
             forms: &self.core.forms,
@@ -2882,6 +2881,9 @@ impl<'a> Frame<'a> {
             }
             let (run_states, run_state_free, run_state_released, run_state_capacity) =
                 cpu.ptlas.run_state_tables();
+            let origin = crate::world::render_origin(cpu.origin_cell, core.cell_log2);
+            let air = cpu.air;
+            let before = cpu.air_shown.replace(air).unwrap_or(air);
             let root = SceneRoot {
                 instances: t.instances.gpu(),
                 slot_state: t.slot_state.gpu(),
@@ -2910,6 +2912,8 @@ impl<'a> Frame<'a> {
                 environment: cpu.environment.unwrap_or(0),
                 medium: cpu.medium.unwrap_or(0),
                 surface_data: cpu.surface_data,
+                air: window.put(device, &air.about(origin))?,
+                air_before: window.put(device, &before.about(origin))?,
                 tlas: tlas.unwrap_or_else(|| device.empty_tlas()),
                 part_slots: cpu.ptlas.part_slots(),
                 part_pixels: cpu.ptlas.part_pixels(),
@@ -3204,7 +3208,6 @@ impl<'a> Frame<'a> {
         }
         drop(pages);
         core.mounts.record_edit_history(&mut list);
-        let mut bent = Vec::new();
         for &(scene, root, batches, ref foci, light_tables, features, views) in &roots {
             let entries = core.scene(scene)?;
             let mut sc = SceneCompute {
@@ -3217,7 +3220,6 @@ impl<'a> Frame<'a> {
                 light_tables,
                 features,
                 views,
-                bent: std::mem::take(&mut bent),
                 device,
                 window,
                 pipelines: self.pipelines,
@@ -3225,7 +3227,6 @@ impl<'a> Frame<'a> {
             };
             let consumer = orr_gpu::zone!("scene compute");
             compute(&mut sc);
-            bent = sc.bent;
             drop(consumer);
             list.barrier(Stages::ALL, Stages::ALL, Hazards::empty());
         }

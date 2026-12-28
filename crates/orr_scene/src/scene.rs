@@ -15,6 +15,7 @@ use orr_pack::mesh::{Section, SurfaceClass};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::FocusPoint;
+use crate::air::{Air, Wind};
 use crate::decals::{Bins, Decal, DecalChannels, DecalId, Listing, decal_gpu, listing};
 use crate::domes::{Dome, DomeId};
 use crate::groom::{self, GroomDesc, GroomPose};
@@ -47,6 +48,7 @@ use crate::splats::{SplatField, SplatsDesc};
 use crate::subd::{self, SubdDesc};
 use crate::table::{Column, Table, TableCopy, grown, grown_to_hold};
 use crate::tessellate::Patterns;
+use crate::time::FrameTime;
 use crate::traverse::Cuts;
 use crate::upload::{Op, Record};
 use crate::view::ViewHistoryId;
@@ -1167,6 +1169,9 @@ pub(crate) struct SceneCpu {
     /// `None` until `set_medium`: a data-free type's call sets null.
     pub(crate) medium: Option<u64>,
     pub(crate) surface_data: u64,
+    pub(crate) air: Air,
+    /// The air of the scene's last update.
+    pub(crate) air_shown: Option<Air>,
     pub(crate) near_range: f32,
     pub(crate) ptlas: Ptlas,
     pub(crate) lights: crate::lights::LightKinds,
@@ -2667,6 +2672,8 @@ impl Scene {
                 environment_drawn: false,
                 medium: None,
                 surface_data: 0,
+                air: Air::default(),
+                air_shown: None,
                 near_range: 256.0,
                 ptlas: Ptlas::new(device, desc)?,
                 lights: crate::lights::LightKinds::default(),
@@ -2742,6 +2749,7 @@ pub struct SceneWriter<'f> {
     pub(crate) window: &'f UploadWindow,
     pub(crate) seq: &'f AtomicU64,
     pub(crate) frame: u64,
+    pub(crate) time: FrameTime,
     pub(crate) cell_log2: u32,
     /// Sections and animated parts by `ModelId`.
     pub(crate) model_cpu: &'f [ModelCpu],
@@ -4840,9 +4848,31 @@ impl<'f> SceneWriter<'f> {
         self.scene.cpu.lock().unwrap().medium = Some(data.address().0);
     }
 
+    /// The frame's time.
+    pub fn time(&self) -> FrameTime {
+        self.time
+    }
+
     /// Consumer data for linked surfaces whose material names none (`MaterialGpu::data`).
     pub fn set_surface_data(&mut self, data: GpuAddress) {
         self.scene.cpu.lock().unwrap().surface_data = data.0;
+    }
+
+    /// Sets the wind over the scene from this frame on. Panics on a wind that is not finite and on a
+    /// field without cells or whose cells have no size.
+    pub fn set_wind(&mut self, wind: &Wind) {
+        let field = wind.field.as_ref().is_none_or(|f| {
+            f.cells != GpuPtr::NULL
+                && f.size.min_element() > 0
+                && f.cell > 0.0
+                && f.cell.is_finite()
+                && f.corner.is_finite()
+        });
+        assert!(
+            wind.velocity.is_finite() && wind.gustiness.is_finite() && field,
+            "not a wind: {wind:?}"
+        );
+        self.scene.cpu.lock().unwrap().air.wind = *wind;
     }
 }
 

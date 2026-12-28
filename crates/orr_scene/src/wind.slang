@@ -3,12 +3,9 @@
 // block of its pose group.
 //
 // Every joint turns about its pivot by its lean and a sway wave, both scaled by the influence of
-// the plants' bend at the copy's root, about the axis across that bend; a part takes the turns of
-// its joint and every joint above it. Joints the copy's part level merges into their parents do
-// not turn, and the others' amplitudes blend toward what follows the level (`part_level`).
-//
-// The bend follows the wind with inertia, per cell of the wind's field: a spring pulls it toward
-// the air's velocity plus a breeze along the prevailing wind.
+// the air's speed at the copy's root, about the axis across that air; a part takes the turns of its
+// joint and every joint above it. Joints the copy's part level merges into their parents do not
+// turn, and the others' amplitudes blend toward what follows the level (`part_level`).
 //
 // Where the joints turn past the angles the cook bounded their merges by, the copy is measured
 // as nearer by the largest factor by which any joint passes its bound (`exceed_joints`), counting the
@@ -29,20 +26,11 @@ import orr_shaders.abi;
 import orr_shaders.math;
 import orr_shaders.random;
 import orr_shaders.sampling;
+import orr_scene.air;
 import orr_scene.tables;
 import orr_scene.hit;
 import orr_scene.visibility;
 import orr_scene.foliage;
-
-/// The plants' bend toward the wind in a cell of the wind's field, which the sway writer keeps
-/// from frame to frame: all zero before its first.
-public struct WindBend
-{
-    float2 deflection; ///< the bend, a speed, world x and z, m/s
-    float2 velocity;   ///< how fast it changes
-    uint settled;      ///< 0 before its first frame
-    uint _pad;         ///< zero
-}
 
 /// The most points of a wake's trail.
 [Host] public static const uint WAKE_POINTS = 24;
@@ -86,9 +74,8 @@ struct WindRange
 struct WindRoot
 {
     SceneRoot* scene;
-    float2* field;       // the air's velocity per field cell, world x and z, x-major; null: `wind` everywhere
+    AirGpu* air;         // as trees follow it, in the frame of the scene's first focus
     SeenView* views;     // `view_count`: each view's last render of the scene
-    WindBend* bend;      // per field cell; one without a field
     WakeGpu* wake;       // null: none
     WindRange* ranges;   // `range_count`
     uint* slots_end;     // per range, the slots of those up to it
@@ -97,20 +84,13 @@ struct WindRoot
     uint slots;          // in every range
     uint groups;         // workgroups of `sway` in every range
     uint view_count;
-    uint size_x;         // field cells along x; 1 without a field
-    uint size_z;         // field cells along z; 1 without a field
-    float cell;          // m per field cell edge
     float time;          // s, in a 1000 s cycle
-    float4 wind;         // xy: the prevailing wind; zw: the field's corner, x and z in the frame of
-                         // the scene's first focus
+    uint _pad0;
 }
 ORR_ROOT(WindRoot);
 
-// Wind speed to influence, half at 2.
-float influence(float speed)
-{
-    return speed / (speed + 2.0);
-}
+// The wind that bends plants half as far as any does, m/s: a near gale.
+static const float HALF_BENT = 15.0;
 
 // The most a joint turns, radians.
 static const float MOST_TURN = 0.3;
@@ -120,65 +100,9 @@ static const float REFERENCE_CHAIN = 12.0;
 static const float MOST_COMPENSATION = 4.0;
 static const uint LEAST_COMPENSATED_DEPTH = 2;
 
-// The share of the prevailing wind plants bend to beside the air.
-static const float BREEZE = 0.15;
-// The bend's spring, per s^2, its damping, per s, the bend past which the spring weakens to keep
-// its pull, m/s, and the share of its velocity it keeps per step.
-static const float BEND_SPRING = 3.0;
-static const float BEND_DAMPING = 1.8;
-static const float BEND_STRETCH = 5.0;
-static const float BEND_KEEP = 0.995;
-// The wind influence the cook bounds a model's merges at (orr_cook's `WIND_INFLUENCE`): that of a
-// speed of 0.4.
-static const float NOMINAL_WIND = 0.4 / 2.4;
+// The wind influence the cook bounds a model's merges at (orr_cook's `WIND_INFLUENCE`).
+static const float NOMINAL_WIND = 1.0 / 6.0;
 static const float LARGEST_FLOAT = 3.4028235e38;
-// The longest step the bend takes in one frame, s: the spring diverges past about 0.7 s, and a
-// pause or hitch makes a frame's time arbitrarily long.
-static const float MOST_BEND_STEP = 0.5;
-
-// The field cell of render-space point `p`: 0 without a field.
-uint cell_at(float3 p)
-{
-    if (root.field == nullptr)
-        return 0;
-    int2 hi = int2(root.size_x, root.size_z) - 1;
-    int2 c = clamp(int2(floor((p.xz - root.wind.zw) / root.cell)), int2(0), hi);
-    return c.y * root.size_x + c.x;
-}
-
-// Steps each cell's bend by the frame's time, at most `MOST_BEND_STEP`, toward the air's velocity
-// plus the breeze: a spring-damper, which a new bend starts settled on. A paused frame, of no time,
-// leaves it be.
-[shader("compute")]
-[numthreads(64, 1, 1)]
-void bend(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
-{
-    uint c = grid_index(group) * 64 + lane.x;
-    if (c >= root.size_x * root.size_z)
-        return;
-    float2 air = root.field == nullptr ? root.wind.xy : root.field[c];
-    float2 target = air + root.wind.xy * BREEZE;
-    WindBend b = root.bend[c];
-    float dt = min(root.scene.delta_time, MOST_BEND_STEP);
-    // A paused frame holds the bend as it stands.
-    if (b.settled != 0 && !(dt > 0.0))
-        return;
-    if (b.settled == 0)
-    {
-        b.deflection = target;
-        b.velocity = float2(0.0);
-        b.settled = 1;
-        root.bend[c] = b;
-        return;
-    }
-    float2 apart = target - b.deflection;
-    float far = length(apart);
-    float spring = far > BEND_STRETCH ? BEND_SPRING * BEND_STRETCH / far : BEND_SPRING;
-    float2 acceleration = spring * apart - BEND_DAMPING * b.velocity;
-    b.velocity = b.velocity * BEND_KEEP + acceleration * dt;
-    b.deflection += b.velocity * dt;
-    root.bend[c] = b;
-}
 
 // sin(2 pi t / period + phase) at `time` in a 1000 s cycle, the period snapped to a whole number of
 // them in a cycle.
@@ -344,10 +268,12 @@ void exceed(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
     Placement pl;
     if ((model.chain_flags & CHAIN_RUNS) == 0 || !focus_placement(s, s.groups + base.group, base.group_index, 0, pl))
         return;
-    float share = moving_share(s, base, copy_distance(s, model, pl));
-    float strength = influence(length(root.bend[cell_at(pl.translation)].deflection)) * share;
     // A state no writer measured this frame reads as 0 (`run_exceed`).
-    if (share == 0.0 || (wake_over(model, pl) == nullptr && strength <= NOMINAL_WIND))
+    float share = moving_share(s, base, copy_distance(s, model, pl));
+    if (share == 0.0)
+        return;
+    float strength = length(air_bend(root.air, pl.translation, HALF_BENT)) * share;
+    if (wake_over(model, pl) == nullptr && strength <= NOMINAL_WIND)
         return;
     RunStateGpu* run = take_run_state(s, s.slot_state + slot);
     if (run == nullptr)
@@ -399,7 +325,7 @@ void exceed_joints(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
     Placement pl;
     if (part >= mesh.motion_joints || !focus_placement(s, s.groups + base.group, base.group_index, 0, pl))
         return;
-    float strength = influence(length(root.bend[cell_at(pl.translation)].deflection));
+    float strength = length(air_bend(root.air, pl.translation, HALF_BENT));
     WakeGpu* wake = wake_over(model, pl);
     float compensation = chain_compensation(mesh);
     float share = moving_share(s, base, copy_distance(s, model, pl));
@@ -443,9 +369,6 @@ void sway(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
     // Most copies of a range may lie past where the animation pass poses any.
     if (s.focus_count != 0 && copy_distance(s, model, pl) > instance_animation_range(base) * ANIMATION_HYSTERESIS)
         return;
-    float2 wind = root.bend[cell_at(pl.translation)].deflection;
-    float speed = length(wind);
-    float strength = influence(speed);
     // How far its joints pass their bounds, as `exceed_joints` found and the animation pass reads it.
     RunStateGpu* runs = run_state(s, st.runs);
     float distance;
@@ -491,11 +414,12 @@ void sway(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
     }
 
     // The wind across the copy in mesh space: the axis a joint turns about to lean downwind.
+    float2 bend = air_bend(root.air, pl.translation, HALF_BENT);
+    float strength = length(bend);
     float3x3 to_mesh = linear_inverse(pl.linear);
     float3 up = unit_direction(mul(to_mesh, float3(0, 1, 0)), float3(0, 1, 0));
-    float3 along = mul(to_mesh, float3(wind.x, 0.0, wind.y));
+    float3 along = mul(to_mesh, float3(bend.x, 0.0, bend.y));
     float3 axis = unit_direction(cross(up, along - up * dot(along, up)), float3(1, 0, 0));
-    float lean_on = speed > 0.001 ? strength : 0.0;
 
     float compensation = chain_compensation(mesh);
     WakeGpu* wake = wake_over(model, pl);
@@ -522,7 +446,7 @@ void sway(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
                 r0 = 1.0;
             float period = depth == 0 ? 6.0 + r3 * 3.0 : leaf ? 1.2 + r3 * 0.6 : 4.0 - relative * 2.0 + r3;
             float phase = (r0 + r1) * PI + float(block & 0xff) * 0.1;
-            float angle = sway_wave(root.time, period, phase) * (a.y + a.z) * strength + a.x * lean_on;
+            float angle = (sway_wave(root.time, period, phase) * (a.y + a.z) + a.x) * strength;
             // The wake turns the joint sideways by the push on its shaft, gated off toward the
             // trunk; both turns add as rotation vectors.
             float3 turn = axis * angle;

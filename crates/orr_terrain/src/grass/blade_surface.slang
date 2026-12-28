@@ -34,8 +34,8 @@ public struct BladeGeometry : IDrawn
         blade_grow(f, tile, b);
         float widen = blade_lod(f, item, b, away);
         BladeShape s = blade_shape(b.yaw);
-        float3 sway = blade_sway(f, b, s, f.wind);
-        float3 before = blade_sway(f, b, s, f.wind_before);
+        float3 sway = blade_sway(f, b, s, i.scene, false);
+        float3 before = blade_sway(f, b, s, i.scene, true);
         BladePlace place = BladePlace(f, b);
         uint triangle = i.primitive % per;
         DrawnTriangle t;
@@ -73,7 +73,7 @@ public struct BladeGeometry : IDrawn
         // root, and a blade's sag from the chord through its root and tip.
         bool exact = !tufts && steps == FULL_STEPS && widen <= 1.0 && cell_exact(f, tile, index % CELL_COUNT)
             && blade_traced(f, b, cast_distance(f, b.root.xz));
-        t.error = exact ? 0.0 : tufts ? BLADE_LENGTH * b.height : blade_sag(s, b, widen);
+        t.error = exact ? 0.0 : tufts ? BLADE_LENGTH * b.height : blade_sag(s, b, widen, sway);
         return t;
     }
 }

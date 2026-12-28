@@ -39,6 +39,8 @@ import orr_shaders.abi;
 import orr_shaders.math;
 import orr_shaders.random;
 __exported import orr_terrain.grass.bands;
+import orr_scene.air;
+import orr_scene.tables;
 import orr_terrain.grass.clearing;
 import orr_terrain.grass.inputs;
 import orr_terrain.grass.level_site;
@@ -102,14 +104,12 @@ public struct DrawTile
     public uint2 windows;       // one frustum bit per square of four cells, in Morton order
 }
 
-// The wind over a field at one time.
-public struct FieldWind
+// How a field's blades answer the air in a frame.
+public struct BladeSway
 {
-    public float2 slide;        // how far a tip slides along x and z at the most, over its blade's height
-    public float2 crest;        // rad per m along x and z: how fast the sway's phase falls, so crests travel downwind
-    public float phase;         // rad: the sway's phase at the entry space's origin
-    public float gust;          // 0 to 1: how much slow gusts swell and slacken the sway
-    public float gust_phase;    // rad
+    public float slide;         // m per m of a blade's height: how far the strongest wind slides its tip
+    public float stiffness;     // m/s: the wind that slides it half as far
+    public float swing;         // rad: how far the blades' own swing has turned
 }
 
 // The field this frame.
@@ -159,8 +159,8 @@ public struct Field
     public float width_min;     // m: a blade's width at its widest, from this
     public float width_span;    // to this more
     public float height_max;    // m: the tallest a blade's height comes out, before its arc
-    public FieldWind wind;
-    public FieldWind wind_before; // the frame before's, in this frame's entry space
+    public BladeSway sway;
+    public BladeSway sway_before; // the last written frame's
     public float survival_scale; // 1 over the m a clump of the survival noise spans
     public float clumpiness;    // 0 to 1: the survival noise's share of a blade's threshold
     public float tuft_least;    // 0 to 1: how tightly blades gather in tufts where they do least
@@ -186,7 +186,7 @@ public struct Field
     public float height_mean;   // m: a blade's on average, before its palette and cover scale it
     public float depth_per_height; // m: what the blades over a m^2 hide of a plane, whichever way it faces, per m of their height
     public float3 soil;         // the albedo of the ground under the blades on the whole, linear Rec.2020
-    public uint _pad0;
+    public uint3 _pad0;
 }
 
 public struct Blade
@@ -549,18 +549,23 @@ public uint kept_ranks(uint ranks, float keep)
     return min(uint(ceil(keep * float(ranks))), ranks);
 }
 
-// The sway of blade `b` of shape `s` in `wind`: its tip's sideways slide in m, in x and z, and in y the
-// factor that then keeps the blade as long as it stands. It slides along the wind, in a phase that falls
-// downwind so crests travel with it, each blade a little out of step, under gusts that swell and slacken
-// across the field.
-public float3 blade_sway(Field* f, Blade b, BladeShape s, FieldWind wind)
+// The share of its slide by which a blade swings back and forth by itself.
+static const float SWINGS = 0.35;
+
+// The sway (`blade_slid`) of blade `b` of shape `s` in the air of `scene`, or `before` as it swayed in the
+// last frame. Each blade swings in a phase of its own.
+public float3 blade_sway(Field* f, Blade b, BladeShape s, SceneRoot* scene, bool before)
 {
-    float2 w = field_world(f, b.root.xz);
-    float phase = wind.phase + pcg_float(b.seed + 14) * 1.57 - dot(b.root.xz, wind.crest);
-    float gust = lerp(1.0, 0.6 + 0.4 * sin(wind.gust_phase + w.x * 0.11 + w.y * 0.09), wind.gust);
-    float2 slide = wind.slide * (b.height * gust * sin(phase));
-    float3 tip = blade_arc(s, b.height, 1.0);
-    return float3(slide.x, length(tip) / length(tip + float3(slide.x, 0.0, slide.y)), slide.y);
+    BladeSway sway = f.sway;
+    AirGpu* air = scene.air;
+    if (before)
+    {
+        sway = f.sway_before;
+        air = scene.air_before;
+    }
+    float3 at = b.root + anchor_in_render_space(scene, scene.groups + f.group);
+    float own = 1.0 - SWINGS + SWINGS * sin(sway.swing + TWO_PI * pcg_float(b.seed + 14));
+    return blade_slid(s, b.height, air_bend(air, at, sway.stiffness) * (sway.slide * b.height * own));
 }
 
 // Vertex `k` of a ribbon of `steps` pieces: across (-1 left, 1 right, 0 the tip) and along (0 root,
@@ -630,6 +635,22 @@ float3 blade_arc(BladeShape s, float height, float along)
     return float3(-s.across.y * ahead, reach * (sin(a) - s.sin_root), s.across.x * ahead);
 }
 
+// How fast that point moves with `along` where wind slides the blade's tip by `slide`.
+float3 blade_tangent(BladeShape s, float height, float2 slide, float along)
+{
+    float length = BLADE_LENGTH * height;
+    float a = s.lean.x + s.lean.y * along;
+    return float3(slide.x - s.across.y * length * sin(a), length * cos(a), slide.y + s.across.x * length * sin(a));
+}
+
+// Its sway where wind slides its tip by `slide` m along x and z: the slide in x and z, and in y the
+// factor that then keeps the blade as long as it stands, by a Gauss rule of two points.
+public float3 blade_slid(BladeShape s, float height, float2 slide)
+{
+    float slid = length(blade_tangent(s, height, slide, 0.21132487)) + length(blade_tangent(s, height, slide, 0.78867513));
+    return float3(slide.x, 2.0 * BLADE_LENGTH * height / slid, slide.y);
+}
+
 // The unit direction across a blade of shape `s` `along` its length: its root's, turned about the arc
 // by its twist.
 float3 blade_across(BladeShape s, float along)
@@ -655,12 +676,8 @@ public float3 blade_point(BladeShape s, Blade b, float scale, float3 sway, float
 public float3 blade_face_normal(BladeShape s, Blade b, float3 sway, float along)
 {
     float3 across = float3(s.across.x, 0.0, s.across.y);
-    float3 forward = float3(-s.across.y, 0.0, s.across.x);
-    float length = BLADE_LENGTH * b.height;
-    float a = s.lean.x + s.lean.y * along;
-    float3 tangent = forward * (length * sin(a)) + float3(sway.x, length * cos(a), sway.z);
     float turn = s.twist * along;
-    return normalize(cross(across, tangent)) * cos(turn) - across * sin(turn);
+    return normalize(cross(across, blade_tangent(s, b.height, sway.xz, along))) * cos(turn) - across * sin(turn);
 }
 
 // Its shading normal at `at` of a ribbon: its face's, tilted toward the vertex's edge by
@@ -670,12 +687,13 @@ public float3 blade_normal(BladeShape s, Blade b, float3 sway, float2 at)
     return normalize(blade_face_normal(s, b, sway, at.y) + blade_across(s, at.y) * (at.x * BLADE_ROUNDING));
 }
 
-// How far a ribbon of it, `scale` times as wide, strays from the chord of its root and tip that rays
+// How far a ribbon of it, `scale` times as wide and swayed by `sway`, strays from the chord of its root and tip that rays
 // trace: the arc's sagitta, the taper's bulge past the chord's edges, and how far its twist lifts them.
-public float blade_sag(BladeShape s, Blade b, float scale)
+public float blade_sag(BladeShape s, Blade b, float scale, float3 sway)
 {
     float bend = s.lean.y;
-    return BLADE_LENGTH * b.height * (1.0 - cos(0.5 * bend)) / bend + (0.3 + 0.52 * abs(s.twist)) * b.width * scale;
+    return BLADE_LENGTH * b.height * sway.y * (1.0 - cos(0.5 * bend)) / bend
+        + (0.3 + 0.52 * abs(s.twist)) * b.width * scale;
 }
 
 // The cosine and sine of each tuft arm's turn from the blade's yaw.
