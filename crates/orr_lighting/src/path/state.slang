@@ -573,8 +573,9 @@ public static const uint PHOTON_SEEN = 1u << 31;
 [Host] public static const uint PATH_UPDATE_RECORD_WORDS = 4;
 public static const uint UPDATE_CELL_AT = 0;
 public static const uint UPDATE_VERTEX_AT = 1;
-// A vertex on an opaque surface, a scatter in an interior's medium, and the end of the path in a
-// cell, whose light the weight then holds for the raygen to add.
+// A vertex on an opaque surface; a scatter in an interior's medium, whose last word's other lanes
+// then take the light its job's seeded walks found; and the end of the path in a cell, whose light
+// the weight then holds for the raygen to add.
 public static const uint UPDATE_AT_SURFACE = 0;
 public static const uint UPDATE_AT_SCATTER = 1;
 public static const uint UPDATE_AT_END = 2;

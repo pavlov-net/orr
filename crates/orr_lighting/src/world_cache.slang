@@ -66,10 +66,10 @@ static const uint CACHE_UP_STREAM = 0x5F356495;
 
 // Points in the medium of a dielectric's interior have cells of their own, whose light comes from
 // every side: the mean radiance there, which a medium of albedo 1 scatters. Bucket 7 holds all of
-// it, and bucket 0, which no normal has, the part that has scattered or met a surface on its way,
-// for readers that take the lights themselves (`cache_medium_indirect`). Light in a medium varies
-// over its mean free path rather than over a surface's detail, so these cells are this many levels
-// above a surface's there.
+// it, and bucket 0, which no normal has, the part that readers which walk to the lights themselves
+// don't find (`cache_medium_indirect`, `CacheUpdate`). Light in a medium varies over its mean free
+// path rather than over a surface's detail, so these cells are this many levels above a surface's
+// there.
 static const uint CACHE_MEDIUM_LEVELS = 3;
 static const uint CACHE_BUCKET_INDIRECT = 0;
 static const uint CACHE_BUCKET_ALL = 7;
@@ -796,7 +796,7 @@ public bool cache_read_medium(WorldCacheGpu* c, SceneRoot* s, uint2 key, uint ca
     return last ? history > 0.0 : cache_settled(c, history);
 }
 
-// The mean radiance that has scattered or met a surface on its way to render-space `p` in a medium,
+// The part of the mean radiance at render-space `p` in a medium that a froxel's own walks don't find,
 // 0 where no cell holds any, with `u` drawing the cell.
 public float3 cache_medium_indirect(WorldCacheGpu* c, SceneRoot* s, float3 p, float4 u)
 {

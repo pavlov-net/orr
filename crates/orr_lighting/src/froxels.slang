@@ -151,9 +151,8 @@ public struct FroxelRoot
     WImage3D<float4> aerial_rgb;         // `volume.aerial_rgb`
     float ap_range;                      // m, the view's; the LUT's far end
     uint camera_medium;                  // the view's, MATERIAL_NONE for none
-    // Experiment: bits 0-7, one in how many lit frames the seeds inside the eye's interior run at
-    // least, 0 for all of them; bit 8 leaves out the light a medium scatters more than once; bits
-    // 9 on, the log2 of how many of its turns a steady froxel in the eye's interior takes one of
+    // Experiment: bit 0 has the froxels of the eye's interior take no light from the world cache;
+    // bits 1 on, the log2 of how many of its turns a steady froxel in the eye's interior takes one of
     // (`froxel_inner_turns`), 3 by its share of what the eye sees.
     uint trial;
     // The scene's, null where it has none or the view's paths take no bounces.
@@ -665,6 +664,16 @@ bool froxel_keeps_arrival(FroxelRoot r, EyeColumn c, uint3 f)
     return r.arrival.index != IMAGE_NONE && eye_holds(c, f.z, r.volume.grid.z, r.scene.near_range);
 }
 
+// Whether froxel `f`, whose column's interior is `c`, takes from the world cache all the light that
+// reaches it but the lights' along the straight way or the chain its own walks find: what the
+// interior scatters more than once or its surfaces send back, the environment's, which they bend,
+// and the lights' other chains, which one froxel's seeds find too rarely to show evenly. Update
+// paths bring the cells these (`CacheUpdate`).
+bool froxel_reads_cells(FroxelRoot r, EyeColumn c, uint3 f)
+{
+    return may(MAY_SCATTERING) && froxel_keeps_arrival(r, c, f) && r.cache != nullptr && (r.trial & 1) == 0;
+}
+
 // The Henyey-Greenstein anisotropy of a froxel's smoke from the luminance of its scatter words
 // and its anisotropy word: 0 for no scatter. The words round apart, so the ratio can stray past
 // ±1 by their rounding; it is kept in a particle's range (`particle_anisotropy`).
@@ -728,8 +737,9 @@ struct FroxelLocal
 // multiplies it: FROXEL_TILE_CANDIDATES tile samples, one direction of the environment drawn
 // uniformly over the sphere and one unshadowed directional light by selection weight, resampled
 // by luminance. The tiles draw the environment where it is brighter than its mean alone, which
-// the uniform direction covers; the two weigh the environment by the balance heuristic.
-FroxelLocal froxel_local(FroxelRoot r, uint3 f, float3 x, inout Sampler rng)
+// the uniform direction covers; the two weigh the environment by the balance heuristic. A froxel
+// that takes the environment from the world cache draws none of it (`cells`).
+FroxelLocal froxel_local(FroxelRoot r, uint3 f, float3 x, bool cells, inout Sampler rng)
 {
     FroxelLocal local;
     local.chosen = no_candidate();
@@ -758,7 +768,7 @@ FroxelLocal froxel_local(FroxelRoot r, uint3 f, float3 x, inout Sampler rng)
         float target = c.pdf > 0.0 ? luminance_rec2020(c.radiance) : 0.0;
         bool environment = c.kind == LIGHT_SAMPLE_ENVIRONMENT && sky;
         float w = target / (float(FROXEL_TILE_CANDIDATES) * c.pdf + (environment ? INV_FOUR_PI : 0.0));
-        if (!(w > 0.0) || !isfinite(w))
+        if (!(w > 0.0) || !isfinite(w) || (cells && c.kind == LIGHT_SAMPLE_ENVIRONMENT))
             continue;
         sum += w;
         if (u_choose * sum < w)
@@ -769,7 +779,7 @@ FroxelLocal froxel_local(FroxelRoot r, uint3 f, float3 x, inout Sampler rng)
     }
     float2 u_sky = rng.next2();
     float u_sky_choose = rng.next();
-    if (sky)
+    if (sky && !cells)
     {
         ResolvedLightSample c = no_candidate();
         c.dir = sample_uniform_sphere(u_sky);
@@ -994,7 +1004,7 @@ void froxel_store(FroxelRoot r, uint3 f, uint lights, float4 incident, float4 mo
 // interior before it leave of it, wait longest.
 uint froxel_inner_turns(FroxelRoot r, uint3 f)
 {
-    uint trial = r.trial >> 9;
+    uint trial = r.trial >> 1;
     if (trial == 0)
         return 1;
     EyeColumn c = r.volume.eye[f.y * r.volume.grid.x + f.x];
@@ -1382,26 +1392,27 @@ void froxel_sample_rays<S : ISurfaces>(FroxelRoot r, uint k, bool valid)
         uint3 f = indexed_froxel(r, r.lit[k]);
         Sampler rng = froxel_sampler(r, f);
         float3 x = froxel_sample(r, f, rng);
-        FroxelLocal local = froxel_local(r, f, x, rng);
+        EyeColumn column = r.volume.eye[f.y * r.volume.grid.x + f.x];
+        bool cells = froxel_reads_cells(r, column, f);
+        FroxelLocal local = froxel_local(r, f, x, cells, rng);
         // Whether the froxel's jobs walk and it lies in an interior, as the walk kernel found.
         uint walking = may(MAY_INTERIORS) ? r.rays[k].winner : r.walks != nullptr ? FROXEL_WALKS : 0;
         walks = (walking & FROXEL_WALKS) != 0;
         inside = (walking & FROXEL_INSIDE) != 0;
         // Its seeded walks run this frame by their chance (`seed_chance`), outside every interior
         // where they walk where no walk of the froxel's own would, and inside one after each job's
-        // own walk. Inside the interior the eye's column lies in, they always run: there the
-        // froxel keeps the distance each chain spends in the interior over its visibility
-        // (`FroxelRoot.arrival`), whose ratio a chain a seed meets rarely, weighing more in the
-        // frames it meets it, would sway. In a frame the froxel doesn't walk at none run.
+        // own walk. Inside the interior the eye's column lies in, they run only where the world cache
+        // brings no light of the chains they find, and then always: there the froxel keeps the
+        // distance each chain spends in the interior over its visibility (`FroxelRoot.arrival`),
+        // whose ratio a chain a seed meets rarely, weighing more in the frames it meets it, would
+        // sway. In a frame the froxel doesn't walk at none run.
         bool seeding = false;
         float3 coord = float3(0.0);
         bool held = walks && froxel_was_held(r, f, coord);
         out.walking = walks ? walk_chance(r, f, held) : 0.0;
         if (out.walking > 0.0)
         {
-            float chance = seed_chance(r, held, coord);
-            if (froxel_keeps_arrival(r, r.volume.eye[f.y * r.volume.grid.x + f.x], f))
-                chance = max(chance, 1.0 / float(max(r.trial & 255, 1u)));
+            float chance = cells ? 0.0 : froxel_keeps_arrival(r, column, f) ? 1.0 : seed_chance(r, held, coord);
             seeding = unit_float(pcg3d(uint3(r.lit[k], r.frame, r.seed ^ SEED_RUN_STREAM)).x) < chance;
             out.seeding = seeding ? chance : 0.0;
         }
@@ -1608,8 +1619,7 @@ void froxel_accumulate<M : IMedium>(FroxelRoot r, uint k)
         yield = lerp(yield, took ? 1.0 : 0.0, a);
     // A walk stands for the frames its froxel doesn't walk at too, so the limit is of its light in one.
     l = limit_incident(l / stands) * stands;
-    // The light a scattering interior scatters more than once, or that its surfaces send back.
-    if (may(MAY_SCATTERING) && inside && r.cache != nullptr && (r.trial & 256) == 0)
+    if (froxel_reads_cells(r, eye_column, f))
     {
         Sampler rng = froxel_sampler(r, f);
         float3 x = froxel_sample(r, f, rng);

@@ -1295,19 +1295,19 @@ public struct CacheUpdate
     private uint carry[UPDATE_VERTICES];    // the cell's `CacheCell.carry`, for the cells above it
     float3 scale[UPDATE_VERTICES];      // 1 / (throughput x albedo) per channel, 0 where the albedo is
     float3 before[UPDATE_VERTICES];     // the path's radiance on arrival
-    // Which of them are scatters in a medium, and the radiance the path had when it reached the
-    // next vertex after the last of them, where it did: what it gathered up to there came straight
-    // from the lights.
+    // Of the vertices that are scatters in a medium (`scatters`), the path's radiance at arrival and
+    // what it gathered since that the froxels take themselves: the lights' along the straight way or
+    // the chain an estimate's own walk finds. Whether the path has `gone` on from its last vertex, to
+    // the next, the environment or a cell.
+    private float3 direct[UPDATE_VERTICES];
     private uint scatters;
-    private bool went_on;
-    private float3 next;
+    private bool gone;
 
     __init()
     {
         count = 0;
         scatters = 0;
-        went_on = false;
-        next = float3(0.0);
+        gone = false;
         for (uint i = 0; i < UPDATE_VERTICES; i++)
         {
             keys[i] = 0;
@@ -1315,6 +1315,7 @@ public struct CacheUpdate
             carry[i] = 0;
             scale[i] = float3(0.0);
             before[i] = float3(0.0);
+            direct[i] = float3(0.0);
         }
     }
 
@@ -1337,39 +1338,48 @@ public struct CacheUpdate
         }
         else
             cell = cache_cell(r.cache, r.scene, position, normal, float3(0.5, 0.5, u), false);
-        went_on = false;
+        gone = false;
         fed = uint3(cell.key, cell.carry);
         keys[count] = cell.key;
         carry[count] = cell.carry;
         this.albedo[count] = albedo;
         scale[count] = select(weight > 1e-6, 1.0 / weight, float3(0.0));
         before[count] = radiance;
+        direct[count] = float3(0.0);
         count++;
         return true;
     }
 
-    // The path reached a vertex, or its end in a cell, with `radiance` gathered.
+    // The seeded walks of the last vertex's job brought the path `radiance`.
+    [mutating]
+    void strayed(float3 radiance)
+    {
+        if (count > 0 && !gone)
+            direct[count - 1] -= radiance;
+    }
+
+    // The path reached a vertex, the environment, or its end in a cell, with `radiance` gathered.
     [mutating]
     void reached(float3 radiance)
     {
-        if (!may(MAY_SCATTERING) || went_on)
+        if (!may(MAY_SCATTERING) || gone || count == 0)
             return;
-        went_on = true;
-        next = radiance;
+        gone = true;
+        direct[count - 1] += radiance;
     }
 
     // The path ended with `radiance`.
     [mutating]
     void finish(PathRoot r, float3 radiance)
     {
+        reached(radiance);
         for (uint i = 0; i < count; i++)
         {
             float3 sample = (radiance - before[i]) * scale[i];
             cache_add_up(r.cache, r.scene, keys[i], carry[i], r.frame, sample, unpack_rgb9e5(albedo[i]));
             if (may(MAY_SCATTERING) && (scatters & (1u << i)) != 0)
             {
-                bool last = i + 1 == count;
-                float3 indirect = last && !went_on ? float3(0.0) : (radiance - (last ? next : before[i + 1])) * scale[i];
+                float3 indirect = (radiance - direct[i]) * scale[i];
                 cache_add_up(r.cache, r.scene, cache_medium_indirect_key(keys[i]), carry[i], r.frame, indirect, float3(1.0));
             }
         }

@@ -232,13 +232,10 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "bounces" => l.max_bounces = int(),
             "sparse" => l.sparse_paths = int() != 0,
             "stages" => l.stage_passes = int() != 0,
-            // One in how many lit frames the seeds of a froxel inside the eye's interior run at
-            // least, and whether the froxels leave out light scattered more than once.
-            "inner_seeds" => froxels |= int().min(255),
             // The log2 of how many of its turns a froxel there takes one of, 3 by its share of what
-            // the eye sees.
-            "inner_turns" => froxels |= int().min(3) << 9,
-            "scatter_once" => froxels |= int().min(1) << 8,
+            // the eye sees, and whether the froxels take no light from the world cache.
+            "inner_turns" => froxels |= int().min(3) << 1,
+            "scatter_once" => froxels |= int().min(1),
             "frames" | "warm" | "rr" | "yaw" | "slide" | "cut" | "away" => {}
             _ => panic!("unknown key {key}"),
         }
