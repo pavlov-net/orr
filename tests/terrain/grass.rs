@@ -357,7 +357,7 @@ fn toward(up: f32, about: f32) -> Vec3 {
 
 /// Blades too far off for rays to trace, and the ground past the last of them, are as bright and as
 /// green as the same blades are where every one is drawn and traced: from low and from high, with the
-/// sun behind the eye, beside it and before it.
+/// sun behind the eye, beside it and before it, whether they are pale and waxy or dark and matte.
 #[test]
 fn grass_far_off_looks_as_its_blades_do() {
     const SKY: f32 = 3000.0;
@@ -390,7 +390,7 @@ fn grass_far_off_looks_as_its_blades_do() {
         cast_range: 0.0,
         ..GrassSettings::default()
     };
-    let palette = Palette {
+    let waxy = Palette {
         live: [0.222, 0.343, 0.106],
         dry: [0.414, 0.435, 0.171],
         dead_share: 0.25,
@@ -400,6 +400,13 @@ fn grass_far_off_looks_as_its_blades_do() {
         root: [0.333, 0.409, 0.185],
         tip_dryness: 0.8,
         roughness: [0.55, 0.85],
+    };
+    let matte = Palette {
+        live: [0.05, 0.06, 0.025],
+        dry: [0.08, 0.07, 0.03],
+        root: [0.06, 0.07, 0.03],
+        roughness: [1.0, 1.0],
+        ..waxy
     };
 
     let mut bed = Bed::new(SOIL, SKY);
@@ -430,7 +437,8 @@ fn grass_far_off_looks_as_its_blades_do() {
             looks.push((format!("{up} degrees up, sun {side}"), look));
         }
     }
-    let mut seen = |settings: GrassSettings, traced: bool, reference: bool| -> Vec<Vec3> {
+    type Kind = (Palette, f32);
+    let mut seen = |kind: Kind, settings: GrassSettings, traced: bool, reference: bool| {
         let mut desc = bed.desc(settings);
         if reference {
             desc.traced_surface = None;
@@ -438,7 +446,8 @@ fn grass_far_off_looks_as_its_blades_do() {
         let mut field = Grass::new(device(), &desc).unwrap();
         field.look.traced = traced;
         field.look.soil = SOIL;
-        field.set_palettes(&[palette]).unwrap();
+        field.look.translucency = kind.1;
+        field.set_palettes(&[kind.0]).unwrap();
         let means = looks.iter().map(|(_, look)| {
             let history = bed.r.create_view_history().unwrap();
             let view = Shot {
@@ -458,18 +467,21 @@ fn grass_far_off_looks_as_its_blades_do() {
             bed.r.destroy_view_history(history);
             sum / FRAMES as f32
         });
-        let means = means.collect();
+        let means: Vec<Vec3> = means.collect();
         bed.remove(field);
         means
     };
-    let blades = seen(near, true, true);
-    let (worn, ground) = (seen(near, false, false), seen(bare, true, true));
     let mut off = Vec::new();
-    for (k, (what, _)) in looks.iter().enumerate() {
-        for (far, is) in [("blades", worn[k]), ("ground", ground[k])] {
-            let ratio = is / blades[k];
-            if !(ratio - 1.0).abs().cmple(Vec3::splat(0.15)).all() {
-                off.push(format!("{what}: far {far} are {ratio} as bright"));
+    for (kind, of) in [("waxy", (waxy, 0.6)), ("matte", (matte, 1.0))] {
+        let blades = seen(of, near, true, true);
+        let worn = seen(of, near, false, false);
+        let ground = seen(of, bare, true, true);
+        for (k, (what, _)) in looks.iter().enumerate() {
+            for (far, is) in [("blades", worn[k]), ("ground", ground[k])] {
+                let ratio = is / blades[k];
+                if !(ratio - 1.0).abs().cmple(Vec3::splat(0.15)).all() {
+                    off.push(format!("{kind}, {what}: far {far} are {ratio} as bright"));
+                }
             }
         }
     }

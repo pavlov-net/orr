@@ -163,14 +163,15 @@ public float3 tone_whole(BladeTone t)
     return t.middle + ROOT_SEEN * (t.root - t.middle) + TIP_SEEN * (t.tip - t.middle);
 }
 
-/// The mean of `tone_whole` over the blades of a stand.
-public float3 stand_albedo(PaletteEntry p, float noise, float dryness)
+/// The mean of `tone_whole` over the blades of a stand in xyz, and of their roughness in w.
+public float4 stand_tone(PaletteEntry p, float noise, float dryness)
 {
     float chance = patch_dead(noise, patch_share(p, dryness));
+    float dead = 1.0 - (1.0 - chance) * (1.0 - p.dry_blade_share.w);
     // The mean over the random share that a tip has dried by.
     float dried = p.tip_dryness / 3.0;
     BladeTone t = { p.root, p.live_jitter.rgb, lerp(p.live_jitter.rgb, p.dry_blade_share.rgb, dried), p.live_roughness };
-    return lerp(tone_whole(t), p.dry_blade_share.rgb, 1.0 - (1.0 - chance) * (1.0 - p.dry_blade_share.w));
+    return lerp(float4(tone_whole(t), t.roughness), float4(p.dry_blade_share.rgb, p.dry_roughness), dead);
 }
 
 /// An albedo and a roughness as a blade's vertex word: 8 bits a channel of the albedo's square
