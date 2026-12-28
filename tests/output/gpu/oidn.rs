@@ -163,7 +163,7 @@ fn denoised(device: &Device, weights: &[u8]) -> Vec<f32> {
 }
 
 fn weights() -> Vec<u8> {
-    test_util::denoiser::oidn_weights().expect("Bazel sets OIDN_WEIGHTS")
+    test_util::denoiser::oidn_weights().expect("Bazel names the weights")
 }
 
 #[test]

@@ -401,7 +401,8 @@ pub(crate) fn reconstruct(renderer: &mut Renderer) -> Result<Arc<Rr>, String> {
     let none = || "this device runs no ray reconstruction".to_owned();
     #[cfg(all(feature = "oidn", not(target_vendor = "apple")))]
     if test_util::denoiser::asks_for_oidn() {
-        let weights = test_util::denoiser::oidn_weights().ok_or("OIDN_WEIGHTS is not set")?;
+        let weights =
+            test_util::denoiser::oidn_weights().ok_or("the weights' variable is not set")?;
         let inner = orr::output::Oidn::new(renderer.device(), &weights)
             .map_err(|e| format!("Open Image Denoise: {e}"))?;
         let on = renderer.set_reconstruction(controlled::Controlled {

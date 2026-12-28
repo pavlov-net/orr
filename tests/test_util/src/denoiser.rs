@@ -12,15 +12,15 @@ pub fn asks_for_oidn() -> bool {
     }
 }
 
-/// The weights `ORR_DENOISER` asks for, the full network's without it: the file `OIDN_WEIGHTS`
-/// names, as Bazel sets it, or the pruned network's beside it. `None` where it is not set.
+/// The weights `ORR_DENOISER` asks for: the file `OIDN_WEIGHTS` names, or `OIDN_PRUNED_WEIGHTS`
+/// for `oidn-pruned`, as Bazel sets them. `None` where the variable is not set.
 pub fn oidn_weights() -> Option<Vec<u8>> {
-    let mut path = env::var("OIDN_WEIGHTS").ok().filter(|p| !p.is_empty())?;
-    if env::var("ORR_DENOISER").is_ok_and(|d| d == "oidn-pruned") {
-        let full = path.strip_suffix("_mvzb_i8.tza");
-        let full =
-            full.unwrap_or_else(|| panic!("OIDN_WEIGHTS {path}: no pruned network beside it"));
-        path = format!("{full}_mvzb_game_i8.tza");
-    }
-    Some(std::fs::read(&path).unwrap_or_else(|e| panic!("OIDN_WEIGHTS {path}: {e}")))
+    let pruned = env::var("ORR_DENOISER").is_ok_and(|d| d == "oidn-pruned");
+    let name = if pruned {
+        "OIDN_PRUNED_WEIGHTS"
+    } else {
+        "OIDN_WEIGHTS"
+    };
+    let path = env::var(name).ok().filter(|p| !p.is_empty())?;
+    Some(std::fs::read(&path).unwrap_or_else(|e| panic!("{name} {path}: {e}")))
 }

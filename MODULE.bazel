@@ -390,25 +390,21 @@ http_archive(
 ]
 
 # The weights of Open Image Denoise 3's temporal denoiser (Apache 2.0), as 8-bit integers: Intel's
-# and those of a smaller network pruned from it.
-git_repository(
+# network, and a smaller one that ZDisket pruned from it. Renovate follows both repositories'
+# branches.
+http_file(
     name = "oidn_weights",
-    build_file_content = """
-filegroup(
-    name = "all",
-    srcs = glob(["weights/rtvtdu_col_dsalb_nrm_rgh_z_mvzb*_i8.tza"]),
-    visibility = ["//visibility:public"],
+    downloaded_file_path = "rtvtdu_col_dsalb_nrm_rgh_z_mvzb_i8.tza",
+    sha256 = "24d1eb050a86b5b0c35ccdeb5b7c317297415ff6c1d3cab93650a979c5211b1f",
+    # raw.githubusercontent.com has only the file's Git LFS pointer.
+    url = "https://media.githubusercontent.com/media/RenderKit/oidn-weights/8dbb37d77409ddc85afe581898600b2d6e175358/rtvtdu_col_dsalb_nrm_rgh_z_mvzb_i8.tza",
 )
 
-alias(
-    name = "weights",
-    actual = "weights/rtvtdu_col_dsalb_nrm_rgh_z_mvzb_i8.tza",
-    visibility = ["//visibility:public"],
-)
-""",
-    commit = "3b14ebc78fcdcc1868d96edeb2a87dd73e4e045a",
-    remote = "https://github.com/ZDisket/oidn3-vulkan",
-    sparse_checkout_patterns = ["/weights/"],
+http_file(
+    name = "oidn_pruned_weights",
+    downloaded_file_path = "rtvtdu_col_dsalb_nrm_rgh_z_mvzb_game_i8.tza",
+    sha256 = "8ba517693123a81b0cf33bb5c2c243c557b3bcbbe86a145a22ca83f00764b52e",
+    url = "https://raw.githubusercontent.com/ZDisket/oidn3-vulkan/3b14ebc78fcdcc1868d96edeb2a87dd73e4e045a/weights/rtvtdu_col_dsalb_nrm_rgh_z_mvzb_game_i8.tza",
 )
 
 # The Vulkan headers that DLSS's include, which need no particular version.
