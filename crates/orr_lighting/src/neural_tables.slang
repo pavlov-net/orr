@@ -117,6 +117,8 @@ public static const float TABLE_FADE = 1.0 / 16.0;
 public static const float TABLE_LOSES = 8.0;
 // Bounces a voxel holds before a lookup takes it.
 public static const float TABLE_NEED = 64.0;
+// The least share of an answer that the network is asked for beside the table.
+public static const float TABLE_OPEN = 1.0 / 64.0;
 // Pixels whose bounces add to the table.
 [Host] public static const uint TABLE_COLUMNS = 2048;
 [Host] public static const uint TABLE_ROWS = 1152;

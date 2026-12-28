@@ -950,10 +950,15 @@ public void shadow_teach(WorldCacheGpu* cache, uint2 cell, bool lit)
     InterlockedCompareExchange(*word, old, key | (rays << 10) | hits, was);
 }
 
-// `base`: what the largest size is blended with, `based` bounces' worth of it.
-float3 table_answer(NeuralCacheGpu* c, uint4 cells, uint wide, float3 base = float3(0.0), float based = 0.0)
+float3 table_answer(NeuralCacheGpu* c, uint4 cells, uint wide)
 {
     float open;
+    return table_answer(c, cells, wide, 0.0, open);
+}
+
+// As `table_light` with `based` and `open`.
+float3 table_answer(NeuralCacheGpu* c, uint4 cells, uint wide, float based, out float open)
+{
     float3 light = table_light(c, cells, based, open);
     if (wide != TABLE_NONE)
     {
@@ -965,8 +970,7 @@ float3 table_answer(NeuralCacheGpu* c, uint4 cells, uint wide, float3 base = flo
             light += clamp(share, 0.0, TABLE_SHARE) * max(rest.xyz / rest.w, 0.0);
         }
     }
-    // `base` holds that rest already.
-    return light + open * base;
+    return light;
 }
 
 // Whether the table answers for bounces only once their rays are traced.
@@ -1024,9 +1028,12 @@ public NeuralPlace neural_place(WorldCacheGpu* cache, SceneRoot* s, float3 p, fl
 // `place`: `neural_place` there.
 public float3 neural_incoming(WorldCacheGpu* cache, SceneRoot* s, float3 p, float3 normal, float4 u, NeuralPlace place)
 {
-    bool table = (cache.neural.mode & NEURAL_TABLE) != 0;
-    if (table && (cache.neural.mode & NEURAL_BOUNCE) == 0)
-        return table_answer(cache.neural, place.cells, place.wide);
+    float3 known = float3(0.0);
+    float open = 1.0;
+    if ((cache.neural.mode & NEURAL_TABLE) != 0)
+        known = table_answer(cache.neural, place.cells, place.wide, (cache.neural.mode & NEURAL_BOUNCE) != 0 ? cache.neural.need : 0.0, open);
+    if (open < TABLE_OPEN)
+        return known;
     NeuralQuery q;
     neural_entries(cache.neural, cache, s, p, u, q.entry, neural_kind(cache.neural, 1, normal));
     q.normal = normal;
@@ -1035,9 +1042,8 @@ public float3 neural_incoming(WorldCacheGpu* cache, SceneRoot* s, float3 p, floa
     q.roughness = NEURAL_INCOMING;
     q.specular = 0.0;
     q.fix = uint2(0xffffffff);
-    float3 light = neural_light(cache.neural, q);
     // What the table's bounces leave open, the network tells.
-    return table ? table_answer(cache.neural, place.cells, place.wide, light, cache.neural.need) : light;
+    return known + open * neural_light(cache.neural, q);
 }
 
 // How far off the table's answer at `place` may be, over the answer: how much its two finest sizes
