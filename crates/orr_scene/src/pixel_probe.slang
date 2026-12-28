@@ -122,7 +122,7 @@ struct ProbeGpu
     uint rt_cut_count; ///< the cached cuts of the nearer step's mesh
     uint fine_cuts; ///< its cached cuts that need streamed pages
     uint admitted;           ///< CUT_ADMITTED
-    uint nodes_dropped;      ///< CUT_NODES_DROPPED
+    uint rt_lost;            ///< CUT_LOST
     float rt_cut_error;      ///< m, mesh space: the chosen cached cut's
     float rt_cut_pixels;     ///< px at the detail distance
     float held_cut_error;    ///< the cut the PTLAS instance holds
@@ -327,7 +327,7 @@ void probe_cluster(SceneRoot* s, inout ProbeGpu o, VisibleCluster vc)
         o.page_wanted_error = asfloat(cut.wanted_errors[entry]);
     }
     o.admitted = cut.counters[CUT_ADMITTED];
-    o.nodes_dropped = cut.counters[CUT_NODES_DROPPED];
+    o.rt_lost = cut.counters[CUT_LOST];
 
     // The ray-tracing side: this frame's choice for the slot's nearer step and what its PTLAS
     // instance holds, and while it fades its farther step's.

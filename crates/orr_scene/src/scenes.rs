@@ -4172,14 +4172,7 @@ impl<'a> Frame<'a> {
         for &id in &self.listed {
             let cpu = &mut *core.scene(id)?.cpu.lock().unwrap();
             let cuts = cpu.cuts.as_mut().expect("an updated scene has cut tables");
-            cuts.record_feedback(
-                self.device,
-                &core.windows[core.window],
-                &mut list,
-                self.pipelines,
-                &core.cuts,
-                self.id,
-            )?;
+            cuts.record_feedback(&mut list, self.pipelines, &core.cuts, self.id);
         }
         core.record_probe_requests(&mut list, self.id);
         core.mounts.streaming.record_feedback(&mut list, self.id);

@@ -648,6 +648,12 @@ impl<T: 'static> List<T> {
         Ok(())
     }
 
+    /// Gives its memory back and keeps its size for the next [`Self::fit`].
+    fn release(&mut self) {
+        self.memory = None;
+        self.capacity.release();
+    }
+
     /// Its memory, null without any, and the entries it holds.
     fn gpu(&self) -> (GpuPtr<T>, u32) {
         let memory = self.memory.as_ref().map_or(GpuPtr::NULL, Allocation::gpu);
@@ -748,6 +754,10 @@ struct Ran {
     bytes: u64,
     /// Words of the feedback's bitmaps.
     words: u32,
+    /// Whether a view drew the scene.
+    drawn: bool,
+    /// The root of the kernels that record the frame's feedback.
+    feedback: GpuPtr<FeedbackRoot>,
 }
 
 /// What one frame's traversal of a scene reads.
@@ -858,6 +868,8 @@ impl Cuts {
             sizes: rt.sizes,
             bytes: rt.bytes,
             words,
+            drawn: false,
+            feedback: GpuPtr::NULL,
         };
         let readback = (0..fif)
             .map(|_| readback(device, &sizes, words))
@@ -923,8 +935,11 @@ impl Cuts {
         let sheddable = data[CUT_SHEDDABLE] != 0;
         let (clas, jobs, keys) = (data[CUT_CLAS_WANTED], data[CUT_JOBS_WANTED], data[CUT_KEYS]);
         self.queues.capacity.observe(queue);
-        self.raster.queues.capacity.observe(raster_queue);
-        self.raster.candidates.capacity.observe(candidates);
+        // A frame no view drew the scene in says nothing of what one that draws it wants.
+        if self.ran[slot].drawn {
+            self.raster.queues.capacity.observe(raster_queue);
+            self.raster.candidates.capacity.observe(candidates);
+        }
         self.keys.observe(keys);
         // A frame whose table of equal cuts took no cut shared none, so its builds say
         // nothing of what a frame that shares wants.
@@ -1049,7 +1064,8 @@ impl Cuts {
             }
         }
         if frame > self.raster.drawn + u64::from(SHRINK_FRAMES) {
-            self.raster = RasterCut::new();
+            self.raster.candidates.release();
+            self.raster.queues.release();
         }
         let make = |n| node_queues(device, n);
         let queues = self.queues.fit(frame, period, floors.rt_queue, make);
@@ -1166,27 +1182,42 @@ impl Cuts {
         }
     }
 
-    /// Records `passes` passes of a traversal from what its first queue holds, each with the
-    /// `root` of its number, and empties the queues.
+    /// The [`Self::root`]s of the passes 0 to `last` of a traversal, allocated before any is
+    /// recorded, so that a failure leaves no part of one in the frame.
+    fn roots(
+        &self,
+        device: &Device,
+        window: &UploadWindow,
+        f: &CutInputs,
+        flags: u32,
+        last: u32,
+    ) -> Result<Vec<GpuPtr<TraverseRoot>>> {
+        let root = self.root(f, flags);
+        (0..=last)
+            .map(|pass| window.put_root(device, &TraverseRoot { pass, ..root }))
+            .collect()
+    }
+
+    /// Records `passes` passes of a traversal from what its first queue holds, each with the one
+    /// of `roots` of its number, and empties the queues.
     fn walk(
         &self,
         list: &mut CommandList<'_>,
         p: &Pipelines,
         k: &CutPipelines,
         passes: u32,
-        root: impl Fn(u32) -> Result<GpuPtr<TraverseRoot>>,
-    ) -> Result<()> {
+        roots: &[GpuPtr<TraverseRoot>],
+    ) {
         let passes = passes.min(ARGS_PASSES);
         if passes == 0 {
-            return Ok(());
+            return;
         }
         for pass in 0..passes {
             let grid = self.args.offset(3 * u64::from(pass));
-            sized(list, p, [k.args, k.traverse], root(pass)?, grid);
+            sized(list, p, [k.args, k.traverse], roots[pass as usize], grid);
         }
-        list.dispatch(p.get(k.finish), root(passes)?, [1, 1, 1]);
+        list.dispatch(p.get(k.finish), roots[passes as usize], [1, 1, 1]);
         step(list);
-        Ok(())
     }
 
     /// Whether a view has drawn the scene in `frame`, so that [`Self::candidates`] holds its cut.
@@ -1226,9 +1257,8 @@ impl Cuts {
         k: &CutPipelines,
         f: &CutInputs,
     ) -> Result<()> {
-        let raster = self.root(f, TRAVERSE_RASTER);
-        let root = |pass| window.put_root(device, &TraverseRoot { pass, ..raster });
-        let r0 = root(0)?;
+        let roots = self.roots(device, window, f, TRAVERSE_RASTER, f.passes)?;
+        let r0 = roots[0];
         list.begin_pass("raster candidates", false);
         list.dispatch(p.get(k.raster_init), r0, thread_grid(f.slots));
         step(list);
@@ -1236,9 +1266,10 @@ impl Cuts {
             let grid = self.args.offset(ARGS_ELEMENTS);
             sized(list, p, [k.element_args, k.raster_elements], r0, grid);
         }
-        self.walk(list, p, k, f.passes, root)?;
+        self.walk(list, p, k, f.passes, &roots);
         list.end_pass();
         self.raster.drawn = f.frame;
+        self.ran[self.written.slot(f.frame)].drawn = true;
         Ok(())
     }
 
@@ -1270,11 +1301,19 @@ impl Cuts {
             sizes: self.rt.sizes,
             bytes: self.rt.bytes,
             words,
+            drawn: false,
+            feedback: window.put_root(
+                device,
+                &FeedbackRoot {
+                    cut: self.record.gpu(),
+                    _pad: 0,
+                },
+            )?,
         };
-        let count = self.root(f, flags);
-        let fill = self.root(f, flags | TRAVERSE_FILL);
-        let root = |of: &TraverseRoot, pass| window.put_root(device, &TraverseRoot { pass, ..*of });
-        let r0 = root(&count, 0)?;
+        let levels = admit_levels(f.slots);
+        let count = self.roots(device, window, f, flags, f.passes.max(levels))?;
+        let fill = self.roots(device, window, f, flags | TRAVERSE_FILL, f.passes)?;
+        let r0 = count[0];
         let groups = |n: u32| thread_grid(n);
         list.begin_pass("traverse", false);
         let errors = if self.errors_unset { 32 * words } else { 0 };
@@ -1293,7 +1332,7 @@ impl Cuts {
         list.dispatch(p.get(k.init), r0, groups(f.slots));
         step(list);
         let args = self.args;
-        self.walk(list, p, k, f.passes, |pass| root(&count, pass))?;
+        self.walk(list, p, k, f.passes, &count);
         list.end_pass();
         list.begin_pass("admit cuts", false);
         for kernel in [k.assign, k.insert, k.rank] {
@@ -1313,8 +1352,8 @@ impl Cuts {
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::DRAW_ARGUMENTS);
         // The later digits' passes run by grids `select` sizes: empty unless the digit before
         // left them cuts to order.
-        for level in 1..admit_levels(f.slots) {
-            let r = root(&count, level)?;
+        for level in 1..levels {
+            let r = count[level as usize];
             let grids = args.offset(ARGS_ADMIT + 6 * u64::from(level - 1));
             list.dispatch_indirect(p.get(k.refine), r, grids.cast());
             step(list);
@@ -1327,14 +1366,14 @@ impl Cuts {
         }
         list.end_pass();
         list.begin_pass("fill cuts", false);
-        let filled = root(&fill, 0)?;
+        let filled = fill[0];
         if let Some((_, resident)) = k.merging {
             list.dispatch(p.get(resident), filled, grid);
             step(list);
         }
         list.dispatch(p.get(k.fill_roots), filled, groups(f.slots));
         step(list);
-        self.walk(list, p, k, f.passes, |pass| root(&fill, pass))?;
+        self.walk(list, p, k, f.passes, &fill);
         list.dispatch(p.get(k.prepare), r0, [1, 1, 1]);
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::DRAW_ARGUMENTS);
         let gather = args.offset(ARGS_GATHER).cast::<DispatchArgs>();
@@ -1391,22 +1430,17 @@ impl Cuts {
     /// after the last view that may draw the scene.
     pub(crate) fn record_feedback(
         &mut self,
-        device: &Device,
-        window: &UploadWindow,
         list: &mut CommandList<'_>,
         p: &Pipelines,
         k: &CutPipelines,
         frame: u64,
-    ) -> Result<()> {
+    ) {
         let slot = self.written.slot(frame);
-        let words = self.ran[slot].words;
-        let root = window.put_root(
-            device,
-            &FeedbackRoot {
-                cut: self.record.gpu(),
-                _pad: 0,
-            },
-        )?;
+        let Ran {
+            words,
+            feedback: root,
+            ..
+        } = self.ran[slot];
         let groups = [words.div_ceil(64).max(1), 1, 1];
         list.begin_pass("cut feedback", false);
         list.dispatch(p.get(k.count), root, groups);
@@ -1435,6 +1469,5 @@ impl Cuts {
         }
         list.barrier(Stages::TRANSFER, Stages::ALL, Hazards::empty());
         list.end_pass();
-        Ok(())
     }
 }

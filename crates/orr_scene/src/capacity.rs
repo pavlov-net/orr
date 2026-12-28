@@ -115,6 +115,12 @@ impl Capacity {
         Ok(Some(made))
     }
 
+    /// The list's memory is given back: it holds nothing until the next [`Self::refit`], which
+    /// takes the size it had.
+    pub(crate) fn release(&mut self) {
+        self.held = 0;
+    }
+
     /// The list's memory holds `n` now.
     pub(crate) fn set(&mut self, n: u32) {
         if n == self.held {
@@ -180,6 +186,10 @@ mod tests {
         assert_eq!(c.wanted(), 1050);
         run(&mut c, 0, SHRINK_FRAMES);
         assert_eq!(c.wanted(), 100, "never under its floor");
+
+        run(&mut c, 400, 1);
+        c.release();
+        assert_eq!((c.held(), c.resize()), (0, Some(600)), "the size it had");
 
         let mut c = Capacity::new(250);
         c.floor(100);

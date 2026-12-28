@@ -935,8 +935,8 @@ impl PixelProbe {
         } else if c.flags & CUT_FELL_BACK != 0 {
             let why = if c.rt_count == 0 {
                 "its gathered cut holds no cluster".to_owned()
-            } else if g.nodes_dropped != 0 {
-                format!("the traversal dropped {} nodes", g.nodes_dropped)
+            } else if g.rt_lost != 0 {
+                "the traversal of the ray-tracing cuts dropped nodes".to_owned()
             } else if c.rt_distance.to_bits() >> ADMIT_SHIFT > g.admitted {
                 format!(
                     "past the frame's admission (distance bucket {} > {})",
