@@ -21,6 +21,10 @@ struct Root
     uint clear;                  // 1: empty every cell and start the light estimate over
     uint frame;                  // low bits of the frame index, which the rounding draws by
     uint lights_changed;         // 1: lights changed since the last frame, and every cell forgets
+    uint folds;                  // 1: the scene may hold solid glass, toward whose light views walk
+    uint _pad0;
+    uint _pad1;
+    uint _pad2;
 }
 
 ORR_ROOT(Root);
@@ -63,6 +67,13 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
     bool evicted = false;
     if (i < root.capacity)
     {
+        if (i < root.capacity / CELLS_PER_WALK_COUNT)
+        {
+            if (root.clear != 0)
+                c.walks[i] = { 0, 0, 0, 0 };
+            else if (root.folds != 0)
+                fold_walks(c.walks + i);
+        }
         if (root.clear != 0)
         {
             c.checks[i] = 0;
