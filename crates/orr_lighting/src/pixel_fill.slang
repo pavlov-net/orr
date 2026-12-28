@@ -41,6 +41,8 @@ import orr_lighting.nn_learn;
 /// With `FILL_GUIDED`, the network is told how far apart lights are and not which is brighter: told
 /// that, it picks the darker ones, which hide noise, and the picture darkens.
 [Host] public static const uint FILL_EVEN = 512;
+/// A pixel goes by the samples of its own turns, as soon as it has had some, over its neighbors'.
+[Host] public static const uint FILL_OWN = 1024;
 /// The passes of `widen`.
 [Host] public static const uint FILL_LEVELS = 3;
 
@@ -505,11 +507,14 @@ FillPixel<NEAR + 1> fill_pixel(FillRoot r, uint2 pixel, bool skip_own, out half 
 // How much of a fill each light is before the network's say: how well its surface agrees, and for
 // the last frame's more the more frames are behind it. Mixing in as much of the neighbors at every
 // frame would blur it on and on.
-void priors<let M : int>(FillPixel<M> f, out float w[M])
+void priors<let M : int>(FillRoot r, FillPixel<M> f, out float w[M])
 {
     float age = min(f.past.frames, 32.0);
+    // What a pixel has that its neighbors don't, such as a carved line, stays only as far as its own
+    // samples outweigh theirs.
+    float turns = (r.mode & FILL_OWN) != 0 ? min(f.past.frames / float(r.side * r.side), 8.0) : 0.0;
     for (int k = 0; k < M; k++)
-        w[k] = f.weight[k] * (k == M - 1 ? (1.0 + age) * (1.0 + age / 8.0) : 1.0);
+        w[k] = f.weight[k] * (k == M - 1 ? (1.0 + age) * (1.0 + age / 8.0) * (1.0 + 0.5 * turns * turns) : 1.0);
 }
 
 // The lights' shares: their priors times e to the network's outputs, which can't lift the light of
@@ -665,7 +670,7 @@ void learn_at(FillRoot r, uint2 pixel, bool skip_own, float3 light)
     if (!(f.z > 0.0) || all == 0.0)
         return;
     float prior[NEAR + 1];
-    priors(f, prior);
+    priors(r, f, prior);
     FillLoss<NEAR + 1, FILL_O> loss = { f.light, prior, light, (r.mode & FILL_TAUGHT) != 0 ? 2.0 : (r.mode & FILL_GUIDED) != 0 ? 32.0 : 8.0 };
     net_learn<FILL_I, FILL_H, FILL_L, FILL_O, FillLoss<NEAR + 1, FILL_O>>(r.learner, x, loss);
 }
@@ -861,7 +866,7 @@ void finish<let M : int, let O : int>(FillRoot r, uint2 pixel, FillPixel<M> f, f
     {
         float prior[M];
         float w[M];
-        priors(f, prior);
+        priors(r, f, prior);
         shares(prior, z, w);
         float3 c = filled(f.light, w);
         float3 own;
@@ -880,7 +885,7 @@ void finish<let M : int, let O : int>(FillRoot r, uint2 pixel, FillPixel<M> f, f
             for (int k = 0; k < M - 1; k++)
                 others += f.weight[k];
             float turns = f.past.frames / float(r.side * r.side);
-            float held = others / (1.0 + turns) + min(turns, 16.0);
+            float held = (r.mode & FILL_OWN) != 0 ? others / (1.0 + turns * turns) + min(turns, 6.0) : others / (1.0 + turns) + min(turns, 16.0);
             share = dot(c, float3(1.0)) > 0.0 ? 1.0 / (1.0 + held) : 1.0;
             c = lerp(c, own, share);
         }

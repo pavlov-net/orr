@@ -22,7 +22,7 @@ SCENES = {
 }
 # One path in each 2 x 2 pixels, side by side in the launch, and rare bright samples limited.
 QUARTER = "pixels=0.25,fill="
-PACKED, LIMIT, LEAVES, EVEN = 16, 4096, 8192, 16384
+PACKED, LIMIT, LEAVES, EVEN, OWN = 16, 4096, 8192, 16384, 32768
 PLAIN = {
     "all": "",
     "sparse": "sparse=1",
@@ -39,6 +39,12 @@ EQUAL = {
 }
 # These once more, at the end, to see how much a row moves by itself.
 AGAIN = ("sparse-720", "fixed-unlimited-720")
+# Fills on top of sparse paths that differ in how much carving and leaves they keep.
+DETAIL = {
+    **{name: EQUAL[name] for name in ("sparse-720", "sparse-612")},
+    **{f"fill{name}": f"sparse=1,{QUARTER}{1 + PACKED + bits},rr=1280x720" for name, bits in (("", 0), ("-leaves", LEAVES), ("-own", OWN), ("-leaves-own", LEAVES + OWN))},
+}
+SETS = {"equal": EQUAL | {f"{name}-again": EQUAL[name] for name in AGAIN}, "detail": DETAIL}
 TAUGHT = 2 + 32 + PACKED + 256
 # The platform's denoiser upscales from the size it chooses, or takes every pixel of the output.
 SIZES = {"upscaled": "rr=1", "native": "rr=dlaa"}
@@ -69,7 +75,7 @@ def main():
     p.add_argument("--reference", type=int, default=2048)
     p.add_argument("--extent", default="1920x1080")
     p.add_argument("--references", type=pathlib.Path, help="where they are kept, OUT unless told")
-    p.add_argument("--equal", action="store_true", help="fixed weights and sparse paths at sizes that take as long")
+    p.add_argument("--set", choices=SETS, help="equal: fixed weights and sparse paths at sizes that take as long; detail: fills that keep more of it")
     a = p.parse_args()
     out = a.out.absolute()
     references = (a.references or out).absolute()
@@ -77,9 +83,8 @@ def main():
     nets = dict(item.split("=", 1) for item in a.nets.split(",") if item)
     for scene in a.scenes.split(","):
         program = programs[SCENES[scene][0]]
-        if a.equal:
-            again = {f"{name}-again": EQUAL[name] for name in AGAIN}
-            rows = run(program, scene, out / scene, EQUAL | again, a.reference, a.extent, {}, references, {"": ""})
+        if a.set:
+            rows = run(program, scene, out / scene, SETS[a.set], a.reference, a.extent, {}, references, {"": ""})
         else:
             rows = run(program, scene, out / scene, PLAIN, a.reference, a.extent, {}, references)
         for name, path in nets.items():
