@@ -26,3 +26,22 @@ varies more between frames. all-six and all-eight still hold today's. 4 and 2 li
 2026-12-27 21:50Z: cheaper-caustics-glass-and-light-picking.patch is the third pull request by itself: a quarter of the photons, both glass
 patches and the light picking fix, without the light cache fix and the brightness pass. It builds, every lighting shader compiles for
 Vulkan, and the CPU tests of orr_lighting and orr_scene pass. correct-gpu-times.patch is the first pull request.
+
+2026-12-27 22:55Z: light-cache-forgets-when-lights-change.patch, all-six, all-eight and all-eight-and-recorder hold a corrected light cache fix: a lamp
+that creeps back to its brightness after a drop and then drops again now counts as changed. One line and a test; the files before it are in
+older/2026-12-27-2030Z/. The other patches didn't change. Every patch also applies to main 54e524f4 without changes (recorder-with-changing-lights
+goes on top of the recorder, as before). The caustics, glass and light picking patch with the timing fixes passes the CPU tests of every crate there,
+except that orr_atmosphere:reference_slow_test was stopped after ten minutes without a result; no patch touches that crate.
+Runs already going on 721b578a can carry on.
+
+2026-12-28 00:20Z: give-back-light-the-denoiser-takes.patch is its second version (lit signs stay right, 0.11 ms) and light-cache-forgets-when-lights-change.patch
+its third (the cache starts anew in one frame, about 0.3 ms). all-six, all-eight and all-eight-and-recorder hold both; the files before them are in
+older/. The brightness pass's patch hasn't run in this form: look at one picture first. The two pieces go in together or not at all.
+The same pieces on main aaed2045 are in main-aaed2045/.
+
+2026-12-28 00:40Z: the brightness pass is OUT of the set and of the pull requests, until the cause of the light lost in the denoisers is known (Stuart doubts
+that it is right). It stays here as a patch by itself, give-back-light-the-denoiser-takes.patch, and still goes on top of the others. all-five.patch replaces
+all-six.patch, and all-seven-and-recorder.patch replaces all-eight-and-recorder.patch. The sets with the brightness pass are in older/with-brightness-pass/.
+
+2026-12-28 00:45Z: don't ship smooth-glass-paths-straight-on-after-8 (it is in all-eight): on the 5090 it draws white streaks inside thick glass
+the camera looks into. smooth-glass-after-a-bounce-straight-on-after-8.patch replaces it, on top of any of these; not run on a GPU yet.

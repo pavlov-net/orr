@@ -1,0 +1,51 @@
+diff --git a/crates/orr_lighting/src/path.slang b/crates/orr_lighting/src/path.slang
+index c3ae203f..a19720d9 100644
+--- a/crates/orr_lighting/src/path.slang
++++ b/crates/orr_lighting/src/path.slang
+@@ -1576,6 +1576,11 @@ public void first_vertex_view<S : ISurfaces>(PathRoot r, uint2 pixel, inout Samp
+     r.feedback.store(pixel, uint2(NO_LIGHT, fed_word(surface ? eye_distance(v, x1) : 0.0, 0)));
+ }
+ 
++// Layers a photon, or a real-time path past its first opaque surface, scatters at before it goes
++// straight on through glass smoother than CHAIN_ROUGHNESS. What the camera sees inside thick glass
++// takes more, and so does rougher glass, which turns light many times before it lets it out.
++public static const uint SMOOTH_GLASS_DEPTH = 8;
++
+ // Whether light leaves surface `g` as a caustic: smoother than CHAIN_ROUGHNESS here, of a
+ // section material that casts, and one the caustic photons of `r` start from, which a section
+ // the cook ranks as a caster holds once its copy's caster entry lists its cluster. A far chain
+diff --git a/crates/orr_lighting/src/path/vertex.slang b/crates/orr_lighting/src/path/vertex.slang
+index 73475f7d..2533adbe 100644
+--- a/crates/orr_lighting/src/path/vertex.slang
++++ b/crates/orr_lighting/src/path/vertex.slang
+@@ -1327,7 +1327,10 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
+         {
+             uint layers = met_layers(cold) + 1;
+             store_met_layers(cold, layers);
+-            if (layers > r.dielectric_depth && !first)
++            uint deepest = r.dielectric_depth;
++            if ((photon || scattered > 0) && !path_reference(r) && g.bsdf.specular_roughness < CHAIN_ROUGHNESS)
++                deepest = min(deepest, SMOOTH_GLASS_DEPTH);
++            if (layers > deepest && !first)
+             {
+                 straight_on = !photon && on.glass(b) > 0.0;
+                 split = split && !straight_on;
+diff --git a/crates/orr_lighting/src/view.rs b/crates/orr_lighting/src/view.rs
+index baf43e9a..76ce9a5b 100644
+--- a/crates/orr_lighting/src/view.rs
++++ b/crates/orr_lighting/src/view.rs
+@@ -79,9 +79,11 @@ pub struct ViewLighting {
+     /// dielectrics has this many bounces after its first opaque vertex or interior scatter.
+     pub max_bounces: u32,
+     /// Dielectric and presence vertices a path scatters at, its first included, at least 64 under
+-    /// the reference. Past them it goes straight on through glass, taking the light the glass
+-    /// reflects and transmits together, or at a smooth thin wall what it transmits alone, and ends
+-    /// at any other layer in the world cache's light at that point, where a cell covers it.
++    /// the reference. In real time a photon, and a path past its first opaque surface, scatter at
++    /// most 8 times where glass has a specular roughness under 0.1. Past them a path goes straight
++    /// on through glass, taking the light the glass reflects and transmits together, or at a smooth
++    /// thin wall what it transmits alone, and ends at any other layer in the world cache's light at
++    /// that point, where a cell covers it.
+     pub dielectric_depth: u32,
+     /// Whether dielectrics with a dispersion (an Abbe number and a dispersion scale above 0)
+     /// split light by wavelength. Off, they refract at their IOR at 587.6 nm.
