@@ -71,6 +71,11 @@ struct Row {
     step: Option<f32>,
     /// Whether the scaler is told so by its pre-exposure and by its exposure texture.
     told: [bool; 2],
+    /// Frames over which the exposure texture goes from 1 to the step after it, where only the
+    /// pre-exposure tells of it at once.
+    follows: Option<u32>,
+    /// Drops the history at the step instead of telling of it.
+    drops: bool,
     /// Light over this many times the mean of the pixels up to so many away goes to them first.
     spill: Option<(usize, f32)>,
     /// The right half of the wall lies in shadow: its light over the left half's, and its noise.
@@ -91,6 +96,8 @@ const ROW: Row = Row {
     trial: Trial::NONE,
     step: None,
     told: [false; 2],
+    follows: None,
+    drops: false,
     spill: None,
     shadow: None,
 };
@@ -293,6 +300,32 @@ fn rows() -> Vec<(String, Row)> {
             rows.push((format!("spill {radius}, {most}: {name}"), row));
         }
     }
+    // Four stops at once: told of, then back to the level of the start at some pace, or forgotten.
+    for (step, level) in [(16.0, 0.02), (1.0 / 16.0, 6.0)] {
+        for (kind, noise) in [("even", Noise::Even), ("base", ROW.noise)] {
+            let row = Row {
+                noise,
+                level,
+                step: Some(step),
+                ..ROW
+            };
+            let told = [true, false];
+            rows.push((
+                format!("jump {step}: {kind}, drops"),
+                Row { drops: true, ..row },
+            ));
+            rows.push((format!("jump {step}: {kind}, told"), Row { told, ..row }));
+            for frames in [8, 32, 60] {
+                let follows = Some(frames);
+                let row = Row {
+                    told,
+                    follows,
+                    ..row
+                };
+                rows.push((format!("jump {step}: {kind}, follows {frames}"), row));
+            }
+        }
+    }
     // A floor in the sun beside its shadow, with a sun that some pixels miss.
     for level in [1.0, 6.0] {
         for lit in [
@@ -427,9 +460,9 @@ fn square(row: &Row, x: usize, y: usize) -> f32 {
     }
 }
 
-/// Mean light out over the mean in after each frame, the noise left within the last, and over the
+/// Mean light out over the mean in and the noise left after each frame, and over the
 /// last [`COUNTED`] the light out over that in of the [`STRIPS`], from the far left to the far right.
-fn run(device: &Device, row: &Row) -> (Vec<f64>, f64, Vec<f64>) {
+fn run(device: &Device, row: &Row) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
     *TRIAL.lock().expect("trial") = row.trial;
     let queue = device.queue(QueueKind::Render).expect("the Render queue");
     let side = SIZE as u32;
@@ -464,7 +497,7 @@ fn run(device: &Device, row: &Row) -> (Vec<f64>, f64, Vec<f64>) {
 
     let mut random = Random(1);
     let mut ratios = Vec::new();
-    let mut noise = 0.0;
+    let mut noise = Vec::new();
     let mut strips = [[0.0; 2]; 2 * STRIPS.len()];
     let out = row.output as usize;
     for frame in 0..FRAMES {
@@ -476,6 +509,10 @@ fn run(device: &Device, row: &Row) -> (Vec<f64>, f64, Vec<f64>) {
             }
             if row.told[1] {
                 trial.exposure = Some(exposed);
+            }
+            if let (Some(frames), Some(step)) = (row.follows, row.step) {
+                let past = frame.saturating_sub(STEP) as f32 / frames as f32;
+                trial.exposure = Some(step.powf(past.min(1.0)));
             }
         }
         let mut list = queue.command_list().expect("a list");
@@ -554,7 +591,7 @@ fn run(device: &Device, row: &Row) -> (Vec<f64>, f64, Vec<f64>) {
                     specular_hit_distance: row.hit_distance.map(|_| &hit),
                     transparency: row.overlay.then_some(&overlay),
                     output: &output,
-                    reset: frame == 0,
+                    reset: frame == 0 || (row.drops && frame == STEP),
                     jitter: at,
                     world_to_view: view,
                     view_to_clip: clip,
@@ -606,7 +643,7 @@ fn run(device: &Device, row: &Row) -> (Vec<f64>, f64, Vec<f64>) {
                 }
             }
         }
-        noise = (squares / count - mean * mean).max(0.0).sqrt() / mean.max(1e-12);
+        noise.push((squares / count - mean * mean).max(0.0).sqrt() / mean.max(1e-12));
     }
     let strips = strips.map(|[sum, count]| sum / count).to_vec();
     (ratios, noise, strips)
@@ -632,13 +669,16 @@ fn brightness() {
             continue;
         }
         if row.step.is_some() {
-            let after = [0, 1, 2, 4, 8, 16, 32].map(|k| ratios[STEP as usize + k]);
+            let after = |of: &[f64]| [0, 1, 2, 4, 8, 16, 32, 63].map(|k| of[STEP as usize + k]);
             println!(
-                "{name} | before {:.3} | 0, 1, 2, 4, 8, 16, 32 frames after {after:.3?}",
-                ratios[STEP as usize - 1]
+                "{name} | before {:.3} | 0, 1, 2, 4, 8, 16, 32, 63 frames after {:.3?}, noise {:.3?}",
+                ratios[STEP as usize - 1],
+                after(&ratios),
+                after(&noise)
             );
             continue;
         }
+        let noise = noise[FRAMES as usize - 1];
         println!(
             "{name} | {:.2} | {:.3} | {:.3} | {:.3} | {:.3} | {:.3} | {noise:.3}",
             row.noise.variance(),
