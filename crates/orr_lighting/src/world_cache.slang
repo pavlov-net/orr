@@ -48,12 +48,6 @@ public static const uint CACHE_MAX_LEVEL = 15;
 // Resolved radiance is stored as rgb9e5 of E / pi x 2^-8: 1.5e-5 to 1.7e7 nits.
 public static const float CACHE_STORE_SCALE = 1.0 / 256.0;
 
-// A sample brighter than this times its cell's resolved luminance is scaled down to it, in
-// cells that are not responsive, with at least `CACHE_RESPONSIVE_SAMPLES` of history and some
-// light. Light reached only by BSDF rays (emitters that light sampling does not pick) arrives
-// as rare samples tens of times the mean, so the ratio stays well above that.
-static const float CACHE_FIREFLY_RATIO = 256.0;
-
 // Samples of history a responsive cell keeps, and the least any cell keeps but for a while after the
 // global light fell (`CACHE_FALL_SHARE`) and as lights change (`CACHE_FORGOTTEN_SAMPLES`). A cell
 // that holds as many has settled (`WorldCacheGpu.settles`).
@@ -186,7 +180,8 @@ public struct WorldCacheGpu
     // The samples of history a cell settles with: CACHE_RESPONSIVE_SAMPLES, or CACHE_ANEW_SAMPLES for a
     // while after lights changed.
     float settles;
-    uint _pad0;
+    // Frames without a sample from which a path's first vertex adds to any cell (`cache_add`).
+    uint idle;
 }
 
 // A cell of the cache: its key, level and voxel edge.
@@ -520,15 +515,18 @@ public void count_add(uint* p, bool count)
         InterlockedAdd(*p, 1u);
 }
 
-// Adds one sample of E / pi to cell `key` from a surface of albedo `albedo` (as `cache_albedo`
-// gives it), claiming the cell when it is new. Samples that are not finite are dropped, negative
-// channels taken as 0, and samples brighter than `CACHE_FIREFLY_RATIO` times a settled cell's
-// luminance scaled down to it. Where the cache keeps premultiplied light, the sample times
-// `albedo` adds to that, from every pipeline whether or not it runs sparse paths, as the resolve
-// divides it by the cell's whole count. The sample weighs `parts` of CACHE_SAMPLE_PARTS of one,
-// and adds to COUNT_UPDATES where it `counts`. Says whether the cell is steady: it has settled, and
-// its light isn't changing.
-public bool cache_add(WorldCacheGpu* c, uint2 key, float3 sample, float3 albedo, uint parts = CACHE_SAMPLE_PARTS, bool counts = true)
+// Adds one sample of E / pi to cell `key` from a surface of albedo `albedo` (as `IBsdf.mean_albedo`
+// gives it), claiming the cell when it is new. Samples that are not finite are dropped, and negative
+// channels taken as 0. None is cut for its brightness: in deep shade most of the light arrives in
+// rare samples hundreds of times a cell's mean. Where the cache keeps premultiplied light, the
+// sample times `albedo` adds to that, from every pipeline whether or not it runs sparse paths, as
+// the resolve divides it by the cell's whole count. The sample weighs `parts` of CACHE_SAMPLE_PARTS
+// of one, and adds to COUNT_UPDATES where it `counts`. One that `fills` is left out of a cell with
+// CACHE_RESPONSIVE_SAMPLES of history that had a sample in the last `idle` frames: a path's first
+// vertex is seen from the camera, often at a flat angle where a floor shows little of the light it
+// sends up, while the paths that end in its cell come as the bounces that feed it do, from every
+// side. Says whether the cell is steady: it has as much history, and its light isn't changing.
+public bool cache_add(WorldCacheGpu* c, uint2 key, float3 sample, float3 albedo, uint parts = CACHE_SAMPLE_PARTS, bool counts = true, bool fills = false)
 {
     bool valid = all(isfinite(sample));
     sample = max(sample, float3(0.0));
@@ -539,14 +537,10 @@ public bool cache_add(WorldCacheGpu* c, uint2 key, float3 sample, float3 albedo,
     if (!stored)
         return false;
     uint2 r = c.resolved[slot];
-    float cap = CACHE_FIREFLY_RATIO * luminance_rec2020(cache_radiance(r));
-    bool steady = cache_history(r) >= CACHE_RESPONSIVE_SAMPLES && !cache_responsive_flag(r);
-    if (steady && cap > 0.0)
-    {
-        float y = luminance_rec2020(sample);
-        if (y > cap)
-            sample *= cap / y;
-    }
+    bool filled = cache_history(r) >= CACHE_RESPONSIVE_SAMPLES;
+    bool steady = filled && !cache_responsive_flag(r);
+    if (fills && filled && (r.y & 0xFF) < c.idle)
+        return steady;
     sample *= float(parts) / float(CACHE_SAMPLE_PARTS);
     uint* a = (uint*)(c.accumulated + slot);
     float* f = (float*)a;
@@ -573,19 +567,19 @@ public bool cache_add(WorldCacheGpu* c, uint2 key, float3 sample, float3 albedo,
 // full and update paths take their blocks' pixels in turn too. Three sites, written out: one site in
 // a loop slowed Metal's view paths by 2.6 ms of 152 on the lakeshore bench, though the code is
 // smaller.
-public void cache_add_up(WorldCacheGpu* c, SceneRoot* s, uint2 key, uint carry, uint frame, float3 sample, float3 albedo)
+public void cache_add_up(WorldCacheGpu* c, SceneRoot* s, uint2 key, uint carry, uint frame, float3 sample, float3 albedo, bool fills)
 {
     static_assert(CACHE_UP_LEVELS == 2, "cache_add_up writes one site out per level");
     uint level = (key.y >> (CACHE_LEVEL_SHIFT - 32)) & CACHE_MAX_LEVEL;
     uint levels = min(CACHE_UP_LEVELS, cache_max_level(c, s) - min(level, cache_max_level(c, s)));
-    bool steady = cache_add(c, key, sample, albedo);
+    bool steady = cache_add(c, key, sample, albedo, CACHE_SAMPLE_PARTS, true, fills);
     if (steady && (pcg(key.x ^ pcg(key.y ^ pcg(frame / CACHE_SAMPLE_PARTS))) ^ frame) % CACHE_SAMPLE_PARTS != 0)
         levels = 0;
     uint parts = steady ? CACHE_SAMPLE_PARTS : 1;
     if (levels >= 1)
-        cache_add(c, cache_key_up(key, carry, 1), sample, albedo, parts, false);
+        cache_add(c, cache_key_up(key, carry, 1), sample, albedo, parts, false, fills);
     if (levels >= 2)
-        cache_add(c, cache_key_up(key, carry, 2), sample, albedo, parts, false);
+        cache_add(c, cache_key_up(key, carry, 2), sample, albedo, parts, false, fills);
 }
 
 // The resolved E / pi of `key`'s cell, 0 when the cell is absent or has no history yet. Returns its
@@ -764,13 +758,6 @@ static const float CACHE_NARROW_SHARE = 0.5;
 public bool cache_takes<B : IBsdf>(B b)
 {
     return b.narrow_share(CACHE_BROAD_SPREAD) < CACHE_NARROW_SHARE;
-}
-
-// The albedo a cell's E / pi scales by for a surface of lobe albedos `a` and parameters `p`:
-// every reflection lobe, the subsurface share taken as diffuse reflection of its color.
-public float3 cache_albedo(LobeAlbedo a, BsdfParams p)
-{
-    return a.diffuse + a.specular + a.subsurface * p.subsurface_color;
 }
 
 // Irradiance at a surface at render-space `position` with normal `normal`, from the cache:
