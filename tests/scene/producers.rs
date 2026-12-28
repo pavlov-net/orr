@@ -33,7 +33,7 @@ use orr_pack::AssetId;
 use orr_pack::groom::{GroomInfo, Strands as GroomStrands};
 use orr_pack::subd::{Page as SubdPage, SubdInfo};
 use orr_scene::testing::{
-    assert_clean, assert_clean_on, device, read_buffer, read_texture, renderer_desc,
+    ORIGIN_STRAND, assert_clean, assert_clean_on, device, read_buffer, read_texture, renderer_desc,
     visible_clusters, wait, wait_on,
 };
 use orr_scene::{
@@ -4659,7 +4659,8 @@ fn strand_raster_depth_matches_swept_sphere_and_tube_traces() {
         );
         // Rays clear a tube's reach past the strand even where the entry's policy clears none.
         assert!(
-            both.iter().all(|o| o.origin == u32::from(swept)),
+            both.iter()
+                .all(|o| o.origin == if swept { ORIGIN_STRAND } else { 0 }),
             "{what}: hits' origin policies"
         );
         let same: Vec<_> = both

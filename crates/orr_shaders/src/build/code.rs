@@ -326,8 +326,9 @@ pub(super) fn compile_kernel(
 }
 
 /// The modules composed with a kernel besides its own: `ASSERTS = true` with asserts; for
-/// `spirv`, `MICROMAPS = true`, `COOPERATIVE_VECTORS = true` and `CLUSTER_STRUCTURES = true` with
-/// the features of those names, which Metal never has; and the job's link modules.
+/// `spirv`, `MICROMAPS = true`, `COOPERATIVE_VECTORS = true`, `CLUSTER_STRUCTURES = true` and
+/// `FLOAT_ATOMIC_ADD = true` with the features of those names, which Metal code never reads; and
+/// the job's link modules.
 fn link_modules(
     session: &Session,
     variant: Variant,
@@ -346,6 +347,11 @@ fn link_modules(
             "orr_cluster_structures",
             "CLUSTER_STRUCTURES",
             spirv && variant.cluster_structures,
+        ),
+        (
+            "orr_float_atomic_add",
+            "FLOAT_ATOMIC_ADD",
+            spirv && variant.float_atomic_add,
         ),
     ];
     let mut out = Vec::new();

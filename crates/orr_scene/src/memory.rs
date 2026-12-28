@@ -814,9 +814,9 @@ impl Pool {
         self
     }
 
-    /// Takes its blocks at `priority` rather than low: for memory every frame reads.
-    pub(crate) fn priority(mut self, priority: MemoryPriority) -> Self {
-        self.priority = priority;
+    /// Takes its blocks at high priority rather than low: for memory every frame reads.
+    pub(crate) fn high_priority(mut self) -> Self {
+        self.priority = MemoryPriority::High;
         self
     }
 

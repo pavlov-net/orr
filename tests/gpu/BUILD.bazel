@@ -63,15 +63,3 @@ area_test(
         "@crates//log",
     ],
 )
-
-area_test(
-    name = "nn_bench_test",
-    areas = ["gpu"],
-    crate_root = "nn_bench.rs",
-    deps = [
-        "//crates/orr_gpu",
-        "@crates//bytemuck",
-        "@crates//half",
-        "@crates//log",
-    ],
-)

@@ -45,6 +45,7 @@ area(
         "@crates//log",
         "@crates//raw-window-handle",
     ] + select({
+        "@platforms//os:linux": ["@crates//winit"],
         "@platforms//os:macos": [
             "@crates//objc2",
             "@crates//objc2-app-kit",
@@ -254,8 +255,9 @@ area_test(
 # its own there, with what the target skips.
 LIGHTING_MODULES = {
     "caustics": [
-        # Their noise is wider than their limits, so they pass or fail by how the device rounds.
+        # Its noise is wider than its limit, so it passes or fails by how the device rounds.
         "--skip=a_ball_across_a_floors_straight_way_to_a_lamp_passes_its_chain_on",
+        # Takes longer than the others leave of the job's limit.
         "--skip=local_lights_over_glass_light_the_floor_by_its_apparent_depth",
     ],
     "dielectric": [],
@@ -313,6 +315,14 @@ LIGHTING_MODULES = {
         ]
     ]
 ]
+
+software_gpu_test(
+    name = "float_add_software_test",
+    args = ["gpu::g1::atomic_add_f32_matches_cpu"],
+    # The driver has the atomic, which some cards lack.
+    env = {"ORR_SHADER_FLOAT_ADD": "0"},
+    test = ":gpu_test",
+)
 
 [
     software_gpu_test(

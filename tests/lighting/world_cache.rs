@@ -10,7 +10,7 @@ use orr_lighting::{
     LightingDebugView, LightingStats, SceneLighting, SceneLightingSettings, ViewLighting,
     WorldCacheSettings,
 };
-use orr_math::{Mat3, Vec3};
+use orr_math::{DVec3, Mat3, Vec3};
 use orr_scene::{DirectionalLight, DiscProfile, Light};
 use orr_scene::{SceneDesc, SceneWriter};
 use tests::lighting::bed::{
@@ -39,6 +39,7 @@ struct Cell {
     radiance: [f32; 3],
     life: u32,
     history: f32,
+    settled: bool,
 }
 
 impl Cell {
@@ -48,6 +49,7 @@ impl Cell {
             radiance: rgb9e5(c[1]),
             life: c[2] & 0xFF,
             history: ((c[2] >> 8) & 0xFFFF) as f32 / 256.0,
+            settled: c[3] != 0,
         }
     }
 }
@@ -132,13 +134,24 @@ impl Cache {
         write: impl FnOnce(&mut SceneWriter<'_>),
         samples: &[(u64, [f32; 3])],
     ) -> Vec<Cell> {
+        self.frame_seen(write, samples, &[])
+    }
+
+    /// [`Self::frame`], with the samples `seen` of paths' first vertices added after `samples`.
+    fn frame_seen(
+        &mut self,
+        write: impl FnOnce(&mut SceneWriter<'_>),
+        samples: &[(u64, [f32; 3])],
+        seen: &[(u64, [f32; 3])],
+    ) -> Vec<Cell> {
         self.scene.write(|w, _| write(w));
-        let samples: Vec<_> = samples
-            .iter()
-            .map(|&(key, v)| cache_probe::CacheSample {
+        let bounces = samples.iter().map(|&s| (s, 0));
+        let samples: Vec<_> = bounces
+            .chain(seen.iter().map(|&s| (s, 1)))
+            .map(|((key, v), fills)| cache_probe::CacheSample {
                 key: [key as u32, (key >> 32) as u32],
+                fills,
                 _pad0: 0,
-                _pad1: 0,
                 value: [v[0], v[1], v[2], 0.0],
             })
             .collect();
@@ -563,6 +576,111 @@ fn a_cell_whose_light_doubles_catches_up_within_a_second() {
     assert_clean();
 }
 
+fn lamp(intensity: f32) -> Light {
+    Light::Point {
+        position: DVec3::ZERO,
+        intensity: Vec3::splat(intensity),
+        shaping: None,
+        shadows: true,
+    }
+}
+
+#[test]
+fn cells_forget_as_a_lamp_dims_and_keep_their_history_while_it_holds() {
+    let mut cache = Cache::new(WorldCacheSettings {
+        max_temporal_samples: 32.0,
+        ..settings(6, 10)
+    });
+    let key = key64(&spread_keys(&cache, 1)[0]);
+    let mut id = None;
+    cache.frame(|w| id = Some(w.add_light(&lamp(100.0)).unwrap()), &[]);
+    let id = id.unwrap();
+    let set = |i: f32| move |w: &mut SceneWriter<'_>| w.set_light(id, &lamp(i)).unwrap();
+    // Noise that hides the change from the cell for a while.
+    let mut frame = 0;
+    let mut noisy = |mean: f32| {
+        frame += 1;
+        [(key, [if frame % 4 == 0 { 4.0 * mean } else { 0.0 }; 3])]
+    };
+    // Set every frame to what it is, or nearly.
+    for k in 0..120 {
+        let cell = cache.frame(set(100.0 + (k % 2) as f32), &noisy(1.0));
+        // The first frame's samples count from the next on.
+        assert_eq!(k > 0 && only_cell(cell).settled, k >= 8, "frame {k}");
+    }
+    let steady = only_cell(cache.frame(set(100.0), &noisy(1.0)));
+    assert_eq!(steady.history, 32.0, "{steady:?}");
+    // The last frame's samples hold the old light, so they go too.
+    let forgot = only_cell(cache.frame(set(25.0), &noisy(0.25)));
+    assert_eq!(forgot.history, 1.0 / 32.0, "{forgot:?}");
+    assert!(!forgot.settled);
+    for k in 1..13 {
+        let cell = only_cell(cache.frame(set(25.0), &noisy(0.25)));
+        assert_eq!(cell.settled, k >= 2, "{k} frames on: {cell:?}");
+    }
+    let dimmed = only_cell(cache.frame(set(25.0), &noisy(0.25)));
+    assert!(dimmed.radiance[1] < 0.45, "{dimmed:?}");
+    for _ in 0..100 {
+        cache.frame(set(25.0), &noisy(0.25));
+    }
+    let settled = only_cell(cache.frame(set(25.0), &noisy(0.25)));
+    assert_eq!(settled.history, 32.0, "{settled:?}");
+    assert_clean();
+}
+
+/// Two samples settle a cell after a lamp dims, and hold next to nothing of what it was.
+#[test]
+fn a_cell_settles_free_of_a_far_brighter_lamps_light() {
+    let mut cache = Cache::new(settings(6, 10));
+    let key = key64(&spread_keys(&cache, 1)[0]);
+    let mut id = None;
+    cache.frame(|w| id = Some(w.add_light(&lamp(100.0)).unwrap()), &[]);
+    let id = id.unwrap();
+    for _ in 0..70 {
+        cache.frame(|_| {}, &[(key, [1.0; 3])]);
+    }
+    let dim = |w: &mut SceneWriter<'_>| w.set_light(id, &lamp(5.0)).unwrap();
+    cache.frame(dim, &[(key, [0.05; 3])]);
+    let mut cell = only_cell(cache.frame(|_| {}, &[(key, [0.05; 3])]));
+    while !cell.settled {
+        cell = only_cell(cache.frame(|_| {}, &[(key, [0.05; 3])]));
+    }
+    assert!(cell.radiance[1] < 0.07, "{cell:?}");
+    assert_clean();
+}
+
+/// A fall of the sun dims every cell, so for a while none settles, though few samples do that
+/// after a lamp's switch.
+#[test]
+fn a_sunset_after_a_lamps_switch_leaves_cells_unsettled() {
+    let mut cache = Cache::new(settings(6, 10));
+    let key = key64(&spread_keys(&cache, 1)[0]);
+    let mut ids = None;
+    let samples = [(key, [1.0; 3])];
+    cache.frame(
+        |w| {
+            let lamp = w.add_light(&lamp(100.0)).unwrap();
+            ids = Some((lamp, w.add_light(&sun(100_000.0)).unwrap()));
+        },
+        &samples,
+    );
+    let (id, sun_id) = ids.unwrap();
+    for _ in 0..70 {
+        cache.frame(|_| {}, &samples);
+    }
+    cache.frame(|w| w.set_light(id, &lamp(25.0)).unwrap(), &samples);
+    for _ in 0..8 {
+        cache.frame(|_| {}, &samples);
+    }
+    assert!(only_cell(cache.frame(|_| {}, &samples)).settled);
+    cache.frame(|w| w.set_light(sun_id, &sun(50_000.0)).unwrap(), &samples);
+    for k in 1..8 {
+        let cell = only_cell(cache.frame(|_| {}, &samples));
+        assert!(!cell.settled, "{k} frames after the sun fell: {cell:?}");
+    }
+    assert_clean();
+}
+
 /// All samples arriving in one frame must be summed without dropping late arrivals, since
 /// arrival order correlates with path length and dropping late samples biases cells dark.
 #[test]
@@ -698,9 +816,41 @@ fn a_cell_under_skewed_static_noise_stays_unbiased() {
     assert_clean();
 }
 
-/// Real steps (`0 -> 1`, `1 -> 1000` past the 256x firefly guard, post-spike `1 -> 2` / `1 -> 0`,
-/// and moderate `1 -> 1.35`) all trigger responsive history within 30 frames, while a single 10x
-/// firefly spike does not.
+/// A cell that both bounces and the camera see holds the bounces' light, and one that only the
+/// camera sees stays in the cache and follows its light.
+#[test]
+fn the_camera_feeds_the_cells_no_bounce_reaches() {
+    let mut cache = Cache::new(settings(6, 10));
+    let keys: Vec<_> = spread_keys(&cache, 2)
+        .iter()
+        .map(|k| (key64(k), k.check))
+        .collect();
+    let run = |cache: &mut Cache, frames: u32, light: f32| {
+        let mut held = [0.0; 2];
+        for frame in 0..frames {
+            let camera: Vec<_> = (0..8).map(|i| (keys[i % 2].0, [3.0 * light; 3])).collect();
+            let cells = cache.frame_seen(|_| {}, &[(keys[0].0, [light; 3])], &camera);
+            if light > 1.0 || frame > 0 {
+                held = [0, 1].map(|i| {
+                    let cell = cells.iter().find(|c| c.check == keys[i].1);
+                    cell.unwrap_or_else(|| panic!("cell {i} is gone in frame {frame}"))
+                        .radiance[1]
+                });
+            }
+        }
+        held
+    };
+    let [both, camera] = run(&mut cache, 200, 1.0);
+    assert!((both - 1.0).abs() < 0.05, "holds {both} of the bounces' 1");
+    assert!((camera - 3.0).abs() < 0.05, "holds {camera} of 3");
+    let [both, camera] = run(&mut cache, 150, 2.0);
+    assert!((both - 2.0).abs() < 0.1, "reached {both} of 2");
+    assert!((camera - 6.0).abs() < 0.3, "reached {camera} of 6");
+    assert_clean();
+}
+
+/// Real steps (`0 -> 1`, `1 -> 1000`, post-spike `1 -> 2` / `1 -> 0`, and moderate `1 -> 1.35`) all
+/// trigger responsive history within 30 frames, while a single 10x firefly spike does not.
 #[test]
 fn a_dim_or_spiked_cell_stays_responsive_to_lighting_changes() {
     let mut cache = Cache::new(WorldCacheSettings {

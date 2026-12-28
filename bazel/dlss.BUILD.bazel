@@ -6,14 +6,24 @@ exports_files(["sdk"])
 # What compiling and linking orr_dlss reads.
 filegroup(
     name = "build",
-    srcs = glob([
-        "sdk/include/**",
-        "sdk/lib/**/*.lib",
-    ]),
+    srcs = glob(
+        [
+            "sdk/include/**",
+            "sdk/lib/**/*.a",
+            "sdk/lib/**/*.lib",
+        ],
+        allow_empty = True,
+    ),
 )
 
 # What running it loads.
 filegroup(
-    name = "dlls",
-    srcs = glob(["sdk/lib/**/*.dll"]),
+    name = "shared_libraries",
+    srcs = glob(
+        [
+            "sdk/lib/**/*.dll",
+            "sdk/lib/**/*.so.*",
+        ],
+        allow_empty = True,
+    ),
 )

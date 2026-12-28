@@ -999,14 +999,6 @@ fn grid(lo: f64, hi: f64, last: u32) -> (f32, f32) {
     }
 }
 
-/// Of `guess` and its two neighbors, clamped to `0..=max`, the code with the least `err`.
-fn nearest_code(guess: f64, max: u32, err: impl Fn(u32) -> f64) -> u32 {
-    let g = guess.clamp(0.0, f64::from(max)) as u32;
-    (g.saturating_sub(1)..=(g + 1).min(max))
-        .min_by(|&a, &b| err(a).total_cmp(&err(b)))
-        .unwrap_or(g)
-}
-
 /// Gives a table row to every compact form outside the [`SCALE_RANGE`] that holds the most of
 /// them, the first such range from the smallest scales up.
 fn keep_scale_range(forms: &mut [Form]) {
@@ -1043,6 +1035,9 @@ fn keep_scale_range(forms: &mut [Form]) {
     }
 }
 
+/// The highest scale code, which is ten bits.
+const SCALE_LAST: u32 = 1023;
+
 /// Sets the header's log2 scale grid to cover `scales`.
 fn set_scale_grid(h: &mut InstancePageHeader, scales: impl Iterator<Item = Vec3>) {
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
@@ -1054,15 +1049,19 @@ fn set_scale_grid(h: &mut InstancePageHeader, scales: impl Iterator<Item = Vec3>
         }
     }
     if lo <= hi {
-        (h.log2_scale_min, h.log2_scale_step) = grid(lo, hi, 1023);
+        (h.log2_scale_min, h.log2_scale_step) = grid(lo, hi, SCALE_LAST);
     }
 }
 
+/// The code of `s` in the header's log2 scale grid: of the nearest in log2 and its two neighbors,
+/// the one that decodes with the least relative error.
 fn scale_code(h: &InstancePageHeader, s: f32) -> u32 {
     let guess = (f64::from(s).log2() - f64::from(h.log2_scale_min)) / f64::from(h.log2_scale_step);
-    nearest_code(guess.round(), 1023, |c| {
-        (f64::from(instance::decode_scale(h, c)) / f64::from(s) - 1.0).abs()
-    })
+    let guess = guess.round().clamp(0.0, f64::from(SCALE_LAST)) as u32;
+    let err = |c| (f64::from(instance::decode_scale(h, c)) / f64::from(s) - 1.0).abs();
+    (guess.saturating_sub(1)..=(guess + 1).min(SCALE_LAST))
+        .min_by(|&a, &b| err(a).total_cmp(&err(b)))
+        .unwrap_or(guess)
 }
 
 /// The members' positions snapped to the coarsest mesh step of a joined page, which each must

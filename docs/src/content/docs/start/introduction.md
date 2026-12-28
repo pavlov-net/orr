@@ -37,9 +37,13 @@ orr targets modern GPU features:
 | --- | --- | --- |
 | Windows | NVIDIA RTX GPU with a current driver | DLSS (Ray Reconstruction, Super Resolution, DLAA, Frame Generation) via NVIDIA's DLSS SDK |
 | macOS | Apple silicon on a current macOS with Xcode and its Metal toolchain | MetalFX (Ray Reconstruction, upscaling, frame interpolation) built into the macOS SDK |
-| Linux | NVIDIA RTX GPU with a current driver | Runs without DLSS (orr links NVIDIA NGX on Windows only) |
+| Linux | NVIDIA RTX GPU with a current driver | DLSS, as on Windows |
 
-On a Linux machine without such a GPU, orr also runs on
+On Windows and Linux, orr starts on any GPU whose Vulkan driver has the features it requires, and
+names the missing ones where it can't. It isn't tested on AMD or Intel GPUs. On Linux it presents to
+X11 and Wayland windows, in SDR.
+
+On a Linux machine without a GPU, orr also runs on
 [lavapipe](https://docs.mesa3d.org/drivers/llvmpipe.html), the Vulkan driver of Mesa 26.3 that
 renders on the CPU. That is enough to run tests, but far too slow for real time.
 
@@ -92,6 +96,6 @@ apps start with three or four:
 1. **Build your own app (recommended):** Follow [Setup](/start/setup/) to install the prerequisites
    and fetch orr's build tools, then follow [Create your app](/start/your-app/) to wire up a fresh
    Cargo project.
-2. **Try the examples first:** If you want to see orr running before writing code, complete
-   [Setup](/start/setup/) and jump straight to [Try the examples](/start/examples/) to run `viewer`
-   or inspect your own glTF/USD models with `scene-viewer`.
+2. **Try the examples first:** If you want to see orr running before writing code, jump
+   straight to [Try the examples](/start/examples/) to run `viewer` or inspect your own glTF/USD
+   models with `scene-viewer`.

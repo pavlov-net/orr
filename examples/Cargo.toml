@@ -41,17 +41,17 @@ exr.workspace = true
 half.workspace = true
 image = { workspace = true, features = ["png", "jpeg"] }
 log.workspace = true
+mimalloc.workspace = true
 png.workspace = true
 gltf = { version = "1.4.1", default-features = false }
 openusd.workspace = true
 openusd-schemas = { workspace = true, features = ["geom"] }
-nv-flip.workspace = true
 rayon.workspace = true
 roxmltree.workspace = true
 serde_json.workspace = true
 # Downloads scenes published online.
 ureq.workspace = true
-winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11"] }
+winit.workspace = true
 egui-winit = { version = "0.38.0", default-features = false }
 orr_egui.workspace = true
 egui = { workspace = true, features = ["monochrome_emoji_fonts"] }
@@ -93,6 +93,10 @@ path = "producer-field.rs"
 [[example]]
 name = "dielectrics"
 path = "dielectrics.rs"
+
+[[example]]
+name = "night-scenes"
+path = "night-scenes.rs"
 
 [[example]]
 name = "many-lights"
