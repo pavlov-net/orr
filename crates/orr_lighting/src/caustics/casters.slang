@@ -776,6 +776,7 @@ void weigh(uint lane: SV_GroupIndex)
         p.held = 0;
         p.absent = 0.0;
         p.empty = 0.0;
+        p.room = 1.0;
     }
     p.finest = min(p.next_finest, top);
     p.top = top;

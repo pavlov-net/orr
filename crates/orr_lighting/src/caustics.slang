@@ -83,6 +83,10 @@ static const float CAUSTIC_MIN_PHOTONS = 4.0;
 // it grows finer again.
 public static const float CAUSTIC_LOAD_HIGH = 0.5;
 public static const float CAUSTIC_LOAD_LOW = 0.08;
+// The shares of the grid occupied above which rarely lit cells give up their long lives, well before
+// the grid coarsens, and below which they get them back.
+public static const float CAUSTIC_LOAD_TIGHT = 0.42;
+public static const float CAUSTIC_LOAD_ROOMY = 0.35;
 
 // Where the second normal bucket starts to share a read: the ratio of the normal's second
 // largest axis component to its largest.
@@ -262,7 +266,7 @@ public struct PhotonSourceGpu
     float started_share;
     uint shot;               // the photons of a whole shot, and the part of them at casters that move
     float mover_part;
-    uint _pad0;
+    float room;              // 0 to 1: how much of its long history a rarely lit cell may keep
 }
 
 // A reference photon: where it deposited, the receiver's geometric normal on its side, its flux
