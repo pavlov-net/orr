@@ -3859,7 +3859,6 @@ impl<'a> Frame<'a> {
             self.time.delta,
             opaque.is_some(),
         );
-        let exposure = constants.exposure.offset(constants.exposure_slot.into());
         let window = &core.windows[core.window];
         let list = self.list.as_mut().expect("frame list");
         let mut all = ViewTargets::requests(&sizes);
@@ -3980,7 +3979,6 @@ impl<'a> Frame<'a> {
             features,
             history: view.history,
             sky_stats,
-            exposure,
             focus,
             light_tables,
         };
