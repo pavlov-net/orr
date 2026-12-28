@@ -115,7 +115,7 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
             if (a.w == 0)
             {
                 life += 1;
-                evicted = life > root.cell_lifetime;
+                evicted = life > (root.cell_lifetime & 0xffff);
             }
             else
             {
@@ -144,6 +144,9 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
                     if (asfloat(c.counters[COUNT_FALL]) > LIGHT_CHANGE_SHARE)
                         limit = CACHE_FALL_SHARE * c.settles;
                     history = min(history, limit);
+                    // Trial: a cell that comes back after more frames than this has little say.
+                    if (life > (root.cell_lifetime >> 16))
+                        history = min(history, CACHE_ANEW_SAMPLES);
                     float moved = n / (history + n);
                     resolved = lerp(resolved, sum / n, moved);
                     scattered = lerp(scattered, scattered_sum / n, moved);

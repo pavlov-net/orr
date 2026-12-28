@@ -244,7 +244,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
         l.light_reuse = None;
         l.pixel_fraction = 1.0;
     }
-    let mut trials = [0; 5];
+    let mut trials = [0; 6];
     for (key, value) in &v.keys {
         let int = || -> u32 { value.parse().unwrap_or_else(|_| panic!("{key}={value}")) };
         match key.as_str() {
@@ -257,6 +257,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "samples" => trials[2] = int(),
             "block" => trials[3] = int(),
             "sum" => trials[4] = int(),
+            "fresh" => trials[5] = int(),
             "frames" | "warm" | "rr" | "yaw" | "slide" | "cut" | "away" => {}
             _ => panic!("unknown key {key}"),
         }

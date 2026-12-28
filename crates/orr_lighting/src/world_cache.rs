@@ -22,12 +22,13 @@ const RESOLVE_ROW: u64 = 4096;
 
 /// Trials of the recorder: 0 for what the settings say.
 #[doc(hidden)]
-pub static CACHE_TRIALS: [AtomicU32; 5] = [const { AtomicU32::new(0) }; 5];
+pub static CACHE_TRIALS: [AtomicU32; 6] = [const { AtomicU32::new(0) }; 6];
 static KEEP_TRIAL: &AtomicU32 = &CACHE_TRIALS[0];
 static LIFETIME_TRIAL: &AtomicU32 = &CACHE_TRIALS[1];
 static SAMPLES_TRIAL: &AtomicU32 = &CACHE_TRIALS[2];
 pub(crate) static UPDATE_BLOCK_TRIAL: &AtomicU32 = &CACHE_TRIALS[3];
 static SUM_TRIAL: &AtomicU32 = &CACHE_TRIALS[4];
+static FRESH_TRIAL: &AtomicU32 = &CACHE_TRIALS[5];
 
 /// Largest [`WorldCacheSettings::capacity_log2`]: 2.25 GiB of cells.
 pub const MAX_CAPACITY_LOG2: u32 = 26;
@@ -253,7 +254,11 @@ impl WorldCache {
                 scene: pass.scene,
                 stats: self.readback.gpu().offset(slot as u64),
                 capacity: capacity as u32,
-                cell_lifetime: lifetime,
+                cell_lifetime: lifetime
+                    | match FRESH_TRIAL.load(Ordering::Relaxed) {
+                        0 => 0xffff,
+                        frames => frames,
+                    } << 16,
                 max_temporal_samples: match SAMPLES_TRIAL.load(Ordering::Relaxed) {
                     0 => s.max_temporal_samples,
                     samples => samples as f32,

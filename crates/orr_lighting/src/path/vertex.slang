@@ -1412,7 +1412,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         {
             // A cell holds its voxel's mean light, not how a walk spreads light below the surface: a
             // vertex that may walk goes on.
-            ends = last || (!walks && apart && cache_takes(b));
+            ends = last || (!walks && apart && cache_takes(b) && (r.cache.idle >> 16 & CELLS_NO_ENDS) == 0);
             if (FIRST != 1 && ends && sparse_paths(r))
             {
                 ends = sparse_may_end(r, slot, flags, opaque, last, cell.key, fed);

@@ -128,6 +128,8 @@ public static const uint COUNT_FED = 11;
 // scatter, of full paths and of sparse ones.
 public static const uint CELLS_SUM_FULL = 1;
 public static const uint CELLS_SUM_SPARSE = 2;
+// Trial: a full path ends in no cell before its last bounce.
+public static const uint CELLS_NO_ENDS = 4;
 
 public struct WorldCacheStatsGpu
 {
