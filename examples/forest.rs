@@ -29,7 +29,8 @@
 //!
 //! `--window` opens the forest in a window instead, with the wind blowing on a real clock and
 //! ray reconstruction where the device has it: WASD flies, Q and E sink and rise, shift flies
-//! faster, dragging with the right mouse button looks around, 1, 2 and 3 jump to the walk, canopy
+//! faster, dragging with the right mouse button looks around (on macOS a left click also locks the pointer to
+//! look around until Escape), 1, 2 and 3 jump to the walk, canopy
 //! and far scripts' middles, T switches between tracing and raster, C between the pixel chain and
 //! every copy as the tree, and L logs the view. The title shows the GPU frame time and the part
 //! instances.
@@ -558,7 +559,7 @@ impl Bench {
         };
         let window = args
             .window
-            .then(|| Window::new("orr forest", args.extent[0], args.extent[1]));
+            .then(|| Window::new("orr forest", args.extent[0], args.extent[1]).lock_on_click());
         let display = window
             .as_ref()
             .map(|w| w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight));

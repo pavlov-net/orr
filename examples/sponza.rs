@@ -21,7 +21,8 @@
 //! sides. `NAME` is the view to start from, `--view` one logged by L. The sun's angles are in
 //! degrees, its azimuth from -Z toward +X. `--reference` renders the accumulation reference at 64
 //! bounces and 64 dielectric vertices. Keys 1 to 3 jump between the views, WASD moves, Q and E sink
-//! and rise, shift moves faster and dragging with the right mouse button looks around. The arrow
+//! and rise, shift moves faster and dragging with the right mouse button looks around; on macOS a left
+//! click also locks the pointer to look around until Escape. The arrow
 //! keys move the sun. L logs the view as a `--view` value and appends it to `sponza-views.txt`
 //! beside the executable. `--sdr` presents SDR even with the OS's HDR on, and H switches between
 //! SDR and HDR. `--extent` sizes the window or the headless image, and `--reconstruction` turns ray
@@ -330,8 +331,8 @@ fn run(options: &Options) -> Option<Capture> {
     let (gltf, copied) = fetch(options);
 
     let gpu = device();
-    let mut window =
-        (!options.headless).then(|| Window::new(&title(&camera), extent[0], extent[1]));
+    let mut window = (!options.headless)
+        .then(|| Window::new(&title(&camera), extent[0], extent[1]).lock_on_click());
     let desc = RendererDesc {
         kernels: &KERNELS,
         ..RendererDesc::default()

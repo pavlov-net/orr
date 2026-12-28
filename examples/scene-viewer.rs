@@ -31,7 +31,8 @@
 //! log gives the time per frame once exposure has settled.
 //!
 //! In a windowed run WASD moves, Q and E sink and rise, shift moves faster and dragging with the
-//! right mouse button looks around, at [`WALK_SPEED`] until `--speed` or the panel says otherwise.
+//! right mouse button looks around, at [`WALK_SPEED`] until `--speed` or the panel says otherwise. On
+//! macOS a left click also locks the pointer to look around until Escape.
 //! A panel over the view, starting where the flags put it, changes while the view runs: the
 //! atmosphere's aerosol, air, ground and height fog; the sky's suns, where the scene's own distant
 //! lights can be turned and dimmed and others added and removed; the exposure; how fast the keys
@@ -234,8 +235,8 @@ fn main() {
         ),
     };
 
-    let mut window =
-        (!options.headless).then(|| Window::new("orr scene-viewer", extent[0], extent[1]));
+    let mut window = (!options.headless)
+        .then(|| Window::new("orr scene-viewer", extent[0], extent[1]).lock_on_click());
     let mut panel = window.as_mut().map(|w| {
         let overlay = Overlay::new(desc.frames_in_flight);
         w.attach_egui(overlay.context());

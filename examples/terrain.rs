@@ -6,13 +6,15 @@
 //! `terrain [--materials DIR] [--cache DIR] [--view x,y,z,yaw,pitch,fov] [--sun ELEVATION,AZIMUTH]
 //! [--no-grass] [--reference] [--extent WxH]
 //! [--reconstruction off|native|upscale|quality|balanced|performance|ultra-performance]
-//! [--frame-generation] [--ev100 V] [--frames N] [--headless] [--timings] [--out frame.png]`. The textures are photographs published by Poly Haven
-//! under CC0, downloaded once and kept in the system's temporary directory, or `--materials` reads them from
-//! `DIR/{soil,meadow,gravel,rock}`, each holding `albedo`, `normal`, `roughness` and `height` images;
-//! `--cache` keeps what it cooks of them in a directory for the next run. Windowed runs fly the
-//! camera with WASD, Q and E and the right mouse button, `--frame-generation` or `F` has them present
-//! a generated image between rendered frames, and `P` prints the camera as a `--view` value,
-//! whose y is its height over the ground. Headless runs hold it still and write the last frame.
+//! [--frame-generation] [--ev100 V] [--frames N] [--headless] [--timings] [--out frame.png]`. The
+//! textures are photographs published by Poly Haven under CC0, downloaded once and kept in the
+//! system's temporary directory, or `--materials` reads them from `DIR/{soil,meadow,gravel,rock}`,
+//! each holding `albedo`, `normal`, `roughness` and `height` images; `--cache` keeps what it cooks of
+//! them in a directory for the next run. Windowed runs fly the camera with WASD, Q and E and the right
+//! mouse button; on macOS a left click also locks the pointer to look around until Escape.
+//! `--frame-generation` presents a generated image between rendered frames, and `F` switches it. `P`
+//! prints the camera as a `--view` value, whose y is its height over the ground. Headless runs hold it
+//! still and write the last frame.
 //! `--timings` prints the time from one frame to the next and the GPU time of each pass, the median
 //! over the second half of the run.
 #![allow(clippy::print_stdout, reason = "the example's own output")]
@@ -359,7 +361,8 @@ fn run(options: &Options) -> Option<Capture> {
 
     let gpu = device();
     camera.position.y += land_height(gpu, camera.position.x, camera.position.z);
-    let mut window = (!options.headless).then(|| Window::new("orr terrain", extent[0], extent[1]));
+    let mut window = (!options.headless)
+        .then(|| Window::new("orr terrain", extent[0], extent[1]).lock_on_click());
     let desc = RendererDesc {
         kernels: &linked::KERNELS,
         ..RendererDesc::default()

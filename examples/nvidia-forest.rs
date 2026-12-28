@@ -15,7 +15,8 @@
 //!
 //! The view is the configuration's until `--view` gives another, or `--stand` one from 1.7 m over
 //! the ground. Key 1 jumps back to it, WASD moves, Q and E sink and rise, shift moves faster and
-//! dragging with the right mouse button looks around. C logs the view as a `--view` value and
+//! dragging with the right mouse button looks around; on macOS a left click also locks the pointer to
+//! look around until Escape. C logs the view as a `--view` value and
 //! appends it to `nvidia-forest-views.txt` beside the executable. Headless runs render 1920 x 1080,
 //! for 600 frames without `--frames`, write the last frame as a PNG and log the GPU's time per
 //! frame. `--ev100` fixes the exposure, which is automatic without it. `--reconstruction` picks
@@ -183,8 +184,8 @@ fn run(options: &Options) -> Option<Capture> {
 
     let gpu = device();
     let extent = options.extent(HEADLESS_EXTENT);
-    let mut window =
-        (!options.headless).then(|| Window::new("orr nvidia-forest", extent[0], extent[1]));
+    let mut window = (!options.headless)
+        .then(|| Window::new("orr nvidia-forest", extent[0], extent[1]).lock_on_click());
     let desc = RendererDesc {
         kernels: &KERNELS,
         cell_log2: u32::from(plants::CELL_LOG2),
