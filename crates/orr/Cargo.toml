@@ -39,6 +39,8 @@ orr_pack.workspace = true
 orr_lighting.workspace = true
 orr_output.workspace = true
 orr_math.workspace = true
+nv-flip.workspace = true
+png.workspace = true
 thiserror.workspace = true
 log.workspace = true
 
