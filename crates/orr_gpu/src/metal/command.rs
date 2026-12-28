@@ -21,6 +21,7 @@ use super::queue::{Queue, TimestampRing};
 use super::texture::Texture;
 use super::{lock, not_implemented};
 use crate::clusters::{BUILDS_PER_STEP, Clusters, HostStep};
+use crate::command::check_groups;
 use crate::{
     ClusterCaps, DecompressRegion, DispatchArgs, Error, GpuAddress, GpuPtr, Hazards, MemoryCopy,
     MemoryKind, Stages, TextureCopy, TextureLayers,
@@ -493,20 +494,24 @@ impl<'q> CommandList<'q> {
         let _ = t;
     }
 
-    /// Runs `p` over `groups` workgroups with the root at `root`.
+    /// Runs `p` over `groups` workgroups, at most 65,535 along an axis, with the root at `root`.
+    #[track_caller]
     pub fn dispatch<R>(&mut self, p: &ComputePipeline, root: GpuPtr<R>, groups: [u32; 3]) {
         root_in_memory(p);
         self.dispatch_at(p, root.address().0, groups);
     }
 
     /// Runs `p`, whose kernel holds its root inline (`ORR_ROOT_INLINE`), with `root`.
+    #[track_caller]
     pub fn dispatch_inline<R: Pod>(&mut self, p: &ComputePipeline, root: &R, groups: [u32; 3]) {
         root_inline::<R>(p);
         let address = self.inline_bytes(bytemuck::bytes_of(root));
         self.dispatch_at(p, address, groups);
     }
 
+    #[track_caller]
     fn dispatch_at(&mut self, p: &ComputePipeline, root: u64, groups: [u32; 3]) {
+        check_groups(groups);
         let workgroup = p.workgroup();
         let bind = self.bind_compute(p, root);
         self.compute(move |e, table| {

@@ -3,8 +3,8 @@
 
 use orr_gpu::{
     AddressMode, Allocation, CommandList, ComputePipeline, Device, DispatchArgs, Filter, Format,
-    GpuPtr, Hazards, MemoryKind, SamplerDesc, SamplerIndex, ShaderStage, SpecData, Stages,
-    StorageImageIndex, TextureDesc, TextureIndex, TextureUsage, ViewDesc,
+    GpuPtr, Hazards, ImageSlots, MemoryKind, SamplerDesc, SamplerIndex, ShaderStage, SpecData,
+    Stages, StorageImageIndex, TextureDesc, TextureIndex, TextureUsage, ViewDesc,
 };
 use orr_scene::{DepthOfField, Focus, Lens, Projection, ViewConstants};
 
@@ -348,7 +348,7 @@ struct Mips {
     image: Image,
     /// Four mips from the first written on; ones past the last alias it.
     mips: [StorageImageIndex; 4],
-    device: Device,
+    _slots: ImageSlots,
 }
 
 impl Mips {
@@ -370,30 +370,21 @@ impl Mips {
             },
             name,
         )?;
-        let mut chain = Self {
-            image,
-            mips: [StorageImageIndex::NONE; 4],
-            device: gpu.clone(),
-        };
-        for (i, m) in chain.mips.iter_mut().enumerate() {
+        let mut slots = ImageSlots::new(gpu);
+        let mut mips = [StorageImageIndex::NONE; 4];
+        for (i, m) in mips.iter_mut().enumerate() {
             let view = ViewDesc {
                 base_mip: (first + i as u32).min(count - 1),
                 mips: 1,
                 ..ViewDesc::default()
             };
-            *m = gpu.write_storage(gpu.alloc_image_slot()?, chain.image.texture(), &view);
+            *m = slots.storage(image.texture(), &view)?;
         }
-        Ok(chain)
-    }
-}
-
-impl Drop for Mips {
-    fn drop(&mut self) {
-        for m in self.mips {
-            if m != StorageImageIndex::NONE {
-                self.device.free_image_slot_after_submitted(m.0);
-            }
-        }
+        Ok(Self {
+            image,
+            mips,
+            _slots: slots,
+        })
     }
 }
 

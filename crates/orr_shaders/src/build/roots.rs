@@ -60,6 +60,9 @@ pub(crate) enum Target {
 impl Target {
     const ALL: [Self; 4] = [Self::Spirv, Self::Portable, Self::Metal, Self::Cpu];
 
+    /// Those a kernel's code is for.
+    pub(crate) const KERNEL: [Self; 3] = [Self::Spirv, Self::Portable, Self::Metal];
+
     /// The extension of a module's form for this target.
     pub(crate) fn extension(self) -> &'static str {
         match self {
@@ -445,6 +448,23 @@ impl Mounts {
         } else {
             form(&real, target)
         }
+    }
+
+    /// The directories whose entries decide what [`Self::find`] gives for the virtual `paths`:
+    /// every mount's own, and the one that each path's place is in.
+    pub(crate) fn directories<'a>(
+        &self,
+        paths: impl IntoIterator<Item = &'a str>,
+    ) -> BTreeSet<PathBuf> {
+        let places = paths.into_iter().filter_map(|path| {
+            let path = simplify(path);
+            let (m, rest) = self.split(&path)?;
+            let place = m.file(rest.trim_start_matches('/'));
+            let dir = place.parent()?;
+            dir.starts_with(&m.dir).then(|| dir.to_path_buf())
+        });
+        let own = self.0.iter().map(|m| m.dir.clone());
+        own.chain(places).collect()
     }
 
     /// Where the crate API that the simplified virtual `path` may name is.

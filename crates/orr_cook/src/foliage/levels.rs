@@ -1,10 +1,8 @@
 //! Which part levels a foliage model's cards keep, and the error its cards stand in at, as van
 //! Antwerpen et al., "Real-time Path Tracing of Massive Dynamic Foliage" (HPG 2026) §7 chooses
-//! them, by NVIDIA's code for the search and the levels (`plant_lod_bake.cpp`: `LodSolver`,
-//! `runBackwardDpForPlant`, `searchOptimalSmallWorldError`; vk_forest_ray_tracing, Apache 2.0):
-//! copies planted at a density stand in rings about the camera, each ring taking the level its
-//! distance allows, and the levels are those that make the estimated bytes of every copy in view
-//! least.
+//! them: copies planted at a density stand in rings about the camera, each ring taking the level
+//! its distance allows, and the levels are those that make the estimated bytes of every copy in
+//! view least.
 
 use orr_pack::mesh::MAX_MOTION_LEVELS;
 
@@ -264,12 +262,12 @@ fn sizes(parents: &[u16], schedule: &Schedule, records: &[Record], cards: &Cards
         .collect()
 }
 
-/// The levels that make the bytes of copies planted `density` per square meter least, the
-/// cards standing in from the distance their error allows and the proxy from where both its
-/// error, `proxy_error`, and the last merge's arc do. The whole model frozen, the last record, is
-/// no level: it only says where copies stop swaying. The cards' micromaps count once whatever the
-/// levels, as the sample adds its run's micromap arrays to its total outside its levels' cost. The
-/// cards model takes at most [`MAX_MOTION_LEVELS`] part levels, and no more than the schedule has.
+/// The levels that make the bytes of copies planted `density` per square meter least, the cards
+/// standing in from the distance their error allows and the proxy from where both its error,
+/// `proxy_error`, and the last merge's arc do. The whole model frozen, the last record, is no
+/// level: it only says where copies stop swaying. The cards' micromaps count once whatever the
+/// levels. The cards model takes at most [`MAX_MOTION_LEVELS`] part levels, and no more than the
+/// schedule has.
 pub(crate) fn solve(
     parents: &[u16],
     schedule: &Schedule,
@@ -380,9 +378,9 @@ pub(crate) fn solve(
 }
 
 /// The error whose levels come to the fewest bytes, by `bytes` of an error, between `hi` (the
-/// coarsest the model can take) and errors down to where halving stops helping: halving from
-/// `hi` while it helps, then six bisection steps about the best error probed, as the sample
-/// searches. Where half of `hi` is no better than `hi`, the bisection runs between them.
+/// coarsest the model can take) and errors down to where halving stops helping: halving from `hi`
+/// while it helps, then six bisection steps about the best error probed. Where half of `hi` is no
+/// better than `hi`, the bisection runs between them.
 pub(crate) fn search(hi: f64, mut bytes: impl FnMut(f64) -> f64) -> f64 {
     let mut best = (bytes(hi), hi);
     let (mut lo, mut up) = (hi / 2.0, hi);
