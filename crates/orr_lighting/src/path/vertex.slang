@@ -1526,7 +1526,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     {
         photon_chains = load_coherent(at + 2).w;
         if (photon_chains > 0 && any(photon_albedo(b) > 0.0))
-            flags |= leave_deposit(r, slot, at, x, throughput, any_side_nee_at(inside, LAYER), two_sided_nee(g, inside), rng);
+            flags |= leave_deposit(r, slot, at, x, throughput, any_side_nee_at(inside, LAYER), two_sided_nee(g, inside), inside && !on.on_face(), rng);
     }
     // What the vertex hands the gather of the caustic photons' grid. A view of the direct light
     // alone gathers nothing, but where the vertex's job walks its gather still draws the point the
@@ -1725,7 +1725,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             // the shading normal, about which a photon's check and a ray's bend too (`leave_deposit`,
             // `start_ray_check`).
             float3 toward_side = bends ? x.view : k.dir;
-            manifold_job(r, slot, walk_source(k, source), g.position, dot(g.normal, toward_side) < 0.0 ? -g.normal : g.normal, walk_light_weight, across, bends);
+            manifold_job(r, slot, walk_source(k, source, through && !on.on_face()), g.position, dot(g.normal, toward_side) < 0.0 ? -g.normal : g.normal, walk_light_weight, across, bends);
         }
         if (LAYER && checks && any(e > 0.0))
         {
@@ -2451,8 +2451,9 @@ void add_radiance(PathWords at, float3 e)
 // glass from its directional light, its manifold words take where the walk that asks whether an
 // estimate takes that light leaves the vertex (`start_photon_check`). The view's estimate there
 // draws its directional lights with no normal where it `bending` (`any_side_nee`) or `two_sided`
-// (`two_sided_nee`), and only the first bends them.
-uint leave_deposit(PathRoot r, uint slot, PathWords at, PathVertex x, float3 throughput, bool bending, bool two_sided, inout Sampler rng)
+// (`two_sided_nee`), and only the first bends them; where the vertex lies `within` an interior on no
+// face a walk crosses, it owns every chain to them.
+uint leave_deposit(PathRoot r, uint slot, PathWords at, PathVertex x, float3 throughput, bool bending, bool two_sided, bool within, inout Sampler rng)
 {
     GSurface g = x.surface;
     float3 n = dot(g.geometric_normal, x.view) < 0.0 ? -g.geometric_normal : g.geometric_normal;
@@ -2482,7 +2483,7 @@ uint leave_deposit(PathRoot r, uint slot, PathWords at, PathVertex x, float3 thr
             bool point = may(MAY_LOCAL_LIGHTS) && light.w != 0;
             float3 toward = point ? normalize(asfloat(light.xyz) - g.position) : asfloat(light.xyz);
             store_coherent(words + WALK_START, uint4(asuint(vertex_origin(x, toward)), WALK_PROBE | (point ? WALK_POINT_TARGET : 0)));
-            store_coherent(words + MANIFOLD_FROM_WORD, uint4(asuint(g.position), MANIFOLD_LIST_COLD | (light.w << MANIFOLD_LIGHT_SHIFT)));
+            store_coherent(words + MANIFOLD_FROM_WORD, uint4(asuint(g.position), MANIFOLD_LIST_COLD | (within && !point ? MANIFOLD_FROM_INSIDE : 0) | (light.w << MANIFOLD_LIGHT_SHIFT)));
             // An estimate that bends its directional lights bends them across planes facing the
             // normal on the side the path reached it from, which a photon that lights it arrives
             // on; any other, on the light's side.
@@ -2726,10 +2727,11 @@ float3 walk_weight(LightPick k, float3 throughput, float3 radiance, float weight
 }
 
 // The from word's last lane of the walk of a job for pick `k` from the interiors `source` says
-// (MANIFOLD_LIST_*): with a sphere, point or rect light's id plus 1 above the list's lanes.
-uint walk_source(LightPick k, uint source)
+// (MANIFOLD_LIST_*), whose vertex lies `inside` an interior on none of the faces walks cross or
+// not: with a sphere, point or rect light's id plus 1 above the list's lanes.
+uint walk_source(LightPick k, uint source, bool inside)
 {
-    return source | (k.kind != LIGHT_SAMPLE_DIRECTIONAL ? (k.light + 1) << MANIFOLD_LIGHT_SHIFT : 0);
+    return source | (inside && k.kind == LIGHT_SAMPLE_DIRECTIONAL ? MANIFOLD_FROM_INSIDE : 0) | (k.kind != LIGHT_SAMPLE_DIRECTIONAL ? (k.light + 1) << MANIFOLD_LIGHT_SHIFT : 0);
 }
 
 // Keeps in `slot`'s manifold words what re-runs a vertex whose job walks (`bent_rerun`): the words
@@ -3437,7 +3439,7 @@ public void path_medium_vertex<M : IMedium>(PathRoot r, uint slot, inout uint4 w
                 walk_job(at, k, origin, point, flags);
                 job_light = inside ? MANIFOLD_JOB_INSIDE : MANIFOLD_JOB_OUTSIDE;
                 keep_ray(r, slot, w0, w1, words, 0.0, BENT_MEDIUM);
-                manifold_job(r, slot, walk_source(k, inside ? MANIFOLD_LIST_COLD : MANIFOLD_LIST_NONE), point, float3(0.0), before, 0, false);
+                manifold_job(r, slot, walk_source(k, inside ? MANIFOLD_LIST_COLD : MANIFOLD_LIST_NONE, inside), point, float3(0.0), before, 0, false);
             }
         }
     }
@@ -3601,32 +3603,36 @@ ExitBox exit_box(SceneRoot* s, uint3 met, float3 point, float scale)
 // the part less than about one time in this many.
 static const uint BOX_DRAWS = 16;
 
-// One over the chance that the exit lobe `exit`, from a scatter `depth` below the plane of outward
-// normal `n`, leaves through the plane's part in `box` for a direction outside the plane, on average:
-// the draws it takes, at most `BOX_DRAWS`.
+// One over the chance that what the exit lobe `exit`, from a scatter `depth` below the plane of
+// outward normal `n`, sends outside the plane crosses it in `box`, on average: of at most `BOX_DRAWS`
+// draws of the lobe, those that leave outside it up to the first that does so in the box.
 float box_weight(ExitBox box, InteriorExitScatter exit, float3 n, float depth, inout Sampler rng)
 {
     float3 t, b;
     orthonormal_basis(exit.n, t, b);
     uint draws = 1;
-    for (; draws < BOX_DRAWS; draws++)
+    for (uint i = 0; i < BOX_DRAWS; i++)
     {
         float3 u = rng.next4().xyz;
         // Drawn outside and refracted in.
         float3 o = sample_cosine_hemisphere(u.xy);
         float3 out = from_local(o, t, b, exit.n);
         float3 way = -refract(-out, exit.n, 1.0 / exit.eta);
+        if (!(dot(out, n) > 0.0) || !(u.z < exit.transmission(o.z)))
+            continue;
         float along = dot(way, n);
-        if (along > 0.0 && box.holds(way * (depth / along)) && dot(out, n) > 0.0 && u.z < exit.transmission(o.z))
+        if (along > 0.0 && box.holds(way * (depth / along)))
             break;
+        draws++;
     }
-    // The mean transmission takes out the draws the surface reflected.
-    return float(draws) / exit.scale;
+    return float(draws);
 }
 
-// What a meeting's draw did, which the interior's words keep for a re-run (`cold_draw_word()`).
+// What a meeting's draw did, which the interior's words keep for a re-run (`cold_draw_word()`): left
+// through the surface, was lost, or was lost past the surface, behind its plane.
 static const uint DRAW_LEAVES = 1;
 static const uint DRAW_LOST = 2;
+static const uint DRAW_LOST_OUT = 3;
 
 // The scatter of the vertex where an interior's real-time walk meets its surface from inside: the
 // surface's BSDF `b` seen from the walk's arrival, prepared at its shading normal `normal` from `p`
@@ -3634,21 +3640,23 @@ static const uint DRAW_LOST = 2;
 // vertex evaluates its winner and its draw through one site (`value`). Light through the surface
 // takes the BSDF's value toward it, but where the vertex weighs it by the scatter that the step to
 // the surface started at (`conditioned`). That is by what that scatter sends through the surface's
-// plane, of outward geometric normal `n`, toward it over what it sent along the step: the scatter
-// was reached along `into`, `depth` below the plane, the step reached the surface along `travel`,
-// its throughput was divided by the step's chance and multiplied by the least dense channel's
-// transmittance over it, exp(-`shift`), and the medium's `extinction` takes the rest. The scatter's
-// direction toward the surface is drawn for each light as a way in, in the BSDF's frame with
-// numbers `u`, through a rough surface, and is the refraction of the light's direction through a
-// smooth one; the BSDF seen back along that direction passes the light in. The smooth surface's
-// exit lobe from inside (`exit`) stands for the step's draw, and the surface's chance of letting
-// the walk out along the step divides it: `draws` rough draws on average, or the smooth draw's
-// `chance`. The lobe lies about the BSDF's normal, not the plane's, so that the two have one
-// critical angle: past it no walk leaves, which would lose the lobe's share there. Nor does one leave
-// where the plane's outside and the BSDF's part, so light counts only along steps that the smooth
-// surface sends outside both. The plane goes on past the body, so it counts only where its way
-// crosses the plane in the box about what the walk met (`box`). Both are over the lobe's chance of
-// leaving so, one over `boxed` on average.
+// plane, of outward geometric normal `n`, toward it over the mean of what it sends out through a
+// smooth surface (`InteriorExitScatter.scattered`), not over what it sent along the step, whose
+// phase function can be hundreds of times smaller than the light's: the scatter was reached along
+// `into`, `depth` below the plane, the step reached the surface along `travel`, its throughput was
+// divided by the step's chance and multiplied by the least dense channel's transmittance over it,
+// exp(-`shift`), and the medium's `extinction` takes the rest. The scatter's direction toward the
+// surface is drawn for each light as a way in, in the BSDF's frame with numbers `u`, through a rough
+// surface, and is the refraction of the light's direction through a smooth one; the BSDF seen back
+// along that direction passes the light in. The smooth surface's exit lobe from inside (`exit`)
+// stands for the step's draw, and the surface's chance of letting the walk out along the step
+// divides it: `draws` rough draws on average, or the smooth draw's `chance`. The lobe lies about the
+// BSDF's normal, not the plane's, so that the two have one critical angle: past it no walk leaves,
+// which would lose the lobe's share there. Its mean holds the steps that the surface sends out behind
+// the plane too, so light counts along those as well, though the walk doesn't leave by them. The
+// plane goes on past the body, so it counts only where its way crosses the plane in the box about
+// what the walk met (`box`), over the chance that light leaving outside the plane does, one over
+// `boxed` on average.
 struct WalkMeetScatter : ILightDensity
 {
     Bsdf b;
@@ -3701,7 +3709,7 @@ struct WalkMeetScatter : ILightDensity
         float3 out = -b.n;
         if (weighed)
         {
-            float own = exit.leaves(travel, n);
+            float own = exit.inside(dot(travel, out));
             if (!b.mirror)
             {
                 // The way in, in a frame of the surface's normal out of the medium.
@@ -3747,7 +3755,7 @@ struct WalkMeetScatter : ILightDensity
             }
         }
         pdf = exit.pdf(wi);
-        return f * scale * hg_phase(anisotropy, dot(into, toward)) / hg_phase(anisotropy, dot(into, travel)) * exp(shift - extinction * depth / along);
+        return f * scale * hg_phase(anisotropy, dot(into, toward)) / exit.scattered(anisotropy, into) * exp(shift - extinction * depth / along);
     }
 }
 
@@ -3762,10 +3770,10 @@ struct WalkMeetScatter : ILightDensity
 // From `INTERIOR_EXACT_ROUGHNESS`, and below it where no scatter started the step there, the vertex
 // takes the light through a rough surface wherever the walk meets it, as the reference does,
 // weighed against the way out's ray: through a narrow lobe that ray finds a wide light far more
-// often. Else a way out from a scatter takes the lights but the environment, weighed by that
-// scatter (`WalkMeetScatter`), and its ray takes the environment and meets the others for nothing
-// (`PDF_LIT`). One from none through a smooth surface takes none, as a mirror's ray takes all its
-// light. The walk was the bounce of each meeting.
+// often. Else a draw past the surface from a scatter takes the lights but the environment, weighed
+// by that scatter (`WalkMeetScatter`), and a way out's ray takes the environment and meets the
+// others for nothing (`PDF_LIT`). One from no scatter through a smooth surface takes none, as a
+// mirror's ray takes all its light. The walk was the bounce of each meeting.
 public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCall c)
 {
     PathWords at = path_hot(r, slot);
@@ -3813,9 +3821,9 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
     bool exact = !b.mirror && (!scattered || b.alpha_iso >= INTERIOR_EXACT_ROUGHNESS * INTERIOR_EXACT_ROUGHNESS);
     InteriorExitScatter way_out = interior_exit(-b.n, 1.0 / b.eta_refraction);
     // The draw, from the walk's own numbers. A rough way out weighed by its scatter follows it with
-    // fresh draws from the same arrival until one leaves, as many as one over the chance that a draw
-    // leaves on average; a step that the smooth exit lobe sends out by none takes no light through
-    // the plane, and needs no count.
+    // fresh draws from the same arrival until one passes the surface, as many as one over the chance
+    // that a draw does on average; a step that the smooth exit lobe sends out by none takes no light
+    // through the plane, and needs no count.
     BsdfDraw first = BsdfDraw();
     uint drew = 0;
     float draws = 1.0;
@@ -3823,15 +3831,18 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
     float boxed = 1.0;
     if (!bent)
     {
-        bool counts = !b.mirror && !exact && way_out.leaves(travel, n) > 0.0;
+        bool counts = !b.mirror && !exact && way_out.inside(dot(travel, way_out.n)) > 0.0;
         for (uint i = 0;; i++)
         {
             BsdfDraw d = b.draw(e.rng.next4().xyz);
-            bool out = d.drawn && (d.lobe & LOBE_TRANSMISSION) != 0 && sides_agree(c.normal, n, d.wi);
+            bool out = d.drawn && (d.lobe & LOBE_TRANSMISSION) != 0;
             if (i == 0)
             {
                 first = d;
-                drew = !d.drawn || !sides_agree(c.normal, n, d.wi) ? DRAW_LOST : out ? DRAW_LEAVES : 0;
+                if (!d.drawn || !sides_agree(c.normal, n, d.wi))
+                    drew = out ? DRAW_LOST_OUT : DRAW_LOST;
+                else
+                    drew = out ? DRAW_LEAVES : 0;
                 if (!(out && counts))
                     break;
                 draws = 0.0;
@@ -3860,7 +3871,7 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
     // The ways out weighed by their scatter, whose vertex takes the lights for their rays, which meet
     // them for nothing; their next-event estimation leaves the environment to the rays where they
     // count.
-    bool conditioned = leaves && !exact && !mirror;
+    bool conditioned = (leaves || drew == DRAW_LOST_OUT) && scattered && !exact;
     // Past a way out every light the path finds is its own.
     if (path_caustics(r) && !bent && leaves)
         store_chain(path_chain(r, slot), new_chain(), new_chain());
@@ -3963,7 +3974,7 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
                 walk_job(at, k, origin, point, flags);
                 job_light = inside ? MANIFOLD_JOB_INSIDE : MANIFOLD_JOB_OUTSIDE;
                 keep_ray(r, slot, w0, w1, c.input, step.w, BENT_HIT);
-                manifold_job(r, slot, walk_source(k, !inside ? MANIFOLD_LIST_NONE : leaves ? MANIFOLD_LIST_COLD : MANIFOLD_LIST_COLD_OUT), point, n, before, 0, false);
+                manifold_job(r, slot, walk_source(k, !inside ? MANIFOLD_LIST_NONE : leaves ? MANIFOLD_LIST_COLD : MANIFOLD_LIST_COLD_OUT, inside), point, n, before, 0, false);
             }
         }
     }
@@ -4209,7 +4220,7 @@ uint path_exit_vertex<M : IMedium>(PathRoot r, uint slot, PathWords at, PathVert
                 walk_job(at, k, origin, g.position, flags);
                 job_light = inside ? MANIFOLD_JOB_INSIDE : MANIFOLD_JOB_OUTSIDE;
                 keep_ray(r, slot, w0, w1, input, 0.0, BENT_EXIT);
-                manifold_job(r, slot, walk_source(k, inside ? MANIFOLD_LIST_COLD : MANIFOLD_LIST_NONE), g.position, g.normal, before, 0, false);
+                manifold_job(r, slot, walk_source(k, inside ? MANIFOLD_LIST_COLD : MANIFOLD_LIST_NONE, inside), g.position, g.normal, before, 0, false);
             }
         }
     }
@@ -4272,11 +4283,10 @@ public void path_face_hit<S : ISurfaces, H : IHit, T : ISectionMaterial>(PathRoo
 {
     uint depth = payload.y;
     payload = uint4(STEP_DARK, 0, 0, 0);
-    uint2 pixel = slot_pixel(r, slot);
     float3 dir = h.world_direction();
     RayCone cone = { 0.0, 0.0 };
-    HitContext context = hit_context(HIT_SECONDARY, depth, cone, h.t(), texture_tap(r.view, pixel, r.frame, r.seed, depth), false);
-    context.chance = pick_chance(pixel, r.frame, r.seed, depth);
+    HitContext context = hit_context(HIT_SECONDARY, depth, cone, h.t(), texture_whole_tap(r.view), false);
+    context.chance = pick_chance(slot_pixel(r, slot), r.frame, r.seed, depth);
     float3 positions[3] = h.corners();
     float2 bary = h.barycentrics();
     float2 shift = float2(0.0);
@@ -4299,7 +4309,7 @@ public void path_face_hit<S : ISurfaces, H : IHit, T : ISectionMaterial>(PathRoo
             if (kind == CHANGE_RESOLVED && walk_crosses(r, sh))
             {
                 passes = 4;
-                shift = resolve_shifts(r.scene, tri, bary);
+                shift = resolve_shifts<S>(r.scene, r.view, tri, bary);
             }
         }
         float4 resolved = float4(sh.surface.normal, sh.surface.bsdf.specular_roughness * sh.surface.bsdf.specular_roughness);
@@ -4349,11 +4359,21 @@ void path_hit_as<S : ISurfaces, M : IMedium, H : IHit, T : ISectionMaterial, let
     float t = h.t();
     float3 dir = h.world_direction();
     RayCone cone = { c.context.cone_width, c.context.cone_spread };
+    RayCone seen = cone;
+    float2 tap = texture_tap(r.view, pixel, r.frame, r.seed, c.context.depth);
+    // A ray that solid glass passes on tracked asks whether a manifold walk owns the light past it,
+    // which only the surface the walk meets tells: in full detail (`path_face_hit`). The reference
+    // sees that surface with every ray, so its techniques agree on where the light goes.
+    if (LAYER && may2(MAY2_MANIFOLDS) && path_manifolds(r) && !from_photon(r) && (path_reference(r) || face_tracks(r, slot, at)))
+    {
+        seen = RayCone(0.0, 0.0);
+        tap = texture_whole_tap(r.view);
+    }
     // Frames average the textures past what the camera sees: a normal map filtered over a bounce's
     // wide cone is flat, and reflects light elsewhere. In real time such hits ask texture streaming
     // only for their cone's mips. A manifold walk's face rays read a layer's finest (`path_face_hit`),
     // and the two have to bend light about one normal.
-    HitContext context = hit_context(c.context.kind, c.context.depth, cone, t, texture_tap(r.view, pixel, r.frame, r.seed, c.context.depth), c.context.feedback, c.context.weighed);
+    HitContext context = hit_context(c.context.kind, c.context.depth, seen, t, tap, c.context.feedback, c.context.weighed);
     if (!camera_sees(c.context.kind))
         context.mips = path_reference(r) ? MIPS_FINEST : LAYER ? MIPS_RESIDENT : MIPS_FINER;
     context.chance = pick_chance(pixel, r.frame, r.seed, c.context.depth);

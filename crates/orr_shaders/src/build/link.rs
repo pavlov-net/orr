@@ -129,6 +129,14 @@ const SURFACE: Switch = Switch {
             declares: surface_declares::COVERAGE,
             forward: true,
         },
+        Method {
+            decl: "float normal_step(SurfaceInput i)",
+            name: "normal_step",
+            args: "i",
+            optional: true,
+            declares: surface_declares::NORMAL_STEP,
+            forward: true,
+        },
         lobe(
             "void transmission(SurfaceInput i, PlainSurface s, inout TransmissionLobe lobe)",
             "transmission",

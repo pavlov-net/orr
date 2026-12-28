@@ -44,8 +44,9 @@ use crate::shaders::{
         HOT_DEPTH_MASK, INTERIOR_POINT_WORDS, MANIFOLD_BASE_WORDS,
     },
     path::{
-        CACHE_SPARSE, CACHE_TERMINATE, LIGHT_ENVIRONMENT_BY_RAYS, LIGHT_FEEDBACK_COUNT,
-        LIGHT_FULL_PATHS, LIGHT_REPLAYS, LIGHT_WALKS_APART, SSS_FIRST_ONLY, SSS_PRIMARY_ONLY,
+        CACHE_SPARSE, CACHE_TERMINATE, DIELECTRIC_FIRST_WALK, DIELECTRIC_PRIMARY_WALK,
+        LIGHT_ENVIRONMENT_BY_RAYS, LIGHT_FEEDBACK_COUNT, LIGHT_FULL_PATHS, LIGHT_REPLAYS,
+        LIGHT_WALKS_APART,
     },
     restir::{RESTIR_DROPS_BLOCKED, RESTIR_HISTORY, RESTIR_MAX_NEIGHBORS},
 };
@@ -401,7 +402,9 @@ pub enum GuideKind {
 /// their rays alone, at its exact radiance (`IEnvironment::reference_radiance`), which an
 /// atmosphere draws by path tracing its own medium. Each frame the view traces caustic photons of
 /// its own into a map that holds that frame's alone, gathered within a radius that shrinks every
-/// frame as progressive photon mapping's.
+/// frame as progressive photon mapping's. The seeds that look again
+/// for a chain through glass, whose count weighs it, stop at a limit that grows with the frames, so
+/// what the limit leaves out vanishes too.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct ReferenceSettings {
     /// The lens the camera rays are traced through; [`None`] is a pinhole.
@@ -510,6 +513,8 @@ const DIELECTRIC_DISPERSION: u32 = 4;
 const DIELECTRIC_FROST: u32 = 8;
 /// `path`'s `DIELECTRIC_LINKED_MEDIUM`.
 const DIELECTRIC_LINKED_MEDIUM: u32 = 16;
+/// `path`'s flags of the subsurface vertices that walk.
+const WALK_LIMITS: u32 = DIELECTRIC_FIRST_WALK | DIELECTRIC_PRIMARY_WALK;
 
 /// Opaque vertices a photon goes on from at most, the mirrors of its chain: as a path's bounces,
 /// it meets one more, the surface after them (`iteration_runs`).
@@ -541,6 +546,23 @@ fn photon_offset(index: u32, seed: u32) -> [f32; 3] {
         h = mix(h);
         (h >> 8) as f32 / (1u32 << 24) as f32
     })
+}
+
+/// The most seeds that look for one chain through glass again in a real-time frame, whose lights'
+/// walks past a surface draw starts at random (`path_manifold_walk`).
+pub const SEED_LIMIT: u32 = 32;
+/// The same in a reference's first frame.
+const REFERENCE_SEED_LIMIT: f64 = 512.0;
+
+/// The most seeds that look for a chain again in the `frame`th frame, from 0, that a reference
+/// accumulates, or in real time. A reference's grows, so what the limit leaves out of a chain that
+/// seeds rarely find vanishes as its frames accumulate.
+fn seed_limit(reference: bool, frame: u32) -> u32 {
+    if reference {
+        (REFERENCE_SEED_LIMIT * (f64::from(frame) + 1.0).cbrt()) as u32
+    } else {
+        SEED_LIMIT
+    }
 }
 
 /// `MATERIAL_NONE`.
@@ -770,6 +792,8 @@ pub struct LightingView {
     /// The camera's pose or projection changed at the last [`Self::begin`], which starts a
     /// reference's photon map over.
     camera_moved: bool,
+    /// Frames since a history reset or a move of the camera, before this one.
+    still_frames: u32,
     pub(crate) media: MediaView,
     dof: Option<DofLayer>,
     overlay_front: Option<OverlayFront>,
@@ -947,6 +971,7 @@ impl LightingView {
             scene_resets: 0,
             history_reset: true,
             camera_moved: false,
+            still_frames: 0,
             launched: LaunchMemory::default(),
             launched_photons: None,
             launched_ran: LaunchedRan::default(),
@@ -991,6 +1016,11 @@ impl LightingView {
                 || p.rotation != desc.rotation
                 || p.projection != desc.projection
         });
+        self.still_frames = if self.history_reset || self.camera_moved {
+            0
+        } else {
+            self.still_frames.saturating_add(1)
+        };
         self.scene_resets = scene_resets;
         self.previous = Some(*desc);
         self.history_reset
@@ -1632,7 +1662,7 @@ fn froxel_walk_root(
         },
         sss_max_steps: 0,
         subsurface_table: GpuPtr::NULL,
-        sss_flags: 0,
+        seed_limit: seed_limit(false, 0),
         pixel_fraction: 1.0,
         dof_background: StorageImageIndex::NONE,
         dof_mask: TextureIndex::NONE,
@@ -1661,7 +1691,7 @@ fn update_root(root: &PathRoot, block: u32) -> PathRoot {
         first_lights: GpuPtr::NULL,
         light_flags: 0,
         dof_background: StorageImageIndex::NONE,
-        dielectric_flags: root.dielectric_flags & DIELECTRIC_DISPERSION,
+        dielectric_flags: root.dielectric_flags & (DIELECTRIC_DISPERSION | WALK_LIMITS),
         pixel_fraction: 1.0,
         cache_flags: root.cache_flags & !CACHE_SPARSE,
         ..*root
@@ -2785,6 +2815,11 @@ impl LightingKernels {
         if pass.frosted_glass {
             flags |= DIELECTRIC_FROST;
         }
+        flags |= match lighting.sss_depth {
+            SubsurfaceDepth::Every => 0,
+            SubsurfaceDepth::FirstEvent => DIELECTRIC_FIRST_WALK,
+            SubsurfaceDepth::PrimaryOnly => DIELECTRIC_PRIMARY_WALK,
+        };
         let path_root = PathRoot {
             scene: pass.scene,
             view: pass.view,
@@ -2838,11 +2873,7 @@ impl LightingKernels {
                 lighting.sss_max_steps.clamp(1, REFERENCE_SSS_STEPS)
             },
             subsurface_table: self.support.subsurface_table.gpu(),
-            sss_flags: match lighting.sss_depth {
-                SubsurfaceDepth::Every => 0,
-                SubsurfaceDepth::FirstEvent => SSS_FIRST_ONLY,
-                SubsurfaceDepth::PrimaryOnly => SSS_PRIMARY_ONLY,
-            },
+            seed_limit: seed_limit(reference, view.still_frames),
             pixel_fraction,
             dof_background,
             dof_mask,
@@ -2885,7 +2916,6 @@ impl LightingKernels {
                 first_lights,
                 subsurface_table: path_root.subsurface_table,
                 dielectric_flags: path_root.dielectric_flags,
-                sss_flags: path_root.sss_flags,
                 width: view.extent[0],
                 local_columns: view.local_tiles[0],
                 frame: path_root.frame,
@@ -2898,6 +2928,7 @@ impl LightingKernels {
                 decorrelation: settings.decorrelation,
                 _pad0: 0,
                 _pad1: 0,
+                _pad2: 0,
             };
             let passes = [
                 (Masked::ReuseInitial, "light reuse initial"),
@@ -3258,7 +3289,7 @@ impl LightingKernels {
             bounces: photon_bounces(pass.scene_features),
             dof_background: StorageImageIndex::NONE,
             dielectric_flags: path.dielectric_flags
-                & (DIELECTRIC_DISPERSION | DIELECTRIC_REFERENCE),
+                & (DIELECTRIC_DISPERSION | DIELECTRIC_REFERENCE | WALK_LIMITS),
             pixel_fraction: 1.0,
             caustics: root,
             ..*path

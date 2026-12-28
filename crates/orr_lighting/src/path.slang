@@ -48,6 +48,7 @@ import orr_scene.visibility;
 import orr_lighting.bsdf;
 import orr_lighting.hair;
 import orr_lighting.media;
+import orr_lighting.exit_phase;
 import orr_lighting.environment;
 import orr_scene.lights;
 import orr_lighting.light_sampling;
@@ -84,6 +85,9 @@ public static const uint DIELECTRIC_FROST = 1 << 3;       // the view keeps each
 // may meet everything is compiled with a medium the kernels may not link, and its paths draw no
 // flight there, so it renders as the scene's own pipeline does.
 static const uint DIELECTRIC_LINKED_MEDIUM = 1 << 4;
+// Of the subsurface vertices, only a path's first vertex walks, or only its first of them.
+[Host] public static const uint DIELECTRIC_PRIMARY_WALK = 1 << 5;
+[Host] public static const uint DIELECTRIC_FIRST_WALK = 1 << 6;
 
 // `PathRoot.cache_flags`: paths may end in the world cache.
 [Host] public static const uint CACHE_TERMINATE = 1 << 0;
@@ -124,11 +128,6 @@ public static const float SPARSE_ROUGHNESS = 0.5;
 // weighed for the whole block, it shows as a dot no filter spreads.
 [Host] public static const uint LIGHT_REPLAYS = 1 << 5;
 static const uint BLOCK_STREAM = 0x1B873593;
-
-// `PathRoot.sss_flags`: only the first vertex walks.
-[Host] public static const uint SSS_PRIMARY_ONLY = 1 << 0;
-// `PathRoot.sss_flags`: only the first subsurface vertex of a path walks.
-[Host] public static const uint SSS_FIRST_ONLY = 1 << 1;
 
 // Outside the reference, subsurface surfaces whose light spreads less than this share of the ray
 // cone's width shade their subsurface share as diffuse reflection instead of walking.
@@ -297,10 +296,10 @@ public struct PathRoot
     uint camera_medium;
     uint dielectric_flags;
     // Subsurface walks: steps before a walk stops at its cap, the table of what it would yet
-    // carry out, and SSS_* flags.
+    // carry out, and the most seeds that look for a chain again (`path_manifold_walk`), at least 1.
     uint sss_max_steps;
     SubsurfaceTableGpu* subsurface_table;
-    uint sss_flags;
+    uint seed_limit;
     // Share of surface pixels whose path runs, in (0, 1]; each runs with this probability
     // and divides its path's estimate by it.
     float pixel_fraction;
@@ -914,18 +913,18 @@ public bool path_flies(PathRoot r)
 // `walked` already, with a ray cone `cone_width` m wide there. The reference walks every one.
 public bool may_walk(PathRoot r, GSurface s, uint depth, bool walked, float cone_width)
 {
-    return walks_at(r.dielectric_flags, r.sss_flags, r.subsurface_table, s, depth, walked, cone_width);
+    return walks_at(r.dielectric_flags, r.subsurface_table, s, depth, walked, cone_width);
 }
 
 // `may_walk` of a root with these `PathRoot` fields.
-public bool walks_at(uint dielectric_flags, uint sss_flags, SubsurfaceTableGpu* table, GSurface s, uint depth, bool walked, float cone_width)
+public bool walks_at(uint dielectric_flags, SubsurfaceTableGpu* table, GSurface s, uint depth, bool walked, float cone_width)
 {
     BsdfParams p = s.bsdf;
     if (!(p.subsurface_weight > 0.0) || (p.flags & BSDF_THIN_WALLED) != 0)
         return false;
     if ((dielectric_flags & DIELECTRIC_REFERENCE) != 0)
         return true;
-    if (((sss_flags & SSS_PRIMARY_ONLY) != 0 && depth != 0) || ((sss_flags & SSS_FIRST_ONLY) != 0 && walked))
+    if (((dielectric_flags & DIELECTRIC_PRIMARY_WALK) != 0 && depth != 0) || ((dielectric_flags & DIELECTRIC_FIRST_WALK) != 0 && walked))
         return false;
     // Light carried through the volume spreads over its diffusion length, 1 / (sigma sqrt(3 (1 - a)
     // (1 - g a))), and at least a mean free path where it is absorbed sooner.
@@ -962,13 +961,13 @@ public HairBsdf strand_bsdf(SceneRoot* s, PathVertex x)
 // the path takes no light drawn ahead there: the vertex takes none (GBUFFER_UNLIT), its BSDF draws
 // by delta lobes alone, or it is a strand of hair, which shares little of its light with the
 // pixels beside it.
-public bool first_vertex_bsdf(uint dielectric_flags, uint sss_flags, SubsurfaceTableGpu* table, ViewConstants* view, inout PathVertex x, out Bsdf b)
+public bool first_vertex_bsdf(uint dielectric_flags, SubsurfaceTableGpu* table, ViewConstants* view, inout PathVertex x, out Bsdf b)
 {
     bool walks = false;
     if (path_walks(false))
     {
         float width = cone_width(camera_cone(view), eye_distance(view, x));
-        walks = walks_at(dielectric_flags, sss_flags, table, x.surface, 0, false, width);
+        walks = walks_at(dielectric_flags, table, x.surface, 0, false, width);
         x.surface.bsdf = walk_params(x.surface.bsdf, walks);
     }
     b = vertex_bsdf(x, x.surface.bsdf);
@@ -1080,15 +1079,11 @@ public struct InteriorExitScatter : IScatter
         return (1.0 - openpbr_fresnel(1.0 / eta, c)) * c * eta * eta * scale * INV_PI;
     }
 
-    // `inside` along unit `way` from inside, 0 where its refraction out lies behind the plane of
-    // outward normal `plane`.
-    float leaves(float3 way, float3 plane)
+    // The mean of `inside` over the directions the Henyey-Greenstein phase function of anisotropy
+    // `g` scatters light into that travels along `into`.
+    float scattered(float g, float3 into)
     {
-        float c = dot(way, n);
-        // Past the critical angle the refraction is 0.
-        if (!(c > 0.0) || !(dot(refract(way, -n, eta), plane) > 0.0))
-            return 0.0;
-        return inside(c);
+        return transmitted_phase(g, dot(into, n), eta) * eta * eta * scale * INV_PI;
     }
 
     float3 eval_and_pdf(float3 wi, out float density, out float3 diffuse)

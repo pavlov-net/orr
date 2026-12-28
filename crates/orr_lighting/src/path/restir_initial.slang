@@ -32,7 +32,7 @@ Reservoir initial(RestirRoot r, uint2 pixel, out SurfaceRecord record, out First
     if (!gbuffer_vertex(r.scene, r.view, r.gbuffer, pixel, x))
         return Reservoir();
     Bsdf b;
-    if (!first_vertex_bsdf(r.dielectric_flags, r.sss_flags, r.subsurface_table, r.view, x, b))
+    if (!first_vertex_bsdf(r.dielectric_flags, r.subsurface_table, r.view, x, b))
         return Reservoir();
     GSurface g = x.surface;
     bool two_sided = two_sided_nee(g, false);
