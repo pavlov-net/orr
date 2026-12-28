@@ -1,4 +1,4 @@
-// What the paths of a pipeline may meet, as a specialization constant. A pipeline made with a
+// What the paths of a pipeline may meet, as specialization constants. A pipeline made with a
 // bit clear runs only paths that never meet that feature, so the driver compiles the feature's
 // code out of it; the renderer (`view.rs`) sets every bit it cannot rule out for the scene, the
 // view and the paths' source. A pipeline made without a value may meet everything.
@@ -22,6 +22,13 @@ import orr_shaders.abi;
 static const uint path_may = 0xffffffffu;
 #else
 [vk::constant_id(110)] const uint path_may = 0xffffffffu;
+#endif
+
+// A third word of the same contract, for what the first two have no bits left for.
+#ifdef ORR_UNSPECIALIZED
+static const uint path_may3 = 0xffffffffu;
+#else
+[vk::constant_id(115)] const uint path_may3 = 0xffffffffu;
 #endif
 
 /// The root may give its pixels' first lights from light reuse (`first_lights` is set).
@@ -107,6 +114,9 @@ static const uint path_may = 0xffffffffu;
 /// The scene may hold a smoke entry.
 [Host] public static const uint MAY_SMOKE = 1u << 31;
 
+/// The scene's medium may hold a layer that view rays march (`IMedium.layer`).
+[Host] public static const uint MAY3_MEDIUM_LAYER = 1 << 0;
+
 /// Paths that may meet one of these run their first vertex in the launch that takes them on from
 /// there.
 [Host] public static const uint MAY_WHOLE = MAY_WALK | MAY_DEBUG | MAY_REFERENCE;
@@ -127,4 +137,9 @@ public bool may_any(uint bits)
 public bool may(uint bit)
 {
     return !PATH_SPECIALIZES || (path_may & bit) != 0;
+}
+
+public bool may3(uint bit)
+{
+    return !PATH_SPECIALIZES || (path_may3 & bit) != 0;
 }

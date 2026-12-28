@@ -1,7 +1,8 @@
 //! The masks path pipelines and the masked support kernels are made for (`specialize.slang`): what
 //! their paths may meet, in words of 32 bits: `path_may`, the lowest, `scene_may.slang`'s
-//! `path_may2`, what a scene's surface evaluations and hits may meet, and
-//! [`stage_may`](orr_scene::stage_may)'s, which no shader reads.
+//! `path_may2`, what a scene's surface evaluations and hits may meet,
+//! [`stage_may`](orr_scene::stage_may)'s, which no shader reads, and `path_may3`, what the first two
+//! have no bits left for.
 
 use orr_scene::SceneFeatures;
 
@@ -9,6 +10,8 @@ use crate::shaders::specialize;
 
 /// The specialization constant id of `path_may`.
 pub(crate) const PATH_MAY_ID: u32 = 110;
+/// The specialization constant id of `path_may3`.
+pub(crate) const PATH_MAY3_ID: u32 = 115;
 pub(crate) const MAY_FIRST_LIGHTS: u128 = specialize::MAY_FIRST_LIGHTS as u128;
 pub(crate) const MAY_DISPERSION: u128 = specialize::MAY_DISPERSION as u128;
 pub(crate) const MAY_CAUSTICS: u128 = specialize::MAY_CAUSTICS as u128;
@@ -54,6 +57,8 @@ pub(crate) fn may_manifolds() -> u128 {
 pub(crate) const MAY_SPARSE_PATHS: u128 = (orr_scene::path_may2::MAY2_SPARSE_PATHS as u128) << 32;
 /// The word that no shader reads: what decides which stages a pipeline's hit groups have.
 pub(crate) const MAY_STAGES: u128 = (u32::MAX as u128) << 64;
+/// The scene's medium may hold a layer that view rays march (`MAY3_MEDIUM_LAYER`).
+const MAY_MEDIUM_LAYER: u128 = (specialize::MAY3_MEDIUM_LAYER as u128) << 96;
 /// What a pipeline runs the paths of.
 pub(crate) const MAY_SOURCES: u128 = MAY_VIEW | MAY_BACKGROUND | MAY_UPDATE | MAY_PHOTON;
 /// Whether the first vertices of paths that may meet `may` run in a launch of their own
@@ -72,10 +77,15 @@ pub(crate) fn splits_bounce(may: u128) -> bool {
     let whole = MAY_LAYERS | MAY_INTERIORS | MAY_SCATTERING | MAY_DISPERSION | may_manifolds();
     cfg!(target_vendor = "apple") && splits_first(may) && may & MAY_VIEW != 0 && may & whole == 0
 }
-/// The words that a scene which may hold `features` decides alone: `path_may2` and
-/// [`MAY_STAGES`]'s, each bit clear only where the feature is ruled out.
+/// The words that a scene which may hold `features` decides alone: `path_may2`, [`MAY_STAGES`]'s and
+/// `path_may3`, each bit clear only where the feature is ruled out.
 pub(crate) fn scene_words(features: SceneFeatures) -> u128 {
-    u128::from(features.surface_may()) << 32 | u128::from(features.stage_may()) << 64
+    let third = if features.contains(SceneFeatures::MEDIUM_LAYER) {
+        MAY_MEDIUM_LAYER
+    } else {
+        0
+    };
+    u128::from(features.surface_may()) << 32 | u128::from(features.stage_may()) << 64 | third
 }
 /// The bit of those words that `feature` decides.
 pub(crate) fn scene_bit(feature: SceneFeatures) -> u128 {

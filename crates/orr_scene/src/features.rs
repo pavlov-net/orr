@@ -188,6 +188,8 @@ impl SceneFeatures {
     pub const PICKED_LIGHT: Self = Self(1 << 59);
     /// Such a surface may be of solid glass, which keeps how it bends light.
     pub const PICKING_GLASS: Self = Self(1 << 60);
+    /// The scene's medium data is [`LAYERED`](crate::MediumData::LAYERED).
+    pub const MEDIUM_LAYER: Self = Self(1 << 61);
     /// What a mesh keeps from the material it was built with, whatever the record holds now:
     /// once a record has shown one of these, the table keeps it.
     const BUILT: Self = Self(Self::LAYERS.0 | Self::COVERAGE.0);

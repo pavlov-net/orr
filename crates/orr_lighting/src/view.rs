@@ -694,6 +694,7 @@ const RR_MOTION: &str = "rr motion";
 const DOF_GUIDE: &str = "dof guide";
 const ROUGHNESS: &str = "roughness";
 const SPECULAR_HIT_DISTANCE: &str = "specular hit distance";
+const MEDIUM_GUIDE: &str = "medium guide";
 
 /// Guides a ray reconstruction backend reads besides those every view holds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -731,6 +732,8 @@ struct Targets {
     roughness: Option<ArenaTexture>,
     specular_hit_distance: Option<ArenaTexture>,
     depth_change: Option<ArenaTexture>,
+    /// Held for ray reconstruction of a scene whose medium has a layer of its own.
+    medium_guide: Option<ArenaTexture>,
 }
 
 impl Targets {
@@ -755,6 +758,7 @@ impl Targets {
             roughness: arena.texture(ROUGHNESS).cloned(),
             specular_hit_distance: arena.texture(SPECULAR_HIT_DISTANCE).cloned(),
             depth_change: arena.texture(DEPTH_CHANGE).cloned(),
+            medium_guide: arena.texture(MEDIUM_GUIDE).cloned(),
         })
     }
 }
@@ -856,14 +860,16 @@ struct LaunchedRan {
 impl LightingView {
     /// The targets a view's arena holds for its [`LightingView`] at `extent`. With
     /// `reconstructed`, ray reconstruction's output replaces the radiance after it for all but the
-    /// exposure meter, later passes read lighting's depth and motion, and the view holds the `extra` guides. A view
-    /// whose paths are the accumulation reference ([`ViewLighting::reference`]) holds its
-    /// radiance at [`Self::radiance_format`]`(true)`.
+    /// exposure meter, later passes read lighting's depth and motion, and the view holds the `extra`
+    /// guides, and with [`SceneFeatures::MEDIUM_LAYER`] among the scene's `features` what the guides
+    /// show of that layer. A view whose paths are the accumulation reference
+    /// ([`ViewLighting::reference`]) holds its radiance at [`Self::radiance_format`]`(true)`.
     pub fn requests(
         extent: [u32; 2],
         reconstructed: bool,
         reference: bool,
         extra: ExtraGuides,
+        features: SceneFeatures,
     ) -> Vec<ArenaRequest> {
         let (radiance, surface) = if reconstructed {
             (RADIANCE_TO_METER, GUIDE_TO_FRAME_END)
@@ -899,6 +905,9 @@ impl LightingView {
                     d2(Format::R16Float),
                     span,
                 ));
+            }
+            if features.contains(SceneFeatures::MEDIUM_LAYER) {
+                requests.push(guide(MEDIUM_GUIDE, Format::Rgba32Float));
             }
         }
         requests
@@ -1124,6 +1133,11 @@ impl LightingView {
     /// its depth now; 0 on sky pixels. Held where [`Self::requests`] asked for it.
     pub fn depth_change(&self) -> Option<&Texture> {
         self.targets.depth_change.as_ref().map(|t| &**t.texture())
+    }
+
+    /// Where media apply leaves the guide resolve what each pixel shows of the medium's layer.
+    pub(crate) fn medium_guide_storage(&self) -> Option<StorageImageIndex> {
+        self.targets.medium_guide.as_ref().map(|t| t.storage(0))
     }
 
     /// The storage view of [`Self::depth_of_field_guide`].
@@ -1528,8 +1542,8 @@ impl<T: Send + 'static> JobState for JobResult<T> {
 }
 
 /// The path pipelines a view's frame ran, by what they hold, in words of 32 bits:
-/// [`path_may`](crate::path_may)'s bits in the lowest, then [`orr_scene::path_may2`]'s and
-/// [`orr_scene::stage_may`]'s.
+/// [`path_may`](crate::path_may)'s bits in the lowest, then [`orr_scene::path_may2`]'s,
+/// [`orr_scene::stage_may`]'s and [`path_may`](crate::path_may)'s `MAY3_` ones.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PathsRan {
     /// What the view asked its pipelines to hold: what its scene and settings say its paths
@@ -1861,7 +1875,7 @@ fn support_may(
         | MAY_CACHE;
     let reference = lighting.reference.is_some();
     let froxels = !reference && fogged(linked_medium, features, lighting);
-    // The scene decides `path_may2` whole. No support kernel has hit groups.
+    // The scene decides `path_may2` and `path_may3` whole. No support kernel has hit groups.
     (u128::from(u32::MAX) & !DECIDED)
         | MAY_STAGES
         | scene_may(features)
@@ -3498,12 +3512,21 @@ impl LightingKernels {
                 dof_guide: dof_guide.unwrap_or(StorageImageIndex::NONE),
                 roughness: storage(&view.targets.roughness),
                 specular_hit_distance: storage(&view.targets.specular_hit_distance),
+                medium_guide: view
+                    .targets
+                    .medium_guide
+                    .as_ref()
+                    .filter(|_| view.media.applied(pass.frame))
+                    .map_or(TextureIndex::NONE, ArenaTexture::sampled),
                 motion_roughness: lighting.guides.specular_motion_roughness,
                 debug,
                 dielectric_depth: dielectric_depth(lighting),
                 glow_albedo: glow.albedo,
                 glow_divisor: glow.divisor,
                 glow_radiance: glow.radiance,
+                _pad0: 0,
+                _pad1: 0,
+                _pad2: 0,
             },
         );
         let [w, h] = view.extent;

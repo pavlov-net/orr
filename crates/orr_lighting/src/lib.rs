@@ -133,7 +133,8 @@ pub use world_cache::{MAX_CAPACITY_LOG2, WorldCacheStats};
 use orr_gpu::{ComputePipeline, Device, KernelSet, ShaderModule, ShaderStage, SpecData};
 
 /// `specialize.slang`'s bits of `path_may` and masks of them: what the paths of a path pipeline
-/// may meet, which the low word of [`PathsRan`]'s masks holds.
+/// may meet, which the low word of [`PathsRan`]'s masks holds, and the highest, for those of
+/// `path_may3`.
 pub mod path_may {
     pub use crate::shaders::specialize::*;
 }

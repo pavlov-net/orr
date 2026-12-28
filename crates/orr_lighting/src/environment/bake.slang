@@ -1,6 +1,8 @@
 // Bakes the linked environment at the scene's first focus into lighting's map.
 #include "orr_root.h"
 import orr_lighting.environment;
+// A linked environment may test the mask, whose constant is part of the kernel's interface.
+import orr_lighting.specialize;
 
 extern struct Environment : IEnvironment = EnvironmentMap;
 

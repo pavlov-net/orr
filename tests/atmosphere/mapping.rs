@@ -5,7 +5,7 @@
 
 use orr_atmosphere::{Atmosphere, MULTIPLE_SCATTERING_SIZE, SKY_VIEW_SIZE, TRANSMITTANCE_SIZE};
 use orr_math::{DVec3, Vec3};
-use orr_scene::testing::{assert_clean, read_buffer};
+use orr_scene::testing::assert_clean;
 use tests::atmosphere::{Probe, Rig, dir, foggy, probe};
 
 fn texels(size: [u32; 2]) -> u32 {
@@ -53,25 +53,31 @@ fn lut_parameterizations_round_trip() {
         }
     }
 
-    // The horizon sits between rows 99 and 100 at every eye altitude.
+    // The horizon sits between rows 99 and 100 at every eye altitude, in space too. There the rows
+    // above it cover the limb alone, so f32's rounding of an angle is more of a row.
     let n = texels(SKY_VIEW_SIZE);
-    for altitude in [2.0f32, 1000.0, 50_000.0] {
+    for (altitude, tolerance) in [
+        (2.0, 1e-2),
+        (1000.0, 1e-2),
+        (50_000.0, 1e-2),
+        (400_000.0, 0.1),
+    ] {
         let out = probe(
             block,
             "sky_view_texels",
             n.into(),
             Probe {
                 threads: n,
-                light: [0.0, 0.0, 0.0, altitude],
+                light: rig.render(DVec3::Y * altitude),
                 ..Probe::default()
             },
         );
         let worst = out.iter().map(|t| t[3]).fold(0.0f32, f32::max);
         assert!(
-            worst < 1e-2,
+            worst < tolerance,
             "sky view at {altitude} m: round trip off by {worst} texels"
         );
-        let h = f64::from(altitude);
+        let h = altitude;
         let horizon = -(h * (2.0 * radius + h)).sqrt() / (radius + h);
         let mid = SKY_VIEW_SIZE[1] / 2;
         for col in 0..SKY_VIEW_SIZE[0] {
@@ -87,45 +93,33 @@ fn lut_parameterizations_round_trip() {
     assert_clean();
 }
 
-/// Plane and spherical altitude in f32 on the GPU against f64, over a 32 km world around
-/// the planet top, from two render origins.
+/// Altitude and zenith in f32 on the GPU against f64, over a 32 km world around the focus, for
+/// focuses near the planet top and a quarter of the planet from it.
 #[test]
 fn altitudes_against_f64() {
     let top = DVec3::new(12_345.678, -40.25, -20_000.5);
-    let up = Vec3::new(0.1, 1.0, 0.05).normalize();
-    let atmosphere = Atmosphere::earth(top, up);
+    let atmosphere = Atmosphere::earth(top, Vec3::new(0.1, 1.0, 0.05).normalize());
     let radius = f64::from(atmosphere.planet_radius);
     let mut rig = Rig::new(&atmosphere);
-    let up = up.as_dvec3().normalize();
-    let east = up.cross(DVec3::Z).normalize();
-    let north = east.cross(up);
+    let up = atmosphere.up.as_dvec3().normalize();
     let center = top - up * radius;
 
-    let mut world = Vec::new();
-    for i in 0..=16 {
-        for j in 0..=16 {
-            for altitude in [0.0, 1.5, 120.0, 2_000.0, 10_000.0] {
-                let x = -16_000.0 + 2_000.0 * f64::from(i);
-                let z = -16_000.0 + 2_000.0 * f64::from(j);
-                world.push(top + east * x + north * z + up * altitude);
+    for zenith in [up, (up + DVec3::X).normalize(), DVec3::NEG_Z] {
+        let east = zenith.cross(DVec3::new(0.3, 0.1, 0.9)).normalize();
+        let north = east.cross(zenith);
+        let middle = center + zenith * radius;
+        let mut world = Vec::new();
+        for i in 0..=16 {
+            for j in 0..=16 {
+                for altitude in [0.0, 1.5, 120.0, 2_000.0, 10_000.0] {
+                    let x = -16_000.0 + 2_000.0 * f64::from(i);
+                    let z = -16_000.0 + 2_000.0 * f64::from(j);
+                    world.push(middle + east * x + north * z + zenith * altitude);
+                }
             }
         }
-    }
-    for focus in [
-        top + DVec3::new(15_000.0, 0.0, -14_000.0),
-        top + DVec3::new(-16_000.0, 3_000.0, 9_000.0),
-    ] {
-        let root = rig.frame(None, focus);
-        let cell = read_buffer(root, 1)[0].origin_cell;
-        let origin = DVec3::new(f64::from(cell[0]), f64::from(cell[1]), f64::from(cell[2]))
-            * f64::from(1u32 << cell[3]);
-        let render: Vec<[f32; 4]> = world
-            .iter()
-            .map(|p| {
-                let r = (*p - origin).as_vec3();
-                [r.x, r.y, r.z, 0.0]
-            })
-            .collect();
+        rig.frame(None, middle + east * 15_000.0 - north * 14_000.0);
+        let render: Vec<[f32; 4]> = world.iter().map(|&p| rig.render(p)).collect();
         let n = render.len() as u32;
         let out = probe(
             rig.block(),
@@ -138,16 +132,18 @@ fn altitudes_against_f64() {
                 ..Probe::default()
             },
         );
-        let (mut plane, mut sphere) = (0.0f64, 0.0f64);
+        let (mut height, mut angle) = (0.0f64, 0.0f64);
         for (p, o) in world.iter().zip(&out) {
-            plane = plane.max((f64::from(o[0]) - (*p - top).dot(up)).abs());
-            sphere = sphere.max((f64::from(o[1]) - ((*p - center).length() - radius)).abs());
+            let q = *p - center;
+            height = height.max((f64::from(o[3]) - (q.length() - radius)).abs());
+            let z = DVec3::new(o[0].into(), o[1].into(), o[2].into());
+            angle = angle.max(z.distance(q.normalize()));
         }
+        eprintln!("zenith {zenith}: altitude off by {height:.4} m, zenith by {angle:.2e}");
         assert!(
-            plane < 1.0 && sphere < 1.0,
-            "plane {plane} m, sphere {sphere} m"
+            height < 1.0 && angle < 1e-6,
+            "altitude {height} m, zenith {angle}"
         );
-        eprintln!("origin {origin}: plane altitude off by {plane:.4} m, spherical {sphere:.4} m");
     }
     assert_clean();
 }

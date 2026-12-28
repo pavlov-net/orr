@@ -1,6 +1,6 @@
 //! Pipelines made per mask (`path_may` in the low word, `path_may2` and `stage_may` in the next
-//! two), which the path tracer and the masked support kernels keep alike: what a view's scene and settings may
-//! meet is asked for urgently, the set that may meet everything compiles behind it, and a frame
+//! two, then `path_may3`), which the path tracer and the masked support kernels keep alike: what a
+//! view's scene and settings may meet is asked for urgently, the set that may meet everything compiles behind it, and a frame
 //! runs the ready set that holds the least beyond what its paths may meet.
 
 use std::sync::{Arc, Mutex, OnceLock};

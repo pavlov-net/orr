@@ -935,7 +935,8 @@ fn real_time_paths_converge_through_linked_types_geometry_kinds_and_rich_materia
 
 /// The most a scene's own pipeline may meet: every bit of a mask's words. Only the pipeline that
 /// may meet everything has the ones above them.
-const SCENE_MOST: u128 = u128::MAX >> 32;
+const SCENE_MOST: u128 =
+    u128::MAX >> 32 | (orr_lighting::path_may::MAY3_MEDIUM_LAYER as u128) << 96;
 
 /// The kernel variant a device asks for by default.
 fn requested() -> orr_shaders::Variant {

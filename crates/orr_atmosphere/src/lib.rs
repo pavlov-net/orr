@@ -81,14 +81,16 @@ pub const MAX_EXTRA_VIEWS: u32 = 4;
 
 /// A planet's atmosphere.
 ///
-/// Altitude is height above the flat ground plane through [`planet_top`](Self::planet_top) with
-/// [`up`](Self::up) as the zenith. The froxel range the sky marches from is the scene's
+/// The planet is a sphere of [`planet_radius`](Self::planet_radius) that touches
+/// [`planet_top`](Self::planet_top), where [`up`](Self::up) is the zenith: altitude is height above
+/// that sphere, and the zenith turns with it. Views may be anywhere outside the planet, in space
+/// too. The froxel range the sky marches from is the scene's
 /// [`near_range`](orr::lighting::SceneLightingSettings::near_range).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Atmosphere {
-    /// World point where the flat ground plane touches the planet.
+    /// A world point on the planet's surface at altitude 0.
     pub planet_top: DVec3,
-    /// World zenith, unit length.
+    /// The zenith at [`planet_top`](Self::planet_top), unit length, in world space.
     pub up: Vec3,
     /// Planet radius, m.
     pub planet_radius: f32,
@@ -246,7 +248,7 @@ pub struct HeightFog {
     pub density: f32,
     /// Altitude over which the density falls by e, m.
     pub falloff_height: f32,
-    /// Altitude above the ground plane where the extinction is [`density`](Self::density), m.
+    /// Altitude where the extinction is [`density`](Self::density), m.
     pub base_height: f32,
     /// Single-scattering albedo, linear Rec.2020.
     pub albedo: Vec3,

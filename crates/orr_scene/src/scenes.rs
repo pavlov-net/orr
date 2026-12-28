@@ -2395,6 +2395,9 @@ impl Core {
         if cpu.environment_drawn {
             features |= SceneFeatures::DRAWN_ENVIRONMENT;
         }
+        if cpu.medium_layered {
+            features |= SceneFeatures::MEDIUM_LAYER;
+        }
         features
     }
 

@@ -1322,6 +1322,8 @@ pub(crate) struct SceneCpu {
     /// The environment's data is for a type whose exact radiance is drawn
     /// ([`EnvironmentData::DRAWN`]).
     pub(crate) environment_drawn: bool,
+    /// The medium's data is [`MediumData::LAYERED`].
+    pub(crate) medium_layered: bool,
     /// `None` until `set_medium`: a data-free type's call sets null.
     pub(crate) medium: Option<u64>,
     pub(crate) surface_data: u64,
@@ -2937,6 +2939,7 @@ impl Scene {
                 origin_cell: IVec3::ZERO,
                 environment: None,
                 environment_drawn: false,
+                medium_layered: false,
                 medium: None,
                 surface_data: 0,
                 air: Air::default(),
@@ -3005,6 +3008,9 @@ pub trait MediumData: 'static {
     /// `TYPE` is safe on a null pointer, as it reads no data or checks for null, so
     /// [`SceneWriter::set_medium`] takes one.
     const NULL_SAFE: bool = false;
+    /// The medium holds a layer that view rays march (`IMedium::layer`). Two records of one `TYPE`
+    /// may differ in it: a scene given the one without compiles none of the layer's code.
+    const LAYERED: bool = false;
 }
 
 /// Writes one scene's changes into this frame's upload window. Returned slices are
@@ -5170,7 +5176,9 @@ impl<'f> SceneWriter<'f> {
     pub fn set_medium<T: MediumData>(&mut self, data: GpuPtr<T>) {
         let linked = self.kernels.medium;
         check_data(LinkPoint::Medium, linked, T::TYPE, T::NULL_SAFE, data);
-        self.scene.cpu.lock().unwrap().medium = Some(data.address().0);
+        let mut cpu = self.scene.cpu.lock().unwrap();
+        cpu.medium = Some(data.address().0);
+        cpu.medium_layered = T::LAYERED;
     }
 
     /// The frame's time.

@@ -17,7 +17,7 @@ use crate::shaders::guides::resolve;
 use crate::shaders::media::{apply, apply_reference, froxel_light, smoke};
 use crate::shaders::path::{resolve_companions, restir_initial, restir_spatial};
 use crate::shaders::rays::shadow;
-use crate::specialize::{MAY_ALL, PATH_MAY_ID};
+use crate::specialize::{MAY_ALL, PATH_MAY_ID, PATH_MAY3_ID};
 use crate::{Error, KernelSet};
 
 /// A support kernel made per mask.
@@ -169,12 +169,16 @@ fn compile(
 ) -> Result<ComputePipeline, Error> {
     let (own, entries, mut bytes, entry, name) = kernel.source();
     // The mask's low word is `path_may`, which every masked kernel takes, and the next
-    // `path_may2`, which a kernel takes where it evaluates surfaces or resolves hits.
+    // `path_may2`, which a kernel takes where it evaluates surfaces or resolves hits. The highest is
+    // `path_may3`.
     let word = |id| entries.iter().find(|e| e.constant_id == id);
     let at = word(PATH_MAY_ID).expect("a masked support kernel takes the mask");
     bytes[at.offset as usize..][..4].copy_from_slice(&(may as u32).to_le_bytes());
     if let Some(at) = word(SceneFeatures::SURFACE_MAY_ID) {
         bytes[at.offset as usize..][..4].copy_from_slice(&((may >> 32) as u32).to_le_bytes());
+    }
+    if let Some(at) = word(PATH_MAY3_ID) {
+        bytes[at.offset as usize..][..4].copy_from_slice(&((may >> 96) as u32).to_le_bytes());
     }
     let spec = SpecData {
         entries,
