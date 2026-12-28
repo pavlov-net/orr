@@ -1,7 +1,7 @@
 # orr
 
-A generic, low-level path tracing renderer in Rust and Vulkan. `README.md` covers the design and
-setup. It has no users yet.
+A generic, low-level path tracing renderer in Rust for Vulkan and Metal. `README.md` covers the
+design and setup. It has no users yet.
 
 ## Rules
 
