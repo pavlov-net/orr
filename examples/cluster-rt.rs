@@ -16,7 +16,7 @@ use orr::gpu::{QueueKind, TimelinePoint};
 use orr::lighting::SceneLightingSettings;
 use orr::math::camera::rh::view;
 use orr::math::{Affine3, DVec3, UVec2, Vec2, Vec3};
-use orr::output::{Display, DisplayRequest};
+use orr::output::DisplayRequest;
 use orr::pack::material::{Material, slot};
 use orr::pack::{AssetId, Target};
 use orr::scene::{
@@ -62,16 +62,9 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     let clusters = options.has("--clusters");
     let mut window = (!options.headless).then(|| Window::new("orr cluster-rt", 1920, 1080));
     let desc = RendererDesc::default();
-    let mut display = window.as_ref().map(|w| {
-        Display::new(
-            gpu,
-            w.window_handle(),
-            w.display_handle(),
-            &DisplayRequest::default(),
-            desc.frames_in_flight,
-        )
-        .expect("display")
-    });
+    let mut display = window
+        .as_ref()
+        .map(|w| w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight));
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     let _workers = Workers::new(renderer.loading(), 2);
 

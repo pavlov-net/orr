@@ -2,6 +2,8 @@
 // add, and atomics on one component of a vector in GPU memory, whose address MSL does not take.
 module atomic;
 
+import orr_shaders.features;
+
 /// Stores max(*p, v) into `*p`. There is no result: Metal's 64-bit max returns nothing.
 [ForceInline]
 public void atomic_max_u64(uint64_t* p, uint64_t v)
@@ -84,7 +86,28 @@ public void atomic_add_f32(float* p, float v)
     case metal:
         metal_atomic_add_f32(p, v);
     default:
-        InterlockedAdd(*p, v);
+        if (FLOAT_ATOMIC_ADD)
+            InterlockedAdd(*p, v);
+        else
+            atomic_add_f32_by_exchange(p, v);
+    }
+}
+
+/// `atomic_add_f32` for devices without `FLOAT_ATOMIC_ADD`: exchanges the sum in, starting over
+/// from what another thread left there in between.
+void atomic_add_f32_by_exchange(float* p, float v)
+{
+    if (v == 0.0)
+        return;
+    uint* bits = (uint*)p;
+    uint held = *bits;
+    while (true)
+    {
+        uint found;
+        InterlockedCompareExchange(*bits, held, asuint(asfloat(held) + v), found);
+        if (found == held)
+            return;
+        held = found;
     }
 }
 

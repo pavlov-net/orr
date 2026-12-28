@@ -16,7 +16,6 @@ use orr_gpu::{
 use orr_shaders::bytemuck::Pod;
 
 pub mod clusters;
-#[cfg(any(windows, target_os = "macos"))]
 pub mod window;
 
 pub mod shaders {
@@ -34,6 +33,8 @@ pub fn log_to_stderr() {
 
 /// Runs `tests` on this thread, for targets without a harness, taking the libtest arguments
 /// the runner passes ([`crate::libtest::Args`]).
+///
+/// The tests open windows, so without a display ([`window::available`]) they are skipped.
 #[expect(clippy::print_stdout, reason = "libtest lists tests on stdout")]
 pub fn run_on_main_thread(tests: &[(&str, fn())]) {
     let args = crate::libtest::Args::from_env();
@@ -44,6 +45,10 @@ pub fn run_on_main_thread(tests: &[(&str, fn())]) {
         if args.list {
             println!("{name}: test");
         } else {
+            if !window::available() {
+                log::warn!("no display to open a window on; {name} skipped");
+                continue;
+            }
             log::info!("{name}");
             test();
         }

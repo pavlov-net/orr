@@ -45,6 +45,7 @@ area(
         "@crates//log",
         "@crates//raw-window-handle",
     ] + select({
+        "@platforms//os:linux": ["@crates//winit"],
         "@platforms//os:macos": [
             "@crates//objc2",
             "@crates//objc2-app-kit",
@@ -313,6 +314,14 @@ LIGHTING_MODULES = {
         ]
     ]
 ]
+
+software_gpu_test(
+    name = "float_add_software_test",
+    args = ["gpu::g1::atomic_add_f32_matches_cpu"],
+    # The driver has the atomic, which some cards lack.
+    env = {"ORR_SHADER_FLOAT_ADD": "0"},
+    test = ":gpu_test",
+)
 
 [
     software_gpu_test(

@@ -39,7 +39,11 @@ orr targets modern GPU features:
 | macOS | Apple silicon on a current macOS with Xcode and its Metal toolchain | MetalFX (Ray Reconstruction, upscaling, frame interpolation) built into the macOS SDK |
 | Linux | NVIDIA RTX GPU with a current driver | Runs without DLSS (orr links NVIDIA NGX on Windows only) |
 
-On a Linux machine without such a GPU, orr also runs on
+On Windows and Linux, orr starts on any GPU whose Vulkan driver has the features it requires, and
+names the missing ones where it can't. It isn't tested on AMD or Intel GPUs. On Linux it presents to
+X11 and Wayland windows, in SDR.
+
+On a Linux machine without a GPU, orr also runs on
 [lavapipe](https://docs.mesa3d.org/drivers/llvmpipe.html), the Vulkan driver of Mesa 26.3 that
 renders on the CPU. That is enough to run tests, but far too slow for real time.
 

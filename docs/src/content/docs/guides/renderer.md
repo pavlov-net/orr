@@ -104,6 +104,9 @@ A few important details:
 - `display`'s `frames_in_flight` must match [`RendererDesc::frames_in_flight`](/rust/orr_scene/rendererdesc/).
 - [`DisplayRequest::default()`](/rust/orr_output/displayrequest/) automatically enables HDR when the
   OS and monitor have HDR turned on, and falls back to SDR otherwise, with vsync on.
+- A Wayland window doesn't tell the graphics driver its size. Pass it to
+  [`Display::window_extent`](/rust/orr_output/display/)`().set(size)` when you create the display and
+  each time the window is resized. Other windows report their own size and ignore the call.
 - Headless / offscreen apps can skip creating `Display` completely and pass `display: None` in
   [`FrameDesc`](/rust/orr/framedesc/) (and set `present: false` on
   [`QueueRequest`](/rust/orr_gpu/queuerequest/)).

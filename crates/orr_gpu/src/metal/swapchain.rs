@@ -144,6 +144,10 @@ pub struct WindowExtent {
 }
 
 impl WindowExtent {
+    /// Tells the swapchain the window's size in pixels where its surface doesn't report it. A
+    /// layer does, so this does nothing here.
+    pub fn set(&self, _extent: [u32; 2]) {}
+
     /// The layer's size in pixels; `None` while it has no area or its window is covered, when
     /// nothing drawn would show and no present paces the frames.
     pub fn get(&self) -> Option<[u32; 2]> {

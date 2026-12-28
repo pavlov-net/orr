@@ -30,7 +30,7 @@ use orr::gpu::{Format, MemoryKind, QueueKind, TextureDesc, TextureMemory, Textur
 use orr::lighting::{SceneLightingSettings, ViewLighting};
 use orr::math::{DVec3, Mat4, Vec2, Vec3};
 use orr::output::{
-    Display, DisplayRequest, Exposure, LocalExposure, Reconstruction, ScreenshotRequest, ViewOutput,
+    DisplayRequest, Exposure, LocalExposure, Reconstruction, ScreenshotRequest, ViewOutput,
 };
 use orr::pack::Archive;
 use orr::scene::{
@@ -196,17 +196,14 @@ fn run(options: &Options) -> Option<Capture> {
         ..RendererDesc::default()
     };
     let mut display = window.as_ref().map(|w| {
-        Display::new(
+        w.open_display(
             gpu,
-            w.window_handle(),
-            w.display_handle(),
             &DisplayRequest {
                 vsync: !options.has("--no-vsync"),
                 ..DisplayRequest::default()
             },
             desc.frames_in_flight,
         )
-        .expect("display")
     });
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     let reconstruction = options.reconstruction();
