@@ -1008,6 +1008,8 @@ LightPick resample_light<let LOCAL : bool, B : ILightDensity>(PathRoot r, B b, f
             if (walks && walks_kind(c.kind))
                 share = max(share, directional && path_manifolds(r) ? INV_FOUR_PI : min(density, INV_FOUR_PI));
             float target = luminance_rec2020(c.radiance) * share;
+            if (!c.reached)
+                target *= UNREACHED_WEIGHT;
             // The candidate's density in the vertex's mixture holds its technique's share, by which
             // neither is drawn here.
             float w = target / c.pdf * (directional ? v.share : (1.0 - v.share) / float(candidates));
