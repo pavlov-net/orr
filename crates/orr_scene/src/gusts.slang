@@ -11,8 +11,8 @@ struct Root
     float4 since;   // s since the first drift of each wave set out
     float elapsed;  // s since the last update
     float drift;    // s a drift lasts; the second sets out half of it after the first
+    uint settled;   // whether trees have long stood in this wind
     uint _pad0;
-    uint _pad1;
 }
 ORR_ROOT(Root);
 
@@ -28,33 +28,30 @@ void carry(uint3 id: SV_DispatchThreadID)
 {
     AirGpu* air = root.air;
     uint i = grid_thread(id);
-    uint2 size = air.cells_size;
-    if (i >= size.x * size.y)
+    if (i >= air.size.x * air.size.y)
         return;
-    float2 p = air.cells_corner + (float2(i % size.x, i / size.x) + 0.5) * air.cell;
+    float2 p = air.cells_corner + (float2(i % air.size.x, i / air.size.x) + 0.5) * air.cell;
     float2 wind = mean_wind(air, p);
     float2 ahead = wind - air.velocity;
     float4 rate = ahead.x * air.across_x + ahead.y * air.across_z;
-    AirGpu* before = root.before;
-    AirCellGpu cell = AirCellGpu(); // where no wind is known from before, trees have stood in this one
-    if (before != nullptr)
+    AirCellGpu cell = AirCellGpu();
+    cell.trees = wind;
+    if (root.before != nullptr)
     {
-        AirCellGpu gusts = air_cell(before, p - wind * root.elapsed); // where this air was then
+        AirCellGpu gusts = air_cell(root.before, p - wind * root.elapsed); // where this air was then
         cell.first = carried(gusts.first, rate, root.since);
         cell.second = carried(gusts.second, rate, fmod(root.since + 0.5 * root.drift, root.drift));
-        float2 past = p - before.cells_corner;
-        float2 extent = float2(before.cells_size) * before.cell;
-        if (before.field == nullptr || (all(past >= 0.0) && all(past <= extent)))
-        {
-            // The springs of `TREES_LAG`, exactly for a wind that holds since then.
-            AirCellGpu trees = air_cell(before, p);
-            float2 off = mean_wind(before, p) + trees.behind - wind;
-            float2 drift = trees.change * TREES_LAG + off;
-            float t = root.elapsed / TREES_LAG;
-            float decay = exp(-t);
-            cell.behind = (off + drift * t) * decay;
-            cell.change = (trees.change - drift * (t / TREES_LAG)) * decay;
-        }
+    }
+    if (root.settled == 0)
+    {
+        // The springs of `TREES_LAG`, exactly for a wind that holds since then.
+        AirCellGpu last = air_cell(root.before, p);
+        float2 off = last.trees - wind;
+        float2 drift = last.change * TREES_LAG + off;
+        float t = root.elapsed / TREES_LAG;
+        float decay = exp(-t);
+        cell.trees = wind + (off + drift * t) * decay;
+        cell.change = (last.change - drift * (t / TREES_LAG)) * decay;
     }
     air.cells[i] = cell;
 }

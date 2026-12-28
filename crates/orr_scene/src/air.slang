@@ -14,8 +14,8 @@ public struct AirCellGpu
     /// first of the two drifts that take turns.
     float4 first;
     float4 second; ///< as `first`, for the second
-    float2 behind; ///< the wind as trees there take it up, less the wind, both without gusts, m/s
-    float2 change; ///< of the wind as trees take it up, m/s per s
+    float2 trees;  ///< the wind as trees there take it up, without its gusts, m/s
+    float2 change; ///< of `trees`, m/s per s
 }
 
 /// The air at one time, about the origin of the space it is read in. Its gusts are four waves, one to
@@ -29,34 +29,34 @@ public struct AirGpu
     float4 trees_swing;  ///< `swing` as trees take it up
     float4 second;       ///< the second drift's share of each, the first's being the rest
     float2* field;       ///< the wind by place, as `velocity`, cell rows along x; null: `velocity` everywhere
-    AirCellGpu* cells;   ///< by place, cell rows along x; null: the wind has had no field of late
+    AirCellGpu* cells;   ///< by place, as `field`; null: the wind has had no field of late
     float2 velocity;     ///< the wind without a field, m/s along world x and z, 10 m above the ground
-    float2 behind;       ///< `velocity` as trees take it up, less `velocity`, m/s
-    float2 change;       ///< of `velocity` as trees take it up, m/s per s
+    float2 trees;        ///< `velocity` as trees take it up, m/s
+    float2 change;       ///< of `trees`, m/s per s
     float2 field_corner; ///< the least x and z of the cells of `field`
     float2 cells_corner; ///< the least x and z of `cells`
-    uint2 field_size;    ///< the cells of `field` along x and z
-    uint2 cells_size;    ///< `cells` along x and z
-    float cell;          ///< m: the edge of a cell of either
+    uint2 size;          ///< cells of either along x and z
+    float cell;          ///< m: the edge of a cell
     uint _pad0;          ///< padding
+    uint _pad1;          ///< padding
+    uint _pad2;          ///< padding
 }
 
-// The four cells whose centers `p`, x and z, lies between, and how much of each it takes, of `size`
-// cells along x and z that lie from `corner` on, `cell` m to an edge. Past the outermost centers it is as
-// at them.
+// The four cells of `air`, laid out from `corner` on, whose centers `p`, x and z, lies between, and how
+// much of each it takes. Past the outermost centers it is as at them.
 struct Around
 {
     uint4 cells;
     float4 shares;
 
-    __init(float2 corner, uint2 size, float cell, float2 p)
+    __init(AirGpu* air, float2 corner, float2 p)
     {
-        uint2 last = size - 1;
-        float2 at = clamp((p - corner) / cell - 0.5, float2(0.0), float2(last));
+        uint2 last = air.size - 1;
+        float2 at = clamp((p - corner) / air.cell - 0.5, float2(0.0), float2(last));
         uint2 lo = uint2(at);
         uint2 hi = min(lo + 1, last);
         float2 t = at - float2(lo);
-        uint2 rows = uint2(lo.y, hi.y) * size.x;
+        uint2 rows = uint2(lo.y, hi.y) * air.size.x;
         cells = uint4(rows.x + lo.x, rows.x + hi.x, rows.y + lo.x, rows.y + hi.x);
         shares = float4((1.0 - t.y) * float2(1.0 - t.x, t.x), t.y * float2(1.0 - t.x, t.x));
     }
@@ -68,18 +68,18 @@ public AirCellGpu air_cell(AirGpu* air, float2 p)
     AirCellGpu found = AirCellGpu();
     if (air.cells == nullptr)
     {
-        found.behind = air.behind;
+        found.trees = air.trees;
         found.change = air.change;
         return found;
     }
-    Around around = Around(air.cells_corner, air.cells_size, air.cell, p);
+    Around around = Around(air, air.cells_corner, p);
     [ForceUnroll]
     for (uint i = 0; i < 4; i++)
     {
         AirCellGpu cell = air.cells[around.cells[i]];
         found.first += around.shares[i] * cell.first;
         found.second += around.shares[i] * cell.second;
-        found.behind += around.shares[i] * cell.behind;
+        found.trees += around.shares[i] * cell.trees;
         found.change += around.shares[i] * cell.change;
     }
     return found;
@@ -90,7 +90,7 @@ public float2 mean_wind(AirGpu* air, float2 p)
 {
     if (air.field == nullptr)
         return air.velocity;
-    Around around = Around(air.field_corner, air.field_size, air.cell, p);
+    Around around = Around(air, air.field_corner, p);
     float2 wind = float2(0.0);
     [ForceUnroll]
     for (uint i = 0; i < 4; i++)
@@ -117,7 +117,7 @@ public float2 air_at(AirGpu* air, float3 p, bool trees = false)
     float4 phase = air.phase + p.x * air.across_x + p.z * air.across_z;
     AirCellGpu cell = air_cell(air, p.xz);
     if (trees)
-        wind += cell.behind;
+        wind = cell.trees;
     float4 rate = wind.x * air.across_x + wind.y * air.across_z;
     float4 waves = waves_at(phase - cell.first, rate, trees);
     if (air.cells != nullptr)

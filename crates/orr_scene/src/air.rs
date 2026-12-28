@@ -27,8 +27,8 @@ use crate::shaders::types::{AirCellGpu, AirGpu};
 #[derive(Clone, Copy, Debug)]
 pub struct Wind {
     /// m/s along world x and z, 10 m above the ground, as weather reports give it: 5 m/s is a
-    /// gentle breeze, 15 m/s a near gale. Trees take up a new wind over a second or two and all else
-    /// at once, so change it over seconds, as weather does.
+    /// gentle breeze, 15 m/s a near gale. Trees take up a new wind over a second or two and all
+    /// else at once, so change it over seconds, as weather does.
     pub velocity: Vec2,
     /// How far gusts swell and slacken the wind at the most, as a share of it, 0 to 1. They travel
     /// with the wind.
@@ -55,13 +55,13 @@ pub struct WindField {
     /// m/s along world x and z, 10 m above the ground, cell rows along x one after another along z.
     /// They hold the wind before [`Frame::update_scenes`](crate::Frame::update_scenes), so a kernel
     /// that runs in it writes those of a later frame. Read until the scene's next update after the
-    /// last with this field completes: motion vectors and trees take the wind of the update
-    /// before, so another wind goes to other cells.
+    /// last with this field completes: motion vectors take the wind of the update before.
     pub cells: GpuPtr<[f32; 2]>,
     /// Cells along x and z, each at least 1.
     pub size: UVec2,
     /// The world position of the corner of cell (0, 0) with the least x and z; its height is
-    /// ignored.
+    /// ignored. Move a field by whole cells, so that what trees have taken up of its wind stays
+    /// exact.
     pub corner: DVec3,
     /// The edge of a cell, m.
     pub cell: f32,
@@ -79,19 +79,31 @@ const WAVES: [(f64, f64); 4] = [(97.0, 0.0), (53.0, 2.4), (29.0, 4.8), (16.0, 7.
 /// a shorter one shows them fade.
 const DRIFT: f64 = 16.0;
 
-/// What a field's wind has done by place (`AirCellGpu`), in cells as large as the field's. They lie
-/// at whole numbers of cells from the world's zero, so that those of one update are those of the
-/// next: a field that follows the camera would otherwise smooth them away.
+/// What a field's wind has done by place (`AirCellGpu`), in as many cells as the field's.
 #[derive(Clone, Copy, Debug)]
 struct Cells {
     cells: GpuPtr<AirCellGpu>,
     /// Which of the scene's [`HeldCells`] these are.
     slot: usize,
+    /// As the field's, but at whole numbers of cells from that of the last update: what they hold
+    /// would blur if each update took it from between them.
     corner: DVec3,
     size: UVec2,
     cell: f32,
-    /// s until every drift has set out anew since the wind last had a field.
-    left: f32,
+    /// s since the wind last had a field.
+    gone: f32,
+    /// Trees there have long stood in this wind.
+    settled: bool,
+}
+
+impl Cells {
+    /// Whether `field` lies over some of them.
+    fn meet(&self, field: &WindField) -> bool {
+        let extent = |size: UVec2, cell: f32| size.as_dvec2() * f64::from(cell);
+        let apart = (field.corner - self.corner).xz();
+        apart.cmplt(extent(self.size, self.cell)).all()
+            && (-apart).cmplt(extent(field.size, field.cell)).all()
+    }
 }
 
 /// What holds an update's [`Cells`] and those of the one before, by turns.
@@ -153,7 +165,7 @@ impl Air {
                 .drifts()
                 .map(|since| (2.0 * since / DRIFT as f32 - 1.0).abs()),
             velocity: wind.velocity.to_array(),
-            behind: (trees.velocity[0] - wind.velocity).to_array(),
+            trees: trees.velocity[0].to_array(),
             change: trees.velocity[1].to_array(),
             ..AirGpu::zeroed()
         };
@@ -161,13 +173,12 @@ impl Air {
         if let Some(cells) = self.cells {
             air.cells = cells.cells;
             air.cells_corner = about(cells.corner);
-            air.cells_size = cells.size.to_array();
+            air.size = cells.size.to_array();
             air.cell = cells.cell;
         }
         if let Some(field) = wind.field {
             air.field = field.cells;
             air.field_corner = about(field.corner);
-            air.field_size = field.size.to_array();
         }
         air
     }
@@ -195,15 +206,44 @@ impl Air {
 
     /// The air at an update of the scene now, which `held` has cells for. `gusts.slang` fills them.
     pub(crate) fn updated(&self, device: &Device, held: &mut HeldCells) -> Result<Self> {
-        let (corner, size, cell, left) = match (self.wind.field, self.cells) {
-            (Some(field), _) => {
+        let slot = self.cells.map_or(0, |last| 1 - last.slot);
+        let mut hold = |size: UVec2| -> Result<GpuPtr<AirCellGpu>> {
+            let count = u64::from(size.element_product());
+            Ok(match &held[slot] {
+                Some(cells) if cells.len() >= count => cells.gpu(),
+                _ => held[slot]
+                    .insert(device.gpu_malloc(MemoryKind::DeviceLocal, count, "air cells")?)
+                    .gpu(),
+            })
+        };
+        let cells = match (self.wind.field, self.cells) {
+            (Some(field), last) => {
+                let near = last.filter(|l| l.meet(&field));
                 let cell = f64::from(field.cell);
-                let corner = (field.corner / cell).floor() * cell;
-                (corner, field.size + 1, field.cell, DRIFT as f32)
+                Cells {
+                    cells: hold(field.size)?,
+                    slot,
+                    corner: near
+                        .filter(|l| l.cell == field.cell)
+                        .map_or(field.corner, |l| {
+                            l.corner + ((field.corner - l.corner) / cell).round() * cell
+                        }),
+                    size: field.size,
+                    cell: field.cell,
+                    gone: 0.0,
+                    // Trees outside the last field felt the wind at its edge, which says nothing of
+                    // the wind that blew there.
+                    settled: self.trees.is_none()
+                        || last.is_some_and(|l| l.gone == 0.0 && near.is_none()),
+                }
             }
-            (None, Some(last)) if last.left > 0.0 => {
-                (last.corner, last.size, last.cell, last.left - self.since)
-            }
+            (None, Some(last)) if last.gone < DRIFT as f32 => Cells {
+                cells: hold(last.size)?,
+                slot,
+                gone: last.gone + self.since,
+                settled: false,
+                ..last
+            },
             (None, last) => {
                 // The motion vectors of this update still read the last one's.
                 if last.is_none() {
@@ -212,23 +252,8 @@ impl Air {
                 return Ok(self.passed());
             }
         };
-        let count = u64::from(size.element_product());
-        let slot = self.cells.map_or(0, |last| 1 - last.slot);
-        let cells = match &held[slot] {
-            Some(cells) if cells.len() >= count => cells.gpu(),
-            _ => held[slot]
-                .insert(device.gpu_malloc(MemoryKind::DeviceLocal, count, "air cells")?)
-                .gpu(),
-        };
         Ok(Self {
-            cells: Some(Cells {
-                cells,
-                slot,
-                corner,
-                size,
-                cell,
-                left,
-            }),
+            cells: Some(cells),
             ..self.passed()
         })
     }
@@ -271,8 +296,8 @@ impl Air {
             since: self.drifts(),
             elapsed: last.since,
             drift: DRIFT as f32,
+            settled: u32::from(self.cells.is_some_and(|c| c.settled)),
             _pad0: 0,
-            _pad1: 0,
         }
     }
 
