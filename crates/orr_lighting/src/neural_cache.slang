@@ -397,6 +397,13 @@ uint4 table_cells(NeuralCacheGpu* c, WorldCacheGpu* cache, SceneRoot* s, float3 
         int k = finest + int(c.wide);
         uint h = table_hash(s, p + (u.xyz - 0.5) * exp2(float(k)), k, side);
         wide = table_wide(c, TABLE_CELLS + 2 * (h % TABLE_WIDE_PAIRS), pcg(h ^ 0x9e3779b9u), claim);
+        if (claim && wide != TABLE_NONE && (c.mode & NEURAL_TABLE_TAMES) != 0)
+        {
+            k += int(TABLE_WIDER);
+            h = table_hash(s, p + (u.xyz - 0.5) * exp2(float(k)), k, side);
+            uint wider = table_wide(c, TABLE_CELLS + 2 * (h % TABLE_WIDE_PAIRS), pcg(h ^ 0x9e3779b9u), claim);
+            c.keys[wide + 1] = wider == TABLE_NONE ? 0 : wider;
+        }
     }
     return cells;
 }
@@ -469,6 +476,25 @@ float3 table_light(NeuralCacheGpu* c, uint4 cells, float based, out float open)
     }
     open = best.w > 0.0 ? 0.0 : open;
     return best.w > 0.0 ? max(best.xyz / best.w, 0.0) : float3(0.0);
+}
+
+// The first of the two cells of the voxel that takes what the one at `wide` doesn't, which that one's
+// second key keeps.
+uint table_wider(NeuralCacheGpu* c, uint wide)
+{
+    uint at = (c.mode & NEURAL_TABLE_TAMES) != 0 ? c.keys[wide + 1] : 0;
+    return at == 0 ? TABLE_NONE : at;
+}
+
+// What a place of `light` takes of the brightest bounces that the pair of cells at `wide` holds.
+float3 table_rest(NeuralCacheGpu* c, uint wide, float3 light)
+{
+    float4 held = c.table[wide];
+    float4 rest = c.table[wide + 1];
+    if (!(held.w > 0.0 && rest.w > 0.0))
+        return float3(0.0);
+    float share = luminance_rec2020(light) * held.w / max(luminance_rec2020(held.xyz), 1e-9);
+    return clamp(share, 0.0, TABLE_SHARE) * max(rest.xyz / rest.w, 0.0);
 }
 
 // The wider voxel's cells that a pixel's second word of `NeuralCacheGpu.starts` keeps.
@@ -779,10 +805,15 @@ bool table_add(NeuralCacheGpu* c, uint2 pixel, float3 gathered)
             }
             table_put(c, wide, light, c.wide);
             float3 rest = all - light;
-            if ((c.mode & NEURAL_TABLE_TAMES) != 0)
+            uint wider = table_wider(c, wide);
+            if (wider != TABLE_NONE)
             {
                 float held = luminance_rec2020(max(c.table[wide].xyz + c.table[wide + 1].xyz, 0.0));
-                rest *= min(1.0, TABLE_TAME * held / max(luminance_rec2020(rest), 1e-9));
+                float3 kept = rest * min(1.0, TABLE_TAME * held / max(luminance_rec2020(rest), 1e-9));
+                // Counts past 2^24 would no longer grow, so it holds no more than one doubling larger.
+                table_put(c, wider, light, c.wide + 1);
+                table_put(c, wider + 1, rest - kept, c.wide + 1);
+                rest = kept;
             }
             table_put(c, wide + 1, rest, c.wide);
         }
@@ -966,17 +997,13 @@ float3 table_answer(NeuralCacheGpu* c, uint4 cells, uint wide)
 float3 table_answer(NeuralCacheGpu* c, uint4 cells, uint wide, float based, out float open)
 {
     float3 light = table_light(c, cells, based, open);
-    if (wide != TABLE_NONE)
-    {
-        float4 held = c.table[wide];
-        float4 rest = c.table[wide + 1];
-        if (held.w > 0.0 && rest.w > 0.0)
-        {
-            float share = luminance_rec2020(light) * held.w / max(luminance_rec2020(held.xyz), 1e-9);
-            light += clamp(share, 0.0, TABLE_SHARE) * max(rest.xyz / rest.w, 0.0);
-        }
-    }
-    return light;
+    if (wide == TABLE_NONE)
+        return light;
+    float3 rest = table_rest(c, wide, light);
+    uint wider = table_wider(c, wide);
+    if (wider != TABLE_NONE)
+        rest += table_rest(c, wider, light);
+    return light + rest;
 }
 
 // Whether the table answers for bounces only once their rays are traced.
