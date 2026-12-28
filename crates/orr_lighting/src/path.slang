@@ -442,9 +442,9 @@ public struct PathVertex
     GSurface surface;
     float3 view;                 // unit, toward where the path came from
     // How its rays leave, under its surface's origin policy (`vertex_surface_origin`): the
-    // geometric error they clear under ORIGIN_DEFAULT, or under ORIGIN_TRIANGLE how far back
-    // along the geometric normal the visible triangle's plane lies, m; and the coordinate scale
-    // whose rounding they clear.
+    // geometric error they clear under ORIGIN_DEFAULT, or under ORIGIN_TRIANGLE and ORIGIN_STRAND
+    // how far back along the geometric normal the visible triangle's or strand's plane lies, m; and
+    // the coordinate scale whose rounding they clear.
     float origin_margin;
     float origin_scale;
 }
@@ -453,7 +453,7 @@ public struct PathVertex
 public SurfaceOrigin vertex_surface_origin(PathVertex x)
 {
     uint policy = gsurface_origin(x.surface);
-    SurfaceOrigin o = { policy == ORIGIN_DEFAULT ? x.origin_margin : 0.0, policy == ORIGIN_TRIANGLE ? x.origin_margin : 0.0, x.origin_scale };
+    SurfaceOrigin o = { policy == ORIGIN_DEFAULT ? x.origin_margin : 0.0, policy >= ORIGIN_TRIANGLE ? x.origin_margin : 0.0, x.origin_scale };
     return o;
 }
 
@@ -468,7 +468,7 @@ public void set_vertex_origin(inout PathVertex x, SurfaceOrigin o)
 public void flip_geometric_normal(inout PathVertex x)
 {
     x.surface.geometric_normal = -x.surface.geometric_normal;
-    if (gsurface_origin(x.surface) == ORIGIN_TRIANGLE)
+    if (gsurface_origin(x.surface) >= ORIGIN_TRIANGLE)
         x.origin_margin = -x.origin_margin;
 }
 
@@ -494,22 +494,36 @@ public float3 cache_normal(GSurface g)
 public float3 vertex_origin(PathVertex x, float3 dir)
 {
     GSurface g = x.surface;
+    bool strand = may2(MAY2_STRANDS) && gsurface_origin(g) == ORIGIN_STRAND;
+    float radius = 0.0;
+    if (strand)
+        g.position -= x.origin_margin * g.geometric_normal;
     // Light leaves a strand of hair on any side. Where it goes through the strand, its ray starts on
     // the other side, across the strand along `dir`: neighbors as wide as the strand then shade as
     // much of it as they cover.
     if (shades_hair(g))
     {
-        float radius = length(g.strand);
-        float3 across = dir - (dot(dir, g.strand) / max(radius * radius, 1e-30)) * g.strand;
-        float l = length(across);
-        float through = -2.0 * dot(g.geometric_normal, across);
-        if (l > 1e-4 && through > 0.0)
+        radius = length(g.strand);
+        float l;
+        float3 side = unit_and_length(dir - (dot(dir, g.strand) / max(radius * radius, 1e-30)) * g.strand, l);
+        if (l > 1e-4)
         {
-            float3 chord = (through / (l * l)) * across;
+            float3 chord = max(-2.0 * dot(g.geometric_normal, side), 0.0) * side;
             g.position += radius * chord;
             g.geometric_normal += chord;
+            // At a strand's end the normal points along it, and light that goes in there comes out
+            // at the strand's side.
+            if (dot(g.geometric_normal, dir) < 0.0)
+            {
+                g.position += radius * (side - g.geometric_normal);
+                g.geometric_normal = side;
+            }
         }
     }
+    else if (strand && dot(g.geometric_normal, dir) < 0.0)
+        g.geometric_normal = -g.geometric_normal;
+    if (strand)
+        return strand_ray_origin(g.position, g.geometric_normal, radius, x.origin_scale);
     return ray_origin(g.position, g.geometric_normal, dir, vertex_surface_origin(x));
 }
 

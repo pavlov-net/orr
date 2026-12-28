@@ -918,7 +918,7 @@ public PrimaryHit primary_hit<D : IDrawn>(SceneRoot* s, ViewConstants* v, Visibl
         }
         hit.origin_scale = coordinate_scale(pl, vmax);
         i.user_tag = s.producers[entry].user_tag;
-        hit.origin = s.producers[entry].strands == STRANDS_TUBES ? ORIGIN_TUBE : s.producers[entry].origin;
+        hit.origin = s.producers[entry].origin;
     }
     else
     {

@@ -4384,7 +4384,6 @@ impl<'f> SceneWriter<'f> {
             },
             materials: &[d.material.unwrap_or(groom.materials[d.section as usize])],
             transform: d.transform,
-            origin: d.origin,
             previous_positions: moves,
             vertex_colors: groom.colored(),
             flags: d.flags,
