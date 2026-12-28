@@ -98,18 +98,18 @@ bool layer_guides<S : ISurfaces>(PathRoot r, Hit h, float3 positions[3], HitCont
     RayCone cone = camera_cone(v);
     // The camera's, which `cone` widens from.
     float spread = cone.spread;
-    HitContext primary = hit_context(HIT_PRIMARY, 0, cone, 0.0);
     float own_depth = 0.0;
     float2 own_motion = float2(0.0);
     float3 camera = float3(0.0);
     PathVertex x = PathVertex();
     LayerWalk walk = LayerWalk();
+    float3 along = dir;
     // The camera's ray, then those of the layer's refraction chain.
     for (uint k = 0; k <= r.dielectric_depth; k++)
     {
         if (k > 0)
         {
-            h = trace_guide_ray<S>(s, v, x, walk.dir, k, PRESENCE_ANY, cone, ray, positions, context);
+            h = trace_guide_ray<S>(s, v, x, along, k, PRESENCE_ANY, cone, ray, positions, context);
             walk.absorb(s, h, interior);
             if (!h.hit)
                 break;
@@ -124,7 +124,12 @@ bool layer_guides<S : ISurfaces>(PathRoot r, Hit h, float3 positions[3], HitCont
         x = m.vertex.x;
         if (k > 0)
         {
-            if (!walk.meet(s, h, m, interior, cone))
+            if (!is_layer(h))
+            {
+                walk.arrive(m, h.t);
+                break;
+            }
+            if (!walk.meet(s, m, h.t, along, interior, cone))
                 break;
             continue;
         }
@@ -140,6 +145,7 @@ bool layer_guides<S : ISurfaces>(PathRoot r, Hit h, float3 positions[3], HitCont
         bool presence = h.class_id == CLASS_PRESENCE;
         if (presence)
         {
+            HitContext primary = hit_context(HIT_PRIMARY, 0, camera_cone(v), 0.0);
             float coverage = resolve_coverage<S>(s, v, dir, h.instance_index, uint(h.cluster_id), h.primitive_index, h.barycentrics, primary);
             g.diffuse = m.guides.diffuse + m.guides.emission;
             g.specular = m.guides.specular;
@@ -156,7 +162,7 @@ bool layer_guides<S : ISurfaces>(PathRoot r, Hit h, float3 positions[3], HitCont
         // The walk begins ahead of the trace, which then holds none of the hit's shading.
         float3 reflected = reflect(dir, m.bsdf.facing());
         RayCone mirrored = { cone.width, cone.spread + m.bsdf.mirror_spread() };
-        bool goes_on = !presence && walk.begin(s, m, dir, interior, cone);
+        bool goes_on = !presence && walk.begin(s, m, along, interior, cone);
         RayDesc mirror_ray;
         float3 mirror_positions[3];
         HitContext mirror_context;
