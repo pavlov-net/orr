@@ -15,7 +15,7 @@ use orr_pack::mesh::{Section, SurfaceClass};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::FocusPoint;
-use crate::air::{Air, Wind};
+use crate::air::{Air, LeadCells, Wind};
 use crate::decals::{Bins, Decal, DecalChannels, DecalId, Listing, decal_gpu, listing};
 use crate::domes::{Dome, DomeId};
 use crate::groom::{self, GroomDesc, GroomPose};
@@ -1172,6 +1172,7 @@ pub(crate) struct SceneCpu {
     pub(crate) air: Air,
     /// The air of the scene's last update.
     pub(crate) air_shown: Option<Air>,
+    pub(crate) lead_cells: LeadCells,
     pub(crate) near_range: f32,
     pub(crate) ptlas: Ptlas,
     pub(crate) lights: crate::lights::LightKinds,
@@ -2674,6 +2675,7 @@ impl Scene {
                 surface_data: 0,
                 air: Air::default(),
                 air_shown: None,
+                lead_cells: LeadCells::default(),
                 near_range: 256.0,
                 ptlas: Ptlas::new(device, desc)?,
                 lights: crate::lights::LightKinds::default(),
@@ -4858,7 +4860,7 @@ impl<'f> SceneWriter<'f> {
     }
 
     /// Sets the wind over the scene from this frame on. Panics on a wind that is not finite and on a
-    /// field without cells or whose cells have no size.
+    /// field without cells, whose cells have no size or whose shortest gusts have no length.
     pub fn set_wind(&mut self, wind: &Wind) {
         let field = wind.field.as_ref().is_none_or(|f| {
             f.cells != GpuPtr::NULL
@@ -4866,6 +4868,7 @@ impl<'f> SceneWriter<'f> {
                 && f.cell > 0.0
                 && f.cell.is_finite()
                 && f.corner.is_finite()
+                && f.gusts > 0.0
         });
         assert!(
             wind.velocity.is_finite() && wind.gustiness.is_finite() && field,
