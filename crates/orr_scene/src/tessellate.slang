@@ -347,9 +347,10 @@ Asked subpatch_factors(Rates r, float3 p[3], float3 p0[3], uint64_t data)
     a.inside = 0.0;
     if (twice > THIN * longest * longest)
     {
-        float3 per_m = float3(a.edges) / sides;
-        float radius = sides.x * sides.y * sides.z / (2.0 * twice);
-        a.inside = min(EVEN_SIDE * radius * (per_m.x + per_m.y + per_m.z) / 3.0, float(max_component(a.edges)));
+        // The circle's radius is the product of the sides over twice `twice`, so an edge's segments
+        // per m times it leaves the other two sides.
+        float across = dot(float3(a.edges), sides.yzx * sides.zxy) / (2.0 * twice);
+        a.inside = min(EVEN_SIDE * across / 3.0, float(max_component(a.edges)));
     }
     return a;
 }
@@ -460,8 +461,17 @@ float steered()
 {
     TessStateGpu* st = root.state;
     float last = st.rate_scale;
-    if (last > 0.0)
-        note(st.usage, last);
+    bool viewed = root.view_count > 0;
+    if (viewed && st.viewed == 0)
+    {
+        // With no view to tell what is out of sight, all edges asked at the full rate, far more than
+        // they do from now on.
+        last = 0.0;
+        st.need = 0.0;
+        st.need_before = 0.0;
+        st.held = 0;
+    }
+    st.viewed = uint(viewed);
     float need = max(st.need, st.need_before);
     if (++st.held == HELD)
     {
@@ -470,8 +480,9 @@ float steered()
         st.held = 0;
     }
     float to = need > FULL ? sqrt(FULL / need) : 1.0;
-    // A new entry, or one drawn uncut last frame, has no rate to step from.
-    return last > 0.0 ? clamp(to, last / RATE_STEP, last * RATE_STEP) : to;
+    // A new entry, one a view shows first, or one drawn uncut last frame has no rate to step from.
+    st.before = last > 0.0 ? last : to;
+    return clamp(to, st.before / RATE_STEP, st.before * RATE_STEP);
 }
 
 // The rate to cut the patches at again where what they were cut into at the last one did not fit.
@@ -503,12 +514,7 @@ void begin(uint3 id: SV_DispatchThreadID)
     TessGpu* t = root.tess;
     TessStateGpu* st = root.state;
     if (root.level == 0)
-    {
-        float last = st.rate_scale;
-        float scale = steered();
-        st.before = last > 0.0 ? last : scale;
-        st.rate_scale = scale;
-    }
+        st.rate_scale = steered();
     else if (fits())
     {
         // Neither the patches nor the split passes run again.
@@ -726,13 +732,14 @@ void emit_batch(uint c, ProducerClusterGpu k, uint triangles, uint vertices)
     }
 }
 
-// Sizes the dice pass and keeps the capacity asked for.
+// Sizes the dice pass and keeps the capacity asked for, unless the patches are drawn uncut.
 [shader("compute")]
 [numthreads(1, 1, 1)]
 void args(uint3 id: SV_DispatchThreadID)
 {
     TessGpu* t = root.tess;
-    root.state.usage = asked();
+    if (root.state.rate_scale > 0.0)
+        note(asked(), root.state.rate_scale);
     uint small = min(t.counters[TESS_SMALL], t.dice_capacity);
     write_grid(t.args + TESS_ARGS_DICE, min(t.counters[TESS_DICE], t.dice_capacity) + (small + DICE_PACK - 1) / DICE_PACK);
 }
