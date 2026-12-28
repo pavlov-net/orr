@@ -154,7 +154,7 @@ public struct FroxelRoot
     // Experiment: bits 0-7, one in how many lit frames the seeds inside the eye's interior run at
     // least, 0 for all of them; bit 8 leaves out the light a medium scatters more than once; bits
     // 9 on, the log2 of how many of its turns a steady froxel in the eye's interior takes one of
-    // (`froxel_inner_turns`).
+    // (`froxel_inner_turns`), 3 by its share of what the eye sees.
     uint trial;
     // The scene's, null where it has none or the view's paths take no bounces.
     WorldCacheGpu* cache;
@@ -989,11 +989,24 @@ void froxel_store(FroxelRoot r, uint3 f, uint lights, float4 incident, float4 mo
     }
 }
 
-// Experiment: of how many of its turns froxel `f` is lit at one.
+// Experiment: of how many of its turns froxel `f` is lit at one. By their share, those of the
+// eye's interior whose light adds little to what the eye sees, which their slice's depth and the
+// interior before it leave of it, wait longest.
 uint froxel_inner_turns(FroxelRoot r, uint3 f)
 {
-    uint turns = 1u << (r.trial >> 9);
-    return turns > 1 && froxel_keeps_arrival(r, r.volume.eye[f.y * r.volume.grid.x + f.x], f) ? turns : 1;
+    uint trial = r.trial >> 9;
+    if (trial == 0)
+        return 1;
+    EyeColumn c = r.volume.eye[f.y * r.volume.grid.x + f.x];
+    if (!froxel_keeps_arrival(r, c, f))
+        return 1;
+    if (trial < 3)
+        return 1u << trial;
+    float3 sigma = interior_medium(r.scene, c.interior.innermost()).sigma_t;
+    float near = froxel_distance(float(f.z), r.volume.grid.z, r.scene.near_range);
+    float far = froxel_distance(float(f.z + 1), r.volume.grid.z, r.scene.near_range);
+    float share = max_component(beer(sigma, near) - beer(sigma, far));
+    return share >= 1.0 / 8.0 ? 1 : share >= 1.0 / 16.0 ? 2 : 4;
 }
 
 // Whether this turn of froxel `f` is one it takes of `turns`, at most TURN_PAIRS.
