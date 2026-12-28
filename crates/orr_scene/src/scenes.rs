@@ -1074,10 +1074,10 @@ impl Scenes {
     pub fn unmount(&mut self, m: MountId) {
         let frame = self.core.next_frame - 1;
         let core = &mut self.core;
-        let gone: FxHashSet<u32> = core.mounts.models_of(m).iter().map(|id| id.0).collect();
+        let gone: FxHashSet<ModelId> = core.mounts.models_of(m).into_iter().collect();
         let holds = |page: PageId| {
             let protos = core.mounts.page_prototypes(page);
-            protos.is_ok_and(|p| p.iter().any(|q| gone.contains(&q.model.0)))
+            protos.is_ok_and(|p| p.iter().any(|q| gone.contains(&q.model)))
         };
         let materials: FxHashSet<u32> = core
             .mounts
@@ -1098,7 +1098,6 @@ impl Scenes {
         for page in core.mounts.pages_of(m) {
             core.land_page(page, 0);
         }
-        let gone = core.mounts.models_of(m);
         core.mounts.unmount(m, frame, &mut core.forms);
         // Chains that name a model of the mount end; their copies take their model again.
         let ended: Vec<ModelId> = core
@@ -1151,7 +1150,7 @@ impl Scenes {
         let frame = self.core.next_frame - 1;
         let core = &mut self.core;
         if let Some(model) = core.mounts.edit_model(id) {
-            let gone = FxHashSet::from_iter([model.0]);
+            let gone = FxHashSet::from_iter([model]);
             for scene in core.scenes.iter().flatten() {
                 scene.empty_copies(&gone, |_| false, frame, &core.seq);
             }
@@ -1283,7 +1282,7 @@ impl Scenes {
         let mut zoned = Vec::new();
         if (cpu.runs && !held.0) || (cpu.still_runs && !held.1) {
             for scene in core.scenes.iter().flatten() {
-                let slots = scene.reserve_zone_copies(&self.device, model.0, &cpu)?;
+                let slots = scene.reserve_zone_copies(&self.device, model, &cpu)?;
                 zoned.push((scene, slots));
             }
         }
@@ -1316,7 +1315,7 @@ impl Scenes {
             // Every scene's ranges first, so a scene without room changes none.
             let mut growths = Vec::new();
             for scene in core.scenes.iter().flatten() {
-                match scene.reserve_entries(&self.device, model.0, stride, page_strides) {
+                match scene.reserve_entries(&self.device, model, stride, page_strides) {
                     Ok(g) => growths.push((scene, g)),
                     Err(e) => {
                         for (scene, g) in growths {
@@ -1945,6 +1944,7 @@ impl Scenes {
             cpu.dome_ids.retire(completed);
             cpu.retired.retain(|(frame, _)| *frame > completed);
             cpu.groups_removed.retain(|(frame, _)| *frame > completed);
+            cpu.retire_choices(&scene.tables.choices, core.next_frame - 1, completed);
             let sets = &scene.tables.page_sets;
             cpu.pages_removed.retain(|(frame, p)| {
                 let done = *frame <= completed;
@@ -2240,7 +2240,7 @@ impl Core {
         {
             features |= SceneFeatures::EMISSIVE_DECALS;
         }
-        let work = cpu.work(&self.model_cpu, &self.chains, |m| self.mounts.is_live(m));
+        let work = cpu.work(&self.model_cpu, &self.chains);
         // A replaced entry's geometry stays until its frame has completed.
         let traced = || {
             let retired = cpu.retired.iter().map(|(_, p)| p);
@@ -2698,7 +2698,7 @@ impl<'a> Frame<'a> {
                 rebase = true;
             }
             let producers = cpu.producers.iter().any(Option::is_some);
-            let work = cpu.work(&core.model_cpu, &core.chains, |m| core.mounts.is_live(m));
+            let work = cpu.work(&core.model_cpu, &core.chains);
             let run_copies = u32::try_from(work.run_copies).unwrap_or(u32::MAX);
             cpu.ptlas.follow_copies(device, run_copies, self.id)?;
             cpu.ptlas.set_classes(&core.run_classes.1);
@@ -2900,6 +2900,7 @@ impl<'a> Frame<'a> {
                 card_sets: core.mounts.card_sets.gpu(),
                 material_sets: t.material_sets.gpu().cast(),
                 page_material_sets: t.page_sets.gpu().cast(),
+                choices: t.choices.gpu().cast(),
                 lights: t.lights.gpu(),
                 emissive: t.emissive.gpu(),
                 producers: t.producers.gpu(),

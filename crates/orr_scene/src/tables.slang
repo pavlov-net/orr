@@ -2,6 +2,7 @@
 module tables;
 
 import orr_shaders.abi;
+import orr_shaders.debug;
 import orr_shaders.math;
 import orr_shaders.packing;
 import orr_shaders.trace;
@@ -14,6 +15,7 @@ import orr_scene.lights;
 import orr_scene.producer;
 import orr_scene.scene_may;
 import orr_scene.view;
+#include "orr_debug.h"
 
 /// `InstanceGpu.flags`.
 public static const uint INSTANCE_RASTER = 1;      ///< the camera sees it
@@ -111,8 +113,8 @@ public struct InstanceGpu
     /// Entries from it: one per emissive section rank of its model, then one per caster rank.
     uint emissive_count;
     uint run;           ///< with a material set, the first run of the row its set shows (`orr_scene.runs`)
-    uint _pad0;         ///< zero
-    uint _pad1;         ///< zero
+    uint choices;       ///< the first in `SceneRoot.choices` of the models a kernel chooses from
+    uint choice_count;  ///< how many it chooses from (`choose_model`); 0 for a copy of one model
 }
 
 /// The distance, m from the nearest focus, within which rays other than the camera's meet instance
@@ -898,6 +900,7 @@ public struct SceneRoot
     CardSetGpu* card_sets;    ///< global, each mesh's card sets from MeshGpu.card_sets
     uint* material_sets;      ///< the consumer's: MaterialId per model section per set
     uint* page_material_sets; ///< the placed pages': MaterialId per model section
+    uint* choices;            ///< the ModelIds kernels choose from (`InstanceGpu.choices`)
     LightGpu* lights;                 ///< by LightId, `light_capacity` entries
     EmissiveGpu* emissive;    ///< `emissive_capacity` entries
     ProducerGpu* producers;   ///< `producer_capacity` entries
@@ -1276,6 +1279,29 @@ void to_model(inout InstanceGpu inst, uint model)
     inst.material_base = NO_MATERIAL_SET;
     inst.pose_group = 0;
     inst.variant = 0;
+}
+
+/// Has the copy in `slot` show another of the models its range was added with
+/// (`SceneWriter::add_chosen_instances`) from this frame on, by its place `choice` among them, from
+/// a kernel in scene compute. A copy that enters or moves far takes its new transform for
+/// `previous` too (`GroupGpu`).
+public void choose_model(SceneRoot* s, uint slot, uint choice)
+{
+    InstanceGpu* inst = s.instances + slot;
+    if (choice >= inst.choice_count)
+    {
+        // A slot that an unmount emptied has nothing to choose from.
+        orr_assert(inst.flags == 0, "slot %u has %u models to choose from, not number %u", slot,
+            inst.choice_count, choice);
+        return;
+    }
+    uint model = s.choices[inst.choices + choice];
+    if (inst.model == model)
+        return;
+    inst.model = model;
+    // The step it was at is one of the other model's chain.
+    s.slot_state[slot].chain_step = uint8_t(0);
+    s.slot_state[slot].fade = uint8_t(0);
 }
 
 /// Record `inst` of a copy at the chain step it traces as the record its slot's PTLAS instance
