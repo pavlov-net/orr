@@ -156,11 +156,11 @@ mod apple {
                 RcBlock::new(move |cb: NonNull<ProtocolObject<dyn MTLIOCommandBuffer>>| {
                     // SAFETY: Metal passes the command buffer that completed.
                     let result = status(unsafe { cb.as_ref() });
-                    if let Some(done) = done
+                    let done = done
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .take()
-                    {
+                        .take();
+                    if let Some(done) = done {
                         done(result);
                     }
                 });

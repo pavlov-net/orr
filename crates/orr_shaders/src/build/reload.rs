@@ -2,16 +2,19 @@
 //! path their compiles asked about resolves to another file, as a program compiles a module the
 //! store lacks, into the kernel store if the program names one.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::ffi::OsString;
 use std::fmt;
+use std::fs::FileType;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
-use std::{fs, ptr};
+use std::{fs, io, ptr};
 
 use super::code;
 use super::compile::{self, Manifest, ManifestModule};
 use super::roots::{Mounts, Source, Target};
+use super::vfs::Resolved;
 use crate::{Code, KernelError, ShaderModule, Variant};
 
 /// Watches the inputs of modules and compiles a module's code of one variant again when one of
@@ -32,12 +35,23 @@ struct Lookups {
     manifest: &'static str,
     linked: bool,
     mounts: Arc<Mounts>,
-    resolved: HashMap<(Target, String), Option<Source>>,
+    resolved: BTreeMap<(Target, String), Option<Source>>,
+    /// The directories that decide that, as they were when every path was last resolved. Empty when
+    /// paths have come since.
+    directories: BTreeMap<PathBuf, Arc<Listing>>,
 }
 
 impl Lookups {
-    /// Resolves every path again. Whether one resolves to another file than it did.
-    fn changed(&mut self) -> bool {
+    /// Resolves every path again if a directory that decides it differs, as `list` gives them.
+    /// Whether one resolves to another file than it did.
+    fn changed(&mut self, list: &mut impl FnMut(&Path) -> Arc<Listing>) -> bool {
+        let same = |(dir, was): (&PathBuf, &Arc<Listing>)| list(dir) == *was;
+        if !self.directories.is_empty() && self.directories.iter().all(same) {
+            return false;
+        }
+        let paths = self.resolved.keys().map(|(_, path)| path.as_str());
+        let directories = self.mounts.directories(paths).into_iter();
+        self.directories = directories.map(|dir| (dir.clone(), list(&dir))).collect();
         let mut changed = false;
         for ((target, path), found) in &mut self.resolved {
             let now = self.mounts.find(path, *target);
@@ -48,6 +62,34 @@ impl Lookups {
         }
         changed
     }
+
+    /// Adds what a compile's paths resolved to. One that resolves otherwise by now is left for the
+    /// next scan to find, as other modules may ask about it.
+    fn add(&mut self, resolved: Vec<Resolved>) {
+        self.directories.clear();
+        for (target, path, found) in resolved {
+            self.resolved.entry((target, path)).or_insert(found);
+        }
+    }
+}
+
+/// What paths in a directory resolve by: the type of each entry, or of what a link leads to, None
+/// for one that leads nowhere. None for a directory that can't be read.
+type Listing = Option<BTreeMap<OsString, Option<FileType>>>;
+
+fn listing(dir: &Path) -> Listing {
+    let named = |entry: io::Result<fs::DirEntry>| {
+        let entry = entry?;
+        let own = entry.file_type()?;
+        let kind = if own.is_symlink() {
+            fs::metadata(entry.path()).ok().map(|m| m.file_type())
+        } else {
+            Some(own)
+        };
+        Ok((entry.file_name(), kind))
+    };
+    let names: io::Result<_> = fs::read_dir(dir).and_then(|all| all.map(named).collect());
+    names.ok()
 }
 
 struct Watched {
@@ -148,6 +190,7 @@ impl Watcher {
                         .into_iter()
                         .map(|(target, path, found)| ((target, path), found))
                         .collect(),
+                    directories: BTreeMap::new(),
                 });
                 self.lookups.len() - 1
             }
@@ -166,12 +209,19 @@ impl Watcher {
         Ok(())
     }
 
-    /// Blocking. Reads the write time of every watched input and resolves every path the
-    /// compiles asked about, compiles the modules whose inputs changed or whose paths resolve
-    /// to other files and returns one result per module that compiled to new code or was
-    /// rejected. Runs as a loading job, never on the render thread.
+    /// Blocking. Reads the write time of every watched input and lists the directories that decide
+    /// what the paths the compiles asked about resolve to, compiles the modules whose inputs
+    /// changed or whose paths resolve to other files and returns one result per module that
+    /// compiled to new code or was rejected. Runs as a loading job, never on the render thread.
     pub fn scan(&mut self) -> Vec<Reload> {
-        let moved: Vec<bool> = self.lookups.iter_mut().map(Lookups::changed).collect();
+        let mut listed: HashMap<PathBuf, Arc<Listing>> = HashMap::new();
+        let mut list = |dir: &Path| {
+            let entry = listed.entry(dir.to_path_buf());
+            Arc::clone(entry.or_insert_with(|| Arc::new(listing(dir))))
+        };
+        let moved: Vec<bool> = (self.lookups.iter_mut())
+            .map(|l| l.changed(&mut list))
+            .collect();
         let mut seen: HashMap<PathBuf, Option<SystemTime>> = HashMap::new();
         let mut now = |p: &Path| *seen.entry(p.to_path_buf()).or_insert_with(|| stamp(p));
         let mut out = Vec::new();
@@ -202,24 +252,31 @@ impl Watcher {
         let variant = self.variant;
         let w = &mut self.modules[i];
         let manifest = Arc::clone(&w.manifest);
-        let fresh = code::compile_code(
-            &manifest,
-            &manifest.modules[w.index],
-            variant,
-            crate::kernel_store().as_deref(),
-        )?;
-        self.lookups[w.lookups].resolved.extend(
-            fresh
-                .resolved
-                .into_iter()
-                .map(|(target, path, found)| ((target, path), found)),
-        );
-        w.inputs = files(&manifest, &manifest.modules[w.index], &fresh.inputs);
+        let module = &manifest.modules[w.index];
+        let store = crate::kernel_store();
+        let fresh = match code::compile_code(&manifest, module, variant, store.as_deref()) {
+            Ok(fresh) => fresh,
+            Err(rejected) => {
+                // The mistake may be in a file that the module did not import before.
+                let found = rejected
+                    .resolved
+                    .iter()
+                    .filter_map(|(_, _, found)| found.as_ref());
+                w.inputs.extend(files(&manifest, module, found));
+                w.inputs.sort();
+                w.inputs.dedup();
+                w.stamps = w.inputs.iter().map(|p| now(p)).collect();
+                self.lookups[w.lookups].add(rejected.resolved);
+                return Err(rejected.message);
+            }
+        };
+        self.lookups[w.lookups].add(fresh.resolved);
+        w.inputs = files(&manifest, module, &fresh.inputs);
         w.stamps = w.inputs.iter().map(|p| now(p)).collect();
         if runs_alike(w.reloaded.as_deref().unwrap_or(w.built), &fresh.code) {
             return Ok(None);
         }
-        if let Some(store) = crate::kernel_store() {
+        if let Some(store) = store {
             crate::kernel::put(&store, &fresh.key, &fresh.code).map_err(|e| e.to_string())?;
         }
         let code = Arc::new(fresh.code);
@@ -236,11 +293,53 @@ fn runs_alike(a: &Code, b: &Code) -> bool {
         && a.metallib_stages == b.metallib_stages
 }
 
-fn files(manifest: &Manifest, module: &ManifestModule, sources: &[Source]) -> Vec<PathBuf> {
+fn files<'a>(
+    manifest: &Manifest,
+    module: &ManifestModule,
+    sources: impl IntoIterator<Item = &'a Source>,
+) -> Vec<PathBuf> {
     let mounts = &manifest.recipe(module).mounts;
-    sources.iter().map(|s| mounts.file(s)).collect()
+    sources.into_iter().map(|s| mounts.file(s)).collect()
 }
 
 fn stamp(path: &Path) -> Option<SystemTime> {
     fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::paths::real;
+    use super::super::roots::Root;
+    use super::*;
+
+    /// The place of a module that no compile found, in a directory that isn't there yet.
+    #[test]
+    fn a_path_resolves_again_when_a_directory_on_its_way_changes() {
+        let dir = std::env::temp_dir().join(format!("orr-reload-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let dir = real(&dir);
+        let mounts = Mounts::new(&[Root::prefixed("dep", &dir)], &[]).unwrap();
+        let path = "/dep/a/b.slang".to_owned();
+        let mut lookups = Lookups {
+            manifest: "",
+            linked: false,
+            mounts: Arc::new(mounts),
+            resolved: BTreeMap::from([((Target::Spirv, path), None)]),
+            directories: BTreeMap::new(),
+        };
+        let mut changed = || lookups.changed(&mut |dir| Arc::new(listing(dir)));
+        assert!(!changed());
+        let within = dir.join("a");
+        fs::create_dir(&within).unwrap();
+        assert!(!changed());
+        for file in ["b.slang", "b.spirv.slang"] {
+            fs::write(within.join(file), "").unwrap();
+            assert!(changed(), "{file}");
+            assert!(!changed(), "{file}");
+        }
+        fs::remove_dir_all(&within).unwrap();
+        assert!(changed());
+        assert!(!changed());
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

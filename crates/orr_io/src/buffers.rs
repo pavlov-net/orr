@@ -2,8 +2,8 @@
 
 use std::alloc::{AllocError, Allocator, Global, Layout};
 use std::io;
-use std::ptr::NonNull;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::ptr::{self, NonNull};
+use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::{AlignedBuf, RangeAllocator, SECTOR};
@@ -14,12 +14,9 @@ pub(crate) enum ReadAlloc {
     Own,
     /// A range of a [`ReadBuffers`] arena.
     Arena(Arc<Arena>),
-    /// Memory of the buffer's maker at `at`, which it hands out once and never frees.
-    Borrowed {
-        at: usize,
-        len: usize,
-        taken: AtomicBool,
-    },
+    /// Memory of the buffer's maker at `at`, which it hands out once and never frees. `at` is
+    /// null once handed out.
+    Borrowed { at: AtomicPtr<u8>, len: usize },
 }
 
 fn sector_layout(layout: Layout) -> Result<Layout, AllocError> {
@@ -36,13 +33,13 @@ unsafe impl Allocator for ReadAlloc {
         match self {
             Self::Own => Global.allocate(sector_layout(layout)?),
             Self::Arena(arena) => arena.take(layout),
-            Self::Borrowed { at, len, taken } => {
-                let fits = layout.size() <= *len && layout.align() <= SECTOR;
-                if !fits || taken.swap(true, Ordering::Relaxed) {
+            Self::Borrowed { at, len } => {
+                if layout.size() > *len || layout.align() > SECTOR {
                     return Err(AllocError);
                 }
-                let ptr = NonNull::new(*at as *mut u8).ok_or(AllocError)?;
-                Ok(NonNull::slice_from_raw_parts(ptr, *len))
+                let at = at.swap(ptr::null_mut(), Ordering::Relaxed);
+                let at = NonNull::new(at).ok_or(AllocError)?;
+                Ok(NonNull::slice_from_raw_parts(at, *len))
             }
         }
     }
@@ -210,7 +207,7 @@ impl Pages {
             // SAFETY: a new private anonymous mapping, which aliases nothing.
             let p = unsafe {
                 libc::mmap(
-                    std::ptr::null_mut(),
+                    ptr::null_mut(),
                     len + extra,
                     libc::PROT_READ | libc::PROT_WRITE,
                     libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,

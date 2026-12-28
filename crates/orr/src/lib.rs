@@ -84,7 +84,7 @@
 //! - `nsight-perf` — enables per-pass NVIDIA Nsight Perf hardware counters (Vulkan only).
 //! - `tracy` — enables Tracy profiling zones across orr crates.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -496,18 +496,21 @@ struct ViewReconstruction {
     fresh: bool,
 }
 
-/// The texture level-of-detail bias of an accumulation reference: its camera-seen hits filter
-/// textures over an eighth of a pixel, as pbrt shrinks its camera rays' differentials once a
-/// pixel takes 64 samples. The reference's frames already average each pixel, so a hit filtering
-/// over the whole pixel would filter the texture twice, which halves a distant checker's
-/// contrast against renderers that filter by the pixel alone.
-const REFERENCE_MIP_BIAS: f32 = -3.0;
+/// The texture level-of-detail bias of an accumulation reference: its camera-seen hits read textures
+/// at their finest. The reference's frames already average each pixel, so any filter of a hit's own
+/// stays in the average, where it blurs the edges of a texture's texels.
+const REFERENCE_MIP_BIAS: f32 = -16.0;
+
+/// The texture level-of-detail bias of real time without an upscaler, whose jittered renders are
+/// averaged: hits the camera sees filter textures over a quarter of a pixel. Half a pixel, as an
+/// upscaler asks for, softens the average, and a finer footprint adds noise for little sharpness.
+const AVERAGED_MIP_BIAS: f32 = -2.0;
 
 impl ViewState {
     /// The description of the view's next raster half at these extents under `lighting`.
     /// Without an upscaler, its samples jitter over each pixel by its seed, unless its camera
     /// rays draw their own point of the pixel; a reference takes [`REFERENCE_MIP_BIAS`] and real
-    /// time the bias of an upscaler that renders at the output extent.
+    /// time [`AVERAGED_MIP_BIAS`].
     fn raster_desc(
         &self,
         view: &LitView<'_>,
@@ -523,12 +526,13 @@ impl ViewState {
                 } else {
                     orr_math::jitter::pixel_jitter(seed, self.samples)
                 };
-                // The renders jitter over each pixel to be averaged, as an upscaler's do, so
-                // real time takes the bias an upscaler asks for at its output extent.
                 let bias = if lighting.reference.is_some() {
                     REFERENCE_MIP_BIAS
-                } else {
+                } else if matches!(lighting.debug_view, LightingDebugView::Guide(_)) {
+                    // One frame of what an upscaler reads, at its footprint on the output.
                     orr_math::jitter::mip_bias(render, extent)
+                } else {
+                    AVERAGED_MIP_BIAS
                 };
                 (jitter, bias)
             },
@@ -613,7 +617,7 @@ struct Output {
     linear: Option<Image>,
     /// What makes ray reconstruction features, while it offers them, and what it offers.
     reconstruction: Option<(Box<dyn ReconstructionBackend>, ReconstructionSupport)>,
-    views: HashMap<ViewHistoryId, ViewState>,
+    views: BTreeMap<ViewHistoryId, ViewState>,
 }
 
 fn compose_roots(gpu: &Device, frames_in_flight: u32) -> Result<Vec<ComposeRoot>> {
@@ -652,7 +656,7 @@ impl Output {
             compose: compose_roots(gpu, frames_in_flight)?,
             linear: None,
             reconstruction: None,
-            views: HashMap::new(),
+            views: BTreeMap::new(),
         })
     }
 
@@ -1185,6 +1189,11 @@ impl Renderer {
         Ok(self.scenes.texture_primaries(m, id)?)
     }
 
+    /// A dome of the cooked environment map `id` of mount `m` ([`scene::Scenes::dome`]).
+    pub fn dome(&self, m: MountId, id: orr_pack::AssetId) -> Result<scene::Dome> {
+        Ok(self.scenes.dome(m, id)?)
+    }
+
     /// The cooked material `id` of mount `m`, for consumer data and [`MaterialWriter`] edits.
     pub fn material(&self, m: MountId, id: orr_pack::AssetId) -> Result<MaterialId> {
         Ok(self.scenes.material(m, id)?)
@@ -1288,6 +1297,11 @@ impl Renderer {
     /// on demand.
     pub fn scene_memory(&self) -> SceneMemory {
         self.scenes.memory()
+    }
+
+    /// The kernels it was made with ([`RendererDesc::kernels`]).
+    pub fn kernels(&self) -> &'static KernelSet {
+        self.lighting.kernels
     }
 
     /// A compute pipeline of `module`'s `entry`, created on the calling thread. With the
@@ -1785,13 +1799,13 @@ impl<'a> Frame<'a> {
     /// the view's seed ([`math::jitter::pixel_jitter`]), so renders averaged together
     /// converge to a 1-pixel box filter, unless its reference traces a lens, whose rays draw
     /// their own points. Since those renders average each pixel, a reference's camera-seen hits
-    /// filter textures over an eighth of a pixel, and real time's over half a pixel, as an
-    /// upscaler at the output extent asks. A new output extent or request remakes the
-    /// view's feature, which waits for its setup on this thread. The jitter follows the view's
+    /// read textures at their finest, and real time's filter them over a quarter of a pixel, but
+    /// over half a pixel where a debug view shows a guide. A new output extent or request remakes
+    /// the view's feature, which waits for its setup on this thread. The jitter follows the view's
     /// renders, so a view not rendered every frame still covers its pixels. A feature the backend
     /// refuses is an error. Ray reconstruction reads lighting's guides
-    /// ([`lighting::LightingView::depth_of_field_guide`] among them, with the blur rough
-    /// glass gives what lies behind it).
+    /// ([`lighting::LightingView::depth_of_field_guide`] among them, with the blur rough glass
+    /// gives what lies behind it).
     ///
     /// While the kernels or the view's path pipelines compile ([`Frame::view_lit`] false) only the
     /// view's raster half runs, so streaming goes on while a loading thread is free, and everything

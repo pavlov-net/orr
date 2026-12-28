@@ -37,6 +37,8 @@ pub(super) fn cluster_caps(
         max_partitions: max_partitions.map_or(pt.max_partition_count, |max| {
             max.min(pt.max_partition_count)
         }),
+        // The extension limits partitions and the global one's instances alone.
+        max_instances: u32::MAX,
     }
 }
 

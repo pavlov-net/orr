@@ -8,6 +8,7 @@
 #include "orr_root.h"
 import orr_shaders.abi;
 import orr_shaders.math;
+import orr_shaders.packing;
 import orr_pack.mesh;
 import orr_scene.producer;
 import orr_scene.scene_may;
@@ -44,7 +45,7 @@ uint back_bin(SceneRoot* s, RasterGpu* r, MaterialGpu* m)
 
 [shader("compute")]
 [numthreads(64, 1, 1)]
-void classify(uint group: SV_GroupID, uint t: SV_GroupThreadID)
+void classify(uint3 group: SV_GroupID, uint t: SV_GroupThreadID)
 {
     SceneRoot* s = root.scene;
     ViewConstants* v = root.view;
@@ -52,7 +53,8 @@ void classify(uint group: SV_GroupID, uint t: SV_GroupThreadID)
     if (t < 8)
         bins_used[t] = 0;
     GroupMemoryBarrierWithGroupSync();
-    uint2 pixel = tile_pixel(group, r.tiles_x, t);
+    uint tile = grid_index(group);
+    uint2 pixel = tile_pixel(tile, r.tiles_x, t);
     if (all(pixel < r.gbuffer.extent))
     {
         uint index = pixel.y * r.gbuffer.extent.x + pixel.x;
@@ -83,7 +85,7 @@ void classify(uint group: SV_GroupID, uint t: SV_GroupThreadID)
         {
             uint slot;
             InterlockedAdd(r.bin_args[3 * bin], 1, slot);
-            r.bin_tiles[bin * r.tile_capacity + slot] = group;
+            r.bin_tiles[bin * r.tile_capacity + slot] = tile;
         }
     }
 }
@@ -145,11 +147,10 @@ void resolve(uint group: SV_GroupID, uint t: SV_GroupThreadID)
     GSurface g;
     if (may2(MAY2_SPLATS) && visible_producer(s, vc, entry) && s.batches[entry].splats != nullptr)
     {
-        g = splat_surface(s.batches[entry], vc.cluster, hit.placement, float3(0.0));
+        g = splat_surface(s.batches[entry], vc.cluster, hit.placement, splat_eye(hit.placement, float3(0.0)), unpack_rgb9e5(vc.element));
     }
     else
     {
-        material_prepare(m, hit.input.uv);
         g = hit_surface<Surface>(s, hit.input, hit.origin, false, offset);
     }
 

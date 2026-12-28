@@ -1,5 +1,5 @@
 //! Whether the quick scenes reach every kernel feature: the union of the path pipeline masks
-//! their views ask for, in both modes, holds every `path_may`, `path_may2` and `stage_may` bit
+//! their views ask for, in real time, holds every `path_may`, `path_may2` and `stage_may` bit
 //! not exempted here with a reason. A bit no scene sets is code no quick run tests.
 
 use orr::lighting::path_may;
@@ -36,6 +36,7 @@ macro_rules! bits {
 }
 
 pub const BITS: &[GateBit] = bits![
+    path_may::MAY_ANISOTROPY,
     path_may::MAY_BACKGROUND => "background paths serve real-time depth of field, which has no real-time gate yet",
     path_may::MAY_CACHE,
     path_may::MAY_CAUSTICS,
@@ -58,7 +59,7 @@ pub const BITS: &[GateBit] = bits![
     path_may::MAY_PARTICLES => "particles are the consumer's, not the stage's",
     path_may::MAY_PHOTON,
     path_may::MAY_PROXIES => "no quick scene has a medium",
-    path_may::MAY_REFERENCE,
+    path_may::MAY_REFERENCE => "quick runs render real time alone",
     path_may::MAY_SCATTERING => "no quick scene has a medium",
     path_may::MAY_SMOKE => "no quick scene has a medium",
     path_may::MAY_SUBSURFACE,
@@ -92,7 +93,7 @@ pub const BITS: &[GateBit] = bits![
     path_may2::MAY2_CARDS => "no quick scene cooks foliage",
     path_may2::MAY2_PIXEL_CHAINS => "no quick scene sets a pixel chain",
     path_may2::MAY2_ELEMENTS => "no quick scene cooks foliage",
-    path_may2::MAY2_RUNS => "no quick scene has elements, posed parts or a fading chain",
+    path_may2::MAY2_ZONES => "no quick scene has copies with runs or ones a kernel places",
     path_may2::MAY2_SPARSE_PATHS => "the harness renders every pixel's full path",
     stage_may::MAY_EMISSION_FACTORS,
     stage_may::MAY_LINKED_EMISSION_FACTORS => "linked surface types are the consumer's",

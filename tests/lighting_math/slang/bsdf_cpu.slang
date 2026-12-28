@@ -30,6 +30,18 @@ export __extern_cpp void lighting_bsdf_prepare(Inputs* m, float* view, uint coll
     *out = prepare(*m, load3(view), collapse != 0);
 }
 
+// `m` at wavelength `nm`.
+export __extern_cpp void lighting_bsdf_prepare_at(Inputs* m, float* view, float nm, Bsdf* out)
+{
+    *out = prepare(*m, load3(view), false, dispersion_factor(m.transmission_dispersion_scale, m.transmission_dispersion_abbe_number, nm));
+}
+
+// `m` at shading normal `normal` over the geometric normal +z.
+export __extern_cpp void lighting_bsdf_prepare_tilted(Inputs* m, float* normal, float* view, Bsdf* out)
+{
+    *out = bsdf_prepare(bsdf_params(*m), load3(normal), float3(0.0, 0.0, 1.0), load3(view), m.exterior_ior, true);
+}
+
 // Leaves the walk lobe to walks, as a path does where its vertex walks.
 export __extern_cpp void lighting_bsdf_walk_apart(Bsdf* p)
 {
@@ -88,8 +100,8 @@ export __extern_cpp float lighting_bsdf_camera_weight(Inputs* m, float* view, fl
 {
     float3 n = float3(0.0, 0.0, 1.0);
     BsdfParams p = bsdf_params(*m);
-    BsdfSample camera = bsdf_prepare(p, n, load3(view), m.exterior_ior).sample(load3(u));
-    BsdfSample light = bsdf_prepare(p, n, load3(view), m.exterior_ior, true).sample(load3(u));
+    BsdfSample camera = bsdf_prepare(p, n, n, load3(view), m.exterior_ior).sample(load3(u));
+    BsdfSample light = bsdf_prepare(p, n, n, load3(view), m.exterior_ior, true).sample(load3(u));
     return camera.weight.x / light.weight.x;
 }
 
@@ -178,11 +190,11 @@ export __extern_cpp void lighting_bsdf_volume(Inputs* m, float* extinction, floa
 
 // The fitting harness: `prepare` split at `Bsdf.finish`, then eval and pdf with the
 // coefficients `fit` and their forward derivatives along each coefficient.
-static const uint FIT_COEFFICIENTS = 9;
+static const uint FIT_COEFFICIENTS = 7;
 
 BsdfFit load_fit(float* p)
 {
-    BsdfFit f = { p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8] };
+    BsdfFit f = { p[0], p[1], p[2], p[3], p[4], p[5], p[6] };
     return f;
 }
 
@@ -190,7 +202,8 @@ BsdfFit load_fit(float* p)
 Bsdf prepare_layers(Inputs m, float3 view, out BsdfLayers layers)
 {
     BsdfParams p = bsdf_collapse(bsdf_params(m));
-    return bsdf_prepare_layers(p, float3(0.0, 0.0, 1.0), view, m.exterior_ior, true, layers);
+    float3 n = float3(0.0, 0.0, 1.0);
+    return bsdf_prepare_layers(p, n, n, view, m.exterior_ior, true, layers);
 }
 
 [ForwardDifferentiable]
@@ -212,11 +225,9 @@ export __extern_cpp void lighting_bsdf_fit_constants(float* out)
     out[1] = FOLD_COAT_SLOPE;
     out[2] = FOLD_FUZZ;
     out[3] = METAL_COS;
-    out[4] = METAL_COS_ROUGH;
-    out[5] = METAL_COS_VIEW;
-    out[6] = METAL_COS_VIEW_ROUGH;
-    out[7] = METAL_ESCAPE;
-    out[8] = METAL_ESCAPE_KNEE;
+    out[4] = METAL_COS_VIEW;
+    out[5] = METAL_ESCAPE;
+    out[6] = METAL_NEAR;
 }
 
 export __extern_cpp void lighting_bsdf_fit_prepare(Inputs* m, float* view, Bsdf* out, BsdfLayers* layers)
@@ -235,7 +246,7 @@ export __extern_cpp void lighting_bsdf_fit_eval(Bsdf* layered, BsdfLayers* layer
     *pdf = r.w;
     for (uint k = 0; k < FIT_COEFFICIENTS; k++)
     {
-        float unit[FIT_COEFFICIENTS] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+        float unit[FIT_COEFFICIENTS] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
         unit[k] = 1.0;
         DifferentialPair<float4> d = fwd_diff(fitted)(*layered, *layers, diffPair(f, load_fit(&unit[0])), w);
         store3(d_eval + 3 * k, d.d.xyz);

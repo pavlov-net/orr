@@ -32,7 +32,7 @@ use std::mem::MaybeUninit;
 use std::path::Path;
 use std::ptr::NonNull;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicPtr;
 #[cfg(not(any(windows, target_os = "linux")))]
 use std::sync::{Condvar, Mutex};
 
@@ -93,9 +93,8 @@ impl AlignedBuf {
     pub unsafe fn borrowed(ptr: NonNull<u8>, len: usize) -> Self {
         debug_assert!(ptr.as_ptr().addr().is_multiple_of(SECTOR) && len.is_multiple_of(SECTOR));
         let alloc = ReadAlloc::Borrowed {
-            at: ptr.as_ptr().addr(),
+            at: AtomicPtr::new(ptr.as_ptr()),
             len,
-            taken: AtomicBool::new(false),
         };
         Self(Vec::with_capacity_in(len, alloc))
     }

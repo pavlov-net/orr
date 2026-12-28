@@ -17,7 +17,7 @@ use tests::lighting::bed::{
     Accumulated, BUMPY_JADE_SPHERE, Bed, COATED_JADE_SPHERE, DenseInterior, EXTENT,
     FURNACE_RADIANCE, GLASS_PANE, Item, JADE, JADE_SLAB, JADE_SLAB_THICKNESS, JADE_SPHERE, MILK,
     MILK_SPHERE, PANE_IOR, Paths, ROUGH_GLASS_SPHERE, ROUGH_JADE_ROUGHNESS, ROUGH_JADE_SPHERE,
-    Spec, TEXTURED_JADE_ROUGHNESS, TEXTURED_JADE_SPHERE, VERY_ROUGH_JADE_ROUGHNESS,
+    Spec, TEXTURED_JADE_ROUGHNESS, TEXTURED_JADE_SPHERE, TURBID_WATER, VERY_ROUGH_JADE_ROUGHNESS,
     VERY_ROUGH_JADE_SPHERE, WALK_BLOCKS, WALK_FURNACE, WALK_SLABS, WALK_SPHERE, WATER_BOX,
     WHITE_WALK_FURNACE, assert_within_noise, look, walk_block_material,
 };
@@ -387,6 +387,15 @@ fn lit_slabs_match_the_cpu_walk(paths: &Paths) {
     }
 }
 
+/// Each pixel and its center ray from `eye` toward `target`.
+fn center_rays(eye: Vec3, target: Vec3, fov_y: f32) -> impl Iterator<Item = (usize, DVec3)> {
+    (0..EXTENT[0] * EXTENT[1]).map(move |i| {
+        let (x, y) = (i % EXTENT[0], i / EXTENT[0]);
+        let ray = pixel_ray(eye, target, fov_y, f64::from(x) + 0.5, f64::from(y) + 0.5);
+        (i as usize, local(ray))
+    })
+}
+
 /// The pixels whose center ray from `eye` toward `target` meets the sphere of `radius` at the
 /// origin, with the boundary point, its normal and the view there.
 fn sphere_pixels(
@@ -395,30 +404,40 @@ fn sphere_pixels(
     fov_y: f32,
     radius: f32,
 ) -> Vec<(usize, DVec3, DVec3, DVec3)> {
-    let mut out = Vec::new();
     let e = local(eye);
-    for y in 0..EXTENT[1] {
-        for x in 0..EXTENT[0] {
-            let d = local(pixel_ray(
-                eye,
-                target,
-                fov_y,
-                f64::from(x) + 0.5,
-                f64::from(y) + 0.5,
-            ));
+    let r2 = f64::from(radius * radius);
+    center_rays(eye, target, fov_y)
+        .filter_map(|(pixel, d)| {
             let b = e.dot(d);
-            let c = e.length_squared() - f64::from(radius * radius);
-            let disc = b * b - c;
+            let disc = b * b - (e.length_squared() - r2);
             // Pixels within a hair of the silhouette are left out: the mesh and the sphere
             // disagree there.
-            if disc > 1e-3 * f64::from(radius * radius) {
-                let t = -b - disc.sqrt();
-                let p = e + d * t;
-                out.push(((y * EXTENT[0] + x) as usize, p, p.normalize(), -d));
-            }
-        }
-    }
-    out
+            (disc > 1e-3 * r2).then(|| {
+                let p = e + d * (-b - disc.sqrt());
+                (pixel, p, p.normalize(), -d)
+            })
+        })
+        .collect()
+}
+
+/// The pixels whose center ray from `eye` toward `target` meets the front of the plane of unit
+/// `normal`, `offset` along it from the origin, at a point `keep` takes, with the point and the
+/// view there.
+fn plane_pixels(
+    eye: Vec3,
+    target: Vec3,
+    fov_y: f32,
+    normal: DVec3,
+    offset: f64,
+    keep: impl Fn(DVec3) -> bool,
+) -> Vec<(usize, DVec3, DVec3)> {
+    let e = local(eye);
+    center_rays(eye, target, fov_y)
+        .filter_map(|(pixel, d)| {
+            let p = e + d * ((offset - e.dot(normal)) / d.dot(normal));
+            (d.dot(normal) < 0.0 && keep(p)).then_some((pixel, p, -d))
+        })
+        .collect()
 }
 
 /// A sphere of [`WALK_SPHERE`] centered at `at`, lit by the sun, against the CPU walk.
@@ -505,9 +524,10 @@ const SPHERE_FOV_Y: f32 = 0.6;
 fn lit_sphere(paths: &Paths, model: &'static str, radius: f32, what: Lighting) -> DVec3 {
     let (eye, target) = (SPHERE_EYE * radius, Vec3::ZERO);
     let pixels = sphere_pixels(eye, target, SPHERE_FOV_Y, radius);
-    let (lights, environment) = match what {
-        Lighting::Uniform => (Vec::new(), Some(FURNACE_RADIANCE)),
-        Lighting::Sun => (vec![Light::Directional(sun())], None),
+    // A sun reaches few walks: the mean of 128 frames varies by 0.8% from seed to seed.
+    let (lights, environment, frames) = match what {
+        Lighting::Uniform => (Vec::new(), Some(FURNACE_RADIANCE), 128),
+        Lighting::Sun => (vec![Light::Directional(sun())], None, 1024),
     };
     let spec = Spec {
         copies: vec![Item {
@@ -522,7 +542,7 @@ fn lit_sphere(paths: &Paths, model: &'static str, radius: f32, what: Lighting) -
         fov_y: SPHERE_FOV_Y,
         focus: None,
     };
-    let image = render_spec(paths, spec, 128);
+    let image = render_spec(paths, spec, frames);
     mean_rgb(&image, pixels.iter().map(|p| p.0))
 }
 
@@ -570,23 +590,9 @@ fn interior_matches_the_cpu_walk(
 /// uniform gets them two to three times too bright.
 fn a_thin_slab_lit_from_behind_matches_the_cpu_walk(paths: &Paths, tolerance: f64) {
     let (eye, target, fov_y) = (Vec3::new(0.0, 1.0, 1.0), Vec3::ZERO, 0.6);
-    let e = local(eye);
-    let mut pixels = Vec::new();
-    for y in 0..EXTENT[1] {
-        for x in 0..EXTENT[0] {
-            let d = local(pixel_ray(
-                eye,
-                target,
-                fov_y,
-                f64::from(x) + 0.5,
-                f64::from(y) + 0.5,
-            ));
-            let p = e - d * (e.z / d.z);
-            if d.z < 0.0 && p.x.abs() < 1.0 && p.y.abs() < 1.0 {
-                pixels.push(((y * EXTENT[0] + x) as usize, p, -d));
-            }
-        }
-    }
+    let pixels = plane_pixels(eye, target, fov_y, DVec3::Z, 0.0, |p| {
+        p.x.abs() < 1.0 && p.y.abs() < 1.0
+    });
     let direction = Vec3::NEG_Y;
     let spec = Spec {
         copies: vec![Item {
@@ -624,6 +630,67 @@ fn a_thin_slab_lit_from_behind_matches_the_cpu_walk(paths: &Paths, tolerance: f6
     );
 }
 
+/// A wide sun behind and above a cube of [`JADE`] a few mean free paths across, seen from above
+/// through the lower half of its front, through the real-time walk within `tolerance` of the exact
+/// CPU walk. The plane of each face goes on past the cube, where no light comes in, and near the
+/// lower edge the view crosses less than a mean free path of the cube.
+fn a_backlit_cube_matches_the_cpu_walk(paths: &Paths, tolerance: f64) {
+    const SIDE: f32 = 0.5;
+    const SUN_RADIUS: f32 = 0.35;
+    let half = 0.5 * SIDE;
+    let (eye, target, fov_y) = (Vec3::new(0.0, 1.2, 1.2), Vec3::ZERO, 0.4);
+    let front = local(Vec3::Z);
+    // Pixels at the cube's edges see past it.
+    let edge = f64::from(half) - 0.01;
+    let pixels = plane_pixels(eye, target, fov_y, front, f64::from(half), |p| {
+        p.x.abs() < edge && p.z > -edge && p.z < 0.0
+    });
+    let spec = Spec {
+        copies: vec![Item {
+            model: JADE_SLAB,
+            linear: Mat3::from_diagonal(Vec3::new(
+                SIDE / 20.0,
+                SIDE / JADE_SLAB_THICKNESS,
+                SIDE / 20.0,
+            )),
+            at: Vec3::new(0.0, half, 0.0),
+        }],
+        lights: vec![Light::Directional(DirectionalLight {
+            angular_radius: SUN_RADIUS,
+            ..sun()
+        })],
+        environment: None,
+        eye,
+        target,
+        fov_y,
+        focus: None,
+    };
+    let image = render_spec(paths, spec, 128);
+    let gpu = mean_rgb(&image, pixels.iter().map(|p| p.0));
+    let light = CpuLight::Disc {
+        direction: local(SUN_DIRECTION).normalize(),
+        illuminance: DVec3::splat(f64::from(SUN_LUX)),
+        radius: f64::from(SUN_RADIUS),
+    };
+    let shape = Shape::Cube {
+        side: f64::from(SIDE),
+    };
+    let walks = DielectricWalks {
+        exact_sun: true,
+        conditioned: false,
+        ..cpu_dielectric(paths, &JADE, shape, 0.0)
+    };
+    let want = walks.mean(2_000_000, light, 29, |rng| {
+        let (_, p, v) = pixels[(rng.f64() * pixels.len() as f64) as usize];
+        (p, front, v)
+    });
+    let e = relative(gpu, want);
+    assert!(
+        e < tolerance,
+        "the backlit cube: GPU {gpu:?}, CPU {want:?} ({e:.4})"
+    );
+}
+
 /// Uniform light through the reference, and a sun through the real-time walk. The reference ends
 /// a walk where it meets the surface, so each stretch of a walk between two meetings is a bounce.
 /// A milk sphere ten times as large under the sun is seen from 42 m, where a ray's origin lies
@@ -657,6 +724,7 @@ fn dense_interiors_walk_as_the_cpu_walk_does() {
         interior_matches_the_cpu_walk(&paths, model, interior, 0.0, 1.0, &sun, 0.02);
     }
     a_thin_slab_lit_from_behind_matches_the_cpu_walk(&paths, 0.03);
+    a_backlit_cube_matches_the_cpu_walk(&paths, 0.02);
     assert_clean();
 }
 
@@ -846,6 +914,47 @@ fn walks_take_the_light_a_manifold_walk_bends() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("; "));
+    assert_clean();
+}
+
+/// A lamp in murky water, a scattering length and more deep but not across, lights the water seen
+/// through its top as in the reference, by the light that scatters once: a real-time walk from a
+/// scatter there meets no lamp, so the scatter takes the lamp's light itself. What the walk's later
+/// scatters would take of it, real time leaves out, and so does a reference that ends at its first.
+#[test]
+fn a_lamp_in_murky_water_lights_it() {
+    let mut paths = Paths::new(&KernelSet::default(), real_time(LightingDebugView::None));
+    let spec = || Spec {
+        copies: vec![Item {
+            model: TURBID_WATER,
+            linear: Mat3::from_diagonal(Vec3::new(0.05, 1.25, 0.05)),
+            at: Vec3::ZERO,
+        }],
+        lights: vec![Light::Point {
+            position: DVec3::new(0.0, 3.5, 0.0),
+            intensity: Vec3::splat(1000.0),
+            shaping: None,
+            shadows: true,
+        }],
+        environment: None,
+        eye: Vec3::new(0.0, 7.0, 2.0),
+        target: Vec3::new(0.0, 5.0, 0.0),
+        fov_y: 0.3,
+        focus: None,
+    };
+    let mut light = |reference, max_bounces| {
+        paths.settings.reference = reference;
+        paths.settings.max_bounces = max_bounces;
+        let image = render_spec(&paths, spec(), 256);
+        mean_rgb(&image, 0..image.mean.len())
+    };
+    // A walk takes a bounce to start.
+    let (lit, reference) = (light(None, 1), light(Some(ReferenceSettings::default()), 0));
+    let e = relative(lit, reference);
+    assert!(
+        e < 0.02,
+        "real time {lit:?}, the reference {reference:?} ({e:.4})"
+    );
     assert_clean();
 }
 

@@ -23,7 +23,7 @@ use orr::gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, Time
 use orr::lighting::{LightReuse, SceneLightingSettings, ViewLighting};
 use orr::math::Vec3;
 use orr::math::camera::rh::view;
-use orr::output::{Display, DisplayRequest, ScreenshotRequest, ViewOutput};
+use orr::output::{DisplayRequest, ScreenshotRequest, ViewOutput};
 use orr::scene::{FrameTime, Lens, Projection, RendererDesc, TextureFilter};
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_examples::perf::Perf;
@@ -51,16 +51,9 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     let gpu = device();
     let mut window = (!options.headless).then(|| Window::new("orr many-lights", 1920, 1080));
     let desc = RendererDesc::default();
-    let mut display = window.as_ref().map(|w| {
-        Display::new(
-            gpu,
-            w.window_handle(),
-            w.display_handle(),
-            &DisplayRequest::default(),
-            desc.frames_in_flight,
-        )
-        .expect("display")
-    });
+    let mut display = window
+        .as_ref()
+        .map(|w| w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight));
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     let _workers = Workers::machine(renderer.loading());
 

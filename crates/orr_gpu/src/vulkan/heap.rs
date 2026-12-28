@@ -47,8 +47,8 @@ impl HeapBuffer {
                 l.max
             )));
         }
-        let usage =
-            vk::BufferUsageFlags::DESCRIPTOR_HEAP_EXT | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS;
+        let usage = vk::BufferUsageFlags2::DESCRIPTOR_HEAP_EXT
+            | vk::BufferUsageFlags2::SHADER_DEVICE_ADDRESS;
         // The buffer's address need not meet the heap's alignment, so the heap starts at the
         // first address in it that does.
         let heap_align = l.heap_align.max(1);

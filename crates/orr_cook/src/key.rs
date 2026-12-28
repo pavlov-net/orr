@@ -17,7 +17,7 @@ use crate::subd::osd;
 /// recooks the class by itself (`schema`); the version is for changes in what the cook writes.
 const VERSIONS: &[(Class, u32)] = &[
     (Class::Mesh, 19),
-    (Class::Texture, 3),
+    (Class::Texture, 4),
     (Class::Material, 3),
     (Class::Model, 3),
     (Class::InstancePage, 1),
@@ -27,11 +27,11 @@ const VERSIONS: &[(Class, u32)] = &[
     (Class::NeuralTextureSet, 2),
     (Class::Subd, 1),
     (Class::Volume, 1),
-    (Class::TextureTiles, 2),
+    (Class::TextureTiles, 3),
     (Class::Layout, 1),
     (Class::Cards, 3),
     (Class::Physics, 3),
-    (Class::Collision, 2),
+    (Class::Collision, 3),
     (Class::Groom, 1),
     (Class::Splats, 1),
 ];
@@ -39,7 +39,7 @@ const VERSIONS: &[(Class, u32)] = &[
 /// Cook version of user classes, which the cook stores as given.
 const USER_VERSION: u32 = 1;
 
-pub(crate) fn version(class: u16) -> u32 {
+pub(crate) fn class_version(class: u16) -> u32 {
     VERSIONS
         .iter()
         .find(|(c, _)| *c as u16 == class)
@@ -73,11 +73,11 @@ impl Key {
     fn with_parts(class: u16, schema: u16, name: &str) -> Self {
         let mut k = Self(blake3::Hasher::new());
         k.0.update(&class.to_le_bytes());
-        k.0.update(&version(class).to_le_bytes());
+        k.0.update(&class_version(class).to_le_bytes());
         k.0.update(&schema.to_le_bytes());
         for &c in beside(class) {
             k.0.update(&(c as u16).to_le_bytes());
-            k.0.update(&version(c as u16).to_le_bytes());
+            k.0.update(&class_version(c as u16).to_le_bytes());
             k.0.update(&self::schema(c as u16).to_le_bytes());
         }
         k.0.update(&zstd::zstd_safe::version_number().to_le_bytes());
@@ -160,6 +160,14 @@ pub(crate) fn salt() -> Hash32 {
             .bytes(&schema(class).to_le_bytes());
     }
     k.bytes(&USER_VERSION.to_le_bytes()).finish()
+}
+
+/// Changes whenever this build of the cook could write other bytes than another from the same
+/// manifest and files. A cook looks for such changes by itself; this is for a program that knows by
+/// a stamp of its own whether an archive is current, and saves itself making the manifest.
+pub fn version() -> Hash32 {
+    let k = Key(blake3::Hasher::new()).hash(salt());
+    k.str(libdeflate_gdeflate_sys::GDEFLATE_COMMIT).finish()
 }
 
 pub(crate) fn hex(h: Hash32) -> String {

@@ -5,6 +5,7 @@
 // resolve, the HZB and every later pass read it as they read a raster. `layer_rays` marks the layer
 // tiles where a dielectric or presence surface lies in front of what a pixel's word holds.
 #include "orr_root.h"
+import orr_shaders.packing;
 import orr_shaders.trace;
 import orr_pack.mesh;
 import orr_scene.gbuffer;
@@ -26,7 +27,7 @@ ORR_ROOT(RasterRoot);
 
 // Commits the alpha-tested candidates of a camera ray that starts `from` m from the eye by their
 // surface's coverage, as the raster's alpha test keeps a pixel, and the fading copies' by their
-// share of the fade. Commits a splat by its opacity as the camera sees it.
+// share of the fade. Searches the splats beside them (`SplatSearch`).
 struct CameraCoverage : IBoxHit
 {
     SceneRoot* scene;
@@ -35,6 +36,7 @@ struct CameraCoverage : IBoxHit
     float from;
     float2 tap;
     bool feedback;
+    SplatSearch splats;
 
     bool accept(Candidate c)
     {
@@ -44,10 +46,10 @@ struct CameraCoverage : IBoxHit
         return resolve_alpha<CoverageFeedback<Surface>>(scene, view, dir, c.instance_index, uint(c.cluster_id), c.primitive_index, c.barycentrics, context);
     }
 
+    [mutating]
     bool box(Candidate c, RayDesc ray, out float t)
     {
-        t = 0.0;
-        return c.class_id == CLASS_SPLAT && splat_shows(scene, view, c.instance_index, c.primitive_index, ray.Origin, dir, c.object_origin, from, t);
+        return splats.box(c, ray.TMin, t);
     }
 }
 
@@ -122,7 +124,7 @@ void camera_rays(uint3 id: SV_DispatchThreadID)
     ray.TMin = 0.0;
     ray.TMax = asfloat(0x7f800000u);
     float2 tap = texture_tap(v, pixel / 2, v.sample_index, v.seed, 0);
-    CameraCoverage coverage = { s, v, ray.Direction, from, tap, texture_feedback_drawn(pixel, v.frame_index) };
+    CameraCoverage coverage = { s, v, ray.Direction, from, tap, texture_feedback_drawn(pixel, v.frame_index), splat_search(s, v, ray.Origin, ray.Direction, true, from) };
     // Solid glass stops a ray whatever its mask where its model holds opaque geometry too, and so
     // do a section the copy hides and a back the camera does not see: the search goes on past them.
     CameraSearch search = CameraSearch();
@@ -130,10 +132,25 @@ void camera_rays(uint3 id: SV_DispatchThreadID)
     do
     {
         h = trace_closest_boxes(scene_traced(s), ray, MASK_CAMERA, search.flags, coverage);
+        float end = h.hit && h.class_id != CLASS_SPLAT ? h.t : asfloat(0x7f800000u);
+        if (may2(MAY2_SPLATS) && coverage.splats.t < end)
+        {
+            h = Hit();
+            h.hit = true;
+            h.t = coverage.splats.t;
+            h.class_id = CLASS_SPLAT;
+            h.instance_index = coverage.splats.instance;
+            h.primitive_index = coverage.splats.splat;
+            h.cluster_id = -1;
+        }
         VisibleCluster vc;
         uint triangle;
         if (h.hit && !layer_class(h.class_id) && hit_cluster(s, h, vc, triangle))
         {
+            uint entry;
+            Placement pl;
+            if (may2(MAY2_SPLATS) && h.class_id == CLASS_SPLAT && hit_producer(s, h.instance_index, entry) && producer_render_placement(s, s.producers[entry], pl))
+                vc.element = pack_rgb9e5(splat_blend(coverage.splats, entry, end, splat_eye(pl, v.eye_render.xyz)));
             r.gbuffer.clusters[index] = vc;
             r.gbuffer.visibility[index] = visibility_word(relative_depth(v, (from + h.t) * ray.Direction), index, triangle);
             if (may2(MAY2_PIXEL_CHAINS))

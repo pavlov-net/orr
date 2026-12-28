@@ -137,7 +137,7 @@ pub struct BlasLimits {
 /// Capacities of a partitioned TLAS, fixed when it is created: a change is a full rebuild.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct PtlasLimits {
-    /// Instance indices run over `[0, instances)`.
+    /// Instance indices run over `[0, instances)`, at most [`ClusterCaps::max_instances`].
     pub instances: u32,
     /// Partitions besides the global one, at most [`ClusterCaps::max_partitions`].
     pub partitions: u32,
@@ -237,11 +237,13 @@ impl RtasOpDesc {
                 "cluster limits {l:?} beyond the device's {c:?}"
             ),
             RtasLimits::Ptlas(l) => assert!(
-                u64::from(l.partitions) + u64::from(l.global_instances)
-                    <= u64::from(c.max_partitions)
+                l.instances <= c.max_instances
+                    && u64::from(l.partitions) + u64::from(l.global_instances)
+                        <= u64::from(c.max_partitions)
                     && l.max_ops <= 3,
-                "PTLAS limits {l:?}: partitions and global instances at most {} together, and 3 \
-                 commands",
+                "PTLAS limits {l:?}: at most {} instances, {} partitions and global instances \
+                 together, and 3 commands",
+                c.max_instances,
                 c.max_partitions
             ),
             _ => {}
@@ -319,6 +321,8 @@ pub struct ClusterCaps {
     pub omm_in_clusters: bool,
     /// Partitions a PTLAS holds at most ([`PtlasLimits::partitions`]).
     pub max_partitions: u32,
+    /// Instances a PTLAS holds at most ([`PtlasLimits::instances`]).
+    pub max_instances: u32,
 }
 
 impl Device {

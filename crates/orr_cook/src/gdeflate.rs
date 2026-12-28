@@ -5,6 +5,7 @@
 
 use std::cell::RefCell;
 use std::ptr::NonNull;
+use std::sync::Mutex;
 
 use libdeflate_gdeflate_sys as sys;
 use orr_pack::{Error, GDEFLATE_PAGE, GDeflate, Result};
@@ -42,6 +43,10 @@ impl Libdeflate {
     }
 }
 
+/// Held while a compressor is made: the fork then fills a table that all of them read, with nothing
+/// to order it between threads.
+static MAKING: Mutex<()> = Mutex::new(());
+
 /// A compressor, freed on drop. It is not safe to share between threads, so each thread
 /// keeps its own.
 struct Compressor(NonNull<sys::libdeflate_gdeflate_compressor>);
@@ -74,6 +79,7 @@ impl GDeflate for Libdeflate {
             let c = match &mut compressors[level] {
                 Some(c) => c,
                 slot => {
+                    let _making = MAKING.lock().unwrap();
                     // SAFETY: the level was checked to be in range.
                     let ptr = unsafe { sys::libdeflate_alloc_gdeflate_compressor(self.level) };
                     let ptr = NonNull::new(ptr).ok_or_else(|| {

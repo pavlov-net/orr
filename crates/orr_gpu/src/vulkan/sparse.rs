@@ -7,7 +7,7 @@ use lye::vk;
 
 use super::device::{Device, Shared};
 use super::garbage::Item;
-use super::memory::{Allocation, sharing};
+use super::memory::{Allocation, buffer_info};
 use super::texture::{SparseTail, Texture, vk_extent, vk_offset};
 use crate::{
     Error, GpuAddress, GpuPtr, MemoryKind, PageBind, QueueKind, SparseLayout, TileBind,
@@ -204,23 +204,15 @@ impl Device {
             .checked_mul(size_of::<T>() as u64)
             .filter(|&s| s > 0)
             .ok_or_else(|| Error::Invalid(format!("{name}: {max_count} values")))?;
-        let (mode, families) = sharing(&shared.families);
-        let info = |size: u64| {
-            vk::BufferCreateInfo::default()
-                .size(size)
-                .usage(shared.buffer_usage)
-                .flags(
-                    vk::BufferCreateFlags::SPARSE_BINDING | vk::BufferCreateFlags::SPARSE_RESIDENCY,
-                )
-                .sharing_mode(mode)
-                .queue_family_indices(families)
-        };
+        let mut usage = vk::BufferUsageFlags2CreateInfo::default().usage(shared.buffer_usage);
+        let mut info = buffer_info(bytes, &shared.families, &mut usage)
+            .flags(vk::BufferCreateFlags::SPARSE_BINDING | vk::BufferCreateFlags::SPARSE_RESIDENCY);
         let d = &shared.device;
         let mut req = vk::MemoryRequirements2::default();
         // SAFETY: valid create info.
         unsafe {
             d.get_device_buffer_memory_requirements(
-                &vk::DeviceBufferMemoryRequirements::default().create_info(&info(bytes)),
+                &vk::DeviceBufferMemoryRequirements::default().create_info(&info),
                 &mut req,
             );
         }
@@ -233,9 +225,10 @@ impl Device {
             )));
         }
         let size = bytes.next_multiple_of(page);
+        info = info.size(size);
         // SAFETY: valid create info; sparse binding and residency are required features.
         let buffer =
-            unsafe { d.create_buffer(&info(size), None) }.map_err(Error::vk("vkCreateBuffer"))?;
+            unsafe { d.create_buffer(&info, None) }.map_err(Error::vk("vkCreateBuffer"))?;
         // SAFETY: sparse buffers have an address before any page is bound.
         let address = unsafe {
             d.get_buffer_device_address(&vk::BufferDeviceAddressInfo::default().buffer(buffer))

@@ -32,7 +32,8 @@ pub struct HdrMetadata {
 pub enum PresentMode {
     /// `FIFO`: waits for vertical blank.
     Fifo,
-    /// `IMMEDIATE`: presents without waiting, tearing allowed.
+    /// `IMMEDIATE`: presents without waiting, tearing allowed. A surface without it gets
+    /// `MAILBOX`, which shows the newest image at each vertical blank, or `FIFO`.
     Immediate,
 }
 
@@ -49,7 +50,7 @@ pub struct SwapchainDesc {
     /// How presents wait for the display.
     pub present_mode: PresentMode,
     /// Width and height in pixels, used only when the surface leaves the extent to the
-    /// swapchain.
+    /// swapchain, until [`WindowExtent::set`](crate::WindowExtent::set).
     pub extent: [u32; 2],
 }
 

@@ -404,7 +404,8 @@ unsafe extern "system" fn fs_load_file(
         let Some(source) = text(path).and_then(|p| view.resolve(p)) else {
             return E_NOT_FOUND;
         };
-        match view.reads.lock().expect("reads").bytes(&source) {
+        let read = view.reads.lock().expect("reads").bytes(&source);
+        match read {
             Ok(bytes) => give_bytes(bytes.to_vec(), out),
             Err(_) => E_NOT_FOUND,
         }

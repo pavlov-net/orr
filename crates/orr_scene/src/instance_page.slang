@@ -1,9 +1,11 @@
 // Writes a cooked instance page's slots from its records once they are resident: each record
-// takes its prototype's instance record and emissive list entries.
+// takes its prototype's instance record and emissive list entries, but for what the application has
+// set of its copy since the page was placed.
 #include "orr_root.h"
 import orr_pack.instance;
 import orr_scene.lights;
 import orr_scene.tables;
+import orr_scene.visibility;
 
 // A prototype of a placed page: what each of its copies takes.
 struct PagePrototypeGpu
@@ -42,7 +44,7 @@ ORR_ROOT(PageExpandRoot);
 [numthreads(64, 1, 1)]
 void expand(uint3 id: SV_DispatchThreadID)
 {
-    uint i = id.x;
+    uint i = grid_thread(id);
     if (i >= root.count)
         return;
     InstanceRecord r = root.records[i];
@@ -66,7 +68,11 @@ void expand(uint3 id: SV_DispatchThreadID)
     }
     else
     {
+        InstanceGpu placed = s.instances[slot];
         InstanceGpu inst = p.instance;
+        if ((placed.page_flags & PAGE_COPY_FLAGGED) != 0)
+            inst.flags = placed.flags;
+        inst.debug_lod = placed.debug_lod;
         inst.group_index = i;
         inst.first_emissive = first;
         inst.emissive_count = entries.count;

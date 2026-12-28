@@ -163,10 +163,12 @@ public interface IAnyHit
     bool accept(Candidate c);
 }
 
-/// Decides procedural candidates as well, for `trace_closest_boxes`.
+/// Decides procedural candidates as well, for `trace_closest_boxes`. A handler may keep state across
+/// the candidates of one trace.
 public interface IBoxHit : IAnyHit
 {
     /// Whether `ray` hits what the procedural candidate `c` holds, and at which distance `t`.
+    [mutating]
     bool box(Candidate c, RayDesc ray, out float t);
 }
 
@@ -224,7 +226,7 @@ public Hit trace_closest<T : ITraced, A : IAnyHit>(T traced, RayDesc ray, uint m
 /// The closest hit as `trace_closest`, procedural candidates among them where `any_hit` says the ray
 /// hits them.
 [ForceInline]
-public Hit trace_closest_boxes<T : ITraced, A : IBoxHit>(T traced, RayDesc ray, uint mask, uint flags, A any_hit)
+public Hit trace_closest_boxes<T : ITraced, A : IBoxHit>(T traced, RayDesc ray, uint mask, uint flags, inout A any_hit)
 {
     float3 positions[3];
     return closest_boxes(traced, ray, mask, flags, any_hit, false, positions);
@@ -233,7 +235,7 @@ public Hit trace_closest_boxes<T : ITraced, A : IBoxHit>(T traced, RayDesc ray, 
 /// As above, with the object-space positions of a triangle hit's corners, as `trace_closest` gives
 /// them.
 [ForceInline]
-public Hit trace_closest_boxes<T : ITraced, A : IBoxHit>(T traced, RayDesc ray, uint mask, uint flags, A any_hit, out float3 positions[3])
+public Hit trace_closest_boxes<T : ITraced, A : IBoxHit>(T traced, RayDesc ray, uint mask, uint flags, inout A any_hit, out float3 positions[3])
 {
     return closest_boxes(traced, ray, mask, flags, any_hit, true, positions);
 }
@@ -408,7 +410,7 @@ Hit closest<T : ITraced, A : IAnyHit>(T traced, RayDesc ray, uint mask, uint fla
 }
 
 [ForceInline]
-Hit closest_boxes<T : ITraced, A : IBoxHit>(T traced, RayDesc ray, uint mask, uint flags, A any_hit, bool fetch, out float3 positions[3])
+Hit closest_boxes<T : ITraced, A : IBoxHit>(T traced, RayDesc ray, uint mask, uint flags, inout A any_hit, bool fetch, out float3 positions[3])
 {
     RayQuery<RAY_FLAG_NONE> q;
     begin(q, traced.tlas(), ray, mask, flags);

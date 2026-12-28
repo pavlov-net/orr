@@ -22,6 +22,11 @@ behind each area.
   tessellated clusters, and strands as linear swept spheres
 - Skeletal animation playback in [`orr_animation`](/rust/orr_animation/): clips with nested
   crossfades, two-bone IK, and pools of skinned instances posed on the GPU or CPU
+- Terrain by [`orr_terrain`](/rust/orr_terrain/): your land's heights and materials as one surface,
+  diced as finely as the screen asks, with cliffs that break into ledges, stones of real relief and
+  textures that never show a repeat
+- Fields of grass on that terrain or your own: real blades that sway in the wind, cast shadows and
+  bounce light, and a look for the ground to take on where they are too far to tell apart
 - Projected decals that every ray sees alike, runtime GPU mesh
   edits, and procedural geometry from your own GPU code
 - Large-world precision with automatic render-origin rebasing
@@ -108,7 +113,7 @@ See [DLSS, MetalFX, display output, and UI](/guides/output-and-ui/) and
 
 - [`orr_cook`](/rust/orr_cook/) converts glTF 2.0, OpenUSD, MaterialX, OpenVDB, and image sources
   into GPU-ready `.orr` archives ([`orr_pack`](/rust/orr_pack/)): mesh pages, LOD DAGs, opacity
-  micromaps, subdivision cages, BCn and NTC textures, sparse volume bricks, lights, domes, and
+  micromaps, subdivision surfaces, BCn and NTC textures, sparse volume bricks, lights, domes, and
   animations
 - Offline CLI or embedded library: run `orr_cook` as a build step or cook in process at run time
 - Incremental and cached: content-hashed cook keys skip unchanged assets and reuse cached outputs

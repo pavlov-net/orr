@@ -39,7 +39,7 @@
 //!   | The layer below keeps what the largest channel of the specular reflection leaves | OpenPBR's albedo scaling, per channel | |
 //!   | A metal reflects its base color at every angle | OpenPBR's metal, whose edge whitens | The flat metal |
 //!   | The coat shades on the base's normal, normal map included, and takes nothing from the base's IOR or roughness | The normal map binds the coat's normal too (a second copy of it); OpenPBR's coat moves the base's IOR and widens its roughness | A decal's normal under the coat |
-//!   | `specularColor` is F0 | `specular_weight` is the largest F0 the material reads, its texture's texels included, over the IOR's F0, and `specular_color` what each channel and texel holds of that; an `ior` of 1, whose F0 no weight scales, becomes the largest F0's | A white edge where F0 is below the largest; a textured `ior`'s F0, which the weight scales as if it were the field's |
+//!   | `specularColor` is F0 | `specular_weight` is the largest F0 the material reads, its texture's texels included, over the IOR's F0, and `specular_color` what each channel and texel holds of that; an `ior` of 1, whose F0 no weight scales, becomes the largest F0's | A white edge where F0 is below the largest; the tint of what a thin wall's back face reflects; a textured `ior`'s F0, which the weight scales as if it were the field's |
 //!
 //! - MaterialX `surface` with a `chiang_hair_bsdf` on its `bsdf`, which shades curves
 //!   ([`Material::hair`]). The tints, `ior` and each `roughness_*` are constants of their names in
@@ -435,12 +435,21 @@ pub(crate) struct VertexRead {
 }
 
 impl VertexRead {
-    /// Puts into the stream's channels `c` what they hold of element `v` of the primvar: where the
-    /// mesh holds none, the fallback.
+    /// What it takes of element `v` of the primvar, `width` numbers: where the mesh holds none, the
+    /// fallback.
+    pub(crate) fn take(&self, v: Option<&[f64]>) -> [f64; 4] {
+        let mut taken = [0.0; 4];
+        for (k, x) in taken.iter_mut().take(self.width.into()).enumerate() {
+            *x = v.map_or_else(|| f64::from(self.fallback[k]), |v| v[k]);
+        }
+        taken
+    }
+
+    /// Puts into the stream's channels `c` what they hold of element `v` ([`Self::take`]).
     pub(crate) fn put(&self, v: Option<&[f64]>, c: &mut [f32; 4]) {
+        let taken = self.take(v);
         for k in 0..usize::from(self.width) {
-            let x = v.map_or_else(|| f64::from(self.fallback[k]), |v| v[k]);
-            c[usize::from(self.first) + k] = (x / f64::from(self.scale)) as f32;
+            c[usize::from(self.first) + k] = (taken[k] / f64::from(self.scale)) as f32;
         }
     }
 }

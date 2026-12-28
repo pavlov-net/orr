@@ -496,7 +496,8 @@ impl Shared {
     /// Gives `memory` back to `kind`'s pool, and takes a heap the pool releases out of the
     /// residency set.
     fn free_range(&self, kind: MemoryKind, memory: HeapAllocation) {
-        if let Some(heap) = lock(&self.heaps[kind.index()]).free(memory) {
+        let released = lock(&self.heaps[kind.index()]).free(memory);
+        if let Some(heap) = released {
             let mut r = lock(&self.residency);
             r.set.removeAllocation(ProtocolObject::from_ref(&*heap));
             r.dirty = true;

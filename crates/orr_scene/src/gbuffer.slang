@@ -83,6 +83,9 @@ public static const uint GBUFFER_HAIR = 1 << 7;
 public static const uint ORIGIN_DEFAULT = 0;
 public static const uint ORIGIN_SURFACE = 1;   ///< raster and traced geometry coincide
 public static const uint ORIGIN_TRIANGLE = 2;  ///< offset from the visible triangle's plane
+/// A strand's round surface, which rays and pixels meet where it is, whatever its entry and its
+/// material ask for: hair is too thin for the others' clearance.
+[Host] public static const uint ORIGIN_STRAND = 3;
 
 /// One shaded pixel.
 public struct GSurface
@@ -111,7 +114,7 @@ public struct VisibleCluster
     uint cluster;            ///< mesh cluster index; a drawn record's word
     uint local;              ///< index in the page; a producer cluster's VISIBLE_* flags
     uint material;           ///< its MaterialId
-    uint element;            ///< the element of its copy's mesh that places it, a shape's cluster; NO_ELEMENT for others
+    uint element;            ///< the element of its copy's mesh that places it, a shape's cluster; NO_ELEMENT for others, and for a splat its light (`splat_blend`) as rgb9e5
     uint traced;             ///< TRACED_*; 0 where the raster drew it
 }
 
@@ -413,15 +416,17 @@ public GBufferWords encode_gsurface(GSurface s, bool extended)
     uint3 s7 = uint3(round(sc * 127.0));
     w.b.x = s7.x | (s7.y << 7) | (s7.z << 14) | (raster_error_code(s.raster_error) << 21) | (exponent << 26);
     // Hair reads none of the lobes: the strand's direction takes the bits of two weights, as its
-    // angle about the normal as stored, and its radius the specular color's.
+    // angle about the normal as stored, and its radius the specular color's and the exponent's. Rays
+    // start across the strand by the radius, so it keeps 20 significant bits.
     if (hair)
     {
+        uint radius = (asuint(length(s.strand)) + 8) >> 4;
         float3 tangent;
         float3 bitangent;
         orthonormal_basis(oct_decode_snorm16(w.a.y), tangent, bitangent);
         float turns = atan2(dot(s.strand, bitangent), dot(s.strand, tangent)) * INV_TWO_PI;
         w.a.w = (uint(round(frac(turns) * 65536.0)) & 0xffff) | (flags << 24);
-        w.b.x = pack_top16(length(s.strand)) | (raster_error_code(s.raster_error) << 21);
+        w.b.x = (radius & 0x1fffff) | (raster_error_code(s.raster_error) << 21) | ((radius >> 21) << 26);
     }
     w.b.y = (oct_encode_snorm8(s.geometric_normal) & 0xffff) | (pack_unorm8(p.diffuse_roughness) << 16) | (roughness_code(p.specular_roughness) << 24);
     w.x = uint4(0);
@@ -533,7 +538,8 @@ public GSurface decode_gsurface(GBufferWords w)
         float3 bitangent;
         orthonormal_basis(s.normal, tangent, bitangent);
         float angle = float(w.a.w & 0xffff) / 65536.0 * TWO_PI;
-        s.strand = unpack_top16(w.b.x) * (cos(angle) * tangent + sin(angle) * bitangent);
+        float radius = asfloat(((w.b.x & 0x1fffff) | ((w.b.x >> 26) << 21)) << 4);
+        s.strand = radius * normalize(cos(angle) * tangent + sin(angle) * bitangent);
         // A strand is as round as its normal says.
         s.geometric_normal = s.normal;
         p.metalness = 0.0;
@@ -545,6 +551,7 @@ public GSurface decode_gsurface(GBufferWords w)
     s.position = float3(0.0);
     s.instance = 0;
     s.cluster = 0;
+    s.element = 0;
     s.primitive = 0;
     s.material = 0;
     s.medium_point = NO_MEDIUM_POINT;

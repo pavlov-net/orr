@@ -28,6 +28,7 @@ mod ray;
 mod rtas;
 mod sparse;
 mod spirv;
+mod surface;
 mod swapchain;
 mod texture;
 #[cfg(windows)]

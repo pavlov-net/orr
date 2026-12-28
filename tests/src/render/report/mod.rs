@@ -2,8 +2,8 @@
 //! folder [`run_report_dir`] names for the run.
 //!
 //! A sidebar lists every scene and shot by status, failures first, with filters; the main area
-//! shows one at a time. A scene has a tab per mode (orr reference against its oracle, real time
-//! against orr reference), laid out for finding what is wrong: its failing and underpowered gates
+//! shows one at a time. A scene has a tab per comparison (orr reference against its oracle, real
+//! time against it, and real time against orr reference), laid out for finding what is wrong: its failing and underpowered gates
 //! worst first, the image with orr, the reference, a 16x amplified difference and the HDR-FLIP
 //! heatmap under overlays of region-mean differences, real time's single-frame error (and its
 //! change from an earlier run where one is given) and the named regions, and an inspector that
@@ -154,8 +154,8 @@ pub struct ModeImages {
     pub flip_heatmap: Option<String>,
 }
 
-/// One mode's measurements and images for a scene (`reference` vs oracle or `real_time` vs
-/// `reference`).
+/// One comparison's measurements and images for a scene: a mode's against the oracle, or real
+/// time's against reference mode.
 #[derive(Clone, Debug)]
 pub struct ModeReport {
     pub label: String,
@@ -211,6 +211,8 @@ pub struct SceneReport {
     pub cook_seconds: Option<f64>,
     pub reference: Option<ModeReport>,
     pub real_time: Option<ModeReport>,
+    /// Real time against orr's own reference mode, where both rendered.
+    pub real_time_vs_reference: Option<ModeReport>,
     /// The regions its gates measured, which the report draws on its image.
     pub regions: Vec<Region>,
     /// Failure or skip reason when the scene never reached mode judgment.
@@ -218,39 +220,41 @@ pub struct SceneReport {
 }
 
 impl SceneReport {
+    /// Every comparison it has.
+    fn comparisons(&self) -> impl Iterator<Item = &ModeReport> {
+        [
+            &self.reference,
+            &self.real_time,
+            &self.real_time_vs_reference,
+        ]
+        .into_iter()
+        .flatten()
+    }
+
     /// Combined predicted path mask across reference and real-time modes.
     pub fn combined_mask(&self) -> Option<u128> {
-        let r = self.reference.as_ref().and_then(|m| m.path_mask);
-        let t = self.real_time.as_ref().and_then(|m| m.path_mask);
-        match (r, t) {
-            (Some(a), Some(b)) => Some(a | b),
-            (Some(a), None) | (None, Some(a)) => Some(a),
-            (None, None) => None,
-        }
+        self.comparisons()
+            .filter_map(|m| m.path_mask)
+            .reduce(|a, b| a | b)
     }
 
     fn has_provisional_fail(&self) -> bool {
-        [self.reference.as_ref(), self.real_time.as_ref()]
-            .into_iter()
-            .flatten()
+        self.comparisons()
             .any(|m| m.provisional && matches!(m.verdict, Verdict::Fail(_)))
     }
 
     /// Whether any gate reads known, though another gate may fail the scene.
     fn has_known_gate(&self) -> bool {
-        [self.reference.as_ref(), self.real_time.as_ref()]
-            .into_iter()
-            .flatten()
-            .any(|m| {
-                let t = m.thresholds;
-                m.measured.as_ref().is_some_and(|me| {
-                    me.flip.state(t.flip_p99) == GateState::Known
-                        || me
-                            .regions
-                            .iter()
-                            .any(|g| g.state(t.region_tolerance) == GateState::Known)
-                })
+        self.comparisons().any(|m| {
+            let t = m.thresholds;
+            m.measured.as_ref().is_some_and(|me| {
+                me.flip.state(t.flip_p99) == GateState::Known
+                    || me
+                        .regions
+                        .iter()
+                        .any(|g| g.state(t.region_tolerance) == GateState::Known)
             })
+        })
     }
 }
 
@@ -931,8 +935,8 @@ impl SceneVm {
             .filter(|m| matches!(m.verdict, Verdict::Fail(_)))
             .map(|m| {
                 format!(
-                    "orr reference fails against {} too, and real time is judged against orr \
-                     reference: start with that tab.",
+                    "orr reference fails against {} too, so the cause may not be real time's: \
+                     start with that tab.",
                     m.reference_label
                 )
             });
@@ -948,7 +952,10 @@ impl SceneVm {
             scene
                 .real_time
                 .as_ref()
-                .map(|m| ModeVm::from_mode(m, ("real-time", "rt"), &at, None, upstream)),
+                .map(|m| ModeVm::from_mode(m, ("real-time", "rt"), &at, None, upstream.clone())),
+            scene.real_time_vs_reference.as_ref().map(|m| {
+                ModeVm::from_mode(m, ("real-time-reference", "rt/ref"), &at, None, upstream)
+            }),
         ]
         .into_iter()
         .flatten()
@@ -1072,17 +1079,18 @@ impl Kind {
         }
     }
 
-    fn limit(self, t: Thresholds) -> f64 {
-        match self {
+    fn limit(self, g: &Gate, t: Thresholds) -> f64 {
+        g.limit(match self {
             Self::Color => t.delta_e,
             Self::Tile | Self::Authored => t.region_tolerance,
-        }
+        })
     }
 
-    fn limit_text(self, t: Thresholds) -> String {
+    fn limit_text(self, g: &Gate, t: Thresholds) -> String {
+        let limit = self.limit(g, t);
         match self {
-            Self::Color => format!("ΔE ≤ {:.2}", t.delta_e),
-            Self::Tile | Self::Authored => format!("±{:.1}%", t.region_tolerance * 100.0),
+            Self::Color => format!("ΔE ≤ {limit:.2}"),
+            Self::Tile | Self::Authored => format!("±{:.1}%", limit * 100.0),
         }
     }
 
@@ -1170,7 +1178,7 @@ impl ModeVm {
             mode.measured.iter().flat_map(kinds).filter_map(|(k, g)| {
                 at.rects
                     .get(g.name.as_str())
-                    .map(|rect| (k, g, *rect, g.state(k.limit(t))))
+                    .map(|rect| (k, g, *rect, g.state(k.limit(g, t))))
             })
         };
         let regions: Vec<RegionDataVm> = placed()
@@ -1181,7 +1189,7 @@ impl ModeVm {
             placed()
                 .filter(|(k, ..)| !tiles_only || *k == Kind::Tile)
                 .min_by(|a, b| {
-                    let past = |k: Kind, g: &Gate| sigmas_past(g, k.limit(t));
+                    let past = |k: Kind, g: &Gate| sigmas_past(g, k.limit(g, t));
                     by_severity((a.3, past(a.0, a.1)), (b.3, past(b.0, b.1)))
                 })
                 .map(|(_, g, ..)| g.name.clone())
@@ -1240,7 +1248,7 @@ impl ModeVm {
 }
 
 fn region_data(k: Kind, g: &Gate, rect: [u32; 4], t: Thresholds) -> RegionDataVm {
-    let st = g.state(k.limit(t));
+    let st = g.state(k.limit(g, t));
     let heat = (k == Kind::Tile).then(|| {
         // A known tile shades by how far it strays from its figure.
         let signed = g.judged_signed();
@@ -1259,7 +1267,7 @@ fn region_data(k: Kind, g: &Gate, rect: [u32; 4], t: Thresholds) -> RegionDataVm
         status: gate_state_label(st),
         value: k.value(g),
         noise: k.noise(g),
-        limit: k.limit_text(t),
+        limit: k.limit_text(g, t),
         heat,
         short: match k {
             Kind::Color => format!("{:.2}", g.error),
@@ -1285,6 +1293,7 @@ fn sigmas_past(g: &Gate, limit: f64) -> f64 {
 /// The problems, worst first, the passing gates in a line, and every gate for the full table.
 fn build_gates(m: &Measured, t: Thresholds) -> (Vec<ProblemVm>, Option<String>, Vec<GateRowVm>) {
     let flip_state = m.flip.state(t.flip_p99);
+    let limit = m.flip.limit(t.flip_p99);
     let bound = m.flip.bound(t.flip_p99);
     // HDR-FLIP leads its state.
     let mut ranked: Vec<(GateState, f64, ProblemVm)> = Vec::new();
@@ -1298,16 +1307,15 @@ fn build_gates(m: &Measured, t: Thresholds) -> (Vec<ProblemVm>, Option<String>, 
                 name: "HDR-FLIP p99".into(),
                 value: fmt_flip(&m.flip),
                 detail: if flip_state == GateState::Known {
-                    format!("within {:.3} of the known difference's figure", t.flip_p99)
+                    format!("within {limit:.3} of the known difference's figure")
                 } else if flip_state == GateState::Fail {
                     format!(
-                        "fails past {bound:.4}: limit {:.3} over a noise floor of {:.4}",
-                        t.flip_p99, m.flip.floor
+                        "fails past {bound:.4}: limit {limit:.3} over a noise floor of {:.4}",
+                        m.flip.floor
                     )
                 } else {
                     format!(
-                        "over the limit {:.3}, but under {bound:.4}, where noise alone can reach",
-                        t.flip_p99
+                        "over the limit {limit:.3}, but under {bound:.4}, where noise alone can reach"
                     )
                 },
                 target: "flip".into(),
@@ -1324,12 +1332,12 @@ fn build_gates(m: &Measured, t: Thresholds) -> (Vec<ProblemVm>, Option<String>, 
             name: "p99".into(),
             value: format!("{} (mean {:.4})", fmt_flip(&m.flip), m.flip_mean),
             noise: format!("floor {:.4}, up to {:.4}", m.flip.floor, m.flip.floor_high),
-            limit: format!("≤ {:.3}", t.flip_p99),
+            limit: format!("≤ {limit:.3}"),
             status: gate_state_label(flip_state),
         },
     )];
     for (k, g) in kinds(m) {
-        let limit = k.limit(t);
+        let limit = k.limit(g, t);
         let st = g.state(limit);
         let sigmas = sigmas_past(g, limit);
         match pass_counts.iter_mut().find(|(kind, ..)| *kind == k) {
@@ -1348,7 +1356,7 @@ fn build_gates(m: &Measured, t: Thresholds) -> (Vec<ProblemVm>, Option<String>, 
                 name: g.name.clone(),
                 value: k.value(g),
                 noise: k.noise(g),
-                limit: k.limit_text(t),
+                limit: k.limit_text(g, t),
                 status: gate_state_label(st),
             },
         ));
@@ -1366,27 +1374,27 @@ fn build_gates(m: &Measured, t: Thresholds) -> (Vec<ProblemVm>, Option<String>, 
         let detail = if st == GateState::Known {
             format!(
                 "a known difference: within {} of its expected figure",
-                k.limit_text(t)
+                k.limit_text(g, t)
             )
         } else if st == GateState::Fail && !sigmas.is_finite() {
             format!(
                 "{direction}past the limit {} with no measured noise",
-                k.limit_text(t)
+                k.limit_text(g, t)
             )
         } else if st == GateState::Fail {
             format!(
                 "{direction}{sigmas:.1} standard errors past the limit {}",
-                k.limit_text(t)
+                k.limit_text(g, t)
             )
         } else if g.judged() > limit {
             format!(
                 "{direction}over the limit {} by less than its noise can explain",
-                k.limit_text(t)
+                k.limit_text(g, t)
             )
         } else {
             format!(
                 "{direction}too noisy to judge against the limit {}",
-                k.limit_text(t)
+                k.limit_text(g, t)
             )
         };
         ranked.push((
@@ -1995,7 +2003,7 @@ fn fmt_gate(g: &Gate) -> String {
         (Some(x), Some(c)) => format!(
             "{} (known {})",
             fmt_channels(c.map(|c| c.bias)),
-            fmt_channels(x)
+            fmt_channels(x.figure)
         ),
         _ => fmt_pct(g.bias, g.error),
     }
@@ -2014,7 +2022,7 @@ fn fmt_channels(x: [f64; 3]) -> String {
 /// HDR-FLIP's p99, and the figure a known difference expects of it, if one does.
 fn fmt_flip(f: &FlipGate) -> String {
     match f.expected {
-        Some(x) => format!("{:.4} (known {x:.4})", f.error),
+        Some(x) => format!("{:.4} (known {:.4})", f.error, x.figure),
         None => format!("{:.4}", f.error),
     }
 }

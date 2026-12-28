@@ -8,8 +8,10 @@
 #![allow(missing_docs, reason = "not an API")]
 
 use std::ffi::c_void;
+use std::ops::Range;
 
-use openpbr_ref::fit::Fit;
+use openpbr_ref::fit::{Fit, Fitted, Settings, fit};
+use openpbr_ref::materials::Material;
 use openpbr_ref::report::{Counts, Results, evaluate};
 use openpbr_ref::spec::Spec;
 use openpbr_ref::{Bsdf, Eval, Inputs, Lobe, Sample, Volume};
@@ -40,7 +42,9 @@ pub struct LobeAlbedo {
 
 /// The OpenPBR harness's gates on `candidate` against adobe's reference changed to follow the spec
 /// ([`Spec`]). The spec's layering weights a diffuse base under a specular layer or a thin film by
-/// the view alone, so materials with one are not held to reciprocity.
+/// the view alone, part of an anisotropic metal's multiple scattering by what single scattering
+/// loses toward the view, and rough glass by the view to return multiple scattering, so materials
+/// with one of them are not held to reciprocity.
 pub fn evaluate_against_spec<C: Bsdf>(
     name: &str,
     candidate: impl Fn() -> C + Sync,
@@ -53,7 +57,12 @@ pub fn evaluate_against_spec<C: Bsdf>(
             && i.transmission_weight < 1.0
             && (i.base_weight > 0.0 && i.base_color != [0.0; 3]
                 || i.geometry_thin_walled != 0 && i.subsurface_weight > 0.0);
-        if diffuse && (i.specular_weight > 0.0 || i.thin_film_weight > 0.0) {
+        let grooved = i.base_metalness > 0.0 && i.specular_roughness_anisotropy > 0.0;
+        let passed = i.base_metalness < 1.0
+            && (i.transmission_weight > 0.0 || i.subsurface_weight > 0.0)
+            && i.geometry_thin_walled == 0
+            && i.specular_roughness > 0.0;
+        if grooved || passed || diffuse && (i.specular_weight > 0.0 || i.thin_film_weight > 0.0) {
             m.material.reciprocal = false;
         }
     }
@@ -68,7 +77,7 @@ pub struct RealTime {
 }
 
 /// The number of fitted coefficients in `bsdf` (`BsdfFit`).
-pub const COEFFICIENTS: usize = 9;
+pub const COEFFICIENTS: usize = 7;
 
 /// The names of the fitted constants, in `BsdfFit` order.
 pub const COEFFICIENT_NAMES: [&str; COEFFICIENTS] = [
@@ -76,19 +85,89 @@ pub const COEFFICIENT_NAMES: [&str; COEFFICIENTS] = [
     "FOLD_COAT_SLOPE",
     "FOLD_FUZZ",
     "METAL_COS",
-    "METAL_COS_ROUGH",
     "METAL_COS_VIEW",
-    "METAL_COS_VIEW_ROUGH",
     "METAL_ESCAPE",
-    "METAL_ESCAPE_KNEE",
+    "METAL_NEAR",
 ];
 
 /// The coefficients the fit starts from: the collapse puts all of the coat's and fuzz's
-/// albedo on the specular lobe's shape, and a metal's multiple scattering takes about the
-/// average Fresnel squared, as the reference's own lobe does: the Schlick Fresnel at cosine
-/// 1 - 21^(-1/5) is its average, and q is 1. With a specular color below 1, the F82 tint's
-/// term at that cosine is about 1.5 times its average, so the start is a little darker there.
-pub const START: [f32; COEFFICIENTS] = [1.0, 0.0, 1.0, 0.45605, 0.0, 0.0, 0.0, 0.0, 0.5];
+/// albedo on the specular lobe's shape, and all of a metal's multiple scattering goes on the cosine
+/// lobe. At roughness 1 that light takes the average Fresnel squared, as the reference's own lobe
+/// does: the Schlick Fresnel at cosine 1 - 21^(-1/5) is its average, and q is 1.
+pub const START: [f32; COEFFICIENTS] = [1.0, 0.0, 1.0, 0.45605, 0.0, 0.0, 0.0];
+
+/// The coefficients of a metal's Fresnel factor.
+const METAL_FRESNEL: Range<usize> = 3..6;
+const METAL_NEAR: Range<usize> = 6..7;
+
+/// The fit `bsdf.slang` holds, to the spec's reference (`openpbr_ref::spec`), each part on top of the
+/// last: where a white metal's light goes, then a metal's Fresnel factor, both by absolute errors
+/// and albedo so that rough metals keep the right energy, then the collapse of the layers over the
+/// harness grid. The errors it gives are over the grid.
+pub fn fit_to_spec() -> Fitted {
+    let from =
+        |start: &[f32], settings: &Settings| fit(Fitting::collapsed, Spec::new, start, settings);
+    // Metals of each F0 and edge tint at roughness 0.3 to 1. Smoother ones reflect into too narrow a
+    // lobe for the directions to measure.
+    let metals = |start: &[f32], free: Range<usize>, albedo_weight: f64, colors: &[(V3, V3)]| {
+        let materials = colors
+            .iter()
+            .flat_map(|&(base_color, specular_color)| {
+                (3..=10).map(move |r| Material {
+                    name: "metal",
+                    inputs: Inputs {
+                        base_metalness: 1.0,
+                        base_color,
+                        specular_color,
+                        specular_roughness: r as f32 / 10.0,
+                        ..Inputs::default()
+                    },
+                    delta: false,
+                    reciprocal: true,
+                })
+            })
+            .collect();
+        from(
+            start,
+            &Settings {
+                materials,
+                directions: 6_000,
+                floor: 1.0,
+                albedo_weight,
+                free,
+                ..Settings::default()
+            },
+        )
+        .coefficients
+    };
+    let near = metals(&START, METAL_NEAR, 0.2, &[([1.0; 3], [1.0; 3])]);
+    let fresnel = metals(
+        &near,
+        METAL_FRESNEL,
+        10.0,
+        &[([0.9, 0.6, 0.3], [1.0; 3]), ([0.95, 0.8, 0.5], [0.8; 3])],
+    );
+    let fitted = from(
+        &fresnel,
+        &Settings {
+            free: 0..METAL_FRESNEL.start,
+            ..Settings::default()
+        },
+    );
+    let first = from(
+        &START,
+        &Settings {
+            max_iterations: 0,
+            ..Settings::default()
+        },
+    );
+    Fitted {
+        start: first.start,
+        start_cost: first.start_cost,
+        start_errors: first.start_errors,
+        ..fitted
+    }
+}
 
 /// The values `bsdf_prepare` uses.
 pub fn fitted_constants() -> [f32; COEFFICIENTS] {
@@ -115,6 +194,33 @@ impl RealTime {
     pub fn walk_apart(&mut self) {
         // SAFETY: `prepared` holds a prepared BSDF.
         unsafe { ffi::lighting_bsdf_walk_apart(self.prepared.as_mut_ptr().cast()) };
+    }
+
+    /// Prepares `inputs` as light of wavelength `nm` meets it.
+    pub fn prepare_at(&mut self, inputs: &Inputs, view: V3, nm: f32) {
+        // SAFETY: as in `prepare`.
+        unsafe {
+            ffi::lighting_bsdf_prepare_at(
+                inputs,
+                view.as_ptr(),
+                nm,
+                self.prepared.as_mut_ptr().cast(),
+            );
+        };
+    }
+
+    /// Prepares `inputs` at shading normal `normal` where the geometric normal is +z, in whose
+    /// frame every direction then is.
+    pub fn prepare_tilted(&mut self, inputs: &Inputs, normal: V3, view: V3) {
+        // SAFETY: as in `prepare`; `normal` is 3 floats.
+        unsafe {
+            ffi::lighting_bsdf_prepare_tilted(
+                inputs,
+                normal.as_ptr(),
+                view.as_ptr(),
+                self.prepared.as_mut_ptr().cast(),
+            );
+        };
     }
 
     /// Prepares every material through `bsdf_collapse` first.
@@ -454,6 +560,7 @@ pub fn edge_case(rng: &mut Rng, i: usize) -> (Inputs, V3) {
         coat_weight: unit(rng),
         coat_color: color(rng),
         coat_roughness: unit(rng),
+        coat_roughness_anisotropy: unit(rng),
         coat_ior: [1.0, 1.6, 3.0][(rng.next_u32() % 3) as usize],
         coat_darkening: unit(rng),
         fuzz_weight: unit(rng),
@@ -575,6 +682,18 @@ mod ffi {
             inputs: *const Inputs,
             view: *const f32,
             collapse: u32,
+            out: *mut c_void,
+        );
+        pub(crate) fn lighting_bsdf_prepare_at(
+            inputs: *const Inputs,
+            view: *const f32,
+            nm: f32,
+            out: *mut c_void,
+        );
+        pub(crate) fn lighting_bsdf_prepare_tilted(
+            inputs: *const Inputs,
+            normal: *const f32,
+            view: *const f32,
             out: *mut c_void,
         );
         pub(crate) fn lighting_bsdf_eval(

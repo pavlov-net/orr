@@ -10,7 +10,7 @@ use orr_gpu::{
 };
 use orr_scene::{ClusterBlocks, LightTables, SceneFeatures, SceneRoot, SkyStats};
 
-use crate::caustics::{CausticSettings, CausticStats, Caustics, feedback_ids};
+use crate::caustics::{CausticSettings, CausticStats, Caustics, dispatch_grid, feedback_ids};
 use crate::environment::EnvironmentBake;
 use crate::shaders::light_sampling::{directional, tiles};
 use crate::shaders::types::{
@@ -56,7 +56,7 @@ impl Default for SceneLightingSettings {
 }
 
 /// The scene's world-space radiance cache: a hash grid of 2^[`capacity_log2`](Self::capacity_log2)
-/// cells of 32 B on voxels whose edge doubles with each level, from
+/// cells of 36 B on voxels whose edge doubles with each level, from
 /// 2^[`base_cell_log2`](Self::base_cell_log2) m within [`lod_scale`](Self::lod_scale) m of the
 /// nearest focus of the scene's set, and 24 B more a cell from the first scene pass after a view
 /// asks for [sparse paths](crate::ViewLighting::sparse_paths), which empties it. A scene holds it
@@ -65,13 +65,16 @@ impl Default for SceneLightingSettings {
 pub struct WorldCacheSettings {
     /// 3 to [`crate::MAX_CAPACITY_LOG2`].
     pub capacity_log2: u32,
-    /// Base voxel size as a power of two, meters.
+    /// Base voxel size as a power of two, meters. Light that varies within a voxel, such as the
+    /// bright band a lamp near a wall casts on it, reaches what it bounces to as the voxel's mean.
     pub base_cell_log2: i32,
     /// The level of a point is $\log_2$ of its distance to the nearest focus over this, in m.
     pub lod_scale: f32,
     /// Frames without an update before a cell is evicted, at most 255.
     pub cell_lifetime: u32,
-    /// Samples of history a cell keeps; cells whose luminance is changing keep 8.
+    /// Samples of history a cell keeps; cells whose luminance is changing keep 8, and every cell keeps
+    /// 4 for about 60 frames after the sun, the moon or the environment dims fast. All start anew when
+    /// point, sphere or rect lights that matter to the view switch, dim or fade, but not for a flicker.
     pub max_temporal_samples: f32,
     /// Pixels per side covered by one update path in the scene's first view of a frame, a power
     /// of two no larger than 32768; later views of the scene cover twice as many per side.
@@ -82,8 +85,8 @@ impl Default for WorldCacheSettings {
     fn default() -> Self {
         Self {
             capacity_log2: 22,
-            base_cell_log2: -3,
-            lod_scale: 15.0,
+            base_cell_log2: -5,
+            lod_scale: 3.75,
             cell_lifetime: 10,
             max_temporal_samples: 32.0,
             update_block: 4,
@@ -536,7 +539,8 @@ impl SceneLighting {
             let groups = self.cluster_blocks.groups();
             list.dispatch_indirect(&self.lists_weigh, tile_root, groups);
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-            list.dispatch(&self.lists_place, tile_root, [now.tables.producers, 1, 1]);
+            let producers = dispatch_grid(now.tables.producers);
+            list.dispatch(&self.lists_place, tile_root, producers);
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
             list.dispatch_indirect(&self.lists_finish, tile_root, groups);
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
@@ -554,14 +558,7 @@ impl SceneLighting {
             self.set.gpu(),
             pass.focus,
         );
-        cache.record(
-            list,
-            &self.cache_pipelines,
-            slot,
-            pass.scene,
-            pass.focus,
-            pass.frame,
-        );
+        cache.record(list, &self.cache_pipelines, slot, pass);
         list.barrier(
             Stages::COMPUTE,
             Stages::ALL | Stages::HOST,

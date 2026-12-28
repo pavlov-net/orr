@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use orr_gpu::{
     self, Allocation, CommandList, ComputePipeline, Device, DispatchArgs, Format, GpuPtr, Hazards,
-    HitTable, MemoryKind, Stages, StorageImageIndex, Texture, TextureDesc, TextureIndex,
-    TextureMemory, TextureUsage,
+    HitTable, ImageSlots, MemoryKind, Stages, StorageImageIndex, Texture, TextureDesc,
+    TextureIndex, TextureMemory, TextureUsage,
 };
 use orr_scene::{
     ArenaRequest, ArenaTexture, GBufferGpu, HitTableWriter, JobResult, LightTables, Loading,
@@ -44,16 +44,16 @@ use crate::shaders::{
         HOT_DEPTH_MASK, INTERIOR_POINT_WORDS, MANIFOLD_BASE_WORDS,
     },
     path::{
-        CACHE_SPARSE, CACHE_SPARSE_UP, CACHE_TERMINATE, LIGHT_ENVIRONMENT_BY_RAYS,
-        LIGHT_FEEDBACK_COUNT, LIGHT_FULL_PATHS, LIGHT_REPLAYS, LIGHT_WALKS_APART,
+        CACHE_SPARSE, CACHE_TERMINATE, LIGHT_ENVIRONMENT_BY_RAYS, LIGHT_FEEDBACK_COUNT,
+        LIGHT_FULL_PATHS, LIGHT_REPLAYS, LIGHT_WALKS_APART, SSS_FIRST_ONLY, SSS_PRIMARY_ONLY,
     },
     restir::{RESTIR_DROPS_BLOCKED, RESTIR_HISTORY, RESTIR_MAX_NEIGHBORS},
 };
 use crate::specialize::{
-    MAY_ALL, MAY_BACKGROUND, MAY_CACHE, MAY_CAUSTICS, MAY_COAT, MAY_COVERAGE, MAY_DEBUG,
-    MAY_DIRECTIONAL, MAY_DISPERSION, MAY_EMISSIVE, MAY_FILM, MAY_FIRST_LIGHTS, MAY_FROST,
-    MAY_FROXELS, MAY_FUZZ, MAY_INTERIORS, MAY_LAYERS, MAY_LOCAL, MAY_LOCAL_LIGHTS, MAY_MEDIUM,
-    MAY_PARTICLES, MAY_PHOTON, MAY_PROXIES, MAY_REFERENCE, MAY_SCATTERING, MAY_SMOKE,
+    MAY_ALL, MAY_ANISOTROPY, MAY_BACKGROUND, MAY_CACHE, MAY_CAUSTICS, MAY_COAT, MAY_COVERAGE,
+    MAY_DEBUG, MAY_DIRECTIONAL, MAY_DISPERSION, MAY_EMISSIVE, MAY_FILM, MAY_FIRST_LIGHTS,
+    MAY_FROST, MAY_FROXELS, MAY_FUZZ, MAY_INTERIORS, MAY_LAYERS, MAY_LOCAL, MAY_LOCAL_LIGHTS,
+    MAY_MEDIUM, MAY_PARTICLES, MAY_PHOTON, MAY_PROXIES, MAY_REFERENCE, MAY_SCATTERING, MAY_SMOKE,
     MAY_SPARSE_PATHS, MAY_STAGES, MAY_SUBSURFACE, MAY_UPDATE, MAY_VIEW, MAY_WALK, may_manifolds,
     scene_bit, scene_words, splits_bounce,
 };
@@ -72,7 +72,7 @@ pub struct ViewLighting {
     /// Share of the first vertex's candidates drawn from the lights that the pixels of a screen
     /// tile near it found in the view's last frame, at most [`MAX_LOCAL_LIGHT_SHARE`]; the rest
     /// come from the scene's light selection. 0 turns the local samplers off, by which the vertex
-    /// also knows how much of the directional light reached that tile.
+    /// also knows how much of the directional light reached its own tile.
     pub local_light_share: f32,
     /// BSDF bounces after the first vertex's, at most [`MAX_BOUNCES`]; the last bounce still adds
     /// the emission and sky its ray reaches. Dielectric vertices do not count: a path through
@@ -99,23 +99,25 @@ pub struct ViewLighting {
     /// the others keep their emission and add no path. Sky pixels, pixels behind a layer or
     /// in an interior, and the media and guide passes run on every pixel.
     pub pixel_fraction: f32,
-    /// Real time only: one pixel of each 4 x 4 block, or 2 x 2 in a scene where light may reach a
-    /// path through the surfaces of solid glass, in an order drawn anew once each has had its turn,
-    /// runs its full path each frame, and every other pixel's path ends where its first bounce ray
-    /// meets an opaque surface whose world cache cell, or one of the two cells above it, holds
-    /// light, taking that light without shading the surface. That surface's own texture, normal map
-    /// and glossy light then show only as the cell's mean. A path goes on as before past a surface
-    /// that emits, is unlit, may scatter light under it (subsurface) or is a foliage card, in an
-    /// interior, and where none of those cells holds light yet, which it then adds to them unless
-    /// light may reach it through the surfaces of solid glass. A glossy reflection narrower than
-    /// the cell goes on too, more often the smoother the surface it left and the nearer what it
-    /// meets: always from a mirror, and from roughness 0.5 up only within the cell's diagonal.
+    /// Real time only: one pixel of each 4 x 4 block, in an order drawn anew once each has had its
+    /// turn, runs its full path each frame, and every other pixel's path ends where its first
+    /// bounce ray meets an opaque surface whose world cache cell, or one of the two cells above it,
+    /// holds 8 samples of light, taking that light without shading the surface. That surface's own
+    /// texture, normal map and glossy light then show only as the cell's mean. A path goes on as
+    /// before past a surface that emits, is unlit, may scatter light under it (subsurface) or is a
+    /// foliage card, in an interior, and where none of those cells holds as many yet, to which it
+    /// then adds its light unless light may reach it through the surfaces of solid glass. A glossy
+    /// reflection narrower than the cell goes on too, more often the smoother the surface it left
+    /// and the nearer what it meets: always from a mirror, and from roughness 0.5 up only within
+    /// three of the cell's edges.
     ///
     /// The full paths fill the cache in place of the update paths: each adds the light it gathers
     /// to the cells of its first four opaque surfaces and the two cells above each, and ends in
     /// the cache at its third surface at the earliest. Update paths still run where
     /// [`Self::pixel_fraction`] is below 1, or where paths may split by wavelength, since a path
-    /// that adds to a cell doesn't split past it and one that split adds to none.
+    /// that adds to a cell doesn't split past it and one that split adds to none. Where light may
+    /// reach a path through the surfaces of solid glass, one pixel of each 2 x 2 block takes that
+    /// light for the block, and one in four of those runs its full path.
     ///
     /// Pixels that report texture footprints and the extra wavelengths of a split path run as
     /// without it, and so does every path under a debug view of the paths, in a scene that may
@@ -260,7 +262,7 @@ impl Default for ViewLighting {
             dielectric_depth: 16,
             dispersion: true,
             sss_max_steps: 64,
-            sss_depth: SubsurfaceDepth::FirstEvent,
+            sss_depth: SubsurfaceDepth::Every,
             pixel_fraction: 1.0,
             sparse_paths: false,
             camera_medium: None,
@@ -459,9 +461,6 @@ const LOCAL_TILE: u32 = 16;
 const ROULETTE_DEPTH: u32 = 1;
 const REFERENCE_ROULETTE_DEPTH: u32 = 64;
 
-/// The `cache_flags` of sparse paths, which roots that run none of them drop.
-const CACHE_SPARSE_ALL: u32 = CACHE_SPARSE | CACHE_SPARSE_UP;
-
 /// The layer vertices a reference path takes at least: a ray through a solid can take many.
 const REFERENCE_DIELECTRIC_DEPTH: u32 = 64;
 
@@ -520,9 +519,6 @@ fn photon_offset(index: u32, seed: u32) -> [f32; 3] {
     })
 }
 
-/// `path`'s `SSS_PRIMARY_ONLY`.
-const SSS_PRIMARY_ONLY: u32 = 1;
-
 /// `MATERIAL_NONE`.
 pub(crate) const NO_MATERIAL: u32 = u32::MAX;
 
@@ -547,7 +543,7 @@ struct OptionalTarget {
     texture: Texture,
     store: StorageImageIndex,
     sampled: TextureIndex,
-    device: Device,
+    _slots: ImageSlots,
 }
 
 impl OptionalTarget {
@@ -560,21 +556,13 @@ impl OptionalTarget {
         );
         let texture = device.create_texture(&desc, TextureMemory::Dedicated, name)?;
         let view = orr_gpu::ViewDesc::default();
-        let store = device.write_storage(device.alloc_image_slot()?, &texture, &view);
-        let sampled = device.write_sampled(device.alloc_image_slot()?, &texture, &view);
+        let mut slots = ImageSlots::new(device);
         Ok(Self {
+            store: slots.storage(&texture, &view)?,
+            sampled: slots.sampled(&texture, &view)?,
             texture,
-            store,
-            sampled,
-            device: device.clone(),
+            _slots: slots,
         })
-    }
-}
-
-impl Drop for OptionalTarget {
-    fn drop(&mut self) {
-        self.device.free_image_slot_after_submitted(self.store.0);
-        self.device.free_image_slot_after_submitted(self.sampled.0);
     }
 }
 
@@ -729,7 +717,7 @@ pub struct LightingView {
     feedback_new: bool,
     local: Allocation<LocalLights>,
     local_tiles: [u32; 2],
-    slots: Vec<u32>,
+    _slots: ImageSlots,
     /// The layer memory: each pixel's first layer for the guide
     /// resolve, the traced tiles and their arguments (`layer_tile_bits` in `path.slang`); the
     /// frame that last wrote it, and whether it kept the frosted-glass term's inputs.
@@ -854,7 +842,7 @@ impl LightingView {
         let targets = Targets::take(arena)?;
         let [w, h, _] = targets.radiance.texture().desc().extent;
         let extent = [w, h];
-        let mut slots = Vec::new();
+        let mut slots = ImageSlots::new(device);
         let mut target = |format, name: &str| -> Result<Target, Error> {
             let desc = TextureDesc::d2(
                 format,
@@ -863,9 +851,7 @@ impl LightingView {
                 TextureUsage::SAMPLED | TextureUsage::STORAGE,
             );
             let texture = device.create_texture(&desc, TextureMemory::Dedicated, name)?;
-            let slot = device.alloc_image_slot()?;
-            slots.push(slot);
-            let store = device.write_storage(slot, &texture, &orr_gpu::ViewDesc::default());
+            let store = slots.storage(&texture, &orr_gpu::ViewDesc::default())?;
             Ok(Target { texture, store })
         };
         let feedback_targets = [
@@ -873,9 +859,7 @@ impl LightingView {
             target(Format::Rg32Uint, "light feedback")?,
         ];
         let mut sampled_view = |texture: &Texture| -> Result<TextureIndex, Error> {
-            let slot = device.alloc_image_slot()?;
-            slots.push(slot);
-            Ok(device.write_sampled(slot, texture, &orr_gpu::ViewDesc::default()))
+            Ok(slots.sampled(texture, &orr_gpu::ViewDesc::default())?)
         };
         let [a, b] = feedback_targets;
         let feedback = [
@@ -907,7 +891,7 @@ impl LightingView {
             feedback_new: true,
             local,
             local_tiles,
-            slots,
+            _slots: slots,
             layers,
             layers_frame: None,
             layers_frost: false,
@@ -1167,14 +1151,6 @@ impl LightingView {
     /// [`ViewPass::particle_lighting`] was not set.
     pub fn particle_lighting(&self, frame: u64) -> GpuPtr<ParticleLighting> {
         self.media.particle_lighting(frame)
-    }
-}
-
-impl Drop for LightingView {
-    fn drop(&mut self) {
-        for &slot in &self.slots {
-            self.device.free_image_slot_after_submitted(slot);
-        }
     }
 }
 
@@ -1626,7 +1602,6 @@ fn update_root(root: &PathRoot, block: u32) -> PathRoot {
         dof_background: StorageImageIndex::NONE,
         dielectric_flags: root.dielectric_flags & DIELECTRIC_DISPERSION,
         pixel_fraction: 1.0,
-        // Under sparse paths they keep CACHE_SPARSE_UP: they fill the cells above theirs too.
         cache_flags: root.cache_flags & !CACHE_SPARSE,
         ..*root
     }
@@ -1642,6 +1617,7 @@ fn scene_may(features: SceneFeatures) -> u128 {
         | bit(features.contains(SceneFeatures::FUZZ), MAY_FUZZ)
         | bit(features.contains(SceneFeatures::THIN_FILM), MAY_FILM)
         | bit(features.contains(SceneFeatures::SUBSURFACE), MAY_SUBSURFACE)
+        | bit(features.contains(SceneFeatures::ANISOTROPY), MAY_ANISOTROPY)
         | bit(features.contains(SceneFeatures::LAYERS), MAY_LAYERS)
         | bit(features.contains(SceneFeatures::COVERAGE), MAY_COVERAGE)
         | bit(features.contains(SceneFeatures::PARTICLES), MAY_PARTICLES)
@@ -1761,6 +1737,7 @@ fn support_may(
         | MAY_FUZZ
         | MAY_FILM
         | MAY_SUBSURFACE
+        | MAY_ANISOTROPY
         | MAY_LAYERS
         | MAY_COVERAGE
         | MAY_PARTICLES
@@ -1815,6 +1792,7 @@ fn support_runs(
         layer_guides: features.contains(SceneFeatures::LAYERS)
             || lighting.camera_medium.is_some()
             || reference && features.contains(SceneFeatures::INTERIORS),
+        froxel_smoke: readers.fogged && features.contains(SceneFeatures::SMOKE),
         froxel_light: readers.lit,
         media_apply: readers.fogged && shows_media(lighting),
         companions: disperses(features, lighting) && !reference,
@@ -2745,7 +2723,7 @@ impl LightingKernels {
             cache_flags: if reference {
                 0
             } else if sparse_paths {
-                CACHE_TERMINATE | CACHE_SPARSE | CACHE_SPARSE_UP
+                CACHE_TERMINATE | CACHE_SPARSE
             } else {
                 CACHE_TERMINATE
             },
@@ -2774,7 +2752,8 @@ impl LightingKernels {
             },
             subsurface_table: self.support.subsurface_table.gpu(),
             sss_flags: match lighting.sss_depth {
-                SubsurfaceDepth::FirstEvent => 0,
+                SubsurfaceDepth::Every => 0,
+                SubsurfaceDepth::FirstEvent => SSS_FIRST_ONLY,
                 SubsurfaceDepth::PrimaryOnly => SSS_PRIMARY_ONLY,
             },
             pixel_fraction,
@@ -3075,7 +3054,7 @@ impl LightingKernels {
                 mode: 0,
                 first_lights: GpuPtr::NULL,
                 pixel_fraction: 1.0,
-                cache_flags: root.cache_flags & !CACHE_SPARSE_ALL,
+                cache_flags: root.cache_flags & !CACHE_SPARSE,
                 ..root
             };
             let memory = if apart {
@@ -3258,7 +3237,7 @@ impl LightingKernels {
     ) -> Result<(), Error> {
         // The layer guides run none of the view's sparse paths.
         let path = &PathRoot {
-            cache_flags: path.cache_flags & !CACHE_SPARSE_ALL,
+            cache_flags: path.cache_flags & !CACHE_SPARSE,
             ..*path
         };
         let masked = self.masked_frame(pass, lighting);

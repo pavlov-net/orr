@@ -140,31 +140,21 @@ impl Shading<'_> {
     }
 }
 
-/// Positions that groups of one level write at disjoint unlocked vertices.
-struct Positions(*mut f32, usize);
+/// The border vertices a group dilates, which no other group of its level reads, so every group
+/// can simplify from the level's own positions.
+#[derive(Default)]
+struct Dilated {
+    /// The new position of each vertex.
+    vertices: FxHashMap<u32, [f32; 3]>,
+    /// The positions that move, by their first vertex.
+    moved: FxHashSet<u32>,
+}
 
-// SAFETY: groups of one level write only vertices no other group of the level reads (their
-// unlocked vertices); every other access is a read.
-unsafe impl Sync for Positions {}
-
-impl Positions {
-    fn read(&self) -> &[f32] {
-        // SAFETY: see the Sync impl.
-        unsafe { std::slice::from_raw_parts(self.0, self.1) }
-    }
-
-    /// Vertex `v`, read through the pointer so it sees the calling group's writes.
-    fn get(&self, v: usize) -> [f32; 3] {
-        assert!(3 * v + 3 <= self.1, "vertex in range");
-        // SAFETY: in range; see the Sync impl.
-        unsafe { std::ptr::read(self.0.add(3 * v).cast::<[f32; 3]>()) }
-    }
-
-    /// # Safety
-    /// `v` is an unlocked vertex of the calling group.
-    unsafe fn write(&self, v: usize, p: [f32; 3]) {
-        // SAFETY: the caller's vertex is its alone this level.
-        unsafe { std::ptr::copy_nonoverlapping(p.as_ptr(), self.0.add(3 * v), 3) };
+impl Dilated {
+    /// Vertex `v`'s position, from `positions` where the group does not change it.
+    fn at(&self, positions: &[f32], v: u32) -> [f32; 3] {
+        let at = || positions[3 * v as usize..][..3].try_into().unwrap();
+        self.vertices.get(&v).copied().unwrap_or_else(at)
     }
 }
 
@@ -819,30 +809,29 @@ fn boundary_area(
     area
 }
 
-/// Pushes the open, unlocked borders of `simplified` out so it keeps `merged`'s border
-/// area, writing the group's own vertices; returns the positions it moves.
+/// Pushes the open, unlocked borders of `simplified` out so it keeps `merged`'s border area.
 fn dilate_borders(
-    positions: &Positions,
+    positions: &[f32],
     merged: &[u32],
     simplified: &[u32],
     locks: &[u8],
     remap: &[u32],
     bounds: &mut Bounds,
-) -> FxHashSet<u32> {
+) -> Dilated {
     let _z = crate::profile::zone!("clod.dilate");
-    let mut moved = FxHashSet::default();
+    let mut dilated = Dilated::default();
     let mut edges = FxHashSet::default();
-    let old_area = boundary_area(positions.read(), merged, locks, remap, &mut edges);
+    let old_area = boundary_area(positions, merged, locks, remap, &mut edges);
     if old_area == 0.0 {
-        return moved;
+        return dilated;
     }
-    let new_area = boundary_area(positions.read(), simplified, locks, remap, &mut edges);
+    let new_area = boundary_area(positions, simplified, locks, remap, &mut edges);
     if new_area >= old_area || new_area < old_area / 4.0 {
-        return moved;
+        return dilated;
     }
     let mut offsets: FxHashMap<u32, [f32; 4]> = FxHashMap::default();
     let mut perimeter = 0.0f32;
-    let at = |v: u32| positions.get(v as usize);
+    let at = |v: u32| Vec3::from_slice(&positions[3 * v as usize..]);
     for t in simplified.as_chunks::<3>().0 {
         for e in 0..3 {
             let (ia, ib, ic) = (t[e], t[if e == 2 { 0 } else { e + 1 }], t[(e + 2) % 3]);
@@ -852,7 +841,7 @@ fn dilate_borders(
             {
                 continue;
             }
-            let (va, vb, vc) = (Vec3::from(at(ia)), Vec3::from(at(ib)), Vec3::from(at(ic)));
+            let (va, vb, vc) = (at(ia), at(ib), at(ic));
             let ev = vb - va;
             let el = ev.length();
             let cv = va - vc;
@@ -882,7 +871,7 @@ fn dilate_borders(
         if locks[r as usize] & LOCK != 0 {
             continue;
         }
-        let mut vr = at(r);
+        let mut vr = dilated.at(positions, r);
         if let Some(n) = offsets.get_mut(&r)
             && n[3] > 0.0
         {
@@ -891,16 +880,14 @@ fn dilate_borders(
             let ns = distance / if nn > 0.15 { nn } else { 0.15 };
             vr = [vr[0] + nx * ns, vr[1] + ny * ns, vr[2] + nz * ns];
             *n = [0.0; 4];
-            // SAFETY: `r` is unlocked, so the group's own.
-            unsafe { positions.write(r as usize, vr) };
-            moved.insert(r);
+            dilated.vertices.insert(r, vr);
+            dilated.moved.insert(r);
             let d = Vec3::from(vr).distance(Vec3::from(bounds.center));
             bounds.radius = bounds.radius.max(d);
         }
-        // SAFETY: `i` shares `r`'s position, so it is unlocked and the group's own too.
-        unsafe { positions.write(i as usize, vr) };
+        dilated.vertices.insert(i, vr);
     }
-    moved
+    dilated
 }
 
 /// What a group's emission gets: its depth and bounds, its clusters, their corners, the
@@ -918,9 +905,9 @@ pub(super) struct Emitted<'a> {
     pub(super) base: &'a [u32],
 }
 
-/// A group simplified and emitted: its triangles, their bounds, and what its corners take in
-/// place of their vertex ([`lod::fit`]).
-type Simplified = (Vec<u32>, Bounds, lod::Fit);
+/// A group simplified and emitted: its triangles, their bounds, what its corners take in place
+/// of their vertex ([`lod::fit`]), and the vertices it moves ([`Dilated::vertices`]).
+type Simplified = (Vec<u32>, Bounds, lod::Fit, FxHashMap<u32, [f32; 3]>);
 
 /// Builds the DAG of `mesh` at `positions` under `c`, calling `emit` once per group with its
 /// index fixed by emission order, and returns the emitted values in that order.
@@ -1017,8 +1004,7 @@ pub(super) fn build<G: Send>(
         );
         drop(lock);
         let base = out.len() as i32;
-        let positions = Positions(vx.positions.as_mut_ptr(), vx.positions.len());
-        let (normals, shading) = (&vx.normals, &vx.shading);
+        let (positions, normals, shading) = (&*vx.positions, &vx.normals, &vx.shading);
         let (remap, sources, bases) = (&vx.remap, &vx.sources, &vx.base);
         let groups: Vec<(G, Option<Simplified>)> = offsets
             .par_windows(2)
@@ -1043,7 +1029,7 @@ pub(super) fn build<G: Send>(
                     keep_borders.then_some(&none),
                     normals,
                     remap,
-                    positions.read(),
+                    positions,
                     &merged_bases,
                     &locks,
                     target,
@@ -1055,7 +1041,7 @@ pub(super) fn build<G: Send>(
                 let stuck = |s: &[u32]| s.len() as f32 > merged.len() as f32 * c.simplify_threshold;
                 let freed = if stuck(&simplified) && !loops.is_empty() {
                     let group = Group {
-                        positions: positions.read(),
+                        positions,
                         normals,
                         remap,
                         indices: &merged_bases,
@@ -1074,7 +1060,7 @@ pub(super) fn build<G: Send>(
                         bounds,
                         clusters: group,
                         indices: &cluster_indices,
-                        positions: positions.read(),
+                        positions,
                         normals,
                         shading,
                         sources,
@@ -1088,9 +1074,9 @@ pub(super) fn build<G: Send>(
                 bounds.error = (bounds.error * c.simplify_error_merge_previous).max(error)
                     + error * c.simplify_error_merge_additive;
                 let g = emitted(bounds);
-                let moved = if c.simplify_dilate_borders {
+                let dilated = if c.simplify_dilate_borders {
                     dilate_borders(
-                        &positions,
+                        positions,
                         &merged_bases,
                         &simplified,
                         &locks,
@@ -1098,10 +1084,10 @@ pub(super) fn build<G: Send>(
                         &mut bounds,
                     )
                 } else {
-                    FxHashSet::default()
+                    Dilated::default()
                 };
                 let _z = crate::profile::zone!("clod.fit");
-                let at = |v: u32| Vec3::from(positions.get(v as usize)).as_dvec3();
+                let at = |v: u32| Vec3::from(dilated.at(positions, v)).as_dvec3();
                 let normal = |v: u32| Vec3::from_slice(&normals[3 * v as usize..]).as_dvec3();
                 let class = |v: u32| shading.of(v).0;
                 let uv = |v: u32| shading.of(v).1;
@@ -1111,7 +1097,7 @@ pub(super) fn build<G: Send>(
                     let freed = !freed.is_empty() && freed.contains(&remap[v as usize]);
                     locks[v as usize] & LOCK != 0 && !freed
                 };
-                let moved = |v: u32| moved.contains(&remap[v as usize]);
+                let moved = |v: u32| dilated.moved.contains(&remap[v as usize]);
                 let vertices = lod::FitVertices {
                     at: &at,
                     normal: &normal,
@@ -1124,7 +1110,7 @@ pub(super) fn build<G: Send>(
                     moved: &moved,
                 };
                 let fit = lod::fit(&simplified, &merged, &merged_bases, sloppy, &vertices);
-                (g, Some((simplified, bounds, fit)))
+                (g, Some((simplified, bounds, fit, dilated.vertices)))
             })
             .collect();
         let wedges = crate::profile::zone!("clod.wedges");
@@ -1134,7 +1120,7 @@ pub(super) fn build<G: Send>(
         let mut next = Vec::new();
         for (gi, (g, simplified)) in groups.into_iter().enumerate() {
             out.push(g);
-            let Some((mut simplified, bounds, fit)) = simplified else {
+            let Some((mut simplified, bounds, fit, dilated)) = simplified else {
                 let group = &clusters[offsets[gi] as usize..offsets[gi + 1] as usize];
                 for &v in group.iter().flat_map(|k| k.corners(&cluster_indices)) {
                     if let Some(p) = pinned.get_mut(loop_of[vx.remap[v as usize] as usize] as usize)
@@ -1144,6 +1130,10 @@ pub(super) fn build<G: Send>(
                 }
                 continue;
             };
+            #[expect(clippy::iter_over_hash_type, reason = "each vertex is written once")]
+            for (v, p) in dilated {
+                vx.positions[3 * v as usize..][..3].copy_from_slice(&p);
+            }
             let mut made: FxHashMap<(u32, u32, u32, [u32; 4]), u32> = FxHashMap::default();
             for (k, take) in fit.corners {
                 let v = simplified[k];

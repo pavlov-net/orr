@@ -656,7 +656,7 @@ impl Device {
             desc.threads
         );
         // SAFETY: nothing uses the pipeline until it is returned.
-        let raw = DropGuard::new(raw, |p| unsafe { shared.device.destroy_pipeline(p, None) });
+        let raw = DropGuard::new(raw, |p| shared.destroy(Item::Pipeline(p)));
         // SAFETY: the pipeline has `groups.len()` groups.
         let handles = unsafe {
             rt.get_ray_tracing_shader_group_handles(
@@ -677,8 +677,8 @@ impl Device {
         let (table, ptr) = shared.create_buffer(
             MemoryKind::Upload,
             size,
-            vk::BufferUsageFlags::SHADER_BINDING_TABLE_KHR
-                | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS,
+            vk::BufferUsageFlags2::SHADER_BINDING_TABLE_KHR
+                | vk::BufferUsageFlags2::SHADER_DEVICE_ADDRESS,
             base,
             name,
         )?;

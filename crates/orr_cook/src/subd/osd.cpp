@@ -1,16 +1,19 @@
 // A C interface over OpenSubdiv Far: feature-adaptive patch tables with stencils that
-// express every patch point in terms of the cage, limit stencils, and the limit surface as quads.
+// express every patch point in terms of the cage, limit stencils, and the limit surface and values
+// over it at any place.
 
 #include <opensubdiv/far/error.h>
+#include <opensubdiv/far/patchMap.h>
 #include <opensubdiv/far/patchTable.h>
 #include <opensubdiv/far/patchTableFactory.h>
 #include <opensubdiv/far/primvarRefiner.h>
 #include <opensubdiv/far/stencilTable.h>
 #include <opensubdiv/far/stencilTableFactory.h>
 #include <opensubdiv/far/topologyDescriptor.h>
+#include <opensubdiv/sdc/crease.h>
 #include <opensubdiv/version.h>
 
-#include <cmath>
+#include <algorithm>
 #include <cstring>
 #include <exception>
 #include <memory>
@@ -23,6 +26,8 @@ using namespace OpenSubdiv;
 extern "C" {
 
 struct orr_osd_cage {
+    // Loop's scheme, not Catmull-Clark's.
+    int loop;
     int vertex_count;
     int face_count;
     const int* face_counts;
@@ -85,9 +90,14 @@ void on_warning(const char*) {}
 
 using Refiner = Far::TopologyRefiner;
 
-std::unique_ptr<Refiner> refiner(const orr_osd_cage& c) {
-    Far::SetErrorCallback(on_error);
-    Far::SetWarningCallback(on_warning);
+std::unique_ptr<Refiner> refine(const orr_osd_cage& c) {
+    // Once: they are the process's, and other threads refine at the same time.
+    static const bool set = [] {
+        Far::SetErrorCallback(on_error);
+        Far::SetWarningCallback(on_warning);
+        return true;
+    }();
+    (void)set;
     Far::TopologyDescriptor d;
     d.numVertices = c.vertex_count;
     d.numFaces = c.face_count;
@@ -115,19 +125,12 @@ std::unique_ptr<Refiner> refiner(const orr_osd_cage& c) {
     sdc.SetFVarLinearInterpolation(Sdc::Options::FVarLinearInterpolation(c.uv_linear));
     sdc.SetTriangleSubdivision(Sdc::Options::TriangleSubdivision(c.triangles));
     using Factory = Far::TopologyRefinerFactory<Far::TopologyDescriptor>;
-    std::unique_ptr<Refiner> r(Factory::Create(d, Factory::Options(Sdc::SCHEME_CATMARK, sdc)));
+    const Sdc::SchemeType scheme = c.loop ? Sdc::SCHEME_LOOP : Sdc::SCHEME_CATMARK;
+    std::unique_ptr<Refiner> r(Factory::Create(d, Factory::Options(scheme, sdc)));
     if (!r) {
         if (g_error.empty()) {
             g_error = "the cage topology is invalid";
         }
-        return nullptr;
-    }
-    return r;
-}
-
-std::unique_ptr<Refiner> refine(const orr_osd_cage& c) {
-    std::unique_ptr<Refiner> r = refiner(c);
-    if (!r) {
         return nullptr;
     }
     Refiner::AdaptiveOptions a(c.isolation);
@@ -182,14 +185,8 @@ void param(const Far::PatchParam& p, std::vector<int>& out) {
     out.push_back(int(p.field1));
 }
 
-bool build(const orr_osd_cage& c, orr_osd& out) {
-    std::unique_ptr<Refiner> r = refine(c);
-    if (!r) {
-        return false;
-    }
-    const int tables = ORR_OSD_TABLES_PER_CHANNEL * (c.fvar_count + 1);
-    out.ints.resize(tables);
-    out.floats.resize(tables);
+// The patches of a refinement, for a cooked cage and for `orr_osd_surface` alike.
+Far::PatchTableFactory::Options patch_options(const orr_osd_cage& c) {
     Far::PatchTableFactory::Options o(c.isolation);
     o.SetEndCapType(Far::PatchTableFactory::Options::ENDCAP_GREGORY_BASIS);
     o.useInfSharpPatch = true;
@@ -198,7 +195,18 @@ bool build(const orr_osd_cage& c, orr_osd& out) {
     o.generateFVarTables = c.fvar_count > 0;
     o.includeFVarBaseLevelIndices = true;
     o.generateFVarLegacyLinearPatches = false;
-    std::unique_ptr<Far::PatchTable> t(Far::PatchTableFactory::Create(*r, o));
+    return o;
+}
+
+bool build(const orr_osd_cage& c, orr_osd& out) {
+    std::unique_ptr<Refiner> r = refine(c);
+    if (!r) {
+        return false;
+    }
+    const int tables = ORR_OSD_TABLES_PER_CHANNEL * (c.fvar_count + 1);
+    out.ints.resize(tables);
+    out.floats.resize(tables);
+    std::unique_ptr<Far::PatchTable> t(Far::PatchTableFactory::Create(*r, patch_options(c)));
     if (!t) {
         g_error = "OpenSubdiv built no patch table";
         return false;
@@ -249,112 +257,168 @@ void take_error(char* error, int len) {
     g_error.clear();
 }
 
-// A point of N reals, as Far reads and writes them.
-template <int N, class Real = float>
+// A point of N numbers, as Far reads and writes them.
+template <int N>
 struct Point {
-    Real v[N];
+    double v[N];
     void Clear(void* = nullptr) {
         for (int k = 0; k < N; ++k) v[k] = 0;
     }
-    void AddWithWeight(const Point& p, Real w) {
+    void AddWithWeight(const Point& p, double w) {
         for (int k = 0; k < N; ++k) v[k] += w * p.v[k];
     }
 };
 
-enum { ORR_OSD_QUADS = 0, ORR_OSD_QUAD_FACES, ORR_OSD_QUAD_POINTS, ORR_OSD_QUAD_TABLES };
+// The most points a patch combines.
+constexpr int MOST_CVS = 20;
 
-// The limit surface as the quads of a uniform refinement, its points on the surface: the first
-// level where no edge's middle lies farther than `error` from the point that splits it, up to
-// level `most`.
-bool quads(const orr_osd_cage& c, const float* points, double error, int most, orr_osd& out) {
-    using Point3 = Point<3, double>;
-    std::unique_ptr<Refiner> r = refiner(c);
-    if (!r) {
-        return false;
-    }
-    for (int level = 1;; ++level) {
-        // The level below gives the splits, and a limit is known at the last level alone.
-        r->Unrefine();
-        Refiner::UniformOptions o(level + 1);
-        o.fullTopologyInLastLevel = true;
-        r->RefineUniform(o);
-        Far::PrimvarRefinerReal<double> refined(*r);
-        std::vector<Point3> at(c.vertex_count);
-        for (int i = 0; i < c.vertex_count; ++i) {
-            for (int k = 0; k < 3; ++k) at[i].v[k] = points[3 * i + k];
-        }
-        for (int l = 1; l <= level + 1; ++l) {
-            std::vector<Point3> next(r->GetLevel(l).GetNumVertices());
-            refined.Interpolate(l, at, next);
-            at.swap(next);
-        }
-        std::vector<Point3> limit(at.size());
-        refined.Limit(at, limit);
-        const Far::TopologyLevel& t = r->GetLevel(level);
-        auto held = [&](int v) -> const Point3& { return limit[t.GetVertexChildVertex(v)]; };
-        double farthest = 0;
-        for (int e = 0; e < t.GetNumEdges() && level < most; ++e) {
-            Far::ConstIndexArray ends = t.GetEdgeVertices(e);
-            const Point3 &a = held(ends[0]), &b = held(ends[1]);
-            const Point3& split = limit[t.GetEdgeChildVertex(e)];
-            double off = 0;
-            for (int k = 0; k < 3; ++k) {
-                const double d = split.v[k] - (a.v[k] + b.v[k]) / 2;
-                off += d * d;
-            }
-            farthest = std::fmax(farthest, off);
-        }
-        if (std::sqrt(farthest) > error) {
-            continue;
-        }
-        out.ints.resize(ORR_OSD_QUAD_TABLES);
-        out.floats.resize(ORR_OSD_QUAD_TABLES);
-        for (int v = 0; v < t.GetNumVertices(); ++v) {
-            for (int k = 0; k < 3; ++k) {
-                out.floats[ORR_OSD_QUAD_POINTS].push_back(float(held(v).v[k]));
-            }
-        }
-        for (int f = 0; f < t.GetNumFaces(); ++f) {
-            if (t.IsFaceHole(f)) {
-                continue;
-            }
-            Far::ConstIndexArray q = t.GetFaceVertices(f);
-            out.ints[ORR_OSD_QUADS].insert(out.ints[ORR_OSD_QUADS].end(), q.begin(), q.end());
-            int face = f;
-            for (int l = level; l > 0; --l) {
-                face = r->GetLevel(l).GetFaceParentFace(face);
-            }
-            out.ints[ORR_OSD_QUAD_FACES].push_back(face);
-        }
-        return true;
-    }
+}  // namespace
+
+extern "C" {
+
+// A place on the surface: a ptex face and where on it.
+struct orr_osd_place {
+    int ptex;
+    double u, v;
+};
+
+}  // extern "C"
+
+// The limit surface of a cage.
+struct orr_osd_surface {
+    std::unique_ptr<Refiner> refiner;
+    std::unique_ptr<Far::PatchTable> patches;
+    std::unique_ptr<Far::PatchMap> map;
+    // The cage's topology: per face whether it is a hole, per face corner the edge that starts
+    // there, and per edge and per point the `sharp_levels` of its sharpness.
+    std::vector<int> holes, edges, sharp_edges, sharp_points;
+};
+
+// Values over a surface, `width` numbers for each point its patches combine: three or four.
+struct orr_osd_field {
+    const orr_osd_surface* surface;
+    int channel;
+    int width;
+    std::vector<double> points;
+};
+
+namespace {
+
+using Surface = orr_osd_surface;
+using Field = orr_osd_field;
+
+// The whole levels that something of this sharpness stays sharp for: 31 where that is all of them.
+int sharp_levels(float sharpness) {
+    return Sdc::Crease::IsInfinite(sharpness) ? 31 : int(sharpness);
 }
 
-// OpenSubdiv's limit of N-wide values of face-varying channel 0 at `at`. It reads no other:
-// LimitStencilTableFactory puts the one channel it is asked for in a patch table, then asks
-// that table for the channel by its index in the refiner.
-template <int N>
-bool fvar_limit(const Refiner& r, const Far::LimitStencilTableFactory::LocationArrayVec& at,
-                const float* values, float* out) {
-    Far::LimitStencilTableFactory::Options o;
-    o.generate1stDerivatives = false;
-    o.interpolationMode = Far::LimitStencilTableFactory::INTERPOLATE_FACE_VARYING;
-    std::unique_ptr<const Far::LimitStencilTable> t(
-        Far::LimitStencilTableFactory::Create(r, at, nullptr, nullptr, o));
-    if (!t) {
-        g_error = "OpenSubdiv made no face-varying limit stencils";
+bool surface_of(const orr_osd_cage& c, Surface& s) {
+    s.refiner = refine(c);
+    if (!s.refiner) {
         return false;
     }
-    t->UpdateValues(reinterpret_cast<const Point<N>*>(values), reinterpret_cast<Point<N>*>(out));
+    Far::PatchTableFactory::Options o = patch_options(c);
+    o.SetPatchPrecision<double>();
+    o.SetFVarPatchPrecision<double>();
+    s.patches.reset(Far::PatchTableFactory::Create(*s.refiner, o));
+    if (!s.patches) {
+        g_error = "OpenSubdiv built no patch table";
+        return false;
+    }
+    s.map.reset(new Far::PatchMap(*s.patches));
+    const Far::TopologyLevel& t = s.refiner->GetLevel(0);
+    for (int f = 0; f < t.GetNumFaces(); ++f) {
+        s.holes.push_back(t.IsFaceHole(f));
+        const Far::ConstIndexArray edges = t.GetFaceEdges(f);
+        s.edges.insert(s.edges.end(), edges.begin(), edges.end());
+    }
+    for (int e = 0; e < t.GetNumEdges(); ++e) {
+        s.sharp_edges.push_back(sharp_levels(t.GetEdgeSharpness(e)));
+    }
+    for (int v = 0; v < t.GetNumVertices(); ++v) {
+        s.sharp_points.push_back(sharp_levels(t.GetVertexSharpness(v)));
+    }
     return true;
 }
 
-// The tables `make` fills, or null with its error.
-template <class Make>
-orr_osd* made(Make make, char* error, int error_len) {
+// Fills `f`, whose `surface`, `channel` and `width` are set, from `values` of the cage: one per
+// point, or per value of face-varying channel `channel` where that is not -1.
+template <int N>
+void field_of(const double* values, Field& f) {
+    const Refiner& r = *f.surface->refiner;
+    const Far::PatchTable& t = *f.surface->patches;
+    const bool fvar = f.channel >= 0;
+    auto count = [&](int l) {
+        return fvar ? r.GetLevel(l).GetNumFVarValues(f.channel) : r.GetLevel(l).GetNumVertices();
+    };
+    const size_t refined =
+        fvar ? r.GetNumFVarValuesTotal(f.channel) : r.GetNumVerticesTotal();
+    const int local = fvar ? t.GetNumLocalPointsFaceVarying(f.channel) : t.GetNumLocalPoints();
+    f.points.resize((refined + local) * N);
+    std::copy(values, values + size_t(count(0)) * N, f.points.begin());
+    auto* const points = reinterpret_cast<Point<N>*>(f.points.data());
+    const Far::PrimvarRefinerReal<double> refiner(r);
+    Point<N>* from = points;
+    for (int l = 1; l <= r.GetMaxLevel(); ++l) {
+        Point<N>* to = from + count(l - 1);
+        if (fvar) {
+            refiner.InterpolateFaceVarying(l, from, to, f.channel);
+        } else {
+            refiner.Interpolate(l, from, to);
+        }
+        from = to;
+    }
+    if (local > 0) {
+        // `ComputeLocalPointValues` reads single precision stencils alone.
+        const Far::StencilTableReal<double>* stencils =
+            fvar ? t.GetLocalPointFaceVaryingStencilTable<double>(f.channel)
+                 : t.GetLocalPointStencilTable<double>();
+        stencils->UpdateValues(points, points + refined);
+    }
+}
+
+// Writes `f` at each place to `out`, and with `slopes` its derivatives by u and by v after it.
+// False where the surface has no patch.
+template <int N>
+bool evaluate(const Field& f, int count, const orr_osd_place* at, bool slopes, double* out) {
+    const Far::PatchTable& t = *f.surface->patches;
+    const auto* const points = reinterpret_cast<const Point<N>*>(f.points.data());
+    auto* to = reinterpret_cast<Point<N>*>(out);
+    const bool fvar = f.channel >= 0;
+    for (int i = 0; i < count; ++i) {
+        const double u = at[i].u, v = at[i].v;
+        const Far::PatchTable::PatchHandle* h = f.surface->map->FindPatch(at[i].ptex, u, v);
+        if (!h) {
+            return false;
+        }
+        double w[3][MOST_CVS];
+        double* du = slopes ? w[1] : nullptr;
+        double* dv = slopes ? w[2] : nullptr;
+        if (fvar) {
+            t.EvaluateBasisFaceVarying(*h, u, v, w[0], du, dv, nullptr, nullptr, nullptr,
+                                       f.channel);
+        } else {
+            t.EvaluateBasis(*h, u, v, w[0], du, dv);
+        }
+        const Far::ConstIndexArray cvs =
+            fvar ? t.GetPatchFVarValues(*h, f.channel) : t.GetPatchVertices(*h);
+        for (int d = 0; d < (slopes ? 3 : 1); ++d, ++to) {
+            to->Clear();
+            for (int c = 0; c < cvs.size(); ++c) {
+                // A point beyond a boundary has no weight and no index.
+                if (w[d][c] != 0) to->AddWithWeight(points[cvs[c]], w[d][c]);
+            }
+        }
+    }
+    return true;
+}
+
+// The `T` that `make` fills, or null with its error.
+template <class T, class Make>
+T* made(Make make, char* error, int error_len) {
     g_error.clear();
     try {
-        std::unique_ptr<orr_osd> out(new orr_osd);
+        std::unique_ptr<T> out(new T);
         if (make(*out)) {
             g_error.clear();
             return out.release();
@@ -366,19 +430,91 @@ orr_osd* made(Make make, char* error, int error_len) {
     return nullptr;
 }
 
+// The surface's points at `count` places as stencils over the cage's.
+bool place_stencils(const Surface& s, int count, const orr_osd_place* places, orr_osd& out) {
+    out.ints.resize(ORR_OSD_TABLES_PER_CHANNEL);
+    out.floats.resize(ORR_OSD_TABLES_PER_CHANNEL);
+    if (count == 0) {
+        return true;  // The factory makes no table of no places.
+    }
+    using Factory = Far::LimitStencilTableFactoryReal<double>;
+    Factory::LocationArrayVec at(count);
+    for (int i = 0; i < count; ++i) {
+        at[i].ptexIdx = places[i].ptex;
+        at[i].numLocations = 1;
+        at[i].s = &places[i].u;
+        at[i].t = &places[i].v;
+    }
+    Factory::Options o;
+    o.generate1stDerivatives = false;
+    std::unique_ptr<const Far::LimitStencilTableReal<double>> t(
+        Factory::Create(*s.refiner, at, nullptr, s.patches.get(), o));
+    if (!t || t->GetNumStencils() != count) {
+        g_error = "OpenSubdiv made no limit stencils";
+        return false;
+    }
+    out.ints[ORR_OSD_STENCIL_SIZES] = t->GetSizes();
+    out.ints[ORR_OSD_STENCIL_INDICES] = t->GetControlIndices();
+    for (double w : t->GetWeights()) {
+        out.floats[ORR_OSD_STENCIL_WEIGHTS].push_back(float(w));
+    }
+    return true;
+}
+
 }  // namespace
 
 extern "C" {
 
 orr_osd* orr_osd_build(const orr_osd_cage* cage, char* error, int error_len) {
-    return made([&](orr_osd& out) { return build(*cage, out); }, error, error_len);
+    return made<orr_osd>([&](orr_osd& out) { return build(*cage, out); }, error, error_len);
 }
 
-// The tables of `quads`; `points` are the cage's.
-orr_osd* orr_osd_quads(const orr_osd_cage* cage, const float* points, double tolerance, int most,
-                       char* error, int error_len) {
-    auto make = [&](orr_osd& out) { return quads(*cage, points, tolerance, most, out); };
-    return made(make, error, error_len);
+orr_osd_surface* orr_osd_surface_new(const orr_osd_cage* cage, char* error, int error_len) {
+    auto make = [&](orr_osd_surface& out) { return surface_of(*cage, out); };
+    return made<orr_osd_surface>(make, error, error_len);
+}
+
+void orr_osd_surface_free(orr_osd_surface* surface) { delete surface; }
+
+// The length of a table of the cage's topology, in the order `orr_osd_surface` holds them; its
+// values in `data`.
+int orr_osd_surface_topology(const orr_osd_surface* s, int table, const int** data) {
+    const std::vector<int>* tables[] = {&s->holes, &s->edges, &s->sharp_edges, &s->sharp_points};
+    *data = tables[table]->data();
+    return int(tables[table]->size());
+}
+
+// The first three tables of `orr_osd_table`, for `place_stencils`.
+orr_osd* orr_osd_surface_stencils(const orr_osd_surface* s, int count,
+                                  const orr_osd_place* places, char* error, int error_len) {
+    auto make = [&](orr_osd& out) { return place_stencils(*s, count, places, out); };
+    return made<orr_osd>(make, error, error_len);
+}
+
+// The field of `values`, for `field_of`; `surface` must outlive it.
+orr_osd_field* orr_osd_field_new(const orr_osd_surface* surface, int channel, int width,
+                                 const double* values, char* error, int error_len) {
+    auto make = [&](orr_osd_field& out) {
+        out.surface = surface;
+        out.channel = channel;
+        out.width = width;
+        if (width == 3) {
+            field_of<3>(values, out);
+        } else {
+            field_of<4>(values, out);
+        }
+        return true;
+    };
+    return made<orr_osd_field>(make, error, error_len);
+}
+
+void orr_osd_field_free(orr_osd_field* field) { delete field; }
+
+// `evaluate` for `field`, from any number of threads at once.
+int orr_osd_field_at(const orr_osd_field* field, int count, const orr_osd_place* places,
+                     int slopes, double* out) {
+    return field->width == 3 ? evaluate<3>(*field, count, places, slopes != 0, out)
+                             : evaluate<4>(*field, count, places, slopes != 0, out);
 }
 
 void orr_osd_free(orr_osd* osd) { delete osd; }
@@ -393,49 +529,6 @@ int orr_osd_table(const orr_osd* osd, int table, const void** data) {
     }
     *data = osd->ints[table].data();
     return int(osd->ints[table].size());
-}
-
-// OpenSubdiv's limit positions, and when given values `fvar_width` wide of channel 0, at `count`
-// ptex locations, from its own patch table of the same refinement. Returns 0 on failure.
-int orr_osd_limit(const orr_osd_cage* cage, const float* points, const float* fvar,
-                  int fvar_width, int count, const int* ptex, const float* s, const float* t,
-                  float* out_points, float* out_fvar, char* error, int error_len) {
-    g_error.clear();
-    try {
-        std::unique_ptr<Refiner> r = refine(*cage);
-        if (!r) {
-            take_error(error, error_len);
-            return 0;
-        }
-        Far::LimitStencilTableFactory::LocationArrayVec at(static_cast<size_t>(count));
-        for (int i = 0; i < count; ++i) {
-            at[i].ptexIdx = ptex[i];
-            at[i].numLocations = 1;
-            at[i].s = &s[i];
-            at[i].t = &t[i];
-        }
-        Far::LimitStencilTableFactory::Options o;
-        o.generate1stDerivatives = false;
-        std::unique_ptr<const Far::LimitStencilTable> pos(
-            Far::LimitStencilTableFactory::Create(*r, at, nullptr, nullptr, o));
-        if (!pos) {
-            g_error = "OpenSubdiv made no limit stencils";
-            take_error(error, error_len);
-            return 0;
-        }
-        pos->UpdateValues(reinterpret_cast<const Point<3>*>(points),
-                         reinterpret_cast<Point<3>*>(out_points));
-        if (fvar && !(fvar_width == 2 ? fvar_limit<2>(*r, at, fvar, out_fvar)
-                                      : fvar_limit<4>(*r, at, fvar, out_fvar))) {
-            take_error(error, error_len);
-            return 0;
-        }
-        return 1;
-    } catch (const std::exception& e) {
-        g_error = e.what();
-    }
-    take_error(error, error_len);
-    return 0;
 }
 
 }  // extern "C"
