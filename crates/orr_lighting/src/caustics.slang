@@ -116,8 +116,11 @@ public static const uint CAUSTIC_MOVED_LEAST = 8;
 public static const float CAUSTIC_CUT = 0.5;
 
 // Photons a cell takes per frame, as its running mean, below which its light shows as single
-// cells: a read there takes a cell drawn from those within CAUSTIC_WIDE of the cell's edges.
+// cells: a read there takes a cell drawn from those within CAUSTIC_WIDE of the cell's edges. One
+// that no photon reaches is among them where the other takes under CAUSTIC_LONE_PHOTONS: more than
+// one photon in the shortest history gives, whose cell has only such cells around it.
 static const float CAUSTIC_FEW_PHOTONS = 0.5;
+static const float CAUSTIC_LONE_PHOTONS = 0.2;
 static const float CAUSTIC_WIDE = 4.0;
 
 // `PhotonGpu.next` of a list's last photon and `CausticsGpu.heads` of an empty cell.
@@ -253,7 +256,7 @@ public struct PhotonSourceGpu
     uint _pad0;              // `RayList.count`
     uint3 resolves;
     uint3 finishes;
-    uint _pad1;
+    uint shots;              // frames so far whose photons ran, by which their samples are numbered
 }
 
 // A reference photon: where it deposited, the receiver's geometric normal on its side, its flux
@@ -544,16 +547,17 @@ float3 grid_irradiance(CausticsGpu* g, SceneRoot* s, float3 p, float3 n, float w
         fine = grid_cell(g, s, p, n, t, b, axis, bucket, level, u.zw, unused);
     }
     // Where the drawn cell has few photons as well, each such cell gives the others what it takes
-    // from them, so the light they hold together stays. One that no photon reaches gives and takes
-    // nothing, which keeps the edges of shadows and of what the estimates own. `read` keeps the first
-    // cell, since the light an estimate owns there is exact and would only blur.
-    if (photons > 0.0 && photons < CAUSTIC_FEW_PHOTONS)
+    // from them, so the light they hold together stays. A cell that no photon reaches shares a lone
+    // photon's light and none of more, which keeps the edges of shadows and of what the estimates
+    // own. `read` keeps the first cell, since the light an estimate owns there is exact and would
+    // only blur.
+    if (photons < CAUSTIC_FEW_PHOTONS)
     {
         // Digits of `u.zw` that its place in the cell does not follow.
         float2 v = 0.5 + (frac(u.zw * 61.0) - 0.5) * CAUSTIC_WIDE;
         float around;
         float3 other = grid_cell(g, s, p, n, t, b, axis, bucket, coarser, v, around);
-        if (around > 0.0 && around < CAUSTIC_FEW_PHOTONS)
+        if (around < CAUSTIC_FEW_PHOTONS && (min(photons, around) > 0.0 || max(photons, around) < CAUSTIC_LONE_PHOTONS))
             coarse = other;
     }
     // The point a cell's probe takes, as `grid_cell` jitters it.

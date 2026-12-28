@@ -581,6 +581,7 @@ void choose_shot(PhotonSourceGpu* p, bool starts_over)
         : CAUSTIC_PAUSE;
     bool shoots = root.pauses == 0 || p.since >= interval;
     p.shoots = shoots ? 1 : 0;
+    p.shots += p.shoots;
     p.launch = shoots ? uint3(p.count, 1, 1) : uint3(0);
     p.resolves = shoots ? uint3(root.resolve_x, root.resolve_y, 1) : uint3(0);
     p.finishes = shoots ? uint3(1) : uint3(0);

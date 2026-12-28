@@ -232,7 +232,8 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
             }
         }
         history = min(history + 1.0, limit);
-        photons = lerp(photons, float(deposits), 1.0 / history);
+        // The frames before a new cell's first deposit count toward its photons as toward its light.
+        photons = lerp(fresh ? 0.0 : photons, float(deposits), 1.0 / history);
         if (deposits > 0)
             life = 0;
         else if (unit_float(hash_combine(hash_combine(g.frame, i), 1)) < ages)
