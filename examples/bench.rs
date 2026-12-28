@@ -21,9 +21,9 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use orr::gpu::MemoryKind;
 #[cfg(feature = "nsight-perf")]
 use orr::gpu::{CounterMetric, PassCounters, PassResult};
+use orr::gpu::{GpuBusy, MemoryKind};
 use orr::lighting::{LightingStats, MediaStats};
 use orr::scene::FrameStats;
 use orr_examples::perf::{pass_times, percentile};
@@ -91,10 +91,10 @@ fn cpu_times(samples: &[Sample]) -> BTreeMap<&'static str, Vec<f64>> {
     out
 }
 
+/// Milliseconds the GPU was at work for each frame, passes that ran side by side counted once.
 fn frame_gpu_ms<'a>(frames: impl Iterator<Item = &'a FrameStats>) -> Vec<f64> {
-    frames
-        .map(|f| f.gpu.iter().map(|p| p.gpu_ms).sum())
-        .collect()
+    let mut busy = GpuBusy::default();
+    frames.map(|f| busy.add(&f.gpu)).collect()
 }
 
 /// Sum the launches in each frame before taking percentiles. A slow view and a slow
