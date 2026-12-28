@@ -724,8 +724,11 @@ impl MediaKernels {
             ap_range: settings.ap_range,
             camera_medium: lighting.camera_medium.map_or(NO_MATERIAL, |m| m.0),
             _pad0: 0,
-            _pad1: 0,
-            _pad2: 0,
+            cache: if lighting.max_bounces > 0 {
+                scene.world_cache(pass.frame)
+            } else {
+                GpuPtr::NULL
+            },
             arrival,
             arrival_history,
             seed_yield,

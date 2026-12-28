@@ -1344,7 +1344,10 @@ impl Renderer {
                 [caustics.started, caustics.read, caustics.fresh],
                 |history, completed| {
                     let view = views.get_mut(&history);
-                    view.map_or_else(Vec::new, |v| v.output.screenshots(completed))
+                    view.map_or_else(Default::default, |v| {
+                        let media = (v.lighting.as_ref()).and_then(|l| l.media_stats(completed));
+                        (v.output.screenshots(completed), media)
+                    })
                 },
             );
             self.scenes.set_exact_timing(exact);

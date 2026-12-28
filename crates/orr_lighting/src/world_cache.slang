@@ -31,6 +31,7 @@ import orr_scene.scene_may;
 import orr_scene.tables;
 import orr_scene.view;
 import orr_lighting.bsdf;
+import orr_lighting.specialize;
 
 // Slots a key may occupy from its home slot on.
 static const uint CACHE_PROBE = 8;
@@ -39,7 +40,8 @@ static const uint CACHE_PROBE = 8;
 public static const uint CACHE_TOMBSTONE = 0xffffffff;
 
 // Key bits: 19 per voxel axis (coordinates wrap at 2^19 voxels), the level, then the
-// normal bucket. Cells of `cache_deep_normal` keep 18 per axis, under one of their octant's three.
+// normal bucket. Buckets of parts (`cache_split_bucket`) keep 18 per axis, under one of their part's
+// three.
 static const uint CACHE_AXIS_BITS = 19;
 static const uint CACHE_LEVEL_SHIFT = 57;
 static const uint CACHE_BUCKET_SHIFT = 61;
@@ -57,6 +59,15 @@ public static const float CACHE_STORE_SCALE = 1.0 / 256.0;
 // holds light.
 public static const uint CACHE_UP_LEVELS = 2;
 static const uint CACHE_UP_STREAM = 0x5F356495;
+
+// Points in the medium of a dielectric's interior have cells of their own, whose light comes from
+// every side: the mean radiance there, which a medium of albedo 1 scatters. Bucket 7 holds all of
+// it, and its part 1, which no normal has, what readers that walk to the lights themselves don't
+// find (`cache_medium_indirect`, `CacheUpdate`). Light in a medium varies over its mean free
+// path rather than over a surface's detail, so these cells are this many levels above a surface's
+// there.
+static const uint CACHE_MEDIUM_LEVELS = 3;
+static const uint CACHE_BUCKET_ALL = 7;
 // The parts of one sample that a cell's count adds up (`cache_add`).
 public static const uint CACHE_SAMPLE_PARTS = 256;
 // A steady cell's samples reach each cell above it in one of this many frames (`cache_add_up`).
@@ -253,10 +264,17 @@ bool cache_deep_bucket(uint bucket)
     return may2(MAY2_HAIR) && (bucket & 7) == 0;
 }
 
+// Whether normal bucket `bucket` has 8 parts, whose number it holds from CACHE_OCTANT_SHIFT on: the
+// octants of `cache_deep_normal`, and the parts of a medium's light.
+bool cache_split_bucket(uint bucket)
+{
+    return (may2(MAY2_HAIR) || may(MAY_SCATTERING)) && ((bucket + 1) & 7) <= 1;
+}
+
 // The bits of each voxel coordinate that keys of normal bucket `bucket` keep.
 uint cache_axis_bits(uint bucket)
 {
-    return cache_deep_bucket(bucket) ? CACHE_AXIS_BITS - 1 : CACHE_AXIS_BITS;
+    return cache_split_bucket(bucket) ? CACHE_AXIS_BITS - 1 : CACHE_AXIS_BITS;
 }
 
 // The voxel coordinate along one axis of render-space `p` for a render origin at cell
@@ -264,13 +282,26 @@ uint cache_axis_bits(uint bucket)
 // CACHE_AXIS_BITS: exact while the voxel is no larger than the cell.
 uint voxel_coordinate(int origin, uint cell_log2, float p, int k)
 {
+    float t;
+    return voxel_fraction(origin, cell_log2, p, k, t);
+}
+
+// `voxel_coordinate`, and in `t` how far through its voxel the point lies.
+uint voxel_fraction(int origin, uint cell_log2, float p, int k, out float t)
+{
     int shift = int(cell_log2) - k;
     if (shift >= 0)
-        return (uint(origin) << uint(shift)) + uint(int(floor(p * exp2(float(-k)))));
+    {
+        float q = p * exp2(float(-k));
+        t = q - floor(q);
+        return (uint(origin) << uint(shift)) + uint(int(floor(q)));
+    }
     uint m = uint(-shift);
     int q = origin >> m;
     int r = origin - (q << m);
-    return uint(q) + uint(int(floor((float(r) * exp2(float(cell_log2)) + p) * exp2(float(-k)))));
+    float s = (float(r) * exp2(float(cell_log2)) + p) * exp2(float(-k));
+    t = s - floor(s);
+    return uint(q) + uint(int(floor(s)));
 }
 
 // The key of the voxel of edge 2^k m at level `level` holding render-space `p`, with normal
@@ -302,7 +333,7 @@ uint2 pack_cache_key(uint3 v, uint level, uint bucket)
 {
     uint bits = cache_axis_bits(bucket);
     v &= (1u << bits) - 1;
-    if (cache_deep_bucket(bucket))
+    if (cache_split_bucket(bucket))
         v |= octant_axes(bucket >> CACHE_OCTANT_SHIFT) << bits;
     uint low = v.x | (v.y << CACHE_AXIS_BITS);
     uint high = (v.y >> (32 - CACHE_AXIS_BITS)) | (v.z << (2 * CACHE_AXIS_BITS - 32))
@@ -324,7 +355,7 @@ public uint2 cache_key_up(uint2 key, uint carry, uint up)
     uint level = (key.y >> (CACHE_LEVEL_SHIFT - 32)) & CACHE_MAX_LEVEL;
     uint bucket = key.y >> (CACHE_BUCKET_SHIFT - 32);
     uint bits = cache_axis_bits(bucket);
-    if (cache_deep_bucket(bucket))
+    if (cache_split_bucket(bucket))
     {
         uint3 octant = v >> bits;
         bucket |= (octant.x | (octant.y << 1) | (octant.z << 2)) << CACHE_OCTANT_SHIFT;
@@ -366,8 +397,13 @@ uint cache_max_level(SceneRoot* s, int base)
 // blend draw `u`.
 uint cache_level(WorldCacheGpu* c, SceneRoot* s, int base, float distance, float u)
 {
-    float level = log2(max(distance, 1e-6) / c.lod_scale) + float(c.base_cell_log2 - base);
-    return uint(clamp(floor(level + u), 0.0, float(cache_max_level(s, base))));
+    return uint(clamp(floor(cache_level_between(c, base, distance) + u), 0.0, float(cache_max_level(s, base))));
+}
+
+// The level at which that point lies between two, before their bounds.
+float cache_level_between(WorldCacheGpu* c, int base, float distance)
+{
+    return log2(max(distance, 1e-6) / c.lod_scale) + float(c.base_cell_log2 - base);
 }
 
 // The codes of a normal of 0 and, under its octant, of `cache_deep_normal`: no direction's holds
@@ -436,6 +472,41 @@ public bool cache_cell_up(WorldCacheGpu* c, SceneRoot* s, CacheCell cell, float3
     float3 q = p + cache_jitter(n, u) * coarse.size;
     coarse.key = cache_key(s.origin_cell, q, k, level, bucket, coarse.carry);
     return true;
+}
+
+// The level of the cell of render-space `p` in a medium, `u` blending levels.
+uint cache_medium_level(WorldCacheGpu* c, SceneRoot* s, float3 p, float u)
+{
+    uint level = cache_level(c, s, c.base_cell_log2, nearest_focus(s, p, c.focus), u);
+    return min(level + CACHE_MEDIUM_LEVELS, cache_max_level(s, c.base_cell_log2));
+}
+
+// The cell of all the light at render-space `p` in a medium. `u.w` blends levels, and `u.xyz`
+// jitter the point across one voxel when `jitter` is set.
+public CacheCell cache_medium_cell(WorldCacheGpu* c, SceneRoot* s, float3 p, float4 u, bool jitter)
+{
+    CacheCell cell;
+    cell.level = cache_medium_level(c, s, p, u.w);
+    int k = c.base_cell_log2 + int(cell.level);
+    cell.size = exp2(float(k));
+    float3 q = jitter ? p + (u.xyz - 0.5) * cell.size : p;
+    cell.key = cache_key(s.origin_cell, q, k, cell.level, CACHE_BUCKET_ALL, cell.carry);
+    return cell;
+}
+
+// Whether an interior's medium of extinction `sigma_t` scatters light at render-space `p` in cells
+// that resolve it: no wider than its mean free path.
+public bool cache_medium_resolves(WorldCacheGpu* c, SceneRoot* s, float3 p, float3 sigma_t)
+{
+    uint level = cache_medium_level(c, s, p, 0.5);
+    return max_component(sigma_t) * exp2(float(c.base_cell_log2 + int(level))) <= 1.0;
+}
+
+// The key of the cell of the indirect part of the light of `key`'s, a cell of all the light at a
+// point in a medium.
+public uint2 cache_medium_indirect_key(uint2 key)
+{
+    return uint2(key.x | (1u << (CACHE_AXIS_BITS - 1)), key.y);
 }
 
 // The first slot `key` may occupy, before masking to the capacity.
@@ -825,6 +896,70 @@ public bool cache_read_premultiplied(WorldCacheGpu* c, uint2 key, out float3 rad
             break;
     }
     return false;
+}
+
+// The resolved light of the cell of a point in a medium whose key is `key` and which left out the
+// bits `carry`, or of the finest cell above it that has settled where it has not, else of
+// whichever holds the most history; false where none holds any, or where none has settled unless
+// it is the `last` to ask.
+public bool cache_read_medium(WorldCacheGpu* c, SceneRoot* s, uint2 key, uint carry, bool last, out float3 radiance)
+{
+    float history = cache_read_medium(c, s, key, carry, radiance);
+    return last ? history > 0.0 : cache_settled(c, history);
+}
+
+// `cache_read_medium`'s light, and the samples of history it has, 0 where no cell holds any.
+public float cache_read_medium(WorldCacheGpu* c, SceneRoot* s, uint2 key, uint carry, out float3 radiance)
+{
+    float history = cache_read(c, key, radiance);
+    uint level = (key.y >> (CACHE_LEVEL_SHIFT - 32)) & CACHE_MAX_LEVEL;
+    for (uint k = 1; k <= CACHE_UP_LEVELS && !cache_settled(c, history) && level + k <= cache_max_level(s, c.base_cell_log2); k++)
+    {
+        float3 wider;
+        float samples = cache_read(c, cache_key_up(key, carry, k), wider);
+        if (samples > history)
+        {
+            history = samples;
+            radiance = wider;
+        }
+    }
+    return history;
+}
+
+// The part of the mean radiance at render-space `p` in a medium that a froxel's own walks don't find,
+// 0 where the cache holds none: the mean of the cells that a draw of `cache_medium_cell` could take
+// there, each by its chance. A froxel keeps what it reads for many frames and no denoiser evens it
+// out, so a draw would show as a blotch.
+public float3 cache_medium_indirect(WorldCacheGpu* c, SceneRoot* s, float3 p)
+{
+    float between = frac(cache_level_between(c, c.base_cell_log2, nearest_focus(s, p, c.focus)));
+    uint cell_log2 = uint(s.origin_cell.w);
+    float4 sum = float4(0.0);
+    for (uint j = 0; j < 2; j++)
+    {
+        uint level = cache_medium_level(c, s, p, float(j));
+        int k = c.base_cell_log2 + int(level);
+        float3 low = p - 0.5 * exp2(float(k));
+        uint3 v;
+        float3 t;
+        v.x = voxel_fraction(s.origin_cell.x, cell_log2, low.x, k, t.x);
+        v.y = voxel_fraction(s.origin_cell.y, cell_log2, low.y, k, t.y);
+        v.z = voxel_fraction(s.origin_cell.z, cell_log2, low.z, k, t.z);
+        for (uint i = 0; i < 8; i++)
+        {
+            uint3 o = uint3(i, i >> 1, i >> 2) & 1;
+            float3 w = select(o == 1, t, 1.0 - t);
+            uint3 q = v + o;
+            uint3 past = (q >> cache_axis_bits(CACHE_BUCKET_ALL)) & 3;
+            uint2 key = cache_medium_indirect_key(pack_cache_key(q, level, CACHE_BUCKET_ALL));
+            float3 radiance;
+            float history = cache_read_medium(c, s, key, past.x | (past.y << 2) | (past.z << 4), radiance);
+            // A cell that has yet to settle weighs by its share of the samples that settle one.
+            float share = w.x * w.y * w.z * (j == 0 ? 1.0 - between : between);
+            sum += float4(radiance, 1.0) * (share * min(history / c.settles, 1.0));
+        }
+    }
+    return sum.w > 0.0 ? sum.xyz / sum.w : float3(0.0);
 }
 
 // `cache_read_up` by a path that may end there, counted as a hit or a miss.
