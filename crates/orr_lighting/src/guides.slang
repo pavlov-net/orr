@@ -168,7 +168,7 @@ public struct Guides
 
 // A surface's guides from its BSDF `b`: subsurface pixels add the subsurface share in the
 // subsurface color to the diffuse albedo. `exposure` scales its emission to pre-exposed units.
-public Guides surface_guides<B : IBsdf>(GSurface s, B b, float exposure)
+Guides surface_guides<B : IBsdf>(GSurface s, B b, float exposure)
 {
     return surface_guides(s, b, b.albedo(), exposure);
 }
@@ -249,8 +249,8 @@ float3 quat_rotate(float4 q, float3 v)
 }
 
 // Guides `g` of what a chain of mirrors shows, with their emission in the diffuse albedo: seen by the
-// chain's `throughput`, with the normal turned by its reflections `mirrors` (`quat_mul`), whose
-// number `side` is -1 to.
+// chain's `throughput`, with the normal turned by its reflections `mirrors` (`quat_mul`), `side`
+// being -1 where their number is odd, else 1.
 Guides mirrored_guides(Guides g, float3 throughput, float4 mirrors, float side)
 {
     Guides o = g;
@@ -318,39 +318,51 @@ public struct LayerChain
     float3 blur;
 }
 
-// What a guide's ray met, shaded.
+// Traces a ray of the guides from vertex `x` along `dir`, the path's `bounce`-th, with presence
+// layers taken by `presence` (PRESENCE_*). It takes the kind and the cone the path's ray would
+// (`seen_kind`): `cone` is the ray's, and comes back as at the hit, whose context is `context`.
+public Hit trace_guide_ray<S : ISurfaces>(SceneRoot* s, ViewConstants* v, PathVertex x, float3 dir, uint bounce, uint presence, inout RayCone cone, out RayDesc ray, out float3 positions[3], out HitContext context)
+{
+    uint kind = seen_kind(v, cone);
+    LayerAccept<S> a = { s, v, dir, hit_context(kind, bounce, cone, 0.0), 0, presence };
+    ray = path_ray(vertex_origin(x, dir), dir, positive_infinity());
+    Hit h = trace_closest_boxes(scene_traced(s), ray, MASK_OPAQUE | MASK_DIELECTRIC, RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, a, positions);
+    if (h.hit)
+        cone = cone_after_hit(cone, h.t, 0.0);
+    context = hit_context(kind, bounce, cone, 0.0);
+    return h;
+}
+
+// What a guide's ray met, shaded; of a splat, `guides` alone.
 public struct GuideHit
 {
-    bool splat;              // a splat, of which only `guides` is set
-    bool layer;
     LayerVertex vertex;
     Bsdf bsdf;
     LobeAlbedo albedo;
     Guides guides;
 }
 
-// Shades hit `h` of the ray from `origin` along `dir` inside the interiors of `list`, a layer with
-// its rough lobes collapsed where `collapse` and an opaque surface always so; false where the hit
-// has no surface. `exposure` scales emission to pre-exposed units. It holds every linked surface
+// Shades hit `h` of `ray` inside the interiors of `list`, a layer with its rough lobes collapsed
+// where `collapse` and an opaque surface always so; false where the hit has no surface. `exposure` scales emission to pre-exposed units. It holds every linked surface
 // and the whole BSDF, so a kernel calls it in one place, for all the rays its guides follow.
-public bool shade_guide_hit<S : ISurfaces>(SceneRoot* s, ViewConstants* v, Hit h, float3 positions[3], HitContext context, float3 origin, float3 dir, Interior list, bool collapse, float exposure, out GuideHit m)
+public bool shade_guide_hit<S : ISurfaces>(SceneRoot* s, ViewConstants* v, Hit h, float3 positions[3], HitContext context, RayDesc ray, Interior list, bool collapse, float exposure, out GuideHit m)
 {
     m = GuideHit();
-    m.splat = may2(MAY2_SPLATS) && h.class_id == CLASS_SPLAT;
-    m.layer = is_layer(h);
-    if (m.splat)
+    float3 dir = ray.Direction;
+    if (may2(MAY2_SPLATS) && h.class_id == CLASS_SPLAT)
     {
-        m.guides = splat_guides(s, h.instance_index, h.primitive_index, origin, dir, exposure);
+        m.guides = splat_guides(s, h.instance_index, h.primitive_index, ray.Origin, dir, exposure);
         return true;
     }
     SurfaceHit sh = resolve_hit<S>(s, v, dir, h.instance_index, uint(h.cluster_id), h.primitive_index, h.barycentrics, positions, false, context);
     if (!sh.valid)
         return false;
-    if (m.layer)
+    bool layer = is_layer(h);
+    if (layer)
         m.vertex = layer_vertex(v, sh, dir);
     else
         m.vertex = opaque_vertex(hit_vertex(v, sh, dir));
-    m.bsdf = prepare_vertex(s, m.vertex, list, !m.layer || collapse, true, false, 0.0);
+    m.bsdf = prepare_vertex(s, m.vertex, list, !layer || collapse, true, false, 0.0);
     m.albedo = m.bsdf.albedo();
     m.guides = vertex_guides(s, m.vertex.x, m.bsdf, m.albedo, exposure);
     return true;
@@ -360,8 +372,7 @@ public bool shade_guide_hit<S : ISurfaces>(SceneRoot* s, ViewConstants* v, Hit h
 // the layer, then while the chain goes on, a ray from the last vertex along `dir`, `absorb`, and
 // `meet` where it hits. The caller traces, so that one place in a kernel shades the layer and
 // what lies past it. Each rough interface widens the chain by its roughness squared per m beyond it
-// (half the cone spread a rough lobe gives a path). The chain's rays take the kind and the cone the
-// path's rays along it would (`seen_kind`).
+// (half the cone spread a rough lobe gives a path).
 public struct LayerWalk
 {
     // The next ray's direction, and the list around it.
@@ -431,13 +442,13 @@ public struct LayerWalk
         through *= tr;
     }
 
-    // Takes what the chain's ray met `t` m on, where its cone is `cone`; false where the chain
-    // ends there.
+    // Takes the chain's hit `h`, shaded as `m`, where its ray's cone is `cone`; false where the
+    // chain ends there.
     [mutating]
-    bool meet(SceneRoot* s, GuideHit m, float t, inout RayCone cone)
+    bool meet(SceneRoot* s, Hit h, GuideHit m, inout RayCone cone)
     {
-        length_so_far += t;
-        if (m.splat || !m.layer)
+        length_so_far += h.t;
+        if (!is_layer(h))
         {
             behind = m.guides;
             traveled = length_so_far;
@@ -491,7 +502,7 @@ Reflection mirror_chain<S : ISurfaces>(GuideRoot r, uint2 pixel, PathVertex x1, 
     float3 camera_dir = -x1.view;
     float traveled = eye_distance(v, x1);
     float3 throughput = float3(1.0);
-    // The chain's reflections as one quaternion (`quat_mul`), and -1 to their number.
+    // The chain's reflections as one quaternion (`quat_mul`), and -1 where their number is odd.
     float4 mirrors = float4(0.0, 0.0, 0.0, 1.0);
     float side = 1.0;
     PathVertex x = x1;
@@ -503,23 +514,23 @@ Reflection mirror_chain<S : ISurfaces>(GuideRoot r, uint2 pixel, PathVertex x1, 
     bool refracts = false;
     LayerWalk walk = LayerWalk();
     uint i = 0;
-    while (i < (may(MAY_LAYERS) && refracts ? r.dielectric_depth : MIRROR_CHAIN))
+    uint rays = MIRROR_CHAIN;
+    while (i < rays)
     {
         bool in_layer = may(MAY_LAYERS) && refracts;
-        // The kind of the path's ray in this direction, which alpha-tests as this trace does.
-        uint kind = seen_kind(v, cone);
         float3 dir = in_layer ? walk.dir : reflect(-x.view, mirror);
-        // The mirror's albedo and turn apply before the trace, which then holds neither.
+        // The mirror's albedo and turn apply before the trace, so that it needn't hold them.
         if (chain && !in_layer)
         {
             throughput *= g.specular;
             mirrors = quat_mul(mirrors, float4(mirror, 0.0));
             side = -side;
         }
-        LayerAccept<S> a = { s, v, dir, hit_context(kind, i + 1, cone, 0.0), 0, in_layer ? PRESENCE_ANY : PRESENCE_NONE };
+        RayDesc ray;
         float3 positions[3];
-        RayDesc ray = path_ray(vertex_origin(x, dir), dir, positive_infinity());
-        Hit h = trace_closest_boxes(scene_traced(s), ray, MASK_OPAQUE | MASK_DIELECTRIC, RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, a, positions);
+        HitContext context;
+        Hit h = trace_guide_ray<S>(s, v, x, dir, i + 1, in_layer ? PRESENCE_ANY : PRESENCE_NONE, cone, ray, positions, context);
+        bool layer = is_layer(h);
         if (in_layer)
         {
             walk.absorb(s, h);
@@ -542,44 +553,45 @@ Reflection mirror_chain<S : ISurfaces>(GuideRoot r, uint2 pixel, PathVertex x1, 
             traveled += h.t;
             out.virtual_point = camera_dir * traveled;
             out.w = 1.0;
-            if (!chain && !is_layer(h))
+            if (!chain && !layer)
                 return out;
         }
-        cone = cone_after_hit(cone, h.t, 0.0);
         Interior list = Interior();
         if (in_layer)
             list = walk.list;
-        else if (is_layer(h))
+        else if (layer)
         {
             // The chain's surfaces are opaque, so the interiors around the ray are x1's.
             list = gbuffer_interior<S>(s, v, r.layers, r.gbuffer.extent, pixel, pinhole_start(v, r.gbuffer, pixel, true));
         }
         GuideHit m;
-        if (!shade_guide_hit<S>(s, v, h, positions, hit_context(kind, i + 1, cone, 0.0), ray.Origin, dir, list, !in_layer || i > 0, exposure, m))
+        if (!shade_guide_hit<S>(s, v, h, positions, context, ray, list, !in_layer || i > 0, exposure, m))
         {
             if (in_layer)
                 break;
             return out;
         }
-        if (!m.splat)
+        bool splat = may2(MAY2_SPLATS) && h.class_id == CLASS_SPLAT;
+        if (!splat)
             x = m.vertex.x;
         i++;
         if (in_layer)
         {
-            if (!walk.meet(s, m, h.t, cone))
+            if (!walk.meet(s, h, m, cone))
                 break;
             continue;
         }
-        if (m.layer)
+        if (layer)
         {
             refracts = true;
             i = 0;
+            rays = r.dielectric_depth;
             if (!walk.begin(s, m, dir, list, cone))
                 break;
             continue;
         }
         g = m.guides;
-        if (!m.splat)
+        if (!splat)
         {
             mirror = m.bsdf.facing();
             cone.spread += m.bsdf.mirror_spread();

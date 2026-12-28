@@ -385,6 +385,7 @@ impl MaskedSupport {
         }
         let all = self.set(MAY_ALL);
         let useful = Runs {
+            media_apply: !runs.media_reference,
             media_reference: runs.media_reference,
             ..Runs::REAL_TIME
         };

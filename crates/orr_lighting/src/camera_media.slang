@@ -281,8 +281,10 @@ struct ProxyMarch<S : ISurfaces, M : IMedium> : IProxyStep
 
     float majorant(float t, out float t_exit)
     {
-        float m = lights_point() ? 1.0 : 0.0;
         t_exit = positive_infinity();
+        if (lights_point())
+            return 1.0;
+        float m = 0.0;
         for (uint i = 0; i < spans.count; i++)
         {
             if (((active >> i) & 1u) == 0)
@@ -337,7 +339,7 @@ struct ProxyMarch<S : ISurfaces, M : IMedium> : IProxyStep
             // ray; steps before the first and past the last take theirs.
             uint last = max(rays, 1u) - 1;
             float u = clamp((x - ray_start) / ray_spacing, 0.0, float(last));
-            uint a = uint(u);
+            uint a = at_point ? 0 : uint(u);
             uint b = min(a + 1, last);
             for (uint i = a; i <= b; i++)
             {
@@ -426,21 +428,21 @@ Fog proxy_fog<S : ISurfaces, M : IMedium>(MediaApplyRoot r, FroxelRoot* f, uint2
         float next = end;
         float h = x;
         float jitter = 0.0;
-        uint active = 0;
         if (at_point)
             march.begin_point();
         else
         {
-            active = spans.piece(x, end, next);
-            if (active != 0)
+            uint active = spans.piece(x, end, next);
+            if (active == 0)
             {
-                jitter = march.rng.next();
-                march.begin_stretch(x, next, active, march.rng.next());
-                h = spans.step_size(f.scene, active, next - x, r.segment_steps);
+                x = next;
+                continue;
             }
+            jitter = march.rng.next();
+            march.begin_stretch(x, next, active, march.rng.next());
+            h = spans.step_size(f.scene, active, next - x, r.segment_steps);
         }
-        if (at_point || active != 0)
-            proxy_march(x, next, h, jitter, march);
+        proxy_march(x, next, h, jitter, march);
         x = next;
     }
     Fog out;
@@ -727,11 +729,11 @@ Fog smoky_fog<S : ISurfaces, M : IMedium>(MediaApplyRoot r, FroxelRoot* f, uint2
             float scale = max(max_component(abs(v.eye_render.xyz + dir * smoke_t)), max(smoke_t, smoke.scale));
             point = { smoke_t, safe_normalize(smoke.normal) * ray_clearance(scale), smoke.anisotropy() };
         }
-        else
-            front = fog;
         fog = camera_fog<S, M>(r, f, pixel, dir, k == 2 ? t : smoke_t, spans, point);
         if (k == 0)
             light = fog.inscatter;
+        else if (k == 1)
+            front = fog;
     }
     if (!layer)
         return fog;
