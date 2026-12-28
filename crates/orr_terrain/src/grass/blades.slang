@@ -785,7 +785,8 @@ public uint tone_word(BladeTone t)
 public uint tuft_word(Field* f, Blade b)
 {
     PaletteEntry p = f.palettes[b.palette];
-    return pack_tone(stand_albedo(p, b.noise, b.dryness), p.live_roughness);
+    float4 tone = stand_tone(p, b.noise, b.dryness);
+    return pack_tone(tone.xyz, tone.w);
 }
 
 // The candidates a caster item covers, which emits one cluster of those it keeps: full blades

@@ -29,11 +29,15 @@ static const float DOWNWARD = 0.421;
 // The light the ground reflects that a blade meets.
 static const float FROM_GROUND = 0.34;
 
-// The share of an even light that a blade's surface mirrors, at its index of refraction of 1.5.
-static const float MIRRORED = 0.092;
-// What blades of a roughness of about 0.6 mirror back to the light, over what they'd mirror every way
-// if they were smooth and mirrored all of it, 0.25.
-static const float ROUGH = 0.307;
+// The share of an even light that a smooth blade's surface mirrors, at its index of refraction of 1.5,
+// and a cubic's terms that fit how a rougher one's falls: its facets shade each other, and what they
+// lose goes into the blade.
+static const float MIRRORED = 0.0917;
+static const float2 MIRRORED_FALLS = float2(2.04, 1.266);
+// What rough blades mirror back to the light, over what they'd mirror every way if they were smooth and
+// mirrored all of it, 0.25; and how much faster it falls away from there on the roughest.
+static const float ROUGH = 0.3;
+static const float ROUGH_FALLS = 2.7;
 
 // The least cosine to the ground's normal that a view or a light is read at.
 static const float LEAST_COS = 0.02;
@@ -48,6 +52,19 @@ public struct Stand
     public float depth;     // m^2: what the blades over a m^2 of ground hide of a plane, whichever way it faces
     public float3 reflects; // of the light that meets a blade, linear Rec.2020
     public float3 through;  // of it, what leaves on the blade's other side
+    public float roughness; // the blades' specular roughness
+}
+
+// The share of an even light that a blade of `roughness` mirrors.
+float mirrors(float roughness)
+{
+    return MIRRORED * (1.0 - roughness * roughness * (MIRRORED_FALLS.x - MIRRORED_FALLS.y * roughness));
+}
+
+// What a blade of `s` sends on, every way, of an even light that meets it.
+float3 whole_albedo(Stand s)
+{
+    return lerp(s.reflects + s.through, 1.0, mirrors(s.roughness));
 }
 
 // What crosses a blade that reflects `albedo`, over the light that meets it. It meets more of the
@@ -67,7 +84,7 @@ Stand stand_at(Field* f, Cover cover, float3 at, float3 n)
     // The two entries around the cover's, by how near each is.
     float upper = frac(max(cover.palette, 0.0));
     float scale = 0.0;
-    float3 reflects = float3(0.0);
+    float4 tone = float4(0.0);
     for (uint k = 0; k < 2; k++)
     {
         float share = k == 0 ? 1.0 - upper : upper;
@@ -76,14 +93,15 @@ Stand stand_at(Field* f, Cover cover, float3 at, float3 n)
         PaletteEntry p = f.palettes[palette_entry(cover.palette, float(k), f.palette_count)];
         float noise = palette_patch_noise(p, world, cover.dryness);
         scale += share * stand_height_scale(p, noise, cover.dryness);
-        reflects += share * stand_albedo(p, noise, cover.dryness);
+        tone += share * stand_tone(p, noise, cover.dryness);
     }
     float height = f.height_mean * cover.height * scale;
     float2 left = height > 0.0 ? clearings_at(f, at, height) : float2(0.0);
     Stand s;
     s.depth = f.depth_per_height * saturate(cover.density) * left.x * left.y * saturate(n.y);
-    s.reflects = reflects;
-    s.through = light_through(f, reflects);
+    s.reflects = tone.xyz;
+    s.through = light_through(f, tone.xyz);
+    s.roughness = tone.w;
     return s;
 }
 
@@ -105,7 +123,7 @@ float left_over(float depth)
 // ground by the share `reaches`, whose blades show `once` of it after one reflection.
 Lit lit_stand(Stand s, float3 soil, float3 once, float level, float reaches)
 {
-    float3 albedo = lerp(s.reflects + s.through, 1.0, MIRRORED);
+    float3 albedo = whole_albedo(s);
     float3 scattered = level * (1.0 - reaches) * albedo / (1.0 - MET_AGAIN * albedo);
     Lit o;
     o.ground = soil * (level * reaches + DOWNWARD * scattered);
@@ -124,15 +142,17 @@ Lit sunlit(Stand s, float3 soil, float3 v, float3 l, float cos_v, float cos_l)
     float front = ((PI - angle) * c + across) / (1.5 * PI);
     float behind = (across - angle * c) / (1.5 * PI);
     // Blades that face every way mirror the sun every way alike but for Fresnel's reflection and for
-    // how much of it their roughness hides near grazing. As blades stand up, few faces lie level: they
-    // mirror less the higher the direction between the eye and the sun, fitted as the rest.
+    // how much of it their roughness hides: near grazing, and past the light on rougher ones. As blades
+    // stand up, few faces lie level: they mirror less the higher the direction between the eye and the
+    // sun, fitted as the rest.
     float half_cos = max(sqrt(0.5 + 0.5 * c), LEAST_COS);
     float up = min(0.5 * (cos_v + cos_l) / half_cos, 1.0);
     float standing = 1.0 - up * up * up * up * (1.0 - 0.5 * half_cos);
-    float mirrored = ROUGH * half_cos * standing * (0.04 + 0.96 * pow(1.0 - half_cos, 5.0));
+    float falls = ROUGH_FALLS * s.roughness * s.roughness * sqrt(s.roughness);
+    float mirrored = ROUGH * pow(half_cos, falls) * standing * (0.04 + 0.96 * pow(1.0 - half_cos, 5.0));
     // Of the blades the eye sees, those the sun also reaches.
     float both = left_over(s.depth / cos_v + s.depth / cos_l) / left_over(s.depth / cos_v);
-    float3 once = both * ((s.reflects * front + s.through * behind) * (1.0 - MIRRORED) + mirrored);
+    float3 once = both * ((s.reflects * front + s.through * behind) * (1.0 - mirrors(s.roughness)) + mirrored);
     return lit_stand(s, soil, once, cos_l, exp(-s.depth / cos_l));
 }
 
@@ -140,7 +160,7 @@ Lit sunlit(Stand s, float3 soil, float3 v, float3 l, float cos_v, float cos_l)
 Lit skylit(Stand s, float3 soil, float cos_v)
 {
     float open = SKY_OPEN * left_over(s.depth / cos_v + SKY_FADING * s.depth) / left_over(s.depth / cos_v);
-    return lit_stand(s, soil, lerp(s.reflects + s.through, 1.0, MIRRORED) * open, 1.0, exp(-SKY_FADING * s.depth));
+    return lit_stand(s, soil, whole_albedo(s) * open, 1.0, exp(-SKY_FADING * s.depth));
 }
 
 // The normal nearest `up` that meets `l`, above `up`'s horizon, at cosine `c`: on that cone, the nearest
@@ -253,6 +273,7 @@ public void wear_stand(inout PlainSurface s, Field* f, float3 at, float3 v)
     stand.depth *= 1.0 - traced_share(f, cast_distance(f, at.xz));
     stand.reflects = s.base_color;
     stand.through = light_through(f, s.base_color);
+    stand.roughness = s.specular_roughness;
     wear(s, f, look_of(f, stand, f.soil, n, v));
     // A stand is lit from any side, whichever way this blade's face turns.
     s.geometric_normal = s.normal;
@@ -319,5 +340,5 @@ void cover_undrawn(Field* f, Undrawn u, Cover cover, SurfaceInput i, inout Plain
     }
     s.base_color = (f.sun_over_sky * o.sun.ground + o.sky.ground) / light_on(f, o, n);
     // What the ground mirrors comes in as low as the ray goes out, through as many blades.
-    s.specular_weight *= exp(-stand.depth / cos_v);
+    s.specular_color *= exp(-stand.depth / cos_v);
 }
