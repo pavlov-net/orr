@@ -73,6 +73,8 @@ struct Row {
     told: [bool; 2],
     /// Light over this many times the mean of the pixels up to so many away goes to them first.
     spill: Option<(usize, f32)>,
+    /// The right half of the wall lies in shadow: its light over the left half's, and its noise.
+    shadow: Option<(f32, Noise)>,
 }
 
 const ROW: Row = Row {
@@ -90,6 +92,7 @@ const ROW: Row = Row {
     step: None,
     told: [false; 2],
     spill: None,
+    shadow: None,
 };
 
 fn rows() -> Vec<(String, Row)> {
@@ -290,8 +293,34 @@ fn rows() -> Vec<(String, Row)> {
             rows.push((format!("spill {radius}, {most}: {name}"), row));
         }
     }
+    // A floor in the sun beside its shadow, with a sun that some pixels miss.
+    for level in [1.0, 6.0] {
+        for lit in [
+            Noise::Rare(1.0),
+            Noise::Rare(0.95),
+            Noise::Rare(0.8),
+            Noise::Part(0.125, 0.1),
+        ] {
+            for shade in [Noise::Rare(1.0), Noise::Rare(0.125)] {
+                for output in [SIZE as u32, 384] {
+                    let row = Row {
+                        noise: lit,
+                        level,
+                        shadow: Some((0.05, shade)),
+                        output,
+                        ..ROW
+                    };
+                    let name = format!("edge at {level}: lit {lit:?}, shade {shade:?}, {output}");
+                    rows.push((name, row));
+                }
+            }
+        }
+    }
     rows
 }
+
+/// The strips [`run`] gives the light of, left and right of the wall's middle: pixels from there.
+const STRIPS: [[usize; 2]; 4] = [[0, 2], [2, 8], [8, 24], [24, 88]];
 
 /// SplitMix64.
 struct Random(u64);
@@ -398,8 +427,9 @@ fn square(row: &Row, x: usize, y: usize) -> f32 {
     }
 }
 
-/// Mean light out over the mean in after each frame, and the noise left within the last.
-fn run(device: &Device, row: &Row) -> (Vec<f64>, f64) {
+/// Mean light out over the mean in after each frame, the noise left within the last, and over the
+/// last [`COUNTED`] the light out over that in of the [`STRIPS`], from the far left to the far right.
+fn run(device: &Device, row: &Row) -> (Vec<f64>, f64, Vec<f64>) {
     *TRIAL.lock().expect("trial") = row.trial;
     let queue = device.queue(QueueKind::Render).expect("the Render queue");
     let side = SIZE as u32;
@@ -435,6 +465,7 @@ fn run(device: &Device, row: &Row) -> (Vec<f64>, f64) {
     let mut random = Random(1);
     let mut ratios = Vec::new();
     let mut noise = 0.0;
+    let mut strips = [[0.0; 2]; 2 * STRIPS.len()];
     let out = row.output as usize;
     for frame in 0..FRAMES {
         let exposed = row.step.filter(|_| frame >= STEP).unwrap_or(1.0);
@@ -490,6 +521,13 @@ fn run(device: &Device, row: &Row) -> (Vec<f64>, f64) {
         }
         if let Some((radius, most)) = row.spill {
             light = spilled(&light, radius, most);
+        }
+        if let Some((share, noise)) = row.shadow {
+            for (i, v) in light.iter_mut().enumerate() {
+                if i % SIZE >= SIZE / 2 {
+                    *v = share * random.light(noise);
+                }
+            }
         }
         let c = each(&|x, y| {
             let v = exposed * row.level * square(row, x, y) * light[y * SIZE + x];
@@ -549,10 +587,29 @@ fn run(device: &Device, row: &Row) -> (Vec<f64>, f64) {
             }
         }
         let mean: f64 = sum / count;
-        ratios.push(mean / f64::from(exposed * row.level));
+        let shade = row.shadow.map_or(1.0, |s| s.0);
+        ratios.push(mean / f64::from(exposed * row.level * 0.5 * (1.0 + shade)));
+        for (k, [sum, count]) in strips.iter_mut().enumerate() {
+            let right = k >= STRIPS.len();
+            let of = if right { k } else { STRIPS.len() - 1 - k } % STRIPS.len();
+            let [from, to] = STRIPS[of].map(|v| v * out / SIZE);
+            let columns = if right {
+                out / 2 + from..out / 2 + to
+            } else {
+                out / 2 - to..out / 2 - from
+            };
+            let light = row.level * if right { shade } else { 1.0 };
+            for y in (edge..out - edge).filter(|_| frame >= FRAMES - COUNTED) {
+                for x in columns.clone() {
+                    *sum += f64::from(image[(y * out + x) * 4 + 1].to_f32() / light);
+                    *count += 1.0;
+                }
+            }
+        }
         noise = (squares / count - mean * mean).max(0.0).sqrt() / mean.max(1e-12);
     }
-    (ratios, noise)
+    let strips = strips.map(|[sum, count]| sum / count).to_vec();
+    (ratios, noise, strips)
 }
 
 #[test]
@@ -565,8 +622,15 @@ fn brightness() {
     let only = std::env::var("ORR_BRIGHTNESS").unwrap_or_default();
     println!("row | variance in | 1 | 4 | 16 | 64 frames | last 32 | noise left");
     for (name, row) in rows().iter().filter(|(n, _)| n.contains(&only)) {
-        let (ratios, noise) = run(&device, row);
+        let (ratios, noise, strips) = run(&device, row);
         let last: f64 = ratios[(FRAMES - COUNTED) as usize..].iter().sum();
+        if row.shadow.is_some() {
+            println!(
+                "{name} | last 32 {:.3} | from the lit side's far end to the shadow's {strips:.3?}",
+                last / f64::from(COUNTED)
+            );
+            continue;
+        }
         if row.step.is_some() {
             let after = [0, 1, 2, 4, 8, 16, 32].map(|k| ratios[STEP as usize + k]);
             println!(

@@ -18,6 +18,8 @@
 //!
 //! `flip_tiles` are the 95th and 99th percentile and the most of the FLIP over tiles of 16 pixels,
 //! each the mean of the kept frames; every setting's tiles are in its `.tiles` file.
+//! With `ORR_REC_LINEAR` a setting's `.linear` file holds the luminance of its mean and of each kept
+//! frame, 32-bit floats row by row.
 
 use std::collections::{BTreeMap, HashSet};
 use std::io::Write as _;
@@ -653,6 +655,13 @@ impl Recorder {
             &last,
             &mean,
         );
+        if std::env::var_os("ORR_REC_LINEAR").is_some() {
+            let mean = mean.iter().map(|p| luminance(*p) as f32);
+            let kept = images.kept.iter().flatten().map(|p| luminance(*p) as f32);
+            let bytes: Vec<u8> = mean.chain(kept).flat_map(f32::to_le_bytes).collect();
+            std::fs::write(self.dir.join(format!("{}-{name}.linear", self.at)), bytes)
+                .expect("ORR_REC_LINEAR");
+        }
         let keys: Vec<String> = self
             .variant()
             .keys
