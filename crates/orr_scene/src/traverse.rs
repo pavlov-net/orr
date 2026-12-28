@@ -585,22 +585,22 @@ impl RtTables {
     }
 }
 
-/// The cuts of `slots` instance slots, which every frame's traversal writes before it reads.
-fn slot_cuts(device: &Device, slots: u32) -> Result<Allocation<SlotCutGpu>> {
-    Ok(device.gpu_malloc(
-        MemoryKind::DeviceLocal,
-        u64::from(slots.max(1)),
-        "slot cuts",
-    )?)
+/// What every frame's traversal writes of the instance slots before it reads it.
+struct SlotTables {
+    /// Per slot, its cut this frame.
+    cuts: Allocation<SlotCutGpu>,
+    /// `CutGpu.listed`.
+    listed: Allocation<u32>,
 }
 
-/// The list of the slots among `slots` whose cuts the passes after the traversal decide.
-fn slot_list(device: &Device, slots: u32) -> Result<Allocation<u32>> {
-    Ok(device.gpu_malloc(
-        MemoryKind::DeviceLocal,
-        u64::from(slots.max(1)),
-        "listed slots",
-    )?)
+impl SlotTables {
+    fn new(device: &Device, slots: u32) -> Result<Self> {
+        let n = u64::from(slots.max(1));
+        Ok(Self {
+            cuts: device.gpu_malloc(MemoryKind::DeviceLocal, n, "slot cuts")?,
+            listed: device.gpu_malloc(MemoryKind::DeviceLocal, n, "listed slots")?,
+        })
+    }
 }
 
 /// The merged cuts of `models` models, which every frame's traversal clears before it writes.
@@ -733,10 +733,7 @@ pub(crate) struct Cuts {
     traced: bool,
     /// Per model, the merged cut its copies trace this frame.
     model_cut: Allocation<u32>,
-    /// Per instance slot, its cut this frame.
-    slot_cut: Allocation<SlotCutGpu>,
-    /// The slots whose cuts the passes after the traversal decide.
-    listed: Allocation<u32>,
+    slot_tables: SlotTables,
     _blocks: Vec<Allocation<u8>>,
     counters: GpuPtr<u32>,
     args: GpuPtr<u32>,
@@ -810,8 +807,7 @@ impl Cuts {
             blocks.push(a);
             Ok(gpu)
         };
-        let slot_cut = slot_cuts(device, sizes.slots)?;
-        let listed = slot_list(device, sizes.slots)?;
+        let slot_tables = SlotTables::new(device, sizes.slots)?;
         let held = |limit: u32, floor: u32| {
             let mut c = Capacity::new(limit);
             c.floor(floor);
@@ -846,8 +842,8 @@ impl Cuts {
         )?
         .cast();
         let gpu = CutGpu {
-            slots: slot_cut.gpu(),
-            listed: listed.gpu(),
+            slots: slot_tables.cuts.gpu(),
+            listed: slot_tables.listed.gpu(),
             entries: GpuPtr::NULL,
             clas: GpuPtr::NULL,
             order: [GpuPtr::NULL; 2],
@@ -906,8 +902,7 @@ impl Cuts {
             clas_short: false,
             traced,
             model_cut,
-            slot_cut,
-            listed,
+            slot_tables,
             _blocks: blocks,
             counters,
             args,
@@ -1007,9 +1002,10 @@ impl Cuts {
         let model_cut = (models > self.sizes.models)
             .then(|| merged_cuts(device, models, self.sizes.merge_resident))
             .transpose()?;
-        let slot_cut = (slots > self.sizes.slots)
-            .then(|| Ok::<_, crate::Error>((slot_cuts(device, slots)?, slot_list(device, slots)?)))
+        let slot_tables = (slots > self.sizes.slots)
+            .then(|| SlotTables::new(device, slots))
             .transpose()?;
+        let of_slots = slot_tables.as_ref().unwrap_or(&self.slot_tables);
         let table = model_cut.as_ref().unwrap_or(&self.model_cut).gpu();
         let gpu = CutGpu {
             model_cut: table,
@@ -1020,8 +1016,8 @@ impl Cuts {
             } else {
                 GpuPtr::NULL
             },
-            slots: slot_cut.as_ref().map_or(&self.slot_cut, |s| &s.0).gpu(),
-            listed: slot_cut.as_ref().map_or(&self.listed, |s| &s.1).gpu(),
+            slots: of_slots.cuts.gpu(),
+            listed: of_slots.listed.gpu(),
             ..self.gpu
         };
         self.record = cut_record(device, gpu)?;
@@ -1030,9 +1026,8 @@ impl Cuts {
             self.model_cut = model_cut;
             self.sizes.models = models;
         }
-        if let Some((slot_cut, listed)) = slot_cut {
-            self.slot_cut = slot_cut;
-            self.listed = listed;
+        if let Some(slot_tables) = slot_tables {
+            self.slot_tables = slot_tables;
             self.sizes.slots = slots;
         }
         Ok(())

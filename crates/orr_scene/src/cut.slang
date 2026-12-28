@@ -180,7 +180,7 @@ public struct ResidentCut
 public struct CutGpu
 {
     SlotCutGpu* slots;       ///< per instance slot
-    uint* listed;            ///< the slots that gather a cut or trace their model's merged one, which are few of a large scene's
+    uint* listed;            ///< the slots that gather a cut or trace their model's merged one, in no order
     uint3* entries;          ///< clusters of the cuts built this frame, `clas_capacity`: slot, the cluster's place in the cook's order, cluster id
     uint64_t* clas;          ///< CLAS addresses of the BLAS built this frame, `clas_capacity`
     /// Per CLAS address: the first of its BLAS, then its cluster's place in the cook's order and
