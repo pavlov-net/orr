@@ -148,6 +148,11 @@ BounceReservoir resample(BounceReuseRoot r, uint2 pixel, out SurfaceRecord recor
         if (other > 0.0 && rng.next() < r.back_rays)
         {
             float3 from = before.q - r.view.eye_motion.xyz + eye;
+            // What moves toward the sample has come past that place, which now lies inside it. A place
+            // behind the surface as it stands goes onto its plane.
+            float3 toward = y_c + eye - g.position;
+            float3 n = dot(g.geometric_normal, toward) < 0.0 ? -g.geometric_normal : g.geometric_normal;
+            from -= min(dot(from - g.position, n), 0.0) * n;
             // It leaves as this frame's rays do, past the surface's own error (`vertex_origin`).
             float3 origin = ray_origin(from, g.geometric_normal, y_c + eye - from, vertex_surface_origin(s.x));
             float seen = bounce_sees<Surface>(r, origin, y_c + eye);
