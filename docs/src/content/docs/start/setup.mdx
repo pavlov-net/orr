@@ -108,11 +108,20 @@ Choose your operating system below.
     Install a C++ compiler (`g++` or `clang++`), a current NVIDIA Vulkan driver and the Vulkan
     loader (`libvulkan1` on Debian and Ubuntu).
 
-    :::note[DLSS on Linux]
-    `orr_dlss` links NVIDIA NGX on Windows only, so leave `DLSS_SDK` unset on Linux. orr builds and
-    runs without DLSS (use `--reference` or accumulation for noise-free renders, or view raw
-    real-time output).
-    :::
+    ### DLSS (x86-64 only)
+
+    DLSS denoises and upscales real-time path tracing on an NVIDIA RTX GPU, and generates frames. To
+    build with it:
+
+    1. Clone [NVIDIA/DLSS](https://github.com/NVIDIA/DLSS) at the tag `crates/orr_dlss/README.md`
+       names, and set `DLSS_SDK` to its absolute path. At run time, orr finds NVIDIA's shared
+       libraries there too.
+    2. Install the Vulkan headers (`libvulkan-dev` on Debian and Ubuntu), or set `VULKAN_SDK` to a
+       [Vulkan SDK](https://vulkan.lunarg.com/sdk/home).
+    3. Install `libclang` (`libclang-dev`), which generates the bindings to DLSS.
+
+    Without `DLSS_SDK`, orr builds and runs without DLSS. Use `--reference` or accumulation for
+    noise-free renders, or view raw real-time output.
   </TabItem>
 </Tabs>
 

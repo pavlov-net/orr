@@ -37,7 +37,7 @@ orr targets modern GPU features:
 | --- | --- | --- |
 | Windows | NVIDIA RTX GPU with a current driver | DLSS (Ray Reconstruction, Super Resolution, DLAA, Frame Generation) via NVIDIA's DLSS SDK |
 | macOS | Apple silicon on a current macOS with Xcode and its Metal toolchain | MetalFX (Ray Reconstruction, upscaling, frame interpolation) built into the macOS SDK |
-| Linux | NVIDIA RTX GPU with a current driver | Runs without DLSS (orr links NVIDIA NGX on Windows only) |
+| Linux | NVIDIA RTX GPU with a current driver | DLSS, as on Windows |
 
 On Windows and Linux, orr starts on any GPU whose Vulkan driver has the features it requires, and
 names the missing ones where it can't. It isn't tested on AMD or Intel GPUs. On Linux it presents to
