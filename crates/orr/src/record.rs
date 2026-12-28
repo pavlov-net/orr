@@ -35,7 +35,7 @@ pub use script::Moment;
 use script::Script;
 
 /// Frames with exact pass times.
-const TIMED: u32 = 16;
+const TIMED: u32 = 2;
 /// Frames between a moving camera's passes of the view's own place.
 const SWING: u32 = 16;
 /// Frames before a reference's first counts: nothing it shows is kept from frame to frame but
@@ -43,7 +43,7 @@ const SWING: u32 = 16;
 const REFERENCE_WARM: u32 = 8;
 /// Frames before the timed ones whose mean duration is a whole frame's, the GPU's work overlapping as
 /// it does for a program.
-const PACED: u32 = 64;
+const PACED: u32 = 2;
 /// Pixels on a side of the tiles that bias is measured over.
 const TILE: usize = 16;
 /// Single frames kept for FLIP.
@@ -244,15 +244,25 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
         l.light_reuse = None;
         l.pixel_fraction = 1.0;
     }
+    let mut trials = [0; 5];
     for (key, value) in &v.keys {
         let int = || -> u32 { value.parse().unwrap_or_else(|_| panic!("{key}={value}")) };
         match key.as_str() {
             "seed" => l.seed = int(),
             "depth" => l.dielectric_depth = int(),
             "sparse" => l.sparse_paths = int() != 0,
+            "bounces" => l.max_bounces = int(),
+            "keep" => trials[0] = int(),
+            "life" => trials[1] = int(),
+            "samples" => trials[2] = int(),
+            "block" => trials[3] = int(),
+            "sum" => trials[4] = int(),
             "frames" | "warm" | "rr" | "yaw" | "slide" | "cut" | "away" => {}
             _ => panic!("unknown key {key}"),
         }
+    }
+    for (trial, value) in orr_lighting::CACHE_TRIALS.iter().zip(trials) {
+        trial.store(value, std::sync::atomic::Ordering::Relaxed);
     }
     l
 }

@@ -48,7 +48,7 @@ use orr_examples::{
     init_logging, mount_at,
 };
 
-const HEADLESS_EXTENT: [u32; 2] = [1920, 1080];
+const HEADLESS_EXTENT: [u32; 2] = [960, 540];
 const HEADLESS_FRAMES: u64 = 120;
 /// The frame id the scene is created in, after the pack has mounted.
 const FIRST_FRAME: u64 = 500;

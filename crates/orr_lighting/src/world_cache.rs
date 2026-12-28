@@ -1,6 +1,8 @@
 //! The scene's world cache: its cells, the resolve that runs in the scene pass, and its
 //! statistics.
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use orr_gpu::{
     Allocation, CommandList, ComputePipeline, Device, GpuPtr, Hazards, MemoryKind, Stages,
 };
@@ -17,6 +19,15 @@ use crate::{Error, KernelSet, pipeline};
 /// Threads per resolve workgroup and workgroups per dispatch row (`world_cache/resolve`).
 const RESOLVE_GROUP: u64 = 256;
 const RESOLVE_ROW: u64 = 4096;
+
+/// Trials of the recorder: 0 for what the settings say.
+#[doc(hidden)]
+pub static CACHE_TRIALS: [AtomicU32; 5] = [const { AtomicU32::new(0) }; 5];
+static KEEP_TRIAL: &AtomicU32 = &CACHE_TRIALS[0];
+static LIFETIME_TRIAL: &AtomicU32 = &CACHE_TRIALS[1];
+static SAMPLES_TRIAL: &AtomicU32 = &CACHE_TRIALS[2];
+pub(crate) static UPDATE_BLOCK_TRIAL: &AtomicU32 = &CACHE_TRIALS[3];
+static SUM_TRIAL: &AtomicU32 = &CACHE_TRIALS[4];
 
 /// Largest [`WorldCacheSettings::capacity_log2`]: 2.25 GiB of cells.
 pub const MAX_CAPACITY_LOG2: u32 = 26;
@@ -188,8 +199,22 @@ impl WorldCache {
             true => self.since_change.saturating_add(1),
             false => 0,
         };
+        let s = self.readback.as_slice().unwrap()[slot];
+        static CALLS: AtomicU32 = AtomicU32::new(0);
+        if std::env::var_os("ORR_CELLS_FED").is_some()
+            && CALLS.fetch_add(1, Ordering::Relaxed) % 64 == 63
+        {
+            eprintln!(
+                "cells {} updates {} sparse {}/{} fed {:?}",
+                s.occupied, s.updates, s.sparse_ends, s.sparse_candidates, s.fed
+            );
+        }
         let anew = self.since_change < CACHE_ANEW_FRAMES;
         let s = &self.settings;
+        let lifetime = match LIFETIME_TRIAL.load(Ordering::Relaxed) {
+            0 => s.cell_lifetime,
+            frames => frames,
+        };
         let capacity = 1u64 << s.capacity_log2;
         let cache = self.roots.write(
             slot,
@@ -218,7 +243,7 @@ impl WorldCache {
                     CACHE_RESPONSIVE_SAMPLES
                 },
                 // Well before the resolve evicts it, so a cell only the camera sees stays.
-                idle: s.cell_lifetime / 2,
+                idle: lifetime / 2 | SUM_TRIAL.load(Ordering::Relaxed) << 16,
             },
         );
         let root = self.resolve_roots.write(
@@ -228,13 +253,16 @@ impl WorldCache {
                 scene: pass.scene,
                 stats: self.readback.gpu().offset(slot as u64),
                 capacity: capacity as u32,
-                cell_lifetime: s.cell_lifetime,
-                max_temporal_samples: s.max_temporal_samples,
+                cell_lifetime: lifetime,
+                max_temporal_samples: match SAMPLES_TRIAL.load(Ordering::Relaxed) {
+                    0 => s.max_temporal_samples,
+                    samples => samples as f32,
+                },
                 clear: u32::from(std::mem::take(&mut self.clear)),
                 frame: pass.frame as u32,
                 lights_changed: u32::from(self.since_change == 0),
                 folds: u32::from(pass.features.contains(SceneFeatures::INTERIORS)),
-                _pad0: 0,
+                keep_frames: KEEP_TRIAL.load(Ordering::Relaxed) as f32,
                 _pad1: 0,
                 _pad2: 0,
             },

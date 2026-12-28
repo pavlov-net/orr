@@ -1982,6 +1982,8 @@ bool sparse_end(PathRoot r, uint slot, uint2 pixel, bool feedback, PathWords at,
         n = -n;
     Sampler rng = Sampler(pixel, r.frame, r.seed ^ SPARSE_END_STREAM);
     CacheCell cell = cache_cell(r.cache, r.scene, position, n, rng.next4().xyz, true);
+    if ((r.cache.idle >> 16 & CELLS_SUM_SPARSE) != 0 && (w0.w & HOT_DIFFUSE) != 0 && !(max(t, cone_width(c, t)) > CACHE_MIN_RAY_CELLS * cell.size))
+        return false;
     if ((w0.w & HOT_DIFFUSE) == 0 && !(cone_width(c, t) > cell.size))
     {
         // The lobe spread the camera's cone, which the path keeps as a half, by twice its alpha, its

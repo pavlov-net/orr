@@ -127,6 +127,8 @@ pub use view::{
     MAX_LOCAL_LIGHT_SHARE, MAX_REUSE_NEIGHBORS, MIN_PIXEL_FRACTION, PathNeeds, PathsRan,
     ReferenceSettings, ThinLens, TracedKind, ViewLighting, ViewPass, WaitedPaths, path_mask,
 };
+#[doc(hidden)]
+pub use world_cache::CACHE_TRIALS;
 pub use world_cache::{MAX_CAPACITY_LOG2, WorldCacheStats};
 
 use orr_gpu::{ComputePipeline, Device, KernelSet, ShaderModule, ShaderStage, SpecData};

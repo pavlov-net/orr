@@ -59,6 +59,7 @@ public static const uint CACHE_UP_LEVELS = 2;
 static const uint CACHE_UP_STREAM = 0x5F356495;
 // The parts of one sample that a cell's count adds up (`cache_add`).
 public static const uint CACHE_SAMPLE_PARTS = 4;
+static const float CACHE_HISTORY_UNITS = 32.0;
 
 // How a cell's light moves, which decides how much history its resolve keeps (`LightChange`):
 // running means of each frame's luminance at `LIGHT_FAST_RATE` and of its squared distance from
@@ -119,7 +120,14 @@ public static const uint COUNT_RESCALE = 7;
 public static const uint COUNT_SPARSE_CANDIDATES = 8;
 public static const uint COUNT_SPARSE_ENDS = 9;
 public static const uint COUNT_FALL = 10;
-[Host] public static const uint COUNTERS = 11;
+// Trial: cells by the log2 of the samples a frame gave them, and those samples.
+public static const uint COUNT_FED = 11;
+[Host] public static const uint FED_SIZES = 10;
+[Host] public static const uint COUNTERS = 11 + 2 * FED_SIZES;
+// Trial: how long a ray must be for its path to end in a cell counts the whole path since its first
+// scatter, of full paths and of sparse ones.
+public static const uint CELLS_SUM_FULL = 1;
+public static const uint CELLS_SUM_SPARSE = 2;
 
 public struct WorldCacheStatsGpu
 {
@@ -133,6 +141,7 @@ public struct WorldCacheStatsGpu
     float light_estimate;
     uint sparse_candidates;
     uint sparse_ends;
+    uint fed[2 * FED_SIZES];
 }
 
 // How many of the views' walks through solid glass from one place toward one light found it.
@@ -180,7 +189,8 @@ public struct WorldCacheGpu
     // The samples of history a cell settles with: CACHE_RESPONSIVE_SAMPLES, or CACHE_ANEW_SAMPLES for a
     // while after lights changed.
     float settles;
-    // Frames without a sample from which a path's first vertex adds to any cell (`cache_add`).
+    // Frames without a sample from which a path's first vertex adds to any cell (`cache_add`), and
+    // from bit 16 on the trial: CELLS_SUM_FULL, CELLS_SUM_SPARSE.
     uint idle;
 }
 
@@ -430,13 +440,13 @@ bool cache_insert(WorldCacheGpu* c, uint2 key, out uint slot)
 // down, which the next samples outweigh.
 public float cache_history(uint2 r)
 {
-    return float((r.y >> 8) & 0xFFFF) / 256.0;
+    return float((r.y >> 8) & 0xFFFF) / CACHE_HISTORY_UNITS;
 }
 
 // `history` as `cache_history` reads it back, rounded up so a cell with any history keeps some.
 public uint cache_history_bits(float history)
 {
-    return min(uint(ceil(history * 256.0)), 0xFFFFu) << 8;
+    return min(uint(ceil(history * CACHE_HISTORY_UNITS)), 0xFFFFu) << 8;
 }
 
 // Whether a cell of `history` samples has settled, so that paths may end in it.

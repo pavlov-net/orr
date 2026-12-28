@@ -22,7 +22,7 @@ struct Root
     uint frame;                  // low bits of the frame index, which the rounding draws by
     uint lights_changed;         // 1: lights changed since the last frame, and every cell forgets
     uint folds;                  // 1: the scene may hold solid glass, toward whose light views walk
-    uint _pad0;
+    float keep_frames;           // trial: a cell keeps that many frames' samples where they are more
     uint _pad1;
     uint _pad2;
 }
@@ -122,7 +122,10 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
                 float n = float(a.w) / float(CACHE_SAMPLE_PARTS);
                 float3 sum = asfloat(a.xyz) * rescale;
                 float now = luminance_rec2020(sum) / n;
-                float limit = max(root.max_temporal_samples, CACHE_RESPONSIVE_SAMPLES);
+                float limit = max(max(root.max_temporal_samples, CACHE_RESPONSIVE_SAMPLES), root.keep_frames * n);
+                uint size = min(uint(max(floor(log2(n)) + 2.0, 0.0)), FED_SIZES - 1);
+                InterlockedAdd(c.counters[COUNT_FED + size], 1u);
+                InterlockedAdd(c.counters[COUNT_FED + FED_SIZES + size], a.w);
                 if (history == 0.0)
                 {
                     resolved = sum / n;
@@ -146,7 +149,7 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
                     scattered = lerp(scattered, scattered_sum / n, moved);
                     change = light_change_after(change, now, moved);
                 }
-                history = min(min(history + n, limit), 255.0);
+                history = min(min(history + n, limit), 2047.0);
                 life = 0;
             }
             if (evicted)
@@ -226,6 +229,11 @@ void finish()
     s.light_estimate = asfloat(n[COUNT_LIGHT_ESTIMATE]);
     s.sparse_candidates = n[COUNT_SPARSE_CANDIDATES];
     s.sparse_ends = n[COUNT_SPARSE_ENDS];
+    for (uint k = 0; k < 2 * FED_SIZES; k++)
+    {
+        s.fed[k] = n[COUNT_FED + k];
+        n[COUNT_FED + k] = 0;
+    }
     *root.stats = s;
     n[COUNT_MISSES] = 0;
     n[COUNT_HITS] = 0;

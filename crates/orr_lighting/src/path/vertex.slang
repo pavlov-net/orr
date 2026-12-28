@@ -1395,6 +1395,8 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         float widest = t / CACHE_MIN_RAY_CELLS;
         if (!update && !was_diffuse)
             widest = min(widest, cone.x);
+        else if (!update && (r.cache.idle >> 16 & CELLS_SUM_FULL) != 0)
+            widest = max(widest, cone.x / CACHE_MIN_RAY_CELLS);
         bool apart = widest > cell.size;
         // Whether the path goes on where those of its block's other pixels, which feed no cell, end.
         bool alone = false;
