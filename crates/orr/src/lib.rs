@@ -133,7 +133,7 @@ mod record;
 
 pub use probe::PixelProbe;
 use probe::{ProbeAt, record_probe, take_probe};
-pub use record::play;
+pub use record::{lamps, play};
 
 /// A scene, lighting or output failure.
 #[derive(Debug, thiserror::Error)]

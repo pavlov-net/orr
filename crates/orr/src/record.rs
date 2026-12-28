@@ -8,7 +8,9 @@
 //! view's own place, one every 16 frames. With `play` the scene's clock swings the same way, that
 //! many times as fast as at 60 frames a second, in programs that take it from [`play`]. With `cut`
 //! the camera faces the other way for `away` frames (160) before each image, which is the `cut`th frame after
-//! it turns back at once. The program exits after the last one. With
+//! it turns back at once. With `dims` lamps that take their brightness from [`lamps`] are 10 times
+//! as bright for `away` frames before each image, which is the `dims`th frame after they dim at
+//! once. The program exits after the last one. With
 //! `ORR_REC_REF` the reference is kept in that file, and a later run of the same view takes it from
 //! there in place of recording `ref`. `results.jsonl` in the directory gets a
 //! line per setting.
@@ -256,12 +258,13 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
                     "gi_temporal" => gi.temporal = int() != 0,
                     "gi_duplicates" => gi.duplicates = int() != 0,
                     "gi_fresh" => gi.fresh = real(),
+                    "gi_anew" => gi.anew = int() != 0,
                     "gi_back" => gi.back_rays = real() / 100.0,
                     _ => panic!("unknown key {k}"),
                 }
             }
             "stages" => l.stage_passes = int() != 0,
-            "frames" | "warm" | "rr" | "yaw" | "slide" | "play" | "cut" | "away" => {}
+            "frames" | "warm" | "rr" | "yaw" | "slide" | "play" | "cut" | "dims" | "away" => {}
             _ => panic!("unknown key {key}"),
         }
     }
@@ -316,15 +319,17 @@ impl Recorder {
             && (self.cut() == 0 || (self.lit - first + 1).is_multiple_of(self.away() + self.cut()))
     }
 
+    /// Frames from a turn of the camera or a change of the lamps to the image, 0 without either.
     fn cut(&self) -> u32 {
-        self.number("cut", 0)
+        self.number("cut", 0).max(self.number("dims", 0))
     }
 
     fn away(&self) -> u32 {
         self.number("away", 160)
     }
 
-    /// Whether the camera faces the other way, and whether it has just turned.
+    /// Whether the camera faces the other way or the lamps are bright, and whether that has just
+    /// changed.
     fn turned(&self) -> (bool, bool) {
         let first = self.warm() + self.timed();
         if self.cut() == 0 || self.lit < first {
@@ -734,7 +739,11 @@ pub(crate) fn settings<'a>(
     {
         lit = lighting(r.variant(), own);
         view.lens.shutter = 0.0;
-        let (turned, now) = r.turned();
+        let (turned, now) = if r.number("cut", 0) > 0 {
+            r.turned()
+        } else {
+            (false, false)
+        };
         view.camera_cut = r.lit == 0 || now;
         if turned {
             view.rotation *= Quat::from_rotation_y(std::f32::consts::PI);
@@ -772,6 +781,13 @@ pub fn play() -> f32 {
         0 => 0.0,
         speed => r.swing() * speed as f32,
     })
+}
+
+/// What a program's lamps are to be multiplied by in the next frame: 10 before they dim in a setting
+/// with `dims`, else 1. Asked after [`crate::Renderer::begin_frame`].
+pub fn lamps() -> f32 {
+    let bright = recorder().is_some_and(|r| r.number("dims", 0) > 0 && r.turned().0);
+    if bright { 10.0 } else { 1.0 }
 }
 
 /// Frame `id` rendered the view of `history` with the pipelines it asked for, or didn't (`exact`).

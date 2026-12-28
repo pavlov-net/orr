@@ -107,6 +107,17 @@ fn panel(center: Vec3, edge_x: Vec3, edge_y: Vec3, nits: f32, color: [f32; 3]) -
     }
 }
 
+/// `light` with `scale` times its light.
+fn scaled(light: &Light, scale: f32) -> Light {
+    let mut light = *light;
+    match &mut light {
+        Light::Sphere { intensity, .. } => *intensity *= scale,
+        Light::Rect { luminance, .. } => *luminance *= scale,
+        _ => panic!("no scale for {light:?}"),
+    }
+    light
+}
+
 const WARM: [f32; 3] = [1.0, 0.72, 0.42];
 const COOL: [f32; 3] = [0.8, 0.9, 1.0];
 const FLAME: [f32; 3] = [1.0, 0.5, 0.18];
@@ -797,9 +808,9 @@ fn run(options: &Options) -> Capture {
         disc: DiscProfile::Uniform,
     }))
     .expect("the moon");
-    for light in &place.lights {
-        w.add_light(light).expect("a light");
-    }
+    let still: Vec<LightId> = (place.lights.iter())
+        .map(|light| w.add_light(light).expect("a light"))
+        .collect();
     let moving: Vec<LightId> = (place.moving.iter())
         .map(|light| w.add_light(&light(now())).expect("a light"))
         .collect();
@@ -821,6 +832,7 @@ fn run(options: &Options) -> Capture {
     let recording = std::env::var_os("ORR_REC").is_some();
     let frames = options.frames.unwrap_or(FRAMES);
     let mut last: Option<(u64, TimelinePoint)> = None;
+    let mut lit = 1.0;
     for i in 0.. {
         if !recording && i >= frames {
             break;
@@ -840,6 +852,13 @@ fn run(options: &Options) -> Capture {
         }
         for (&id, light) in moving.iter().zip(&place.moving) {
             w.set_light(id, &light(t)).expect("a light");
+        }
+        let lamps = orr::lamps();
+        if lamps != lit {
+            lit = lamps;
+            for (&id, light) in still.iter().zip(&place.lights) {
+                w.set_light(id, &scaled(light, lamps)).expect("a light");
+            }
         }
         drop(w);
         let id = f.id();
