@@ -1158,6 +1158,8 @@ const RIPPLE: u8 = 1;
 const PLANE: ProducerId = ProducerId(0);
 /// The plane's halves meet at x = 0 with uv this far apart.
 const SEAM_UV: Vec2 = Vec2::new(0.37, 0.11);
+/// The vertical field of view `Plane::frame` renders with.
+const FOV_Y: f32 = 0.9;
 
 /// The plane's uv at (x, z) on the side `right` of the seam.
 fn plane_uv(x: f32, z: f32, right: bool) -> Vec2 {
@@ -1360,7 +1362,7 @@ impl Plane {
                 low_latency: None,
             })
             .unwrap();
-        let fov_y = 0.9;
+        let fov_y = FOV_Y;
         {
             let mut w = f.scene(self.scene).unwrap();
             if desc.is_some() || self.translation != self.placed {
@@ -1794,6 +1796,49 @@ fn tessellated_patches_dice_at_mixed_rates_with_bit_identical_shared_edges() {
     assert_clean();
 }
 
+/// The land between a triangle's corners puts its slope off by up to as many times what it does an
+/// even one's as the circle through its corners is larger: far enough to turn it from the sun.
+#[test]
+fn few_diced_triangles_are_much_blunter_than_even_ones() {
+    let dice_pixels = 2.0;
+    let mut plane = Plane::new(dice_pixels);
+    let materials = [plane.material];
+    let desc = plane.desc(&materials, 0, 8192);
+    let (mut seen, mut blunt) = (0.0, 0.0);
+    // The view comes closer, so patches pass from whole ones to split ones edge by edge.
+    for i in 0..3 {
+        let eye = Vec3::new(0.3, 1.0, 1.5 - 0.6 * i as f32);
+        let target = Vec3::new(0.0, 0.0, -3.0);
+        let view = plane.frame((i == 0).then_some(&desc), eye, target, eye);
+        let g = generated(&view, entry(&plane.scenes, plane.scene, PLANE));
+        for k in &g.clusters {
+            for t in cluster_triangles(k) {
+                let p = t.map(|c| g.positions[k.first_vertex as usize + usize::from(c)] - eye);
+                let sides = [0, 1, 2].map(|e| p[e].distance(p[(e + 1) % 3]));
+                let twice = (p[1] - p[0]).cross(p[2] - p[0]).length();
+                let middle = (p[0] + p[1] + p[2]) / 3.0;
+                let away = middle.length();
+                if middle.angle_between(target - eye) > 0.5 * FOV_Y {
+                    continue;
+                }
+                let solid = 0.5 * twice * eye.y / away.powi(3);
+                let segment = away * dice_pixels * FOV_Y / EXTENT[1] as f32;
+                seen += solid;
+                // The circle's radius is the product of the sides over twice `twice`.
+                if sides.iter().product::<f32>() > 2.0 * twice * 2.0 * segment {
+                    blunt += solid;
+                }
+            }
+        }
+    }
+    let share = 100.0 * blunt / seen;
+    assert!(
+        share < 1.0,
+        "blunt triangles cover {share:.2}% of the plane seen"
+    );
+    assert_clean();
+}
+
 /// Per pixel of `view`: the distance to the producer surface the raster shows and to the
 /// one the camera ray hits, 0 for none.
 fn depths(view: &RasterView) -> Vec<tess_rays::Depths> {
@@ -1931,7 +1976,7 @@ fn a_displaced_plane_with_a_uv_seam_closes_in_raster_and_rays_with_normals_of_it
 
 /// The unit direction of the camera ray through pixel `i`'s center.
 fn pixel_ray(eye: Vec3, target: Vec3, i: usize) -> Vec3 {
-    let fov_y = 0.9f32;
+    let fov_y = FOV_Y;
     let aspect = EXTENT[0] as f32 / EXTENT[1] as f32;
     let (px, py) = ((i as u32 % EXTENT[0]) as f32, (i as u32 / EXTENT[0]) as f32);
     let ndc = Vec2::new(
@@ -1985,7 +2030,7 @@ fn tessellation_steers_its_rate_by_the_frames_that_ask_for_the_most() {
 
     let mut plane = Plane::new(2.0);
     let materials = [plane.material];
-    let desc = plane.desc(&materials, 0, 512);
+    let desc = plane.desc(&materials, 0, 640);
     let first = rate(&mut plane, Some(&desc), eye);
     assert!(first < 0.9, "rate scale {first}");
     // The focus comes near for one frame in 40, and the frames between have room to spare.
