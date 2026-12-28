@@ -36,10 +36,11 @@ use orr_scene::testing::{
 };
 use orr_scene::{
     BoundTexture, Budgets, DirectionalLight, DiscProfile, EmissiveGpu, Error, FrameDesc, FrameTime,
-    GroupKind, GroupWriter, InstanceFlags, InstanceRange, InstancesDesc, Light, LightId, LoadState,
-    MaterialGpu, MaterialId, MeshGpu, ModelGpu, ModelId, MountId, NeuralTextures, PackSource,
-    PoolSize, ProducerDesc, ProducerId, RendererDesc, ResidencyClass, SceneDesc, SceneId,
-    SceneRoot, SceneWriter, Scenes, TransformGroupDesc, TransformGroupId, material_flags,
+    GroupKind, GroupWriter, InstanceFlags, InstanceRange, InstancesDesc, Lens, Light, LightId,
+    LoadState, MaterialGpu, MaterialId, MeshGpu, ModelGpu, ModelId, MountId, NeuralTextures,
+    PackSource, PoolSize, ProducerDesc, ProducerId, Projection, RendererDesc, ResidencyClass,
+    SceneDesc, SceneId, SceneRoot, SceneWriter, Scenes, TextureFilter, TransformGroupDesc,
+    TransformGroupId, ViewDesc, ViewHistoryId, material_flags,
 };
 use tests::scene::{Workers, focus, linked, pinned_page_bytes, streamed_page_bytes};
 
@@ -2062,6 +2063,7 @@ fn the_mesh_page_table_grows_under_streamed_landings() {
     let mut scenes = Scenes::new(dev, &desc).unwrap();
     let _workers = Workers::start(&scenes, 2);
     let scene = scenes.create_scene(&SceneDesc::default()).unwrap();
+    let history = scenes.create_view_history().unwrap();
     let entries = |scenes: &Scenes| mesh_page_tables(scenes).2;
     assert_eq!(
         entries(&scenes),
@@ -2078,7 +2080,7 @@ fn the_mesh_page_table_grows_under_streamed_landings() {
             if let Some(&before) = models.last() {
                 scenes.prefetch(before, 0);
             }
-            let (_, c) = streamed_frame(&mut scenes, scene, |_| {});
+            let c = drawn_frame(&mut scenes, scene, history, |_| {});
             if !models.is_empty() {
                 drawn.push(c.candidate_clusters);
             }
@@ -2089,7 +2091,7 @@ fn the_mesh_page_table_grows_under_streamed_landings() {
         }
         let model = scenes.model(m, AssetId::from_name("kit/dome")).unwrap();
         if models.is_empty() {
-            streamed_frame(&mut scenes, scene, |s| {
+            drawn_frame(&mut scenes, scene, history, |s| {
                 place_copies(s, &[model]);
             });
         }
@@ -2136,31 +2138,6 @@ fn the_mesh_page_table_grows_under_streamed_landings() {
     assert_clean();
 }
 
-/// Runs one frame of `scene` with its focus 3 m above the origin, after `write`; returns the
-/// figures of the last completed frame.
-fn traverse_frame(
-    scenes: &mut Scenes,
-    scene: SceneId,
-    write: impl FnOnce(&mut SceneWriter<'_>),
-) -> orr_scene::CutStats {
-    let list = [scene];
-    let f = scenes
-        .begin_frame(&FrameDesc {
-            time: FrameTime::default(),
-            scenes: &list,
-            low_latency: None,
-        })
-        .unwrap();
-    {
-        let mut s = f.scene(scene).unwrap();
-        f.add_focus(scene, focus(DVec3::new(0.0, 3.0, 0.0)))
-            .unwrap();
-        write(&mut s);
-    }
-    f.end(&[]).unwrap();
-    scenes.stats().cuts
-}
-
 #[test]
 fn the_traversal_requests_the_node_pages_it_needs_and_keeps_reading_them() {
     let _serial = serial();
@@ -2173,6 +2150,8 @@ fn the_traversal_requests_the_node_pages_it_needs_and_keeps_reading_them() {
             mesh_page_pool: PoolSize::Bytes(budget),
             ..renderer_desc().budgets
         },
+        // The view's figures are those of the cluster rule, whatever it hides.
+        culled_error_scale: 1.0,
         ..renderer_desc()
     };
     let mut scenes = Scenes::new(dev, &desc).unwrap();
@@ -2187,7 +2166,8 @@ fn the_traversal_requests_the_node_pages_it_needs_and_keeps_reading_them() {
         scenes.model(m, AssetId::from_name("kit/dome")).unwrap()
     });
     let scene = scenes.create_scene(&SceneDesc::default()).unwrap();
-    traverse_frame(&mut scenes, scene, |s| {
+    let history = scenes.create_view_history().unwrap();
+    drawn_frame(&mut scenes, scene, history, |s| {
         let group = s
             .create_transform_group(&TransformGroupDesc {
                 count: 1,
@@ -2221,7 +2201,7 @@ fn the_traversal_requests_the_node_pages_it_needs_and_keeps_reading_them() {
             start.elapsed() < tests::gpu::load_patience(),
             "the node page never streamed in"
         );
-        let c = traverse_frame(&mut scenes, scene, |_| {});
+        let c = drawn_frame(&mut scenes, scene, history, |_| {});
         requests += c.page_requests;
         drawn.push(c.candidate_clusters);
         check_dome(&scenes, &gpu, &models, &info, budget);
@@ -2233,7 +2213,7 @@ fn the_traversal_requests_the_node_pages_it_needs_and_keeps_reading_them() {
     );
     let before = drawn.len();
     for _ in 0..8 {
-        drawn.push(traverse_frame(&mut scenes, scene, |_| {}).candidate_clusters);
+        drawn.push(drawn_frame(&mut scenes, scene, history, |_| {}).candidate_clusters);
         check_dome(&scenes, &gpu, &models, &info, budget);
     }
     assert!(
@@ -2244,7 +2224,7 @@ fn the_traversal_requests_the_node_pages_it_needs_and_keeps_reading_them() {
     // Read every frame, the node page outlives its hold beside the other mount's prefetch.
     for _ in 0..60 {
         scenes.prefetch(models[1], 0);
-        traverse_frame(&mut scenes, scene, |_| {});
+        drawn_frame(&mut scenes, scene, history, |_| {});
         check_dome(&scenes, &gpu, &models, &info, budget);
     }
     assert_ne!(tables(&scenes, &gpu, models[0]).0[1], 0, "the page stayed");
@@ -3020,7 +3000,6 @@ fn mirror_feedback(
 ) {
     use orr_gpu::MemoryKind;
     use orr_math::Mat3;
-    use orr_scene::{Lens, Projection, TextureFilter, ViewDesc};
     use tests::scene::pipeline;
     use tests::scene::shaders::trace;
 
@@ -3096,25 +3075,13 @@ fn mirror_feedback(
         let mut f = scenes.begin_frame(&desc).unwrap();
         f.add_focus(scene, focus(DVec3::ZERO)).unwrap();
         let view = f
-            .raster_view(&ViewDesc {
+            .raster_view(&view_from(
                 scene,
                 history,
-                position: DVec3::ZERO,
-                rotation: Quat::IDENTITY,
-                projection: Projection {
-                    fov_y: 0.9,
-                    near: 0.05,
-                },
-                lens: Lens::default(),
-                render_extent: orr_math::UVec2::splat(EXTENT),
-                output_extent: orr_math::UVec2::splat(EXTENT),
-                jitter: Vec2::ZERO,
-                camera_cut: false,
-                mip_bias: 0.0,
-                texture_filter: TextureFilter::Hardware,
-                sample_index: 0,
-                seed: 0,
-            })
+                DVec3::ZERO,
+                Quat::IDENTITY,
+                EXTENT,
+            ))
             .unwrap();
         root.as_mut_slice().unwrap()[0] = trace::Root {
             scene: view.scene,
@@ -3462,8 +3429,6 @@ fn a_presence_layer_seen_only_in_a_mirror_loads_the_opacity_tiles_its_ray_candid
 /// are unsure, and reports those reads whether it keeps the pixel or not.
 #[test]
 fn an_alpha_tested_quad_in_view_loads_the_opacity_tiles_its_raster_alpha_test_reads() {
-    use orr_scene::{Lens, Projection, TextureFilter, ViewDesc};
-
     let _serial = serial();
     if !tests::gpu::streams_textures() {
         return;
@@ -3517,26 +3482,8 @@ fn an_alpha_tested_quad_in_view_loads_the_opacity_tiles_its_raster_alpha_test_re
     let viewed = |scenes: &mut Scenes| {
         let mut f = scenes.begin_frame(&desc).unwrap();
         f.add_focus(scene, focus(DVec3::ZERO)).unwrap();
-        f.raster_view(&ViewDesc {
-            scene,
-            history,
-            position: DVec3::ZERO,
-            rotation: Quat::IDENTITY,
-            projection: Projection {
-                fov_y: 0.9,
-                near: 0.05,
-            },
-            lens: Lens::default(),
-            render_extent: orr_math::UVec2::splat(512),
-            output_extent: orr_math::UVec2::splat(512),
-            jitter: Vec2::ZERO,
-            camera_cut: false,
-            mip_bias: 0.0,
-            texture_filter: TextureFilter::Hardware,
-            sample_index: 0,
-            seed: 0,
-        })
-        .unwrap();
+        f.raster_view(&view_from(scene, history, DVec3::ZERO, Quat::IDENTITY, 512))
+            .unwrap();
         orr_scene::testing::wait(f.end(&[]).unwrap());
     };
     fill_textures(
@@ -3554,7 +3501,7 @@ fn an_alpha_tested_quad_in_view_loads_the_opacity_tiles_its_raster_alpha_test_re
 /// the probe reads it resident and the tap no coarser than the mip it wants.
 #[test]
 fn pixel_probes_report_the_mip_a_tap_wants_and_the_finest_resident_under_it() {
-    use orr_scene::{Lens, Projection, TextureFilter, UnitState, ViewDesc};
+    use orr_scene::UnitState;
 
     let _serial = serial();
     if !tests::gpu::streams_textures() {
@@ -3615,25 +3562,7 @@ fn pixel_probes_report_the_mip_a_tap_wants_and_the_finest_resident_under_it() {
         let mut f = scenes.begin_frame(&desc).unwrap();
         f.add_focus(scene, focus(DVec3::ZERO)).unwrap();
         let view = f
-            .raster_view(&ViewDesc {
-                scene,
-                history,
-                position: DVec3::ZERO,
-                rotation: Quat::IDENTITY,
-                projection: Projection {
-                    fov_y: 0.9,
-                    near: 0.05,
-                },
-                lens: Lens::default(),
-                render_extent: orr_math::UVec2::splat(512),
-                output_extent: orr_math::UVec2::splat(512),
-                jitter: Vec2::ZERO,
-                camera_cut: false,
-                mip_bias: 0.0,
-                texture_filter: TextureFilter::Hardware,
-                sample_index: 0,
-                seed: 0,
-            })
+            .raster_view(&view_from(scene, history, DVec3::ZERO, Quat::IDENTITY, 512))
             .unwrap();
         f.probe(&view, [256, 256]).unwrap();
         let id = f.id();
@@ -4359,6 +4288,56 @@ fn streamed_frame(
     scene: SceneId,
     write: impl FnOnce(&mut SceneWriter<'_>),
 ) -> (GpuPtr<SceneRoot>, orr_scene::CutStats) {
+    viewed_frame(scenes, scene, None, write)
+}
+
+/// [`streamed_frame`] with a view of `history` that draws the scene from its focus, looking down;
+/// returns the figures.
+fn drawn_frame(
+    scenes: &mut Scenes,
+    scene: SceneId,
+    history: ViewHistoryId,
+    write: impl FnOnce(&mut SceneWriter<'_>),
+) -> orr_scene::CutStats {
+    viewed_frame(scenes, scene, Some(history), write).1
+}
+
+/// A square view of `scene` from `position`, `extent` pixels wide.
+fn view_from(
+    scene: SceneId,
+    history: ViewHistoryId,
+    position: DVec3,
+    rotation: Quat,
+    extent: u32,
+) -> ViewDesc {
+    ViewDesc {
+        scene,
+        history,
+        position,
+        rotation,
+        projection: Projection {
+            fov_y: 0.9,
+            near: 0.05,
+        },
+        lens: Lens::default(),
+        render_extent: orr_math::UVec2::splat(extent),
+        output_extent: orr_math::UVec2::splat(extent),
+        jitter: Vec2::ZERO,
+        camera_cut: false,
+        mip_bias: 0.0,
+        texture_filter: TextureFilter::Hardware,
+        sample_index: 0,
+        seed: 0,
+    }
+}
+
+fn viewed_frame(
+    scenes: &mut Scenes,
+    scene: SceneId,
+    history: Option<ViewHistoryId>,
+    write: impl FnOnce(&mut SceneWriter<'_>),
+) -> (GpuPtr<SceneRoot>, orr_scene::CutStats) {
+    let eye = DVec3::new(0.0, 3.0, 0.0);
     let list = [scene];
     let mut f = scenes
         .begin_frame(&FrameDesc {
@@ -4369,12 +4348,21 @@ fn streamed_frame(
         .unwrap();
     {
         let mut s = f.scene(scene).unwrap();
-        f.add_focus(scene, focus(DVec3::new(0.0, 3.0, 0.0)))
-            .unwrap();
+        f.add_focus(scene, focus(eye)).unwrap();
         write(&mut s);
     }
     let mut root = GpuPtr::NULL;
     f.update_scenes(&mut |c| root = c.root).unwrap();
+    if let Some(history) = history {
+        f.raster_view(&view_from(
+            scene,
+            history,
+            eye,
+            Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2),
+            64,
+        ))
+        .unwrap();
+    }
     f.end(&[]).unwrap();
     (root, scenes.stats().cuts)
 }
@@ -4425,6 +4413,53 @@ fn move_copy(s: &mut SceneWriter<'_>, group: TransformGroupId, i: u32, x: f32) {
         Affine3::from_translation(Vec3::new(x, 0.0, 0.0)).into();
 }
 
+/// A probe of a pixel whose cluster stands in for finer ones on a page that is not resident reports
+/// that page as wanted, by how much, and as one the frame's feedback kept.
+#[test]
+fn a_pixel_probe_reports_the_page_its_cluster_waits_for() {
+    let _serial = serial();
+    let mut scenes = Scenes::new(device(), &renderer_desc()).unwrap();
+    let _workers = Workers::start(&scenes, 2);
+    let m = scenes.mount(PackSource::Memory(Arc::clone(sheet_pack())));
+    ready(&mut scenes, m);
+    let model = scenes.model(m, AssetId::from_name(SHEET)).unwrap();
+    let scene = scenes.create_scene(&SceneDesc::default()).unwrap();
+    let history = scenes.create_view_history().unwrap();
+    let eye = DVec3::new(0.0, 3.0, 0.0);
+    let down = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+    let mut f = scenes
+        .begin_frame(&FrameDesc {
+            time: FrameTime::default(),
+            scenes: &[scene],
+            low_latency: None,
+        })
+        .unwrap();
+    f.add_focus(scene, focus(eye)).unwrap();
+    place_copies(&mut f.scene(scene).unwrap(), &[model]);
+    let view = f
+        .raster_view(&view_from(scene, history, eye, down, 512))
+        .unwrap();
+    f.probe(&view, [256, 256]).unwrap();
+    let id = f.id();
+    orr_scene::testing::wait(f.end(&[]).unwrap());
+    let probe = scenes.probes(history, id).remove(0);
+    assert!(probe.hit(), "{probe}");
+    assert_eq!(probe.gpu.from_address, 0, "the finer page waits:\n{probe}");
+    let report = probe.to_string();
+    let from = report.lines().find(|l| l.contains("from group")).unwrap();
+    assert!(
+        from.contains("wanted, kept in the frame's feedback"),
+        "{probe}"
+    );
+    assert!(probe.gpu.page_wanted_error > 0.0, "{probe}");
+    assert!(probe.gpu.feedback_kept > 0, "{probe}");
+    assert!(
+        probe.gpu.feedback_requests >= probe.gpu.feedback_kept,
+        "{probe}"
+    );
+    assert_clean();
+}
+
 #[test]
 fn streamed_mesh_pages_stop_the_cut_at_resident_groups_and_evict_beside_traced_copies() {
     let _serial = serial();
@@ -4470,6 +4505,8 @@ fn stream_sheets(dev: &Device) {
             mesh_page_pool: PoolSize::Bytes(budget),
             ..renderer_desc().budgets
         },
+        // The view's figures are those of the cluster rule, whatever it hides.
+        culled_error_scale: 1.0,
         ..renderer_desc()
     };
     let gpu = Gpu(dev);
@@ -4500,8 +4537,9 @@ fn stream_sheets(dev: &Device) {
         .class(ResidencyClass::MeshPages)
         .resident_bytes;
     let scene = scenes.create_scene(&SceneDesc::default()).unwrap();
+    let history = scenes.create_view_history().unwrap();
     let mut group = None;
-    streamed_frame(&mut scenes, scene, |s| {
+    drawn_frame(&mut scenes, scene, history, |s| {
         group = Some(place_copies(s, &models));
         move_copy(s, group.unwrap(), 1, 800.0);
     });
@@ -4516,7 +4554,7 @@ fn stream_sheets(dev: &Device) {
             start.elapsed() < tests::gpu::load_patience(),
             "pages pending"
         );
-        let (_, c) = streamed_frame(&mut scenes, scene, |_| {});
+        let c = drawn_frame(&mut scenes, scene, history, |_| {});
         requests += c.page_requests;
         drawn.push(c.candidate_clusters);
         let r = *scenes.residency();
@@ -4603,7 +4641,7 @@ fn stream_sheets(dev: &Device) {
     let finest = *drawn.last().unwrap();
     let start = Instant::now();
     loop {
-        let (_, c) = streamed_frame(&mut scenes, scene, |_| {});
+        let c = drawn_frame(&mut scenes, scene, history, |_| {});
         let pool = *scenes.residency().class(ResidencyClass::MeshPages);
         assert!(pool.resident_bytes + pool.loading_bytes <= budget);
         let evicted = mesh_of(&scenes, &gpu, models[0]).1[pinned..].contains(&0);
@@ -6404,7 +6442,6 @@ fn the_resolve_writes_the_color_a_neural_set_decodes() {
     }
     use orr_color::RgbPrimaries;
     use orr_color::srgb_encode;
-    use orr_scene::{Lens, Projection, TextureFilter, ViewDesc};
 
     const EXTENT: u32 = 128;
     let _serial = serial();
@@ -6518,23 +6555,14 @@ fn the_resolve_writes_the_color_a_neural_set_decodes() {
             .unwrap();
         let view = f
             .raster_view(&ViewDesc {
-                scene,
-                history,
-                position: DVec3::new(0.0, 0.0, f64::from(eye)),
-                rotation: Quat::IDENTITY,
-                projection: Projection {
-                    fov_y: 0.9,
-                    near: 0.05,
-                },
-                lens: Lens::default(),
-                render_extent: orr_math::UVec2::splat(EXTENT),
-                output_extent: orr_math::UVec2::splat(EXTENT),
-                jitter: Vec2::ZERO,
                 camera_cut: true,
-                mip_bias: 0.0,
-                texture_filter: TextureFilter::Hardware,
-                sample_index: 0,
-                seed: 0,
+                ..view_from(
+                    scene,
+                    history,
+                    DVec3::new(0.0, 0.0, f64::from(eye)),
+                    Quat::IDENTITY,
+                    EXTENT,
+                )
             })
             .unwrap();
         orr_scene::testing::wait(f.end(&[]).unwrap());
