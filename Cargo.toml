@@ -79,6 +79,8 @@ image = { version = "0.25", default-features = false }
 nv-flip = { version = "0.2.0", default-features = false }
 serde = { version = "1", default-features = false, features = ["std"] }
 meshopt = { version = "=0.7.0", default-features = false }
+# Exact pin: it builds its C sources.
+mimalloc = { version = "=3.7.3", default-features = false }
 rustc-hash = { version = "2.1.3", default-features = false, features = ["std"] }
 png = { version = "0.18", default-features = false }
 serde_json = { version = "1.0.154", default-features = false, features = ["std"] }
