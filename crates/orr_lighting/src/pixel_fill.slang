@@ -36,7 +36,7 @@ import orr_lighting.nn_learn;
 [Host] public static const uint FILL_TAUGHT = 64;
 /// Samples far brighter than their surface has been count for less.
 [Host] public static const uint FILL_LIMIT = 128;
-/// Keeps lights apart that belong to leaves a little farther from each other.
+/// Keeps apart the lights of leaves a little farther from each other and of the sides of a relief.
 [Host] public static const uint FILL_LEAVES = 256;
 /// With `FILL_GUIDED`, the network is told how far apart lights are and not which is brighter: told
 /// that, it picks the darker ones, which hide noise, and the picture darkens.
@@ -281,9 +281,9 @@ Surface surface_of(FillRoot r, FillSample s, uint2 q)
     return o;
 }
 
-float agreement(float3 p, float3 n, float3 q, float3 m, float footprint)
+float agreement(FillRoot r, float3 p, float3 n, float3 q, float3 m, float footprint)
 {
-    return exp(-abs(dot(n, q - p)) / footprint) * pow(saturate(dot(n, m)), 16.0);
+    return exp(-abs(dot(n, q - p)) / footprint) * pow(saturate(dot(n, m)), (r.mode & FILL_LEAVES) != 0 ? 64.0 : 16.0);
 }
 
 // What the last frame showed at `at`, if it was the surface at `z` with the normal `n`.
@@ -292,7 +292,7 @@ FillSample kept(FillRoot r, int2 at, float z, float3 n, float slack)
     if (any(at < 0) || any(at >= int2(r.view.extent)))
         return FillSample();
     FillSample s = r.before[at.y * int(r.view.extent.x) + at.x];
-    bool same = s.z > 0.0 && abs(s.z - z) < slack && dot(oct_decode_snorm16(s.normal), n) > 0.8;
+    bool same = s.z > 0.0 && abs(s.z - z) < slack && dot(oct_decode_snorm16(s.normal), n) > ((r.mode & FILL_LEAVES) != 0 ? 0.95 : 0.8);
     return same ? s : FillSample();
 }
 
@@ -423,7 +423,7 @@ FillPixel<NEAR + 1> fill_pixel(FillRoot r, uint2 pixel, bool skip_own, out half 
         float2 d = float2(int2(q) - int2(pixel));
         float d2 = dot(d, d);
         Surface there = surface_of(r, s, q);
-        float w = agreement(here.p, here.n, there.p, there.n, here.texel * float(r.side));
+        float w = agreement(r, here.p, here.n, there.p, there.n, here.texel * float(r.side));
         float3 c = unpack_rgb9e5(s.light);
         int k = NEAR - 1;
         if (d2 >= near2[k])
@@ -440,7 +440,7 @@ FillPixel<NEAR + 1> fill_pixel(FillRoot r, uint2 pixel, bool skip_own, out half 
         f.light[k] = c;
         // Where nothing agrees, as among leaves, the nearest and most alike stand for the rest.
         if ((r.mode & FILL_LEAVES) != 0)
-            w = max(w, 1e-2 * sqrt(sqrt(w)) * exp(-d2 / float(r.side * r.side)));
+            w = max(w, 1e-2 * pow(w, 1.0 / 16.0) * exp(-d2 / float(r.side * r.side)));
         f.weight[k] = max(w, (r.mode & FILL_LEAVES) != 0 ? 1e-7 : 1e-4);
         found++;
     }
@@ -785,7 +785,7 @@ public void fill_block_body<let S : int, let A : int, let M : int, let I : int, 
         bool known = held[i].known;
         float frames = known ? held[i].past.frames : 0.0;
         static const int AT = 4 * N + 6;
-        x[AT + i] = half(has && here[i].z > 0.0 ? agreement(there[OWN].p, there[OWN].n, here[i].p, here[i].n, footprint) : 0.0);
+        x[AT + i] = half(has && here[i].z > 0.0 ? agreement(r, there[OWN].p, there[OWN].n, here[i].p, here[i].n, footprint) : 0.0);
         x[AT + S * S + i] = half(known ? 1.0 : 0.0);
         x[AT + 2 * S * S + i] = half(frames / (frames + 4.0));
         x[AT + 3 * S * S + i] = known && had ? apart(luminance_rec2020(held[i].light), last[OWN], level, 0.5) : half(0.0);
@@ -804,7 +804,7 @@ public void fill_block_body<let S : int, let A : int, let M : int, let I : int, 
         if (!has || !(from[b].z > 0.0))
             continue;
         x[b] = half(1.0);
-        x[N + b] = half(agreement(there[OWN].p, there[OWN].n, there[b].p, there[b].n, footprint));
+        x[N + b] = half(agreement(r, there[OWN].p, there[OWN].n, there[b].p, there[b].n, footprint));
         x[2 * N + b] = apart(brought[b], brought[OWN], level, 0.25);
         x[3 * N + b] = had && last[b] >= 0.0 ? apart(last[b], last[OWN], level, 0.5) : half(0.0);
     }
@@ -829,7 +829,7 @@ public void fill_block_body<let S : int, let A : int, let M : int, let I : int, 
                 if (!(from[b].z > 0.0) || all(q[b] == pixel))
                     continue;
                 f.light[b] = unpack_rgb9e5(from[b].light);
-                f.weight[b] = max(agreement(here[i].p, here[i].n, there[b].p, there[b].n, here[i].texel * float(S)), 1e-4);
+                f.weight[b] = max(agreement(r, here[i].p, here[i].n, there[b].p, there[b].n, here[i].texel * float(S)), 1e-4);
             }
             f.light[M - 1] = held[i].light;
             f.weight[M - 1] = held[i].known ? 1.0 : 0.0;
@@ -986,7 +986,7 @@ WideTaps wide_taps(FillRoot r, uint2 pixel)
             continue;
         float3 op = view_position(v, (float2(q) + 0.5) / float2(extent), near / o.z);
         float3 on = mul((float3x3)v.view_from_world_rotation, oct_decode_snorm16(o.normal));
-        t.prior[k] = max(agreement(p, n, op, on, texel * float(stride)), 1e-5);
+        t.prior[k] = max(agreement(r, p, n, op, on, texel * float(stride)), 1e-5);
         t.light[k] = unpack_rgb9e5(r.wide[at].light);
         sum += luminance_rec2020(t.light[k]);
         number += 1.0;
