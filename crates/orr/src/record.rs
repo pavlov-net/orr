@@ -273,8 +273,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "stages" => l.stage_passes = int() != 0,
             // The caustic photons' light alone.
             "caustics" if int() != 0 => l.debug_view = LightingDebugView::Caustics,
-            "caustics" => {}
-            "frames" | "warm" | "rr" | "yaw" | "slide" | "cut" | "away" | "roll" => {}
+            "caustics" | "frames" | "warm" | "rr" | "yaw" | "slide" | "cut" | "away" | "roll" => {}
             _ => panic!("unknown key {key}"),
         }
     }

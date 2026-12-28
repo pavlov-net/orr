@@ -67,6 +67,9 @@ struct Truth {
     blocks: Vec<f64>,
 }
 
+/// A frame of the script and its image.
+type Frame = (u32, Vec<f32>);
+
 pub(super) struct Script {
     dir: PathBuf,
     kind: Kind,
@@ -76,7 +79,7 @@ pub(super) struct Script {
     truths: BTreeMap<u32, Arc<Truth>>,
     ffmpeg: Option<PathBuf>,
     /// Where the frames of the running setting go, how many have, and what comes of them.
-    playing: Option<(SyncSender<(u32, Vec<f32>)>, u32, JoinHandle<String>)>,
+    playing: Option<(SyncSender<Frame>, u32, JoinHandle<String>)>,
     /// Writes the video of the true frames.
     truth: Option<JoinHandle<()>>,
     shown_truth: bool,
@@ -346,9 +349,9 @@ impl Judge {
         let ffmpeg = self.ffmpeg.as_ref().expect("asked for");
         let mut child = encoder(ffmpeg, self.size, &self.file);
         let mut pipe = child.stdin.take().expect("piped");
-        let mut last: Option<(&Vec<(u32, f64)>, Vec<u8>)> = None;
+        let (mut last, mut shown) = (None, Vec::new());
         for (frame, mix) in self.mixes.iter().enumerate() {
-            if last.as_ref().is_none_or(|(of, _)| *of != mix) {
+            if last != Some(mix) {
                 let rgb = self.truth(frame as u32).expect("a truth");
                 let rgba: Vec<f32> = rgb
                     .as_chunks::<3>()
@@ -356,16 +359,15 @@ impl Judge {
                     .iter()
                     .flat_map(|p| [p[0], p[1], p[2], 1.0])
                     .collect();
-                last = Some((mix, self.shown(&rgba)));
+                (last, shown) = (Some(mix), self.shown(&rgba));
             }
-            pipe.write_all(&last.as_ref().expect("made above").1)
-                .expect("the video");
+            pipe.write_all(&shown).expect("the video");
         }
         drop(pipe);
         child.wait().expect("the video");
     }
 
-    fn run(&self, frames: &Receiver<(u32, Vec<f32>)>) -> String {
+    fn run(&self, frames: &Receiver<Frame>) -> String {
         let mut video = self
             .ffmpeg
             .as_ref()
