@@ -5,8 +5,26 @@ use orr::pack::skeleton::NO_PARENT;
 use orr_cook::{MeshCopies, MeshInput};
 use orr_examples::speedtree::SpeedTree;
 
-/// The points, vertices and triangles of a closed box `size` as wide as the trunk of [`plant`], its
-/// middle at `x`.
+/// The points `corners`, a vertex at each on the trunk's bone, and the triangles `faces` of them.
+fn shape(corners: &[[f32; 3]], faces: &str) -> String {
+    let row = |c: usize| {
+        let values: Vec<String> = corners.iter().map(|p| p[c].to_string()).collect();
+        values.join(" ")
+    };
+    let [x, y, z] = [0, 1, 2].map(row);
+    let count = corners.len();
+    let each = |v: &str| vec![v; count].join(" ");
+    let (zeros, bones) = (each("0"), each("3.000000"));
+    format!(
+        r#"<Points Count="{count}"><X>{x}</X><Y>{y}</Y><Z>{z}</Z></Points>
+  <Vertices Count="{count}"><TexcoordU>{zeros}</TexcoordU><TexcoordV>{zeros}</TexcoordV>
+    <BoneID>{bones}</BoneID></Vertices>
+  <Triangles Material="0"><PointIndices>{faces}</PointIndices>
+    <VertexIndices>{faces}</VertexIndices></Triangles>"#
+    )
+}
+
+/// The [`shape`] of a closed box `size` as wide as the trunk of [`plant`], its middle at `x`.
 fn tube(side: f32, x: f32, size: f32, inward: bool) -> String {
     let corners: Vec<[f32; 3]> = (0..8)
         .map(|i| {
@@ -18,10 +36,6 @@ fn tube(side: f32, x: f32, size: f32, inward: bool) -> String {
             ]
         })
         .collect();
-    let row = |c: usize| {
-        let values: Vec<String> = corners.iter().map(|p| p[c].to_string()).collect();
-        values.join(" ")
-    };
     // Counter-clockwise seen from outside where x, y and z are right-handed.
     let faces = "0 2 3 0 3 1 4 5 7 4 7 6 0 1 5 0 5 4 2 6 7 2 7 3 0 4 6 0 6 2 1 3 7 1 7 5";
     let faces = if inward {
@@ -29,16 +43,7 @@ fn tube(side: f32, x: f32, size: f32, inward: bool) -> String {
     } else {
         faces.into()
     };
-    let [x, y, z] = [0, 1, 2].map(row);
-    let eight = |v: &str| [v; 8].join(" ");
-    let (zeros, bones) = (eight("0"), eight("3.000000"));
-    format!(
-        r#"<Points Count="8"><X>{x}</X><Y>{y}</Y><Z>{z}</Z></Points>
-  <Vertices Count="8"><TexcoordU>{zeros}</TexcoordU><TexcoordV>{zeros}</TexcoordV>
-    <BoneID>{bones}</BoneID></Vertices>
-  <Triangles Material="0"><PointIndices>{faces}</PointIndices>
-    <VertexIndices>{faces}</VertexIndices></Triangles>"#
-    )
+    shape(&corners, &faces)
 }
 
 /// A plant with z up: a trunk, a closed box from z = 0 to 2, on one bone, and two leaves on
@@ -141,6 +146,49 @@ fn twigs_wound_inward_are_turned() {
             assert!(m.normals[t[0] as usize].dot(face) > 0.0, "{side}: {x}");
         }
     }
+}
+
+/// A branch that widens toward its open foot and whose triangles start at its tip faces outward, as
+/// the closed trunk beside it does.
+#[test]
+fn a_flared_branch_open_at_its_foot_faces_outward() {
+    // Rings of four about x = 6, from the tip down.
+    let rings = [(0.05, 3.0), (0.1, 2.0), (0.4, 1.0), (1.5, 0.0)];
+    let corners: Vec<[f32; 3]> = (rings.iter())
+        .flat_map(|&(r, z)| {
+            [(r, 0.0), (0.0, r), (-r, 0.0), (0.0, -r)].map(|(x, y)| [6.0 + x, y, z])
+        })
+        .collect();
+    let mut faces = vec![0, 1, 2, 0, 2, 3];
+    for ring in 0..3 {
+        for k in 0..4 {
+            let (a, b) = (4 * ring + k, 4 * ring + (k + 1) % 4);
+            faces.extend([a, a + 4, b + 4, a, b + 4, b]);
+        }
+    }
+    let faces: Vec<String> = faces.iter().map(ToString::to_string).collect();
+    let branch = format!(
+        "<Object>{}</Object></Objects>",
+        shape(&corners, &faces.join(" "))
+    );
+    let text = plant(1.0).replace("</Objects>", &branch);
+    let (m, _) = SpeedTree::parse(&text)
+        .and_then(|t| t.mesh())
+        .expect("a plant");
+    let mut sides = 0;
+    for t in m.indices.as_chunks::<3>().0 {
+        let [a, b, c] = t.map(|i| m.positions[i as usize]);
+        let out = (a + b + c) / 3.0 - Vec3::new(6.0, 0.0, 0.0);
+        if a.x > 4.0 && out.y < 2.9 {
+            sides += 1;
+            let out = Vec3::new(out.x, 0.0, out.z);
+            assert!(
+                out.dot((b - a).cross(c - a)) > 0.0,
+                "{a} {b} {c} inside out"
+            );
+        }
+    }
+    assert_eq!(sides, 24);
 }
 
 /// A plant that names a material, bone, mesh or vertex its file lacks is refused, and so are a

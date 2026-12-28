@@ -20,7 +20,7 @@ use crate::plants::{self, Layout};
 use crate::props;
 
 /// Raised whenever the same files are to cook to something else.
-const RECIPE: u32 = 4;
+const RECIPE: u32 = 5;
 const STAMP: &str = "stamp";
 const COVER: &str = "cover";
 const HEIGHTS: &str = "heights";
