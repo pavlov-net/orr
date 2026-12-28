@@ -597,10 +597,17 @@ public static const uint PHOTON_SEEN = 1u << 31;
 [Host] public static const uint PATH_VIEW_RECORD_WORDS = 1;
 // An update path's: the key and `CacheCell.carry` of the cell it last added to in its first word's
 // first three lanes, 0 (no cell's key) before it adds to one, then the vertex its last hit left for
-// the raygen to record, two words (`UpdateVertex`).
-[Host] public static const uint PATH_UPDATE_RECORD_WORDS = 3;
+// the raygen to record, three words (`UpdateVertex`), the last of which says what it is where
+// the scene's interiors scatter (UPDATE_AT_*).
+[Host] public static const uint PATH_UPDATE_RECORD_WORDS = 4;
 public static const uint UPDATE_CELL_AT = 0;
 public static const uint UPDATE_VERTEX_AT = 1;
+// A vertex on an opaque surface; a scatter in an interior's medium, whose last word's other lanes
+// then take the light its job's seeded walks found; and the end of the path in a cell, whose light
+// the weight then holds for the raygen to add.
+public static const uint UPDATE_AT_SURFACE = 0;
+public static const uint UPDATE_AT_SCATTER = 1;
+public static const uint UPDATE_AT_END = 2;
 // A view's under sparse paths: its first word, then the cell a path that is not its block's full one
 // feeds, that of its first bounce's hit.
 [Host] public static const uint PATH_SPARSE_VIEW_RECORD_WORDS = 3;

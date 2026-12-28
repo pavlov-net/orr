@@ -57,6 +57,16 @@ public static const float CACHE_STORE_SCALE = 1.0 / 256.0;
 // holds light.
 public static const uint CACHE_UP_LEVELS = 2;
 static const uint CACHE_UP_STREAM = 0x5F356495;
+
+// Points in the medium of a dielectric's interior have cells of their own, whose light comes from
+// every side: the mean radiance there, which a medium of albedo 1 scatters. Bucket 7 holds all of
+// it, and bucket 0, which no normal has, the part that readers which walk to the lights themselves
+// don't find (`cache_medium_indirect`, `CacheUpdate`). Light in a medium varies over its mean free
+// path rather than over a surface's detail, so these cells are this many levels above a surface's
+// there.
+static const uint CACHE_MEDIUM_LEVELS = 3;
+static const uint CACHE_BUCKET_INDIRECT = 0;
+static const uint CACHE_BUCKET_ALL = 7;
 // The parts of one sample that a cell's count adds up (`cache_add`).
 public static const uint CACHE_SAMPLE_PARTS = 4;
 
@@ -343,6 +353,34 @@ public bool cache_cell_up(WorldCacheGpu* c, SceneRoot* s, CacheCell cell, float3
     float3 q = p + (t * (u.x - 0.5) + b * (u.y - 0.5)) * coarse.size;
     coarse.key = cache_key(s.origin_cell, q, k, level, normal_bucket(n), coarse.carry);
     return true;
+}
+
+// The cell of all the light at render-space `p` in a medium. `u.w` blends levels, and `u.xyz`
+// jitter the point across one voxel when `jitter` is set.
+public CacheCell cache_medium_cell(WorldCacheGpu* c, SceneRoot* s, float3 p, float4 u, bool jitter)
+{
+    CacheCell cell;
+    cell.level = min(cache_level(c, s, nearest_focus(s, p, c.focus), u.w) + CACHE_MEDIUM_LEVELS, cache_max_level(c, s));
+    int k = c.base_cell_log2 + int(cell.level);
+    cell.size = exp2(float(k));
+    float3 q = jitter ? p + (u.xyz - 0.5) * cell.size : p;
+    cell.key = cache_key(s.origin_cell, q, k, cell.level, CACHE_BUCKET_ALL, cell.carry);
+    return cell;
+}
+
+// Whether an interior's medium of extinction `sigma_t` scatters light at render-space `p` in cells
+// that resolve it: no wider than its mean free path.
+public bool cache_medium_resolves(WorldCacheGpu* c, SceneRoot* s, float3 p, float3 sigma_t)
+{
+    uint level = min(cache_level(c, s, nearest_focus(s, p, c.focus), 0.5) + CACHE_MEDIUM_LEVELS, cache_max_level(c, s));
+    return max_component(sigma_t) * exp2(float(c.base_cell_log2 + int(level))) <= 1.0;
+}
+
+// The key of the cell of the indirect part of the light of `key`'s, a cell of all the light at a
+// point in a medium.
+public uint2 cache_medium_indirect_key(uint2 key)
+{
+    return uint2(key.x, (key.y & ((1u << (CACHE_BUCKET_SHIFT - 32)) - 1)) | (CACHE_BUCKET_INDIRECT << (CACHE_BUCKET_SHIFT - 32)));
 }
 
 // The first slot `key` may occupy, before masking to the capacity.
@@ -729,6 +767,36 @@ public bool cache_read_premultiplied(WorldCacheGpu* c, uint2 key, out float3 rad
             break;
     }
     return false;
+}
+
+// The resolved light of the cell of a point in a medium whose key is `key` and which left out the
+// bits `carry`, or of the finest cell above it that has settled where it has not, else of
+// whichever holds the most history; false where none holds any, or where none has settled unless
+// it is the `last` to ask.
+public bool cache_read_medium(WorldCacheGpu* c, SceneRoot* s, uint2 key, uint carry, bool last, out float3 radiance)
+{
+    float history = cache_read(c, key, radiance);
+    uint level = (key.y >> (CACHE_LEVEL_SHIFT - 32)) & CACHE_MAX_LEVEL;
+    for (uint k = 1; k <= CACHE_UP_LEVELS && !cache_settled(c, history) && level + k <= cache_max_level(c, s); k++)
+    {
+        float3 wider;
+        float samples = cache_read(c, cache_key_up(key, carry, k), wider);
+        if (samples > history)
+        {
+            history = samples;
+            radiance = wider;
+        }
+    }
+    return last ? history > 0.0 : cache_settled(c, history);
+}
+
+// The part of the mean radiance at render-space `p` in a medium that a froxel's own walks don't find,
+// 0 where no cell holds any, with `u` drawing the cell.
+public float3 cache_medium_indirect(WorldCacheGpu* c, SceneRoot* s, float3 p, float4 u)
+{
+    CacheCell cell = cache_medium_cell(c, s, p, u, true);
+    float3 radiance;
+    return cache_read_medium(c, s, cache_medium_indirect_key(cell.key), cell.carry, true, radiance) ? radiance : float3(0.0);
 }
 
 // `cache_read_up` by a path that may end there, counted as a hit or a miss.

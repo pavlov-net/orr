@@ -1234,11 +1234,20 @@ public float wavelength_sample(PathRoot r, uint2 pixel)
 }
 
 // The incident radiance the last point of a path in an interior, or at a layer past its dielectric
-// depth, takes from the world cache at `p`: the mean of its cells facing along and against `dir`.
-// Draws eight sampler dimensions.
+// depth, takes from the world cache at `p`: that of the medium's cell there, or the mean of the
+// surface cells facing along and against `dir` where none holds any or the view asks for no
+// bounces, as its froxels take none of a medium's cells then. Draws twelve sampler dimensions.
 public float3 interior_ambient(PathRoot r, float3 p, float3 dir, inout Sampler rng)
 {
     float3 sum = float3(0.0);
+    float4 u = rng.next4();
+    if (may(MAY_SCATTERING) && r.max_bounces > 0)
+    {
+        CacheCell cell = cache_medium_cell(r.cache, r.scene, p, u, true);
+        if (cache_read_medium(r.cache, r.scene, cell.key, cell.carry, true, sum))
+            return sum;
+        sum = float3(0.0);
+    }
     for (uint k = 0; k < 2; k++)
     {
         float3 n = k == 0 ? dir : -dir;
@@ -1290,10 +1299,19 @@ public struct CacheUpdate
     private uint carry[UPDATE_VERTICES];    // the cell's `CacheCell.carry`, for the cells above it
     float3 scale[UPDATE_VERTICES];      // 1 / (throughput x albedo) per channel, 0 where the albedo is
     float3 before[UPDATE_VERTICES];     // the path's radiance on arrival
+    // Of the vertices that are scatters in a medium (`scatters`), the path's radiance at arrival and
+    // what it gathered since that the froxels take themselves: the lights' along the straight way or
+    // the chain an estimate's own walk finds. Whether the path has `gone` on from its last vertex, to
+    // the next, the environment or a cell.
+    private float3 direct[UPDATE_VERTICES];
+    private uint scatters;
+    private bool gone;
 
     __init()
     {
         count = 0;
+        scatters = 0;
+        gone = false;
         for (uint i = 0; i < UPDATE_VERTICES; i++)
         {
             keys[i] = 0;
@@ -1301,6 +1319,7 @@ public struct CacheUpdate
             carry[i] = 0;
             scale[i] = float3(0.0);
             before[i] = float3(0.0);
+            direct[i] = float3(0.0);
         }
     }
 
@@ -1309,30 +1328,67 @@ public struct CacheUpdate
     // `albedo` (`pack_rgb9e5`), with `radiance` gathered, and drew `u` for it: whether it adds to
     // a cell for the vertex, and that cell's key and `CacheCell.carry` in `fed`.
     [mutating]
-    bool vertex(PathRoot r, float3 weight, uint albedo, float3 position, float3 normal, float3 radiance, float u, out uint3 fed)
+    bool vertex(PathRoot r, float3 weight, uint albedo, float3 position, float3 normal, float3 radiance, float u, bool scatter, out uint3 fed)
     {
         fed = uint3(0);
+        reached(radiance);
         if (count >= UPDATE_VERTICES || !any(weight > 1e-6))
             return false;
-        CacheCell cell = cache_cell(r.cache, r.scene, position, normal, float3(0.5, 0.5, u), false);
+        CacheCell cell;
+        if (may(MAY_SCATTERING) && scatter)
+        {
+            cell = cache_medium_cell(r.cache, r.scene, position, float4(float3(0.5), u), false);
+            scatters |= 1u << count;
+        }
+        else
+            cell = cache_cell(r.cache, r.scene, position, normal, float3(0.5, 0.5, u), false);
+        gone = false;
         fed = uint3(cell.key, cell.carry);
         keys[count] = cell.key;
         carry[count] = cell.carry;
         this.albedo[count] = albedo;
         scale[count] = select(weight > 1e-6, 1.0 / weight, float3(0.0));
         before[count] = radiance;
+        direct[count] = float3(0.0);
         count++;
         return true;
+    }
+
+    // The seeded walks of the last vertex's job brought the path `radiance`.
+    [mutating]
+    void strayed(float3 radiance)
+    {
+        if (count > 0 && !gone)
+            direct[count - 1] -= radiance;
+    }
+
+    // The path reached a vertex, the environment, or its end in a cell, with `radiance` gathered.
+    [mutating]
+    void reached(float3 radiance)
+    {
+        if (!may(MAY_SCATTERING) || gone || count == 0)
+            return;
+        gone = true;
+        direct[count - 1] += radiance;
     }
 
     // The path ended with `radiance`.
     [mutating]
     void finish(PathRoot r, float3 radiance)
     {
+        reached(radiance);
         for (uint i = 0; i < count; i++)
         {
             float3 sample = (radiance - before[i]) * scale[i];
-            cache_add_up(r.cache, r.scene, keys[i], carry[i], r.frame, sample, unpack_rgb9e5(albedo[i]), i == 0);
+            bool in_medium = may(MAY_SCATTERING) && (scatters & (1u << i)) != 0;
+            // A medium's light is the same from every side it is seen from.
+            bool fills = i == 0 && !in_medium;
+            cache_add_up(r.cache, r.scene, keys[i], carry[i], r.frame, sample, unpack_rgb9e5(albedo[i]), fills);
+            if (in_medium)
+            {
+                float3 indirect = (radiance - direct[i]) * scale[i];
+                cache_add_up(r.cache, r.scene, cache_medium_indirect_key(keys[i]), carry[i], r.frame, indirect, float3(1.0), false);
+            }
         }
     }
 }

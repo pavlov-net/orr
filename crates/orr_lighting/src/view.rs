@@ -2573,10 +2573,14 @@ impl LightingKernels {
             sparse_paths(scene, pass.scene_features, lighting) && scene.premultiplied_cache();
         let pixel_fraction = lighting.pixel_fraction.clamp(MIN_PIXEL_FRACTION, 1.0);
         // The full paths of sparse paths feed the world cache as update paths do, but where only
-        // some run or a layer before the first surface may split them by wavelength.
+        // some run or a layer before the first surface may split them by wavelength. The light
+        // inside a medium around the eye comes from update paths alone.
+        let murky = lighting.camera_medium.is_some()
+            && (pass.scene_features).contains(SceneFeatures::SCATTERING_INTERIORS);
         let updates = !reference
             && !(sparse_paths
                 && pixel_fraction >= 1.0
+                && !murky
                 && !disperses(pass.scene_features, lighting));
         let first = updates && scene.first_view(pass.frame);
         let update_block = scene.world_cache_settings().update_block * if first { 1 } else { 2 };
