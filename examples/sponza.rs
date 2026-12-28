@@ -50,8 +50,8 @@ use orr::lighting::{
 };
 use orr::math::{Affine3, DVec3, Vec3};
 use orr::output::{
-    AccumulatedImage, Accumulator, AutoExposure, Display, DisplayRequest, Exposure, Gt7Params,
-    HookPass, LocalExposure, MeterWeights, Reconstruction, ScreenshotRequest, UiPass, ViewOutput,
+    AccumulatedImage, Accumulator, AutoExposure, DisplayRequest, Exposure, Gt7Params, HookPass,
+    LocalExposure, MeterWeights, Reconstruction, ScreenshotRequest, UiPass, ViewOutput,
 };
 use orr::pack::{AssetId, Target};
 use orr::scene::{
@@ -62,7 +62,6 @@ use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_atmosphere::presets::solar_disc;
 use orr_atmosphere::{Atmosphere, AtmosphereState};
 use orr_cook::{ArchiveSpec, AssetSpec, GltfSettings, Manifest, Source};
-use orr_examples::changes::{Movers, Path as Way, level, scaled, seconds};
 use orr_examples::fetch::{TempDir, download_all};
 use orr_examples::fly::{Camera, note_view};
 use orr_examples::grade::GradeFile;
@@ -346,16 +345,9 @@ fn run(options: &Options) -> Option<Capture> {
     let mut grade = options
         .value("--grade")
         .map(|p| GradeFile::new(Path::new(p), TONEMAP));
-    let mut display = window.as_ref().map(|w| {
-        Display::new(
-            gpu,
-            w.window_handle(),
-            w.display_handle(),
-            &request(hdr),
-            desc.frames_in_flight,
-        )
-        .expect("display")
-    });
+    let mut display = window
+        .as_ref()
+        .map(|w| w.open_display(gpu, &request(hdr), desc.frames_in_flight));
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     if reconstruction != Reconstruction::Off || std::env::var_os("ORR_REC").is_some() {
         let on = enable_reconstruction(&mut renderer);
@@ -365,24 +357,6 @@ fn run(options: &Options) -> Option<Capture> {
         );
     }
     let _workers = Workers::machine(renderer.loading());
-    let ball = |x: f32, y: f32, z: f32, velocity: Vec3| {
-        Some(Way {
-            from: Vec3::new(x, y, z),
-            velocity,
-            size: 0.4,
-        })
-    };
-    // At walking pace over the court's floor, which lies about 1 m under the origin.
-    let mut movers = Movers::load(
-        &mut renderer,
-        [
-            ball(-1.0, FLOOR as f32 + 0.45, -2.2, Vec3::Z * 1.4),
-            ball(1.0, FLOOR as f32 + 0.45, 1.6, Vec3::NEG_Z * 1.0),
-            ball(2.6, 0.0, -1.6, Vec3::Z * 0.6),
-            None,
-        ],
-        0.0,
-    );
     let (mount, mut frame) = mount_at(&mut renderer, PackSource::Memory(cook(gltf)), FIRST_FRAME);
     drop(copied);
 
@@ -397,7 +371,7 @@ fn run(options: &Options) -> Option<Capture> {
     let scene = renderer
         .create_scene(
             &SceneDesc {
-                global_instances: 8,
+                global_instances: 1,
                 ..SceneDesc::default()
             },
             &SceneLightingSettings {
@@ -494,7 +468,6 @@ fn run(options: &Options) -> Option<Capture> {
             primary_di_candidates: candidates.unwrap_or(defaults.primary_di_candidates),
             ..defaults
         }
-        .exp_knobs()
     };
     let out_hdr = options.value("--out-hdr").map(PathBuf::from);
     let capture = options.headless || options.out.is_some() || out_hdr.is_some();
@@ -607,12 +580,8 @@ fn run(options: &Options) -> Option<Capture> {
         let position = camera.position;
         {
             let mut w = f.scene(scene).expect("scene writer");
-            // Three degrees a second, about 700 times as fast as the real one.
-            let along = seconds("sun-moves").unwrap_or(0.0) as f32 * 3.0;
-            let light = Light::Directional(solar_disc(direction([sun[0] - along, sun[1]])));
-            w.set_light(sun_light, &scaled(&light, level("sun")))
+            w.set_light(sun_light, &Light::Directional(solar_disc(direction(sun))))
                 .expect("sun");
-            movers.update(&mut w);
         }
         let view = LitView {
             scene,

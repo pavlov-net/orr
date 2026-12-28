@@ -8,28 +8,15 @@ fn main() {
         PathBuilder, PolychromeSprite, Quad, RenderImageParams, ScaledPixels, Scene,
         linear_color_stop, linear_gradient, point, px, rgba, size,
     };
-    use orr::output::{CalibrationPattern, Display, DisplayRequest};
+    use orr::output::{CalibrationPattern, DisplayRequest};
     use orr::scene::{FrameTime, RendererDesc};
     use orr::{FrameDesc, Renderer};
     use orr_examples::{device, window::Window};
 
-    if !cfg!(any(windows, target_os = "macos")) {
-        orr_examples::init_logging();
-        log::error!("this example needs Win32 or AppKit presentation");
-        return;
-    }
-
     let gpu = device();
     let mut window = Window::new("orr GPUI overlay", 720, 480);
     let desc = RendererDesc::default();
-    let mut display = Display::new(
-        gpu,
-        window.window_handle(),
-        window.display_handle(),
-        &DisplayRequest::default(),
-        desc.frames_in_flight,
-    )
-    .expect("display");
+    let mut display = window.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight);
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     let mut painter = orr_gpui::Painter::new(gpu).expect("GPUI painter");
 

@@ -2140,8 +2140,9 @@ impl ResolvedMesh {
                 .map(|&(_, bytes, _)| u64::from(bytes))
                 .sum();
             let paged = paged / size_of::<orr_pack::mesh::Node>() as u64;
+            let nodes = self.header.nodes.count + paged as u32;
             CopyWork {
-                nodes: self.header.nodes.count + paged as u32,
+                nodes,
                 items: self
                     .groups
                     .iter()
@@ -2150,6 +2151,8 @@ impl ResolvedMesh {
                 clusters: self.gpu.cluster_count,
                 rt_clusters: self.gpu.cluster_count,
                 rt_blas: 1,
+                rt_nodes: nodes,
+                rt_first_nodes: self.roots,
                 first_nodes: self.roots,
                 first_items: 1,
             }

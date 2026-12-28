@@ -42,9 +42,9 @@ use orr_pack::names::{MaterialName, ModelName};
 use orr_pack::skeleton::{SkeletonInfo, Trs};
 use orr_pack::{Archive, AssetId, Class, Entry, Span, Target};
 use orr_scene::testing::{
-    COPY_FAR, CUT_FELL_BACK, RT_CUT_BUILT, RT_FADING, RT_STEP_SHIFT, RT_WRITTEN, RUN_CUT_SHIFT,
-    assert_clean, device, load_meshes, mount_pending, read_buffer, read_texture, renderer_desc,
-    table_entries, visible_clusters, wait,
+    COPY_FAR, CUT_FELL_BACK, ORIGIN_STRAND, RT_CUT_BUILT, RT_FADING, RT_STEP_SHIFT, RT_WRITTEN,
+    RUN_CUT_SHIFT, assert_clean, device, load_meshes, mount_pending, read_buffer, read_texture,
+    renderer_desc, table_entries, visible_clusters, wait,
 };
 use orr_scene::{
     BoundTexture, ClusterRef, ClusterWork, CopyVariant, CutGpu, DebugLod, Decal, DecalChannels,
@@ -60,6 +60,7 @@ use orr_scene::{
     RequestSource, SkinStats,
 };
 use test_util::images::{Image, Pixels, flip};
+use tests::pack::dispatch_entry;
 use tests::scene::shaders::{
     choose, codec, drift, edit_elements, fracture, grid, pose, skin_pose, stretch, surface_at,
     surface_params, trace, triangle_at, triangle_point,
@@ -218,6 +219,7 @@ const THIN_TWO_SIDED: u32 = 1;
 const EXTENDED: u32 = 4;
 const SUBSURFACE: u32 = 8;
 const LAYERS: u32 = 16;
+const HAIR: u32 = 128;
 const BSDF_THIN_WALLED: u32 = 1;
 const BSDF_COAT_FRAME: u32 = 64;
 
@@ -276,10 +278,75 @@ fn angle(a: [f32; 3], b: [f32; 3]) -> f64 {
     a.cross(b).length().atan2(a.dot(b))
 }
 
+/// `cases` through `encode_gsurface` and back: the words kept and what `decode_gsurface` gives.
+fn round_trip(cases: &[codec::Case]) -> (Vec<codec::Words>, Vec<codec::Case>) {
+    let d = device();
+    let n = cases.len();
+    let input = upload(bytemuck::cast_slice(cases), "codec input");
+    let words = d
+        .gpu_malloc::<codec::Words>(MemoryKind::Readback, n as u64, "words")
+        .unwrap();
+    let decoded = d
+        .gpu_malloc::<codec::Case>(MemoryKind::Readback, n as u64, "decoded")
+        .unwrap();
+    let root = upload(
+        bytemuck::bytes_of(&codec::Root {
+            cases: input.gpu().cast(),
+            words: words.gpu(),
+            decoded: decoded.gpu(),
+            count: n as u32,
+            pad0: 0,
+        }),
+        "codec root",
+    );
+    dispatch_entry(
+        &codec::MODULE,
+        "round_trip",
+        root.gpu().cast::<codec::Root>(),
+        n.div_ceil(64) as u32,
+    );
+    (
+        words.as_slice().unwrap().to_vec(),
+        decoded.as_slice().unwrap().to_vec(),
+    )
+}
+
+/// Hair's strand comes back as thick as it was, since rays that go through it
+/// start on its far side, and along where it ran.
+#[test]
+fn gbuffer_words_keep_a_strands_radius() {
+    let _serial = serial();
+    let mut rng = Lcg(11);
+    let cases: Vec<codec::Case> = Vec::from_fn(1024, |_| {
+        let mut c: codec::Case = bytemuck::Zeroable::zeroed();
+        let normal = rng.unit();
+        let radius = 1e-5 * 1e5f32.powf(rng.next());
+        c.normal = arr(normal);
+        c.geometric_normal = c.normal;
+        c.strand = arr(normal.cross(rng.unit()).normalize() * radius);
+        c.raster_error = 1e-3 * rng.next();
+        c.flags = HAIR | (ORIGIN_STRAND << 5);
+        c
+    });
+    let (_, decoded) = round_trip(&cases);
+    for (i, (c, g)) in cases.iter().zip(&decoded).enumerate() {
+        assert_eq!(g.flags, c.flags, "case {i} flags");
+        let [radius, kept] = [c, g].map(|s| Vec3::from(s.strand).length());
+        assert!(
+            (kept - radius).abs() <= 2e-6 * radius,
+            "case {i}: a radius of {radius} came back as {kept}"
+        );
+        let turned = angle(g.strand, c.strand);
+        assert!(turned < 1.5e-4, "case {i}: turned by {turned}");
+        assert_eq!(g.geometric_normal, g.normal, "case {i} geometric normal");
+        assert!(g.raster_error >= c.raster_error, "case {i} raster error");
+    }
+    assert_clean();
+}
+
 #[test]
 fn gbuffer_words_decode_on_the_cpu_and_round_trip_within_their_precision() {
     let _serial = serial();
-    let d = device();
     const N: usize = 4096;
     let mut rng = Lcg(7);
     // GGX roughness: both ends, the sharp lobes and the rest.
@@ -366,34 +433,7 @@ fn gbuffer_words_decode_on_the_cpu_and_round_trip_within_their_precision() {
         }
         c
     });
-    let input = upload(bytemuck::cast_slice(&cases), "codec input");
-    let words = d
-        .gpu_malloc::<codec::Words>(MemoryKind::Readback, N as u64, "words")
-        .unwrap();
-    let decoded = d
-        .gpu_malloc::<codec::Case>(MemoryKind::Readback, N as u64, "decoded")
-        .unwrap();
-    let root = upload(
-        bytemuck::bytes_of(&codec::Root {
-            cases: input.gpu().cast(),
-            words: words.gpu(),
-            decoded: decoded.gpu(),
-            count: N as u32,
-            pad0: 0,
-        }),
-        "codec root",
-    );
-    let p = pipeline(&codec::MODULE, "round_trip");
-    let render = d.queue(QueueKind::Render).unwrap();
-    let mut list = render.command_list().unwrap();
-    list.dispatch(
-        &p,
-        root.gpu().cast::<codec::Root>(),
-        [N.div_ceil(64) as u32, 1, 1],
-    );
-    list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
-    wait(render.submit(vec![list], &[]).unwrap());
-
+    let (words, decoded) = round_trip(&cases);
     let step8 = 0.5 / 255.0 + 1e-6;
     let close = |a: f32, b: f32, tol: f32, what: &str, i: usize| {
         assert!((a - b).abs() <= tol, "case {i} {what}: {a} vs {b}");
@@ -404,12 +444,7 @@ fn gbuffer_words_decode_on_the_cpu_and_round_trip_within_their_precision() {
         }
     };
     let srgb3 = |v: [f32; 3]| v.map(|c| srgb_encode(c.clamp(0.0, 1.0)));
-    for (i, ((c, w), g)) in cases
-        .iter()
-        .zip(words.as_slice().unwrap())
-        .zip(decoded.as_slice().unwrap())
-        .enumerate()
-    {
+    for (i, ((c, w), g)) in cases.iter().zip(&words).zip(&decoded).enumerate() {
         // The GPU decode is the contract's layout.
         let cpu = decode_core(w.a, w.b);
         close3(
@@ -680,7 +715,6 @@ fn gbuffer_words_decode_on_the_cpu_and_round_trip_within_their_precision() {
         }
     }
     // Every level of each ramp stays distinct.
-    let decoded = decoded.as_slice().unwrap();
     for i in 1..256 * RAMPS.len() {
         if i % 256 != 0 {
             assert_ne!(
@@ -3264,23 +3298,37 @@ fn camera_rays_hit_what_the_raster_drew() {
     assert_clean();
 }
 
-/// A frame of `placed` as `shot` moves it, seen by a view that rasters and by one that traces its
-/// camera rays, of the histories `views`.
+/// A frame of `placed` as `shot` moves it, seen by a view of each history of `views`, which draws
+/// the scene or, where its flag is not set, traces its camera rays.
+fn shoot_views<const N: usize>(
+    w: &mut World,
+    placed: &Placed,
+    shot: &Shot,
+    views: [(ViewHistoryId, bool); N],
+) -> [RasterView; N] {
+    let mut f = begin_shot(w, placed, shot, |_| {});
+    f.update_scenes(&mut |_| {}).unwrap();
+    let views = views.map(|(history, drawn)| {
+        let view = shot_view(placed, shot, history);
+        if drawn {
+            f.raster_view(&view).unwrap()
+        } else {
+            f.traced_view(&view, &[], None, false).unwrap()
+        }
+    });
+    wait(f.end(&[]).unwrap());
+    views
+}
+
+/// What a view that draws the scene and one that traces its camera rays hold of `shot`, of the
+/// histories `views`.
 fn shoot_both(
     w: &mut World,
     placed: &Placed,
     shot: &Shot,
-    views: [ViewHistoryId; 2],
+    [raster, traced]: [ViewHistoryId; 2],
 ) -> [Frame; 2] {
-    let mut f = begin_shot(w, placed, shot, |_| {});
-    f.update_scenes(&mut |_| {}).unwrap();
-    let [raster, traced] = views.map(|history| shot_view(placed, shot, history));
-    let views = [
-        f.raster_view(&raster).unwrap(),
-        f.traced_view(&traced, &[], None, false).unwrap(),
-    ];
-    wait(f.end(&[]).unwrap());
-    views.map(|v| read_back(&v))
+    shoot_views(w, placed, shot, [(raster, true), (traced, false)]).map(|v| read_back(&v))
 }
 
 /// A view that traces its camera rays holds what one that rasters does: the same copy, cluster and
@@ -8618,13 +8666,15 @@ struct CutRead {
     clusters: GpuPtr<ClusterRef>,
 }
 
+/// The cut tables of the scene that `view` drew.
 fn read_cut(view: &RasterView, slots: u32) -> CutRead {
     let (cut, counters) = cut_tables(view);
     let root: SceneRoot = read_buffer(view.scene, 1)[0];
-    let n = counters[2].min(cut.candidate_capacity);
+    let raster: RasterGpu = read_buffer(view.raster, 1)[0];
+    let n = counters[2].min(raster.candidate_capacity);
     let e = counters[5];
     CutRead {
-        candidates: read_buffer(cut.candidates, u64::from(n.max(1)))[..n as usize].to_vec(),
+        candidates: read_buffer(raster.candidates, u64::from(n.max(1)))[..n as usize].to_vec(),
         slots: read_buffer(cut.slots, u64::from(slots)),
         clas: read_buffer(cut.clas, u64::from(e.max(1)))[..e as usize].to_vec(),
         clusters: root.clusters,
@@ -8968,6 +9018,45 @@ fn the_traversal_takes_the_cluster_rule_over_every_cluster() {
     }
     assert!(levels.len() >= 3, "the cut spans levels {levels:?}");
     assert_eq!(cut.counters[8], 0, "no node dropped");
+    assert_clean();
+}
+
+/// A frame whose views all trace their camera rays writes no raster candidates and gathers its
+/// ray-tracing cuts all the same. One with views that draw the scene writes them once however many
+/// they are, whole, after a view that traces its rays too.
+#[test]
+fn raster_candidates_are_written_once_in_the_frames_whose_views_draw_the_scene() {
+    let _serial = serial();
+    let mut w = traversed_world();
+    let items = dag_items();
+    let placed = place(&mut w, &items);
+    let [a, b] = [(); 2].map(|()| w.scenes.create_view_history().unwrap());
+    let shot = |frame| {
+        let (eye, target) = (DVec3::new(0.3, 1.2, 4.0), DVec3::new(0.0, 0.0, -10.0));
+        Shot::at(eye, target, frame)
+    };
+    let cuts = |view: &RasterView| {
+        let cut = read_cut(view, placed.count);
+        assert_eq!(cut.counters[9], 0, "candidate items dropped");
+        let of = |(range, item): (&InstanceRange, &Item)| {
+            cut.raster(&CpuMesh::of(item.model), range.first)
+        };
+        let copies: Vec<BTreeSet<u32>> = placed.ranges.iter().zip(&items).map(of).collect();
+        assert!(copies.iter().all(|c| !c.is_empty()), "every copy is drawn");
+        (cut.counters[2], copies)
+    };
+    for frame in 1..3 {
+        let [_, last] = shoot_views(&mut w, &placed, &shot(frame), [(a, false), (b, false)]);
+        let (_, counters) = cut_tables(&last);
+        assert_eq!(counters[2], 0, "candidate items no view draws");
+        assert!(counters[5] > 0, "clusters of the ray-tracing cuts");
+    }
+    let [_, after] = shoot_views(&mut w, &placed, &shot(3), [(a, false), (b, true)]);
+    let want = cuts(&after);
+    let both = shoot_views(&mut w, &placed, &shot(4), [(a, true), (b, true)]);
+    assert_eq!(both.each_ref().map(cuts), [want.clone(), want.clone()]);
+    let [alone] = shoot_views(&mut w, &placed, &shot(5), [(a, true)]);
+    assert_eq!(cuts(&alone), want);
     assert_clean();
 }
 
@@ -11424,6 +11513,72 @@ fn settle_walled(
             return (g, d);
         }
     }
+}
+
+/// A copy that comes into view is cut as the views the frame rendered before saw it: after a view
+/// that traces its camera rays, the one that draws the scene takes the hidden threshold over what
+/// that render hid, as a CPU reference over its camera and HZB says, though the copy stood far
+/// off in the frame before.
+#[test]
+fn raster_candidates_follow_what_the_frames_earlier_views_saw() {
+    let _serial = serial();
+    const ERROR_PIXELS: f32 = 0.004;
+    let bytes = fine_ground_pack();
+    // A band between the thresholds wide enough to take groups of several levels.
+    let desc = RendererDesc {
+        raster_error_pixels: ERROR_PIXELS,
+        rt_error_pixels: ERROR_PIXELS,
+        culled_error_scale: 4.0,
+        ..renderer_desc()
+    };
+    let mut w = World::with_pack(&desc, bytes);
+    let items = walled_fine_ground();
+    let placed = place(&mut w, &items);
+    let mut frame = 0;
+    settle_walled(&mut w, &placed, &mut frame, &[]);
+    let views = [
+        (w.scenes.create_view_history().unwrap(), false),
+        (w.scenes.create_view_history().unwrap(), true),
+    ];
+    let eye = DVec3::new(0.3, 1.2, 4.0);
+    let mut shot = |x: f32| {
+        frame += 1;
+        let at = items[0].at + x * Vec3::X;
+        let mut shot = Shot::at(eye, DVec3::new(0.0, 0.0, -10.0), frame);
+        shot.moved = vec![(0, Affine3::from_mat3_translation(items[0].linear, at))];
+        shoot_views(&mut w, &placed, &shot, views)
+    };
+    for _ in 0..2 {
+        shot(1000.0);
+    }
+    let [traced, drawn] = shot(0.0);
+    let cut = read_cut(&drawn, placed.count);
+    let (pages, _, nodes) = mesh_pages(&w, w.model("fine ground"));
+    let resident = Resident {
+        pages: pages.iter().map(|&a| a != 0).collect(),
+        nodes: nodes.iter().map(|&a| a != 0).collect(),
+    };
+    let m = CpuMesh::of_pack(bytes, "fine ground");
+    let clusters = m.clusters();
+    let raster = cut.raster(&m, placed.ranges[0].first);
+    assert_whole(&m, &clusters, &raster, "the returned ground");
+    let seen = SeenRender::of(&traced, eye);
+    let culled = desc.culled_error_scale;
+    let (want, near, decided) = seen_rule_cut(
+        &m,
+        &clusters,
+        &items[0],
+        ERROR_PIXELS,
+        culled,
+        &seen,
+        &resident,
+    );
+    assert_cut(&raster, &want, &near, "the returned ground");
+    assert!(
+        decided.difference(&near).next().is_some(),
+        "no cluster is the hidden threshold's"
+    );
+    assert_clean();
 }
 
 /// The streaming grounds behind and before a wall. Under an ample mesh page pool the view

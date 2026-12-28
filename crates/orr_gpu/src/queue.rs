@@ -184,15 +184,96 @@ pub struct PassResult {
     pub counters: Option<crate::PassCounters>,
 }
 
+/// The time the GPU was at work, where passes that overlap count once, whichever frames and queues
+/// they belong to. A pass's own [`PassResult::gpu_ms`] includes what it shared with others, so a
+/// sum of them counts shared time more than once.
+#[derive(Clone, Debug, Default)]
+pub struct GpuBusy {
+    /// Times counted so far, apart and in order.
+    counted: Vec<(Instant, Instant)>,
+}
+
+impl GpuBusy {
+    /// How far back [`Self::add`] looks for work that `passes` ran beside.
+    const KEPT: Duration = Duration::from_secs(1);
+
+    /// Milliseconds that `passes`, of one frame, were at work and no pass of an earlier call was.
+    /// Give it every frame in order. A pass without [`PassResult::cpu`] counts whole.
+    pub fn add<'a>(&mut self, passes: impl IntoIterator<Item = &'a PassResult>) -> f64 {
+        let mut unplaced = 0.0;
+        let mut spans = Vec::new();
+        for p in passes {
+            match p.cpu {
+                Some(span) => spans.push(span),
+                None => unplaced += p.gpu_ms,
+            }
+        }
+        unplaced + 1e3 * self.add_spans(spans).as_secs_f64()
+    }
+
+    fn add_spans(&mut self, spans: Vec<(Instant, Instant)>) -> Duration {
+        let Some(&(first, _)) = spans.iter().min() else {
+            return Duration::ZERO;
+        };
+        let length = |spans: &[(Instant, Instant)]| -> Duration {
+            spans.iter().map(|(begin, end)| *end - *begin).sum()
+        };
+        // Only the times that end after the first of these begins can overlap them.
+        let apart = self.counted.partition_point(|&(_, end)| end < first);
+        let mut merged = self.counted.split_off(apart);
+        let before = length(&merged);
+        merged.extend(spans);
+        merged.sort();
+        merged.dedup_by(|next, last| {
+            let joined = next.0 <= last.1;
+            if joined {
+                last.1 = last.1.max(next.1);
+            }
+            joined
+        });
+        let added = length(&merged) - before;
+        self.counted.append(&mut merged);
+        if let Some(&(_, newest)) = self.counted.last() {
+            let old = |&(_, end): &(Instant, Instant)| newest.duration_since(end) >= Self::KEPT;
+            self.counted.drain(..self.counted.partition_point(old));
+        }
+        added
+    }
+}
+
 /// Shader invocation counts of a pass.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PipelineStats {
     /// Compute shader invocations.
     pub compute: u64,
-    /// Task shader invocations.
-    pub task: u64,
-    /// Mesh shader invocations.
-    pub mesh: u64,
+    /// Task shader invocations; `None` where the queue or the device doesn't count them.
+    pub task: Option<u64>,
+    /// Mesh shader invocations; `None` where the queue or the device doesn't count them.
+    pub mesh: Option<u64>,
     /// Pixel shader invocations.
     pub pixel: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn busy_time_counts_work_side_by_side_once() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut busy = GpuBusy::default();
+        let mut add = |spans: &[(u64, u64)]| {
+            let spans = spans.iter().map(|&(a, b)| (at(a), at(b))).collect();
+            busy.add_spans(spans).as_millis()
+        };
+        // Paths, then output passes, then compose after an idle gap.
+        assert_eq!(add(&[(0, 6), (6, 10), (14, 15)]), 11);
+        // The next frame's paths run beside those output passes, through the gap and past compose.
+        assert_eq!(add(&[(7, 16), (16, 20)]), 9);
+        assert_eq!(add(&[(5, 18)]), 0);
+        // Long after, nothing older is kept.
+        assert_eq!(add(&[(5000, 5003)]), 3);
+        assert_eq!(busy.counted.len(), 1);
+    }
 }

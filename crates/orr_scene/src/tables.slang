@@ -1573,6 +1573,16 @@ public InstanceGpu copy_record(SceneRoot* s, uint copy)
     return inst;
 }
 
+/// Whether the raster takes some cluster of slot `slot`'s copy, of record `inst`: dielectric and
+/// presence clusters raster into the layer tiles wherever camera rays may meet them.
+public bool copy_rastered(SceneRoot* s, uint slot, InstanceGpu inst)
+{
+    if (inst.flags == 0 || (s.slot_state[slot].rt_flags & RT_STOOD_IN) != 0)
+        return false;
+    MeshGpu* mesh = s.meshes + s.models[inst.model].mesh;
+    return (mesh_has_layers(mesh) && layer_traced(inst.flags)) || (mesh_has_opaque(mesh) && opaque_rastered(inst.flags));
+}
+
 /// How much of chain step `step` a copy shows: 1 at its step outside a fade; while fading,
 /// its share of the fade, `fade / CHAIN_FADE_FRAMES` for the step it fades to.
 public float step_presence(SlotStateGpu st, uint step)

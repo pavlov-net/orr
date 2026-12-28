@@ -35,7 +35,7 @@ use orr::gpu::{
 use orr::lighting::{SceneLightingSettings, ViewLighting};
 use orr::math::camera::rh::view;
 use orr::math::{Affine3, DVec3, Vec2, Vec3};
-use orr::output::{Display, DisplayRequest, ScreenshotRequest, ViewOutput};
+use orr::output::{DisplayRequest, ScreenshotRequest, ViewOutput};
 use orr::pack::material::Material;
 use orr::pack::mesh::MeshInfo;
 use orr::pack::model::ModelInfo;
@@ -428,16 +428,9 @@ fn run(options: &Options) -> Option<Capture> {
         kernels: &KERNELS,
         ..RendererDesc::default()
     };
-    let mut display = window.as_ref().map(|w| {
-        Display::new(
-            gpu,
-            w.window_handle(),
-            w.display_handle(),
-            &DisplayRequest::default(),
-            desc.frames_in_flight,
-        )
-        .expect("display")
-    });
+    let mut display = window
+        .as_ref()
+        .map(|w| w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight));
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     enable_reconstruction(&mut renderer);
     let _workers = Workers::machine(renderer.loading());

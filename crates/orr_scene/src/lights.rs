@@ -31,6 +31,10 @@ pub struct LightTables {
     /// Clusters the set producers' batches hold between them at most, and room to spare: it
     /// grows as the tables do, and no frame's producers emit more.
     pub producer_clusters: u32,
+    /// How many times, wrapping, point, sphere and rect lights set anew changed enough of the lamplight
+    /// around the scene's foci that light kept from earlier frames is out of date. Flicker doesn't
+    /// count, nor does an emissive surface.
+    pub brightness_changes: u32,
 }
 
 /// A light. Colors are linear Rec.2020. A point, sphere or rect light without `shadows` lights
@@ -306,11 +310,13 @@ pub(crate) struct LightKinds {
     set: std::collections::HashMap<u32, crate::SceneFeatures>,
     /// Per feature bit, the lights that bring it.
     counts: std::collections::HashMap<u64, u32>,
+    pub(crate) brightness: crate::brightness::Brightness,
 }
 
 impl LightKinds {
     /// Records what light `id` now is.
     pub(crate) fn set(&mut self, id: u32, light: Option<&Light>) {
+        self.brightness.set(id, light);
         let now = light.map(light_features);
         let was = match now {
             Some(f) => self.set.insert(id, f),
@@ -331,21 +337,5 @@ impl LightKinds {
     pub(crate) fn features(&self) -> crate::SceneFeatures {
         let held = self.counts.iter().filter(|(_, n)| **n > 0);
         crate::SceneFeatures(held.fold(0, |out, (&b, _)| out | b))
-    }
-}
-
-/// Experiment: how many times a light's brightness has moved by a tenth or more.
-pub static BRIGHTNESS_CHANGES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
-/// Counts in [`BRIGHTNESS_CHANGES`] a light whose color is more than a tenth off the last it counted.
-pub(crate) fn note_brightness(id: u32, color: [f32; 3]) {
-    static LAST: std::sync::Mutex<std::collections::BTreeMap<u32, f32>> =
-        std::sync::Mutex::new(std::collections::BTreeMap::new());
-    let now = color[0] + color[1] + color[2];
-    let mut last = LAST.lock().unwrap();
-    let was = last.entry(id).or_insert(now);
-    if (now - *was).abs() > 0.1 * now.max(*was) {
-        *was = now;
-        BRIGHTNESS_CHANGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 }
