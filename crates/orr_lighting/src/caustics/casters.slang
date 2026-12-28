@@ -681,6 +681,7 @@ void weigh(uint lane: SV_GroupIndex)
         p.absent = 0.0;
         p.empty = 0.0;
         p.room = 1.0;
+        p.shots = 0;
     }
     bool jumps = distance(root.focus.xyz, p.focus) > CAUSTIC_CUT;
     follow_changes(p, print);

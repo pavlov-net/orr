@@ -256,7 +256,8 @@ public struct PhotonSourceGpu
     uint _pad0;              // `RayList.count`
     uint3 resolves;
     uint3 finishes;
-    uint shots;              // frames so far whose photons ran, by which their samples are numbered
+    // The frames since a clear whose photons ran, which number their samples.
+    uint shots;
 }
 
 // A reference photon: where it deposited, the receiver's geometric normal on its side, its flux
