@@ -25,6 +25,7 @@ orr_test(
         "//:LICENSE-MIT",
         "//:MODULE.bazel",
         "//:THIRD_PARTY_LICENSES.md",
+        "//:mise.toml",
         "//:rust-toolchain.toml",
         "//bazel:orr.bzl",
         "//crates/orr:manifest",
