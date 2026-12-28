@@ -163,8 +163,9 @@ pub struct PassResult {
     /// while the GPU runs other processes' work: on a shared GPU a pass reads that too.
     pub gpu_ms: f64,
     /// Begin and end on the CPU clock; `None` without
-    /// [`Caps::calibrated_timestamps`](crate::Caps::calibrated_timestamps) and on a
-    /// queue without timestamps.
+    /// [`Caps::calibrated_timestamps`](crate::Caps::calibrated_timestamps), on a queue without
+    /// timestamps, and on Metal where later passes took the timestamps' place before they were
+    /// read or where the GPU's clock doesn't match the CPU's.
     pub cpu: Option<(Instant, Instant)>,
     /// Shader invocations; `None` unless the pass asked for statistics and the device counts
     /// them ([`Caps::pass_statistics`](crate::Caps::pass_statistics)).
