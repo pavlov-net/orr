@@ -129,6 +129,7 @@ use orr_scene::{
 };
 
 mod probe;
+pub mod record;
 
 pub use probe::PixelProbe;
 use probe::{ProbeAt, record_probe, take_probe};
@@ -279,11 +280,14 @@ pub struct LitView<'a> {
     /// A camera cut: the previous camera is taken to be this one; motion blur shows nothing, frame
     /// generation, ray reconstruction and lighting drop their history, and exposure and white
     /// balance start over: the frame is lit as [`output::Exposure::start`] gives and shown at the
-    /// exposure and white point it meters. Under auto exposure ray reconstruction drops its history
-    /// again on the first frame lit with what the cut's frame metered, and, on this view as on any,
-    /// wherever the pre-exposure steps later
-    /// ([`OutputView::pre_exposure_steps`](output::OutputView::pre_exposure_steps)). Under manual
-    /// exposure the view starts at its exposure. A view's first render, its first on another scene and its
+    /// exposure and white point it meters. Ray reconstruction drops its history again on the frame
+    /// first lit at the exposure the view sets. Under auto exposure that is the frame after the
+    /// cut's when the cut's frame has light to meter. Otherwise the view stays lit at the reference
+    /// through its first frame with light, up to and including the first frame whose exposure pass
+    /// has read back that the exposure is set, and the frame after that one drops the history. The
+    /// frame after the cut's drops it too, unless the cut frame's telemetry is read back by then
+    /// and shows no exposure set. Under manual exposure the view starts at its exposure and only
+    /// the cut's frame drops the history. A view's first render, its first on another scene and its
     /// first after [`SceneWriter::reset_lighting_history`] are cuts without it. Set it where the
     /// camera teleports or cuts to another shot: history carries over however far a camera moves
     /// without one.
@@ -1330,6 +1334,22 @@ impl Renderer {
     /// display's slot for it.
     pub fn begin_frame<'a>(&'a mut self, desc: FrameDesc<'a>) -> Result<Frame<'a>> {
         let _zone = orr_gpu::zone!("begin_frame");
+        if record::active() {
+            let frame = self.scenes.stats().frame;
+            let lit = self.lighting.scenes.values().find_map(|s| s.stats(frame));
+            let caustics = lit.map_or_default(|l| l.caustics);
+            let views = &mut self.output.views;
+            let exact = record::begin(
+                self.scenes.device(),
+                self.scenes.stats(),
+                [caustics.started, caustics.read, caustics.fresh],
+                |history, completed| {
+                    let view = views.get_mut(&history);
+                    view.map_or_else(Vec::new, |v| v.output.screenshots(completed))
+                },
+            );
+            self.scenes.set_exact_timing(exact);
+        }
         let poll = orr_gpu::zone!("poll path kernels");
         self.lighting.paths.poll();
         drop(poll);
@@ -1368,8 +1388,9 @@ impl Renderer {
     /// [`FrameStats::gpu`] is its own work's, whole, with
     /// [`PassResult::exact`](gpu::PassResult::exact) set. Otherwise a pass's time can lose
     /// its last workgroups to later passes and take in the tail of earlier ones. Passes stop
-    /// overlapping in such a frame, so it takes longer than the frames around it; turn it on
-    /// for the frames to measure and off after.
+    /// overlapping in such a frame, and it overlaps neither the frame before nor the one after, so
+    /// it takes longer than the frames around it; turn it on for the frames to measure and off
+    /// after.
     pub fn set_exact_timing(&mut self, exact: bool) {
         self.scenes.set_exact_timing(exact);
     }
@@ -1686,6 +1707,10 @@ impl<'a> Frame<'a> {
         lighting: &ViewLighting,
         output: &ViewOutput,
     ) -> Result<()> {
+        if record::active() {
+            let (view, lighting, output) = record::settings(view, lighting, output);
+            return self.resolve_view(&view, &lighting, &output).map(|_| ());
+        }
         self.resolve_view(view, lighting, output).map(|_| ())
     }
 
@@ -1817,6 +1842,28 @@ impl<'a> Frame<'a> {
     /// hook, or whose settings fail [`ViewLighting::check_reference`], is an error, as is a lens
     /// whose depth of field can't run ([`Error::DepthOfField`]).
     pub fn render_view(
+        &mut self,
+        view: &LitView<'_>,
+        lighting: &ViewLighting,
+        output: &ViewOutput,
+        hooks: &mut ViewHooks<'_>,
+    ) -> Result<RenderedView> {
+        if record::active() {
+            let (view, lighting, output) = record::settings(view, lighting, output);
+            let id = self.scenes.id();
+            // An example's running average would mix the settings.
+            hooks.scene_referred = None;
+            let mut rendered = self.render_view_with(&view, &lighting, &output, hooks)?;
+            let exact = rendered.exact_paths && !rendered.compiling;
+            record::rendered(view.history, id, exact);
+            rendered.exact_paths = true;
+            return Ok(rendered);
+        }
+        self.render_view_with(view, lighting, output, hooks)
+    }
+
+    /// [`Frame::render_view`], with the settings it takes.
+    fn render_view_with(
         &mut self,
         view: &LitView<'_>,
         lighting: &ViewLighting,
@@ -2107,7 +2154,7 @@ impl<'a> Frame<'a> {
         let blurred = state.output.depth_of_field_color().filter(|_| dof_guides);
         let delta = self.scenes.time().delta;
         let completed = self.scenes.completed();
-        let stepped = state.output.pre_exposure_steps();
+        let stepped = state.output.pre_exposure_steps(completed);
         let overlaps = self.scenes.output_overlaps_paths();
         let (list, arena) = self.scenes.output_list_and_arena(view.history)?;
         let (rr_output, rr_output_store) = match state.reconstruction.as_mut() {

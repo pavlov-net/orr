@@ -759,6 +759,8 @@ struct Core {
     in_flight: VecDeque<InFlight>,
     /// The last two output lists submitted on the Compute queue, newest first.
     outputs: [Option<TimelinePoint>; 2],
+    /// The newest of [`Self::outputs`] times its passes exactly.
+    exact_output: bool,
     stats: FrameStats,
     high_water: u64,
     /// Frames begun now time their passes exactly.
@@ -941,6 +943,7 @@ impl Scenes {
                 completed_frame: 0,
                 in_flight: VecDeque::new(),
                 outputs: [None; 2],
+                exact_output: false,
                 stats: FrameStats::default(),
                 high_water: 0,
                 exact_timing: false,
@@ -1797,7 +1800,9 @@ impl Scenes {
     /// Times every pass of the frames begun from now on exactly while `exact`, on every queue
     /// they use ([`orr_gpu::CommandList::set_exact_timing`]): their passes stop overlapping
     /// one another, so such a frame takes longer, and each pass's time in
-    /// [`FrameStats::gpu`] is its own, with [`orr_gpu::PassResult::exact`] set.
+    /// [`FrameStats::gpu`] is its own, with [`orr_gpu::PassResult::exact`] set. The frame's work
+    /// doesn't run beside the output list of the frame before, nor its output list beside the
+    /// frame after; only loading and presenting still do.
     pub fn set_exact_timing(&mut self, exact: bool) {
         self.core.exact_timing = exact;
     }
@@ -2975,7 +2980,6 @@ impl<'a> Frame<'a> {
                 &mut cpu.seen_by,
                 self.id,
             )?;
-            cpu.lights.brightness.advance(&cpu.foci, self.time.delta);
             roots.push((
                 id,
                 t.root.gpu(),
@@ -3465,14 +3469,19 @@ impl<'a> Frame<'a> {
 
     /// While the previous frame's output list may still run on the Compute queue, submits
     /// the scene update so it overlaps that work, and has the rest of the frame's render
-    /// work, which overwrites the targets the output passes read, wait for it.
+    /// work, which overwrites the targets the output passes read, wait for it. Where either
+    /// frame is timed exactly, the scene update waits too.
     fn overlap_output(&mut self) -> Result<()> {
         let Some(previous) = self.core.outputs[0].filter(|p| !self.device.is_complete(*p)) else {
             return Ok(());
         };
+        self.after_output = Some(previous);
+        if self.core.exact_timing || self.core.exact_output {
+            self.exclusive = true;
+            return Ok(());
+        }
         let _zone = orr_gpu::zone!("submit scene update");
         self.submit_so_far(None)?;
-        self.after_output = Some(previous);
         Ok(())
     }
 
@@ -4134,6 +4143,7 @@ impl<'a> Frame<'a> {
             let point = compute.submit(vec![output], &points[points.len() - 1..])?;
             points.push(point);
             self.core.outputs = [Some(point), self.core.outputs[0]];
+            self.core.exact_output = self.core.exact_timing;
         }
         self.core
             .preprocess

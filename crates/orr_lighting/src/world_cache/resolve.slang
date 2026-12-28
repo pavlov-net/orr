@@ -20,7 +20,7 @@ struct Root
     float max_temporal_samples;
     uint clear;                  // 1: empty every cell and start the light estimate over
     uint frame;                  // low bits of the frame index, which the rounding draws by
-    uint lights_changed;         // 1: lights changed since the last frame, and every cell forgets
+    uint _pad1;
 }
 
 ORR_ROOT(Root);
@@ -159,8 +159,6 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
                     responsive = light_changed(change, luminance_rec2020(resolved));
                     c.change[i] = pack_light_change(change);
                 }
-                if (root.lights_changed != 0)
-                    history = min(history, CACHE_FORGOTTEN_SAMPLES);
                 uint state = life | cache_history_bits(history) | (responsive ? CACHE_FLAG_RESPONSIVE : 0u);
                 // Rounded at random: a frame's move toward its samples is often under half a step
                 // of a channel well below the cell's brightest (one shared exponent), which

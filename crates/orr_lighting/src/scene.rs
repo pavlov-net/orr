@@ -73,8 +73,7 @@ pub struct WorldCacheSettings {
     /// Frames without an update before a cell is evicted, at most 255.
     pub cell_lifetime: u32,
     /// Samples of history a cell keeps; cells whose luminance is changing keep 8, and every cell keeps
-    /// 4 for about 60 frames after the sun, the moon or the environment dims fast. All start anew when
-    /// point, sphere or rect lights that matter to the view switch, dim or fade, but not for a flicker.
+    /// 4 for about 60 frames after the sun, the moon or the environment dims fast.
     pub max_temporal_samples: f32,
     /// Pixels per side covered by one update path in the scene's first view of a frame, a power
     /// of two no larger than 32768; later views of the scene cover twice as many per side.
@@ -558,7 +557,14 @@ impl SceneLighting {
             self.set.gpu(),
             pass.focus,
         );
-        cache.record(list, &self.cache_pipelines, slot, pass);
+        cache.record(
+            list,
+            &self.cache_pipelines,
+            slot,
+            pass.scene,
+            pass.focus,
+            pass.frame,
+        );
         list.barrier(
             Stages::COMPUTE,
             Stages::ALL | Stages::HOST,
