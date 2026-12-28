@@ -15,7 +15,7 @@ Ray reconstruction denoises path-traced radiance and upscales it to the window's
 in a single pass. Enabling it makes the single biggest visual and performance difference in a
 real-time orr app.
 
-### Windows and Linux: DLSS (NVIDIA NGX)
+### Windows: DLSS (NVIDIA NGX)
 
 Make sure you configured `DLSS_SDK`, `VULKAN_SDK`, and LLVM/clang as described in
 [Setup](/start/setup/).
@@ -57,10 +57,11 @@ if let Ok(dlss) = DlssSdk::new(&gpu, PROJECT_ID) {
 If the user is on a machine without DLSS support (or `DLSS_SDK` wasn't set at build time),
 `DlssSdk::new` returns an `Err` and your app gracefully keeps running without ray reconstruction.
 
-:::note[Shipping DLSS with your app]
-During development, NGX automatically finds its shared libraries inside `DLSS_SDK`. When
-distributing your app, copy them next to your executable. `crates/orr_dlss/README.md` lists the files
-for each system, and NVIDIA's license and attribution requirements.
+:::note[Shipping DLSS with your Windows app]
+During development, NGX automatically finds its feature DLLs inside `DLSS_SDK`. When distributing
+your app, copy `nvngx_dlss.dll`, `nvngx_dlssd.dll`, and `nvngx_dlssg.dll` from
+`$DLSS_SDK/lib/Windows_x86_64/rel/` next to your executable (never ship the `dev` DLLs). Check
+`crates/orr_dlss/README.md` for NVIDIA's license and attribution requirements.
 :::
 
 ### macOS: MetalFX (Apple silicon)

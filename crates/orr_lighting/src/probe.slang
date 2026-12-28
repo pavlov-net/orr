@@ -91,8 +91,7 @@ void probe(uint3 id: SV_DispatchThreadID)
         o.camera_distance = eye_distance(v, x);
         o.offset = length(vertex_origin(x, g.normal) - g.position);
         float magnitude = max(abs(g.position.x), max(abs(g.position.y), abs(g.position.z)));
-        float scale = max(magnitude, x.origin_scale);
-        o.floor = o.policy == ORIGIN_STRAND ? strand_clearance(scale) : ray_clearance(scale);
+        o.floor = ray_clearance(max(magnitude, x.origin_scale));
         o.position = float4(g.position, 0.0);
         o.normal = float4(g.normal, 0.0);
         o.geometric_normal = float4(g.geometric_normal, 0.0);

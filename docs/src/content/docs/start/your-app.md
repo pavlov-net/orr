@@ -42,7 +42,7 @@ orr_color = { git = "https://github.com/pavlov-net/orr", rev = "<commit>" }
   offline with the `orr_cook` CLI, you can leave it out of your runtime dependencies.
 - **[`orr_color`](/rust/orr_color/)** provides helpers like `rec709_to_rec2020` for specifying colors in orr's linear
   Rec.2020 working space.
-- You can add **[`orr_atmosphere`](/rust/orr_atmosphere/)**, **[`orr_terrain`](/rust/orr_terrain/)**, **[`orr_shaders`](/rust/orr_shaders/)**, **[`orr_egui`](/rust/orr_egui/)**, **[`orr_animation`](/rust/orr_animation/)**, or **[`orr_jolt`](/rust/orr_jolt/)** later
+- You can add **[`orr_atmosphere`](/rust/orr_atmosphere/)**, **[`orr_shaders`](/rust/orr_shaders/)**, **[`orr_egui`](/rust/orr_egui/)**, **[`orr_animation`](/rust/orr_animation/)**, or **[`orr_jolt`](/rust/orr_jolt/)** later
   as you need them.
 :::
 
@@ -71,7 +71,7 @@ rustflags = ["-C", "target-cpu=<same as orr's .cargo/config.toml>"]
 # The unpacked Slang release:
 # SLANG_DIR = "C:/path/to/slang-<version>"
 
-# For DLSS on Windows and Linux (omit if set as a system environment variable):
+# Windows only, for DLSS (omit if set as a system environment variable):
 # DLSS_SDK = "C:/path/to/DLSS"
 ```
 
@@ -116,9 +116,9 @@ cargo check
 The first build compiles orr's Rust crates and Slang shaders, which takes a little while. After
 that, Cargo caches them and your own edits recompile quickly.
 
-If you set `DLSS_SDK`, verify that `orr_dlss` built **without** the
+If you're on Windows with `DLSS_SDK` set, verify that `orr_dlss` built **without** the
 `"DLSS_SDK is not set"` warning. If you see a `libclang` error, make sure LLVM is installed and
-`LIBCLANG_PATH` points to the directory of its `libclang` library.
+`LIBCLANG_PATH` points to its `bin` directory.
 
 ## What's next?
 

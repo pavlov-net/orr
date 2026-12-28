@@ -185,7 +185,7 @@ fn gates() -> Vec<Row> {
         ),
         row(
             "elements a copy traces on a run",
-            &[view | may2(SceneFeatures::ELEMENTS) | may2(SceneFeatures::ZONES)],
+            &[view | may2(SceneFeatures::ELEMENTS) | may2(SceneFeatures::RUNS)],
             || Bed::with(cubes_spec()),
             dim,
             real_time,

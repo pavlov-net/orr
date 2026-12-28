@@ -201,9 +201,7 @@ public uint layer_guide_body<S : ISurfaces>(PathRoot r, uint2 pixel)
     LayerGuide guide = LayerGuide();
     if (is_layer(h))
     {
-        HitContext context = hit_context(HIT_PRIMARY, 0, cone, h.t);
-        context.chance = pick_chance(pixel, r.frame, r.seed, 0);
-        SurfaceHit first = resolve_hit<S>(s, v, dir, h.instance_index, uint(h.cluster_id), h.primitive_index, h.barycentrics, positions, false, context);
+        SurfaceHit first = resolve_hit<S>(s, v, dir, h.instance_index, uint(h.cluster_id), h.primitive_index, h.barycentrics, positions, false, hit_context(HIT_PRIMARY, 0, cone, h.t));
         if (first.valid)
         {
             LayerVertex l = layer_vertex(v, first, dir);

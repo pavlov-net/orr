@@ -10,13 +10,14 @@ use gltf::binary::Glb;
 use openusd::usd;
 use openusd_schemas::geom::XformCache;
 use orr::Renderer;
-use orr::math::{Affine3, DMat4, DQuat, DVec3, Mat3, Vec3};
+use orr::gpu::Allocation;
+use orr::math::{Affine3, DMat4, DQuat, DVec3, Mat3, Vec2, Vec3};
 use orr::pack::material::{Material, slot};
-use orr::pack::model::ModelInfo;
 use orr::pack::{AffineRows, Archive, AssetId, Class, Target, instance};
 use orr::scene::{
     GroupKind, GroupWriter, InstanceFlags, InstanceRange, InstancesDesc, ModelId, MountId,
-    PixelSwitch, Pose, SceneWriter, Swaying, TransformGroupDesc, TransformGroupId,
+    PixelSwitch, Pose, SceneCompute, SceneWriter, TransformGroupDesc, TransformGroupId, Wind,
+    WindBend,
 };
 use orr_cook::{
     ArchiveSpec, AssetSpec, CookOptions, FoliageSettings, FoliageSize, GltfLayout, GltfSettings,
@@ -24,8 +25,8 @@ use orr_cook::{
 };
 use serde_json::{Value, json};
 
-use super::{CELL, EYE_HEIGHT, Heights, Rng, Settings, Stand, anchor, cell_of, crown, water_level};
-use crate::{entries, gray_png, mesh::MeshBuilder, read_blob};
+use super::{CELL, EYE_HEIGHT, Heights, Rng, Settings, Stand, anchor, cell_of, water_level};
+use crate::{entries, gray_png, mesh::MeshBuilder, read_blob, zeroed_bend};
 
 pub(super) const MEADOW: [f32; 2] = [65.0, -121.0];
 
@@ -40,6 +41,8 @@ pub(super) fn camera(h: &Heights, t: f32) -> (Vec3, Vec3) {
 
 /// m between the grove's trees.
 const GROVE_SPACING: f32 = 6.0;
+/// The air over the grove, m/s along world x and z.
+const WIND: Vec2 = Vec2::new(3.0, 1.5);
 
 /// The transform of a glTF node in its parent's space.
 fn local(node: &Value) -> DMat4 {
@@ -328,11 +331,7 @@ pub(super) fn cook_grove(settings: &Settings) -> Option<PathBuf> {
 }
 
 /// A tree of the grove: everything its file places.
-pub(super) struct Tree {
-    /// How far it reaches from its trunk, m.
-    pub(super) crown: f32,
-    parts: Vec<Part>,
-}
+pub(super) struct Tree(Vec<Part>);
 
 /// A model of a tree.
 struct Part {
@@ -371,15 +370,6 @@ pub(super) fn trees(renderer: &Renderer, mount: MountId, pack: &Archive) -> Vec<
         };
         Part { model, block, at }
     };
-    let bounds: HashMap<ModelId, _> = entries(pack, Class::Model)
-        .map(|e| {
-            let info = ModelInfo::parse(&read_blob(pack, e, 0)).expect("grove model");
-            (
-                renderer.model(mount, e.id).expect("grove model"),
-                info.header.bounds,
-            )
-        })
-        .collect();
     let pages: HashMap<_, _> = entries(pack, Class::InstancePage)
         .map(|e| (renderer.instance_page(mount, e.id).expect("grove page"), e))
         .collect();
@@ -432,15 +422,31 @@ pub(super) fn trees(renderer: &Renderer, mount: MountId, pack: &Archive) -> Vec<
                 !parts.is_empty(),
                 "no grove geometry, check the scene and --grove-node"
             );
-            let reach = parts
-                .iter()
-                .flat_map(|p| p.at.iter().map(|&at| (bounds[&p.model], at)));
-            Tree {
-                crown: crown(reach),
-                parts,
-            }
+            Tree(parts)
         })
         .collect()
+}
+
+/// The grove's copies that sway, each range with the transforms in a copy's pose block.
+pub(super) struct Sway {
+    copies: Vec<(InstanceRange, u32)>,
+    bend: Allocation<WindBend>,
+}
+
+impl Sway {
+    pub(super) fn record(&self, c: &mut SceneCompute<'_, '_>) {
+        for &(copies, parts) in &self.copies {
+            c.sway(&Wind {
+                copies,
+                parts,
+                wind: WIND,
+                field: None,
+                bend: self.bend.gpu(),
+                wake: None,
+            })
+            .expect("sway");
+        }
+    }
 }
 
 fn placements<'f>(
@@ -475,16 +481,16 @@ fn placements<'f>(
     (range, out)
 }
 
-/// Plants `stands` of `trees`, each copy that sways with a pose of its own. Returns those that sway.
+/// Plants `stands` of `trees`, each copy that sways with a pose of its own.
 pub(super) fn plant_grove(
     w: &mut SceneWriter<'_>,
     trees: &[Tree],
     stands: &[Stand],
     settings: &Settings,
-) -> Vec<Swaying> {
+) -> Sway {
     let mut swaying = Vec::new();
     for stand in stands {
-        let parts = &trees[stand.model].parts;
+        let parts = &trees[stand.model].0;
         let each = parts.iter().map(|p| p.at.len()).sum::<usize>();
         log::info!(
             "grove tree {}: {} places, {} models in {each} copies at each",
@@ -523,14 +529,14 @@ pub(super) fn plant_grove(
                 }
             }
             if pose.is_some() {
-                swaying.push(Swaying {
-                    copies: range,
-                    parts: part.block,
-                });
+                swaying.push((range, part.block));
             }
         }
     }
-    swaying
+    Sway {
+        copies: swaying,
+        bend: zeroed_bend(),
+    }
 }
 
 pub(super) fn grove(h: &Heights, models: usize) -> Vec<Stand> {

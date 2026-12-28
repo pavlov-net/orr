@@ -7,8 +7,7 @@ sidebar:
 
 Foliage is hard on a path tracer. A tree has thousands of thin leaves. Ordinary simplification
 thins the canopy out as it shrinks, and a forest has more trees than a ray tracing structure can
-hold one by one. orr handles foliage by the method of van Antwerpen et al.,
-["Real-time Path Tracing of Massive Dynamic Foliage"](https://doi.org/10.1145/3820021) (HPG 2026):
+hold one by one. orr handles foliage the way NVIDIA's forest ray tracing work does:
 
 - Near, a tree is its own mesh, simplified only as far as it can go without losing a leaf.
 - Farther off, a **cards model** stands in. It is the tree simplified further, with its leaves
@@ -82,8 +81,7 @@ among the scene's ray traced instances, for the few frames that room takes to gr
 
 A tree sways when its leaves and branches are rigid parts on a skeleton. Rig the tree with glTF
 joints and set `parts_from_skin`: each piece of the mesh that follows one joint rigidly becomes a
-part. A mesh you build names its joints in [`MeshParts::joints`](/rust/orr_cook/meshparts/)
-instead. The cook works out how far each joint leans and sways from the skeleton's shape: how deep
+part. The cook works out how far each joint leans and sways from the skeleton's shape: how deep
 each joint sits and whether it ends a chain. Where a skeleton's longest chain has 3 to 11 joints,
 orr turns every joint further, up to 4 times, so that short plants bend about as far as tall ones,
 and the cook plans the levels for those turns.
@@ -99,7 +97,7 @@ one small shape mesh per leaf mesh, scaled and turned per copy, instead of holdi
 own triangles.
 
 Trees in one archive whose copies place the same leaf mesh, cooked with the same settings apart
-from `density`, `size` and the two rigidities, form a **family**:
+from `density`, `size` and the two rigidities, form a **family**, as in NVIDIA's sample:
 
 - They place one shape mesh of each leaf mesh they share, simplified so that its largest copy in
   any of them keeps within each level's error.
@@ -134,7 +132,7 @@ renderer.set_pixel_chain(tree, &[cards, proxy], PixelSwitch::default())?;
 A copy is measured at the focus that sees it largest, at that view's rendering resolution and field
 of view: a 4K view switches twice as far off as a 1080p one. A copy outside every view's
 frustum is measured as if it were 8 times farther off, where that would take it past the model
-or part level it has. A copy that covers under a couple
+or part level it has, as the sample tests the frustum only then. A copy that covers under a couple
 of pixels keeps the model it has. Give the cook's `geometry_pixels` as `PixelSwitch::geometry`
 and its `motion_pixels` as `PixelSwitch::motion`.
 
@@ -143,31 +141,10 @@ itself, so a tree keeps swaying when its cards stand in.
 
 ## Sway trees in the wind
 
-A scene has one wind. Trees, fields of grass, and anything of your own that reads the scene's air
-move in it. Set it with [`SceneWriter::set_wind`](/rust/orr_scene/scenewriter/), once or whenever it
-changes:
-
-```rust
-use orr::math::Vec2;
-use orr::scene::Wind;
-
-s.set_wind(&Wind { velocity: Vec2::new(5.0, 1.5), ..Wind::default() });
-```
-
-`velocity` is in m/s along world x and z, 10 m above the ground, as weather reports give it. At 5 m/s,
-a gentle breeze, leaves and twigs stir; 15 m/s, a near gale, bends trees half as far as any wind does.
-Everything takes a new wind at once, so change it over seconds, as weather does. `gustiness` is how far gusts swell and slacken the wind. They
-cross the scene at the wind's speed, so you see them pass over the grass and through the trees.
-
-For wind that differs over the ground, such as in the lee of a hill, add a
-[`WindField`](/rust/orr_scene/windfield/): a grid of velocities in a GPU buffer you write. The gusts
-then cross each place with the wind there, so they turn with a valley. The grid must hold the wind
-before `update_scenes`: a kernel of yours that runs in it writes the grid of a later frame. If the grid holds gusts of its
-own, such as from a simulation, say how long the shortest of them are in `gusts`, and the scene adds
-only shorter ones. Set `gusts` to `f32::INFINITY` for a grid without any.
-
-orr's wind writer fills the poses of swaying trees on the GPU each frame. Each joint leans downwind
-and sways in a wave of its own, both by the wind at the tree.
+orr's wind writer fills the poses of swaying copies on the GPU each frame. The trees bend toward
+the wind with some inertia, as if on a spring, so they lag behind a change and overshoot a little.
+Each joint leans along that bend and sways in a wave of its own, both growing with its speed: half
+their largest at 2 m/s.
 
 Give the copies a pose group that the GPU writes, with one pose block per copy, and turn on their
 pose within an `animation_range`:
@@ -194,30 +171,39 @@ let trees = s.add_instances(&InstancesDesc {
 })?;
 ```
 
-Then call [`SceneCompute::sway`](/rust/orr_scene/scenecompute/) for those copies in `update_scenes`,
-once with every range of them:
+The bend lives in a GPU buffer you allocate once and keep: one
+[`WindBend`](/rust/orr_scene/windbend/) per cell of your wind field, or one without a field, all
+zero to start. Then call [`SceneCompute::sway`](/rust/orr_scene/scenecompute/) for those copies in
+`update_scenes`:
 
 ```rust
-use orr::scene::Swaying;
+use orr::gpu::MemoryKind;
+use orr::math::Vec2;
+use orr::scene::{Wind, WindBend};
+
+let mut bend = renderer.device().gpu_malloc::<WindBend>(MemoryKind::Readback, 1, "bend")?;
+bend.as_mut_slice().unwrap().fill(bytemuck::Zeroable::zeroed());
 
 f.update_scenes(&mut |cx| {
     if cx.scene == scene {
-        cx.sway(&[Swaying { copies: trees, parts }], None).expect("sway");
+        let wind = Vec2::new(3.0, 1.0);
+        cx.sway(&Wind { copies: trees, parts, wind, field: None, bend: bend.gpu(), wake: None })
+            .expect("sway");
     }
 })?;
 ```
 
-To move something of your own in the same air, read it in your kernel with `air_at` from the Slang
-module `orr_scene`. `SceneRoot.air` is the frame's air and `SceneRoot.air_before` that of the scene's
-update before, for motion vectors. Both take positions about the render origin, from which
-`anchor_in_render_space` gives the place of a transform group's anchor.
+`wind` is the prevailing wind's velocity along world x and z, in m/s. For air that changes over
+the ground, pass a [`WindField`](/rust/orr_scene/windfield/): a grid of velocities in a GPU buffer
+you write, sampled at each copy's root. Trees bend toward the air there plus a light breeze along
+`wind`. Gusts, shelter, and how the air moves are yours to model in that field; how trees answer
+it is orr's.
 
 A copy merges joints into their parents as it gets smaller on screen, and stops swaying once its
 swing fits within `PixelSwitch::motion` pixels; a swaying copy holds on 15% farther, so one at the
-edge doesn't flicker. It blends across each change, and comes to rest over the outer half of its
-`animation_range`, so nothing pops. Where a copy's joints turn further than the cook planned for,
-in stronger wind or where a body pushes them, the copy keeps its finer levels farther out, by the
-largest factor any joint turns past its planned angle.
+edge doesn't flicker. It blends across each change, so nothing pops. Where a copy's joints turn
+further than the cook planned for, in stronger wind or where a body pushes them, the copy keeps
+its finer levels farther out, by the largest factor any joint turns past its planned angle.
 
 ## Forests on instance pages
 
@@ -226,14 +212,15 @@ source), the cook also builds each page's aggregate: one model, `<page>/aggregat
 proxy cards of every tree on the page. orr places it with the page.
 
 Each frame, the aggregate stands in for the page's trees once the page is far enough off that every
-tree on it shows its proxy and stands still. The
+tree on it shows its proxy and stands still, as NVIDIA's sample switches a group of plants. The
 cook works that distance out from each proxy's error and swing, at the foliage settings'
 `geometry_pixels` and `motion_pixels`, and the trees' sizes on the page. A page outside every
 view's frustum takes its aggregate 8 times nearer. The page's trees and its aggregate switch on
 the same frame, so you never see both or neither.
 
 Only medium and large trees go in an aggregate (`size` in the foliage settings). Smaller plants
-keep their proxies at any distance. If your app reads a page's records itself, for
+keep their proxies at any distance, as in NVIDIA's sample, where the terrain takes them over far
+off. If your app reads a page's records itself, for
 gameplay or physics, note that a page with an aggregate has one more record than you placed: the
 last one, which places `<page>/aggregate`. Its prototype has no
 [`Prototype::AGGREGATED`](/rust/orr_pack/instance/prototype/) flag. The trees it stands in for
@@ -245,6 +232,6 @@ have no aggregate.
 ## What stays in your app
 
 - **Placement**: where trees stand, and at what density.
-- **The weather**: how fast and which way the wind blows, how it changes over time, and where the
-  ground shelters from it.
+- **The wind field**: the air's speed and direction over the ground, and how it changes over
+  time.
 - **Terrain**: what the ground looks like under and between distant trees.

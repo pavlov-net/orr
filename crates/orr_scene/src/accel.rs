@@ -42,9 +42,8 @@ const CLAS_TEMPLATE: u32 = 4;
 /// Cuts a DAG mesh caches, at most.
 const DAG_CUTS: usize = 12;
 /// Clusters in one CLAS batch, and in one BLAS batch of finer cuts, at most; a larger cut is a
-/// batch alone. The CLAS kernel runs a workgroup for each, and a device may run no more than this
-/// along an axis.
-pub(crate) const BATCH_CLUSTERS: usize = 65_535;
+/// batch alone.
+pub(crate) const BATCH_CLUSTERS: usize = 1 << 16;
 
 /// The loading side's acceleration-structure kernels.
 pub(crate) struct AccelKernels {
