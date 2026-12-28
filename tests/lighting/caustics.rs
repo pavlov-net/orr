@@ -1809,7 +1809,6 @@ fn a_ball_across_the_sun_s_way_to_a_mirror_ends_the_photons_pause() {
     }
     render_paths(&mut bed, &gathered, 23, 19);
     let after = render_paths(&mut bed, &gathered, 1, 20).around(lit, 2)[1];
-    println!("paused {paused} of 8, before {before}, after {after}");
     assert!(
         after < 0.2 * before,
         "{after} of {before} left 24 frames after the ball cut off the sun"
