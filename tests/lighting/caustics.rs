@@ -31,6 +31,20 @@ fn render_paths(bed: &mut Bed, paths: &Paths, frames: u32, seed: u32) -> Accumul
     bed.accumulate(frames, seed, &mut |list, f| paths.record(list, f))
 }
 
+/// Photons a frame starts at most where few of them reach what a test looks at.
+const MANY_PHOTONS: u32 = 1 << 18;
+
+fn set_photons(bed: &mut Bed, photons: u32) {
+    let settings = SceneLightingSettings {
+        caustics: CausticSettings {
+            photons,
+            ..bed.lighting.settings().caustics
+        },
+        ..*bed.lighting.settings()
+    };
+    bed.lighting.set_settings(&settings).unwrap();
+}
+
 fn at(model: &'static str, at: Vec3) -> Item {
     Item {
         model,
@@ -204,16 +218,7 @@ fn a_ball_across_a_floors_straight_way_to_a_lamp_passes_its_chain_on() {
     let patch = pixel_of(&spec, below_floor);
     for (photons, tolerance) in [(true, 0.15), (false, 0.04)] {
         let mut bed = Bed::with(spec.clone());
-        if !photons {
-            let no_photons = SceneLightingSettings {
-                caustics: CausticSettings {
-                    photons: 0,
-                    ..bed.lighting.settings().caustics
-                },
-                ..*bed.lighting.settings()
-            };
-            bed.lighting.set_settings(&no_photons).unwrap();
-        }
+        set_photons(&mut bed, if photons { MANY_PHOTONS } else { 0 });
         let mut sum = [0.0; 3];
         for debug_view in [LightingDebugView::DirectOnly, LightingDebugView::Caustics] {
             let view = ViewLighting {
@@ -1503,6 +1508,7 @@ fn a_split_path_keeps_the_grid_s_light_where_it_splits() {
     };
     let lit = pixel_of(&spec, Vec3::ZERO);
     let mut bed = Bed::with(spec);
+    set_photons(&mut bed, MANY_PHOTONS);
     bed.set_pre_exposure(1.0 / 64.0);
     let mut render = |dispersion| {
         let settings = ViewLighting {
@@ -1729,6 +1735,7 @@ fn photons_find_the_one_lit_mirror_of_a_producer() {
         }))
         .collect();
     let mut bed = Bed::with(spec);
+    set_photons(&mut bed, MANY_PHOTONS);
     let pre_exposure = 1.0 / 64.0;
     bed.set_pre_exposure(pre_exposure);
     bed.set_mirror_quads(&mirrors, Affine3::IDENTITY);
@@ -1866,6 +1873,7 @@ fn photons_chain_through_two_mirrors() {
     };
     let lit = pixel_of(&spec, patch);
     let mut bed = Bed::with(spec);
+    set_photons(&mut bed, MANY_PHOTONS);
     let pre_exposure = 1.0 / 64.0;
     bed.set_pre_exposure(pre_exposure);
     let want = f64::from(pre_exposure) * f64::from(WHITE_FLOOR_ALBEDO) / std::f64::consts::PI

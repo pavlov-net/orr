@@ -15,6 +15,7 @@
 // alone, so the caustics they converge to do not depend on them.
 #include "orr_root.h"
 import orr_shaders.math;
+import orr_shaders.random;
 import orr_shaders.sampling;
 import orr_shaders.trace;
 import orr_pack.mesh;
@@ -504,6 +505,51 @@ void lists_finish(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
     finish_blocks(lists, root.block_layout, root.blocks, root.scene.emissive_capacity, grid_index(group), lane);
 }
 
+uint print_of(uint seed, float3 v)
+{
+    uint3 h = pcg3d(asuint(v) ^ seed);
+    return h.x ^ h.y;
+}
+
+// A copy of the emissive list by what it is and where it lies. A producer's surface has none: its
+// photons follow it, and what they find tells the cells.
+uint copy_print(SceneRoot* s, uint i)
+{
+    EmissiveGpu g = s.emissive[i];
+    if (g.kind != EMISSIVE_INSTANCE)
+        return 0;
+    InstanceGpu inst = traced_record(s, g.source);
+    Placement pl;
+    if (!copy_placement(s, g.source, inst, false, s.origin_cell.xyz, float3(0.0), uint(s.origin_cell.w), pl))
+        return 0;
+    return print_of(i, pl.translation) + print_of(i + 1, pl.linear[0]) + print_of(i + 2, pl.linear[1]) + inst.model;
+}
+
+// Light `i` by its color, direction and place, in steps wide enough that a sun crossing the sky
+// takes one now and then.
+uint light_print(SceneRoot* s, uint i)
+{
+    LightGpu l = s.lights[i];
+    if (!any(l.color > 0.0))
+        return 0;
+    uint print = print_of(i, round(16.0 * log2(max(l.color, 1e-20)))) + print_of(i + 1, round(512.0 * l.direction));
+    if (l.kind != LIGHT_DIRECTIONAL)
+        print += print_of(i + 2, round(256.0 * l.offset)) + print_of(i + 3, float3(l.cell));
+    return print;
+}
+
+// Whether the light the grid holds may no longer be where this frame's photons take it, by what
+// the lights and copies add up to, and whether the view starts over elsewhere.
+void follow_changes(PhotonSourceGpu* p, uint print)
+{
+    bool changed = root.clear != 0 || print != p.print;
+    p.restless = changed ? CAUSTIC_RESTLESS : max(p.restless, 1) - 1;
+    if (p.restless > 0 || distance(root.focus.xyz, p.focus) > CAUSTIC_CUT)
+        p.still = 0;
+    p.print = print;
+    p.focus = root.focus.xyz;
+}
+
 // The entry CDF over the entries' caster lists' weights, the frame's photon count, the casters'
 // next `aimed` and the photon source record, one workgroup.
 [shader("compute")]
@@ -515,9 +561,18 @@ void weigh(uint lane: SV_GroupIndex)
     float carry = 0.0;
     float2 mass_sum = float2(0.0);
     float aimed_before = root.clear != 0 ? 1.0 : root.source.aimed;
+    uint print = 0;
+    uint prints;
+    for (uint base = 0; base < s.light_capacity; base += GROUP)
+    {
+        scan_uint(lane, base + lane < s.light_capacity ? light_print(s, base + lane) : 0, prints);
+        print += prints;
+    }
     for (uint base = 0; base < n; base += GROUP)
     {
         uint i = base + lane;
+        scan_uint(lane, i < n ? copy_print(s, i) : 0, prints);
+        print += prints;
         float w = 0.0;
         float2 mass = float2(0.0);
         if (i < n && root.entries[i].count > 0)
@@ -588,7 +643,9 @@ void weigh(uint lane: SV_GroupIndex)
         p.held = 0;
         p.absent = 0.0;
         p.empty = 0.0;
+        p.room = 1.0;
     }
+    follow_changes(p, print);
     p.finest = min(p.next_finest, top);
     p.top = top;
 }
