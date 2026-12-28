@@ -9,7 +9,9 @@
 //! pass times.
 //!
 //! `sponza [--assets DIR] [--fabric] [--camera NAME] [--view x,y,z,yaw,pitch,fov]
-//! [--sun ELEVATION,AZIMUTH] [--reference] [--extent WxH] [--reconstruction off|native|upscale]
+//! [--sun ELEVATION,AZIMUTH] [--reference] [--extent WxH]
+//! [--reconstruction off|native|upscale|quality|balanced|performance|ultra-performance]
+//! [--frame-generation]
 //! [--light-reuse] [--candidates N] [--sparse-paths] [--raster]
 //! [--stage-passes] [--no-vsync] [--sdr] [--grade FILE] [--frames N] [--update-block N] [--ev100 V]
 //! [--headless] [--out file.png] [--out-hdr file.png]`: `DIR` holds the sample's `glTF` directory;
@@ -24,7 +26,8 @@
 //! beside the executable. `--sdr` presents SDR even with the OS's HDR on, and H switches between
 //! SDR and HDR. `--extent` sizes the window or the headless image, and `--reconstruction` turns ray
 //! reconstruction off, has it denoise at the output size, or has it upscale too, the default in a
-//! window; headless runs default to off. `--light-reuse` has the first vertices reuse light samples
+//! window, from a size that suits the output or the one named; headless runs default to off.
+//! `--frame-generation` presents a generated image between rendered frames, and F switches it. `--light-reuse` has the first vertices reuse light samples
 //! across pixels and frames, and `--candidates N` sets how many candidates they draw, afresh or
 //! into their reservoirs. `--stage-passes` times
 //! each light reuse kernel in a pass of its own. `--grade FILE` grades the view from a text file
@@ -71,8 +74,8 @@ use orr_examples::perf::Perf;
 use orr_examples::scene::direction;
 use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
-    Capture, Options, Workers, assert_clean, device, enable_reconstruction, fixed_time,
-    init_logging, mount_at,
+    Capture, FrameGenerationSwitch, Options, Workers, assert_clean, device, enable_reconstruction,
+    fixed_time, init_logging, mount_at,
 };
 use serde_json::{Value, json};
 
@@ -314,13 +317,10 @@ fn run(options: &Options) -> Option<Capture> {
         WINDOW_EXTENT
     });
     let asked = options.value("--reconstruction");
-    let reconstruction = match asked {
-        Some("off") => Reconstruction::Off,
-        Some("native") => Reconstruction::Dlaa,
-        Some("upscale") => Reconstruction::default(),
-        Some(other) => panic!("--reconstruction {other}: expected off, native or upscale"),
-        None if options.headless || reference => Reconstruction::Off,
-        None => Reconstruction::default(),
+    let reconstruction = if reference && asked.is_none() {
+        Reconstruction::Off
+    } else {
+        options.reconstruction()
     };
     assert!(
         !reference || reconstruction == Reconstruction::Off,
@@ -348,6 +348,7 @@ fn run(options: &Options) -> Option<Capture> {
     let mut display = window
         .as_ref()
         .map(|w| w.open_display(gpu, &request(hdr), desc.frames_in_flight));
+    let mut frame_generation = FrameGenerationSwitch::new(display.as_mut(), options);
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     if reconstruction != Reconstruction::Off {
         let on = enable_reconstruction(&mut renderer);
@@ -520,6 +521,9 @@ fn run(options: &Options) -> Option<Capture> {
                     hdr = !hdr;
                     log::info!("HDR requested: {hdr}");
                     d.set_request(&request(hdr));
+                }
+                if let Some(d) = display.as_mut() {
+                    frame_generation.press(d, key);
                 }
                 if let Some(g) = grade.as_mut() {
                     g.key(key);
