@@ -15,7 +15,10 @@ use crate::media::links_medium;
 use crate::shaders::dielectric::layer_guides;
 use crate::shaders::guides::resolve;
 use crate::shaders::media::{apply, froxel_light, smoke};
-use crate::shaders::path::{resolve_companions, restir_initial, restir_spatial};
+use crate::shaders::path::{
+    bounce_duplicates, bounce_shift, bounce_spatial, bounce_temporal, resolve_companions,
+    restir_initial, restir_spatial,
+};
 use crate::shaders::rays::shadow;
 use crate::specialize::{MAY_ALL, PATH_MAY_ID};
 use crate::{Error, KernelSet};
@@ -36,9 +39,13 @@ pub(crate) enum Masked {
     Companions,
     ReuseInitial,
     ReuseSpatial,
+    BounceTemporal,
+    BounceShift,
+    BounceSpatial,
+    BounceDuplicates,
 }
 
-const MASKED: [Masked; 13] = [
+const MASKED: [Masked; 17] = [
     Masked::Guides,
     Masked::LayerGuides,
     Masked::FroxelSmoke,
@@ -52,6 +59,10 @@ const MASKED: [Masked; 13] = [
     Masked::Companions,
     Masked::ReuseInitial,
     Masked::ReuseSpatial,
+    Masked::BounceTemporal,
+    Masked::BounceShift,
+    Masked::BounceSpatial,
+    Masked::BounceDuplicates,
 ];
 
 /// The froxels' light pass, which runs from one set.
@@ -140,6 +151,34 @@ impl Masked {
                 "main",
                 "light reuse spatial",
             ),
+            Self::BounceTemporal => (
+                &bounce_temporal::MODULE,
+                bounce_temporal::Spec::ENTRIES,
+                bounce_temporal::Spec::default().bytes().to_vec(),
+                "main",
+                "bounce reuse temporal",
+            ),
+            Self::BounceShift => (
+                &bounce_shift::MODULE,
+                bounce_shift::Spec::ENTRIES,
+                bounce_shift::Spec::default().bytes().to_vec(),
+                "main",
+                "bounce reuse shift",
+            ),
+            Self::BounceSpatial => (
+                &bounce_spatial::MODULE,
+                bounce_spatial::Spec::ENTRIES,
+                bounce_spatial::Spec::default().bytes().to_vec(),
+                "main",
+                "bounce reuse spatial",
+            ),
+            Self::BounceDuplicates => (
+                &bounce_duplicates::MODULE,
+                bounce_duplicates::Spec::ENTRIES,
+                bounce_duplicates::Spec::default().bytes().to_vec(),
+                "main",
+                "bounce reuse duplicates",
+            ),
             Self::MediaApply => (
                 &apply::MODULE,
                 apply::Spec::ENTRIES,
@@ -192,6 +231,7 @@ pub(crate) struct Runs {
     pub(crate) media_apply: bool,
     pub(crate) companions: bool,
     pub(crate) light_reuse: bool,
+    pub(crate) bounce_reuse: bool,
 }
 
 impl Runs {
@@ -202,6 +242,8 @@ impl Runs {
         media_apply: true,
         companions: true,
         light_reuse: true,
+        // Experiment: a view that asks for it waits for its own.
+        bounce_reuse: false,
     };
 
     fn kernels(self) -> impl Iterator<Item = Masked> {
@@ -218,6 +260,10 @@ impl Runs {
             Masked::MediaApply => self.media_apply,
             Masked::Companions => self.companions,
             Masked::ReuseInitial | Masked::ReuseSpatial => self.light_reuse,
+            Masked::BounceTemporal
+            | Masked::BounceShift
+            | Masked::BounceSpatial
+            | Masked::BounceDuplicates => self.bounce_reuse,
         })
     }
 }

@@ -33,6 +33,7 @@ import orr_lighting.shadow;
 import orr_lighting.specialize;
 import orr_lighting.world_cache;
 import orr_lighting.path;
+import orr_lighting.bounce_record;
 import orr_lighting.path.common;
 import orr_lighting.path.state;
 import orr_lighting.interiors;
@@ -1312,6 +1313,15 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         chain = load_chain(path_chain(r, slot), bent);
     if (may(MAY_EMITTER) && along && (first || mode.count_bsdf) && any(g.bsdf.emission > 0.0))
         added += throughput * emits.light(r, at, b.emission_layer(), g, pixel, w0, first, scattered, mode.one_technique);
+    // The first bounce of a path that no layer lies on arrives: what the path gathers from here on
+    // is the light that leaves this point toward the vertex before.
+    if (may(MAY_FIRST_LIGHTS) && may(MAY_VIEW) && FIRST != 1 && !LAYER && !class_has(CLASS_HAIR) && scattered == 1 && !bent && !inside && !walked)
+    {
+        BounceRecord* bounce = bounce_record(r, pixel);
+        if (bounce != nullptr && (!may(MAY_LAYERS) || met_layers(cold) == 0))
+            bounce_arrive(bounce, r.frame, vertex_origin(x, -dir), dot(g.geometric_normal, dir) > 0.0 ? -g.geometric_normal : g.geometric_normal,
+                asfloat(load_coherent(at + 3).xyz) + added, walks_for_block(r), path_walked(r, slot));
+    }
 
     // The cache holds the light a vertex scatters by its albedo: a path ends in it past its first
     // vertex where its ray was diffuse or its footprint has outgrown the cell, at a surface that
@@ -1710,6 +1720,20 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             throughput /= max(survive, 1e-6);
         }
         goes = goes && carries(throughput);
+    }
+    // A first vertex on the G-buffer whose light past it is all the path's: where the photons bring
+    // a part of it, or it lies in an interior, its bounce is not shared.
+    if (may(MAY_FIRST_LIGHTS) && may(MAY_VIEW) && FIRST == 1 && !LAYER && !class_has(CLASS_HAIR) && !bent && !inside && !(owns && chains))
+    {
+        BounceRecord* bounce = bounce_record(r, pixel);
+        if (bounce != nullptr)
+        {
+            float most = max_component(throughput);
+            if (goes && (s.lobe & LOBE_SPECULAR) == 0 && !walking && most > 0.0)
+                bounce_open(bounce, r.frame, throughput, s.pdf * max_component(s.weight) / most, s.pdf);
+            else
+                bounce_shares(bounce, r.frame);
+        }
     }
     if (goes)
     {

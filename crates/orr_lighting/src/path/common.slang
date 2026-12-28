@@ -28,6 +28,7 @@ import orr_lighting.spectrum;
 import orr_lighting.caustics;
 import orr_lighting.guides;
 import orr_lighting.path;
+import orr_lighting.bounce_record;
 import orr_lighting.path.state;
 import orr_lighting.specialize;
 
@@ -102,6 +103,17 @@ public void store_block_light(PathRoot r, uint2 pixel, BlockLight kept)
 {
     float4 v = quantize_half(float4(apply_hdr_ceiling(kept.light), kept.background), 0.5);
     *block_light_words(r, pixel) = uint2(pack_half2x16(v.xy), pack_half2x16(v.zw));
+}
+
+// The record of `pixel`'s first bounce that the paths of `r`'s launch leave; null for none.
+public BounceRecord* bounce_record(PathRoot r, uint2 pixel)
+{
+    if (!may(MAY_FIRST_LIGHTS) || !from_view(r) || r.froxel == nullptr || path_reference(r) || companion_launch(r) || replays_paths(r))
+        return nullptr;
+    // The frosted-glass term blurs what a pixel's whole path brings.
+    if (frost_pass(r) && pixel_tile_bits(r.layers, r.gbuffer.extent, pixel) != 0)
+        return nullptr;
+    return (BounceRecord*)r.froxel + pixel.y * r.width + pixel.x;
 }
 
 // Adds pre-exposed `light` to the texel the view's paths wrote of `pixel`, up to the HDR ceiling:

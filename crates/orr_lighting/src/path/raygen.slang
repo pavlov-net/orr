@@ -23,6 +23,7 @@ import orr_lighting.shadow;
 import orr_lighting.specialize;
 import orr_lighting.world_cache;
 import orr_lighting.path;
+import orr_lighting.bounce_record;
 import orr_lighting.path.common;
 import orr_lighting.path.state;
 import orr_lighting.path.vertex;
@@ -2010,6 +2011,14 @@ bool sparse_end(PathRoot r, uint slot, uint2 pixel, bool feedback, PathWords at,
         float4 gathered = asfloat(load_coherent(at + 3));
         float3 throughput = hot_throughput(load_coherent(at + 1));
         store_coherent(at + 3, asuint(float4(gathered.xyz + throughput * cached, gathered.w)));
+        BounceRecord* bounce = bounce_record(r, pixel);
+        if (bounce != nullptr)
+        {
+            // As far off the triangle as its vertex's rays would leave it, or more where the hit's
+            // own rounding asks for it.
+            float off = max(ray_clearance(max_component(abs(position))), 1e-4 * t);
+            bounce_arrive(bounce, r.frame, position + n * off, n, gathered.xyz, walks_for_block(r), path_walked(r, slot));
+        }
     }
     // As the hit's shader would have.
     if (may2(MAY2_PIXEL_CHAINS) && counts)
@@ -2762,6 +2771,9 @@ public void view_paths(PathRoot r)
                 left = left || left_light(r, slot);
                 if (!companion && !second)
                 {
+                    BounceRecord* bounce = bounce_record(r, pixel);
+                    if (bounce != nullptr)
+                        bounce_finish(bounce, r.frame, radiance, walks_for_block(r), path_walked(r, slot));
                     if (sparse_paths(r) && !replays)
                         sparse_feed(r, pixel, record, asfloat(load_coherent(at + 3).xyz));
                     carried = starts_inside;

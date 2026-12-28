@@ -15,6 +15,7 @@ use orr_scene::{
     ViewDesc, ViewStep,
 };
 
+use crate::bounce_reuse::{BounceMemory, BounceReuse};
 use crate::caustics::PhotonMap;
 use crate::launch::{
     LaunchMemory, ListedLaunches, PathPipeline, PathPipelines, SlotLayout, SlotParts, SourceMemory,
@@ -165,6 +166,8 @@ pub struct ViewLighting {
     /// on the G-buffer take it, but the full paths of [`Self::sparse_paths`], which fill the
     /// world cache.
     pub light_reuse: Option<LightReuse>,
+    /// Experiment: reuse of the light of the paths' first bounces across pixels and frames.
+    pub bounce_reuse: Option<BounceReuse>,
 }
 
 /// How a real-time view's first vertices reuse light samples (ReSTIR DI): each G-buffer pixel
@@ -275,6 +278,7 @@ impl Default for ViewLighting {
             stage_passes: false,
             traced_primary: true,
             light_reuse: None,
+            bounce_reuse: None,
         }
     }
 }
@@ -750,6 +754,8 @@ pub struct LightingView {
     froxels_walked: Option<Arc<MaskSet<PathPipeline>>>,
     /// What the view's light reuse keeps, while it runs ([`reuses_lights`]).
     reuse: Option<ReuseMemory>,
+    /// What its reuse of bounced light keeps, while it runs ([`reuses_bounces`]).
+    bounces: Option<BounceMemory>,
 }
 
 /// What a view's light reuse ([`LightReuse`]) keeps per pixel: the reservoirs each frame leaves
@@ -908,6 +914,7 @@ impl LightingView {
             launched_ran: LaunchedRan::default(),
             froxels_walked: None,
             reuse: None,
+            bounces: None,
             media: MediaView::new(device)?,
             dof: None,
             overlay_front: None,
@@ -1598,6 +1605,7 @@ fn update_root(root: &PathRoot, block: u32) -> PathRoot {
         mode: 0,
         local: GpuPtr::NULL,
         first_lights: GpuPtr::NULL,
+        froxel: GpuPtr::NULL,
         light_flags: 0,
         dof_background: StorageImageIndex::NONE,
         dielectric_flags: root.dielectric_flags & DIELECTRIC_DISPERSION,
@@ -1649,7 +1657,11 @@ fn root_may(root: &PathRoot) -> u128 {
         | bit(flag(DIELECTRIC_REFERENCE), MAY_REFERENCE)
         | bit(flag(DIELECTRIC_FROST), MAY_FROST)
         | bit(root.local != GpuPtr::NULL, MAY_LOCAL)
-        | bit(root.first_lights != GpuPtr::NULL, MAY_FIRST_LIGHTS)
+        | bit(
+            root.first_lights != GpuPtr::NULL
+                || root.source == PATH_SOURCE_VIEW && root.froxel != GpuPtr::NULL,
+            MAY_FIRST_LIGHTS,
+        )
         | bit(root.froxels != GpuPtr::NULL, MAY_FROXELS)
         | bit(root.cache_flags & CACHE_TERMINATE != 0, MAY_CACHE)
         | bit(root.cache_flags & CACHE_SPARSE != 0, MAY_SPARSE_PATHS)
@@ -1797,6 +1809,7 @@ fn support_runs(
         media_apply: readers.fogged && shows_media(lighting),
         companions: disperses(features, lighting) && !reference,
         light_reuse: reuses_lights(lighting).is_some(),
+        bounce_reuse: reuses_bounces(lighting).is_some(),
     }
 }
 
@@ -1806,6 +1819,14 @@ fn reuses_lights(lighting: &ViewLighting) -> Option<LightReuse> {
     lighting
         .light_reuse
         .filter(|_| lighting.reference.is_none())
+}
+
+/// The bounced light reuse of a view's paths under `lighting`: real-time paths that show all of the
+/// light take it.
+fn reuses_bounces(lighting: &ViewLighting) -> Option<BounceReuse> {
+    lighting
+        .bounce_reuse
+        .filter(|_| lighting.reference.is_none() && path_mode(lighting) == 0)
 }
 
 /// Asks for the masked support kernels a view's frame with `needs` runs under `lighting`, and
@@ -1861,7 +1882,10 @@ fn predict(
     PathMay {
         view: background
             | bit(path_mode(lighting) != 0, MAY_DEBUG)
-            | bit(reuses_lights(lighting).is_some(), MAY_FIRST_LIGHTS)
+            | bit(
+                reuses_lights(lighting).is_some() || reuses_bounces(lighting).is_some(),
+                MAY_FIRST_LIGHTS,
+            )
             | sparse,
         background,
         // Update paths run outside the reference, end in the cache and neither walk nor split
@@ -2676,6 +2700,13 @@ impl LightingKernels {
         } else {
             view.reuse = None;
         }
+        let shares_bounces = reuses_bounces(lighting);
+        if shares_bounces.is_none() {
+            view.bounces = None;
+        } else if view.bounces.is_none() {
+            let pixels = u64::from(view.extent[0]) * u64::from(view.extent[1]);
+            view.bounces = Some(BounceMemory::new(&view.device, list, pixels)?);
+        }
         let first_lights = view
             .reuse
             .as_ref()
@@ -2766,7 +2797,10 @@ impl LightingKernels {
             caustics: GpuPtr::NULL,
             slice_base: 0,
             slice_count: 0,
-            froxel: GpuPtr::NULL,
+            froxel: view
+                .bounces
+                .as_ref()
+                .map_or(GpuPtr::NULL, BounceMemory::gpu),
             launch: GpuPtr::NULL,
             width: view.extent[0],
             width_multiplier: pixel_divisor(view.extent[0]),
@@ -3042,6 +3076,21 @@ impl LightingKernels {
             list.dispatch_inline(kernel, &block_root, [x.div_ceil(gx), y.div_ceil(gy), 1]);
         }
         list.end_pass();
+        if let Some(settings) = shares_bounces {
+            let masked = self.masked_frame(pass, lighting);
+            let reset = view.history_reset;
+            let memory = view.bounces.as_mut().expect("made above");
+            let apart = lighting.stage_passes;
+            memory.record(
+                list,
+                masked,
+                settings,
+                &view_root,
+                view.extent,
+                reset,
+                apart,
+            )?;
+        }
         if background {
             list.begin_pass("background paths", false);
             // The background layer's paths take the slots of the view's full paths where those walk
@@ -3053,6 +3102,7 @@ impl LightingKernels {
                 source: PATH_SOURCE_BACKGROUND,
                 mode: 0,
                 first_lights: GpuPtr::NULL,
+                froxel: GpuPtr::NULL,
                 pixel_fraction: 1.0,
                 cache_flags: root.cache_flags & !CACHE_SPARSE,
                 ..root

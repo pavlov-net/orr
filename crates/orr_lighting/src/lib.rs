@@ -86,6 +86,7 @@
 //! orr_shaders' `Build::dep`. [`openpbr`] holds the tables of the
 //! [OpenPBR Surface](https://academysoftwarefoundation.github.io/OpenPBR/) reference BSDF.
 
+mod bounce_reuse;
 mod bsdf;
 mod caustics;
 mod environment;
@@ -105,6 +106,7 @@ mod support;
 mod view;
 mod world_cache;
 
+pub use bounce_reuse::BounceReuse;
 pub use bsdf::BsdfTables;
 pub use caustics::{CausticSettings, CausticStats, MAX_CAUSTIC_CAPACITY_LOG2, MAX_PHOTONS};
 pub use environment::ENVIRONMENT_SIZE;

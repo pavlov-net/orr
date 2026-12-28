@@ -57,6 +57,7 @@ import orr_lighting.shadow;
 import orr_lighting.openpbr;
 import orr_lighting.interiors;
 import orr_lighting.froxels;
+import orr_lighting.bounce_record;
 import orr_lighting.rays;
 import orr_lighting.spectrum;
 import orr_lighting.caustics;
@@ -304,7 +305,10 @@ public struct PathRoot
     // The share of the source's paths a launch runs: `slice_count` from `slice_base` on.
     uint slice_base;
     uint slice_count;
-    // The froxels whose jobs the froxel source walks (`froxel_walks`); null for other sources.
+    // The froxels whose jobs the froxel source walks (`froxel_walks`). Of a view's paths instead, as
+    // the root holds no more words, a `BounceRecord*`: what they leave of their first bounces for
+    // the reuse of bounced light, one per pixel at the G-buffer's extent, whose light the image then
+    // lacks (`bounce_record`). Null for none.
     FroxelRoot* froxel;
     // The launch's slots and records.
     LaunchHeader* launch;
