@@ -4862,7 +4862,11 @@ impl<'f> SceneWriter<'f> {
     /// field without cells or whose cells have no size.
     pub fn set_wind(&mut self, wind: &Wind) {
         let field = wind.field.as_ref().is_none_or(|f| {
-            f.size.min_element() > 0 && f.cell > 0.0 && f.cell.is_finite() && f.corner.is_finite()
+            f.cells != GpuPtr::NULL
+                && f.size.min_element() > 0
+                && f.cell > 0.0
+                && f.cell.is_finite()
+                && f.corner.is_finite()
         });
         assert!(
             wind.velocity.is_finite() && wind.gustiness.is_finite() && field,

@@ -687,12 +687,13 @@ public float3 blade_normal(BladeShape s, Blade b, float3 sway, float2 at)
     return normalize(blade_face_normal(s, b, sway, at.y) + blade_across(s, at.y) * (at.x * BLADE_ROUNDING));
 }
 
-// How far a ribbon of it, `scale` times as wide, strays from the chord of its root and tip that rays
+// How far a ribbon of it, `scale` times as wide and swayed by `sway`, strays from the chord of its root and tip that rays
 // trace: the arc's sagitta, the taper's bulge past the chord's edges, and how far its twist lifts them.
-public float blade_sag(BladeShape s, Blade b, float scale)
+public float blade_sag(BladeShape s, Blade b, float scale, float3 sway)
 {
     float bend = s.lean.y;
-    return BLADE_LENGTH * b.height * (1.0 - cos(0.5 * bend)) / bend + (0.3 + 0.52 * abs(s.twist)) * b.width * scale;
+    return BLADE_LENGTH * b.height * sway.y * (1.0 - cos(0.5 * bend)) / bend
+        + (0.3 + 0.52 * abs(s.twist)) * b.width * scale;
 }
 
 // The cosine and sine of each tuft arm's turn from the blade's yaw.

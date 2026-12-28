@@ -582,7 +582,8 @@ fn standing(field: GpuPtr<Field>, at: IVec2, count: u32, origin: DVec3) -> Vec<[
         .collect()
 }
 
-/// Wind bends a blade and leaves it as long as it was, so none outgrows the box it is culled by.
+/// Wind bends a blade and leaves it as long as it was, so none outgrows the box it is culled by, and
+/// strays from the chord that rays trace no further than its triangles' `error` says.
 #[test]
 fn wind_leaves_a_blade_as_long_as_it_was() {
     let count = 1 << 14;
@@ -591,9 +592,10 @@ fn wind_leaves_a_blade_as_long_as_it_was() {
         count,
         slide: Sways::default().sway,
     });
-    for [length, top] in blades {
+    for [length, top, stray] in blades {
         assert!((length - 1.0).abs() < 0.04, "a blade is {length} as long");
         assert!(top <= 1.0, "a blade rises to {top} of its length");
+        assert!(stray < 1.001, "a blade strays {stray} times its sag");
     }
 }
 

@@ -537,7 +537,7 @@ impl Grass {
             .map(Palette::variance)
             .fold(0.0, f32::max);
         let now = scene.time().absolute;
-        let (then, swing) = (self.sway).map_or((now, 0.0), |(then, was)| (then, was.swing.into()));
+        let (then, swing) = (self.sway).map_or((0.0, 0.0), |(then, was)| (then, was.swing.into()));
         let turned = TAU * (now - then) / f64::from(look.sway_period);
         let sway = BladeSway {
             slide: look.sway,

@@ -204,9 +204,9 @@ f.update_scenes(&mut |cx| {
 ```
 
 To move something of your own in the same air, read it in your kernel with `air_at` from the Slang
-module `orr_scene`. `SceneRoot.air` is the frame's air and `SceneRoot.air_before` the last frame's,
-for motion vectors. Both take positions about the render origin, from which `anchor_in_render_space`
-gives the place of a transform group's anchor.
+module `orr_scene`. `SceneRoot.air` is the frame's air and `SceneRoot.air_before` that of the scene's
+update before, for motion vectors. Both take positions about the render origin, from which
+`anchor_in_render_space` gives the place of a transform group's anchor.
 
 A copy merges joints into their parents as it gets smaller on screen, and stops swaying once its
 swing fits within `PixelSwitch::motion` pixels; a swaying copy holds on 15% farther, so one at the
