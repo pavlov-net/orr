@@ -33,26 +33,23 @@ public struct AirGpu
     float2 velocity;     ///< the wind without a field, m/s along world x and z, 10 m above the ground
     float2 trees;        ///< `velocity` as trees take it up, m/s
     float2 change;       ///< of `trees`, m/s per s
-    float2 field_corner; ///< the least x and z of the cells of `field`
-    float2 cells_corner; ///< the least x and z of `cells`
-    uint2 size;          ///< cells of either along x and z
+    float2 corner;       ///< the least x and z of the cells of `field` and `cells`
+    uint2 size;          ///< cells along x and z
     float cell;          ///< m: the edge of a cell
     uint _pad0;          ///< padding
-    uint _pad1;          ///< padding
-    uint _pad2;          ///< padding
 }
 
-// The four cells of `air`, laid out from `corner` on, whose centers `p`, x and z, lies between, and how
-// much of each it takes. Past the outermost centers it is as at them.
+// The four cells of `air` whose centers `p`, x and z, lies between, and how much of each it takes. Past
+// the outermost centers it is as at them.
 struct Around
 {
     uint4 cells;
     float4 shares;
 
-    __init(AirGpu* air, float2 corner, float2 p)
+    __init(AirGpu* air, float2 p)
     {
         uint2 last = air.size - 1;
-        float2 at = clamp((p - corner) / air.cell - 0.5, float2(0.0), float2(last));
+        float2 at = clamp((p - air.corner) / air.cell - 0.5, float2(0.0), float2(last));
         uint2 lo = uint2(at);
         uint2 hi = min(lo + 1, last);
         float2 t = at - float2(lo);
@@ -72,7 +69,7 @@ public AirCellGpu air_cell(AirGpu* air, float2 p)
         found.change = air.change;
         return found;
     }
-    Around around = Around(air, air.cells_corner, p);
+    Around around = Around(air, p);
     [ForceUnroll]
     for (uint i = 0; i < 4; i++)
     {
@@ -90,7 +87,7 @@ public float2 mean_wind(AirGpu* air, float2 p)
 {
     if (air.field == nullptr)
         return air.velocity;
-    Around around = Around(air, air.field_corner, p);
+    Around around = Around(air, p);
     float2 wind = float2(0.0);
     [ForceUnroll]
     for (uint i = 0; i < 4; i++)

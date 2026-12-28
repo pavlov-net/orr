@@ -60,14 +60,30 @@ pub struct WindField {
     /// Cells along x and z, each at least 1.
     pub size: UVec2,
     /// The world position of the corner of cell (0, 0) with the least x and z; its height is
-    /// ignored. Move a field by whole cells, so that what trees have taken up of its wind stays
-    /// exact.
+    /// ignored. Move a field by whole cells: while it moves by anything else, trees feel a smoother
+    /// wind than it holds.
     pub corner: DVec3,
     /// The edge of a cell, m.
     pub cell: f32,
     /// The shortest gusts the cells hold themselves, m from crest to crest: only shorter ones swell
     /// and slacken this wind. `f32::INFINITY` where the cells hold none.
     pub gusts: f32,
+}
+
+impl WindField {
+    /// m along x and z.
+    fn extent(&self) -> DVec2 {
+        self.size.as_dvec2() * f64::from(self.cell)
+    }
+
+    fn middle(&self) -> DVec2 {
+        self.corner.xz() + 0.5 * self.extent()
+    }
+
+    fn covers(&self, at: DVec2) -> bool {
+        let past = at - self.corner.xz();
+        past.cmpge(DVec2::ZERO).all() && past.cmple(self.extent()).all()
+    }
 }
 
 /// Per wave of the gusts, m from crest to crest and the radians its direction turns from x to z.
@@ -79,31 +95,18 @@ const WAVES: [(f64, f64); 4] = [(97.0, 0.0), (53.0, 2.4), (29.0, 4.8), (16.0, 7.
 /// a shorter one shows them fade.
 const DRIFT: f64 = 16.0;
 
-/// What a field's wind has done by place (`AirCellGpu`), in as many cells as the field's.
+/// What a field's wind has done by place (`AirCellGpu`).
 #[derive(Clone, Copy, Debug)]
 struct Cells {
     cells: GpuPtr<AirCellGpu>,
     /// Which of the scene's [`HeldCells`] these are.
     slot: usize,
-    /// As the field's, but at whole numbers of cells from that of the last update: what they hold
-    /// would blur if each update took it from between them.
-    corner: DVec3,
-    size: UVec2,
-    cell: f32,
+    /// The field they lie as.
+    field: WindField,
     /// s since the wind last had a field.
     gone: f32,
     /// Trees there have long stood in this wind.
     settled: bool,
-}
-
-impl Cells {
-    /// Whether `field` lies over some of them.
-    fn meet(&self, field: &WindField) -> bool {
-        let extent = |size: UVec2, cell: f32| size.as_dvec2() * f64::from(cell);
-        let apart = (field.corner - self.corner).xz();
-        apart.cmplt(extent(self.size, self.cell)).all()
-            && (-apart).cmplt(extent(field.size, field.cell)).all()
-    }
 }
 
 /// What holds an update's [`Cells`] and those of the one before, by turns.
@@ -169,17 +172,13 @@ impl Air {
             change: trees.velocity[1].to_array(),
             ..AirGpu::zeroed()
         };
-        let about = |corner: DVec3| (corner - origin).xz().as_vec2().to_array();
-        if let Some(cells) = self.cells {
-            air.cells = cells.cells;
-            air.cells_corner = about(cells.corner);
-            air.size = cells.size.to_array();
-            air.cell = cells.cell;
+        if let Some(field) = wind.field.or_else(|| self.cells.map(|c| c.field)) {
+            air.corner = (field.corner - origin).xz().as_vec2().to_array();
+            air.size = field.size.to_array();
+            air.cell = field.cell;
         }
-        if let Some(field) = wind.field {
-            air.field = field.cells;
-            air.field_corner = about(field.corner);
-        }
+        air.field = wind.field.map_or(GpuPtr::NULL, |f| f.cells);
+        air.cells = self.cells.map_or(GpuPtr::NULL, |c| c.cells);
         air
     }
 
@@ -217,28 +216,18 @@ impl Air {
             })
         };
         let cells = match (self.wind.field, self.cells) {
-            (Some(field), last) => {
-                let near = last.filter(|l| l.meet(&field));
-                let cell = f64::from(field.cell);
-                Cells {
-                    cells: hold(field.size)?,
-                    slot,
-                    corner: near
-                        .filter(|l| l.cell == field.cell)
-                        .map_or(field.corner, |l| {
-                            l.corner + ((field.corner - l.corner) / cell).round() * cell
-                        }),
-                    size: field.size,
-                    cell: field.cell,
-                    gone: 0.0,
-                    // Trees outside the last field felt the wind at its edge, which says nothing of
-                    // the wind that blew there.
-                    settled: self.trees.is_none()
-                        || last.is_some_and(|l| l.gone == 0.0 && near.is_none()),
-                }
-            }
+            (Some(field), last) => Cells {
+                cells: hold(field.size)?,
+                slot,
+                field,
+                gone: 0.0,
+                // Trees outside the last field felt the wind at its edge. Where the middle of this
+                // one lies there, that says nothing of the wind they have stood in.
+                settled: self.trees.is_none()
+                    || last.is_some_and(|l| l.gone == 0.0 && !l.field.covers(field.middle())),
+            },
             (None, Some(last)) if last.gone < DRIFT as f32 => Cells {
-                cells: hold(last.size)?,
+                cells: hold(last.field.size)?,
                 slot,
                 gone: last.gone + self.since,
                 settled: false,
@@ -303,7 +292,7 @@ impl Air {
 
     /// How many cells there are; 0: none.
     pub(crate) fn cell_count(&self) -> u32 {
-        self.cells.map_or(0, |c| c.size.element_product())
+        self.cells.map_or(0, |c| c.field.size.element_product())
     }
 
     /// The air goes on for `delta` s.

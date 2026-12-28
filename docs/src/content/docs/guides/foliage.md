@@ -164,10 +164,10 @@ For wind that differs over the ground, such as in the lee of a hill, add a
 [`WindField`](/rust/orr_scene/windfield/): a grid of velocities in a GPU buffer you write. The gusts
 then cross each place with the wind there, so they turn with a valley. The grid must hold the wind
 before `update_scenes`: a kernel of yours that runs in it writes the grid of a later frame. Move a
-grid that follows the camera by whole cells, since trees remember the wind per cell and any other
-move smooths it a little. If the grid holds gusts of its own, such as from a simulation, say how long
-the shortest of them are in `gusts`, and the scene adds only shorter ones. Set `gusts` to
-`f32::INFINITY` for a grid without any.
+grid that follows the camera by whole cells: trees remember the wind per cell, so while a grid moves
+by anything else, they feel a smoother wind than it holds. If the grid holds gusts of its own, such
+as from a simulation, say how long the shortest of them are in `gusts`, and the scene adds only
+shorter ones. Set `gusts` to `f32::INFINITY` for a grid without any.
 
 orr's wind writer fills the poses of swaying trees on the GPU each frame. Each joint leans downwind
 and sways in a wave of its own, both by the wind at the tree.

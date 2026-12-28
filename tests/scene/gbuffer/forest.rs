@@ -1181,8 +1181,8 @@ fn moving_corner(frame: u32) -> Vec2 {
     Vec2::new(-326.0, -311.0) + Vec2::new(3.7, -5.3) * (frame % 5) as f32
 }
 
-/// A tree stands in the wind of a field at its place though the field moves each frame, by whole
-/// cells or by parts of one, and once it has come from far away.
+/// A tree stands in the wind of a field at its place though the field moves on by whole cells, and at
+/// once when a field comes to it that lay elsewhere.
 #[test]
 fn a_tree_stands_in_the_wind_of_a_field_that_moves() {
     let _serial = serial();
@@ -1196,26 +1196,19 @@ fn a_tree_stands_in_the_wind_of_a_field_that_moves() {
         gustiness: 0.0,
         ..blowing(&mut cells, corner, blows, Vec2::ZERO, f32::INFINITY)
     };
-    // Its nearest edge lies in a trough.
-    let far = Vec2::new(2050.0, 0.0);
-    let by_cells =
-        |frame: u32| Vec2::new(-326.0, -311.0) + Vec2::new(CELL, -CELL) * (frame % 5) as f32;
-    // Cells up to half a cell off those of the field cut 2 % off the wind of a crest, and as much off
-    // what it bends.
-    let corners: [(&dyn Fn(u32) -> Vec2, f32); 2] = [(&by_cells, 1e-4), (&moving_corner, 0.02)];
-    for (corner, within) in corners {
-        let last = 90;
-        let t = place_tree(&mut w, 1e4, &wind(far));
-        let mut poses = Vec::new();
-        for frame in 1..=last {
-            let at = if frame < 4 { far } else { corner(frame) };
-            poses.push(wake_frame(&mut w, &t, frame, NEAR_TREE, &wind(at), None).3);
-        }
-        for (frame, within) in [(4, 1e-4), (last, within)] {
-            let expected = stood(&mut w, frame, &wind(corner(frame)));
-            let what = format!("frame {frame}, {within}");
-            t.assert_poses(&poses[frame as usize - 1], &expected, within, &what);
-        }
+    let near = |frame: u32| Vec2::new(-326.0, -311.0) + Vec2::new(CELL, -CELL) * (frame % 5) as f32;
+    // It still lies over some of the same ground, and its nearest edge in a trough.
+    let elsewhere = Vec2::new(250.0, -311.0);
+    let t = place_tree(&mut w, 1e4, &wind(elsewhere));
+    let mut poses = Vec::new();
+    for frame in 1..=60 {
+        let corner = if frame < 4 { elsewhere } else { near(frame) };
+        poses.push(wake_frame(&mut w, &t, frame, NEAR_TREE, &wind(corner), None).3);
+    }
+    for frame in [4, 60] {
+        let expected = stood(&mut w, frame, &wind(near(frame)));
+        let what = format!("frame {frame}");
+        t.assert_poses(&poses[frame as usize - 1], &expected, 1e-4, &what);
     }
     assert_clean();
 }
@@ -1445,13 +1438,12 @@ fn trees_take_up_a_gusty_wind_without_a_jump() {
     let _serial = serial();
     let mut s = Swells::new();
     // Whether a field holds the wind before and after, and how far it moves in between, m.
-    let whole = Vec2::splat(CELL);
     let changes = [
         (false, false, Vec2::ZERO),
-        (true, true, whole),
-        (true, true, 0.4 * whole),
         (false, true, Vec2::ZERO),
         (true, false, Vec2::ZERO),
+        // Last: were the field to draw back again, places past its edge would read other cells.
+        (true, true, Vec2::splat(CELL)),
     ];
     for (from_field, to_field, on) in changes {
         // The points lie on both sides of the far edges of the field.

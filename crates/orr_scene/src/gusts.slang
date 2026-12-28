@@ -30,7 +30,7 @@ void carry(uint3 id: SV_DispatchThreadID)
     uint i = grid_thread(id);
     if (i >= air.size.x * air.size.y)
         return;
-    float2 p = air.cells_corner + (float2(i % air.size.x, i / air.size.x) + 0.5) * air.cell;
+    float2 p = air.corner + (float2(i % air.size.x, i / air.size.x) + 0.5) * air.cell;
     float2 wind = mean_wind(air, p);
     float2 ahead = wind - air.velocity;
     float4 rate = ahead.x * air.across_x + ahead.y * air.across_z;
