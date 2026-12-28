@@ -22,12 +22,13 @@ that store finds it instead of compiling the module.
 
 usage: cargo run -p xtask -- kernels [OPTIONS] [-- CARGO_ARGS...]
 
-  --variant SPEC  compile this variant: a comma-separated list of omm, cv, clusters, asserts and
-                  debug=off|lines|embedded|separate, such as omm,cv,debug=lines; repeatable.
+  --variant SPEC  compile this variant: a comma-separated list of omm, cv, clusters, floatadd,
+                  asserts and debug=off|lines|embedded|separate, such as omm,cv,debug=lines;
+                  repeatable.
                   By default the variant a device asks for (Variant::requested, which the
                   ORR_SHADER_ variables override)
   --narrowed      also every variant a device can narrow these to, with some of omm, cv,
-                  clusters and asserts left out
+                  clusters, floatadd and asserts left out
   --store DIR     compile into the store in DIR, which a program given it
                   (orr_shaders::add_store, or ORR_KERNEL_STORE) reads code from
   --built DIR     take the manifests in DIR, which a build script wrote, instead of running
@@ -148,6 +149,7 @@ fn variant(spec: &str) -> Result<Variant, String> {
             "omm" => v.micromaps = true,
             "cv" => v.cooperative_vectors = true,
             "clusters" => v.cluster_structures = true,
+            "floatadd" => v.float_atomic_add = true,
             "asserts" => v.asserts = true,
             _ => {
                 v.debug = part
@@ -164,12 +166,13 @@ fn variant(spec: &str) -> Result<Variant, String> {
 fn narrowings(variants: &[Variant]) -> Vec<Variant> {
     let mut out = Vec::new();
     for v in variants {
-        for mask in 0..16u8 {
+        for mask in 0..32u8 {
             let n = v.narrowed(Variant {
                 micromaps: mask & 1 == 0,
                 cooperative_vectors: mask & 2 == 0,
                 cluster_structures: mask & 4 == 0,
                 asserts: mask & 8 == 0,
+                float_atomic_add: mask & 16 == 0,
                 debug: v.debug,
             });
             if !out.contains(&n) {

@@ -38,7 +38,7 @@ struct Root
     KeyCase* cases;
     KeyOut* keys;
     CacheSample* samples;
-    uint4* cells;           // check, resolved rgb9e5, resolved state, samples this frame
+    uint4* cells;           // check, resolved rgb9e5, resolved state, 1 where it has settled
     uint count;
     uint capacity;
 }
@@ -82,5 +82,6 @@ void cells(uint3 id: SV_DispatchThreadID)
     if (i >= root.capacity)
         return;
     WorldCacheGpu* c = root.cache;
-    root.cells[i] = uint4(c.checks[i], c.resolved[i], c.accumulated[i].w);
+    uint2 r = c.resolved[i];
+    root.cells[i] = uint4(c.checks[i], r, cache_settled(c, cache_history(r)) ? 1 : 0);
 }

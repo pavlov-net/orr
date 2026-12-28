@@ -13,14 +13,12 @@
 //! default: within 5% of its squared error), and the skipped vertices stay: shallow bumps wash
 //! out while leaves, needles and twigs stay whole at every target.
 //!
-//! The paper's text also floors the thresholds at the target. That frees every feature much
-//! smaller than the target, and a tree of small leaves loses its crown, where the paper's result
-//! (Fig. 6h) keeps isolated leaves and needles as distinct geometry. So nothing is floored here,
-//! as nothing is in NVIDIA's sample (vk_forest_ray_tracing,
-//! `libs/ommlod/src/ommlod_simplifier.cpp`, Apache 2.0).
+//! The paper's text also floors the thresholds at the target. That frees every feature much smaller
+//! than the target, and a tree of small leaves loses its crown, where the paper's result (Fig. 6h)
+//! keeps isolated leaves and needles as distinct geometry. So nothing is floored here.
 //!
-//! A position's copies (seam wedges) share one threshold, the least of theirs, so every wedge of
-//! a seam takes the same decision, as the sample decides per welded position.
+//! A position's copies (seam wedges) share one threshold, the least of theirs, so every wedge of a
+//! seam takes the same decision.
 
 use orr_math::DVec3;
 use rustc_hash::FxHashMap;

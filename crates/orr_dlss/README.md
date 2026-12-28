@@ -12,7 +12,8 @@ Applications using `orr` get DLSS through its default `dlss` feature, as `orr::o
 
 The DLSS SDK is not part of this crate. Download it from NVIDIA under its license and set
 `DLSS_SDK` to the absolute path of the copy. The build generates bindings from its headers
-with bindgen, so it needs clang and the Vulkan SDK headers (`VULKAN_SDK`).
+with bindgen, so it needs clang and the Vulkan headers, from `VULKAN_SDK` or the system. It links
+NGX for x86-64 Windows and Linux.
 
 | orr_dlss | DLSS SDK |
 | --- | --- |
@@ -24,7 +25,7 @@ Features:
 
 - `mock`: no SDK needed. Every feature reports unsupported, and ray reconstruction and super
   resolution copy their color input to the output with a bilinear upscale.
-- `debug-overlay`: loads the SDK's `dev` DLLs, which draw the DLSS debug overlay. Never ship
+- `debug-overlay`: loads the SDK's `dev` libraries, which draw the DLSS debug overlay. Never ship
   these.
 
 ## Use
@@ -37,15 +38,17 @@ views. Frame generation is usually driven by orr_output's `Display`, which prese
 generated images. The `raw` module offers the same features on lye handles for programs
 without orr_gpu. Its `lye::` types come from lye 0.1.
 
-## Runtime DLLs
+## Runtime libraries
 
-NGX looks for its feature DLLs beside the executable, then in `$DLSS_SDK` at run time.
+NGX looks for its feature libraries beside the executable, then in `$DLSS_SDK` at run time. On
+Linux it finds them only where the path is ASCII.
 
 ## Shipping
 
 - Copy `lib/Windows_x86_64/rel/nvngx_dlss.dll` (super resolution and DLAA),
   `nvngx_dlssd.dll` (ray reconstruction) and `nvngx_dlssg.dll` (frame generation) from the SDK
-  beside the executable. Never ship the `dev` DLLs.
+  beside the executable. On Linux, copy `libnvidia-ngx-dlss.so.*`, `libnvidia-ngx-dlssd.so.*` and
+  `libnvidia-ngx-dlssg.so.*` from `lib/Linux_x86_64/rel/`. Never ship those in `dev`.
 - When code-signing, append your signature; never strip NVIDIA's.
 - Include the copyright and license notices listed in section 9.5 of the DLSS programming
   guide that comes with the SDK.

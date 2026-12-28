@@ -193,7 +193,8 @@ impl CompileThreads<'_> {
             }
         }
         drop(finished);
-        if let Some(panic) = calls.state.lock().unwrap().panic.take() {
+        let panic = calls.state.lock().unwrap().panic.take();
+        if let Some(panic) = panic {
             std::panic::resume_unwind(panic);
         }
         out.into_iter()

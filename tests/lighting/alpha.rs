@@ -4,13 +4,14 @@
 
 use orr_gpu::{Allocation, Hazards, KernelSet, Stages};
 use orr_lighting::{LightingDebugView, ReferenceSettings, ViewLighting};
-use orr_math::{Mat3, Vec2, Vec3};
-use orr_scene::Light;
+use orr_math::{Affine3, Mat3, Vec2, Vec3};
+use orr_pack::material::{Material, slot};
+use orr_scene::{BoundTexture, Light, MaterialGpu, Opacity};
 use tests::lighting::bed::{
-    Accumulated, BARE_LEAF, Bed, Item, LEAF, MASKED_PANE, Paths, RINGS_LEAF, SUN, Spec, VEIL,
-    assert_within_noise, fresnel, quad_scene,
+    Accumulated, BARE_LEAF, Bed, COPIED_CUBES, Emit, Item, LEAF, MASKED_PANE, Particle, Paths,
+    RINGS_LEAF, SUN, Spec, VEIL, WHITE_SPHERE, assert_within_noise, fresnel, quad_scene,
 };
-use tests::lighting::shaders::alpha_probe;
+use tests::lighting::shaders::{alpha_probe, coverage_told};
 use tests::lighting::{assert_clean, device, pipeline, readback, require, upload};
 
 /// Rays a side aimed across each quad.
@@ -305,5 +306,92 @@ fn an_alpha_quad_casts_the_same_shadow_with_and_without_micromaps() {
     let noise = direct(BARE_LEAF, &paths, 2);
     let leaf = direct(LEAF, &paths, 1);
     assert_within_noise("with against without micromaps", &leaf, &bare, &noise, 1.0);
+    assert_clean();
+}
+
+/// A linked surface's coverage is told the same of a triangle whoever asks it: the inline handlers,
+/// or the pipeline's any-hit shaders, which resolve no more of a candidate than it reads. On a mesh
+/// of many clusters, on elements that place one shape mesh, and on a producer's clusters.
+#[test]
+fn every_handler_tells_a_linked_coverage_the_same_triangle() {
+    let places = [-6.0, 0.0, 6.0].map(|x| Vec3::new(x, 1.0, 0.0));
+    let models = [WHITE_SPHERE, COPIED_CUBES];
+    let mut bed = Bed::with(Spec {
+        copies: models
+            .iter()
+            .zip(places)
+            .map(|(&model, at)| Item {
+                model,
+                linear: Mat3::IDENTITY,
+                at,
+            })
+            .collect(),
+        lights: vec![Light::Directional(SUN)],
+        environment: None,
+        eye: Vec3::new(0.0, 1.0, 12.0),
+        target: Vec3::new(0.0, 1.0, 0.0),
+        fov_y: 1.0,
+        focus: None,
+    });
+    // Any but the standard surface's: the probe answers for it.
+    let surface = 1;
+    let quads = [-0.5, 0.0, 0.5].map(|x| Particle {
+        center: places[2] + Vec3::new(x, 0.0, 0.0),
+        size: 0.2,
+    });
+    let linked = MaterialGpu {
+        surface,
+        ..MaterialGpu::new(&Material::default(), &[BoundTexture::NONE; slot::COUNT])
+    };
+    bed.set_quads(
+        Emit::Quads(&quads),
+        |w| w.create(&linked).unwrap(),
+        Affine3::IDENTITY,
+        None,
+        Opacity::Opaque,
+    );
+    let ids = models.map(|m| bed.material(m));
+    bed.write_materials(|w| ids.map(|id| w.update(id, &linked).unwrap()));
+
+    let dir = Vec3::new(0.1, -0.7, -0.7).normalize();
+    let origins = places.map(|at| {
+        let rays = (0..GRID * GRID).map(|k| {
+            let [x, y] = [k % GRID, k / GRID].map(|i| 2.0 * (i as f32 + 0.5) / GRID as f32 - 1.0);
+            (at + Vec3::new(x, y, 0.0) - 5.0 * dir)
+                .extend(0.0)
+                .to_array()
+        });
+        upload(&rays.collect::<Vec<_>>(), "coverage probe origins")
+    });
+    let mut told: [Allocation<u32>; 3] = places.map(|_| readback(4, "told"));
+    for t in &mut told {
+        t.as_mut_slice().unwrap().fill(0);
+    }
+    let probe = pipeline(&coverage_told::MODULE, "main");
+    bed.accumulate(1, 0, &mut |list, f| {
+        let pass = f.pass();
+        for (origins, told) in origins.iter().zip(&told) {
+            let root = f.put(&coverage_told::Root {
+                scene: pass.scene,
+                view: pass.view,
+                origins: origins.gpu(),
+                told: told.gpu(),
+                dir: dir.extend(0.0).to_array(),
+                count: GRID * GRID,
+                _pad1: 0,
+                _pad2: 0,
+            });
+            list.dispatch(&probe, root, [(GRID * GRID).div_ceil(64), 1, 1]);
+        }
+        list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
+    });
+    let [sphere, cubes, quads] = told.map(|t| <[u32; 4]>::try_from(t.as_slice().unwrap()).unwrap());
+    for (what, told) in [("sphere", sphere), ("cubes", cubes), ("quads", quads)] {
+        let [alike, otherwise, ..] = told;
+        assert!(alike + otherwise > 1000, "{what}: {told:?}");
+        assert_eq!(otherwise, 0, "{what}: {told:?}");
+    }
+    assert!(sphere[2] > 1000 && quads[2] > 1000, "{sphere:?} {quads:?}");
+    assert!(cubes[3] > 1000, "{cubes:?}");
     assert_clean();
 }

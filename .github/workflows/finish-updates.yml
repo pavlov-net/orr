@@ -1,7 +1,7 @@
 name: finish-updates
 
 # Renovate and Dependabot change a version and leave what follows from it: MODULE.bazel.lock, and
-# for Slang its archives' sha256s and orr_shaders' bindings. This makes those files, and
+# for Slang its archives' sha256s, mise.toml and orr_shaders' bindings. This makes those files, and
 # finish-updates-commit.yml commits them to their pull request. Resolving the new versions runs
 # their code, so this workflow can't write and has no secrets.
 on:
@@ -41,4 +41,5 @@ jobs:
             MODULE.bazel
             MODULE.bazel.lock
             crates/orr_shaders/src/build/slang_sys.rs
+            mise.toml
           retention-days: 1

@@ -649,7 +649,7 @@ fn a_copy_takes_the_sets_of_the_cached_cut_it_traces() {
         let start = std::time::Instant::now();
         for frames in 1.. {
             assert!(
-                start.elapsed() < std::time::Duration::from_secs(60),
+                start.elapsed() < tests::gpu::load_patience(),
                 "the cut at {x} m never came"
             );
             let mut f = scenes.begin_frame(&frame(&list)).unwrap();
@@ -1725,7 +1725,8 @@ fn a_streaming_emissive_mesh_lists_only_resident_clusters() {
     // Until the near copy traces a finer cut over its streamed pages, and a few frames on.
     let (mut streamed, mut root) = step(&mut scenes, &[(1, 800.0)]);
     let mut after = 0;
-    for _ in 0..2000 {
+    let start = std::time::Instant::now();
+    while start.elapsed() < tests::gpu::load_patience() {
         let (n, r) = step(&mut scenes, &[]);
         (streamed, root) = (streamed + n, r);
         if streamed > 0 {
