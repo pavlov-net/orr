@@ -40,7 +40,7 @@ pub fn level(what: &str) -> f32 {
 const STANDS: [f64; 2] = [0.5, 2.0];
 
 /// How long the things that `what` names have moved, of which `objects` are all; none without a
-/// script, which leaves the program its own clock, unless `ORR_REC_TIME` holds that.
+/// script, which leaves the program its own clock, unless `ORR_REC_TIME` holds that of the waves.
 pub fn seconds(what: &str) -> Option<f64> {
     let all = |m: &str| m == what || m == "objects" && matches!(what, "glass" | "waves");
     moment()
@@ -53,7 +53,7 @@ pub fn seconds(what: &str) -> Option<f64> {
             _ => 0.0,
         })
         .or_else(|| {
-            let held = std::env::var("ORR_REC_TIME").ok()?;
+            let held = (what == "waves").then(|| std::env::var("ORR_REC_TIME").ok())??;
             Some(held.parse().expect("seconds"))
         })
 }
