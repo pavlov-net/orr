@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 
 use bytemuck::{Pod, Zeroable};
 use orr_gpu::{
-    Allocation, Device, GpuAddress, GpuPtr, KernelSet, LinkPoint, MemoryKind, MemoryPriority,
-    check_data,
+    Allocation, Device, DispatchArgs, GpuAddress, GpuPtr, KernelSet, LinkPoint, MemoryKind,
+    MemoryPriority, check_data,
 };
 use orr_math::{DVec3, IVec3};
 use orr_pack::instance::Prototype;
@@ -40,7 +40,8 @@ use crate::shaders::runs::{
     ROW_PRODUCER, ROW_SET, ROW_SLOT_SHIFT, ROW_SOLID,
 };
 use crate::shaders::tables::{
-    CHAIN_RUNS, CHAIN_STILL_RUNS, PAGE_COPY_AGGREGATED, PAGE_COPY_FLAGGED,
+    BLOCK_ARGS, BLOCK_FIRST, CHAIN_RUNS, CHAIN_STILL_RUNS, PAGE_COPY_AGGREGATED, PAGE_COPY_FLAGGED,
+    SLOT_BLOCK,
 };
 use crate::shaders::types::{FocusGpu, RunGpu};
 use crate::skin::{CopyArrays, SkinFrame, SkinnedDesc};
@@ -440,11 +441,38 @@ pub struct ChosenInstancesDesc<'a> {
     pub user_tag: u32,
 }
 
+/// Words of `SceneRoot.blocks` for `slots` instance slots.
+fn block_words(slots: u32) -> u32 {
+    BLOCK_FIRST + 2 * slots.div_ceil(SLOT_BLOCK)
+}
+
+impl Tables {
+    /// The grid over the scene's awake blocks of slots, as this frame's animation pass sizes it.
+    pub(crate) fn awake(&self) -> GpuPtr<DispatchArgs> {
+        self.blocks.entry(BLOCK_ARGS).cast()
+    }
+
+    /// Has the next frame walk the blocks that hold `range` (`SceneRoot.blocks`).
+    fn wake(&self, seq: u64, range: InstanceRange) -> Record {
+        let first = range.first / SLOT_BLOCK;
+        let end = (range.first + range.count).div_ceil(SLOT_BLOCK);
+        Record {
+            seq,
+            dst: self.blocks.entry(BLOCK_FIRST + 2 * first).address().0,
+            count: end - first,
+            stride: 2,
+            op: Op::Fill(0),
+        }
+    }
+}
+
 pub(crate) struct Tables {
     pub(crate) root: Allocation<SceneRoot>,
     /// By slot, like `slot_state` and the PTLAS slot table: the three grow together.
     pub(crate) instances: Column<InstanceGpu>,
     pub(crate) slot_state: Column<SlotStateGpu>,
+    /// `SceneRoot.blocks`, which grow with them.
+    pub(crate) blocks: Column<u32>,
     pub(crate) groups: Column<GroupGpu>,
     /// The consumer's material sets, which hold every entry a write or a copy has named.
     pub(crate) material_sets: Column<MaterialId>,
@@ -1624,6 +1652,7 @@ impl Scene {
         let slots = grown("instance slots", held, count, limit)?;
         let instances = t.instances.room(device, slots)?;
         let slot_state = t.slot_state.room(device, slots)?;
+        let blocks = t.blocks.room(device, block_words(slots))?;
         let partitions = cpu.ptlas.slot_table.room(device, slots)?;
         // No frame has recorded a read of the slots' cuts while the scene is written.
         if let Some(cuts) = &mut cpu.cuts {
@@ -1631,6 +1660,7 @@ impl Scene {
         }
         t.instances.grow(instances, slots);
         t.slot_state.grow(slot_state, slots);
+        t.blocks.grow(blocks, block_words(slots));
         cpu.ptlas.grow_slots(partitions, slots);
         cpu.slot_holds.resize(slots as usize, SlotHold::FREE);
         cpu.slots.grow(held, slots);
@@ -1927,6 +1957,7 @@ impl Scene {
     ) {
         self.tables.instances.land(frame, copies, records);
         self.tables.slot_state.land(frame, copies, records);
+        self.tables.blocks.land(frame, copies, records);
         cpu.ptlas.land(frame, copies, records);
         self.tables.groups.land(frame, copies, records);
         self.tables.material_sets.land(frame, copies, records);
@@ -1952,6 +1983,7 @@ impl Scene {
     pub(crate) fn retire(&self, cpu: &SceneCpu, completed: u64) {
         self.tables.instances.retire(completed);
         self.tables.slot_state.retire(completed);
+        self.tables.blocks.retire(completed);
         cpu.ptlas.retire_tables(completed);
         self.tables.groups.retire(completed);
         self.tables.material_sets.retire(completed);
@@ -2565,10 +2597,14 @@ impl Scene {
     /// write.
     pub(crate) fn new(device: &Device, desc: &SceneDesc, seq: u64) -> Result<Self> {
         let dl = MemoryKind::DeviceLocal;
+        // A scene without copies dispatches over no blocks.
+        let blocks = Column::new(device, MemoryPriority::Normal, "slot blocks", true)?;
+        blocks.reserve(device, block_words(0))?;
         let tables = Tables {
             root: device.gpu_malloc(dl, 1, "scene root")?,
             instances: Column::new(device, MemoryPriority::Normal, "instances", true)?,
             slot_state: Column::new(device, MemoryPriority::Normal, "slot state", true)?,
+            blocks,
             groups: Column::new(device, MemoryPriority::Normal, "transform groups", true)?,
             material_sets: Column::new(device, MemoryPriority::Normal, "material sets", true)?,
             page_sets: Table::below(
@@ -3814,6 +3850,7 @@ impl<'f> SceneWriter<'f> {
         range: InstanceRange,
         records: &mut Vec<Record>,
     ) {
+        records.push(tables.wake(seq, range));
         let state = tables
             .slot_state
             .gpu()
@@ -4083,6 +4120,7 @@ impl<'f> SceneWriter<'f> {
                 mask: u32::from(InstanceFlags::CONSUMER) << shift | flagged,
             },
         });
+        self.push(self.scene.tables.wake(self.next_seq(), range));
     }
 
     /// Holds the copies of `range` at one DAG level or scales their errors, in raster and ray

@@ -264,6 +264,9 @@ void exceed(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
     InstanceGpu base = s.instances[slot];
     if (base.flags == 0 || (base.flags & INSTANCE_SKINNED) != 0 || base.pose_group == 0)
         return;
+    // A copy that stands aside for its page's aggregate takes no run state.
+    if ((s.slot_state[slot].rt_flags & RT_STOOD_IN) != 0)
+        return;
     ModelGpu* model = s.models + base.model;
     Placement pl;
     if ((model.chain_flags & CHAIN_RUNS) == 0 || !focus_placement(s, s.groups + base.group, base.group_index, 0, pl))

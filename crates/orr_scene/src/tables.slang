@@ -278,6 +278,25 @@ public static const uint RUN_STATE_TOP = 1;      ///< the free stack's height
 public static const uint RUN_STATE_RELEASED = 2; ///< how many `SceneRoot.run_state_released` holds
 public static const uint RUN_STATE_STACK = 4;    ///< the free stack's first word
 
+/// `SceneRoot.blocks`: the instance slots in blocks of SLOT_BLOCK, of which the kernels over the slots
+/// walk those that are awake (`awake_slot`). A block sleeps while each of its slots is empty or holds a
+/// copy that stands aside for its page's aggregate, and nothing is left to do for it.
+[Host] public static const uint SLOT_BLOCK = 64;
+public static const uint BLOCK_COUNT = 0;         ///< blocks listed so far this frame
+public static const uint BLOCK_LISTED = 1;        ///< blocks the frame's kernels walk
+[Host] public static const uint BLOCK_ARGS = 4;   ///< the indirect dispatch over them, a workgroup each
+/// Two words per block from here: the BLOCK_* state of block $i$, and the $i$th listed block.
+[Host] public static const uint BLOCK_FIRST = 8;
+public static const uint BLOCK_AWAKE = 0;  ///< has work next frame too
+public static const uint BLOCK_IDLE = 1;   ///< listed this frame, and none of its slots found work yet
+[Host] public static const uint BLOCK_ASLEEP = 2; ///< not listed unless one of its pages wakes it
+
+/// The state of the block that holds `slot`. BLOCK_AWAKE has the next frame walk it.
+public uint* slot_block(SceneRoot* s, uint slot)
+{
+    return s.blocks + BLOCK_FIRST + 2 * (slot / SLOT_BLOCK);
+}
+
 /// Per-slot state written only by the GPU. Handing out a slot zeroes every field before `runs`,
 /// whose run state outlives its slot until the PTLAS kernels release its runs. The `rt_` fields
 /// describe what the slot's PTLAS instance holds.
@@ -971,6 +990,8 @@ public struct SceneRoot
     /// translation the PTLAS holds it at from its partition's anchor; 0 for any other copy. Null
     /// where the PTLAS has no zone tree.
     float* zone_frames;
+    uint* blocks;             ///< BLOCK_*
+    uint2 _pad1;              ///< zero
 }
 
 /// A focus of the scene's set: a point the scene chooses geometry for, and the detail of the

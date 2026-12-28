@@ -2329,7 +2329,7 @@ impl Ptlas {
         }
         let made = |by: &[[PipelineId; 2]; 2]| by[usize::from(zones)][usize::from(f.masked)];
         let (want, emit) = (made(&k.want), made(&k.emit));
-        list.dispatch(p.get(want), root, groups(self.high_water));
+        list.dispatch_indirect(p.get(want), root, f.awake);
         if f.producers > 0 {
             list.dispatch(p.get(k.producer_want), root, groups(f.producers));
         }
@@ -2343,14 +2343,14 @@ impl Ptlas {
         if zones {
             list.dispatch(p.get(k.zone_allocate), root, groups(nodes));
             step(list);
-            list.dispatch(p.get(k.settle), root, groups(self.high_water));
+            list.dispatch_indirect(p.get(k.settle), root, f.awake);
             step(list);
         }
         list.dispatch(p.get(k.cutoff), root, [1, 1, 1]);
         step(list);
         list.dispatch(p.get(k.admit), root, groups(owners));
         step(list);
-        list.dispatch(p.get(emit), root, groups(self.high_water));
+        list.dispatch_indirect(p.get(emit), root, f.awake);
         if f.producers > 0 {
             list.dispatch(p.get(k.producer_emit), root, groups(f.producers));
         }
@@ -2449,6 +2449,8 @@ impl Ptlas {
 /// What one frame's PTLAS work reads from the frame.
 pub(crate) struct FrameInputs {
     pub(crate) scene: GpuPtr<crate::SceneRoot>,
+    /// The grid over the scene's awake blocks of slots.
+    pub(crate) awake: GpuPtr<DispatchArgs>,
     pub(crate) origin_cell: IVec3,
     pub(crate) cell_log2: u32,
     pub(crate) rebased: bool,

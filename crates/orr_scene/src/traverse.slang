@@ -580,10 +580,10 @@ bool listed_slot(uint thread, out uint slot)
 [numthreads(64, 1, 1)]
 void init(uint3 id: SV_DispatchThreadID)
 {
-    uint slot = grid_thread(id);
-    if (slot >= root.slots)
-        return;
     SceneRoot* s = root.scene;
+    uint slot;
+    if (!awake_slot(s, id, slot) || slot >= root.slots)
+        return;
     CutGpu* cut = root.cut;
     SlotCutGpu c = SlotCutGpu();
     c.owner = slot;
@@ -718,10 +718,10 @@ void list_args(uint3 id: SV_DispatchThreadID)
 [numthreads(64, 1, 1)]
 void raster_init(uint3 id: SV_DispatchThreadID)
 {
-    uint slot = grid_thread(id);
-    if (slot >= root.slots)
-        return;
     SceneRoot* s = root.scene;
+    uint slot;
+    if (!awake_slot(s, id, slot) || slot >= root.slots)
+        return;
     CutGpu* cut = root.cut;
     if (!copy_rastered(s, slot, copy_record(s, slot)))
         return;
