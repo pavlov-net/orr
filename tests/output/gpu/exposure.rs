@@ -42,6 +42,67 @@ fn a_cut_shows_a_uniform_field_at_mid_gray_on_its_own_frame() {
     assert_clean();
 }
 
+/// Ray reconstruction leaves faint light in a black sky. The view is exposed as if there were none,
+/// however bright the rest is and whatever exposure the view had. Light drawn over the sky counts,
+/// and so does a surface's where no path found light, and faint light in a view with nothing else.
+#[test]
+fn light_a_denoiser_leaves_in_a_black_sky_is_not_metered() {
+    const HALF: usize = SIDE as usize / 2;
+    let mut h = Harness::new(SIDE, SIDE);
+    // The top 40 rows of the frame at half the size are sky, 80 of the image.
+    let sky = 40 * HALF;
+    let image = |sky_nits: f32| {
+        let mut nits = vec![1.0; 4 * HALF * HALF];
+        nits[..4 * sky].fill(sky_nits);
+        nits
+    };
+    let noisy = |sky_alpha: f32| {
+        let mut texels = vec![[1.0; 4]; HALF * HALF];
+        texels[..sky].fill([0.0, 0.0, 0.0, sky_alpha]);
+        texels
+    };
+    let metered = |h: &mut Harness, scale: f32| {
+        let t = settle(h, scale, &ViewOutput::default());
+        t.metered_ev100.unwrap()
+    };
+    let [black, glow, drawn] = [0.0, 1e-4, 0.1].map(image);
+    let scales = [1e-1, 10.0, 1e4];
+    let mut plain = |nits: &[f32]| {
+        h.set_image(nits);
+        scales.map(|scale| metered(&mut h, scale))
+    };
+    let [expected, with_glow, with_drawn] = [&black, &glow, &drawn].map(|nits| plain(nits));
+    for (k, scale) in scales.into_iter().enumerate() {
+        assert!(with_glow[k] < expected[k] - 5.0, "times {scale}");
+        h.set_image(&glow);
+        h.set_noisy([SIDE / 2; 2], &noisy(1.0));
+        assert_eq!(metered(&mut h, scale), with_glow[k], "times {scale}");
+        h.set_noisy([SIDE / 2; 2], &noisy(0.0));
+        let left_out = metered(&mut h, scale);
+        assert!(
+            (left_out - expected[k]).abs() < 0.01,
+            "times {scale}: {left_out} of {}",
+            expected[k]
+        );
+        // The light comes on in a view adapted to the glow alone.
+        h.set_image(&vec![1e-4; h.pixels()]);
+        h.set_noisy([SIDE / 2; 2], &vec![[0.0; 4]; HALF * HALF]);
+        let alone = metered(&mut h, scale);
+        let faint = ev100_from_luminance(1e-4 * scale).max(-12.0);
+        assert!(
+            (alone - faint).abs() < 0.26,
+            "times {scale}: {alone} of {faint}"
+        );
+        h.set_image(&glow);
+        h.set_noisy([SIDE / 2; 2], &noisy(0.0));
+        let t = h.frame(scale, &ViewOutput::default(), None);
+        assert!((t.metered_ev100.unwrap() - expected[k]).abs() < 0.01);
+        h.set_image(&drawn);
+        assert_eq!(metered(&mut h, scale), with_drawn[k], "times {scale}");
+    }
+    assert_clean();
+}
+
 /// A view sets its exposure once. On the frame after the one that set it, a scene four stops
 /// brighter or darker moves the exposure by the adaptation step and no further, whether the
 /// frame that set it was a cut's or the first with light after a cut into black, whose

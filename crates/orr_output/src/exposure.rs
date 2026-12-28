@@ -101,7 +101,9 @@ impl Exposure {
 /// The first frame from there with light to meter takes the target as its exposure and is
 /// shown at it, and every later frame adapts. A frame with nothing to meter (all black, or
 /// masked out) holds the exposure, so a view waiting for its first frame with light stays lit
-/// and shown at the reference.
+/// and shown at the reference. In a denoised view, light in a sky that lighting left black
+/// counts only down to ten stops below the mean of the rest, so the faint light a denoiser leaves
+/// there doesn't, unless the view holds nothing else.
 ///
 /// What the view is lit with, its pre-exposure, keeps still while the exposure adapts, so that a
 /// denoiser's history keeps its unit. It steps to the exposure the start frame sets, when that has

@@ -24,6 +24,10 @@ static const uint STATE_SET = 1;
 static const float CCT_MIN = 2500.0;
 static const float CCT_MAX = 7000.0;
 static const float DUV_LIMIT = 0.05;
+// Stops below the metered mean of the rest of the view under which light in an empty sky is left out.
+// A denoiser leaves such light where the sky is black. Light drawn there that dim can't be seen beside
+// the rest.
+static const float SKY_STOPS = 10.0;
 
 struct AdaptParams
 {
@@ -139,15 +143,39 @@ struct Metered
     float2 xy;
 }
 
-// False when the histogram is empty.
-bool histogram_mean(AdaptParams* p, out Metered m)
+// The meter's sums of one bin.
+struct Bin
+{
+    float weight;
+    float offset;
+    float2 xy;
+}
+
+// Bin `b`, with an empty sky's light in it where that isn't below `sky_ev100`.
+Bin metered_bin(AdaptParams* p, uint b, float sky_ev100)
+{
+    uint sets = p.ev_min + float(b) * p.bin_ev >= sky_ev100 ? 2 : 1;
+    Bin sum = { 0.0, 0.0, float2(0.0) };
+    for (uint s = 0; s < sets; s++)
+    {
+        uint* bin = root.histogram + HISTOGRAM_WORDS * (s * HISTOGRAM_BINS + b);
+        sum.weight += float(*bin);
+        sum.offset += wide(bin + 1);
+        sum.xy += float2(wide(bin + 3), wide(bin + 5));
+    }
+    return sum;
+}
+
+// The histogram's mean, with an empty sky's light that isn't below `sky_ev100`. False when that is
+// nothing.
+bool histogram_mean(AdaptParams* p, float sky_ev100, out Metered m)
 {
     m.ev100 = 0.0;
     m.luminance = 0.0;
     m.xy = D65_XY;
     float total = 0.0;
     for (uint b = 0; b < HISTOGRAM_BINS; b++)
-        total += float(*(root.histogram + HISTOGRAM_WORDS * b));
+        total += metered_bin(p, b, sky_ev100).weight;
     if (total == 0.0)
         return false;
     float low = p.filter_low * total;
@@ -158,18 +186,18 @@ bool histogram_mean(AdaptParams* p, out Metered m)
     float3 yxy = 0.0;
     for (uint b = 0; b < HISTOGRAM_BINS; b++)
     {
-        uint* bin = root.histogram + HISTOGRAM_WORDS * b;
-        float count = float(*bin);
+        Bin bin = metered_bin(p, b, sky_ev100);
+        float count = bin.weight;
         if (count == 0.0)
             continue;
         float w = min(below + count, high) - max(below, low);
         below += count;
         if (w <= 0.0)
             continue;
-        float ev = p.ev_min + (float(b) + (wide(bin + 1) / count + 0.5) / BIN_OFFSET_STEPS) * p.bin_ev;
+        float ev = p.ev_min + (float(b) + (bin.offset / count + 0.5) / BIN_OFFSET_STEPS) * p.bin_ev;
         sum += w * ev;
         weight += w;
-        float2 xy = float2(wide(bin + 3), wide(bin + 5)) / (count * CHROMA_STEPS);
+        float2 xy = bin.xy / (count * CHROMA_STEPS);
         yxy += w * luminance_from_ev100(ev) * float3(xy, 1.0);
     }
     if (weight <= 0.0)
@@ -245,7 +273,10 @@ void main()
     Metered m = { 0.0, 0.0, D65_XY };
     bool histogram = false;
     if (p.mode == MODE_AUTO || white || root.local_pivot != nullptr)
-        histogram = histogram_mean(p, m);
+    {
+        bool rest = histogram_mean(p, p.ev_min + p.bin_ev * float(HISTOGRAM_BINS), m);
+        histogram = histogram_mean(p, rest ? m.ev100 - SKY_STOPS : p.ev_min, m);
+    }
     if (histogram && root.local_pivot != nullptr)
         *root.local_pivot = float2(m.ev100, 1.0);
     bool metered = p.mode == MODE_AUTO && histogram;
@@ -330,6 +361,6 @@ void main()
     t.dark = p.mode == MODE_AUTO && !metered ? 1 : 0;
     t.sky = sky;
     *root.telemetry = t;
-    for (uint w = 0; w < HISTOGRAM_BINS * HISTOGRAM_WORDS; w++)
+    for (uint w = 0; w < 2 * HISTOGRAM_BINS * HISTOGRAM_WORDS; w++)
         *(root.histogram + w) = 0;
 }

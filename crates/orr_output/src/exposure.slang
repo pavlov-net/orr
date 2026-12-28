@@ -8,7 +8,7 @@ public static const float MID_GRAY = 0.18;
 // The meter's histogram: per bin, the pixel weight, then sums of weight times each pixel's
 // offset inside the bin in 1/256 of a bin, its CIE x and its CIE y, both in 1/65536, each
 // sum as two words, low first. The chromaticity sums are 0 unless the meter is asked for
-// them.
+// them. A second set of bins after the first holds the light in an empty sky of a denoised view.
 public static const uint HISTOGRAM_BINS = 128;
 public static const uint HISTOGRAM_WORDS = 7;
 public static const float BIN_OFFSET_STEPS = 256.0;

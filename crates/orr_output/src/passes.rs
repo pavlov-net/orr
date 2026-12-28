@@ -65,8 +65,8 @@ const SEARCH_STOPS: f32 = 8.0;
 /// Stops below its exposure's level at which RGBA16F still holds a scene well enough to meter it.
 const METERED_STOPS: f32 = 12.0;
 
-/// Words of the meter's histogram (`exposure.slang`).
-const HISTOGRAM_WORDS: u64 = HISTOGRAM_WORDS_PER_BIN * HISTOGRAM_BINS as u64;
+/// Words of the meter's histogram, both sets of bins (`exposure.slang`).
+const HISTOGRAM_WORDS: u64 = 2 * HISTOGRAM_WORDS_PER_BIN * HISTOGRAM_BINS as u64;
 
 /// Byte offsets in `OutputRoots::upload`. Roots sit at 256 B, the uniform-buffer offset
 /// alignment.
@@ -421,6 +421,10 @@ pub struct ExposurePass<'a> {
     pub source: TextureIndex,
     /// The extent of [`Self::source`].
     pub extent: [u32; 2],
+    /// The pre-exposed radiance the source was denoised from, at the view constants' extent, with
+    /// alpha 0 where it holds no surface; `None` where no denoiser ran. It tells the faint light a
+    /// denoiser leaves in a black sky from the scene's.
+    pub noisy: Option<TextureIndex>,
     /// The render's view constants: the exposure slots and `delta_time`. A view whose
     /// exposure state is unset, as a new one's and a camera cut's is, takes its targets for
     /// its exposure, its long-term stage and its white point on its first frame with light.
@@ -892,8 +896,8 @@ impl OutputKernels {
                 chroma: params.white_balance,
                 grid_width: local.map_or_default(|(_, t, _)| t.cells[0]),
                 grid: local.map_or(GpuPtr::NULL, |(_, t, _)| t.sums.gpu()),
+                noisy: pass.noisy.unwrap_or(TextureIndex::NONE),
                 _pad0: 0,
-                _pad1: 0,
             };
             let root = roots.put(METER_ROOT, &root);
             list.begin_pass("meter", false);
