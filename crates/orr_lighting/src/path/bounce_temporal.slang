@@ -148,10 +148,9 @@ BounceReservoir resample(BounceReuseRoot r, uint2 pixel, out SurfaceRecord recor
         if (other > 0.0 && rng.next() < r.back_rays)
         {
             float3 from = before.q - r.view.eye_motion.xyz + eye;
-            float3 n = record_normal(before);
-            float3 toward = y_c + eye - from;
-            float off = max(ray_clearance(max_component(abs(from))), 1e-3 * length(before.q) / float(r.gbuffer.extent.y));
-            float seen = bounce_sees<Surface>(r, from + (dot(n, toward) < 0.0 ? -n : n) * off, y_c + eye);
+            // It leaves as this frame's rays do, past the surface's own error (`vertex_origin`).
+            float3 origin = ray_origin(from, g.geometric_normal, y_c + eye - from, vertex_surface_origin(s.x));
+            float seen = bounce_sees<Surface>(r, origin, y_c + eye);
             w_c += (1.0 - seen) * (1.0 - w_c) / r.back_rays;
         }
         w_c *= target_c * weight_c;
