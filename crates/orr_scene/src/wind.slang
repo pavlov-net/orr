@@ -1,8 +1,6 @@
-// Sways the parts of copies whose joints sway in the wind, as NVIDIA's forest sample does in its
-// wind simulation mode (vk_forest_ray_tracing, Apache 2.0: forest_shaderio.h
-// computeLocalBoneTransform3x4, plant_sway.h). One thread per part of each slot of each range, a
-// range in workgroups of its own; each writes its part's transform into the copy's pose block of its
-// pose group.
+// Sways the parts of copies whose joints sway in the wind. One thread per part of each slot of each
+// range, a range in workgroups of its own; each writes its part's transform into the copy's pose
+// block of its pose group.
 //
 // Every joint turns about its pivot by its lean and a sway wave, both scaled by the influence of
 // the plants' bend at the copy's root, about the axis across that bend; a part takes the turns of
@@ -10,8 +8,7 @@
 // not turn, and the others' amplitudes blend toward what follows the level (`part_level`).
 //
 // The bend follows the wind with inertia, per cell of the wind's field: a spring pulls it toward
-// the air's velocity plus a breeze along the prevailing wind, as NVIDIA's sample bends its plants
-// (wind_update.comp.glsl).
+// the air's velocity plus a breeze along the prevailing wind.
 //
 // Where the joints turn past the angles the cook bounded their merges by, the copy is measured
 // as nearer by the largest factor by which any joint passes its bound (`exceed_joints`), counting the
@@ -19,9 +16,8 @@
 // distances (van Antwerpen et al. 2026, §7).
 //
 // A body brushing through the foliage pushes each joint whose shaft its trail meets aside, the
-// trunk hardly at all, and lets it spring back as the trail ages, NVIDIA's sample's player wake
-// (player_wake_shaderio.h); a joint's turn by the wind and by the wake add as rotation vectors
-// before the turn is clamped.
+// trunk hardly at all, and lets it spring back as the trail ages; a joint's turn by the wind and by
+// the wake add as rotation vectors before the turn is clamped.
 //
 // A copy's turns fade out over the outer half of its animation range, so it stands as it rests
 // where it stops taking its pose (`moving_share`).
@@ -51,7 +47,7 @@ public struct WindBend
 /// The most points of a wake's trail.
 [Host] public static const uint WAKE_POINTS = 24;
 
-/// Where a body brushing through foliage was, `age` s ago (`PlayerWakePoint`).
+/// Where a body brushing through foliage was, `age` s ago.
 public struct WakePoint
 {
     float4 place;      ///< xyz: its center, render space; w: its reach across, m
@@ -62,7 +58,7 @@ public struct WakePoint
     float _pad1;       ///< padding
 }
 
-/// A body's trail through foliage this frame, and how the foliage answers it (`PlayerWake`).
+/// A body's trail through foliage this frame, and how the foliage answers it.
 public struct WakeGpu
 {
     float4 lo;                 ///< xyz: the low corner of every point's reach, render space; w: the push's strength
@@ -110,7 +106,7 @@ struct WindRoot
 }
 ORR_ROOT(WindRoot);
 
-// Wind speed to influence, half at 2 (`getWindInfluence`).
+// Wind speed to influence, half at 2.
 float influence(float speed)
 {
     return speed / (speed + 2.0);
@@ -119,30 +115,28 @@ float influence(float speed)
 // The most a joint turns, radians.
 static const float MOST_TURN = 0.3;
 // Chains shorter than this bend more, up to `MOST_COMPENSATION` times; none shallower than
-// `LEAST_COMPENSATED_DEPTH` (`getBoneChainCompensation`).
+// `LEAST_COMPENSATED_DEPTH`.
 static const float REFERENCE_CHAIN = 12.0;
 static const float MOST_COMPENSATION = 4.0;
 static const uint LEAST_COMPENSATED_DEPTH = 2;
 
-// The share of the prevailing wind plants bend to beside the air, NVIDIA's sample's ambient breeze
-// (`breezeStrength`).
+// The share of the prevailing wind plants bend to beside the air.
 static const float BREEZE = 0.15;
 // The bend's spring, per s^2, its damping, per s, the bend past which the spring weakens to keep
-// its pull, m/s, and the share of its velocity it keeps per step (wind_update.comp.glsl).
+// its pull, m/s, and the share of its velocity it keeps per step.
 static const float BEND_SPRING = 3.0;
 static const float BEND_DAMPING = 1.8;
 static const float BEND_STRETCH = 5.0;
 static const float BEND_KEEP = 0.995;
-// The wind influence the cook bounds a model's merges at (orr_cook's `WIND_INFLUENCE`, NVIDIA's
-// sample's `getDefaultWindInfluence`): a speed of 0.4 at half influence at 2.
+// The wind influence the cook bounds a model's merges at (orr_cook's `WIND_INFLUENCE`): that of a
+// speed of 0.4.
 static const float NOMINAL_WIND = 0.4 / 2.4;
 static const float LARGEST_FLOAT = 3.4028235e38;
 // The longest step the bend takes in one frame, s: the spring diverges past about 0.7 s, and a
-// pause or hitch makes a frame's time arbitrarily long (`WindVk::update`).
+// pause or hitch makes a frame's time arbitrarily long.
 static const float MOST_BEND_STEP = 0.5;
 
-// The field cell of render-space point `p`, as NVIDIA's sample reads its grid
-// (`getWindGridLocationForPlant`): 0 without a field.
+// The field cell of render-space point `p`: 0 without a field.
 uint cell_at(float3 p)
 {
     if (root.field == nullptr)
@@ -153,8 +147,8 @@ uint cell_at(float3 p)
 }
 
 // Steps each cell's bend by the frame's time, at most `MOST_BEND_STEP`, toward the air's velocity
-// plus the breeze: a spring-damper, which a new bend starts settled on (`updateWindGrids`,
-// `initializeGrids`). A paused frame, of no time, leaves it be.
+// plus the breeze: a spring-damper, which a new bend starts settled on. A paused frame, of no time,
+// leaves it be.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void bend(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
@@ -186,8 +180,8 @@ void bend(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
     root.bend[c] = b;
 }
 
-// sin(2 pi t / period + phase) at `time` in a 1000 s cycle, the period snapped to a whole number
-// of them in a cycle (`getSwayWave`).
+// sin(2 pi t / period + phase) at `time` in a 1000 s cycle, the period snapped to a whole number of
+// them in a cycle.
 float sway_wave(float time, float period, float phase)
 {
     float cycles = max(round(1000.0 / period), 1.0);
@@ -215,7 +209,7 @@ float3 shaft_end(MeshGpu* mesh, uint level, uint joint)
     return float3(m[0], m[1], m[2]);
 }
 
-// Chain compensation of `mesh`'s joints' turns (`getBoneChainCompensation`).
+// Chain compensation of `mesh`'s joints' turns.
 float chain_compensation(MeshGpu* mesh)
 {
     return mesh.deepest_joint < LEAST_COMPENSATED_DEPTH
@@ -230,7 +224,7 @@ float relative_depth(MeshGpu* mesh, uint depth)
 }
 
 // The springback of a wake point `age` s old: a damped swing, its part past rest scaled by the
-// wake's overshoot (`playerWakeEnvelope`).
+// wake's overshoot.
 float wake_envelope(WakeGpu* w, float age)
 {
     float e = exp(-w.recovery_damping * age) * cos(2.0 * PI * w.recovery_frequency * age);
@@ -238,7 +232,7 @@ float wake_envelope(WakeGpu* w, float age)
 }
 
 // The signed strength with which wake point `p` pushes a shaft from `a` to `b`, render space, and
-// its unit direction; 0 out of its reach (`playerWakePointPush`).
+// its unit direction; 0 out of its reach.
 float wake_point_push(WakeGpu* w, WakePoint p, float3 a, float3 b, out float3 dir)
 {
     dir = float3(0.0);
@@ -268,7 +262,7 @@ float wake_point_push(WakeGpu* w, WakePoint p, float3 a, float3 b, out float3 di
 }
 
 // The wake's push on a shaft from `a` to `b`, render space: its points' directions averaged by
-// their strengths, as long as the strongest (`playerWakeAccumulate`, `playerWakeResolve`).
+// their strengths, as long as the strongest.
 float3 wake_push(WakeGpu* w, float3 a, float3 b)
 {
     float3 weighted = float3(0.0);
@@ -299,8 +293,8 @@ bool near_wake(WakeGpu* w, Placement pl, float3 lo, float3 hi)
 
 // The radians by which wake `w` turns joint `joint` of relative depth `relative` at part level
 // `level` of `mesh`, on a copy placed by `pl` with chain compensation `compensation`, gated off
-// toward the trunk (`playerWakeRotationVector`), and in `along` the push on its shaft, world x
-// and z; 0 where the wake does not meet the shaft.
+// toward the trunk, and in `along` the push on its shaft, world x and z; 0 where the wake does not
+// meet the shaft.
 float wake_angle(WakeGpu* w, MeshGpu* mesh, uint level, uint joint, float relative, Placement pl, float compensation, out float2 along)
 {
     float3 push = wake_push(w, place(pl, mesh.joints[joint].pivot), place(pl, shaft_end(mesh, level, joint)));
@@ -530,7 +524,7 @@ void sway(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
             float phase = (r0 + r1) * PI + float(block & 0xff) * 0.1;
             float angle = sway_wave(root.time, period, phase) * (a.y + a.z) * strength + a.x * lean_on;
             // The wake turns the joint sideways by the push on its shaft, gated off toward the
-            // trunk (`playerWakeRotationVector`); both turns add as rotation vectors.
+            // trunk; both turns add as rotation vectors.
             float3 turn = axis * angle;
             if (wake != nullptr)
             {

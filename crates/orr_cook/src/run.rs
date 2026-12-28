@@ -3913,8 +3913,7 @@ fn model_units(
         && !part.mesh.sections().is_empty()
     {
         // The far forms' sections are the mesh's, then their cards', which show the leaves', or
-        // with no leaves the first section's, as the sample's cards show the first material of
-        // the geometry they bake.
+        // with no leaves the first section's.
         let sections = part.mesh.sections().len();
         let leaf = part
             .mesh

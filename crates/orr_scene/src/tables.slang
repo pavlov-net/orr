@@ -775,16 +775,14 @@ public struct ModelGpu
 /// `ModelGpu.chain_flags`: so may a copy that takes none: some step has elements, or the chain
 /// fades.
 [Host] public static const uint CHAIN_STILL_RUNS = 8;
-/// Out-of-view copies of a CHAIN_PIXELS chain take their step as this much farther off, as
-/// NVIDIA's forest sample does (`outOfFrustumDistanceMultiplier`).
+/// Out-of-view copies of a CHAIN_PIXELS chain take their step as this much farther off.
 public static const float CHAIN_UNSEEN_SCALE = 8.0;
 /// How much farther than its animation range or still distance a copy that took its pose keeps it.
 public static const float ANIMATION_HYSTERESIS = 1.15;
 /// Pixels the views must meet a pixel chain's copy in for its part run to follow its pose and for
-/// it to leave a step it traces as one instance for a finer step past the model's own, NVIDIA's
-/// sample's (`animMinimalScreenCoverage`, `minimalScreenCoverage`).
+/// it to leave a step it traces as one instance for a finer step past the model's own.
 public static const uint COVERAGE_PIXELS = 2;
-/// The same for the model's own step, NVIDIA's sample's LOD 0 `minimalScreenCoverage`.
+/// The same for the model's own step.
 public static const uint SOURCE_COVERAGE_PIXELS = 400;
 /// Where a count of pixels (`SlotStateGpu.pixels`) stops, well short of PIXELS_DRAWN.
 public static const uint PIXELS_MAX = 0x3fff;
@@ -1325,12 +1323,10 @@ public bool step_posed(SceneRoot* s, ModelGpu* model, uint step)
 }
 
 /// The part level word (`PART_LEVEL_MASK`) of a posed copy of `model` at chain step `near`, whose
-/// mesh is `mesh`, at pixel measure `reach` (`copy_reach`): the coarsest level of the mesh
-/// whose lost swing projects within `ModelGpu.motion_pixels`, blending toward what follows it from
-/// where the level starts to where that does, as NVIDIA's sample blends a plant's bones toward
-/// the next LOD's or fades them out before it stops animating. Its last representation sways
-/// whole until it stands still, as the sample's last LOD does. Level 0 without part levels or a
-/// pixel chain.
+/// mesh is `mesh`, at pixel measure `reach` (`copy_reach`): the coarsest level of the mesh whose
+/// lost swing projects within `ModelGpu.motion_pixels`, blending toward what follows it from where
+/// the level starts to where that does. Its last representation sways whole until it stands still.
+/// Level 0 without part levels or a pixel chain.
 public uint part_level(SceneRoot* s, ModelGpu* model, MeshGpu* mesh, uint near, float reach)
 {
     if ((model.chain_flags & CHAIN_PIXELS) == 0 || mesh.motion_level_count == 0)
@@ -1366,7 +1362,7 @@ public uint part_level(SceneRoot* s, ModelGpu* model, MeshGpu* mesh, uint near, 
 /// The part level word (`part_level`) a posed copy of `model` with slot state `st`, as the
 /// animation pass finds it, takes this frame at chain step `near`, whose mesh is `mesh`, at pixel
 /// measure `reach`: the one it holds where it was posed at that step and keeps its level
-/// (`copy_unseen`), as NVIDIA's sample picks a plant's LOD and blend the frame it writes them.
+/// (`copy_unseen`).
 public uint frame_part_level(SceneRoot* s, ModelGpu* model, MeshGpu* mesh, SlotStateGpu st, uint near, float reach)
 {
     if ((st.rt_flags & RT_ANIMATED) != 0 && chain_near(st) == near && copy_unseen(st, model))

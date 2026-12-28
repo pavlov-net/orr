@@ -434,8 +434,7 @@ pub(crate) struct PartData {
     pub(crate) pivots: Pivots,
     /// `Part::joint` per value; the value itself without it.
     pub(crate) joints: Option<Vec<u16>>,
-    /// Copies of source geometry the parts hold, as an instancer places them: what NVIDIA's
-    /// foliage sample calls a plant's elements.
+    /// Copies of source geometry the parts hold, as an instancer places them.
     pub(crate) elements: Option<MeshCopies>,
 }
 
@@ -3210,8 +3209,7 @@ impl MeshData {
         self.indices.len() as u64 / 3
     }
 
-    /// Copies each triangle whose corners carry several part values into each of their parts,
-    /// as NVIDIA's foliage sample splits a skinned mesh by bone (`splitMeshesByBoneId`): a
+    /// Copies each triangle whose corners carry several part values into each of their parts: a
     /// copy's corners all carry its part's value, so each part stays rigid and the parts overlap
     /// where they meet.
     pub(crate) fn split_parts(&mut self) {

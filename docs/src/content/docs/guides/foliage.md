@@ -7,7 +7,8 @@ sidebar:
 
 Foliage is hard on a path tracer. A tree has thousands of thin leaves. Ordinary simplification
 thins the canopy out as it shrinks, and a forest has more trees than a ray tracing structure can
-hold one by one. orr handles foliage the way NVIDIA's forest ray tracing work does:
+hold one by one. orr handles foliage by the method of van Antwerpen et al.,
+["Real-time Path Tracing of Massive Dynamic Foliage"](https://doi.org/10.1145/3820021) (HPG 2026):
 
 - Near, a tree is its own mesh, simplified only as far as it can go without losing a leaf.
 - Farther off, a **cards model** stands in. It is the tree simplified further, with its leaves
@@ -98,7 +99,7 @@ one small shape mesh per leaf mesh, scaled and turned per copy, instead of holdi
 own triangles.
 
 Trees in one archive whose copies place the same leaf mesh, cooked with the same settings apart
-from `density`, `size` and the two rigidities, form a **family**, as in NVIDIA's sample:
+from `density`, `size` and the two rigidities, form a **family**:
 
 - They place one shape mesh of each leaf mesh they share, simplified so that its largest copy in
   any of them keeps within each level's error.
@@ -133,7 +134,7 @@ renderer.set_pixel_chain(tree, &[cards, proxy], PixelSwitch::default())?;
 A copy is measured at the focus that sees it largest, at that view's rendering resolution and field
 of view: a 4K view switches twice as far off as a 1080p one. A copy outside every view's
 frustum is measured as if it were 8 times farther off, where that would take it past the model
-or part level it has, as the sample tests the frustum only then. A copy that covers under a couple
+or part level it has. A copy that covers under a couple
 of pixels keeps the model it has. Give the cook's `geometry_pixels` as `PixelSwitch::geometry`
 and its `motion_pixels` as `PixelSwitch::motion`.
 
@@ -216,15 +217,14 @@ source), the cook also builds each page's aggregate: one model, `<page>/aggregat
 proxy cards of every tree on the page. orr places it with the page.
 
 Each frame, the aggregate stands in for the page's trees once the page is far enough off that every
-tree on it shows its proxy and stands still, as NVIDIA's sample switches a group of plants. The
+tree on it shows its proxy and stands still. The
 cook works that distance out from each proxy's error and swing, at the foliage settings'
 `geometry_pixels` and `motion_pixels`, and the trees' sizes on the page. A page outside every
 view's frustum takes its aggregate 8 times nearer. The page's trees and its aggregate switch on
 the same frame, so you never see both or neither.
 
 Only medium and large trees go in an aggregate (`size` in the foliage settings). Smaller plants
-keep their proxies at any distance, as in NVIDIA's sample, where the terrain takes them over far
-off. If your app reads a page's records itself, for
+keep their proxies at any distance. If your app reads a page's records itself, for
 gameplay or physics, note that a page with an aggregate has one more record than you placed: the
 last one, which places `<page>/aggregate`. Its prototype has no
 [`Prototype::AGGREGATED`](/rust/orr_pack/instance/prototype/) flag. The trees it stands in for

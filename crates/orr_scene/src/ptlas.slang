@@ -22,21 +22,20 @@
 // global partition while it moves, where that has room, or when it is skinned. Copies that can hold
 // runs, zone copies (the slot table names PARTITION_ZONE for them; with them copies whose places a
 // kernel writes, the other copies of a page that holds one, and copies whose model has since lost
-// its chain), are partitioned as Benthin et al. 2026 (section 9.2) and NVIDIA's forest sample
-// partition plants, but for those without runs while the global partition has them as movers:
-// every frame each counts the instances it takes, its own and its runs', in the leaf of a counter
-// grid over the scene that holds its position; each node of a tree over the grid sums its
-// children; the cut is
-// the nodes holding at most ZONE_INSTANCES whose parent holds more, a leaf over it included; each
-// node of the cut takes a partition from a fixed pool by its index, hashed with linear probing,
-// and keeps it until it leaves the cut; every instance of a copy goes in the partition of the cut
-// node over its leaf, placed relative to the node's corner. The leaves and nodes are cubes at
-// fixed places in the world (a node at level k spans 2^k leaves on each axis), up to one that
-// holds the whole grid, so a grid the CPU grows or moves keeps every node they share and its
-// partition (`zone_regrid`). A copy lies up to its node's edge from its partition's anchor, and
-// its rays clear the rounding of where it lies (`SceneRoot.zone_frames`). A flat scene's nodes
-// hold one layer of leaves, the paper's quadtree. Their work is mandatory, as the paper rewrites
-// every animated and newly placed instance each frame.
+// its chain), are partitioned as Benthin et al. 2026 (section 9.2) partition plants, but for those
+// without runs while the global partition has them as movers: every frame each counts the instances
+// it takes, its own and its runs', in the leaf of a counter grid over the scene that holds its
+// position; each node of a tree over the grid sums its children; the cut is the nodes holding at
+// most ZONE_INSTANCES whose parent holds more, a leaf over it included; each node of the cut takes
+// a partition from a fixed pool by its index, hashed with linear probing, and keeps it until it
+// leaves the cut; every instance of a copy goes in the partition of the cut node over its leaf,
+// placed relative to the node's corner. The leaves and nodes are cubes at fixed places in the world
+// (a node at level k spans 2^k leaves on each axis), up to one that holds the whole grid, so a grid
+// the CPU grows or moves keeps every node they share and its partition (`zone_regrid`). A copy lies
+// up to its node's edge from its partition's anchor, and its rays clear the rounding of where it
+// lies (`SceneRoot.zone_frames`). A flat scene's nodes hold one layer of leaves, the paper's
+// quadtree. Their work is mandatory, as the paper rewrites every animated and newly placed instance
+// each frame.
 //
 // The zone copies no node's partition holds, those outside the grid, in a leaf over what a
 // partition takes or under a node whose probe found no partition, take spill partitions, placed
@@ -130,8 +129,7 @@ static const uint DEFER_FRAMES = 30;
 /// Frames a copy whose parts no view meets goes at most between two looks at whether they rest.
 [Host] public static const uint REST_LOOKS = 16;
 
-// The zone tree. ZONE_INSTANCES is the paper's and the sample's T (`ZONES_MAX_INSTANCES`), and
-// the probe schedule the sample's (`forest_3_z2_allocate_partitions`).
+// The zone tree. ZONE_INSTANCES is the paper's T.
 [Host] static const uint ZONE_INSTANCES = 1024;
 static const uint ZONE_PROBE_REHASH = 32;
 static const uint ZONE_PROBE_LIMIT = 1024;
@@ -712,8 +710,7 @@ bool part_seen(uint pixels, HeldRun near, ModelGpu* model, uint j)
 }
 
 // Whether the near run of a copy of `model` with slot state `st` must follow its pose: some
-// instance of it was seen (`part_seen`, MARK_SEEN_LAST), as NVIDIA's forest sample writes only its
-// instances the views met (`useVisibilityBasedUpdate`).
+// instance of it was seen (`part_seen`, MARK_SEEN_LAST).
 bool parts_seen(SlotStateGpu* st, ModelGpu* model)
 {
     return (model.chain_flags & CHAIN_PIXELS) == 0 || (st.pixels & (PIXELS_DRAWN << 16)) != 0 || (st.marks & MARK_SEEN_LAST) != 0;
@@ -959,8 +956,8 @@ uint count_zone_copy(SceneRoot* s, PtlasGpu* t, InstanceGpu base, uint n)
         return ZONE_NONE;
     }
     uint3 leaf = uint3(at);
-    // Each copy adds to every node over its leaf, where the sample sums each level's children in a
-    // dispatch of its own (`forest_3_z1`): the dispatches' barriers cost more than the atomics.
+    // Each copy adds to every node over its leaf: a dispatch per level that summed its children
+    // would cost more in barriers than these atomics do.
     uint first = 0;
     for (uint k = 0; k <= grid.top; k++)
     {
@@ -1312,12 +1309,12 @@ int3 zone_corner_of(uint k, uint3 c, out float3 offset)
     return root.grid.cell + cells;
 }
 
-// One thread per node of the zone tree: puts the node in the cut or takes it out, as NVIDIA's
-// forest sample does (`forest_3_z2_allocate_partitions`). A node is in the cut where it holds
-// instances, no more than ZONE_INSTANCES or it is a leaf, and its parent holds more, or where it is
-// at the top level and holds no more. A node of the cut without a zone partition takes one from the
-// pool by its index, hashed, with linear probing, and places it at its corner; one leaving the cut,
-// or a leaf grown past what a partition holds, gives its partition back.
+// One thread per node of the zone tree: puts the node in the cut or takes it out. A node is in the
+// cut where it holds instances, no more than ZONE_INSTANCES or it is a leaf, and its parent holds
+// more, or where it is at the top level and holds no more. A node of the cut without a zone
+// partition takes one from the pool by its index, hashed, with linear probing, and places it at its
+// corner; one leaving the cut, or a leaf grown past what a partition holds, gives its partition
+// back.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void zone_allocate(uint3 id: SV_DispatchThreadID)
