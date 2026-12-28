@@ -56,7 +56,7 @@ impl Default for SceneLightingSettings {
 }
 
 /// The scene's world-space radiance cache: a hash grid of 2^[`capacity_log2`](Self::capacity_log2)
-/// cells of 32 B on voxels whose edge doubles with each level, from
+/// cells of 36 B on voxels whose edge doubles with each level, from
 /// 2^[`base_cell_log2`](Self::base_cell_log2) m within [`lod_scale`](Self::lod_scale) m of the
 /// nearest focus of the scene's set, and 24 B more a cell from the first scene pass after a view
 /// asks for [sparse paths](crate::ViewLighting::sparse_paths), which empties it. A scene holds it
@@ -73,7 +73,8 @@ pub struct WorldCacheSettings {
     /// Frames without an update before a cell is evicted, at most 255.
     pub cell_lifetime: u32,
     /// Samples of history a cell keeps; cells whose luminance is changing keep 8, and every cell keeps
-    /// 4 for about 60 frames after the sun, the moon or the environment dims fast.
+    /// 4 for about 60 frames after the sun, the moon or the environment dims fast. All start anew when
+    /// point, sphere or rect lights that matter to the view switch, dim or fade, but not for a flicker.
     pub max_temporal_samples: f32,
     /// Pixels per side covered by one update path in the scene's first view of a frame, a power
     /// of two no larger than 32768; later views of the scene cover twice as many per side.
@@ -557,14 +558,7 @@ impl SceneLighting {
             self.set.gpu(),
             pass.focus,
         );
-        cache.record(
-            list,
-            &self.cache_pipelines,
-            slot,
-            pass.scene,
-            pass.focus,
-            pass.frame,
-        );
+        cache.record(list, &self.cache_pipelines, slot, pass);
         list.barrier(
             Stages::COMPUTE,
             Stages::ALL | Stages::HOST,
@@ -649,12 +643,6 @@ impl SceneLighting {
         self.cache
             .as_ref()
             .map_or(GpuPtr::NULL, |cache| cache.root(slot))
-    }
-
-    /// What [`Self::world_cache`] points to.
-    pub(crate) fn world_cache_root(&self, frame: u64) -> Option<WorldCacheGpu> {
-        let slot = (frame % FRAME_SLOTS as u64) as usize;
-        self.cache.as_ref().and_then(|cache| cache.written(slot))
     }
 
     /// Whether the world cache keeps light premultiplied by albedo, which a view's sparse paths

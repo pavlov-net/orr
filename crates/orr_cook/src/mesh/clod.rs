@@ -161,7 +161,7 @@ impl Dilated {
 const LOCK: u8 = SimplifyVertex::Lock.bits();
 const PROTECT: u8 = SimplifyVertex::Protect.bits();
 
-fn bounds_compute(positions: &[f32], indices: &[u32], error: f32) -> Bounds {
+fn bounds_compute(positions: &[f32], indices: &[u32]) -> Bounds {
     // SAFETY: `indices` refer to vertices of `positions`.
     let b = unsafe {
         ffi::meshopt_computeClusterBounds(
@@ -175,7 +175,7 @@ fn bounds_compute(positions: &[f32], indices: &[u32], error: f32) -> Bounds {
     Bounds {
         center: b.center,
         radius: b.radius,
-        error,
+        error: 0.0,
     }
 }
 
@@ -982,7 +982,7 @@ pub(super) fn build<G: Send>(
     {
         let _z = crate::profile::zone!("clod.bounds");
         clusters.par_iter_mut().for_each(|k| {
-            k.bounds = bounds_compute(&vx.positions, k.corners(&cluster_indices), 0.0);
+            k.bounds = bounds_compute(&vx.positions, k.corners(&cluster_indices));
         });
     }
 

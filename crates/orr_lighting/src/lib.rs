@@ -93,9 +93,6 @@ mod launch;
 mod local_lights;
 mod mask_sets;
 mod media;
-#[doc(hidden)]
-pub mod neural_cache;
-pub mod nn;
 pub mod openpbr;
 mod particles;
 mod probe;
@@ -109,8 +106,6 @@ mod view;
 mod world_cache;
 
 pub use bsdf::BsdfTables;
-#[doc(hidden)]
-pub use caustics::TRIAL as CAUSTIC_TRIAL;
 pub use caustics::{CausticSettings, CausticStats, MAX_CAUSTIC_CAPACITY_LOG2, MAX_PHOTONS};
 pub use environment::ENVIRONMENT_SIZE;
 pub use launch::{PathStageSizes, Role, StageSize, path_stage_sizes};
@@ -127,13 +122,12 @@ pub use shaders::probe::OriginProbeGpu;
 pub use shaders::types::*;
 pub use subsurface::{SubsurfaceDepth, SubsurfaceTable, subsurface_albedo};
 pub use view::{
-    CompilingKernels, DofBackgroundPass, ExtraGuides, GuideKind, GuideSettings, LightPlaces,
-    LightReuse, LightingDebugView, LightingKernels, LightingView, MAX_BOUNCES, MAX_DI_CANDIDATES,
+    CompilingKernels, DofBackgroundPass, ExtraGuides, GuideKind, GuideSettings, LightReuse,
+    LightingDebugView, LightingKernels, LightingView, MAX_BOUNCES, MAX_DI_CANDIDATES,
     MAX_LOCAL_LIGHT_SHARE, MAX_REUSE_NEIGHBORS, MIN_PIXEL_FRACTION, PathNeeds, PathsRan,
-    REPEAT_TRIAL, ReferenceSettings, ThinLens, TracedKind, UPDATE_BLOCK_TRIAL, ViewLighting,
-    ViewPass, WaitedPaths, path_mask,
+    ReferenceSettings, ThinLens, TracedKind, ViewLighting, ViewPass, WaitedPaths, path_mask,
 };
-pub use world_cache::{CHANGED_TRIAL, HINT_TRIAL, MAX_CAPACITY_LOG2, SNAP_TRIAL, WorldCacheStats};
+pub use world_cache::{MAX_CAPACITY_LOG2, WorldCacheStats};
 
 use orr_gpu::{ComputePipeline, Device, KernelSet, ShaderModule, ShaderStage, SpecData};
 

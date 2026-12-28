@@ -290,6 +290,9 @@ struct Storage {
     part_poses: GpuPtr<HeldPoseGpu>,
     /// The frame whose build first filled it.
     built: Option<u64>,
+    /// The first frame built with a pool of its size and classes, in it or in a storage it
+    /// replaced.
+    pooled: Option<u64>,
 }
 
 /// The size classes of runs for runs of `sizes` instances: at most [`MAX_CLASSES`], the largest
@@ -1845,7 +1848,12 @@ impl Ptlas {
             // since: the slots' state holds what it wrote, which the next build drops. Before
             // any build there is nothing to drop.
             let filled = self.storage.as_ref().is_some_and(|s| s.built.is_some()) || self.rebuild;
-            let storage = self.create(device, limits, layout)?;
+            let same_pool =
+                |s: &&Storage| s.layout.parts == layout.parts && s.classes == self.classes;
+            let pooled = self.storage.as_ref().filter(same_pool);
+            let pooled = pooled.and_then(|s| s.pooled);
+            let mut storage = self.create(device, limits, layout)?;
+            storage.pooled = pooled;
             self.rebuild = filled;
             self.storage = Some(storage);
             self.layout = layout;
@@ -2013,6 +2021,7 @@ impl Ptlas {
             part_pixels,
             part_poses,
             built: None,
+            pooled: None,
         })
     }
 
@@ -2072,9 +2081,9 @@ impl Ptlas {
     /// and, once the pool is there, the runs refused. Grows the zone partitions where a node found
     /// none free, the instances a partition holds to the fullest node and the run state table where
     /// a copy found none; keeps the box of the zone copies' positions for the next grid. Only the
-    /// frames of the PTLAS the scene has now size its pool and its zone partitions: those in
-    /// flight when it was made, or when the pool was last told to shrink, count what the one
-    /// before held and refused.
+    /// frames of the PTLAS the scene has now size its zone partitions, and only those with the pool
+    /// it has now size that: others in flight when it was made, or when the pool was last told to
+    /// shrink, count what the one before held and refused.
     pub(crate) fn steer(&mut self, figures: &PtlasFigures) {
         let at = |first| Vec3::from_array(figures.counters3(first).map(unordered));
         let (lo, hi) = (at(kernels::COUNTER_BOX_LO), at(kernels::COUNTER_BOX_HI));
@@ -2087,11 +2096,12 @@ impl Ptlas {
             let corner = whole(kernels::COUNTER_ZONE_ORIGIN);
             (cell, corner.as_vec3() + lo, corner.as_vec3() + hi)
         });
-        let built = self.storage.as_ref().and_then(|s| s.built);
+        let since = |first: Option<u64>| first.is_some_and(|first| figures.frame >= first);
         let shrunk = self.pool < self.layout.parts;
-        let own = !shrunk && built.is_some_and(|first| figures.frame >= first);
+        let own_zones = !shrunk && since(self.storage.as_ref().and_then(|s| s.built));
+        let own_pool = !shrunk && since(self.storage.as_ref().and_then(|s| s.pooled));
         let failed = figures.counter(kernels::COUNTER_ZONES_FAILED);
-        if own && failed > 0 {
+        if own_zones && failed > 0 {
             self.zone_pool = self.zone_pool.max(self.layout.zones.saturating_mul(2));
         }
         self.zone_cut = figures
@@ -2109,7 +2119,7 @@ impl Ptlas {
         self.runs.read(figures.frame, parts);
         let zoned = figures.counter(kernels::COUNTER_ZONED);
         self.zones.read(figures.frame, parts.saturating_add(zoned));
-        if !own {
+        if !own_pool {
             return;
         }
         let cap = self.part_cap.min(self.pool_room);
@@ -2381,6 +2391,7 @@ impl Ptlas {
         list.end_pass();
         if let Some(s) = self.storage.as_mut() {
             s.built.get_or_insert(f.frame);
+            s.pooled.get_or_insert(f.frame);
         }
         if let Some(g) = self.grid.as_mut().filter(|_| zones) {
             g.fresh = false;

@@ -1006,7 +1006,7 @@ ReferenceEvent reference_leg(AtmosphereGpu* a, float3 q, float3 d, float target,
         float2 s = float2(0.0, min(step, end - start));
         s.x = start + 0.5 * s.y;
         float3 x = q + d * s.x;
-        float h = max(length(x) - big_r, 0.0);
+        float h = length(x) - big_r;
         float3 up = x / (big_r + h);
         float3 densities = atmosphere_densities(a, h);
         float fog = atmosphere_fog_extinction(a, h);

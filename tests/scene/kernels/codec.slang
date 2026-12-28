@@ -36,6 +36,7 @@ struct Case
     float thin_film_weight;
     float thin_film_thickness;
     float thin_film_ior;
+    float3 strand;     // with GBUFFER_HAIR
     uint flags;        // GBUFFER_UNLIT and the origin policy in, every GSurface flag out
     uint bsdf_flags;   // BSDF_THIN_WALLED in, the decoded BSDF flags out
 }
@@ -97,6 +98,7 @@ GSurface surface(Case c)
     s.geometric_normal = c.geometric_normal;
     s.raster_error = c.raster_error;
     s.flags = c.flags;
+    s.strand = c.strand;
     return s;
 }
 
@@ -136,6 +138,7 @@ Case flatten(GSurface s)
     c.geometric_normal = s.geometric_normal;
     c.raster_error = s.raster_error;
     c.flags = s.flags;
+    c.strand = s.strand;
     c.bsdf_flags = p.flags;
     return c;
 }

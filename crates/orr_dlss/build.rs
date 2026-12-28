@@ -24,27 +24,36 @@ fn main() {
         );
         return;
     };
-    assert!(
-        std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows"),
-        "orr_dlss links NGX on Windows only; build with the `mock` feature elsewhere"
-    );
+    let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap();
+    let arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap();
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
 
     let static_crt = std::env::var("CARGO_CFG_TARGET_FEATURE")
         .is_ok_and(|f| f.split(',').any(|f| f == "crt-static"));
-    let lib = if static_crt {
-        "nvsdk_ngx_s"
-    } else {
-        "nvsdk_ngx_d"
+    let (dir, lib, system): (_, _, &[&str]) = match (os.as_str(), arch.as_str()) {
+        ("windows", "x86_64") => (
+            "lib/Windows_x86_64/x64",
+            if static_crt {
+                "nvsdk_ngx_s"
+            } else {
+                "nvsdk_ngx_d"
+            },
+            &["advapi32", "user32"],
+        ),
+        ("linux", "x86_64") => ("lib/Linux_x86_64", "nvsdk_ngx", &["stdc++", "dl"]),
+        _ => panic!(
+            "orr_dlss links NGX on x86-64 Windows and Linux only; leave DLSS_SDK unset for {arch} {os}"
+        ),
     };
     println!(
         "cargo::rustc-link-search=native={}",
-        sdk.join("lib/Windows_x86_64/x64").display()
+        sdk.join(dir).display()
     );
     println!("cargo::rustc-link-lib=static={lib}");
-    println!("cargo::rustc-link-lib=advapi32");
-    println!("cargo::rustc-link-lib=user32");
+    for lib in system {
+        println!("cargo::rustc-link-lib={lib}");
+    }
     println!("cargo::rustc-cfg=ngx");
 
     let mut builder = bindgen::Builder::default()

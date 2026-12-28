@@ -15,7 +15,7 @@ use orr::gpu::{Format, Hazards, MemoryKind, QueueKind, SpecData, Stages, Timelin
 use orr::lighting::SceneLightingSettings;
 use orr::math::camera::rh::view;
 use orr::math::{Affine3, DVec3, UVec2, Vec2, Vec3};
-use orr::output::{Display, DisplayRequest, Image};
+use orr::output::{DisplayRequest, Image};
 use orr::pack::material::{Material, slot};
 use orr::scene::{
     BoundTexture, ClusterTopology, FrameTime, GroupKind, GroupWriter, Lens, MaterialGpu,
@@ -67,16 +67,9 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     let gpu = device();
     let mut window = (!options.headless).then(|| Window::new("orr producer-field", 1920, 1080));
     let desc = RendererDesc::default();
-    let mut display = window.as_ref().map(|w| {
-        Display::new(
-            gpu,
-            w.window_handle(),
-            w.display_handle(),
-            &DisplayRequest::default(),
-            desc.frames_in_flight,
-        )
-        .expect("display")
-    });
+    let mut display = window
+        .as_ref()
+        .map(|w| w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight));
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     let scene = renderer
         .create_scene(&SceneDesc::default(), &SceneLightingSettings::default())

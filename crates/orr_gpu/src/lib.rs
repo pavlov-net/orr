@@ -174,7 +174,7 @@ pub use orr_shaders::{
 pub use present::{
     HdrMetadata, LatencyMarker, LatencyTimings, OutputFormat, PresentMode, Refresh, SwapchainDesc,
 };
-pub use queue::{PassResult, PipelineStats, QueueKind, QueueRequest};
+pub use queue::{GpuBusy, PassResult, PipelineStats, QueueKind, QueueRequest};
 pub use raster::{
     Blend, BlendEquation, BlendFactor, BlendOp, ClearColor, ClearTarget, ColorAttachment,
     ColorLoad, ColorMask, ColorTarget, Cull, DepthAttachment, DepthBias, DepthLoad, DepthTarget,

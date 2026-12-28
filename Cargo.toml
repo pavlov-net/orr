@@ -62,6 +62,7 @@ shader_math = { path = "tests/shader_math" }
 test_util = { path = "tests/test_util" }
 lye = { version = "0.1", default-features = false, features = ["debug", "loaded"] }
 raw-window-handle = { version = "0.6", default-features = false }
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "wayland", "wayland-dlopen", "x11"] }
 thiserror = { version = "2", default-features = false, features = ["std"] }
 log = { version = "0.4", default-features = false }
 env_logger = { version = "0.11.11", default-features = false }
@@ -79,6 +80,8 @@ image = { version = "0.25", default-features = false }
 nv-flip = { version = "0.2.0", default-features = false }
 serde = { version = "1", default-features = false, features = ["std"] }
 meshopt = { version = "=0.7.0", default-features = false }
+# Exact pin: it builds its C sources.
+mimalloc = { version = "=3.7.3", default-features = false }
 rustc-hash = { version = "2.1.3", default-features = false, features = ["std"] }
 png = { version = "0.18", default-features = false }
 serde_json = { version = "1.0.154", default-features = false, features = ["std"] }
