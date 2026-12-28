@@ -6,7 +6,8 @@
 //! as strands. It renders in real time through one of the scene's cameras, with its lens's depth of
 //! field where it has a film back, and denoises with ray reconstruction at the output's size where
 //! the platform has it. `--reference` renders the accumulation reference instead, through the same
-//! lens, and averages its frames in a scene-referred hook.
+//! lens, and averages its frames in a scene-referred hook. A stage to view is
+//! `examples/usd/glass_bar.usda`, a bar with many glasses, whose `doc` names its cameras.
 //!
 //! `scene-viewer SCENE [--asset NAME] [--camera NAME] [--subdivision HOW] [--width W] [--fog
 //! DENSITY,FALLOFF] [--no-reconstruction] [--reference] [--photons N] [--ev100 EV] [--speed M/S]
