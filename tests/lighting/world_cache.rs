@@ -805,7 +805,7 @@ fn a_cell_under_skewed_static_noise_stays_unbiased() {
     assert_clean();
 }
 
-/// Real steps (`0 -> 1`, `1 -> 1000` past the 256x firefly guard, post-spike `1 -> 2` / `1 -> 0`,
+/// Real steps (`0 -> 1`, `1 -> 1000`, post-spike `1 -> 2` / `1 -> 0`,
 /// and moderate `1 -> 1.35`) all trigger responsive history within 30 frames, while a single 10x
 /// firefly spike does not.
 #[test]

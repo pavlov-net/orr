@@ -1392,7 +1392,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             else
             {
                 if (along)
-                    added += throughput * cache_albedo(b.albedo(), g.bsdf) * cached;
+                    added += throughput * cache_albedo(g.bsdf) * cached;
                 alive = false;
             }
         }
@@ -1414,7 +1414,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     // The cache holds the light of opaque surfaces: a layer's vertex adds to no cell.
     if (update && !LAYER)
     {
-        float3 albedo = cache_albedo(b.albedo(), g.bsdf);
+        float3 albedo = cache_albedo(g.bsdf);
         UpdateVertex v = { g.position, cache_normal_encode(cache_normal(g)), albedo * throughput, pack_rgb9e5(albedo) };
         uint4* record = path_record(r, slot) + UPDATE_VERTEX_AT;
         store_coherent(record, uint4(asuint(v.position), v.normal));
@@ -1432,7 +1432,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         bool full = FIRST == 1 || full_launch(r);
         if (!full)
             flags &= ~HOT_ARRIVED;
-        float3 albedo = cache_albedo(b.albedo(), g.bsdf);
+        float3 albedo = cache_albedo(g.bsdf);
         float3 weight = albedo * throughput;
         if ((!full || opaque <= SPARSE_FEEDS) && all(weight < 65504.0) && any(weight > 0.0) && !any(weight > 0.0 && weight < SPARSE_FEED_FLOOR))
         {
