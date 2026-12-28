@@ -440,10 +440,12 @@ uint entry_moves(SceneRoot* s, uint i)
     uint4 m = root.prints[i];
     uint now = s.emissive[i].kind == EMISSIVE_PRODUCER ? m.x : copy_print(s, i);
     bool casts = root.entries[i].count > 0;
-    bool moved = root.hold != 0 && root.clear == 0 && root.new_prints == 0 && casts && now != m.y;
+    bool differs = root.clear == 0 && root.new_prints == 0 && casts && now != m.y;
+    bool moved = differs && root.hold != 0;
     uint before = root.clear != 0 || root.new_prints != 0 ? 0 : m.z;
     uint left = moved ? MOVER_FRAMES : max(before, 1) - 1;
-    root.prints[i] = uint4(0, now, left, 0);
+    uint copy_left = differs && s.emissive[i].kind == EMISSIVE_INSTANCE ? MOVER_FRAMES : max(m.w, 1) - 1;
+    root.prints[i] = uint4(0, now, left, root.new_prints != 0 ? 0 : copy_left);
     return uint(left > 0) | (uint((left > 0) != (before > 0)) << 16);
 }
 
@@ -658,6 +660,7 @@ void weigh(uint lane: SV_GroupIndex)
     // Which entries move, and what of the light changed.
     uint movers = 0;
     uint turns = 0;
+    uint moving_copies = 0;
     uint lights_print = 0;
     for (uint base = 0; base < n; base += GROUP)
     {
@@ -665,6 +668,8 @@ void weigh(uint lane: SV_GroupIndex)
         scan_uint(lane, base + lane < n ? entry_moves(s, base + lane) : 0, found);
         movers += found & 0xffff;
         turns += found >> 16;
+        scan_uint(lane, base + lane < n && root.prints[base + lane].w > 0 ? 1 : 0, found);
+        moving_copies += found;
         scan_uint(lane, base + lane < n ? emitter_print(s, base + lane) : 0, found);
         lights_print += found;
     }
@@ -676,7 +681,10 @@ void weigh(uint lane: SV_GroupIndex)
     }
     uint top = caustic_max_level(s, root.base_cell_log2);
     if (lane == 0)
+    {
         choose_layers(movers, turns, lights_print, top);
+        root.source.moving_copies = moving_copies;
+    }
     GroupMemoryBarrierWithGroupSync();
     float2 shares = chosen_shares;
 

@@ -247,7 +247,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
         l.pixel_fraction = 1.0;
     }
     // Photons in every frame, and how the grid holds between shots where they are not.
-    let mut hold = [0, 1, 240, 16, 40, 0, 100, 0];
+    let mut hold = [0, 1, 240, 16, 40, 0, 100, 0, 0, 0, 50];
     for (key, value) in &v.keys {
         let int = || -> u32 { value.parse().unwrap_or_else(|_| panic!("{key}={value}")) };
         match key.as_str() {
@@ -265,6 +265,11 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             // Percent of the photons, and the least at casters that move.
             "hold_photons" => hold[6] = int(),
             "hold_least" => hold[7] = int(),
+            // Frames of history for cells that few photons reach.
+            "hold_faint" => hold[8] = int(),
+            // Cells across which reads spread where photons are few, and how few, in hundredths.
+            "hold_wide" => hold[9] = int(),
+            "hold_few" => hold[10] = int(),
             "stages" => l.stage_passes = int() != 0,
             // The caustic photons' light alone.
             "caustics" if int() != 0 => l.debug_view = LightingDebugView::Caustics,
@@ -692,12 +697,16 @@ fn compare(images: &Images, mean: &[[f64; 3]], reference: &Reference) -> String 
     let (width, columns) = (images.size[0], images.size[0].div_ceil(TILE));
     let variance = |[s, q]: [f64; 2], n: f64| ((q - s * s / n) / (n - 1.0)).max(0.0) / n;
     let (mut tile_bias, mut tile_abs, mut heavy) = (0.0, 0.0, 0);
+    // The tiles whose light is the most times the truth's, and where they lie.
+    let mut over = Vec::new();
     for (i, (a, b)) in images.tiles.iter().zip(&reference.tiles).enumerate() {
         let w = TILE.min(width - i % columns * TILE);
         let h = TILE.min(images.size[1] - i / columns * TILE);
         let area = (w * h) as f64;
         let m = f64::from(reference.count);
         let base = (0..3).map(|c| b[c][0] / m / area).sum::<f64>() / 3.0 + floor;
+        let light = (0..3).map(|c| a[c][0] / n / area).sum::<f64>() / 3.0 + floor;
+        over.push((light / base, i % columns * TILE, i / columns * TILE));
         let (mut square, mut spread) = (0.0, 0.0);
         for c in 0..3 {
             let d = (a[c][0] / n - b[c][0] / m) / area / base;
@@ -709,6 +718,12 @@ fn compare(images: &Images, mean: &[[f64; 3]], reference: &Reference) -> String 
         tile_abs += real.sqrt();
         heavy += u32::from(real.sqrt() > 0.05);
     }
+    over.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let over: Vec<String> = over
+        .iter()
+        .take(3)
+        .map(|(times, x, y)| format!("[{times:.2},{x},{y}]"))
+        .collect();
     let tiles = images.tiles.len() as f64;
     let noise = mean
         .iter()
@@ -761,10 +776,11 @@ fn compare(images: &Images, mean: &[[f64; 3]], reference: &Reference) -> String 
         (flips, mean)
     });
     format!(
-        ",\"bias\":{bias:.5},\"tile_bias_rms\":{:.5},\"tile_bias_mean\":{:.5},\"tiles_over_5pct\":{:.4},\"noise\":{noise:.4},\"error_frame\":{single:.4},\"error_mean\":{:.4},\"flip_frame\":{:.4},\"flip_mean\":{:.4}",
+        ",\"bias\":{bias:.5},\"tile_bias_rms\":{:.5},\"tile_bias_mean\":{:.5},\"tiles_over_5pct\":{:.4},\"brightest_tiles\":[{}],\"noise\":{noise:.4},\"error_frame\":{single:.4},\"error_mean\":{:.4},\"flip_frame\":{:.4},\"flip_mean\":{:.4}",
         (tile_bias / tiles).sqrt(),
         tile_abs / tiles,
         f64::from(heavy) / tiles,
+        over.join(","),
         error(&mut mean.iter().map(|p| luminance(*p))),
         f64::from(flips) / kept,
         flip_mean,

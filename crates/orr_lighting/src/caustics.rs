@@ -48,8 +48,11 @@ pub const MAX_PHOTONS: u32 = 4096 * 65535;
 /// same while something changes in every frame; the frames of history a cell keeps at rest, and
 /// those from which it can rest; the sigmas by which a cell notices a change, in tenths; 1 to
 /// spread the photons of a shot over the frames to the next; the percent of the photons that a shot
-/// has; and the least photons that moving casters start in a frame where shots spread.
-pub static HOLD_TRIAL: [AtomicU32; 8] = [
+/// has; the least photons that moving casters start in a frame where shots spread; and the frames of
+/// history of a cell that few photons of a frame reach, where something moves or photons run in
+/// every frame, 0 for as many as any other's; the cells across which reads spread where photons are
+/// few, 0 for none, and the photons per frame, in hundredths, below which they are few.
+pub static HOLD_TRIAL: [AtomicU32; 11] = [
     AtomicU32::new(0),
     AtomicU32::new(1),
     AtomicU32::new(240),
@@ -58,9 +61,12 @@ pub static HOLD_TRIAL: [AtomicU32; 8] = [
     AtomicU32::new(0),
     AtomicU32::new(100),
     AtomicU32::new(0),
+    AtomicU32::new(0),
+    AtomicU32::new(0),
+    AtomicU32::new(50),
 ];
 
-fn hold_trial() -> [u32; 8] {
+fn hold_trial() -> [u32; 11] {
     std::array::from_fn(|i| HOLD_TRIAL[i].load(Ordering::Relaxed))
 }
 
@@ -288,7 +294,7 @@ pub(crate) struct Caustics {
     resolve_roots: Ring<resolve::Root>,
     clear: bool,
     /// The settings of `HOLD_TRIAL` the grid was last cleared for.
-    held_by: [u32; 8],
+    held_by: [u32; 11],
     /// Frame slots whose scene pass recorded the photon source.
     recorded: [bool; FRAME_SLOTS],
     /// The frame each slot last recorded.
@@ -399,7 +405,7 @@ impl Grid {
             resolved: device_local(device, 2 * capacity, "caustic grid irradiance")?,
             cell_photons: device_local(device, 2 * capacity, "caustic grid photons")?,
             history: device_local(device, 2 * capacity, "caustic grid history")?,
-            fast: device_local(device, capacity, "caustic grid short means")?,
+            fast: device_local(device, 2 * capacity, "caustic grid short means")?,
             reads: device_local(device, capacity, "caustic grid reads")?,
             first_reads: device_local(device, capacity, "caustic grid first reads")?,
             aim_checks: device_local(device, u64::from(AIM_CELLS), "caustic aim checks")?,
@@ -435,7 +441,7 @@ impl Caustics {
             caster_roots: Ring::new(device, "caster roots")?,
             resolve_roots: Ring::new(device, "caustic resolve roots")?,
             clear: true,
-            held_by: [0; 8],
+            held_by: [0; 11],
             recorded: [false; FRAME_SLOTS],
             frames: [0; FRAME_SLOTS],
         })
@@ -588,6 +594,9 @@ impl Caustics {
             spread,
             percent,
             moving_photons,
+            faint,
+            wide,
+            few,
         ] = trial;
         let resolve_groups = resolve_grid(capacity);
         let new_prints = std::mem::take(&mut self.per.new_prints);
@@ -618,7 +627,7 @@ impl Caustics {
                 photon_count: s.photons,
                 jitter: s.jitter,
                 frame: frame as u32,
-                _pad1: 0,
+                wide: wide.min(255) | few << 8,
             },
         );
         let casters = self.caster_roots.write(
@@ -675,6 +684,10 @@ impl Caustics {
                 settled_samples: settled as f32,
                 change_sigmas: sigmas as f32 / 10.0,
                 hold,
+                faint_samples: faint as f32,
+                _pad0: 0,
+                _pad1: 0,
+                _pad2: 0,
             },
         );
         let p = &self.pipelines;
@@ -839,7 +852,7 @@ impl Caustics {
                 photon_count: photons,
                 jitter: 0.0,
                 frame: 0,
-                _pad1: 0,
+                wide: 0,
             },
         );
         let clear = map.resolve_roots.write(
@@ -855,6 +868,10 @@ impl Caustics {
                 settled_samples: 0.0,
                 change_sigmas: 0.0,
                 hold: 0,
+                faint_samples: 0.0,
+                _pad0: 0,
+                _pad1: 0,
+                _pad2: 0,
             },
         );
         list.dispatch(&self.pipelines.heads, clear, resolve_grid(heads));

@@ -33,6 +33,10 @@ struct Root
     float settled_samples;          // and those from which it can rest
     float change_sigmas;            // how far a cell's short mean leaves its long one before it takes over
     uint hold;                      // 1: photons run only in frames that need them
+    float faint_samples;            // frames of history that few photons light a cell for; 0: as any other
+    uint _pad0;
+    uint _pad1;
+    uint _pad2;
 }
 ORR_ROOT(Root);
 
@@ -42,6 +46,9 @@ static const float FIRST_QUANTUM = 2e-10;
 
 // Frames over which a cell measures how far its frames spread.
 static const float CAUSTIC_SPREAD_SAMPLES = 32.0;
+
+// Photons over the history of a faint cell: one that has more keeps a shorter history.
+static const float CAUSTIC_FAINT_PHOTONS = 64.0;
 
 static const uint RESOLVE_GROUP = 256;
 static const uint RESOLVE_ROW = 4096;   // workgroups per row of the dispatch
@@ -69,6 +76,7 @@ void drop_layer(CausticsGpu* g, uint at)
     g.resolved[at] = uint2(0);
     g.photons[at] = 0.0;
     g.history[at] = 0.0;
+    g.fast[at] = uint2(0);
 }
 
 [shader("compute")]
@@ -84,7 +92,6 @@ void clear(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
         g.accumulated[4 * i + k] = uint4(0);
     drop_layer(g, 2 * i);
     drop_layer(g, 2 * i + 1);
-    g.fast[i] = uint2(0);
     g.reads[i] = 0;
     g.first_reads[i] = 0;
 }
@@ -154,7 +161,12 @@ void resolve_layer(CausticsGpu* g, uint i, uint k, inout CellState cell)
     // While nothing changes a resting layer keeps a long history, and its own short mean tells it
     // when its light has: photons that find a change no signal told of.
     bool steady = root.hold != 0 && k == 0 && source.restless == 0;
+    // A cell that a photon reaches only now and then holds single photons unless its history is
+    // long, which light that passes on with a copy would trail in. Water stays where it is.
+    bool faint = root.faint_samples > 0.0 && (root.hold == 0 || k == 1) && source.moving_copies == 0;
     uint lifetime = steady ? 255 : root.cell_lifetime;
+    if (faint)
+        lifetime = max(lifetime, min(uint(4.0 * root.faint_samples), 255u));
     // A frame without deposits estimates no light: it blends in as 0. A cell is made only
     // by a deposit, so its absence says the frames before saw none in it: as many as a cell
     // outlives its last deposit by, since the grid last changed its finest level or emptied,
@@ -173,12 +185,14 @@ void resolve_layer(CausticsGpu* g, uint i, uint k, inout CellState cell)
     // count for more than a dim one. A new cell's light has just changed.
     if (steady)
         limit = root.steady_samples / source.rest_share;
+    else if (faint && source.settling == 0 && CAUSTIC_FAINT_PHOTONS / max(g.photons[at], 1e-3) > limit)
+        limit = clamp(CAUSTIC_FAINT_PHOTONS / max(g.photons[at], 1e-3), limit, root.faint_samples);
     else if (fresh || source.settling > 0 || abs(delta) > CAUSTIC_RESPONSIVE_DELTA)
         limit = CACHE_RESPONSIVE_SAMPLES;
     // As many frames of history where frames pass between the shots of a light that moves.
     if (!steady && root.hold != 0)
         limit = max(limit / float(source.interval), 2.0);
-    uint2 kept = fresh || k == 1 ? uint2(0) : g.fast[i];
+    uint2 kept = fresh ? uint2(0) : g.fast[at];
     float3 fast = unpack_signed9e5(kept.x) * (1.0 / CAUSTIC_STORE_SCALE);
     // A frame of fewer photons, which carry more flux each, spreads by as much more.
     float thinner = k == 0 && !fresh ? flux / source.flux : 1.0;
@@ -202,14 +216,15 @@ void resolve_layer(CausticsGpu* g, uint i, uint k, inout CellState cell)
         spread = lerp(spread, off * off, 1.0 / min(history + 1.0, CAUSTIC_SPREAD_SAMPLES));
         // The short mean holds about 2 / rate - 1 frames, and its variance is a frame's over
         // those: as measured, and at least that of photons of the cell's mean flux.
-        if (steady && history >= 2.0 * CACHE_RESPONSIVE_SAMPLES)
+        if ((steady || faint) && history >= 2.0 * CACHE_RESPONSIVE_SAMPLES)
         {
             float quick = luminance_rec2020(abs(fast));
             float held = 2.0 * CACHE_RESPONSIVE_SAMPLES - 1.0;
             float variance = max(spread, before * max(before, quick) / max(before_photons, 1e-3)) / held;
             float d = quick - before;
-            cell.changed = d * d > root.change_sigmas * root.change_sigmas * variance;
-            if (cell.changed)
+            bool changed = d * d > root.change_sigmas * root.change_sigmas * variance;
+            cell.changed = cell.changed || (changed && steady);
+            if (changed)
             {
                 irradiance = fast;
                 history = CACHE_RESPONSIVE_SAMPLES - 1.0;
@@ -230,8 +245,7 @@ void resolve_layer(CausticsGpu* g, uint i, uint k, inout CellState cell)
     g.resolved[at] = uint2(pack_signed9e5(irradiance * CAUSTIC_STORE_SCALE, u), state);
     g.photons[at] = photons;
     g.history[at] = history;
-    if (k == 0)
-        g.fast[i] = uint2(pack_signed9e5(fast * CAUSTIC_STORE_SCALE, u), asuint(spread));
+    g.fast[at] = uint2(pack_signed9e5(fast * CAUSTIC_STORE_SCALE, u), asuint(spread));
 }
 
 [shader("compute")]
@@ -261,7 +275,6 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
         if (evicted)
         {
             g.checks[i] = CACHE_TOMBSTONE;
-            g.fast[i] = uint2(0);
             g.reads[i] = 0;
             g.first_reads[i] = 0;
         }
