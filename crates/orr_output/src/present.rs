@@ -473,6 +473,11 @@ impl Display {
         })
     }
 
+    /// The window's size, from any thread. A Wayland window needs [`WindowExtent::set`].
+    pub fn window_extent(&self) -> &WindowExtent {
+        &self.window_extent
+    }
+
     /// What the consumer last asked of the display.
     pub fn request(&self) -> &DisplayRequest {
         &self.request

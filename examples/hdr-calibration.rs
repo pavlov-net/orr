@@ -22,7 +22,7 @@ mod run {
 
     use egui::{Color32, Context, FullOutput, Pos2, RawInput, Rect, RichText, TexturesDelta, vec2};
     use orr::gpu::{OutputFormat, QueueKind};
-    use orr::output::{CalibrationPattern, Display, DisplayRequest, ResolvedDisplay};
+    use orr::output::{CalibrationPattern, DisplayRequest, ResolvedDisplay};
     use orr::scene::{ConsumerMarker, FrameTime, RendererDesc};
     use orr::{FrameDesc, Renderer};
     use orr_egui::Painter;
@@ -83,14 +83,7 @@ mod run {
         let mut window = Window::new("orr hdr calibration", 1920, 1080);
         let desc = RendererDesc::default();
         let requests = requests();
-        let mut display = Display::new(
-            gpu,
-            window.window_handle(),
-            window.display_handle(),
-            &requests[0].1,
-            desc.frames_in_flight,
-        )
-        .expect("display");
+        let mut display = window.open_display(gpu, &requests[0].1, desc.frames_in_flight);
         let feed = display.feed().cloned().expect("display watch");
         if ignore_os {
             display.set_feed(None);

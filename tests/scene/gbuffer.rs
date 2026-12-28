@@ -42,9 +42,9 @@ use orr_pack::names::{MaterialName, ModelName};
 use orr_pack::skeleton::{SkeletonInfo, Trs};
 use orr_pack::{Archive, AssetId, Class, Entry, Span, Target};
 use orr_scene::testing::{
-    COPY_FAR, CUT_FELL_BACK, RT_CUT_BUILT, RT_FADING, RT_STEP_SHIFT, RT_WRITTEN, RUN_CUT_SHIFT,
-    assert_clean, device, load_meshes, mount_pending, read_buffer, read_texture, renderer_desc,
-    table_entries, visible_clusters, wait,
+    COPY_FAR, CUT_FELL_BACK, ORIGIN_STRAND, RT_CUT_BUILT, RT_FADING, RT_STEP_SHIFT, RT_WRITTEN,
+    RUN_CUT_SHIFT, assert_clean, device, load_meshes, mount_pending, read_buffer, read_texture,
+    renderer_desc, table_entries, visible_clusters, wait,
 };
 use orr_scene::{
     BoundTexture, ClusterRef, ClusterWork, CopyVariant, CutGpu, DebugLod, Decal, DecalChannels,
@@ -60,6 +60,7 @@ use orr_scene::{
     RequestSource, SkinStats,
 };
 use test_util::images::{Image, Pixels, flip};
+use tests::pack::dispatch_entry;
 use tests::scene::shaders::{
     choose, codec, drift, edit_elements, fracture, grid, pose, skin_pose, stretch, surface_at,
     surface_params, trace, triangle_at, triangle_point,
@@ -218,6 +219,7 @@ const THIN_TWO_SIDED: u32 = 1;
 const EXTENDED: u32 = 4;
 const SUBSURFACE: u32 = 8;
 const LAYERS: u32 = 16;
+const HAIR: u32 = 128;
 const BSDF_THIN_WALLED: u32 = 1;
 const BSDF_COAT_FRAME: u32 = 64;
 
@@ -276,10 +278,75 @@ fn angle(a: [f32; 3], b: [f32; 3]) -> f64 {
     a.cross(b).length().atan2(a.dot(b))
 }
 
+/// `cases` through `encode_gsurface` and back: the words kept and what `decode_gsurface` gives.
+fn round_trip(cases: &[codec::Case]) -> (Vec<codec::Words>, Vec<codec::Case>) {
+    let d = device();
+    let n = cases.len();
+    let input = upload(bytemuck::cast_slice(cases), "codec input");
+    let words = d
+        .gpu_malloc::<codec::Words>(MemoryKind::Readback, n as u64, "words")
+        .unwrap();
+    let decoded = d
+        .gpu_malloc::<codec::Case>(MemoryKind::Readback, n as u64, "decoded")
+        .unwrap();
+    let root = upload(
+        bytemuck::bytes_of(&codec::Root {
+            cases: input.gpu().cast(),
+            words: words.gpu(),
+            decoded: decoded.gpu(),
+            count: n as u32,
+            pad0: 0,
+        }),
+        "codec root",
+    );
+    dispatch_entry(
+        &codec::MODULE,
+        "round_trip",
+        root.gpu().cast::<codec::Root>(),
+        n.div_ceil(64) as u32,
+    );
+    (
+        words.as_slice().unwrap().to_vec(),
+        decoded.as_slice().unwrap().to_vec(),
+    )
+}
+
+/// Hair's strand comes back as thick as it was, since rays that go through it
+/// start on its far side, and along where it ran.
+#[test]
+fn gbuffer_words_keep_a_strands_radius() {
+    let _serial = serial();
+    let mut rng = Lcg(11);
+    let cases: Vec<codec::Case> = Vec::from_fn(1024, |_| {
+        let mut c: codec::Case = bytemuck::Zeroable::zeroed();
+        let normal = rng.unit();
+        let radius = 1e-5 * 1e5f32.powf(rng.next());
+        c.normal = arr(normal);
+        c.geometric_normal = c.normal;
+        c.strand = arr(normal.cross(rng.unit()).normalize() * radius);
+        c.raster_error = 1e-3 * rng.next();
+        c.flags = HAIR | (ORIGIN_STRAND << 5);
+        c
+    });
+    let (_, decoded) = round_trip(&cases);
+    for (i, (c, g)) in cases.iter().zip(&decoded).enumerate() {
+        assert_eq!(g.flags, c.flags, "case {i} flags");
+        let [radius, kept] = [c, g].map(|s| Vec3::from(s.strand).length());
+        assert!(
+            (kept - radius).abs() <= 2e-6 * radius,
+            "case {i}: a radius of {radius} came back as {kept}"
+        );
+        let turned = angle(g.strand, c.strand);
+        assert!(turned < 1.5e-4, "case {i}: turned by {turned}");
+        assert_eq!(g.geometric_normal, g.normal, "case {i} geometric normal");
+        assert!(g.raster_error >= c.raster_error, "case {i} raster error");
+    }
+    assert_clean();
+}
+
 #[test]
 fn gbuffer_words_decode_on_the_cpu_and_round_trip_within_their_precision() {
     let _serial = serial();
-    let d = device();
     const N: usize = 4096;
     let mut rng = Lcg(7);
     // GGX roughness: both ends, the sharp lobes and the rest.
@@ -366,34 +433,7 @@ fn gbuffer_words_decode_on_the_cpu_and_round_trip_within_their_precision() {
         }
         c
     });
-    let input = upload(bytemuck::cast_slice(&cases), "codec input");
-    let words = d
-        .gpu_malloc::<codec::Words>(MemoryKind::Readback, N as u64, "words")
-        .unwrap();
-    let decoded = d
-        .gpu_malloc::<codec::Case>(MemoryKind::Readback, N as u64, "decoded")
-        .unwrap();
-    let root = upload(
-        bytemuck::bytes_of(&codec::Root {
-            cases: input.gpu().cast(),
-            words: words.gpu(),
-            decoded: decoded.gpu(),
-            count: N as u32,
-            pad0: 0,
-        }),
-        "codec root",
-    );
-    let p = pipeline(&codec::MODULE, "round_trip");
-    let render = d.queue(QueueKind::Render).unwrap();
-    let mut list = render.command_list().unwrap();
-    list.dispatch(
-        &p,
-        root.gpu().cast::<codec::Root>(),
-        [N.div_ceil(64) as u32, 1, 1],
-    );
-    list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
-    wait(render.submit(vec![list], &[]).unwrap());
-
+    let (words, decoded) = round_trip(&cases);
     let step8 = 0.5 / 255.0 + 1e-6;
     let close = |a: f32, b: f32, tol: f32, what: &str, i: usize| {
         assert!((a - b).abs() <= tol, "case {i} {what}: {a} vs {b}");
@@ -404,12 +444,7 @@ fn gbuffer_words_decode_on_the_cpu_and_round_trip_within_their_precision() {
         }
     };
     let srgb3 = |v: [f32; 3]| v.map(|c| srgb_encode(c.clamp(0.0, 1.0)));
-    for (i, ((c, w), g)) in cases
-        .iter()
-        .zip(words.as_slice().unwrap())
-        .zip(decoded.as_slice().unwrap())
-        .enumerate()
-    {
+    for (i, ((c, w), g)) in cases.iter().zip(&words).zip(&decoded).enumerate() {
         // The GPU decode is the contract's layout.
         let cpu = decode_core(w.a, w.b);
         close3(
@@ -680,7 +715,6 @@ fn gbuffer_words_decode_on_the_cpu_and_round_trip_within_their_precision() {
         }
     }
     // Every level of each ramp stays distinct.
-    let decoded = decoded.as_slice().unwrap();
     for i in 1..256 * RAMPS.len() {
         if i % 256 != 0 {
             assert_ne!(

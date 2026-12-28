@@ -557,16 +557,9 @@ impl Bench {
         let window = args
             .window
             .then(|| Window::new("orr forest", args.extent[0], args.extent[1]));
-        let display = window.as_ref().map(|w| {
-            Display::new(
-                gpu,
-                w.window_handle(),
-                w.display_handle(),
-                &DisplayRequest::default(),
-                desc.frames_in_flight,
-            )
-            .expect("display")
-        });
+        let display = window
+            .as_ref()
+            .map(|w| w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight));
         let mut renderer = Renderer::new(gpu, desc).expect("renderer");
         if window.is_some() {
             enable_reconstruction(&mut renderer);

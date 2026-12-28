@@ -132,14 +132,7 @@ fn run(options: &Options) {
         ..DisplayRequest::default()
     };
     let mut hdr = !options.has("--sdr");
-    let mut display = Display::new(
-        gpu,
-        window.window_handle(),
-        window.display_handle(),
-        &request(None, hdr),
-        desc.frames_in_flight,
-    )
-    .expect("display");
+    let mut display = window.open_display(gpu, &request(None, hdr), desc.frames_in_flight);
     let sdk = platform_backend();
     let max_generated = sdk.as_ref().map_or(0, |b| {
         b.max_generated(gpu, display.latency().is_some())
@@ -432,16 +425,9 @@ pub(crate) fn run_sr(options: &Options) -> Option<SrRun> {
         kernels: &KERNELS,
         ..RendererDesc::default()
     };
-    let mut display = window.as_ref().map(|w| {
-        Display::new(
-            gpu,
-            w.window_handle(),
-            w.display_handle(),
-            &DisplayRequest::default(),
-            desc.frames_in_flight,
-        )
-        .expect("display")
-    });
+    let mut display = window
+        .as_ref()
+        .map(|w| w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight));
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     let _workers = Workers::new(renderer.loading(), 2);
     let showcase = Showcase::load(&mut renderer, gpu);

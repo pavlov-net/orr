@@ -1262,8 +1262,15 @@ fn gdeflate_blobs_place_the_same_on_the_cpu_as_on_the_loading_queue() {
     assert_clean();
 }
 
-fn upload_bytes() -> u64 {
-    device().memory_report().kinds[0].bytes
+/// The bytes in the memory that packs are placed in.
+fn pack_bytes() -> u64 {
+    use orr_gpu::MemoryKind;
+    let kind = if device().caps().rebar {
+        MemoryKind::Upload
+    } else {
+        MemoryKind::DeviceLocal
+    };
+    device().memory_report().kind(kind).bytes
 }
 
 /// The resident cluster table holds no memory with nothing mounted, binds memory for a
@@ -1401,16 +1408,16 @@ fn models_emit_and_unmounted_packs_free_after_frames_in_flight() {
         })
         .map(|p| u64::from(p.resident_len))
         .sum();
-    let mounted = upload_bytes();
+    let mounted = pack_bytes();
     scenes.unmount(m);
     assert_matches!(scenes.model(m, panel_id), Err(Error::UnknownMount(_)));
     assert_eq!(
-        upload_bytes(),
+        pack_bytes(),
         mounted,
         "freed while frames that read it are in flight"
     );
     let start = Instant::now();
-    while upload_bytes() > mounted - pages {
+    while pack_bytes() > mounted - pages {
         assert!(
             start.elapsed() < Duration::from_secs(10),
             "an unmounted pack stays allocated"
