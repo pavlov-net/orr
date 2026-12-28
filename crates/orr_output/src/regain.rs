@@ -19,6 +19,8 @@ use crate::shaders::regain;
 /// that chooses a pixel's range, 4 or 8, or 0 for its own;
 /// and the frames of light that a tile compares its own with to see a change, 0 for all it remembers;
 /// and whether the cheap version runs, which works on blocks of pixels.
+/// Experiment: `AdaptParams.hold_stops`.
+pub static HOLD_TRIAL: AtomicU32 = AtomicU32::new(0);
 pub static REGAIN_TRIAL: [AtomicU32; 11] = [
     AtomicU32::new(0),
     AtomicU32::new(16),

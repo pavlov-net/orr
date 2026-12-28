@@ -120,7 +120,7 @@ pub use reconstruction::{
     GuideReads, Reconstruction, ReconstructionBackend, ReconstructionFeature, ReconstructionInputs,
     ReconstructionMode, ReconstructionSupport, UpscaleMode, UpscaleQuality,
 };
-pub use regain::{REGAIN_TRIAL, Regain, RegainPass};
+pub use regain::{HOLD_TRIAL, REGAIN_TRIAL, Regain, RegainPass};
 pub use screenshot::{Screenshot, ScreenshotRequest};
 pub use ui::{UiLayer, UiPass};
 pub use upscale::{UpscaleBackend, UpscaleFeature, UpscaleInputs};

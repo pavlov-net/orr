@@ -261,6 +261,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
     let mut young = 0;
     let mut fresh = 0;
     let mut repeat = 0;
+    let mut hold = 0;
     let mut regain = [0, 16, 4, 200, 1, 0, 0, 0, 0, 0, 0];
     let mut pre_exposure = 1;
     let mut exposure_ramp = 0;
@@ -344,6 +345,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "mfx_ramp" => exposure_ramp = int(),
             "mfx_region" => curve = int(),
             // Gives back what the denoiser takes of the light, remembering that many frames, 1 for 32.
+            "hold" => hold = int(),
             "regain" => regain[0] = if int() == 1 { 32 } else { int() },
             "regain_tile" => regain[1] = int(),
             "regain_prior" => regain[2] = int(),
@@ -383,6 +385,7 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
         trial.store(value, Ordering::Relaxed);
     }
     REPEAT_TRIAL.store(repeat, Ordering::Relaxed);
+    orr_output::HOLD_TRIAL.store(hold, Ordering::Relaxed);
     for (trial, value) in orr_output::REGAIN_TRIAL.iter().zip(regain) {
         trial.store(value, Ordering::Relaxed);
     }

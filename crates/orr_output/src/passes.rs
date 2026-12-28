@@ -854,6 +854,8 @@ impl OutputKernels {
             }
         };
         params.step = u32::from(step);
+        params.hold_stops =
+            crate::regain::HOLD_TRIAL.load(std::sync::atomic::Ordering::Relaxed) as f32;
         if let Some(white) = &output.white_balance {
             let weights = white.references.unwrap_or(HISTOGRAM_ONLY);
             params.white_balance = 1;

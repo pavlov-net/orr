@@ -70,8 +70,10 @@ struct AdaptParams
     float white_histogram;
     float white_dome;
     float white_directional;
+    // Experiment: how many stops the pre-exposure may be off the exposure before it follows, so that
+    // the denoisers' histories, which nothing rescales, keep their unit while a view adapts.
+    float hold_stops;
     uint _pad0;
-    uint _pad1;
 }
 
 // What adapt read and wrote for one render, read back by the CPU.
@@ -311,7 +313,11 @@ void main()
         next.pre_exposure = max(cur.pre_exposure, min(cur.pre_exposure * exp2(SEARCH_STOPS), highest));
     }
     else if (next.initialized == STATE_ADAPTING)
-        next.pre_exposure = exposure_from_ev100(next.adapted_ev100);
+    {
+        float follows = exposure_from_ev100(next.adapted_ev100);
+        if (cur.initialized != STATE_ADAPTING || !(abs(log2(follows / cur.pre_exposure)) < p.hold_stops))
+            next.pre_exposure = follows;
+    }
 
     // White point: (0, 0) is unset and snaps at the next frame with light.
     bool white_set = cur.white_point_xy.y > 0.0;

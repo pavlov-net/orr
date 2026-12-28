@@ -69,6 +69,11 @@ S = {
     "fresh": "hint=60,hint_gate=2,hint_fresh=25",
     "finalfresh": FINAL + ",hint=60,hint_gate=2,hint_fresh=25",
     "allfresh": PATHS + "," + FINAL + ",hint=60,hint_gate=2,hint_fresh=25",
+    # And the exposure that the denoiser's input is multiplied by stays while the camera's adapts.
+    "hold": "hold=8",
+    "freshhold": "hint=60,hint_gate=2,hint_fresh=25,hold=8",
+    "finalhold": FINAL + ",hold=8",
+    "finalfreshhold": FINAL + ",hint=60,hint_gate=2,hint_fresh=25,hold=8",
     "tablehint": PATHS + "," + TABLE + "," + FINAL + ",hint=60",
 }
 EACH = "main sparse bright final hint finalhint all allhint table tablehint photons search depth"
