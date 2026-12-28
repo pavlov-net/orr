@@ -6,5 +6,6 @@ exports_files([
     "THIRD_PARTY_LICENSES.md",
     "MODULE.bazel",
     "clippy.toml",
+    "mise.toml",
     "rust-toolchain.toml",
 ])

@@ -1,12 +1,12 @@
-/// A scene's cuts of the frame, as its DAG traversal writes them: the raster candidate cut
-/// (work items of up to 32 clusters of one page each) and, per instance slot, the ray-tracing
-/// cut it traces (one of its mesh's cached cuts, or a cluster BLAS built this frame).
+/// A scene's cuts of the frame, as its DAG traversals write them: per instance slot, the
+/// ray-tracing cut it traces (one of its mesh's cached cuts, or a cluster BLAS built this frame),
+/// and where a view draws the scene the raster candidate cut (work items of up to 32 clusters of
+/// one page each).
 module cut;
 
 import orr_shaders.abi;
 
 // `SlotCutGpu.flags`.
-public static const uint CUT_RASTER = 1;        ///< the slot has raster candidates this frame
 [Host] public static const uint CUT_TRAVERSED = 2;     ///< the traversal gathered its ray-tracing cut
 [Host] public static const uint CUT_DISTANT = 4;       ///< it traces its model's merged cut
 [Host] public static const uint CUT_OWNER = 8;         ///< it builds the BLAS its equal cuts share
@@ -56,7 +56,7 @@ public static const uint CUT_PART_LISTS = 18;        ///< entries of `part_lists
 public static const uint CUT_FEEDBACK_BUCKET = 19;   ///< the error bucket `feedback` fills up in
 public static const uint CUT_FEEDBACK_ROOM = 20;     ///< the requests of that bucket it keeps
 public static const uint CUT_FEEDBACK_TAKEN = 21;    ///< the requests of that bucket seen so far
-public static const uint CUT_QUEUE_PEAK = 22;         ///< the most items a pass's queue was asked to hold, past capacity too
+public static const uint CUT_QUEUE_PEAK = 22;         ///< the most items a pass of the ray-tracing cuts' walk was to hold, past capacity too
 public static const uint CUT_HIDDEN_RULES = 23;       ///< clusters the hidden threshold decided in a cut
 public static const uint CUT_JOBS_WANTED = 24;        ///< BLAS builds those cuts take, admitted or not; a parted cut's at most
 public static const uint CUT_KEYS = 25;               ///< slots asking the table of equal cuts for an entry
@@ -65,7 +65,8 @@ public static const uint CUT_KEYS = 25;               ///< slots asking the tabl
 public static const uint CUT_ADMITTED = 28;           ///< the first distance bucket whose cuts are not all built
 public static const uint CUT_HIDDEN_TESTS = 29;      ///< group spheres tested against the views
 public static const uint CUT_HIDDEN_LEAVES = 30;      ///< leaves the hidden threshold left out of a cut
-public static const uint CUT_COUNTERS = 31;          ///< counters
+public static const uint CUT_RASTER_QUEUE_PEAK = 31;  ///< the most items a pass of the raster candidates' walk was to hold, past capacity too
+public static const uint CUT_COUNTERS = 32;          ///< counters
 
 /// The cuts' admission takes their keys a digit of ADMIT_BITS bits at a time, each digit's
 /// values its buckets. The first digit is the top bits of a distance's f32 bits, which order
@@ -115,7 +116,7 @@ public struct NodeItem
 {
     uint slot;  ///< the instance slot
     uint node;  ///< the hierarchy node
-    uint flags; ///< cuts it is entered for (1 raster, 2 ray tracing), 0x10000 for a merged stage
+    uint flags; ///< ITEM_* (`orr_scene.traverse`)
     uint part;  ///< the stage's part; 0 in a merged stage
 }
 
@@ -178,8 +179,6 @@ public struct ResidentCut
 public struct CutGpu
 {
     SlotCutGpu* slots;       ///< per instance slot
-    NodeItem* queue[2];      ///< the traversal's two node queues, `queue_capacity` items each
-    ClusterWork* candidates; ///< the raster candidate cut
     uint3* entries;          ///< clusters of the cuts built this frame, `clas_capacity`: slot, the cluster's place in the cook's order, cluster id
     uint64_t* clas;          ///< CLAS addresses of the BLAS built this frame, `clas_capacity`
     /// Per CLAS address: the first of its BLAS, then its cluster's place in the cook's order and
@@ -205,12 +204,10 @@ public struct CutGpu
     uint* histogram;         ///< FEEDBACK_BUCKETS: the wanted entries by error bucket
     FeedbackGpu* feedback;   ///< `feedback_capacity` requests
     uint* admit;            ///< ADMIT_WORDS: per bucket of the key digit being taken, the CLAS and BLAS builds its cuts take, 64 bits each, low word first; then ADMIT_STOPS and ADMIT_TAKEN
-    uint queue_capacity;     ///< items per node queue
-    uint candidate_capacity; ///< entries of `candidates`
     uint clas_capacity;      ///< entries of `entries` and `clas`
     uint job_capacity;       ///< also of `part_lists`
     uint key_mask;           ///< entries of `keys` minus 1, a power of two minus 1
     uint feedback_capacity;  ///< entries of `feedback`
     uint feedback_words;     ///< of `touched` and `wanted`
-    uint _pad;               ///< zero
+    uint _pad;               ///< padding
 }

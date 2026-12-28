@@ -9,44 +9,46 @@
 //!
 //! `cornell-box [--assets DIR] [--camera NAME] [--reference] [--photons N] [--caustic-history N]
 //! [--caustic-jitter F] [--no-vsync] [--frames N] [--headless] [--out file.png]`: `DIR` holds
-//! the scene's `.gltf` and `.exr`; without it both download from the scene's page into a
-//! temporary directory, removed once they cook. `NAME` is the glTF camera to start from.
-//! `--reference` renders the accumulation reference at the scene's published 64 bounces. The
-//! caustic options set `CausticSettings::photons`, `max_temporal_samples` and `jitter`. Headless
-//! runs render 960 x 540, for 120 frames without `--frames`, and write the last frame as a PNG;
-//! a windowed run needs `--frames` to write one.
+//! the scene's `.gltf` and `.exr`; without it both download from its page's repository into a
+//! directory under the OS temp directory, where later runs find them. `NAME` is the glTF camera to
+//! start from. `--reference` renders the accumulation reference at the scene's published 64
+//! bounces. The caustic options set `CausticSettings::photons`, `max_temporal_samples` and
+//! `jitter`. Headless runs render 960 x 540, for 120 frames without `--frames`, and write the last
+//! frame as a PNG; a windowed run needs `--frames` to write one.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use orr::gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, TimelinePoint};
+use orr::gpu::{
+    AddressMode, Filter, Format, MemoryKind, QueueKind, SamplerDesc, TextureDesc, TextureMemory,
+    TextureUsage, TimelinePoint,
+};
 use orr::lighting::{CausticSettings, ReferenceSettings, SceneLightingSettings, ViewLighting};
 use orr::math::{Affine3, DVec3, Mat3, Vec3};
 use orr::output::{
-    AccumulatedImage, Accumulator, Display, DisplayRequest, HookPass, ScreenshotRequest, UiPass,
-    ViewOutput,
+    AccumulatedImage, Accumulator, DisplayRequest, HookPass, ScreenshotRequest, UiPass, ViewOutput,
 };
 use orr::pack::layout::CameraSource;
-use orr::pack::{AssetId, Target, names};
+use orr::pack::{AffineRows, AssetId, Target, names};
 use orr::scene::{
-    FrameTime, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Lens, PackSource, Projection,
-    RendererDesc, SceneDesc, TextureFilter, TransformGroupDesc,
+    DomeGpu, FrameTime, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Lens, PackSource,
+    Projection, RendererDesc, SceneDesc, TextureFilter, TransformGroupDesc,
 };
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_cook::{
     ArchiveSpec, AssetSpec, GltfSettings, Manifest, MeshSettings, Source, TextureSettings, Usage,
 };
-use orr_examples::fetch::{TempDir, download_all};
+use orr_examples::fetch::download_all;
 use orr_examples::overlay::Overlay;
 use orr_examples::perf::Perf;
 use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
-    Capture, Options, Workers, assert_clean, device, enable_reconstruction, environment_map,
-    fixed_time, init_logging, mount_at,
+    Capture, Options, Workers, assert_clean, device, enable_reconstruction, fixed_time,
+    init_logging, mount_at,
 };
 
-const HEADLESS_EXTENT: [u32; 2] = [960, 540];
+const HEADLESS_EXTENT: [u32; 2] = [1920, 1080];
 const HEADLESS_FRAMES: u64 = 120;
 /// The frame id the scene is created in, after the pack has mounted.
 const FIRST_FRAME: u64 = 500;
@@ -65,8 +67,9 @@ const CAMERA_KEYS: [KeyCode; 7] = [
 ];
 const BOX: &str = "box";
 const STUDIO: &str = "studio";
-/// Where the scene's page links the scene and its environment.
-const FILES_URL: &str = "https://boksajak.github.io/files/cornell_box_2026/";
+/// The scene and its environment in the repository of the page that links them.
+const FILES_URL: &str = "https://raw.githubusercontent.com/boksajak/boksajak.github.io/\
+     2834b215bc86ee7b3c209ac55950ed9f7c3904eb/files/cornell_box_2026/";
 const BOX_FILE: &str = "Cornell_Box_2026_Slatted_Pendant.gltf";
 const STUDIO_FILE: &str = "Cornell_Striped_Studio_4K.exr";
 /// The default grid would round the 12 mm emitter and the fins.
@@ -176,17 +179,14 @@ fn number<T: std::str::FromStr<Err: std::fmt::Display>>(
 /// Runs the example; headless runs and windowed runs with `--out` and `--frames` return their
 /// last frame.
 fn run(options: &Options) -> Option<Capture> {
-    let (gltf, studio, downloaded) = match options.value("--assets") {
+    let (gltf, studio) = match options.value("--assets") {
         Some(dir) => {
             let dir = Path::new(dir);
-            (asset(dir, "gltf"), asset(dir, "exr"), None)
+            (asset(dir, "gltf"), asset(dir, "exr"))
         }
         None => {
-            let dir = TempDir::new("orr-cornell-box");
-            let [gltf, studio] = download_all(FILES_URL, &[BOX_FILE, STUDIO_FILE], &dir.0)
-                .try_into()
-                .expect("two files");
-            (gltf, studio, Some(dir))
+            let dir = download_all("cornell-box", FILES_URL, &[BOX_FILE, STUDIO_FILE]);
+            (dir.join(BOX_FILE), dir.join(STUDIO_FILE))
         }
     };
     let reference = options.has("--reference");
@@ -196,17 +196,14 @@ fn run(options: &Options) -> Option<Capture> {
     let mut window = (!options.headless).then(|| Window::new("orr cornell-box", 1920, 1080));
     let desc = RendererDesc::default();
     let mut display = window.as_ref().map(|w| {
-        Display::new(
+        w.open_display(
             gpu,
-            w.window_handle(),
-            w.display_handle(),
             &DisplayRequest {
                 vsync: !options.has("--no-vsync"),
                 ..DisplayRequest::default()
             },
             desc.frames_in_flight,
         )
-        .expect("display")
     });
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     let recorded = std::env::var_os("ORR_REC").is_some();
@@ -219,7 +216,6 @@ fn run(options: &Options) -> Option<Capture> {
         PackSource::Memory(cook(gltf, studio)),
         FIRST_FRAME,
     );
-    drop(downloaded);
     // The glTF's cameras, in the order of its scene's nodes.
     let cameras: Vec<CameraSource> = renderer
         .layout(mount, AssetId::from_name(&names::layout(BOX)))
@@ -257,13 +253,29 @@ fn run(options: &Options) -> Option<Capture> {
     let model = renderer
         .model(mount, AssetId::from_name(BOX))
         .expect("the scene's model");
-    let environment = environment_map(
-        &renderer,
-        gpu,
-        mount,
-        STUDIO,
-        Affine3::from_mat3(STUDIO_FROM_WORLD),
-    );
+    let studio = renderer
+        .dome(mount, AssetId::from_name(STUDIO))
+        .expect("the studio's map");
+    // A dome of the scene only turns.
+    let mut environment = gpu
+        .gpu_malloc::<DomeGpu>(MemoryKind::Upload, 1, "environment")
+        .expect("environment");
+    environment.as_mut_slice().expect("environment")[0] = DomeGpu {
+        map: studio.map,
+        sampler: gpu
+            .sampler(&SamplerDesc {
+                mag: Filter::Linear,
+                min: Filter::Linear,
+                mip: Filter::Linear,
+                address: [AddressMode::ClampToEdge; 3],
+                ..SamplerDesc::default()
+            })
+            .expect("environment sampler"),
+        color: studio.color.to_array(),
+        primaries: studio.primaries.into(),
+        from_world: AffineRows::from(Affine3::from_mat3(STUDIO_FROM_WORLD)).rows,
+        ..bytemuck::Zeroable::zeroed()
+    };
 
     frame += 1;
     let listed = [scene];

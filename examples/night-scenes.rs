@@ -1,7 +1,7 @@
 //! Four places of a game that are hard for picking lights: a night market with 260 lamps, a dim room
 //! whose door opens onto a bright hall, a workshop with large lights and small spots over metal, and
 //! a torch carried through a dark hall. Everything that moves is a function of the time, which a
-//! recording swings to and fro ([`orr::play`]) or plays from the start (`ORR_REC_SCRIPT=move:objects`).
+//! recording plays from the start (`ORR_REC_SCRIPT=move:objects`).
 //! Scripts of light change `flame`, the lights that move or flicker, and `lamps`, the others.
 //!
 //! `night-scenes [--view market|door|workshop|torch] [--extent WxH] [--frames N] [--headless]
@@ -767,7 +767,7 @@ fn run(options: &Options) -> Capture {
             anchor: DVec3::ZERO,
         })
         .expect("transform group");
-    let now = || seconds("objects").map_or(place.moment + orr::play() / 60.0, |s| s as f32);
+    let now = || seconds("objects").map_or(place.moment, |s| s as f32);
     let places = |t: f32| -> Vec<Affine3> {
         let moved = place.movers.iter().map(|m| (m.at)(t));
         std::iter::once(Affine3::IDENTITY).chain(moved).collect()

@@ -13,7 +13,8 @@
 //!
 //! 1. Ray reconstruction denoises and upscales path-traced radiance through a
 //!    [`ReconstructionBackend`]; non-path-traced views go through an [`UpscaleBackend`] instead.
-//!    [`Reconstruction`] selects what a view asks for.
+//!    [`Reconstruction`] selects what a view asks for. [`OutputKernels::relight`] before it tells
+//!    when its history should start over because the scene's light changed.
 //! 2. The application's [`HookPoint::SceneReferred`] hook runs with inputs from
 //!    [`OutputKernels::hook_inputs`].
 //! 3. [`ExposurePass`] meters and adapts [`Exposure`], with optional [`LocalExposure`] and
@@ -50,7 +51,6 @@
 //! - `pcl-stats` — emits Windows PCL Stats markers alongside Reflex.
 
 mod accumulate;
-mod curve;
 mod display;
 #[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
 mod dlss_backend;
@@ -72,8 +72,7 @@ mod passes;
 mod pcl_stats;
 mod present;
 mod reconstruction;
-mod regain;
-mod respond;
+mod relight;
 mod screenshot;
 mod ui;
 mod upscale;
@@ -85,7 +84,6 @@ mod shaders {
 }
 
 pub use accumulate::{Accumulated, AccumulatedImage, Accumulator};
-pub use curve::{CURVE_TRIAL, Curve, CurvePass};
 pub use display::{CalibrationPattern, DisplayRequest, PatternLevels, ResolvedDisplay};
 pub use dof::{DepthOfFieldPass, DofHoleMask, DofPath};
 pub use exposure::{
@@ -114,15 +112,14 @@ pub use orr_window as window;
 pub use overlay_front::OverlayFront;
 pub use passes::{
     CapturePass, ComposePass, ComposeRoot, ComposeSource, ExposurePass, HookInputsPass,
-    OutputKernels, OutputRoots, OutputView, SceneCapturePass, TonemapImages, TonemapPass,
+    OutputKernels, OutputRoots, OutputView, RelightPass, SceneCapturePass, TonemapImages,
+    TonemapPass,
 };
 pub use present::{Display, DisplayFrame, Presented, UI_PASS};
 pub use reconstruction::{
     GuideReads, Reconstruction, ReconstructionBackend, ReconstructionFeature, ReconstructionInputs,
     ReconstructionMode, ReconstructionSupport, UpscaleMode, UpscaleQuality,
 };
-pub use regain::{HOLD_TRIAL, REGAIN_TRIAL, Regain, RegainPass, SHIFT_TRIAL};
-pub use respond::{RESPOND_TRIAL, Respond, drops_history};
 pub use screenshot::{Screenshot, ScreenshotRequest};
 pub use ui::{UiLayer, UiPass};
 pub use upscale::{UpscaleBackend, UpscaleFeature, UpscaleInputs};

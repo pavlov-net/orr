@@ -20,6 +20,7 @@ import orr_scene.producer;
 import orr_gpu.rtas;
 import orr_scene.hit;
 import orr_scene.tables;
+import orr_scene.visibility;
 
 // `SkinFrameGpu.counters`.
 static const uint SKIN_WORK = 0;      // work items asked for, then those handed out
@@ -103,7 +104,7 @@ bool shows_cluster(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh, uint c)
 [numthreads(64, 1, 1)]
 void select(uint3 id: SV_DispatchThreadID)
 {
-    uint e = id.x;
+    uint e = grid_thread(id);
     if (e >= root.entries)
         return;
     SceneRoot* s = root.scene;
@@ -199,7 +200,7 @@ void cutoff(uint3 id: SV_DispatchThreadID)
 [numthreads(64, 1, 1)]
 void admit(uint3 id: SV_DispatchThreadID)
 {
-    uint e = id.x;
+    uint e = grid_thread(id);
     if (e >= root.entries)
         return;
     SceneRoot* s = root.scene;
@@ -260,9 +261,7 @@ void args(uint3 id: SV_DispatchThreadID)
     SkinFrameGpu* f = root.frame;
     uint n = f.counters[SKIN_TAKEN];
     f.counters[SKIN_WORK] = n;
-    f.counters[SKIN_ARGS] = n;
-    f.counters[SKIN_ARGS + 1] = 1;
-    f.counters[SKIN_ARGS + 2] = 1;
+    write_grid(f.counters + SKIN_ARGS, n);
 }
 
 float3x4 blend(GroupGpu* palette, SkinnedGpu k, VertexAttributes a, bool previous)
@@ -286,11 +285,14 @@ void skin_limits(Cluster c, float step, out float3 lo, out float3 hi)
 
 [shader("compute")]
 [numthreads(64, 1, 1)]
-void skin(uint group: SV_GroupID, uint t: SV_GroupThreadID)
+void skin(uint3 group: SV_GroupID, uint t: SV_GroupThreadID)
 {
     SceneRoot* s = root.scene;
     SkinFrameGpu* f = root.frame;
-    uint2 item = s.skin_work[group];
+    uint work = grid_index(group);
+    if (work >= f.counters[SKIN_WORK])
+        return;
+    uint2 item = s.skin_work[work];
     SkinnedGpu k = s.skinned[item.x];
     InstanceGpu inst = s.instances[k.slot];
     MeshGpu* mesh = s.meshes + s.models[inst.model].mesh;
@@ -365,7 +367,7 @@ void skin(uint group: SV_GroupID, uint t: SV_GroupThreadID)
     r.geometry_index_offset = 0;
     r.template_address = sm.templates[c];
     r.vertices = (uint64_t)(k.positions + base);
-    store((uint64_t)f.instantiate, group, r);
+    store((uint64_t)f.instantiate, work, r);
 }
 
 // One thread per skinned copy: the BLAS its job built.
@@ -373,7 +375,7 @@ void skin(uint group: SV_GroupID, uint t: SV_GroupThreadID)
 [numthreads(64, 1, 1)]
 void finish(uint3 id: SV_DispatchThreadID)
 {
-    uint e = id.x;
+    uint e = grid_thread(id);
     if (e >= root.entries)
         return;
     SkinStateGpu* st = root.scene.skin_state + e;

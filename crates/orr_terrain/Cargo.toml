@@ -1,0 +1,26 @@
+[package]
+name = "orr_terrain"
+description = "Terrain for orr: ground and cliffs under an application's own materials, and fields of grass."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://orr.graphics/rust/orr_terrain/"
+keywords = ["terrain", "ground", "grass"]
+categories = ["rendering", "graphics"]
+links = "orr_terrain"
+
+[dependencies]
+orr.workspace = true
+orr_shaders.workspace = true
+orr_color.workspace = true
+orr_math.workspace = true
+thiserror.workspace = true
+
+[build-dependencies]
+orr_shaders = { workspace = true, features = ["build"] }
+
+[lints]
+workspace = true

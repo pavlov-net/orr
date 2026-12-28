@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use orr_shaders::ShaderModule;
 use orr_shaders::build::real_path;
@@ -37,7 +38,10 @@ impl Editable {
             .find(|dir| real_path(dir).join(file).is_file())
             .unwrap_or_else(|| panic!("{} has no root with {file}", manifest.display()));
 
-        let dir = crate::dirs::scratch().join("hot").join(file);
+        // Tests of one process run at once, and several may edit the same file.
+        static MADE: AtomicU32 = AtomicU32::new(0);
+        let nth = MADE.fetch_add(1, Ordering::Relaxed);
+        let dir = crate::dirs::scratch().join(format!("hot/{nth}"));
         let (src, out) = (dir.join("src"), dir.join("out"));
         let _ = fs::remove_dir_all(&dir);
         copy(&real_path(&root), &src);

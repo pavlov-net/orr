@@ -81,11 +81,6 @@ S = {
     "freshquick": "hint=60,hint_gate=2,hint_fresh=25,hold=4,respond=100",
     **{f"freshquick{k}": f"hint=60,hint_gate=2,hint_fresh=25,hold=4,respond=100,respond_for={k}" for k in (8, 30)},
     "freshhalf30": "hint=60,hint_gate=2,hint_fresh=25,hold=4,respond=50,respond_for=30",
-    # Cheaper right after a change: cells settle with this many samples then, or view paths end from
-    # their third surface on in whatever cell there is, or both.
-    **{f"settle{k}": f"hint=60,hint_gate=2,hint_fresh=25,hold=4,hint_settle={k}" for k in (2, 4)},
-    "young2": "hint=60,hint_gate=2,hint_fresh=25,hold=4,hint_young=2",
-    **{f"young2settle{k}": f"hint=60,hint_gate=2,hint_fresh=25,hold=4,hint_young=2,hint_settle={k}" for k in (2, 4)},
     # At other levels than the exposure's, in stops.
     **{f"freshhold{k:+d}": f"hint=60,hint_gate=2,hint_fresh=25,hold=4,shift={k}" for k in (-4, -2, 2, 4)},
     "fresh0": "hint=60,hint_gate=2,hint_fresh=25,rr=0",
@@ -113,6 +108,8 @@ JOBS = {
     "lake-walk": ("bench", LAKE, {"ORR_REC_TIME": "2"}, "move:walk", MOVE, 512),
     "lake-step": ("bench", LAKE, {"ORR_REC_TIME": "2"}, "step:sun", SHORT, 1024),
     "town-flame": ("many-lights", [], {}, "flame:flame+step:lamps", HARD, 1024),
+    # Lamps by day, beside a sun of 100,000 lux.
+    "town-noon": ("many-lights", [], {"ORR_TOWN_SUN": "100000"}, "step:lamps", HARD, 1024),
     "town-gutter": ("many-lights", [], {}, "gutter:flame", HARD, 1024),
     "town-city": ("many-lights", [], {}, "city:city", HARD, 1024),
     "torch-flame": ("night-scenes", ["--view", "torch"], {}, "flame:flame", HARD, 1024),
@@ -139,6 +136,8 @@ for name, (program, args, env, script, rows, frames) in JOBS.items():
     keys = (60, 61, 120, 121, 180, 181) if kind == "move" else (0, 1, 2) if "+" in script else (0, 1)
     light = what + {"switch": "-off", "move": "", "flame": "-half", "gutter": "-off"}.get(kind, "-half" if "ORR_REC_LOW" in env else "-dim")
     light = light.replace("+", "-").replace(":", "-")
+    if "ORR_TOWN_SUN" in env:
+        light += "-noon"
     if "--view" in args:
         light = args[args.index("--view") + 1] + "-" + light
     env = {
