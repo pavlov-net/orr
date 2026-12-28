@@ -13,6 +13,7 @@ categories = ["rendering", "api-bindings", "os::macos-apis"]
 
 # The crate is empty off Apple targets, where orr_gpu has no Metal backend.
 [target.'cfg(target_vendor = "apple")'.dependencies]
+half.workspace = true
 objc2.workspace = true
 objc2-metal.workspace = true
 objc2-metal-fx.workspace = true

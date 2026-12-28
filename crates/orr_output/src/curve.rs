@@ -20,6 +20,9 @@ pub static CURVE_TRIAL: [AtomicU32; 4] = [
     AtomicU32::new(0),
 ];
 
+/// Frames of a still camera whose mean the denoiser gets in place of each, 0 for none.
+pub static MEAN_TRIAL: AtomicU32 = AtomicU32::new(0);
+
 /// Pixels per side of a tile (`TILE` in `curve.slang`).
 const TILE: u32 = 16;
 
@@ -47,7 +50,12 @@ pub struct Curve {
     detail: ComputePipeline,
     spread: ComputePipeline,
     scale: ComputePipeline,
+    mean: ComputePipeline,
+    /// The mean so far, its image's size and its frames.
+    sum: Option<(Allocation<[f32; 4]>, [u32; 2], u32)>,
     roots: Allocation<curve::Root>,
+    mean_roots: Allocation<curve::Root>,
+    mean_frame: u64,
     slots: u64,
     frame: u64,
     /// The tiles' detail, their factors in this frame and the last, and how many tiles there are
@@ -73,7 +81,11 @@ impl Curve {
             detail: pipeline("detail")?,
             spread: pipeline("spread")?,
             scale: pipeline("scale")?,
+            mean: pipeline("mean")?,
+            sum: None,
             roots: device.gpu_malloc(MemoryKind::Upload, slots * ROOTS, "curve roots")?,
+            mean_roots: device.gpu_malloc(MemoryKind::Upload, slots, "mean roots")?,
+            mean_frame: 0,
             slots,
             frame: 0,
             tiles: None,
@@ -83,6 +95,7 @@ impl Curve {
 
     /// Records what comes before the denoiser, unless [`CURVE_TRIAL`] leaves it out.
     pub fn before(&mut self, list: &mut CommandList<'_>, pass: &CurvePass) -> Result<()> {
+        self.average(list, pass)?;
         let [most, follow, held, fast] = CURVE_TRIAL.each_ref().map(|t| t.load(Ordering::Relaxed));
         let ran = self.scaled;
         self.scaled = most > 1;
@@ -142,6 +155,53 @@ impl Curve {
         list.dispatch(&self.spread, root, tiles);
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
         list.dispatch(&self.scale, root, groups(pass.render));
+        list.end_pass();
+        list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
+        Ok(())
+    }
+
+    /// Replaces the traced image by the mean of up to [`MEAN_TRIAL`] frames.
+    fn average(&mut self, list: &mut CommandList<'_>, pass: &CurvePass) -> Result<()> {
+        let most = MEAN_TRIAL.load(Ordering::Relaxed);
+        if most == 0 {
+            self.sum = None;
+            return Ok(());
+        }
+        let size = pass.render;
+        if pass.reset || self.sum.as_ref().is_none_or(|(_, s, _)| *s != size) {
+            let count = u64::from(size[0]) * u64::from(size[1]);
+            let memory =
+                self.device
+                    .gpu_malloc(MemoryKind::DeviceLocal, count, "mean of frames")?;
+            self.sum = Some((memory, size, 0));
+        }
+        let (memory, _, frames) = self.sum.as_mut().expect("made above");
+        *frames = (*frames + 1).min(most);
+        let root = curve::Root {
+            detail: memory.gpu().cast(),
+            factors: memory.gpu().cast(),
+            last: memory.gpu().cast(),
+            sizes: [size[0], size[1], size[0], size[1]],
+            columns: 0,
+            rows: 0,
+            normals: pass.normals,
+            image: pass.traced,
+            least: 1.0 / *frames as f32,
+            step: 0,
+            motion: pass.motion,
+            reset: u32::from(*frames == 1),
+            follow: 0.0,
+            held: 0.0,
+            fast: 0.0,
+            _pad0: 0,
+            _pad1: 0,
+            _pad2: 0,
+        };
+        self.mean_frame += 1;
+        let at = self.mean_frame % self.slots;
+        self.mean_roots.as_mut_slice().expect("mean roots")[at as usize] = root;
+        list.begin_pass("mean of frames", false);
+        list.dispatch(&self.mean, self.mean_roots.gpu().offset(at), groups(size));
         list.end_pass();
         list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
         Ok(())

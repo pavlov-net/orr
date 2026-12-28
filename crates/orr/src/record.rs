@@ -256,6 +256,9 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
     let mut regain = [0, 16, 4, 200, 1, 0, 0, 0, 0, 0, 0];
     let mut pre_exposure = 1;
     let mut exposure_ramp = 0;
+    let mut mean = 0;
+    let mut flat = 0;
+    let mut masks = [None; 3];
     let mut curve = [0, 1, 1, 0];
     let mut neural: BTreeMap<String, String> = [("mode".into(), "0".into())].into();
     for (key, value) in &v.keys {
@@ -330,6 +333,14 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "repeat" => repeat = int(),
             // What MetalFX is told the color is pre-exposed by.
             "mfx" => pre_exposure = int(),
+            // Mean of that many frames in place of each before MetalFX, for a still camera.
+            "mfx_mean" => mean = int(),
+            // The sum of what `orr_metalfx::Trial` leaves out or replaces of MetalFX's inputs.
+            "mfx_flat" => flat = int(),
+            // An exposure texture, a denoise strength and a reactive mask of one value.
+            "mfx_exposure" => masks[0] = Some(real()),
+            "mfx_strength" => masks[1] = Some(real()),
+            "mfx_reactive" => masks[2] = Some(real()),
             "mfx_ramp" => exposure_ramp = int(),
             // An exposure per region, frames it takes to change, frames MetalFX remembers, and
             // hundredths of a pixel a frame from which what moves keeps an exposure of 1.
@@ -379,9 +390,17 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
     {
         orr_output::metalfx::PRE_EXPOSURE_TRIAL.store(pre_exposure, Ordering::Relaxed);
         orr_output::metalfx::PRE_EXPOSURE_RAMP.store(exposure_ramp, Ordering::Relaxed);
+        *orr_output::metalfx::TRIAL.lock().expect("trial") = orr_output::metalfx::Trial {
+            flat,
+            pre_exposure: None,
+            exposure: masks[0],
+            strength: masks[1],
+            reactive: masks[2],
+        };
     }
     #[cfg(not(all(target_vendor = "apple", feature = "metalfx")))]
-    let _ = (pre_exposure, exposure_ramp);
+    let _ = (pre_exposure, exposure_ramp, flat, masks);
+    orr_output::MEAN_TRIAL.store(mean, Ordering::Relaxed);
     for (trial, value) in orr_output::CURVE_TRIAL.iter().zip(curve) {
         trial.store(value, Ordering::Relaxed);
     }

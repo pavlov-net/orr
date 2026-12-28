@@ -84,7 +84,7 @@ mod shaders {
 }
 
 pub use accumulate::{Accumulated, AccumulatedImage, Accumulator};
-pub use curve::{CURVE_TRIAL, Curve, CurvePass};
+pub use curve::{CURVE_TRIAL, Curve, CurvePass, MEAN_TRIAL};
 pub use display::{CalibrationPattern, DisplayRequest, PatternLevels, ResolvedDisplay};
 pub use dof::{DepthOfFieldPass, DofHoleMask, DofPath};
 pub use exposure::{
