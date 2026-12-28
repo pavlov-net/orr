@@ -450,6 +450,23 @@ impl Mounts {
         }
     }
 
+    /// The directories whose entries decide what [`Self::find`] gives for the virtual `paths`:
+    /// every mount's own, and the one that each path's place is in.
+    pub(crate) fn directories<'a>(
+        &self,
+        paths: impl IntoIterator<Item = &'a str>,
+    ) -> BTreeSet<PathBuf> {
+        let places = paths.into_iter().filter_map(|path| {
+            let path = simplify(path);
+            let (m, rest) = self.split(&path)?;
+            let place = m.file(rest.trim_start_matches('/'));
+            let dir = place.parent()?;
+            dir.starts_with(&m.dir).then(|| dir.to_path_buf())
+        });
+        let own = self.0.iter().map(|m| m.dir.clone());
+        own.chain(places).collect()
+    }
+
     /// Where the crate API that the simplified virtual `path` may name is.
     fn lib_path(&self, path: &str) -> Option<PathBuf> {
         self.0.iter().filter(|m| m.prefixed()).find_map(|m| {
