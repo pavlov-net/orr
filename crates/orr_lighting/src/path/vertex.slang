@@ -1340,7 +1340,8 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     flags = (flags & ~(HOT_DEPTH_MASK << HOT_DEPTH_SHIFT)) | (min(opaque, HOT_DEPTH_MASK) << HOT_DEPTH_SHIFT);
     // Among strands of hair a path goes on past the bounces it has elsewhere, at the skin under them
     // too, where ending in the cache makes fur too bright. A layer it meets on its way out lets it by.
-    bool among_strands = shades_hair(g) || (!first && left_strand(w0.w));
+    bool off_strand = !first && left_strand(w0.w);
+    bool among_strands = shades_hair(g) || off_strand;
     uint bounces = LAYER || among_strands ? strand_bounces(r) : max_bounces(r);
     bool alive = (g.flags & GBUFFER_UNLIT) == 0 && (first || path_mode(r) != PATH_DIRECT) && carries(throughput);
     // A dispersive layer draws the path's wavelengths where it has none, and prepares its BSDF at
@@ -1394,15 +1395,21 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             }
         }
     }
+    // A view path ends at the first strand it meets straight off another, in the cells update paths
+    // fill from such strands (`cache_deep_normal`), and goes on where they have yet to settle. It may
+    // then end in one at a later strand, whose light is a little off, for the few frames that takes.
+    bool deep = shades_hair(g) && off_strand;
     if (alive && cache && !first && !LAYER && (!UNIFORM_REORDER || input.y != PAYLOAD_MISSED))
     {
-        CacheCell cell = cache_cell(r.cache, r.scene, g.position, cache_normal(g), u_cell, true);
         // A cell holds its voxel's mean light, which a ray no longer than a few of its edges can
         // end short of: the near part of a voxel sees a corner's occlusion or a contact shadow the
         // mean leaves out, whatever surface the ray meets, so such a path goes on, as it does from a
         // cell of too few samples. The last bounce ends in the cache regardless, since no ray past
         // it finds the light another way.
         bool last = opaque >= bounces + 2;
+        bool ends_deep = deep && !update && !last;
+        float3 cell_normal = ends_deep ? cache_deep_normal(dir) : cache_normal(g);
+        CacheCell cell = cache_cell(r.cache, r.scene, g.position, cell_normal, u_cell, true);
         // A path that comes out of hair past the bounces it has elsewhere ends in any cell, one it
         // fed too: otherwise it would lose the light of all its scatters there.
         bool past = may2(MAY2_HAIR) && last && opaque > max_bounces(r) + 2;
@@ -1426,21 +1433,25 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         {
             // A cell holds its voxel's mean light, not how a walk spreads light below the surface: a
             // vertex that may walk goes on.
-            ends = last || (!walks && apart && cache_takes(b));
-            if (FIRST != 1 && ends && !past && sparse_paths(r))
+            ends = last || ends_deep || (!walks && apart && cache_takes(b));
+            if (ends_deep)
+                widest = positive_infinity();
+            if (FIRST != 1 && ends && !past && !ends_deep && sparse_paths(r))
             {
                 ends = sparse_may_end(r, slot, flags, opaque, last, cell.key, fed);
                 alone = !ends && walks_for_block(r);
             }
         }
         float3 cached;
-        if ((ends || alone) && cache_lookup(r.cache, r.scene, cell, g.position, cache_normal(g), rng, cached, last, widest, fed))
+        if ((ends || alone) && cache_lookup(r.cache, r.scene, cell, g.position, cell_normal, rng, cached, last, widest, fed))
         {
             if (alone)
                 walk_alone(r, slot);
             else
             {
-                if (along)
+                // The cached light is what this vertex would have scattered, not light its ray met,
+                // which `along` counts.
+                if (path_counted(r, scattered, walked))
                     added += throughput * b.mean_albedo(g.bsdf) * cached;
                 alive = false;
             }
@@ -1464,7 +1475,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     if (update && !LAYER)
     {
         float3 albedo = b.mean_albedo(g.bsdf);
-        UpdateVertex v = { g.position, cache_normal_encode(cache_normal(g)), albedo * throughput, pack_rgb9e5(albedo) };
+        UpdateVertex v = { g.position, cache_normal_encode(deep ? cache_deep_normal(dir) : cache_normal(g)), albedo * throughput, pack_rgb9e5(albedo) };
         uint4* record = path_record(r, slot) + UPDATE_VERTEX_AT;
         store_coherent(record, uint4(asuint(v.position), v.normal));
         store_coherent(record + 1, uint4(asuint(v.weight), v.albedo));

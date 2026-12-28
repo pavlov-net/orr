@@ -1305,10 +1305,17 @@ public struct CacheUpdate
     private uint carry[UPDATE_VERTICES];    // the cell's `CacheCell.carry`, for the cells above it
     float3 scale[UPDATE_VERTICES];      // 1 / (throughput x albedo) per channel, 0 where the albedo is
     float3 before[UPDATE_VERTICES];     // the path's radiance on arrival
+    // What the sample of the vertex that feeds a cell of `cache_deep_normal` weighs there, in parts of
+    // CACHE_SAMPLE_PARTS, 0 until one does. View paths weigh the cell's light by their throughput
+    // times the strand's albedo, so its mean does too. That is about the albedo squared where a path
+    // came straight off a strand like it, which this divides by, so that cells in dark hair settle
+    // after as many samples as others.
+    private uint deep_parts;
 
     __init()
     {
         count = 0;
+        deep_parts = 0;
         for (uint i = 0; i < UPDATE_VERTICES; i++)
         {
             keys[i] = 0;
@@ -1329,6 +1336,18 @@ public struct CacheUpdate
         fed = uint3(0);
         if (count >= UPDATE_VERTICES || !any(weight > 1e-6))
             return false;
+        // View paths end at the first strand they meet off another, so only that one feeds deep cells.
+        if (cache_deep(normal))
+        {
+            if (deep_parts != 0)
+                normal = float3(0.0);
+            else
+            {
+                float own = max_component(unpack_rgb9e5(albedo));
+                float share = min(max_component(weight) / max(own * own, 1e-6), 16.0);
+                deep_parts = uint(ceil(share * float(CACHE_SAMPLE_PARTS)));
+            }
+        }
         CacheCell cell = cache_cell(r.cache, r.scene, position, normal, float3(0.5, 0.5, u), false);
         fed = uint3(cell.key, cell.carry);
         keys[count] = cell.key;
@@ -1347,7 +1366,7 @@ public struct CacheUpdate
         for (uint i = 0; i < count; i++)
         {
             float3 sample = (radiance - before[i]) * scale[i];
-            cache_add_up(r.cache, r.scene, keys[i], carry[i], r.frame, sample, unpack_rgb9e5(albedo[i]), i == 0);
+            cache_add_up(r.cache, r.scene, keys[i], carry[i], r.frame, sample, unpack_rgb9e5(albedo[i]), i == 0, cache_deep_key(keys[i]) ? deep_parts : CACHE_SAMPLE_PARTS);
         }
     }
 }

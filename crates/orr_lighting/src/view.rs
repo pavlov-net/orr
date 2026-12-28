@@ -77,9 +77,11 @@ pub struct ViewLighting {
     /// BSDF bounces after the first vertex's, at most [`MAX_BOUNCES`]; the last bounce still adds
     /// the emission and sky its ray reaches. Dielectric vertices do not count: a path through
     /// dielectrics has this many bounces after its first opaque vertex or interior scatter. In real
-    /// time a path among strands of hair, or at the skin under them, goes on for up to
-    /// [`Self::dielectric_depth`] more, and ends at the next interior scatter, or the next opaque
-    /// surface that it doesn't reach from hair.
+    /// time a path ends at the first strand of hair it reaches from another, in the world cache's
+    /// light there. Where the cache has too little of it, and on the paths that fill the cache, a path
+    /// among strands, or at the skin under them, goes on for up to [`Self::dielectric_depth`] more
+    /// bounces, and ends at the next interior scatter, or the next opaque surface that it doesn't
+    /// reach from hair.
     pub max_bounces: u32,
     /// Dielectric and presence vertices a path scatters at, its first included, at least 64 under
     /// the reference. Past them it goes straight on through glass, taking the light the glass
@@ -118,10 +120,10 @@ pub struct ViewLighting {
     /// The full paths fill the cache in place of the update paths: each adds the light it gathers
     /// to the cells of its first four opaque surfaces and the two cells above each, and ends in
     /// the cache at its third surface at the earliest. Update paths still run where
-    /// [`Self::pixel_fraction`] is below 1, or where paths may split by wavelength, since a path
-    /// that adds to a cell doesn't split past it and one that split adds to none. Where light may
-    /// reach a path through the surfaces of solid glass, one pixel of each 2 x 2 block takes that
-    /// light for the block, and one in four of those runs its full path.
+    /// [`Self::pixel_fraction`] is below 1, in scenes with hair, or where paths may split by
+    /// wavelength, since a path that adds to a cell doesn't split past it and one that split adds to
+    /// none. Where light may reach a path through the surfaces of solid glass, one pixel of each
+    /// 2 x 2 block takes that light for the block, and one in four of those runs its full path.
     ///
     /// Pixels that report texture footprints and the extra wavelengths of a split path run as
     /// without it, and so does every path under a debug view of the paths, in a scene that may
@@ -464,6 +466,12 @@ const LOCAL_TILE: u32 = 16;
 /// reference.
 const ROULETTE_DEPTH: u32 = 1;
 const REFERENCE_ROULETTE_DEPTH: u32 = 64;
+
+/// The update paths a view of a scene with hair traces at least, in its scene's first view of a frame:
+/// view paths end deep in hair in light that only these find (`cache_deep_normal`). A cell there covers
+/// about the same part of the picture whatever the view's pixels, so a small view needs as many paths
+/// as a large one. With half as many a coat of fur came out up to 2.2% too dark, with an eighth 3.5%.
+const HAIR_UPDATE_PATHS: u32 = 32_000;
 
 /// The layer vertices a reference path takes at least: a ray through a solid can take many.
 const REFERENCE_DIELECTRIC_DEPTH: u32 = 64;
@@ -1736,6 +1744,19 @@ fn local_share(lighting: &ViewLighting) -> f32 {
     }
 }
 
+/// The pixels per side one update path of a scene's first view covers where the scene asks for `block`.
+/// A view of a scene with hair traces [`HAIR_UPDATE_PATHS`] or more.
+fn update_block(block: u32, extent: [u32; 2], features: SceneFeatures) -> u32 {
+    let mut block = block;
+    while features.contains(SceneFeatures::HAIR)
+        && block > 1
+        && full_paths(extent, block) < HAIR_UPDATE_PATHS
+    {
+        block /= 2;
+    }
+    block
+}
+
 /// Whether a view's paths may split by wavelength.
 fn disperses(features: SceneFeatures, lighting: &ViewLighting) -> bool {
     lighting.dispersion && features.contains(SceneFeatures::DISPERSIVE)
@@ -2529,10 +2550,11 @@ impl LightingKernels {
     /// [`Self::record_media`] of the same frame where it ran, and those froxels hold the camera
     /// segment through an interior, which media apply adds; without them the path samples it. The
     /// scene's first view in a frame traces one update path per
-    /// [`update_block`](crate::WorldCacheSettings::update_block)$^2$ pixels, its later views one
-    /// per four times as many; a view under [`ViewLighting::sparse_paths`] may trace none. The
-    /// reference traces none, never reads the cache, builds no local samplers and adds nothing to
-    /// the scene's light feedback; it traces its camera rays through its lens in the same paths.
+    /// [`update_block`](crate::WorldCacheSettings::update_block)$^2$ pixels, more where the scene
+    /// has hair and the view few pixels, its later views one per four times as many; a view under
+    /// [`ViewLighting::sparse_paths`] may trace none. The reference traces none, never reads the cache,
+    /// builds no local samplers and adds nothing to the scene's light feedback; it traces its camera
+    /// rays through its lens in the same paths.
     /// With [`ViewPass::dof_background`] a dispatch of its own writes the view's background layer,
     /// made at the first such call; without it the layer is freed. [`ViewPass::overlay_front`]
     /// clears the view's front layer the same way, and pixels whose dominant layer lies behind
@@ -2589,13 +2611,19 @@ impl LightingKernels {
             sparse_paths(scene, pass.scene_features, lighting) && scene.premultiplied_cache();
         let pixel_fraction = lighting.pixel_fraction.clamp(MIN_PIXEL_FRACTION, 1.0);
         // The full paths of sparse paths feed the world cache as update paths do, but where only
-        // some run or a layer before the first surface may split them by wavelength.
+        // some run or a layer before the first surface may split them by wavelength, and not deep in
+        // hair, where only update paths do.
         let updates = !reference
             && !(sparse_paths
                 && pixel_fraction >= 1.0
+                && !pass.scene_features.contains(SceneFeatures::HAIR)
                 && !disperses(pass.scene_features, lighting));
         let first = updates && scene.first_view(pass.frame);
-        let update_block = scene.world_cache_settings().update_block * if first { 1 } else { 2 };
+        let update_block = update_block(
+            scene.world_cache_settings().update_block,
+            view.extent,
+            pass.scene_features,
+        ) * if first { 1 } else { 2 };
         let slot = (pass.frame % FRAME_SLOTS as u64) as usize;
         let local_share = local_share(lighting);
         let local = local_share > 0.0;
