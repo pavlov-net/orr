@@ -15,10 +15,11 @@
 use std::collections::{BTreeMap, HashSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use orr_gpu::Device;
-use orr_lighting::{ReferenceSettings, ViewLighting};
+use orr_lighting::{FROXEL_TRIAL, MediaStats, ReferenceSettings, ViewLighting};
 use orr_math::{Quat, Vec3};
 use orr_output::{
     Reconstruction, Screenshot, ScreenshotRequest, UpscaleMode, UpscaleQuality, ViewOutput,
@@ -143,6 +144,9 @@ struct Recorder {
     totals: Vec<f64>,
     /// Caustic photons started, cells read and those of them newly read, of each image's frame.
     photons: [Vec<f64>; 3],
+    /// Froxels lit, their rays and walks, and of the walks those only for seeds, with seeds and with
+    /// seeds at full chance, in the last frame with an image.
+    froxels: [u32; 6],
     now: Images,
     reference: Option<Arc<Reference>>,
     /// Where the reference is kept for later runs.
@@ -193,6 +197,7 @@ fn recorder() -> Option<std::sync::MutexGuard<'static, Recorder>> {
             passes: BTreeMap::new(),
             totals: Vec::new(),
             photons: Default::default(),
+            froxels: [0; 6],
             now: Images::default(),
             reference,
             kept,
@@ -210,6 +215,7 @@ pub(crate) fn active() -> bool {
 /// The lighting `v` asks for, over the program's own.
 fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
     let mut l = *own;
+    let mut froxels = 0;
     if v.reference() {
         l.reference = Some(ReferenceSettings::default());
         l.max_bounces = 32;
@@ -226,10 +232,15 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "bounces" => l.max_bounces = int(),
             "sparse" => l.sparse_paths = int() != 0,
             "stages" => l.stage_passes = int() != 0,
+            // One in how many lit frames the seeds of a froxel inside the eye's interior run at
+            // least, and whether the froxels leave out light scattered more than once.
+            "inner_seeds" => froxels |= int().min(255),
+            "scatter_once" => froxels |= int().min(1) << 8,
             "frames" | "warm" | "rr" | "yaw" | "slide" | "cut" | "away" => {}
             _ => panic!("unknown key {key}"),
         }
     }
+    FROXEL_TRIAL.store(froxels, Ordering::Relaxed);
     l
 }
 
@@ -422,10 +433,11 @@ impl Recorder {
             images.count,
         );
         let tail = format!(
-            ",\"photons\":[{},{},{}],\"frame_ms\":{:.3},\"busy_ms\":{:.3},\"gpu_ms\":{:.3},\"passes\":{{{}}}}}",
+            ",\"photons\":[{},{},{}],\"froxels\":{:?},\"frame_ms\":{:.3},\"busy_ms\":{:.3},\"gpu_ms\":{:.3},\"passes\":{{{}}}}}",
             median(&self.photons[0]),
             median(&self.photons[1]),
             median(&self.photons[2]),
+            self.froxels,
             self.pace,
             median(&self.busy),
             median(&self.totals),
@@ -660,13 +672,24 @@ pub(crate) fn begin(
     device: &Device,
     stats: &FrameStats,
     photons: [u32; 3],
-    mut shots: impl FnMut(ViewHistoryId, u64) -> Vec<Screenshot>,
+    mut shots: impl FnMut(ViewHistoryId, u64) -> (Vec<Screenshot>, Option<MediaStats>),
 ) -> bool {
     let Some(mut r) = recorder() else {
         return false;
     };
     if let Some(history) = r.history {
-        for shot in shots(history, stats.frame) {
+        let (shots, media) = shots(history, stats.frame);
+        if let Some(m) = media.filter(|m| m.active_froxels > 0) {
+            r.froxels = [
+                m.active_froxels,
+                m.froxel_rays,
+                m.froxel_walks,
+                m.froxel_seed_only_walks,
+                m.froxel_seeding_walks,
+                m.froxel_certain_seeding_walks,
+            ];
+        }
+        for shot in shots {
             if r.images.remove(&shot.frame) {
                 for (all, n) in r.photons.iter_mut().zip(photons) {
                     all.push(f64::from(n));

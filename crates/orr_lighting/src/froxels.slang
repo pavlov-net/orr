@@ -58,12 +58,15 @@ import orr_lighting.media;
 import orr_lighting.environment;
 import orr_lighting.light_sampling;
 import orr_lighting.shadow;
+import orr_lighting.world_cache;
 import orr_lighting.interiors;
 import orr_lighting.rays;
 import orr_lighting.specialize;
 
 // Separates the froxels' samples from the paths' of the same pixel.
 static const uint FROXEL_STREAM = 0x85EBCA6B;
+// Separates the draw of the world cache's cell a froxel reads from its other draws.
+static const uint INDIRECT_STREAM = 0x27D4EB2F;
 
 // A froxel's history keeps at least this share of each sample.
 static const float FROXEL_BLEND = 1.0 / 16.0;
@@ -148,9 +151,13 @@ public struct FroxelRoot
     WImage3D<float4> aerial_rgb;         // `volume.aerial_rgb`
     float ap_range;                      // m, the view's; the LUT's far end
     uint camera_medium;                  // the view's, MATERIAL_NONE for none
-    uint _pad0;
-    uint _pad1;
-    uint _pad2;
+    // Experiment: bits 0-7, one in how many lit frames the seeds inside the eye's interior run at
+    // least, 0 for all of them; bit 8 leaves out the light a medium scatters more than once; bits
+    // 9 on, the log2 of how many of its turns a steady froxel in the eye's interior takes one of
+    // (`froxel_inner_turns`).
+    uint trial;
+    // The scene's, null where it has none or the view's paths take no bounces.
+    WorldCacheGpu* cache;
     // Per shadowed light, the unit direction its chain arrives along toward it in rgb and the m it
     // spends in the column's interior in a, each times its visibility, RGBA16F; light j's slices
     // follow light j - 1's along z (`arrival_texel`). NONE until the view needs it.
@@ -982,6 +989,21 @@ void froxel_store(FroxelRoot r, uint3 f, uint lights, float4 incident, float4 mo
     }
 }
 
+// Experiment: of how many of its turns froxel `f` is lit at one.
+uint froxel_inner_turns(FroxelRoot r, uint3 f)
+{
+    uint turns = 1u << (r.trial >> 9);
+    return turns > 1 && froxel_keeps_arrival(r, r.volume.eye[f.y * r.volume.grid.x + f.x], f) ? turns : 1;
+}
+
+// Whether this turn of froxel `f` is one it takes of `turns`, at most TURN_PAIRS.
+bool froxel_takes_turn(FroxelRoot r, uint3 f, uint turns)
+{
+    uint pair = r.frame / 2;
+    uint order = pcg4d(uint4(f / 2, hash_combine(r.seed ^ TURN_STREAM, pair / TURN_PAIRS))).z;
+    return (((f.z % 2 * 2 + f.y % 2) ^ order ^ pair) & (turns - 1)) == 0;
+}
+
 // Lists froxel `f` for the light pass where it lies in front of the farthest surface that the
 // pixels whose lookups read its column see, unless it waits for its turn (`froxel_steady`), and
 // carries any other's light over from the last frame unchanged. Every lane of a wave takes part,
@@ -993,7 +1015,7 @@ public void froxel_list(FroxelRoot r, uint3 f, bool valid)
     {
         float3 coord;
         bool held = froxel_was_held(r, f, coord);
-        lit = (froxel_turn(r, f) || !froxel_steady(r, held))
+        lit = (froxel_turn(r, f) && froxel_takes_turn(r, f, froxel_inner_turns(r, f)) || !froxel_steady(r, held))
             && froxel_distance(float(f.z), r.volume.grid.z, r.scene.near_range) < farthest_surface(r, f.xy);
         if (!lit)
         {
@@ -1364,7 +1386,9 @@ void froxel_sample_rays<S : ISurfaces>(FroxelRoot r, uint k, bool valid)
         out.walking = walks ? walk_chance(r, f, held) : 0.0;
         if (out.walking > 0.0)
         {
-            float chance = froxel_keeps_arrival(r, r.volume.eye[f.y * r.volume.grid.x + f.x], f) ? 1.0 : seed_chance(r, held, coord);
+            float chance = seed_chance(r, held, coord);
+            if (froxel_keeps_arrival(r, r.volume.eye[f.y * r.volume.grid.x + f.x], f))
+                chance = max(chance, 1.0 / float(max(r.trial & 255, 1u)));
             seeding = unit_float(pcg3d(uint3(r.lit[k], r.frame, r.seed ^ SEED_RUN_STREAM)).x) < chance;
             out.seeding = seeding ? chance : 0.0;
         }
@@ -1564,13 +1588,22 @@ void froxel_accumulate<M : IMedium>(FroxelRoot r, uint k)
     float3 coord;
     bool held = froxel_was_held(r, f, coord);
     froxel_held(r, held, coord, lights.count, incident, more, arrival, chain, yield);
-    float a = froxel_share(r, held);
+    float a = min(froxel_share(r, held) * (froxel_steady(r, held) ? float(froxel_inner_turns(r, f)) : 1.0), 1.0);
     float a_vis = lights.changed == 0 ? a : 1.0;
     // A frame its seeded walks ran in adds whether a chain they found took light to the yield.
     if (rays.seeding > 0.0)
         yield = lerp(yield, took ? 1.0 : 0.0, a);
     // A walk stands for the frames its froxel doesn't walk at too, so the limit is of its light in one.
-    incident.rgb = limit_incident(lerp(incident.rgb, limit_incident(l / stands) * stands, a));
+    l = limit_incident(l / stands) * stands;
+    // The light a scattering interior scatters more than once, or that its surfaces send back.
+    if (may(MAY_SCATTERING) && inside && r.cache != nullptr && (r.trial & 256) == 0)
+    {
+        Sampler rng = froxel_sampler(r, f);
+        float3 x = froxel_sample(r, f, rng);
+        rng.seed ^= INDIRECT_STREAM;
+        l += cache_medium_indirect(r.cache, r.scene, x, rng.next4());
+    }
+    incident.rgb = limit_incident(lerp(incident.rgb, l, a));
     incident.a = lerp(incident.a, vis[0], a_vis);
     more = lerp(more, float4(vis[1], vis[2], vis[3], 1.0), a_vis);
     for (uint j = 0; j < MAX_FROXEL_SHADOWED_LIGHTS; j++)
