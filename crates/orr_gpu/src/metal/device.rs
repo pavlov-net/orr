@@ -449,7 +449,7 @@ fn caps(
         cooperative_vector: Vec::new(),
         shader_float8: false,
         pass_statistics: false,
-        calibrated_timestamps: false,
+        calibrated_timestamps: true,
         frame_boundary: false,
         pipeline_executable_info: false,
         conservative_raster: false,
