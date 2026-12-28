@@ -2033,10 +2033,10 @@ void start_feeds(PathRoot r, uint slot, PathWords at, bool feeds)
 // camera sees the hits of a view path's later rays through the smooth interfaces before them until
 // their cone spreads (`seen_kind`), but past a walk, whose rays a medium's scattering turns. A
 // layered tile's ray takes only layers, since the G-buffer holds the opaque surface the camera
-// sees. Update paths, which start on the G-buffer's surface alone and are no `VIEW`'s, have camera
-// rays that look for none and see no particles.
-// Every ray of a view's or an update path inside an interior may scatter (`path_scatters`). What the ray meets in front of its hit or its
-// scatter runs in a callable first (`path_front_mask`), and so does the march of the linked
+// sees. Update paths, which start on the G-buffer's surface or at a scatter before it (`start_update`)
+// and are no `VIEW`'s, have camera rays that look for none and see no particles. Every ray of a
+// view's or an update path inside an interior may scatter (`path_scatters`). What the ray meets in
+// front of its hit or its scatter runs in a callable first (`path_front_mask`), and so does the march of the linked
 // medium's in-scatter along the way to a hit outside every interior, past the camera ray: for a ray
 // that left a layer, a scatter or a walk's way out through the view's froxels, and for any other
 // where it is long. A `PHOTON`'s rays see particles as a view path's do, take the medium's
@@ -2391,10 +2391,20 @@ bool starts_first(PathRoot r, uint2 pixel, float depth)
     return splits_first() && depth > 0.0 && !layered(r, pixel) && runs_path(r, pixel);
 }
 
+// Whether `pixel`'s near-plane point lies in an interior that scatters light, whose froxels read the
+// world cache's cells of points in a medium.
+bool eye_in_medium(PathRoot r, uint2 pixel)
+{
+    if (!may(MAY_SCATTERING) || !has_froxels(r) || !layered(r, pixel))
+        return false;
+    EyeInterior near = r.layers[pixel.y * r.gbuffer.extent.x + pixel.x].near_interior;
+    return !near.empty() && any(interior_medium(r.scene, near.innermost()).sigma_s > 0.0);
+}
+
 // Whether `pixel` starts an update path.
 bool starts_update(PathRoot r, uint2 pixel)
 {
-    return all(pixel < r.gbuffer.extent) && gbuffer_depth(r, pixel) != 0.0;
+    return all(pixel < r.gbuffer.extent) && (gbuffer_depth(r, pixel) != 0.0 || eye_in_medium(r, pixel));
 }
 
 // What a view's path records before its first vertex.
@@ -2411,11 +2421,51 @@ bool splits_wavelengths(PathRoot r)
         && (!may(MAY_DEBUG) || path_mode(r) == PATH_FULL);
 }
 
-// Starts the update path of `slot` on its pixel's G-buffer surface.
-void start_update(PathRoot r, uint slot, uint2 pixel)
+// Starts the update path of `slot` and runs its first vertex: on its pixel's G-buffer surface, or
+// where the camera ray scatters before it in the medium around the eye, which feeds the cells the
+// froxels there read. False where the ray does neither.
+bool start_update(PathRoot r, uint slot, uint2 pixel, inout PathTrail trail)
 {
     store_coherent(path_record(r, slot) + UPDATE_CELL_AT, uint4(0));
-    start_path(r, slot, pixel, path_hot(r, slot), path_cold(r, slot), 1.0, false, layered(r, pixel));
+    PathWords at = path_hot(r, slot);
+    uint4* cold = path_cold(r, slot);
+    if (eye_in_medium(r, pixel))
+    {
+        start_path(r, slot, pixel, at, cold, 1.0, true, false);
+        uint4 w0 = load_coherent(at);
+        if (path_scatters(r, cold, asfloat(w0.xyz)))
+        {
+            FroxelVolume* volume = r.froxels;
+            uint2 column = min(uint2((float2(pixel) + 0.5) / froxel_spacing(r.gbuffer.extent, volume.grid.xy) + 0.5), volume.grid.xy - 1);
+            float end = volume.eye[column.y * volume.grid.x + column.x].end;
+            Sampler rng = path_sampler(r, pixel);
+            rng.dimension = w0.w >> HOT_DIMENSION_SHIFT;
+            float sampled = free_flight(asfloat(load_coherent(cold + interior_list_words()).yzw), rng);
+            if (sampled < min(end - length(asfloat(w0.xyz) - r.view.eye_render.xyz), gbuffer_reach(r, pixel)))
+            {
+                store_coherent(at, uint4(w0.xyz, hot_flags((w0.w & ~HOT_INTERIOR_HELD) | HOT_INTERIOR, rng.dimension)));
+                Payload p;
+                p.words = uint4(asuint(sampled), MEDIUM_SCATTERS, 0, 0);
+                call(CALL_MEDIUM, p);
+                trail.chain = true;
+                return true;
+            }
+        }
+        if (gbuffer_depth(r, pixel) == 0.0)
+        {
+            end_path(at);
+            return false;
+        }
+    }
+    start_path(r, slot, pixel, at, cold, 1.0, false, layered(r, pixel));
+    trail.first(r, slot);
+    return true;
+}
+
+// How far the camera ray of `pixel` goes from the near plane to the G-buffer's surface.
+float gbuffer_reach(PathRoot r, uint2 pixel)
+{
+    return pinhole_start(r.view, r.gbuffer, pixel, true).t_max;
 }
 
 // The raygen of the first vertices of a view's paths, or of its update paths, where a launch of
@@ -2429,9 +2479,10 @@ public void first_vertices(PathRoot r)
     uint2 pixel = full_launch(r) ? start_full_pixel(r, slot) : slot_pixel(r, slot);
     if (from_update(r))
     {
-        if (!starts_update(r, pixel))
-            return;
-        start_update(r, slot, pixel);
+        PathTrail update = {};
+        if (starts_update(r, pixel) && start_update(r, slot, pixel, update))
+            update.gather();
+        return;
     }
     else
     {
@@ -3188,8 +3239,12 @@ public void update_paths(PathRoot r)
     PathTrail trail = {};
     if (own && !splits_first())
     {
-        start_update(r, slot, pixel);
-        trail.first(r, slot);
+        if (!start_update(r, slot, pixel, trail))
+        {
+            if (!UNIFORM_REORDER)
+                return;
+            own = false;
+        }
     }
     bool live = own;
     Traced h;

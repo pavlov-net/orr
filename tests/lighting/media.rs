@@ -1220,27 +1220,32 @@ fn an_underwater_view_matches_the_reference() {
 }
 
 /// The view of [`an_underwater_view_matches_the_reference`] with the light the water scatters many
-/// times and the floor sends back into it, which is most of what the eye sees there.
+/// times, which is most of what the eye sees there: over the floor, which sends light back into it,
+/// and with the sky alone behind the water.
 #[test]
 fn turbid_water_shows_the_light_it_scatters_many_times() {
-    let (mut bed, _fog, water) = turbid(
-        Vec3::new(0.0, 1.0, 0.0),
-        Vec3::new(0.0, 0.0, -10.0),
-        vec![at(FLOOR, Vec3::new(0.0, -4.0, 0.0))],
-    );
-    let bounced = |max_bounces, reference| ViewLighting {
-        max_bounces,
-        ..water_view(Some(water), reference)
-    };
-    let once = mean_luminance(&shown(&mut bed, bounced(0, false), 32));
-    let lit = shown(&mut bed, bounced(3, false), 64);
-    let reference = shown(&mut bed, bounced(32, true), 768);
-    let wanted = mean_luminance(&reference);
-    assert!(
-        wanted > 1.5 * once,
-        "light scattered many times hardly shows: {wanted:.4} over {once:.4} for once"
-    );
-    assert_matches("many times scattered", &lit, &reference, 0.1);
+    let floor = at(FLOOR, Vec3::new(0.0, -4.0, 0.0));
+    for (name, more) in [("over a floor", vec![floor]), ("in open water", vec![])] {
+        let (mut bed, _fog, water) =
+            turbid(Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 0.0, -10.0), more);
+        let bounced = |max_bounces, reference| ViewLighting {
+            max_bounces,
+            ..water_view(Some(water), reference)
+        };
+        let once = mean_luminance(&shown(&mut bed, bounced(0, false), 32));
+        // The cells fill as each takes the light of the others.
+        let mut paths = fog_paths();
+        paths.settings = bounced(3, false);
+        bed.accumulate(192, 3, &mut |list, f| paths.record(list, f));
+        let lit = bed.accumulate_on(192, 64, 3, &mut |list, f| paths.record(list, f));
+        let reference = shown(&mut bed, bounced(32, true), 768);
+        let wanted = mean_luminance(&reference);
+        assert!(
+            wanted > 1.5 * once,
+            "{name}: light scattered many times hardly shows: {wanted:.4} over {once:.4} for once"
+        );
+        assert_matches(name, &lit, &reference, 0.1);
+    }
     assert_clean();
 }
 
