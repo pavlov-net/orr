@@ -275,14 +275,16 @@ ShadowWalk no_shadow_walk()
     return s;
 }
 
+static const uint VISIBILITY_NONE = 0xffffffff;
+
 // Traces a visibility ray to its first hit and marks a miss in the payload, as the shadow miss
-// shader would, without running a stage. Returns the hit, which invokes nothing.
-Traced trace_visibility(PathRoot r, uint mask, RayDesc ray, inout Payload p)
+// shader would, without running a stage. Returns the PTLAS instance it hit, or VISIBILITY_NONE.
+uint trace_visibility(PathRoot r, uint mask, RayDesc ray, inout Payload p)
 {
     Traced h = trace_hit(r.scene.tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER, mask, RAY_TYPE_SHADOW, RAY_TYPES, MISS_SHADOW, ray, p);
     if (h.miss())
         p.words.w |= SHADOW_MISSED;
-    return h;
+    return h.hit() ? h.instance_index() : VISIBILITY_NONE;
 }
 
 // A caster may be visible only to shadow rays. They report in the same squares as the path's hits.
@@ -2897,13 +2899,13 @@ public void background_paths<E : IEnvironment, M : IMedium>(PathRoot r)
     r.dof_background.store(pixel, float4(quantize_half(texel.rgb, 0.5), texel.a));
 }
 
-// Counts photon hit `h` where it lies on a copy that has moved since photons may last have run, or
-// one that is posed: it carries the light it blocks or takes along, while every light and caster may
-// rest.
-void watch_mover(PathRoot r, Traced h)
+// Counts a photon's hit on PTLAS instance `instance` where that is a copy that has moved since photons
+// may last have run, or one that is posed: it carries the light it blocks or takes along, while every
+// light and caster may rest.
+void watch_mover(PathRoot r, uint instance)
 {
     uint copy;
-    if (!hit_copy(r.scene, h.instance_index(), copy))
+    if (!hit_copy(r.scene, instance, copy))
         return;
     SlotStateGpu* state = r.scene.slot_state + (copy & ~COPY_FAR);
     if (uint(state.stable_frames) <= CAUSTIC_PAUSE || (state.rt_flags & RT_ANIMATED) != 0)
@@ -2927,9 +2929,9 @@ bool photon_light_reaches(PathRoot r, PathWords at)
     p.words = cover.words();
     if (may(MAY_PROXIES) || mask != MASK_MEDIUM)
     {
-        Traced h = trace_visibility(r, mask, ray, p);
-        if (h.hit())
-            watch_mover(r, h);
+        uint blocker = trace_visibility(r, mask, ray, p);
+        if (blocker != VISIBILITY_NONE)
+            watch_mover(r, blocker);
     }
     else
         p.words.w |= SHADOW_MISSED;
@@ -3139,7 +3141,7 @@ public void photon_paths(PathRoot r)
             p.words = uint4(0);
         }
         if (live)
-            watch_mover(r, h);
+            watch_mover(r, h.instance_index());
         invoke_path<true>(h, INVOKE_VERTEX, p);
         if (live)
         {
@@ -3202,7 +3204,7 @@ public void photon_paths(PathRoot r)
             p.words = uint4(0);
         }
         if (live)
-            watch_mover(r, h);
+            watch_mover(r, h.instance_index());
         invoke_path<true>(h, INVOKE_VERTEX, p);
         if (!live)
             continue;
