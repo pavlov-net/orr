@@ -1037,6 +1037,8 @@ public void path_manifold_walk(PathRoot r, uint slot, inout uint4 words)
                 }
                 else
                 {
+                    if (seed_share(r, manifold) == 0.0)
+                        break;
                     store_coherent(manifold + MANIFOLD_THROUGH_WORD, uint4(0));
                     run = RUN_SEED;
                 }
@@ -1107,7 +1109,7 @@ public void path_manifold_walk(PathRoot r, uint slot, inout uint4 words)
                 if (run == RUN_WEIGH)
                 {
                     float4 t = asfloat(load_coherent(manifold + MANIFOLD_THROUGH_WORD));
-                    store_coherent(manifold + MANIFOLD_THROUGH_WORD, asuint(float4(t.xyz, t.w * asfloat(carried))));
+                    store_coherent(manifold + MANIFOLD_THROUGH_WORD, asuint(float4(t.xyz, t.w * asfloat(carried) * seed_share(r, manifold))));
                 }
                 float2 u = unit_floats(seed_bits(r, manifold, 0)).xy;
                 bool strays = may(MAY_SCATTERING) && run == RUN_WEIGH && from_update(r) && job_scatters(manifold);
@@ -1118,7 +1120,7 @@ public void path_manifold_walk(PathRoot r, uint slot, inout uint4 words)
                     store_coherent(path_record(r, slot) + UPDATE_VERTEX_AT + 2, uint4(UPDATE_AT_SCATTER, asuint(asfloat(load_coherent(path_hot(r, slot) + 3).xyz) - gathered)));
             }
             manifold = path_manifold(r, slot);
-            if (!seeding_may() || run == RUN_WEIGH || !seeds_chains(r, manifold, from_froxel(r), job_scatters(manifold)))
+            if (!seeding_may() || run == RUN_WEIGH || !seeds_chains(r, manifold, from_froxel(r), job_scatters(manifold)) || seed_share(r, manifold) == 0.0)
                 break;
             // The seeds look for chains other than the estimate's own, which the through word
             // then holds (zeros for none).
@@ -1223,6 +1225,21 @@ bool seeds_chains(PathRoot r, uint4* at, bool froxel, bool scatters)
 uint4 seed_bits(PathRoot r, uint4* at, uint n)
 {
     return seed_bits_at(r, asfloat(load_coherent(at + MANIFOLD_FROM_WORD).xyz), n);
+}
+
+static const uint4 SEED_DRAW = uint4(0x5bd1e995, 0x1b873593, 0x85ebca6b, 0x38b34ae5);
+
+// What the chains that the seeds of the estimate in manifold words `at` find weigh: the reciprocal of
+// the chance at which its seeds run, 0 where they don't. A view's scatters in a medium run them at a
+// chance alone.
+float seed_share(PathRoot r, uint4* at)
+{
+    if (!may(MAY_SCATTERING) || !from_view(r) || path_reference(r) || !job_scatters(at))
+        return 1.0;
+    uint draws = (r.light_flags >> LIGHT_TRIAL_SHIFT) & 7;
+    if (draws == 7)
+        return 0.0;
+    return unit_float(pcg4d(seed_bits(r, at, 0) ^ SEED_DRAW).x) < 1.0 / float(1u << draws) ? float(1u << draws) : 0.0;
 }
 
 // Four uniform numbers from `bits`.
@@ -1847,7 +1864,12 @@ uint run_walk(PathRoot r, uint slot, PathWords at, bool interior, inout PathTrai
 // medium, but outside the reference on a path that walked already. In real time one in a medium
 // dense through the interior's depth walks too (`MEDIUM_WALKS_DEEP`), as where a ray crosses a
 // corner of a solid: the vertex of one that doesn't takes the world cache's light, which is that at
-// opaque surfaces. In the reference it goes on as a path.
+// opaque surfaces. In the reference it goes on as a path, and so does one in a medium less than
+// REFERENCE_WALK_DEPTHS dense along the ray: a walk looks for no light behind the surfaces it
+// leaves by, so the sun would reach it by rare hits alone. In real time none walks where the world
+// cache's cells hold the medium's light (`cache_medium_resolves`), in which its paths end.
+static const float REFERENCE_WALK_DEPTHS = 5.0;
+
 uint scatter_segment(PathRoot r, uint slot, PathWords at, uint4 w0, float t, inout PathTrail trail, out bool on)
 {
     on = true;
@@ -1863,12 +1885,15 @@ uint scatter_segment(PathRoot r, uint slot, PathWords at, uint4 w0, float t, ino
     float span = length(offset + dir * t);
     uint depth = (w0.w >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK;
     bool may_walk = !from_update(r) && trail.chain && (path_reference(r) || !trail.walked) && depth < r.max_bounces;
+    float3 sigma_t = asfloat(load_coherent(cold + interior_list_words()).yzw);
+    if (may(MAY_CACHE) && may_walk && !path_reference(r) && (r.cache_flags & CACHE_TERMINATE) != 0 && ((r.light_flags >> (LIGHT_TRIAL_SHIFT + 6)) & 1) == 0)
+        may_walk = !cache_medium_resolves(r.cache, r.scene, asfloat(w0.xyz), sigma_t);
+    float walks_from = path_reference(r) && ((r.light_flags >> (LIGHT_TRIAL_SHIFT + 6)) & 1) == 0 ? REFERENCE_WALK_DEPTHS : 1.0;
     uint kind = MEDIUM_SCATTERS;
-    if (may_walk && max_component(sigma_s) * span >= 1.0)
+    if (may_walk && max_component(sigma_s) * span >= walks_from)
         kind = MEDIUM_WALKS;
     else if (may_walk && !path_reference(r))
         kind = MEDIUM_WALKS_DEEP;
-    float3 sigma_t = asfloat(load_coherent(cold + interior_list_words()).yzw);
     Sampler rng = path_sampler(r, slot_pixel(r, slot));
     rng.dimension = w0.w >> HOT_DIMENSION_SHIFT;
     float sampled = free_flight(sigma_t, rng);

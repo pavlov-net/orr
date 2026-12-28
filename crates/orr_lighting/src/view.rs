@@ -46,7 +46,8 @@ use crate::shaders::{
     },
     path::{
         CACHE_SPARSE, CACHE_TERMINATE, LIGHT_ENVIRONMENT_BY_RAYS, LIGHT_FEEDBACK_COUNT,
-        LIGHT_FULL_PATHS, LIGHT_REPLAYS, LIGHT_WALKS_APART, SSS_FIRST_ONLY, SSS_PRIMARY_ONLY,
+        LIGHT_FULL_PATHS, LIGHT_REPLAYS, LIGHT_TRIAL_SHIFT, LIGHT_WALKS_APART, SSS_FIRST_ONLY,
+        SSS_PRIMARY_ONLY,
     },
     restir::{RESTIR_DROPS_BLOCKED, RESTIR_HISTORY, RESTIR_MAX_NEIGHBORS},
 };
@@ -445,6 +446,10 @@ pub const MAX_LOCAL_LIGHT_SHARE: f32 = 0.9;
 /// Experiment: `FroxelRoot.trial`.
 #[doc(hidden)]
 pub static FROXEL_TRIAL: AtomicU32 = AtomicU32::new(0);
+
+/// Experiment: the bits of `PathRoot.light_flags` from `LIGHT_TRIAL_SHIFT` on.
+#[doc(hidden)]
+pub static PATH_TRIAL: AtomicU32 = AtomicU32::new(0);
 
 /// Smallest [`ViewLighting::pixel_fraction`].
 pub const MIN_PIXEL_FRACTION: f32 = 1.0 / 16.0;
@@ -2739,7 +2744,8 @@ impl LightingKernels {
             block: 1,
             feedback: view.feedback[written].target.store,
             local_columns: view.local_tiles[0],
-            light_flags: if reference { 0 } else { LIGHT_FEEDBACK_COUNT }
+            light_flags: PATH_TRIAL.load(std::sync::atomic::Ordering::Relaxed) << LIGHT_TRIAL_SHIFT
+                | if reference { 0 } else { LIGHT_FEEDBACK_COUNT }
                 | if reference
                     && pass
                         .scene_features

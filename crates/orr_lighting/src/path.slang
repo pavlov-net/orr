@@ -123,6 +123,12 @@ public static const float SPARSE_ROUGHNESS = 0.5;
 // A full path doesn't take these lights for its block: few rays meet one, but each is so bright that,
 // weighed for the whole block, it shows as a dot no filter spreads.
 [Host] public static const uint LIGHT_REPLAYS = 1 << 5;
+// Experiment: from this bit of `PathRoot.light_flags`, three bits hold the log2 of one in how many of
+// a view's estimates at a scatter in a medium look for the sun's rarer chains by seeds, 7 for none;
+// the next keeps the view's paths out of a medium's cells; and two more the log2 by which update
+// paths' jobs there walk more often; and the next lets paths walk from scatters in a medium whose
+// light the cells hold, and the reference's in one a mean free path long.
+[Host] public static const uint LIGHT_TRIAL_SHIFT = 8;
 static const uint BLOCK_STREAM = 0x1B873593;
 
 // `PathRoot.sss_flags`: only the first vertex walks.
@@ -1231,13 +1237,13 @@ public float wavelength_sample(PathRoot r, uint2 pixel)
 
 // The incident radiance the last point of a path in an interior, or at a layer past its dielectric
 // depth, takes from the world cache at `p`: that of the medium's cell there, or the mean of the
-// surface cells facing along and against `dir` where none holds any. Draws twelve sampler
-// dimensions.
+// surface cells facing along and against `dir` where none holds any or the view asks for no
+// bounces, as its froxels take none of a medium's cells then. Draws twelve sampler dimensions.
 public float3 interior_ambient(PathRoot r, float3 p, float3 dir, inout Sampler rng)
 {
     float3 sum = float3(0.0);
     float4 u = rng.next4();
-    if (may(MAY_SCATTERING))
+    if (may(MAY_SCATTERING) && r.max_bounces > 0)
     {
         CacheCell cell = cache_medium_cell(r.cache, r.scene, p, u, true);
         if (cache_read_medium(r.cache, r.scene, cell.key, cell.carry, true, sum))

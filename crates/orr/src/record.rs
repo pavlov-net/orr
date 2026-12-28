@@ -19,7 +19,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use orr_gpu::Device;
-use orr_lighting::{FROXEL_TRIAL, MediaStats, ReferenceSettings, ViewLighting};
+use orr_lighting::{FROXEL_TRIAL, MediaStats, PATH_TRIAL, ReferenceSettings, ViewLighting};
 use orr_math::{Quat, Vec3};
 use orr_output::{
     Reconstruction, Screenshot, ScreenshotRequest, UpscaleMode, UpscaleQuality, ViewOutput,
@@ -216,6 +216,7 @@ pub(crate) fn active() -> bool {
 fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
     let mut l = *own;
     let mut froxels = 0;
+    let (mut seeds, mut on, mut walks, mut dense) = (0, 0, 0, 0);
     if v.reference() {
         l.reference = Some(ReferenceSettings::default());
         l.max_bounces = 32;
@@ -236,11 +237,20 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             // the eye sees, and whether the froxels take no light from the world cache.
             "inner_turns" => froxels |= int().min(3) << 1,
             "scatter_once" => froxels |= int().min(1),
+            // One in how many of a view's scatters in a medium look for the sun's rarer ways in, 0
+            // for none; whether its paths go on past the medium's cells; and one in how many of the
+            // update paths' scatters there look for a light behind glass, 8 to 1.
+            "scatter_seeds" => seeds = int().checked_ilog2().map_or(7, |l| l.min(6)),
+            "medium_on" => on = int().min(1),
+            // Whether a path walks from a scatter in water a mean free path long, as in a solid.
+            "medium_walks" => dense = int().min(1),
+            "update_walks" => walks = 3 - int().clamp(1, 8).ilog2(),
             "frames" | "warm" | "rr" | "yaw" | "slide" | "cut" | "away" => {}
             _ => panic!("unknown key {key}"),
         }
     }
     FROXEL_TRIAL.store(froxels, Ordering::Relaxed);
+    PATH_TRIAL.store(seeds | on << 3 | walks << 4 | dense << 6, Ordering::Relaxed);
     l
 }
 

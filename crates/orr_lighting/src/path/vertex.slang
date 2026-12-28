@@ -288,7 +288,7 @@ static const uint UPDATE_WALK_STREAM = 0x7F4A7C15;
 // `pixel`'s path whose sampler is at `dimension`: the reciprocal of the job's chance to look for it,
 // or 0 where it doesn't, and takes its light's straight way alone. A path that runs again takes no
 // job's light.
-float walk_share(PathRoot r, uint2 pixel, uint dimension)
+float walk_share(PathRoot r, uint2 pixel, uint dimension, bool scatters = false)
 {
     if (!path_manifolds(r) || replays_paths(r))
         return 0.0;
@@ -296,7 +296,8 @@ float walk_share(PathRoot r, uint2 pixel, uint dimension)
         return 1.0;
     Sampler rng = Sampler(pixel, r.frame, r.seed ^ UPDATE_WALK_STREAM);
     rng.dimension = dimension;
-    return rng.next() < 1.0 / float(UPDATE_WALKS) ? float(UPDATE_WALKS) : 0.0;
+    uint walks = scatters ? UPDATE_WALKS >> ((r.light_flags >> (LIGHT_TRIAL_SHIFT + 4)) & 3) : UPDATE_WALKS;
+    return rng.next() < 1.0 / float(walks) ? float(walks) : 0.0;
 }
 
 // Whether light pick `k` is a directional light's, which no ray reaches from inside an interior
@@ -2899,9 +2900,9 @@ float3 medium_toward<M : IMedium>(PathRoot r, float3 origin, LightPick k, bool i
 // through the surfaces of solid glass: `weight`, that light unless it is blocked, then takes in what
 // it weighs where only some jobs do (`walk_share`). A job outside every interior looks for it only
 // where its ray from `origin` meets solid glass, or its seeds may reach the light.
-bool job_walks(PathRoot r, LightPick k, uint2 pixel, uint dimension, float3 point, float3 origin, bool inside, inout float3 weight)
+bool job_walks(PathRoot r, LightPick k, uint2 pixel, uint dimension, float3 point, float3 origin, bool inside, bool scatters, inout float3 weight)
 {
-    float share = walk_share(r, pixel, dimension);
+    float share = walk_share(r, pixel, dimension, scatters);
     if (!(share > 0.0))
         return false;
     bool meets = seeds_reach(r, k, point, origin) || any(weight > 0.0) && (inside || glass_along(r, origin, k.dir));
@@ -3255,14 +3256,26 @@ public void path_medium_vertex<M : IMedium>(PathRoot r, uint slot, inout uint4 w
         cone.x += cone.y * asfloat(word);
     bool alive = carries(throughput) && opaque <= r.max_bounces + 1;
     bool update = may(MAY_SCATTERING) && from_update(r) && !bent;
-    // An update path ends in a settled cell from its third vertex on, as at a surface.
-    if (update && alive && mode.cache && scattered >= 2)
+    // As at a surface, an update path ends in a settled cell from its third vertex on, and a view's
+    // from its second, past a ray of a few of the cell's edges.
+    bool view_ends = may(MAY_SCATTERING) && from_view(r) && inside && !capped && !dense && scattered >= 1 && (w0.w & HOT_COUNTED) != 0 && ((r.light_flags >> (LIGHT_TRIAL_SHIFT + 3)) & 1) == 0;
+    if ((update && scattered >= 2 || view_ends) && alive && mode.cache)
     {
         CacheCell cell = cache_medium_cell(r.cache, r.scene, point, rng.next4(), true);
+        bool ends = update ? !cache_key_over(cell.key, load_coherent(path_record(r, slot) + UPDATE_CELL_AT).xyz) : cell.size * CACHE_MIN_RAY_CELLS < asfloat(word);
         float3 cached;
-        if (!cache_key_over(cell.key, load_coherent(path_record(r, slot) + UPDATE_CELL_AT).xyz) && cache_read_medium(r.cache, r.scene, cell.key, cell.carry, false, cached))
+        if (ends && cache_read_medium(r.cache, r.scene, cell.key, cell.carry, false, cached))
         {
-            store_coherent(at, uint4(0, 0, 0, hot_flags(flags | update_end(r, slot, throughput * cached), rng.dimension)));
+            float3 taken = throughput * cached;
+            if (update)
+                flags |= update_end(r, slot, taken);
+            else
+            {
+                float4 gathered = asfloat(load_coherent(at + 3));
+                store_coherent(at + 3, asuint(float4(gathered.xyz + taken, gathered.w)));
+            }
+            words.y = MEDIUM_SCATTERS;
+            store_coherent(at, uint4(0, 0, 0, hot_flags(flags, rng.dimension)));
             return;
         }
     }
@@ -3353,7 +3366,7 @@ public void path_medium_vertex<M : IMedium>(PathRoot r, uint slot, inout uint4 w
         store_job(at, k, origin, point, e, beyond, flags, job_blue, job_light);
         if (may2(MAY2_MANIFOLDS))
         {
-            if (walks && job_walks(r, k, pixel, rng.dimension, point, origin, inside, before))
+            if (walks && job_walks(r, k, pixel, rng.dimension, point, origin, inside, may(MAY_SCATTERING) && !capped, before))
             {
                 walk_job(at, k, origin, point, flags);
                 job_light = inside ? MANIFOLD_JOB_INSIDE : MANIFOLD_JOB_OUTSIDE;
@@ -3879,7 +3892,7 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
             c.job_exterior = interior_ior(r.scene, beyond);
         if (may2(MAY2_MANIFOLDS))
         {
-            if (walks && job_walks(r, k, pixel, rng.dimension, point, origin, inside, before))
+            if (walks && job_walks(r, k, pixel, rng.dimension, point, origin, inside, false, before))
             {
                 walk_job(at, k, origin, point, flags);
                 job_light = inside ? MANIFOLD_JOB_INSIDE : MANIFOLD_JOB_OUTSIDE;
@@ -4124,7 +4137,7 @@ uint path_exit_vertex<M : IMedium>(PathRoot r, uint slot, PathWords at, PathVert
         store_job(at, k, origin, g.position, e, inside ? PATH_MEDIUM : MATERIAL_NONE, flags, job_blue, job_light);
         if (may2(MAY2_MANIFOLDS))
         {
-            if (walks && job_walks(r, k, pixel, rng.dimension, g.position, origin, inside, before))
+            if (walks && job_walks(r, k, pixel, rng.dimension, g.position, origin, inside, false, before))
             {
                 walk_job(at, k, origin, g.position, flags);
                 job_light = inside ? MANIFOLD_JOB_INSIDE : MANIFOLD_JOB_OUTSIDE;
