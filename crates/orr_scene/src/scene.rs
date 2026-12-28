@@ -4859,7 +4859,7 @@ impl<'f> SceneWriter<'f> {
     }
 
     /// Sets the wind over the scene from this frame on. Panics on a wind that is not finite and on a
-    /// field without cells or whose cells have no size.
+    /// field without cells, whose cells have no size or whose shortest gusts have no length.
     pub fn set_wind(&mut self, wind: &Wind) {
         let field = wind.field.as_ref().is_none_or(|f| {
             f.cells != GpuPtr::NULL
@@ -4867,6 +4867,7 @@ impl<'f> SceneWriter<'f> {
                 && f.cell > 0.0
                 && f.cell.is_finite()
                 && f.corner.is_finite()
+                && f.gusts > 0.0
         });
         assert!(
             wind.velocity.is_finite() && wind.gustiness.is_finite() && field,
