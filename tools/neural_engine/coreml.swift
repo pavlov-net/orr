@@ -307,7 +307,7 @@ func planned(_ url: URL) async throws -> String {
                 error[arm] = max(error[arm] ?? 0, worst(Array(got), expected[n % 2]))
             }
             ends.append(first.gpuEndTime)
-            if n % block >= warm { current.append((last.gpuEndTime - first.gpuStartTime) * 1000) }
+            if n % block >= warm { current.append((max(last.gpuEndTime, middle.gpuEndTime) - first.gpuStartTime) * 1000) }
             if n % block == block - 1 {
                 frames[arm, default: []].append(median(current))
                 current = []
