@@ -10,7 +10,7 @@
 //! it turns back at once. The program exits after the last one. With
 //! `ORR_REC_REF` the reference is kept in that file, and a later run of the same view takes it from
 //! there in place of recording `ref`. `results.jsonl` in the directory gets a
-//! line per setting.
+//! line per setting. `ORR_REC_BOX` adds the grain in boxes of the image to it: see `grains`.
 //!
 //! With `ORR_REC_SCRIPT` the lights change or things move while a setting runs, and every frame
 //! counts. `record/script.rs` describes it.
@@ -22,7 +22,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use orr_gpu::Device;
-use orr_lighting::{CausticStats, HOLD_TRIAL, ReferenceSettings, ViewLighting};
+use orr_lighting::{CausticStats, HOLD_TRIAL, LightingDebugView, ReferenceSettings, ViewLighting};
 use orr_math::{Quat, Vec3};
 use orr_output::{
     Reconstruction, Screenshot, ScreenshotRequest, UpscaleMode, UpscaleQuality, ViewOutput,
@@ -266,6 +266,9 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "hold_photons" => hold[6] = int(),
             "hold_least" => hold[7] = int(),
             "stages" => l.stage_passes = int() != 0,
+            // The caustic photons' light alone.
+            "caustics" if int() != 0 => l.debug_view = LightingDebugView::Caustics,
+            "caustics" => {}
             "frames" | "warm" | "rr" | "yaw" | "slide" | "cut" | "away" | "roll" => {}
             _ => panic!("unknown key {key}"),
         }
@@ -515,7 +518,8 @@ impl Recorder {
         let bias = self.dir.join(format!("{}-{name}-bias.png", self.at));
         self.scores.push(std::thread::spawn(move || {
             let figures = reference.map_or_else(String::new, |r| score(&images, &mean, &r, &bias));
-            format!("{head}{figures}{tail}")
+            let grain = grains(&images, &mean);
+            format!("{head}{figures}{grain}{tail}")
         }));
         self.next(device);
     }
@@ -765,6 +769,56 @@ fn compare(images: &Images, mean: &[[f64; 3]], reference: &Reference) -> String 
         f64::from(flips) / kept,
         flip_mean,
     )
+}
+
+/// JSON field of the grain in each box of `ORR_REC_BOX`, `x0,y0,x1,y1` in pixels with `;` between
+/// boxes: of the kept frames, and of the mean image.
+fn grains(images: &Images, mean: &[[f64; 3]]) -> String {
+    let Ok(boxes) = std::env::var("ORR_REC_BOX") else {
+        return String::new();
+    };
+    let of_mean: Vec<f64> = mean.iter().map(|p| luminance(*p)).collect();
+    let of_frames: Vec<Vec<f64>> = images
+        .kept
+        .iter()
+        .map(|f| f.iter().map(|p| luminance(*p)).collect())
+        .collect();
+    let figures: Vec<String> = boxes
+        .split(';')
+        .map(|b| {
+            let edges: Vec<usize> = b
+                .split(',')
+                .map(|v| v.parse().expect("ORR_REC_BOX"))
+                .collect();
+            let edges = edges.try_into().expect("four edges");
+            let frames = of_frames.iter().map(|f| grain(f, images.size, edges));
+            let frames = frames.sum::<f64>() / of_frames.len() as f64;
+            format!("[{frames:.5},{:.5}]", grain(&of_mean, images.size, edges))
+        })
+        .collect();
+    format!(",\"grain\":[{}]", figures.join(","))
+}
+
+/// How far the pixels of a box lie from the median of the 5x5 pixels around each, over the box's
+/// mean.
+fn grain(image: &[f64], size: [usize; 2], [x0, y0, x1, y1]: [usize; 4]) -> f64 {
+    let (mut off, mut light) = (0.0, 0.0);
+    for y in y0..y1.min(size[1]) {
+        for x in x0..x1.min(size[0]) {
+            let mut around: Vec<f64> = (y.saturating_sub(2)..(y + 3).min(size[1]))
+                .flat_map(|v| {
+                    let row = v * size[0];
+                    &image[row + x.saturating_sub(2)..row + (x + 3).min(size[0])]
+                })
+                .copied()
+                .collect();
+            around.sort_by(f64::total_cmp);
+            let here = image[y * size[0] + x];
+            off += (here - around[around.len() / 2]).abs();
+            light += here;
+        }
+    }
+    off / light.max(1e-30)
 }
 
 /// Mean HDR-FLIP of linear Rec.709 `frame` against `reference`, at the reference's exposures.
