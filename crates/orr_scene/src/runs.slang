@@ -63,15 +63,16 @@ public static const uint HIT_THIN_WALL = 1 << 4;      // of the dielectric class
 static const uint HIT_CROSSES_INTERIOR = 1 << 5;
 public static const uint HIT_EMITS = 1 << 6;
 // The material or its back may give its surface a coat, fuzz, thin film or subsurface weight
-// (`MaterialGpu.lobes`): it has one of their weights above 0, or its linked surface type
-// declares one.
+// (`MaterialGpu.lobes`): it, or a material its surface may pick, has one of their weights above 0,
+// or its linked surface type declares one.
 public static const uint HIT_LOBED = 1 << 7;
 // Solid glass, a section cooked as a dielectric with an interior: a manifold walk's face ray stops
 // at it.
 public static const uint HIT_SOLID = 1 << 8;
 // A strand, which traces as triangle tubes where the device has no swept spheres.
 public static const uint HIT_STRAND = 1 << 9;
-// The material or its back is unlit: it shows its emission alone (`MATERIAL_UNLIT`).
+// The material or its back may be unlit: it, or a material its surface may pick, shows its emission
+// alone (`MATERIAL_UNLIT`).
 public static const uint HIT_UNLIT = 1 << 10;
 
 // A hit record's data, after its group's handle: what its shaders start from, HIT_DATA_BYTES of it.
@@ -113,16 +114,14 @@ public HitData hit_data(SceneRoot* s, uint material, uint class_id, bool solid, 
         d.flags |= HIT_EMITS;
     if (material_lobed(s.materials + material) || (d.back != MATERIAL_NONE && material_lobed(s.materials + d.back)))
         d.flags |= HIT_LOBED;
-    if ((flags & MATERIAL_UNLIT) != 0 || (d.back != MATERIAL_NONE && (s.materials[d.back].flags & MATERIAL_UNLIT) != 0))
+    if (material_unlit(s.materials + material) || (d.back != MATERIAL_NONE && material_unlit(s.materials + d.back)))
         d.flags |= HIT_UNLIT;
     return d;
 }
 
-// Whether a surface of `m` may emit: its own emission is not zero, or its linked surface type
-// declares one.
-bool material_emits(MaterialGpu* m)
+bool material_unlit(MaterialGpu* m)
 {
-    return (m.lobes & MATERIAL_LOBE_EMISSION) != 0;
+    return (m.lobes & MATERIAL_LOBE_UNLIT) != 0;
 }
 
 bool material_lobed(MaterialGpu* m)

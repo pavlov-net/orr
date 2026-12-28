@@ -103,7 +103,7 @@ impl Exposure {
 /// denoiser's history keeps its unit. It steps to the exposure the start frame sets, when that has
 /// light to meter, and later to the target when both the exposure and its target have moved more
 /// than four stops away from it, or by eight stops at a time to look for light on a frame with
-/// nothing to meter ([`OutputView::pre_exposure_step`](crate::OutputView::pre_exposure_step)).
+/// nothing to meter ([`OutputView::pre_exposure_steps`](crate::OutputView::pre_exposure_steps)).
 #[derive(Clone, Debug, PartialEq)]
 pub struct AutoExposure {
     /// The exposure a view is lit with from its start until its pre-exposure steps. Lit at exposure `s`, RGBA16F holds luminance from $2^{-24} / s$ to the

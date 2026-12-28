@@ -53,6 +53,9 @@ pub struct OutputKernels {
 
 /// `ExposureState::initialized` of a view that has set no exposure (`adapt.slang`).
 const STATE_UNSET: u32 = 0;
+/// Stops an adapting view's pre-exposure may be off its exposure before it steps. A step costs a
+/// view its denoised history, so it's rare, and RGBA16F has more room than this on both sides.
+const PRE_EXPOSURE_BAND: f32 = 4.0;
 /// Stops the pre-exposure rises by at a time while an adapting view has nothing to meter: its
 /// light may be below what RGBA16F holds.
 const SEARCH_STOPS: f32 = 8.0;
@@ -161,9 +164,9 @@ pub struct OutputView {
     pre_exposure: Option<f32>,
     /// The frame whose exposure pass last changed it: telemetry from there on tells it.
     pre_exposure_since: u64,
-    /// The steps in pre-exposure that the view's last exposure passes left: for its next frame,
-    /// then for the one after.
-    pre_exposure_steps: [Option<f32>; 2],
+    /// Whether the view's last exposure passes left a step in pre-exposure: for its next frame, then
+    /// for the one after.
+    pre_exposure_steps: [bool; 2],
     device: Device,
 }
 
@@ -190,7 +193,7 @@ impl OutputView {
             exposure_started: None,
             pre_exposure: None,
             pre_exposure_since: 0,
-            pre_exposure_steps: [Some(1.0); 2],
+            pre_exposure_steps: [false; 2],
             device: gpu.clone(),
         })
     }
@@ -203,17 +206,17 @@ impl OutputView {
         self.exposure_started = Some(frame);
         self.pre_exposure = None;
         self.pre_exposure_since = frame;
-        self.pre_exposure_steps = [Some(1.0); 2];
+        self.pre_exposure_steps = [false; 2];
     }
 
-    /// This frame's pre-exposure over the one of the view's last frame: 1 but on the frames it
-    /// steps on. `None` where the step isn't known, as on the frame after a start under auto
-    /// exposure, where the GPU chooses it: a history in pre-exposed units starts over there. Read it before the frame's
-    /// exposure pass.
+    /// Whether this frame is lit with a step in pre-exposure. A history in pre-exposed units that
+    /// doesn't rescale, ray reconstruction's, starts over on such a frame. The frame after a start
+    /// under auto exposure counts as one, though the pre-exposure stays where nothing was
+    /// metered. Read it before the frame's exposure pass.
     ///
     /// The pre-exposure steps on the first frame lit with what an exposure pass left: the next, or
     /// the one after that where exposure is [delayed](ExposurePass::delayed).
-    pub fn pre_exposure_step(&self) -> Option<f32> {
+    pub fn pre_exposure_steps(&self) -> bool {
         self.pre_exposure_steps[0]
     }
 
@@ -266,12 +269,6 @@ impl OutputView {
     pub fn depth_of_field_color(&self) -> Option<&Texture> {
         let color = self.dof.as_ref()?.color.as_ref()?;
         Some(color.texture())
-    }
-
-    /// The sampled view of [`Self::depth_of_field_color`].
-    pub fn depth_of_field_color_index(&self) -> Option<TextureIndex> {
-        let color = self.dof.as_ref()?.color.as_ref()?;
-        Some(color.sampled)
     }
 
     /// What lighting traces this frame's background layer from, for the view's next
@@ -765,23 +762,14 @@ impl OutputKernels {
             (Exposure::Auto(_), None) => None,
         };
         if let Some(to) = chosen {
-            log::info!(
-                "frame {}: pre-exposure steps {:?} stops to {to:e}",
-                pass.frame,
-                from.map(|from| (to / from).log2())
-            );
             view.pre_exposure = Some(to);
             view.pre_exposure_since = pass.frame;
         }
-        let left = match chosen {
-            _ if step => None,
-            Some(to) => from.map(|from| to / from),
-            None => Some(1.0),
-        };
+        let left = step || chosen.is_some();
         view.pre_exposure_steps = if pass.delayed {
             [view.pre_exposure_steps[1], left]
         } else {
-            [left, Some(1.0)]
+            [left, false]
         };
         let n = view.frames.len() as u64;
         let roots = &mut view.frames[(pass.frame % n) as usize];
@@ -836,8 +824,6 @@ impl OutputKernels {
         };
         params.step = u32::from(step);
         params.pre_exposure = chosen.unwrap_or(0.0);
-        params.follow = u32::from(crate::regain::hold_trial() == 0.0);
-        params.pre_scale = crate::regain::pre_scale_trial();
         if let Some(white) = &output.white_balance {
             let weights = white.references.unwrap_or(HISTOGRAM_ONLY);
             params.white_balance = 1;
@@ -1324,17 +1310,14 @@ const HISTOGRAM_ONLY: MeterWeights = MeterWeights {
 };
 
 /// The pre-exposure a view adapting from `adapted_ev100` to `target_ev100` steps to, from
-/// `from`, if it does: the target's, once both are off by more than the band. A glance at
+/// `from`, if it does: the target's, once both are off by more than [`PRE_EXPOSURE_BAND`]. A glance at
 /// something bright moves the target alone, and a view that steps to its target needs no second step
 /// to reach it.
 fn stepped_pre_exposure(from: f32, adapted_ev100: f32, target_ev100: f32) -> Option<f32> {
-    let band = crate::regain::hold_trial();
-    let scale = crate::regain::pre_scale_trial();
-    let off = |ev100| (scale * exposure_from_ev100(ev100) / from).log2();
+    let off = |ev100| (exposure_from_ev100(ev100) / from).log2();
     let (adapted, target) = (off(adapted_ev100), off(target_ev100));
-    let outside = adapted.abs().min(target.abs()) > band;
-    (band > 0.0 && outside && adapted * target > 0.0)
-        .then(|| scale * exposure_from_ev100(target_ev100))
+    let outside = adapted.abs().min(target.abs()) > PRE_EXPOSURE_BAND;
+    (outside && adapted * target > 0.0).then(|| exposure_from_ev100(target_ev100))
 }
 
 /// The pre-exposure an adapting view with nothing to meter looks for light at, from `from`:
