@@ -544,15 +544,16 @@ float3 grid_irradiance(CausticsGpu* g, SceneRoot* s, float3 p, float3 n, float w
         fine = grid_cell(g, s, p, n, t, b, axis, bucket, level, u.zw, unused);
     }
     // Where the drawn cell has few photons as well, each such cell gives the others what it takes
-    // from them, so the light they hold together stays. `read` keeps the first cell, since the light
-    // an estimate owns there is exact and would only blur.
-    if (photons < CAUSTIC_FEW_PHOTONS)
+    // from them, so the light they hold together stays. One that no photon reaches gives and takes
+    // nothing, which keeps the edges of shadows and of what the estimates own. `read` keeps the first
+    // cell, since the light an estimate owns there is exact and would only blur.
+    if (photons > 0.0 && photons < CAUSTIC_FEW_PHOTONS)
     {
         // Digits of `u.zw` that its place in the cell does not follow.
         float2 v = 0.5 + (frac(u.zw * 61.0) - 0.5) * CAUSTIC_WIDE;
         float around;
         float3 other = grid_cell(g, s, p, n, t, b, axis, bucket, coarser, v, around);
-        if (around < CAUSTIC_FEW_PHOTONS)
+        if (around > 0.0 && around < CAUSTIC_FEW_PHOTONS)
             coarse = other;
     }
     // The point a cell's probe takes, as `grid_cell` jitters it.
