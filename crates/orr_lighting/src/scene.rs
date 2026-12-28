@@ -56,7 +56,7 @@ impl Default for SceneLightingSettings {
 }
 
 /// The scene's world-space radiance cache: a hash grid of 2^[`capacity_log2`](Self::capacity_log2)
-/// cells of 36 B on voxels whose edge doubles with each level, from
+/// cells of 32 B on voxels whose edge doubles with each level, from
 /// 2^[`base_cell_log2`](Self::base_cell_log2) m within [`lod_scale`](Self::lod_scale) m of the
 /// nearest focus of the scene's set, and 24 B more a cell from the first scene pass after a view
 /// asks for [sparse paths](crate::ViewLighting::sparse_paths), which empties it. A scene holds it
@@ -72,9 +72,10 @@ pub struct WorldCacheSettings {
     pub lod_scale: f32,
     /// Frames without an update before a cell is evicted, at most 255.
     pub cell_lifetime: u32,
-    /// Samples of history a cell keeps; cells whose luminance is changing keep 8, and every cell keeps
-    /// 4 for about 60 frames after the sun, the moon or the environment dims fast. All start anew when
-    /// point, sphere or rect lights that matter to the view switch, dim or fade, but not for a flicker.
+    /// Samples of history a cell keeps, at least 8, but 4 for about 60 frames after the sun, the moon
+    /// or the environment dims fast. With more, light that a door or a moved lamp changes arrives
+    /// later, and still views are a little less noisy. All start anew when point, sphere or rect
+    /// lights that matter to the view switch, dim or fade, but not for a flicker.
     pub max_temporal_samples: f32,
     /// Pixels per side covered by one update path in the scene's first view of a frame, a power
     /// of two no larger than 32768; later views of the scene cover twice as many per side.
@@ -88,7 +89,7 @@ impl Default for WorldCacheSettings {
             base_cell_log2: -5,
             lod_scale: 3.75,
             cell_lifetime: 10,
-            max_temporal_samples: 32.0,
+            max_temporal_samples: 8.0,
             update_block: 4,
         }
     }

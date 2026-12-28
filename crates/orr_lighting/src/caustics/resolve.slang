@@ -124,7 +124,7 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
         uint life = r.y & 0xFF;
         float delta = caustic_delta(r);
         float3 irradiance = unpack_signed9e5(r.x) * (1.0 / CAUSTIC_STORE_SCALE);
-        float limit = max(root.max_temporal_samples, CACHE_RESPONSIVE_SAMPLES);
+        float limit = max(root.max_temporal_samples, CACHE_SETTLED_SAMPLES);
         float flux = frame_flux(g);
         // A frame without deposits estimates no light: it blends in as 0. A cell is made only
         // by a deposit, so its absence says the frames before saw none in it: as many as a cell
@@ -140,7 +140,7 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
         // frame's estimate does not sway: a limit set by the frame itself would let a bright frame
         // count for more than a dim one. A new cell's light has just changed.
         if (fresh || abs(delta) > CAUSTIC_RESPONSIVE_DELTA)
-            limit = CACHE_RESPONSIVE_SAMPLES;
+            limit = CACHE_SETTLED_SAMPLES;
         if (history == 0.0)
         {
             irradiance = frame;

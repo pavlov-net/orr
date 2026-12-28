@@ -9,8 +9,8 @@ use orr_scene::SceneFeatures;
 use crate::scene::{FRAME_SLOTS, Ring, ScenePass, WorldCacheSettings, device_local};
 use crate::shaders::types::{WalkCount, WorldCacheGpu, WorldCacheStatsGpu};
 use crate::shaders::world_cache::{
-    CACHE_ANEW_FRAMES, CACHE_ANEW_SAMPLES, CACHE_RESPONSIVE_SAMPLES, CELLS_PER_WALK_COUNT,
-    COUNTERS, resolve,
+    CACHE_ANEW_FRAMES, CACHE_ANEW_SAMPLES, CACHE_SETTLED_SAMPLES, CELLS_PER_WALK_COUNT, COUNTERS,
+    resolve,
 };
 use crate::{Error, KernelSet, pipeline};
 
@@ -55,7 +55,6 @@ pub(crate) struct WorldCache {
     checks: Allocation<u32>,
     accumulated: Allocation<[u32; 4]>,
     resolved: Allocation<[u32; 2]>,
-    change: Allocation<u32>,
     premultiplied: Option<Premultiplied>,
     walks: Allocation<WalkCount>,
     counters: Allocation<u32>,
@@ -139,7 +138,6 @@ impl WorldCache {
             checks: device_local(device, capacity, "world cache checks")?,
             accumulated: device_local(device, capacity, "world cache samples")?,
             resolved: device_local(device, capacity, "world cache radiance")?,
-            change: device_local(device, capacity, "world cache change")?,
             premultiplied,
             walks: device_local(
                 device,
@@ -197,7 +195,6 @@ impl WorldCache {
                 checks: self.checks.gpu(),
                 accumulated: self.accumulated.gpu(),
                 resolved: self.resolved.gpu(),
-                change: self.change.gpu(),
                 premultiplied_accumulated: self
                     .premultiplied
                     .as_ref()
@@ -215,7 +212,7 @@ impl WorldCache {
                 settles: if anew {
                     CACHE_ANEW_SAMPLES
                 } else {
-                    CACHE_RESPONSIVE_SAMPLES
+                    CACHE_SETTLED_SAMPLES
                 },
                 // Well before the resolve evicts it, so a cell only the camera sees stays.
                 idle: s.cell_lifetime / 2,
