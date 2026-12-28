@@ -1,7 +1,8 @@
 //! The ground the forest stands on: `orr_terrain`'s, over the pack's height map, in the pack's own
 //! ground materials where its masks put them, in the colors of its color map.
-//! Everything else knows the ground by [`Ground::height`] and [`Ground::normal`] alone.
+//! What stands on it knows the ground as [`Ground`].
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -310,26 +311,29 @@ fn colors(path: &Path) -> Vec<[u8; 4]> {
 /// The low plants between the pack's own, which its maps only give the density of.
 fn blades() -> GrassSettings {
     GrassSettings {
-        height: [0.12, 0.3],
-        width: [0.006, 0.013],
+        height: [0.1, 0.28],
+        width: [0.004, 0.009],
         tuftedness: [0.4, 0.95],
         cover_height_max: 1.1,
         ..GrassSettings::default()
     }
 }
 
-/// Of a forest's floor, with many blades dry.
+/// The blades' colors. The live ones reflect what the pack's wild grass does on the whole: the mean
+/// of its color map, less the share that its leaves let through.
 const PALETTE: Palette = Palette {
-    live: [0.12, 0.27, 0.06],
-    dry: [0.38, 0.36, 0.14],
-    dead_share: 0.35,
+    live: [0.051, 0.0624, 0.0234],
+    dry: [0.084, 0.072, 0.03],
+    dead_share: 0.2,
     color_jitter: 0.2,
     height_variance: 0.45,
     dead_patch_size: 5.0,
-    root: [0.27, 0.34, 0.14],
-    tip_dryness: 0.9,
-    roughness: [0.55, 0.85],
+    root: [0.06, 0.069, 0.03],
+    tip_dryness: 0.6,
+    roughness: [1.0, 1.0],
 };
+/// The light a blade lets through over what it reflects, as in the leaves of the pack's wild grass.
+const THROUGH: f32 = 1.05;
 
 /// The color of the layers on most of the land, those of its vegetation, linear Rec.2020.
 fn floor(layers: &[Measured]) -> Vec3 {
@@ -365,7 +369,14 @@ fn brightness(colors: &[u8], layers: &[Measured]) -> f32 {
 pub(crate) struct Ground {
     grid: HeightGrid,
     heights: Vec<f32>,
+    /// The lowest and the highest ground of every square, rows along x and centered on the origin,
+    /// for squares of [`LEAST_SQUARE`] and each of the [`DOUBLINGS`] of it.
+    bounds: Vec<Vec<[f32; 2]>>,
 }
+
+/// m
+const LEAST_SQUARE: f64 = 8.0;
+const DOUBLINGS: usize = 4;
 
 impl Ground {
     fn grid(size: f64) -> HeightGrid {
@@ -394,17 +405,73 @@ impl Ground {
                     *h = texels.sum::<f32>() / (step * step) as f32;
                 }
             });
-        Self {
-            grid: Self::grid(size),
-            heights,
-        }
+        Self::of(size, heights)
     }
 
     pub(crate) fn from_bytes(size: f64, bytes: &[u8]) -> Self {
+        Self::of(size, bytemuck::pod_collect_to_vec(bytes))
+    }
+
+    fn of(size: f64, heights: Vec<f32>) -> Self {
+        let half = (0.5 * size / LEAST_SQUARE).ceil() as i32;
+        // The texels whose heights the ground of a square blends (`HeightGrid::surface`).
+        let texels = |i: usize| {
+            let from = f64::from(i as i32 - half) * LEAST_SQUARE;
+            let [first, last] = [from, from + LEAST_SQUARE]
+                .map(|v| ((v / size + 0.5) * SIDE as f64 - 0.5).floor() as i32);
+            let texel = |i: i32| i.clamp(0, SIDE as i32 - 1) as usize;
+            texel(first - 1)..=texel(last + 2)
+        };
+        let side = 2 * half as usize;
+        let least = (0..side * side).into_par_iter().map(|i| {
+            let own = texels(i / side).flat_map(|z| heights[z * SIDE..][texels(i % side)].iter());
+            around(own.map(|&h| [h; 2]))
+        });
+        let mut bounds = vec![least.collect::<Vec<_>>()];
+        for _ in 0..DOUBLINGS {
+            let parts = bounds.last().expect("the least squares");
+            let half = (parts.len().isqrt() / 2).div_ceil(2) as i32;
+            let squares = (-half..half).flat_map(|z| (-half..half).map(move |x| [x, z]));
+            let squares = squares.map(|[x, z]| {
+                around((0..4).map(|i| square(parts, [2 * x + i % 2, 2 * z + i / 2])))
+            });
+            let squares = squares.collect();
+            bounds.push(squares);
+        }
         Self {
             grid: Self::grid(size),
-            heights: bytemuck::pod_collect_to_vec(bytes),
+            heights,
+            bounds,
         }
+    }
+
+    /// m from `eye` to the box around the ground of the square of index `at` among those of `edge`
+    /// m, [`LEAST_SQUARE`] or up to [`DOUBLINGS`] doublings of it.
+    pub(crate) fn distance(&self, eye: DVec3, edge: f64, at: [i32; 2]) -> f64 {
+        let bounds = &self.bounds[(edge / LEAST_SQUARE).log2() as usize];
+        let [low, high] = square(bounds, at).map(f64::from);
+        let [x, z] = at.map(|i| f64::from(i) * edge);
+        let from = DVec3::new(x, low, z);
+        let to = DVec3::new(x + edge, high, z + edge);
+        (from - eye).max(eye - to).max(DVec3::ZERO).length()
+    }
+
+    /// The squares of `edge` m nearer to `eye` than `reach` m, by their index, each with its
+    /// [`Self::distance`].
+    pub(crate) fn near(&self, eye: DVec3, edge: f64, reach: f64) -> BTreeMap<[i32; 2], f64> {
+        let [xs, zs] = [eye.x, eye.z]
+            .map(|c| [c - reach, c + reach].map(|v| (v / edge).floor() as i32))
+            .map(|[first, last]| first..=last);
+        xs.flat_map(|x| zs.clone().map(move |z| [x, z]))
+            .map(|at| (at, self.distance(eye, edge, at)))
+            .filter(|&(_, d)| d < reach)
+            .collect()
+    }
+
+    /// The point that what stands on the square of `edge` m and index `at` is placed from.
+    pub(crate) fn anchor(&self, edge: f64, at: [i32; 2]) -> DVec3 {
+        let [x, z] = at.map(|i| (f64::from(i) + 0.5) * edge);
+        DVec3::new(x, self.height(x, z), z)
     }
 
     pub(crate) fn bytes(&self) -> &[u8] {
@@ -420,6 +487,21 @@ impl Ground {
         let (_, slope) = self.grid.surface(&self.heights, x, z);
         DVec3::new(-slope.x, 1.0, -slope.y).normalize()
     }
+}
+
+/// The lowest and the highest of `all`, each the lowest and the highest of a part.
+fn around(all: impl Iterator<Item = [f32; 2]>) -> [f32; 2] {
+    all.fold([f32::MAX, f32::MIN], |[low, high], [l, h]| {
+        [low.min(l), high.max(h)]
+    })
+}
+
+/// The entry of `squares` at the index `at`, or at the nearest to it.
+fn square(squares: &[[f32; 2]], at: [i32; 2]) -> [f32; 2] {
+    let side = squares.len().isqrt();
+    let half = (side / 2) as i32;
+    let [x, z] = at.map(|i| (i.clamp(-half, half - 1) + half) as usize);
+    squares[z * side + x]
 }
 
 /// The view a frame of the ground is written for.
@@ -511,6 +593,7 @@ impl Shown {
             let mut field = Grass::new(gpu, &desc).expect("grass");
             field.set_palettes(&[PALETTE]).expect("one palette");
             field.look.soil = floor(&measured).to_array();
+            field.look.translucency = THROUGH;
             field
         });
         let colors = read(COLORS);
