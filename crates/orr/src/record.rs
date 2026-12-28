@@ -873,6 +873,55 @@ fn compare(images: &Images, mean: &[[f64; 3]], reference: &Reference, tiles_file
         }
         over / all.max(f64::MIN_POSITIVE)
     });
+    // The bias of the darkest fifth of the reference's tiles, of the next, and so on; and the share
+    // of all light that lies in the wrong tile once the image is as bright as the reference.
+    let light_in = |tiles: &[[[f64; 2]; 3]], n: f64| -> Vec<f64> {
+        let sums = |t: &[[f64; 2]; 3]| luminance([t[0][0], t[1][0], t[2][0]]) / n;
+        tiles.iter().map(sums).collect()
+    };
+    let (own, right) = (
+        light_in(&images.tiles, n),
+        light_in(&reference.tiles, f64::from(reference.count)),
+    );
+    let mut order: Vec<usize> = (0..right.len()).collect();
+    order.sort_by(|a, b| right[*a].total_cmp(&right[*b]));
+    let bias_by_light: Vec<f64> = order
+        .chunks(right.len().div_ceil(5))
+        .map(|of| {
+            let sum = |v: &[f64]| of.iter().map(|&i| v[i]).sum::<f64>();
+            sum(&own) / sum(&right).max(f64::MIN_POSITIVE) - 1.0
+        })
+        .collect();
+    let misplaced = own
+        .iter()
+        .zip(&right)
+        .map(|(a, b)| (a / (1.0 + bias) - b).abs())
+        .sum::<f64>()
+        / 2.0
+        / right.iter().sum::<f64>();
+    // How much of the reference's steps from pixel to pixel the mean image has, in the logarithm
+    // of the light: under 1 where edges and texture are softer.
+    let down = images.size[1];
+    let logs = |image: &[[f64; 3]]| -> Vec<f64> {
+        let log = |p: &[f64; 3]| (luminance(*p).max(0.0) + floor).ln();
+        image.iter().map(log).collect()
+    };
+    let (soft, sharp) = (logs(mean), logs(truth));
+    let (mut both, mut square) = (0.0, 0.0);
+    for i in 0..sharp.len() {
+        let (x, y) = (i % width, i / width);
+        for next in [
+            (x + 1 < width).then_some(i + 1),
+            (y + 1 < down).then_some(i + width),
+        ] {
+            if let Some(next) = next {
+                let step = sharp[next] - sharp[i];
+                both += step * (soft[next] - soft[i]);
+                square += step * step;
+            }
+        }
+    }
+    let sharpness = both / square.max(f64::MIN_POSITIVE);
     let flat = |image: &[[f64; 3]]| -> Vec<f32> {
         image
             .iter()
@@ -920,7 +969,7 @@ fn compare(images: &Images, mean: &[[f64; 3]], reference: &Reference, tiles_file
     let worst = [0.95, 0.99, 1.0].map(|q| worst[(q * (worst.len() - 1) as f64) as usize]);
     let flips: f32 = flips.iter().map(|f| average(f)).sum();
     format!(
-        ",\"bias\":{bias:.5},\"tile_bias_rms\":{:.5},\"tile_bias_mean\":{:.5},\"tiles_over_5pct\":{:.4},\"noise\":{noise:.4},\"error_frame\":{single:.4},\"error_mean\":{:.4},\"flip_frame\":{:.4},\"flip_mean\":{:.4},\"flicker\":{:.5},\"flicker_95\":{:.5},\"flip_tiles\":{worst:.4?},\"blocks\":{blocks:.4?},\"spikes\":{spikes:.4?}",
+        ",\"bias\":{bias:.5},\"tile_bias_rms\":{:.5},\"tile_bias_mean\":{:.5},\"tiles_over_5pct\":{:.4},\"noise\":{noise:.4},\"error_frame\":{single:.4},\"error_mean\":{:.4},\"flip_frame\":{:.4},\"flip_mean\":{:.4},\"flicker\":{:.5},\"flicker_95\":{:.5},\"flip_tiles\":{worst:.4?},\"blocks\":{blocks:.4?},\"spikes\":{spikes:.4?},\"bias_by_light\":{bias_by_light:.4?},\"misplaced\":{misplaced:.5},\"sharpness\":{sharpness:.4}",
         (tile_bias / tiles).sqrt(),
         tile_abs / tiles,
         f64::from(heavy) / tiles,

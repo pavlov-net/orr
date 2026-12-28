@@ -20,6 +20,9 @@ pub static CURVE_TRIAL: [AtomicU32; 4] = [
     AtomicU32::new(0),
 ];
 
+/// Frames after a reset that [`MEAN_TRIAL`] leaves as they are.
+const SETTLE: u32 = 32;
+
 /// Frames of a still camera whose mean the denoiser gets in place of each, 0 for none.
 pub static MEAN_TRIAL: AtomicU32 = AtomicU32::new(0);
 
@@ -176,7 +179,12 @@ impl Curve {
             self.sum = Some((memory, size, 0));
         }
         let (memory, _, frames) = self.sum.as_mut().expect("made above");
-        *frames = (*frames + 1).min(most);
+        // The first frames may be lit for another exposure, which would stay in the mean.
+        *frames = (*frames + 1).min(SETTLE + most);
+        if *frames <= SETTLE {
+            return Ok(());
+        }
+        let frames = &(*frames - SETTLE);
         let root = curve::Root {
             detail: memory.gpu().cast(),
             factors: memory.gpu().cast(),
