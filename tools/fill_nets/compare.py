@@ -42,7 +42,7 @@ def run(program, scene, out, variants, frames, extent, extra):
     for name, keys in variants.items():
         for (size, mode), (move, along) in itertools.product(SIZES.items(), MOVES.items()):
             listed.append(f"{name}-{size}-{move}:{','.join(k for k in (keys, along, mode, 'stages=1') if k)}")
-    env = dict(os.environ, **env, **extra, ORR_REC=str(out), ORR_REC_REF=str(out.parent / f"{scene}.ref"), ORR_REC_WARM="96", ORR_REC_FRAMES="32", ORR_REC_VARIANTS="|".join(listed))
+    env = dict(os.environ, **env, **extra, ORR_REC=str(out), ORR_REC_REF=str(out.parent / f"{scene}.ref"), ORR_REC_WARM="160", ORR_REC_FRAMES="32", ORR_REC_VARIANTS="|".join(listed))
     out.mkdir(parents=True, exist_ok=True)
     with open(out / "log.txt", "w") as log:
         subprocess.run([program, *arguments], env=env, stdout=log, stderr=log, check=True)
@@ -74,7 +74,7 @@ def main():
         print(scene)
         for r in rows:
             if r["variant"] != "ref":
-                print(f"  {r['variant']:32} FLIP {r['flip_frame']:.4f} error {r['error_frame']:.4f} bias {r['bias']:+.4f} tile bias {r['tile_bias_rms']:.4f} noise {r['noise']:.4f} {r['gpu_ms']:.2f} ms", flush=True)
+                print(f"  {r['variant']:32} FLIP {r['flip_frame']:.4f} error {r['error_frame']:.4f} bias {r['bias']:+.4f} tile bias {r['tile_bias_rms']:.4f} noise {r['noise']:.4f} {r['frame_ms']:.2f} ms a frame, {r['gpu_ms']:.2f} in passes", flush=True)
 
 
 if __name__ == "__main__":

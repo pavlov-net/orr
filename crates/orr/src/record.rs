@@ -12,7 +12,8 @@
 //! (`ViewLighting::pixel_fill`); of the images, only the last counts then. The program exits after
 //! the last setting. With `ORR_REC_REF` the reference is kept in that file, and a later run of the
 //! same view takes it from there in place of recording `ref`. `results.jsonl` in the directory gets
-//! a line per setting.
+//! a line per setting: `frame_ms` is the time from one frame to the next, `gpu_ms` the sum of the
+//! passes, which counts what runs side by side twice.
 
 use std::collections::{BTreeMap, HashSet};
 use std::io::Write as _;
@@ -33,6 +34,9 @@ const SWING: u32 = 16;
 /// Frames before a reference's first counts: nothing it shows is kept from frame to frame but
 /// where its photons start.
 const REFERENCE_WARM: u32 = 8;
+/// Frames before the timed ones whose mean duration is a whole frame's, the GPU's work overlapping as
+/// it does for a program.
+const PACED: u32 = 64;
 /// Pixels on a side of the tiles that bias is measured over.
 const TILE: usize = 16;
 /// Single frames kept for FLIP.
@@ -131,6 +135,9 @@ struct Recorder {
     timed: HashSet<u64>,
     passes: BTreeMap<&'static str, Vec<f64>>,
     totals: Vec<f64>,
+    /// When the paced frames began, and how long one took.
+    paced: Option<std::time::Instant>,
+    pace: f64,
     now: Images,
     reference: Option<Arc<Reference>>,
     /// Where the reference is kept for later runs.
@@ -176,6 +183,8 @@ fn recorder() -> Option<std::sync::MutexGuard<'static, Recorder>> {
             timed: HashSet::new(),
             passes: BTreeMap::new(),
             totals: Vec::new(),
+            paced: None,
+            pace: 0.0,
             now: Images::default(),
             reference,
             kept,
@@ -403,7 +412,8 @@ impl Recorder {
             images.count,
         );
         let tail = format!(
-            ",\"gpu_ms\":{:.3},\"passes\":{{{}}}}}",
+            ",\"frame_ms\":{:.3},\"gpu_ms\":{:.3},\"passes\":{{{}}}}}",
+            self.pace,
             median(&self.totals),
             passes.join(",")
         );
@@ -428,6 +438,7 @@ impl Recorder {
         }));
         self.passes.clear();
         self.totals.clear();
+        self.pace = 0.0;
         self.lit = 0;
         self.at += 1;
         if self.at == self.variants.len() {
@@ -696,4 +707,12 @@ pub(crate) fn rendered(history: ViewHistoryId, id: u64, exact: bool) {
         r.timed.insert(id);
     }
     r.lit += 1;
+    let warm = r.warm();
+    if r.lit + PACED == warm {
+        r.paced = Some(std::time::Instant::now());
+    } else if r.lit == warm
+        && let Some(began) = r.paced.take()
+    {
+        r.pace = 1e3 * began.elapsed().as_secs_f64() / f64::from(PACED);
+    }
 }
