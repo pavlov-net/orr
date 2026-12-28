@@ -766,12 +766,16 @@ impl OutputKernels {
         }
         let from = view.pre_exposure;
         let chosen = match (&output.exposure, from) {
-            (Exposure::Manual { ev100 }, Some(from)) => stepped_pre_exposure(from, *ev100, *ev100),
+            (Exposure::Manual { ev100 }, Some(from)) => {
+                stepped_pre_exposure(from, *ev100, *ev100, *ev100)
+            }
             (Exposure::Manual { ev100 }, None) => Some(exposure_from_ev100(*ev100)),
             (Exposure::Auto(auto), Some(from)) => told.and_then(|t| match t.dark != 0 {
                 true if t.state == STATE_UNSET => None,
                 true => searched_pre_exposure(from, auto),
-                false => stepped_pre_exposure(from, t.adapted_ev100, t.target_ev100),
+                false => {
+                    stepped_pre_exposure(from, t.adapted_ev100, t.target_ev100, t.metered_ev100)
+                }
             }),
             (Exposure::Auto(_), None) => None,
         };
@@ -1325,22 +1329,30 @@ const HISTOGRAM_ONLY: MeterWeights = MeterWeights {
     directional: 0.0,
 };
 
-/// The pre-exposure a view adapting from `adapted_ev100` to `target_ev100` steps to, from
-/// `from`, if it does. It does once both are off by more than [`PRE_EXPOSURE_BAND`] to one side: a
-/// glance at something bright moves the target alone. And it does where `from` is so far above the
-/// adapted exposure, as after a search for light, that RGBA16F clips what the view shows bright. It
-/// steps toward the target, which takes the fewest steps, but no further from the adapted exposure
-/// than the band or than metering a much darker scene takes.
-fn stepped_pre_exposure(from: f32, adapted_ev100: f32, target_ev100: f32) -> Option<f32> {
+/// The pre-exposure a view adapting from `adapted_ev100` to `target_ev100` steps to, from `from`, if
+/// it does, in a scene metered at `metered_ev100`. It does once both are off by more than
+/// [`PRE_EXPOSURE_BAND`] to one side: a glance at something bright moves the target alone. And it
+/// does where `from` is so far above the adapted exposure, as after a search for light, that RGBA16F
+/// clips what the view shows bright. It steps toward the target, which takes the fewest steps, but no
+/// further from the adapted exposure than the band, unless metering a much darker scene takes it.
+fn stepped_pre_exposure(
+    from: f32,
+    adapted_ev100: f32,
+    target_ev100: f32,
+    metered_ev100: f32,
+) -> Option<f32> {
     let adapted = exposure_from_ev100(adapted_ev100);
     // Stops above the adapted exposure.
     let now = (from / adapted).log2();
     let target = adapted_ev100 - target_ev100;
-    let highest = PRE_EXPOSURE_BAND.max(target - METERED_STOPS);
+    let lowest = adapted_ev100 - metered_ev100 - METERED_STOPS;
+    let highest = PRE_EXPOSURE_BAND.max(lowest);
+    let to = target.clamp(-PRE_EXPOSURE_BAND, highest).max(lowest);
     let (above, below) = (now.min(now - target), now.max(now - target));
-    let outside = above > PRE_EXPOSURE_BAND || below < -PRE_EXPOSURE_BAND;
+    let too_high = above > PRE_EXPOSURE_BAND && now > to + PRE_EXPOSURE_BAND;
     let clips = now > highest + PRE_EXPOSURE_BAND;
-    (outside || clips).then(|| adapted * target.clamp(-PRE_EXPOSURE_BAND, highest).exp2())
+    let too_low = below < -PRE_EXPOSURE_BAND;
+    (too_high || clips || too_low).then(|| adapted * to.exp2())
 }
 
 /// The pre-exposure an adapting view with nothing to meter looks for light at, from `from`:

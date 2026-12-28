@@ -3393,6 +3393,7 @@ dependencies = [
  "half",
  "image",
  "log",
+ "mimalloc",
  "openusd",
  "openusd-schemas",
  "orr",

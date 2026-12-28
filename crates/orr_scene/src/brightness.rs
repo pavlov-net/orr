@@ -22,7 +22,7 @@ const DARK: f32 = 0.1;
 /// A new light may be a flame: until its own range is known, it is taken to range over this share of
 /// its first brightness to both sides.
 const NEW: f32 = 0.4;
-/// The share of the lamps' light at the foci that a lamp gives for its change to put kept light out
+/// The share of the lamps' light at a focus that a lamp gives for its change to put kept light out
 /// of date, and that changed lamps give together. A lamp lights what stands around it far more than
 /// the focus, so one that gives a hundredth there still lights a good part of the view.
 const SHARE_ALONE: f32 = 0.01;
@@ -30,7 +30,7 @@ const SHARE_TOGETHER: f32 = 0.1;
 /// A lamp nearer to a focus than this many meters counts as so far away, or one that is carried there
 /// would outshine those that light the room.
 const NEAR: f32 = 3.0;
-/// Lux at the foci under which a change is never seen: a starlit night's.
+/// Lux at a focus under which a change is never seen: a starlit night's.
 const SEEN: f32 = 0.001;
 
 /// A lamp's brightness, in candela, or for a rect in nits times its area.
@@ -54,7 +54,7 @@ pub(crate) struct Brightness {
     levels: BTreeMap<u32, Level>,
     /// The lamps whose brightness of late isn't one value.
     moving: BTreeSet<u32>,
-    /// The share of the light at the foci that changed since `changes` last rose, less what is long
+    /// The share of the light at a focus that changed since `changes` last rose, less what is long
     /// ago.
     pending: f32,
     /// [`crate::LightTables::brightness_changes`].
@@ -62,14 +62,10 @@ pub(crate) struct Brightness {
 }
 
 impl Level {
-    /// Lux that the lamp gives at the focus it is nearest to, unshadowed, where its brightness is
-    /// `brightness`.
-    fn reaches(&self, foci: &[FocusPoint], brightness: f32) -> f32 {
-        let nearest = foci
-            .iter()
-            .map(|f| f.position.distance_squared(self.position) as f32)
-            .fold(f32::INFINITY, f32::min);
-        let squared = if foci.is_empty() { 0.0 } else { nearest };
+    /// Lux that the lamp gives at `focus`, or beside it without one, unshadowed, where its brightness
+    /// is `brightness`.
+    fn reaches(&self, focus: Option<&FocusPoint>, brightness: f32) -> f32 {
+        let squared = focus.map_or(0.0, |f| f.position.distance_squared(self.position) as f32);
         brightness / squared.max(NEAR * NEAR)
     }
 }
@@ -130,12 +126,13 @@ impl Brightness {
     pub(crate) fn advance(&mut self, foci: &[FocusPoint], delta: f32) {
         let rate = 1.0 - (-delta / LATE).exp();
         self.pending *= 1.0 - rate;
-        let (mut changed, mut most) = (0.0, 0.0f32);
+        // The lamps that changed, and by how much.
+        let mut changed = Vec::new();
         self.moving.retain(|id| {
             let l = self.levels.get_mut(id).expect("a light it holds");
             l.low += (l.last - l.low) * rate;
             l.high += (l.last - l.high) * rate;
-            l.mean += (l.now - l.mean) * rate;
+            l.mean += (l.last - l.mean) * rate;
             let flicker = RANGE * (l.high - l.low);
             let past = JUMP * l.now.max(l.high) + flicker;
             let dark = l.now < DARK * l.high;
@@ -143,15 +140,13 @@ impl Brightness {
             let jumped = goes_out || l.now - l.high > past || l.low - l.now > past;
             l.lit = if dark { 0.0 } else { l.lit + delta };
             if jumped {
-                // Kept light has followed the mean of late.
+                // Kept light has followed the mean of late, which the change isn't in yet.
                 l.counted = l.mean;
                 l.mean = l.now;
             }
             let moved = (l.mean - l.counted).abs();
             if jumped || moved > DRIFT * l.mean.max(l.counted) + flicker {
-                let by = l.reaches(foci, moved);
-                changed += by;
-                most = most.max(by);
+                changed.push((*id, moved));
                 l.counted = l.mean;
             }
             l.low = l.low.min(l.now);
@@ -159,14 +154,26 @@ impl Brightness {
             l.last = l.now;
             l.high - l.low > 0.01 * l.high
         });
-        if changed < SEEN {
+        if changed.is_empty() {
             return;
         }
-        let all: f32 = (self.levels.values())
-            .map(|l| l.reaches(foci, l.now.max(l.high)))
-            .sum();
-        self.pending += changed / all;
-        if most > SHARE_ALONE * all || self.pending > SHARE_TOGETHER {
+        // The largest shares at one focus: what lights one view is dark at another.
+        let (mut together, mut alone) = (0.0f32, 0.0f32);
+        let nowhere = foci.is_empty().then_some(None);
+        for focus in foci.iter().map(Some).chain(nowhere) {
+            let by = |&(ref id, moved): &(u32, f32)| self.levels[id].reaches(focus, moved);
+            let sum: f32 = changed.iter().map(by).sum();
+            if sum < SEEN {
+                continue;
+            }
+            let all: f32 = (self.levels.values())
+                .map(|l| l.reaches(focus, l.now.max(l.high)))
+                .sum();
+            together = together.max(sum / all);
+            alone = alone.max(changed.iter().map(by).fold(0.0, f32::max) / all);
+        }
+        self.pending += together;
+        if alone > SHARE_ALONE || self.pending > SHARE_TOGETHER {
             self.pending = 0.0;
             self.changes = self.changes.wrapping_add(1);
         }
@@ -201,10 +208,21 @@ mod tests {
         changes_of(frames, FRAME, |f| lamps(f).collect())
     }
 
-    /// The frames of `frames`, `delta` seconds each, whose lights, which `at` gives, count as changed.
+    /// [`changes_seen`] from the origin.
     fn changes_of(frames: u32, delta: f32, at: impl Fn(u32) -> Vec<Light>) -> Vec<u32> {
+        changes_seen(&[DVec3::ZERO], frames, delta, at)
+    }
+
+    /// The frames of `frames`, `delta` seconds each, whose lights, which `at` gives, count as changed
+    /// for views from `eyes`.
+    fn changes_seen(
+        eyes: &[DVec3],
+        frames: u32,
+        delta: f32,
+        at: impl Fn(u32) -> Vec<Light>,
+    ) -> Vec<u32> {
         let mut b = Brightness::default();
-        let foci = [FocusPoint::new(DVec3::ZERO, 1000.0)];
+        let foci: Vec<_> = eyes.iter().map(|&e| FocusPoint::new(e, 1000.0)).collect();
         (0..frames)
             .filter(|&f| {
                 for (id, light) in (0..).zip(at(f)) {
@@ -326,6 +344,22 @@ mod tests {
         let hall = |f| if f < 100 { 100.0 } else { 0.0 };
         let found = changes(200, |f| vec![(0.3, 100.0), (11.0, hall(f))]);
         assert_eq!(found, [100]);
+    }
+
+    #[test]
+    fn a_rooms_only_lamp_changes_beside_another_view_among_floodlights() {
+        let far = DVec3::X * 500.0;
+        let room = |f| if f < 100 { 100.0 } else { 0.0 };
+        let found = changes_seen(&[DVec3::ZERO, far], 200, FRAME, |f| {
+            vec![lamp(3.0, room(f)), lamp(505.0, 1e6)]
+        });
+        assert_eq!(found, [100]);
+    }
+
+    #[test]
+    fn a_lamp_that_switches_in_a_long_frame_changes() {
+        let at = |f| if f < 10 { 100.0 } else { 0.0 };
+        assert_eq!(changes_of(20, 5.0, |f| vec![lamp(3.0, at(f))]), [10]);
     }
 
     #[test]

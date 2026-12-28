@@ -41,6 +41,7 @@ exr.workspace = true
 half.workspace = true
 image = { workspace = true, features = ["png", "jpeg"] }
 log.workspace = true
+mimalloc.workspace = true
 png.workspace = true
 gltf = { version = "1.4.1", default-features = false }
 openusd.workspace = true
@@ -94,6 +95,10 @@ name = "dielectrics"
 path = "dielectrics.rs"
 
 [[example]]
+name = "night-scenes"
+path = "night-scenes.rs"
+
+[[example]]
 name = "many-lights"
 path = "many-lights.rs"
 
@@ -132,10 +137,6 @@ path = "tree-viewer.rs"
 [[example]]
 name = "forest"
 path = "forest.rs"
-
-[[example]]
-name = "content"
-path = "content.rs"
 
 [[example]]
 name = "cornell-box"

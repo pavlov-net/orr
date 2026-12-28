@@ -256,6 +256,31 @@ fn a_deep_fall_of_light_leaves_room_for_highlights() {
     assert_clean();
 }
 
+/// With a bound on how far the exposure goes from what the view is used to, night after daylight is
+/// found once, and not lost again by a pre-exposure that fits the bounded exposure.
+#[test]
+fn night_after_daylight_is_found_once_under_a_bound() {
+    let mut h = Harness::new(SIDE, SIDE);
+    h.set_image(&vec![1e4; h.pixels()]);
+    let output = ViewOutput {
+        exposure: Exposure::Auto(AutoExposure {
+            physiological: Some(Physiological::default()),
+            ..AutoExposure::default()
+        }),
+        ..ViewOutput::default()
+    };
+    let mut last = settle(&mut h, 1.0, &output);
+    let mut steps = 0;
+    for f in 0..120 {
+        let t = h.frame(5e-9, &output, None);
+        steps += usize::from(t.pre_exposure != last.pre_exposure);
+        assert!(f < 20 || t.metered_ev100.is_some(), "frame {f}: {t:?}");
+        last = t;
+    }
+    assert!(steps <= 4, "{steps} steps");
+    assert_clean();
+}
+
 #[test]
 fn bright_and_dark_scenes_fit_rgba16f() {
     let mut h = Harness::new(SIDE, SIDE);

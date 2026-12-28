@@ -4,11 +4,13 @@
 use orr_gpu::{
     Allocation, CommandList, ComputePipeline, Device, GpuPtr, Hazards, MemoryKind, Stages,
 };
+use orr_scene::SceneFeatures;
 
 use crate::scene::{FRAME_SLOTS, Ring, ScenePass, WorldCacheSettings, device_local};
-use crate::shaders::types::{WorldCacheGpu, WorldCacheStatsGpu};
+use crate::shaders::types::{WalkCount, WorldCacheGpu, WorldCacheStatsGpu};
 use crate::shaders::world_cache::{
-    CACHE_ANEW_FRAMES, CACHE_ANEW_SAMPLES, CACHE_RESPONSIVE_SAMPLES, COUNTERS, resolve,
+    CACHE_ANEW_FRAMES, CACHE_ANEW_SAMPLES, CACHE_RESPONSIVE_SAMPLES, CELLS_PER_WALK_COUNT,
+    COUNTERS, resolve,
 };
 use crate::{Error, KernelSet, pipeline};
 
@@ -16,7 +18,7 @@ use crate::{Error, KernelSet, pipeline};
 const RESOLVE_GROUP: u64 = 256;
 const RESOLVE_ROW: u64 = 4096;
 
-/// Largest [`WorldCacheSettings::capacity_log2`]: 2 GiB of cells.
+/// Largest [`WorldCacheSettings::capacity_log2`]: 2.25 GiB of cells.
 pub const MAX_CAPACITY_LOG2: u32 = 26;
 
 /// The world cache after one frame's resolve.
@@ -55,7 +57,7 @@ pub(crate) struct WorldCache {
     resolved: Allocation<[u32; 2]>,
     change: Allocation<u32>,
     premultiplied: Option<Premultiplied>,
-    walks: Allocation<u32>,
+    walks: Allocation<WalkCount>,
     counters: Allocation<u32>,
     readback: Allocation<WorldCacheStatsGpu>,
     roots: Ring<WorldCacheGpu>,
@@ -139,7 +141,11 @@ impl WorldCache {
             resolved: device_local(device, capacity, "world cache radiance")?,
             change: device_local(device, capacity, "world cache change")?,
             premultiplied,
-            walks: device_local(device, capacity, "walks through glass")?,
+            walks: device_local(
+                device,
+                capacity / u64::from(CELLS_PER_WALK_COUNT),
+                "walks through glass",
+            )?,
             counters: device_local(device, u64::from(COUNTERS), "world cache counters")?,
             readback: device.gpu_malloc(
                 MemoryKind::Readback,
@@ -176,13 +182,11 @@ impl WorldCache {
         slot: usize,
         pass: &ScenePass,
     ) {
-        let (scene, focus, frame) = (pass.scene, pass.focus, pass.frame);
         let changes =
             std::mem::replace(&mut self.brightness_changes, pass.tables.brightness_changes);
-        let changed = changes != self.brightness_changes;
-        self.since_change = match changed {
-            true => 0,
-            false => self.since_change.saturating_add(1),
+        self.since_change = match changes == self.brightness_changes {
+            true => self.since_change.saturating_add(1),
+            false => 0,
         };
         let anew = self.since_change < CACHE_ANEW_FRAMES;
         let s = &self.settings;
@@ -204,7 +208,7 @@ impl WorldCache {
                     .map_or(GpuPtr::NULL, |p| p.resolved.gpu()),
                 counters: self.counters.gpu(),
                 walks: self.walks.gpu(),
-                focus,
+                focus: pass.focus,
                 lod_scale: s.lod_scale,
                 capacity_mask: (capacity - 1) as u32,
                 base_cell_log2: s.base_cell_log2,
@@ -220,14 +224,18 @@ impl WorldCache {
             slot,
             resolve::Root {
                 cache,
-                scene,
+                scene: pass.scene,
                 stats: self.readback.gpu().offset(slot as u64),
                 capacity: capacity as u32,
                 cell_lifetime: s.cell_lifetime,
                 max_temporal_samples: s.max_temporal_samples,
                 clear: u32::from(std::mem::take(&mut self.clear)),
-                frame: frame as u32,
-                lights_changed: u32::from(changed),
+                frame: pass.frame as u32,
+                lights_changed: u32::from(self.since_change == 0),
+                folds: u32::from(pass.features.contains(SceneFeatures::INTERIORS)),
+                _pad0: 0,
+                _pad1: 0,
+                _pad2: 0,
             },
         );
         let groups = capacity.div_ceil(RESOLVE_GROUP);

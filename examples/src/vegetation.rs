@@ -1767,10 +1767,6 @@ impl DenseVegetation {
                     size: 0.05,
                     time: t,
                     previous_time: previous,
-                    per_cluster: PARTICLES_PER_CLUSTER,
-                    _pad0: 0,
-                    _pad1: 0,
-                    _pad2: 0,
                 })
                 .expect("particle root");
             c.cmd.dispatch(

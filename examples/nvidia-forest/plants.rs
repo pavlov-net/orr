@@ -52,8 +52,6 @@ const SUNK: f64 = 0.02;
 /// Tries at a place that grows a plant within its square.
 const TRIES: usize = 20;
 const TEXTURE_SIZE: u32 = 4096;
-/// Of the files of an archive's plants, which the cook holds all at once.
-const ARCHIVE_BYTES: u64 = 200_000_000;
 /// The page source of each archive.
 const PAGES: &str = "forest";
 /// What light through a leaf takes on over what it reflects: the sample's tint of a leaf lit from
@@ -257,29 +255,14 @@ fn species_of(config: &Config, file: &Path) -> String {
     first.as_os_str().to_string_lossy().into_owned()
 }
 
-/// The plants each archive holds, by its name, with their sizes and their indices in the size's
-/// list: a species, or as much of one as [`ARCHIVE_BYTES`] allows.
+/// The plants of each species, which has an archive by its name, with their sizes and their indices
+/// in the size's list.
 pub(crate) fn groups(config: &Config) -> BTreeMap<String, Vec<(Size, usize)>> {
     let mut all = BTreeMap::<_, Vec<_>>::new();
-    let mut species = BTreeMap::<_, (usize, u64)>::new();
     for size in Size::ALL {
         for (index, file) in config.plants[size as usize].iter().enumerate() {
-            let about = std::fs::metadata(file);
-            let bytes = about
-                .unwrap_or_else(|e| panic!("{}: {e}", file.display()))
-                .len();
-            let name = species_of(config, file);
-            let (groups, held) = species.entry(name.clone()).or_default();
-            if *groups == 0 || *held + bytes > ARCHIVE_BYTES {
-                (*groups, *held) = (*groups + 1, 0);
-            }
-            *held += bytes;
-            let group = if *groups == 1 {
-                name
-            } else {
-                format!("{name}.{groups}")
-            };
-            all.entry(group).or_default().push((size, index));
+            let species = species_of(config, file);
+            all.entry(species).or_default().push((size, index));
         }
     }
     all

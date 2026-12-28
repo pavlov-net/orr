@@ -1,6 +1,6 @@
-// Emissive particles drifting over the ground: one thread per cluster places `per_cluster`
-// particles, each a small octahedron of six vertices, on slow loops around fixed homes within
-// `radius` of the swarm's center, and emits the cluster as the octahedra topology. Last frame's
+// Emissive particles drifting over the ground: one thread per cluster places 16 particles,
+// each a small octahedron of six vertices, on slow loops around fixed homes within `radius`
+// of the swarm's center, and emits the cluster as the octahedra topology. Last frame's
 // positions go to the batch's previous buffer.
 #include "orr_root.h"
 import orr_shaders;
@@ -19,12 +19,10 @@ struct Root
     float size;          // m, center to tip
     float time;          // s
     float previous_time;
-    uint per_cluster;
-    uint _pad0;
-    uint _pad1;
-    uint _pad2;
 }
 ORR_ROOT(Root);
+
+static const uint PARTICLES = 16;
 
 // Particle `i`'s center at time `t`.
 float3 particle(Heights h, uint i, float t)
@@ -47,14 +45,14 @@ void main(uint3 id: SV_DispatchThreadID)
     if (id.x >= root.clusters)
         return;
     ProducerBatch b = root.scene.batches[root.producer];
-    uint first = alloc_vertices(b, root.per_cluster * 6);
+    uint first = alloc_vertices(b, PARTICLES * 6);
     if (first == NO_ROOM)
         return;
     Heights h = root.meadow.ground;
     float3 tips[6] = { float3(1, 0, 0), float3(-1, 0, 0), float3(0, 1, 0), float3(0, -1, 0), float3(0, 0, 1), float3(0, 0, -1) };
-    for (uint k = 0; k < root.per_cluster; k++)
+    for (uint k = 0; k < PARTICLES; k++)
     {
-        uint i = id.x * root.per_cluster + k;
+        uint i = id.x * PARTICLES + k;
         float3 c = particle(h, i, root.time);
         float3 c0 = particle(h, i, root.previous_time);
         for (uint v = 0; v < 6; v++)

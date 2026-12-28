@@ -87,10 +87,10 @@ static const uint DIELECTRIC_LINKED_MEDIUM = 1 << 4;
 
 // `PathRoot.cache_flags`: paths may end in the world cache.
 [Host] public static const uint CACHE_TERMINATE = 1 << 0;
-// A view's sparse paths (`ViewLighting::sparse_paths`, under MAY2_SPARSE_PATHS): each block's full
-// path (LIGHT_FULL_PATHS) feeds the cells of the opaque vertices it meets as an update path does,
-// and every other pixel's path may end where its first bounce ray meets a surface whose world cache
-// cell holds settled premultiplied light (`sparse_end`).
+// A view's sparse paths (`ViewLighting::sparse_paths`, under MAY2_SPARSE_PATHS): a full path
+// (LIGHT_FULL_PATHS, `full_feeds`) feeds the cells of the opaque vertices it meets as an update path
+// does, and every other pixel's path may end where its first bounce ray meets a surface whose world
+// cache cell holds settled premultiplied light (`sparse_end`).
 [Host] public static const uint CACHE_SPARSE = 1 << 1;
 // Under sparse paths, the roughness from which a bounce ray that left a specular lobe ends early
 // wherever its cell has settled, once it is longer than CACHE_MIN_RAY_CELLS cells. A smoother
@@ -139,6 +139,9 @@ static const uint WALK_STREAM = 0x85EBCA6B;
 
 // Separates the pixel subset's sample from the path's.
 static const uint SUBSET_STREAM = 0x27D4EB2F;
+
+// Separates the draw of the full path that feeds the world cache (`full_feeds`) from the others.
+static const uint FEED_STREAM = 0x7ED558CD;
 
 // Separates an update path's samples from the view path's of the same pixel.
 public static const uint UPDATE_STREAM = 0x9E3779B9;
@@ -1483,15 +1486,16 @@ public bool walks_for_block(PathRoot r)
     return may2(MAY2_MANIFOLDS) && walks_apart(r) && full_launch(r);
 }
 
-// Whether the full path of `pixel` feeds the world cache under sparse paths: one of each 4 x 4 pixels.
-// Where full paths take the light through solid glass for smaller blocks (`walks_apart`), the others
-// end in the cache as paths that are not full do.
+// Whether the full path of `pixel` feeds the world cache under sparse paths: every one, or one of
+// each 2 x 2 blocks' where full paths take the light through solid glass for smaller blocks
+// (`walks_apart`). The others end in the cache as paths that are not full do.
 public bool full_feeds(PathRoot r, uint2 pixel)
 {
     if (!walks_apart(r))
         return true;
-    uint h = pcg3d(uint3(pixel / 4, r.frame)).y;
-    return all((pixel / 2) % 2 == uint2(h >> 31, (h >> 30) & 1));
+    uint2 block = pixel >> firstbitlow(r.block);
+    uint h = pcg3d(uint3(block / 2, hash_combine(r.seed ^ FEED_STREAM, r.frame))).y;
+    return all(block % 2 == uint2(h >> 31, (h >> 30) & 1));
 }
 
 // Whether the root's view runs sparse paths.

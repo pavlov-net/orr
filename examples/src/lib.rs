@@ -29,6 +29,7 @@ use orr_jolt as _;
 
 use crate::shaders::types::{ForestLand, Meadow, Mountains};
 
+pub mod changes;
 pub mod creature;
 pub mod fetch;
 pub mod field;
@@ -45,6 +46,10 @@ pub mod sun_shade;
 pub mod town;
 pub mod vegetation;
 pub mod window;
+
+/// mimalloc, as in the `orr_cook` command: many examples cook what they show.
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 /// The examples' compiled kernels and the Rust types of their Slang structs.
 pub mod shaders {
