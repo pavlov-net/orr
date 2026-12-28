@@ -107,7 +107,8 @@ CPU too and have tests in `tests/shader_math`.
 
 ## Constructs that break
 
-The build's `Metal` and `PointerStep` lints catch the common forms. Beyond them:
+The build's `Metal`, `PointerStep` and `SplitHalves` lints catch the common forms, and `Undefined`
+catches a read of a value nothing has set. Beyond them:
 
 - Metal can't take the address of an array element (`&cdf[0]`), and can't emit a struct holding
   a pointer to its own type. Hold a byte pointer instead.

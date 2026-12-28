@@ -24,8 +24,6 @@ import orr_scene.gbuffer;
 import orr_scene.surface;
 import orr_lighting.environment;
 import orr_lighting.light_sampling;
-import orr_lighting.light_places;
-import orr_lighting.world_cache;
 
 extern struct Surface : ISurfaces = StandardSurface;
 
@@ -62,12 +60,6 @@ struct Root
     uint seed;
     uint fed_lights;
     uint fed_entries;
-    // Experiment: draws each ready-drawn sample is resampled from for a surface of its tile; 0 for
-    // one draw as it comes.
-    uint resample;
-    uint _pad0;
-    // The world cache with the view's lights by place.
-    WorldCacheGpu* cache;
 }
 ORR_ROOT(Root);
 
@@ -337,9 +329,6 @@ void main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID, uint lane: SV
     {
         out.count = count;
         out.share = count > 0 ? root.share * float(surfaces[1]) / float(max(surfaces[0], 1u)) : 0.0;
-        // Resampled samples serve a tile without feedback too.
-        if (root.resample > 0 && !(out.share > 0.0))
-            out.share = 1e-6;
         // One vertex each that the light reached and missed beside those counted: a half without
         // any.
         out.directional_seen = clamp(float(surfaces[3] + 1) / float(surfaces[2] + 2), SEEN_MIN, 1.0 - SEEN_MIN);
@@ -578,25 +567,6 @@ void refine(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
     write_lookup(at, lane, LOCAL_LIGHTS, n);
 }
 
-// Experiment: `local_draw`, resampled from `count` draws for surface `g` of the sampler's tile, in
-// cell `cell` of the lights by place (null for none).
-LightSample resampled_draw<S : ISurfaces>(LightSetGpu* set, LocalLights* local, GSurface g, float3 eye, PlaceCell* cell, uint count, inout Sampler rng)
-{
-    DrawSurface at = draw_surface(g, eye);
-    ResampledDraw r = ResampledDraw.none();
-    for (uint m = 0; m < count; m++)
-    {
-        float choice = (float(m) + rng.next()) / float(count);
-        uint pick = rng.next_bits();
-        uint2 bits = uint2(rng.next_bits(), rng.next_bits());
-        float4 u = rng.next4();
-        float2 point = rng.next2();
-        LightSample s = mixture_sample<S>(set, local, choice, mulhi(pick, TILE_COUNT * TILE_SIZE), pick, bits, u);
-        r.add(set, at, s, 1.0, point, rng.next2(), cell != nullptr ? place_visibility(cell, s.light) : 1.0);
-    }
-    return r.finish(rng.next());
-}
-
 // One group per tile, a thread per sample its vertices read ready drawn (`local_draw`): none
 // where its sampler has no share, whose vertices read the light tiles themselves.
 [shader("compute")]
@@ -608,24 +578,5 @@ void presample(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
     if (!(local.share > 0.0))
         return;
     Sampler rng = Sampler(uint2(tile, lane), root.frame, root.seed ^ 0x6c6f6361u);
-    if (root.resample > 0)
-    {
-        // Each sample takes a surface of its own, spread over the tile's rows.
-        uint k = 2 * lane + (rng.next_bits() & 1);
-        int2 at = int2(group.xy * LOCAL_TILE + uint2(k % LOCAL_TILE, k / LOCAL_TILE)) - int2(local_tile_offset(root.frame, root.seed));
-        uint2 pixel = uint2(max(at, int2(0)));
-        if (all(at >= 0) && all(pixel < root.gbuffer.extent) && root.gbuffer.depth.get<Texture2D<float>>().Load(int3(pixel, 0)) > 0.0)
-        {
-            GSurface g = load_gsurface(root.view, root.gbuffer, pixel);
-            LightPlacesGpu* places = light_places(root.cache);
-            PlaceCell* cell = nullptr;
-            if (places != nullptr)
-                cell = place_cell(places, root.cache, root.set.scene, g.position, g.normal, rng.next_bits());
-            local.samples[lane] = resampled_draw<Surface>(root.set, local, g, root.view.eye_render.xyz, cell, root.resample, rng);
-            return;
-        }
-    }
-    // Lanes that resample lie by rows, so those that find no surface aren't spread over the mixture.
-    uint draw = root.resample > 0 ? mulhi(rng.next_bits(), LOCAL_DRAWS) : lane;
-    local.samples[lane] = local_draw<Surface>(root.set, local, draw, rng);
+    local.samples[lane] = local_draw<Surface>(root.set, local, lane, rng);
 }

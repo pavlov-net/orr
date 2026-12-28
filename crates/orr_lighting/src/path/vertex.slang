@@ -29,11 +29,8 @@ import orr_lighting.media;
 import orr_lighting.environment;
 import orr_lighting.froxels;
 import orr_lighting.light_sampling;
-import orr_lighting.light_places;
 import orr_lighting.shadow;
 import orr_lighting.specialize;
-import orr_lighting.neural_cache;
-import orr_lighting.neural_tables;
 import orr_lighting.world_cache;
 import orr_lighting.path;
 import orr_lighting.path.common;
@@ -109,24 +106,6 @@ public uint4* sparse_feed_words(PathRoot r, uint slot, uint opaque, bool full)
 bool sparse_feed_set(uint4* feed)
 {
     return (load_coherent(feed + 1).w & SPARSE_FEED_SET) != 0;
-}
-
-// Under sparse paths, keeps `answer`, the light a table or network gave the path in `slot` at its
-// `opaque`th opaque vertex, out of what it feeds the cells of its vertices so far: fed on each
-// other's light, the two would grow any error of theirs by all the bounces of a closed space.
-// `traced`: the path goes on for the light itself; else they get nothing.
-void feed_apart(PathRoot r, uint slot, uint opaque, float3 answer, bool traced)
-{
-    if (!sparse_paths(r) || !from_view(r) || replays_paths(r) || companion_launch(r))
-        return;
-    bool full = full_launch(r);
-    for (uint i = 1; i <= (full ? min(opaque, SPARSE_FEEDS) : 1); i++)
-    {
-        uint4* feed = sparse_feed_words(r, slot, i, full) + 1;
-        uint4 w = load_coherent(feed);
-        if ((w.w & SPARSE_FEED_SET) != 0)
-            store_coherent(feed, uint4(asuint(asfloat(w.xyz) + answer), traced ? w.w : w.w & ~SPARSE_FEED_SET));
-    }
 }
 
 // Whether the view path in `slot`, whose flags are `flags`, may end in the cache's cell
@@ -313,15 +292,11 @@ float walk_share(PathRoot r, uint2 pixel, uint dimension)
 {
     if (!path_manifolds(r) || replays_paths(r))
         return 0.0;
-    // Each job's chance is drawn where its ray met the glass instead (`draw_walk`).
-    if (from_view(r) && neural_walks(r.cache))
-        return 1.0;
-    uint one_in = from_update(r) ? UPDATE_WALKS : path_trial_number(r, EXP_WALKS_AT);
-    if (one_in <= 1)
+    if (!from_update(r))
         return 1.0;
     Sampler rng = Sampler(pixel, r.frame, r.seed ^ UPDATE_WALK_STREAM);
     rng.dimension = dimension;
-    return rng.next() < 1.0 / float(one_in) ? float(one_in) : 0.0;
+    return rng.next() < 1.0 / float(UPDATE_WALKS) ? float(UPDATE_WALKS) : 0.0;
 }
 
 // Whether light pick `k` is a directional light's, which no ray reaches from inside an interior
@@ -459,7 +434,7 @@ float inside_length(PathWords at, float3 dir, float t)
 
 // The normal the vertex a path's ray left draws its directional lights at (`vertex_nee_normal`), of
 // its flags `flags` and second hot word `w1`: none (0) where the ray left a point in a medium.
-public float3 left_normal(uint flags, uint4 w1)
+float3 left_normal(uint flags, uint4 w1)
 {
     if (may_scatter() && (flags & HOT_MEDIUM) != 0)
         return float3(0.0);
@@ -939,20 +914,6 @@ struct LightPick
     uint position;
     uint triangle;
     bool local;                 // the candidates came from a mixture with the local sampler's
-    LightSecond second;
-}
-
-// Experiment: a second winner of the same candidates, by draws of its own (NEURAL_SECOND). Its weight
-// and the first's are halves, and where both are one candidate the first holds all.
-struct LightSecond
-{
-    float3 dir;
-    float distance;
-    float3 radiance;
-    float pdf;
-    uint kind;
-    uint light;
-    float weight;
 }
 
 // Draws the light candidates of the vertex at `position` with shading normal `normal`, weighed by
@@ -966,7 +927,7 @@ struct LightSecond
 // (`FirstLight`), drawn ahead, it is the lone candidate in place of the tile's. `run` and
 // `weight_one` say how the vertex weighs the winner, as for `picked_light`. `pick_values` evaluates
 // the winner.
-LightPick resample_light<let LOCAL : bool, B : ILightDensity>(PathRoot r, B b, float3 position, float3 normal, uint2 pixel, uint candidates, bool estimates, float run, bool weight_one, bool local, inout Sampler rng, FirstLight* given = nullptr, bool two = false)
+LightPick resample_light<let LOCAL : bool, B : ILightDensity>(PathRoot r, B b, float3 position, float3 normal, uint2 pixel, uint candidates, bool estimates, float run, bool weight_one, bool local, inout Sampler rng, FirstLight* given = nullptr)
 {
     LightSetGpu* set = r.set;
     LightPick k;
@@ -983,7 +944,6 @@ LightPick resample_light<let LOCAL : bool, B : ILightDensity>(PathRoot r, B b, f
     k.position = 0;
     k.triangle = 0;
     k.local = false;
-    k.second = {};
     uint end = rng.dimension + 6 + 2 * candidates;
     NeeVertex v = nee_vertex(set, position, normal, pixel, nullptr);
     if (LOCAL && local)
@@ -991,11 +951,6 @@ LightPick resample_light<let LOCAL : bool, B : ILightDensity>(PathRoot r, B b, f
         v.local = pixel_local_lights(r, pixel);
         k.local = v.local != nullptr;
     }
-    // Experiment: a vertex with no local sampler draws from the lights by place.
-    LightSample* placed = nullptr;
-    LightPlacesGpu* places = light_places(r.cache);
-    if (places != nullptr && v.local == nullptr && given == nullptr && estimates && any(normal != 0.0))
-        placed = place_samples(places, r.cache, r.scene, position, normal, pcg(asuint(position.x) ^ pcg(asuint(position.y) ^ rng.dimension)));
     if (estimates && !b.specular_only())
     {
         // The tile candidates' picks are evenly spaced from one draw, so that no two take one
@@ -1009,75 +964,22 @@ LightPick resample_light<let LOCAL : bool, B : ILightDensity>(PathRoot r, B b, f
         float light = 0.0;
         float won = 1.0;
         bool walks = tracks_may() && path_tracks(r);
-        // Experiment: candidates count by how often shadow rays from about here reached their light.
-        bool sees = neural_shadows_pick(r.cache) && !path_reference(r) && any(normal != 0.0);
-        bool hints = LOCAL && local && v.local != nullptr && neural_hints(r.cache) && !path_reference(r);
-        uint place = sees ? shadow_place(r.cache, r.scene, position) : 0;
         // The winner stays live as the candidate it is, and is drawn once more past the last one.
         uint winner = count;
-        uint other = count;
-        bool halves = two && neural_halves(r.cache);
-        float other_light = 0.0;
-        float other_won = 1.0;
-        float sun = 0.0;
-        float sun_target = 1.0;
-        float sun_seen = 0.5;
-        float part = 0.5;
-        uint other_draw = two ? pcg(rng.next_bits() ^ 0x7365636f) : 0;
         uint first = rng.dimension;
-        for (uint n = 0; n <= count + (two ? 1 : 0); n++)
+        for (uint n = 0; n <= count; n++)
         {
-            bool again = n >= count;
-            // The directional light has a ray of its own as often as the rays would best share out,
-            // up to always, and the halves of the other candidates then share the second.
-            if (two && n == count && sun > 0.0)
-            {
-                other_draw = pcg(other_draw);
-                float chance = min(2.0 * directional_chance(sun, 0.5 * (light + other_light), sun_seen), 1.0);
-                if (unit_float(other_draw) < chance)
-                {
-                    other_draw = pcg(other_draw);
-                    float both = light + other_light;
-                    if (unit_float(other_draw) * both < light)
-                    {
-                        other = winner;
-                        other_won = won;
-                    }
-                    other_light = 0.5 * both;
-                    winner = tiles;
-                    light = sun / chance;
-                    won = sun_target;
-                    part = 1.0;
-                }
-            }
-            // The other's light alone: the first's half of the candidates brought none.
-            if (two && n == count && winner == count)
-            {
-                winner = other;
-                light = other_light;
-                won = other_won;
-                other = count;
-            }
+            bool again = n == count;
             if (again && winner == count)
                 break;
-            uint i = again ? n == count ? winner : other : n;
+            uint i = again ? winner : n;
             rng.dimension = first + 2 * i;
             bool directional = may(MAY_DIRECTIONAL) && i == tiles;
             ResolvedLightSample c;
             if (directional)
                 c = nee_directional_draw(set, v, rng);
             else
-                c = nee_tile_candidate<LOCAL>(set, v, local, pick + i * stride, rng, given, placed, PLACE_DRAWS);
-            if (two && n > count)
-            {
-                k.second.dir = c.dir;
-                k.second.distance = c.distance;
-                k.second.radiance = c.radiance;
-                k.second.pdf = c.pdf;
-                k.second.kind = c.kind;
-                k.second.light = c.light;
-                break;
-            }
+                c = nee_tile_candidate<LOCAL>(set, v, local, pick + i * stride, rng, given);
             if (again)
             {
                 k.dir = c.dir;
@@ -1092,8 +994,6 @@ LightPick resample_light<let LOCAL : bool, B : ILightDensity>(PathRoot r, B b, f
                     k.position = c.position;
                     k.triangle = c.triangle;
                 }
-                if (two && other != winner && other != count)
-                    continue;
                 break;
             }
             float u = rng.next();
@@ -1108,61 +1008,20 @@ LightPick resample_light<let LOCAL : bool, B : ILightDensity>(PathRoot r, B b, f
             if (walks && walks_kind(c.kind))
                 share = max(share, directional && path_manifolds(r) ? INV_FOUR_PI : min(density, INV_FOUR_PI));
             float target = luminance_rec2020(c.radiance) * share;
-            // Experiment: a light that reached none of the tile's vertices in the last frame is likely
-            // hidden from this one too.
-            if (!c.reached && hints)
-                target *= r.cache.neural.unreached;
-            if (sees)
-                target *= shadow_share(r.cache, shadow_cell(place, directional ? JOB_FIRST_DIRECTIONAL : c.light));
             // The candidate's density in the vertex's mixture holds its technique's share, by which
             // neither is drawn here.
-            float w = target / (c.pdf * c.drawn) * (directional ? v.share : (1.0 - v.share) / float(candidates));
+            float w = target / c.pdf * (directional ? v.share : (1.0 - v.share) / float(candidates));
             // A first light drawn ahead is the lone candidate, weighed as the draw it won.
             if (given != nullptr && !directional)
                 w *= abs(given.scale);
             if (!(w > 0.0) || !isfinite(w))
                 continue;
             bool wins;
-            float seen = 0.5;
-            if (directional && LOCAL && local && v.local != nullptr)
-                seen = v.local.directional_seen;
-            // Each of two winners may have half of the candidates, which they then never share.
-            float others = w;
-            if (two && halves)
-            {
-                if (directional)
-                {
-                    sun = w;
-                    sun_target = target;
-                    sun_seen = seen;
-                    continue;
-                }
-                others = (i & 1) != 0 ? 2.0 * w : 0.0;
-                w = 2.0 * w - others;
-            }
-            if (two)
-            {
-                other_draw = pcg(other_draw);
-                float other_u = unit_float(other_draw);
-                if (directional)
-                {
-                    float chance = directional_chance(others, other_light, seen);
-                    wins = other_u < chance;
-                    other_light = wins ? others / chance : other_light / (1.0 - chance);
-                }
-                else
-                {
-                    other_light += others;
-                    wins = other_u * other_light < others;
-                }
-                if (wins)
-                {
-                    other = i;
-                    other_won = target;
-                }
-            }
             if (directional)
             {
+                float seen = 0.5;
+                if (LOCAL && local && v.local != nullptr)
+                    seen = v.local.directional_seen;
                 float chance = directional_chance(w, light, seen);
                 wins = u < chance;
                 light = wins ? w / chance : light / (1.0 - chance);
@@ -1179,11 +1038,6 @@ LightPick resample_light<let LOCAL : bool, B : ILightDensity>(PathRoot r, B b, f
             }
         }
         k.weight = light / won;
-        if (two && other != winner)
-        {
-            k.weight *= part;
-            k.second.weight = other != count ? part * other_light / other_won : 0.0;
-        }
     }
     rng.dimension = end;
     return k;
@@ -1193,13 +1047,12 @@ LightPick resample_light<let LOCAL : bool, B : ILightDensity>(PathRoot r, B b, f
 // `chained` holds, and beside it toward the direction `wi` the vertex's scatter drew, where it
 // `scatters` other than by a delta lobe, into `f`, `pdf` and `diffuse`, and where `extra` holds,
 // toward `extra_dir` into `extra_f`.
-void pick_values<B : IVertexScatter>(B b, inout LightPick k, bool chained, float3 keep, bool scatters, float3 wi, out float3 f, out float pdf, out float3 diffuse, bool extra, float3 extra_dir, out float3 extra_f, out float extra_pdf)
+void pick_values<B : IVertexScatter>(B b, inout LightPick k, bool chained, float3 keep, bool scatters, float3 wi, out float3 f, out float pdf, out float3 diffuse, bool extra, float3 extra_dir, out float3 extra_f)
 {
     f = float3(0.0);
     pdf = 0.0;
     diffuse = float3(0.0);
     extra_f = float3(0.0);
-    extra_pdf = 0.0;
     // The extra direction's value, the winner's and the scatter's. A loop evaluates the BSDF at one
     // place in the stage, but holds the three directions and what the first two gave across its
     // turns, which Metal's compiler spills to every thread's stack: there each has its own copy.
@@ -1217,8 +1070,9 @@ void pick_values<B : IVertexScatter>(B b, inout LightPick k, bool chained, float
             f = b.eval_and_pdf(wi, pdf, diffuse);
         if (extra)
         {
+            float density;
             float3 share;
-            extra_f = b.eval_and_pdf(extra_dir, extra_pdf, share);
+            extra_f = b.eval_and_pdf(extra_dir, density, share);
         }
         break;
     default:
@@ -1232,10 +1086,7 @@ void pick_values<B : IVertexScatter>(B b, inout LightPick k, bool chained, float
             if (i == 0 || (i == 1 ? k.weight > 0.0 : scatters))
                 f = b.eval_and_pdf(i == 0 ? extra_dir : i == 1 ? k.dir : wi, pdf, diffuse);
             if (i == 0)
-            {
                 extra_f = f;
-                extra_pdf = pdf;
-            }
             else if (i == 1)
             {
                 k.f = chained ? chain_value(f, diffuse, keep) : f;
@@ -1476,15 +1327,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         {
             uint layers = met_layers(cold) + 1;
             store_met_layers(cold, layers);
-            uint deepest = r.dielectric_depth;
-            // Past so many layers the next few go on by chance, weighed up.
-            uint start = path_trial_number(r, photon ? EXP_PHOTON_ROULETTE_AT : scattered > 0 ? EXP_BOUNCE_ROULETTE_AT : EXP_VIEW_ROULETTE_AT);
-            if (start != 0 && layers > start && layers <= min(deepest, start + EXP_GLASS_DRAWS) && !first)
-            {
-                alive = rng.next() < EXP_GLASS_SURVIVES;
-                throughput /= EXP_GLASS_SURVIVES;
-            }
-            if (layers > deepest && !first)
+            if (layers > r.dielectric_depth && !first)
             {
                 straight_on = !photon && on.glass(b) > 0.0;
                 split = split && !straight_on;
@@ -1494,7 +1337,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             }
         }
     }
-    if (alive && cache && (!first || (!photon && !update && r.cache.neural != nullptr && path_trial(r, EXP_FIRST_ENDS))) && !LAYER && (!UNIFORM_REORDER || input.y != PAYLOAD_MISSED))
+    if (alive && cache && !first && !LAYER && (!UNIFORM_REORDER || input.y != PAYLOAD_MISSED))
     {
         CacheCell cell = cache_cell(r.cache, r.scene, g.position, cache_normal(g), u_cell, true);
         // A cell holds its voxel's mean light, which a ray no longer than a few of its edges can
@@ -1503,19 +1346,6 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         // cell of too few samples. The last bounce ends in the cache regardless, since no ray past
         // it finds the light another way.
         bool last = opaque == r.max_bounces + 2;
-        bool takes = cache_takes(b);
-        // Whether the path ends in the neural cache's light rather than the world cache's.
-        // A block's full path teaches the caches under sparse paths, as an update path does.
-        bool teaches = update || (sparse_paths(r) && full_launch(r));
-        bool broad = takes;
-        bool neural = neural_answers(r.cache, teaches, takes, g.bsdf.specular_roughness);
-        takes = takes || neural;
-        if (!update && !photon)
-        {
-            takes = takes || (was_diffuse && path_trial(r, EXP_NARROW_AFTER_DIFFUSE));
-            uint trial = first ? EXP_FIRST_ENDS : opaque == 1 ? EXP_GLASS_ENDS : was_diffuse ? EXP_DIFFUSE_ENDS : EXP_MIRROR_ENDS;
-            last = last || (takes && !walks && path_trial(r, trial));
-        }
         // The longest edge of a cell this path may end in.
         float widest = t / CACHE_MIN_RAY_CELLS;
         if (!update && !was_diffuse)
@@ -1529,50 +1359,21 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         {
             // An update path also skips the cell it last added to, whose light would feed on itself.
             fed = load_coherent(path_record(r, slot) + UPDATE_CELL_AT).xyz;
-            ends = scattered >= 2 && (last || (apart && takes)) && !cache_key_over(cell.key, fed);
+            ends = scattered >= 2 && (last || (apart && cache_takes(b))) && !cache_key_over(cell.key, fed);
         }
         else
         {
             // A cell holds its voxel's mean light, not how a walk spreads light below the surface: a
             // vertex that may walk goes on.
-            ends = last || (!walks && apart && takes);
+            ends = last || (!walks && apart && cache_takes(b));
             if (FIRST != 1 && ends && sparse_paths(r))
             {
                 ends = sparse_may_end(r, slot, flags, opaque, last, cell.key, fed);
                 alone = !ends && walks_for_block(r);
             }
         }
-        uint from = (r.cache_flags >> CACHE_YOUNG_AT) & 3;
-        bool young = update ? opaque >= 3 && (r.cache_flags & CACHE_YOUNG_UPDATE) != 0 : from != 0 && opaque > from;
         float3 cached;
-        if (first && !(neural && ends))
-        {
-        }
-        else if (neural && ends)
-        {
-            if (broad && !first && apart && neural_fills(r.cache.neural) && cache_lookup(r.cache, r.scene, cell, g.position, cache_normal(g), rng, cached, false, widest, fed))
-            {
-                if (along)
-                    added += throughput * cache_albedo(b.albedo(), g.bsdf) * cached;
-            }
-            else if (along)
-            {
-                LobeAlbedo lobes = b.albedo();
-                NeuralQuery q;
-                float4 u_entry = float4(u_cell, rng.next());
-                neural_entries(r.cache.neural, r.cache, r.scene, g.position, u_entry, q.entry);
-                bool raw = neural_raw(r.cache.neural);
-                q.normal = raw ? cache_normal(g) : g.normal;
-                q.fix = neural_fix_cells(r.cache.neural, r.cache, r.scene, g.position, q.normal, u_entry);
-                q.view = -dir;
-                q.albedo = cache_albedo(lobes, g.bsdf);
-                q.roughness = g.bsdf.specular_roughness;
-                q.specular = neural_specular_share(lobes.specular, q.albedo);
-                added += throughput * (raw ? float3(1.0) : q.albedo) * neural_light(r.cache.neural, q);
-            }
-            alive = false;
-        }
-        else if ((ends || alone) && cache_lookup(r.cache, r.scene, cell, g.position, cache_normal(g), rng, cached, last, widest, fed, young))
+        if ((ends || alone) && cache_lookup(r.cache, r.scene, cell, g.position, cache_normal(g), rng, cached, last, widest, fed))
         {
             if (alone)
                 walk_alone(r, slot);
@@ -1606,12 +1407,6 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         uint4* record = path_record(r, slot) + UPDATE_VERTEX_AT;
         store_coherent(record, uint4(asuint(v.position), v.normal));
         store_coherent(record + 1, uint4(asuint(v.weight), v.albedo));
-        if (r.cache.neural != nullptr)
-        {
-            LobeAlbedo lobes = b.albedo();
-            float2 lobe = float2(g.bsdf.specular_roughness, neural_specular_share(lobes.specular, albedo));
-            store_coherent(record + 2, uint4(oct_encode_snorm16(-dir), pack_half2x16(lobe), oct_encode_snorm16(neural_raw(r.cache.neural) ? cache_normal(g) : g.normal), 0));
-        }
         flags |= HOT_ARRIVED;
     }
     // Under sparse paths a view path feeds the cell what it gathers from here on, as an update
@@ -1646,15 +1441,6 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             uint4* feed = sparse_feed_words(r, slot, opaque, full);
             store_coherent(feed, uint4(key, pack_rgb9e5(albedo), pack_half2x16(weight.xy)));
             store_coherent(feed + 1, uint4(asuint(before), word));
-            uint kept = 0xffffffff;
-            if (r.cache.neural != nullptr)
-            {
-                LobeAlbedo lobes = b.albedo();
-                float2 lobe = float2(g.bsdf.specular_roughness, neural_specular_share(lobes.specular, albedo));
-                float3 n = neural_raw(r.cache.neural) ? cache_normal(g) : g.normal;
-                kept = neural_keep(r.cache, r.scene, g.position, oct_encode_snorm16(n), oct_encode_snorm16(-dir), pack_rgb9e5(albedo), pack_half2x16(lobe), r.frame ^ asuint(g.position.x));
-            }
-            store_coherent(feed + 2, uint4(kept, 0, 0, 0));
         }
     }
     // A photon's light counts toward nothing: it deposits.
@@ -1723,13 +1509,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     // candidates, whose loop would hold it.
     Sampler ahead = rng;
     rng.dimension += 2;
-    // Experiment: of two launches a frame the first alone takes the first vertex's light, twice.
-    bool once = FIRST == 1 && first && !LAYER && from_view(r) && !path_reference(r) && neural_once(r.cache);
-    // Experiment: the vertex takes two of its candidates, but where a light may come through glass.
-    bool seconds = FIRST == 1 && first && !LAYER && !photon && !bent && given == nullptr && !may2(MAY2_COATED_EMITTERS) && from_view(r) && !path_reference(r) && neural_seconds(r.cache) && !(tracks_may() && path_tracks(r));
-    LightPick k = resample_light<true>(r, b, g.position, nee_normal, pixel, candidates, estimates && !(once && (r.light_flags >> 24) != 0), run, mode.one_technique, local, rng, given, seconds);
-    if (once)
-        k.weight *= 2.0;
+    LightPick k = resample_light<true>(r, b, g.position, nee_normal, pixel, candidates, estimates, run, mode.one_technique, local, rng, given);
     // The last lane of the scatter's draw says whether a chain vertex's path goes on by its diffuse
     // lobes or as a chain.
     float4 u = ahead.next4();
@@ -1738,9 +1518,6 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     float stray = 0.0;
     BsdfDraw drawn = straight_on ? on.straight_on(b, dir, stray) : b.draw(u.xyz);
     bool strays = u.x < stray;
-    float guided = 1.0;
-    if (FIRST == 1 && first && !LAYER && !photon && !bent && from_view(r) && drawn.drawn && (drawn.lobe & (LOBE_DIFFUSE | LOBE_REFLECTION)) == (LOBE_DIFFUSE | LOBE_REFLECTION) && !path_reference(r) && neural_guides(r.cache))
-        guided = neural_guide(r.cache, r.scene, b, g.position, g.normal, uint4(pixel, r.frame, asuint(u.y)), drawn);
     bool evaluates = drawn.drawn && !drawn.delta;
     float3 wi = drawn.wi;
     if (may2(MAY2_MANIFOLDS))
@@ -1755,12 +1532,10 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     float scatter_pdf;
     float3 scatter_diffuse;
     float3 unused;
-    float3 second_f;
-    float second_pdf;
     // At a chain vertex what a light but the environment gives outside its diffuse lobes is the
     // photons' past the path's last vertex that was none.
     bool weighs_chain = owns && chains;
-    pick_values(b, k, weighs_chain && k.kind != LIGHT_SAMPLE_ENVIRONMENT, chain.keep, evaluates, wi, scatter_f, scatter_pdf, scatter_diffuse, seconds && k.second.weight > 0.0, k.second.dir, second_f, second_pdf);
+    pick_values(b, k, weighs_chain && k.kind != LIGHT_SAMPLE_ENVIRONMENT, chain.keep, evaluates, wi, scatter_f, scatter_pdf, scatter_diffuse, false, float3(0.0), unused);
     if (may2(MAY2_MANIFOLDS))
     {
         if (bent)
@@ -1775,8 +1550,6 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     // The next ray, or the walk that its subsurface lobe starts into the surface, which the path's
     // cold words take for the raygen to run.
     BsdfSample s = b.drawn_sample(drawn, scatter_f, scatter_pdf, scatter_diffuse);
-    s.weight *= guided;
-    s.diffuse *= guided;
     LayerPast past = on.meet(r, cold, inside, k.dir, k.weight > 0.0, s);
     // The blue of the job's light and its light id share a word with the ray's cone.
     float job_blue = 0.0;
@@ -1907,41 +1680,6 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
                 exterior = interior_ior(r.scene, medium == PATH_MEDIUM ? innermost_of(load_coherent(cold)) : medium);
         }
     }
-    if (seconds && k.second.weight > 0.0 && scatters_along(x, facing, passes, k.second.dir))
-    {
-        LightPick o = k;
-        o.dir = k.second.dir;
-        o.distance = k.second.distance;
-        o.kind = k.second.kind;
-        o.light = k.second.light;
-        float3 radiance = o.kind == LIGHT_SAMPLE_DIRECTIONAL ? disc_radiance(r.set, o.light, o.dir) : k.second.radiance;
-        float mis = mode.one_technique ? 1.0 : nee_weight(o.kind, run * k.second.pdf, second_pdf);
-        float3 origin = vertex_origin(x, o.dir);
-        bool far = !isfinite(o.distance);
-        float3 e = throughput * second_f * radiance * (k.second.weight * mis / run);
-        e *= medium_toward<M>(r, origin, o, inside, sigma, false);
-        float3 target = far ? o.dir : g.position + o.dir * o.distance;
-        uint light = o.kind != LIGHT_SAMPLE_DIRECTIONAL ? o.light : may(MAY_DIRECTIONAL) && k.local ? JOB_FIRST_DIRECTIONAL : NO_LIGHT;
-        if (any(e > 0.0))
-        {
-            // The first job's place, where that has none.
-            if ((flags & HOT_SHADOW) == 0)
-            {
-                store_coherent(at + 4, uint4(asuint(origin), asuint(e.x)));
-                store_coherent(at + 5, uint4(asuint(target), asuint(e.y)));
-                job_blue = e.z;
-                job_light = light;
-                flags |= HOT_SHADOW | (far ? HOT_SHADOW_FAR : 0);
-            }
-            else
-            {
-                uint4* words = neural_second(r.cache, pixel);
-                store_coherent(words, uint4(asuint(origin), asuint(e.x)));
-                store_coherent(words + 1, uint4(asuint(target), asuint(e.y)));
-                store_coherent(words + 2, uint4((r.frame & 0x3fffffff) + 1 | (far ? 1u << 31 : 0), light, asuint(e.z), 0));
-            }
-        }
-    }
 
     uint offset = 0;
     uint left = 0;
@@ -1963,98 +1701,10 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         else if (owns && !walking && !window)
             factor = chain_scatter(s, chains, u.w, after);
         throughput *= factor;
-        uint kept = r.roulette_depth >> 16;
-        bool asks = false;
-        // The side the lobe takes its light from.
-        float3 lit_normal = dot(s.wi, g.normal) < 0.0 ? -g.normal : g.normal;
-        uint4 h = pcg4d(uint4(pixel, r.frame, asuint(u_roulette)));
-        float4 draws = float4(unit_float(h.x), unit_float(h.y), unit_float(h.z), unit_float(h.w));
-        // A bounce the network or table may answer for.
-        bool answers = !LAYER && from_view(r) && (s.lobe & LOBE_DIFFUSE) != 0 && neural_bounces(r.cache)
-            && (first ? kept != 0 && FIRST == 1 : !walking && !path_reference(r) && path_trial_seen(r) != 0 && (opaque == 1 || (opaque == 2 && !was_diffuse)));
-        NeuralPlace place = {};
-        if (answers)
-            place = neural_place(r.cache, r.scene, g.position, lit_normal, inside, draws);
-        if (kept != 0 && first && FIRST == 1 && !LAYER && from_view(r) && (s.lobe & LOBE_DIFFUSE) != 0)
-        {
-            float survive = kept <= 100 ? float(kept) / 100.0 : bounce_share(light_places(r.cache), pixel);
-            if (answers && kept < 100 && !neural_packed(r.cache))
-                survive = max(survive, neural_least_share(r.cache, place));
-            goes = pcg_float(asuint(u_roulette)) < survive;
-            // Where the network learns this light, it answers for the paths that end, and the light
-            // is the two's blend; elsewhere those that go on stand for them.
-            asks = !goes && answers;
-            if (!answers)
-                throughput /= survive;
-        }
-        // Under sparse paths a block's full path goes on for the caches, whatever answers for it.
-        // Where full paths alone take the light of manifold walks, no other learns.
-        bool apart = walks_apart(r);
-        bool teaches = apart ? full_launch(r) && neural_hidden_block(pixel, r.frame)
-            : (sparse_paths(r) && full_launch(r)) || (from_view(r) && neural_learns_bounces(r.cache) && r.cache.neural.hides != 0 && neural_hidden_pixel(pixel, r.frame));
-        bool sees_all = !companion_launch(r) && !replays_paths(r) && (!apart || full_launch(r));
-        // Nor does one that split by wavelength, whose light is its own wavelengths'.
-        sees_all = sees_all && (!path_disperses(r) || (load_coherent(path_spectral(r, slot) + 5).w & SPECTRAL_ON) == 0);
-        bool glosses = first && FIRST == 1 && !LAYER && from_view(r) && (s.lobe & (LOBE_DIFFUSE | LOBE_GLOSSY | LOBE_REFLECTION)) == (LOBE_GLOSSY | LOBE_REFLECTION) && !walking && !path_reference(r) && neural_glosses(r.cache, g.bsdf.specular_roughness);
-        if (glosses)
-        {
-            goes = pcg_float(asuint(u_roulette)) < r.cache.neural.gloss_share;
-            float3 light = float3(0.0);
-            if (!goes)
-            {
-                float4 gathered = asfloat(load_coherent(at + 3));
-                light = throughput * neural_gloss_light(r.cache, r.scene, g.position, g.normal, -dir, g.bsdf.specular_roughness, draws);
-                gathered.xyz += light;
-                store_coherent(at + 3, asuint(gathered));
-            }
-            bool answered = !goes;
-            if (sees_all && neural_gloss_start(r.cache, r.scene, pixel, r.frame, g.position, g.normal, -dir, g.bsdf.specular_roughness, throughput, !goes, teaches))
-                goes = true;
-            if (answered)
-                feed_apart(r, slot, opaque, light, goes);
-        }
-        // The first ordinary surface a view sees through glass or in a mirror or metal, whose
-        // bounce the network answers for by a share of its own.
-        bool learns = goes || asks;
-        learns = learns && !LAYER && from_view(r) && (s.lobe & LOBE_DIFFUSE) != 0 && !walking && neural_learns_diffuse(r.cache) && !path_reference(r);
-        if (learns && !first)
-        {
-            uint traced = path_trial_seen(r);
-            learns = traced != 0 && (opaque == 1 || (opaque == 2 && !was_diffuse));
-            if (learns && neural_bounces(r.cache))
-            {
-                float share = float(traced - 1) * 0.25;
-                if (!neural_packed(r.cache))
-                    share = max(share, neural_least_share(r.cache, place));
-                goes = pcg_float(asuint(u_roulette)) < share;
-                asks = !goes;
-            }
-        }
-        float3 answer = float3(0.0);
-        if (asks && neural_packed(r.cache))
-        {
-            // Where the table holds too little yet, the path goes on.
-            answer = packed_light(r.cache, r.scene, g.position, lit_normal, inside, draws, asks);
-            goes = !asks;
-        }
-        bool late = asks && neural_answers_late(r.cache);
-        if (asks && !late)
-        {
-            float4 gathered = asfloat(load_coherent(at + 3));
-            answer = throughput * (neural_packed(r.cache) ? answer : neural_incoming(r.cache, r.scene, g.position, lit_normal, draws, place));
-            gathered.xyz += answer;
-            store_coherent(at + 3, asuint(gathered));
-        }
-        // A path the network answers for goes on where it is the block's to train on, its light
-        // for training alone.
-        if (learns && sees_all && neural_bounce_start(r.cache, r.scene, pixel, r.frame, g.position, lit_normal, inside, s.wi, throughput, guided, asks, teaches, !apart && sparse_paths(r) && full_launch(r)))
-            goes = true;
-        if (asks && !late)
-            feed_apart(r, slot, opaque, answer, goes);
-        if (opaque > (r.roulette_depth & 0xffff) && !LAYER && !late)
+        if (opaque > r.roulette_depth && !LAYER)
         {
             float survive = saturate(max_component(throughput));
-            goes = goes && u_roulette < survive;
+            goes = u_roulette < survive;
             throughput /= max(survive, 1e-6);
         }
         goes = goes && carries(throughput);
@@ -3188,8 +2838,6 @@ public Walk load_walk(uint4* cold, uint frame, out uint owner)
     rng.index = frame;
     rng.seed = d.x;
     rng.dimension = d.z;
-    rng.group = 0;
-    rng.cell = 0;
     Walk e = walk_start(asfloat(a.xyz), oct_decode_snorm16(d.y), volume, c.w, rng);
     e.step = d.w;
     return e;
@@ -3340,7 +2988,7 @@ float3 picked_light(PathRoot r, LightPick k, float3 throughput, float run, bool 
 // path's `throughput`, which it divides by its chance: false where the path ends.
 bool roulette_survives(PathRoot r, uint opaque, float u, inout float3 throughput)
 {
-    if (opaque <= (r.roulette_depth & 0xffff))
+    if (opaque <= r.roulette_depth)
         return true;
     float survive = saturate(max_component(throughput));
     throughput /= max(survive, 1e-6);
@@ -3632,8 +3280,7 @@ public void path_medium_vertex<M : IMedium>(PathRoot r, uint slot, inout uint4 w
     float scatter_pdf;
     float3 scatter_diffuse;
     float3 unused;
-    float unused_pdf;
-    pick_values(scatter, k, false, float3(1.0), bent || !(capped || dense), wi, scatter_f, scatter_pdf, scatter_diffuse, false, float3(0.0), unused, unused_pdf);
+    pick_values(scatter, k, false, float3(1.0), bent || !(capped || dense), wi, scatter_f, scatter_pdf, scatter_diffuse, false, float3(0.0), unused);
     if (may2(MAY2_MANIFOLDS))
     {
         if (bent)
@@ -4399,8 +4046,7 @@ uint path_exit_vertex<M : IMedium>(PathRoot r, uint slot, PathWords at, PathVert
     float scatter_pdf;
     float3 scatter_diffuse;
     float3 toward_normal;
-    float unused_pdf;
-    pick_values(f, k, false, float3(1.0), true, wi, scatter_f, scatter_pdf, scatter_diffuse, gathers, f.n, toward_normal, unused_pdf);
+    pick_values(f, k, false, float3(1.0), true, wi, scatter_f, scatter_pdf, scatter_diffuse, gathers, f.n, toward_normal);
     if (gathers)
     {
         gather.front.xyz = asuint(throughput * toward_normal * PI);
@@ -4506,6 +4152,7 @@ public void path_face_hit<S : ISurfaces, H : IHit, T : ISectionMaterial>(PathRoo
     float3 dir = h.world_direction();
     RayCone cone = { 0.0, 0.0 };
     HitContext context = hit_context(HIT_SECONDARY, depth, cone, h.t(), texture_tap(r.view, pixel, r.frame, r.seed, depth), false);
+    context.chance = pick_chance(pixel, r.frame, r.seed, depth);
     float3 positions[3] = { h.corner(0), h.corner(1), h.corner(2) };
     float2 bary = h.barycentrics();
     float2 shift = float2(0.0);
@@ -4585,6 +4232,7 @@ void path_hit_as<S : ISurfaces, M : IMedium, H : IHit, T : ISectionMaterial, let
     HitContext context = hit_context(c.context.kind, c.context.depth, cone, t, texture_tap(r.view, pixel, r.frame, r.seed, c.context.depth), c.context.feedback, c.context.weighed);
     if (!camera_sees(c.context.kind))
         context.mips = path_reference(r) ? MIPS_FINEST : LAYER ? MIPS_RESIDENT : MIPS_FINER;
+    context.chance = pick_chance(pixel, r.frame, r.seed, c.context.depth);
     float3 positions[3] = { h.corner(0), h.corner(1), h.corner(2) };
     // An emitter's light is weighed by its triangle as light sampling reads it.
     HitTriangle traced;
@@ -5096,9 +4744,9 @@ public float free_flight(float3 sigma_t, inout Sampler rng)
 // interior's, and where the ray's draw of where it scatters ends it (`drawn`) its light is over the
 // chance the draw reaches the layer, which the channels' mean transmittance gives; the ray's hot
 // words `at` keep where its stretch in the medium starts. Elsewhere it is the linked medium `M`'s.
-struct FrontLayers<M : IMedium> : ITranslucent
+struct FrontLayers<S : ISurfaces, M : IMedium> : ITranslucent
 {
-    PathEmission emission;
+    PathEmission<S> emission;
     uint64_t medium;
     bool inside;
     bool drawn;
@@ -5140,7 +4788,7 @@ public static const uint MARCH_TRANSMIT = 3;
 // it scatters, if that falls before its hit. Whether the path still carries light. A ray tracked
 // past an ideal surface takes the sphere and rect lights the walks' stage decided (`lights_only`
 // for a round of them before the last, which adds their light alone and leaves the path as it is).
-public bool path_front<M : IMedium>(PathRoot r, uint slot, float t, uint mask, bool view, uint march, bool lights_only)
+public bool path_front<S : ISurfaces, M : IMedium>(PathRoot r, uint slot, float t, uint mask, bool view, uint march, bool lights_only)
 {
     PathWords at = path_hot(r, slot);
     uint4 w0 = load_coherent(at);
@@ -5210,8 +4858,8 @@ public bool path_front<M : IMedium>(PathRoot r, uint slot, float t, uint mask, b
         LocalLights* local = nullptr;
         if (may(MAY_LOCAL) && ran_local(run))
             local = pixel_local_lights(r, slot_pixel(r, slot));
-        PathEmission pe = { r.scene, r.set, local, origin, dir, from, left_normal(flags, w1), mode.one_technique ? 0.0 : density, abs(run), end, own, adds, tracked, owned, decided.x, decided.y, lights_only };
-        FrontLayers<M> f = { pe, r.scene.medium, inside, drawn, sigma_t, at };
+        PathEmission<S> pe = { r.scene, r.set, local, origin, dir, from, left_normal(flags, w1), mode.one_technique ? 0.0 : density, abs(run), end, own, adds, tracked, owned, decided.x, decided.y, lights_only };
+        FrontLayers<S, M> f = { pe, r.scene.medium, inside, drawn, sigma_t, at };
         trace_resolve_translucent(scene_traced(r.scene), path_ray(origin, dir, end), mask, RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, f, PARTICLE_CANDIDATES, layers, cover);
     }
     float3 throughput = hot_throughput(w1);

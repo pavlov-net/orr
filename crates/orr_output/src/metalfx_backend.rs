@@ -217,7 +217,7 @@ impl ReconstructionFeature for Denoiser {
                 specular_hit_distance: inputs.specular_hit_distance,
                 transparency: inputs.transparency,
                 output: inputs.output,
-                reset: inputs.reset || inputs.pre_exposure_step != 1.0,
+                reset: inputs.reset,
                 jitter: view.jitter.to_array(),
                 world_to_view: cols(world_from_view.inverse()),
                 view_to_clip: Float4x4::from_cols_array_2d(&clip_from_view.to_cols_array_2d()),

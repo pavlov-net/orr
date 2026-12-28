@@ -416,19 +416,20 @@ struct SmokeSheet
     float scale;       // m: the triangle's `coordinate_scale`
 }
 
-// `c` as a smoke triangle; false for any other candidate.
-bool smoke_sheet(SceneRoot* scene, Candidate c, out SmokeSheet s)
+// `c` of a ray along `dir` as a smoke triangle; false for any other candidate.
+bool smoke_sheet<S : ISurfaces>(SceneRoot* scene, float3 dir, Candidate c, out SmokeSheet s)
 {
     s = SmokeSheet();
     s.t = c.t;
     return c.triangle && c.class_id == CLASS_PARTICLE && c.cluster_id >= 0
-        && resolve_smoke(scene, c.instance_index, uint(c.cluster_id), c.primitive_index, c.barycentrics, s.albedo, s.emission, s.opacity, s.anisotropy, s.normal, s.scale);
+        && resolve_smoke<S>(scene, c.instance_index, uint(c.cluster_id), c.primitive_index, c.barycentrics, dir, s.albedo, s.emission, s.opacity, s.anisotropy, s.normal, s.scale);
 }
 
 // Keeps the nearest smoke triangle of a camera ray.
-struct NearestSheet : ICandidate
+struct NearestSheet<S : ISurfaces> : ICandidate
 {
     SceneRoot* scene;
+    float3 dir; // the camera ray's
     SmokeSheet sheet = SmokeSheet();
 
     bool positions(Candidate c)
@@ -441,7 +442,7 @@ struct NearestSheet : ICandidate
     {
         counted = false;
         SmokeSheet s;
-        if (c.t < sheet.t && smoke_sheet(scene, c, s))
+        if (c.t < sheet.t && smoke_sheet<S>(scene, dir, c, s))
             sheet = s;
         return float3(1.0);
     }
@@ -450,9 +451,9 @@ struct NearestSheet : ICandidate
 // The first smoke triangle of the ray from the eye along `dir` between `after` and `t_max`, at
 // infinity if none. One ray per triangle, because a list of them in this kernel's locals (3 KB)
 // loses the device: the driver then page-faults on stack writes of other compute kernels.
-SmokeSheet next_sheet(FroxelRoot* f, float3 dir, float after, float t_max)
+SmokeSheet next_sheet<S : ISurfaces>(FroxelRoot* f, float3 dir, float after, float t_max)
 {
-    NearestSheet nearest = { f.scene, SmokeSheet() };
+    NearestSheet<S> nearest = { f.scene, dir, SmokeSheet() };
     nearest.sheet.t = positive_infinity();
     if (f.smoke != nullptr && after < t_max)
         trace_camera(f, dir, MASK_PARTICLE, after, t_max, nearest);
@@ -501,7 +502,7 @@ Fog reference_fog<S : ISurfaces, M : IMedium>(MediaApplyRoot r, FroxelRoot* f, u
         {
             if (sheet_after >= 0.0)
             {
-                sheet = next_sheet(f, dir, sheets < REFERENCE_SHEETS ? sheet_after : end, end);
+                sheet = next_sheet<S>(f, dir, sheets < REFERENCE_SHEETS ? sheet_after : end, end);
                 sheet_after = -1.0;
             }
             if (!(k < steps || sheet.t < next))
@@ -583,7 +584,7 @@ Fog reference_fog<S : ISurfaces, M : IMedium>(MediaApplyRoot r, FroxelRoot* f, u
 
 // The smoke triangles of a camera ray past `near_range`, in any order: what they let through,
 // and their opacity-weighted distance, albedo and emission.
-struct FarSmoke : ICandidate
+struct FarSmoke<S : ISurfaces> : ICandidate
 {
     SceneRoot* scene;
     float3 dir;                       // the camera ray's
@@ -614,7 +615,7 @@ struct FarSmoke : ICandidate
     {
         counted = false;
         SmokeSheet s;
-        if (smoke_sheet(scene, c, s))
+        if (smoke_sheet<S>(scene, dir, c, s))
         {
             through *= 1.0 - s.opacity;
             weight += s.opacity;
@@ -649,7 +650,7 @@ Fog camera_fog<S : ISurfaces, M : IMedium>(MediaApplyRoot r, FroxelRoot* f, uint
 Fog smoky_fog<S : ISurfaces, M : IMedium>(MediaApplyRoot r, FroxelRoot* f, uint2 pixel, float3 dir, float t, ProxySpans spans)
 {
     float near_range = f.scene.near_range;
-    FarSmoke smoke = { f.scene, dir };
+    FarSmoke<S> smoke = { f.scene, dir };
     if (may(MAY_SMOKE) && r.reference == 0 && f.volume.lights.far_smoke != 0 && t > near_range)
         trace_camera(f, dir, MASK_PARTICLE, near_range, t, smoke);
     bool layer = may(MAY_SMOKE) && smoke.weight > 0.0;

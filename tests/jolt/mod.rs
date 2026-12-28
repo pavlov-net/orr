@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use orr::pack::material::{Material, slot};
 use orr::pack::names::{self, ModelName};
@@ -364,7 +364,7 @@ fn bodies_show_where_jolt_has_them_with_their_motion() {
         .distance(Vec2::ONE)
         .is_infinite()
     {
-        assert!(start.elapsed() < Duration::from_secs(30), "no wall");
+        assert!(start.elapsed() < tests::gpu::load_patience(), "no wall");
     }
 
     // Half a step more than whole steps, so that each frame is between two of them.
@@ -603,7 +603,7 @@ fn a_ragdoll_takes_over_a_skinned_model_with_its_motion() {
         let render = render(&puppet, &simulation, place);
         start.iter().any(|&at| render.distance(at).is_infinite())
     } {
-        assert!(waited.elapsed() < Duration::from_secs(30), "no puppet");
+        assert!(waited.elapsed() < tests::gpu::load_patience(), "no puppet");
     }
 
     // Half a step more than whole steps, so that each frame is between two of them.

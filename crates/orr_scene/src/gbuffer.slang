@@ -545,6 +545,7 @@ public GSurface decode_gsurface(GBufferWords w)
     s.position = float3(0.0);
     s.instance = 0;
     s.cluster = 0;
+    s.element = 0;
     s.primitive = 0;
     s.material = 0;
     s.medium_point = NO_MEDIUM_POINT;
