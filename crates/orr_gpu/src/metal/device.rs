@@ -447,6 +447,7 @@ fn caps(
         breadcrumbs: false,
         aftermath: false,
         cooperative_vector: Vec::new(),
+        cooperative_matrix: Vec::new(),
         shader_float8: false,
         pass_statistics: false,
         calibrated_timestamps: false,
@@ -467,6 +468,10 @@ fn caps(
             max_image_slots: desc.image_heap_slots,
             max_sampler_slots: desc.sampler_heap_slots,
             timestamp_period_ns: 1.0,
+            max_shared_bytes: device.maxThreadgroupMemoryLength() as u32,
+            // The SIMD-groups of every Apple GPU.
+            min_subgroup_size: 32,
+            max_subgroup_size: 32,
             max_image_extent_2d: 16384,
             max_image_extent_cube: 16384,
             max_image_layers: 2048,

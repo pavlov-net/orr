@@ -44,8 +44,9 @@ no legacy raster path carried along.
   scattering, volumetric media, and a spectral planetary sky (`orr_atmosphere`).
 - **Output:** Linear Rec.2020 rendering with Gran Turismo 7's tone mapping, live OS HDR/EDR
   adaptation, NVIDIA DLSS (ray reconstruction, super resolution, DLAA, frame generation, and
-  Reflex) and Apple MetalFX (ray reconstruction, temporal upscaling, and frame interpolation),
-  auto exposure, depth of field, motion blur, glare, and `orr_egui` / `orr_gpui` UI overlays.
+  Reflex), Apple MetalFX (ray reconstruction, temporal upscaling, and frame interpolation), Open
+  Image Denoise 3 (denoising and temporal upscaling on other Vulkan GPUs), auto exposure, depth of
+  field, motion blur, glare, and `orr_egui` / `orr_gpui` UI overlays.
 - **Architecture:** Following Sebastian Aaltonen's
   [No Graphics API](https://www.sebastianaaltonen.com/blog/no-graphics-api): plain GPU-addressed
   structs, direct mapped uploads in a fixed frame order, compile-time linked Slang shaders, and

@@ -40,8 +40,9 @@ orr targets modern GPU features:
 | Linux | NVIDIA RTX GPU with a current driver | DLSS, as on Windows |
 
 On Windows and Linux, orr starts on any GPU whose Vulkan driver has the features it requires, and
-names the missing ones where it can't. It isn't tested on AMD or Intel GPUs. On Linux it presents to
-X11 and Wayland windows, in SDR.
+names the missing ones where it can't. It isn't tested on AMD or Intel GPUs. Where there is no DLSS,
+Open Image Denoise 3 can denoise and upscale instead. On Linux orr presents to X11 and Wayland
+windows, in SDR.
 
 On a Linux machine without a GPU, orr also runs on
 [lavapipe](https://docs.mesa3d.org/drivers/llvmpipe.html), the Vulkan driver of Mesa 26.3 that
@@ -86,6 +87,7 @@ apps start with three or four:
   <li><a href="/rust/orr_math/"><code>orr_math</code></a></li>
   <li><a href="/rust/orr_dlss/"><code>orr_dlss</code></a></li>
   <li><a href="/rust/orr_metalfx/"><code>orr_metalfx</code></a></li>
+  <li><a href="/rust/orr_oidn/"><code>orr_oidn</code></a></li>
   <li><a href="/rust/orr_io/"><code>orr_io</code></a></li>
   <li><a href="/rust/orr_memory/"><code>orr_memory</code></a></li>
   <li><a href="/rust/orr_window/"><code>orr_window</code></a></li>

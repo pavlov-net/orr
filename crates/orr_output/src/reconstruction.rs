@@ -86,6 +86,8 @@ pub struct GuideReads {
     pub specular_hit_distance: bool,
     /// [`ReconstructionInputs::depth_of_field_guide`].
     pub depth_of_field_guide: bool,
+    /// [`ReconstructionInputs::depth_change`].
+    pub depth_change: bool,
 }
 
 /// Makes ray reconstruction features on one device.
@@ -168,6 +170,9 @@ pub struct ReconstructionInputs<'a> {
     pub depth: &'a Texture,
     /// Unjittered motion, previous UV minus current UV.
     pub motion: &'a Texture,
+    /// R16F: the linear depth in m that what each pixel shows had in the last frame's view, less
+    /// its depth now; 0 for the sky, where the backend [`reads`](ReconstructionBackend::reads) it.
+    pub depth_change: Option<&'a Texture>,
     /// RGBA16F diffuse albedo of the surface each pixel shows, subsurface included; 0.5 on sky
     /// pixels.
     pub diffuse_albedo: &'a Texture,

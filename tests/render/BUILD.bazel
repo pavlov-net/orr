@@ -1,4 +1,4 @@
-load("//bazel:orr.bzl", "GPU_EXEC_PROPERTIES", "data_env", "rerun_test")
+load("//bazel:orr.bzl", "GPU_EXEC_PROPERTIES", "OIDN_WEIGHTS", "data_env", "oidn_env", "rerun_test")
 load("//tests:area.bzl", "area_package", "area_test")
 
 area_package()
@@ -39,11 +39,11 @@ area_test(
         "//crates/orr_cook",
         "@render_playlists//:files",
         "@render_playlists//:playlists",
-    ],
+    ] + OIDN_WEIGHTS,
     env = data_env({
         "ORR_COOK_LIBRARY": "//crates/orr_cook",
         "ORR_RELEASED_PLAYLISTS": "@render_playlists//:playlists",
-    }) | {"ORR_TEST_COOK_CACHE": "$(ORR_CACHE)/test-cooks"},
+    }) | oidn_env() | {"ORR_TEST_COOK_CACHE": "$(ORR_CACHE)/test-cooks"},
     env_inherit = [
         "ORR_PLAYLISTS",
         "ORR_RENDER_COMPARE",
