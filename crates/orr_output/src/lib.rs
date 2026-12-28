@@ -74,6 +74,7 @@ mod present;
 mod reconstruction;
 mod regain;
 mod screenshot;
+mod spill;
 mod ui;
 mod upscale;
 mod view;
@@ -122,6 +123,7 @@ pub use reconstruction::{
 };
 pub use regain::{REGAIN_TRIAL, Regain, RegainPass};
 pub use screenshot::{Screenshot, ScreenshotRequest};
+pub use spill::{SPILL_TRIAL, Spill, SpillPass};
 pub use ui::{UiLayer, UiPass};
 pub use upscale::{UpscaleBackend, UpscaleFeature, UpscaleInputs};
 pub use view::{GlareMethod, OutputDebug, PostQuality, ViewOutput};

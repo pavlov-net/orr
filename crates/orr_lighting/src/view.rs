@@ -1187,6 +1187,14 @@ impl LightingView {
         self.targets.specular_albedo.texture()
     }
 
+    /// The sampled views of [`Self::diffuse_albedo`] and [`Self::specular_albedo`].
+    pub fn albedo_indices(&self) -> [TextureIndex; 2] {
+        [
+            self.targets.diffuse_albedo.sampled(),
+            self.targets.specular_albedo.sampled(),
+        ]
+    }
+
     /// RGBA16F: world normal in RGB and linear roughness in A; 0 on sky pixels.
     pub fn normal_roughness_index(&self) -> TextureIndex {
         self.targets.normal_roughness.sampled()

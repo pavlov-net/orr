@@ -65,6 +65,8 @@ struct Row {
     /// Whether the camera's samples move within their pixels.
     jitter: bool,
     trial: Trial,
+    /// Light over this many times the mean of the pixels up to so many away goes to them first.
+    spill: Option<(usize, f32)>,
 }
 
 const ROW: Row = Row {
@@ -79,6 +81,7 @@ const ROW: Row = Row {
     squares: false,
     jitter: true,
     trial: Trial::NONE,
+    spill: None,
 };
 
 fn rows() -> Vec<(String, Row)> {
@@ -232,6 +235,34 @@ fn rows() -> Vec<(String, Row)> {
             ..ROW
         },
     );
+    for (radius, most) in [(1, 2.0), (2, 1.0), (2, 2.0), (2, 4.0), (3, 2.0)] {
+        for (name, row) in [
+            ("base", ROW),
+            ("level 0.3", Row { level: 0.3, ..ROW }),
+            ("level 3", Row { level: 3.0, ..ROW }),
+            (
+                "rare 64",
+                Row {
+                    noise: Noise::Rare(1.0 / 64.0),
+                    ..ROW
+                },
+            ),
+            (
+                "log normal 63",
+                Row {
+                    noise: Noise::LogNormal(63.0),
+                    ..ROW
+                },
+            ),
+            ("preExposure 3", trial(pre(3.0))),
+        ] {
+            let row = Row {
+                spill: Some((radius, most)),
+                ..row
+            };
+            rows.push((format!("spill {radius}, {most}: {name}"), row));
+        }
+    }
     rows
 }
 
@@ -276,6 +307,40 @@ fn texture(device: &Device, format: Format, side: u32, name: &'static str) -> Te
             name,
         )
         .expect("a texture")
+}
+
+/// The mean over squares of `2 * radius + 1` pixels, around the edges to the other side.
+fn blurred(light: &[f32], radius: usize) -> Vec<f32> {
+    let side = 2 * radius + 1;
+    let mut from = light.to_vec();
+    for step in [1, SIZE] {
+        from = (0..from.len())
+            .map(|i| {
+                let at = i / step % SIZE;
+                let line = i - at * step;
+                let sum: f32 = (0..side)
+                    .map(|k| from[line + (at + SIZE + k - radius) % SIZE * step])
+                    .sum();
+                sum / side as f32
+            })
+            .collect();
+    }
+    from
+}
+
+/// What `spill.slang` does, on one surface.
+fn spilled(light: &[f32], radius: usize, most: f32) -> Vec<f32> {
+    let pixels = ((2 * radius + 1) * (2 * radius + 1)) as f32;
+    let around = blurred(light, radius);
+    let over: Vec<f32> = light
+        .iter()
+        .zip(&around)
+        .map(|(&own, &mean)| (own - most * (mean * pixels - own) / (pixels - 1.0)).max(0.0))
+        .collect();
+    let given = blurred(&over, radius);
+    (0..light.len())
+        .map(|i| light[i] - over[i] + given[i])
+        .collect()
 }
 
 /// Uploads `bytes` into `t` on `list`; the memory must live until the list is done.
@@ -385,6 +450,9 @@ fn run(device: &Device, row: &Row) -> (Vec<f64>, f64) {
             light = (0..pixels)
                 .map(|i| light[i / SIZE / of * of * SIZE + i % SIZE / of * of])
                 .collect();
+        }
+        if let Some((radius, most)) = row.spill {
+            light = spilled(&light, radius, most);
         }
         let c = each(&|x, y| {
             let v = row.level * square(row, x, y) * light[y * SIZE + x];
