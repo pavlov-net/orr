@@ -161,6 +161,8 @@ public struct WorldCacheGpu
     uint* places;
     // Null without the neural cache (`orr_lighting.neural_cache`).
     NeuralCacheGpu* neural;
+    float settles;               // samples of history a cell has settled with
+    uint _pad0;
 }
 
 // A cell of the cache: its key, level and voxel edge.
@@ -425,9 +427,9 @@ public uint cache_history_bits(float history)
 }
 
 // Whether a cell of `history` samples has settled, so that paths may end in it.
-public bool cache_settled(float history)
+public bool cache_settled(WorldCacheGpu* c, float history)
 {
-    return history >= CACHE_RESPONSIVE_SAMPLES;
+    return history >= c.settles;
 }
 
 public bool cache_responsive_flag(uint2 r)
@@ -520,7 +522,7 @@ public bool cache_add(WorldCacheGpu* c, uint2 key, float3 sample, float3 albedo,
         return false;
     uint2 r = c.resolved[slot];
     float cap = CACHE_FIREFLY_RATIO * luminance_rec2020(cache_radiance(r));
-    bool steady = cache_settled(cache_history(r)) && !cache_responsive_flag(r);
+    bool steady = cache_settled(c, cache_history(r)) && !cache_responsive_flag(r);
     if (steady && cap > 0.0)
     {
         float y = luminance_rec2020(sample);
@@ -600,7 +602,7 @@ bool cache_read_up(WorldCacheGpu* c, SceneRoot* s, inout CacheCell cell, float3 
     jitter.seed ^= CACHE_UP_STREAM;
     CacheCell own = cell;
     float history = cache_read(c, own.key, radiance);
-    for (uint k = 1; k <= CACHE_UP_LEVELS && !cache_settled(history); k++)
+    for (uint k = 1; k <= CACHE_UP_LEVELS && !cache_settled(c, history); k++)
     {
         CacheCell above;
         if (!last && own.size * float(1u << k) > widest)
@@ -616,7 +618,7 @@ bool cache_read_up(WorldCacheGpu* c, SceneRoot* s, inout CacheCell cell, float3 
             cell = above;
         }
     }
-    return last || young ? history > 0.0 : cache_settled(history);
+    return last || young ? history > 0.0 : cache_settled(c, history);
 }
 
 // The resolved premultiplied light of `key`'s cell; false when the cache keeps none, or the cell is

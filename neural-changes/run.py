@@ -81,6 +81,11 @@ S = {
     "freshquick": "hint=60,hint_gate=2,hint_fresh=25,hold=4,respond=100",
     **{f"freshquick{k}": f"hint=60,hint_gate=2,hint_fresh=25,hold=4,respond=100,respond_for={k}" for k in (8, 30)},
     "freshhalf30": "hint=60,hint_gate=2,hint_fresh=25,hold=4,respond=50,respond_for=30",
+    # Cheaper right after a change: cells settle with this many samples then, or view paths end from
+    # their third surface on in whatever cell there is, or both.
+    **{f"settle{k}": f"hint=60,hint_gate=2,hint_fresh=25,hold=4,hint_settle={k}" for k in (2, 4)},
+    "young2": "hint=60,hint_gate=2,hint_fresh=25,hold=4,hint_young=2",
+    **{f"young2settle{k}": f"hint=60,hint_gate=2,hint_fresh=25,hold=4,hint_young=2,hint_settle={k}" for k in (2, 4)},
     # At other levels than the exposure's, in stops.
     **{f"freshhold{k:+d}": f"hint=60,hint_gate=2,hint_fresh=25,hold=4,shift={k}" for k in (-4, -2, 2, 4)},
     "fresh0": "hint=60,hint_gate=2,hint_fresh=25,rr=0",

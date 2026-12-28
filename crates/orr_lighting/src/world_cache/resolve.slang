@@ -193,7 +193,7 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
                 c.resolved[i] = uint2(pack_rgb9e5(resolved * CACHE_STORE_SCALE, u), state);
                 // A lookup passes over a cell yet to settle as it does a tombstone.
                 if (premultiplies)
-                    c.premultiplied[i] = uint2(cache_settled(history) ? c.checks[i] : CACHE_TOMBSTONE, pack_rgb9e5(scattered * CACHE_STORE_SCALE, u));
+                    c.premultiplied[i] = uint2(cache_settled(c, history) ? c.checks[i] : CACHE_TOMBSTONE, pack_rgb9e5(scattered * CACHE_STORE_SCALE, u));
                 occupied = true;
             }
             c.accumulated[i] = uint4(0);

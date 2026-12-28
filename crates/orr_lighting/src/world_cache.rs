@@ -39,6 +39,8 @@ pub(crate) static YOUNG_NOW: AtomicU32 = AtomicU32::new(0);
 /// Experiment: instead of keeping little history for some frames, cells keep this many percent of a
 /// sample at the change alone, and paths end in them once they settled anew; 0 for not.
 pub static FRESH_TRIAL: AtomicU32 = AtomicU32::new(0);
+/// Experiment: with that, the samples a cell settles with in the 60 frames after the change.
+pub static SETTLE_TRIAL: AtomicU32 = AtomicU32::new(8);
 pub static HINT_TRIAL: [AtomicU32; 3] = [AtomicU32::new(0), AtomicU32::new(4), AtomicU32::new(0)];
 
 /// Experiment: the change of a cell's light, in percent of it, after which the cell takes the new
@@ -240,7 +242,12 @@ impl WorldCache {
         let feed = FEED_TRIAL.load(Ordering::Relaxed).min(7);
         FEED_NOW.store(if hinted { feed } else { 0 }, Ordering::Relaxed);
         let young = YOUNG_TRIAL.load(Ordering::Relaxed).min(7);
-        YOUNG_NOW.store(if hinted { young } else { 0 }, Ordering::Relaxed);
+        let soon = hinted || fresh != 0 && since < 60.0;
+        YOUNG_NOW.store(if soon { young } else { 0 }, Ordering::Relaxed);
+        let settles = match fresh != 0 && since < 60.0 {
+            true => SETTLE_TRIAL.load(Ordering::Relaxed) as f32,
+            false => 8.0,
+        };
         let mut neural_clear = clear;
         self.old.retain(|(replaced, _)| replaced + 8 > frame);
         if clear || self.asks != neural_cache::asks() {
@@ -277,6 +284,8 @@ impl WorldCache {
             base_cell_log2: s.base_cell_log2,
             places: GpuPtr::NULL,
             neural,
+            settles,
+            _pad0: 0,
         };
         let cache = self.roots.write(slot, written);
         self.written[slot] = Some(written);
