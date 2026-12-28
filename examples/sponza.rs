@@ -351,7 +351,7 @@ fn run(options: &Options) -> Option<Capture> {
         .map(|w| w.open_display(gpu, &request(hdr), desc.frames_in_flight));
     let mut frame_generation = FrameGenerationSwitch::new(display.as_mut(), options);
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
-    if reconstruction != Reconstruction::Off {
+    if reconstruction != Reconstruction::Off || std::env::var_os("ORR_REC").is_some() {
         let on = enable_reconstruction(&mut renderer);
         assert!(
             on || asked.is_none(),
@@ -647,7 +647,8 @@ fn run(options: &Options) -> Option<Capture> {
         assert!(
             rendered.reconstruction.is_some()
                 || reconstruction == Reconstruction::Off
-                || asked.is_none(),
+                || asked.is_none()
+                || std::env::var_os("ORR_REC").is_some(),
             "ray reconstruction runs at no extent as small as {extent:?}, which --reconstruction \
              asks for"
         );

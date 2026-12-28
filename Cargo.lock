@@ -3287,6 +3287,7 @@ name = "orr"
 version = "0.0.3"
 dependencies = [
  "log",
+ "nv-flip",
  "orr_gpu",
  "orr_lighting",
  "orr_math",
@@ -3294,6 +3295,7 @@ dependencies = [
  "orr_pack",
  "orr_scene",
  "orr_shaders",
+ "png",
  "thiserror 2.0.24",
 ]
 
