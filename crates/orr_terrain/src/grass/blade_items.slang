@@ -1,8 +1,8 @@
 // The blade field's work lists for a frame, from the camera alone. `clear` zeroes the counts.
-// `tiles` runs one thread per tile: a tile within range whose cover grows any grass lists a
-// draw item per slice of the ranks its cover's bound leaves it (`Field.tile_ranks`, which the
-// other stages read) that its nearest point keeps, as blades or as tufts by its center's
-// distance, where its box meets the view's frustum; and within the cast range, in view or
+// `tiles` runs one thread per tile: a tile within range whose cover grows any grass lists, where its
+// box meets the view's frustum, a draw item for each half of it and each of the ranks its cover's bound
+// leaves it (`Field.tile_ranks`, which the other stages read) that any point of the half keeps, blades
+// and tufts apart; and within the cast range, in view or
 // not, its caster items: per exact cell one for each square of its strata that holds a rank, and
 // per block of cells that holds a cell that is not exact and reaches inside the cast range,
 // for each square of its cells sized to its chords (`chord_square_cells`), one for each run
@@ -77,26 +77,23 @@ void tiles(uint3 id: SV_DispatchThreadID)
     float2 eye = field_eye(f).xz;
     float flat = length(max(max(corner - eye, eye - corner - f.tile_size) - blade_reach_max(f), 0.0));
     bool casts = flat < f.cast_range;
-    bool tufts = tile_tufts(f, tile);
-    if (!casts && blade_keep(f, tufts, flat) <= 0.0)
+    if (!casts && flat >= f.range)
         return;
     float3 lo, hi;
     tile_box(f, tile, lo, hi);
-    float keep = blade_keep(f, tufts, box_distance(f, lo, hi));
-    if (!casts && keep <= 0.0)
+    if (!casts && box_distance(f, lo, hi) >= f.range)
         return;
     uint ranks = tile_ranks(f, tile);
     f.tile_ranks[tile] = ranks;
     if (ranks == 0)
         return;
-    uint flags = tufts ? ITEM_TUFTS : 0;
     if (casts)
     {
         uint* counter = f.counts + FIELD_CASTER_ITEMS;
         uint squares = min(f.strata * f.strata, ranks);
         // The blocks with a cell that is not exact, whose chords stand for its blades.
         uint chorded = (1u << (CELL_COUNT / CHORD_BLOCK)) - 1;
-        if (flags == 0 && flat < f.exact)
+        if (flat < f.exact)
         {
             chorded = 0;
             for (uint cell = 0; cell < CELL_COUNT; cell++)
@@ -130,12 +127,26 @@ void tiles(uint3 id: SV_DispatchThreadID)
             for (uint j = 0; j < count && first + j < f.caster_capacity; j++)
             {
                 uint slice = block | (side << CHORD_SIDE_SHIFT) | ((j / runs) << CHORD_SQUARE_SHIFT) | ((j % runs) << CHORD_RUN_SHIFT);
-                f.caster_items[first + j] = tile | (slice << ITEM_SLICE_SHIFT) | flags;
+                f.caster_items[first + j] = tile | (slice << ITEM_SLICE_SHIFT);
             }
         }
     }
-    uint kept = kept_ranks(ranks, keep);
-    if (kept == 0)
+    // A slice is half a rank, whose cells lie in one half of the tile along z. Blades root in the tile,
+    // and stray only from half to half.
+    uint2 blades;
+    uint2 tufts;
+    Bands bands = field_bands(f);
+    for (uint side = 0; side < 2; side++)
+    {
+        float middle = corner.y + 0.5 * f.tile_size;
+        float3 from = float3(corner.x, lo.y, side == 0 ? corner.y : middle - f.tuft_stray);
+        float3 to = float3(corner.x + f.tile_size, hi.y, side == 0 ? middle + f.tuft_stray : corner.y + f.tile_size);
+        float near = box_distance(f, from, to);
+        float far = box_far(f, from, to);
+        blades[side] = kept_ranks(ranks, band_keep_most(bands, false, near, far));
+        tufts[side] = kept_ranks(ranks, band_keep_most(bands, true, near, far));
+    }
+    if (all(blades + tufts == 0))
         return;
     float3 center = 0.5 * (lo + hi);
     float radius = 0.5 * length(hi - lo);
@@ -154,9 +165,15 @@ void tiles(uint3 id: SV_DispatchThreadID)
     if (!inside)
         draw.windows = frustum_windows(f, tile, draw.heights);
     f.draw_tiles[tile] = draw;
-    if (!tufts && tile_coarse(f, tile))
-        flags |= ITEM_COARSE;
-    list(f.items, f.counts + FIELD_ITEMS, f.item_capacity, tile, kept * CELL_COUNT / SLICE, 0, 1, flags);
+    uint* counter = f.counts + FIELD_ITEMS;
+    uint coarse = tile_coarse(f, tile) ? ITEM_COARSE : 0;
+    for (uint side = 0; side < 2; side++)
+    {
+        if (blades[side] != 0)
+            list(f.items, counter, f.item_capacity, tile, blades[side], side, 2, coarse);
+        if (tufts[side] != 0)
+            list(f.items, counter, f.item_capacity, tile, tufts[side], side, 2, ITEM_TUFTS);
+    }
 }
 
 [shader("compute")]
