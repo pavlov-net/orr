@@ -2,7 +2,7 @@ use crate::raw::{FgInputs, Image, RrInputs, SrInputs, Upscaler, Vulkan};
 use crate::sys::*;
 use crate::{DlssError, Mode, Support, Uuid};
 use lye::vk::{self, Handle, TaggedStructure};
-use std::ffi::{CStr, CString, c_char, c_void};
+use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
 use std::mem::DropGuard;
 use std::path::PathBuf;
 use std::ptr;
@@ -43,7 +43,7 @@ fn check(call: &'static str, result: NVSDK_NGX_Result) -> Result<(), DlssError> 
     } else {
         Err(DlssError::Ngx {
             call,
-            result: result as u32,
+            result: result as c_uint,
         })
     }
 }
@@ -52,40 +52,59 @@ fn key(name: &[u8]) -> *const c_char {
     name.as_ptr().cast()
 }
 
-fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
+/// A path as NGX takes it: UTF-16 on Windows, NUL-terminated.
+#[cfg(windows)]
+fn wide(s: &std::ffi::OsStr) -> Vec<wchar_t> {
     use std::os::windows::ffi::OsStrExt;
     s.encode_wide().chain(std::iter::once(0)).collect()
+}
+
+/// A path as NGX takes it: UTF-32 off Windows, NUL-terminated.
+#[cfg(not(windows))]
+fn wide(s: &std::ffi::OsStr) -> Vec<wchar_t> {
+    if !s.is_ascii() {
+        log::warn!(
+            "NGX reads only ASCII paths on Linux, unlike {}",
+            s.display()
+        );
+    }
+    s.to_string_lossy()
+        .chars()
+        .map(|c| c as wchar_t)
+        .chain(std::iter::once(0))
+        .collect()
 }
 
 /// The strings NGX's init and discovery calls point into.
 struct Setup {
     project_id: CString,
     engine_version: CString,
-    data_path: Vec<u16>,
-    dll_paths: Vec<Vec<u16>>,
-    dll_path_ptrs: Vec<*const u16>,
+    data_path: Vec<wchar_t>,
+    library_paths: Vec<Vec<wchar_t>>,
+    library_path_ptrs: Vec<*const wchar_t>,
 }
 
 impl Setup {
     fn new(project_id: Uuid) -> Self {
-        let data = std::env::temp_dir().join("orr-ngx");
+        let data = data_dir();
         let _ = std::fs::create_dir_all(&data);
-        let dll_paths: Vec<Vec<u16>> = dll_dirs().iter().map(|p| wide(p.as_os_str())).collect();
-        let dll_path_ptrs = dll_paths.iter().map(Vec::as_ptr).collect();
+        let library_paths: Vec<Vec<wchar_t>> =
+            library_dirs().iter().map(|p| wide(p.as_os_str())).collect();
+        let library_path_ptrs = library_paths.iter().map(Vec::as_ptr).collect();
         Self {
             project_id: CString::new(project_id.hyphenated().to_string()).unwrap(),
             engine_version: CString::new(env!("CARGO_PKG_VERSION")).unwrap(),
             data_path: wide(data.as_os_str()),
-            dll_paths,
-            dll_path_ptrs,
+            library_paths,
+            library_path_ptrs,
         }
     }
 
     fn common_info(&self) -> NVSDK_NGX_FeatureCommonInfo {
         // SAFETY: a plain C struct; zero is its documented default.
         let mut info: NVSDK_NGX_FeatureCommonInfo = unsafe { std::mem::zeroed() };
-        info.PathListInfo.Path = self.dll_path_ptrs.as_ptr();
-        info.PathListInfo.Length = self.dll_paths.len() as u32;
+        info.PathListInfo.Path = self.library_path_ptrs.as_ptr();
+        info.PathListInfo.Length = self.library_paths.len() as u32;
         info.LoggingInfo.LoggingCallback = Some(log_callback);
         info.LoggingInfo.MinimumLoggingLevel = NVSDK_NGX_Logging_Level_NVSDK_NGX_LOGGING_LEVEL_ON;
         info.LoggingInfo.DisableOtherLoggingSinks = true;
@@ -114,8 +133,27 @@ impl Setup {
     }
 }
 
-/// Directories NGX searches for its feature DLLs after the executable's own.
-fn dll_dirs() -> Vec<PathBuf> {
+/// Where NGX writes its logs and other files: a directory of the user's own, which the
+/// temporary one is only on Windows.
+fn data_dir() -> PathBuf {
+    let cache = if cfg!(windows) {
+        None
+    } else {
+        std::env::var_os("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .filter(|dir| dir.is_absolute())
+            .or_else(|| Some(std::env::home_dir()?.join(".cache")))
+    };
+    cache.unwrap_or_else(std::env::temp_dir).join("orr-ngx")
+}
+
+/// Directories NGX searches for its features' shared libraries.
+fn library_dirs() -> Vec<PathBuf> {
+    let system = if cfg!(windows) {
+        "lib/Windows_x86_64"
+    } else {
+        "lib/Linux_x86_64"
+    };
     let sub = if cfg!(feature = "debug-overlay") {
         "dev"
     } else {
@@ -129,7 +167,7 @@ fn dll_dirs() -> Vec<PathBuf> {
         dirs.push(dir);
     }
     if let Some(sdk) = std::env::var_os("DLSS_SDK").filter(|s| !s.is_empty()) {
-        let dir = PathBuf::from(sdk).join("lib/Windows_x86_64").join(sub);
+        let dir = PathBuf::from(sdk).join(system).join(sub);
         dirs.push(std::path::absolute(&dir).unwrap_or(dir));
     }
     dirs
@@ -438,8 +476,8 @@ impl Upscaler {
     }
 }
 
-fn perf_quality(mode: Mode) -> NVSDK_NGX_PerfQuality_Value {
-    match mode {
+fn perf_quality(mode: Mode) -> c_int {
+    let value = match mode {
         Mode::Dlaa => NVSDK_NGX_PerfQuality_Value_NVSDK_NGX_PerfQuality_Value_DLAA,
         Mode::Quality => NVSDK_NGX_PerfQuality_Value_NVSDK_NGX_PerfQuality_Value_MaxQuality,
         Mode::Balanced => NVSDK_NGX_PerfQuality_Value_NVSDK_NGX_PerfQuality_Value_Balanced,
@@ -447,7 +485,8 @@ fn perf_quality(mode: Mode) -> NVSDK_NGX_PerfQuality_Value {
         Mode::UltraPerformance => {
             NVSDK_NGX_PerfQuality_Value_NVSDK_NGX_PerfQuality_Value_UltraPerformance
         }
-    }
+    };
+    value as c_int
 }
 
 fn preset_key(upscaler: Upscaler, mode: Mode) -> &'static [u8] {
@@ -499,7 +538,7 @@ fn resource(image: &Image, read_write: bool) -> NVSDK_NGX_Resource_VK {
             baseArrayLayer: 0,
             layerCount: 1,
         },
-        Format: image.format.as_raw(),
+        Format: image.format.as_raw() as VkFormat,
         Width: image.extent[0],
         Height: image.extent[1],
     };
@@ -572,15 +611,15 @@ impl Upscale {
             if upscaler == Upscaler::Rr {
                 i(
                     NVSDK_NGX_Parameter_DLSS_Denoise_Mode,
-                    NVSDK_NGX_DLSS_Denoise_Mode_NVSDK_NGX_DLSS_Denoise_Mode_DLUnified,
+                    NVSDK_NGX_DLSS_Denoise_Mode_NVSDK_NGX_DLSS_Denoise_Mode_DLUnified as c_int,
                 );
                 ui(
                     NVSDK_NGX_Parameter_DLSS_Roughness_Mode,
-                    NVSDK_NGX_DLSS_Roughness_Mode_NVSDK_NGX_DLSS_Roughness_Mode_Packed as u32,
+                    NVSDK_NGX_DLSS_Roughness_Mode_NVSDK_NGX_DLSS_Roughness_Mode_Packed as c_uint,
                 );
                 ui(
                     NVSDK_NGX_Parameter_Use_HW_Depth,
-                    NVSDK_NGX_DLSS_Depth_Type_NVSDK_NGX_DLSS_Depth_Type_HW as u32,
+                    NVSDK_NGX_DLSS_Depth_Type_NVSDK_NGX_DLSS_Depth_Type_HW as c_uint,
                 );
             }
             if let Some(preset) = preset {

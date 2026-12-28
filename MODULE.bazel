@@ -368,18 +368,26 @@ http_archive(
     url = "https://artifacts.aswf.io/io/aswf/openvdb/models/smoke1.vdb/1.0.0/smoke1.vdb-1.0.0.zip",
 )
 
-# NVIDIA's DLSS SDK, for `--dlss`: its headers, link libraries and DLLs.
-git_repository(
-    name = "dlss",
-    add_prefix = "sdk",
-    build_file = "//bazel:dlss.BUILD.bazel",
-    commit = "9981c6350dc58c0ce21f024fd65e31e851c31689",  # v310.9.16
-    remote = "https://github.com/NVIDIA/DLSS",
-    sparse_checkout_patterns = [
-        "/include/",
-        "/lib/Windows_x86_64/",
-    ],
-)
+# NVIDIA's DLSS SDK, for `--dlss`: its headers, and the system's link libraries and shared ones. The
+# `dev` ones, which draw the debug overlay, load only in builds with a feature that Bazel's don't have.
+[
+    git_repository(
+        name = "dlss_" + os.lower(),
+        add_prefix = "sdk",
+        build_file = "//bazel:dlss.BUILD.bazel",
+        commit = "9981c6350dc58c0ce21f024fd65e31e851c31689",  # v310.9.16
+        remote = "https://github.com/NVIDIA/DLSS",
+        sparse_checkout_patterns = [
+            "/include/",
+            "/lib/%s_x86_64/" % os,
+            "!/lib/%s_x86_64/dev/" % os,
+        ],
+    )
+    for os in [
+        "Linux",
+        "Windows",
+    ]
+]
 
 # The Vulkan headers that DLSS's include, which need no particular version.
 http_archive(
