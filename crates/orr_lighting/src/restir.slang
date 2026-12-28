@@ -88,10 +88,8 @@ public struct RestirRoot
     uint flags;
     // Most chance a pixel's path takes its initial pass's sample in place of the reused one.
     float decorrelation;
-    // Experiment: 0 weighs candidates unshadowed, 1 by their true visibility, 2 by the mean
-    // visibility of 4 points within `learned_cell` m, as a cache of cells that size would know it.
-    uint learned;
-    float learned_cell;
+    uint _pad0;
+    uint _pad1;
 }
 
 // `pixel`'s local light sampler, as the path's first vertex reads it (`pixel_local_lights`).

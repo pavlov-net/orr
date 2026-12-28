@@ -289,7 +289,10 @@ impl TestScene {
         let linked = kernels(
             ProceduralSkyData::TYPE,
             DEFAULT_MEDIUM,
-            &[(&shaders::procedural_bake::MODULE, "environment/bake")],
+            &[(
+                &shaders::procedural_bake::MODULE,
+                "orr_lighting.environment.bake",
+            )],
         );
         Self::linked(desc, linked, |w| {
             w.set_environment(GpuPtr::<ProceduralSkyData>::NULL);

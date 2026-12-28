@@ -267,12 +267,11 @@ fn hdr_emission_keeps_values_above_1() {
     assert_eq!(stored(&a, &m, slot::EMISSION, 8).0, vk::BC7_SRGB);
 
     // BC6H blocks that hold every mip are what the texture stores.
-    let intel = ctt::encoders::Encoder::Intel(Default::default());
-    let format = ctt::TargetFormat::Compressed {
+    let blocks = || ctt::TargetFormat::Compressed {
         format: ctt::Format::BC6H_UFLOAT_BLOCK,
-        encoder: intel,
+        encoder: ctt::encoders::Encoder::Intel(Default::default()),
     };
-    let file = float_ktx2(16, 16, format, true, |x, _| [x as f32, 0.5, 2.0, 1.0]);
+    let file = float_ktx2(16, 16, blocks(), true, |x, _| [x as f32, 0.5, 2.0, 1.0]);
     std::fs::write(d.join("blocks.ktx2"), &file).unwrap();
     let (a, m) = materialx(&d, "blocks.ktx2", "color3", open_pbr);
     let e = a.find(m.textures[slot::EMISSION].texture).unwrap();
@@ -282,6 +281,15 @@ fn hdr_emission_keeps_values_above_1() {
         .unwrap();
     assert_eq!(levels[0].len(), src.surfaces[0].len());
     assert_eq!(levels[0][0][..], src.surfaces[0][0].data[..]);
+
+    // Blocks alone are measured up to their last, whatever the first already vary by.
+    let last = |x: u32, _| [if x < 12 { x as f32 / 12.0 } else { 5.0 }; 4];
+    let file = float_ktx2(16, 4, blocks(), false, last);
+    std::fs::write(d.join("last.ktx2"), file).unwrap();
+    let (a, m) = materialx(&d, "last.ktx2", "color3", open_pbr);
+    let (format, texels) = stored(&a, &m, slot::EMISSION, 16);
+    assert_eq!(format, vk::BC6H_UFLOAT);
+    assert!((texels[15][0] - 5.0).abs() < 0.1, "{:?}", texels[15]);
 
     // A float image has no 8-bit step: dim texels vary however bright luminance makes them.
     std::fs::write(
@@ -1161,6 +1169,15 @@ fn material_colors_below_zero_convert_to_rec2020() {
     let (_, m, report) = usd(&d, "remapped.png", surface, "rgb", remapped);
     close(m.base_color, in_rec2020(P::REC709, BELOW));
     assert_eq!(clip_warnings(&report), 0);
+
+    // Past what any color reaches, the warning names the material, whose remap it is.
+    let below = r#"token inputs:sourceColorSpace = "raw"
+                float4 inputs:bias = (-2, 0, 0, 0)"#;
+    let (_, _, report) = usd(&d, "remapped.png", surface, "rgb", below);
+    let warnings: Vec<_> = report.assets.iter().flat_map(|a| &a.warnings).collect();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("remapped.png"), "{warnings:?}");
+    assert!(warnings[0].contains("World%2FLooks%2FM"), "{warnings:?}");
 
     write("past.exr", flat_exr([-1.0, 1.0, 0.0], |_, _| {}));
     let (_, m, report) = usd(&d, "past.exr", surface, "rgb", "");

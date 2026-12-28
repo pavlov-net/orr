@@ -15,6 +15,7 @@ use super::queue::{ListResources, Queue};
 use super::ray::RayPipeline;
 use super::texture::{Texture, indirect_copy_format, vk_extent, vk_offset};
 use crate::clusters::{Clusters, HostStep};
+use crate::command::check_groups;
 use crate::{
     Caps, ClearColor, ColorLoad, DecompressRegion, DepthLoad, DispatchArgs, Error, GpuAddress,
     GpuPtr, Hazards, HitTable, MAX_INLINE_ROOT_BYTES, MemoryCopy, MeshArgs, Rendering, Stages,
@@ -420,7 +421,9 @@ impl<'q> CommandList<'q> {
         self.bind(vk::PipelineBindPoint::COMPUTE, p.raw, root.address().0);
     }
 
-    /// Runs `p` over `groups` workgroups with `root` as its root pointer.
+    /// Runs `p` over `groups` workgroups, at most 65,535 along an axis, with `root` as its root
+    /// pointer.
+    #[track_caller]
     pub fn dispatch<R>(&mut self, p: &ComputePipeline, root: GpuPtr<R>, groups: [u32; 3]) {
         self.bind_compute(p, root);
         self.dispatch_bound(groups);
@@ -428,6 +431,7 @@ impl<'q> CommandList<'q> {
 
     /// As [`Self::dispatch`], for a kernel declared with `ORR_ROOT_INLINE`: `root` is pushed with
     /// the dispatch.
+    #[track_caller]
     pub fn dispatch_inline<R: Pod>(&mut self, p: &ComputePipeline, root: &R, groups: [u32; 3]) {
         self.bind_inline(
             vk::PipelineBindPoint::COMPUTE,
@@ -438,7 +442,9 @@ impl<'q> CommandList<'q> {
         self.dispatch_bound(groups);
     }
 
+    #[track_caller]
     fn dispatch_bound(&mut self, groups: [u32; 3]) {
+        check_groups(groups);
         // SAFETY: recording with a compute pipeline bound.
         unsafe {
             self.device()

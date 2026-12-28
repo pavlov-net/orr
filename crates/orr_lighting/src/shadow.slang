@@ -69,13 +69,13 @@ public struct SurfaceOrigin
 }
 
 // The `SurfaceOrigin` of point `p` with geometric normal `ng` under origin policy `policy`:
-// ORIGIN_DEFAULT clears the geometric `error`, ORIGIN_TRIANGLE leaves from the plane of the
-// visible triangle through `plane_point`, and every policy clears rounding at `scale`.
+// ORIGIN_DEFAULT clears the geometric `error`, ORIGIN_TRIANGLE and ORIGIN_STRAND leave from the
+// plane of the visible triangle or strand through `plane_point`, and every policy clears rounding at `scale`.
 public SurfaceOrigin surface_origin(float3 p, float3 plane_point, float3 ng, uint policy, float error, float scale)
 {
     SurfaceOrigin o;
     o.error = policy == ORIGIN_DEFAULT ? error : 0.0;
-    o.plane = policy == ORIGIN_TRIANGLE ? dot(p - plane_point, ng) : 0.0;
+    o.plane = policy >= ORIGIN_TRIANGLE ? dot(p - plane_point, ng) : 0.0;
     o.scale = scale;
     return o;
 }
@@ -87,6 +87,28 @@ public float3 ray_origin(float3 p, float3 ng, float3 dir, SurfaceOrigin o)
     float3 n = dot(ng, dir) < 0.0 ? -ng : ng;
     float d = o.error + ray_clearance(max(max_component(abs(p)), o.scale));
     return p - ng * o.plane + n * d;
+}
+
+// Clearance per meter of coordinate scale off a strand: 2^-20, 16 float32 roundings of that scale,
+// of which a strand's point takes up to 5 and the device's placement of its segment a few.
+// ORIGIN_SCALE's margin would pass over a hair's neighbors.
+static const float STRAND_ORIGIN_SCALE = 1.0 / 1048576.0;
+
+// `ray_clearance` off a strand.
+public float strand_clearance(float scale)
+{
+    return STRAND_ORIGIN_SCALE * scale;
+}
+
+// Clearance per meter of radius off a strand: 2^-13, twice how far off the surface a point across
+// the strand may land by the G-buffer's rounding of the normal and of the strand's direction.
+static const float STRAND_ACROSS = 1.0 / 8192.0;
+
+// Where a ray leaves point `p` of a strand of radius `radius` and coordinates up to `scale` m, out
+// along its normal `n` there.
+public float3 strand_ray_origin(float3 p, float3 n, float radius, float scale)
+{
+    return p + n * (strand_clearance(max(max_component(abs(p)), scale)) + STRAND_ACROSS * radius);
 }
 
 // The length of the segment from surface point `start` to where the ray from `origin`, offset

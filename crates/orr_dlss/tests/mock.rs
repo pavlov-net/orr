@@ -56,7 +56,6 @@ fn mock_rr_upscales_color_bilinearly() {
         specular_motion: &other,
         transparency: None,
         depth_of_field_guide: None,
-        responsivity: None,
         output: &out,
         reset: true,
         jitter: rr.jitter(0),

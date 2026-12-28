@@ -1,17 +1,21 @@
 //! A scene's GPU tables, its CPU bookkeeping and the writer consumers fill it through.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bytemuck::{Pod, Zeroable};
-use orr_gpu::{Allocation, Device, GpuAddress, GpuPtr, KernelSet, MemoryKind, MemoryPriority};
+use orr_gpu::{
+    Allocation, Device, GpuAddress, GpuPtr, KernelSet, LinkPoint, MemoryKind, MemoryPriority,
+    check_data,
+};
 use orr_math::{DVec3, IVec3};
 use orr_pack::instance::Prototype;
 use orr_pack::mesh::{Section, SurfaceClass};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::FocusPoint;
+use crate::air::{Air, LeadCells, Wind};
 use crate::decals::{Bins, Decal, DecalChannels, DecalId, Listing, decal_gpu, listing};
 use crate::domes::{Dome, DomeId};
 use crate::groom::{self, GroomDesc, GroomPose};
@@ -35,13 +39,16 @@ use crate::shaders::runs::{
     FIXED_RUNS, RAY_TYPES, ROW_ATTRIBUTES_SHIFT, ROW_CLASS_SHIFT, ROW_FIXED, ROW_MODEL, ROW_PAGE,
     ROW_PRODUCER, ROW_SET, ROW_SLOT_SHIFT, ROW_SOLID,
 };
-use crate::shaders::tables::{CHAIN_RUNS, CHAIN_STILL_RUNS};
+use crate::shaders::tables::{
+    CHAIN_RUNS, CHAIN_STILL_RUNS, PAGE_COPY_AGGREGATED, PAGE_COPY_FLAGGED,
+};
 use crate::shaders::types::{FocusGpu, RunGpu};
 use crate::skin::{CopyArrays, SkinFrame, SkinnedDesc};
 use crate::splats::{SplatField, SplatsDesc};
 use crate::subd::{self, SubdDesc};
 use crate::table::{Column, Table, TableCopy, grown, grown_to_hold};
 use crate::tessellate::Patterns;
+use crate::time::FrameTime;
 use crate::traverse::Cuts;
 use crate::upload::{Op, Record};
 use crate::view::ViewHistoryId;
@@ -52,9 +59,6 @@ use crate::{
     MediumProxyGpu, ProducerBatch, ProducerGpu, ProducerStateGpu, Result, SceneRoot, SkinStateGpu,
     SkinnedGpu, SkyStats, SlotStateGpu, TessStateGpu, ViewConstants,
 };
-
-/// `SlotHold::model` of a slot no model placed by hand holds.
-const NO_MODEL: u32 = u32::MAX;
 
 /// `tables.slang` `NO_MATERIAL_SET`.
 const NO_MATERIAL_SET: u32 = u32::MAX;
@@ -71,9 +75,6 @@ const MOTION_AHEAD: f64 = 1.0;
 
 /// `tables.slang` `GROUP_QUANTIZED_PAGE`.
 const GROUP_QUANTIZED_PAGE: u32 = 1;
-
-/// `tables.slang` `PAGE_COPY_AGGREGATED`.
-const PAGE_COPY_AGGREGATED: u8 = 1;
 
 /// A scene in [`crate::Scenes`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -92,8 +93,10 @@ pub struct SceneDesc {
     /// Split initial CPU placements by surface area. Uses more partitions when room
     /// permits. By default, fill partitions in Morton order.
     pub partition_sah: bool,
-    /// Instances the PTLAS global partition holds, at most: movers beyond it stay in their
-    /// cell partitions.
+    /// Instances the PTLAS global partition holds, at most: copies that move and have no parts of
+    /// their own go there, so that those at rest around them stay as built. Movers beyond it stay in
+    /// their cell partitions, and all of those that a kernel places stay among their neighbors
+    /// while more copies move than it holds.
     pub global_instances: u32,
     /// Clusters all skinned copies skin and instantiate in one frame until they ask for more:
     /// the room then grows to what they asked, and in the frames before it has, the copies
@@ -162,7 +165,7 @@ fn page_prototypes(
 
 /// A transform group in one scene. Group 0 is the null group: it holds nothing and hides
 /// whatever names it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TransformGroupId(pub u32);
 
 /// Who writes a group's transforms.
@@ -215,7 +218,8 @@ pub struct InstanceRange {
 }
 
 /// A cooked model.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Pod, Zeroable)]
 pub struct ModelId(pub u32);
 
 /// A debug hold on the level of detail of copies, in raster and ray tracing alike.
@@ -330,7 +334,8 @@ pub struct InstancePageRef<'a> {
     /// they are in no reflection and cast no shadow, and the camera sees only their opaque and
     /// alpha-tested clusters.
     pub rt_range: f32,
-    /// m from the nearest focus within which the copies take their pose.
+    /// m from the nearest focus within which the copies take their pose, as
+    /// [`InstancesDesc::animation_range`].
     pub animation_range: f32,
     /// Never read by orr.
     pub user_tag: u32,
@@ -405,8 +410,32 @@ pub struct InstancesDesc {
     /// alpha-tested clusters.
     pub rt_range: f32,
     /// m from the nearest focus within which the copies take their pose; beyond it they take
-    /// the rest pose in raster and ray tracing.
+    /// the rest pose in raster and ray tracing. Copies that sway in the wind
+    /// ([`SceneCompute::sway`]) come to rest over its outer half.
+    ///
+    /// [`SceneCompute::sway`]: crate::SceneCompute::sway
     pub animation_range: f32,
+    /// Never read by orr.
+    pub user_tag: u32,
+}
+
+/// Copies that each show one of [`models`](Self::models), which the application's kernels choose
+/// in scene compute with `choose_model` (`orr_scene.tables`), one instance slot each: what a
+/// kernel that places copies ([`GroupWriter::Gpu`]) needs to pick their detail or variant too.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChosenInstancesDesc<'a> {
+    /// What a copy may show, at rest and with its own materials; the first until a kernel chooses.
+    pub models: &'a [ModelId],
+    /// Copies to place.
+    pub copies: u32,
+    /// As [`InstancesDesc::transforms`].
+    pub transforms: TransformGroupId,
+    /// The first of the copies' transforms in [`Self::transforms`].
+    pub first: u32,
+    /// The flags of every copy.
+    pub flags: InstanceFlags,
+    /// m from the nearest focus within which the copies are traced.
+    pub rt_range: f32,
     /// Never read by orr.
     pub user_tag: u32,
 }
@@ -421,6 +450,8 @@ pub(crate) struct Tables {
     pub(crate) material_sets: Column<MaterialId>,
     /// The material sets of placed pages' prototypes, below the $2^{31}$ a base names.
     pub(crate) page_sets: Table<MaterialId>,
+    /// The lists of models that kernels choose from ([`Choice`]).
+    pub(crate) choices: Table<ModelId>,
     /// The runs of the scene's hit tables (`orr_scene.runs`), by run: the fixed runs, then each
     /// row's from when it was made until it goes. Below what an instance's 24-bit contribution
     /// names.
@@ -831,10 +862,9 @@ struct SkinRange {
 /// ([`crate::Frame::add_focus`]).
 const DEFAULT_PIXELS_PER_RADIAN: f32 = 1000.0;
 
-/// Emissive list ranges taken for a chain that grows `model`'s copies to `stride` entries:
+/// Emissive list ranges taken for a chain that grows a model's copies to `stride` entries:
 /// one per slot, then one per page with its prototypes' new entries.
 pub(crate) struct EntryGrowth {
-    model: u32,
     stride: u32,
     slots: Vec<u32>,
     pages: Vec<(usize, Vec<PrototypeEntries>)>,
@@ -870,13 +900,30 @@ struct ProducerTables {
     producer_state: Option<Allocation<ProducerStateGpu>>,
 }
 
-/// A copy's model and whether the copy takes a pose or a palette.
-type CopyKey = (u32, bool);
+/// What a slot's copy shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Shown {
+    /// There is no copy, or a page says what its copies show.
+    Nothing,
+    Model(ModelId),
+    /// The model a kernel chooses of a list of `SceneCpu::choices`.
+    OneOf(u32),
+}
+
+/// What a copy shows and whether it takes a pose or a palette.
+type CopyKey = (Shown, bool);
+
+/// A list of models that copies show one of.
+struct Choice {
+    models: Vec<ModelId>,
+    /// The first frame begun with no copy of it.
+    unused: Option<u64>,
+}
 
 /// What a slot holds.
 #[derive(Clone, Copy)]
 struct SlotHold {
-    model: u32,
+    shown: Shown,
     /// Its entries of the emissive list; none on a page, which holds its copies' entries.
     first_entry: u32,
     entries: u32,
@@ -892,17 +939,26 @@ struct SlotHold {
 
 impl SlotHold {
     /// A slot that holds nothing.
-    const FREE: Self = Self::of(NO_MODEL);
+    const FREE: Self = Self {
+        shown: Shown::Nothing,
+        first_entry: 0,
+        entries: 0,
+        material_base: NO_MATERIAL_SET,
+        set: 0,
+        groups: [0; 2],
+        mask: 0,
+    };
 
-    const fn of(model: u32) -> Self {
-        Self {
-            model,
-            first_entry: 0,
-            entries: 0,
-            material_base: NO_MATERIAL_SET,
-            set: 0,
-            groups: [0; 2],
-            mask: 0,
+    /// What its copy counts as.
+    fn copy(&self) -> CopyKey {
+        (self.shown, self.posed())
+    }
+
+    /// The one model its copy shows.
+    fn model(&self) -> Option<ModelId> {
+        match self.shown {
+            Shown::Model(model) => Some(model),
+            Shown::Nothing | Shown::OneOf(_) => None,
         }
     }
 
@@ -913,11 +969,8 @@ impl SlotHold {
 
     /// The set row it holds, if any.
     fn row(&self) -> Option<SetKey> {
-        (self.material_base != NO_MATERIAL_SET).then_some((
-            self.model,
-            self.material_base,
-            self.set,
-        ))
+        let model = self.model()?;
+        (self.material_base != NO_MATERIAL_SET).then_some((model, self.material_base, self.set))
     }
 }
 
@@ -974,7 +1027,7 @@ impl<K: Copy + Eq + std::hash::Hash> Counts<K> {
 
 /// A row of runs that copies with a material set show: of a model's sections, from a base of
 /// the consumer's material sets or with PAGE_MATERIAL_SET of the pages', at one set.
-type SetKey = (u32, u32, u8);
+type SetKey = (ModelId, u32, u8);
 
 /// A row of runs and what holds it.
 pub(crate) struct SetRow {
@@ -1044,10 +1097,10 @@ pub(crate) struct SceneCpu {
     pub(crate) slots: RangeAllocator,
     /// By slot.
     slot_holds: Vec<SlotHold>,
-    /// By slot placed by hand, what `copies` counts its copy as until the slot is removed.
-    slot_copies: Vec<CopyKey>,
     /// The copies placed by hand and on pages.
     copies: Counts<CopyKey>,
+    /// The lists of models that copies show one of, by their first entry in `Tables::choices`.
+    choices: BTreeMap<u32, Choice>,
     /// What the copies ask of the work lists; none while it is to be summed.
     work: Option<Work>,
     /// What the scene's last update sized its work lists from, which its views' lists follow
@@ -1116,6 +1169,10 @@ pub(crate) struct SceneCpu {
     /// `None` until `set_medium`: a data-free type's call sets null.
     pub(crate) medium: Option<u64>,
     pub(crate) surface_data: u64,
+    pub(crate) air: Air,
+    /// The air of the scene's last update.
+    pub(crate) air_shown: Option<Air>,
+    pub(crate) lead_cells: LeadCells,
     pub(crate) near_range: f32,
     pub(crate) ptlas: Ptlas,
     pub(crate) lights: crate::lights::LightKinds,
@@ -1290,24 +1347,62 @@ impl SceneCpu {
         self.work = None;
     }
 
+    /// The models a copy that shows `shown` may show.
+    fn models_of<'a>(&'a self, shown: &'a Shown) -> &'a [ModelId] {
+        match shown {
+            Shown::Nothing => &[],
+            Shown::Model(model) => std::slice::from_ref(model),
+            Shown::OneOf(list) => &self.choices[list].models,
+        }
+    }
+
+    /// Frees the lists of `table` that no copy has shown a model of since a frame at or before
+    /// `completed`, as `frame` begins.
+    pub(crate) fn retire_choices(&mut self, table: &Table<ModelId>, frame: u64, completed: u64) {
+        self.choices.retain(|&first, list| {
+            if self.copies.contains((Shown::OneOf(first), false)) {
+                list.unused = None;
+                return true;
+            }
+            let unused = *list.unused.get_or_insert(frame);
+            if unused <= completed {
+                table.free(first, list.models.len() as u32);
+            }
+            unused > completed
+        });
+    }
+
+    /// The slots of the copies placed by hand that may show a model `which` takes, in order.
+    fn slots_showing(
+        &self,
+        which: impl Fn(ModelId) -> bool,
+    ) -> impl Iterator<Item = (u32, &SlotHold)> {
+        let shows = |shown: &Shown| self.models_of(shown).iter().any(|&m| which(m));
+        let shown = self.copies.keys().map(|(shown, _)| shown);
+        let shown: FxHashSet<Shown> = shown.filter(shows).collect();
+        let holds = if shown.is_empty() {
+            &[]
+        } else {
+            &self.slot_holds[..]
+        };
+        (0..)
+            .zip(holds)
+            .filter(move |(_, h)| shown.contains(&h.shown))
+    }
+
     /// The slots of the copies of `model` that may hold runs as `of` says, and of the pages with
     /// such a prototype, each with the group that places it, in order.
-    fn copies_with_runs(&self, model: u32, of: &ModelCpu) -> Vec<(u32, u32)> {
-        let holds = if [false, true]
-            .iter()
-            .any(|&p| self.copies.contains((model, p)))
-        {
-            &self.slot_holds[..]
-        } else {
-            &[]
-        };
-        let mut slots: Vec<(u32, u32)> = (0..)
-            .zip(holds)
-            .filter(|(_, h)| h.model == model && of.holds_runs(h.posed()))
+    fn copies_with_runs(&self, model: ModelId, of: &ModelCpu) -> Vec<(u32, u32)> {
+        let slots = self.slots_showing(|m| m == model);
+        let mut slots: Vec<(u32, u32)> = slots
+            .filter(|(_, h)| of.holds_runs(h.posed()))
             .map(|(slot, h)| (slot, h.groups[0]))
             .collect();
+        let with_runs = |&((shown, posed), _): &(CopyKey, u32)| {
+            shown == Shown::Model(model) && of.holds_runs(posed)
+        };
         for p in &self.pages {
-            if (p.copies.iter()).any(|&((m, posed), _)| m == model && of.holds_runs(posed)) {
+            if p.copies.iter().any(with_runs) {
                 let range = p.range.first..p.range.first + p.range.count;
                 slots.extend(range.map(|slot| (slot, p.group.0)));
             }
@@ -1372,43 +1467,48 @@ impl SceneCpu {
         self.work = None;
     }
 
-    /// The most the scene's copies ask of its work lists in a frame, summed over the `live`
-    /// models that have copies when those, a chain or what is mounted have changed: the copies
-    /// of an unmounted pack's model or of an ended edit draw nothing, and are counted until
-    /// their ranges are removed. A copy of a model with a chain asks what two of its steps do.
+    /// The most the scene's copies ask of its work lists in a frame, summed when the copies, a
+    /// chain or what is mounted have changed. A copy of a model with a chain asks what two of its
+    /// steps do, and one that shows one of several models what the most demanding of them does.
     pub(crate) fn work(
         &mut self,
         models: &[ModelCpu],
-        chains: &HashMap<ModelId, Vec<ModelId>>,
-        live: impl Fn(ModelId) -> bool,
+        chains: &BTreeMap<ModelId, Vec<ModelId>>,
     ) -> Work {
         if let Some(work) = self.work {
             return work;
         }
         let mut work = Work::default();
-        let copies = self.copies.0.iter().filter(|c| live(ModelId(c.0.0)));
-        for (&(model, posed), c) in copies {
-            let own = models[model as usize].work;
-            let mut steps = [own; 1 + crate::scenes::MAX_CHAIN];
-            let mut n = 1;
-            // A copy holds a caster entry for the step of its chain it traces.
-            let mut casts = models[model as usize].casts;
-            let mut opaque_casts = models[model as usize].opaque_casts;
-            for step in chains.get(&ModelId(model)).into_iter().flatten() {
-                steps[n] = models[step.0 as usize].work;
-                casts |= models[step.0 as usize].casts;
-                opaque_casts |= models[step.0 as usize].opaque_casts;
-                n += 1;
+        #[expect(clippy::iter_over_hash_type, reason = "sums are the same in any order")]
+        for (&(shown, posed), &c) in &self.copies.0 {
+            let mut most = CopyWork::default();
+            let (mut casts, mut opaque_casts, mut runs) = (false, false, false);
+            for model in self.models_of(&shown) {
+                let own = &models[model.0 as usize];
+                let mut steps = [own.work; 1 + crate::scenes::MAX_CHAIN];
+                let mut n = 1;
+                // A copy holds a caster entry for the step of its chain it traces.
+                casts |= own.casts;
+                opaque_casts |= own.opaque_casts;
+                runs |= own.holds_runs(posed);
+                for step in chains.get(model).into_iter().flatten() {
+                    let step = &models[step.0 as usize];
+                    steps[n] = step.work;
+                    casts |= step.casts;
+                    opaque_casts |= step.opaque_casts;
+                    n += 1;
+                }
+                most = most.or(CopyWork::fading(&steps[..n]));
             }
-            work.add(CopyWork::fading(&steps[..n]), *c);
+            work.add(most, c);
             if casts {
-                work.caster_copies += u64::from(*c);
+                work.caster_copies += u64::from(c);
             }
             if opaque_casts {
-                work.opaque_caster_copies += u64::from(*c);
+                work.opaque_caster_copies += u64::from(c);
             }
-            if models[model as usize].holds_runs(posed) {
-                work.run_copies += u64::from(*c);
+            if runs {
+                work.run_copies += u64::from(c);
             }
         }
         self.work = Some(work);
@@ -1530,7 +1630,6 @@ impl Scene {
         t.slot_state.grow(slot_state, slots);
         cpu.ptlas.grow_slots(partitions, slots);
         cpu.slot_holds.resize(slots as usize, SlotHold::FREE);
-        cpu.slot_copies.resize(slots as usize, (NO_MODEL, false));
         cpu.slots.grow(held, slots);
         Ok(cpu
             .slots
@@ -1829,6 +1928,7 @@ impl Scene {
         self.tables.groups.land(frame, copies, records);
         self.tables.material_sets.land(frame, copies, records);
         self.tables.page_sets.land(frame, copies, records);
+        self.tables.choices.land(frame, copies, records);
         self.tables.runs.land(frame, copies, records);
         self.tables.model_runs.land(frame, copies, records);
         self.tables.decals.land(frame, copies, records);
@@ -1853,6 +1953,7 @@ impl Scene {
         self.tables.groups.retire(completed);
         self.tables.material_sets.retire(completed);
         self.tables.page_sets.retire(completed);
+        self.tables.choices.retire(completed);
         self.tables.runs.retire(completed);
         self.tables.model_runs.retire(completed);
         self.tables.decals.retire(completed);
@@ -1877,6 +1978,8 @@ impl Scene {
             entries: self.tables.emissive.capacity(),
             producers: self.tables.producers.capacity(),
             producer_clusters: cpu.producer_cluster_room,
+            brightness_changes: cpu.lights.brightness.changes,
+            relights: cpu.lights.brightness.relights,
         }
     }
 
@@ -1961,17 +2064,23 @@ impl Scene {
             };
             cpu.skins_removed.push((frame, entry, n, arrays));
         }
-        let mut rows: FxHashMap<SetKey, u32> = FxHashMap::default();
+        let mut rows: BTreeMap<SetKey, u32> = BTreeMap::new();
         let holds = &mut cpu.slot_holds[range.first as usize..end as usize];
-        let mut left: FxHashSet<u32> = FxHashSet::default();
+        let mut left: BTreeSet<u32> = BTreeSet::new();
+        let mut copies: Vec<(CopyKey, u32)> = Vec::new();
         let mut masks = Vec::new();
         for hold in holds {
             left.extend(hold.groups);
             if let Some(key) = hold.row() {
                 *rows.entry(key).or_default() += 1;
             }
+            match copies.last_mut() {
+                Some((copy, count)) if *copy == hold.copy() => *count += 1,
+                _ if hold.shown != Shown::Nothing => copies.push((hold.copy(), 1)),
+                _ => {}
+            }
             if hold.mask != 0 {
-                masks.push((ModelId(hold.model), hold.mask));
+                masks.extend(hold.model().map(|model| (model, hold.mask)));
             }
             match entries.last_mut() {
                 Some((first, count)) if *first + *count == hold.first_entry => {
@@ -1981,6 +2090,9 @@ impl Scene {
                 _ => {}
             }
             *hold = SlotHold::FREE;
+        }
+        for (copy, count) in copies {
+            cpu.leave_copies(copy, count);
         }
         for (model, mask) in masks {
             cpu.leave_mask(model, mask, 1);
@@ -2001,8 +2113,8 @@ impl Scene {
         }
     }
 
-    /// Takes the emissive list ranges that give every copy of `model` placed by hand `stride`
-    /// entries where it holds fewer, and every page a range for its prototypes' strides from
+    /// Takes the emissive list ranges that give every copy placed by hand that may show `model`
+    /// `stride` entries where it holds fewer, and every page a range for its prototypes' strides from
     /// `page_strides` where one is larger than the page holds, as a chain that grows the model's
     /// most emissive step asks. `page_strides` gives one per prototype, or `None` for a page
     /// the chain leaves alone. Fails, taking no range, past what the list can hold or without
@@ -2010,16 +2122,15 @@ impl Scene {
     pub(crate) fn reserve_entries(
         &self,
         device: &Device,
-        model: u32,
+        model: ModelId,
         stride: u32,
         page_strides: impl Fn(PageId) -> Option<Vec<u32>>,
     ) -> Result<EntryGrowth> {
         let cpu = &mut *self.cpu.lock().unwrap();
-        let slots: Vec<u32> = (0..cpu.slot_holds.len() as u32)
-            .filter(|&i| {
-                let h = &cpu.slot_holds[i as usize];
-                h.model == model && h.entries < stride
-            })
+        let slots = cpu.slots_showing(|m| m == model);
+        let slots: Vec<u32> = slots
+            .filter(|(_, h)| h.entries < stride)
+            .map(|(slot, _)| slot)
             .collect();
         let pages: Vec<(usize, Vec<PrototypeEntries>)> = cpu
             .pages
@@ -2056,7 +2167,6 @@ impl Scene {
             }
         }
         Ok(EntryGrowth {
-            model,
             stride,
             slots,
             pages,
@@ -2077,7 +2187,7 @@ impl Scene {
     pub(crate) fn reserve_zone_copies(
         &self,
         device: &Device,
-        model: u32,
+        model: ModelId,
         of: &ModelCpu,
     ) -> Result<Vec<(u32, u32)>> {
         let cpu = &mut *self.cpu.lock().unwrap();
@@ -2110,7 +2220,6 @@ impl Scene {
     pub(crate) fn grow_entries(&self, growth: EntryGrowth, frame: u64, seq: &AtomicU64) {
         let cpu = &mut *self.cpu.lock().unwrap();
         let EntryGrowth {
-            model,
             stride,
             slots,
             pages,
@@ -2136,7 +2245,6 @@ impl Scene {
             let hold = cpu.slot_holds[slot as usize];
             retire(cpu, hold.first_entry, hold.entries);
             cpu.slot_holds[slot as usize] = SlotHold {
-                model,
                 first_entry: first,
                 entries: stride,
                 ..hold
@@ -2201,7 +2309,7 @@ impl Scene {
             field.is_some_and(|f| splats.iter().any(|s| Arc::ptr_eq(s, f)))
         };
         let shown = (0..).zip(&cpu.producers).filter(|(_, p)| shows(p));
-        let mut fields: FxHashSet<u32> = shown.map(|(i, _)| i).collect();
+        let mut fields: BTreeSet<u32> = shown.map(|(i, _)| i).collect();
         let mut held = FxHashSet::default();
         let mut placed = FxHashSet::default();
         for p in cpu.partitions.iter_mut().flatten() {
@@ -2246,7 +2354,7 @@ impl Scene {
     /// `holds` says names one of them. Their ranges stay with their owners.
     pub(crate) fn empty_copies(
         &self,
-        gone: &FxHashSet<u32>,
+        gone: &FxHashSet<ModelId>,
         holds: impl Fn(PageId) -> bool,
         frame: u64,
         seq: &AtomicU64,
@@ -2254,58 +2362,27 @@ impl Scene {
         let cpu = &mut *self.cpu.lock().unwrap();
         let pages = cpu.pages.iter().map(|p| (p.page, p.range));
         let skinned = cpu.skinned_pages.iter().map(|p| (p.page, p.range));
-        let mut ranges: Vec<InstanceRange> = pages
+        let ranges: Vec<InstanceRange> = pages
             .chain(skinned)
             .filter(|p| holds(p.0))
             .map(|p| p.1)
             .collect();
-        // A page's slots leave the rows and masks they hold here, and hold no gone model below.
-        let mut rows: FxHashMap<SetKey, u32> = FxHashMap::default();
-        let mut masks = Vec::new();
-        for &r in &ranges {
-            let slots = r.first as usize..(r.first + r.count) as usize;
-            for h in &mut cpu.slot_holds[slots] {
-                if let Some(key) = h.row() {
-                    *rows.entry(key).or_default() += 1;
-                }
-                if h.mask != 0 {
-                    masks.push((ModelId(h.model), h.mask));
-                }
-                h.model = NO_MODEL;
-                h.material_base = NO_MATERIAL_SET;
-                h.mask = 0;
-            }
-        }
-        for (model, mask) in masks {
-            cpu.leave_mask(model, mask, 1);
-        }
-        let released = seq.fetch_add(1, Ordering::Relaxed);
-        for (key, refs) in rows {
-            self.release_set_row(cpu, released, key, refs);
-        }
-        let held = |&(_, h): &(usize, &SlotHold)| gone.contains(&h.model);
-        let mut run: Option<InstanceRange> = None;
-        for (slot, _) in cpu.slot_holds.iter().enumerate().filter(held) {
-            let slot = slot as u32;
-            match &mut run {
-                Some(r) if r.first + r.count == slot => r.count += 1,
-                _ => {
-                    ranges.extend(run.take());
-                    run = Some(InstanceRange {
-                        first: slot,
-                        count: 1,
-                    });
-                }
-            }
-        }
-        ranges.extend(run);
-        for r in ranges {
+        let empty = |cpu: &mut SceneCpu, r: InstanceRange| {
             self.empty_slots(cpu, r, frame, seq.fetch_add(1, Ordering::Relaxed));
             cpu.ptlas.touch(r.first, r.count);
+        };
+        for r in ranges {
+            empty(cpu, r);
+        }
+        let slots = cpu.slots_showing(|m| gone.contains(&m));
+        let slots: Vec<u32> = slots.map(|(slot, _)| slot).collect();
+        for run in slots.chunk_by(|a, b| a + 1 == *b) {
+            let (first, count) = (run[0], run.len() as u32);
+            empty(cpu, InstanceRange { first, count });
         }
         for i in 0..cpu.producers.len() {
             let held = cpu.producers[i].as_ref().and_then(|p| p.model);
-            if held.is_some_and(|m| gone.contains(&m.0)) {
+            if held.is_some_and(|m| gone.contains(&m)) {
                 self.end_producer(cpu, i, frame, seq.fetch_add(1, Ordering::Relaxed));
             }
         }
@@ -2498,6 +2575,7 @@ impl Scene {
                 "page material sets",
                 PAGE_MATERIAL_SET,
             )?,
+            choices: Table::new(device, MemoryPriority::Normal, "model choices")?,
             runs: Table::below(
                 device,
                 MemoryPriority::Normal,
@@ -2562,8 +2640,8 @@ impl Scene {
             cpu: Mutex::new(SceneCpu {
                 slots: RangeAllocator::new(0),
                 slot_holds: Vec::new(),
-                slot_copies: Vec::new(),
                 copies: Counts::default(),
+                choices: BTreeMap::new(),
                 work: None,
                 sized: None,
                 masks: Counts::default(),
@@ -2597,6 +2675,9 @@ impl Scene {
                 environment_drawn: false,
                 medium: None,
                 surface_data: 0,
+                air: Air::default(),
+                air_shown: None,
+                lead_cells: LeadCells::default(),
                 near_range: 256.0,
                 ptlas: Ptlas::new(device, desc)?,
                 lights: crate::lights::LightKinds::default(),
@@ -2672,6 +2753,7 @@ pub struct SceneWriter<'f> {
     pub(crate) window: &'f UploadWindow,
     pub(crate) seq: &'f AtomicU64,
     pub(crate) frame: u64,
+    pub(crate) time: FrameTime,
     pub(crate) cell_log2: u32,
     /// Sections and animated parts by `ModelId`.
     pub(crate) model_cpu: &'f [ModelCpu],
@@ -2995,17 +3077,75 @@ impl<'f> SceneWriter<'f> {
     /// Panics if `desc.transforms` or the pose's group is neither the null group nor one from
     /// [`create_transform_group`](SceneWriter::create_transform_group).
     pub fn add_instances(&mut self, desc: &InstancesDesc) -> Result<InstanceRange> {
+        self.add_copies(desc, None)
+    }
+
+    /// `desc.copies` new instance slots, whose copies show the models that the application's
+    /// kernels choose for them, as [`Self::add_instances`] adds copies of one model. Each copy
+    /// holds an emissive list entry per emissive section of the model with the most. The copies
+    /// are emptied when a pack that holds one of the models is unmounted.
+    ///
+    /// Panics if `desc.models` is empty, or as [`Self::add_instances`] does.
+    pub fn add_chosen_instances(
+        &mut self,
+        desc: &ChosenInstancesDesc<'_>,
+    ) -> Result<InstanceRange> {
+        let one = InstancesDesc {
+            model: *desc.models.first().expect("a copy shows one of the models"),
+            copies: desc.copies,
+            transforms: desc.transforms,
+            first: desc.first,
+            pose: None,
+            material_set: None,
+            flags: desc.flags,
+            rt_range: desc.rt_range,
+            animation_range: 0.0,
+            user_tag: desc.user_tag,
+        };
+        self.add_copies(&one, Some(desc.models))
+    }
+
+    /// The first entry of the list of `models` in [`Tables::choices`], a new one where none is.
+    fn choice(&self, cpu: &mut SceneCpu, models: &[ModelId]) -> Result<u32> {
+        if let Some((&first, _)) = cpu.choices.iter().find(|(_, c)| c.models == models) {
+            return Ok(first);
+        }
+        let count = models.len() as u32;
+        let (src, out) = self.window.slice::<ModelId>(self.device, count)?;
+        out.copy_from_slice(models);
+        let table = &self.scene.tables.choices;
+        let first = table.alloc(self.device, count)?;
+        let to = table.entry(first);
+        cpu.records
+            .push(Record::values(self.next_seq(), to, src, count));
+        let list = Choice {
+            models: models.to_vec(),
+            unused: None,
+        };
+        cpu.choices.insert(first, list);
+        Ok(first)
+    }
+
+    /// `desc`'s copies, which show one of the models of `among` where there are any.
+    fn add_copies(
+        &mut self,
+        desc: &InstancesDesc,
+        among: Option<&[ModelId]>,
+    ) -> Result<InstanceRange> {
         let pose = desc.pose.map(|p| (p.group, GroupKind::Poses));
         self.check_groups(std::iter::once((desc.transforms, GroupKind::Placements)).chain(pose));
-        self.placeable(desc.model)?;
+        let models = among.unwrap_or_else(|| std::slice::from_ref(&desc.model));
+        for &model in models {
+            self.placeable(model)?;
+        }
         if let Some(base) = desc.material_set {
             self.hold_material_set(desc.model, base, 0)?;
         }
-        let model = self.model_cpu[desc.model.0 as usize];
-        let ranks = model.emissive_stride;
         let groups = [desc.transforms.0, desc.pose.map_or(0, |p| p.group.0)];
         let posed = groups[1] != 0;
-        let zone = model.holds_runs(posed);
+        let of = || models.iter().map(|m| &self.model_cpu[m.0 as usize]);
+        let ranks = of().map(|m| m.emissive_stride).max().unwrap_or(0);
+        let runs = of().any(|m| m.holds_runs(posed));
         // Window room comes first, so nothing fails once the copies hold slots.
         let (partitions_src, partitions_out) =
             self.window.slice::<u32>(self.device, desc.copies)?;
@@ -3016,8 +3156,15 @@ impl<'f> SceneWriter<'f> {
             })
             .transpose()?;
         let (records_src, records) = self.window.slice::<InstanceGpu>(self.device, desc.copies)?;
-        let (first, entry, run) = {
+        let (first, entry, run, choices) = {
             let cpu = &mut *self.scene.cpu.lock().unwrap();
+            let (shown, choices) = match among {
+                None => (Shown::Model(desc.model), 0),
+                Some(models) => {
+                    let first = self.choice(cpu, models)?;
+                    (Shown::OneOf(first), first)
+                }
+            };
             let group = cpu
                 .groups
                 .get(desc.transforms.0 as usize)
@@ -3025,6 +3172,8 @@ impl<'f> SceneWriter<'f> {
             let cell = group.map_or(IVec3::ZERO, |g| g.anchor.cell);
             let initial = group
                 .is_some_and(|g| g.created_frame == self.frame && g.writer == GroupWriter::Cpu);
+            // Only the GPU can sort copies by place that a kernel places.
+            let zone = runs || group.is_some_and(|g| g.writer == GroupWriter::Gpu);
             cpu.ptlas
                 .reserve_place(self.device, desc.copies, cell, zone)?;
             let first = self.scene.take_slots(cpu, self.device, desc.copies)?;
@@ -3046,14 +3195,11 @@ impl<'f> SceneWriter<'f> {
                     return Err(e);
                 }
             };
-            let slots = first as usize..(first + desc.copies) as usize;
-            let copy = (desc.model.0, posed);
-            cpu.slot_copies[slots.clone()].fill(copy);
-            cpu.hold_copies(copy, desc.copies);
-            let holds = &mut cpu.slot_holds[slots];
+            cpu.hold_copies((shown, posed), desc.copies);
+            let holds = &mut cpu.slot_holds[first as usize..(first + desc.copies) as usize];
             for (hold, copy) in holds.iter_mut().zip(0..) {
                 *hold = SlotHold {
-                    model: desc.model.0,
+                    shown,
                     first_entry: entry + copy * ranks,
                     entries: ranks,
                     material_base: desc.material_set.unwrap_or(NO_MATERIAL_SET),
@@ -3076,7 +3222,7 @@ impl<'f> SceneWriter<'f> {
                     desc.copies,
                 ));
             }
-            (first, entry, run)
+            (first, entry, run, choices)
         };
         if let Some(room) = entries {
             self.put_entries(room, first, entry, ranks);
@@ -3122,8 +3268,8 @@ impl<'f> SceneWriter<'f> {
                 user_tag: desc.user_tag,
                 variant: 0,
                 run,
-                _pad1: 0,
-                _pad0: 0,
+                choices,
+                choice_count: among.map_or(0, |models| models.len() as u32),
             };
         }
         self.reset_slot_state(range);
@@ -3136,7 +3282,9 @@ impl<'f> SceneWriter<'f> {
     /// the instance page budget, and its copies are hidden while they are not resident. The
     /// range stays valid as the page leaves and returns. Its slots take their records from the
     /// page's prototypes the first time the records land, so their variants, flags and other
-    /// per-copy settings come from the page.
+    /// per-copy settings come from the page, but for what
+    /// [`set_instance_flags`](SceneWriter::set_instance_flags) and
+    /// [`debug_lod`](SceneWriter::debug_lod) have set by then.
     ///
     /// Panics if `r.material_sets` names a prototype the page lacks or one prototype twice, or
     /// if a group in `r.poses` is neither the null group nor one from
@@ -3225,13 +3373,15 @@ impl<'f> SceneWriter<'f> {
         };
         let page_copies: Vec<(CopyKey, u32)> = protos
             .iter()
-            .map(|p| ((p.model.0, posed(p.model)), p.records))
+            .map(|p| ((Shown::Model(p.model), posed(p.model)), p.records))
             .collect();
         // The CPU cannot tell which records name which prototype, so a page with copies that may
-        // hold runs puts all its copies in the zone tree.
-        let zone = page_copies
-            .iter()
-            .any(|&((m, posed), _)| self.model_cpu[m as usize].holds_runs(posed));
+        // hold runs puts all its copies in the zone tree. So does one whose copies a kernel moves.
+        let runs_held = |p: &PagePrototype| {
+            let model = &self.model_cpu[p.model.0 as usize];
+            model.holds_runs(posed(p.model))
+        };
+        let zone = motion.is_some() || protos.iter().any(runs_held);
         cpu.ptlas.reserve_runs(self.device, &runs, zone)?;
         let first = self.scene.take_slots(cpu, self.device, count)?;
         let set_base = match self.scene.tables.page_sets.alloc(self.device, set_entries) {
@@ -3279,7 +3429,7 @@ impl<'f> SceneWriter<'f> {
             match self.hold_row(cpu, p.model, base, 0, 1) {
                 Ok(run) => {
                     runs_of.push(run);
-                    rows.extend(base.map(|b| (p.model.0, b, 0)));
+                    rows.extend(base.map(|b| (p.model, b, 0)));
                 }
                 Err(e) => {
                     let seq = self.next_seq();
@@ -3333,7 +3483,7 @@ impl<'f> SceneWriter<'f> {
                     animation_range: half::f16::from_f32(r.animation_range).to_bits(),
                     flags: flags & InstanceFlags::CONSUMER,
                     page_flags: if p.flags & Prototype::AGGREGATED != 0 {
-                        PAGE_COPY_AGGREGATED
+                        PAGE_COPY_AGGREGATED as u8
                     } else {
                         0
                     },
@@ -3345,8 +3495,8 @@ impl<'f> SceneWriter<'f> {
                     first_emissive: NO_EMISSIVE,
                     emissive_count: 0,
                     run,
-                    _pad1: 0,
-                    _pad0: 0,
+                    choices: 0,
+                    choice_count: 0,
                 },
                 records: p.records,
                 _pad: [0; 3],
@@ -3758,7 +3908,7 @@ impl<'f> SceneWriter<'f> {
             let holds = &mut cpu.slot_holds[first as usize..(first + desc.copies) as usize];
             for (hold, copy) in holds.iter_mut().zip(0..) {
                 *hold = SlotHold {
-                    model: desc.model.0,
+                    shown: Shown::Model(desc.model),
                     first_entry: emissive + copy * ranks,
                     entries: ranks,
                     material_base: desc.material_set.unwrap_or(NO_MATERIAL_SET),
@@ -3770,9 +3920,7 @@ impl<'f> SceneWriter<'f> {
             cpu.hold_slots(groups, first, desc.copies);
             cpu.hold_mask(desc.model, section_mask, desc.copies);
             cpu.ptlas.place_skinned(first, desc.copies);
-            let copy = (desc.model.0, groups[1] != 0);
-            cpu.slot_copies[first as usize..(first + desc.copies) as usize].fill(copy);
-            cpu.hold_copies(copy, desc.copies);
+            cpu.hold_copies((Shown::Model(desc.model), groups[1] != 0), desc.copies);
             (first, entry, emissive, run)
         };
         if let Some(room) = entries {
@@ -3813,8 +3961,8 @@ impl<'f> SceneWriter<'f> {
                 user_tag: desc.user_tag,
                 variant: u32::from(section_mask) << 16,
                 run,
-                _pad1: 0,
-                _pad0: 0,
+                choices: 0,
+                choice_count: 0,
             };
         }
         self.push(Record::values(
@@ -3917,16 +4065,19 @@ impl<'f> SceneWriter<'f> {
 
     /// Replaces the flags of every copy in `range`.
     pub fn set_instance_flags(&mut self, range: InstanceRange, flags: InstanceFlags) {
-        let byte = std::mem::offset_of!(InstanceGpu, flags);
-        let shift = 8 * (byte % 4);
+        const FLAGS: usize = std::mem::offset_of!(InstanceGpu, flags);
+        const PAGE_FLAGS: usize = std::mem::offset_of!(InstanceGpu, page_flags);
+        const { assert!(FLAGS / 4 == PAGE_FLAGS / 4, "one word holds both") };
+        let shift = 8 * (FLAGS % 4);
+        let flagged = PAGE_COPY_FLAGGED << (8 * (PAGE_FLAGS % 4));
         self.push(Record {
             seq: self.next_seq(),
-            dst: self.instance_word(range.first, byte & !3),
+            dst: self.instance_word(range.first, FLAGS & !3),
             count: range.count,
             stride: words(size_of::<InstanceGpu>()),
             op: Op::Masked {
-                value: u32::from(flags.0 & InstanceFlags::CONSUMER) << shift,
-                mask: u32::from(InstanceFlags::CONSUMER) << shift,
+                value: u32::from(flags.0 & InstanceFlags::CONSUMER) << shift | flagged,
+                mask: u32::from(InstanceFlags::CONSUMER) << shift | flagged,
             },
         });
     }
@@ -3954,7 +4105,8 @@ impl<'f> SceneWriter<'f> {
     /// only when it covers every section of the part.
     ///
     /// Panics if a variant names a set other than 0 on a cooked page's base, or lands on a copy
-    /// of a cooked instance page.
+    /// of a cooked instance page or one from
+    /// [`add_chosen_instances`](Self::add_chosen_instances).
     pub fn copy_variants(
         &mut self,
         range: InstanceRange,
@@ -3980,18 +4132,22 @@ impl<'f> SceneWriter<'f> {
             !on_page,
             "copies of a cooked page take their variants from the page"
         );
+        assert!(
+            !holds.iter().any(|h| matches!(h.shown, Shown::OneOf(_))),
+            "a variant is of one model, and these copies show one of several"
+        );
         let mut end = 0;
         for (v, hold) in variants.iter().zip(&holds) {
-            match hold.material_base {
-                NO_MATERIAL_SET => {}
-                b if b & PAGE_MATERIAL_SET != 0 => assert!(
+            match hold.row() {
+                None => {}
+                Some((_, base, _)) if base & PAGE_MATERIAL_SET != 0 => assert!(
                     v.material_set == 0,
                     "material set {} of a cooked page's base, which holds one",
                     v.material_set
                 ),
-                b => {
-                    let model = ModelId(hold.model);
-                    end = end.max(self.material_set_end(model, b, v.material_set));
+                Some((model, base, _)) => {
+                    let set_end = self.material_set_end(model, base, v.material_set);
+                    end = end.max(set_end);
                 }
             }
         }
@@ -4009,7 +4165,7 @@ impl<'f> SceneWriter<'f> {
             (h.row() != to.row()).then_some(to)
         };
         // The rows of the sets copies turn to, held before any copy leaves its own.
-        let mut wanted: FxHashMap<SetKey, u32> = FxHashMap::default();
+        let mut wanted: BTreeMap<SetKey, u32> = BTreeMap::new();
         for (v, h) in variants.iter().zip(&holds) {
             if let Some(key) = moved(v, h).and_then(|to| to.row()) {
                 *wanted.entry(key).or_default() += 1;
@@ -4017,7 +4173,7 @@ impl<'f> SceneWriter<'f> {
         }
         let mut held: Vec<(SetKey, u32)> = Vec::with_capacity(wanted.len());
         for (key, refs) in wanted {
-            match self.hold_row(cpu, ModelId(key.0), Some(key.1), key.2, refs) {
+            match self.hold_row(cpu, key.0, Some(key.1), key.2, refs) {
                 Ok(_) => held.push((key, refs)),
                 Err(e) => {
                     let seq = self.next_seq();
@@ -4030,10 +4186,8 @@ impl<'f> SceneWriter<'f> {
         }
         let seq = self.next_seq();
         for (i, (v, hold)) in variants.iter().zip(&holds).enumerate() {
-            let sections = self
-                .model_cpu
-                .get(hold.model as usize)
-                .map_or_default(|m| m.sections);
+            let model = hold.model();
+            let sections = model.map_or(0, |m| self.model_cpu[m.0 as usize].sections);
             let mask = u32::from(v.section_mask) & ((1 << sections.min(16)) - 1);
             let at = slot as usize + i;
             if let Some(to) = moved(v, hold) {
@@ -4041,8 +4195,7 @@ impl<'f> SceneWriter<'f> {
                 self.scene.release_set_row(cpu, seq, from, 1);
                 cpu.slot_holds[at] = to;
             }
-            if mask as u16 != hold.mask {
-                let model = ModelId(hold.model);
+            if let Some(model) = model.filter(|_| mask as u16 != hold.mask) {
                 cpu.leave_mask(model, hold.mask, 1);
                 cpu.hold_mask(model, mask as u16, 1);
                 cpu.slot_holds[at].mask = mask as u16;
@@ -4090,7 +4243,7 @@ impl<'f> SceneWriter<'f> {
             self.device,
             self.window,
             self.next_seq(),
-            (model.0, base, set),
+            (model, base, set),
             sections,
             row,
             refs,
@@ -4113,19 +4266,6 @@ impl<'f> SceneWriter<'f> {
     pub fn remove(&mut self, range: InstanceRange) {
         let seq = self.next_seq();
         let cpu = &mut *self.scene.cpu.lock().unwrap();
-        let (mut at, end) = (range.first as usize, (range.first + range.count) as usize);
-        while at < end {
-            let held = cpu.slot_copies[at];
-            let n = cpu.slot_copies[at..end]
-                .iter()
-                .take_while(|&&h| h == held)
-                .count();
-            cpu.slot_copies[at..at + n].fill((NO_MODEL, false));
-            if held.0 != NO_MODEL {
-                cpu.leave_copies(held, n as u32);
-            }
-            at += n;
-        }
         self.scene.empty_slots(cpu, range, self.frame, seq);
         cpu.removed.push((self.frame, range));
         cpu.ptlas.remove(range.first, range.count, self.frame);
@@ -4196,6 +4336,7 @@ impl<'f> SceneWriter<'f> {
                 0 => d.displacement_reach * cage.shape.stretch,
                 _ => d.displacement_reach * cage.shape.stretch.max(1.0),
             } + cage.shape.deviation,
+            displaced_words: false,
             opacity: Opacity::Sections,
             materials,
             transform: d.transform,
@@ -4247,7 +4388,6 @@ impl<'f> SceneWriter<'f> {
             },
             materials: &[d.material.unwrap_or(groom.materials[d.section as usize])],
             transform: d.transform,
-            origin: d.origin,
             previous_positions: moves,
             vertex_colors: groom.colored(),
             flags: d.flags,
@@ -4476,14 +4616,21 @@ impl<'f> SceneWriter<'f> {
         }
         // All but what its PTLAS instance was written with, which the scene pass compares with the
         // record.
-        for (at, words) in [
-            (0, std::mem::offset_of!(ProducerStateGpu, rt_flags) / 4),
-            (std::mem::offset_of!(ProducerStateGpu, blas), 2),
-            (std::mem::offset_of!(ProducerStateGpu, refused), 1),
+        let flags = std::mem::offset_of!(ProducerStateGpu, rt_flags);
+        let key = std::mem::offset_of!(ProducerStateGpu, rt_key);
+        let after_key = key + size_of_val(&ProducerStateGpu::zeroed().rt_key);
+        for (at, end) in [
+            (0, flags),
+            (flags + size_of::<u32>(), key),
+            (after_key, size_of::<ProducerStateGpu>()),
         ] {
             let (to, from) = (state + at as u64, built.address().0 + at as u64);
-            cpu.records
-                .push(Record::copy(self.next_seq(), to, from, words as u32));
+            cpu.records.push(Record::copy(
+                self.next_seq(),
+                to,
+                from,
+                ((end - at) / 4) as u32,
+            ));
         }
         cpu.count_users(producer.groups, 1);
         if let Some(old) = cpu.producers[index as usize].replace(producer) {
@@ -4558,7 +4705,6 @@ impl<'f> SceneWriter<'f> {
         cpu.ptlas.set_light(id.0, proxied);
         cpu.lights.set(id.0, Some(light));
         out[0] = light_gpu(light, cpu.origin_cell, self.cell_log2);
-        crate::lights::note_brightness(id.0, &out[0]);
         cpu.records
             .push(Record::values(self.next_seq(), table.entry(id.0), src, 1));
         Ok(())
@@ -4688,17 +4834,8 @@ impl<'f> SceneWriter<'f> {
     /// data takes a null pointer to its `T`. Panics unless the kernels link the type that reads
     /// `T`, and on a null pointer unless `T` is [`NULL_SAFE`](EnvironmentData::NULL_SAFE).
     pub fn set_environment<T: EnvironmentData>(&mut self, data: GpuPtr<T>) {
-        assert!(
-            self.kernels.environment == T::TYPE,
-            "the kernels link {} as the environment; this data is for {}",
-            self.kernels.environment,
-            T::TYPE
-        );
-        assert!(
-            T::NULL_SAFE || data != GpuPtr::NULL,
-            "{} reads its data, and this data is null",
-            T::TYPE
-        );
+        let linked = self.kernels.environment;
+        check_data(LinkPoint::Environment, linked, T::TYPE, T::NULL_SAFE, data);
         let mut cpu = self.scene.cpu.lock().unwrap();
         cpu.environment = Some(data.address().0);
         cpu.environment_drawn = T::DRAWN;
@@ -4709,23 +4846,37 @@ impl<'f> SceneWriter<'f> {
     /// null pointer to its `T`. Panics unless the kernels link the type that reads `T`, and on a
     /// null pointer unless `T` is [`NULL_SAFE`](MediumData::NULL_SAFE).
     pub fn set_medium<T: MediumData>(&mut self, data: GpuPtr<T>) {
-        assert!(
-            self.kernels.medium == T::TYPE,
-            "the kernels link {} as the medium; this data is for {}",
-            self.kernels.medium,
-            T::TYPE
-        );
-        assert!(
-            T::NULL_SAFE || data != GpuPtr::NULL,
-            "{} reads its data, and this data is null",
-            T::TYPE
-        );
+        let linked = self.kernels.medium;
+        check_data(LinkPoint::Medium, linked, T::TYPE, T::NULL_SAFE, data);
         self.scene.cpu.lock().unwrap().medium = Some(data.address().0);
+    }
+
+    /// The frame's time.
+    pub fn time(&self) -> FrameTime {
+        self.time
     }
 
     /// Consumer data for linked surfaces whose material names none (`MaterialGpu::data`).
     pub fn set_surface_data(&mut self, data: GpuAddress) {
         self.scene.cpu.lock().unwrap().surface_data = data.0;
+    }
+
+    /// Sets the wind over the scene from this frame on. Panics on a wind that is not finite and on a
+    /// field without cells, whose cells have no size or whose shortest gusts have no length.
+    pub fn set_wind(&mut self, wind: &Wind) {
+        let field = wind.field.as_ref().is_none_or(|f| {
+            f.cells != GpuPtr::NULL
+                && f.size.min_element() > 0
+                && f.cell > 0.0
+                && f.cell.is_finite()
+                && f.corner.is_finite()
+                && f.gusts > 0.0
+        });
+        assert!(
+            wind.velocity.is_finite() && wind.gustiness.is_finite() && field,
+            "not a wind: {wind:?}"
+        );
+        self.scene.cpu.lock().unwrap().air.wind = *wind;
     }
 }
 
