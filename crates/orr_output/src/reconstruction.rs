@@ -191,6 +191,10 @@ pub struct ReconstructionInputs<'a> {
     pub output: &'a Texture,
     /// Drops the history.
     pub reset: bool,
+    /// The pre-exposure of [`Self::color`] over that of the last evaluation's: 1 but on the rare
+    /// frames a view's pre-exposure steps on. A backend that can't rescale its history by it
+    /// drops the history there.
+    pub pre_exposure_step: f32,
     /// The view as it rendered: its camera, and its jitter from
     /// [`ReconstructionFeature::jitter`].
     pub view: &'a ViewDesc,

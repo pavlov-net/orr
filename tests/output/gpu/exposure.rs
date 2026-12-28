@@ -146,7 +146,8 @@ fn history_starts_over_where_pre_exposure_steps(lag: u64) {
 }
 
 /// An adapting view whose scene falls under RGBA16F at its pre-exposure holds its exposure on
-/// the black frame and meters the light on the next, lit eight stops higher.
+/// the black frame and meters the light once a frame has read that back and let the next be lit
+/// eight stops higher.
 #[test]
 fn an_adapting_view_finds_light_that_underflowed() {
     let mut h = Harness::new(SIDE, SIDE);
@@ -158,6 +159,7 @@ fn an_adapting_view_finds_light_that_underflowed() {
     let black = h.frame(scale, &output, None);
     assert_eq!(black.metered_ev100, None);
     assert_eq!(black.adapted_ev100, settled.adapted_ev100);
+    assert_eq!(h.frame(scale, &output, None).metered_ev100, None);
     let found = h.frame(scale, &output, None);
     let metered = found
         .metered_ev100
@@ -512,43 +514,44 @@ fn a_moving_pre_exposure_never_shows() {
     assert_clean();
 }
 
-/// Through a history that keeps its last image whatever its pre-exposure, as ray
-/// reconstruction's does, the image changes from frame to frame by no more than the scene
-/// and the adaptation rate move it. A step in pre-exposure would show as a flash.
+/// A history that keeps its last image whatever its pre-exposure, as ray reconstruction's does,
+/// holds the scene's light in one unit while the exposure moves: every frame shows what a history
+/// of the scene's own light would, at the frame's exposure. Such a history starts over where the
+/// pre-exposure steps, which it does once each way over eight stops and not over three.
 #[test]
-fn a_history_unaware_of_pre_exposure_shows_no_flash() {
-    const MARGIN_EV: f32 = 0.05;
-    let mut h = Harness::new(SIDE, SIDE);
+fn a_history_unaware_of_pre_exposure_holds_the_scenes_light() {
+    const KEPT: f32 = 0.9;
     let nits = 50.0;
-    h.set_image(&vec![nits; h.pixels()]);
     let display = DisplayRequest::default().resolve(&[OutputFormat::Hdr10Pq], None, false);
     let output = ViewOutput {
         debug: OutputDebug::Linear,
         ..ViewOutput::default()
     };
-    let auto = AutoExposure::default();
-    let fastest = auto.speed_brighten.max(auto.speed_darken) * h.dt;
-    // The history starts on frames lit with the exposure the cut set.
-    settle(&mut h, 1.0, &output);
-    h.history = 0.9;
-    h.frame(1.0, &output, Some(&display));
-    let (mut scene, mut shown) = (1.0f32, h.display_linear()[0][1]);
-    let mut worst = 0.0f32;
-    // Four stops down at 2 stops/s and back.
-    for f in 0..240 {
-        let next = down_and_up(f, 60, 4.0);
-        h.frame(next, &output, Some(&display));
-        let now = h.display_linear()[0][1];
-        let change = (now / shown).log2().abs();
-        let allowed = (next / scene).log2().abs() + fastest + MARGIN_EV;
-        assert!(
-            change <= allowed,
-            "frame {f}: the image moved {change} EV, {allowed} allowed"
-        );
-        worst = worst.max(change - allowed + MARGIN_EV);
-        (scene, shown) = (next, now);
+    for (stops, steps) in [(3.0, 0), (8.0, 2)] {
+        let mut h = Harness::new(SIDE, SIDE);
+        h.set_image(&vec![nits; h.pixels()]);
+        // The history starts on a frame lit with the exposure the cut set.
+        settle(&mut h, 1.0, &output);
+        let mut lit = h.frame(1.0, &output, Some(&display)).pre_exposure;
+        let mut next = lit;
+        h.history = KEPT;
+        let (mut held, mut stepped) = (nits, 0);
+        for f in 0..480 {
+            let scale = down_and_up(f, 60, stops);
+            let t = h.frame(scale, &output, Some(&display));
+            let kept = if next == lit { KEPT } else { 0.0 };
+            stepped += usize::from(next != lit);
+            held = held * kept + nits * scale * (1.0 - kept);
+            let shown = h.display_linear()[0][1] / exposure_from_ev100(t.adapted_ev100);
+            // Each of the ten or so frames the history averages rounds to RGBA16F.
+            assert!(
+                (shown / held - 1.0).abs() < 1.5e-2,
+                "{stops} stops, frame {f}: {shown} cd/m2 shown, {held} held"
+            );
+            (lit, next) = (next, t.pre_exposure);
+        }
+        assert_eq!(stepped, steps, "steps over {stops} stops");
     }
-    log::info!("largest change past the scene's and the adaptation's: {worst} EV");
     assert_clean();
 }
 

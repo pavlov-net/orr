@@ -2153,7 +2153,7 @@ impl<'a> Frame<'a> {
             .filter(|_| dof_guides);
         let delta = self.scenes.time().delta;
         let completed = self.scenes.completed();
-        let stepped = state.output.pre_exposure_steps(completed);
+        let step = state.output.pre_exposure_step();
         let overlaps = self.scenes.output_overlaps_paths();
         let (list, arena) = self.scenes.output_list_and_arena(view.history)?;
         let (rr_output, rr_output_store) = match state.reconstruction.as_mut() {
@@ -2162,7 +2162,7 @@ impl<'a> Frame<'a> {
                 let target = arena.texture(RECONSTRUCTED).expect("requested above");
                 list.barrier(Stages::ALL, Stages::ALL, Hazards::empty());
                 let _zone = orr_gpu::zone!("record ray reconstruction");
-                let anew = r.fresh || history_reset || stepped;
+                let anew = r.fresh || history_reset || step != Some(1.0);
                 if overlaps {
                     // An even share beside the next frame's paths, as the passes of a view before
                     // this one may have raised it.
@@ -2207,7 +2207,8 @@ impl<'a> Frame<'a> {
                             .map(|(texture, _)| &**texture),
                         depth_of_field_guide: paths.depth_of_field_guide(),
                         output: target.texture(),
-                        reset: std::mem::take(&mut r.fresh) || history_reset || stepped,
+                        reset: std::mem::take(&mut r.fresh) || history_reset || step.is_none(),
+                        pre_exposure_step: step.unwrap_or(1.0),
                         view: &desc,
                     },
                 );

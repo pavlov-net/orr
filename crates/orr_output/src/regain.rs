@@ -11,6 +11,20 @@ use orr_gpu::{
 use crate::Result;
 use crate::shaders::regain;
 
+/// Experiment: stops the pre-exposure may be off a view's exposure before it steps, 0 to follow the
+/// exposure every frame, as it did.
+pub static HOLD_TRIAL: AtomicU32 = AtomicU32::new(0);
+/// Experiment: the bits of what the pre-exposure is of the exposure, in stops.
+pub static SHIFT_TRIAL: AtomicU32 = AtomicU32::new(0);
+
+pub(crate) fn hold_trial() -> f32 {
+    HOLD_TRIAL.load(Ordering::Relaxed) as f32
+}
+
+pub(crate) fn pre_scale_trial() -> f32 {
+    f32::from_bits(SHIFT_TRIAL.load(Ordering::Relaxed)).exp2()
+}
+
 /// Frames a tile remembers, 0 for no pass; pixels per side of a tile; frames of no change that its
 /// ratio is held back by; the most it multiplies by, in percent; and whether tiles blend with those
 /// around them; and the change of light after which a tile forgets, in hundredths of a stop;
@@ -19,8 +33,6 @@ use crate::shaders::regain;
 /// that chooses a pixel's range, 4 or 8, or 0 for its own;
 /// and the frames of light that a tile compares its own with to see a change, 0 for all it remembers;
 /// and whether the cheap version runs, which works on blocks of pixels.
-/// Experiment: `AdaptParams.hold_stops`.
-pub static HOLD_TRIAL: AtomicU32 = AtomicU32::new(0);
 pub static REGAIN_TRIAL: [AtomicU32; 11] = [
     AtomicU32::new(0),
     AtomicU32::new(16),

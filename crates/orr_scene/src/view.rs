@@ -99,7 +99,7 @@ pub struct ExposureState {
     pub long_term_ev100: f32,
     /// The white point the view is balanced from, CIE 1931 xy.
     pub white_point_xy: [f32; 2],
-    /// 0: no exposure set; 1: set, the pre-exposure waiting; 2: adapting.
+    /// 0: no exposure set; 1: set, adapting.
     pub initialized: u32,
 }
 
