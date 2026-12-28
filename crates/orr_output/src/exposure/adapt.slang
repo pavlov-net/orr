@@ -150,19 +150,30 @@ struct Bin
     float2 xy;
 }
 
-// Bin `b`, with the light in a black sky where that isn't below `sky_ev100`.
+// The histogram, read by a lane for each bin.
+static groupshared Bin bins[HISTOGRAM_BINS];
+
+// The sums at `words`, which are cleared for the next frame.
+Bin take_bin(uint* words)
+{
+    Bin bin = { float(*words), wide(words + 1), float2(wide(words + 3), wide(words + 5)) };
+    for (uint w = 0; w < HISTOGRAM_WORDS; w++)
+        *(words + w) = 0;
+    return bin;
+}
+
+// Takes bin `b`, with the light in a black sky where that isn't below `sky_ev100`.
 Bin metered_bin(AdaptParams* p, uint b, float sky_ev100)
 {
-    uint sets = p.ev_min + float(b) * p.bin_ev >= sky_ev100 ? 2 : 1;
-    Bin sum = { 0.0, 0.0, float2(0.0) };
-    for (uint s = 0; s < sets; s++)
+    Bin bin = take_bin(root.histogram + HISTOGRAM_WORDS * b);
+    Bin sky = take_bin(root.histogram + HISTOGRAM_WORDS * (HISTOGRAM_BINS + b));
+    if (p.ev_min + float(b) * p.bin_ev >= sky_ev100)
     {
-        uint* bin = root.histogram + HISTOGRAM_WORDS * (s * HISTOGRAM_BINS + b);
-        sum.weight += float(*bin);
-        sum.offset += wide(bin + 1);
-        sum.xy += float2(wide(bin + 3), wide(bin + 5));
+        bin.weight += sky.weight;
+        bin.offset += sky.offset;
+        bin.xy += sky.xy;
     }
-    return sum;
+    return bin;
 }
 
 // The EV100 from which light in a black sky counts.
@@ -177,13 +188,12 @@ float black_sky_ev100(AdaptParams* p)
 // False when the histogram is empty.
 bool histogram_mean(AdaptParams* p, out Metered m)
 {
-    float sky_ev100 = black_sky_ev100(p);
     m.ev100 = 0.0;
     m.luminance = 0.0;
     m.xy = D65_XY;
     float total = 0.0;
     for (uint b = 0; b < HISTOGRAM_BINS; b++)
-        total += metered_bin(p, b, sky_ev100).weight;
+        total += bins[b].weight;
     if (total == 0.0)
         return false;
     float low = p.filter_low * total;
@@ -194,7 +204,7 @@ bool histogram_mean(AdaptParams* p, out Metered m)
     float3 yxy = 0.0;
     for (uint b = 0; b < HISTOGRAM_BINS; b++)
     {
-        Bin bin = metered_bin(p, b, sky_ev100);
+        Bin bin = bins[b];
         float count = bin.weight;
         if (count == 0.0)
             continue;
@@ -262,10 +272,16 @@ float2 white_target(AdaptParams* p, Metered m, SkyStats sky)
 }
 
 [shader("compute")]
-[numthreads(1, 1, 1)]
-void main()
+[numthreads(HISTOGRAM_BINS, 1, 1)]
+void main(uint lane: SV_GroupIndex)
 {
     AdaptParams* p = root.params;
+    bins[lane] = metered_bin(p, lane, black_sky_ev100(p));
+    AllMemoryBarrierWithGroupSync();
+    if (lane != 0)
+        return;
+    for (uint w = 0; w < 3; w++)
+        *(root.histogram + HISTOGRAM_LEFT + w) = 0;
     ViewConstants* view = root.view;
     ExposureState cur = *(view.exposure + view.exposure_newest);
     float dt = view.delta_time;
@@ -366,6 +382,4 @@ void main()
     t.dark = p.mode == MODE_AUTO && !metered ? 1 : 0;
     t.sky = sky;
     *root.telemetry = t;
-    for (uint w = 0; w < HISTOGRAM_LEFT + 3; w++)
-        *(root.histogram + w) = 0;
 }

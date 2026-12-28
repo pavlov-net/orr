@@ -508,7 +508,7 @@ impl Recorder {
             .passes
             .iter()
             .map(|(k, v)| (*k, median(v)))
-            .filter(|p| p.1 >= 0.02 || p.0 == "meter")
+            .filter(|p| p.1 >= 0.02 || matches!(p.0, "meter" | "adapt"))
             .collect();
         passes.sort_by(|a, b| b.1.total_cmp(&a.1));
         let passes: Vec<String> = passes
