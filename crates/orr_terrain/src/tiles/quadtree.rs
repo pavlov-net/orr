@@ -37,7 +37,7 @@ impl Tile {
     }
 
     /// The tile's west and north edges and its width, in units.
-    pub(crate) fn rect(self) -> [i64; 3] {
+    pub fn rect(self) -> [i64; 3] {
         let size = i64::from(TILE_TEXELS) << self.level;
         [i64::from(self.x) * size, i64::from(self.y) * size, size]
     }

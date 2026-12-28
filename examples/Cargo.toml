@@ -38,6 +38,8 @@ orr_atmosphere.workspace = true
 orr_clouds.workspace = true
 orr_terrain.workspace = true
 test_util.workspace = true
+# Writes block-compressed maps with mips of their own; the version and encoders orr_cook uses.
+ctt = { version = "=0.7.0", default-features = false, features = ["encoder-amd", "encoder-bc7enc", "encoder-intel", "ispc-prebuilt", "rayon"] }
 bytemuck.workspace = true
 env_logger.workspace = true
 exr.workspace = true
@@ -47,10 +49,14 @@ log.workspace = true
 mimalloc.workspace = true
 png.workspace = true
 gltf = { version = "1.4.1", default-features = false }
+# Decode the tiles of New Zealand's open imagery and elevation.
+image-webp = { version = "0.2.5", default-features = false }
+lerc-rs = { version = "0.8.0", default-features = false, features = ["std"] }
 openusd.workspace = true
 openusd-schemas = { workspace = true, features = ["geom"] }
 rayon.workspace = true
 roxmltree.workspace = true
+rustc-hash.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 # Downloads scenes published online.
@@ -109,6 +115,10 @@ path = "night-scenes.rs"
 [[example]]
 name = "clouds"
 path = "clouds.rs"
+
+[[example]]
+name = "earth"
+path = "earth.rs"
 
 [[example]]
 name = "ocean"

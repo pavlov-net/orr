@@ -9,8 +9,11 @@ use orr::scene::{
     SceneId, TransformGroupDesc, TransformGroupId,
 };
 use orr::{Frame, SceneWriter};
-use orr_terrain::Result;
-use orr_terrain::ocean::{Ocean, OceanPatches, OceanState, Pipelines};
+use orr_terrain::ocean::{Foam, Ocean, OceanPatches, OceanState, Pipelines, Spectrum};
+use orr_terrain::{Chart, Result};
+
+use crate::planet;
+use crate::region::Lake;
 
 /// Pure water's absorption, 1/m, at Rec.2020's primaries, 630, 532 and 467 nm: Pope and Fry's
 /// integrating-cavity measurements (Applied Optics 36, 1997) at 630, 530 and 470 nm.
@@ -55,11 +58,73 @@ pub fn water(ocean: &OceanState, surface: u8) -> MaterialGpu {
     water
 }
 
-/// The first ring's narrowest cells, m, and the most rings.
+/// The waves of a lake whose flat mesh is in a scene, whose kernels link `OceanSheet`.
+pub struct LakeWaves(OceanState);
+
+impl LakeWaves {
+    /// Gives the lake's material `material` in `f`'s scenes waves, with the id `OceanSheet` has.
+    pub fn new(
+        gpu: &Device,
+        pipelines: Pipelines,
+        f: &mut Frame<'_>,
+        lake: &Lake,
+        material: MaterialId,
+        surface: u8,
+    ) -> Result<Self> {
+        let ocean = OceanState::new(
+            gpu,
+            pipelines,
+            &Ocean {
+                spectrum: Spectrum {
+                    wind_speed: lake.wind,
+                    // From north clockwise to from east toward south.
+                    wind_direction: (lake.toward - 90.0).to_radians(),
+                    youth: lake.youth,
+                    amplitude: lake.amplitude,
+                    ..Spectrum::default()
+                },
+                chart: Chart::sphere(DVec3::Y * lake.height, planet::RADIUS + lake.height),
+                // The wind raises foam by the coverage of the open sea, which a lake's short waves
+                // don't break to.
+                foam: Foam {
+                    coverage: 0.0,
+                    ..Foam::default()
+                },
+                ..Ocean::with_tiles(&[64.0, 8.0], 512)
+            },
+        )?;
+        let water = Material {
+            base_color: lake.color,
+            specular_roughness: 0.0,
+            specular_ior: 1.333,
+            ..Material::default()
+        };
+        let mut water = MaterialGpu::new(&water, &[BoundTexture::NONE; slot::COUNT]);
+        water.surface = u32::from(surface);
+        water.data = ocean.data().0;
+        f.materials().update(material, &water)?;
+        Ok(Self(ocean))
+    }
+
+    /// Advances the waves around `eye` by `dt` seconds, during scene compute.
+    pub fn record(&mut self, cx: &mut SceneCompute<'_, '_>, eye: DVec3, dt: f32) -> Result<()> {
+        self.0.follow(eye);
+        self.0.record(cx, dt)
+    }
+}
+
+/// The first ring's narrowest cells, m, and the most rings over a plane and over a planet, whose
+/// horizon a viewer in space sees.
 const CELL: f32 = 4.0;
 const RINGS: u32 = 12;
+const PLANET_RINGS: u32 = 20;
 /// What the tessellator may dice the water into.
 const MAX_CLUSTERS: u32 = 16_384;
+
+/// The planet's chart of the sea, about the frame's anchor with x east and z south there.
+pub fn chart() -> Chart {
+    Chart::sphere(DVec3::ZERO, planet::RADIUS)
+}
 
 /// A sea in a scene, out to the horizon. The scene's kernels link `OceanDisplacement`
 /// and `OceanSurface`.
@@ -75,19 +140,24 @@ pub struct Sea {
 }
 
 impl Sea {
-    /// Puts `ocean` in `scene` as entry `id`, with the ids its linked
+    /// Puts the sea of `desc` in `scene` as entry `id`, with the ids its linked
     /// `OceanDisplacement` and `OceanSurface` have.
     pub fn new(
         gpu: &Device,
         pipelines: Pipelines,
         f: &mut Frame<'_>,
         scene: SceneId,
-        ocean: &Ocean,
+        desc: &Ocean,
         id: ProducerId,
         [displacement, surface]: [u8; 2],
     ) -> Result<Self> {
-        let mut ocean = OceanState::new(gpu, pipelines, ocean)?;
-        let mut patches = OceanPatches::new(gpu, pipelines, CELL, RINGS)?;
+        let mut ocean = OceanState::new(gpu, pipelines, desc)?;
+        let rings = if desc.chart.radius.is_finite() {
+            PLANET_RINGS
+        } else {
+            RINGS
+        };
+        let mut patches = OceanPatches::new(gpu, pipelines, CELL, rings)?;
         let water = f.materials().create(&water(&ocean, surface))?;
         let placement = patches.follow(&mut ocean, DVec3::ZERO);
         let mut w = f.scene(scene)?;

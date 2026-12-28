@@ -41,20 +41,28 @@ pub mod creature;
 pub mod fetch;
 pub mod field;
 pub mod film;
+pub mod flight;
 pub mod fly;
+pub mod gebco;
 pub mod grade;
+pub mod linz;
 pub mod lod;
 pub mod made_up_tree;
+pub mod mercator;
 pub mod mesh;
+pub mod new_zealand;
 pub mod overlay;
 pub mod path;
 pub mod perf;
 pub mod planet;
 pub mod quality;
+pub mod region;
 pub mod scene;
 pub mod sea;
 pub mod speedtree;
 pub mod sun_shade;
+pub mod terrain;
+pub mod tile_mesh;
 pub mod town;
 pub mod vegetation;
 pub mod weather;
@@ -103,6 +111,12 @@ pub mod linked_forest {
     include!(concat!(env!("OUT_DIR"), "/linked_forest/orr_kernels.rs"));
 }
 
+/// orr's kernels and orr_terrain's, with the clouds' sky and medium and the ocean over the earth
+/// example's land (`earth/`) linked.
+pub mod linked_planet {
+    include!(concat!(env!("OUT_DIR"), "/linked_planet/orr_kernels.rs"));
+}
+
 impl SiteData for Meadow {
     const TYPE: &'static str = "MeadowSite";
 }
@@ -120,6 +134,13 @@ pub struct Islet;
 
 impl LandData for Islet {
     const TYPE: &'static str = "IsletLand";
+}
+
+/// The record the earth example's land reads, an [`orr_terrain::gpu::HeightMap`].
+pub struct Coast;
+
+impl LandData for Coast {
+    const TYPE: &'static str = "CoastLand";
 }
 
 impl SiteData for ForestLand {
@@ -168,6 +189,13 @@ pub fn usd_dir() -> PathBuf {
     // Bazel's CARGO_MANIFEST_DIR is relative.
     let root = test_util::dirs::workspace().unwrap_or_default();
     root.join(env!("CARGO_MANIFEST_DIR")).join("usd")
+}
+
+/// Where the map tiles that examples download are kept, which every checkout shares: the directory
+/// `ORR_MAP_STORE` names, else `maps` beside the kernels ([`test_util::dirs::store`]). Nothing
+/// trims it.
+pub fn map_store() -> PathBuf {
+    test_util::dirs::store("ORR_MAP_STORE", "maps")
 }
 
 /// Logs info and above to stderr, with `RUST_LOG` adding to or overriding that. [`device`]

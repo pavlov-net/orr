@@ -1,11 +1,15 @@
 //! Compiles the examples' kernels against orr's shader roots, with orr's Slang structs mapped to
-//! the Rust types orr publishes, and orr's kernels six times: with the planet's sky and medium
+//! the Rust types orr publishes, and orr's kernels seven times: with the planet's sky and medium
 //! linked, with the clouds' in their place, and beside the planet's orr_terrain's grass on the
 //! examples' meadow (`grass/`), its ground and ocean about the ocean example's islet (`ocean/`),
 //! and its grass and ground over the lands of the terrain example (`terrain/`) and of the
-//! nvidia-forest one (`nvidia-forest/land/`).
+//! nvidia-forest one (`nvidia-forest/land/`), and beside the clouds the ocean over the earth
+//! example's land (`earth/`).
 
 use orr_shaders::build::{Build, Error, LinkPoint};
+
+const OCEAN_SURFACE: &str = "orr_terrain.ocean.ocean_surface";
+const OCEAN_HEIGHT: &str = "orr_terrain.ocean.ocean_height";
 
 fn main() {
     build().unwrap_or_else(|e| panic!("{e}"));
@@ -42,19 +46,28 @@ fn build() -> Result<(), Error> {
             "orr_terrain.ground.ground_height",
             "GroundHeight",
         )
-        .link(
-            LinkPoint::Surface,
-            "ocean",
-            "orr_terrain.ocean.ocean_surface",
-            "OceanSurface",
-        )
+        .link(LinkPoint::Surface, "ocean", OCEAN_SURFACE, "OceanSurface")
         .link(
             LinkPoint::Displacement,
             "ocean",
-            "orr_terrain.ocean.ocean_height",
+            OCEAN_HEIGHT,
             "OceanDisplacement",
         )
         .out_dir("linked_ocean")
+        .compile()?;
+    with_clouds()
+        .dep("orr_terrain")
+        .include("earth")
+        .link(LinkPoint::Land, "land", "land", "CoastLand")
+        .link(LinkPoint::Surface, "ocean", OCEAN_SURFACE, "OceanSurface")
+        .link(LinkPoint::Surface, "lake", OCEAN_SURFACE, "OceanSheet")
+        .link(
+            LinkPoint::Displacement,
+            "ocean",
+            OCEAN_HEIGHT,
+            "OceanDisplacement",
+        )
+        .out_dir("linked_planet")
         .compile()?;
     with_ground("nvidia-forest/land", "PackSite", "PackLand")
         .out_dir("linked_forest")

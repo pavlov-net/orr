@@ -3,6 +3,8 @@ locale = "en-us"
 extend-ignore-re = [
     # NGX's own log text.
     "(?m)^.*operator ?\\(\\):\\d+\\].*$",
+    # The attribution New Zealand's land information office asks for.
+    "International\\s+(\\\\\\s+)?licence",
     # GitHub Actions' status check function.
     "\\bcancelled\\(\\)",
 ]
@@ -17,6 +19,7 @@ eto = "eto"
 fo = "fo"
 iy = "iy"
 iz = "iz"
+linz = "linz"
 lod = "lod"
 metalness = "metalness"
 mis = "mis"

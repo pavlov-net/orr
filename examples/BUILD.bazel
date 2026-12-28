@@ -17,6 +17,7 @@ orr_crate(
         "orr_clouds",
         "orr_terrain",
     ],
+    test_opts = {"slow": True},
 )
 
 # The examples screenshots.rs runs, as its modules.
@@ -111,6 +112,7 @@ orr_test(
             "cornell-box",
             "dense-vegetation",
             "dielectrics",
+            "earth",
             "forest",
             "gpu-basics",
             "gpui-overlay",
