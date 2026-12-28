@@ -9,7 +9,7 @@
 // Order m weighs (R12 R23)^(m/2), which near grazing over a metal, or over a base close to the
 // exterior's IOR, stays near 1 for many orders. Belcour and Barla's sum stops after the third and
 // loses up to a sixth of the light there; this one sums orders 1 to 3 exactly and the rest in
-// closed form (`film_series_sum`).
+// closed form (`film_series`).
 module film;
 
 import orr_lighting.openpbr;
@@ -54,13 +54,10 @@ struct FilmSensitivity
 {
     float3 re[FILM_ORDERS];
     float3 im[FILM_ORDERS];
-    // The tail lobe's phase at x and at 4x, and its envelope g to the 7th and 16th powers.
+    // The tail lobe's phase at x, as real and imaginary parts, and its envelope.
     float3 phase_x;
     float3 phase_y;
-    float3 phase4_x;
-    float3 phase4_y;
-    float3 g7;
-    float3 g16;
+    float3 envelope;
 }
 
 // Each lobe takes one exponential and one sine and cosine; the orders follow by products, as
@@ -88,89 +85,60 @@ FilmSensitivity film_sensitivity(float opd)
             zm = float2(zm.x * z.x - zm.y * z.y, zm.x * z.y + zm.y * z.x);
         }
     }
-    float3 g = exp(-FILM_TAIL_WIDTH * opd * opd);
-    float3 g2 = g * g;
-    float3 g4 = g2 * g2;
-    float3 g8 = g4 * g4;
-    t.g7 = g4 * g2 * g;
-    t.g16 = g8 * g8;
+    t.envelope = exp(-FILM_TAIL_WIDTH * opd * opd);
     sincos(FILM_TAIL_FREQUENCY * opd, t.phase_y, t.phase_x);
-    sincos(4.0 * FILM_TAIL_FREQUENCY * opd, t.phase4_y, t.phase4_x);
     return t;
 }
 
-// One polarization of Belcour and Barla's equation 10, per channel: the reflectance is
-// `incoherent + weight * sum over m >= 1 of Re(q^m S(m x))`.
-struct FilmSeries
+// One polarization of Belcour and Barla's equation 10, per channel, with r12 the exterior-to-film
+// amplitude and r23 the film-to-base one, whose real parts are `r23_x` and imaginary ones `r23_y`
+// (complex for a metal or past the critical angle). The reflectance is
+// `incoherent + weight * sum over m >= 1 of Re(q^m S(m x))`, with q = -r12 r23 = r21 r23 the
+// amplitude and phase of a round trip beside the path difference's, and `incoherent` R12 plus the
+// light the film returns after one pass or more, summed incoherently. Orders 1 to FILM_ORDERS are
+// exact. From the fourth on, with w = q z for the tail lobe's phase z and envelope g, g^(m^2) becomes
+// g^(7m - 12), equal to it at orders 3 and 4 and above it after, which makes the rest a geometric
+// series: (w g^4)^4 / (1 - w g^7).
+// The factors that need no sensitivity come after the sum, which then holds little beside it: a
+// BSDF with a film is at its most registers here.
+float3 film_series(float r12, float3 r23_x, float3 r23_y, FilmSensitivity t)
 {
-    // R12 plus the light the film returns after one pass or more, summed incoherently.
-    float3 incoherent;
-    float3 weight;
-    // -r12 r23 = r21 r23, the amplitude and phase of a round trip beside the path difference's,
-    // as real and imaginary parts.
-    float3 qx;
-    float3 qy;
-}
-
-// One channel's factors, with r12 the exterior-to-film amplitude and r23 the film-to-base one
-// (complex, as real and imaginary parts, for a metal or past the critical angle).
-void film_factors(float r12, float2 r23, out float incoherent, out float weight, out float2 q)
-{
-    float big_r12 = r12 * r12;
-    float t = 1.0 - big_r12;
-    float big_r23 = openpbr_complex_magnitude_squared(r23);
-    float r123 = big_r12 * big_r23;
-    if (r123 >= 1.0 - 1e-6)
-    {
-        // Both interfaces reflect everything: grazing from a denser exterior over a base past its
-        // critical angle.
-        incoherent = 1.0;
-        weight = 0.0;
-        q = float2(0.0);
-        return;
-    }
-    float returned = t * t * big_r23 / (1.0 - r123);
-    incoherent = big_r12 + returned;
-    weight = 2.0 * (returned - t);
-    q = -r12 * r23;
-}
-
-FilmSeries film_series(float r12, float2 r23)
-{
-    FilmSeries s = FilmSeries();
-    float incoherent, weight;
-    float2 q;
-    film_factors(r12, r23, incoherent, weight, q);
-    s.incoherent = float3(incoherent);
-    s.weight = float3(weight);
-    s.qx = float3(q.x);
-    s.qy = float3(q.y);
-    return s;
-}
-
-// The series' reflectance. Orders 1 to FILM_ORDERS are exact. From the fourth on, with w = q z for
-// the tail lobe's phase z and envelope g, g^(m^2) becomes g^(7m - 12), equal to it at orders 3 and
-// 4 and above it after, which makes the rest a geometric series: (w g^4)^4 / (1 - w g^7).
-float3 film_series_sum(FilmSeries s, FilmSensitivity t)
-{
+    float3 qx = -r12 * r23_x;
+    float3 qy = -r12 * r23_y;
     float3 sum = float3(0.0);
-    float3 px = s.qx;
-    float3 py = s.qy;
+    float3 px = qx;
+    float3 py = qy;
     [ForceUnroll]
     for (uint m = 0; m < FILM_ORDERS; m++)
     {
         sum += px * t.re[m] - py * t.im[m];
-        float3 x = px * s.qx - py * s.qy;
-        py = px * s.qy + py * s.qx;
+        float3 x = px * qx - py * qy;
+        py = px * qy + py * qx;
         px = x;
     }
-    // px + i py is q^4 now.
-    float3 nx = (px * t.phase4_x - py * t.phase4_y) * t.g16;
-    float3 ny = (px * t.phase4_y + py * t.phase4_x) * t.g16;
-    float3 dx = 1.0 - (s.qx * t.phase_x - s.qy * t.phase_y) * t.g7;
-    float3 dy = -(s.qx * t.phase_y + s.qy * t.phase_x) * t.g7;
+    // px + i py is q^4 now, and z2 and z4 the tail's phase at 2x and 4x.
+    float3 z2x = t.phase_x * t.phase_x - t.phase_y * t.phase_y;
+    float3 z2y = 2.0 * t.phase_x * t.phase_y;
+    float3 z4x = z2x * z2x - z2y * z2y;
+    float3 z4y = 2.0 * z2x * z2y;
+    float3 g2 = t.envelope * t.envelope;
+    float3 g4 = g2 * g2;
+    float3 g8 = g4 * g4;
+    float3 nx = (px * z4x - py * z4y) * (g8 * g8);
+    float3 ny = (px * z4y + py * z4x) * (g8 * g8);
+    float3 g7 = g4 * g2 * t.envelope;
+    float3 dx = 1.0 - (qx * t.phase_x - qy * t.phase_y) * g7;
+    float3 dy = -(qx * t.phase_y + qy * t.phase_x) * g7;
     sum += (nx * dx + ny * dy) / (dx * dx + dy * dy);
-    return s.incoherent + s.weight * sum;
+
+    float big_r12 = r12 * r12;
+    float through = 1.0 - big_r12;
+    float3 big_r23 = r23_x * r23_x + r23_y * r23_y;
+    float3 r123 = big_r12 * big_r23;
+    float3 returned = through * through * big_r23 / (1.0 - r123);
+    // Both interfaces reflect everything where r123 is 1: grazing from a denser exterior over a base
+    // past its critical angle.
+    return select(r123 >= 1.0 - 1e-6, float3(1.0), big_r12 + returned + 2.0 * (returned - through) * sum);
 }
 
 // A film's reflectance over each kind of base, per channel.
@@ -209,27 +177,25 @@ public FilmReflectance film_reflectance(float cos_i, float eta_exterior, float e
     {
         OpenPBR_PolarizedComplex r23;
         openpbr_compute_fresnel_unified_polarized_reflection_amplitude(cos_film, eta_film, float2(eta_base, 0.0), r23);
-        out.dielectric = saturate(0.5 * (film_series_sum(film_series(r12.s, r23.s), t) + film_series_sum(film_series(r12.p, r23.p), t)));
+        float3 s = film_series(r12.s, float3(r23.s.x), float3(r23.s.y), t);
+        out.dielectric = saturate(0.5 * (s + film_series(r12.p, float3(r23.p.x), float3(r23.p.y), t)));
     }
     if (metal)
     {
-        FilmSeries s = FilmSeries();
-        FilmSeries p = FilmSeries();
+        float3 s_x, s_y, p_x, p_y;
         [loop]
         for (uint c = 0; c < 3; c++)
         {
             OpenPBR_PolarizedComplex r23;
             openpbr_compute_fresnel_unified_polarized_reflection_amplitude(
                 cos_film, eta_film, openpbr_compute_gulbrandsen_n_and_k(metal_f0[c], metal_f82[c]), r23);
-            float2 q;
-            film_factors(r12.s, r23.s, s.incoherent[c], s.weight[c], q);
-            s.qx[c] = q.x;
-            s.qy[c] = q.y;
-            film_factors(r12.p, r23.p, p.incoherent[c], p.weight[c], q);
-            p.qx[c] = q.x;
-            p.qy[c] = q.y;
+            s_x[c] = r23.s.x;
+            s_y[c] = r23.s.y;
+            p_x[c] = r23.p.x;
+            p_y[c] = r23.p.y;
         }
-        out.metal = saturate(0.5 * (film_series_sum(s, t) + film_series_sum(p, t)));
+        float3 s = film_series(r12.s, s_x, s_y, t);
+        out.metal = saturate(0.5 * (s + film_series(r12.p, p_x, p_y, t)));
     }
     return out;
 }
