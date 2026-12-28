@@ -58,7 +58,8 @@ void placed(uint64_t rate, float per_meter, int whole, float rest, out int cell,
     in_cell = place - below;
 }
 
-// The point `xz` of the ground's space, whose origin lies `origin` m from a map's corner, in its values.
+/// The point `xz` of the ground's space, whose origin lies `origin` m from a map's corner, in its values,
+/// of which `rate` steps of 2^-32, about `per_meter`, lie in a m.
 public MapPoint point_in_values(uint64_t rate, float per_meter, int2 origin, float2 xz)
 {
     float2 below = floor(xz);
@@ -75,8 +76,8 @@ public MapPoint map_point(HeightMap map, int2 origin, float2 xz)
     return point_in_values(map.rate, map.per_meter, origin - int2(map.corner_x, map.corner_z), xz);
 }
 
-// The weights of the four values about a point `t` past the second of them, and how fast they change:
-// a uniform cubic B-spline.
+/// The weights of the four values about a point `t` past the second of them, and how fast they change:
+/// a uniform cubic B-spline.
 public void spline(float t, out float4 weights, out float4 rates)
 {
     float s = 1.0 - t;
@@ -166,8 +167,8 @@ public float height_strays(HeightMap map, int3 origin, float2 xz, float step, fl
     return strays_of(seen, shown, slope);
 }
 
-// How far slopes stray from `slope`, `seen` being their mean and the mean of their squares, times how much
-// of them counts, `shown`.
+/// How far slopes stray from `slope`, `seen` being their mean and the mean of their squares, times how
+/// much of them counts, `shown`.
 public float strays_of(float3 seen, float shown, float2 slope)
 {
     // The halves' rounding may leave it under 0.
