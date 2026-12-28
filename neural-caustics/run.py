@@ -59,6 +59,9 @@ S = {
     "quarter-wide": "hold_photons=25,hold_wide=4",
     "quarter-faint-wide": "hold_photons=25,hold_faint=128,hold_wide=4",
     "kept-faint": "hold=8,hold_photons=25,hold_settled=64,hold_faint=128",
+    # The same between frames.
+    "kept-wide": "hold=8,hold_photons=25,hold_settled=64,hold_faint=128,hold_wide=4",
+    "kept-wide3": "hold=8,hold_moving=3,hold_photons=25,hold_settled=64,hold_faint=128,hold_wide=4",
     "kept": "hold=8,hold_photons=25",
     "kept-quiet": "hold=8,hold_photons=25,hold_settled=64",
     "kept-quiet-spread": "hold=8,hold_photons=25,hold_settled=64,hold_spread=1",
@@ -69,10 +72,11 @@ S = {
 CAUSTICS = ["--camera", "camera_caustics"]
 STILL = "every hold spread spread16 few few-spread"
 MOVES = "every hold hold3 spread spread3 few-least faint faint-wide"
-SMALL = "every hold spread few few-least faint faint-wide"
+# All of main's photons, a quarter of them, and a quarter with the longer memory and wider reads, in every frame and between frames.
+SMALL = "every quarter quarter-faint-wide kept-wide"
 CAMERA = "yaw=20,slide=5"
-CORNER = "all half quarter half-faint quarter-faint quarter-faint128 quarter-faint-wide kept-quiet kept-faint all2:all quarter2:quarter half-faint2:half-faint quarter-faint1282:quarter-faint128"
-BAR = "all half quarter half-faint quarter-faint128 quarter-faint-wide kept-faint all2:all quarter-faint1282:quarter-faint128"
+CORNER = "all half quarter half-faint quarter-faint quarter-faint128 quarter-faint-wide kept-quiet kept-faint kept-wide all2:all quarter2:quarter half-faint2:half-faint quarter-faint1282:quarter-faint128 quarter-faint-wide2:quarter-faint-wide kept-wide2:kept-wide"
+BAR = "all half quarter half-faint quarter-faint128 quarter-faint-wide kept-faint kept-wide all2:all quarter-faint1282:quarter-faint128 quarter-faint-wide2:quarter-faint-wide"
 MAIN = ["--photons", "262144"]
 # Pixels at 1920x1080: the glow at the pool's left corner, and a wider crop of it.
 BOXES = [(385, 502, 435, 540), (320, 440, 480, 580)]
@@ -95,16 +99,16 @@ JOBS = {
     "under-water": ("dielectrics", ["--from", "under"], {}, "", MOVES, True),
     "glass-waves": ("dielectrics", [], {}, "move:waves", MOVES, False),
     "under-waves": ("dielectrics", ["--from", "under"], {}, "move:waves", MOVES, False),
-    "glass-ball": ("dielectrics", [], {}, "move:glass", MOVES, False),
-    "cornell-ball": ("cornell-box", CAUSTICS, {}, "move:glass", MOVES, False),
+    "glass-ball": ("dielectrics", MAIN, {}, "move:glass", SMALL, False),
+    "cornell-ball": ("cornell-box", [*CAUSTICS, *MAIN], {}, "move:glass", SMALL, False),
     # Moves for half a second, stands for one and a half, and goes on.
-    "glass-carried": ("dielectrics", [], {}, "move:carried", MOVES, False),
-    "cornell-carried": ("cornell-box", CAUSTICS, {}, "move:carried", MOVES, False),
+    "glass-carried": ("dielectrics", MAIN, {}, "move:carried", SMALL, False),
+    "cornell-carried": ("cornell-box", [*CAUSTICS, *MAIN], {}, "move:carried", SMALL, False),
     # A glass ball a third as large, whose caustic is small and new wherever it goes.
-    "glass-small": ("dielectrics", [], {}, "move:small", SMALL, False),
-    "cornell-small": ("cornell-box", CAUSTICS, {}, "move:small", SMALL, False),
+    "glass-small": ("dielectrics", MAIN, {}, "move:small", SMALL, False),
+    "cornell-small": ("cornell-box", [*CAUSTICS, *MAIN], {}, "move:small", SMALL, False),
     "glass-sun-blinks": ("dielectrics", [], {}, "blink:sun", "every hold spread faint", False),
-    "glass-sun-step": ("dielectrics", [], {}, "step:sun", "every hold spread faint", False),
+    "glass-sun-step": ("dielectrics", MAIN, {}, "step:sun", SMALL, False),
     "glass-sun-moves": ("dielectrics", [], {}, "move:sun-moves", "every hold hold3 spread3", False),
 }
 
