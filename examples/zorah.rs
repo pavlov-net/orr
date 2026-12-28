@@ -946,17 +946,14 @@ fn run(options: &Options) -> Option<Capture> {
         ..defaults
     };
     let mut display = window.as_ref().map(|w| {
-        Display::new(
+        w.open_display(
             gpu,
-            w.window_handle(),
-            w.display_handle(),
             &DisplayRequest {
                 vsync: !options.has("--no-vsync"),
                 ..DisplayRequest::default()
             },
             desc.frames_in_flight,
         )
-        .expect("display")
     });
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     if !options.headless {

@@ -5,7 +5,7 @@ load("//bazel:orr.bzl", "rerun_test")
 _VULKAN = "$(rootpath @lavapipe//:vulkan)"
 _LAYER = "tests/memory_layer"
 
-def software_gpu_test(name, test, args, **kwargs):
+def software_gpu_test(name, test, args, env = {}, **kwargs):
     """Runs tests of a GPU test program on Mesa's software driver, with Vulkan's validation and the
     layer that makes memory run out.
 
@@ -13,6 +13,7 @@ def software_gpu_test(name, test, args, **kwargs):
       name: The target.
       test: The program.
       args: The tests' names, by any part of them, and options of libtest.
+      env: Variables beside the driver's.
       **kwargs: Passed to `rerun_test`.
     """
     rerun_test(
@@ -46,7 +47,7 @@ def software_gpu_test(name, test, args, **kwargs):
             # The driver keeps memory in a file there, and the usual one holds a tenth of the
             # machine's.
             "XDG_RUNTIME_DIR": "/dev/shm",
-        },
+        } | env,
         target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
         # It keeps the kernel code it makes in the user's cache, as the GPU tests do.
         exec_properties = {
