@@ -490,13 +490,21 @@ float4 table_cell(NeuralCacheGpu* c, uint at)
     return at == TABLE_NONE ? float4(0.0) : c.table[at];
 }
 
-// `base`: what the largest size is blended with, `based` bounces' worth of it.
-float3 table_light(NeuralCacheGpu* c, uint4 cells, float3 base = float3(0.0), float based = 0.0)
+float3 table_light(NeuralCacheGpu* c, uint4 cells)
 {
+    float open;
+    return table_light(c, cells, 0.0, open);
+}
+
+// The largest size is blended with `based` bounces' worth of what the caller has instead, which is to
+// add `open` of it.
+float3 table_light(NeuralCacheGpu* c, uint4 cells, float based, out float open)
+{
+    open = based > 0.0 ? 1.0 : 0.0;
     if ((c.mode & NEURAL_TABLE_BLEND) != 0)
     {
         // Each size's mean as if it held `NeuralCacheGpu.need` bounces more of the next larger one's.
-        float3 mean = base;
+        float3 mean = float3(0.0);
         float held = based;
         for (int l = int(TABLE_LEVELS) - 1; l >= 0; l--)
         {
@@ -504,6 +512,7 @@ float3 table_light(NeuralCacheGpu* c, uint4 cells, float3 base = float3(0.0), fl
             if (!(v.w > 0.0))
                 continue;
             mean = (v.xyz + held * mean) / (v.w + held);
+            open *= held / (v.w + held);
             held = c.need;
         }
         return max(mean, 0.0);
@@ -515,6 +524,7 @@ float3 table_light(NeuralCacheGpu* c, uint4 cells, float3 base = float3(0.0), fl
         if (v.w > best.w)
             best = v;
     }
+    open = best.w > 0.0 ? 0.0 : open;
     return best.w > 0.0 ? max(best.xyz / best.w, 0.0) : float3(0.0);
 }
 
@@ -965,9 +975,11 @@ public void shadow_teach(WorldCacheGpu* cache, uint2 cell, bool lit)
     InterlockedCompareExchange(*word, old, key | (rays << 10) | hits, was);
 }
 
+// `base`: what the largest size is blended with, `based` bounces' worth of it.
 float3 table_answer(NeuralCacheGpu* c, uint4 cells, uint wide, float3 base = float3(0.0), float based = 0.0)
 {
-    float3 light = table_light(c, cells, base, based);
+    float open;
+    float3 light = table_light(c, cells, based, open);
     if (wide != TABLE_NONE)
     {
         float4 held = c.table[wide];
@@ -978,7 +990,8 @@ float3 table_answer(NeuralCacheGpu* c, uint4 cells, uint wide, float3 base = flo
             light += clamp(share, 0.0, TABLE_SHARE) * max(rest.xyz / rest.w, 0.0);
         }
     }
-    return light;
+    // `base` holds that rest already.
+    return light + open * base;
 }
 
 // Whether the table answers for bounces only once their rays are traced.
