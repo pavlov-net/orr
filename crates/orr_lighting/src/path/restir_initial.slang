@@ -4,6 +4,11 @@
 #include "orr_root.h"
 import orr_shaders.math;
 import orr_shaders.random;
+import orr_shaders.sampling;
+import orr_shaders.trace;
+import orr_scene.tables;
+import orr_scene.hit;
+import orr_lighting.shadow;
 import orr_scene.gbuffer;
 import orr_scene.surface;
 import orr_scene.view;
@@ -20,6 +25,44 @@ ORR_ROOT_INLINE(RestirRoot);
 
 // The stream of the sampler a pixel's candidates are drawn from, apart from its path's.
 static const uint RESTIR_STREAM = 0x5E517D11;
+
+// Share of a candidate's weight that a cell which has not seen its light still gives it.
+static const float LEARNED_FLOOR = 0.05;
+
+// 1 where nothing opaque lies between the surface point `p` and candidate `c`.
+float seen(RestirRoot r, float3 p, float3 n, ResolvedLightSample c)
+{
+    if ((c.kind & LIGHT_SAMPLE_UNSHADOWED) != 0)
+        return 1.0;
+    float3 o = p + (dot(n, c.dir) < 0.0 ? -n : n) * 2e-3;
+    bool far = !isfinite(c.distance);
+    float3 to = far ? c.dir * 1e4 : c.point - o;
+    RayDesc ray;
+    ray.Origin = o;
+    ray.Direction = normalize(to);
+    ray.TMin = 0.0;
+    ray.TMax = far ? 1e4 : max(length(to) - 5e-3, 0.0);
+    return trace_any(scene_traced(r.scene), ray, MASK_OPAQUE, RAY_FLAG_NONE, AcceptAll()) ? 0.0 : 1.0;
+}
+
+// What the candidate `c` of the surface at `p` is weighed by beside its target (`RestirRoot.learned`).
+float learned_visibility(RestirRoot r, float3 p, float3 n, ResolvedLightSample c, uint pixel_hash, uint i)
+{
+    if (r.learned == 0)
+        return 1.0;
+    if (r.learned == 1)
+        return seen(r, p, n, c);
+    float3 t, b;
+    orthonormal_basis(n, t, b);
+    float sum = 0.0;
+    for (uint k = 0; k < 4; k++)
+    {
+        uint h = hash_combine(pixel_hash, i * 4 + k);
+        float2 u = float2(h & 0xffff, h >> 16) / 65536.0 - 0.5;
+        sum += seen(r, p + r.learned_cell * (u.x * t + u.y * b), n, c);
+    }
+    return max(0.25 * sum, LEARNED_FLOOR);
+}
 
 // `pixel`'s reservoir after the initial pass, in `record` its surface's record and in `canonical_light`
 // the first light of its canonical sample alone, which the spatial pass leaves in place where the
@@ -64,6 +107,8 @@ Reservoir initial(RestirRoot r, uint2 pixel, out SurfaceRecord record, out First
             continue;
         float geometry = drawn_geometry(s, c);
         float t = target(record, c, geometry);
+        if (t > 0.0)
+            t *= learned_visibility(r, g.position, facing, c, hash_combine(pixel.x | (pixel.y << 16), r.frame ^ r.seed), i);
         float area = c.pdf * geometry;
         float w = t / area;
         if (!(w > 0.0) || !isfinite(w))

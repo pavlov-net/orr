@@ -4,7 +4,7 @@ use orr_gpu::{Hazards, MemoryKind, ShaderStage, SpecData, Stages};
 
 use super::{Core, Frame, PoolBytes, Scenes};
 use crate::probe::{self, PendingProbe, PixelProbe, ProbeContext, ProbeSettings, ProbeView};
-use crate::raster::thread_grid;
+use crate::raster::GRID_X;
 use crate::shaders::pixel_probe::{MODULE, ProbeGpu, ProbeRoot};
 use crate::view::{RasterView, ViewHistoryId};
 use crate::{DetailStats, Error, Result};
@@ -91,7 +91,7 @@ impl Frame<'_> {
             foci,
         };
         let readback = device.gpu_malloc::<ProbeGpu>(MemoryKind::Readback, 1, "pixel probe")?;
-        let root = core.windows[core.window].put_root(
+        let root = core.windows[self.window].put_root(
             device,
             &ProbeRoot {
                 scene: view.scene,
@@ -121,7 +121,12 @@ impl Frame<'_> {
         list.barrier(Stages::ALL, Stages::COMPUTE, Hazards::empty());
         list.dispatch(probe, root, [1, 1, 1]);
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-        list.dispatch(lists, root, thread_grid(entries));
+        let groups = entries.div_ceil(64).max(1);
+        list.dispatch(
+            lists,
+            root,
+            [groups.min(GRID_X), groups.div_ceil(GRID_X), 1],
+        );
         list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
         list.end_pass();
         core.mounts.streaming.note_outcomes(true);

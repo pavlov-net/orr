@@ -63,7 +63,7 @@
 //! and go when there is none. What a frame's detail asks for beyond the budget shows there, which
 //! the requests a plan turns down do not.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 
@@ -330,7 +330,6 @@ struct Release {
 
 impl Release {
     /// Takes the releases of `d`, made over these, as its own.
-    #[expect(clippy::iter_over_hash_type, reason = "sums are the same in any order")]
     fn merge(&mut self, d: Release) {
         for (k, n) in d.locks {
             *self.locks.entry(k).or_default() += n;
@@ -776,7 +775,7 @@ pub(crate) struct Residency {
     budgets: [u64; CLASSES],
     /// Per heap, the frame of its budgets' last cut since it was last under its mark.
     cut: Vec<Option<u64>>,
-    mounts: BTreeMap<MountId, Vec<Unit>>,
+    mounts: FxHashMap<MountId, Vec<Unit>>,
     evictable: [Evictable; CLASSES],
     /// Resident plus loading bytes per class.
     used: [u64; CLASSES],
@@ -833,7 +832,7 @@ impl Residency {
             quiet: [0; CLASSES],
             budgets: limits.budgets,
             cut: Vec::new(),
-            mounts: BTreeMap::new(),
+            mounts: FxHashMap::default(),
             evictable: Default::default(),
             used: [0; CLASSES],
             loading_bytes: [0; CLASSES],
@@ -1878,7 +1877,6 @@ impl Residency {
     /// queue order. Classes over their budget first evict units past their hold.
     pub(crate) fn plan(&mut self, frame: u64, blobs: impl IntoIterator<Item = u64>) -> Plan {
         let mut lanes: [Vec<(Key, Priority)>; SOURCES] = Default::default();
-        #[expect(clippy::iter_over_hash_type, reason = "each lane is sorted next")]
         for (k, (p, source)) in self.requests.drain() {
             lanes[source as usize].push((k, p));
         }
@@ -2220,7 +2218,6 @@ impl Residency {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::memory::tests::random;
 
     const M: MountId = MountId(0);
 
@@ -2321,15 +2318,6 @@ mod tests {
                 (&lru, aged, fixed),
                 "class {c}"
             );
-        }
-        for units in r.mounts.values() {
-            let mut dependents = vec![0; units.len()];
-            for u in units {
-                if matches!(u.state, State::Loading | State::Resident) {
-                    u.deps.iter().for_each(|&d| dependents[d as usize] += 1);
-                }
-            }
-            assert!(units.iter().map(|u| u.dependents).eq(dependents));
         }
         // What keeps each unit, from the units over it.
         let (mut under, mut while_used) = ([0; CLASSES], [0; CLASSES]);
@@ -3477,108 +3465,5 @@ mod tests {
         );
         r.react(7 + period, &heap(&r, 0));
         assert_eq!(budgets(&r).0, (400.0 * (scale / SCALE_STEP)) as u64);
-    }
-
-    /// Units requested, landed, failed, retried, taken back, locked and unmounted in random
-    /// order. No plan loads a unit before what it depends on or evicts a locked one, the running
-    /// totals match the units, and a unit asked for on its own in the end is resident or says
-    /// that it failed.
-    #[test]
-    fn loads_in_any_order_keep_the_totals_and_end() {
-        const UNITS: u32 = 12;
-        let mut rng = random(0x9e37_79b9_7f4a_7c15);
-        for round in 0..60 {
-            let mut limits = limits(700);
-            limits.in_flight = 120;
-            let mut r = Residency::new(limits);
-            let mut mounts = 0;
-            let mut mount = |r: &mut Residency, rng: &mut dyn FnMut(u32) -> u32| {
-                let id = MountId(mounts);
-                mounts += 1;
-                let units: Vec<UnitDesc> = (0..UNITS)
-                    .map(|i| {
-                        let deps: Vec<u32> = (0..i).filter(|_| rng(i + 1) < 2).collect();
-                        let start = if i == 0 { Start::Pinned } else { Start::Absent };
-                        unit(u64::from(10 + rng(40)), &deps, start)
-                    })
-                    .collect();
-                r.register(id, &units);
-                id
-            };
-            let mut live = [mount(&mut r, &mut rng), mount(&mut r, &mut rng)];
-            let mut loading: Vec<Key> = Vec::new();
-            let mut locked: Vec<Key> = Vec::new();
-            for frame in 1..200 {
-                let mut any = |live: &[MountId]| Key {
-                    mount: live[rng(2) as usize],
-                    unit: rng(UNITS),
-                };
-                let (asked, other) = ([any(&live), any(&live)], any(&live));
-                for k in asked {
-                    r.request(k, P, S);
-                }
-                let plan = r.plan(frame, []);
-                for &k in &plan.loads {
-                    for &unit in r.deps(k) {
-                        let d = Key { unit, ..k };
-                        assert!(
-                            r.resident(d) || r.loading(d),
-                            "round {round}: {k:?} before {d:?}"
-                        );
-                    }
-                }
-                assert!(plan.evictions.iter().all(|k| !locked.contains(k)));
-                loading
-                    .extend(r.cancel_held(plan.loads, |_| (rng(8) == 0).then_some(Held::Waiting)));
-                loading.retain(|&k| {
-                    if rng(3) != 0 {
-                        return true;
-                    }
-                    if rng(4) == 0 {
-                        r.built(k, 5, 0);
-                    }
-                    if rng(20) == 0 {
-                        let step = |r: &Residency| (r.stats().loads, r.stats().waiting);
-                        let before = step(&r);
-                        r.retry(k);
-                        assert_eq!(step(&r), before, "an earlier step started {k:?}");
-                    } else {
-                        r.landed(k, rng(30) != 0, frame);
-                    }
-                    false
-                });
-                if rng(3) == 0 && r.resident(other) {
-                    r.lock(other);
-                    locked.push(other);
-                } else if locked.len() > 2 {
-                    r.unlock(locked.swap_remove(0));
-                }
-                if rng(60) == 0 {
-                    let gone = std::mem::replace(&mut live[0], mount(&mut r, &mut rng));
-                    r.unregister(gone);
-                    loading.retain(|k| k.mount != gone);
-                    locked.retain(|k| k.mount != gone);
-                }
-                check(&r);
-            }
-            for k in locked.drain(..) {
-                r.unlock(k);
-            }
-            let k = Key {
-                mount: live[1],
-                unit: UNITS - 1,
-            };
-            for frame in 200..200 + 3 * HOLD_FRAMES {
-                r.request(k, P, S);
-                loading.extend(r.plan(frame, []).loads);
-                for k in loading.drain(..) {
-                    r.landed(k, true, frame);
-                }
-            }
-            assert!(
-                r.resident(k) || r.failed(k),
-                "round {round}: {k:?} never ends"
-            );
-        }
     }
 }

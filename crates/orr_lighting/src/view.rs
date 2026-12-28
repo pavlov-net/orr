@@ -3,11 +3,12 @@
 //! and the guide resolve.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use orr_gpu::{
     self, Allocation, CommandList, ComputePipeline, Device, DispatchArgs, Format, GpuPtr, Hazards,
-    HitTable, ImageSlots, MemoryKind, Stages, StorageImageIndex, Texture, TextureDesc,
-    TextureIndex, TextureMemory, TextureUsage,
+    HitTable, MemoryKind, Stages, StorageImageIndex, Texture, TextureDesc, TextureIndex,
+    TextureMemory, TextureUsage,
 };
 use orr_scene::{
     ArenaRequest, ArenaTexture, GBufferGpu, HitTableWriter, JobResult, LightTables, Loading,
@@ -28,10 +29,12 @@ use crate::media::{
 use crate::scene::{FRAME_SLOTS, Ring, device_local};
 use crate::shaders::dielectric::tiles;
 use crate::shaders::guides::{frost, overlay_front};
-use crate::shaders::light_sampling::local;
+use crate::shaders::light_places::BOUNCE_TILE;
+use crate::shaders::light_sampling::{bounce, local, places};
 use crate::shaders::types::{
-    CausticsGpu, FirstLight, FrostRoot, GuideRoot, LayerGuide, LayerTilesRoot, LocalLights,
-    OverlayFrontRoot, ParticleLighting, PathRoot, Reservoir, RestirRoot, SurfaceRecord,
+    BounceTile, CausticsGpu, FirstLight, FrostRoot, GuideRoot, LayerGuide, LayerTilesRoot,
+    LightPlacesGpu, LocalLights, OverlayFrontRoot, ParticleLighting, PathRoot, PlaceCell,
+    Reservoir, RestirRoot, SurfaceRecord, WorldCacheGpu,
 };
 use crate::shaders::{
     path::block_light,
@@ -44,8 +47,9 @@ use crate::shaders::{
         HOT_DEPTH_MASK, INTERIOR_POINT_WORDS, MANIFOLD_BASE_WORDS,
     },
     path::{
-        CACHE_SPARSE, CACHE_TERMINATE, LIGHT_ENVIRONMENT_BY_RAYS, LIGHT_FEEDBACK_COUNT,
-        LIGHT_FULL_PATHS, LIGHT_REPLAYS, LIGHT_WALKS_APART, SSS_FIRST_ONLY, SSS_PRIMARY_ONLY,
+        CACHE_FEED_AT, CACHE_SPARSE, CACHE_TERMINATE, CACHE_YOUNG_AT, EXP_SHIFT,
+        LIGHT_ENVIRONMENT_BY_RAYS, LIGHT_FEEDBACK_COUNT, LIGHT_FULL_PATHS, LIGHT_REPLAYS,
+        LIGHT_WALKS_APART, SSS_FIRST_ONLY, SSS_PRIMARY_ONLY,
     },
     restir::{RESTIR_DROPS_BLOCKED, RESTIR_HISTORY, RESTIR_MAX_NEIGHBORS},
 };
@@ -72,7 +76,7 @@ pub struct ViewLighting {
     /// Share of the first vertex's candidates drawn from the lights that the pixels of a screen
     /// tile near it found in the view's last frame, at most [`MAX_LOCAL_LIGHT_SHARE`]; the rest
     /// come from the scene's light selection. 0 turns the local samplers off, by which the vertex
-    /// also knows how much of the directional light reached its own tile.
+    /// also knows how much of the directional light reached that tile.
     pub local_light_share: f32,
     /// BSDF bounces after the first vertex's, at most [`MAX_BOUNCES`]; the last bounce still adds
     /// the emission and sky its ray reaches. Dielectric vertices do not count: a path through
@@ -164,6 +168,75 @@ pub struct ViewLighting {
     /// on the G-buffer take it, but the full paths of [`Self::sparse_paths`], which fill the
     /// world cache.
     pub light_reuse: Option<LightReuse>,
+    /// Experiment: lights by place for the vertices past the first; `None` for the light tiles.
+    pub light_places: Option<LightPlaces>,
+    /// Experiment: draws that each sample a tile's first vertices share is resampled from for a
+    /// surface of the tile; 0 for one draw as it comes.
+    pub local_resample: u32,
+    /// Experiment: percent of the paths that go on past their first vertex by a diffuse lobe, each
+    /// weighed up for those that end; 0 for all, and above 100 a share for each screen tile by the
+    /// noise of its bounced and direct light, times a tenth of what is above 100, which needs
+    /// [`Self::light_places`].
+    pub bounce_percent: u32,
+    /// Experiment: bits of `EXP_*` in `path.slang`, for the shaders' trial branches.
+    pub experiment: u32,
+    /// Experiment: 1 runs the caustic photons beside the view's paths, which then gather what the
+    /// frames before resolved; 2 records the update paths before the view's; 3 both.
+    pub overlap: u32,
+}
+
+/// Experiment: the lights by place that paths' later vertices draw from.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct LightPlaces {
+    /// Percent of a well fed cell's samples drawn from its own lights, below 100.
+    pub share: u32,
+    /// Levels a cell lies above the world cache's.
+    pub up: u32,
+    /// Percent of a light's weight kept each frame.
+    pub keep: u32,
+    /// Percent of the shadow rays of views' first vertices that feed the cells.
+    pub feed_first: u32,
+    /// Percent of every other vertex's.
+    pub feed_later: u32,
+    /// Two to this many cells.
+    pub cells_log2: u32,
+    /// Draws each sample of a cell is resampled from for a surface of the cell; 0 for one draw as it
+    /// comes.
+    pub resample: u32,
+}
+
+impl Default for LightPlaces {
+    fn default() -> Self {
+        Self {
+            share: 75,
+            up: 3,
+            keep: 90,
+            feed_first: 10,
+            feed_later: 50,
+            cells_log2: 14,
+            resample: 0,
+        }
+    }
+}
+
+/// Experiment: `ORR_PLACES` as the numbers of [`LightPlaces`] in order, the last ones left out for
+/// their defaults, such as `75,3`.
+fn experiment_places() -> Option<LightPlaces> {
+    let v = std::env::var("ORR_PLACES").ok()?;
+    let mut p = LightPlaces::default();
+    let fields = [
+        &mut p.share,
+        &mut p.up,
+        &mut p.keep,
+        &mut p.feed_first,
+        &mut p.feed_later,
+        &mut p.cells_log2,
+        &mut p.resample,
+    ];
+    for (d, n) in fields.into_iter().zip(v.split(',')) {
+        *d = n.trim().parse().expect("ORR_PLACES takes numbers");
+    }
+    Some(p)
 }
 
 /// How a real-time view's first vertices reuse light samples (ReSTIR DI): each G-buffer pixel
@@ -202,6 +275,11 @@ pub struct LightReuse {
     /// suits MetalFX. DLSS Ray Reconstruction, which keeps such patterns for longer, does better
     /// with about 0.6.
     pub decorrelation: f32,
+    /// Experiment: what candidates know of their visibility. 0 nothing, 1 all, 2 the mean over a
+    /// cell of [`Self::learned_cell`] m.
+    pub learned: u32,
+    /// Experiment: the cell of `learned` 2, m.
+    pub learned_cell: f32,
 }
 
 /// Most neighbors [`LightReuse::neighbors`] takes.
@@ -217,11 +295,38 @@ impl Default for LightReuse {
             confidence_cap: 10.0,
             drop_blocked: true,
             decorrelation: 0.1,
+            learned: 0,
+            learned_cell: 0.0,
         }
     }
 }
 
 impl ViewLighting {
+    /// Throwaway experiment knobs, never for main.
+    #[must_use]
+    pub fn exp_knobs(mut self) -> Self {
+        let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+        if let Some(v) = var("ORR_EXP_BOUNCES") {
+            self.max_bounces = v.parse().expect("ORR_EXP_BOUNCES");
+        }
+        if let Some(v) = var("ORR_EXP_DIELECTRIC") {
+            self.dielectric_depth = v.parse().expect("ORR_EXP_DIELECTRIC");
+        }
+        if let Some(v) = var("ORR_EXP_PIXELS") {
+            self.pixel_fraction = v.parse().expect("ORR_EXP_PIXELS");
+        }
+        if let Some(v) = var("ORR_EXP_FLAGS") {
+            self.experiment = v.parse().expect("ORR_EXP_FLAGS");
+        }
+        if let Some(v) = var("ORR_EXP_SSS") {
+            self.sss_max_steps = v.parse().expect("ORR_EXP_SSS");
+        }
+        if var("ORR_EXP_SPARSE").is_some() {
+            self.sparse_paths = true;
+        }
+        self
+    }
+
     /// Whether the reference's camera rays each draw their own point of their pixel, through a
     /// [`ThinLens`] with an aperture. A pinhole's pass through the point the raster's jitter
     /// samples, from the near plane, as the G-buffer's do.
@@ -251,12 +356,28 @@ impl ViewLighting {
     }
 }
 
+/// Experiment: `ORR_DI` as candidates at the first vertex, at later ones and percent of local
+/// share, and [`ViewLighting::local_resample`], such as `1,1,90,4`.
+fn experiment_di() -> [u32; 4] {
+    static DI: std::sync::OnceLock<[u32; 4]> = std::sync::OnceLock::new();
+    *DI.get_or_init(|| {
+        let mut di = [8, 4, 50, 0];
+        if let Ok(v) = std::env::var("ORR_DI") {
+            for (d, n) in di.iter_mut().zip(v.split(',')) {
+                *d = n.trim().parse().expect("ORR_DI takes numbers");
+            }
+        }
+        di
+    })
+}
+
 impl Default for ViewLighting {
     fn default() -> Self {
+        let [primary, bounce, share, local_resample] = experiment_di();
         Self {
-            primary_di_candidates: 8,
-            bounce_di_candidates: 4,
-            local_light_share: 0.5,
+            primary_di_candidates: primary,
+            bounce_di_candidates: bounce,
+            local_light_share: share as f32 / 100.0,
             max_bounces: 3,
             dielectric_depth: 16,
             dispersion: true,
@@ -274,6 +395,12 @@ impl Default for ViewLighting {
             stage_passes: false,
             traced_primary: true,
             light_reuse: None,
+            light_places: experiment_places(),
+            local_resample,
+            bounce_percent: std::env::var("ORR_GO")
+                .map_or(0, |v| v.parse().expect("ORR_GO takes a percent")),
+            experiment: 0,
+            overlap: 0,
         }
     }
 }
@@ -440,6 +567,12 @@ const PINHOLE: ThinLens = ThinLens {
 /// light stays reachable.
 pub const MAX_LOCAL_LIGHT_SHARE: f32 = 0.9;
 
+/// Experiment: the update block in place of the scene's, 0 for that.
+#[doc(hidden)]
+pub static UPDATE_BLOCK_TRIAL: AtomicU32 = AtomicU32::new(0);
+/// Experiment: launches of a view's paths a frame, whose mean the image takes; 0 for one.
+pub static REPEAT_TRIAL: AtomicU32 = AtomicU32::new(0);
+
 /// Smallest [`ViewLighting::pixel_fraction`].
 pub const MIN_PIXEL_FRACTION: f32 = 1.0 / 16.0;
 
@@ -542,7 +675,7 @@ struct OptionalTarget {
     texture: Texture,
     store: StorageImageIndex,
     sampled: TextureIndex,
-    _slots: ImageSlots,
+    device: Device,
 }
 
 impl OptionalTarget {
@@ -555,13 +688,21 @@ impl OptionalTarget {
         );
         let texture = device.create_texture(&desc, TextureMemory::Dedicated, name)?;
         let view = orr_gpu::ViewDesc::default();
-        let mut slots = ImageSlots::new(device);
+        let store = device.write_storage(device.alloc_image_slot()?, &texture, &view);
+        let sampled = device.write_sampled(device.alloc_image_slot()?, &texture, &view);
         Ok(Self {
-            store: slots.storage(&texture, &view)?,
-            sampled: slots.sampled(&texture, &view)?,
             texture,
-            _slots: slots,
+            store,
+            sampled,
+            device: device.clone(),
         })
+    }
+}
+
+impl Drop for OptionalTarget {
+    fn drop(&mut self) {
+        self.device.free_image_slot_after_submitted(self.store.0);
+        self.device.free_image_slot_after_submitted(self.sampled.0);
     }
 }
 
@@ -716,7 +857,7 @@ pub struct LightingView {
     feedback_new: bool,
     local: Allocation<LocalLights>,
     local_tiles: [u32; 2],
-    _slots: ImageSlots,
+    slots: Vec<u32>,
     /// The layer memory: each pixel's first layer for the guide
     /// resolve, the traced tiles and their arguments (`layer_tile_bits` in `path.slang`); the
     /// frame that last wrote it, and whether it kept the frosted-glass term's inputs.
@@ -725,6 +866,7 @@ pub struct LightingView {
     layers_frost: bool,
     layer_tile_roots: Ring<LayerTilesRoot>,
     local_roots: Ring<local::Root>,
+    places: Option<PlaceMemory>,
     guide_roots: Ring<GuideRoot>,
     frost_roots: Ring<FrostRoot>,
     previous: Option<ViewDesc>,
@@ -780,6 +922,46 @@ impl ReuseMemory {
                 "first lights",
             )?,
             current: 0,
+        })
+    }
+}
+
+/// Experiment: what a view's lights by place ([`LightPlaces`]) keep.
+struct PlaceMemory {
+    checks: Allocation<u32>,
+    cells: Allocation<PlaceCell>,
+    cells_count: u32,
+    /// This frame's tiles and the last's, which take turns.
+    tiles: [Allocation<BounceTile>; 2],
+    /// Columns and rows of them.
+    tile_extent: [u32; 2],
+    tile_roots: Ring<bounce::Root>,
+    places: Ring<LightPlacesGpu>,
+    /// The scene's world cache with these places.
+    caches: Ring<WorldCacheGpu>,
+    roots: Ring<places::Root>,
+    /// No dispatch has emptied it yet.
+    new: bool,
+}
+
+impl PlaceMemory {
+    fn new(device: &Device, cells: u32, extent: [u32; 2]) -> Result<Self, Error> {
+        let tile_extent = extent.map(|e| e.div_ceil(BOUNCE_TILE));
+        let tiles = u64::from(tile_extent[0]) * u64::from(tile_extent[1]);
+        Ok(Self {
+            tiles: [
+                device_local(device, tiles, "bounce tiles")?,
+                device_local(device, tiles, "bounce tiles")?,
+            ],
+            tile_extent,
+            tile_roots: Ring::new(device, "bounce tile roots")?,
+            checks: device_local(device, u64::from(cells), "light place checks")?,
+            cells: device_local(device, u64::from(cells), "light place cells")?,
+            cells_count: cells,
+            places: Ring::new(device, "light places")?,
+            caches: Ring::new(device, "world cache with light places")?,
+            roots: Ring::new(device, "light place roots")?,
+            new: true,
         })
     }
 }
@@ -841,7 +1023,7 @@ impl LightingView {
         let targets = Targets::take(arena)?;
         let [w, h, _] = targets.radiance.texture().desc().extent;
         let extent = [w, h];
-        let mut slots = ImageSlots::new(device);
+        let mut slots = Vec::new();
         let mut target = |format, name: &str| -> Result<Target, Error> {
             let desc = TextureDesc::d2(
                 format,
@@ -850,7 +1032,9 @@ impl LightingView {
                 TextureUsage::SAMPLED | TextureUsage::STORAGE,
             );
             let texture = device.create_texture(&desc, TextureMemory::Dedicated, name)?;
-            let store = slots.storage(&texture, &orr_gpu::ViewDesc::default())?;
+            let slot = device.alloc_image_slot()?;
+            slots.push(slot);
+            let store = device.write_storage(slot, &texture, &orr_gpu::ViewDesc::default());
             Ok(Target { texture, store })
         };
         let feedback_targets = [
@@ -858,7 +1042,9 @@ impl LightingView {
             target(Format::Rg32Uint, "light feedback")?,
         ];
         let mut sampled_view = |texture: &Texture| -> Result<TextureIndex, Error> {
-            Ok(slots.sampled(texture, &orr_gpu::ViewDesc::default())?)
+            let slot = device.alloc_image_slot()?;
+            slots.push(slot);
+            Ok(device.write_sampled(slot, texture, &orr_gpu::ViewDesc::default()))
         };
         let [a, b] = feedback_targets;
         let feedback = [
@@ -890,12 +1076,13 @@ impl LightingView {
             feedback_new: true,
             local,
             local_tiles,
-            _slots: slots,
+            slots,
             layers,
             layers_frame: None,
             layers_frost: false,
             layer_tile_roots: Ring::new(device, "layer tile roots")?,
             local_roots: Ring::new(device, "local light sampler roots")?,
+            places: None,
             guide_roots: Ring::new(device, "guide roots")?,
             frost_roots: Ring::new(device, "frosted glass roots")?,
             previous: None,
@@ -1002,6 +1189,11 @@ impl LightingView {
     }
 
     /// RGBA16F: world normal in RGB and linear roughness in A; 0 on sky pixels.
+    pub fn normal_roughness_index(&self) -> TextureIndex {
+        self.targets.normal_roughness.sampled()
+    }
+
+    /// The texture of [`Self::normal_roughness_index`].
     pub fn normal_roughness(&self) -> &Texture {
         self.targets.normal_roughness.texture()
     }
@@ -1153,6 +1345,14 @@ impl LightingView {
     }
 }
 
+impl Drop for LightingView {
+    fn drop(&mut self) {
+        for &slot in &self.slots {
+            self.device.free_image_slot_after_submitted(slot);
+        }
+    }
+}
+
 /// Where the parts of a view's layer memory lie (`layer_tile_bits` in `path.slang`).
 struct LayerMemory {
     /// Guides of room the memory takes.
@@ -1248,6 +1448,8 @@ struct SupportKernels {
     local: ComputePipeline,
     refine: ComputePipeline,
     presample: ComputePipeline,
+    places: ComputePipeline,
+    bounce: ComputePipeline,
     block_light: ComputePipeline,
     media: MediaKernels,
     /// The guide resolve, the layer guides, the froxels' light pass and media apply, made for
@@ -1259,7 +1461,7 @@ struct SupportKernels {
 impl SupportKernels {
     /// Its own pipelines that every scene runs alike, in the order [`Self::assemble`] takes
     /// them; [`MediaKernels`]' follow.
-    const PIPELINES: [CompilePipeline; 9] = [
+    const PIPELINES: [CompilePipeline; 11] = [
         |d, k| pipeline(d, k, &tiles::MODULE, "tiles"),
         |d, k| pipeline(d, k, &tiles::MODULE, "args"),
         |d, k| pipeline(d, k, &frost::MODULE, "main"),
@@ -1268,6 +1470,8 @@ impl SupportKernels {
         |d, k| pipeline(d, k, &local::MODULE, "main"),
         |d, k| pipeline(d, k, &local::MODULE, "refine"),
         |d, k| pipeline(d, k, &local::MODULE, "presample"),
+        |d, k| pipeline(d, k, &places::MODULE, "main"),
+        |d, k| pipeline(d, k, &bounce::MODULE, "main"),
         |d, k| pipeline(d, k, &block_light::MODULE, "main"),
     ];
 
@@ -1298,6 +1502,8 @@ impl SupportKernels {
             local: next(),
             refine: next(),
             presample: next(),
+            places: next(),
+            bounce: next(),
             block_light: next(),
             media: MediaKernels::new(device, kernels, &mut pipelines)?,
             masked,
@@ -1791,7 +1997,6 @@ fn support_runs(
         layer_guides: features.contains(SceneFeatures::LAYERS)
             || lighting.camera_medium.is_some()
             || reference && features.contains(SceneFeatures::INTERIORS),
-        froxel_smoke: readers.fogged && features.contains(SceneFeatures::SMOKE),
         froxel_light: readers.lit,
         media_apply: readers.fogged && shows_media(lighting),
         companions: disperses(features, lighting) && !reference,
@@ -2550,6 +2755,9 @@ impl LightingKernels {
         let mode = path_mode(lighting);
         let sparse_paths =
             sparse_paths(scene, pass.scene_features, lighting) && scene.premultiplied_cache();
+        // Experiment: no path finds a cell to end in then, so ordinary ones do as well.
+        let feed = crate::world_cache::FEED_NOW.load(std::sync::atomic::Ordering::Relaxed);
+        let sparse_paths = sparse_paths && feed != 7;
         let pixel_fraction = lighting.pixel_fraction.clamp(MIN_PIXEL_FRACTION, 1.0);
         // The full paths of sparse paths feed the world cache as update paths do, but where only
         // some run or a layer before the first surface may split them by wavelength.
@@ -2558,7 +2766,11 @@ impl LightingKernels {
                 && pixel_fraction >= 1.0
                 && !disperses(pass.scene_features, lighting));
         let first = updates && scene.first_view(pass.frame);
-        let update_block = scene.world_cache_settings().update_block * if first { 1 } else { 2 };
+        let block = match UPDATE_BLOCK_TRIAL.load(Ordering::Relaxed) {
+            0 => scene.world_cache_settings().update_block,
+            block => block,
+        };
+        let update_block = block * if first { 1 } else { 2 };
         let slot = (pass.frame % FRAME_SLOTS as u64) as usize;
         let local_share = local_share(lighting);
         let local = local_share > 0.0;
@@ -2570,6 +2782,93 @@ impl LightingKernels {
         let written = view.feedback_index;
         view.feedback_index = 1 - written;
         view.feedback[written].tables = scene.light_tables();
+        let cache = match lighting.light_places {
+            Some(settings) if !reference && scene.world_cache_root(pass.frame).is_some() => {
+                let cells = 1u32 << settings.cells_log2;
+                if view.places.as_ref().is_none_or(|p| p.cells_count != cells) {
+                    view.places = Some(PlaceMemory::new(&view.device, cells, view.extent)?);
+                }
+                let reset = view.history_reset;
+                let memory = view.places.as_mut().expect("made above");
+                let chance = |percent: u32| (percent as f32 / 100.0 * u32::MAX as f32) as u32;
+                let reset = std::mem::take(&mut memory.new) || reset;
+                let adapts = lighting.bounce_percent > 100;
+                memory.tiles.swap(0, 1);
+                let [columns, rows] = memory.tile_extent;
+                let gpu = memory.places.write(
+                    slot,
+                    LightPlacesGpu {
+                        bounce: if adapts {
+                            memory.tiles[0].gpu()
+                        } else {
+                            GpuPtr::NULL
+                        },
+                        bounce_columns: columns,
+                        _pad: 0,
+                        checks: memory.checks.gpu(),
+                        cells: memory.cells.gpu(),
+                        mask: cells - 1,
+                        up: settings.up,
+                        feed_first: chance(settings.feed_first),
+                        feed_later: chance(settings.feed_later),
+                    },
+                );
+                let root = memory.roots.write(
+                    slot,
+                    places::Root {
+                        set: scene.light_set(),
+                        places: gpu,
+                        share: settings.share as f32 / 100.0,
+                        keep: settings.keep as f32 / 100.0,
+                        reset: u32::from(reset),
+                        frame: pass.sample_index,
+                        seed: pass.seed,
+                        resample: settings.resample,
+                        _pad0: 0,
+                        _pad1: 0,
+                    },
+                );
+                list.begin_pass("lights by place", false);
+                list.barrier(
+                    Stages::COMPUTE | Stages::RAY,
+                    Stages::COMPUTE,
+                    Hazards::empty(),
+                );
+                list.dispatch(&self.support.places, root, [cells, 1, 1]);
+                if adapts {
+                    let root = memory.tile_roots.write(
+                        slot,
+                        bounce::Root {
+                            gbuffer: pass.gbuffer,
+                            now: memory.tiles[0].gpu(),
+                            before: memory.tiles[1].gpu(),
+                            columns,
+                            rows,
+                            scale: (lighting.bounce_percent - 100) as f32 / 10.0,
+                            least: 0.1,
+                            reset: u32::from(reset),
+                            _pad: 0,
+                        },
+                    );
+                    let groups = [columns.div_ceil(8), rows.div_ceil(8), 1];
+                    list.dispatch(&self.support.bounce, root, groups);
+                }
+                list.end_pass();
+                list.barrier(
+                    Stages::COMPUTE,
+                    Stages::COMPUTE | Stages::RAY,
+                    Hazards::empty(),
+                );
+                memory.caches.write(
+                    slot,
+                    WorldCacheGpu {
+                        places: gpu.cast(),
+                        ..scene.world_cache_root(pass.frame).expect("checked above")
+                    },
+                )
+            }
+            _ => scene.world_cache(pass.frame),
+        };
         if local {
             let root = view.local_roots.write(
                 slot,
@@ -2586,6 +2885,9 @@ impl LightingKernels {
                     seed: pass.seed,
                     fed_lights: view.feedback[1 - written].tables.lights,
                     fed_entries: view.feedback[1 - written].tables.entries,
+                    resample: lighting.local_resample,
+                    _pad0: 0,
+                    cache,
                 },
             );
             let [w, h] = view.local_tiles;
@@ -2702,7 +3004,7 @@ impl LightingKernels {
             view: pass.view,
             gbuffer: pass.gbuffer,
             set: scene.light_set(),
-            cache: scene.world_cache(pass.frame),
+            cache,
             local: if local {
                 view.local.gpu()
             } else {
@@ -2712,7 +3014,12 @@ impl LightingKernels {
             candidates: lighting.primary_di_candidates | lighting.bounce_di_candidates << 16,
             first_lights,
             max_bounces: lighting.max_bounces,
-            roulette_depth,
+            roulette_depth: roulette_depth
+                | if reference {
+                    0
+                } else {
+                    lighting.bounce_percent
+                } << 16,
             mode,
             frame: pass.sample_index,
             seed: pass.seed,
@@ -2725,6 +3032,13 @@ impl LightingKernels {
                 CACHE_TERMINATE | CACHE_SPARSE
             } else {
                 CACHE_TERMINATE
+            } | if reference {
+                0
+            } else {
+                lighting.experiment << EXP_SHIFT
+                    | (feed % 7) << CACHE_FEED_AT
+                    | crate::world_cache::YOUNG_NOW.load(std::sync::atomic::Ordering::Relaxed)
+                        << CACHE_YOUNG_AT
             },
             block: 1,
             feedback: view.feedback[written].target.store,
@@ -2808,8 +3122,8 @@ impl LightingKernels {
                 confidence_cap: settings.confidence_cap,
                 flags,
                 decorrelation: settings.decorrelation,
-                _pad0: 0,
-                _pad1: 0,
+                learned: settings.learned,
+                learned_cell: settings.learned_cell,
             };
             let passes = [
                 (Masked::ReuseInitial, "light reuse initial"),
@@ -2854,9 +3168,14 @@ impl LightingKernels {
             held: Vec::new(),
         };
         // The frame's caustic photons, which the paths gather where they ran.
+        let along = lighting.overlap & 1 != 0 && !reference;
         let caustics = match wanted.photons {
+            Some(_) if along => scene.caustics().root(slot),
             Some(photons) => {
-                self.record_photons(list, scene, view, pass, lighting, &path_root, hits, photons)?
+                self.record_photons(
+                    list, scene, view, pass, lighting, &path_root, hits, photons, false,
+                )?
+                .0
             }
             None => {
                 view.launched_photons = None;
@@ -2895,7 +3214,6 @@ impl LightingKernels {
             false,
         );
         let features = pass.scene_features;
-        let ran = &mut view.launched_ran;
         // A real-time view's paths that may split by wavelength list their companions, which run
         // after them.
         let lists = |parts: SlotParts| SlotParts {
@@ -2960,27 +3278,63 @@ impl LightingKernels {
                 splits.push((l.root, l.may, Arc::clone(&l.set), c));
             }
         }
+        // Nothing after this line may order the photons before the view's paths: they run beside
+        // each other.
+        let resolves = match wanted.photons {
+            Some(photons) if along => {
+                self.record_photons(
+                    list, scene, view, pass, lighting, &path_root, hits, photons, true,
+                )?
+                .1
+            }
+            _ => false,
+        };
+        let ran = &mut view.launched_ran;
+        let update_first = lighting.overlap & 2 != 0 && !lighting.stage_passes;
+        // Neither path_disperses nor path_layer_view can hold for an update source.
+        let update_parts = SlotParts {
+            spectral: false,
+            debug: false,
+            bounces: false,
+            ..parts
+        };
+        if update > 0 && update_first {
+            paths.record(
+                list,
+                hits,
+                ran,
+                features,
+                &update_root(&root, update_block),
+                may,
+                &set,
+                view.launched.update(&view.device, update, update_parts)?,
+                update,
+            )?;
+        }
         for (k, (memory, l)) in view.launched.of_view().zip(&launches).enumerate() {
             if k > 0 && lighting.stage_passes {
                 list.end_pass();
                 list.begin_pass("full paths", false);
             }
-            paths.record(
-                list, hits, ran, features, &l.root, l.may, &l.set, memory, l.items,
-            )?;
+            for repeat in 0..REPEAT_TRIAL.load(Ordering::Relaxed).max(1) {
+                if repeat > 0 {
+                    list.barrier(Stages::RAY, Stages::RAY, Hazards::empty());
+                }
+                let root = PathRoot {
+                    seed: l.root.seed ^ repeat.wrapping_mul(0x9e37_79b9),
+                    light_flags: l.root.light_flags | (repeat << 24),
+                    ..l.root
+                };
+                paths.record(
+                    list, hits, ran, features, &root, l.may, &l.set, memory, l.items,
+                )?;
+            }
         }
         if update > 0 && lighting.stage_passes {
             list.end_pass();
             list.begin_pass("update paths", false);
         }
-        if update > 0 {
-            // Neither path_disperses nor path_layer_view can hold for an update source.
-            let update_parts = SlotParts {
-                spectral: false,
-                debug: false,
-                bounces: false,
-                ..parts
-            };
+        if update > 0 && !update_first {
             paths.record(
                 list,
                 hits,
@@ -3081,6 +3435,16 @@ impl LightingKernels {
             Stages::COMPUTE | Stages::RAY,
             Hazards::empty(),
         );
+        if resolves {
+            list.begin_pass("caustic resolve", false);
+            scene.caustics().record_resolve(list, slot);
+            list.barrier(
+                Stages::COMPUTE,
+                Stages::COMPUTE | Stages::RAY,
+                Hazards::empty(),
+            );
+            list.end_pass();
+        }
         Ok(())
     }
 
@@ -3101,7 +3465,8 @@ impl LightingKernels {
         path: &PathRoot,
         hits: &HitTableWriter<'_>,
         may: u128,
-    ) -> Result<GpuPtr<CausticsGpu>, Error> {
+        along: bool,
+    ) -> Result<(GpuPtr<CausticsGpu>, bool), Error> {
         let slot = (pass.frame % FRAME_SLOTS as u64) as usize;
         let caustics = scene.caustics();
         let grid = caustics.root(slot);
@@ -3109,7 +3474,7 @@ impl LightingKernels {
         let Some(set) = self.paths.sets.ready(may, &PIPELINE) else {
             view.photon_map = None;
             view.launched_photons = None;
-            return Ok(GpuPtr::NULL);
+            return Ok((GpuPtr::NULL, false));
         };
         let (root, photons) = match lighting.reference {
             Some(r) if r.photons > 0 && grid != GpuPtr::NULL => {
@@ -3143,7 +3508,7 @@ impl LightingKernels {
             Some(_) => {
                 view.photon_map = None;
                 view.launched_photons = None;
-                return Ok(GpuPtr::NULL);
+                return Ok((GpuPtr::NULL, false));
             }
             None => {
                 view.photon_map = None;
@@ -3151,7 +3516,7 @@ impl LightingKernels {
                     // No photons of this frame run in the view: it keeps no memory for them,
                     // and the set its last ones ran is no longer among those its frame ran.
                     view.launched_photons = None;
-                    return Ok(grid);
+                    return Ok((grid, false));
                 }
                 (grid, caustics.photons())
             }
@@ -3162,7 +3527,7 @@ impl LightingKernels {
             local: GpuPtr::NULL,
             first_lights: GpuPtr::NULL,
             light_flags: 0,
-            cache_flags: 0,
+            cache_flags: path.cache_flags & !(CACHE_TERMINATE | CACHE_SPARSE),
             roulette_depth: REFERENCE_ROULETTE_DEPTH,
             max_bounces: photon_bounces(pass.scene_features),
             dof_background: StorageImageIndex::NONE,
@@ -3172,7 +3537,9 @@ impl LightingKernels {
             caustics: root,
             ..*path
         };
-        list.begin_pass("caustic photons", false);
+        if !along {
+            list.begin_pass("caustic photons", false);
+        }
         // As many slots as the photons of a frame at its default count: more photons
         // than that run in slices that each hold as many.
         let slots = photons.min(PHOTON_SLOTS);
@@ -3202,6 +3569,9 @@ impl LightingKernels {
         let table = hits.table(list, pipeline, groups)?;
         launch.record(list, &table, &photon_root, memory, photons);
         view.launched_ran.held.push(Arc::clone(&set));
+        if along {
+            return Ok((root, true));
+        }
         if lighting.stage_passes {
             list.end_pass();
             list.begin_pass("caustic resolve", false);
@@ -3221,7 +3591,7 @@ impl LightingKernels {
             Hazards::empty(),
         );
         list.end_pass();
-        Ok(root)
+        Ok((root, true))
     }
 
     /// Records the tiles of `pass` that hold layers and the layer guides over them, before any

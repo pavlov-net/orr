@@ -1,8 +1,9 @@
-//! How a foliage model's parts move in the wind and when they stop: per-joint amplitudes, the
-//! greedy schedule that merges joints into their parents by the motion each merge loses (van
-//! Antwerpen et al., "Real-time Path Tracing of Massive Dynamic Foliage", HPG 2026, §5.1, Eq. 1),
-//! and the refit of a merged skeleton's amplitudes to the mean and variance of the source's motion
-//! (§5.2, Eq. 2).
+//! How a foliage model's parts move in the wind and when they stop: per-joint amplitudes as
+//! NVIDIA's sample makes them (`plant_lod_bone_fit.cpp`, `computeBoneAnimationParams`;
+//! vk_forest_ray_tracing, Apache 2.0), the greedy schedule that merges joints into their parents
+//! by the motion each merge loses (van Antwerpen et al., "Real-time Path Tracing of Massive
+//! Dynamic Foliage", HPG 2026, §5.1, Eq. 1), and the refit of a merged skeleton's amplitudes to
+//! the mean and variance of the source's motion (§5.2, Eq. 2).
 
 use orr_math::{DAffine3, DVec3};
 use orr_pack::skeleton::NO_PARENT;
@@ -33,9 +34,9 @@ fn chain(parents: &[u16], joint: u16) -> impl Iterator<Item = usize> + '_ {
 }
 
 /// The factor by which the runtime multiplies every joint's turn in a skeleton whose deepest joint
-/// is `deepest` deep (the root 0), so that short chains bend about as far as long ones: none below
-/// depth 2, else 12 over the joints of the deepest chain, from 1 to 4 (`wind.slang`
-/// `chain_compensation`).
+/// is `deepest` deep (the root 0), so that short chains bend about as far as long ones: none
+/// below depth 2, else 12 over the joints of the deepest chain, from 1 to 4 (the sample's
+/// `getBoneChainCompensation`; `wind.slang` `chain_compensation`).
 pub(crate) fn chain_compensation(deepest: u32) -> f64 {
     if deepest < 2 {
         1.0
@@ -44,8 +45,9 @@ pub(crate) fn chain_compensation(deepest: u32) -> f64 {
     }
 }
 
-/// The wind influence the schedule is made for (`wind.slang` `NOMINAL_WIND`).
-pub(crate) const WIND_INFLUENCE: f64 = 1.0 / 6.0;
+/// The wind influence the schedule is made for: the sample's, at its loose bound of normal wind
+/// (`getDefaultWindInfluence`, 0.4 over 0.4 + 2).
+pub(crate) const WIND_INFLUENCE: f64 = 0.4 / 2.4;
 
 /// How stiff a model's twigs and leaves are, 0 to 1: a stiffness halves the amplitude at most.
 #[derive(Copy, Clone, Debug, Default)]
@@ -67,8 +69,8 @@ pub(crate) fn shape(parents: &[u16]) -> (Vec<u32>, Vec<bool>) {
     (depth, leaf)
 }
 
-/// Per joint of a skeleton with `parents` (parents first), its amplitudes by its depth and whether
-/// it ends a chain.
+/// Per joint of a skeleton with `parents` (parents first), its amplitudes by its depth and
+/// whether it ends a chain, as the sample sets them.
 pub(crate) fn amplitudes(parents: &[u16], rigidity: Rigidity) -> Vec<Amplitudes> {
     let (depth, leaf) = shape(parents);
     let deepest = depth.iter().copied().max().unwrap_or(0);
@@ -247,7 +249,7 @@ pub(crate) fn schedule(
     let mut element_joints = moves.iter().filter(|&&m| m).count() as u32;
     let initial = element_joints;
     let mut steps = Vec::new();
-    // Joints that move nothing never merge.
+    // Joints that move nothing never merge, as in ommlod's `candidate < smallestArc`.
     while let Some(j) = (0..n)
         .filter(|&j| target[j] != NO_PARENT && cost[j] < f64::MAX)
         .min_by(|&a, &b| cost[a].total_cmp(&cost[b]).then(a.cmp(&b)))

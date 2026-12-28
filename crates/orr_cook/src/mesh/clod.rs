@@ -1130,7 +1130,6 @@ pub(super) fn build<G: Send>(
                 }
                 continue;
             };
-            #[expect(clippy::iter_over_hash_type, reason = "each vertex is written once")]
             for (v, p) in dilated {
                 vx.positions[3 * v as usize..][..3].copy_from_slice(&p);
             }
