@@ -1097,7 +1097,7 @@ impl PixelProbe {
             g.normal[3],
             g.geometric_normal[3]
         )?;
-        let policy = ["default", "surface", "triangle", "?"]
+        let policy = ["default", "surface", "triangle", "strand"]
             [((g.gbuffer_flags >> GBUFFER_ORIGIN_SHIFT) & 3) as usize];
         writeln!(
             f,

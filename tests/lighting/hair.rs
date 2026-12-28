@@ -1,16 +1,17 @@
 //! Strands that scatter light as hair: a furnace, a strand seen in a mirror against the same strand
-//! seen straight on, and a strand half in shadow against the same strand in the sun.
+//! seen straight on, a strand half in shadow against the same strand in the sun, and fine hair in its
+//! neighbor's shadow.
 
 use orr_gpu::KernelSet;
 use orr_lighting::{LightReuse, ViewLighting};
 use orr_math::{Mat3, Vec3};
 use orr_pack::material::Hair;
 use orr_scene::{DirectionalLight, DiscProfile, Light};
-use tests::lighting::assert_clean;
 use tests::lighting::bed::{
     Bed, FLOOR, FURNACE_RADIANCE, Item, MIRROR, Paths, Spec, StrandRow, assert_close, mean_where,
     pixel_of, reference, render_paths, surface_mean,
 };
+use tests::lighting::{assert_clean, device, require};
 
 fn paths(settings: ViewLighting) -> Paths {
     Paths::new(&KernelSet::default(), settings)
@@ -195,5 +196,51 @@ fn a_shadow_covers_the_part_of_a_strand_it_falls_on() {
         assert_eq!(dark, [0.0; 3], "light {what} the strand's shaded part");
         assert_close(&format!("light {what} its other part"), lit, open[0], 0.02);
     }
+    assert_clean();
+}
+
+/// Away from the origin, light still leaves hair as fine as a person's close enough to meet the
+/// next strand, a radius away.
+#[test]
+fn fine_hair_shades_its_neighbor_away_from_the_origin() {
+    if !require(device().caps().lss, "no linear swept spheres") {
+        return;
+    }
+    let radius = 5e-5;
+    let at = Vec3::new(5.0, 0.0, 0.0);
+    // The first strand stands in the second one's shadow.
+    let centers = [-1.5, 1.5].map(|x| at + Vec3::new(x * radius, 0.0, 0.0));
+    let seen = Spec {
+        copies: Vec::new(),
+        lights: vec![Light::Directional(DirectionalLight {
+            direction_to_light: Vec3::X,
+            illuminance: Vec3::splat(1000.0),
+            angular_radius: 0.005,
+            disc: DiscProfile::Uniform,
+        })],
+        environment: None,
+        eye: at + Vec3::new(0.0, 0.0, 0.2),
+        target: at,
+        fov_y: 0.003,
+        focus: None,
+    };
+    // On the light's side of each strand, where the eye sees it.
+    let pixels = centers.map(|c| pixel_of(&seen, c + radius * Vec3::new(0.7, 0.0, 0.714)));
+    let mut bed = Bed::with(seen);
+    bed.set_hair(
+        StrandRow {
+            count: 2,
+            first: centers[0] - 0.01 * Vec3::Y,
+            step: centers[1] - centers[0],
+            along: 0.02 * Vec3::Y,
+            radius,
+            albedo: [0.5; 3],
+        },
+        Hair::default(),
+    );
+    let image = render_paths(&mut bed, &paths(reference(0)), 64, 1);
+    let [shaded, lit] = pixels.map(|p| image.around(p, 1));
+    assert!(lit[0] > 0.0, "no light on the second strand");
+    assert_eq!(shaded, [0.0; 3], "light on the first strand");
     assert_clean();
 }
