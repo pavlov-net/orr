@@ -61,6 +61,9 @@ impl Default for Exposure {
     }
 }
 
+/// 1 as a half float, for [`ExposureState::level`].
+const LEVEL_ONE: u32 = 0x3C00;
+
 impl Exposure {
     /// The exposure state a view starts with, on its first render and on a camera cut's
     /// frame: no exposure set, and the view lit and shown at the manual exposure or at
@@ -80,6 +83,7 @@ impl Exposure {
             adapted_ev100: ev100,
             target_ev100: ev100,
             long_term_ev100: ev100,
+            level: LEVEL_ONE,
             ..ExposureState::default()
         }
     }

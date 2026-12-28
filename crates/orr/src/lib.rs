@@ -2126,6 +2126,7 @@ impl<'a> Frame<'a> {
                     list,
                     &ReconstructionInputs {
                         color: blurred.unwrap_or_else(|| paths.radiance()),
+                        exposure: raster.exposure,
                         color_before_transparency: None,
                         depth: paths.depth(),
                         motion: paths.motion(),

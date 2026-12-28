@@ -1,5 +1,6 @@
 //! Auto and manual exposure on the GPU against CPU models of the meter and adapt.
 
+use half::f16;
 use orr_color::{Chromaticity, rec709_to_rec2020};
 use orr_gpu::OutputFormat;
 use orr_output::{
@@ -72,6 +73,36 @@ fn the_frame_after_the_one_that_sets_the_exposure_only_adapts() {
             );
         }
     }
+    assert_clean();
+}
+
+/// While the pre-exposure keeps still, the level says how bright the next frame is shown: it follows
+/// the exposure as the view opens up to a scene three stops darker, and goes back at once with the
+/// light, though the view shows that too bright until it has adapted.
+#[test]
+fn the_level_tells_how_bright_a_frame_is_shown_or_soon_will_be() {
+    let mut h = Harness::new(SIDE, SIDE);
+    let output = ViewOutput::default();
+    h.set_image(&vec![100.0; h.pixels()]);
+    settle(&mut h, 1.0, &output);
+    let level = |h: &Harness| f16::from_bits(h.next_exposure().level as u16).to_f32();
+    let lit = h.next_exposure().pre_exposure;
+    assert!((level(&h) - 1.0).abs() < 0.01, "{} at first", level(&h));
+    h.dt = 0.25;
+    for f in 0..40 {
+        let t = h.frame(0.125, &output, None);
+        let expected = exposure_from_ev100(t.adapted_ev100) / lit;
+        let off = level(&h) / expected - 1.0;
+        assert!(
+            off.abs() < 2e-3,
+            "frame {f} in the dark: {off} off {expected}"
+        );
+    }
+    assert!(level(&h) > 7.0, "{} in the dark", level(&h));
+    let t = h.frame(1.0, &output, None);
+    assert_eq!(h.next_exposure().pre_exposure, lit);
+    assert!(exposure_from_ev100(t.adapted_ev100) > 1.5 * lit);
+    assert!((level(&h) - 1.0).abs() < 0.01, "{} in the light", level(&h));
     assert_clean();
 }
 

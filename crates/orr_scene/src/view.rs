@@ -102,6 +102,9 @@ pub struct ExposureState {
     pub white_point_xy: [f32; 2],
     /// 0: no exposure set; 1: set, adapting.
     pub initialized: u32,
+    /// The adapted exposure over [`Self::pre_exposure`], or the target's where that is lower, a half
+    /// float: what brings the render's radiance to the brightness it is shown at, or soon will be.
+    pub level: u32,
 }
 
 /// A persistent camera's state between frames: its previous camera and exposure slots.
@@ -337,6 +340,8 @@ pub struct RasterView {
     pub history: ViewHistoryId,
     /// The scene's sky statistics, which lighting's scene pass writes and exposure reads.
     pub sky_stats: GpuPtr<crate::SkyStats>,
+    /// The exposure the view was rendered with.
+    pub exposure: GpuPtr<ExposureState>,
     /// The scene's first focus in render space; the view's camera while the scene has none.
     pub focus: [f32; 3],
     /// What [`scene`](RasterView::scene) says the scene's light tables hold.

@@ -293,6 +293,9 @@ void main()
         next.pre_exposure = p.pre_exposure;
     else if (p.step != 0 && metered)
         next.pre_exposure = exposure_from_ev100(next.target_ev100);
+    // Light that comes back shows too bright until the view adapts, which is no reason for a denoiser
+    // to filter it as a brighter picture.
+    next.level = f32tof16(exposure_from_ev100(max(next.adapted_ev100, next.target_ev100)) / next.pre_exposure);
 
     // White point: (0, 0) is unset and snaps at the next frame with light.
     bool white_set = cur.white_point_xy.y > 0.0;

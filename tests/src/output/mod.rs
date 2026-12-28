@@ -403,6 +403,11 @@ impl Harness {
         })
     }
 
+    /// The exposure the next frame is lit with, unless it is a cut.
+    pub fn next_exposure(&self) -> ExposureState {
+        read_buffer(self.exposure.gpu(), 2)[(self.frame % 2) as usize ^ 1]
+    }
+
     /// The view's output state.
     pub fn output(&self) -> &OutputView {
         &self.output
