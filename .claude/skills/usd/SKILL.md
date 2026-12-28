@@ -6,9 +6,9 @@ description: "Explains how orr imports USD and how to settle what a USD value sh
 # USD in orr
 
 orr_cook reads USD through the `openusd` and `openusd-schemas` crates and cooks what the composed
-stage says. The module docs in `crates/orr_cook/src/usd/` (`mod.rs`, `mesh.rs`, `shade.rs`,
-`skel.rs`, `lux.rs`, `camera.rs`, `physics.rs`) are the map of what is read and how. Read the one
-you touch before changing it, and keep it true.
+stage says. The module docs in `crates/orr_cook/src/usd/` (`mod.rs`, `mesh.rs`, `curves.rs`,
+`scalp.rs`, `splats.rs`, `shade.rs`, `skel.rs`, `lux.rs`, `camera.rs`, `physics.rs`) are the map of
+what is read and how. Read the one you touch before changing it, and keep it true.
 
 ## Where the answer comes from
 
@@ -16,6 +16,7 @@ you touch before changing it, and keep it true.
    `pxr/usd/<lib>/schema.usda`, the rules in each library's headers and `.dox` files:
    - usdGeom: `xformOp.h`, `xformable.h`, `mesh.h`, `primvar.h`, `pointBased.h`,
      `pointInstancer.h`, `overview.dox`
+   - usdVol: `schema.usda`, for Gaussian splats
    - usdSkel: `bindingAPI.h`, `cache.h`, `schemas.dox`
    - usdShade: `materialBindingAPI.h`, `connectableAPI.h`
    - usdLux: `schema.usda`, `overview.dox`
