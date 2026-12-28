@@ -50,8 +50,8 @@ use orr::lighting::{
 };
 use orr::math::{Affine3, DVec3, Vec3};
 use orr::output::{
-    AccumulatedImage, Accumulator, AutoExposure, Display, DisplayRequest, Exposure, Gt7Params,
-    HookPass, LocalExposure, MeterWeights, Reconstruction, ScreenshotRequest, UiPass, ViewOutput,
+    AccumulatedImage, Accumulator, AutoExposure, DisplayRequest, Exposure, Gt7Params, HookPass,
+    LocalExposure, MeterWeights, Reconstruction, ScreenshotRequest, UiPass, ViewOutput,
 };
 use orr::pack::{AssetId, Target};
 use orr::scene::{
@@ -345,16 +345,9 @@ fn run(options: &Options) -> Option<Capture> {
     let mut grade = options
         .value("--grade")
         .map(|p| GradeFile::new(Path::new(p), TONEMAP));
-    let mut display = window.as_ref().map(|w| {
-        Display::new(
-            gpu,
-            w.window_handle(),
-            w.display_handle(),
-            &request(hdr),
-            desc.frames_in_flight,
-        )
-        .expect("display")
-    });
+    let mut display = window
+        .as_ref()
+        .map(|w| w.open_display(gpu, &request(hdr), desc.frames_in_flight));
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     if reconstruction != Reconstruction::Off || std::env::var_os("ORR_REC").is_some() {
         let on = enable_reconstruction(&mut renderer);

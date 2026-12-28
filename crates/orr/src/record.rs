@@ -18,11 +18,10 @@
 use std::collections::{BTreeMap, HashSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use orr_gpu::Device;
-use orr_lighting::{CausticStats, HOLD_TRIAL, LightingDebugView, ReferenceSettings, ViewLighting};
+use orr_lighting::{CausticStats, LightingDebugView, ReferenceSettings, ViewLighting};
 use orr_math::{Quat, Vec3};
 use orr_output::{
     Reconstruction, Screenshot, ScreenshotRequest, UpscaleMode, UpscaleQuality, ViewOutput,
@@ -246,39 +245,17 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
         l.light_reuse = None;
         l.pixel_fraction = 1.0;
     }
-    // Photons in every frame, and how the grid holds between shots where they are not.
-    let mut hold = [0, 1, 240, 16, 40, 0, 100, 0, 0, 0, 50];
     for (key, value) in &v.keys {
         let int = || -> u32 { value.parse().unwrap_or_else(|_| panic!("{key}={value}")) };
         match key.as_str() {
             "seed" => l.seed = int(),
             "sparse" => l.sparse_paths = int() != 0,
-            // Frames between photons while nothing changes, and while something always does.
-            "hold" => hold[0] = int(),
-            "hold_moving" => hold[1] = int(),
-            "hold_steady" => hold[2] = int(),
-            "hold_settled" => hold[3] = int(),
-            // Tenths of a sigma.
-            "hold_sigma" => hold[4] = int(),
-            // A part of the photons in each frame between shots instead of none.
-            "hold_spread" => hold[5] = int(),
-            // Percent of the photons, and the least at casters that move.
-            "hold_photons" => hold[6] = int(),
-            "hold_least" => hold[7] = int(),
-            // Frames of history for cells that few photons reach.
-            "hold_faint" => hold[8] = int(),
-            // Cells across which reads spread where photons are few, and how few, in hundredths.
-            "hold_wide" => hold[9] = int(),
-            "hold_few" => hold[10] = int(),
             "stages" => l.stage_passes = int() != 0,
             // The caustic photons' light alone.
             "caustics" if int() != 0 => l.debug_view = LightingDebugView::Caustics,
             "caustics" | "frames" | "warm" | "rr" | "yaw" | "slide" | "cut" | "away" | "roll" => {}
             _ => panic!("unknown key {key}"),
         }
-    }
-    for (trial, value) in HOLD_TRIAL.iter().zip(hold) {
-        trial.store(value, Ordering::Relaxed);
     }
     l
 }
@@ -607,21 +584,8 @@ impl Recorder {
             .expect("the caustics");
         writeln!(
             file,
-            "{at},{lit},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
-            stats.frame,
-            c.started,
-            c.deposits,
-            c.read,
-            c.fresh,
-            c.changed,
-            c.unsettled,
-            c.restless,
-            c.interval,
-            c.layers,
-            c.movers,
-            c.still,
-            c.occupied,
-            c.finest
+            "{at},{lit},{},{},{},{},{},{},{}",
+            stats.frame, c.started, c.deposits, c.read, c.fresh, c.occupied, c.finest
         )
         .expect("the caustics");
     }

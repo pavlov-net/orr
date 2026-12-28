@@ -106,9 +106,7 @@ mod view;
 mod world_cache;
 
 pub use bsdf::BsdfTables;
-pub use caustics::{
-    CausticSettings, CausticStats, HOLD_TRIAL, MAX_CAUSTIC_CAPACITY_LOG2, MAX_PHOTONS,
-};
+pub use caustics::{CausticSettings, CausticStats, MAX_CAUSTIC_CAPACITY_LOG2, MAX_PHOTONS};
 pub use environment::ENVIRONMENT_SIZE;
 pub use launch::{PathStageSizes, Role, StageSize, path_stage_sizes};
 pub use media::{

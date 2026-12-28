@@ -87,10 +87,10 @@ static const uint DIELECTRIC_LINKED_MEDIUM = 1 << 4;
 
 // `PathRoot.cache_flags`: paths may end in the world cache.
 [Host] public static const uint CACHE_TERMINATE = 1 << 0;
-// A view's sparse paths (`ViewLighting::sparse_paths`, under MAY2_SPARSE_PATHS): each block's full
-// path (LIGHT_FULL_PATHS) feeds the cells of the opaque vertices it meets as an update path does,
-// and every other pixel's path may end where its first bounce ray meets a surface whose world cache
-// cell holds settled premultiplied light (`sparse_end`).
+// A view's sparse paths (`ViewLighting::sparse_paths`, under MAY2_SPARSE_PATHS): a full path
+// (LIGHT_FULL_PATHS, `full_feeds`) feeds the cells of the opaque vertices it meets as an update path
+// does, and every other pixel's path may end where its first bounce ray meets a surface whose world
+// cache cell holds settled premultiplied light (`sparse_end`).
 [Host] public static const uint CACHE_SPARSE = 1 << 1;
 // Under sparse paths, the roughness from which a bounce ray that left a specular lobe ends early
 // wherever its cell has settled, once it is longer than CACHE_MIN_RAY_CELLS cells. A smoother
@@ -139,6 +139,9 @@ static const uint WALK_STREAM = 0x85EBCA6B;
 
 // Separates the pixel subset's sample from the path's.
 static const uint SUBSET_STREAM = 0x27D4EB2F;
+
+// Separates the draw of the full path that feeds the world cache (`full_feeds`) from the others.
+static const uint FEED_STREAM = 0x7ED558CD;
 
 // Separates an update path's samples from the view path's of the same pixel.
 public static const uint UPDATE_STREAM = 0x9E3779B9;
@@ -439,9 +442,9 @@ public struct PathVertex
     GSurface surface;
     float3 view;                 // unit, toward where the path came from
     // How its rays leave, under its surface's origin policy (`vertex_surface_origin`): the
-    // geometric error they clear under ORIGIN_DEFAULT, or under ORIGIN_TRIANGLE how far back
-    // along the geometric normal the visible triangle's plane lies, m; and the coordinate scale
-    // whose rounding they clear.
+    // geometric error they clear under ORIGIN_DEFAULT, or under ORIGIN_TRIANGLE and ORIGIN_STRAND
+    // how far back along the geometric normal the visible triangle's or strand's plane lies, m; and
+    // the coordinate scale whose rounding they clear.
     float origin_margin;
     float origin_scale;
 }
@@ -450,7 +453,7 @@ public struct PathVertex
 public SurfaceOrigin vertex_surface_origin(PathVertex x)
 {
     uint policy = gsurface_origin(x.surface);
-    SurfaceOrigin o = { policy == ORIGIN_DEFAULT ? x.origin_margin : 0.0, policy == ORIGIN_TRIANGLE ? x.origin_margin : 0.0, x.origin_scale };
+    SurfaceOrigin o = { policy == ORIGIN_DEFAULT ? x.origin_margin : 0.0, policy >= ORIGIN_TRIANGLE ? x.origin_margin : 0.0, x.origin_scale };
     return o;
 }
 
@@ -465,7 +468,7 @@ public void set_vertex_origin(inout PathVertex x, SurfaceOrigin o)
 public void flip_geometric_normal(inout PathVertex x)
 {
     x.surface.geometric_normal = -x.surface.geometric_normal;
-    if (gsurface_origin(x.surface) == ORIGIN_TRIANGLE)
+    if (gsurface_origin(x.surface) >= ORIGIN_TRIANGLE)
         x.origin_margin = -x.origin_margin;
 }
 
@@ -491,22 +494,36 @@ public float3 cache_normal(GSurface g)
 public float3 vertex_origin(PathVertex x, float3 dir)
 {
     GSurface g = x.surface;
+    bool strand = may2(MAY2_STRANDS) && gsurface_origin(g) == ORIGIN_STRAND;
+    float radius = 0.0;
+    if (strand)
+        g.position -= x.origin_margin * g.geometric_normal;
     // Light leaves a strand of hair on any side. Where it goes through the strand, its ray starts on
     // the other side, across the strand along `dir`: neighbors as wide as the strand then shade as
     // much of it as they cover.
     if (shades_hair(g))
     {
-        float radius = length(g.strand);
-        float3 across = dir - (dot(dir, g.strand) / max(radius * radius, 1e-30)) * g.strand;
-        float l = length(across);
-        float through = -2.0 * dot(g.geometric_normal, across);
-        if (l > 1e-4 && through > 0.0)
+        radius = length(g.strand);
+        float l;
+        float3 side = unit_and_length(dir - (dot(dir, g.strand) / max(radius * radius, 1e-30)) * g.strand, l);
+        if (l > 1e-4)
         {
-            float3 chord = (through / (l * l)) * across;
+            float3 chord = max(-2.0 * dot(g.geometric_normal, side), 0.0) * side;
             g.position += radius * chord;
             g.geometric_normal += chord;
+            // At a strand's end the normal points along it, and light that goes in there comes out
+            // at the strand's side.
+            if (dot(g.geometric_normal, dir) < 0.0)
+            {
+                g.position += radius * (side - g.geometric_normal);
+                g.geometric_normal = side;
+            }
         }
     }
+    else if (strand && dot(g.geometric_normal, dir) < 0.0)
+        g.geometric_normal = -g.geometric_normal;
+    if (strand)
+        return strand_ray_origin(g.position, g.geometric_normal, radius, x.origin_scale);
     return ray_origin(g.position, g.geometric_normal, dir, vertex_surface_origin(x));
 }
 
@@ -1483,6 +1500,18 @@ public bool walks_for_block(PathRoot r)
     return may2(MAY2_MANIFOLDS) && walks_apart(r) && full_launch(r);
 }
 
+// Whether the full path of `pixel` feeds the world cache under sparse paths: every one, or one of
+// each 2 x 2 blocks' where full paths take the light through solid glass for smaller blocks
+// (`walks_apart`). The others end in the cache as paths that are not full do.
+public bool full_feeds(PathRoot r, uint2 pixel)
+{
+    if (!walks_apart(r))
+        return true;
+    uint2 block = pixel >> firstbitlow(r.block);
+    uint h = pcg3d(uint3(block / 2, hash_combine(r.seed ^ FEED_STREAM, r.frame))).y;
+    return all(block % 2 == uint2(h >> 31, (h >> 30) & 1));
+}
+
 // Whether the root's view runs sparse paths.
 public bool sparse_paths(PathRoot r)
 {
@@ -1751,8 +1780,6 @@ public bool photon_caster(PathRoot r, uint index, inout Sampler rng, out PhotonC
     k.origin_scale = traced_scale(t);
     k.material = t.material;
     k.positions = t.corners.position;
-    if (!maps_photons(g) && source.prints[entry].z > 0)
-        k.cell |= PHOTON_MOVES;
     return true;
 }
 

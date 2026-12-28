@@ -85,8 +85,8 @@ use crate::shaders::types::FocusGpu;
 use crate::shaders::wind::WindRoot;
 use crate::wind::{Ranges, Swaying, Wake};
 use crate::{
-    BlobId, BlobTarget, DomeGpu, EditDesc, EditId, EditRef, Error, ExposureState, ProducerBatch,
-    Result, SceneRoot, SeenView, TextureStreamEntry,
+    BlobId, BlobTarget, ClusterWork, DomeGpu, EditDesc, EditId, EditRef, Error, ExposureState,
+    ProducerBatch, Result, SceneRoot, SeenView, TextureStreamEntry,
 };
 
 /// How long `d` may complete nothing before what it runs counts as stuck.
@@ -134,10 +134,11 @@ impl PoolBytes {
 /// Pool sizes and per-frame limits.
 ///
 /// The per-frame work lists have no size here. A view's visible clusters, a scene's traversal
-/// queues and raster candidate cut, the tables of the ray-tracing cuts it builds and the
-/// records of texture feedback each hold what the content can ask of them in a frame: the
-/// hierarchy nodes, cluster groups and clusters of the scene's copies, the clusters its
-/// producers emit, the feedback cells of the streamed textures. A scene that asks less than
+/// queues, the raster candidate cut it holds while views draw it in place of tracing their camera
+/// rays, the tables of the ray-tracing cuts it builds and the records of texture feedback each
+/// hold what the content can ask of them in a frame: the hierarchy nodes, cluster groups and
+/// clusters of the scene's copies, the clusters its producers emit, the feedback cells of the
+/// streamed textures. A scene that asks less than
 /// its views are estimated to drops nothing from its first frame. Past the estimate a list
 /// holds it at least, grows a few frames after a frame wanted more than it holds, and gives
 /// back what it grew by after a long run of frames that want far less. The estimate takes a
@@ -651,7 +652,7 @@ impl<'a> SceneCompute<'a, '_> {
         let air = self.entries.cpu.lock().unwrap().air;
         let root = self.put_root(&WindRoot {
             scene: self.root,
-            air: self.put(&air.followed(origin))?,
+            air: self.put(&air.about(origin))?,
             views,
             wake,
             ranges: self.put_slice(&listed.ranges)?,
@@ -773,7 +774,7 @@ struct Core {
     grooms: GroomKernels,
     dice_pixels: f32,
     /// The pixel probe's pipelines, made at the first probe.
-    probe: Option<[ComputePipeline; 2]>,
+    probe: Option<[ComputePipeline; 3]>,
 }
 
 /// Global scene state, mounted packs and every resident scene. Render thread only.
@@ -1966,7 +1967,7 @@ impl Scenes {
                 scene.free_skinned(cpu, first, count);
             }
             cpu.ptlas.retire(completed);
-            cpu.air.step(desc.time.delta);
+            cpu.air.wait(desc.time.delta);
             scene.retire(cpu, completed);
         }
         core.mounts.retire(completed, &core.materials);
@@ -2276,6 +2277,33 @@ impl Core {
         let m = self.memory.scale();
         let hidden = m.min(self.hidden_detail_lead);
         (m / hidden, hidden)
+    }
+
+    /// What the traversals of `frame` read of the scene of root `scene`, which holds `slots`
+    /// instance slots and whose `views` the hidden test reads.
+    fn cut_inputs(
+        &self,
+        scene: GpuPtr<SceneRoot>,
+        slots: u32,
+        views: (GpuPtr<SeenView>, u32),
+        frame: u64,
+    ) -> CutInputs {
+        let (visible, hidden) = self.detail_scales();
+        CutInputs {
+            scene,
+            raster_pixels: self.raster_error_pixels * visible,
+            rt_pixels: self.rt_error_pixels * visible,
+            visible_scale: visible,
+            culled_scale: self.culled_error_scale * hidden,
+            views: views.0,
+            view_count: views.1,
+            merge_pixels: self.rt_merge_pixels,
+            slots,
+            passes: self.mounts.hierarchy().depth,
+            parted_edits: self.mounts.has_parted_edit(),
+            elements: self.mounts.elements(),
+            frame,
+        }
     }
 
     /// Writes `model`'s chain, its flags and its still distance into its `ModelGpu` with the
@@ -2651,6 +2679,8 @@ impl<'a> Frame<'a> {
         let mut records = std::mem::take(&mut *core.global.lock().unwrap());
         let mut copies = Vec::new();
         let mut shifts = Vec::new();
+        // Each scene's air now, and how its gusts cross a wind field.
+        let mut airs = Vec::new();
         // Entries written without motion: their final transforms, copied to the previous
         // buffer after the frame's writes and a move's shift.
         let mut stills = Vec::new();
@@ -2882,8 +2912,13 @@ impl<'a> Frame<'a> {
             let (run_states, run_state_free, run_state_released, run_state_capacity) =
                 cpu.ptlas.run_state_tables();
             let origin = crate::world::render_origin(cpu.origin_cell, core.cell_log2);
-            let air = cpu.air;
-            let before = cpu.air_shown.replace(air).unwrap_or(air);
+            let air = cpu.air.updated(device, &mut cpu.lead_cells)?;
+            let air_now = window.put(device, &air.about(origin))?;
+            let air_before = match cpu.air_shown {
+                Some(shown) => window.put(device, &shown.about(origin))?,
+                None => air_now,
+            };
+            airs.push((id, air, air.carry(air_now, &cpu.air, air_before)));
             let root = SceneRoot {
                 instances: t.instances.gpu(),
                 slot_state: t.slot_state.gpu(),
@@ -2912,8 +2947,8 @@ impl<'a> Frame<'a> {
                 environment: cpu.environment.unwrap_or(0),
                 medium: cpu.medium.unwrap_or(0),
                 surface_data: cpu.surface_data,
-                air: window.put(device, &air.about(origin))?,
-                air_before: window.put(device, &before.about(origin))?,
+                air: air_now,
+                air_before,
                 tlas: tlas.unwrap_or_else(|| device.empty_tlas()),
                 part_slots: cpu.ptlas.part_slots(),
                 part_pixels: cpu.ptlas.part_pixels(),
@@ -2976,6 +3011,7 @@ impl<'a> Frame<'a> {
                 &mut cpu.seen_by,
                 self.id,
             )?;
+            cpu.lights.brightness.advance(&cpu.foci, self.time.delta);
             roots.push((
                 id,
                 t.root.gpu(),
@@ -3070,6 +3106,22 @@ impl<'a> Frame<'a> {
             }
             list.end_pass();
             list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
+        }
+        if airs.iter().any(|(_, air, _)| air.lead_count() > 0) {
+            list.begin_pass("gusts", false);
+            for (_, air, r) in airs.iter().filter(|(_, air, _)| air.lead_count() > 0) {
+                let ptr = window.put_root(device, r)?;
+                let p = self.pipelines.get(own.carry_gusts);
+                list.dispatch(p, ptr, thread_grid(air.lead_count()));
+            }
+            list.end_pass();
+            list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
+        }
+        // Only now, so that an update that fails before leaves the last one's gusts to the next.
+        for (id, air, _) in airs {
+            let cpu = &mut *core.scene(id)?.cpu.lock().unwrap();
+            cpu.air = air;
+            cpu.air_shown = Some(air);
         }
         let pages = orr_gpu::zone!("instance pages");
         let mut expansions = Vec::new();
@@ -3309,26 +3361,10 @@ impl<'a> Frame<'a> {
         }
         drop(animate);
         let cuts = orr_gpu::zone!("cuts");
-        let hierarchy = core.mounts.hierarchy();
         for &(id, root, .., views) in &roots {
             let scene = core.scene(id)?;
             let cpu = &mut *scene.cpu.lock().unwrap();
-            let (visible, hidden) = core.detail_scales();
-            let inputs = CutInputs {
-                scene: root,
-                raster_pixels: core.raster_error_pixels * visible,
-                rt_pixels: core.rt_error_pixels * visible,
-                visible_scale: visible,
-                culled_scale: core.culled_error_scale * hidden,
-                views: views.0,
-                view_count: views.1,
-                merge_pixels: core.rt_merge_pixels,
-                slots: cpu.ptlas.high_water,
-                passes: hierarchy.depth,
-                parted_edits: core.mounts.has_parted_edit(),
-                elements: core.mounts.elements(),
-                frame: self.id,
-            };
+            let inputs = core.cut_inputs(root, cpu.ptlas.high_water, views, self.id);
             let cuts = cpu.cuts.as_mut().expect("made with the root");
             cuts.record(
                 device,
@@ -3714,6 +3750,44 @@ impl<'a> Frame<'a> {
         self.view_with(view, requests, opaque, ViewKind::Traced { overlaps })
     }
 
+    /// The raster candidate cut of scene `id` and the items it holds at most, recorded here unless
+    /// a view has drawn the scene in this frame before.
+    fn draw_candidates(&mut self, id: SceneId) -> Result<(GpuPtr<ClusterWork>, u32)> {
+        let device = self.device;
+        let core = &mut *self.core;
+        let scene = core.scene(id)?;
+        let mut held = scene.cpu.lock().unwrap();
+        let cpu = &mut *held;
+        let cuts = cpu.cuts.as_mut().expect("an updated scene has cut tables");
+        if cuts.drawn(self.id) {
+            return Ok(cuts.candidates());
+        }
+        let short = match cuts.fit_raster(device, self.id, response_period(core.fif)) {
+            // The cut keeps the size it has while the streaming budgets make room.
+            Err(e) if e.is_out_of_memory() => Some(e),
+            r => r.map(|()| None)?,
+        };
+        let window = &core.windows[core.window];
+        let views = seen_views(
+            device,
+            &core.histories,
+            window,
+            id,
+            &mut cpu.seen_by,
+            self.id,
+        )?;
+        let slots = cpu.ptlas.high_water;
+        let inputs = core.cut_inputs(scene.tables.root.gpu(), slots, views, self.id);
+        let list = self.list.as_mut().expect("frame list");
+        cuts.draw(device, window, list, self.pipelines, &core.cuts, &inputs)?;
+        let candidates = cuts.candidates();
+        drop(held);
+        if let Some(e) = short {
+            core.mounts.streaming.out_of_memory(&e);
+        }
+        Ok(candidates)
+    }
+
     fn view_with(
         &mut self,
         view: &ViewDesc,
@@ -3730,6 +3804,11 @@ impl<'a> Frame<'a> {
         if !self.listed.contains(&view.scene) {
             return Err(Error::NotListed(view.scene));
         }
+        let candidates = if traced {
+            (GpuPtr::NULL, 0)
+        } else {
+            self.draw_candidates(view.scene)?
+        };
         let device = self.device;
         let core = &mut *self.core;
         let scene = core.scene(view.scene)?;
@@ -3749,11 +3828,10 @@ impl<'a> Frame<'a> {
                 core.cell_log2,
             )
             .to_array();
-        let (slots, slot_capacity, smoke, features, light_tables, work, producers, sized) = {
+        let (slots, slot_capacity, smoke, features, light_tables, producers, sized) = {
             let cpu = &mut *scene.cpu.lock().unwrap();
             let features = core.scene_features(cpu, self.kernels.environment);
             let smoke = features.contains(SceneFeatures::SMOKE);
-            let cuts = cpu.cuts.as_ref().expect("an updated scene has cut tables");
             let producers: Vec<(u32, u32)> = (0..)
                 .zip(&cpu.producers)
                 .filter_map(|(entry, p)| Some((entry, p.as_ref()?)))
@@ -3767,7 +3845,6 @@ impl<'a> Frame<'a> {
                 smoke,
                 features,
                 scene.light_tables(cpu),
-                cuts.candidate_capacity(),
                 producers,
                 cpu.sized.expect("an updated scene has sized its lists"),
             )
@@ -3828,7 +3905,7 @@ impl<'a> Frame<'a> {
             visible_clusters,
             listed: visible_clusters.saturating_sub(own),
             // The second culling pass takes at most one work item per candidate item.
-            work: if traced { 0 } else { work },
+            work: candidates.1,
         };
         let mut short = None;
         if history.lists.is_none() {
@@ -3864,13 +3941,13 @@ impl<'a> Frame<'a> {
         match &mut history.targets {
             Some(t) if t.sizes == sizes => t.bind(&history.arena),
             t => {
-                let new = ViewTargets::new(device, sizes, slot_capacity, &history.arena, list)?;
+                let new = ViewTargets::new(device, sizes, &history.arena, list)?;
                 *t = Some(new);
             }
         }
         let lists = history.lists.as_ref().expect("lists made above");
         let targets = history.targets.as_mut().expect("view targets");
-        targets.follow_slots(device, slot_capacity, self.id)?;
+        targets.follow_slots(device, if traced { 0 } else { slot_capacity }, self.id)?;
         let hzb_view = (view.scene, view.output_extent.to_array());
         let occlusion = targets.hzb_view.replace(hzb_view) == Some(hzb_view) && !view.camera_cut;
         let targets = &*targets;
@@ -3888,6 +3965,7 @@ impl<'a> Frame<'a> {
             lists,
             root,
             slots,
+            candidates,
             &producers,
             features,
             constants,
@@ -4114,10 +4192,14 @@ impl<'a> Frame<'a> {
         let _zone = orr_gpu::zone!("submit frame");
         let render = self.device.queue(QueueKind::Render).expect("render queue");
         let mut list = self.list.take().expect("frame list");
-        self.core
-            .mounts
-            .streaming
-            .record_feedback(&mut list, self.id);
+        let core = &*self.core;
+        for &id in &self.listed {
+            let cpu = &mut *core.scene(id)?.cpu.lock().unwrap();
+            let cuts = cpu.cuts.as_mut().expect("an updated scene has cut tables");
+            cuts.record_feedback(&mut list, self.pipelines, &core.cuts, self.id);
+        }
+        core.record_probe_requests(&mut list, self.id);
+        core.mounts.streaming.record_feedback(&mut list, self.id);
         let mut waits = wait.to_vec();
         waits.extend(self.after_output);
         let mut points = std::mem::take(&mut self.submits);
@@ -4330,15 +4412,16 @@ fn record_producers(
     Ok(())
 }
 
-/// A render of scene `id` as kernels that test what it saw read it, from `seen`: its constants
-/// and, while its history's HZB still holds that render, the HZB. None once the history is
-/// gone.
+/// A render of scene `id` as kernels of `frame` that test what it saw read it, from `seen`: its
+/// constants and, while its history's HZB still holds that render, the HZB. None once the
+/// history is gone.
 fn seen_view(
     device: &Device,
     histories: &[Option<ViewHistory>],
     window: &UploadWindow,
     id: SceneId,
     seen: &crate::scene::LastView,
+    frame: u64,
 ) -> Result<Option<SeenView>> {
     let Some(history) = histories
         .get(seen.history.0 as usize)
@@ -4352,10 +4435,12 @@ fn seen_view(
     Ok(Some(SeenView {
         view: window.put(device, &seen.constants)?,
         hzb: hzb.map_or_else(bytemuck::Zeroable::zeroed, ViewTargets::hzb),
+        current: u32::from(seen.frame == frame),
+        _pad: 0,
     }))
 }
 
-/// The views the traversal of scene `id` at frame `frame` tests, each history's last render of
+/// The views a traversal of scene `id` at frame `frame` tests, each history's last render of
 /// the scene ([`seen_view`]), and their count. First drops from `seen` the renders of histories
 /// that are gone or have rendered another scene since, and those older than the page hold: a
 /// view that renders the scene now and then keeps its place between its renders.
@@ -4380,7 +4465,7 @@ fn seen_views(
     });
     let mut views = Vec::with_capacity(seen.len());
     for s in seen.iter() {
-        views.extend(seen_view(device, histories, window, id, s)?);
+        views.extend(seen_view(device, histories, window, id, s, frame)?);
     }
     if views.is_empty() {
         return Ok((GpuPtr::NULL, 0));

@@ -31,7 +31,9 @@ use crate::order::{self, Sort, SortKernels};
 use crate::pipelines::{PipelineId, Pipelines};
 use crate::raster::dispatch_grid;
 use crate::scene::{InstanceFlags, ModelId, TransformGroupId};
+use crate::shaders::gbuffer::ORIGIN_STRAND;
 use crate::shaders::groom_strands::GroomRoot;
+use crate::shaders::hit::ORIGIN_TUBE;
 use crate::shaders::order::SORT_GRIDS;
 use crate::shaders::producer::{STRANDS_NONE, STRANDS_SWEPT, STRANDS_TUBES};
 use crate::shaders::producer_build::{self, BuildRoot, ProducerBuildGpu};
@@ -254,7 +256,7 @@ pub struct ProducerDesc<'a> {
     pub materials: &'a [MaterialId],
     /// Group and index of the transform the batch's positions are relative to.
     pub transform: (TransformGroupId, u32),
-    /// Where rays leaving the entry's surface start.
+    /// Where rays leaving the entry's surface start; strands ignore it for a policy of their own.
     pub origin: OriginPolicy,
     /// The batch has a buffer for last frame's positions, which the kernel writes beside
     /// `positions` (vertex i last frame at `previous[i]`); without it motion comes from the
@@ -1207,7 +1209,11 @@ pub(crate) fn build(
             user_tag: desc.user_tag,
             opacity: desc.opacity.code(),
             class_id: desc.opacity.class(),
-            origin: desc.origin as u32,
+            origin: match strand_kind {
+                STRANDS_SWEPT => ORIGIN_STRAND,
+                STRANDS_TUBES => ORIGIN_TUBE,
+                _ => desc.origin as u32,
+            },
             displacement: u32::from(desc.displacement),
             tessellated: u32::from(tessellated),
             strands: strand_kind,

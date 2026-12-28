@@ -26,7 +26,7 @@ use orr::gpu::{
 use orr::lighting::{ReferenceSettings, SceneLightingSettings, ViewLighting};
 use orr::math::{DVec3, Mat4, UVec2, Vec3};
 use orr::output::{
-    AccumulatedImage, Accumulator, Display, DisplayRequest, Exposure, HookPass, Reconstruction,
+    AccumulatedImage, Accumulator, DisplayRequest, Exposure, HookPass, Reconstruction,
     ScreenshotRequest, ViewOutput,
 };
 use orr::pack::material::{Material, TextureBinding, slot};
@@ -362,16 +362,9 @@ fn run(options: &Options) -> Option<Capture> {
         kernels: &linked::KERNELS,
         ..RendererDesc::default()
     };
-    let mut display = window.as_ref().map(|w| {
-        Display::new(
-            gpu,
-            w.window_handle(),
-            w.display_handle(),
-            &DisplayRequest::default(),
-            desc.frames_in_flight,
-        )
-        .expect("display")
-    });
+    let mut display = window
+        .as_ref()
+        .map(|w| w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight));
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     if reconstruction != Reconstruction::Off {
         enable_reconstruction(&mut renderer);

@@ -12,13 +12,14 @@ use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 
 use super::debug::name_object;
 use super::device::{Device, PresentFns, Shared};
+use super::surface;
 use super::texture::Texture;
 use crate::{
     Error, Format, HdrMetadata, LatencyMarker, LatencyTimings, OutputFormat, PresentMode,
     QueueKind, Refresh, StorageImageIndex, SwapchainDesc, TextureDesc, TextureUsage, ViewDesc,
 };
 
-const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
+const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long dropping a swapchain waits for each outstanding present.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long `LowLatency::sleep` waits for the driver to release the frame.
@@ -79,11 +80,15 @@ fn texture_format(f: vk::Format) -> Format {
     }
 }
 
-fn vk_mode(m: PresentMode) -> vk::PresentModeKHR {
-    match m {
-        PresentMode::Fifo => vk::PresentModeKHR::FIFO,
-        PresentMode::Immediate => vk::PresentModeKHR::IMMEDIATE,
-    }
+/// The mode `m` asks for, among those the surface `offers`: every surface has FIFO.
+fn vk_mode(m: PresentMode, offers: &[vk::PresentModeKHR]) -> vk::PresentModeKHR {
+    use vk::PresentModeKHR as M;
+    let wanted: &[M] = match m {
+        PresentMode::Fifo => &[],
+        PresentMode::Immediate => &[M::IMMEDIATE, M::MAILBOX],
+    };
+    let offered = wanted.iter().copied().find(|w| offers.contains(w));
+    offered.unwrap_or(M::FIFO)
 }
 
 fn vk_marker(m: LatencyMarker) -> vk::LatencyMarkerNV {
@@ -133,6 +138,9 @@ struct Lock {
     /// Held by swapchain creation, which needs the surface to itself, and by
     /// [`WindowExtent`]'s queries, which then need not wait for acquires and presents.
     creating: Mutex<()>,
+    /// The window's extent where the surface doesn't report one: the descriptor's until
+    /// [`WindowExtent::set`].
+    told: Mutex<[u32; 2]>,
     locked: Mutex<Locked>,
     /// Timeline semaphore `vkLatencySleepNV` signals; null without low latency.
     sleep: vk::Semaphore,
@@ -166,6 +174,24 @@ impl Lock {
             log::warn!("vkSetLatencySleepModeNV failed: {e}");
         }
     }
+
+    /// The surface's current extent, or what [`WindowExtent::set`] said within its limits where
+    /// the surface leaves the extent to the swapchain.
+    fn extent(&self, caps: &vk::SurfaceCapabilitiesKHR) -> [u32; 2] {
+        let c = caps.current_extent;
+        if c.width != u32::MAX {
+            return [c.width, c.height];
+        }
+        let told = *self.told.lock().unwrap();
+        if told.contains(&0) {
+            return told;
+        }
+        let (min, max) = (caps.min_image_extent, caps.max_image_extent);
+        [
+            told[0].clamp(min.width, max.width),
+            told[1].clamp(min.height, max.height),
+        ]
+    }
 }
 
 impl Drop for Lock {
@@ -181,16 +207,23 @@ impl Drop for Lock {
 }
 
 /// The size of a swapchain's window, for the thread that sizes frames while another acquires
-/// and presents: Send, Sync and cheap to clone. It keeps the window's surface alive.
+/// and presents: Send, Sync and cheap to clone. It keeps the window's surface alive, so drop it
+/// before the window.
 #[derive(Clone)]
 pub struct WindowExtent {
     lock: Arc<Lock>,
-    fallback: [u32; 2],
 }
 
 impl WindowExtent {
-    /// The window's client extent in pixels as the surface reports it; `None` while it has
-    /// no area, or once the window is gone.
+    /// Tells the swapchain the window's size in pixels, for a surface that leaves it to the
+    /// swapchain, as Wayland's do: call it when such a window opens and each time its size
+    /// changes. Other surfaces report their own size and ignore it.
+    pub fn set(&self, extent: [u32; 2]) {
+        *self.lock.told.lock().unwrap() = extent;
+    }
+
+    /// The window's client extent in pixels as the surface reports it, or as [`Self::set`] last
+    /// said where it doesn't; `None` while it has no area, or once the window is gone.
     pub fn get(&self) -> Option<[u32; 2]> {
         let caps = {
             let _creating = self.lock.creating.lock().unwrap();
@@ -207,7 +240,7 @@ impl WindowExtent {
             }
         }
         .ok()?;
-        let extent = extent_of(&caps, self.fallback);
+        let extent = self.lock.extent(&caps);
         (!extent.contains(&0)).then_some(extent)
     }
 }
@@ -415,7 +448,9 @@ pub struct Swapchain {
     next_slot: usize,
     formats: Vec<(OutputFormat, vk::SurfaceFormatKHR)>,
     supported: Vec<OutputFormat>,
-    desc: SwapchainDesc,
+    /// The present modes the surface offers.
+    offered_modes: Vec<vk::PresentModeKHR>,
+    min_images: u32,
     /// The format and metadata asked for; applied at the next acquire.
     format: OutputFormat,
     hdr: Option<HdrMetadata>,
@@ -427,37 +462,22 @@ pub struct Swapchain {
 }
 
 impl Swapchain {
-    /// Creates a swapchain for a Win32 window (the display handle is not needed there). The
-    /// device needs the Present queue ([`QueueRequest::present`](crate::QueueRequest::present)).
+    /// Creates a swapchain for a Win32, X11 or Wayland window. The device needs the Present queue
+    /// ([`QueueRequest::present`](crate::QueueRequest::present)). An Xlib display is used from the
+    /// swapchain's thread too, so `XInitThreads` ran before it was opened. A Wayland window needs
+    /// [`WindowExtent::set`].
     pub fn new(
         device: &Device,
         window: RawWindowHandle,
-        _display: RawDisplayHandle,
+        display: RawDisplayHandle,
         desc: &SwapchainDesc,
     ) -> Result<Swapchain, Error> {
         let shared = &device.shared;
         let fns = shared.present_fn.as_ref().ok_or_else(|| {
             Error::Invalid("the device was created without QueueRequest::present".into())
         })?;
-        let surface = match window {
-            RawWindowHandle::Win32(w) => {
-                let hinstance = w.hinstance.ok_or_else(|| {
-                    Error::Invalid("the Win32 window handle has no HINSTANCE".into())
-                })?;
-                let info = vk::Win32SurfaceCreateInfoKHR::default()
-                    .hwnd(w.hwnd.get())
-                    .hinstance(hinstance.get());
-                // SAFETY: the caller's handle names a live window.
-                unsafe { fns.win32.create_win32_surface(&info, None) }
-                    .map_err(Error::vk("vkCreateWin32SurfaceKHR"))?
-            }
-            other => {
-                return Err(Error::Unsupported {
-                    device: shared.caps.device_name.clone(),
-                    missing: format!("a surface for {other:?}"),
-                });
-            }
-        };
+        // SAFETY: the caller's handles name a live window and its connection.
+        let surface = unsafe { surface::create(shared, &fns.window_systems, window, display) }?;
         let sleep = if shared.caps.low_latency {
             let mut ty = vk::SemaphoreTypeCreateInfo::default()
                 .semaphore_type(vk::SemaphoreType::TIMELINE)
@@ -480,6 +500,7 @@ impl Swapchain {
             shared: Arc::clone(shared),
             surface,
             creating: Mutex::new(()),
+            told: Mutex::new(desc.extent),
             locked: Mutex::new(Locked {
                 raw: vk::SwapchainKHR::null(),
                 latency: false,
@@ -500,7 +521,8 @@ impl Swapchain {
             next_slot: 0,
             formats: Vec::new(),
             supported: Vec::new(),
-            desc: *desc,
+            offered_modes: Vec::new(),
+            min_images: desc.min_images,
             format: desc.format,
             hdr: desc.hdr,
             hdr_pending: false,
@@ -523,6 +545,12 @@ impl Swapchain {
                 missing: "presenting to this window from the Present queue".into(),
             });
         }
+        // SAFETY: the surface and physical device are live.
+        s.offered_modes = unsafe {
+            fns.surface
+                .get_physical_device_surface_present_modes(shared.physical, surface)
+        }
+        .map_err(Error::vk("vkGetPhysicalDeviceSurfacePresentModesKHR"))?;
         s.query_formats()?;
         s.set_format(desc.format, desc.hdr)?;
         s.recreate()?;
@@ -560,8 +588,8 @@ impl Swapchain {
     /// Asks for at least `n` images, at least the largest metered batch plus one. A
     /// swapchain with fewer is recreated at the next acquire.
     pub fn set_min_images(&mut self, n: u32) {
-        if n != self.desc.min_images {
-            self.desc.min_images = n;
+        if n != self.min_images {
+            self.min_images = n;
             self.stale |= self
                 .current
                 .as_ref()
@@ -569,8 +597,8 @@ impl Swapchain {
         }
     }
 
-    /// Switches between FIFO and IMMEDIATE at the next present, without recreation where the
-    /// surface allows it.
+    /// Switches the present mode at the next present, without recreation where the surface
+    /// allows it.
     pub fn set_present_mode(&mut self, m: PresentMode) {
         self.mode = m;
     }
@@ -579,7 +607,6 @@ impl Swapchain {
     pub fn window_extent(&self) -> WindowExtent {
         WindowExtent {
             lock: Arc::clone(&self.lock),
-            fallback: self.desc.extent,
         }
     }
 
@@ -644,9 +671,9 @@ impl Swapchain {
         }
     }
 
-    /// Acquires the next image. `None` while the window has no area (minimized); the caller
-    /// skips this image's work and present. Recreates the swapchain first when the window
-    /// size, the format or the surface changed.
+    /// Acquires the next image. `None` while the window has no area (minimized) or the window
+    /// system gives no image back; the caller skips this image's work and present. Recreates the
+    /// swapchain first when the window size, the format or the surface changed.
     pub fn acquire(&mut self) -> Result<Option<SwapchainFrame>, Error> {
         self.destroy_finished();
         let format_changed = self
@@ -703,7 +730,11 @@ impl Swapchain {
                     }));
                 }
                 Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => self.recreate()?,
-                Err(vk::Result::TIMEOUT | vk::Result::NOT_READY) => return Err(Error::Timeout),
+                // A Wayland compositor can keep every image while the window is hidden.
+                Err(vk::Result::TIMEOUT | vk::Result::NOT_READY) => {
+                    log::warn!("the surface gave no image; skipping a frame");
+                    return Ok(None);
+                }
                 Err(e) => return Err(self.shared().vk_error("vkAcquireNextImageKHR", e)),
             }
         }
@@ -728,7 +759,7 @@ impl Swapchain {
             .chain(&self.retired)
             .find(|g| g.id == frame.generation)
             .expect("the frame's swapchain is alive until its present completes");
-        let wanted = vk_mode(self.mode);
+        let wanted = vk_mode(self.mode, &self.offered_modes);
         let listed = owner.modes.contains(&wanted);
         let mode = if listed { wanted } else { owner.modes[0] };
         let present_ids = owner.present_ids;
@@ -798,7 +829,7 @@ impl Swapchain {
                 .get_physical_device_surface_capabilities(self.shared().physical, self.lock.surface)
         }
         .map_err(Error::vk("vkGetPhysicalDeviceSurfaceCapabilitiesKHR"))?;
-        Ok(extent_of(&caps, self.desc.extent))
+        Ok(self.lock.extent(&caps))
     }
 
     fn query_formats(&mut self) -> Result<(), Error> {
@@ -821,7 +852,7 @@ impl Swapchain {
         let shared = Arc::clone(&self.device.shared);
         let lock = Arc::clone(&self.lock);
         let fns = lock.fns();
-        let mode = vk_mode(self.mode);
+        let mode = vk_mode(self.mode, &self.offered_modes);
         let mut compatible = [vk::PresentModeKHR::default(); 8];
         let mut compat =
             vk::SurfacePresentModeCompatibilityKHR::default().present_modes(&mut compatible);
@@ -847,7 +878,7 @@ impl Swapchain {
         let caps = caps2.surface_capabilities;
         let count = compat.present_mode_count as usize;
         let compatible = &compatible[..count];
-        let extent = extent_of(&caps, self.desc.extent);
+        let extent = self.lock.extent(&caps);
         if extent.contains(&0) {
             return Ok(());
         }
@@ -859,12 +890,13 @@ impl Swapchain {
             )));
         };
         let mut modes = vec![mode];
-        for m in [vk::PresentModeKHR::FIFO, vk::PresentModeKHR::IMMEDIATE] {
+        for m in [PresentMode::Fifo, PresentMode::Immediate] {
+            let m = vk_mode(m, &self.offered_modes);
             if m != mode && compatible.contains(&m) {
                 modes.push(m);
             }
         }
-        let mut images = self.desc.min_images.max(caps.min_image_count);
+        let mut images = self.min_images.max(caps.min_image_count);
         if caps.max_image_count != 0 {
             images = images.min(caps.max_image_count);
         }
@@ -1151,19 +1183,6 @@ fn signaled(d: &lye::Device, fence: vk::Fence) -> bool {
     // SAFETY: the caller's fence is live.
     let status = unsafe { d.get_fence_status(fence) };
     status == Ok(true)
-}
-
-/// The surface's current extent, or `fallback` within its limits when the surface leaves
-/// the extent to the swapchain.
-fn extent_of(caps: &vk::SurfaceCapabilitiesKHR, fallback: [u32; 2]) -> [u32; 2] {
-    let c = caps.current_extent;
-    if c.width != u32::MAX {
-        return [c.width, c.height];
-    }
-    [
-        fallback[0].clamp(caps.min_image_extent.width, caps.max_image_extent.width),
-        fallback[1].clamp(caps.min_image_extent.height, caps.max_image_extent.height),
-    ]
 }
 
 #[cfg(test)]

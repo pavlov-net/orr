@@ -26,11 +26,11 @@
 //! The build reads the [DLSS SDK](https://github.com/NVIDIA/DLSS) from the `DLSS_SDK`
 //! environment variable (an absolute path) and links NGX's static library. Without `DLSS_SDK`
 //! the crate still compiles and [`raw::Ngx::new`] returns [`DlssError::NoSdk`]. At run time,
-//! NGX searches for its feature DLLs in the executable's directory, then in `DLSS_SDK`.
+//! NGX searches for its feature libraries in the executable's directory, then in `DLSS_SDK`.
 //!
 //! - `mock` — needs no SDK; reports all features unsupported and falls back to a bilinear copy
 //!   for ray reconstruction and super resolution.
-//! - `debug-overlay` — loads NGX development DLLs that draw the DLSS on-screen overlay.
+//! - `debug-overlay` — loads NGX development libraries that draw the DLSS on-screen overlay.
 //!
 //! The crate is empty for targets where `orr_gpu` has no Vulkan backend.
 

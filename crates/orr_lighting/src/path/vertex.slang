@@ -1008,6 +1008,8 @@ LightPick resample_light<let LOCAL : bool, B : ILightDensity>(PathRoot r, B b, f
             if (walks && walks_kind(c.kind))
                 share = max(share, directional && path_manifolds(r) ? INV_FOUR_PI : min(density, INV_FOUR_PI));
             float target = luminance_rec2020(c.radiance) * share;
+            if (!c.reached)
+                target *= UNREACHED_WEIGHT;
             // The candidate's density in the vertex's mixture holds its technique's share, by which
             // neither is drawn here.
             float w = target / c.pdf * (directional ? v.share : (1.0 - v.share) / float(candidates));
@@ -2435,7 +2437,7 @@ public void path_deposit(PathRoot r, uint slot, bool owned)
     if (maps_photons(c))
         map_deposit(c, position, n, flux, oct_decode_snorm16(b.z));
     else
-        seen = grid_deposit(c, r.scene, position, n, flux, (photon.w & PHOTON_MOVES) != 0, u);
+        seen = grid_deposit(c, r.scene, position, n, flux, u);
     if (seen)
         store_coherent(record, uint4(photon.xyz, photon.w | PHOTON_SEEN));
 }

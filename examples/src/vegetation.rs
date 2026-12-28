@@ -59,8 +59,8 @@ use orr::lighting::{
 use orr::math::camera::rh::view;
 use orr::math::{Affine3, DVec3, Mat3, Mat4, UVec2, Vec3};
 use orr::output::{
-    Display, DisplayRequest, Exposure, Reconstruction, ScreenshotRequest, UpscaleMode,
-    UpscaleQuality, ViewOutput,
+    DisplayRequest, Exposure, Reconstruction, ScreenshotRequest, UpscaleMode, UpscaleQuality,
+    ViewOutput,
 };
 use orr::pack::material::{Material, slot};
 use orr::pack::mesh::MeshInfo;
@@ -1886,16 +1886,9 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
     let gpu = device();
     let mut window = (!options.headless).then(|| Window::new("orr dense vegetation", 1920, 1080));
     let desc = renderer_desc(settings);
-    let mut display = window.as_ref().map(|w| {
-        Display::new(
-            gpu,
-            w.window_handle(),
-            w.display_handle(),
-            &DisplayRequest::default(),
-            desc.frames_in_flight,
-        )
-        .expect("display")
-    });
+    let mut display = window
+        .as_ref()
+        .map(|w| w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight));
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     if settings.dlss {
         assert!(

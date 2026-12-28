@@ -11,23 +11,27 @@
 //! view's visible clusters take its extent's pixels. The traversal chooses a scene's cuts
 //! around its foci whatever the views face, so the scene's lists take the pixels of the whole
 //! sphere of directions around each focus at its detail, each list the share of its bound that
-//! the clusters estimated are of the clusters the content holds. The queues and the candidate cut
-//! take beside it what every copy asks however coarse it draws, which no detail takes away:
-//! its hierarchy's roots and an item of candidates.
+//! the clusters estimated are of the clusters the content holds. The raster's queues and candidate
+//! cut take beside it what every copy asks however coarse it draws, which no detail takes away:
+//! its hierarchy's roots and an item of candidates. The ray-tracing cuts' queues take the roots
+//! of every copy that can gather one likewise.
 
 use std::f64::consts::PI;
 
 /// The most a copy of a model asks of its scene's work lists in a frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct CopyWork {
-    /// Hierarchy nodes one traversal pass visits for it.
+    /// Hierarchy nodes one pass of the raster's traversal visits for it.
     pub(crate) nodes: u32,
     /// Raster candidate items, and the clusters in them.
     pub(crate) items: u32,
     pub(crate) clusters: u32,
-    /// The CLAS and the BLAS builds of the ray-tracing cut it gathers.
+    /// The CLAS and the BLAS builds of the ray-tracing cut it gathers, and the nodes a pass of its
+    /// traversal and the first of them visit.
     pub(crate) rt_clusters: u32,
     pub(crate) rt_blas: u32,
+    pub(crate) rt_nodes: u32,
+    pub(crate) rt_first_nodes: u32,
     /// The nodes its first pass visits and the items it writes however coarse it draws.
     pub(crate) first_nodes: u32,
     pub(crate) first_items: u32,
@@ -42,6 +46,8 @@ impl CopyWork {
             clusters: self.clusters.max(other.clusters),
             rt_clusters: self.rt_clusters.max(other.rt_clusters),
             rt_blas: self.rt_blas.max(other.rt_blas),
+            rt_nodes: self.rt_nodes.max(other.rt_nodes),
+            rt_first_nodes: self.rt_first_nodes.max(other.rt_first_nodes),
             first_nodes: self.first_nodes.max(other.first_nodes),
             first_items: self.first_items.max(other.first_items),
         }
@@ -81,6 +87,8 @@ pub(crate) struct Work {
     pub(crate) clusters: u64,
     pub(crate) rt_clusters: u64,
     pub(crate) rt_blas: u64,
+    pub(crate) rt_nodes: u64,
+    pub(crate) rt_first_nodes: u64,
     /// Copies that gather a ray-tracing cut.
     pub(crate) rt_copies: u64,
     pub(crate) first_nodes: u64,
@@ -102,6 +110,8 @@ impl Work {
         self.clusters += n * u64::from(w.clusters);
         self.rt_clusters += n * u64::from(w.rt_clusters);
         self.rt_blas += n * u64::from(w.rt_blas);
+        self.rt_nodes += n * u64::from(w.rt_nodes);
+        self.rt_first_nodes += n * u64::from(w.rt_first_nodes);
         self.rt_copies += if w.rt_blas > 0 { n } else { 0 };
         self.first_nodes += n * u64::from(w.first_nodes);
         self.first_items += n * u64::from(w.first_items);
@@ -126,8 +136,9 @@ pub(crate) struct DetailTarget {
 /// The floors of a scene's work lists.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Floors {
-    pub(crate) queue: u32,
+    pub(crate) raster_queue: u32,
     pub(crate) candidates: u32,
+    pub(crate) rt_queue: u32,
     pub(crate) rt_clas: u32,
     pub(crate) rt_blas: u32,
     pub(crate) rt_keys: u32,
@@ -160,17 +171,19 @@ impl DetailTarget {
     /// The floors of the lists of a scene whose copies ask `work` at most.
     pub(crate) fn floors(&self, work: &Work) -> Floors {
         let sphere = self.sphere_pixels;
-        let clusters = clusters_of(sphere, self.raster_pixels);
-        // The share of what the content holds that the estimate takes, beside what the copies
-        // ask at their coarsest.
-        let share = |bound: u64, first: u64| {
-            if clusters >= work.clusters as f64 {
+        // The share of `bound` that the clusters a cut is estimated to draw at an error of `error`
+        // pixels are of the `held` the content holds, beside what its copies ask at their
+        // coarsest.
+        let share = |bound: u64, first: u64, held: u64, error: f32| {
+            let clusters = clusters_of(sphere, error);
+            if clusters >= held as f64 {
                 u32::try_from(bound).unwrap_or(u32::MAX)
             } else {
-                let estimate = bound as f64 * clusters / work.clusters as f64;
+                let estimate = bound as f64 * clusters / held as f64;
                 least(bound, estimate + first as f64)
             }
         };
+        let raster = |bound, first| share(bound, first, work.clusters, self.raster_pixels);
         // Copies that gather are at least `merge_pixels` in radius, so about this many tile
         // the sphere.
         let gathering = if self.merge_pixels > 0.0 {
@@ -181,8 +194,14 @@ impl DetailTarget {
         };
         let rt = clusters_of(sphere, self.rt_pixels) / f64::from(self.rt_cut_pixels);
         Floors {
-            queue: share(work.nodes, work.first_nodes),
-            candidates: share(work.items, work.first_items),
+            raster_queue: raster(work.nodes, work.first_nodes),
+            candidates: raster(work.items, work.first_items),
+            rt_queue: share(
+                work.rt_nodes,
+                work.rt_first_nodes,
+                work.rt_clusters,
+                self.rt_pixels,
+            ),
             rt_clas: least(work.rt_clusters, rt),
             rt_blas: least(work.rt_blas, gathering),
             rt_keys: least(work.rt_copies, gathering),
@@ -226,6 +245,8 @@ mod tests {
                 clusters: 40,
                 rt_clusters: 40,
                 rt_blas: 1,
+                rt_nodes: 6,
+                rt_first_nodes: 2,
                 first_nodes: 2,
                 first_items: 1,
             },
@@ -235,8 +256,9 @@ mod tests {
         assert_eq!(
             f,
             Floors {
-                queue: 35,
+                raster_queue: 35,
                 candidates: 15,
+                rt_queue: 30,
                 rt_clas: 200,
                 rt_blas: 5,
                 rt_keys: 5
@@ -254,6 +276,8 @@ mod tests {
                 clusters: 4000,
                 rt_clusters: 4000,
                 rt_blas: 3,
+                rt_nodes: 1000,
+                rt_first_nodes: 2,
                 first_nodes: 2,
                 first_items: 1,
             },
@@ -262,9 +286,14 @@ mod tests {
         let f = d.floors(&large);
         let share = sphere / 4.0e6;
         assert_eq!(
-            f.queue,
+            f.raster_queue,
             (1.0e6 * share).ceil() as u32 + 2000,
             "the estimate's share and every copy's roots"
+        );
+        assert_eq!(
+            f.rt_queue,
+            (1.0e6 * share / 4.0).ceil() as u32 + 2000,
+            "the share at the traced error and every copy's roots"
         );
         assert_eq!(f.candidates, (0.5e6 * share).ceil() as u32 + 1000);
 
@@ -277,13 +306,16 @@ mod tests {
                 clusters: 64,
                 rt_clusters: 64,
                 rt_blas: 1,
+                rt_nodes: 9,
+                rt_first_nodes: 1,
                 first_nodes: 1,
                 first_items: 1,
             },
             2_000_000,
         );
         let f = d.floors(&many);
-        assert!(f.queue >= 2_000_000 && f.queue < 2_100_000, "{}", f.queue);
+        assert!(f.raster_queue >= 2_000_000 && f.raster_queue < 2_100_000);
+        assert!(f.rt_queue >= 2_000_000 && f.rt_queue < 2_100_000);
         assert!(f.candidates >= 2_000_000 && f.candidates < 2_100_000);
         assert_eq!(
             f.rt_clas,
@@ -307,6 +339,8 @@ mod tests {
             clusters: 3 * n,
             rt_clusters: 3 * n,
             rt_blas: 1,
+            rt_nodes: n,
+            rt_first_nodes: n,
             first_nodes: n,
             first_items: 1,
         };
@@ -314,8 +348,8 @@ mod tests {
         assert_eq!((w.first_nodes, w.first_items), (1, 1), "its coarsest step");
         assert_eq!((w.nodes, w.items, w.clusters), (18, 36, 54));
         assert_eq!(
-            (w.rt_clusters, w.rt_blas),
-            (12, 1),
+            (w.rt_clusters, w.rt_blas, w.rt_nodes, w.rt_first_nodes),
+            (12, 1, 4, 4),
             "only its own step gathers"
         );
         assert_eq!(CopyWork::fading(&[step(4)]), step(4));

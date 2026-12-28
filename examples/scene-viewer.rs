@@ -55,7 +55,7 @@ use orr::lighting::{ReferenceSettings, SceneLightingSettings, ThinLens, ViewLigh
 use orr::math::camera::rh::view;
 use orr::math::{Affine3, BVec3, DVec3, IVec3, Vec3};
 use orr::output::{
-    AccumulatedImage, Accumulator, Display, DisplayRequest, Exposure, ExposureTelemetry, HookPass,
+    AccumulatedImage, Accumulator, DisplayRequest, Exposure, ExposureTelemetry, HookPass,
     Reconstruction, ScreenshotRequest, ViewOutput,
 };
 use orr::pack::instance::{self, InstancePageInfo};
@@ -253,16 +253,9 @@ fn main() {
             telemetry: None,
         }
     });
-    let mut display = window.as_ref().map(|w| {
-        Display::new(
-            gpu,
-            w.window_handle(),
-            w.display_handle(),
-            &DisplayRequest::default(),
-            desc.frames_in_flight,
-        )
-        .expect("display")
-    });
+    let mut display = window
+        .as_ref()
+        .map(|w| w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight));
     let scene = renderer
         .create_scene(&SceneDesc::default(), &lighting_settings(&options))
         .expect("scene");

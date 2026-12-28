@@ -525,9 +525,9 @@ public float3 strand_motion(ProducerBatch b, uint segment, float u)
     return lerp(last.a - g.a, last.b - g.b, u);
 }
 
-/// The `origin` of a hit on a strand that traces as a tube, which reaches past the strand's
+/// The `origin` of an entry of strands that trace as tubes, which reaches past the strand's
 /// surface: rays clear that error (ORIGIN_DEFAULT), whatever the entry and its material ask for.
-public static const uint ORIGIN_TUBE = 3;
+[Host] public static const uint ORIGIN_TUBE = 4;
 
 /// The origin policy of a hit on material `m`: a producer entry's own unless it is the
 /// default, else the material's.
@@ -1676,10 +1676,7 @@ bool strand_input(SceneRoot* s, ViewConstants* v, float3 d, uint instance_index,
         object = start + along * dir;
     }
     if (tube)
-    {
         h.error = tube_error(g);
-        h.origin = ORIGIN_TUBE;
-    }
     float3 vmax;
     strand_geometry(i, b, segment, g, object, pl, previous, context.cone_width * bias, vmax);
     uint material = strand_material(p);

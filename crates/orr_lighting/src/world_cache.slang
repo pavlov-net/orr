@@ -55,8 +55,9 @@ public static const float CACHE_STORE_SCALE = 1.0 / 256.0;
 static const float CACHE_FIREFLY_RATIO = 256.0;
 
 // Samples of history a responsive cell keeps, and the least any cell keeps but for a while after the
-// global light fell (`CACHE_FALL_SAMPLES`). A cell that holds as many has settled.
-public static const float CACHE_RESPONSIVE_SAMPLES = 8.0;
+// global light fell (`CACHE_FALL_SHARE`) and as lights change (`CACHE_FORGOTTEN_SAMPLES`). A cell
+// that holds as many has settled (`WorldCacheGpu.settles`).
+[Host] public static const float CACHE_RESPONSIVE_SAMPLES = 8.0;
 // How many cells above its own a sample also adds to (`cache_add_up`). They stand in for a cell that
 // has yet to settle (`cache_read_up`), as ORCA reads the smallest of its multi-scale voxels that
 // holds light.
@@ -81,11 +82,21 @@ static const float LIGHT_CHANGE_NOISE = 1.25;
 // A fall of the global light dims every cell, which is wrong for those lit by other light. They
 // feed on each other's light, so each takes in the others' recovery only as its own old samples
 // go. While the falls of late took more than LIGHT_CHANGE_SHARE of the light, cells keep
-// CACHE_FALL_SAMPLES of history, too few to settle, so paths that can go on past them do. A frame
+// CACHE_FALL_SHARE of the samples that settle one, so paths that can go on past them do. A frame
 // keeps CACHE_FALL_KEEP of that share: a sunset's holds for about 60 frames after it, and the slow
 // fall of an afternoon's light never reaches it.
-public static const float CACHE_FALL_SAMPLES = 0.5 * CACHE_RESPONSIVE_SAMPLES;
+public static const float CACHE_FALL_SHARE = 0.5;
 public static const float CACHE_FALL_KEEP = 31.0 / 32.0;
+// Samples of history every cell keeps in the frame that lights of the scene change: their share of a
+// cell's light is unknown, and a cell sees the change late in its own samples, since the change also
+// raises their noise. So paths go on past every cell until its new samples settle it, and only those
+// that must end there take its old light, which its next sample outweighs. For the
+// CACHE_ANEW_FRAMES after such a frame CACHE_ANEW_SAMPLES settle a cell, since paths that go on past
+// every cell cost more. So few must outweigh its old light even where that was tens of times
+// brighter.
+public static const float CACHE_FORGOTTEN_SAMPLES = 1.0 / 32.0;
+[Host] public static const float CACHE_ANEW_SAMPLES = 2.0;
+[Host] public static const uint CACHE_ANEW_FRAMES = 60;
 
 // Set in `resolved.y` where the cell's light has changed (`light_changed`) as its last resolve
 // left it.
@@ -130,9 +141,24 @@ public struct WorldCacheStatsGpu
     uint sparse_ends;
 }
 
-// One scene's cache for one frame. Cell i is `checks[i]`, `accumulated[i]`, `resolved[i]` and
-// `change[i]`: 32 B, and `premultiplied_accumulated[i]` and `premultiplied[i]` where the cache
-// keeps premultiplied light: 24 B more.
+// How many of the views' walks through solid glass from one place toward one light found it.
+public struct WalkCount
+{
+    // Which of the places and lights that share it it is of (WALK_KEY), then how many walked and how
+    // many of those found their light, 10 bits each.
+    uint total;
+    // The frame's walks, which the scene pass adds to `total` (`fold_walks`): the greatest key of
+    // those that walked, how many did and how many found their light.
+    uint key;
+    uint walks;
+    uint found;
+}
+
+[Host] public static const uint CELLS_PER_WALK_COUNT = 4;
+
+// One scene's cache for one frame. Cell i is `checks[i]`, `accumulated[i]`, `resolved[i]`,
+// `change[i]` and a quarter of a `WalkCount`: 36 B, and `premultiplied_accumulated[i]` and
+// `premultiplied[i]` where the cache keeps premultiplied light: 24 B more.
 public struct WorldCacheGpu
 {
     uint* checks;                // the check of the cell's key; 0 = empty
@@ -152,10 +178,15 @@ public struct WorldCacheGpu
     uint4* premultiplied_accumulated;
     uint2* premultiplied;
     uint* counters;              // COUNT_*
+    WalkCount* walks;            // one for every CELLS_PER_WALK_COUNT cells
     float3 focus;                // render space: the levels' focus before the scene has one
     float lod_scale;
     uint capacity_mask;
     int base_cell_log2;
+    // The samples of history a cell settles with: CACHE_RESPONSIVE_SAMPLES, or CACHE_ANEW_SAMPLES for a
+    // while after lights changed.
+    float settles;
+    uint _pad0;
 }
 
 // A cell of the cache: its key, level and voxel edge.
@@ -414,9 +445,9 @@ public uint cache_history_bits(float history)
 }
 
 // Whether a cell of `history` samples has settled, so that paths may end in it.
-public bool cache_settled(float history)
+public bool cache_settled(WorldCacheGpu* c, float history)
 {
-    return history >= CACHE_RESPONSIVE_SAMPLES;
+    return history >= c.settles;
 }
 
 public bool cache_responsive_flag(uint2 r)
@@ -509,7 +540,7 @@ public bool cache_add(WorldCacheGpu* c, uint2 key, float3 sample, float3 albedo,
         return false;
     uint2 r = c.resolved[slot];
     float cap = CACHE_FIREFLY_RATIO * luminance_rec2020(cache_radiance(r));
-    bool steady = cache_settled(cache_history(r)) && !cache_responsive_flag(r);
+    bool steady = cache_history(r) >= CACHE_RESPONSIVE_SAMPLES && !cache_responsive_flag(r);
     if (steady && cap > 0.0)
     {
         float y = luminance_rec2020(sample);
@@ -574,9 +605,9 @@ float cache_read(WorldCacheGpu* c, uint2 key, out float3 radiance)
 }
 
 // The resolved E / pi at render-space `p` with normal `n`, whose cell is `cell`: the cell's where it
-// holds CACHE_RESPONSIVE_SAMPLES of history. A small cell takes few samples, and its mean of too few
+// has settled (`cache_settled`). A small cell takes few samples, and its mean of too few
 // is noise that every path ending there shares. The finest of the CACHE_UP_LEVELS cells above it that
-// holds as many stands in for it, where its edges are no longer than `widest`, and `cell` becomes the
+// has settled stands in for it, where its edges are no longer than `widest`, and `cell` becomes the
 // cell read. A path that finds none goes on (false). The `last` to ask, for whom the light is lost
 // otherwise, takes a cell of any size, or whichever of them all holds the most history, false when
 // none holds any. Only a cell's count of samples picks it, never its light, so the choice doesn't bias
@@ -589,7 +620,7 @@ bool cache_read_up(WorldCacheGpu* c, SceneRoot* s, inout CacheCell cell, float3 
     jitter.seed ^= CACHE_UP_STREAM;
     CacheCell own = cell;
     float history = cache_read(c, own.key, radiance);
-    for (uint k = 1; k <= CACHE_UP_LEVELS && !cache_settled(history); k++)
+    for (uint k = 1; k <= CACHE_UP_LEVELS && !cache_settled(c, history); k++)
     {
         CacheCell above;
         if (!last && own.size * float(1u << k) > widest)
@@ -605,7 +636,80 @@ bool cache_read_up(WorldCacheGpu* c, SceneRoot* s, inout CacheCell cell, float3 
             cell = above;
         }
     }
-    return last ? history > 0.0 : cache_settled(history);
+    return last ? history > 0.0 : cache_settled(c, history);
+}
+
+// A place that counts walks is this many doublings larger than the cache's cell there.
+static const int WALK_PLACE_DOUBLINGS = 2;
+static const uint WALK_KEY = 0xfff00000u;
+static const uint WALK_COUNT_NEEDED = 32;
+// At this many walks a count halves them and those that found light, so that it follows lights and
+// glass that move.
+static const uint WALK_COUNT_MOST = 512;
+// The least chance of a walk, where none has found light.
+static const float WALK_CHANCE_LEAST = 1.0 / 16.0;
+
+// The index of the count of the walks from about render-space `p` toward `light`, 0 for every
+// directional light, and its key.
+public uint2 walk_count(WorldCacheGpu* c, SceneRoot* s, float3 p, uint light)
+{
+    uint level = cache_level(c, s, nearest_focus(s, p, c.focus), 0.0);
+    uint2 key = cache_key(s.origin_cell, p, c.base_cell_log2 + int(level) + WALK_PLACE_DOUBLINGS, level, 0);
+    uint h = cache_hash(uint2(key.x, key.y ^ pcg(light)));
+    return uint2(h & (c.capacity_mask / CELLS_PER_WALK_COUNT), pcg(h ^ 0x9e3779b9u) & WALK_KEY);
+}
+
+// The chance at which a job whose walks `count` counts walks: 1 until enough have. It goes with the
+// root of the share that found light, which for the rays they take leaves their light the least
+// noise, and twice that, since a walk that finds light brings much of it.
+public float walk_chance(WorldCacheGpu* c, uint2 count)
+{
+    uint total = c.walks[count.x].total;
+    uint walks = (total >> 10) & 0x3ff;
+    if ((total & WALK_KEY) != count.y || walks < WALK_COUNT_NEEDED)
+        return 1.0;
+    return clamp(2.0 * sqrt(float(total & 0x3ff) / float(walks)), WALK_CHANCE_LEAST, 1.0);
+}
+
+// Counts a walk, `lit` where it found its light, from the next frame on.
+public void count_walk(WorldCacheGpu* c, uint2 count, bool lit)
+{
+    WalkCount* w = c.walks + count.x;
+    InterlockedMax(w.key, count.y);
+    InterlockedAdd(w.walks, 1);
+    if (lit)
+        InterlockedAdd(w.found, 1);
+}
+
+// Adds the last frame's walks to the total of `w`. Another place's count gives way once walks
+// that are not its own have halved it to nothing.
+public void fold_walks(WalkCount* w)
+{
+    WalkCount last = *w;
+    if (last.walks == 0)
+        return;
+    uint old = last.total;
+    uint key = old & WALK_KEY;
+    uint walks = (old >> 10) & 0x3ff;
+    uint found = old & 0x3ff;
+    if (key != last.key)
+    {
+        walks /= 2;
+        found /= 2;
+        if (walks == 0)
+            key = last.key;
+    }
+    if (key == last.key)
+    {
+        walks += last.walks;
+        found += last.found;
+        while (walks >= WALK_COUNT_MOST)
+        {
+            walks /= 2;
+            found /= 2;
+        }
+    }
+    *w = { key | (walks << 10) | found, 0, 0, 0 };
 }
 
 // The resolved premultiplied light of `key`'s cell; false when the cache keeps none, or the cell is

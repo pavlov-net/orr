@@ -2,9 +2,11 @@
 //! for its copies far off.
 
 use orr_cook::FoliageSettings;
+use orr_gpu::Allocation;
 use orr_pack::instance::InstancePageInfo;
 use orr_scene::testing::{MARK_STANDS, REST_LOOKS, RT_ANIMATED, RT_STOOD_IN, renderer_desc};
 use orr_scene::{EmissiveGpu, PixelSwitch, Swaying, Wake, Wind, WindField};
+use tests::scene::shaders::air_over;
 
 use super::*;
 
@@ -1078,6 +1080,7 @@ fn a_tree_sways_by_the_wind_of_the_field_at_its_place() {
             size: UVec2::splat(2),
             corner: DVec3::new(-10.0, 0.0, -5.0),
             cell: 10.0,
+            gusts: f32::INFINITY,
         }),
         ..steady(Vec2::ZERO)
     };
@@ -1095,6 +1098,274 @@ fn a_tree_sways_by_the_wind_of_the_field_at_its_place() {
     }
     let most = (t.moved(&by_field).iter().map(|d| d.length())).fold(0.0, f32::max);
     assert!(most > 0.05, "the field moves the tree {most} m");
+    assert_clean();
+}
+
+/// The air of a scene over a grid of points.
+struct Swells {
+    w: World,
+    scene: SceneId,
+    kernel: ComputePipeline,
+    grid: Vec<Vec2>,
+    points: Allocation<[f32; 2]>,
+    winds: Allocation<[f32; 2]>,
+    /// A wind field's, [`SIDE`] by `SIDE`.
+    cells: Allocation<[f32; 2]>,
+    clock: f64,
+}
+
+/// The cells of the wind field of [`Swells`] along x and z, and the edge of each, m.
+const SIDE: u32 = 64;
+const CELL: f32 = 10.0;
+
+impl Swells {
+    fn new() -> Self {
+        let mut w = World::with_pack(&renderer_desc(), forest_pack());
+        let scene = w.scenes.create_scene(&SceneDesc::default()).unwrap();
+        let grid: Vec<Vec2> = (0..256)
+            .map(|i| Vec2::new((i % 16) as f32, (i / 16) as f32) * 7.0)
+            .collect();
+        let count = grid.len() as u64;
+        let buffer = |kind, count| device().gpu_malloc(kind, count, "air over a grid").unwrap();
+        Self {
+            w,
+            scene,
+            kernel: pipeline(&air_over::MODULE, "main"),
+            points: buffer(MemoryKind::Upload, count),
+            winds: buffer(MemoryKind::Readback, count),
+            cells: buffer(MemoryKind::Upload, u64::from(SIDE * SIDE)),
+            grid,
+            clock: 0.0,
+        }
+    }
+
+    /// A wind that blows as `blows` over a field about the points, whose shortest gusts are `gusts` m
+    /// long, with a `velocity` of the scene's own.
+    fn field(&mut self, blows: impl Fn(Vec2) -> Vec2, velocity: Vec2, gusts: f32) -> Wind {
+        let corner = Vec2::splat(-200.0);
+        for (i, to) in (0..).zip(self.cells.as_mut_slice().unwrap()) {
+            let center = Vec2::new((i % SIDE) as f32 + 0.5, (i / SIDE) as f32 + 0.5) * CELL;
+            *to = blows(corner + center).to_array();
+        }
+        Wind {
+            velocity,
+            gustiness: 1.0,
+            field: Some(WindField {
+                cells: self.cells.gpu(),
+                size: UVec2::splat(SIDE),
+                corner: DVec3::new(f64::from(corner.x), 0.0, f64::from(corner.y)),
+                cell: CELL,
+                gusts,
+            }),
+        }
+    }
+
+    /// How far gusts swell `wind`, which blows as `blows`, `delta` s after the last call, at each
+    /// point of the grid once it has gone along with that wind for `along` s, for what trails them by
+    /// `lag` s.
+    fn after(
+        &mut self,
+        delta: f32,
+        wind: &Wind,
+        blows: impl Fn(Vec2) -> Vec2,
+        along: f32,
+        lag: f32,
+    ) -> Vec<f32> {
+        let points: Vec<Vec2> = (self.grid.iter())
+            .map(|&at| {
+                // By the midpoint of the way.
+                let half = at + blows(at) * (0.5 * along);
+                at + blows(half) * along
+            })
+            .collect();
+        for (to, at) in (self.points.as_mut_slice().unwrap().iter_mut()).zip(&points) {
+            *to = at.to_array();
+        }
+        self.clock += f64::from(delta);
+        let scenes = [self.scene];
+        let mut f = (self.w.scenes)
+            .begin_frame(&FrameDesc {
+                time: FrameTime {
+                    absolute: self.clock,
+                    delta,
+                },
+                scenes: &scenes,
+                low_latency: None,
+            })
+            .unwrap();
+        f.scene(self.scene).unwrap().set_wind(wind);
+        f.add_focus(self.scene, focus_at(DVec3::ZERO)).unwrap();
+        let count = self.grid.len() as u32;
+        f.update_scenes(&mut |c| {
+            let root = c
+                .put_root(&air_over::Root {
+                    scene: c.root,
+                    points: self.points.gpu(),
+                    winds: self.winds.gpu(),
+                    count,
+                    lag,
+                })
+                .unwrap();
+            c.cmd
+                .dispatch(&self.kernel, root, [count.div_ceil(64), 1, 1]);
+        })
+        .unwrap();
+        wait(f.end(&[]).unwrap());
+        (self.winds.as_slice().unwrap().iter().zip(points))
+            .map(|(&found, at)| {
+                let blows = blows(at);
+                Vec2::from(found).dot(blows) / blows.length_squared() - 1.0
+            })
+            .collect()
+    }
+
+    /// That the gusts of `wind`, which blows as `blows` and in which they swelled as `before` at the
+    /// last call, go along with it over the next moments.
+    fn assert_along(&mut self, before: &[f32], wind: &Wind, blows: impl Fn(Vec2) -> Vec2 + Copy) {
+        let carried = self.after(0.2, wind, blows, 0.2, 0.0);
+        let still = self.after(0.0, wind, blows, 0.0, 0.0);
+        let [along, at_a_place] = [&carried, &still].map(|now| apart(before, now));
+        assert!(
+            along < 0.25 * at_a_place && at_a_place > 0.05,
+            "the gusts change by {along} going along with the wind and by {at_a_place} at a place"
+        );
+    }
+}
+
+/// The root of the mean square of what sets `a` and `b` apart.
+fn apart(a: &[f32], b: &[f32]) -> f32 {
+    let squares: f32 = a.iter().zip(b).map(|(a, b)| (a - b).powi(2)).sum();
+    (squares / a.len() as f32).sqrt()
+}
+
+/// Gusts cross a field with the field's wind, whichever way the scene's `velocity` blows, go on from
+/// where they are when either changes, and leave out those the field holds itself.
+#[test]
+fn gusts_travel_with_the_wind_of_the_field() {
+    let _serial = serial();
+    let mut s = Swells::new();
+    // Fast enough that a place sees the gusts go by more than it sees their drifts take turns.
+    let (mut blows, mut velocity) = (Vec2::new(-9.0, 21.0), Vec2::new(18.0, 0.0));
+    // Drifts set out within some of these.
+    for lead in [5.0, 6.0, 6.0, 6.0] {
+        let wind = s.field(|_| blows, velocity, f32::INFINITY);
+        let old = s.after(lead, &wind, |_| blows, 0.0, 0.0);
+        (blows, velocity) = (blows.perp(), velocity + Vec2::new(-12.0, 6.0));
+        let wind = s.field(|_| blows, velocity, f32::INFINITY);
+        let before = s.after(0.0, &wind, |_| blows, 0.0, 0.0);
+        let jump = apart(&old, &before);
+        assert!(jump < 1e-4, "the gusts jump by {jump} as the wind changes");
+        velocity += Vec2::new(15.0, -9.0);
+        let wind = Wind { velocity, ..wind };
+        s.assert_along(&before, &wind, |_| blows);
+    }
+    // One whose last field is gone goes on from there too.
+    let wind = s.field(|_| blows, velocity, f32::INFINITY);
+    let old = s.after(0.0, &wind, |_| blows, 0.0, 0.0);
+    let bare = Wind {
+        field: None,
+        ..wind
+    };
+    let jump = apart(&old, &s.after(0.0, &bare, |_| velocity, 0.0, 0.0));
+    assert!(jump < 1e-4, "the gusts jump by {jump} as the field goes");
+    for _ in 0..20 {
+        let old = s.after(1.0, &bare, |_| velocity, 0.0, 0.0);
+        let now = s.after(0.02, &bare, |_| velocity, 0.02, 0.0);
+        let jump = apart(&old, &now);
+        assert!(jump < 0.02, "the gusts change by {jump} in 0.02 s");
+    }
+    let [all, short, none] = [f32::INFINITY, 20.0, 1.0].map(|gusts| {
+        let wind = s.field(|_| blows, velocity, gusts);
+        let swells = s.after(0.0, &wind, |_| blows, 0.0, 0.0);
+        swells.into_iter().fold(0.0, |m: f32, s| m.max(s.abs()))
+    });
+    assert!(
+        none < 1e-5 && short > 0.05 && short < 0.6 * all,
+        "gusts swell the wind by {all}, by {short} under 20 m and by {none} under 1 m"
+    );
+    assert_clean();
+}
+
+/// Where the wind of a field picks up along its way, gusts pick up with it.
+#[test]
+fn gusts_pick_up_with_the_wind_of_the_field() {
+    let _serial = serial();
+    let mut s = Swells::new();
+    let blows = |p: Vec2| Vec2::new(14.0 + 0.07 * p.x, 1.0);
+    let wind = s.field(blows, Vec2::ZERO, f32::INFINITY);
+    // Past the first turns of the drifts, then through all of them.
+    for k in 0..4 {
+        for _ in 0..if k == 0 { 256 } else { 64 } {
+            s.after(1.0 / 16.0, &wind, blows, 0.0, 0.0);
+        }
+        let before = s.after(0.0, &wind, blows, 0.0, 0.0);
+        s.assert_along(&before, &wind, blows);
+    }
+    assert_clean();
+}
+
+/// Gusts blow on over a field at about one strength, though the drifts that take turns in them may
+/// cancel each other out.
+#[test]
+fn gusts_keep_their_strength_over_a_field() {
+    let _serial = serial();
+    let mut s = Swells::new();
+    let blows = Vec2::new(5.54, 2.3);
+    let wind = s.field(|_| blows, Vec2::ZERO, f32::INFINITY);
+    s.after(16.0, &wind, |_| blows, 0.0, 0.0);
+    let strengths: Vec<f32> = (0..32)
+        .map(|_| {
+            let swells = s.after(0.5, &wind, |_| blows, 0.0, 0.0);
+            apart(&swells, &vec![0.0; swells.len()])
+        })
+        .collect();
+    let [least, most] =
+        [f32::min, f32::max].map(|of| strengths.iter().copied().reduce(of).unwrap());
+    assert!(
+        least > 0.5 * most && most > 0.1,
+        "the gusts swell the wind by {least} to {most}"
+    );
+    assert_clean();
+}
+
+/// What trails the gusts feels them as a critically damped spring that they push does, stepped along
+/// with them, with and without a field.
+#[test]
+fn trees_trail_gusts_as_a_spring() {
+    let _serial = serial();
+    let mut s = Swells::new();
+    let lag = 0.5;
+    let velocity = Vec2::new(5.0, 6.0);
+    let everywhere = Wind {
+        velocity,
+        gustiness: 1.0,
+        field: None,
+    };
+    for wind in [everywhere, s.field(|_| velocity, velocity, f32::INFINITY)] {
+        let mut push = s.after(0.0, &wind, |_| velocity, 0.0, 0.0);
+        let mut springs = vec![[0.0f32; 2]; push.len()];
+        // The springs forget how they started within 10 lags.
+        let (steps, delta) = (320, 1.0 / 64.0);
+        for _ in 0..steps {
+            let now = s.after(delta, &wind, |_| velocity, 0.0, 0.0);
+            for ([x, v], (was, now)) in springs.iter_mut().zip(push.iter().zip(&now)) {
+                // Exactly, for a push that holds through the step.
+                let push = 0.5 * (was + now);
+                let decay = (-delta / lag).exp();
+                let drift = *v + (*x - push) / lag;
+                *x = push + (*x - push + drift * delta) * decay;
+                *v = (*v - drift * delta / lag) * decay;
+            }
+            push = now;
+        }
+        let sprung: Vec<f32> = springs.iter().map(|s| s[0]).collect();
+        let trailed = s.after(0.0, &wind, |_| velocity, 0.0, lag);
+        let [off, moved] = [apart(&trailed, &sprung), apart(&trailed, &push)];
+        assert!(
+            off < 0.005 && moved > 0.1,
+            "{off} off the springs, which stand {moved} from the gusts that push them"
+        );
+    }
     assert_clean();
 }
 

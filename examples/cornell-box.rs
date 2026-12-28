@@ -27,8 +27,7 @@ use orr::gpu::{
 use orr::lighting::{CausticSettings, ReferenceSettings, SceneLightingSettings, ViewLighting};
 use orr::math::{Affine3, DVec3, Mat3, Vec3};
 use orr::output::{
-    AccumulatedImage, Accumulator, Display, DisplayRequest, HookPass, ScreenshotRequest, UiPass,
-    ViewOutput,
+    AccumulatedImage, Accumulator, DisplayRequest, HookPass, ScreenshotRequest, UiPass, ViewOutput,
 };
 use orr::pack::layout::CameraSource;
 use orr::pack::{AffineRows, AssetId, Target, names};
@@ -198,17 +197,14 @@ fn run(options: &Options) -> Option<Capture> {
     let mut window = (!options.headless).then(|| Window::new("orr cornell-box", 1920, 1080));
     let desc = RendererDesc::default();
     let mut display = window.as_ref().map(|w| {
-        Display::new(
+        w.open_display(
             gpu,
-            w.window_handle(),
-            w.display_handle(),
             &DisplayRequest {
                 vsync: !options.has("--no-vsync"),
                 ..DisplayRequest::default()
             },
             desc.frames_in_flight,
         )
-        .expect("display")
     });
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     let recorded = std::env::var_os("ORR_REC").is_some();
