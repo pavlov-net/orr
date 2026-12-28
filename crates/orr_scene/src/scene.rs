@@ -1172,6 +1172,9 @@ pub(crate) struct SceneCpu {
     pub(crate) air: Air,
     /// The air of the scene's last update.
     pub(crate) air_shown: Option<Air>,
+    /// The frame of that update, and `air` and `air_shown` before it, which come back if the frame
+    /// is dropped: what fills the cells of its air never ran.
+    pub(crate) air_before: Option<(u64, Air, Option<Air>)>,
     pub(crate) air_cells: HeldCells,
     pub(crate) near_range: f32,
     pub(crate) ptlas: Ptlas,
@@ -2676,6 +2679,7 @@ impl Scene {
                 surface_data: 0,
                 air: Air::default(),
                 air_shown: None,
+                air_before: None,
                 air_cells: HeldCells::default(),
                 near_range: 256.0,
                 ptlas: Ptlas::new(device, desc)?,

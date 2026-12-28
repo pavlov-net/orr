@@ -1968,6 +1968,15 @@ impl Scenes {
                 scene.free_skinned(cpu, first, count);
             }
             cpu.ptlas.retire(completed);
+            // The last frame was dropped.
+            if core.window_open
+                && let Some((_, air, shown)) = cpu.air_before.take_if(|b| b.0 == frame - 1)
+            {
+                let wind = cpu.air.wind;
+                cpu.air = air;
+                cpu.air.wind = wind;
+                cpu.air_shown = shown;
+            }
             cpu.air.wait(desc.time.delta);
             scene.retire(cpu, completed);
         }
@@ -3116,9 +3125,10 @@ impl<'a> Frame<'a> {
             list.end_pass();
             list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
         }
-        // Only now, so that an update that fails before leaves the last one's gusts to the next.
+        // Only now, so that an update that fails before leaves the last one's air to the next.
         for (id, air, _) in airs {
             let cpu = &mut *core.scene(id)?.cpu.lock().unwrap();
+            cpu.air_before = Some((self.id, cpu.air, cpu.air_shown));
             cpu.air = air;
             cpu.air_shown = Some(air);
         }

@@ -690,6 +690,15 @@ impl Bench {
         sky.set_lights(&[w.add_light(&Light::Directional(sun())).expect("sun")]);
         w.set_environment(sky.data());
         w.set_medium(sky.data());
+        // Trees start out as they stand in it.
+        w.set_wind(&Wind {
+            velocity: if args.compare.is_some() {
+                Vec2::ZERO
+            } else {
+                args.wind
+            },
+            ..Wind::default()
+        });
         drop(w);
         f.end().expect("end frame");
 
