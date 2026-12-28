@@ -419,6 +419,18 @@ software_gpu_test(
                 "--skip=gpu::",
                 "--skip=lighting::",
                 "--skip=scene::gbuffer",
+                "--skip=scene::renderer",
+                "--skip=shaders::link",
+            ],
+        ),
+        (
+            # These compile path pipelines, a few GB each, which stay until the program ends.
+            "renderer",
+            ":gpu_test",
+            [
+                "scene::renderer",
+                "shaders::link",
+                "--test-threads=1",
                 # Two runs of the renderer differ a little.
                 "--skip=a_view_is_black_while_the_path_kernels_compile",
                 "--skip=aliased_view_targets_render_the_same_images",
