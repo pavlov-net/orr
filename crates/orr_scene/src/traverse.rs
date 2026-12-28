@@ -1,6 +1,5 @@
-//! A scene's DAG traversal: once a frame, from the scene's focus set, it writes the ray-tracing
-//! cut of each traced copy. In a frame whose views draw the scene in place of tracing their camera
-//! rays, the first of them has it write the raster candidate cut they all cull ([`Cuts::draw`]).
+//! A scene's DAG traversal: once a frame, from the scene's focus set, it writes the raster
+//! candidate cut every view culls and the ray-tracing cut of each traced copy.
 //!
 //! The `traverse` kernels walk each mesh's hierarchy one level a pass (multipass, no
 //! persistent threads), entering a node while its projected error exceeds a cut's threshold
@@ -22,14 +21,14 @@
 //! serve them; an edit's copies always gather, with what it touches held at level 0, split
 //! into a BLAS for the body and one per animated part while they take their pose.
 //!
-//! A scene holds a candidate cut only while views draw it. The queues, the candidate cut and the
-//! tables of the built cuts hold what the scene's copies can ask of them, or what its detail is
-//! estimated to ask where that is less ([`crate::work`]), and past that grow to what completed
-//! frames wanted: the tables and the arenas their BLAS build into within
-//! [`crate::Budgets::rt_cut_memory`], all within the device memory there is. Only past what the
-//! tables can hold do the gathered cuts' thresholds take a scale of their own, steered
-//! ([`Detail`]) from the CLAS the cuts wanted against what the tables hold, so that the cuts
-//! coarsen evenly rather than more copies fall back.
+//! The queues, the candidate cut and the tables of the built cuts hold what the scene's copies
+//! can ask of them, or what its detail is estimated to ask where that is less
+//! ([`crate::work`]), and past that grow to what completed frames wanted: the tables and the
+//! arenas their BLAS build into within [`crate::Budgets::rt_cut_memory`], all within the
+//! device memory there is. Only past what the tables can hold do the gathered cuts'
+//! thresholds take a scale of their own,
+//! steered ([`Detail`]) from the CLAS the cuts wanted against what the tables hold, so that
+//! the cuts coarsen evenly rather than more copies fall back.
 
 use orr_gpu::{
     Allocation, BlasLimits, ClusterVertexFormat, CommandList, Device, DispatchArgs, GpuAddress,
@@ -37,12 +36,11 @@ use orr_gpu::{
     RtasMode, RtasOp, RtasOpDesc, SpecData, SpecEntry, Stages,
 };
 
-use crate::capacity::{Capacity, SHRINK_FRAMES};
+use crate::capacity::Capacity;
 use crate::detail::{Detail, Sample};
 use crate::memory::{SlotFrames, UploadWindow};
 use crate::order::{self, Sort, SortKernels};
 use crate::pipelines::{PipelineId, Pipelines};
-use crate::raster::{dispatch_grid, thread_grid, work_list};
 use crate::shaders::feedback::{self, FeedbackRoot};
 use crate::shaders::order::SORT_GRIDS;
 use crate::shaders::traverse::{self, TraverseRoot};
@@ -53,7 +51,7 @@ use crate::{
 };
 
 /// `CutGpu.counters` entries (`cut.slang`), the BLAS build count after them.
-const COUNTERS: usize = 33;
+const COUNTERS: usize = 32;
 const CUT_CANDIDATES: usize = 2;
 const CUT_CANDIDATE_CLUSTERS: usize = 3;
 const CUT_SHEDDABLE: usize = 4;
@@ -77,8 +75,7 @@ const CUT_LOST: usize = 26;
 const CUT_EMPTY: usize = 27;
 const CUT_HIDDEN_TESTS: usize = 29;
 const CUT_HIDDEN_LEAVES: usize = 30;
-const CUT_RASTER_QUEUE_PEAK: usize = 31;
-const CUT_BUILDS: u64 = 32;
+const CUT_BUILDS: u64 = 31;
 /// `traverse.slang` args layout.
 const ARGS_PASSES: u32 = 64;
 const ARGS_GATHER: u64 = 3 * ARGS_PASSES as u64;
@@ -89,7 +86,6 @@ const ARGS_SORT: u64 = ARGS_ADMIT + 6 * (ADMIT_LEVELS - 1);
 const ARGS_TOTAL: u64 = ARGS_SORT + SORT_GRIDS as u64;
 const TRAVERSE_ERRORS: u32 = 1;
 const TRAVERSE_FILL: u32 = 2;
-const TRAVERSE_RASTER: u32 = 4;
 /// `cut.slang` `FEEDBACK_BUCKETS`, `ADMIT_LEVELS`, `ADMIT_BITS`, `ADMIT_BUCKETS` and
 /// `ADMIT_WORDS`.
 const FEEDBACK_BUCKETS: u32 = 4096;
@@ -110,8 +106,7 @@ pub(crate) const PAGED_DEPTH: u32 = 32;
 /// Traversal figures of a frame, summed over its scenes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CutStats {
-    /// Raster candidate items (up to 32 clusters each), of the scenes a view drew: views that
-    /// trace their camera rays take none.
+    /// Raster candidate items (up to 32 clusters each).
     pub candidate_items: u32,
     /// Clusters in the raster candidate items.
     pub candidate_clusters: u32,
@@ -213,7 +208,6 @@ pub(crate) struct PageFeedback {
 pub(crate) struct CutPipelines {
     clear: PipelineId,
     init: PipelineId,
-    raster_init: PipelineId,
     element_args: PipelineId,
     raster_elements: PipelineId,
     args: PipelineId,
@@ -268,7 +262,6 @@ impl CutPipelines {
         Ok(Self {
             clear: c(t, "clear")?,
             init: c(t, "init")?,
-            raster_init: c(t, "raster_init")?,
             element_args: c(t, "element_args")?,
             raster_elements: c(t, "raster_elements")?,
             args: c(t, "args")?,
@@ -612,90 +605,24 @@ fn cut_record(device: &Device, gpu: CutGpu) -> Result<Allocation<CutGpu>> {
     Ok(record)
 }
 
-/// The two queues of a walk, of `capacity` items each.
-fn node_queues(device: &Device, capacity: u32) -> Result<Allocation<NodeItem>> {
-    let n = 2 * u64::from(capacity.max(1));
-    Ok(device.gpu_malloc(MemoryKind::DeviceLocal, n, "traversal queues")?)
+/// The traversal queues and the candidate cut, sized to what the frames want.
+struct Lists {
+    queue: [Allocation<NodeItem>; 2],
+    candidates: Allocation<ClusterWork>,
 }
 
-/// A list the kernels write and the size it takes; without memory until [`Self::fit`].
-struct List<T: 'static> {
-    memory: Option<Allocation<T>>,
-    capacity: Capacity,
-}
-
-impl<T: 'static> List<T> {
-    fn new() -> Self {
-        Self {
-            memory: None,
-            capacity: Capacity::new(u32::MAX),
-        }
+impl Lists {
+    fn new(device: &Device, queue: u32, candidates: u32) -> Result<Self> {
+        let dl = MemoryKind::DeviceLocal;
+        let n = |c: u32| u64::from(c.max(1));
+        Ok(Self {
+            queue: [
+                device.gpu_malloc(dl, n(queue), "traversal queue")?,
+                device.gpu_malloc(dl, n(queue), "traversal queue")?,
+            ],
+            candidates: device.gpu_malloc(dl, n(candidates), "candidate cut")?,
+        })
     }
-
-    /// Takes the size the frames want, `floor` at least, of which `make` gives the memory, before
-    /// `frame` records anything that reads the list ([`Capacity::refit`]).
-    fn fit(
-        &mut self,
-        frame: u64,
-        period: u64,
-        floor: u32,
-        make: impl FnOnce(u32) -> Result<Allocation<T>>,
-    ) -> Result<()> {
-        self.capacity.floor(floor);
-        if let Some(memory) = self.capacity.refit(frame, period, make)? {
-            self.memory = Some(memory);
-        }
-        Ok(())
-    }
-
-    /// Gives its memory back and keeps its size for the next [`Self::fit`].
-    fn release(&mut self) {
-        self.memory = None;
-        self.capacity.release();
-    }
-
-    /// Its memory, null without any, and the entries it holds.
-    fn gpu(&self) -> (GpuPtr<T>, u32) {
-        let memory = self.memory.as_ref().map_or(GpuPtr::NULL, Allocation::gpu);
-        (memory, self.capacity.held())
-    }
-}
-
-/// What the walk of the raster candidates takes: the candidate cut it writes and its queues.
-struct RasterCut {
-    candidates: List<ClusterWork>,
-    queues: List<NodeItem>,
-    /// The last frame a view drew the scene; 0 for none.
-    drawn: u64,
-}
-
-impl RasterCut {
-    fn new() -> Self {
-        Self {
-            candidates: List::new(),
-            queues: List::new(),
-            drawn: 0,
-        }
-    }
-}
-
-/// Orders the kernels recorded before `list`'s next ones.
-fn step(list: &mut CommandList<'_>) {
-    list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-}
-
-/// Records `size`, which writes `grid`, then `kernel` over it.
-fn sized(
-    list: &mut CommandList<'_>,
-    p: &Pipelines,
-    [size, kernel]: [PipelineId; 2],
-    root: GpuPtr<TraverseRoot>,
-    grid: GpuPtr<u32>,
-) {
-    list.dispatch(p.get(size), root, [1, 1, 1]);
-    list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::DRAW_ARGUMENTS);
-    list.dispatch_indirect(p.get(kernel), root, grid.cast::<DispatchArgs>());
-    step(list);
 }
 
 /// One scene's cut tables, made at its first update.
@@ -704,11 +631,13 @@ pub(crate) struct Cuts {
     /// What the kernels read, in `record`.
     gpu: CutGpu,
     record: Allocation<CutGpu>,
-    /// The queues of the ray-tracing cuts' walk.
-    queues: List<NodeItem>,
-    raster: RasterCut,
+    lists: Lists,
+    queue: Capacity,
+    candidates: Capacity,
     /// What the lists and the tables of the built cuts hold at least.
     floors: Floors,
+    /// The frame from which a growth that found no memory may be tried again.
+    retry: u64,
     rt: RtTables,
     clas: Capacity,
     jobs: Capacity,
@@ -727,8 +656,7 @@ pub(crate) struct Cuts {
     counters: GpuPtr<u32>,
     args: GpuPtr<u32>,
     entry_bits: EntryBits,
-    /// The errors of `entry_bits` hold what their memory held, or what a frame wrote and
-    /// recorded no feedback to read: the next frame clears them all.
+    /// The errors of `entry_bits` hold what their memory held: no frame has cleared them.
     errors_unset: bool,
     feedback: GpuPtr<FeedbackGpu>,
     /// Per frame in flight: counters, touched entries, then kept requests, as the frame that
@@ -754,10 +682,6 @@ struct Ran {
     bytes: u64,
     /// Words of the feedback's bitmaps.
     words: u32,
-    /// Whether a view drew the scene.
-    drawn: bool,
-    /// The root of the kernels that record the frame's feedback.
-    feedback: GpuPtr<FeedbackRoot>,
 }
 
 /// What one frame's traversal of a scene reads.
@@ -803,8 +727,9 @@ impl Cuts {
             c.set(c.wanted());
             c
         };
-        let mut queues = List::new();
-        queues.fit(0, 0, floors.rt_queue, |n| node_queues(device, n))?;
+        let queue = held(u32::MAX, floors.queue);
+        let candidates = held(u32::MAX, floors.candidates);
+        let lists = Lists::new(device, queue.held(), candidates.held())?;
         let traced = device.caps().cluster.max_partitions > 0;
         let clas = held(RT_CLAS_LIMIT, floors.rt_clas);
         let jobs = held(RT_BLAS_LIMIT, floors.rt_blas);
@@ -832,6 +757,8 @@ impl Cuts {
         .cast();
         let gpu = CutGpu {
             slots: slot_cut.gpu(),
+            queue: lists.queue.each_ref().map(Allocation::gpu),
+            candidates: lists.candidates.gpu(),
             entries: GpuPtr::NULL,
             clas: GpuPtr::NULL,
             order: [GpuPtr::NULL; 2],
@@ -854,6 +781,8 @@ impl Cuts {
             histogram,
             feedback,
             admit,
+            queue_capacity: queue.held(),
+            candidate_capacity: candidates.held(),
             clas_capacity: 0,
             job_capacity: 0,
             key_mask: 0,
@@ -868,8 +797,6 @@ impl Cuts {
             sizes: rt.sizes,
             bytes: rt.bytes,
             words,
-            drawn: false,
-            feedback: GpuPtr::NULL,
         };
         let readback = (0..fif)
             .map(|_| readback(device, &sizes, words))
@@ -878,9 +805,11 @@ impl Cuts {
             sizes,
             gpu,
             record: cut_record(device, gpu)?,
-            queues,
-            raster: RasterCut::new(),
+            lists,
+            queue,
+            candidates,
             floors,
+            retry: 0,
             clas,
             jobs,
             keys,
@@ -909,6 +838,11 @@ impl Cuts {
         self.record.gpu()
     }
 
+    /// Items the candidate cut holds.
+    pub(crate) fn candidate_capacity(&self) -> u32 {
+        self.gpu.candidate_capacity
+    }
+
     /// Reads `frame`, which has completed: adds its traversal figures to `stats` and what it
     /// read and wanted to `out`, takes what it wanted of the queues, the candidate cut and the
     /// tables of the built cuts, and returns the scale its gathered cuts ran at past its memory
@@ -930,16 +864,11 @@ impl Cuts {
     /// candidate cut and the tables of the built cuts.
     fn observe(&mut self, slot: usize) {
         let data = self.readback(slot);
-        let (queue, raster_queue) = (data[CUT_QUEUE_PEAK], data[CUT_RASTER_QUEUE_PEAK]);
-        let candidates = data[CUT_CANDIDATES];
+        let (queue, candidates) = (data[CUT_QUEUE_PEAK], data[CUT_CANDIDATES]);
         let sheddable = data[CUT_SHEDDABLE] != 0;
         let (clas, jobs, keys) = (data[CUT_CLAS_WANTED], data[CUT_JOBS_WANTED], data[CUT_KEYS]);
-        self.queues.capacity.observe(queue);
-        // A frame no view drew the scene in says nothing of what one that draws it wants.
-        if self.ran[slot].drawn {
-            self.raster.queues.capacity.observe(raster_queue);
-            self.raster.candidates.capacity.observe(candidates);
-        }
+        self.queue.observe(queue);
+        self.candidates.observe(candidates);
         self.keys.observe(keys);
         // A frame whose table of equal cuts took no cut shared none, so its builds say
         // nothing of what a frame that shares wants.
@@ -1037,15 +966,14 @@ impl Cuts {
         Ok(())
     }
 
-    /// Resizes the ray-tracing cuts' queues and the tables of the built cuts to `floors` and to
-    /// what the completed frames wanted past them, before `frame` records anything that reads them;
-    /// the frames before keep the old ones, whose memory is freed after the work submitted so far,
-    /// as is that of a raster cut no view has drawn for a long run of frames. The built cuts'
-    /// tables take their floors and, past them, what fits their budget. Without device memory for
-    /// new ones the old ones stay, the error is returned, and no resize of them is tried before
-    /// `period` frames have passed; nor of the built cuts' tables after their budget held them
-    /// back, unless their floors have risen past what they hold since, which the budget does not
-    /// hold back.
+    /// Resizes the queues, the candidate cut and the tables of the built cuts to `floors` and
+    /// to what the completed frames wanted past them, before `frame` records anything that
+    /// reads them; the frames before keep the old ones, whose memory is freed after the work
+    /// submitted so far. The built cuts' tables take their floors and, past them, what fits
+    /// their budget. Without device memory for new ones the old ones stay, the error is
+    /// returned, and no resize of them is tried before `period` frames have passed; nor of the
+    /// built cuts' tables after their budget held them back, unless their floors have risen
+    /// past what they hold since, which the budget does not hold back.
     pub(crate) fn fit(
         &mut self,
         device: &Device,
@@ -1055,6 +983,8 @@ impl Cuts {
     ) -> Result<()> {
         if floors != self.floors {
             self.floors = floors;
+            self.queue.floor(floors.queue);
+            self.candidates.floor(floors.candidates);
             self.clas.floor(floors.rt_clas);
             self.jobs.floor(floors.rt_blas);
             self.keys.floor(floors.rt_keys);
@@ -1063,18 +993,64 @@ impl Cuts {
                 self.rt_retry = 0;
             }
         }
-        if frame > self.raster.drawn + u64::from(SHRINK_FRAMES) {
-            self.raster.candidates.release();
-            self.raster.queues.release();
+        let mut error = None;
+        let lists = self.grow_lists(device, frame, period).unwrap_or_else(|e| {
+            error = Some(e);
+            None
+        });
+        let rt = self.grow_rt(device, frame, period).unwrap_or_else(|e| {
+            error.get_or_insert(e);
+            None
+        });
+        if lists.is_some() || rt.is_some() {
+            let mut gpu = self.gpu;
+            if let Some(l) = &lists {
+                gpu = CutGpu {
+                    queue: l.queue.each_ref().map(Allocation::gpu),
+                    candidates: l.candidates.gpu(),
+                    queue_capacity: self.queue.wanted(),
+                    candidate_capacity: self.candidates.wanted(),
+                    ..gpu
+                };
+            }
+            if let Some(rt) = &rt {
+                gpu = rt.name(gpu);
+            }
+            self.record = cut_record(device, gpu)?;
+            self.gpu = gpu;
+            if let Some(l) = lists {
+                self.lists = l;
+                self.queue.set(gpu.queue_capacity);
+                self.candidates.set(gpu.candidate_capacity);
+            }
+            if let Some(rt) = rt {
+                self.clas.set(rt.sizes.clas);
+                self.jobs.set(rt.sizes.jobs);
+                self.keys.set(rt.sizes.keys / 2);
+                self.rt = rt;
+            }
         }
-        let make = |n| node_queues(device, n);
-        let queues = self.queues.fit(frame, period, floors.rt_queue, make);
-        let tables = self.fit_rt(device, frame, period);
-        queues.and(tables)
+        error.map_or(Ok(()), Err)
     }
 
-    /// Gives the built cuts the tables the frames want, or what of them fits the budget.
-    fn fit_rt(&mut self, device: &Device, frame: u64, period: u64) -> Result<()> {
+    /// The queues and candidate cut the frames want, when they differ from these.
+    fn grow_lists(&mut self, device: &Device, frame: u64, period: u64) -> Result<Option<Lists>> {
+        let resize = self.queue.resize().is_some() || self.candidates.resize().is_some();
+        if !resize || frame < self.retry {
+            return Ok(None);
+        }
+        Lists::new(device, self.queue.wanted(), self.candidates.wanted())
+            .map(Some)
+            .inspect_err(|e| {
+                if e.is_out_of_memory() {
+                    self.retry = frame + period;
+                }
+            })
+    }
+
+    /// The tables of the built cuts the frames want, or what of them fits the budget, when
+    /// they differ from these.
+    fn grow_rt(&mut self, device: &Device, frame: u64, period: u64) -> Result<Option<RtTables>> {
         let held = self.rt.sizes;
         let wanted = RtSizes {
             clas: self.clas.wanted(),
@@ -1082,7 +1058,7 @@ impl Cuts {
             keys: key_entries(self.keys.wanted()),
         };
         if wanted == held || frame < self.rt_retry.max(self.rt_memory_retry) {
-            return Ok(());
+            return Ok(None);
         }
         // The floors take what they take; the budget holds what the tables grow by past them.
         let floor = RtSizes::of(&self.floors);
@@ -1098,22 +1074,16 @@ impl Cuts {
         }
         self.clas_short = fit.clas < wanted.clas;
         if fit == held {
-            return Ok(());
+            return Ok(None);
         }
-        let rt = RtTables::new(device, fit, self.traced).inspect_err(|e| {
-            if e.is_out_of_memory() {
-                self.rt_memory_retry = frame + period;
-                self.clas_short = held.clas < wanted.clas;
-            }
-        })?;
-        let gpu = rt.name(self.gpu);
-        self.record = cut_record(device, gpu)?;
-        self.gpu = gpu;
-        self.clas.set(rt.sizes.clas);
-        self.jobs.set(rt.sizes.jobs);
-        self.keys.set(rt.sizes.keys / 2);
-        self.rt = rt;
-        Ok(())
+        RtTables::new(device, fit, self.traced)
+            .map(Some)
+            .inspect_err(|e| {
+                if e.is_out_of_memory() {
+                    self.rt_memory_retry = frame + period;
+                    self.clas_short = held.clas < wanted.clas;
+                }
+            })
     }
 
     fn readback(&self, slot: usize) -> &[u32] {
@@ -1150,130 +1120,7 @@ impl Cuts {
         );
     }
 
-    /// The root of the traversals of `f.frame`, which `self.ran` describes, with `flags`
-    /// (`TRAVERSE_*`).
-    fn root(&self, f: &CutInputs, flags: u32) -> TraverseRoot {
-        let queues = if flags & TRAVERSE_RASTER != 0 {
-            &self.raster.queues
-        } else {
-            &self.queues
-        };
-        let (queues, queue_capacity) = queues.gpu();
-        let (candidates, candidate_capacity) = self.candidates();
-        TraverseRoot {
-            scene: f.scene,
-            cut: self.record.gpu(),
-            raster_pixels: f.raster_pixels,
-            rt_pixels: f.rt_pixels,
-            culled_scale: f.culled_scale,
-            merge_pixels: f.merge_pixels,
-            slots: f.slots,
-            pass: 0,
-            flags,
-            models: self.sizes.models,
-            gather_scale: self.ran[self.written.slot(f.frame)].rt_scale,
-            view_count: f.view_count,
-            views: f.views,
-            queues,
-            candidates,
-            queue_capacity,
-            candidate_capacity,
-            _pad: 0,
-        }
-    }
-
-    /// The [`Self::root`]s of the passes 0 to `last` of a traversal, allocated before any is
-    /// recorded, so that a failure leaves no part of one in the frame.
-    fn roots(
-        &self,
-        device: &Device,
-        window: &UploadWindow,
-        f: &CutInputs,
-        flags: u32,
-        last: u32,
-    ) -> Result<Vec<GpuPtr<TraverseRoot>>> {
-        let root = self.root(f, flags);
-        (0..=last)
-            .map(|pass| window.put_root(device, &TraverseRoot { pass, ..root }))
-            .collect()
-    }
-
-    /// Records `passes` passes of a traversal from what its first queue holds, each with the one
-    /// of `roots` of its number, and empties the queues.
-    fn walk(
-        &self,
-        list: &mut CommandList<'_>,
-        p: &Pipelines,
-        k: &CutPipelines,
-        passes: u32,
-        roots: &[GpuPtr<TraverseRoot>],
-    ) {
-        let passes = passes.min(ARGS_PASSES);
-        if passes == 0 {
-            return;
-        }
-        for pass in 0..passes {
-            let grid = self.args.offset(3 * u64::from(pass));
-            sized(list, p, [k.args, k.traverse], roots[pass as usize], grid);
-        }
-        list.dispatch(p.get(k.finish), roots[passes as usize], [1, 1, 1]);
-        step(list);
-    }
-
-    /// Whether a view has drawn the scene in `frame`, so that [`Self::candidates`] holds its cut.
-    pub(crate) fn drawn(&self, frame: u64) -> bool {
-        self.raster.drawn == frame
-    }
-
-    /// The raster candidate cut and the items it holds at most.
-    pub(crate) fn candidates(&self) -> (GpuPtr<ClusterWork>, u32) {
-        self.raster.candidates.gpu()
-    }
-
-    /// Gives the raster candidate cut and its walk's queues the sizes the frames want, before the
-    /// first view that draws the scene in `frame` has it written ([`Self::draw`]). Without device
-    /// memory for them they stay as they are, with nothing at first, the error is returned, and
-    /// none is tried before `period` frames have passed.
-    pub(crate) fn fit_raster(&mut self, device: &Device, frame: u64, period: u64) -> Result<()> {
-        let RasterCut {
-            candidates, queues, ..
-        } = &mut self.raster;
-        let queues = queues.fit(frame, period, self.floors.raster_queue, |n| {
-            node_queues(device, n)
-        });
-        let candidates = candidates.fit(frame, period, self.floors.candidates, |n| {
-            work_list(device, n, "candidate cut")
-        });
-        queues.and(candidates)
-    }
-
-    /// Records the raster candidate cut of `f.frame`, whose ray-tracing cuts are recorded.
-    pub(crate) fn draw(
-        &mut self,
-        device: &Device,
-        window: &UploadWindow,
-        list: &mut CommandList<'_>,
-        p: &Pipelines,
-        k: &CutPipelines,
-        f: &CutInputs,
-    ) -> Result<()> {
-        let roots = self.roots(device, window, f, TRAVERSE_RASTER, f.passes)?;
-        let r0 = roots[0];
-        list.begin_pass("raster candidates", false);
-        list.dispatch(p.get(k.raster_init), r0, thread_grid(f.slots));
-        step(list);
-        if f.elements {
-            let grid = self.args.offset(ARGS_ELEMENTS);
-            sized(list, p, [k.element_args, k.raster_elements], r0, grid);
-        }
-        self.walk(list, p, k, f.passes, &roots);
-        list.end_pass();
-        self.raster.drawn = f.frame;
-        self.ran[self.written.slot(f.frame)].drawn = true;
-        Ok(())
-    }
-
-    /// Records the frame's traversal for the ray-tracing cuts and their cluster BLAS builds.
+    /// Records the frame's traversal and its cluster BLAS builds.
     pub(crate) fn record(
         &mut self,
         device: &Device,
@@ -1301,20 +1148,38 @@ impl Cuts {
             sizes: self.rt.sizes,
             bytes: self.rt.bytes,
             words,
-            drawn: false,
-            feedback: window.put_root(
-                device,
-                &FeedbackRoot {
-                    cut: self.record.gpu(),
-                    _pad: 0,
-                },
-            )?,
         };
-        let levels = admit_levels(f.slots);
-        let count = self.roots(device, window, f, flags, f.passes.max(levels))?;
-        let fill = self.roots(device, window, f, flags | TRAVERSE_FILL, f.passes)?;
-        let r0 = count[0];
-        let groups = |n: u32| thread_grid(n);
+        let base = TraverseRoot {
+            scene: f.scene,
+            cut: self.record.gpu(),
+            raster_pixels: f.raster_pixels,
+            rt_pixels: f.rt_pixels,
+            culled_scale: f.culled_scale,
+            merge_pixels: f.merge_pixels,
+            slots: f.slots,
+            pass: 0,
+            flags,
+            models: self.sizes.models,
+            gather_scale: rt_scale,
+            view_count: f.view_count,
+            views: f.views,
+        };
+        let root = |pass: u32, fill: bool| {
+            let flags = if fill { flags | TRAVERSE_FILL } else { flags };
+            window.put_root(
+                device,
+                &TraverseRoot {
+                    pass,
+                    flags,
+                    ..base
+                },
+            )
+        };
+        let r0 = root(0, false)?;
+        let groups = |n: u32| [n.div_ceil(64).max(1), 1, 1];
+        let step = |list: &mut CommandList<'_>| {
+            list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+        };
         list.begin_pass("traverse", false);
         let errors = if self.errors_unset { 32 * words } else { 0 };
         let cleared = self
@@ -1327,19 +1192,47 @@ impl Cuts {
             .max(errors)
             .max(FEEDBACK_BUCKETS)
             .max(4 * ADMIT_BUCKETS);
-        list.dispatch(p.get(k.clear), r0, thread_grid(cleared));
+        list.dispatch(p.get(k.clear), r0, groups(cleared));
         step(list);
         list.dispatch(p.get(k.init), r0, groups(f.slots));
         step(list);
         let args = self.args;
-        self.walk(list, p, k, f.passes, &count);
+        if f.elements {
+            list.dispatch(p.get(k.element_args), r0, [1, 1, 1]);
+            list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::DRAW_ARGUMENTS);
+            let grid = args.offset(ARGS_ELEMENTS).cast::<DispatchArgs>();
+            list.dispatch_indirect(p.get(k.raster_elements), r0, grid);
+            step(list);
+        }
+        let passes = f.passes.min(ARGS_PASSES);
+        let walk = |list: &mut CommandList<'_>, fill: bool| -> Result<()> {
+            for pass in 0..passes {
+                let r = root(pass, fill)?;
+                list.dispatch(p.get(k.args), r, [1, 1, 1]);
+                list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::DRAW_ARGUMENTS);
+                let grid = args.offset(3 * u64::from(pass)).cast::<DispatchArgs>();
+                list.dispatch_indirect(p.get(k.traverse), r, grid);
+                step(list);
+            }
+            Ok(())
+        };
+        if passes > 0 {
+            walk(list, false)?;
+            list.dispatch(p.get(k.finish), root(passes, false)?, [1, 1, 1]);
+            step(list);
+        }
         list.end_pass();
         list.begin_pass("admit cuts", false);
         for kernel in [k.assign, k.insert, k.rank] {
             list.dispatch(p.get(kernel), r0, groups(f.slots));
             step(list);
         }
-        let grid = dispatch_grid(self.sizes.models.max(1));
+        let meshes = self.sizes.models.max(1);
+        let grid = [
+            meshes.min(crate::raster::GRID_X),
+            meshes.div_ceil(crate::raster::GRID_X),
+            1,
+        ];
         if let Some((measure, resident)) = k.merging {
             list.dispatch(p.get(measure), r0, groups(f.slots));
             step(list);
@@ -1352,8 +1245,8 @@ impl Cuts {
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::DRAW_ARGUMENTS);
         // The later digits' passes run by grids `select` sizes: empty unless the digit before
         // left them cuts to order.
-        for level in 1..levels {
-            let r = count[level as usize];
+        for level in 1..admit_levels(f.slots) {
+            let r = root(level, false)?;
             let grids = args.offset(ARGS_ADMIT + 6 * u64::from(level - 1));
             list.dispatch_indirect(p.get(k.refine), r, grids.cast());
             step(list);
@@ -1364,16 +1257,32 @@ impl Cuts {
             list.dispatch(p.get(kernel), r0, groups(f.slots));
             step(list);
         }
+        // The feedback follows the copies past the admission, which ask for finer cuts.
+        let fb = window.put_root(
+            device,
+            &FeedbackRoot {
+                cut: self.record.gpu(),
+                _pad: 0,
+            },
+        )?;
+        list.dispatch(p.get(k.count), fb, groups(words));
+        step(list);
+        list.dispatch(p.get(k.feedback_select), fb, [1, 1, 1]);
+        step(list);
+        list.dispatch(p.get(k.write), fb, groups(words));
+        step(list);
         list.end_pass();
         list.begin_pass("fill cuts", false);
-        let filled = fill[0];
+        let fill = root(0, true)?;
         if let Some((_, resident)) = k.merging {
-            list.dispatch(p.get(resident), filled, grid);
+            list.dispatch(p.get(resident), fill, grid);
             step(list);
         }
-        list.dispatch(p.get(k.fill_roots), filled, groups(f.slots));
+        list.dispatch(p.get(k.fill_roots), fill, groups(f.slots));
         step(list);
-        self.walk(list, p, k, f.passes, &fill);
+        if passes > 0 {
+            walk(list, true)?;
+        }
         list.dispatch(p.get(k.prepare), r0, [1, 1, 1]);
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::DRAW_ARGUMENTS);
         let gather = args.offset(ARGS_GATHER).cast::<DispatchArgs>();
@@ -1417,38 +1326,9 @@ impl Cuts {
                     src: GpuAddress(0),
                 },
             );
+        } else {
+            step(list);
         }
-        list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
-        list.end_pass();
-        self.updates += 1;
-        self.errors_unset = true;
-        self.written.set(f.frame);
-        Ok(())
-    }
-
-    /// Records what `frame`'s traversals ask of the loading side and copies their figures back,
-    /// after the last view that may draw the scene.
-    pub(crate) fn record_feedback(
-        &mut self,
-        list: &mut CommandList<'_>,
-        p: &Pipelines,
-        k: &CutPipelines,
-        frame: u64,
-    ) {
-        let slot = self.written.slot(frame);
-        let Ran {
-            words,
-            feedback: root,
-            ..
-        } = self.ran[slot];
-        let groups = [words.div_ceil(64).max(1), 1, 1];
-        list.begin_pass("cut feedback", false);
-        list.dispatch(p.get(k.count), root, groups);
-        step(list);
-        list.dispatch(p.get(k.feedback_select), root, [1, 1, 1]);
-        step(list);
-        list.dispatch(p.get(k.write), root, groups);
-        self.errors_unset = false;
         let at = self.readback[slot].gpu();
         let words = u64::from(words);
         list.barrier(Stages::COMPUTE, Stages::TRANSFER, Hazards::empty());
@@ -1469,5 +1349,9 @@ impl Cuts {
         }
         list.barrier(Stages::TRANSFER, Stages::ALL, Hazards::empty());
         list.end_pass();
+        self.written.set(f.frame);
+        self.updates += 1;
+        self.errors_unset = false;
+        Ok(())
     }
 }

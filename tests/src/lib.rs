@@ -22,5 +22,3 @@ pub mod render;
 pub mod scene;
 #[cfg(feature = "shaders")]
 pub mod shaders;
-#[cfg(feature = "terrain")]
-pub mod terrain;

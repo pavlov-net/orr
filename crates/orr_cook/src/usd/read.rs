@@ -676,20 +676,6 @@ pub(super) struct Primvar {
 }
 
 impl Primvar {
-    /// The primvar whose elements are `values`, or those of them that `indices` name.
-    pub(super) fn new<const N: usize>(
-        values: Vec<[f64; N]>,
-        interp: Interpolation,
-        indices: Option<Vec<u32>>,
-    ) -> Self {
-        Self {
-            values: values.into_flattened(),
-            width: N,
-            interp,
-            indices: indices.map(|ix| ix.into_iter().map(|i| i as i32).collect()),
-        }
-    }
-
     /// How many elements it holds, by its indices where it has them.
     pub(super) fn len(&self) -> usize {
         match &self.indices {

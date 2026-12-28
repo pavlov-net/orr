@@ -66,9 +66,8 @@ pub struct ViewConstants {
     pub exposure_newest: u32,
     /// The slot this render writes.
     pub exposure_next: u32,
-    /// 1 where the view's [`OpaqueHook`](crate::OpaqueHook) draws over what its camera rays or its
-    /// raster found.
-    pub drawn: u32,
+    /// Zero.
+    pub _pad: u32,
 }
 
 /// How a view's material textures are filtered.
@@ -105,7 +104,7 @@ pub struct ExposureState {
 }
 
 /// A persistent camera's state between frames: its previous camera and exposure slots.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ViewHistoryId(pub u32);
 
 /// A perspective projection with reverse Z and an infinite far plane.
@@ -129,8 +128,9 @@ impl Projection {
         0.5 * height as f32 / (0.5 * self.fov_y).tan()
     }
 
-    /// [`pixels_per_radian`](Self::pixels_per_radian) as foliage pixel chains measure it: at the
-    /// rendering resolution, with the field of view held between 3° and 179°.
+    /// [`pixels_per_radian`](Self::pixels_per_radian) as foliage pixel chains measure it: at
+    /// the rendering resolution, with the field of view held between 3° and 179° as NVIDIA's
+    /// forest sample holds it (`getLodDistanceFactor`).
     pub fn foliage_pixels_per_radian(self, height: u32) -> f32 {
         Self {
             fov_y: self.fov_y.clamp(3f32.to_radians(), 179f32.to_radians()),
@@ -423,7 +423,6 @@ pub(crate) fn view_constants(
     cell_log2: u32,
     frame: u64,
     delta_time: f32,
-    drawn: bool,
 ) -> ViewConstants {
     let clip = clip_from_view(desc.projection, desc.output_extent);
     let clip_jittered = jittered(clip, desc.jitter, desc.render_extent);
@@ -475,6 +474,6 @@ pub(crate) fn view_constants(
         seed: desc.seed,
         exposure_newest,
         exposure_next,
-        drawn: drawn.into(),
+        _pad: 0,
     }
 }

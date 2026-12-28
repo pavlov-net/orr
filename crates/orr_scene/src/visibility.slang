@@ -41,7 +41,7 @@ public static const uint RASTER_OCCLUSION = 1; // the first pass tests the previ
 
 /// `RasterGpu.slot_visibility`, per instance slot.
 public static const uint SLOT_CULLED = 0;
-public static const uint SLOT_VISIBLE = 1;    ///< the first pass draws its clusters
+public static const uint SLOT_VISIBLE = 1;    ///< the first pass draws its clusters; a traced view may show it
 public static const uint SLOT_OCCLUDED = 2;   ///< the first pass found it occluded
 public static const uint SLOT_REVEALED = 3;   ///< the second pass draws its clusters
 
@@ -53,7 +53,6 @@ static const float SOFTWARE_MAX_PIXELS = 128.0;
 public struct RasterGpu
 {
     GBufferGpu gbuffer;       ///< what later passes read
-    ClusterWork* candidates;  ///< the scene's raster candidate cut, which the first pass culls; null in a traced view
     ClusterWork* work;        ///< what the second pass retests
     uint* args;               ///< workgroups x, y, z: work, software, smoke
     uint* draw_args;          ///< per DRAW_* list, each of its `draws` mesh draws' workgroups x, y, z
@@ -64,7 +63,7 @@ public struct RasterGpu
     uint* coverage;           ///< visible dielectric and presence clusters, for the layer tiles
     uint* smoke;              ///< visible clusters of smoke entries, for the froxels
     uint* counts;             ///< COUNT_*
-    uint* slot_visibility;    ///< per instance slot: SLOT_*; null in a traced view
+    uint* slot_visibility;    ///< per instance slot: SLOT_*
     uint* bin_args;           ///< per surface bin: x, y, z; then the resolve's sequence count
     uint* bin_tiles;          ///< per bin: tile_capacity tile indices
     uint64_t sequences;       ///< the resolve's device-generated sequences, one per bin at most
@@ -78,7 +77,6 @@ public struct RasterGpu
     WImage2D<float> hzb[16];   ///< `gbuffer.hzb`, per mip
     uint tiles_x;             ///< $8 \times 8$ tiles per row
     uint tile_capacity;        ///< tiles each bin's list holds
-    uint candidate_capacity;   ///< entries of `candidates`
     uint work_capacity;        ///< second-pass work items the list holds
     uint visible_capacity;     ///< visible clusters the list holds
     uint bins;                ///< surface bins: linked surfaces + 1
@@ -88,7 +86,6 @@ public struct RasterGpu
     uint draws;               ///< mesh draws over each DRAW_* list
     uint draw_groups;         ///< list entries one of them covers at most, whole rows of GRID_X
     uint draw_first;          ///< in the record a mesh draw takes: the first list entry it covers
-    uint _pad;                ///< zero
 }
 
 /// `RasterGpu.args` offsets.
@@ -110,23 +107,16 @@ public static const uint DRAW_LISTS = 4;     ///< the lists
 /// and still mark the pixel's layer tile, which keeps one resting on an opaque surface.
 public static const float LAYER_DEPTH_SLACK = 1e-3;
 
-/// The width of the rows a grid of workgroups covers what it reads in: the smallest maximum Vulkan
-/// allows. Every row is full, so a workgroup checks `grid_index` against the count of what it reads.
-[Host] public static const uint GRID_X = 65535;
+// Workgroup grids cover `n` groups in rows of GRID_X, the smallest maximum Vulkan allows. Every
+// row is full, so a workgroup checks `grid_index` against the count of what it reads.
+static const uint GRID_X = 65535;
 
-/// The width and height of a grid of `n` workgroups in rows of the largest width Vulkan allows;
-/// workgroups past `n` check `grid_index`.
-public uint2 grid_size(uint n)
-{
-    return uint2(min(n, GRID_X), (n + GRID_X - 1) / GRID_X);
-}
-
-/// The indirect dispatch arguments, at `args`, of a grid of `n` workgroups (`grid_size`).
+/// The indirect dispatch arguments, at `args`, of a grid of `n` workgroups in rows of the
+/// largest width Vulkan allows; workgroups past `n` check `grid_index`.
 public void write_grid(uint* args, uint n)
 {
-    uint2 size = grid_size(n);
-    args[0] = size.x;
-    args[1] = size.y;
+    args[0] = min(n, GRID_X);
+    args[1] = (n + GRID_X - 1) / GRID_X;
     args[2] = 1;
 }
 
@@ -134,12 +124,6 @@ public void write_grid(uint* args, uint n)
 public uint grid_index(uint3 group)
 {
     return group.y * GRID_X + group.x;
-}
-
-/// The index of dispatched thread `id` of such a grid, of workgroups of 64 threads along x.
-public uint grid_thread(uint3 id)
-{
-    return id.y * (64 * GRID_X) + id.x;
 }
 
 /// Sizes the mesh draws over list `list`'s `n` entries: draw $i$ takes them from
@@ -401,14 +385,11 @@ public bool box_near_eye(ViewConstants* v, Placement p, float3 lo, float3 hi)
     return true;
 }
 
-/// A view's last render of a scene, for kernels outside its raster that test what it saw: where
-/// that render placed the scene's copies.
+/// A view's last render of a scene, for kernels outside its raster that test what it saw.
 public struct SeenView
 {
     ViewConstants* view; ///< the view's constants
     Hzb hzb;             ///< its HZB (`GBufferGpu.hzb`) while that still holds the render, else none
-    uint current;        ///< nonzero for a render of this frame, which places copies as the frame does; else it placed them at their previous transforms
-    uint _pad;           ///< padding
 }
 
 /// Whether render `seen` saw none of the sphere at eye-relative `center` of `radius` m: it
@@ -688,7 +669,7 @@ DrawnTriangle drawn_triangle<D : IDrawn>(SceneRoot* s, ViewConstants* v, Visible
     i.primitive = triangle;
     i.scene = s;
     i.view = v;
-    i.data = consumer_data(s, m);
+    i.data = m.data != 0 ? m.data : s.surface_data;
     return D.triangle(i);
 }
 
@@ -885,11 +866,18 @@ public PrimaryHit primary_hit<D : IDrawn>(SceneRoot* s, ViewConstants* v, Visibl
         orthonormal_basis(-d, t, w);
         i.geometric_normal = -d;
         i.normal = -d;
-        i.set_frame(-d, float4(t, 1.0));
-        point_input(i, s, entry, point, p.point, pl);
+        i.frame_normal = -d;
+        i.tangent = float4(t, 1.0);
+        i.coat_frame_normal = -d;
+        i.coat_tangent = i.tangent;
         i.object_position = hit.object;
         i.object_normal = unit_direction(mul(transpose(pl.linear), -d));
+        i.object_to_render = pl.linear;
         i.vertex_color = producer_vertex_color(b, point);
+        i.vertex_user = b.vertex_user != nullptr ? uint3(b.vertex_user[point], 0, 0) : uint3(0);
+        i.cluster = vc.cluster;
+        i.primitive = triangle;
+        i.user_tag = s.producers[entry].user_tag;
         hit.origin = s.producers[entry].origin;
     }
     else if (may2(MAY2_SPLATS) && producer && s.batches[entry].splats != nullptr)
@@ -1004,7 +992,6 @@ public PrimaryHit primary_hit<D : IDrawn>(SceneRoot* s, ViewConstants* v, Visibl
     // offset and the resolve's normal variance across the quad sees little filter noise.
     i.context.tap = texture_tap(v, uint2(pixel_center) / 2, v.sample_index, v.seed, 0);
     i.uv[0].tap = i.uv[1].tap = i.context.tap;
-    i.context.chance = pick_chance(uint2(pixel_center), v.sample_index, v.seed, 0);
     i.instance = vc.instance;
     i.element = vc.element;
     i.material = side_material(s, material, i);
@@ -1016,7 +1003,7 @@ public PrimaryHit primary_hit<D : IDrawn>(SceneRoot* s, ViewConstants* v, Visibl
     i.view_direction = d;
     i.scene = s;
     i.view = v;
-    i.data = consumer_data(s, m);
+    i.data = m.data != 0 ? m.data : s.surface_data;
     hit.input = i;
     return hit;
 }

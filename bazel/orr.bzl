@@ -694,11 +694,7 @@ def _rerun_test(ctx):
             executable = program,
             runfiles = ctx.runfiles(ctx.files.data).merge(ctx.attr.test[DefaultInfo].default_runfiles),
         ),
-        RunEnvironmentInfo(
-            test.environment | env,
-            # Bazel would take an inherited one over `env`'s.
-            [name for name in test.inherited_environment if name not in env],
-        ),
+        RunEnvironmentInfo(test.environment | env, test.inherited_environment),
     ]
 
 rerun_test = rule(

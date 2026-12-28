@@ -1,10 +1,12 @@
-//! Plant families: foliage models of one archive whose copies place the same source geometry, baked
-//! together as van Antwerpen et al., "Real-time Path Tracing of Massive Dynamic Foliage" (HPG 2026)
-//! §7 optimizes the "families of plant models" that reference common meshes. A source geometry the
-//! family shares is one shape, its levels shrunk by the largest scale any copy of it takes; the
-//! family's cards models take one LOD 1 error, the one whose levels make the bytes of every model
-//! of the family least, unless their settings name it, and price and simplify a shared source for
-//! every copy of it in the family, whose copies share its cards in every model or in none.
+//! Plant families: foliage models of one archive whose copies place the same source geometry,
+//! baked together as van Antwerpen et al., "Real-time Path Tracing of Massive Dynamic Foliage"
+//! (HPG 2026) §7 optimizes the "families of plant models" that reference common meshes, after
+//! NVIDIA's sample (`plant_lod_bake.cpp`: `groupPlantsBySharedGeometry`, `createInstancesLods`;
+//! vk_forest_ray_tracing, Apache 2.0). A source geometry the family shares is one shape, its
+//! levels shrunk by the largest scale any copy of it takes; the family's cards models take one
+//! LOD 1 error, the one whose levels make the bytes of every model of the family least, unless
+//! their settings name it, and price and simplify a shared source for every copy of it in the
+//! family, whose copies share its cards in every model or in none.
 
 use std::sync::{Arc, Mutex, OnceLock};
 

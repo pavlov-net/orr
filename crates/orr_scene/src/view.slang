@@ -53,7 +53,7 @@ public struct ViewConstants
     uint seed;                         ///< `ViewDesc::seed`
     uint exposure_newest;              ///< the slot the last render wrote
     uint exposure_next;                ///< the slot this render writes
-    uint drawn;                        ///< 1 where the view's opaque hook draws over what its camera rays or its raster found
+    uint _pad;                         ///< zero
 }
 
 /// `ViewConstants.texture_filter`.

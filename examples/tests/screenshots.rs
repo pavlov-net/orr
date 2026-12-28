@@ -524,7 +524,7 @@ impl StillShowcase {
         f.end().expect("end frame");
     }
 
-    /// The hierarchy nodes the scene's traversal visits for these views of the still
+    /// The raster candidate clusters the scene's traversal chooses for these views of the still
     /// camera, rendered together with their reconstruction requests, and prepared before the
     /// scene update or not, once every page they want is resident.
     fn detail(&mut self, views: &[([u32; 2], Reconstruction)], prepared: bool) -> u32 {
@@ -591,7 +591,7 @@ impl StillShowcase {
             .expect("render queue")
             .wait(last.expect("a frame"), Duration::from_secs(30))
             .expect("wait");
-        let detail = self.renderer.stats().cuts.nodes;
+        let detail = self.renderer.stats().cuts.candidate_clusters;
         for history in histories {
             self.renderer.destroy_view_history(history);
         }
@@ -613,7 +613,7 @@ fn scene_detail_follows_the_render_size_of_its_sharpest_view() {
     let coarse = still.detail(&[(small, off)], false);
     assert!(
         native > coarse,
-        "nodes: {native} at {large:?}, {coarse} at {small:?}"
+        "clusters: {native} at {large:?}, {coarse} at {small:?}"
     );
     assert_eq!(still.detail(&[(large, off)], true), native);
     let both = [(small, off), (large, off)];

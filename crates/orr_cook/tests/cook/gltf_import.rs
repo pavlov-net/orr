@@ -7,6 +7,7 @@ use crate::common::float_ktx2;
 use crate::common::glb;
 
 use std::assert_matches;
+use std::collections::HashMap;
 use std::path::Path;
 
 use crate::common::fresh;
@@ -1154,12 +1155,13 @@ fn material_textures_bind_their_slots() {
     let (a, _) = cook(&path, GltfSettings::default()).unwrap();
     let e = a.find(AssetId::from_name("g/material/0")).unwrap();
     let m = Material::from_bytes(&read(&a, &a.blobs(e)[0])).unwrap();
-    let roles = [
+    let roles: HashMap<usize, &str> = [
         (slot::SPECULAR_WEIGHT, "specular_weight"),
         (slot::COAT, "coat"),
         (slot::TRANSMISSION, "transmission"),
         (slot::SUBSURFACE_COLOR, "subsurface_color"),
-    ];
+    ]
+    .into();
     for (s, role) in roles {
         assert_eq!(
             m.textures[s].texture,

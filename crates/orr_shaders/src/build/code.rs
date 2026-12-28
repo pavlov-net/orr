@@ -36,7 +36,11 @@ pub(super) struct Unit<'a> {
 
 impl Unit<'_> {
     fn load(&self, session: &Session, source: &str) -> Result<Module, String> {
-        session.load(self.module, &session.path(self.path), source)
+        session.load(
+            &self.name.replace('/', "."),
+            &session.path(self.path),
+            source,
+        )
     }
 }
 
@@ -696,25 +700,6 @@ pub(super) struct Fresh {
     pub(super) resolved: Vec<super::vfs::Resolved>,
 }
 
-/// Why a module has no code from its sources.
-pub(super) struct Rejected {
-    pub(super) message: String,
-    /// What every path the sessions asked about resolved to, for this module and those before it.
-    #[cfg(feature = "hot-reload")]
-    pub(super) resolved: Vec<super::vfs::Resolved>,
-}
-
-/// Before the sessions read anything.
-impl From<String> for Rejected {
-    fn from(message: String) -> Self {
-        Self {
-            message,
-            #[cfg(feature = "hot-reload")]
-            resolved: Vec::new(),
-        }
-    }
-}
-
 impl Held {
     fn open(
         global: &GlobalSession,
@@ -739,7 +724,7 @@ pub(super) fn compile_code(
     entry: &ManifestModule,
     variant: Variant,
     store: Option<&Path>,
-) -> Result<Fresh, Rejected> {
+) -> Result<Fresh, String> {
     let recipe = manifest.recipe(entry);
     let json = serde_json::to_vec(recipe).map_err(|e| e.to_string())?;
     let id = (
@@ -755,12 +740,7 @@ pub(super) fn compile_code(
             Held::open(&GlobalSession::new(&lib)?, id, recipe)?
         }
     };
-    let fresh =
-        compile_in(&mut held, recipe, entry, variant, store).map_err(|message| Rejected {
-            message,
-            #[cfg(feature = "hot-reload")]
-            resolved: held.sources.resolved(),
-        })?;
+    let fresh = compile_in(&mut held, recipe, entry, variant, store)?;
     // A failed compile can leave a module half loaded, so only these are used again.
     HELD.set(Some(held));
     Ok(fresh)
@@ -789,16 +769,6 @@ fn compile_in(
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let read = iter::once(&entry.kernel).chain(links.iter().map(|l| &l.path));
-    if !held
-        .sources
-        .points(&Target::KERNEL, read)
-        .is_subset(&entry.points)
-    {
-        return Err(
-            "rebuild required: it uses a link point that it did not at the build".to_owned(),
-        );
-    }
     let unit = Unit {
         name: &entry.name,
         module: &entry.module,
@@ -966,10 +936,10 @@ pub(super) fn stored_code(
 ) -> Result<Code, KernelError> {
     let key = manifest.key_now(entry);
     crate::kernel::stored(dir, &variant.key(&key), || {
-        let fresh = compile_code(manifest, entry, variant, Some(dir)).map_err(|rejected| {
+        let fresh = compile_code(manifest, entry, variant, Some(dir)).map_err(|message| {
             KernelError::Compile {
                 module: entry.name.clone(),
-                message: rejected.message,
+                message,
             }
         })?;
         Ok((fresh.code, fresh.key))
