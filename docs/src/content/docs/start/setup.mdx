@@ -7,29 +7,15 @@ sidebar:
 
 import { Tabs, TabItem } from "@astrojs/starlight/components";
 
-Before building an app with orr (or running its examples), you need a few OS tools and
+Before building an app with orr (or running its examples), you need Rust, a few OS tools and
 the Slang compiler orr compiles its shaders with. You only have to do this once per machine, and
-update Slang when a newer commit of orr changes the version it needs.
+update Rust and Slang when a newer commit of orr changes the versions it needs.
 
-## 1. Install Rust
+## 1. Install Rust and Slang
 
-Install Rust with [rustup](https://rustup.rs/). orr tracks a recent Rust release (pinned in its
-`rust-toolchain.toml` and checked via `rust-version` in `Cargo.toml`).
-
-Make sure your toolchain is up to date:
-
-```sh
-rustup update
-```
-
-When you run commands inside a checkout of `orr`, `rustup` automatically installs the toolchain
-listed in `rust-toolchain.toml`.
-
-## 2. Install Slang
-
-orr needs one exact version of [Slang](https://shader-slang.org/), and a build without it says
-which. In a checkout of orr, [mise](https://mise.jdx.dev/) installs that version and sets
-`SLANG_DIR` to it:
+orr needs a recent Rust release, which its `rust-toolchain.toml` pins, and one exact version of
+[Slang](https://shader-slang.org/). In a checkout of orr, [mise](https://mise.jdx.dev/) installs
+both and sets `SLANG_DIR`, which tells the build where Slang is:
 
 ```sh
 mise trust
@@ -37,18 +23,23 @@ mise install
 ```
 
 [Activate mise](https://mise.jdx.dev/getting-started.html) in your shell for `cargo` to see
-`SLANG_DIR`, or run it as `mise exec -- cargo build`. After pulling a commit that changes the
+`SLANG_DIR`, or run it as `mise exec -- cargo build`. After pulling a commit that changes either
 version, run `mise install` again.
 
-Without mise, download the [Slang release](https://github.com/shader-slang/slang/releases) for your
-platform, unpack it, and set the `SLANG_DIR` environment variable to the directory's absolute path.
-On macOS, download with `curl`, because the system can refuse to load libraries a browser
-downloaded.
+### Without mise
+
+Install Rust with [rustup](https://rustup.rs/), or run `rustup update` if you have it. Inside a
+checkout of orr, `rustup` installs the toolchain `rust-toolchain.toml` lists by itself.
+
+Download the [Slang release](https://github.com/shader-slang/slang/releases) for your platform,
+unpack it, and set the `SLANG_DIR` environment variable to the directory's absolute path. A build
+without the right version says which it needs. On macOS, download with `curl`, because the system
+can refuse to load libraries a browser downloaded.
 
 If you have the [Vulkan SDK](https://vulkan.lunarg.com/sdk/home) that ships that version, its Slang
 works too: with `SLANG_DIR` unset, orr uses the SDK that `VULKAN_SDK` names.
 
-## 3. Install OS dependencies and platform SDKs
+## 2. Install OS dependencies and platform SDKs
 
 Choose your operating system below.
 

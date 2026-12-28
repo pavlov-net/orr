@@ -21,3 +21,7 @@ checksum = "sha256:b02d0ed88d9268734266d41f42b9b813aa55df7aef0d7356bce8f27eaf14b
 # orr takes an empty SLANG_DIR as unset.
 [env]
 SLANG_DIR = { value = "{{ tools['http:slang']?.path | default(value='') }}", tools = true }
+
+# Installs Rust at the version and with the components rust-toolchain.toml gives.
+[settings]
+idiomatic_version_file_enable_tools = ["rust"]
