@@ -75,6 +75,7 @@
 mod accel;
 mod air;
 mod arena;
+mod brightness;
 mod capacity;
 mod clas_pool;
 mod clusters;

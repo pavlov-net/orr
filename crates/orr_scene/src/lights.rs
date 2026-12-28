@@ -31,6 +31,10 @@ pub struct LightTables {
     /// Clusters the set producers' batches hold between them at most, and room to spare: it
     /// grows as the tables do, and no frame's producers emit more.
     pub producer_clusters: u32,
+    /// How many times, wrapping, point, sphere and rect lights set anew changed enough of the lamplight
+    /// around the scene's foci that light kept from earlier frames is out of date. Flicker doesn't
+    /// count, nor does an emissive surface.
+    pub brightness_changes: u32,
 }
 
 /// A light. Colors are linear Rec.2020. A point, sphere or rect light without `shadows` lights
@@ -306,11 +310,13 @@ pub(crate) struct LightKinds {
     set: std::collections::HashMap<u32, crate::SceneFeatures>,
     /// Per feature bit, the lights that bring it.
     counts: std::collections::HashMap<u64, u32>,
+    pub(crate) brightness: crate::brightness::Brightness,
 }
 
 impl LightKinds {
     /// Records what light `id` now is.
     pub(crate) fn set(&mut self, id: u32, light: Option<&Light>) {
+        self.brightness.set(id, light);
         let now = light.map(light_features);
         let was = match now {
             Some(f) => self.set.insert(id, f),

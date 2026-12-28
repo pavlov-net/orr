@@ -1978,6 +1978,7 @@ impl Scene {
             entries: self.tables.emissive.capacity(),
             producers: self.tables.producers.capacity(),
             producer_clusters: cpu.producer_cluster_room,
+            brightness_changes: cpu.lights.brightness.changes,
         }
     }
 
