@@ -1,4 +1,4 @@
-// The scene's air over points on the ground, as what trails its gusts by a given lag feels it.
+// The scene's air over points on the ground, or as trees there feel it.
 #include "orr_root.h"
 import orr_scene;
 
@@ -8,7 +8,7 @@ struct Root
     float2* points; // `count`: x and z in render space
     float2* winds;  // of each
     uint count;
-    float lag;      // s
+    uint trees;     // whether trees feel it
 }
 ORR_ROOT(Root);
 
@@ -19,5 +19,5 @@ void main(uint3 id: SV_DispatchThreadID)
     if (id.x >= root.count)
         return;
     float2 p = root.points[id.x];
-    root.winds[id.x] = air_at(root.scene.air, float3(p.x, 0.0, p.y), root.lag);
+    root.winds[id.x] = air_at(root.scene.air, float3(p.x, 0.0, p.y), root.trees != 0);
 }
