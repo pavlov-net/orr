@@ -10,16 +10,16 @@ use orr::scene::{PipelineId, SceneCompute, WorldPos};
 use orr_math::{DVec2, DVec3, Vec2, Vec3};
 use orr_shaders::bytemuck::Zeroable;
 
-use super::chart::{Chart, Here, Placement};
 use super::shore::{Land, Maps, Shore};
 use super::spectrum::{Density, Spectrum, gaussian_pair, pcg};
+use crate::chart::Here;
 use crate::gpu::{CascadeGpu, OceanGpu};
 use crate::ground::LandData;
 use crate::shaders::ocean::waves::{
     OCEAN_MAX_CASCADES, OCEAN_MAX_LEVELS, OCEAN_MAX_SIZE, OCEAN_STRAYS,
 };
 use crate::shaders::ocean::{cascade, mips, patches, query, shore};
-use crate::{Error, Result};
+use crate::{Chart, Error, Placement, Result};
 
 /// Levels one dispatch of the mip kernel writes, `STEPS` in `mips.slang`.
 const MIP_STEPS: usize = 5;
@@ -178,11 +178,6 @@ impl Ocean {
         if !(self.foam.softness > 0.0 && self.foam.coverage >= 0.0) {
             return Err(Error::Input(
                 "foam's softness is above 0 and its coverage at least 0",
-            ));
-        }
-        if self.shore.is_some() && (self.chart.radius.is_finite() || self.chart.up != DVec3::Y) {
-            return Err(Error::Input(
-                "an ocean with a shore is level, as the land is",
             ));
         }
         Ok(())
@@ -604,7 +599,8 @@ impl OceanState {
     }
 
     /// The land the next [`record`](Self::record) reads for a sea with a [`shore`](Ocean::shore): the
-    /// record that the linked land takes for the world point `origin`, as
+    /// record that the linked land takes for the origin `origin`, a point of the ocean's own chart as
+    /// [`Chart::land`] gives them, as
     /// [`FrameInput::land`](crate::ground::FrameInput::land) has it for the ground's. Give it each
     /// frame: the maps follow the viewer, and a land that changes shows in them within as many frames
     /// as there are.
@@ -747,7 +743,7 @@ impl OceanState {
         block.shore_sampler = self.shore_sampler;
         if let Some(maps) = &mut self.maps {
             let land = self.land.take();
-            maps.record(cx, self.pipelines, &self.desc.chart, at, land, &mut block)?;
+            maps.record(cx, self.pipelines, at, land, &mut block)?;
         }
         block.shortest = shortest(&self.desc);
         block.strays = self.strays;

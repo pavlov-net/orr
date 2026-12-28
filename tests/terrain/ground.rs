@@ -12,6 +12,7 @@ use orr_scene::{
     Lens, ProducerClusterGpu, Projection, RasterView, RendererDesc, SceneId, TextureFilter,
     ViewDesc, tessellation,
 };
+use orr_terrain::Chart;
 use orr_terrain::ground::{
     Beds, FrameInput, Ground, GroundDesc, GroundSettings, LandData, Layer, Pipelines,
 };
@@ -45,12 +46,18 @@ fn tolerance(fov_y: f32, t: f64) -> f64 {
     0.002 + 1.5 * f64::from(DICE_PIXELS) * pixel * t
 }
 
-/// Where the ray from `eye` toward `dir` meets the land moved up by `off` tolerances, in m from
-/// `eye`, if it does within the ground's range.
-fn meets(eye: DVec3, dir: DVec3, fov_y: f32, off: f64) -> Option<f64> {
+/// Where the ray from `eye` in the world toward `dir` meets the land that lies over `chart` about
+/// `zero`, moved up by `off` tolerances, in m from `eye`, if it does within the ground's range.
+fn meets(
+    (chart, zero): (&Chart, DVec3),
+    eye: DVec3,
+    dir: DVec3,
+    fov_y: f32,
+    off: f64,
+) -> Option<f64> {
     let mut t = 0.0;
     while t < f64::from(RANGE) {
-        let p = eye + dir * t;
+        let p = chart.land(eye + dir * t) - zero;
         let above = p.y - land(DVec2::new(p.x, p.z)) - off * tolerance(fov_y, t);
         if above < 1e-6 {
             return Some(t);
@@ -74,6 +81,8 @@ struct Site {
     scene: SceneId,
     history: ViewHistoryId,
     ground: Ground,
+    /// Where the land's points lie in the world.
+    chart: Chart,
     zero: DVec3,
     /// How much the land rises per m along x; 0 for the hills.
     slope: f32,
@@ -87,6 +96,11 @@ struct Site {
 impl Site {
     /// A ground of two layers of plain colors, `REDS`, that `layer` has changed.
     fn new(layer: fn(Layer) -> Layer) -> Self {
+        Self::on(Chart::default(), layer)
+    }
+
+    /// [`Self::new`] on `chart`.
+    fn on(chart: Chart, layer: fn(Layer) -> Layer) -> Self {
         let desc = RendererDesc {
             kernels: &linked_ground::KERNELS,
             dice_pixels: DICE_PIXELS,
@@ -126,6 +140,7 @@ impl Site {
                 pipelines,
                 surface: linked_ground::surface::GROUND,
                 displacement: linked_ground::displacement::GROUND,
+                chart,
                 settings: GroundSettings {
                     range: RANGE,
                     // As many as the finest dicing takes.
@@ -146,6 +161,7 @@ impl Site {
             scene,
             history,
             ground,
+            chart,
             zero: DVec3::ZERO,
             slope: 0.0,
             mixed: 0.0,
@@ -180,6 +196,27 @@ impl Site {
         assert_clean();
     }
 
+    /// Point `p` of the land in the world.
+    fn world(&self, p: DVec3) -> DVec3 {
+        let p = self.zero + p;
+        self.chart.world(DVec2::new(p.x, p.z), p.y)
+    }
+
+    /// Point `p` of the world in the ground's space with its origin at `origin`.
+    fn in_space(&self, p: DVec3, origin: DVec3) -> Vec3 {
+        let at = DVec2::new(origin.x, origin.z);
+        let from = p - self.chart.world(at, origin.y);
+        DVec3::from(self.chart.axes(at).map(|a| a.dot(from))).as_vec3()
+    }
+
+    /// Turns a view at `eye` toward `target`, both in the land's space, with the zenith at the eye up.
+    fn rotation(&self, eye: DVec3, target: DVec3) -> Quat {
+        let from = self.world(eye);
+        let up = (self.world(eye + DVec3::Y) - from).as_vec3();
+        let toward = (self.world(target) - from).as_vec3();
+        orr_math::camera::rh::view::look_at_quat(Vec3::ZERO, toward, up.normalize()).inverse()
+    }
+
     /// What a view of `fov_y` from `eye` toward `target`, both in the land's space, shows after
     /// `frames` frames there, and the ground's triangles relative to `eye`.
     fn look(
@@ -192,6 +229,7 @@ impl Site {
         let mut seen = (Vec::new(), Vec::new());
         for frame in 0..frames {
             self.frame += 1;
+            let (at, turn) = (self.world(eye), self.rotation(eye, target));
             let list = [self.scene];
             let mut f = self
                 .r
@@ -201,7 +239,6 @@ impl Site {
                     display: None,
                 })
                 .unwrap();
-            let at = self.zero + eye;
             let origin = self.ground.origin(at);
             let block = u64::from(self.frame) % self.place.len();
             let from = (origin - self.zero).as_vec3();
@@ -231,7 +268,7 @@ impl Site {
                     scene: self.scene,
                     history: self.history,
                     position: at,
-                    rotation: rotation(eye, target),
+                    rotation: turn,
                     projection: Projection { fov_y, near: 0.05 },
                     lens: Lens::default(),
                     render_extent: UVec2::from(EXTENT),
@@ -248,18 +285,12 @@ impl Site {
             if frame + 1 == frames {
                 seen = (
                     rays(&view),
-                    triangles(&view, entry, (at - origin).as_vec3()),
+                    triangles(&view, entry, self.in_space(at, origin)),
                 );
             }
         }
         seen
     }
-}
-
-fn rotation(eye: DVec3, target: DVec3) -> Quat {
-    let view =
-        orr_math::camera::rh::view::look_at_quat(Vec3::ZERO, (target - eye).as_vec3(), Vec3::Y);
-    view.inverse()
 }
 
 /// The unit direction of the camera ray through the center of pixel `i`.
@@ -402,6 +433,54 @@ fn open_edges(triangles: &[[Vec3; 3]]) -> Vec<[Vec3; 2]> {
         .collect()
 }
 
+/// Checks that the ground of a view as [`Site::look`] takes it lies on the land in every pixel and
+/// camera ray, without holes, and shows each layer where the land puts it.
+fn lies_on_the_land(site: &mut Site, eye: DVec3, target: DVec3, fov_y: f32, frames: u32) {
+    let (seen, triangles) = site.look(eye, target, fov_y, frames);
+    let open = open_edges(&triangles);
+    assert!(
+        open.is_empty(),
+        "{eye}: {} open edges, such as {:?}",
+        open.len(),
+        &open[..open.len().min(6)]
+    );
+    let turn = site.rotation(eye, target);
+    let (land, from) = ((&site.chart, site.zero), site.world(eye));
+    let (mut met, mut layered) = (0, 0);
+    for (i, s) in seen.iter().enumerate() {
+        let dir = pixel_ray(turn, fov_y, i);
+        // A ray that meets the land as far down as the ground may lie meets the ground, before
+        // that and not before the land as far up.
+        let (Some(first), Some(last)) = (
+            meets(land, from, dir, fov_y, 1.0),
+            meets(land, from, dir, fov_y, -1.0),
+        ) else {
+            continue;
+        };
+        met += 1;
+        for (what, t) in [("raster", s.raster), ("ray", s.traced)] {
+            let t = f64::from(t);
+            assert!(
+                first <= t && t <= last,
+                "{eye}: the {what} at pixel {i} meets the ground {t} m off, not {first} to {last}"
+            );
+        }
+        // Which layer lies there, but for the few m where a pixel holds some of both.
+        let z = (site.chart.land(from + dir * f64::from(s.raster)) - site.zero).z;
+        if z.abs() > 0.05 + 0.02 * last {
+            layered += 1;
+            let red = REDS[usize::from(z > 0.0)];
+            assert!(
+                (s.red - red).abs() < 0.01,
+                "{eye}: pixel {i} at z = {z} is {}, not {red}",
+                s.red
+            );
+        }
+    }
+    let pixels = (EXTENT[0] * EXTENT[1]) as usize;
+    assert!(met > pixels / 3 && layered > met / 2, "{met}, {layered}");
+}
+
 /// The ground lies on the land in every pixel and camera ray, without holes, wherever the eye is
 /// and right after it moves, far from the world's zero too, and each layer shows where the land puts
 /// it.
@@ -428,47 +507,31 @@ fn the_ground_lies_on_the_land_in_the_raster_and_in_rays() {
         (DVec3::ZERO, low, near, 0.2, 12),
     ] {
         site.zero = zero;
-        let (seen, triangles) = site.look(eye, target, fov_y, frames);
-        let open = open_edges(&triangles);
-        assert!(
-            open.is_empty(),
-            "{eye}: {} open edges, such as {:?}",
-            open.len(),
-            &open[..open.len().min(6)]
-        );
-        let turn = rotation(eye, target);
-        let (mut met, mut layered) = (0, 0);
-        for (i, s) in seen.iter().enumerate() {
-            let dir = pixel_ray(turn, fov_y, i);
-            // A ray that meets the land as far down as the ground may lie meets the ground, before
-            // that and not before the land as far up.
-            let (Some(first), Some(last)) =
-                (meets(eye, dir, fov_y, 1.0), meets(eye, dir, fov_y, -1.0))
-            else {
-                continue;
-            };
-            met += 1;
-            for (what, t) in [("raster", s.raster), ("ray", s.traced)] {
-                let t = f64::from(t);
-                assert!(
-                    first <= t && t <= last,
-                    "{eye}: the {what} at pixel {i} meets the ground {t} m off, not {first} to {last}"
-                );
-            }
-            // Which layer lies there, but for the few m where a pixel holds some of both.
-            let z = eye.z + dir.z * f64::from(s.raster);
-            if z.abs() > 0.05 + 0.02 * last {
-                layered += 1;
-                let red = REDS[usize::from(z > 0.0)];
-                assert!(
-                    (s.red - red).abs() < 0.01,
-                    "{eye}: pixel {i} at z = {z} is {}, not {red}",
-                    s.red
-                );
-            }
-        }
-        let pixels = (EXTENT[0] * EXTENT[1]) as usize;
-        assert!(met > pixels / 3 && layered > met / 2, "{met}, {layered}");
+        lies_on_the_land(&mut site, eye, target, fov_y, frames);
+    }
+    site.close();
+}
+
+/// The land's points lie on a planet too, here one whose curve hides what is 100 m off, where its chart
+/// has shrunk and turned from what it is at its origin.
+#[test]
+fn the_ground_lies_on_the_land_around_a_planet() {
+    let up = DVec3::new(0.3, 0.9, -0.2).normalize();
+    let chart = Chart {
+        origin: DVec3::new(3000.0, -200.0, 70.0),
+        up,
+        x: up.any_orthonormal_vector(),
+        radius: 2000.0,
+    };
+    let mut site = Site::on(chart, |l| l);
+    let over = DVec3::new(41.3, 9.0, 5.5);
+    let at_hills = DVec3::new(30.0, 0.0, 4.0);
+    for (zero, eye, target) in [
+        (DVec3::ZERO, DVec3::new(-20.0, 1.7, -3.0), at_hills),
+        (DVec3::new(896.0, 0.0, -640.0), over, at_hills),
+    ] {
+        site.zero = zero;
+        lies_on_the_land(&mut site, eye, target, 0.9, 4);
     }
     site.close();
 }
@@ -493,7 +556,7 @@ fn blocks_of_rock_neither_fold_nor_tear_the_ground() {
     let (mut folded, mut whole) = (0.0, 0.0);
     let (mut nearest, mut farthest) = (f32::MAX, f32::MIN);
     // What the eye sees: the rest is diced coarsely.
-    let view = rotation(eye, foot).inverse();
+    let view = site.rotation(eye, foot).inverse();
     let seen = |p: Vec3| {
         let p = view * p;
         let high = (0.5 * FOV_Y).tan() * -p.z;

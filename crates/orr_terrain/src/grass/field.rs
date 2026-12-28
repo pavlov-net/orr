@@ -25,7 +25,7 @@ use crate::shaders::grass::blades::{CASTER_SLICE_CHORD, CASTER_SLICE_EXACT, FULL
 use crate::shaders::grass::{blade_casters, blade_draw, blade_items, blades};
 use crate::shaders::orr_scene::visibility::GRID_X;
 use crate::space::{Space, origin};
-use crate::{Error, Result};
+use crate::{Chart, Error, Result};
 
 /// `Field.counts`.
 const FIELD_COUNTS: usize = blades::FIELD_COUNTS as usize;
@@ -439,7 +439,7 @@ impl Grass {
             for (&id, record) in placed.materials.iter().zip(&records) {
                 materials.update(id, record)?;
             }
-            placed.space.follow(scene, eye)?;
+            placed.space.follow(scene, &Chart::default(), eye)?;
             return Ok(*placed);
         }
         let traced = materials.create(&records[0])?;
@@ -447,7 +447,7 @@ impl Grass {
             .create(&records[1])
             .inspect_err(|_| materials.remove(traced))?;
         let ids = [traced, drawn];
-        let placed = Space::new(scene, eye).and_then(|space| {
+        let placed = Space::new(scene, &Chart::default(), eye).and_then(|space| {
             let placed = Placed {
                 space,
                 materials: ids,

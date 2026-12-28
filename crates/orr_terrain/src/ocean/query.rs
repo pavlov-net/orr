@@ -16,7 +16,7 @@ pub struct OceanQuery {
     pub frame: u64,
     /// Seconds the sea had run for ([`OceanState::time`]).
     pub time: f64,
-    /// The points of the water's [`Chart`](super::Chart) asked for, m.
+    /// The points of the water's [`Chart`](crate::Chart) asked for, m.
     pub points: Vec<DVec2>,
     /// The water above each point.
     pub samples: Vec<OceanSample>,

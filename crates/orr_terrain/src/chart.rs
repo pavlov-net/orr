@@ -1,16 +1,18 @@
-//! The plane the waves are laid out on, and where its points lie on the water's rest surface.
+//! The flat chart that the land and the waves are functions of, and where its points lie in the world.
 
 use orr_math::{Affine3, DVec2, DVec3, Mat3};
 
 use crate::{Error, Result};
 
-/// Where the water rests: a plane, or a sphere, with a flat chart of it that the waves are
-/// functions of.
+/// Where the water rests: a plane, or a planet's sphere, with a flat chart of it that the land's
+/// heights and the waves are functions of. The land's own points are the chart's: m along its x and z,
+/// and in y the height over the rest surface.
 ///
 /// The chart of a sphere is its stereographic projection from the point opposite
 /// [`origin`](Self::origin). It keeps angles, so waves keep their shape and slopes wherever they
-/// are, and lengths near the origin: a meter of the chart is $1/(1 + (d/2R)^2)$ m of the surface
-/// $d$ m of the chart away, 0.6% less at 1000 km. Waves are that much smaller there. Keep the
+/// are, as slopes of the land do, and lengths near the origin: a meter of the chart is $1/(1 + (d/2R)^2)$ m of the surface
+/// $d$ m of the chart away, 0.6% less at 1000 km. Waves and hills are that much smaller
+/// there. Keep the
 /// viewer within a quarter of the way around the sphere of the origin.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Chart {
@@ -44,7 +46,7 @@ impl Chart {
         }
     }
 
-    pub(super) fn check(&self) -> Result<()> {
+    pub(crate) fn check(&self) -> Result<()> {
         let unit = |v: DVec3| (v.length() - 1.0).abs() < 1e-6;
         if self.radius.is_nan() || self.radius <= 0.0 {
             return Err(Error::Input("the water's radius is above 0 m"));
@@ -58,7 +60,7 @@ impl Chart {
     }
 
     /// One over the sphere's diameter, 1/m; 0 for a plane.
-    pub(super) fn curvature(&self) -> f64 {
+    pub(crate) fn curvature(&self) -> f64 {
         0.5 / self.radius
     }
 
@@ -89,6 +91,18 @@ impl Chart {
         )
     }
 
+    /// World point `p` as the land has it: its chart's point in x and z, and its height over the rest
+    /// surface in y, m.
+    pub fn land(&self, p: DVec3) -> DVec3 {
+        let (at, height) = self.locate(p);
+        DVec3::new(at.x, height, at.y)
+    }
+
+    /// Whether the land's points are the world's own.
+    pub(crate) fn is_world(&self) -> bool {
+        *self == Self::default()
+    }
+
     /// Meters of the rest surface per meter of the chart at `at`, m.
     pub fn scale(&self, at: DVec2) -> f64 {
         1.0 / (1.0 + (self.curvature() * at).length_squared())
@@ -108,7 +122,7 @@ impl Chart {
 }
 
 /// What places the water around the viewer this frame, from
-/// [`OceanPatches::follow`](super::OceanPatches::follow).
+/// [`OceanPatches::follow`](crate::ocean::OceanPatches::follow).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Placement {
     /// The anchor of the transform group that holds the water's transform.
@@ -120,14 +134,14 @@ pub struct Placement {
 /// The frame the water's positions are relative to: on the rest surface at a point of the chart,
 /// x and z along the chart's there and y the zenith.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Here {
+pub(crate) struct Here {
     pub at: DVec2,
     pub origin: DVec3,
     pub axes: [DVec3; 3],
 }
 
 impl Here {
-    pub(super) fn new(chart: &Chart, at: DVec2) -> Self {
+    pub(crate) fn new(chart: &Chart, at: DVec2) -> Self {
         Self {
             at,
             origin: chart.world(at, 0.0),
@@ -135,7 +149,7 @@ impl Here {
         }
     }
 
-    pub(super) fn placement(&self) -> Placement {
+    pub(crate) fn placement(&self) -> Placement {
         let [x, y, z] = self.axes.map(DVec3::as_vec3);
         Placement {
             anchor: self.origin,
@@ -144,7 +158,7 @@ impl Here {
     }
 
     /// The rows of the transform from this frame into `other`.
-    pub(super) fn into(self, other: &Self) -> [[f32; 4]; 3] {
+    pub(crate) fn into(self, other: &Self) -> [[f32; 4]; 3] {
         let from = self.origin - other.origin;
         other.axes.map(|a| {
             let [x, y, z] = self.axes.map(|b| b.dot(a) as f32);

@@ -62,6 +62,7 @@ use orr_examples::{
     FrameGenerationSwitch, Options, Workers, assert_clean, breeze, device, enable_reconstruction,
     fixed_time, mount_at,
 };
+use orr_terrain::Chart;
 use orr_terrain::grass::{self, Grass, GrassDesc, GrassSettings, Palette, Sun};
 use orr_terrain::ground::{
     Beds, FrameInput, Ground, GroundDesc, GroundSettings, Layer, Pipelines, Relief, Stones,
@@ -425,6 +426,7 @@ fn run(options: &Options) -> Option<Screenshot> {
             pipelines,
             surface: linked::surface::GROUND,
             displacement: linked::displacement::GROUND,
+            chart: Chart::default(),
             settings: GroundSettings::default(),
             frames_in_flight: desc.frames_in_flight,
         },

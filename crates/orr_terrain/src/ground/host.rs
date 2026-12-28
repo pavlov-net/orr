@@ -20,7 +20,7 @@ use crate::shaders::ground::layers::{GROUND_RINGS, MAX_LAYERS};
 use crate::shaders::ground::measure;
 use crate::shaders::ground::patches::{self, RING_SIDE, SQUARE_CORNERS, SQUARE_TRIANGLES};
 use crate::space::{Space, origin};
-use crate::{Error, Result};
+use crate::{Chart, Error, Result};
 
 /// How far from the world's zero, in m along an axis, the eye may be: the layers' lattices count
 /// whole meters in i32.
@@ -321,6 +321,9 @@ pub struct GroundDesc {
     pub surface: u8,
     /// The id of `GroundHeight` among its linked displacements.
     pub displacement: u8,
+    /// Where the land's points lie in the world: the world's own by [`default`](Chart::default), or
+    /// around a planet.
+    pub chart: Chart,
     /// The ground's shape and budget.
     pub settings: GroundSettings,
     /// The renderer's frames in flight.
@@ -389,6 +392,7 @@ impl Ground {
     /// A ground for `desc` on which `layers` lie, which the application's land names by index.
     pub fn new(renderer: &Renderer, desc: &GroundDesc, layers: &[Layer]) -> Result<Self> {
         desc.settings.check()?;
+        desc.chart.check()?;
         check_layers(layers)?;
         let gpu = renderer.device();
         let frames = u64::from(desc.frames_in_flight) + 1;
@@ -429,10 +433,16 @@ impl Ground {
         Ok(())
     }
 
-    /// The origin of the ground's space that [`write`](Self::write) uses for an eye at `eye`: the
-    /// world point the land's positions and heights are relative to. It sits on a 64 m grid and
+    /// The origin of the ground's space that [`write`](Self::write) uses for an eye at `eye` in the
+    /// world: the point the land's positions and heights are relative to, as [`Chart::land`] gives them,
+    /// which is a point of the world for a land laid out over that. It sits on a 64 m grid and
     /// steps when the eye has moved 96 m from it along an axis.
     pub fn origin(&self, eye: DVec3) -> DVec3 {
+        self.origin_at(self.desc.chart.land(eye))
+    }
+
+    /// [`Self::origin`] for an eye at `eye` of the land.
+    fn origin_at(&self, eye: DVec3) -> DVec3 {
         origin(self.placed.map(|p| p.space.origin), eye)
     }
 
@@ -464,12 +474,15 @@ impl Ground {
         let linked = self.desc.pipelines.land;
         check_data(LinkPoint::Land, linked, L::TYPE, L::NULL_SAFE, input.land);
         self.written = None;
-        if !input.eye.is_finite() || input.eye.abs().max_element() >= LATTICE_REACH {
-            return Err(Error::Input(
-                "the ground's eye is not finite, or past its lattices' reach",
-            ));
+        if !input.eye.is_finite() {
+            return Err(Error::Input("the ground's eye is not finite"));
         }
-        let origin = self.origin(input.eye);
+        let chart = self.desc.chart;
+        let land_eye = chart.land(input.eye);
+        if land_eye.abs().max_element() >= LATTICE_REACH {
+            return Err(Error::Input("the ground's eye is past its lattices' reach"));
+        }
+        let origin = self.origin_at(land_eye);
         let frames = self.blocks.len();
         let at = input.frame % frames;
         let layers = self.layers.len();
@@ -479,10 +492,12 @@ impl Ground {
             *out = layer.gpu();
         }
         let s = &self.desc.settings;
-        let eye = (input.eye - origin).as_vec3();
+        let eye = (land_eye - origin).as_vec3();
+        let center = origin.xz() * chart.curvature();
+        let [along_x, up, along_z] = chart.axes(origin.xz()).map(DVec3::as_vec3);
         let mut patches = [GroundRing::zeroed(); GROUND_RINGS as usize];
         for (ring, out) in (0..self.rings).zip(&mut patches) {
-            *out = rings::ring(s.patch, ring, input.eye, origin);
+            *out = rings::ring(s.patch, ring, land_eye, origin);
         }
         self.blocks.as_mut_slice().expect("upload memory is mapped")[at as usize] = GroundGpu {
             land: input.land.address().0,
@@ -500,6 +515,13 @@ impl Ground {
             broad: BROAD * (self.stands() + self.relief()),
             relief: self.relief(),
             stands: self.stands(),
+            bent: u32::from(!chart.is_world()),
+            curvature: chart.curvature() as f32,
+            center_x: center.x as f32,
+            center_z: center.y as f32,
+            along_x: along_x.extend(0.0).to_array(),
+            up: up.extend(0.0).to_array(),
+            along_z: along_z.extend(0.0).to_array(),
             rings: patches,
         };
         let ground = self.block(input.frame);
@@ -514,7 +536,7 @@ impl Ground {
                 materials.set_picks(placed.material, &self.materials())?;
             }
             // Each change holds from here on, whether what comes after it succeeds or not.
-            let moved = placed.space.follow(scene, input.eye);
+            let moved = placed.space.follow(scene, &chart, land_eye);
             self.placed = Some(placed);
             moved?;
         } else {
@@ -522,14 +544,14 @@ impl Ground {
             let placed = materials
                 .set_picks(id, &self.materials())
                 .map_err(Error::from)
-                .and_then(|()| self.place(scene, id, input.eye))
+                .and_then(|()| self.place(scene, id, land_eye))
                 .inspect_err(|_| materials.remove(id))?;
             self.placed = Some(placed);
         }
         self.relaid = false;
         self.written = Some(Written {
             ground,
-            eye: input.eye.xz(),
+            eye: land_eye.xz(),
         });
         Ok(())
     }
@@ -541,7 +563,7 @@ impl Ground {
         material: MaterialId,
         eye: DVec3,
     ) -> Result<Placed> {
-        let space = Space::new(scene, eye)?;
+        let space = Space::new(scene, &self.desc.chart, eye)?;
         let entry = self
             .produce(scene, material, &space)
             .inspect_err(|_| scene.remove_transform_group(space.group))?;

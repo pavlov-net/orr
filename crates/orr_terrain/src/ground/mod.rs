@@ -57,6 +57,15 @@
 //! them with `height_surface`; [`HeightGrid::surface`] is the same surface on the CPU, for what is
 //! to stand on it.
 //!
+//! The land's points are the world's own, or with a [`Chart`](crate::Chart) of a planet's sphere in
+//! [`GroundDesc::chart`] those of the chart, whose third is the height over the sphere: the ground then
+//! curves with the planet, and an [`ocean`](crate::ocean) of the same chart with it. Fields of grass
+//! stay flat, so they take the default chart's lands alone.
+//!
+//! The ground leaves out the patches of squares where `ILand.present` says there is no land, as where a
+//! mesh of its own stands in a hole. Far patches are wide, so holes line up with them best where their
+//! sides lie on multiples of a large power of two in m.
+//!
 //! The application's build script links the land beside the ground's surface and displacement:
 //!
 //! ```ignore

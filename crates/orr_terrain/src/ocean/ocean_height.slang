@@ -38,7 +38,7 @@ public struct OceanDisplacement : IDisplacement
         OceanGpu* o = (OceanGpu*)i.data;
         float2 at = i.uv[0].uv;
         OceanPoint p = ocean_point(o, at, water_segment(o, i.segment));
-        OceanRest r = ocean_rest(o.center, o.curvature, at);
+        ChartPoint r = chart_rest(o.center, o.curvature, at);
         float3 n = ocean_normal(p);
         DisplacedPoint d = DisplacedPoint();
         d.offset = moved(i, o, at, p.offset);
@@ -54,7 +54,7 @@ public struct OceanDisplacement : IDisplacement
     // From the patch to the surface point that rests at chart point `at`, `offset` m of the chart from there.
     static float3 moved(DisplacementInput i, OceanGpu* o, float2 at, float3 offset)
     {
-        OceanRest r = ocean_rest(o.center, o.curvature, at);
+        ChartPoint r = chart_rest(o.center, o.curvature, at);
         float3 d = offset * r.scale;
         float3 p = r.position + r.along_x * d.x + r.up * d.y + r.along_z * d.z;
         if (i.previous != 0)

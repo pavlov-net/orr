@@ -19,11 +19,11 @@
 //!
 //! # The water's place
 //!
-//! The waves are functions of a [`Chart`], a flat map of the water's rest surface: a plane, or a
+//! The waves are functions of a [`Chart`](crate::Chart), a flat map of the water's rest surface: a plane, or a
 //! sphere of a planet's radius mapped stereographically about a point. [`OceanPatches::follow`]
 //! keeps the water's own origin under the viewer and says where to put it each frame, so
-//! coordinates near the viewer stay small wherever it is. The [`ground`](crate::ground) is flat, so
-//! the water beside it is the plane [`Chart::default`] gives.
+//! coordinates near the viewer stay small wherever it is. The [`ground`](crate::ground) takes the
+//! same chart, so the two lie together all around a planet.
 //!
 //! The water is one sheet at the chart's height 0, which goes on under the land: a shore is where
 //! the ground comes up through it, so the ground reaches down to its real depths beside the
@@ -55,7 +55,7 @@
 //!    surface's id, make a transform group of one placement for the water alone, and set a
 //!    producer entry from [`OceanPatches::desc`] with the linked displacement's id.
 //! 3. Each frame, before scene compute, call [`OceanPatches::follow`] with the eye, move the
-//!    transform group to the [`Placement`]'s anchor and write its transform, and with a shore call
+//!    transform group to the [`Placement`](crate::Placement)'s anchor and write its transform, and with a shore call
 //!    [`OceanState::land`].
 //! 4. During scene compute ([`orr::Frame::update_scenes`]), call [`OceanState::record`] to
 //!    advance the waves and then [`OceanPatches::record`] to emit the patches.
@@ -67,7 +67,6 @@
 //!
 //! [`OceanQueries`] reads the water's height, normal and velocity at points back to the CPU.
 
-mod chart;
 mod patches;
 mod query;
 mod shore;
@@ -75,7 +74,6 @@ mod spectrum;
 mod state;
 
 pub use crate::shaders::ocean::waves::{OCEAN_MAX_CASCADES, OCEAN_MAX_SIZE};
-pub use chart::{Chart, Placement};
 pub use patches::OceanPatches;
 pub use query::{OceanQueries, OceanQuery};
 pub use shore::Shore;

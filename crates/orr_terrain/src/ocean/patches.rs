@@ -9,10 +9,9 @@ use orr::scene::{
 };
 use orr_math::DVec3;
 
-use super::chart::Placement;
 use super::state::{OceanState, Pipelines};
 use crate::shaders::ocean::patches::{PatchBlock, Root};
-use crate::{Error, Result};
+use crate::{Error, Placement, Result};
 
 /// Blocks across a ring. The rings inside a later ring fill its middle half.
 const BLOCKS: i32 = 4;

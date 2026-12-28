@@ -8,7 +8,6 @@ use orr::gpu::{
 use orr::scene::SceneCompute;
 use orr_math::{DVec2, DVec3, Vec3Swizzles};
 
-use super::chart::Chart;
 use super::state::Pipelines;
 use crate::gpu::OceanGpu;
 use crate::shaders::ocean::shore::{GROUP, Root};
@@ -32,12 +31,18 @@ pub struct Shore {
     /// How many maps there are, 1 to 12. They reach $100 \cdot 2^{\mathit{maps}}$ steps from the
     /// viewer.
     pub maps: u32,
+    /// m: how high the water rests over the land's height 0, as a lake's does over the sea's.
+    pub level: f32,
 }
 
 impl Default for Shore {
     /// Heights 1 m apart about the viewer, and out to 25 km.
     fn default() -> Self {
-        Self { step: 1.0, maps: 8 }
+        Self {
+            step: 1.0,
+            maps: 8,
+            level: 0.0,
+        }
     }
 }
 
@@ -45,6 +50,9 @@ impl Shore {
     pub(super) fn check(self) -> Result<()> {
         if !(self.step.is_finite() && self.step > 0.0) {
             return Err(Error::Input("a shore's heights are more than 0 m apart"));
+        }
+        if !self.level.is_finite() {
+            return Err(Error::Input("a shore's level is finite"));
         }
         if !(1..=OCEAN_MAX_SHORES).contains(&self.maps) {
             return Err(Error::Input("a shore has 1 to 12 height maps"));
@@ -69,7 +77,7 @@ impl Shore {
 #[derive(Clone, Copy)]
 pub(super) struct Land {
     pub(super) data: GpuAddress,
-    /// The world point its positions and heights are relative to.
+    /// The land's point its positions and heights are relative to.
     pub(super) origin: DVec3,
 }
 
@@ -126,13 +134,12 @@ impl Maps {
         self.filled.fill(None);
     }
 
-    /// Fills the maps that a viewer at `at` of `chart` has moved out of the middle of, and one more in
+    /// Fills the maps that a viewer at `at` of the chart has moved out of the middle of, and one more in
     /// turn, from `land`, and tells `block` where they lie.
     pub(super) fn record(
         &mut self,
         cx: &mut SceneCompute<'_, '_>,
         pipelines: Pipelines,
-        chart: &Chart,
         at: DVec2,
         land: Option<Land>,
         block: &mut OceanGpu,
@@ -164,20 +171,17 @@ impl Maps {
         if self.filled.iter().all(Option::is_none) {
             cx.cmd.discard(&self.texture);
         }
-        let axes = [chart.x, chart.x.cross(chart.up)];
         cx.cmd.begin_pass("ocean shore", false);
         for map in due {
             let step = shore.width(map as u32) / f64::from(SHORE_SIDE);
-            let corner = chart.world(corners[map], 0.0) - land.origin;
-            let [u, v] = axes.map(|axis| (axis * step).xz().as_vec2());
+            let corner = (corners[map] - land.origin.xz()).as_vec2();
             let root = cx.put_root(&Root {
                 land: land.data.0,
                 heights: self.store,
                 level: map as u32,
-                along: [u.x, u.y, v.x, v.y],
-                corner_x: corner.x as f32,
-                corner_z: corner.z as f32,
-                lift: -corner.y as f32,
+                corner_x: corner.x,
+                corner_z: corner.y,
+                lift: (land.origin.y - f64::from(shore.level)) as f32,
                 step: step as f32,
             })?;
             let groups = SHORE_SIDE / GROUP;

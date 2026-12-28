@@ -26,6 +26,7 @@ use orr_examples::shaders::forest_land::{
 use orr_examples::shaders::forest_maps;
 use orr_examples::shaders::types::ForestLand;
 use orr_examples::{gray_png, image_texels, measure_relief, rec2020};
+use orr_terrain::Chart;
 use orr_terrain::grass::{self, Grass, GrassDesc, GrassSettings, Palette, Sun};
 use orr_terrain::ground::{
     self, Beds, FrameInput, GroundDesc, GroundSettings, HeightGrid, HeightMap, Layer, Pipelines,
@@ -564,6 +565,7 @@ impl Shown {
             pipelines,
             surface: linked::surface::GROUND,
             displacement: linked::displacement::GROUND,
+            chart: Chart::default(),
             settings: GroundSettings {
                 range: 4000.0,
                 clusters: 1 << 15,

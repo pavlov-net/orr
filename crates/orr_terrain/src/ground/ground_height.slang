@@ -1,5 +1,6 @@
 // The ground's displacement: moves the flat patches (`patches.slang`) onto the land's surface and what
-// stands off it, and by the relief of what lies there.
+// stands off it, and by the relief of what lies there. The patches stay flat around a planet too, whose
+// curve is part of what moves them.
 module ground_height;
 
 import orr_scene;
@@ -28,7 +29,15 @@ public struct GroundHeight : IDisplacement
         Contest contest = Contest(-1.0);
         enter_layers(g, i.scene, p, Steps(px, py), soft, true, false, true, contest);
         float relief = max(contest.surface(soft), p.cover.water);
-        return { p.at + relief * p.out - i.position, p.normal, kept_point(p, relief) };
+        float3 to = p.at + relief * p.out;
+        float3 normal = p.normal;
+        if (g.bent != 0)
+        {
+            ChartPoint r = ground_rest(g, to.xz);
+            to = chart_raised(r, float(g.origin_y), to.y);
+            normal = bent_direction(r, normal);
+        }
+        return { to - i.position, normal, kept_point(p, relief) };
     }
 
     override static float longest_segment(SegmentInput i)
@@ -51,7 +60,7 @@ public struct GroundHeight : IDisplacement
         // What a segment that long may be off by to each side of it, but no farther than the sides of
         // blocks and stones rise over it.
         precise float strays = min(2.0 * detail_error(g, center.xz, 2.0 * radius), STEEPEST * radius);
-        center = p.at;
+        center = g.bent != 0 ? chart_raised(ground_rest(g, p.at.xz), float(g.origin_y), p.at.y) : p.at;
         radius = radius / p.land.normal.y + strays + max(g.relief, water);
         return true;
     }

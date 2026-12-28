@@ -6,6 +6,7 @@ import orr_shaders.abi;
 import orr_shaders.fft;
 import orr_shaders.math;
 import orr_shaders.random;
+__exported import orr_terrain.chart;
 
 /// The most cascades an ocean has.
 [Host] public static const uint OCEAN_MAX_CASCADES = 4;
@@ -55,7 +56,7 @@ public struct CascadeGpu
 
 /// An ocean: what `OceanState::data` points at.
 ///
-/// The waves are functions of a chart of the water's rest surface (`orr_terrain::ocean::Chart`). Its
+/// The waves are functions of a chart of the water's rest surface (`orr_terrain::Chart`). Its
 /// points are given relative to the viewer's, m along the chart's x and z, which keeps them
 /// exact near the viewer wherever it is. Positions are relative to the viewer's point too, with
 /// x and z along the chart's there and y the zenith, which is the water's entry's space.
@@ -104,62 +105,6 @@ public float ocean_fold(float3 j)
     return j.x + j.y + j.x * j.y - j.z * j.z;
 }
 
-/// The rest surface at a point of the chart, in the water's entry's space.
-public struct OceanRest
-{
-    float3 position; ///< m
-    float3 along_x;  ///< the unit direction the chart's x runs in there
-    float3 up;       ///< the zenith there
-    float3 along_z;  ///< the unit direction the chart's z runs in there
-    float scale;     ///< m of the surface per m of the chart
-}
-
-// The complex quotient `a / b`.
-float2 complex_div(float2 a, float2 b)
-{
-    return cmul(a, float2(b.x, -b.y)) / dot(b, b);
-}
-
-/// The rest surface at chart point `at`, m from the viewer's, which `center` places in the
-/// chart (`OceanGpu.center`), under `curvature`.
-///
-/// A rotation of the sphere is a Moebius transform of its stereographic chart. The one that
-/// brings the viewer's point $c$ to 0 takes $c + d$ to
-/// $d / (1 + |c|^2 + \bar{c} d)$ in units of the diameter, which subtracts nothing.
-public OceanRest ocean_rest(float2 center, float curvature, float2 at)
-{
-    float size = 1.0 + dot(center, center);
-    float2 under = float2(size, 0.0) + cmul(float2(center.x, -center.y), at * curvature);
-    // Where the point lies in the chart around the viewer's point.
-    float2 w = complex_div(at, under);
-    float2 c = w * curvature;
-    float m = 1.0 + dot(c, c);
-    OceanRest r;
-    r.position = float3(w.x, -curvature * dot(w, w), w.y) / m;
-    r.up = float3(2.0 * c.x, 2.0 - m, 2.0 * c.y) / m;
-    // The rotation that takes the viewer's zenith to this one's the short way.
-    float3 both = r.up + float3(0.0, 1.0, 0.0);
-    float3 x = float3(1.0, 0.0, 0.0) - both * c.x;
-    float3 z = float3(0.0, 0.0, 1.0) - both * c.y;
-    // The derivative of w turns the axes by its angle.
-    float2 slope = complex_div(float2(size, 0.0), cmul(under, under));
-    float stretch = length(slope);
-    float2 turn = slope / stretch;
-    r.along_x = x * turn.x + z * turn.y;
-    r.along_z = z * turn.x - x * turn.y;
-    r.scale = stretch / m;
-    return r;
-}
-
-/// The chart point, m from the viewer's, whose place in the chart around the viewer's own point
-/// is `w`, m: what `ocean_rest` undoes.
-public float2 ocean_chart(float2 center, float curvature, float2 w)
-{
-    float size = 1.0 + dot(center, center);
-    float2 under = float2(1.0, 0.0) - cmul(float2(center.x, -center.y), w * curvature);
-    return complex_div(w * size, under);
-}
-
 /// The chart under a point of the world.
 public struct OceanUnder
 {
@@ -175,9 +120,9 @@ public OceanUnder ocean_under(OceanGpu* o, int3 cell, float3 offset)
     float3 p = float3(cell - o.cell) + (offset - o.offset);
     float3 q = float3(dot(p, o.along_x), dot(p, o.up), dot(p, o.along_z));
     OceanUnder u;
-    // The stereographic projection about the viewer's point, which `ocean_rest` undoes.
-    u.at = ocean_chart(o.center, o.curvature, q.xz / (1.0 + o.curvature * q.y));
-    OceanRest r = ocean_rest(o.center, o.curvature, u.at);
+    // The stereographic projection about the viewer's point, which `chart_rest` undoes.
+    u.at = chart_from(o.center, o.curvature, q.xz / (1.0 + o.curvature * q.y));
+    ChartPoint r = chart_rest(o.center, o.curvature, u.at);
     u.along_x = o.along_x * r.along_x.x + o.up * r.along_x.y + o.along_z * r.along_x.z;
     u.up = o.along_x * r.up.x + o.up * r.up.y + o.along_z * r.up.z;
     u.along_z = o.along_x * r.along_z.x + o.up * r.along_z.y + o.along_z * r.along_z.z;
@@ -435,7 +380,7 @@ public OceanSample ocean_sample(OceanGpu* o, float2 at)
         rest = -ocean_offset(o, at + rest, 0.0, false).xz;
     OceanPoint p = ocean_point(o, at + rest, 0.0);
     float3 before = ocean_offset(o, at + rest, 0.0, true);
-    float scale = ocean_rest(o.center, o.curvature, at).scale;
+    float scale = chart_rest(o.center, o.curvature, at).scale;
     OceanSample s;
     s.velocity = (p.offset - before) * (o.inverse_dt * scale);
     s.height = p.offset.y * scale;

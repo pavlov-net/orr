@@ -68,8 +68,8 @@ void main(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
     float half_cell = 0.5 * root.cell * float(1u << ring);
     uint8_t* v = root.vertices + 2 * (block.first_vertex + thread);
     float2 w = float2(int2(block.x, block.z) + int2(int(v[0]), int(v[1]))) * half_cell;
-    float2 at = ocean_chart(o.center, o.curvature, w);
-    OceanRest r = ocean_rest(o.center, o.curvature, at);
+    float2 at = chart_from(o.center, o.curvature, w);
+    ChartPoint r = chart_rest(o.center, o.curvature, at);
     // The width of the cells at the point, or more: the same from both rings on a border.
     float cell = max(max(abs(w.x), abs(w.y)) / root.hole, root.cell);
     float3 p = r.position + r.up * (0.5 * o.curvature * cell * cell);

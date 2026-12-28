@@ -4,10 +4,13 @@
 //! fields of blades derived each frame, with nothing stored per blade, and [`ocean`] lays a wind sea
 //! out to the horizon, whose waves calm toward the land's shores. Each works without the others.
 
+mod chart;
 pub mod grass;
 pub mod ground;
 pub mod ocean;
 mod space;
+
+pub use chart::{Chart, Placement};
 
 /// Generated kernel modules and the Rust types of the crate's Slang structs.
 mod shaders {

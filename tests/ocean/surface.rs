@@ -10,7 +10,8 @@ use orr_scene::{
     TransformGroupId, material_flags,
 };
 use orr_shaders::bytemuck::Zeroable;
-use orr_terrain::ocean::{Cascade, Chart, Ocean, OceanPatches, OceanQueries, Placement, Spectrum};
+use orr_terrain::ocean::{Cascade, Ocean, OceanPatches, OceanQueries, Spectrum};
+use orr_terrain::{Chart, Placement};
 use tests::ocean::{Rig, linked, read};
 
 const WATER: ProducerId = ProducerId(0);

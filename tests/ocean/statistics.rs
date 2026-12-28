@@ -7,8 +7,9 @@ use orr::gpu::{Hazards, MemoryKind, ShaderStage, SpecData, Stages};
 use orr_math::{DVec2, DVec3, Vec2};
 use orr_scene::testing::{assert_clean, device};
 use orr_shaders::bytemuck::{Pod, Zeroable};
+use orr_terrain::Chart;
 use orr_terrain::ground::LandData;
-use orr_terrain::ocean::{Cascade, Chart, Ocean, Shore, Spectrum};
+use orr_terrain::ocean::{Cascade, Ocean, Shore, Spectrum};
 use tests::ocean::Rig;
 use tests::ocean::kernels::points::{MODULE, PointGpu, Root};
 
@@ -140,8 +141,8 @@ impl LandData for Slope {
     const TYPE: &'static str = "SlopingLand";
 }
 
-/// The water asks the land how deep it is wherever the viewer, the water's axes and the land's own
-/// origin lie, near the viewer and miles off, and its waves stand as high as the depth lets them.
+/// The water asks the land how deep it is wherever the viewer and the origin of the land's space lie,
+/// around a planet, near the viewer and miles off, and its waves stand as high as the depth lets them.
 #[test]
 fn waves_over_a_sloping_land_are_as_high_as_the_depth_lets_them() {
     const WIDTH: f64 = 6400.0;
@@ -150,7 +151,7 @@ fn waves_over_a_sloping_land_are_as_high_as_the_depth_lets_them() {
     let chart = Chart {
         origin: DVec3::new(900.0, 30.0, -400.0),
         x: DVec3::new(0.6, 0.0, 0.8),
-        ..Chart::default()
+        ..Chart::sphere(DVec3::ZERO, 6.36e6)
     };
     let mut ocean = Ocean {
         spectrum: Spectrum {
@@ -174,18 +175,23 @@ fn waves_over_a_sloping_land_are_as_high_as_the_depth_lets_them() {
     let whole = read_points(&mut rig, &points, &[0.0]).remove(0);
     drop(rig);
 
-    // From 8 m under the water 3.2 km west of the viewer to 2 m over it as far east.
-    let depth = |x: f64| 8.0 - 10.0 * ((x - eye.x) / WIDTH + 0.5);
+    // From 8 m under the water 3.2 km from the viewer against the chart's x to 2 m over it as far
+    // along it. The water rests 20 m over the land's height 0.
+    let level = 20.0;
+    let depth = |x: f64| 8.0 - 10.0 * ((x - under.x) / WIDTH + 0.5);
     let origin = DVec3::new(-1216.0, 64.0, 2048.0);
     let mut land = device()
         .gpu_malloc::<Slope>(MemoryKind::Upload, 1, "slope")
         .unwrap();
     land.as_mut_slice().unwrap()[0] = Slope {
-        at: [(origin.x - eye.x) as f32, 0.0],
-        height: (chart.origin.y - depth(eye.x) - origin.y) as f32,
+        at: [(origin.x - under.x) as f32, 0.0],
+        height: (level - depth(under.x) - origin.y) as f32,
         rise: (10.0 / WIDTH) as f32,
     };
-    ocean.shore = Some(Shore::default());
+    ocean.shore = Some(Shore {
+        level: level as f32,
+        ..Shore::default()
+    });
     let mut rig = Rig::new(&ocean);
     rig.ocean.follow(eye);
     rig.ocean.land(origin, land.gpu());
@@ -203,9 +209,7 @@ fn waves_over_a_sloping_land_are_as_high_as_the_depth_lets_them() {
     let highest = whole.iter().map(|p| p.height.abs()).fold(0.0, f32::max);
     assert!(highest > 0.01, "the sea is not flat");
     for ((at, a), b) in points.iter().zip(&whole).zip(&over) {
-        // The viewer's point lies where `follow` puts it, under the eye.
-        let at = under + Vec2::from(*at).as_dvec2();
-        let depth = depth(chart.world(at, 0.0).x);
+        let depth = depth(under.x + f64::from(at[0]));
         let want = f64::from(a.height) * (factor(depth) / factor(6.0)).sqrt();
         assert!(
             (f64::from(b.height) - want).abs() <= 0.05 * f64::from(highest),

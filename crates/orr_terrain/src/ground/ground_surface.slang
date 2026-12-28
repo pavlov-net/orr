@@ -68,6 +68,16 @@ public struct GroundSurface : ISurface
         GroundGpu* g = (GroundGpu*)i.data;
         float3 px, py;
         hit_footprint(i, px, py);
+        float3 lying = i.object_position;
+        float3 normal = i.normal;
+        if (g.bent != 0)
+        {
+            lying = chart_lowered(float2(g.center_x, g.center_z), g.curvature, float(g.origin_y), lying);
+            ChartPoint r = ground_rest(g, lying.xz);
+            normal = world_to_ground(g, r, normal);
+            px = world_to_ground(g, r, px);
+            py = world_to_ground(g, r, py);
+        }
         float a = length(px);
         float b = length(py);
         // Only what the camera sees is worth reading heights for: elsewhere each candidate shows as
@@ -76,7 +86,7 @@ public struct GroundSurface : ISurface
         uint4 words[3];
         displaced_words(i, words);
         float3 w = float3(1.0 - i.barycentrics.x - i.barycentrics.y, i.barycentrics);
-        GroundPoint p = ground_point(g, words, w, i.uv[0].uv, max(min(a, b), max(a, b) / SLENDER), i.object_position, i.normal);
+        GroundPoint p = ground_point(g, words, w, i.uv[0].uv, max(min(a, b), max(a, b) / SLENDER), lying, normal);
         Softness soft = { 1.0, 1.0 };
         if (heights)
             soft = ground_softness(g, p);
@@ -101,6 +111,13 @@ public struct GroundSurface : ISurface
         float3 t = safe_normalize(u - n * dot(u, n), u);
         // A normal map's y grows against v.
         float side = dot(cross(n, t), v) < 0.0 ? 1.0 : -1.0;
+        if (g.bent != 0)
+        {
+            ChartPoint r = ground_rest(g, p.at.xz);
+            n = ground_to_world(g, r, n);
+            t = ground_to_world(g, r, t);
+            i.object_normal = n;
+        }
         i.normal = i.frame_normal = i.coat_frame_normal = n;
         i.tangent = i.coat_tangent = float4(t, side);
 
@@ -133,6 +150,13 @@ public struct GroundSurface : ISurface
         // Water fills the finest of the surface first, then lies over it level.
         s.specular_roughness *= lerp(1.0, 0.45, wet);
         s.specular_roughness = lerp(s.specular_roughness, WATER_ROUGHNESS, k.water);
-        s.normal = safe_normalize(lerp(s.normal, float3(0.0, 1.0, 0.0), k.water), i.frame_normal);
+        float3 up = float3(0.0, 1.0, 0.0);
+        GroundGpu* g = (GroundGpu*)i.data;
+        if (g.bent != 0)
+        {
+            float3 e = chart_up(g.curvature, float(g.origin_y), i.object_position);
+            up = g.along_x.xyz * e.x + g.up.xyz * e.y + g.along_z.xyz * e.z;
+        }
+        s.normal = safe_normalize(lerp(s.normal, up, k.water), i.frame_normal);
     }
 }

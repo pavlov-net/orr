@@ -54,7 +54,7 @@ public struct OceanSurface : ISurface
     {
         OceanGpu* o = (OceanGpu*)i.data;
         float2 at = i.uv[0].uv;
-        OceanRest rest = ocean_rest(o.center, o.curvature, at);
+        ChartPoint rest = chart_rest(o.center, o.curvature, at);
         float3x3 c = normal_matrix(i.object_to_render);
         ocean_adjust(i, o, at, footprint_width(i.uv[0]), mul(c, rest.along_x), mul(c, rest.up), mul(c, rest.along_z), s);
     }

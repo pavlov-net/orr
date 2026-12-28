@@ -16,6 +16,7 @@ import orr_terrain.grass.inputs;
 import orr_terrain.ground.form;
 import orr_terrain.ground.lattice;
 __exported import orr_terrain.ground.land_inputs;
+__exported import orr_terrain.chart;
 __exported import orr_terrain.ground.level_land;
 
 /// A layer as the ground's kernels read it.
@@ -77,7 +78,39 @@ public struct GroundGpu
     float broad;         ///< m: how coarsely the land is read for what stands off it
     float relief;        ///< m: how high the layers' relief stands off what they lie on at most
     float stands;        ///< m: how far blocks and stones stand off the land at most, and what grows among them
+    uint bent;           ///< nonzero where the land's points are not the world's own, but those of a chart
+    float curvature;     ///< 1/m: one over the diameter of the planet that chart is of; 0 for a plane
+    float center_x;      ///< the origin's point of the chart times `curvature`
+    float center_z;      ///< as `center_x`
+    float4 along_x;      ///< the unit world direction the chart's x runs in at the origin
+    float4 up;           ///< the zenith there
+    float4 along_z;      ///< the unit world direction the chart's z runs in there
     GroundRing rings[GROUND_RINGS]; ///< from the finest
+}
+
+// Where point `xz` of a `bent` ground's space lies on the chart's rest surface.
+public ChartPoint ground_rest(GroundGpu* g, float2 xz)
+{
+    return chart_rest(float2(g.center_x, g.center_z), g.curvature, xz);
+}
+
+// A direction of the ground's space at `r` in the space its entry's positions are in.
+public float3 bent_direction(ChartPoint r, float3 v)
+{
+    return r.along_x * v.x + r.up * v.y + r.along_z * v.z;
+}
+
+// A direction of the ground's space at `r` in the world, and back.
+public float3 ground_to_world(GroundGpu* g, ChartPoint r, float3 v)
+{
+    float3 e = bent_direction(r, v);
+    return g.along_x.xyz * e.x + g.up.xyz * e.y + g.along_z.xyz * e.z;
+}
+
+public float3 world_to_ground(GroundGpu* g, ChartPoint r, float3 v)
+{
+    float3 e = float3(dot(v, g.along_x.xyz), dot(v, g.up.xyz), dot(v, g.along_z.xyz));
+    return float3(dot(e, r.along_x), dot(e, r.up), dot(e, r.along_z));
 }
 
 // A candidate's share of a point under which it does not enter. The shares of the others are what they
