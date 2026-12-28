@@ -1,8 +1,9 @@
 /// The distance bands of a field. Every candidate is drawn nearer the eye than `full`; from there to
 /// `tuft_start` the share drawn falls linearly to a quarter, each blade wider to hold the ground the
-/// dropped ones covered. Past `tuft_start` a tile draws tufts, each seven arms standing for several
-/// blades, thinning linearly to `tuft_far` at `range` and shrinking in height from `height_fade` to none
-/// at `range`. What rays trace is measured by `cast_distance`, which grows faster outside the view cone.
+/// dropped ones covered. From there to `tuft_full` tufts take the blades' place, one by one and each by its
+/// own distance: blades go as tufts come, each seven arms standing for several blades. Tufts thin linearly
+/// to `tuft_far` at `range` and shrink in height from `height_fade` to none at `range`. What rays trace is
+/// measured by `cast_distance`, which grows faster outside the view cone.
 module bands;
 
 import orr_shaders.abi;
@@ -23,27 +24,29 @@ public static const float TUFT_WIDEN_MAX = 2.5;
 public struct Bands
 {
     public float full; ///< every candidate is drawn nearer than this
-    public float tuft_start; ///< tiles draw tufts from here
+    public float tuft_start; ///< tufts take the blades' place from here
+    public float tuft_full; ///< to here, past which only tufts are drawn
     public float height_fade; ///< tufts shrink from here to `range`
     public float range; ///< 0: the field draws nothing
     public float tuft_far; ///< the share of the candidates that stand as tufts at `range`
 }
 
-/// The share of the candidates tufts keep at `tuft_start`: enough to hold the blades' area at
-/// the widening cap, and never fewer than at `range`.
+/// The share of the candidates that would stand as tufts at `tuft_start` with every blade gone: enough to
+/// hold the blades' area at the widening cap, and never fewer than at `range`.
 public float tuft_near(Bands b)
 {
     return max(1.0 / (TUFT_BLADE_AREA * WIDEN_MAX), b.tuft_far);
 }
 
-/// Whether a tile whose center is `center` m from the eye on the ground plane draws tufts.
-public bool band_tufts(Bands b, float center)
+/// The part of the grass `distance` m from the eye that is drawn as tufts, or else as blades.
+float band_part(Bands b, bool tufts, float distance)
 {
-    return center >= b.tuft_start;
+    float taken = saturate((distance - b.tuft_start) / max(b.tuft_full - b.tuft_start, 1e-3));
+    return tufts ? taken : 1.0 - taken;
 }
 
-/// The share of the candidates drawn `distance` m from the eye, as blades or as tufts.
-public float band_keep(Bands b, bool tufts, float distance)
+/// The share of the candidates drawn `distance` m from the eye where all of them are blades, or all tufts.
+float band_whole(Bands b, bool tufts, float distance)
 {
     if (distance >= b.range)
         return 0.0;
@@ -52,11 +55,23 @@ public float band_keep(Bands b, bool tufts, float distance)
     return lerp(1.0, 1.0 / WIDEN_MAX, saturate((distance - b.full) / max(b.tuft_start - b.full, 1e-3)));
 }
 
-/// How much wider a drawn blade or tuft is where `keep` of the candidates are drawn, holding
-/// the ground they cover up to the cap.
-public float band_widen(bool tufts, float keep)
+/// The share of the candidates drawn as blades, or as tufts, `distance` m from the eye.
+public float band_keep(Bands b, bool tufts, float distance)
 {
-    float drawn = keep * (tufts ? TUFT_BLADE_AREA : 1.0);
+    return band_part(b, tufts, distance) * band_whole(b, tufts, distance);
+}
+
+/// The most that share comes to between `near` and `far` m from the eye.
+public float band_keep_most(Bands b, bool tufts, float near, float far)
+{
+    return band_part(b, tufts, tufts ? far : near) * band_whole(b, tufts, near);
+}
+
+/// How much wider a blade or tuft drawn `distance` m from the eye is, holding the ground that those
+/// dropped covered up to the cap.
+public float band_widen(Bands b, bool tufts, float distance)
+{
+    float drawn = band_whole(b, tufts, distance) * (tufts ? TUFT_BLADE_AREA : 1.0);
     return min(1.0 / max(drawn, 1e-4), tufts ? TUFT_WIDEN_MAX : WIDEN_MAX);
 }
 
@@ -105,14 +120,12 @@ public float cast_share(float fade, float range, float cast)
 }
 
 /// The share of the grass's blade area drawn `distance` m from the eye: all of it while the
-/// blades kept widen for the ones dropped, then the tufts' share, shrinking with their height
-/// to none at `range`. A field that draws nothing has a `range` of 0.
+/// blades kept widen for the ones dropped, then more and more the tufts' share, which shrinks with their
+/// height to none at `range`. A field that draws nothing has a `range` of 0.
 public float band_drawn_share(Bands b, float distance)
 {
-    if (b.range <= 0.0)
+    if (distance >= b.range)
         return 0.0;
-    bool tufts = band_tufts(b, distance);
-    float keep = band_keep(b, tufts, distance);
-    float area = keep * (tufts ? TUFT_BLADE_AREA : 1.0) * band_widen(tufts, keep);
-    return min(area, 1.0) * band_height(b, tufts, distance);
+    float tufts = min(TUFT_WIDEN_MAX * TUFT_BLADE_AREA * band_whole(b, true, distance), 1.0);
+    return lerp(1.0, tufts * band_height(b, true, distance), band_part(b, true, distance));
 }
