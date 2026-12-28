@@ -169,8 +169,7 @@ impl Importer<'_> {
             .iter()
             .map(|&p| to_model.transform_point3(p))
             .collect();
-        let triangles = mesh.triangles().into_iter();
-        let triangles: Vec<_> = triangles.map(|t| t.corners.map(|c| c.1)).collect();
+        let triangles: Vec<[usize; 3]> = mesh.triangles().into_iter().map(|(t, _)| t).collect();
         if triangles.is_empty() {
             return Err(format!(
                 "{}: a groom grows on it, but it has no faces",

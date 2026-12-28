@@ -251,14 +251,14 @@ impl Queue {
 
     fn stat_flags(&self) -> vk::QueryPipelineStatisticFlags {
         use vk::QueryPipelineStatisticFlags as F;
-        let mut flags = F::COMPUTE_SHADER_INVOCATIONS;
         if self.graphics {
-            flags |= F::FRAGMENT_SHADER_INVOCATIONS;
-            if self.shared.mesh_queries {
-                flags |= F::TASK_SHADER_INVOCATIONS_EXT | F::MESH_SHADER_INVOCATIONS_EXT;
-            }
+            F::COMPUTE_SHADER_INVOCATIONS
+                | F::TASK_SHADER_INVOCATIONS_EXT
+                | F::MESH_SHADER_INVOCATIONS_EXT
+                | F::FRAGMENT_SHADER_INVOCATIONS
+        } else {
+            F::COMPUTE_SHADER_INVOCATIONS
         }
-        flags
     }
 
     fn create_resources(&self) -> Result<ListResources, Error> {
@@ -460,8 +460,7 @@ impl Queue {
         for list in &lists {
             list.assert_submittable(self);
         }
-        let failed = self.step_error.lock().unwrap().take();
-        if let Some(e) = failed {
+        if let Some(e) = self.step_error.lock().unwrap().take() {
             return Err(e);
         }
         let mut finished: Vec<Finished> = Vec::with_capacity(lists.len());
@@ -803,22 +802,26 @@ impl Queue {
         let read_stats = |index: u32| {
             let flags = vk::QueryResultFlags::TYPE_64;
             let (pool, index) = res.stats.as_ref().expect("passes with stats").at(index);
-            // As many as the pool counts are written.
-            let mut v = [[0u64; 4]];
             // SAFETY: the query was begun and ended in the completed submit.
-            let _ = unsafe { d.get_query_pool_results(pool, index, &mut v, flags) };
-            let v = v[0];
-            let (pixel, compute) = if self.graphics {
-                (v[0], v[1])
-            } else {
-                (0, v[0])
-            };
-            let meshes = self.graphics && self.shared.mesh_queries;
-            PipelineStats {
-                compute,
-                task: meshes.then_some(v[2]),
-                mesh: meshes.then_some(v[3]),
-                pixel,
+            unsafe {
+                if self.graphics {
+                    let mut v = [[0u64; 4]];
+                    let _ = d.get_query_pool_results(pool, index, &mut v, flags);
+                    let [pixel, compute, task, mesh] = v[0];
+                    PipelineStats {
+                        compute,
+                        task,
+                        mesh,
+                        pixel,
+                    }
+                } else {
+                    let mut v = [[0u64; 1]];
+                    let _ = d.get_query_pool_results(pool, index, &mut v, flags);
+                    PipelineStats {
+                        compute: v[0][0],
+                        ..Default::default()
+                    }
+                }
             }
         };
         let period = f64::from(self.shared.caps.limits.timestamp_period_ns);
@@ -834,7 +837,12 @@ impl Queue {
             .map(|(i, p)| {
                 let (begin, end) = (ticks[2 * i], ticks[2 * i + 1]);
                 let span = end.wrapping_sub(begin) & self.timestamp_mask;
-                let stats = p.stats.clone().map(read_stats).reduce(add);
+                let stats = (!p.stats.is_empty()).then(|| {
+                    p.stats
+                        .clone()
+                        .map(read_stats)
+                        .fold(PipelineStats::default(), add)
+                });
                 PassResult {
                     name: p.name,
                     gpu_ms: span as f64 * period * 1e-6,
@@ -868,8 +876,8 @@ impl Queue {
 fn add(a: PipelineStats, b: PipelineStats) -> PipelineStats {
     PipelineStats {
         compute: a.compute + b.compute,
-        task: a.task.zip(b.task).map(|(a, b)| a + b),
-        mesh: a.mesh.zip(b.mesh).map(|(a, b)| a + b),
+        task: a.task + b.task,
+        mesh: a.mesh + b.mesh,
         pixel: a.pixel + b.pixel,
     }
 }

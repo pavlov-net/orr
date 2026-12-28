@@ -131,15 +131,10 @@
 //! Meshes are [`mesh`] lists. A mesh with a `subdivisionScheme` other than `none` (USD's
 //! fallback is `catmullClark`) is a subdivision cage: [`Subdivision::Hull`] cooks its
 //! control faces as they are, [`Subdivision::Cage`] cooks the model's cages as one
-//! subdivision cage entry (every cage of a model shares its `interpolateBoundary`,
-//! `faceVaryingLinearInterpolation` and `triangleSubdivisionRule`), and
-//! [`Subdivision::Refined`] cooks its limit surface as triangles ([`mesh::MeshPrim::refined`]).
-//! A mesh of the `loop` scheme fails the import as a cage entry, which holds Catmull-Clark
-//! surfaces alone. A cage's uv sets and the primvars its materials read through the vertex color
-//! stream come out of the tessellator by their interpolation ([`mesh::CageBuilder`]), and the
-//! triangles hold them as the surface has them. Authored `normals`, and the tangent and binormal
-//! primvars a material names, are not read on a surface that subdivision smooths, which defines
-//! its own.
+//! subdivision cage entry (Catmull-Clark only; every cage of a model shares its
+//! `interpolateBoundary`, `faceVaryingLinearInterpolation` and `triangleSubdivisionRule`).
+//! Its uv sets and the primvars its materials read through the vertex color stream come out of
+//! the tessellator by their interpolation ([`mesh::CageBuilder`]).
 //! Faces take the material of their `GeomSubset` of family `materialBind`, else of the
 //! mesh: the `Material` `ComputeBoundMaterial` resolves for the `full` purpose, through direct
 //! and collection bindings, `bindMaterialAs` and the binding's target, counting bindings on
@@ -194,7 +189,7 @@ use crate::import::{
 use crate::instances::InstanceMotion;
 use crate::mesh::{MeshData, MeshSettings, MeshSource, PartData, Pivots, SectionData, Skin};
 use crate::patch::{self, MaterialPatch, MeshPatch};
-use crate::shading::{self, Face, VertexRead};
+use crate::shading::{self, Face};
 use crate::shading_model::ShadingModel;
 use crate::skin::{self, Channel, ClipSettings, ClipSource, Rig, RigSpace, Rigging};
 use crate::splats::SceneSplats;
@@ -205,9 +200,7 @@ use crate::{Error, Result};
 use splats::Particles;
 
 use curves::{CurvesPrim, PrimStrands, StrandBuilder};
-use mesh::{
-    CageBuilder, DrawnFacts, FaceFrame, FaceUvs, Faces, MeshPrim, Placing, Shape, Welder, Worn,
-};
+use mesh::{CageBuilder, DrawnFacts, FaceFrame, FaceUvs, Faces, MeshPrim, Placing, Shape, Welder};
 pub use physics::PhysicsSettings;
 use physics::{Base, Carries, Rigs, Site, SitePrim, Within};
 use read::{PrimReader, Primvar, Reads, Recorder};
@@ -233,10 +226,6 @@ pub struct UsdSettings {
     pub subdivision: Subdivision,
     /// Refinement of cages with [`Subdivision::Cage`].
     pub subd: SubdSettings,
-    /// The farthest the triangles of a [`Subdivision::Refined`] mesh lie from its limit surface, m,
-    /// in the largest copy that the stage draws at the time read: a smaller distance takes more of
-    /// them.
-    pub subdivision_error: f64,
     /// Time code values are read at; the stage's start time code without it (0 when the
     /// stage authors none).
     pub time: Option<f64>,
@@ -291,7 +280,6 @@ impl Default for UsdSettings {
             variants: Vec::new(),
             subdivision: Subdivision::default(),
             subd: SubdSettings::default(),
-            subdivision_error: 1e-4,
             time: None,
             uv: "st".into(),
             uv1: None,
@@ -305,21 +293,6 @@ impl Default for UsdSettings {
 }
 
 impl UsdSettings {
-    /// Fails for a setting out of its range.
-    pub(crate) fn check(&self) -> Result<(), String> {
-        self.clips.check()?;
-        if self.physics.cook {
-            self.physics.check()?;
-        }
-        let error = self.subdivision_error;
-        if !(error.is_finite() && error > 0.0) {
-            return Err(format!(
-                "subdivision_error is {error}, not a length above 0"
-            ));
-        }
-        Ok(())
-    }
-
     /// The primvars of the uv sets, by set.
     fn uv_sets(&self) -> impl Iterator<Item = &str> {
         std::iter::once(self.uv.as_str()).chain(self.uv1.as_deref())
@@ -345,13 +318,8 @@ pub enum Subdivision {
     /// The control faces, as polygons.
     #[default]
     Hull,
-    /// The cage as a subdivision surface, which the renderer cuts into triangles each frame as
-    /// finely as the view needs, and which may move and change its shape. A mesh of the `loop`
-    /// scheme fails the import.
+    /// The cage as a subdivision surface.
     Cage,
-    /// The limit surface as a mesh like any other, with its levels of detail: the cook cuts it
-    /// into triangles that lie within [`UsdSettings::subdivision_error`] of it.
-    Refined,
 }
 
 /// The type of the prims that cook as strands.
@@ -641,7 +609,7 @@ struct Frame {
     /// The primvars of its material's uv sets, one or two.
     sets: Vec<String>,
     /// The primvars its material reads through the vertex color stream.
-    vertex: Vec<VertexRead>,
+    vertex: Vec<shading::VertexRead>,
 }
 
 /// How a prim follows a skeleton under a `SkelRoot`.
@@ -1637,7 +1605,7 @@ impl<'s> Importer<'s> {
         }
 
         // Per instanced model its placements by where they go.
-        let mut placed: BTreeMap<usize, Vec<Copies>> = BTreeMap::new();
+        let mut placed: HashMap<usize, Vec<Copies>> = HashMap::new();
         let mut bakes = Bakes::default();
         // Per body, by its site and node, the models it carries and where they start.
         let mut carries = Carries::new();
@@ -1811,14 +1779,14 @@ impl<'s> Importer<'s> {
             let settled = holders[o]
                 .iter()
                 .all(|h| models[h.0].welder.carries_tangents);
-            if matches!(shape, Shape::Faces | Shape::Refined) && !settled {
+            if *shape == Shape::Faces && !settled {
                 let prim = self.nodes[i].prim.clone();
                 let r = self.reader(&prim);
                 let mut carries = false;
                 for m in bound_here.materials() {
                     carries = carries
                         || self.reads_tangents(m)
-                        || *shape == Shape::Faces && r.holds_primvar(&self.frames[m].tangents)?;
+                        || r.holds_primvar(&self.frames[m].tangents)?;
                 }
                 if carries {
                     for &(m, _) in &holders[o] {
@@ -1827,18 +1795,6 @@ impl<'s> Importer<'s> {
                 }
             }
         }
-        // How much the scene scales each model, at its largest copy.
-        let mut scales: HashMap<usize, f64> = HashMap::new();
-        let mut scale_of = |m: usize| {
-            *scales.entry(m).or_insert_with(|| {
-                let copies = placed.get(&m).into_iter().flatten();
-                let linear = copies.flat_map(|c| &c.placed).map(|c| c.linear.as_dmat3());
-                let most = linear.map(skin::spectral_norm).reduce(f64::max);
-                most.unwrap_or(1.0)
-            })
-        };
-        // What each skeleton's joints do to the size of what they move.
-        let mut poses: HashMap<usize, Vec<Vec<DMat3>>> = HashMap::new();
         let mut scalps: HashMap<(usize, usize), ScalpMesh> = HashMap::new();
         for (&(i, o), (bound_here, shape)) in meshes.iter().zip(&bindings) {
             let prim = self.nodes[i].prim.clone();
@@ -1923,7 +1879,7 @@ impl<'s> Importer<'s> {
             for &m in &used {
                 let frame = &self.frames[m];
                 for name in [&frame.tangents, &frame.binormals] {
-                    if !shape.smooth() && !primvars.contains_key(name) {
+                    if !primvars.contains_key(name) {
                         primvars.insert(name.clone(), r.frame_primvar(name)?);
                     }
                 }
@@ -1965,7 +1921,7 @@ impl<'s> Importer<'s> {
                          not carry; they follow uv set 0"
                     ));
                 }
-                if shape.smooth() && r.holds_primvar(&frame.tangents)? {
+                if as_cage && primvars[&frame.tangents].is_some() {
                     // `mesh.h`: "Normals should not be authored on a subdivision mesh, since
                     // subdivision algorithms define their own normals." The frame around them is
                     // the limit surface's too.
@@ -1979,7 +1935,7 @@ impl<'s> Importer<'s> {
             let parts_from_skin = self.settings.parts_from_skin;
             let mut parts = None;
             let pins = pinned.get(&(i, o));
-            let (mut skin, transform, part) = match (stand.bound, skeleton, rig) {
+            let (skin, transform, part) = match (stand.bound, skeleton, rig) {
                 _ if pins.is_some() => (None, DMat4::IDENTITY, 0),
                 (Some(b), Some(sk), _) if parts_from_skin => {
                     let (p, to_bind) = sk.rigid_parts(&path, b, mesh.points.len(), self.time)?;
@@ -1993,9 +1949,69 @@ impl<'s> Importer<'s> {
                 }
                 _ => {
                     let (skin, transform) = self.standing(i, mesh.points.len(), &stand)?;
+                    // A mesh's skin names no joint past a u8.
+                    let narrow =
+                        |(joints, weights): skel::Influences| (joints.map(|j| j as u8), weights);
+                    let skin: Option<Vec<_>> = skin.map(|s| s.into_iter().map(narrow).collect());
                     (skin, transform, 0)
                 }
             };
+            let colored = used.iter().any(|&m| !self.frames[m].vertex.is_empty());
+            if colored && !as_cage {
+                for &(m, _) in &holders[o] {
+                    models[m].welder.carries_colors = true;
+                }
+            }
+            let held_uvs = |name: &String| {
+                let (name, held) = uv_primvars.get_key_value(name)?;
+                Some((name.as_str(), held.as_ref()?))
+            };
+            if as_cage && (parts.is_some() || pins.is_some()) {
+                return Err(format!(
+                    "{path}: a subdivision cage takes no rigid parts from a skin or joint"
+                ));
+            }
+            let face_material = |f: usize| faces[f];
+            let surface = (!as_cage).then(|| Faces::new(&mesh));
+            let carries = holders[o]
+                .iter()
+                .any(|h| models[h.0].welder.carries_tangents);
+            let corners = match &surface {
+                Some(s) if carries => {
+                    let frame = |face: usize| {
+                        // The side that reads tangents names where they come from; both sides
+                        // that read them take one uv set.
+                        let m = faces[face];
+                        let side = self
+                            .side_indices(m)
+                            .find(|&s| self.materials[s].tangent_set().is_some());
+                        let f = &self.frames[side.unwrap_or(m)];
+                        let held = |name: &String| primvars[name].as_ref();
+                        // Clusters of a section reading none say set 0, for a copy's material.
+                        let of_set = |s: usize| f.sets.get(s).and_then(held_uvs);
+                        let uvs = match side {
+                            Some(_) => {
+                                let named = f.st.as_ref().and_then(held_uvs);
+                                named.or_else(|| of_set(f.set))
+                            }
+                            None => of_set(0),
+                        };
+                        FaceFrame {
+                            uvs,
+                            tangents: held(&f.tangents),
+                            binormals: held(&f.binormals),
+                        }
+                    };
+                    Some(mesh::corner_tangents(&mesh, s, &frame, &path)?)
+                }
+                _ => None,
+            };
+            // A skeleton takes what a mesh in its bind pose cannot, but it poses no part 0, which
+            // stands where its poses would take it.
+            let posed = skin.is_some()
+                || parts.is_some()
+                || pins.is_some()
+                || rig.is_some_and(|r| part != 0 && r.rigid);
             // Each pinned copy stands on a joint of its own, as a rigid part.
             let copies: Vec<(DMat4, u16)> = match pins {
                 None => vec![(DMat4::IDENTITY, part)],
@@ -2035,129 +2051,6 @@ impl<'s> Importer<'s> {
                     copies
                 }
             };
-            // What the surface of a cage holds of its materials' reads.
-            let mut on_surface: Vec<(VertexRead, Primvar)> = Vec::new();
-            let (cage, surface) = match shape {
-                Shape::Cage => (Some(mesh), None),
-                Shape::Refined if !mesh.counts.is_empty() => {
-                    // The joints that move it, where that is not the one each copy stands on.
-                    let mut joints: Vec<u16> = match (&skin, &parts) {
-                        (Some(skin), _) => {
-                            let held = skin.iter().flat_map(|(j, w)| j.iter().zip(w));
-                            held.filter(|(_, w)| **w != 0).map(|(j, _)| *j).collect()
-                        }
-                        (None, Some(parts)) => parts.clone(),
-                        (None, None) => Vec::new(),
-                    };
-                    joints.sort_unstable();
-                    joints.dedup();
-                    let mut scale = 0.0f64;
-                    for &(m, linear) in &holders[o] {
-                        // A rig of prims binds them as they stand at the time read.
-                        let skeleton = models[m].skeleton.filter(|&k| k < skels.len());
-                        let posed: &[Vec<DMat3>] = match skeleton {
-                            Some(k) => match poses.entry(k) {
-                                Entry::Occupied(at) => at.into_mut(),
-                                Entry::Vacant(at) => at.insert(self.posed(&skels[k])?),
-                            },
-                            None => &[],
-                        };
-                        let mut most = 0.0f64;
-                        for (copy, joint) in &copies {
-                            let own = DMat3::from_mat4(transform * copy);
-                            let joints = match joints.is_empty() {
-                                true => std::slice::from_ref(joint),
-                                false => &joints,
-                            };
-                            let moved = posed.iter().flat_map(|pose| {
-                                joints.iter().map(|&j| pose[usize::from(j)] * own)
-                            });
-                            let still = posed.is_empty().then(|| DMat3::from_mat4(linear) * own);
-                            let norms = moved.chain(still).map(skin::spectral_norm);
-                            most = norms.fold(most, f64::max);
-                        }
-                        scale = scale.max(scale_of(m) * most);
-                    }
-                    let mut reads: Vec<(&VertexRead, &Primvar)> = Vec::new();
-                    for read in used.iter().flat_map(|&m| &self.frames[m].vertex) {
-                        if let Some(held) = &read_primvars[&read.name]
-                            && !reads.iter().any(|r| r.0 == read)
-                        {
-                            reads.push((read, held));
-                        }
-                    }
-                    let worn = Worn {
-                        uvs: uv_primvars.values_mut().flatten().collect(),
-                        reads,
-                        skin,
-                        parts,
-                    };
-                    let error = self.settings.subdivision_error / scale;
-                    let made = mesh.refined(error, worn, &path)?;
-                    self.warnings.extend(made.warning);
-                    (on_surface, skin, parts) = (made.reads, made.skin, made.parts);
-                    (None, Some(made.faces))
-                }
-                Shape::Faces | Shape::Refined | Shape::Strands => (None, Some(Faces::new(mesh))),
-            };
-            // A mesh's skin names no joint past a u8.
-            let narrow = |(joints, weights): skel::Influences| (joints.map(|j| j as u8), weights);
-            let skin: Option<Vec<_>> = skin.map(|s| s.into_iter().map(narrow).collect());
-            let colored = used.iter().any(|&m| !self.frames[m].vertex.is_empty());
-            if colored && !as_cage {
-                for &(m, _) in &holders[o] {
-                    models[m].welder.carries_colors = true;
-                }
-            }
-            let held_uvs = |name: &String| {
-                let (name, held) = uv_primvars.get_key_value(name)?;
-                Some((name.as_str(), held.as_ref()?))
-            };
-            if as_cage && (parts.is_some() || pins.is_some()) {
-                return Err(format!(
-                    "{path}: a subdivision cage takes no rigid parts from a skin or joint"
-                ));
-            }
-            let face_material = |f: usize| faces[f];
-            let carries = holders[o]
-                .iter()
-                .any(|h| models[h.0].welder.carries_tangents);
-            let corners = match &surface {
-                Some(s) if carries => {
-                    let frame = |face: usize| {
-                        // The side that reads tangents names where they come from; both sides
-                        // that read them take one uv set.
-                        let m = faces[face];
-                        let side = self
-                            .side_indices(m)
-                            .find(|&s| self.materials[s].tangent_set().is_some());
-                        let f = &self.frames[side.unwrap_or(m)];
-                        let held = |name: &String| primvars.get(name)?.as_ref();
-                        // Clusters of a section reading none say set 0, for a copy's material.
-                        let of_set = |s: usize| f.sets.get(s).and_then(held_uvs);
-                        let uvs = match side {
-                            Some(_) => {
-                                let named = f.st.as_ref().and_then(held_uvs);
-                                named.or_else(|| of_set(f.set))
-                            }
-                            None => of_set(0),
-                        };
-                        FaceFrame {
-                            uvs,
-                            tangents: held(&f.tangents),
-                            binormals: held(&f.binormals),
-                        }
-                    };
-                    Some(mesh::corner_tangents(s, &frame, &path)?)
-                }
-                _ => None,
-            };
-            // A skeleton takes what a mesh in its bind pose cannot, but it poses no part 0, which
-            // stands where its poses would take it.
-            let posed = skin.is_some()
-                || parts.is_some()
-                || pins.is_some()
-                || rig.is_some_and(|r| part != 0 && r.rigid);
             let applied = |linear: DMat4| if posed { transform } else { linear * transform };
             let from_model = |space: &Option<RigSpace>| match space {
                 Some(s) if posed => s.to_bind_space(),
@@ -2193,8 +2086,7 @@ impl<'s> Importer<'s> {
             let color = |face: usize, corner: usize, point: usize| {
                 let mut c = [1.0; 4];
                 for read in &self.frames[faces[face]].vertex {
-                    let made = on_surface.iter().find(|r| r.0 == *read).map(|r| &r.1);
-                    let held = made.or_else(|| read_primvars[&read.name].as_ref());
+                    let held = read_primvars[&read.name].as_ref();
                     read.put(held.and_then(|p| p.at(point, face, corner)), &mut c);
                 }
                 c
@@ -2239,12 +2131,12 @@ impl<'s> Importer<'s> {
                         color: &color,
                         color_reads: &color_reads,
                     };
-                    if let Some(mesh) = &cage {
-                        models[m].cage.add(mesh, &placing, &path)?;
-                    }
-                    if let Some(faces) = &surface {
-                        let welder = &mut models[m].welder;
-                        welder.add(faces, corners.as_deref(), &placing, &path)?;
+                    match &surface {
+                        None => models[m].cage.add(&mesh, &placing, &path)?,
+                        Some(s) => {
+                            let welder = &mut models[m].welder;
+                            welder.add(&mesh, s, corners.as_deref(), &placing, &path)?;
+                        }
                     }
                 }
             }
@@ -4651,14 +4543,6 @@ impl<'s> Importer<'s> {
         Ok(sources)
     }
 
-    /// [`skel::Skel::posed`] by the animations bound to skeleton `s`, at the time read.
-    fn posed(&self, s: &RootSkeleton) -> Result<Vec<Vec<DMat3>>, String> {
-        let sources = self.bound_sources(&s.path, &s.sites)?;
-        let anims = sources.iter().map(|&n| self.nodes[n].prim.clone());
-        s.skel
-            .posed(&anims.collect::<Vec<_>>(), &s.space, self.time)
-    }
-
     /// The animations skeleton `path` takes clips from: those bound to it
     /// ([`Self::bound_sources`]) and every animation under its skeletal root, node `root`.
     fn clip_sources(&self, path: &str, root: usize, sites: &[usize]) -> Result<Vec<usize>, String> {
@@ -5001,7 +4885,7 @@ impl<'s> Importer<'s> {
         let prim = &self.nodes[mesh].prim;
         let (reach, sets) = match self.drawn_facts(mesh)?.shape {
             Shape::Faces => (1.0, 2),
-            Shape::Cage | Shape::Refined => (SMOOTH_COLOR_REACH, 2),
+            Shape::Cage => (SMOOTH_COLOR_REACH, 2),
             Shape::Strands => (SMOOTH_COLOR_REACH, 1),
         };
         let set = self.settings.uv_sets().take(sets).position(|s| s == name);

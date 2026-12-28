@@ -1,43 +1,31 @@
 //! Recording pixel probes into a frame and reading them back.
 
-use orr_gpu::{CommandList, Hazards, MemoryKind, ShaderStage, SpecData, Stages};
+use orr_gpu::{Hazards, MemoryKind, ShaderStage, SpecData, Stages};
 
 use super::{Core, Frame, PoolBytes, Scenes};
 use crate::probe::{self, PendingProbe, PixelProbe, ProbeContext, ProbeSettings, ProbeView};
-use crate::raster::thread_grid;
+use crate::raster::GRID_X;
 use crate::shaders::pixel_probe::{MODULE, ProbeGpu, ProbeRoot};
 use crate::view::{RasterView, ViewHistoryId};
 use crate::{DetailStats, Error, Result};
 
 impl Core {
-    /// The probe's pipelines, made at the first probe from `kernels`' module of the probe.
+    /// The probe's two pipelines, made at the first probe from `kernels`' module of the
+    /// probe.
     fn probe_pipelines(
         &mut self,
         device: &orr_gpu::Device,
         kernels: &orr_gpu::KernelSet,
-    ) -> Result<&[orr_gpu::ComputePipeline; 3]> {
+    ) -> Result<&[orr_gpu::ComputePipeline; 2]> {
         if self.probe.is_none() {
             let module = kernels.module(&MODULE)?;
             let make = |entry: &str| -> Result<orr_gpu::ComputePipeline> {
                 let stage = ShaderStage::new(device, module, entry, SpecData::default())?;
                 Ok(device.create_compute_pipeline(&stage, module.name)?)
             };
-            self.probe = Some([make("probe")?, make("lists")?, make("requests")?]);
+            self.probe = Some([make("probe")?, make("lists")?]);
         }
         Ok(self.probe.as_ref().expect("made above"))
-    }
-
-    /// Records what the traversal feedback of `frame`, recorded before, kept of the requests its
-    /// probes report.
-    pub(super) fn record_probe_requests(&self, list: &mut CommandList<'_>, frame: u64) {
-        let Some([.., requests]) = &self.probe else {
-            return;
-        };
-        let probes = self.histories.iter().flatten().flat_map(|h| &h.probes);
-        for p in probes.filter(|p| p.context.frame == frame) {
-            list.dispatch(requests, p.root, [1, 1, 1]);
-            list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
-        }
     }
 }
 
@@ -103,7 +91,7 @@ impl Frame<'_> {
             foci,
         };
         let readback = device.gpu_malloc::<ProbeGpu>(MemoryKind::Readback, 1, "pixel probe")?;
-        let root = core.windows[core.window].put_root(
+        let root = core.windows[self.window].put_root(
             device,
             &ProbeRoot {
                 scene: view.scene,
@@ -127,24 +115,25 @@ impl Frame<'_> {
             .and_then(Option::as_ref)
             .and_then(|h| h.lists.as_ref())
             .map_or_default(|l| l.sizes().visible_clusters);
-        let [probe, lists, _] = core.probe_pipelines(device, self.kernels)?;
+        let [probe, lists] = core.probe_pipelines(device, self.kernels)?;
         let list = self.list.as_mut().expect("frame list");
         list.begin_pass("pixel probe", false);
         list.barrier(Stages::ALL, Stages::COMPUTE, Hazards::empty());
         list.dispatch(probe, root, [1, 1, 1]);
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-        list.dispatch(lists, root, thread_grid(entries));
+        let groups = entries.div_ceil(64).max(1);
+        list.dispatch(
+            lists,
+            root,
+            [groups.min(GRID_X), groups.div_ceil(GRID_X), 1],
+        );
         list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
         list.end_pass();
         core.mounts.streaming.note_outcomes(true);
         let history = core.histories[view.history.0 as usize]
             .as_mut()
             .expect("found above");
-        history.probes.push(PendingProbe {
-            readback,
-            root,
-            context,
-        });
+        history.probes.push(PendingProbe { readback, context });
         Ok(())
     }
 }

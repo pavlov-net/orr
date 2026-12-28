@@ -23,12 +23,10 @@ use crate::glare::{GLARE_DISPATCHES, GlareKernels, GlareTargets, ViewGlare, leve
 use crate::hooks::{HOOK_DEPTH, HOOK_MOTION};
 use crate::local_exposure::{LOCAL_BINS, LocalKernels, LocalTargets};
 use crate::motion_blur::{MotionBlurKernels, MotionBlurTargets};
-use crate::relight::Relight;
 use crate::shaders::compose;
 use crate::shaders::exposure::adapt::{self, AdaptParams, ExposureTelemetryGpu};
 use crate::shaders::exposure::meter;
 use crate::shaders::hook_inputs;
-use crate::shaders::relight::{self, TILES_X, TILES_Y, TileLight};
 use crate::shaders::tonemap::{self, TonemapConstants};
 use crate::{
     AutoExposure, ChainImages, CompensationCurve, DepthOfFieldPass, DistortionField, DofHoleMask,
@@ -42,7 +40,6 @@ pub struct OutputKernels {
     hook_inputs: ComputePipeline,
     meter: ComputePipeline,
     adapt: ComputePipeline,
-    relight: ComputePipeline,
     local: LocalKernels,
     motion_blur: MotionBlurKernels,
     dof: DofKernels,
@@ -56,14 +53,9 @@ pub struct OutputKernels {
 
 /// `ExposureState::initialized` of a view that has set no exposure (`adapt.slang`).
 const STATE_UNSET: u32 = 0;
-/// Stops an adapting view's pre-exposure may be off its exposure before it steps. A step costs a
-/// view its denoised history, so it's rare, and RGBA16F has more room than this on both sides.
-const PRE_EXPOSURE_BAND: f32 = 4.0;
 /// Stops the pre-exposure rises by at a time while an adapting view has nothing to meter: its
 /// light may be below what RGBA16F holds.
 const SEARCH_STOPS: f32 = 8.0;
-/// Stops below its exposure's level at which RGBA16F still holds a scene well enough to meter it.
-const METERED_STOPS: f32 = 12.0;
 
 /// Words of the meter's histogram (`exposure.slang`).
 const HISTOGRAM_WORDS: u64 = HISTOGRAM_WORDS_PER_BIN * HISTOGRAM_BINS as u64;
@@ -90,8 +82,7 @@ const ZEROS: u64 = COMPENSATION + 4 * COMPENSATION_ENTRIES as u64;
 const GRADE_CURVES: u64 = ZEROS + 4 * HISTOGRAM_WORDS;
 const BLACK_ROOTS: u64 = (GRADE_CURVES + 3 * 4 * GRADE_CURVE_FLOATS as u64).next_multiple_of(256);
 const BLACK_ROOT_STRIDE: u64 = 256;
-const RELIGHT_ROOT: u64 = BLACK_ROOTS + 2 * BLACK_ROOT_STRIDE;
-const UPLOAD_BYTES: u64 = RELIGHT_ROOT + 256;
+const UPLOAD_BYTES: u64 = BLACK_ROOTS + 2 * BLACK_ROOT_STRIDE;
 const _: () = assert!(size_of::<compose::Root>() as u64 <= BLACK_ROOT_STRIDE);
 const _: () =
     assert!(size_of::<crate::shaders::post::dof::Root>() as u64 <= GLARE_ROOTS - DOF_ROOT);
@@ -109,11 +100,6 @@ pub struct OutputRoots {
     histogram_cleared: bool,
     telemetry: Allocation<ExposureTelemetryGpu>,
     telemetry_frame: Option<u64>,
-    /// `OutputView::exposures` as the pass that left the telemetry began.
-    telemetry_exposure: u64,
-    /// The frame's light before it was denoised, and that frame.
-    tiles: Allocation<TileLight>,
-    tiles_frame: Option<u64>,
     white_balance: Allocation<[f32; 4]>,
     compensation: Option<(CompensationCurve, RangeInclusive<f32>)>,
     /// The local exposure grid tonemap slices this frame, as the exposure pass recorded it.
@@ -132,8 +118,7 @@ struct LocalSlice {
 }
 
 impl OutputRoots {
-    /// Allocates the roots, histogram, white balance state and the readbacks of telemetry and of the
-    /// light by tile on `gpu`.
+    /// Allocates the roots, histogram, telemetry readback and white balance state on `gpu`.
     pub fn new(gpu: &Device) -> Result<Self> {
         let mut upload = gpu.gpu_malloc::<u8>(MemoryKind::Upload, UPLOAD_BYTES, "output roots")?;
         upload.as_mut_slice().expect("upload memory").fill(0);
@@ -143,9 +128,6 @@ impl OutputRoots {
             histogram_cleared: false,
             telemetry: gpu.gpu_malloc(MemoryKind::Readback, 1, "exposure telemetry")?,
             telemetry_frame: None,
-            telemetry_exposure: 0,
-            tiles: gpu.gpu_malloc(MemoryKind::Readback, 1, "light by tile")?,
-            tiles_frame: None,
             white_balance: gpu.gpu_malloc(MemoryKind::DeviceLocal, 3, "white balance")?,
             compensation: None,
             local: None,
@@ -162,8 +144,7 @@ impl OutputRoots {
 }
 
 /// Output's state for one view history: its [`OutputRoots`] per frame in flight, the
-/// exposure telemetry and the light by tile they read back, what is known of changes of that light,
-/// the screenshots being read back, while the view sets
+/// exposure telemetry they read back, the screenshots being read back, while the view sets
 /// a hook the hook inputs, while its shutter is open the motion blur tiles, while its lens
 /// has depth of field that effect's images, history and lens state, while it has glare the
 /// glare chain, and while it has local exposure that effect's grid.
@@ -178,15 +159,11 @@ pub struct OutputView {
     exposure_started: Option<u64>,
     /// The pre-exposure the view's newest exposure pass left, where it is known.
     pre_exposure: Option<f32>,
-    /// The view's exposure passes so far.
-    exposures: u64,
-    /// The first of them on a frame lit with the pre-exposure, or on the one the view started over on:
-    /// telemetry from there on tells it, and whether there is light to meter at it.
+    /// The frame whose exposure pass last changed it: telemetry from there on tells it.
     pre_exposure_since: u64,
-    /// Whether the view's last exposure passes left a step in pre-exposure: for its next frame, then
-    /// for the one after.
-    pre_exposure_steps: [bool; 2],
-    relight: Relight,
+    /// The steps in pre-exposure that the view's last exposure passes left: for its next frame,
+    /// then for the one after.
+    pre_exposure_steps: [Option<f32>; 2],
     device: Device,
 }
 
@@ -212,10 +189,8 @@ impl OutputView {
             local: None,
             exposure_started: None,
             pre_exposure: None,
-            exposures: 0,
             pre_exposure_since: 0,
-            pre_exposure_steps: [false; 2],
-            relight: Relight::default(),
+            pre_exposure_steps: [Some(1.0); 2],
             device: gpu.clone(),
         })
     }
@@ -227,28 +202,28 @@ impl OutputView {
     pub fn exposure_restarted(&mut self, frame: u64) {
         self.exposure_started = Some(frame);
         self.pre_exposure = None;
-        self.pre_exposure_since = self.exposures;
-        self.pre_exposure_steps = [false; 2];
+        self.pre_exposure_since = frame;
+        self.pre_exposure_steps = [Some(1.0); 2];
     }
 
-    /// Whether this frame is lit with a step in pre-exposure. A history in pre-exposed units that
-    /// doesn't rescale, ray reconstruction's, starts over on such a frame. The frame after a start
-    /// under auto exposure counts as one, though the pre-exposure stays where nothing was
-    /// metered. Read it before the frame's exposure pass.
+    /// This frame's pre-exposure over the one of the view's last frame: 1 but on the frames it
+    /// steps on. `None` where the step isn't known, as on the frame after a start under auto
+    /// exposure, where the GPU chooses it: a history in pre-exposed units starts over there. Read it before the frame's
+    /// exposure pass.
     ///
     /// The pre-exposure steps on the first frame lit with what an exposure pass left: the next, or
     /// the one after that where exposure is [delayed](ExposurePass::delayed).
-    pub fn pre_exposure_steps(&self) -> bool {
+    pub fn pre_exposure_step(&self) -> Option<f32> {
         self.pre_exposure_steps[0]
     }
 
-    /// What the newest frame at or before `completed` left, among those lit with the view's
-    /// pre-exposure.
+    /// What the newest frame at or before `completed` left, among those since the view's
+    /// pre-exposure last changed.
     fn exposure_told(&self, completed: u64) -> Option<ExposureTelemetryGpu> {
+        let frames = self.pre_exposure_since..=completed;
         self.frames
             .iter()
-            .filter(|r| r.telemetry_frame.is_some_and(|f| f <= completed))
-            .filter(|r| r.telemetry_exposure >= self.pre_exposure_since)
+            .filter(|r| r.telemetry_frame.is_some_and(|f| frames.contains(&f)))
             .max_by_key(|r| r.telemetry_frame)
             .map(|r| r.telemetry.as_slice().expect("readback memory")[0])
     }
@@ -291,6 +266,12 @@ impl OutputView {
     pub fn depth_of_field_color(&self) -> Option<&Texture> {
         let color = self.dof.as_ref()?.color.as_ref()?;
         Some(color.texture())
+    }
+
+    /// The sampled view of [`Self::depth_of_field_color`].
+    pub fn depth_of_field_color_index(&self) -> Option<TextureIndex> {
+        let color = self.dof.as_ref()?.color.as_ref()?;
+        Some(color.sampled)
     }
 
     /// What lighting traces this frame's background layer from, for the view's next
@@ -393,25 +374,6 @@ impl OutputView {
             },
         })
     }
-}
-
-/// Measuring the light of one view's frame before it is denoised.
-#[derive(Clone, Copy, Debug)]
-pub struct RelightPass {
-    /// The view's pre-exposed radiance, linear Rec.2020.
-    pub source: TextureIndex,
-    /// The surfaces' motion, previous UV minus current UV.
-    pub motion: TextureIndex,
-    /// The extent of both.
-    pub extent: [u32; 2],
-    /// The render's view constants, for its exposure.
-    pub view: GpuPtr<ViewConstants>,
-    /// orr's frame id.
-    pub frame: u64,
-    /// The newest frame whose work has completed.
-    pub completed: u64,
-    /// The view shows another place than in the frame before, or was not denoised then.
-    pub cut: bool,
 }
 
 /// Metering and adapting one view's exposure.
@@ -646,7 +608,6 @@ impl OutputKernels {
             hook_inputs: pipeline(&hook_inputs::MODULE, "hook_inputs")?,
             meter: pipeline(&meter::MODULE, "meter")?,
             adapt: pipeline(&adapt::MODULE, "adapt")?,
-            relight: pipeline(&relight::MODULE, "relight")?,
             local: LocalKernels::new(gpu)?,
             motion_blur: MotionBlurKernels::new(gpu)?,
             dof: DofKernels::new(gpu)?,
@@ -794,28 +755,33 @@ impl OutputKernels {
         }
         let from = view.pre_exposure;
         let chosen = match (&output.exposure, from) {
-            (Exposure::Manual { ev100 }, Some(from)) => {
-                stepped_pre_exposure(from, *ev100, *ev100, *ev100)
-            }
+            (Exposure::Manual { ev100 }, Some(from)) => stepped_pre_exposure(from, *ev100, *ev100),
             (Exposure::Manual { ev100 }, None) => Some(exposure_from_ev100(*ev100)),
             (Exposure::Auto(auto), Some(from)) => told.and_then(|t| match t.dark != 0 {
                 true if t.state == STATE_UNSET => None,
                 true => searched_pre_exposure(from, auto),
-                false => {
-                    stepped_pre_exposure(from, t.adapted_ev100, t.target_ev100, t.metered_ev100)
-                }
+                false => stepped_pre_exposure(from, t.adapted_ev100, t.target_ev100),
             }),
             (Exposure::Auto(_), None) => None,
         };
         if let Some(to) = chosen {
+            log::info!(
+                "frame {}: pre-exposure steps {:?} stops to {to:e}",
+                pass.frame,
+                from.map(|from| (to / from).log2())
+            );
             view.pre_exposure = Some(to);
-            view.pre_exposure_since = view.exposures + 1 + u64::from(pass.delayed);
+            view.pre_exposure_since = pass.frame;
         }
-        let left = step || chosen.is_some();
+        let left = match chosen {
+            _ if step => None,
+            Some(to) => from.map(|from| to / from),
+            None => Some(1.0),
+        };
         view.pre_exposure_steps = if pass.delayed {
             [view.pre_exposure_steps[1], left]
         } else {
-            [left, false]
+            [left, Some(1.0)]
         };
         let n = view.frames.len() as u64;
         let roots = &mut view.frames[(pass.frame % n) as usize];
@@ -870,6 +836,8 @@ impl OutputKernels {
         };
         params.step = u32::from(step);
         params.pre_exposure = chosen.unwrap_or(0.0);
+        params.follow = u32::from(crate::regain::hold_trial() == 0.0);
+        params.pre_scale = crate::regain::pre_scale_trial();
         if let Some(white) = &output.white_balance {
             let weights = white.references.unwrap_or(HISTOGRAM_ONLY);
             params.white_balance = 1;
@@ -924,8 +892,6 @@ impl OutputKernels {
             Hazards::empty(),
         );
         roots.telemetry_frame = Some(pass.frame);
-        roots.telemetry_exposure = view.exposures;
-        view.exposures += 1;
         roots.local = local.map(|(settings, targets, _)| LocalSlice {
             grid: targets.grid.gpu(),
             pivot: targets.pivot.gpu(),
@@ -935,55 +901,6 @@ impl OutputKernels {
             cells: targets.cells,
         });
         Ok(())
-    }
-
-    /// Records the `relight` pass, which measures the light of a frame that is about to be denoised.
-    /// Returns whether the denoiser's history has to start over on it: at a cut, where the
-    /// [pre-exposure steps](OutputView::pre_exposure_steps), and once a frame has completed in which
-    /// much of the view's light changed at once. Record it on every frame that is denoised, in the
-    /// denoiser's list, and order the writes of the source and the motion before it with a barrier.
-    pub fn relight(
-        &self,
-        list: &mut CommandList<'_>,
-        view: &mut OutputView,
-        pass: &RelightPass,
-    ) -> bool {
-        while let Some(done) = (view.frames.iter_mut())
-            .filter(|r| r.tiles_frame.is_some_and(|f| f <= pass.completed))
-            .min_by_key(|r| r.tiles_frame)
-        {
-            let frame = done.tiles_frame.take().expect("filtered");
-            let light = &done.tiles.as_slice().expect("readback memory")[0];
-            view.relight.take(frame, light);
-        }
-        if pass.cut {
-            view.relight.begin(pass.frame);
-        }
-        let restarts = pass.cut || view.pre_exposure_steps() || view.relight.due;
-        if restarts {
-            view.relight.restarted(pass.frame);
-        }
-        let [cut_before, cut] = view.relight.cuts();
-        let roots = view.roots(pass.frame);
-        let root = relight::Root {
-            tiles: roots.tiles.gpu(),
-            view: pass.view,
-            source: pass.source,
-            motion: pass.motion,
-            width: pass.extent[0],
-            height: pass.extent[1],
-            cut,
-            cut_before,
-            _pad0: 0,
-            _pad1: 0,
-        };
-        let root = roots.put(RELIGHT_ROOT, &root);
-        list.begin_pass("relight", false);
-        list.dispatch(&self.relight, root, [TILES_X, TILES_Y, 1]);
-        list.end_pass();
-        list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
-        roots.tiles_frame = Some(pass.frame);
-        restarts
     }
 
     /// Records the `motion_blur` pass when the shutter is open and the frame is no camera cut:
@@ -1406,30 +1323,18 @@ const HISTOGRAM_ONLY: MeterWeights = MeterWeights {
     directional: 0.0,
 };
 
-/// The pre-exposure a view adapting from `adapted_ev100` to `target_ev100` steps to, from `from`, if
-/// it does, in a scene metered at `metered_ev100`. It does once both are off by more than
-/// [`PRE_EXPOSURE_BAND`] to one side: a glance at something bright moves the target alone. And it
-/// does where `from` is so far above the adapted exposure, as after a search for light, that RGBA16F
-/// clips what the view shows bright. It steps toward the target, which takes the fewest steps, but no
-/// further from the adapted exposure than the band, unless metering a much darker scene takes it.
-fn stepped_pre_exposure(
-    from: f32,
-    adapted_ev100: f32,
-    target_ev100: f32,
-    metered_ev100: f32,
-) -> Option<f32> {
-    let adapted = exposure_from_ev100(adapted_ev100);
-    // Stops above the adapted exposure.
-    let now = (from / adapted).log2();
-    let target = adapted_ev100 - target_ev100;
-    let lowest = adapted_ev100 - metered_ev100 - METERED_STOPS;
-    let highest = PRE_EXPOSURE_BAND.max(lowest);
-    let to = target.clamp(-PRE_EXPOSURE_BAND, highest).max(lowest);
-    let (above, below) = (now.min(now - target), now.max(now - target));
-    let too_high = above > PRE_EXPOSURE_BAND && now > to + PRE_EXPOSURE_BAND;
-    let clips = now > highest + PRE_EXPOSURE_BAND;
-    let too_low = below < -PRE_EXPOSURE_BAND;
-    (too_high || clips || too_low).then(|| adapted * to.exp2())
+/// The pre-exposure a view adapting from `adapted_ev100` to `target_ev100` steps to, from
+/// `from`, if it does: the target's, once both are off by more than the band. A glance at
+/// something bright moves the target alone, and a view that steps to its target needs no second step
+/// to reach it.
+fn stepped_pre_exposure(from: f32, adapted_ev100: f32, target_ev100: f32) -> Option<f32> {
+    let band = crate::regain::hold_trial();
+    let scale = crate::regain::pre_scale_trial();
+    let off = |ev100| (scale * exposure_from_ev100(ev100) / from).log2();
+    let (adapted, target) = (off(adapted_ev100), off(target_ev100));
+    let outside = adapted.abs().min(target.abs()) > band;
+    (band > 0.0 && outside && adapted * target > 0.0)
+        .then(|| scale * exposure_from_ev100(target_ev100))
 }
 
 /// The pre-exposure an adapting view with nothing to meter looks for light at, from `from`:

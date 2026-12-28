@@ -1,5 +1,6 @@
 // Media apply: the froxels' in-scatter and transmittance and a march through the medium proxies
-// the pixel's ray crosses, composed with every pixel's radiance.
+// the pixel's ray crosses, composed with every pixel's radiance, or with the reference, the
+// camera segment marched per pixel.
 #include "orr_root.h"
 import orr_lighting.media;
 import orr_scene.surface;
@@ -15,5 +16,5 @@ ORR_ROOT(MediaApplyRoot);
 [numthreads(8, 8, 1)]
 void main(uint3 id: SV_DispatchThreadID)
 {
-    media_apply<Surface, Medium, false>(root, id.xy);
+    media_apply<Surface, Medium>(root, id.xy);
 }

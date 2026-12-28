@@ -1,3 +1,39 @@
-load("//tests:area.bzl", "area_package")
+load("//tests:area.bzl", "area_package", "area_test")
 
-area_package(gpu_srcs = glob(["**/*.rs"]))
+area_package(gpu_srcs = glob(
+    ["**/*.rs"],
+    exclude = [
+        "nn_fit.rs",
+        "nn_learn.rs",
+    ],
+))
+
+area_test(
+    name = "nn_fit_test",
+    areas = [
+        "lighting",
+        "gpu",
+    ],
+    crate_root = "nn_fit.rs",
+    deps = [
+        "//crates/orr_gpu",
+        "//crates/orr_lighting",
+        "//crates/orr_scene",
+        "@crates//bytemuck",
+        "@crates//log",
+    ],
+)
+
+area_test(
+    name = "nn_learn_test",
+    areas = [
+        "lighting",
+        "gpu",
+    ],
+    crate_root = "nn_learn.rs",
+    deps = [
+        "//crates/orr_gpu",
+        "//crates/orr_lighting",
+        "@crates//log",
+    ],
+)

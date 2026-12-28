@@ -686,7 +686,7 @@ pub(crate) fn image_facts(
     if let Some(&i) = used.iter().find(|&&i| i >= images.len()) {
         return Err(fail(format!("image {i} does not exist")));
     }
-    let read: BTreeMap<usize, Outcome> = used
+    let read: HashMap<usize, Outcome> = used
         .par_iter()
         .map(|&i| {
             let file = &images[i];

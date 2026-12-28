@@ -21,22 +21,26 @@ const REQUIRED_EXTENSIONS: &[&CStr] = &[
     lye::ext::memory_budget::NAME,
     lye::khr::maintenance8::NAME,
     lye::khr::shader_maximal_reconvergence::NAME,
+    lye::khr::shader_clock::NAME,
+    lye::ext::shader_atomic_float::NAME,
+    lye::ext::shader_image_atomic_int64::NAME,
     lye::khr::shader_quad_control::NAME,
+    lye::khr::shader_relaxed_extended_instruction::NAME,
 ];
 
-/// Required on devices that present (`QueueRequest::present`). The maintenance extensions go by
-/// their EXT names, since loaders such as Ubuntu 24.04's hide the KHR one of the instance's.
+/// Required on devices that present (`QueueRequest::present`).
 const SURFACE_EXTENSIONS: &[&CStr] = &[
     lye::khr::swapchain::NAME,
-    lye::ext::swapchain_maintenance1::NAME,
+    lye::khr::swapchain_maintenance1::NAME,
 ];
 
-/// Instance extensions of devices that present, beside those of the window systems
-/// ([`super::surface`]).
+/// Instance extensions of devices that present.
 pub(super) const SURFACE_INSTANCE_EXTENSIONS: &[&CStr] = &[
     lye::khr::surface::NAME,
+    #[cfg(windows)]
+    lye::khr::win32_surface::NAME,
     lye::khr::get_surface_capabilities2::NAME,
-    lye::ext::surface_maintenance1::NAME,
+    lye::khr::surface_maintenance1::NAME,
     lye::ext::swapchain_colorspace::NAME,
 ];
 
@@ -65,12 +69,6 @@ pub(super) struct Optional {
     /// `VK_NV_ray_tracing_linear_swept_spheres`, only beside `clusters`.
     pub(super) lss: bool,
     pub(super) omm: bool,
-    /// `VK_KHR_shader_relaxed_extended_instruction`, which code with `-g2` debug info can need.
-    pub(super) relaxed_extended: bool,
-    /// `shaderBufferFloat32AtomicAdd`, only for code that uses it.
-    pub(super) float_atomic_add: bool,
-    /// Pass statistics count task and mesh shader invocations (`meshShaderQueries`).
-    pub(super) mesh_queries: bool,
     pub(super) device_address_commands: bool,
     pub(super) indirect_copy: bool,
     pub(super) unified_image_layouts: bool,
@@ -134,7 +132,9 @@ pub(crate) struct FeatureChain {
     ptlas: vk::PhysicalDevicePartitionedAccelerationStructureFeaturesNV<'static>,
     maintenance8: vk::PhysicalDeviceMaintenance8FeaturesKHR<'static>,
     reconvergence: vk::PhysicalDeviceShaderMaximalReconvergenceFeaturesKHR<'static>,
+    clock: vk::PhysicalDeviceShaderClockFeaturesKHR<'static>,
     atomic_float: vk::PhysicalDeviceShaderAtomicFloatFeaturesEXT<'static>,
+    image_int64: vk::PhysicalDeviceShaderImageAtomicInt64FeaturesEXT<'static>,
     quad_control: vk::PhysicalDeviceShaderQuadControlFeaturesKHR<'static>,
     relaxed_extended: vk::PhysicalDeviceShaderRelaxedExtendedInstructionFeaturesKHR<'static>,
     omm: vk::PhysicalDeviceOpacityMicromapFeaturesKHR<'static>,
@@ -188,14 +188,12 @@ impl FeatureChain {
             ptr(&mut self.mesh),
             ptr(&mut self.maintenance8),
             ptr(&mut self.reconvergence),
+            ptr(&mut self.clock),
+            ptr(&mut self.atomic_float),
+            ptr(&mut self.image_int64),
             ptr(&mut self.quad_control),
+            ptr(&mut self.relaxed_extended),
         ]);
-        if opt.float_atomic_add {
-            chain.push(ptr(&mut self.atomic_float));
-        }
-        if opt.relaxed_extended {
-            chain.push(ptr(&mut self.relaxed_extended));
-        }
         if opt.clusters {
             chain.push(ptr(&mut self.cluster));
             chain.push(ptr(&mut self.ptlas));
@@ -362,7 +360,7 @@ impl Selection {
     }
 }
 
-pub(super) fn has(list: &[vk::ExtensionProperties], name: &CStr) -> Option<u32> {
+fn has(list: &[vk::ExtensionProperties], name: &CStr) -> Option<u32> {
     list.iter()
         .find(|e| e.extension_name_as_c_str() == Ok(name))
         .map(|e| e.spec_version)
@@ -415,9 +413,6 @@ pub(super) fn select(
             && present(lye::nv::ray_tracing_linear_swept_spheres::NAME)
             && present(lye::khr::ray_tracing_pipeline::NAME),
         omm: present(lye::khr::opacity_micromap::NAME),
-        relaxed_extended: present(lye::khr::shader_relaxed_extended_instruction::NAME),
-        float_atomic_add: kernels.float_atomic_add && present(lye::ext::shader_atomic_float::NAME),
-        mesh_queries: false,
         device_address_commands: present(lye::khr::device_address_commands::NAME),
         indirect_copy: present(lye::khr::copy_memory_indirect::NAME),
         unified_image_layouts: present(lye::khr::unified_image_layouts::NAME),
@@ -473,7 +468,7 @@ pub(super) fn select(
     };
 
     let c = &q.core.features;
-    let required: [(&str, vk::Bool32); 75] = [
+    let required: [(&str, vk::Bool32); 88] = [
         ("shaderInt64", c.shader_int64),
         // Slang declares the Geometry capability for SV_PrimitiveID in mesh and pixel stages.
         ("geometryShader", c.geometry_shader),
@@ -540,6 +535,7 @@ pub(super) fn select(
         ),
         ("taskShader", q.mesh.task_shader),
         ("meshShader", q.mesh.mesh_shader),
+        ("meshShaderQueries", q.mesh.mesh_shader_queries),
         // Without it OpSRem and OpSMod of a negative operand are poison (Vulkan SPIR-V
         // environment, "Precision and Operation of SPIR-V Instructions").
         ("maintenance8", q.maintenance8.maintenance8),
@@ -568,6 +564,10 @@ pub(super) fn select(
             q.v12.uniform_and_storage_buffer8_bit_access,
         ),
         (
+            "shaderSharedInt64Atomics",
+            q.v12.shader_shared_int64_atomics,
+        ),
+        (
             "subgroupBroadcastDynamicId",
             q.v12.subgroup_broadcast_dynamic_id,
         ),
@@ -593,9 +593,44 @@ pub(super) fn select(
         ),
         ("shaderFloatControls2", q.v14.shader_float_controls2),
         ("shaderExpectAssume", q.v14.shader_expect_assume),
+        ("shaderSubgroupClock", q.clock.shader_subgroup_clock),
+        ("shaderDeviceClock", q.clock.shader_device_clock),
+        (
+            "shaderBufferFloat32Atomics",
+            q.atomic_float.shader_buffer_float32_atomics,
+        ),
+        (
+            "shaderBufferFloat32AtomicAdd",
+            q.atomic_float.shader_buffer_float32_atomic_add,
+        ),
+        (
+            "shaderSharedFloat32Atomics",
+            q.atomic_float.shader_shared_float32_atomics,
+        ),
+        (
+            "shaderSharedFloat32AtomicAdd",
+            q.atomic_float.shader_shared_float32_atomic_add,
+        ),
+        (
+            "shaderImageFloat32Atomics",
+            q.atomic_float.shader_image_float32_atomics,
+        ),
+        (
+            "shaderImageFloat32AtomicAdd",
+            q.atomic_float.shader_image_float32_atomic_add,
+        ),
+        (
+            "shaderImageInt64Atomics",
+            q.image_int64.shader_image_int64_atomics,
+        ),
         ("shaderQuadControl", q.quad_control.shader_quad_control),
+        (
+            "shaderRelaxedExtendedInstruction",
+            q.relaxed_extended.shader_relaxed_extended_instruction,
+        ),
         ("textureCompressionBC", c.texture_compression_bc),
         ("imageCubeArray", c.image_cube_array),
+        ("shaderFloat64", c.shader_float64),
         ("sparseResidencyImage3D", c.sparse_residency_image3_d),
         ("sparseResidencyAliased", c.sparse_residency_aliased),
         ("shaderClipDistance", c.shader_clip_distance),
@@ -665,9 +700,6 @@ pub(super) fn select(
     opt.generated_commands &= q.generated.device_generated_commands != 0;
     opt.executable_info &= q.executable.pipeline_executable_info != 0;
     opt.host_image_copy = q.v14.host_image_copy != 0;
-    opt.relaxed_extended &= q.relaxed_extended.shader_relaxed_extended_instruction != 0;
-    opt.float_atomic_add &= q.atomic_float.shader_buffer_float32_atomic_add != 0;
-    opt.mesh_queries = q.mesh.mesh_shader_queries != 0;
     opt.ray_tracing_validation &= q.rt_validation.ray_tracing_validation != 0;
     if desc.validation == Validation::Full
         && !opt.ray_tracing_validation
@@ -711,6 +743,7 @@ pub(super) fn select(
         shader_storage_image_extended_formats: 1,
         texture_compression_bc: 1,
         image_cube_array: 1,
+        shader_float64: 1,
         sparse_residency_image3_d: 1,
         sparse_residency_aliased: 1,
         shader_clip_distance: 1,
@@ -739,6 +772,7 @@ pub(super) fn select(
         .host_query_reset(true)
         .shader_subgroup_extended_types(true)
         .uniform_and_storage_buffer8_bit_access(true)
+        .shader_shared_int64_atomics(true)
         .subgroup_broadcast_dynamic_id(true)
         .sampler_filter_minmax(true)
         .storage_push_constant8(true)
@@ -775,12 +809,24 @@ pub(super) fn select(
         .mesh
         .task_shader(true)
         .mesh_shader(true)
-        .mesh_shader_queries(opt.mesh_queries);
+        .mesh_shader_queries(true);
     e.cluster.cluster_acceleration_structure = 1;
     e.ptlas.partitioned_acceleration_structure = 1;
     e.maintenance8.maintenance8 = 1;
     e.reconvergence.shader_maximal_reconvergence = 1;
-    e.atomic_float = e.atomic_float.shader_buffer_float32_atomic_add(true);
+    e.clock = e
+        .clock
+        .shader_subgroup_clock(true)
+        .shader_device_clock(true);
+    e.atomic_float = e
+        .atomic_float
+        .shader_buffer_float32_atomics(true)
+        .shader_buffer_float32_atomic_add(true)
+        .shader_shared_float32_atomics(true)
+        .shader_shared_float32_atomic_add(true)
+        .shader_image_float32_atomics(true)
+        .shader_image_float32_atomic_add(true);
+    e.image_int64.shader_image_int64_atomics = 1;
     e.quad_control.shader_quad_control = 1;
     e.relaxed_extended.shader_relaxed_extended_instruction = 1;
     e.ray_pipeline.ray_tracing_pipeline = 1;
@@ -797,6 +843,7 @@ pub(super) fn select(
     e.abort.shader_abort = 1;
     e.constant_data.shader_constant_data = 1;
     e.coop.cooperative_vector = 1;
+    e.coop.cooperative_vector_training = 1;
     e.replicated.shader_replicated_composites = 1;
     e.float8.shader_float8 = 1;
     e.decompression.memory_decompression = 1;
@@ -836,11 +883,6 @@ pub(super) fn select(
         ],
     );
     add(opt.ray_dispatch, &[lye::khr::ray_tracing_pipeline::NAME]);
-    add(
-        opt.relaxed_extended,
-        &[lye::khr::shader_relaxed_extended_instruction::NAME],
-    );
-    add(opt.float_atomic_add, &[lye::ext::shader_atomic_float::NAME]);
     add(opt.lss, &[lye::nv::ray_tracing_linear_swept_spheres::NAME]);
     add(opt.omm, &[lye::khr::opacity_micromap::NAME]);
     add(
@@ -924,7 +966,7 @@ pub(super) fn select(
     })
 }
 
-/// The error for what `device`, or the instance, lacks.
+/// Maps a selection failure on the chosen device to the error `Device::new` returns.
 pub(super) fn unsupported(device: &str, missing: String) -> Error {
     Error::Unsupported {
         device: device.to_owned(),

@@ -352,7 +352,6 @@ struct Brick {
 /// and their neighbors, whose aprons may reach them.
 fn gather(g: &SourceGrid) -> Vec<Brick> {
     let mut candidates = HashSet::new();
-    #[expect(clippy::iter_over_hash_type, reason = "sorted below")]
     for c in g.blocks.keys() {
         for d in 0..27 {
             let o = [d % 3 - 1, d / 3 % 3 - 1, d / 9 - 1];
