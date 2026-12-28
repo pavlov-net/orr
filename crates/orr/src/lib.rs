@@ -129,6 +129,7 @@ use orr_scene::{
 };
 
 mod probe;
+pub mod record;
 
 pub use probe::PixelProbe;
 use probe::{ProbeAt, record_probe, take_probe};
@@ -477,8 +478,6 @@ struct ViewState {
     samples: u32,
     /// The scene of the view's last lit render and that scene's lighting resets then.
     scene_resets: Option<(SceneId, u64)>,
-    /// That scene's `LightTables::brightness_changes` then.
-    brightness_changes: u32,
     reconstruction: Option<ViewReconstruction>,
     /// The lighting side of the view's pixel probes, and what each probe's render was.
     origin_probes: OriginProbes,
@@ -948,7 +947,6 @@ impl Renderer {
             compose: compose_roots(&gpu, fif)?,
             samples: 0,
             scene_resets: None,
-            brightness_changes: 0,
             reconstruction: None,
             origin_probes: OriginProbes::default(),
             traced: TracedViews::default(),
@@ -1333,6 +1331,22 @@ impl Renderer {
     /// display's slot for it.
     pub fn begin_frame<'a>(&'a mut self, desc: FrameDesc<'a>) -> Result<Frame<'a>> {
         let _zone = orr_gpu::zone!("begin_frame");
+        if record::active() {
+            let frame = self.scenes.stats().frame;
+            let lit = self.lighting.scenes.values().find_map(|s| s.stats(frame));
+            let caustics = lit.map_or_default(|l| l.caustics);
+            let views = &mut self.output.views;
+            let exact = record::begin(
+                self.scenes.device(),
+                self.scenes.stats(),
+                [caustics.started, caustics.read, caustics.fresh],
+                |history, completed| {
+                    let view = views.get_mut(&history);
+                    view.map_or_else(Vec::new, |v| v.output.screenshots(completed))
+                },
+            );
+            self.scenes.set_exact_timing(exact);
+        }
         let poll = orr_gpu::zone!("poll path kernels");
         self.lighting.paths.poll();
         drop(poll);
@@ -1371,8 +1385,9 @@ impl Renderer {
     /// [`FrameStats::gpu`] is its own work's, whole, with
     /// [`PassResult::exact`](gpu::PassResult::exact) set. Otherwise a pass's time can lose
     /// its last workgroups to later passes and take in the tail of earlier ones. Passes stop
-    /// overlapping in such a frame, so it takes longer than the frames around it; turn it on
-    /// for the frames to measure and off after.
+    /// overlapping in such a frame, and it overlaps neither the frame before nor the one after, so
+    /// it takes longer than the frames around it; turn it on for the frames to measure and off
+    /// after.
     pub fn set_exact_timing(&mut self, exact: bool) {
         self.scenes.set_exact_timing(exact);
     }
@@ -1689,6 +1704,10 @@ impl<'a> Frame<'a> {
         lighting: &ViewLighting,
         output: &ViewOutput,
     ) -> Result<()> {
+        if record::active() {
+            let (view, lighting, output) = record::settings(view, lighting, output);
+            return self.resolve_view(&view, &lighting, &output).map(|_| ());
+        }
         self.resolve_view(view, lighting, output).map(|_| ())
     }
 
@@ -1820,6 +1839,28 @@ impl<'a> Frame<'a> {
     /// hook, or whose settings fail [`ViewLighting::check_reference`], is an error, as is a lens
     /// whose depth of field can't run ([`Error::DepthOfField`]).
     pub fn render_view(
+        &mut self,
+        view: &LitView<'_>,
+        lighting: &ViewLighting,
+        output: &ViewOutput,
+        hooks: &mut ViewHooks<'_>,
+    ) -> Result<RenderedView> {
+        if record::active() {
+            let (view, lighting, output) = record::settings(view, lighting, output);
+            let id = self.scenes.id();
+            // An example's running average would mix the settings.
+            hooks.scene_referred = None;
+            let mut rendered = self.render_view_with(&view, &lighting, &output, hooks)?;
+            let exact = rendered.exact_paths && !rendered.compiling;
+            record::rendered(view.history, id, exact);
+            rendered.exact_paths = true;
+            return Ok(rendered);
+        }
+        self.render_view_with(view, lighting, output, hooks)
+    }
+
+    /// [`Frame::render_view`], with the settings it takes.
+    fn render_view_with(
         &mut self,
         view: &LitView<'_>,
         lighting: &ViewLighting,
@@ -2111,9 +2152,6 @@ impl<'a> Frame<'a> {
         let delta = self.scenes.time().delta;
         let completed = self.scenes.completed();
         let stepped = state.output.pre_exposure_steps();
-        // Ray reconstruction would show the old light for tens of frames.
-        let changes = raster.light_tables.brightness_changes;
-        let relit = std::mem::replace(&mut state.brightness_changes, changes) != changes;
         let overlaps = self.scenes.output_overlaps_paths();
         let (list, arena) = self.scenes.output_list_and_arena(view.history)?;
         let (rr_output, rr_output_store) = match state.reconstruction.as_mut() {
@@ -2148,7 +2186,7 @@ impl<'a> Frame<'a> {
                             .map(|(texture, _)| &**texture),
                         depth_of_field_guide: paths.depth_of_field_guide(),
                         output: target.texture(),
-                        reset: std::mem::take(&mut r.fresh) || history_reset || stepped || relit,
+                        reset: std::mem::take(&mut r.fresh) || history_reset || stepped,
                         view: &desc,
                     },
                 );

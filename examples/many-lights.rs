@@ -24,7 +24,8 @@ use orr::lighting::{LightReuse, SceneLightingSettings, ViewLighting};
 use orr::math::Vec3;
 use orr::math::camera::rh::view;
 use orr::output::{Display, DisplayRequest, ScreenshotRequest, ViewOutput};
-use orr::scene::{FrameTime, Lens, Projection, RendererDesc, TextureFilter};
+use orr::record::moment;
+use orr::scene::{FrameTime, Lens, Light, Projection, RendererDesc, TextureFilter};
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_examples::perf::Perf;
 use orr_examples::town::{FOV_Y, STILL_ANGLE, TARGET, Town, bulbs, orbit_eye};
@@ -35,6 +36,28 @@ const HEADLESS_EXTENT: [u32; 2] = [480, 270];
 const HEADLESS_FRAMES: u64 = 120;
 /// Radians per second.
 const ORBIT_RATE: f64 = 0.1;
+/// `light` with `scale` times its light.
+fn scaled(light: &Light, scale: f32) -> Light {
+    let mut light = light.clone();
+    match &mut light {
+        Light::Directional(l) => l.illuminance *= scale,
+        Light::Sphere { intensity, .. } => *intensity *= scale,
+        Light::Rect { luminance, .. } => *luminance *= scale,
+        #[allow(unreachable_patterns)]
+        _ => panic!("no scale for {light:?}"),
+    }
+    light
+}
+
+/// What the lights that `what` names are multiplied by now, if the script changes them.
+fn named(what: &str) -> Option<f32> {
+    let m = moment()?;
+    if m.what == what {
+        return Some(m.light);
+    }
+    m.beside.filter(|b| b.0 == what).map(|b| b.1)
+}
+
 fn main() {
     init_logging();
     let options = Options::from_args();
@@ -63,6 +86,9 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     });
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     let _workers = Workers::machine(renderer.loading());
+    if std::env::var_os("ORR_REC").is_some() {
+        orr_examples::enable_reconstruction(&mut renderer);
+    }
 
     let power = options.has("--power");
     let defaults = ViewLighting::default();
@@ -119,6 +145,15 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     let mut previous = 0.0;
     let mut perf = Perf::default();
     let mut last: Option<(u64, TimelinePoint)> = None;
+    if let Some(m) = moment() {
+        for what in [Some(m.what), m.beside.map(|b| b.0)].into_iter().flatten() {
+            let known = ["flame", "far", "some", "lamps", "city"];
+            assert!(known.contains(&what), "ORR_REC_SCRIPT: one of {known:?}");
+        }
+    }
+    let mut was = [None; 4];
+    let mut city = 1.0;
+    let mut said = std::collections::BTreeSet::new();
     for i in 0.. {
         if frames.is_some_and(|n| i >= n) {
             break;
@@ -168,6 +203,54 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
                 continue;
             }
         };
+        {
+            let mut w = f.scene(town.scene).expect("scene writer");
+            let at = |light: &Light| match light {
+                Light::Sphere { position, .. } => Some(position.with_y(0.0).length()),
+                Light::Rect { center, .. } => Some(center.with_y(0.0).length()),
+                _ => None,
+            };
+            let ends = town.lights.iter().filter_map(|(id, l)| Some((*id, at(l)?)));
+            let near = ends.clone().min_by(|a, b| a.1.total_cmp(&b.1)).map(|e| e.0);
+            let far = ends.max_by(|a, b| a.1.total_cmp(&b.1)).map(|e| e.0);
+            // Each light follows the first of these that it is and that the script changes.
+            let kinds = ["flame", "far", "some", "lamps"];
+            let levels = kinds.map(named);
+            if levels != was {
+                was = levels;
+                for (id, light) in &town.lights {
+                    let Some(distance) = at(light) else { continue };
+                    let is = [Some(*id) == near, Some(*id) == far, distance < 12.0, true];
+                    let level = (0..4).find_map(|k| levels[k].filter(|_| is[k]));
+                    if let Some(level) = level {
+                        w.set_light(*id, &scaled(light, level)).expect("a lamp");
+                    }
+                }
+            }
+            // The farthest lamps, each on or off for four seconds or so.
+            if let Some(m) = moment().filter(|m| m.what == "city")
+                && (m.seconds > 0.0 || m.light != city)
+            {
+                city = if m.seconds > 0.0 { -1.0 } else { m.light };
+                let mut far: Vec<_> = (town.lights.iter())
+                    .filter_map(|(id, l)| Some((id, l, at(l)?)))
+                    .collect();
+                far.sort_by(|a, b| b.2.total_cmp(&a.2));
+                for (i, (id, light, distance)) in far.into_iter().take(60).enumerate() {
+                    let turn = m.seconds / 4.0 + (i as f64 * 0.618).fract();
+                    let on = (turn as u64 + i as u64).is_multiple_of(2);
+                    let level = if m.seconds > 0.0 {
+                        f32::from(on)
+                    } else {
+                        m.light
+                    };
+                    if said.insert(i) {
+                        log::info!("city lamp {i} at {distance:.0} m");
+                    }
+                    w.set_light(*id, &scaled(light, level)).expect("a lamp");
+                }
+            }
+        }
         f.render_view(
             &LitView {
                 scene: town.scene,
