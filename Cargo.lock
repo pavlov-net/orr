@@ -3316,6 +3316,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "orr_clouds"
+version = "0.0.3"
+dependencies = [
+ "half",
+ "orr",
+ "orr_atmosphere",
+ "orr_shaders",
+]
+
+[[package]]
 name = "orr_color"
 version = "0.0.3"
 dependencies = [
@@ -3416,6 +3426,7 @@ dependencies = [
  "orr",
  "orr_animation",
  "orr_atmosphere",
+ "orr_clouds",
  "orr_color",
  "orr_cook",
  "orr_egui",
@@ -4806,6 +4817,7 @@ dependencies = [
  "orr",
  "orr_animation",
  "orr_atmosphere",
+ "orr_clouds",
  "orr_color",
  "orr_cook",
  "orr_egui",

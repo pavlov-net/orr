@@ -85,7 +85,10 @@ See [Scenes, transforms, and lights](/guides/scenes/) and [`orr_scene`](/rust/or
   paths that next-event estimation doesn't find
 - Random-walk subsurface scattering
 - Froxel fog, smoke, volumes from cooked or runtime data, and lit, fogged transparent particles
-- Physically based spectral sky, sun, and moon in [`orr_atmosphere`](/rust/orr_atmosphere/)
+- Physically based spectral sky, sun, and moon in [`orr_atmosphere`](/rust/orr_atmosphere/), from
+  the ground to space
+- Clouds over a whole planet in [`orr_clouds`](/rust/orr_clouds/), from the ground to orbit, with
+  multiple scattering, shadows on the air and the ground, and airflow simulated over mountains
 
 See [Sky, atmosphere, and environments](/guides/sky-and-environment/) and
 [`orr_lighting`](/rust/orr_lighting/).

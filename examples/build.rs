@@ -1,8 +1,9 @@
 //! Compiles the examples' kernels against orr's shader roots, with orr's Slang structs mapped to
-//! the Rust types orr publishes, and orr's kernels five times: with the planet's sky and medium
-//! linked, and beside them orr_terrain's grass on the examples' meadow (`grass/`), its ground and
-//! ocean about the ocean example's islet (`ocean/`), and its grass and ground over the lands of the
-//! terrain example (`terrain/`) and of the nvidia-forest one (`nvidia-forest/land/`).
+//! the Rust types orr publishes, and orr's kernels six times: with the planet's sky and medium
+//! linked, with the clouds' in their place, and beside the planet's orr_terrain's grass on the
+//! examples' meadow (`grass/`), its ground and ocean about the ocean example's islet (`ocean/`),
+//! and its grass and ground over the lands of the terrain example (`terrain/`) and of the
+//! nvidia-forest one (`nvidia-forest/land/`).
 
 use orr_shaders::build::{Build, Error, LinkPoint};
 
@@ -16,6 +17,7 @@ fn build() -> Result<(), Error> {
         .dep("orr_terrain")
         .compile()?;
     with_sky().out_dir("linked").compile()?;
+    with_clouds().out_dir("linked_clouds").compile()?;
     with_grass("grass", "MeadowSite")
         .link(LinkPoint::Surface, "ground", "ground", "GroundSurface")
         .out_dir("linked_grass")
@@ -67,6 +69,16 @@ fn with_sky() -> Build {
         .dep("orr_atmosphere")
         .link(LinkPoint::Environment, "sky", sky, "AtmosphereSky")
         .link(LinkPoint::Medium, "air", sky, "AtmosphereMedium")
+}
+
+/// orr's kernels with `CloudySky` and `CloudyAir` linked.
+fn with_clouds() -> Build {
+    let clouds = "orr_clouds.clouds";
+    Build::new()
+        .dep("orr_atmosphere")
+        .dep("orr_clouds")
+        .link(LinkPoint::Environment, "clouds", clouds, "CloudySky")
+        .link(LinkPoint::Medium, "clouds", clouds, "CloudyAir")
 }
 
 /// [`with_sky`] with the grass's surfaces and geometry linked too, and `site` of `site.slang` in

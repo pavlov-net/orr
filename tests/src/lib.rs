@@ -4,6 +4,8 @@
 
 #[cfg(feature = "atmosphere")]
 pub mod atmosphere;
+#[cfg(feature = "clouds")]
+pub mod clouds;
 #[cfg(feature = "gpu")]
 pub mod gpu;
 // Bazel makes a crate of each area.

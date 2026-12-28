@@ -35,6 +35,7 @@ orr_cook.workspace = true
 orr_color.workspace = true
 orr_shaders.workspace = true
 orr_atmosphere.workspace = true
+orr_clouds.workspace = true
 orr_terrain.workspace = true
 test_util.workspace = true
 bytemuck.workspace = true
@@ -103,6 +104,10 @@ path = "many-lights.rs"
 [[example]]
 name = "night-scenes"
 path = "night-scenes.rs"
+
+[[example]]
+name = "clouds"
+path = "clouds.rs"
 
 [[example]]
 name = "ocean"

@@ -15,6 +15,7 @@ _OPT_LEVELS = {
     "lighting_math": 3,
     "openpbr_ref": 3,
     "orr_atmosphere": 3,
+    "orr_clouds": 3,
     "orr_cook": 3,
     "orr_gpu": 1,
     "orr_pack": 3,

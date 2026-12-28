@@ -102,7 +102,7 @@ ray reconstruction come out as they would live at that rate, and no frame is dro
 film doesn't show that the scene runs at that rate**. How long each frame really took is in
 `film.times.csv` beside the film.
 
-`scene-viewer`, `viewer`, `sponza`, `terrain`, `ocean`, `physics`, and `nvidia-forest` record. They
+`scene-viewer`, `viewer`, `sponza`, `terrain`, `ocean`, `clouds`, `physics`, and `nvidia-forest` record. They
 take:
 
 - `--record FILE`: an `.mp4`, `.mov`, or `.mkv` video, or `NAME.png` for images numbered
@@ -187,6 +187,7 @@ Most examples accept:
 | Example | What it demonstrates |
 | --- | --- |
 | `sky` | `orr_atmosphere`'s spectral sky and aerial haze, with towers fading into the air (`--fog` adds height fog). |
+| `clouds` | `orr_clouds`' weather over a planet, from under the clouds to orbit and beyond (`--view`, `--sun`, `--seed`, `--cover`, `--reference`). |
 | `dielectrics` | Displaced water, nested glass, absorption, caustics, and random-walk subsurface scattering (`--dive`, `--turbid`). |
 | `many-lights` | Night square lit by many local lights and emissive signs guided by per-pixel light feedback. |
 | `night-scenes` | Four places at night in which people walk and lights move (`--place`): a market street with some 260 lamps, a living room with a door onto a bright hall, a workshop full of metal, and a dark hall lit by a carried torch. Downloads CC0 models and textures from Poly Haven; `--bare` leaves them out. |

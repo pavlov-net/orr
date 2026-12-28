@@ -31,6 +31,7 @@ orr_test(
         "//crates/orr:manifest",
         "//crates/orr_animation:manifest",
         "//crates/orr_atmosphere:manifest",
+        "//crates/orr_clouds:manifest",
         "//crates/orr_color:manifest",
         "//crates/orr_cook:manifest",
         "//crates/orr_dlss:manifest",
