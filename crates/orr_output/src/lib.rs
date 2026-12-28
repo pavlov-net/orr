@@ -124,7 +124,7 @@ pub use orr_oidn as oidn;
 pub use orr_window as window;
 pub use overlay_front::OverlayFront;
 pub use passes::{
-    CapturePass, ComposePass, ComposeRoot, ComposeSource, ExposurePass, HookInputsPass,
+    CapturePass, ComposePass, ComposeRoot, ComposeSource, Denoised, ExposurePass, HookInputsPass,
     OutputKernels, OutputRoots, OutputView, SceneCapturePass, TonemapImages, TonemapPass,
 };
 pub use present::{Display, DisplayFrame, Presented, UI_PASS};
