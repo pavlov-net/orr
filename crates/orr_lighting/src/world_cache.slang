@@ -87,7 +87,7 @@ public static const float CACHE_FALL_KEEP = 31.0 / 32.0;
 // that must end there take its old light, which its next sample outweighs. For the
 // CACHE_ANEW_FRAMES after such a frame CACHE_ANEW_SAMPLES settle a cell, since paths that go on past
 // every cell cost more. So few must outweigh its old light even where that was tens of times
-// brighter.
+// brighter. A cache emptied since the change has no old light, and its cells settle as usual.
 public static const float CACHE_FORGOTTEN_SAMPLES = 1.0 / 32.0;
 [Host] public static const float CACHE_ANEW_SAMPLES = 2.0;
 [Host] public static const uint CACHE_ANEW_FRAMES = 60;
@@ -178,7 +178,7 @@ public struct WorldCacheGpu
     uint capacity_mask;
     int base_cell_log2;
     // The samples of history a cell settles with: CACHE_RESPONSIVE_SAMPLES, or CACHE_ANEW_SAMPLES for a
-    // while after lights changed.
+    // while after lights changed, unless the cache was emptied since.
     float settles;
     // Frames without a sample from which a path's first vertex adds to any cell (`cache_add`).
     uint idle;
