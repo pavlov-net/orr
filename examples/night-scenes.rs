@@ -3,7 +3,7 @@
 //! a torch carried through a dark hall. Something moves in each, and in all but the dim room some
 //! lights move or flicker too.
 //!
-//! `night-scenes [--view market|door|workshop|torch] [--extent WxH] [--frames N] [--headless]
+//! `night-scenes [--place market|door|workshop|torch] [--extent WxH] [--frames N] [--headless]
 //! [--out file.png]`. Headless runs render 480 x 270 for 90 frames unless told otherwise and write
 //! the last frame as a PNG.
 //!
@@ -25,6 +25,7 @@ use orr::scene::{
     TransformGroupDesc,
 };
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
+use orr_atmosphere::presets::LUNAR_ANGULAR_RADIUS;
 use orr_cook::{ArchiveSpec, AssetSpec, Manifest, MeshSettings, Source};
 use orr_examples::fly::Camera;
 use orr_examples::mesh::MeshBuilder;
@@ -158,70 +159,61 @@ fn market() -> Place {
         16,
     );
     for side in [-1.0f32, 1.0] {
-        let x = |a: f32, b: f32| ((side * a).min(side * b), (side * a).max(side * b));
-        let (from, to) = x(4.4, 9.0);
+        // A box on this side: how far from the middle of the lane, how high, and how far along it.
+        let slab = |m: &mut MeshBuilder, section, x: [f32; 2], y: [f32; 2], z: [f32; 2], n| {
+            let x = x.map(|x| side * x);
+            let min = Vec3::new(x[0].min(x[1]), y[0], z[0]);
+            m.cuboid(section, min, Vec3::new(x[0].max(x[1]), y[1], z[1]), n);
+        };
         for house in 0..5u32 {
             let z = 6.0 - house as f32 * 10.0;
             let seed = house + 10 * u32::from(side > 0.0);
             let h = 6.5 + 4.0 * chance(seed);
-            m.cuboid(WALL, Vec3::new(from, 0.0, z - 9.6), Vec3::new(to, h, z), 4);
+            slab(&mut m, WALL, [4.4, 9.0], [0.0, h], [z - 9.6, z], 4);
             for w in 0..3u32 {
                 let at = Vec3::new(side * 4.38, 4.6, z - 1.8 - 3.0 * w as f32);
                 if chance(seed * 7 + w) < 0.6 {
-                    lights.push(panel(
-                        at,
-                        Vec3::Z * 1.1 * side,
-                        Vec3::Y * 1.2,
-                        60.0,
-                        if w == 1 { COOL } else { WARM },
-                    ));
+                    let color = if w == 1 { COOL } else { WARM };
+                    lights.push(panel(at, Vec3::Z * 1.1 * side, Vec3::Y * 1.2, 60.0, color));
                 }
             }
             // A sign over the awnings that sticks out into the lane.
-            let (a, b) = x(3.0, 4.3);
             let at = z - 4.8 - 2.0 * chance(seed + 90);
-            m.cuboid(
-                SIGN + seed as usize % 4,
-                Vec3::new(a, 3.3, at - 0.05),
-                Vec3::new(b, 3.8, at + 0.05),
+            let sign = SIGN + seed as usize % 4;
+            slab(
+                &mut m,
+                sign,
+                [3.0, 4.3],
+                [3.3, 3.8],
+                [at - 0.05, at + 0.05],
                 1,
             );
         }
         for stall in 0..18u32 {
             let z = 4.0 - stall as f32 * 2.4;
             let seed = stall + 100 * u32::from(side > 0.0) + 300;
-            let (a, b) = x(2.2, 3.0);
-            m.cuboid(WOOD, Vec3::new(a, 0.0, z - 1.9), Vec3::new(b, 0.85, z), 2);
+            slab(&mut m, WOOD, [2.2, 3.0], [0.0, 0.85], [z - 1.9, z], 2);
             // The awning and its valance, which hides the bulbs from most of the lane.
-            let (a, b) = x(1.9, 4.2);
             let cloth = CLOTH + seed as usize % 3;
-            m.cuboid(
-                cloth,
-                Vec3::new(a, 2.3, z - 2.0),
-                Vec3::new(b, 2.33, z + 0.1),
-                2,
-            );
-            let (a, b) = x(1.9, 1.92);
-            m.cuboid(
-                cloth,
-                Vec3::new(a, 2.1, z - 2.0),
-                Vec3::new(b, 2.33, z + 0.1),
-                2,
-            );
+            let along = [z - 2.0, z + 0.1];
+            slab(&mut m, cloth, [1.9, 4.2], [2.3, 2.33], along, 2);
+            slab(&mut m, cloth, [1.9, 1.92], [2.1, 2.33], along, 2);
             // Between stalls.
-            let (a, b) = x(2.6, 4.2);
-            m.cuboid(
+            slab(
+                &mut m,
                 cloth,
-                Vec3::new(a, 0.0, z - 2.02),
-                Vec3::new(b, 2.3, z - 2.0),
+                [2.6, 4.2],
+                [0.0, 2.3],
+                [z - 2.02, z - 2.0],
                 2,
             );
             for p in [z + 0.08, z - 1.95] {
-                let (a, b) = x(1.95, 1.99);
-                m.cuboid(
+                slab(
+                    &mut m,
                     STEEL,
-                    Vec3::new(a, 0.0, p - 0.02),
-                    Vec3::new(b, 2.3, p + 0.02),
+                    [1.95, 1.99],
+                    [0.0, 2.3],
+                    [p - 0.02, p + 0.02],
                     1,
                 );
             }
@@ -249,7 +241,7 @@ fn market() -> Place {
     for string in 0..12u32 {
         let z = 2.0 - 3.5 * string as f32;
         for k in 0..10u32 {
-            let u = (k as f32 + 0.5) / 10.0 * 2.0 - 1.0;
+            let u = (k as f32 + 0.5) / 5.0 - 1.0;
             let color = [WARM, [1.0, 0.25, 0.2], [0.3, 1.0, 0.35], [0.3, 0.45, 1.0]];
             lights.push(bulb(
                 Vec3::new(3.6 * u, 3.0 + 0.5 * u * u, z),
@@ -362,17 +354,15 @@ fn door() -> Place {
         WARM,
     ));
     // Closed rooms upstairs and to the sides, lit as brightly.
-    for k in 0..6u32 {
-        let at = Vec3::new(
-            -12.0 + 8.0 * (k % 3) as f32,
-            3.2 * (k / 3 * 2 + 1) as f32,
-            -2.0,
-        );
-        let at = if k < 3 { at } else { at + Vec3::Z * 9.0 };
-        room(&mut m, at, at + Vec3::new(6.0, 2.8, 6.0), [false; 4]);
-        for x in [1.5, 4.5] {
-            let at = at + Vec3::new(x, 2.75, 3.0);
-            lights.push(panel(at, Vec3::X * 1.2, Vec3::Z * 0.6, 5000.0, COOL));
+    for (y, z) in [(3.2, -2.0), (9.6, 7.0)] {
+        for x in [-12.0, -4.0, 4.0] {
+            let corner = Vec3::new(x, y, z);
+            let far = corner + Vec3::new(6.0, 2.8, 6.0);
+            room(&mut m, corner, far, [false; 4]);
+            for x in [1.5, 4.5] {
+                let at = corner + Vec3::new(x, 2.75, 3.0);
+                lights.push(panel(at, Vec3::X * 1.2, Vec3::Z * 0.6, 5000.0, COOL));
+            }
         }
     }
     // The dim room: a table, a shelf, a chest and a screen.
@@ -410,13 +400,10 @@ fn door() -> Place {
         Vec3::new(2.9, 0.95, 3.6),
         2,
     );
-    for k in 0..9u32 {
-        let p = Vec3::new(
-            -2.8,
-            [0.62, 1.22, 1.82][k as usize % 3],
-            0.6 + 0.62 * (k / 3) as f32,
-        );
-        m.sphere([BRASS, STEEL, CLOTH + 1][k as usize % 3], p, 0.08, 20);
+    for z in [0.6, 1.22, 1.84] {
+        for (y, section) in [(0.62, BRASS), (1.22, STEEL), (1.82, CLOTH + 1)] {
+            m.sphere(section, Vec3::new(-2.8, y, z), 0.08, 20);
+        }
     }
     m.sphere(STEEL, Vec3::new(-0.5, 0.87, 1.7), 0.12, 32);
     let candles = [
@@ -483,23 +470,17 @@ fn workshop() -> Place {
         Vec3::new(6.0, 3.6, 3.0),
         [false; 4],
     );
-    // The window, and panels of which half are off.
+    // The window and panels on the ceiling.
     lights.push(panel(
         Vec3::new(5.98, 1.9, -4.0),
-        Vec3::NEG_Z * 4.0,
+        Vec3::Z * 4.0,
         Vec3::Y * 1.6,
         45.0,
         [0.45, 0.6, 1.0],
     ));
-    for k in 0..6u32 {
-        if k % 2 == 0 {
-            let at = Vec3::new(
-                -3.0 + 3.0 * (k / 2) as f32,
-                3.55,
-                -2.0 - 4.0 * (k % 4 / 2) as f32,
-            );
-            lights.push(panel(at, Vec3::X * 1.2, Vec3::Z * 0.3, 700.0, COOL));
-        }
+    for (x, z) in [(-3.0, -2.0), (0.0, -6.0), (3.0, -2.0)] {
+        let at = Vec3::new(x, 3.55, z);
+        lights.push(panel(at, Vec3::X * 1.2, Vec3::Z * 0.3, 700.0, COOL));
     }
     for row in 0..3u32 {
         let z = -0.6 - 3.0 * row as f32;
@@ -688,11 +669,9 @@ fn materials(floor_roughness: f32) -> Vec<Material> {
         specular_roughness,
         ..Material::default()
     };
-    let metal = |color: [f32; 3], specular_roughness: f32| Material {
-        base_color: rec2020(color).to_array(),
+    let metal = |color, specular_roughness| Material {
         metalness: 1.0,
-        specular_roughness,
-        ..Material::default()
+        ..rough(color, specular_roughness)
     };
     let sign = |color: [f32; 3]| Material {
         base_color: [0.05; 3],
@@ -717,17 +696,16 @@ fn materials(floor_roughness: f32) -> Vec<Material> {
 }
 
 fn cook(meshes: Vec<MeshBuilder>, floor_roughness: f32) -> Arc<[u8]> {
-    let assets = meshes.into_iter().enumerate().map(|(i, mut mesh)| {
-        // Every mesh has every section, so that all take the same materials.
-        for section in 0..materials(0.5).len() {
-            let far = Vec3::new(0.0, -50.0, 0.0);
-            mesh.cuboid(section, far, far + Vec3::splat(0.01), 1);
-        }
+    let assets = meshes.into_iter().enumerate().map(|(i, mesh)| {
+        let mesh = mesh.finish();
+        // A mesh has the sections up to the last that it uses.
+        let mut materials = materials(floor_roughness);
+        materials.truncate(mesh.sections.len());
         AssetSpec {
             name: format!("mesh-{i}"),
             source: Source::Mesh {
-                mesh: mesh.finish(),
-                materials: materials(floor_roughness),
+                mesh,
+                materials,
                 settings: MeshSettings::default(),
             },
         }
@@ -754,12 +732,19 @@ fn main() {
 /// Runs the example; headless runs and runs with `--out` return their last frame.
 pub(crate) fn run(options: &Options) -> Option<Capture> {
     let gpu = device();
-    let mut place = match options.value("--view").unwrap_or("market") {
+    let Place {
+        mesh,
+        floor_roughness,
+        lights,
+        movers,
+        moving,
+        mut eye,
+    } = match options.value("--place").unwrap_or("market") {
         "market" => market(),
         "door" => door(),
         "workshop" => workshop(),
         "torch" => torch(),
-        name => panic!("--view {name}: expected market, door, workshop or torch"),
+        name => panic!("--place {name}: expected market, door, workshop or torch"),
     };
     let mut window = (!options.headless).then(|| Window::new("orr night-scenes", 1920, 1080));
     let desc = RendererDesc::default();
@@ -771,10 +756,14 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         enable_reconstruction(&mut renderer);
     }
     let _workers = Workers::machine(renderer.loading());
-    let mut meshes = vec![std::mem::take(&mut place.mesh)];
-    meshes.extend(place.movers.iter_mut().map(|m| std::mem::take(&mut m.mesh)));
+    let still = Mover {
+        mesh,
+        at: Box::new(|_| Affine3::IDENTITY),
+    };
+    let movers = std::iter::once(still).chain(movers);
+    let (meshes, places): (Vec<_>, Vec<_>) = movers.map(|m| (m.mesh, m.at)).unzip();
     let count = meshes.len() as u32;
-    let pack = PackSource::Memory(cook(meshes, place.floor_roughness));
+    let pack = PackSource::Memory(cook(meshes, floor_roughness));
     let (mount, mut frame) = mount_at(&mut renderer, pack, FIRST_FRAME);
     let scene = renderer
         .create_scene(&SceneDesc::default(), &SceneLightingSettings::default())
@@ -782,10 +771,6 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     let history = renderer.create_view_history().expect("view history");
     options.wait_for_paths(&mut renderer);
 
-    let places = |t: f32| {
-        let moved = place.movers.iter().map(move |m| (m.at)(t));
-        std::iter::once(Affine3::IDENTITY).chain(moved)
-    };
     let models: Vec<_> = (0..count)
         .map(|i| {
             let id = AssetId::from_name(&format!("mesh-{i}"));
@@ -811,8 +796,8 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         })
         .expect("transform group");
     let out = w.transforms(group, 0, count).expect("transforms");
-    for (to, at) in out.iter_mut().zip(places(0.0)) {
-        *to = at.into();
+    for (to, at) in out.iter_mut().zip(&places) {
+        *to = at(0.0).into();
     }
     for (first, model) in (0..).zip(models) {
         w.add_instances(&InstancesDesc {
@@ -833,19 +818,19 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     w.add_light(&Light::Directional(DirectionalLight {
         direction_to_light: Vec3::new(0.3, 0.6, 0.5).normalize(),
         illuminance: rec2020([0.2, 0.22, 0.28]),
-        angular_radius: 0.0045,
+        angular_radius: LUNAR_ANGULAR_RADIUS,
         disc: DiscProfile::Uniform,
     }))
     .expect("the moon");
-    for light in &place.lights {
+    for light in &lights {
         w.add_light(light).expect("a light");
     }
-    let moving: Vec<LightId> = (place.moving.iter())
+    let moving_ids: Vec<LightId> = (moving.iter())
         .map(|light| w.add_light(&light(0.0)).expect("a light"))
         .collect();
     drop(w);
     f.end().expect("end frame");
-    log::info!("{} lights", place.lights.len() + moving.len());
+    log::info!("{} lights", lights.len() + moving.len());
 
     let headless_target = options.headless.then(|| {
         let usage = TextureUsage::STORAGE | TextureUsage::SAMPLED;
@@ -857,7 +842,6 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         )
         .expect("headless target")
     });
-    let mut eye = place.eye;
     let capture = options.headless || options.out.is_some();
     let frames = options
         .frames
@@ -899,10 +883,10 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             .expect("begin frame");
         let mut w = f.scene(scene).expect("scene writer");
         let out = w.transforms(group, 0, count).expect("transforms");
-        for (to, at) in out.iter_mut().zip(places(t as f32)) {
-            *to = at.into();
+        for (to, at) in out.iter_mut().zip(&places) {
+            *to = at(t as f32).into();
         }
-        for (&id, light) in moving.iter().zip(&place.moving) {
+        for (&id, light) in moving_ids.iter().zip(&moving) {
             w.set_light(id, &light(t as f32)).expect("a light");
         }
         drop(w);

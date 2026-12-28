@@ -189,7 +189,7 @@ fn skinned_runs() {
 #[test]
 fn physics_runs() {
     let _serial = serial();
-    for rest in [&["--shapes"][..], &["--view", "smoke"]] {
+    for rest in [&["--shapes"][..], &["--setting", "smoke"]] {
         let capture = physics::run(&headless(rest)).expect("headless capture");
         smoke(&format!("physics {rest:?}"), capture);
     }

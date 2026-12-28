@@ -10,8 +10,8 @@
 //! loading jobs also build the collision shapes and help with the steps. A world as small as this
 //! one would do without the help.
 //!
-//! `physics [--view yard|fog|dusk|smoke] [--shapes] [--photons N] [--extent WxH] [--frames N]
-//! [--headless] [--out file.png]`: `--view` picks the air, the light and where the camera starts: a
+//! `physics [--setting yard|fog|dusk|smoke] [--shapes] [--photons N] [--extent WxH] [--frames N]
+//! [--headless] [--out file.png]`: `--setting` picks the air, the light and where the camera starts: a
 //! clear `yard`, dense `fog` with a low sun behind it, fog at `dusk` under a lamp, or `smoke` and
 //! sparks around the character. `--shapes` starts with what Jolt collides and its joints drawn over
 //! the view, and `--photons` sets the caustic photons each frame. Headless runs render 480 x 270 for
@@ -137,6 +137,8 @@ struct Setting {
     lamp: bool,
     /// Whether there are smoke and sparks.
     smoke: bool,
+    /// Whether headless runs throw a ball at the walker.
+    throw: bool,
 }
 
 impl Setting {
@@ -160,10 +162,14 @@ impl Setting {
             },
             lamp: false,
             smoke: false,
+            throw: false,
         };
         let (near, walker) = (Vec3::new(1.2, 1.8, 7.6), Vec3::new(0.3, 1.0, 3.0));
         match name {
-            "yard" => yard,
+            "yard" => Self {
+                throw: true,
+                ..yard
+            },
             // Toward the sun, which the trees and the crates cut into shafts.
             "fog" => Self {
                 eye: Camera::looking(
@@ -197,7 +203,7 @@ impl Setting {
                 smoke: true,
                 ..yard
             },
-            _ => panic!("--view {name}: expected yard, fog, dusk or smoke"),
+            _ => panic!("--setting {name}: expected yard, fog, dusk or smoke"),
         }
     }
 }
@@ -215,8 +221,7 @@ fn main() {
 /// Runs the example; headless runs and runs with `--out` return their last frame.
 pub(crate) fn run(options: &Options) -> Option<Capture> {
     let gpu = device();
-    let view = options.value("--view").unwrap_or("yard");
-    let setting = Setting::named(view);
+    let setting = Setting::named(options.value("--setting").unwrap_or("yard"));
     let mut window = (!options.headless).then(|| Window::new("orr physics", 1920, 1080));
     let desc = RendererDesc {
         kernels: &KERNELS,
@@ -282,7 +287,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             display: None,
         })
         .expect("begin frame");
-    let smoke_materials = (smoke.is_some()).then(|| Smoke::materials(&mut f.materials()));
+    let smoke_materials = setting.smoke.then(|| Smoke::materials(&mut f.materials()));
     let mut w = f.scene(scene).expect("scene writer");
     let walker = Walker::new(gpu, &mut w, scene, rig, character, clothes, hair);
     let mut playground = Playground::new(mount, stage, balls, cloth, walker, loading);
@@ -419,7 +424,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             let way = playground.aim(&eye);
             playground.throw(&mut w, &eye, way);
         }
-        if options.headless && view == "yard" && i == 0 {
+        if options.headless && setting.throw && i == 0 {
             let way = playground.walker.middle(&playground.simulation) - eye.position;
             playground.throw(&mut w, &eye, way.as_vec3());
         }
@@ -438,7 +443,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         if !options.headless {
             overlay.layout(extent, time, &playground.readout());
         }
-        let lit = LitView {
+        let view = LitView {
             scene,
             history,
             position: eye.position,
@@ -457,7 +462,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             target,
         };
         let (lighting, output) = (ViewLighting::default(), ViewOutput::default());
-        f.prepare_view(&lit, &lighting, &output)
+        f.prepare_view(&view, &lighting, &output)
             .expect("prepare view");
         f.update_scenes(&mut |c| {
             sky.record(c, &[]).expect("sky passes");
@@ -473,7 +478,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
                 ..DebugDrawSettings::default()
             };
             painter
-                .draw(&mut f, &lit, &mut playground.simulation, &settings)
+                .draw(&mut f, &view, &mut playground.simulation, &settings)
                 .expect("shapes");
         }
         let mut draw_shapes = |pass: &mut HookPass<'_, '_>| painter.overlay(pass);
@@ -493,12 +498,12 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             }
         };
         let mut hooks = ViewHooks {
-            transparency: smoke.is_some().then_some(&mut draw_sparks as _),
+            transparency: setting.smoke.then_some(&mut draw_sparks as _),
             display_linear: show_shapes.then_some(&mut draw_shapes as _),
             ui: Some(&mut ui),
             ..ViewHooks::default()
         };
-        f.render_view(&lit, &lighting, &output, &mut hooks)
+        f.render_view(&view, &lighting, &output, &mut hooks)
             .expect("render view");
         last = Some((id, f.end().expect("end frame")));
     }
