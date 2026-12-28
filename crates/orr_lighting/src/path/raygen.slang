@@ -3154,9 +3154,9 @@ public void photon_paths(PathRoot r)
         return;
     uint cell = load_coherent(path_record(r, slot)).w;
     if ((cell & PHOTON_SEEN) != 0)
-        count_seen(r.caustics, cell & ~(PHOTON_SEEN | PHOTON_MOVES));
+        count_seen(r.caustics, cell & ~PHOTON_SEEN);
     if (may2(MAY2_MANIFOLDS) && deposits == 1)
-        count_owned(r.caustics.source, cell & ~(PHOTON_SEEN | PHOTON_MOVES));
+        count_owned(r.caustics.source, cell & ~PHOTON_SEEN);
 }
 
 // The raygen of a view's update paths: the path of a block's pixel, which adds to the world

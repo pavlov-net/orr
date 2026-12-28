@@ -105,7 +105,7 @@ impl SlotLayout {
 pub(crate) struct SourceMemory {
     pub(super) slots: u32,
     layout: SlotLayout,
-    pub(crate) header: Allocation<LaunchHeader>,
+    pub(super) header: Allocation<LaunchHeader>,
     _hot: Allocation<[u32; 4]>,
     cold: Option<Allocation<[u32; 4]>>,
     manifold: Option<Allocation<[u32; 4]>>,
