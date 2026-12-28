@@ -29,6 +29,8 @@ struct Root
     uint* header;
     uint64_t structure;
     uint* counts; // the instances built, a dispatch per op, then per block and per group those before it
+    uint* parts;  // TOTALS, then per partition whether the build changes it and its live instances
+    uint64_t pad;
 }
 ORR_ROOT_INLINE(Root);
 
@@ -89,7 +91,49 @@ void clear(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
         for (uint w = 0; w < WRITE_WORDS; w++)
             root.writes[i * WRITE_WORDS + w] = 0;
     if (i <= root.partitions)
+    {
         root.translations[i] = float4(0);
+        root.parts[TOTALS + 2 * i] = 0;
+        root.parts[TOTALS + 2 * i + 1] = 0;
+    }
+}
+
+// Words of `Root.parts` before the partitions': over all builds, the partitions changed, the live
+// instances in those, the records applied, those that gave an instance a BLAS or took it, and the
+// partitions that held an instance.
+[Host] static const uint TOTALS = 5;
+
+// Notes that instance record `r` changes, whose BLAS becomes `blas` in partition `to`.
+void change(uint* r, uint64_t blas, uint to)
+{
+    uint64_t had = get64(r, 24);
+    InterlockedAdd(root.parts[2], 1u);
+    if ((had == 0) != (blas == 0))
+        InterlockedAdd(root.parts[3], 1u);
+    if (had != 0)
+        root.parts[TOTALS + 2 * min(r[23], root.partitions)] = 1;
+    if (blas != 0)
+        root.parts[TOTALS + 2 * min(to, root.partitions)] = 1;
+}
+
+// Adds up what the build changed, and starts the partitions over.
+[shader("compute")]
+[numthreads(ITEMS, 1, 1)]
+void tally(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
+{
+    uint p = item_of(group, thread);
+    if (p > root.partitions)
+        return;
+    uint* part = root.parts + TOTALS + 2 * p;
+    if (part[0] != 0)
+    {
+        InterlockedAdd(root.parts[0], 1u);
+        InterlockedAdd(root.parts[1], part[1]);
+    }
+    if (part[1] != 0)
+        InterlockedAdd(root.parts[4], 1u);
+    part[0] = 0;
+    part[1] = 0;
 }
 
 // Applies record `i` of the command of op `root.op`.
@@ -107,14 +151,19 @@ void apply(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
         if (root.op == PTLAS_WRITE)
         {
             if (r[22] < root.instances)
+            {
+                uint* write = root.writes + r[22] * WRITE_WORDS;
+                change(write, get64(r, 24), r[23]);
                 for (uint w = 0; w < WRITE_WORDS; w++)
-                    root.writes[r[22] * WRITE_WORDS + w] = r[w];
+                    write[w] = r[w];
+            }
         }
         else if (root.op == PTLAS_UPDATE)
         {
             if (r[0] < root.instances)
             {
                 uint* write = root.writes + r[0] * WRITE_WORDS;
+                change(write, get64(r, 2), write[23]);
                 write[20] = r[1];
                 write[24] = r[2];
                 write[25] = r[3];
@@ -124,6 +173,7 @@ void apply(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
         {
             uint p = min(r[0], root.partitions);
             root.translations[p] = float4(asfloat(r[1]), asfloat(r[2]), asfloat(r[3]), 0);
+            root.parts[TOTALS + 2 * p] = 1;
         }
     }
 }
@@ -266,6 +316,7 @@ void place_live(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
     uint at = *block_count(g / COUNT_BLOCK) + *group_count(g) + rank;
     put_instance(root.instance_records, nullptr, at, placed(root.writes + i * WRITE_WORDS));
     ((uint*)root.table)[at] = i;
+    InterlockedAdd(root.parts[TOTALS + 2 * min(root.writes[i * WRITE_WORDS + 23], root.partitions) + 1], 1u);
 }
 
 // Writes the dispatch of `apply` for each op, one thread per record its command has.

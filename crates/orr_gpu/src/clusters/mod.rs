@@ -161,13 +161,13 @@ struct Build {
 /// doesn't hold it, but only refers to it weakly.
 #[derive(Default)]
 pub(crate) struct Clusters {
-    pipelines: [OnceLock<ComputePipeline>; Kernel::PlaceLive as usize + 1],
+    pipelines: [OnceLock<ComputePipeline>; Kernel::Tally as usize + 1],
     objects: Mutex<BTreeMap<u64, Object>>,
     /// The most runs a build of cluster BLAS has had, and the most per CLAS it had room for.
     most_runs: AtomicU32,
     most_runs_per_clas: AtomicU32,
     rejected: OnceLock<Rejected>,
-    live: OnceLock<(Allocation<u32>, AtomicU32)>,
+    live: OnceLock<(Allocation<u32>, Mutex<(u32, [u32; 6])>)>,
 }
 
 /// The count of PTLAS builds the debug check has rejected, which the GPU adds to.
@@ -197,6 +197,7 @@ enum Kernel {
     AddGroups,
     Total,
     PlaceLive,
+    Tally,
 }
 
 impl Kernel {
@@ -221,6 +222,7 @@ impl Kernel {
             Self::AddGroups => (&ptlas_kernels::MODULE, "add_groups"),
             Self::Total => (&ptlas_kernels::MODULE, "total"),
             Self::PlaceLive => (&ptlas_kernels::MODULE, "place_live"),
+            Self::Tally => (&ptlas_kernels::MODULE, "tally"),
         }
     }
 }
@@ -337,6 +339,7 @@ struct Ptlas {
     instances: u64,
     table: u64,
     counts: u64,
+    parts: u64,
     bytes: u64,
 }
 
@@ -350,6 +353,8 @@ impl Ptlas {
         let counts = table + LAYOUT.entry * n;
         let groups = u64::from(limits.instances.div_ceil(ITEMS));
         let words = u64::from(ptlas_kernels::COUNTS_AT + ptlas_kernels::COUNT_BLOCKS) + groups;
+        let parts = counts + 4 * words;
+        let part_words = u64::from(ptlas_kernels::TOTALS) + 2 * (u64::from(limits.partitions) + 1);
         Self {
             limits,
             translations,
@@ -357,7 +362,8 @@ impl Ptlas {
             instances,
             table,
             counts,
-            bytes: counts + if COMPACT { 4 * words } else { 0 },
+            parts,
+            bytes: parts + 4 * part_words,
         }
     }
 }
@@ -1062,6 +1068,8 @@ impl<'a, 'q> Recorder<'a, 'q> {
             header: pointer(state),
             structure: 0,
             counts: pointer(state + p.counts),
+            parts: pointer(state + p.parts),
+            pad: 0,
         }
     }
 
@@ -1146,7 +1154,12 @@ impl<'a, 'q> Recorder<'a, 'q> {
             self.dispatch(Kernel::Total, &root, [1, 1, 1]);
             self.compute_after(Stages::COMPUTE);
             self.dispatch(Kernel::PlaceLive, &root, threads(limits.instances.max(1)));
-            self.log_count(pointer(state + p.counts), limits.instances);
+            self.compute_after(Stages::COMPUTE);
+            self.dispatch(Kernel::Tally, &root, partitions);
+            self.log_count(
+                [pointer(state + p.counts), pointer(state + p.parts)],
+                limits,
+            );
         } else {
             if COMPACT {
                 root.table = GpuPtr::NULL;
@@ -1164,22 +1177,46 @@ impl<'a, 'q> Recorder<'a, 'q> {
         );
     }
 
-    /// Logs now and then how many instances the PTLAS builds have had, of the `capacity`.
-    fn log_count(&mut self, count: GpuPtr<u32>, capacity: u32) {
-        let (read, builds) = self.clusters.live.get_or_init(|| {
-            let mut m = allocate::<u32>(&self.shared, MemoryKind::Readback, 1, "PTLAS live");
-            m.as_mut_slice().unwrap()[0] = 0;
-            (m, AtomicU32::new(0))
+    /// Logs now and then how many instances the PTLAS builds have had, and what they changed on
+    /// average since the last time.
+    fn log_count(&mut self, from: [GpuPtr<u32>; 2], limits: PtlasLimits) {
+        const EVERY: u32 = 100;
+        const WORDS: usize = 1 + ptlas_kernels::TOTALS as usize;
+        let (read, last) = self.clusters.live.get_or_init(|| {
+            let words = WORDS as u64;
+            let mut m = allocate::<u32>(&self.shared, MemoryKind::Readback, words, "PTLAS live");
+            m.as_mut_slice().unwrap()[..WORDS].fill(0);
+            (m, Mutex::new((0, [0; WORDS])))
         });
-        let n = builds.fetch_add(1, Ordering::Relaxed);
-        if n % 100 == 99 {
-            // SAFETY: the mapping holds one word, which the GPU only copies to.
-            let live = unsafe { read.mapped_ptr().unwrap().read_volatile() };
-            log::info!("PTLAS build {n}: {live} live instances of {capacity}");
+        let mut last = last.lock().unwrap();
+        let (n, before) = &mut *last;
+        *n += 1;
+        if *n % EVERY == 0 {
+            // SAFETY: the mapping holds the words, which the GPU only copies to.
+            let now: [u32; WORDS] = std::array::from_fn(|i| unsafe {
+                read.mapped_ptr().unwrap().add(i).read_volatile()
+            });
+            let mean = |i: usize| now[1 + i].wrapping_sub(before[1 + i]) / EVERY;
+            log::info!(
+                "PTLAS build {n}: {} live instances of {}; on average {} partitions changed of {} \
+                 in use, which hold {} instances; {} records, {} of them births or deaths",
+                now[0],
+                limits.instances,
+                mean(0),
+                mean(4),
+                mean(1),
+                mean(2),
+                mean(3),
+            );
+            *before = now;
         }
+        drop(last);
         self.list
             .barrier(Stages::COMPUTE, Stages::TRANSFER, Hazards::empty());
-        self.list.copy(read.gpu().cast(), count.cast(), 4);
+        self.list.copy(read.gpu().cast(), from[0].cast(), 4);
+        let bytes = 4 * u64::from(ptlas_kernels::TOTALS);
+        self.list
+            .copy(read.gpu().offset(1).cast(), from[1].cast(), bytes);
     }
 }
 
