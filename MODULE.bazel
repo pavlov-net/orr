@@ -389,6 +389,28 @@ http_archive(
     ]
 ]
 
+# The weights of Open Image Denoise 3's temporal denoiser (Apache 2.0), as 8-bit integers: Intel's
+# and those of a smaller network pruned from it.
+git_repository(
+    name = "oidn_weights",
+    build_file_content = """
+filegroup(
+    name = "all",
+    srcs = glob(["weights/rtvtdu_col_dsalb_nrm_rgh_z_mvzb*_i8.tza"]),
+    visibility = ["//visibility:public"],
+)
+
+alias(
+    name = "weights",
+    actual = "weights/rtvtdu_col_dsalb_nrm_rgh_z_mvzb_i8.tza",
+    visibility = ["//visibility:public"],
+)
+""",
+    commit = "3b14ebc78fcdcc1868d96edeb2a87dd73e4e045a",
+    remote = "https://github.com/ZDisket/oidn3-vulkan",
+    sparse_checkout_patterns = ["/weights/"],
+)
+
 # The Vulkan headers that DLSS's include, which need no particular version.
 http_archive(
     name = "vulkan_headers",

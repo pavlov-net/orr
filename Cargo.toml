@@ -49,6 +49,7 @@ orr_io = { path = "crates/orr_io", version = "0.0.3" }
 orr_jolt = { path = "crates/orr_jolt", version = "0.0.3" }
 orr_lighting = { path = "crates/orr_lighting", version = "0.0.3" }
 orr_math = { path = "crates/orr_math", version = "0.0.3" }
+orr_oidn = { path = "crates/orr_oidn", version = "0.0.3" }
 orr_output = { path = "crates/orr_output", version = "0.0.3", default-features = false }
 orr_memory = { path = "crates/orr_memory", version = "0.0.3" }
 orr_metalfx = { path = "crates/orr_metalfx", version = "0.0.3" }
@@ -230,6 +231,9 @@ opt-level = 0
 opt-level = 0
 
 [profile.dev.package.orr_metalfx]
+opt-level = 0
+
+[profile.dev.package.orr_oidn]
 opt-level = 0
 
 [profile.dev.package.orr_animation]

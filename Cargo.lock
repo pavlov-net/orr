@@ -3548,6 +3548,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "orr_oidn"
+version = "0.0.3"
+dependencies = [
+ "bytemuck",
+ "half",
+ "orr_color",
+ "orr_gpu",
+ "orr_shaders",
+ "thiserror 2.0.24",
+]
+
+[[package]]
 name = "orr_output"
 version = "0.0.3"
 dependencies = [
@@ -3561,6 +3573,7 @@ dependencies = [
  "orr_gpu",
  "orr_math",
  "orr_metalfx",
+ "orr_oidn",
  "orr_scene",
  "orr_shaders",
  "orr_window",

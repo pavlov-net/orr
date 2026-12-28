@@ -159,6 +159,23 @@ def _dlss_env(root):
         "//conditions:default": {},
     })
 
+# The weights of Open Image Denoise's networks, which nothing runs on a Mac.
+OIDN_WEIGHTS = select({
+    "@platforms//os:macos": [],
+    "//conditions:default": ["@oidn_weights//:all", "@oidn_weights//:weights"],
+})
+
+def oidn_env(root = ""):
+    """The variable that names the weights of the full network.
+
+    Args:
+      root: The way to the directory the build runs in, for Windows (`_run_env`); tests start there."""
+    return select({
+        "@platforms//os:macos": {},
+        "@platforms//os:windows": {"OIDN_WEIGHTS": root + "external/$(rlocationpath @oidn_weights//:weights)"},
+        "//conditions:default": {"OIDN_WEIGHTS": "$(rootpath @oidn_weights//:weights)"},
+    })
+
 # What the loader, the driver and the window system read, and the settings of the tests' devices.
 _GPU_ENV = [
     "AFTERMATH_SDK",
@@ -170,6 +187,7 @@ _GPU_ENV = [
     "NV_ALLOW_RAYTRACING_VALIDATION",
     "ORR_AFTERMATH_DIR",
     "ORR_CAPTURE",
+    "ORR_DENOISER",
     "ORR_DIAGNOSTICS",
     "ORR_GPU_EXPECT_FAULT",
     "ORR_SHADER_ASSERTS",
@@ -808,8 +826,8 @@ def orr_binary(
         binary_name = binary_name,
         srcs = srcs,
         crate_root = crate_root,
-        data = data + _DLSS_SHARED_LIBRARIES + ["%s:kernels" % package for package in kernels],
-        env = _run_env(binary_name) | _dlss_env(_build_directory(binary_name) + "/"),
+        data = data + _DLSS_SHARED_LIBRARIES + (OIDN_WEIGHTS if dev else []) + ["%s:kernels" % package for package in kernels],
+        env = _run_env(binary_name) | _dlss_env(_build_directory(binary_name) + "/") | (oidn_env(_build_directory(binary_name) + "/") if dev else {}),
         rustc_env = _rustc_env(),
         deps = all_crate_deps(normal = True, normal_dev = dev) + ([lib] if lib else []),
         **(_program_attributes(crate) | kwargs),

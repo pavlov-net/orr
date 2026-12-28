@@ -78,6 +78,8 @@
 //!   targets (`orr_output/dlss`).
 //! - `metalfx` *(default)* — enables MetalFX ray reconstruction, upscaling and frame
 //!   interpolation on Apple targets (`orr_output/metalfx`).
+//! - `oidn` *(default)* — enables Open Image Denoise's ray reconstruction on Vulkan targets, for
+//!   GPUs without DLSS (`orr_output/oidn`).
 //! - `hot-reload` — watches and reloads modified Slang kernels between frames in dev builds.
 //! - `dlss-debug-overlay` — loads NVIDIA NGX development DLLs to draw the DLSS overlay.
 //! - `pcl-stats` — emits Windows PCL Stats markers alongside Reflex.
@@ -1903,6 +1905,7 @@ impl<'a> Frame<'a> {
             roughness: reads.roughness,
             specular_hit_distance: reads.specular_hit_distance,
             depth_of_field: reads.depth_of_field_guide,
+            depth_change: reads.depth_change,
         };
         let reference = lighting.reference.is_some();
         let mut requests = LightingView::requests(render, reconstructed, reference, extra);
@@ -2130,6 +2133,7 @@ impl<'a> Frame<'a> {
                         color_before_transparency: None,
                         depth: paths.depth(),
                         motion: paths.motion(),
+                        depth_change: paths.depth_change(),
                         diffuse_albedo: paths.diffuse_albedo(),
                         specular_albedo: paths.specular_albedo(),
                         normal_roughness: paths.normal_roughness(),

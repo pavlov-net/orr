@@ -2,11 +2,10 @@
 //! a glowing panel on a ground, under `orr_atmosphere`'s sky and medium and a sun. Each frame
 //! traces one path per pixel, auto exposure meters and adapts to the result, and an egui
 //! overlay shows the exposure. The camera orbits the scene; a still camera averages its
-//! frames in a scene-referred hook. Windowed runs denoise with DLSS ray reconstruction where
-//! NGX is available.
+//! frames in a scene-referred hook. Windowed runs denoise with ray reconstruction.
 //!
 //! `viewer [--still] [--reference] [--frames N] [--headless] [--out file.png]`. `--reference`
-//! renders the accumulation reference at 64 bounces and 64 dielectric vertices, without DLSS.
+//! renders the accumulation reference at 64 bounces and 64 dielectric vertices, without a denoiser.
 //! Headless runs keep the camera still, render 480 x 270 for 120 frames unless told otherwise
 //! and write the last frame as a PNG; windowed runs with `--out` write their last frame as the
 //! window shows it, overlay included.

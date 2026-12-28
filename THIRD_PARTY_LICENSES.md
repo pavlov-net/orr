@@ -185,3 +185,14 @@ sample, committed unchanged as `tests/output/math/cpp/gt7_tone_mapping.cpp`.
 > WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 > FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 > OTHER DEALINGS IN THE SOFTWARE.
+
+## Open Image Denoise
+
+`crates/orr_oidn/src` holds orr's own kernels for the network and filter of Open Image Denoise 3's
+temporal denoiser, <https://github.com/RenderKit/oidn>, with the constants of it and of vk_oidn, a
+Vulkan version of it, <https://github.com/nvpro-samples/vk_oidn>. The trained weights are not part
+of orr. Both are under Apache-2.0, which is in `LICENSE-APACHE`.
+
+> Copyright 2018-2026 Intel Corporation
+>
+> Copyright 2026 NVIDIA Corporation

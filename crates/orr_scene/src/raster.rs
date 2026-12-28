@@ -610,6 +610,9 @@ const GBUF_B: &str = "gbuf_b";
 const GBUF_X: &str = "gbuf_x";
 const GBUF_Y: &str = "gbuf_y";
 const OVERLAY: &str = "transparency overlay";
+/// The arena name of the R16F target a view's raster half writes
+/// [`GBufferGpu::depth_change`] to where the view asks for it.
+pub const DEPTH_CHANGE: &str = "depth change";
 
 /// Raster's bins and the depth it resolves, which only the raster half reads.
 const CULL: Span = Span::new(ViewStep::Raster, ViewStep::Raster);
@@ -633,6 +636,7 @@ struct Transient {
     x: Option<ArenaTexture>,
     y: Option<ArenaTexture>,
     overlay: ArenaTexture,
+    depth_change: Option<ArenaTexture>,
 }
 
 impl Transient {
@@ -653,6 +657,7 @@ impl Transient {
             x: texture(GBUF_X),
             y: texture(GBUF_Y),
             overlay: texture(OVERLAY).expect("raster target"),
+            depth_change: texture(DEPTH_CHANGE),
         }
     }
 }
@@ -834,7 +839,10 @@ impl ViewTargets {
             extent: self.sizes.extent,
             layer_tiles: t.layer_tiles.gpu(),
             traced: u32::from(traced),
-            _pad: 0,
+            depth_change: t
+                .depth_change
+                .as_ref()
+                .map_or(StorageImageIndex::NONE, |t| t.storage(0)),
         }
     }
 

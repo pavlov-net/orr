@@ -10,6 +10,7 @@ use std::time::Duration;
 use lye::vk;
 use lye::vk::TaggedStructure as _;
 
+use super::coopmat;
 use super::coopvec::component;
 use super::debug::{MessageCount, messenger_info, name_object};
 use super::diagnostics::{Breadcrumbs, Diagnostics, FaultFns, Trail};
@@ -384,9 +385,11 @@ impl Device {
         let mut indirect_copy_props = vk::PhysicalDeviceCopyMemoryIndirectPropertiesKHR::default();
         let mut host_memory_props = vk::PhysicalDeviceExternalMemoryHostPropertiesEXT::default();
         let mut v11_props = vk::PhysicalDeviceVulkan11Properties::default();
+        let mut v13_props = vk::PhysicalDeviceVulkan13Properties::default();
         let mut mesh_props = vk::PhysicalDeviceMeshShaderPropertiesEXT::default();
         let mut props2 = vk::PhysicalDeviceProperties2::default()
             .push(&mut v11_props)
+            .push(&mut v13_props)
             .push(&mut mesh_props)
             .push(&mut heap_props)
             .push(&mut as_props)
@@ -421,6 +424,11 @@ impl Device {
         rt_props.p_next = std::ptr::null_mut();
         let device_name = c_string(&props.device_name);
 
+        let matrices = if optional.cooperative_matrix {
+            coopmat::combinations(&entry, &instance, physical)
+        } else {
+            Vec::new()
+        };
         let coop = if optional.cooperative_vector {
             let f = lye::nv::cooperative_vector::Instance::load(&entry, &instance);
             // SAFETY: the extension is enabled on this physical device.
@@ -520,6 +528,7 @@ impl Device {
             breadcrumbs: optional.buffer_marker,
             aftermath: optional.aftermath,
             cooperative_vector: coop,
+            cooperative_matrix: matrices,
             shader_float8: optional.shader_float8,
             pass_statistics: true,
             calibrated_timestamps: optional.calibrated_timestamps,
@@ -550,6 +559,9 @@ impl Device {
                 max_sampler_slots: ((p.max_sampler_heap_size - p.min_sampler_heap_reserved_range)
                     / p.sampler_descriptor_size) as u32,
                 timestamp_period_ns: props.limits.timestamp_period,
+                max_shared_bytes: props.limits.max_compute_shared_memory_size,
+                min_subgroup_size: v13_props.min_subgroup_size,
+                max_subgroup_size: v13_props.max_subgroup_size,
                 max_image_extent_2d: props.limits.max_image_dimension2_d,
                 max_image_extent_cube: props.limits.max_image_dimension_cube,
                 max_image_layers: props.limits.max_image_array_layers,
@@ -840,7 +852,7 @@ impl Device {
             hooks.device_created(&device.shared.raw_device());
         }
         log::info!(
-            "device {} ({}): rebar {}, staging device-local {}, ray dispatch {} (reorder {}), omm {}, lss {}, address commands {}, indirect copy {}, cooperative vector combinations {}, host image copy {}, decompression {}, occupancy priority {}, memory priority {} (pageable {}), generated commands {}, ray tracing validation {}, diagnostics {:?} (breadcrumbs {}, checkpoints {}, aftermath {}, device fault {})",
+            "device {} ({}): rebar {}, staging device-local {}, ray dispatch {} (reorder {}), omm {}, lss {}, address commands {}, indirect copy {}, cooperative vector combinations {}, cooperative matrix combinations {}, host image copy {}, decompression {}, occupancy priority {}, memory priority {} (pageable {}), generated commands {}, ray tracing validation {}, diagnostics {:?} (breadcrumbs {}, checkpoints {}, aftermath {}, device fault {})",
             device.shared.caps.device_name,
             device.shared.caps.driver,
             device.shared.caps.rebar,
@@ -852,6 +864,7 @@ impl Device {
             optional.device_address_commands,
             device.shared.caps.indirect_copy,
             device.shared.caps.cooperative_vector.len(),
+            device.shared.caps.cooperative_matrix.len(),
             device.shared.caps.host_image_copy,
             optional.memory_decompression,
             optional.occupancy_priority,

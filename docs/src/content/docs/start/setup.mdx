@@ -123,8 +123,9 @@ Choose your operating system below.
        [Vulkan SDK](https://vulkan.lunarg.com/sdk/home).
     3. Install `libclang` (`libclang-dev`), which generates the bindings to DLSS.
 
-    Without `DLSS_SDK`, orr builds and runs without DLSS. Use `--reference` or accumulation for
-    noise-free renders, or view raw real-time output.
+    Without `DLSS_SDK`, orr builds and runs without DLSS. Its examples denoise with Open Image
+    Denoise 3 instead: Bazel fetches the network's weights, and under Cargo `OIDN_WEIGHTS` names the
+    file (see [Output and UI](/guides/output-and-ui/#other-vulkan-gpus-open-image-denoise)).
   </TabItem>
 </Tabs>
 

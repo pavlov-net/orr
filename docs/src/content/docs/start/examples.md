@@ -37,7 +37,7 @@ bazelisk run //examples:viewer
 
 `viewer` path traces a small cooked showcase scene (gold knot, glossy and mirror spheres, glowing
 panel) under `orr_atmosphere`'s physical sky, with auto exposure, an `egui` telemetry readout, and
-DLSS or MetalFX ray reconstruction when available.
+ray reconstruction with DLSS, MetalFX or Open Image Denoise.
 
 :::note[First-run pipeline compilation]
 The very first time you run an example, orr compiles its GPU path-tracing pipelines in the
@@ -82,7 +82,7 @@ Useful flags for `scene-viewer`:
 - `--asset NAME`: pick the scene to view from a pack that holds several.
 - `--camera NAME`: select a camera by name or USD prim suffix.
 - `--reference`: render the unbiased accumulation reference instead of real-time mode.
-- `--no-reconstruction`: inspect raw real-time path tracing without DLSS/MetalFX denoising.
+- `--no-reconstruction`: inspect raw real-time path tracing without denoising.
 - `--ev100 EV`: lock exposure to a manual EV100 instead of auto exposure.
 - `--speed M/S`: how fast the keys move, 2 m/s by default; raise it for a large world.
 - `--headless --out preview.png`: render offscreen without opening a window and save a PNG.

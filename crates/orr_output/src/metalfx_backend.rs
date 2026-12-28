@@ -15,11 +15,12 @@ use orr_metalfx::{
 use orr_scene::ExposureState;
 
 use crate::frame_generation::FAR_M;
+use crate::modes::{nearest_mode, quality_render};
 use crate::{
     Error, FrameGenerationBackend, FrameGenerationCamera, FrameGenerationFeature,
     FrameGenerationInputs, GuideReads, InterpolationCheck, ReconstructionBackend,
     ReconstructionFeature, ReconstructionInputs, ReconstructionMode, ReconstructionSupport, Result,
-    UpscaleBackend, UpscaleFeature, UpscaleInputs, UpscaleMode, UpscaleQuality,
+    UpscaleBackend, UpscaleFeature, UpscaleInputs, UpscaleQuality,
 };
 
 /// MetalFX's effects on one device, as a [`ReconstructionBackend`], an [`UpscaleBackend`] and a
@@ -63,67 +64,12 @@ impl MetalFx {
     }
 }
 
-/// The render size of `quality` at `output`, and the mode it names.
-fn quality_render(output: [u32; 2], quality: UpscaleQuality) -> ([u32; 2], UpscaleMode) {
-    let mode = match quality {
-        UpscaleQuality::Auto => auto_mode(output),
-        UpscaleQuality::Fixed(m) => m,
-    };
-    let scale = mode_scale(mode);
-    (
-        output.map(|e| ((f64::from(e) / scale).round() as u32).max(1)),
-        mode,
-    )
-}
-
 fn range_support(range: Option<ScaleRange>) -> ReconstructionSupport {
     ReconstructionSupport {
         available: range.is_some(),
         dlaa: range.is_some_and(|r| r.contains(1.0)),
         min_output: [1, 1],
         scale: range.map(|r| [r.min, r.max]),
-    }
-}
-
-/// Output over render size for `mode`: the scales DLSS's modes name.
-fn mode_scale(mode: UpscaleMode) -> f64 {
-    match mode {
-        UpscaleMode::Quality => 1.5,
-        UpscaleMode::Balanced => 1.0 / 0.58,
-        UpscaleMode::Performance => 2.0,
-        UpscaleMode::UltraPerformance => 3.0,
-    }
-}
-
-/// The mode whose scale is nearest rendering at `render` for `output`, compared as render over
-/// output, as DLSS reports it; only a DLAA request runs at the output size.
-fn nearest_mode(render: [u32; 2], output: [u32; 2]) -> UpscaleMode {
-    let scale = f64::from(render[0]) / f64::from(output[0]);
-    [
-        UpscaleMode::Quality,
-        UpscaleMode::Balanced,
-        UpscaleMode::Performance,
-        UpscaleMode::UltraPerformance,
-    ]
-    .into_iter()
-    .min_by(|a, b| {
-        (1.0 / mode_scale(*a) - scale)
-            .abs()
-            .total_cmp(&(1.0 / mode_scale(*b) - scale).abs())
-    })
-    .expect("the list is not empty")
-}
-
-/// The mode that suits `output`: Quality up to 1440p, Performance up to 4K, Ultra Performance
-/// above.
-fn auto_mode(output: [u32; 2]) -> UpscaleMode {
-    let pixels = u64::from(output[0]) * u64::from(output[1]);
-    if pixels <= 2560 * 1440 {
-        UpscaleMode::Quality
-    } else if pixels <= 3840 * 2160 {
-        UpscaleMode::Performance
-    } else {
-        UpscaleMode::UltraPerformance
     }
 }
 
@@ -136,7 +82,7 @@ impl ReconstructionBackend for MetalFx {
         GuideReads {
             roughness: true,
             specular_hit_distance: true,
-            depth_of_field_guide: false,
+            ..GuideReads::default()
         }
     }
 

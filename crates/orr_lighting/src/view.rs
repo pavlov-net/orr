@@ -10,9 +10,9 @@ use orr_gpu::{
     TextureIndex, TextureMemory, TextureUsage,
 };
 use orr_scene::{
-    ArenaRequest, ArenaTexture, GBufferGpu, HitTableWriter, JobResult, LightTables, Loading,
-    MaterialId, RasterGpu, SceneFeatures, SceneRoot, Span, Urgency, ViewArena, ViewConstants,
-    ViewDesc, ViewStep,
+    ArenaRequest, ArenaTexture, DEPTH_CHANGE, GBufferGpu, HitTableWriter, JobResult, LightTables,
+    Loading, MaterialId, RasterGpu, SceneFeatures, SceneRoot, Span, Urgency, ViewArena,
+    ViewConstants, ViewDesc, ViewStep,
 };
 
 use crate::caustics::PhotonMap;
@@ -654,6 +654,8 @@ pub struct ExtraGuides {
     pub specular_hit_distance: bool,
     /// How much each pixel's radiance changed in ways the other guides don't show.
     pub depth_of_field: bool,
+    /// How much farther each pixel's surface was in the last frame.
+    pub depth_change: bool,
 }
 
 /// What the passes after ray reconstruction and the consumer read.
@@ -677,6 +679,7 @@ struct Targets {
     dof_guide: Option<ArenaTexture>,
     roughness: Option<ArenaTexture>,
     specular_hit_distance: Option<ArenaTexture>,
+    depth_change: Option<ArenaTexture>,
 }
 
 impl Targets {
@@ -700,6 +703,7 @@ impl Targets {
             dof_guide: arena.texture(DOF_GUIDE).cloned(),
             roughness: arena.texture(ROUGHNESS).cloned(),
             specular_hit_distance: arena.texture(SPECULAR_HIT_DISTANCE).cloned(),
+            depth_change: arena.texture(DEPTH_CHANGE).cloned(),
         })
     }
 }
@@ -832,6 +836,14 @@ impl LightingView {
             }
             if extra.specular_hit_distance {
                 requests.push(guide(SPECULAR_HIT_DISTANCE, Format::R16Float));
+            }
+            if extra.depth_change {
+                let span = Span::new(ViewStep::Raster, ViewStep::Rr);
+                requests.push(ArenaRequest::texture(
+                    DEPTH_CHANGE,
+                    d2(Format::R16Float),
+                    span,
+                ));
             }
         }
         requests
@@ -1036,6 +1048,12 @@ impl LightingView {
             .specular_hit_distance
             .as_ref()
             .map(|t| &**t.texture())
+    }
+
+    /// R16F: the linear depth in m that what each pixel shows had in the last frame's view, less
+    /// its depth now; 0 on sky pixels. Held where [`Self::requests`] asked for it.
+    pub fn depth_change(&self) -> Option<&Texture> {
+        self.targets.depth_change.as_ref().map(|t| &**t.texture())
     }
 
     /// The storage view of [`Self::depth_of_field_guide`].
