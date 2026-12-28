@@ -441,7 +441,11 @@ impl Judge {
                 let mut counts = BTreeMap::<i32, u32>::new();
                 for p in pixels {
                     let y = luminance([p[0], p[1], p[2]]);
-                    let bin = if y > 0.0 { y.log2().floor().max(-40.0) as i32 } else { -99 };
+                    let bin = if y > 0.0 {
+                        y.log2().floor().max(-40.0) as i32
+                    } else {
+                        -99
+                    };
                     *counts.entry(bin + i32::from(y < 0.0) * -100).or_default() += 1;
                 }
                 println!("DARK {} frame {frame} {counts:?}", self.file.display());

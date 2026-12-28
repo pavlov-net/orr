@@ -54,7 +54,11 @@ impl Relight {
         let unusual = share - self.usual > SHARE * (1.0 - self.usual);
         if let Some(path) = std::env::var_os("ORR_REC_TILES") {
             use std::io::Write as _;
-            let mut file = std::fs::File::options().create(true).append(true).open(path).expect("tiles");
+            let mut file = std::fs::File::options()
+                .create(true)
+                .append(true)
+                .open(path)
+                .expect("tiles");
             writeln!(
                 file,
                 "{{\"frame\":{frame},\"began\":{},\"restarted\":{},\"share\":{share:e},\"usual\":{:e},\"unusual\":{unusual},\"cut\":{:e},\"exposure\":{:e},\"luminance\":{:?},\"as_before\":{:?},\"motion\":{:?}}}",

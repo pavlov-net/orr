@@ -659,8 +659,9 @@ pub struct ExtraGuides {
 /// What the passes after ray reconstruction and the consumer read.
 const RADIANCE_TO_FRAME_END: Span = Span::new(ViewStep::Lighting, ViewStep::After);
 const GUIDE_TO_FRAME_END: Span = Span::new(ViewStep::Guides, ViewStep::After);
+/// Ray reconstruction reads it, and then the exposure meter, for where the sky is black.
+const RADIANCE_TO_METER: Span = Span::new(ViewStep::Lighting, ViewStep::Exposure);
 /// What only ray reconstruction reads.
-const RADIANCE_TO_RECONSTRUCTION: Span = Span::new(ViewStep::Lighting, ViewStep::Rr);
 const GUIDE_TO_RECONSTRUCTION: Span = Span::new(ViewStep::Guides, ViewStep::Rr);
 
 /// The view's targets in its arena, taken at one layout.
@@ -796,8 +797,8 @@ struct LaunchedRan {
 
 impl LightingView {
     /// The targets a view's arena holds for its [`LightingView`] at `extent`. With
-    /// `reconstructed`, ray reconstruction's output replaces the radiance after it, later
-    /// passes read lighting's depth and motion, and the view holds the `extra` guides. A view
+    /// `reconstructed`, ray reconstruction's output replaces the radiance after it for all but the
+    /// exposure meter, later passes read lighting's depth and motion, and the view holds the `extra` guides. A view
     /// whose paths are the accumulation reference ([`ViewLighting::reference`]) holds its
     /// radiance at [`Self::radiance_format`]`(true)`.
     pub fn requests(
@@ -807,7 +808,7 @@ impl LightingView {
         extra: ExtraGuides,
     ) -> Vec<ArenaRequest> {
         let (radiance, surface) = if reconstructed {
-            (RADIANCE_TO_RECONSTRUCTION, GUIDE_TO_FRAME_END)
+            (RADIANCE_TO_METER, GUIDE_TO_FRAME_END)
         } else {
             (RADIANCE_TO_FRAME_END, GUIDE_TO_RECONSTRUCTION)
         };

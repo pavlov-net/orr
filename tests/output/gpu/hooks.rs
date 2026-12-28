@@ -292,6 +292,7 @@ impl View {
                 &ExposurePass {
                     source: self.chain.rr_output,
                     extent: OUT,
+                    denoised: None,
                     view,
                     sky: self.sky.gpu(),
                     frame: self.frame,

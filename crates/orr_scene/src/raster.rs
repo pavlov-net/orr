@@ -615,8 +615,9 @@ const OVERLAY: &str = "transparency overlay";
 const CULL: Span = Span::new(ViewStep::Raster, ViewStep::Raster);
 /// The G-buffer and what `load_gsurface` and the transparency point read beside it.
 const GBUFFER: Span = Span::new(ViewStep::Raster, ViewStep::Transparency);
-/// Ray reconstruction may composite the overlay itself.
-const OVERLAY_SPAN: Span = Span::new(ViewStep::Transparency, ViewStep::Rr);
+/// Ray reconstruction may composite the overlay itself, and the exposure meter then reads where it is
+/// empty.
+const OVERLAY_SPAN: Span = Span::new(ViewStep::Transparency, ViewStep::Exposure);
 
 /// The raster's targets in the view's arena, taken at one layout.
 struct Transient {

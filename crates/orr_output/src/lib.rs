@@ -111,7 +111,7 @@ pub use orr_metalfx as metalfx;
 pub use orr_window as window;
 pub use overlay_front::OverlayFront;
 pub use passes::{
-    CapturePass, ComposePass, ComposeRoot, ComposeSource, ExposurePass, HookInputsPass,
+    CapturePass, ComposePass, ComposeRoot, ComposeSource, Denoised, ExposurePass, HookInputsPass,
     OutputKernels, OutputRoots, OutputView, RelightPass, SceneCapturePass, TonemapImages,
     TonemapPass,
 };

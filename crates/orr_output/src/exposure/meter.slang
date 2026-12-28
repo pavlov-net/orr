@@ -1,10 +1,11 @@
 // Meters the view's absolute luminance into a histogram of EV100 (exposure.slang has the
 // layout), with each bin's chromaticity sums on request, and on request into local
 // exposure's grid. Pixels that are black or not finite are left out of both, and masked out
-// ones out of the histogram.
+// ones and the faint light a denoiser leaves in a black sky out of the histogram.
 #include "orr_root.h"
 import orr_shaders.abi;
 import orr_color.chromaticity;
+import orr_color.luminance;
 import orr_color.primaries;
 import orr_scene.view;
 import orr_output.exposure;
@@ -29,8 +30,17 @@ struct Root
     // Local exposure's grid, two words per bin (exposure.slang), its cells row by row, each
     // cell's bins in order; null without local exposure.
     uint* grid;
+    // What the source was denoised from, at the view's render extent, pre-exposed: the radiance, with
+    // alpha 0 where it holds no surface, and the overlay composited over it. NONE where the source
+    // is no denoiser's, and without an overlay.
+    TextureIndex noisy;
+    TextureIndex overlay;
+    // The denoiser's output, where something may have been drawn over it since. NONE where the source
+    // is that output.
+    TextureIndex denoised;
     uint _pad0;
     uint _pad1;
+    uint _pad2;
 }
 ORR_ROOT(Root);
 
@@ -52,6 +62,40 @@ void add_wide(uint* low, uint value)
     InterlockedAdd(*low, value, before);
     if (before + value < before)
         InterlockedAdd(*(low + 1), 1u);
+}
+
+// How many times brighter than the denoiser left it a pixel has to be to count as drawn over since.
+static const float DRAWN_OVER = 4.0;
+
+// Whether the light at `pixel` of the source, of pre-exposed luminance `luminance`, is a denoiser's own:
+// the frame it read held no surface, light or overlay there, and nothing was drawn since. The pixel
+// of that frame may be a neighbor, since its jitter moves it by up to half a pixel. A surface may be
+// black by chance, where a frame's few paths found no light, so it always counts.
+bool left_by_denoiser(uint2 pixel, float luminance)
+{
+    if (root.noisy.index == IMAGE_NONE)
+        return false;
+    if (root.denoised.index != IMAGE_NONE)
+    {
+        float3 before = root.denoised.get<Texture2D<float4>>().Load(int3(pixel, 0)).rgb;
+        if (luminance > DRAWN_OVER * luminance_rec2020(before))
+            return false;
+    }
+    int2 extent = int2(root.view.extent);
+    int2 at = int2((float2(pixel) + 0.5) * float2(extent) / float2(root.width, root.height));
+    Texture2D<float4> noisy = root.noisy.get<Texture2D<float4>>();
+    for (int y = -1; y <= 1; y++)
+    {
+        for (int x = -1; x <= 1; x++)
+        {
+            int3 texel = int3(clamp(at + int2(x, y), 0, extent - 1), 0);
+            if (any(noisy.Load(texel) > 0.0))
+                return false;
+            if (root.overlay.index != IMAGE_NONE && any(root.overlay.get<Texture2D<float4>>().Load(texel) > 0.0))
+                return false;
+        }
+    }
+    return true;
 }
 
 [shader("compute")]
@@ -96,7 +140,7 @@ void main(uint3 id: SV_DispatchThreadID, uint3 group: SV_GroupID, uint lane: SV_
             InterlockedAdd(grid_counts[bin], 1u);
             InterlockedAdd(grid_sums[bin], uint(t / root.bins_per_ev * LOCAL_EV_STEPS + 0.5));
         }
-        if (lit && weight != 0)
+        if (lit && weight != 0 && !left_by_denoiser(id.xy, y * cur.pre_exposure))
         {
             float top = float(HISTOGRAM_BINS) - 1.0 / (2.0 * BIN_OFFSET_STEPS);
             float x = clamp(above, 0.0, top);
