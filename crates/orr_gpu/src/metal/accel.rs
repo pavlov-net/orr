@@ -338,6 +338,7 @@ impl CommandList<'_> {
         scratch: GpuAddress,
     ) {
         let desc = ptlas_descriptor(instances.0, count, counted.map(|c| c.0));
+        self.time_step("build");
         self.build_accel(dst, desc, false, scratch);
     }
 

@@ -1,6 +1,7 @@
 use std::any::Any;
-use std::sync::Arc;
+use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 
 use bytemuck::Pod;
 use objc2::rc::{Retained, autoreleasepool};
@@ -279,6 +280,8 @@ pub struct CommandList<'q> {
     passes: Vec<(&'static str, u64)>,
     /// A pass is open.
     in_pass: bool,
+    /// The open pass, if each of its steps is timed.
+    split_pass: Option<&'static str>,
     /// The open label.
     label: Option<&'static str>,
     /// The pass or label open where `commands` start.
@@ -327,6 +330,7 @@ impl<'q> CommandList<'q> {
             segments: Vec::new(),
             passes: Vec::new(),
             in_pass: false,
+            split_pass: None,
             label: None,
             segment_pass: None,
             seq: Some(seq),
@@ -511,6 +515,7 @@ impl<'q> CommandList<'q> {
 
     #[track_caller]
     fn dispatch_at(&mut self, p: &ComputePipeline, root: u64, groups: [u32; 3]) {
+        self.time_step(&p.name);
         check_groups(groups);
         let workgroup = p.workgroup();
         let bind = self.bind_compute(p, root);
@@ -584,6 +589,7 @@ impl<'q> CommandList<'q> {
     }
 
     fn dispatch_indirect_at(&mut self, p: &ComputePipeline, root: u64, args: GpuPtr<DispatchArgs>) {
+        self.time_step(&p.name);
         let shared = &self.queue.shared;
         shared.locate(args.address(), size_of::<DispatchArgs>() as u64);
         let (workgroup, args) = (p.workgroup(), args.address().0);
@@ -696,6 +702,31 @@ impl<'q> CommandList<'q> {
         assert!(!self.in_pass, "pass {name} begun inside another pass");
         self.end_label();
         self.begin_group(name);
+        self.start_timing(name);
+        self.in_pass = true;
+        self.split_pass = crate::clusters::experiment("ORR_SPLIT")
+            .is_some_and(|names| names.split(',').any(|n| n == name))
+            .then_some(name);
+    }
+
+    /// In a pass that `ORR_SPLIT` names, ends the timing so far and starts that of `step`.
+    pub(super) fn time_step(&mut self, step: &str) {
+        static NAMES: Mutex<BTreeMap<String, &'static str>> = Mutex::new(BTreeMap::new());
+        let Some(pass) = self.split_pass else {
+            return;
+        };
+        let name = format!("{pass}/{step}");
+        let name = *NAMES
+            .lock()
+            .unwrap()
+            .entry(name)
+            .or_insert_with_key(|n| Box::leak(n.clone().into_boxed_str()));
+        let (_, seq) = *self.passes.last().unwrap();
+        self.write_timestamp(seq + 1);
+        self.start_timing(name);
+    }
+
+    fn start_timing(&mut self, name: &'static str) {
         let seq = self
             .queue
             .shared
@@ -704,7 +735,6 @@ impl<'q> CommandList<'q> {
             .fetch_add(2, Ordering::Relaxed);
         self.write_timestamp(seq);
         self.passes.push((name, seq));
-        self.in_pass = true;
     }
 
     /// Nothing on Metal: every pass is timed exactly, since each of its timestamps waits for
@@ -720,6 +750,7 @@ impl<'q> CommandList<'q> {
         self.write_timestamp(seq + 1);
         self.end_group();
         self.in_pass = false;
+        self.split_pass = None;
     }
 
     /// Writes ring entry `seq` once everything before it on the queue has finished. A
