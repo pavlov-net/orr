@@ -733,8 +733,7 @@ pub(crate) fn build(
         );
     }
     let caps = device.caps();
-    let traced = caps.cluster.max_tris > 0
-        && caps.cluster.max_partitions > 0
+    let traced = caps.cluster.traced()
         && (desc.flags.0 & InstanceFlags::RAY.0 != 0
             || desc.flags.seen() && desc.drawn == 0 && desc.opacity.class() == 0);
     let swept = traced && strands && caps.lss;

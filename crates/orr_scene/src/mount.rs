@@ -512,7 +512,7 @@ impl MountTask {
             batch: loading.in_flight().limit() / 4,
             accel: Arc::clone(&mounts.accel),
             budget: Arc::clone(mounts.streaming.placed()),
-            traced: caps.cluster.max_tris > 0 && caps.cluster.max_partitions > 0,
+            traced: caps.cluster.traced(),
         }
     }
 

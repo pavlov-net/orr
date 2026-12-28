@@ -198,7 +198,7 @@ fn cook() -> Arc<[u8]> {
 /// built them.
 fn mesh_bytes(pack: &Arc<[u8]>, gpu: &Device) -> (u64, u64) {
     let c = gpu.caps().cluster;
-    let traced = c.max_tris > 0 && c.max_partitions > 0;
+    let traced = c.traced();
     let a = Archive::from_memory(Arc::clone(pack)).expect("archive");
     let (mut pinned, mut streamed) = (0, 0);
     for e in a.entries().iter().filter(|e| e.class == Class::Mesh as u16) {

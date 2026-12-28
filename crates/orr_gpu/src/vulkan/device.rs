@@ -552,7 +552,8 @@ impl Device {
                 )
             } else {
                 clusters::caps(false, desc.max_partitions)
-            },
+            }
+            .traced_if(desc.ray_tracing),
             limits: Limits {
                 max_image_slots: ((p.max_resource_heap_size - p.min_resource_heap_reserved_range)
                     / p.image_descriptor_size) as u32,

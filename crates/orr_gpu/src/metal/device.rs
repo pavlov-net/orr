@@ -463,7 +463,7 @@ fn caps(
         present_timing: false,
         // `CAEDRMetadata` on the layer.
         hdr_metadata: desc.queues.present,
-        cluster: clusters::caps(kernels.micromaps, desc.max_partitions),
+        cluster: clusters::caps(kernels.micromaps, desc.max_partitions).traced_if(desc.ray_tracing),
         limits: Limits {
             max_image_slots: desc.image_heap_slots,
             max_sampler_slots: desc.sampler_heap_slots,

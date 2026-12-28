@@ -171,6 +171,8 @@ pub struct ViewLighting {
     /// on the G-buffer take it, but the full paths of [`Self::sparse_paths`], which fill the
     /// world cache.
     pub light_reuse: Option<LightReuse>,
+    /// What lights the view's surfaces.
+    pub shading: Shading,
 }
 
 /// How a real-time view's first vertices reuse light samples (ReSTIR DI): each G-buffer pixel
@@ -228,6 +230,19 @@ impl Default for LightReuse {
     }
 }
 
+/// What lights a view's surfaces.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Shading {
+    /// A path per pixel, with every lighting pass the scene and settings ask for.
+    #[default]
+    Paths,
+    /// No lighting: the raster alone, at the output extent with no jitter, and each pixel's
+    /// channel of its G-buffer surface shown at paper white, black where nothing was drawn.
+    /// Nothing is traced, and the view's output passes stop at its image: no exposure, glare,
+    /// motion blur or tonemap.
+    Unlit(orr_scene::GBufferChannel),
+}
+
 impl ViewLighting {
     /// Whether the reference's camera rays each draw their own point of their pixel, through a
     /// [`ThinLens`] with an aperture. A pinhole's pass through the point the raster's jitter
@@ -281,6 +296,7 @@ impl Default for ViewLighting {
             stage_passes: false,
             traced_primary: true,
             light_reuse: None,
+            shading: Shading::Paths,
         }
     }
 }

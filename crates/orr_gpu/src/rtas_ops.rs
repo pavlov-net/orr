@@ -455,3 +455,23 @@ impl CommandList<'_> {
         }
     }
 }
+
+impl ClusterCaps {
+    /// The device builds cluster and partitioned acceleration structures, so scenes trace.
+    pub fn traced(&self) -> bool {
+        self.max_tris > 0 && self.max_partitions > 0
+    }
+
+    /// These limits, or without `ray_tracing` those of a device that builds none
+    /// ([`DeviceDesc::ray_tracing`](crate::DeviceDesc::ray_tracing)).
+    pub(crate) fn traced_if(self, ray_tracing: bool) -> Self {
+        if ray_tracing {
+            return self;
+        }
+        Self {
+            max_tris: 0,
+            max_partitions: 0,
+            ..self
+        }
+    }
+}

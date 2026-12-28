@@ -147,7 +147,8 @@ pub fn mount_pack(r: &mut orr::Renderer, pack: &Arc<[u8]>, frame: &mut u32) -> o
                 display: None,
             })
             .unwrap();
-        orr_scene::testing::wait(f.end().unwrap());
+        let end = f.end().unwrap();
+        orr_scene::testing::wait_on(r.device(), end);
         assert!(
             start.elapsed() < std::time::Duration::from_secs(3600),
             "mount pending"
@@ -167,7 +168,7 @@ pub fn pinned_page_bytes(p: &PageInfo) -> u64 {
 /// What streamed page `p` takes of a mesh page budget on `dev` until its CLAS are built.
 pub fn streamed_page_bytes(p: &PageInfo, dev: &Device) -> u64 {
     let c = dev.caps().cluster;
-    let clas = if c.max_tris > 0 && c.max_partitions > 0 {
+    let clas = if c.traced() {
         dev.clas_estimate(u32::from(p.cluster_count), p.tri_count, p.vertex_count, 128)
     } else {
         0
