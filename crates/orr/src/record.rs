@@ -862,6 +862,17 @@ fn compare(images: &Images, mean: &[[f64; 3]], reference: &Reference, tiles_file
         }
         sum / (kept * (across * down) as f64)
     });
+    // The share of the light that lies over 4, 16 and 64 times what the reference has at its pixel:
+    // what rare bright pixels carry.
+    let spikes = [4.0, 16.0, 64.0].map(|most| {
+        let (mut over, mut all) = (0.0, 0.0);
+        for (p, truth) in images.kept.iter().flat_map(|f| f.iter().zip(truth)) {
+            let y = luminance(*p);
+            over += (y - most * (luminance(*truth) + floor)).max(0.0);
+            all += y;
+        }
+        over / all.max(f64::MIN_POSITIVE)
+    });
     let flat = |image: &[[f64; 3]]| -> Vec<f32> {
         image
             .iter()
@@ -909,7 +920,7 @@ fn compare(images: &Images, mean: &[[f64; 3]], reference: &Reference, tiles_file
     let worst = [0.95, 0.99, 1.0].map(|q| worst[(q * (worst.len() - 1) as f64) as usize]);
     let flips: f32 = flips.iter().map(|f| average(f)).sum();
     format!(
-        ",\"bias\":{bias:.5},\"tile_bias_rms\":{:.5},\"tile_bias_mean\":{:.5},\"tiles_over_5pct\":{:.4},\"noise\":{noise:.4},\"error_frame\":{single:.4},\"error_mean\":{:.4},\"flip_frame\":{:.4},\"flip_mean\":{:.4},\"flicker\":{:.5},\"flicker_95\":{:.5},\"flip_tiles\":{worst:.4?},\"blocks\":{blocks:.4?}",
+        ",\"bias\":{bias:.5},\"tile_bias_rms\":{:.5},\"tile_bias_mean\":{:.5},\"tiles_over_5pct\":{:.4},\"noise\":{noise:.4},\"error_frame\":{single:.4},\"error_mean\":{:.4},\"flip_frame\":{:.4},\"flip_mean\":{:.4},\"flicker\":{:.5},\"flicker_95\":{:.5},\"flip_tiles\":{worst:.4?},\"blocks\":{blocks:.4?},\"spikes\":{spikes:.4?}",
         (tile_bias / tiles).sqrt(),
         tile_abs / tiles,
         f64::from(heavy) / tiles,
