@@ -137,7 +137,9 @@ pub use accel::{
     ClassicBuild, ClassicDesc, ClassicGeometry, ClassicInstance, ClassicKind, InstanceFlags,
     LssEndCaps, MicromapDesc, MicromapTriangle, MicromapUsage, OmmFormat,
 };
-pub use caps::{Caps, ComponentType, CooperativeVectorCombination, Limits};
+pub use caps::{
+    Caps, ComponentType, CooperativeMatrixCombination, CooperativeVectorCombination, Limits,
+};
 pub use command::{DecompressRegion, DispatchArgs, MemoryCopy, MeshArgs, TextureCopy};
 pub use compile::{
     CodeStatistics, CompileCost, CompileRecord, PipelineKind, PipelineReport, RayShader, StageEntry,

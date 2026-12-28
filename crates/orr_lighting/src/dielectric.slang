@@ -86,6 +86,7 @@ struct FirstLayer
     Guides guides;
     float2 motion;
     float depth;
+    float depth_change;        // `GBufferGpu.depth_change`
     float distance;            // m from the eye
     float reflection_distance; // m to what its mirror reflection hits
     EyeInterior near_interior; // `LayerGuide.near_interior`
@@ -103,14 +104,16 @@ static groupshared FirstLayer first_layers[LAYER_GROUP_X * LAYER_GROUP_Y];
 // chain otherwise. Diffuse albedo holds emission. Specular motion follows the mirror reflection's
 // virtual point. Where transmission dominates, `frost` gets the blur the chain's rough interfaces
 // give what it reaches, the widths adding in quadrature. `front` is the layer's overlay front word
-// where the dominant layer lies behind it, else 0.
-bool layer_guides<S : ISurfaces>(PathRoot r, Hit h, float3 positions[3], HitContext context, RayDesc ray, inout Interior interior, uint thread, out LayerGuide g, out uint64_t front)
+// where the dominant layer lies behind it, else 0. `depth_change` is `GBufferGpu.depth_change` of
+// what gives depth and motion.
+bool layer_guides<S : ISurfaces>(PathRoot r, Hit h, float3 positions[3], HitContext context, RayDesc ray, inout Interior interior, uint thread, out LayerGuide g, out uint64_t front, out float depth_change)
 {
     SceneRoot* s = r.scene;
     ViewConstants* v = r.view;
     float exposure = v.exposure[v.exposure_slot].pre_exposure;
     g = LayerGuide();
     front = 0;
+    depth_change = 0.0;
     float3 dir = ray.Direction;
     RayCone cone = camera_cone(v);
     LayerWalk walk = LayerWalk();
@@ -147,6 +150,7 @@ bool layer_guides<S : ISurfaces>(PathRoot r, Hit h, float3 positions[3], HitCont
             float distance = length(camera);
             float own_depth = device_depth(v, x.surface.position);
             float2 own_motion = moved_motion(v, camera, previous - v.eye_render.xyz, 1.0);
+            float own_depth_change = moved_depth_change(v, camera, previous - v.eye_render.xyz);
             cone.width = cone_width(cone, distance);
 
             Guides own = layer_own_guides(m);
@@ -171,6 +175,7 @@ bool layer_guides<S : ISurfaces>(PathRoot r, Hit h, float3 positions[3], HitCont
                 first_layers[thread].guides = own;
                 first_layers[thread].motion = own_motion;
                 first_layers[thread].depth = own_depth;
+                first_layers[thread].depth_change = own_depth_change;
                 first_layers[thread].distance = distance;
             }
             Hit rh = trace_guide_ray<S>(s, v, vertex_origin(x, reflected), reflected, 1, PRESENCE_ANY, mirrored, mirror_ray, mirror_positions, mirror_context);
@@ -185,6 +190,7 @@ bool layer_guides<S : ISurfaces>(PathRoot r, Hit h, float3 positions[3], HitCont
                 g.dominant = coverage >= 0.5 ? 1 : 0;
                 g.depth = own_depth;
                 g.motion = own_motion;
+                depth_change = own_depth_change;
                 g.specular_motion = seen_motion(v, dir, distance + reflection_distance);
                 g.specular_distance = reflection_distance;
                 front = g.dominant == 0 ? overlay_front_word(own_depth, own_motion, coverage) : 0;
@@ -218,10 +224,13 @@ bool layer_guides<S : ISurfaces>(PathRoot r, Hit h, float3 positions[3], HitCont
     {
         g.depth = first.depth;
         g.motion = first.motion;
+        depth_change = first.depth_change;
     }
     else
     {
-        g.depth = isfinite(traveled) ? device_depth(v, dir * (first.distance + traveled) + v.eye_render.xyz) : 0.0;
+        float3 q = dir * (first.distance + traveled);
+        g.depth = isfinite(traveled) ? device_depth(v, q + v.eye_render.xyz) : 0.0;
+        depth_change = isfinite(traveled) ? moved_depth_change(v, q, q) : 0.0;
         g.motion = seen_motion(v, dir, first.distance + traveled);
     }
     float3 blur = c.blur;
@@ -278,8 +287,14 @@ public uint layer_guide_body<S : ISurfaces>(PathRoot r, uint2 pixel, uint thread
         HitContext context = hit_context(HIT_PRIMARY, 0, cone, h.t);
         context.chance = pick_chance(pixel, r.frame, r.seed, 0);
         uint64_t front;
-        if (layer_guides<S>(r, h, positions, context, ray, interior, thread, guide, front) && r.overlay_front != nullptr)
-            r.overlay_front[index] = front;
+        float depth_change;
+        if (layer_guides<S>(r, h, positions, context, ray, interior, thread, guide, front, depth_change))
+        {
+            if (guide.dominant != 0 && r.gbuffer.depth_change.index != IMAGE_NONE)
+                r.gbuffer.depth_change.store(pixel, depth_change);
+            if (r.overlay_front != nullptr)
+                r.overlay_front[index] = front;
+        }
     }
     guide.near_interior = first_layers[thread].near_interior;
     r.layers[index] = guide;

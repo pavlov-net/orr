@@ -10,9 +10,9 @@ use orr_gpu::{
     TextureIndex, TextureMemory, TextureUsage,
 };
 use orr_scene::{
-    ArenaRequest, ArenaTexture, GBufferGpu, HitTableWriter, JobResult, LightTables, Loading,
-    MaterialId, RasterGpu, SceneFeatures, SceneRoot, Span, Urgency, ViewArena, ViewConstants,
-    ViewDesc, ViewStep,
+    ArenaRequest, ArenaTexture, DEPTH_CHANGE, GBufferGpu, HitTableWriter, JobResult, LightTables,
+    Loading, MaterialId, RasterGpu, SceneFeatures, SceneRoot, Span, Urgency, ViewArena,
+    ViewConstants, ViewDesc, ViewStep,
 };
 
 use crate::caustics::PhotonMap;
@@ -654,13 +654,16 @@ pub struct ExtraGuides {
     pub specular_hit_distance: bool,
     /// How much each pixel's radiance changed in ways the other guides don't show.
     pub depth_of_field: bool,
+    /// How much farther each pixel's surface was in the last frame.
+    pub depth_change: bool,
 }
 
 /// What the passes after ray reconstruction and the consumer read.
 const RADIANCE_TO_FRAME_END: Span = Span::new(ViewStep::Lighting, ViewStep::After);
 const GUIDE_TO_FRAME_END: Span = Span::new(ViewStep::Guides, ViewStep::After);
+/// Ray reconstruction reads it, and then the exposure meter, for where the sky is black.
+const RADIANCE_TO_METER: Span = Span::new(ViewStep::Lighting, ViewStep::Exposure);
 /// What only ray reconstruction reads.
-const RADIANCE_TO_RECONSTRUCTION: Span = Span::new(ViewStep::Lighting, ViewStep::Rr);
 const GUIDE_TO_RECONSTRUCTION: Span = Span::new(ViewStep::Guides, ViewStep::Rr);
 
 /// The view's targets in its arena, taken at one layout.
@@ -677,6 +680,7 @@ struct Targets {
     dof_guide: Option<ArenaTexture>,
     roughness: Option<ArenaTexture>,
     specular_hit_distance: Option<ArenaTexture>,
+    depth_change: Option<ArenaTexture>,
 }
 
 impl Targets {
@@ -700,6 +704,7 @@ impl Targets {
             dof_guide: arena.texture(DOF_GUIDE).cloned(),
             roughness: arena.texture(ROUGHNESS).cloned(),
             specular_hit_distance: arena.texture(SPECULAR_HIT_DISTANCE).cloned(),
+            depth_change: arena.texture(DEPTH_CHANGE).cloned(),
         })
     }
 }
@@ -796,8 +801,8 @@ struct LaunchedRan {
 
 impl LightingView {
     /// The targets a view's arena holds for its [`LightingView`] at `extent`. With
-    /// `reconstructed`, ray reconstruction's output replaces the radiance after it, later
-    /// passes read lighting's depth and motion, and the view holds the `extra` guides. A view
+    /// `reconstructed`, ray reconstruction's output replaces the radiance after it for all but the
+    /// exposure meter, later passes read lighting's depth and motion, and the view holds the `extra` guides. A view
     /// whose paths are the accumulation reference ([`ViewLighting::reference`]) holds its
     /// radiance at [`Self::radiance_format`]`(true)`.
     pub fn requests(
@@ -807,7 +812,7 @@ impl LightingView {
         extra: ExtraGuides,
     ) -> Vec<ArenaRequest> {
         let (radiance, surface) = if reconstructed {
-            (RADIANCE_TO_RECONSTRUCTION, GUIDE_TO_FRAME_END)
+            (RADIANCE_TO_METER, GUIDE_TO_FRAME_END)
         } else {
             (RADIANCE_TO_FRAME_END, GUIDE_TO_RECONSTRUCTION)
         };
@@ -832,6 +837,14 @@ impl LightingView {
             }
             if extra.specular_hit_distance {
                 requests.push(guide(SPECULAR_HIT_DISTANCE, Format::R16Float));
+            }
+            if extra.depth_change {
+                let span = Span::new(ViewStep::Raster, ViewStep::Rr);
+                requests.push(ArenaRequest::texture(
+                    DEPTH_CHANGE,
+                    d2(Format::R16Float),
+                    span,
+                ));
             }
         }
         requests
@@ -1036,6 +1049,12 @@ impl LightingView {
             .specular_hit_distance
             .as_ref()
             .map(|t| &**t.texture())
+    }
+
+    /// R16F: the linear depth in m that what each pixel shows had in the last frame's view, less
+    /// its depth now; 0 on sky pixels. Held where [`Self::requests`] asked for it.
+    pub fn depth_change(&self) -> Option<&Texture> {
+        self.targets.depth_change.as_ref().map(|t| &**t.texture())
     }
 
     /// The storage view of [`Self::depth_of_field_guide`].

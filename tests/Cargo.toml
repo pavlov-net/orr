@@ -12,7 +12,7 @@ build = "build/main.rs"
 test = false
 
 [features]
-default = ["dlss", "metalfx", "atmosphere", "gpu", "lighting", "output", "pack", "render", "scene", "shaders", "terrain"]
+default = ["dlss", "metalfx", "oidn", "atmosphere", "gpu", "lighting", "output", "pack", "render", "scene", "shaders", "terrain"]
 # The areas, each a module of the library with the Slang its tests compile. Bazel builds every
 # area by itself, so that a test depends on the areas it uses alone.
 atmosphere = []
@@ -28,6 +28,7 @@ terrain = []
 # without `dlss` or `metalfx` are not assessed.
 dlss = ["orr_output/dlss", "orr/dlss"]
 metalfx = ["orr_output/metalfx", "orr/metalfx"]
+oidn = ["orr_output/oidn", "orr/oidn"]
 # Runs the gpu_counters target, which reads orr_gpu's per-pass hardware counters.
 nsight-perf = ["orr_gpu/nsight-perf"]
 

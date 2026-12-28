@@ -23,6 +23,8 @@ use orr::scene::{FrameTime, Lens, LoadState, Loading, MountId, PackSource, Wind}
 use orr::{FrameDesc, Renderer};
 use orr_terrain::grass::SiteData;
 use orr_terrain::ground::{LandData, Relief};
+#[cfg(all(feature = "oidn", not(target_vendor = "apple")))]
+use test_util::denoiser::oidn_weights;
 // Only an example uses it, and Cargo's unused_dependencies lint doesn't look at examples.
 #[cfg(feature = "jolt")]
 use orr_jolt as _;
@@ -210,24 +212,30 @@ pub fn platform_backend() -> Option<PlatformBackend> {
     }
 }
 
-/// Gives `renderer` the platform's ray reconstruction; returns whether it does.
+/// Gives `renderer` ray reconstruction: the platform's, or Open Image Denoise's where the device
+/// has none or `ORR_DENOISER` asks for it. Returns whether it does.
 pub fn enable_reconstruction(renderer: &mut Renderer) -> bool {
-    cfg_select! {
-        any(
-            all(feature = "dlss", not(target_vendor = "apple")),
-            all(feature = "metalfx", target_vendor = "apple"),
-        ) => {
-            let on = platform_backend().is_some_and(|b| renderer.set_reconstruction(b));
-            if !on {
-                log::warn!("this device runs no ray reconstruction");
-            }
-            on
-        }
-        _ => {
-            let _ = renderer;
-            false
+    #[cfg(any(
+        all(feature = "dlss", not(target_vendor = "apple")),
+        all(feature = "metalfx", target_vendor = "apple"),
+    ))]
+    {
+        let oidn_first = cfg_select! {
+            all(feature = "oidn", not(target_vendor = "apple")) => test_util::denoiser::asks_for_oidn(),
+            _ => false,
+        };
+        if !oidn_first && platform_backend().is_some_and(|b| renderer.set_reconstruction(b)) {
+            return true;
         }
     }
+    #[cfg(all(feature = "oidn", not(target_vendor = "apple")))]
+    if let Some(weights) = oidn_weights() {
+        let oidn = orr::output::Oidn::new(device(), &weights).expect("Open Image Denoise");
+        return renderer.set_reconstruction(oidn);
+    }
+    let _ = renderer;
+    log::warn!("this device runs no ray reconstruction");
+    false
 }
 
 /// Panics if the validation layer has reported anything.

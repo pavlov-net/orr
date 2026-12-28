@@ -1032,8 +1032,8 @@ public PrimaryHit primary_hit(SceneRoot* s, ViewConstants* v, VisibleCluster vc,
 /// transform of the same mesh-space point. A producer batch with previous positions, a skinned
 /// copy skinned by last frame's palette, or an edit whose vertices a kernel moved, moves the
 /// point by its vertices' motion too, as does a drawn triangle, by the corners `hit` holds of
-/// last frame's draw.
-public float2 visible_motion(SceneRoot* s, ViewConstants* v, VisibleCluster vc, PrimaryHit hit, uint triangle, float3 relative)
+/// last frame's draw. `depth_change` gets its linear depth then less that now.
+public float2 visible_motion(SceneRoot* s, ViewConstants* v, VisibleCluster vc, PrimaryHit hit, uint triangle, float3 relative, out float depth_change)
 {
     float4 current = mul(v.clip_from_view, float4(view_from_relative(v, relative), 1.0));
     Placement p = hit.placement;
@@ -1088,5 +1088,6 @@ public float2 visible_motion(SceneRoot* s, ViewConstants* v, VisibleCluster vc, 
     }
     float3 prev_relative = place(prev, object) + v.eye_motion.xyz;
     float4 previous = mul(v.prev_clip_from_view, float4(mul(v.prev_view_from_world_rotation, float4(prev_relative, 0.0)), 1.0));
+    depth_change = previous.w - current.w;
     return motion_between(previous, current);
 }

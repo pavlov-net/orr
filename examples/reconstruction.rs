@@ -54,7 +54,7 @@ use orr_examples::shaders::sun_shadow;
 use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
     LensSwitches, LinearCapture, Options, PlatformBackend, Workers, assert_clean, device,
-    fixed_time, platform_backend,
+    enable_reconstruction, fixed_time, platform_backend,
 };
 
 /// Radians per second.
@@ -174,9 +174,7 @@ fn run(options: &Options) {
     display.set_ui_per_present(options.has("--ui-per-present"));
 
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
-    if let Some(sdk) = &sdk {
-        renderer.set_reconstruction(sdk.clone());
-    }
+    enable_reconstruction(&mut renderer);
     let _workers = Workers::machine(renderer.loading());
     let mut showcase = Showcase::load(&mut renderer, gpu);
     let scene = showcase.scene;

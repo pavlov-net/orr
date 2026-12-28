@@ -66,7 +66,7 @@ const SEARCH_STOPS: f32 = 8.0;
 const METERED_STOPS: f32 = 12.0;
 
 /// Words of the meter's histogram (`exposure.slang`).
-const HISTOGRAM_WORDS: u64 = HISTOGRAM_WORDS_PER_BIN * HISTOGRAM_BINS as u64;
+const HISTOGRAM_WORDS: u64 = 2 * HISTOGRAM_WORDS_PER_BIN * HISTOGRAM_BINS as u64 + 3;
 
 /// Byte offsets in `OutputRoots::upload`. Roots sit at 256 B, the uniform-buffer offset
 /// alignment.
@@ -293,6 +293,11 @@ impl OutputView {
         Some(color.texture())
     }
 
+    /// The sampled view of [`Self::depth_of_field_color`].
+    pub fn depth_of_field_color_index(&self) -> Option<TextureIndex> {
+        Some(self.dof.as_ref()?.color.as_ref()?.sampled)
+    }
+
     /// What lighting traces this frame's background layer from, for the view's next
     /// depth-of-field pass to fill holes with: once a pass with
     /// [`PostQuality::dof_ray_hole_fill`](crate::PostQuality::dof_ray_hole_fill) wrote the mask
@@ -414,6 +419,20 @@ pub struct RelightPass {
     pub cut: bool,
 }
 
+/// What a denoiser read and wrote, by which metering tells the faint light it leaves in a black sky
+/// from the scene's.
+#[derive(Clone, Copy, Debug)]
+pub struct Denoised {
+    /// The pre-exposed radiance it read, at the view constants' extent, with alpha 0 where no surface
+    /// is.
+    pub radiance: TextureIndex,
+    /// The overlay it composited, at the same extent; [`TextureIndex::NONE`] without one.
+    pub overlay: TextureIndex,
+    /// A copy of its output, where a [`HookPoint::SceneReferred`](crate::HookPoint::SceneReferred)
+    /// hook may have drawn over that since; [`TextureIndex::NONE`] otherwise.
+    pub output: TextureIndex,
+}
+
 /// Metering and adapting one view's exposure.
 #[derive(Clone, Copy, Debug)]
 pub struct ExposurePass<'a> {
@@ -421,6 +440,8 @@ pub struct ExposurePass<'a> {
     pub source: TextureIndex,
     /// The extent of [`Self::source`].
     pub extent: [u32; 2],
+    /// What a denoiser made [`Self::source`] from; `None` where none ran.
+    pub denoised: Option<Denoised>,
     /// The render's view constants: the exposure slots and `delta_time`. A view whose
     /// exposure state is unset, as a new one's and a camera cut's is, takes its targets for
     /// its exposure, its long-term stage and its white point on its first frame with light.
@@ -892,8 +913,12 @@ impl OutputKernels {
                 chroma: params.white_balance,
                 grid_width: local.map_or_default(|(_, t, _)| t.cells[0]),
                 grid: local.map_or(GpuPtr::NULL, |(_, t, _)| t.sums.gpu()),
+                noisy: pass.denoised.map_or(TextureIndex::NONE, |d| d.radiance),
+                overlay: pass.denoised.map_or(TextureIndex::NONE, |d| d.overlay),
+                denoised: pass.denoised.map_or(TextureIndex::NONE, |d| d.output),
                 _pad0: 0,
                 _pad1: 0,
+                _pad2: 0,
             };
             let root = roots.put(METER_ROOT, &root);
             list.begin_pass("meter", false);

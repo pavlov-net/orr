@@ -47,6 +47,10 @@
 //! - `metalfx` *(default feature `metalfx`)* —
 //!   [MetalFX](https://developer.apple.com/documentation/metalfx) on Apple targets, with
 //!   `MetalFx` as its backend (no-op off Apple targets).
+//! - `oidn` *(default feature `oidn`)* — the temporal denoiser of
+//!   [Open Image Denoise 3](https://www.openimagedenoise.org/) on Vulkan targets, with `Oidn` as
+//!   its backend, for GPUs without DLSS (no-op on Apple targets). The application brings the
+//!   network's weights.
 //! - `dlss-debug-overlay` — loads NGX development DLLs to draw the DLSS overlay.
 //! - `pcl-stats` — emits Windows PCL Stats markers alongside Reflex.
 
@@ -65,7 +69,14 @@ mod hooks;
 mod local_exposure;
 #[cfg(all(feature = "metalfx", target_vendor = "apple"))]
 mod metalfx_backend;
+#[cfg(any(
+    all(feature = "metalfx", target_vendor = "apple"),
+    all(feature = "oidn", not(target_vendor = "apple"))
+))]
+mod modes;
 mod motion_blur;
+#[cfg(all(feature = "oidn", not(target_vendor = "apple")))]
+mod oidn_backend;
 mod overlay_front;
 mod passes;
 #[cfg(all(windows, feature = "pcl-stats"))]
@@ -103,15 +114,19 @@ pub use hooks::{
 #[cfg(all(feature = "metalfx", target_vendor = "apple"))]
 pub use metalfx_backend::MetalFx;
 pub use motion_blur::{MOTION_BLUR_MAX_RADIUS, MotionBlurPass};
+#[cfg(all(feature = "oidn", not(target_vendor = "apple")))]
+pub use oidn_backend::Oidn;
 pub use orr_color::Primaries;
 #[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
 pub use orr_dlss as dlss;
 #[cfg(all(feature = "metalfx", target_vendor = "apple"))]
 pub use orr_metalfx as metalfx;
+#[cfg(all(feature = "oidn", not(target_vendor = "apple")))]
+pub use orr_oidn as oidn;
 pub use orr_window as window;
 pub use overlay_front::OverlayFront;
 pub use passes::{
-    CapturePass, ComposePass, ComposeRoot, ComposeSource, ExposurePass, HookInputsPass,
+    CapturePass, ComposePass, ComposeRoot, ComposeSource, Denoised, ExposurePass, HookInputsPass,
     OutputKernels, OutputRoots, OutputView, RelightPass, SceneCapturePass, TonemapImages,
     TonemapPass,
 };
@@ -143,6 +158,10 @@ pub enum Error {
     #[cfg(all(feature = "metalfx", target_vendor = "apple"))]
     #[error(transparent)]
     MetalFx(#[from] orr_metalfx::Error),
+    /// From Open Image Denoise.
+    #[cfg(all(feature = "oidn", not(target_vendor = "apple")))]
+    #[error(transparent)]
+    Oidn(#[from] orr_oidn::Error),
     /// The device or system lacks something frame generation needs.
     #[error("frame generation needs {0}")]
     FrameGenerationUnavailable(&'static str),

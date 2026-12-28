@@ -101,6 +101,8 @@ See [Sky, atmosphere, and environments](/guides/sky-and-environment/) and
 - [Apple MetalFX](https://developer.apple.com/documentation/metalfx) ray reconstruction, temporal
   upscaling and anti-aliasing, and frame interpolation ([`orr_metalfx`](/rust/orr_metalfx/),
   enabled by default on Apple silicon)
+- [Open Image Denoise 3](https://github.com/RenderKit/oidn)'s temporal denoiser and upscaler in
+  orr's own kernels, for Vulkan GPUs without DLSS ([`orr_oidn`](/rust/orr_oidn/))
 - Auto exposure, auto white balance, local exposure, depth of field, motion blur, and glare, plus
   custom hooks before exposure and after tone mapping
 - Transparent UI layer composited over presented (including generated) frames, with

@@ -54,7 +54,8 @@ required. Check `Caps` before using an optional one.
 - **Windows.** `vulkan/surface.rs` makes the surface of a Win32, X11 or Wayland window. Wayland's
   don't report their size, so `WindowExtent::set` passes it.
 - **Optional `Caps`**: opacity micromaps, linear swept spheres for strands, ray tracing pipelines,
-  device-generated commands and cooperative vectors, among others. `features.rs` is the list.
+  device-generated commands, cooperative vectors and cooperative matrices, among others.
+  `features.rs` is the list.
 
 ## Rules that are easy to get wrong
 

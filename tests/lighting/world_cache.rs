@@ -649,6 +649,26 @@ fn a_cell_settles_free_of_a_far_brighter_lamps_light() {
     assert_clean();
 }
 
+/// An emptied cache holds no old light, so its cells settle as they do without a change.
+#[test]
+fn a_cache_emptied_as_a_lamp_dims_settles_as_a_new_one_does() {
+    let mut cache = Cache::new(settings(6, 10));
+    let sample = [(key64(&spread_keys(&cache, 1)[0]), [1.0; 3])];
+    let mut id = None;
+    cache.frame(|w| id = Some(w.add_light(&lamp(100.0)).unwrap()), &[]);
+    let id = id.unwrap();
+    for _ in 0..70 {
+        cache.frame(|_| {}, &sample);
+    }
+    cache.lighting.reset_history();
+    cache.frame(|w| w.set_light(id, &lamp(25.0)).unwrap(), &sample);
+    for k in 1..12 {
+        let cell = only_cell(cache.frame(|_| {}, &sample));
+        assert_eq!(cell.settled, k >= 8, "{k} samples: {cell:?}");
+    }
+    assert_clean();
+}
+
 /// A fall of the sun dims every cell, so for a while none settles, though few samples do that
 /// after a lamp's switch.
 #[test]
