@@ -60,7 +60,7 @@ public bool placement(GroupGpu* g, bool previous, uint index, int3 cell, float3 
 public bool copy_placement(SceneRoot* s, uint copy, InstanceGpu inst, bool previous, int3 cell, float3 offset, uint cell_log2, out Placement p)
 {
     bool placed = placement(s.groups + inst.group, previous, inst.group_index, cell, offset, cell_log2, p);
-    float zone_frame = may2(MAY2_ZONES) && s.zone_frames != nullptr ? s.zone_frames[copy_slot(copy)] : 0.0;
+    float zone_frame = may2(MAY2_RUNS) && s.zone_frames != nullptr ? s.zone_frames[copy_slot(copy)] : 0.0;
     if (zone_frame != 0.0)
         p.frame = zone_frame;
     return placed;
@@ -501,8 +501,11 @@ public void strand_geometry(inout SurfaceInput i, ProducerBatch b, uint segment,
     i.uv[1] = i.uv[0];
     i.geometric_normal = n;
     i.normal = n;
-    i.set_frame(n, float4(t, 1.0));
+    i.frame_normal = n;
+    i.tangent = float4(t, 1.0);
     i.strand = length(mul(pl.linear, out_obj)) * t;
+    i.coat_frame_normal = n;
+    i.coat_tangent = i.tangent;
     i.object_position = object;
     i.object_normal = n_obj;
     i.object_to_render = pl.linear;
@@ -525,9 +528,9 @@ public float3 strand_motion(ProducerBatch b, uint segment, float u)
     return lerp(last.a - g.a, last.b - g.b, u);
 }
 
-/// The `origin` of an entry of strands that trace as tubes, which reaches past the strand's
+/// The `origin` of a hit on a strand that traces as a tube, which reaches past the strand's
 /// surface: rays clear that error (ORIGIN_DEFAULT), whatever the entry and its material ask for.
-[Host] public static const uint ORIGIN_TUBE = 4;
+public static const uint ORIGIN_TUBE = 3;
 
 /// The origin policy of a hit on material `m`: a producer entry's own unless it is the
 /// default, else the material's.
@@ -570,25 +573,6 @@ public ProducerTriangle producer_triangle(ProducerBatch b, ProducerClusterGpu k,
     }
     t.cluster_user = k.user;
     return t;
-}
-
-/// What the displacement left at each corner of the triangle that `i` hit (`DisplacedPoint.words`):
-/// false, with zeros, where its entry keeps none (`ProducerDesc::displaced_words`).
-public bool displaced_words(SurfaceInput i, out uint4 words[3])
-{
-    words = {};
-    uint entry;
-    if (!hit_producer(i.scene, i.instance, entry))
-        return false;
-    ProducerBatch* b = i.scene.batches + entry;
-    uint4* kept = b.displaced_words;
-    if (kept == nullptr)
-        return false;
-    ProducerClusterGpu k = b.clusters[i.cluster];
-    uint3 c = cluster_corners(k, i.primitive) + k.first_vertex;
-    for (uint j = 0; j < 3; j++)
-        words[j] = kept[c[j]];
-    return true;
 }
 
 /// The material of a cluster's section for one copy.
@@ -660,22 +644,25 @@ public void uv_directions(float3 e1, float3 e2, float2 uv1, float2 uv2, out floa
     across = r != 0.0 ? (e1 * uv2.x - e2 * uv1.x) / r : float3(0.0);
 }
 
-// The mesh's tangent on triangle `t` at weights `w`, as `SurfaceInput.tangent`, where the placement
-// turns directions by `unit` and mirrors by `mirror`.
-float4 mesh_tangent(Corners t, float3 w, float3x3 unit, float mirror)
+// The tangent that follows `set` on triangle `t`, at weights `w`: the mesh's where its tangents
+// do, else that of the triangle's uv in the set, whose `frame` normal is then `n`. `e1` and `e2`
+// are its edges, and `unit` and `mirror` what the placement gives directions.
+float4 triangle_tangent(Corners t, uint attributes, uint set, float3 w, float3x3 unit, float mirror, float3 e1, float3 e2, float3 n, inout float3 frame)
 {
-    float3 tangent = float3(0.0);
-    [ForceUnroll]
-    for (uint c = 0; c < 3; c++)
-        tangent += w[c] * unit_direction(mul(unit, t.attributes[c].tangent().xyz), float3(1, 0, 0));
-    return float4(tangent, t.attributes[0].tangent().w * mirror);
-}
-
-// The tangent across normal `n` along uv set `set` of triangle `t`, whose edges are `e1` and `e2`.
-float4 uv_tangent(Corners t, uint set, float3 e1, float3 e2, float3 n)
-{
-    float2 uv1 = t.attributes[1].uv[set] - t.attributes[0].uv[set];
-    float2 uv2 = t.attributes[2].uv[set] - t.attributes[0].uv[set];
+    VertexAttributes a0 = t.attributes[0];
+    VertexAttributes a1 = t.attributes[1];
+    VertexAttributes a2 = t.attributes[2];
+    if ((attributes & MESH_TANGENT) != 0 && (set == t.tangent_set || set == TANGENT_SET_OTHER))
+    {
+        float3 tt = float3(0.0);
+        [ForceUnroll]
+        for (uint c = 0; c < 3; c++)
+            tt += w[c] * unit_direction(mul(unit, t.attributes[c].tangent().xyz), float3(1, 0, 0));
+        return float4(tt, a0.tangent().w * mirror);
+    }
+    bool set1 = set == 1;
+    float2 uv1 = (set1 ? a1.uv[1] : a1.uv[0]) - (set1 ? a0.uv[1] : a0.uv[0]);
+    float2 uv2 = (set1 ? a2.uv[1] : a2.uv[0]) - (set1 ? a0.uv[1] : a0.uv[0]);
     // Uv v runs down the image and a normal map's y up it.
     float3 tt, bt;
     uv_directions(e1, e2, uv1, uv2, tt, bt);
@@ -686,6 +673,7 @@ float4 uv_tangent(Corners t, uint set, float3 e1, float3 e2, float3 n)
         bt = tb;
     }
     tt = safe_normalize(tt - n * dot(n, tt), float3(1, 0, 0));
+    frame = n;
     return float4(tt, dot(cross(n, tt), bt) < 0.0 ? -1.0 : 1.0);
 }
 
@@ -739,43 +727,34 @@ public void triangle_geometry(inout SurfaceInput i, Corners t, uint attributes, 
     float3 n = safe_normalize(frame, ng);
     i.back_face = dot(ng, d) > 0.0;
     MaterialGpu* side = scene.materials + side_material(scene, material, i);
-    HitFrames f = {};
-    f.mesh_sets = (attributes & MESH_TANGENT) != 0 ? 1u << t.tangent_set | 1u << TANGENT_SET_OTHER : 0;
-    uint follows = may2(MAY2_PICKS) && (side.flags & MATERIAL_PICKS) != 0 ? 7 : 1u << side.tangent_set | 1u << side.coat_tangent_set;
-    uint uvs = follows & ~f.mesh_sets;
-    if ((follows & f.mesh_sets) != 0)
-        f.mesh = mesh_tangent(t, w, unit, mirror);
-    // Uvs that neither the mesh nor its tangents have leave the frame to set 0.
-    if ((uvs & ~2u) != 0)
-        f.uv0 = uv_tangent(t, 0, e1, e2, n);
-    if ((uvs & 2) != 0)
-        f.uv1 = uv_tangent(t, 1, e1, e2, n);
-    f.mesh_normal = frame;
+    float3 coat_frame = frame;
+    float4 tangent = triangle_tangent(t, attributes, side.tangent_set, w, unit, mirror, e1, e2, n, frame);
+    float4 coat_tangent = tangent;
+    if (side.coat_tangent_set != side.tangent_set)
+        coat_tangent = triangle_tangent(t, attributes, side.coat_tangent_set, w, unit, mirror, e1, e2, n, coat_frame);
+    else
+        coat_frame = frame;
     // A back is the same sheet seen from its other side, so the whole frame reverses: a normal
     // map then turns the back's normal opposite the front's, as an object-space map does.
     if (i.back_face && (side.flags & MATERIAL_DIELECTRIC) == 0)
     {
         ng = -ng;
         n = -n;
-        f.mesh = -f.mesh;
-        f.uv0 = -f.uv0;
-        f.uv1 = -f.uv1;
-        f.mesh_normal = -f.mesh_normal;
+        frame = -frame;
+        coat_frame = -coat_frame;
+        tangent = -tangent;
+        coat_tangent = -coat_tangent;
     }
     i.geometric_normal = ng;
     i.normal = n;
-    i.frames = f;
-    i.follow(side);
+    i.frame_normal = frame;
+    i.tangent = tangent;
+    i.coat_frame_normal = coat_frame;
+    i.coat_tangent = coat_tangent;
     i.object_position = w.x * t.position[0] + w.y * t.position[1] + w.z * t.position[2];
     i.object_normal = n_obj;
     i.object_to_render = pl.linear;
     i.vertex_color = may2(MAY2_VERTEX_COLORS) ? w.x * a0.color() + w.y * a1.color() + w.z * a2.color() : float4(1.0);
-}
-
-/// The consumer data of a surface of `m`: the material's own, else the scene's.
-public uint64_t consumer_data(SceneRoot* s, MaterialGpu* m)
-{
-    return m.data != 0 ? m.data : s.surface_data;
 }
 
 /// The material shading the side of `material` that `i` shows: its back's on a back face.
@@ -790,7 +769,8 @@ public uint side_material(SceneRoot* s, uint material, SurfaceInput i)
 /// through whichever side it meets.
 public bool crosses_interior(SceneRoot* s, uint material)
 {
-    return bounds_interior(s.materials + material);
+    uint flags = s.materials[material].flags;
+    return (flags & (MATERIAL_DIELECTRIC | MATERIAL_THIN_WALLED)) == MATERIAL_DIELECTRIC;
 }
 
 /// The skinned copy `inst` names; false for copies not from `add_skinned`.
@@ -911,6 +891,16 @@ public bool edited_corners(MeshGpu* mesh, uint8_t* page, uint local, uint triang
     return true;
 }
 
+/// The world cell and the offset in it of the point `relative` from `cell` + `offset`.
+public void world_cell(int3 cell, float3 offset, float3 relative, uint cell_log2, out int3 out_cell, out float3 out_offset)
+{
+    float size = float(1u << cell_log2);
+    float3 o = offset + relative;
+    float3 cells = floor(o / size);
+    out_cell = cell + int3(cells);
+    out_offset = o - cells * size;
+}
+
 /// A ray cone: its width at the ray origin (m) and its spread angle (rad).
 public struct RayCone
 {
@@ -973,7 +963,6 @@ public HitContext hit_context(uint kind, uint depth, RayCone c, float t, float2 
     h.cone_width = cone_width(c, t);
     h.cone_spread = c.spread;
     h.tap = tap;
-    h.chance = -1.0;
     h.feedback = feedback;
     h.weighed = weighed;
     h.mips = MIPS_FOOTPRINT;
@@ -1009,20 +998,6 @@ public float2 texture_tap(ViewConstants* v, uint2 pixel, uint frame, uint seed, 
     Sampler rng = Sampler(pixel, frame, seed ^ TEXTURE_TAP_STREAM);
     rng.dimension = depth;
     return rng.next2();
-}
-
-// Separates what surfaces pick materials by from a pixel's other sample streams.
-static const uint PICK_CHANCE_STREAM = 0x91c4b3u;
-
-/// `HitContext.chance` of the hit at `depth` on the path through `pixel` in sample `frame` of stream
-/// `seed`, from its own sample stream; negative where no surface of the scene picks its material.
-public float pick_chance(uint2 pixel, uint frame, uint seed, uint depth)
-{
-    if (!may2(MAY2_PICKS))
-        return -1.0;
-    Sampler rng = Sampler(pixel, frame, seed ^ PICK_CHANCE_STREAM);
-    rng.dimension = depth;
-    return rng.next();
 }
 
 /// A resolved ray hit.
@@ -1141,8 +1116,8 @@ public bool hit_copy(SceneRoot* s, uint index, out uint copy)
 }
 
 // Counts a camera ray's or first bounce's hit at `pixel` on slot copy `copy` towards its pixels,
-// where its chain is a pixel chain: 4 for each pixel with even coordinates. Its slot state, or null
-// where it counts none.
+// where its chain is a pixel chain: 4 for each pixel with even coordinates, as NVIDIA's forest
+// sample counts (`updatePixelCounter`). Its slot state, or null where it counts none.
 SlotStateGpu* count_copy_pixel(SceneRoot* s, uint copy, uint2 pixel)
 {
     uint slot = copy_slot(copy);
@@ -1163,10 +1138,10 @@ public void count_drawn_pixel(SceneRoot* s, uint copy, uint2 pixel)
         InterlockedOr(st.pixels, PIXELS_DRAWN);
 }
 
-/// Counts a traced camera ray's or first bounce's hit at `pixel` on PTLAS instance `index` towards
-/// its copy's pixels where the copy's chain is a pixel chain, and towards the instance's own where
-/// it is one of the copy's near run; the hit that brings the instance to COVERAGE_PIXELS marks the
-/// copy MARK_SEEN.
+/// Counts a traced camera ray's or first bounce's hit at `pixel` on PTLAS instance `index`
+/// towards its copy's pixels where the copy's chain is a pixel chain, and towards the instance's
+/// own where it is one of the copy's near run, as NVIDIA's forest sample counts each of its
+/// instances'; the hit that brings the instance to COVERAGE_PIXELS marks the copy MARK_SEEN.
 public void count_traced_pixel(SceneRoot* s, uint index, uint2 pixel)
 {
     uint copy;
@@ -1430,7 +1405,7 @@ void finish_input(SceneRoot* s, ViewConstants* v, float3 d, uint material, Place
     i.view_direction = d;
     i.scene = s;
     i.view = v;
-    i.data = consumer_data(s, m);
+    i.data = m.data != 0 ? m.data : s.surface_data;
     h.input = i;
     h.placement = pl;
 }
@@ -1470,12 +1445,13 @@ public CardSetGpu* cluster_card(SceneRoot* s, InstanceGpu inst, uint8_t* page, C
 }
 
 /// What a card triangle with `corners`, the corners of card `card` of card set `set` in order, on
-/// copy record `inst` placed by `pl`, shows at `bary` seen along `d`, of the source it stands for:
-/// the material of the section its record names, the source's uv there, and its shading normal
-/// nudged toward the viewer against the bias the projection onto cards gives the normals seen (van
-/// Antwerpen et al. 2026, §6.2). A fragment whose block holds no record, which a hit can meet where
-/// its micro-triangle rounds otherwise than the bake's, shows the least section of the card's group
-/// at uv (0.5, 0.5) with the card's own normal.
+/// copy record `inst` placed by `pl`, shows at `bary` seen along `d`, of the source it stands
+/// for: the material of the section its record names, the source's uv there, and its shading normal
+/// nudged toward the viewer against the bias the projection onto cards gives the normals seen
+/// (van Antwerpen et al. 2026, §6.2). A fragment whose block holds no record, which a hit can
+/// meet where its micro-triangle rounds otherwise than the bake's, shows the least section of
+/// the card's group at uv (0.5, 0.5) with the card's own normal, as NVIDIA's forest sample
+/// shades it (`lookUpOmmSparseData`).
 public void card_input(SceneRoot* s, InstanceGpu inst, CardSetGpu* set, uint card, Corners corners, Placement pl, float2 bary, float3 d, inout SurfaceInput i, inout uint material)
 {
     CardShade cs;
@@ -1492,8 +1468,6 @@ public void card_input(SceneRoot* s, InstanceGpu inst, CardSetGpu* set, uint car
         i.uv[k].uv = cs.uv;
         i.uv[k].inward = float2(0.0);
     }
-    // The card's own frame, which a material of any uv set takes where the record has no normal.
-    i.frames = one_frame(i.frame_normal, i.tangent);
     if (!recorded)
         return;
     // The source's side the record saw picks a two-sided material's side.
@@ -1519,17 +1493,22 @@ public void card_input(SceneRoot* s, InstanceGpu inst, CardSetGpu* set, uint car
     n = normalize((1.0 - w) * n - w * d);
     i.geometric_normal = n;
     i.normal = n;
+    i.frame_normal = n;
+    i.coat_frame_normal = n;
     float3 t = unit_direction(i.tangent.xyz - n * dot(i.tangent.xyz, n), along);
-    i.set_frame(n, float4(t, i.tangent.w));
+    i.tangent = float4(t, i.tangent.w);
+    i.coat_tangent = i.tangent;
 }
 
-/// The surface input of `t` at `bary` on the side that `d` meets, or without `sided` of the
-/// section's material, as a ray past the camera along `d` resolves it with no footprint and hardware
-/// filtering: what light sampling reads of an emitter's point.
-public SurfaceInput emitter_input(SceneRoot* s, TracedTriangle t, uint primitive, float2 bary, float3 d, bool sided = true)
+/// The surface input of `t` at `bary` on the side that `d` meets, as a ray past the camera along
+/// `d` resolves it with no footprint and hardware filtering: what light sampling reads of an
+/// emitter's point.
+public SurfaceInput emitter_input(SceneRoot* s, TracedTriangle t, uint primitive, float2 bary, float3 d)
 {
     HitInput h;
-    triangle_input(s, nullptr, d, t, primitive, bary, Corners(), false, false, sided, unseen_context(), h);
+    RayCone none = { 0.0, 0.0 };
+    HitContext context = hit_context(HIT_SECONDARY, 0, none, 0.0);
+    triangle_input(s, nullptr, d, t, primitive, bary, Corners(), false, false, true, context, h);
     return h.input;
 }
 
@@ -1676,7 +1655,10 @@ bool strand_input(SceneRoot* s, ViewConstants* v, float3 d, uint instance_index,
         object = start + along * dir;
     }
     if (tube)
+    {
         h.error = tube_error(g);
+        h.origin = ORIGIN_TUBE;
+    }
     float3 vmax;
     strand_geometry(i, b, segment, g, object, pl, previous, context.cone_width * bias, vmax);
     uint material = strand_material(p);
@@ -2144,8 +2126,6 @@ bool coverage_input<S : ISurfaces>(SceneRoot* s, ViewConstants* v, float3 d, uin
     if (hit_producer(s, instance_index, entry))
     {
         i.instance = instance_index;
-        i.cluster = cluster_id;
-        i.element = NO_ELEMENT;
         i.user_tag = s.producers[entry].user_tag;
         if ((reads & (COVERAGE_UV | COVERAGE_COLOR)) != 0)
         {
@@ -2166,12 +2146,8 @@ bool coverage_input<S : ISurfaces>(SceneRoot* s, ViewConstants* v, float3 d, uin
             uint copy;
             if (!hit_copy(s, instance_index, copy))
                 return false;
-            InstanceGpu inst = traced_record(s, copy);
-            uint pool;
             i.instance = copy;
-            i.cluster = s.clusters[cluster_id].mesh_cluster;
-            i.element = traced_element(s, instance_index, cluster_id, copy, s.meshes + s.models[inst.model].mesh, pool);
-            i.user_tag = inst.user_tag;
+            i.user_tag = traced_record(s, copy).user_tag;
         }
         else
             i.instance = instance_index;
@@ -2220,7 +2196,7 @@ bool coverage_input<S : ISurfaces>(SceneRoot* s, ViewConstants* v, float3 d, uin
     i.barycentrics = bary;
     i.material = material;
     i.surface = surface;
-    i.data = consumer_data(s, m);
+    i.data = m.data != 0 ? m.data : s.surface_data;
     i.scene = s;
     i.view = v;
     i.view_direction = d;
@@ -2247,11 +2223,11 @@ public float resolve_coverage<S : ISurfaces>(SceneRoot* s, ViewConstants* v, flo
 
 /// What a triangle candidate of a particle producer entry shows rays along `d` that take
 /// particles by their emission alone: its section material, its unit render-space front-face
-/// normal, the emission there in nits of the side `d` meets, unexposed (`shown_emission`; a
+/// normal, the emission there in nits of the side `d` meets, unexposed (`surface_emission`; a
 /// back of its own where `d` meets the back of a material with one), and its opacity
 /// (`material_opacity`, the section material's on both sides), both at the hit's uv and vertex
 /// color stream from the entry's batch. False for any other candidate.
-public bool resolve_particle<S : ISurfaces>(SceneRoot* s, uint instance_index, uint cluster_id, uint primitive, float2 bary, float3 d, out uint material, out float3 normal, out float3 emission, out float opacity)
+public bool resolve_particle(SceneRoot* s, uint instance_index, uint cluster_id, uint primitive, float2 bary, float3 d, out uint material, out float3 normal, out float3 emission, out float opacity)
 {
     material = MATERIAL_NONE;
     normal = float3(0.0);
@@ -2262,15 +2238,10 @@ public bool resolve_particle<S : ISurfaces>(SceneRoot* s, uint instance_index, u
     float scale;
     if (!hit_producer(s, instance_index, entry) || !particle_candidate(s, entry, cluster_id, primitive, bary, material, normal, scale, i))
         return false;
-    opacity = material_opacity(i);
     MaterialGpu* m = s.materials + material;
-    if ((m.flags & MATERIAL_HAS_BACK) != 0 && dot(normal, d) >= 0.0)
-        i.material = m.back;
-    // What a surface shows it may pick by all there is to know of its hit.
-    TracedTriangle t;
-    if (picks_light(s.materials + i.material) && traced_triangle(s, instance_index, cluster_id, primitive, false, t))
-        i = emitter_input(s, t, primitive, bary, d);
-    emission = shown_emission<S>(i);
+    MaterialGpu* shown = (m.flags & MATERIAL_HAS_BACK) != 0 && dot(normal, d) >= 0.0 ? s.materials + m.back : m;
+    emission = surface_emission(i, shown);
+    opacity = material_opacity(i);
     return true;
 }
 
@@ -2327,53 +2298,20 @@ public bool point_box(SceneRoot* s, uint instance_index, uint v, float3 o, float
     return point_disc(c, r, o, d, t, q) && t < t_max;
 }
 
-/// The opacity (`material_opacity`) of point `v` of point entry `entry` at place `q` of its disc, at
-/// `point_uv(q)` and the point's vertex color stream. A point looks the same from every side, so its
-/// material's back takes no part.
-public float point_opacity(SceneRoot* s, uint entry, uint v, float2 q)
+/// What point `v` of point entry `entry` shows at place `q` of its disc: the emission in nits of its
+/// front, unexposed (`surface_emission`), and its opacity (`material_opacity`), at `point_uv(q)` and
+/// the point's vertex color stream. A point looks the same from every side, so its material's back
+/// takes no part.
+public void point_look(SceneRoot* s, uint entry, uint v, float2 q, out float3 emission, out float opacity)
 {
     uint material = strand_material(s.producers[entry]);
+    emission = float3(0.0);
+    opacity = 0.0;
     if (material == MATERIAL_NONE)
-        return 0.0;
-    return saturate(material_opacity(particle_input(s, material, point_uv(q), producer_vertex_color(s.batches[entry], v))));
-}
-
-/// Tells `i` which point it is on, `p` as point `v` of point entry `entry` is in its space, placed by
-/// `pl`: what `ISurface.pick` may read of it, the same for the camera as for light sampling.
-public void point_input(inout SurfaceInput i, SceneRoot* s, uint entry, uint v, Point p, Placement pl)
-{
-    ProducerBatch b = s.batches[entry];
-    i.on_point = true;
-    i.point_center = p.center;
-    i.object_to_render = pl.linear;
-    i.vertex_user = b.vertex_user != nullptr ? uint3(b.vertex_user[v], 0, 0) : uint3(0);
-    i.cluster = NO_CLUSTER;
-    i.primitive = v;
-    i.user_tag = s.producers[entry].user_tag;
-}
-
-/// What such a point emits there in nits, unexposed (`shown_emission`), whichever way a ray meets it.
-public float3 point_emission<S : ISurfaces>(SceneRoot* s, uint entry, uint v, float2 q)
-{
-    uint material = strand_material(s.producers[entry]);
-    if (material == MATERIAL_NONE)
-        return float3(0.0);
-    ProducerBatch b = s.batches[entry];
-    SurfaceInput i = particle_input(s, material, point_uv(q), producer_vertex_color(b, v));
-    Point p;
-    Placement pl;
-    if (picks_light(s.materials + material) && load_point(b, v, false, p)
-        && producer_placement(s, s.producers[entry], false, s.origin_cell.xyz, float3(0.0), uint(s.origin_cell.w), pl))
-    {
-        i.instance = s.producer_base + entry;
-        i.element = NO_ELEMENT;
-        point_input(i, s, entry, v, p, pl);
-        i.object_position = p.center;
-        HitInput h = HitInput();
-        finish_input(s, nullptr, float3(0.0), material, pl, false, unseen_context(), i, h);
-        i = h.input;
-    }
-    return shown_emission<S>(i);
+        return;
+    SurfaceInput i = particle_input(s, material, point_uv(q), producer_vertex_color(s.batches[entry], v));
+    emission = surface_emission(i, s.materials + material);
+    opacity = saturate(material_opacity(i));
 }
 
 /// The light point `v` of point entry `entry` sends out, as light sampling weighs it, and in `area`
@@ -2442,30 +2380,11 @@ public SurfaceInput particle_input(SceneRoot* s, uint material, float2 uv, float
     return i;
 }
 
-/// What `smoke_look` takes of a smoke entry's triangle `primitive` of cluster `cluster_id` on PTLAS
-/// instance `instance_index` at `bary`: `i`, and where the surface of its material picks what it
-/// shows, all else there is to know of the hit there, seen along `d`.
-public SurfaceInput smoke_input(SceneRoot* s, uint instance_index, uint cluster_id, uint primitive, float2 bary, float3 d, SurfaceInput i)
-{
-    TracedTriangle t;
-    if (!may2(MAY2_PICKS) || (s.materials[i.material].flags & MATERIAL_PICKS) == 0 || !traced_triangle(s, instance_index, cluster_id, primitive, false, t))
-        return i;
-    SurfaceInput whole = emitter_input(s, t, primitive, bary, d, false);
-    whole.uv = i.uv;
-    whole.vertex_color = i.vertex_color;
-    return whole;
-}
-
 /// A smoke particle's base color, emission in nits, opacity and Henyey-Greenstein anisotropy at
-/// input `i` (`smoke_input`), as the standard surface reads them of the material its surface picks,
-/// but for the opacity, its own's: the anisotropy is the material's subsurface scatter anisotropy,
-/// the phase function's of the medium under its surface.
-public void smoke_look<S : ISurfaces>(SurfaceInput i, out float3 albedo, out float3 emission, out float opacity, out float anisotropy)
+/// input `i`, as the standard surface reads them: the anisotropy is the material's subsurface
+/// scatter anisotropy, the phase function's of the medium under its surface.
+public void smoke_look(SurfaceInput i, out float3 albedo, out float3 emission, out float opacity, out float anisotropy)
 {
-    opacity = saturate(material_opacity(i));
-    bool emits = material_emits(i.scene.materials + i.material);
-    if (may2(MAY2_PICKS) && (i.scene.materials[i.material].flags & MATERIAL_PICKS) != 0)
-        S.pick(i);
     MaterialGpu* m = i.scene.materials + i.material;
     // The base weight's and the anisotropy's texels, through one texture read.
     float scales[2] = { 1.0, 1.0 };
@@ -2478,7 +2397,8 @@ public void smoke_look<S : ISurfaces>(SurfaceInput i, out float3 albedo, out flo
     // A stream outside the material color's gamut, or a negative one, can make either negative,
     // which smoke can't take: its froxel words only add and its phase mean weighs by albedo.
     albedo = max(m.base_weight * scales[0] * surface_vertex(i, m, TEXTURE_BASE_WEIGHT).x * surface_color(i, m, TEXTURE_BASE_COLOR, m.base_color), 0.0);
-    emission = emits ? max(surface_emission(i, m), 0.0) : float3(0.0);
+    emission = max(surface_emission(i, m), 0.0);
+    opacity = saturate(material_opacity(i));
     anisotropy = particle_anisotropy(m.subsurface_scatter_anisotropy * scales[1]);
 }
 
@@ -2490,9 +2410,9 @@ public float particle_anisotropy(float g)
     return clamp(g, -0.99, 0.99);
 }
 
-/// The look of a triangle candidate of a smoke entry at its hit by a ray along `d`, with the
-/// triangle's unit render-space normal and `coordinate_scale`; false for any other candidate.
-public bool resolve_smoke<S : ISurfaces>(SceneRoot* s, uint instance_index, uint cluster_id, uint primitive, float2 bary, float3 d, out float3 albedo, out float3 emission, out float opacity, out float anisotropy, out float3 normal, out float scale)
+/// The look of a triangle candidate of a smoke entry at its hit, with the triangle's unit
+/// render-space normal and `coordinate_scale`; false for any other candidate.
+public bool resolve_smoke(SceneRoot* s, uint instance_index, uint cluster_id, uint primitive, float2 bary, out float3 albedo, out float3 emission, out float opacity, out float anisotropy, out float3 normal, out float scale)
 {
     albedo = float3(0.0);
     emission = float3(0.0);
@@ -2507,7 +2427,7 @@ public bool resolve_smoke<S : ISurfaces>(SceneRoot* s, uint instance_index, uint
     SurfaceInput i;
     if (!particle_candidate(s, entry, cluster_id, primitive, bary, material, normal, scale, i))
         return false;
-    smoke_look<S>(smoke_input(s, instance_index, cluster_id, primitive, bary, d, i), albedo, emission, opacity, anisotropy);
+    smoke_look(i, albedo, emission, opacity, anisotropy);
     return true;
 }
 

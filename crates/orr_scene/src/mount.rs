@@ -2140,9 +2140,8 @@ impl ResolvedMesh {
                 .map(|&(_, bytes, _)| u64::from(bytes))
                 .sum();
             let paged = paged / size_of::<orr_pack::mesh::Node>() as u64;
-            let nodes = self.header.nodes.count + paged as u32;
             CopyWork {
-                nodes,
+                nodes: self.header.nodes.count + paged as u32,
                 items: self
                     .groups
                     .iter()
@@ -2151,8 +2150,6 @@ impl ResolvedMesh {
                 clusters: self.gpu.cluster_count,
                 rt_clusters: self.gpu.cluster_count,
                 rt_blas: 1,
-                rt_nodes: nodes,
-                rt_first_nodes: self.roots,
                 first_nodes: self.roots,
                 first_items: 1,
             }
@@ -2237,7 +2234,7 @@ struct Resolved {
     grooms: Vec<PlacedGroom>,
     volumes: Vec<(AssetId, VolumeRef)>,
     splats: Vec<(AssetId, PlacingSplats)>,
-    fields: BTreeMap<AssetId, Arc<SplatField>>,
+    fields: HashMap<AssetId, Arc<SplatField>>,
     neural: Vec<PlacedNeural>,
     /// Tile tables and what they hold.
     tiles: Vec<(GpuPtr<u32>, Vec<u32>)>,
@@ -2619,7 +2616,7 @@ fn resolve(source: BlobSource, p: Placed, device: &Device) -> Result<Resolved> {
         grooms: p.grooms,
         volumes: p.volumes,
         splats: p.splats,
-        fields: BTreeMap::new(),
+        fields: HashMap::new(),
         neural: p.neural,
         tiles,
         layouts: p.layouts,
@@ -3073,19 +3070,19 @@ enum Entry {
 
 /// What a ready mount holds: its lookups and everything to free when it is unmounted.
 pub(crate) struct Resident {
-    pub(crate) models: BTreeMap<AssetId, ModelId>,
-    pub(crate) textures: BTreeMap<AssetId, TextureIndex>,
+    pub(crate) models: HashMap<AssetId, ModelId>,
+    pub(crate) textures: HashMap<AssetId, TextureIndex>,
     /// The `TextureHeader::primaries` of each of `textures`.
-    pub(crate) texture_primaries: BTreeMap<AssetId, u8>,
-    pub(crate) materials: BTreeMap<AssetId, MaterialId>,
-    pub(crate) pages: BTreeMap<AssetId, PageId>,
+    pub(crate) texture_primaries: HashMap<AssetId, u8>,
+    pub(crate) materials: HashMap<AssetId, MaterialId>,
+    pub(crate) pages: HashMap<AssetId, PageId>,
     /// The pages of each instance source, in archive order: the cook's order of their cells.
-    pub(crate) sources: BTreeMap<AssetId, Vec<PageId>>,
-    pub(crate) skeletons: BTreeMap<AssetId, MountedSkeleton>,
-    pub(crate) clips: BTreeMap<AssetId, ClipRef>,
-    pub(crate) volumes: BTreeMap<AssetId, VolumeRef>,
-    pub(crate) splats: BTreeMap<AssetId, Arc<SplatField>>,
-    pub(crate) layouts: BTreeMap<AssetId, Arc<LayoutInfo>>,
+    pub(crate) sources: HashMap<AssetId, Vec<PageId>>,
+    pub(crate) skeletons: HashMap<AssetId, MountedSkeleton>,
+    pub(crate) clips: HashMap<AssetId, ClipRef>,
+    pub(crate) volumes: HashMap<AssetId, VolumeRef>,
+    pub(crate) splats: HashMap<AssetId, Arc<SplatField>>,
+    pub(crate) layouts: HashMap<AssetId, Arc<LayoutInfo>>,
     /// Where the mount's blobs are read from, for requested blobs.
     source: Arc<BlobSource>,
     meshes: Vec<u32>,
@@ -3442,14 +3439,14 @@ pub(crate) struct Mounts {
     /// The mount and mesh of each resident model.
     owners: FxHashMap<ModelId, (MountId, u32)>,
     /// The row of each model in `owners`, which scenes give runs of their hit tables.
-    pub(crate) rows: BTreeMap<ModelId, ModelRow>,
+    pub(crate) rows: FxHashMap<ModelId, ModelRow>,
     /// Counts the changes to `rows`.
     pub(crate) rows_epoch: u64,
     /// The mount and mesh whose pages, node pages and finer cuts take each range of the mesh
     /// page table, by its first entry. An edit's range takes its source mesh's pages.
     entry_owners: BTreeMap<u32, EntryOwner>,
     /// Section-mask BLAS by mesh id, of the masks copies name.
-    masks: BTreeMap<u32, MeshMasks>,
+    masks: HashMap<u32, MeshMasks>,
     /// By model and section mask other than 0, the scenes with copies that name them.
     copy_masks: Counts<MaskKey>,
     /// The keys of `copy_masks` have changed since the mask tables last followed them.
@@ -3541,7 +3538,7 @@ impl MeshMasks {
 }
 
 /// By mesh id, the section masks its table is to hold, with the mesh's mount and index.
-type WantedMasks = BTreeMap<u32, (MountId, u32, BTreeSet<u16>)>;
+type WantedMasks = FxHashMap<u32, (MountId, u32, BTreeSet<u16>)>;
 
 /// A mesh's section-mask table, `MeshGpu::masks`: an entry per mask its copies name, ascending
 /// by mask for the kernels' binary search, in an allocation that grows as masks come and is let
@@ -4023,10 +4020,10 @@ impl Mounts {
             streaming: Streaming::new(device, budgets, pools, accel, &mesh_pages, streams, fif)?,
             mesh_pages,
             owners: FxHashMap::default(),
-            rows: BTreeMap::new(),
+            rows: FxHashMap::default(),
             rows_epoch: 0,
             entry_owners: BTreeMap::new(),
-            masks: BTreeMap::new(),
+            masks: HashMap::new(),
             copy_masks: Counts::default(),
             masks_changed: false,
             masks_epoch: 0,
@@ -5250,7 +5247,7 @@ impl Mounts {
         &self,
         m: MountId,
         id: AssetId,
-        table: impl FnOnce(&Resident) -> &BTreeMap<AssetId, T>,
+        table: impl FnOnce(&Resident) -> &HashMap<AssetId, T>,
     ) -> Result<T> {
         table(self.resident(m)?)
             .get(&id)
@@ -5349,7 +5346,7 @@ impl Mounts {
     /// flight reads of them lives in the stream pool.
     fn free_pages(&mut self, r: &mut Resident) {
         r.sources.clear();
-        for id in std::mem::take(&mut r.pages).into_values() {
+        for (_, id) in r.pages.drain() {
             let slot = id.slot as usize;
             self.pages[slot] = None;
             self.page_keys[slot] = None;
@@ -5421,17 +5418,17 @@ impl Mounts {
 
     fn place(&mut self, mount: MountId, r: Resolved, w: &mut Apply<'_>) -> Result<Resident> {
         let mut res = Resident {
-            models: BTreeMap::new(),
+            models: HashMap::new(),
             textures: r.textures.iter().map(|t| (t.id, t.slot.index)).collect(),
             texture_primaries: r.textures.iter().map(|t| (t.id, t.primaries)).collect(),
-            materials: BTreeMap::new(),
-            pages: BTreeMap::new(),
+            materials: HashMap::new(),
+            pages: HashMap::new(),
             skeletons: r.skeletons.into_iter().collect(),
             clips: r.clips.into_iter().collect(),
             volumes: r.volumes.into_iter().collect(),
             splats: r.fields,
             layouts: r.layouts.into_iter().collect(),
-            sources: BTreeMap::new(),
+            sources: HashMap::new(),
             source: Arc::clone(&r.source),
             meshes: Vec::new(),
             rt: Vec::new(),
@@ -5500,7 +5497,9 @@ impl Mounts {
             records[i].flags |= material_flags::HAS_BACK;
         }
         for (m, &mid) in records.iter().zip(&material_ids) {
-            let record = w.materials.mount(mid, m)?;
+            let record = w.materials.record(m);
+            w.materials.check_sides(mid, &record)?;
+            w.materials.note(mid, &record);
             w.put(w.materials.table.entry(mid.0), &[record])?;
         }
         // Every id first, as a mesh's elements name their shape meshes'.
@@ -5795,7 +5794,7 @@ impl Mounts {
     /// The section masks each mesh's table is to hold for those copies name, with the mesh's
     /// mount and index, and those each edit's rest cut is to hold, by the edit's model.
     fn wanted_masks(&self) -> (WantedMasks, FxHashMap<ModelId, FxHashSet<u16>>) {
-        let mut meshes = WantedMasks::new();
+        let mut meshes: WantedMasks = FxHashMap::default();
         let mut edits: FxHashMap<ModelId, FxHashSet<u16>> = FxHashMap::default();
         let edit_models: FxHashSet<ModelId> = (self.edits.iter().flatten())
             .filter_map(|e| match e {

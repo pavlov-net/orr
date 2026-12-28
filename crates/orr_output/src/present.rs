@@ -10,10 +10,10 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use orr_gpu::{
-    self, Allocation, CommandList, Device, Format, GpuBusy, Hazards, HdrMetadata, ImageSlots,
-    LatencyMarker, LowLatency, MemoryKind, OutputFormat, PresentMode, QueueKind, Refresh, Stages,
-    StorageImageIndex, Swapchain, SwapchainDesc, Texture, TextureDesc, TextureIndex, TextureMemory,
-    TextureUsage, TimelinePoint, ViewDesc, WindowExtent,
+    self, Allocation, CommandList, Device, Format, Hazards, HdrMetadata, LatencyMarker, LowLatency,
+    MemoryKind, OutputFormat, PresentMode, QueueKind, Refresh, Stages, StorageImageIndex,
+    Swapchain, SwapchainDesc, Texture, TextureDesc, TextureIndex, TextureMemory, TextureUsage,
+    TimelinePoint, ViewDesc, WindowExtent,
 };
 use orr_math::DVec3;
 use orr_scene::ViewDesc as SceneView;
@@ -68,7 +68,6 @@ pub struct Display {
     fg: Option<Fg>,
     ui_per_present: bool,
     costs: VecDeque<Cost>,
-    busy: GpuBusy,
     started: Instant,
     shared: Arc<Shared>,
     jobs: Option<Sender<Job>>,
@@ -158,12 +157,19 @@ struct Encoded {
     storage: StorageImageIndex,
     sampled: TextureIndex,
     encoding: OutputFormat,
-    _slots: ImageSlots,
+    device: Device,
 }
 
 impl Encoded {
     fn fits(&self, encoding: OutputFormat, extent: [u32; 2]) -> bool {
         self.encoding == encoding && self.texture.desc().extent[..2] == extent
+    }
+}
+
+impl Drop for Encoded {
+    fn drop(&mut self) {
+        self.device.free_image_slot_after_submitted(self.storage.0);
+        self.device.free_image_slot_after_submitted(self.sampled.0);
     }
 }
 
@@ -464,7 +470,6 @@ impl Display {
             fg: None,
             ui_per_present: false,
             costs: VecDeque::new(),
-            busy: GpuBusy::default(),
             started: Instant::now(),
             shared,
             jobs: Some(jobs),
@@ -473,11 +478,6 @@ impl Display {
             #[cfg(all(windows, feature = "pcl-stats"))]
             _pcl_stats: pcl_stats,
         })
-    }
-
-    /// The window's size, from any thread. A Wayland window needs [`WindowExtent::set`].
-    pub fn window_extent(&self) -> &WindowExtent {
-        &self.window_extent
     }
 
     /// What the consumer last asked of the display.
@@ -734,7 +734,7 @@ impl Display {
             let Some(compose) = &c.compose else {
                 break;
             };
-            let mut all = Vec::new();
+            let mut gpu_ms = 0.0;
             let mut fg_ms = 0.0;
             let mut ui_ms = 0.0;
             for &point in &c.submits {
@@ -742,13 +742,13 @@ impl Display {
                     break 'frames;
                 };
                 for p in &passes {
+                    gpu_ms += p.gpu_ms;
                     if p.name == FG_PASS {
                         fg_ms += p.gpu_ms;
                     } else if p.name == UI_PASS {
                         ui_ms += p.gpu_ms;
                     }
                 }
-                all.extend(passes);
             }
             let paint_ms = if c.paints_per_present > 0 {
                 ui_ms / f64::from(c.paints_per_present)
@@ -759,10 +759,8 @@ impl Display {
                 let Some(passes) = self.device.pass_results(point) else {
                     break 'frames;
                 };
-                all.extend(passes);
+                gpu_ms += passes.iter().map(|p| p.gpu_ms).sum::<f64>();
             }
-            // Output passes run beside the next frame's paths, so a sum would count that time twice.
-            let gpu_ms = self.busy.add(&all);
             dynamic.measure(
                 self.started.elapsed().as_secs_f64(),
                 gpu_ms,
@@ -916,8 +914,7 @@ impl Display {
     pub fn present(&mut self, submits: &[TimelinePoint], exact: bool) -> Result<()> {
         let _zone = orr_gpu::zone!("hand to present thread");
         let after = *submits.last().expect("a frame submits");
-        let failed = self.shared.lock().error.take();
-        if let Some(e) = failed {
+        if let Some(e) = self.shared.lock().error.take() {
             return Err(e.into());
         }
         let Some(b) = self.begun.take() else {
@@ -1049,13 +1046,14 @@ fn encoded(gpu: &Device, encoding: OutputFormat, extent: [u32; 2], name: &str) -
     );
     let texture = gpu.create_texture(&desc, TextureMemory::Dedicated, name)?;
     let view = ViewDesc::default();
-    let mut slots = ImageSlots::new(gpu);
+    let storage = gpu.write_storage(gpu.alloc_image_slot()?, &texture, &view);
+    let sampled = gpu.write_sampled(gpu.alloc_image_slot()?, &texture, &view);
     Ok(Encoded {
-        storage: slots.storage(&texture, &view)?,
-        sampled: slots.sampled(&texture, &view)?,
         texture,
+        storage,
+        sampled,
         encoding,
-        _slots: slots,
+        device: gpu.clone(),
     })
 }
 

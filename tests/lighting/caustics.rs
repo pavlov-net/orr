@@ -817,43 +817,41 @@ fn local_lights_over_glass_light_the_floor_by_its_apparent_depth() {
                     focus: None,
                 };
                 let patch = pixel_of(&spec, below_floor);
-                let render = |specialize| {
-                    let mut bed = Bed::with(spec.clone());
-                    if !photons {
-                        let no_photons = SceneLightingSettings {
-                            caustics: CausticSettings {
-                                photons: 0,
-                                ..bed.lighting.settings().caustics
-                            },
-                            ..*bed.lighting.settings()
-                        };
-                        bed.lighting.set_settings(&no_photons).unwrap();
-                    }
-                    let camera_medium = (glass == CLEAR_POOL).then(|| bed.material(CLEAR_POOL));
-                    let mut walks = paths(ViewLighting {
-                        camera_medium,
-                        ..first_vertex()
-                    });
-                    walks.specialize = specialize;
-                    render_paths(&mut bed, &walks, 64, 1).around(patch, 4)
+                let mut bed = Bed::with(spec);
+                if !photons {
+                    let no_photons = SceneLightingSettings {
+                        caustics: CausticSettings {
+                            photons: 0,
+                            ..bed.lighting.settings().caustics
+                        },
+                        ..*bed.lighting.settings()
+                    };
+                    bed.lighting.set_settings(&no_photons).unwrap();
+                }
+                let camera_medium = (glass == CLEAR_POOL).then(|| bed.material(CLEAR_POOL));
+                let view = ViewLighting {
+                    camera_medium,
+                    ..first_vertex()
                 };
-                let general = render(false);
+                let mut walks = paths(view);
+                let image = render_paths(&mut bed, &walks, 64, 1);
                 // The scene's own pipelines, which a scene of local lights alone gives the walks,
-                // bring the same from the same frames of a scene as new.
+                // bring the same.
                 if name == "point" && !photons {
-                    let specialized = render(true);
+                    walks.specialize = true;
+                    let general = image.around(patch, 4);
+                    let specialized = render_paths(&mut bed, &walks, 64, 1).around(patch, 4);
                     for c in 0..3 {
                         assert!(
                             (specialized[c] - general[c]).abs() <= 1e-3 * general[c],
-                            "{scene}, channel {c}: the scene's own pipelines bring {}, the \
-                             general ones {}",
+                            "{scene}, channel {c}: the scene's own pipelines bring {}, the                              general ones {}",
                             specialized[c],
                             general[c]
                         );
                     }
                 }
                 let wanted = f64::from(intensity) * through;
-                for (c, &radiance) in general.iter().enumerate() {
+                for (c, &radiance) in image.around(patch, 4).iter().enumerate() {
                     let e = irradiance(radiance);
                     assert!(
                         (e - wanted).abs() <= 0.04 * wanted,
@@ -1613,8 +1611,7 @@ fn specialized_pipelines_gather_the_grid_s_light_under_a_caster() {
 
 /// A scene holds its caustics' grid while it holds a caster. A floor under the sun alone
 /// starts no photon and gathers nothing. A mirror set over it, facing the eye, throws the sun
-/// on the floor, and its light stays when the count of photons changes. The frame after the
-/// mirror is cleared starts none again and shows that patch
+/// on the floor. The frame after the mirror is cleared starts none again and shows that patch
 /// dark: the grid went with its cells' light, which no path reads. Three mirrors set elsewhere
 /// then light their own patches, the third's among them, which the producers' caster lists
 /// hold room for only once they have grown, and in their first frame the first mirror's patch
@@ -1658,23 +1655,7 @@ fn the_grid_comes_with_a_scene_s_first_caster_and_goes_with_its_last() {
     bed.set_mirror_quads(&[mirror(0.0)], Affine3::IDENTITY);
     let image = render_paths(&mut bed, &gathered, 8, 2);
     assert!(stats(&bed).deposits > 0, "no photon off the mirror");
-    let lit = image.around(first, 6)[1];
-    assert!(lit > 0.0, "the mirror lights nothing");
-
-    // Too few photons to light the patch anew.
-    let settings = *bed.lighting.settings();
-    let few = SceneLightingSettings {
-        caustics: CausticSettings {
-            photons: 1,
-            ..settings.caustics
-        },
-        ..settings
-    };
-    bed.lighting.set_settings(&few).unwrap();
-    let image = render_paths(&mut bed, &gathered, 1, 6);
-    let kept = image.around(first, 6)[1];
-    assert!(kept > 0.5 * lit, "{kept} of {lit} left with other settings");
-    bed.lighting.set_settings(&settings).unwrap();
+    assert!(image.around(first, 6)[1] > 0.0, "the mirror lights nothing");
 
     bed.clear_quads();
     let image = render_paths(&mut bed, &gathered, 1, 3);

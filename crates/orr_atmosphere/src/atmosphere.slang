@@ -195,13 +195,6 @@ float rho_squared(AtmosphereGpu* a, float h)
     return h * (2.0 * a.planet_radius + h);
 }
 
-// Distance to the horizon from altitude h; 0 under the ground, where rounding puts the last points
-// of a ray that ends on it.
-float horizon_distance(AtmosphereGpu* a, float h)
-{
-    return sqrt(max(rho_squared(a, h), 0.0));
-}
-
 /// Whether a ray from altitude `h` along zenith cosine `mu` meets the ground.
 public bool atmosphere_ray_hits_ground(AtmosphereGpu* a, float h, float mu)
 {
@@ -342,7 +335,7 @@ float chapman_up(float r, float mu, float scale)
 public float atmosphere_tangent_altitude(AtmosphereGpu* a, float h, float mu)
 {
     float r = a.planet_radius + h;
-    float rt = r * sqrt(max(1.0 - mu * mu, 0.0));
+    float rt = r * sqrt(1.0 - mu * mu);
     return max((rho_squared(a, h) - r * r * mu * mu) / (rt + a.planet_radius), 0.0);
 }
 
@@ -380,7 +373,7 @@ public float2 atmosphere_transmittance_unit(AtmosphereGpu* a, float h, float mu)
     float big_r = a.planet_radius;
     float top = a.top_radius - big_r;
     float horizon = a.horizon;
-    float rho = horizon_distance(a, h);
+    float rho = sqrt(rho_squared(a, h));
     float d = atmosphere_distance_to_top(a, h, mu);
     float d_min = top - h;
     float d_max = rho + horizon;
@@ -587,7 +580,7 @@ void sky_view_frame(AtmosphereGpu* a, out float3 t, out float3 b)
 // Zenith angle of the horizon seen from altitude h.
 float horizon_zenith_angle(AtmosphereGpu* a, float h)
 {
-    return PI - acos(clamp(horizon_distance(a, h) / (a.planet_radius + h), 0.0, 1.0));
+    return PI - acos(clamp(sqrt(rho_squared(a, h)) / (a.planet_radius + h), 0.0, 1.0));
 }
 
 // Zenith angle theta as a coordinate in [0, 1] warped quadratically toward the horizon at zenith

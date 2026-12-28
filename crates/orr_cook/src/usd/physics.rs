@@ -69,17 +69,19 @@ use orr_pack::physics::{
 };
 use serde::Deserialize;
 
-use super::mesh::{MeshPrim, Triangle, Worn};
+use super::mesh::MeshPrim;
 use super::read;
 use super::splats::Particles;
 use super::{
-    Building, CarriedRoot, Framed, Importer, Instancing, Node, RigJoint, RootSkeleton, lux, skel,
+    Building, CarriedRoot, Framed, Importer, Instancing, Node, RigJoint, RootSkeleton, Subdivision,
+    lux, skel,
 };
 use crate::collision::{self, Form, MeshForm, Piece, Rigid, Solid, Stretch, decomposed};
 use crate::foliage::math::bounds;
 use crate::import::{Collision, SceneFollow, ScenePhysics, collapses};
 use crate::par::prelude::*;
 use crate::skin::spectral_norm;
+use crate::subd;
 
 /// How a stage's UsdPhysics prims cook, into the source's physics entry
 /// ([`orr_pack::physics`]) and those of its models.
@@ -92,9 +94,7 @@ pub struct PhysicsSettings {
     /// The most points a convex hull keeps, at least 4.
     pub hull_points: usize,
     /// How far a simplified collision mesh, and the faces that stand in for a subdivision
-    /// surface, may stand from their source, as a share of the mesh's longest side. The faces of a
-    /// surface may stand [`UsdSettings::subdivision_error`](super::UsdSettings::subdivision_error)
-    /// from it in any case.
+    /// surface, may stand from their source, as a share of the mesh's longest side.
     pub error: f32,
     /// About how far the hulls of a convex decomposition may stand from the surface of the mesh,
     /// as a share of its longest side, from 0.005 to 0.5. A smaller one takes more hulls.
@@ -113,7 +113,7 @@ impl Default for PhysicsSettings {
 }
 
 impl PhysicsSettings {
-    pub(super) fn check(&self) -> Result<(), String> {
+    fn check(&self) -> Result<(), String> {
         if self.hull_points < 4 {
             return Err(format!(
                 "physics.hull_points is {}, and a convex hull has at least 4",
@@ -135,6 +135,9 @@ impl PhysicsSettings {
         Ok(())
     }
 }
+
+/// The most levels a collider's subdivision surface refines to.
+const MOST_LEVELS: u8 = 5;
 
 /// `usdPhysicsSentinelLimit`: a limit at or past it is infinite.
 const SENTINEL: f64 = usd_physics::desc::Limit::SENTINEL as f64;
@@ -334,8 +337,6 @@ struct Records {
     filter_of: HashMap<Vec<u32>, u32>,
     /// The physics prims of each base.
     prims: HashMap<Base, Vec<usize>>,
-    /// The most that a site of each base scales it.
-    scales: BTreeMap<Base, f64>,
     bodies: HashMap<usize, Rc<BodyFacts>>,
     colliders: HashMap<usize, Option<Rc<ColliderFacts>>>,
     joints: HashMap<usize, Option<Rc<JointFacts>>>,
@@ -587,6 +588,7 @@ impl Importer<'_> {
         if !self.settings.physics.cook {
             return Ok(());
         }
+        self.settings.physics.check()?;
         for n in 0..self.nodes.len() {
             let prim = self.nodes[n].prim.clone();
             let path = prim.path().as_str();
@@ -1082,10 +1084,6 @@ impl Importer<'_> {
                 ..Site::new(p.base)
             })
             .collect();
-        for site in sites.iter().chain(&own_sites) {
-            let most = records.scales.entry(site.base).or_default();
-            *most = most.max(spectral_norm(DMat3::from_mat4(site.copy)));
-        }
         let mut stage = self.stand(&mut records, sites, carries, rigs)?;
         let moved = std::mem::take(&mut stage.moved);
         let mut entries = vec![stage];
@@ -1399,7 +1397,7 @@ impl Importer<'_> {
                 return Ok(None);
             }
         };
-        let drawn = self.drawn_facts(n)?;
+        let double_sided = self.drawn_facts(n)?.double_sided;
         let mut bound = vec![base; mesh.counts.len()];
         for (subset, faces) in self.material_subsets(n)? {
             let material = self.physics_material(records, &subset)?;
@@ -1427,32 +1425,37 @@ impl Importer<'_> {
                 })
             }
         };
-        let mut faces = mesh.triangles();
-        let mut points = None;
-        if drawn.shape.smooth() && !faces.is_empty() {
-            let (lo, hi) = bounds(mesh.points.iter().copied());
-            let error = f64::from(self.settings.physics.error) * (hi - lo).max_element();
-            let mut scale = 0.0f64;
-            for (&base, by) in &records.scales {
-                if self.holds(base, n) {
-                    let own = DMat3::from_mat4(self.base_space(base, n)?);
-                    scale = scale.max(by * spectral_norm(own));
-                }
-            }
-            let error = error.max(self.settings.subdivision_error / scale);
-            match mesh.refined(error, Worn::default(), path) {
+        let (mut points, mut faces) = (mesh.points.clone(), mesh.triangles());
+        let smooth = !mesh.polygonal() && self.settings.subdivision == Subdivision::Cage;
+        if smooth && !faces.is_empty() {
+            let cage = mesh.cage();
+            let refines = match mesh.catmull_clark() {
+                true => subd::check(&cage, 1),
+                false => Err("only Catmull-Clark surfaces cook".into()),
+            };
+            match refines {
                 Err(e) => self.warnings.push(format!(
-                    "{e}; it collides as its control faces, not its subdivision surface"
+                    "{path}: collides as its control faces, not its subdivision surface: {e}"
                 )),
-                Ok(refined) => {
-                    self.warnings.extend(refined.warning);
-                    faces = refined.faces.triangles;
-                    points = Some(refined.faces.points);
+                Ok(()) => {
+                    let (lo, hi) = bounds(mesh.points.iter().copied());
+                    let error = f64::from(self.settings.physics.error) * (hi - lo).max_element();
+                    let made = subd::quads(&cage, error, MOST_LEVELS);
+                    let made = made.map_err(|e| format!("{path}: {e}"))?;
+                    points = made
+                        .points
+                        .iter()
+                        .map(|&p| Vec3::from(p).as_dvec3())
+                        .collect();
+                    let halves = made.quads.iter().zip(&made.faces).flat_map(|(q, &face)| {
+                        [([q[0], q[1], q[2]], face), ([q[0], q[2], q[3]], face)]
+                    });
+                    faces = halves.collect();
                 }
             }
         }
         let mut triangles = Vec::with_capacity(faces.len());
-        for Triangle { face, corners } in faces {
+        for (corners, face) in faces {
             let slot = match materials.iter().position(|&m| m == bound[face]) {
                 Some(s) => s,
                 None => {
@@ -1462,13 +1465,13 @@ impl Importer<'_> {
             };
             let slot = u16::try_from(slot)
                 .map_err(|_| format!("{path}: binds more than 65536 physics materials"))?;
-            triangles.push((corners.map(|c| c.1 as u32), slot));
+            triangles.push((corners.map(|i| i as u32), slot));
         }
         Ok(Some(MeshForm {
-            points: points.unwrap_or(mesh.points),
+            points,
             triangles,
-            left_handed: mesh.left_handed,
-            double_sided: drawn.double_sided,
+            left_handed: mesh.left_handed(),
+            double_sided,
             approximation,
         }))
     }

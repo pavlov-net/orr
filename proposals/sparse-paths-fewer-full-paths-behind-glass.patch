@@ -1,0 +1,98 @@
+diff --git a/crates/orr_lighting/src/path.slang b/crates/orr_lighting/src/path.slang
+index 9bbb3f35..1134c1ff 100644
+--- a/crates/orr_lighting/src/path.slang
++++ b/crates/orr_lighting/src/path.slang
+@@ -1485,6 +1485,17 @@ public bool walks_for_block(PathRoot r)
+     return may2(MAY2_MANIFOLDS) && walks_apart(r) && full_launch(r);
+ }
+ 
++// Whether the full path of `pixel` feeds the world cache under sparse paths: one of each 4 x 4 pixels.
++// Where full paths take the light through solid glass for smaller blocks (`walks_apart`), the others
++// end in the cache as paths that are not full do.
++public bool full_feeds(PathRoot r, uint2 pixel)
++{
++    if (!walks_apart(r))
++        return true;
++    uint h = pcg3d(uint3(pixel / 4, r.frame)).y;
++    return all((pixel / 2) % 2 == uint2(h >> 31, (h >> 30) & 1));
++}
++
+ // Whether the root's view runs sparse paths.
+ public bool sparse_paths(PathRoot r)
+ {
+diff --git a/crates/orr_lighting/src/path/raygen.slang b/crates/orr_lighting/src/path/raygen.slang
+index 7c46c4df..fe1881cb 100644
+--- a/crates/orr_lighting/src/path/raygen.slang
++++ b/crates/orr_lighting/src/path/raygen.slang
+@@ -1877,8 +1877,8 @@ void sparse_feeds(PathWords at)
+ // alone (`walk_alone`).
+ bool sparse_end(PathRoot r, uint slot, uint2 pixel, bool feedback, PathWords at, uint4 w0, PathTrail trail, Traced h, Payload p, RayDesc ray, RayCone c)
+ {
+-    bool goes_on = walks_for_block(r);
+-    if (companion_launch(r) || feedback || (full_launch(r) && !goes_on))
++    bool goes_on = walks_for_block(r) && full_feeds(r, pixel);
++    if (companion_launch(r) || feedback || (full_launch(r) && !walks_for_block(r)))
+         return false;
+     if (((w0.w >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK) != 1 || (w0.w & HOT_CAMERA) != 0 || trail.chain || trail.walked)
+         return false;
+@@ -2439,7 +2439,7 @@ public void first_vertices(PathRoot r)
+             return;
+         store_coherent(path_record(r, slot), reinterpret<uint4>(new_view_lights(r, pixel)));
+         start_path(r, slot, pixel, path_hot(r, slot), path_cold(r, slot), 1.0 / r.pixel_fraction, false, false, splits_wavelengths(r));
+-        start_feeds(r, slot, path_hot(r, slot), true);
++        start_feeds(r, slot, path_hot(r, slot), full_feeds(r, pixel));
+     }
+     PathTrail trail = {};
+     trail.first(r, slot);
+@@ -2709,7 +2709,7 @@ public void view_paths(PathRoot r)
+                     lens_ray(at, s, rng.dimension, true);
+                     starts_inside = may(MAY_INTERIORS) && (load_coherent(at).w & HOT_INTERIOR) != 0;
+                 }
+-                start_feeds(r, slot, at, !second);
++                start_feeds(r, slot, at, !second && full_feeds(r, pixel));
+             }
+             rays = run_path(r, slot, at, surface && (second || !layers && !started) ? NEXT_FIRST : NEXT_RAY, live);
+             if (!UNIFORM_REORDER || live)
+diff --git a/crates/orr_lighting/src/view.rs b/crates/orr_lighting/src/view.rs
+index 01a1cd1f..b19061b1 100644
+--- a/crates/orr_lighting/src/view.rs
++++ b/crates/orr_lighting/src/view.rs
+@@ -99,24 +99,25 @@ pub struct ViewLighting {
+     /// the others keep their emission and add no path. Sky pixels, pixels behind a layer or
+     /// in an interior, and the media and guide passes run on every pixel.
+     pub pixel_fraction: f32,
+-    /// Real time only: one pixel of each 4 x 4 block, or 2 x 2 in a scene where light may reach a
+-    /// path through the surfaces of solid glass, in an order drawn anew once each has had its turn,
+-    /// runs its full path each frame, and every other pixel's path ends where its first bounce ray
+-    /// meets an opaque surface whose world cache cell, or one of the two cells above it, holds 8
+-    /// samples of light, taking that light without shading the surface. That surface's own texture,
+-    /// normal map and glossy light then show only as the cell's mean. A path goes on as before past
+-    /// a surface that emits, is unlit, may scatter light under it (subsurface) or is a foliage
+-    /// card, in an interior, and where none of those cells holds as many yet, to which it then adds
+-    /// its light unless light may reach it through the surfaces of solid glass. A glossy reflection
+-    /// narrower than the cell goes on too, more often the smoother the surface it left and the
+-    /// nearer what it meets: always from a mirror, and from roughness 0.5 up only within three of
+-    /// the cell's edges.
++    /// Real time only: one pixel of each 4 x 4 block, in an order drawn anew once each has had its
++    /// turn, runs its full path each frame, and every other pixel's path ends where its first
++    /// bounce ray meets an opaque surface whose world cache cell, or one of the two cells above it,
++    /// holds 8 samples of light, taking that light without shading the surface. That surface's own
++    /// texture, normal map and glossy light then show only as the cell's mean. A path goes on as
++    /// before past a surface that emits, is unlit, may scatter light under it (subsurface) or is a
++    /// foliage card, in an interior, and where none of those cells holds as many yet, to which it
++    /// then adds its light unless light may reach it through the surfaces of solid glass. A glossy
++    /// reflection narrower than the cell goes on too, more often the smoother the surface it left
++    /// and the nearer what it meets: always from a mirror, and from roughness 0.5 up only within
++    /// three of the cell's edges.
+     ///
+     /// The full paths fill the cache in place of the update paths: each adds the light it gathers
+     /// to the cells of its first four opaque surfaces and the two cells above each, and ends in
+     /// the cache at its third surface at the earliest. Update paths still run where
+     /// [`Self::pixel_fraction`] is below 1, or where paths may split by wavelength, since a path
+-    /// that adds to a cell doesn't split past it and one that split adds to none.
++    /// that adds to a cell doesn't split past it and one that split adds to none. Where light may
++    /// reach a path through the surfaces of solid glass, one pixel of each 2 x 2 block takes that
++    /// light for the block, and one in four of those runs its full path.
+     ///
+     /// Pixels that report texture footprints and the extra wavelengths of a split path run as
+     /// without it, and so does every path under a debug view of the paths, in a scene that may
