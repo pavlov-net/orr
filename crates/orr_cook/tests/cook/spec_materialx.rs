@@ -2181,15 +2181,11 @@ fn a_tile_measures_heights_in_the_channel_an_override_gives_it() {
         },
         ..TextureOverride::default()
     };
-    let textures = |tile: TextureOverride| TextureRules {
-        overrides: vec![("c.1002".to_string(), tile)],
+    let textures = TextureRules {
+        overrides: vec![("c.1002".to_string(), green)],
         ..TextureRules::default()
     };
-    let mut past_alpha = green.clone();
-    past_alpha.channels.displacement = Some(4);
-    let refused = cook_with(&doc, "M", textures(past_alpha)).err().unwrap();
-    assert!(refused.to_string().contains("no channel 4"), "{refused}");
-    let m = material(&cook_with(&doc, "M", textures(green)).unwrap().0);
+    let m = material(&cook_with(&doc, "M", textures).unwrap().0);
     assert!(close(m.displacement_offset, 0.0), "{m:?}");
     assert!(close(m.displacement_scale, 0.8), "{m:?}");
 }

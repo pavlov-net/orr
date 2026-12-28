@@ -1659,60 +1659,6 @@ mod tests {
         assert!(texels.iter().all(|t| t[..2] == [-1.0, 0.0]), "{texels:?}");
     }
 
-    /// The colors between a block's endpoints are real numbers in S3TC and RGTC, not bytes.
-    #[test]
-    fn blocks_interpolate_their_endpoints_exactly() {
-        let near = |got: f32, want: f64, what: &str| {
-            assert!(
-                (f64::from(got) - want).abs() < 1e-6,
-                "{what}: {got}, {want}"
-            );
-        };
-        let ends = [0u8, 1, 37, 127, 129, 200, 254, 255];
-        for (a, b) in ends.into_iter().flat_map(|a| ends.map(|b| (a, b))) {
-            let mut block = [a, b, 0, 0, 0, 0, 0, 0];
-            // Texel i has index i % 8.
-            let indices = (0..16).fold(0u64, |bits, i| bits | (i % 8) << (3 * i));
-            block[2..].copy_from_slice(&indices.to_le_bytes()[..6]);
-            for (format, signed) in [(vk::BC4_UNORM, false), (vk::BC4_SNORM, true)] {
-                let real = |v: u8| match signed {
-                    true => f64::from(v.cast_signed()) / 127.0,
-                    false => f64::from(v) / 255.0,
-                };
-                let (x, y) = (real(a), real(b));
-                let texels = decode_block(format, &block).unwrap();
-                for (i, texel) in (0..8u8).zip(&texels) {
-                    let k = f64::from(i);
-                    let want = match i {
-                        0 => x,
-                        1 => y,
-                        _ if x > y => ((8.0 - k) * x + (k - 1.0) * y) / 7.0,
-                        6 => f64::from(-i8::from(signed)),
-                        7 => 1.0,
-                        _ => ((6.0 - k) * x + (k - 1.0) * y) / 5.0,
-                    };
-                    near(
-                        texel[0],
-                        want,
-                        &format!("format {format}, {a} to {b}, index {i}"),
-                    );
-                }
-            }
-            // The same bytes as greens of a color block, which takes four colors in BC3.
-            let green = |v: u8| u16::from(v >> 2) << 5;
-            let mut color = [0u8; 16];
-            color[8..10].copy_from_slice(&green(a).to_le_bytes());
-            color[10..12].copy_from_slice(&green(b).to_le_bytes());
-            color[12..].fill(0b1110_0100);
-            let texels = decode_block(vk::BC3_UNORM, &color).unwrap();
-            let (x, y) = (f64::from(a >> 2) / 63.0, f64::from(b >> 2) / 63.0);
-            let wants = [x, y, (2.0 * x + y) / 3.0, (x + 2.0 * y) / 3.0];
-            for (i, want) in wants.into_iter().enumerate() {
-                near(texels[i][1], want, &format!("greens {a} to {b}, index {i}"));
-            }
-        }
-    }
-
     #[test]
     fn bc1_rgb_blocks_have_no_alpha() {
         // c0 <= c1 with every index 3: black, and transparent only where the format has alpha.

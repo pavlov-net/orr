@@ -8,7 +8,7 @@ use orr_scene::TransparencyPass;
 
 use crate::shaders::media::particle_draw;
 use crate::shaders::types::ParticleLighting;
-use crate::{Error, KernelSet};
+use crate::{Error, KernelSet, module};
 
 /// Draws the visible clusters of a view's particle producer entries into its transparency
 /// overlay: each covered pixel in front of the opaque depth takes its surface's base color as
@@ -25,7 +25,7 @@ impl ParticleDraw {
     /// `kernels` replaces the draw's module as [`crate::SceneLighting::new`] does, for builds
     /// that link another surface or medium.
     pub fn new(device: &Device, kernels: &KernelSet) -> Result<Self, Error> {
-        let m = kernels.module(&particle_draw::MODULE)?;
+        let m = module(kernels, &particle_draw::MODULE)?;
         let pipeline = device.create_mesh_pipeline(
             &MeshPipelineDesc {
                 task: None,

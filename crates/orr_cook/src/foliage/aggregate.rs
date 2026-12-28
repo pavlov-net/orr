@@ -1,5 +1,7 @@
-//! An instance page's aggregate: its foliage copies' three-card proxies placed in the page's space
-//! as one cards mesh, which stands in for them all far off. Each proxy's cards keep their cooked
+//! An instance page's aggregate: its foliage copies' three-card proxies placed in the page's
+//! space as one cards mesh, which stands in for them all far off, as NVIDIA's forest sample
+//! merges a group's proxies (vk_forest_ray_tracing, Apache 2.0:
+//! plant_lod_omm_proxy.cpp `createGroupOmmGeometry`). Each proxy's cards keep their cooked
 //! micromaps and shading: the aggregate names the proxies' card sets, and a mirrored copy's a
 //! mirrored set.
 
@@ -207,8 +209,10 @@ fn mirrored_set(blob: &[u8]) -> Vec<u8> {
     encode(&cards, set.header().sections)
 }
 
-/// The bits of an aggregate's positions within its largest extent: a uniform grid of steps of 1/256
-/// of it.
+/// The bits of an aggregate's positions within its largest extent. NVIDIA's sample divides its
+/// baked groups' positions by that extent and keeps 7 mantissa bits
+/// (`positionBitReductionBakedGroups` 16): steps of 1/256 of it over the far half of the box,
+/// finer toward its near corner. The grid here is uniform at that step.
 const POSITION_BITS: i32 = 8;
 
 /// The exponent of the grid step that keeps [`POSITION_BITS`] of `positions` within their

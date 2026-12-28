@@ -28,7 +28,7 @@ use tests::lighting::{
     linear_clamp, patience, pipeline, read, readback, render, texture, upload,
 };
 
-const BAKE: &str = "orr_lighting.environment.bake";
+const BAKE: &str = "environment/bake";
 const SAMPLES: u32 = LIGHT_TILES * LIGHT_TILE_SIZE;
 
 /// `hotspot_bake.slang`'s `HotSpot`, which reads no record.
@@ -102,7 +102,7 @@ impl Binned {
             );
         }
         let p = chi_square_p(&self.observed, &self.expected);
-        assert!(p > 1e-3, "{what}: chi-square p = {p}");
+        assert!(p > 0.01, "{what}: chi-square p = {p}");
     }
 }
 

@@ -189,10 +189,10 @@ pub struct PassResult {
 pub struct PipelineStats {
     /// Compute shader invocations.
     pub compute: u64,
-    /// Task shader invocations; `None` where the queue or the device doesn't count them.
-    pub task: Option<u64>,
-    /// Mesh shader invocations; `None` where the queue or the device doesn't count them.
-    pub mesh: Option<u64>,
+    /// Task shader invocations.
+    pub task: u64,
+    /// Mesh shader invocations.
+    pub mesh: u64,
     /// Pixel shader invocations.
     pub pixel: u64,
 }

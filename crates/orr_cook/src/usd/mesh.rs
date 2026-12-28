@@ -6,8 +6,7 @@
 //! rules, and its materials' uv sets and each primvar they read through the vertex color stream
 //! as their interpolation asks: `vertex` on the surface's basis, `faceVarying` on its own topology
 //! (unindexed values weld where a point's corners agree), `varying`, `uniform` and `constant`
-//! linear over each face. Or as the triangles of its limit surface ([`MeshPrim::refined`]), which
-//! hold the same values and then go the way of authored ones.
+//! linear over each face.
 //! Tangents are the frame primvars a material names, or MikkTSpace-compatible ones from its
 //! frame's uvs, in the mesh's own space; a cage's come from its limit surface on the GPU.
 
@@ -22,17 +21,13 @@ use openusd_schemas::geom::{
     MeshSchema, Orientation, SubdivisionScheme, TriangleSubdivisionRule,
 };
 
-use super::curves::blend;
 use super::read::{PrimReader, Primvar};
-use super::skel::Influences;
 use super::{CURVES, Subdivision};
 use crate::import::normal_matrix;
 use crate::mesh::{MeshCopies, tangents};
-use crate::par::prelude::*;
 use crate::shading::VertexRead;
 use crate::subd::{
-    self, Boundary, CageColor, CageInput, CageUv, CageValues, Corner, Crease, FaceVarying, Scheme,
-    UvLinear,
+    Boundary, CageColor, CageInput, CageUv, CageValues, Corner, Crease, FaceVarying, UvLinear,
 };
 
 /// The authored topology and attributes of one mesh prim.
@@ -41,8 +36,7 @@ pub(super) struct MeshPrim {
     indices: Vec<usize>,
     pub(super) points: Vec<DVec3>,
     normals: Option<Primvar>,
-    /// Its faces wind clockwise from outside.
-    pub(super) left_handed: bool,
+    left_handed: bool,
     holes: Vec<usize>,
     scheme: SubdivisionScheme,
     creases: Vec<Crease>,
@@ -59,17 +53,8 @@ pub(super) enum Shape {
     Faces,
     /// A mesh as a subdivision cage.
     Cage,
-    /// A subdivision mesh's limit surface, as triangles.
-    Refined,
     /// Curves, as strands.
     Strands,
-}
-
-impl Shape {
-    /// Whether subdivision smooths it.
-    pub(super) fn smooth(self) -> bool {
-        matches!(self, Self::Cage | Self::Refined)
-    }
 }
 
 /// What a drawn prim says of itself without any of its arrays.
@@ -92,14 +77,9 @@ impl DrawnFacts {
                 double_sided: false,
             });
         }
-        let shape = match subdivision {
-            _ if polygonal(scheme(r)?) => Shape::Faces,
-            Subdivision::Hull => Shape::Faces,
-            Subdivision::Cage => Shape::Cage,
-            Subdivision::Refined => Shape::Refined,
-        };
+        let cage = !polygonal(scheme(r)?) && subdivision == Subdivision::Cage;
         Ok(Self {
-            shape,
+            shape: if cage { Shape::Cage } else { Shape::Faces },
             double_sided: double_sided(r)?,
         })
     }
@@ -256,24 +236,27 @@ impl MeshPrim {
         })
     }
 
-    /// The triangles of its faces, without its holes.
-    pub(super) fn triangles(&self) -> Vec<Triangle> {
-        let holes: std::collections::HashSet<usize> = self.holes.iter().copied().collect();
-        let mut triangles = Vec::new();
-        let mut base = 0;
-        for (face, &count) in self.counts.iter().enumerate() {
-            let ring: Vec<usize> = (base..base + count).collect();
-            base += count;
-            if count < 3 || holes.contains(&face) {
-                continue;
-            }
-            let pts: Vec<DVec3> = ring.iter().map(|&c| self.points[self.indices[c]]).collect();
-            triangles.extend(triangulate(&pts).into_iter().map(|t| Triangle {
-                face,
-                corners: t.map(|k| (ring[k], self.indices[ring[k]])),
-            }));
-        }
-        triangles
+    /// Whether its surface is its faces, which no scheme smooths.
+    pub(super) fn polygonal(&self) -> bool {
+        polygonal(self.scheme)
+    }
+
+    /// Whether [`CageBuilder`] takes it.
+    pub(super) fn catmull_clark(&self) -> bool {
+        self.scheme == SubdivisionScheme::CatmullClark
+    }
+
+    /// Its faces wind clockwise from outside.
+    pub(super) fn left_handed(&self) -> bool {
+        self.left_handed
+    }
+
+    /// The points of each triangle of its faces, wound as they are, with the face, without its
+    /// holes.
+    pub(super) fn triangles(&self) -> Vec<([usize; 3], usize)> {
+        let triangles = polygons(self);
+        let points = |t: &Triangle| (t.corners.map(|c| c.1), t.face);
+        triangles.iter().map(points).collect()
     }
 
     /// Its surface as a cage in its own space, wound as its faces are.
@@ -292,103 +275,6 @@ impl MeshPrim {
         }
     }
 
-    /// Its limit surface as triangles that lie within `error` of it, in its own units, with what it
-    /// wears. Each triangle is one of the face it is part of, so what is alike over whole faces
-    /// stays as it is.
-    pub(super) fn refined(
-        &self,
-        error: f64,
-        worn: Worn<'_>,
-        path: &str,
-    ) -> Result<Refined, String> {
-        let scheme = match self.scheme {
-            SubdivisionScheme::Loop => Scheme::Loop,
-            _ => Scheme::CatmullClark,
-        };
-        let on_surface =
-            |p: &Primvar| !matches!(p.interp, Interpolation::Constant | Interpolation::Uniform);
-        let Worn {
-            mut uvs,
-            mut reads,
-            skin,
-            parts,
-        } = worn;
-        uvs.retain(|p| on_surface(p));
-        reads.retain(|r| on_surface(r.1));
-        let mut held: Vec<CageValues<subd::Value>> = Vec::new();
-        for p in &uvs {
-            let element = |v: Option<&[f64]>, face| {
-                let v = covered(v, "uvs", face, path)?;
-                Ok([v[0], v[1], 0.0, 0.0])
-            };
-            held.push(over_faces(self, p, element)?);
-        }
-        for (read, p) in &reads {
-            held.push(over_faces(self, p, |v, _| Ok(read.take(v)))?);
-        }
-        let cage = self.cage();
-        let fail = |e: String| format!("{path}: {e}");
-        subd::check(&cage, 1).map_err(fail)?;
-        let posed = skin.is_some() || parts.is_some();
-        let made = subd::dice(cage, scheme, &self.points, &held, error, posed).map_err(fail)?;
-
-        let mut values = made.values.into_iter().map(|values| match values {
-            CageValues::Vertex(values) => Primvar::new(values, Interpolation::Vertex, None),
-            CageValues::FaceVarying(v) | CageValues::Linear(v) => {
-                Primvar::new(v.values, Interpolation::FaceVarying, Some(v.indices))
-            }
-        });
-        for (p, made) in uvs.into_iter().zip(&mut values) {
-            *p = made;
-        }
-        let reads = reads.into_iter().map(|r| r.0.clone()).zip(values).collect();
-        let points = 0..made.points.len();
-        let at = made.stencils.as_ref();
-        // `jointIndices` and `jointWeights` are vertex primvars, which take the basis of the
-        // surface.
-        let skin = at.zip(skin).map(|(at, skin)| {
-            let points = points.clone().into_par_iter();
-            let posed = points.map(|p| blend(&skin, &at.of(p).collect::<Vec<_>>()));
-            posed.collect()
-        });
-        // A point moves with the one that has the largest weight in it.
-        let parts = at.zip(parts).map(|(at, parts)| {
-            let most = |p| at.of(p).max_by(|a, b| a.1.total_cmp(&b.1));
-            let parts = points.map(|p| parts[most(p).expect("a point is made of others").0]);
-            parts.collect()
-        });
-        let warning = made.over.map(|over| {
-            let times = over / error;
-            format!(
-                "{path}: its subdivision surface is cut as finely as it can be, which leaves it up \
-                 to {times:.2} times as far off as its error allows"
-            )
-        });
-        let turn = if self.left_handed { -1.0 } else { 1.0 };
-        let normals = made.normals.values.iter().map(|&n| (turn * n).to_array());
-        let corners = made.corners.as_chunks::<3>().0.iter().zip(&made.faces);
-        let triangles = corners.enumerate().map(|(t, (points, &face))| Triangle {
-            face: face as usize,
-            corners: std::array::from_fn(|c| (3 * t + c, points[c] as usize)),
-        });
-        Ok(Refined {
-            faces: Faces {
-                triangles: triangles.collect(),
-                points: made.points,
-                normals: Primvar::new(
-                    normals.collect(),
-                    Interpolation::FaceVarying,
-                    Some(made.normals.indices),
-                ),
-                left_handed: self.left_handed,
-            },
-            reads,
-            skin,
-            parts,
-            warning,
-        })
-    }
-
     /// How many elements a primvar of interpolation `interp` holds over it.
     pub(super) fn domain(&self, interp: Interpolation) -> usize {
         match interp {
@@ -400,81 +286,66 @@ impl MeshPrim {
     }
 }
 
-/// What a subdivision mesh holds beside its shape, for its surface to take.
-#[derive(Default)]
-pub(super) struct Worn<'a> {
-    /// The uv sets, which turn into those of the surface.
-    pub(super) uvs: Vec<&'a mut Primvar>,
-    /// What materials read through the vertex color stream.
-    pub(super) reads: Vec<(&'a VertexRead, &'a Primvar)>,
-    /// The joints that pose each point.
-    pub(super) skin: Option<Vec<Influences>>,
-    /// The rigid part of each point.
-    pub(super) parts: Option<Vec<u16>>,
-}
-
-/// A subdivision mesh's limit surface as triangles ([`MeshPrim::refined`]).
-pub(super) struct Refined {
-    pub(super) faces: Faces,
-    /// What the surface holds of those of [`Worn::reads`] that differ over a face.
-    pub(super) reads: Vec<(VertexRead, Primvar)>,
-    pub(super) skin: Option<Vec<Influences>>,
-    pub(super) parts: Option<Vec<u16>>,
-    /// What to warn of where the surface is farther from the triangles than asked.
-    pub(super) warning: Option<String>,
-}
-
 /// One triangle of a face.
-pub(super) struct Triangle {
-    pub(super) face: usize,
+struct Triangle {
+    face: usize,
     /// Per corner, as the face winds: its face-vertex and its point.
-    pub(super) corners: [(usize, usize); 3],
+    corners: [(usize, usize); 3],
 }
 
-/// A mesh's surface as triangles.
+/// The triangles of `mesh`'s faces, without its holes.
+fn polygons(mesh: &MeshPrim) -> Vec<Triangle> {
+    let holes: std::collections::HashSet<usize> = mesh.holes.iter().copied().collect();
+    let mut triangles = Vec::new();
+    let mut base = 0;
+    for (face, &count) in mesh.counts.iter().enumerate() {
+        let ring: Vec<usize> = (base..base + count).collect();
+        base += count;
+        if count < 3 || holes.contains(&face) {
+            continue;
+        }
+        let pts: Vec<DVec3> = ring.iter().map(|&c| mesh.points[mesh.indices[c]]).collect();
+        triangles.extend(triangulate(&pts).into_iter().map(|t| Triangle {
+            face,
+            corners: t.map(|k| (ring[k], mesh.indices[ring[k]])),
+        }));
+    }
+    triangles
+}
+
+/// A polygonal mesh's triangles, without its holes, and its normals where none are authored.
 pub(super) struct Faces {
-    pub(super) points: Vec<DVec3>,
-    pub(super) triangles: Vec<Triangle>,
-    normals: Primvar,
-    left_handed: bool,
+    triangles: Vec<Triangle>,
+    made: Vec<DVec3>,
 }
 
 impl Faces {
-    /// The faces of `mesh`, without its holes, with the normals it authors or else its own.
-    pub(super) fn new(mut mesh: MeshPrim) -> Self {
-        let made = |normals: Vec<DVec3>, interp| {
-            let normals = normals.iter().map(DVec3::to_array).collect();
-            Primvar::new(normals, interp, None)
-        };
-        let normals = match mesh.normals.take() {
-            Some(normals) => normals,
-            None if polygonal(mesh.scheme) => made(face_normals(&mesh), Interpolation::Uniform),
-            None => made(smooth_normals(&mesh), Interpolation::Vertex),
+    pub(super) fn new(mesh: &MeshPrim) -> Self {
+        let made = match &mesh.normals {
+            Some(_) => Vec::new(),
+            None if mesh.polygonal() => face_normals(mesh),
+            None => smooth_normals(mesh),
         };
         Self {
-            triangles: mesh.triangles(),
-            points: mesh.points,
-            normals,
-            left_handed: mesh.left_handed,
+            triangles: polygons(mesh),
+            made,
         }
     }
 
-    /// The normal of corner `c` of triangle `t`, in the space of its points.
-    fn normal(&self, t: &Triangle, c: usize, path: &str) -> Result<DVec3, String> {
+    /// The mesh-space normal of corner `c` of triangle `t`.
+    fn normal(&self, mesh: &MeshPrim, t: &Triangle, c: usize, path: &str) -> Result<DVec3, String> {
         let (corner, point) = t.corners[c];
-        let v = self.normals.at(point, t.face, corner);
-        Ok(DVec3::from_slice(covered(v, "normals", t.face, path)?))
+        Ok(match &mesh.normals {
+            Some(nv) => {
+                let v = nv
+                    .at(point, t.face, corner)
+                    .ok_or_else(|| format!("{path}: normals do not cover face {}", t.face))?;
+                DVec3::from_slice(v)
+            }
+            None if mesh.polygonal() => self.made[t.face],
+            None => self.made[point],
+        })
     }
-}
-
-/// Element `v` of the primvar `what` that a corner of `face` reads, which the mesh must hold.
-fn covered<'a>(
-    v: Option<&'a [f64]>,
-    what: &str,
-    face: usize,
-    path: &str,
-) -> Result<&'a [f64], String> {
-    v.ok_or_else(|| format!("{path}: {what} do not cover face {face}"))
 }
 
 /// The uv of corner `c` of triangle `t` in `uvs`, zero without them, in the cook's top-left
@@ -483,7 +354,9 @@ fn corner_uv(uvs: FaceUvs<'_>, t: &Triangle, c: usize, path: &str) -> Result<[f3
     let (corner, point) = t.corners[c];
     let st = match uvs {
         Some((_, uv)) => {
-            let v = covered(uv.at(point, t.face, corner), "uvs", t.face, path)?;
+            let v = uv
+                .at(point, t.face, corner)
+                .ok_or_else(|| format!("{path}: uvs do not cover face {}", t.face))?;
             Vec2::new(v[0] as f32, v[1] as f32)
         }
         None => Vec2::ZERO,
@@ -507,6 +380,7 @@ pub(super) struct FaceFrame<'a> {
 /// sign: `frame` states it per face, or the corners of faces on the same uvs make one
 /// MikkTSpace-compatible surface. A sign no binormal states is the one that surface gives.
 pub(super) fn corner_tangents<'a>(
+    mesh: &'a MeshPrim,
     faces: &Faces,
     frame: &dyn Fn(usize) -> FaceFrame<'a>,
     path: &str,
@@ -521,7 +395,7 @@ pub(super) fn corner_tangents<'a>(
         surfaces.entry(key).or_insert((f.uvs, Vec::new())).1.push(k);
     }
     // MikkTSpace reads the winding, which a left-handed mesh reverses.
-    let order = if faces.left_handed {
+    let order = if mesh.left_handed {
         [0, 2, 1]
     } else {
         [0, 1, 2]
@@ -532,8 +406,8 @@ pub(super) fn corner_tangents<'a>(
         for &k in &triangles {
             let t = &faces.triangles[k];
             for c in order {
-                positions.push(faces.points[t.corners[c].1].as_vec3().to_array());
-                let n = faces.normal(t, c, path)?.normalize_or_zero();
+                positions.push(mesh.points[t.corners[c].1].as_vec3().to_array());
+                let n = faces.normal(mesh, t, c, path)?.normalize_or_zero();
                 normals.push(n.as_vec3().to_array());
                 sts.push(corner_uv(uvs, t, c, path)?);
             }
@@ -550,12 +424,17 @@ pub(super) fn corner_tangents<'a>(
         let Some(stated) = f.tangents else { continue };
         for c in 0..3 {
             let (corner, point) = t.corners[c];
-            let v = covered(stated.at(point, t.face, corner), "tangents", t.face, path)?;
+            let missing = |what: &str| format!("{path}: {what} do not cover face {}", t.face);
+            let v = stated
+                .at(point, t.face, corner)
+                .ok_or_else(|| missing("tangents"))?;
             let tangent = DVec3::from_slice(v);
             let sign = match f.binormals {
                 Some(b) => {
-                    let b = covered(b.at(point, t.face, corner), "binormals", t.face, path)?;
-                    let n = faces.normal(t, c, path)?;
+                    let b = b
+                        .at(point, t.face, corner)
+                        .ok_or_else(|| missing("binormals"))?;
+                    let n = faces.normal(mesh, t, c, path)?;
                     if n.cross(tangent).dot(DVec3::from_slice(b)) < 0.0 {
                         -1.0
                     } else {
@@ -768,6 +647,7 @@ impl Welder {
     /// Adds the mesh's triangles, with `corners` from [`corner_tangents`].
     pub(super) fn add(
         &mut self,
+        mesh: &MeshPrim,
         faces: &Faces,
         corners: Option<&[[f32; 4]]>,
         at: &Placing<'_>,
@@ -775,7 +655,7 @@ impl Welder {
     ) -> Result<(), String> {
         let linear = DMat3::from_mat4(at.transform);
         let mirrors = linear.determinant() < 0.0;
-        let flip = mirrors != faces.left_handed;
+        let flip = mirrors != mesh.left_handed;
         let normal_m = normal_matrix(linear);
         let element = at.element.map_or(MeshCopies::NONE, |source| {
             let e = &mut self.elements;
@@ -790,8 +670,8 @@ impl Welder {
             let mut out = [0u32; 3];
             for (c, o) in out.iter_mut().enumerate() {
                 let point = t.corners[c].1;
-                let p = at.transform.transform_point3(faces.points[point]);
-                let n = (normal_m * faces.normal(t, c, path)?).normalize_or_zero();
+                let p = at.transform.transform_point3(mesh.points[point]);
+                let n = (normal_m * faces.normal(mesh, t, c, path)?).normalize_or_zero();
                 let tangent = corners.map_or(tangents::UNREAD, |corners| {
                     let [x, y, z, w] = corners[3 * k + c];
                     let v = linear * DVec3::new(f64::from(x), f64::from(y), f64::from(z));
@@ -855,7 +735,7 @@ impl CageBuilder {
     ) -> Result<(), String> {
         if mesh.scheme != SubdivisionScheme::CatmullClark {
             return Err(format!(
-                "{path}: subdivision scheme {}; subdivision cages cook as Catmull-Clark",
+                "{path}: subdivision scheme {}; cages cook as Catmull-Clark",
                 mesh.scheme.as_token()
             ));
         }
@@ -977,7 +857,7 @@ impl CageBuilder {
             let uv = &mut c.uvs[l];
             uv.faces.extend(faces);
             let element = |v: Option<&[f64]>, face: usize| {
-                let v = covered(v, "uvs", face, path)?;
+                let v = v.ok_or_else(|| format!("{path}: uvs do not cover face {face}"))?;
                 Ok(Vec2::new(v[0] as f32, 1.0 - v[1] as f32))
             };
             add_values(&mut uv.values, mesh, Some(held), element, spot)?;
@@ -1059,28 +939,6 @@ fn add_values<T: Default + Clone>(
         }
     }
     Ok(())
-}
-
-/// The elements that `element` takes of the mesh's `held` primvar and their faces, as its surface
-/// interpolates them.
-fn over_faces<T>(
-    mesh: &MeshPrim,
-    held: &Primvar,
-    element: impl Fn(Option<&[f64]>, usize) -> Result<T, String>,
-) -> Result<CageValues<T>, String> {
-    let on_corners = || {
-        let (values, indices) = corner_values(mesh, held, &element)?;
-        Ok::<_, String>(FaceVarying { values, indices })
-    };
-    Ok(match CageBasis::of(Some(held)) {
-        CageBasis::Surface => {
-            let points = 0..mesh.points.len();
-            let values = points.map(|p| element(held.element(p), 0));
-            CageValues::Vertex(values.collect::<Result<_, _>>()?)
-        }
-        CageBasis::Own => CageValues::FaceVarying(on_corners()?),
-        CageBasis::Linear => CageValues::Linear(on_corners()?),
-    })
 }
 
 /// Gives `values` an entry for every point and face corner of the cage so far.

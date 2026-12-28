@@ -5,7 +5,7 @@
 
 use orr_gpu::{
     AddressMode, Allocation, CommandList, ComputePipeline, Device, Filter, Format, GpuPtr, Hazards,
-    ImageSlots, MemoryKind, OutputFormat, SamplerDesc, SamplerIndex, ShaderStage, SpecData, Stages,
+    MemoryKind, OutputFormat, SamplerDesc, SamplerIndex, ShaderStage, SpecData, Stages,
     StorageImageIndex, Texture, TextureDesc, TextureIndex, TextureUsage, ViewDesc,
 };
 use orr_scene::{Glare, ViewConstants};
@@ -244,7 +244,7 @@ pub(crate) struct GlareTargets {
     extent: [u32; 2],
     first_level: u32,
     pub(crate) fresh: bool,
-    _slots: ImageSlots,
+    device: Device,
 }
 
 impl GlareTargets {
@@ -264,7 +264,6 @@ impl GlareTargets {
             },
             "glare chain",
         )?;
-        let mut slots = ImageSlots::new(gpu);
         let mut mips = vec![chain.storage];
         for m in 1..sizes.len() as u32 {
             let view = ViewDesc {
@@ -272,7 +271,7 @@ impl GlareTargets {
                 mips: 1,
                 ..ViewDesc::default()
             };
-            mips.push(slots.storage(chain.texture(), &view)?);
+            mips.push(gpu.write_storage(gpu.alloc_image_slot()?, chain.texture(), &view));
         }
         Ok(Self {
             chain,
@@ -286,7 +285,7 @@ impl GlareTargets {
             extent,
             first_level,
             fresh: true,
-            _slots: slots,
+            device: gpu.clone(),
         })
     }
 
@@ -307,5 +306,13 @@ impl GlareTargets {
 
     pub(crate) fn bytes(&self) -> u64 {
         self.chain.bytes() + self.weights.size()
+    }
+}
+
+impl Drop for GlareTargets {
+    fn drop(&mut self) {
+        for &m in &self.mips[1..] {
+            self.device.free_image_slot_after_submitted(m.0);
+        }
     }
 }

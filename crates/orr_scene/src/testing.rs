@@ -12,13 +12,10 @@ use orr_gpu::{
 };
 
 use crate::residency::InFlight;
-pub use crate::shaders::air::TREES_LAG;
 pub use crate::shaders::cut::{CUT_EMPTY, CUT_FALLBACK, CUT_FELL_BACK, CUT_LOST, RT_CUT_BUILT};
-pub use crate::shaders::gbuffer::ORIGIN_STRAND;
-pub use crate::shaders::ptlas::REST_LOOKS;
 pub use crate::shaders::tables::{
-    CHAIN_FADE_FRAMES, CHAIN_SEEN, COPY_FAR, MARK_STANDS, RT_ANIMATED, RT_FADING, RT_STEP_SHIFT,
-    RT_STOOD_IN, RT_WRITTEN, RUN_CUT_SHIFT,
+    CHAIN_FADE_FRAMES, CHAIN_SEEN, COPY_FAR, MARK_STANDS, RT_FADING, RT_STEP_SHIFT, RT_STOOD_IN,
+    RT_WRITTEN, RUN_CUT_SHIFT,
 };
 use crate::{Budgets, Loading, RendererDesc, Scenes};
 

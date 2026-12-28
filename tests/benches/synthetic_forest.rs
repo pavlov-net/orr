@@ -231,8 +231,9 @@ impl Builder {
         m.parts = parts.map(|count| MeshParts {
             values: self.parts,
             count,
+            by_section: false,
             pivots: Some(self.pivots),
-            ..Default::default()
+            copies: None,
         });
         m
     }

@@ -1,5 +1,5 @@
-//! Foliage levels of detail after van Antwerpen et al., "Real-time Path Tracing of Massive Dynamic
-//! Foliage" (HPG 2026).
+//! Foliage levels of detail after van Antwerpen et al., "Real-time Path Tracing of Massive
+//! Dynamic Foliage" (HPG 2026), and NVIDIA's vk_forest_ray_tracing sample (Apache 2.0).
 
 pub(crate) mod aggregate;
 pub(crate) mod bake;
@@ -65,7 +65,8 @@ pub struct FoliageSettings {
     pub motion_pixels: f32,
     /// Pixels by which a card may stand off the triangles it replaces.
     pub card_pixels: f32,
-    /// The plant's size class, which sets its stiffness and how its copies group far off.
+    /// The plant's size class, which sets its stiffness and how its copies group far off, as
+    /// the sample's plant types do.
     pub size: FoliageSize,
     /// Stiffness of branches, 0 to 1, in place of the size class's: a stiffness halves the
     /// amplitude at most.
@@ -74,7 +75,7 @@ pub struct FoliageSettings {
     pub leaf_rigidity: Option<f32>,
 }
 
-/// A foliage model's size class.
+/// A foliage model's size class, the sample's plant type (`PlantType`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FoliageSize {
@@ -82,7 +83,7 @@ pub enum FoliageSize {
     GroundCover,
     /// Shrubs and saplings.
     Small,
-    /// Small trees and large bushes.
+    /// Small trees and large bushes; the sample animates an unknown type as this.
     #[default]
     Medium,
     /// Trees.
@@ -90,7 +91,7 @@ pub enum FoliageSize {
 }
 
 impl FoliageSize {
-    /// Leaf and branch stiffness.
+    /// Leaf and branch stiffness, the sample's `getAnimationProperties`.
     fn rigidity(self) -> (f32, f32) {
         match self {
             Self::GroundCover => (0.5, 0.7),
@@ -165,26 +166,26 @@ pub(crate) struct Rig {
 }
 
 impl Rig {
-    /// The rig of `info`, whose inverse binds take the mesh's space to each joint's. A skeleton of
-    /// rigid parts starts with its still joint, at the model's origin: the other roots hang from
-    /// it, so the whole plant sways about its origin as well as about each trunk's pivot.
+    /// The rig of `info`, whose inverse binds take the mesh's space to each joint's. A skeleton
+    /// of rigid parts starts with its still joint, at the model's origin, which stands for the
+    /// root bone NVIDIA's sample puts there (`importXmlBones`): the other roots hang from it, so
+    /// the whole plant sways about its origin as well as about each trunk's pivot.
     pub(crate) fn of(info: &orr_pack::skeleton::SkeletonInfo) -> Self {
-        let origin = |ib: &orr_math::Affine3| ib.inverse().translation.to_array();
-        Self::new(
-            info.parents.clone(),
-            info.inverse_binds.iter().map(origin).collect(),
-        )
-    }
-
-    /// The rig of joints with these parents and rest positions, rooted as [`Self::of`] says.
-    pub(crate) fn new(mut parents: Vec<u16>, pivots: Vec<[f32; 3]>) -> Self {
+        let mut parents = info.parents.clone();
         if parents.first() == Some(&NO_PARENT) {
             parents[1..]
                 .iter_mut()
                 .filter(|p| **p == NO_PARENT)
                 .for_each(|p| *p = 0);
         }
-        Self { parents, pivots }
+        Self {
+            parents,
+            pivots: info
+                .inverse_binds
+                .iter()
+                .map(|ib| ib.inverse().translation.to_array())
+                .collect(),
+        }
     }
 }
 
@@ -235,16 +236,17 @@ impl FoliageSettings {
     }
 }
 
-/// The view the pixel budgets are counted on: 1080 rows over 60°.
+/// The view the pixel budgets are counted on, the sample's: 1080 rows over 60°.
 const REFERENCE_VIEW: View = View {
     height: 1080.0,
     fov: std::f64::consts::FRAC_PI_3,
 };
 
 /// The far end of each joint's shaft in the skeleton a level keeps, `survivors` per joint
-/// ([`motion::survivors`]): the mean pivot of the kept joints whose nearest kept ancestor it is, or
-/// without any, its pivot continued as far again from its nearest kept ancestor's, or without one,
-/// its pivot; zero for a joint the level merges, which does not move.
+/// ([`motion::survivors`]), as NVIDIA's sample finds it per LOD (`computeBoneShaftEnds`): the mean
+/// pivot of the kept joints whose nearest kept ancestor it is, or without any, its pivot continued
+/// as far again from its nearest kept ancestor's, or without one, its pivot; zero for a joint
+/// the level merges, which does not move.
 fn shaft_ends(parents: &[u16], pivots: &[DVec3], survivors: &[u16]) -> Vec<DVec3> {
     let kept_parent = |j: usize| {
         let p = parents[j];
@@ -464,9 +466,9 @@ impl<'a> Carding<'a> {
 
 /// What the cards models of `models`, whose settings agree on all that turns an error into a
 /// [`Lod`], take: the first part level error their settings name, or the one that makes the bytes
-/// of all of them least, each model's copies planted at its own density, searched as one model's is
-/// from the coarsest any of them can take; and there, whichever way makes their bytes least for
-/// each source.
+/// of all of them least, each model's copies planted at its own density, searched as one model's
+/// is from the coarsest any of them can take (the sample's `searchOptimalSmallWorldError` over
+/// the family's plants); and there, whichever way makes their bytes least for each source.
 fn choice(models: &[Carding<'_>]) -> Choice {
     let foliage: Vec<&Foliage<'_>> = models.iter().map(|c| &c.f).collect();
     let at = |e: f64| {
@@ -521,7 +523,7 @@ pub(crate) fn far(
     };
     let proxy = || {
         let (mesh, cards) = f.proxy(opacity, f64::from(settings.card_pixels));
-        // The proxy sways by its roots alone.
+        // The proxy sways by its roots alone, as the sample's last level moves by bone 0.
         let motion = w.motion([level(w.last())]);
         Far {
             mesh,
@@ -532,8 +534,8 @@ pub(crate) fn far(
     };
     if form == Form::Proxy {
         let mut far = proxy();
-        // Only medium and large plants join a page's aggregate, which stands in where the proxy
-        // does and its copies stop swaying.
+        // The sample's groups gather medium and large plants; smaller ones stamp. A page's
+        // aggregate stands in where the proxy does and its copies stop swaying.
         if settings.size >= FoliageSize::Medium {
             let swing = far.motion.levels.first().map_or(0.0, |l| l.error);
             far.motion.aggregate_reach = (far.error / settings.geometry_pixels)
