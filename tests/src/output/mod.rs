@@ -261,7 +261,7 @@ impl Harness {
             r,
             g,
             b,
-            history: if cut || self.output.pre_exposure_steps() {
+            history: if cut || self.output.pre_exposure_steps(completed) {
                 0.0
             } else {
                 self.history
@@ -401,11 +401,6 @@ impl Harness {
             };
             read_buffer(c.weights, entries)
         })
-    }
-
-    /// The exposure the next frame is lit with, unless it is a cut.
-    pub fn next_exposure(&self) -> ExposureState {
-        read_buffer(self.exposure.gpu(), 2)[(self.frame % 2) as usize ^ 1]
     }
 
     /// The view's output state.

@@ -23,7 +23,7 @@ use crate::shaders::pixel_probe::{
     PROBE_MERGED_RASTER, PROBE_MERGED_STAGE, PROBE_PAGE_KEPT, PROBE_PAGE_READ, PROBE_PAGE_STREAMS,
     PROBE_PAGE_WANTED, PROBE_PLACED, PROBE_PRODUCER, PROBE_RAY, PROBE_RT_LEVELS,
     PROBE_RT_MERGED_STAGE, PROBE_TEXTURE_NEURAL, PROBE_TEXTURE_OUTSIDE, PROBE_TEXTURE_RECORDED,
-    PROBE_TEXTURE_STREAMED, PROBE_TEXTURE_TILED, ProbeGpu, ProbeRoot, ProbeTexture,
+    PROBE_TEXTURE_STREAMED, PROBE_TEXTURE_TILED, ProbeGpu, ProbeTexture,
 };
 use crate::shaders::tables::{
     COPY_FAR, INSTANCE_SKINNED, NO_ELEMENT, RT_ANIMATED, RT_IN_RANGE, RT_WRITTEN,
@@ -217,8 +217,6 @@ pub(crate) struct ProbeContext {
 /// A probe recorded into a frame, read once the frame completes.
 pub(crate) struct PendingProbe {
     pub(crate) readback: orr_gpu::Allocation<ProbeGpu>,
-    /// Its root, in the frame's upload window.
-    pub(crate) root: orr_gpu::GpuPtr<ProbeRoot>,
     pub(crate) context: ProbeContext,
 }
 
@@ -935,8 +933,8 @@ impl PixelProbe {
         } else if c.flags & CUT_FELL_BACK != 0 {
             let why = if c.rt_count == 0 {
                 "its gathered cut holds no cluster".to_owned()
-            } else if g.rt_lost != 0 {
-                "the traversal of the ray-tracing cuts dropped nodes".to_owned()
+            } else if g.nodes_dropped != 0 {
+                format!("the traversal dropped {} nodes", g.nodes_dropped)
             } else if c.rt_distance.to_bits() >> ADMIT_SHIFT > g.admitted {
                 format!(
                     "past the frame's admission (distance bucket {} > {})",
@@ -1097,7 +1095,7 @@ impl PixelProbe {
             g.normal[3],
             g.geometric_normal[3]
         )?;
-        let policy = ["default", "surface", "triangle", "strand"]
+        let policy = ["default", "surface", "triangle", "?"]
             [((g.gbuffer_flags >> GBUFFER_ORIGIN_SHIFT) & 3) as usize];
         writeln!(
             f,

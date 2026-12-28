@@ -75,7 +75,6 @@
 mod accel;
 mod air;
 mod arena;
-mod brightness;
 mod capacity;
 mod clas_pool;
 mod clusters;
@@ -136,7 +135,9 @@ pub use edit::{EditDesc, EditId, EditRef};
 pub use features::{SceneFeatures, stage_may};
 pub use groom::{GroomDesc, GroomPose};
 pub use hits::HitGroups;
-pub use lights::{DirectionalLight, DiscProfile, Light, LightId, LightTables, Shaping};
+pub use lights::{
+    BRIGHTNESS_CHANGES, DirectionalLight, DiscProfile, Light, LightId, LightTables, Shaping,
+};
 pub use loading::{JobResult, Loading, Urgency};
 pub use material::{
     BoundTexture, MaterialId, MaterialWriter, binding_sampler, material_flags, material_lobes,

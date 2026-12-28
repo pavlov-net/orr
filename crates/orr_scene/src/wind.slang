@@ -74,7 +74,7 @@ struct WindRange
 struct WindRoot
 {
     SceneRoot* scene;
-    AirGpu* air;         // about the scene's first focus
+    AirGpu* air;         // as trees follow it, in the frame of the scene's first focus
     SeenView* views;     // `view_count`: each view's last render of the scene
     WakeGpu* wake;       // null: none
     WindRange* ranges;   // `range_count`
@@ -272,7 +272,7 @@ void exceed(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
     float share = moving_share(s, base, copy_distance(s, model, pl));
     if (share == 0.0)
         return;
-    float strength = length(air_bend(root.air, pl.translation, HALF_BENT, true)) * share;
+    float strength = length(air_bend(root.air, pl.translation, HALF_BENT)) * share;
     if (wake_over(model, pl) == nullptr && strength <= NOMINAL_WIND)
         return;
     RunStateGpu* run = take_run_state(s, s.slot_state + slot);
@@ -325,7 +325,7 @@ void exceed_joints(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
     Placement pl;
     if (part >= mesh.motion_joints || !focus_placement(s, s.groups + base.group, base.group_index, 0, pl))
         return;
-    float strength = length(air_bend(root.air, pl.translation, HALF_BENT, true));
+    float strength = length(air_bend(root.air, pl.translation, HALF_BENT));
     WakeGpu* wake = wake_over(model, pl);
     float compensation = chain_compensation(mesh);
     float share = moving_share(s, base, copy_distance(s, model, pl));
@@ -414,7 +414,7 @@ void sway(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
     }
 
     // The wind across the copy in mesh space: the axis a joint turns about to lean downwind.
-    float2 bend = air_bend(root.air, pl.translation, HALF_BENT, true);
+    float2 bend = air_bend(root.air, pl.translation, HALF_BENT);
     float strength = length(bend);
     float3x3 to_mesh = linear_inverse(pl.linear);
     float3 up = unit_direction(mul(to_mesh, float3(0, 1, 0)), float3(0, 1, 0));

@@ -140,11 +140,6 @@ public struct HairBsdf : IBsdf
         return a;
     }
 
-    public float3 mean_albedo(BsdfParams p)
-    {
-        return albedos[0] + albedos[1] + albedos[2] + albedos[3];
-    }
-
     public float3 emission_layer()
     {
         return float3(1.0);

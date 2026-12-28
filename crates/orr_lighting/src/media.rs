@@ -1100,18 +1100,11 @@ impl MediaKernels {
         let particles = media.particles.write(slot, particles);
         let mode = apply_mode(lighting);
         // Where the frame's froxel passes ran for a reader of the fog and the view shows it.
-        let kernel = if masked.runs.media_apply {
-            Masked::MediaApply
-        } else if masked.runs.media_reference {
-            Masked::MediaReference
-        } else {
-            return Ok(());
-        };
-        if !readers.fogged {
+        if !readers.fogged || !masked.runs.media_apply {
             return Ok(());
         }
-        let set = masked.take(kernel)?;
-        let apply = set.get(kernel).expect("taken above");
+        let set = masked.take(Masked::MediaApply)?;
+        let apply = set.get(Masked::MediaApply).expect("taken above");
         let root = media.apply_roots.write(
             slot,
             MediaApplyRoot {
@@ -1121,9 +1114,9 @@ impl MediaKernels {
                 radiance,
                 dof_background,
                 mode,
+                reference: u32::from(lighting.reference.is_some()),
                 segment_steps: lighting.media.segment_steps,
                 proxy_rays: lighting.media.proxy_shadow_rays.min(MAX_PROXY_RAYS),
-                _pad0: 0,
             },
         );
         let [w, h] = extent;

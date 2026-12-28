@@ -1334,109 +1334,51 @@ fn direct_only() -> ViewLighting {
 /// A vertex weighs the directional light it draws against its other candidates by how much of
 /// that light reached its screen tile in the last frame: tiles in the sun and in the shadow the
 /// sphere casts learn as much, and the direct light of the sun and lamps together is the sum of
-/// what each gives alone, where a vertex has nothing to weigh. So too where solid glass may lie on
-/// the way to the sun, whose light through the glass only some of the paths look for.
+/// what each gives alone, where a vertex has nothing to weigh.
 #[test]
 fn the_sun_and_lamps_add_up_as_tiles_learn_where_the_sun_reaches() {
     let sun = directional(Vec3::new(1.0, 0.8, 0.3), 40.0, 0.01);
-    // Every ray to the sun meets the box around both, which are small and leave hardly a shadow.
-    let glass = [Vec3::new(3.0, 4.0, -4.0), Vec3::new(12.0, 8.0, 10.0)]
-        .map(|p| at(GLASS_SPHERE, Mat3::from_diagonal(Vec3::splat(0.1)), p));
-    for (scene, glass) in [("open", &[][..]), ("glass above", &glass)] {
-        let lamps = || {
-            let mut spec = many_lights();
-            spec.copies.extend_from_slice(glass);
-            spec
-        };
-        let mut both = lamps();
-        both.lights.push(sun);
-        let sun = Spec {
-            environment: None,
-            lights: vec![sun],
-            ..lamps()
-        };
-        let direct = paths(direct_only());
-        let render = |spec: Spec| {
-            let mut bed = Bed::with(spec);
-            let image = render_paths(&mut bed, &direct, 192, 1);
-            (bed, image)
-        };
-        let (bed, together) = render(both);
-        let tiles = local_samplers(&bed);
-        for (what, learned) in [
-            (
-                "in the sun",
-                tiles.iter().any(|t| t.directional_seen > 0.97),
-            ),
-            ("in shadow", tiles.iter().any(|t| t.directional_seen < 0.1)),
-            ("at an edge", tiles.iter().any(|t| t.directional_parts != 0)),
-        ] {
-            assert!(learned, "{scene}: no tile learned it lies {what}");
-        }
-        let (_, sun) = render(sun);
-        let (_, lamps) = render(lamps());
-        let sum = |a: [f64; 3], b: [f64; 3]| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-        assert_close(
-            &format!("{scene}: image"),
-            image_mean(&together),
-            sum(image_mean(&sun), image_mean(&lamps)),
-            0.015,
-        );
-        for (t, (a, (s, l))) in tile_means(&together, 4)
-            .into_iter()
-            .zip(tile_means(&sun, 4).into_iter().zip(tile_means(&lamps, 4)))
-            .enumerate()
-        {
-            assert_close(&format!("{scene}: tile {t}"), a, sum(s, l), 0.04);
-        }
-    }
-    assert_clean();
-}
-
-/// Beside the edge of the sun's shadow, sunlit pixels show the sun in nearly every frame: a vertex
-/// takes the sun beside its lamp there and not in its place. MetalFX, which only Metal has, darkens
-/// a picture where bright pixels turn dark from frame to frame.
-#[cfg(target_vendor = "apple")]
-#[test]
-fn sunlit_pixels_beside_a_shadow_keep_the_sun() {
-    const NEAR: usize = 4;
-    const FRAMES: u32 = 32;
-    let sun = directional(Vec3::new(1.0, 0.8, 0.3), 4000.0, 0.01);
-    let direct = paths(direct_only());
-    let alone = Spec {
+    let lamps = many_lights();
+    let mut both = many_lights();
+    both.lights.push(sun);
+    let sun = Spec {
         environment: None,
         lights: vec![sun],
         ..many_lights()
     };
-    let sunlight = render_paths(&mut Bed::with(alone), &direct, 32, 1);
-    let mut spec = many_lights();
-    spec.lights.push(sun);
-    let mut bed = Bed::with(spec);
-    render_paths(&mut bed, &direct, 16, 1);
-
-    let [w, h] = EXTENT.map(|e| e as usize);
-    let peak = sunlight.mean.iter().fold(0.0f32, |m, p| m.max(p[1]));
-    let near_shadow = |at: usize| {
-        let (x, y) = (at % w, at / w);
-        (y.saturating_sub(NEAR)..(y + NEAR + 1).min(h)).any(|y| {
-            (x.saturating_sub(NEAR)..(x + NEAR + 1).min(w))
-                .any(|x| sunlight.mean[y * w + x][1] < 0.01 * peak)
-        })
+    let direct = paths(direct_only());
+    let render = |spec: Spec| {
+        let mut bed = Bed::with(spec);
+        let image = render_paths(&mut bed, &direct, 192, 1);
+        (bed, image)
     };
-    let lit: Vec<usize> = (0..w * h)
-        .filter(|&at| sunlight.mean[at][1] > 0.3 * peak && near_shadow(at))
-        .collect();
-    assert!(lit.len() > 50, "{} sunlit pixels by a shadow", lit.len());
-    let mut dark = 0;
-    for k in 0..FRAMES {
-        let frame = bed.accumulate_on(16 + k, 1, 1, &mut |list, f| direct.record(list, f));
-        dark += lit
-            .iter()
-            .filter(|&&at| frame.mean[at][1] < 0.5 * sunlight.mean[at][1])
-            .count();
+    let (bed, together) = render(both);
+    let tiles = local_samplers(&bed);
+    for (what, learned) in [
+        (
+            "in the sun",
+            tiles.iter().any(|t| t.directional_seen > 0.97),
+        ),
+        ("in shadow", tiles.iter().any(|t| t.directional_seen < 0.1)),
+    ] {
+        assert!(learned, "no tile learned it lies {what}");
     }
-    let share = dark as f64 / (lit.len() as f64 * f64::from(FRAMES));
-    assert!(share < 0.1, "{share:.3} of the sunlit pixels lack the sun");
+    let (_, sun) = render(sun);
+    let (_, lamps) = render(lamps);
+    let sum = |a: [f64; 3], b: [f64; 3]| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+    assert_close(
+        "image",
+        image_mean(&together),
+        sum(image_mean(&sun), image_mean(&lamps)),
+        0.015,
+    );
+    for (t, (a, (s, l))) in tile_means(&together, 4)
+        .into_iter()
+        .zip(tile_means(&sun, 4).into_iter().zip(tile_means(&lamps, 4)))
+        .enumerate()
+    {
+        assert_close(&format!("tile {t}"), a, sum(s, l), 0.04);
+    }
     assert_clean();
 }
 

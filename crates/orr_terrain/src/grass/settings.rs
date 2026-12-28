@@ -106,8 +106,7 @@ pub struct Look {
     /// How far the strongest wind slides a blade's tip, in m per m of its height. The blade keeps
     /// its length.
     pub sway: f32,
-    /// The wind that slides it half as far, m/s, as the scene's [`Wind`](orr::scene::Wind) gives
-    /// it.
+    /// The wind that slides it half as far, m/s.
     pub stiffness: f32,
     /// Seconds a blade takes to swing there and back by itself.
     pub sway_period: f32,

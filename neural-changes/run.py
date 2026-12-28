@@ -1,6 +1,6 @@
 """Runs scenes whose lights change or whose things move, with the recorder, and puts the videos side by side.
 
-run.py --bin DIR --out DIR --refs DIR --ffmpeg EXE|none [--codec ARGS] [--wrap COMMAND] [--jobs a,b] [--rows name,name] [--dry]
+run.py --bin DIR --out DIR --refs DIR --ffmpeg EXE [--codec ARGS] [--wrap COMMAND] [--jobs a,b] [--rows name,name] [--dry]
 """
 
 import argparse, json, os, shlex, subprocess, sys, time
@@ -11,7 +11,7 @@ for a in ("bin", "out", "refs", "ffmpeg"):
 p.add_argument("--codec", default="-c:v h264_nvenc -preset p5 -rc constqp -qp 14 -bf 0")
 p.add_argument("--wrap", default="", help="command that the program and its arguments follow")
 p.add_argument("--jobs", default="", help="only these, by the start of their names")
-p.add_argument("--rows", default="", help="these settings instead of the job's own; ready: what may go into main")
+p.add_argument("--rows", default="", help="only these settings")
 p.add_argument("--extra", default="rr=1", help="keys added to every setting")
 p.add_argument("--extent", default="1920x1080")
 p.add_argument("--ref-frames", type=int, default=0)
@@ -23,7 +23,7 @@ a = p.parse_args()
 BRIGHT = "regain=32,regain_wide=1"
 # The final one, which moves little a frame and forgets when a tile's light changes from the last.
 FINAL = BRIGHT + ",regain_frame=400,regain_soft=4,regain_change=35,regain_level=1"
-PATHS = "sparse=1,photons=25,exp=128,nrc=2097152"
+PATHS = "sparse=1,photons=25,exp=128,nrc=2097152,depth=8"
 TABLE = "nrc=2163136,nrc_base=-7,nrc_hides=0,nrc_drift=0,go=10,seen=25"
 S = {
     "main": "",
@@ -51,46 +51,10 @@ S = {
     "allramp": PATHS + "," + FINAL + ",hint=16,hint_grow=50",
     "tableramp": PATHS + "," + TABLE + "," + FINAL + ",hint=16,hint_grow=50",
     "sparsefinal": "sparse=1,exp=128," + FINAL,
-    # The fix that takes no notice of flicker, and that takes none of lights that matter little where
-    # the camera is either.
-    "range": "hint=60,hint_gate=1",
-    "share": "hint=60,hint_gate=2",
-    "share0": "hint=60,hint_gate=2,rr=0",
-    "finalshare": FINAL + ",hint=60,hint_gate=2",
-    "allshare": PATHS + "," + FINAL + ",hint=60,hint_gate=2",
-    # Cheaper for sparse paths while the cache forgets: one path in 16 feeds it, or ordinary paths.
-    "allfeed": PATHS + "," + FINAL + ",hint=60,hint_gate=2,hint_feed=4",
-    "allplain": PATHS + "," + FINAL + ",hint=60,hint_gate=2,hint_feed=7",
-    # And paths that may end in cells of little history then: a view's from its third surface on (2)
-    # or its second (1), update paths from their third too (4 more).
-    **{f"finalyoung{k}": FINAL + f",hint=60,hint_gate=2,hint_young={k}" for k in (1, 2, 5, 6)},
-    **{f"allyoung{k}": PATHS + "," + FINAL + f",hint=60,hint_gate=2,hint_feed=7,hint_young={k}" for k in (1, 2, 5, 6)},
-    # Every cell forgets at once instead, and paths end in it as soon as it settled anew.
-    "fresh": "hint=60,hint_gate=2,hint_fresh=25",
-    "finalfresh": FINAL + ",hint=60,hint_gate=2,hint_fresh=25",
-    "allfresh": PATHS + "," + FINAL + ",hint=60,hint_gate=2,hint_fresh=25",
-    # And the exposure that the denoiser's input is multiplied by stays while the camera's adapts.
-    "hold": "hold=4",
-    "freshhold": "hint=60,hint_gate=2,hint_fresh=25,hold=4",
-    "finalhold": FINAL + ",hold=4",
-    "finalfreshhold": FINAL + ",hint=60,hint_gate=2,hint_fresh=25,hold=4",
-    # With a step, which drops the denoiser's history, wherever the exposure moved by a stop.
-    "freshhold1": "hint=60,hint_gate=2,hint_fresh=25,hold=1",
-    # And the denoiser told to follow its input faster after a change, or to drop its history then.
-    "freshdrop": "hint=60,hint_gate=2,hint_fresh=25,hold=4,drop=1",
-    "freshquick": "hint=60,hint_gate=2,hint_fresh=25,hold=4,respond=100",
-    **{f"freshquick{k}": f"hint=60,hint_gate=2,hint_fresh=25,hold=4,respond=100,respond_for={k}" for k in (8, 30)},
-    "freshhalf30": "hint=60,hint_gate=2,hint_fresh=25,hold=4,respond=50,respond_for=30",
-    # At other levels than the exposure's, in stops.
-    **{f"freshhold{k:+d}": f"hint=60,hint_gate=2,hint_fresh=25,hold=4,shift={k}" for k in (-4, -2, 2, 4)},
-    "fresh0": "hint=60,hint_gate=2,hint_fresh=25,rr=0",
     "tablehint": PATHS + "," + TABLE + "," + FINAL + ",hint=60",
 }
 EACH = "main sparse bright final hint finalhint all allhint table tablehint photons search depth"
 SHORT = "main final hint finalhint all allhint table tablehint"
-HARD = "main hint range share final finalhint finalshare all allhint allshare main0 hint0 share0"
-# What may go into main, and what stands beside it.
-READY = "main hint share final finalshare all allshare"
 MOVE = "main photons sparse search bright final hint finalhint all allhint table"
 
 LAKE = ["--script", "lakeside", "--script-frames", "100000000", "--ev100", "9"]
@@ -107,15 +71,6 @@ JOBS = {
     "lake-sun": ("bench", LAKE, {"ORR_REC_TIME": "2"}, "move:sun-moves", MOVE, 512),
     "lake-walk": ("bench", LAKE, {"ORR_REC_TIME": "2"}, "move:walk", MOVE, 512),
     "lake-step": ("bench", LAKE, {"ORR_REC_TIME": "2"}, "step:sun", SHORT, 1024),
-    "town-flame": ("many-lights", [], {}, "flame:flame+step:lamps", HARD, 1024),
-    # Lamps by day, beside a sun of 100,000 lux.
-    "town-noon": ("many-lights", [], {"ORR_TOWN_SUN": "100000"}, "step:lamps", HARD, 1024),
-    "town-gutter": ("many-lights", [], {}, "gutter:flame", HARD, 1024),
-    "town-city": ("many-lights", [], {}, "city:city", HARD, 1024),
-    "torch-flame": ("night-scenes", ["--view", "torch"], {}, "flame:flame", HARD, 1024),
-    # Candles that go out by the wall while the torch burns nearer.
-    "torch-lamps": ("night-scenes", ["--view", "torch"], {}, "flame:flame+switch:lamps", HARD, 1024),
-    "torch-step": ("night-scenes", ["--view", "torch"], {"ORR_REC_LOW": "50"}, "step:flame", HARD, 1024),
     "town-switch": ("many-lights", [], {}, "switch:some", SHORT, 2048),
     "town-fade": ("many-lights", [], {}, "fade:lamps", SHORT, 2048),
     "town-blink": ("many-lights", [], {}, "blink:some", SHORT, 2048),
@@ -129,17 +84,11 @@ for name, (program, args, env, script, rows, frames) in JOBS.items():
         args = ["--assets", a.sponza]
     if program != "bench":
         args = ["--frames", "100000000", *args]
-    rows = {"ready": READY}.get(a.rows, a.rows.replace(",", " ")).split() if a.rows else rows.split()
+    rows = [r for r in rows.split() if not a.rows or r in a.rows.split(",")]
     out = os.path.abspath(os.path.join(a.out, name))
     os.makedirs(a.refs, exist_ok=True)
-    kind, what = script.split(":", 1)
-    keys = (60, 61, 120, 121, 180, 181) if kind == "move" else (0, 1, 2) if "+" in script else (0, 1)
-    light = what + {"switch": "-off", "move": "", "flame": "-half", "gutter": "-off"}.get(kind, "-half" if "ORR_REC_LOW" in env else "-dim")
-    light = light.replace("+", "-").replace(":", "-")
-    if "ORR_TOWN_SUN" in env:
-        light += "-noon"
-    if "--view" in args:
-        light = args[args.index("--view") + 1] + "-" + light
+    kind, what = script.split(":")
+    light = what + {"switch": "-off", "move": ""}.get(kind, "-dim")
     env = {
         **env,
         "ORR_REC_SCRIPT": script,
@@ -151,8 +100,6 @@ for name, (program, args, env, script, rows, frames) in JOBS.items():
         "ORR_SHADER_NEURAL": "0",
         "ORR_GPU_TIMEOUT": str(a.seconds),
     }
-    if a.ffmpeg == "none":
-        del env["ORR_REC_VIDEO"]
     exe = os.path.join(os.path.abspath(a.bin), program + (".exe" if os.name == "nt" else ""))
     extra = "," + a.extra if a.extra else ""
     most = max(1, -(-len(rows) // -(-len(rows) // 7)))
@@ -160,7 +107,7 @@ for name, (program, args, env, script, rows, frames) in JOBS.items():
     runs = [("refs", ["still:" + a.extra])]
     runs += [(f"rows{k // most}", [f"{r}:{(S[r] + (extra if 'rr=' not in S[r] else '')).strip(',')}" for r in rows[k : k + most]]) for k in range(0, len(rows), most)]
     for part, settings in runs:
-        if part == "refs" and all(os.path.exists(env["ORR_REC_REF"] + f".{k}") for k in keys):
+        if part == "refs" and all(os.path.exists(env["ORR_REC_REF"] + f".{k}") for k in ((0, 1) if not script.startswith("move") else (60, 61, 120, 121, 180, 181))):
             continue
         env["ORR_REC"] = os.path.join(out, part)
         env["ORR_REC_VARIANTS"] = "|".join([f"ref:frames={a.ref_frames or frames}", *settings])

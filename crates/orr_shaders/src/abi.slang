@@ -2,9 +2,7 @@
 /// acceleration-structure access goes through this module.
 ///
 /// Mesh-shader kernels: task (`amplification`), mesh and pixel entries live in one file and
-/// pass a groupshared payload to `DispatchMesh`. On Metal every thread that calls it stores the
-/// whole payload, without the barrier it implies elsewhere, so there one thread calls it, after a
-/// barrier. Mesh outputs are written as whole structs,
+/// pass a groupshared payload to `DispatchMesh`. Mesh outputs are written as whole structs,
 /// never field by field. Pixel entries read per-primitive data through `SV_PrimitiveID`
 /// lookups (the mesh entry writes it as a per-primitive output) or flat per-vertex
 /// attributes, not per-primitive inputs. Workgroup sizes are literals.

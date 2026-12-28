@@ -16,11 +16,13 @@ struct Root
 }
 ORR_ROOT(Root);
 
-// A blade the task stage kept. Metal pads a float3 to 16 bytes.
+// A blade the task stage kept.
 struct Kept
 {
-    float4 root_height;
-    float4 sway_width;
+    float3 root;
+    float height;
+    float width;
+    float3 sway;
     float yaw;
     uint lane;
 }
@@ -132,10 +134,12 @@ void task(uint3 group: SV_GroupID, uint lane: SV_GroupThreadID)
         float widen = blade_drawn(f, item, b, blade);
         if (widen > 0.0)
         {
-            k.root_height = float4(b.root, b.height);
-            k.sway_width = float4(blade_sway(f, b, blade_shape(b.yaw), root.scene, false), b.width * widen);
-            k.yaw = b.yaw;
+            k.root = b.root;
+            k.height = b.height;
+            k.width = b.width * widen;
             k.lane = lane;
+            k.yaw = b.yaw;
+            k.sway = blade_sway(f, b, blade_shape(b.yaw), root.scene, false);
             InterlockedOr(survivors[lane / RECORD_BLADES], 1u << (lane & 31));
         }
     }
@@ -163,20 +167,7 @@ void task(uint3 group: SV_GroupID, uint lane: SV_GroupThreadID)
             InterlockedAdd(f.counts[FIELD_BLADES], count);
     }
     uint batch = workgroup_blades(item);
-    uint groups = (count + batch - 1) / batch;
-    __target_switch
-    {
-    case metal:
-        // There each thread that calls it stores the whole payload without waiting for the others'
-        // blades. One is enough, after them.
-        GroupMemoryBarrierWithGroupSync();
-        if (lane == 0 && groups != 0)
-            DispatchMesh(groups, 1, 1, payload);
-        break;
-    default:
-        DispatchMesh(groups, 1, 1, payload);
-        break;
-    }
+    DispatchMesh((count + batch - 1) / batch, 1, 1, payload);
 }
 
 struct Primitive
@@ -213,13 +204,12 @@ void mesh(
     {
         Kept k = p.kept[first + i / blade_vertices];
         Blade b = Blade();
-        b.root = k.root_height.xyz;
-        b.height = k.root_height.w;
-        b.width = k.sway_width.w;
-        float3 sway = k.sway_width.xyz;
+        b.root = k.root;
+        b.height = k.height;
+        b.width = k.width;
         BladeShape s = blade_shape(k.yaw);
         uint corner = i % blade_vertices;
-        float3 x = tufts ? tuft_point(s, b, 1.0, sway, corner) : blade_point(s, b, 1.0, sway, ribbon_vertex(corner, steps));
+        float3 x = tufts ? tuft_point(s, b, 1.0, k.sway, corner) : blade_point(s, b, 1.0, k.sway, ribbon_vertex(corner, steps));
         DrawnVertex o;
         o.position = drawn_clip(root.view, place(p.placement, x));
         o.visible = p.visible[k.lane / RECORD_BLADES];

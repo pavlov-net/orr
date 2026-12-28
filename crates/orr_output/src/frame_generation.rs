@@ -1,8 +1,6 @@
 //! Frame generation apart from what runs it: the multiplier mode, the Dynamic rule that follows
 //! the measured GPU cost, and the two traits a backend implements.
 
-use std::collections::VecDeque;
-
 use orr_gpu::{Allocation, CommandList, Device, Texture};
 use orr_math::{DMat4, DVec3, Quat};
 use orr_scene::{Projection, SceneId};
@@ -126,9 +124,6 @@ pub struct FrameGenerationInputs<'a> {
 const DYNAMIC_HOLD_S: f64 = 0.5;
 /// A rise needs the cost at n + 1 under this share of the base interval.
 const RISE_SHARE: f64 = 0.95;
-/// Frames whose costs are averaged before they are compared: work that runs beside a neighboring
-/// frame's moves cost from one frame to the next.
-const COST_FRAMES: usize = 8;
 /// On a variable-refresh display the base rate is capped this much under the maximum.
 const VRR_MARGIN: f64 = 0.03;
 
@@ -141,8 +136,6 @@ pub(crate) struct DynamicCount {
     ceiling: u32,
     over_since: Option<f64>,
     under_since: Option<f64>,
-    /// The costs of the last [`COST_FRAMES`] frames, ms.
-    recent: VecDeque<f64>,
     /// The last measured frame-generation cost of one generated image, ms.
     fg_per_image_ms: f64,
 }
@@ -156,7 +149,6 @@ impl DynamicCount {
             ceiling: max,
             over_since: None,
             under_since: None,
-            recent: VecDeque::new(),
             fg_per_image_ms: 0.0,
         }
     }
@@ -175,11 +167,10 @@ impl DynamicCount {
     }
 
     /// Feeds one rendered frame's measured GPU time `gpu_ms` (render and present queues,
-    /// frame generation, UI paints and compose-UI included, shared time counted once), measured
-    /// at `t` seconds with `generated` images. Frame generation took `fg_ms` from begin to end,
-    /// time beside other work included, so what one more image adds is at most its share of that.
-    /// `paint_ms` is one UI paint's cost when the UI is drawn per presented image (each more
-    /// image adds one), else 0. Returns the count to use.
+    /// frame generation, UI paints and compose-UI included), of which `fg_ms` was frame
+    /// generation, measured at `t` seconds with `generated` images. `paint_ms` is one UI
+    /// paint's cost when the UI is drawn per presented image (each more image adds one), else
+    /// 0. Returns the count to use.
     pub(crate) fn measure(
         &mut self,
         t: f64,
@@ -191,9 +182,6 @@ impl DynamicCount {
         if generated > 0 {
             self.fg_per_image_ms = fg_ms / f64::from(generated);
         }
-        self.recent.truncate(COST_FRAMES - 1);
-        self.recent.push_front(gpu_ms);
-        let gpu_ms = self.recent.iter().sum::<f64>() / self.recent.len() as f64;
         let budget = 1000.0 / f64::from(self.base_hz);
         if gpu_ms > budget {
             self.under_since = None;
@@ -201,7 +189,6 @@ impl DynamicCount {
             if self.n > 0 && t - since >= DYNAMIC_HOLD_S {
                 self.n -= 1;
                 self.over_since = None;
-                self.recent.clear();
             }
             return self.n;
         }
@@ -216,7 +203,6 @@ impl DynamicCount {
             if t - since >= DYNAMIC_HOLD_S {
                 self.n += 1;
                 self.under_since = None;
-                self.recent.clear();
             }
         } else {
             self.under_since = None;
@@ -292,7 +278,7 @@ mod tests {
         let budget = 1000.0 / 60.0;
         let base = [
             (0.0, 10.0),
-            (1.0, budget - 2.1),
+            (1.0, budget - 2.0),
             (3.0, budget + 1.0),
             (6.0, 5.0),
         ];
@@ -307,7 +293,7 @@ mod tests {
             }
             n = next;
         }
-        // Over budget from 1 s at n = 3 (17.6 ms): down to 2 after the hold; 16.6 ms is not
+        // Over budget from 1 s at n = 3 (17.7 ms): down to 2 after the hold; 16.7 ms is not
         // over, so it holds at 2 until the load rises at 3 s; then two holds bring it to 0.
         // From 6 s each rise follows its own hold until the ceiling.
         let expected = [
@@ -321,20 +307,8 @@ mod tests {
         assert_eq!(changes.len(), expected.len(), "{changes:?}");
         for ((t, from, to), (et, ef, eto)) in changes.iter().zip(expected) {
             assert_eq!((*from, *to), (ef, eto), "{changes:?}");
-            assert!((t - et).abs() < COST_FRAMES as f64 / 60.0, "{changes:?}");
+            assert!((t - et).abs() < 2.5 / 60.0, "{changes:?}");
         }
-    }
-
-    #[test]
-    fn dynamic_steps_down_where_single_frames_are_under_budget() {
-        // 17.2 ms a frame, of which neighbors share an uneven part.
-        let mut d = DynamicCount::new(1, 60.0);
-        d.set_limits(5, Some(240.0));
-        for frame in 0..60 {
-            let cost = [18.4, 16.0, 17.2][frame % 3];
-            d.measure(frame as f64 * 0.0172, cost, 1.0, d.generated(), 0.0);
-        }
-        assert_eq!(d.generated(), 0);
     }
 
     #[test]
