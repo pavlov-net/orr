@@ -54,6 +54,9 @@ pub struct RegainPass {
     pub reset: bool,
 }
 
+/// Both frames' tiles, the blended ones, this frame's sums, and what they were made for.
+type Tiles = ([Allocation<[f32; 2]>; 4], Allocation<f32>, [u32; 3]);
+
 /// The pass and what it remembers of one view.
 pub struct Regain {
     device: Device,
@@ -64,8 +67,7 @@ pub struct Regain {
     apply: ComputePipeline,
     roots: Allocation<regain::Root>,
     slots: u64,
-    /// Both frames' tiles, the blended ones, this frame's sums, and what they were made for.
-    tiles: Option<([Allocation<[f32; 2]>; 4], Allocation<f32>, [u32; 3])>,
+    tiles: Option<Tiles>,
     frame: u64,
 }
 

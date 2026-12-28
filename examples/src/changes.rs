@@ -20,7 +20,7 @@ const NAMES: [&str; 4] = ["mover-white", "mover-mirror", "mover-glass", "mover-b
 
 /// `light` with `scale` times its light.
 pub fn scaled(light: &Light, scale: f32) -> Light {
-    let mut light = light.clone();
+    let mut light = *light;
     match &mut light {
         Light::Directional(l) => l.illuminance *= scale,
         Light::Sphere { intensity, .. } => *intensity *= scale,
