@@ -3,27 +3,24 @@
 //! attached with [`Window::attach_egui`] takes the window's input first; what it takes reaches
 //! neither the keys nor the look.
 
-use std::cell::OnceCell;
 use std::collections::HashSet;
 use std::time::Duration;
 
 use orr::Renderer;
-use orr::gpu::{Device, WindowExtent};
-use orr::output::{Display, DisplayRequest};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::PhysicalKey;
 use winit::platform::pump_events::{EventLoopExtPumpEvents, PumpStatus};
-use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+use winit::raw_window_handle::{
+    HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
+};
 use winit::window::{WindowAttributes, WindowId};
 
 pub use winit::keyboard::KeyCode;
 
 struct App {
-    /// Where a Wayland window's size goes. It holds the window's surface, so it drops first.
-    extent: OnceCell<WindowExtent>,
     /// Taken when the event loop first resumes, which is when winit allows a window.
     attributes: Option<WindowAttributes>,
     window: Option<winit::window::Window>,
@@ -55,11 +52,6 @@ impl ApplicationHandler for App {
         };
         match event {
             WindowEvent::CloseRequested | WindowEvent::Destroyed => self.closed = true,
-            WindowEvent::Resized(size) => {
-                if let Some(extent) = self.extent.get() {
-                    extent.set(size.into());
-                }
-            }
             WindowEvent::KeyboardInput {
                 event,
                 is_synthetic: false,
@@ -143,7 +135,6 @@ impl Window {
             .with_active(false);
         let mut w = Window {
             app: App {
-                extent: OnceCell::new(),
                 attributes: Some(attributes),
                 window: None,
                 closed: false,
@@ -278,34 +269,18 @@ impl Window {
             .request_inner_size(PhysicalSize::new(width, height));
     }
 
-    /// The window's display, which follows its size from then on. A window has one.
-    pub fn open_display(
-        &self,
-        gpu: &Device,
-        request: &DisplayRequest,
-        frames_in_flight: u32,
-    ) -> Display {
-        let display = Display::new(
-            gpu,
-            self.window()
-                .window_handle()
-                .expect("window handle")
-                .as_raw(),
-            self.window()
-                .display_handle()
-                .expect("display handle")
-                .as_raw(),
-            request,
-            frames_in_flight,
-        )
-        .expect("display");
-        let extent = display.window_extent().clone();
-        extent.set(self.window().inner_size().into());
-        assert!(
-            self.app.extent.set(extent).is_ok(),
-            "one display per window"
-        );
-        display
+    pub fn window_handle(&self) -> RawWindowHandle {
+        self.window()
+            .window_handle()
+            .expect("window handle")
+            .as_raw()
+    }
+
+    pub fn display_handle(&self) -> RawDisplayHandle {
+        self.window()
+            .display_handle()
+            .expect("display handle")
+            .as_raw()
     }
 
     fn window(&self) -> &winit::window::Window {

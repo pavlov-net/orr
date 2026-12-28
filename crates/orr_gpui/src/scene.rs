@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use bytemuck::Zeroable;
@@ -29,7 +29,7 @@ pub(crate) struct SceneData {
     pub(crate) instances: Vec<Instance>,
     pub(crate) curves: Vec<Curve>,
     pub(crate) batches: Vec<Batch>,
-    pub(crate) tiles: BTreeMap<(u32, u32), Arc<Tile>>,
+    pub(crate) tiles: HashMap<(u32, u32), Arc<Tile>>,
 }
 
 struct SpriteUv {
@@ -43,7 +43,7 @@ impl SceneData {
             instances: Vec::new(),
             curves: Vec::new(),
             batches: Vec::new(),
-            tiles: BTreeMap::new(),
+            tiles: HashMap::new(),
         };
         let mut paints = Vec::new();
         let mut curves = Vec::new();

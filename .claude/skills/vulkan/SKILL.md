@@ -48,24 +48,17 @@ required. Check `Caps` before using an optional one.
   every mesh in the pack naming it, a posed foliage copy
   traces its parts as one BLAS per merged part group of its part level (`accel.rs`
   `PartGroups`), and a page's aggregate and its copies take turns in the PTLAS (`RT_STOOD_IN`).
-- **Atomic float adds.** Kernels add through `atomic_add_f32`, a compare-and-exchange loop where the
-  device lacks `shaderBufferFloat32AtomicAdd` (`Variant::float_atomic_add`).
-  `ORR_SHADER_FLOAT_ADD=0` runs a device that has it that way.
-- **Windows.** `vulkan/surface.rs` makes the surface of a Win32, X11 or Wayland window. Wayland's
-  don't report their size, so `WindowExtent::set` passes it.
 - **Optional `Caps`**: opacity micromaps, linear swept spheres for strands, ray tracing pipelines,
   device-generated commands and cooperative vectors, among others. `features.rs` is the list.
 
 ## Rules that are easy to get wrong
 
-- **Device limits.** Debug builds refuse a dispatch past the least `maxComputeWorkGroupCount` Vulkan
-  promises. Check sizes the GPU writes for indirect dispatches against it yourself, and PTLAS
+- **Device limits.** Check dispatch sizes against `maxComputeWorkGroupCount`, and PTLAS
   partitions and global partition instances against the device's partition limit.
   `DeviceDesc::max_partitions` lowers the reported limit so tests can reach it. Check image
   sizes against the device's limits at mount.
-- **Heap slots.** Hold image slots in `ImageSlots`, which returns them when it drops, also when what
-  takes them fails halfway. A slot leak doesn't fault, so nothing shows one held by hand but a
-  review.
+- **Heap slots.** Every slot a resource takes is returned when it drops: atmosphere LUTs, frame
+  storage views, mounted textures. A slot leak doesn't fault, so nothing catches it but a review.
 - **Results per submit.** Pass timings and queries belong to the submit that recorded them until
   they're read, or tests sharing a device lose them.
 - **Pointer steps.** NVIDIA's driver treats `p - 1` on a device pointer as an unsigned 32-bit

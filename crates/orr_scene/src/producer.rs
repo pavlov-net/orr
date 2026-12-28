@@ -31,9 +31,7 @@ use crate::order::{self, Sort, SortKernels};
 use crate::pipelines::{PipelineId, Pipelines};
 use crate::raster::dispatch_grid;
 use crate::scene::{InstanceFlags, ModelId, TransformGroupId};
-use crate::shaders::gbuffer::ORIGIN_STRAND;
 use crate::shaders::groom_strands::GroomRoot;
-use crate::shaders::hit::ORIGIN_TUBE;
 use crate::shaders::order::SORT_GRIDS;
 use crate::shaders::producer::{STRANDS_NONE, STRANDS_SWEPT, STRANDS_TUBES};
 use crate::shaders::producer_build::{self, BuildRoot, ProducerBuildGpu};
@@ -113,8 +111,7 @@ pub enum Opacity {
     /// the Henyey-Greenstein parameter of that scattering and its emission, so smoke there looks
     /// soft, at the froxels' resolution, and a hook's blended particles behind it are fogged by
     /// it. Past `near_range` each pixel takes the triangles on its ray as one layer at their mean
-    /// distance, lit at that point; a hook's particles there draw over it. Where a linked surface
-    /// picks another material (`ISurface.pick`), all but the opacity is that one's.
+    /// distance, lit at that point; a hook's particles there draw over it.
     Smoke,
     /// Each cluster takes the class of its material, an alpha test where the material has one.
     /// Subdivision copies take this, from whatever materials they bind; other entries name theirs.
@@ -224,11 +221,9 @@ pub struct ProducerDesc<'a> {
     /// [`max_patch_vertices`](ProducerDesc::max_patch_vertices) vertices, and orr's
     /// tessellator dices their triangles once per frame into the clusters raster and ray
     /// tracing draw: [`max_clusters`](ProducerDesc::max_clusters) and
-    /// [`max_vertices`](ProducerDesc::max_vertices) bound those, each with at most
-    /// [`tessellation::MAX_VERTICES`](crate::tessellation::MAX_VERTICES) vertices, but for one kind:
-    /// a patch cluster's triangles whose edges all take a few segments dice whole, as many as fit,
-    /// into one cluster of their own, built directly, so rays keep room for one such cluster per
-    /// patch cluster. Patch topologies index
+    /// [`max_vertices`](ProducerDesc::max_vertices) bound those. A patch cluster's triangles
+    /// whose edges all take a few segments dice whole, as many as fit, into one cluster of their
+    /// own, built directly, so rays keep room for one such cluster per patch cluster. Patch topologies index
     /// the patch batch; they build no templates. Patch triangles that share an edge, in one
     /// cluster or two, give its end points the same position bits, and the same `previous`
     /// bits where the batch keeps them: each edge's factor reads both, and ends that differ
@@ -246,17 +241,13 @@ pub struct ProducerDesc<'a> {
     /// entry's materials displace as [`MaterialWriter::update`](crate::MaterialWriter::update)
     /// changes them.
     pub displacement_reach: f32,
-    /// A tessellated entry keeps four words for each vertex the tessellator makes, which its linked
-    /// displacement leaves there (`DisplacedPoint.words`) for its linked surface to read at hits
-    /// (`displaced_words`), so that a hit need not work out again what the vertices know.
-    pub displaced_words: bool,
     /// How the entry's clusters take part in visibility.
     pub opacity: Opacity,
     /// Indexed by each cluster's material, a u16; at most [`MAX_SECTIONS`].
     pub materials: &'a [MaterialId],
     /// Group and index of the transform the batch's positions are relative to.
     pub transform: (TransformGroupId, u32),
-    /// Where rays leaving the entry's surface start; strands ignore it for a policy of their own.
+    /// Where rays leaving the entry's surface start.
     pub origin: OriginPolicy,
     /// The batch has a buffer for last frame's positions, which the kernel writes beside
     /// `positions` (vertex i last frame at `previous[i]`); without it motion comes from the
@@ -312,7 +303,6 @@ impl Default for ProducerDesc<'_> {
             max_patch_vertices: 0,
             displacement: 0,
             displacement_reach: 0.0,
-            displaced_words: false,
             opacity: Opacity::Opaque,
             materials: &[],
             transform: (TransformGroupId(0), 0),
@@ -665,10 +655,6 @@ pub(crate) fn build(
         "an entry of mixed sections is tessellated"
     );
     assert!(
-        !desc.displaced_words || desc.tessellated,
-        "only a tessellated entry's displacement leaves words"
-    );
-    assert!(
         desc.topologies.len() < 256,
         "{} topologies; at most 255",
         desc.topologies.len()
@@ -840,9 +826,6 @@ pub(crate) fn build(
         desc.vertex_colors,
         &mut take,
     );
-    let words_at = desc
-        .displaced_words
-        .then(|| take(16 * u64::from(desc.max_vertices)));
     let generated_at = (tessellated && desc.generated_records)
         .then(|| take(size_of::<GeneratedClusterGpu>() as u64 * clusters));
     let patch = tessellated.then(|| {
@@ -1172,7 +1155,6 @@ pub(crate) fn build(
     let mut drawn_batch = batch_gpu(&drawn, counts, desc.max_clusters, desc.max_vertices);
     drawn_batch.direct_count = counts.offset(3);
     drawn_batch.max_direct_clusters = direct_clusters;
-    drawn_batch.displaced_words = words_at.map_or(GpuPtr::NULL, |o| at(o).cast());
     if strands {
         // The clusters belong to the tube batch.
         drawn_batch.clusters = GpuPtr::NULL;
@@ -1209,11 +1191,7 @@ pub(crate) fn build(
             user_tag: desc.user_tag,
             opacity: desc.opacity.code(),
             class_id: desc.opacity.class(),
-            origin: match strand_kind {
-                STRANDS_SWEPT => ORIGIN_STRAND,
-                STRANDS_TUBES => ORIGIN_TUBE,
-                _ => desc.origin as u32,
-            },
+            origin: desc.origin as u32,
             displacement: u32::from(desc.displacement),
             tessellated: u32::from(tessellated),
             strands: strand_kind,

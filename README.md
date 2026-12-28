@@ -30,8 +30,8 @@ no legacy raster path carried along.
 
 - **Geometry:** Cluster LOD DAGs, traced camera rays into a visibility buffer, cluster acceleration
   structures and partitioned TLAS, opacity micromaps, GPU skinning, skeletal animation
-  (`orr_animation`), Catmull-Clark subdivision, linear swept sphere strands, terrain and fields of
-  grass (`orr_terrain`), projected decals, and large-world origin rebasing.
+  (`orr_animation`), Catmull-Clark subdivision, linear swept sphere strands, projected decals, and
+  large-world origin rebasing.
 - **Physics:** Rigid bodies, joints, and collision shapes cooked from USD and simulated with
   [Jolt](https://github.com/jrouwe/JoltPhysics), cloth made in code, and cooked hair simulated on
   the GPU, with blended poses and motion vectors (`orr_jolt`).
@@ -55,14 +55,12 @@ See the [full feature list](https://orr.graphics/start/features/) on the docs si
 
 ## Getting started
 
-With [Bazelisk](https://github.com/bazelbuild/bazelisk) installed:
-
 ```sh
-bazelisk run //examples:viewer
+cargo run -p orr_examples --example viewer
 ```
 
 [Setup](https://orr.graphics/start/setup/) covers prerequisites (including DLSS on Windows and
-Linux and MetalFX on macOS), [Create your app](https://orr.graphics/start/your-app/) walks through depending
+MetalFX on macOS), [Create your app](https://orr.graphics/start/your-app/) walks through depending
 on orr from your own project, and [Try the examples](https://orr.graphics/start/examples/) lists
 the other demos.
 

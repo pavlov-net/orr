@@ -1,7 +1,6 @@
 //! Frame and GPU pass times for an overlay.
 
 use std::collections::BTreeMap;
-use std::time::Instant;
 
 use orr::output::{ExposureTelemetry, ResolvedDisplay};
 use orr::scene::FrameStats;
@@ -110,22 +109,6 @@ pub fn percentile(v: &[f64], p: f64) -> f64 {
     let mut v = v.to_vec();
     v.sort_by(f64::total_cmp);
     v[((v.len() - 1) as f64 * p).round() as usize]
-}
-
-/// GPU ms from the end of each frame's last pass to the end of the next one's, on any queue: what a
-/// frame takes, where its passes on different queues overlap each other and the next frame's.
-/// `frames` may repeat one.
-pub fn frame_to_frame_ms<'a>(frames: impl Iterator<Item = &'a FrameStats>) -> Vec<f64> {
-    let mut ends: Vec<(u64, Instant)> = frames
-        .filter_map(|f| {
-            let last = f.gpu.iter().filter_map(|p| p.cpu).map(|(_, end)| end);
-            Some((f.frame, last.max()?))
-        })
-        .collect();
-    ends.dedup_by_key(|(frame, _)| *frame);
-    ends.windows(2)
-        .map(|w| (w[1].1 - w[0].1).as_secs_f64() * 1e3 / (w[1].0 - w[0].0) as f64)
-        .collect()
 }
 
 /// GPU ms per pass, one value per frame (0 where a frame ran none).

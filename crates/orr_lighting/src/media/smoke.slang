@@ -9,29 +9,27 @@
 // A workgroup's lanes first place its polygons in the columns, then share the cells of all of them
 // evenly, so one wide polygon and many small ones both keep every lane busy.
 #include "orr_root.h"
+import orr_shaders.math;
 import orr_color.luminance;
 import orr_lighting.media;
 import orr_lighting.froxels;
 import orr_scene.particles;
 import orr_scene.producer;
-import orr_scene.surface;
-import orr_shaders.math;
-
-extern struct Surface : ISurfaces = StandardSurface;
-export static const bool PATH_SPECIALIZES = true;
 
 ORR_ROOT(FroxelRoot);
 
 // In front of this distance along the view's axis, m, a triangle is clipped away.
 static const float SMOKE_NEAR = 0.01;
 
+// Lanes of a workgroup, and the most polygons a cluster holds (`ProducerDesc`'s topologies).
 static const uint SMOKE_LANES = 64;
+static const uint SMOKE_POLYGONS = 128;
 
 // A quad clipped to the near plane takes up to one corner more.
 static const uint POLYGON_CORNERS = 5;
 
-// A polygon's coverage of a cell below this share of the widths its edges cross there is rounding.
-static const float COVERAGE_ROUNDING = 1e-6;
+// The least share of a cell a polygon covers there: below it the coverage is rounding.
+static const float SMOKE_MIN_COVERAGE = 1e-6;
 
 // The most opacity a cell takes from one triangle, so its optical depth stays finite.
 static const float SMOKE_MAX_OPACITY = 0.999;
@@ -39,19 +37,19 @@ static const float SMOKE_MAX_OPACITY = 0.999;
 // The workgroup's polygons. Their fields are arrays of their own rather than one of a struct, whose
 // array of corners Metal's compiler has read wrong.
 // Corners in column coordinates, POLYGON_CORNERS a polygon, and how many of them it has.
-groupshared float2 shared_corners[MAX_CLUSTER_TRIANGLES * POLYGON_CORNERS];
-groupshared uint shared_corner_count[MAX_CLUSTER_TRIANGLES];
+groupshared float2 shared_corners[SMOKE_POLYGONS * POLYGON_CORNERS];
+groupshared uint shared_corner_count[SMOKE_POLYGONS];
 // The unit normal of its plane in view space and the plane's distance from the eye along it; the
 // zero normal of a polygon without area.
-groupshared float4 shared_plane[MAX_CLUSTER_TRIANGLES];
+groupshared float4 shared_plane[SMOKE_POLYGONS];
 // Bounds of its distances from the eye.
-groupshared float2 shared_reach[MAX_CLUSTER_TRIANGLES];
+groupshared float2 shared_reach[SMOKE_POLYGONS];
 // The first cell of the box of cells it may cover, the box's width, and the cells in it.
-groupshared uint3 shared_box[MAX_CLUSTER_TRIANGLES];
-groupshared uint shared_cells[MAX_CLUSTER_TRIANGLES];
+groupshared uint3 shared_box[SMOKE_POLYGONS];
+groupshared uint shared_cells[SMOKE_POLYGONS];
 // Albedo and opacity, then emission and anisotropy.
-groupshared float4 shared_tint[MAX_CLUSTER_TRIANGLES];
-groupshared float4 shared_glow[MAX_CLUSTER_TRIANGLES];
+groupshared float4 shared_tint[SMOKE_POLYGONS];
+groupshared float4 shared_glow[SMOKE_POLYGONS];
 
 void add_smoke(FroxelRoot r, uint3 f, float3 tint, float3 emission, float anisotropy, float depth)
 {
@@ -70,7 +68,8 @@ void add_smoke(FroxelRoot r, uint3 f, float3 tint, float3 emission, float anisot
 }
 
 // Places polygon `p` of the workgroup, planar with view-space corners `q`, `count` of them in order
-// around it, in the columns: clipped to the near plane, with the box of cells it may cover.
+// around it, in the columns: clipped to the near plane, with the box of cells it may cover, which
+// is empty where it adds nothing.
 void place_polygon(FroxelRoot r, uint p, float3 q[4], uint count)
 {
     uint n = 0;
@@ -117,16 +116,14 @@ void place_polygon(FroxelRoot r, uint p, float3 q[4], uint count)
 }
 
 // The area of the part of polygon `p` in the cell of column `cell`, a square of side 1 around it,
-// or 0 where that is only rounding, and in `center` that part's centroid in column coordinates. By
-// Green's theorem both are sums over the polygon's edges of integrals along x of the height of the
-// cell below the edge, which is linear in up to three stretches: where the edge runs below the
-// cell, through it and above it.
+// and in `center` that part's centroid in column coordinates. By Green's theorem both are sums over
+// the polygon's edges of integrals along x of the height of the cell below the edge, which is
+// linear in up to three stretches: where the edge runs below the cell, through it and above it.
 float cell_coverage(uint p, float2 cell, out float2 center)
 {
     float2 corner = cell - 0.5;
     uint n = shared_corner_count[p];
     float3 sum = float3(0.0);
-    float crossed = 0.0;
     float2 a = shared_corners[p * POLYGON_CORNERS + n - 1] - corner;
     for (uint i = 0; i < n; i++)
     {
@@ -146,26 +143,24 @@ float cell_coverage(uint p, float2 cell, out float2 center)
             float3 dx = x.yzw - x.xyz;
             float3 h0 = h.xyz;
             float3 h1 = h.yzw;
-            crossed += abs(x1 - x0);
             sum.x += dot(dx, h0 + h1) / 2.0;
             sum.y += dot(dx, x.xyz * (2.0 * h0 + h1) + x.yzw * (h0 + 2.0 * h1)) / 6.0;
             sum.z += dot(dx, h0 * h0 + h0 * h1 + h1 * h1) / 6.0;
         }
         a = b;
     }
-    center = corner + saturate(sum.yz / sum.x);
-    return abs(sum.x) > COVERAGE_ROUNDING * crossed ? abs(sum.x) : 0.0;
+    center = corner + (sum.x != 0.0 ? saturate(sum.yz / sum.x) : float2(0.5));
+    return abs(sum.x);
 }
 
 // Adds polygon `p`'s part in cell `i` of its box to the cell's froxel.
 void splat_cell(FroxelRoot r, uint p, uint i)
 {
     uint3 box = shared_box[p];
-    uint row = i / box.z;
-    uint2 cell = box.xy + uint2(i - row * box.z, row);
+    uint2 cell = box.xy + uint2(i % box.z, i / box.z);
     float2 center;
     float coverage = cell_coverage(p, float2(cell), center);
-    if (!(coverage > 0.0))
+    if (!(coverage > SMOKE_MIN_COVERAGE))
         return;
     float near_range = r.scene.near_range;
     float4 plane = shared_plane[p];
@@ -178,19 +173,15 @@ void splat_cell(FroxelRoot r, uint p, uint i)
     uint slice = min(uint(froxel_slice(t, r.volume.grid.z, near_range)), r.volume.grid.z - 1);
     float4 tint = shared_tint[p];
     float4 glow = shared_glow[p];
-    float depth = -log(1.0 - min(coverage * tint.w, SMOKE_MAX_OPACITY));
+    float depth = -log(1.0 - min(saturate(coverage) * tint.w, SMOKE_MAX_OPACITY));
     add_smoke(r, uint3(cell, slice), tint.xyz, glow.xyz, glow.w, depth);
 }
 
-// The corners of a cluster of two triangles in order around their outline, when they share an
-// edge, and in `middle` the barycentrics of that edge's middle on the first, else a triangle's
-// centroid.
-bool quad_outline(ProducerClusterGpu k, out uint4 outline, out float2 middle)
+// The corners of the cluster's two triangles in order around their outline, when they share an
+// edge.
+bool quad_outline(ProducerClusterGpu k, out uint4 outline)
 {
     outline = uint4(0);
-    middle = float2(1.0 / 3.0);
-    if (uint(k.tri_count) != 2)
-        return false;
     uint3 a = cluster_corners(k, 0);
     uint3 b = cluster_corners(k, 1);
     for (uint i = 0; i < 3; i++)
@@ -200,7 +191,6 @@ bool quad_outline(ProducerClusterGpu k, out uint4 outline, out float2 middle)
         if (any(b == u) && any(b == v))
         {
             outline = uint4(u, b.x + b.y + b.z - u - v, v, a[(i + 2) % 3]);
-            middle = float2(i != 2 ? 0.5 : 0.0, i != 0 ? 0.5 : 0.0);
             return true;
         }
     }
@@ -208,30 +198,23 @@ bool quad_outline(ProducerClusterGpu k, out uint4 outline, out float2 middle)
 }
 
 // Places the polygon over the cluster-local corners `corners`, `count` of them, as polygon `p` of
-// the workgroup, with the look at their uv and vertex color centroid, or where its surface picks
-// what it shows, at `middle` of triangle `p` of the cluster.
-void place_corners(ParticleDraw d, uint p, uint4 corners, uint count, float2 middle)
+// the workgroup, with the look at their uv and vertex color centroid.
+void place_corners(ParticleDraw d, uint p, uint4 corners, uint count)
 {
-    // Stays 0 where the polygon adds nothing.
-    shared_cells[p] = 0;
     float3 q[4];
-    float3 relative = float3(0.0);
     float2 uv = float2(0.0);
     float4 color = float4(0.0);
     for (uint i = 0; i < count; i++)
     {
         uint vertex = d.cluster.first_vertex + corners[i];
-        float3 x = place(d.placement, d.batch.positions[vertex]);
-        q[i] = view_from_relative(root.view, x);
-        relative += x;
+        q[i] = view_from_relative(root.view, place(d.placement, d.batch.positions[vertex]));
         uv += producer_uv(d.batch.attrs[vertex]);
         color += producer_vertex_color(d.batch, vertex);
     }
+    shared_cells[p] = 0;
     float3 albedo, emission;
     float opacity, anisotropy;
-    SurfaceInput i = particle_input(root.scene, d.vc.material, uv / float(count), color / float(count));
-    i = smoke_input(root.scene, d.vc.instance, d.vc.cluster, p, middle, safe_normalize(relative), i);
-    smoke_look<Surface>(i, albedo, emission, opacity, anisotropy);
+    smoke_look(particle_input(root.scene, d.vc.material, uv / float(count), color / float(count)), albedo, emission, opacity, anisotropy);
     if (!(opacity > 0.0))
         return;
     shared_tint[p] = float4(albedo, opacity);
@@ -247,23 +230,25 @@ void main(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
     uint polygons = 0;
     if (smoke_draw(root.scene, root.view, root.raster, group, d))
     {
-        uint4 outline;
-        float2 middle;
-        bool quad = quad_outline(d.cluster, outline, middle);
-        polygons = quad ? 1 : uint(d.cluster.tri_count);
+        uint4 outline = uint4(0);
+        bool quad = uint(d.cluster.tri_count) == 2 && quad_outline(d.cluster, outline);
+        polygons = quad ? 1 : min(uint(d.cluster.tri_count), SMOKE_POLYGONS);
         for (uint p = lane; p < polygons; p += SMOKE_LANES)
-            place_corners(d, p, quad ? outline : uint4(cluster_corners(d.cluster, p), 0), quad ? 4 : 3, middle);
+            place_corners(d, p, quad ? outline : uint4(cluster_corners(d.cluster, p), 0), quad ? 4 : 3);
     }
     GroupMemoryBarrierWithGroupSync();
-    // Each lane finds its next cell before it adds it, so that lanes in different polygons add theirs
-    // together.
+    // Lane `lane` takes every SMOKE_LANES-th cell of the polygons' boxes, one box after the other.
     uint p = 0;
+    uint before = 0;
     for (uint i = lane;; i += SMOKE_LANES)
     {
-        while (p < polygons && i >= shared_cells[p])
-            i -= shared_cells[p++];
+        while (p < polygons && i - before >= shared_cells[p])
+        {
+            before += shared_cells[p];
+            p++;
+        }
         if (p >= polygons)
             break;
-        splat_cell(root, p, i);
+        splat_cell(root, p, i - before);
     }
 }

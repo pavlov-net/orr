@@ -171,6 +171,16 @@ float owen_sobol(uint shuffled, uint dim, uint seed)
     return unit_float(nested_uniform_scramble(sobol(shuffled, dim), hash_combine(seed, dim)));
 }
 
+// The low 16 bits of `v` with a 0 above each.
+uint spread_bits(uint v)
+{
+    v &= 0xffff;
+    v = (v | (v << 8)) & 0x00ff00ff;
+    v = (v | (v << 4)) & 0x0f0f0f0f;
+    v = (v | (v << 2)) & 0x33333333;
+    return (v | (v << 1)) & 0x55555555;
+}
+
 /// Samples for one pixel and frame. Each `next*` call takes the next dimension; its points
 /// over the frames of one pixel are a scrambled Sobol sequence.
 public struct Sampler
@@ -178,6 +188,9 @@ public struct Sampler
     uint index;     ///< the frame: the sample's index in the pixel's sequence
     uint seed;      ///< the scramble seed of the pixel and stream
     uint dimension; ///< how many dimensions the `next*` calls have taken
+    /// 0, or the scramble seed that all pixels share (`share`).
+    uint group;
+    uint cell;      ///< the pixel's place in the order of `share`
 
     /// `stream` separates independent sample sets of one pixel and frame.
     __init(uint2 pixel, uint frame, uint stream = 0)
@@ -185,14 +198,25 @@ public struct Sampler
         index = frame;
         seed = pcg3d(uint3(pixel, stream)).x;
         dimension = 0;
+        group = 0;
+        cell = 0;
+    }
+
+    /// Makes the pixels of every aligned square of a power of two on a side share one Sobol sequence in
+    /// each frame, so that their mean is that of stratified samples. The points of one pixel over the
+    /// frames stay a Sobol sequence of their own: each is the frame's point, XORed with the pixel's.
+    [mutating]
+    void share(uint2 pixel, uint stream)
+    {
+        group = pcg(stream) | 1;
+        cell = spread_bits(pixel.x) | (spread_bits(pixel.y) << 1);
     }
 
     /// The next dimension of the sample, in [0, 1).
     [mutating]
     float next()
     {
-        uint s = next_seed();
-        return owen_sobol(nested_uniform_scramble(index, s), 0, s);
+        return unit_float(next_bits());
     }
 
     /// One dimension as 32 random bits, for picks that need the full fixed-point range.
@@ -200,7 +224,7 @@ public struct Sampler
     uint next_bits()
     {
         uint s = next_seed();
-        return nested_uniform_scramble(sobol(nested_uniform_scramble(index, s), 0), hash_combine(s, 0));
+        return point_bits(s, 0);
     }
 
     /// The next two dimensions of the sample, each in [0, 1).
@@ -208,21 +232,33 @@ public struct Sampler
     float2 next2()
     {
         uint s = next_seed();
-        uint i = nested_uniform_scramble(index, s);
-        return float2(owen_sobol(i, 0, s), owen_sobol(i, 1, s));
+        return float2(unit_float(point_bits(s, 0)), unit_float(point_bits(s, 1)));
     }
 
     /// The next four dimensions of the sample, each in [0, 1).
     [mutating]
     float4 next4()
     {
-        return owen_sobol4(index, next_seed());
+        uint s = next_seed();
+        return float4(unit_float(point_bits(s, 0)), unit_float(point_bits(s, 1)), unit_float(point_bits(s, 2)), unit_float(point_bits(s, 3)));
+    }
+
+    // Dimension `dim` of the sample's point of seed `s`.
+    private uint point_bits(uint s, uint dim)
+    {
+        uint v = nested_uniform_scramble(sobol(nested_uniform_scramble(index, s), dim), hash_combine(s, dim));
+        if (group != 0)
+        {
+            uint p = pcg(s);
+            v ^= nested_uniform_scramble(sobol(nested_uniform_scramble(cell, p), dim), hash_combine(p, dim));
+        }
+        return v;
     }
 
     [mutating]
     private uint next_seed()
     {
-        uint s = hash_combine(seed, dimension);
+        uint s = hash_combine(group != 0 ? group : seed, dimension);
         dimension += 1;
         return s;
     }

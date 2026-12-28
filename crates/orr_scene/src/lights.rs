@@ -31,10 +31,6 @@ pub struct LightTables {
     /// Clusters the set producers' batches hold between them at most, and room to spare: it
     /// grows as the tables do, and no frame's producers emit more.
     pub producer_clusters: u32,
-    /// How many times, wrapping, point, sphere and rect lights set anew changed enough of the lamplight
-    /// around the scene's foci that light kept from earlier frames is out of date. Flicker doesn't
-    /// count, nor does an emissive surface.
-    pub brightness_changes: u32,
 }
 
 /// A light. Colors are linear Rec.2020. A point, sphere or rect light without `shadows` lights
@@ -310,13 +306,11 @@ pub(crate) struct LightKinds {
     set: std::collections::HashMap<u32, crate::SceneFeatures>,
     /// Per feature bit, the lights that bring it.
     counts: std::collections::HashMap<u64, u32>,
-    pub(crate) brightness: crate::brightness::Brightness,
 }
 
 impl LightKinds {
     /// Records what light `id` now is.
     pub(crate) fn set(&mut self, id: u32, light: Option<&Light>) {
-        self.brightness.set(id, light);
         let now = light.map(light_features);
         let was = match now {
             Some(f) => self.set.insert(id, f),
@@ -338,4 +332,153 @@ impl LightKinds {
         let held = self.counts.iter().filter(|(_, n)| **n > 0);
         crate::SceneFeatures(held.fold(0, |out, (&b, _)| out | b))
     }
+}
+
+/// Experiment: when cells of the world cache forget after lights change: 0 when any light's
+/// brightness moves by a tenth; 1 not for a light that flickers within the range it had of late; 2
+/// and only for a light that gives a hundredth of what lights a scene's focus, or lights that give a
+/// tenth together.
+pub static BRIGHTNESS_GATE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Experiment: the frame lights last changed in, plus one.
+pub static LIGHTS_CHANGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// What [`brightness_changed`] knows of one light: brightness in the unit of its kind, by its color's
+/// channels added up.
+#[derive(Clone, Copy)]
+struct Brightness {
+    now: f32,
+    /// At the last frame, and at the last change that counted.
+    last: f32,
+    counted: f32,
+    /// The range it had of late, and its mean.
+    low: f32,
+    high: f32,
+    mean: f32,
+    /// Frames since it was dark.
+    lit: f32,
+    /// Render space, and what `now` times its size over the distance squared lights; none for a sun.
+    at: Option<([f32; 3], f32)>,
+}
+
+#[derive(Default)]
+struct Brightnesses {
+    lights: std::collections::BTreeMap<u32, Brightness>,
+    moving: std::collections::BTreeSet<u32>,
+    /// The share of the focus's light that changed of late.
+    pending: f32,
+}
+
+static BRIGHTNESSES: std::sync::Mutex<Option<Brightnesses>> = std::sync::Mutex::new(None);
+
+pub(crate) fn note_brightness(id: u32, light: &LightGpu) {
+    let now = light.color.iter().sum::<f32>();
+    let length = |v: [f32; 3]| Vec3::from(v).length();
+    let size = if light.kind == LIGHT_RECT {
+        length(light.edge_x) * length(light.edge_y)
+    } else {
+        1.0
+    };
+    let at = (light.kind != LIGHT_DIRECTIONAL).then_some((light.position, size));
+    let mut all = BRIGHTNESSES.lock().unwrap();
+    let all = all.get_or_insert_default();
+    let held = all.lights.entry(id).or_insert(Brightness {
+        now,
+        last: now,
+        counted: now,
+        low: now,
+        high: now,
+        mean: now,
+        lit: 0.0,
+        at,
+    });
+    held.now = now;
+    held.at = at;
+    if now != held.last {
+        all.moving.insert(id);
+    }
+}
+
+/// Whether lights changed since the last frame so that the world cache's cells should forget. Once a
+/// frame; `anew` forgets what the lights did before.
+pub fn brightness_changed(focus: [f32; 3], anew: bool) -> bool {
+    /// Frames that a range or a mean of late reaches back.
+    const LATE: f32 = 60.0;
+    let gate = BRIGHTNESS_GATE.load(std::sync::atomic::Ordering::Relaxed);
+    let mut all = BRIGHTNESSES.lock().unwrap();
+    let all = all.get_or_insert_default();
+    if anew {
+        for l in all.lights.values_mut() {
+            (l.last, l.counted, l.low, l.high, l.mean) = (l.now, l.now, l.now, l.now, l.now);
+        }
+        all.moving.clear();
+        all.pending = 0.0;
+        return false;
+    }
+    let reach = |l: &Brightness| match l.at {
+        Some((p, size)) => {
+            size / (Vec3::from(p) - Vec3::from(focus))
+                .length_squared()
+                .max(1.0)
+        }
+        None => 1.0,
+    };
+    let rate = 1.0 - (-1.0 / LATE).exp();
+    let mut changed = 0.0;
+    let mut most = 0.0f32;
+    let mut any = false;
+    all.moving.retain(|id| {
+        let l = all.lights.get_mut(id).unwrap();
+        let v = l.now;
+        let moved;
+        if gate == 0 {
+            moved = (v - l.counted).abs() > 0.1 * v.max(l.counted);
+        } else {
+            l.low += (l.last - l.low) * rate;
+            l.high += (l.last - l.high) * rate;
+            l.mean += (v - l.mean) * rate;
+            let past = 0.1 * v.max(l.high) + 0.5 * (l.high - l.low);
+            let dark = v < 0.1 * l.high;
+            let jumped = v - l.high > past || l.low - v > past || dark && l.lit >= LATE;
+            l.lit = if dark { 0.0 } else { l.lit + 1.0 };
+            if jumped {
+                // Kept light has followed the mean of late.
+                l.counted = l.mean;
+                l.mean = v;
+            }
+            moved = jumped
+                || (l.mean - l.counted).abs()
+                    > 0.2 * l.mean.max(l.counted) + 0.5 * (l.high - l.low);
+            l.low = l.low.min(v);
+            l.high = l.high.max(v);
+        }
+        if moved {
+            let to = if gate == 0 { v } else { l.mean };
+            let by = (to - l.counted).abs() * reach(l);
+            most = most.max(by);
+            changed += by;
+            l.counted = to;
+            any = true;
+        }
+        l.last = v;
+        gate == 0 && l.counted != v || gate != 0 && l.high - l.low > 0.01 * l.high
+    });
+    if gate < 2 {
+        return any;
+    }
+    all.pending *= 1.0 - rate;
+    if !any {
+        return false;
+    }
+    // What the changed lights gave or give, whichever is more.
+    let light: f32 = all
+        .lights
+        .values()
+        .map(|l| l.now.max(l.high) * reach(l))
+        .sum();
+    all.pending += changed / light.max(f32::MIN_POSITIVE);
+    let much = all.pending > 0.1 || most > 0.01 * light;
+    if much {
+        all.pending = 0.0;
+    }
+    much
 }
