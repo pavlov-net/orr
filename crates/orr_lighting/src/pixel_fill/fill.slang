@@ -13,6 +13,22 @@ void gather(uint3 id: SV_DispatchThreadID)
 }
 
 [shader("compute")]
+[numthreads(8, 4, 1)]
+void tile(uint3 id: SV_DispatchThreadID)
+{
+    if (all(id.xy < tiles_of(root)))
+        tile_body(root, id.xy);
+}
+
+[shader("compute")]
+[numthreads(8, 4, 1)]
+void fit(uint3 id: SV_DispatchThreadID)
+{
+    if (all(id.xy < tiles_of(root)))
+        fit_body(root, id.xy);
+}
+
+[shader("compute")]
 [numthreads(32, 1, 1)]
 void learn(uint3 id: SV_DispatchThreadID)
 {

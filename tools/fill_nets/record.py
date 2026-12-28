@@ -2,7 +2,7 @@
 many that run every pixel's path: what a fill of the others should come to.
 
     record.py VIEWER SCENES DATA [--width 1920] [--crop 256] [--reference 512] [--match REGEX]
-    record.py PROGRAM DATA/NAME-0 --one [--width 1920] ... -- ARGUMENTS
+    record.py --one [--width 1920] ... -- PROGRAM DATA/NAME-0 ARGUMENTS
 
 The program is one of orr's examples, built with the recorder (`ORR_REC`).
 """

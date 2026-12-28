@@ -22,7 +22,7 @@ SCENES = {
 }
 # One path in each 2 x 2 pixels, side by side in the launch, and rare bright samples limited.
 QUARTER = "pixels=0.25,fill="
-PACKED, LIMIT, LEAVES, EVEN, OWN = 16, 4096, 8192, 16384, 32768
+PACKED, LIMIT, LEAVES, EVEN, SHARE, SLOPE = 16, 4096, 8192, 16384, 262144, 524288
 PLAIN = {
     "all": "",
     "sparse": "sparse=1",
@@ -39,10 +39,10 @@ EQUAL = {
 }
 # These once more, at the end, to see how much a row moves by itself.
 AGAIN = ("sparse-720", "fixed-unlimited-720")
-# Fills on top of sparse paths that differ in how much carving and leaves they keep.
+# Fills on top of sparse paths that differ in how much carving, leaves and rare bright light they keep.
 DETAIL = {
     **{name: EQUAL[name] for name in ("sparse-720", "sparse-612")},
-    **{f"fill{name}": f"sparse=1,{QUARTER}{1 + PACKED + bits},rr=1280x720" for name, bits in (("", 0), ("-leaves", LEAVES), ("-own", OWN), ("-leaves-own", LEAVES + OWN))},
+    **{f"fill{name}": f"sparse=1,{QUARTER}{1 + PACKED + bits},rr=1280x720" for name, bits in (("", 0), ("-leaves", LEAVES), ("-share", SHARE), ("-slope", SLOPE), ("-leaves-share-slope", LEAVES + SHARE + SLOPE))},
 }
 SETS = {"equal": EQUAL | {f"{name}-again": EQUAL[name] for name in AGAIN}, "detail": DETAIL}
 TAUGHT = 2 + 32 + PACKED + 256

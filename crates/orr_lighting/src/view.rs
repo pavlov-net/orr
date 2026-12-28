@@ -190,7 +190,10 @@ pub struct ViewLighting {
     /// - 16384, with 32, to tell the network how far apart lights are and not which is brighter;
     /// - 32768 to go by a pixel's own samples, once it had some, over its neighbors';
     /// - 65536 to keep frames' paths and guides in files, and with a fill what it leaves after them;
-    ///   131072 for a frame it keeps.
+    ///   131072 for a frame it keeps;
+    /// - 262144 to share out what bright samples have beyond 4096's limit, so that no light is lost;
+    /// - 524288 to correct lights for how their surfaces are turned before others take them, which
+    ///   keeps carving.
     pub pixel_fill: u32,
     /// Experiment: bits of `EXP_*` in `path.slang`, for the shaders' trial branches.
     pub experiment: u32,

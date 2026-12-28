@@ -17,10 +17,12 @@ use crate::nn::{Learner, Network, NetworkBuffer, place};
 use crate::scene::device_local;
 use crate::shaders::pixel_fill::{
     FILL_DENOISE, FILL_EVEN, FILL_GUIDED, FILL_H, FILL_I, FILL_L, FILL_LEAVES, FILL_LEVELS,
-    FILL_LIMIT, FILL_NETWORK, FILL_O, FILL_OWN, FILL_SPATIAL, FILL_TAUGHT, FILL_WIDE,
-    FILL_WIDE_NETWORK, WIDE_I, WIDE_O, fill,
+    FILL_LIMIT, FILL_NETWORK, FILL_O, FILL_OWN, FILL_SHARE, FILL_SLOPE, FILL_SPATIAL, FILL_TAUGHT,
+    FILL_TILE, FILL_WIDE, FILL_WIDE_NETWORK, WIDE_I, WIDE_O, fill,
 };
-use crate::shaders::types::{FillRoot, FillSample, KeptHead, KeptPixel, Taught, WidePixel};
+use crate::shaders::types::{
+    FillRoot, FillSample, KeptHead, KeptPixel, Taught, TileFit, TileSums, WidePixel,
+};
 
 /// The samples a step of the fill's network learns from, at most.
 const SAMPLES: u32 = 32_768;
@@ -40,6 +42,9 @@ const LEAVES: u32 = 8192;
 const EVEN: u32 = 16384;
 /// Goes by a pixel's own samples over its neighbors'.
 const OWN: u32 = 32768;
+/// Share out what samples have beyond a limit, and correct lights for how surfaces are turned.
+const SHARE: u32 = 1 << 18;
+const SLOPE: u32 = 1 << 19;
 /// Of a frame alone: learn nothing.
 const AWAY: u32 = 2048;
 /// Of a reference's lighting: keep what it shows for later settings to learn from.
@@ -264,6 +269,7 @@ pub(crate) struct PixelFill {
     /// Copies of the networks that learn, the fill's and `widen`'s, on their way to `ORR_FILL_NETS`.
     copies: Option<[Allocation<f16>; 2]>,
     wide: Option<Wide>,
+    tiles: Option<Tiles>,
     gather: ComputePipeline,
     learn: ComputePipeline,
     fill: ComputePipeline,
@@ -328,6 +334,15 @@ impl TaughtFill {
             },
         ))
     }
+}
+
+/// What [`SHARE`] and [`SLOPE`] go by.
+struct Tiles {
+    limited: Allocation<u32>,
+    sums: Allocation<TileSums>,
+    fits: Allocation<TileFit>,
+    tile: ComputePipeline,
+    fit: ComputePipeline,
 }
 
 /// The passes that mix pixels farther apart.
@@ -423,6 +438,18 @@ impl PixelFill {
         } else {
             None
         };
+        let tiles = if mode & (SHARE | SLOPE) != 0 {
+            let [w, h] = extent.map(|e| u64::from(e.div_ceil(FILL_TILE)));
+            Some(Tiles {
+                limited: device_local(device, u64::from(count), "limited samples")?,
+                sums: device_local(device, w * h, "fill tiles")?,
+                fits: device_local(device, w * h, "fill tile fits")?,
+                tile: pipeline("tile")?,
+                fit: pipeline("fit")?,
+            })
+        } else {
+            None
+        };
         Ok(Self {
             side,
             mode: mode & !(AWAY | KEEPS | KEPT),
@@ -442,6 +469,7 @@ impl PixelFill {
             taught,
             copies: None,
             wide,
+            tiles,
             gather: pipeline("gather")?,
             learn: pipeline("learn")?,
             fill: pipeline(&entry)?,
@@ -512,6 +540,9 @@ impl PixelFill {
                 .wide
                 .as_ref()
                 .map_or(GpuPtr::NULL, |w| w.pixels[1].gpu()),
+            limited: (self.tiles.as_ref()).map_or(GpuPtr::NULL, |t| t.limited.gpu()),
+            tiles: (self.tiles.as_ref()).map_or(GpuPtr::NULL, |t| t.sums.gpu()),
+            fits: (self.tiles.as_ref()).map_or(GpuPtr::NULL, |t| t.fits.gpu()),
             radiance: frame.radiance,
             radiance_store: frame.radiance_store,
             diffuse_albedo: frame.diffuse_albedo,
@@ -532,7 +563,9 @@ impl PixelFill {
                 | if mode & LIMIT != 0 { FILL_LIMIT } else { 0 }
                 | if mode & LEAVES != 0 { FILL_LEAVES } else { 0 }
                 | if mode & EVEN != 0 { FILL_EVEN } else { 0 }
-                | if mode & OWN != 0 { FILL_OWN } else { 0 },
+                | if mode & OWN != 0 { FILL_OWN } else { 0 }
+                | if mode & SHARE != 0 { FILL_SHARE } else { 0 }
+                | if mode & SLOPE != 0 { FILL_SLOPE } else { 0 },
             stride: self.stride,
             level: 0,
             ..bytemuck::Zeroable::zeroed()
@@ -555,6 +588,14 @@ impl PixelFill {
             [columns.div_ceil(8), rows.div_ceil(8), 1],
         );
         wait(list);
+        if let Some(tiles) = &self.tiles {
+            next(list, "fill tiles");
+            let [w, h] = extent.map(|e| e.div_ceil(FILL_TILE));
+            for kernel in [&tiles.tile, &tiles.fit] {
+                list.dispatch_inline(kernel, &root, [w.div_ceil(8), h.div_ceil(4), 1]);
+                wait(list);
+            }
+        }
         self.steps += u32::from(!frame.away);
         // Networks learned before start from what they know.
         let rate = if self.steps < 200 && mode & TAUGHT == 0 {

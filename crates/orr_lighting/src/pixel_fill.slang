@@ -43,6 +43,13 @@ import orr_lighting.nn_learn;
 [Host] public static const uint FILL_EVEN = 512;
 /// A pixel goes by the samples of its own turns, as soon as it has had some, over its neighbors'.
 [Host] public static const uint FILL_OWN = 1024;
+/// What samples have beyond a limit goes to all pixels around, in place of glowing at theirs.
+[Host] public static const uint FILL_SHARE = 2048;
+/// A light is corrected for how its surface was turned before others take it, by how light goes with
+/// the normal around it: a carved line keeps its shade.
+[Host] public static const uint FILL_SLOPE = 4096;
+/// The pixels on a side of a tile, for which `FILL_SHARE` and `FILL_SLOPE` gather what they go by.
+[Host] public static const uint FILL_TILE = 16;
 /// The passes of `widen`.
 [Host] public static const uint FILL_LEVELS = 3;
 
@@ -132,6 +139,26 @@ public struct KeptHead
     uint2 reserved0;
 }
 
+/// Sums over a tile's samples, a sixteenth less of them with every frame.
+public struct TileSums
+{
+    float number;
+    float light;              ///< luminance
+    float3 normal;
+    float3 squares;           ///< of the normal's x, y and z
+    float3 products;          ///< of its x and y, x and z, y and z
+    float3 bent;              ///< the normal times luminance
+    float3 cut;               ///< light beyond the limit
+}
+
+/// What the samples of a tile and the 8 around it say.
+public struct TileFit
+{
+    float4 slope;             ///< light over its mean is `x` plus the normal's product with `yzw`
+    float3 cut;               ///< the mean of the light beyond the limit
+    float light;              ///< the mean luminance of the rest
+}
+
 public struct FillRoot
 {
     KeptHead* kept;
@@ -149,6 +176,9 @@ public struct FillRoot
     uint* shown;              // this frame's
     WidePixel* wide;          // what `fill` or the pass of `widen` before left
     WidePixel* wider;         // what this one leaves
+    uint* limited;            // a block's sample's light up to its limit, as RGB9E5
+    TileSums* tiles;
+    TileFit* fits;
     TextureIndex radiance;
     WImage2D<float4> radiance_store;
     TextureIndex diffuse_albedo;
@@ -163,6 +193,8 @@ public struct FillRoot
     uint stride;              // blocks a thread of `learn` picks one of
     uint level;               // of `widen`, from 0
     uint home;                // of `KeptHead`
+    uint reserved0;
+    uint reserved1;
     uint4 crop;               // its origin, then its size
 }
 
@@ -224,9 +256,163 @@ public void gather_body(FillRoot r, uint2 block)
     {
         Recalled l = {};
         if (s.z > 0.0)
-            l = recall_at(r, pixel, surface_at(r, pixel));
+            l = recall_at(r, pixel, surface_at(r, pixel), LEVEL);
         r.last[index] = l.known ? luminance_rec2020(l.light) : -1.0;
     }
+}
+
+// The `TileFit.slope` of light that doesn't go with the normal.
+static const float4 LEVEL = float4(1.0, 0.0, 0.0, 0.0);
+// How far a sample may be over what is known of its surface, in standard deviations.
+static const float BEYOND = 10.0;
+
+public uint2 tiles_of(FillRoot r)
+{
+    return (r.view.extent + FILL_TILE - 1) / FILL_TILE;
+}
+
+// How much of the light around falls on a surface with the normal `n`.
+float lit(float4 slope, float3 n)
+{
+    return clamp(slope.x + dot(slope.yzw, n), 1.0 / 3.0, 3.0);
+}
+
+/// Limits the samples of a tile by what is known of their surfaces, and adds them to its sums.
+public void tile_body(FillRoot r, uint2 tile)
+{
+    uint2 count = blocks(r);
+    uint2 first = tile * (FILL_TILE / r.side);
+    uint2 end = min(first + FILL_TILE / r.side, count);
+    TileSums t = {};
+    if (r.before != nullptr)
+    {
+        t = r.tiles[tile.y * tiles_of(r).x + tile.x];
+        float kept = 15.0 / 16.0;
+        float light = kept * since_last(r);
+        t.number *= kept;
+        t.light *= light;
+        t.normal *= kept;
+        t.squares *= kept;
+        t.products *= kept;
+        t.bent *= light;
+        t.cut *= light;
+    }
+    for (uint y = first.y; y < end.y; y++)
+    {
+        for (uint x = first.x; x < end.x; x++)
+        {
+            uint index = y * count.x + x;
+            FillSample s = r.samples[index];
+            r.limited[index] = s.light;
+            if (!(s.z > 0.0))
+                continue;
+            float3 light = unpack_rgb9e5(s.light);
+            if ((r.mode & FILL_SHARE) != 0)
+            {
+                float around = 0.0;
+                float number = 0.0;
+                for (int k = 0; k < 9; k++)
+                {
+                    int2 at = int2(int(x), int(y)) + int2(k % 3, k / 3) - 1;
+                    if (k == 4 || any(at < 0) || any(at >= int2(count)))
+                        continue;
+                    FillSample o = r.samples[at.y * int(count.x) + at.x];
+                    around += o.z > 0.0 ? luminance_rec2020(unpack_rgb9e5(o.light)) : 0.0;
+                    number += o.z > 0.0 ? 1.0 : 0.0;
+                }
+                uint2 pixel = block_turn(r.frame, r.seed, r.side, uint2(x, y));
+                Recalled last = recall_at(r, pixel, surface_at(r, pixel), LEVEL);
+                if (last.known)
+                {
+                    float level = max(luminance_rec2020(last.light), around / max(number, 1.0));
+                    float3 within = limited(light, level * (1.0 + BEYOND * sqrt(last.past.spread)));
+                    t.cut += light - within;
+                    light = within;
+                    r.limited[index] = pack_rgb9e5(light);
+                }
+            }
+            float3 n = oct_decode_snorm16(s.normal);
+            float l = luminance_rec2020(light);
+            t.number += 1.0;
+            t.light += l;
+            t.normal += n;
+            t.squares += n * n;
+            t.products += n.xxy * n.yzz;
+            t.bent += l * n;
+        }
+    }
+    r.tiles[tile.y * tiles_of(r).x + tile.x] = t;
+}
+
+/// Finds how the light around a tile goes with the normal: the least squares of its samples, held
+/// to not at all by as much as a few of them say.
+public void fit_body(FillRoot r, uint2 tile)
+{
+    int2 count = int2(tiles_of(r));
+    TileSums t = {};
+    for (int k = 0; k < 9; k++)
+    {
+        int2 at = int2(tile) + int2(k % 3, k / 3) - 1;
+        if (any(at < 0) || any(at >= count))
+            continue;
+        TileSums o = r.tiles[at.y * count.x + at.x];
+        t.number += o.number;
+        t.light += o.light;
+        t.normal += o.normal;
+        t.squares += o.squares;
+        t.products += o.products;
+        t.bent += o.bent;
+        t.cut += o.cut;
+    }
+    TileFit f = { LEVEL, float3(0.0), 0.0 };
+    if (t.number > 0.0 && t.light > 0.0)
+    {
+        float3 n = t.normal / t.number;
+        f.light = t.light / t.number;
+        f.cut = t.cut / t.number;
+        if ((r.mode & FILL_SLOPE) != 0)
+        {
+            // The normal's covariance, a symmetric matrix, and its inverse by its cofactors.
+            float3 d = max(t.squares - t.normal * n, 0.0) + SPREAD;
+            float3 o = t.products - t.normal.xxy * n.yzz;
+            float3 bent = t.bent / f.light - t.normal;
+            float3 c = float3(d.y * d.z - o.z * o.z, o.y * o.z - o.x * d.z, o.x * o.z - o.y * d.y);
+            float3 e = float3(d.x * d.z - o.y * o.y, o.x * o.y - d.x * o.z, d.x * d.y - o.x * o.x);
+            float whole = d.x * c.x + o.x * c.y + o.y * c.z;
+            float3 slope = float3(dot(c, bent), c.y * bent.x + e.x * bent.y + e.y * bent.z, c.z * bent.x + e.y * bent.y + e.z * bent.z) / whole;
+            f.slope = float4(1.0 - dot(slope, n), slope);
+        }
+    }
+    r.fits[tile.y * uint(count.x) + tile.x] = f;
+}
+
+// Between the middles of the tiles around a pixel.
+TileFit fit_at(FillRoot r, uint2 pixel)
+{
+    TileFit f = { LEVEL, float3(0.0), 0.0 };
+    if ((r.mode & (FILL_SHARE | FILL_SLOPE)) == 0)
+        return f;
+    f.slope = float4(0.0);
+    int2 count = int2(tiles_of(r));
+    float2 at = (float2(pixel) + 0.5) / float(FILL_TILE) - 0.5;
+    int2 corner = int2(floor(at));
+    float2 t = at - floor(at);
+    for (int k = 0; k < 4; k++)
+    {
+        int2 tile = clamp(corner + int2(k & 1, k >> 1), int2(0), count - 1);
+        float w = ((k & 1) != 0 ? t.x : 1.0 - t.x) * ((k >> 1) != 0 ? t.y : 1.0 - t.y);
+        TileFit o = r.fits[tile.y * count.x + tile.x];
+        f.slope += w * o.slope;
+        f.cut += w * o.cut;
+        f.light += w * o.light;
+    }
+    return f;
+}
+
+// A block's sample's light, for others to take.
+float3 light_of(FillRoot r, uint index, FillSample s)
+{
+    return unpack_rgb9e5((r.mode & FILL_SHARE) != 0 ? r.limited[index] : s.light);
 }
 
 // The spread of samples on a surface not seen before, until enough of them tell: a few that are all
@@ -242,6 +428,7 @@ struct FillPixel<let M : int>
     float weight[M];          // how well the surfaces agree; 0 for none
     Past past;                // of the last frame's light, the last of `light`
     float most;               // luminance a sample may have
+    TileFit around;
 }
 
 // A pixel's surface.
@@ -306,12 +493,12 @@ struct Recalled
     bool known;
 }
 
-void recall(inout Recalled f, FillSample s, float w, inout float sum)
+void recall(inout Recalled f, FillSample s, float4 slope, float w, inout float sum)
 {
     if (!(s.z > 0.0))
         return;
     sum += w;
-    f.light += w * unpack_rgb9e5(s.light);
+    f.light += w / lit(slope, oct_decode_snorm16(s.normal)) * unpack_rgb9e5(s.light);
     Past p = unpack_past(s.more);
     f.past.frames += w * p.frames;
     f.past.spread += w * p.spread;
@@ -350,8 +537,9 @@ float2 motion_at(FillRoot r, uint2 pixel)
     return r.motion.get<Texture2D<float2>>().Load(int3(pixel, 0)) * float2(r.view.extent);
 }
 
-// The last frame's, from the four pixels around where the surface was.
-Recalled recall_at(FillRoot r, uint2 pixel, Surface here)
+// The last frame's, from the four pixels around where the surface was, corrected by the `slope` of
+// the light there.
+Recalled recall_at(FillRoot r, uint2 pixel, Surface here, float4 slope)
 {
     Recalled f = {};
     float2 was = float2(pixel) + motion_at(r, pixel);
@@ -366,17 +554,17 @@ Recalled recall_at(FillRoot r, uint2 pixel, Surface here)
         {
             FillSample s = kept(r, corner + int2(k & 1, k >> 1), here.z, here.world_n, slack);
             float bilinear = ((k & 1) != 0 ? t.x : 1.0 - t.x) * ((k >> 1) != 0 ? t.y : 1.0 - t.y);
-            recall(f, s, bilinear, sum);
+            recall(f, s, slope, bilinear, sum);
         }
         // Along an edge the jitter shows one surface, then the other: what this one had is beside it.
         if (sum <= 0.01)
         {
             for (int k = 0; k < 16; k++)
-                recall(f, kept(r, corner + int2(k & 3, k >> 2) - 1, here.z, here.world_n, slack), 1.0, sum);
+                recall(f, kept(r, corner + int2(k & 3, k >> 2) - 1, here.z, here.world_n, slack), slope, 1.0, sum);
         }
         if (sum > 0.01)
         {
-            f.light *= since_last(r) / sum;
+            f.light *= since_last(r) * lit(slope, here.world_n) / sum;
             f.past.frames /= sum;
             f.past.spread /= sum;
             f.past.noise /= sum;
@@ -400,6 +588,8 @@ FillPixel<NEAR + 1> fill_pixel(FillRoot r, uint2 pixel, bool skip_own, out half 
     if (!(f.z > 0.0))
         return f;
     f.albedo = albedo_at(r, pixel);
+    f.around = fit_at(r, pixel);
+    float facing = lit(f.around.slope, here.world_n);
     uint2 count = blocks(r);
     int2 block = int2(pixel / r.side);
     // By insertion.
@@ -426,7 +616,7 @@ FillPixel<NEAR + 1> fill_pixel(FillRoot r, uint2 pixel, bool skip_own, out half 
         float d2 = dot(d, d);
         Surface there = surface_of(r, s, q);
         float w = agreement(r, here.p, here.n, there.p, there.n, here.texel * float(r.side));
-        float3 c = unpack_rgb9e5(s.light);
+        float3 c = facing / lit(f.around.slope, oct_decode_snorm16(s.normal)) * light_of(r, at.y * count.x + at.x, s);
         int k = NEAR - 1;
         if (d2 >= near2[k])
             continue;
@@ -446,7 +636,7 @@ FillPixel<NEAR + 1> fill_pixel(FillRoot r, uint2 pixel, bool skip_own, out half 
         f.weight[k] = max(w, (r.mode & FILL_LEAVES) != 0 ? 1e-7 : 1e-4);
         found++;
     }
-    Recalled last = recall_at(r, pixel, here);
+    Recalled last = recall_at(r, pixel, here, f.around.slope);
     f.light[NEAR] = last.light;
     f.weight[NEAR] = last.known ? 1.0 : 0.0;
     f.past = last.past;
@@ -786,7 +976,7 @@ public void fill_block_body<let S : int, let A : int, let M : int, let I : int, 
         here[i] = {};
         if (inside && all(pixel < extent))
             here[i] = surface_at(r, pixel);
-        held[i] = recall_at(r, pixel, here[i]);
+        held[i] = recall_at(r, pixel, here[i], LEVEL);
         bool known = held[i].known;
         float frames = known ? held[i].past.frames : 0.0;
         static const int AT = 4 * N + 6;
@@ -874,6 +1064,9 @@ void finish<let M : int, let O : int>(FillRoot r, uint2 pixel, FillPixel<M> f, f
         bool ran = own_light(r, pixel, f.albedo, own);
         if (ran)
         {
+            uint2 block = pixel / r.side;
+            if ((r.mode & FILL_SHARE) != 0 && is_turn(r, pixel))
+                own = unpack_rgb9e5(r.limited[block.y * blocks(r).x + block.x]);
             if (luminance_rec2020(own) > f.most)
             {
                 own = limited(own, f.most);
@@ -910,8 +1103,14 @@ void finish<let M : int, let O : int>(FillRoot r, uint2 pixel, FillPixel<M> f, f
         s.more = pack_past(past);
         wide.light = s.light;
         wide.own = pack_own(share, past.noise);
-        if ((r.mode & FILL_WIDE) == 0 && (!ran || (r.mode & FILL_DENOISE) != 0))
-            show(r, pixel, c, f.albedo);
+        if ((r.mode & FILL_WIDE) == 0 && (!ran || (r.mode & (FILL_DENOISE | FILL_SHARE)) != 0))
+        {
+            float3 shown = ran && (r.mode & FILL_DENOISE) == 0 ? own : c;
+            // By as much as the light there is of that around: a shadow gets little.
+            if ((r.mode & FILL_SHARE) != 0 && f.around.light > 0.0)
+                shown += f.around.cut * min(luminance_rec2020(c) / f.around.light, 4.0);
+            show(r, pixel, shown, f.albedo);
+        }
     }
     r.after[index] = s;
     if ((r.mode & FILL_WIDE) != 0)
