@@ -217,7 +217,8 @@ impl WorldCache {
                 } else {
                     CACHE_RESPONSIVE_SAMPLES
                 },
-                _pad0: 0,
+                // Well before the resolve evicts it, so a cell only the camera sees stays.
+                idle: s.cell_lifetime / 2,
             },
         );
         let root = self.resolve_roots.write(

@@ -134,13 +134,24 @@ impl Cache {
         write: impl FnOnce(&mut SceneWriter<'_>),
         samples: &[(u64, [f32; 3])],
     ) -> Vec<Cell> {
+        self.frame_seen(write, samples, &[])
+    }
+
+    /// [`Self::frame`], with the samples `seen` of paths' first vertices added after `samples`.
+    fn frame_seen(
+        &mut self,
+        write: impl FnOnce(&mut SceneWriter<'_>),
+        samples: &[(u64, [f32; 3])],
+        seen: &[(u64, [f32; 3])],
+    ) -> Vec<Cell> {
         self.scene.write(|w, _| write(w));
-        let samples: Vec<_> = samples
-            .iter()
-            .map(|&(key, v)| cache_probe::CacheSample {
+        let bounces = samples.iter().map(|&s| (s, 0));
+        let samples: Vec<_> = bounces
+            .chain(seen.iter().map(|&s| (s, 1)))
+            .map(|((key, v), fills)| cache_probe::CacheSample {
                 key: [key as u32, (key >> 32) as u32],
+                fills,
                 _pad0: 0,
-                _pad1: 0,
                 value: [v[0], v[1], v[2], 0.0],
             })
             .collect();
@@ -805,9 +816,41 @@ fn a_cell_under_skewed_static_noise_stays_unbiased() {
     assert_clean();
 }
 
-/// Real steps (`0 -> 1`, `1 -> 1000` past the 256x firefly guard, post-spike `1 -> 2` / `1 -> 0`,
-/// and moderate `1 -> 1.35`) all trigger responsive history within 30 frames, while a single 10x
-/// firefly spike does not.
+/// A cell that both bounces and the camera see holds the bounces' light, and one that only the
+/// camera sees stays in the cache and follows its light.
+#[test]
+fn the_camera_feeds_the_cells_no_bounce_reaches() {
+    let mut cache = Cache::new(settings(6, 10));
+    let keys: Vec<_> = spread_keys(&cache, 2)
+        .iter()
+        .map(|k| (key64(k), k.check))
+        .collect();
+    let run = |cache: &mut Cache, frames: u32, light: f32| {
+        let mut held = [0.0; 2];
+        for frame in 0..frames {
+            let camera: Vec<_> = (0..8).map(|i| (keys[i % 2].0, [3.0 * light; 3])).collect();
+            let cells = cache.frame_seen(|_| {}, &[(keys[0].0, [light; 3])], &camera);
+            if light > 1.0 || frame > 0 {
+                held = [0, 1].map(|i| {
+                    let cell = cells.iter().find(|c| c.check == keys[i].1);
+                    cell.unwrap_or_else(|| panic!("cell {i} is gone in frame {frame}"))
+                        .radiance[1]
+                });
+            }
+        }
+        held
+    };
+    let [both, camera] = run(&mut cache, 200, 1.0);
+    assert!((both - 1.0).abs() < 0.05, "holds {both} of the bounces' 1");
+    assert!((camera - 3.0).abs() < 0.05, "holds {camera} of 3");
+    let [both, camera] = run(&mut cache, 150, 2.0);
+    assert!((both - 2.0).abs() < 0.1, "reached {both} of 2");
+    assert!((camera - 6.0).abs() < 0.3, "reached {camera} of 6");
+    assert_clean();
+}
+
+/// Real steps (`0 -> 1`, `1 -> 1000`, post-spike `1 -> 2` / `1 -> 0`, and moderate `1 -> 1.35`) all
+/// trigger responsive history within 30 frames, while a single 10x firefly spike does not.
 #[test]
 fn a_dim_or_spiked_cell_stays_responsive_to_lighting_changes() {
     let mut cache = Cache::new(WorldCacheSettings {

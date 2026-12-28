@@ -27,8 +27,8 @@ struct KeyOut
 struct CacheSample
 {
     uint2 key;
+    uint fills;             // 1: of a path's first vertex
     uint _pad0;
-    uint _pad1;
     float4 value;
 }
 
@@ -71,7 +71,7 @@ void keys(uint3 id: SV_DispatchThreadID)
 void add()
 {
     for (uint i = 0; i < root.count; i++)
-        cache_add(root.cache, root.samples[i].key, root.samples[i].value.xyz, float3(1.0));
+        cache_add(root.cache, root.samples[i].key, root.samples[i].value.xyz, float3(1.0), CACHE_SAMPLE_PARTS, true, root.samples[i].fills != 0);
 }
 
 [shader("compute")]

@@ -1332,7 +1332,7 @@ public struct CacheUpdate
         for (uint i = 0; i < count; i++)
         {
             float3 sample = (radiance - before[i]) * scale[i];
-            cache_add_up(r.cache, r.scene, keys[i], carry[i], r.frame, sample, unpack_rgb9e5(albedo[i]));
+            cache_add_up(r.cache, r.scene, keys[i], carry[i], r.frame, sample, unpack_rgb9e5(albedo[i]), i == 0);
         }
     }
 }
@@ -1595,8 +1595,9 @@ public void first_vertex_view<S : ISurfaces>(PathRoot r, uint2 pixel, inout Samp
         bool found = cache_lookup(r.cache, r.scene, cell, x1.surface.position, cache_normal(x1.surface), rng, cached);
         if (r.mode == PATH_CACHE)
         {
-            LobeAlbedo albedo = shades_hair(x1.surface) ? strand_bsdf(r.scene, x1).albedo() : vertex_bsdf(x1, x1.surface.bsdf).albedo();
-            radiance = pre_exposure * cache_albedo(albedo, x1.surface.bsdf) * cached;
+            BsdfParams p = x1.surface.bsdf;
+            float3 albedo = shades_hair(x1.surface) ? strand_bsdf(r.scene, x1).mean_albedo(p) : bsdf_mean_albedo(p);
+            radiance = pre_exposure * albedo * cached;
         }
         else
             radiance = float3(float(cell.level), found ? 1.0 : 0.0, unit_float(cache_hash(cell.key) * 2654435761u));
