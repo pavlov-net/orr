@@ -210,7 +210,9 @@ public struct GBufferGpu
     /// meet: its first visible clusters are its pixels', one each in rows of `extent.x`, and its
     /// raster's lists hold particle and smoke clusters alone.
     uint traced;
-    uint _pad;                ///< zero
+    /// R16F: the linear depth in m that what a pixel shows had in the last frame's view, less its
+    /// depth now; 0 for the sky. IMAGE_NONE for a view that keeps none.
+    WImage2D<float> depth_change;
 }
 
 /// Pixels per side of a `GBufferGpu.layer_tiles` tile.

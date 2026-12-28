@@ -9,7 +9,7 @@ use orr::pack::material::Material;
 use orr::pack::{AssetId, Target};
 use orr::scene::{
     DirectionalLight, DiscProfile, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Light,
-    LightId, PackSource, SceneDesc, SceneId, Shaping, TransformGroupDesc,
+    PackSource, SceneDesc, SceneId, Shaping, TransformGroupDesc,
 };
 use orr::{FrameDesc, Renderer};
 use orr_cook::{ArchiveSpec, AssetSpec, Manifest, MeshSettings, Source};
@@ -46,8 +46,6 @@ pub struct Town {
     pub scene: SceneId,
     /// The last frame id `load` used.
     pub frame: u64,
-    /// The lamps, spotlights and windows.
-    pub lights: Vec<(LightId, Light)>,
 }
 
 impl Town {
@@ -102,28 +100,17 @@ impl Town {
             user_tag: 0,
         })
         .expect("instances");
-        let mut distant = directional_lights();
-        // The recorder's daylight: the moon gives as many lux as `ORR_TOWN_SUN` says.
-        if let Ok(lux) = std::env::var("ORR_TOWN_SUN") {
-            distant[0].illuminance = Vec3::splat(lux.parse().expect("ORR_TOWN_SUN: lux"));
-        }
-        for light in distant.map(Light::Directional) {
-            w.add_light(&light).expect("light");
-        }
-        let mut added = Vec::new();
-        for light in lights(if bulbs > 0 { 0.1 } else { 1.0 })
+        for light in directional_lights()
             .into_iter()
+            .map(Light::Directional)
+            .chain(lights(if bulbs > 0 { 0.1 } else { 1.0 }))
             .chain(string_lights(bulbs))
         {
-            added.push((w.add_light(&light).expect("light"), light));
+            w.add_light(&light).expect("light");
         }
         drop(w);
         f.end().expect("end frame");
-        Self {
-            scene,
-            frame,
-            lights: added,
-        }
+        Self { scene, frame }
     }
 }
 

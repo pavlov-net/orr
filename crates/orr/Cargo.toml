@@ -14,7 +14,7 @@ categories = ["rendering::engine", "graphics"]
 links = "orr"
 
 [features]
-default = ["compile-kernels", "dlss", "metalfx"]
+default = ["compile-kernels", "dlss", "metalfx", "oidn"]
 # orr_gpu's `compile-kernels`: compiles kernel code the packs and the kernel store lack.
 compile-kernels = ["orr_gpu/compile-kernels"]
 # orr_output's `dlss`: DLSS ray reconstruction and frame generation where the target has Vulkan.
@@ -23,6 +23,8 @@ dlss = ["orr_output/dlss"]
 dlss-debug-overlay = ["orr_output/dlss-debug-overlay"]
 # orr_output's `metalfx`: MetalFX ray reconstruction, upscaling and frame interpolation on Apple.
 metalfx = ["orr_output/metalfx"]
+# orr_output's `oidn`: Open Image Denoise's ray reconstruction where the target has Vulkan.
+oidn = ["orr_output/oidn"]
 # Recompiles kernels whose sources change and swaps their pipelines at step 1, for dev builds.
 hot-reload = ["orr_scene/hot-reload"]
 # orr_output's `pcl-stats`: PCL Stats events for every display.
@@ -41,8 +43,6 @@ orr_output.workspace = true
 orr_math.workspace = true
 thiserror.workspace = true
 log.workspace = true
-nv-flip.workspace = true
-png.workspace = true
 
 [build-dependencies]
 orr_shaders = { workspace = true, features = ["build"] }

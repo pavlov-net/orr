@@ -1045,7 +1045,7 @@ fn the_path_mask_is_what_a_specialized_view_asks_for() {
 fn specialized_masks(pack: Arc<[u8]>, lightings: &[ViewLighting]) -> Vec<u128> {
     let d = device();
     let mut r = Renderer::new(d, renderer_desc()).unwrap();
-    assert!(r.set_reconstruction(Passthrough(Arc::default())));
+    assert!(r.set_reconstruction(Passthrough::default()));
     let loading = r.loading();
     let workers: Vec<_> = Vec::from_fn(8, |_| {
         let l = Arc::clone(&loading);
@@ -1373,13 +1373,19 @@ fn a_camera_cut_starts_exposure_over_at_its_reference() {
     assert_clean();
 }
 
-/// Ray reconstruction's stand-in at the output size: it passes the radiance through and
-/// notes each evaluation's reset.
-struct Passthrough(Arc<Mutex<Vec<bool>>>);
+/// Ray reconstruction's stand-in at the output size: it passes the radiance through, or with
+/// `shows` gives an image of its own, gray and pre-exposed, row by row, and notes each evaluation's
+/// reset.
+#[derive(Default)]
+struct Passthrough {
+    resets: Arc<Mutex<Vec<bool>>>,
+    shows: Option<Vec<f32>>,
+}
 
 struct PassthroughFeature {
     size: [u32; 2],
     texels: Allocation<[u16; 4]>,
+    shows: bool,
     resets: Arc<Mutex<Vec<bool>>>,
 }
 
@@ -1413,11 +1419,22 @@ impl ReconstructionBackend for Passthrough {
         _: [u32; 2],
         output: [u32; 2],
     ) -> orr_output::Result<Box<dyn ReconstructionFeature>> {
-        let texels = u64::from(output[0] * output[1]);
+        let count = u64::from(output[0] * output[1]);
+        let kind = match self.shows {
+            Some(_) => MemoryKind::Upload,
+            None => MemoryKind::DeviceLocal,
+        };
+        let mut texels = device().gpu_malloc::<[u16; 4]>(kind, count, "passthrough")?;
+        if let Some(image) = &self.shows {
+            for (texel, value) in texels.as_mut_slice().unwrap().iter_mut().zip(image) {
+                *texel = [half::f16::from_f32(*value).to_bits(); 4];
+            }
+        }
         Ok(Box::new(PassthroughFeature {
             size: output,
-            texels: device().gpu_malloc(MemoryKind::DeviceLocal, texels, "passthrough")?,
-            resets: Arc::clone(&self.0),
+            texels,
+            shows: self.shows.is_some(),
+            resets: Arc::clone(&self.resets),
         }))
     }
 }
@@ -1450,11 +1467,104 @@ impl ReconstructionFeature for PassthroughFeature {
     ) -> orr_output::Result<()> {
         self.resets.lock().unwrap().push(inputs.reset);
         let whole = TextureRegion::whole_mip(inputs.color.desc(), 0);
-        list.copy_from_texture(self.texels.gpu().cast(), inputs.color, &whole);
-        list.barrier(Stages::TRANSFER, Stages::TRANSFER, Hazards::empty());
+        if !self.shows {
+            list.copy_from_texture(self.texels.gpu().cast(), inputs.color, &whole);
+            list.barrier(Stages::TRANSFER, Stages::TRANSFER, Hazards::empty());
+        }
         list.copy_to_texture(inputs.output, &whole, self.texels.gpu().cast());
         Ok(())
     }
+}
+
+/// Faint light that ray reconstruction leaves in a black sky doesn't move the view's exposure,
+/// without hooks and with hooks that draw nothing.
+#[test]
+fn light_ray_reconstruction_leaves_in_a_black_sky_is_not_metered() {
+    const LIT: f32 = 0.25;
+    let d = device();
+    let mut r = Renderer::new(d, renderer_desc()).unwrap();
+    let mut shown = vec![LIT; 320 * 240];
+    shown[..320 * 120].fill(LIT * 1e-4);
+    assert!(r.set_reconstruction(Passthrough {
+        shows: Some(shown),
+        ..Passthrough::default()
+    }));
+    let loading = r.loading();
+    let worker = {
+        let l = Arc::clone(&loading);
+        std::thread::spawn(move || l.run_worker())
+    };
+    let mut frame = 0;
+    let mount = mount_pack(&mut r, &floor_and_box(), &mut frame);
+    let models = ["floor", "box"].map(|name| r.model(mount, AssetId::from_name(name)).unwrap());
+    let scene = r
+        .create_scene(&SceneDesc::default(), &Default::default())
+        .unwrap();
+    let history = r.create_view_history().unwrap();
+    r.wait_paths().unwrap();
+    let usage = TextureUsage::SAMPLED | TextureUsage::STORAGE;
+    let image = d
+        .create_texture(
+            &TextureDesc::d2(Format::Rgba16Float, 320, 240, usage),
+            TextureMemory::Dedicated,
+            "view image",
+        )
+        .unwrap();
+    let start = Exposure::default().start().pre_exposure;
+    let expected = orr_output::ev100_from_luminance(LIT / start);
+    for hooked in [false, true] {
+        frame += 1;
+        let listed = [scene];
+        let mut f = r
+            .begin_frame(FrameDesc {
+                time: time(frame),
+                scenes: &listed,
+                display: None,
+            })
+            .unwrap();
+        if !hooked {
+            place_floor_and_box(&f, scene, models);
+        }
+        f.update_scenes(&mut |_| {}).unwrap();
+        let mut transparency = |_: &mut TransparencyPass<'_, '_>, _| {};
+        let mut scene_referred = |_: &mut HookPass<'_, '_>| {};
+        let mut hooks = ViewHooks::default();
+        if hooked {
+            hooks.transparency = Some(&mut transparency);
+            hooks.scene_referred = Some(&mut scene_referred);
+        }
+        // Level, so the upper half shows the sky alone.
+        let view = LitView {
+            rotation: Quat::IDENTITY,
+            camera_cut: true,
+            ..view_of(scene, history, DVec3::new(0.0, 2.0, 4.0), &image)
+        };
+        f.render_view(
+            &view,
+            &ViewLighting::default(),
+            &ViewOutput::default(),
+            &mut hooks,
+        )
+        .unwrap();
+        wait(f.end().unwrap());
+        frame += 1;
+        let f = r
+            .begin_frame(FrameDesc {
+                time: time(frame),
+                scenes: &listed,
+                display: None,
+            })
+            .unwrap();
+        let metered = f.exposure_telemetry(history).unwrap().metered_ev100;
+        assert!(
+            metered.is_some_and(|ev100| (ev100 - expected).abs() < 0.01),
+            "hooks {hooked}: {metered:?} of {expected}"
+        );
+        wait(f.end().unwrap());
+    }
+    loading.stop_workers();
+    worker.join().unwrap();
+    assert_clean();
 }
 
 /// One frame of a sequence: whether the scene's light is on, whether the frame is a camera
@@ -1564,7 +1674,10 @@ fn resets_on_steps(frames_in_flight: u32) {
     };
     let mut r = Renderer::new(d, desc).unwrap();
     let resets = Arc::new(Mutex::new(Vec::new()));
-    assert!(r.set_reconstruction(Passthrough(Arc::clone(&resets))));
+    assert!(r.set_reconstruction(Passthrough {
+        resets: Arc::clone(&resets),
+        shows: None,
+    }));
     let loading = r.loading();
     let worker = {
         let l = Arc::clone(&loading);
@@ -2124,7 +2237,7 @@ fn render_view_blurs_by_the_circle_of_confusion_of_its_lens() {
 
     let d = device();
     let mut r = Renderer::new(d, renderer_desc()).unwrap();
-    assert!(r.set_reconstruction(Passthrough(Arc::default())));
+    assert!(r.set_reconstruction(Passthrough::default()));
     let _workers = Workers::with_loading(r.loading(), 1);
     let mut frame = 0;
     let mount = mount_pack(&mut r, &lamp(), &mut frame);

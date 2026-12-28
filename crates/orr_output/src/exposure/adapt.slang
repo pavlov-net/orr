@@ -24,6 +24,9 @@ static const uint STATE_SET = 1;
 static const float CCT_MIN = 2500.0;
 static const float CCT_MAX = 7000.0;
 static const float DUV_LIMIT = 0.05;
+// Stops above the mean light a denoiser leaves in a black sky from which light there counts as the
+// scene's: what it leaves spreads over a few stops about its mean.
+static const float LEFT_STOPS = 4.0;
 
 struct AdaptParams
 {
@@ -139,6 +142,51 @@ struct Metered
     float2 xy;
 }
 
+// The meter's sums of one bin.
+struct Bin
+{
+    float weight;
+    float offset;
+    float2 xy;
+}
+
+// The histogram, read by a lane for each bin.
+static groupshared Bin bins[HISTOGRAM_BINS];
+
+// The sums at `words`, which are cleared for the next frame.
+Bin take_bin(uint* words)
+{
+    Bin bin = { float(*words), wide(words + 1), float2(wide(words + 3), wide(words + 5)) };
+    for (uint w = 0; w < HISTOGRAM_WORDS; w++)
+        *(words + w) = 0;
+    return bin;
+}
+
+// Takes bin `b`, with the light in a black sky where that isn't below `sky_ev100`.
+Bin metered_bin(AdaptParams* p, uint b, float sky_ev100)
+{
+    Bin bin = take_bin(root.histogram + HISTOGRAM_WORDS * b);
+    Bin sky = take_bin(root.histogram + HISTOGRAM_WORDS * (HISTOGRAM_BINS + b));
+    if (p.ev_min + float(b) * p.bin_ev >= sky_ev100)
+    {
+        bin.weight += sky.weight;
+        bin.offset += sky.offset;
+        bin.xy += sky.xy;
+    }
+    return bin;
+}
+
+// The EV100 from which light in a black sky counts, no higher than the top bin, which holds all light
+// above the range.
+float black_sky_ev100(AdaptParams* p)
+{
+    uint* left = root.histogram + HISTOGRAM_LEFT;
+    if (*left == 0)
+        return p.ev_min;
+    float mean = wide(left + 1) / (float(*left) * BIN_OFFSET_STEPS);
+    return p.ev_min + min(mean * p.bin_ev + LEFT_STOPS, float(HISTOGRAM_BINS - 1) * p.bin_ev);
+}
+
 // False when the histogram is empty.
 bool histogram_mean(AdaptParams* p, out Metered m)
 {
@@ -147,7 +195,7 @@ bool histogram_mean(AdaptParams* p, out Metered m)
     m.xy = D65_XY;
     float total = 0.0;
     for (uint b = 0; b < HISTOGRAM_BINS; b++)
-        total += float(*(root.histogram + HISTOGRAM_WORDS * b));
+        total += bins[b].weight;
     if (total == 0.0)
         return false;
     float low = p.filter_low * total;
@@ -158,18 +206,18 @@ bool histogram_mean(AdaptParams* p, out Metered m)
     float3 yxy = 0.0;
     for (uint b = 0; b < HISTOGRAM_BINS; b++)
     {
-        uint* bin = root.histogram + HISTOGRAM_WORDS * b;
-        float count = float(*bin);
+        Bin bin = bins[b];
+        float count = bin.weight;
         if (count == 0.0)
             continue;
         float w = min(below + count, high) - max(below, low);
         below += count;
         if (w <= 0.0)
             continue;
-        float ev = p.ev_min + (float(b) + (wide(bin + 1) / count + 0.5) / BIN_OFFSET_STEPS) * p.bin_ev;
+        float ev = p.ev_min + (float(b) + (bin.offset / count + 0.5) / BIN_OFFSET_STEPS) * p.bin_ev;
         sum += w * ev;
         weight += w;
-        float2 xy = float2(wide(bin + 3), wide(bin + 5)) / (count * CHROMA_STEPS);
+        float2 xy = bin.xy / (count * CHROMA_STEPS);
         yxy += w * luminance_from_ev100(ev) * float3(xy, 1.0);
     }
     if (weight <= 0.0)
@@ -226,10 +274,16 @@ float2 white_target(AdaptParams* p, Metered m, SkyStats sky)
 }
 
 [shader("compute")]
-[numthreads(1, 1, 1)]
-void main()
+[numthreads(HISTOGRAM_BINS, 1, 1)]
+void main(uint lane: SV_GroupIndex)
 {
     AdaptParams* p = root.params;
+    bins[lane] = metered_bin(p, lane, black_sky_ev100(p));
+    AllMemoryBarrierWithGroupSync();
+    if (lane != 0)
+        return;
+    for (uint w = 0; w < 3; w++)
+        *(root.histogram + HISTOGRAM_LEFT + w) = 0;
     ViewConstants* view = root.view;
     ExposureState cur = *(view.exposure + view.exposure_newest);
     float dt = view.delta_time;
@@ -330,6 +384,4 @@ void main()
     t.dark = p.mode == MODE_AUTO && !metered ? 1 : 0;
     t.sky = sky;
     *root.telemetry = t;
-    for (uint w = 0; w < HISTOGRAM_BINS * HISTOGRAM_WORDS; w++)
-        *(root.histogram + w) = 0;
 }

@@ -46,7 +46,7 @@ use orr_examples::shaders::slab;
 use orr_examples::window::Window;
 use orr_examples::{Capture, Options, Workers, assert_clean, device, fixed_time, mount_at};
 
-const HEADLESS_EXTENT: [u32; 2] = [1920, 1080];
+const HEADLESS_EXTENT: [u32; 2] = [480, 270];
 const HEADLESS_FRAMES: u64 = 120;
 /// The frame id the scene is created in, after the pack has mounted.
 const FIRST_FRAME: u64 = 500;
@@ -109,9 +109,6 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         .as_ref()
         .map(|w| w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight));
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
-    if std::env::var_os("ORR_REC").is_some() {
-        orr_examples::enable_reconstruction(&mut renderer);
-    }
     let _workers = Workers::machine(renderer.loading());
     let sea: u32 = options
         .value("--sea")

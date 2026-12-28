@@ -228,6 +228,13 @@ public float2 moved_motion(ViewConstants* v, float3 q, float3 previous_q, float 
     return motion_between(previous, current);
 }
 
+// The linear depth in m of `moved_motion`'s point in the last frame's view, less that in this one.
+public float moved_depth_change(ViewConstants* v, float3 q, float3 previous_q)
+{
+    float3 previous = mul(v.prev_view_from_world_rotation, float4(previous_q + v.eye_motion.xyz, 0.0));
+    return view_from_relative(v, q).z - previous.z;
+}
+
 // `moved_motion` of the static point seen `distance` m along `dir` from the eye, infinite toward
 // the sky.
 public float2 seen_motion(ViewConstants* v, float3 dir, float distance)

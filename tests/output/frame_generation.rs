@@ -571,6 +571,7 @@ mod lens_distortion {
                     &ExposurePass {
                         source: self.radiance.sampled,
                         extent: OUT,
+                        denoised: None,
                         view: self.constants.gpu(),
                         sky: self.sky.gpu(),
                         frame: self.frame,

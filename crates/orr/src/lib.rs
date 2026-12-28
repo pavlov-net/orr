@@ -78,6 +78,8 @@
 //!   targets (`orr_output/dlss`).
 //! - `metalfx` *(default)* — enables MetalFX ray reconstruction, upscaling and frame
 //!   interpolation on Apple targets (`orr_output/metalfx`).
+//! - `oidn` *(default)* — enables Open Image Denoise's ray reconstruction on Vulkan targets, for
+//!   GPUs without DLSS (`orr_output/oidn`).
 //! - `hot-reload` — watches and reloads modified Slang kernels between frames in dev builds.
 //! - `dlss-debug-overlay` — loads NVIDIA NGX development DLLs to draw the DLSS overlay.
 //! - `pcl-stats` — emits Windows PCL Stats markers alongside Reflex.
@@ -129,7 +131,6 @@ use orr_scene::{
 };
 
 mod probe;
-pub mod record;
 
 pub use probe::PixelProbe;
 use probe::{ProbeAt, record_probe, take_probe};
@@ -1331,22 +1332,6 @@ impl Renderer {
     /// display's slot for it.
     pub fn begin_frame<'a>(&'a mut self, desc: FrameDesc<'a>) -> Result<Frame<'a>> {
         let _zone = orr_gpu::zone!("begin_frame");
-        if record::active() {
-            let frame = self.scenes.stats().frame;
-            let lit = self.lighting.scenes.values().find_map(|s| s.stats(frame));
-            let caustics = lit.map_or_default(|l| l.caustics);
-            let views = &mut self.output.views;
-            let exact = record::begin(
-                self.scenes.device(),
-                self.scenes.stats(),
-                [caustics.started, caustics.read, caustics.fresh],
-                |history, completed| {
-                    let view = views.get_mut(&history);
-                    view.map_or_else(Vec::new, |v| v.output.screenshots(completed))
-                },
-            );
-            self.scenes.set_exact_timing(exact);
-        }
         let poll = orr_gpu::zone!("poll path kernels");
         self.lighting.paths.poll();
         drop(poll);
@@ -1425,6 +1410,12 @@ impl<'a> Frame<'a> {
     /// orr's frame id: strictly increasing from 1.
     pub fn id(&self) -> u64 {
         self.scenes.id()
+    }
+
+    /// The newest frame whose work had completed when this one began: what a readback recorded
+    /// into that frame or an earlier one holds can be read.
+    pub fn completed(&self) -> u64 {
+        self.scenes.completed()
     }
 
     /// The exposure telemetry of the view's newest completed render. Read it before the
@@ -1704,10 +1695,6 @@ impl<'a> Frame<'a> {
         lighting: &ViewLighting,
         output: &ViewOutput,
     ) -> Result<()> {
-        if record::active() {
-            let (view, lighting, output) = record::settings(view, lighting, output);
-            return self.resolve_view(&view, &lighting, &output).map(|_| ());
-        }
         self.resolve_view(view, lighting, output).map(|_| ())
     }
 
@@ -1845,28 +1832,6 @@ impl<'a> Frame<'a> {
         output: &ViewOutput,
         hooks: &mut ViewHooks<'_>,
     ) -> Result<RenderedView> {
-        if record::active() {
-            let (view, lighting, output) = record::settings(view, lighting, output);
-            let id = self.scenes.id();
-            // An example's running average would mix the settings.
-            hooks.scene_referred = None;
-            let mut rendered = self.render_view_with(&view, &lighting, &output, hooks)?;
-            let exact = rendered.exact_paths && !rendered.compiling;
-            record::rendered(view.history, id, exact);
-            rendered.exact_paths = true;
-            return Ok(rendered);
-        }
-        self.render_view_with(view, lighting, output, hooks)
-    }
-
-    /// [`Frame::render_view`], with the settings it takes.
-    fn render_view_with(
-        &mut self,
-        view: &LitView<'_>,
-        lighting: &ViewLighting,
-        output: &ViewOutput,
-        hooks: &mut ViewHooks<'_>,
-    ) -> Result<RenderedView> {
         let _zone = orr_gpu::zone!("render_view");
         if let Paths::Failed(e) = &self.lighting.paths {
             return Err(Error::PathKernels(Arc::clone(e)));
@@ -1947,6 +1912,7 @@ impl<'a> Frame<'a> {
             roughness: reads.roughness,
             specular_hit_distance: reads.specular_hit_distance,
             depth_of_field: reads.depth_of_field_guide,
+            depth_change: reads.depth_change,
         };
         let reference = lighting.reference.is_some();
         let mut requests = LightingView::requests(render, reconstructed, reference, extra);
@@ -2174,6 +2140,7 @@ impl<'a> Frame<'a> {
                         color_before_transparency: None,
                         depth: paths.depth(),
                         motion: paths.motion(),
+                        depth_change: paths.depth_change(),
                         diffuse_albedo: paths.diffuse_albedo(),
                         specular_albedo: paths.specular_albedo(),
                         normal_roughness: paths.normal_roughness(),
@@ -2278,12 +2245,27 @@ impl<'a> Frame<'a> {
             )?;
         }
         arena.enter(ViewStep::Exposure, list);
+        let denoised = reconstructed.then(|| output::Denoised {
+            radiance: match state.output.depth_of_field_color_index() {
+                Some(blurred) if dof_guides => blurred,
+                _ => paths.radiance_index(),
+            },
+            overlay: overlay
+                .as_ref()
+                .filter(|_| !dof_guides)
+                .map_or(TextureIndex::NONE, |(_, sampled)| *sampled),
+            output: match set.scene_referred {
+                true => chain.linear,
+                false => TextureIndex::NONE,
+            },
+        });
         kernels.exposure(
             list,
             &mut state.output,
             &ExposurePass {
                 source: chain.rr_output,
                 extent,
+                denoised,
                 view: raster.view,
                 sky: raster.sky_stats,
                 frame: id,

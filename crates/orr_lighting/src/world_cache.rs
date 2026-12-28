@@ -64,7 +64,7 @@ pub(crate) struct WorldCache {
     clear: bool,
     /// [`orr_scene::LightTables::brightness_changes`] at the last resolve.
     brightness_changes: u32,
-    /// Frames since they last changed.
+    /// Frames since they last changed with light in the cache, or [`CACHE_ANEW_FRAMES`] and more.
     since_change: u32,
 }
 
@@ -182,9 +182,14 @@ impl WorldCache {
     ) {
         let changes =
             std::mem::replace(&mut self.brightness_changes, pass.tables.brightness_changes);
-        self.since_change = match changes == self.brightness_changes {
-            true => self.since_change.saturating_add(1),
-            false => 0,
+        let clear = std::mem::take(&mut self.clear);
+        self.since_change = if clear {
+            // Nothing in it is out of date.
+            CACHE_ANEW_FRAMES
+        } else if changes == self.brightness_changes {
+            self.since_change.saturating_add(1)
+        } else {
+            0
         };
         let anew = self.since_change < CACHE_ANEW_FRAMES;
         let s = &self.settings;
@@ -227,7 +232,7 @@ impl WorldCache {
                 capacity: capacity as u32,
                 cell_lifetime: s.cell_lifetime,
                 max_temporal_samples: s.max_temporal_samples,
-                clear: u32::from(std::mem::take(&mut self.clear)),
+                clear: u32::from(clear),
                 frame: pass.frame as u32,
                 lights_changed: u32::from(self.since_change == 0),
                 folds: u32::from(pass.features.contains(SceneFeatures::INTERIORS)),

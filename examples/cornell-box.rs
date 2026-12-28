@@ -4,8 +4,7 @@
 //! under a striped studio environment. The scene cooks at startup as one model, its glass
 //! tracing as a dielectric by its clusters' class, with no cook cache. The keys 1 to 7 switch
 //! between the glTF's cameras, and each averages its frames in a scene-referred hook. Windowed
-//! runs denoise with DLSS ray reconstruction where NGX is available, and an overlay shows frame
-//! and GPU pass times.
+//! runs denoise with ray reconstruction, and an overlay shows frame and GPU pass times.
 //!
 //! `cornell-box [--assets DIR] [--camera NAME] [--reference] [--photons N] [--caustic-history N]
 //! [--caustic-jitter F] [--no-vsync] [--frames N] [--headless] [--out file.png]`: `DIR` holds
@@ -48,7 +47,7 @@ use orr_examples::{
     init_logging, mount_at,
 };
 
-const HEADLESS_EXTENT: [u32; 2] = [1920, 1080];
+const HEADLESS_EXTENT: [u32; 2] = [960, 540];
 const HEADLESS_FRAMES: u64 = 120;
 /// The frame id the scene is created in, after the pack has mounted.
 const FIRST_FRAME: u64 = 500;
@@ -206,8 +205,7 @@ fn run(options: &Options) -> Option<Capture> {
         )
     });
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
-    let recorded = std::env::var_os("ORR_REC").is_some();
-    if recorded || !options.headless && !reference {
+    if !options.headless && !reference {
         enable_reconstruction(&mut renderer);
     }
     let _workers = Workers::machine(renderer.loading());

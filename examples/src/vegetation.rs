@@ -1994,8 +1994,6 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
             } else {
                 wall.elapsed().as_secs_f64()
             };
-            // Experiment: the script held at one moment.
-            let t = std::env::var("ORR_REC_TIME").map_or(t, |v| v.parse().expect("seconds"));
             clock += 1;
             let time = FrameTime {
                 absolute: base + clock as f64 / 60.0,
