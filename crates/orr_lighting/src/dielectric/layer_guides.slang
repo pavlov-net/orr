@@ -15,12 +15,12 @@ ORR_ROOT_INLINE(PathRoot);
 // Two workgroups per listed tile, its upper and lower half.
 [shader("compute")]
 [numthreads(8, 4, 1)]
-void main(uint3 group: SV_GroupID, uint3 id: SV_GroupThreadID)
+void main(uint3 group: SV_GroupID, uint3 id: SV_GroupThreadID, uint thread: SV_GroupIndex)
 {
     uint2 pixel;
     uint frost = 0;
     if (layer_group_pixel(root, group, id.xy, pixel))
-        frost = layer_guide_body<Surface>(root, pixel);
+        frost = layer_guide_body<Surface>(root, pixel, thread);
     if (may(MAY_FROST))
         mark_blurred(root.layers, root.gbuffer.extent, pixel, frost);
 }
