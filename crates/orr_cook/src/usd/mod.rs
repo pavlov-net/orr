@@ -3921,7 +3921,7 @@ impl<'s> Importer<'s> {
                 within: None,
                 drawn,
             };
-            self.place_moving(ins, motion, &instancer, to_scene, at)?;
+            self.place_moving(ins, motion, &instancer, to_scene, at);
         }
         for (root, p) in instancer.protos.iter().flatten() {
             let hangs = motion.is_some() || frame.is_some();
@@ -4049,7 +4049,7 @@ impl<'s> Importer<'s> {
         instancer: &Instancer,
         to_scene: DMat4,
         at: Placer<'_>,
-    ) -> Result<(), String> {
+    ) {
         let Placer {
             models,
             instancing,
@@ -4122,7 +4122,6 @@ impl<'s> Importer<'s> {
                 });
             }
         }
-        Ok(())
     }
 
     /// Per instance of a `PointInstancer`: its prototype index, its index and the instancer's
