@@ -63,7 +63,7 @@ use crate::shaders::groom_strands::GroomRoot;
 use crate::shaders::tables::{CHAIN_PIXELS, CHAIN_POSED};
 use crate::shaders::transparency::CompositeRoot;
 use crate::shaders::{
-    animation, emissive, group_shift, gusts, instance_page, page_motion, world as world_kernel,
+    animation, emissive, group_shift, instance_page, page_motion, world as world_kernel,
 };
 use crate::skin::{SkinFrame, SkinKernels, SkinStats};
 use crate::splats::SplatField;
@@ -1967,7 +1967,7 @@ impl Scenes {
                 scene.free_skinned(cpu, first, count);
             }
             cpu.ptlas.retire(completed);
-            cpu.air.step(desc.time.delta);
+            cpu.air.wait(desc.time.delta);
             scene.retire(cpu, completed);
         }
         core.mounts.retire(completed, &core.materials);
@@ -2679,8 +2679,8 @@ impl<'a> Frame<'a> {
         let mut records = std::mem::take(&mut *core.global.lock().unwrap());
         let mut copies = Vec::new();
         let mut shifts = Vec::new();
-        // Steps of the gusts over wind fields and their cells.
-        let mut carried = Vec::new();
+        // Each scene's air now, and how its gusts cross a wind field.
+        let mut airs = Vec::new();
         // Entries written without motion: their final transforms, copied to the previous
         // buffer after the frame's writes and a move's shift.
         let mut stills = Vec::new();
@@ -2912,26 +2912,13 @@ impl<'a> Frame<'a> {
             let (run_states, run_state_free, run_state_released, run_state_capacity) =
                 cpu.ptlas.run_state_tables();
             let origin = crate::world::render_origin(cpu.origin_cell, core.cell_log2);
-            let lead = cpu.air.lead(device, &mut cpu.lead_cells)?;
-            let shown = cpu.air_shown.replace(cpu.air);
-            let air = window.put(device, &cpu.air.about(origin))?;
-            let air_before = match shown {
+            let air = cpu.air.updated(device, &mut cpu.lead_cells)?;
+            let air_now = window.put(device, &air.about(origin))?;
+            let air_before = match cpu.air_shown {
                 Some(shown) => window.put(device, &shown.about(origin))?,
-                None => air,
+                None => air_now,
             };
-            if let Some((since, elapsed, drift)) = lead {
-                let led = shown.is_some_and(|a| a.lead_count() > 0);
-                let root = gusts::Root {
-                    air,
-                    before: if led { air_before } else { GpuPtr::NULL },
-                    since,
-                    elapsed: if led { elapsed } else { 0.0 },
-                    drift,
-                    _pad0: 0,
-                    _pad1: 0,
-                };
-                carried.push((root, cpu.air.lead_count()));
-            }
+            airs.push((id, air, air.carry(air_now, &cpu.air, air_before)));
             let root = SceneRoot {
                 instances: t.instances.gpu(),
                 slot_state: t.slot_state.gpu(),
@@ -2960,7 +2947,7 @@ impl<'a> Frame<'a> {
                 environment: cpu.environment.unwrap_or(0),
                 medium: cpu.medium.unwrap_or(0),
                 surface_data: cpu.surface_data,
-                air,
+                air: air_now,
                 air_before,
                 tlas: tlas.unwrap_or_else(|| device.empty_tlas()),
                 part_slots: cpu.ptlas.part_slots(),
@@ -3119,15 +3106,21 @@ impl<'a> Frame<'a> {
             list.end_pass();
             list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
         }
-        if !carried.is_empty() {
+        if airs.iter().any(|(_, air, _)| air.lead_count() > 0) {
             list.begin_pass("gusts", false);
-            for (r, cells) in &carried {
+            for (_, air, r) in airs.iter().filter(|(_, air, _)| air.lead_count() > 0) {
                 let ptr = window.put_root(device, r)?;
                 let p = self.pipelines.get(own.carry_gusts);
-                list.dispatch(p, ptr, thread_grid(*cells));
+                list.dispatch(p, ptr, thread_grid(air.lead_count()));
             }
             list.end_pass();
             list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
+        }
+        // Only now, so that an update that fails before leaves the last one's gusts to the next.
+        for (id, air, _) in airs {
+            let cpu = &mut *core.scene(id)?.cpu.lock().unwrap();
+            cpu.air = air;
+            cpu.air_shown = Some(air);
         }
         let pages = orr_gpu::zone!("instance pages");
         let mut expansions = Vec::new();

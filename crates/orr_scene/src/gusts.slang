@@ -31,11 +31,12 @@ void carry(uint3 id: SV_DispatchThreadID)
     if (i >= air.size.x * air.size.y)
         return;
     float2 p = air.corner + (float2(i % air.size.x, i / air.size.x) + 0.5) * air.cell;
-    float2 ahead = mean_wind(air, p) - air.velocity;
+    float2 wind = mean_wind(air, p);
+    float2 ahead = wind - air.velocity;
     float4 rate = ahead.x * air.across_x + ahead.y * air.across_z;
     GustLeadsGpu leads = GustLeadsGpu();
     if (root.before != nullptr)
-        leads = leads_at(root.before, p);
+        leads = leads_at(root.before, p - wind * root.elapsed); // where this air was then
     leads.first = carried(leads.first, rate, root.since);
     leads.second = carried(leads.second, rate, fmod(root.since + 0.5 * root.drift, root.drift));
     air.leads[i] = leads;

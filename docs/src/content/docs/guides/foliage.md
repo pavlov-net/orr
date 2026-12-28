@@ -161,7 +161,8 @@ cross the scene at the wind's speed, so you see them pass over the grass and thr
 
 For wind that differs over the ground, such as in the lee of a hill, add a
 [`WindField`](/rust/orr_scene/windfield/): a grid of velocities in a GPU buffer you write. The gusts
-then cross each place with the wind there, so they turn with a valley. If the grid holds gusts of its
+then cross each place with the wind there, so they turn with a valley. The grid must hold the wind
+before `update_scenes`: a kernel of yours that runs in it writes the grid of a later frame. If the grid holds gusts of its
 own, such as from a simulation, say how long the shortest of them are in `gusts`, and the scene adds
 only shorter ones. Set `gusts` to `f32::INFINITY` for a grid without any.
 
