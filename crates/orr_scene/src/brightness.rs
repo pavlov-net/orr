@@ -27,10 +27,6 @@ const NEW: f32 = 0.4;
 /// the focus, so one that gives a hundredth there still lights a good part of the view.
 const SHARE_ALONE: f32 = 0.01;
 const SHARE_TOGETHER: f32 = 0.1;
-/// The share of the light at a focus, the suns' included, past which lamps that change in one frame
-/// relight it. A denoiser that starts over shows noise for a few frames, which only a change of most
-/// of the picture hides.
-const SHARE_RELIT: f32 = 0.5;
 /// A lamp nearer to a focus than this many meters counts as so far away, or one that is carried there
 /// would outshine those that light the room.
 const NEAR: f32 = 3.0;
@@ -61,12 +57,8 @@ pub(crate) struct Brightness {
     /// The share of the light at a focus that changed since `changes` last rose, less what is long
     /// ago.
     pending: f32,
-    /// The distant lights' illuminance, in lux.
-    distant: BTreeMap<u32, f32>,
     /// [`crate::LightTables::brightness_changes`].
     pub(crate) changes: u32,
-    /// [`crate::LightTables::relights`].
-    pub(crate) relights: u32,
 }
 
 impl Level {
@@ -82,12 +74,6 @@ impl Brightness {
     /// Records what light `id` now is. A light added or removed changes nothing: worlds that stream
     /// do both all the time.
     pub(crate) fn set(&mut self, id: u32, light: Option<&Light>) {
-        if let Some(Light::Directional(sun)) = light {
-            let lux = orr_color::luminance(sun.illuminance) as f32;
-            self.distant.insert(id, lux);
-        } else {
-            self.distant.remove(&id);
-        }
         let lamp = light.and_then(|light| match *light {
             Light::Directional(_) => None,
             Light::Point {
@@ -172,8 +158,7 @@ impl Brightness {
             return;
         }
         // The largest shares at one focus: what lights one view is dark at another.
-        let (mut together, mut alone, mut relit) = (0.0f32, 0.0f32, 0.0f32);
-        let distant: f32 = self.distant.values().sum();
+        let (mut together, mut alone) = (0.0f32, 0.0f32);
         let nowhere = foci.is_empty().then_some(None);
         for focus in foci.iter().map(Some).chain(nowhere) {
             let by = |&(ref id, moved): &(u32, f32)| self.levels[id].reaches(focus, moved);
@@ -185,16 +170,12 @@ impl Brightness {
                 .map(|l| l.reaches(focus, l.now.max(l.high)))
                 .sum();
             together = together.max(sum / all);
-            relit = relit.max(sum / (all + distant));
             alone = alone.max(changed.iter().map(by).fold(0.0, f32::max) / all);
         }
         self.pending += together;
         if alone > SHARE_ALONE || self.pending > SHARE_TOGETHER {
             self.pending = 0.0;
             self.changes = self.changes.wrapping_add(1);
-        }
-        if relit > SHARE_RELIT {
-            self.relights = self.relights.wrapping_add(1);
         }
     }
 }
@@ -252,48 +233,6 @@ mod tests {
                 b.changes != before
             })
             .collect()
-    }
-
-    /// The frames of 200 that relight what is around the origin.
-    fn relights(at: impl Fn(u32) -> Vec<Light>) -> Vec<u32> {
-        let mut b = Brightness::default();
-        let foci = [FocusPoint::new(DVec3::ZERO, 1000.0)];
-        (0..200)
-            .filter(|&f| {
-                for (id, light) in (0..).zip(at(f)) {
-                    b.set(id, Some(&light));
-                }
-                let before = b.relights;
-                b.advance(&foci, FRAME);
-                b.relights != before
-            })
-            .collect()
-    }
-
-    fn sun(lux: f32) -> Light {
-        Light::Directional(DirectionalLight {
-            direction_to_light: Vec3::Y,
-            illuminance: Vec3::splat(lux),
-            angular_radius: 0.005,
-            disc: DiscProfile::Uniform,
-        })
-    }
-
-    #[test]
-    fn only_lamps_that_give_most_of_the_light_relight_a_place() {
-        let steps = |f: u32, low: f32| if f < 100 { 100.0 } else { low };
-        let dims = |f| vec![lamp(3.0, steps(f, 25.0)), lamp(-3.0, steps(f, 25.0))];
-        assert_eq!(relights(dims), [100]);
-        assert_eq!(
-            relights(|f| vec![lamp(3.0, 1100.0 - 10.0 * steps(f, 1.0))]),
-            [100]
-        );
-        assert!(relights(|f| vec![lamp(3.0, steps(f, 0.0)), lamp(-3.0, 150.0)]).is_empty());
-        assert!(relights(|f| vec![lamp(3.0, steps(f, 0.0)), sun(1000.0)]).is_empty());
-        assert_eq!(
-            relights(|f| vec![lamp(3.0, steps(f, 0.0)), sun(0.2)]),
-            [100]
-        );
     }
 
     /// Between 0.5 and 1, as uneven as a fire.
@@ -384,6 +323,14 @@ mod tests {
 
     #[test]
     fn a_lamp_changes_whatever_the_sun_does_and_the_sun_doesnt() {
+        let sun = |lux| {
+            Light::Directional(DirectionalLight {
+                direction_to_light: Vec3::Y,
+                illuminance: Vec3::splat(lux),
+                angular_radius: 0.005,
+                disc: DiscProfile::Uniform,
+            })
+        };
         let sunset = |f: u32| 1e5 * (-0.01 * f as f32).exp();
         let found = changes_of(1000, FRAME, |f| {
             let candela = if f < 100 { 100.0 } else { 0.0 };
