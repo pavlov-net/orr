@@ -307,7 +307,7 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
             g.first_reads[i] = first;
             newly_read = read && g.frame + 1 - first < CAUSTIC_READ_FRAMES;
             cell.changed = cell.changed && read;
-            cell.unsettled = read && resting > 0.0 && resting * g.source.rest_share < min(root.settled_samples, lerp(float(root.cell_lifetime) / CAUSTIC_RARE_LIVES, CAUSTIC_RARE_SAMPLES, g.source.room));
+            cell.unsettled = read && (g.source.layers & CAUSTIC_RESTS) != 0 && resting > 0.0 && resting * g.source.rest_share < min(root.settled_samples, lerp(float(root.cell_lifetime) / CAUSTIC_RARE_LIVES, CAUSTIC_RARE_SAMPLES, g.source.room));
         }
     }
     count_add(g.counters + CAUSTIC_OCCUPIED, occupied);
@@ -368,7 +368,9 @@ void finish()
     p.layers_before = p.layers;
     p.flux_before = flux * p.move_flux;
     flux *= p.rest_flux;
-    p.unsettled = s.unsettled;
+    // Only the frames of the resting casters' photons measure what is left to settle.
+    if (rests)
+        p.unsettled = s.unsettled;
     // Too many cells found their light gone for chance: whatever changed, all follow it.
     if (root.hold != 0 && s.changed > max(CAUSTIC_CHANGED_LEAST, uint(CAUSTIC_CHANGED_SHARE * float(s.read))))
         p.restless = CAUSTIC_RESTLESS;
