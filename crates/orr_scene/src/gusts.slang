@@ -11,7 +11,7 @@ struct Root
     float4 since;   // s since the first drift of each wave set out
     float elapsed;  // s since the last update
     float drift;    // s a drift lasts; the second sets out half of it after the first
-    uint settled;   // whether trees have long stood in this wind
+    uint settled;   // whether trees outside the last field have long stood in this wind
     uint _pad0;
 }
 ORR_ROOT(Root);
@@ -36,13 +36,17 @@ void carry(uint3 id: SV_DispatchThreadID)
     float4 rate = ahead.x * air.across_x + ahead.y * air.across_z;
     AirCellGpu cell = AirCellGpu();
     cell.trees = wind;
+    bool settled = root.settled != 0;
     if (root.before != nullptr)
     {
         AirCellGpu gusts = air_cell(root.before, p - wind * root.elapsed); // where this air was then
         cell.first = carried(gusts.first, rate, root.since);
         cell.second = carried(gusts.second, rate, fmod(root.since + 0.5 * root.drift, root.drift));
+        float2 past = p - root.before.corner;
+        if (all(past >= 0.0) && all(past <= float2(root.before.size) * root.before.cell))
+            settled = false;
     }
-    if (root.settled == 0)
+    if (!settled)
     {
         // The springs of `TREES_LAG`, exactly for a wind that holds since then.
         AirCellGpu last = air_cell(root.before, p);

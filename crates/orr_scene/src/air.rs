@@ -105,7 +105,7 @@ struct Cells {
     field: WindField,
     /// s since the wind last had a field.
     gone: f32,
-    /// Trees there have long stood in this wind.
+    /// Trees outside the last field have long stood in this wind.
     settled: bool,
 }
 

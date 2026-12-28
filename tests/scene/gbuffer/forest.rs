@@ -1437,17 +1437,18 @@ fn gusts_travel_with_the_wind_of_the_field() {
 fn trees_take_up_a_gusty_wind_without_a_jump() {
     let _serial = serial();
     let mut s = Swells::new();
-    // Whether a field holds the wind before and after, and how far it moves in between, m.
+    // Whether a field holds the wind before and after, where its far edges lie before, and how far it
+    // moves in between, m. The points lie on both sides of its edges, or within them.
     let changes = [
-        (false, false, Vec2::ZERO),
-        (false, true, Vec2::ZERO),
-        (true, false, Vec2::ZERO),
+        (false, false, 53.0, Vec2::ZERO),
+        (false, true, 53.0, Vec2::ZERO),
+        (true, false, 53.0, Vec2::ZERO),
         // Last: were the field to draw back again, places past its edge would read other cells.
-        (true, true, Vec2::splat(CELL)),
+        (true, true, 53.0, Vec2::splat(CELL)),
+        (true, true, 143.0, Vec2::X * 400.0),
     ];
-    for (from_field, to_field, on) in changes {
-        // The points lie on both sides of the far edges of the field.
-        let corner = Vec2::splat(53.0 - SIDE as f32 * CELL);
+    for (from_field, to_field, edge, on) in changes {
+        let corner = Vec2::splat(edge - SIDE as f32 * CELL);
         let wind = |s: &mut Swells, velocity: Vec2, gusts: f32, corner: Vec2, by_field: bool| {
             let crests = std::f32::consts::TAU / (4.0 * CELL);
             let blows =
