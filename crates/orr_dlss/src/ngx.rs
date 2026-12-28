@@ -517,7 +517,7 @@ pub(crate) struct Upscale {
 }
 
 /// The most images one evaluate binds: the eleven of ray reconstruction.
-const SLOTS: usize = 12;
+const SLOTS: usize = 11;
 
 impl Upscale {
     pub(crate) unsafe fn new(
@@ -654,11 +654,6 @@ impl Upscale {
             (
                 NVSDK_NGX_Parameter_DLSSD_DepthOfFieldGuide,
                 inputs.depth_of_field_guide,
-                false,
-            ),
-            (
-                NVSDK_NGX_Parameter_DLSSD_ResponsivityMask,
-                inputs.responsivity,
                 false,
             ),
         ];

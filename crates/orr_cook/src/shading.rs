@@ -435,12 +435,21 @@ pub(crate) struct VertexRead {
 }
 
 impl VertexRead {
-    /// Puts into the stream's channels `c` what they hold of element `v` of the primvar: where the
-    /// mesh holds none, the fallback.
+    /// What it takes of element `v` of the primvar, `width` numbers: where the mesh holds none, the
+    /// fallback.
+    pub(crate) fn take(&self, v: Option<&[f64]>) -> [f64; 4] {
+        let mut taken = [0.0; 4];
+        for (k, x) in taken.iter_mut().take(self.width.into()).enumerate() {
+            *x = v.map_or_else(|| f64::from(self.fallback[k]), |v| v[k]);
+        }
+        taken
+    }
+
+    /// Puts into the stream's channels `c` what they hold of element `v` ([`Self::take`]).
     pub(crate) fn put(&self, v: Option<&[f64]>, c: &mut [f32; 4]) {
+        let taken = self.take(v);
         for k in 0..usize::from(self.width) {
-            let x = v.map_or_else(|| f64::from(self.fallback[k]), |v| v[k]);
-            c[usize::from(self.first) + k] = (x / f64::from(self.scale)) as f32;
+            c[usize::from(self.first) + k] = (taken[k] / f64::from(self.scale)) as f32;
         }
     }
 }

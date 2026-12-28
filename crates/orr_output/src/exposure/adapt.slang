@@ -64,13 +64,7 @@ struct AdaptParams
     float white_directional;
     // The pre-exposure to step to, 0 to keep the last.
     float pre_exposure;
-    // Experiment: 1 lets the pre-exposure follow the adapted exposure every frame, as it did.
-    uint follow;
-    // Experiment: what the pre-exposure is of the exposure.
-    float pre_scale;
     uint _pad0;
-    uint _pad1;
-    uint _pad2;
 }
 
 // What adapt read and wrote for one render, read back by the CPU.
@@ -293,14 +287,13 @@ void main()
 
     // The pre-exposure keeps still while the view adapts. Ray reconstruction neither rescales its
     // history nor takes the pre-exposure, so one that followed the adapted exposure would show
-    // old light in the wrong unit for as long as it moved. The CPU chooses its rare steps, and tells
-    // ray reconstruction. The histories orr keeps rescale by `pre_exposure / prev_pre_exposure`.
+    // old light in the wrong unit for as long as it moved. The CPU chooses its rare steps, on which
+    // that history drops. The histories orr keeps rescale by `pre_exposure / prev_pre_exposure`.
     if (p.pre_exposure > 0.0)
         next.pre_exposure = p.pre_exposure;
     else if (p.step != 0 && metered)
-        next.pre_exposure = p.pre_scale * exposure_from_ev100(next.target_ev100);
-    else if (p.follow != 0 && next.initialized == STATE_SET)
-        next.pre_exposure = p.pre_scale * exposure_from_ev100(next.adapted_ev100);
+        next.pre_exposure = exposure_from_ev100(next.target_ev100);
+    next.level = f32tof16(exposure_from_ev100(next.adapted_ev100) / next.pre_exposure);
 
     // White point: (0, 0) is unset and snaps at the next frame with light.
     bool white_set = cur.white_point_xy.y > 0.0;

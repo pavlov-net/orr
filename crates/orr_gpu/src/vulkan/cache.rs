@@ -41,7 +41,7 @@ impl Shared {
         let compiles = !extra.contains(cached_only);
         let flags = self.pipeline_flags(!ray) | (extra & !cached_only);
         // A request for cached pipelines only compiles nothing, so nothing waits for it.
-        let key = (compiles || self.compile_records.is_some()).then(|| {
+        let key = (compiles || self.held.is_some() || self.compile_records.is_some()).then(|| {
             let mut key = blake3::Hasher::new();
             for s in stages {
                 s.key(&mut key);
@@ -54,6 +54,12 @@ impl Shared {
             let _zone = crate::zone!("wait for the same compile");
             key.filter(|_| compiles).map(|k| self.creations.begin(k))
         };
+        if let (Some(held), Some(key)) = (&self.held, key)
+            && let Some(&raw) = held.lock().unwrap().get(&key)
+        {
+            self.creations.count(true);
+            return Ok((raw, None));
+        }
         let start = Instant::now();
         let attempt = |flags| {
             let flags = vk::PipelineCreateFlags2CreateInfo::default().flags(flags);
@@ -76,6 +82,9 @@ impl Shared {
             cached => (cached?.0, None),
         };
         let compiled = times.is_some();
+        if let (Some(held), Some(key)) = (&self.held, key) {
+            held.lock().unwrap().insert(key, raw);
+        }
         self.creations.count(!compiled);
         drop(guard);
         // Every pipeline is recorded, one from a cache too, so a run's limits hold on all the

@@ -1611,7 +1611,8 @@ fn specialized_pipelines_gather_the_grid_s_light_under_a_caster() {
 
 /// A scene holds its caustics' grid while it holds a caster. A floor under the sun alone
 /// starts no photon and gathers nothing. A mirror set over it, facing the eye, throws the sun
-/// on the floor. The frame after the mirror is cleared starts none again and shows that patch
+/// on the floor, and its light stays when the count of photons changes. The frame after the
+/// mirror is cleared starts none again and shows that patch
 /// dark: the grid went with its cells' light, which no path reads. Three mirrors set elsewhere
 /// then light their own patches, the third's among them, which the producers' caster lists
 /// hold room for only once they have grown, and in their first frame the first mirror's patch
@@ -1655,7 +1656,23 @@ fn the_grid_comes_with_a_scene_s_first_caster_and_goes_with_its_last() {
     bed.set_mirror_quads(&[mirror(0.0)], Affine3::IDENTITY);
     let image = render_paths(&mut bed, &gathered, 8, 2);
     assert!(stats(&bed).deposits > 0, "no photon off the mirror");
-    assert!(image.around(first, 6)[1] > 0.0, "the mirror lights nothing");
+    let lit = image.around(first, 6)[1];
+    assert!(lit > 0.0, "the mirror lights nothing");
+
+    // Too few photons to light the patch anew.
+    let settings = *bed.lighting.settings();
+    let few = SceneLightingSettings {
+        caustics: CausticSettings {
+            photons: 1,
+            ..settings.caustics
+        },
+        ..settings
+    };
+    bed.lighting.set_settings(&few).unwrap();
+    let image = render_paths(&mut bed, &gathered, 1, 6);
+    let kept = image.around(first, 6)[1];
+    assert!(kept > 0.5 * lit, "{kept} of {lit} left with other settings");
+    bed.lighting.set_settings(&settings).unwrap();
 
     bed.clear_quads();
     let image = render_paths(&mut bed, &gathered, 1, 3);

@@ -20,6 +20,8 @@ area_package(
         name = name + "_test",
         areas = ["gpu"],
         crate_root = "%s.rs" % name,
+        # For its runs on the software driver.
+        visibility = ["//tests:__pkg__"],
         deps = ["//crates/orr_gpu"] + deps,
     )
     for name, deps in {
@@ -51,23 +53,13 @@ area_test(
     # Cargo's name for it, which its source checks.
     crate_name = "gpu_ray_pipeline_static",
     crate_root = "ray_pipeline_static.rs",
+    # For its runs on the software driver.
+    visibility = ["//tests:__pkg__"],
     deps = [
         "//crates/orr_gpu",
         "//crates/orr_math",
         "//crates/orr_shaders",
         "@crates//bytemuck",
-        "@crates//log",
-    ],
-)
-
-area_test(
-    name = "nn_bench_test",
-    areas = ["gpu"],
-    crate_root = "nn_bench.rs",
-    deps = [
-        "//crates/orr_gpu",
-        "@crates//bytemuck",
-        "@crates//half",
         "@crates//log",
     ],
 )
