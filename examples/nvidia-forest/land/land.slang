@@ -50,6 +50,12 @@ public struct PackLand : ILand
         return height_surface(land.heights, int3(land.origin_x, land.origin_y, land.origin_z), xz, step);
     }
 
+    override static float strays(uint64_t data, float2 xz, float step, float2 slope)
+    {
+        ForestLand* land = (ForestLand*)data;
+        return height_strays(land.heights, int3(land.origin_x, land.origin_y, land.origin_z), xz, step, slope);
+    }
+
     static LandCover cover(uint64_t data, LandPoint p)
     {
         ForestLand* land = (ForestLand*)data;

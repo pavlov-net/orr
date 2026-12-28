@@ -22,8 +22,11 @@ static const float FILM_RETURNS = 0.47;
 // m: how far the water's edge creeps up what stands out of it.
 static const float FILM = 0.002;
 static const float WATER_ROUGHNESS = 0.03;
-// The steps in which a hit's share of water is handed on.
+// The steps in which a hit's share of water, how wet it is and its roughness are handed on: together as
+// many as a float counts.
 static const float WATER_STEPS = 1023.0;
+static const float WET_STEPS = 127.0;
+static const float ROUGH_STEPS = 127.0;
 
 // What a hit keeps from `pick` for `adjust`.
 public struct KeptGround
@@ -31,6 +34,7 @@ public struct KeptGround
     float3 tint;
     float water; // 0 to 1: how much of it lies under water
     float wet;   // 0 to 1
+    float rough; // 0 to 1: the roughness that the land's slopes too fine to show come to
     Cover grass;
 
     // No word holds the bits of a float that isn't a number.
@@ -38,7 +42,8 @@ public struct KeptGround
     {
         uint3 w = uint3(as_halves(tint.rg), as_halves(float2(0.0, tint.b)), as_halves(float2(grass.palette, grass.height)));
         w.y |= pack_unorm8(grass.density) << 8 | pack_unorm8(grass.dryness);
-        return float4(asfloat(w), 2.0 * round(WATER_STEPS * water) + wet);
+        float rest = round(WATER_STEPS * water) * (WET_STEPS + 1.0) + round(WET_STEPS * wet);
+        return float4(asfloat(w), rest * (ROUGH_STEPS + 1.0) + round(ROUGH_STEPS * rough));
     }
 
     static KeptGround of(float4 own)
@@ -46,9 +51,10 @@ public struct KeptGround
         uint3 w = asuint(own.xyz);
         KeptGround k;
         k.tint = float3(halves(w.x), halves(w.y).y);
-        float steps = floor(0.5 * own.w);
-        k.water = steps / WATER_STEPS;
-        k.wet = own.w - 2.0 * steps;
+        uint rest = uint(own.w);
+        k.rough = float(rest % 128) / ROUGH_STEPS;
+        k.wet = float(rest / 128 % 128) / WET_STEPS;
+        k.water = float(rest / (128 * 128)) / WATER_STEPS;
         float2 grows = halves(w.z);
         k.grass = { unpack_unorm8(w.y >> 8), grows.y, grows.x, unpack_unorm8(w.y) };
         return k;
@@ -104,7 +110,9 @@ public struct GroundSurface : ISurface
         // spread evenly.
         float lost = p.room * p.room * (heights ? lost_variance(*l, p.land.step) : l.spread * l.spread);
         float water = saturate(0.5 + 0.5 * (p.cover.water - contest.height) / (FILM + sqrt(3.0 * lost)));
-        KeptGround k = { p.cover.tint * exp2(stops), water, saturate(p.cover.wet), p.cover.grass };
+        // A GGX lobe of roughness r has slopes of variance r^4 over both axes.
+        float strays = Land.strays(g.land, p.land.xz, p.land.step, -p.out.xz / p.out.y);
+        KeptGround k = { p.cover.tint * exp2(stops), water, saturate(p.cover.wet), min(sqrt(sqrt(strays)), 1.0), p.cover.grass };
         own = k.packed();
     }
 
@@ -112,6 +120,11 @@ public struct GroundSurface : ISurface
     {
         KeptGround k = KeptGround.of(s.own);
         s.base_color = saturate(s.base_color * k.tint);
+        if (k.rough > 0.0)
+        {
+            float2 r = float2(s.specular_roughness, k.rough) * float2(s.specular_roughness, k.rough);
+            s.specular_roughness = min(sqrt(length(r)), 1.0);
+        }
         float wet = lerp(k.wet, 1.0, k.water);
         if (wet <= 0.0)
             return;

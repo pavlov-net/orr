@@ -51,6 +51,14 @@ public interface ILand
     /// The surface at `xz`, read no finer than `step` m.
     static LandHeight height(uint64_t data, float2 xz, float step);
 
+    /// How far the land's slopes about `xz` stray from `slope`, squared and averaged over about `step`
+    /// m: those too fine to show there roughen the ground instead, as rocks and gullies do a far
+    /// mountain. 0, as here, for a land whose `height` leaves nothing out.
+    static float strays(uint64_t data, float2 xz, float step, float2 slope)
+    {
+        return 0.0;
+    }
+
     /// What lies at `p`.
     static LandCover cover(uint64_t data, LandPoint p);
 

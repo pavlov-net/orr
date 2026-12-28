@@ -78,14 +78,18 @@ impl HeightGrid {
 }
 
 /// Heights on the GPU for a land to read by `height_surface` of `orr_terrain`'s Slang API: the ones
-/// given and coarser levels of them, so that far ground reads few and does not shimmer. An application
+/// given and coarser levels of them, so that far ground reads few and does not shimmer, with how much
+/// their slopes vary, which `height_strays` gives a land to roughen that ground by. An application
 /// keeps one in the block its land reads.
 pub struct HeightMap {
     levels: u32,
     heights: Allocation<f32>,
+    /// Beside each, four halves (`HeightMap.slopes`).
+    slopes: Allocation<[u32; 2]>,
     /// What the kernels take, one value.
     block: Allocation<HeightMapGpu>,
     arrange: ComputePipeline,
+    slope: ComputePipeline,
     halve: ComputePipeline,
 }
 
@@ -101,10 +105,12 @@ impl HeightMap {
             gpu.create_compute_pipeline(&stage, entry)
         };
         let heights = gpu.gpu_malloc(MemoryKind::DeviceLocal, count, "ground heights")?;
+        let slopes = gpu.gpu_malloc(MemoryKind::DeviceLocal, count, "ground slopes")?;
         let mut block = gpu.gpu_malloc(MemoryKind::Upload, 1, "height map")?;
         let per_m = f64::from(grid.side) / grid.size;
         block.as_mut_slice().expect("upload memory is mapped")[0] = HeightMapGpu {
             heights: heights.gpu(),
+            slopes: slopes.gpu().cast(),
             corner_x: grid.corner.x,
             corner_z: grid.corner.y,
             rate: (per_m * 2.0_f64.powi(32)).round() as u64,
@@ -116,8 +122,10 @@ impl HeightMap {
         Ok(Self {
             levels,
             heights,
+            slopes,
             block,
             arrange: pipeline("arrange")?,
+            slope: pipeline("slopes")?,
             halve: pipeline("halve")?,
         })
     }
@@ -153,12 +161,11 @@ impl HeightMap {
             };
         }
         list.barrier(Stages::ALL, Stages::COMPUTE, Hazards::empty());
-        for level in 0..self.levels {
-            let pipeline = if level == 0 {
-                &self.arrange
-            } else {
-                &self.halve
-            };
+        let coarser = (1..self.levels).map(|level| (level, &self.halve));
+        for (level, pipeline) in [(0, &self.arrange), (0, &self.slope)]
+            .into_iter()
+            .chain(coarser)
+        {
             let groups = (self.gpu().side >> level).div_ceil(GROUP);
             let root = roots.gpu().offset(u64::from(level));
             list.dispatch(pipeline, root, [groups, groups, 1]);
@@ -167,9 +174,10 @@ impl HeightMap {
         Ok(roots)
     }
 
-    /// Bytes of its heights.
+    /// Bytes of its heights and slopes.
     pub fn bytes(&self) -> u64 {
         size_of::<f32>() as u64 * self.heights.len()
+            + size_of::<[u32; 2]>() as u64 * self.slopes.len()
     }
 }
 

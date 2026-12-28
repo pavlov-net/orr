@@ -2,6 +2,7 @@
 module height_map;
 
 import orr_shaders.abi;
+import orr_shaders.packing;
 import orr_terrain.ground.land_inputs;
 
 /// A height map: `HeightMap` of the crate's Rust API fills it in. Its heights lie in levels, each half
@@ -9,6 +10,7 @@ import orr_terrain.ground.land_inputs;
 public struct HeightMap
 {
     float* heights;  ///< m
+    uint2* slopes;   ///< beside each height, how much the finest surface rises per m along x and z over its square on average, and the square of that; four halves
     int corner_x;    ///< m: where the square starts in the world
     int corner_z;    ///< m
     uint64_t rate;   ///< heights in a m of the finest level, times 2^32
@@ -75,8 +77,8 @@ void spline(float t, out float4 weights, out float4 rates)
     rates = 0.5 * float4(-s * s, t * (3.0 * t - 4.0), s * (4.0 - 3.0 * s), t * t);
 }
 
-// The surface of level `level`: the height in x, and how much it rises per value along x and z.
-float3 level_surface(HeightMap map, MapPoint p, uint level)
+/// The surface of level `level`: the height in x, and how much it rises per value along x and z.
+public float3 level_surface(HeightMap map, MapPoint p, uint level)
 {
     MapPoint at = p.coarser(level);
     int2 back = int2(at.rest < 0.5);
@@ -112,6 +114,50 @@ public LandHeight height_surface(HeightMap map, int3 origin, float2 xz, float st
     if (over > 0.0)
         s = lerp(s, level_surface(map, p, finer + 1), over);
     return { s.x - float(origin.y), s.yz * map.per_meter };
+}
+
+// What the squares about `p` hold of the slopes of level `level`, mixed between their middles. There is
+// none past the edges, where the surface is level.
+float3 level_slopes(HeightMap map, MapPoint p, uint level)
+{
+    MapPoint at = p.coarser(level);
+    int2 back = int2(at.rest < 0.5);
+    float2 t = at.rest - 0.5 + float2(back);
+    float3 sum = float3(0.0);
+    for (uint k = 0; k < 4; k++)
+    {
+        int2 cell = at.cell - back + int2(k & 1, k >> 1);
+        if (any(cell < 0) || any(cell >= int(map.side >> level)))
+            continue;
+        float share = ((k & 1) != 0 ? t.x : 1.0 - t.x) * ((k & 2) != 0 ? t.y : 1.0 - t.y);
+        sum += share * unpack_half4x16(map.slopes[map_index(map.side, level, uint2(cell))]).xyz;
+    }
+    return sum;
+}
+
+/// How far the slopes of `map` about the point `xz` of the ground's space stray from `slope`, squared and
+/// averaged over about `step` m, the ground's origin lying at `origin` in the world: what
+/// `height_surface` at that step leaves out of them. None at a step the finest heights show.
+public float height_strays(HeightMap map, int3 origin, float2 xz, float step, float2 slope)
+{
+    float level = clamp(log2(max(step * map.per_meter, 1.0)), 0.0, float(map.levels - 1));
+    MapPoint p = map_point(map, origin.xz, xz);
+    uint finer = uint(level);
+    float over = level - float(finer);
+    float3 seen = float3(0.0);
+    float shown = 0.0;
+    if (finer > 0)
+    {
+        shown = 1.0 - over;
+        seen = shown * level_slopes(map, p, finer);
+    }
+    if (over > 0.0)
+    {
+        shown += over;
+        seen += over * level_slopes(map, p, finer + 1);
+    }
+    // The halves' rounding may leave it under 0.
+    return max(seen.z - 2.0 * dot(seen.xy, slope) + shown * dot(slope, slope), 0.0);
 }
 
 /// The lowest and the highest that the surface of `map` may lie, at its finest, over the square `lo` to

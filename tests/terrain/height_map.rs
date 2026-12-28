@@ -14,8 +14,34 @@ const POINTS: u32 = 1024;
 /// m: half the side of the squares whose heights are bounded.
 const SQUARE: f32 = 1.5;
 
+/// What slopes are compared with, `height_points.slang`'s.
+const TILT: DVec2 = DVec2::new(0.3, -0.7);
+
+/// How far the slopes of the squares that lie `side` by `side` in rows of `slopes`, each one's mean and
+/// mean square, stray from [`TILT`] at `at`, in their own widths from the corner: mixed between their
+/// middles, and level past the edges.
+fn strays(slopes: &[(DVec2, f64)], side: usize, at: DVec2) -> f64 {
+    let below = (at - 0.5).floor();
+    let t = at - 0.5 - below;
+    let mut sum = 0.0;
+    for (dx, dz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+        let along = |d: i64, t: f64| if d == 1 { t } else { 1.0 - t };
+        let cell = [below.x as i64 + dx, below.y as i64 + dz];
+        let inside = cell.iter().all(|c| (0..side as i64).contains(c));
+        let (mean, square) = if inside {
+            slopes[cell[1] as usize * side + cell[0] as usize]
+        } else {
+            (DVec2::ZERO, 0.0)
+        };
+        let share = along(dx, t.x) * along(dz, t.y);
+        sum += share * (square - 2.0 * mean.dot(TILT) + TILT.length_squared());
+    }
+    sum
+}
+
 /// Thousands of km from the world's origin and past the map's edges, the GPU reads the surface that
-/// the CPU gives, and of each coarser level that of its heights' means. Its span of heights over a
+/// the CPU gives, and of each coarser level that of its heights' means, with how far the slopes of the
+/// finest surface under it stray from one. Its span of heights over a
 /// square holds at points all over it, and is no wider than the heights about the square.
 #[test]
 fn a_height_map_reads_the_same_surface_as_the_cpu_at_every_level() {
@@ -105,6 +131,15 @@ fn a_height_map_reads_the_same_surface_as_the_cpu_at_every_level() {
         assert!(high - low <= widest + 1e-3, "{low} to {high} by {p:?}");
     }
 
+    let mut slopes: Vec<_> = (0..side * side)
+        .map(|i| {
+            let [x, z] = [(i % side, grid.corner.x), (i / side, grid.corner.y)]
+                .map(|(k, corner)| (k as f64 + 0.5) * cell + f64::from(corner));
+            let slope = grid.surface(&heights, x, z).1;
+            (slope, slope.length_squared())
+        })
+        .collect();
+    let steepest = slopes.iter().fold(1.0f64, |m, s| m.max(s.1));
     let (mut grid, mut heights) = (grid, heights);
     for (level, (points, out, ..)) in runs.iter().enumerate() {
         for (p, seen) in points
@@ -119,10 +154,35 @@ fn a_height_map_reads_the_same_surface_as_the_cpu_at_every_level() {
             assert!(off.abs() < 1e-3, "level {level} at {p:?}: {off} m off");
             let off = (DVec2::new(seen[1].into(), seen[2].into()) - slope).length();
             assert!(off < 1e-3, "level {level} at {p:?}: its slope is {off} off");
+            let at = DVec2::new(x, z) - grid.corner.as_dvec2();
+            // The finest shows every slope there is.
+            let want = if level == 0 {
+                0.0
+            } else {
+                strays(
+                    &slopes,
+                    grid.side as usize,
+                    at * f64::from(grid.side) / grid.size,
+                )
+            };
+            let got = f64::from(seen[3]);
+            // Halves hold a square to a 2048th.
+            assert!(
+                (got - want).abs() < 2e-3 * steepest,
+                "level {level} at {p:?}: slopes stray by {got}, want {want}"
+            );
         }
         let (fine, wide) = (heights, grid.side as usize);
         grid.side /= 2;
         let half = grid.side as usize;
+        slopes = (0..half * half)
+            .map(|i| {
+                let first = 2 * (i / half * wide + i % half);
+                let four = [0, 1, wide, wide + 1].map(|k| slopes[first + k]);
+                let mean = four.iter().map(|s| s.0).sum::<DVec2>() / 4.0;
+                (mean, four.iter().map(|s| s.1).sum::<f64>() / 4.0)
+            })
+            .collect();
         heights = (0..half * half)
             .map(|i| {
                 let first = 2 * (i / half * wide + i % half);
