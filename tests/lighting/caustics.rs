@@ -48,6 +48,21 @@ fn set_photons(bed: &mut Bed, photons: u32) {
     bed.lighting.set_settings(&settings).unwrap();
 }
 
+/// Has a scene at rest, whose photons run in every eighth frame, start as many of them over the
+/// frames a test accumulates as [`MANY_PHOTONS`] in every frame would.
+fn make_up_for_pauses(bed: &mut Bed) {
+    let caustics = bed.lighting.settings().caustics;
+    let settings = SceneLightingSettings {
+        caustics: CausticSettings {
+            photons: 8 * MANY_PHOTONS,
+            cell_photons: 8.0 * caustics.cell_photons,
+            ..caustics
+        },
+        ..*bed.lighting.settings()
+    };
+    bed.lighting.set_settings(&settings).unwrap();
+}
+
 fn at(model: &'static str, at: Vec3) -> Item {
     Item {
         model,
@@ -221,7 +236,11 @@ fn a_ball_across_a_floors_straight_way_to_a_lamp_passes_its_chain_on() {
     let patch = pixel_of(&spec, below_floor);
     for (photons, tolerance) in [(true, 0.15), (false, 0.04)] {
         let mut bed = Bed::with(spec.clone());
-        set_photons(&mut bed, if photons { MANY_PHOTONS } else { 0 });
+        if photons {
+            make_up_for_pauses(&mut bed);
+        } else {
+            set_photons(&mut bed, 0);
+        }
         let mut sum = [0.0; 3];
         for debug_view in [LightingDebugView::DirectOnly, LightingDebugView::Caustics] {
             let view = ViewLighting {
@@ -417,15 +436,10 @@ fn a_lamp_beyond_a_water_box_edge_lights_its_floor_through_two_faces() {
         };
         let patch = pixel_of(&spec, target);
         let mut bed = Bed::with(spec);
-        if !photons {
-            let no_photons = SceneLightingSettings {
-                caustics: CausticSettings {
-                    photons: 0,
-                    ..bed.lighting.settings().caustics
-                },
-                ..*bed.lighting.settings()
-            };
-            bed.lighting.set_settings(&no_photons).unwrap();
+        if photons {
+            make_up_for_pauses(&mut bed);
+        } else {
+            set_photons(&mut bed, 0);
         }
         let mut sum = [0.0; 3];
         for debug_view in [LightingDebugView::DirectOnly, LightingDebugView::Caustics] {
