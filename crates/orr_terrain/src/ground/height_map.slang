@@ -46,31 +46,38 @@ public struct MapPoint
     }
 }
 
-// Where `whole + rest` m from the map's corner lies in its values.
-void placed(HeightMap map, int whole, float rest, out int cell, out float in_cell)
+// Where `whole + rest` m from a map's corner lies in its values, of which `rate` steps of 2^-32, about
+// `per_meter`, lie in a m.
+void placed(uint64_t rate, float per_meter, int whole, float rest, out int cell, out float in_cell)
 {
     // Whole meters go in whole steps of 2^-32 of a value, so that nothing is lost far from the corner.
-    int64_t at = int64_t(whole) * int64_t(map.rate);
-    float place = float(uint(at & 0xffffffffLL)) * exp2(-32.0) + rest * map.per_meter;
+    int64_t at = int64_t(whole) * int64_t(rate);
+    float place = float(uint(at & 0xffffffffLL)) * exp2(-32.0) + rest * per_meter;
     float below = floor(place);
     cell = int(at >> 32) + int(below);
     in_cell = place - below;
 }
 
+// The point `xz` of the ground's space, whose origin lies `origin` m from a map's corner, in its values.
+public MapPoint point_in_values(uint64_t rate, float per_meter, int2 origin, float2 xz)
+{
+    float2 below = floor(xz);
+    int2 whole = origin + int2(below);
+    MapPoint p;
+    placed(rate, per_meter, whole.x, xz.x - below.x, p.cell.x, p.rest.x);
+    placed(rate, per_meter, whole.y, xz.y - below.y, p.cell.y, p.rest.y);
+    return p;
+}
+
 /// The point `xz` of the ground's space on `map`, the ground's origin lying at `origin` in the world.
 public MapPoint map_point(HeightMap map, int2 origin, float2 xz)
 {
-    float2 below = floor(xz);
-    int2 whole = origin + int2(below) - int2(map.corner_x, map.corner_z);
-    MapPoint p;
-    placed(map, whole.x, xz.x - below.x, p.cell.x, p.rest.x);
-    placed(map, whole.y, xz.y - below.y, p.cell.y, p.rest.y);
-    return p;
+    return point_in_values(map.rate, map.per_meter, origin - int2(map.corner_x, map.corner_z), xz);
 }
 
 // The weights of the four values about a point `t` past the second of them, and how fast they change:
 // a uniform cubic B-spline.
-void spline(float t, out float4 weights, out float4 rates)
+public void spline(float t, out float4 weights, out float4 rates)
 {
     float s = 1.0 - t;
     weights = float4(s * s * s, 4.0 + t * t * (3.0 * t - 6.0), 4.0 + s * s * (3.0 * s - 6.0), t * t * t) / 6.0;
@@ -156,6 +163,13 @@ public float height_strays(HeightMap map, int3 origin, float2 xz, float step, fl
         shown += over;
         seen += over * level_slopes(map, p, finer + 1);
     }
+    return strays_of(seen, shown, slope);
+}
+
+// How far slopes stray from `slope`, `seen` being their mean and the mean of their squares, times how much
+// of them counts, `shown`.
+public float strays_of(float3 seen, float shown, float2 slope)
+{
     // The halves' rounding may leave it under 0.
     return max(seen.z - 2.0 * dot(seen.xy, slope) + shown * dot(slope, slope), 0.0);
 }

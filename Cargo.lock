@@ -3642,6 +3642,7 @@ dependencies = [
  "orr_color",
  "orr_math",
  "orr_shaders",
+ "rayon",
  "thiserror 2.0.24",
 ]
 

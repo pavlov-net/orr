@@ -4,6 +4,7 @@ mod grass;
 mod ground;
 mod ground_points;
 mod height_map;
+mod height_tiles;
 
 use orr_gpu::{Allocation, MemoryKind};
 use orr_scene::testing::device;

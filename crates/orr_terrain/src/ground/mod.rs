@@ -55,7 +55,7 @@
 //! layers at a point. It reads its maps no finer than the step it is given, and says nothing of the
 //! layers' own relief. A land whose heights lie in a grid keeps them in a [`HeightMap`] and reads
 //! them with `height_surface`; [`HeightGrid::surface`] is the same surface on the CPU, for what is
-//! to stand on it.
+//! to stand on it. A land too large for one holds the tiles its views need in [`HeightTiles`].
 //!
 //! The land's points are the world's own, or with a [`Chart`](crate::Chart) of a planet's sphere in
 //! [`GroundDesc::chart`] those of the chart, whose third is the height over the sphere: the ground then
@@ -125,11 +125,13 @@
 //! ```
 
 mod height_map;
+mod height_tiles;
 mod host;
 mod relief;
 mod rings;
 
 pub use height_map::{HeightGrid, HeightMap};
+pub use height_tiles::HeightTiles;
 pub use host::{
     Beds, FrameInput, Ground, GroundDesc, GroundSettings, LandData, Layer, Pipelines, Stones,
 };

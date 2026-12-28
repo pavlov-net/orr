@@ -11,7 +11,7 @@ use orr_math::{DVec2, DVec3, Vec2, Vec3};
 use orr_shaders::bytemuck::Zeroable;
 
 use super::shore::{Land, Maps, Shore};
-use super::spectrum::{Density, Spectrum, gaussian_pair, pcg};
+use super::spectrum::{Density, Spectrum, gaussian_pair};
 use crate::chart::Here;
 use crate::gpu::{CascadeGpu, OceanGpu};
 use crate::ground::LandData;
@@ -19,7 +19,7 @@ use crate::shaders::ocean::waves::{
     OCEAN_MAX_CASCADES, OCEAN_MAX_LEVELS, OCEAN_MAX_SIZE, OCEAN_STRAYS,
 };
 use crate::shaders::ocean::{cascade, mips, patches, query, shore};
-use crate::{Chart, Error, Placement, Result};
+use crate::{Chart, Error, Placement, Result, pcg};
 
 /// Levels one dispatch of the mip kernel writes, `STEPS` in `mips.slang`.
 const MIP_STEPS: usize = 5;

@@ -2,6 +2,7 @@
 
 use orr_math::{Affine3, DVec2, DVec3, Mat3};
 
+use crate::tiles::Map;
 use crate::{Error, Result};
 
 /// Where the water rests: a plane, or a planet's sphere, with a flat chart of it that the land's
@@ -118,6 +119,30 @@ impl Chart {
         let toward = (self.x * c.x + z0 * c.y) * (2.0 / m);
         let up = self.up * ((2.0 - m) / m) + toward;
         [self.x - (up + self.up) * c.x, up, z0 - (up + self.up) * c.y]
+    }
+}
+
+/// What stands for a plane's radius where a planet's center has to lie somewhere, m: over the widest
+/// land that f64 holds to a millimeter, a sphere so large is flat.
+const FLAT: f64 = 1e16;
+
+/// A map whose x runs along the chart's and whose y runs against its z.
+impl Map for Chart {
+    fn center(&self) -> DVec3 {
+        self.origin - self.up * self.radius()
+    }
+
+    fn radius(&self) -> f64 {
+        self.radius.min(FLAT)
+    }
+
+    fn position(&self, at: DVec2, height: f64) -> DVec3 {
+        self.world(DVec2::new(at.x, -at.y), height)
+    }
+
+    fn up(&self, p: DVec3) -> DVec3 {
+        let (at, _) = self.locate(p);
+        self.axes(at)[1]
     }
 }
 

@@ -5,6 +5,7 @@ module orr_terrain;
 __exported import orr_terrain.chart;
 __exported import orr_terrain.grass.inputs;
 __exported import orr_terrain.ground.height_map;
+__exported import orr_terrain.ground.height_tiles;
 __exported import orr_terrain.ground.land_inputs;
 __exported import orr_terrain.ground.lattice;
 __exported import orr_terrain.ocean.waves;

@@ -12,7 +12,7 @@ use std::f64::consts::{LN_2, PI, TAU};
 
 use orr_math::DVec2;
 
-use crate::{Error, Result};
+use crate::{Error, Result, pcg};
 
 /// The wavenumber, rad/m, at which gravity and surface tension restore a wave alike.
 const CAPILLARY: f64 = 370.0;
@@ -325,13 +325,6 @@ pub(super) fn gaussian_pair(seed: u32, index: u32) -> DVec2 {
     let r = (-2.0 * u.ln()).sqrt();
     let t = TAU * f64::from(b) / 4_294_967_296.0;
     DVec2::new(r * t.cos(), r * t.sin())
-}
-
-/// PCG hash (Jarzynski and Olano 2020), as `orr_shaders.random`'s.
-pub(super) fn pcg(v: u32) -> u32 {
-    let state = v.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
-    let word = ((state >> ((state >> 28) + 4)) ^ state).wrapping_mul(277_803_737);
-    (word >> 22) ^ word
 }
 
 #[cfg(test)]
