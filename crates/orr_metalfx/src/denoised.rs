@@ -194,7 +194,7 @@ impl DenoisedScaler {
                 s.setOutputTexture(Some(output.get()));
                 // The history drops at each step of the pre-exposure. In between MetalFX takes a
                 // change of the exposure as one of the view's brightness, not of the scene's light.
-                s.setExposureTexture(Some(exposure.get()));
+                let _ = &exposure; s.setExposureTexture(None);
                 s.setPreExposure(1.0);
                 s.setJitterOffsetX(x);
                 s.setJitterOffsetY(y);
