@@ -23,7 +23,7 @@ import orr_scene.visibility;
 [Host] static const uint PROBE_FROM_GROUP = 64; // the cluster was simplified from a group
 [Host] static const uint PROBE_FADING = 128;   // the copy fades between chain steps
 [Host] static const uint PROBE_MERGED_STAGE = 256;  // the mesh has a merged stage
-[Host] static const uint PROBE_MERGED_RASTER = 512; // the raster cut takes it: `merged_cuts`
+[Host] static const uint PROBE_MERGED_RASTER = 512; // the raster cut takes it: `takes_merged`
 [Host] static const uint PROBE_RT_MERGED_STAGE = 1024; // the mesh of the slot's nearer step has a merged stage
 [Host] static const uint PROBE_RAY = 4096;       // the view's camera ray found the cluster
 [Host] static const uint PROBE_RT_LEVELS = 2048;  // the mesh of the slot's nearer step has discrete levels
@@ -113,7 +113,7 @@ struct ProbeGpu
     float page_wanted_error; ///< px: the wanted error the traversal reported for the from page
     uint feedback_kept;      ///< CUT_FEEDBACK
     uint feedback_requests;  ///< CUT_REQUESTS
-    uint slot_visibility;    ///< SLOT_*
+    uint slot_visibility;    ///< SLOT_*, in a view that draws the scene
     uint lists;              ///< PROBE_LIST_*
     InstanceGpu instance; ///< the copy's slot record
     SlotStateGpu state; ///< the copy's slot state
@@ -126,7 +126,7 @@ struct ProbeGpu
     float rt_cut_error;      ///< m, mesh space: the chosen cached cut's
     float rt_cut_pixels;     ///< px at the detail distance
     float held_cut_error;    ///< the cut the PTLAS instance holds
-    uint _pad0; ///< padding
+    uint page_entries;       ///< the first entry of the cluster's mesh in the mesh page table
     uint64_t rt_cut_blas; ///< the chosen cached cut's BLAS
     uint64_t far_cut_blas; ///< this frame's far cut's BLAS
     float merge_error;       ///< m, mesh space
@@ -234,12 +234,6 @@ uint page_bits(CutGpu* cut, uint entry, bool streams)
         b |= PROBE_PAGE_READ;
     if ((cut.wanted[entry / 32] & bit) != 0)
         b |= PROBE_PAGE_WANTED;
-    uint kept = min(cut.counters[CUT_FEEDBACK], cut.feedback_capacity);
-    for (uint i = 0; i < kept; i++)
-    {
-        if (cut.feedback[i].entry == entry)
-            b |= PROBE_PAGE_KEPT;
-    }
     return b;
 }
 
@@ -316,6 +310,7 @@ void probe_cluster(SceneRoot* s, inout ProbeGpu o, VisibleCluster vc)
 
     CutGpu* cut = s.cut;
     bool streams = mesh.pinned_pages != mesh.page_count;
+    o.page_entries = mesh.pages;
     o.page_bits = page_bits(cut, mesh.pages + o.mesh_page, streams && o.mesh_page >= mesh.pinned_pages);
     o.from_page = 0xffffffff;
     if (mesh.level_count == 0 && cl.from_group != CLUSTER_SOURCE && mesh.groups != nullptr)
@@ -331,8 +326,6 @@ void probe_cluster(SceneRoot* s, inout ProbeGpu o, VisibleCluster vc)
         o.page_bits |= page_bits(cut, entry, streams && from.page >= mesh.pinned_pages) << 4;
         o.page_wanted_error = asfloat(cut.wanted_errors[entry]);
     }
-    o.feedback_kept = cut.counters[CUT_FEEDBACK];
-    o.feedback_requests = cut.counters[CUT_REQUESTS];
     o.admitted = cut.counters[CUT_ADMITTED];
     o.nodes_dropped = cut.counters[CUT_NODES_DROPPED];
 
@@ -493,7 +486,8 @@ void probe(uint3 id: SV_DispatchThreadID)
     }
     else
     {
-        o.slot_visibility = r.slot_visibility[copy_slot(vc.instance)];
+        if (r.gbuffer.traced == 0)
+            o.slot_visibility = r.slot_visibility[copy_slot(vc.instance)];
         probe_cluster(s, o, vc);
     }
 
@@ -534,6 +528,29 @@ void probe(uint3 id: SV_DispatchThreadID)
         o.texture_count++;
     }
     *root.out = o;
+}
+
+// What the frame's feedback, written after its last view, kept of the probed cluster's requests.
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void requests(uint3 id: SV_DispatchThreadID)
+{
+    CutGpu* cut = root.scene.cut;
+    ProbeGpu* o = root.out;
+    if ((o.flags & (PROBE_GEOMETRY | PROBE_PRODUCER)) != PROBE_GEOMETRY)
+        return;
+    o.feedback_requests = cut.counters[CUT_REQUESTS];
+    o.feedback_kept = cut.counters[CUT_FEEDBACK];
+    uint bits = 0;
+    for (uint i = 0; i < o.feedback_kept; i++)
+    {
+        uint entry = cut.feedback[i].entry;
+        if (entry == o.page_entries + o.mesh_page)
+            bits |= PROBE_PAGE_KEPT;
+        if ((o.flags & PROBE_FROM_GROUP) != 0 && entry == o.page_entries + o.from_page)
+            bits |= PROBE_PAGE_KEPT << 4;
+    }
+    o.page_bits |= bits;
 }
 
 // One thread per entry of the longest raster list: marks the lists holding the probed cluster.
