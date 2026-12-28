@@ -21,6 +21,9 @@ pub struct BounceReuse {
     pub temporal: bool,
     /// Pixels each is paired with, at most 3; with 0 the temporal pass is the only one.
     pub neighbors: u32,
+    /// Whether kept samples go when lamps that matter to the view switch, dim or fade
+    /// ([`orr_scene::LightTables::brightness_changes`]).
+    pub anew: bool,
     /// Most samples' worth of confidence a reservoir carries into the next frame.
     pub confidence_cap: f32,
     /// Whether that falls where many pixels nearby hold one sample.
@@ -37,7 +40,8 @@ impl Default for BounceReuse {
     fn default() -> Self {
         Self {
             temporal: true,
-            neighbors: BOUNCE_PAIRS,
+            neighbors: 2,
+            anew: true,
             confidence_cap: 20.0,
             duplicates: true,
             fresh: 0.0,
@@ -61,6 +65,8 @@ pub(crate) struct BounceMemory {
     current: usize,
     /// No frame has written the history yet.
     fresh: bool,
+    /// [`orr_scene::LightTables::brightness_changes`] at the last frame.
+    brightness_changes: u32,
 }
 
 impl BounceMemory {
@@ -102,6 +108,7 @@ impl BounceMemory {
             _upload: upload,
             current: 0,
             fresh: true,
+            brightness_changes: 0,
         })
     }
 
@@ -116,11 +123,16 @@ impl BounceMemory {
         path: &PathRoot,
         extent: [u32; 2],
         reset: bool,
+        brightness_changes: u32,
         apart: bool,
     ) -> Result<(), Error> {
         self.current = 1 - self.current;
         let mut flags = 0;
-        if settings.temporal && !reset && !self.fresh {
+        // Kept samples hold the light of the frame that drew them, and would show a lamp for long after
+        // it went out.
+        let changed = settings.anew && brightness_changes != self.brightness_changes;
+        self.brightness_changes = brightness_changes;
+        if settings.temporal && !reset && !changed && !self.fresh {
             flags |= BOUNCE_HISTORY;
         }
         self.fresh = false;

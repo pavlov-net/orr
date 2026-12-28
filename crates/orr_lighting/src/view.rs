@@ -3088,6 +3088,7 @@ impl LightingKernels {
                 &view_root,
                 view.extent,
                 reset,
+                scene.light_tables().brightness_changes,
                 apart,
             )?;
         }
