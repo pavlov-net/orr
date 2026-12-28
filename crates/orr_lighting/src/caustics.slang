@@ -116,7 +116,7 @@ public static const uint CAUSTIC_MOVED_LEAST = 8;
 public static const float CAUSTIC_CUT = 0.5;
 
 // Photons a cell takes per frame, as its running mean, below which its light shows as single
-// cells: a read there takes a cell drawn from those within CAUSTIC_WIDE of the cell's edges. One
+// cells: a read there takes a cell drawn from those within CAUSTIC_WIDE edges, near ones more often. One
 // that no photon reaches is among them where the other takes under CAUSTIC_LONE_PHOTONS: more than
 // one photon in the shortest history gives, whose cell has only such cells around it.
 static const float CAUSTIC_FEW_PHOTONS = 0.5;
@@ -554,8 +554,9 @@ float3 grid_irradiance(CausticsGpu* g, SceneRoot* s, float3 p, float3 n, float w
     // only blur.
     if (photons < CAUSTIC_FEW_PHOTONS)
     {
-        // Digits of `u.zw` that its place in the cell does not follow.
-        float2 v = 0.5 + (frac(u.zw * 61.0) - 0.5) * CAUSTIC_WIDE;
+        // Digits of `u.zw` that its place in the cell does not follow, two draws an axis: their sum
+        // falls off evenly on both sides, so a lone photon's light ends without an edge.
+        float2 v = 0.5 + (frac(u.zw * 61.0) + frac(u.zw * 3721.0) - 1.0) * CAUSTIC_WIDE;
         float around;
         float3 other = grid_cell(g, s, p, n, t, b, axis, bucket, coarser, v, around);
         if (around < CAUSTIC_FEW_PHOTONS && (min(photons, around) > 0.0 || max(photons, around) < CAUSTIC_LONE_PHOTONS))
