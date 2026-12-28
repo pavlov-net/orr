@@ -286,6 +286,8 @@ fn lighting(v: &Variant, own: &ViewLighting) -> ViewLighting {
             "seen_near" => seen_prior |= int().min(255) << 12,
             // Pixels read the share of their own tile, not of the one they take lights from.
             "seen_own" => seen_prior |= int().min(1) << 31,
+            // Two lights (`nrc=1572864`) only in tiles that the sun reaches in part; with `seen_own`.
+            "seen_split" => seen_prior |= int().min(1) << 30,
             "walks" => l.experiment |= int() << 8,
             "view_roulette" => l.experiment |= int() << 12,
             "bounce_roulette" => l.experiment |= int() << 16,

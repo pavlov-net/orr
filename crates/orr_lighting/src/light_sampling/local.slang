@@ -68,7 +68,8 @@ struct Root
     // Experiment, in the low 12 bits: in hundredths, the vertices the directional light is taken to
     // have reached and missed beside those counted, and no least share it misses; 0 for one each and
     // SEEN_MIN. In the next 8, what a pixel of the tiles around counts for, in percent; in the top
-    // one, whether pixels read their own tile's share (`LocalLights.directional_seen` below 0).
+    // one, whether pixels read their own tile's share (`LocalLights.directional_seen` below 0); in
+    // the one below, whether two lights are for tiles in part in shadow (2 more elsewhere).
     uint seen_prior;
     // The world cache with the view's lights by place.
     WorldCacheGpu* cache;
@@ -366,6 +367,9 @@ void main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID, uint lane: SV
             float tries = float(surfaces[2]) + around * float(surfaces[4]) + 2.0 * prior;
             out.directional_seen = max(hits / tries, SEEN_MIN);
         }
+        // A tile the light reached all or none of needs no second ray to tell which.
+        if ((root.seen_prior & (1u << 30)) != 0 && (surfaces[3] == 0 || surfaces[3] == surfaces[2]))
+            out.directional_seen += 2.0;
         if ((root.seen_prior >> 31) != 0)
             out.directional_seen = -out.directional_seen;
         if (!bounded)

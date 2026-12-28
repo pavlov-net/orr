@@ -1732,6 +1732,8 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     bool once = FIRST == 1 && first && !LAYER && from_view(r) && !path_reference(r) && neural_once(r.cache);
     // Experiment: the vertex takes two of its candidates, but where a light may come through glass.
     bool seconds = FIRST == 1 && first && !LAYER && !photon && !bent && given == nullptr && !may2(MAY2_COATED_EMITTERS) && from_view(r) && !path_reference(r) && neural_seconds(r.cache) && !(tracks_may() && path_tracks(r));
+    if (seconds)
+        seconds = tile_mixed(r, pixel);
     LightPick k = resample_light<true>(r, b, g.position, nee_normal, pixel, candidates, estimates && !(once && (r.light_flags >> 24) != 0), run, mode.one_technique, local, rng, given, seconds);
     if (once)
         k.weight *= 2.0;
