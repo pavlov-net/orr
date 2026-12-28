@@ -70,6 +70,14 @@ public uint2 local_tile_offset(uint frame, uint seed)
 // denoiser: those that read one tile lie scattered among others that read its neighbors.
 static const uint LOCAL_SPREAD = 2 * LOCAL_TILE;
 
+// The local sampler of the screen tile `pixel` lies in, among `local`'s, `columns` to a row, in path
+// frame `frame` of stream `seed`.
+public LocalLights* own_tile_local_lights(LocalLights* local, uint columns, uint frame, uint seed, uint2 pixel)
+{
+    uint2 t = (pixel + local_tile_offset(frame, seed)) / LOCAL_TILE;
+    return local + t.y * columns + t.x;
+}
+
 // The local sampler `pixel` of an image of `extent` pixels reads, among `local`'s, `columns` to a
 // row, in path frame `frame` of stream `seed`: that of the screen tile of a pixel drawn near it, or
 // its own tile's where that one has no share. Null where `local` is.
@@ -77,15 +85,10 @@ public LocalLights* tile_local_lights(LocalLights* local, uint columns, uint fra
 {
     if (local == nullptr)
         return nullptr;
-    uint2 offset = local_tile_offset(frame, seed);
     uint2 drawn = pcg3d(uint3(pixel, hash_combine(seed ^ 0x73707264u, frame))).xy % LOCAL_SPREAD;
     int2 near = clamp(int2(pixel + drawn) - int(LOCAL_SPREAD / 2), int2(0), int2(extent) - 1);
-    uint2 t = (uint2(near) + offset) / LOCAL_TILE;
-    LocalLights* l = local + t.y * columns + t.x;
-    if (l.share > 0.0)
-        return l;
-    t = (pixel + offset) / LOCAL_TILE;
-    return local + t.y * columns + t.x;
+    LocalLights* l = own_tile_local_lights(local, columns, frame, seed, uint2(near));
+    return l.share > 0.0 ? l : own_tile_local_lights(local, columns, frame, seed, pixel);
 }
 
 // `LightSample` kinds (bits 0-1), and the kind of a directional candidate.
@@ -280,7 +283,8 @@ public struct LocalLights
     // The gain of the environment's slot, 0 where no slot holds it.
     float environment_gain;
     // Share of the directional light the tile's first vertices took in the last frame that reached
-    // them, as an estimate in [`SEEN_MIN`, 1 - `SEEN_MIN`]: a half where they took none.
+    // them, as an estimate of at least `SEEN_MIN` and less than 1: a half where they took none. A
+    // pixel reads its own tile's, as the one it draws its lights from may lie across a shadow's edge.
     float directional_seen;
     // The tile's surfaces this frame, where a slot's entry holds a tree: a sphere around their
     // points (render space, radius in w; radius below 0 for none or not bounded) and a cone
@@ -694,9 +698,13 @@ public float directional_chance(float directional, float rest, float seen)
     return a / (a + b);
 }
 
-// The least `LocalLights.directional_seen`, and as far below 1 the most: a light that reaches or
-// misses every vertex of a tile in one frame may not in the next.
+// The least `LocalLights.directional_seen`: a light that misses every vertex of a tile in one frame
+// may not in the next, and those that draw it seldom would weigh it many times over.
 public static const float SEEN_MIN = 0.05;
+// The vertices the light is taken to have reached, and as many to have missed, beside a tile's own.
+// So few leave a tile it reaches everywhere near 1, where nearly every vertex draws it: each that
+// draws the far fainter rest in its place is a dark pixel in full light.
+public static const float SEEN_PRIOR = 0.1;
 
 // The second word of a pixel's light feedback: the camera distance of its first vertex, 0 for
 // none, whether that vertex took a directional light, and whether the light reached it.

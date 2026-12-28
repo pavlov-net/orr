@@ -1021,7 +1021,7 @@ LightPick resample_light<let LOCAL : bool, B : ILightDensity>(PathRoot r, B b, f
             {
                 float seen = 0.5;
                 if (LOCAL && local && v.local != nullptr)
-                    seen = v.local.directional_seen;
+                    seen = own_tile_local_lights(r.local, r.local_columns, r.frame, r.seed, pixel).directional_seen;
                 float chance = directional_chance(w, light, seen);
                 wins = u < chance;
                 light = wins ? w / chance : light / (1.0 - chance);
