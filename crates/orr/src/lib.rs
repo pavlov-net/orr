@@ -2305,6 +2305,7 @@ impl<'a> Frame<'a> {
             &ExposurePass {
                 source: chain.rr_output,
                 extent,
+                noisy: reconstructed.then(|| paths.radiance_index()),
                 view: raster.view,
                 sky: raster.sky_stats,
                 frame: id,

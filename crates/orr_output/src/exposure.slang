@@ -27,6 +27,13 @@ public float luminance_from_ev100(float ev100)
     return exp2(ev100 - 3.0);
 }
 
+// ExposureState::initialized. A camera cut starts the state over, unset, before the frame is
+// lit. An unset state holds the exposure the view is lit with as its adapted exposure, so
+// the view is shown at its pre-exposure. A view's first frame with something to meter sets
+// the exposure by taking the target, and from then on it adapts.
+public static const uint STATE_UNSET = 0;
+public static const uint STATE_SET = 1;
+
 // Manual exposure at `ev100`.
 public float exposure_from_ev100(float ev100)
 {

@@ -14,12 +14,6 @@ import orr_output.exposure;
 static const uint MODE_MANUAL = 0;
 static const uint MODE_AUTO = 1;
 
-// ExposureState::initialized. A camera cut starts the state over, unset, before the frame is
-// lit. An unset state holds the exposure the view is lit with as its adapted exposure, so
-// the view is shown at its pre-exposure. A view's first frame with something to meter sets
-// the exposure by taking the target, and from then on it adapts.
-static const uint STATE_UNSET = 0;
-static const uint STATE_SET = 1;
 // The white point's range: correlated color temperature and distance from the locus.
 static const float CCT_MIN = 2500.0;
 static const float CCT_MAX = 7000.0;

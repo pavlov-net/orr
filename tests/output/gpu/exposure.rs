@@ -42,6 +42,55 @@ fn a_cut_shows_a_uniform_field_at_mid_gray_on_its_own_frame() {
     assert_clean();
 }
 
+/// Ray reconstruction leaves faint light in a black sky. The view is exposed as if there were none,
+/// but light drawn over the sky counts, and so does a surface's where no path found light. A view
+/// with faint light alone still finds it.
+#[test]
+fn light_a_denoiser_leaves_in_a_black_sky_is_not_metered() {
+    const HALF: usize = SIDE as usize / 2;
+    let mut h = Harness::new(SIDE, SIDE);
+    // The top 40 rows of the frame at half the size are black, 80 of the image.
+    let sky = 40 * HALF;
+    let image = |sky_nits: f32| {
+        let mut nits = vec![10.0; h.pixels()];
+        nits[..4 * sky].fill(sky_nits);
+        nits
+    };
+    let [black, glow, drawn] = [0.0, 1e-3, 1.0].map(image);
+    let metered = |h: &mut Harness, nits: &[f32]| {
+        h.set_image(nits);
+        let t = settle(h, 1.0, &ViewOutput::default());
+        t.metered_ev100.unwrap()
+    };
+    let [expected, with_glow, with_drawn] = [&black, &glow, &drawn].map(|i| metered(&mut h, i));
+    assert!(with_glow < expected - 5.0, "{with_glow} of {expected}");
+    let noisy = |sky_alpha: f32| {
+        let mut texels = vec![[1.0; 4]; HALF * HALF];
+        texels[..sky].fill([0.0, 0.0, 0.0, sky_alpha]);
+        texels
+    };
+    h.set_noisy([SIDE / 2; 2], &noisy(1.0));
+    assert_eq!(metered(&mut h, &glow), with_glow);
+    h.set_noisy([SIDE / 2; 2], &noisy(0.0));
+    let glow_left_out = metered(&mut h, &glow);
+    assert!(
+        (glow_left_out - expected).abs() < 0.01,
+        "{glow_left_out} of {expected}"
+    );
+    assert_eq!(metered(&mut h, &drawn), with_drawn);
+
+    h.set_noisy([SIDE / 2; 2], &[[0.0; 4]; HALF * HALF]);
+    h.set_image(&vec![1e-3; SIDE as usize * SIDE as usize]);
+    h.cut_next();
+    let found = (0..12).find_map(|_| h.frame(1.0, &ViewOutput::default(), None).metered_ev100);
+    let expected = ev100_from_luminance(1e-3);
+    assert!(
+        found.is_some_and(|ev100| (ev100 - expected).abs() < 0.01),
+        "{found:?} of {expected}"
+    );
+    assert_clean();
+}
+
 /// A view sets its exposure once. On the frame after the one that set it, a scene four stops
 /// brighter or darker moves the exposure by the adaptation step and no further, whether the
 /// frame that set it was a cut's or the first with light after a cut into black, whose

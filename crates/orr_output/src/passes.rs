@@ -54,7 +54,7 @@ pub struct OutputKernels {
     scene_referred: ComputePipeline,
 }
 
-/// `ExposureState::initialized` of a view that has set no exposure (`adapt.slang`).
+/// `ExposureState::initialized` of a view that has set no exposure (`exposure.slang`).
 const STATE_UNSET: u32 = 0;
 /// Stops an adapting view's pre-exposure may be off its exposure before it steps. A step costs a
 /// view its denoised history, so it's rare, and RGBA16F has more room than this on both sides.
@@ -421,6 +421,10 @@ pub struct ExposurePass<'a> {
     pub source: TextureIndex,
     /// The extent of [`Self::source`].
     pub extent: [u32; 2],
+    /// The pre-exposed radiance the source was denoised from, at the view constants' extent, with
+    /// alpha 0 where it holds no surface; `None` where no denoiser ran. Where it holds no light
+    /// either, the faint light a denoiser leaves is not metered.
+    pub noisy: Option<TextureIndex>,
     /// The render's view constants: the exposure slots and `delta_time`. A view whose
     /// exposure state is unset, as a new one's and a camera cut's is, takes its targets for
     /// its exposure, its long-term stage and its white point on its first frame with light.
@@ -892,8 +896,8 @@ impl OutputKernels {
                 chroma: params.white_balance,
                 grid_width: local.map_or_default(|(_, t, _)| t.cells[0]),
                 grid: local.map_or(GpuPtr::NULL, |(_, t, _)| t.sums.gpu()),
-                _pad0: 0,
-                _pad1: 0,
+                noisy: pass.noisy.unwrap_or(TextureIndex::NONE),
+                starts: u32::from(restarted),
             };
             let root = roots.put(METER_ROOT, &root);
             list.begin_pass("meter", false);
