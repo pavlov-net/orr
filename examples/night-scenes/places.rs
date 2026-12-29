@@ -133,9 +133,9 @@ impl Place {
     fn candle(&mut self, foot: Vec3, height: f32, candela: f32) {
         let wick = foot + Vec3::Y * height;
         if height > 0.0 {
-            self.mesh.tube(WAX, foot, wick, 0.022, 0.02, 16, 2);
-            let brim = wick - Vec3::Y * 0.006;
-            self.mesh.tube(WAX, wick, brim, 0.02, 0.0, 16, 1);
+            let brim = wick - Vec3::Y * 0.004;
+            self.mesh.tube(WAX, foot, brim, 0.022, 0.02, 16, 2);
+            self.mesh.tube(WAX, brim, wick, 0.02, 0.0, 16, 1);
         }
         self.glow.flame(wick, 0.035);
         let light = bulb(wick + Vec3::Y * 0.03, 0.012, candela, FLAME);
@@ -1239,9 +1239,9 @@ pub(super) fn torch() -> Place {
                 // A candle on a bracket.
                 let at = Vec3::new(side * 5.75, 1.5, z);
                 p.bar(STEEL, at, at.with_x(6.0 * side), 0.012);
-                let dish = at - 0.01 * Vec3::Y;
-                p.mesh
-                    .tube(STEEL, dish, at + 0.012 * Vec3::Y, 0.03, 0.06, 16, 1);
+                let (dish, rim) = (at - 0.02 * Vec3::Y, at - 0.002 * Vec3::Y);
+                p.mesh.tube(STEEL, dish, rim, 0.03, 0.06, 16, 1);
+                p.mesh.tube(STEEL, rim, at, 0.06, 0.0, 16, 1);
                 p.candle(at, 0.14, 2.0);
             }
         }
