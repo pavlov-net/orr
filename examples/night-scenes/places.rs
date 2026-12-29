@@ -10,24 +10,10 @@ use orr_examples::mesh::MeshBuilder;
 use orr_examples::rec2020;
 
 use super::people::{OUTFITS, Person, Stroll};
-use super::props::{Shape, Texture};
-
-/// Material sections of a place's own mesh. The first four take their textures from
-/// [`Place::textures`].
-const FLOOR: usize = 0;
-const WALL: usize = 1;
-const PLASTER: usize = 2;
-const WOOD: usize = 3;
-pub(super) const TEXTURED: usize = 4;
-const STEEL: usize = 4;
-const BRASS: usize = 5;
-/// Red, blue and cream.
-const CLOTH: usize = 6;
-const RUBBER: usize = 9;
-const PANE: usize = 10;
-const WAX: usize = 11;
-/// Neon tubes in four colors.
-const NEON: usize = 12;
+use super::props::{
+    BRASS, CLOTH, FLOOR, NEON, PANE, PLASTER, RUBBER, STEEL, Shape, TEXTURED, Texture, WALL, WAX,
+    WOOD,
+};
 
 /// Nits, the most that the camera sees of a bulb.
 const BULB_NITS: f32 = 600.0;
@@ -48,6 +34,13 @@ pub(super) struct Glow {
 }
 
 impl Glow {
+    fn ball(color: [f32; 3], nits: f32, radius: f32) -> Self {
+        let mut ball = Self::default();
+        let section = ball.section(color, nits);
+        ball.mesh.sphere(section, Vec3::ZERO, radius, 10);
+        ball
+    }
+
     fn section(&mut self, color: [f32; 3], nits: f32) -> usize {
         let known = self.sections.iter().position(|&s| s == (color, nits));
         known.unwrap_or_else(|| {
@@ -112,6 +105,11 @@ impl Place {
         self.props.entry(model).or_default().push(at);
     }
 
+    fn moves(&mut self, shape: Shape, at: impl Fn(f32) -> Affine3 + 'static) {
+        let at = Box::new(at);
+        self.movers.push(Mover { shape, at });
+    }
+
     /// A box with corners at `a` and `b`.
     fn block(&mut self, section: usize, a: Vec3, b: Vec3) {
         self.mesh.cuboid(section, a.min(b), a.max(b), 2);
@@ -129,14 +127,16 @@ impl Place {
         self.glow.mesh.sphere(section, at, radius, 8);
     }
 
-    /// A candle's wax, or none if it is 0 tall, and its flame.
     fn candle(&mut self, foot: Vec3, height: f32, candela: f32) {
         let wick = foot + Vec3::Y * height;
-        if height > 0.0 {
-            let brim = wick - Vec3::Y * 0.004;
-            self.mesh.tube(WAX, foot, brim, 0.022, 0.02, 16, 2);
-            self.mesh.tube(WAX, brim, wick, 0.02, 0.0, 16, 1);
-        }
+        let brim = wick - Vec3::Y * 0.004;
+        self.mesh.tube(WAX, foot, brim, 0.022, 0.02, 16, 2);
+        self.mesh.tube(WAX, brim, wick, 0.02, 0.0, 16, 1);
+        self.lit_wick(wick, candela);
+    }
+
+    /// The flame of a candle whose wick ends at `wick`.
+    fn lit_wick(&mut self, wick: Vec3, candela: f32) {
         self.glow.flame(wick, 0.035);
         let light = bulb(wick + Vec3::Y * 0.03, 0.012, candela, FLAME);
         self.lights.push(light);
@@ -180,17 +180,13 @@ impl Place {
             sill - x - 2.0 * across,
             sill + x + 2.0 * across - 0.6 * up + 0.14 * out,
         );
-        for k in 1..bars[0] {
-            let at = center + (2.0 * f32::from(k) / f32::from(bars[0]) - 1.0) * x + 0.01 * out;
-            self.block(
-                WOOD,
-                at - 0.2 * across - y,
-                at + 0.2 * across + y + 0.03 * out,
-            );
-        }
-        for k in 1..bars[1] {
-            let at = center + (2.0 * f32::from(k) / f32::from(bars[1]) - 1.0) * y + 0.01 * out;
-            self.block(WOOD, at - 0.2 * up - x, at + 0.2 * up + x + 0.03 * out);
+        for (count, step, thin, long) in [(bars[0], x, across, y), (bars[1], y, up, x)] {
+            for k in 1..count {
+                let along = 2.0 * f32::from(k) / f32::from(count) - 1.0;
+                let at = center + along * step + 0.01 * out;
+                let half = 0.2 * thin + long;
+                self.block(WOOD, at - half, at + half + 0.03 * out);
+            }
         }
     }
 
@@ -463,6 +459,7 @@ pub(super) fn market() -> Place {
         .collect();
     let reader = stroll(READER);
     let hold = Affine3::from_rotation_translation(Quat::from_rotation_x(0.6), PHONE);
+    let held = move |t: f32| reader.place(t) * hold;
     let mut phone = MeshBuilder::default();
     let half = Vec3::new(0.037, 0.075, 0.004);
     phone.cuboid(RUBBER, -half, half, 1);
@@ -471,33 +468,23 @@ pub(super) fn market() -> Place {
     let face = rect(-0.0045 * Vec3::Z, -0.068 * Vec3::X, 0.14 * Vec3::Y);
     screen.mesh.quad(section, face, 1);
     for shape in [Shape::Built(phone), Shape::Glow(screen)] {
-        p.movers.push(Mover {
-            shape,
-            at: Box::new(move |t| reader.place(t) * hold),
-        });
+        p.moves(shape, held);
     }
+    p.moving.push(Box::new(move |t| {
+        bulb(held(t).transform_point3(-0.03 * Vec3::Z), 0.02, 4.0, COOL)
+    }));
     // A bulb with a loose contact.
     let loose = Vec3::new(-1.4, 2.6, -3.0);
     p.bar(RUBBER, loose, loose.with_y(height(0.4)), 0.004);
     let on = |t: f32| if (t * 9.0).sin() > -0.3 { 1.0 } else { 0.1 };
-    let mut body = Glow::default();
-    let section = body.section(COOL, BULB_NITS);
-    body.mesh.sphere(section, Vec3::ZERO, 0.03, 8);
-    p.movers.push(Mover {
-        shape: Shape::Glow(body),
+    let ball = Shape::Glow(Glow::ball(COOL, BULB_NITS, 0.03));
+    p.moves(ball, move |t| {
         // Off, it is too small to see.
-        at: Box::new(move |t| {
-            let size = if on(t) < 1.0 { 0.01 } else { 1.0 };
-            Affine3::from_translation(loose) * Affine3::from_scale(Vec3::splat(size))
-        }),
+        let size = if on(t) < 1.0 { 0.01 } else { 1.0 };
+        Affine3::from_translation(loose) * Affine3::from_scale(Vec3::splat(size))
     });
-    p.moving = vec![
-        Box::new(move |t| bulb(loose, 0.03, 120.0 * on(t), COOL)),
-        Box::new(move |t| {
-            let at = reader.place(t) * hold * Affine3::from_translation(-0.03 * Vec3::Z);
-            bulb(at.translation, 0.02, 4.0, COOL)
-        }),
-    ];
+    p.moving
+        .push(Box::new(move |t| bulb(loose, 0.03, 120.0 * on(t), COOL)));
     p
 }
 
@@ -629,6 +616,11 @@ fn shop_stall(p: &mut Place, side: f32, stall: u32) {
     // What it sells.
     let facing = -side * FRAC_PI_2;
     let roughly = |k: u32| facing + 0.5 * (chance(seed * 17 + k) - 0.5);
+    // Two rows across the counter, from `x` and `along` by the steps after them.
+    let grid = |k: u32, x: [f32; 2], along: [f32; 2]| {
+        let (row, column) = ((k % 2) as f32, (k / 2) as f32);
+        spot(x[0] + x[1] * row, 0.85, along[0] + along[1] * column)
+    };
     match (stall + u32::from(side > 0.0)) % 4 {
         0 => {
             let fruit = [
@@ -639,8 +631,7 @@ fn shop_stall(p: &mut Place, side: f32, stall: u32) {
                 ("yellow_onion", 0.04),
             ];
             for k in 0..6u32 {
-                let (row, column) = (k % 2, k / 2);
-                let at = spot(2.38 + 0.4 * row as f32, 0.85, 0.35 + 0.6 * column as f32);
+                let at = grid(k, [2.38, 0.4], [0.35, 0.6]);
                 p.stand("wicker_basket_01", at, facing);
                 let (kind, radius) = fruit[(k + seed) as usize % fruit.len()];
                 let middle = at + 0.045 * Vec3::Y;
@@ -656,8 +647,7 @@ fn shop_stall(p: &mut Place, side: f32, stall: u32) {
                 "horse_statue_01",
             ];
             for k in 0..9u32 {
-                let (row, column) = (k % 2, k / 2);
-                let at = spot(2.4 + 0.38 * row as f32, 0.85, 0.25 + 0.36 * column as f32);
+                let at = grid(k, [2.4, 0.38], [0.25, 0.36]);
                 p.stand(pots[(k * 3 + seed) as usize % pots.len()], at, roughly(k));
             }
         }
@@ -669,8 +659,7 @@ fn shop_stall(p: &mut Place, side: f32, stall: u32) {
                 "brass_vase_02",
             ];
             for k in 0..8u32 {
-                let (row, column) = (k % 2, k / 2);
-                let at = spot(2.42 + 0.36 * row as f32, 0.85, 0.28 + 0.45 * column as f32);
+                let at = grid(k, [2.42, 0.36], [0.28, 0.45]);
                 p.stand(
                     brass[(k + k / 4 + seed) as usize % brass.len()],
                     at,
@@ -812,32 +801,19 @@ pub(super) fn door() -> Place {
         board([0.12, y], [0.45, y + tall], 0.0);
         board([0.57, y], [0.88, y + tall], 0.0);
     }
-    for z in [0.0, -0.05] {
-        let out = Vec3::Z * if z < 0.0 { -1.0 } else { 1.0 };
+    for (z, out) in [(0.0, Vec3::Z), (-0.05, -Vec3::Z)] {
         let shaft = Vec3::new(0.94, 1.0, z);
-        leaf.tube(BRASS, shaft, shaft + 0.05 * out, 0.011, 0.011, 12, 1);
-        leaf.tube(
-            BRASS,
-            shaft + 0.05 * out + 0.012 * Vec3::X,
-            shaft + 0.05 * out - 0.12 * Vec3::X,
-            0.011,
-            0.009,
-            12,
-            1,
-        );
-        leaf.sphere(BRASS, shaft + 0.05 * out - 0.12 * Vec3::X, 0.009, 8);
-        leaf.sphere(BRASS, shaft + 0.05 * out + 0.012 * Vec3::X, 0.011, 8);
+        let knob = shaft + 0.05 * out;
+        let (near, tip) = (knob + 0.012 * Vec3::X, knob - 0.12 * Vec3::X);
+        leaf.tube(BRASS, shaft, knob, 0.011, 0.011, 12, 1);
+        leaf.tube(BRASS, near, tip, 0.011, 0.009, 12, 1);
+        leaf.sphere(BRASS, tip, 0.009, 8);
+        leaf.sphere(BRASS, near, 0.011, 8);
     }
-    p.movers.push(Mover {
-        shape: Shape::Built(leaf),
-        at: Box::new(|t| {
-            // It stays shut for a while, and open too.
-            let turn = (1.4 * (to_and_fro(t, 2.5) - 0.25)).clamp(0.0, 1.6);
-            Affine3::from_rotation_translation(
-                Quat::from_rotation_y(turn),
-                Vec3::new(0.3, 0.0, 0.0),
-            )
-        }),
+    p.moves(Shape::Built(leaf), |t| {
+        // It stays shut for a while, and open too.
+        let turn = (1.4 * (to_and_fro(t, 2.5) - 0.25)).clamp(0.0, 1.6);
+        Affine3::from_rotation_translation(Quat::from_rotation_y(turn), 0.3 * Vec3::X)
     });
     p
 }
@@ -846,8 +822,14 @@ fn living_room(p: &mut Place) {
     let left = FRAC_PI_2;
     let right = -FRAC_PI_2;
     // A rug, with borders that lie a hair above each other.
-    for (k, cloth) in (0u8..).zip([CLOTH + 2, CLOTH + 1, CLOTH + 2, CLOTH, CLOTH + 2, CLOTH + 1]) {
-        let inset = [0.0, 0.06, 0.22, 0.25, 0.75, 0.78][usize::from(k)];
+    for (k, (cloth, inset)) in (0u8..).zip([
+        (CLOTH + 2, 0.0),
+        (CLOTH + 1, 0.06),
+        (CLOTH + 2, 0.22),
+        (CLOTH, 0.25),
+        (CLOTH + 2, 0.75),
+        (CLOTH + 1, 0.78),
+    ]) {
         let top = 0.006 + 0.001 * f32::from(k);
         p.block(
             cloth,
@@ -874,7 +856,7 @@ fn living_room(p: &mut Place) {
         [0.228, 0.728, 0.0],
         [0.572, 0.728, 0.0],
     ] {
-        p.candle(top + Vec3::new(x - 0.08, y, z), 0.0, 0.8);
+        p.lit_wick(top + Vec3::new(x - 0.08, y, z), 0.8);
     }
     p.stand("brass_goblets", top + Vec3::new(-0.2, 0.0, 0.25), 0.3);
     p.stand("sofa_02", Vec3::new(2.45, 0.0, 2.5), right);
@@ -921,10 +903,9 @@ fn living_room(p: &mut Place) {
     p.lights
         .push(panel(screen, wide, tall, 90.0, [0.4, 0.6, 1.0]));
     // A film: the sun over the sea.
-    let picture = |p: &mut Place, x: [f32; 2], y: [f32; 2], nits, color| {
-        let middle = Vec3::new(x[0] + x[1] - 1.0, y[0] + y[1] - 1.0, 0.0);
-        let at = screen + 0.5 * middle * Vec3::new(1.1, 0.62, 0.0);
-        let color: [f32; 3] = color;
+    let picture = |p: &mut Place, z: f32, x: [f32; 2], y: [f32; 2], nits, color: [f32; 3]| {
+        let middle = |[a, b]: [f32; 2]| 0.5 * (a + b - 1.0);
+        let at = screen + middle(x) * wide + middle(y) * tall + z * Vec3::Z;
         p.pane(at, (x[1] - x[0]) * wide, (y[1] - y[0]) * tall, nits, color);
     };
     for k in 0..12u8 {
@@ -934,14 +915,11 @@ fn living_room(p: &mut Place) {
         } else {
             [1.4 - y, 0.55 + 0.1 * y, 0.35 + 0.65 * y]
         };
-        picture(p, [0.0, 1.0], [y, y + 1.0 / 12.0], 30.0, color);
+        picture(p, 0.0, [0.0, 1.0], [y, y + 1.0 / 12.0], 30.0, color);
     }
     for [y, half] in [[0.42, 0.05], [0.47, 0.06], [0.52, 0.05], [0.57, 0.03]] {
         let sun = [0.62 - half, 0.62 + half];
-        let at = screen + 0.002 * Vec3::Z;
-        let middle = Vec3::new(sun[0] + sun[1] - 1.0, 2.0 * y - 0.95, 0.0);
-        let at = at + 0.5 * middle * Vec3::new(1.1, 0.62, 0.0);
-        p.pane(at, 2.0 * half * wide, 0.05 * tall, 120.0, [1.0, 0.8, 0.5]);
+        picture(p, 0.002, sun, [y, y + 0.05], 120.0, [1.0, 0.8, 0.5]);
     }
     // Right of the door.
     let stand = Vec3::new(1.75, 0.0, 0.3);
@@ -1074,22 +1052,14 @@ pub(super) fn workshop() -> Place {
         hand: None,
     });
     // A lamp that swings on its cable.
-    p.movers.push(Mover {
-        shape: Shape::Prop("hanging_industrial_lamp"),
-        at: Box::new(swinging),
-    });
+    p.moves(Shape::Prop("hanging_industrial_lamp"), swinging);
     // Under the lamp's glass, which would bend its light.
     const UNDER: Vec3 = Vec3::new(0.0, -1.39, 0.0);
-    let mut body = Glow::default();
-    let section = body.section(WARM, BULB_NITS);
-    body.mesh.sphere(section, Vec3::ZERO, 0.04, 10);
-    p.movers.push(Mover {
-        shape: Shape::Glow(body),
-        at: Box::new(|t| swinging(t) * Affine3::from_translation(UNDER)),
-    });
-    p.moving = vec![Box::new(|t| {
+    let ball = Shape::Glow(Glow::ball(WARM, BULB_NITS, 0.04));
+    p.moves(ball, |t| swinging(t) * Affine3::from_translation(UNDER));
+    p.moving.push(Box::new(|t| {
         bulb(swinging(t).transform_point3(UNDER), 0.04, 90.0, WARM)
-    })];
+    }));
     p
 }
 
@@ -1209,9 +1179,12 @@ pub(super) fn torch() -> Place {
         0.0,
     );
     // A runner down the middle.
-    let runner = |half: f32, y| (Vec3::new(-half, 0.0, -24.0), Vec3::new(half, y, 3.0));
-    for (cloth, (a, b)) in [(CLOTH + 2, runner(0.8, 0.008)), (CLOTH, runner(0.7, 0.012))] {
-        p.block(cloth, a, b);
+    for (cloth, half, top) in [(CLOTH + 2, 0.8, 0.008), (CLOTH, 0.7, 0.012)] {
+        p.block(
+            cloth,
+            Vec3::new(-half, 0.0, -24.0),
+            Vec3::new(half, top, 3.0),
+        );
     }
     for k in 0..8u32 {
         let z = 1.0 - 3.4 * k as f32;
@@ -1272,30 +1245,23 @@ pub(super) fn torch() -> Place {
     stick.tube(CLOTH + 2, up(0.26), up(0.3), 0.024, 0.04, 14, 1);
     stick.tube(CLOTH + 2, up(0.3), up(0.4), 0.04, 0.036, 14, 1);
     stick.tube(CLOTH + 2, up(0.4), up(0.42), 0.036, 0.0, 14, 1);
-    p.movers.push(Mover {
-        shape: Shape::Built(stick),
-        at: Box::new(move |t| stroll.place(t) * hold),
-    });
-    let top = move |t| (stroll.place(t) * hold).transform_point3(0.38 * Vec3::Y);
+    let held = move |t| stroll.place(t) * hold;
+    p.moves(Shape::Built(stick), held);
+    let top = move |t| held(t).transform_point3(0.38 * Vec3::Y);
     let flicker = |t: f32| 1.0 + 0.12 * (31.0 * t).sin() + 0.08 * (47.0 * t).sin();
     let mut fire = Glow::default();
     fire.flame(Vec3::ZERO, 0.26);
-    p.movers.push(Mover {
-        shape: Shape::Glow(fire),
-        at: Box::new(move |t| {
-            // It licks upward and trails behind.
-            let lean = Quat::from_rotation_arc(Vec3::Y, {
-                let back = -0.25 * stroll.place(t).transform_vector3(Vec3::Z);
-                (Vec3::Y + back + 0.08 * (13.0 * t).sin() * Vec3::X).normalize()
-            });
-            let size = Vec3::new(1.0, flicker(t).powi(2), 1.0);
-            Affine3::from_scale_rotation_translation(size, lean, top(t))
-        }),
+    p.moves(Shape::Glow(fire), move |t| {
+        // It licks upward and trails behind.
+        let back = -0.25 * stroll.place(t).transform_vector3(Vec3::Z);
+        let up = Vec3::Y + back + 0.08 * (13.0 * t).sin() * Vec3::X;
+        let lean = Quat::from_rotation_arc(Vec3::Y, up.normalize());
+        let size = Vec3::new(1.0, flicker(t).powi(2), 1.0);
+        Affine3::from_scale_rotation_translation(size, lean, top(t))
     });
-    p.moving = vec![Box::new(move |t| {
-        let at = top(t) + 0.12 * Vec3::Y;
-        bulb(at, 0.05, 140.0 * flicker(t), FLAME)
-    })];
+    p.moving.push(Box::new(move |t| {
+        bulb(top(t) + 0.12 * Vec3::Y, 0.05, 140.0 * flicker(t), FLAME)
+    }));
     p
 }
 
@@ -1329,23 +1295,17 @@ fn arch(p: &mut Place, c: Vec3, span: f32) {
         Vec3::new(c.x + x, 3.75 + radius * a.sin(), c.z - along)
     };
     for k in 0..STEPS {
-        let side = |p: &mut Place, x: f32| {
-            let (a, b) = (at(k, x), at(k + 1, x));
-            let corners = if x > 0.0 {
-                [a, b, b.with_y(6.0), a.with_y(6.0)]
-            } else {
-                [b, a, a.with_y(6.0), b.with_y(6.0)]
-            };
+        for (x, from, to) in [(0.3, k, k + 1), (-0.3, k + 1, k)] {
+            let (a, b) = (at(from, x), at(to, x));
+            let corners = [a, b, b.with_y(6.0), a.with_y(6.0)];
             p.mesh.quad(PLASTER, corners, 1);
-        };
-        side(p, 0.3);
-        side(p, -0.3);
+        }
         let under = [at(k, 0.3), at(k, -0.3), at(k + 1, -0.3), at(k + 1, 0.3)];
         p.mesh.quad(WALL, under, 1);
     }
-    let above = |z: f32| Vec3::new(c.x, 3.75, c.z - z);
+    let foot = c.with_y(3.75);
     let half = Vec3::new(0.3, 0.0, 0.4);
-    p.block(PLASTER, above(0.0) - half, (above(0.0) + half).with_y(6.0));
+    p.block(PLASTER, foot - half, (foot + half).with_y(6.0));
 }
 
 /// What stands between two pillars, around `at`.

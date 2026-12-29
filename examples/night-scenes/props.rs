@@ -7,15 +7,34 @@ use std::time::Instant;
 
 use orr::pack::material::{Material, TextureBinding, slot};
 use orr::pack::{AssetId, Target};
+use orr::scene::InstanceFlags;
 use orr_cook::{
-    ArchiveSpec, AssetSpec, GltfSettings, Manifest, MeshSettings, Source, TextureSettings, Usage,
+    ArchiveSpec, AssetSpec, CookOptions, GltfSettings, Manifest, MeshSettings, Source,
+    TextureSettings, Usage,
 };
 use orr_examples::fetch::{download_all, download_as};
 use orr_examples::mesh::MeshBuilder;
 use orr_examples::rec2020;
 use serde_json::Value;
 
-use super::places::{Glow, TEXTURED};
+use super::places::Glow;
+
+/// Material sections of a place's own mesh, in the order that [`surfaces`] has them. The first four take their textures from
+/// the [`Texture`]s of the place.
+pub(super) const FLOOR: usize = 0;
+pub(super) const WALL: usize = 1;
+pub(super) const PLASTER: usize = 2;
+pub(super) const WOOD: usize = 3;
+pub(super) const TEXTURED: usize = 4;
+pub(super) const STEEL: usize = 4;
+pub(super) const BRASS: usize = 5;
+/// Red, blue and cream.
+pub(super) const CLOTH: usize = 6;
+pub(super) const RUBBER: usize = 9;
+pub(super) const PANE: usize = 10;
+pub(super) const WAX: usize = 11;
+/// Neon tubes in four colors.
+pub(super) const NEON: usize = 12;
 
 const EXAMPLE: &str = "night-scenes";
 const FILES_URL: &str = "https://dl.polyhaven.org/file/ph-assets/";
@@ -172,22 +191,13 @@ pub(super) enum Shape {
     Prop(&'static str),
 }
 
-impl Shape {
-    /// The name in the pack of the `index`th shape.
-    pub(super) fn name(&self, index: usize) -> String {
-        match self {
-            Self::Built(_) | Self::Glow(_) => format!("shape-{index}"),
-            Self::Prop(model) => (*model).to_owned(),
-        }
-    }
-}
-
 /// Cooks `shapes` and `people` into a pack in memory, with `textures` on the shapes built here.
+/// Returns it with the model of each shape and the flags of its instances.
 pub(super) fn cook(
     shapes: Vec<Shape>,
     textures: Option<&[Texture; TEXTURED]>,
     people: Vec<AssetSpec>,
-) -> Arc<[u8]> {
+) -> (Arc<[u8]>, Vec<(AssetId, InstanceFlags)>) {
     let started = Instant::now();
     let (materials, mut assets) = surfaces(textures);
     assets.extend(people);
@@ -205,10 +215,16 @@ pub(super) fn cook(
         }
     };
     let mut props = Vec::new();
+    let mut models = Vec::new();
     for (index, shape) in shapes.into_iter().enumerate() {
-        let name = shape.name(index);
-        match shape {
-            Shape::Built(mesh) => assets.push(built(name, mesh, materials.clone())),
+        let name = format!("shape-{index}");
+        let id = AssetId::from_name(&name);
+        let all = InstanceFlags::RASTER | InstanceFlags::RAY;
+        models.push(match shape {
+            Shape::Built(mesh) => {
+                assets.push(built(name, mesh, materials.clone()));
+                (id, all)
+            }
             Shape::Glow(glow) => {
                 let shine = glow.sections.iter().map(|&(color, nits)| Material {
                     base_color: [0.0; 3],
@@ -219,9 +235,14 @@ pub(super) fn cook(
                 });
                 let shine = shine.collect();
                 assets.push(built(name, glow.mesh, shine));
+                // In no reflection, without a shadow, and no light by itself.
+                (id, InstanceFlags::RASTER)
             }
-            Shape::Prop(model) => props.push(model),
-        }
+            Shape::Prop(model) => {
+                props.push(model);
+                (AssetId::from_name(model), all)
+            }
+        });
     }
     props.sort_unstable();
     props.dedup();
@@ -237,10 +258,16 @@ pub(super) fn cook(
     let manifest = Manifest {
         archives: vec![ArchiveSpec::new(Target::Memory, assets)],
     };
-    let pack = orr_cook::cook(&manifest, &Default::default())
+    let options = CookOptions {
+        // Keeps what a run cooks of the downloads for the next ones.
+        cache: textures.map(|_| std::env::temp_dir().join("orr-night-scenes-cooked")),
+        cache_cap: Some(1 << 30),
+        ..CookOptions::default()
+    };
+    let pack = orr_cook::cook(&manifest, &options)
         .expect("cook")
         .memory
         .remove(0);
     log::info!("cooked in {:.1} s", started.elapsed().as_secs_f64());
-    pack
+    (pack, models)
 }

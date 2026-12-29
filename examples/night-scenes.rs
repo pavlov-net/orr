@@ -17,11 +17,9 @@ use orr::gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, Time
 use orr::lighting::{SceneLightingSettings, ViewLighting};
 use orr::math::{Affine3, DVec3, Vec3};
 use orr::output::{DisplayRequest, ScreenshotRequest, ViewOutput};
-use orr::pack::AssetId;
 use orr::scene::{
-    DirectionalLight, DiscProfile, FrameTime, GroupKind, GroupWriter, InstanceFlags, InstancesDesc,
-    Lens, Light, LightId, PackSource, Projection, RendererDesc, SceneDesc, TextureFilter,
-    TransformGroupDesc,
+    DirectionalLight, DiscProfile, FrameTime, GroupKind, GroupWriter, InstancesDesc, Lens, Light,
+    LightId, PackSource, Projection, RendererDesc, SceneDesc, TextureFilter, TransformGroupDesc,
 };
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_atmosphere::presets::LUNAR_ANGULAR_RADIUS;
@@ -99,17 +97,8 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         paths.push(at);
     }
     let (shapes, copies): (Vec<_>, Vec<_>) = shapes.into_iter().unzip();
-    let models = shapes.iter().enumerate().map(|(index, shape)| {
-        let flags = match shape {
-            // In no reflection, without a shadow, and no light by itself.
-            Shape::Glow(_) => InstanceFlags::RASTER,
-            _ => InstanceFlags::RASTER | InstanceFlags::RAY,
-        };
-        (AssetId::from_name(&shape.name(index)), flags)
-    });
-    let models: Vec<_> = models.collect();
     let textures = (!bare).then_some(&textures);
-    let pack = props::cook(shapes, textures, people::assets(&people));
+    let (pack, models) = props::cook(shapes, textures, people::assets(&people));
 
     let gpu = device();
     let mut window = (!options.headless).then(|| Window::new("orr night-scenes", 1920, 1080));

@@ -17,7 +17,7 @@ use orr_animation::{
     SkinnedPool, SlotId, joint_remap, solve_two_bone,
 };
 use orr_cook::{AssetSpec, MaterialPatch, Source, UsdSettings};
-use orr_examples::rec2020;
+use orr_examples::{rec2020, usd_dir};
 
 /// m/s, at which the feet of the clip move back while they are on the ground.
 const STROLL_SPEED: f32 = 0.925;
@@ -85,9 +85,7 @@ pub(super) struct Person {
 
 /// The assets of `people`.
 pub(super) fn assets(people: &[Person]) -> Vec<AssetSpec> {
-    // Bazel's CARGO_MANIFEST_DIR is relative.
-    let root = test_util::dirs::workspace().unwrap_or_default();
-    let folder = root.join(env!("CARGO_MANIFEST_DIR")).join("usd");
+    let folder = usd_dir();
     let stage = |name: String, file: &str, material_overrides| AssetSpec {
         name,
         source: Source::Usd {
