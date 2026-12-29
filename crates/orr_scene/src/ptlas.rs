@@ -1167,9 +1167,15 @@ impl Ptlas {
     }
 
     /// Takes `room`, from the slot table's [`Column::room`] for `slots` slots, and gives the
-    /// slots' partitions as many.
-    pub(crate) fn grow_slots(&mut self, room: Option<Allocation<u32>>, slots: u32) {
-        self.slot_table.grow(room, slots);
+    /// slots' partitions as many, as [`Column::grow_with`] does.
+    pub(crate) fn grow_slots(
+        &mut self,
+        device: &Device,
+        room: Option<Allocation<u32>>,
+        slots: u32,
+        records: &mut [Record],
+    ) {
+        self.slot_table.grow_with(device, room, slots, records);
         self.slot_partition.resize(slots as usize, SlotHome::NONE);
     }
 

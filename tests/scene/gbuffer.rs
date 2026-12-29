@@ -8004,7 +8004,8 @@ fn the_ptlas_grows_past_its_layout_under_frames_in_flight_and_its_part_runs_hold
 /// The tables a scene keeps by instance slot grow under frames in flight. One frame hides the
 /// first of two posed rigs, a write into the tables as they are, and then places rigs behind
 /// the camera that take more slots than the tables hold; the two frames after place more, so
-/// each move copies what the frame before it wrote. Every frame from the first on traces the
+/// each move copies what the frame before it wrote, the last frame in groups that each outgrow
+/// the tables. Every frame from the first on traces the
 /// surfaces the settled frames after do: nothing of the first rig, and the second posed as before
 /// on the part run it held.
 #[test]
@@ -8053,13 +8054,16 @@ fn slot_tables_grow_under_frames_in_flight_and_writes_before_a_grow_land_in_them
     assert!(hits(&shown, first) > 500 && hits(&shown, second) > 500);
 
     let mut later = Vec::new();
-    for (i, count) in [2, 8, 54].into_iter().enumerate() {
+    let placed: [&[u32]; 3] = [&[2], &[8], &[8, 16, 30]];
+    for (i, counts) in placed.into_iter().enumerate() {
         let write = &mut |s: &mut SceneWriter<'_>| {
             if i == 0 {
                 let hidden = InstanceRange { first, count: 1 };
                 s.set_instance_flags(hidden, InstanceFlags(0));
             }
-            rigs_behind(s, model, rigs.pose, count);
+            for &count in counts {
+                rigs_behind(s, model, rigs.pose, count);
+            }
         };
         later.push(next(&mut w, write).0);
     }

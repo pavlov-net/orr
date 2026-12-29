@@ -47,7 +47,7 @@ use crate::shaders::types::{FocusGpu, RunGpu};
 use crate::skin::{CopyArrays, SkinFrame, SkinnedDesc};
 use crate::splats::{SplatField, SplatsDesc};
 use crate::subd::{self, SubdDesc};
-use crate::table::{Column, Table, TableCopy, grown, grown_to_hold};
+use crate::table::{Column, Table, TableCopy, grown, grown_large, grown_to_hold};
 use crate::tessellate::Patterns;
 use crate::time::FrameTime;
 use crate::traverse::Cuts;
@@ -1904,7 +1904,7 @@ impl SceneCpu {
 
 impl Scene {
     /// The first of `count` consecutive free slots. Without a free run that long the slot
-    /// tables grow as [`grown`] says. Fails past [`MAX_SLOTS`] or what a slot table or the device's
+    /// tables grow as [`grown_large`] says. Fails past [`MAX_SLOTS`] or what a slot table or the device's
     /// PTLAS can hold, or without device memory for the grown tables, leaving them as they were.
     fn take_slots(&self, cpu: &mut SceneCpu, device: &Device, count: u32) -> Result<u32> {
         // A run of no slots takes none, and its start names no slot.
@@ -1920,7 +1920,7 @@ impl Scene {
             .min(t.instances.limit())
             .min(t.slot_state.limit())
             .min(cpu.ptlas.slot_limit(device));
-        let slots = grown("instance slots", held, count, limit)?;
+        let slots = grown_large("instance slots", held, count, limit)?;
         let instances = t.instances.room(device, slots)?;
         let slot_state = t.slot_state.room(device, slots)?;
         let blocks = t.blocks.room(device, block_words(slots))?;
@@ -1929,10 +1929,12 @@ impl Scene {
         if let Some(cuts) = &mut cpu.cuts {
             cuts.follow_slots(device, slots)?;
         }
-        t.instances.grow(instances, slots);
-        t.slot_state.grow(slot_state, slots);
-        t.blocks.grow(blocks, block_words(slots));
-        cpu.ptlas.grow_slots(partitions, slots);
+        let records = &mut cpu.records;
+        t.instances.grow_with(device, instances, slots, records);
+        t.slot_state.grow_with(device, slot_state, slots, records);
+        t.blocks
+            .grow_with(device, blocks, block_words(slots), records);
+        cpu.ptlas.grow_slots(device, partitions, slots, records);
         cpu.slot_holds.resize(slots as usize, SlotHold::FREE);
         cpu.slots.grow(held, slots);
         Ok(cpu
@@ -2838,7 +2840,7 @@ impl Scene {
     }
 
     /// The first of `count` consecutive free entries of the emissive list. Without a free run
-    /// that long the list grows as [`grown`] says. Fails past what the list can hold or without
+    /// that long the list grows as [`grown_large`] says. Fails past what the list can hold or without
     /// device memory for the grown list, leaving it as it was.
     fn take_entries(&self, cpu: &mut SceneCpu, device: &Device, count: u32) -> Result<u32> {
         // A run of no entries takes none, and its start names no entry.
@@ -2851,11 +2853,13 @@ impl Scene {
         let t = &self.tables;
         let held = t.emissive.capacity();
         let limit = t.emissive.limit().min(t.emissive_lists.limit());
-        let entries = grown("emissive list entries", held, count, limit)?;
+        let entries = grown_large("emissive list entries", held, count, limit)?;
         let list = t.emissive.room(device, entries)?;
         let gathered = t.emissive_lists.room(device, entries)?;
-        t.emissive.grow(list, entries);
-        t.emissive_lists.grow(gathered, entries);
+        let records = &mut cpu.records;
+        t.emissive.grow_with(device, list, entries, records);
+        t.emissive_lists
+            .grow_with(device, gathered, entries, records);
         cpu.emissive.grow(held, entries);
         Ok(cpu
             .emissive
