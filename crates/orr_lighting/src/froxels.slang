@@ -16,7 +16,9 @@
 // and seeded walks look for those past the one a job's own walk finds, by a chance that follows
 // where the chains they found took light of late (`seed_chance`), and whenever it is lit inside the
 // interior the eye's column lies in. A job outside every interior whose froxel took a chain of
-// late walks first from that chain's start (`froxel_recall`).
+// late walks first from that chain's start (`froxel_recall`). All of those run once per batch of
+// the listed froxels (`FroxelBatch`), one batch after the other in the same records, which then
+// need room for half the volume.
 //
 // A smoke entry's triangles add to `FroxelRoot.smoke`, kept apart from the linked medium because
 // they scatter with their own phase function and because the integrate alone reads them: other
@@ -109,16 +111,25 @@ public struct MediaStatsGpu
     uint certain_seeding_walks;
 }
 
-// The light pass's lists this frame: the froxels it lights (`froxel_list`); its shadow rays'
-// jobs, the shadowed lights' first and the local winners' after them; the jobs the thin tracer
-// flagged; the winners' count; the jobs that walk; and the frame's counts.
-public struct FroxelQueue
+// Batches of the light pass: the froxels lit at their turn (`froxel_turn`), then those lit out of it.
+public static const uint FROXEL_BATCHES = 2;
+
+// The light pass's lists of one batch this frame: the froxels it lights (`froxel_list`); its shadow
+// rays' jobs, the shadowed lights' first and the local winners' after them; the jobs the thin tracer
+// flagged; the winners' count; and the jobs that walk.
+public struct FroxelBatch
 {
     RayList froxels;
     RayList jobs;
     RayList flagged;
     RayList winners;
     RayList walks;
+}
+
+// The light pass's lists this frame and the frame's counts.
+public struct FroxelQueue
+{
+    FroxelBatch batches[FROXEL_BATCHES];
     MediaStatsGpu counts;
 }
 
@@ -167,11 +178,11 @@ public struct FroxelRoot
     WImage3D<float4> chain;
     TextureIndex chain_history;
     FroxelQueue* queue;
-    uint* lit;                           // the froxels the light pass lights, `queue.froxels.count` of them, as `froxel_index`
+    FroxelBatch* batch;                  // the root's batch in `queue`: the light pass has a root per batch, every other pass takes the first
+    uint* lit;                           // the froxels the batch lights, `batch.froxels.count` of them, as `froxel_index`; the next batch's `batch_froxels` after
     EyeInterior* around;                 // per listed froxel, the interiors around its sample point; null where the frame can hold none, whose `froxel_walk` doesn't run
     FroxelRays* rays;                    // per listed froxel
-    ShadowTraceRoot* trace;              // the shadow rays' jobs, light j's of listed froxel k at j x `queue.froxels.count` + k and the local winners' after; its lists `queue.jobs` and `queue.flagged`
-    RayList* froxels;                    // `queue.froxels`
+    ShadowTraceRoot* trace;              // the shadow rays' jobs, light j's of listed froxel k at j x `batch.froxels.count` + k and the local winners' after; its lists `batch.jobs` and `batch.flagged`
     FroxelWalkList* walks;               // null where the frame walks none of its jobs
     // Per column, the surfaces of interiors its ray crosses (`froxel_eye_column`), EYE_CROSSINGS
     // of them at most, nearest first, each as its distance from the eye and its material with
@@ -181,7 +192,7 @@ public struct FroxelRoot
     uint* crossings;
 }
 
-// The light pass's jobs that walk (`froxel_walks`): their list, `queue.walks`; each one's job; and
+// The light pass's jobs that walk (`froxel_walks`): their list, `batch.walks`; each one's job; and
 // the extent of their launch in the first three words (`froxel_walk_slices`), of `slots` walks at
 // most; `launches` is 1.
 public struct FroxelWalkList
@@ -463,10 +474,13 @@ public void froxel_order(FroxelRoot r)
     out.far_smoke = 0;
     out.eye = 0;
     FroxelQueue q = FroxelQueue();
-    q.froxels.groups_z = 1;
-    q.jobs.groups_z = 1;
-    q.flagged.groups_z = 1;
-    q.walks.groups_z = 1;
+    for (uint b = 0; b < FROXEL_BATCHES; b++)
+    {
+        q.batches[b].froxels.groups_z = 1;
+        q.batches[b].jobs.groups_z = 1;
+        q.batches[b].flagged.groups_z = 1;
+        q.batches[b].walks.groups_z = 1;
+    }
     q.counts.proxies = proxies;
     *r.queue = q;
 }
@@ -990,6 +1004,13 @@ void froxel_store(FroxelRoot r, uint3 f, uint lights, float4 incident, float4 mo
     }
 }
 
+// The most froxels a batch lists: of two that follow each other along a column from an even slice, one
+// is at its turn.
+uint batch_froxels(FroxelRoot r)
+{
+    return r.volume.grid.x * r.volume.grid.y * ((r.volume.grid.z + 1) / 2);
+}
+
 // Lists froxel `f` for the light pass where it lies in front of the farthest surface that the
 // pixels whose lookups read its column see, unless it waits for its turn (`froxel_steady`), and
 // carries any other's light over from the last frame unchanged. Every lane of a wave takes part,
@@ -997,11 +1018,13 @@ void froxel_store(FroxelRoot r, uint3 f, uint lights, float4 incident, float4 mo
 public void froxel_list(FroxelRoot r, uint3 f, bool valid)
 {
     bool lit = false;
+    bool turn = false;
     if (valid)
     {
         float3 coord;
         bool held = froxel_was_held(r, f, coord);
-        lit = (froxel_turn(r, f) || !froxel_steady(r, held))
+        turn = froxel_turn(r, f);
+        lit = (turn || !froxel_steady(r, held))
             && eye_sees(r.volume.eye[f.y * r.volume.grid.x + f.x], f.z, r.volume.grid.z, r.scene.near_range);
         if (!lit)
         {
@@ -1014,11 +1037,16 @@ public void froxel_list(FroxelRoot r, uint3 f, bool valid)
             froxel_store(r, f, lights, incident, more, arrival, chain, yield);
         }
     }
-    uint end;
-    uint at = wave_append(r.froxels, lit, end);
-    cover(r.froxels, end);
-    if (lit)
-        r.lit[at] = froxel_index(r, f);
+    for (uint b = 0; b < FROXEL_BATCHES; b++)
+    {
+        RayList* froxels = &(r.batch + b).froxels;
+        bool takes = lit && turn == (b == 0);
+        uint end;
+        uint at = wave_append(froxels, takes, end);
+        cover(froxels, end);
+        if (takes)
+            r.lit[b * batch_froxels(r) + at] = froxel_index(r, f);
+    }
 }
 
 // The listed froxel that lane `lane` of workgroup `group` of a light pass kernel takes, as its
@@ -1026,7 +1054,7 @@ public void froxel_list(FroxelRoot r, uint3 f, bool valid)
 bool listed_froxel(FroxelRoot r, uint3 group, uint lane, out uint k)
 {
     k = list_index(group, lane);
-    return k < r.queue.froxels.count;
+    return k < r.batch.froxels.count;
 }
 
 // The light pass's kernels by lane: `froxel_walk`, `froxel_sample_rays` and `froxel_accumulate`
@@ -1045,7 +1073,7 @@ public void froxel_walk_lane<S : ISurfaces>(FroxelRoot r, uint3 group, uint lane
     uint count = r.volume.lights.count;
     uint at;
     InterlockedAdd(r.walks.list.count, count, at);
-    uint active = r.queue.froxels.count;
+    uint active = r.batch.froxels.count;
     for (uint j = 0; j < count; j++)
         r.walks.jobs[at + j] = j * active + k;
 }
@@ -1342,7 +1370,7 @@ void froxel_recall(FroxelRoot r, float3 coord, uint j, bool seeding, inout RayJo
 void froxel_sample_rays<S : ISurfaces>(FroxelRoot r, uint k, bool valid)
 {
     uint count = r.volume.lights.count;
-    uint active = r.queue.froxels.count;
+    uint active = r.batch.froxels.count;
     FroxelRays out = FroxelRays();
     out.winner = NO_JOB;
     out.view_layer = float3(1.0);
@@ -1422,7 +1450,7 @@ void froxel_sample_rays<S : ISurfaces>(FroxelRoot r, uint k, bool valid)
         }
     }
     uint end;
-    uint at = wave_append(&r.queue.winners, traced, end);
+    uint at = wave_append(&r.batch.winners, traced, end);
     // Waves that append grow the jobs' count past the shadowed lights', and the first covers them.
     if (end > 0 || WaveActiveMax(k == 0 ? 1u : 0u) != 0)
     {
@@ -1497,7 +1525,7 @@ void froxel_accumulate<M : IMedium>(FroxelRoot r, uint k)
     uint3 f = indexed_froxel(r, r.lit[k]);
     float near_range = r.scene.near_range;
     FroxelLights lights = *r.volume.lights;
-    uint active = r.queue.froxels.count;
+    uint active = r.batch.froxels.count;
     EyeColumn eye_column = r.volume.eye[f.y * r.volume.grid.x + f.x];
     float3 eye_sigma = interior_medium(r.scene, eye_column.interior.innermost()).sigma_t;
     Interior around = froxel_around(r.around, k);
