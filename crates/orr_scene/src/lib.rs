@@ -179,8 +179,8 @@ pub use time::FrameTime;
 pub use transparency::TransparencyPass;
 pub use traverse::CutStats;
 pub use view::{
-    DepthOfField, ExposureState, Focus, Glare, Lens, LensDistortion, Projection, RasterView,
-    TextureFilter, ViewConstants, ViewDesc, ViewHistoryId,
+    DepthOfField, ExposureState, Focus, Glare, GlowRange, Lens, LensDistortion, Projection,
+    RasterView, TextureFilter, ViewConstants, ViewDesc, ViewHistoryId,
 };
 pub use wind::{Swaying, Wake};
 pub use world::WorldPos;

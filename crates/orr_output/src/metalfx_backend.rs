@@ -12,7 +12,7 @@ use orr_metalfx::{
     DenoisedInputs, DenoisedScaler, Float4x4, FrameInterpolator, InterpolatorInputs, ScaleRange,
     TemporalInputs, TemporalScaler,
 };
-use orr_scene::ExposureState;
+use orr_scene::{ExposureState, GlowRange};
 
 use crate::frame_generation::FAR_M;
 use crate::modes::{nearest_mode, quality_render};
@@ -22,6 +22,18 @@ use crate::{
     ReconstructionFeature, ReconstructionInputs, ReconstructionMode, ReconstructionSupport, Result,
     UpscaleBackend, UpscaleFeature, UpscaleInputs, UpscaleQuality,
 };
+
+/// What the denoiser multiplies the radiance by; both albedo guides are divided by it. At 1 it
+/// averages candle flames and other small bright things into what is around them.
+const PRE_EXPOSURE: f32 = 4.0;
+
+/// The largest channel of radiance times [`PRE_EXPOSURE`] the denoiser holds. Past it each channel
+/// stops by itself, which turns an orange flame yellow and then white.
+const MAX_RADIANCE: f32 = 2048.0;
+
+/// The largest channel of a glowing surface's albedo guide. A higher one gives light bulbs wide
+/// halos.
+const MAX_ALBEDO: f32 = 16.0;
 
 /// MetalFX's effects on one device, as a [`ReconstructionBackend`], an [`UpscaleBackend`] and a
 /// [`FrameGenerationBackend`].
@@ -82,6 +94,11 @@ impl ReconstructionBackend for MetalFx {
         GuideReads {
             roughness: true,
             specular_hit_distance: true,
+            glow: Some(GlowRange {
+                albedo: MAX_ALBEDO,
+                divisor: PRE_EXPOSURE,
+                radiance: MAX_RADIANCE / PRE_EXPOSURE,
+            }),
             ..GuideReads::default()
         }
     }
@@ -175,6 +192,7 @@ impl ReconstructionFeature for Denoiser {
             &DenoisedInputs {
                 color: inputs.color,
                 exposure: &self.level,
+                pre_exposure: PRE_EXPOSURE,
                 depth: inputs.depth,
                 motion: inputs.motion,
                 diffuse_albedo: inputs.diffuse_albedo,

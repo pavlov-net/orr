@@ -2023,6 +2023,7 @@ impl<'a> Frame<'a> {
             seed: lighting.seed,
             dof_background: None,
             frosted_glass: frosts(reads, features),
+            glow: reads.glow,
             overlay_front: shutter > 0.0 || depth_of_field.is_some(),
             scene_features: features,
             particle_lighting: hooks.transparency.is_some(),

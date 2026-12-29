@@ -107,6 +107,20 @@ pub struct ExposureState {
     pub level: u32,
 }
 
+/// What a ray reconstruction takes for surfaces that glow, whose emission its diffuse albedo guide
+/// holds. One that takes no such range gets albedos of at most 1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlowRange {
+    /// The largest channel of the diffuse albedo guide before [`Self::divisor`] divides it. A
+    /// brighter color keeps its hue.
+    pub albedo: f32,
+    /// Both albedo guides are divided by this, so that a glowing surface's fits.
+    pub divisor: f32,
+    /// The largest channel of the pre-exposed radiance of a pixel whose guide shows a surface that
+    /// glows brighter than this. A brighter color keeps its hue.
+    pub radiance: f32,
+}
+
 /// A persistent camera's state between frames: its previous camera and exposure slots.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ViewHistoryId(pub u32);
