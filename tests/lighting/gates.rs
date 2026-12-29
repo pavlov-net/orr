@@ -438,9 +438,28 @@ fn gates() -> Vec<Row> {
             real_time,
         ),
         row(
-            "a floor with a texture on uv set 1",
+            "a floor with a texture on uv set 1 in a mirror",
             &[view | may2(SceneFeatures::SECOND_UVS)],
-            || floor_bed(SECOND_UV_FLOOR, Mat3::IDENTITY, None),
+            || {
+                let item = |model, at| Item {
+                    model,
+                    linear: Mat3::IDENTITY,
+                    at,
+                };
+                let spec = Spec {
+                    copies: vec![
+                        item(SECOND_UV_FLOOR, Vec3::ZERO),
+                        item(MIRROR, Vec3::new(0.0, 1.0, -1.0)),
+                    ],
+                    lights: vec![Light::Directional(SUN)],
+                    environment: None,
+                    eye: Vec3::new(0.0, 1.0, 1.5),
+                    target: Vec3::new(0.0, 0.8, -1.0),
+                    fov_y: 0.8,
+                    focus: None,
+                };
+                Bed::with_features(spec, &[])
+            },
             dim,
             real_time,
         ),
