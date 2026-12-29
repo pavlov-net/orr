@@ -594,6 +594,7 @@ impl Ground {
                 max_patch_clusters: squares,
                 max_patch_vertices: SQUARE_CORNERS * squares,
                 displacement: self.desc.displacement,
+                displaced_by_place: true,
                 displaced_words: true,
                 materials: &[material],
                 transform: (space.group, 0),

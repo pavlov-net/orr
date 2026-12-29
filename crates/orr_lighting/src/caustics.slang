@@ -289,7 +289,7 @@ public struct CausticsGpu
     // Grid: per cell, its frames of history, in frames at the last resolved frame's photons'
     // flux (`resolve`).
     float* history;
-    // Grid: per cell, x: a mean of its last CACHE_RESPONSIVE_SAMPLES frames, as `resolved`'s x. y: the
+    // Grid: per cell, x: a mean of its last CAUSTIC_RESPONSIVE_SAMPLES frames, as `resolved`'s x. y: the
     // mean square of how far a frame's luminance lies from `resolved`'s (f32 bits).
     uint2* recent;
     // Grid: per cell, the `frame` + 1 of the last frame a read of the view found it, and of the
