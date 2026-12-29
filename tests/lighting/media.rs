@@ -2173,7 +2173,8 @@ fn fog_that_gains_glass_and_a_plume_is_lit_as_with_them_from_the_start() {
         if frames_without > 0 {
             bed.accumulate(frames_without, 3, &mut |list, f| paths.record(list, f));
             let stats = bed.view().media_stats(bed.last_frame()).unwrap();
-            assert_eq!((stats.froxel_flagged_rays, stats.froxel_walks), (0, 0));
+            // The prism's mesh, built as glass, is a layer whatever its material holds.
+            assert_eq!(stats.froxel_walks, 0);
         }
         let prism = bed.material(CLEAR_PRISM);
         bed.write_materials(|w| w.update(prism, &glass).unwrap());
