@@ -184,7 +184,10 @@ public uint2 item_pixel(PathRoot r, uint index)
     if (from_photon(r))
         return uint2(index % PHOTON_ROW, index / PHOTON_ROW);
     if (from_update(r))
-        return update_pixel(r, index);
+    {
+        uint columns = path_blocks(r).x;
+        return block_pixel(r, uint2(index % columns, index / columns), UPDATE_STREAM);
+    }
     uint y = uint((uint64_t(index) * r.width_multiplier) >> (31 + firstbithigh(r.width)));
     return strip_place(index, y, r.width, r.gbuffer.extent.y);
 }
@@ -216,19 +219,6 @@ public uint view_item(PathRoot r, uint2 pixel)
     if (row + PATH_TILE > r.gbuffer.extent.y)
         return pixel.y * r.width + pixel.x;
     return row * r.width + pixel.x * PATH_TILE + (pixel.y - row);
-}
-
-// The pixel of the update path of the view's `index`th block: one of the block's, rotating
-// through it over frames.
-uint2 update_pixel(PathRoot r, uint index)
-{
-    // The block's side is a power of two, so only the block row takes a divide.
-    uint n = r.block;
-    uint shift = firstbitlow(n);
-    uint columns = path_blocks(r).x;
-    uint2 block = uint2(index % columns, index / columns);
-    uint offset = (r.frame + pcg3d(uint3(block, r.seed)).x) & (n * n - 1);
-    return block * n + uint2(offset & (n - 1), offset >> shift);
 }
 
 // The stream of the sampler a path of the root's source draws from.

@@ -1968,12 +1968,14 @@ impl<'a> Frame<'a> {
                 probe,
             )?;
         }
+        let delta = self.scenes.time().delta;
         let (list, arena, hits) = self.scenes.list_arena_and_hits(view.history, view.scene)?;
         arena.enter(ViewStep::Lighting, list);
 
         if !self.lit.contains(&view.scene) {
             let pass = ScenePass {
                 frame: id,
+                delta,
                 scene: raster.scene,
                 focus: raster.focus,
                 tables: raster.light_tables,

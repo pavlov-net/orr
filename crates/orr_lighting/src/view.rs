@@ -391,17 +391,17 @@ pub enum GuideKind {
     SpecularMotion,
 }
 
-/// The accumulation reference: no world cache, no Russian roulette before 64 bounces, a walk at
-/// every subsurface vertex of up to the most steps, light leaving a dense interior by its way out's
-/// ray alone, and camera rays traced through a pinhole, or a thin lens for depth-of-field
-/// references, in place of the G-buffer's first vertex, whose surface and emission the raster
-/// packs. Its paths fly through the linked medium and scatter in it as often as it scatters them,
-/// to each ray's hit or, where a ray escapes, to the scene's
-/// [`near_range`](crate::SceneLightingSettings::near_range), and take the environment by their rays
-/// alone, at its exact radiance (`IEnvironment::reference_radiance`), which an atmosphere draws by
-/// path tracing its own medium. Each frame the view traces caustic photons of its own into a map
-/// that holds that frame's alone, gathered within a radius that shrinks every frame as progressive
-/// photon mapping's.
+/// The accumulation reference: no world cache, no Russian roulette before 64 bounces nor in the
+/// searches for light through solid glass, a walk at every subsurface vertex of up to the most
+/// steps, light leaving a dense interior by its way out's ray alone, and camera rays traced through
+/// a pinhole, or a thin lens for depth-of-field references, in place of the G-buffer's first
+/// vertex, whose surface and emission the raster packs. Its paths fly through the linked medium and
+/// scatter in it as often as it scatters them, to each ray's hit or, where a ray escapes, to the
+/// scene's [`near_range`](crate::SceneLightingSettings::near_range), and take the environment by
+/// their rays alone, at its exact radiance (`IEnvironment::reference_radiance`), which an
+/// atmosphere draws by path tracing its own medium. Each frame the view traces caustic photons of
+/// its own into a map that holds that frame's alone, gathered within a radius that shrinks every
+/// frame as progressive photon mapping's.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct ReferenceSettings {
     /// The lens the camera rays are traced through; [`None`] is a pinhole.
@@ -757,6 +757,8 @@ pub struct LightingView {
     local_roots: Ring<local::Root>,
     guide_roots: Ring<GuideRoot>,
     frost_roots: Ring<FrostRoot>,
+    /// The last frame that ran update paths.
+    fed: Option<u64>,
     previous: Option<ViewDesc>,
     /// [`SceneLighting::resets`] at the last [`Self::begin`].
     scene_resets: u64,
@@ -926,6 +928,7 @@ impl LightingView {
             feedback,
             feedback_index: 0,
             feedback_new: true,
+            fed: None,
             local,
             local_tiles,
             _slots: slots,
@@ -2546,26 +2549,26 @@ impl LightingKernels {
     /// or presence layer and leaves its guide for [`Self::record_guides`]. Every tile counts while
     /// a layer may lie before the near plane, while [`ViewLighting::camera_medium`] is set and when
     /// the G-buffer has no layer tiles. The scene's first real-time view of a frame then traces the
-    /// frame's caustic photons ([`crate::CausticSettings`]) and resolves the scene's grid, which
-    /// every view's paths of the frame gather from; the reference traces photons of its own each
-    /// frame into the view's map ([`ReferenceSettings::photons`]). One path per pixel follows, in a
-    /// launch per slice of the view's paths, from the first layer on those tiles and elsewhere from
-    /// the G-buffer's surface. Outside the reference, segments between layers read the froxels of
-    /// [`Self::record_media`] of the same frame where it ran, and those froxels hold the camera
-    /// segment through an interior, which media apply adds; without them the path samples it. The
-    /// scene's first view in a frame traces one update path per
-    /// [`update_block`](crate::WorldCacheSettings::update_block)$^2$ pixels, more where the scene
-    /// has hair and the view few pixels, its later views one per four times as many; a view under
-    /// [`ViewLighting::sparse_paths`] may trace none. The reference traces none, never reads the cache,
-    /// builds no local samplers and adds nothing to the scene's light feedback; it traces its camera
-    /// rays through its lens in the same paths.
-    /// With [`ViewPass::dof_background`] a dispatch of its own writes the view's background layer,
-    /// made at the first such call; without it the layer is freed. [`ViewPass::overlay_front`]
-    /// clears the view's front layer the same way, and pixels whose dominant layer lies behind
-    /// their first layer take that first layer as their front layer. With
-    /// [`ViewPass::frosted_glass`] the view keeps each pixel's background and rough-transmission
-    /// blur for [`Self::record_frosted_glass`]. `hits` writes the scene's hit
-    /// table of each pipeline the frame's paths run through.
+    /// caustic photons the frame launches ([`crate::CausticSettings`]) and resolves the scene's
+    /// grid, which every view's paths of the frame gather from; the reference traces photons of its
+    /// own each frame into the view's map ([`ReferenceSettings::photons`]). One path per pixel
+    /// follows, in a launch per slice of the view's paths, from the first layer on those tiles and
+    /// elsewhere from the G-buffer's surface. Outside the reference, segments between layers read
+    /// the froxels of [`Self::record_media`] of the same frame where it ran, and those froxels hold
+    /// the camera segment through an interior, which media apply adds; without them the path
+    /// samples it. In a frame that updates the world cache, the scene's first view traces one
+    /// update path per [`update_block`](crate::WorldCacheSettings::update_block)$^2$ pixels, more
+    /// where the scene has hair and the view few pixels, its later views one per four times as
+    /// many; a view under [`ViewLighting::sparse_paths`] may trace none. The reference traces none,
+    /// never reads the cache, builds no local samplers and adds nothing to the scene's light
+    /// feedback; it traces its camera rays through its lens in the same paths. With
+    /// [`ViewPass::dof_background`] a dispatch of its own writes the view's background layer, made
+    /// at the first such call; without it the layer is freed. [`ViewPass::overlay_front`] clears
+    /// the view's front layer the same way, and pixels whose dominant layer lies behind their first
+    /// layer take that first layer as their front layer. With [`ViewPass::frosted_glass`] the view
+    /// keeps each pixel's background and rough-transmission blur for
+    /// [`Self::record_frosted_glass`]. `hits` writes the scene's hit table of each pipeline the
+    /// frame's paths run through.
     ///
     /// An error where `lighting` asks for more bounces than a path counts, which is
     /// [`MAX_BOUNCES`], or more light candidates than [`MAX_DI_CANDIDATES`], fails
@@ -2620,11 +2623,15 @@ impl LightingKernels {
         // paths alone, and any pixel's near-plane point may lie in one, whatever holds the eye.
         let murky = (pass.scene_features).contains(SceneFeatures::SCATTERING_INTERIORS);
         let updates = !reference
+            && scene.updates_cache(view.fed)
             && !(sparse_paths
                 && pixel_fraction >= 1.0
                 && !pass.scene_features.contains(SceneFeatures::HAIR)
                 && !murky
                 && !disperses(pass.scene_features, lighting));
+        if updates {
+            view.fed = Some(pass.frame);
+        }
         let first = updates && scene.first_view(pass.frame);
         let update_block = update_block(
             scene.world_cache_settings().update_block,
@@ -3159,9 +3166,9 @@ impl LightingKernels {
     /// Records the frame's caustic photons where `view` traces them, through the pipeline made
     /// for what they may meet, `may`, once it is ready, with its hit table, which `hits` writes,
     /// from the view paths' root `path`; and returns the caustics its paths gather from: the
-    /// scene's grid, whose photons and resolve the scene's first real-time view of the frame
-    /// records, or under the reference the view's own map, filled each frame; null with caustics
-    /// off or while the photons' pipeline compiles.
+    /// scene's grid, whose photons and resolve the scene's first real-time view of a frame that
+    /// launches photons records, or under the reference the view's own map, filled each frame; null
+    /// with caustics off or while the photons' pipeline compiles.
     #[allow(clippy::too_many_arguments)]
     fn record_photons(
         &self,

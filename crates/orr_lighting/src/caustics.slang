@@ -106,6 +106,9 @@ public static const uint CAUSTIC_RESTLESS = 32;
 // Frames from one shot of the photons to the next while nothing changes and the cells the view reads
 // have settled.
 public static const uint CAUSTIC_PAUSE = 8;
+// Frames from one shot to the next at most: a shot that falls on a frame that is to rest waits for the
+// next that isn't, at most 3 frames later (`world_cache.rs`'s MAX_UPDATE_FRAMES).
+public static const uint CAUSTIC_PAUSE_MOST = CAUSTIC_PAUSE + 3;
 // Cells that find a change of their own, at least and of those the view reads, past which every
 // rarely lit cell keeps a short history: whatever changed, the lights and copies do not show it.
 public static const uint CAUSTIC_CHANGED_LEAST = 16;

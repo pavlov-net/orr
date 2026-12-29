@@ -1,14 +1,14 @@
 //! The world cache: keys across render origins, probing and eviction against a CPU model,
-//! the sample guards, the reset, the global light rescale and how soon cells follow their light,
-//! then cache-terminated paths on the bed against the reference where rays are short, and through a
-//! fall of the light.
+//! the sample guards, the reset, how often it resolves, the global light rescale and how soon
+//! cells follow their light, then cache-terminated paths on the bed against the reference where
+//! rays are short, and through a fall of the light.
 
 use bytemuck::Zeroable;
 use orr_color::luminance;
 use orr_gpu::{ComputePipeline, GpuPtr, Hazards, KernelSet, Stages};
 use orr_lighting::{
-    LightingDebugView, LightingStats, SceneLighting, SceneLightingSettings, ViewLighting,
-    WorldCacheSettings,
+    LightingDebugView, LightingStats, SceneLighting, SceneLightingSettings, ScenePass,
+    ViewLighting, WorldCacheSettings,
 };
 use orr_math::{DVec3, Mat3, Vec3};
 use orr_scene::{DirectionalLight, DiscProfile, Light};
@@ -76,6 +76,8 @@ struct Cache {
     add: ComputePipeline,
     cells: ComputePipeline,
     capacity: u32,
+    /// Seconds from one frame to the next.
+    delta: f32,
 }
 
 impl Cache {
@@ -96,6 +98,7 @@ impl Cache {
             add: pipeline(&cache_probe::MODULE, "add"),
             cells: pipeline(&cache_probe::MODULE, "cells"),
             capacity: 1 << world_cache.capacity_log2,
+            delta: 0.0,
         }
     }
 
@@ -174,9 +177,11 @@ impl Cache {
         let frame = self.scene.frame;
         let mut list = render().command_list().unwrap();
         list.barrier(Stages::ALL, Stages::COMPUTE, Hazards::empty());
-        self.lighting
-            .record(&mut list, &self.scene.pass([0.0; 3]))
-            .unwrap();
+        let pass = ScenePass {
+            delta: self.delta,
+            ..self.scene.pass([0.0; 3])
+        };
+        self.lighting.record(&mut list, &pass).unwrap();
         // The scene's first pass makes the cache.
         let root = upload(
             &[cache_probe::Root {
@@ -516,6 +521,43 @@ fn a_lighting_reset_clears_the_cache() {
     let cells = cache.frame(|_| {}, &[]);
     assert!(cells.iter().all(|c| c.check == 0 && c.history == 0.0));
     assert_eq!(cache.stats().world_cache.occupied, 0);
+    assert_clean();
+}
+
+#[test]
+fn the_cache_resolves_60_times_a_second_and_in_every_frame_after_lamps_change() {
+    // The frames of the 24 before and the 8 after the lamp changes that resolve the cache.
+    let resolves = |rate: f32| -> Vec<u32> {
+        let mut cache = Cache::new(settings(6, 10));
+        let key = key64(&spread_keys(&cache, 1)[0]);
+        let mut id = None;
+        cache.frame(|w| id = Some(w.add_light(&lamp(100.0)).unwrap()), &[]);
+        cache.delta = rate.recip();
+        let mut last = [0; 3];
+        (0..32)
+            .filter(|&f| {
+                let write = |w: &mut SceneWriter<'_>| {
+                    if f == 24 {
+                        w.set_light(id.unwrap(), &lamp(1.0)).unwrap();
+                    }
+                };
+                // No two frames add the same light.
+                let cells = cache.frame(write, &[(key, [1.0 + f as f32; 3])]);
+                let cell = cells.iter().find(|c| c.check != 0);
+                let now = cell.map_or([0; 3], |c| c.radiance.map(f32::to_bits));
+                std::mem::replace(&mut last, now) != now
+            })
+            .collect()
+    };
+    let after = 24..32;
+    let every = |frames: u32| (0..24).filter(move |f| f % frames == frames - 1);
+    assert_eq!(
+        resolves(240.0),
+        every(4).chain(after.clone()).collect::<Vec<_>>()
+    );
+    assert_eq!(resolves(120.0), every(2).chain(after).collect::<Vec<_>>());
+    // Nothing had been added before the first of these.
+    assert_eq!(resolves(60.0), (1..32).collect::<Vec<_>>());
     assert_clean();
 }
 

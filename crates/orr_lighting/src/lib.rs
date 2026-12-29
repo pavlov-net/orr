@@ -21,7 +21,7 @@
 //! Each frame, after a scene's update and before its first view, [`SceneLighting::record`]
 //! bakes the scene's environment, derives the directional lights' states, builds the light
 //! selection and its presampled tiles, weighs where caustic photons start, and resolves the
-//! scene's world cache ([`WorldCacheSettings`]).
+//! scene's world cache in the frames that update it ([`WorldCacheSettings::update_rate`]).
 //!
 //! The selection blends emitted power with the light feedback of the scene's views in earlier
 //! frames ([`SceneLightingSettings::feedback_share`]): each pixel of a view dispatch names one
