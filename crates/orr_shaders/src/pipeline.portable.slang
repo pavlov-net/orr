@@ -114,7 +114,8 @@ public struct Traced : ITracedHit
 
     uint instance_index()
     {
-        return instance;
+        Tlas t = { tlas };
+        return tlas != 0 ? t.ptlas_instance(instance) : instance;
     }
 
     uint custom_index()
