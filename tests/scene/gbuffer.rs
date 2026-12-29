@@ -9202,7 +9202,9 @@ fn traced_dag_cuts_hit_what_the_raster_drew_and_close_without_cracks() {
     let placed = place(&mut w, &items);
     let eye = DVec3::new(0.3, 1.2, 4.0);
     let target = DVec3::new(0.0, 0.0, -10.0);
-    shoot(&mut w, &placed, &Shot::at(eye, target, 1));
+    // From afar the copies trace coarse cuts, which the next frame's updates replace.
+    let afar = target + 5.0 * (eye - target);
+    shoot(&mut w, &placed, &Shot::at(afar, target, 1));
     let g = shoot(&mut w, &placed, &Shot::at(eye, target, 2));
     let cuts = last_stats(&mut w, 3).cuts;
     assert!(cuts.rt_built >= 1, "built BLAS: {cuts:?}");

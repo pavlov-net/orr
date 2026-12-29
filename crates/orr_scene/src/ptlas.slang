@@ -400,7 +400,8 @@ struct PtlasGpu
     uint* buckets;         // DISTANCE_BUCKETS costs in rebuilt instances
     uint* counters;        // COUNTER_*
     uint8_t* writes;
-    uint8_t* updates;
+    uint8_t* updates;      // the last `update_capacity` records of `writes`' memory, filled from its end:
+                           // an instance is written or updated in a frame, never both
     uint8_t* translates;   // the CPU's jobs, then the zone partitions'
     uint8_t* commands;
     uint* command_count;
@@ -2224,7 +2225,7 @@ uint emit_slot(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot, PendingGp
             u.blas = blas;
             u.instance_index = slot;
             u.hit_group = contribution(st.rt_run);
-            store((uint64_t)t.updates, index, u);
+            store((uint64_t)t.updates, t.update_capacity - 1 - index, u);
             st.rt_blas = blas;
             st.rt_lod = uint8_t(cut);
         }
@@ -2559,7 +2560,7 @@ void commands(uint3 id: SV_DispatchThreadID)
     }
     if (updates > 0)
     {
-        cmd.args = (uint64_t)t.updates;
+        cmd.args = (uint64_t)t.updates + uint64_t(t.update_capacity - updates) * PTLAS_UPDATE_STRIDE;
         cmd.op = PTLAS_UPDATE;
         cmd.count = updates;
         store((uint64_t)t.commands, n++, cmd);

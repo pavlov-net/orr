@@ -1948,11 +1948,10 @@ impl Ptlas {
             "PTLAS pending",
         )?
         .cast();
-        let writes = block(stride(PtlasArgs::Write) * instances, "PTLAS writes")?;
-        let updates = block(
-            stride(PtlasArgs::Update) * u64::from(layout.slots),
-            "PTLAS updates",
-        )?;
+        let update = stride(PtlasArgs::Update);
+        let listed = (stride(PtlasArgs::Write) * instances).next_multiple_of(update);
+        let writes = block(listed, "PTLAS writes and updates")?;
+        let updates = writes.offset(listed - update * u64::from(layout.slots));
         let translates = block(
             stride(PtlasArgs::Translate) * partitions,
             "PTLAS translations",
