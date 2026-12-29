@@ -3410,7 +3410,7 @@ impl<'a> Frame<'a> {
         }
         drop(animate);
         let cuts = orr_gpu::zone!("cuts");
-        for &(id, _, .., views) in &roots {
+        for &(id, .., views) in &roots {
             let scene = core.scene(id)?;
             let cpu = &mut *scene.cpu.lock().unwrap();
             let inputs = core.cut_inputs(&scene.tables, cpu.ptlas.high_water, views, self.id);
