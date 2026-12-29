@@ -80,9 +80,9 @@ See [Scenes, transforms, and lights](/guides/scenes/) and [`orr_scene`](/rust/or
   evaluated on every path ray
 - Manifold next-event estimation (MNEE) for direct lighting from the sun and local lights through
   curved, normal-mapped, or rough refractive surfaces
-- Caustics through glass and mirrors from photons traced each frame into a world-space grid, and a
-  progressive photon map in the accumulation reference for specular paths that next-event
-  estimation doesn't find
+- Caustics through glass and mirrors from photons traced into a world-space grid that keeps their
+  light across frames, and a progressive photon map in the accumulation reference for specular
+  paths that next-event estimation doesn't find
 - Random-walk subsurface scattering
 - Froxel fog, smoke, volumes from cooked or runtime data, and lit, fogged transparent particles
 - Physically based spectral sky, sun, and moon in [`orr_atmosphere`](/rust/orr_atmosphere/)

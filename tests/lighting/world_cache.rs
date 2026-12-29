@@ -1,6 +1,6 @@
 //! The world cache: keys across render origins, probing and eviction against a CPU model,
-//! the sample guards, the reset, the global light rescale and the responsive class, then
-//! cache-terminated paths on the bed against the reference where rays are short, and through a
+//! the sample guards, the reset, the global light rescale and how soon cells follow their light,
+//! then cache-terminated paths on the bed against the reference where rays are short, and through a
 //! fall of the light.
 
 use bytemuck::Zeroable;
@@ -557,31 +557,30 @@ fn cells_scale_down_with_the_global_light_and_not_up() {
     assert_clean();
 }
 
+/// One sample a frame, by the default history.
 #[test]
-fn a_cell_whose_light_doubles_catches_up_within_a_second() {
-    let max_temporal_samples = 32.0;
-    let mut cache = Cache::new(WorldCacheSettings {
-        max_temporal_samples,
-        ..settings(6, 10)
-    });
-    let key = key64(&spread_keys(&cache, 1)[0]);
-    let mut cell = None;
-    for _ in 0..40 {
-        cell = cache
-            .frame(|_| {}, &[(key, [1.0; 3])])
-            .into_iter()
-            .find(|c| c.check != 0);
+fn cells_follow_their_light_within_half_a_second() {
+    let mut cache = Cache::new(settings(6, 10));
+    let steps = [(0.0, 1.0), (1.0, 1000.0), (1.0, 2.0), (1.0, 0.0)];
+    let keys = spread_keys(&cache, 4);
+    let mut run = |frames: u32, light: [f32; 4]| {
+        let batch: Vec<_> = (0..4).map(|i| (key64(&keys[i]), [light[i]; 3])).collect();
+        let mut cells = Vec::new();
+        for _ in 0..frames {
+            cells = cache.frame(|_| {}, &batch);
+        }
+        keys.iter()
+            .map(|k| cells.iter().find(|c| c.check == k.check).unwrap().radiance[1])
+            .collect::<Vec<_>>()
+    };
+    run(40, steps.map(|(from, _)| from));
+    let held = run(30, steps.map(|(_, to)| to));
+    for ((from, to), held) in steps.into_iter().zip(held) {
+        assert!(
+            (held - to).abs() < 0.05 * (to - from).abs(),
+            "{from} to {to} reached {held} in 30 frames"
+        );
     }
-    let steady = cell.unwrap();
-    assert_eq!(steady.history, max_temporal_samples, "{steady:?}");
-    for _ in 0..60 {
-        cell = cache
-            .frame(|_| {}, &[(key, [2.0; 3])])
-            .into_iter()
-            .find(|c| c.check != 0);
-    }
-    let r = cell.unwrap().radiance;
-    assert!(r[1] > 1.9, "{r:?} after 60 frames of twice the light");
     assert_clean();
 }
 
@@ -777,7 +776,7 @@ fn a_heavily_rescaled_cell_stays_readable_and_replaces_on_the_next_sample() {
 /// most of them short.
 #[test]
 fn a_cell_under_skewed_static_noise_stays_unbiased() {
-    let max_temporal_samples = 32.0;
+    let max_temporal_samples = WorldCacheSettings::default().max_temporal_samples;
     for (label, mod_n, hi, lo, per_frame) in [
         ("80/20", 5u32, 4.0f32, 0.25f32, 2usize),
         ("95/5", 20u32, 19.05f32, 0.05f32, 1usize),
@@ -789,10 +788,7 @@ fn a_cell_under_skewed_static_noise_stays_unbiased() {
             64usize,
         ),
     ] {
-        let mut cache = Cache::new(WorldCacheSettings {
-            max_temporal_samples,
-            ..settings(11, 10)
-        });
+        let mut cache = Cache::new(settings(11, 10));
         let keys = spread_keys(&cache, 512);
         let mut seed = 0x1357_9bdfu32;
         let mut next_u32 = || {
@@ -875,67 +871,6 @@ fn the_camera_feeds_the_cells_no_bounce_reaches() {
     let [both, camera] = run(&mut cache, 150, 2.0);
     assert!((both - 2.0).abs() < 0.1, "reached {both} of 2");
     assert!((camera - 6.0).abs() < 0.3, "reached {camera} of 6");
-    assert_clean();
-}
-
-/// Real steps (`0 -> 1`, `1 -> 1000`, post-spike `1 -> 2` / `1 -> 0`, and moderate `1 -> 1.35`) all
-/// trigger responsive history within 30 frames, while a single 10x firefly spike does not.
-#[test]
-fn a_dim_or_spiked_cell_stays_responsive_to_lighting_changes() {
-    let mut cache = Cache::new(WorldCacheSettings {
-        max_temporal_samples: 32.0,
-        ..settings(6, 10)
-    });
-    let keys = spread_keys(&cache, 5);
-    let batch = |v: [f32; 5]| -> Vec<(u64, [f32; 3])> {
-        keys.iter()
-            .zip(v)
-            .map(|(k, v)| (key64(k), [v; 3]))
-            .collect()
-    };
-    let find = |cells: &[Cell], i: usize| {
-        *cells
-            .iter()
-            .find(|c| c.check == keys[i].check)
-            .expect("cell present")
-    };
-    // Settle all 5 cells: cell 0 dark (0), cells 1..4 at 1.0.
-    let settled = batch([0.0, 1.0, 1.0, 1.0, 1.0]);
-    for _ in 0..40 {
-        cache.frame(|_| {}, &settled);
-    }
-    // Single 10x firefly spike on cells 2 and 3, then quiet frames at 1.0.
-    cache.frame(|_| {}, &batch([0.0, 1.0, 10.0, 10.0, 1.0]));
-    for frame in 0..100 {
-        let cells = cache.frame(|_| {}, &settled);
-        if frame < 10 {
-            assert_eq!(
-                find(&cells, 2).history,
-                32.0,
-                "single 10x spike triggered responsive mode on frame {frame}"
-            );
-        }
-    }
-    // Step all 5 cells for 31 frames. Each bound fails where the cell keeps its full history.
-    let step = batch([1.0, 1000.0, 2.0, 0.0, 1.35]);
-    let mut cells = Vec::new();
-    for _ in 0..31 {
-        cells = cache.frame(|_| {}, &step);
-    }
-    let v = |i: usize| find(&cells, i).radiance[1];
-    assert!(v(0) > 0.80, "0 -> 1 reached {} in 30 frames", v(0));
-    assert!(v(1) > 800.0, "1 -> 1000 reached {} in 30 frames", v(1));
-    assert!(
-        v(2) > 1.80,
-        "post-spike 1 -> 2 reached {} in 30 frames",
-        v(2)
-    );
-    assert!(
-        v(3) < 0.15,
-        "post-spike 1 -> 0 reached {} in 30 frames",
-        v(3)
-    );
-    assert!(v(4) > 1.25, "1 -> 1.35 reached {} in 30 frames", v(4));
     assert_clean();
 }
 

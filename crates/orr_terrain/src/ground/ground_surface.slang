@@ -81,7 +81,7 @@ public struct GroundSurface : ISurface
         i.vertex_color = float4(1.0);
         i.object_to_render = float3x3(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0);
         i.object_normal = p.normal;
-        enter_layers(g, i.scene, p, steps, soft, heights, report, contest);
+        enter_layers(g, i.scene, p, steps, soft, heights, report, false, contest);
 
         LayerPlace won = contest.won;
         GroundLayer* l = g.layers + won.layer();

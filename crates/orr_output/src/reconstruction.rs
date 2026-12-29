@@ -2,7 +2,7 @@
 //! and the two traits a backend implements.
 
 use orr_gpu::{CommandList, GpuPtr, Texture};
-use orr_scene::{ExposureState, ViewDesc};
+use orr_scene::{ExposureState, GlowRange, ViewDesc};
 
 use crate::{Error, Result};
 
@@ -77,8 +77,9 @@ pub struct ReconstructionSupport {
     pub scale: Option<[f32; 2]>,
 }
 
-/// Guides a backend reads besides those [`ReconstructionInputs`] always holds.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Guides a backend reads besides those [`ReconstructionInputs`] always holds, and how it takes
+/// surfaces that glow.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct GuideReads {
     /// [`ReconstructionInputs::roughness`].
     pub roughness: bool,
@@ -88,6 +89,8 @@ pub struct GuideReads {
     pub depth_of_field_guide: bool,
     /// [`ReconstructionInputs::depth_change`].
     pub depth_change: bool,
+    /// The range [`ReconstructionInputs`]' albedos and color have where surfaces glow.
+    pub glow: Option<GlowRange>,
 }
 
 /// Makes ray reconstruction features on one device.
@@ -174,7 +177,8 @@ pub struct ReconstructionInputs<'a> {
     /// its depth now; 0 for the sky, where the backend [`reads`](ReconstructionBackend::reads) it.
     pub depth_change: Option<&'a Texture>,
     /// RGBA16F diffuse albedo of the surface each pixel shows, subsurface included; 0.5 on sky
-    /// pixels.
+    /// pixels. It holds the surface's pre-exposed emission too, up to 1 or the backend's
+    /// [`GuideReads::glow`].
     pub diffuse_albedo: &'a Texture,
     /// RGBA16F specular albedo of the surface each pixel shows; 0 on sky pixels.
     pub specular_albedo: &'a Texture,

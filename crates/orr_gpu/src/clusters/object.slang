@@ -3,6 +3,7 @@
 //   1 a BLAS's size in bytes, the header's,
 //   2-3 the structure standing in for it, as the backend's instances and traces name it,
 //   10-11 a TLAS's instances, 12-13 its instance table or a BLAS's words,
+//   14-15 the numbers a PTLAS gives a TLAS's instances, or 0,
 // and in a CLAS or template
 //   1 its size in bytes,
 //   4 triangles, 5 vertices, 6 cluster ID,

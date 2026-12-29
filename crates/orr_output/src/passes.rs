@@ -23,10 +23,12 @@ use crate::glare::{GLARE_DISPATCHES, GlareKernels, GlareTargets, ViewGlare, leve
 use crate::hooks::{HOOK_DEPTH, HOOK_MOTION};
 use crate::local_exposure::{LOCAL_BINS, LocalKernels, LocalTargets};
 use crate::motion_blur::{MotionBlurKernels, MotionBlurTargets};
+use crate::relight::Relight;
 use crate::shaders::compose;
 use crate::shaders::exposure::adapt::{self, AdaptParams, ExposureTelemetryGpu};
 use crate::shaders::exposure::meter;
 use crate::shaders::hook_inputs;
+use crate::shaders::relight::{self, TILES_X, TILES_Y, TileLight};
 use crate::shaders::tonemap::{self, TonemapConstants};
 use crate::{
     AutoExposure, ChainImages, CompensationCurve, DepthOfFieldPass, DistortionField, DofHoleMask,
@@ -40,6 +42,7 @@ pub struct OutputKernels {
     hook_inputs: ComputePipeline,
     meter: ComputePipeline,
     adapt: ComputePipeline,
+    relight: ComputePipeline,
     local: LocalKernels,
     motion_blur: MotionBlurKernels,
     dof: DofKernels,
@@ -87,7 +90,8 @@ const ZEROS: u64 = COMPENSATION + 4 * COMPENSATION_ENTRIES as u64;
 const GRADE_CURVES: u64 = ZEROS + 4 * HISTOGRAM_WORDS;
 const BLACK_ROOTS: u64 = (GRADE_CURVES + 3 * 4 * GRADE_CURVE_FLOATS as u64).next_multiple_of(256);
 const BLACK_ROOT_STRIDE: u64 = 256;
-const UPLOAD_BYTES: u64 = BLACK_ROOTS + 2 * BLACK_ROOT_STRIDE;
+const RELIGHT_ROOT: u64 = BLACK_ROOTS + 2 * BLACK_ROOT_STRIDE;
+const UPLOAD_BYTES: u64 = RELIGHT_ROOT + 256;
 const _: () = assert!(size_of::<compose::Root>() as u64 <= BLACK_ROOT_STRIDE);
 const _: () =
     assert!(size_of::<crate::shaders::post::dof::Root>() as u64 <= GLARE_ROOTS - DOF_ROOT);
@@ -107,6 +111,9 @@ pub struct OutputRoots {
     telemetry_frame: Option<u64>,
     /// `OutputView::exposures` as the pass that left the telemetry began.
     telemetry_exposure: u64,
+    /// The frame's light before it was denoised, and that frame.
+    tiles: Allocation<TileLight>,
+    tiles_frame: Option<u64>,
     white_balance: Allocation<[f32; 4]>,
     compensation: Option<(CompensationCurve, RangeInclusive<f32>)>,
     /// The local exposure grid tonemap slices this frame, as the exposure pass recorded it.
@@ -125,7 +132,8 @@ struct LocalSlice {
 }
 
 impl OutputRoots {
-    /// Allocates the roots, histogram, telemetry readback and white balance state on `gpu`.
+    /// Allocates the roots, histogram, white balance state and the readbacks of telemetry and of the
+    /// light by tile on `gpu`.
     pub fn new(gpu: &Device) -> Result<Self> {
         let mut upload = gpu.gpu_malloc::<u8>(MemoryKind::Upload, UPLOAD_BYTES, "output roots")?;
         upload.as_mut_slice().expect("upload memory").fill(0);
@@ -136,6 +144,8 @@ impl OutputRoots {
             telemetry: gpu.gpu_malloc(MemoryKind::Readback, 1, "exposure telemetry")?,
             telemetry_frame: None,
             telemetry_exposure: 0,
+            tiles: gpu.gpu_malloc(MemoryKind::Readback, 1, "light by tile")?,
+            tiles_frame: None,
             white_balance: gpu.gpu_malloc(MemoryKind::DeviceLocal, 3, "white balance")?,
             compensation: None,
             local: None,
@@ -152,7 +162,8 @@ impl OutputRoots {
 }
 
 /// Output's state for one view history: its [`OutputRoots`] per frame in flight, the
-/// exposure telemetry they read back, the screenshots being read back, while the view sets
+/// exposure telemetry and the light by tile they read back, what is known of changes of that light,
+/// the screenshots being read back, while the view sets
 /// a hook the hook inputs, while its shutter is open the motion blur tiles, while its lens
 /// has depth of field that effect's images, history and lens state, while it has glare the
 /// glare chain, and while it has local exposure that effect's grid.
@@ -175,6 +186,7 @@ pub struct OutputView {
     /// Whether the view's last exposure passes left a step in pre-exposure: for its next frame, then
     /// for the one after.
     pre_exposure_steps: [bool; 2],
+    relight: Relight,
     device: Device,
 }
 
@@ -203,6 +215,7 @@ impl OutputView {
             exposures: 0,
             pre_exposure_since: 0,
             pre_exposure_steps: [false; 2],
+            relight: Relight::default(),
             device: gpu.clone(),
         })
     }
@@ -385,6 +398,25 @@ impl OutputView {
             },
         })
     }
+}
+
+/// Measuring the light of one view's frame before it is denoised.
+#[derive(Clone, Copy, Debug)]
+pub struct RelightPass {
+    /// The view's pre-exposed radiance, linear Rec.2020.
+    pub source: TextureIndex,
+    /// The surfaces' motion, previous UV minus current UV.
+    pub motion: TextureIndex,
+    /// The extent of both.
+    pub extent: [u32; 2],
+    /// The render's view constants, for its exposure.
+    pub view: GpuPtr<ViewConstants>,
+    /// orr's frame id.
+    pub frame: u64,
+    /// The newest frame whose work has completed.
+    pub completed: u64,
+    /// The view shows another place than in the frame before, or was not denoised then.
+    pub cut: bool,
 }
 
 /// What a denoiser read and wrote, by which metering tells the faint light it leaves in a black sky
@@ -635,6 +667,7 @@ impl OutputKernels {
             hook_inputs: pipeline(&hook_inputs::MODULE, "hook_inputs")?,
             meter: pipeline(&meter::MODULE, "meter")?,
             adapt: pipeline(&adapt::MODULE, "adapt")?,
+            relight: pipeline(&relight::MODULE, "relight")?,
             local: LocalKernels::new(gpu)?,
             motion_blur: MotionBlurKernels::new(gpu)?,
             dof: DofKernels::new(gpu)?,
@@ -927,6 +960,55 @@ impl OutputKernels {
             cells: targets.cells,
         });
         Ok(())
+    }
+
+    /// Records the `relight` pass, which measures the light of a frame that is about to be denoised.
+    /// Returns whether the denoiser's history has to start over on it: at a cut, where the
+    /// [pre-exposure steps](OutputView::pre_exposure_steps), and once a frame has completed in which
+    /// much of the view's light changed at once. Record it on every frame that is denoised, in the
+    /// denoiser's list, and order the writes of the source and the motion before it with a barrier.
+    pub fn relight(
+        &self,
+        list: &mut CommandList<'_>,
+        view: &mut OutputView,
+        pass: &RelightPass,
+    ) -> bool {
+        while let Some(done) = (view.frames.iter_mut())
+            .filter(|r| r.tiles_frame.is_some_and(|f| f <= pass.completed))
+            .min_by_key(|r| r.tiles_frame)
+        {
+            let frame = done.tiles_frame.take().expect("filtered");
+            let light = &done.tiles.as_slice().expect("readback memory")[0];
+            view.relight.take(frame, light);
+        }
+        if pass.cut {
+            view.relight.begin(pass.frame);
+        }
+        let restarts = pass.cut || view.pre_exposure_steps() || view.relight.due;
+        if restarts {
+            view.relight.restarted(pass.frame);
+        }
+        let [cut_before, cut] = view.relight.cuts();
+        let roots = view.roots(pass.frame);
+        let root = relight::Root {
+            tiles: roots.tiles.gpu(),
+            view: pass.view,
+            source: pass.source,
+            motion: pass.motion,
+            width: pass.extent[0],
+            height: pass.extent[1],
+            cut,
+            cut_before,
+            _pad0: 0,
+            _pad1: 0,
+        };
+        let root = roots.put(RELIGHT_ROOT, &root);
+        list.begin_pass("relight", false);
+        list.dispatch(&self.relight, root, [TILES_X, TILES_Y, 1]);
+        list.end_pass();
+        list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
+        roots.tiles_frame = Some(pass.frame);
+        restarts
     }
 
     /// Records the `motion_blur` pass when the shutter is open and the frame is no camera cut:

@@ -4,10 +4,11 @@
 //! Every object lives in the caller's memory, as `object.slang` lays it out, so kernels find what
 //! they need of it from its address. CLAS and templates are only their packed triangles, and
 //! building, instantiating and moving them runs on the GPU alone. A cluster BLAS is a classic BLAS
-//! over all the triangles of its CLAS, and a PTLAS a classic TLAS over all its instances, rebuilt
-//! whole from the last write of each; both are made of the backend's own memory, and their object
-//! is a header that names them. [`Clusters`] keeps them by the address of that header, and drops
-//! one when another takes its place or the memory under it is freed.
+//! over all the triangles of its CLAS, and a PTLAS a classic TLAS over the last write of each of its
+//! instances, which `tlas` updates in place where the backend can and which is otherwise rebuilt
+//! whole; both are made of the backend's own memory, and their object is a header that names them.
+//! [`Clusters`] keeps them by the address of that header, and drops one when another takes its place
+//! or the memory under it is freed.
 //!
 //! A backend builds a BLAS only from counts the CPU gives it, so the build of a cluster BLAS lists
 //! the runs of triangles it covers on the GPU, reads them back in a CPU step
@@ -16,6 +17,8 @@
 //! What a trace reads of a cluster it hits comes from the data of the triangle on Metal, and
 //! otherwise from tables (`orr_shaders.abi`'s `Tlas.cluster_triangle`): the TLAS's header names one
 //! word per instance, which names the words of its cluster BLAS, kept beside the BLAS.
+
+mod tlas;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -28,14 +31,14 @@ use crate::shaders::clusters::batch::{GROUP_ROW, ITEMS, PLACE_GIVEN, PLACE_NONE,
 use crate::shaders::clusters::object::{ALIGN, HEADER_BYTES, MAX_TRIANGLES, MAX_VERTICES};
 use crate::shaders::clusters::runs::Run;
 use crate::shaders::clusters::{
-    args, convert, copies, gather, instance, moves, pack, ptlas as ptlas_kernels, runs,
+    args, convert, copies, entries, gather, instance, moves, pack, ptlas as ptlas_kernels, runs,
 };
 use crate::shaders::rtas::{PTLAS_TRANSLATE, PTLAS_UPDATE, PTLAS_WRITE, PTLAS_WRITE_STRIDE};
 use crate::shaders::types::Batch;
 use crate::{
     ClassicKind, ClusterCaps, ClusterVertexFormat, Error, GpuAddress, GpuPtr, Hazards, MemoryKind,
-    MoveKind, PtlasLimits, RtasFlags, RtasIo, RtasLimits, RtasMode, RtasOp, RtasOpDesc, RtasSizes,
-    ShaderModule, SpecData, Stages,
+    MoveKind, PtlasLimits, QueueKind, RtasFlags, RtasIo, RtasLimits, RtasMode, RtasOp, RtasOpDesc,
+    RtasSizes, ShaderModule, SpecData, Stages,
 };
 
 pub(crate) use crate::shaders::clusters::object::CLASSIC_TAG;
@@ -92,6 +95,9 @@ const LEAST_RUNS: u32 = 1 << 16;
 /// detects a hang.
 pub(crate) const BUILDS_PER_STEP: usize = 4096;
 
+/// The frames that [`Working`] memory stays for after its last use.
+const WORKING_KEPT: u32 = 4;
+
 /// Bytes of a triangle's corners.
 const CORNER_BYTES: u64 = 36;
 /// Bytes of a partition's translation (`ptlas.slang`).
@@ -122,7 +128,22 @@ pub(crate) struct Triangles {
 /// Metal ends in a cluster BLAS's words.
 struct Structure {
     accel: ClassicAs,
-    _memory: Allocation<u8>,
+    /// The most bytes a build of `accel` can take. The words start at the next multiple of 16.
+    size: u64,
+    memory: Allocation<u8>,
+    /// Whether a move compacts it.
+    compacts: bool,
+}
+
+/// Memory that builds of [`RtasFlags::TRANSIENT`] cluster BLAS on a queue work in one after another,
+/// each in a CPU step, which starts once the GPU is done with the ones before it. New memory each
+/// frame would cost more than the builds save: the GPU takes long over its first use.
+struct Working {
+    queue: QueueKind,
+    /// Shared with the builds being recorded or left for a later step.
+    memory: Arc<Allocation<u8>>,
+    /// The frames since its last use.
+    idle: u32,
 }
 
 /// The structure behind the header at an address.
@@ -133,8 +154,16 @@ struct Object {
     ptlas: Option<[u32; 2]>,
     /// The address of a cluster BLAS's words.
     words: u64,
-    /// `None`: a cluster BLAS without triangles.
+    /// What updates a PTLAS in place, which holds its structures.
+    updated: Option<Arc<Mutex<tlas::Updated>>>,
+    /// `None`: a cluster BLAS without triangles, or a PTLAS updated in place.
     structure: Option<Arc<Structure>>,
+}
+
+/// The structure of `o`, where a move compacts it.
+fn compacting(o: &Object) -> Option<&ClassicAs> {
+    let s = o.structure.as_ref().filter(|s| s.compacts)?;
+    Some(&s.accel)
 }
 
 /// A build of `dst` as what stands in for a cluster BLAS.
@@ -145,11 +174,25 @@ pub(crate) struct BlasBuild<'a> {
     pub(crate) scratch: GpuAddress,
 }
 
+/// How a PTLAS's stand-in is brought up to date.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum TlasBuild {
+    /// A quick build, for a structure built again every time.
+    Fast,
+    /// A build that rays go through faster and that updates can follow, of as many instances as a
+    /// kernel wrote here, if the backend can.
+    Updatable(GpuPtr<u32>),
+    /// An update of an [`TlasBuild::Updatable`] one, with the count of its build.
+    Update(GpuPtr<u32>),
+}
+
 /// A build of a cluster BLAS's structure.
 struct Build {
     structure: Arc<Structure>,
     geometries: Vec<Geometry>,
     triangles: Triangles,
+    /// The memory `triangles` point into, off Metal all but their words.
+    _memory: Arc<Allocation<u8>>,
     scratch: u64,
 }
 
@@ -157,12 +200,13 @@ struct Build {
 /// doesn't hold it, but only refers to it weakly.
 #[derive(Default)]
 pub(crate) struct Clusters {
-    pipelines: [OnceLock<ComputePipeline>; Kernel::Place as usize + 1],
+    pipelines: [OnceLock<ComputePipeline>; Kernel::Finish as usize + 1],
     objects: Mutex<BTreeMap<u64, Object>>,
     /// The most runs a build of cluster BLAS has had, and the most per CLAS it had room for.
     most_runs: AtomicU32,
     most_runs_per_clas: AtomicU32,
     rejected: OnceLock<Rejected>,
+    working: Mutex<Vec<Working>>,
 }
 
 /// The count of PTLAS builds the debug check has rejected, which the GPU adds to.
@@ -185,8 +229,17 @@ enum Kernel {
     Check,
     CheckWrites,
     Clear,
+    Grids,
     Apply,
     Place,
+    Begin,
+    Settle,
+    PlaceEntries,
+    Decide,
+    EmptyCells,
+    Enter,
+    Spare,
+    Finish,
 }
 
 impl Kernel {
@@ -204,8 +257,17 @@ impl Kernel {
             Self::Check => (&ptlas_kernels::MODULE, "check"),
             Self::CheckWrites => (&ptlas_kernels::MODULE, "check_writes"),
             Self::Clear => (&ptlas_kernels::MODULE, "clear"),
+            Self::Grids => (&ptlas_kernels::MODULE, "grids"),
             Self::Apply => (&ptlas_kernels::MODULE, "apply"),
             Self::Place => (&ptlas_kernels::MODULE, "place"),
+            Self::Begin => (&entries::MODULE, "begin"),
+            Self::Settle => (&entries::MODULE, "settle"),
+            Self::PlaceEntries => (&entries::MODULE, "place"),
+            Self::Decide => (&entries::MODULE, "decide"),
+            Self::EmptyCells => (&entries::MODULE, "empty_cells"),
+            Self::Enter => (&entries::MODULE, "enter"),
+            Self::Spare => (&entries::MODULE, "spare"),
+            Self::Finish => (&entries::MODULE, "finish"),
         }
     }
 }
@@ -238,6 +300,18 @@ impl Clusters {
             gone
         };
         drop(gone);
+    }
+
+    fn working(&self) -> MutexGuard<'_, Vec<Working>> {
+        self.working.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Drops the working memory that no build has used for long; once a frame.
+    pub(crate) fn age(&self) {
+        self.working().retain_mut(|w| {
+            w.idle += 1;
+            w.idle <= WORKING_KEPT
+        });
     }
 
     /// Drops the structures of the objects in `[start, end)`, memory being freed.
@@ -314,9 +388,11 @@ fn object_bytes(tris: u64, verts: u64, micromaps: bool) -> u64 {
     12 * verts + if micromaps { 16 } else { 8 } * tris
 }
 
-/// Where the parts of a PTLAS's memory start.
+/// Where the parts of a PTLAS's memory start; the instances and their table have none where they
+/// are updated in place.
 struct Ptlas {
     limits: PtlasLimits,
+    grids: u64,
     translations: u64,
     writes: u64,
     instances: u64,
@@ -325,19 +401,27 @@ struct Ptlas {
 }
 
 impl Ptlas {
-    fn new(limits: PtlasLimits) -> Self {
+    fn new(shared: &Shared, limits: PtlasLimits) -> Self {
         let n = u64::from(limits.instances);
+        let built = if shared.updates_tlas(limits.instances) {
+            0
+        } else {
+            n
+        };
+        let grids = u64::from(HEADER_BYTES);
         let translations = u64::from(WIDE_ALIGN);
+        const { assert!(HEADER_BYTES + 12 * ptlas_kernels::OPS <= WIDE_ALIGN) };
         let writes = translations + TRANSLATION_BYTES * (u64::from(limits.partitions) + 1);
         let instances = (writes + u64::from(PTLAS_WRITE_STRIDE) * n).next_multiple_of(16);
-        let table = instances + LAYOUT.instance * n;
+        let table = instances + LAYOUT.instance * built;
         Self {
             limits,
+            grids,
             translations,
             writes,
             instances,
             table,
-            bytes: table + LAYOUT.entry * n,
+            bytes: table + LAYOUT.entry * built,
         }
     }
 }
@@ -374,8 +458,10 @@ pub(crate) fn sizes(shared: &Shared, d: &RtasOpDesc) -> RtasSizes {
             l.max_bytes + n * align
         }
         RtasLimits::Ptlas(l) => {
-            scratch = shared.tlas_sizes(l.instances).scratch;
-            Ptlas::new(l).bytes
+            if !shared.updates_tlas(l.instances) {
+                scratch = shared.tlas_sizes(l.instances, TlasBuild::Fast).scratch;
+            }
+            Ptlas::new(shared, l).bytes
         }
     };
     RtasSizes {
@@ -430,6 +516,12 @@ fn allocate<T>(shared: &Arc<Shared>, kind: MemoryKind, count: u64, name: &str) -
     shared
         .allocate(kind, count.max(1), name)
         .unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+/// Whether `size` bytes of kept memory do for a build that takes `bytes`, without wasting more
+/// than it takes.
+fn fits(size: u64, bytes: u64) -> bool {
+    (bytes..=2 * bytes).contains(&size)
 }
 
 /// Workgroups for one per item (`batch.slang`'s `record_of`).
@@ -562,7 +654,7 @@ pub(crate) fn execute(list: &mut CommandList<'_>, d: &RtasOpDesc, io: &RtasIo) {
 pub(crate) fn check(list: &mut CommandList<'_>, limits: PtlasLimits, io: &RtasIo) {
     let mut r = Recorder::new(list);
     r.compute_after(Stages::ALL);
-    let root = r.ptlas_root(&Ptlas::new(limits), io);
+    let root = r.ptlas_root(&Ptlas::new(&r.shared, limits), io);
     r.dispatch(Kernel::Check, &root, [1, 1, 1]);
     list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
 }
@@ -585,6 +677,13 @@ impl<'a, 'q> Recorder<'a, 'q> {
     fn dispatch<R: Pod>(&mut self, kernel: Kernel, root: &R, groups: [u32; 3]) {
         let pipeline = self.clusters.pipeline(&self.shared, kernel);
         self.list.dispatch_inline(pipeline, root, groups);
+    }
+
+    /// Runs `kernel` with the workgroups at `args`.
+    fn dispatch_at<R: Pod>(&mut self, kernel: Kernel, root: &R, args: GpuPtr<u32>) {
+        let pipeline = self.clusters.pipeline(&self.shared, kernel);
+        self.list
+            .dispatch_indirect_inline(pipeline, root, args.cast());
     }
 
     /// Makes kernels recorded later see what `stages` wrote.
@@ -752,24 +851,14 @@ impl<'a, 'q> Recorder<'a, 'q> {
     /// Builds a cluster BLAS at each of `destinations` from its runs, which are in their order.
     fn build(&mut self, flags: RtasFlags, destinations: &[u64], mut runs: &[Run]) {
         let total: u64 = runs.iter().map(|r| u64::from(triangles(r))).sum();
-        let corners = allocate::<u8>(
-            &self.shared,
-            MemoryKind::DeviceLocal,
-            CORNER_BYTES * total,
-            "cluster BLAS corners",
-        );
+        let data_at = (CORNER_BYTES * total).next_multiple_of(16);
         // Metal's builds copy the triangles' data; tables stay with their BLAS.
-        let data = (!TABLES).then(|| {
-            allocate::<u8>(
-                &self.shared,
-                MemoryKind::DeviceLocal,
-                LAYOUT.triangle * total,
-                "cluster BLAS data",
-            )
-        });
+        let data_bytes = if TABLES { 0 } else { LAYOUT.triangle * total };
+        let memory = self.working(flags, data_at + data_bytes, "cluster BLAS triangles");
+        let corners = memory.gpu().address().0;
         let mut from = Triangles {
-            corners: corners.gpu().address().0,
-            data: data.as_ref().map_or(0, |d| d.gpu().address().0),
+            corners,
+            data: corners + data_at,
         };
         let mut gathers = Vec::with_capacity(runs.len());
         let mut headers = Vec::with_capacity(destinations.len());
@@ -783,31 +872,21 @@ impl<'a, 'q> Recorder<'a, 'q> {
             let mut words = 0;
             let structure = (!geometries.is_empty()).then(|| {
                 let sizes = self.shared.blas_sizes(&geometries, flags);
-                let mut bytes = sizes.result_max;
-                let mut table = Vec::new();
+                let structure = self.blas_structure(at, &geometries, flags, sizes.result_max);
                 if TABLES {
                     // Where each geometry's words start, then the words.
                     let count = geometries.len() as u32;
                     let words_each = LAYOUT.triangle as u32 / 4;
-                    table.extend(geometries.iter().map(|g| count + words_each * g.first));
-                    let last = geometries.last().unwrap();
-                    words = bytes.next_multiple_of(16);
-                    bytes = words
-                        + 4 * u64::from(count)
-                        + LAYOUT.triangle * u64::from(last.first + last.triangles);
+                    let table = geometries.iter().map(|g| count + words_each * g.first);
+                    words = structure.memory.gpu().address().0 + words_at(structure.size);
+                    from.data = words + 4 * u64::from(count);
+                    starts.push((words, table.collect()));
                 }
-                let memory =
-                    allocate::<u8>(&self.shared, MemoryKind::DeviceLocal, bytes, "cluster BLAS");
-                if TABLES {
-                    words += memory.gpu().address().0;
-                    from.data = words + 4 * table.len() as u64;
-                    starts.push((words, table));
-                }
-                let structure = self.structure(ClassicKind::Blas, sizes.result_max, memory);
                 builds.push(Build {
                     structure: Arc::clone(&structure),
                     geometries,
                     triangles: from,
+                    _memory: Arc::clone(&memory),
                     scratch: sizes.scratch,
                 });
                 structure
@@ -870,6 +949,7 @@ impl<'a, 'q> Recorder<'a, 'q> {
             Object {
                 end,
                 ptlas: None,
+                updated: None,
                 words,
                 structure,
             },
@@ -892,12 +972,7 @@ impl<'a, 'q> Recorder<'a, 'q> {
             .iter()
             .map(|b| b.scratch.next_multiple_of(align))
             .sum();
-        let scratch = allocate::<u8>(
-            &self.shared,
-            MemoryKind::DeviceLocal,
-            total,
-            "cluster BLAS scratch",
-        );
+        let scratch = self.working(flags, total, "cluster BLAS scratch");
         let mut at = scratch.gpu().address();
         let builds: Vec<_> = (builds.iter())
             .map(|b| {
@@ -919,15 +994,104 @@ impl<'a, 'q> Recorder<'a, 'q> {
         }
     }
 
+    /// At least `bytes` bytes of `name` for builds with `flags` to work in.
+    fn working(&self, flags: RtasFlags, bytes: u64, name: &str) -> Arc<Allocation<u8>> {
+        let new = |bytes| {
+            let kind = MemoryKind::DeviceLocal;
+            Arc::new(allocate::<u8>(&self.shared, kind, bytes, name))
+        };
+        if !flags.contains(RtasFlags::TRANSIENT) {
+            return new(bytes);
+        }
+        let bytes = bytes.max(1);
+        let queue = self.list.queue_kind();
+        let mut kept = self.clusters.working();
+        let best = kept
+            .iter_mut()
+            .filter(|w| w.queue == queue && Arc::strong_count(&w.memory) == 1)
+            .filter(|w| fits(w.memory.size(), bytes))
+            .min_by_key(|w| w.memory.size());
+        if let Some(w) = best {
+            w.idle = 0;
+            return Arc::clone(&w.memory);
+        }
+        let memory = self
+            .shared
+            .allocate(MemoryKind::DeviceLocal, bytes + bytes / 4, name)
+            .map_or_else(|_| new(bytes), Arc::new);
+        kept.push(Working {
+            queue,
+            memory: Arc::clone(&memory),
+            idle: 0,
+        });
+        memory
+    }
+
+    /// A structure for a build with `flags` of the cluster BLAS of `geometries` at `at`, which takes
+    /// `size` bytes, with room for its words after it. A [`RtasFlags::TRANSIENT`] build takes the
+    /// one it replaces, or where that doesn't fit a new one with room to grow.
+    fn blas_structure(
+        &self,
+        at: u64,
+        geometries: &[Geometry],
+        flags: RtasFlags,
+        size: u64,
+    ) -> Arc<Structure> {
+        let (kind, name) = (MemoryKind::DeviceLocal, "cluster BLAS");
+        let exact = || {
+            let memory = allocate(&self.shared, kind, blas_bytes(size, geometries), name);
+            let compacts = !flags.contains(RtasFlags::TRANSIENT);
+            self.structure(ClassicKind::Blas, size, memory, compacts)
+        };
+        if !flags.contains(RtasFlags::TRANSIENT) {
+            return exact();
+        }
+        let replaced = self
+            .clusters
+            .objects()
+            .get(&at)
+            .filter(|o| o.ptlas.is_none())
+            .and_then(|o| o.structure.clone())
+            .filter(|s| {
+                !s.compacts
+                    && s.size >= size
+                    && blas_bytes(s.size, geometries) <= s.memory.size()
+                    && fits(s.memory.size(), blas_bytes(size, geometries))
+            });
+        replaced.unwrap_or_else(|| {
+            let larger: Vec<Geometry> = (geometries.iter())
+                .map(|g| Geometry {
+                    first: g.first + g.first / 4,
+                    triangles: g.triangles + g.triangles / 4,
+                    ..*g
+                })
+                .collect();
+            let size = self.shared.blas_sizes(&larger, flags).result_max.max(size);
+            let memory = self.shared.allocate(kind, blas_bytes(size, &larger), name);
+            memory.map_or_else(
+                |_| exact(),
+                |m| self.structure(ClassicKind::Blas, size, m, false),
+            )
+        })
+    }
+
     /// A structure of `size` bytes at the start of `memory`.
-    fn structure(&self, kind: ClassicKind, size: u64, memory: Allocation<u8>) -> Arc<Structure> {
+    fn structure(
+        &self,
+        kind: ClassicKind,
+        size: u64,
+        memory: Allocation<u8>,
+        compacts: bool,
+    ) -> Arc<Structure> {
         let accel = self
             .shared
             .create_accel(kind, size, &memory, 0)
             .unwrap_or_else(|e| panic!("a {kind:?} for clusters: {e}"));
         Arc::new(Structure {
             accel,
-            _memory: memory,
+            size,
+            memory,
+            compacts,
         })
     }
 
@@ -947,7 +1111,8 @@ impl<'a, 'q> Recorder<'a, 'q> {
             .collect()
     }
 
-    /// Moves of cluster BLAS: their structures go to their new addresses in a CPU step.
+    /// Moves of cluster BLAS: a CPU step reads which, and later ones put their structures at
+    /// their new addresses.
     fn move_blas(&mut self, d: &RtasOpDesc, io: &RtasIo) {
         let max = u64::from(d.max_args());
         let mut readback = allocate::<u64>(
@@ -993,11 +1158,7 @@ impl<'a, 'q> Recorder<'a, 'q> {
                     })
                     .collect()
             };
-            let mut headers = Vec::with_capacity(count);
-            for (o, &at) in moved.into_iter().zip(&destinations) {
-                headers.push(r.place_blas(at, o.words, o.structure));
-            }
-            let mut ranges = r.headers(&headers);
+            let mut ranges = Vec::new();
             if mode == RtasMode::Implicit {
                 ranges.push(copies::Copy {
                     from: r.upload(&destinations, "cluster BLAS addresses").cast(),
@@ -1017,7 +1178,84 @@ impl<'a, 'q> Recorder<'a, 'q> {
             }
             r.compute_after(Stages::ALL);
             r.copies(&ranges);
+            r.land_all(destinations.into_iter().zip(moved).collect());
         }));
+    }
+
+    /// Puts each of `moves` at its address, compacted where its structure compacts, some of them
+    /// in a later CPU step where there are many.
+    fn land_all(&mut self, mut moves: Vec<(u64, Object)>) {
+        if moves.is_empty() {
+            return;
+        }
+        let rest = moves.split_off(moves.len().min(BUILDS_PER_STEP));
+        let accels: Vec<&ClassicAs> = moves.iter().filter_map(|(_, o)| compacting(o)).collect();
+        if accels.is_empty() {
+            self.land(moves, &[]);
+            self.land_all(rest);
+            return;
+        }
+        let sizes = allocate::<u64>(
+            &self.shared,
+            MemoryKind::Readback,
+            accels.len() as u64,
+            "compacted sizes",
+        );
+        self.list.compacted_sizes(&accels, sizes.gpu());
+        self.list
+            .barrier(Stages::TRANSFER, Stages::HOST, Hazards::empty());
+        self.list.split(Box::new(move |list| {
+            let mut r = Recorder::new(list);
+            r.land(moves, sizes.as_slice().unwrap());
+            r.land_all(rest);
+        }));
+    }
+
+    /// Puts each of `moves` at its address, those that compact in memory of the next of `sizes`.
+    fn land(&mut self, mut moves: Vec<(u64, Object)>, sizes: &[u64]) {
+        let mut ranges = Vec::new();
+        let mut pairs = Vec::new();
+        let compact = (moves.iter_mut()).filter(|(_, o)| compacting(o).is_some());
+        for ((_, o), &size) in compact.zip(sizes) {
+            let from = o.structure.as_ref().unwrap();
+            let mut bytes = self.shared.accel_bytes(size);
+            let mut table = 0;
+            if TABLES {
+                table = from.memory.gpu().address().0 + from.memory.size() - o.words;
+                bytes = bytes.next_multiple_of(16) + table;
+            }
+            if bytes >= from.memory.size() {
+                continue;
+            }
+            // Without room for both, it stays as it is.
+            let kind = MemoryKind::DeviceLocal;
+            let Ok(memory) = self.shared.allocate::<u8>(kind, bytes, "cluster BLAS") else {
+                continue;
+            };
+            if TABLES {
+                let to = memory.gpu().address().0 + bytes - table;
+                ranges.push(copies::Copy {
+                    from: pointer(o.words),
+                    to: pointer(to),
+                    words: (table / 4) as u32,
+                    pad: 0,
+                });
+                o.words = to;
+            }
+            let to = self.structure(ClassicKind::Blas, size, memory, false);
+            let from = o.structure.replace(Arc::clone(&to)).unwrap();
+            pairs.push((to, from));
+        }
+        let accels: Vec<_> = (pairs.iter())
+            .map(|(to, from)| (&to.accel, &from.accel))
+            .collect();
+        self.list.compact(&accels);
+        let headers: Vec<_> = (moves.into_iter())
+            .map(|(at, o)| self.place_blas(at, o.words, o.structure))
+            .collect();
+        ranges.extend(self.headers(&headers));
+        self.compute_after(Stages::ALL);
+        self.copies(&ranges);
     }
 
     fn ptlas_root(&self, p: &Ptlas, io: &RtasIo) -> ptlas_kernels::Root {
@@ -1036,16 +1274,16 @@ impl<'a, 'q> Recorder<'a, 'q> {
             op: 0,
             header: pointer(state),
             structure: 0,
-            pad: 0,
+            grids: pointer(state + p.grids),
         }
     }
 
-    /// Applies the commands to the PTLAS's memory and rebuilds its TLAS from it.
+    /// Applies the commands to the PTLAS's memory and brings its TLAS up to date with it.
     fn ptlas(&mut self, d: &RtasOpDesc, io: &RtasIo) {
         let RtasLimits::Ptlas(limits) = d.limits else {
             unreachable!("max_args checks the limits")
         };
-        let p = Ptlas::new(limits);
+        let p = Ptlas::new(&self.shared, limits);
         let state = io.dst_implicit.0;
         let end = state + p.bytes;
         // The TLAS stays with its memory while the capacities do.
@@ -1055,25 +1293,27 @@ impl<'a, 'q> Recorder<'a, 'q> {
             .objects()
             .get(&state)
             .filter(|o| o.ptlas == capacities)
-            .and_then(|o| o.structure.clone());
-        let structure = kept.unwrap_or_else(|| {
-            let size = self.shared.tlas_sizes(limits.instances).result_max;
-            let memory = allocate(&self.shared, MemoryKind::DeviceLocal, size, "PTLAS");
-            let s = self.structure(ClassicKind::Tlas, size, memory);
+            .map(|o| (o.structure.clone(), o.updated.clone()));
+        let (structure, updated) = kept.unwrap_or_else(|| {
+            let updates = self.shared.updates_tlas(limits.instances);
+            let structure = (!updates).then(|| self.tlas(limits.instances, TlasBuild::Fast));
+            let updated =
+                updates.then(|| Arc::new(Mutex::new(tlas::Updated::new(limits.instances))));
             self.clusters.insert(
                 state,
                 Object {
                     end,
                     ptlas: capacities,
                     words: 0,
-                    structure: Some(Arc::clone(&s)),
+                    updated: updated.clone(),
+                    structure: structure.clone(),
                 },
             );
-            s
+            (structure, updated)
         });
         let mut root = self.ptlas_root(&p, io);
-        root.structure = structure.accel.id();
-        let (instances, partitions) = (threads(limits.instances), threads(limits.partitions + 1));
+        root.structure = structure.as_ref().map_or(0, |s| s.accel.id());
+        let instances = threads(limits.instances);
         if cfg!(debug_assertions) {
             self.dispatch(Kernel::CheckWrites, &root, instances);
             self.compute_after(Stages::COMPUTE);
@@ -1084,15 +1324,22 @@ impl<'a, 'q> Recorder<'a, 'q> {
         } else if io.src.0 != state {
             self.list
                 .barrier(Stages::ALL, Stages::TRANSFER, Hazards::empty());
-            self.list.copy(pointer(state), pointer(io.src.0), p.bytes);
+            // What comes before is written anew.
+            let [to, from] = [state, io.src.0].map(|at| pointer(at + p.translations));
+            self.list.copy(to, from, p.bytes - p.translations);
         }
+        self.dispatch(Kernel::Grids, &root, [1, 1, 1]);
         self.compute_after(Stages::COMPUTE | Stages::TRANSFER);
+        if let Some(updated) = updated {
+            let mut updated = updated.lock().unwrap_or_else(PoisonError::into_inner);
+            self.update_tlas(&mut updated, &root, io.src.0 != state);
+            return;
+        }
+        let structure = structure.expect("one of the two");
         // Updates follow writes. Translations are apart from both.
-        root.op = PTLAS_TRANSLATE;
-        self.dispatch(Kernel::Apply, &root, partitions);
+        self.apply(&mut root, PTLAS_TRANSLATE);
         for op in [PTLAS_WRITE, PTLAS_UPDATE] {
-            root.op = op;
-            self.dispatch(Kernel::Apply, &root, instances);
+            self.apply(&mut root, op);
             self.compute_after(Stages::COMPUTE);
         }
         self.dispatch(Kernel::Place, &root, threads(limits.instances.max(1)));
@@ -1102,8 +1349,41 @@ impl<'a, 'q> Recorder<'a, 'q> {
             &structure.accel,
             GpuAddress(state + p.instances),
             limits.instances,
+            TlasBuild::Fast,
             io.scratch,
         );
+    }
+
+    /// Applies the records of `op`; returns the arguments of a dispatch over them.
+    fn apply(&mut self, root: &mut ptlas_kernels::Root, op: u32) -> GpuPtr<u32> {
+        root.op = op;
+        let args = root.grids.offset(3 * u64::from(op));
+        self.dispatch_at(Kernel::Apply, root, args);
+        args
+    }
+
+    /// What stands in for a PTLAS of `instances` instances, built by `build`.
+    fn tlas(&self, instances: u32, build: TlasBuild) -> Arc<Structure> {
+        let size = self.shared.tlas_sizes(instances, build).result_max;
+        let memory = allocate(&self.shared, MemoryKind::DeviceLocal, size, "PTLAS");
+        self.structure(ClassicKind::Tlas, size, memory, false)
+    }
+}
+
+/// Where the words of a cluster BLAS are in its memory, after a structure of `size` bytes.
+fn words_at(size: u64) -> u64 {
+    size.next_multiple_of(16)
+}
+
+/// The bytes of a cluster BLAS of `geometries` whose structure takes `size`, with its words.
+fn blas_bytes(size: u64, geometries: &[Geometry]) -> u64 {
+    match geometries.last() {
+        Some(last) if TABLES => {
+            words_at(size)
+                + 4 * geometries.len() as u64
+                + LAYOUT.triangle * u64::from(last.first + last.triangles)
+        }
+        _ => size,
     }
 }
 

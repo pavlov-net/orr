@@ -19,13 +19,13 @@ use objc2_metal::{
     MTL4AccelerationStructureCurveGeometryDescriptor, MTL4AccelerationStructureDescriptor,
     MTL4AccelerationStructureGeometryDescriptor,
     MTL4AccelerationStructureTriangleGeometryDescriptor, MTL4BufferRange,
-    MTL4ComputeCommandEncoder, MTL4InstanceAccelerationStructureDescriptor,
-    MTL4LibraryFunctionDescriptor, MTL4PrimitiveAccelerationStructureDescriptor,
-    MTLAccelerationStructure, MTLAccelerationStructureDescriptor,
-    MTLAccelerationStructureInstanceDescriptorType, MTLAccelerationStructureRefitOptions,
-    MTLAccelerationStructureUsage, MTLAttributeFormat, MTLComputePipelineState, MTLCurveBasis,
-    MTLCurveEndCaps, MTLCurveType, MTLDevice, MTLHeap, MTLIndexType,
-    MTLIndirectAccelerationStructureInstanceDescriptor, MTLResource,
+    MTL4ComputeCommandEncoder, MTL4IndirectInstanceAccelerationStructureDescriptor,
+    MTL4InstanceAccelerationStructureDescriptor, MTL4LibraryFunctionDescriptor,
+    MTL4PrimitiveAccelerationStructureDescriptor, MTLAccelerationStructure,
+    MTLAccelerationStructureDescriptor, MTLAccelerationStructureInstanceDescriptorType,
+    MTLAccelerationStructureRefitOptions, MTLAccelerationStructureUsage, MTLAttributeFormat,
+    MTLComputePipelineState, MTLCurveBasis, MTLCurveEndCaps, MTLCurveType, MTLDevice, MTLHeap,
+    MTLIndexType, MTLIndirectAccelerationStructureInstanceDescriptor, MTLResource,
 };
 
 use orr_shaders::abi::{METAL_TRIANGLE_WORDS, metal_defines};
@@ -34,7 +34,7 @@ use super::Obj;
 use super::command::CommandList;
 use super::device::{Device, Shared};
 use super::memory::{Allocation, malloc};
-use crate::clusters::{BlasBuild, CLASSIC_TAG, Geometry, TlasMemory, Triangles};
+use crate::clusters::{BlasBuild, CLASSIC_TAG, Geometry, TlasBuild, TlasMemory, Triangles};
 use crate::{
     ClassicBuild, ClassicDesc, ClassicGeometry, ClassicKind, Error, GpuAddress, GpuPtr, Hazards,
     LssEndCaps, MemoryKind, RtasFlags, RtasSizes, Stages, Tlas,
@@ -204,17 +204,22 @@ impl Shared {
     fn build_sizes(&self, desc: &MTL4AccelerationStructureDescriptor) -> RtasSizes {
         let base: &MTLAccelerationStructureDescriptor = desc;
         let sizes = self.device.accelerationStructureSizesWithDescriptor(base);
-        // SAFETY: a size Metal just reported.
-        let placed = unsafe {
-            self.device
-                .heapAccelerationStructureSizeAndAlignWithSize(sizes.accelerationStructureSize)
-        };
         RtasSizes {
-            result_max: placed.size as u64,
+            result_max: self.accel_bytes(sizes.accelerationStructureSize as u64),
             scratch: sizes
                 .buildScratchBufferSize
                 .max(sizes.refitScratchBufferSize) as u64,
         }
+    }
+
+    /// Bytes a structure of `size` takes in a block.
+    pub(crate) fn accel_bytes(&self, size: u64) -> u64 {
+        // SAFETY: any size is valid to ask about.
+        let placed = unsafe {
+            self.device
+                .heapAccelerationStructureSizeAndAlignWithSize(size as usize)
+        };
+        placed.size as u64
     }
 
     /// Sizes of what stands in for a cluster BLAS.
@@ -226,9 +231,16 @@ impl Shared {
         self.build_sizes(&cluster_descriptor(geometries, at, flags))
     }
 
-    /// Sizes of what stands in for a PTLAS of `instances` instances.
-    pub(crate) fn tlas_sizes(&self, instances: u32) -> RtasSizes {
-        self.build_sizes(&ptlas_descriptor(0, instances))
+    /// Sizes of what stands in for a PTLAS of `instances` instances, built by `build`.
+    pub(crate) fn tlas_sizes(&self, instances: u32, build: TlasBuild) -> RtasSizes {
+        self.build_sizes(&ptlas_descriptor(0, instances, build))
+    }
+
+    /// Whether the stand-in of a PTLAS of `instances` instances is updated in place, which takes
+    /// more kernels than a build of few instances takes time.
+    #[expect(clippy::unused_self, reason = "Vulkan's backend asks the device")]
+    pub(crate) fn updates_tlas(&self, instances: u32) -> bool {
+        instances >= 1 << 14
     }
 }
 
@@ -322,15 +334,23 @@ impl CommandList<'_> {
         }
     }
 
-    /// Records the build of what stands in for a PTLAS from its `count` instances.
+    /// Records the build of what stands in for a PTLAS from its `count` instances, or as many of them
+    /// as `build` counts by then.
     pub(crate) fn build_tlas(
         &mut self,
         dst: &ClassicAs,
         instances: GpuAddress,
         count: u32,
+        build: TlasBuild,
         scratch: GpuAddress,
     ) {
-        self.build_accel(dst, ptlas_descriptor(instances.0, count), false, scratch);
+        let updates = matches!(build, TlasBuild::Update(_));
+        self.build_accel(
+            dst,
+            ptlas_descriptor(instances.0, count, build),
+            updates,
+            scratch,
+        );
     }
 
     /// Writes the per-triangle data of a classic triangle BLAS, in memory the list keeps;
@@ -369,33 +389,47 @@ impl CommandList<'_> {
     /// Writes the bytes `a` compacts into to `dst`, once its build has completed on the GPU.
     pub fn classic_compacted_size(&mut self, a: &ClassicAs, dst: GpuPtr<u64>) {
         self.queue.shared.locate(dst.address(), 8);
+        self.compacted_sizes(&[a], dst);
+    }
+
+    /// Writes the bytes each of `from` compacts into to `dst`, once they are built on the GPU.
+    pub(crate) fn compacted_sizes(&mut self, from: &[&ClassicAs], dst: GpuPtr<u64>) {
         self.barrier(Stages::AS_BUILD, Stages::AS_BUILD, Hazards::empty());
-        let (raw, dst) = (a.raw.clone(), dst.address().0);
-        self.compute(move |e, _| {
-            // SAFETY: the structure is live, and `dst` lies within a live buffer (checked by
-            // `locate`).
-            unsafe {
-                e.writeCompactedAccelerationStructureSize_toBuffer(&raw, range(dst, 8));
-            }
-        });
-        self.keep.push(Box::new(a.raw.clone()));
+        for (i, a) in from.iter().enumerate() {
+            let (raw, dst) = (a.raw.clone(), dst.offset(i as u64).address().0);
+            self.compute(move |e, _| {
+                // SAFETY: the structure is live, and `dst` lies within a live buffer.
+                unsafe {
+                    e.writeCompactedAccelerationStructureSize_toBuffer(&raw, range(dst, 8));
+                }
+            });
+            self.keep.push(Box::new(a.raw.clone()));
+        }
         self.barrier(Stages::AS_BUILD, Stages::ALL, Hazards::empty());
     }
 
     /// Copies `src` into `dst`, created with at least its compacted size.
     pub fn compact_classic(&mut self, dst: &ClassicAs, src: &ClassicAs) {
-        self.barrier(Stages::AS_BUILD, Stages::AS_BUILD, Hazards::empty());
-        let (s, d) = (src.raw.clone(), dst.raw.clone());
-        self.compute(move |e, _| {
-            // SAFETY: both structures are live until the submit completes.
-            unsafe { e.copyAndCompactAccelerationStructure_toAccelerationStructure(&s, &d) };
-        });
-        self.keep.push(Box::new(src.raw.clone()));
-        self.keep.push(Box::new(dst.raw.clone()));
-        self.barrier(Stages::AS_BUILD, Stages::ALL, Hazards::ACCEL_STRUCT);
+        self.compact(&[(dst, src)]);
         if let (Some(to), Some(from)) = (&dst.tlas, &src.tlas) {
             to.follow(self, dst.id, from);
         }
+    }
+
+    /// Copies the second of each of `pairs` into the first, created with at least its compacted
+    /// size.
+    pub(crate) fn compact(&mut self, pairs: &[(&ClassicAs, &ClassicAs)]) {
+        self.barrier(Stages::AS_BUILD, Stages::AS_BUILD, Hazards::empty());
+        for (dst, src) in pairs {
+            let (s, d) = (src.raw.clone(), dst.raw.clone());
+            self.compute(move |e, _| {
+                // SAFETY: both structures are live until the submit completes.
+                unsafe { e.copyAndCompactAccelerationStructure_toAccelerationStructure(&s, &d) };
+            });
+            self.keep.push(Box::new(src.raw.clone()));
+            self.keep.push(Box::new(dst.raw.clone()));
+        }
+        self.barrier(Stages::AS_BUILD, Stages::ALL, Hazards::ACCEL_STRUCT);
     }
 }
 
@@ -526,11 +560,35 @@ fn cluster_descriptor(
     d
 }
 
-/// What builds a PTLAS's stand-in from its `count` Metal instances at `instances`.
-fn ptlas_descriptor(instances: u64, count: u32) -> Retained<MTL4AccelerationStructureDescriptor> {
-    let d = instances_descriptor(instances, count);
-    d.setUsage(MTLAccelerationStructureUsage::PreferFastBuild);
-    d
+/// What builds a PTLAS's stand-in from its `count` Metal instances at `instances`, or as many of them
+/// as `build` counts.
+fn ptlas_descriptor(
+    instances: u64,
+    count: u32,
+    build: TlasBuild,
+) -> Retained<MTL4AccelerationStructureDescriptor> {
+    match build {
+        TlasBuild::Fast => {
+            let d = instances_descriptor(instances, count);
+            d.setUsage(MTLAccelerationStructureUsage::PreferFastBuild);
+            d
+        }
+        TlasBuild::Updatable(counted) | TlasBuild::Update(counted) => {
+            let t = MTL4IndirectInstanceAccelerationStructureDescriptor::new();
+            // SAFETY: kernels write the count, at most `count`, and as many descriptors before
+            // the build.
+            unsafe {
+                let bytes = INSTANCE_BYTES * u64::from(count);
+                t.setInstanceDescriptorBuffer(range(instances, bytes));
+                t.setInstanceDescriptorStride(INSTANCE_BYTES as usize);
+                t.setMaxInstanceCount(count as usize);
+                t.setInstanceCountBuffer(range(counted.address().0, 4));
+            }
+            t.setInstanceDescriptorType(MTLAccelerationStructureInstanceDescriptorType::Indirect);
+            t.setUsage(MTLAccelerationStructureUsage::Refit);
+            Retained::into_super(t)
+        }
+    }
 }
 
 /// Triangles of the indices at `indices`, or where 0 of each three positions, with their data.

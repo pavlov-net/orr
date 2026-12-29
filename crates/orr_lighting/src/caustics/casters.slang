@@ -15,6 +15,7 @@
 // alone, so the caustics they converge to do not depend on them.
 #include "orr_root.h"
 import orr_shaders.math;
+import orr_shaders.random;
 import orr_shaders.sampling;
 import orr_shaders.trace;
 import orr_pack.mesh;
@@ -30,6 +31,7 @@ import orr_lighting.cluster_lists;
 import orr_lighting.interiors;
 import orr_lighting.light_sampling;
 import orr_lighting.media;
+import orr_lighting.rays;
 import orr_lighting.world_cache;
 
 extern struct Surface : ISurfaces = StandardSurface;
@@ -70,8 +72,15 @@ struct Root
     // and after them those for the copies' caster lists, which the frames before measured.
     uint producer_room;
     uint list_room;
+    uint resolve_x;                 // the resolve's workgroups
+    uint resolve_y;
+    uint launch_slots;              // photons each of the launches runs at most
+    uint launch_count;
+    RayList* launches;
+    uint cut;                       // 1: a view's camera cut elsewhere in the last frame
     uint _pad0;
     uint _pad1;
+    uint _pad2;
 }
 ORR_ROOT(Root);
 
@@ -112,6 +121,7 @@ static const uint GROUP = 1024;
 groupshared float scan_w[GROUP];
 groupshared uint scan_c[GROUP];
 groupshared float2 block_sums[BLOCK_CLUSTERS];
+groupshared uint block_print;
 
 uint scan_uint(uint lane, uint v, out uint total)
 {
@@ -335,7 +345,14 @@ void pool(uint lane: SV_GroupIndex)
     {
         close_layout(root.block_layout, n, carry_blocks);
         root.source.list_wanted = carry_copies;
+        root.source.surfaces = 0;
     }
+}
+
+uint print_of(uint seed, float3 v)
+{
+    uint3 h = pcg3d(asuint(v) ^ seed);
+    return h.x ^ h.y;
 }
 
 // Render-space area of cluster `c` of producer entry `producer`'s batch where its material
@@ -439,6 +456,9 @@ void lists_weigh(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
     float aimed = root.clear != 0 ? 1.0 : root.source.aimed;
     float2 mass = float2(0.0);
     CasterLists lists = { 0.0 };
+    if (lane == 0)
+        block_print = 0;
+    GroupMemoryBarrierWithGroupSync();
     if (c < count)
     {
         EmissiveGpu g = s.emissive[i];
@@ -461,13 +481,19 @@ void lists_weigh(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
             mass.x = area / (1.0 + d * d);
             mass.y = mass.x * y;
             lists.lane_weight = mass.x * (y + AIM_EXPLORE * aimed);
+            // A sum, since a producer's kernel may emit its clusters in any order.
+            if (g.kind == EMISSIVE_PRODUCER)
+                InterlockedAdd(block_print, print_of(asuint(area), center));
         }
         root.pool_cells[root.firsts[i] + c] = cell;
     }
     weigh_blocks(lists, root.block_layout, root.blocks, s.emissive_capacity, b, lane);
     float2 total = block_total(lane, mass);
     if (lane == 0)
+    {
         root.block_masses[b] = total;
+        InterlockedAdd(root.source.surfaces, block_print);
+    }
 }
 
 // One workgroup per entry: its blocks' places in its list, its list's weight and its `masses`.
@@ -504,6 +530,87 @@ void lists_finish(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
     finish_blocks(lists, root.block_layout, root.blocks, root.scene.emissive_capacity, grid_index(group), lane);
 }
 
+// A copy of the emissive list by what it emits, in steps wider than another cut of it takes, what it
+// is and where it lies about its group's anchor, which a move of the render origin leaves. A
+// producer's surfaces `lists_weigh` adds up, and the cells find what they emit, which a flame
+// changes in every frame.
+uint copy_print(SceneRoot* s, uint i)
+{
+    EmissiveGpu g = s.emissive[i];
+    if (g.kind != EMISSIVE_INSTANCE)
+        return 0;
+    uint print = print_of(i, round(4.0 * log2(max(g.power, 1e-20))));
+    InstanceGpu inst = traced_record(s, g.source);
+    Placement pl;
+    int3 anchor = s.groups[inst.group].anchor_cell;
+    if (!copy_placement(s, g.source, inst, false, anchor, float3(0.0), uint(s.origin_cell.w), pl))
+        return print;
+    print += print_of(i + 1, pl.translation) + print_of(i + 2, float3(anchor)) + inst.model;
+    for (uint k = 0; k < 3; k++)
+        print += print_of(i + 3 + k, pl.linear[k]);
+    return print;
+}
+
+// Light `i` by its shape, and by its color, direction and place in steps wide enough that a sun
+// crossing the sky takes one now and then.
+uint light_print(SceneRoot* s, uint i)
+{
+    LightGpu l = s.lights[i];
+    if (!any(l.color > 0.0))
+        return 0;
+    uint print = print_of(i, round(16.0 * log2(max(l.color, 1e-20)))) + print_of(i + 1, round(512.0 * l.direction));
+    print += print_of(i + 2, float3(l.radius, l.kind, l.focus));
+    if (l.kind != LIGHT_DIRECTIONAL)
+    {
+        print += print_of(i + 3, round(256.0 * l.offset)) + print_of(i + 4, float3(l.cell));
+        print += print_of(i + 5, l.edge_x) + print_of(i + 6, l.edge_y);
+        print += print_of(i + 7, l.focus_tint) + print_of(i + 8, float3(l.cone_angle, l.cone_start, 0.0));
+    }
+    return print;
+}
+
+// Whether the light the grid holds may no longer be where this frame's photons take it, by what
+// the lights and copies add up to, and whether the view starts over elsewhere. `finish` counts the
+// frames after a change, since only one whose photons ran shows it.
+void follow_changes(PhotonSourceGpu* p, uint print, bool jumps)
+{
+    if (root.clear != 0 || print != p.print)
+        p.restless = CAUSTIC_RESTLESS;
+    if (p.restless > 0 || jumps)
+        p.still = 0;
+    p.print = print;
+    p.focus = root.focus.xyz;
+    if (root.clear != 0 || p.surfaces != p.surfaces_before)
+        p.flows = CAUSTIC_RESTLESS;
+    p.surfaces_before = p.surfaces;
+}
+
+// Whether this frame's photons run: in every frame while anything changes and until the grid has
+// measured what the view reads, less often as fewer of the cells it reads are left to settle, and
+// then in every CAUSTIC_PAUSE-th, which finds what no print shows. A view that starts over elsewhere
+// and a finest level the grid now takes have no light to go by.
+void choose_shot(PhotonSourceGpu* p, bool starts_over)
+{
+    p.since = starts_over ? CAUSTIC_PAUSE : min(p.since + 1, CAUSTIC_PAUSE);
+    float unsettled = float(p.unsettled) / float(max(p.read, 1u));
+    uint interval = p.restless > 0 || p.flows > 0 || p.measured < CAUSTIC_READ_FRAMES || unsettled > 0.25 ? 1
+        : unsettled > 0.1 ? 2
+        : unsettled > 0.04 ? 4
+        : CAUSTIC_PAUSE;
+    bool shoots = p.since >= interval;
+    p.shoots = shoots ? 1 : 0;
+    p.shots += p.shoots;
+    uint left = shoots ? p.count : 0;
+    for (uint k = 0; k < root.launch_count; k++)
+    {
+        uint photons = min(left, root.launch_slots);
+        RayList launch = { photons, 1, 1, photons };
+        root.launches[k] = launch;
+        left -= photons;
+    }
+    p.resolves = shoots ? uint3(root.resolve_x, root.resolve_y, 1) : uint3(0);
+}
+
 // The entry CDF over the entries' caster lists' weights, the frame's photon count, the casters'
 // next `aimed` and the photon source record, one workgroup.
 [shader("compute")]
@@ -515,9 +622,17 @@ void weigh(uint lane: SV_GroupIndex)
     float carry = 0.0;
     float2 mass_sum = float2(0.0);
     float aimed_before = root.clear != 0 ? 1.0 : root.source.aimed;
+    if (lane == 0)
+        block_print = 0;
+    GroupMemoryBarrierWithGroupSync();
+    uint print = 0;
+    for (uint i = lane; i < s.light_capacity; i += GROUP)
+        print += light_print(s, i);
     for (uint base = 0; base < n; base += GROUP)
     {
         uint i = base + lane;
+        if (i < n)
+            print += copy_print(s, i);
         float w = 0.0;
         float2 mass = float2(0.0);
         if (i < n && root.entries[i].count > 0)
@@ -541,6 +656,8 @@ void weigh(uint lane: SV_GroupIndex)
         scan_float(lane, mass.y, sum);
         mass_sum.y += sum;
     }
+    InterlockedAdd(block_print, print);
+    GroupMemoryBarrierWithGroupSync();
     if (lane != 0)
         return;
     PhotonSourceGpu* p = root.source;
@@ -588,8 +705,14 @@ void weigh(uint lane: SV_GroupIndex)
         p.held = 0;
         p.absent = 0.0;
         p.empty = 0.0;
+        p.room = 1.0;
+        p.shots = 0;
     }
-    p.finest = min(p.next_finest, top);
+    bool jumps = root.cut != 0 || distance(root.focus.xyz, p.focus) > CAUSTIC_CUT;
+    uint finest = min(p.next_finest, top);
+    follow_changes(p, block_print, jumps);
+    choose_shot(p, root.clear != 0 || jumps || p.finest != finest);
+    p.finest = finest;
     p.top = top;
 }
 

@@ -52,11 +52,12 @@ public static const float CAUSTIC_STORE_SCALE = 1.0 / 2048.0;
 
 // A grid cell's luminance delta is a running mean, at this rate, of each frame's change of
 // luminance over the resolved luminance, clamped to [-1, `CAUSTIC_CHANGE_MAX`]; a cell whose
-// delta exceeds `CAUSTIC_RESPONSIVE_DELTA` either way keeps `CACHE_RESPONSIVE_SAMPLES` of history.
+// delta exceeds `CAUSTIC_RESPONSIVE_DELTA` either way keeps `CAUSTIC_RESPONSIVE_SAMPLES` of history.
 // Both take the luminance of the channels' magnitudes: a cell lit by a narrow band of wavelengths
 // can have its own near 0 or below.
 public static const float CAUSTIC_DELTA_RATE = 0.25;
 public static const float CAUSTIC_RESPONSIVE_DELTA = 0.3;
+public static const float CAUSTIC_RESPONSIVE_SAMPLES = 8.0;
 public static const float CAUSTIC_CHANGE_MAX = 64.0;
 
 // Frames of history in a grid cell's resolved word.
@@ -83,6 +84,10 @@ static const float CAUSTIC_MIN_PHOTONS = 4.0;
 // it grows finer again.
 public static const float CAUSTIC_LOAD_HIGH = 0.5;
 public static const float CAUSTIC_LOAD_LOW = 0.08;
+// The shares of the grid occupied above which rarely lit cells give up their long histories, well
+// before the finest level grows coarser, and below which they get them back.
+public static const float CAUSTIC_LOAD_TIGHT = 0.42;
+public static const float CAUSTIC_LOAD_ROOMY = 0.35;
 
 // Where the second normal bucket starts to share a read: the ratio of the normal's second
 // largest axis component to its largest.
@@ -95,6 +100,29 @@ static const float CAUSTIC_NORMAL_COS = 0.5;
 // its mean holds a deposit for. Reads jitter across a cell's edge and draw one of two levels, so
 // a cell narrower than a pixel is read in some frames only.
 public static const uint CAUSTIC_READ_FRAMES = 16;
+
+// Frames for which rarely lit cells keep a short history after a light or a copy changed.
+public static const uint CAUSTIC_RESTLESS = 32;
+// Frames from one shot of the photons to the next while nothing changes and the cells the view reads
+// have settled.
+public static const uint CAUSTIC_PAUSE = 8;
+// Cells that find a change of their own, at least and of those the view reads, past which every
+// rarely lit cell keeps a short history: whatever changed, the lights and copies do not show it.
+public static const uint CAUSTIC_CHANGED_LEAST = 16;
+public static const float CAUSTIC_CHANGED_SHARE = 0.01;
+// Meetings of a frame's photons with surfaces that move past which the light they carry counts as
+// moving with them.
+public static const uint CAUSTIC_MOVED_LEAST = 8;
+// The way the focus goes in a frame, in m, past which the view starts over elsewhere.
+public static const float CAUSTIC_CUT = 0.5;
+
+// Photons a cell takes per frame, as its running mean, below which its light shows as single
+// cells: a read there takes a cell drawn from those within CAUSTIC_WIDE edges, near ones more
+// often. One that no photon reaches is among them where the other takes under CAUSTIC_LONE_PHOTONS:
+// more than one photon in the shortest history gives, whose cell has only such cells around it.
+static const float CAUSTIC_FEW_PHOTONS = 0.5;
+static const float CAUSTIC_LONE_PHOTONS = 0.2;
+static const float CAUSTIC_WIDE = 4.0;
 
 // `PhotonGpu.next` of a list's last photon and `CausticsGpu.heads` of an empty cell.
 public static const uint PHOTON_END = 0xffffffff;
@@ -116,7 +144,13 @@ public static const uint CAUSTIC_EVICTED = 7;
 public static const uint CAUSTIC_SEEN = 8;
 public static const uint CAUSTIC_READ = 9;
 public static const uint CAUSTIC_FRESH = 10;
-public static const uint CAUSTIC_COUNTERS = 11;
+// Cells the view read in those frames whose light left their long mean, and those that hold too little
+// history to rest on.
+public static const uint CAUSTIC_CHANGED = 11;
+public static const uint CAUSTIC_UNSETTLED = 12;
+// Surfaces that move, which photons met.
+public static const uint CAUSTIC_MOVED = 13;
+public static const uint CAUSTIC_COUNTERS = 14;
 
 public struct CausticStatsGpu
 {
@@ -199,6 +233,28 @@ public struct PhotonSourceGpu
     uint measured;
     // The pool positions the copies' caster lists asked for this frame (`casters`' `pool`).
     uint list_wanted;
+    // What the scene's lights and the copies of its emissive list add up to (`casters`' `print_of`),
+    // the frames for which rarely lit cells still keep a short history after it changed, and the
+    // frames since then or since the focus last jumped.
+    uint print;
+    uint restless;
+    uint still;
+    float room;              // 0 to 1: the share of its long history a rarely lit cell may keep
+    float3 focus;            // the last frame's, render space
+    // Whether this frame's photons run, the frames since the last whose did, and the cells the view
+    // read that the last resolve found unsettled.
+    uint shoots;
+    uint since;
+    uint unsettled;
+    // What the producers' caster clusters add up to this frame and the last, and the frames for which
+    // surfaces still count as moving after that changed or photons met one that moves.
+    uint surfaces;
+    uint surfaces_before;
+    uint flows;
+    uint3 resolves;          // the resolve's workgroups, 0 in a frame whose photons do not run
+    // The frames since a clear whose photons ran, which number their samples.
+    uint shots;
+    uint _pad0;
 }
 
 // A reference photon: where it deposited, the receiver's geometric normal on its side, its flux
@@ -230,6 +286,9 @@ public struct CausticsGpu
     // Grid: per cell, its frames of history, in frames at the last resolved frame's photons'
     // flux (`resolve`).
     float* history;
+    // Grid: per cell, x: a mean of its last CAUSTIC_RESPONSIVE_SAMPLES frames, as `resolved`'s x. y: the
+    // mean square of how far a frame's luminance lies from `resolved`'s (f32 bits).
+    uint2* recent;
     // Grid: per cell, the `frame` + 1 of the last frame a read of the view found it, and of the
     // first since the cell was made; 0 for none.
     uint* reads;
@@ -485,6 +544,21 @@ float3 grid_irradiance(CausticsGpu* g, SceneRoot* s, float3 p, float3 n, float w
         float unused;
         fine = grid_cell(g, s, p, n, t, b, axis, bucket, level, u.zw, unused);
     }
+    // Where the drawn cell has few photons as well, each such cell gives the others what it takes
+    // from them, so the light they hold together stays. A cell that no photon reaches shares a lone
+    // photon's light and none of more, which keeps the edges of shadows and of what the estimates
+    // own. `read` keeps the first cell, since the light an estimate owns there is exact and would
+    // only blur.
+    if (photons < CAUSTIC_FEW_PHOTONS)
+    {
+        // Digits of `u.zw` that its place in the cell does not follow, two draws an axis: their sum
+        // falls off evenly on both sides, so a lone photon's light ends without an edge.
+        float2 v = 0.5 + (frac(u.zw * 61.0) + frac(u.zw * 3721.0) - 1.0) * CAUSTIC_WIDE;
+        float around;
+        float3 other = grid_cell(g, s, p, n, t, b, axis, bucket, coarser, v, around);
+        if (around < CAUSTIC_FEW_PHOTONS && (min(photons, around) > 0.0 || max(photons, around) < CAUSTIC_LONE_PHOTONS))
+            coarse = other;
+    }
     // The point a cell's probe takes, as `grid_cell` jitters it.
     read.size = exp2(float(g.base_cell_log2 + int(finer ? level : coarser)));
     read.at = p + (t * (u.z - 0.5) + b * (u.w - 0.5)) * (read.size * g.jitter);
@@ -644,6 +718,13 @@ public uint photons_started(CausticsGpu* g)
 public void count_started(CausticsGpu* g)
 {
     InterlockedAdd(g.counters[CAUSTIC_STARTED], 1u);
+}
+
+// Counts a photon's meeting with a surface that moves, until enough have.
+public void count_moved(CausticsGpu* g)
+{
+    if (g.counters[CAUSTIC_MOVED] < CAUSTIC_MOVED_LEAST)
+        InterlockedAdd(g.counters[CAUSTIC_MOVED], 1u);
 }
 
 // Counts a photon started from a cluster of aim cell `cell`.
