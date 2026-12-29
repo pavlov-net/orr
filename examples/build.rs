@@ -3,8 +3,8 @@
 //! linked, with the clouds' in their place, and beside the planet's orr_terrain's grass on the
 //! examples' meadow (`grass/`), its ground and ocean about the ocean example's islet (`ocean/`),
 //! and its grass and ground over the lands of the terrain example (`terrain/`) and of the
-//! nvidia-forest one (`nvidia-forest/land/`), and beside the clouds the ocean and the ground over
-//! the earth example's land (`earth/`).
+//! nvidia-forest one (`nvidia-forest/land/`), and beside the clouds the ocean, the ground and
+//! grass over the earth example's land, and signs' reflective sheeting (`earth/`).
 
 use orr_shaders::build::{Build, Error, LinkPoint};
 
@@ -55,16 +55,17 @@ fn build() -> Result<(), Error> {
         )
         .out_dir("linked_ocean")
         .compile()?;
-    with_clouds()
+    let earth = with_clouds()
         .dep("orr_terrain")
         .include("earth")
-        .include_as("orr_examples", "shaders")
+        .include_as("orr_examples", "shaders");
+    grown(earth, "CoastSite")
         .link(LinkPoint::Land, "land", "land", "CoastLand")
         .link(
             LinkPoint::Surface,
             "ground",
-            "orr_terrain.ground.ground_surface",
-            "GroundSurface",
+            "orr_terrain.ground.grown_surface",
+            "GrownGroundSurface",
         )
         .link(
             LinkPoint::Displacement,
@@ -80,6 +81,7 @@ fn build() -> Result<(), Error> {
             OCEAN_HEIGHT,
             "OceanDisplacement",
         )
+        .link(LinkPoint::Surface, "sheeting", "sheeting", "Sheeting")
         .out_dir("linked_planet")
         .compile()?;
     with_ground("nvidia-forest/land", "PackSite", "PackLand")
@@ -110,11 +112,19 @@ fn with_clouds() -> Build {
 /// [`with_sky`] with the grass's surfaces and geometry linked too, and `site` of `site.slang` in
 /// `folder` as what it grows on.
 fn with_grass(folder: &str, site: &str) -> Build {
+    grown(
+        with_sky()
+            .dep("orr_terrain")
+            .include(folder)
+            .include_as("orr_examples", "shaders"),
+        site,
+    )
+}
+
+/// `build` with orr_terrain's grass on the site `site`.
+fn grown(build: Build, site: &str) -> Build {
     let blades = "orr_terrain.grass.blade_surface";
-    with_sky()
-        .dep("orr_terrain")
-        .include(folder)
-        .include_as("orr_examples", "shaders")
+    build
         .link(LinkPoint::Site, "site", "site", site)
         .link(LinkPoint::Surface, "grass", blades, "BladeSurface")
         .link(

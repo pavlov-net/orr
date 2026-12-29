@@ -43,7 +43,7 @@ use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_atmosphere::presets::solar_disc;
 use orr_atmosphere::{Atmosphere, AtmosphereState};
 use orr_examples::fly::{Camera, note_view};
-use orr_examples::ground::{MAPS, Photographs, cook, material, poly_haven};
+use orr_examples::ground::{MAPS, MEADOW, Photographs, cook, material, poly_haven};
 use orr_examples::linked_terrain as linked;
 use orr_examples::path::CameraPath;
 use orr_examples::perf::{frame_to_frame_ms, pass_times, percentile};
@@ -56,7 +56,7 @@ use orr_examples::{
     fixed_time, mount_at,
 };
 use orr_terrain::Chart;
-use orr_terrain::grass::{self, Grass, GrassDesc, GrassSettings, Palette, Sun};
+use orr_terrain::grass::{self, Grass, GrassDesc, GrassSettings, Sun};
 use orr_terrain::ground::{
     Beds, FrameInput, Ground, GroundDesc, GroundSettings, Layer, Pipelines, Stones,
 };
@@ -179,32 +179,6 @@ fn land_heights(gpu: &Device, cameras: &[Camera]) -> Vec<f64> {
 
 /// The color of the soil and the meadow under the grass, linear Rec.2020.
 const SOIL: [f32; 3] = [0.13, 0.13, 0.07];
-/// The meadows' grass: lush in the hollows, and hay on the heights and where the ground is thin.
-const PALETTES: [Palette; 2] = [
-    Palette {
-        live: [0.134, 0.201, 0.06],
-        dry: [0.32, 0.296, 0.196],
-        dead_share: 0.12,
-        color_jitter: 0.14,
-        height_variance: 0.35,
-        dead_patch_size: 5.0,
-        root: [0.255, 0.294, 0.138],
-        tip_dryness: 0.7,
-        roughness: [0.5, 0.85],
-    },
-    Palette {
-        live: [0.205, 0.244, 0.097],
-        dry: [0.368, 0.336, 0.234],
-        dead_share: 0.5,
-        color_jitter: 0.14,
-        height_variance: 0.4,
-        dead_patch_size: 9.0,
-        root: [0.297, 0.307, 0.167],
-        tip_dryness: 0.9,
-        roughness: [0.6, 0.85],
-    },
-];
-
 fn main() {
     let options = Options::from_args_or_record();
     if let Some(c) = run(&options) {
@@ -371,7 +345,7 @@ fn run(options: &Options) -> Option<Screenshot> {
             profile_capacity: 0,
         };
         let mut field = Grass::new(gpu, &desc).expect("grass");
-        field.set_palettes(&PALETTES).expect("a palette table");
+        field.set_palettes(&MEADOW).expect("a palette table");
         field.look.soil = SOIL;
         field
     });

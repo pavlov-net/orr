@@ -12,5 +12,7 @@ public struct Coast
     int origin_x; ///< m: the origin of the space the kernels ask in, on the chart
     int origin_y; ///< m
     int origin_z; ///< m
-    uint _pad;    ///< zero
+    float grass_height; ///< of the grass, as `Cover.height`
+    uint64_t ground;    ///< the frame's `GroundGpu` on the land; 0 where no grass grows on it
+    float4 grass;       ///< how thick grass grows on each of the four layers, 0 to 1
 }

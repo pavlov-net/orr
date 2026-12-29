@@ -43,7 +43,7 @@ use orr::gpu::{
 use orr::lighting::{
     CausticSettings, MediaSettings, ReferenceSettings, SceneLightingSettings, ViewLighting,
 };
-use orr::math::{Affine3, DVec2, DVec3};
+use orr::math::{Affine3, DVec2, DVec3, Mat4, UVec2, Vec3};
 use orr::output::{
     AccumulatedImage, Accumulator, DisplayRequest, Exposure, Grade, HookPass, Reconstruction,
     Screenshot, ScreenshotRequest, ViewOutput,
@@ -52,8 +52,8 @@ use orr::pack::instance::InstancePageInfo;
 use orr::pack::{Archive, AssetId, Class, names};
 use orr::scene::{
     FrameTime, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Layout, Lens, Light,
-    MaterialId, PackSource, PartitionRef, ProducerId, Projection, RendererDesc, ResidencyStats,
-    SceneDesc, TextureFilter, TransformGroupDesc,
+    MaterialId, OpaquePass, PackSource, PartitionRef, ProducerId, Projection, RendererDesc,
+    ResidencyStats, SceneDesc, TextureFilter, TransformGroupDesc,
 };
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_atmosphere::AtmosphereState;
@@ -62,7 +62,7 @@ use orr_clouds::{ClearAir, CloudState, Clouds, Wind};
 use orr_examples::flight::{self, Film, Flight};
 use orr_examples::fly::Camera;
 use orr_examples::grade::GradeFile;
-use orr_examples::ground::{Coast, RegionGround};
+use orr_examples::ground::{Coast, RegionGround, Seen};
 use orr_examples::linked_planet::{KERNELS, displacement, surface};
 use orr_examples::lod::Lods;
 use orr_examples::movers::Movers;
@@ -96,6 +96,7 @@ const WRITERS: usize = 12;
 /// The scene's entry for the sea.
 const WATER: ProducerId = ProducerId(0);
 const GROUND: ProducerId = ProducerId(1);
+const GRASS: ProducerId = ProducerId(2);
 /// How the waves see the ground: as finely about the viewer as its map holds it, out past the map.
 const SHORE: Shore = Shore {
     step: 50.0,
@@ -592,7 +593,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             &mut renderer,
             (dir, description),
             (of_fine[0], &reliefs),
-            (scene, GROUND),
+            (scene, GROUND, GRASS),
             desc.frames_in_flight,
         )
     });
@@ -942,7 +943,23 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         drop(w);
         if let Some(fine) = &mut fine {
             let scene = &mut f.scene(scene).expect("scene writer");
-            fine.write(&mut f.materials(), scene, id, camera.position);
+            let projection = Projection {
+                fov_y: camera.fov_y,
+                near: NEAR,
+            };
+            let to_view = camera.rotation().inverse();
+            let sun = match &flight {
+                Some(flight) if sinking => flight.sun(t),
+                _ => numbers(options, "--sun").map_or(shot.sun, |s| s.map(|v| v as f32)),
+            };
+            let seen = Seen {
+                eye: camera.position,
+                forward: camera.rotation() * Vec3::NEG_Z,
+                clip_from_eye: projection.clip_from_view(UVec2::from(extent))
+                    * Mat4::from_quat(to_view),
+                to_sun: direction(sun),
+            };
+            fine.write(&mut f.materials(), scene, id, &seen);
         }
         if i == 0 || (starts.is_some() && !dlss) {
             sky.skip_fades();
@@ -1046,7 +1063,19 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         })
         .expect("update scenes");
         let mut average = average.hook(id, extent, false).expect("accumulate hook");
+        let fine = fine.as_ref();
+        let pipeline = fine
+            .and_then(RegionGround::drawn_by)
+            .map(|p| f.mesh_pipeline(p));
+        let mut draw = |pass: &mut OpaquePass<'_, '_>| {
+            if let (Some(fine), Some(pipeline)) = (fine, pipeline) {
+                fine.draw(pass, pipeline);
+            }
+        };
         let mut hooks = ViewHooks {
+            opaque: pipeline
+                .is_some()
+                .then_some(&mut draw as &mut dyn FnMut(&mut OpaquePass<'_, '_>)),
             scene_referred: (film.is_some() || still && !dlss)
                 .then_some(&mut average as &mut dyn FnMut(&mut HookPass<'_, '_>)),
             ..ViewHooks::default()

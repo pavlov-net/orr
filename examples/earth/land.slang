@@ -3,6 +3,7 @@
 module land;
 
 import orr_examples.coast;
+import orr_examples.mountains;
 import orr_terrain;
 
 float4 shares_at(Coast* g, int2 at)
@@ -42,6 +43,16 @@ public struct CoastLand : ILand
             lerp(shares_at(g, below), shares_at(g, below + int2(1, 0)), t.x),
             lerp(shares_at(g, below + int2(0, 1)), shares_at(g, below + int2(1, 1)), t.x),
             t.y);
+        float thick = dot(c.shares, g.grass);
+        if (thick > 0.0)
+        {
+            // It stands in tufts and thins out in patches, where it is shorter and dries sooner.
+            float2 on = p.xz + float2(g.origin_x, g.origin_z);
+            float broad = noise(on / 6.1).x;
+            float tufts = noise(on / 0.9 + 3.7).x;
+            float grown = saturate(thick * (1.3 + 0.9 * broad) + 0.5 * tufts * smoothstep(0.0, 0.3, thick));
+            c.grass = { grown, g.grass_height * (0.65 + 0.35 * grown + 0.25 * tufts), saturate(0.6 - 0.7 * broad), 0.6 };
+        }
         return c;
     }
 
