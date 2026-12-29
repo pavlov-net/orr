@@ -702,10 +702,11 @@ float4 uv_tangent(Corners t, uint set, float3 e1, float3 e2, float3 n)
 /// the mesh's MESH_* flags: both uv sets (set 0 as both where `uv_sets` is 1) and their footprints
 /// from the barycentric steps `bx` and `by` of one footprint width, normals and tangent frame in
 /// render space (back faces turned toward the ray `d`, but for a dielectric's, which stay on its
-/// front so a ray knows the way it crosses), and the object-space position and normal. `material` is the section's, and the frame follows
-/// the material of the side `d` meets. Without mesh tangents on the uvs that frame follows, as
-/// where a copy's material replaces the section's, the tangent follows the triangle's uv in
-/// that set, as a coat's frame of its own does when the mesh's tangents follow the base's.
+/// front so a ray knows the way it crosses), and the object-space position and normal. `material`
+/// is the section's, and the frame follows the material of the side `d` meets. Without mesh
+/// tangents on the uvs that frame follows, as where a copy's material replaces the section's, the
+/// tangent follows the triangle's uv in that set, as a coat's frame of its own does when the mesh's
+/// tangents follow the base's.
 public void triangle_geometry(inout SurfaceInput i, Corners t, uint attributes, SceneRoot* scene, uint material, Placement pl, float2 b, float2 bx, float2 by, float3 d, float bias)
 {
     VertexAttributes a0 = t.attributes[0];

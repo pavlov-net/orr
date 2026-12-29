@@ -2143,7 +2143,7 @@ fn feature_pack() -> &'static Arc<[u8]> {
         material.textures[slot::BASE_COLOR].vertex = 1;
         let mut weighted = diffuse([0.8; 3]);
         weighted.textures[slot::BASE_WEIGHT].texture = AssetId::from_name("halves");
-        let mut second = weighted.clone();
+        let mut second = weighted;
         second.textures[slot::BASE_WEIGHT].uv_set = 1;
         let mut two_uvs = mesh(|b| b.quad(0, square(5.0, 0.0), Vec3::Y, 8));
         two_uvs.uvs1 = two_uvs.uvs.clone();
