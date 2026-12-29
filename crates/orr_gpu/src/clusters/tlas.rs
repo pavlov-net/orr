@@ -16,8 +16,8 @@ use std::sync::Arc;
 use orr_shaders::bytemuck::Zeroable;
 
 use super::{
-    BlasBuild, Geometry, Kernel, LAYOUT, MAX_INSTANCES, Recorder, Structure, TABLES, TlasBuild,
-    Triangles, WIDE_ALIGN, allocate, entries, pointer, ptlas_kernels,
+    BlasBuild, Geometry, Kept, Kernel, LAYOUT, MAX_INSTANCES, Recorder, Structure, TABLES,
+    TlasBuild, Triangles, WIDE_ALIGN, allocate, entries, pointer, ptlas_kernels,
 };
 use crate::backend::Allocation;
 use crate::shaders::clusters::entries::Counters;
@@ -340,17 +340,20 @@ impl Recorder<'_, '_> {
     /// A BLAS of one triangle.
     fn nothing(&mut self) -> Arc<Structure> {
         let corners = self.upload(&[[0.0_f32; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], "corners");
-        let data = self.upload(&[0_u8; LAYOUT.triangle as usize], "triangle data");
+        let data = self.upload(&[0_u32; LAYOUT.triangle_words as usize], "triangle data");
         let geometries = [Geometry {
             index: 0,
             opaque: true,
             first: 0,
             triangles: 1,
+            data_words: LAYOUT.triangle_words,
         }];
         let sizes = self.shared.blas_sizes(&geometries, RtasFlags::empty());
         let kind = MemoryKind::DeviceLocal;
-        let memory = allocate(&self.shared, kind, sizes.result_max, "empty BLAS");
-        let s = self.structure(ClassicKind::Blas, sizes.result_max, memory, false);
+        let name = "empty BLAS";
+        let memory = Arc::new(allocate(&self.shared, kind, sizes.result_max, name));
+        let size = sizes.result_max;
+        let s = self.structure(ClassicKind::Blas, size, (memory, 0), name, Kept::Stays);
         let align = u64::from(WIDE_ALIGN);
         let scratch = allocate::<u8>(&self.shared, kind, sizes.scratch + align, "BLAS scratch");
         let build = BlasBuild {

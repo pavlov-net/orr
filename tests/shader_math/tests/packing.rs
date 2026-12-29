@@ -4,6 +4,7 @@
 use bytemuck::Zeroable;
 use orr_math::DVec4;
 use orr_pack::mesh::{self, Cluster, MeshHeader, PageHeader, PageView};
+use orr_shaders::abi::METAL_TRIANGLE_BITS;
 use shader_math::stats::Rng;
 use shader_math::*;
 
@@ -581,4 +582,33 @@ fn quantized_halves_keep_the_mean() {
             "{v:e}"
         );
     }
+}
+
+#[test]
+fn metal_triangle_data_keeps_its_triangle() {
+    let vertices = ClusterVertices(std::array::from_fn(|i| [i as f32, 0.5 * i as f32, -1.0]));
+    // The most geometry index bits.
+    let last = (1 << 20) - 1;
+    for (corners, index, cluster, geometry) in [
+        ([0, 0, 0], 0, 0, 0),
+        ([255, 0, 0], 0, 0, 0),
+        ([0, 255, 0], 0, 0, 0),
+        ([0, 0, 255], 0, 0, 0),
+        ([0, 0, 0], 255, 0, 0),
+        ([0, 0, 0], 0, 7, last),
+        ([1, 130, 77], 199, i32::MAX, 0x5_1234),
+        ([255, 255, 255], 255, i32::MIN, last),
+    ] {
+        let data = metal_cluster_triangle(&vertices, corners, index, cluster, geometry);
+        // SAFETY: `vertices` is live.
+        let read = unsafe { metal_triangle(&data) };
+        let names = [i32::from(index), cluster, geometry as i32];
+        assert_eq!(read, (names, corners.map(|c| vertices.0[usize::from(c)])));
+    }
+    let corners = [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0_f32]];
+    let mut data = vec![1_000_000, 0, u32::MAX, METAL_TRIANGLE_BITS[1].1];
+    data.extend(corners.iter().flatten().map(|v| v.to_bits()));
+    // SAFETY: the corners follow.
+    let read = unsafe { metal_triangle(&data) };
+    assert_eq!(read, ([1_000_000, -1, 0], corners));
 }

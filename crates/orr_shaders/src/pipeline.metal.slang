@@ -5,6 +5,7 @@ module pipeline;
 import orr_shaders.abi;
 import orr_shaders.debug;
 import orr_shaders.math;
+import orr_shaders.metal_triangle;
 import orr_shaders.trace;
 import orr_shaders.traced;
 __exported import orr_shaders.hits;
@@ -51,8 +52,8 @@ public TriangleAttributes triangle_attributes(Traced hit)
 // - w1: a triangle hit's primitive data address (xy) and barycentrics (zw); any other hit's
 //   geometry and primitive index (xy), and a procedural hit's attributes (zw, up to 8 bytes).
 // - w2, w3: the ray's world origin and direction, and the address of the `Tlas` it traced.
-// A triangle's primitive data is what the backend gives every triangle (`orr_shaders.trace`): its
-// cluster ID, geometry index and flags, triangle in the cluster and corners.
+// A triangle's primitive data is what the backend gives every triangle, which
+// `orr_shaders.metal_triangle` reads.
 public struct Traced : ITracedHit
 {
     uint4 w0;
@@ -122,18 +123,18 @@ public struct Traced : ITracedHit
 
     uint geometry_index()
     {
-        return triangle() ? data()[1] & 0xffffff : w1.x;
+        return triangle() ? metal_triangle_geometry(data()) : w1.x;
     }
 
     uint primitive_index()
     {
-        return triangle() ? data()[2] : w1.y;
+        return triangle() ? metal_triangle_index(data()) : w1.y;
     }
 
     // -1 outside cluster geometry.
     int cluster_id()
     {
-        return triangle() ? int(data()[0]) : -1;
+        return triangle() ? metal_triangle_cluster(data()) : -1;
     }
 
     // A triangle hit's barycentrics.
@@ -148,14 +149,10 @@ public struct Traced : ITracedHit
         return reinterpret<A>(w1.zw);
     }
 
-    // A triangle hit's corners in object space, from its primitive data.
+    // A triangle hit's corners in object space.
     float3[3] corners()
     {
-        float* f = (float*)(data() + 3);
-        float3 p[3];
-        for (uint c = 0; c < 3; c++)
-            p[c] = float3(f[c * 3], f[c * 3 + 1], f[c * 3 + 2]);
-        return p;
+        return metal_triangle_corners(data());
     }
 
     float3 world_origin()
