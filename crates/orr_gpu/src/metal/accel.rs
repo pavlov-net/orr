@@ -327,9 +327,9 @@ impl CommandList<'_> {
     }
 
     /// Records the builds of what stands in for cluster BLAS, with scratch memory of their own.
-    pub(crate) fn build_blas(&mut self, builds: &[BlasBuild<'_>], flags: RtasFlags) {
+    pub(crate) fn build_blas(&mut self, builds: &[BlasBuild<'_>]) {
         for b in builds {
-            let desc = cluster_descriptor(b.geometries, b.triangles, flags);
+            let desc = cluster_descriptor(b.geometries, b.triangles, b.flags);
             self.build_accel(b.dst, desc, false, b.scratch);
         }
     }

@@ -479,8 +479,7 @@ impl CommandList<'_> {
     }
 
     /// Records the builds of what stands in for cluster BLAS, with scratch memory of their own.
-    pub(crate) fn build_blas(&mut self, builds: &[BlasBuild<'_>], flags: RtasFlags) {
-        let flags = cluster_flags(flags);
+    pub(crate) fn build_blas(&mut self, builds: &[BlasBuild<'_>]) {
         let geometries: Vec<_> = builds
             .iter()
             .map(|b| cluster_geometries(b.geometries, b.triangles.corners))
@@ -488,7 +487,7 @@ impl CommandList<'_> {
         let infos: Vec<_> = builds
             .iter()
             .zip(&geometries)
-            .map(|(b, (g, _))| build_info(b.dst, flags, g, b.scratch))
+            .map(|(b, (g, _))| build_info(b.dst, cluster_flags(b.flags), g, b.scratch))
             .collect();
         let counts: Vec<_> = geometries.iter().map(|(_, c)| c.as_slice()).collect();
         self.record_builds(&infos, &counts);

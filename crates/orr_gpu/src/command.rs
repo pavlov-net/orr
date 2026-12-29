@@ -30,11 +30,14 @@ pub struct DispatchArgs {
     pub z: u32,
 }
 
+/// Workgroups along an axis that every device runs.
+pub(crate) const MAX_GROUPS: u32 = 65_535;
+
 /// Refuses more workgroups along an axis than every device runs, which the device at hand may run.
 #[track_caller]
 pub(crate) fn check_groups(groups: [u32; 3]) {
     debug_assert!(
-        groups.iter().all(|&n| n <= 65_535),
+        groups.iter().all(|&n| n <= MAX_GROUPS),
         "a dispatch of {groups:?} workgroups, past the 65,535 along an axis that every device runs"
     );
 }
