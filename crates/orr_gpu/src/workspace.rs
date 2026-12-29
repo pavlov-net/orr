@@ -158,16 +158,28 @@ impl Workspace {
             (self.blocks.iter()).position(|(m, used)| m.kind() == kind && used + bytes <= m.size());
         let block = match open {
             Some(b) => b,
-            None => {
-                let memory = (self.kept).take(&self.shared, kind, bytes, self.steps)?;
-                self.blocks.push((memory, 0));
-                self.blocks.len() - 1
-            }
+            None => self.add(kind, bytes)?,
         };
         let (memory, used) = &mut self.blocks[block];
         let at = *used;
         *used = (at + bytes).next_multiple_of(ALIGN);
         Ok(memory.gpu().offset(at).cast())
+    }
+
+    /// A block with at least `bytes` bytes of `kind` memory that later pieces take nothing of, for
+    /// threads that write it on their own.
+    pub fn block(&mut self, kind: MemoryKind, bytes: u64) -> Result<&Allocation<u8>, Error> {
+        let block = self.add(kind, bytes)?;
+        let (memory, used) = &mut self.blocks[block];
+        *used = memory.size();
+        Ok(memory)
+    }
+
+    /// Takes a block for `bytes`, and returns its index.
+    fn add(&mut self, kind: MemoryKind, bytes: u64) -> Result<usize, Error> {
+        let memory = (self.kept).take(&self.shared, kind, bytes, self.steps)?;
+        self.blocks.push((memory, 0));
+        Ok(self.blocks.len() - 1)
     }
 
     /// A copy of `values` in [`MemoryKind::Upload`] memory.

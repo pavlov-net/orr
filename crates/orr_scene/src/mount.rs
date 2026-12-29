@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use orr_gpu::{
     Allocation, ComputePipeline, Device, GpuPtr, Hazards, MemoryKind, MemoryPriority, QueueKind,
     SamplerIndex, SparseBinds, Stages, Texture, TextureDesc, TextureIndex, TextureKind,
-    TextureMemory, TextureRegion, TextureUsage, TimelinePoint, ViewDesc,
+    TextureMemory, TextureRegion, TextureUsage, TimelinePoint, ViewDesc, Workspace,
 };
 use orr_io::{AlignedBuf, Read, SECTOR};
 use orr_math::{DVec3, IVec3, Vec3};
@@ -333,20 +333,32 @@ const PIECE_ALIGN: u64 = 256;
 /// Bytes that a batch of copies reads or works in, in memory that others can share.
 pub(crate) struct Staged {
     block: Block,
-    _memory: Arc<Allocation<u8>>,
+    memory: Arc<Workspace>,
 }
 
 impl Staged {
-    /// All of `memory`.
-    pub(crate) fn whole(memory: Allocation<u8>) -> Self {
-        Self {
-            block: Block::of(&memory),
-            _memory: Arc::new(memory),
+    /// `bytes` bytes of `kind` memory that no other piece shares a block with.
+    pub(crate) fn new(device: &Device, kind: MemoryKind, bytes: u64) -> Result<Self> {
+        let mut memory = device.workspace();
+        let block = Block::of(memory.block(kind, bytes)?).sub(0, bytes);
+        let memory = Arc::new(memory);
+        Ok(Self { block, memory })
+    }
+
+    /// Writes `bytes` from its byte `at` on, in upload memory.
+    pub(crate) fn write(&self, at: u64, bytes: &[u8]) {
+        assert!(self.block.write_mapped(at, bytes), "upload is mapped");
+    }
+
+    /// Gives its memory back once `after` has completed, if no other piece shares it still.
+    fn free_after(self, after: TimelinePoint) {
+        if let Some(memory) = Arc::into_inner(self.memory) {
+            memory.free_after(after);
         }
     }
 
     fn gpu(&self) -> GpuPtr<u8> {
-        // SAFETY: `block` lies in `_memory`.
+        // SAFETY: `block` lies in `memory`.
         unsafe { GpuPtr::from_address(orr_gpu::GpuAddress(self.block.gpu())) }
     }
 }
@@ -386,6 +398,21 @@ pub(crate) enum StagedCopy {
 }
 
 impl StagedCopy {
+    /// Gives its memory back once `after`, its batch, has completed.
+    fn free_after(self, after: TimelinePoint) {
+        match self {
+            Self::Discard { .. } | Self::Decompressed { .. } => {}
+            Self::Buffer { src, .. } | Self::Texture { src, .. } => src.free_after(after),
+            Self::Decompress {
+                stored, scratch, ..
+            } => {
+                for s in scratch.into_iter().chain([stored]) {
+                    s.free_after(after);
+                }
+            }
+        }
+    }
+
     /// Its staging bytes, and the scratch a decompression holds.
     fn bytes(&self) -> u64 {
         match self {
@@ -403,7 +430,7 @@ impl StagedCopy {
 struct Staging {
     copies: Vec<StagedCopy>,
     /// The upload and the scratch block that the next small pieces go to, and what is used of each.
-    blocks: [Option<(Arc<Allocation<u8>>, u64)>; 2],
+    blocks: [Option<(Staged, u64)>; 2],
     ticket: Ticket,
     /// The latest batch, whose completion follows the earlier ones on its queue.
     last: Option<TimelinePoint>,
@@ -635,32 +662,30 @@ impl MountTask {
     /// Room for `bytes` bytes at a multiple of `align`, for a batch of copies to read from upload
     /// memory or to work in.
     fn piece(&self, kind: MemoryKind, bytes: u64, align: u64) -> Result<Staged> {
-        let new = |size| (self.device).gpu_malloc::<u8>(kind, size, "loading staging");
         // A block holds no more than a batch, so that the in-flight limit bounds the blocks too.
         let shared = STAGING_BLOCK.min(self.batch);
         if bytes > shared / 4 {
-            return Ok(Staged::whole(new(bytes)?));
+            return Staged::new(&self.device, kind, bytes);
         }
         let mut s = self.staging.lock().unwrap();
-        let block = &mut s.blocks[usize::from(kind == MemoryKind::DeviceLocal)];
-        let open = (block.as_ref())
-            .map(|(m, used)| (m, used.next_multiple_of(align)))
-            .filter(|(m, at)| at + bytes <= m.size());
-        let (memory, at) = match open {
-            Some((m, at)) => (Arc::clone(m), at),
-            None => (Arc::new(new(shared)?), 0),
-        };
-        *block = Some((Arc::clone(&memory), at + bytes));
+        let open = &mut s.blocks[usize::from(kind == MemoryKind::DeviceLocal)];
+        let at = |used: &u64| used.next_multiple_of(align);
+        if !(open.as_ref()).is_some_and(|(b, used)| at(used) + bytes <= b.block.size()) {
+            *open = Some((Staged::new(&self.device, kind, shared)?, 0));
+        }
+        let (from, used) = open.as_mut().expect("an open block");
+        let at = at(used);
+        *used = at + bytes;
         Ok(Staged {
-            block: Block::of(&memory).sub(at, bytes),
-            _memory: memory,
+            block: from.block.sub(at, bytes),
+            memory: Arc::clone(&from.memory),
         })
     }
 
     /// A copy of `bytes` to stage.
     fn staged(&self, bytes: &[u8]) -> Result<Staged> {
         let to = self.piece(MemoryKind::Upload, bytes.len() as u64, PIECE_ALIGN)?;
-        assert!(to.block.write_mapped(0, bytes), "upload is mapped");
+        to.write(0, bytes);
         Ok(to)
     }
 
@@ -2944,7 +2969,15 @@ pub(crate) fn submit_staged<'a>(
         if let Err(e) = completion(device, point).await {
             task.fail(e);
         }
-        drop((copies, ticket, decompressed));
+        // The next batch can have the memory before a frame collects what is freed, so the
+        // in-flight limit bounds it while a frame takes long.
+        if let Some((tables, _)) = decompressed {
+            tables.free_after(point);
+        }
+        for c in copies {
+            c.free_after(point);
+        }
+        drop(ticket);
     }))
 }
 
@@ -2955,7 +2988,7 @@ fn decompress(
     device: &Device,
     unfilter: &ComputePipeline,
     copies: &mut [StagedCopy],
-) -> Result<Option<(Allocation<u8>, TimelinePoint)>> {
+) -> Result<Option<(Workspace, TimelinePoint)>> {
     let mut all = Decompressions::default();
     for c in copies {
         if let StagedCopy::Decompress { work, .. } = c {
@@ -2965,15 +2998,16 @@ fn decompress(
     if all.is_empty() {
         return Ok(None);
     }
-    let tables = device.gpu_malloc(MemoryKind::Upload, all.bytes(device), "loading tables")?;
+    let mut memory = device.workspace();
+    let tables = Block::of(memory.block(MemoryKind::Upload, all.bytes(device))?);
     let queue = [QueueKind::Loading, QueueKind::Render]
         .into_iter()
         .find_map(|k| device.queue(k))
         .expect("render queue");
     let mut list = queue.command_list()?;
-    all.record(device, &mut list, unfilter, &Block::of(&tables));
+    all.record(device, &mut list, unfilter, &tables);
     let point = queue.submit(vec![list], &[])?;
-    Ok(Some((tables, point)))
+    Ok(Some((memory, point)))
 }
 
 /// Binds the mip tails of the streamed textures `copies` discards; none when they have none.
