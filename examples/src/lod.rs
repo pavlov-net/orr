@@ -24,7 +24,7 @@ use orr::Renderer;
 use orr::math::{Affine3, DVec3, IVec3, Mat3, Vec3};
 use orr::pack::instance::{self, InstancePageInfo};
 use orr::pack::layout::LayoutInfo;
-use orr::pack::{AffineRows, Archive, AssetId, Class, names};
+use orr::pack::{AffineRows, Archive, AssetId, Class, Entry, names};
 use orr::scene::{
     GroupKind, GroupWriter, InstanceFlags, InstanceRange, InstancesDesc, ModelId, MountId,
     SceneWriter, TransformGroupDesc, TransformGroupId,
@@ -324,20 +324,13 @@ impl Lods {
             }
             assert!(roots.insert(id(chain.levels[0].meshes[0]), k).is_none());
         }
-        let mut cells = Vec::new();
-        for e in archive
-            .entries()
-            .iter()
-            .filter(|e| e.class == Class::InstancePage as u16)
-        {
+        // At once: a page of a pack on a server takes a round trip.
+        let copies_of = |e: &Entry| {
             let page = read_blob(archive, e, 0);
             let info = InstancePageInfo::parse(&page).expect("instance page");
-            if !layout
-                .partitions
-                .iter()
-                .any(|p| p.sources.contains(&info.header.source))
-            {
-                continue;
+            let mut partitions = layout.partitions.iter();
+            if !partitions.any(|p| p.sources.contains(&info.header.source)) {
+                return None;
             }
             let (cell, records) =
                 instance::decode(&page, &read_blob(archive, e, 1)).expect("LOD placements");
@@ -351,14 +344,17 @@ impl Lods {
                     })
                 })
                 .collect();
-            if !copies.is_empty() {
-                cells.push(Copies {
-                    anchor: IVec3::from(cell).as_dvec3() * f64::from(info.header.cell_log2).exp2(),
-                    copies,
-                    blocks: Vec::new(),
-                });
-            }
-        }
+            (!copies.is_empty()).then(|| Copies {
+                anchor: IVec3::from(cell).as_dvec3() * f64::from(info.header.cell_log2).exp2(),
+                copies,
+                blocks: Vec::new(),
+            })
+        };
+        let pages = archive.entries().par_iter();
+        let cells = pages
+            .filter(|e| e.class == Class::InstancePage as u16)
+            .filter_map(copies_of)
+            .collect();
         Some(Self {
             chains,
             models,

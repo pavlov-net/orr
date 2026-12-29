@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use orr::math::{DVec2, DVec3, Quat, Vec3};
+use orr::pack::AssetId;
 use orr_terrain::Chart;
 use orr_terrain::tiles::{
     Domain, Elevation, GUTTER, MAP_TEXELS, Map, Relief, TILE_TEXELS, Tile, TileLand,
@@ -57,6 +58,10 @@ pub struct Description {
     holes: Vec<[u32; 2]>,
     #[serde(default)]
     pub packs: Vec<Pack>,
+    /// The pack its ground is cooked into from the tiles, once, in the region's directory or at a
+    /// URL. With it a run needs no tiles.
+    #[serde(default = "terrain_pack")]
+    pub terrain: String,
     #[serde(default)]
     pub lakes: Vec<Lake>,
     /// The first is what runs show unless they name one.
@@ -74,11 +79,28 @@ pub struct Description {
     pub smokes: Vec<movers::Smoke>,
 }
 
+fn terrain_pack() -> String {
+    "terrain.orr".into()
+}
+
+impl Description {
+    /// The file that describes the region in `dir`.
+    pub fn path(dir: &Path) -> PathBuf {
+        dir.join("region.json")
+    }
+
+    pub fn read(dir: &Path) -> Result<Self, String> {
+        let path = Self::path(dir);
+        let text = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        serde_json::from_slice(&text).map_err(|e| format!("{}: {e}", path.display()))
+    }
+}
+
 /// A scene to stand in the region.
 #[derive(Clone, Deserialize)]
 pub struct Pack {
-    /// Its file in the region's directory.
-    pub file: PathBuf,
+    /// Its file in the region's directory, or its URL.
+    pub file: String,
     /// The scene's name in it.
     pub asset: String,
 }
@@ -198,10 +220,7 @@ fn parent(t: Tile) -> Tile {
 
 impl Region {
     pub fn open(dir: &Path) -> Self {
-        let path = dir.join("region.json");
-        let text = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        let description: Description =
-            serde_json::from_slice(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let description = Description::read(dir).unwrap_or_else(|e| panic!("{e}"));
         let ranges: HashMap<Tile, [f64; 2]> = description
             .heights
             .iter()
@@ -242,6 +261,17 @@ impl Region {
         }
     }
 
+    /// What the tiles are and where they lie, which tells whether a pack holds their ground.
+    pub fn ground_key(&self) -> String {
+        let d = &self.description;
+        let mut tiles = (d.heights.clone(), d.colors.clone(), d.holes.clone());
+        tiles.0.sort_by_key(|t| (t.0, t.1, t.2));
+        tiles.1.sort_unstable();
+        tiles.2.sort_unstable();
+        let place = (d.projection, d.anchor, d.corner, d.root);
+        AssetId::from_name(&format!("{place:?} {tiles:?}")).to_string()
+    }
+
     /// The point of the frame at a map point's easting, northing and height.
     pub fn point(&self, [east, north, height]: [f64; 3]) -> DVec3 {
         self.position(DVec2::new(east, north), height)
@@ -265,14 +295,13 @@ impl Region {
         turn * planet::up(p).as_vec3()
     }
 
-    /// The region's flight.
-    pub fn flight(&self) -> Option<Flight> {
-        let path = self.description.flight.clone()?;
+    /// The flight along `path` over the region.
+    pub fn flight(&self, path: Route) -> Flight {
         let (chart, anchor) = (self.chart, DVec2::from(self.description.anchor));
         let point = move |east: f64, north: f64, height: f64| {
             chart.world(on_chart(anchor, DVec2::new(east, north)), height)
         };
-        Some(Flight::new(
+        Flight::new(
             path.path,
             path.sun,
             path.clouds,
@@ -284,7 +313,7 @@ impl Region {
                     path.fov.to_radians() as f32,
                 )
             }),
-        ))
+        )
     }
 
     fn file(&self, kind: &str, t: Tile, extension: &str) -> PathBuf {

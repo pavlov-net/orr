@@ -13,17 +13,18 @@ use orr::math::{Affine3, DAffine3, DMat3, DQuat, DVec3, Vec3};
 use orr::pack::{AssetId, names};
 use orr::scene::{
     GroupKind, GroupWriter, InstanceFlags, InstancesDesc, MediumProxy, MediumProxyId, ModelId,
-    MountId, SceneWriter, TransformGroupDesc, TransformGroupId, VolumeRef,
+    MountId, PackSource, SceneWriter, TransformGroupDesc, TransformGroupId, VolumeRef,
 };
 use serde::Deserialize;
 
 use crate::region::Region;
+use crate::remote;
 
 /// Models of a pack that move, as a region's description gives them.
 #[derive(Clone, Deserialize)]
 pub struct Description {
-    /// Their pack, in the region's directory.
-    pub pack: PathBuf,
+    /// Their pack, in the region's directory or at a URL.
+    pub pack: String,
     /// Their motion's file there.
     pub motion: PathBuf,
 }
@@ -32,7 +33,8 @@ pub struct Description {
 /// `prefix` followed by the frame's number, from 1, in four digits.
 #[derive(Clone, Deserialize)]
 pub struct Smoke {
-    pub pack: PathBuf,
+    /// Their pack, in the region's directory or at a URL.
+    pub pack: String,
     pub prefix: String,
     /// The grid that holds its density.
     pub grid: String,
@@ -167,11 +169,11 @@ pub struct Movers {
 impl Movers {
     /// The packs that `region`, of directory `dir`, takes from [`Self::load`]: its movers', then its
     /// smokes'.
-    pub fn packs(dir: &Path, region: &Region) -> Vec<PathBuf> {
+    pub fn packs(dir: &Path, region: &Region) -> Vec<PackSource> {
         let d = &region.description;
         let movers = d.movers.iter().map(|m| &m.pack);
         let smokes = d.smokes.iter().map(|s| &s.pack);
-        movers.chain(smokes).map(|p| dir.join(p)).collect()
+        (movers.chain(smokes).map(|p| remote::source(dir, p))).collect()
     }
 
     /// What moves through `region`, whose [`Self::packs`] are mounted as `mounts`.

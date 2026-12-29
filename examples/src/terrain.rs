@@ -1,19 +1,21 @@
 //! The ground of a map as `orr_terrain` tiles in the [`planet`]'s frame: the tiles a
 //! view needs of a [`Source`], such as [`new_zealand`](crate::new_zealand) or a
 //! [`region`](crate::region), with [`gebco`](crate::gebco)'s sea floor beside them, cooked into a
-//! pack, and where they go.
+//! pack, and where they go. A region's are all of its tiles at their finest, cooked once: the
+//! renderer streams the detail that a view sees of them.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Instant;
 
 use ctt::{AlphaMode, ColorSpace, ConvertSettings, FormatDesc, ImageRef, SurfaceRef, TextureKind};
 use orr::math::{DVec2, DVec3, IVec2, Vec3};
 use orr::pack::material::{Material, slot, wrap};
-use orr::pack::{AssetId, Span, Target};
+use orr::pack::{AssetId, Class, Span, Target};
+use orr::scene::PackSource;
 use orr_cook::{
-    ArchiveSpec, AssetSpec, Manifest, MeshInput, MeshSettings, TextureSettings, Usage, Wrap,
+    ArchiveSpec, AssetSpec, LodMode, Manifest, MeshInput, MeshSettings, TextureSettings, Usage,
+    Wrap,
 };
 use orr_terrain::ground::HeightGrid;
 use orr_terrain::tiles::{
@@ -21,11 +23,13 @@ use orr_terrain::tiles::{
     View,
 };
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 
 use crate::fetch::TempDir;
 use crate::gebco::Gebco;
+use crate::region::Region;
 use crate::tile_mesh::{self, MeshOptions};
-use crate::{planet, sea};
+use crate::{planet, read_blob, remote, sea};
 
 /// The specular and diffuse roughness of ground without the slopes its texels average.
 const ROUGHNESS: f32 = 0.9;
@@ -94,17 +98,33 @@ pub struct Detail {
     pub finest: u32,
 }
 
-/// Terrain cooked for a view.
+/// Cooked terrain.
 pub struct Terrain {
-    pub pack: Arc<[u8]>,
+    pub pack: PackSource,
     /// Each tile's model and where its origin goes in the planet's frame.
     pub models: Vec<(AssetId, DVec3)>,
     /// The ground under the water around the anchor.
     pub ground: Heights,
     /// The ground under the clouds around the anchor.
     pub relief: Surroundings,
-    /// The maps' texels across a pixel, over the pixels of the view that show land.
-    pub density: Density,
+    /// The maps' texels across a pixel, over the pixels that show land of the view the terrain was
+    /// cooked for, if it was for one.
+    pub density: Option<Density>,
+}
+
+/// The entry of a kept pack that holds a [`Contents`], and those of its [`Heights`] and its
+/// [`Surroundings`].
+const CONTENTS: [&str; 3] = ["terrain/contents", "terrain/ground", "terrain/relief"];
+/// Their class and schema.
+const KEPT: (u16, u16) = (Class::USER_FIRST, 1);
+
+/// What a kept pack holds.
+#[derive(Deserialize, Serialize)]
+struct Contents {
+    /// Which ground it was cooked from.
+    key: String,
+    /// The models' tiles and where their origins go.
+    tiles: Vec<(u32, u32, u32, [f64; 3])>,
 }
 
 /// Normal texels across the pixels that show land, at each pixel's middle.
@@ -147,6 +167,16 @@ impl Heights {
         let [x, z] =
             [i % size, i / size].map(|c| ((c as f64 + 0.5) / size as f64 - 0.5) * Self::WIDTH);
         sea::chart().world(DVec2::new(x, z), 0.0)
+    }
+
+    /// The height at a point of the chart, m; that of its edge past it.
+    pub fn at(&self, p: DVec2) -> f64 {
+        let last = f64::from(Self::SIZE - 1);
+        let [x, z] = [p.x, p.y].map(|c| {
+            let texel = (c / Self::WIDTH + 0.5) * f64::from(Self::SIZE);
+            texel.floor().clamp(0.0, last) as usize
+        });
+        f64::from(self.data[z * Self::SIZE as usize + x])
     }
 
     /// The ground of `under`.
@@ -272,31 +302,111 @@ impl Terrain {
     /// density.
     pub fn load(source: &impl Source, views: &[View], detail: Detail) -> Self {
         let domain = source.domain();
-        let started = Instant::now();
         let selection = Selection {
             texels_per_pixel: detail.texels_per_pixel,
             finest: detail.finest.ilog2(),
             unseen: 8.0,
         };
         let tiles = domain.select(source, views, &selection, &|t| source.land(t));
+        Self::cook(source, tiles, Some(&views[0]), Target::Memory, None)
+    }
+
+    /// All of the terrain of `region`, of directory `dir`, from the pack that its description names,
+    /// which it cooks first where that is a file that is missing or holds another ground.
+    pub fn of_region(dir: &Path, region: &Region) -> Self {
+        let (name, key) = (&region.description.terrain, region.ground_key());
+        if !remote::is_url(name) {
+            let path = dir.join(name);
+            let kept = path
+                .exists()
+                .then(|| Self::kept(remote::source(dir, name), &key));
+            if let Some(Some(terrain)) = kept {
+                return terrain;
+            }
+            log::info!("cooking the region's ground, once, into {}", path.display());
+            let tiles = region.domain().finest(&|t| region.land(t));
+            return Self::cook(region, tiles, None, Target::File(path), Some(key));
+        }
+        Self::kept(remote::source(dir, name), &key)
+            .unwrap_or_else(|| panic!("{name} holds another ground than the region's tiles"))
+    }
+
+    /// The terrain of a pack that holds the ground of `key`.
+    fn kept(pack: PackSource, key: &str) -> Option<Self> {
+        let archive = remote::archive(&pack);
+        let [contents, ground, relief] = CONTENTS.map(|name| {
+            let entry = archive
+                .expect(AssetId::from_name(name), KEPT.0, KEPT.1)
+                .ok()?;
+            Some(read_blob(&archive, entry, 0))
+        });
+        let contents: Contents = serde_json::from_slice(&contents?).ok()?;
+        let heights = |bytes: Vec<u8>| -> Vec<f32> {
+            let values = bytes.as_chunks::<4>().0;
+            values.iter().map(|&b| f32::from_le_bytes(b)).collect()
+        };
+        let model = |&(level, x, y, origin): &(u32, u32, u32, [f64; 3])| {
+            let name = name("tile", Tile { level, x, y });
+            (AssetId::from_name(&name), DVec3::from(origin))
+        };
+        if contents.key != key {
+            return None;
+        }
+        Some(Self {
+            models: contents.tiles.iter().map(model).collect(),
+            ground: Heights {
+                data: heights(ground?),
+            },
+            relief: Surroundings {
+                data: heights(relief?),
+            },
+            density: None,
+            pack,
+        })
+    }
+
+    /// Reads, filters, meshes and cooks `tiles` of `source` into `target`, with what
+    /// [`Self::kept`] reads for `key`.
+    fn cook(
+        source: &impl Source,
+        tiles: Vec<Tile>,
+        view: Option<&View>,
+        target: Target,
+        key: Option<String>,
+    ) -> Self {
+        let domain = source.domain();
+        let started = Instant::now();
         source.prepare(&tiles);
+        let dir = TempDir::new("orr-terrain");
         let read = |from: [i64; 2], size: [usize; 2], texel: i64| {
             source.elevation(from, size, texel.ilog2())
         };
-        let (tiles, reliefs): (Vec<Tile>, Vec<Relief>) = tiles
+        // Of a tile's relief only the heights stay in memory once its maps are written.
+        let mapped: Vec<(Tile, (Relief, [PathBuf; 3]))> = tiles
             .into_par_iter()
-            .map(|t| {
+            .filter_map(|t| {
                 let finer = t.level - source.elevation_level(t);
-                (t, Relief::of_tile(&domain, source, t, finer, &read))
+                let relief = Relief::of_tile(&domain, source, t, finer, &read);
+                if relief.cover.iter().all(|&c| c <= 0.0) {
+                    return None;
+                }
+                let surface = source.surface(t, &relief);
+                let heights = Relief {
+                    size: relief.size,
+                    heights: relief.heights.clone(),
+                    slopes: Vec::new(),
+                    cover: Vec::new(),
+                };
+                Some((t, (heights, write_maps(&dir.0, t, relief, &surface))))
             })
-            .filter(|(_, r)| r.cover.iter().any(|&c| c > 0.0))
-            .unzip();
+            .collect();
+        let (tiles, (reliefs, maps)): (Vec<_>, (Vec<_>, Vec<_>)) = mapped.into_iter().unzip();
         log::info!(
             "read the relief of {} tiles in {:.1} s",
             tiles.len(),
             started.elapsed().as_secs_f64()
         );
-        let density = Density::measure(&views[0], source, &tiles, &reliefs);
+        let density = view.map(|v| Density::measure(v, source, &tiles, &reliefs));
         let options = source.mesh();
         let sea = tiles.par_iter().zip(&reliefs).flat_map_iter(|(&t, r)| {
             let heights = r.heights.iter().enumerate();
@@ -334,17 +444,43 @@ impl Terrain {
         let triangles: usize = meshes.iter().map(|m| m.indices.len() / 3).sum();
         log::info!("{triangles} triangles in {} tiles", tiles.len());
 
-        let models = meshes
-            .iter()
-            .filter(|m| !m.indices.is_empty())
+        let shown = || meshes.iter().filter(|m| !m.indices.is_empty());
+        let models = shown()
             .map(|m| (AssetId::from_name(&name("tile", m.tile)), m.origin))
             .collect();
-        let dir = TempDir::new("orr-terrain");
+        let kept = key.map(|key| {
+            let contents = Contents {
+                key,
+                tiles: shown()
+                    .map(|m| (m.tile.level, m.tile.x, m.tile.y, m.origin.to_array()))
+                    .collect(),
+            };
+            let bytes = |data: &[f32]| data.iter().flat_map(|h| h.to_le_bytes()).collect();
+            let blobs = [
+                serde_json::to_vec(&contents).expect("the terrain's contents"),
+                bytes(&ground.data),
+                bytes(&relief.data),
+            ];
+            let entry = |(name, bytes): (&str, Vec<u8>)| AssetSpec {
+                name: name.into(),
+                source: orr_cook::Source::User {
+                    class: KEPT.0,
+                    schema: KEPT.1,
+                    version: 1,
+                    bytes,
+                },
+            };
+            CONTENTS
+                .into_iter()
+                .zip(blobs)
+                .map(entry)
+                .collect::<Vec<_>>()
+        });
         let assets: Vec<Vec<AssetSpec>> = meshes
             .into_par_iter()
-            .zip(reliefs)
+            .zip(maps)
             .filter(|(m, _)| !m.indices.is_empty())
-            .map(|(mesh, relief)| {
+            .map(|(mesh, files)| {
                 let tile = mesh.tile;
                 let texture = |what: &str, file: PathBuf, usage: Usage| AssetSpec {
                     name: name(what, tile),
@@ -357,8 +493,6 @@ impl Terrain {
                         },
                     },
                 };
-                let surface = source.surface(tile, &relief);
-                let files = write_maps(&dir.0, tile, relief, &surface);
                 let mut ground = Material {
                     base_color: [1.0; 3],
                     specular_roughness: 1.0,
@@ -378,6 +512,7 @@ impl Terrain {
                     name: name("tile", tile),
                     source: orr_cook::Source::Mesh {
                         settings: MeshSettings {
+                            lod: LodMode::Dag,
                             position_step_log2: mesh.step.log2() as i8,
                             ..MeshSettings::default()
                         },
@@ -406,19 +541,16 @@ impl Terrain {
             .collect();
         let manifest = Manifest {
             archives: vec![ArchiveSpec::new(
-                Target::Memory,
-                assets.into_iter().flatten().collect(),
+                target.clone(),
+                assets.into_iter().chain(kept).flatten().collect(),
             )],
         };
-        let pack = orr_cook::cook(&manifest, &Default::default())
-            .expect("cook")
-            .memory
-            .remove(0);
-        log::info!(
-            "{:.0} MB of terrain cooked in {:.1} s",
-            pack.len() as f64 / 1e6,
-            started.elapsed().as_secs_f64()
-        );
+        let mut cooked = orr_cook::cook(&manifest, &Default::default()).expect("cook");
+        let pack = match target {
+            Target::Memory => PackSource::Memory(cooked.memory.remove(0)),
+            Target::File(path) => PackSource::File(path),
+        };
+        log::info!("terrain cooked in {:.1} s", started.elapsed().as_secs_f64());
         Self {
             pack,
             models,

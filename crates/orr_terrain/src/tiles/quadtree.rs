@@ -125,6 +125,26 @@ impl Domain {
         self.unit * f64::from(1u32 << level)
     }
 
+    /// Tiles that cover the domain where `land` says a tile may hold terrain, each at the finest
+    /// level its land allows, for ground that holds all of its detail and is drawn from any view.
+    pub fn finest(&self, land: &dyn Fn(Tile) -> Option<TileLand>) -> Vec<Tile> {
+        let mut out = Vec::new();
+        let mut stack = vec![Tile {
+            level: self.root,
+            x: 0,
+            y: 0,
+        }];
+        while let Some(tile) = stack.pop() {
+            match land(tile) {
+                Some(land) if tile.level > *land.levels.start() => stack.extend(tile.children()),
+                Some(_) => out.push(tile),
+                None => {}
+            }
+        }
+        out.sort_unstable();
+        out
+    }
+
     /// Tiles that cover the domain where `land` says a tile may hold terrain, each at the
     /// coarsest level that `options` and its land allow in every one of `views`. A tile with
     /// ground in part of it only, such as one around a hole, is cut down to the ground by land

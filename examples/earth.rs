@@ -11,7 +11,9 @@
 //! as fine as the first view needed, and `--still` holds that view and averages it.
 //!
 //! `--region DIR` shows a [`region`] instead, from data already on disk: its ground, its scenes,
-//! what moves through it and its own views and flight. There `--eye` and `--target` take meters
+//! what moves through it and its own views and flight. Its ground is cooked once, with all of its
+//! detail. A pack it names by a URL stays on its server, which has to serve ranges, and a run
+//! fetches what it reads of it. There `--eye` and `--target` take meters
 //! east and north on its map and above the sea, and `--grade FILE` grades a still view.
 //!
 //! `--flight` flies from orbit over the ranges, out to sea and under the waves, with terrain for all
@@ -23,12 +25,16 @@
 //! `--steps N` bounds the steps of a view ray through the clouds, `--no-relief` lets their air
 //! pass through the mountains and the sun through to them, `--finest LEVEL` sets the finest
 //! level of terrain, and `--photons N` how many photons a frame starts for caustics.
+//!
+//! `--watch` with `--headless` and `--region` runs until it is stopped, and writes the picture again
+//! whenever the region's file or the grade's changes: the views, the flight, of which it shows the
+//! moment `--film FROM,TO,STEP` starts at, the clouds and the grade.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use orr::gpu::{
     Format, MemoryKind, QueueKind, TextureDesc, TextureMemory, TextureUsage, TimelinePoint,
@@ -45,8 +51,8 @@ use orr::pack::instance::InstancePageInfo;
 use orr::pack::{Archive, AssetId, Class, names};
 use orr::scene::{
     FrameTime, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Layout, Lens, Light,
-    MaterialId, PackSource, PartitionRef, ProducerId, Projection, RendererDesc, SceneDesc,
-    TextureFilter, TransformGroupDesc,
+    MaterialId, PackSource, PartitionRef, ProducerId, Projection, RendererDesc, ResidencyStats,
+    SceneDesc, TextureFilter, TransformGroupDesc,
 };
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_atmosphere::AtmosphereState;
@@ -62,9 +68,10 @@ use orr_examples::movers::Movers;
 use orr_examples::new_zealand::NewZealand;
 use orr_examples::planet::{self, Geodetic, PlanetCamera, Pose};
 use orr_examples::region::{self, Lake, Region};
+use orr_examples::remote;
 use orr_examples::scene::direction;
 use orr_examples::sea::{self, LakeWaves, Sea};
-use orr_examples::terrain::{Detail, Heights, Source, Terrain};
+use orr_examples::terrain::{Detail, Heights, Terrain};
 use orr_examples::window::Window;
 use orr_examples::{
     Capture, LensSwitches, Options, Workers, assert_clean, device, enable_reconstruction,
@@ -73,6 +80,7 @@ use orr_examples::{
 use orr_terrain::ground::HeightMap;
 use orr_terrain::ocean::{self, Ocean, OceanQueries, OceanQuery, Shore, Spectrum};
 use orr_terrain::tiles::View;
+use rayon::prelude::*;
 
 const EXTENT: [u32; 2] = [1920, 1080];
 const HEADLESS_FRAMES: u64 = 160;
@@ -193,9 +201,8 @@ fn coast(options: &Options) -> Shot {
     }
 }
 
-/// A view of `region`.
-fn view_of(region: &Region, options: &Options) -> Shot {
-    let views = &region.description.views;
+/// The one of `views` of `region` that `options` asks for.
+fn view_of(region: &Region, views: &[region::View], options: &Options) -> Shot {
     let view = match options.value("--view") {
         Some(name) => views
             .iter()
@@ -215,20 +222,49 @@ fn view_of(region: &Region, options: &Options) -> Shot {
     }
 }
 
+/// The clouds of `weather` over `region`, changed as `options` ask.
+fn weather_of(region: &Region, weather: &region::Weather, options: &Options) -> Clouds {
+    let clouds = weather::clouds_over(&|latitude, longitude| region.zenith(latitude, longitude));
+    let clouds = Clouds {
+        seed: weather.seed,
+        cover: weather.cover,
+        ice: weather.ice,
+        bottom: weather.bottom,
+        top: weather.top,
+        wind: Wind {
+            low: clouds.pole * weather.wind[0],
+            high: clouds.pole * weather.wind[1],
+        },
+        steps: flight::CLOUD_STEPS,
+        ..clouds
+    };
+    asked(clouds, options)
+}
+
+/// `clouds` with what `options` give of them.
+fn asked(clouds: Clouds, options: &Options) -> Clouds {
+    Clouds {
+        seed: numbers(options, "--seed").map_or(clouds.seed, |[n]| n as u32),
+        cover: numbers(options, "--cover").map_or(clouds.cover, |[n]| n as f32),
+        ice: numbers(options, "--ice").map_or(clouds.ice, |[n]| n as f32),
+        steps: numbers(options, "--steps").map_or(clouds.steps, |[n]| n as u32),
+        ..clouds
+    }
+}
+
 /// A region's scene to be mounted, and the names in it.
 struct Stage {
-    path: PathBuf,
+    source: PackSource,
     archive: Archive,
     asset: String,
 }
 
 impl Stage {
     fn open(dir: &Path, pack: &region::Pack) -> Self {
-        let path = dir.join(&pack.file);
-        let archive = Archive::open(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let source = remote::source(dir, &pack.file);
         Self {
-            path,
-            archive,
+            archive: remote::archive(&source),
+            source,
             asset: pack.asset.clone(),
         }
     }
@@ -243,20 +279,126 @@ impl Stage {
     }
 }
 
+/// Frames rendered after the last detail has landed, before the first picture.
+const LAST_FRAMES: u64 = 16;
+
+/// Whether what the frames ask for has come.
+struct Streaming {
+    /// Frames since something was loading or asked for.
+    quiet: u32,
+    since: Option<Instant>,
+    /// When the log last said what the wait is for.
+    told: Instant,
+}
+
+impl Default for Streaming {
+    fn default() -> Self {
+        Self {
+            quiet: 0,
+            since: None,
+            told: Instant::now(),
+        }
+    }
+}
+
+impl Streaming {
+    /// Frames a request takes to be made and answered, at most, so that a quiet one says nothing.
+    const QUIET: u32 = 12;
+    /// How often a wait says what it is for.
+    const TELL: Duration = Duration::from_secs(10);
+
+    /// Takes a frame's figures, and returns whether nothing has been on its way for a while.
+    fn landed(&mut self, stats: &ResidencyStats) -> bool {
+        let since = *self.since.get_or_insert_with(Instant::now);
+        let loading = stats.classes.iter().any(|c| c.loading_bytes > 0);
+        let asked = stats.loads > 0 || stats.waiting > 0 || stats.pending_cuts > 0;
+        self.quiet = if loading || asked { 0 } else { self.quiet + 1 };
+        if self.told.elapsed() > Self::TELL {
+            self.told = Instant::now();
+            log::info!("waiting for detail: {stats:?}");
+        }
+        if self.quiet == Self::QUIET {
+            log::info!(
+                "all detail has landed after {:.1} s, {} MB read",
+                since.elapsed().as_secs_f32(),
+                stats.bytes_read / 1_000_000
+            );
+        }
+        self.quiet >= Self::QUIET
+    }
+}
+
+/// The files a run watches, and how far it is with the picture of what they hold.
+struct Watch {
+    dir: PathBuf,
+    files: Vec<PathBuf>,
+    modified: Vec<Option<SystemTime>>,
+    /// Frames rendered since the files changed.
+    frames: u64,
+    /// Whether the picture is written, and nothing is left to render until they change again.
+    written: bool,
+    changed: Instant,
+}
+
+impl Watch {
+    fn new(dir: &Path, grade: Option<&str>) -> Self {
+        let files: Vec<_> = std::iter::once(region::Description::path(dir))
+            .chain(grade.map(PathBuf::from))
+            .collect();
+        Self {
+            dir: dir.to_owned(),
+            modified: Self::times(&files),
+            files,
+            frames: 0,
+            written: false,
+            changed: Instant::now(),
+        }
+    }
+
+    fn times(files: &[PathBuf]) -> Vec<Option<SystemTime>> {
+        let time = |f: &PathBuf| std::fs::metadata(f).and_then(|m| m.modified()).ok();
+        files.iter().map(time).collect()
+    }
+
+    /// What the region's file holds, if a file changed since the last call and it reads.
+    fn poll(&mut self) -> Option<region::Description> {
+        let modified = Self::times(&self.files);
+        if modified == self.modified {
+            return None;
+        }
+        self.modified = modified;
+        match region::Description::read(&self.dir) {
+            Ok(description) => {
+                self.frames = 0;
+                self.written = false;
+                self.changed = Instant::now();
+                Some(description)
+            }
+            Err(e) => {
+                log::warn!("{e}");
+                None
+            }
+        }
+    }
+}
+
 /// Runs the example; headless runs and runs with `--out` return their last frame.
 pub(crate) fn run(options: &Options) -> Option<Capture> {
     let gpu = device();
     let region = options
         .value("--region")
         .map(|dir| (Path::new(dir), Region::open(Path::new(dir))));
-    let shot = match &region {
-        Some((_, region)) => view_of(region, options),
+    let mut shot = match &region {
+        Some((_, region)) => view_of(region, &region.description.views, options),
         None => coast(options),
     };
     let extent = options.extent(EXTENT);
     let texels = numbers(options, "--texels").map_or(1.0, |[n]| n);
-    let flight = options.has("--flight").then(|| match &region {
-        Some((_, region)) => region.flight().expect("the region's flight"),
+    let mut flight = options.has("--flight").then(|| match &region {
+        Some((_, region)) => {
+            let route = region.description.flight.clone();
+            region.flight(route.expect("the region's flight"))
+        }
         None => Flight::from_orbit(),
     });
     let pose = flight.as_ref().map_or(shot.pose, |f| f.at(0.0));
@@ -279,30 +421,42 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         texels_per_pixel: texels,
         finest: numbers(options, "--finest").map_or(1, |[n]| n as u32),
     };
-    let terrain = match &region {
-        Some((_, region)) => Terrain::load(region, &views, detail),
+    // At once, as a pack on a server takes its time to open.
+    let open_stages = || -> Vec<Stage> {
+        region.as_ref().map_or_else(Vec::new, |(dir, region)| {
+            let packs = region.description.packs.par_iter();
+            packs.map(|p| Stage::open(dir, p)).collect()
+        })
+    };
+    let open_terrain = || match &region {
+        Some((dir, region)) => {
+            let given = ["--texels", "--finest"].map(|o| options.has(o));
+            assert!(
+                given == [false; 2],
+                "a region's ground has all of its detail"
+            );
+            Terrain::of_region(dir, region)
+        }
         None => Terrain::load(&NewZealand::open(), &views, detail),
     };
-    let d = terrain.density;
-    log::info!(
-        "normal texels across a pixel of land: at least {:.2}, median {:.2}, from {} pixels and \
+    let (terrain, stages) = rayon::join(open_terrain, open_stages);
+    if let Some(d) = terrain.density {
+        log::info!(
+            "normal texels across a pixel of land: at least {:.2}, median {:.2}, from {} pixels and \
          texels of {} to {} m",
-        d.least,
-        d.median,
-        d.pixels,
-        d.texels[1],
-        d.texels[0]
-    );
+            d.least,
+            d.median,
+            d.pixels,
+            d.texels[1],
+            d.texels[0]
+        );
+    }
     if region.is_none() {
         log::info!("{}", linz::ATTRIBUTION);
     }
     log::info!("{}", gebco::ATTRIBUTION);
 
     let mut window = (!options.headless).then(|| Window::new("orr earth", extent[0], extent[1]));
-    let stages: Vec<Stage> = region.as_ref().map_or_else(Vec::new, |(dir, region)| {
-        let packs = region.description.packs.iter();
-        packs.map(|p| Stage::open(dir, p)).collect()
-    });
     let mut desc = RendererDesc {
         kernels: &KERNELS,
         ..RendererDesc::default()
@@ -331,13 +485,13 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         let ground = region.description.ground.as_ref()?;
         Some((*dir, ground, ground.cook(dir)))
     });
-    let sources = std::iter::once(PackSource::Memory(terrain.pack))
-        .chain(stages.iter().map(|s| PackSource::File(s.path.clone())))
+    let sources = std::iter::once(terrain.pack)
+        .chain(stages.iter().map(|s| s.source.clone()))
         .chain(
             fine.iter()
                 .map(|(_, _, (pack, _))| PackSource::Memory(Arc::clone(pack))),
         )
-        .chain(moving.into_iter().map(PackSource::File))
+        .chain(moving)
         .collect();
     let (mounts, mut frame) = mount_all_at(&mut renderer, sources, FIRST_FRAME);
     let mount = mounts[0];
@@ -384,36 +538,25 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     let mut sky = AtmosphereState::new(gpu, &atmosphere, 0).expect("atmosphere");
     let clear = ClearAir::new(gpu, &sky).expect("clear air");
     let mut clouds = (!options.has("--clear")).then(|| {
-        let (weather, seed, cover) = match &region {
-            Some((_, region)) => {
-                let weather = region.description.clouds;
-                let clouds =
-                    weather::clouds_over(&|latitude, longitude| region.zenith(latitude, longitude));
-                let clouds = Clouds {
-                    ice: weather.ice,
-                    bottom: weather.bottom,
-                    top: weather.top,
-                    wind: Wind {
-                        low: clouds.pole * weather.wind[0],
-                        high: clouds.pole * weather.wind[1],
-                    },
-                    ..clouds
+        let desc = match &region {
+            Some((_, region)) => weather_of(region, &region.description.clouds, options),
+            None => {
+                let clouds = weather::clouds();
+                let steps = if close {
+                    flight::CLOUD_STEPS
+                } else {
+                    clouds.steps
                 };
-                (clouds, weather.seed, weather.cover)
+                asked(
+                    Clouds {
+                        seed: SEED,
+                        cover: COVER,
+                        steps,
+                        ..clouds
+                    },
+                    options,
+                )
             }
-            None => (weather::clouds(), SEED, COVER),
-        };
-        let steps = if close {
-            flight::CLOUD_STEPS
-        } else {
-            weather.steps
-        };
-        let desc = Clouds {
-            seed: numbers(options, "--seed").map_or(seed, |[n]| n as u32),
-            cover: numbers(options, "--cover").map_or(cover, |[n]| n as f32),
-            ice: numbers(options, "--ice").map_or(weather.ice, |[n]| n as f32),
-            steps: numbers(options, "--steps").map_or(steps, |[n]| n as u32),
-            ..weather
         };
         let mut state = CloudState::new(gpu, &sky, &desc).expect("clouds");
         state.set_exact(options.has("--reference"));
@@ -602,7 +745,13 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     let mut queries = OceanQueries::new(pipelines, AHEAD as u32);
     let mut waves: Option<OceanQuery> = None;
     let mut under = false;
-    let film = (options.headless && (flight.is_some() || options.has("--film"))).then(|| Film {
+    let mut watch = options.has("--watch").then(|| {
+        let (dir, _) = region.as_ref().expect("--watch takes a region");
+        assert!(options.headless, "--watch writes pictures");
+        Watch::new(dir, options.value("--grade"))
+    });
+    let films = watch.is_none() && (flight.is_some() || options.has("--film"));
+    let film = (options.headless && films).then(|| Film {
         range: numbers(options, "--film").map_or_else(
             || {
                 let seconds = flight.as_ref().expect("--film takes frames").seconds();
@@ -635,13 +784,20 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     let frames = options
         .frames
         .or_else(|| film.map(|f| f.rendered()))
-        .or_else(|| options.headless.then_some(HEADLESS_FRAMES));
+        .or_else(|| (options.headless && watch.is_none()).then_some(HEADLESS_FRAMES));
+    let settled = if dlss { 60 } else { HEADLESS_FRAMES };
+    let watched =
+        numbers(options, "--film").map_or(0.0, |[from, ..]: [f64; 3]| from / flight::RATE);
     let started = Instant::now();
     let mut previous = 0.0;
     // What fills the ground's heights in, from the first frame on.
     let mut filling = None;
     let mut last: Option<(u64, TimelinePoint)> = None;
-    for i in 0.. {
+    // Pictures wait for the detail they show, which takes seconds from a server.
+    let mut streaming = Streaming::default();
+    let mut next = 0;
+    loop {
+        let i = next;
         if frames.is_some_and(|n| i >= n) {
             break;
         }
@@ -650,10 +806,54 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         {
             break;
         }
-        let final_frame = frames.is_some_and(|n| i + 1 == n);
+        let mut reread = None;
+        if let (Some(watch), Some((_, region))) = (&mut watch, &region) {
+            for picture in renderer.screenshots(history, renderer.stats().frame) {
+                let path = options.out_path("earth");
+                Capture::from_screenshot(&picture).save_png(&path);
+                watch.written = true;
+                let seconds = watch.changed.elapsed().as_secs_f32();
+                log::info!("wrote {} {seconds:.1} s after the change", path.display());
+            }
+            reread = watch.poll();
+            while reread.is_none() && watch.written {
+                std::thread::sleep(Duration::from_millis(20));
+                reread = watch.poll();
+            }
+            if watch.frames + LAST_FRAMES < settled || streaming.landed(renderer.residency()) {
+                watch.frames += 1;
+            }
+            if let Some(description) = &reread {
+                shot = view_of(region, &description.views, options);
+                camera = Camera::placed(
+                    "shot",
+                    shot.pose.position,
+                    shot.pose.rotation,
+                    shot.pose.fov_y,
+                );
+                if let (Some(flight), Some(route)) = (&mut flight, &description.flight) {
+                    *flight = region.flight(route.clone());
+                }
+                if let Some(clouds) = &mut clouds {
+                    clouds.set(&weather_of(region, &description.clouds, options));
+                }
+                streaming = Streaming::default();
+                average.restart(0);
+            }
+        }
+        let holds = film.is_some_and(|f| i + LAST_FRAMES == f.settle);
+        if !holds || streaming.landed(renderer.residency()) {
+            next += 1;
+        }
+        let final_frame = match &watch {
+            Some(watch) => watch.frames == settled,
+            None => frames.is_some_and(|n| i + 1 == n),
+        };
         // Headless runs step a fixed clock, so they repeat exactly.
         let t = if let Some(film) = &film {
             film.seconds(i)
+        } else if watch.is_some() {
+            watched
         } else if options.headless {
             fixed_time(i).absolute
         } else {
@@ -669,10 +869,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         let delta = (t - previous) as f32;
         previous = t;
         if let Some(w) = window.as_mut().filter(|_| !still && flight.is_none()) {
-            let ground = region
-                .as_ref()
-                .and_then(|(_, region)| region.height(region.map(camera.position)))
-                .unwrap_or(0.0);
+            let ground = terrain.ground.at(chart.locate(camera.position).0).max(0.0);
             let speed = SPEED * (planet::height(camera.position) - ground).max(100.0);
             camera.fly(w, speed as f32, delta);
         }
@@ -722,6 +919,14 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         if let Some((region, movers)) = &movers {
             movers.update(region, &mut w, t, i == 0);
         }
+        if let Some(sun) = reread
+            .as_ref()
+            .filter(|_| flight.is_none())
+            .map(|_| numbers(options, "--sun").map_or(shot.sun, |s| s.map(|v| v as f32)))
+        {
+            w.set_light(sun_light, &Light::Directional(solar_disc(direction(sun))))
+                .expect("move the sun");
+        }
         if let Some(flight) = flight.as_ref().filter(|_| sinking) {
             w.set_light(
                 sun_light,
@@ -754,7 +959,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
                     .map_or(lens.shutter, |f| lens.shutter * f.samples as f32),
                 ..lens
             },
-            camera_cut: crossed,
+            camera_cut: crossed || reread.is_some(),
             not_rendering_scene: false,
             screenshot: (capture && film.map_or(final_frame, |f| f.takes(i)))
                 .then_some(ScreenshotRequest::Display { include_ui: false }),

@@ -59,6 +59,7 @@ pub mod perf;
 pub mod planet;
 pub mod quality;
 pub mod region;
+pub mod remote;
 pub mod scene;
 pub mod sea;
 pub mod speedtree;
@@ -689,6 +690,9 @@ pub fn mount_at(renderer: &mut Renderer, source: PackSource, first_frame: u64) -
     (mounts[0], frame)
 }
 
+/// How long a mount may take: over a home connection its packs' indexes take minutes.
+const MOUNT_WAIT: Duration = Duration::from_secs(600);
+
 /// [`mount_at`] for several sources at once.
 pub fn mount_all_at(
     renderer: &mut Renderer,
@@ -713,7 +717,7 @@ pub fn mount_all_at(
             })
             .expect("begin frame");
         f.end().expect("end frame");
-        assert!(start.elapsed() < Duration::from_secs(60), "mount pending");
+        assert!(start.elapsed() < MOUNT_WAIT, "mount pending");
         if pending(renderer) {
             std::thread::sleep(Duration::from_millis(1));
         }
