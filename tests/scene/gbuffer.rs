@@ -42,9 +42,9 @@ use orr_pack::names::{MaterialName, ModelName};
 use orr_pack::skeleton::{SkeletonInfo, Trs};
 use orr_pack::{Archive, AssetId, Class, Entry, Span, Target};
 use orr_scene::testing::{
-    COPY_FAR, CUT_FELL_BACK, ORIGIN_STRAND, RT_CUT_BUILT, RT_FADING, RT_STEP_SHIFT, RT_WRITTEN,
-    RUN_CUT_SHIFT, assert_clean, device, load_meshes, mount_pending, read_buffer, read_texture,
-    renderer_desc, table_entries, visible_clusters, wait,
+    COPY_FAR, CUT_FELL_BACK, ORIGIN_STRAND, RT_CUT_BUILT, RT_FADING, RT_LEVEL_SHIFT, RT_STEP_SHIFT,
+    RT_WRITTEN, RUN_CUT_SHIFT, assert_clean, device, load_meshes, mount_pending, read_buffer,
+    read_texture, renderer_desc, table_entries, visible_clusters, wait,
 };
 use orr_scene::{
     BoundTexture, ClusterRef, ClusterWork, CopyVariant, CutGpu, DebugLod, Decal, DecalChannels,
@@ -8005,9 +8005,8 @@ fn the_ptlas_grows_past_its_layout_under_frames_in_flight_and_its_part_runs_hold
 /// first of two posed rigs, a write into the tables as they are, and then places rigs behind
 /// the camera that take more slots than the tables hold; the two frames after place more, so
 /// each move copies what the frame before it wrote, the last frame in groups that each outgrow
-/// the tables. Every frame from the first on traces the
-/// surfaces the settled frames after do: nothing of the first rig, and the second posed as before
-/// on the part run it held.
+/// the tables. Every frame from the first on traces the surfaces the settled frames after do:
+/// nothing of the first rig, and the second posed as before on the part run it held.
 #[test]
 fn slot_tables_grow_under_frames_in_flight_and_writes_before_a_grow_land_in_them() {
     fn bytes(traced: &[trace::Traced]) -> &[u8] {

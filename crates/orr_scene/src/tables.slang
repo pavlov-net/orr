@@ -165,7 +165,7 @@ public static const uint RT_PAST_RANGE = 4096;
 public static const uint RT_REFUSED = 16384;
 /// 16 bits, PART_LEVEL_*: the part level a posed copy's pose is written for this frame, and the one
 /// the animation pass chose for the next (`held_part_level`).
-public static const uint RT_LEVEL_SHIFT = 16;
+[Host] public static const uint RT_LEVEL_SHIFT = 16;
 
 /// `SlotStateGpu.chain_step`: the step a copy is at, or fades to, in bits 0-1; the step it
 /// fades from in bits 2-3 while `fade` is not 0.
@@ -1742,6 +1742,13 @@ float3x4 stored_entry(GroupGpu* group, uint8_t* transforms, uint index)
     return ((float3x4*)transforms)[index];
 }
 
+/// The palette group that `group` hangs from (`GroupGpu.frame`); `group` itself where it hangs from
+/// none.
+public GroupGpu* group_palette(GroupGpu* group)
+{
+    return (GroupGpu*)((uint64_t)group + (uint64_t)group.frame);
+}
+
 /// Entry `index` of the group's transforms of `frame` (FRAME_*), as `stored_entry`, posed by the
 /// joint it hangs from. A joint without a pose hides it, as an all-zero entry does.
 public float3x4 group_entry(GroupGpu* group, uint frame, uint index)
@@ -1749,7 +1756,7 @@ public float3x4 group_entry(GroupGpu* group, uint frame, uint index)
     float3x4 m = stored_entry(group, frame_transforms(group, frame), index);
     if (!may2(MAY2_SKINNING) || group.frame == 0 || palette_unset(m))
         return m;
-    GroupGpu* palette = (GroupGpu*)((uint64_t)group + (uint64_t)group.frame);
+    GroupGpu* palette = group_palette(group);
     uint8_t* joints = frame_transforms(palette, frame);
     float3x4 zero = float3x4(float4(0.0), float4(0.0), float4(0.0));
     if (joints == nullptr || group.frame_index >= palette.count)

@@ -616,18 +616,17 @@ uint2 instance_key(GroupGpu* g, InstanceGpu inst)
     return uint2(a, b);
 }
 
-// Whether copy `inst` of group `g` moved this frame. Without the transforms of the last one, the
-// group's or those of the palette it hangs from, the key it was last `written` with tells.
-bool moved(GroupGpu* g, InstanceGpu inst, bool written, uint2 key)
+// Whether copy `index` of group `g` moved this frame. Without the transforms of the last one, the
+// group's or those of the palette it hangs from, `rekeyed` tells: whether its key is another than
+// it was last written with.
+bool moved(GroupGpu* g, uint index, bool rekeyed)
 {
-    // The group itself where it hangs from none.
-    GroupGpu* palette = (GroupGpu*)((uint64_t)g + (uint64_t)g.frame);
-    if (g.anew != 0 || palette.anew != 0)
-        return written && any(key != instance_key(g, inst));
+    if (g.anew != 0 || (may2(MAY2_SKINNING) && group_palette(g).anew != 0))
+        return rekeyed;
     if (g.frame == 0 && g.previous == g.current)
         return false;
-    float3x4 a = group_transform(g, inst.group_index);
-    float3x4 b = previous_group_transform(g, inst.group_index);
+    float3x4 a = group_transform(g, index);
+    float3x4 b = previous_group_transform(g, index);
     return any(a[0] != b[0]) || any(a[1] != b[1]) || any(a[2] != b[2]);
 }
 
@@ -1098,7 +1097,8 @@ void want(uint3 id: SV_DispatchThreadID)
     bool parted_built = false;
     if (active)
     {
-        if (seen && moved(g, inst, written, st.rt_key))
+        op.key = instance_key(g, inst);
+        if (seen && moved(g, inst.group_index, written && any(st.rt_key != op.key)))
             stable = 0;
         else if (written || holds_runs)
             stable = min(uint(st.stable_frames) + 1, 255u);
@@ -1118,7 +1118,6 @@ void want(uint3 id: SV_DispatchThreadID)
         cut = RT_CUT_BUILT;
         op.rest = skinned_blas;
         op.blas = skinned_blas;
-        op.key = instance_key(g, inst);
     }
     else if (active)
     {
@@ -1129,7 +1128,6 @@ void want(uint3 id: SV_DispatchThreadID)
         // nothing.
         active = ready && (op.rest != 0 || parted_built || (holder && run_elements(mesh, cut) != 0));
         op.blas = op.rest;
-        op.key = instance_key(g, inst);
     }
     active = active && copy_traced(mesh, inst.flags, in_range);
     st.stable_frames = uint8_t(stable);
@@ -1913,7 +1911,7 @@ uint64_t shape_blas(MeshGpu* shape, uint level, uint hidden)
 
 // Whether near run `r` of a copy with slot state `st` and sections `hidden` hidden ends in an
 // instance per part group, from `first_group` of its mesh's, rather than one per part.
-bool run_grouped(SceneRoot* s, SlotStateGpu* st, MeshGpu* mesh, HeldRun r, uint hidden, out uint first_group)
+bool run_grouped(SlotStateGpu* st, MeshGpu* mesh, HeldRun r, uint hidden, out uint first_group)
 {
     uint groups;
     first_group = part_groups(mesh, held_part_level(*st), run_cut(r), hidden, groups);
@@ -1933,7 +1931,7 @@ uint run_part(SceneRoot* s, SlotStateGpu* st, MeshGpu* mesh, HeldRun r, uint hid
         return mesh_element(s, mesh, i - body).part;
     uint j = i - body - elements;
     uint first_group;
-    if (run_grouped(s, st, mesh, r, hidden, first_group))
+    if (run_grouped(st, mesh, r, hidden, first_group))
         j = mesh.part_groups[first_group + j].part;
     return mesh.first_animated + j;
 }
@@ -2006,7 +2004,7 @@ PtlasWrite run_write(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint copy, Hel
         PartGpu part = mesh.parts[j];
         uint posed_part = j;
         uint64_t blas;
-        if (run_grouped(s, st, mesh, r, hidden, first_group))
+        if (run_grouped(st, mesh, r, hidden, first_group))
         {
             PartGroupGpu group = mesh.part_groups[first_group + j];
             part.bounds_min = group.bounds_min;

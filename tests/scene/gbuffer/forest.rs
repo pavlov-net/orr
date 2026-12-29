@@ -795,7 +795,7 @@ fn wake_frame(
     );
     let root: SceneRoot = read_buffer(g.view.scene, 1)[0];
     let state = read_buffer(root.slot_state, u64::from(t.placed.count))[copies.first as usize];
-    let level = state.rt_flags >> 16;
+    let level = state.rt_flags >> RT_LEVEL_SHIFT;
     let group = read_buffer(root.groups.offset(u64::from(t.pose.0)), 1)[0];
     let poses = read_buffer(group.current.cast::<AffineRows>(), u64::from(t.parts))
         .into_iter()

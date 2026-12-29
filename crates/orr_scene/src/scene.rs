@@ -773,13 +773,11 @@ impl Group {
         self.buffers.len() > 1
     }
 
-    /// Makes a CPU-written group's buffer for last frame's transforms, where it has none. Fails
+    /// Makes the buffer for last frame's transforms of a CPU-written group that has none. Fails
     /// without device memory, leaving the group as it was.
     pub(crate) fn make_previous(&mut self, device: &Device) -> Result<()> {
-        if !self.has_previous() {
-            let bytes = self.buffers[0].size();
-            self.buffers.push(transform_buffer(device, bytes)?);
-        }
+        let bytes = self.buffers[0].size();
+        self.buffers.push(transform_buffer(device, bytes)?);
         Ok(())
     }
 
@@ -1904,8 +1902,9 @@ impl SceneCpu {
 
 impl Scene {
     /// The first of `count` consecutive free slots. Without a free run that long the slot
-    /// tables grow as [`grown_large`] says. Fails past [`MAX_SLOTS`] or what a slot table or the device's
-    /// PTLAS can hold, or without device memory for the grown tables, leaving them as they were.
+    /// tables grow as [`grown_large`] says. Fails past [`MAX_SLOTS`] or what a slot table or the
+    /// device's PTLAS can hold, or without device memory for the grown tables, leaving them as they
+    /// were.
     fn take_slots(&self, cpu: &mut SceneCpu, device: &Device, count: u32) -> Result<u32> {
         // A run of no slots takes none, and its start names no slot.
         if count == 0 {
@@ -2840,8 +2839,8 @@ impl Scene {
     }
 
     /// The first of `count` consecutive free entries of the emissive list. Without a free run
-    /// that long the list grows as [`grown_large`] says. Fails past what the list can hold or without
-    /// device memory for the grown list, leaving it as it was.
+    /// that long the list grows as [`grown_large`] says. Fails past what the list can hold or
+    /// without device memory for the grown list, leaving it as it was.
     fn take_entries(&self, cpu: &mut SceneCpu, device: &Device, count: u32) -> Result<u32> {
         // A run of no entries takes none, and its start names no entry.
         if count == 0 {

@@ -18,7 +18,7 @@ pub use crate::shaders::gbuffer::ORIGIN_STRAND;
 pub use crate::shaders::ptlas::REST_LOOKS;
 pub use crate::shaders::tables::{
     BLOCK_ASLEEP, BLOCK_FIRST, CHAIN_FADE_FRAMES, CHAIN_SEEN, COPY_FAR, MARK_STANDS, RT_ANIMATED,
-    RT_FADING, RT_STEP_SHIFT, RT_STOOD_IN, RT_WRITTEN, RUN_CUT_SHIFT, SLOT_BLOCK,
+    RT_FADING, RT_LEVEL_SHIFT, RT_STEP_SHIFT, RT_STOOD_IN, RT_WRITTEN, RUN_CUT_SHIFT, SLOT_BLOCK,
 };
 use crate::{Budgets, Loading, RendererDesc, Scenes};
 

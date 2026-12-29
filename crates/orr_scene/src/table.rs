@@ -32,9 +32,8 @@ pub(crate) fn grown(what: &'static str, capacity: u32, count: u32, limit: u32) -
 const LARGE: u32 = 1 << 16;
 
 /// As [`grown`], for a table that may hold millions of entries: past [`LARGE`] it grows by as
-/// many, or by a quarter where that is more, which leaves less of it empty. It copies up to four
-/// times what it ends up holding, and grows often enough in a frame that places many copies that
-/// what it outgrows should go at once, as [`Column::grow_with`] has it.
+/// many, or by a quarter where that is more, which leaves less of it empty and copies up to four
+/// times what it ends up holding. [`Column::grow_with`] frees what it outgrows within a frame.
 pub(crate) fn grown_large(
     what: &'static str,
     capacity: u32,
@@ -192,9 +191,9 @@ impl<T: Pod> Column<T> {
     }
 
     /// As [`Self::grow`], given all the `records` that write the table's entries since an upload
-    /// last moved it. They write the new allocation from now on, so the old one is freed at once
-    /// where no upload has moved the table there: one that grows many times in a frame holds no
-    /// more than its last two allocations and the one the GPU reads.
+    /// last moved it. Where no upload has moved the table to the old allocation, they write the new
+    /// one from now on and the old one is freed at once: a table that grows many times in a frame
+    /// holds no more than its last two allocations and the one the GPU reads.
     pub(crate) fn grow_with(
         &self,
         device: &Device,
@@ -208,10 +207,10 @@ impl<T: Pod> Column<T> {
         let s = &mut *self.state.lock().unwrap();
         let old = std::mem::replace(&mut s.current, next);
         let entries = std::mem::replace(&mut s.capacity, capacity);
-        follow(records, &[span(&old, entries)], s.current.gpu().address().0);
         if std::mem::replace(&mut s.used, false) {
             s.passed.push((old, entries));
         } else {
+            follow(records, &[span(&old, entries)], s.current.gpu().address().0);
             device.gpu_free_unused(old);
         }
     }

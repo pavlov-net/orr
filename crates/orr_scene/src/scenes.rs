@@ -2955,7 +2955,6 @@ impl<'a> Frame<'a> {
                 }
                 // Without the memory it shows no motion this frame.
                 g.anew = written && !changes;
-                let moved = moved.filter(|_| changes);
                 if cpu.keeps_before && changes {
                     match g.keep_before(device) {
                         Ok(Some((at, words))) => {
@@ -2988,7 +2987,7 @@ impl<'a> Frame<'a> {
                     GroupWriter::Gpu if changes => g.step_gpu(),
                     GroupWriter::Page | GroupWriter::Gpu => {}
                 }
-                if let Some(from) = moved.filter(|_| g.count > 0) {
+                if let Some(from) = moved.filter(|_| changes && g.count > 0) {
                     let to = g.anchor;
                     for earlier in [Some(g.previous()), g.before()].into_iter().flatten() {
                         shifts.push(group_shift::Root {
