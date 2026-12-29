@@ -64,7 +64,8 @@ static const uint ARGS_PASSES = 64;
 static const uint ARGS_GATHER = 3 * ARGS_PASSES;
 static const uint ARGS_JOBS = ARGS_GATHER + 3;
 static const uint ARGS_ELEMENTS = ARGS_JOBS + 3;
-static const uint ARGS_ADMIT = ARGS_ELEMENTS + 3;
+static const uint ARGS_LISTED = ARGS_ELEMENTS + 3;
+static const uint ARGS_ADMIT = ARGS_LISTED + 3;
 static const uint ARGS_SORT = ARGS_ADMIT + 6 * (ADMIT_LEVELS - 1);
 static const uint ARGS_TOTAL = ARGS_SORT + SORT_GRIDS;
 // `CutGpu.counters` past CUT_COUNTERS: the BLAS build count.
@@ -558,6 +559,23 @@ void clear(uint3 id: SV_DispatchThreadID)
         cut.histogram[i] = 0;
 }
 
+// Lists slot `slot`, whose cut the passes after the traversal decide.
+void list_slot(CutGpu* cut, uint slot)
+{
+    uint at;
+    InterlockedAdd(cut.counters[CUT_LISTED], 1, at);
+    cut.listed[at] = slot;
+}
+
+// The slot that thread `thread` of a pass over the listed slots takes; false past the last.
+bool listed_slot(uint thread, out uint slot)
+{
+    CutGpu* cut = root.cut;
+    bool any = thread < cut.counters[CUT_LISTED];
+    slot = any ? cut.listed[thread] : 0;
+    return any;
+}
+
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void init(uint3 id: SV_DispatchThreadID)
@@ -653,7 +671,10 @@ void init(uint3 id: SV_DispatchThreadID)
             c.flags |= CUT_TRAVERSED | (gathers_parts(mesh, traced, st) ? CUT_PARTS : 0);
         cut.slots[slot] = c;
         if (gather)
+        {
+            list_slot(cut, slot);
             edit_clusters(s, cut, slot, mesh, traced);
+        }
         return;
     }
 
@@ -671,6 +692,7 @@ void init(uint3 id: SV_DispatchThreadID)
         {
             c.flags |= CUT_DISTANT;
             InterlockedMin(cut.model_cut[traced.model], c.rt_cut);
+            list_slot(cut, slot);
         }
         want_cut(cut, mesh, c.rt_scale, distance, l.cached);
         cut.slots[slot] = c;
@@ -679,7 +701,16 @@ void init(uint3 id: SV_DispatchThreadID)
     bool merged = takes_merged(copy_stage(s, slot, traced, mesh), p, sphere, l);
     c.flags |= CUT_TRAVERSED | (gathers_parts(mesh, traced, st) ? CUT_PARTS : 0) | (merged ? CUT_STAGE_MERGED : 0);
     cut.slots[slot] = c;
+    list_slot(cut, slot);
     push_roots(cut, slot, mesh, merged);
+}
+
+// Sizes the passes over the slots `init` listed.
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void list_args(uint3 id: SV_DispatchThreadID)
+{
+    write_grid(root.cut.args + ARGS_LISTED, (root.cut.counters[CUT_LISTED] + 63) / 64);
 }
 
 // Starts the raster candidates of each step a copy shows, both while it fades.
@@ -1319,8 +1350,8 @@ uint cut_jobs(SceneRoot* s, uint slot, SlotCutGpu c)
 [numthreads(64, 1, 1)]
 void assign(uint3 id: SV_DispatchThreadID)
 {
-    uint slot = grid_thread(id);
-    if (slot >= root.slots)
+    uint slot;
+    if (!listed_slot(grid_thread(id), slot))
         return;
     SceneRoot* s = root.scene;
     CutGpu* cut = root.cut;
@@ -1385,8 +1416,8 @@ void assign(uint3 id: SV_DispatchThreadID)
 [numthreads(64, 1, 1)]
 void insert(uint3 id: SV_DispatchThreadID)
 {
-    uint slot = grid_thread(id);
-    if (slot >= root.slots)
+    uint slot;
+    if (!listed_slot(grid_thread(id), slot))
         return;
     SceneRoot* s = root.scene;
     CutGpu* cut = root.cut;
@@ -1423,8 +1454,8 @@ void insert(uint3 id: SV_DispatchThreadID)
 [numthreads(64, 1, 1)]
 void rank(uint3 id: SV_DispatchThreadID)
 {
-    uint slot = grid_thread(id);
-    if (slot >= root.slots)
+    uint slot;
+    if (!listed_slot(grid_thread(id), slot))
         return;
     SceneRoot* s = root.scene;
     CutGpu* cut = root.cut;
@@ -1448,8 +1479,8 @@ void rank(uint3 id: SV_DispatchThreadID)
 [numthreads(64, 1, 1)]
 void measure(uint3 id: SV_DispatchThreadID)
 {
-    uint slot = grid_thread(id);
-    if (slot >= root.slots)
+    uint slot;
+    if (!listed_slot(grid_thread(id), slot))
         return;
     SceneRoot* s = root.scene;
     CutGpu* cut = root.cut;
@@ -1536,8 +1567,8 @@ void resident_groups(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
 [numthreads(64, 1, 1)]
 void own(uint3 id: SV_DispatchThreadID)
 {
-    uint slot = grid_thread(id);
-    if (slot >= root.slots)
+    uint slot;
+    if (!listed_slot(grid_thread(id), slot))
         return;
     SceneRoot* s = root.scene;
     CutGpu* cut = root.cut;
@@ -1660,8 +1691,8 @@ void select(uint3 id: SV_GroupThreadID)
             if (level + 1 < admit_levels() && admit_sum(cut, 4 * (first + i) + 2) != 1)
             {
                 uint* grids = cut.args + ARGS_ADMIT + 6 * level;
-                grids[0] = (root.slots + 63) / 64;
-                for (uint k = 1; k < 6; k++)
+                write_grid(grids, (cut.counters[CUT_LISTED] + 63) / 64);
+                for (uint k = 3; k < 6; k++)
                     grids[k] = 1;
             }
         }
@@ -1687,9 +1718,9 @@ void select(uint3 id: SV_GroupThreadID)
 [numthreads(64, 1, 1)]
 void refine(uint3 id: SV_DispatchThreadID)
 {
-    uint slot = id.x;
     CutGpu* cut = root.cut;
-    if (slot >= root.slots)
+    uint slot;
+    if (!listed_slot(grid_thread(id), slot))
         return;
     SlotCutGpu c = cut.slots[slot];
     if ((c.flags & CUT_OWNER) == 0)
@@ -1727,8 +1758,8 @@ bool admit_builds(CutGpu* cut, uint64_t key)
 [numthreads(64, 1, 1)]
 void admit(uint3 id: SV_DispatchThreadID)
 {
-    uint slot = grid_thread(id);
-    if (slot >= root.slots)
+    uint slot;
+    if (!listed_slot(grid_thread(id), slot))
         return;
     SceneRoot* s = root.scene;
     CutGpu* cut = root.cut;
@@ -1771,8 +1802,8 @@ void admit(uint3 id: SV_DispatchThreadID)
 [numthreads(64, 1, 1)]
 void link(uint3 id: SV_DispatchThreadID)
 {
-    uint slot = grid_thread(id);
-    if (slot >= root.slots)
+    uint slot;
+    if (!listed_slot(grid_thread(id), slot))
         return;
     CutGpu* cut = root.cut;
     SlotCutGpu c = cut.slots[slot];
@@ -1805,8 +1836,8 @@ bool gathers_emissive(InstanceGpu inst, MeshGpu* mesh)
 [numthreads(64, 1, 1)]
 void fill_roots(uint3 id: SV_DispatchThreadID)
 {
-    uint slot = grid_thread(id);
-    if (slot >= root.slots)
+    uint slot;
+    if (!listed_slot(grid_thread(id), slot))
         return;
     SceneRoot* s = root.scene;
     CutGpu* cut = root.cut;
@@ -1886,8 +1917,8 @@ void split(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
 [numthreads(64, 1, 1)]
 void place_lists(uint3 id: SV_DispatchThreadID)
 {
-    uint slot = grid_thread(id);
-    if (slot >= root.slots)
+    uint slot;
+    if (!listed_slot(grid_thread(id), slot))
         return;
     SceneRoot* s = root.scene;
     CutGpu* cut = root.cut;
