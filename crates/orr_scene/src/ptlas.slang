@@ -1092,7 +1092,9 @@ void want(uint3 id: SV_DispatchThreadID)
     bool parted_built = false;
     if (active)
     {
-        if (seen && moved(g, inst.group_index))
+        // Without last frame's transforms, what the copy was last written with tells.
+        bool rekeyed = g.anew != 0 && written && any(st.rt_key != instance_key(g, inst));
+        if (seen && (rekeyed || moved(g, inst.group_index)))
             stable = 0;
         else if (written || holds_runs)
             stable = min(uint(st.stable_frames) + 1, 255u);

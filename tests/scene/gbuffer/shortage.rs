@@ -311,10 +311,11 @@ fn a_mount_that_runs_out_of_memory_ends_and_leaves_nothing() {
     }
 }
 
-/// A pose written in a frame without memory to keep the one before traces where the raster draws
-/// it, in that frame and those after it, or in the next where that one is dropped. It then rests.
+/// A copy placed and posed anew in a frame without memory to keep its transforms from before
+/// traces where the raster draws it and counts as moved, in that frame and those after it, or in
+/// the next where that one is dropped. It then rests.
 #[test]
-fn a_pose_written_without_memory_for_its_motion_moves_what_traces() {
+fn a_copy_moved_without_memory_for_its_motion_moves_what_traces() {
     let _serial = serial();
     let Some(layer) = shortage() else {
         return;
@@ -323,9 +324,12 @@ fn a_pose_written_without_memory_for_its_motion_moves_what_traces() {
     let messages = device().validation_messages();
     let (eye, target) = (DVec3::new(0.2, 0.0, 1.2), DVec3::new(0.2, 0.0, 0.0));
     let shot = |frame| Shot::at(eye, target, frame);
-    let parity = |g: &Frame, what: &str| {
+    let root = |g: &Frame| -> SceneRoot { read_buffer(g.view.scene, 1)[0] };
+    let parity = |g: &Frame, still: u8, what: &str| {
         let r = rays(&g.view, &trace::MODULE, "pixels", 0);
         assert_parity(g, &r, 0.999, what);
+        let copy = read_buffer(root(g).slot_state, 1)[0];
+        assert_eq!(copy.stable_frames, still, "{what}");
     };
     for dropped in [false, true] {
         let mut w = finest_world();
@@ -334,7 +338,11 @@ fn a_pose_written_without_memory_for_its_motion_moves_what_traces() {
         for frame in 1..6 {
             shoot(&mut w, &placed, &shot(frame));
         }
-        let mut f = begin_shot(&mut w, &placed, &shot(6), |s| {
+        let moved = Shot {
+            moved: vec![(0, Affine3::from_translation(Vec3::Y * 0.02))],
+            ..shot(6)
+        };
+        let mut f = begin_shot(&mut w, &placed, &moved, |s| {
             s.transforms(pose, 1, 1).unwrap()[0] = Affine3::from_translation(Vec3::X * 0.4).into();
         });
         let (updated, short) = with_takes(layer, 0, false, false, || f.update_scenes(&mut |_| {}));
@@ -347,12 +355,12 @@ fn a_pose_written_without_memory_for_its_motion_moves_what_traces() {
                 .raster_view(&shot_view(&placed, &shot(6), placed.history))
                 .unwrap();
             wait(f.end(&[]).unwrap());
-            parity(&read_back(&view), "the frame without memory");
+            parity(&read_back(&view), 0, "the frame without memory");
         }
-        parity(&shoot(&mut w, &placed, &shot(7)), "the frame after");
+        let next = shoot(&mut w, &placed, &shot(7));
+        parity(&next, (!dropped).into(), "the frame after");
         let g = shoot(&mut w, &placed, &shot(8));
-        let root: SceneRoot = read_buffer(g.view.scene, 1)[0];
-        let group = read_buffer(root.groups.offset(u64::from(pose.0)), 1)[0];
+        let group = read_buffer(root(&g).groups.offset(u64::from(pose.0)), 1)[0];
         assert_eq!(group.anew, 0, "the pose rests");
     }
     assert_eq!(device().validation_messages(), messages, "see the log");
