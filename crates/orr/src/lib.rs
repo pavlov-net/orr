@@ -1833,7 +1833,7 @@ impl<'a> Frame<'a> {
     /// frame. A camera cut
     /// (`view.camera_cut`, or [`SceneWriter::reset_lighting_history`] since the view's last
     /// render) shows none. A camera that jumps without declaring a cut blurs up to
-    /// the longest straight streak, [`output::MOTION_BLUR_MAX_RADIUS`] of the output width each way.
+    /// the longest straight streak, [`output::PostQuality::motion_blur_radius`] of the output width each way.
     ///
     /// Depth of field blurs every target's radiance by `lens.depth_of_field`. With
     /// [`output::DofPath::Guide`] it runs before ray reconstruction instead, over the radiance

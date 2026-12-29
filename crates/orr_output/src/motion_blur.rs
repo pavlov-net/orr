@@ -13,9 +13,6 @@ use crate::{ChainImages, Image, OverlayFront, Result, ViewOutput};
 /// Pixels across a velocity tile (`TILE` in `motion_blur.slang`).
 const TILE: u32 = 20;
 
-/// The longest half vector of a straight streak, as a fraction of the output width.
-pub const MOTION_BLUR_MAX_RADIUS: f32 = 0.03;
-
 /// Blurring one view's radiance along its screen motion over the open shutter, straight or, where
 /// [`turns`](Self::turns) says so, along an arc.
 #[derive(Clone, Copy, Debug)]
@@ -80,7 +77,7 @@ impl MotionBlurKernels {
     ) -> Root {
         let [width, height] = pass.extent;
         let [tiles_x, tiles_y] = tiles(pass.extent);
-        let max_radius = MOTION_BLUR_MAX_RADIUS * width as f32;
+        let max_radius = pass.output.post.motion_blur_radius * width as f32;
         let [overlay_depth, overlay_motion, overlay_weight] = OverlayFront::indices(pass.overlay);
         let turns = targets.turns.as_ref();
         Root {

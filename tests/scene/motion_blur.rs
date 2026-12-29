@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use orr::lighting::ViewLighting;
-use orr::output::{Exposure, OutputDebug, ViewOutput};
+use orr::output::{Exposure, OutputDebug, PostQuality, ViewOutput};
 use orr::scene::{
     GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Lens, ModelId, Projection, SceneDesc,
     SceneId, TransformGroupDesc, TransformGroupId, ViewHistoryId,
@@ -170,6 +170,7 @@ struct Bed {
     group: TransformGroupId,
     image: Texture,
     frame: u32,
+    post: PostQuality,
 }
 
 impl Bed {
@@ -240,6 +241,7 @@ impl Bed {
             group,
             image,
             frame,
+            post: PostQuality::default(),
         };
         // The view asks for its path pipelines when it first renders.
         let history = bed.r.create_view_history().unwrap();
@@ -315,6 +317,7 @@ impl Bed {
         let output = ViewOutput {
             exposure: Exposure::Manual { ev100: EV100 },
             debug: OutputDebug::Linear,
+            post: self.post,
             ..ViewOutput::default()
         };
         let rendered = f
@@ -455,6 +458,22 @@ fn turning_wheels_match_the_mean_of_the_open_shutter() {
         };
         log::info!("{name}: FLIP {error:.4}");
         assert!(error <= most, "{name}: {error}");
+        if name == "followed" {
+            // The wall passes by some 50 pixels, which the default cuts to 19.
+            let post = PostQuality {
+                motion_blur_radius: 0.08,
+                ..bed.post
+            };
+            let default = std::mem::replace(&mut bed.post, post);
+            let longer = srgb8(&bed.blurred(m, SHUTTER, told, &[]));
+            bed.post = default;
+            let (short, long) = (
+                flip(&reference, &blurred).mean,
+                flip(&reference, &longer).mean,
+            );
+            log::info!("{name} with longer streaks: FLIP {long:.4}, not {short:.4}");
+            assert!(long < 0.6 * short, "{name}: {long} against {short}");
+        }
         if name == "rolling past" {
             // Its axle moves, so a pose or a camera of the wrong frame shows.
             let again = srgb8(&bed.blurred(m, SHUTTER, told, &[-1.0, 0.0]));
