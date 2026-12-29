@@ -33,6 +33,15 @@ void ocean_adjust(SurfaceInput i, OceanGpu* o, float2 at, float footprint, float
     s.own = float4(p.foam, max(1.0 - alpha.y / max(alpha.x, 1e-6), 0.0) * (1.0 - p.foam), atan2(dot(along, b), dot(along, t)), 0.0);
 }
 
+// A quarter of the finest cascade's texel.
+float ocean_normal_step(OceanGpu* o)
+{
+    float texel = o.cascades[0].texel;
+    for (uint k = 1; k < o.cascade_count; k++)
+        texel = min(texel, o.cascades[k].texel);
+    return 0.25 * texel;
+}
+
 /// The ocean as a surface: links at `LinkPoint::Surface`, for the material of an
 /// `OceanDisplacement` entry. Over the material's own water it takes the shading normal from
 /// the cascades at the level the hit's footprint resolves, widens the highlight, along the wind
@@ -48,6 +57,12 @@ public struct OceanSurface : ISurface
         OceanRest rest = ocean_rest(o.center, o.curvature, at);
         float3x3 c = normal_matrix(i.object_to_render);
         ocean_adjust(i, o, at, footprint_width(i.uv[0]), mul(c, rest.along_x), mul(c, rest.up), mul(c, rest.along_z), s);
+    }
+
+    /// A quarter of the finest cascade's texel.
+    override static float normal_step(SurfaceInput i)
+    {
+        return ocean_normal_step((OceanGpu*)i.data);
     }
 
     /// Foam lets no light into the water.
@@ -78,6 +93,12 @@ public struct OceanSheet : ISurface
         // The ray's cone covers the longest stretch of the water along the way it looks.
         float footprint = i.context.cone_width / abs(dot(u.up, i.view_direction));
         ocean_adjust(i, o, u.at, footprint, u.along_x, u.up, u.along_z, s);
+    }
+
+    /// A quarter of the finest cascade's texel.
+    override static float normal_step(SurfaceInput i)
+    {
+        return ocean_normal_step((OceanGpu*)i.data);
     }
 
     /// Foam lets no light into the water.
