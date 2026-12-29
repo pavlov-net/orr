@@ -6,7 +6,7 @@
  * `bun run pictures` downloads them beside their JSON files, where Astro reads them, so each
  * version's site is built with its own copies. dev and build run it first.
  *
- * `bun run pictures:add [--note TEXT] FILE...` pushes pictures to a branch of orr_media,
+ * `bun run pictures:add --note TEXT FILE...` pushes pictures to a branch of orr_media,
  * for a pull request. A picture takes its name from its file, and one that isn't WebP is converted.
  */
 import { mkdtemp, rm } from "node:fs/promises";
@@ -22,8 +22,8 @@ const dir = join(import.meta.dir, "assets/renders");
 interface Picture {
   url: string;
   sha256: string;
-  /** What the picture's caption doesn't say about how it was made. */
-  note?: string;
+  /** How the picture was made, for whoever has to make it again. */
+  note: string;
 }
 
 const sha256 = (bytes: Uint8Array) => new CryptoHasher("sha256").update(bytes).digest("hex");
@@ -45,7 +45,7 @@ async function download(name: string): Promise<boolean> {
 }
 
 /** Uploads the pictures at `paths` in one commit and names each in its JSON file. */
-async function add(paths: string[], note: string | undefined) {
+async function add(paths: string[], note: string) {
   const pictures = await Promise.all(
     paths.map(async (path) => {
       const { name } = parse(path);
@@ -86,7 +86,7 @@ async function add(paths: string[], note: string | undefined) {
     const commit = await git("rev-parse", "HEAD");
     for (const { name, bytes, hash, asset } of pictures) {
       const url = `https://raw.githubusercontent.com/${repo}/${commit}/${asset}`;
-      const picture: Picture = { url, sha256: hash, ...(note && { note }) };
+      const picture: Picture = { url, sha256: hash, note };
       await write(join(dir, `${name}.webp`), bytes);
       await write(join(dir, `${name}.json`), `${JSON.stringify(picture, null, 2)}\n`);
       console.log(`${name}.json`);
@@ -101,7 +101,8 @@ const { values, positionals } = parseArgs({
   allowPositionals: true,
 });
 if (values.add) {
-  if (!positionals.length) throw new Error("usage: bun run pictures:add [--note TEXT] FILE...");
+  if (!values.note || !positionals.length)
+    throw new Error('usage: bun run pictures:add --note "how they were made" FILE...');
   await add(positionals, values.note);
 } else {
   const names = await Array.fromAsync(new Glob("*.json").scan(dir));

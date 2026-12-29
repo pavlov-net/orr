@@ -1,4 +1,5 @@
 {
   "url": "https://raw.githubusercontent.com/pavlov-net/orr_media/9a615636d3496f9f1506a1b6f79b332c42489bc0f40b028f84381d930b749d9d/docs/sky-sunset.dd690da645a83d51.webp",
-  "sha256": "dd690da645a83d5119ae7b5dc92ebe15bcb1e1a6dd982d45c8b88c12e73871e0"
+  "sha256": "dd690da645a83d5119ae7b5dc92ebe15bcb1e1a6dd982d45c8b88c12e73871e0",
+  "note": "bun run renders, orr 151961d6; the GPU wasn't noted"
 }

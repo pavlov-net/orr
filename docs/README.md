@@ -40,16 +40,21 @@ SHA-256.
 To add or replace one, with git set up to push to orr_media:
 
 ```sh
-bun run pictures:add path/to/glass-bar.png
+bun run pictures:add --note "scene-viewer examples/usd/glass_bar.usda --camera Bar --ev100 9, orr 25026e0d, RTX 5090, DLSS ray reconstruction" path/to/glass-bar.png
 ```
+
+The note goes into the JSON file, for whoever has to make the picture again: the command, orr's commit,
+the GPU and the denoiser, and anything that isn't in orr, such as a camera of your own. It holds for
+every file given. Add the picture at the size it was rendered: the build makes the smaller ones that
+pages show.
 
 This converts the picture to WebP unless it already is, pushes it to a new branch of orr_media under
 the file's name and a hash of its content, and writes the JSON file for you to commit here. Open the
 pull request in orr_media that it links to, which shows the picture. The JSON file names the
 picture's commit in that pull request, which GitHub keeps, so the two pull requests can merge in
-either order. The picture is **public from the push on**, before any review. `--note "..."` keeps
-something about how it was made that its caption doesn't say. Show only assets whose license allows
-it, and credit them in the caption.
+either order. The picture is **public from the push on**, before any review, and for good: GitHub
+keeps a pull request's commits even after a force push, and only its support can remove them. Show
+only assets whose license allows it, and credit them in the caption.
 
 `bun run dev` and `bun run build` download the pictures they don't have yet, and fail on one that is
 missing, isn't WebP or doesn't match its hash. Each version's site is built with its own copies, so

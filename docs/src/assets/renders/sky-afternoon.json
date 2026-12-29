@@ -1,4 +1,5 @@
 {
   "url": "https://raw.githubusercontent.com/pavlov-net/orr_media/9a615636d3496f9f1506a1b6f79b332c42489bc0f40b028f84381d930b749d9d/docs/sky-afternoon.97b95f59e94f3b4d.webp",
-  "sha256": "97b95f59e94f3b4d79c359c965d3d12064cb6c325ee6dead202a189ea6fff777"
+  "sha256": "97b95f59e94f3b4d79c359c965d3d12064cb6c325ee6dead202a189ea6fff777",
+  "note": "bun run renders, orr 151961d6; the GPU wasn't noted"
 }
