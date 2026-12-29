@@ -205,7 +205,13 @@ fn a_ball_across_a_floors_straight_way_to_a_lamp_passes_its_chain_on() {
         focus: None,
     };
     let patch = pixel_of(&spec, below_floor);
-    for (photons, tolerance) in [(true, 0.15), (false, 0.04)] {
+    let (direct, caustics) = (LightingDebugView::DirectOnly, LightingDebugView::Caustics);
+    // Without photons there is no caustic grid to view, and 64 frames of the paths' own light vary
+    // by 4% over the wider patch, which still lies inside the ball's shade.
+    for (photons, views, frames, radius, tolerance) in [
+        (true, &[direct, caustics][..], 256, 4, 0.15),
+        (false, &[direct][..], 1024, 8, 0.04),
+    ] {
         let mut bed = Bed::with(spec.clone());
         if photons {
             make_up_for_pauses(&mut bed);
@@ -213,15 +219,15 @@ fn a_ball_across_a_floors_straight_way_to_a_lamp_passes_its_chain_on() {
             bed.set_caustics(|c| c.photons = 0);
         }
         let mut sum = [0.0; 3];
-        for debug_view in [LightingDebugView::DirectOnly, LightingDebugView::Caustics] {
+        for &debug_view in views {
             let view = ViewLighting {
                 camera_medium: Some(bed.material(CLEAR_POOL)),
                 debug_view,
                 ..first_vertex()
             };
             // The few photons the ball's shade on the floor gets a frame converge over these.
-            let image = render_paths(&mut bed, &paths(view), 256, 1);
-            for (s, radiance) in sum.iter_mut().zip(image.around(patch, 4)) {
+            let image = render_paths(&mut bed, &paths(view), frames, 1);
+            for (s, radiance) in sum.iter_mut().zip(image.around(patch, radius)) {
                 *s += radiance;
             }
         }
