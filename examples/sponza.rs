@@ -69,7 +69,6 @@ use orr_atmosphere::presets::solar_disc;
 use orr_atmosphere::{Atmosphere, AtmosphereState};
 use orr_cook::{ArchiveSpec, AssetSpec, GltfSettings, Manifest, Source};
 use orr_examples::fetch::{TempDir, download_all};
-use orr_examples::film::{self, Film};
 use orr_examples::fly::{Camera, note_view};
 use orr_examples::grade::GradeFile;
 use orr_examples::linked::KERNELS;
@@ -305,8 +304,6 @@ fn run(options: &Options) -> Option<Screenshot> {
             })
         }
     };
-    let path = CameraPath::for_film(options, &camera);
-    let mut film = Film::new(options, path.seconds());
     let mut sun = options.value("--sun").map_or(SUN_ANGLES, parse_sun);
     let reference = options.has("--reference");
     let update_block = options.value("--update-block").map_or_else(
@@ -335,9 +332,9 @@ fn run(options: &Options) -> Option<Screenshot> {
     let (gltf, copied) = fetch(options);
 
     let gpu = device();
-    let mut window = options
-        .windowed()
-        .then(|| Window::new(&title(&camera), extent[0], extent[1]).lock_on_click());
+    let path = CameraPath::for_film(options, &camera);
+    let mut window = (!options.headless)
+        .then(|| Window::for_run_along(options, &title(&camera), extent, path).lock_on_click());
     let desc = RendererDesc {
         kernels: &KERNELS,
         ..RendererDesc::default()
@@ -351,14 +348,9 @@ fn run(options: &Options) -> Option<Screenshot> {
     let mut grade = options
         .value("--grade")
         .map(|p| GradeFile::new(Path::new(p), TONEMAP));
-    let mut display = film::open_display(
-        window.as_ref(),
-        film.as_mut(),
-        gpu,
-        &request(hdr),
-        extent,
-        desc.frames_in_flight,
-    );
+    let mut display = window
+        .as_ref()
+        .map(|w| w.open_display(gpu, &request(hdr), desc.frames_in_flight));
     let mut frame_generation = FrameGenerationSwitch::new(display.as_mut(), options);
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     if reconstruction != Reconstruction::Off {
@@ -489,9 +481,11 @@ fn run(options: &Options) -> Option<Screenshot> {
         AccumulatedImage::Mean,
     )
     .expect("accumulator");
-    let mut overlay = Overlay::new(desc.frames_in_flight);
+    let mut overlay = Overlay::for_run(options, desc.frames_in_flight);
     let mut perf = Perf::default();
-    let frames = options.frame_count(film.as_ref(), HEADLESS_FRAMES);
+    let frames = options
+        .frames
+        .or_else(|| options.headless.then_some(HEADLESS_FRAMES));
     let started = Instant::now();
     let mut previous = 0.0;
     let mut last: Option<(u64, TimelinePoint)> = None;
@@ -500,12 +494,9 @@ fn run(options: &Options) -> Option<Screenshot> {
         if frames.is_some_and(|n| i >= n) {
             break;
         }
-        let t = options.clock(film.as_ref(), i, started);
+        let t = options.clock(i, started);
         let dt = t - previous;
         previous = t;
-        if let Some(film) = &film {
-            camera = path.at(film.film_seconds(i));
-        }
         if let Some(w) = window.as_mut() {
             if !w.pump_showing_paths(&renderer) {
                 break;
@@ -556,15 +547,13 @@ fn run(options: &Options) -> Option<Screenshot> {
         };
         perf.add(dt, renderer.stats());
 
-        let mut f = film::begin_frame(
-            film.as_mut(),
-            &mut renderer,
-            FrameDesc {
+        let mut f = renderer
+            .begin_frame(FrameDesc {
                 time,
                 scenes: &listed,
                 display: display.as_mut(),
-            },
-        );
+            })
+            .expect("begin frame");
         let id = f.id();
         let telemetry = f.exposure_telemetry(history);
         let (extent, target) = match (&headless_target, f.display()) {
@@ -642,10 +631,7 @@ fn run(options: &Options) -> Option<Screenshot> {
         let mut average = average
             .hook(f.id(), extent, false)
             .expect("accumulate hook");
-        let mut ui = |pass: &mut UiPass<'_, '_>| match &mut film {
-            Some(film) => film.paint(pass, id),
-            None => overlay.paint(pass, id),
-        };
+        let mut ui = |pass: &mut UiPass<'_, '_>| overlay.paint(pass, id);
         let mut hooks = ViewHooks {
             scene_referred: options
                 .record
@@ -682,9 +668,6 @@ fn run(options: &Options) -> Option<Screenshot> {
             .expect("render queue")
             .wait(point, Duration::from_secs(10))
             .expect("wait");
-    }
-    if let Some(film) = film {
-        film.finish(&mut renderer, display.take().expect("the film's display"));
     }
     let captured = last
         .filter(|_| capture)

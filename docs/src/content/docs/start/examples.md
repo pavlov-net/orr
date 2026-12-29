@@ -108,10 +108,11 @@ take:
 - `--record FILE`: an `.mp4`, `.mov`, or `.mkv` video, or `NAME.png` for images numbered
   `NAME-00000.png` and on.
 - `--fps N`: frames per second, 60 by default.
-- `--frames N`: how many frames the film has. Without it the film lasts as long as the camera's path.
+- `--frames N`: how many frames the film has. Without it the film lasts as long as the camera's path,
+  or 10 seconds where the camera has none.
 - `--settle N`: frames rendered before the first one recorded, two seconds of them by default, while
   textures stream in, exposure adapts, and ray reconstruction gathers its history.
-- `--readout`: show the GPU's and CPU's time per frame in the film.
+- `--extent WxH`: the film's size in pixels, except in `scene-viewer`, where `--width` sets it.
 - `--hdr`: record HDR10 (PQ, Rec.2020, 10 bits) instead of SDR.
 - `--ffmpeg FILE`: the `ffmpeg` to use, where it isn't on your `PATH`.
 - `--path FILE`: the camera's path, in `scene-viewer`, `sponza`, `terrain`, and `nvidia-forest`.

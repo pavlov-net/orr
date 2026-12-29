@@ -57,6 +57,8 @@ pub struct Display {
     _watch: Option<DisplayWatch>,
     slots: Vec<Slot>,
     begun: Option<Begun>,
+    /// Told of each frame handed to the present thread, and when the frame began.
+    watcher: Option<Sender<(u64, Instant)>>,
     latency: Option<LowLatency>,
     /// The consumer's low-latency request: on, boost.
     low_latency: (bool, bool),
@@ -173,6 +175,7 @@ impl Encoded {
 
 struct Begun {
     frame: u64,
+    at: Instant,
     slot: usize,
     display: ResolvedDisplay,
     extent: [u32; 2],
@@ -436,6 +439,7 @@ impl Display {
     /// No frame is dropped: once `images` of them (at least 1) are held or not yet received, the
     /// display waits for one to be dropped, and with it the frames after, so receive on another
     /// thread than the one that renders. Once the receiver is gone, frames go nowhere.
+    /// An image that fails ends the receiver's, and the next [`Self::begin_frame`] says why.
     /// It has no frame generation, which paces images for a screen.
     pub fn offscreen(
         gpu: &Device,
@@ -514,6 +518,7 @@ impl Display {
                 recorded: 0,
             }),
             begun: None,
+            watcher: None,
             latency,
             low_latency: (false, false),
             applied_latency: None,
@@ -530,6 +535,13 @@ impl Display {
             #[cfg(all(windows, feature = "pcl-stats"))]
             _pcl_stats: None,
         })
+    }
+
+    /// The id of each frame handed to [`Self::present`] from now on, and when the frame began.
+    pub(crate) fn watch_frames(&mut self) -> Receiver<(u64, Instant)> {
+        let (watcher, frames) = mpsc::channel();
+        self.watcher = Some(watcher);
+        frames
     }
 
     /// The window's size, from any thread; `None` for an offscreen display. A Wayland window needs
@@ -767,6 +779,7 @@ impl Display {
         s.recorded = 0;
         self.begun = Some(Begun {
             frame,
+            at: Instant::now(),
             slot,
             display,
             extent,
@@ -1018,6 +1031,10 @@ impl Display {
             self.shared.lock().pending[b.slot] = false;
             return Err(Error::Thread("the present thread has stopped".into()));
         }
+        if let Some(watcher) = &self.watcher {
+            // The recording may be over.
+            let _ = watcher.send((b.frame, b.at));
+        }
         Ok(())
     }
 
@@ -1175,6 +1192,11 @@ impl Presenter {
         orr_gpu::name_thread!("orr present");
         while let Ok(job) = jobs.recv() {
             let result = self.present(&job);
+            if let (Err(e), Screen::Offscreen(screen)) = (&result, &mut self.screen) {
+                // What reads the images may notice before the next `begin_frame` returns it.
+                log::error!("frame {} has no image: {e}", job.frame);
+                screen.end();
+            }
             let refresh = self.screen.refresh();
             let mut state = shared.lock();
             state.pending[job.slot] = false;

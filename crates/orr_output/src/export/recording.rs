@@ -54,11 +54,11 @@ pub struct FrameTimes {
 ///
 /// Make it before anything slow, since it checks that the file can be written, then:
 ///
-/// 1. [`Self::open_display`], and render each frame into that display.
-/// 2. For each of [`Self::rendered`] frames, call [`Self::update`], begin the frame at
-///    [`Self::time`], and tell [`Self::begin`] its id.
-/// 3. After the last, [`Self::update`], wait until it completes, begin and end an empty frame, which
-///    reads the figures of those before it, [`Self::update`] again and [`Self::finish`].
+/// 1. [`Self::open_display`].
+/// 2. Until [`Self::done`], render frame after frame into that display, the `i`th at [`Self::time`],
+///    and call [`Self::update`] between them. The few after the film's last aren't in it: it waits
+///    for the last one's times.
+/// 3. [`Self::finish`].
 ///
 /// The file has `partial` in its name until it is whole, so what an interrupted run leaves can't be
 /// taken for the film.
@@ -71,14 +71,16 @@ pub struct Recording {
     kind: Kind,
     writer: Option<JoinHandle<Result<(), String>>>,
     busy: GpuBusy,
-    /// The id of the first frame rendered.
-    first: Option<u64>,
-    /// Of each frame begun, those that settle included.
+    /// The id of each frame the display is given, and when it began.
+    shown: Option<Receiver<(u64, Instant)>>,
+    /// What `shown` has sent, in order.
+    frames: Vec<(u64, Instant)>,
+    /// Of each frame to render, those that settle included.
     times: Vec<FrameTimes>,
-    /// How many of the frames have completed, so that their times are whole.
+    /// How many of the frames have had their figures.
     completed: usize,
-    /// When the last frame began.
-    last: Option<Instant>,
+    /// The id of the last frame that had them, of the film or not.
+    newest: u64,
 }
 
 impl Recording {
@@ -100,10 +102,11 @@ impl Recording {
             kind: Kind::of(&desc).map_err(failed)?,
             writer: None,
             busy: GpuBusy::default(),
-            first: None,
-            times: Vec::new(),
+            shown: None,
+            frames: Vec::new(),
+            times: vec![FrameTimes::default(); (desc.settle + desc.frames) as usize],
             completed: 0,
-            last: None,
+            newest: 0,
             desc,
         })
     }
@@ -127,8 +130,9 @@ impl Recording {
             encoding: self.desc.hdr.then_some(OutputFormat::Hdr10Pq),
             ..DisplayRequest::default()
         };
-        let (display, images) =
+        let (mut display, images) =
             Display::offscreen(gpu, extent, &request, frames_in_flight, IMAGES)?;
+        self.shown = Some(display.watch_frames());
         let (desc, kind) = (self.desc.clone(), self.kind);
         let write = move || {
             orr_gpu::name_thread!("orr recording");
@@ -140,16 +144,6 @@ impl Recording {
             .map_err(|e| Error::Thread(e.to_string()))?;
         self.writer = Some(thread);
         Ok(display)
-    }
-
-    /// What it records.
-    pub fn desc(&self) -> &RecordingDesc {
-        &self.desc
-    }
-
-    /// Frames to render: those that settle and the film's.
-    pub fn rendered(&self) -> u64 {
-        self.desc.settle + self.desc.frames
     }
 
     /// Rendered frame `i`'s time from the first one's. It steps by exactly the film's frame time.
@@ -166,62 +160,54 @@ impl Recording {
         i.saturating_sub(self.desc.settle) as f64 / f64::from(self.desc.rate)
     }
 
-    /// Tells it that the next frame to render has begun, with orr's frame id `id`. Ids of a
-    /// recording's frames follow one another.
-    pub fn begin(&mut self, id: u64) {
-        self.lap();
-        self.first.get_or_insert(id);
-        self.times.push(FrameTimes::default());
-    }
-
-    /// Ends the time of the frame begun last.
-    fn lap(&mut self) {
-        let now = Instant::now();
-        if let (Some(last), Some(times)) = (self.last.replace(now), self.times.last_mut()) {
-            times.recording_ms = (now - last).as_secs_f64() * 1e3;
-        }
-    }
-
     /// Takes the figures of the frames that completed since the last call, each frame's once and in
     /// order, as the renderer's `completed_stats` gives them. Fails if the file can't be written any
     /// further.
     pub fn update(&mut self, completed: &[FrameStats]) -> Result<()> {
+        let shown = self.shown.iter().flat_map(Receiver::try_iter);
+        self.frames.extend(shown);
         for stats in completed {
+            self.newest = stats.frame;
             let gpu_ms = self.busy.add(&stats.gpu);
-            let n = self.first.and_then(|first| stats.frame.checked_sub(first));
-            if let Some(times) = n.and_then(|n| self.times.get_mut(n as usize)) {
+            let n = self.frames.binary_search_by_key(&stats.frame, |f| f.0);
+            if let Ok(n) = n
+                && let Some(times) = self.times.get_mut(n)
+            {
                 times.gpu_ms = gpu_ms;
                 times.cpu_ms = stats.cpu_work().as_secs_f64() * 1e3;
                 self.completed += 1;
             }
         }
+        let rendering = self.frames.len() < self.times.len();
         match &self.writer {
             // The film's last image ends it too.
-            Some(w) if w.is_finished() && (self.times.len() as u64) < self.rendered() => {
-                self.join()
-            }
+            Some(w) if w.is_finished() && rendering => self.join(),
             _ => Ok(()),
         }
     }
 
-    /// Times of the frames completed so far, those that settle included, oldest first: for a readout
-    /// over the film.
-    pub fn times(&self) -> &[FrameTimes] {
-        &self.times[..self.completed]
+    /// Whether every frame of the film has completed.
+    pub fn done(&self) -> bool {
+        let count = self.times.len();
+        // The last frame takes until the one after it begins.
+        self.frames.len() > count && self.newest >= self.frames[count - 1].0
     }
 
     /// Waits until the film is written, and writes its frames' times beside it, to `NAME.times.csv`.
-    /// `display` is the one [`Self::open_display`] made.
-    pub fn finish(mut self, display: Display) -> Result<Recorded> {
-        self.lap();
-        // Ends its present thread, once that has sent every image, and with it the writer.
-        drop(display);
+    /// Fails if it isn't [`Self::done`], or if [`Self::update`] missed a frame's figures.
+    pub fn finish(mut self) -> Result<Recorded> {
+        if !self.done() {
+            return Err(self.failed("its frames haven't all been rendered".into()));
+        }
         self.join()?;
         let missing = self.times.len() - self.completed;
         if missing > 0 {
             return Err(self.failed(format!(
                 "the film is written, but not its times: `update` never had those of {missing} frames"
             )));
+        }
+        for (times, at) in self.times.iter_mut().zip(self.frames.windows(2)) {
+            times.recording_ms = (at[1].1 - at[0].1).as_secs_f64() * 1e3;
         }
         let times = self.times.split_off(self.desc.settle as usize);
         let times_path = self.desc.path.with_extension("times.csv");

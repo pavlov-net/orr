@@ -1,10 +1,12 @@
 //! An offscreen display through `orr::Renderer`: every frame's image comes out once and in order,
 //! as the display encodes it, however slowly they are taken, and the renderer gives each frame's
-//! figures once.
+//! figures once. And a recording of such a display.
 
 use std::time::Duration;
 
-use orr::output::{CalibrationPattern, Display, DisplayImage, DisplayRequest};
+use orr::output::{
+    CalibrationPattern, Display, DisplayImage, DisplayRequest, Recording, RecordingDesc,
+};
 use orr::scene::FrameTime;
 use orr::{FrameDesc, Renderer};
 use orr_gpu::OutputFormat;
@@ -89,5 +91,58 @@ fn offscreen_images_come_out_whole_and_in_order() {
         assert_eq!(figures, ids);
         wait(last.unwrap());
     }
+    assert_clean();
+}
+
+#[test]
+fn a_recording_holds_its_frames_and_their_times() {
+    let gpu = device();
+    let desc = renderer_desc();
+    let mut renderer = Renderer::new(gpu, desc).unwrap();
+    let folder = std::env::temp_dir().join(format!("orr-recording-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut recording = Recording::new(RecordingDesc {
+        path: folder.join("film.png"),
+        rate: 24,
+        frames: 3,
+        settle: 2,
+        hdr: false,
+        ffmpeg: "ffmpeg".into(),
+    })
+    .unwrap();
+    let mut display = (recording.open_display(gpu, EXTENT, desc.frames_in_flight)).unwrap();
+    let mut last = None;
+    for i in 0.. {
+        recording.update(renderer.completed_stats()).unwrap();
+        if recording.done() {
+            break;
+        }
+        let mut f = renderer
+            .begin_frame(FrameDesc {
+                time: recording.time(i),
+                scenes: &[],
+                display: Some(&mut display),
+            })
+            .unwrap();
+        let nits = patch(i + 1);
+        f.pattern(CalibrationPattern::PaperWhite { nits }).unwrap();
+        last = Some(f.end().unwrap());
+    }
+    let film = recording.finish().unwrap();
+    wait(last.unwrap());
+    drop(display);
+
+    assert_eq!(film.times.len(), 3);
+    assert!(film.times.iter().all(|t| t.recording_ms > 0.0));
+    let rows = std::fs::read_to_string(&film.times_path).unwrap();
+    assert_eq!(rows.lines().count(), 4, "{rows}");
+    let mut files: Vec<_> = (std::fs::read_dir(&folder).unwrap())
+        .map(|f| f.unwrap().file_name().into_string().unwrap())
+        .collect();
+    files.sort();
+    let named = ["film-00000.png", "film-00001.png", "film-00002.png"];
+    assert_eq!(files[..3], named);
+    assert_eq!(files[3..], ["film.times.csv"]);
+    std::fs::remove_dir_all(&folder).unwrap();
     assert_clean();
 }

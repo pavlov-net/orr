@@ -8,8 +8,8 @@
 //! renders the accumulation reference at 64 bounces and 64 dielectric vertices, without a denoiser.
 //! Headless runs keep the camera still, render 480 x 270 for 120 frames unless told otherwise
 //! and write the last frame as a PNG; windowed runs with `--out` write their last frame as the
-//! window shows it, overlay included. `--record FILE` writes a film of the orbit instead
-//! (`orr_examples::film` describes its flags).
+//! window shows it, overlay included. `--record FILE` writes a film along the orbit
+//! instead (`orr_examples::film` describes its flags).
 
 use std::time::{Duration, Instant};
 
@@ -23,7 +23,6 @@ use orr::output::{
 };
 use orr::scene::{FrameTime, Lens, Projection, RendererDesc, TextureFilter};
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
-use orr_examples::film::{self, Film};
 use orr_examples::linked::KERNELS;
 use orr_examples::overlay::Overlay;
 use orr_examples::scene::{FOV_Y, Showcase, TARGET, orbit_eye};
@@ -34,8 +33,6 @@ const HEADLESS_EXTENT: [u32; 2] = [480, 270];
 const HEADLESS_FRAMES: u64 = 120;
 /// Radians per second.
 const ORBIT_RATE: f64 = 0.2;
-/// How long a film is without `--frames`: once around.
-const FILM_SECONDS: f64 = std::f64::consts::TAU / ORBIT_RATE;
 /// Where a still camera stands on the orbit, radians.
 pub(crate) const STILL_ANGLE: f64 = 1.3;
 /// Frames a still camera renders before it starts averaging, while exposure settles.
@@ -53,23 +50,16 @@ fn main() {
 
 /// Runs the example; headless runs and runs with `--out` return their last frame.
 pub(crate) fn run(options: &Options) -> Option<Screenshot> {
-    let mut film = Film::new(options, FILM_SECONDS);
     let gpu = device();
-    let mut window = options
-        .windowed()
-        .then(|| Window::new("orr viewer", 1920, 1080));
+    let mut window = (!options.headless)
+        .then(|| Window::for_run(options, "orr viewer", options.extent([1920, 1080])));
     let desc = RendererDesc {
         kernels: &KERNELS,
         ..RendererDesc::default()
     };
-    let mut display = film::open_display(
-        window.as_ref(),
-        film.as_mut(),
-        gpu,
-        &DisplayRequest::default(),
-        options.extent([1920, 1080]),
-        desc.frames_in_flight,
-    );
+    let mut display = window
+        .as_ref()
+        .map(|w| w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight));
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     let reference = options.has("--reference");
     if !options.headless && !reference {
@@ -97,7 +87,7 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
         )
         .expect("headless target")
     });
-    let mut overlay = Overlay::new(desc.frames_in_flight);
+    let mut overlay = Overlay::for_run(options, desc.frames_in_flight);
     let capture = options.headless || options.out.is_some();
     let still = options.headless || options.has("--still");
     let mut average = Accumulator::new(
@@ -117,7 +107,9 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     } else {
         ViewLighting::default()
     };
-    let frames = options.frame_count(film.as_ref(), HEADLESS_FRAMES);
+    let frames = options
+        .frames
+        .or_else(|| options.headless.then_some(HEADLESS_FRAMES));
     let started = Instant::now();
     let mut previous = 0.0;
     let mut last: Option<(u64, TimelinePoint)> = None;
@@ -131,7 +123,7 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
             break;
         }
         let final_frame = frames.is_some_and(|n| i + 1 == n);
-        let t = options.clock(film.as_ref(), i, started);
+        let t = options.clock(i, started);
         let time = FrameTime {
             absolute: fixed_time(frame + 1).absolute + t,
             delta: (t - previous) as f32,
@@ -140,19 +132,17 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
         let angle = if still {
             STILL_ANGLE
         } else {
-            0.9 + film.as_ref().map_or(t, |film| film.film_seconds(i)) * ORBIT_RATE
+            0.9 + t * ORBIT_RATE
         };
         let eye = orbit_eye(angle);
 
-        let mut f = film::begin_frame(
-            film.as_mut(),
-            &mut renderer,
-            FrameDesc {
+        let mut f = renderer
+            .begin_frame(FrameDesc {
                 time,
                 scenes: &listed,
                 display: display.as_mut(),
-            },
-        );
+            })
+            .expect("begin frame");
         let id = f.id();
         let telemetry = f.exposure_telemetry(history);
         let (extent, target) = match (&headless_target, f.display()) {
@@ -193,10 +183,7 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
         let mut average = average
             .hook(f.id(), extent, false)
             .expect("accumulate hook");
-        let mut ui = |pass: &mut orr::output::UiPass<'_, '_>| match &mut film {
-            Some(film) => film.paint(pass, id),
-            None => overlay.paint(pass, id),
-        };
+        let mut ui = |pass: &mut orr::output::UiPass<'_, '_>| overlay.paint(pass, id);
         let mut hooks = ViewHooks {
             scene_referred: still.then_some(&mut average as &mut dyn FnMut(&mut HookPass<'_, '_>)),
             ui: Some(&mut ui),
@@ -215,9 +202,6 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
             .expect("render queue")
             .wait(point, Duration::from_secs(10))
             .expect("wait");
-    }
-    if let Some(film) = film {
-        film.finish(&mut renderer, display.take().expect("the film's display"));
     }
     let captured = last
         .filter(|_| capture)

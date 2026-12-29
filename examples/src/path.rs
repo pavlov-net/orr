@@ -12,11 +12,13 @@ use crate::fly::Camera;
 const ORBIT_RATE: f64 = 20.0;
 
 /// How long [`CameraPath::orbit`] takes, in s.
-pub const ORBIT_SECONDS: f64 = 360.0 / ORBIT_RATE;
+const ORBIT_SECONDS: f64 = 360.0 / ORBIT_RATE;
 /// How long [`CameraPath::ahead`] takes, in s.
-pub const AHEAD_SECONDS: f64 = 10.0;
+const AHEAD_SECONDS: f64 = 10.0;
 /// m/s [`CameraPath::ahead`] walks at.
 const AHEAD_SPEED: f64 = 1.2;
+/// Seconds between the keys of [`CameraPath::over`].
+const OVER_STEP: f64 = 1.0 / 60.0;
 
 /// Where a film's camera is at each time.
 pub struct CameraPath(Way);
@@ -40,15 +42,16 @@ impl CameraPath {
     /// at 0. `#` starts a comment.
     pub fn from_options(options: &Options) -> Option<Self> {
         let path = Path::new(options.value("--path")?);
-        assert!(options.record.is_some(), "--path is a film's, for --record");
         let text =
             std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         Some(Self::parse(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display())))
     }
 
-    /// The path of a film that starts from `camera`: `--path`'s, or [`CameraPath::ahead`].
-    pub fn for_film(options: &Options, camera: &Camera) -> Self {
-        Self::from_options(options).unwrap_or_else(|| Self::ahead(camera))
+    /// The path of a film that starts from `camera`: `--path`'s, or [`CameraPath::ahead`]. `None`
+    /// without `--record`.
+    pub fn for_film(options: &Options, camera: &Camera) -> Option<Self> {
+        options.record.as_ref()?;
+        Some(Self::from_options(options).unwrap_or_else(|| Self::ahead(camera)))
     }
 
     fn parse(text: &str) -> Result<Self, String> {
@@ -106,6 +109,22 @@ impl CameraPath {
             (t, [at.x, at.y, at.z, yaw, pitch, fov])
         });
         Self(Way::Keys(keys.into()))
+    }
+
+    /// This path with its cameras raised by `heights`, in m, one for each camera it is given.
+    #[must_use]
+    pub fn over(self, heights: impl FnOnce(&[Camera]) -> Vec<f64>) -> Self {
+        let steps = (self.seconds() / OVER_STEP).ceil();
+        let times = (0..=steps as u32).map(|i| self.seconds() * f64::from(i) / steps);
+        let cameras: Vec<Camera> = times.clone().map(|t| self.at(t)).collect();
+        let keys = times.zip(&cameras).zip(heights(&cameras));
+        let keys = keys.map(|((t, camera), height)| {
+            let at = camera.position + DVec3::Y * height;
+            let [yaw, pitch, fov] =
+                [camera.yaw, camera.pitch, camera.fov_y].map(|a| f64::from(a).to_degrees());
+            (t, [at.x, at.y, at.z, yaw, pitch, fov])
+        });
+        Self(Way::Keys(keys.collect()))
     }
 
     /// How long it takes, in s.
@@ -203,6 +222,25 @@ mod tests {
         let z = |t: f64| f64::from(path.at(t).pitch);
         let (before, after) = (z(2.0) - z(1.999), z(2.001) - z(2.0));
         assert!((before - after).abs() < 1e-5, "{before} {after}");
+    }
+
+    #[test]
+    fn a_path_over_the_ground_keeps_its_height_from_it() {
+        let hill = |x: f64| 3.0 * (0.4 * x).sin();
+        let heights = |cameras: &[Camera]| cameras.iter().map(|c| hill(c.position.x)).collect();
+        let text = "0 0,1.7,0,-90,0,60\n4 8,1.7,2,-90,0,60\n";
+        let [level, over] = [(); 2].map(|()| CameraPath::parse(text).unwrap());
+        let over = over.over(heights);
+        assert_eq!(over.seconds(), 4.0);
+        for t in [0.0, 1.003, 2.5, 4.0] {
+            let (a, b) = (level.at(t), over.at(t));
+            assert!((a.position.x - b.position.x).abs() < 1e-3, "{t}");
+            assert!(
+                (b.position.y - hill(b.position.x) - 1.7).abs() < 1e-3,
+                "{t}"
+            );
+            assert!((a.yaw - b.yaw).abs() < 1e-5, "{t}");
+        }
     }
 
     #[test]

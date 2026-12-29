@@ -206,20 +206,19 @@ let mut recording = Recording::new(RecordingDesc {
 })?;
 let mut display = recording.open_display(&gpu, [1920, 1080], frames_in_flight)?;
 
-for i in 0..recording.rendered() {
+for i in 0.. {
     recording.update(renderer.completed_stats())?;
+    if recording.done() {
+        break;
+    }
     let mut f = renderer.begin_frame(FrameDesc {
         time: recording.time(i), // Steps by exactly 1/60 s, however long a frame takes.
         scenes: &[scene],
         display: Some(&mut display),
     })?;
-    recording.begin(f.id());
     // Update the scene and render the view, then `f.end()`.
 }
-recording.update(renderer.completed_stats())?;
-// Wait for the last frame, then begin and end an empty one, which reads the last figures.
-recording.update(renderer.completed_stats())?;
-let film = recording.finish(display)?;
+let film = recording.finish()?;
 ```
 
 `examples/src/film.rs` is a complete use of it. To take the images yourself, for an encoder of your own

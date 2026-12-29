@@ -34,7 +34,7 @@ use test_util::denoiser::oidn_weights;
 #[cfg(feature = "jolt")]
 use orr_jolt as _;
 
-use crate::film::Film;
+use crate::film::Record;
 use crate::shaders::types::{ForestLand, Meadow, Mountains};
 
 pub mod creature;
@@ -397,14 +397,14 @@ pub fn report_dir() -> PathBuf {
 /// How an example runs.
 #[derive(Clone, Debug)]
 pub struct Options {
-    /// Frames to render; `None` runs until the window closes.
+    /// Frames to render; `None` runs until the window closes, or its film is written.
     pub frames: Option<u64>,
     /// No window: render offscreen and capture the last frame.
     pub headless: bool,
     /// Where `main` writes the headless capture.
     pub out: Option<PathBuf>,
-    /// No window: write a film ([`Film`]) here.
-    pub record: Option<PathBuf>,
+    /// The window writes this film instead of opening.
+    pub record: Option<Record>,
     /// Arguments the example reads itself.
     pub rest: Vec<String>,
 }
@@ -418,7 +418,8 @@ impl Options {
         options
     }
 
-    /// [`Options::from_args`] with `[--record FILE]`, for an example that makes a [`Film`] of it.
+    /// [`Options::from_args`] with `[--record FILE]`, for an example whose window is
+    /// [`Window::for_run`](window::Window::for_run)'s.
     pub fn from_args_or_record() -> Self {
         let mut o = Options {
             frames: None,
@@ -427,6 +428,7 @@ impl Options {
             record: None,
             rest: Vec::new(),
         };
+        let mut record = None;
         let mut args = std::env::args().skip(1);
         while let Some(a) = args.next() {
             match a.as_str() {
@@ -440,10 +442,17 @@ impl Options {
                 }
                 "--out" => o.out = Some(args.next().expect("--out takes a path").into()),
                 "--record" => {
-                    o.record = Some(args.next().expect("--record takes a path").into());
+                    record = Some(args.next().expect("--record takes a path").into());
                 }
                 _ => o.rest.push(a),
             }
+        }
+        if let Some(file) = record {
+            o.record = Some(Record::new(&o, file));
+            // They are the film's.
+            o.frames = None;
+        } else {
+            assert!(!o.has("--path"), "--path is a film's, for --record");
         }
         o
     }
@@ -462,31 +471,26 @@ impl Options {
     /// Waits for the path tracing kernels when the run counts or captures frames, so each is lit.
     /// A window left to run stays live while they compile.
     pub fn wait_for_paths(&self, renderer: &mut Renderer) {
-        if !self.windowed() || self.frames.is_some() || self.out.is_some() {
+        let counts = self.frames.is_some() || self.record.is_some();
+        if self.headless || counts || self.out.is_some() {
             renderer.wait_paths().expect("path kernels");
         }
     }
 
-    /// Whether the run has a window.
-    pub fn windowed(&self) -> bool {
-        !self.headless && self.record.is_none()
-    }
-
-    /// Seconds from the first frame of a run that `started` then to its frame `i`. `film`'s and a
-    /// headless run's step by a fixed amount, so they repeat.
-    pub fn clock(&self, film: Option<&Film>, i: u64, started: Instant) -> f64 {
-        match film {
-            Some(film) => film.time(i).absolute,
-            None if self.headless => fixed_time(i).absolute,
-            None => started.elapsed().as_secs_f64(),
+    /// Seconds from the first frame of a run that `started` then to its frame `i`. Headless runs and
+    /// films step by a fixed amount, so they repeat exactly.
+    pub fn clock(&self, i: u64, started: Instant) -> f64 {
+        if self.headless || self.record.is_some() {
+            self.fixed_seconds(i)
+        } else {
+            started.elapsed().as_secs_f64()
         }
     }
 
-    /// Frames to render: `film`'s, or `--frames`, or else `headless` without a window.
-    pub fn frame_count(&self, film: Option<&Film>, headless: u64) -> Option<u64> {
-        let film = film.map(Film::frames);
-        film.or(self.frames)
-            .or_else(|| self.headless.then_some(headless))
+    /// Seconds that `frames` frames take at a film's rate, or at 60 Hz.
+    pub fn fixed_seconds(&self, frames: u64) -> f64 {
+        let rate = self.record.as_ref().map_or(60, Record::rate);
+        frames as f64 / f64::from(rate)
     }
 
     /// Whether `flag` is one of the example's own arguments.

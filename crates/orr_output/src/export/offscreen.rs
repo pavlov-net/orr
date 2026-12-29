@@ -121,7 +121,7 @@ pub(crate) struct Offscreen {
     unmade: u32,
     freed: Receiver<Allocation<u8>>,
     free: Sender<Allocation<u8>>,
-    /// `None` once the receiver has gone.
+    /// `None` once the receiver has gone or an image was lost.
     images: Option<Sender<DisplayImage>>,
 }
 
@@ -149,6 +149,11 @@ impl Offscreen {
         self.extent
     }
 
+    /// Sends no more images, and lets the receiver know.
+    pub(crate) fn end(&mut self) {
+        self.images = None;
+    }
+
     /// Composes `source` under `ui` for `job` and sends the image off, once the frame has
     /// completed and there is memory for it.
     pub(crate) fn present(
@@ -169,10 +174,7 @@ impl Offscreen {
             let _zone = orr_gpu::zone!("wait for an image to be dropped");
             Some(self.freed.recv().expect("`free` holds the channel open"))
         };
-        let (memory, point) = self
-            .compose(held, queue, compose, root, job, source)
-            // The memory is gone, and a later frame may take its place.
-            .inspect_err(|_| self.unmade += 1)?;
+        let (memory, point) = self.compose(held, queue, compose, root, job, source)?;
         let sent = images.send(DisplayImage {
             frame: job.frame,
             size: self.extent,
@@ -181,7 +183,7 @@ impl Offscreen {
             free: self.free.clone(),
         });
         if sent.is_err() {
-            self.images = None;
+            self.end();
         }
         Ok(Some(point))
     }

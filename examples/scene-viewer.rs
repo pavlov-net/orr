@@ -82,11 +82,10 @@ use orr_atmosphere::{
     Aerosol, Atmosphere, AtmosphereState, HeightFog, MAX_FOLDED_LIGHTS, MAX_SKY_LIGHTS,
 };
 use orr_cook::{ArchiveSpec, AssetSpec, GltfSettings, Manifest, Source, Subdivision, UsdSettings};
-use orr_examples::film::{self, Film};
 use orr_examples::fly::{Camera, note_view};
 use orr_examples::linked::KERNELS;
 use orr_examples::overlay::Overlay;
-use orr_examples::path::{CameraPath, ORBIT_SECONDS};
+use orr_examples::path::CameraPath;
 use orr_examples::perf::Perf;
 use orr_examples::scene::{FOV_Y, angles, direction, sun};
 use orr_examples::window::{KeyCode, Window};
@@ -129,9 +128,6 @@ const FOG: HeightFog = HeightFog {
 
 fn main() {
     let options = Options::from_args_or_record();
-    let path = CameraPath::from_options(&options);
-    let seconds = path.as_ref().map_or(ORBIT_SECONDS, CameraPath::seconds);
-    let mut film = Film::new(&options, seconds);
     let scene_path = scene_path(&options);
     let width: u32 = options
         .value("--width")
@@ -178,7 +174,7 @@ fn main() {
         Some(_) => options.reconstruction(),
     };
     let reconstruction_available =
-        (wants_reconstruction || options.windowed()) && enable_reconstruction(&mut renderer);
+        (wants_reconstruction || !options.headless) && enable_reconstruction(&mut renderer);
     let reconstruction = reconstruction_available && wants_reconstruction;
     log::info!(
         "ray reconstruction {}",
@@ -209,7 +205,8 @@ fn main() {
         _ => 0,
     };
     let named = options.value("--camera");
-    let orbits = film.is_some() && path.is_none() && named.is_none();
+    let path = CameraPath::from_options(&options);
+    let orbits = options.record.is_some() && path.is_none() && named.is_none();
     let picked = (!orbits).then(|| pick_camera(&layout, named)).flatten();
     let (camera, path) = match picked {
         Some(camera) => (camera, path),
@@ -224,13 +221,7 @@ fn main() {
     drop(archive);
     log::info!("camera {}", camera.name);
     let aspect = camera.frame.aspect().unwrap_or(ASPECT);
-    let height = width as f32 / aspect;
-    let height = match film {
-        // A video's height is even.
-        Some(_) => 2 * (0.5 * height).round() as u32,
-        None => height.round() as u32,
-    };
-    let extent = [width, height];
+    let extent = [width, (width as f32 / aspect).round() as u32];
     let cage_clusters = CAGE_CLUSTERS * (extent[0] * extent[1]).div_ceil(1920 * 960);
     // The camera's lens: a thin lens for the reference, and depth of field over the real-time
     // image.
@@ -270,10 +261,9 @@ fn main() {
         ),
     };
 
-    let mut window = options
-        .windowed()
-        .then(|| Window::new("orr scene-viewer", extent[0], extent[1]).lock_on_click());
-    let mut panel = window.as_mut().map(|w| {
+    let mut window = (!options.headless)
+        .then(|| Window::for_run_along(&options, "orr scene-viewer", extent, path).lock_on_click());
+    let mut panel = window.as_mut().filter(|w| !w.is_film()).map(|w| {
         let overlay = Overlay::new(desc.frames_in_flight);
         w.attach_egui(overlay.context());
         Panel {
@@ -290,14 +280,9 @@ fn main() {
             telemetry: None,
         }
     });
-    let mut display = film::open_display(
-        window.as_ref(),
-        film.as_mut(),
-        gpu,
-        &DisplayRequest::default(),
-        extent,
-        desc.frames_in_flight,
-    );
+    let mut display = window
+        .as_ref()
+        .map(|w| w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight));
     let scene = renderer
         .create_scene(&SceneDesc::default(), &SceneLightingSettings::default())
         .expect("scene");
@@ -462,8 +447,7 @@ fn main() {
         reference,
     };
     let mut applied = settings.clone();
-    let frames = film.as_ref().map(Film::frames).or(options.frames);
-    let frames = frames.or_else(|| {
+    let frames = options.frames.or_else(|| {
         options.headless.then_some(if reference {
             REFERENCE_FRAMES
         } else {
@@ -492,7 +476,7 @@ fn main() {
         camera.rotation,
         camera.frame.fov_y(),
     );
-    let before_film = fixed_time(frame + 1).absolute;
+    let opening = fixed_time(frame + 1).absolute;
     let mut last: Option<(u64, TimelinePoint)> = None;
     // When the frames after the first `SETTLE_FRAMES` started, to time them.
     let mut timed = None;
@@ -525,8 +509,8 @@ fn main() {
                 average.restart(SETTLE_FRAMES);
             }
         }
-        if let (Some(film), Some(path)) = (&film, &path) {
-            eye = path.at(film.film_seconds(i));
+        if let Some(film) = window.as_ref().and_then(Window::film_camera) {
+            eye = film;
         }
         let final_frame = frames.is_some_and(|n| i + 1 == n);
         // Headless, the shot this frame renders and whether it starts or ends it.
@@ -543,26 +527,17 @@ fn main() {
             sky.skip_fades();
         }
         rendered = i + 1;
-        frame += 1;
-        let time = match &film {
-            Some(film) => {
-                let time = film.time(i);
-                FrameTime {
-                    absolute: before_film + time.absolute,
-                    ..time
-                }
-            }
-            None => fixed_time(frame),
+        let time = FrameTime {
+            absolute: opening + options.fixed_seconds(i),
+            delta: options.fixed_seconds(1) as f32,
         };
-        let mut f = film::begin_frame(
-            film.as_mut(),
-            &mut renderer,
-            FrameDesc {
+        let mut f = renderer
+            .begin_frame(FrameDesc {
                 time,
                 scenes: &listed,
                 display: display.as_mut(),
-            },
-        );
+            })
+            .expect("begin frame");
         let id = f.id();
         if let Some(p) = panel.as_mut() {
             p.telemetry = f.exposure_telemetry(history);
@@ -651,9 +626,6 @@ fn main() {
             if let Some(p) = panel.as_mut() {
                 p.overlay.paint(pass, id);
             }
-            if let Some(film) = &mut film {
-                film.paint(pass, id);
-            }
         };
         let mut hooks = ViewHooks {
             scene_referred: settings
@@ -688,15 +660,12 @@ fn main() {
             .wait(point, Duration::from_secs(30))
             .expect("wait");
     }
-    if let Some((first, started)) = timed.filter(|&(first, _)| film.is_none() && rendered > first) {
+    if let Some((first, started)) = timed.filter(|&(first, _)| rendered > first) {
         let frames = rendered - first;
         log::info!(
             "{:.1} ms per frame over the last {frames} frames",
             started.elapsed().as_secs_f64() * 1000.0 / frames as f64
         );
-    }
-    if let Some(film) = film {
-        film.finish(&mut renderer, display.take().expect("the film's display"));
     }
     let captured = last
         .filter(|_| capture && !options.headless)

@@ -45,7 +45,6 @@ use orr_animation::PoseKernels;
 use orr_atmosphere::presets::solar_disc;
 use orr_atmosphere::{Atmosphere, AtmosphereState, HeightFog};
 use orr_cook::{ArchiveSpec, AssetSpec, Manifest, Source, Subdivision, UsdSettings};
-use orr_examples::film::{self, Film};
 use orr_examples::fly::Camera;
 use orr_examples::linked::KERNELS;
 use orr_examples::mesh::MeshBuilder;
@@ -84,8 +83,6 @@ const BALLS: [&str; 5] = ["Ball", "GlassBall", "CopperBall", "JadeBall", "PearlB
 const BAR: &str = "/World/Sweeper/Bar";
 
 const HEADLESS_EXTENT: [u32; 2] = [480, 270];
-/// How long a film is without `--frames`, in s.
-const FILM_SECONDS: f64 = 10.0;
 const HEADLESS_FRAMES: u64 = 90;
 /// The frame id the first rendered frame follows, so headless runs repeat exactly.
 const FIRST_FRAME: u64 = 60;
@@ -224,22 +221,15 @@ fn main() {
 pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     let gpu = device();
     let setting = Setting::named(options.value("--setting").unwrap_or("yard"));
-    let mut film = Film::new(options, FILM_SECONDS);
-    let mut window = options
-        .windowed()
-        .then(|| Window::new("orr physics", 1920, 1080));
+    let mut window = (!options.headless)
+        .then(|| Window::for_run(options, "orr physics", options.extent([1920, 1080])));
     let desc = RendererDesc {
         kernels: &KERNELS,
         ..RendererDesc::default()
     };
-    let mut display = film::open_display(
-        window.as_ref(),
-        film.as_mut(),
-        gpu,
-        &DisplayRequest::default(),
-        options.extent([1920, 1080]),
-        desc.frames_in_flight,
-    );
+    let mut display = window
+        .as_ref()
+        .map(|w| w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight));
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     if !options.headless {
         enable_reconstruction(&mut renderer);
@@ -359,12 +349,14 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
         )
         .expect("headless target")
     });
-    let mut overlay = Overlay::new(desc.frames_in_flight);
+    let mut overlay = Overlay::for_run(options, desc.frames_in_flight);
     let mut painter = DebugPainter::new(gpu).expect("debug painter");
     let mut show_shapes = options.has("--shapes");
     let mut eye = setting.eye;
     let capture = options.headless || options.out.is_some();
-    let frames = options.frame_count(film.as_ref(), HEADLESS_FRAMES);
+    let frames = options
+        .frames
+        .or_else(|| options.headless.then_some(HEADLESS_FRAMES));
     let started = Instant::now();
     let mut previous = 0.0;
     let mut was_dragging = false;
@@ -379,7 +371,7 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
             break;
         }
         let final_frame = frames.is_some_and(|n| i + 1 == n);
-        let t = options.clock(film.as_ref(), i + 1, started);
+        let t = options.clock(i + 1, started);
         let time = FrameTime {
             absolute: fixed_time(frame + 1).absolute + t,
             delta: (t - previous) as f32,
@@ -398,15 +390,13 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
             }
         }
 
-        let mut f = film::begin_frame(
-            film.as_mut(),
-            &mut renderer,
-            FrameDesc {
+        let mut f = renderer
+            .begin_frame(FrameDesc {
                 time,
                 scenes: &listed,
                 display: display.as_mut(),
-            },
-        );
+            })
+            .expect("begin frame");
         let extent = f.display().map(|(_, extent)| extent);
         let pointer = window.as_ref().and_then(Window::cursor);
         let dragging = window.as_ref().is_some_and(Window::dragging);
@@ -429,9 +419,9 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
             let way = playground.aim(&eye);
             playground.throw(&mut w, &eye, way);
         }
-        let opens = match &film {
-            Some(film) => film.starts(i),
-            None => options.headless && i == 0,
+        let opens = match &window {
+            Some(w) => w.starts_film(),
+            None => i == 0,
         };
         if opens && setting.throw {
             let way = playground.walker.middle(&playground.simulation) - eye.position;
@@ -496,10 +486,7 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
             Some([from?, to?])
         });
         let mut ui = |pass: &mut UiPass<'_, '_>| {
-            match &mut film {
-                Some(film) => film.paint(pass, id),
-                None => overlay.paint(pass, id),
-            }
+            overlay.paint(pass, id);
             if let Some(ends) = spring {
                 overlay.paint_line(pass, id, ends);
             }
@@ -528,9 +515,6 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
             .expect("render queue")
             .wait(point, Duration::from_secs(10))
             .expect("wait");
-    }
-    if let Some(film) = film {
-        film.finish(&mut renderer, display.take().expect("the film's display"));
     }
     let captured = last
         .filter(|_| capture)

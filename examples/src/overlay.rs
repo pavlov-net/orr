@@ -4,7 +4,11 @@ use orr::math::Vec2;
 use orr::output::UiPass;
 use orr::scene::FrameTime;
 
+use crate::Options;
+
 pub struct Overlay {
+    /// Whether it draws nothing.
+    hidden: bool,
     ctx: egui::Context,
     painter: orr_egui::Painter,
     pending: egui::TexturesDelta,
@@ -15,11 +19,20 @@ pub struct Overlay {
 impl Overlay {
     pub fn new(frames_in_flight: u32) -> Self {
         Self {
+            hidden: false,
             ctx: egui::Context::default(),
             painter: orr_egui::Painter::new(crate::device(), frames_in_flight).expect("painter"),
             pending: egui::TexturesDelta::default(),
             primitives: Vec::new(),
             pixels_per_point: 1.0,
+        }
+    }
+
+    /// The overlay of a run with `options`, which leaves its text out of a film.
+    pub fn for_run(options: &Options, frames_in_flight: u32) -> Self {
+        Self {
+            hidden: options.record.is_some(),
+            ..Self::new(frames_in_flight)
         }
     }
 
@@ -29,13 +42,11 @@ impl Overlay {
     }
 
     /// Lays `text` out in the top-left corner of a `w` x `h` window.
-    pub fn layout(&mut self, extent: [u32; 2], time: FrameTime, text: &str) {
-        self.layout_sized(extent, time, text, 16.0);
-    }
-
-    /// [`Overlay::layout`] with text `size` pixels tall.
-    pub fn layout_sized(&mut self, [w, h]: [u32; 2], time: FrameTime, text: &str, size: f32) {
+    pub fn layout(&mut self, [w, h]: [u32; 2], time: FrameTime, text: &str) {
         use egui::{Color32, Pos2, RawInput, Rect, RichText, vec2};
+        if self.hidden {
+            return;
+        }
         self.run(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w as f32, h as f32))),
@@ -46,9 +57,9 @@ impl Overlay {
             |ui| {
                 egui::Frame::new()
                     .fill(Color32::from_black_alpha(200))
-                    .inner_margin(0.5 * size)
+                    .inner_margin(8)
                     .show(ui, |ui| {
-                        ui.label(RichText::new(text).size(size).color(Color32::WHITE));
+                        ui.label(RichText::new(text).size(16.0).color(Color32::WHITE));
                     });
             },
         );
