@@ -201,7 +201,7 @@ which with `ScreenshotRequest::SceneReferred` are the scene's own light in cd/mÂ
 
 To save every frame, make a [`Recording`](/rust/orr_output/recording/) and render into the display it opens, with
 `ViewTarget::Display` and your UI as in a window. It writes a video through `ffmpeg`, or numbered PNGs,
-and what each frame took to render beside it:
+and returns how long each frame took to render:
 
 ```rust
 use orr::output::{Recording, RecordingDesc};
@@ -212,6 +212,7 @@ let mut recording = Recording::new(RecordingDesc {
     frames: 600,
     settle: 120, // Rendered first and left out.
     hdr: false,
+    times_file: false, // `true` writes each frame's times to film.times.csv.
     ffmpeg: "ffmpeg".into(), // The one on PATH.
 })?;
 let mut display = recording.open_display(&gpu, [1920, 1080], frames_in_flight)?;
@@ -246,8 +247,8 @@ bazelisk run --config=release //examples:scene-viewer -- $PWD/scene.glb --record
 It runs the same real-time shaders and ray reconstruction as a window, one frame after another, on a
 clock that steps by exactly one frame of the film however long a frame takes. So motion, exposure and
 ray reconstruction come out as they would live at that rate, and no frame is dropped, but **a smooth
-film doesn't show that the scene runs at that rate**. How long each frame really took is in
-`film.times.csv` beside the film.
+film doesn't show that the scene runs at that rate**. The log gives the median and 99th percentile of
+the frames' GPU and CPU times, and `--times` writes every frame's to a file.
 
 `scene-viewer`, `viewer`, `sponza`, `terrain`, `ocean`, `physics`, and `nvidia-forest` record. They
 take:
@@ -261,6 +262,7 @@ take:
   textures stream in, exposure adapts, and ray reconstruction gathers its history.
 - `--extent WxH`: the film's size in pixels, except in `scene-viewer`, where `--width` sets it.
 - `--hdr`: record HDR10 (PQ, Rec.2020, 10 bits) instead of SDR.
+- `--times`: also write how long each frame took to `film.times.csv` beside the film.
 - `--ffmpeg FILE`: the `ffmpeg` to use, where it isn't on your `PATH`.
 - `--path FILE`: the camera's path, in `scene-viewer`, `sponza`, `terrain`, and `nvidia-forest`.
 
@@ -289,7 +291,7 @@ lines and passes each at its time. In `terrain`, heights are above the ground.
 
 ### What the times mean
 
-Each line of `film.times.csv` is a frame of the film:
+Each line of the `film.times.csv` that `--times` writes is a frame of the film:
 
 - `gpu_ms`: how long the GPU worked on the frame. Passes that ran side by side count once, and the
   copy into the film doesn't count.
