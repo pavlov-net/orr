@@ -3,6 +3,7 @@
 
 #![allow(missing_docs, reason = "not an API")]
 
+use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 #[cfg(feature = "nsight-perf")]
@@ -572,9 +573,15 @@ pub fn srgb8_image(size: [u32; 2], words: &Allocation<u32>) -> Srgb8Image {
     }
 }
 
-/// Has `write` write an image to `path`, and logs that it did.
+/// Has `write` write an image to `path`, with `.png` added unless it ends in that or `.exr`, and logs
+/// that it did.
 pub fn save(path: &Path, write: impl FnOnce(&Path) -> io::Result<()>) {
-    write(path).unwrap_or_else(|e| panic!("writing {}: {e}", path.display()));
+    let mut path = path.to_owned();
+    let image = |e: &OsStr| e.eq_ignore_ascii_case("png") || e.eq_ignore_ascii_case("exr");
+    if !path.extension().is_some_and(image) {
+        path.as_mut_os_string().push(".png");
+    }
+    write(&path).unwrap_or_else(|e| panic!("writing {}: {e}", path.display()));
     log::info!("wrote {}", path.display());
 }
 

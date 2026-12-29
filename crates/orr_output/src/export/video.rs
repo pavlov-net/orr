@@ -18,9 +18,12 @@ type Encoder = &'static [&'static str];
 /// with the frames being timed.
 const SDR: &[Encoder] = &[
     &["libx264", "-crf", "16"],
-    // What builds without GPL code have. It has no constant rate factor.
+    // What builds without GPL code have. It has no constant rate factor, and makes one keyframe
+    // unless told how often.
     &[
         "libopenh264",
+        "-g",
+        "250",
         "-profile:v",
         "high",
         "-qmin",
