@@ -1646,7 +1646,7 @@ fn the_grid_comes_with_a_scene_s_first_caster_and_goes_with_its_last() {
 }
 
 #[test]
-fn photons_rest_in_frames_that_update_the_cache_after_one_that_did_not() {
+fn photons_run_only_in_the_frame_after_the_cache_updates() {
     let spec = Spec {
         copies: vec![
             at(WHITE_FLOOR, Vec3::ZERO),
@@ -1679,12 +1679,17 @@ fn photons_rest_in_frames_that_update_the_cache_after_one_that_did_not() {
         let stats = bed.lighting.stats(bed.last_frame()).unwrap();
         stats.caustics.started > 0
     };
-    bed.set_delta(1.0 / 120.0);
-    let ran: Vec<bool> = (2..8).map(|seed| runs(&mut bed, seed)).collect();
-    assert!(ran.windows(2).all(|w| w[0] != w[1]), "{ran:?}");
+    for each in [2, 4] {
+        bed.set_delta(1.0 / (60.0 * each as f32));
+        let ran: Vec<bool> = (0..12).map(|seed| runs(&mut bed, 2 + seed)).collect();
+        let frames: Vec<usize> = (0..12).filter(|&k| ran[k]).collect();
+        assert!(frames.windows(2).all(|w| w[1] - w[0] == each), "{ran:?}");
+        assert!(frames.len() >= 12 / each, "{ran:?}");
+    }
 
     bed.set_delta(1.0 / 60.0);
-    for seed in 8..11 {
+    runs(&mut bed, 14);
+    for seed in 15..18 {
         assert!(runs(&mut bed, seed), "no photons in frame {seed}");
     }
     assert_clean();

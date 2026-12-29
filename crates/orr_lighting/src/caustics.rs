@@ -68,9 +68,9 @@ pub const MAX_PHOTONS: u32 = 4096 * 65535;
 /// rest and the cells the view reads have settled: every eighth frame still starts them, which finds
 /// a change that nothing else shows. The frames between leave the grid as it is.
 ///
-/// At more frames a second than [`update_rate`](crate::WorldCacheSettings::update_rate), a frame
-/// that updates the world cache after one that didn't also skips its photons where they ran in the
-/// frame before, so that the two don't add up in one frame.
+/// At more frames a second than [`update_rate`](crate::WorldCacheSettings::update_rate), photons
+/// start only in the frame after one that updates the world cache: as often as it updates, and in
+/// another frame, so that the two don't add up in one. The first after a camera cut start at once.
 ///
 /// A scene holds the grid while it may hold a caster ([`orr_scene::SceneFeatures::CASTERS`]) and
 /// `photons` is above 0. The scene pass that first finds both makes it, empty. The
@@ -535,8 +535,8 @@ impl Caustics {
     }
 
     /// Records slot `slot`'s photon source after the light set's selection and starts the
-    /// grid's frame `frame`, focused on `focus`. With `rests` the frame's photons rest where they
-    /// ran in the last frame. Records nothing without the grid.
+    /// grid's frame `frame`, focused on `focus`. With `rests` the frame's photons rest, but
+    /// where they start over. Records nothing without the grid.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn record(
         &mut self,
