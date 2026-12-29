@@ -81,7 +81,6 @@ const STATED: &[(&str, Follows)] = &[
     ("scene root", Fixed),
     ("world cache samples", WORLD_CACHE),
     ("world cache radiance", WORLD_CACHE),
-    ("world cache change", WORLD_CACHE),
     ("world cache checks", WORLD_CACHE),
     ("world cache roots", Fixed),
     ("world cache resolve roots", Fixed),

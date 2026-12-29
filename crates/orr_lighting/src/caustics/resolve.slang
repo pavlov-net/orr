@@ -157,7 +157,7 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
         uint life = r.y & 0xFF;
         float delta = caustic_delta(r);
         float3 irradiance = unpack_signed9e5(r.x) * (1.0 / CAUSTIC_STORE_SCALE);
-        float limit = max(root.max_temporal_samples, CACHE_RESPONSIVE_SAMPLES);
+        float limit = max(root.max_temporal_samples, CAUSTIC_RESPONSIVE_SAMPLES);
         float flux = frame_flux(g);
         // A frame without deposits estimates no light: it blends in as 0. A cell is made only
         // by a deposit, so its absence says the frames before saw none in it: as many as a cell
@@ -184,7 +184,7 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
             // The frames before the last change say nothing of the light now, and more photons at
             // once than chance brings to a rarely lit cell show that it is not one.
             history = settled
-                ? min(history, min(CACHE_RESPONSIVE_SAMPLES + float(source.still), max(rare / (photons * photons), CACHE_RESPONSIVE_SAMPLES)))
+                ? min(history, min(CAUSTIC_RESPONSIVE_SAMPLES + float(source.still), max(rare / (photons * photons), CAUSTIC_RESPONSIVE_SAMPLES)))
                 : min(history, float(root.cell_lifetime + 1));
         }
         else
@@ -199,10 +199,10 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
         else if (settled && rare_limit > limit)
             limit = rare_limit;
         else if (fresh || abs(delta) > CAUSTIC_RESPONSIVE_DELTA)
-            limit = CACHE_RESPONSIVE_SAMPLES;
+            limit = CAUSTIC_RESPONSIVE_SAMPLES;
         uint2 kept = g.recent[i];
         float3 recent = unpack_signed9e5(kept.x) * (1.0 / CAUSTIC_STORE_SCALE);
-        recent = lerp(recent, frame, 1.0 / min(history + 1.0, CACHE_RESPONSIVE_SAMPLES));
+        recent = lerp(recent, frame, 1.0 / min(history + 1.0, CAUSTIC_RESPONSIVE_SAMPLES));
         // `recent` still holds frames of the photons before, so more of them narrow the spread only as
         // it measures them.
         float spread = asfloat(kept.y) * max(thinner, 1.0);
@@ -223,14 +223,14 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
             spread = lerp(spread, off * off, 1.0 / min(history + 1.0, SPREAD_SAMPLES));
             // A running mean of n frames varies as one of 2 n - 1 frames that weigh alike, each by
             // the spread measured, and at least by that of photons of the cell's mean flux.
-            if (settled && history >= 2.0 * CACHE_RESPONSIVE_SAMPLES)
+            if (settled && history >= 2.0 * CAUSTIC_RESPONSIVE_SAMPLES)
             {
                 float quick = luminance_rec2020(abs(recent));
-                float variance = max(spread, before * max(before, quick) / max(photons, 1e-3)) / (2.0 * CACHE_RESPONSIVE_SAMPLES - 1.0);
+                float variance = max(spread, before * max(before, quick) / max(photons, 1e-3)) / (2.0 * CAUSTIC_RESPONSIVE_SAMPLES - 1.0);
                 if ((quick - before) * (quick - before) > CHANGE_SIGMAS * CHANGE_SIGMAS * variance)
                 {
                     irradiance = recent;
-                    history = CACHE_RESPONSIVE_SAMPLES - 1.0;
+                    history = CAUSTIC_RESPONSIVE_SAMPLES - 1.0;
                     changed = steady;
                 }
             }
