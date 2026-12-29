@@ -61,8 +61,8 @@ public uint path_cold_words()
 // (`orr_lighting.path.manifold`): the interior list a job's walk starts in, which the vertex that
 // left the job gives where it keeps one of its own (`MANIFOLD_LIST_WORD`); the surface point the
 // walk's first leg leaves, with where its list is (`MANIFOLD_FROM_WORD`, `MANIFOLD_LIST_*`); what
-// the walk let through, with the density of the light's direction at the vertex
-// (`MANIFOLD_THROUGH_WORD`), or for a check's walk the start of the chain it checks; that
+// the walk let through, with the density of the light's direction at the vertex times what its solve
+// counts for (`MANIFOLD_THROUGH_WORD`, `roulette_weight`), or for a check's walk the start of the chain it checks; that
 // direction, with the start of the walk its solve last accepted (`MANIFOLD_BEND_WORD`, WALK_ACCEPTED); what
 // weighs the job's light again at its bent direction, as the vertex that left the job keeps it
 // (`MANIFOLD_BENT_WORD`, four words, the last lane of the fourth the IOR of the interior a walk

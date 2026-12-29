@@ -314,6 +314,14 @@ uint2 job_walk_count(PathRoot r, uint4 from)
     return walk_count(r.cache, r.scene, asfloat(from.xyz), from.w >> MANIFOLD_LIGHT_SHIFT);
 }
 
+// Counts the walks of the estimate in manifold words `words`, `lit` where they found its light, for
+// the chance of later ones (`draw_walk`).
+void count_estimate(PathRoot r, uint4* words, bool lit)
+{
+    if (draws_walks(r))
+        count_walk(r.cache, job_walk_count(r, load_coherent(words + MANIFOLD_FROM_WORD)), lit ? roulette_weight(load_coherent(words + WALK_START).w) : 0);
+}
+
 // The walk `s` of `slot`'s job, or none: a view's walks run at a chance that follows how often those
 // about the vertex found their light (`walk_chance`), whose light then weighs its reciprocal.
 ShadowWalk draw_walk(PathRoot r, uint slot, ShadowWalk s)
@@ -531,8 +539,7 @@ void run_shadow_walk(PathRoot r, uint slot, ShadowWalk s)
         start_estimate(r, slot, at, may(MAY_LOCAL_LIGHTS) && (s.flags & ESTIMATE_POINT) != 0, false, (s.flags & ESTIMATE_AIMED) != 0);
         settle_walk(r, slot, words);
         bool lit = manifold_walk<WalkReorder>(r, slot, at, s.cover, false, true) == STEP_LIT;
-        if (draws_walks(r))
-            count_walk(r.cache, job_walk_count(r, load_coherent(words + MANIFOLD_FROM_WORD)), lit);
+        count_estimate(r, words, lit);
         if (lit)
         {
             reorder(load_coherent(words + MANIFOLD_BENT_WORD + 2).w, 2);
@@ -546,8 +553,8 @@ void run_shadow_walk(PathRoot r, uint slot, ShadowWalk s)
     Payload e;
     e.words = uint4(WALK_CALL_ESTIMATE, s.cover, s.flags, 0);
     reorder_invoke(h, e);
-    if (s.walks && draws_walks(r))
-        count_walk(r.cache, job_walk_count(r, load_coherent(path_manifold(r, slot) + MANIFOLD_FROM_WORD)), e.words.x != 0);
+    if (s.walks)
+        count_estimate(r, path_manifold(r, slot), e.words.x != 0);
 }
 
 // Whether the estimate of the walking job of `slot`'s path in hot words `at` with `flags`, toward
@@ -640,6 +647,17 @@ float3 march_proxies(RayDesc ray)
     return asfloat(m.ray.xyz);
 }
 
+// Whether the solve of the job in manifold words `words` plays roulette (`goes_on`): in real time, at
+// a vertex a diffuse lobe's ray reached or of an update path, whose noise the picture takes only
+// spread over that lobe or through the world cache. A `froxel`'s doesn't, nor one whose seeds look
+// for the other chains, which must know its own.
+bool solve_plays(PathRoot r, uint4* words, bool froxel)
+{
+    if (froxel || path_reference(r))
+        return false;
+    return (from_update(r) || (load_coherent(words + MANIFOLD_BENT_WORD).w & HOT_DIFFUSE) != 0) && !seeds_chains(r, words, false);
+}
+
 // Starts the manifold estimate of `slot`'s job in hot words `at`, whose ray ended at something
 // solid glass may lie in front of: the walk from the job's origin toward its light's direction, or
 // the `point` drawn on it, with slopes drawn at where the job left it (`manifold_job`); a
@@ -648,7 +666,7 @@ float3 march_proxies(RayDesc ray)
 void start_estimate(PathRoot r, uint slot, PathWords at, bool point, bool froxel, bool aimed)
 {
     uint4* words = path_manifold(r, slot);
-    uint kind = (froxel ? WALK_FROXEL | (point ? 0 : WALK_OWN_LEG) : 0) | (aimed ? WALK_AIMED : 0);
+    uint kind = (froxel ? WALK_FROXEL | (point ? 0 : WALK_OWN_LEG) : 0) | (aimed ? WALK_AIMED : 0) | (solve_plays(r, words, froxel) ? WALK_PLAYS : 0);
     store_coherent(words + WALK_START, uint4(load_coherent(at + 4).xyz, WALK_PROBE | WALK_ESTIMATES | (point ? WALK_POINT_TARGET : 0) | kind));
     store_coherent(words + WALK_TARGET, uint4(load_coherent(at + 5).xyz, 0));
     store_coherent(words + WALK_SLOPES, job_slopes(r, asfloat(load_coherent(words + MANIFOLD_FROM_WORD).xyz)));

@@ -125,10 +125,11 @@ public struct WorldCacheStatsGpu
 public struct WalkCount
 {
     // Which of the places and lights that share it it is of (WALK_KEY), then how many walked and how
-    // many of those found their light, 10 bits each.
+    // many found their light, 10 bits each.
     uint total;
     // The frame's walks, which the scene pass adds to `total` (`fold_walks`): the greatest key of
-    // those that walked, how many did and how many found their light.
+    // those that walked, how many did and how many found their light, where one that went on by
+    // roulette counts for those it stopped too.
     uint key;
     uint walks;
     uint found;
@@ -684,14 +685,15 @@ public float walk_chance(WorldCacheGpu* c, uint2 count)
     return clamp(2.0 * sqrt(float(total & 0x3ff) / float(walks)), WALK_CHANCE_LEAST, 1.0);
 }
 
-// Counts a walk, `lit` where it found its light, from the next frame on.
-public void count_walk(WorldCacheGpu* c, uint2 count, bool lit)
+// Counts a walk, which found its light for `lit` walks, 0 where it found none, from the next frame
+// on.
+public void count_walk(WorldCacheGpu* c, uint2 count, uint lit)
 {
     WalkCount* w = c.walks + count.x;
     InterlockedMax(w.key, count.y);
     InterlockedAdd(w.walks, 1);
-    if (lit)
-        InterlockedAdd(w.found, 1);
+    if (lit != 0)
+        InterlockedAdd(w.found, lit);
 }
 
 // Adds the last frame's walks to the total of `w`. Another place's count gives way once walks
@@ -721,6 +723,8 @@ public void fold_walks(WalkCount* w)
             walks /= 2;
             found /= 2;
         }
+        // Walks that found light for several can outnumber those that walked.
+        found = min(found, walks);
     }
     *w = { key | (walks << 10) | found, 0, 0, 0 };
 }
