@@ -9,7 +9,7 @@ use super::device::{Device, Shared};
 use super::garbage::Item;
 use super::memory::Allocation;
 use crate::accel::check_as_range;
-use crate::clusters::{BlasBuild, CLASSIC_TAG, Geometry, TlasMemory};
+use crate::clusters::{BlasBuild, CLASSIC_TAG, Geometry, TlasBuild, TlasMemory};
 use crate::{
     Caps, ClassicBuild, ClassicDesc, ClassicGeometry, ClassicKind, Error, GpuAddress, GpuPtr,
     Hazards, LssEndCaps, MicromapDesc, MicromapTriangle, OmmFormat, RtasFlags, RtasSizes, Stages,
@@ -114,9 +114,15 @@ fn cluster_flags(flags: RtasFlags) -> vk::BuildAccelerationStructureFlagsKHR {
     vk_build_flags((flags - RtasFlags::ALLOW_OMM) | RtasFlags::ALLOW_DATA_ACCESS) | compaction
 }
 
-/// The flags of what stands in for a PTLAS, which every build rebuilds whole.
-const PTLAS_FLAGS: vk::BuildAccelerationStructureFlagsKHR =
-    vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_BUILD;
+/// The flags of what stands in for a PTLAS.
+fn ptlas_flags(build: TlasBuild) -> vk::BuildAccelerationStructureFlagsKHR {
+    match build {
+        TlasBuild::Fast => vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_BUILD,
+        TlasBuild::Updatable(_) | TlasBuild::Update(_) => {
+            vk::BuildAccelerationStructureFlagsKHR::ALLOW_UPDATE
+        }
+    }
+}
 
 fn geometry_flags(opaque: bool) -> vk::GeometryFlagsKHR {
     if opaque {
@@ -368,10 +374,19 @@ impl Shared {
         self.build_sizes(ClassicKind::Blas, flags, &geometries, &counts)
     }
 
-    /// Sizes of what stands in for a PTLAS of `instances` instances.
-    pub(crate) fn tlas_sizes(&self, instances: u32) -> RtasSizes {
+    /// Sizes of what stands in for a PTLAS of `instances` instances, built by `build`.
+    pub(crate) fn tlas_sizes(&self, instances: u32, build: TlasBuild) -> RtasSizes {
         let geometry = instances_geometry(GpuAddress(0));
-        self.build_sizes(ClassicKind::Tlas, PTLAS_FLAGS, &[geometry], &[instances])
+        let flags = ptlas_flags(build);
+        self.build_sizes(ClassicKind::Tlas, flags, &[geometry], &[instances])
+    }
+
+    /// Whether the stand-in of a PTLAS of `instances` instances is updated in place. A build here
+    /// takes its count from the CPU, so the one an update may need can't be left out where it
+    /// doesn't, and costs more than the update saves: only lavapipe does it, so that tests there
+    /// cover it, and from so few instances that scenes' tests do.
+    pub(crate) fn updates_tlas(&self, instances: u32) -> bool {
+        self.reads_untaken && instances >= 1 << 11
     }
 }
 
@@ -485,10 +500,15 @@ impl CommandList<'_> {
         dst: &ClassicAs,
         instances: GpuAddress,
         count: u32,
+        build: TlasBuild,
         scratch: GpuAddress,
     ) {
         let geometries = [instances_geometry(instances)];
-        let info = build_info(dst, PTLAS_FLAGS, &geometries, scratch);
+        let flags = ptlas_flags(build);
+        let mut info = build_info(dst, flags, &geometries, scratch);
+        if matches!(build, TlasBuild::Update(_)) {
+            info = info.mode(vk::BuildAccelerationStructureModeKHR::UPDATE);
+        }
         self.record_builds(&[info], &[&[count]]);
     }
 
