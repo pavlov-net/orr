@@ -208,7 +208,7 @@ fn night_scenes_runs() {
     let _serial = serial();
     smoke(
         "night-scenes",
-        night_scenes::run(&headless(&[])).expect("headless capture"),
+        night_scenes::run(&headless(&["--bare"])).expect("headless capture"),
     );
     assert_clean();
 }

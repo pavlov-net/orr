@@ -3,37 +3,44 @@
 //! a torch carried through a dark hall. Something moves in each, and in all but the dim room some
 //! lights move or flicker too.
 //!
-//! `night-scenes [--place market|door|workshop|torch] [--extent WxH] [--frames N] [--headless]
-//! [--out file.png]`. Headless runs render 480 x 270 for 90 frames unless told otherwise and write
+//! `night-scenes [--place market|door|workshop|torch] [--bare] [--extent WxH] [--frames N]
+//! [--headless] [--out file.png]`. The models and textures are Poly Haven's, under CC0. The first run
+//! of a place downloads its own, up to 60 MB, and `--bare` leaves them out. Headless runs render 480 x 270 for 90 frames unless told otherwise and write
 //! the last frame as a PNG.
 //!
 //! In a windowed run WASD moves, Q and E sink and rise, shift moves faster and dragging with the
 //! right mouse button looks around.
 
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use orr::gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, TimelinePoint};
 use orr::lighting::{SceneLightingSettings, ViewLighting};
-use orr::math::{Affine3, DVec3, Quat, Vec3};
+use orr::math::{Affine3, DVec3, Vec3};
 use orr::output::{DisplayRequest, ScreenshotRequest, ViewOutput};
-use orr::pack::material::Material;
-use orr::pack::{AssetId, Target};
+use orr::pack::AssetId;
 use orr::scene::{
     DirectionalLight, DiscProfile, FrameTime, GroupKind, GroupWriter, InstanceFlags, InstancesDesc,
-    Lens, Light, LightId, PackSource, Projection, RendererDesc, SceneDesc, Shaping, TextureFilter,
-    TransformGroupDesc,
+    Lens, Light, LightId, PackSource, Projection, RendererDesc, SceneDesc, SceneWriter,
+    TextureFilter, TransformGroupDesc,
 };
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_atmosphere::presets::LUNAR_ANGULAR_RADIUS;
-use orr_cook::{ArchiveSpec, AssetSpec, Manifest, MeshSettings, Source};
-use orr_examples::fly::Camera;
-use orr_examples::mesh::MeshBuilder;
 use orr_examples::window::Window;
 use orr_examples::{
     Capture, Options, Workers, assert_clean, device, enable_reconstruction, fixed_time, mount_at,
     rec2020,
 };
+
+#[path = "night-scenes/people.rs"]
+mod people;
+#[path = "night-scenes/places.rs"]
+mod places;
+#[path = "night-scenes/props.rs"]
+mod props;
+
+use people::{Cast, Crowd};
+use places::Place;
+use props::Shape;
 
 const HEADLESS_EXTENT: [u32; 2] = [480, 270];
 const HEADLESS_FRAMES: u64 = 90;
@@ -41,683 +48,8 @@ const HEADLESS_FRAMES: u64 = 90;
 const FIRST_FRAME: u64 = 60;
 /// m/s the keys move at.
 const WALK_SPEED: f32 = 2.0;
-
-/// Material sections of every place's mesh.
-const FLOOR: usize = 0;
-const WALL: usize = 1;
-const WOOD: usize = 2;
-const STEEL: usize = 3;
-const BRASS: usize = 4;
-const CLOTH: usize = 5;
-const SIGN: usize = 8;
-
-/// Something that moves, by the time in s.
-struct Mover {
-    mesh: MeshBuilder,
-    at: Box<dyn Fn(f32) -> Affine3>,
-}
-
-struct Place {
-    mesh: MeshBuilder,
-    floor_roughness: f32,
-    lights: Vec<Light>,
-    movers: Vec<Mover>,
-    /// Lights that move or flicker, by the time in s.
-    moving: Vec<Box<dyn Fn(f32) -> Light>>,
-    eye: Camera,
-}
-
-/// `t`, but back to 0 each time after `span`.
-fn to_and_fro(t: f32, span: f32) -> f32 {
-    let t = t.rem_euclid(2.0 * span);
-    t.min(2.0 * span - t)
-}
-
-/// A number in [0, 1) that follows from `n`.
-fn chance(n: u32) -> f32 {
-    let mut h = n.wrapping_mul(0x9E37_79B1) ^ 0x5bd1_e995;
-    h = (h ^ (h >> 15)).wrapping_mul(0x85eb_ca6b);
-    ((h ^ (h >> 13)) >> 8) as f32 / (1u32 << 24) as f32
-}
-
-fn bulb(at: Vec3, radius: f32, candela: f32, color: [f32; 3]) -> Light {
-    Light::Sphere {
-        position: at.as_dvec3(),
-        radius,
-        intensity: rec2020(color) * candela,
-        shaping: None,
-        shadows: true,
-    }
-}
-
-fn spot(at: Vec3, to: Vec3, angle: f32, candela: f32, color: [f32; 3]) -> Light {
-    Light::Sphere {
-        position: at.as_dvec3(),
-        radius: 0.02,
-        intensity: rec2020(color) * candela,
-        shaping: Some(Shaping {
-            axis: (to - at).normalize(),
-            cone_angle: angle,
-            cone_softness: 0.3,
-            focus: 0.0,
-            focus_tint: Vec3::ZERO,
-        }),
-        shadows: true,
-    }
-}
-
-/// A light of `size` around `center` that shines along `edge_x` cross `edge_y`.
-fn panel(center: Vec3, edge_x: Vec3, edge_y: Vec3, nits: f32, color: [f32; 3]) -> Light {
-    Light::Rect {
-        center: center.as_dvec3(),
-        edge_x,
-        edge_y,
-        luminance: rec2020(color) * nits,
-        shaping: None,
-        shadows: true,
-    }
-}
-
-const WARM: [f32; 3] = [1.0, 0.72, 0.42];
-const COOL: [f32; 3] = [0.8, 0.9, 1.0];
-const FLAME: [f32; 3] = [1.0, 0.5, 0.18];
-
-/// Somebody who stands at the origin.
-fn person() -> MeshBuilder {
-    let mut m = MeshBuilder::default();
-    m.cuboid(
-        CLOTH,
-        Vec3::new(-0.2, 0.75, -0.13),
-        Vec3::new(0.2, 1.45, 0.13),
-        2,
-    );
-    m.cuboid(
-        CLOTH + 1,
-        Vec3::new(-0.18, 0.0, -0.1),
-        Vec3::new(-0.02, 0.8, 0.1),
-        2,
-    );
-    m.cuboid(
-        CLOTH + 1,
-        Vec3::new(0.02, 0.0, -0.1),
-        Vec3::new(0.18, 0.8, 0.1),
-        2,
-    );
-    m.sphere(WOOD, Vec3::new(0.0, 1.62, 0.0), 0.12, 24);
-    m
-}
-
-/// A lane between two rows of stalls. Each has three bulbs under its awning, and strings of small
-/// colored bulbs hang across. Shop signs and lit windows above, and people who walk by.
-fn market() -> Place {
-    let mut m = MeshBuilder::default();
-    let mut lights = Vec::new();
-    m.cuboid(
-        FLOOR,
-        Vec3::new(-12.0, -0.2, -46.0),
-        Vec3::new(12.0, 0.0, 8.0),
-        16,
-    );
-    for side in [-1.0f32, 1.0] {
-        // A box on this side: how far from the middle of the lane, how high, and how far along it.
-        let slab = |m: &mut MeshBuilder, section, x: [f32; 2], y: [f32; 2], z: [f32; 2], n| {
-            let x = x.map(|x| side * x);
-            let min = Vec3::new(x[0].min(x[1]), y[0], z[0]);
-            m.cuboid(section, min, Vec3::new(x[0].max(x[1]), y[1], z[1]), n);
-        };
-        for house in 0..5u32 {
-            let z = 6.0 - house as f32 * 10.0;
-            let seed = house + 10 * u32::from(side > 0.0);
-            let h = 6.5 + 4.0 * chance(seed);
-            slab(&mut m, WALL, [4.4, 9.0], [0.0, h], [z - 9.6, z], 4);
-            for w in 0..3u32 {
-                let at = Vec3::new(side * 4.38, 4.6, z - 1.8 - 3.0 * w as f32);
-                if chance(seed * 7 + w) < 0.6 {
-                    let color = if w == 1 { COOL } else { WARM };
-                    lights.push(panel(at, Vec3::Z * 1.1 * side, Vec3::Y * 1.2, 60.0, color));
-                }
-            }
-            // A sign over the awnings that sticks out into the lane.
-            let at = z - 4.8 - 2.0 * chance(seed + 90);
-            let sign = SIGN + seed as usize % 4;
-            slab(
-                &mut m,
-                sign,
-                [3.0, 4.3],
-                [3.3, 3.8],
-                [at - 0.05, at + 0.05],
-                1,
-            );
-        }
-        for stall in 0..18u32 {
-            let z = 4.0 - stall as f32 * 2.4;
-            let seed = stall + 100 * u32::from(side > 0.0) + 300;
-            slab(&mut m, WOOD, [2.2, 3.0], [0.0, 0.85], [z - 1.9, z], 2);
-            // The awning and its valance, which hides the bulbs from most of the lane.
-            let cloth = CLOTH + seed as usize % 3;
-            let along = [z - 2.0, z + 0.1];
-            slab(&mut m, cloth, [1.9, 4.2], [2.3, 2.33], along, 2);
-            slab(&mut m, cloth, [1.9, 1.92], [2.1, 2.33], along, 2);
-            // Between stalls.
-            slab(
-                &mut m,
-                cloth,
-                [2.6, 4.2],
-                [0.0, 2.3],
-                [z - 2.02, z - 2.0],
-                2,
-            );
-            for p in [z + 0.08, z - 1.95] {
-                slab(
-                    &mut m,
-                    STEEL,
-                    [1.95, 1.99],
-                    [0.0, 2.3],
-                    [p - 0.02, p + 0.02],
-                    1,
-                );
-            }
-            for good in 0..8u32 {
-                let r = 0.06 + 0.07 * chance(seed * 11 + good);
-                let p = Vec3::new(
-                    side * (2.35 + 0.5 * chance(seed * 13 + good)),
-                    0.85 + r,
-                    z - 0.2 - 1.5 * chance(seed * 17 + good),
-                );
-                let section = [BRASS, CLOTH, STEEL, CLOTH + 2][good as usize % 4];
-                m.sphere(section, p, r, 16);
-            }
-            for k in 0..3u32 {
-                let r = chance(seed * 3 + k);
-                lights.push(bulb(
-                    Vec3::new(side * 2.5, 1.95 + 0.1 * r, z - 0.3 - 0.65 * k as f32),
-                    0.03,
-                    25.0 + 50.0 * r,
-                    if seed % 5 == 0 { COOL } else { WARM },
-                ));
-            }
-        }
-    }
-    for string in 0..12u32 {
-        let z = 2.0 - 3.5 * string as f32;
-        for k in 0..10u32 {
-            let u = (k as f32 + 0.5) / 5.0 - 1.0;
-            let color = [WARM, [1.0, 0.25, 0.2], [0.3, 1.0, 0.35], [0.3, 0.45, 1.0]];
-            lights.push(bulb(
-                Vec3::new(3.6 * u, 3.0 + 0.5 * u * u, z),
-                0.02,
-                6.0,
-                color[(k + string) as usize % 4],
-            ));
-        }
-    }
-    // Where passer-by `k` is, who walks one way for 4 s and then back.
-    let stroll = |k: u32| {
-        let ahead = if k.is_multiple_of(2) { -1.0 } else { 1.0 };
-        let from = Vec3::new(-1.3 + 2.6 * chance(k + 500), 0.0, -1.5 - 2.6 * k as f32);
-        let speed = 1.0 + 0.4 * chance(k);
-        move |t: f32| from + Vec3::Z * ahead * speed * to_and_fro(t, 4.0)
-    };
-    let movers = (0..9).map(|k| {
-        let at = stroll(k);
-        Mover {
-            mesh: person(),
-            at: Box::new(move |t| Affine3::from_translation(at(t))),
-        }
-    });
-    let holder = stroll(2);
-    Place {
-        mesh: m,
-        // Wet.
-        floor_roughness: 0.25,
-        lights,
-        movers: movers.collect(),
-        // A bulb with a loose contact, and one that somebody holds.
-        moving: vec![
-            Box::new(|t| {
-                let on = if (t * 9.0).sin() > -0.3 { 1.0 } else { 0.1 };
-                bulb(Vec3::new(-1.4, 2.6, -3.0), 0.03, 120.0 * on, COOL)
-            }),
-            Box::new(move |t| {
-                let hand = holder(t) + Vec3::new(0.3, 1.1, 0.2);
-                bulb(hand, 0.02, 15.0, COOL)
-            }),
-        ],
-        eye: Camera::looking(
-            "market",
-            Vec3::new(0.5, 1.65, 3.0),
-            Vec3::new(-0.4, 1.5, -8.0),
-            57.0,
-        ),
-    }
-}
-
-/// Adds a room's floor, ceiling and walls around the inside `min`..`max`, but for the walls named in
-/// `open` (-x, +x, -z, +z).
-fn room(m: &mut MeshBuilder, min: Vec3, max: Vec3, open: [bool; 4]) {
-    let t = 0.1;
-    let (a, b) = (min - Vec3::splat(t), max + Vec3::splat(t));
-    m.cuboid(FLOOR, a, Vec3::new(b.x, min.y, b.z), 4);
-    m.cuboid(WALL, Vec3::new(a.x, max.y, a.z), b, 4);
-    let walls = [
-        (Vec3::new(a.x, min.y, a.z), Vec3::new(min.x, max.y, b.z)),
-        (Vec3::new(max.x, min.y, a.z), Vec3::new(b.x, max.y, b.z)),
-        (Vec3::new(a.x, min.y, a.z), Vec3::new(b.x, max.y, min.z)),
-        (Vec3::new(a.x, min.y, max.z), Vec3::new(b.x, max.y, b.z)),
-    ];
-    for ((min, max), open) in walls.into_iter().zip(open) {
-        if !open {
-            m.cuboid(WALL, min, max, 4);
-        }
-    }
-}
-
-/// A dim room with candles and a screen. Its door opens onto a bright hall, and rooms as bright, all
-/// closed, lie around it.
-fn door() -> Place {
-    let mut m = MeshBuilder::default();
-    let mut lights = Vec::new();
-    room(
-        &mut m,
-        Vec3::new(-3.0, 0.0, 0.0),
-        Vec3::new(3.0, 2.8, 5.0),
-        [false, false, true, false],
-    );
-    // The hall behind.
-    room(
-        &mut m,
-        Vec3::new(-5.0, 0.0, -6.0),
-        Vec3::new(5.0, 2.8, -0.1),
-        [false, false, false, true],
-    );
-    // The wall between, with the doorway.
-    let wall = |m: &mut MeshBuilder, a: [f32; 2], b: [f32; 2]| {
-        m.cuboid(
-            WALL,
-            Vec3::new(a[0], a[1], -0.1),
-            Vec3::new(b[0], b[1], 0.0),
-            4,
-        );
-    };
-    wall(&mut m, [-5.1, 0.0], [0.3, 2.8]);
-    wall(&mut m, [1.3, 0.0], [5.1, 2.8]);
-    wall(&mut m, [0.3, 2.1], [1.3, 2.8]);
-    for x in [-3.2, 0.0, 3.2] {
-        let at = Vec3::new(x, 2.78, -3.0);
-        lights.push(panel(at, Vec3::X * 1.2, Vec3::Z * 0.6, 6000.0, COOL));
-    }
-    lights.push(spot(
-        Vec3::new(0.8, 2.7, -4.8),
-        Vec3::new(0.8, 1.0, 0.0),
-        0.5,
-        2500.0,
-        WARM,
-    ));
-    // Closed rooms upstairs and to the sides, lit as brightly.
-    for (y, z) in [(3.2, -2.0), (9.6, 7.0)] {
-        for x in [-12.0, -4.0, 4.0] {
-            let corner = Vec3::new(x, y, z);
-            let far = corner + Vec3::new(6.0, 2.8, 6.0);
-            room(&mut m, corner, far, [false; 4]);
-            for x in [1.5, 4.5] {
-                let at = corner + Vec3::new(x, 2.75, 3.0);
-                lights.push(panel(at, Vec3::X * 1.2, Vec3::Z * 0.6, 5000.0, COOL));
-            }
-        }
-    }
-    // The dim room: a table, a shelf, a chest and a screen.
-    m.cuboid(
-        WOOD,
-        Vec3::new(-1.6, 0.7, 1.4),
-        Vec3::new(0.0, 0.75, 2.4),
-        2,
-    );
-    for (x, z) in [(-1.55, 1.45), (-0.1, 1.45), (-1.55, 2.3), (-0.1, 2.3)] {
-        m.cuboid(
-            WOOD,
-            Vec3::new(x, 0.0, z),
-            Vec3::new(x + 0.05, 0.7, z + 0.05),
-            1,
-        );
-    }
-    for y in [0.5, 1.1, 1.7] {
-        m.cuboid(
-            WOOD,
-            Vec3::new(-2.98, y, 0.4),
-            Vec3::new(-2.6, y + 0.04, 2.6),
-            2,
-        );
-    }
-    m.cuboid(
-        CLOTH,
-        Vec3::new(1.7, 0.0, 1.6),
-        Vec3::new(2.9, 0.45, 3.6),
-        2,
-    );
-    m.cuboid(
-        CLOTH,
-        Vec3::new(2.6, 0.45, 1.6),
-        Vec3::new(2.9, 0.95, 3.6),
-        2,
-    );
-    for z in [0.6, 1.22, 1.84] {
-        for (y, section) in [(0.62, BRASS), (1.22, STEEL), (1.82, CLOTH + 1)] {
-            m.sphere(section, Vec3::new(-2.8, y, z), 0.08, 20);
-        }
-    }
-    m.sphere(STEEL, Vec3::new(-0.5, 0.87, 1.7), 0.12, 32);
-    let candles = [
-        Vec3::new(-1.2, 0.95, 1.8),
-        Vec3::new(-0.8, 0.9, 2.1),
-        Vec3::new(-0.25, 0.92, 2.0),
-        Vec3::new(-2.75, 1.3, 1.0),
-        Vec3::new(-2.75, 1.3, 2.2),
-        Vec3::new(-2.75, 0.7, 1.5),
-        Vec3::new(2.7, 1.2, 0.3),
-        Vec3::new(1.9, 1.2, 0.2),
-    ];
-    for at in candles {
-        lights.push(bulb(at, 0.012, 1.5, FLAME));
-    }
-    lights.push(panel(
-        Vec3::new(-1.4, 1.5, 0.02),
-        Vec3::X * 1.1,
-        Vec3::Y * 0.62,
-        90.0,
-        [0.4, 0.6, 1.0],
-    ));
-    let mut leaf = MeshBuilder::default();
-    leaf.cuboid(
-        WOOD,
-        Vec3::new(0.0, 0.0, -0.05),
-        Vec3::new(1.0, 2.1, 0.0),
-        2,
-    );
-    leaf.sphere(BRASS, Vec3::new(0.92, 1.0, 0.04), 0.035, 16);
-    Place {
-        mesh: m,
-        floor_roughness: 0.35,
-        lights,
-        movers: vec![Mover {
-            mesh: leaf,
-            at: Box::new(|t| {
-                // It stays shut for a while, and open too.
-                let turn = (1.4 * (to_and_fro(t, 2.5) - 0.25)).clamp(0.0, 1.6);
-                Affine3::from_rotation_translation(
-                    Quat::from_rotation_y(turn),
-                    Vec3::new(0.3, 0.0, 0.0),
-                )
-            }),
-        }],
-        moving: Vec::new(),
-        eye: Camera::looking(
-            "door",
-            Vec3::new(-1.2, 1.6, 4.7),
-            Vec3::new(0.0, 1.0, 0.8),
-            66.0,
-        ),
-    }
-}
-
-/// A workshop: a window at dusk and ceiling panels, small lamps and tiny lights over benches,
-/// machines, pipes and tools of metal.
-fn workshop() -> Place {
-    let mut m = MeshBuilder::default();
-    let mut lights = Vec::new();
-    room(
-        &mut m,
-        Vec3::new(-6.0, 0.0, -9.0),
-        Vec3::new(6.0, 3.6, 3.0),
-        [false; 4],
-    );
-    // The window and panels on the ceiling.
-    lights.push(panel(
-        Vec3::new(5.98, 1.9, -4.0),
-        Vec3::Z * 4.0,
-        Vec3::Y * 1.6,
-        45.0,
-        [0.45, 0.6, 1.0],
-    ));
-    for (x, z) in [(-3.0, -2.0), (0.0, -6.0), (3.0, -2.0)] {
-        let at = Vec3::new(x, 3.55, z);
-        lights.push(panel(at, Vec3::X * 1.2, Vec3::Z * 0.3, 700.0, COOL));
-    }
-    for row in 0..3u32 {
-        let z = -0.6 - 3.0 * row as f32;
-        for side in [-1.0f32, 1.0] {
-            let c = side * 2.4;
-            m.cuboid(
-                STEEL,
-                Vec3::new(c - 1.4, 0.82, z - 0.9),
-                Vec3::new(c + 1.4, 0.88, z),
-                2,
-            );
-            m.cuboid(
-                WOOD,
-                Vec3::new(c - 1.3, 0.0, z - 0.8),
-                Vec3::new(c + 1.3, 0.8, z - 0.1),
-                2,
-            );
-            // A board behind the bench, which hides its lamps from the next one.
-            m.cuboid(
-                WALL,
-                Vec3::new(c - 1.4, 0.88, z - 0.95),
-                Vec3::new(c + 1.4, 1.9, z - 0.9),
-                2,
-            );
-            let seed = row * 2 + u32::from(side > 0.0) + 700;
-            for k in 0..7u32 {
-                let r = 0.05 + 0.08 * chance(seed * 5 + k);
-                let x = c - 1.2 + 0.38 * k as f32;
-                let back = z - 0.15 - 0.55 * chance(seed * 9 + k);
-                if k % 3 == 0 {
-                    m.sphere(BRASS, Vec3::new(x, 0.88 + r, back), r, 32);
-                } else {
-                    let half = Vec3::new(r, 0.0, r);
-                    let at = Vec3::new(x, 0.88, back);
-                    m.cuboid(STEEL, at - half, at + half + Vec3::Y * 3.0 * r, 2);
-                }
-                m.tube(
-                    if k % 2 == 0 { STEEL } else { BRASS },
-                    Vec3::new(x, 1.15, z - 0.88),
-                    Vec3::new(x + 0.03, 1.7, z - 0.87),
-                    0.018,
-                    0.012,
-                    10,
-                    2,
-                );
-            }
-            // Two lamps on arms, and the small lights of the machines.
-            for k in [-0.7f32, 0.6] {
-                let at = Vec3::new(c + k, 1.45, z - 0.35);
-                let to = Vec3::new(c + k + 0.15, 0.88, z - 0.45);
-                lights.push(spot(at, to, 0.75, 160.0, if k < 0.0 { WARM } else { COOL }));
-            }
-            for k in 0..5u32 {
-                let color = [[0.2, 1.0, 0.3], [1.0, 0.15, 0.1], [0.3, 0.5, 1.0]];
-                lights.push(bulb(
-                    Vec3::new(c - 1.1 + 0.5 * k as f32, 1.05, z - 0.86),
-                    0.004,
-                    0.4,
-                    color[(k + seed) as usize % 3],
-                ));
-            }
-        }
-    }
-    // Pipes along the wall and a lathe.
-    for k in 0..4u32 {
-        let y = 2.3 + 0.25 * k as f32;
-        m.cuboid(
-            STEEL,
-            Vec3::new(-5.9, y, -8.9),
-            Vec3::new(-5.8, y + 0.1, 2.9),
-            8,
-        );
-    }
-    m.cuboid(
-        STEEL,
-        Vec3::new(-0.35, 0.0, -2.6),
-        Vec3::new(0.35, 1.1, -1.2),
-        4,
-    );
-    m.sphere(STEEL, Vec3::new(0.0, 1.35, -1.9), 0.25, 48);
-    let mut lamp = MeshBuilder::default();
-    lamp.cuboid(BRASS, Vec3::splat(-0.05), Vec3::splat(0.05), 1);
-    Place {
-        mesh: m,
-        floor_roughness: 0.4,
-        lights,
-        movers: vec![
-            Mover {
-                mesh: person(),
-                // Down the aisle and back.
-                at: Box::new(|t| {
-                    let z = -3.2 - 1.2 * to_and_fro(t, 4.0);
-                    Affine3::from_translation(Vec3::new(-0.5, 0.0, z))
-                }),
-            },
-            Mover {
-                mesh: lamp,
-                at: Box::new(|t| Affine3::from_translation(swinging(t) + Vec3::Y * 0.12)),
-            },
-        ],
-        // A lamp that swings on its cable.
-        moving: vec![Box::new(|t| bulb(swinging(t), 0.04, 90.0, WARM))],
-        eye: Camera::looking(
-            "workshop",
-            Vec3::new(0.3, 1.65, 1.9),
-            Vec3::new(-0.5, 0.9, -2.0),
-            63.0,
-        ),
-    }
-}
-
-/// Where the workshop's hanging lamp is.
-fn swinging(t: f32) -> Vec3 {
-    let a = 0.35 * (2.6 * t).sin();
-    Vec3::new(1.4 * a.sin(), 3.55 - 1.4 * a.cos(), -0.9)
-}
-
-/// A torch carried between the pillars of a dark hall, with weak candles and moonlit windows.
-fn torch() -> Place {
-    let mut m = MeshBuilder::default();
-    let mut lights = Vec::new();
-    room(
-        &mut m,
-        Vec3::new(-6.0, 0.0, -26.0),
-        Vec3::new(6.0, 6.0, 4.0),
-        [false; 4],
-    );
-    for k in 0..8u32 {
-        let z = 1.0 - 3.4 * k as f32;
-        for side in [-1.0f32, 1.0] {
-            let c = Vec3::new(side * 2.6, 0.0, z);
-            let half = Vec3::new(0.35, 0.0, 0.35);
-            m.cuboid(WALL, c - half, c + half + Vec3::Y * 6.0, 4);
-            let foot = Vec3::new(0.5, 0.0, 0.5);
-            m.cuboid(WALL, c - foot, c + foot + Vec3::Y * 0.4, 2);
-            m.cuboid(
-                WOOD,
-                Vec3::new(c.x - 0.6, 0.0, z - 2.2),
-                Vec3::new(c.x + 0.6, 0.45, z - 1.4),
-                2,
-            );
-            if k % 2 == 0 {
-                lights.push(panel(
-                    Vec3::new(side * 5.98, 4.2, z - 1.7),
-                    Vec3::Z * side,
-                    Vec3::Y * 1.8,
-                    1.5,
-                    [0.55, 0.7, 1.0],
-                ));
-            } else {
-                lights.push(bulb(Vec3::new(side * 5.7, 1.6, z), 0.012, 2.0, FLAME));
-            }
-            m.sphere(BRASS, Vec3::new(c.x, 0.6, z - 1.8), 0.15, 24);
-        }
-    }
-    let carried = |t: f32| {
-        let z = -3.0 - 1.5 * to_and_fro(t, 14.0);
-        Vec3::new(-0.9 + 0.05 * (6.0 * t).sin(), 1.75, z)
-    };
-    Place {
-        mesh: m,
-        floor_roughness: 0.3,
-        lights,
-        movers: vec![Mover {
-            mesh: person(),
-            at: Box::new(move |t| {
-                Affine3::from_translation((carried(t) + Vec3::new(-0.4, 0.0, 0.1)).with_y(0.0))
-            }),
-        }],
-        moving: vec![Box::new(move |t| {
-            let flicker = 1.0 + 0.12 * (31.0 * t).sin() + 0.08 * (47.0 * t).sin();
-            bulb(carried(t), 0.05, 140.0 * flicker, FLAME)
-        })],
-        eye: Camera::looking(
-            "torch",
-            Vec3::new(1.2, 1.7, 3.2),
-            Vec3::new(-0.9, 1.4, -6.0),
-            57.0,
-        ),
-    }
-}
-
-fn materials(floor_roughness: f32) -> Vec<Material> {
-    let rough = |color: [f32; 3], specular_roughness: f32| Material {
-        base_color: rec2020(color).to_array(),
-        specular_roughness,
-        ..Material::default()
-    };
-    let metal = |color, specular_roughness| Material {
-        metalness: 1.0,
-        ..rough(color, specular_roughness)
-    };
-    let sign = |color: [f32; 3]| Material {
-        base_color: [0.05; 3],
-        emission_color: rec2020(color).to_array(),
-        emission_luminance: 250.0,
-        ..Material::default()
-    };
-    vec![
-        rough([0.28, 0.27, 0.26], floor_roughness),
-        rough([0.6, 0.56, 0.5], 0.8),
-        rough([0.36, 0.2, 0.1], 0.5),
-        metal([0.6, 0.6, 0.62], 0.2),
-        metal([0.85, 0.62, 0.3], 0.12),
-        rough([0.6, 0.12, 0.1], 0.9),
-        rough([0.12, 0.2, 0.45], 0.9),
-        rough([0.75, 0.7, 0.6], 0.9),
-        sign([1.0, 0.2, 0.3]),
-        sign([0.2, 0.6, 1.0]),
-        sign([0.3, 1.0, 0.4]),
-        sign([1.0, 0.7, 0.1]),
-    ]
-}
-
-fn cook(meshes: Vec<MeshBuilder>, floor_roughness: f32) -> Arc<[u8]> {
-    let assets = meshes.into_iter().enumerate().map(|(i, mesh)| {
-        let mesh = mesh.finish();
-        // A mesh has the sections up to the last that it uses.
-        let mut materials = materials(floor_roughness);
-        materials.truncate(mesh.sections.len());
-        AssetSpec {
-            name: format!("mesh-{i}"),
-            source: Source::Mesh {
-                mesh,
-                materials,
-                settings: MeshSettings::default(),
-            },
-        }
-    });
-    let manifest = Manifest {
-        archives: vec![ArchiveSpec::new(Target::Memory, assets.collect())],
-    };
-    orr_cook::cook(&manifest, &Default::default())
-        .expect("cook")
-        .memory
-        .remove(0)
-}
+/// Without it a copy is in no reflection, casts no shadow and lights nothing.
+const SEEN: InstanceFlags = InstanceFlags::RASTER;
 
 fn main() {
     let options = Options::from_args();
@@ -734,16 +66,19 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     let gpu = device();
     let Place {
         mesh,
-        floor_roughness,
+        textures,
+        glow,
+        mut props,
         lights,
-        movers,
+        mut movers,
+        people,
         moving,
         mut eye,
     } = match options.value("--place").unwrap_or("market") {
-        "market" => market(),
-        "door" => door(),
-        "workshop" => workshop(),
-        "torch" => torch(),
+        "market" => places::market(),
+        "door" => places::door(),
+        "workshop" => places::workshop(),
+        "torch" => places::torch(),
         name => panic!("--place {name}: expected market, door, workshop or torch"),
     };
     let mut window = (!options.headless).then(|| Window::new("orr night-scenes", 1920, 1080));
@@ -756,30 +91,46 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         enable_reconstruction(&mut renderer);
     }
     let _workers = Workers::machine(renderer.loading());
-    let still = Mover {
-        mesh,
-        at: Box::new(|_| Affine3::IDENTITY),
-    };
-    let movers = std::iter::once(still).chain(movers);
-    let (meshes, places): (Vec<_>, Vec<_>) = movers.map(|m| (m.mesh, m.at)).unzip();
-    let count = meshes.len() as u32;
-    let pack = PackSource::Memory(cook(meshes, floor_roughness));
-    let (mount, mut frame) = mount_at(&mut renderer, pack, FIRST_FRAME);
+    let bare = options.has("--bare");
+    if bare {
+        props.clear();
+        movers.retain(|m| !matches!(m.shape, Shape::Prop(_)));
+    }
+    // What stands still has one copy or more of each shape, and what moves has one.
+    let (moving_shapes, paths): (Vec<_>, Vec<_>) =
+        movers.into_iter().map(|m| (m.shape, m.at)).unzip();
+    let mut shapes = vec![Shape::Built(mesh), Shape::Glow(glow)];
+    let mut stand = vec![vec![Affine3::IDENTITY]; 2];
+    for (model, copies) in props {
+        shapes.push(Shape::Prop(model));
+        stand.push(copies);
+    }
+    shapes.extend(moving_shapes);
+    let models: Vec<_> = (shapes.iter().enumerate())
+        .map(|(index, shape)| {
+            let flags = match shape {
+                Shape::Glow(_) => SEEN,
+                _ => SEEN | InstanceFlags::RAY,
+            };
+            (AssetId::from_name(&shape.name(index)), flags)
+        })
+        .collect();
+    let textures = (!bare).then_some(&textures);
+    let pack = props::cook(shapes, textures, people::assets(&people));
+    let (mount, mut frame) = mount_at(&mut renderer, PackSource::Memory(pack), FIRST_FRAME);
+    let cast = Cast::load(&mut renderer, mount, &people);
     let scene = renderer
         .create_scene(&SceneDesc::default(), &SceneLightingSettings::default())
         .expect("scene");
     let history = renderer.create_view_history().expect("view history");
     options.wait_for_paths(&mut renderer);
 
-    let models: Vec<_> = (0..count)
-        .map(|i| {
-            let id = AssetId::from_name(&format!("mesh-{i}"));
-            renderer.model(mount, id).expect("a model")
-        })
+    let models: Vec<_> = (models.into_iter())
+        .map(|(id, flags)| (renderer.model(mount, id).expect("a model"), flags))
         .collect();
     frame += 1;
     let listed = [scene];
-    let f = renderer
+    let mut f = renderer
         .begin_frame(FrameDesc {
             time: fixed_time(frame),
             scenes: &listed,
@@ -787,33 +138,57 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         })
         .expect("begin frame");
     let mut w = f.scene(scene).expect("scene writer");
-    let group = w
-        .create_transform_group(&TransformGroupDesc {
+    let mut group = |count| {
+        w.create_transform_group(&TransformGroupDesc {
             count,
             writer: GroupWriter::Cpu,
             kind: GroupKind::Placements,
             anchor: DVec3::ZERO,
         })
-        .expect("transform group");
-    let out = w.transforms(group, 0, count).expect("transforms");
-    for (to, at) in out.iter_mut().zip(&places) {
-        *to = at(0.0).into();
+        .expect("transform group")
+    };
+    let counts: Vec<u32> = stand.iter().map(|copies| copies.len() as u32).collect();
+    let still = group(counts.iter().sum());
+    let moved = paths.len() as u32;
+    let moves = (moved > 0).then(|| group(moved));
+    let out = w.transforms(still, 0, counts.iter().sum());
+    let out = out.expect("transforms").iter_mut();
+    for (to, at) in out.zip(stand.into_iter().flatten()) {
+        *to = at.into();
     }
-    for (first, model) in (0..).zip(models) {
+    let starts = counts.iter().scan(0, |next, &copies| {
+        *next += copies;
+        Some((still, *next - copies, copies))
+    });
+    let moving_copies = (0..moved).filter_map(|k| Some((moves?, k, 1)));
+    for ((model, flags), (transforms, first, copies)) in
+        models.into_iter().zip(starts.chain(moving_copies))
+    {
         w.add_instances(&InstancesDesc {
             model,
-            copies: 1,
-            transforms: group,
+            copies,
+            transforms,
             first,
             pose: None,
             material_set: None,
-            flags: InstanceFlags::RASTER | InstanceFlags::RAY,
+            flags,
             rt_range: 1000.0,
             animation_range: 0.0,
             user_tag: 0,
         })
         .expect("instances");
     }
+    let mut crowd = Crowd::new(gpu, &mut w, scene, cast, people);
+    let animate = |w: &mut SceneWriter<'_>, t: f32| {
+        if let Some(moves) = moves {
+            let out = w.transforms(moves, 0, moved).expect("transforms");
+            for (to, at) in out.iter_mut().zip(&paths) {
+                *to = at(t).into();
+            }
+        }
+    };
+    animate(&mut w, 0.0);
+    crowd.write(&mut w, 0.0);
     // The moon, which reaches only the market.
     w.add_light(&Light::Directional(DirectionalLight {
         direction_to_light: Vec3::new(0.3, 0.6, 0.5).normalize(),
@@ -829,6 +204,8 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         .map(|light| w.add_light(&light(0.0)).expect("a light"))
         .collect();
     drop(w);
+    f.update_scenes(&mut |c| crowd.record(c))
+        .expect("update scenes");
     f.end().expect("end frame");
     log::info!("{} lights", lights.len() + moving.len());
 
@@ -882,10 +259,8 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             })
             .expect("begin frame");
         let mut w = f.scene(scene).expect("scene writer");
-        let out = w.transforms(group, 0, count).expect("transforms");
-        for (to, at) in out.iter_mut().zip(&places) {
-            *to = at(t as f32).into();
-        }
+        animate(&mut w, t as f32);
+        crowd.write(&mut w, t as f32);
         for (&id, light) in moving_ids.iter().zip(&moving) {
             w.set_light(id, &light(t as f32)).expect("a light");
         }
@@ -899,29 +274,30 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
                 continue;
             }
         };
-        f.render_view(
-            &LitView {
-                scene,
-                history,
-                position: eye.position,
-                rotation: eye.rotation(),
-                projection: Projection {
-                    fov_y: eye.fov_y,
-                    near: 0.05,
-                },
-                lens: Lens::default(),
-                camera_cut: false,
-                not_rendering_scene: false,
-                screenshot: (capture && final_frame)
-                    .then_some(ScreenshotRequest::Display { include_ui: false }),
-                texture_filter: TextureFilter::Hardware,
-                target,
+        let view = LitView {
+            scene,
+            history,
+            position: eye.position,
+            rotation: eye.rotation(),
+            projection: Projection {
+                fov_y: eye.fov_y,
+                near: 0.05,
             },
-            &ViewLighting::default(),
-            &ViewOutput::default(),
-            &mut ViewHooks::default(),
-        )
-        .expect("render view");
+            lens: Lens::default(),
+            camera_cut: false,
+            not_rendering_scene: false,
+            screenshot: (capture && final_frame)
+                .then_some(ScreenshotRequest::Display { include_ui: false }),
+            texture_filter: TextureFilter::Hardware,
+            target,
+        };
+        let (lighting, output) = (ViewLighting::default(), ViewOutput::default());
+        f.prepare_view(&view, &lighting, &output)
+            .expect("prepare view");
+        f.update_scenes(&mut |c| crowd.record(c))
+            .expect("update scenes");
+        f.render_view(&view, &lighting, &output, &mut ViewHooks::default())
+            .expect("render view");
         last = Some((id, f.end().expect("end frame")));
     }
 
