@@ -907,7 +907,12 @@ impl LightingView {
                 ));
             }
             if features.contains(SceneFeatures::MEDIUM_LAYER) {
-                requests.push(guide(MEDIUM_GUIDE, Format::Rgba32Float));
+                // Media apply writes it.
+                requests.push(ArenaRequest::texture(
+                    MEDIUM_GUIDE,
+                    d2(Format::Rgba32Float),
+                    RADIANCE_TO_RECONSTRUCTION,
+                ));
             }
         }
         requests
