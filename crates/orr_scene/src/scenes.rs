@@ -3068,6 +3068,14 @@ impl<'a> Frame<'a> {
             }
             let (run_states, run_state_free, run_state_released, run_state_capacity) =
                 cpu.ptlas.run_state_tables();
+            let part_poses_before = match cpu.keeps_before {
+                false => GpuPtr::NULL,
+                // As a group without the room (`Group::keep_before`).
+                true => match cpu.ptlas.part_poses_before(device) {
+                    Err(e) if e.is_out_of_memory() => GpuPtr::NULL,
+                    at => at?,
+                },
+            };
             let origin = crate::world::render_origin(cpu.origin_cell, core.cell_log2);
             let air = cpu.air.updated(device, &mut cpu.air_cells)?;
             let air_now = window.put(device, &air.about(origin))?;
@@ -3109,6 +3117,7 @@ impl<'a> Frame<'a> {
                 part_slots: cpu.ptlas.part_slots(),
                 part_pixels: cpu.ptlas.part_pixels(),
                 part_poses: cpu.ptlas.part_poses(),
+                part_poses_before: part_poses_before.cast(),
                 zone_frames: cpu.ptlas.zone_frames(),
                 origin_cell: cpu.origin_cell.extend(core.cell_log2 as i32).to_array(),
                 delta_time: self.time.delta,

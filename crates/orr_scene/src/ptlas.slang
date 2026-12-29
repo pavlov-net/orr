@@ -1943,21 +1943,24 @@ void hold_pose(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh, uint part, uint po
     if (part == ELEMENT_BODY || kind == JOB_BOUNDS)
         return;
     HeldPoseGpu held;
+    float3x4 before = float3x4(0.0);
     // A run written whole may hold other parts than before.
     if (kind == JOB_REPOSE)
     {
         HeldPoseGpu was = s.part_poses[pool];
         held.previous = was.pose;
-        held.before = was.frame + 1 == s.frame_index ? was.previous : was.pose;
+        before = was.frame + 1 == s.frame_index ? was.previous : was.pose;
     }
     else
     {
         part_pose(s, inst, mesh, part, true, held.previous);
-        part_pose(s, inst, mesh, part, FRAME_BEFORE, held.before);
+        part_pose(s, inst, mesh, part, FRAME_BEFORE, before);
     }
     part_pose(s, inst, mesh, part, false, held.pose);
     held.frame = s.frame_index;
     s.part_poses[pool] = held;
+    if (s.part_poses_before != nullptr)
+        s.part_poses_before[pool] = before;
 }
 
 // The write of instance `i` of run `r` of slot copy `copy`, as the run was last written: a far

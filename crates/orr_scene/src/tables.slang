@@ -284,7 +284,6 @@ public struct HeldPoseGpu
 {
     float3x4 pose;           ///< mesh space from the part's
     float3x4 previous;       ///< the one before it, traced in the frame before `frame`
-    float3x4 before;         ///< the one traced two frames before `frame`; all zero where unknown
     uint frame;              ///< SceneRoot.frame_index of the frame that wrote it
 }
 
@@ -1001,6 +1000,9 @@ public struct SceneRoot
     uint* part_slots;         ///< per pool instance: the slot of the copy whose run holds it, with COPY_FAR for a far run
     uint* part_pixels;        ///< per pool instance of a pixel chain's copy: the pixels hits met it in this frame, as `SlotStateGpu.pixels` counts the copy's
     HeldPoseGpu* part_poses;  ///< per pool instance a part moves: the part's pose as rays meet it
+    /// Beside `part_poses`, for one written this frame: the pose traced two frames before it, all zero
+    /// where unknown. Null until a view has had motion blur.
+    float3x4* part_poses_before;
     int4 origin_cell;         ///< render origin cell, w = cell_log2
     float delta_time;         ///< s since the last frame
     uint frame_index;         ///< the scene's frame, by a count of those submitted

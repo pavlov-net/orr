@@ -31,8 +31,8 @@ use orr_gpu::{
     RtasMode, RtasOp, RtasOpDesc, SpecData, SpecEntry, Stages, Tlas, partition_translation,
 };
 use orr_math::{DVec3, I64Vec3, IVec3, UVec3, Vec3};
-use orr_pack::Aabb;
 use orr_pack::instance::{POSITION_BITS, morton};
+use orr_pack::{Aabb, AffineRows};
 use rustc_hash::FxHashMap;
 
 use crate::features::SURFACE_MAY;
@@ -299,6 +299,8 @@ struct Storage {
     /// Two halves of `layout.parts` entries: this frame's and the last frame's, in turn.
     part_pixels: GpuPtr<u32>,
     part_poses: GpuPtr<HeldPoseGpu>,
+    /// `SceneRoot::part_poses_before`, from [`Ptlas::part_poses_before`] on.
+    part_poses_before: Option<Allocation<AffineRows>>,
     /// The frame whose build, once submitted, first filled it.
     built: Option<u64>,
     /// The first frame built with a pool of its size and classes, in it or in a storage it
@@ -1201,6 +1203,21 @@ impl Ptlas {
         self.storage.as_ref().map_or(GpuPtr::NULL, |s| s.part_poses)
     }
 
+    /// Where the pool keeps the pose before those of [`Self::part_poses`], which motion blur reads;
+    /// null without a pool. Fails without device memory.
+    pub(crate) fn part_poses_before(&mut self, device: &Device) -> Result<GpuPtr<AffineRows>> {
+        let Some(s) = self.storage.as_mut().filter(|s| s.layout.parts > 0) else {
+            return Ok(GpuPtr::NULL);
+        };
+        if let Some(a) = &s.part_poses_before {
+            return Ok(a.gpu());
+        }
+        let parts = u64::from(s.layout.parts);
+        let a = device.gpu_malloc(MemoryKind::DeviceLocal, parts, "pool poses before")?;
+        s.bytes += a.size();
+        Ok(s.part_poses_before.insert(a).gpu())
+    }
+
     /// How far the PTLAS places each zone copy from its partition's anchor.
     pub(crate) fn zone_frames(&self) -> GpuPtr<f32> {
         self.storage
@@ -2080,6 +2097,7 @@ impl Ptlas {
             zone_frames,
             part_pixels,
             part_poses,
+            part_poses_before: None,
             built: None,
             pooled: None,
         })

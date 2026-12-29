@@ -940,6 +940,47 @@ fn parts_no_view_met_trace_where_the_wind_left_them() {
     assert_clean();
 }
 
+/// A swaying tree's part instances keep the pose of two frames ago from the frame after a view first
+/// asks for motion blur, and take no memory for it before.
+#[test]
+fn parts_keep_the_pose_of_two_frames_ago_where_a_view_blurs_motion() {
+    let _serial = serial();
+    let mut w = World::with_pack(&renderer_desc(), forest_pack());
+    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    let wind = steady(Vec2::new(23.0, 0.0));
+    let t = place_tree(&mut w, 1e4, &wind);
+    let turns = orr_scene::turn_requests(EXTENT);
+    let mut poses = Vec::new();
+    for frame in 1..=6 {
+        let shot = Shot::at(DVec3::new(0.0, 2.0, 6.0), DVec3::Y * 2.0, frame);
+        let mut f = begin_shot(&mut w, &t.placed, &shot, |s| s.set_wind(&wind));
+        f.update_scenes(&mut |c| t.sway(c, &t.placed.ranges[..1], None))
+            .unwrap();
+        let desc = shot_view(&t.placed, &shot, t.placed.history);
+        let requests = if frame < 4 { &[][..] } else { &turns };
+        let view = f.raster_view_with(&desc, requests, None).unwrap();
+        wait(f.end(&[]).unwrap());
+        let root: SceneRoot = read_buffer(view.scene, 1)[0];
+        let state = read_buffer(root.slot_state, u64::from(t.placed.count));
+        let run = slot_runs(&root, &state[t.placed.ranges[0].first as usize]).runs[0];
+        let (first, count) = (u64::from(run.start & 0xff_ffff), u64::from(run.count));
+        let held = read_buffer(root.part_poses.offset(first), count);
+        poses.push(held.iter().map(|h| h.pose).collect::<Vec<_>>());
+        let kept = root.part_poses_before != GpuPtr::NULL;
+        assert_eq!(kept, frame > 4, "frame {frame}");
+        if kept {
+            let before = read_buffer(root.part_poses_before.offset(first), count);
+            let two_ago = &poses[poses.len() - 3];
+            let written = (0..held.len()).filter(|&i| held[i].frame == root.frame_index);
+            let moved = written
+                .inspect(|&i| assert_eq!(before[i], two_ago[i], "frame {frame}: instance {i}"))
+                .filter(|&i| held[i].pose != two_ago[i]);
+            assert!(moved.count() > BRANCHES, "frame {frame}: the parts sway");
+        }
+    }
+    assert_clean();
+}
+
 /// More trees than a scene's first table of run states holds start to sway at once, behind the
 /// camera and close enough that they would take most of their parts where it looks: those that wait
 /// for a run state take the few that the others do, and ask the pool for no more.
