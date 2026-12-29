@@ -276,8 +276,6 @@ area_test(
 # its own there, with what the target skips.
 LIGHTING_MODULES = {
     "caustics": [
-        # Its noise is wider than its limit, so it passes or fails by how the device rounds.
-        "--skip=a_ball_across_a_floors_straight_way_to_a_lamp_passes_its_chain_on",
         # Takes longer than the others leave of the job's limit.
         "--skip=local_lights_over_glass_light_the_floor_by_its_apparent_depth",
         # In lighting_caustics_long.
@@ -439,9 +437,6 @@ software_gpu_test(
                 "scene::renderer",
                 "shaders::link",
                 "--test-threads=1",
-                # Two runs of the renderer differ a little.
-                "--skip=a_view_is_black_while_the_path_kernels_compile",
-                "--skip=aliased_view_targets_render_the_same_images",
             ],
         ),
         (

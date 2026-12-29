@@ -341,7 +341,7 @@ impl WorldCache {
                 cell_lifetime: s.cell_lifetime,
                 max_temporal_samples: s.max_temporal_samples,
                 clear: u32::from(clear),
-                frame: pass.frame as u32,
+                updates: self.pace.updates as u32,
                 lights_changed: u32::from(self.since_change == 0),
                 folds: u32::from(pass.features.contains(SceneFeatures::INTERIORS)),
                 // The next part each time.
