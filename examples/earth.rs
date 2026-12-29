@@ -21,8 +21,8 @@
 //! Without `--flight` a film is of the weather going by in front of the still view.
 //! `--dlss` renders through DLSS ray reconstruction at the output's size instead of averaging,
 //! `--steps N` bounds the steps of a view ray through the clouds, `--no-relief` lets their air
-//! pass through the mountains and the sun through to them, and `--finest LEVEL` the finest
-//! level of terrain.
+//! pass through the mountains and the sun through to them, `--finest LEVEL` sets the finest
+//! level of terrain, and `--photons N` how many photons a frame starts for caustics.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -32,7 +32,9 @@ use std::time::{Duration, Instant};
 use orr::gpu::{
     Format, MemoryKind, QueueKind, TextureDesc, TextureMemory, TextureUsage, TimelinePoint,
 };
-use orr::lighting::{MediaSettings, ReferenceSettings, SceneLightingSettings, ViewLighting};
+use orr::lighting::{
+    CausticSettings, MediaSettings, ReferenceSettings, SceneLightingSettings, ViewLighting,
+};
 use orr::math::{Affine3, DVec2, DVec3};
 use orr::output::{
     AccumulatedImage, Accumulator, DisplayRequest, Exposure, Grade, HookPass, Reconstruction,
@@ -411,8 +413,17 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         }
         state
     });
+    let defaults = SceneLightingSettings::default();
+    let lighting = SceneLightingSettings {
+        caustics: CausticSettings {
+            photons: numbers(options, "--photons")
+                .map_or(defaults.caustics.photons, |[n]| n as u32),
+            ..defaults.caustics
+        },
+        ..defaults
+    };
     let scene = renderer
-        .create_scene(&SceneDesc::default(), &SceneLightingSettings::default())
+        .create_scene(&SceneDesc::default(), &lighting)
         .expect("scene");
     let history = renderer.create_view_history().expect("view history");
     options.wait_for_paths(&mut renderer);
