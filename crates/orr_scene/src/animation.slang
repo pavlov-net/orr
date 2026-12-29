@@ -113,6 +113,12 @@ void wake_blocks(uint3 id: SV_DispatchThreadID)
         InstanceGpu inst = s.instances[slot];
         if (inst.flags == 0)
         {
+            // A removed copy gives back the run state its sway writer took while it slept.
+            if (s.slot_state[slot].runs != 0)
+            {
+                list_block(s, b);
+                return;
+            }
             slot++;
             continue;
         }
@@ -216,6 +222,12 @@ void animate(uint3 id: SV_DispatchThreadID)
     uint step;
     uint fade;
     frame_chain_step(s, *st, model, placed, reach, distance, step, fade);
+    // A copy that comes back takes its step without a fade from the one it had when it left.
+    if (aside && (model.chain_flags & (CHAIN_PIXELS | CHAIN_POSED)) == 0)
+    {
+        step = 0;
+        fade = 0;
+    }
 
     // The state as the frame found it, by which a copy the views met in too few pixels keeps its
     // part level (`frame_part_level`).
