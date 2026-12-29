@@ -4193,7 +4193,7 @@ fn a_requested_blob_lands_while_a_mount_build_waits_on_the_loading_queue() {
         return;
     };
     // Without cluster acceleration structures the mount builds nothing to wait on.
-    if dev.caps().cluster.max_tris == 0 || dev.caps().cluster.max_partitions == 0 {
+    if !dev.caps().cluster.traced() {
         return;
     }
     if !tests::gpu::can_hold_work() {
@@ -4505,7 +4505,7 @@ fn stream_sheets(dev: &Device) {
     let info = MeshInfo::parse(&blob(&a, e, 0)).unwrap();
     let pinned = info.header.pinned_pages as usize;
     assert!(pinned < info.pages.len(), "the sheet has streamed pages");
-    let traced = dev.caps().cluster.max_tris > 0;
+    let traced = dev.caps().cluster.traced();
     let budget = sheet_budget(&info, dev, 2) + streamed_page_bytes(&info.pages[pinned], dev);
     let desc = RendererDesc {
         budgets: Budgets {
@@ -5054,7 +5054,7 @@ fn streaming_desc() -> RendererDesc {
 fn finer_cached_cuts_build_once_wanted_lock_their_pages_and_leave_after_their_hold() {
     let _serial = serial();
     let dev = device();
-    if dev.caps().cluster.max_tris == 0 || dev.caps().cluster.max_partitions == 0 {
+    if !dev.caps().cluster.traced() {
         return;
     }
     let gpu = Gpu(dev);
@@ -5153,7 +5153,7 @@ fn finer_cached_cuts_build_once_wanted_lock_their_pages_and_leave_after_their_ho
 fn a_finer_cut_whose_pages_no_view_loaded_builds_once_they_land() {
     let _serial = serial();
     let dev = device();
-    if dev.caps().cluster.max_tris == 0 || dev.caps().cluster.max_partitions == 0 {
+    if !dev.caps().cluster.traced() {
         return;
     }
     let gpu = Gpu(dev);

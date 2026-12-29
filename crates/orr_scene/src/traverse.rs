@@ -818,7 +818,7 @@ impl Cuts {
         };
         let mut queues = List::new();
         queues.fit(0, 0, floors.rt_queue, |n| node_queues(device, n))?;
-        let traced = device.caps().cluster.max_partitions > 0;
+        let traced = device.caps().cluster.traced();
         let clas = held(RT_CLAS_LIMIT, floors.rt_clas);
         let jobs = held(RT_BLAS_LIMIT, floors.rt_blas);
         let mut keys = Capacity::new(RT_KEYS_LIMIT);

@@ -174,6 +174,26 @@ let reference_lighting = ViewLighting {
 See `examples/viewer.rs` (with `--reference --still`) for a complete example of averaging frames
 with [`Accumulator`](/rust/orr_output/accumulator/).
 
+## Unlit views and devices without ray tracing
+
+[`Shading::Unlit`](/rust/orr_lighting/shading/) shows one channel of the G-buffer, such as the base
+color, as the raster drew it. The view traces nothing, and has no exposure, tone mapping or ray
+reconstruction:
+
+```rust
+use orr::lighting::{Shading, ViewLighting};
+use orr::scene::GBufferChannel;
+
+let unlit = ViewLighting {
+    shading: Shading::Unlit(GBufferChannel::BaseColor),
+    ..ViewLighting::default()
+};
+```
+
+Turn [`DeviceDesc::ray_tracing`](/rust/orr_gpu/devicedesc/) off to build no acceleration structures
+and compile no path tracing kernels. Only unlit views render on such a device: any other returns
+`Error::NoRayTracing`.
+
 ## Offscreen rendering and screenshots
 
 To render without a window (or into a texture of your own), pass `display: None` to `begin_frame`

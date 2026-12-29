@@ -8,40 +8,41 @@
 //! device has it, unless `--reconstruction` says otherwise, and an overlay shows frame and GPU
 //! pass times.
 //!
-//! `sponza [--assets DIR] [--fabric] [--camera NAME] [--view x,y,z,yaw,pitch,fov]
-//! [--sun ELEVATION,AZIMUTH] [--reference] [--extent WxH]
-//! [--reconstruction off|native|upscale|quality|balanced|performance|ultra-performance]
-//! [--frame-generation]
-//! [--light-reuse] [--candidates N] [--sparse-paths] [--raster]
-//! [--stage-passes] [--no-vsync] [--sdr] [--grade FILE] [--frames N] [--update-block N] [--ev100 V]
-//! [--headless] [--out file.png] [--out-hdr file.png]`: `DIR` holds the sample's `glTF` directory;
-//! without it the files download from the sample's repository into a directory under the OS temp
-//! directory, where later runs find them. `--fabric` cooks the cloth as fabric, which the sample's opaque materials leave
-//! out: translucent and with sheen, both colored by the cloth's own base color, and seen from both
+//! `sponza [--assets DIR] [--fabric] [--camera NAME] [--view x,y,z,yaw,pitch,fov] [--sun
+//! ELEVATION,AZIMUTH] [--reference | --unlit] [--extent WxH] [--reconstruction
+//! off|native|upscale|quality|balanced|performance|ultra-performance] [--frame-generation]
+//! [--light-reuse] [--candidates N] [--sparse-paths] [--raster] [--stage-passes] [--no-vsync]
+//! [--sdr] [--grade FILE] [--frames N] [--update-block N] [--ev100 V] [--headless] [--out file.png]
+//! [--out-hdr file.png]`: `DIR` holds the sample's `glTF` directory; without it the files download
+//! from the sample's repository into a directory under the OS temp directory, where later runs find
+//! them. `--fabric` cooks the cloth as fabric, which the sample's opaque materials leave out:
+//! translucent and with sheen, both colored by the cloth's own base color, and seen from both
 //! sides. `NAME` is the view to start from, `--view` one logged by L. The sun's angles are in
 //! degrees, its azimuth from -Z toward +X. `--reference` renders the accumulation reference at 64
-//! bounces and 64 dielectric vertices. Keys 1 to 3 jump between the views, WASD moves, Q and E sink
-//! and rise, shift moves faster and dragging with the right mouse button looks around; on macOS a left
-//! click also locks the pointer to look around until Escape. The arrow
-//! keys move the sun. L logs the view as a `--view` value and appends it to `sponza-views.txt`
-//! beside the executable. `--sdr` presents SDR even with the OS's HDR on, and H switches between
-//! SDR and HDR. `--extent` sizes the window or the headless image, and `--reconstruction` turns ray
-//! reconstruction off, has it denoise at the output size, or has it upscale too, the default in a
-//! window, from a size that suits the output or the one named; headless runs default to off.
-//! `--frame-generation` presents a generated image between rendered frames, and F switches it. `--light-reuse` has the first vertices reuse light samples
-//! across pixels and frames, and `--candidates N` sets how many candidates they draw, afresh or
-//! into their reservoirs. `--stage-passes` times
-//! each light reuse kernel in a pass of its own. `--grade FILE` grades the view from a text file
-//! (`orr_examples::grade` describes it), reread whenever it changes and written with a starter
-//! grade if it doesn't exist; C shows the view with or without it. Headless runs render 960 x 540
-//! unless `--extent` says, for 120 frames without `--frames`, and write the last frame as a PNG; a
-//! windowed run needs `--frames` to write one. `--out-hdr` also writes it as a 16-bit Rec.2100 PQ
-//! PNG, as the display showed it: HDR from a window on an HDR display. `--sparse-paths` and
-//! `--stage-passes` turn on `ViewLighting::sparse_paths` and `ViewLighting::stage_passes`, and
-//! `--update-block` is `WorldCacheSettings::update_block`. `--raster` rasters the view in place of
-//! tracing its camera rays.
-//! `--ev100` fixes the exposure and drops local exposure, so images of two runs compare like with
-//! like; a headless run's last frame logs the adapted exposure to pick it from.
+//! bounces and 64 dielectric vertices. `--unlit` runs on a device without ray tracing, records no
+//! sky, and shows the raster's OpenPBR base color at paper white; 4 and 5 step back and forth
+//! through the G-buffer's other channels, and 6 returns to the base color. Keys 1 to 3 jump between
+//! the views, WASD moves, Q and E sink and rise, shift moves faster and dragging with the right
+//! mouse button looks around; on macOS a left click also locks the pointer to look around until
+//! Escape. The arrow keys move the sun. L logs the view as a `--view` value and appends it to
+//! `sponza-views.txt` beside the executable. `--sdr` presents SDR even with the OS's HDR on, and H
+//! switches between SDR and HDR. `--extent` sizes the window or the headless image, and
+//! `--reconstruction` turns ray reconstruction off, has it denoise at the output size, or has it
+//! upscale too, the default in a window, from a size that suits the output or the one named;
+//! headless runs default to off. `--frame-generation` presents a generated image between rendered
+//! frames, and F switches it. `--light-reuse` has the first vertices reuse light samples across
+//! pixels and frames, and `--candidates N` sets how many candidates they draw, afresh or into their
+//! reservoirs. `--stage-passes` times each light reuse kernel in a pass of its own. `--grade FILE`
+//! grades the view from a text file (`orr_examples::grade` describes it), reread whenever it
+//! changes and written with a starter grade if it doesn't exist; C shows the view with or without
+//! it. Headless runs render 960 x 540 unless `--extent` says, for 120 frames without `--frames`,
+//! and write the last frame as a PNG; a windowed run needs `--frames` to write one. `--out-hdr`
+//! also writes it as a 16-bit Rec.2100 PQ PNG, as the display showed it: HDR from a window on an
+//! HDR display. `--sparse-paths` and `--stage-passes` turn on `ViewLighting::sparse_paths` and
+//! `ViewLighting::stage_passes`, and `--update-block` is `WorldCacheSettings::update_block`.
+//! `--raster` rasters the view in place of tracing its camera rays. `--ev100` fixes the exposure
+//! and drops local exposure, so images of two runs compare like with like; a headless run's last
+//! frame logs the adapted exposure to pick it from.
 
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
@@ -50,7 +51,7 @@ use std::time::{Duration, Instant};
 
 use orr::gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, TimelinePoint};
 use orr::lighting::{
-    LightReuse, ReferenceSettings, SceneLightingSettings, ViewLighting, WorldCacheSettings,
+    LightReuse, ReferenceSettings, SceneLightingSettings, Shading, ViewLighting, WorldCacheSettings,
 };
 use orr::math::{Affine3, DVec3, Vec3};
 use orr::output::{
@@ -59,8 +60,8 @@ use orr::output::{
 };
 use orr::pack::{AssetId, Target};
 use orr::scene::{
-    FrameTime, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Lens, Light, PackSource,
-    Projection, RendererDesc, SceneDesc, TextureFilter, TransformGroupDesc,
+    FrameTime, GBufferChannel, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Lens, Light,
+    PackSource, Projection, RendererDesc, SceneDesc, TextureFilter, TransformGroupDesc,
 };
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_atmosphere::presets::solar_disc;
@@ -76,7 +77,7 @@ use orr_examples::scene::direction;
 use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
     Capture, FrameGenerationSwitch, Options, Workers, assert_clean, device, enable_reconstruction,
-    fixed_time, init_logging, mount_at,
+    fixed_time, init_logging, mount_at, request_no_ray_tracing,
 };
 use serde_json::{Value, json};
 
@@ -137,6 +138,21 @@ const NEAR: f32 = 0.05;
 const REFERENCE_DEPTH: u32 = 64;
 /// The keys that jump between the views, in `views`' order.
 const VIEW_KEYS: [KeyCode; 3] = [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3];
+
+/// With `--unlit`, the keys that show the previous G-buffer channel, the next one and the base
+/// color.
+const CHANNEL_KEYS: [KeyCode; 3] = [KeyCode::Digit4, KeyCode::Digit5, KeyCode::Digit6];
+
+/// The channel `key` moves `channel` to, if it is one of [`CHANNEL_KEYS`].
+fn step_channel(channel: GBufferChannel, key: KeyCode) -> Option<GBufferChannel> {
+    let all = GBufferChannel::ALL;
+    let i = all.iter().position(|&c| c == channel)?;
+    match CHANNEL_KEYS.iter().position(|&k| k == key)? {
+        0 => Some(all[(i + all.len() - 1) % all.len()]),
+        1 => Some(all[(i + 1) % all.len()]),
+        _ => Some(GBufferChannel::BaseColor),
+    }
+}
 
 /// The named views.
 fn views() -> [Camera; 3] {
@@ -318,18 +334,26 @@ fn run(options: &Options) -> Option<Capture> {
         WINDOW_EXTENT
     });
     let asked = options.value("--reconstruction");
-    let reconstruction = if reference && asked.is_none() {
+    let unlit = options.has("--unlit");
+    assert!(
+        !(reference && unlit),
+        "--reference and --unlit exclude each other"
+    );
+    let reconstruction = if (reference || unlit) && asked.is_none() {
         Reconstruction::Off
     } else {
         options.reconstruction()
     };
     assert!(
-        !reference || reconstruction == Reconstruction::Off,
-        "--reference renders without reconstruction"
+        !(reference || unlit) || reconstruction == Reconstruction::Off,
+        "--reference and --unlit render without reconstruction"
     );
     let title = |camera: &Camera| format!("orr sponza: {}", camera.name);
     let (gltf, copied) = fetch(options);
 
+    if unlit {
+        request_no_ray_tracing();
+    }
     let gpu = device();
     let mut window = (!options.headless)
         .then(|| Window::new(&title(&camera), extent[0], extent[1]).lock_on_click());
@@ -446,11 +470,16 @@ fn run(options: &Options) -> Option<Capture> {
         )
         .expect("headless target")
     });
-    let lighting = if reference {
+    let mut lighting = if reference {
         ViewLighting {
             max_bounces: REFERENCE_DEPTH,
             dielectric_depth: REFERENCE_DEPTH,
             reference: Some(ReferenceSettings::default()),
+            ..ViewLighting::default()
+        }
+    } else if unlit {
+        ViewLighting {
+            shading: Shading::Unlit(GBufferChannel::BaseColor),
             ..ViewLighting::default()
         }
     } else {
@@ -505,7 +534,7 @@ fn run(options: &Options) -> Option<Capture> {
             if !w.pump_showing_paths(&renderer) {
                 break;
             }
-            let (was, sun_was) = (camera, sun);
+            let (was, sun_was, shading_was) = (camera, sun, lighting.shading);
             for key in w.take_keys() {
                 let picked = VIEW_KEYS.iter().position(|&k| k == key);
                 if let Some(&picked) = picked.and_then(|p| views.get(p)) {
@@ -515,6 +544,12 @@ fn run(options: &Options) -> Option<Capture> {
                 }
                 if key == KeyCode::KeyL {
                     note_view("sponza", &camera);
+                }
+                if let Shading::Unlit(channel) = &mut lighting.shading
+                    && let Some(next) = step_channel(*channel, key)
+                {
+                    *channel = next;
+                    log::info!("showing the G-buffer's {next:?}");
                 }
                 if key == KeyCode::KeyH
                     && let Some(d) = display.as_mut()
@@ -535,7 +570,7 @@ fn run(options: &Options) -> Option<Capture> {
                 g.poll();
             }
             sun = steer_sun(w, sun, dt as f32);
-            if camera_cut || camera != was || sun != sun_was {
+            if camera_cut || camera != was || sun != sun_was || lighting.shading != shading_was {
                 average.restart(ACCUMULATE_AFTER);
             }
         }
@@ -630,8 +665,13 @@ fn run(options: &Options) -> Option<Capture> {
         };
         f.prepare_view(&view, &lighting, &output)
             .expect("prepare view");
-        f.update_scenes(&mut |c| sky.record(c, &[]).expect("sky passes"))
-            .expect("update scenes");
+        // An unlit view reads neither the sky nor the medium.
+        f.update_scenes(&mut |c| {
+            if !unlit {
+                sky.record(c, &[]).expect("sky passes");
+            }
+        })
+        .expect("update scenes");
         let mut average = average
             .hook(f.id(), extent, false)
             .expect("accumulate hook");
@@ -654,7 +694,7 @@ fn run(options: &Options) -> Option<Capture> {
         // A headless run waits for its path pipelines, so each frame runs the ones made for
         // exactly what its scene and settings ask for.
         assert!(
-            !options.headless || rendered.exact_paths,
+            !options.headless || unlit || rendered.exact_paths,
             "a frame ran path pipelines that hold more than its view asked for"
         );
         camera_cut = false;

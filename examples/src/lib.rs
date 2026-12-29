@@ -4,7 +4,6 @@
 #![allow(missing_docs, reason = "not an API")]
 
 use std::path::{Path, PathBuf};
-#[cfg(feature = "nsight-perf")]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, OnceLock};
@@ -131,6 +130,14 @@ pub fn request_perf_counters() {
 #[cfg(feature = "nsight-perf")]
 static PERF_COUNTERS: AtomicBool = AtomicBool::new(false);
 
+/// Creates [`device`] without ray tracing (`DeviceDesc::ray_tracing` off), for examples whose
+/// views trace nothing; call before its first use.
+pub fn request_no_ray_tracing() {
+    NO_RAY_TRACING.store(true, Ordering::Relaxed);
+}
+
+static NO_RAY_TRACING: AtomicBool = AtomicBool::new(false);
+
 /// The store the tests share for `var` and `name` ([`test_util::dirs::store`]), so examples and
 /// tests find each other's kernel code and, on Metal, pipelines. Trims it.
 fn shared_store(
@@ -208,6 +215,7 @@ pub fn device() -> &'static Device {
                 .then_some(orr::gpu::CounterDesc {
                     sdk: perf_sdk.as_deref(),
                 }),
+            ray_tracing: !NO_RAY_TRACING.load(Ordering::Relaxed),
             ..DeviceDesc::from_env().expect("device settings")
         };
         Device::new(&desc).expect("device")
