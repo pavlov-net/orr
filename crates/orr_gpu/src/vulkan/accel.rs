@@ -106,7 +106,12 @@ fn cluster_flags(flags: RtasFlags) -> vk::BuildAccelerationStructureFlagsKHR {
     } else {
         flags
     };
-    vk_build_flags((flags - RtasFlags::ALLOW_OMM) | RtasFlags::ALLOW_DATA_ACCESS)
+    let compaction = if flags.contains(RtasFlags::TRANSIENT) {
+        vk::BuildAccelerationStructureFlagsKHR::empty()
+    } else {
+        vk::BuildAccelerationStructureFlagsKHR::ALLOW_COMPACTION
+    };
+    vk_build_flags((flags - RtasFlags::ALLOW_OMM) | RtasFlags::ALLOW_DATA_ACCESS) | compaction
 }
 
 /// The flags of what stands in for a PTLAS, which every build rebuilds whole.
@@ -350,6 +355,12 @@ impl Shared {
         }
     }
 
+    /// Bytes a structure of `size` takes in a block.
+    #[expect(clippy::unused_self, reason = "Metal's backend asks the device")]
+    pub(crate) fn accel_bytes(&self, size: u64) -> u64 {
+        size
+    }
+
     /// Sizes of what stands in for a cluster BLAS.
     pub(crate) fn blas_sizes(&self, geometries: &[Geometry], flags: RtasFlags) -> RtasSizes {
         let (geometries, counts) = cluster_geometries(geometries, 0);
@@ -546,6 +557,30 @@ impl CommandList<'_> {
     /// Copies `src` into `dst` compacted, then makes `dst` visible to traces and builds.
     /// `dst` needs the size [`CommandList::classic_compacted_size`] reported.
     pub fn compact_classic(&mut self, dst: &ClassicAs, src: &ClassicAs) {
+        self.compact(&[(dst, src)]);
+        if let (Some(to), Some(from)) = (&dst.tlas, &src.tlas) {
+            to.follow(self, dst.id(), from);
+        }
+    }
+
+    /// Writes the size each of `from` compacts to at `dst`, as
+    /// [`CommandList::classic_compacted_size`] does.
+    pub(crate) fn compacted_sizes(&mut self, from: &[&ClassicAs], dst: GpuPtr<u64>) {
+        for (i, a) in from.iter().enumerate() {
+            self.classic_compacted_size(a, dst.offset(i as u64));
+        }
+    }
+
+    /// Copies the second of each of `pairs` into the first compacted, then makes them visible to
+    /// traces and builds.
+    pub(crate) fn compact(&mut self, pairs: &[(&ClassicAs, &ClassicAs)]) {
+        for (dst, src) in pairs {
+            self.copy_compacted(dst, src);
+        }
+        self.barrier(Stages::AS_BUILD, Stages::ALL, Hazards::ACCEL_STRUCT);
+    }
+
+    fn copy_compacted(&mut self, dst: &ClassicAs, src: &ClassicAs) {
         assert_eq!(dst.kind, src.kind, "compaction keeps the kind");
         let info = vk::CopyAccelerationStructureInfoKHR::default()
             .src(src.raw)
@@ -557,10 +592,6 @@ impl CommandList<'_> {
                 .shared
                 .accel_fn
                 .cmd_copy_acceleration_structure(self.cmd(), &info);
-        }
-        self.barrier(Stages::AS_BUILD, Stages::ALL, Hazards::ACCEL_STRUCT);
-        if let (Some(to), Some(from)) = (&dst.tlas, &src.tlas) {
-            to.follow(self, dst.id(), from);
         }
     }
 

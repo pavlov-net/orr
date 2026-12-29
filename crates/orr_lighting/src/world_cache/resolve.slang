@@ -3,7 +3,6 @@
 // stale cells, leaving tombstones, `sweep` empties the tombstones no key lies past, `finish`
 // writes the frame's statistics.
 #include "orr_root.h"
-import orr_color.luminance;
 import orr_shaders.packing;
 import orr_shaders.random;
 import orr_scene.tables;
@@ -79,7 +78,6 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
             c.checks[i] = 0;
             c.accumulated[i] = uint4(0);
             c.resolved[i] = uint2(0);
-            c.change[i] = 0;
             if (c.premultiplied != nullptr)
             {
                 c.premultiplied_accumulated[i] = uint4(0);
@@ -93,7 +91,6 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
             uint2 r = c.resolved[i];
             uint life = r.y & 0xFF;
             float history = cache_history(r);
-            bool responsive = cache_responsive_flag(r);
             float3 resolved = cache_radiance(r) * rescale;
             // The premultiplied light follows the cell's E / pi: the same weights, the same life.
             bool premultiplies = c.premultiplied != nullptr;
@@ -103,15 +100,6 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
             // history that the global light kept, however small, which the next samples outweigh.
             if (rescale < 1.0)
                 history *= rescale;
-            // A cell's light change moves only with its samples and the global light.
-            bool changes = a.w != 0 || rescale != 1.0;
-            LightChange change = LightChange();
-            if (changes)
-            {
-                change = unpack_light_change(c.change[i]);
-                change.fast *= rescale;
-                change.sigma *= rescale;
-            }
             if (a.w == 0)
             {
                 life += 1;
@@ -121,30 +109,22 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
             {
                 float n = float(a.w) / float(CACHE_SAMPLE_PARTS);
                 float3 sum = asfloat(a.xyz) * rescale;
-                float now = luminance_rec2020(sum) / n;
-                float limit = max(root.max_temporal_samples, CACHE_RESPONSIVE_SAMPLES);
+                float limit = max(root.max_temporal_samples, CACHE_SETTLED_SAMPLES);
                 if (history == 0.0)
                 {
                     resolved = sum / n;
                     scattered = scattered_sum / n;
-                    change.fast = now;
-                    change.sigma = 0.0;
                 }
                 else
                 {
-                    // The history a cell keeps follows its light's change before this frame,
-                    // which its last resolve left in its flag (a rescale scales that change with
-                    // the light), and the falls of the global light, so a frame never sets its own
-                    // weight.
-                    if (responsive)
-                        limit = CACHE_RESPONSIVE_SAMPLES;
-                    if (asfloat(c.counters[COUNT_FALL]) > LIGHT_CHANGE_SHARE)
+                    // A frame's own samples never set its weight, which would bias a cell whose
+                    // noise is skewed.
+                    if (asfloat(c.counters[COUNT_FALL]) > CACHE_FALL_LEAST)
                         limit = CACHE_FALL_SHARE * c.settles;
                     history = min(history, limit);
                     float moved = n / (history + n);
                     resolved = lerp(resolved, sum / n, moved);
                     scattered = lerp(scattered, scattered_sum / n, moved);
-                    change = light_change_after(change, now, moved);
                 }
                 history = min(min(history + n, limit), 255.0);
                 life = 0;
@@ -163,16 +143,10 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
                     resolved = float3(0.0);
                     scattered = float3(0.0);
                     history = 0.0;
-                    change = LightChange();
-                }
-                if (changes)
-                {
-                    responsive = light_changed(change, luminance_rec2020(resolved));
-                    c.change[i] = pack_light_change(change);
                 }
                 if (root.lights_changed != 0)
                     history = min(history, CACHE_FORGOTTEN_SAMPLES);
-                uint state = life | cache_history_bits(history) | (responsive ? CACHE_FLAG_RESPONSIVE : 0u);
+                uint state = life | cache_history_bits(history);
                 // Rounded at random: a frame's move toward its samples is often under half a step
                 // of a channel well below the cell's brightest (one shared exponent), which
                 // rounding to nearest would drop every frame, holding the channel where the last
