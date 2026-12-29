@@ -158,7 +158,7 @@ public bool cover_decision<S : ISurfaces>(SceneRoot* s, ViewConstants* v, uint p
 // `payload` holds, as `S` resolves surfaces: ANY_HIT_ACCEPT or ANY_HIT_IGNORE.
 public uint path_any_hit<S : ISurfaces, H : IHit>(SceneRoot* s, ViewConstants* v, uint4 payload, HitData d, H h)
 {
-    CandidateRay ray = { h.world_origin(), h.t(), { h.corner(0), h.corner(1), h.corner(2) } };
+    CandidateRay ray = { h.world_origin(), h.t(), h.corners() };
     return cover_path<S>(s, v, path_cover(payload), d, h.world_direction(), h.instance_index(), h.cluster_id(), h.primitive_index(), h.barycentrics(), ray);
 }
 
@@ -167,7 +167,7 @@ public uint path_any_hit<S : ISurfaces, H : IHit>(SceneRoot* s, ViewConstants* v
 public uint shadow_any_hit<S : ISurfaces, H : IHit>(SceneRoot* s, ViewConstants* v, inout uint4 payload, HitData d, H h)
 {
     ShadowCover c = ShadowCover.of_words(payload);
-    CandidateRay ray = { h.world_origin(), h.t(), { h.corner(0), h.corner(1), h.corner(2) } };
+    CandidateRay ray = { h.world_origin(), h.t(), h.corners() };
     uint decision = cover_shadow<S>(s, v, c.context(), c, d, h.world_direction(), h.instance_index(), h.cluster_id(), h.primitive_index(), h.barycentrics(), ray);
     payload = c.words();
     return decision;

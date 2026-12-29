@@ -1895,10 +1895,10 @@ public float3[3] corner_normals(TracedTriangle tri, float3 fallback)
     return n;
 }
 
-/// The mean curvature (1/m) of the surface that triangle `tri`'s interpolated vertex normals `n`
-/// (`corner_normals`) describe: half the trace of the normal's change across the triangle, before
-/// it is made unit, positive where convex. 0 on a triangle with no area.
-public float mean_curvature(TracedTriangle tri, float3 n[3])
+/// The matrix that takes a step along triangle `tri` to the change of its interpolated vertex
+/// normal, whose corners' are `n` (`corner_normals`), before it is made unit: 1/m, and 0 on a
+/// triangle with no area.
+public float3x3 normal_change(TracedTriangle tri, float3 n[3])
 {
     float3 d1 = mul(tri.placement.linear, tri.corners.position[1] - tri.corners.position[0]);
     float3 d2 = mul(tri.placement.linear, tri.corners.position[2] - tri.corners.position[0]);
@@ -1910,12 +1910,29 @@ public float mean_curvature(TracedTriangle tri, float3 n[3])
     float det = dot(area, area);
     // A normal det keeps 1 / det finite.
     if (!(det >= F32_MIN_NORMAL))
-        return 0.0;
+        return float3x3(0.0);
+    // The edges' dual basis, from the inverse of their Gram matrix.
+    float3 b1 = (g22 * d1 - g12 * d2) / det;
+    float3 b2 = (g11 * d2 - g12 * d1) / det;
     float3 e1 = n[1] - n[0];
     float3 e2 = n[2] - n[0];
-    // The trace of the map that takes each edge to its change of normal, through the edges' dual
-    // basis: the inverse of their Gram matrix.
-    return 0.5 * (g22 * dot(e1, d1) - g12 * (dot(e1, d2) + dot(e2, d1)) + g11 * dot(e2, d2)) / det;
+    return float3x3(e1.x * b1 + e2.x * b2, e1.y * b1 + e2.y * b2, e1.z * b1 + e2.z * b2);
+}
+
+/// `normal_change` of the surface that `tri`'s vertex normals describe, on the side unit normal
+/// `facing` is on.
+public float3x3 facing_normal_change(TracedTriangle tri, float3 facing)
+{
+    float3 n[3] = corner_normals(tri, facing);
+    return normal_change(tri, n) * (dot(n[0] + n[1] + n[2], facing) < 0.0 ? -1.0 : 1.0);
+}
+
+/// The mean curvature (1/m) of the surface that triangle `tri`'s interpolated vertex normals `n`
+/// (`corner_normals`) describe: half the trace of `normal_change`, positive where convex.
+public float mean_curvature(TracedTriangle tri, float3 n[3])
+{
+    float3x3 change = normal_change(tri, n);
+    return 0.5 * (change[0][0] + change[1][1] + change[2][2]);
 }
 
 /// How the surface of solid glass that `resolve_hit_traced` resolved to `g` at `bary` on triangle

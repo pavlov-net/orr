@@ -549,7 +549,7 @@ pub(crate) struct RestMask {
     memory: Option<RestMemory>,
     slots: Option<Allocation<u64>>,
     /// Its BLAS are built, or it has none.
-    built: bool,
+    pub(crate) built: bool,
 }
 
 impl RestMask {
@@ -905,7 +905,7 @@ impl EditRecorder<'_> {
     pub(crate) fn record(
         &self,
         list: &mut CommandList<'_>,
-        edits: &mut [(&mut EditClas, bool)],
+        edits: &[(&EditClas, bool)],
         scratch: &mut Option<Allocation<u8>>,
     ) -> Result<()> {
         struct Regions {
@@ -974,9 +974,6 @@ impl EditRecorder<'_> {
             }
         }
         if todo.is_empty() && refits.is_empty() && rests.is_empty() {
-            for (e, rebuild) in edits.iter_mut() {
-                e.built |= *rebuild;
-            }
             return Ok(());
         }
         for jobs in refits {
@@ -1092,12 +1089,6 @@ impl EditRecorder<'_> {
         }
         if !rests.is_empty() {
             self.record_rest(list, &rests, base)?;
-        }
-        for (e, rebuild) in edits.iter_mut() {
-            e.built |= *rebuild;
-            for m in &mut e.rest.masks {
-                m.built = true;
-            }
         }
         Ok(())
     }

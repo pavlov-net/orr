@@ -573,14 +573,21 @@ impl Ring {
                 "{name}: {count} transient arenas of {bytes} bytes"
             )));
         }
-        let mut blocks = Vec::with_capacity(count as usize);
+        // From the first block on, so that dropping it frees those made before one that fails.
+        let mut ring = Self {
+            blocks: Vec::with_capacity(count as usize),
+            current: 0,
+            arena: RefCell::new(Arena::new(0, bytes)),
+            name: name.into(),
+            shared: Arc::clone(shared),
+        };
         for i in 0..count {
             let raw = shared.create_buffer(kind, bytes, &format!("{name} {i}"), name, false)?;
             let mapped = (kind != MemoryKind::DeviceLocal)
                 .then(|| NonNull::new(raw.buffer.contents().as_ptr().cast::<u8>()))
                 .flatten();
             let address = raw.buffer.gpuAddress();
-            blocks.push(Block {
+            ring.blocks.push(Block {
                 raw,
                 address,
                 mapped,
@@ -588,13 +595,6 @@ impl Ring {
                 done: None,
             });
         }
-        let mut ring = Self {
-            blocks,
-            current: 0,
-            arena: RefCell::new(Arena::new(0, bytes)),
-            name: name.into(),
-            shared: Arc::clone(shared),
-        };
         if let Some(b) = ring.blocks.iter().find(|b| {
             !b.base()
                 .wrapping_sub(b.address)

@@ -31,18 +31,26 @@ GPU memory, update the scenes, render your views, and end the frame.
 
 ## Hardware and platform support
 
-orr targets modern GPU features:
+For real-time rendering, orr needs a GPU with ray tracing hardware and a current driver:
 
-| Platform | GPU & Driver | Upscaling & Ray Reconstruction |
-| --- | --- | --- |
-| Windows | NVIDIA RTX GPU with a current driver | DLSS (Ray Reconstruction, Super Resolution, DLAA, Frame Generation) via NVIDIA's DLSS SDK |
-| macOS | Apple silicon on a current macOS with Xcode and its Metal toolchain | MetalFX (Ray Reconstruction, upscaling, frame interpolation) built into the macOS SDK |
-| Linux | NVIDIA RTX GPU with a current driver | DLSS, as on Windows |
+| System | GPU | Does it run? | Denoising and upscaling |
+| --- | --- | --- | --- |
+| Windows | NVIDIA RTX | Yes, tested on an RTX 5090 | DLSS |
+| Windows | AMD Radeon RX 7000 and 9000 | Should run, untested | Open Image Denoise 3 |
+| Linux | NVIDIA RTX, with NVIDIA's own driver | Yes, tested on an RTX 5090 | DLSS |
+| Linux | AMD Radeon RX 6000, 7000 and 9000, with a current Mesa | Should run, untested | Open Image Denoise 3 |
+| Linux | Intel Arc, with a current Mesa | Should run, untested | Open Image Denoise 3 |
+| macOS | Apple M3 or later, with a current macOS | Yes, tested on an M5 Pro | MetalFX |
 
-On Windows and Linux, orr starts on any GPU whose Vulkan driver has the features it requires, and
-names the missing ones where it can't. It isn't tested on AMD or Intel GPUs. Where there is no DLSS,
-Open Image Denoise 3 can denoise and upscale instead. On Linux orr presents to X11 and Wayland
-windows, in SDR.
+"Should run" means that the GPU's driver lists every feature orr requires, but nobody has tried orr on
+it, so its speed there is unknown. If you try it, please say how it went on
+[Discord](https://discord.orr.graphics).
+
+On Windows, AMD's driver for the Radeon RX 6000 series and Intel's driver for Arc lack features orr
+requires. So does NVK, the open source driver for NVIDIA GPUs on Linux.
+
+DLSS and MetalFX also generate frames, which Open Image Denoise doesn't. On Linux, orr presents to
+X11 and Wayland windows, in SDR.
 
 On a Linux machine without a GPU, orr also runs on
 [lavapipe](https://docs.mesa3d.org/drivers/llvmpipe.html), the Vulkan driver of Mesa 26.3 that

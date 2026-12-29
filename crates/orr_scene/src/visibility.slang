@@ -1038,6 +1038,35 @@ public PrimaryHit primary_hit(SceneRoot* s, ViewConstants* v, VisibleCluster vc,
     return primary_hit<NoDrawn>(s, v, vc, triangle, pixel_center);
 }
 
+/// `facing_normal_change` of triangle `triangle` of visible cluster `vc`; 0 on points, splats,
+/// strands and drawn clusters, whose triangles are made up for the view or by a pass.
+public float3x3 visible_normal_change(SceneRoot* s, ViewConstants* v, VisibleCluster vc, uint triangle, float3 facing)
+{
+    TracedTriangle tri = TracedTriangle();
+    if (!visible_placement(s, v, vc, false, tri.placement))
+        return float3x3(0.0);
+    uint entry;
+    if (visible_producer(s, vc, entry))
+    {
+        ProducerBatch b = s.batches[entry];
+        if ((may2(MAY2_POINTS) && b.points != 0) || (may2(MAY2_SPLATS) && b.splats != nullptr)
+            || (may2(MAY2_STRANDS) && s.producers[entry].strands != 0) || visible_drawn(vc))
+            return float3x3(0.0);
+        tri.corners = producer_triangle(b, b.clusters[vc.cluster], triangle, false).corners;
+    }
+    else
+    {
+        InstanceGpu inst = visible_record(s, vc);
+        ModelGpu* model = s.models + inst.model;
+        Cluster k = load_cluster(vc.page, vc.local);
+        tri.corners = load_corners(vc.page, k, triangle, cluster_mesh(s, model, vc.element).mesh);
+        SkinnedGpu sk;
+        if (copy_skin(s, inst, sk))
+            skinned_corners(sk, s.meshes + model.mesh, vc.page, k, vc.cluster, triangle, false, tri.corners);
+    }
+    return facing_normal_change(tri, facing);
+}
+
 /// Previous uv minus current uv, unjittered, of the point at eye-relative `relative` near `hit`
 /// on triangle `triangle` of visible cluster `vc`: its previous position comes from the previous
 /// transform of the same mesh-space point. A producer batch with previous positions, a skinned

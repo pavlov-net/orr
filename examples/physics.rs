@@ -15,8 +15,9 @@
 //! clear `yard`, dense `fog` with a low sun behind it, fog at `dusk` under a lamp, or `smoke` and
 //! sparks around the character. `--shapes` starts with what Jolt collides and its joints drawn over
 //! the view, and `--photons` sets the caustic photons each frame. Headless runs render 480 x 270 for
-//! 90 frames unless told otherwise and write the last frame as a PNG. In the clear yard they throw a
-//! ball at the character.
+//! 90 frames unless told otherwise and write the last frame as a PNG. `--record FILE` writes a film
+//! (`orr_examples::film` describes its flags), `--extent WxH` in size. In the clear yard both throw a
+//! ball at the character from the first frame.
 //!
 //! In a windowed run Space throws a ball at the middle of the view, dragging with the left mouse
 //! button pulls what it picks up along on a spring, C draws or hides the collision shapes, R starts
@@ -31,7 +32,7 @@ use orr::gpu::{
 };
 use orr::lighting::{SceneLightingSettings, ViewLighting};
 use orr::math::{DVec3, Vec2, Vec3};
-use orr::output::{DisplayRequest, HookPass, ScreenshotRequest, UiPass, ViewOutput};
+use orr::output::{DisplayRequest, HookPass, Screenshot, ScreenshotRequest, UiPass, ViewOutput};
 use orr::pack::names::{self, ModelName};
 use orr::pack::{Archive, AssetId, Target};
 use orr::scene::{
@@ -51,8 +52,7 @@ use orr_examples::overlay::Overlay;
 use orr_examples::scene::direction;
 use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
-    Capture, Options, Workers, assert_clean, device, enable_reconstruction, fixed_time, mount_at,
-    usd_dir,
+    Options, Workers, assert_clean, device, enable_reconstruction, fixed_time, mount_at, usd_dir,
 };
 use orr_jolt::jolt::{
     self, Bend, BodyId, BodySettings, DebugDrawSettings, Joint, JointAxis, Motion, MotionQuality,
@@ -210,20 +210,19 @@ impl Setting {
 }
 
 fn main() {
-    let options = Options::from_args();
+    let options = Options::from_args_or_record();
     if let Some(c) = run(&options) {
-        let path = options.out_path("physics");
-        c.save_png(&path);
-        log::info!("wrote {}", path.display());
+        options.save("physics", |path| c.save(path));
     }
     assert_clean();
 }
 
 /// Runs the example; headless runs and runs with `--out` return their last frame.
-pub(crate) fn run(options: &Options) -> Option<Capture> {
+pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     let gpu = device();
     let setting = Setting::named(options.value("--setting").unwrap_or("yard"));
-    let mut window = (!options.headless).then(|| Window::new("orr physics", 1920, 1080));
+    let mut window = (!options.headless)
+        .then(|| Window::for_run(options, "orr physics", options.extent([1920, 1080])));
     let desc = RendererDesc {
         kernels: &KERNELS,
         ..RendererDesc::default()
@@ -350,7 +349,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         )
         .expect("headless target")
     });
-    let mut overlay = Overlay::new(desc.frames_in_flight);
+    let mut overlay = Overlay::for_run(options, desc.frames_in_flight);
     let mut painter = DebugPainter::new(gpu).expect("debug painter");
     let mut show_shapes = options.has("--shapes");
     let mut eye = setting.eye;
@@ -372,12 +371,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             break;
         }
         let final_frame = frames.is_some_and(|n| i + 1 == n);
-        // Headless runs step a fixed clock, so they repeat exactly.
-        let t = if options.headless {
-            fixed_time(i + 1).absolute
-        } else {
-            started.elapsed().as_secs_f64()
-        };
+        let t = options.clock(i + 1, started);
         let time = FrameTime {
             absolute: fixed_time(frame + 1).absolute + t,
             delta: (t - previous) as f32,
@@ -425,7 +419,11 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             let way = playground.aim(&eye);
             playground.throw(&mut w, &eye, way);
         }
-        if options.headless && setting.throw && i == 0 {
+        let opens = match &window {
+            Some(w) => w.starts_film(),
+            None => i == 0,
+        };
+        if opens && setting.throw {
             let way = playground.walker.middle(&playground.simulation) - eye.position;
             playground.throw(&mut w, &eye, way.as_vec3());
         }
@@ -520,8 +518,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     }
     let captured = last
         .filter(|_| capture)
-        .and_then(|(id, _)| renderer.screenshots(history, id).pop())
-        .map(|shot| Capture::from_screenshot(&shot));
+        .and_then(|(id, _)| renderer.screenshots(history, id).pop());
     drop(playground);
     drop(painter);
     drop(overlay);

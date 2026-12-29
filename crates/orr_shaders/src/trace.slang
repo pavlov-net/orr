@@ -8,6 +8,7 @@ module trace;
 
 import orr_shaders.abi;
 import orr_shaders.features;
+import orr_shaders.metal_triangle;
 
 /// TLAS instance mask bits.
 [Host] public static const uint MASK_OPAQUE = 0x01;     // opaque and alpha-tested geometry, as the rays a path scatters see it
@@ -587,9 +588,9 @@ Candidate candidate<T : ITraced>(inout RayQuery<RAY_FLAG_NONE> q, T traced)
         if (c.triangle && metal_cluster_instance(c.custom_index))
         {
             uint* d = (uint*)metal_candidate_data(q);
-            c.cluster_id = int(d[0]);
-            c.geometry_index = d[1] & 0xffffff;
-            c.primitive_index = d[2];
+            c.cluster_id = metal_triangle_cluster(d);
+            c.geometry_index = metal_triangle_geometry(d);
+            c.primitive_index = metal_triangle_index(d);
         }
         c.custom_index &= 0xffffff;
         c.instance_index = traced.tlas().ptlas_instance(c.instance_index);
@@ -615,7 +616,7 @@ Candidate candidate<T : ITraced>(inout RayQuery<RAY_FLAG_NONE> q, T traced)
 }
 
 // Metal has no cluster acceleration structures and fetches no corners from hits. The backend
-// gives every triangle primitive data that holds both (`orr_shaders::abi::METAL_TRIANGLE_WORDS`),
+// gives every triangle primitive data that leads to both (`orr_shaders::abi::METAL_TRIANGLE_WORDS`),
 // and marks the instances of its stand-ins for cluster BLAS in their user ID.
 bool metal_cluster_instance(uint user)
 {
@@ -625,16 +626,6 @@ bool metal_cluster_instance(uint user)
 uint64_t metal_candidate_data(inout RayQuery<RAY_FLAG_NONE> q)
 {
     __intrinsic_asm "reinterpret_cast<ulong>(($0)->get_candidate_primitive_data())";
-}
-
-// The corners a cluster triangle's data holds.
-float3[3] metal_corners(uint64_t data)
-{
-    float* f = (float*)(data + 12);
-    float3 p[3];
-    for (uint c = 0; c < 3; c++)
-        p[c] = float3(f[c * 3], f[c * 3 + 1], f[c * 3 + 2]);
-    return p;
 }
 
 uint64_t metal_committed_data(inout RayQuery<RAY_FLAG_NONE> q)
@@ -736,9 +727,9 @@ Hit committed<T : ITraced>(inout RayQuery<RAY_FLAG_NONE> q, T traced)
         if (h.triangle && metal_cluster_instance(h.custom_index))
         {
             uint* d = (uint*)metal_committed_data(q);
-            h.cluster_id = int(d[0]);
-            h.geometry_index = d[1] & 0xffffff;
-            h.primitive_index = d[2];
+            h.cluster_id = metal_triangle_cluster(d);
+            h.geometry_index = metal_triangle_geometry(d);
+            h.primitive_index = metal_triangle_index(d);
         }
         h.custom_index &= 0xffffff;
         if (h.hit)
@@ -771,9 +762,8 @@ void candidate_positions(inout RayQuery<RAY_FLAG_NONE> q, inout float3 p[3])
     __target_switch
     {
     case metal:
-        // Every triangle carries its corners after three words of data.
         if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE)
-            p = metal_corners(metal_candidate_data(q));
+            p = metal_triangle_corners((uint*)metal_candidate_data(q));
     default:
         p = q.CandidateGetIntersectionTriangleVertexPositions();
     }
@@ -790,7 +780,7 @@ void committed_positions(inout RayQuery<RAY_FLAG_NONE> q, bool fetch, Hit h, out
     {
     case metal:
         if (fetch && h.triangle)
-            p = metal_corners(metal_committed_data(q));
+            p = metal_triangle_corners((uint*)metal_committed_data(q));
         else if (fetch && h.hit)
             p[0] = q.CommittedObjectRayOrigin() + h.t * q.CommittedObjectRayDirection();
     default:

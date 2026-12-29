@@ -96,9 +96,10 @@ void closest_hit(HitData rec, uint shader, inout Payload p, TriangleAttributes a
     o[4] = h.primitive_index();
     o[5] = h.geometry_index();
     o[6] = asuint(h.t());
+    float3 corners[3] = h.corners();
     for (uint v = 0; v < 3; v++)
     {
-        float3 c = h.corner(v);
+        float3 c = corners[v];
         o[10 + v * 3] = asuint(c.x);
         o[11 + v * 3] = asuint(c.y);
         o[12 + v * 3] = asuint(c.z);

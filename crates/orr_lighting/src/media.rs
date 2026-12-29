@@ -66,10 +66,10 @@ pub struct MediaSettings {
     /// from the LUT up to it and from a march past it. At most
     /// `near_range` turns the LUT off.
     pub ap_range: f32,
-    /// Steps of the in-scatter march on path segments of 500 m or more and shorter ones through
-    /// thick fog, on camera segments past [`ap_range`](Self::ap_range), and of the reference's
-    /// camera segment. Also the most steps a camera ray takes over a stretch through medium proxies,
-    /// which it otherwise marches at their voxel spacing.
+    /// Steps of the in-scatter march on path segments of 500 m or more and on any past glass or a
+    /// scatter or seen in a mirror, on camera segments past [`ap_range`](Self::ap_range), and of the
+    /// reference's camera segment. Also the most steps a camera ray takes over a stretch through
+    /// medium proxies, which it otherwise marches at their voxel spacing.
     pub segment_steps: u32,
     /// The froxels' transmittance per channel instead of its luminance.
     pub chromatic_transmittance: bool,
@@ -417,8 +417,8 @@ pub(crate) struct MediaView {
     /// The froxel passes write it every frame and later kernels read it, so it lives in device
     /// memory.
     lights: Allocation<FroxelLights>,
-    /// The first value of `lights`, until the first record copies it there.
-    lights_start: Option<Allocation<FroxelLights>>,
+    /// What `lights` starts over from.
+    lights_start: Allocation<FroxelLights>,
     /// This frame's light pass dispatches, lists and counts, which the passes add to; a shader's
     /// atomics on `stats`, in host memory, would each cross the bus.
     queue: Allocation<FroxelQueue>,
@@ -456,7 +456,7 @@ impl MediaView {
             camera_medium: None,
             eye: false,
             lights: device.gpu_malloc(MemoryKind::DeviceLocal, 1, "froxel shadowed lights")?,
-            lights_start: Some(start),
+            lights_start: start,
             queue: device.gpu_malloc(MemoryKind::DeviceLocal, 1, "froxel queue")?,
             stats: device.gpu_malloc(MemoryKind::Readback, FRAME_SLOTS as u64, "media stats")?,
             recorded: [None; FRAME_SLOTS],
@@ -472,6 +472,11 @@ impl MediaView {
     /// What `frame` recorded, while its slot holds it.
     fn recorded(&self, frame: u64) -> Option<Recorded> {
         self.recorded[(frame % FRAME_SLOTS as u64) as usize].filter(|r| r.frame == frame)
+    }
+
+    /// Forgets what `frame` recorded, which was never submitted.
+    pub(crate) fn lost(&mut self, frame: u64) {
+        self.recorded[(frame % FRAME_SLOTS as u64) as usize].take_if(|r| r.frame == frame);
     }
 
     /// The list in `queue` at byte `offset`.
@@ -943,7 +948,9 @@ impl MediaKernels {
             }
         };
         list.begin_pass("froxels", false);
-        if let Some(start) = media.lights_start.take() {
+        if reset {
+            let start = &media.lights_start;
+            list.barrier(Stages::ALL, Stages::TRANSFER, Hazards::empty());
             list.copy(media.lights.gpu().cast(), start.gpu().cast(), start.size());
         }
         list.barrier(Stages::ALL, Stages::COMPUTE, Hazards::DRAW_ARGUMENTS);

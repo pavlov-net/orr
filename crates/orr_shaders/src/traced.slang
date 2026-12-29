@@ -123,11 +123,12 @@ public struct TracedTriangle<H : ITracedHit, let SWEPT : bool> : IHit
         return attributes.hit.object_direction();
     }
 
-    public float3 corner(uint i)
+    public float3[3] corners()
     {
         if (triangle())
-            return attributes.hit.corners()[i];
-        return i == 0 ? object_origin() + t() * object_direction() : float3(0.0);
+            return attributes.hit.corners();
+        float3 p[3] = { object_origin() + t() * object_direction(), float3(0.0), float3(0.0) };
+        return p;
     }
 }
 

@@ -1,7 +1,7 @@
 //! A scene changed at random, frame after frame, shows what the same scene placed at once shows,
 //! and gives back all it took.
 
-use super::shortage::{Shortages, shortage, with_shortages};
+use super::shortage::{Shortages, shortage, with_shortages, with_takes};
 use super::*;
 
 /// Copies a scene holds at most.
@@ -588,6 +588,32 @@ fn assets(w: &World, mount: MountId) -> Vec<(Kind, Asset)> {
     KINDS.iter().map(|&k| (k, asset(w, mount, k))).collect()
 }
 
+/// Takes `shot` in a frame that is lost: dropped once it has written the scene (`ends` 0), updated it
+/// (1) or rendered the view (2), or without the memory for one of its submits.
+fn lose_frame(
+    w: &mut World,
+    placed: &Placed,
+    shot: &Shot,
+    write: impl FnOnce(&mut SceneWriter<'_>),
+    ends: u32,
+) {
+    let mut f = begin_shot(w, placed, shot, write);
+    if ends == 0 {
+        return;
+    }
+    f.update_scenes(&mut |_| {}).unwrap();
+    if ends == 1 {
+        return;
+    }
+    let view = shot_view(placed, shot, placed.history);
+    f.raster_view(&view).unwrap();
+    let Some(layer) = shortage().filter(|_| ends > 2) else {
+        return;
+    };
+    let (ended, short) = with_takes(layer, ends - 3, false, true, || f.end(&[]));
+    assert!(short || ended.is_ok(), "{ended:?}");
+}
+
 /// Changes a scene at random from `seed` and checks what it shows, then removes it all.
 fn change_scene(w: &mut World, seed: u64) {
     const ROUNDS: u32 = 10;
@@ -629,9 +655,7 @@ fn change_scene(w: &mut World, seed: u64) {
         for changing in [true, true, true, false, false, false] {
             frame += 1;
             let shot = Shot::at(eye, DVec3::ZERO, frame);
-            // Some past the image's edges.
-            let probed = EXTENT.map(|n| c.below(n as usize * 9 / 8) as u32);
-            let write = |s: &mut SceneWriter<'_>| {
+            let mut write = |s: &mut SceneWriter<'_>, c: &mut Changes| {
                 // They show nothing, removed or not.
                 if changing && c.below(4) == 0 {
                     for range in gone.drain(..) {
@@ -642,6 +666,13 @@ fn change_scene(w: &mut World, seed: u64) {
                     c.change(s, &mut stage, &sources);
                 }
             };
+            while c.below(3) == 0 {
+                let ends = c.below(5) as u32;
+                lose_frame(w, &placed, &shot, |s| write(s, &mut c), ends);
+            }
+            // Some past the image's edges.
+            let probed = EXTENT.map(|n| c.below(n as usize * 9 / 8) as u32);
+            let write = |s: &mut SceneWriter<'_>| write(s, &mut c);
             let (shown, probe) = shoot_probed(w, &placed, &shot, write, |_| {}, &[probed]);
             assert_probe(&shown, &probe[0]);
             last = Some(shown);
@@ -661,6 +692,59 @@ fn change_scene(w: &mut World, seed: u64) {
         let_go(w, &source.held);
     }
     stage.destroy(w);
+}
+
+/// Copies placed in a frame that is dropped before it updates their scene, with their group, stand
+/// in the next one as in a frame that wasn't.
+#[test]
+fn copies_placed_in_a_dropped_frame_stay() {
+    let _serial = serial();
+    let mut w = World::new(&KernelSet::NONE);
+    let copies: Vec<Item> = (0..3)
+        .map(|i| Item {
+            model: "ball",
+            linear: Mat3::IDENTITY,
+            at: Vec3::new(i as f32 - 1.0, 0.0, 0.0),
+        })
+        .collect();
+    let models = vec![w.model("ball"); copies.len()];
+    let shown = [false, true].map(|dropped| {
+        let scene = w.scenes.create_scene(&SceneDesc::default()).unwrap();
+        let history = w.scenes.create_view_history().unwrap();
+        let mut placed = Placed {
+            scene,
+            ranges: Vec::new(),
+            group: TransformGroupId(0),
+            history,
+            count: copies.len() as u32,
+        };
+        let shot = Shot::at(DVec3::new(0.3, 1.0, 4.0), DVec3::ZERO, 1);
+        let mut made = None;
+        let f = begin_shot(&mut w, &placed, &shot, |s| {
+            made = Some(place_copies(
+                s,
+                &copies,
+                &models,
+                DVec3::ZERO,
+                REACH,
+                None,
+                None,
+            ));
+        });
+        if dropped {
+            drop(f);
+        } else {
+            wait(f.end(&[]).unwrap());
+        }
+        (placed.group, placed.ranges) = made.expect("the frame wrote the scene");
+        let at = EXTENT.map(|n| n / 2);
+        let (shown, probe) = shoot_probed(&mut w, &placed, &shot, |_| {}, |_| {}, &[at]);
+        assert_probe(&shown, &probe[0]);
+        (shown.ids, shown.depth)
+    });
+    assert!(shown[0].0.iter().any(|&id| id != 0), "nothing shows");
+    assert!(shown[0] == shown[1], "the renders differ");
+    assert_clean();
 }
 
 /// Copies come, go, move, hide, change flags, materials and sections, and their pack leaves, while

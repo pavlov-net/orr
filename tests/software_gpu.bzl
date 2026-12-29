@@ -38,7 +38,8 @@ def software_gpu_test(name, test, args, env = {}, **kwargs):
             "ORR_SHADER_DEBUG_INFO": "off",
             "VK_DRIVER_FILES": _VULKAN + "/driver.json",
             "MEMORY_LAYER": _LAYER + "/libmemory_layer.so",
-            "VK_INSTANCE_LAYERS": "VK_LAYER_KHRONOS_validation:VK_LAYER_ORR_memory",
+            # Validation counts a submit that fails below it as running, so shortages come first.
+            "VK_INSTANCE_LAYERS": "VK_LAYER_ORR_memory:VK_LAYER_KHRONOS_validation",
             # The driver runs the ballots orr guards loads with in ray generation, though it
             # does not say so.
             "VK_KHRONOS_VALIDATION_MESSAGE_ID_FILTER": "VUID-RuntimeSpirv-None-06343",

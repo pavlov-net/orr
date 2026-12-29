@@ -2238,12 +2238,13 @@ void start_feeds(PathRoot r, uint slot, PathWords at, bool feeds)
 // sees. Update paths, which start on the G-buffer's surface or at a scatter before it (`start_update`)
 // and are no `VIEW`'s, have camera rays that look for none and see no particles. Every ray of a
 // view's or an update path inside an interior may scatter (`path_scatters`). What the ray meets in
-// front of its hit or its scatter runs in a callable first (`path_front_mask`), and so does the march of the linked
-// medium's in-scatter along the way to a hit outside every interior, past the camera ray: for a ray
-// that left a layer, a scatter or a walk's way out through the view's froxels, and so for one
-// whose hit the camera sees through smooth interfaces alone, by a draw where little of the medium
-// lies along it (`inscatter_chance`); for the rest where it is long. A `PHOTON`'s rays see particles
-// as a view path's do, take the medium's transmittance alone, and report no texture feedback.
+// front of its hit or its scatter runs in a callable first (`path_front_mask`), and so does the
+// march of the linked medium's in-scatter along the way to a hit outside every interior, past the
+// camera ray: through the view's froxels for a ray that left a layer, a scatter or a walk's way out
+// and for one whose hit the camera sees through smooth interfaces alone, both by a draw where little
+// of the medium lies along them (`inscatter_chance`); for the rest where it is long. A `PHOTON`'s
+// rays see particles as a view path's do, take the medium's transmittance alone, and report no
+// texture feedback.
 uint trace_ray<M : IMedium, let VIEW : bool, let PHOTON : bool>(PathRoot r, uint slot, PathWords at, uint4 w0, inout PathTrail trail, out Traced h, out Payload p, out bool invokes)
 {
     uint4 w1 = load_coherent(at + 1);
@@ -2353,16 +2354,16 @@ uint trace_ray<M : IMedium, let VIEW : bool, let PHOTON : bool>(PathRoot r, uint
         uint march = MARCH_NONE;
         if (may(MAY_MEDIUM) && !PHOTON && h.hit() && !camera && !(may(MAY_INTERIORS) && (w0.w & HOT_INTERIOR) != 0) && !flies)
         {
-            bool seen = kind == HIT_THROUGH && has_froxels(r);
-            march = trail.chain || (seen && h.t() >= INSCATTER_SEGMENT) ? MARCH_FROXELS : h.t() >= INSCATTER_SEGMENT ? MARCH_PLAIN : MARCH_NONE;
-            if (seen && march == MARCH_NONE)
+            if (trail.chain || (kind == HIT_THROUGH && has_froxels(r)))
             {
                 // The numbers past those the march takes of the same draw.
                 Sampler rng = path_sampler(r, pixel);
                 rng.dimension = w0.w >> HOT_DIMENSION_SHIFT;
                 if (rng.next4().z < inscatter_chance(medium_transmittance<M>(r.scene.medium, ray.Origin, ray.Direction, h.t())))
-                    march = MARCH_DRAWN;
+                    march = MARCH_FROXELS;
             }
+            else if (h.t() >= INSCATTER_SEGMENT)
+                march = MARCH_PLAIN;
         }
         // A ray tracked past an ideal surface asks which lights it meets an estimate owns, in
         // rounds of MANIFOLD_OWNED owned ones: each round but the last takes its lights' light

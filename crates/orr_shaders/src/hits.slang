@@ -21,6 +21,6 @@ public interface IHit
     float3 world_direction();
     float3 object_origin();
     float3 object_direction();
-    /// Corner `i` of a triangle hit in object space; the geometry allows data access.
-    float3 corner(uint i);
+    /// A triangle hit's corners in object space; the geometry allows data access.
+    float3[3] corners();
 }

@@ -4329,7 +4329,7 @@ public void path_face_hit<S : ISurfaces, H : IHit, T : ISectionMaterial>(PathRoo
     RayCone cone = { 0.0, 0.0 };
     HitContext context = hit_context(HIT_SECONDARY, depth, cone, h.t(), texture_tap(r.view, pixel, r.frame, r.seed, depth), false);
     context.chance = pick_chance(pixel, r.frame, r.seed, depth);
-    float3 positions[3] = { h.corner(0), h.corner(1), h.corner(2) };
+    float3 positions[3] = h.corners();
     float2 bary = h.barycentrics();
     float2 shift = float2(0.0);
     TracedTriangle tri;
@@ -4409,7 +4409,7 @@ void path_hit_as<S : ISurfaces, M : IMedium, H : IHit, T : ISectionMaterial, let
     if (!camera_sees(c.context.kind))
         context.mips = path_reference(r) ? MIPS_FINEST : LAYER ? MIPS_RESIDENT : MIPS_FINER;
     context.chance = pick_chance(pixel, r.frame, r.seed, c.context.depth);
-    float3 positions[3] = { h.corner(0), h.corner(1), h.corner(2) };
+    float3 positions[3] = h.corners();
     // An emitter's light is weighed by its triangle as light sampling reads it.
     HitTriangle traced;
     SurfaceHit sh = resolve_hit_traced<FeedbackSurface<S>, T, EMITTER>(r.scene, r.view, dir, h.instance_index(), uint(h.cluster_id()), h.primitive_index(), h.barycentrics(), positions, false, context, material, traced);
@@ -4955,14 +4955,13 @@ struct FrontLayers<S : ISurfaces, M : IMedium> : ITranslucent
 // How the callable of what a path's ray meets along its way to its hit takes the linked medium
 // there: it leaves it to the hit's vertex, which takes its transmittance alone; it marches its
 // in-scatter; or it marches that through the view's froxels, as for a ray that left a layer, a
-// scatter or a walk's way out; or it does so for a ray drawn to march (`inscatter_chance`), and
-// weighs the light by its chance. A sparse path that ends at its hit takes the transmittance here in
-// the vertex's place.
+// scatter or a walk's way out or that the camera sees along, which was drawn to march
+// (`inscatter_chance`), and weighs the light by its chance. A sparse path that ends at its hit takes
+// the transmittance here in the vertex's place.
 public static const uint MARCH_NONE = 0;
 public static const uint MARCH_PLAIN = 1;
 public static const uint MARCH_FROXELS = 2;
-public static const uint MARCH_DRAWN = 3;
-public static const uint MARCH_TRANSMIT = 4;
+public static const uint MARCH_TRANSMIT = 3;
 
 // The callable that takes what `slot`'s path ray meets on its way to its hit `t` m along it: under
 // instance mask `mask`, 0 for none, particles, each a layer of its emission at its opacity, and the
@@ -5070,7 +5069,7 @@ public bool path_front<S : ISurfaces, M : IMedium>(PathRoot r, uint slot, float 
             e = froxel_segment_inscatter<S, M>(r.froxels, r.view, r.set, origin, dir, t, r.segment_steps, u, cover, through);
         else
             e = segment_inscatter<M>(r.set, origin, dir, t, r.segment_steps, u.x, cover, through);
-        if (march == MARCH_DRAWN)
+        if (march == MARCH_FROXELS)
             e /= inscatter_chance(through);
         if ((flags & HOT_COUNTED) != 0)
             w3.xyz += throughput * e;

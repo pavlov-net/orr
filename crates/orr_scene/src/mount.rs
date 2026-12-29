@@ -3260,6 +3260,11 @@ struct EditLive {
     without_motion: bool,
     /// The copy of last frame's pages is behind: kernels changed it last frame.
     stale: bool,
+    /// What this frame recorded for it, until it is submitted: whether its CLAS rebuild, with the
+    /// BLAS of its masks, or only those not built yet; none for neither.
+    rebuilt: Option<bool>,
+    /// Kernels change it this frame, with motion.
+    moved: bool,
     /// Its mesh has animated parts.
     parted: bool,
     mirror: Arc<Mirror>,
@@ -3368,15 +3373,15 @@ impl MeshPages {
     }
 
     /// As [`Column::land`].
-    fn land(&self, frame: u64, copies: &mut Vec<TableCopy>, records: &mut Vec<Record>) {
-        self.table.land(frame, copies, records);
-        self.bases.land(frame, copies, records);
+    fn land(&self, copies: &mut Vec<TableCopy>, records: &mut Vec<Record>) {
+        self.table.land(copies, records);
+        self.bases.land(copies, records);
     }
 
-    /// As [`Column::retire`].
-    fn retire(&self, completed: u64) {
-        self.table.retire(completed);
-        self.bases.retire(completed);
+    /// As [`Column::submitted`].
+    fn submitted(&self) {
+        self.table.submitted();
+        self.bases.submitted();
     }
 }
 
@@ -4742,6 +4747,8 @@ impl Mounts {
             without_motion: false,
             // Nothing has filled the copy of last frame's pages yet.
             stale: true,
+            rebuilt: None,
+            moved: false,
             parted,
             mirror,
             loaded,
@@ -4789,11 +4796,11 @@ impl Mounts {
 
     /// Brings the copy of last frame's pages up to date before the scene compute point, for
     /// each edit its kernels changed last frame.
-    pub(crate) fn record_edit_history(&mut self, list: &mut orr_gpu::CommandList<'_>) {
+    pub(crate) fn record_edit_history(&self, list: &mut orr_gpu::CommandList<'_>) {
         let mut copies = Vec::new();
-        for e in self.edits.iter_mut().flatten() {
+        for e in self.edits.iter().flatten() {
             let EditEntry::Live(e) = e else { continue };
-            if std::mem::take(&mut e.stale) {
+            if e.stale {
                 e.history(&self.elements, &mut copies);
             }
         }
@@ -4809,7 +4816,7 @@ impl Mounts {
         list: &mut orr_gpu::CommandList<'_>,
     ) -> Result<()> {
         let (room, first) = (&mut self.edit_room, &mut self.edit_first);
-        let mut todo: Vec<(&mut EditClas, bool)> = Vec::new();
+        let mut todo: Vec<(&EditClas, bool)> = Vec::new();
         let mut without_motion = Vec::new();
         for e in self.edits.iter_mut().flatten() {
             let EditEntry::Live(e) = e else { continue };
@@ -4817,18 +4824,18 @@ impl Mounts {
                 let dirty = std::mem::take(&mut e.dirty);
                 if dirty && e.without_motion {
                     e.history(&self.elements, &mut without_motion);
-                } else if dirty {
-                    e.stale = true;
                 }
+                e.moved = dirty && !e.without_motion;
                 dirty
             } else {
                 Self::admit_edit(room, first, e.clas.triangles)
             };
-            if build {
-                todo.push((&mut e.clas, true));
-            } else if e.clas.built && e.clas.rest.unbuilt() {
-                todo.push((&mut e.clas, false));
-            }
+            e.rebuilt = if build {
+                Some(true)
+            } else {
+                (e.clas.built && e.clas.rest.unbuilt()).then_some(false)
+            };
+            todo.extend(e.rebuilt.map(|rebuild| (&e.clas, rebuild)));
         }
         if todo.is_empty() {
             return Ok(());
@@ -4841,7 +4848,7 @@ impl Mounts {
             elements: self.elements.gpu(),
         };
         list.begin_pass("edits", false);
-        recorder.record(list, &mut todo, &mut self.edit_scratch)?;
+        recorder.record(list, &todo, &mut self.edit_scratch)?;
         record_page_copies(list, &without_motion);
         list.end_pass();
         Ok(())
@@ -5305,23 +5312,17 @@ impl Mounts {
 
     /// Moves the model, mesh, section-material, element, card set and mesh page tables that grew
     /// since the last upload: see [`Table::land`].
-    pub(crate) fn land(&self, frame: u64, copies: &mut Vec<TableCopy>, records: &mut Vec<Record>) {
-        self.models.land(frame, copies, records);
-        self.meshes.land(frame, copies, records);
-        self.model_materials.land(frame, copies, records);
-        self.elements.land(frame, copies, records);
-        self.card_sets.land(frame, copies, records);
-        self.mesh_pages.land(frame, copies, records);
+    pub(crate) fn land(&self, copies: &mut Vec<TableCopy>, records: &mut Vec<Record>) {
+        self.models.land(copies, records);
+        self.meshes.land(copies, records);
+        self.model_materials.land(copies, records);
+        self.elements.land(copies, records);
+        self.card_sets.land(copies, records);
+        self.mesh_pages.land(copies, records);
     }
 
     /// Frees the mounts unmounted at or before `completed`.
     pub(crate) fn retire(&mut self, completed: u64, materials: &MaterialTable) {
-        self.models.retire(completed);
-        self.meshes.retire(completed);
-        self.model_materials.retire(completed);
-        self.elements.retire(completed);
-        self.card_sets.retire(completed);
-        self.mesh_pages.retire(completed);
         let (done, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.retired)
             .into_iter()
             .partition(|(f, _)| *f <= completed);
@@ -5872,6 +5873,22 @@ impl Mounts {
     /// Takes `frame`'s work as submitted.
     pub(crate) fn submitted(&mut self, frame: u64) {
         self.streaming.submitted();
+        self.models.submitted();
+        self.meshes.submitted();
+        self.model_materials.submitted();
+        self.elements.submitted();
+        self.card_sets.submitted();
+        self.mesh_pages.submitted();
+        for e in self.edits.iter_mut().flatten() {
+            let EditEntry::Live(e) = e else { continue };
+            e.stale = std::mem::take(&mut e.moved);
+            if let Some(rebuild) = e.rebuilt.take() {
+                e.clas.built |= rebuild;
+                for m in &mut e.clas.rest.masks {
+                    m.built = true;
+                }
+            }
+        }
         let work = std::mem::take(&mut self.mask_work);
         self.retired_masks.push((frame, work.retired));
         self.masks.retain(|_, m| !m.built.is_empty());

@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use orr_gpu::{
     Allocation, CommandList, Device, GpuPtr, Hazards, ImageSlots, MemoryKind, MemoryPriority,
     Stages, StorageImageIndex, Texture, TextureDesc, TextureIndex, TextureMemory, TextureUsage,
-    ViewDesc,
+    TimelinePoint, ViewDesc,
 };
 
 use crate::Result;
@@ -277,6 +277,37 @@ pub struct ArenaReport {
     pub targets: Vec<ArenaTarget>,
 }
 
+/// Which of the two copies of its targets a view's render uses, by turns, and until when the output
+/// passes of the last render of each read it.
+struct Copies<P> {
+    current: usize,
+    read: [Option<P>; 2],
+}
+
+impl<P: Copy> Copies<P> {
+    fn new() -> Self {
+        Self {
+            current: 0,
+            read: [None; 2],
+        }
+    }
+
+    /// Moves on to the other copy for the next render.
+    fn turn(&mut self) {
+        self.current ^= 1;
+    }
+
+    /// The output passes that `point` signals, submitted now, read the current copy.
+    fn submitted(&mut self, point: P) {
+        self.read[self.current] = Some(point);
+    }
+
+    /// What a render that writes the current copy waits for.
+    fn wait(&self) -> Option<P> {
+        self.read[self.current]
+    }
+}
+
 /// One view's transient targets. With aliasing they sit in one device-local block, and
 /// targets whose spans do not overlap share bytes; without it each has its own memory.
 /// A render lays the arena out once, before its first step ([`Self::layout`]), and then
@@ -290,8 +321,7 @@ pub struct ViewArena {
     overlapping: bool,
     requests: Vec<ArenaRequest>,
     entries: Vec<Entry>,
-    /// The copies this render uses.
-    copy: usize,
+    copies: Copies<TimelinePoint>,
     block: Option<Allocation<u8>>,
     generation: u64,
     step: Option<ViewStep>,
@@ -309,7 +339,7 @@ impl ViewArena {
             overlapping: false,
             requests: Vec::new(),
             entries: Vec::new(),
-            copy: 0,
+            copies: Copies::new(),
             block: None,
             generation: 0,
             step: None,
@@ -340,7 +370,7 @@ impl ViewArena {
         self.set_step(None);
         if self.overlapping == overlapping && self.requests == requests {
             if self.entries.iter().any(|e| e.copy.is_some()) {
-                self.copy ^= 1;
+                self.copies.turn();
                 self.next_generation();
             }
             return Ok(false);
@@ -354,6 +384,7 @@ impl ViewArena {
         }
         self.release();
         self.overlapping = overlapping;
+        self.copies = Copies::new();
         self.next_generation();
         let copies: Vec<(ArenaRequest, Option<usize>)> = requests
             .iter()
@@ -469,9 +500,20 @@ impl ViewArena {
         }
     }
 
+    /// The output passes that last read the copies this render uses, which its steps before
+    /// [`ViewStep::Guides`] wait for to write them beside the output passes of the render before.
+    pub(crate) fn copies_read(&self) -> Option<TimelinePoint> {
+        self.copies.wait()
+    }
+
+    /// This render's output passes were submitted, which `point` signals.
+    pub(crate) fn output_submitted(&mut self, point: TimelinePoint) {
+        self.copies.submitted(point);
+    }
+
     /// Whether this render uses `e`.
     fn current(&self, e: &Entry) -> bool {
-        e.copy.is_none_or(|c| c == self.copy)
+        e.copy.is_none_or(|c| c == self.copies.current)
     }
 
     /// Enters `step` of a render: after one barrier from all earlier work, discards the
@@ -631,6 +673,32 @@ mod tests {
 
     fn buffer(name: &'static str, bytes: u64, first: ViewStep, last: ViewStep) -> ArenaRequest {
         ArenaRequest::buffer(name, bytes, Span::new(first, last))
+    }
+
+    #[test]
+    fn a_render_waits_for_the_last_output_submitted_that_read_its_copies() {
+        let mut copies = Copies::new();
+        let mut waits = Vec::new();
+        // The fourth render's frame fails, as do two in a row later.
+        for render in 0..9 {
+            copies.turn();
+            waits.push(copies.wait());
+            if ![3, 6, 7].contains(&render) {
+                copies.submitted(render);
+            }
+        }
+        let expected = [
+            None,
+            None,
+            Some(0),
+            Some(1),
+            Some(2),
+            Some(1),
+            Some(4),
+            Some(5),
+            Some(4),
+        ];
+        assert_eq!(waits, expected);
     }
 
     #[test]

@@ -311,6 +311,8 @@ pub struct SceneLighting {
     /// `resets` as the last [`Self::record`] found it.
     resets_applied: u64,
     clear_feedback: bool,
+    /// The last scene pass cleared the feedback.
+    cleared_feedback: bool,
 }
 
 impl SceneLighting {
@@ -363,6 +365,7 @@ impl SceneLighting {
             resets: AtomicU64::new(0),
             resets_applied: 0,
             clear_feedback: true,
+            cleared_feedback: false,
         })
     }
 
@@ -494,6 +497,7 @@ impl SceneLighting {
             self.caustics.clear();
             self.clear_feedback = true;
         }
+        self.cleared_feedback = std::mem::take(&mut self.clear_feedback);
         let focus = [pass.focus[0], pass.focus[1], pass.focus[2], 0.0];
         let bake_root = self
             .bake_roots
@@ -530,7 +534,7 @@ impl SceneLighting {
                 stats: self.readback.gpu().offset(slot as u64),
                 frame: pass.frame as u32,
                 feedback_share: self.settings.feedback_share,
-                clear_feedback: u32::from(std::mem::take(&mut self.clear_feedback)),
+                clear_feedback: u32::from(self.cleared_feedback),
                 lights_before: before.tables.lights,
                 entries_before: before.tables.entries,
                 _pad0: 0,
@@ -589,6 +593,25 @@ impl SceneLighting {
     /// view's history.
     pub fn reset_history(&self) {
         self.resets.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Takes back the [`Self::record`] of `frame`, whose work was never submitted: the next clears
+    /// and carries over what that one did. Does nothing where it recorded none.
+    #[doc(hidden)]
+    pub fn lost(&mut self, frame: u64) {
+        let slot = (frame % FRAME_SLOTS as u64) as usize;
+        if self.frames[slot].take_if(|f| *f == frame).is_none() {
+            return;
+        }
+        if let Some((_, per)) = self.replaced.pop_if(|r| r.0 == frame) {
+            self.per = per;
+        }
+        self.clear_feedback |= self.cleared_feedback;
+        self.cache
+            .as_mut()
+            .expect("made by the frame's pass")
+            .lost();
+        self.caustics.lost(slot);
     }
 
     /// How many times [`Self::reset_history`] has been called. A view that remembers the count
