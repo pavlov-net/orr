@@ -61,6 +61,19 @@ static const uint RESOLVE_ROW = 4096;   // workgroups per row of the dispatch
 // a new key takes its slot as it takes an empty one.
 [Host] static const uint SWEEP_TURNS = 16;
 
+// Whether the resolve also clears the sums of cells without samples, which hold 0: that is faster
+// on NVIDIA's GPUs, and slower on Apple's.
+bool clears_empty_sums()
+{
+    __target_switch
+    {
+    case metal:
+        return false;
+    default:
+        return true;
+    }
+}
+
 [shader("compute")]
 [numthreads(RESOLVE_GROUP, 1, 1)]
 void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
@@ -163,9 +176,12 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
                     c.premultiplied[i] = uint2(cache_settled(c, history) ? c.checks[i] : CACHE_TOMBSTONE, pack_rgb9e5(scattered * CACHE_STORE_SCALE, u));
                 occupied = true;
             }
-            c.accumulated[i] = uint4(0);
-            if (premultiplies)
-                c.premultiplied_accumulated[i] = uint4(0);
+            if (a.w != 0 || clears_empty_sums())
+            {
+                c.accumulated[i] = uint4(0);
+                if (premultiplies)
+                    c.premultiplied_accumulated[i] = uint4(0);
+            }
         }
     }
     count_add(c.counters + COUNT_OCCUPIED, occupied);
