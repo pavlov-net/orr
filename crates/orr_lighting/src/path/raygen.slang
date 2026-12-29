@@ -2723,7 +2723,7 @@ void add_replay(PathRoot r, uint2 pixel, float3 light, bool second, bool blurred
     if (!second)
         add_radiance(r, pixel, light);
     if (frost_pass(r) && blurred)
-        layer_backgrounds(r.layers, r.gbuffer.extent)[pixel.y * r.gbuffer.extent.x + pixel.x] += guide_luminance(light);
+        *layer_background(r, pixel) += guide_luminance(light);
 }
 
 // A pixel and its companions enter the same inlined path loop. Only the pixel starts at the
@@ -2859,7 +2859,7 @@ public void view_paths<M : IMedium>(PathRoot r)
         {
             if (two)
             {
-                layer_backgrounds(r.layers, r.gbuffer.extent)[index] = guide_luminance(pre_exposure * radiance);
+                *layer_background(r, pixel) = guide_luminance(pre_exposure * radiance);
                 kept.background = guide_luminance(walked);
             }
             break;
@@ -2909,7 +2909,7 @@ public void view_paths<M : IMedium>(PathRoot r)
         if ((r.light_flags & LIGHT_FEEDBACK_COUNT) != 0 && lights.feedback != NO_LIGHT)
             count_feedback(r.set, lights.feedback);
         if (frost_pass(r) && !two)
-            layer_backgrounds(r.layers, r.gbuffer.extent)[index] = guide_luminance(pre_exposure * radiance);
+            *layer_background(r, pixel) = guide_luminance(pre_exposure * radiance);
     }
     if (full && walks_for_block(r))
         store_block_light(r, pixel, kept);

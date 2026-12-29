@@ -423,6 +423,13 @@ public float* layer_backgrounds(LayerGuide* layers, uint2 extent)
     return (float*)(layer_tile_args(layers, extent) + 4);
 }
 
+// `pixel`'s of `layer_backgrounds`.
+public float* layer_background(PathRoot r, uint2 pixel)
+{
+    uint2 extent = r.gbuffer.extent;
+    return layer_backgrounds(r.layers, extent) + pixel.y * extent.x + pixel.x;
+}
+
 // The pixel of invocation `lane` (row-major in its tile) of listed tile `entry`.
 uint2 layer_tile_pixel(PathRoot r, uint entry, uint2 lane)
 {

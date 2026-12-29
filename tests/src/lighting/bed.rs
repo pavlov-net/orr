@@ -2830,7 +2830,7 @@ impl Bed {
             history,
             mount,
             _environment: environment,
-            target: LightingView::new(d, &arena).unwrap(),
+            target: LightingView::new(d, &arena, true).unwrap(),
             arena,
             sum: buffer(MemoryKind::DeviceLocal, "bed sum"),
             out: buffer(MemoryKind::Readback, "bed readback"),
@@ -4809,7 +4809,7 @@ impl SpareView {
         let point = render().submit(vec![list], &[]).unwrap();
         render().wait_while_completing(point, patience()).unwrap();
         Self {
-            view: LightingView::new(d, &arena).unwrap(),
+            view: LightingView::new(d, &arena, true).unwrap(),
             arena,
         }
     }

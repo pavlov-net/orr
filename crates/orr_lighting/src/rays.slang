@@ -92,8 +92,8 @@ public static const uint SHADOW_JOB_DEPTH = 1;
 // `ShadowResult.status`.
 static const uint SHADOW_THIN = 0;    // the thin tracer's: the candidates' product along a ray that crosses no interior surface
 public static const uint SHADOW_FLAGGED = 1; // left to the full handling
-public static const uint SHADOW_FULL = 2;    // the full handling's, whole in `ShadowFull` at the job's index
-public static const uint SHADOW_WALKS = 3;   // left by the full handling to the client's walk (JOB_WALKS), which writes it
+public static const uint SHADOW_WALKS = 2;   // left by the full handling to the client's walk (JOB_WALKS), which writes it
+public static const uint SHADOW_FULL = 3;    // the full handling's, whole in `ShadowFull` at the job's index
 public static const uint SHADOW_WALKED = 4;  // as SHADOW_FULL, of a job a manifold walk took
 public static const uint SHADOW_WALKED_SEEDS_LIT = 5; // and a chain its seeded walks found took light
 
@@ -125,7 +125,7 @@ public struct ShadowResult
     // Whether `ShadowFull` holds the job's result.
     public bool full()
     {
-        return status() == SHADOW_FULL || status() >= SHADOW_WALKED;
+        return status() >= SHADOW_FULL;
     }
 }
 
@@ -324,8 +324,9 @@ public ShadowResult trace_shadow<S : ISurfaces>(SceneRoot* s, ViewConstants* v, 
     return ShadowResult(flagged ? float3(0.0) : product, flagged ? SHADOW_FLAGGED : SHADOW_THIN);
 }
 
-// What thin result `r` of a shadow job that reaches `t_max` lets through to the job's origin, inside the interiors of `inside` there, as the full handling gives it, with in
-// `depth` the interiors' optical depth, which means nothing where the transmittance is 0.
+// What thin result `r` of a shadow job that reaches `t_max` lets through to the job's origin, inside
+// the interiors of `inside` there, as the full handling gives it, with in `depth` the interiors'
+// optical depth, which means nothing where the transmittance is 0.
 public float3 thin_outcome(SceneRoot* s, float t_max, ShadowResult r, Interior inside, out float3 depth)
 {
     float scale;

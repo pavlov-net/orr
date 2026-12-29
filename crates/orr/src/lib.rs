@@ -2053,7 +2053,7 @@ impl<'a> Frame<'a> {
         }
         match &mut state.lighting {
             Some(l) if l.extent() == render => l.bind(arena)?,
-            l => *l = Some(LightingView::new(&gpu, arena)?),
+            l => *l = Some(LightingView::new(&gpu, arena, arena.aliasing())?),
         }
         let paths = state.lighting.as_mut().expect("lighting view");
         let features = path_features(

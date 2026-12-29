@@ -1204,9 +1204,15 @@ fn a_failed_path_compile_comes_back_from_render_view_and_wait_paths() {
     assert_eq!(r.paths_outstanding(), 0);
 }
 
+/// The box is glass, whose layer guides share memory with the froxels' light, which the frames with
+/// hooks light, and the paths.
 #[test]
 fn aliased_view_targets_render_the_same_images_in_less_memory() {
-    let pack = floor_and_box();
+    let pack = floor_and_box_of(Material {
+        transmission_weight: 1.0,
+        specular_ior: 1.5,
+        ..Material::default()
+    });
     let (aliased, report) = hooked_frames(&pack, true);
     let (separate, unaliased) = hooked_frames(&pack, false);
     let texel = &aliased[0][..8];

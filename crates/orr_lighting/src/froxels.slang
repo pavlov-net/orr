@@ -108,7 +108,8 @@ public struct MediaStatsGpu
     uint certain_seeding_walks;
 }
 
-// Batches of the light pass: the froxels lit at their turn (`froxel_turn`), then those lit out of it.
+// Batches of the light pass, which take its list in order, `batch_froxels` each: the second, beside
+// every froxel at its turn (`froxel_turn`), what the first had no room for.
 [Host] public static const uint FROXEL_BATCHES = 2;
 
 // The light pass's lists of one batch this frame: the froxels it lights (`froxel_list`); its shadow
@@ -126,6 +127,7 @@ public struct FroxelBatch
 // The light pass's lists this frame and the frame's counts.
 public struct FroxelQueue
 {
+    RayList froxels; // the froxels the light pass lights, by its count alone
     FroxelBatch batches[FROXEL_BATCHES];
     MediaStatsGpu counts;
 }
@@ -174,7 +176,7 @@ public struct FroxelRoot
     TextureIndex chain_history;
     FroxelQueue* queue;
     FroxelBatch* batch;                  // the root's batch in `queue`: the light pass has a root per batch, every other pass takes the first
-    uint* lit;                           // the froxels the batch lights, `batch.froxels.count` of them, as `froxel_index`; the next batch's `batch_froxels` after
+    uint* lit;                           // the froxels the batch lights, `batch.froxels.count` of them, as `froxel_index`; the next batch's after
     EyeInterior* around;                 // per listed froxel, the interiors around its sample point; null where the frame can hold none, whose `froxel_walk` doesn't run
     FroxelRays* rays;                    // per listed froxel
     float3* view_layers;                 // per listed froxel, what its local winner's coat and fuzz pass of its emission (`froxel_view`); null where the scene has no emitter with either
@@ -1000,11 +1002,10 @@ void froxel_store(FroxelRoot r, uint3 f, uint lights, float4 incident, float4 mo
     }
 }
 
-// The most froxels a batch lists: of two that follow each other along a column from an even slice, one
-// is at its turn.
+// The most froxels a batch lights.
 uint batch_froxels(FroxelRoot r)
 {
-    return r.volume.grid.x * r.volume.grid.y * ((r.volume.grid.z + 1) / 2);
+    return (r.volume.grid.x * r.volume.grid.y * r.volume.grid.z + FROXEL_BATCHES - 1) / FROXEL_BATCHES;
 }
 
 // Lists froxel `f` for the light pass where it lies in front of the farthest surface that the
@@ -1014,13 +1015,11 @@ uint batch_froxels(FroxelRoot r)
 public void froxel_list(FroxelRoot r, uint3 f, bool valid)
 {
     bool lit = false;
-    bool turn = false;
     if (valid)
     {
         float3 coord;
         bool held = froxel_was_held(r, f, coord);
-        turn = froxel_turn(r, f);
-        lit = (turn || !froxel_steady(r, held))
+        lit = (froxel_turn(r, f) || !froxel_steady(r, held))
             && eye_sees(r.volume.eye[f.y * r.volume.grid.x + f.x], f.z, r.volume.grid.z, r.scene.near_range);
         if (!lit)
         {
@@ -1033,15 +1032,19 @@ public void froxel_list(FroxelRoot r, uint3 f, bool valid)
             froxel_store(r, f, lights, incident, more, arrival, chain, yield);
         }
     }
+    uint end;
+    // The queue and each batch start with their froxels' list, whose address Metal takes no other way.
+    uint at = wave_append((RayList*)r.queue, lit, end);
+    if (lit)
+        r.lit[at] = froxel_index(r, f);
+    uint most = batch_froxels(r);
     for (uint b = 0; b < FROXEL_BATCHES; b++)
     {
-        RayList* froxels = &(r.batch + b).froxels;
-        bool takes = lit && turn == (b == 0);
-        uint end;
-        uint at = wave_append(froxels, takes, end);
-        cover(froxels, end);
-        if (takes)
-            r.lit[b * batch_froxels(r) + at] = froxel_index(r, f);
+        RayList* froxels = (RayList*)(r.batch + b);
+        uint own = min(max(end, b * most) - b * most, most);
+        cover(froxels, own);
+        if (WaveIsFirstLane() && own > 0)
+            InterlockedMax(froxels.count, own);
     }
 }
 
@@ -1126,13 +1129,18 @@ public void froxel_walk_append_lane(FroxelRoot r, uint3 group, uint lane)
     if (i < r.trace.lists[0].count)
     {
         RayJob job = r.trace.jobs[i];
-        FroxelRays rays = r.rays[job.user()];
-        bool own = r.trace.results[i].status() == SHADOW_WALKS && rays.walk_weight() > 0;
-        walks = own || job.has(JOB_SEEDS | JOB_RECALL);
-        recalled = !own && job.has(JOB_RECALL);
-        seed_only = !own && !recalled && walks;
-        if (walks)
-            seeding = rays.seeding();
+        bool left = r.trace.results[i].status() == SHADOW_WALKS;
+        bool starts = job.has(JOB_SEEDS | JOB_RECALL);
+        if (left || starts)
+        {
+            FroxelRays rays = r.rays[job.user()];
+            bool own = left && rays.walk_weight() > 0;
+            walks = own || starts;
+            recalled = !own && job.has(JOB_RECALL);
+            seed_only = starts && !own && !recalled;
+            if (walks)
+                seeding = rays.seeding();
+        }
     }
     froxel_walk_append(r, walks, i);
     uint4 counts = uint4(WaveActiveCountBits(recalled), WaveActiveCountBits(seed_only), WaveActiveCountBits(seeding > 0.0), WaveActiveCountBits(seeding == 1.0));
@@ -1189,10 +1197,10 @@ public struct FroxelRays
     {
         this.winner = winner;
         this.scale = scale;
-        peak = max(radiance.x, max(radiance.y, radiance.z));
+        peak = max_component(radiance);
         float3 tint = peak > 0.0 ? radiance / peak : float3(0.0);
         tint_xy = pack_half2x16(tint.xy);
-        tint_z = pack_half(tint.z) | (uint(seeding * 255.0 + 0.5) << 16) | (walk_weight << 24);
+        tint_z = pack_half(tint.z) | (pack_unorm8(seeding) << 16) | (walk_weight << 24);
     }
 
     // The winner's radiance.
@@ -1204,7 +1212,7 @@ public struct FroxelRays
     // The chance its seeded walks run at this frame (`seed_chance`), 0 where they do not run.
     public float seeding()
     {
-        return float((tint_z >> 16) & 0xff) / 255.0;
+        return unpack_unorm8(tint_z >> 16);
     }
 
     // `walk_weight` of its froxel.
@@ -1322,7 +1330,7 @@ float seed_chance(FroxelRoot r, bool held, float3 coord)
     if (!held)
         return 1.0;
     float yield = r.seed_yield_history.get<Texture3D<float4>>().SampleLevel(r.sampler.get(), coord, 0.0).x;
-    return round(clamp(yield / FROXEL_BLEND, SEED_FLOOR, 1.0) * 255.0) / 255.0;
+    return unpack_unorm8(pack_unorm8(max(yield / FROXEL_BLEND, SEED_FLOOR)));
 }
 
 // The least weight of a froxel's chain toward a shadowed light (`FroxelRoot.chain`) that its job

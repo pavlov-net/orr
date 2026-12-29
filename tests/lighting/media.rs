@@ -27,12 +27,14 @@ use orr_lighting::{
     AERIAL_SIZE, LightingDebugView, MediaSettings, ReferenceSettings, ViewLighting,
 };
 use orr_math::{DVec3, Mat3, Quat, Vec2, Vec3};
+use orr_pack::material::{Material, slot};
 use orr_pack::volume::GridSampler;
 use orr_scene::testing::renderer_desc;
-use orr_scene::{DirectionalLight, DiscProfile, Light};
 use orr_scene::{
-    MaterialId, MediumData, MediumProxy, MediumProxyId, Opacity, ProxyDensity, RendererDesc,
+    BoundTexture, MaterialGpu, MaterialId, MediumData, MediumProxy, MediumProxyId, Opacity,
+    ProxyDensity, RendererDesc,
 };
+use orr_scene::{DirectionalLight, DiscProfile, Light};
 use std::cell::RefCell;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use tests::lighting::bed::{
@@ -2138,6 +2140,54 @@ fn a_plume_on_the_camera_ray_matches_the_reference_march() {
     assert!(
         worst < 0.05,
         "a block's in-scatter is {worst:.3} off the reference (mean {mean:.3})"
+    );
+    assert_clean();
+}
+
+/// Fog whose scene gains its first glass and its first medium proxy at once, after frames without
+/// either: from the frame that does, it is lit as in a scene that held both from its first frame.
+#[test]
+fn fog_that_gains_glass_and_a_plume_is_lit_as_with_them_from_the_start() {
+    let glass = Material {
+        transmission_weight: 1.0,
+        specular_ior: 1.5,
+        double_sided: 1,
+        ..Material::default()
+    };
+    let glass = MaterialGpu::new(&glass, &[BoundTexture::NONE; slot::COUNT]);
+    let mut paths = fog_paths();
+    paths.settings = settings(false, MediaSettings::default());
+    let [gained, held] = [4, 0].map(|frames_without| {
+        let (mut bed, _fog) = foggy(
+            &HAZE,
+            vec![
+                at(FLOOR, Vec3::ZERO),
+                at(CLEAR_PRISM, Vec3::new(1.0, 1.5, 0.0)),
+            ],
+            vec![directional(40.0, 60.0, 1_000.0)],
+            None,
+            Vec3::new(0.0, 1.5, 5.0),
+            Vec3::new(0.0, 1.5, 0.0),
+        );
+        bed.keep_materials_of(&[FLOOR]);
+        if frames_without > 0 {
+            bed.accumulate(frames_without, 3, &mut |list, f| paths.record(list, f));
+            let stats = bed.view().media_stats(bed.last_frame()).unwrap();
+            assert_eq!((stats.froxel_flagged_rays, stats.froxel_walks), (0, 0));
+        }
+        let prism = bed.material(CLEAR_PRISM);
+        bed.write_materials(|w| w.update(prism, &glass).unwrap());
+        let plume = plume_proxy(&bed, 1.0);
+        bed.set_medium_proxy(MediumProxyId(0), Some(plume));
+        let lit = bed.accumulate(8, 3, &mut |list, f| paths.record(list, f));
+        let stats = bed.view().media_stats(bed.last_frame()).unwrap();
+        assert!(stats.froxel_flagged_rays > 0 && stats.froxel_walks > 0);
+        lit
+    });
+    let (worst, mean) = block_errors(&gained, &held);
+    assert!(
+        worst < 1e-3,
+        "a block's in-scatter is {worst:.4} off (mean {mean:.4})"
     );
     assert_clean();
 }

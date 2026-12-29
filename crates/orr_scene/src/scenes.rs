@@ -353,7 +353,7 @@ pub struct RendererDesc {
     /// turns the software raster off; values above 128 act as 128.
     pub software_raster_pixels: f32,
     /// A view's transient targets whose spans in the frame order do not overlap share
-    /// memory ([`ViewArena`]).
+    /// memory ([`ViewArena`]), as do the records of its lighting passes.
     pub alias_view_targets: bool,
     /// The material resolve runs its surface bins as one device-generated command that
     /// skips empty bins, on devices with `Caps::generated_commands`; off, or without them,

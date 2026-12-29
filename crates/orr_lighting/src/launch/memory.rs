@@ -9,7 +9,7 @@ use orr_gpu::{Allocation, CommandList, Device, GpuPtr, Hazards, MemoryKind, Stag
 
 use crate::Error;
 use crate::scene::FRAME_SLOTS;
-use crate::scratch::{Range, Scratch, Tenant};
+use crate::scratch::Range;
 use crate::shaders::types::{CompanionList, LaunchHeader, RayList, ReplayList};
 use crate::shaders::{
     path::state::{
@@ -161,23 +161,24 @@ pub(crate) struct CompanionDispatches {
 
 impl SourceMemory {
     /// The slots of `items` paths, as many as a launch runs at most, laid out as `layout`, with
-    /// what `parts` says beside them, their words in `scratch` or else in memory of their own.
+    /// what `parts` says beside them, their words in `words`, a range of each of [`slot_words`],
+    /// or else in memory of their own.
     pub(crate) fn new(
         device: &Device,
-        scratch: Option<&mut Scratch>,
+        words: Option<Arc<[Range]>>,
         items: u32,
         layout: SlotLayout,
         parts: SlotParts,
         name: &str,
     ) -> Result<Self, Error> {
         let slots = slots(items, layout, parts);
-        let words = match scratch {
-            Some(scratch) => Self::place(device, scratch, slots, layout, parts)?,
+        let words = match words {
+            Some(words) => words,
             None => slot_words(layout, parts)
                 .iter()
                 .map(|(what, words)| {
-                    let count = u64::from(*words) * u64::from(slots) * SLOT_WORD;
-                    Range::of(device, count, &format!("{name} {what}"))
+                    let bytes = u64::from(*words) * u64::from(slots) * SLOT_WORD;
+                    Range::of(device, bytes, &format!("{name} {what}"))
                 })
                 .collect::<Result<_, Error>>()?,
         };
@@ -237,27 +238,13 @@ impl SourceMemory {
         })
     }
 
-    /// The ranges of a view's slots in `scratch`, one of each of [`slot_words`].
-    fn place(
-        device: &Device,
-        scratch: &mut Scratch,
-        slots: u32,
-        layout: SlotLayout,
-        parts: SlotParts,
-    ) -> Result<Arc<[Range]>, Error> {
-        let bytes = slot_words(layout, parts)
-            .map(|(_, words)| u64::from(words) * u64::from(slots) * SLOT_WORD);
-        scratch.place(device, Tenant::ViewPaths, &bytes)
-    }
-
-    /// Follows its words to where `scratch` holds them now.
-    fn follow(&mut self, device: &Device, scratch: &mut Scratch, name: &str) -> Result<(), Error> {
-        let words = Self::place(device, scratch, self.slots, self.layout, self.parts)?;
-        if !Arc::ptr_eq(&words, &self.words) {
+    /// Moves its slots to `words`.
+    fn follow(&mut self, device: &Device, words: &Arc<[Range]>, name: &str) -> Result<(), Error> {
+        if !Arc::ptr_eq(words, &self.words) {
             let header = self.header.as_slice().expect("mapped")[0];
             // Frames before may still read theirs.
-            self.header = placed_header(device, header, &words, name)?;
-            self.words = words;
+            self.header = placed_header(device, header, words, name)?;
+            self.words = Arc::clone(words);
         }
         Ok(())
     }
@@ -390,6 +377,14 @@ fn slot_words(layout: SlotLayout, parts: SlotParts) -> [(&'static str, u32); 8] 
         ("path bounces", only(parts.bounces, PATH_BOUNCE_WORDS)),
         ("path records", layout.record_words),
     ]
+}
+
+/// The bytes of each of [`slot_words`] for the slots of a slice of a view of `extent` pixels with
+/// `parts`, whose pipeline may run sparse paths where `sparse`.
+pub(crate) fn view_slot_bytes(extent: [u32; 2], parts: SlotParts, sparse: bool) -> [u64; 8] {
+    let layout = SlotLayout::view(sparse, GpuPtr::NULL);
+    let slots = u64::from(slots(extent[0] * extent[1], layout, parts));
+    slot_words(layout, parts).map(|(_, words)| u64::from(words) * slots * SLOT_WORD)
 }
 
 /// `header` over the slots whose words lie in `words`, a range of each of [`slot_words`].
@@ -669,13 +664,14 @@ pub(crate) struct LaunchMemory {
 }
 
 impl LaunchMemory {
-    /// Slots in `scratch` for a slice of a view of `extent` pixels with `parts`, whose pipeline may
-    /// run sparse paths where `sparse`, made again where those it holds do not fit. Its paths list
-    /// those that run again with its full ones, which are made before it.
+    /// Slots in `words`, ranges of [`view_slot_bytes`], for a slice of a view of `extent` pixels
+    /// with `parts`, whose pipeline may run sparse paths where `sparse`, made again where those it
+    /// holds do not fit. Its paths list those that run again with its full ones, which are made
+    /// before it.
     pub(crate) fn view(
         &mut self,
         device: &Device,
-        scratch: &mut Scratch,
+        words: &Arc<[Range]>,
         extent: [u32; 2],
         parts: SlotParts,
         sparse: bool,
@@ -689,13 +685,13 @@ impl LaunchMemory {
         let memory = fitted(
             &mut self.view,
             device,
-            Some(&mut *scratch),
+            Some(words),
             extent[0] * extent[1],
             SlotLayout::view(sparse, replays),
             parts,
             name,
         )?;
-        memory.follow(device, scratch, name)?;
+        memory.follow(device, words, name)?;
         Ok(memory)
     }
 
@@ -775,11 +771,11 @@ impl LaunchMemory {
 }
 
 /// The slots `memory` holds, made again for `items` paths laid out as `layout` with `parts` where
-/// they do not fit, in `scratch` or else in memory of their own.
+/// they do not fit, in `words` or else in memory of their own.
 fn fitted<'a>(
     memory: &'a mut Option<SourceMemory>,
     device: &Device,
-    scratch: Option<&mut Scratch>,
+    words: Option<&Arc<[Range]>>,
     items: u32,
     layout: SlotLayout,
     parts: SlotParts,
@@ -790,7 +786,7 @@ fn fitted<'a>(
         .is_some_and(|m| m.fits(items, layout, parts))
     {
         *memory = None;
-        let made = SourceMemory::new(device, scratch, items, layout, parts, name)?;
+        let made = SourceMemory::new(device, words.cloned(), items, layout, parts, name)?;
         log::debug!(
             "{name}: {} slots of {} bytes",
             made.slots,
