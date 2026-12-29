@@ -952,6 +952,7 @@ pub(crate) async fn build(
                 .iter()
                 .map(|m| MeshCuts {
                     animated: Animated::of(m.parts, m.elements),
+                    clas: vec![0; m.clusters.len()],
                     ..MeshCuts::default()
                 })
                 .collect(),

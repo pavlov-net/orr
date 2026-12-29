@@ -2838,7 +2838,7 @@ async fn build_accel(
         .zip(non_opaque)
         .zip(built.micromaps)
         .zip(built.card_micromaps);
-    for ((((((m, refs), mut cuts), skin), non_opaque), micromaps), card_micromaps) in meshes {
+    for ((((((m, refs), cuts), skin), non_opaque), micromaps), card_micromaps) in meshes {
         m.non_opaque = non_opaque;
         m.page_micromaps = micromaps;
         m.card_micromaps = card_micromaps;
@@ -2847,7 +2847,6 @@ async fn build_accel(
             m.skin_record = Some(record);
             r.accel.skins.push(table);
         }
-        cuts.clas.resize(refs.len(), 0);
         m.refs = refs;
         m.clas = cuts.clas;
         m.gpu.rt_cuts = cuts.table;
@@ -4648,8 +4647,7 @@ impl Mounts {
         w.put(self.mesh_pages.table.entry(start), &table)?;
         w.put(self.mesh_pages.bases.entry(start), &bases)?;
         let clusters = self.accel.clusters.gpu().offset(base);
-        w.put(clusters.refs, &refs)?;
-        w.put(clusters.clas, &vec![0; refs.len()])?;
+        clusters.put(w, &refs, &vec![0; refs.len()])?;
 
         // A private shape mesh holds its finest level only, all of it copied.
         let mut shape_gpus = Vec::with_capacity(p.shapes.len());
@@ -5630,8 +5628,7 @@ impl Mounts {
             w.put(self.meshes.entry(id), &[gpu])?;
             self.note_features(id, &gpu);
             let clusters = self.accel.clusters.gpu().offset(m.cluster_base);
-            w.put(clusters.refs, &m.refs)?;
-            w.put(clusters.clas, &m.clas)?;
+            clusters.put(w, &m.refs, &m.clas)?;
             res.rt.push(m.rt.clone());
             res.hierarchy.push(m.depth);
             res.edit_sources.push(EditMesh {

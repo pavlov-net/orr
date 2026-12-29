@@ -1198,21 +1198,20 @@ public uint traced_material(SceneRoot* s, uint instance_index, uint cluster_id)
     uint copy;
     if (!hit_copy(s, instance_index, copy))
         return MATERIAL_NONE;
-    ClusterRef r;
     uint element;
     uint pool;
-    return traced_cluster(s, instance_index, cluster_id, copy, r, element, pool);
+    return traced_cluster(s, instance_index, cluster_id, copy, element, pool);
 }
 
 /// The material of the hit on cluster `cluster_id` of PTLAS instance `instance_index`, which traces
-/// slot copy `copy`, or MATERIAL_NONE where the copy hides its section. In `r` the cluster, and in
-/// `element` and `pool` what `traced_element` says of it.
-public uint traced_cluster(SceneRoot* s, uint instance_index, uint cluster_id, uint copy, out ClusterRef r, out uint element, out uint pool)
+/// slot copy `copy`, or MATERIAL_NONE where the copy hides its section. In `element` and `pool` what
+/// `traced_element` says of it.
+public uint traced_cluster(SceneRoot* s, uint instance_index, uint cluster_id, uint copy, out uint element, out uint pool)
 {
     InstanceGpu inst = traced_record(s, copy);
     ModelGpu* model = s.models + inst.model;
     element = traced_element(s, instance_index, cluster_id, copy, s.meshes + model.mesh, pool);
-    r = s.clusters[cluster_id];
+    ClusterRef r = s.clusters[cluster_id];
     uint section = cluster_mesh(s, model, element).section(load_cluster(r.page, r.local).section);
     return section_material(s, inst, model, section);
 }
@@ -1225,6 +1224,7 @@ struct HitInput
     float error;       // m, mesh space: the cluster's LOD error, or a tube's (`tube_error`); 0 for producer clusters
     float origin_scale;// m: `coordinate_scale` of the hit's primitive
     uint origin;       // a producer entry's origin policy or ORIGIN_TUBE, else ORIGIN_DEFAULT
+    uint cluster;      // `GSurface.cluster`
     uint section;      // the section's material
 }
 
@@ -1552,6 +1552,7 @@ bool hit_input_by<M : ISectionMaterial, let TRACED : bool>(SceneRoot* s, ViewCon
     if (!traced_triangle_by(s, instance_index, cluster_id, primitive, previous, m, tri))
         return false;
     triangle_input(s, v, d, tri, primitive, bary, t, fetched, previous, sided, context, h);
+    h.cluster = cluster_id;
     if (TRACED)
     {
         traced.area = traced_area(tri, traced.normal);
@@ -1575,6 +1576,7 @@ bool hit_input_tri<M : ISectionMaterial, let TRACED : bool>(SceneRoot* s, ViewCo
     if (!traced_triangle_by(s, instance_index, cluster_id, primitive, previous, m, tri))
         return false;
     triangle_input(s, v, d, tri, primitive, bary, t, fetched, previous, sided, context, h);
+    h.cluster = cluster_id;
     if (TRACED)
     {
         traced.area = traced_area(tri, traced.normal);
@@ -1658,6 +1660,7 @@ bool strand_input(SceneRoot* s, ViewConstants* v, float3 d, uint instance_index,
     if (!load_segment(b, segment, false, g))
         return false;
     h.origin = p.origin;
+    h.cluster = segment;
     bool tube = may2(MAY2_STRAND_TUBES) && cluster_id != SWEPT_CLUSTER;
     if (tube || swept_hits_stray())
     {
@@ -1743,16 +1746,15 @@ float3 hit_triangle(inout SurfaceInput i, ViewConstants* v, float3 d, Corners co
 /// The surface at hit input `i` through `S`, with its depth offset (m along the view ray, at
 /// least 0): the surface evaluation the material resolve and every ray hit share, with the
 /// origin policy of material `i.material` and producer policy `origin` and the visible triangle
-/// set, but for its cluster, `i.cluster` until the caller names it by its id. Position and raster
-/// error are the caller's.
-public GSurface hit_surface<S : ISurfaces>(SceneRoot* s, SurfaceInput i, uint origin, bool report, out float depth_offset)
+/// set, of cluster `cluster` (`GSurface.cluster`). Position and raster error are the caller's.
+public GSurface hit_surface<S : ISurfaces>(SceneRoot* s, SurfaceInput i, uint cluster, uint origin, bool report, out float depth_offset)
 {
     GSurface g = S.surface(i, depth_offset, report);
     depth_offset = max(depth_offset, 0.0);
     MaterialGpu* m = s.materials + i.material;
     g.flags = (g.flags & ~GBUFFER_ORIGIN_MASK) | (hit_origin(m, origin) << GBUFFER_ORIGIN_SHIFT);
     g.instance = i.instance;
-    g.cluster = i.cluster;
+    g.cluster = cluster;
     g.element = i.element;
     g.primitive = i.primitive;
     g.material = i.material;
@@ -1790,13 +1792,10 @@ public SurfaceHit resolve_hit_traced<S : ISurfaces, M : ISectionMaterial, let TR
     if (!hit_input_by<M, TRACED>(s, v, d, instance_index, cluster_id, primitive, bary, t, true, previous, true, context, m, h, traced))
         return hit;
     float offset;
-    GSurface g = hit_surface<S>(s, h.input, h.origin, false, offset);
+    GSurface g = hit_surface<S>(s, h.input, h.cluster, h.origin, false, offset);
     // The back of a single-sided material emits nothing.
     if (h.input.back_face && (s.materials[h.section].flags & MATERIAL_DOUBLE_SIDED) == 0)
         g.bsdf.emission = float3(0.0);
-    uint strands;
-    if (!hit_strand(s, instance_index, strands))
-        g.cluster = cluster_id;
     g.position = h.input.position + d * offset;
     g.raster_error = 0.0;
     g.medium_point = float4(h.input.uv[0].uv, h.input.uv[1].uv);
@@ -1826,13 +1825,10 @@ public SurfaceHit resolve_hit_input<S : ISurfaces, M : ISectionMaterial, let TRA
     if (!hit_input_tri<M, TRACED>(s, v, d, instance_index, cluster_id, primitive, bary, t, true, previous, true, context, m, h, traced, tri))
         return hit;
     float offset;
-    GSurface g = hit_surface<S>(s, h.input, h.origin, false, offset);
+    GSurface g = hit_surface<S>(s, h.input, h.cluster, h.origin, false, offset);
     // The back of a single-sided material emits nothing.
     if (h.input.back_face && (s.materials[h.section].flags & MATERIAL_DOUBLE_SIDED) == 0)
         g.bsdf.emission = float3(0.0);
-    uint strands;
-    if (!hit_strand(s, instance_index, strands))
-        g.cluster = cluster_id;
     g.position = h.input.position + d * offset;
     g.raster_error = 0.0;
     g.medium_point = float4(h.input.uv[0].uv, h.input.uv[1].uv);

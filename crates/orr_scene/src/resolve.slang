@@ -22,7 +22,7 @@ import orr_scene.visibility;
 // Its taps drive texture streaming and decode the neural sets that stand in for textures.
 export static const bool TEXTURE_FEEDBACK = true;
 export static const bool NEURAL_TEXTURES = true;
-// Its pipelines are made for what a scene's surfaces and hits may meet (`path_may2`).
+// Its pipelines are made for what a scene's surfaces and hits may meet (`path_may2`, `path_may3`).
 export static const bool PATH_SPECIALIZES = true;
 
 extern struct Surface : ISurfaces = StandardSurface;
@@ -31,17 +31,6 @@ extern struct Drawn : IDrawn = NoDrawn;
 ORR_ROOT(RasterRoot);
 
 groupshared uint bins_used[8];
-
-// The surface bins that the front and the back of what `w` shows resolve in, `w` the visibility word
-// of the pixel at `index`: a drawn cluster's by its material.
-uint2 word_bins(SceneRoot* s, RasterGpu* r, uint index, uint64_t w)
-{
-    uint2 bins;
-    if (visibility_bins(w, bins))
-        return bins;
-    MaterialGpu* m = s.materials + (r.gbuffer.clusters[visibility_cluster(r.gbuffer, index, w)].material & VISIBLE_MATERIAL);
-    return uint2(surface_bin(r, m.surface), back_bin(s, r, m));
-}
 
 [shader("compute")]
 [numthreads(64, 1, 1)]
@@ -75,7 +64,9 @@ void classify(uint3 group: SV_GroupID, uint t: SV_GroupThreadID)
         }
         else
         {
-            uint2 bins = word_bins(s, r, index, w);
+            uint2 bins;
+            if (!visibility_bins(w, bins))
+                bins = material_bins(s, r, visible_material(r.gbuffer.clusters[visibility_cluster(r.gbuffer, index, w)]));
             InterlockedOr(bins_used[bins.x >> 5], 1u << (bins.x & 31));
             InterlockedOr(bins_used[bins.y >> 5], 1u << (bins.y & 31));
         }
@@ -129,10 +120,14 @@ void resolve(uint group: SV_GroupID, uint t: SV_GroupThreadID)
     uint64_t w = r.gbuffer.visibility[index];
     if (w == 0)
         return;
-    if (all(word_bins(s, r, index, w) != bin))
+    VisibleClusterGpu c = r.gbuffer.clusters[visibility_cluster(r.gbuffer, index, w)];
+    uint2 bins;
+    if (!visibility_bins(w, bins))
+        bins = material_bins(s, r, visible_material(c));
+    if (all(bins != bin))
         return;
 
-    VisibleCluster vc = load_visible(s, r.gbuffer, visibility_cluster(r.gbuffer, index, w));
+    VisibleCluster vc = load_visible(s, c);
     PrimaryHit hit = primary_hit<Drawn>(s, v, vc, visibility_triangle(w), float2(pixel) + 0.5);
     if (surface_bin(r, s.materials[hit.input.material].surface) != bin)
         return;
@@ -151,7 +146,7 @@ void resolve(uint group: SV_GroupID, uint t: SV_GroupThreadID)
     }
     else
     {
-        g = hit_surface<Surface>(s, hit.input, hit.origin, false, offset);
+        g = hit_surface<Surface>(s, hit.input, visible_drawn(vc) ? NO_CLUSTER : vc.id, hit.origin, false, offset);
     }
 
     float3 relative = hit.relative + hit.direction * offset;

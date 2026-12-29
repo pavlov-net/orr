@@ -207,7 +207,7 @@ pub mod path_may2 {
     pub use crate::shaders::scene_may::*;
 }
 
-/// As [`path_may2`], the bits of `path_may3`, which the third word holds beside [`stage_may`]'s.
+/// As [`path_may2`], the bits of `path_may3`, which the third word holds.
 pub mod path_may3 {
     pub use crate::shaders::scene_may::MAY3_SECOND_UVS;
 }

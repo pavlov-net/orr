@@ -1536,7 +1536,7 @@ impl<T: Send + 'static> JobState for JobResult<T> {
 
 /// The path pipelines a view's frame ran, by what they hold, in words of 32 bits:
 /// [`path_may`](crate::path_may)'s bits in the lowest, then [`orr_scene::path_may2`]'s, then
-/// [`orr_scene::path_may3`]'s and [`orr_scene::stage_may`]'s.
+/// [`orr_scene::path_may3`]'s and [`orr_scene::stage_may`]'s in words of their own.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PathsRan {
     /// What the view asked its pipelines to hold: what its scene and settings say its paths

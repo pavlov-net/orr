@@ -2289,11 +2289,7 @@ impl Streaming {
                 let (entry, clusters, count) = p.entries();
                 let table = &self.mesh_pages.table;
                 w.put(table.entry(entry), &[0])?;
-                w.put(
-                    clusters.refs,
-                    &vec![bytemuck::Zeroable::zeroed(); count as usize],
-                )?;
-                w.put(clusters.clas, &vec![0; count as usize])?;
+                clusters.clear(w, count);
                 if let Some(f) = self.fine.get_mut(&(k.mount, p.stream.mesh)) {
                     f.init.resident[p.page as usize] = None;
                 }
@@ -2938,8 +2934,7 @@ impl Streaming {
         let (table, bases) = (&self.mesh_pages.table, &self.mesh_pages.bases);
         w.put(table.entry(entry), &[l.gpu])?;
         w.put(bases.entry(entry), &[p.ids])?;
-        w.put(clusters.refs, &refs)?;
-        w.put(clusters.clas, &clas)?;
+        clusters.put(w, &refs, &clas)?;
         for mirror in p.stream.mirrors.lock().unwrap().iter() {
             if !mirror.own[p.page as usize] {
                 let entry = mirror.entries + p.page;

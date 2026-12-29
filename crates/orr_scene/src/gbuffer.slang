@@ -153,6 +153,12 @@ public uint visible_instance(SceneRoot* s, VisibleClusterGpu c)
     return copy;
 }
 
+/// The MaterialId of visible cluster `c`.
+public uint visible_material(VisibleClusterGpu c)
+{
+    return c.material & VISIBLE_MATERIAL;
+}
+
 /// `GSurface.cluster` of a drawn triangle, which no cluster holds.
 public static const uint NO_CLUSTER = 0xffffffffu;
 
@@ -180,19 +186,18 @@ public uint first_drawn(GBufferGpu g)
     return g.traced != 0 ? g.extent.x * g.extent.y : 0;
 }
 
-/// The visibility word of a pixel of `g` at reverse-Z `depth` showing triangle `triangle` of visible
-/// cluster `visible`, which the raster drew.
-public uint64_t visibility_word(GBufferGpu g, float depth, uint visible, uint triangle)
+/// The visibility word of a pixel at reverse-Z `depth` showing triangle `triangle` of the view's
+/// drawn visible cluster `drawn`, counted from `first_drawn`.
+public uint64_t visibility_word(float depth, uint drawn, uint triangle)
 {
-    return depth_word(depth, ((VISIBILITY_DRAWN + visible - first_drawn(g)) << VISIBLE_CLUSTER_SHIFT) | triangle);
+    return depth_word(depth, ((VISIBILITY_DRAWN + drawn) << VISIBLE_CLUSTER_SHIFT) | triangle);
 }
 
 /// The visibility word of a pixel whose camera ray hit triangle `triangle` of the pixel's own visible
-/// cluster at reverse-Z `depth`, on a material whose front shows a surface of bin `front` and whose
-/// back one of bin `back`.
-public uint64_t camera_word(float depth, uint triangle, uint front, uint back)
+/// cluster at reverse-Z `depth`, on a material whose front and back show surfaces of bins `bins`.
+public uint64_t camera_word(float depth, uint triangle, uint2 bins)
 {
-    return depth_word(depth, (((back << 8) | front) << VISIBLE_CLUSTER_SHIFT) | triangle);
+    return depth_word(depth, (((bins.y << 8) | bins.x) << VISIBLE_CLUSTER_SHIFT) | triangle);
 }
 
 /// The surface bins of the front and the back of the material that visibility word `w` shows; false
@@ -741,6 +746,6 @@ bool load_gwords(SceneRoot* scene, ViewConstants* view, GBufferGpu* g, uint2 pix
     at.cluster = (c.material & VISIBLE_DRAWN) != 0 ? NO_CLUSTER : c.cluster;
     at.element = c.element;
     at.primitive = visibility_triangle(vis);
-    at.material = c.material & VISIBLE_MATERIAL;
+    at.material = visible_material(c);
     return true;
 }

@@ -19,6 +19,7 @@ use crate::ClusterRef;
 use crate::Result;
 use crate::clas_pool::RESERVE_STEPS;
 use crate::memory::{BestFit, Pool, PoolFill, PoolSlot};
+use crate::mount::Apply;
 
 pub(crate) struct ClusterTable {
     /// Every id's entry, then every id's CLAS.
@@ -41,6 +42,24 @@ impl ClusterEntries {
             refs: self.refs.offset(u64::from(n)),
             clas: self.clas.offset(u64::from(n)),
         }
+    }
+
+    /// Writes the first entries: `refs`, and in `clas` the CLAS of each.
+    pub(crate) fn put(self, w: &mut Apply<'_>, refs: &[ClusterRef], clas: &[u64]) -> Result<()> {
+        assert_eq!(refs.len(), clas.len());
+        w.put(self.refs, refs)?;
+        w.put(self.clas, clas)
+    }
+
+    /// Zeroes the first `n` entries.
+    pub(crate) fn clear(self, w: &mut Apply<'_>, n: u32) {
+        const WORD: usize = size_of::<u32>();
+        w.fill(
+            self.refs.cast(),
+            n * (size_of::<ClusterRef>() / WORD) as u32,
+            0,
+        );
+        w.fill(self.clas.cast(), n * (size_of::<u64>() / WORD) as u32, 0);
     }
 }
 

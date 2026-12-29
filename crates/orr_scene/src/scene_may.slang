@@ -112,11 +112,8 @@ public bool may2(uint bit)
     return !PATH_SPECIALIZES || (path_may2 & bit) != 0;
 }
 
-// The bits of `path_may3`, from the highest down: the lowest are those of `orr_scene::stage_may`,
-// which no shader reads.
-
 /// A material's texture slot or tangent frame reads uv set 1, or a linked surface may.
-[Host] public static const uint MAY3_SECOND_UVS = 1u << 31;
+[Host] public static const uint MAY3_SECOND_UVS = 1 << 0;
 
 /// As `may2`, of the bits of `path_may3`.
 public bool may3(uint bit)

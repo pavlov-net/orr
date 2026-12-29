@@ -230,8 +230,7 @@ pub fn visible_clusters(view: &crate::RasterView) -> Vec<VisibleCluster> {
     clusters.truncate(n as usize);
     let g = &view.targets;
     let traced = if g.traced != 0 {
-        let pixels = u64::from(g.extent[0]) * u64::from(g.extent[1]);
-        read_buffer(g.visibility, pixels)
+        read_buffer(g.visibility, first_drawn(g) as u64)
     } else {
         Vec::new()
     };
@@ -283,6 +282,20 @@ pub fn visible_clusters(view: &crate::RasterView) -> Vec<VisibleCluster> {
         .collect()
 }
 
+/// `orr_scene.gbuffer`'s `first_drawn`.
+fn first_drawn(g: &crate::GBufferGpu) -> usize {
+    if g.traced != 0 {
+        g.extent[0] as usize * g.extent[1] as usize
+    } else {
+        0
+    }
+}
+
+/// The triangle, in its visible cluster, of visibility word `word`.
+pub fn visibility_triangle(word: u64) -> u32 {
+    word as u32 & ((1 << VISIBLE_CLUSTER_SHIFT) - 1)
+}
+
 /// The index in [`visible_clusters`] of what visibility word `word` of the pixel at `index` in rows of
 /// `g` shows, as `orr_scene.gbuffer`'s `visibility_cluster` finds it.
 pub fn visibility_cluster(g: &crate::GBufferGpu, index: usize, word: u64) -> usize {
@@ -290,12 +303,7 @@ pub fn visibility_cluster(g: &crate::GBufferGpu, index: usize, word: u64) -> usi
     if shown < VISIBILITY_DRAWN {
         return index;
     }
-    let first = if g.traced != 0 {
-        g.extent[0] as usize * g.extent[1] as usize
-    } else {
-        0
-    };
-    first + (shown - VISIBILITY_DRAWN) as usize
+    first_drawn(g) + (shown - VISIBILITY_DRAWN) as usize
 }
 
 /// Copies `region` of `t` back to the CPU, tightly packed, after all work submitted so far.

@@ -68,5 +68,5 @@ public bool drawn_visible(SceneRoot* s, RasterGpu* r, uint entry, uint material,
 public void drawn_pixel(RasterGpu* r, float4 position, uint visible, uint primitive)
 {
     uint2 pixel = uint2(position.xy);
-    atomic_max_u64(r.gbuffer.visibility + pixel.y * r.gbuffer.extent.x + pixel.x, visibility_word(r.gbuffer, position.z, visible, primitive));
+    atomic_max_u64(r.gbuffer.visibility + pixel.y * r.gbuffer.extent.x + pixel.x, visibility_word(position.z, visible - first_drawn(r.gbuffer), primitive));
 }

@@ -144,7 +144,7 @@ impl PoolBytes {
 /// back what it grew by after a long run of frames that want far less. The estimate takes a
 /// cluster to cover the square of the error it is drawn at,
 /// [`RendererDesc::raster_error_pixels`] on a side: a view's visible clusters over the pixels
-/// of its render extent, $2^{25}$ at most, the clusters a visibility buffer word can name; a
+/// of its render extent, `VISIBLE_DRAWN_MAX` at most, the clusters a visibility buffer word can name; a
 /// scene's traversal over the pixels of the spheres of directions around its foci, each at its
 /// own detail, since it chooses geometry whatever the views face, beside the roots
 /// and the one candidate item every copy asks however coarse it draws; texture feedback a
@@ -4081,16 +4081,16 @@ impl<'a> Frame<'a> {
             extended: features.contains(SceneFeatures::EXTENDED),
             bins: core.raster.bins,
         };
-        let may2 = features.surface_may();
+        let may = features.surface_may();
         let mut asked = vec![&mut core.raster.resolves];
         if traced {
             asked.push(&mut core.raster.cameras);
         }
         for kernel in asked {
-            kernel.ask(device, self.pipelines, self.jobs, may2, core.wait_resolves);
+            kernel.ask(device, self.pipelines, self.jobs, may, core.wait_resolves);
         }
-        let run = core.raster.resolve_run(self.pipelines, may2);
-        let rays = traced.then(|| core.raster.camera_rays(self.pipelines, may2));
+        let run = core.raster.resolve_run(self.pipelines, may);
+        let rays = traced.then(|| core.raster.camera_rays(self.pipelines, may));
         let preprocess = match run.preprocess_layout(core.raster.bins) {
             Some(layout) => {
                 let memory = core.preprocess.allocate(device, layout);

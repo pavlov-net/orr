@@ -372,10 +372,11 @@ void coverage_pixel(Vertex v)
         *tile = 1;
 }
 
+// Only a view that traces no camera rays draws these clusters, so its first is the first drawn.
 void write_pixel(uint2 pixel, float depth, uint visible, uint triangle)
 {
     RasterGpu* r = root.raster;
-    atomic_max_u64(r.gbuffer.visibility + pixel.y * r.gbuffer.extent.x + pixel.x, visibility_word(r.gbuffer, depth, visible, triangle));
+    atomic_max_u64(r.gbuffer.visibility + pixel.y * r.gbuffer.extent.x + pixel.x, visibility_word(depth, visible, triangle));
 }
 
 void write_visibility(float4 position, uint visible, uint triangle)

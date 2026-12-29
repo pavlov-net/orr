@@ -1,6 +1,6 @@
 //! Whether the quick scenes reach every kernel feature: the union of the path pipeline masks
-//! their views ask for, in real time, holds every `path_may`, `path_may2`, `path_may3` and `stage_may` bit
-//! not exempted here with a reason. A bit no scene sets is code no quick run tests.
+//! their views ask for, in real time, holds every `path_may`, `path_may2`, `path_may3` and
+//! `stage_may` bit not exempted here with a reason. A bit no scene sets is code no quick run tests.
 
 use orr::lighting::path_may;
 use orr::scene::{path_may2, path_may3, stage_may};
@@ -31,7 +31,7 @@ macro_rules! bits {
     (@word path_may) => { 0 };
     (@word path_may2) => { 32 };
     (@word path_may3) => { 64 };
-    (@word stage_may) => { 64 };
+    (@word stage_may) => { 96 };
     (@why) => { None };
     (@why $why:literal) => { Some($why) };
 }

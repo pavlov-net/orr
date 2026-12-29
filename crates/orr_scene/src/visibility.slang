@@ -184,10 +184,12 @@ public uint surface_bin(RasterGpu* r, uint surface)
     return surface < r.bins ? surface : 0;
 }
 
-/// The bin of the back of `m`, which a pixel's hit may turn out to show; that of `m` without one.
-public uint back_bin(SceneRoot* s, RasterGpu* r, MaterialGpu* m)
+/// The bins of the front of material `material` and of its back, which a pixel's hit may turn out to
+/// show: the front's where it has none.
+public uint2 material_bins(SceneRoot* s, RasterGpu* r, uint material)
 {
-    return surface_bin(r, (m.flags & MATERIAL_HAS_BACK) != 0 ? s.materials[m.back].surface : m.surface);
+    MaterialGpu* m = s.materials + material;
+    return uint2(surface_bin(r, m.surface), surface_bin(r, (m.flags & MATERIAL_HAS_BACK) != 0 ? s.materials[m.back].surface : m.surface));
 }
 
 /// Bytes between the bins' roots: the largest uniform buffer offset alignment Vulkan allows.
@@ -672,14 +674,19 @@ public struct VisibleCluster
 /// Visible cluster `visible` of the view of scene `s` whose G-buffer is `g`.
 public VisibleCluster load_visible(SceneRoot* s, GBufferGpu g, uint visible)
 {
-    VisibleClusterGpu c = g.clusters[visible];
+    return load_visible(s, g.clusters[visible]);
+}
+
+/// The visible cluster of record `c` of a view of scene `s`.
+public VisibleCluster load_visible(SceneRoot* s, VisibleClusterGpu c)
+{
     VisibleCluster vc;
     vc.instance = visible_instance(s, c);
     vc.id = c.cluster;
     vc.cluster = c.cluster;
     vc.page = nullptr;
     vc.local = 0;
-    vc.material = c.material & VISIBLE_MATERIAL;
+    vc.material = visible_material(c);
     vc.element = c.element;
     vc.flags = c.material & ~VISIBLE_MATERIAL;
     vc.pool = (vc.flags & VISIBLE_POSED) != 0 ? c.instance - s.part_base : NO_POOL;

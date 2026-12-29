@@ -4001,7 +4001,7 @@ pub fn render_paths(bed: &mut Bed, paths: &Paths, frames: u32, seed: u32) -> Acc
 }
 
 /// A copy of `model` turned by `linear` at `at`.
-fn item_at(model: &'static str, linear: Mat3, at: Vec3) -> Item {
+pub fn item_at(model: &'static str, linear: Mat3, at: Vec3) -> Item {
     Item { model, linear, at }
 }
 
@@ -4353,7 +4353,7 @@ pub fn producer_slab_bed() -> Bed {
 pub struct Gate<'a> {
     pub what: &'static str,
     /// Per source whose pipeline runs the code: the source's bit with the gate's bits
-    /// (`path_may2`'s in the second word).
+    /// (`path_may2`'s and `path_may3`'s in the second and third words).
     pub held: &'a [u128],
     /// Bits no pipeline holds, as nothing in the scene needs them.
     pub ruled_out: u128,

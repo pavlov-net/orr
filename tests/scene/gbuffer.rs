@@ -44,8 +44,8 @@ use orr_pack::{Archive, AssetId, Class, Entry, Span, Target};
 use orr_scene::testing::{
     COPY_FAR, CUT_FELL_BACK, ORIGIN_STRAND, RT_CUT_BUILT, RT_FADING, RT_LEVEL_SHIFT, RT_STEP_SHIFT,
     RT_WRITTEN, RUN_CUT_SHIFT, VisibleCluster, assert_clean, device, load_meshes, mount_pending,
-    read_buffer, read_texture, renderer_desc, table_entries, visibility_cluster, visible_clusters,
-    wait,
+    read_buffer, read_texture, renderer_desc, table_entries, visibility_cluster,
+    visibility_triangle, visible_clusters, wait,
 };
 use orr_scene::{
     BoundTexture, ClusterRef, ClusterWork, CopyVariant, CutGpu, DebugLod, Decal, DecalChannels,
@@ -2579,7 +2579,7 @@ fn load_gsurface_reads_the_visible_surface() {
             (c.instance, c.material),
             "pixel {i}"
         );
-        assert_eq!(a.primitive, v as u32 & 127, "pixel {i}");
+        assert_eq!(a.primitive, visibility_triangle(v), "pixel {i}");
         assert!(a.nv >= 0.0099, "pixel {i}: N.V {} under the lean", a.nv);
     }
     assert_clean();
@@ -2647,7 +2647,7 @@ fn surfaces(view: &RasterView) -> (Surfaces, Vec<u32>) {
         .map(|(&w, c)| {
             c.map(|c| {
                 let depth = f32::from_bits((w >> 32) as u32);
-                ((c.instance, c.cluster, w as u32 & 127), depth)
+                ((c.instance, c.cluster, visibility_triangle(w)), depth)
             })
         })
         .collect();

@@ -352,7 +352,7 @@ pub struct RasterView {
     /// them ([`crate::Budgets`]), so they drop only where that is more than a cluster to each
     /// pixel of the detail target's error over the render extent, in the frames before they
     /// have grown to what the frames ask for; while device memory has no room for them; and
-    /// past the $2^{25}$ visible clusters a visibility buffer word can name. Where the view traces
+    /// past the `VISIBLE_DRAWN_MAX` clusters a visibility buffer word can name. Where the view traces
     /// its camera rays, each pixel asks for a visible cluster of its own and only the clusters of
     /// particle and smoke entries are culled besides.
     pub counts: GpuPtr<u32>,

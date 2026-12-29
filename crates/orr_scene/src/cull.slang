@@ -41,7 +41,7 @@ void clear(uint3 id: SV_DispatchThreadID)
     if (r.gbuffer.turning != nullptr && i <= (pixels + 31) / 32)
         r.gbuffer.turning[i] = 0;
     if (i < COUNTS)
-        r.counts[i] = i == COUNT_DRAWS ? 1 : i == COUNT_VISIBLE && r.gbuffer.traced != 0 ? pixels : 0;
+        r.counts[i] = i == COUNT_DRAWS ? 1 : i == COUNT_VISIBLE ? first_drawn(r.gbuffer) : 0;
     if (i <= 3 * r.bins)
         r.bin_args[i] = i % 3 == 0 ? 0 : 1;
     if (i <= layer_tile_count(r.gbuffer.extent))

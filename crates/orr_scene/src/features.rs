@@ -7,6 +7,7 @@ use orr_gpu::SpecEntry;
 
 use crate::MaterialGpu;
 use crate::material::{Shown, TILED, UV_SET, material_flags as f};
+use crate::shaders::scene_may::MAY3_SECOND_UVS;
 
 /// The specialization constants of a kernel made for a [`SceneFeatures::surface_may`] alone.
 pub(crate) const SURFACE_MAY: [SpecEntry; 2] = [
@@ -23,7 +24,7 @@ pub(crate) const SURFACE_MAY: [SpecEntry; 2] = [
 ];
 
 /// What a scene may hold that decides which stages a ray tracing pipeline's hit groups have, and
-/// that no shader tests: the lowest bits of `scene_may.slang`'s `path_may3`.
+/// that no shader tests.
 pub mod stage_may {
     /// A material may emit by its own emission factor.
     pub const MAY_EMISSION_FACTORS: u32 = 1 << 0;
@@ -207,7 +208,7 @@ impl SceneFeatures {
 
     /// The values of `scene_may.slang`'s `path_may2`, in the low word, and `path_may3` for a
     /// scene that may hold these: each of their bits clear only where the feature is ruled out,
-    /// and every bit they do not define set, [`stage_may`]'s among them.
+    /// and every bit they do not define set.
     pub fn surface_may(self) -> u64 {
         let mut ruled_out = self.rules_out(&[
             (Self::VERTEX_COLORS, 1 << 0),
@@ -239,7 +240,7 @@ impl SceneFeatures {
             (Self::PIXEL_CHAINS, 1 << 28),
             (Self::ELEMENTS, 1 << 29),
             (Self::ZONES, 1 << 30),
-            (Self::SECOND_UVS, 1 << 63),
+            (Self::SECOND_UVS, u64::from(MAY3_SECOND_UVS) << 32),
         ]);
         // Manifold walks take a directional, sphere, point or rect light through the surfaces of
         // the interiors' solid glass.

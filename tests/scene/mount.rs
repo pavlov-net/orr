@@ -226,6 +226,16 @@ fn frame_with(
     s: SceneId,
     write: impl FnOnce(&mut SceneWriter<'_>),
 ) -> GpuPtr<SceneRoot> {
+    frame_with_on(device(), scenes, s, write)
+}
+
+/// [`frame_with`] on device `d`.
+fn frame_with_on(
+    d: &Device,
+    scenes: &mut Scenes,
+    s: SceneId,
+    write: impl FnOnce(&mut SceneWriter<'_>),
+) -> GpuPtr<SceneRoot> {
     let mut f = scenes
         .begin_frame(&FrameDesc {
             time: FrameTime::default(),
@@ -236,9 +246,7 @@ fn frame_with(
     write(&mut f.scene(s).unwrap());
     let mut root = GpuPtr::NULL;
     f.update_scenes(&mut |c| root = c.root).unwrap();
-    let point = f.end(&[]).unwrap();
-    let render = device().queue(QueueKind::Render).unwrap();
-    render.wait(point, tests::gpu::patience()).unwrap();
+    wait_on(d, f.end(&[]).unwrap());
     root
 }
 
@@ -967,52 +975,18 @@ fn copies_and_producers_have_indices_of_their_own_without_a_ptlas() {
         let mut scenes = Scenes::new(&untraced, &renderer_desc()).unwrap();
         let (_workers, quad) = tests::scene::mount_quad(&mut scenes);
         let s = scenes.create_scene(&SceneDesc::default()).unwrap();
-        let list = [s];
-        let mut f = scenes
-            .begin_frame(&FrameDesc {
-                time: FrameTime::default(),
-                scenes: &list,
-                low_latency: None,
-            })
-            .unwrap();
-        let mut w = f.scene(s).unwrap();
-        let group = w
-            .create_transform_group(&TransformGroupDesc {
-                count: 1,
-                writer: GroupWriter::Cpu,
-                kind: GroupKind::Placements,
-                anchor: DVec3::ZERO,
-            })
-            .unwrap();
-        w.transforms(group, 0, 1)
-            .unwrap()
-            .fill(Affine3::IDENTITY.into());
-        let copies = w
-            .add_instances(&InstancesDesc {
-                model: quad,
-                copies: 1,
-                transforms: group,
-                first: 0,
-                pose: None,
-                material_set: None,
-                flags: InstanceFlags::RASTER,
-                rt_range: 0.0,
-                animation_range: 0.0,
-                user_tag: 0,
-            })
-            .unwrap();
         let producer = ProducerDesc {
             flags: InstanceFlags::RASTER,
             ..ProducerDesc::default()
         };
-        w.set_producer(ProducerId(5), Some(&producer)).unwrap();
-        let entry = w.producer_entry(ProducerId(5)).unwrap();
-        drop(w);
-        let mut root = GpuPtr::NULL;
-        f.update_scenes(&mut |c| root = c.root).unwrap();
-        wait_on(&untraced, f.end(&[]).unwrap());
+        let mut entry = 0;
+        let root = frame_with_on(&untraced, &mut scenes, s, |w| {
+            place_copies_as(w, &[quad], InstanceFlags::RASTER);
+            w.set_producer(ProducerId(5), Some(&producer)).unwrap();
+            entry = w.producer_entry(ProducerId(5)).unwrap();
+        });
         let root = read_buffer_on::<SceneRoot>(&untraced, root, 1)[0];
-        assert!(copies.first + copies.count <= root.part_base);
+        assert!(root.part_base >= 1);
         assert_eq!(root.part_base, root.producer_base);
         assert!(root.producer_base + entry < root.proxy_base);
     }

@@ -1,7 +1,7 @@
 //! The masks path pipelines and the masked support kernels are made for (`specialize.slang`): what
 //! their paths may meet, in words of 32 bits: `path_may`, the lowest, `scene_may.slang`'s
-//! `path_may2` and `path_may3`, what a scene's surface evaluations and hits may meet. The lowest
-//! bits of the last are [`stage_may`](orr_scene::stage_may)'s, which no shader reads.
+//! `path_may2` and `path_may3`, what a scene's surface evaluations and hits may meet, and
+//! [`stage_may`](orr_scene::stage_may), which no shader reads.
 
 use orr_scene::SceneFeatures;
 
@@ -52,9 +52,8 @@ pub(crate) fn may_manifolds() -> u128 {
 /// The bit of `path_may2` that a view's sparse paths decide
 /// (`MAY2_SPARSE_PATHS`), which no scene feature does.
 pub(crate) const MAY_SPARSE_PATHS: u128 = (orr_scene::path_may2::MAY2_SPARSE_PATHS as u128) << 32;
-/// The bits of the last word that no shader reads: what decides which stages a pipeline's hit
-/// groups have.
-pub(crate) const MAY_STAGES: u128 = (!orr_scene::path_may3::MAY3_SECOND_UVS as u128) << 64;
+/// The last word, which no shader reads: what decides which stages a pipeline's hit groups have.
+pub(crate) const MAY_STAGES: u128 = (u32::MAX as u128) << 96;
 /// What a pipeline runs the paths of.
 pub(crate) const MAY_SOURCES: u128 = MAY_VIEW | MAY_BACKGROUND | MAY_UPDATE | MAY_PHOTON;
 /// Whether the first vertices of paths that may meet `may` run in a launch of their own
@@ -73,10 +72,10 @@ pub(crate) fn splits_bounce(may: u128) -> bool {
     let whole = MAY_LAYERS | MAY_INTERIORS | MAY_SCATTERING | MAY_DISPERSION | may_manifolds();
     cfg!(target_vendor = "apple") && splits_first(may) && may & MAY_VIEW != 0 && may & whole == 0
 }
-/// The words that a scene which may hold `features` decides alone: `path_may2` and `path_may3`,
-/// each bit clear only where the feature is ruled out.
+/// The words that a scene which may hold `features` decides alone, every one but the lowest: each
+/// bit clear only where the feature is ruled out.
 pub(crate) fn scene_words(features: SceneFeatures) -> u128 {
-    u128::from(features.surface_may()) << 32 & !(u128::from(!features.stage_may()) << 64)
+    u128::from(features.surface_may()) << 32 | u128::from(features.stage_may()) << 96
 }
 /// The bit of those words that `feature` decides.
 pub(crate) fn scene_bit(feature: SceneFeatures) -> u128 {
