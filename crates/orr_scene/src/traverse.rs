@@ -53,7 +53,7 @@ use crate::{
 };
 
 /// `CutGpu.counters` entries (`cut.slang`), the BLAS build count after them.
-const COUNTERS: usize = 33;
+const COUNTERS: usize = 34;
 const CUT_CANDIDATES: usize = 2;
 const CUT_CANDIDATE_CLUSTERS: usize = 3;
 const CUT_SHEDDABLE: usize = 4;
@@ -78,13 +78,14 @@ const CUT_EMPTY: usize = 27;
 const CUT_HIDDEN_TESTS: usize = 29;
 const CUT_HIDDEN_LEAVES: usize = 30;
 const CUT_RASTER_QUEUE_PEAK: usize = 31;
-const CUT_BUILDS: u64 = 32;
+const CUT_BUILDS: u64 = 33;
 /// `traverse.slang` args layout.
 const ARGS_PASSES: u32 = 64;
 const ARGS_GATHER: u64 = 3 * ARGS_PASSES as u64;
 const ARGS_JOBS: u64 = ARGS_GATHER + 3;
 const ARGS_ELEMENTS: u64 = ARGS_JOBS + 3;
-const ARGS_ADMIT: u64 = ARGS_ELEMENTS + 3;
+const ARGS_LISTED: u64 = ARGS_ELEMENTS + 3;
+const ARGS_ADMIT: u64 = ARGS_LISTED + 3;
 const ARGS_SORT: u64 = ARGS_ADMIT + 6 * (ADMIT_LEVELS - 1);
 const ARGS_TOTAL: u64 = ARGS_SORT + SORT_GRIDS as u64;
 const TRAVERSE_ERRORS: u32 = 1;
@@ -213,6 +214,7 @@ pub(crate) struct PageFeedback {
 pub(crate) struct CutPipelines {
     clear: PipelineId,
     init: PipelineId,
+    list_args: PipelineId,
     raster_init: PipelineId,
     element_args: PipelineId,
     raster_elements: PipelineId,
@@ -268,6 +270,7 @@ impl CutPipelines {
         Ok(Self {
             clear: c(t, "clear")?,
             init: c(t, "init")?,
+            list_args: c(t, "list_args")?,
             raster_init: c(t, "raster_init")?,
             element_args: c(t, "element_args")?,
             raster_elements: c(t, "raster_elements")?,
@@ -582,13 +585,22 @@ impl RtTables {
     }
 }
 
-/// The cuts of `slots` instance slots, which every frame's traversal writes before it reads.
-fn slot_cuts(device: &Device, slots: u32) -> Result<Allocation<SlotCutGpu>> {
-    Ok(device.gpu_malloc(
-        MemoryKind::DeviceLocal,
-        u64::from(slots.max(1)),
-        "slot cuts",
-    )?)
+/// What every frame's traversal writes of the instance slots before it reads it.
+struct SlotTables {
+    /// Per slot, its cut this frame.
+    cuts: Allocation<SlotCutGpu>,
+    /// `CutGpu.listed`.
+    listed: Allocation<u32>,
+}
+
+impl SlotTables {
+    fn new(device: &Device, slots: u32) -> Result<Self> {
+        let n = u64::from(slots.max(1));
+        Ok(Self {
+            cuts: device.gpu_malloc(MemoryKind::DeviceLocal, n, "slot cuts")?,
+            listed: device.gpu_malloc(MemoryKind::DeviceLocal, n, "listed slots")?,
+        })
+    }
 }
 
 /// The merged cuts of `models` models, which every frame's traversal clears before it writes.
@@ -721,8 +733,7 @@ pub(crate) struct Cuts {
     traced: bool,
     /// Per model, the merged cut its copies trace this frame.
     model_cut: Allocation<u32>,
-    /// Per instance slot, its cut this frame.
-    slot_cut: Allocation<SlotCutGpu>,
+    slot_tables: SlotTables,
     _blocks: Vec<Allocation<u8>>,
     counters: GpuPtr<u32>,
     args: GpuPtr<u32>,
@@ -796,7 +807,7 @@ impl Cuts {
             blocks.push(a);
             Ok(gpu)
         };
-        let slot_cut = slot_cuts(device, sizes.slots)?;
+        let slot_tables = SlotTables::new(device, sizes.slots)?;
         let held = |limit: u32, floor: u32| {
             let mut c = Capacity::new(limit);
             c.floor(floor);
@@ -831,7 +842,8 @@ impl Cuts {
         )?
         .cast();
         let gpu = CutGpu {
-            slots: slot_cut.gpu(),
+            slots: slot_tables.cuts.gpu(),
+            listed: slot_tables.listed.gpu(),
             entries: GpuPtr::NULL,
             clas: GpuPtr::NULL,
             order: [GpuPtr::NULL; 2],
@@ -890,7 +902,7 @@ impl Cuts {
             clas_short: false,
             traced,
             model_cut,
-            slot_cut,
+            slot_tables,
             _blocks: blocks,
             counters,
             args,
@@ -990,9 +1002,10 @@ impl Cuts {
         let model_cut = (models > self.sizes.models)
             .then(|| merged_cuts(device, models, self.sizes.merge_resident))
             .transpose()?;
-        let slot_cut = (slots > self.sizes.slots)
-            .then(|| slot_cuts(device, slots))
+        let slot_tables = (slots > self.sizes.slots)
+            .then(|| SlotTables::new(device, slots))
             .transpose()?;
+        let of_slots = slot_tables.as_ref().unwrap_or(&self.slot_tables);
         let table = model_cut.as_ref().unwrap_or(&self.model_cut).gpu();
         let gpu = CutGpu {
             model_cut: table,
@@ -1003,7 +1016,8 @@ impl Cuts {
             } else {
                 GpuPtr::NULL
             },
-            slots: slot_cut.as_ref().unwrap_or(&self.slot_cut).gpu(),
+            slots: of_slots.cuts.gpu(),
+            listed: of_slots.listed.gpu(),
             ..self.gpu
         };
         self.record = cut_record(device, gpu)?;
@@ -1012,8 +1026,8 @@ impl Cuts {
             self.model_cut = model_cut;
             self.sizes.models = models;
         }
-        if let Some(slot_cut) = slot_cut {
-            self.slot_cut = slot_cut;
+        if let Some(slot_tables) = slot_tables {
+            self.slot_tables = slot_tables;
             self.sizes.slots = slots;
         }
         Ok(())
@@ -1332,21 +1346,24 @@ impl Cuts {
         list.dispatch(p.get(k.init), r0, groups(f.slots));
         step(list);
         let args = self.args;
+        list.dispatch(p.get(k.list_args), r0, [1, 1, 1]);
         self.walk(list, p, k, f.passes, &count);
         list.end_pass();
         list.begin_pass("admit cuts", false);
+        let listed = args.offset(ARGS_LISTED).cast::<DispatchArgs>();
+        list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::DRAW_ARGUMENTS);
         for kernel in [k.assign, k.insert, k.rank] {
-            list.dispatch(p.get(kernel), r0, groups(f.slots));
+            list.dispatch_indirect(p.get(kernel), r0, listed);
             step(list);
         }
         let grid = dispatch_grid(self.sizes.models.max(1));
         if let Some((measure, resident)) = k.merging {
-            list.dispatch(p.get(measure), r0, groups(f.slots));
+            list.dispatch_indirect(p.get(measure), r0, listed);
             step(list);
             list.dispatch(p.get(resident), r0, grid);
             step(list);
         }
-        list.dispatch(p.get(k.own), r0, groups(f.slots));
+        list.dispatch_indirect(p.get(k.own), r0, listed);
         step(list);
         list.dispatch(p.get(k.select), r0, [1, 1, 1]);
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::DRAW_ARGUMENTS);
@@ -1361,7 +1378,7 @@ impl Cuts {
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::DRAW_ARGUMENTS);
         }
         for kernel in [k.admit, k.link] {
-            list.dispatch(p.get(kernel), r0, groups(f.slots));
+            list.dispatch_indirect(p.get(kernel), r0, listed);
             step(list);
         }
         list.end_pass();
@@ -1371,7 +1388,7 @@ impl Cuts {
             list.dispatch(p.get(resident), filled, grid);
             step(list);
         }
-        list.dispatch(p.get(k.fill_roots), filled, groups(f.slots));
+        list.dispatch_indirect(p.get(k.fill_roots), filled, listed);
         step(list);
         self.walk(list, p, k, f.passes, &fill);
         list.dispatch(p.get(k.prepare), r0, [1, 1, 1]);
@@ -1380,7 +1397,7 @@ impl Cuts {
         if f.parted_edits {
             list.dispatch_indirect(p.get(k.split), r0, gather);
             step(list);
-            list.dispatch(p.get(k.place_lists), r0, groups(f.slots));
+            list.dispatch_indirect(p.get(k.place_lists), r0, listed);
             step(list);
             list.dispatch(p.get(k.prepare), r0, [1, 1, 1]);
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::DRAW_ARGUMENTS);
