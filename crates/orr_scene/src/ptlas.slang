@@ -616,12 +616,18 @@ uint2 instance_key(GroupGpu* g, InstanceGpu inst)
     return uint2(a, b);
 }
 
-bool moved(GroupGpu* g, uint index)
+// Whether copy `inst` of group `g` moved this frame. Without the transforms of the last one, the
+// group's or those of the palette it hangs from, the key it was last `written` with tells.
+bool moved(GroupGpu* g, InstanceGpu inst, bool written, uint2 key)
 {
+    // The group itself where it hangs from none.
+    GroupGpu* palette = (GroupGpu*)((uint64_t)g + (uint64_t)g.frame);
+    if (g.anew != 0 || palette.anew != 0)
+        return written && any(key != instance_key(g, inst));
     if (g.frame == 0 && g.previous == g.current)
         return false;
-    float3x4 a = group_transform(g, index);
-    float3x4 b = previous_group_transform(g, index);
+    float3x4 a = group_transform(g, inst.group_index);
+    float3x4 b = previous_group_transform(g, inst.group_index);
     return any(a[0] != b[0]) || any(a[1] != b[1]) || any(a[2] != b[2]);
 }
 
@@ -1092,9 +1098,7 @@ void want(uint3 id: SV_DispatchThreadID)
     bool parted_built = false;
     if (active)
     {
-        // Without last frame's transforms, what the copy was last written with tells.
-        bool rekeyed = g.anew != 0 && written && any(st.rt_key != instance_key(g, inst));
-        if (seen && (rekeyed || moved(g, inst.group_index)))
+        if (seen && moved(g, inst, written, st.rt_key))
             stable = 0;
         else if (written || holds_runs)
             stable = min(uint(st.stable_frames) + 1, 255u);
