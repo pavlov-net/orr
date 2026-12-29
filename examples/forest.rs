@@ -1085,12 +1085,13 @@ fn series(samples: &[FrameStats], f: impl Fn(&FrameStats) -> f64) -> Vec<f64> {
 
 /// The PTLAS figures, by name, each a function of a frame's figures.
 type Figure = (&'static str, fn(&FrameStats) -> f64);
-const RT_FIGURES: [Figure; 9] = [
+const RT_FIGURES: [Figure; 10] = [
     ("cell partitions", |s| f64::from(s.rt.partitions)),
     ("global instances", |s| f64::from(s.rt.global)),
     ("part instances", |s| f64::from(s.rt.parts)),
     ("part runs refused", |s| f64::from(s.rt.parts_refused)),
     ("run states", |s| f64::from(s.rt.run_states)),
+    ("run states refused", |s| f64::from(s.rt.run_states_refused)),
     ("instance writes", |s| f64::from(s.rt.writes)),
     ("rebuilt", |s| f64::from(s.rt.rebuilt)),
     ("deferred", |s| f64::from(s.rt.deferred)),

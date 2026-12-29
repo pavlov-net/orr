@@ -920,11 +920,22 @@ uint grant_row(SceneRoot* s, InstanceGpu base, bool kept)
     return kept ? KEPT_ROW : cell_bucket(s.groups[base.group].anchor_cell);
 }
 
-// Asks the pool for a run of class `c` in row `row`.
-void ask_run(uint c, uint row)
+// Asks the pool in row `row` for a run of `n` instances for the copy of run state `rs`. Its class.
+// A copy without a state can hold no run: it counts as refused, so the pool grows with the table of
+// states, and its class is NO_CLASS.
+uint ask_run(RunStateGpu* rs, uint n, uint row)
 {
-    if (c != NO_CLASS)
-        InterlockedAdd(root.ptlas.demand[c * GRANT_ROWS + row], 1);
+    PtlasGpu* t = root.ptlas;
+    uint c = pool_class(n);
+    if (c == NO_CLASS)
+        return NO_CLASS;
+    if (rs == nullptr)
+    {
+        InterlockedAdd(t.counters[COUNTER_POOL_REFUSED], t.classes[c].size);
+        return NO_CLASS;
+    }
+    InterlockedAdd(t.demand[c * GRANT_ROWS + row], 1);
+    return c;
 }
 
 // Counts the `n` instances a zone copy of record `base` takes this frame in the leaf of the grid
@@ -1251,11 +1262,8 @@ void want(uint3 id: SV_DispatchThreadID)
             InterlockedAdd(t.counters[COUNTER_STATES_REFUSED], 1);
     }
     uint near_class = NO_CLASS;
-    if (take && rs != nullptr)
-    {
-        near_class = pool_class(size);
-        ask_run(near_class, grant_row(s, base, kept));
-    }
+    if (take)
+        near_class = ask_run(rs, size, grant_row(s, base, kept));
     op.size = size;
     bool reshaped = op.op != OP_NONE || update || swap || cut != run_cut(held) || held.count != holding
         || (held.flags & RUN_STALE) != 0 || (st.rt_flags & RT_RELEVEL) != 0 || posed != ((held.flags & RUN_POSED) != 0)
@@ -1282,11 +1290,8 @@ void want(uint3 id: SV_DispatchThreadID)
     }
 
     uint far_class = NO_CLASS;
-    if (far_take && rs != nullptr)
-    {
-        far_class = pool_class(far_count);
-        ask_run(far_class, grant_row(s, base, far_kept));
-    }
+    if (far_take)
+        far_class = ask_run(rs, far_count, grant_row(s, base, far_kept));
     op.op |= (far_take ? OP_FAR_TAKE | (far_kept ? OP_FAR_KEPT : 0) : 0) | (far_release ? OP_FAR_RELEASE : 0)
         | (far_held.count != 0 && !far_release && far_moved ? OP_FAR_WRITE : 0);
     op.cuts = pending_cuts(cut, far_cut, near_class, far_class);
@@ -1741,14 +1746,15 @@ void drop_run(PtlasGpu* t, RunStateGpu* rs, uint which)
 
 // Takes a run of class `c` in `r` for slot copy `copy` to trace `n` instances in `partition`, as
 // the copy asked in row `row`: where `grant` granted one, from the class's free list or else the
-// bump pointer. False when refused.
+// bump pointer. False when refused, or where `c` is NO_CLASS: a copy that found no run state.
 bool take_run(PtlasGpu* t, uint copy, uint row, uint c, uint n, uint partition, out HeldRun r)
 {
     r = HeldRun();
-    uint before = 0;
-    if (c != NO_CLASS)
-        InterlockedAdd(t.claimed[c * GRANT_ROWS + row], 1, before);
-    if (c == NO_CLASS || before >= t.granted[c * GRANT_ROWS + row])
+    if (c == NO_CLASS)
+        return false;
+    uint before;
+    InterlockedAdd(t.claimed[c * GRANT_ROWS + row], 1, before);
+    if (before >= t.granted[c * GRANT_ROWS + row])
     {
         InterlockedAdd(t.counters[COUNTER_RUNS_REFUSED], 1);
         return false;

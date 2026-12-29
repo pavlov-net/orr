@@ -101,12 +101,14 @@ pub struct RtStats {
     pub bytes: u64,
     /// Instances the runs copies hold trace.
     pub parts: u32,
-    /// Runs refused: copies that traced their stand-in or their cut whole instead, or no farther
-    /// step.
+    /// Runs the pool refused: copies that traced their stand-in or their cut whole instead, or no
+    /// farther step.
     pub parts_refused: u32,
     /// Copies that hold the state of runs and poses: those posed, and those at rest that trace
     /// elements or a farther step of a fade.
     pub run_states: u32,
+    /// Copies that found no room for that state, which trace as those the pool refused a run.
+    pub run_states_refused: u32,
 }
 
 /// One scene's PTLAS figures of a completed frame.
@@ -144,6 +146,7 @@ impl RtStats {
         self.parts += f.counter(kernels::COUNTER_PARTS);
         self.parts_refused += f.counter(kernels::COUNTER_RUNS_REFUSED);
         self.run_states += f.counter(kernels::COUNTER_STATES);
+        self.run_states_refused += f.counter(kernels::COUNTER_STATES_REFUSED);
         self.partitions += f.partitions;
         self.zone_partitions += f.counter(kernels::COUNTER_ZONE_PARTITIONS);
         self.zone_spilled += f.counter(kernels::COUNTER_ZONE_SPILLED);
@@ -402,6 +405,26 @@ struct Budget {
 }
 
 impl Budget {
+    fn of(device: &Device, copies: u32) -> Self {
+        let caps = &device.caps().cluster;
+        Self {
+            max: caps.max_partitions,
+            copies,
+            instances: caps.max_instances,
+        }
+    }
+
+    /// What skinned copies, medium proxies, light proxies and producer entries start with, each:
+    /// [`ENTRIES_AHEAD`], or a quarter of what the device leaves beside the copies of the global
+    /// partition.
+    fn ahead(self) -> Share {
+        let left = self.max.saturating_sub(self.copies);
+        Share {
+            used: 0,
+            reserved: (left / 4).min(ENTRIES_AHEAD),
+        }
+    }
+
     /// The device's partitions a PTLAS of `counts` takes, as [`Ptlas::limits`] counts them, those
     /// [`Self::tree`] gives aside.
     fn total(self, [partitions, skinned, proxies, lights, producers, zoned]: [u32; TAKERS]) -> u64 {
@@ -600,6 +623,10 @@ impl Throttle {
 
 /// The fewest slots a PTLAS that grows has room for beside those handed out.
 const SLOTS_AHEAD: u32 = 1024;
+
+/// The skinned copies, proxies and producer entries, of each kind, that a PTLAS has room for before
+/// the scene holds any, so the first few of a kind take no new PTLAS.
+const ENTRIES_AHEAD: u32 = 64;
 
 /// Figures in a row whose runs fit in half the pool before it shrinks.
 const SHRINK_FIGURES: u32 = 120;
@@ -972,6 +999,7 @@ fn with_quarter(n: u32) -> u32 {
 impl Ptlas {
     pub(crate) fn new(device: &Device, desc: &SceneDesc) -> Result<Self> {
         let dl = MemoryKind::DeviceLocal;
+        let ahead = Budget::of(device, desc.global_instances).ahead();
         let run_state_free = Column::new(device, MemoryPriority::Normal, "free run states", true)?;
         // The words before the stack, with which kernels find the table full.
         run_state_free.reserve(device, RUN_STATE_STACK)?;
@@ -988,11 +1016,11 @@ impl Ptlas {
             },
             max_per_partition: desc.partition_instances,
             partition_sah: desc.partition_sah,
-            producers: Share::default(),
-            proxies: Share::default(),
-            lights: Share::default(),
+            producers: ahead,
+            proxies: ahead,
+            lights: ahead,
             global_copies: desc.global_instances,
-            skinned: Share::default(),
+            skinned: ahead,
             proxy_live: Live::default(),
             proxy_dirty: BTreeSet::new(),
             light_live: Live::default(),
@@ -1215,11 +1243,7 @@ impl Ptlas {
 
     /// The device's limit and what the PTLAS takes of it whatever the scene holds.
     fn budget(&self, device: &Device) -> Budget {
-        Budget {
-            max: device.caps().cluster.max_partitions,
-            copies: self.global_copies,
-            instances: device.caps().cluster.max_instances,
-        }
+        Budget::of(device, self.global_copies)
     }
 
     /// Takes the shares of `shares` beside the cell partitions', and gives back the cell partitions
@@ -1779,11 +1803,12 @@ impl Ptlas {
 
     /// The layout the copies placed so far take: room for every slot handed out, the pool the
     /// frames' runs ask for within its cap and what the device leaves, the zone partitions for the
-    /// zone copies and the pool, and the spill partitions ([`Budget::tree`]). Slots that grow take
-    /// a quarter more than they must, or [`SLOTS_AHEAD`], up to what the scene's slot tables hold,
-    /// and zone partitions that grow twice what they held, so the builds that grow them stay few;
-    /// zone partitions shrink to what they must hold once that is under a quarter of them. Fails
-    /// when the device's PTLAS cannot hold the slots handed out and the entries in use.
+    /// zone copies and the pool, and the spill partitions ([`Budget::tree`]). The first slots take
+    /// a 64th more than they must, for the last copies of a scene that loads, slots that grow a
+    /// quarter more, or [`SLOTS_AHEAD`], both up to what the scene's slot tables hold, and zone
+    /// partitions that grow twice what they held, so the builds that grow them stay few; zone
+    /// partitions shrink to what they must hold once that is under a quarter of them. Fails when
+    /// the device's PTLAS cannot hold the slots handed out and the entries in use.
     fn wanted(&mut self, budget: Budget) -> Result<Layout> {
         let mut layout = self.layout;
         let mut shares = self.shares();
@@ -1803,9 +1828,8 @@ impl Ptlas {
         let slots = most.min(self.slot_partition.len() as u32);
         layout.slots = layout.slots.min(slots);
         if self.high_water > layout.slots {
-            // A scene that places all its copies at once takes no more than they need.
             let more = match layout.slots {
-                0 => 0,
+                0 => self.high_water / 64,
                 _ => (self.high_water / 4).max(SLOTS_AHEAD),
             };
             layout.slots = self.high_water.saturating_add(more).min(slots);

@@ -236,13 +236,32 @@ public uint run_body(HeldRun r)
 [Host] public static const uint MARK_STANDS = 1;    ///< a page's aggregate standing in for the page's copies this frame (`aggregates`)
 public static const uint MARK_SEEN = 2;      ///< a part instance of its near run reached COVERAGE_PIXELS this frame
 public static const uint MARK_SEEN_LAST = 4; ///< MARK_SEEN of the previous frame
-public static const uint MARK_MEASURED = 8;  ///< its sway writer measures its joints this frame, until `animate`
-public static const uint MARK_REFUSED = 16;  ///< `animate` found no run state for it this frame: the table was full
-/// The high 16 bits: how far its joints turn past the cook's nominal angle bounds this frame as
-/// its sway writer saw it, until `animate`, as an f16: the largest ratio of a joint's turn to its
-/// bound, less 1, at least 0 (`joint_exceed`).
+public static const uint MARK_REFUSED = 8;   ///< `animate` found no run state for it this frame: the table was full
+/// The 12 bits from here: the frame a sway writer last measured its joints in (`measure_frame`).
+static const uint MARK_FRAME_SHIFT = 4;
+static const uint MARK_FRAME_MASK = 0xfff;
+/// The high 16 bits: how far its joints turned past the cook's nominal angle bounds in that frame, as
+/// an f16: the largest ratio of a joint's turn to its bound, less 1, at least 0 (`joint_exceed`).
 public static const uint MARK_EXCEED_SHIFT = 16;
-public static const uint MARKS_OF_MEASURE = (0xffffu << MARK_EXCEED_SHIFT) | MARK_MEASURED;
+
+// Frame `frame_index` as `SlotStateGpu.marks` holds it: its low bits under a bit always set, so
+// marks without a measure name no frame.
+uint measure_frame(uint frame_index)
+{
+    return (frame_index | 0x800) & MARK_FRAME_MASK;
+}
+
+/// `marks` with a measure of 0 taken in frame `frame_index`, for `exceed_joints` to raise.
+public uint begin_measure(uint marks, uint frame_index)
+{
+    return (marks & ((1 << MARK_FRAME_SHIFT) - 1)) | (measure_frame(frame_index) << MARK_FRAME_SHIFT);
+}
+
+/// Whether the measure in `marks` is of frame `frame_index`.
+public bool measured(uint marks, uint frame_index)
+{
+    return ((marks >> MARK_FRAME_SHIFT) & MARK_FRAME_MASK) == measure_frame(frame_index);
+}
 
 /// The runs and the motion state of a copy that can hold runs (`may_hold_runs`), in
 /// `SceneRoot.run_states`: a copy takes one the first frame it is posed or takes a run, and gives it
@@ -321,12 +340,12 @@ public struct SlotStateGpu
     uint runs;               ///< 1 + its entry of `SceneRoot.run_states`; 0: none
 }
 
-/// How far the joints of the copy of slot state `st` turn past their bounds this frame
+/// How far the joints of the copy of slot state `st` turn past their bounds in frame `frame_index`
 /// (`MARK_EXCEED_SHIFT`), before `animate`: 0 where no sway writer measured them, as for a copy whose
 /// range is not swayed or which takes no pose.
-public float joint_exceed(SlotStateGpu st)
+public float joint_exceed(SlotStateGpu st, uint frame_index)
 {
-    return f16tof32(st.marks >> MARK_EXCEED_SHIFT);
+    return measured(st.marks, frame_index) ? f16tof32(st.marks >> MARK_EXCEED_SHIFT) : 0.0;
 }
 
 /// The run state of a copy whose slot state's `runs` is `runs`, or null where it holds none

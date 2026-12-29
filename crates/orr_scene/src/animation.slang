@@ -190,7 +190,7 @@ void animate(uint3 id: SV_DispatchThreadID)
     float reach = 0.0;
     bool aside = stood_in(s, slot, inst, g);
     if (placed)
-        reach = copy_reach(s, root.views, root.view_count, model, pl, joint_exceed(*st), distance);
+        reach = copy_reach(s, root.views, root.view_count, model, pl, joint_exceed(*st, s.frame_index), distance);
 
     uint step;
     uint fade;

@@ -264,10 +264,6 @@ void exceed(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
     InstanceGpu base = s.instances[slot];
     if (base.flags == 0 || (base.flags & INSTANCE_SKINNED) != 0 || base.pose_group == 0)
         return;
-    // Where its block sleeps, no `animate` ended the last measure.
-    SlotStateGpu* st = s.slot_state + slot;
-    if ((st.marks & MARKS_OF_MEASURE) != 0)
-        st.marks &= ~MARKS_OF_MEASURE;
     ModelGpu* model = s.models + base.model;
     Placement pl;
     if ((model.chain_flags & CHAIN_RUNS) == 0 || !focus_placement(s, s.groups + base.group, base.group_index, 0, pl))
@@ -278,7 +274,8 @@ void exceed(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
     float strength = length(air_bend(root.air, pl.translation, HALF_BENT, true)) * share;
     if (wake_over(model, pl) == nullptr && strength <= NOMINAL_WIND)
         return;
-    st.marks |= MARK_MEASURED;
+    SlotStateGpu* st = s.slot_state + slot;
+    st.marks = begin_measure(st.marks, s.frame_index);
 }
 
 // The slot lane `lane` of workgroup `g` of a grid with a thread per part of each slot of each range
@@ -317,7 +314,7 @@ void exceed_joints(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
     SceneRoot* s = root.scene;
     SlotStateGpu* st = s.slot_state + slot;
     uint marks = st.marks;
-    if ((marks & MARK_MEASURED) == 0)
+    if (!measured(marks, s.frame_index))
         return;
     InstanceGpu base = s.instances[slot];
     ModelGpu* model = s.models + base.model;
@@ -351,7 +348,7 @@ void exceed_joints(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
         // Rounded up, so the copy counts as no farther than its joints ask. Its threads change
         // nothing below the measure.
         uint half = f32tof16(min((most - 1.0) * (1.0 + 1.0 / 1024.0), LARGEST_HALF));
-        InterlockedMax(st.marks, (half << MARK_EXCEED_SHIFT) | (marks & ~MARKS_OF_MEASURE) | MARK_MEASURED);
+        InterlockedMax(st.marks, (half << MARK_EXCEED_SHIFT) | (marks & 0xffff));
     }
 }
 
@@ -376,7 +373,7 @@ void sway(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
         return;
     // How far its joints pass their bounds, as `exceed_joints` found and the animation pass reads it.
     float distance;
-    float reach = copy_reach(s, root.views, root.view_count, model, pl, joint_exceed(*st), distance);
+    float reach = copy_reach(s, root.views, root.view_count, model, pl, joint_exceed(*st, s.frame_index), distance);
     // Where the animation pass may pose the copy.
     if (s.focus_count != 0 && !pose_in_reach(base, model, distance, reach, ANIMATION_HYSTERESIS))
         return;
