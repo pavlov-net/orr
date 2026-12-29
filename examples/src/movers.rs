@@ -12,8 +12,9 @@ use orr::Renderer;
 use orr::math::{Affine3, DAffine3, DMat3, DQuat, DVec3, Vec3};
 use orr::pack::{AssetId, names};
 use orr::scene::{
-    GroupKind, GroupWriter, InstanceFlags, InstancesDesc, MediumProxy, MediumProxyId, ModelId,
-    MountId, PackSource, SceneWriter, TransformGroupDesc, TransformGroupId, VolumeRef,
+    GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Light, LightId, MediumProxy,
+    MediumProxyId, ModelId, MountId, PackSource, SceneWriter, Shaping, TransformGroupDesc,
+    TransformGroupId, VolumeRef,
 };
 use serde::Deserialize;
 
@@ -27,6 +28,25 @@ pub struct Description {
     pub pack: String,
     /// Their motion's file there.
     pub motion: PathBuf,
+    /// Lamps that travel with them.
+    #[serde(default)]
+    pub lamps: Vec<Lamp>,
+}
+
+/// A lamp on a moving model, which shines ahead in a cone.
+#[derive(Clone, Deserialize)]
+pub struct Lamp {
+    /// The instance whose space the lamp is in.
+    pub on: String,
+    pub position: [f64; 3],
+    /// The way it shines there.
+    pub toward: [f64; 3],
+    /// Along its axis, cd, linear Rec.2020.
+    pub intensity: [f32; 3],
+    /// Degrees off the axis past which it is dark.
+    pub cone: f32,
+    /// How narrow its beam is, as [`Shaping::focus`].
+    pub focus: f32,
 }
 
 /// A sequence of volumes, as a region's description gives it. Its volumes are the pack's assets
@@ -141,9 +161,32 @@ impl Motion {
     }
 }
 
+impl Lamp {
+    fn light(&self, body: &DAffine3) -> Light {
+        Light::Point {
+            position: body.transform_point3(DVec3::from(self.position)),
+            intensity: Vec3::from(self.intensity),
+            shaping: Some(Shaping {
+                axis: body
+                    .transform_vector3(DVec3::from(self.toward))
+                    .normalize()
+                    .as_vec3(),
+                cone_angle: self.cone.to_radians(),
+                cone_softness: 0.5,
+                focus: self.focus,
+                focus_tint: Vec3::ZERO,
+            }),
+            shadows: true,
+        }
+    }
+}
+
 /// A motion's models in the scene.
 struct Mover {
     motion: Motion,
+    /// The lamps, each with the instance it is on, and their lights once placed.
+    lamps: Vec<(usize, Lamp)>,
+    lights: Vec<LightId>,
     /// The model of each instance.
     models: Vec<ModelId>,
     /// Where they stand, once [`Movers::place`] has placed them.
@@ -187,7 +230,14 @@ impl Movers {
                     let id = AssetId::from_name(&names::ModelName::WHOLE.entry(name));
                     renderer.model(mount, id).expect("a mover's model")
                 };
+                let on = |lamp: &Lamp| {
+                    let names = &motion.header.instances;
+                    let i = names.iter().position(|i| *i == lamp.on);
+                    (i.expect("the instance a lamp is on"), lamp.clone())
+                };
                 Mover {
+                    lamps: description.lamps.iter().map(on).collect(),
+                    lights: Vec::new(),
                     models: motion.header.models.iter().map(model).collect(),
                     motion,
                     group: None,
@@ -241,6 +291,12 @@ impl Movers {
                 .expect("a mover");
             }
             m.group = Some(group);
+            m.lights = (m.lamps.iter())
+                .map(|(i, lamp)| {
+                    let light = lamp.light(&m.motion.placed(region, *i, 0.0));
+                    w.add_light(&light).expect("a lamp")
+                })
+                .collect();
         }
     }
 
@@ -261,6 +317,10 @@ impl Movers {
                 let mut at = m.motion.placed(region, i, seconds);
                 at.translation -= anchor;
                 *to = Affine3::from(at.as_affine3a()).into();
+            }
+            for ((i, lamp), &light) in m.lamps.iter().zip(&m.lights) {
+                let light_now = lamp.light(&m.motion.placed(region, *i, seconds));
+                w.set_light(light, &light_now).expect("move a lamp");
             }
         }
         for (id, p) in (0..).zip(&self.puffs) {
