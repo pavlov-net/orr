@@ -84,7 +84,8 @@ pub struct ViewLighting {
     /// reach from hair.
     pub max_bounces: u32,
     /// Dielectric and presence vertices a path scatters at, its first included, at least 64 under
-    /// the reference. Past them it goes straight on through glass, taking the light the glass
+    /// the reference. In real time a path has 8 at most at solid glass once it has scattered off a
+    /// matte surface. Past them it goes straight on through glass, taking the light the glass
     /// reflects and transmits together, or at a smooth thin wall what it transmits alone, and ends
     /// at any other layer in the world cache's light at that point, where a cell covers it.
     /// In real time also the bounces a path has among strands of hair past [`Self::max_bounces`].

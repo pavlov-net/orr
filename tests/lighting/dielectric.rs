@@ -446,38 +446,41 @@ fn a_rough_glass_sphere_in_a_furnace_keeps_its_energy_past_the_dielectric_depth(
 
 /// A white diffuse sphere beside a clear glass one in a uniform environment returns the
 /// environment on its side that faces the glass, in real time and in the reference: the light
-/// it takes through the glass, where shadow rays end, comes in full by BSDF rays. The window's
-/// pixels read at most four light tiles between them in a frame, so its mean settles slowly:
-/// the frames are as many as put the 1% several times past its spread.
+/// it takes through the glass, where shadow rays end, comes in full by BSDF rays. So it does beside
+/// a row of glass, through which a real-time path goes straight on past its eighth layer. The
+/// window's pixels read at most four light tiles between them in a frame, so its mean settles
+/// slowly: the frames are as many as put the 1% several times past its spread.
 #[test]
 fn a_diffuse_sphere_beside_glass_in_a_furnace_returns_the_environment() {
     let white = Vec3::new(-1.1, 0.0, 0.0);
-    let spec = Spec {
-        copies: vec![
-            at(WHITE_SPHERE, white),
-            at(GLASS_SPHERE, Vec3::new(1.1, 0.0, 0.0)),
-        ],
-        lights: Vec::new(),
-        environment: Some(FURNACE_RADIANCE),
-        eye: Vec3::new(0.0, 0.0, 6.0),
-        target: Vec3::ZERO,
-        fov_y: 0.8,
-        focus: None,
-    };
-    let facing = pixel_of(&spec, white + Vec3::new(0.8, 0.0, 0.6));
-    let mut bed = Bed::with(spec);
-    let real_time = ViewLighting {
-        dielectric_depth: 8,
-        ..ViewLighting::default()
-    };
-    let truth = ViewLighting {
-        dielectric_depth: 8,
-        ..reference(8)
-    };
-    for (what, settings) in [("real time", real_time), ("reference", truth)] {
-        let image = render_paths(&mut bed, &paths(settings), 512);
-        let got = image.around(facing, 4);
-        assert_close(what, got, FURNACE_RADIANCE.map(f64::from), 0.01);
+    for glasses in [1u8, 6] {
+        let row = (0..glasses).map(|i| at(GLASS_SPHERE, Vec3::X * (1.1 + 2.2 * f32::from(i))));
+        let spec = Spec {
+            copies: std::iter::once(at(WHITE_SPHERE, white))
+                .chain(row)
+                .collect(),
+            lights: Vec::new(),
+            environment: Some(FURNACE_RADIANCE),
+            eye: Vec3::new(0.0, 0.0, 6.0),
+            target: Vec3::ZERO,
+            fov_y: 0.8,
+            focus: None,
+        };
+        let facing = pixel_of(&spec, white + Vec3::new(0.8, 0.0, 0.6));
+        let mut bed = Bed::with(spec);
+        for (what, settings) in [
+            ("real time", ViewLighting::default()),
+            ("reference", reference(8)),
+        ] {
+            let image = render_paths(&mut bed, &paths(settings), 512);
+            let got = image.around(facing, 4);
+            assert_close(
+                &format!("{what}, {glasses} glass spheres"),
+                got,
+                FURNACE_RADIANCE.map(f64::from),
+                0.01,
+            );
+        }
     }
     assert_clean();
 }

@@ -19,12 +19,12 @@
 // A presence layer passes a ray on with probability 1 - opacity; a dielectric picks reflection or
 // refraction by Fresnel per path. Nested dielectrics keep an interior list of material ids,
 // innermost last: the IOR outside an interface is the innermost other entry's, so glass in water
-// refracts against water. Further layer hits are path vertices up to `dielectric_depth`, past which
-// the path goes straight on through dielectrics. Segments inside an interior take its Beer
-// transmittance; a scattering interior takes one distance sample per segment. Where the segment
-// scatters less than once on average, a scatter there shades by next-event estimation within the
-// interior, the Henyey-Greenstein phase function and the world cache for the rest. Elsewhere it
-// starts a walk, as subsurface
+// refracts against water. Further layer hits are path vertices up to `dielectric_depth`, or behind
+// a matte surface BLURRED_DIELECTRIC_DEPTH, past which the path goes straight on through
+// dielectrics. Segments inside an interior take its Beer transmittance; a scattering interior takes
+// one distance sample per segment. Where the segment scatters less than once on average, a scatter
+// there shades by next-event estimation within the interior, the Henyey-Greenstein phase function
+// and the world cache for the rest. Elsewhere it starts a walk, as subsurface
 // materials do, that reflects back or refracts out of the surface by Fresnel on the triangle's
 // plane; the way out gathers the light it reaches, and outside the reference next-event
 // estimation there the lights, taking the radiance inside as uniform. A camera inside a medium starts from `camera_medium`,
@@ -84,6 +84,13 @@ public static const uint DIELECTRIC_FROST = 1 << 3;       // the view keeps each
 // may meet everything is compiled with a medium the kernels may not link, and its paths draw no
 // flight there, so it renders as the scene's own pipeline does.
 static const uint DIELECTRIC_LINKED_MEDIUM = 1 << 4;
+// The layers a real-time path scatters at, at most, before it goes straight on through solid glass
+// once its cone spreads by BLURRED_SPREAD or more, `dielectric_depth` where that is less. A matte
+// surface blurs away how light bends behind more glass, while in a scene of many glasses those
+// layers are most of a path's vertices. A smoother metal still shows it, and at a sharp mirror the
+// denoiser's guides follow `dielectric_depth`.
+public static const uint BLURRED_DIELECTRIC_DEPTH = 8;
+public static const float BLURRED_SPREAD = 0.5;
 
 // `PathRoot.cache_flags`: paths may end in the world cache.
 [Host] public static const uint CACHE_TERMINATE = 1 << 0;
