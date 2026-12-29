@@ -296,7 +296,10 @@ LIGHTING_MODULES = {
         "--skip=shafts_below_a_surface_match_the_reference",
         "--skip=the_interior_goes_on_past_the_froxels",
     ],
-    "path": ["--skip=lighting::path::real_time_paths"],
+    "path": [
+        "--skip=lighting::path::a_sphere_light_behind_glass",
+        "--skip=lighting::path::real_time_paths",
+    ],
     "subsurface": [
         # Its bumpy sphere lets out a third too much light there in real time, though not on GPUs.
         "--skip=walks_meet_their_surface_with_its_inputs_there",
@@ -472,6 +475,12 @@ software_gpu_test(
             "lighting_path_real_time",
             ":gpu_test",
             ["lighting::path::real_time_paths_converge_through_an_interior_around_the_eye"],
+        ),
+        (
+            # After the others its pipelines no longer fit in a runner's memory.
+            "lighting_path_glass",
+            ":gpu_test",
+            ["lighting::path::a_sphere_light_behind_glass"],
         ),
     ] + [
         (
