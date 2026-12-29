@@ -121,8 +121,6 @@ bool hides_sections()
 // first so a rebuild keeps what its copies held where the pool still has room for it.
 static const uint KEPT_ROW = DISTANCE_BUCKETS;
 [Host] static const uint GRANT_ROWS = DISTANCE_BUCKETS + 1;
-// Frames without a transform change after which a mover returns to its cell partition.
-static const uint MOVER_FRAMES = 30;
 // Frames a cell copy's optional work waits at most: past them it is mandatory, so work the budget
 // defers frame after frame is not starved.
 static const uint DEFER_FRAMES = 30;
@@ -1072,13 +1070,16 @@ void want(uint3 id: SV_DispatchThreadID)
     active = active && cell != PARTITION_NONE;
     bool met = active;
 
-    uint stable = 255;
+    uint stable = MOVER_FRAMES;
     bool in_range = false;
     uint64_t body = 0;
     bool parted_built = false;
     if (active)
     {
-        stable = !seen ? 255 : moved(g, inst.group_index) ? 0 : min(uint(st.stable_frames) + 1, 255u);
+        if (seen && moved(g, inst.group_index))
+            stable = 0;
+        else if (written || holds_runs)
+            stable = min(uint(st.stable_frames) + 1, 255u);
         float3 center = place(pl, 0.5 * (model.bounds_min + model.bounds_max));
         float radius = 0.5 * length(model.bounds_max - model.bounds_min) * pl.scale;
         float range = instance_rt_range(inst) * ((st.rt_flags & RT_IN_RANGE) != 0 ? RT_HYSTERESIS : 1.0);
@@ -2370,6 +2371,7 @@ void producer_emit(uint3 id: SV_DispatchThreadID)
     if ((flags & (PRODUCER_RT_WRITE | PRODUCER_RT_NULL)) == 0)
     {
         st.rt_flags = flags & ~PRODUCER_RT_BUILT;
+        st.stable_frames = min(st.stable_frames + 1, 255);
         if ((flags & PRODUCER_RT_INTERIOR) != 0)
             merge_interior(s, t, producer_write(s, e, *st), global_partition());
         return;
@@ -2382,18 +2384,22 @@ void producer_emit(uint3 id: SV_DispatchThreadID)
     w.instance_index = s.producer_base + e;
     w.partition = PTLAS_GLOBAL_PARTITION;
     bool write = (flags & PRODUCER_RT_WRITE) != 0;
+    bool was = (flags & PRODUCER_RT_WRITTEN) != 0;
+    bool same = write && was && (flags & PRODUCER_RT_BUILT) == 0;
     if (write)
     {
         w = producer_write(s, e, *st);
-        st.rt_key = producer_key(s.groups + p.group, p, st.blas, producer_run(s, p));
+        uint2 key = producer_key(s.groups + p.group, p, st.blas, producer_run(s, p));
+        same = same && all(st.rt_key == key);
+        st.rt_key = key;
         merge_interior(s, t, w, global_partition());
     }
     store((uint64_t)t.writes, index, w);
-    bool was = (flags & PRODUCER_RT_WRITTEN) != 0;
     if (write && !was)
         InterlockedAdd(t.counters[COUNTER_PRODUCERS], 1);
     if (!write && was)
         InterlockedAdd(t.counters[COUNTER_PRODUCERS], uint(-1));
+    st.stable_frames = same ? min(st.stable_frames + 1, 255) : 0;
     st.rt_flags = write ? PRODUCER_RT_WRITTEN | ((w.mask & MASK_INTERIOR) != 0 ? PRODUCER_RT_INTERIOR : 0) : 0;
 }
 

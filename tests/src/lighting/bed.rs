@@ -21,9 +21,9 @@ use orr_gpu::{
 };
 use orr_lighting::path_may::{MAY_BACKGROUND, MAY_PHOTON, MAY_UPDATE, MAY_VIEW};
 use orr_lighting::{
-    BsdfTables, DofBackgroundPass, ExtraGuides, LightingKernels, LightingView, ParticleDraw,
-    PathNeeds, ReferenceSettings, SceneLighting, SceneLightingSettings, ScenePass, ViewLighting,
-    ViewPass,
+    BsdfTables, CausticSettings, DofBackgroundPass, ExtraGuides, LightingKernels, LightingView,
+    ParticleDraw, PathNeeds, ReferenceSettings, SceneLighting, SceneLightingSettings, ScenePass,
+    ViewLighting, ViewPass,
 };
 use orr_math::{Affine3, DAffine3, DVec3, Mat3, Quat, UVec2, Vec2, Vec3};
 use orr_pack::AffineRows;
@@ -3111,6 +3111,13 @@ impl Bed {
         self.particles = None;
     }
 
+    /// Changes the scene's caustics as `change` does.
+    pub fn set_caustics(&mut self, change: impl FnOnce(&mut CausticSettings)) {
+        let mut settings = *self.lighting.settings();
+        change(&mut settings.caustics);
+        self.lighting.set_settings(&settings).unwrap();
+    }
+
     /// Sets a producer beside the bed's own that emits nothing: it takes an entry of the
     /// producer table and of the emissive list all the same.
     pub fn set_idle_producer(&mut self) {
@@ -3121,8 +3128,9 @@ impl Bed {
         self.write(|s| s.set_producer(IDLE, Some(&idle)).unwrap());
     }
 
-    /// Places `item` for rays alone: no raster draws it, so the G-buffer never holds it.
-    pub fn add_traced(&mut self, item: Item) {
+    /// Places `item` for rays alone: no raster draws it, so the G-buffer never holds it. Returns the
+    /// group that places it.
+    pub fn add_traced(&mut self, item: Item) -> TransformGroupId {
         self.frame += 1;
         let model = self
             .scenes
@@ -3164,6 +3172,7 @@ impl Bed {
         drop(w);
         let point = f.end(&[]).unwrap();
         render().wait_while_completing(point, patience()).unwrap();
+        group
     }
 
     /// The entries of the scene's producer table and of its emissive list at the last frame
