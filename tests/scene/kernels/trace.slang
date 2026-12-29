@@ -186,7 +186,7 @@ void same_point(uint3 id: SV_DispatchThreadID)
     uint64_t w = g.visibility[id.x];
     if (w != 0)
     {
-        VisibleCluster vc = g.clusters[visibility_cluster(w)];
+        VisibleCluster vc = g.clusters[visibility_cluster(*g, id.x, w)];
         PrimaryHit p = primary_hit(s, v, vc, visibility_triangle(w), float2(pixel) + 0.5);
         float offset;
         GSurface a = Surface.surface(p.input, offset, false);

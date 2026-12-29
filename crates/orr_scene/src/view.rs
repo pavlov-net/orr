@@ -11,7 +11,8 @@ use orr_pack::AffineRows;
 use crate::arena::ViewArena;
 use crate::capacity::Capacity;
 use crate::memory::SlotFrames;
-use crate::raster::{VISIBLE_CLUSTER_LIMIT, ViewLists, ViewTargets};
+use crate::raster::{ViewLists, ViewTargets};
+use crate::shaders::gbuffer::VISIBLE_DRAWN_MAX;
 use crate::world::WorldPos;
 use crate::{GBufferGpu, RasterGpu, SceneId};
 
@@ -448,7 +449,7 @@ impl ViewHistory {
             targets: None,
             arena,
             lists: None,
-            listed: Capacity::new(VISIBLE_CLUSTER_LIMIT),
+            listed: Capacity::new(VISIBLE_DRAWN_MAX),
             lists_retry: 0,
             draws: Vec::new(),
             owned: vec![0; readback.len() as usize],

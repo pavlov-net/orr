@@ -178,6 +178,18 @@ public bool add_visible(RasterGpu* r, VisibleCluster vc, out uint visible)
     return true;
 }
 
+/// The bin whose resolve takes linked surface `surface`.
+public uint surface_bin(RasterGpu* r, uint surface)
+{
+    return surface < r.bins ? surface : 0;
+}
+
+/// The bin of the back of `m`, which a pixel's hit may turn out to show; that of `m` without one.
+public uint back_bin(SceneRoot* s, RasterGpu* r, MaterialGpu* m)
+{
+    return surface_bin(r, (m.flags & MATERIAL_HAS_BACK) != 0 ? s.materials[m.back].surface : m.surface);
+}
+
 /// Bytes between the bins' roots: the largest uniform buffer offset alignment Vulkan allows.
 public static const uint BIN_ROOT_STRIDE = 256;
 

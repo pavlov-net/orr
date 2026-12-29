@@ -49,8 +49,8 @@ use crate::producer::{
 use crate::producer_blocks::ClusterBlocks;
 use crate::ptlas::{FrameInputs, PtlasPipelines, RtStats};
 use crate::raster::{
-    self, ListSizes, RasterPipelines, TargetSizes, VISIBLE_CLUSTER_LIMIT, ViewLists, ViewTargets,
-    asks_for_turns, dispatch_grid, thread_grid,
+    self, ListSizes, RasterPipelines, TargetSizes, ViewLists, ViewTargets, asks_for_turns,
+    dispatch_grid, thread_grid,
 };
 #[cfg(feature = "hot-reload")]
 use crate::reload::Reloader;
@@ -4135,12 +4135,10 @@ impl<'a> Frame<'a> {
         } else {
             sized.1.visible(&sized.0, produced, pixels)
         });
-        let visible_clusters = own
-            .saturating_add(history.listed.wanted())
-            .min(VISIBLE_CLUSTER_LIMIT);
+        let listed = history.listed.wanted();
         let want = ListSizes {
-            visible_clusters,
-            listed: visible_clusters.saturating_sub(own),
+            visible_clusters: own + listed,
+            listed,
             // The second culling pass takes at most one work item per candidate item.
             work: candidates.1,
         };

@@ -94,7 +94,7 @@ void main(uint3 id: SV_DispatchThreadID)
     uint64_t w = root.gbuffer.visibility[id.x];
     if (w != 0)
     {
-        VisibleCluster vc = root.gbuffer.clusters[visibility_cluster(w)];
+        VisibleCluster vc = root.gbuffer.clusters[visibility_cluster(*root.gbuffer, id.x, w)];
         uint entry;
         if (visible_producer(s, vc, entry) && entry == root.entry)
         {

@@ -1,9 +1,10 @@
 // A view's camera rays, in place of the cull and the raster. `camera_rays` traces a ray through
 // each pixel's center from the near plane to the nearest opaque or alpha-tested surface the camera
-// sees, and writes what the raster writes there: the pixel's visibility word, naming the pixel's own
-// visible cluster, which holds what the ray hit. The opaque hook then draws over it by depth, and the
-// resolve, the HZB and every later pass read it as they read a raster. `layer_rays` marks the layer
-// tiles where a dielectric or presence surface lies in front of what a pixel's word holds.
+// sees, and writes what the raster writes there: the pixel's own visible cluster, which holds what the
+// ray hit, and its visibility word, which names that cluster and the surface bins it resolves in. The
+// opaque hook then draws over it by depth, and the resolve, the HZB and every later pass read it as
+// they read a raster. `layer_rays` marks the layer tiles where a dielectric or presence surface lies in
+// front of what a pixel's word holds.
 #include "orr_root.h"
 import orr_shaders.packing;
 import orr_shaders.trace;
@@ -152,7 +153,8 @@ void camera_rays(uint3 id: SV_DispatchThreadID)
             if (may2(MAY2_SPLATS) && h.class_id == CLASS_SPLAT && hit_producer(s, h.instance_index, entry) && producer_render_placement(s, s.producers[entry], pl))
                 vc.element = pack_rgb9e5(splat_blend(coverage.splats, entry, end, splat_eye(pl, v.eye_render.xyz)));
             r.gbuffer.clusters[index] = vc;
-            r.gbuffer.visibility[index] = visibility_word(relative_depth(v, (from + h.t) * ray.Direction), index, triangle);
+            MaterialGpu* m = s.materials + vc.material;
+            r.gbuffer.visibility[index] = camera_word(relative_depth(v, (from + h.t) * ray.Direction), triangle, surface_bin(r, m.surface), back_bin(s, r, m));
             if (may2(MAY2_PIXEL_CHAINS))
                 count_traced_pixel(s, h.instance_index, pixel);
             return;

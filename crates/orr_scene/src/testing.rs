@@ -15,6 +15,7 @@ use crate::residency::InFlight;
 pub use crate::shaders::air::TREES_LAG;
 pub use crate::shaders::cut::{CUT_EMPTY, CUT_FALLBACK, CUT_FELL_BACK, CUT_LOST, RT_CUT_BUILT};
 pub use crate::shaders::gbuffer::ORIGIN_STRAND;
+use crate::shaders::gbuffer::{VISIBILITY_DRAWN, VISIBLE_CLUSTER_SHIFT};
 pub use crate::shaders::ptlas::REST_LOOKS;
 pub use crate::shaders::tables::{
     BLOCK_ASLEEP, BLOCK_FIRST, CHAIN_FADE_FRAMES, CHAIN_SEEN, COPY_FAR, MARK_STANDS, RT_ANIMATED,
@@ -213,6 +214,21 @@ pub fn visible_clusters(view: &crate::RasterView) -> Vec<crate::VisibleCluster> 
     let mut clusters = read_buffer(view.targets.clusters, u64::from(n.max(1)));
     clusters.truncate(n as usize);
     clusters
+}
+
+/// The index in [`visible_clusters`] of what visibility word `word` of the pixel at `index` in rows of
+/// `g` shows, as `orr_scene.gbuffer`'s `visibility_cluster` finds it.
+pub fn visibility_cluster(g: &crate::GBufferGpu, index: usize, word: u64) -> usize {
+    let shown = word as u32;
+    if shown & VISIBILITY_DRAWN == 0 {
+        return index;
+    }
+    let first = if g.traced != 0 {
+        g.extent[0] as usize * g.extent[1] as usize
+    } else {
+        0
+    };
+    first + ((shown & !VISIBILITY_DRAWN) >> VISIBLE_CLUSTER_SHIFT) as usize
 }
 
 /// Copies `region` of `t` back to the CPU, tightly packed, after all work submitted so far.

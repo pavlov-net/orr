@@ -44,7 +44,7 @@ use orr_pack::{Archive, AssetId, Class, Entry, Span, Target};
 use orr_scene::testing::{
     COPY_FAR, CUT_FELL_BACK, ORIGIN_STRAND, RT_CUT_BUILT, RT_FADING, RT_LEVEL_SHIFT, RT_STEP_SHIFT,
     RT_WRITTEN, RUN_CUT_SHIFT, assert_clean, device, load_meshes, mount_pending, read_buffer,
-    read_texture, renderer_desc, table_entries, visible_clusters, wait,
+    read_texture, renderer_desc, table_entries, visibility_cluster, visible_clusters, wait,
 };
 use orr_scene::{
     BoundTexture, ClusterRef, ClusterWork, CopyVariant, CutGpu, DebugLod, Decal, DecalChannels,
@@ -54,6 +54,7 @@ use orr_scene::{
     RasterView, RendererDesc, RunStateGpu, SceneCompute, SceneDesc, SceneId, SceneRoot,
     SceneWriter, Scenes, SkinStateGpu, SkinnedDesc, SkinnedGpu, SkinnedPageRef, SlotCutGpu,
     SlotStateGpu, TextureFilter, TransformGroupDesc, TransformGroupId, ViewDesc, ViewHistoryId,
+    VisibleCluster,
 };
 use orr_scene::{
     Budgets, ChosenInstancesDesc, CutStats, InstancePageRef, PageId, PixelProbe, PoolSize,
@@ -1866,30 +1867,24 @@ struct Frame {
     counts: Vec<u32>,
 }
 
+/// The visible cluster each pixel's word in `vis`, `view`'s visibility buffer, shows.
+fn shown_clusters(view: &RasterView, vis: &[u64]) -> Vec<Option<VisibleCluster>> {
+    let clusters = visible_clusters(view);
+    (vis.iter().enumerate())
+        .map(|(i, &w)| (w != 0).then(|| clusters[visibility_cluster(&view.targets, i, w)]))
+        .collect()
+}
+
 fn read_back(view: &RasterView) -> Frame {
     let pixels = u64::from(EXTENT[0] * EXTENT[1]);
     let vis: Vec<u64> = read_buffer(view.targets.visibility, pixels);
     let counts = read_buffer(view.counts, 16);
-    let clusters = visible_clusters(view);
-    let ids = vis
-        .iter()
-        .map(|&w| {
-            if w == 0 {
-                0
-            } else {
-                clusters[(w as u32 >> 7) as usize].instance + 1
-            }
-        })
+    let shown = shown_clusters(view, &vis);
+    let ids = (shown.iter())
+        .map(|c| c.map_or(0, |c| c.instance + 1))
         .collect();
-    let mesh_clusters = vis
-        .iter()
-        .map(|&w| {
-            if w == 0 {
-                0
-            } else {
-                clusters[(w as u32 >> 7) as usize].cluster + 1
-            }
-        })
+    let mesh_clusters = (shown.iter())
+        .map(|c| c.map_or(0, |c| c.cluster + 1))
         .collect();
     let motion: Vec<[f32; 2]> = texels::<[u16; 2]>(&view.motion)
         .iter()
@@ -2574,13 +2569,12 @@ fn load_gsurface_reads_the_visible_surface() {
     list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
     wait(render.submit(vec![list], &[]).unwrap());
     let vis: Vec<u64> = read_buffer(g.view.targets.visibility, n);
-    let clusters = visible_clusters(&g.view);
-    for (i, (a, &v)) in out.as_slice().unwrap().iter().zip(&vis).enumerate() {
-        if v == 0 {
+    let shown = shown_clusters(&g.view, &vis);
+    for (i, ((a, &v), c)) in (out.as_slice().unwrap().iter().zip(&vis).zip(shown)).enumerate() {
+        let Some(c) = c else {
             assert_eq!(a.material, u32::MAX, "pixel {i}: sky has no material");
             continue;
-        }
-        let c = clusters[(v as u32 >> 7) as usize];
+        };
         assert_eq!(
             (a.instance, a.material),
             (c.instance, c.material),
@@ -2650,12 +2644,9 @@ type Surfaces = Vec<Option<((u32, u32, u32), f32)>>;
 fn surfaces(view: &RasterView) -> (Surfaces, Vec<u32>) {
     let vis: Vec<u64> = read_buffer(view.targets.visibility, u64::from(EXTENT[0] * EXTENT[1]));
     let counts: Vec<u32> = read_buffer(view.counts, 8);
-    let clusters = visible_clusters(view);
-    let decoded = vis
-        .iter()
-        .map(|&w| {
-            (w != 0).then(|| {
-                let c = clusters[(w as u32 >> 7) as usize];
+    let decoded = (vis.iter().zip(shown_clusters(view, &vis)))
+        .map(|(&w, c)| {
+            c.map(|c| {
                 let depth = f32::from_bits((w >> 32) as u32);
                 ((c.instance, c.cluster, w as u32 & 127), depth)
             })
@@ -4457,15 +4448,8 @@ fn model_materials(root: &SceneRoot, models: &[ModelId]) -> Vec<[u32; 2]> {
 fn pixel_materials(view: &RasterView) -> Vec<u32> {
     let pixels = u64::from(EXTENT[0] * EXTENT[1]);
     let vis: Vec<u64> = read_buffer(view.targets.visibility, pixels);
-    let clusters = visible_clusters(view);
-    vis.iter()
-        .map(|&w| {
-            if w == 0 {
-                u32::MAX
-            } else {
-                clusters[(w as u32 >> 7) as usize].material
-            }
-        })
+    (shown_clusters(view, &vis).iter())
+        .map(|c| c.map_or(u32::MAX, |c| c.material))
         .collect()
 }
 

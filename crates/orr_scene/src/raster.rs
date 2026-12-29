@@ -484,10 +484,6 @@ pub(crate) struct ListSizes {
     pub(crate) work: u32,
 }
 
-/// Visible clusters a view's list holds at most: a visibility buffer word names one in 25 bits
-/// (`VISIBLE_CLUSTER_MAX`, `gbuffer.slang`).
-pub(crate) const VISIBLE_CLUSTER_LIMIT: u32 = 1 << 25;
-
 /// A view's cluster lists, each in memory of its own, so that a change of capacity leaves the
 /// view's other targets as they are. The lists a frame's visible clusters size and the work
 /// list are sized apart: a change of one keeps the other's memory.

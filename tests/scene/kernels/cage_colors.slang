@@ -40,7 +40,7 @@ void main(uint3 id: SV_DispatchThreadID)
     uint entry;
     if (w != 0)
     {
-        VisibleCluster vc = root.gbuffer.clusters[visibility_cluster(w)];
+        VisibleCluster vc = root.gbuffer.clusters[visibility_cluster(*root.gbuffer, id.x, w)];
         float2 pixel = float2(id.x % extent.x, id.x / extent.x) + 0.5;
         PrimaryHit p = primary_hit(s, v, vc, visibility_triangle(w), pixel);
         o.base_color = s.materials[p.input.material].base_color;

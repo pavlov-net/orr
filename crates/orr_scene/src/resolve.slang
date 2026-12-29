@@ -32,15 +32,15 @@ ORR_ROOT(RasterRoot);
 
 groupshared uint bins_used[8];
 
-uint surface_bin(RasterGpu* r, uint surface)
+// The surface bins that the front and the back of what `w` shows resolve in, `w` the visibility word
+// of the pixel at `index`: a drawn cluster's by its material.
+uint2 word_bins(SceneRoot* s, RasterGpu* r, uint index, uint64_t w)
 {
-    return surface < r.bins ? surface : 0;
-}
-
-// The bin of the back of `m`, which a pixel's hit may turn out to show; that of `m` without one.
-uint back_bin(SceneRoot* s, RasterGpu* r, MaterialGpu* m)
-{
-    return surface_bin(r, (m.flags & MATERIAL_HAS_BACK) != 0 ? s.materials[m.back].surface : m.surface);
+    uint2 bins;
+    if (visibility_bins(w, bins))
+        return bins;
+    MaterialGpu* m = s.materials + r.gbuffer.clusters[visibility_cluster(r.gbuffer, index, w)].material;
+    return uint2(surface_bin(r, m.surface), back_bin(s, r, m));
 }
 
 [shader("compute")]
@@ -75,11 +75,9 @@ void classify(uint3 group: SV_GroupID, uint t: SV_GroupThreadID)
         }
         else
         {
-            MaterialGpu* m = s.materials + r.gbuffer.clusters[visibility_cluster(w)].material;
-            uint bin = surface_bin(r, m.surface);
-            InterlockedOr(bins_used[bin >> 5], 1u << (bin & 31));
-            bin = back_bin(s, r, m);
-            InterlockedOr(bins_used[bin >> 5], 1u << (bin & 31));
+            uint2 bins = word_bins(s, r, index, w);
+            InterlockedOr(bins_used[bins.x >> 5], 1u << (bins.x & 31));
+            InterlockedOr(bins_used[bins.y >> 5], 1u << (bins.y & 31));
         }
     }
     GroupMemoryBarrierWithGroupSync();
@@ -131,14 +129,12 @@ void resolve(uint group: SV_GroupID, uint t: SV_GroupThreadID)
     uint64_t w = r.gbuffer.visibility[index];
     if (w == 0)
         return;
-    VisibleCluster vc = r.gbuffer.clusters[visibility_cluster(w)];
-    MaterialGpu* m = s.materials + vc.material;
-    if (surface_bin(r, m.surface) != bin && back_bin(s, r, m) != bin)
+    if (all(word_bins(s, r, index, w) != bin))
         return;
 
+    VisibleCluster vc = r.gbuffer.clusters[visibility_cluster(r.gbuffer, index, w)];
     PrimaryHit hit = primary_hit<Drawn>(s, v, vc, visibility_triangle(w), float2(pixel) + 0.5);
-    m = s.materials + hit.input.material;
-    if (surface_bin(r, m.surface) != bin)
+    if (surface_bin(r, s.materials[hit.input.material].surface) != bin)
         return;
     uint entry;
     if (may2(MAY2_PIXEL_CHAINS) && !visible_producer(s, vc, entry))

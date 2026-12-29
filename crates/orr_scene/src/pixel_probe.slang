@@ -470,7 +470,7 @@ void probe(uint3 id: SV_DispatchThreadID)
         return;
     }
     o.flags |= PROBE_GEOMETRY;
-    o.visible = visibility_cluster(w);
+    o.visible = visibility_cluster(r.gbuffer, index, w);
     o.triangle = visibility_triangle(w);
     VisibleCluster vc = r.gbuffer.clusters[o.visible];
     o.copy = vc.instance;

@@ -150,17 +150,52 @@ public bool visible_wide(VisibleCluster vc)
     return vc.page == nullptr && (vc.local & VISIBLE_WIDE) != 0;
 }
 
-/// Visibility buffer words: reverse-Z f32 depth in the high word, then the visible cluster
-/// (25 bits) and the triangle (7 bits). 0 = no geometry.
-public static const uint VISIBLE_CLUSTER_SHIFT = 7;
-/// the largest visible cluster index a word holds
-public static const uint VISIBLE_CLUSTER_MAX = (1u << 25) - 1;
+/// Visibility buffer words: reverse-Z f32 depth in the high word, and in the low one the triangle
+/// (7 bits) below what the pixel shows. With VISIBILITY_DRAWN that is a visible cluster the raster
+/// drew, by its place among the drawn ones (24 bits). Without, it is what the pixel's own camera ray
+/// hit, whose visible cluster is the pixel's, and the bits hold the surface bins of the front and the
+/// back of its material (8 bits each). 0 = no geometry.
+[Host] static const uint VISIBLE_CLUSTER_SHIFT = 7;
+/// The word names a visible cluster the raster drew, which wins a pixel from a camera ray's at the
+/// same depth.
+[Host] static const uint VISIBILITY_DRAWN = 1u << 31;
+/// How many of a view's drawn visible clusters the words can name.
+[Host] public static const uint VISIBLE_DRAWN_MAX = 1u << 24;
 
-/// The visibility word of a pixel at reverse-Z `depth` showing triangle `triangle` of visible
-/// cluster `visible`.
-public uint64_t visibility_word(float depth, uint visible, uint triangle)
+uint64_t depth_word(float depth, uint shown)
 {
-    return (uint64_t(asuint(depth)) << 32) | uint64_t((visible << VISIBLE_CLUSTER_SHIFT) | triangle);
+    return (uint64_t(asuint(depth)) << 32) | uint64_t(shown);
+}
+
+/// The first visible cluster the raster draws in a view of G-buffer `g`: the ones before it are a
+/// traced view's pixels'.
+public uint first_drawn(GBufferGpu g)
+{
+    return g.traced != 0 ? g.extent.x * g.extent.y : 0;
+}
+
+/// The visibility word of a pixel of `g` at reverse-Z `depth` showing triangle `triangle` of visible
+/// cluster `visible`, which the raster drew.
+public uint64_t visibility_word(GBufferGpu g, float depth, uint visible, uint triangle)
+{
+    return depth_word(depth, VISIBILITY_DRAWN | ((visible - first_drawn(g)) << VISIBLE_CLUSTER_SHIFT) | triangle);
+}
+
+/// The visibility word of a pixel whose camera ray hit triangle `triangle` of the pixel's own visible
+/// cluster at reverse-Z `depth`, on a material whose front shows a surface of bin `front` and whose
+/// back one of bin `back`.
+public uint64_t camera_word(float depth, uint triangle, uint front, uint back)
+{
+    return depth_word(depth, (((back << 8) | front) << VISIBLE_CLUSTER_SHIFT) | triangle);
+}
+
+/// The surface bins of the front and the back of the material that visibility word `w` shows; false
+/// where the raster drew it, whose visible cluster names the material.
+public bool visibility_bins(uint64_t w, out uint2 bins)
+{
+    uint shown = uint(w);
+    bins = uint2(shown >> VISIBLE_CLUSTER_SHIFT, shown >> (VISIBLE_CLUSTER_SHIFT + 8)) & 0xff;
+    return (shown & VISIBILITY_DRAWN) == 0;
 }
 
 /// The reverse-Z depth of visibility word `w`.
@@ -169,10 +204,14 @@ public float visibility_depth(uint64_t w)
     return asfloat(uint(w >> 32));
 }
 
-/// The visible cluster of visibility word `w`.
-public uint visibility_cluster(uint64_t w)
+/// The visible cluster, in `g.clusters`, of `w`, the visibility word of the pixel at `index` in rows
+/// of `g.extent.x`.
+public uint visibility_cluster(GBufferGpu g, uint index, uint64_t w)
 {
-    return uint(w) >> VISIBLE_CLUSTER_SHIFT;
+    uint shown = uint(w);
+    if ((shown & VISIBILITY_DRAWN) == 0)
+        return index;
+    return first_drawn(g) + ((shown & ~VISIBILITY_DRAWN) >> VISIBLE_CLUSTER_SHIFT);
 }
 
 /// The triangle, in its visible cluster, of visibility word `w`.
@@ -684,10 +723,11 @@ bool load_gwords(ViewConstants* view, GBufferGpu* g, uint2 pixel, out GBufferWor
 {
     w = GBufferWords();
     at = GSurface();
-    uint64_t vis = g.visibility[pixel.y * g.extent.x + pixel.x];
+    uint index = pixel.y * g.extent.x + pixel.x;
+    uint64_t vis = g.visibility[index];
     if (vis == 0)
         return false;
-    VisibleCluster c = g.clusters[visibility_cluster(vis)];
+    VisibleCluster c = g.clusters[visibility_cluster(*g, index, vis)];
     w = gbuffer_words(*g, pixel);
     float depth = g.depth.get<Texture2D<float>>().Load(int3(pixel, 0));
     float2 uv = (float2(pixel) + 0.5) / float2(g.extent);
