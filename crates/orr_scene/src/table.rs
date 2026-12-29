@@ -5,7 +5,8 @@
 //! records written after it name the new one. The frame's upload then moves the table: the
 //! entries the GPU holds copy to the new allocation before the scatter, and the frame's
 //! records into an old one follow their entries. Frames recorded before the move read the old
-//! allocation, which is freed once the frame that moved the table has completed.
+//! allocation, which is freed once the submit that moved the table has completed. The next
+//! frame moves the table again where that one was never submitted.
 
 use std::sync::Mutex;
 
@@ -67,13 +68,11 @@ struct State<T: 'static> {
     /// Where records write entries from now on.
     current: Allocation<T>,
     capacity: u32,
-    /// The allocation whose entries the GPU holds and their count, while a grow waits for the
-    /// frame's upload to move them.
-    held: Option<(Allocation<T>, u32)>,
-    /// Allocations grown past since `held`, which no GPU work has read or written.
+    /// Allocations grown past, oldest first, with their entries: the GPU holds the first's,
+    /// and a frame's upload moves them to `current`.
     passed: Vec<(Allocation<T>, u32)>,
-    /// Allocations moved from, by the frame that moved them, freed once it has completed.
-    retired: Vec<(u64, Allocation<T>)>,
+    /// How many of `passed` the last upload moved from, until it is submitted.
+    moved: usize,
 }
 
 impl<T: Pod> Column<T> {
@@ -96,9 +95,8 @@ impl<T: Pod> Column<T> {
                     name,
                 )?,
                 capacity: 0,
-                held: None,
                 passed: Vec::new(),
-                retired: Vec::new(),
+                moved: 0,
             }),
         })
     }
@@ -146,11 +144,7 @@ impl<T: Pod> Column<T> {
         };
         let s = &mut *self.state.lock().unwrap();
         let old = std::mem::replace(&mut s.current, next);
-        if s.held.is_none() {
-            s.held = Some((old, s.capacity));
-        } else {
-            s.passed.push((old, s.capacity));
-        }
+        s.passed.push((old, s.capacity));
         s.capacity = capacity;
     }
 
@@ -162,12 +156,12 @@ impl<T: Pod> Column<T> {
         Ok(())
     }
 
-    /// Moves the table in `frame`'s upload when it has grown since the last: the copy of the
+    /// Moves the table in the frame's upload when it has grown since the last: the copy of the
     /// entries the GPU holds goes to `copies`, and `records` that write into an allocation
     /// grown past write the same entries of the current one.
-    pub(crate) fn land(&self, frame: u64, copies: &mut Vec<TableCopy>, records: &mut Vec<Record>) {
+    pub(crate) fn land(&self, copies: &mut Vec<TableCopy>, records: &mut Vec<Record>) {
         let s = &mut *self.state.lock().unwrap();
-        let Some((held, entries)) = s.held.take() else {
+        let Some(&(ref held, entries)) = s.passed.first() else {
             return;
         };
         let to = s.current.gpu().address().0;
@@ -178,9 +172,8 @@ impl<T: Pod> Column<T> {
                 bytes::<T>(entries),
             ));
         }
-        let old: Vec<(u64, u64)> = std::iter::once((&held, entries))
-            .chain(s.passed.iter().map(|(a, n)| (a, *n)))
-            .map(|(a, n)| (a.gpu().address().0, bytes::<T>(n)))
+        let old: Vec<(u64, u64)> = (s.passed.iter())
+            .map(|&(ref a, n)| (a.gpu().address().0, bytes::<T>(n)))
             .collect();
         for r in records.iter_mut() {
             if let Some(&(start, _)) = old
@@ -199,19 +192,13 @@ impl<T: Pod> Column<T> {
                 0,
             ));
         }
-        s.retired.push((frame, held));
-        let passed = std::mem::take(&mut s.passed);
-        s.retired
-            .extend(passed.into_iter().map(|(a, _)| (frame, a)));
+        s.moved = s.passed.len();
     }
 
-    /// Frees the allocations moved from in frames at or before `completed`.
-    pub(crate) fn retire(&self, completed: u64) {
-        self.state
-            .lock()
-            .unwrap()
-            .retired
-            .retain(|&(frame, _)| frame > completed);
+    /// The upload that [`Self::land`] moved the table in was submitted.
+    pub(crate) fn submitted(&self) {
+        let s = &mut *self.state.lock().unwrap();
+        s.passed.drain(..std::mem::take(&mut s.moved));
     }
 }
 
@@ -297,13 +284,13 @@ impl<T: Pod> Table<T> {
     }
 
     /// As [`Column::land`].
-    pub(crate) fn land(&self, frame: u64, copies: &mut Vec<TableCopy>, records: &mut Vec<Record>) {
-        self.column.land(frame, copies, records);
+    pub(crate) fn land(&self, copies: &mut Vec<TableCopy>, records: &mut Vec<Record>) {
+        self.column.land(copies, records);
     }
 
-    /// As [`Column::retire`].
-    pub(crate) fn retire(&self, completed: u64) {
-        self.column.retire(completed);
+    /// As [`Column::submitted`].
+    pub(crate) fn submitted(&self) {
+        self.column.submitted();
     }
 }
 

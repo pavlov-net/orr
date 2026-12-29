@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use lye::vk;
 use lye::vk::TaggedStructure as _;
 
-use super::command::{CommandList, Finished, PassRecord, Work};
+use super::command::{CommandList, Discard, Finished, PassRecord, Work};
 use super::debug::name_object;
 use super::device::{Device, Shared};
 use super::garbage::{After, MAX_TIMELINES};
@@ -161,6 +161,8 @@ pub struct Queue {
     backlog: Mutex<Backlog>,
     /// Why a submit failed on the step thread, for the next submit to return.
     step_error: Mutex<Option<Error>>,
+    /// The first discards of images in lists that were never submitted, for the next submit.
+    lost_discards: Mutex<Vec<Discard>>,
     /// Held for every queue operation. True while the last operation on the timeline is a
     /// sparse bind, which the next submit waits for: binds are not ordered with submits.
     submit_lock: Mutex<bool>,
@@ -198,6 +200,7 @@ impl Queue {
             raw,
             backlog: Mutex::default(),
             step_error: Mutex::default(),
+            lost_discards: Mutex::default(),
             submit_lock: Mutex::new(false),
             pools: Mutex::default(),
             sparse: flags.contains(vk::QueueFlags::SPARSE_BINDING),
@@ -396,6 +399,13 @@ impl Queue {
         self.pools.lock().unwrap().free.push(res);
     }
 
+    /// Leaves the first discards of images in a list that is not submitted to the next submit.
+    pub(super) fn lose(&self, discards: Vec<Discard>) {
+        if !discards.is_empty() {
+            self.lost_discards.lock().unwrap().extend(discards);
+        }
+    }
+
     fn point(&self, value: u64) -> TimelinePoint {
         TimelinePoint {
             timeline: self.kind.index() as u32,
@@ -464,12 +474,20 @@ impl Queue {
         if let Some(e) = failed {
             return Err(e);
         }
-        let mut finished: Vec<Finished> = Vec::with_capacity(lists.len());
+        let mut first = None;
+        if !self.lost_discards.lock().unwrap().is_empty() {
+            let list = first.insert(self.command_list()?);
+            list.discard_again(std::mem::take(&mut self.lost_discards.lock().unwrap()));
+        }
+        let mut finished: Vec<Finished> = Vec::with_capacity(lists.len() + 1);
         let mut work = Vec::new();
-        for list in lists {
+        for list in first.into_iter().chain(lists) {
             match list.finish() {
                 Ok(mut f) => {
                     work.append(&mut f.work);
+                    // From here on, so that no queue's next submit discards again what this one
+                    // fills, which may wait for the step thread.
+                    f.discards.retain(|d| d.general.take());
                     finished.push(f);
                 }
                 Err(e) => {
@@ -690,7 +708,13 @@ impl Queue {
     }
 
     /// Takes back the resources of lists that were not submitted.
-    fn release(&self, finished: Vec<Finished>) {
+    fn release(&self, mut finished: Vec<Finished>) {
+        for f in &mut finished {
+            for d in &f.discards {
+                d.general.give_back();
+            }
+            self.lose(std::mem::take(&mut f.discards));
+        }
         {
             let mut lists = self.shared.lists.lock().unwrap();
             for f in &finished {

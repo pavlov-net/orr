@@ -463,8 +463,8 @@ pub(crate) struct Producer {
     /// Those where rays meet its clusters at opaque vertices: none where its clusters are
     /// dielectric or presence layers.
     pub(crate) opaque_materials: Vec<MaterialId>,
-    /// Updates of its scene since it was set.
-    pub(crate) updates: u64,
+    /// A submitted frame has updated its scene since it was set.
+    pub(crate) updated: bool,
     /// Cluster, vertex, segment and direct cluster count of its batch.
     pub(crate) counts: GpuPtr<[u32; 4]>,
     /// The counts its kernel emits against: the patch batch's for a tessellated entry.
@@ -498,9 +498,7 @@ impl Producer {
     /// build every frame.
     pub(crate) fn due(&self) -> bool {
         self.accel.is_some()
-            && (self.update == ProducerUpdate::EveryFrame
-                || self.updates == 0
-                || self.tess.is_some())
+            && (self.update == ProducerUpdate::EveryFrame || !self.updated || self.tess.is_some())
     }
 }
 
@@ -1286,7 +1284,7 @@ pub(crate) fn build(
             } else {
                 Vec::new()
             },
-            updates: 0,
+            updated: false,
             counts: counts.cast(),
             emit_counts,
             tess: tess_layout.map(|l| EntryTess {
@@ -1373,7 +1371,7 @@ impl Job<'_> {
         self.accel()
             .templates
             .as_ref()
-            .filter(|_| self.producer.updates == 0)
+            .filter(|_| !self.producer.updated)
     }
 }
 
@@ -1541,7 +1539,7 @@ pub(crate) fn record(
                 dst: &w.blas,
                 scratch: s.take(w.scratch),
             };
-            if w.desc.flags.contains(RtasFlags::ALLOW_UPDATE) && j.producer.updates != 0 {
+            if w.desc.flags.contains(RtasFlags::ALLOW_UPDATE) && j.producer.updated {
                 list.update_classic(&build);
             } else {
                 list.build_classic(&build);

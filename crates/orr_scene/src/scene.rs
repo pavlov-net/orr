@@ -535,6 +535,8 @@ pub(crate) struct Group {
     /// `GroupGpu::previous` points at the current buffer.
     pub(crate) previous_is_current: bool,
     pub(crate) created_frame: u64,
+    /// No submitted frame has updated it: it has no transforms of a frame before.
+    pub(crate) fresh: bool,
     /// The box of its transforms' translations, m from its anchor, while the CPU knows it: a
     /// page's, and those of a group whose transforms were all written in the frame it was made.
     pub(crate) extent: Option<(orr_math::Vec3, orr_math::Vec3)>,
@@ -625,6 +627,34 @@ pub(crate) struct PageGroup {
 }
 
 impl Group {
+    /// Whether an update has anything to do for it.
+    pub(crate) fn turns(&self) -> bool {
+        self.fresh
+            || self.written
+            || self.moved_from.is_some()
+            || self.page_changed()
+            || match self.writer {
+                GroupWriter::Cpu => !self.previous_is_current,
+                GroupWriter::Gpu => true,
+                GroupWriter::Page => false,
+            }
+    }
+
+    pub(crate) fn page_changed(&self) -> bool {
+        self.page.is_some_and(|p| p.changed)
+    }
+
+    /// Ends what an update did for it, whose list was submitted.
+    fn submitted(&mut self) {
+        self.moved_from = None;
+        self.fresh = false;
+        self.written = false;
+        self.still.clear();
+        if let Some(p) = &mut self.page {
+            p.changed = false;
+        }
+    }
+
     /// The buffer last frame's transforms are in.
     pub(crate) fn previous(&self) -> &Allocation<u8> {
         let previous = if self.previous_is_current {
@@ -674,6 +704,7 @@ impl Group {
             current: 0,
             previous_is_current: true,
             created_frame: frame,
+            fresh: true,
             extent: Some((origin, origin + orr_math::Vec3::from_array(header.extent))),
             written: false,
             still: Vec::new(),
@@ -1200,9 +1231,6 @@ pub(crate) struct SceneCpu {
     pub(crate) air: Air,
     /// The air of the scene's last update.
     pub(crate) air_shown: Option<Air>,
-    /// The frame of that update, and `air` and `air_shown` before it, which come back if the frame
-    /// is dropped: what fills the cells of its air never ran.
-    pub(crate) air_before: Option<(u64, Air, Option<Air>)>,
     pub(crate) air_cells: HeldCells,
     pub(crate) near_range: f32,
     pub(crate) ptlas: Ptlas,
@@ -1227,6 +1255,8 @@ pub(crate) struct SceneCpu {
     /// traversal tests what they saw, the tessellator's edge factors what last frame's first
     /// saw.
     pub(crate) seen_by: Vec<LastView>,
+    /// The last frame that rendered the scene, and `seen_by` as it found it.
+    seen_before: (u64, Vec<LastView>),
     /// Where each decal is listed, by `DecalId`; none for an id that holds no decal.
     pub(crate) decals: Vec<Option<Listing>>,
     /// Only decals that write emission can turn a non-emitting hit into a light.
@@ -1258,6 +1288,8 @@ pub(crate) struct SceneCpu {
     pub(crate) emissive_blocks: ClusterBlocks<EmissiveBlock>,
     /// The last frame `update_scenes` updated the scene.
     pub(crate) last_update: u64,
+    /// What the last update did, until its frame is submitted or lost.
+    pub(crate) update: Option<Update>,
     /// Cooked pages placed in the scene.
     pub(crate) pages: Vec<PagePlacement>,
     /// Pages removed in a frame, freed once that frame has completed.
@@ -1270,6 +1302,100 @@ pub(crate) struct SceneCpu {
     /// Entries of skinned pages' material sets by the frames that removed them, freed once
     /// those have completed.
     pub(crate) skinned_sets_removed: Vec<(u64, (u32, u32))>,
+}
+
+/// What an update of a scene in a frame not submitted yet did on the CPU. The frame's first
+/// submit ends what the update recorded ([`SceneCpu::submitted`]); a frame lost before it leaves
+/// the GPU's scene as it was, and so the CPU's ([`SceneCpu::lost`]).
+pub(crate) struct Update {
+    /// The entries of `pending_foci` it took: the frame may add others after it.
+    pub(crate) foci: usize,
+    /// The groups it did anything for, each with its `current` and `previous_is_current` before.
+    pub(crate) groups: Vec<(u32, usize, bool)>,
+    /// The pages it expanded.
+    pub(crate) pages: Vec<u32>,
+    /// These as they were before it, the foci where it took others.
+    pub(crate) focused: Option<Vec<FocusPoint>>,
+    origin_cell: IVec3,
+    air: Air,
+}
+
+impl SceneCpu {
+    /// Opens a frame's update.
+    pub(crate) fn begin_update(&mut self) {
+        self.update = Some(Update {
+            foci: 0,
+            groups: Vec::new(),
+            pages: Vec::new(),
+            focused: None,
+            origin_cell: self.origin_cell,
+            air: self.air,
+        });
+    }
+
+    /// Keeps `seen_by` as `frame` finds it, before its first render of the scene.
+    pub(crate) fn begin_seen(&mut self, frame: u64) {
+        if self.seen_before.0 != frame {
+            self.seen_before.0 = frame;
+            self.seen_before.1.clone_from(&self.seen_by);
+        }
+    }
+
+    /// Ends the work of its update in `frame`, whose list was submitted.
+    fn submitted(&mut self, frame: u64) {
+        let Some(update) = self.update.take() else {
+            return;
+        };
+        self.last_update = frame;
+        self.records.clear();
+        self.pending_foci.drain(..update.foci);
+        // One update may give every copy new entries, the next ones none.
+        self.entry_jobs = Vec::new();
+        for (id, ..) in update.groups {
+            if let Some(g) = &mut self.groups[id as usize] {
+                g.submitted();
+            }
+        }
+        for page in update.pages {
+            let p = &mut self.pages[page as usize];
+            (p.expanded, p.entries_stale) = (true, false);
+        }
+        self.air_shown = Some(self.air);
+        self.decals_changed = false;
+        self.domes_changed = false;
+        for p in self.producers.iter_mut().flatten() {
+            p.updated = true;
+        }
+        self.ptlas.submitted(frame);
+        if let Some(cuts) = &mut self.cuts {
+            cuts.submitted();
+        }
+    }
+
+    /// Takes back what `frame`, the scene's `clock`th, did beside its writes, which stay for the
+    /// next update: its last list was never submitted.
+    pub(crate) fn lost(&mut self, frame: u64, clock: u64) {
+        self.pending_foci.retain(|&(_, added, _)| added != clock);
+        self.hits.lost(frame);
+        if self.seen_before.0 == frame {
+            std::mem::swap(&mut self.seen_by, &mut self.seen_before.1);
+        }
+        let Some(update) = self.update.take() else {
+            return;
+        };
+        for (id, current, previous_is_current) in update.groups {
+            if let Some(g) = &mut self.groups[id as usize] {
+                (g.current, g.previous_is_current) = (current, previous_is_current);
+            }
+        }
+        if let Some(foci) = update.focused {
+            self.foci = foci;
+        }
+        self.origin_cell = update.origin_cell;
+        // The wind is the writers'.
+        let wind = std::mem::replace(&mut self.air, update.air).wind;
+        self.air.wind = wind;
+    }
 }
 
 /// A view of a scene: its history, the frame and its constants.
@@ -1951,58 +2077,57 @@ impl Scene {
     pub(crate) fn land(
         &self,
         cpu: &SceneCpu,
-        frame: u64,
         copies: &mut Vec<TableCopy>,
         records: &mut Vec<Record>,
     ) {
-        self.tables.instances.land(frame, copies, records);
-        self.tables.slot_state.land(frame, copies, records);
-        self.tables.blocks.land(frame, copies, records);
-        cpu.ptlas.land(frame, copies, records);
-        self.tables.groups.land(frame, copies, records);
-        self.tables.material_sets.land(frame, copies, records);
-        self.tables.page_sets.land(frame, copies, records);
-        self.tables.choices.land(frame, copies, records);
-        self.tables.runs.land(frame, copies, records);
-        self.tables.model_runs.land(frame, copies, records);
-        self.tables.decals.land(frame, copies, records);
-        self.tables.skinned.land(frame, copies, records);
-        self.tables.skin_state.land(frame, copies, records);
-        self.tables.proxies.land(frame, copies, records);
-        self.tables.lights.land(frame, copies, records);
-        self.tables.emissive.land(frame, copies, records);
-        self.tables.emissive_lists.land(frame, copies, records);
-        self.tables.producers.land(frame, copies, records);
-        self.tables.batches.land(frame, copies, records);
-        self.tables.patches.land(frame, copies, records);
-        self.tables.tess_state.land(frame, copies, records);
-        self.tables.producer_state.land(frame, copies, records);
+        self.tables.instances.land(copies, records);
+        self.tables.slot_state.land(copies, records);
+        self.tables.blocks.land(copies, records);
+        cpu.ptlas.land(copies, records);
+        self.tables.groups.land(copies, records);
+        self.tables.material_sets.land(copies, records);
+        self.tables.page_sets.land(copies, records);
+        self.tables.choices.land(copies, records);
+        self.tables.runs.land(copies, records);
+        self.tables.model_runs.land(copies, records);
+        self.tables.decals.land(copies, records);
+        self.tables.skinned.land(copies, records);
+        self.tables.skin_state.land(copies, records);
+        self.tables.proxies.land(copies, records);
+        self.tables.lights.land(copies, records);
+        self.tables.emissive.land(copies, records);
+        self.tables.emissive_lists.land(copies, records);
+        self.tables.producers.land(copies, records);
+        self.tables.batches.land(copies, records);
+        self.tables.patches.land(copies, records);
+        self.tables.tess_state.land(copies, records);
+        self.tables.producer_state.land(copies, records);
     }
 
-    /// Frees the tables moved from in frames at or before `completed`.
-    pub(crate) fn retire(&self, cpu: &SceneCpu, completed: u64) {
-        self.tables.instances.retire(completed);
-        self.tables.slot_state.retire(completed);
-        self.tables.blocks.retire(completed);
-        cpu.ptlas.retire_tables(completed);
-        self.tables.groups.retire(completed);
-        self.tables.material_sets.retire(completed);
-        self.tables.page_sets.retire(completed);
-        self.tables.choices.retire(completed);
-        self.tables.runs.retire(completed);
-        self.tables.model_runs.retire(completed);
-        self.tables.decals.retire(completed);
-        self.tables.skinned.retire(completed);
-        self.tables.skin_state.retire(completed);
-        self.tables.proxies.retire(completed);
-        self.tables.lights.retire(completed);
-        self.tables.emissive.retire(completed);
-        self.tables.emissive_lists.retire(completed);
-        self.tables.producers.retire(completed);
-        self.tables.batches.retire(completed);
-        self.tables.patches.retire(completed);
-        self.tables.tess_state.retire(completed);
-        self.tables.producer_state.retire(completed);
+    /// Ends the work of its update in `frame`, whose list was submitted.
+    pub(crate) fn submitted(&mut self, frame: u64) {
+        self.cpu.get_mut().unwrap().submitted(frame);
+        self.tables.instances.submitted();
+        self.tables.slot_state.submitted();
+        self.tables.blocks.submitted();
+        self.tables.groups.submitted();
+        self.tables.material_sets.submitted();
+        self.tables.page_sets.submitted();
+        self.tables.choices.submitted();
+        self.tables.runs.submitted();
+        self.tables.model_runs.submitted();
+        self.tables.decals.submitted();
+        self.tables.skinned.submitted();
+        self.tables.skin_state.submitted();
+        self.tables.proxies.submitted();
+        self.tables.lights.submitted();
+        self.tables.emissive.submitted();
+        self.tables.emissive_lists.submitted();
+        self.tables.producers.submitted();
+        self.tables.batches.submitted();
+        self.tables.patches.submitted();
+        self.tables.tess_state.submitted();
+        self.tables.producer_state.submitted();
     }
 
     /// What the root of the scene's next update says its light tables hold, and the root of
@@ -2715,7 +2840,6 @@ impl Scene {
                 surface_data: 0,
                 air: Air::default(),
                 air_shown: None,
-                air_before: None,
                 air_cells: HeldCells::default(),
                 near_range: 256.0,
                 ptlas: Ptlas::new(device, desc)?,
@@ -2729,6 +2853,7 @@ impl Scene {
                 skins_removed: Vec::new(),
                 skin_frame: None,
                 seen_by: Vec::new(),
+                seen_before: (0, Vec::new()),
                 decals: Vec::new(),
                 emission_decals: FxHashMap::default(),
                 light_ids: Ids::default(),
@@ -2746,6 +2871,7 @@ impl Scene {
                 domes_changed: false,
                 emissive_blocks: ClusterBlocks::new(device, 0, 0, "emissive cluster blocks")?,
                 last_update: 0,
+                update: None,
                 pages: Vec::new(),
                 pages_removed: Vec::new(),
                 skinned_pages: Vec::new(),
@@ -2896,6 +3022,7 @@ impl<'f> SceneWriter<'f> {
             current: 0,
             previous_is_current: true,
             created_frame: self.frame,
+            fresh: true,
             extent: None,
             written: false,
             still: Vec::new(),
