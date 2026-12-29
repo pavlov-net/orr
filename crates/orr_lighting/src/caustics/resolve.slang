@@ -166,17 +166,17 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
         // deposited as this frame. A held cell's history moves to this frame's flux.
         PhotonSourceGpu* source = root.caustics.source;
         bool fresh = caustic_history(r) == 0;
-        // The history of a rarely lit cell, and how often a frame without a deposit ages it: `life`
-        // has 8 bits.
+        // The history of a rarely lit cell, and the frames without a deposit it lives.
         bool settled = source.restless == 0;
         float lives = lerp(float(root.cell_lifetime), RARE_LIVES * RARE_SAMPLES, source.room);
         float rare = lives / RARE_LIVES;
-        uint lifetime = settled ? min(uint(ceil(lives)), 255) : root.cell_lifetime;
-        float ages = settled ? min(255.0 / lives, 1.0) : 1.0;
+        if (!settled)
+            lives = float(root.cell_lifetime);
         // This frame's flux over the last resolved frame's: that of its photons, and so how much
-        // rarer they are.
+        // rarer they are, unless a light changed.
         float thinner = fresh ? 1.0 : flux / source.flux;
-        float photons = fresh ? float(deposits) : g.photons[i] / thinner;
+        bool relit = source.restless == CAUSTIC_RESTLESS;
+        float photons = fresh ? float(deposits) : g.photons[i] / (relit ? 1.0 : thinner);
         float history;
         if (fresh)
         {
@@ -203,7 +203,9 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
         uint2 kept = g.recent[i];
         float3 recent = unpack_signed9e5(kept.x) * (1.0 / CAUSTIC_STORE_SCALE);
         recent = lerp(recent, frame, 1.0 / min(history + 1.0, CACHE_RESPONSIVE_SAMPLES));
-        float spread = asfloat(kept.y) * thinner;
+        // `recent` still holds frames of the photons before, so more of them narrow the spread only as
+        // it measures them.
+        float spread = asfloat(kept.y) * max(thinner, 1.0);
         if (history == 0.0)
         {
             irradiance = frame;
@@ -236,11 +238,11 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
         history = min(history + 1.0, limit);
         // The frames before a new cell's first deposit count toward its photons as toward its light.
         photons = lerp(fresh ? 0.0 : photons, float(deposits), 1.0 / history);
-        if (deposits > 0)
-            life = 0;
-        else if (unit_float(hash_combine(hash_combine(g.frame, i), 1)) < ages)
-            life++;
-        evicted = life > lifetime;
+        // `life` is the share of its life a cell has spent since its last deposit, 255 for all of it,
+        // so that one which ages faster from this frame on still lets go of its light first.
+        float ages = 255.0 / (lives + 1.0) + unit_float(hash_combine(hash_combine(g.frame, i), 1));
+        life = deposits > 0 ? 0 : min(life + uint(ages), 255);
+        evicted = life == 255;
         if (evicted)
         {
             g.checks[i] = CACHE_TOMBSTONE;
@@ -370,6 +372,8 @@ void finish()
     else
         p.room = saturate(p.room + (load > CAUSTIC_LOAD_TIGHT ? -1.0 / 8.0 : load < CAUSTIC_LOAD_ROOMY ? 1.0 / 64.0 : 0.0));
     p.still = min(p.still + 1, 255);
+    p.restless = max(p.restless, 1) - 1;
+    p.flows = max(p.flows, 1) - 1;
     p.next_finest = finest;
     p.held = held;
     p.absent = absent;

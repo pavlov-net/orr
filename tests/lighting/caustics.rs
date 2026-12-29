@@ -1646,8 +1646,8 @@ fn the_grid_comes_with_a_scene_s_first_caster_and_goes_with_its_last() {
 }
 
 /// The photons of a scene at rest pause once the light they brought has settled, until a ball
-/// crosses the sun's way to the mirror they start on: while light and mirror rest, the mirror's
-/// patch on the floor goes dark as fast as with photons in every frame.
+/// crosses the sun's way to the mirror they start on, or appears there: while light and mirror
+/// rest, the mirror's patch on the floor goes dark as fast as with photons in every frame.
 #[test]
 fn a_ball_across_the_sun_s_way_to_a_mirror_ends_the_photons_pause() {
     let center = Vec3::new(0.0, 0.5, -1.0);
@@ -1667,16 +1667,7 @@ fn a_ball_across_the_sun_s_way_to_a_mirror_ends_the_photons_pause() {
     let to_sun = SUN.direction_to_light.normalize();
     let off = 2.0 * to_sun.dot(normal) * normal - to_sun;
     let lit = pixel_of(&spec, center - off * (center.y / off.y));
-    let mut bed = Bed::with(spec);
-    bed.set_pre_exposure(1.0 / 64.0);
     let gathered = paths(gathered());
-    let started = |bed: &Bed| {
-        bed.lighting
-            .stats(bed.last_frame())
-            .unwrap()
-            .caustics
-            .started
-    };
 
     // The ball rests beside the beam.
     let across = Vec3::X.cross(to_sun).normalize();
@@ -1685,33 +1676,50 @@ fn a_ball_across_the_sun_s_way_to_a_mirror_ends_the_photons_pause() {
         linear: Mat3::from_diagonal(Vec3::splat(0.5)),
         at: center + 1.2 * to_sun + 1.5 * (1.0 - way) * across,
     };
-    let group = bed.add_traced(ball(0.0));
+    for appears in [false, true] {
+        let mut bed = Bed::with(spec.clone());
+        bed.set_pre_exposure(1.0 / 64.0);
+        let group = (!appears).then(|| bed.add_traced(ball(0.0)));
 
-    render_paths(&mut bed, &gathered, 160, 1);
-    let mut paused = 0;
-    let mut before = 0.0;
-    for seed in 0..8 {
-        before = render_paths(&mut bed, &gathered, 1, 2 + seed).around(lit, 2)[1];
-        paused += u32::from(started(&bed) == 0);
-    }
-    assert!(
-        paused > 3,
-        "photons ran in {} of 8 frames at rest",
-        8 - paused
-    );
+        render_paths(&mut bed, &gathered, 160, 1);
+        // With no camera cut, which would have photons run.
+        let render = |bed: &mut Bed, frames, seed| {
+            bed.accumulate_on(0, frames, seed, &mut |list, f| gathered.record(list, f))
+        };
+        let mut paused = 0;
+        let mut before = 0.0;
+        for seed in 0..8 {
+            before = render(&mut bed, 1, 2 + seed).around(lit, 2)[1];
+            let stats = bed.lighting.stats(bed.last_frame()).unwrap();
+            paused += u32::from(stats.caustics.started == 0);
+        }
+        assert!(
+            paused > 3,
+            "photons ran in {} of 8 frames at rest",
+            8 - paused
+        );
 
-    for step in 1..=8 {
-        let Item { linear, at, .. } = ball(step as f32 / 8.0);
-        let moved = Affine3::from_mat3_translation(linear, at);
-        bed.write(|w| w.transforms(group, 0, 1).unwrap()[0] = moved.into());
-        render_paths(&mut bed, &gathered, 1, 10 + step);
+        match group {
+            Some(group) => {
+                for step in 1..=8 {
+                    let Item { linear, at, .. } = ball(step as f32 / 8.0);
+                    let moved = Affine3::from_mat3_translation(linear, at);
+                    bed.write(|w| w.transforms(group, 0, 1).unwrap()[0] = moved.into());
+                    render(&mut bed, 1, 10 + step);
+                }
+            }
+            None => {
+                bed.add_traced(ball(1.0));
+                render(&mut bed, 8, 10);
+            }
+        }
+        render(&mut bed, 23, 19);
+        let after = render(&mut bed, 1, 20).around(lit, 2)[1];
+        assert!(
+            after < 0.2 * before,
+            "{after} of {before} left 24 frames after the ball cut off the sun"
+        );
     }
-    render_paths(&mut bed, &gathered, 23, 19);
-    let after = render_paths(&mut bed, &gathered, 1, 20).around(lit, 2)[1];
-    assert!(
-        after < 0.2 * before,
-        "{after} of {before} left 24 frames after the ball cut off the sun"
-    );
     assert_clean();
 }
 

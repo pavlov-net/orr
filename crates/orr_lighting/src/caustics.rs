@@ -1,6 +1,8 @@
 //! Caustics: what photons start from each frame, built in the scene pass; the scene's
 //! real-time grid of what they deposit and its resolve; and a reference view's photon map.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use orr_gpu::{
     Allocation, CommandList, ComputePipeline, Device, DispatchArgs, GpuPtr, Hazards, MemoryKind,
     Stages,
@@ -261,6 +263,8 @@ pub(crate) struct Caustics {
     caster_roots: Ring<casters::Root>,
     resolve_roots: Ring<resolve::Root>,
     clear: bool,
+    /// Set by a view that starts over elsewhere, for the next frame's photons to run.
+    cut: AtomicBool,
     /// Frame slots whose scene pass recorded the photon source.
     recorded: [bool; FRAME_SLOTS],
 }
@@ -405,6 +409,7 @@ impl Caustics {
             caster_roots: Ring::new(device, "caster roots")?,
             resolve_roots: Ring::new(device, "caustic resolve roots")?,
             clear: true,
+            cut: AtomicBool::new(false),
             recorded: [false; FRAME_SLOTS],
         })
     }
@@ -601,6 +606,10 @@ impl Caustics {
                 launch_count: s.photons.div_ceil(PHOTON_SLOTS),
                 resolve_x,
                 resolve_y,
+                cut: u32::from(self.cut.swap(false, Ordering::Relaxed)),
+                _pad0: 0,
+                _pad1: 0,
+                _pad2: 0,
                 focus: [focus[0], focus[1], focus[2], s.lod_scale],
                 clear: u32::from(clear),
                 base_cell_log2: s.base_cell_log2,
@@ -642,6 +651,11 @@ impl Caustics {
         }
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
         list.dispatch(&p.begin, grid, [1, 1, 1]);
+    }
+
+    /// Has the next frame's photons run: a view starts over, where the grid may hold no light yet.
+    pub(crate) fn cut(&self) {
+        self.cut.store(true, Ordering::Relaxed);
     }
 
     /// The extents of the launches of the grid's photons, each of [`PHOTON_SLOTS`] at most.

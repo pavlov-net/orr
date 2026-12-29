@@ -77,6 +77,10 @@ struct Root
     uint launch_slots;              // photons each of the launches runs at most
     uint launch_count;
     RayList* launches;
+    uint cut;                       // 1: a view's camera cut elsewhere in the last frame
+    uint _pad0;
+    uint _pad1;
+    uint _pad2;
 }
 ORR_ROOT(Root);
 
@@ -526,44 +530,56 @@ void lists_finish(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
     finish_blocks(lists, root.block_layout, root.blocks, root.scene.emissive_capacity, grid_index(group), lane);
 }
 
-// A copy of the emissive list by what it is and where it lies. A producer's surface has none: its
-// photons follow it, and what they find tells the cells.
-uint copy_print(SceneRoot* s, uint i)
+// Entry `i` of the emissive list by what it emits, in steps wider than another cut of it takes, and a
+// copy by what it is and where it lies in the world, which a move of the render origin leaves. Where
+// a producer's surface lies, `lists_weigh` adds up.
+uint entry_print(SceneRoot* s, uint i)
 {
     EmissiveGpu g = s.emissive[i];
+    uint print = print_of(i, round(4.0 * log2(max(g.power, 1e-20))));
     if (g.kind != EMISSIVE_INSTANCE)
-        return 0;
+        return print;
     InstanceGpu inst = traced_record(s, g.source);
     Placement pl;
-    if (!copy_placement(s, g.source, inst, false, s.origin_cell.xyz, float3(0.0), uint(s.origin_cell.w), pl))
-        return 0;
-    return print_of(i, pl.translation) + print_of(i + 1, pl.linear[0]) + print_of(i + 2, pl.linear[1]) + inst.model;
+    if (!copy_placement(s, g.source, inst, false, int3(0), float3(0.0), uint(s.origin_cell.w), pl))
+        return print;
+    print += print_of(i + 1, pl.translation) + inst.model;
+    for (uint k = 0; k < 3; k++)
+        print += print_of(i + 2 + k, pl.linear[k]);
+    return print;
 }
 
-// Light `i` by its color, direction and place, in steps wide enough that a sun crossing the sky
-// takes one now and then.
+// Light `i` by its shape, and by its color, direction and place in steps wide enough that a sun
+// crossing the sky takes one now and then.
 uint light_print(SceneRoot* s, uint i)
 {
     LightGpu l = s.lights[i];
     if (!any(l.color > 0.0))
         return 0;
     uint print = print_of(i, round(16.0 * log2(max(l.color, 1e-20)))) + print_of(i + 1, round(512.0 * l.direction));
+    print += print_of(i + 2, float3(l.radius, l.kind, l.focus));
     if (l.kind != LIGHT_DIRECTIONAL)
-        print += print_of(i + 2, round(256.0 * l.offset)) + print_of(i + 3, float3(l.cell));
+    {
+        print += print_of(i + 3, round(256.0 * l.offset)) + print_of(i + 4, float3(l.cell));
+        print += print_of(i + 5, l.edge_x) + print_of(i + 6, l.edge_y);
+        print += print_of(i + 7, l.focus_tint) + print_of(i + 8, float3(l.cone_angle, l.cone_start, 0.0));
+    }
     return print;
 }
 
 // Whether the light the grid holds may no longer be where this frame's photons take it, by what
-// the lights and copies add up to, and whether the view starts over elsewhere.
+// the lights and copies add up to, and whether the view starts over elsewhere. `finish` counts the
+// frames after a change, since only one whose photons ran shows it.
 void follow_changes(PhotonSourceGpu* p, uint print, bool jumps)
 {
-    bool changed = root.clear != 0 || print != p.print;
-    p.restless = changed ? CAUSTIC_RESTLESS : max(p.restless, 1) - 1;
+    if (root.clear != 0 || print != p.print)
+        p.restless = CAUSTIC_RESTLESS;
     if (p.restless > 0 || jumps)
         p.still = 0;
     p.print = print;
     p.focus = root.focus.xyz;
-    p.flows = root.clear != 0 || p.surfaces != p.surfaces_before ? CAUSTIC_RESTLESS : max(p.flows, 1) - 1;
+    if (root.clear != 0 || p.surfaces != p.surfaces_before)
+        p.flows = CAUSTIC_RESTLESS;
     p.surfaces_before = p.surfaces;
 }
 
@@ -614,7 +630,7 @@ void weigh(uint lane: SV_GroupIndex)
     {
         uint i = base + lane;
         if (i < n)
-            print += copy_print(s, i);
+            print += entry_print(s, i);
         float w = 0.0;
         float2 mass = float2(0.0);
         if (i < n && root.entries[i].count > 0)
@@ -690,7 +706,7 @@ void weigh(uint lane: SV_GroupIndex)
         p.room = 1.0;
         p.shots = 0;
     }
-    bool jumps = distance(root.focus.xyz, p.focus) > CAUSTIC_CUT;
+    bool jumps = root.cut != 0 || distance(root.focus.xyz, p.focus) > CAUSTIC_CUT;
     uint finest = min(p.next_finest, top);
     follow_changes(p, block_print, jumps);
     choose_shot(p, root.clear != 0 || jumps || p.finest != finest);

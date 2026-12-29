@@ -3171,6 +3171,9 @@ impl LightingKernels {
         let slot = (pass.frame % FRAME_SLOTS as u64) as usize;
         let caustics = scene.caustics();
         let grid = caustics.root(slot);
+        if view.history_reset() {
+            caustics.cut();
+        }
         // Until the photons' pipeline is ready the view's paths gather none.
         let Some(set) = self.paths.sets.ready(may, &PIPELINE) else {
             view.photon_map = None;

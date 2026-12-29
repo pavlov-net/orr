@@ -2933,15 +2933,27 @@ public void background_paths<E : IEnvironment, M : IMedium>(PathRoot r)
     r.dof_background.store(pixel, float4(quantize_half(texel.rgb, 0.5), texel.a));
 }
 
-// Counts a photon's hit on PTLAS instance `instance` where that is a copy that has moved since photons
-// may last have run, or one that is posed: it carries the light it blocks or takes along, while every
-// light and caster may rest.
+// Counts a photon's hit on PTLAS instance `instance` where that may be in the light's way otherwise than
+// when photons last ran, while every light and caster rests: a copy that is new, has moved, or is
+// posed or skinned, and a producer without casters, whose surfaces no print holds, that was built or
+// moved.
 void watch_mover(PathRoot r, uint instance)
 {
-    uint copy;
-    if (maps_photons(r.caustics) || !hit_copy(r.scene, instance, copy))
+    if (maps_photons(r.caustics))
         return;
-    if (uint(r.scene.slot_state[copy_slot(copy)].stable_frames) <= CAUSTIC_PAUSE || copy_posed(r.scene, copy, false))
+    SceneRoot* s = r.scene;
+    bool moves = false;
+    uint copy, entry;
+    if (hit_copy(s, instance, copy))
+    {
+        uint slot = copy_slot(copy);
+        moves = uint(s.slot_state[slot].stable_frames) <= MOVER_FRAMES + CAUSTIC_PAUSE || copy_posed(s, copy, false)
+            || (s.instances[slot].flags & INSTANCE_SKINNED) != 0;
+    }
+    else if (hit_producer(s, instance, entry))
+        moves = s.producer_state[entry].stable_frames <= CAUSTIC_PAUSE
+            && r.caustics.source.entries[s.producers[entry].emissive].count == 0;
+    if (moves)
         count_moved(r.caustics);
 }
 
