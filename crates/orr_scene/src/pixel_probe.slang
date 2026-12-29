@@ -127,6 +127,7 @@ struct ProbeGpu
     float rt_cut_pixels;     ///< px at the detail distance
     float held_cut_error;    ///< the cut the PTLAS instance holds
     uint page_entries;       ///< the first entry of the cluster's mesh in the mesh page table
+    uint rt_step;            ///< the nearer chain step
     uint64_t rt_cut_blas; ///< the chosen cached cut's BLAS
     uint64_t far_cut_blas; ///< this frame's far cut's BLAS
     float merge_error;       ///< m, mesh space
@@ -135,8 +136,7 @@ struct ProbeGpu
     float gather_scale; ///< the traversal's scale from the cached cuts' threshold to the gathered cut's
     // The ray-tracing fields from `cut` on describe the slot's nearer step, as the traversal
     // does, and the far ones its farther step while it fades.
-    uint rt_step;            ///< the nearer chain step
-    uint rt_model;           ///< its model
+    uint rt_model;           ///< the nearer step's model
     uint held_step;          ///< the step its PTLAS instance holds
     uint far_step; ///< the farther chain step
     uint far_model; ///< its model
@@ -175,7 +175,6 @@ struct ProbeGpu
     uint frame; ///< the view's frame index, which its feedback cells hold
     float built_error;       ///< m, mesh space: the largest self error of the built cut it traces
     ProbeTexture textures[TEXTURE_SLOTS]; ///< the texture slots the material binds, the first `texture_count`
-    uint _pad; ///< padding
 }
 
 struct ProbeRoot
@@ -342,8 +341,10 @@ void probe_cluster(SceneRoot* s, inout ProbeGpu o, VisibleCluster vc)
         o.flags |= PROBE_RT_MERGED_STAGE;
     if (rt_mesh.level_count > 0)
         o.flags |= PROBE_RT_LEVELS;
-    o.cut = cut.slots[slot];
-    o.built_error = asfloat(cut.slots[o.cut.owner].rt_error);
+    o.cut = *slot_cut(s, slot);
+    o.built_error = asfloat(s.cut.slots[o.cut.owner].rt_error);
+    // For the reader, the slot that holds it.
+    o.cut.owner = placed_slot(s, o.cut.owner);
     o.model_cut = cut.model_cut[rt.model];
     o.rt_cut_count = rt_mesh.rt_cut_count;
     o.fine_cuts = rt_mesh.fine_cuts;

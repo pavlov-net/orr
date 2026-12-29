@@ -57,7 +57,7 @@ use crate::reload::Reloader;
 use crate::residency::{HOLD_FRAMES, RequestSource, ResidencyStats, response_period};
 use crate::scene::{
     GroupWriter, InitialPlacements, ModelCpu, ModelId, Scene, SceneCpu, SceneDesc, SceneId,
-    SceneWriter, Tables,
+    SceneWriter, Tables, page_records,
 };
 use crate::shaders::groom_strands::GroomRoot;
 use crate::shaders::tables::{CHAIN_PIXELS, CHAIN_POSED, SLOT_BLOCK};
@@ -1891,7 +1891,9 @@ impl Scenes {
             drop(wait);
             let _zone = orr_gpu::zone!("read frame results");
             let f = core.in_flight.pop_front().unwrap();
-            failed = failed.or_else(|| failure(&self.device, &f.points));
+            let failure = failure(&self.device, &f.points);
+            let whole = failure.is_none();
+            failed = failed.or(failure);
             let gpu = f
                 .points
                 .iter()
@@ -1933,6 +1935,11 @@ impl Scenes {
                     sampled = true;
                     let rt = &mut stats.detail.rt_scale;
                     *rt = rt.max(scale);
+                    // A frame that did not run whole may not have written its count, and the
+                    // tables need room for every awake block.
+                    if whole && let Some((awake, asked)) = cuts.awake(f.id) {
+                        cpu.awake.read(f.id, awake, asked);
+                    }
                 }
                 if let Some(skin) = cpu.skin_frame.as_mut().and_then(|s| s.figures(f.id)) {
                     stats.skin.add(&skin);
@@ -2906,7 +2913,6 @@ impl<'a> Frame<'a> {
                 let heap = device.memory_report().heap_of(MemoryKind::DeviceLocal).size;
                 let sizes = CutSizes {
                     merge_resident: core.rt_merge_resident,
-                    slots: cpu.slot_capacity(),
                     rt_bytes: core.budgets.rt_cut_memory.bytes(heap),
                     models: table_size,
                     entries: core.mounts.mesh_pages.entries(),
@@ -2922,6 +2928,7 @@ impl<'a> Frame<'a> {
                 };
                 cpu.cuts = Some(cuts);
             }
+            short.extend(cpu.wake_landed(device, self.id, period)?);
             let cuts = cpu.cuts.as_mut().expect("made above");
             cuts.follow_models(device, table_size)?;
             cuts.follow_entries(device, core.mounts.mesh_pages.entries())?;
@@ -3324,11 +3331,8 @@ impl<'a> Frame<'a> {
                 if p.expanded && !p.entries_stale {
                     continue;
                 }
-                let records = cpu.groups[p.group.0 as usize]
-                    .as_ref()
-                    .and_then(|g| g.page.as_ref())
-                    .map_or_default(|g| g.records);
-                if records == 0 {
+                let records = page_records(&cpu.groups, p);
+                if records == 0 || p.waits {
                     continue;
                 }
                 let entries_only = p.expanded;
@@ -3485,9 +3489,14 @@ impl<'a> Frame<'a> {
         list.begin_pass("animate", false);
         let mut animated = Vec::with_capacity(roots.len());
         for &(id, root, .., (views, view_count)) in &roots {
-            let (slots, zones, runs) = {
-                let ptlas = &core.scene(id)?.cpu.lock().unwrap().ptlas;
-                (ptlas.high_water, ptlas.has_zones(), ptlas.holds_runs())
+            let (slots, zones, runs, room, open) = {
+                let cpu = &mut *core.scene(id)?.cpu.lock().unwrap();
+                let held = cpu.cuts.as_ref().expect("made with the root").blocks();
+                let open = cpu.awake.open(self.id, held, cpu.slot_blocks());
+                let room = cpu.awake.most().min(held);
+                let ptlas = &cpu.ptlas;
+                let (zones, runs) = (ptlas.has_zones(), ptlas.holds_runs());
+                (ptlas.high_water, zones, runs, room, open)
             };
             if slots == 0 {
                 continue;
@@ -3498,7 +3507,10 @@ impl<'a> Frame<'a> {
                 slots,
                 view_count,
                 last,
-                _pad: 0,
+                room,
+                open,
+                _pad0: 0,
+                _pad1: 0,
             };
             animated.push(Animated {
                 root: window.put_root(device, &r(0))?,
@@ -3616,6 +3628,7 @@ impl<'a> Frame<'a> {
                 let inputs = FrameInputs {
                     scene: scene.tables.root.gpu(),
                     awake: scene.tables.awake(),
+                    pending: cpu.cuts.as_ref().expect("made with the root").pending(),
                     origin_cell: cpu.origin_cell,
                     cell_log2: core.cell_log2,
                     rebased,

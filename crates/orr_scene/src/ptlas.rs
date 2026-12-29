@@ -47,7 +47,7 @@ use crate::shaders::ptlas::{
 };
 use crate::shaders::tables::RUN_STATE_STACK;
 use crate::shares::scene_malloc;
-use crate::table::{Column, TableCopy, grown};
+use crate::table::{Column, TableCopy, grown, with_quarter};
 use crate::upload::Record;
 use crate::{Error, HeldPoseGpu, Result, RunStateGpu, SceneFeatures};
 
@@ -992,11 +992,6 @@ fn unordered(u: u32) -> f32 {
     } else {
         !u
     })
-}
-
-/// `n` and a quarter more.
-fn with_quarter(n: u32) -> u32 {
-    n.saturating_add(n / 4)
 }
 
 impl Ptlas {
@@ -1973,11 +1968,6 @@ impl Ptlas {
         let parts = u64::from(layout.parts);
         let zones = u64::from(layout.zones);
         let stride = |a| u64::from(device.ptlas_args_stride(a));
-        let pending = block(
-            size_of::<PendingGpu>() as u64 * u64::from(layout.slots),
-            "PTLAS pending",
-        )?
-        .cast();
         let update = stride(PtlasArgs::Update);
         let listed = (stride(PtlasArgs::Write) * instances).next_multiple_of(update);
         let writes = block(listed, "PTLAS writes and updates")?;
@@ -2044,7 +2034,6 @@ impl Ptlas {
         let run_args = words(&mut block, 3, "run job grid")?;
         let record = PtlasGpu {
             partitions: self.partition_table.gpu(),
-            pending,
             partition_state: state,
             buckets,
             counters,
@@ -2367,6 +2356,7 @@ impl Ptlas {
             translate_count: jobs.len() as u32,
             proxy_job_count: proxies.len() as u32,
             proxy_jobs,
+            pending: f.pending,
             slot_partition: self.slot_table.gpu(),
             proxy_blas: f.proxy_blas.0,
             last_pixels,
@@ -2381,7 +2371,6 @@ impl Ptlas {
                 Some(g) => window.put(device, &g.shape.gpu())?,
                 None => GpuPtr::NULL,
             },
-            _pad0: 0,
         };
         let nodes = grid.map_or(0, |g| g.shape.nodes);
         let root = window.put_root(device, &root)?;
@@ -2550,6 +2539,8 @@ pub(crate) struct FrameInputs {
     pub(crate) scene: GpuPtr<crate::SceneRoot>,
     /// The grid over the scene's awake blocks of slots.
     pub(crate) awake: GpuPtr<DispatchArgs>,
+    /// `PtlasRoot.pending`.
+    pub(crate) pending: GpuPtr<PendingGpu>,
     pub(crate) origin_cell: IVec3,
     pub(crate) cell_log2: u32,
     pub(crate) rebased: bool,

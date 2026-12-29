@@ -37,6 +37,8 @@ public static const uint INSTANCE_NO_CAMERA = 64; ///< hidden from camera rays
 [Host] public static const uint PAGE_COPY_AGGREGATED = 1;
 /// `InstanceGpu.page_flags`: its flags were set since it was placed, so a page's records leave them
 [Host] public static const uint PAGE_COPY_FLAGGED = 2;
+/// `InstanceGpu.page_flags`: the slot holds a copy, which `InstanceGpu.flags` may hide
+[Host] public static const uint COPY_PLACED = 4;
 
 /// The kinds of ray the opaque clusters of a copy or producer entry with instance flags `flags`
 /// meet, as their instance mask's bits (MASK_OPAQUE_KINDS).
@@ -104,7 +106,7 @@ public struct InstanceGpu
     uint16_t rt_range;  ///< f16 bits, m from the nearest focus (`instance_rt_range`)
     uint16_t animation_range; ///< f16 bits, m (`instance_animation_range`)
     uint8_t flags;      ///< INSTANCE_*
-    uint8_t page_flags; ///< PAGE_COPY_*: what orr sets on a page's copies
+    uint8_t page_flags; ///< PAGE_COPY_* and COPY_PLACED
     uint16_t pose_variants;   ///< pose variants per pose block (`part_pose`)
     uint16_t pose_stride;  ///< pose blocks between consecutive transforms of its group (`part_pose`)
     uint16_t debug_lod; ///< 0 none; DEBUG_LOD_LEVEL | level; else the f16 bits of an error threshold scale
@@ -299,22 +301,52 @@ public static const uint RUN_STATE_RELEASED = 2; ///< how many `SceneRoot.run_st
 public static const uint MOVER_FRAMES = 30;
 
 /// `SceneRoot.blocks`: the instance slots in blocks of SLOT_BLOCK, of which the kernels over the slots
-/// walk those that are awake (`awake_slot`). A block sleeps while each of its slots is empty or holds a
-/// copy that stands aside for its page's aggregate, and nothing is left to do for it.
+/// walk those that are awake (`awake_slot`). A block sleeps while each of its slots is empty, or holds
+/// a PAGE_COPY_AGGREGATED copy that is hidden or stands aside for its page's aggregate, and nothing is
+/// left to do for it. The tables that hold what a frame finds for each slot (`CutGpu.slots`) have room
+/// for the awake blocks alone, and for those that hidden copies may wake.
 [Host] public static const uint SLOT_BLOCK = 64;
 public static const uint BLOCK_COUNT = 0;         ///< blocks listed so far this frame
 public static const uint BLOCK_LISTED = 1;        ///< blocks the frame's kernels walk
+public static const uint BLOCK_ASKED = 2;         ///< blocks the frame would walk with room for all
+public static const uint BLOCK_TAKEN = 3;         ///< blocks with room: those listed and BLOCK_HELD
 [Host] public static const uint BLOCK_ARGS = 4;   ///< the indirect dispatch over them, a workgroup each
+/// sleeping blocks of pages whose copies are in, for the hidden ones among them
+public static const uint BLOCK_HELD = 7;
 /// Two words per block from here: the BLOCK_* state of block $i$, and the $i$th listed block.
 [Host] public static const uint BLOCK_FIRST = 8;
-public static const uint BLOCK_AWAKE = 0;  ///< has work next frame too
-public static const uint BLOCK_IDLE = 1;   ///< listed this frame, and none of its slots found work yet
-[Host] public static const uint BLOCK_ASLEEP = 2; ///< not listed unless one of its pages wakes it
+/// The low bits of a block's state word.
+[Host] public static const uint BLOCK_STATE = 3;
+[Host] public static const uint BLOCK_ASLEEP = 0; ///< not listed unless one of its copies wakes it
+public static const uint BLOCK_AWAKE = 1;  ///< has work next frame too
+public static const uint BLOCK_IDLE = 2;   ///< listed this frame, and none of its slots found work yet
+/// Beside the state of a sleeping block: BLOCK_ASKED counts it this frame.
+public static const uint BLOCK_WANTED = 4;
+/// From this bit up, a listed block's place in the frame's list.
+[Host] public static const uint BLOCK_PLACE_SHIFT = 3;
 
-/// The state of block `b`. BLOCK_AWAKE has the next frame walk it.
+/// The state word of block `b`. BLOCK_AWAKE has the next frame walk it.
 public uint* block_state(SceneRoot* s, uint b)
 {
     return s.blocks + BLOCK_FIRST + 2 * b;
+}
+
+/// Where the tables of the awake blocks hold slot `slot`, whose block the frame walks.
+public uint awake_place(SceneRoot* s, uint slot)
+{
+    return (*block_state(s, slot / SLOT_BLOCK) >> BLOCK_PLACE_SHIFT) * SLOT_BLOCK + slot % SLOT_BLOCK;
+}
+
+/// The slot whose entry is number `place` of the tables of the awake blocks.
+public uint placed_slot(SceneRoot* s, uint place)
+{
+    return s.blocks[BLOCK_FIRST + 2 * (place / SLOT_BLOCK) + 1] * SLOT_BLOCK + place % SLOT_BLOCK;
+}
+
+/// This frame's cut of slot `slot`, whose block the frame walks.
+public SlotCutGpu* slot_cut(SceneRoot* s, uint slot)
+{
+    return s.cut.slots + awake_place(s, slot);
 }
 
 /// Per-slot state written only by the GPU. Handing out a slot zeroes every field before `runs`,

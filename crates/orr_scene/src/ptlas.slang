@@ -395,7 +395,6 @@ static const uint JOB_BOUNDS = 4;          // write none
 struct PtlasGpu
 {
     PartitionGpu* partitions;
-    PendingGpu* pending;   // per slot
     uint* partition_state; // per cell partition, then the global partition, then the zone and spill partitions
     uint* buckets;         // DISTANCE_BUCKETS costs in rebuilt instances
     uint* counters;        // COUNTER_*
@@ -438,6 +437,7 @@ struct PtlasRoot
     uint translate_count;
     uint proxy_job_count;
     uint* proxy_jobs;      // medium proxies whose instance this frame writes, and LIGHT_JOB | LightId
+    PendingGpu* pending;   // per slot of the frame's awake blocks, by `awake_place`: its operation
     uint* slot_partition;  // per slot: its cell partition, PARTITION_ZONE or PARTITION_NONE
     uint64_t proxy_blas;   // the BLAS every medium and light proxy traces
     uint* last_pixels;     // per pool instance: SceneRoot.part_pixels of the previous frame
@@ -448,7 +448,6 @@ struct PtlasRoot
     ZoneGpu* zones_before; // with PTLAS_ZONES_REGRID: the last grid's nodes
     ZoneGridGpu* grid;     // of no node where the scene has no zone copy
     ZoneGridGpu* grid_before; // with PTLAS_ZONES_REGRID
-    uint64_t _pad0;
 }
 ORR_ROOT(PtlasRoot);
 
@@ -631,7 +630,7 @@ bool moved(GroupGpu* g, uint index, bool rekeyed)
 }
 
 // The BLAS of list `list` of a CUT_PARTS slot built this frame; 0 when it holds no cluster.
-uint64_t part_list_blas(SceneRoot* s, SlotCutGpu c, uint list)
+uint64_t part_list_blas(SceneRoot* s, SlotCutGpu* c, uint list)
 {
     PartListGpu l = s.cut.part_lists[c.rt_parts + list];
     return l.count > 0 ? s.cut.job_blas[l.job] : 0;
@@ -666,11 +665,10 @@ uint64_t* mask_blas(MeshGpu* mesh, uint mask)
 // The rest-pose and body BLAS of `cut` for the copy's section mask; false when the mask
 // names a set whose BLAS are not built. A cut built by part holds its whole cut at rest in its
 // last list, which a copy whose run the pool refuses traces.
-bool cut_blas(SceneRoot* s, uint slot, MeshGpu* mesh, ModelGpu* model, InstanceGpu inst, uint cut, out uint64_t rest, out uint64_t body)
+bool cut_blas(SceneRoot* s, SlotCutGpu* c, MeshGpu* mesh, ModelGpu* model, InstanceGpu inst, uint cut, out uint64_t rest, out uint64_t body)
 {
     if (cut == RT_CUT_BUILT)
     {
-        SlotCutGpu c = s.cut.slots[slot];
         bool parted = (c.flags & CUT_PARTS) != 0;
         rest = parted ? part_list_blas(s, c, 1 + mesh.animated_parts) : s.cut.job_blas[c.rt_job];
         body = parted ? part_list_blas(s, c, 0) : rest;
@@ -1121,9 +1119,10 @@ void want(uint3 id: SV_DispatchThreadID)
     }
     else if (active)
     {
-        cut = s.cut.slots[slot].rt_cut;
-        bool ready = cut_blas(s, slot, mesh, model, inst, cut, op.rest, body);
-        parted_built = cut == RT_CUT_BUILT && (s.cut.slots[slot].flags & CUT_PARTS) != 0;
+        SlotCutGpu* chosen = s.cut.slots + grid_thread(id);
+        cut = chosen.rt_cut;
+        bool ready = cut_blas(s, chosen, mesh, model, inst, cut, op.rest, body);
+        parted_built = cut == RT_CUT_BUILT && (chosen.flags & CUT_PARTS) != 0;
         // A copy that holds runs may have all of its cut on its elements, its own instance holding
         // nothing.
         active = ready && (op.rest != 0 || parted_built || (holder && run_elements(mesh, cut) != 0));
@@ -1180,7 +1179,7 @@ void want(uint3 id: SV_DispatchThreadID)
         if (interior)
             op.op |= OP_INTERIOR;
         op.cuts = pending_cuts(cut, 0, NO_CLASS, NO_CLASS);
-        t.pending[slot] = op;
+        root.pending[grid_thread(id)] = op;
         return;
     }
 
@@ -1240,7 +1239,7 @@ void want(uint3 id: SV_DispatchThreadID)
         InstanceGpu far_record = traced_step_record(s, base, far_step);
         MeshGpu* far_mesh = s.meshes + s.models[far_record.model].mesh;
         far = far_mesh.rt_cut_count > 0;
-        far_cut = far ? s.cut.slots[slot].far_cut : 0;
+        far_cut = far ? s.cut.slots[grid_thread(id)].far_cut : 0;
         far_count = far ? 1 + run_elements(far_mesh, far_cut) : 0;
         // A fade can turn to another far step, or its chain replace the far step's model, or
         // the far step's row of hit records change, while the near one stays.
@@ -1312,7 +1311,7 @@ void want(uint3 id: SV_DispatchThreadID)
         op.op |= OP_INTERIOR;
     if (zoned)
         op.op |= OP_ZONE;
-    t.pending[slot] = op;
+    root.pending[grid_thread(id)] = op;
 }
 
 // The corner of the node at level `k` whose place among its level's nodes is `c`, as a world cell
@@ -1464,9 +1463,10 @@ void settle(uint3 id: SV_DispatchThreadID)
     PtlasGpu* t = root.ptlas;
     SceneRoot* s = root.scene;
     uint slot;
-    if (!awake_slot(s, id, root.slots, slot) || (t.pending[slot].op & OP_ZONE) == 0)
+    PendingGpu* pending = root.pending + grid_thread(id);
+    if (!awake_slot(s, id, root.slots, slot) || (pending.op & OP_ZONE) == 0)
         return;
-    PendingGpu op = t.pending[slot];
+    PendingGpu op = *pending;
     op.op &= ~OP_ZONE;
     SlotStateGpu* st = s.slot_state + slot;
     RunStateGpu* rs = run_state(s, st.runs);
@@ -1512,7 +1512,7 @@ void settle(uint3 id: SV_DispatchThreadID)
         charge_run(near_held, op.partition);
     if ((op.op & (OP_FAR | OP_SWAP)) != 0)
         charge_run(far_held, op.partition);
-    t.pending[slot] = op;
+    *pending = op;
 }
 
 // One thread: grants the runs `want` asked for, those held before a rebuild first and then the
@@ -2017,7 +2017,7 @@ PtlasWrite run_write(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint copy, Hel
             blas = mesh.rt_cuts[cut].groups[first_group + j];
         }
         else if (cut == RT_CUT_BUILT)
-            blas = part_list_blas(s, s.cut.slots[slot], 1 + j);
+            blas = part_list_blas(s, slot_cut(s, slot), 1 + j);
         else
             blas = mesh.rt_cuts[cut].parts[j];
         posed_part += mesh.first_animated;
@@ -2130,7 +2130,7 @@ uint whole_cut(SceneRoot* s, uint slot, inout InstanceGpu inst, uint cut, uint64
         whole = mesh.fine_cuts;
     }
     uint64_t body;
-    cut_blas(s, slot, mesh, model, inst, whole, blas, body);
+    cut_blas(s, slot_cut(s, slot), mesh, model, inst, whole, blas, body);
     return whole;
 }
 
@@ -2143,7 +2143,7 @@ void emit(uint3 id: SV_DispatchThreadID)
     if (!awake_slot(s, id, root.slots, slot))
         return;
     PtlasGpu* t = root.ptlas;
-    PendingGpu op = t.pending[slot];
+    PendingGpu op = root.pending[grid_thread(id)];
     if (op.op == OP_NONE)
         return;
     SlotStateGpu* st = s.slot_state + slot;

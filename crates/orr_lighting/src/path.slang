@@ -674,7 +674,7 @@ public float traced_error(SceneRoot* s, uint copy)
         error = mesh.skin != nullptr && k < mesh.skin.cut_count ? mesh.skin.cut_error[k] : 0.0;
     }
     else
-        error = asfloat(s.cut.slots[s.cut.slots[slot].owner].rt_error);
+        error = asfloat(s.cut.slots[slot_cut(s, slot).owner].rt_error);
     Placement pl;
     if (!copy_placement(s, copy, inst, false, s.origin_cell.xyz, float3(0.0), uint(s.origin_cell.w), pl))
         return 0.0;

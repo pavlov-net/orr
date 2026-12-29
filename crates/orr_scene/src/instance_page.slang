@@ -77,7 +77,9 @@ void expand(uint3 id: SV_DispatchThreadID)
         inst.first_emissive = first;
         inst.emissive_count = entries.count;
         s.instances[slot] = inst;
-        *block_state(s, slot / SLOT_BLOCK) = BLOCK_AWAKE;
+        // The copies an aggregate stands in for sleep until it has them come in.
+        if ((inst.page_flags & PAGE_COPY_AGGREGATED) == 0)
+            *block_state(s, slot / SLOT_BLOCK) = BLOCK_AWAKE;
     }
     for (uint k = 0; k < entries.count; k++)
     {

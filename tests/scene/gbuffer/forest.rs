@@ -5,10 +5,9 @@ use orr_cook::FoliageSettings;
 use orr_gpu::Allocation;
 use orr_pack::instance::InstancePageInfo;
 use orr_scene::testing::{
-    BLOCK_ASLEEP, BLOCK_FIRST, MARK_STANDS, REST_LOOKS, RT_ANIMATED, RT_STOOD_IN, SLOT_BLOCK,
-    TREES_LAG, renderer_desc,
+    MARK_STANDS, REST_LOOKS, RT_ANIMATED, RT_STOOD_IN, TREES_LAG, renderer_desc,
 };
-use orr_scene::{EmissiveGpu, PixelSwitch, Swaying, Wake, Wind, WindField};
+use orr_scene::{EmissiveGpu, InstanceGpu, PixelSwitch, Swaying, Wake, Wind, WindField};
 use tests::scene::shaders::air_over;
 
 use super::*;
@@ -232,7 +231,23 @@ const MOTION_PIXELS: f32 = 0.5;
 /// the page's aggregate, over more than two blocks of instance slots.
 fn forest_pack() -> &'static Arc<[u8]> {
     static PACK: OnceLock<Arc<[u8]>> = OnceLock::new();
-    PACK.get_or_init(|| {
+    cook_forest(&PACK, false)
+}
+
+/// Cooks [`forest_pack`] into `pack`, where `rocks` with a rock for every third tree, which the
+/// page's aggregate does not stand in for.
+fn cook_forest(pack: &OnceLock<Arc<[u8]>>, rocks: bool) -> &Arc<[u8]> {
+    pack.get_or_init(|| {
+        let mut prototypes = vec![PrototypeSpec {
+            model: "tree".into(),
+            ..Default::default()
+        }];
+        if rocks {
+            prototypes.push(PrototypeSpec {
+                model: "rock".into(),
+                ..Default::default()
+            });
+        }
         let settings = GltfSettings {
             parts_from_skin: true,
             mesh: MeshSettings {
@@ -257,6 +272,14 @@ fn forest_pack() -> &'static Arc<[u8]> {
                         },
                     },
                     AssetSpec {
+                        name: "rock".into(),
+                        source: Source::Mesh {
+                            mesh: sphere(8, 0.4),
+                            materials: vec![Material::default(); 2],
+                            settings: MeshSettings::default(),
+                        },
+                    },
+                    AssetSpec {
                         name: "forest".into(),
                         source: Source::Instances(Instances {
                             records: (0..3 * SLOT_BLOCK)
@@ -270,13 +293,10 @@ fn forest_pack() -> &'static Arc<[u8]> {
                                         rotation: [0.0, 0.0, 0.0, 1.0],
                                         scale: [1.0 + 0.05 * (i % 16) as f32; 3],
                                     },
-                                    prototype: 0,
+                                    prototype: u16::from(rocks && i % 3 == 0),
                                 })
                                 .collect(),
-                            prototypes: vec![PrototypeSpec {
-                                model: "tree".into(),
-                                ..Default::default()
-                            }],
+                            prototypes,
                             ..Default::default()
                         }),
                     },
@@ -311,10 +331,17 @@ fn rest_pose(s: &mut SceneWriter<'_>, parts: u32) -> Pose {
     }
 }
 
-/// The forest's page, placed and traced, its trees at rest and with a pose where `posed`, and
-/// the m off per pixel its aggregate stands in past.
-fn place_forest(w: &mut World, posed: bool) -> (Placed, f32) {
-    let a = Archive::from_memory(Arc::clone(forest_pack())).unwrap();
+/// The forest's page, placed `pages` times at one place and traced, its trees at rest and with a pose
+/// where `posed`, in a frame whose focus lies at `seen_from`; and the m off per pixel its aggregate
+/// stands in past.
+fn place_forest(
+    w: &mut World,
+    pack: &Arc<[u8]>,
+    posed: bool,
+    pages: u32,
+    seen_from: DVec3,
+) -> (Placed, f32) {
+    let a = Archive::from_memory(Arc::clone(pack)).unwrap();
     let entry = a
         .entries()
         .iter()
@@ -354,31 +381,32 @@ fn place_forest(w: &mut World, posed: bool) -> (Placed, f32) {
         })
         .unwrap();
     let mut s = f.scene(scene).unwrap();
-    f.add_focus(scene, focus(DVec3::ZERO)).unwrap();
+    f.add_focus(scene, focus(seen_from)).unwrap();
     let poses: Vec<(ModelId, Pose)> = parts
         .map(|n| (tree, rest_pose(&mut s, n)))
         .into_iter()
         .collect();
-    let range = s
-        .add_instance_page(&InstancePageRef {
-            page,
-            frame: None,
-            poses: &poses,
-            material_sets: &[],
-            flags: InstanceFlags::RASTER | InstanceFlags::RAY,
-            rt_range: RT_RANGE,
-            animation_range: RT_RANGE,
-            user_tag: 0,
-        })
-        .unwrap();
+    let page = InstancePageRef {
+        page,
+        frame: None,
+        poses: &poses,
+        material_sets: &[],
+        flags: InstanceFlags::RASTER | InstanceFlags::RAY,
+        rt_range: RT_RANGE,
+        animation_range: RT_RANGE,
+        user_tag: 0,
+    };
+    let ranges: Vec<InstanceRange> = (0..pages)
+        .map(|_| s.add_instance_page(&page).unwrap())
+        .collect();
     drop(s);
     wait(f.end(&[]).unwrap());
     let placed = Placed {
         scene,
-        ranges: vec![range],
+        count: ranges.iter().map(|r| r.first + r.count).max().unwrap(),
+        ranges,
         group: TransformGroupId(0),
         history,
-        count: range.first + range.count,
     };
     (placed, info.header.aggregate_start)
 }
@@ -403,7 +431,7 @@ fn aggregate_stands_in(posed: bool) {
     let pack = forest_pack();
     let mut w = World::with_pack(&renderer_desc(), pack);
     load_meshes(&mut w.scenes, w.mount, empty_frame);
-    let (placed, aggregate_start) = place_forest(&mut w, posed);
+    let (placed, aggregate_start) = place_forest(&mut w, pack, posed, 1, DVec3::ZERO);
     let range = placed.ranges[0];
     let aggregate = range.first + range.count - 1;
     let copies = range.first..aggregate;
@@ -466,7 +494,7 @@ fn aggregate_stands_in(posed: bool) {
             u64::from(BLOCK_FIRST + 2 * (placed.count / SLOT_BLOCK)),
         );
         let middle = (range.first + range.count / 2) / SLOT_BLOCK;
-        let asleep = blocks[(BLOCK_FIRST + 2 * middle) as usize] == BLOCK_ASLEEP;
+        let asleep = blocks[(BLOCK_FIRST + 2 * middle) as usize] & BLOCK_STATE == BLOCK_ASLEEP;
         slept |= asleep;
         assert!(
             stands || !asleep,
@@ -487,6 +515,124 @@ fn aggregate_stands_in(posed: bool) {
         }
     }
     assert!(slept, "a block of the copies sleeps under the aggregate");
+    assert_clean();
+}
+
+/// Per slot of `placed`, whether the copy there stood aside in frame `g`. No kernel reads a sleeping
+/// copy, whose state may be from before it slept.
+fn stood_aside(g: &Frame, placed: &Placed) -> Vec<bool> {
+    let root: SceneRoot = read_buffer(g.view.scene, 1)[0];
+    let states: Vec<SlotStateGpu> = read_buffer(root.slot_state, u64::from(placed.count));
+    let words = BLOCK_FIRST + 2 * placed.count.div_ceil(SLOT_BLOCK);
+    let words: Vec<u32> = read_buffer(root.blocks, u64::from(words));
+    (0..placed.count)
+        .map(|slot| {
+            let block = words[(BLOCK_FIRST + 2 * (slot / SLOT_BLOCK)) as usize];
+            block & BLOCK_STATE == BLOCK_ASLEEP || states[slot as usize].rt_flags & RT_STOOD_IN != 0
+        })
+        .collect()
+}
+
+/// Rocks among the trees show beside the page's aggregate, which stands in for the trees alone, and
+/// both show from the first frame a page that was hidden shows again.
+#[test]
+fn a_page_aggregate_stands_beside_the_copies_it_lacks() {
+    static PACK: OnceLock<Arc<[u8]>> = OnceLock::new();
+    let _serial = serial();
+    let pack = cook_forest(&PACK, true);
+    let mut w = World::with_pack(&renderer_desc(), pack);
+    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    let near = DVec3::new(8.0, 2.0, 8.0);
+    let far = near + DVec3::Z * f64::from(0.9 * RT_RANGE);
+    let (placed, _) = place_forest(&mut w, pack, false, 1, far);
+    let range = placed.ranges[0];
+    let rock = w.model("rock").0;
+    // Per frame: the focus, and whether the page shows.
+    let frames = [
+        (far, true),
+        (far, true),
+        (near, true),
+        (near, true),
+        (near, false),
+        (near, false),
+        (far, true),
+        (near, false),
+        (near, true),
+    ];
+    for (frame, (at, shown)) in (1..).zip(frames) {
+        let mut shot = Shot::at(DVec3::new(8.0, 8.0, 30.0), near, frame);
+        shot.focus = Some(at);
+        let flags = if shown {
+            InstanceFlags::RASTER | InstanceFlags::RAY
+        } else {
+            InstanceFlags(0)
+        };
+        let g = shoot_with(&mut w, &placed, &shot, |s| {
+            s.set_instance_flags(range, flags);
+        });
+        if !shown {
+            continue;
+        }
+        let root: SceneRoot = read_buffer(g.view.scene, 1)[0];
+        let records: Vec<InstanceGpu> = read_buffer(root.instances, u64::from(placed.count));
+        let aside = stood_aside(&g, &placed);
+        let aggregate = range.first + range.count - 1;
+        for slot in range.first..=aggregate {
+            let hides = if slot == aggregate {
+                at == near
+            } else {
+                at == far && records[slot as usize].model != rock
+            };
+            assert_eq!(aside[slot as usize], hides, "frame {frame}: slot {slot}");
+        }
+    }
+    assert_clean();
+}
+
+/// Pages whose copies come in all at once wake more blocks than the tables of the awake blocks hold.
+/// Until the tables have grown, each page that finds no room keeps its aggregate and none of its
+/// copies, so that every frame shows every page.
+#[test]
+fn pages_without_room_for_their_copies_keep_their_aggregate() {
+    let _serial = serial();
+    const PAGES: u32 = 400;
+    let mut w = World::with_pack(&renderer_desc(), forest_pack());
+    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    let near = DVec3::new(8.0, 2.0, 8.0);
+    let far = near + DVec3::Z * f64::from(0.9 * RT_RANGE);
+    let (placed, _) = place_forest(&mut w, forest_pack(), false, PAGES, far);
+    // The view looks away from the pages, so that nothing is drawn.
+    let eye = DVec3::new(8.0, 2.0, 60.0);
+    let mut waited = 0;
+    let mut came = 0;
+    let mut blocks = Vec::new();
+    for frame in 1..=20 {
+        let mut shot = Shot::at(eye, eye + DVec3::Z, frame);
+        shot.focus = Some(if frame <= 4 { far } else { near });
+        let g = shoot(&mut w, &placed, &shot);
+        blocks.push(cut_tables(&g.view).1[33]);
+        let aside = stood_aside(&g, &placed);
+        came = 0;
+        for r in &placed.ranges {
+            let aggregate = r.first + r.count - 1;
+            let stands = !aside[aggregate as usize];
+            assert!(
+                (r.first..aggregate).all(|copy| aside[copy as usize] == stands),
+                "frame {frame}: page at {r:?} shows one side"
+            );
+            came += u32::from(!stands);
+        }
+        match frame {
+            ..=4 => assert_eq!(came, 0, "frame {frame}: far pages show their aggregates"),
+            5 => waited = PAGES - came,
+            _ => {}
+        }
+    }
+    assert!(
+        waited > 0 && waited < PAGES,
+        "{waited} pages waited: {blocks:?}"
+    );
+    assert_eq!(came, PAGES, "every page's copies came in: {blocks:?}");
     assert_clean();
 }
 

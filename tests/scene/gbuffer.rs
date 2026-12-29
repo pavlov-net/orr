@@ -42,8 +42,9 @@ use orr_pack::names::{MaterialName, ModelName};
 use orr_pack::skeleton::{SkeletonInfo, Trs};
 use orr_pack::{Archive, AssetId, Class, Entry, Span, Target};
 use orr_scene::testing::{
-    COPY_FAR, CUT_FELL_BACK, ORIGIN_STRAND, RT_CUT_BUILT, RT_FADING, RT_LEVEL_SHIFT, RT_STEP_SHIFT,
-    RT_WRITTEN, RUN_CUT_SHIFT, VisibleCluster, assert_clean, device, load_meshes, mount_pending,
+    BLOCK_ASLEEP, BLOCK_FIRST, BLOCK_PLACE_SHIFT, BLOCK_STATE, COPY_FAR, CUT_FELL_BACK,
+    ORIGIN_STRAND, RT_CUT_BUILT, RT_FADING, RT_LEVEL_SHIFT, RT_STEP_SHIFT, RT_WRITTEN,
+    RUN_CUT_SHIFT, SLOT_BLOCK, VisibleCluster, assert_clean, device, load_meshes, mount_pending,
     read_buffer, read_texture, renderer_desc, table_entries, visibility_cluster,
     visibility_triangle, visible_clusters, wait,
 };
@@ -3099,7 +3100,7 @@ fn dropped(view: &RasterView, counts: &[u32]) -> [u32; 4] {
 fn cut_tables(view: &RasterView) -> (CutGpu, Vec<u32>) {
     let root: SceneRoot = read_buffer(view.scene, 1)[0];
     let cut: CutGpu = read_buffer(root.cut, 1)[0];
-    (cut, read_buffer(cut.counters, 32))
+    (cut, read_buffer(cut.counters, 35))
 }
 
 /// What the `trace` kernels wrote for one view.
@@ -8719,9 +8720,26 @@ fn read_cut(view: &RasterView, slots: u32) -> CutRead {
     let raster: RasterGpu = read_buffer(view.raster, 1)[0];
     let n = counters[2].min(raster.candidate_capacity);
     let e = counters[5];
+    // The table holds the slots of the awake blocks, in the order the frame listed the blocks.
+    let table: Vec<SlotCutGpu> = read_buffer(cut.slots, u64::from(counters[33] * SLOT_BLOCK));
+    let blocks = slots.div_ceil(SLOT_BLOCK);
+    let words: Vec<u32> = read_buffer(root.blocks, u64::from(BLOCK_FIRST + 2 * blocks));
+    let of_slot = |slot: u32| {
+        let state = words[(BLOCK_FIRST + 2 * (slot / SLOT_BLOCK)) as usize];
+        let place = (state >> BLOCK_PLACE_SHIFT) * SLOT_BLOCK + slot % SLOT_BLOCK;
+        match state & BLOCK_STATE {
+            BLOCK_ASLEEP => bytemuck::Zeroable::zeroed(),
+            _ => {
+                let mut cut = table[place as usize];
+                let listed = words[(BLOCK_FIRST + 2 * (cut.owner / SLOT_BLOCK) + 1) as usize];
+                cut.owner = listed * SLOT_BLOCK + cut.owner % SLOT_BLOCK;
+                cut
+            }
+        }
+    };
     CutRead {
         candidates: read_buffer(raster.candidates, u64::from(n.max(1)))[..n as usize].to_vec(),
-        slots: read_buffer(cut.slots, u64::from(slots)),
+        slots: (0..slots).map(of_slot).collect(),
         clas: read_buffer(cut.clas, u64::from(e.max(1)))[..e as usize].to_vec(),
         cluster_clas: root.cluster_clas,
         counters,

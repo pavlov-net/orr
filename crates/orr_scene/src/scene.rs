@@ -16,6 +16,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::FocusPoint;
 use crate::air::{Air, HeldCells, Wind};
+use crate::awake::{Awake, blocks_of};
 use crate::decals::{Bins, Decal, DecalChannels, DecalId, Listing, decal_gpu, listing};
 use crate::domes::{Dome, DomeId};
 use crate::groom::{self, GroomDesc, GroomPose};
@@ -40,8 +41,8 @@ use crate::shaders::runs::{
     ROW_PRODUCER, ROW_SET, ROW_SLOT_SHIFT, ROW_SOLID,
 };
 use crate::shaders::tables::{
-    BLOCK_ARGS, BLOCK_FIRST, CHAIN_RUNS, CHAIN_STILL_RUNS, PAGE_COPY_AGGREGATED, PAGE_COPY_FLAGGED,
-    SLOT_BLOCK,
+    BLOCK_ARGS, BLOCK_FIRST, CHAIN_RUNS, CHAIN_STILL_RUNS, COPY_PLACED, PAGE_COPY_AGGREGATED,
+    PAGE_COPY_FLAGGED, SLOT_BLOCK,
 };
 use crate::shaders::types::{FocusGpu, RunGpu};
 use crate::shares::scene_malloc;
@@ -501,19 +502,6 @@ impl Tables {
     /// The grid over the scene's awake blocks of slots, as this frame's animation pass sizes it.
     pub(crate) fn awake(&self) -> GpuPtr<DispatchArgs> {
         self.blocks.entry(BLOCK_ARGS).cast()
-    }
-
-    /// Has the next frame walk the blocks that hold `range` (`SceneRoot.blocks`).
-    fn wake(&self, seq: u64, range: InstanceRange) -> Record {
-        let first = range.first / SLOT_BLOCK;
-        let end = (range.first + range.count).div_ceil(SLOT_BLOCK);
-        Record {
-            seq,
-            dst: self.blocks.entry(BLOCK_FIRST + 2 * first).address().0,
-            count: end - first,
-            stride: 2,
-            op: Op::Fill(0),
-        }
     }
 }
 
@@ -1004,6 +992,20 @@ pub(crate) struct PagePlacement {
     pub(crate) rows: Vec<SetKey>,
     /// The groups its copies take their part poses from.
     pub(crate) poses: Vec<u32>,
+    /// The blocks at most that writing its slots wakes: those of copies its aggregate does not
+    /// stand in for.
+    pub(crate) woken: u32,
+    /// Whether they wait for memory for those blocks, as the last update found it.
+    pub(crate) waits: bool,
+}
+
+/// Where the records of placed page `p` lie, whose group is in `groups`: 0 while they are not
+/// resident.
+pub(crate) fn page_records(groups: &[Option<Group>], p: &PagePlacement) -> u64 {
+    groups[p.group.0 as usize]
+        .as_ref()
+        .and_then(|g| g.page.as_ref())
+        .map_or_default(|g| g.records)
 }
 
 impl PagePlacement {
@@ -1374,6 +1376,8 @@ pub(crate) struct SceneCpu {
     pub(crate) lights: crate::lights::LightKinds,
     /// Made at the scene's first update.
     pub(crate) cuts: Option<Cuts>,
+    /// The blocks of its slots that may be awake, which the slots' tables in `cuts` have room for.
+    pub(crate) awake: Awake,
     /// Skinned-copy entries.
     pub(crate) skinned: RangeAllocator,
     /// One past the highest skinned-copy entry handed out.
@@ -1529,6 +1533,7 @@ impl SceneCpu {
         let Some(update) = self.update.take() else {
             return;
         };
+        self.awake.lost(frame);
         for turned in update.groups {
             if let Some(g) = &mut self.groups[turned.id as usize] {
                 // What fills one it made was lost too.
@@ -1861,6 +1866,75 @@ impl SceneCpu {
         Ok(())
     }
 
+    /// Blocks of the instance slots the scene's tables hold room for.
+    pub(crate) fn slot_blocks(&self) -> u32 {
+        self.slot_capacity().div_ceil(SLOT_BLOCK)
+    }
+
+    /// Whether the tables of the awake blocks, once the scene has them, have room for every block
+    /// that can be awake and `more`.
+    fn awake_fits(&self, more: u32) -> bool {
+        let total = self.slot_blocks();
+        (self.cuts.as_ref()).is_none_or(|cuts| self.awake.fits(cuts.blocks(), total, more))
+    }
+
+    /// As [`Awake::fit`], once the scene has the tables of the awake blocks.
+    fn fit_awake(&mut self, device: &Device, more: u32) -> Result<Option<Error>> {
+        let total = self.slot_blocks();
+        let Some(cuts) = &mut self.cuts else {
+            return Ok(None);
+        };
+        let held = cuts.blocks();
+        self.awake
+            .fit(held, total, more, |blocks| cuts.fit_blocks(device, blocks))
+    }
+
+    /// Gives the tables of the awake blocks the room that `frame` wants, and has the pages whose
+    /// records have landed write their copies where the blocks these wake find room; the others
+    /// wait. Returns what found no device memory, which is asked for again once `period` frames
+    /// have passed.
+    pub(crate) fn wake_landed(
+        &mut self,
+        device: &Device,
+        frame: u64,
+        period: u64,
+    ) -> Result<Option<Error>> {
+        let landed: Vec<usize> = (self.pages.iter().enumerate())
+            .filter(|(_, p)| !p.expanded && page_records(&self.groups, p) != 0)
+            .map(|(i, _)| i)
+            .collect();
+        let mut short = None;
+        if frame >= self.awake.retry || !self.awake_fits(0) {
+            let mut more = landed.iter().map(|&i| self.pages[i].woken).sum();
+            loop {
+                match self.fit_awake(device, more) {
+                    Ok(lacked) => {
+                        short = short.or(lacked);
+                        break;
+                    }
+                    // The copies written already cannot wait.
+                    Err(e) if e.is_out_of_memory() && more > 0 => {
+                        short.get_or_insert(e);
+                        more /= 2;
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            if short.is_some() {
+                self.awake.retry = frame + period;
+            }
+        }
+        for i in landed {
+            let woken = self.pages[i].woken;
+            let fits = self.awake_fits(woken);
+            self.pages[i].waits = !fits;
+            if fits {
+                self.awake.land(frame, woken);
+            }
+        }
+        Ok(short)
+    }
+
     /// Instance slots the scene's tables hold room for.
     pub(crate) fn slot_capacity(&self) -> u32 {
         self.slot_holds.len() as u32
@@ -1930,17 +2004,12 @@ impl Scene {
             .min(cpu.ptlas.slot_limit(device));
         let (slots, (instances, slot_state, blocks, partitions)) =
             grow_large("instance slots", held, count, limit, |slots| {
-                let room = (
+                Ok((
                     t.instances.room(device, slots)?,
                     t.slot_state.room(device, slots)?,
                     t.blocks.room(device, block_words(slots))?,
                     cpu.ptlas.slot_table.room(device, slots)?,
-                );
-                // No frame has recorded a read of the slots' cuts while the scene is written.
-                if let Some(cuts) = &mut cpu.cuts {
-                    cuts.follow_slots(device, slots)?;
-                }
-                Ok(room)
+                ))
             })?;
         let records = &mut cpu.records;
         t.instances.grow_with(device, instances, slots, records);
@@ -1949,11 +2018,29 @@ impl Scene {
             .grow_with(device, blocks, block_words(slots), records);
         cpu.ptlas.grow_slots(device, partitions, slots, records);
         cpu.slot_holds.resize(slots as usize, SlotHold::FREE);
+        cpu.awake.grow(held.div_ceil(SLOT_BLOCK));
         cpu.slots.grow(held, slots);
         Ok(cpu
             .slots
             .alloc(count)
             .expect("the grown tables have a free run of `count`"))
+    }
+
+    /// As [`Self::take_slots`], for copies of `frame` that wake their blocks, for which the tables
+    /// of the awake blocks take room.
+    fn take_awake_slots(
+        &self,
+        cpu: &mut SceneCpu,
+        device: &Device,
+        count: u32,
+        frame: u64,
+    ) -> Result<u32> {
+        let first = self.take_slots(cpu, device, count)?;
+        let blocks = cpu.awake.blocks(frame, InstanceRange { first, count });
+        if !cpu.awake_fits(blocks) {
+            (cpu.fit_awake(device, blocks)).inspect_err(|_| cpu.slots.free(first, count))?;
+        }
+        Ok(first)
     }
 
     /// The id a new group takes and, where the group table holds no entry for it, the
@@ -3021,6 +3108,7 @@ impl Scene {
                 ptlas: Ptlas::new(device, desc)?,
                 lights: crate::lights::LightKinds::default(),
                 cuts: None,
+                awake: Awake::new(),
                 skinned: RangeAllocator::new(0),
                 skinned_high_water: 0,
                 skinned_sections: 0,
@@ -3553,7 +3641,7 @@ impl<'f> SceneWriter<'f> {
             })
             .transpose()?;
         let (records_src, records) = self.window.slice::<InstanceGpu>(self.device, desc.copies)?;
-        let (first, entry, run, choices) = {
+        let (range, entry, run, choices) = {
             let cpu = &mut *self.scene.cpu.lock().unwrap();
             let (shown, choices) = match among {
                 None => (Shown::Model(desc.model), 0),
@@ -3573,7 +3661,9 @@ impl<'f> SceneWriter<'f> {
             let zone = runs || group.is_some_and(|g| g.writer == GroupWriter::Gpu);
             cpu.ptlas
                 .reserve_place(self.device, desc.copies, cell, zone)?;
-            let first = self.scene.take_slots(cpu, self.device, desc.copies)?;
+            let first = self
+                .scene
+                .take_awake_slots(cpu, self.device, desc.copies, self.frame)?;
             let entry = match self
                 .scene
                 .take_entries(cpu, self.device, desc.copies * ranks)
@@ -3606,6 +3696,11 @@ impl<'f> SceneWriter<'f> {
                 };
             }
             cpu.hold_slots(groups, first, desc.copies);
+            let range = InstanceRange {
+                first,
+                count: desc.copies,
+            };
+            cpu.awake.wake(self.frame, range);
             cpu.ptlas.place(first, desc.copies, cell, zone);
             if initial {
                 self.placements.add(desc, first, partitions_src);
@@ -3619,16 +3714,13 @@ impl<'f> SceneWriter<'f> {
                     desc.copies,
                 ));
             }
-            (first, entry, run, choices)
+            (range, entry, run, choices)
         };
+        let first = range.first;
         if let Some(room) = entries {
             self.put_entries(room, first, entry, ranks);
         }
         let first_entry = entry;
-        let range = InstanceRange {
-            first,
-            count: desc.copies,
-        };
         let pose = desc.pose.unwrap_or(Pose {
             group: TransformGroupId(0),
             index: 0,
@@ -3658,7 +3750,7 @@ impl<'f> SceneWriter<'f> {
                 rt_range: half::f16::from_f32(desc.rt_range).to_bits(),
                 animation_range: half::f16::from_f32(desc.animation_range).to_bits(),
                 flags: desc.flags.0 & InstanceFlags::CONSUMER,
-                page_flags: 0,
+                page_flags: COPY_PLACED as u8,
                 pose_variants: pose.variants as u16,
                 pose_stride: pose.stride as u16,
                 debug_lod: 0,
@@ -3880,9 +3972,9 @@ impl<'f> SceneWriter<'f> {
                     animation_range: half::f16::from_f32(r.animation_range).to_bits(),
                     flags: flags & InstanceFlags::CONSUMER,
                     page_flags: if p.flags & Prototype::AGGREGATED != 0 {
-                        PAGE_COPY_AGGREGATED as u8
+                        (COPY_PLACED | PAGE_COPY_AGGREGATED) as u8
                     } else {
-                        0
+                        COPY_PLACED as u8
                     },
                     pose_variants: pose.map_or_default(|q| q.variants as u16),
                     pose_stride: pose.map_or_default(|q| q.stride as u16),
@@ -3923,6 +4015,16 @@ impl<'f> SceneWriter<'f> {
         let record = group.record(group_id);
         self.scene.put_group(cpu, group_room, group);
         let range = InstanceRange { first, count };
+        // Copies of an animated page read its motion's group, which has no aggregate.
+        let alone = if header.aggregate_start > 0.0 && motion.is_none() {
+            (protos.iter())
+                .filter(|p| p.flags & Prototype::AGGREGATED == 0)
+                .map(|p| p.records)
+                .sum()
+        } else {
+            count
+        };
+        let woken = blocks_of(range).min(alone);
         let seq = self.next_seq();
         let n = count * words(size_of::<InstanceGpu>());
         cpu.records
@@ -3945,6 +4047,8 @@ impl<'f> SceneWriter<'f> {
             masks,
             rows,
             poses: poses.clone(),
+            woken,
+            waits: false,
         });
         cpu.count_users(poses, 1);
         slots_out.copy_from_slice(cpu.ptlas.assignments(first, count));
@@ -4208,7 +4312,6 @@ impl<'f> SceneWriter<'f> {
         range: InstanceRange,
         records: &mut Vec<Record>,
     ) {
-        records.push(tables.wake(seq, range));
         let state = tables
             .slot_state
             .gpu()
@@ -4270,9 +4373,11 @@ impl<'f> SceneWriter<'f> {
         let (states_src, states) = self
             .window
             .slice::<SkinStateGpu>(self.device, desc.copies)?;
-        let (first, entry, emissive, run) = {
+        let (range, entry, emissive, run) = {
             let cpu = &mut *self.scene.cpu.lock().unwrap();
-            let first = self.scene.take_slots(cpu, self.device, desc.copies)?;
+            let first = self
+                .scene
+                .take_awake_slots(cpu, self.device, desc.copies, self.frame)?;
             let entry = match self.scene.take_skinned(cpu, self.device, desc.copies) {
                 Ok(entry) => entry,
                 Err(e) => {
@@ -4316,19 +4421,21 @@ impl<'f> SceneWriter<'f> {
                 };
             }
             cpu.hold_slots(groups, first, desc.copies);
+            let range = InstanceRange {
+                first,
+                count: desc.copies,
+            };
+            cpu.awake.wake(self.frame, range);
             cpu.hold_mask(desc.model, section_mask, desc.copies);
             cpu.ptlas.place_skinned(first, desc.copies);
             cpu.hold_copies((Shown::Model(desc.model), groups[1] != 0), desc.copies);
-            (first, entry, emissive, run)
+            (range, entry, emissive, run)
         };
+        let first = range.first;
         if let Some(room) = entries {
             self.put_entries(room, first, emissive, ranks);
         }
         let first_emissive = emissive;
-        let range = InstanceRange {
-            first,
-            count: desc.copies,
-        };
         self.push(Record::values(
             self.next_seq(),
             self.scene.tables.instances.gpu().offset(u64::from(first)),
@@ -4352,7 +4459,7 @@ impl<'f> SceneWriter<'f> {
                 rt_range: half::f16::from_f32(desc.rt_range).to_bits(),
                 animation_range: 0,
                 flags: (desc.flags.0 & InstanceFlags::CONSUMER) | InstanceFlags::SKINNED,
-                page_flags: 0,
+                page_flags: COPY_PLACED as u8,
                 pose_variants: 0,
                 pose_stride: 0,
                 debug_lod: 0,
@@ -4478,7 +4585,6 @@ impl<'f> SceneWriter<'f> {
                 mask: u32::from(InstanceFlags::CONSUMER) << shift | flagged,
             },
         });
-        self.push(self.scene.tables.wake(self.next_seq(), range));
     }
 
     /// Holds the copies of `range` at one DAG level or scales their errors, in raster and ray
