@@ -246,6 +246,12 @@ pub struct ProducerDesc<'a> {
     /// entry's materials displace as [`MaterialWriter::update`](crate::MaterialWriter::update)
     /// changes them.
     pub displacement_reach: f32,
+    /// The entry's linked displacement goes by the undisplaced point alone (its position, the segment
+    /// asked for there and the scene's data), so patches that share an edge displace its points to
+    /// the same bits. orr then leaves out the passes that join what differs there, and their memory.
+    /// One that reads a uv, a normal, a material or the patch's user word opens cracks where those
+    /// differ.
+    pub displaced_by_place: bool,
     /// A tessellated entry keeps four words for each vertex the tessellator makes, which its linked
     /// displacement leaves there (`DisplacedPoint.words`) for its linked surface to read at hits
     /// (`displaced_words`), so that a hit need not work out again what the vertices know.
@@ -312,6 +318,7 @@ impl Default for ProducerDesc<'_> {
             max_patch_vertices: 0,
             displacement: 0,
             displacement_reach: 0.0,
+            displaced_by_place: false,
             displaced_words: false,
             opacity: Opacity::Opaque,
             materials: &[],
@@ -863,6 +870,7 @@ pub(crate) fn build(
             desc.max_clusters,
             desc.max_vertices,
             desc.max_patch_clusters,
+            !desc.displaced_by_place,
             &mut take,
         )
     });
