@@ -774,6 +774,8 @@ struct Ran {
 /// What one frame's traversal of a scene reads.
 pub(crate) struct CutInputs {
     pub(crate) scene: GpuPtr<SceneRoot>,
+    /// The grid over the scene's awake blocks of slots.
+    pub(crate) awake: GpuPtr<DispatchArgs>,
     /// The thresholds, each with `visible_scale` in it.
     pub(crate) raster_pixels: f32,
     pub(crate) rt_pixels: f32,
@@ -1274,7 +1276,7 @@ impl Cuts {
         let roots = self.roots(device, window, f, TRAVERSE_RASTER, f.passes)?;
         let r0 = roots[0];
         list.begin_pass("raster candidates", false);
-        list.dispatch(p.get(k.raster_init), r0, thread_grid(f.slots));
+        list.dispatch_indirect(p.get(k.raster_init), r0, f.awake);
         step(list);
         if f.elements {
             let grid = self.args.offset(ARGS_ELEMENTS);
@@ -1328,7 +1330,6 @@ impl Cuts {
         let count = self.roots(device, window, f, flags, f.passes.max(levels))?;
         let fill = self.roots(device, window, f, flags | TRAVERSE_FILL, f.passes)?;
         let r0 = count[0];
-        let groups = |n: u32| thread_grid(n);
         list.begin_pass("traverse", false);
         let errors = if self.errors_unset { 32 * words } else { 0 };
         let cleared = self
@@ -1343,7 +1344,7 @@ impl Cuts {
             .max(4 * ADMIT_BUCKETS);
         list.dispatch(p.get(k.clear), r0, thread_grid(cleared));
         step(list);
-        list.dispatch(p.get(k.init), r0, groups(f.slots));
+        list.dispatch_indirect(p.get(k.init), r0, f.awake);
         step(list);
         let args = self.args;
         list.dispatch(p.get(k.list_args), r0, [1, 1, 1]);
