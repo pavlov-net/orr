@@ -17,8 +17,8 @@ use crate::shaders::patterns::{self as patterns_kernel, TemplatesRoot};
 use crate::shaders::subd_patches::{self as subd_kernel, SubdRoot};
 use crate::shaders::tessellate::{self as tessellate_kernel, TessRoot};
 use crate::shaders::tessellation::{
-    TESS_ARGS, TESS_ARGS_DICE, TESS_ARGS_PATCHES, TESS_ARGS_SPLIT, TESS_ARGS_WELD,
-    TESS_BATCH_BYTES, TESS_COUNTERS, TESS_CUTS, TESS_SPLITS,
+    DICE_PACK, TESS_ARGS, TESS_ARGS_DICE, TESS_ARGS_PATCHES, TESS_ARGS_SIGHT, TESS_ARGS_SPLIT,
+    TESS_ARGS_WELD, TESS_BATCH_BYTES, TESS_COUNTERS, TESS_CUTS, TESS_SPLITS,
 };
 use crate::shaders::types::{
     PatchItem, PatternGpu, PatternTable, SubdCopyGpu, TessGpu, TessStateGpu,
@@ -262,7 +262,7 @@ pub(crate) struct EntryTess {
 pub(crate) struct Layout {
     queue: [u64; 2],
     dice: u64,
-    small: u64,
+    packs: [u64; DICE_PACK as usize],
     batched: u64,
     undisplaced: u64,
     weld: u64,
@@ -271,33 +271,43 @@ pub(crate) struct Layout {
     pub(crate) args: u64,
     queue_capacity: u32,
     dice_capacity: u32,
+    /// 0 for an entry whose vertices need no weld.
     pub(crate) weld_slots: u32,
 }
 
 impl Layout {
     /// Takes the pieces for `max_clusters` generated clusters over `max_vertices`
-    /// vertices, diced from `max_patch_clusters` patch clusters, from `take`, which hands out
-    /// 16-aligned offsets.
+    /// vertices, diced from `max_patch_clusters` patch clusters and joined on patch edges with
+    /// `weld`, from `take`, which hands out 16-aligned offsets.
     pub(crate) fn new(
         max_clusters: u32,
         max_vertices: u32,
         max_patch_clusters: u32,
+        weld: bool,
         take: &mut dyn FnMut(u64) -> u64,
     ) -> Self {
         let item = size_of::<PatchItem>() as u64;
         let queue_capacity = max_clusters.max(1);
         // A batch takes up to two dice list items for its one cluster.
         let dice_capacity = queue_capacity.saturating_add(max_patch_clusters);
-        let weld_slots = (2 * max_vertices).max(64).next_power_of_two();
+        let weld_slots = if weld {
+            (2 * max_vertices).max(64).next_power_of_two()
+        } else {
+            0
+        };
         Self {
             queue: [
                 take(item * u64::from(queue_capacity)),
                 take(item * u64::from(queue_capacity)),
             ],
             dice: take(item * u64::from(dice_capacity)),
-            small: take(item * u64::from(dice_capacity)),
+            packs: std::array::from_fn(|_| take(4 * u64::from(dice_capacity))),
             batched: take(u64::from(TESS_BATCH_BYTES) * u64::from(max_patch_clusters)),
-            undisplaced: take(16 * u64::from(max_vertices)),
+            undisplaced: take(if weld {
+                16 * u64::from(max_vertices)
+            } else {
+                0
+            }),
             weld: take(4 * u64::from(weld_slots)),
             weld_owner: take(8 * u64::from(weld_slots)),
             counters: take(4 * u64::from(TESS_COUNTERS)),
@@ -317,7 +327,7 @@ impl Layout {
         TessGpu {
             queue: self.queue.map(|o| at(o).cast()),
             dice: at(self.dice).cast(),
-            small: at(self.small).cast(),
+            packs: self.packs.map(|o| at(o).cast()),
             undisplaced: at(self.undisplaced).cast(),
             weld: at(self.weld).cast(),
             weld_owner: at(self.weld_owner).cast(),
@@ -327,7 +337,7 @@ impl Layout {
             batched: at(self.batched),
             queue_capacity: self.queue_capacity,
             dice_capacity: self.dice_capacity,
-            weld_mask: self.weld_slots - 1,
+            weld_mask: self.weld_slots.saturating_sub(1),
             reach,
         }
     }
@@ -342,6 +352,7 @@ pub(crate) struct TessKernels {
     patches: PipelineId,
     args: PipelineId,
     split: PipelineId,
+    sight: PipelineId,
     dice: PipelineId,
     weld_clear: PipelineId,
     weld: PipelineId,
@@ -371,6 +382,7 @@ impl TessKernels {
             patches: c("patches")?,
             args: c("args")?,
             split: c("split")?,
+            sight: c("sight")?,
             dice: c("dice")?,
             weld_clear: c("weld_clear")?,
             weld: c("weld")?,
@@ -477,22 +489,33 @@ pub(crate) fn record(
     }
     to_indirect(list);
     for (j, &r) in jobs.iter().zip(base) {
+        list.dispatch_indirect(p.get(k.sight), r, grid(j, TESS_ARGS_SIGHT));
+    }
+    to_compute(list);
+    for (j, &r) in jobs.iter().zip(base) {
         list.dispatch_indirect(p.get(k.dice), r, grid(j, TESS_ARGS_DICE));
+    }
+    let welds: Vec<_> = (jobs.iter().zip(base))
+        .filter(|(j, _)| j.tess.weld_slots > 0)
+        .collect();
+    for &(j, &r) in &welds {
         list.dispatch(p.get(k.weld_clear), r, thread_grid(j.tess.weld_slots));
     }
     to_compute(list);
-    for &r in base {
-        list.dispatch(p.get(k.weld_args), r, [1, 1, 1]);
+    if !welds.is_empty() {
+        for &(_, &r) in &welds {
+            list.dispatch(p.get(k.weld_args), r, [1, 1, 1]);
+        }
+        to_indirect(list);
+        for &(j, &r) in &welds {
+            list.dispatch_indirect(p.get(k.weld), r, grid(j, TESS_ARGS_WELD));
+        }
+        to_compute(list);
+        for &(j, &r) in &welds {
+            list.dispatch_indirect(p.get(k.weld_apply), r, grid(j, TESS_ARGS_WELD));
+        }
+        to_compute(list);
     }
-    to_indirect(list);
-    for (j, &r) in jobs.iter().zip(base) {
-        list.dispatch_indirect(p.get(k.weld), r, grid(j, TESS_ARGS_WELD));
-    }
-    to_compute(list);
-    for (j, &r) in jobs.iter().zip(base) {
-        list.dispatch_indirect(p.get(k.weld_apply), r, grid(j, TESS_ARGS_WELD));
-    }
-    to_compute(list);
     for &r in base {
         list.dispatch(p.get(k.finish), r, [1, 1, 1]);
     }

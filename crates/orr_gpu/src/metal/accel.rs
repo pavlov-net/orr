@@ -204,17 +204,22 @@ impl Shared {
     fn build_sizes(&self, desc: &MTL4AccelerationStructureDescriptor) -> RtasSizes {
         let base: &MTLAccelerationStructureDescriptor = desc;
         let sizes = self.device.accelerationStructureSizesWithDescriptor(base);
-        // SAFETY: a size Metal just reported.
-        let placed = unsafe {
-            self.device
-                .heapAccelerationStructureSizeAndAlignWithSize(sizes.accelerationStructureSize)
-        };
         RtasSizes {
-            result_max: placed.size as u64,
+            result_max: self.accel_bytes(sizes.accelerationStructureSize as u64),
             scratch: sizes
                 .buildScratchBufferSize
                 .max(sizes.refitScratchBufferSize) as u64,
         }
+    }
+
+    /// Bytes a structure of `size` takes in a block.
+    pub(crate) fn accel_bytes(&self, size: u64) -> u64 {
+        // SAFETY: any size is valid to ask about.
+        let placed = unsafe {
+            self.device
+                .heapAccelerationStructureSizeAndAlignWithSize(size as usize)
+        };
+        placed.size as u64
     }
 
     /// Sizes of what stands in for a cluster BLAS.
@@ -369,33 +374,47 @@ impl CommandList<'_> {
     /// Writes the bytes `a` compacts into to `dst`, once its build has completed on the GPU.
     pub fn classic_compacted_size(&mut self, a: &ClassicAs, dst: GpuPtr<u64>) {
         self.queue.shared.locate(dst.address(), 8);
+        self.compacted_sizes(&[a], dst);
+    }
+
+    /// Writes the bytes each of `from` compacts into to `dst`, once they are built on the GPU.
+    pub(crate) fn compacted_sizes(&mut self, from: &[&ClassicAs], dst: GpuPtr<u64>) {
         self.barrier(Stages::AS_BUILD, Stages::AS_BUILD, Hazards::empty());
-        let (raw, dst) = (a.raw.clone(), dst.address().0);
-        self.compute(move |e, _| {
-            // SAFETY: the structure is live, and `dst` lies within a live buffer (checked by
-            // `locate`).
-            unsafe {
-                e.writeCompactedAccelerationStructureSize_toBuffer(&raw, range(dst, 8));
-            }
-        });
-        self.keep.push(Box::new(a.raw.clone()));
+        for (i, a) in from.iter().enumerate() {
+            let (raw, dst) = (a.raw.clone(), dst.offset(i as u64).address().0);
+            self.compute(move |e, _| {
+                // SAFETY: the structure is live, and `dst` lies within a live buffer.
+                unsafe {
+                    e.writeCompactedAccelerationStructureSize_toBuffer(&raw, range(dst, 8));
+                }
+            });
+            self.keep.push(Box::new(a.raw.clone()));
+        }
         self.barrier(Stages::AS_BUILD, Stages::ALL, Hazards::empty());
     }
 
     /// Copies `src` into `dst`, created with at least its compacted size.
     pub fn compact_classic(&mut self, dst: &ClassicAs, src: &ClassicAs) {
-        self.barrier(Stages::AS_BUILD, Stages::AS_BUILD, Hazards::empty());
-        let (s, d) = (src.raw.clone(), dst.raw.clone());
-        self.compute(move |e, _| {
-            // SAFETY: both structures are live until the submit completes.
-            unsafe { e.copyAndCompactAccelerationStructure_toAccelerationStructure(&s, &d) };
-        });
-        self.keep.push(Box::new(src.raw.clone()));
-        self.keep.push(Box::new(dst.raw.clone()));
-        self.barrier(Stages::AS_BUILD, Stages::ALL, Hazards::ACCEL_STRUCT);
+        self.compact(&[(dst, src)]);
         if let (Some(to), Some(from)) = (&dst.tlas, &src.tlas) {
             to.follow(self, dst.id, from);
         }
+    }
+
+    /// Copies the second of each of `pairs` into the first, created with at least its compacted
+    /// size.
+    pub(crate) fn compact(&mut self, pairs: &[(&ClassicAs, &ClassicAs)]) {
+        self.barrier(Stages::AS_BUILD, Stages::AS_BUILD, Hazards::empty());
+        for (dst, src) in pairs {
+            let (s, d) = (src.raw.clone(), dst.raw.clone());
+            self.compute(move |e, _| {
+                // SAFETY: both structures are live until the submit completes.
+                unsafe { e.copyAndCompactAccelerationStructure_toAccelerationStructure(&s, &d) };
+            });
+            self.keep.push(Box::new(src.raw.clone()));
+            self.keep.push(Box::new(dst.raw.clone()));
+        }
+        self.barrier(Stages::AS_BUILD, Stages::ALL, Hazards::ACCEL_STRUCT);
     }
 }
 
