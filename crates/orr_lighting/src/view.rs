@@ -26,6 +26,7 @@ use crate::media::{
     shows_media,
 };
 use crate::scene::{FRAME_SLOTS, Ring, device_local};
+use crate::scratch::{Range, Scratch, Tenant};
 use crate::shaders::dielectric::tiles;
 use crate::shaders::guides::{frost, overlay_front};
 use crate::shaders::light_sampling::local;
@@ -747,14 +748,17 @@ pub struct LightingView {
     local: Allocation<LocalLights>,
     local_tiles: [u32; 2],
     _slots: ImageSlots,
-    /// The layer memory: each pixel's first layer for the guide
-    /// resolve, the traced tiles and their arguments (`layer_tile_bits` in `path.slang`), from the
+    /// What the froxel light pass and the paths take in turn.
+    pub(crate) scratch: Scratch,
+    /// The layer memory in it: each pixel's first layer for the guide resolve, the traced tiles and their arguments (`layer_tile_bits` in `path.slang`), from the
     /// first frame that runs the layer guides on, and the frosted-glass term's backgrounds from the
     /// first that takes that term; the frame that last wrote it, and whether it kept the term's
     /// inputs.
-    layers: Option<Allocation<LayerGuide>>,
+    layers: Option<Arc<[Range]>>,
     layers_frame: Option<u64>,
     layers_frost: bool,
+    /// A frame has kept the term's inputs.
+    layers_frosted: bool,
     layer_tile_roots: Ring<LayerTilesRoot>,
     local_roots: Ring<local::Root>,
     guide_roots: Ring<GuideRoot>,
@@ -933,9 +937,11 @@ impl LightingView {
             local,
             local_tiles,
             _slots: slots,
+            scratch: Scratch::default(),
             layers: None,
             layers_frame: None,
             layers_frost: false,
+            layers_frosted: false,
             layer_tile_roots: Ring::new(device, "layer tile roots")?,
             local_roots: Ring::new(device, "local light sampler roots")?,
             guide_roots: Ring::new(device, "guide roots")?,
@@ -1165,20 +1171,18 @@ impl LightingView {
         self.layers
             .as_ref()
             .filter(|_| self.layers_frame == Some(frame))
-            .map_or(GpuPtr::NULL, Allocation::gpu)
+            .map_or(GpuPtr::NULL, |l| l[0].gpu())
     }
 
     /// The layer memory for a frame that runs the layer guides, with the frosted-glass term's
-    /// backgrounds where `frosts`. A frame writes what it reads of it, so memory made again for
-    /// the backgrounds starts empty.
+    /// backgrounds where `frosts`, which keep their room from then on.
     fn layer_memory(&mut self, frosts: bool) -> Result<GpuPtr<LayerGuide>, Error> {
-        let guides = LayerMemory::new(self.extent, frosts).guides;
-        let held = self.layers.take().filter(|l| l.len() >= guides);
-        let layers = match held {
-            Some(layers) => layers,
-            None => device_local(&self.device, guides, "layer guides")?,
-        };
-        Ok(self.layers.insert(layers).gpu())
+        self.layers_frosted |= frosts;
+        let bytes = LayerMemory::new(self.extent, self.layers_frosted).bytes;
+        let layers = self
+            .scratch
+            .place(&self.device, Tenant::LayerGuides, &[bytes])?;
+        Ok(self.layers.insert(layers)[0].gpu())
     }
 
     /// The background layer's storage view when the background dispatch of `frame` wrote it.
@@ -1223,8 +1227,7 @@ impl LightingView {
 
 /// Where the parts of a view's layer memory lie (`layer_tile_bits` in `path.slang`).
 struct LayerMemory {
-    /// Guides of room the memory takes.
-    guides: u64,
+    bytes: u64,
     /// Bytes from its start to the tile count, then the workgroups of the layer guides'
     /// dispatch over the listed tiles.
     args: u64,
@@ -1238,7 +1241,7 @@ impl LayerMemory {
         let args = guide * pixels + 8 * tiles;
         let backgrounds = if frosts { 4 * pixels } else { 0 };
         Self {
-            guides: (args + 4 * 4 + backgrounds).div_ceil(guide),
+            bytes: args + 4 * 4 + backgrounds,
             args,
         }
     }
@@ -3063,8 +3066,13 @@ impl LightingKernels {
         } else {
             view.launched.drop_full();
         }
-        view.launched
-            .view(&view.device, view.extent, view_parts, view_sparse)?;
+        view.launched.view(
+            &view.device,
+            &mut view.scratch,
+            view.extent,
+            view_parts,
+            view_sparse,
+        )?;
         let replays = view.launched.clear_replays(list);
         // Nothing orders the launches of one source's paths after another's, so they may run side by
         // side: all that orders work before a launch comes before both.
@@ -3177,8 +3185,13 @@ impl LightingKernels {
                 view.launched
                     .full(&view.device, view.extent, apart, parts, sparse(&set))?
             } else {
-                view.launched
-                    .view(&view.device, view.extent, parts, sparse(&set))?
+                view.launched.view(
+                    &view.device,
+                    &mut view.scratch,
+                    view.extent,
+                    parts,
+                    sparse(&set),
+                )?
             };
             paths.record(
                 list,
@@ -3309,6 +3322,7 @@ impl LightingKernels {
             view.launched_photons = None;
             view.launched_photons = Some(SourceMemory::new(
                 &view.device,
+                None,
                 slots,
                 SlotLayout::photon(),
                 parts,

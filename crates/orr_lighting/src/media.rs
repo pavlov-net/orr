@@ -2,6 +2,7 @@
 //! aerial-perspective LUT past it, and media apply.
 
 use std::mem::offset_of;
+use std::sync::Arc;
 
 use orr_gpu::{
     self, AddressMode, Allocation, CommandList, ComputePipeline, DEFAULT_MEDIUM, Device, Filter,
@@ -13,6 +14,7 @@ use orr_scene::{MaterialId, SceneFeatures};
 
 use crate::launch::{ListedLaunches, PathPipeline};
 use crate::scene::{FRAME_SLOTS, Ring, Roots};
+use crate::scratch::{Range, Scratch, Tenant};
 use crate::shaders::froxels::FROXEL_BATCHES;
 use crate::shaders::media::{aerial, froxel};
 use crate::shaders::rays::JOB_USER_BITS;
@@ -197,47 +199,47 @@ struct LightNeeds {
     walk_slots: Option<u32>,
 }
 
-/// A view's froxel light pass's list, records and shadow rays, which its batches take one after the
-/// other: all but the list have room for [`batch_froxels`]. What only some scenes need is made at the
-/// first frame that needs it and kept from there on.
+/// A view's froxel light pass's list, records and shadow rays in the view's [`Scratch`], which its
+/// batches take one after the other. What only some scenes need takes room from the first frame that
+/// needs it on.
 struct LightRecords {
     /// The grid and the most rays per froxel they are for.
     grid: [u32; 3],
     ray_count: u32,
-    /// The froxels the light pass lights, as `froxels`' `froxel_index`, each batch's after the one's
-    /// before, and per listed froxel of a batch the light pass's record.
-    lit: Allocation<u32>,
-    rays: Allocation<FroxelRays>,
-    /// Per shadow ray, with room for `Shape::rays` per froxel: its job and its result.
-    jobs: Allocation<RayJob>,
-    results: Allocation<ShadowResult>,
-    /// Per listed froxel, what its local winner's coat and fuzz pass.
-    view_layers: Option<Allocation<[f32; 3]>>,
-    interiors: Option<InteriorRecords>,
-    retraces: Option<RetraceRecords>,
+    /// What the frames so far needed.
+    held: LightNeeds,
+    ranges: Arc<[Range]>,
+    at: LightRanges,
     walks: Option<WalkRecords>,
 }
 
-/// What finds the interiors around the light pass's sample points.
-struct InteriorRecords {
+/// Where [`LightRecords`] lie, null for those no frame needed. All but `lit` have room for
+/// [`batch_froxels`].
+struct LightRanges {
+    /// The froxels the light pass lights, as `froxels`' `froxel_index`, each batch's after the one's
+    /// before, and per listed froxel of a batch the light pass's record.
+    lit: GpuPtr<u32>,
+    rays: GpuPtr<FroxelRays>,
+    /// Per shadow ray, with room for `Shape::rays` per froxel: its job and its result.
+    jobs: GpuPtr<RayJob>,
+    results: GpuPtr<ShadowResult>,
+    /// Per listed froxel, what its local winner's coat and fuzz pass.
+    view_layers: GpuPtr<[f32; 3]>,
     /// Per listed froxel, the interiors around its sample point.
-    around: Allocation<EyeInterior>,
+    around: GpuPtr<EyeInterior>,
     /// Per column, the surfaces of interiors its ray crosses and the end of their list,
     /// `EYE_CROSSING_SLOTS` entries of two words.
-    crossings: Allocation<u32>,
+    crossings: GpuPtr<u32>,
+    /// Per shadow ray, its full handling's result, the list of those the thin tracer flagged and
+    /// that of the jobs that walk.
+    full: GpuPtr<ShadowFull>,
+    flagged: GpuPtr<u32>,
+    walks: GpuPtr<u32>,
 }
 
-/// Per shadow ray of the light pass, its full handling's result and the list of those the thin
-/// tracer flagged.
-struct RetraceRecords {
-    full: Allocation<ShadowFull>,
-    flagged: Allocation<u32>,
-}
-
-/// Per shadow ray of the light pass room for the jobs that walk, and per batch the extent of their
-/// launch and what names them to the light pass, `slots` walks at most.
+/// Per batch the extent of the launch of the jobs that walk and what names them to the light pass,
+/// `slots` walks at most.
 struct WalkRecords {
-    jobs: Allocation<u32>,
     slices: Allocation<RayList>,
     list: Allocation<FroxelWalkList>,
     slots: u32,
@@ -252,27 +254,38 @@ fn batch_froxels([columns, rows, slices]: [u32; 3]) -> u64 {
     u64::from(columns) * u64::from(rows) * u64::from(slices.div_ceil(2))
 }
 
+impl LightNeeds {
+    /// What a light pass of `self` or of `other` needs, with the walks of `self`.
+    fn or(self, other: Self) -> Self {
+        Self {
+            interiors: self.interiors || other.interiors,
+            retraces: self.retraces || other.retraces,
+            view_layers: self.view_layers || other.view_layers,
+            walk_slots: self.walk_slots.or(other.walk_slots),
+        }
+    }
+}
+
 impl LightRecords {
-    /// The records every light pass of `shape` needs.
-    fn new(device: &Device, shape: Shape) -> Result<Self, Error> {
-        let froxels = batch_froxels(shape.grid);
-        if froxels > 1 << JOB_USER_BITS {
+    /// The records of a light pass of `shape` whose frame `needs` them.
+    fn new(
+        device: &Device,
+        scratch: &mut Scratch,
+        shape: Shape,
+        needs: LightNeeds,
+    ) -> Result<Self, Error> {
+        if batch_froxels(shape.grid) > 1 << JOB_USER_BITS {
             return Err(Error::Settings(
                 "the view's extent and media.slices must give at most 2^27 froxels",
             ));
         }
-        let rays = froxels * u64::from(shape.rays);
-        let kind = MemoryKind::DeviceLocal;
+        let ranges = Self::place(device, scratch, shape.grid, shape.rays, needs)?;
         Ok(Self {
             grid: shape.grid,
             ray_count: shape.rays,
-            lit: device.gpu_malloc(kind, froxels * BATCHES as u64, "lit froxels")?,
-            rays: device.gpu_malloc(kind, froxels, "froxel rays")?,
-            jobs: device.gpu_malloc(kind, rays, "froxel ray jobs")?,
-            results: device.gpu_malloc(kind, rays, "froxel ray results")?,
-            view_layers: None,
-            interiors: None,
-            retraces: None,
+            held: needs,
+            at: LightRanges::of(&ranges),
+            ranges,
             walks: None,
         })
     }
@@ -282,44 +295,60 @@ impl LightRecords {
         self.grid == shape.grid && self.ray_count == shape.rays
     }
 
-    /// Makes what `needs` asks for that no frame before did; each batch's walks count in `walks`.
+    /// The ranges of [`LightRanges`] in its order.
+    fn place(
+        device: &Device,
+        scratch: &mut Scratch,
+        grid: [u32; 3],
+        ray_count: u32,
+        needs: LightNeeds,
+    ) -> Result<Arc<[Range]>, Error> {
+        let froxels = batch_froxels(grid);
+        let rays = froxels * u64::from(ray_count);
+        let crossings = u64::from(grid[0]) * u64::from(grid[1]) * u64::from(EYE_CROSSING_SLOTS) * 2;
+        let only = |needed: bool, bytes: u64| if needed { bytes } else { 0 };
+        let word = size_of::<u32>() as u64;
+        let bytes = [
+            froxels * BATCHES as u64 * word,
+            froxels * size_of::<FroxelRays>() as u64,
+            rays * size_of::<RayJob>() as u64,
+            rays * size_of::<ShadowResult>() as u64,
+            only(needs.view_layers, froxels * size_of::<[f32; 3]>() as u64),
+            only(needs.interiors, froxels * size_of::<EyeInterior>() as u64),
+            only(needs.interiors, crossings * word),
+            only(needs.retraces, rays * size_of::<ShadowFull>() as u64),
+            only(needs.retraces, rays * word),
+            only(needs.walk_slots.is_some(), rays * word),
+        ];
+        scratch.place(device, Tenant::FroxelLight, &bytes)
+    }
+
+    /// Makes room for what `needs` asks for beside what frames before did; each batch's walks count
+    /// in `walks`.
     fn hold(
         &mut self,
         device: &Device,
+        scratch: &mut Scratch,
         needs: LightNeeds,
         walks: [GpuPtr<RayList>; BATCHES],
     ) -> Result<(), Error> {
-        let kind = MemoryKind::DeviceLocal;
-        let (froxels, rays) = (self.rays.len(), self.jobs.len());
-        if needs.interiors && self.interiors.is_none() {
-            let columns = u64::from(self.grid[0]) * u64::from(self.grid[1]);
-            self.interiors = Some(InteriorRecords {
-                around: device.gpu_malloc(kind, froxels, "froxel interiors")?,
-                crossings: device.gpu_malloc(
-                    kind,
-                    columns * u64::from(EYE_CROSSING_SLOTS) * 2,
-                    "froxel column crossings",
-                )?,
-            });
-        }
-        if needs.view_layers && self.view_layers.is_none() {
-            self.view_layers = Some(device.gpu_malloc(kind, froxels, "froxel view layers")?);
-        }
-        if needs.retraces && self.retraces.is_none() {
-            self.retraces = Some(RetraceRecords {
-                full: device.gpu_malloc(kind, rays, "froxel full ray results")?,
-                flagged: device.gpu_malloc(kind, rays, "froxel flagged rays")?,
-            });
+        self.held = needs.or(self.held);
+        let ranges = Self::place(device, scratch, self.grid, self.ray_count, self.held)?;
+        let moved = !Arc::ptr_eq(&ranges, &self.ranges);
+        if moved {
+            self.at = LightRanges::of(&ranges);
+            self.ranges = ranges;
         }
         if let Some(slots) = needs.walk_slots
-            && self.walks.as_ref().is_none_or(|w| w.slots != slots)
+            && (moved || self.walks.as_ref().is_none_or(|w| w.slots != slots))
         {
-            let (jobs, slices) = match self.walks.take() {
-                Some(w) => (w.jobs, w.slices),
-                None => (
-                    device.gpu_malloc(kind, rays, "froxel walks")?,
-                    device.gpu_malloc(kind, BATCHES as u64, "froxel walk launch")?,
-                ),
+            let slices = match self.walks.take() {
+                Some(w) => w.slices,
+                None => device.gpu_malloc(
+                    MemoryKind::DeviceLocal,
+                    BATCHES as u64,
+                    "froxel walk launch",
+                )?,
             };
             // Frames before may still read theirs.
             let mut list =
@@ -327,20 +356,52 @@ impl LightRecords {
             for (b, batch) in list.as_mut_slice().expect("mapped").iter_mut().enumerate() {
                 *batch = FroxelWalkList {
                     list: walks[b],
-                    jobs: jobs.gpu(),
+                    jobs: self.at.walks,
                     slices: slices.gpu().offset(b as u64),
                     slots,
                     launches: WALK_LAUNCHES,
                 };
             }
             self.walks = Some(WalkRecords {
-                jobs,
                 slices,
                 list,
                 slots,
             });
         }
         Ok(())
+    }
+}
+
+impl LightRanges {
+    /// The records in the ranges [`LightRecords::place`] made.
+    fn of(ranges: &[Range]) -> Self {
+        let [
+            lit,
+            rays,
+            jobs,
+            results,
+            view_layers,
+            around,
+            crossings,
+            full,
+            flagged,
+            walks,
+        ] = ranges
+        else {
+            unreachable!("a range per record");
+        };
+        Self {
+            lit: lit.gpu(),
+            rays: rays.gpu(),
+            jobs: jobs.gpu(),
+            results: results.gpu(),
+            view_layers: view_layers.gpu(),
+            around: around.gpu(),
+            crossings: crossings.gpu(),
+            full: full.gpu(),
+            flagged: flagged.gpu(),
+            walks: walks.gpu(),
+        }
     }
 }
 
@@ -798,9 +859,7 @@ impl MediaKernels {
         let slot = (pass.frame % FRAME_SLOTS as u64) as usize;
         let v = media.volumes.as_ref();
         let light = v.and_then(|v| v.light.as_ref());
-        let interiors = light
-            .and_then(|l| l.interiors.as_ref())
-            .filter(|_| needs.interiors);
+        let interiors = light.filter(|_| needs.interiors);
         let (cur, prev) = (media.current, 1 - media.current);
         let store = |t: Option<&Volume>| t.map_or(StorageImageIndex::NONE, |t| t.store);
         // This frame's storage view and the last frame's sampled view.
@@ -853,20 +912,19 @@ impl MediaKernels {
             queue: media.queue.gpu(),
             batch: media.batch(b),
             lit: light.map_or(GpuPtr::NULL, |l| {
-                l.lit.gpu().offset(b as u64 * batch_froxels(l.grid))
+                l.at.lit.offset(b as u64 * batch_froxels(l.grid))
             }),
-            around: interiors.map_or(GpuPtr::NULL, |i| i.around.gpu()),
-            rays: light.map_or(GpuPtr::NULL, |l| l.rays.gpu()),
+            around: interiors.map_or(GpuPtr::NULL, |l| l.at.around),
+            rays: light.map_or(GpuPtr::NULL, |l| l.at.rays),
             view_layers: light
-                .and_then(|l| l.view_layers.as_ref())
                 .filter(|_| needs.view_layers)
-                .map_or(GpuPtr::NULL, Allocation::gpu),
+                .map_or(GpuPtr::NULL, |l| l.at.view_layers),
             trace: media.trace_roots.at(slot * BATCHES + b),
             walks: light
                 .and_then(|l| l.walks.as_ref())
                 .filter(|_| walking)
                 .map_or(GpuPtr::NULL, |w| w.list.gpu().offset(b as u64)),
-            crossings: interiors.map_or(GpuPtr::NULL, |i| i.crossings.gpu()),
+            crossings: interiors.map_or(GpuPtr::NULL, |l| l.at.crossings),
         }
     }
 
@@ -899,15 +957,14 @@ impl MediaKernels {
         pass: &ViewPass,
     ) -> ShadowTraceRoot {
         let light = media.volumes.as_ref().and_then(|v| v.light.as_ref());
-        let retraces = light.and_then(|l| l.retraces.as_ref());
         ShadowTraceRoot {
             scene: pass.scene,
             view: pass.view,
             overflows: scene.shadow_overflows(),
-            jobs: light.map_or(GpuPtr::NULL, |l| l.jobs.gpu()),
-            results: light.map_or(GpuPtr::NULL, |l| l.results.gpu()),
-            full: retraces.map_or(GpuPtr::NULL, |r| r.full.gpu()),
-            flagged: retraces.map_or(GpuPtr::NULL, |r| r.flagged.gpu()),
+            jobs: light.map_or(GpuPtr::NULL, |l| l.at.jobs),
+            results: light.map_or(GpuPtr::NULL, |l| l.at.results),
+            full: light.map_or(GpuPtr::NULL, |l| l.at.full),
+            flagged: light.map_or(GpuPtr::NULL, |l| l.at.flagged),
             lists: media.list(b, offset_of!(FroxelBatch, jobs)),
         }
     }
@@ -969,7 +1026,7 @@ impl MediaKernels {
     ) -> Result<(), Error> {
         let extent = view.extent();
         let reset = view.history_reset();
-        let media = &mut view.media;
+        let (media, scratch) = (&mut view.media, &mut view.scratch);
         let settings = &lighting.media;
         let readers = self.readers(pass, lighting);
         if pass.particle_lighting {
@@ -1039,9 +1096,10 @@ impl MediaKernels {
                 let device = scene.device();
                 let records = match v.light.take() {
                     Some(records) => records,
-                    None => LightRecords::new(device, shape)?,
+                    None => LightRecords::new(device, scratch, shape, needs)?,
                 };
-                v.light.insert(records).hold(device, needs, walk_lists)?;
+                let records = v.light.insert(records);
+                records.hold(device, scratch, needs, walk_lists)?;
             }
             if fresh
                 || reset
@@ -1054,6 +1112,9 @@ impl MediaKernels {
             grid = shape.grid;
         } else {
             media.volumes = None;
+        }
+        if media.volumes.as_ref().is_none_or(|v| v.light.is_none()) {
+            scratch.place(scene.device(), Tenant::FroxelLight, &[])?;
         }
         media.near_range = near_range;
         media.camera_medium = lighting.camera_medium;
