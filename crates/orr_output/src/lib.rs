@@ -124,7 +124,7 @@ pub use hooks::{
 };
 #[cfg(all(feature = "metalfx", target_vendor = "apple"))]
 pub use metalfx_backend::MetalFx;
-pub use motion_blur::{MOTION_BLUR_MAX_RADIUS, MotionBlurPass};
+pub use motion_blur::MotionBlurPass;
 #[cfg(all(feature = "oidn", not(target_vendor = "apple")))]
 pub use oidn_backend::Oidn;
 pub use orr_color::Primaries;

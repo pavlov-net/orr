@@ -88,6 +88,9 @@ public struct OverlayFrontRoot
     TextureIndex overlay;        // the premultiplied overlay; NONE without one
     uint width;
     uint height;
+    uint* turning;               // `GBufferGpu.turning`, or null
+    uint _pad0;
+    uint _pad1;
 }
 
 // `c`, scaled where its largest channel is over `limit` so that it lands there.

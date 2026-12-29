@@ -1062,12 +1062,13 @@ impl OutputKernels {
             view.motion_blur = None;
             return Ok(false);
         }
+        let turns = pass.turns != TextureIndex::NONE;
         if view
             .motion_blur
             .as_ref()
-            .is_none_or(|t| t.extent() != pass.extent)
+            .is_none_or(|t| t.extent() != pass.extent || t.turns() != turns)
         {
-            view.motion_blur = Some(MotionBlurTargets::new(&view.device, pass.extent)?);
+            view.motion_blur = Some(MotionBlurTargets::new(&view.device, pass.extent, turns)?);
         }
         if pass.camera_cut {
             return Ok(false);
@@ -1078,7 +1079,7 @@ impl OutputKernels {
         }
         let root = MotionBlurKernels::root(targets, pass, chain);
         let root = view.roots(pass.frame).put(MOTION_BLUR_ROOT, &root);
-        self.motion_blur.record(list, root, pass.extent);
+        self.motion_blur.record(list, root, pass.extent, turns);
         *chain = chain.swapped();
         Ok(true)
     }

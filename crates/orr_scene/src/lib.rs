@@ -157,7 +157,7 @@ pub use producer::{
 };
 pub use producer_blocks::{BLOCK_CLUSTERS, ClusterBlocks};
 pub use ptlas::RtStats;
-pub use raster::DEPTH_CHANGE;
+pub use raster::{DEPTH_CHANGE, turn_requests, turns_index};
 pub use residency::{ClassStats, RequestSource, ResidencyClass, ResidencyStats};
 pub use scene::{
     ChosenInstancesDesc, CopyVariant, DebugLod, EnvironmentData, GroupKind, GroupWriter,

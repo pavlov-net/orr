@@ -4736,7 +4736,7 @@ impl Paths {
         let mut list = render().command_list().unwrap();
         list.barrier(Stages::ALL, Stages::COMPUTE, Hazards::empty());
         self.kernels
-            .record_overlay_front(&mut list, &mut bed.target, overlay);
+            .record_overlay_front(&mut list, &mut bed.target, overlay, GpuPtr::NULL);
         let view = bed.view();
         let depth = view.overlay_depth().expect("the frame kept no front layer");
         let motion = view

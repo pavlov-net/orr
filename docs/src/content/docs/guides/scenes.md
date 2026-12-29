@@ -133,6 +133,25 @@ slots[0] = Affine3::from_translation(pos).into();
 orr automatically compares each frame's transform with the previous frame's to compute motion
 vectors (used by DLSS/MetalFX ray reconstruction, frame generation, and motion blur).
 
+Motion blur follows turning objects (wheels, propellers, a tumbling crate) along their arcs. It works
+out the turn and its center from the transforms of the last three frames, so a rolling wheel needs
+nothing from you, wherever its mesh has its origin. Transforms can't show a turn of half a
+revolution or more in one frame, since the shorter way round looks the same. For those, say how fast
+the entry turns with [`SceneWriter::spins`](/rust/orr_scene/scenewriter/):
+
+```rust
+use orr::scene::SpinGpu;
+
+// 40 revolutions a second about the propeller's own z axis, through its origin.
+let axis = rotation * Vec3::Z;
+w.spins(group, 0, 1)?[0] = SpinGpu {
+    pivot: [0.0; 3],
+    rate: (axis * 40.0 * std::f32::consts::TAU).to_array(),
+};
+```
+
+A spin holds until you write the entry's spin again. A `rate` of zero goes back to the transforms.
+
 If an object teleports rather than moving smoothly (so it shouldn't smear across the screen),
 use `w.transforms_without_motion(group, first, count)` instead.
 
