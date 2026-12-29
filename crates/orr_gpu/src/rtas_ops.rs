@@ -51,7 +51,8 @@ pub enum RtasOp {
     /// Cluster BLAS over CLAS addresses, from [`ClusterBlas`](crate::rtas::ClusterBlas) records.
     BuildClusterBlas,
     /// Copies CLAS, templates or cluster BLAS to new addresses, from
-    /// [`Move`](crate::rtas::Move) records.
+    /// [`Move`](crate::rtas::Move) records. What was built over the old addresses needs a new
+    /// build.
     Move,
     /// A partitioned TLAS build from [`PtlasCommand`](crate::rtas::PtlasCommand) records.
     Ptlas,

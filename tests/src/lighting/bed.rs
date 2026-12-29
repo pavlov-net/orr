@@ -34,12 +34,13 @@ use orr_pack::{AssetId, Span, Target};
 use orr_scene::testing::{mount_pending, renderer_desc};
 use orr_scene::{
     BoundTexture, ClusterTopology, Decal, DecalChannels, FocusPoint, Frame, FrameDesc, FrameTime,
-    GlowRange, GroupKind, GroupWriter, HitGroups, HitTableWriter, InstanceFlags, InstancesDesc,
-    Lens, LoadState, MaterialGpu, MaterialId, MaterialWriter, MediumProxy, MediumProxyId, ModelId,
-    MountId, Opacity, PackSource, ProducerDesc, ProducerId, ProducerUpdate, Projection, RasterView,
-    RendererDesc, SceneCompute, SceneDesc, SceneId, SceneRoot, SceneWriter, Scenes, SkinStateGpu,
-    SkinnedDesc, SlotStateGpu, SplatField, SplatsDesc, TextureFilter, TransformGroupDesc,
-    TransformGroupId, Urgency, ViewArena, ViewDesc, ViewHistoryId, VolumeRef, material_flags,
+    GlowRange, GroupKind, GroupWriter, HitGroups, HitTableWriter, InstanceFlags, InstanceRange,
+    InstancesDesc, Lens, LoadState, MaterialGpu, MaterialId, MaterialWriter, MediumProxy,
+    MediumProxyId, ModelId, MountId, Opacity, PackSource, ProducerDesc, ProducerId, ProducerUpdate,
+    Projection, RasterView, RendererDesc, SceneCompute, SceneDesc, SceneId, SceneRoot, SceneWriter,
+    Scenes, SkinStateGpu, SkinnedDesc, SlotStateGpu, SplatField, SplatsDesc, TextureFilter,
+    TransformGroupDesc, TransformGroupId, Urgency, ViewArena, ViewDesc, ViewHistoryId, VolumeRef,
+    material_flags,
 };
 use orr_scene::{DirectionalLight, DiscProfile, DomeGpu, Light, LightId};
 use orr_shaders::bytemuck::Zeroable;
@@ -2592,6 +2593,8 @@ pub struct Bed {
     /// Frames add the background layer instead of the radiance.
     background_layer: bool,
     kernels: &'static KernelSet,
+    /// Those of `Spec::copies`, in their order.
+    copies: Vec<InstanceRange>,
     particle_group: TransformGroupId,
     particles: Option<Particles>,
     _workers: Workers,
@@ -2760,22 +2763,25 @@ impl Bed {
                 anchor: DVec3::ZERO,
             })
             .unwrap();
+        let mut copies = Vec::new();
         for (i, (c, &model)) in spec.copies.iter().zip(&models).enumerate() {
             w.transforms(group, i as u32, 1).unwrap()[0] =
                 Affine3::from_mat3_translation(c.linear, c.at).into();
-            w.add_instances(&InstancesDesc {
-                model,
-                copies: 1,
-                transforms: group,
-                first: i as u32,
-                pose: None,
-                material_set: (c.model == TILED_FLOOR && tiled.is_some()).then_some(0),
-                flags: InstanceFlags::RASTER | InstanceFlags::RAY,
-                rt_range,
-                animation_range: 0.0,
-                user_tag: i as u32,
-            })
-            .unwrap();
+            let range = w
+                .add_instances(&InstancesDesc {
+                    model,
+                    copies: 1,
+                    transforms: group,
+                    first: i as u32,
+                    pose: None,
+                    material_set: (c.model == TILED_FLOOR && tiled.is_some()).then_some(0),
+                    flags: InstanceFlags::RASTER | InstanceFlags::RAY,
+                    rt_range,
+                    animation_range: 0.0,
+                    user_tag: i as u32,
+                })
+                .unwrap();
+            copies.push(range);
         }
         let particle_group = w
             .create_transform_group(&TransformGroupDesc {
@@ -2849,11 +2855,19 @@ impl Bed {
             hit_pipeline: None,
             background_layer: false,
             kernels,
+            copies,
             particle_group,
             particles: None,
             _workers: workers,
             _permit: permit,
         }
+    }
+
+    /// Lets copy `copy` of the bed's spec cast no shadow from the next frame on.
+    pub fn drop_shadow(&mut self, copy: usize) {
+        let range = self.copies[copy];
+        let flags = InstanceFlags::RASTER | InstanceFlags::RAY | InstanceFlags::NO_SHADOW;
+        self.write(|w| w.set_instance_flags(range, flags));
     }
 
     /// Adds a skinned copy of model `model` from the next frame on, placed by `place` and posed
