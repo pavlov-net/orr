@@ -291,10 +291,10 @@ public static const uint BLOCK_AWAKE = 0;  ///< has work next frame too
 public static const uint BLOCK_IDLE = 1;   ///< listed this frame, and none of its slots found work yet
 [Host] public static const uint BLOCK_ASLEEP = 2; ///< not listed unless one of its pages wakes it
 
-/// The state of the block that holds `slot`. BLOCK_AWAKE has the next frame walk it.
-public uint* slot_block(SceneRoot* s, uint slot)
+/// The state of block `b`. BLOCK_AWAKE has the next frame walk it.
+public uint* block_state(SceneRoot* s, uint b)
 {
-    return s.blocks + BLOCK_FIRST + 2 * (slot / SLOT_BLOCK);
+    return s.blocks + BLOCK_FIRST + 2 * b;
 }
 
 /// Per-slot state written only by the GPU. Handing out a slot zeroes every field before `runs`,

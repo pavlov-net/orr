@@ -77,7 +77,7 @@ void expand(uint3 id: SV_DispatchThreadID)
         inst.first_emissive = first;
         inst.emissive_count = entries.count;
         s.instances[slot] = inst;
-        *slot_block(s, slot) = BLOCK_AWAKE;
+        *block_state(s, slot / SLOT_BLOCK) = BLOCK_AWAKE;
     }
     for (uint k = 0; k < entries.count; k++)
     {

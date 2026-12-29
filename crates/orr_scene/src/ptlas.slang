@@ -995,7 +995,7 @@ void want(uint3 id: SV_DispatchThreadID)
 {
     SceneRoot* s = root.scene;
     uint slot;
-    if (!awake_slot(s, id, slot) || slot >= root.slots)
+    if (!awake_slot(s, id, root.slots, slot))
         return;
     PtlasGpu* t = root.ptlas;
     InstanceGpu base = s.instances[slot];
@@ -1444,7 +1444,7 @@ void settle(uint3 id: SV_DispatchThreadID)
     PtlasGpu* t = root.ptlas;
     SceneRoot* s = root.scene;
     uint slot;
-    if (!awake_slot(s, id, slot) || slot >= root.slots || (t.pending[slot].op & OP_ZONE) == 0)
+    if (!awake_slot(s, id, root.slots, slot) || (t.pending[slot].op & OP_ZONE) == 0)
         return;
     PendingGpu op = t.pending[slot];
     op.op &= ~OP_ZONE;
@@ -2109,7 +2109,7 @@ void emit(uint3 id: SV_DispatchThreadID)
 {
     SceneRoot* s = root.scene;
     uint slot;
-    if (!awake_slot(s, id, slot) || slot >= root.slots)
+    if (!awake_slot(s, id, root.slots, slot))
         return;
     PtlasGpu* t = root.ptlas;
     PendingGpu op = t.pending[slot];

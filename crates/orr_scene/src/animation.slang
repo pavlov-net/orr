@@ -79,7 +79,7 @@ void list_block(SceneRoot* s, uint b)
     uint at;
     InterlockedAdd(s.blocks[BLOCK_COUNT], 1, at);
     s.blocks[BLOCK_FIRST + 2 * at + 1] = b;
-    s.blocks[BLOCK_FIRST + 2 * b] = BLOCK_IDLE;
+    *block_state(s, b) = BLOCK_IDLE;
 }
 
 // One thread per block: lists those that had work last frame or that a write woke.
@@ -90,7 +90,7 @@ void awake_blocks(uint3 id: SV_DispatchThreadID)
     uint b = grid_thread(id);
     if (b * SLOT_BLOCK >= root.slots)
         return;
-    uint* state = root.scene.blocks + BLOCK_FIRST + 2 * b;
+    uint* state = block_state(root.scene, b);
     if (*state == BLOCK_AWAKE)
         list_block(root.scene, b);
     else
@@ -105,31 +105,22 @@ void wake_blocks(uint3 id: SV_DispatchThreadID)
 {
     uint b = grid_thread(id);
     SceneRoot* s = root.scene;
-    if (b * SLOT_BLOCK >= root.slots || s.blocks[BLOCK_FIRST + 2 * b] != BLOCK_ASLEEP)
+    if (b * SLOT_BLOCK >= root.slots || *block_state(s, b) != BLOCK_ASLEEP)
         return;
     uint end = min((b + 1) * SLOT_BLOCK, root.slots);
     for (uint slot = b * SLOT_BLOCK; slot < end;)
     {
         InstanceGpu inst = s.instances[slot];
-        if (inst.flags == 0)
-        {
-            // A removed copy gives back the run state its sway writer took while it slept.
-            if (s.slot_state[slot].runs != 0)
-            {
-                list_block(s, b);
-                return;
-            }
-            slot++;
-            continue;
-        }
         GroupGpu* g = s.groups + inst.group;
-        if (!stood_in(s, slot, inst, g))
+        bool empty = inst.flags == 0;
+        // An empty slot gives back the run state its sway writer took while the copy slept.
+        if (empty ? s.slot_state[slot].runs != 0 : !stood_in(s, slot, inst, g))
         {
             list_block(s, b);
             return;
         }
         // The page's other copies in the block slept under the same aggregate.
-        slot += g.count - inst.group_index;
+        slot += empty ? 1 : g.count - inst.group_index;
     }
 }
 
@@ -154,7 +145,7 @@ void aggregates(uint3 id: SV_DispatchThreadID)
 {
     SceneRoot* s = root.scene;
     uint slot;
-    if (!awake_slot(s, id, slot) || slot >= root.slots)
+    if (!awake_slot(s, id, root.slots, slot))
         return;
     InstanceGpu inst = s.instances[slot];
     GroupGpu* g = s.groups + inst.group;
@@ -181,7 +172,7 @@ void animate(uint3 id: SV_DispatchThreadID)
 {
     SceneRoot* s = root.scene;
     uint slot;
-    if (!awake_slot(s, id, slot) || slot >= root.slots)
+    if (!awake_slot(s, id, root.slots, slot))
         return;
     InstanceGpu inst = s.instances[slot];
     SlotStateGpu* st = s.slot_state + slot;
@@ -257,7 +248,7 @@ void animate(uint3 id: SV_DispatchThreadID)
     bool aggregate = aggregated(g) && inst.group_index + 1 == g.count;
     bool idle = inst.flags == 0 || (aside && !aggregate && (flags & RT_STOOD_IN) != 0);
     if (!idle || was || (flags & RT_WRITTEN) != 0 || st.runs != 0 || found.pixels != 0 || fade != 0 || st.marks != 0)
-        *slot_block(s, slot) = BLOCK_AWAKE;
+        *block_state(s, slot / SLOT_BLOCK) = BLOCK_AWAKE;
 }
 
 // One workgroup, after `animate`: puts the run states given back this frame on the free stack,

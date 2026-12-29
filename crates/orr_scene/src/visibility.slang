@@ -143,14 +143,14 @@ public uint grid_thread(uint3 id)
 }
 
 /// The instance slot that dispatched thread `id` takes of the scene's awake blocks, in a kernel over
-/// them (BLOCK_ARGS); false past the last.
-public bool awake_slot(SceneRoot* s, uint3 id, out uint slot)
+/// them (BLOCK_ARGS); false past the last of the scene's `slots`.
+public bool awake_slot(SceneRoot* s, uint3 id, uint slots, out uint slot)
 {
     uint t = grid_thread(id);
     uint i = t / SLOT_BLOCK;
     bool any = i < s.blocks[BLOCK_LISTED];
     slot = any ? s.blocks[BLOCK_FIRST + 2 * i + 1] * SLOT_BLOCK + t % SLOT_BLOCK : 0;
-    return any;
+    return any && slot < slots;
 }
 
 /// Sizes the mesh draws over list `list`'s `n` entries: draw $i$ takes them from

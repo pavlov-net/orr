@@ -582,7 +582,7 @@ void init(uint3 id: SV_DispatchThreadID)
 {
     SceneRoot* s = root.scene;
     uint slot;
-    if (!awake_slot(s, id, slot) || slot >= root.slots)
+    if (!awake_slot(s, id, root.slots, slot))
         return;
     CutGpu* cut = root.cut;
     SlotCutGpu c = SlotCutGpu();
@@ -720,7 +720,7 @@ void raster_init(uint3 id: SV_DispatchThreadID)
 {
     SceneRoot* s = root.scene;
     uint slot;
-    if (!awake_slot(s, id, slot) || slot >= root.slots)
+    if (!awake_slot(s, id, root.slots, slot))
         return;
     CutGpu* cut = root.cut;
     if (!copy_rastered(s, slot, copy_record(s, slot)))

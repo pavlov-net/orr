@@ -85,7 +85,7 @@ void instances(uint3 id: SV_DispatchThreadID)
     ViewConstants* v = root.view;
     RasterGpu* r = root.raster;
     uint slot;
-    if (!awake_slot(s, id, slot) || slot >= r.slots)
+    if (!awake_slot(s, id, r.slots, slot))
         return;
     bool second = root.value != 0;
     bool seen = root.value == SEEN_PASS;
