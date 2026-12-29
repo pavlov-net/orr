@@ -24,12 +24,11 @@ struct Root
     uint op; // the PTLAS_* `apply` applies
     uint* header;
     uint64_t structure;
-    uint64_t pad;
+    uint* grids; // a dispatch of `apply` per op
 }
 ORR_ROOT_INLINE(Root);
 
-static const uint OPS = 3;
-static const uint WRITE_WORDS = PTLAS_WRITE_STRIDE / 4;
+[Host] static const uint OPS = 3;
 
 // Before a debug build: more commands than the build allows, an unknown op or two commands of
 // one op reject it all. The command count becomes 0.
@@ -88,6 +87,24 @@ void clear(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
         root.translations[i] = float4(0);
 }
 
+// Writes the dispatch of `apply` for each op, one thread per record its command has.
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void grids()
+{
+    for (uint op = 0; op < OPS; op++)
+    {
+        uint n = 0;
+        for (uint c = 0; c < min(*root.count, OPS); c++)
+        {
+            uint* command = record(root.commands, c, PTLAS_COMMAND_STRIDE);
+            if (command[0] == op)
+                n = command[1];
+        }
+        ((uint[3]*)root.grids)[op] = grid(n);
+    }
+}
+
 // Applies record `i` of the command of op `root.op`.
 [shader("compute")]
 [numthreads(ITEMS, 1, 1)]
@@ -136,14 +153,5 @@ void place(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
         return;
     uint* r = root.writes + i * WRITE_WORDS;
     float4 translation = root.translations[min(r[23], root.partitions)];
-    Instance v;
-    v.transform = get_transform(r);
-    for (uint row = 0; row < 3; row++)
-        v.transform[row][3] += translation[row];
-    v.custom = r[18] & 0xffffff;
-    v.mask = r[19] & 0xff;
-    v.record = r[20] & 0xffffff;
-    v.flags = r[21] & 0xf;
-    v.blas = get64(r, 24);
-    put_instance(root.instance_records, root.table, i, v);
+    put_instance(root.instance_records, root.table, i, placed(r, translation.xyz));
 }

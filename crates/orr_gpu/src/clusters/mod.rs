@@ -4,10 +4,11 @@
 //! Every object lives in the caller's memory, as `object.slang` lays it out, so kernels find what
 //! they need of it from its address. CLAS and templates are only their packed triangles, and
 //! building, instantiating and moving them runs on the GPU alone. A cluster BLAS is a classic BLAS
-//! over all the triangles of its CLAS, and a PTLAS a classic TLAS over all its instances, rebuilt
-//! whole from the last write of each; both are made of the backend's own memory, and their object
-//! is a header that names them. [`Clusters`] keeps them by the address of that header, and drops
-//! one when another takes its place or the memory under it is freed.
+//! over all the triangles of its CLAS, and a PTLAS a classic TLAS over the last write of each of its
+//! instances, which `tlas` updates in place where the backend can and which is otherwise rebuilt
+//! whole; both are made of the backend's own memory, and their object is a header that names them.
+//! [`Clusters`] keeps them by the address of that header, and drops one when another takes its place
+//! or the memory under it is freed.
 //!
 //! A backend builds a BLAS only from counts the CPU gives it, so the build of a cluster BLAS lists
 //! the runs of triangles it covers on the GPU, reads them back in a CPU step
@@ -16,6 +17,8 @@
 //! What a trace reads of a cluster it hits comes from the data of the triangle on Metal, and
 //! otherwise from tables (`orr_shaders.abi`'s `Tlas.cluster_triangle`): the TLAS's header names one
 //! word per instance, which names the words of its cluster BLAS, kept beside the BLAS.
+
+mod tlas;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -28,7 +31,7 @@ use crate::shaders::clusters::batch::{GROUP_ROW, ITEMS, PLACE_GIVEN, PLACE_NONE,
 use crate::shaders::clusters::object::{ALIGN, HEADER_BYTES, MAX_TRIANGLES, MAX_VERTICES};
 use crate::shaders::clusters::runs::Run;
 use crate::shaders::clusters::{
-    args, convert, copies, gather, instance, moves, pack, ptlas as ptlas_kernels, runs,
+    args, convert, copies, entries, gather, instance, moves, pack, ptlas as ptlas_kernels, runs,
 };
 use crate::shaders::rtas::{PTLAS_TRANSLATE, PTLAS_UPDATE, PTLAS_WRITE, PTLAS_WRITE_STRIDE};
 use crate::shaders::types::Batch;
@@ -151,7 +154,9 @@ struct Object {
     ptlas: Option<[u32; 2]>,
     /// The address of a cluster BLAS's words.
     words: u64,
-    /// `None`: a cluster BLAS without triangles.
+    /// What updates a PTLAS in place, which holds its structures.
+    updated: Option<Arc<Mutex<tlas::Updated>>>,
+    /// `None`: a cluster BLAS without triangles, or a PTLAS updated in place.
     structure: Option<Arc<Structure>>,
 }
 
@@ -169,6 +174,18 @@ pub(crate) struct BlasBuild<'a> {
     pub(crate) scratch: GpuAddress,
 }
 
+/// How a PTLAS's stand-in is brought up to date.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum TlasBuild {
+    /// A quick build, for a structure built again every time.
+    Fast,
+    /// A build that rays go through faster and that updates can follow, of as many instances as a
+    /// kernel wrote here, if the backend can.
+    Updatable(GpuPtr<u32>),
+    /// An update of an [`TlasBuild::Updatable`] one, with the count of its build.
+    Update(GpuPtr<u32>),
+}
+
 /// A build of a cluster BLAS's structure.
 struct Build {
     structure: Arc<Structure>,
@@ -183,7 +200,7 @@ struct Build {
 /// doesn't hold it, but only refers to it weakly.
 #[derive(Default)]
 pub(crate) struct Clusters {
-    pipelines: [OnceLock<ComputePipeline>; Kernel::Place as usize + 1],
+    pipelines: [OnceLock<ComputePipeline>; Kernel::Finish as usize + 1],
     objects: Mutex<BTreeMap<u64, Object>>,
     /// The most runs a build of cluster BLAS has had, and the most per CLAS it had room for.
     most_runs: AtomicU32,
@@ -212,8 +229,17 @@ enum Kernel {
     Check,
     CheckWrites,
     Clear,
+    Grids,
     Apply,
     Place,
+    Begin,
+    Settle,
+    PlaceEntries,
+    Decide,
+    EmptyCells,
+    Enter,
+    Spare,
+    Finish,
 }
 
 impl Kernel {
@@ -231,8 +257,17 @@ impl Kernel {
             Self::Check => (&ptlas_kernels::MODULE, "check"),
             Self::CheckWrites => (&ptlas_kernels::MODULE, "check_writes"),
             Self::Clear => (&ptlas_kernels::MODULE, "clear"),
+            Self::Grids => (&ptlas_kernels::MODULE, "grids"),
             Self::Apply => (&ptlas_kernels::MODULE, "apply"),
             Self::Place => (&ptlas_kernels::MODULE, "place"),
+            Self::Begin => (&entries::MODULE, "begin"),
+            Self::Settle => (&entries::MODULE, "settle"),
+            Self::PlaceEntries => (&entries::MODULE, "place"),
+            Self::Decide => (&entries::MODULE, "decide"),
+            Self::EmptyCells => (&entries::MODULE, "empty_cells"),
+            Self::Enter => (&entries::MODULE, "enter"),
+            Self::Spare => (&entries::MODULE, "spare"),
+            Self::Finish => (&entries::MODULE, "finish"),
         }
     }
 }
@@ -353,9 +388,11 @@ fn object_bytes(tris: u64, verts: u64, micromaps: bool) -> u64 {
     12 * verts + if micromaps { 16 } else { 8 } * tris
 }
 
-/// Where the parts of a PTLAS's memory start.
+/// Where the parts of a PTLAS's memory start; the instances and their table have none where they
+/// are updated in place.
 struct Ptlas {
     limits: PtlasLimits,
+    grids: u64,
     translations: u64,
     writes: u64,
     instances: u64,
@@ -364,19 +401,27 @@ struct Ptlas {
 }
 
 impl Ptlas {
-    fn new(limits: PtlasLimits) -> Self {
+    fn new(shared: &Shared, limits: PtlasLimits) -> Self {
         let n = u64::from(limits.instances);
+        let built = if shared.updates_tlas(limits.instances) {
+            0
+        } else {
+            n
+        };
+        let grids = u64::from(HEADER_BYTES);
         let translations = u64::from(WIDE_ALIGN);
+        const { assert!(HEADER_BYTES + 12 * ptlas_kernels::OPS <= WIDE_ALIGN) };
         let writes = translations + TRANSLATION_BYTES * (u64::from(limits.partitions) + 1);
         let instances = (writes + u64::from(PTLAS_WRITE_STRIDE) * n).next_multiple_of(16);
-        let table = instances + LAYOUT.instance * n;
+        let table = instances + LAYOUT.instance * built;
         Self {
             limits,
+            grids,
             translations,
             writes,
             instances,
             table,
-            bytes: table + LAYOUT.entry * n,
+            bytes: table + LAYOUT.entry * built,
         }
     }
 }
@@ -413,8 +458,10 @@ pub(crate) fn sizes(shared: &Shared, d: &RtasOpDesc) -> RtasSizes {
             l.max_bytes + n * align
         }
         RtasLimits::Ptlas(l) => {
-            scratch = shared.tlas_sizes(l.instances).scratch;
-            Ptlas::new(l).bytes
+            if !shared.updates_tlas(l.instances) {
+                scratch = shared.tlas_sizes(l.instances, TlasBuild::Fast).scratch;
+            }
+            Ptlas::new(shared, l).bytes
         }
     };
     RtasSizes {
@@ -607,7 +654,7 @@ pub(crate) fn execute(list: &mut CommandList<'_>, d: &RtasOpDesc, io: &RtasIo) {
 pub(crate) fn check(list: &mut CommandList<'_>, limits: PtlasLimits, io: &RtasIo) {
     let mut r = Recorder::new(list);
     r.compute_after(Stages::ALL);
-    let root = r.ptlas_root(&Ptlas::new(limits), io);
+    let root = r.ptlas_root(&Ptlas::new(&r.shared, limits), io);
     r.dispatch(Kernel::Check, &root, [1, 1, 1]);
     list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
 }
@@ -630,6 +677,13 @@ impl<'a, 'q> Recorder<'a, 'q> {
     fn dispatch<R: Pod>(&mut self, kernel: Kernel, root: &R, groups: [u32; 3]) {
         let pipeline = self.clusters.pipeline(&self.shared, kernel);
         self.list.dispatch_inline(pipeline, root, groups);
+    }
+
+    /// Runs `kernel` with the workgroups at `args`.
+    fn dispatch_at<R: Pod>(&mut self, kernel: Kernel, root: &R, args: GpuPtr<u32>) {
+        let pipeline = self.clusters.pipeline(&self.shared, kernel);
+        self.list
+            .dispatch_indirect_inline(pipeline, root, args.cast());
     }
 
     /// Makes kernels recorded later see what `stages` wrote.
@@ -895,6 +949,7 @@ impl<'a, 'q> Recorder<'a, 'q> {
             Object {
                 end,
                 ptlas: None,
+                updated: None,
                 words,
                 structure,
             },
@@ -1219,16 +1274,16 @@ impl<'a, 'q> Recorder<'a, 'q> {
             op: 0,
             header: pointer(state),
             structure: 0,
-            pad: 0,
+            grids: pointer(state + p.grids),
         }
     }
 
-    /// Applies the commands to the PTLAS's memory and rebuilds its TLAS from it.
+    /// Applies the commands to the PTLAS's memory and brings its TLAS up to date with it.
     fn ptlas(&mut self, d: &RtasOpDesc, io: &RtasIo) {
         let RtasLimits::Ptlas(limits) = d.limits else {
             unreachable!("max_args checks the limits")
         };
-        let p = Ptlas::new(limits);
+        let p = Ptlas::new(&self.shared, limits);
         let state = io.dst_implicit.0;
         let end = state + p.bytes;
         // The TLAS stays with its memory while the capacities do.
@@ -1238,25 +1293,27 @@ impl<'a, 'q> Recorder<'a, 'q> {
             .objects()
             .get(&state)
             .filter(|o| o.ptlas == capacities)
-            .and_then(|o| o.structure.clone());
-        let structure = kept.unwrap_or_else(|| {
-            let size = self.shared.tlas_sizes(limits.instances).result_max;
-            let memory = allocate(&self.shared, MemoryKind::DeviceLocal, size, "PTLAS");
-            let s = self.structure(ClassicKind::Tlas, size, memory, false);
+            .map(|o| (o.structure.clone(), o.updated.clone()));
+        let (structure, updated) = kept.unwrap_or_else(|| {
+            let updates = self.shared.updates_tlas(limits.instances);
+            let structure = (!updates).then(|| self.tlas(limits.instances, TlasBuild::Fast));
+            let updated =
+                updates.then(|| Arc::new(Mutex::new(tlas::Updated::new(limits.instances))));
             self.clusters.insert(
                 state,
                 Object {
                     end,
                     ptlas: capacities,
                     words: 0,
-                    structure: Some(Arc::clone(&s)),
+                    updated: updated.clone(),
+                    structure: structure.clone(),
                 },
             );
-            s
+            (structure, updated)
         });
         let mut root = self.ptlas_root(&p, io);
-        root.structure = structure.accel.id();
-        let (instances, partitions) = (threads(limits.instances), threads(limits.partitions + 1));
+        root.structure = structure.as_ref().map_or(0, |s| s.accel.id());
+        let instances = threads(limits.instances);
         if cfg!(debug_assertions) {
             self.dispatch(Kernel::CheckWrites, &root, instances);
             self.compute_after(Stages::COMPUTE);
@@ -1267,15 +1324,22 @@ impl<'a, 'q> Recorder<'a, 'q> {
         } else if io.src.0 != state {
             self.list
                 .barrier(Stages::ALL, Stages::TRANSFER, Hazards::empty());
-            self.list.copy(pointer(state), pointer(io.src.0), p.bytes);
+            // What comes before is written anew.
+            let [to, from] = [state, io.src.0].map(|at| pointer(at + p.translations));
+            self.list.copy(to, from, p.bytes - p.translations);
         }
+        self.dispatch(Kernel::Grids, &root, [1, 1, 1]);
         self.compute_after(Stages::COMPUTE | Stages::TRANSFER);
+        if let Some(updated) = updated {
+            let mut updated = updated.lock().unwrap_or_else(PoisonError::into_inner);
+            self.update_tlas(&mut updated, &root, io.src.0 != state);
+            return;
+        }
+        let structure = structure.expect("one of the two");
         // Updates follow writes. Translations are apart from both.
-        root.op = PTLAS_TRANSLATE;
-        self.dispatch(Kernel::Apply, &root, partitions);
+        self.apply(&mut root, PTLAS_TRANSLATE);
         for op in [PTLAS_WRITE, PTLAS_UPDATE] {
-            root.op = op;
-            self.dispatch(Kernel::Apply, &root, instances);
+            self.apply(&mut root, op);
             self.compute_after(Stages::COMPUTE);
         }
         self.dispatch(Kernel::Place, &root, threads(limits.instances.max(1)));
@@ -1285,8 +1349,24 @@ impl<'a, 'q> Recorder<'a, 'q> {
             &structure.accel,
             GpuAddress(state + p.instances),
             limits.instances,
+            TlasBuild::Fast,
             io.scratch,
         );
+    }
+
+    /// Applies the records of `op`; returns the arguments of a dispatch over them.
+    fn apply(&mut self, root: &mut ptlas_kernels::Root, op: u32) -> GpuPtr<u32> {
+        root.op = op;
+        let args = root.grids.offset(3 * u64::from(op));
+        self.dispatch_at(Kernel::Apply, root, args);
+        args
+    }
+
+    /// What stands in for a PTLAS of `instances` instances, built by `build`.
+    fn tlas(&self, instances: u32, build: TlasBuild) -> Arc<Structure> {
+        let size = self.shared.tlas_sizes(instances, build).result_max;
+        let memory = allocate(&self.shared, MemoryKind::DeviceLocal, size, "PTLAS");
+        self.structure(ClassicKind::Tlas, size, memory, false)
     }
 }
 
