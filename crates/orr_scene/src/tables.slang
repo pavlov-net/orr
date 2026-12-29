@@ -524,7 +524,6 @@ public struct ClusterRef
     uint8_t* page;          ///< its resident page
     uint local;             ///< index in the page
     uint mesh_cluster;      ///< mesh cluster index
-    uint64_t clas;          ///< 0 where the device builds none
 }
 
 /// One cut of a mesh that ray tracing can use: the cluster BLAS over its clusters, the
@@ -968,6 +967,7 @@ public struct SceneRoot
     MeshGpu* meshes;          ///< global
     MaterialGpu* materials;   ///< global
     ClusterRef* clusters;     ///< global, by cluster id
+    uint64_t* cluster_clas;   ///< global, by cluster id: its CLAS, 0 where the device builds none
     uint64_t* mesh_pages;     ///< global, each mesh's entries from MeshGpu.pages and node_pages: where the page or node page is resident, or 0
     uint* mesh_page_bases;    ///< global, beside `mesh_pages`: per resident mesh page, the cluster id of its first cluster
     uint* model_materials;    ///< global, each model's section materials from ModelGpu.materials

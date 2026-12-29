@@ -4656,10 +4656,14 @@ fn stream_sheets(dev: &Device) {
         root.clusters.offset(u64::from(bases[first])),
         firsts[first + 1] - firsts[first],
     );
-    for (r, i) in refs.iter().zip(0..) {
+    let clas: Vec<u64> = gpu.values(
+        root.cluster_clas.offset(u64::from(bases[first])),
+        refs.len() as u32,
+    );
+    for ((r, clas), i) in refs.iter().zip(clas).zip(0..) {
         assert_eq!(r.page.address().0, near[first]);
         assert_eq!((r.local, r.mesh_cluster), (i, firsts[first] + i));
-        assert_eq!(r.clas != 0, traced, "CLAS built for traced devices");
+        assert_eq!(clas != 0, traced, "CLAS built for traced devices");
     }
     if traced {
         assert!(scenes.residency().clas_pool_bytes > 0, "the CLAS pool grew");

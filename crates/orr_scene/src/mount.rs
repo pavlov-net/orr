@@ -41,6 +41,7 @@ use crate::accel::{
     self, AccelShared, CardSetInput, ClusterInfo, CutRow, MaskBlas, MeshInput, MeshRt, MountAccel,
     PageMicromap, Step,
 };
+use crate::clusters::ClusterEntries;
 use crate::edit::{
     self, ClasInputs, EDIT_SPHERES, EditBatch, EditClas, EditDesc, EditDone, EditId, EditLoaded,
     EditRecorder, EditRef, EditRest, EditSkin, EditSource, EditTables, EditTablesDesc, EditTask,
@@ -2132,6 +2133,8 @@ struct ResolvedMesh {
     cluster_base: u32,
     /// Resident cluster table entries of its pinned pages' clusters, from `cluster_base` on.
     refs: Vec<ClusterRef>,
+    /// Their CLAS, 0 where the device builds none.
+    clas: Vec<u64>,
     rt: MeshRt,
     depth: Option<u32>,
     roots: u32,
@@ -2549,6 +2552,7 @@ fn resolve(source: BlobSource, p: Placed, device: &Device) -> Result<Resolved> {
                 card_micromaps: Vec::new(),
                 cluster_base: 0,
                 refs: Vec::new(),
+                clas: Vec::new(),
                 rt: MeshRt::default(),
                 depth: m.depth,
                 roots: m.roots,
@@ -2834,7 +2838,7 @@ async fn build_accel(
         .zip(non_opaque)
         .zip(built.micromaps)
         .zip(built.card_micromaps);
-    for ((((((m, mut refs), cuts), skin), non_opaque), micromaps), card_micromaps) in meshes {
+    for ((((((m, refs), mut cuts), skin), non_opaque), micromaps), card_micromaps) in meshes {
         m.non_opaque = non_opaque;
         m.page_micromaps = micromaps;
         m.card_micromaps = card_micromaps;
@@ -2843,10 +2847,9 @@ async fn build_accel(
             m.skin_record = Some(record);
             r.accel.skins.push(table);
         }
-        for (r, &clas) in refs.iter_mut().zip(&cuts.clas) {
-            r.clas = clas;
-        }
+        cuts.clas.resize(refs.len(), 0);
         m.refs = refs;
+        m.clas = cuts.clas;
         m.gpu.rt_cuts = cuts.table;
         m.gpu.rt_cut_count = cuts.count;
         if m.levels.is_empty() {
@@ -3751,7 +3754,7 @@ type ResolvedTables = (
 fn units(
     meshes: &[ResolvedMesh],
     entries: &[u32],
-    clusters: GpuPtr<ClusterRef>,
+    clusters: ClusterEntries,
     textures: &[PlacedTexture],
     card_sets: &[u64],
     pages: &[(PageId, &PlacedPage)],
@@ -3803,7 +3806,7 @@ fn units(
                 let at = p.first as usize..(p.first + p.clusters) as usize;
                 *r = Some(Box::new(PageClusters {
                     infos: m.clusters[at.clone()].to_vec(),
-                    clas: m.refs[at].iter().map(|r| r.clas).collect(),
+                    clas: m.clas[at].to_vec(),
                 }));
             }
             fine.push(FineInit {
@@ -4425,7 +4428,6 @@ impl Mounts {
                     page: unsafe { GpuPtr::from_address(orr_gpu::GpuAddress(address)) },
                     local,
                     mesh_cluster: info.first + local,
-                    clas: 0,
                 }));
             }
         }
@@ -4513,7 +4515,6 @@ impl Mounts {
                 page: unsafe { GpuPtr::from_address(orr_gpu::GpuAddress(page)) },
                 local,
                 mesh_cluster: c,
-                clas: 0,
             });
             placed_inputs.push(PlacedCluster {
                 page,
@@ -4646,7 +4647,9 @@ impl Mounts {
         }
         w.put(self.mesh_pages.table.entry(start), &table)?;
         w.put(self.mesh_pages.bases.entry(start), &bases)?;
-        w.put(self.accel.clusters.gpu().offset(u64::from(base)), &refs)?;
+        let clusters = self.accel.clusters.gpu().offset(base);
+        w.put(clusters.refs, &refs)?;
+        w.put(clusters.clas, &vec![0; refs.len()])?;
 
         // A private shape mesh holds its finest level only, all of it copied.
         let mut shape_gpus = Vec::with_capacity(p.shapes.len());
@@ -4918,7 +4921,7 @@ impl Mounts {
             device,
             window,
             kernels: &self.accel.kernels,
-            clusters: self.accel.clusters.gpu(),
+            clas: self.accel.clusters.gpu().clas,
             elements: self.elements.gpu(),
         };
         list.begin_pass("edits", false);
@@ -5626,10 +5629,9 @@ impl Mounts {
             };
             w.put(self.meshes.entry(id), &[gpu])?;
             self.note_features(id, &gpu);
-            w.put(
-                self.accel.clusters.gpu().offset(u64::from(m.cluster_base)),
-                &m.refs,
-            )?;
+            let clusters = self.accel.clusters.gpu().offset(m.cluster_base);
+            w.put(clusters.refs, &m.refs)?;
+            w.put(clusters.clas, &m.clas)?;
             res.rt.push(m.rt.clone());
             res.hierarchy.push(m.depth);
             res.edit_sources.push(EditMesh {

@@ -8709,8 +8709,8 @@ struct CutRead {
     slots: Vec<SlotCutGpu>,
     /// The CLAS of the ray-tracing cuts built this frame, as their BLAS take them.
     clas: Vec<u64>,
-    /// The scene's clusters, by cluster id.
-    clusters: GpuPtr<ClusterRef>,
+    /// The CLAS of the scene's clusters, by cluster id.
+    cluster_clas: GpuPtr<u64>,
 }
 
 /// The cut tables of the scene that `view` drew.
@@ -8724,7 +8724,7 @@ fn read_cut(view: &RasterView, slots: u32) -> CutRead {
         candidates: read_buffer(raster.candidates, u64::from(n.max(1)))[..n as usize].to_vec(),
         slots: read_buffer(cut.slots, u64::from(slots)),
         clas: read_buffer(cut.clas, u64::from(e.max(1)))[..e as usize].to_vec(),
-        clusters: root.clusters,
+        cluster_clas: root.cluster_clas,
         counters,
     }
 }
@@ -8773,9 +8773,10 @@ impl CutRead {
         let by_clas: HashMap<u64, u32> = (0..pages.len())
             .filter(|&p| pages[p] != 0)
             .flat_map(|p| {
-                let first = self.clusters.offset(u64::from(bases[p]));
-                let clusters = read_buffer(first, u64::from(count(p)));
-                clusters.into_iter().map(|c| c.clas).zip(m.firsts[p]..)
+                let first = self.cluster_clas.offset(u64::from(bases[p]));
+                read_buffer(first, u64::from(count(p)))
+                    .into_iter()
+                    .zip(m.firsts[p]..)
             })
             .collect();
         let owner = self.slots[s.owner as usize];
@@ -10698,12 +10699,15 @@ fn mesh_pages_move_out_of_draining_blocks_under_the_frames_that_draw_them() {
         let root: SceneRoot = read_buffer(g.view.scene, 1)[0];
         let (pages, bases, _) = mesh_pages(w, models[0]);
         let pinned = mesh.pinned_pages as usize;
-        let of_page: Vec<Vec<ClusterRef>> = Vec::from_fn(pages.len(), |p| {
+        let of_page: Vec<Vec<(ClusterRef, u64)>> = Vec::from_fn(pages.len(), |p| {
             if p < pinned || pages[p] == 0 {
                 return Vec::new();
             }
             let count = u64::from(firsts[p + 1] - firsts[p]);
-            read_buffer(root.clusters.offset(u64::from(bases[p])), count)
+            let first = u64::from(bases[p]);
+            let clas = read_buffer(root.cluster_clas.offset(first), count);
+            let refs = read_buffer(root.clusters.offset(first), count);
+            refs.into_iter().zip(clas).collect()
         });
         (pages, of_page)
     };
@@ -10777,11 +10781,11 @@ fn mesh_pages_move_out_of_draining_blocks_under_the_frames_that_draw_them() {
         }
         moved += 1;
         assert_eq!(refs[p].len(), refs_before[p].len(), "page {p}");
-        for (now, was) in refs[p].iter().zip(&refs_before[p]) {
+        for ((now, now_clas), (was, was_clas)) in refs[p].iter().zip(&refs_before[p]) {
             assert_eq!(now.page.address().0, pages[p], "page {p}");
             assert_eq!(
-                (now.local, now.mesh_cluster, now.clas),
-                (was.local, was.mesh_cluster, was.clas),
+                (now.local, now.mesh_cluster, now_clas),
+                (was.local, was.mesh_cluster, was_clas),
                 "page {p}"
             );
         }

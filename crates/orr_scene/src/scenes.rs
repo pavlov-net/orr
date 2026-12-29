@@ -3083,6 +3083,7 @@ impl<'a> Frame<'a> {
             let shown = shown.transpose()?;
             airs.push((air, air.carry(air_now, &cpu.air, shown)));
             cpu.air = air;
+            let clusters = core.mounts.clusters().gpu();
             let root = SceneRoot {
                 instances: t.instances.gpu(),
                 slot_state: t.slot_state.gpu(),
@@ -3090,7 +3091,8 @@ impl<'a> Frame<'a> {
                 models: core.mounts.models.gpu(),
                 meshes: core.mounts.meshes.gpu(),
                 materials: core.materials.table.gpu(),
-                clusters: core.mounts.clusters().gpu(),
+                clusters: clusters.refs,
+                cluster_clas: clusters.clas,
                 mesh_pages: core.mounts.mesh_pages.table.gpu(),
                 mesh_page_bases: core.mounts.mesh_pages.bases.gpu(),
                 model_materials: core.mounts.model_materials.gpu(),

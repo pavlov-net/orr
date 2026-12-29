@@ -67,7 +67,7 @@ use crate::accel::{
     PageMicromap,
 };
 use crate::clas_pool::{self, ClasPool, NO_UNIT, PageBuild, PoolBatch, PoolMicromap, Shortfall};
-use crate::clusters::ClusterTable;
+use crate::clusters::{ClusterEntries, ClusterTable};
 use crate::detail::LOW;
 use crate::edit::Mirror;
 use crate::loading::{
@@ -218,7 +218,7 @@ pub(crate) struct MeshStream {
     /// Its first entry of the mesh page table.
     pub(crate) entries: u32,
     /// The resident cluster table.
-    pub(crate) clusters: GpuPtr<ClusterRef>,
+    pub(crate) clusters: ClusterEntries,
     /// Sections whose every triangle is non-opaque.
     pub(crate) non_opaque: Vec<bool>,
     /// Its group table.
@@ -486,10 +486,10 @@ struct MeshPlaced {
 
 impl MeshPlaced {
     /// Its mesh page table entry and its clusters' entries in the resident cluster table.
-    fn entries(&self) -> (u32, GpuPtr<ClusterRef>, u32) {
+    fn entries(&self) -> (u32, ClusterEntries, u32) {
         (
             self.stream.entries + self.page,
-            self.stream.clusters.offset(u64::from(self.ids)),
+            self.stream.clusters.offset(self.ids),
             self.clusters(),
         )
     }
@@ -2286,11 +2286,14 @@ impl Streaming {
                 self.retire_unit(k, slot, frame - 1);
             }
             Placed::MeshPage(p) => {
-                let (entry, refs, count) = p.entries();
-                let zeros = vec![bytemuck::Zeroable::zeroed(); count as usize];
+                let (entry, clusters, count) = p.entries();
                 let table = &self.mesh_pages.table;
                 w.put(table.entry(entry), &[0])?;
-                w.put(refs, &zeros)?;
+                w.put(
+                    clusters.refs,
+                    &vec![bytemuck::Zeroable::zeroed(); count as usize],
+                )?;
+                w.put(clusters.clas, &vec![0; count as usize])?;
                 if let Some(f) = self.fine.get_mut(&(k.mount, p.stream.mesh)) {
                     f.init.resident[p.page as usize] = None;
                 }
@@ -2597,7 +2600,7 @@ impl Streaming {
             }
             Placed::MeshPage(mut p) => {
                 let from = p.address;
-                let (entry, refs, count) = p.entries();
+                let (entry, clusters, count) = p.entries();
                 let table = &self.mesh_pages.table;
                 w.put(table.entry(entry), &[at])?;
                 // Each cluster's entry names the page first; the rest of it stays.
@@ -2605,7 +2608,7 @@ impl Streaming {
                 for (word, value) in [(0, at as u32), (4, (at >> 32) as u32)] {
                     w.records.push(Record {
                         seq: w.seq.fetch_add(1, Ordering::Relaxed),
-                        dst: refs.address().0 + word,
+                        dst: clusters.refs.address().0 + word,
                         count,
                         stride,
                         op: Op::Fill(value),
@@ -2914,26 +2917,29 @@ impl Streaming {
             self.free_now(p);
             return Ok(());
         }
-        let (entry, refs, count) = p.entries();
+        let (entry, clusters, count) = p.entries();
         let first = p.stream.pages[p.page as usize].first;
         let pool = self.clas.as_deref();
-        let entries: Vec<ClusterRef> = (0..count)
+        let refs: Vec<ClusterRef> = (0..count)
             .map(|i| ClusterRef {
                 // SAFETY: the page is resident in its slot until it is evicted, which writes
                 // these entries null first.
                 page: unsafe { GpuPtr::from_address(GpuAddress(l.gpu)) },
                 local: i,
                 mesh_cluster: first + i,
-                clas: match (pool, units.get(i as usize)) {
-                    (Some(pool), Some(&(u, _))) => pool.address(u),
-                    _ => 0,
-                },
+            })
+            .collect();
+        let clas: Vec<u64> = (0..count as usize)
+            .map(|i| match (pool, units.get(i)) {
+                (Some(pool), Some(&(u, _))) => pool.address(u),
+                _ => 0,
             })
             .collect();
         let (table, bases) = (&self.mesh_pages.table, &self.mesh_pages.bases);
         w.put(table.entry(entry), &[l.gpu])?;
         w.put(bases.entry(entry), &[p.ids])?;
-        w.put(refs, &entries)?;
+        w.put(clusters.refs, &refs)?;
+        w.put(clusters.clas, &clas)?;
         for mirror in p.stream.mirrors.lock().unwrap().iter() {
             if !mirror.own[p.page as usize] {
                 let entry = mirror.entries + p.page;
@@ -2945,7 +2951,7 @@ impl Streaming {
         if let Some(f) = self.fine.get_mut(&(key.mount, p.stream.mesh)) {
             f.init.resident[p.page as usize] = Some(Box::new(PageClusters {
                 infos: infos.expect("a page that loaded has its clusters"),
-                clas: entries.iter().map(|e| e.clas).collect(),
+                clas,
             }));
         }
         self.page_blocks.insert(p.slot.block, key);
