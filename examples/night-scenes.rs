@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use orr::gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, TimelinePoint};
 use orr::lighting::{SceneLightingSettings, ViewLighting};
 use orr::math::{Affine3, DVec3, Vec3};
-use orr::output::{DisplayRequest, Grade, ScreenshotRequest, ViewOutput};
+use orr::output::{DisplayRequest, Grade, LocalExposure, ScreenshotRequest, ViewOutput};
 use orr::scene::{
     DirectionalLight, DiscProfile, FrameTime, GroupKind, GroupWriter, InstancesDesc, Lens, Light,
     LightId, PackSource, Projection, RendererDesc, SceneDesc, TextureFilter, TransformGroupDesc,
@@ -25,8 +25,8 @@ use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_atmosphere::presets::LUNAR_ANGULAR_RADIUS;
 use orr_examples::window::Window;
 use orr_examples::{
-    Capture, Options, Workers, assert_clean, device, enable_reconstruction, fixed_time, mount_at,
-    rec2020,
+    Capture, Options, Workers, assert_clean, device, enable_reconstruction, fixed_time,
+    init_logging, mount_at, rec2020,
 };
 
 #[path = "night-scenes/people.rs"]
@@ -42,6 +42,9 @@ use props::Shape;
 
 const HEADLESS_EXTENT: [u32; 2] = [480, 270];
 const HEADLESS_FRAMES: u64 = 90;
+/// What stands right by a lamp is more stops brighter than the rest than one exposure holds; local
+/// exposure brings them part of the way together.
+const LOCAL_EXPOSURE: LocalExposure = LocalExposure { strength: 0.4 };
 /// The frame id the first rendered frame follows, so headless runs repeat exactly.
 const FIRST_FRAME: u64 = 60;
 /// m/s the keys move at.
@@ -59,6 +62,7 @@ fn main() {
 
 /// Runs the example; headless runs and runs with `--out` return their last frame.
 pub(crate) fn run(options: &Options) -> Option<Capture> {
+    init_logging();
     let Place {
         mesh,
         textures,
@@ -277,6 +281,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
                 exposure_ev: -0.8,
                 ..Grade::default()
             },
+            local_exposure: Some(LOCAL_EXPOSURE),
             ..ViewOutput::default()
         };
         f.prepare_view(&view, &lighting, &output)

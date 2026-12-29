@@ -36,7 +36,7 @@ pub(super) const OUTFITS: [[[f32; 3]; 2]; 5] = [
     [[0.5, 0.33, 0.05], [0.03, 0.035, 0.05]],
 ];
 /// What the right hand holds is here, before its palm, from the elbow. The arm runs along -x.
-const HAND: Vec3 = Vec3::new(-0.385, -0.045, 0.0);
+const HAND: Vec3 = Vec3::new(-0.385, -0.055, 0.0);
 
 /// A walk around and around: along a straight line, half a circle, and back beside it.
 #[derive(Clone, Copy)]

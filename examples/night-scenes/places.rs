@@ -742,13 +742,13 @@ pub(super) fn door() -> Place {
     wall(&mut p, WOOD, [0.2, 2.1], [1.4, 2.2], 0.025);
     for x in [-3.2, 0.0, 3.2] {
         let at = Vec3::new(x, 2.78, -3.0);
-        p.panel(at, Vec3::X * 1.2, Vec3::Z * 0.6, 6000.0, COOL);
+        p.panel(at, Vec3::X * 1.2, Vec3::Z * 0.6, 2000.0, COOL);
     }
     p.lights.push(spot(
         Vec3::new(0.8, 2.7, -4.8),
         Vec3::new(0.8, 1.0, 0.0),
         0.5,
-        2500.0,
+        900.0,
         WARM,
     ));
     p.put(
@@ -766,7 +766,7 @@ pub(super) fn door() -> Place {
             p.room(corner, far, [shut; 4], 0.0);
             for x in [1.5, 4.5] {
                 let at = corner + Vec3::new(x, 2.75, 3.0);
-                p.panel(at, Vec3::X * 1.2, Vec3::Z * 0.6, 5000.0, COOL);
+                p.panel(at, Vec3::X * 1.2, Vec3::Z * 0.6, 1700.0, COOL);
             }
         }
     }
@@ -908,18 +908,22 @@ fn living_room(p: &mut Place) {
         let at = screen + middle(x) * wide + middle(y) * tall + z * Vec3::Z;
         p.pane(at, (x[1] - x[0]) * wide, (y[1] - y[0]) * tall, nits, color);
     };
-    for k in 0..12u8 {
-        let y = f32::from(k) / 12.0;
-        let color = if k < 5 {
-            [0.1 + 0.3 * y, 0.35 + 0.5 * y, 0.8]
+    for k in 0..32u8 {
+        let [y, top] = [k, k + 1].map(|k| f32::from(k) / 32.0);
+        let color = if k < 13 {
+            [0.05 + 0.3 * y, 0.2 + 0.5 * y, 0.6]
         } else {
-            [1.4 - y, 0.55 + 0.1 * y, 0.35 + 0.65 * y]
+            [1.4 - y, 0.55 - 0.1 * y, 0.6 * y - 0.05]
         };
-        picture(p, 0.0, [0.0, 1.0], [y, y + 1.0 / 12.0], 2.5, color);
+        picture(p, 0.0, [0.0, 1.0], [y, top], 1.5, color);
     }
-    for [y, half] in [[0.42, 0.05], [0.47, 0.06], [0.52, 0.05], [0.57, 0.03]] {
+    for k in 0..16u8 {
+        // Its half disc on the horizon, in m of the screen.
+        let [low, high] = [k, k + 1].map(|k| 0.08 * f32::from(k) / 16.0);
+        let half = (0.08f32.powi(2) - low.powi(2)).sqrt() / wide.x;
         let sun = [0.62 - half, 0.62 + half];
-        picture(p, 0.002, sun, [y, y + 0.05], 8.0, [1.0, 0.8, 0.5]);
+        let rows = [low, high].map(|y| 13.0 / 32.0 + y / tall.y);
+        picture(p, 0.002, sun, rows, 5.0, [1.0, 0.6, 0.25]);
     }
     // Right of the door.
     let stand = Vec3::new(1.75, 0.0, 0.3);
@@ -1229,7 +1233,7 @@ pub(super) fn torch() -> Place {
         start: 30.0,
         turn: 0.0,
     };
-    const GRIP: Vec3 = Vec3::new(-0.42, 1.42, 0.46);
+    const GRIP: Vec3 = Vec3::new(-0.42, 1.25, 0.48);
     p.people.push(Person {
         // Dark: the torch is close.
         outfit: 1,
@@ -1239,13 +1243,13 @@ pub(super) fn torch() -> Place {
     let hold = Affine3::from_rotation_translation(Quat::from_rotation_x(0.2), GRIP);
     let mut stick = MeshBuilder::in_meters();
     let up = |y: f32| Vec3::Y * y;
-    stick.tube(WOOD, up(-0.25), up(0.32), 0.014, 0.022, 12, 2);
-    stick.tube(CLOTH + 2, up(0.26), up(0.3), 0.024, 0.04, 14, 1);
-    stick.tube(CLOTH + 2, up(0.3), up(0.4), 0.04, 0.036, 14, 1);
-    stick.tube(CLOTH + 2, up(0.4), up(0.42), 0.036, 0.0, 14, 1);
+    stick.tube(WOOD, up(-0.18), up(0.52), 0.014, 0.022, 12, 2);
+    stick.tube(CLOTH + 2, up(0.46), up(0.5), 0.024, 0.04, 14, 1);
+    stick.tube(CLOTH + 2, up(0.5), up(0.6), 0.04, 0.036, 14, 1);
+    stick.tube(CLOTH + 2, up(0.6), up(0.62), 0.036, 0.0, 14, 1);
     let held = move |t| stroll.place(t) * hold;
     p.moves(Shape::Built(stick), held);
-    let top = move |t| held(t).transform_point3(0.38 * Vec3::Y);
+    let top = move |t| held(t).transform_point3(0.58 * Vec3::Y);
     let flicker = |t: f32| 1.0 + 0.12 * (31.0 * t).sin() + 0.08 * (47.0 * t).sin();
     let mut fire = Glow::default();
     fire.flame(Vec3::ZERO, 0.26);
