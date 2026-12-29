@@ -163,12 +163,9 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
                     c.premultiplied[i] = uint2(cache_settled(c, history) ? c.checks[i] : CACHE_TOMBSTONE, pack_rgb9e5(scattered * CACHE_STORE_SCALE, u));
                 occupied = true;
             }
-            if (a.w != 0)
-            {
-                c.accumulated[i] = uint4(0);
-                if (premultiplies)
-                    c.premultiplied_accumulated[i] = uint4(0);
-            }
+            c.accumulated[i] = uint4(0);
+            if (premultiplies)
+                c.premultiplied_accumulated[i] = uint4(0);
         }
     }
     count_add(c.counters + COUNT_OCCUPIED, occupied);
