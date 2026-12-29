@@ -562,7 +562,7 @@ impl SceneLighting {
             list.dispatch(&self.presample, tile_root, [groups, 1, 1]);
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
         }
-        let follows = cache.record(list, &self.cache_pipelines, slot, pass);
+        let turn = cache.record(list, &self.cache_pipelines, slot, pass);
         self.caustics.record(
             list,
             slot,
@@ -570,7 +570,7 @@ impl SceneLighting {
             pass.scene,
             self.set.gpu(),
             pass.focus,
-            !follows,
+            turn,
         );
         list.barrier(
             Stages::COMPUTE,

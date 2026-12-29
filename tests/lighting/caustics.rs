@@ -1645,8 +1645,10 @@ fn the_grid_comes_with_a_scene_s_first_caster_and_goes_with_its_last() {
     assert_clean();
 }
 
+/// While the scene changes, as a new one does, photons run in every frame but those that update the
+/// cache after one that didn't, and in one frame per update once it rests.
 #[test]
-fn photons_run_only_in_the_frame_after_the_cache_updates() {
+fn photons_run_in_frames_of_their_own_beside_the_cache_s() {
     let spec = Spec {
         copies: vec![
             at(WHITE_FLOOR, Vec3::ZERO),
@@ -1668,30 +1670,38 @@ fn photons_run_only_in_the_frame_after_the_cache_updates() {
     let settled = image_mean(&render_paths(&mut bed, &gathered, 16, 1))[1];
     assert!(settled > 0.0, "the mirror lights nothing");
 
-    // With no camera cut, which would have photons run, and before they pause.
-    let runs = |bed: &mut Bed, seed| {
-        let image = bed.accumulate_on(0, 1, seed, &mut |list, f| gathered.record(list, f));
-        let light = image_mean(&image)[1];
-        assert!(
-            (light / settled - 1.0).abs() < 0.5,
-            "{light} of {settled} in frame {seed}"
-        );
-        let stats = bed.lighting.stats(bed.last_frame()).unwrap();
-        stats.caustics.started > 0
+    // With no camera cut, which would have photons run.
+    let mut seed = 1;
+    let mut runs = |bed: &mut Bed, fps: f32, frames: usize| -> Vec<bool> {
+        bed.set_delta(1.0 / fps);
+        let one = |_| {
+            seed += 1;
+            let image = bed.accumulate_on(0, 1, seed, &mut |list, f| gathered.record(list, f));
+            let light = image_mean(&image)[1];
+            assert!(
+                (light / settled - 1.0).abs() < 0.5,
+                "{light} of {settled} in frame {seed}"
+            );
+            let stats = bed.lighting.stats(bed.last_frame()).unwrap();
+            stats.caustics.started > 0
+        };
+        (0..frames).map(one).collect()
     };
     for each in [2, 4] {
-        bed.set_delta(1.0 / (60.0 * each as f32));
-        let ran: Vec<bool> = (0..12).map(|seed| runs(&mut bed, 2 + seed)).collect();
-        let frames: Vec<usize> = (0..12).filter(|&k| ran[k]).collect();
-        assert!(frames.windows(2).all(|w| w[1] - w[0] == each), "{ran:?}");
-        assert!(frames.len() >= 12 / each, "{ran:?}");
+        let ran = runs(&mut bed, 60.0 * each as f32, 8);
+        let rested: Vec<usize> = (0..8).filter(|&k| !ran[k]).collect();
+        assert_eq!(rested.len(), 8 / each, "{ran:?}");
+        assert!(rested.windows(2).all(|w| w[1] - w[0] == each), "{ran:?}");
     }
+    let ran = runs(&mut bed, 60.0, 4);
+    assert_eq!(ran[1..], [true; 3]);
 
-    bed.set_delta(1.0 / 60.0);
-    runs(&mut bed, 14);
-    for seed in 15..18 {
-        assert!(runs(&mut bed, seed), "no photons in frame {seed}");
-    }
+    runs(&mut bed, 60.0, 160);
+    let ran = runs(&mut bed, 240.0, 24);
+    let ran_in: Vec<usize> = (0..24).filter(|&k| ran[k]).collect();
+    assert!(ran_in.len() > 1, "{ran:?}");
+    let apart = |w: &[usize]| (w[1] - w[0]).is_multiple_of(4);
+    assert!(ran_in.windows(2).all(apart), "{ran:?}");
     assert_clean();
 }
 

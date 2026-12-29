@@ -78,7 +78,7 @@ struct Root
     uint launch_count;
     RayList* launches;
     uint cut;                       // 1: a view's camera cut elsewhere in the last frame
-    uint rests;                     // 1: the photons rest unless they start over
+    uint rests;                     // the photons rest, 1: while little changes, 2: unless they start over
     uint _pad1;
     uint _pad2;
 }
@@ -598,7 +598,8 @@ void choose_shot(PhotonSourceGpu* p, bool starts_over)
         : unsettled > 0.1 ? 2
         : unsettled > 0.04 ? 4
         : CAUSTIC_PAUSE;
-    bool shoots = p.since >= (root.rests != 0 ? CAUSTIC_PAUSE_MOST : interval);
+    bool rests = root.rests == 2 || (root.rests == 1 && p.restless == 0);
+    bool shoots = p.since >= (rests ? CAUSTIC_PAUSE_MOST : interval);
     p.shoots = shoots ? 1 : 0;
     p.shots += p.shoots;
     uint left = shoots ? p.count : 0;

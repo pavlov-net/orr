@@ -75,6 +75,17 @@ pub(crate) struct WorldCache {
 /// moves in real time while the consumer's clock runs slow.
 const MAX_UPDATE_FRAMES: u64 = 4;
 
+/// Where a frame lies among those that update the cache.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Turn {
+    /// The scene's frame before updated it, or this is the first.
+    Follows,
+    /// It updates the cache, and the frame before didn't.
+    Resumes,
+    /// Neither it nor the frame before does.
+    Between,
+}
+
 /// Which frames update the cache.
 #[derive(Default)]
 struct Pace {
@@ -88,9 +99,8 @@ struct Pace {
 
 impl Pace {
     /// Takes frame `frame`, `delta` seconds after the one before, which updates the cache where it
-    /// is the nearest to when one of `rate` updates a second is due, or with `always`. Says whether
-    /// the scene's frame before did.
-    fn next(&mut self, frame: u64, delta: f32, rate: f32, always: bool) -> bool {
+    /// is the nearest to when one of `rate` updates a second is due, or with `always`.
+    fn next(&mut self, frame: u64, delta: f32, rate: f32, always: bool) -> Turn {
         // A scene that no view shows in a frame has no pass then.
         let delta = delta * frame.saturating_sub(self.frame) as f32;
         self.waited += delta;
@@ -105,12 +115,17 @@ impl Pace {
                 self.waited = 0.0;
             }
         }
-        let follows = self.updated == self.frame;
+        let updates = due || always;
+        let turn = match (self.updated == self.frame, updates) {
+            (true, _) => Turn::Follows,
+            (false, true) => Turn::Resumes,
+            (false, false) => Turn::Between,
+        };
         self.frame = frame;
-        if due || always {
+        if updates {
             self.updated = frame;
         }
-        follows
+        turn
     }
 }
 
@@ -229,14 +244,14 @@ impl WorldCache {
     }
 
     /// Writes slot `slot`'s cache root for the frame of `pass` and records its resolve, where the
-    /// frame is due for one. Says whether the scene's frame before was, or this is the first.
+    /// frame is due for one.
     pub(crate) fn record(
         &mut self,
         list: &mut CommandList<'_>,
         pipelines: &ResolvePipelines,
         slot: usize,
         pass: &ScenePass,
-    ) -> bool {
+    ) -> Turn {
         let changes =
             std::mem::replace(&mut self.brightness_changes, pass.tables.brightness_changes);
         let clear = std::mem::take(&mut self.clear);
@@ -252,7 +267,7 @@ impl WorldCache {
         // Paths that feed the cache in every frame add light to it from before and after a fall
         // of the global light, which one resolve would scale alike.
         let always = clear || anew || self.premultiplied.is_some();
-        let follows = self
+        let turn = self
             .pace
             .next(pass.frame, pass.delta, self.settings.update_rate, always);
         let s = &self.settings;
@@ -319,7 +334,7 @@ impl WorldCache {
             list.dispatch(&pipelines.sweep, root, grid);
         }
         list.dispatch(&pipelines.finish, root, [1, 1, 1]);
-        follows
+        turn
     }
 
     /// The cache as slot `slot`'s frame reads it.
@@ -388,10 +403,11 @@ mod tests {
     fn one_frame_follows_each_update() {
         let mut pace = Pace::default();
         let mut next = |frame, always| pace.next(frame, 1.0 / 240.0, 60.0, always);
-        assert!(next(1, false));
-        let follows = [2, 3, 4, 5, 6, 7, 8, 9].map(|f| next(f, false));
-        let once = [false, false, false, true];
-        assert_eq!(follows, [once, once].concat()[..]);
-        assert_eq!([10, 11, 12].map(|f| next(f, true)), [false, true, true]);
+        assert_eq!(next(1, false), Turn::Follows);
+        let turns = [2, 3, 4, 5, 6, 7, 8, 9].map(|f| next(f, false));
+        let once = [Turn::Between, Turn::Between, Turn::Resumes, Turn::Follows];
+        assert_eq!(turns, [once, once].concat()[..]);
+        let turns = [10, 11, 12].map(|f| next(f, true));
+        assert_eq!(turns, [Turn::Resumes, Turn::Follows, Turn::Follows]);
     }
 }
