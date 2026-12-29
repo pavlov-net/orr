@@ -113,8 +113,7 @@ void wake_blocks(uint3 id: SV_DispatchThreadID)
         InstanceGpu inst = s.instances[slot];
         GroupGpu* g = s.groups + inst.group;
         bool empty = inst.flags == 0;
-        // An empty slot gives back the run state its sway writer took while the copy slept.
-        if (empty ? s.slot_state[slot].runs != 0 : !stood_in(s, slot, inst, g))
+        if (!empty && !stood_in(s, slot, inst, g))
         {
             list_block(s, b);
             return;
@@ -190,25 +189,8 @@ void animate(uint3 id: SV_DispatchThreadID)
     // A pixel chain's measure: m off per pixel at one pixel per radian, in mesh space.
     float reach = 0.0;
     bool aside = stood_in(s, slot, inst, g);
-    // A copy that can hold runs keeps its runs and motion in a run state, which it gives back once
-    // it holds no run and can hold none, or stands aside.
-    RunStateGpu* runs = run_state(s, st.runs);
-    bool holds = may2(MAY2_ZONES) && inst.flags != 0 && (inst.flags & INSTANCE_SKINNED) == 0
-        && !aside && may_hold_runs(inst, model);
-    if (holds)
-    {
-        runs = take_run_state(s, st);
-    }
-    else if (runs != nullptr && runs.runs[RUN_NEAR].count == 0 && runs.runs[RUN_FAR].count == 0)
-    {
-        uint at;
-        InterlockedAdd(s.run_state_free[RUN_STATE_RELEASED], 1, at);
-        s.run_state_released[at] = st.runs - 1;
-        st.runs = 0;
-        runs = nullptr;
-    }
     if (placed)
-        reach = copy_reach(s, root.views, root.view_count, model, pl, run_exceed(s, runs), distance);
+        reach = copy_reach(s, root.views, root.view_count, model, pl, joint_exceed(*st), distance);
 
     uint step;
     uint fade;
@@ -236,6 +218,24 @@ void animate(uint3 id: SV_DispatchThreadID)
         now = !focus || pose_in_reach(inst, model, distance, reach, was ? ANIMATION_HYSTERESIS : 1.0);
     }
     uint level = 0;
+    RunStateGpu* runs = run_state(s, st.runs);
+    if (may2(MAY2_ZONES))
+    {
+        if (now && may_hold_runs(inst, model))
+        {
+            runs = take_run_state(s, st);
+            if (runs == nullptr)
+                st.marks |= MARK_REFUSED;
+        }
+        else if (runs != nullptr && runs.runs[RUN_NEAR].count == 0 && runs.runs[RUN_FAR].count == 0)
+        {
+            uint at;
+            InterlockedAdd(s.run_state_free[RUN_STATE_RELEASED], 1, at);
+            s.run_state_released[at] = st.runs - 1;
+            st.runs = 0;
+            runs = nullptr;
+        }
+    }
     if (now)
         level = frame_part_level(s, model, s.meshes + s.models[step_record(s, inst, near).model].mesh, found, near, reach);
     bool relevel = ((level ^ held_part_level(s, st.runs)) & PART_LEVEL_MASK) != 0;

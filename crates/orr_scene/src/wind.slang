@@ -102,7 +102,7 @@ static const uint LEAST_COMPENSATED_DEPTH = 2;
 
 // The wind influence the cook bounds a model's merges at (orr_cook's `WIND_INFLUENCE`).
 static const float NOMINAL_WIND = 1.0 / 6.0;
-static const float LARGEST_FLOAT = 3.4028235e38;
+static const float LARGEST_HALF = 65504.0;
 
 // sin(2 pi t / period + phase) at `time` in a 1000 s cycle, the period snapped to a whole number of
 // them in a cycle.
@@ -248,7 +248,7 @@ WakeGpu* wake_over(ModelGpu* model, Placement pl)
 }
 
 // Per slot of the ranges, before `exceed_joints`: starts the measure of its copy's joints
-// (`RunStateGpu.exceed`) where some may turn past the angles the cook bounds its merges by. Without
+// (`joint_exceed`) where some may turn past the angles the cook bounds its merges by. Without
 // the wake none does at an influence of NOMINAL_WIND or less, which is at most 1:
 // (lean + sway + still) * influence stays under (lean + sway) * NOMINAL_WIND + still.
 [shader("compute")]
@@ -264,22 +264,21 @@ void exceed(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
     InstanceGpu base = s.instances[slot];
     if (base.flags == 0 || (base.flags & INSTANCE_SKINNED) != 0 || base.pose_group == 0)
         return;
+    // Where its block sleeps, no `animate` ended the last measure.
+    SlotStateGpu* st = s.slot_state + slot;
+    if ((st.marks & MARKS_OF_MEASURE) != 0)
+        st.marks &= ~MARKS_OF_MEASURE;
     ModelGpu* model = s.models + base.model;
     Placement pl;
     if ((model.chain_flags & CHAIN_RUNS) == 0 || !focus_placement(s, s.groups + base.group, base.group_index, 0, pl))
         return;
-    // A state no writer measured this frame reads as 0 (`run_exceed`).
     float share = moving_share(s, base, copy_distance(s, model, pl));
     if (share == 0.0)
         return;
     float strength = length(air_bend(root.air, pl.translation, HALF_BENT, true)) * share;
     if (wake_over(model, pl) == nullptr && strength <= NOMINAL_WIND)
         return;
-    RunStateGpu* run = take_run_state(s, s.slot_state + slot);
-    if (run == nullptr)
-        return;
-    run.exceed = 0;
-    run.exceed_frame = s.frame_index;
+    st.marks |= MARK_MEASURED;
 }
 
 // The slot lane `lane` of workgroup `g` of a grid with a thread per part of each slot of each range
@@ -301,7 +300,7 @@ bool part_thread(uint g, uint lane, out uint slot, out uint part, out uint parts
 }
 
 // Before `sway`, on its threads: how far the joints of the copies `exceed` picked turn past the
-// angles the cook bounds their merges by (`RunStateGpu.exceed`), by which `sway` and the animation
+// angles the cook bounds their merges by (`joint_exceed`), by which `sway` and the animation
 // pass measure them (`exceeded_reach`). A joint turns by its lean and sway times the wind's
 // influence and the chain compensation, plus the wake's push, at most MOST_TURN, all times
 // `moving_share`; the cook bounds its turn by its lean and sway at NOMINAL_WIND plus its still sway,
@@ -316,8 +315,9 @@ void exceed_joints(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
     if (!part_thread(grid_index(group), lane.x, slot, part, parts))
         return;
     SceneRoot* s = root.scene;
-    RunStateGpu* run = run_state(s, s.slot_state[slot].runs);
-    if (run == nullptr || run.exceed_frame != s.frame_index)
+    SlotStateGpu* st = s.slot_state + slot;
+    uint marks = st.marks;
+    if ((marks & MARK_MEASURED) == 0)
         return;
     InstanceGpu base = s.instances[slot];
     ModelGpu* model = s.models + base.model;
@@ -344,10 +344,15 @@ void exceed_joints(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
         float bound = ((a.x + a.y) * NOMINAL_WIND + a.z) * compensation;
         // A joint the cook bounds at no turn, which only the wake turns, passes it by any turn.
         if (turn > most * bound)
-            most = bound > 0.0 ? turn / bound : LARGEST_FLOAT;
+            most = bound > 0.0 ? turn / bound : 1.0 + LARGEST_HALF;
     }
     if (most > 1.0)
-        InterlockedMax(run.exceed, asuint(most - 1.0));
+    {
+        // Rounded up, so the copy counts as no farther than its joints ask. Its threads change
+        // nothing below the measure.
+        uint half = f32tof16(min((most - 1.0) * (1.0 + 1.0 / 1024.0), LARGEST_HALF));
+        InterlockedMax(st.marks, (half << MARK_EXCEED_SHIFT) | (marks & ~MARKS_OF_MEASURE) | MARK_MEASURED);
+    }
 }
 
 [shader("compute")]
@@ -370,9 +375,8 @@ void sway(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
     if (s.focus_count != 0 && copy_distance(s, model, pl) > instance_animation_range(base) * ANIMATION_HYSTERESIS)
         return;
     // How far its joints pass their bounds, as `exceed_joints` found and the animation pass reads it.
-    RunStateGpu* runs = run_state(s, st.runs);
     float distance;
-    float reach = copy_reach(s, root.views, root.view_count, model, pl, run_exceed(s, runs), distance);
+    float reach = copy_reach(s, root.views, root.view_count, model, pl, joint_exceed(*st), distance);
     // Where the animation pass may pose the copy.
     if (s.focus_count != 0 && !pose_in_reach(base, model, distance, reach, ANIMATION_HYSTERESIS))
         return;

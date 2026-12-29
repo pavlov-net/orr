@@ -310,3 +310,50 @@ fn a_mount_that_runs_out_of_memory_ends_and_leaves_nothing() {
         }
     }
 }
+
+/// A pose written in a frame without memory to keep the one before traces where the raster draws
+/// it, in that frame and those after it, or in the next where that one is dropped. It then rests.
+#[test]
+fn a_pose_written_without_memory_for_its_motion_moves_what_traces() {
+    let _serial = serial();
+    let Some(layer) = shortage() else {
+        return;
+    };
+    // The other tests' failed allocations leave messages of their own.
+    let messages = device().validation_messages();
+    let (eye, target) = (DVec3::new(0.2, 0.0, 1.2), DVec3::new(0.2, 0.0, 0.0));
+    let shot = |frame| Shot::at(eye, target, frame);
+    let parity = |g: &Frame, what: &str| {
+        let r = rays(&g.view, &trace::MODULE, "pixels", 0);
+        assert_parity(g, &r, 0.999, what);
+    };
+    for dropped in [false, true] {
+        let mut w = finest_world();
+        let (placed, pose) = place_door(&mut w, 0.0);
+        // The part's BLAS follows its cut, a frame or two after the copy first takes a pose.
+        for frame in 1..6 {
+            shoot(&mut w, &placed, &shot(frame));
+        }
+        let mut f = begin_shot(&mut w, &placed, &shot(6), |s| {
+            s.transforms(pose, 1, 1).unwrap()[0] = Affine3::from_translation(Vec3::X * 0.4).into();
+        });
+        let (updated, short) = with_takes(layer, 0, false, false, || f.update_scenes(&mut |_| {}));
+        updated.unwrap();
+        assert!(short, "the pose took no memory");
+        if dropped {
+            drop(f);
+        } else {
+            let view = f
+                .raster_view(&shot_view(&placed, &shot(6), placed.history))
+                .unwrap();
+            wait(f.end(&[]).unwrap());
+            parity(&read_back(&view), "the frame without memory");
+        }
+        parity(&shoot(&mut w, &placed, &shot(7)), "the frame after");
+        let g = shoot(&mut w, &placed, &shot(8));
+        let root: SceneRoot = read_buffer(g.view.scene, 1)[0];
+        let group = read_buffer(root.groups.offset(u64::from(pose.0)), 1)[0];
+        assert_eq!(group.anew, 0, "the pose rests");
+    }
+    assert_eq!(device().validation_messages(), messages, "see the log");
+}

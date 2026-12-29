@@ -163,7 +163,7 @@ static const uint COUNTER_GLOBAL_CLAIMS = 12;
 [Host] static const uint COUNTER_ZONE_SPILLED = 16; // zone instances in spill partitions
 [Host] static const uint COUNTER_ZONE_WIDEST = 17; // instances of the fullest node the cut holds
 [Host] static const uint COUNTER_ZONES_FAILED = 18; // nodes the probe found no zone partition for
-[Host] static const uint COUNTER_STATES_REFUSED = 19; // zone copies without a run state: the table was full
+[Host] static const uint COUNTER_STATES_REFUSED = 19; // copies that found no run state: the table was full
 [Host] static const uint COUNTER_ZONE_PARTITIONS = 20; // zone partitions the cut holds
 static const uint COUNTER_RUN_JOBS = 21;   // jobs in `run_jobs`
 static const uint COUNTER_MOVERS = 22;     // copies that would sit in the global partition while they move
@@ -182,7 +182,8 @@ static const uint COUNTER_PRODUCERS = 37;  // producer instances, all in the glo
 static const uint COUNTER_ZONE_SPILLED_LAST = 40; // COUNTER_ZONE_SPILLED of the frame before
 // COUNTER_MOVERS of the frame before; of a new PTLAS more than its global partition takes.
 static const uint COUNTER_MOVERS_LAST = 41;
-[Host] static const uint COUNTERS = 42;
+[Host] static const uint COUNTER_STATES = 42;     // run states the copies hold
+[Host] static const uint COUNTERS = 43;
 
 // `PtlasRoot.flags`.
 [Host] static const uint PTLAS_REBASE = 1;        // the render origin moved: mandatory work only
@@ -686,7 +687,7 @@ bool cut_blas(SceneRoot* s, uint slot, MeshGpu* mesh, ModelGpu* model, InstanceG
 bool pose_pending(SceneRoot* s, InstanceGpu inst, RunStateGpu* rs)
 {
     GroupGpu* g = s.groups + inst.pose_group;
-    return g.previous != g.current || rs.behind != 0;
+    return g.previous != g.current || g.anew != 0 || rs.behind != 0;
 }
 
 // Whether part `part` has another pose than `held`.
@@ -999,6 +1000,9 @@ void want(uint3 id: SV_DispatchThreadID)
     InstanceGpu base = s.instances[slot];
     SlotStateGpu* st = s.slot_state + slot;
     RunStateGpu* rs = run_state(s, st.runs);
+    bool stateless = (st.marks & MARK_REFUSED) != 0;
+    if (stateless)
+        InterlockedAdd(t.counters[COUNTER_STATES_REFUSED], 1);
     // A rebuild's PTLAS holds none of what the slot wrote before, and its pool none of its runs.
     bool kept = false;
     bool far_kept = false;
@@ -1207,6 +1211,31 @@ void want(uint3 id: SV_DispatchThreadID)
         update = true;
     }
 
+    // The far run of a fading copy: of the class that holds the farther step's cut, taken when the
+    // fade starts, rewritten with the slot's instance or a new cut, released when it ends elsewhere
+    // than at its step.
+    bool far = false;
+    bool far_moved = false;
+    uint far_cut = 0;
+    uint far_count = 0;
+    if (holder && fading)
+    {
+        uint far_step = chain_far(st);
+        InstanceGpu far_record = traced_step_record(s, base, far_step);
+        MeshGpu* far_mesh = s.meshes + s.models[far_record.model].mesh;
+        far = far_mesh.rt_cut_count > 0;
+        far_cut = far ? s.cut.slots[slot].far_cut : 0;
+        far_count = far ? 1 + run_elements(far_mesh, far_cut) : 0;
+        // A fade can turn to another far step, or its chain replace the far step's model, or
+        // the far step's row of hit records change, while the near one stays.
+        far_moved = (op.op & OP_WRITE) != 0 || far_cut != run_cut(far_held) || run_step(far_held) != far_step
+            || far_record.model != far_held.model || copy_run(s, far_record) != far_held.run
+            || far_count != far_held.count || (far_held.flags & RUN_STALE) != 0;
+    }
+    bool far_keep = far && far_held.count != 0 && run_class(far_held) == pool_class(far_count);
+    bool far_release = far_held.count != 0 && !far;
+    bool far_take = far && !far_keep;
+
     // The near run: of the class that holds what the copy's cut traces, rewritten every frame the
     // copy changes, and its pose where the views met some of it (`parts_seen`). A run of another
     // class asks for one of that class, and stays until the pool grants it where it still holds
@@ -1215,6 +1244,12 @@ void want(uint3 id: SV_DispatchThreadID)
     bool keep = runs && held.count != 0 && run_class(held) == pool_class(holding);
     bool release = held.count != 0 && !runs;
     bool take = runs && !keep;
+    if (take || far_take)
+    {
+        rs = take_run_state(s, st);
+        if (rs == nullptr && !stateless)
+            InterlockedAdd(t.counters[COUNTER_STATES_REFUSED], 1);
+    }
     uint near_class = NO_CLASS;
     if (take && rs != nullptr)
     {
@@ -1246,30 +1281,6 @@ void want(uint3 id: SV_DispatchThreadID)
             InterlockedAdd(t.buckets[partition_bucket(target)], 1);
     }
 
-    // The far run of a fading copy: of the class that holds the farther step's cut, taken when the
-    // fade starts, rewritten with the slot's instance or a new cut, released when it ends elsewhere
-    // than at its step.
-    bool far = false;
-    bool far_moved = false;
-    uint far_cut = 0;
-    uint far_count = 0;
-    if (holder && fading)
-    {
-        uint far_step = chain_far(st);
-        InstanceGpu far_record = traced_step_record(s, base, far_step);
-        MeshGpu* far_mesh = s.meshes + s.models[far_record.model].mesh;
-        far = far_mesh.rt_cut_count > 0;
-        far_cut = far ? s.cut.slots[slot].far_cut : 0;
-        far_count = far ? 1 + run_elements(far_mesh, far_cut) : 0;
-        // A fade can turn to another far step, or its chain replace the far step's model, or
-        // the far step's row of hit records change, while the near one stays.
-        far_moved = (op.op & OP_WRITE) != 0 || far_cut != run_cut(far_held) || run_step(far_held) != far_step
-            || far_record.model != far_held.model || copy_run(s, far_record) != far_held.run
-            || far_count != far_held.count || (far_held.flags & RUN_STALE) != 0;
-    }
-    bool far_keep = far && far_held.count != 0 && run_class(far_held) == pool_class(far_count);
-    bool far_release = far_held.count != 0 && !far;
-    bool far_take = far && !far_keep;
     uint far_class = NO_CLASS;
     if (far_take && rs != nullptr)
     {
@@ -1279,8 +1290,6 @@ void want(uint3 id: SV_DispatchThreadID)
     op.op |= (far_take ? OP_FAR_TAKE | (far_kept ? OP_FAR_KEPT : 0) : 0) | (far_release ? OP_FAR_RELEASE : 0)
         | (far_held.count != 0 && !far_release && far_moved ? OP_FAR_WRITE : 0);
     op.cuts = pending_cuts(cut, far_cut, near_class, far_class);
-    if (holder && rs == nullptr && (runs || far))
-        InterlockedAdd(t.counters[COUNTER_STATES_REFUSED], 1);
 
     op.partition = target;
     if (in_tree)
@@ -2528,6 +2537,8 @@ void commands(uint3 id: SV_DispatchThreadID)
             t.pool_state[POOL_TOPS + k] = 0;
     }
     c[COUNTER_POOL_BUMP] = t.pool_state[POOL_BUMP];
+    uint* free = root.scene.run_state_free;
+    c[COUNTER_STATES] = free[RUN_STATE_BUMP] - uint(max(int(free[RUN_STATE_TOP]), 0));
     uint writes = min(c[COUNTER_WRITES], t.write_capacity);
     uint updates = min(c[COUNTER_UPDATES], t.update_capacity);
     uint translates = root.translate_count + t.pool_state[POOL_TRANSLATES];

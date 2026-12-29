@@ -236,21 +236,23 @@ public uint run_body(HeldRun r)
 [Host] public static const uint MARK_STANDS = 1;    ///< a page's aggregate standing in for the page's copies this frame (`aggregates`)
 public static const uint MARK_SEEN = 2;      ///< a part instance of its near run reached COVERAGE_PIXELS this frame
 public static const uint MARK_SEEN_LAST = 4; ///< MARK_SEEN of the previous frame
+public static const uint MARK_MEASURED = 8;  ///< its sway writer measures its joints this frame, until `animate`
+public static const uint MARK_REFUSED = 16;  ///< `animate` found no run state for it this frame: the table was full
+/// The high 16 bits: how far its joints turn past the cook's nominal angle bounds this frame as
+/// its sway writer saw it, until `animate`, as an f16: the largest ratio of a joint's turn to its
+/// bound, less 1, at least 0 (`joint_exceed`).
+public static const uint MARK_EXCEED_SHIFT = 16;
+public static const uint MARKS_OF_MEASURE = (0xffffu << MARK_EXCEED_SHIFT) | MARK_MEASURED;
 
 /// The runs and the motion state of a copy that can hold runs (`may_hold_runs`), in
-/// `SceneRoot.run_states`: a copy takes one the first frame it is swayed or animated, and gives it
-/// back once it can hold none and holds none.
+/// `SceneRoot.run_states`: a copy takes one the first frame it is posed or takes a run, and gives it
+/// back once it holds no run and takes no pose.
 public struct RunStateGpu
 {
     HeldRun runs[2];         ///< by RUN_NEAR and RUN_FAR
     /// PART_LEVEL_*: the part level its pose is written for this frame, and the one the animation
     /// pass chose for the next.
     uint part_level;
-    /// How far its joints turn past the cook's nominal angle bounds as its sway writer saw it in
-    /// frame `exceed_frame`: the largest ratio of a joint's turn to its bound, less 1, at least 0
-    /// (`exceeded_reach`), as f32 bits.
-    uint exceed;
-    uint exceed_frame;       ///< SceneRoot.frame_index of the frame that wrote `exceed`
     uint behind;             ///< 1 where the pose may have moved instances of the near run since their last write
 }
 
@@ -264,20 +266,12 @@ public struct HeldPoseGpu
     uint frame;              ///< SceneRoot.frame_index of the frame that wrote it
 }
 
-/// How far the joints of a copy with run state `r` turn past their bounds this frame
-/// (`RunStateGpu.exceed`): 0 where no sway writer measured them this frame, as for a copy whose
-/// range is not swayed or which takes no pose.
-public float run_exceed(SceneRoot* s, RunStateGpu* r)
-{
-    return r != nullptr && r.exceed_frame == s.frame_index ? asfloat(r.exceed) : 0.0;
-}
-
 /// `SceneRoot.run_state_free`: run states handed out from the table's room, then the free stack's
 /// height and the stack, which `recycle_run_states` refills from `SceneRoot.run_state_released`.
 public static const uint RUN_STATE_BUMP = 0;     ///< run states handed out from the table's room
 public static const uint RUN_STATE_TOP = 1;      ///< the free stack's height
 public static const uint RUN_STATE_RELEASED = 2; ///< how many `SceneRoot.run_state_released` holds
-public static const uint RUN_STATE_STACK = 4;    ///< the free stack's first word
+[Host] public static const uint RUN_STATE_STACK = 4; ///< the free stack's first word
 
 /// Frames without a transform change after which a copy counts as at rest and returns to its cell's
 /// PTLAS partition.
@@ -325,6 +319,14 @@ public struct SlotStateGpu
     uint pixels;
     uint marks;              ///< MARK_*
     uint runs;               ///< 1 + its entry of `SceneRoot.run_states`; 0: none
+}
+
+/// How far the joints of the copy of slot state `st` turn past their bounds this frame
+/// (`MARK_EXCEED_SHIFT`), before `animate`: 0 where no sway writer measured them, as for a copy whose
+/// range is not swayed or which takes no pose.
+public float joint_exceed(SlotStateGpu st)
+{
+    return f16tof32(st.marks >> MARK_EXCEED_SHIFT);
 }
 
 /// The run state of a copy whose slot state's `runs` is `runs`, or null where it holds none
@@ -410,8 +412,8 @@ public uint8_t* frame_transforms(GroupGpu* group, uint frame)
 public struct GroupGpu
 {
     uint8_t* current;   ///< this frame's transforms
-    uint8_t* previous;  ///< last frame's transforms; equals `current` when unchanged,
-                               /// though `frame` can still move them
+    uint8_t* previous;  ///< last frame's transforms; equals `current` when unchanged
+                               /// or `anew`, though `frame` can still move them
     /// The transforms of the frame before last, relative to the anchor now; null where the group
     /// keeps none (`ViewConstants.open_half`).
     uint8_t* before;
@@ -436,7 +438,7 @@ public struct GroupGpu
     /// its box, its last record, the page's aggregate, stands in for the PAGE_COPY_AGGREGATED
     /// copies (`aggregates`); 0: none.
     float aggregate_start;
-    uint _pad;              ///< zero
+    uint anew;              ///< 1 where this frame wrote it without memory to keep last frame's transforms
 }
 
 /// Whether transform `m` is all zero, as an entry nothing wrote or that hides its part is.
@@ -853,6 +855,7 @@ public static const uint PIXELS_DRAWN = 0x8000;
 public static const uint PART_LEVEL_TO_STEP = PART_LEVEL_MASK + 1; ///< blends toward the next chain step's first level
 public static const uint PART_LEVEL_TO_REST = PART_LEVEL_TO_STEP << 1; ///< blends toward the rest pose
 public static const uint PART_LEVEL_BLEND_SHIFT = 8; ///< where the 8-bit blend starts
+public static const uint PART_LEVEL_CHOSEN = 1 << 16; ///< the animation pass chose it: a run state just taken has none
 
 static const float NO_REPRESENTATION = 3.4028235e38;
 
@@ -907,7 +910,7 @@ public bool unseen_changes(SceneRoot* s, ModelGpu* model, float reach)
 }
 
 /// Pixel measure `reach` of a copy whose joints turn past the cook's nominal angle bounds by
-/// `exceed` (`RunStateGpu.exceed`): scaled down by the largest factor by which any of them
+/// `exceed` (`joint_exceed`): scaled down by the largest factor by which any of them
 /// passes its bound, so that the merges and steps it takes lose no more motion on screen than the
 /// budgets allow (van Antwerpen et al. 2026, §7).
 public float exceeded_reach(float reach, float exceed)
@@ -1414,17 +1417,21 @@ public uint part_level(SceneRoot* s, ModelGpu* model, MeshGpu* mesh, uint near, 
     float blend = end > start ? saturate((reach - start) / (end - start)) : 1.0;
     if (near == steps && level == last)
         blend = 0.0;
-    return level | follows | (uint(blend * 255.0 + 0.5) << PART_LEVEL_BLEND_SHIFT);
+    return PART_LEVEL_CHOSEN | level | follows | (uint(blend * 255.0 + 0.5) << PART_LEVEL_BLEND_SHIFT);
 }
 
 /// The part level word (`part_level`) a posed copy of `model` with slot state `st`, as the
 /// animation pass finds it, takes this frame at chain step `near`, whose mesh is `mesh`, at pixel
-/// measure `reach`: the one it holds where it was posed at that step and keeps its level
-/// (`copy_unseen`).
+/// measure `reach`: the one it holds where one was chosen as it was posed at that step and it
+/// keeps its level (`copy_unseen`).
 public uint frame_part_level(SceneRoot* s, ModelGpu* model, MeshGpu* mesh, SlotStateGpu st, uint near, float reach)
 {
     if ((st.rt_flags & RT_ANIMATED) != 0 && chain_near(st) == near && copy_unseen(st, model))
-        return held_part_level(s, st.runs);
+    {
+        uint held = held_part_level(s, st.runs);
+        if ((held & PART_LEVEL_CHOSEN) != 0)
+            return held;
+    }
     return part_level(s, model, mesh, near, reach);
 }
 

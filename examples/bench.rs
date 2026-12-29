@@ -422,6 +422,7 @@ fn script_report(script: Script, samples: &[Sample]) -> Value {
             "bytes": fig(&|s| s.rt.bytes as f64),
             "part_instances": fig(&|s| s.rt.parts.into()),
             "parts_refused": fig(&|s| s.rt.parts_refused.into()),
+            "run_states": fig(&|s| s.rt.run_states.into()),
         },
         "producers": {
             "clusters": fig(&|s| s.producers.clusters.into()),
