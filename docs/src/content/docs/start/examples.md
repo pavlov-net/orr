@@ -115,7 +115,7 @@ Most examples accept:
 | `sky` | `orr_atmosphere`'s spectral sky and aerial haze, with towers fading into the air (`--fog` adds height fog). |
 | `dielectrics` | Displaced water, nested glass, absorption, caustics, and random-walk subsurface scattering (`--dive`, `--turbid`). |
 | `many-lights` | Night square lit by many local lights and emissive signs guided by per-pixel light feedback. |
-| `night-scenes` | Four small places at night in which something always moves (`--place`): a market with some 250 lamps, a dim room with a door onto a bright hall, a workshop full of metal, and a dark hall lit by a carried torch. |
+| `night-scenes` | Four places at night in which people walk and lights move (`--place`): a market street with some 260 lamps, a living room with a door onto a bright hall, a workshop full of metal, and a dark hall lit by a carried torch. Downloads CC0 models and textures from Poly Haven; `--bare` leaves them out. |
 
 ### Animation, geometry & streaming
 
