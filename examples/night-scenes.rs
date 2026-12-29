@@ -4,9 +4,9 @@
 //! lights move or flicker too.
 //!
 //! `night-scenes [--place market|door|workshop|torch] [--bare] [--extent WxH] [--frames N]
-//! [--headless] [--out file.png]`. The models and textures are Poly Haven's, under CC0. The first run
-//! of a place downloads its own, up to 60 MB, and `--bare` leaves them out. Headless runs render 480 x 270 for 90 frames unless told otherwise and write
-//! the last frame as a PNG.
+//! [--headless] [--out file.png]`. The models and textures are Poly Haven's, under CC0: the
+//! first run of a place downloads up to 60 MB of them, and `--bare` leaves them out. Headless runs
+//! render 480 x 270 for 90 frames unless told otherwise and write the last frame as a PNG.
 //!
 //! In a windowed run WASD moves, Q and E sink and rise, shift moves faster and dragging with the
 //! right mouse button looks around.
@@ -20,8 +20,8 @@ use orr::output::{DisplayRequest, ScreenshotRequest, ViewOutput};
 use orr::pack::AssetId;
 use orr::scene::{
     DirectionalLight, DiscProfile, FrameTime, GroupKind, GroupWriter, InstanceFlags, InstancesDesc,
-    Lens, Light, LightId, PackSource, Projection, RendererDesc, SceneDesc, SceneWriter,
-    TextureFilter, TransformGroupDesc,
+    Lens, Light, LightId, PackSource, Projection, RendererDesc, SceneDesc, TextureFilter,
+    TransformGroupDesc,
 };
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_atmosphere::presets::LUNAR_ANGULAR_RADIUS;
@@ -39,7 +39,7 @@ mod places;
 mod props;
 
 use people::{Cast, Crowd};
-use places::Place;
+use places::{Mover, Place};
 use props::Shape;
 
 const HEADLESS_EXTENT: [u32; 2] = [480, 270];
@@ -48,8 +48,6 @@ const HEADLESS_FRAMES: u64 = 90;
 const FIRST_FRAME: u64 = 60;
 /// m/s the keys move at.
 const WALK_SPEED: f32 = 2.0;
-/// Without it a copy is in no reflection, casts no shadow and lights nothing.
-const SEEN: InstanceFlags = InstanceFlags::RASTER;
 
 fn main() {
     let options = Options::from_args();
@@ -63,7 +61,6 @@ fn main() {
 
 /// Runs the example; headless runs and runs with `--out` return their last frame.
 pub(crate) fn run(options: &Options) -> Option<Capture> {
-    let gpu = device();
     let Place {
         mesh,
         textures,
@@ -81,6 +78,40 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         "torch" => places::torch(),
         name => panic!("--place {name}: expected market, door, workshop or torch"),
     };
+    let bare = options.has("--bare");
+    if bare {
+        props.clear();
+        movers.retain(|m| !matches!(m.shape, Shape::Prop(_)));
+    }
+    // Each shape and its copies: first those that stand still, then one of each that moves.
+    let still =
+        [Shape::Built(mesh), Shape::Glow(glow)].map(|shape| (shape, vec![Affine3::IDENTITY]));
+    let mut shapes = Vec::from(still);
+    shapes.extend(
+        props
+            .into_iter()
+            .map(|(model, at)| (Shape::Prop(model), at)),
+    );
+    let still: u32 = shapes.iter().map(|(_, copies)| copies.len() as u32).sum();
+    let mut paths = Vec::new();
+    for Mover { shape, at } in movers {
+        shapes.push((shape, vec![at(0.0)]));
+        paths.push(at);
+    }
+    let (shapes, copies): (Vec<_>, Vec<_>) = shapes.into_iter().unzip();
+    let models = shapes.iter().enumerate().map(|(index, shape)| {
+        let flags = match shape {
+            // In no reflection, without a shadow, and no light by itself.
+            Shape::Glow(_) => InstanceFlags::RASTER,
+            _ => InstanceFlags::RASTER | InstanceFlags::RAY,
+        };
+        (AssetId::from_name(&shape.name(index)), flags)
+    });
+    let models: Vec<_> = models.collect();
+    let textures = (!bare).then_some(&textures);
+    let pack = props::cook(shapes, textures, people::assets(&people));
+
+    let gpu = device();
     let mut window = (!options.headless).then(|| Window::new("orr night-scenes", 1920, 1080));
     let desc = RendererDesc::default();
     let mut display = window
@@ -91,33 +122,10 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         enable_reconstruction(&mut renderer);
     }
     let _workers = Workers::machine(renderer.loading());
-    let bare = options.has("--bare");
-    if bare {
-        props.clear();
-        movers.retain(|m| !matches!(m.shape, Shape::Prop(_)));
-    }
-    // What stands still has one copy or more of each shape, and what moves has one.
-    let (moving_shapes, paths): (Vec<_>, Vec<_>) =
-        movers.into_iter().map(|m| (m.shape, m.at)).unzip();
-    let mut shapes = vec![Shape::Built(mesh), Shape::Glow(glow)];
-    let mut stand = vec![vec![Affine3::IDENTITY]; 2];
-    for (model, copies) in props {
-        shapes.push(Shape::Prop(model));
-        stand.push(copies);
-    }
-    shapes.extend(moving_shapes);
-    let models: Vec<_> = (shapes.iter().enumerate())
-        .map(|(index, shape)| {
-            let flags = match shape {
-                Shape::Glow(_) => SEEN,
-                _ => SEEN | InstanceFlags::RAY,
-            };
-            (AssetId::from_name(&shape.name(index)), flags)
-        })
-        .collect();
-    let textures = (!bare).then_some(&textures);
-    let pack = props::cook(shapes, textures, people::assets(&people));
     let (mount, mut frame) = mount_at(&mut renderer, PackSource::Memory(pack), FIRST_FRAME);
+    let models: Vec<_> = (models.into_iter())
+        .map(|(id, flags)| (renderer.model(mount, id).expect("a model"), flags))
+        .collect();
     let cast = Cast::load(&mut renderer, mount, &people);
     let scene = renderer
         .create_scene(&SceneDesc::default(), &SceneLightingSettings::default())
@@ -125,9 +133,6 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     let history = renderer.create_view_history().expect("view history");
     options.wait_for_paths(&mut renderer);
 
-    let models: Vec<_> = (models.into_iter())
-        .map(|(id, flags)| (renderer.model(mount, id).expect("a model"), flags))
-        .collect();
     frame += 1;
     let listed = [scene];
     let mut f = renderer
@@ -138,36 +143,26 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         })
         .expect("begin frame");
     let mut w = f.scene(scene).expect("scene writer");
-    let mut group = |count| {
-        w.create_transform_group(&TransformGroupDesc {
-            count,
+    let moved = paths.len() as u32;
+    let group = w
+        .create_transform_group(&TransformGroupDesc {
+            count: still + moved,
             writer: GroupWriter::Cpu,
             kind: GroupKind::Placements,
             anchor: DVec3::ZERO,
         })
-        .expect("transform group")
-    };
-    let counts: Vec<u32> = stand.iter().map(|copies| copies.len() as u32).collect();
-    let still = group(counts.iter().sum());
-    let moved = paths.len() as u32;
-    let moves = (moved > 0).then(|| group(moved));
-    let out = w.transforms(still, 0, counts.iter().sum());
-    let out = out.expect("transforms").iter_mut();
-    for (to, at) in out.zip(stand.into_iter().flatten()) {
-        *to = at.into();
-    }
-    let starts = counts.iter().scan(0, |next, &copies| {
-        *next += copies;
-        Some((still, *next - copies, copies))
-    });
-    let moving_copies = (0..moved).filter_map(|k| Some((moves?, k, 1)));
-    for ((model, flags), (transforms, first, copies)) in
-        models.into_iter().zip(starts.chain(moving_copies))
-    {
+        .expect("transform group");
+    let mut first = 0;
+    for ((model, flags), at) in models.into_iter().zip(copies) {
+        let copies = at.len() as u32;
+        let out = w.transforms(group, first, copies).expect("transforms");
+        for (to, at) in out.iter_mut().zip(at) {
+            *to = at.into();
+        }
         w.add_instances(&InstancesDesc {
             model,
             copies,
-            transforms,
+            transforms: group,
             first,
             pose: None,
             material_set: None,
@@ -177,17 +172,9 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             user_tag: 0,
         })
         .expect("instances");
+        first += copies;
     }
     let mut crowd = Crowd::new(gpu, &mut w, scene, cast, people);
-    let animate = |w: &mut SceneWriter<'_>, t: f32| {
-        if let Some(moves) = moves {
-            let out = w.transforms(moves, 0, moved).expect("transforms");
-            for (to, at) in out.iter_mut().zip(&paths) {
-                *to = at(t).into();
-            }
-        }
-    };
-    animate(&mut w, 0.0);
     crowd.write(&mut w, 0.0);
     // The moon, which reaches only the market.
     w.add_light(&Light::Directional(DirectionalLight {
@@ -259,7 +246,10 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             })
             .expect("begin frame");
         let mut w = f.scene(scene).expect("scene writer");
-        animate(&mut w, t as f32);
+        let out = w.transforms(group, still, moved).expect("transforms");
+        for (to, at) in out.iter_mut().zip(&paths) {
+            *to = at(t as f32).into();
+        }
         crowd.write(&mut w, t as f32);
         for (&id, light) in moving_ids.iter().zip(&moving) {
             w.set_light(id, &light(t as f32)).expect("a light");
