@@ -908,10 +908,11 @@ impl LightingView {
             }
             if features.contains(SceneFeatures::MEDIUM_LAYER) {
                 // Media apply writes it.
+                let span = Span::new(ViewStep::Lighting, ViewStep::Rr);
                 requests.push(ArenaRequest::texture(
                     MEDIUM_GUIDE,
                     d2(Format::Rgba32Float),
-                    RADIANCE_TO_RECONSTRUCTION,
+                    span,
                 ));
             }
         }

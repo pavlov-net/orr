@@ -75,7 +75,7 @@ use orr_examples::sea::{self, LakeWaves, Sea};
 use orr_examples::terrain::{Detail, Heights, Terrain};
 use orr_examples::window::Window;
 use orr_examples::{
-    Capture, LensSwitches, Options, Workers, air_store, assert_clean, device,
+    LensSwitches, Options, Workers, air_store, assert_clean, device,
     enable_reconstruction, fixed_time, gebco, linz, mount_all_at, read_blob, weather,
 };
 use orr_terrain::ground::HeightMap;
@@ -146,9 +146,7 @@ const VIEWS: [(&str, PlanetCamera, [f32; 2]); 3] = [
 fn main() {
     let options = Options::from_args();
     if let Some(c) = run(&options) {
-        let path = options.out_path("earth");
-        c.save_png(&path);
-        log::info!("wrote {}", path.display());
+        options.save("earth", |path| c.save(path));
     }
     assert_clean();
 }
@@ -387,7 +385,7 @@ impl Watch {
 }
 
 /// Runs the example; headless runs and runs with `--out` return their last frame.
-pub(crate) fn run(options: &Options) -> Option<Capture> {
+pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     let gpu = device();
     let region = options
         .value("--region")
@@ -780,7 +778,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             oldest.join().expect("a frame's PNG");
         }
         writers.push_back(std::thread::spawn(move || {
-            Capture::from_screenshot(&shot).save_png(&path);
+            shot.save(&path).expect("a frame's PNG");
         }));
         if saved.is_multiple_of(25) {
             log::info!("film: {saved} of {} frames", film.frames());
@@ -815,7 +813,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         if let (Some(watch), Some((_, region))) = (&mut watch, &region) {
             for picture in renderer.screenshots(history, renderer.stats().frame) {
                 let path = options.out_path("earth");
-                Capture::from_screenshot(&picture).save_png(&path);
+                options.save("earth", |path| picture.save(path));
                 watch.written = true;
                 let seconds = watch.changed.elapsed().as_secs_f32();
                 log::info!("wrote {} {seconds:.1} s after the change", path.display());
@@ -1109,8 +1107,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
                 }
             }
             shots.pop()
-        })
-        .map(|shot| Capture::from_screenshot(&shot));
+        });
     for w in writers {
         w.join().expect("a frame's PNG");
     }
