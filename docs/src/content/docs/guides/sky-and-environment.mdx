@@ -175,6 +175,10 @@ Move the sun anytime with `w.set_light(sun, &Light::Directional(solar_disc(new_d
 color, shadows, and haze update automatically! You can also tune haze, aerosols, ground albedo, or
 add height fog by updating [`Atmosphere`](/rust/orr_atmosphere/atmosphere/) and calling [`sky.set(&atmosphere)`](/rust/orr_atmosphere/atmospherestate/).
 
+The scene's geometry shades the air at any distance: a ridge on the horizon casts its shadow
+through the haze in front of it and across the sky beside it. [`MediaSettings::shadow_range`](/rust/orr_lighting/mediasettings/)
+sets how far from the eye these shadows reach, 128 km unless you change it.
+
 <Renders
   shots={[
     { name: "sky-fog", alt: "A row of stone pillars in fog, with the sun a wide glow between two of them, their long shadows running toward the viewer past a chrome and a white sphere, and the ridges behind nearly gone." },

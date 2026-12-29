@@ -2440,6 +2440,17 @@ uint trace_ray<M : IMedium, let VIEW : bool, let PHOTON : bool>(PathRoot r, uint
     // A layered camera ray that met no layer reaches the G-buffer's surface.
     if (!h.hit() && layers && isfinite(t_max))
         return NEXT_FIRST;
+    // An environment that holds the medium shows it as if nothing shaded it: the reference's rays,
+    // and in real time those the camera sees through smooth interfaces and those past a layer or a
+    // scatter, take out what geometry blocks from where they leave, where the view has far shadows.
+    // Media apply does so for camera rays.
+    if (may(MAY_MEDIUM) && VIEW && !PHOTON && !h.hit() && !(may(MAY_INTERIORS) && (w0.w & HOT_INTERIOR) != 0)
+        && (flies || !camera && has_froxels(r) && (trail.chain || kind == HIT_THROUGH) && r.froxels.blocked.index != IMAGE_NONE))
+    {
+        Payload f;
+        f.words = uint4(asuint(positive_infinity()), 0, 1, MARCH_SKY);
+        call(CALL_FRONT, f);
+    }
     if (VIEW && !PHOTON && sparse_paths(r) && sparse_end(r, slot, pixel, feedback, at, w0, trail, h, p, ray, c))
         return NEXT_RAY;
     invokes = true;
@@ -3040,7 +3051,9 @@ public void view_paths<M : IMedium>(PathRoot r)
         // The reference's RGBA32F target takes every sample as it is, so a NaN or one past the
         // ceiling shows in the image.
         bool exact = path_reference(r);
-        float3 lit = pre_exposure * radiance;
+        // One draw of what geometry blocks of the sky's light (`sky_blocked`) can be over the light
+        // a channel of the environment brought; the reference's mean takes such draws as they are.
+        float3 lit = pre_exposure * (exact ? radiance : max(radiance, 0.0));
         kept = { walked, guide_luminance(walked) };
         float4 texel = float4(exact ? lit : apply_hdr_ceiling(lit), first_distance > 0.0 ? 1.0 : 0.0);
         if (may(MAY_DEBUG) && path_mode(r) == PATH_RAYS)

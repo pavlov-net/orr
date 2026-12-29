@@ -14,7 +14,7 @@ use crate::mask_sets::{Late, driver_cost};
 use crate::media::links_medium;
 use crate::shaders::dielectric::layer_guides;
 use crate::shaders::guides::resolve;
-use crate::shaders::media::{apply, apply_reference, froxel_light, smoke};
+use crate::shaders::media::{apply, apply_reference, far_shadow, froxel_light, smoke};
 use crate::shaders::path::{resolve_companions, restir_initial, restir_spatial};
 use crate::shaders::rays::shadow;
 use crate::specialize::{MAY_ALL, PATH_MAY_ID};
@@ -32,6 +32,7 @@ pub(crate) enum Masked {
     ShadowTrace,
     FroxelRetrace,
     FroxelAccumulate,
+    FarShadow,
     MediaApply,
     MediaReference,
     Companions,
@@ -39,7 +40,7 @@ pub(crate) enum Masked {
     ReuseSpatial,
 }
 
-const MASKED: [Masked; 14] = [
+const MASKED: [Masked; 15] = [
     Masked::Guides,
     Masked::LayerGuides,
     Masked::FroxelSmoke,
@@ -49,6 +50,7 @@ const MASKED: [Masked; 14] = [
     Masked::ShadowTrace,
     Masked::FroxelRetrace,
     Masked::FroxelAccumulate,
+    Masked::FarShadow,
     Masked::MediaApply,
     Masked::MediaReference,
     Masked::Companions,
@@ -121,6 +123,13 @@ impl Masked {
             ),
             Self::FroxelRetrace => froxel("retrace_main", "froxel retrace"),
             Self::FroxelAccumulate => froxel("accumulate_main", "froxel accumulate"),
+            Self::FarShadow => (
+                &far_shadow::MODULE,
+                far_shadow::Spec::ENTRIES,
+                far_shadow::Spec::default().bytes().to_vec(),
+                "main",
+                "far shadows",
+            ),
             Self::Companions => (
                 &resolve_companions::MODULE,
                 resolve_companions::Spec::ENTRIES,
@@ -202,6 +211,7 @@ pub(crate) struct Runs {
     pub(crate) layer_guides: bool,
     pub(crate) froxel_smoke: bool,
     pub(crate) froxel_light: bool,
+    pub(crate) far_shadow: bool,
     pub(crate) media_apply: bool,
     /// Media apply of a reference view, in place of `media_apply`.
     pub(crate) media_reference: bool,
@@ -215,6 +225,7 @@ impl Runs {
         layer_guides: true,
         froxel_smoke: true,
         froxel_light: true,
+        far_shadow: true,
         media_apply: true,
         media_reference: false,
         companions: true,
@@ -232,6 +243,7 @@ impl Runs {
             | Masked::ShadowTrace
             | Masked::FroxelRetrace
             | Masked::FroxelAccumulate => self.froxel_light,
+            Masked::FarShadow => self.far_shadow,
             Masked::MediaApply => self.media_apply,
             Masked::MediaReference => self.media_reference,
             Masked::Companions => self.companions,
