@@ -202,6 +202,8 @@ fn a_render_that_runs_out_of_memory_leaves_its_work_to_the_next_frame() {
         linear: Mat3::IDENTITY,
         at: Vec3::ZERO,
     });
+    // A mount that ran out of memory before this test may have left some.
+    let messages = device().validation_messages();
     // Without shortages it moves the copy as frame `like` of the other run did, the first there to
     // fail and the last to move it.
     let render = |like: Option<u32>| {
@@ -247,7 +249,8 @@ fn a_render_that_runs_out_of_memory_leaves_its_work_to_the_next_frame() {
     let (expected, before, _) = render(lost);
     assert!(rendered == expected, "the renders differ");
     assert!(!after.more_than(&before), "{after:?}, {before:?} without");
-    assert_clean();
+    let reported = device().validation_messages() - messages;
+    assert_eq!(reported, 0, "validation messages (see the log)");
 }
 
 /// Whichever allocation of a mount and of its meshes' loads fails, the mount becomes ready or
