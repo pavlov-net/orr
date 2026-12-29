@@ -19,7 +19,7 @@ use std::task::{Context, Poll, Waker};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use orr_io::{AlignedBuf, ReadBuffers, ReadFile, Ring, SECTOR, Wake};
+use orr_io::{AlignedBuf, RangeReads, ReadBuffers, ReadFile, Ring, SECTOR, Wake};
 
 use orr_gpu::{
     CommandList, ComputePipeline, DecompressRegion, Device, GpuAddress, GpuPtr, Hazards,
@@ -581,11 +581,6 @@ impl Loading {
         *self.signal.lock().unwrap() = Some(Arc::new(signal));
     }
 
-    /// The buffers reads on workers take.
-    pub(crate) fn buffers(&self) -> &ReadBuffers {
-        &self.buffers
-    }
-
     /// Staging of at least `len` bytes in the arena, which the device reads in place, and
     /// its memory; `None` where the device does not import the arena or it has no room. The
     /// range returns when the buffer drops.
@@ -821,16 +816,55 @@ impl Watch {
 /// over the path later is never read through them.
 pub(crate) struct ArchiveFile {
     /// For `orr_pack::Archive`, taken once.
-    pub(crate) archive: Mutex<Option<File>>,
-    pub(crate) reads: Arc<ReadFile>,
+    archive: Mutex<Option<ArchiveHandle>>,
+    pub(crate) reads: PackReads,
+}
+
+enum ArchiveHandle {
+    File(File),
+    Ranges(Arc<dyn RangeReads>),
+}
+
+/// What a mounted archive that is not in memory is read through.
+#[derive(Clone)]
+pub(crate) enum PackReads {
+    File(Arc<ReadFile>),
+    Ranges(Arc<dyn RangeReads>),
+}
+
+impl PackReads {
+    /// [`ReadFile::reads_into_driver_mappings`]; ranges come in through writes, which can go
+    /// anywhere.
+    fn reach_driver_mappings(&self) -> bool {
+        match self {
+            Self::File(file) => file.reads_into_driver_mappings(),
+            Self::Ranges(_) => true,
+        }
+    }
 }
 
 impl ArchiveFile {
     pub(crate) fn open(path: &Path) -> std::io::Result<Self> {
         let (reads, archive) = ReadFile::open_with_shared(path)?;
         Ok(Self {
-            archive: Mutex::new(Some(archive)),
-            reads: Arc::new(reads),
+            archive: Mutex::new(Some(ArchiveHandle::File(archive))),
+            reads: PackReads::File(Arc::new(reads)),
+        })
+    }
+
+    pub(crate) fn ranges(reads: Arc<dyn RangeReads>) -> Self {
+        Self {
+            archive: Mutex::new(Some(ArchiveHandle::Ranges(Arc::clone(&reads)))),
+            reads: PackReads::Ranges(reads),
+        }
+    }
+
+    /// The archive, whose index range `index` holds.
+    pub(crate) fn archive(&self, index: Box<[u8]>) -> Result<Archive> {
+        let handle = self.archive.lock().unwrap().take();
+        Ok(match handle.expect("an archive opens once") {
+            ArchiveHandle::File(file) => Archive::from_index_file(file, index)?,
+            ArchiveHandle::Ranges(reads) => Archive::from_index_ranges(reads, index)?,
         })
     }
 }
@@ -875,7 +909,7 @@ pub(crate) fn read_stored(
         Some(i) => src.archive.chunks(&b)[i as usize].stored_len,
         None => b.stored_len,
     };
-    let file = Arc::clone(&src.file.as_ref().expect("file archive").reads);
+    let file = src.file.as_ref().expect("file archive").reads.clone();
     let end = range.skip as usize + stored_len as usize;
     let len = range.len as usize;
     read_file(
@@ -899,40 +933,52 @@ pub(crate) fn read_stored(
 }
 
 /// Reads `len` bytes of `file` from `offset` into `into`, or into a read buffer without one, on
-/// the ring or a worker, and hands the buffer, filled with at most `len` bytes, to `done` in a
+/// the ring or a worker where it is a file, and hands the buffer, filled with at most `len` bytes, to `done` in a
 /// job on `queue`. A read error goes to `done` on the thread that saw it.
 #[allow(clippy::too_many_arguments)]
-fn read_file(
+pub(crate) fn read_file(
     loading: &Arc<Loading>,
     ring: bool,
-    file: Arc<ReadFile>,
+    file: PackReads,
     offset: u64,
     len: usize,
     into: Option<AlignedBuf>,
     queue: Queue,
     done: impl FnOnce(Result<AlignedBuf>) + Send + 'static,
 ) {
-    if ring {
-        let weak = Arc::downgrade(loading);
-        loading.send(Msg::Read(orr_io::Read {
-            file,
-            offset,
-            len,
-            into,
-            done: Box::new(move |r| match (r, weak.upgrade()) {
-                (Ok(buf), Some(l)) => l.queue(queue, move || done(Ok(buf))),
-                (Err(e), _) => done(Err(e.into())),
-                (Ok(_), None) => {}
-            }),
-        }));
-    } else {
-        let buffers = loading.buffers.clone();
+    let buffers = loading.buffers.clone();
+    if let PackReads::File(file) = &file
+        && !ring
+    {
+        let file = Arc::clone(file);
         loading.queue(queue, move || {
             let mut buf = into.unwrap_or_else(|| buffers.take(len));
             let read = file.read(offset, &mut buf);
             buf.truncate(len);
             done(read.map(|()| buf).map_err(Error::from));
         });
+        return;
+    }
+    let weak = Arc::downgrade(loading);
+    let queued = Box::new(
+        move |r: std::io::Result<AlignedBuf>| match (r, weak.upgrade()) {
+            (Ok(buf), Some(l)) => l.queue(queue, move || done(Ok(buf))),
+            (Err(e), _) => done(Err(e.into())),
+            (Ok(_), None) => {}
+        },
+    );
+    match file {
+        PackReads::Ranges(reads) => {
+            let buf = into.unwrap_or_else(|| buffers.take(len));
+            reads.read(offset, len, buf, queued);
+        }
+        PackReads::File(file) => loading.send(Msg::Read(orr_io::Read {
+            file,
+            offset,
+            len,
+            into,
+            done: queued,
+        })),
     }
 }
 
@@ -955,7 +1001,7 @@ pub(crate) fn reads_straight(
         && src
             .file
             .as_ref()
-            .is_some_and(|f| own_pages || f.reads.reads_into_driver_mappings())
+            .is_some_and(|f| own_pages || f.reads.reach_driver_mappings())
 }
 
 /// Reads blob `b`, or its chunk `chunk`, decodes it into `dst` and hands the decoded bytes,
@@ -1191,7 +1237,7 @@ pub(crate) fn read_stored_into(
         && src
             .file
             .as_ref()
-            .is_some_and(|f| dst.own_pages() || f.reads.reads_into_driver_mappings());
+            .is_some_and(|f| dst.own_pages() || f.reads.reach_driver_mappings());
     if !straight {
         read_stored(
             src,
@@ -1223,7 +1269,7 @@ pub(crate) fn read_stored_into(
     // SAFETY: `at` is at a sector boundary and holds `range.len` bytes, which only this read
     // uses until `then` returns.
     let buf = unsafe { AlignedBuf::borrowed(ptr, range.len as usize) };
-    let file = Arc::clone(&src.file.as_ref().expect("file archive").reads);
+    let file = src.file.as_ref().expect("file archive").reads.clone();
     read_file(
         &loading,
         src.ring,
@@ -1264,7 +1310,7 @@ fn read_straight(
     // SAFETY: `at` is at a sector boundary and holds `range.len` bytes, the decoded length
     // rounded up to a sector, which only this read uses until `then` returns.
     let buf = unsafe { AlignedBuf::borrowed(at, range.len as usize) };
-    let file = Arc::clone(&src.file.as_ref().expect("file archive").reads);
+    let file = src.file.as_ref().expect("file archive").reads.clone();
     read_file(
         &loading,
         src.ring,

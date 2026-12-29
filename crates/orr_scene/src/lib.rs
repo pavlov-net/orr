@@ -145,6 +145,7 @@ pub use medium_proxy::{MediumProxy, MediumProxyId, ProxyDensity, VolumeRef};
 pub use memory::{ClasPages, PoolFill, SceneMemory, WindowFill};
 pub use mount::{ClipRef, InstancePage, LoadState, MountId, PackSource, PageId, SkeletonRef};
 pub use neural::NeuralTextures;
+pub use orr_io::{AlignedBuf, RangeReads, ReadDone};
 pub use partition::{
     Layout, Partition, PartitionId, PartitionLight, PartitionRef, PartitionSplats,
 };

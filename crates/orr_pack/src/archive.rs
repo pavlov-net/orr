@@ -1,8 +1,8 @@
 use std::fs::File;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
-use orr_io::open_shared;
+use orr_io::{RangeReads, open_shared};
 
 use crate::codec::decode_chunk;
 use crate::format::{HEADER_LEN, Layout, PAGE, hash_blob, read_header, validate};
@@ -60,14 +60,49 @@ impl Bytes {
     }
 }
 
-/// A mounted archive: its index range in memory, plus either the open file or the whole
-/// archive in memory. `Send + Sync`; every read takes `&self`.
+/// Where an archive's bytes past its index range are read from.
+enum Payload {
+    File(File),
+    Ranges(Arc<dyn RangeReads>),
+}
+
+impl Payload {
+    /// Fills `dst` from `offset` and returns how many bytes there were.
+    fn read_at(&self, offset: u64, dst: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Self::File(file) => orr_io::read_at(file, offset, dst),
+            Self::Ranges(reads) => orr_io::read_range(&**reads, offset, dst),
+        }
+    }
+
+    fn read_exact(&self, offset: u64, dst: &mut [u8]) -> Result<()> {
+        let n = self.read_at(offset, dst)?;
+        if n == dst.len() {
+            Ok(())
+        } else {
+            Err(Error::Truncated {
+                need: offset + dst.len() as u64,
+                have: offset + n as u64,
+            })
+        }
+    }
+
+    fn len(&self) -> std::io::Result<u64> {
+        match self {
+            Self::File(file) => Ok(file.metadata()?.len()),
+            Self::Ranges(reads) => Ok(reads.bytes()),
+        }
+    }
+}
+
+/// A mounted archive: its index range in memory, plus either what the rest is read from or the
+/// whole archive in memory. `Send + Sync`; every read takes `&self`.
 pub struct Archive {
     /// The index range, or the whole archive in memory.
     bytes: Bytes,
     /// Where the index range starts in `bytes`.
     index_at: usize,
-    file: Option<(File, PathBuf)>,
+    payload: Option<Payload>,
     header: Header,
     layout: Layout,
 }
@@ -90,9 +125,18 @@ impl Archive {
     /// A file archive from a handle the caller opened with read and delete sharing, and the
     /// bytes of its index range: the archive stays the file that handle names even after
     /// another file is renamed over `path`.
-    pub fn from_index_file(file: File, path: &Path, index: Box<[u8]>) -> Result<Archive> {
+    pub fn from_index_file(file: File, index: Box<[u8]>) -> Result<Archive> {
+        Self::from_index(Payload::File(file), index)
+    }
+
+    /// An archive that `reads` holds, from the bytes of its index range.
+    pub fn from_index_ranges(reads: Arc<dyn RangeReads>, index: Box<[u8]>) -> Result<Archive> {
+        Self::from_index(Payload::Ranges(reads), index)
+    }
+
+    fn from_index(payload: Payload, index: Box<[u8]>) -> Result<Archive> {
         let header = read_header(&index)?;
-        let len = file.metadata()?.len();
+        let len = payload.len()?;
         if len < header.file_len {
             return Err(Error::Truncated {
                 need: header.file_len,
@@ -103,7 +147,7 @@ impl Archive {
         Ok(Self {
             bytes: Bytes::boxed(index),
             index_at: 0,
-            file: Some((file, path.to_owned())),
+            payload: Some(payload),
             header,
             layout,
         })
@@ -129,7 +173,7 @@ impl Archive {
         Ok(Self {
             bytes,
             index_at,
-            file: None,
+            payload: None,
             header,
             layout,
         })
@@ -137,13 +181,21 @@ impl Archive {
 
     /// Opens a file archive with two positioned reads: the head, then the index range.
     pub fn open(path: &Path) -> Result<Archive> {
-        let file = open_shared(path)?;
+        Self::read_index(Payload::File(open_shared(path)?))
+    }
+
+    /// Opens the archive that `reads` holds with two reads, as [`Archive::open`] does a file's.
+    pub fn open_ranges(reads: Arc<dyn RangeReads>) -> Result<Archive> {
+        Self::read_index(Payload::Ranges(reads))
+    }
+
+    fn read_index(payload: Payload) -> Result<Archive> {
         let mut head = vec![0; Self::HEAD_LEN];
-        let n = orr_io::read_at(&file, 0, &mut head)?;
+        let n = payload.read_at(0, &mut head)?;
         let range = Self::index_range(&head[..n])?;
         let mut index = vec![0; range.len as usize].into_boxed_slice();
-        read_exact(&file, range.offset, &mut index)?;
-        Self::from_index_file(file, path, index)
+        payload.read_exact(range.offset, &mut index)?;
+        Self::from_index(payload, index)
     }
 
     /// The archive's header.
@@ -244,7 +296,7 @@ impl Archive {
     /// Stored bytes in place, for memory archives and mount blobs; `None` otherwise. Panics if
     /// `chunk` is not below `b.chunk_count`.
     pub fn stored(&self, b: &Blob, chunk: Option<u32>) -> Option<&[u8]> {
-        if self.file.is_some() && !b.is_mount() {
+        if self.payload.is_some() && !b.is_mount() {
             return None;
         }
         let (offset, len) = self.span(b, chunk);
@@ -327,8 +379,10 @@ impl Archive {
     }
 
     fn read_file(&self, offset: u64, dst: &mut [u8]) -> Result<()> {
-        let (file, _) = self.file.as_ref().expect("memory archives read in place");
-        read_exact(file, offset, dst)
+        let payload = self.payload.as_ref();
+        payload
+            .expect("memory archives read in place")
+            .read_exact(offset, dst)
     }
 
     /// Decodes every blob of `e`, checks its content hash, and checks its schema when this
@@ -375,18 +429,6 @@ fn check_len(dst: &[u8], need: usize) -> Result<()> {
         Err(Error::BufferSize {
             need,
             have: dst.len(),
-        })
-    }
-}
-
-fn read_exact(file: &File, offset: u64, buf: &mut [u8]) -> Result<()> {
-    let n = orr_io::read_at(file, offset, buf)?;
-    if n == buf.len() {
-        Ok(())
-    } else {
-        Err(Error::Truncated {
-            need: offset + buf.len() as u64,
-            have: offset + n as u64,
         })
     }
 }

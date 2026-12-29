@@ -141,6 +141,38 @@ impl AlignedBuf {
         unsafe { self.0.set_len(n) }
     }
 
+    /// The filled bytes, to change.
+    pub fn as_mut_slice(&mut self) -> &mut [u8] {
+        &mut self.0
+    }
+
+    /// Fills the buffer with `len` bytes from `read`, which writes to the start of what it is
+    /// given and returns how much, or with fewer where `read` returns 0. Panics if `len` is over
+    /// [`AlignedBuf::capacity`].
+    pub fn fill_from(
+        &mut self,
+        len: usize,
+        mut read: impl FnMut(&mut [u8]) -> io::Result<usize>,
+    ) -> io::Result<()> {
+        assert!(len <= self.capacity(), "a read outside its buffer");
+        self.0.clear();
+        self.0.resize(len, 0);
+        let mut filled = 0;
+        while filled < len {
+            match read(&mut self.0[filled..]) {
+                Ok(0) => break,
+                Ok(n) => filled += n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => {
+                    self.0.clear();
+                    return Err(e);
+                }
+            }
+        }
+        self.0.truncate(filled);
+        Ok(())
+    }
+
     /// Keeps at most the first `n` filled bytes.
     pub fn truncate(&mut self, n: usize) {
         self.0.truncate(n);
@@ -376,6 +408,39 @@ pub struct Read {
 
 /// Receives the read's buffer, filled with `len` bytes, or fewer at the end of the file.
 pub type ReadDone = Box<dyn FnOnce(io::Result<AlignedBuf>) + Send>;
+
+/// Bytes that lie elsewhere than in a file of this system, such as on a server that serves
+/// ranges. They stay the same for as long as this is held: where they change, its reads fail.
+pub trait RangeReads: Send + Sync {
+    /// How many bytes there are.
+    fn bytes(&self) -> u64;
+
+    /// Starts to read `len` bytes from `offset` into `buf`, which is empty and has room for them,
+    /// and returns without waiting for them. `done` takes the buffer on any thread, filled with
+    /// `len` bytes, or fewer where the bytes end ([`AlignedBuf::fill_from`]).
+    fn read(&self, offset: u64, len: usize, buf: AlignedBuf, done: ReadDone);
+}
+
+/// Waits for the bytes of `reads` from `offset` and returns how many it read into `dst`, fewer
+/// than it holds only where the bytes end.
+pub fn read_range(reads: &dyn RangeReads, offset: u64, dst: &mut [u8]) -> io::Result<usize> {
+    let (send, wait) = std::sync::mpsc::sync_channel(1);
+    let buf = AlignedBuf::new(dst.len());
+    reads.read(
+        offset,
+        dst.len(),
+        buf,
+        Box::new(move |r| {
+            // Nothing waits any more where this thread was unwound.
+            let _ = send.send(r);
+        }),
+    );
+    let dropped = || io::Error::other("a read was dropped");
+    let buf = wait.recv().map_err(|_| dropped())??;
+    let n = buf.len().min(dst.len());
+    dst[..n].copy_from_slice(&buf.as_slice()[..n]);
+    Ok(n)
+}
 
 /// Batched reads with completions. Reads are queued with [`Ring::push`] and issued and
 /// completed by [`Ring::pump`]; the ring belongs to the one thread that pumps it.

@@ -14,7 +14,7 @@ use orr_gpu::{
     SamplerIndex, SparseBinds, Stages, Texture, TextureDesc, TextureIndex, TextureKind,
     TextureMemory, TextureRegion, TextureUsage, TimelinePoint, ViewDesc,
 };
-use orr_io::{AlignedBuf, Read, SECTOR};
+use orr_io::{AlignedBuf, RangeReads, SECTOR};
 use orr_math::{DVec3, IVec3, Vec3};
 use orr_pack::cards::CardSet;
 use orr_pack::clip::{Clip, ClipHeader};
@@ -50,7 +50,7 @@ use crate::groom::{Groom, ModelGroom};
 use crate::lights::GATHERED_CLUSTERS;
 use crate::loading::{
     ArchiveFile, BlobSource, Decompressions, Loading, Msg, Queue, Resumable, Ticket, completion,
-    decoded, decodes_on_gpu, read_stored, read_stored_into, stored_room,
+    decoded, decodes_on_gpu, read_file, read_stored, read_stored_into, stored_room,
 };
 use crate::material::{BoundTexture, MaterialId, MaterialTable, binding_sampler};
 use crate::medium_proxy::VolumeRef;
@@ -88,7 +88,7 @@ const _: () = assert!(
 );
 
 /// Where a pack's bytes come from.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub enum PackSource {
     /// An archive file. Its handles open at mount with read and delete sharing, so a re-cook
     /// can rename a new archive over the path; the mount keeps reading the old file until it
@@ -96,6 +96,19 @@ pub enum PackSource {
     File(PathBuf),
     /// A whole archive in memory, such as an orr_cook cook run in the consumer's process.
     Memory(Arc<[u8]>),
+    /// An archive that lies elsewhere, such as on a server. The mount reads its index and what it
+    /// places itself, and then only what the frames ask for.
+    Ranges(Arc<dyn RangeReads>),
+}
+
+impl std::fmt::Debug for PackSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::File(path) => f.debug_tuple("File").field(path).finish(),
+            Self::Memory(bytes) => write!(f, "Memory({} bytes)", bytes.len()),
+            Self::Ranges(reads) => write!(f, "Ranges({} bytes)", reads.bytes()),
+        }
+    }
 }
 
 /// A mount's progress, polled with [`crate::Scenes::mount_state`].
@@ -942,78 +955,58 @@ pub(crate) fn start(loading: &Arc<Loading>, ring: bool, task: Arc<MountTask>, so
                 }
             };
             let _ = task.file.set(Arc::clone(&file));
-            if ring {
-                read_head(loading, task, file, path);
-            } else {
-                let buffers = loading.buffers().clone();
-                task.spawn(move |t| {
-                    t.step(|| {
-                        let mut head = buffers.take(Archive::HEAD_LEN);
-                        file.reads.read(0, &mut head)?;
-                        let range = Archive::index_range(head.as_slice())?;
-                        drop(head);
-                        let mut index = buffers.take(range.len as usize);
-                        file.reads.read(range.offset, &mut index)?;
-                        open_index(t, &file, &path, &index, range.len)
-                    });
-                });
-            }
+            read_index(loading, ring, task, file);
+        }
+        PackSource::Ranges(reads) => {
+            let file = Arc::new(ArchiveFile::ranges(reads));
+            let _ = task.file.set(Arc::clone(&file));
+            read_index(loading, ring, task, file);
         }
     }
 }
 
-/// The head read, then the index read, on the ring; the parse runs as a job.
-fn read_head(loading: &Arc<Loading>, task: Arc<MountTask>, file: Arc<ArchiveFile>, path: PathBuf) {
+/// Reads the head, then the index, and parses it, the last in a job.
+fn read_index(loading: &Arc<Loading>, ring: bool, task: Arc<MountTask>, file: Arc<ArchiveFile>) {
     let _zone = orr_gpu::zone!("read mount head");
     let l = Arc::downgrade(loading);
-    let f = Arc::clone(&file);
-    let head = Read {
-        file: Arc::clone(&file.reads),
-        offset: 0,
-        len: Archive::HEAD_LEN,
-        into: None,
-        done: Box::new(move |r| {
-            let range = r
-                .map_err(Error::from)
-                .and_then(|buf| Ok(Archive::index_range(buf.as_slice())?));
-            let range = match (range, l.upgrade()) {
-                (Ok(range), Some(l)) => (range, l),
-                (Err(e), _) => {
+    let reads = file.reads.clone();
+    let queue = Queue::Mount;
+    let len = Archive::HEAD_LEN;
+    read_file(loading, ring, reads, 0, len, None, queue, move |r| {
+        let range = r.and_then(|buf| Ok(Archive::index_range(buf.as_slice())?));
+        let (range, l) = match (range, l.upgrade()) {
+            (Ok(range), Some(l)) => (range, l),
+            (Err(e), _) => {
+                task.fail(e);
+                task.end();
+                return;
+            }
+            (Ok(_), None) => return,
+        };
+        let reads = file.reads.clone();
+        let len = (range.len as usize).next_multiple_of(SECTOR);
+        read_file(
+            &l,
+            ring,
+            reads,
+            range.offset,
+            len,
+            None,
+            queue,
+            move |r| match r {
+                Ok(buf) => task.spawn(move |t| {
+                    t.step(|| open_index(t, &file, &buf, range.len));
+                }),
+                Err(e) => {
                     task.fail(e);
                     task.end();
-                    return;
                 }
-                (Ok(_), None) => return,
-            };
-            let (range, l) = range;
-            let index = Read {
-                file: Arc::clone(&f.reads),
-                offset: range.offset,
-                len: (range.len as usize).next_multiple_of(SECTOR),
-                into: None,
-                done: Box::new(move |r| match r {
-                    Ok(buf) => task.spawn(move |t| {
-                        t.step(|| open_index(t, &f, &path, &buf, range.len));
-                    }),
-                    Err(e) => {
-                        task.fail(e.into());
-                        task.end();
-                    }
-                }),
-            };
-            l.send(Msg::Read(index));
-        }),
-    };
-    loading.send(Msg::Read(head));
+            },
+        );
+    });
 }
 
-fn open_index(
-    t: &Arc<MountTask>,
-    file: &ArchiveFile,
-    path: &std::path::Path,
-    buf: &AlignedBuf,
-    len: u32,
-) -> Result<()> {
+fn open_index(t: &Arc<MountTask>, file: &ArchiveFile, buf: &AlignedBuf, len: u32) -> Result<()> {
     let len = len as usize;
     if buf.len() < len {
         return Err(orr_pack::Error::Truncated {
@@ -1022,10 +1015,8 @@ fn open_index(
         }
         .into());
     }
-    let handle = file.archive.lock().unwrap().take().expect("archive handle");
     let index = buf.as_slice()[..len].to_vec().into_boxed_slice();
-    let archive = Archive::from_index_file(handle, path, index)?;
-    plan(t, archive)
+    plan(t, file.archive(index)?)
 }
 
 /// Entry `e`'s blob 0 when it is resident in the mount section.
