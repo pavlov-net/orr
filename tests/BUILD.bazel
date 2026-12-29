@@ -284,6 +284,10 @@ LIGHTING_MODULES = {
         "--skip=photons_and_bsdf_rays_carry_the_same_light_through_a_glass_sphere",
     ],
     "dielectric": [],
+    "learned_light": [
+        # Takes an hour or more there.
+        "--skip=learned_light_leaves_reflections_the_light_through_glass",
+    ],
     "linked": [
         # Each of these alone makes path pipelines that take all of a runner's memory.
         "--skip=it_picks",

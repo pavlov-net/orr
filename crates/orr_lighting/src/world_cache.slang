@@ -292,7 +292,7 @@ public uint2 cache_key(int4 origin_cell, float3 p, int k, uint level, uint bucke
 }
 
 // `voxel_coordinate` along each axis for the render origin at `origin_cell`.
-uint3 cache_voxel(int4 origin_cell, float3 p, int k, out float3 t)
+public uint3 cache_voxel(int4 origin_cell, float3 p, int k, out float3 t)
 {
     uint cell_log2 = uint(origin_cell.w);
     uint3 v;

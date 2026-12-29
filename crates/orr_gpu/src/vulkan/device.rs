@@ -386,6 +386,7 @@ impl Device {
         let mut generated_props = vk::PhysicalDeviceDeviceGeneratedCommandsPropertiesEXT::default();
         let mut indirect_copy_props = vk::PhysicalDeviceCopyMemoryIndirectPropertiesKHR::default();
         let mut host_memory_props = vk::PhysicalDeviceExternalMemoryHostPropertiesEXT::default();
+        let mut coop_props = vk::PhysicalDeviceCooperativeVectorPropertiesNV::default();
         let mut v11_props = vk::PhysicalDeviceVulkan11Properties::default();
         let mut v13_props = vk::PhysicalDeviceVulkan13Properties::default();
         let mut mesh_props = vk::PhysicalDeviceMeshShaderPropertiesEXT::default();
@@ -415,6 +416,9 @@ impl Device {
         }
         if optional.host_memory {
             props2 = props2.push(&mut host_memory_props);
+        }
+        if optional.cooperative_vector {
+            props2 = props2.push(&mut coop_props);
         }
         // SAFETY: every struct in the chain belongs to an enabled extension or core 1.4.
         unsafe { instance.get_physical_device_properties2(physical, &mut props2) };
@@ -493,6 +497,9 @@ impl Device {
             kernels: requested.narrowed(Variant {
                 micromaps: optional.omm,
                 cooperative_vectors: !coop.is_empty(),
+                cooperative_vector_training: !coop.is_empty()
+                    && optional.cooperative_vector_training
+                    && coop_props.cooperative_vector_training_float16_accumulation != 0,
                 cluster_structures: optional.clusters,
                 float_atomic_add: optional.float_atomic_add,
                 asserts: optional.shader_abort,

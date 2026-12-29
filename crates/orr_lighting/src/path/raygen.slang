@@ -19,6 +19,7 @@ import orr_scene.candidates;
 import orr_lighting.media;
 import orr_lighting.environment;
 import orr_lighting.light_sampling;
+import orr_lighting.learned_light;
 import orr_lighting.shadow;
 import orr_lighting.specialize;
 import orr_lighting.world_cache;
@@ -1328,12 +1329,6 @@ uint4 seed_bits(PathRoot r, uint4* at, uint n)
     return seed_bits_at(r, asfloat(load_coherent(at + MANIFOLD_FROM_WORD).xyz), n);
 }
 
-// Four uniform numbers from `bits`.
-float4 unit_floats(uint4 bits)
-{
-    return float4(unit_float(bits.x), unit_float(bits.y), unit_float(bits.z), unit_float(bits.w));
-}
-
 // Starts a seeded walk of the estimate in manifold words `at` along unit `aim` from where the
 // estimate's walk starts: a solve from a seed, or where it `weighs`, the weighed walk of the chain
 // the seeds found. The end step restarts it there, as it does a probe sent again
@@ -2468,6 +2463,32 @@ bool fly(float t, bool escapes)
     return f.words.z != 0;
 }
 
+// Notes what light settles at the first surface of `slot`'s path, in hot words `at` that begin with
+// `w0`, where that leaves light to a network: what the path has once its shadow rays are done.
+void settle_first(PathRoot r, uint slot, PathWords at, uint4 w0)
+{
+    if (!notes_learned(r) || ((w0.w >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK) != 1)
+        return;
+    uint2 pixel = slot_pixel(r, slot);
+    uint state = learned_state(r, pixel);
+    if ((state & (LEARNED_KEPT | LEARNED_SETTLED)) != LEARNED_KEPT)
+        return;
+    store_learned_light(r, pixel, path_radiance(r, slot, at));
+    add_learned_state(r, pixel, LEARNED_SETTLED);
+    if (!walks_for_block(r) || learned_warms(learned_data(r)))
+        return;
+    // The other pixels of its block take the light of walks past here from the network too, but for what
+    // the surface's reflections bring, which the end of the path adds to that of walks up to here.
+    if ((state & LEARNED_SHINES) == 0)
+        walk_alone(r, slot);
+    else
+    {
+        float pre_exposure = r.view.exposure[r.view.exposure_slot].pre_exposure;
+        store_block_light(r, pixel, { pre_exposure * path_walked(r, slot), 0.0 });
+        start_walked(r, slot, 0);
+    }
+}
+
 // Runs the view path in hot words `at` to its end from `next`, NEXT_FIRST where it starts on the
 // G-buffer's surface, where `live`: the rays it traced, as `count_ray` counts them. Where it is
 // not, under UNIFORM_REORDER, the thread runs its group's loop with nothing to invoke.
@@ -2506,6 +2527,7 @@ uint run_path<M : IMedium>(PathRoot r, uint slot, PathWords at, uint next, bool 
         run_shadow_walk(r, slot, walk);
         if (!UNIFORM_REORDER || live)
         {
+            settle_first(r, slot, at, w0);
             // A vertex that runs in a callable is its iteration's step, which invokes nothing.
             bool called = false;
             if (may(MAY_WALK) && next == NEXT_EXIT)
@@ -2790,6 +2812,7 @@ public void trace_bounces<M : IMedium>(PathRoot r)
             }
             while (directional);
         }
+        settle_first(r, slot, at, w0);
         if ((w0.w & HOT_RAY) == 0)
             end_path(at);
         else
@@ -3003,6 +3026,24 @@ public void view_paths<M : IMedium>(PathRoot r)
             {
                 radiance = path_radiance(r, slot, at);
                 walked = pre_exposure * path_walked(r, slot);
+                if (!second && notes_learned(r) && (learned_state(r, pixel) & LEARNED_SETTLED) != 0 && learned_whole(r, pixel))
+                {
+                    // The light past the first surface, which teaches the network and, once that
+                    // answers for the pixel, stays out of its texel.
+                    float3 past = radiance - load_learned_light(r, pixel);
+                    bool warms = learned_warms(learned_data(r));
+                    if ((learned_state(r, pixel) & LEARNED_SHINES) != 0)
+                    {
+                        float3 matte = load_learned_matte(r, pixel);
+                        past *= matte;
+                        if (walks_for_block(r) && !warms)
+                            walked = block_light(r, pixel).light + (1.0 - matte) * walked;
+                    }
+                    store_learned_light(r, pixel, past);
+                    add_learned_state(r, pixel, LEARNED_LIT);
+                    if (!warms)
+                        radiance -= past;
+                }
                 left = left || left_light(r, slot);
                 if (!companion && !second)
                 {
@@ -3228,7 +3269,7 @@ uint start_photon_check(PathRoot r, uint slot, PathWords at)
 public void path_froxel_walks(PathRoot r)
 {
     uint slot = launch_index().x;
-    FroxelRoot* f = r.froxel;
+    FroxelRoot* f = (FroxelRoot*)r.source_data;
     uint count = f.walks.list.count;
     // Under UNIFORM_REORDER a thread past the jobs, or past the launch, reaches its group's walks
     // with nothing to invoke.

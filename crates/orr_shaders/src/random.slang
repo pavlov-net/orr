@@ -65,6 +65,12 @@ public float unit_float(uint x)
     return float(x >> 8) * (1.0 / 16777216.0);
 }
 
+/// Four such floats.
+public float4 unit_floats(uint4 x)
+{
+    return float4(unit_float(x.x), unit_float(x.y), unit_float(x.z), unit_float(x.w));
+}
+
 /// A float in [0, 1) hashed from `x`.
 public float pcg_float(uint x)
 {

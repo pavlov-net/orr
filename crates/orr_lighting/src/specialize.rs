@@ -52,6 +52,9 @@ pub(crate) fn may_manifolds() -> u128 {
 /// The bit of `path_may2` that a view's sparse paths decide
 /// (`MAY2_SPARSE_PATHS`), which no scene feature does.
 pub(crate) const MAY_SPARSE_PATHS: u128 = (orr_scene::path_may2::MAY2_SPARSE_PATHS as u128) << 32;
+/// The bit of `path_may3` that a view's learned light decides (`MAY3_LEARNED_LIGHT`), which no
+/// scene feature does.
+pub(crate) const MAY_LEARNED_LIGHT: u128 = (orr_scene::path_may3::MAY3_LEARNED_LIGHT as u128) << 64;
 /// The last word, which no shader reads: what decides which stages a pipeline's hit groups have.
 pub(crate) const MAY_STAGES: u128 = (u32::MAX as u128) << 96;
 /// What a pipeline runs the paths of.

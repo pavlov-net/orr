@@ -363,6 +363,16 @@ fn gates() -> Vec<Row> {
             },
         ),
         row(
+            "learned light in a box lit by an emissive quad",
+            &[view | u128::from(orr_scene::path_may3::MAY3_LEARNED_LIGHT) << 64],
+            || Bed::new(Analytic::CornellBox),
+            plain,
+            ViewLighting {
+                learned_light: true,
+                ..real_time
+            },
+        ),
+        row(
             "strands of hair over a floor and in a mirror",
             &[view | scene_bit(SceneFeatures::HAIR)],
             || {
@@ -506,8 +516,8 @@ fn specialized_pipelines_launch_the_paths_the_general_one_does_through_producer_
     gate_rows(20..27);
 }
 
-/// As above, from light reuse's first lights, under sparse paths, on strands of hair, on brushed
-/// metal, in a debug view of the caustics, and in any row past them.
+/// As above, from light reuse's first lights, under sparse paths and learned light, on strands of
+/// hair, on brushed metal, in a debug view of the caustics, and in any row past them.
 #[test]
 fn specialized_pipelines_launch_the_paths_the_general_one_does_under_sparse_paths() {
     gate_rows(27..gates().len());

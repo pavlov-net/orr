@@ -247,6 +247,11 @@ impl WorldCache {
         self.premultiplied.is_some()
     }
 
+    /// [`orr_scene::LightTables::brightness_changes`] at the last scene pass.
+    pub(crate) fn brightness_changes(&self) -> u32 {
+        self.brightness_changes
+    }
+
     /// Empties every cell at the next resolve.
     pub(crate) fn clear(&mut self) {
         self.clear = true;

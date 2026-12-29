@@ -18,6 +18,8 @@ import orr_lighting.media;
 import orr_lighting.environment;
 import orr_scene.lights;
 import orr_lighting.light_sampling;
+import orr_lighting.learned_light;
+import orr_shaders.pipeline;
 import orr_lighting.world_cache;
 import orr_lighting.subsurface;
 import orr_lighting.shadow;
@@ -104,6 +106,59 @@ public void store_block_light(PathRoot r, uint2 pixel, BlockLight kept)
     *block_light_words(r, pixel) = uint2(pack_half2x16(v.xy), pack_half2x16(v.zw));
 }
 
+// The first surface of `pixel` under learned light (`LearnedSurface`), in the words the stages of a
+// path hand on to each other.
+uint4* learned_words(PathRoot r, uint2 pixel)
+{
+    return (uint4*)(learned_data(r).surfaces + pixel.y * r.gbuffer.extent.x + pixel.x);
+}
+
+public void store_learned(PathRoot r, uint2 pixel, LearnedSurface hit)
+{
+    uint4* words = learned_words(r, pixel);
+    store_coherent(words, uint4(asuint(hit.position), hit.normal));
+    store_coherent(words + 1, uint4(asuint(hit.light), hit.view));
+    store_coherent(words + 2, uint4(hit.through, hit.diffuse, hit.specular, hit.state));
+}
+
+// LEARNED_* bits.
+public uint learned_state(PathRoot r, uint2 pixel)
+{
+    return load_coherent(learned_words(r, pixel) + 2).w;
+}
+
+public void add_learned_state(PathRoot r, uint2 pixel, uint bits)
+{
+    uint4* at = learned_words(r, pixel) + 2;
+    uint4 w = load_coherent(at);
+    store_coherent(at, uint4(w.xyz, w.w | bits));
+}
+
+public float3 load_learned_light(PathRoot r, uint2 pixel)
+{
+    return asfloat(load_coherent(learned_words(r, pixel) + 1).xyz);
+}
+
+public void store_learned_light(PathRoot r, uint2 pixel, float3 light)
+{
+    uint4* at = learned_words(r, pixel) + 1;
+    store_coherent(at, uint4(asuint(light), load_coherent(at).w));
+}
+
+// What of the light a whole path finds past a surface whose reflections it traces came by the other
+// lobes.
+public float3 load_learned_matte(PathRoot r, uint2 pixel)
+{
+    return unpack_rgb9e5(load_coherent(learned_words(r, pixel) + 2).z);
+}
+
+public void store_learned_matte(PathRoot r, uint2 pixel, float3 matte)
+{
+    uint4* at = learned_words(r, pixel) + 2;
+    uint4 w = load_coherent(at);
+    store_coherent(at, uint4(w.xy, pack_rgb9e5(matte), w.w));
+}
+
 // Adds pre-exposed `light` to the texel the view's paths wrote of `pixel`, up to the HDR ceiling:
 // what the texel then holds.
 public float3 add_radiance(PathRoot r, uint2 pixel, float3 light)
@@ -161,6 +216,31 @@ public bool from_background(PathRoot r) { return may(MAY_BACKGROUND) && (sole_so
 public bool from_update(PathRoot r) { return may(MAY_UPDATE) && (sole_source(MAY_UPDATE) || r.source == PATH_SOURCE_UPDATE); }
 public bool from_photon(PathRoot r) { return may(MAY_PHOTON) && (sole_source(MAY_PHOTON) || r.source == PATH_SOURCE_PHOTON); }
 public bool from_froxel(PathRoot r) { return froxel_source_may() && r.source == PATH_SOURCE_FROXEL; }
+
+// Whether the root's view leaves light to a network (`ViewLighting::learned_light`).
+public bool learned_light(PathRoot r)
+{
+    return may3(MAY3_LEARNED_LIGHT) && from_view(r) && r.source_data != nullptr;
+}
+
+// What it keeps for that, where it does.
+public LearnedLightGpu* learned_data(PathRoot r)
+{
+    return (LearnedLightGpu*)r.source_data;
+}
+
+// Whether the root's paths note what they find of a pixel's first surface for the network: its first
+// path does, not a companion or one that runs again.
+public bool notes_learned(PathRoot r)
+{
+    return learned_light(r) && !companion_launch(r) && !replays_paths(r);
+}
+
+// Whether the path of `pixel` runs whole under learned light.
+public bool learned_whole(PathRoot r, uint2 pixel)
+{
+    return learned_warms(learned_data(r)) || full_at(r, pixel);
+}
 
 // Whether the root's camera rays are a thin lens's, traced from a point of the lens: a view's
 // through the reference's lens, and every background layer's path.

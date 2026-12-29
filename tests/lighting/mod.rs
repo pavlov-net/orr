@@ -9,6 +9,7 @@ mod gates;
 mod guides;
 mod hair;
 mod hit_records;
+mod learned_light;
 mod light_set;
 mod linked;
 mod media;
