@@ -5,8 +5,8 @@
 // A primary surface that is a near-mirror follows its mirror chain and takes the guides of
 // the first surface past it, seen through the chain; a dielectric the chain meets gives the
 // guides of its reflection and refraction chain, as a pixel's first layer does. Pixels
-// smoother than the specular-motion roughness trace the mirror direction and reproject the
-// reflection's virtual point.
+// smoother than the specular-motion roughness trace the mirror direction and find where the last
+// frame showed what it meets, by the surface's curvature.
 module guides;
 
 import orr_shaders.abi;
@@ -253,6 +253,49 @@ public float2 seen_motion(ViewConstants* v, float3 dir, float distance)
     return moved_motion(v, q, q, ends ? 1.0 : 0.0);
 }
 
+// The direction from the last frame's eye, not unit, toward what a mirror shows along the unit
+// camera ray `dir`, to first order in the eye's move `eye` from this frame to the last: the mirror
+// lies `s` m along the ray, faces it with unit normal `mirror` that changes by `change` times a step
+// over it (`normal_change`), and shows a point `t` m on, infinite toward the sky. Exact where the
+// mirror is flat.
+//
+// With S = 2 c K the curvature a mirror of curvature K gives a wavefront across the ray, c being the
+// ray's cosine, a ray that leaves the eye moved by o turned by a passes the point by
+// (1 + t S) o + (s + t + s t S) a, which is 0 for the ray that sees it. S and what follows are scaled
+// by c, which a grazing ray takes to 0.
+float3 mirrored_direction(float3 dir, float3 mirror, float3x3 change, float s, float t, float3 eye)
+{
+    float c = -dot(dir, mirror);
+    float3 b1, b2;
+    orthonormal_basis(dir, b1, b2);
+    // Steps over the mirror that show as `b1` and `b2` across the ray, times c.
+    float3 m1 = c * b1 + dot(b1, mirror) * dir;
+    float3 m2 = c * b2 + dot(b2, mirror) * dir;
+    float3 n1 = mul(change, m1);
+    float3 n2 = mul(change, m2);
+    // Symmetric matrices as (xx, xy, yy).
+    float3 one = float3(1.0, 0.0, 1.0);
+    float3 at_eye = c / t * one + float3(2.0 * dot(m1, n1), dot(m1, n2) + dot(m2, n1), 2.0 * dot(m2, n2));
+    float3 turned = c * one + s * at_eye;
+    // The inverse of `turned` times its determinant, which a concave mirror takes below 0 past its
+    // focus.
+    float det = turned.x * turned.z - turned.y * turned.y;
+    float3 inverse = float3(turned.z, -turned.y, turned.x);
+    float2 o = float2(dot(eye, b1), dot(eye, b2));
+    float2 r = float2(at_eye.x * o.x + at_eye.y * o.y, at_eye.y * o.x + at_eye.z * o.y);
+    float2 a = float2(inverse.x * r.x + inverse.y * r.y, inverse.y * r.x + inverse.z * r.y);
+    // Along the ray the image is as far as the mirror's mean curvature puts it.
+    float mean = 0.5 * (inverse.x * at_eye.x + 2.0 * inverse.y * at_eye.y + inverse.z * at_eye.z);
+    float3 to = (det - mean * dot(eye, dir)) * dir - a.x * b1 - a.y * b2;
+    return det < 0.0 ? -to : to;
+}
+
+// `moved_motion` of the static point that a mirror shows along `dir` (`mirrored_direction`).
+public float2 mirrored_motion(ViewConstants* v, float3 dir, float3 mirror, float3x3 change, float s, float t)
+{
+    return moved_motion(v, dir, unit_direction(mirrored_direction(dir, mirror, change, s, t, -v.eye_motion.xyz), dir), 0.0);
+}
+
 // A reflection through the plane of unit normal n is the half turn about n, negated, and half
 // turns compose as the quaternions (n, 0) multiply: a chain of k reflections maps v to
 // (-1)^k q v q* for their product q, which holds in four numbers what a matrix holds in nine.
@@ -284,8 +327,7 @@ Guides mirrored_guides(Guides g, float3 throughput, float4 mirrors, float side)
 struct Reflection
 {
     Guides guides;
-    // m from the surface to what it reflects, which puts the reflection's virtual point as far past
-    // it along the camera ray; infinite toward the sky.
+    // m from the surface to what it reflects, infinite toward the sky.
     float distance;
 }
 
@@ -669,7 +711,9 @@ public void guide_body<S : ISurfaces>(GuideRoot r, uint2 pixel)
             float surface_distance = eye_distance(v, x1);
             Reflection m = mirror_chain<S>(r, pixel, x1, surface_distance, g, b.facing(), b.mirror_spread(), chain);
             g = m.guides;
-            specular_motion = seen_motion(v, -x1.view, surface_distance + m.distance);
+            uint64_t word = gb.visibility[pixel.y * gb.extent.x + pixel.x];
+            float3x3 change = visible_normal_change(s, v, gb.clusters[visibility_cluster(word)], visibility_triangle(word), b.facing());
+            specular_motion = mirrored_motion(v, -x1.view, b.facing(), change, surface_distance, m.distance);
             specular_distance = m.distance;
         }
     }
