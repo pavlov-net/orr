@@ -2086,6 +2086,10 @@ pub const WEIGHTED_FLOOR: &str = "weighted floor";
 /// other. A model of the feature pack.
 pub const OBJECT_NORMAL_FLOOR: &str = "object normal floor";
 
+/// [`WEIGHTED_FLOOR`] with its base weight read by uv set 1, which spans the texture, while set 0
+/// stays on its dark half. A model of the feature pack.
+pub const SECOND_UV_FLOOR: &str = "second uv floor";
+
 /// The material of the feature pack that [`TILED_FLOOR`] shows.
 const TILED: &str = "tiled";
 
@@ -2139,6 +2143,15 @@ fn feature_pack() -> &'static Arc<[u8]> {
         material.textures[slot::BASE_COLOR].vertex = 1;
         let mut weighted = diffuse([0.8; 3]);
         weighted.textures[slot::BASE_WEIGHT].texture = AssetId::from_name("halves");
+        let mut second = weighted.clone();
+        second.textures[slot::BASE_WEIGHT].uv_set = 1;
+        let mut two_uvs = mesh(|b| b.quad(0, square(5.0, 0.0), Vec3::Y, 8));
+        two_uvs.uvs1 = two_uvs.uvs.clone();
+        two_uvs
+            .uvs
+            .iter_mut()
+            .flatten()
+            .for_each(|uv| *uv = Vec2::new(0.25, 0.5));
         let mut object = diffuse([0.8; 3]);
         object.object_normals = Material::OBJECT_NORMAL;
         object.textures[slot::NORMAL].texture = AssetId::from_name("object normals");
@@ -2172,6 +2185,14 @@ fn feature_pack() -> &'static Arc<[u8]> {
                         source: Source::Mesh {
                             mesh: mesh(|b| b.quad(0, square(5.0, 0.0), Vec3::Y, 8)),
                             materials: vec![weighted],
+                            settings: MeshSettings::default(),
+                        },
+                    },
+                    AssetSpec {
+                        name: SECOND_UV_FLOOR.into(),
+                        source: Source::Mesh {
+                            mesh: two_uvs,
+                            materials: vec![second],
                             settings: MeshSettings::default(),
                         },
                     },

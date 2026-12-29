@@ -6,17 +6,24 @@ use std::ops::{BitOr, BitOrAssign};
 use orr_gpu::SpecEntry;
 
 use crate::MaterialGpu;
-use crate::material::{Shown, TILED, material_flags as f};
+use crate::material::{Shown, TILED, UV_SET, material_flags as f};
 
-/// The specialization constant of a kernel made for a [`SceneFeatures::surface_may`] alone.
-pub(crate) const SURFACE_MAY: [SpecEntry; 1] = [SpecEntry {
-    constant_id: SceneFeatures::SURFACE_MAY_ID,
-    offset: 0,
-    size: 4,
-}];
+/// The specialization constants of a kernel made for a [`SceneFeatures::surface_may`] alone.
+pub(crate) const SURFACE_MAY: [SpecEntry; 2] = [
+    SpecEntry {
+        constant_id: SceneFeatures::SURFACE_MAY_IDS[0],
+        offset: 0,
+        size: 4,
+    },
+    SpecEntry {
+        constant_id: SceneFeatures::SURFACE_MAY_IDS[1],
+        offset: 4,
+        size: 4,
+    },
+];
 
 /// What a scene may hold that decides which stages a ray tracing pipeline's hit groups have, and
-/// that no shader tests: a word of a pipeline's mask beside `path_may2`.
+/// that no shader tests: the lowest bits of `scene_may.slang`'s `path_may3`.
 pub mod stage_may {
     /// A material may emit by its own emission factor.
     pub const MAY_EMISSION_FACTORS: u32 = 1 << 0;
@@ -188,17 +195,20 @@ impl SceneFeatures {
     pub const PICKED_LIGHT: Self = Self(1 << 59);
     /// Such a surface may be of solid glass, which keeps how it bends light.
     pub const PICKING_GLASS: Self = Self(1 << 60);
+    /// A material's texture slot or tangent frame reads uv set 1, or a material is of a linked
+    /// surface type, which may read the set itself.
+    pub const SECOND_UVS: Self = Self(1 << 61);
     /// What a mesh keeps from the material it was built with, whatever the record holds now:
     /// once a record has shown one of these, the table keeps it.
     const BUILT: Self = Self(Self::LAYERS.0 | Self::COVERAGE.0);
 
-    /// The id of `scene_may.slang`'s `path_may2`.
-    pub const SURFACE_MAY_ID: u32 = 111;
+    /// The ids of `scene_may.slang`'s `path_may2` and `path_may3`.
+    pub const SURFACE_MAY_IDS: [u32; 2] = [111, 115];
 
-    /// The value of `scene_may.slang`'s `path_may2` for a scene that may hold these: each of
-    /// its bits clear only where the feature is ruled out, and every bit it does not define
-    /// set.
-    pub fn surface_may(self) -> u32 {
+    /// The values of `scene_may.slang`'s `path_may2`, in the low word, and `path_may3` for a
+    /// scene that may hold these: each of their bits clear only where the feature is ruled out,
+    /// and every bit they do not define set, [`stage_may`]'s among them.
+    pub fn surface_may(self) -> u64 {
         let mut ruled_out = self.rules_out(&[
             (Self::VERTEX_COLORS, 1 << 0),
             (Self::TILED_TEXTURES, 1 << 1),
@@ -229,6 +239,7 @@ impl SceneFeatures {
             (Self::PIXEL_CHAINS, 1 << 28),
             (Self::ELEMENTS, 1 << 29),
             (Self::ZONES, 1 << 30),
+            (Self::SECOND_UVS, 1 << 63),
         ]);
         // Manifold walks take a directional, sphere, point or rect light through the surfaces of
         // the interiors' solid glass.
@@ -245,7 +256,7 @@ impl SceneFeatures {
 
     /// The bits of [`stage_may`] for a scene that may hold these, as [`Self::surface_may`]'s.
     pub fn stage_may(self) -> u32 {
-        !self.rules_out(&[
+        let bits = [
             (Self::EMISSION_FACTORS, stage_may::MAY_EMISSION_FACTORS),
             (
                 Self::LINKED_EMISSION_FACTORS,
@@ -261,18 +272,19 @@ impl SceneFeatures {
                 stage_may::MAY_LINKED_TRANSMISSION_FACTORS,
             ),
             (Self::EMISSIVE_DECALS, stage_may::MAY_EMISSIVE_DECALS),
-        ])
+        ];
+        !(self.rules_out(&bits.map(|(feature, bit)| (feature, bit.into()))) as u32)
     }
 
     /// The bits of `bits` whose features these don't hold.
-    fn rules_out(self, bits: &[(Self, u32)]) -> u32 {
+    fn rules_out(self, bits: &[(Self, u64)]) -> u64 {
         bits.iter()
             .filter(|&&(feature, _)| !self.contains(feature))
             .fold(0, |out, &(_, bit)| out | bit)
     }
 
     /// [`SURFACE_MAY`]'s bytes for scenes that may hold anything but `self`.
-    pub(crate) fn ruled_out(self) -> [u8; 4] {
+    pub(crate) fn ruled_out(self) -> [u8; 8] {
         Self(!self.0).surface_may().to_le_bytes()
     }
 
@@ -333,6 +345,13 @@ impl SceneFeatures {
             (
                 m.flags & f::VERTEX != 0 || m.surface != 0,
                 Self::VERTEX_COLORS,
+            ),
+            (
+                m.samplers.iter().any(|s| s.modes & UV_SET != 0)
+                    || m.tangent_set == 1
+                    || m.coat_tangent_set == 1
+                    || m.surface != 0,
+                Self::SECOND_UVS,
             ),
             (m.flags & f::MORE_TEXTURES != 0, Self::MORE_TEXTURES),
             (
@@ -524,6 +543,14 @@ mod tests {
         }
         let tiled = record(|m| m.samplers[3].modes = TILED);
         assert_eq!(tiled, SceneFeatures::TILED_TEXTURES);
+        let second = record(|m| m.samplers[3].modes = UV_SET);
+        assert_eq!(second, SceneFeatures::SECOND_UVS);
+        for frame in [
+            record(|m| m.tangent_set = 1),
+            record(|m| m.coat_tangent_set = 1),
+        ] {
+            assert_eq!(frame, SceneFeatures::SECOND_UVS);
+        }
         let thin = record(|m| m.flags = f::DIELECTRIC | f::THIN_WALLED);
         assert!(thin.contains(SceneFeatures::THIN_DIELECTRICS));
         assert!(!thin.contains(SceneFeatures::INTERIORS));

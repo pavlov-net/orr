@@ -168,13 +168,17 @@ fn compile(
     may: u128,
 ) -> Result<ComputePipeline, Error> {
     let (own, entries, mut bytes, entry, name) = kernel.source();
-    // The mask's low word is `path_may`, which every masked kernel takes, and the next
-    // `path_may2`, which a kernel takes where it evaluates surfaces or resolves hits.
+    // The mask's low word is `path_may`, which every masked kernel takes, and the next two
+    // `path_may2` and `path_may3`, which a kernel takes where it evaluates surfaces or resolves
+    // hits.
     let word = |id| entries.iter().find(|e| e.constant_id == id);
     let at = word(PATH_MAY_ID).expect("a masked support kernel takes the mask");
     bytes[at.offset as usize..][..4].copy_from_slice(&(may as u32).to_le_bytes());
-    if let Some(at) = word(SceneFeatures::SURFACE_MAY_ID) {
-        bytes[at.offset as usize..][..4].copy_from_slice(&((may >> 32) as u32).to_le_bytes());
+    for (id, shift) in SceneFeatures::SURFACE_MAY_IDS.into_iter().zip([32, 64]) {
+        if let Some(at) = word(id) {
+            bytes[at.offset as usize..][..4]
+                .copy_from_slice(&((may >> shift) as u32).to_le_bytes());
+        }
     }
     let spec = SpecData {
         entries,

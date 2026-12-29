@@ -162,7 +162,7 @@ impl Kernel {
 }
 
 /// A stage of the table: its entry in its kernel, its role, and the constants it is made
-/// with: what it may meet (`path_may` in the low word, `path_may2` and `stage_may` in the next two)
+/// with: what it may meet (`path_may` in the low word, `path_may2` and `path_may3` in the next two)
 /// and the linked surface id its shader is made for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Spec {
@@ -216,13 +216,14 @@ impl Spec {
         surfaces != 0 && self.hit_surface != 0 && self.geometry.is_some()
     }
 
-    fn constants(&self) -> ([u8; 32], &'static [SpecEntry]) {
-        let (may, may2) = (self.may as u32, (self.may >> 32) as u32);
+    fn constants(&self) -> ([u8; 36], &'static [SpecEntry]) {
+        let [may, may2, may3] = [0, 32, 64].map(|shift| (self.may >> shift) as u32);
         macro_rules! spec {
             ($kernel:ident) => {{
                 let s = $kernel::Spec {
                     path_may: may,
                     path_may2: may2,
+                    path_may3: may3,
                     hit_surface: self.hit_surface,
                     ..$kernel::Spec::default()
                 };

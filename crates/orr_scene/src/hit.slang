@@ -674,6 +674,12 @@ float4 mesh_tangent(Corners t, float3 w, float3x3 unit, float mirror)
     return float4(tangent, t.attributes[0].tangent().w * mirror);
 }
 
+// How many of a hit's uv sets the scene's materials may read.
+uint uv_sets()
+{
+    return may3(MAY3_SECOND_UVS) ? 2 : 1;
+}
+
 // The tangent across normal `n` along uv set `set` of triangle `t`, whose edges are `e1` and `e2`.
 float4 uv_tangent(Corners t, uint set, float3 e1, float3 e2, float3 n)
 {
@@ -693,10 +699,10 @@ float4 uv_tangent(Corners t, uint set, float3 e1, float3 e2, float3 n)
 }
 
 /// The geometry of `i` at barycentrics `b` of triangle `t` placed by `pl`, with `attributes`
-/// the mesh's MESH_* flags: both uv sets and their footprints from the barycentric steps `bx` and `by` of one footprint width, normals and
-/// tangent frame in render space (back faces turned toward the ray `d`, but for a dielectric's,
-/// which stay on its front so a ray knows the way it crosses),
-/// and the object-space position and normal. `material` is the section's, and the frame follows
+/// the mesh's MESH_* flags: both uv sets (set 0 as both where `uv_sets` is 1) and their footprints
+/// from the barycentric steps `bx` and `by` of one footprint width, normals and tangent frame in
+/// render space (back faces turned toward the ray `d`, but for a dielectric's, which stay on its
+/// front so a ray knows the way it crosses), and the object-space position and normal. `material` is the section's, and the frame follows
 /// the material of the side `d` meets. Without mesh tangents on the uvs that frame follows, as
 /// where a copy's material replaces the section's, the tangent follows the triangle's uv in
 /// that set, as a coat's frame of its own does when the mesh's tangents follow the base's.
@@ -714,7 +720,7 @@ public void triangle_geometry(inout SurfaceInput i, Corners t, uint attributes, 
     e1 *= size;
     e2 *= size;
 
-    for (uint s = 0; s < 2; s++)
+    for (uint s = 0; s < uv_sets(); s++)
     {
         float2 along1 = a1.uv[s] - a0.uv[s];
         float2 along2 = a2.uv[s] - a0.uv[s];
@@ -723,6 +729,8 @@ public void triangle_geometry(inout SurfaceInput i, Corners t, uint attributes, 
         i.uv[s].dx = (bx.x * along1 + bx.y * along2) * bias;
         i.uv[s].dy = (by.x * along1 + by.y * along2) * bias;
     }
+    if (!may3(MAY3_SECOND_UVS))
+        i.uv[1] = i.uv[0];
 
     float3x3 normals = normal_matrix(pl.linear);
     float mirror = linear_mirror(pl.linear);
@@ -751,7 +759,7 @@ public void triangle_geometry(inout SurfaceInput i, Corners t, uint attributes, 
     // Uvs that neither the mesh nor its tangents have leave the frame to set 0.
     if ((uvs & ~2u) != 0)
         f.uv0 = uv_tangent(t, 0, e1, e2, n);
-    if ((uvs & 2) != 0)
+    if (may3(MAY3_SECOND_UVS) && (uvs & 2) != 0)
         f.uv1 = uv_tangent(t, 1, e1, e2, n);
     f.mesh_normal = frame;
     // A back is the same sheet seen from its other side, so the whole frame reverses: a normal
@@ -2199,7 +2207,7 @@ bool coverage_input<S : ISurfaces>(SceneRoot* s, ViewConstants* v, float3 d, uin
         }
     }
     float3 w = float3(1.0 - bary.x - bary.y, bary.x, bary.y);
-    for (uint set = 0; set < 2; set++)
+    for (uint set = 0; set < uv_sets(); set++)
     {
         float2 along1 = uv[1][set] - uv[0][set];
         float2 along2 = uv[2][set] - uv[0][set];
@@ -2207,6 +2215,8 @@ bool coverage_input<S : ISurfaces>(SceneRoot* s, ViewConstants* v, float3 d, uin
         i.uv[set].inward = uv[0][set] + (along1 + along2) / 3.0 - i.uv[set].uv;
         i.uv[set].tap = context.tap;
     }
+    if (!may3(MAY3_SECOND_UVS))
+        i.uv[1] = i.uv[0];
     i.vertex_color = w.x * color[0] + w.y * color[1] + w.z * color[2];
     if ((reads & (COVERAGE_PLACE | COVERAGE_FACE)) != 0)
     {

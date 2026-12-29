@@ -197,7 +197,7 @@ impl PtlasPipelines {
         let mut masked = |entry, without: SceneFeatures| -> Result<[PipelineId; 2]> {
             let mut made = |section_masks: u32| {
                 let mut bytes = [0; 8];
-                bytes[..4].copy_from_slice(&without.ruled_out());
+                bytes[..4].copy_from_slice(&without.ruled_out()[..4]);
                 bytes[4..].copy_from_slice(&section_masks.to_le_bytes());
                 let spec = SpecData {
                     entries: &entries,

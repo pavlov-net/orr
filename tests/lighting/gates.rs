@@ -19,9 +19,9 @@ use orr_scene::Light;
 use orr_scene::SceneFeatures;
 use tests::lighting::bed::{
     Analytic, BRUSHED_FLOOR, Bed, EXTENT, FLOOR, FrostGuide, GLOSSY_FLOOR, Gate, Item, MIRROR,
-    NEAR, OBJECT_NORMAL_FLOOR, Paths, SKY, SUN, Spec, StrandRow, WATER_BOX, WEIGHTED_FLOOR,
-    assert_gate, cubes_spec, glass_scene, light_bed, particle_bed, plume_bed, point_bed,
-    producer_slab_bed, reference, shaped_bed, slab_spec, splat_bed, unshadowed_bed,
+    NEAR, OBJECT_NORMAL_FLOOR, Paths, SECOND_UV_FLOOR, SKY, SUN, Spec, StrandRow, WATER_BOX,
+    WEIGHTED_FLOOR, assert_gate, cubes_spec, glass_scene, light_bed, particle_bed, plume_bed,
+    point_bed, producer_slab_bed, reference, shaped_bed, slab_spec, splat_bed, unshadowed_bed,
 };
 use tests::lighting::{assert_clean, texture, upload};
 
@@ -34,7 +34,7 @@ struct Row {
     settings: ViewLighting,
 }
 
-/// The bit of `path_may2`, the second word, that `feature` decides.
+/// The bit of `path_may2` or `path_may3`, the second and third words, that `feature` decides.
 fn may2(feature: SceneFeatures) -> u128 {
     u128::from(!SceneFeatures(!feature.0).surface_may()) << 32
 }
@@ -63,8 +63,8 @@ fn floor_bed(model: &'static str, linear: Mat3, environment: Option<[f32; 3]>) -
     Bed::with_features(spec, &[])
 }
 
-/// The code of the path tracer that not every scene runs, by the `path_may` and
-/// `path_may2` bits it sits behind, each with a scene whose paths run it.
+/// The code of the path tracer that not every scene runs, by the `path_may`, `path_may2` and
+/// `path_may3` bits it sits behind, each with a scene whose paths run it.
 fn gates() -> Vec<Row> {
     let view = u128::from(MAY_VIEW);
     let manifolds = may2(SceneFeatures::INTERIORS | SceneFeatures::DIRECTIONAL_LIGHTS);
@@ -434,6 +434,13 @@ fn gates() -> Vec<Row> {
             "a turned floor with a normal map of mesh space directions",
             &[view | may2(SceneFeatures::OBJECT_NORMALS)],
             || floor_bed(OBJECT_NORMAL_FLOOR, Mat3::from_rotation_y(0.6), Some(SKY)),
+            dim,
+            real_time,
+        ),
+        row(
+            "a floor with a texture on uv set 1",
+            &[view | may2(SceneFeatures::SECOND_UVS)],
+            || floor_bed(SECOND_UV_FLOOR, Mat3::IDENTITY, None),
             dim,
             real_time,
         ),

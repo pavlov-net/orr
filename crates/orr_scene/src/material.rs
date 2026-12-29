@@ -110,7 +110,7 @@ pub mod material_lobes {
 /// `TEXTURE_TILED`, beside the filter bits in `TextureSamplerGpu::modes`.
 pub(crate) const TILED: u32 = 1 << 10;
 /// `TEXTURE_UV_SET`, `TEXTURE_CHANNEL_SHIFT` and `TEXTURE_PRIMARIES_SHIFT`.
-const UV_SET: u32 = 1 << 11;
+pub(crate) const UV_SET: u32 = 1 << 11;
 const CHANNEL_SHIFT: u32 = 12;
 const PRIMARIES_SHIFT: u32 = 16;
 const VERTEX_SHIFT: u32 = 18;
@@ -969,8 +969,8 @@ mod tests {
             F::of_material(&told(&m, &declares, picked), &declares, picked)
         };
         let features = |surface, edit| picking(surface, edit, |_| {});
-        // A linked type may read the vertex color stream itself.
-        let linked = F::LINKED_SURFACES | F::VERTEX_COLORS;
+        // A linked type may read the vertex color stream and uv set 1 itself.
+        let linked = F::LINKED_SURFACES | F::VERTEX_COLORS | F::SECOND_UVS;
         assert_eq!(features(1, |_| {}), linked);
         // A type that may leave a hit to the standard surface shows its record's weights there.
         assert_eq!(
