@@ -991,10 +991,10 @@ uint zone_partition_of(uint3 leaf, out bool updated)
 [numthreads(64, 1, 1)]
 void want(uint3 id: SV_DispatchThreadID)
 {
-    uint slot = grid_thread(id);
-    if (slot >= root.slots)
-        return;
     SceneRoot* s = root.scene;
+    uint slot;
+    if (!awake_slot(s, id, root.slots, slot))
+        return;
     PtlasGpu* t = root.ptlas;
     InstanceGpu base = s.instances[slot];
     SlotStateGpu* st = s.slot_state + slot;
@@ -1443,12 +1443,12 @@ void zone_regrid(uint3 id: SV_DispatchThreadID)
 void settle(uint3 id: SV_DispatchThreadID)
 {
     PtlasGpu* t = root.ptlas;
-    uint slot = grid_thread(id);
-    if (slot >= root.slots || (t.pending[slot].op & OP_ZONE) == 0)
+    SceneRoot* s = root.scene;
+    uint slot;
+    if (!awake_slot(s, id, root.slots, slot) || (t.pending[slot].op & OP_ZONE) == 0)
         return;
     PendingGpu op = t.pending[slot];
     op.op &= ~OP_ZONE;
-    SceneRoot* s = root.scene;
     SlotStateGpu* st = s.slot_state + slot;
     RunStateGpu* rs = run_state(s, st.runs);
     HeldRun near_held = held_run(rs, RUN_NEAR);
@@ -2108,10 +2108,10 @@ uint whole_cut(SceneRoot* s, uint slot, inout InstanceGpu inst, uint cut, uint64
 [numthreads(64, 1, 1)]
 void emit(uint3 id: SV_DispatchThreadID)
 {
-    uint slot = grid_thread(id);
-    if (slot >= root.slots)
-        return;
     SceneRoot* s = root.scene;
+    uint slot;
+    if (!awake_slot(s, id, root.slots, slot))
+        return;
     PtlasGpu* t = root.ptlas;
     PendingGpu op = t.pending[slot];
     if (op.op == OP_NONE)

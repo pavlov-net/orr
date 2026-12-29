@@ -379,6 +379,9 @@ pub const RINGS_LEAF: &str = "rings leaf";
 /// coverage is a quarter everywhere.
 pub const VEIL: &str = "veil";
 pub const GLASS_SLAB: &str = "glass slab";
+/// A black 2 m square 1 m up, facing down, in one model with a slab of [`GLASS_SLAB`]'s glass as
+/// wide under it.
+pub const GLAZED_CEILING: &str = "glazed ceiling";
 pub const SKIN_SLAB: &str = "skin slab";
 /// An upright 2 m square perfect mirror (metal), facing +z.
 pub const MIRROR: &str = "mirror";
@@ -1720,6 +1723,14 @@ fn cook() -> Arc<[u8]> {
                 model(RINGS_LEAF, upright(1.0), vec![linked_leaf(2)]),
                 model(VEIL, upright(1.0), vec![linked_leaf(3)]),
                 model(GLASS_SLAB, slab(), vec![glass]),
+                model(
+                    GLAZED_CEILING,
+                    mesh(|b| {
+                        b.quad(0, square(1.0, 1.0), -y, 1);
+                        b.cuboid(1, Vec3::new(1.0, 0.1, 1.0));
+                    }),
+                    vec![diffuse([0.0; 3]), glass],
+                ),
                 model(SKIN_SLAB, slab(), vec![skin]),
                 AssetSpec {
                     name: "bumps".into(),

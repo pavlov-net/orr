@@ -42,8 +42,8 @@ struct AnimationRoot
     SeenView* views;       // `view_count`: each view's last render of the scene
     uint slots;            // slots to walk
     uint view_count;
-    uint _pad0;
-    uint _pad1;
+    uint last;             // `size_blocks`: 1 once the frame's blocks are all listed
+    uint _pad;
 }
 ORR_ROOT(AnimationRoot);
 
@@ -73,16 +73,80 @@ bool stood_in(SceneRoot* s, uint slot, InstanceGpu inst, GroupGpu* g)
     return (inst.page_flags & PAGE_COPY_AGGREGATED) != 0 && (aggregate_state(s, slot, inst, g).marks & MARK_STANDS) != 0;
 }
 
+// Lists block `b` among those the frame's kernels walk.
+void list_block(SceneRoot* s, uint b)
+{
+    uint at;
+    InterlockedAdd(s.blocks[BLOCK_COUNT], 1, at);
+    s.blocks[BLOCK_FIRST + 2 * at + 1] = b;
+    *block_state(s, b) = BLOCK_IDLE;
+}
+
+// One thread per block: lists those that had work last frame or that a write woke.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void awake_blocks(uint3 id: SV_DispatchThreadID)
+{
+    uint b = grid_thread(id);
+    if (b * SLOT_BLOCK >= root.slots)
+        return;
+    uint* state = block_state(root.scene, b);
+    if (*state == BLOCK_AWAKE)
+        list_block(root.scene, b);
+    else
+        *state = BLOCK_ASLEEP;
+}
+
+// One thread per block, after `aggregates`: lists the sleeping blocks that hold a copy whose page's
+// aggregate does not stand this frame. The aggregates' own blocks never sleep.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void wake_blocks(uint3 id: SV_DispatchThreadID)
+{
+    uint b = grid_thread(id);
+    SceneRoot* s = root.scene;
+    if (b * SLOT_BLOCK >= root.slots || *block_state(s, b) != BLOCK_ASLEEP)
+        return;
+    uint end = min((b + 1) * SLOT_BLOCK, root.slots);
+    for (uint slot = b * SLOT_BLOCK; slot < end;)
+    {
+        InstanceGpu inst = s.instances[slot];
+        GroupGpu* g = s.groups + inst.group;
+        bool empty = inst.flags == 0;
+        // An empty slot gives back the run state its sway writer took while the copy slept.
+        if (empty ? s.slot_state[slot].runs != 0 : !stood_in(s, slot, inst, g))
+        {
+            list_block(s, b);
+            return;
+        }
+        // The page's other copies in the block slept under the same aggregate.
+        slot += empty ? 1 : g.count - inst.group_index;
+    }
+}
+
+// One thread: sizes the kernels over the blocks listed so far.
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void size_blocks()
+{
+    uint* blocks = root.scene.blocks;
+    uint n = blocks[BLOCK_COUNT];
+    blocks[BLOCK_LISTED] = n;
+    write_grid(blocks + BLOCK_ARGS, n);
+    if (root.last != 0)
+        blocks[BLOCK_COUNT] = 0;
+}
+
 // Decides per page aggregate whether it stands in this frame (MARK_STANDS). An aggregate holds no
 // run, whose marks hits set.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void aggregates(uint3 id: SV_DispatchThreadID)
 {
-    uint slot = grid_thread(id);
-    if (slot >= root.slots)
-        return;
     SceneRoot* s = root.scene;
+    uint slot;
+    if (!awake_slot(s, id, root.slots, slot))
+        return;
     InstanceGpu inst = s.instances[slot];
     GroupGpu* g = s.groups + inst.group;
     if (inst.flags == 0 || !aggregated(g) || inst.group_index + 1 != g.count)
@@ -106,10 +170,10 @@ void aggregates(uint3 id: SV_DispatchThreadID)
 [numthreads(64, 1, 1)]
 void animate(uint3 id: SV_DispatchThreadID)
 {
-    uint slot = grid_thread(id);
-    if (slot >= root.slots)
-        return;
     SceneRoot* s = root.scene;
+    uint slot;
+    if (!awake_slot(s, id, root.slots, slot))
+        return;
     InstanceGpu inst = s.instances[slot];
     SlotStateGpu* st = s.slot_state + slot;
     uint flags = st.rt_flags;
@@ -125,11 +189,12 @@ void animate(uint3 id: SV_DispatchThreadID)
     float distance = 0.0;
     // A pixel chain's measure: m off per pixel at one pixel per radian, in mesh space.
     float reach = 0.0;
+    bool aside = stood_in(s, slot, inst, g);
     // A copy that can hold runs keeps its runs and motion in a run state, which it gives back once
-    // it holds no run and can hold none.
+    // it holds no run and can hold none, or stands aside.
     RunStateGpu* runs = run_state(s, st.runs);
     bool holds = may2(MAY2_ZONES) && inst.flags != 0 && (inst.flags & INSTANCE_SKINNED) == 0
-        && may_hold_runs(inst, model);
+        && !aside && may_hold_runs(inst, model);
     if (holds)
     {
         runs = take_run_state(s, st);
@@ -144,11 +209,16 @@ void animate(uint3 id: SV_DispatchThreadID)
     }
     if (placed)
         reach = copy_reach(s, root.views, root.view_count, model, pl, run_exceed(s, runs), distance);
-    bool aside = stood_in(s, slot, inst, g);
 
     uint step;
     uint fade;
     frame_chain_step(s, *st, model, placed, reach, distance, step, fade);
+    // A copy that comes back takes its step without a fade from the one it had when it left.
+    if (aside && (model.chain_flags & (CHAIN_PIXELS | CHAIN_POSED)) == 0)
+    {
+        step = 0;
+        fade = 0;
+    }
 
     // The state as the frame found it, by which a copy the views met in too few pixels keeps its
     // part level (`frame_part_level`).
@@ -173,6 +243,12 @@ void animate(uint3 id: SV_DispatchThreadID)
         runs.part_level = level;
     st.rt_flags = (flags & ~(RT_ANIMATED | RT_WAS_ANIMATED | RT_RELEVEL | RT_STOOD_IN)) | (now ? RT_ANIMATED : 0) | (was ? RT_WAS_ANIMATED : 0)
         | (relevel ? RT_RELEVEL : 0) | (aside ? RT_STOOD_IN : 0);
+
+    // A copy that stood aside last frame too has had the kernels after this one see it so.
+    bool aggregate = aggregated(g) && inst.group_index + 1 == g.count;
+    bool idle = inst.flags == 0 || (aside && !aggregate && (flags & RT_STOOD_IN) != 0);
+    if (!idle || was || (flags & RT_WRITTEN) != 0 || st.runs != 0 || found.pixels != 0 || fade != 0 || st.marks != 0)
+        *block_state(s, slot / SLOT_BLOCK) = BLOCK_AWAKE;
 }
 
 // One workgroup, after `animate`: puts the run states given back this frame on the free stack,
