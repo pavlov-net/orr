@@ -1402,12 +1402,13 @@ void froxel_chain(uint4* at, float u, bool seeded)
     store_coherent(at + MANIFOLD_BENT_WORD + 1, asuint(float4(arrival, total)));
 }
 
-// How many times the density of the straight way to the light the surfaces that a chain crosses may
-// focus it to. Next to a caustic one point finds many times its neighbors' light. A froxel that
-// reads the world cache's cells takes no more than its share itself, and the cells hold the rest,
-// which many samples even out. A sample past the cells' own shows as a glow for as long as the cell
-// remembers it, and it is SCATTER_WALKS times as bright, as one in so many looks for the light. So
-// what the cells hold is that much too dark there.
+// How many times the density of the straight way to the light a chain may weigh: what the surfaces it
+// crosses focus it to, times the count of seeds that find it (`path_manifold_walk`). Next to a caustic
+// one point finds many times its neighbors' light. A froxel that reads the world cache's cells takes
+// no more than its share itself, and the cells hold the rest, which many samples even out. A sample
+// past the cells' own shows as a glow for as long as the cell remembers it, and it is SCATTER_WALKS
+// times as bright, as one in so many looks for the light. So what the cells hold is that much too dark
+// beside a caustic, and wherever a wavy surface sends light along chains that seeds rarely find.
 static const float FROXEL_FOCUS = 2.0;
 static const float CELL_FOCUS = 8.0;
 
