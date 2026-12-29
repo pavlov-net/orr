@@ -343,7 +343,7 @@ impl Window {
             frames_in_flight,
         )
         .expect("display");
-        let extent = display.window_extent().clone();
+        let extent = display.window_extent().expect("a window's display").clone();
         extent.set(self.window().inner_size().into());
         assert!(
             self.app.extent.set(extent).is_ok(),

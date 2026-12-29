@@ -1,4 +1,4 @@
-//! Screenshots: what a capture requests, the captured floats and the file writers.
+//! Single images: what a capture requests, the captured floats and the file writers.
 
 use std::fs::File;
 use std::io::{self, BufWriter};
@@ -60,6 +60,36 @@ impl Screenshot {
             .map(move |p| (m * DVec3::from([p[0], p[1], p[2]].map(f64::from))).to_array())
     }
 
+    /// Writes the file `path`'s extension names: `.exr` as [`Self::save_exr`] does, and `.png` as
+    /// [`Self::save_png_pq`] does from an HDR display and [`Self::save_png_srgb`] from an SDR one.
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        let extension = path.extension().and_then(|e| e.to_str());
+        match extension.map(str::to_ascii_lowercase).as_deref() {
+            Some("exr") => self.save_exr(path),
+            Some("png") if self.hdr => self.save_png_pq(path),
+            Some("png") => self.save_png_srgb(path),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a screenshot saves as .png or .exr",
+            )),
+        }
+    }
+
+    /// The image in 8-bit sRGB. HDR captures clip at paper white.
+    pub fn srgb8(&self) -> Srgb8Image {
+        let rgba = self
+            .pixels_in(Primaries::Rec709)
+            .flat_map(|p| {
+                let [r, g, b] = p.map(|c| srgb8_encode(c as f32));
+                [r, g, b, 255]
+            })
+            .collect();
+        Srgb8Image {
+            size: self.size,
+            rgba,
+        }
+    }
+
     fn display_only(&self, what: &str) -> io::Result<()> {
         if self.scene_referred {
             return Err(io::Error::new(
@@ -74,15 +104,7 @@ impl Screenshot {
     /// scene-referred capture.
     pub fn save_png_srgb(&self, path: &Path) -> io::Result<()> {
         self.display_only("sRGB PNG")?;
-        let data: Vec<u8> = self
-            .pixels_in(Primaries::Rec709)
-            .flat_map(|p| p.map(|c| srgb8_encode(c as f32)))
-            .collect();
-        let mut encoder = self.png_encoder(path, png::BitDepth::Eight, None)?;
-        encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
-        let mut writer = encoder.write_header().map_err(io::Error::other)?;
-        writer.write_image_data(&data).map_err(io::Error::other)?;
-        writer.finish().map_err(io::Error::other)
+        self.srgb8().save_png(path)
     }
 
     /// Writes a 16-bit Rec.2100 PQ PNG with `cICP`, a Rec.2100 PQ ICC profile in `iCCP` and
@@ -102,7 +124,12 @@ impl Screenshot {
             .collect();
         let (max_cll, max_fall) = content_light_level(&nits);
 
-        let encoder = self.png_encoder(path, png::BitDepth::Sixteen, Some(pq_icc_profile()?))?;
+        let encoder = png_encoder(
+            path,
+            self.size,
+            png::BitDepth::Sixteen,
+            Some(pq_icc_profile()?),
+        )?;
         let mut writer = encoder.write_header().map_err(io::Error::other)?;
         // Rec.2020 primaries, PQ, RGB, full range.
         writer
@@ -148,20 +175,52 @@ impl Screenshot {
             .to_file(path)
             .map_err(io::Error::other)
     }
+}
 
-    fn png_encoder(
+/// An 8-bit sRGB image.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Srgb8Image {
+    /// The image's width and height in pixels.
+    pub size: [u32; 2],
+    /// Row-major RGBA, top row first. Alpha is not shown.
+    pub rgba: Vec<u8>,
+}
+
+impl Srgb8Image {
+    /// Writes it as an opaque PNG.
+    pub fn save_png(&self, path: &Path) -> io::Result<()> {
+        self.save_png_with(path, png::Compression::default())
+    }
+
+    /// [`Self::save_png`] compressed as `compression` says.
+    pub(super) fn save_png_with(
         &self,
         path: &Path,
-        depth: png::BitDepth,
-        icc_profile: Option<Vec<u8>>,
-    ) -> io::Result<png::Encoder<'static, BufWriter<File>>> {
-        let file = BufWriter::new(File::create(path)?);
-        let mut info = png::Info::with_size(self.size[0], self.size[1]);
-        info.color_type = png::ColorType::Rgb;
-        info.bit_depth = depth;
-        info.icc_profile = icc_profile.map(Into::into);
-        png::Encoder::with_info(file, info).map_err(io::Error::other)
+        compression: png::Compression,
+    ) -> io::Result<()> {
+        let texels = self.rgba.as_chunks::<4>().0.iter();
+        let data: Vec<u8> = texels.flat_map(|&[r, g, b, _]| [r, g, b]).collect();
+        let mut encoder = png_encoder(path, self.size, png::BitDepth::Eight, None)?;
+        encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
+        encoder.set_compression(compression);
+        let mut writer = encoder.write_header().map_err(io::Error::other)?;
+        writer.write_image_data(&data).map_err(io::Error::other)?;
+        writer.finish().map_err(io::Error::other)
     }
+}
+
+fn png_encoder(
+    path: &Path,
+    [w, h]: [u32; 2],
+    depth: png::BitDepth,
+    icc_profile: Option<Vec<u8>>,
+) -> io::Result<png::Encoder<'static, BufWriter<File>>> {
+    let file = BufWriter::new(File::create(path)?);
+    let mut info = png::Info::with_size(w, h);
+    info.color_type = png::ColorType::Rgb;
+    info.bit_depth = depth;
+    info.icc_profile = icc_profile.map(Into::into);
+    png::Encoder::with_info(file, info).map_err(io::Error::other)
 }
 
 fn quantize(signal: f64, max: f64) -> f64 {

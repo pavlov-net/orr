@@ -38,6 +38,7 @@ orr_shaders.workspace = true
 orr_window.workspace = true
 raw-window-handle.workspace = true
 bytemuck.workspace = true
+half.workspace = true
 thiserror.workspace = true
 log.workspace = true
 png.workspace = true
