@@ -50,6 +50,7 @@ pub mod lod;
 pub mod made_up_tree;
 pub mod mercator;
 pub mod mesh;
+pub mod movers;
 pub mod new_zealand;
 pub mod overlay;
 pub mod path;

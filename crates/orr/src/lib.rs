@@ -1122,6 +1122,12 @@ impl Renderer {
         Ok(self.scenes.model(m, id)?)
     }
 
+    /// The volume `id` of mount `m`, for a [`scene::MediumProxy`]'s density
+    /// ([`orr_scene::Scenes::volume`]).
+    pub fn volume(&self, m: MountId, id: orr_pack::AssetId) -> Result<orr_scene::VolumeRef> {
+        Ok(self.scenes.volume(m, id)?)
+    }
+
     /// The transforms in a pose block of `model`: its mesh's parts
     /// ([`orr_scene::Scenes::pose_block`]).
     pub fn pose_block(&self, model: ModelId) -> Result<u32> {

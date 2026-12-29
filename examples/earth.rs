@@ -10,9 +10,9 @@
 //! fly, shift flies faster and dragging with the right mouse button looks around; the terrain stays
 //! as fine as the first view needed, and `--still` holds that view and averages it.
 //!
-//! `--region DIR` shows a [`region`] instead, from data already on disk: its
-//! ground, its scenes and its own views and flight. There `--eye` and `--target` take meters east
-//! and north on its map and above the sea, and `--grade FILE` grades a still view.
+//! `--region DIR` shows a [`region`] instead, from data already on disk: its ground, its scenes,
+//! what moves through it and its own views and flight. There `--eye` and `--target` take meters
+//! east and north on its map and above the sea, and `--grade FILE` grades a still view.
 //!
 //! `--flight` flies from orbit over the ranges, out to sea and under the waves, with terrain for all
 //! of the way, while the sun sinks; `--sun` and `--ev` hold it and the exposure still, and `--no-grade` leaves
@@ -54,6 +54,7 @@ use orr_examples::fly::Camera;
 use orr_examples::grade::GradeFile;
 use orr_examples::linked_planet::{KERNELS, displacement, surface};
 use orr_examples::lod::Lods;
+use orr_examples::movers::Movers;
 use orr_examples::new_zealand::NewZealand;
 use orr_examples::planet::{self, Geodetic, PlanetCamera, Pose};
 use orr_examples::region::{self, Lake, Region};
@@ -319,18 +320,26 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         );
     }
     let _workers = Workers::machine(renderer.loading());
+    let moving = region
+        .as_ref()
+        .map_or_else(Vec::new, |(dir, region)| Movers::packs(dir, region));
     let sources = std::iter::once(PackSource::Memory(terrain.pack))
         .chain(stages.iter().map(|s| PackSource::File(s.path.clone())))
+        .chain(moving.into_iter().map(PackSource::File))
         .collect();
     let (mounts, mut frame) = mount_all_at(&mut renderer, sources, FIRST_FRAME);
     let mount = mounts[0];
     let mut lods = Vec::new();
     let mut layouts: Vec<Layout> = Vec::new();
-    for (stage, &mount) in stages.into_iter().zip(&mounts[1..]) {
+    let (of_stages, of_movers) = mounts[1..].split_at(stages.len());
+    for (stage, &mount) in stages.into_iter().zip(of_stages) {
         let name = AssetId::from_name(&names::layout(&stage.asset));
         layouts.push(renderer.layout(mount, name).expect("a scene's layout"));
         lods.extend(Lods::read(&stage.archive, &stage.asset, &renderer, mount));
     }
+
+    let mut movers = (region.as_ref())
+        .map(|(dir, region)| (region, Movers::load(dir, region, &renderer, of_movers)));
 
     let lakes: Vec<(Lake, MaterialId)> = region.as_ref().map_or_else(Vec::new, |(_, region)| {
         let lakes = region.description.lakes.iter();
@@ -503,6 +512,9 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             .expect("a scene's partition");
         }
     }
+    if let Some((region, movers)) = &mut movers {
+        movers.place(region, &mut w);
+    }
     let sun_light = w
         .add_light(&Light::Directional(solar_disc(direction(sun))))
         .expect("sun");
@@ -671,6 +683,9 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         sea.ocean.land(DVec3::ZERO, land.gpu().cast::<Coast>());
         for l in &mut lods {
             l.update(&mut w, camera.position, extent[1], camera.fov_y);
+        }
+        if let Some((region, movers)) = &movers {
+            movers.update(region, &mut w, t, i == 0);
         }
         if let Some(flight) = flight.as_ref().filter(|_| sinking) {
             w.set_light(

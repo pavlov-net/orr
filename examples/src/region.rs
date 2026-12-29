@@ -25,6 +25,7 @@ use serde::Deserialize;
 
 use crate::flight::{Flight, Key};
 use crate::mercator::TransverseMercator;
+use crate::movers;
 use crate::planet::{self, Geodetic, Pose};
 use crate::sea;
 use crate::terrain::{Source, Surface};
@@ -62,6 +63,11 @@ pub struct Description {
     #[serde(default)]
     pub flight: Option<Route>,
     pub clouds: Weather,
+    /// Models that move along a recorded motion.
+    #[serde(default)]
+    pub movers: Vec<movers::Description>,
+    #[serde(default)]
+    pub smokes: Vec<movers::Smoke>,
 }
 
 /// A scene to stand in the region.
