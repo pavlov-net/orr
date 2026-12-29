@@ -5,6 +5,8 @@ sidebar:
   order: 7
 ---
 
+import Renders from "../../../components/Renders.astro";
+
 In real-time mode, orr traces one path per pixel into a linear Rec.2020 radiance buffer. This
 guide covers turning that signal into a crisp, high-framerate window with ray reconstruction,
 frame generation, HDR/SDR output, post-processing, and a UI overlay.
@@ -14,6 +16,14 @@ frame generation, HDR/SDR output, post-processing, and a UI overlay.
 Ray reconstruction denoises path-traced radiance and upscales it to the window's output resolution
 in a single pass. Enabling it makes the single biggest visual and performance difference in a
 real-time orr app.
+
+<Renders
+  shots={[
+    { name: "glass-bar-raw", label: "Path traced, one path per pixel", alt: "Shelves of bottles behind a bar, covered in the noise of a single path per pixel." },
+    { name: "glass-bar", label: "With ray reconstruction", alt: "The same shelves, clean and sharp." },
+  ]}
+  caption="The same view in scene-viewer with --reconstruction off, and with DLSS ray reconstruction at the output's size."
+/>
 
 ### Windows and Linux: DLSS (NVIDIA NGX)
 

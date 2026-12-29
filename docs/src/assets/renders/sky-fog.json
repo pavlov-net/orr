@@ -1,5 +1,5 @@
 {
-  "url": "https://raw.githubusercontent.com/pavlov-net/orr_media/9a615636d3496f9f1506a1b6f79b332c42489bc0f40b028f84381d930b749d9d/docs/sky-fog.a7f5109dd7864c73.webp",
-  "sha256": "a7f5109dd7864c7339c2a02e319e477fe170892a4f6b2bf51527a5474a165437",
-  "note": "bun run renders, orr 151961d6; the GPU wasn't noted"
+  "url": "https://raw.githubusercontent.com/pavlov-net/orr_media/58255972207336e356c962e7dd554d31d508fd5408554961ca7c91d0453e69bd/docs/sky-fog.42859b156d1969c3.webp",
+  "sha256": "42859b156d1969c3473ae2f0ddc33e452b16bba36434f67a7fc5806b1577577e",
+  "note": "The stage src/renders.ts writes for it, by hand: scene-viewer --headless --width 3200 --sun 14,22 --fog 0.01,40, orr dd7ef2c1, RTX 5090, DLSS ray reconstruction; cropped and scaled as src/renders.ts does"
 }

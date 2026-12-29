@@ -1,0 +1,5 @@
+{
+  "url": "https://raw.githubusercontent.com/pavlov-net/orr_media/58255972207336e356c962e7dd554d31d508fd5408554961ca7c91d0453e69bd/docs/physics-fog.8b84acadd6365a74.webp",
+  "sha256": "8b84acadd6365a742e710390c338e95dcffb56bfa3ee1abcb8662abdb82b9e0c",
+  "note": "physics --setting fog --frames 200, orr 4f7e644a, RTX 5090, DLSS ray reconstruction; a 1920x1080 window under Xvfb, cropped to 1782x1003 from (138, 77) and scaled to 1600 x 900"
+}
