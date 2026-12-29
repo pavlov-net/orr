@@ -105,66 +105,20 @@ struct Placed {
     slot: u32,
 }
 
-/// A transform group that copies of one look share, and its entries that none holds.
+/// A transform group that the copies of a cell share, and its entries that none holds.
 struct Block {
     group: TransformGroupId,
     count: u32,
     free: Vec<u32>,
 }
 
-/// Places copies of `look` with `transforms` in free entries of `blocks`, and the rest in a new
-/// block with room for as many again as the look has.
-fn place(
-    w: &mut SceneWriter<'_>,
-    (look, model): (Look, ModelId),
-    blocks: &mut Vec<Block>,
-    anchor: DVec3,
-    transforms: &[AffineRows],
-    mut placed: impl FnMut(usize, Placed),
-) {
-    let mut add = |w: &mut SceneWriter<'_>, group, entry, at: usize, copies: u32| {
-        // An entry may have held another copy.
-        w.transforms_without_motion(group, entry, copies)
-            .expect("write LOD placements")
-            .copy_from_slice(&transforms[at..at + copies as usize]);
-        let range = w
-            .add_instances(&InstancesDesc {
-                model,
-                copies,
-                transforms: group,
-                first: entry,
-                pose: None,
-                material_set: None,
-                flags: InstanceFlags(look.1),
-                rt_range: f32::INFINITY,
-                animation_range: 0.0,
-                user_tag: 0,
-            })
-            .expect("LOD instances");
-        for k in 0..copies {
-            placed(
-                at + k as usize,
-                Placed {
-                    look,
-                    group,
-                    entry: entry + k,
-                    slot: range.first + k,
-                },
-            );
-        }
-    };
-    let mut at = 0;
-    for block in blocks.iter_mut() {
-        while at < transforms.len()
-            && let Some(entry) = block.free.pop()
-        {
-            add(w, block.group, entry, at, 1);
-            at += 1;
-        }
-    }
-    let rest = (transforms.len() - at) as u32;
-    if rest > 0 {
-        let count = rest.max(blocks.iter().map(|b| b.count).sum());
+/// Makes room in `blocks` for `copies` more, in one new block with room for as many again as the
+/// others hold.
+fn reserve(w: &mut SceneWriter<'_>, blocks: &mut Vec<Block>, anchor: DVec3, copies: usize) {
+    let free: usize = blocks.iter().map(|b| b.free.len()).sum();
+    if copies > free {
+        let held = blocks.iter().map(|b| b.count).sum();
+        let count = ((copies - free) as u32).max(held);
         let group = w
             .create_transform_group(&TransformGroupDesc {
                 count,
@@ -173,13 +127,68 @@ fn place(
                 kind: GroupKind::Placements,
             })
             .expect("LOD transforms");
-        add(w, group, 0, at, rest);
         blocks.push(Block {
             group,
             count,
-            free: (rest..count).rev().collect(),
+            free: (0..count).rev().collect(),
         });
     }
+}
+
+/// Places copies of `look` with `transforms` in free entries of `blocks`, which have room for them.
+fn place(
+    w: &mut SceneWriter<'_>,
+    (look, model): (Look, ModelId),
+    blocks: &mut [Block],
+    transforms: &[AffineRows],
+    mut placed: impl FnMut(usize, Placed),
+) {
+    let mut at = 0;
+    for block in blocks {
+        while at < transforms.len()
+            && let Some(first) = block.free.pop()
+        {
+            // The entries that follow it go to the copies that follow.
+            let mut copies = 1;
+            while at + (copies as usize) < transforms.len()
+                && block.free.last() == Some(&(first + copies))
+            {
+                block.free.pop();
+                copies += 1;
+            }
+            // An entry may have held another copy.
+            w.transforms_without_motion(block.group, first, copies)
+                .expect("write LOD placements")
+                .copy_from_slice(&transforms[at..at + copies as usize]);
+            let range = w
+                .add_instances(&InstancesDesc {
+                    model,
+                    copies,
+                    transforms: block.group,
+                    first,
+                    pose: None,
+                    material_set: None,
+                    flags: InstanceFlags(look.1),
+                    rt_range: f32::INFINITY,
+                    animation_range: 0.0,
+                    user_tag: 0,
+                })
+                .expect("LOD instances");
+            for k in 0..copies {
+                placed(
+                    at + k as usize,
+                    Placed {
+                        look,
+                        group: block.group,
+                        entry: first + k,
+                        slot: range.first + k,
+                    },
+                );
+            }
+            at += copies as usize;
+        }
+    }
+    assert_eq!(at, transforms.len(), "room for the copies");
 }
 
 struct Copy {
@@ -198,7 +207,7 @@ struct Change {
 struct Copies {
     anchor: DVec3,
     copies: Vec<Copy>,
-    blocks: BTreeMap<Look, Vec<Block>>,
+    blocks: Vec<Block>,
 }
 
 impl Copies {
@@ -232,8 +241,7 @@ impl Copies {
                 first: p.slot,
                 count: 1,
             });
-            let blocks = self.blocks.get_mut(&p.look).expect("its look's blocks");
-            let block = blocks.iter_mut().find(|b| b.group == p.group);
+            let block = self.blocks.iter_mut().find(|b| b.group == p.group);
             block.expect("its block").free.push(p.entry);
         }
         let mut arrivals: BTreeMap<Look, (Vec<AffineRows>, Vec<&Change>)> = BTreeMap::new();
@@ -244,25 +252,23 @@ impl Copies {
                 whose.push(c);
             }
         }
+        let copies = arrivals.values().map(|(t, _)| t.len()).sum();
+        reserve(w, &mut self.blocks, self.anchor, copies);
         for (look, (transforms, whose)) in arrivals {
             place(
                 w,
                 (look, models[&look.0]),
-                self.blocks.entry(look).or_default(),
-                self.anchor,
+                &mut self.blocks,
                 &transforms,
                 |k, p| self.copies[whose[k].copy].placed[whose[k].part] = Some(p),
             );
         }
-        self.blocks.retain(|_, blocks| {
-            blocks.retain(|b| {
-                let held = b.free.len() < b.count as usize;
-                if !held {
-                    w.remove_transform_group(b.group);
-                }
-                held
-            });
-            !blocks.is_empty()
+        self.blocks.retain(|b| {
+            let held = b.free.len() < b.count as usize;
+            if !held {
+                w.remove_transform_group(b.group);
+            }
+            held
         });
     }
 }
@@ -349,7 +355,7 @@ impl Lods {
                 cells.push(Copies {
                     anchor: IVec3::from(cell).as_dvec3() * f64::from(info.header.cell_log2).exp2(),
                     copies,
-                    blocks: BTreeMap::new(),
+                    blocks: Vec::new(),
                 });
             }
         }
@@ -388,6 +394,13 @@ impl Lods {
                 "LOD placements: {total} total, {} meshes, {cards} impostors, {} culled",
                 shown - cards,
                 total - shown
+            );
+            let blocks = || self.cells.iter().flat_map(|c| &c.blocks);
+            log::info!(
+                "LOD groups: {} cells, {} groups, {} entries",
+                self.cells.len(),
+                blocks().count(),
+                blocks().map(|b| u64::from(b.count)).sum::<u64>()
             );
         }
         self.last = Some((eye, focal));
