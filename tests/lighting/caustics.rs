@@ -1697,6 +1697,55 @@ fn the_grid_comes_with_a_scene_s_first_caster_and_goes_with_its_last() {
     assert_clean();
 }
 
+#[test]
+fn photons_rest_in_frames_that_update_the_cache_after_one_that_did_not() {
+    let spec = Spec {
+        copies: vec![
+            at(WHITE_FLOOR, Vec3::ZERO),
+            mirror(
+                Vec3::new(0.0, 0.5, -1.0),
+                Vec3::new(0.0, 1.0, 2.0).normalize(),
+                0.3,
+            ),
+        ],
+        lights: vec![Light::Directional(SUN)],
+        environment: None,
+        eye: Vec3::new(0.0, 3.0, 4.0),
+        target: Vec3::new(0.0, 0.0, -0.5),
+        fov_y: 0.9,
+        focus: None,
+    };
+    let mut bed = Bed::with(spec);
+    let gathered = paths(gathered());
+    let lit =
+        |bed: &mut Bed, frames, seed| image_mean(&render_paths(bed, &gathered, frames, seed))[1];
+    let starts = |bed: &Bed| {
+        let stats = bed.lighting.stats(bed.last_frame()).unwrap();
+        stats.caustics.started > 0
+    };
+    let settled = lit(&mut bed, 16, 1);
+    assert!(settled > 0.0, "the mirror lights nothing");
+
+    bed.set_delta(1.0 / 120.0);
+    let mut launched = Vec::new();
+    for seed in 2..8 {
+        let light = lit(&mut bed, 1, seed);
+        assert!(
+            (light / settled - 1.0).abs() < 0.5,
+            "{light} of {settled} in frame {seed}"
+        );
+        launched.push(starts(&bed));
+    }
+    assert!(launched.windows(2).all(|w| w[0] != w[1]), "{launched:?}");
+
+    bed.set_delta(1.0 / 60.0);
+    for seed in 8..11 {
+        lit(&mut bed, 1, seed);
+        assert!(starts(&bed), "no photons in frame {seed}");
+    }
+    assert_clean();
+}
+
 /// A producer's photons find the one mirror of its 4,097 that the sun reaches: the rest lie under
 /// the floor, in its shadow, so the lit mirror holds 0.024% of the producer's area, the share of
 /// its photons it would take by area alone. The mirror is white metal, which reflects all of the

@@ -158,7 +158,7 @@ pub struct LightingStats {
     pub photon_overflows: u32,
     /// The world cache after the frame's scene pass.
     pub world_cache: WorldCacheStats,
-    /// The caustics after the frame's resolve.
+    /// The caustics after the frame's photons.
     pub caustics: CausticStats,
 }
 
@@ -562,7 +562,7 @@ impl SceneLighting {
             list.dispatch(&self.presample, tile_root, [groups, 1, 1]);
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
         }
-        cache.record(list, &self.cache_pipelines, slot, pass);
+        let resumes = cache.record(list, &self.cache_pipelines, slot, pass);
         self.caustics.record(
             list,
             slot,
@@ -570,6 +570,7 @@ impl SceneLighting {
             pass.scene,
             self.set.gpu(),
             pass.focus,
+            resumes,
         );
         list.barrier(
             Stages::COMPUTE,

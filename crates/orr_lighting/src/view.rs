@@ -3160,9 +3160,9 @@ impl LightingKernels {
     /// Records the frame's caustic photons where `view` traces them, through the pipeline made
     /// for what they may meet, `may`, once it is ready, with its hit table, which `hits` writes,
     /// from the view paths' root `path`; and returns the caustics its paths gather from: the
-    /// scene's grid, whose photons and resolve the scene's first real-time view of the frame
-    /// records, or under the reference the view's own map, filled each frame; null with caustics
-    /// off or while the photons' pipeline compiles.
+    /// scene's grid, whose photons and resolve the scene's first real-time view of a frame that
+    /// launches photons records, or under the reference the view's own map, filled each frame; null
+    /// with caustics off or while the photons' pipeline compiles.
     #[allow(clippy::too_many_arguments)]
     fn record_photons(
         &self,
@@ -3224,6 +3224,9 @@ impl LightingKernels {
                     // No photons of this frame run in the view: it keeps no memory for them,
                     // and the set its last ones ran is no longer among those its frame ran.
                     view.launched_photons = None;
+                    return Ok(grid);
+                }
+                if !caustics.launches(slot) {
                     return Ok(grid);
                 }
                 (grid, caustics.photons())

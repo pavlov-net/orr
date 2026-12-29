@@ -88,8 +88,9 @@ struct Pace {
 
 impl Pace {
     /// Takes frame `frame`, `delta` seconds after the one before, which updates the cache where it
-    /// is the nearest to when one of `rate` updates a second is due, or with `always`.
-    fn next(&mut self, frame: u64, delta: f32, rate: f32, always: bool) {
+    /// is the nearest to when one of `rate` updates a second is due, or with `always`. Says whether
+    /// it does after a frame of the scene that didn't.
+    fn next(&mut self, frame: u64, delta: f32, rate: f32, always: bool) -> bool {
         // A scene that no view shows in a frame has no pass then.
         let delta = delta * frame.saturating_sub(self.frame) as f32;
         self.waited += delta;
@@ -104,10 +105,13 @@ impl Pace {
                 self.waited = 0.0;
             }
         }
+        let updates = due || always;
+        let resumes = updates && self.updated != self.frame;
         self.frame = frame;
-        if due || always {
+        if updates {
             self.updated = frame;
         }
+        resumes
     }
 }
 
@@ -226,14 +230,14 @@ impl WorldCache {
     }
 
     /// Writes slot `slot`'s cache root for the frame of `pass` and records its resolve, where the
-    /// frame is due for one.
+    /// frame is due for one. Says whether it is after a frame that wasn't.
     pub(crate) fn record(
         &mut self,
         list: &mut CommandList<'_>,
         pipelines: &ResolvePipelines,
         slot: usize,
         pass: &ScenePass,
-    ) {
+    ) -> bool {
         let changes =
             std::mem::replace(&mut self.brightness_changes, pass.tables.brightness_changes);
         let clear = std::mem::take(&mut self.clear);
@@ -249,7 +253,8 @@ impl WorldCache {
         // Paths that feed the cache in every frame add light to it from before and after a fall
         // of the global light, which one resolve would scale alike.
         let always = clear || anew || self.premultiplied.is_some();
-        self.pace
+        let resumes = self
+            .pace
             .next(pass.frame, pass.delta, self.settings.update_rate, always);
         let s = &self.settings;
         let capacity = 1u64 << s.capacity_log2;
@@ -315,6 +320,7 @@ impl WorldCache {
             list.dispatch(&pipelines.sweep, root, grid);
         }
         list.dispatch(&pipelines.finish, root, [1, 1, 1]);
+        resumes
     }
 
     /// The cache as slot `slot`'s frame reads it.
@@ -377,5 +383,16 @@ mod tests {
     fn a_scene_shown_in_some_frames_updates_by_the_time_between_them() {
         assert_eq!(updates(120.0, 2, 8), [2, 4, 6, 8]);
         assert_eq!(updates(240.0, 2, 12), [4, 8, 12]);
+    }
+
+    #[test]
+    fn only_an_update_after_a_frame_without_one_resumes() {
+        let mut pace = Pace::default();
+        let mut next = |frame, always| pace.next(frame, 1.0 / 120.0, 60.0, always);
+        assert_eq!(
+            [1, 2, 3, 4].map(|f| next(f, false)),
+            [false, true, false, true]
+        );
+        assert_eq!([5, 6, 7].map(|f| next(f, true)), [false; 3]);
     }
 }

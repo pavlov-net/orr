@@ -1,6 +1,8 @@
 //! Caustics: what photons start from each frame, built in the scene pass; the scene's
 //! real-time grid of what they deposit and its resolve; and a reference view's photon map.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use orr_gpu::{
     Allocation, CommandList, ComputePipeline, Device, GpuPtr, Hazards, MemoryKind, Stages,
 };
@@ -66,6 +68,11 @@ pub const MAX_PHOTONS: u32 = 4096 * 65535;
 /// the light they would lose over [`cell_lifetime`](Self::cell_lifetime) frames leaves at once, as
 /// in a scene that never had a caster.
 ///
+/// At more frames a second than [`update_rate`](crate::WorldCacheSettings::update_rate), a frame
+/// that updates the world cache after one that didn't launches no photons, so that the two don't
+/// add up in one frame, but where the scene's first focus jumped by more than `lod_scale`. The grid
+/// keeps its light then, and such frames count toward no number of frames here.
+///
 /// Through [`crate::SceneLighting::set_settings`], `photons`,
 /// [`max_temporal_samples`](Self::max_temporal_samples), `cell_lifetime` and
 /// [`jitter`](Self::jitter) take effect at the next frame and keep the grid. A new
@@ -115,7 +122,7 @@ impl Default for CausticSettings {
     }
 }
 
-/// The caustics after one frame's resolve.
+/// The caustics after one frame's resolve; all 0 for a frame without photons.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct CausticStats {
     /// Photons started from caster entries, as [`CausticSettings::cell_photons`] asks.
@@ -253,6 +260,12 @@ pub(crate) struct Caustics {
     clear: bool,
     /// Frame slots whose scene pass recorded the photon source.
     recorded: [bool; FRAME_SLOTS],
+    /// Those whose frame launches photons.
+    launches: [bool; FRAME_SLOTS],
+    /// Whether the photons of the last frame that launches any were traced.
+    traced: AtomicBool,
+    /// The focus of the last frame.
+    focus: [f32; 3],
 }
 
 /// The cells of a scene's real-time grid, and the aim cells its photons start by.
@@ -389,6 +402,9 @@ impl Caustics {
             resolve_roots: Ring::new(device, "caustic resolve roots")?,
             clear: true,
             recorded: [false; FRAME_SLOTS],
+            launches: [false; FRAME_SLOTS],
+            traced: AtomicBool::new(false),
+            focus: [0.0; 3],
         })
     }
 
@@ -445,8 +461,9 @@ impl Caustics {
         let per = grown.then(|| PerEntry::new(device, tables)).transpose()?;
         let casts = self.casts(casters);
         let producer_room = if casts { tables.producer_clusters } else { 0 };
-        // The slot's last frame has completed, so its readback holds what its pool asked for.
-        let wanted = if self.recorded[slot] {
+        // The slot's last frame has completed, so its readback holds what its pool asked for where
+        // it launched photons, whose resolve writes it.
+        let wanted = if self.launches[slot] {
             self.readback.as_slice().expect("mapped")[slot].list_wanted
         } else {
             0
@@ -509,7 +526,9 @@ impl Caustics {
     }
 
     /// Records slot `slot`'s photon source after the light set's selection and starts the
-    /// grid's frame `frame`, focused on `focus`. Records nothing without the grid.
+    /// grid's frame `frame`, focused on `focus`. With `rests` the frame launches no photons, unless
+    /// the grid holds none for its focus. Records nothing without the grid.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn record(
         &mut self,
         list: &mut CommandList<'_>,
@@ -518,9 +537,19 @@ impl Caustics {
         scene: GpuPtr<SceneRoot>,
         set: GpuPtr<LightSetGpu>,
         focus: [f32; 3],
+        rests: bool,
     ) {
         let s = self.settings;
         self.recorded[slot] = self.grid.is_some();
+        // The grid's levels follow the focus: where it jumps, no photon has filled their cells.
+        let last = std::mem::replace(&mut self.focus, focus);
+        let stays = (0..3).all(|i| (focus[i] - last[i]).abs() <= s.lod_scale);
+        let holds = !self.clear && *self.traced.get_mut() && stays;
+        let launches = self.grid.is_some() && !(rests && holds);
+        self.launches[slot] = launches;
+        if launches {
+            *self.traced.get_mut() = false;
+        }
         let Some(grid) = &self.grid else {
             return;
         };
@@ -577,7 +606,7 @@ impl Caustics {
                 cell_photons: s.cell_photons,
                 producer_room: self.producer_room,
                 list_room: self.list_room,
-                _pad0: 0,
+                launches: u32::from(launches),
                 _pad1: 0,
                 focus: [focus[0], focus[1], focus[2], s.lod_scale],
                 clear: u32::from(clear),
@@ -597,9 +626,11 @@ impl Caustics {
             },
         );
         let p = &self.pipelines;
-        list.dispatch(&p.aim, casters, [AIM_CELLS / AIM_GROUP, 1, 1]);
-        list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-        list.dispatch(&p.aim_sweep, casters, [AIM_CELLS / AIM_GROUP, 1, 1]);
+        if launches {
+            list.dispatch(&p.aim, casters, [AIM_CELLS / AIM_GROUP, 1, 1]);
+            list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+            list.dispatch(&p.aim_sweep, casters, [AIM_CELLS / AIM_GROUP, 1, 1]);
+        }
         list.dispatch(&p.pool, casters, [1, 1, 1]);
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::DRAW_ARGUMENTS);
         let entries = per.tables.entries;
@@ -619,7 +650,15 @@ impl Caustics {
             list.dispatch(&p.clear, grid, resolve_grid(capacity));
         }
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-        list.dispatch(&p.begin, grid, [1, 1, 1]);
+        // Without photons the last counts stay: they say whether the grid holds light to gather.
+        if launches {
+            list.dispatch(&p.begin, grid, [1, 1, 1]);
+        }
+    }
+
+    /// Whether slot `slot`'s frame launches photons.
+    pub(crate) fn launches(&self, slot: usize) -> bool {
+        self.launches[slot]
     }
 
     /// The most photons a frame starts, 0 with caustics off.
@@ -642,6 +681,7 @@ impl Caustics {
         if !self.recorded[slot] {
             return;
         }
+        self.traced.store(true, Ordering::Relaxed);
         let capacity = 1u64 << self.settings.capacity_log2;
         let root = self.resolve_roots.at(slot);
         list.dispatch(&self.pipelines.resolve, root, resolve_grid(capacity));
@@ -650,9 +690,9 @@ impl Caustics {
         list.dispatch(&self.pipelines.finish, root, [1, 1, 1]);
     }
 
-    /// The statistics of slot `slot`'s frame; none where its scene pass recorded no caustics.
+    /// The statistics of slot `slot`'s frame; none where it launched no photons.
     pub(crate) fn stats(&self, slot: usize) -> CausticStats {
-        if !self.recorded[slot] {
+        if !self.launches[slot] {
             return CausticStats::default();
         }
         let s = self.readback.as_slice().unwrap()[slot];

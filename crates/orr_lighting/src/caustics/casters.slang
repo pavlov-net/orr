@@ -70,7 +70,7 @@ struct Root
     // and after them those for the copies' caster lists, which the frames before measured.
     uint producer_room;
     uint list_room;
-    uint _pad0;
+    uint launches;                  // 0: the frame launches no photons
     uint _pad1;
 }
 ORR_ROOT(Root);
@@ -452,7 +452,8 @@ void lists_weigh(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
             if (slot_insert(root.aim_checks, AIM_CELLS - 1, aim_key(s, center), cell))
             {
                 y = asfloat(root.aim[cell].z);
-                root.aim[cell].w = 0;
+                // A frame that launches no photons leaves AIM_OWNED for `aim`.
+                root.aim[cell].w &= AIM_OWNED;
             }
             else
                 cell = AIM_NONE;
@@ -589,7 +590,8 @@ void weigh(uint lane: SV_GroupIndex)
         p.absent = 0.0;
         p.empty = 0.0;
     }
-    p.finest = min(p.next_finest, top);
+    // Only photons fill the cells of a level the grid hasn't had yet.
+    p.finest = min(root.launches != 0 ? p.next_finest : p.finest, top);
     p.top = top;
 }
 

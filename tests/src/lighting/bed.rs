@@ -2575,6 +2575,7 @@ pub struct Bed {
     accumulate: ComputePipeline,
     exposure: ComputePipeline,
     pre_exposure: f32,
+    delta: f32,
     frame: u64,
     last_id: u64,
     /// The scene root of the last frame run.
@@ -2835,6 +2836,7 @@ impl Bed {
             accumulate: pipeline(&accumulate::MODULE, "main"),
             exposure: pipeline(&exposure::MODULE, "main"),
             pre_exposure: 1.0,
+            delta: 0.0,
             frame,
             last_id: 0,
             last_root: GpuPtr::NULL,
@@ -3533,6 +3535,12 @@ impl Bed {
         self.background_layer = on;
     }
 
+    /// Sets how many seconds after the last each later frame comes for the scene pass; 0 until set,
+    /// at which every frame updates the world cache.
+    pub fn set_delta(&mut self, delta: f32) {
+        self.delta = delta;
+    }
+
     /// Renders later frames at pre-exposure `p`, as the output's meter would set it.
     pub fn set_pre_exposure(&mut self, p: f32) {
         self.pre_exposure = p;
@@ -3676,7 +3684,7 @@ impl Bed {
                 list,
                 &ScenePass {
                     frame: id,
-                    delta: 0.0,
+                    delta: self.delta,
                     scene: view.scene,
                     focus: eye.to_array(),
                     tables: view.light_tables,
