@@ -141,6 +141,7 @@ fn foggy(
 }
 
 /// The fog kernels' paths, compiled once for the whole binary.
+/// Taken only once the test's bed stands: a bed waits for others to go, which may wait for these.
 fn fog_paths() -> MutexGuard<'static, Paths> {
     static PATHS: OnceLock<Mutex<Paths>> = OnceLock::new();
     PATHS
@@ -2155,8 +2156,6 @@ fn fog_that_gains_glass_and_a_plume_is_lit_as_with_them_from_the_start() {
         ..Material::default()
     };
     let glass = MaterialGpu::new(&glass, &[BoundTexture::NONE; slot::COUNT]);
-    let mut paths = fog_paths();
-    paths.settings = settings(false, MediaSettings::default());
     let [gained, held] = [4, 0].map(|frames_without| {
         let (mut bed, _fog) = foggy(
             &HAZE,
@@ -2169,6 +2168,8 @@ fn fog_that_gains_glass_and_a_plume_is_lit_as_with_them_from_the_start() {
             Vec3::new(0.0, 1.5, 5.0),
             Vec3::new(0.0, 1.5, 0.0),
         );
+        let mut paths = fog_paths();
+        paths.settings = settings(false, MediaSettings::default());
         bed.keep_materials_of(&[FLOOR]);
         if frames_without > 0 {
             bed.accumulate(frames_without, 3, &mut |list, f| paths.record(list, f));
