@@ -261,3 +261,108 @@ fn the_hilbert_curve_steps_from_each_cell_to_one_that_shares_a_face() {
         }
     }
 }
+
+/// A body that turns about a moving pivot, by poses in f64: where it takes a point.
+struct Body {
+    axis: DVec3,
+    angle: f64,
+    pivot: DVec3,
+    drift: DVec3,
+    scale: DVec3,
+}
+
+impl Body {
+    fn random(rng: &mut Rng, angle: f64) -> Self {
+        let mut v = |r: f32| DVec3::from_array([0; 3].map(|_| f64::from(rng.range(-r, r))));
+        Self {
+            axis: v(1.0).normalize(),
+            angle,
+            pivot: v(2.0),
+            drift: v(1.0),
+            scale: DVec3::splat(1.5) + v(1.0),
+        }
+    }
+
+    fn linear(&self, t: f64) -> DMat3 {
+        DMat3::from_axis_angle(self.axis, self.angle * t) * DMat3::from_diagonal(self.scale)
+    }
+
+    fn at(&self, p: DVec3, t: f64) -> DVec3 {
+        self.pivot + self.drift * t + self.linear(t) * p
+    }
+}
+
+/// A point of a rolling body follows the arc its poses lie on, whether they are evenly spaced or not,
+/// from a crawl to nearly half a turn a frame.
+#[test]
+fn three_poses_give_the_path_of_a_turning_body() {
+    let mut rng = Rng::new(11);
+    for _ in 0..20_000 {
+        let angle = f64::from(rng.range(0.05, 3.1));
+        let b = Body::random(&mut rng, angle);
+        let p = DVec3::from_array([0; 3].map(|_| f64::from(rng.range(-1.0, 1.0))));
+        let ratio = rng.range(0.8, 1.25);
+        let linear = [0.0, -1.0].map(|t| row_major(b.linear(t).as_mat3()));
+        let x = [0.0, -1.0, -1.0 - f64::from(ratio)].map(|t| b.at(p, t).as_vec3().to_array());
+        // The poses round by some 1e-6 at these coordinates and the second difference of three divides
+        // that by the square of the angle; the path gets back the square of its own.
+        for time in [-0.5f32, -0.2, 0.2, 0.5] {
+            let got = Vec3::from_array(turn_offset(linear, x, true, ratio, time));
+            let want = (b.at(p, f64::from(time)) - b.at(p, 0.0)).as_vec3();
+            // Halves hold the arm and the drift.
+            assert!(
+                got.distance(want) < 5e-3,
+                "{angle} {time}: {got} against {want}"
+            );
+        }
+    }
+}
+
+/// Two poses do for a body whose axis only slides along itself.
+#[test]
+fn two_poses_give_the_path_about_a_fixed_axis() {
+    let mut rng = Rng::new(12);
+    for _ in 0..20_000 {
+        let angle = f64::from(rng.range(0.05, 3.1));
+        let mut b = Body::random(&mut rng, angle);
+        b.drift = b.axis * f64::from(rng.range(-1.0, 1.0));
+        let p = DVec3::from_array([0; 3].map(|_| f64::from(rng.range(-1.0, 1.0))));
+        let linear = [0.0, -1.0].map(|t| row_major(b.linear(t).as_mat3()));
+        let x = [0.0, -1.0, 0.0].map(|t| b.at(p, t).as_vec3().to_array());
+        for time in [-0.5f32, 0.25] {
+            let got = Vec3::from_array(turn_offset(linear, x, false, 1.0, time));
+            let want = (b.at(p, f64::from(time)) - b.at(p, 0.0)).as_vec3();
+            assert!(
+                got.distance(want) < 5e-3,
+                "{angle} {time}: {got} against {want}"
+            );
+        }
+    }
+}
+
+/// What a body shows at a place later comes from the point that gets there, past whole turns too.
+#[test]
+fn a_turning_bodys_source_ends_up_where_it_is_looked_for() {
+    let mut rng = Rng::new(13);
+    for _ in 0..20_000 {
+        let angle = f64::from(rng.range(0.0, 20.0));
+        let b = Body::random(&mut rng, angle);
+        let p = DVec3::from_array([0; 3].map(|_| f64::from(rng.range(-1.0, 1.0))));
+        let other = DVec3::from_array([0; 3].map(|_| f64::from(rng.range(-1.0, 1.0))));
+        let time = rng.range(-0.5, 0.5);
+        let v = |v: DVec3| v.as_vec3().to_array();
+        let got = Vec3::from_array(turn_source(
+            v(b.at(other, 0.0)),
+            v(b.pivot),
+            v(b.drift),
+            v(b.axis * b.angle),
+            v(b.at(p, f64::from(time))),
+            time,
+        ));
+        let want = b.at(p, 0.0).as_vec3();
+        assert!(
+            got.distance(want) < 5e-5,
+            "{angle} {time}: {got} against {want}"
+        );
+    }
+}

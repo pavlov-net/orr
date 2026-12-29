@@ -8,3 +8,4 @@ __exported import orr_shaders.packing;
 __exported import orr_shaders.random;
 __exported import orr_shaders.sampling;
 __exported import orr_shaders.trace;
+__exported import orr_shaders.turn;

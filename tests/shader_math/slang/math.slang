@@ -5,6 +5,7 @@ import orr_shaders.metal_triangle;
 import orr_shaders.packing;
 import orr_shaders.random;
 import orr_shaders.sampling;
+import orr_shaders.turn;
 
 float3 load3(float* p) { return float3(p[0], p[1], p[2]); }
 float4 load4(float* p) { return float4(p[0], p[1], p[2], p[3]); }
@@ -53,6 +54,25 @@ export __extern_cpp void orr_metal_triangle(uint* data, int* names, float* out)
     float3 p[3] = metal_triangle_corners(data);
     for (uint c = 0; c < 3; c++)
         store3(out + 3 * c, p[c]);
+}
+
+// turn
+
+// The offset at `time` of the turn that a body's linear parts and a point's places now, last frame and
+// the frame before, which took `ratio` times as long, give, once packed and unpacked. Without `before`
+// the body turns about a fixed axis.
+export __extern_cpp void orr_turn_offset(float* linear, float* x, uint before, float ratio, float time, float* out)
+{
+    float3 rate = rotation_vector(mul(load3x3(linear), linear_inverse(load3x3(linear + 9))));
+    float3 step = load3(x) - load3(x + 3);
+    Turn t = before != 0 ? turn_through(step, load3(x + 3) - load3(x + 6), rate, ratio) : turn_about_axis(step, rate);
+    store3(out, turn_offset(unpack_turn(pack_turn(t)), time));
+}
+// Where the body's point that is at `at` at `time` is now, where point `x` turns about `pivot`.
+export __extern_cpp void orr_turn_source(float* x, float* pivot, float* drift, float* rate, float* at, float time, float* out)
+{
+    Turn t = turn_about_pivot(load3(x) - load3(pivot), load3(drift), load3(rate));
+    store3(out, turn_source(t, load3(x), load3(at), time));
 }
 
 // packing
