@@ -1,7 +1,7 @@
 //! The pipelines of a session, each created once, and the pipeline store that keeps them between
-//! sessions. A file of the store holds a Metal 4 pipeline archive of one pipeline: what a
-//! pipeline data set serializer recorded of its compile. A pipeline whose file Metal takes comes
-//! from the archive without compiling.
+//! sessions. A file of the store holds a [`Mark`], then a Metal 4 pipeline archive of one pipeline:
+//! what a pipeline data set serializer recorded of its compile, which had the mark in the name of
+//! its first function. A pipeline whose file Metal takes comes from the archive without compiling.
 //!
 //! Each file is asked only for the pipeline it was written for: asking an archive for an
 //! intersection function it lacks that takes no constants makes the compile that follows fail
@@ -25,6 +25,7 @@ use objc2_metal::{
 };
 
 use super::device::{Device, Shared, metal_error};
+use super::scratch::{FirstFunction, Mark, Scratch};
 use super::store::Files;
 use super::{Obj, lock};
 use crate::compile::Creations;
@@ -169,7 +170,8 @@ impl PipelineCache {
 
     /// The pipeline of `key`: this session's, else from its file in the store, else compiled,
     /// which writes the file; refused with `cached_only` instead of compiling. `from_archive`
-    /// takes it from an archive that holds it, and `compile` compiles it with the given compiler.
+    /// takes it from an archive that holds it, and `compile` compiles it with the given compiler,
+    /// both by `desc`, whose first function has the name the file's compile gave it.
     /// The second value says whether it came without compiling, which the caller counts
     /// ([`Creations::count`]) once it holds the whole pipeline: a ray tracing pipeline is one
     /// entry over its binary functions and launch kernels.
@@ -178,6 +180,7 @@ impl PipelineCache {
         key: blake3::Hash,
         cached_only: bool,
         session: &Mutex<HashMap<blake3::Hash, Obj<T>>>,
+        desc: &dyn FirstFunction,
         from_archive: impl Fn(&Archive) -> Result<Retained<T>, Retained<NSError>>,
         compile: impl FnOnce(&Compiler) -> Result<Retained<T>, Error>,
     ) -> Result<(Obj<T>, bool), Error> {
@@ -186,12 +189,16 @@ impl PipelineCache {
             return Ok((p.clone(), true));
         }
         let (raw, hit) = match &self.store {
-            Some(files) => files.get(
-                &key,
-                cached_only,
-                |payload| self.load(files, payload, &from_archive),
-                || self.record(files, compile),
-            )?,
+            Some(files) => {
+                let function = desc.first_function().expect("a pipeline's first function");
+                let name = |mark: Mark| mark.name(desc, &function);
+                files.get(
+                    &key,
+                    cached_only,
+                    |payload| self.load(files, payload, name, &from_archive),
+                    || self.record(files, name, compile),
+                )?
+            }
             None if cached_only => return Err(Error::CompileRequired),
             None => {
                 let _turn = self.turn();
@@ -203,16 +210,22 @@ impl PipelineCache {
         Ok((raw, hit))
     }
 
-    /// What `from_archive` takes from the archive `payload` holds.
+    /// What `from_archive` takes from the archive `payload` holds, once `name` has named the
+    /// function as its compile did.
     fn load<T: Message>(
         &self,
         files: &Files,
         payload: &[u8],
+        name: impl Fn(Mark),
         from_archive: impl Fn(&Archive) -> Result<Retained<T>, Retained<NSError>>,
     ) -> Result<Retained<T>, String> {
+        let (mark, archive) = payload
+            .split_first_chunk::<{ Mark::LEN }>()
+            .ok_or("no mark")?;
+        name(Mark::from_bytes(*mark));
         // Metal opens archives from files only.
         let file = ArchiveFile::new(files.dir());
-        std::fs::write(&file.0, payload).map_err(|e| e.to_string())?;
+        std::fs::write(&file.0, archive).map_err(|e| e.to_string())?;
         let _turn = self.turn();
         let archive = self
             .device
@@ -221,13 +234,18 @@ impl PipelineCache {
         from_archive(&archive).map_err(|e| described(&e))
     }
 
-    /// What `compile` compiles, and the archive of it for its file; `None` for the archive when
-    /// Metal gives none.
+    /// What `compile` compiles, and the payload of its file: the mark `name` put in the
+    /// function's name, then the archive. `None` for the payload when Metal gives no archive.
     fn record<T: Message>(
         &self,
         files: &Files,
+        name: impl Fn(Mark),
         compile: impl FnOnce(&Compiler) -> Result<Retained<T>, Error>,
     ) -> Result<(Retained<T>, Option<Vec<u8>>), Error> {
+        let mark = Mark::new();
+        name(mark);
+        // Declared first to be dropped last.
+        let _scratch = Scratch::new(mark);
         let desc = MTL4PipelineDataSetSerializerDescriptor::new();
         // Binaries alone: with descriptors captured too, serializing an archive fails
         // without an error (macOS 27.0.1).
@@ -241,13 +259,14 @@ impl PipelineCache {
         let _turn = self.turn();
         let made = compile(&compiler)?;
         let file = ArchiveFile::new(files.dir());
-        let archive = serializer
+        let payload = serializer
             .serializeAsArchiveAndFlushToURL_error(&url(&file.0))
             .map_err(|e| described(&e))
             .and_then(|()| std::fs::read(&file.0).map_err(|e| e.to_string()))
             .inspect_err(|e| log::warn!("pipeline store: Metal gave no archive ({e})"))
-            .ok();
-        Ok((made, archive))
+            .ok()
+            .map(|archive| [mark.as_bytes(), &archive[..]].concat());
+        Ok((made, payload))
     }
 }
 
@@ -265,6 +284,7 @@ impl Shared {
             key,
             cached_only,
             &c.computes,
+            &**desc,
             |archive| archive.newComputePipelineStateWithDescriptor_error(desc),
             |compiler| super::pipeline::compile_compute(compiler, desc, name),
         )?;
@@ -288,6 +308,7 @@ impl Shared {
             key,
             cached_only,
             &c.computes,
+            &**desc,
             |archive| {
                 archive.newComputePipelineStateWithDescriptor_dynamicLinkingDescriptor_error(
                     desc, linking,
@@ -319,6 +340,7 @@ impl Shared {
             key,
             cached_only,
             &c.binaries,
+            &**desc,
             |archive| archive.newBinaryFunctionWithDescriptor_error(desc),
             |compiler| {
                 compiler
@@ -333,11 +355,12 @@ impl Shared {
         &self,
         key: blake3::Hash,
         cached_only: bool,
+        desc: &dyn FirstFunction,
         from_archive: impl Fn(&Archive) -> Result<Retained<RenderState>, Retained<NSError>>,
         compile: impl FnOnce(&Compiler) -> Result<Retained<RenderState>, Error>,
     ) -> Result<Obj<RenderState>, Error> {
         let c = &self.pipeline_cache;
-        let (p, hit) = c.get(key, cached_only, &c.renders, from_archive, compile)?;
+        let (p, hit) = c.get(key, cached_only, &c.renders, desc, from_archive, compile)?;
         c.creations.count(hit);
         Ok(p)
     }

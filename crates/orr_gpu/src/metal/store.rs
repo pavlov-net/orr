@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use crate::Error;
 
 /// Changes with the layout of the files, which their names cover.
-const FORMAT: u32 = 3;
+const FORMAT: u32 = 4;
 const CHECKSUM: usize = 32;
 
 pub(super) struct Files {
