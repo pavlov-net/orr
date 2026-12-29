@@ -26,6 +26,7 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -54,6 +55,7 @@ use orr_clouds::{ClearAir, CloudState, Clouds, Wind};
 use orr_examples::flight::{self, Film, Flight};
 use orr_examples::fly::Camera;
 use orr_examples::grade::GradeFile;
+use orr_examples::ground::{Coast, RegionGround};
 use orr_examples::linked_planet::{KERNELS, displacement, surface};
 use orr_examples::lod::Lods;
 use orr_examples::movers::Movers;
@@ -65,10 +67,9 @@ use orr_examples::sea::{self, LakeWaves, Sea};
 use orr_examples::terrain::{Detail, Heights, Source, Terrain};
 use orr_examples::window::Window;
 use orr_examples::{
-    Capture, Coast, LensSwitches, Options, Workers, assert_clean, device, enable_reconstruction,
+    Capture, LensSwitches, Options, Workers, assert_clean, device, enable_reconstruction,
     fixed_time, gebco, linz, mount_all_at, read_blob, weather,
 };
-use orr_terrain::gpu::HeightMap as HeightMapGpu;
 use orr_terrain::ground::HeightMap;
 use orr_terrain::ocean::{self, Ocean, OceanQueries, OceanQuery, Shore, Spectrum};
 use orr_terrain::tiles::View;
@@ -85,6 +86,7 @@ const ACCUMULATE_AFTER: u32 = 30;
 const WRITERS: usize = 12;
 /// The scene's entry for the sea.
 const WATER: ProducerId = ProducerId(0);
+const GROUND: ProducerId = ProducerId(1);
 /// How the waves see the ground: as finely about the viewer as its map holds it, out past the map.
 const SHORE: Shore = Shore {
     step: 50.0,
@@ -325,15 +327,24 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     let moving = region
         .as_ref()
         .map_or_else(Vec::new, |(dir, region)| Movers::packs(dir, region));
+    let fine = region.as_ref().and_then(|(dir, region)| {
+        let ground = region.description.ground.as_ref()?;
+        Some((*dir, ground, ground.cook(dir)))
+    });
     let sources = std::iter::once(PackSource::Memory(terrain.pack))
         .chain(stages.iter().map(|s| PackSource::File(s.path.clone())))
+        .chain(
+            fine.iter()
+                .map(|(_, _, (pack, _))| PackSource::Memory(Arc::clone(pack))),
+        )
         .chain(moving.into_iter().map(PackSource::File))
         .collect();
     let (mounts, mut frame) = mount_all_at(&mut renderer, sources, FIRST_FRAME);
     let mount = mounts[0];
     let mut lods = Vec::new();
     let mut layouts: Vec<Layout> = Vec::new();
-    let (of_stages, of_movers) = mounts[1..].split_at(stages.len());
+    let (of_stages, rest) = mounts[1..].split_at(stages.len());
+    let (of_fine, of_movers) = rest.split_at(usize::from(fine.is_some()));
     for (stage, &mount) in stages.into_iter().zip(of_stages) {
         let name = AssetId::from_name(&names::layout(&stage.asset));
         layouts.push(renderer.layout(mount, name).expect("a scene's layout"));
@@ -428,6 +439,16 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     let history = renderer.create_view_history().expect("view history");
     options.wait_for_paths(&mut renderer);
     let pipelines = ocean::Pipelines::new(&mut renderer).expect("ocean pipelines");
+    let mut fine = fine.map(|(dir, description, (_, reliefs))| {
+        RegionGround::new(
+            gpu,
+            &mut renderer,
+            (dir, description),
+            (of_fine[0], &reliefs),
+            (scene, GROUND),
+            desc.frames_in_flight,
+        )
+    });
 
     frame += 1;
     let listed = [scene];
@@ -457,9 +478,12 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         .expect("mapped memory")
         .copy_from_slice(&terrain.ground.data);
     let mut land = gpu
-        .gpu_malloc::<HeightMapGpu>(MemoryKind::Upload, 1, "ground land")
+        .gpu_malloc::<Coast>(MemoryKind::Upload, 1, "ground land")
         .expect("ground land");
-    land.as_mut_slice().expect("mapped memory")[0] = ground.gpu();
+    land.as_mut_slice().expect("mapped memory")[0] = Coast {
+        heights: ground.gpu(),
+        ..bytemuck::Zeroable::zeroed()
+    };
     let ocean = Ocean {
         shore: Some(SHORE),
         spectrum: Spectrum {
@@ -691,7 +715,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         let crossed = std::mem::replace(&mut under, height < surface) != under;
         let mut w = f.scene(scene).expect("scene writer");
         sea.follow(&mut w, camera.position).expect("move the water");
-        sea.ocean.land(DVec3::ZERO, land.gpu().cast::<Coast>());
+        sea.ocean.land(DVec3::ZERO, land.gpu());
         for l in &mut lods {
             l.update(&mut w, camera.position, extent[1], camera.fov_y);
         }
@@ -706,6 +730,10 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             .expect("move the sun");
         }
         drop(w);
+        if let Some(fine) = &mut fine {
+            let scene = &mut f.scene(scene).expect("scene writer");
+            fine.write(&mut f.materials(), scene, id, camera.position);
+        }
         if i == 0 || film.is_some_and(|f| f.starts(i)) {
             sky.skip_fades();
         }
@@ -775,6 +803,9 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
                         .fill(gpu, c.cmd, upload.gpu())
                         .expect("ground heights"),
                 );
+            }
+            if let Some(fine) = &mut fine {
+                fine.record(gpu, c);
             }
             sky.record(c, &[]).expect("sky passes");
             if let Some(clouds) = &mut clouds {
@@ -850,6 +881,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     drop(display);
     drop(sea);
     drop(lakes);
+    drop(fine);
     drop(ground);
     drop(land);
     drop(filling);

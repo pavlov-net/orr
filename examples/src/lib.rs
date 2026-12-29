@@ -45,6 +45,7 @@ pub mod flight;
 pub mod fly;
 pub mod gebco;
 pub mod grade;
+pub mod ground;
 pub mod linz;
 pub mod lod;
 pub mod made_up_tree;
@@ -135,13 +136,6 @@ pub struct Islet;
 
 impl LandData for Islet {
     const TYPE: &'static str = "IsletLand";
-}
-
-/// The record the earth example's land reads, an [`orr_terrain::gpu::HeightMap`].
-pub struct Coast;
-
-impl LandData for Coast {
-    const TYPE: &'static str = "CoastLand";
 }
 
 impl SiteData for ForestLand {

@@ -24,6 +24,7 @@ use orr_terrain::tiles::{
 use serde::Deserialize;
 
 use crate::flight::{Flight, Key};
+use crate::ground;
 use crate::mercator::TransverseMercator;
 use crate::movers;
 use crate::planet::{self, Geodetic, Pose};
@@ -63,6 +64,9 @@ pub struct Description {
     #[serde(default)]
     pub flight: Option<Route>,
     pub clouds: Weather,
+    /// Fine ground over a part of it.
+    #[serde(default)]
+    pub ground: Option<ground::Description>,
     /// Models that move along a recorded motion.
     #[serde(default)]
     pub movers: Vec<movers::Description>,

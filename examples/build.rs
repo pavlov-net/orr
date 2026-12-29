@@ -3,8 +3,8 @@
 //! linked, with the clouds' in their place, and beside the planet's orr_terrain's grass on the
 //! examples' meadow (`grass/`), its ground and ocean about the ocean example's islet (`ocean/`),
 //! and its grass and ground over the lands of the terrain example (`terrain/`) and of the
-//! nvidia-forest one (`nvidia-forest/land/`), and beside the clouds the ocean over the earth
-//! example's land (`earth/`).
+//! nvidia-forest one (`nvidia-forest/land/`), and beside the clouds the ocean and the ground over
+//! the earth example's land (`earth/`).
 
 use orr_shaders::build::{Build, Error, LinkPoint};
 
@@ -58,7 +58,20 @@ fn build() -> Result<(), Error> {
     with_clouds()
         .dep("orr_terrain")
         .include("earth")
+        .include_as("orr_examples", "shaders")
         .link(LinkPoint::Land, "land", "land", "CoastLand")
+        .link(
+            LinkPoint::Surface,
+            "ground",
+            "orr_terrain.ground.ground_surface",
+            "GroundSurface",
+        )
+        .link(
+            LinkPoint::Displacement,
+            "ground",
+            "orr_terrain.ground.ground_height",
+            "GroundHeight",
+        )
         .link(LinkPoint::Surface, "ocean", OCEAN_SURFACE, "OceanSurface")
         .link(LinkPoint::Surface, "lake", OCEAN_SURFACE, "OceanSheet")
         .link(

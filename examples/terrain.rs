@@ -23,7 +23,6 @@
 #![allow(clippy::print_stdout, reason = "the example's own output")]
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use orr::gpu::{
@@ -36,8 +35,6 @@ use orr::output::{
     AccumulatedImage, Accumulator, DisplayRequest, Exposure, HookPass, Reconstruction, Screenshot,
     ScreenshotRequest, ViewOutput,
 };
-use orr::pack::material::{Material, TextureBinding, slot};
-use orr::pack::{AssetId, Target};
 use orr::scene::{
     FrameTime, Lens, Light, OpaquePass, PackSource, ProducerId, Projection, RendererDesc,
     SceneDesc, TextureFilter,
@@ -45,13 +42,9 @@ use orr::scene::{
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_atmosphere::presets::solar_disc;
 use orr_atmosphere::{Atmosphere, AtmosphereState};
-use orr_cook::{
-    ArchiveSpec, AssetSpec, CookOptions, Manifest, MeshSettings, Source, TextureSettings, Usage,
-};
-use orr_examples::fetch::download_all;
 use orr_examples::fly::{Camera, note_view};
+use orr_examples::ground::{MAPS, Photographs, cook, material, poly_haven};
 use orr_examples::linked_terrain as linked;
-use orr_examples::mesh::MeshBuilder;
 use orr_examples::path::CameraPath;
 use orr_examples::perf::{frame_to_frame_ms, pass_times, percentile};
 use orr_examples::scene::direction;
@@ -65,7 +58,7 @@ use orr_examples::{
 use orr_terrain::Chart;
 use orr_terrain::grass::{self, Grass, GrassDesc, GrassSettings, Palette, Sun};
 use orr_terrain::ground::{
-    Beds, FrameInput, Ground, GroundDesc, GroundSettings, Layer, Pipelines, Relief, Stones,
+    Beds, FrameInput, Ground, GroundDesc, GroundSettings, Layer, Pipelines, Stones,
 };
 
 const HEADLESS_EXTENT: [u32; 2] = [1920, 1080];
@@ -82,9 +75,6 @@ const GROUND: ProducerId = ProducerId(0);
 const GRASS: ProducerId = ProducerId(1);
 /// The sun's beam over the sky's light on level ground, about what a clear sky gives.
 const SUN_OVER_SKY: f32 = 6.0;
-
-/// Where Poly Haven keeps a texture set's images.
-const FILES_URL: &str = "https://dl.polyhaven.org/file/ph-assets/Textures/";
 
 /// A layer of the ground, in the order `terrain/land.slang` names them.
 struct Kind {
@@ -144,14 +134,6 @@ const KINDS: [Kind; 4] = [
         bedrock: true,
         stones: None,
     },
-];
-
-/// The images of a layer: its name in a directory of materials, and its ending in a Poly Haven set.
-const MAPS: [(&str, &str); 4] = [
-    ("albedo", "diff"),
-    ("normal", "nor_gl"),
-    ("roughness", "rough"),
-    ("height", "disp"),
 ];
 
 /// m: the land's height at each camera's `x` and `z`.
@@ -248,100 +230,7 @@ fn images(options: &Options) -> Vec<[PathBuf; 4]> {
             .map(|kind| MAPS.map(|(map, _)| find(kind, map)))
             .collect();
     }
-    let sets: Vec<[String; 4]> = KINDS
-        .iter()
-        .map(|k| {
-            MAPS.map(|(_, map)| {
-                let ending = if map == "disp" { "png" } else { "jpg" };
-                format!("{ending}/2k/{0}/{0}_{map}_2k.{ending}", k.set)
-            })
-        })
-        .collect();
-    let dir = download_all("terrain", FILES_URL, sets.as_flattened());
-    sets.iter()
-        .map(|set| set.each_ref().map(|name| dir.join(name)))
-        .collect()
-}
-
-/// The layers' materials, on a small mesh, with what the heights of each come to.
-fn cook(images: &[[PathBuf; 4]], cache: Option<PathBuf>) -> (Arc<[u8]>, Vec<Relief>) {
-    let usages = [
-        Usage::Color,
-        Usage::Normal,
-        Usage::Linear1,
-        Usage::Displacement,
-    ];
-    let slots = [
-        slot::BASE_COLOR,
-        slot::NORMAL,
-        slot::ROUGHNESS,
-        slot::DISPLACEMENT,
-    ];
-    let mut assets = Vec::new();
-    let mut materials = Vec::new();
-    let mut reliefs = Vec::new();
-    let mut mesh = MeshBuilder::default();
-    for (section, (kind, images)) in KINDS.iter().zip(images).enumerate() {
-        let [_, normal, _, height] = images;
-        reliefs.push(orr_examples::measure_relief(height, normal, kind.size));
-        let mut material = Material {
-            base_color: kind.tint,
-            specular_roughness: 1.0,
-            // The ground takes its heights by the layer's relief.
-            displacement_scale: 0.0,
-            ..Material::default()
-        };
-        for ((path, usage), slot) in images.iter().zip(usages).zip(slots) {
-            let name = format!("{}/{slot}", kind.name);
-            material.textures[slot] = TextureBinding {
-                texture: AssetId::from_name(&name),
-                ..bytemuck::Zeroable::zeroed()
-            };
-            assets.push(AssetSpec {
-                name,
-                source: Source::Texture {
-                    path: path.clone(),
-                    settings: TextureSettings {
-                        usage,
-                        ..TextureSettings::default()
-                    },
-                },
-            });
-        }
-        materials.push(material);
-        let x = section as f32;
-        let corner = |x: f32, z: f32| Vec3::new(x, 0.0, z);
-        mesh.quad(
-            section,
-            [
-                corner(x, 1.0),
-                corner(x + 1.0, 1.0),
-                corner(x + 1.0, 0.0),
-                corner(x, 0.0),
-            ],
-            1,
-        );
-    }
-    assets.push(AssetSpec {
-        name: "layers".into(),
-        source: Source::Mesh {
-            mesh: mesh.finish(),
-            materials,
-            settings: MeshSettings::default(),
-        },
-    });
-    let manifest = Manifest {
-        archives: vec![ArchiveSpec::new(Target::Memory, assets)],
-    };
-    let options = CookOptions {
-        cache,
-        ..CookOptions::default()
-    };
-    let pack = orr_cook::cook(&manifest, &options)
-        .expect("cook")
-        .memory
-        .remove(0);
-    (pack, reliefs)
+    poly_haven(&KINDS.each_ref().map(|k| k.set))
 }
 
 /// Runs the example; headless runs and runs with `--out` return their last frame.
@@ -368,7 +257,14 @@ fn run(options: &Options) -> Option<Screenshot> {
         .value("--view")
         .map_or_else(|| Camera::parse("0,1.7,0,0,-6,55"), Camera::parse);
     let images = images(options);
-    let (pack, reliefs) = cook(&images, options.value("--cache").map(PathBuf::from));
+    let photographs: Vec<Photographs> = (KINDS.iter().zip(images))
+        .map(|(kind, images)| Photographs {
+            images,
+            size: kind.size,
+            tint: kind.tint,
+        })
+        .collect();
+    let (pack, reliefs) = cook(&photographs, options.value("--cache").map(PathBuf::from));
 
     let gpu = device();
     let path = CameraPath::for_film(options, &camera);
@@ -400,8 +296,9 @@ fn run(options: &Options) -> Option<Screenshot> {
     options.wait_for_paths(&mut renderer);
     let layers: Vec<Layer> = (KINDS.iter().zip(&reliefs).enumerate())
         .map(|(i, (kind, relief))| {
-            let id = AssetId::from_name(&format!("layers/material/{i}"));
-            let material = renderer.material(mount, id).expect("a layer's material");
+            let material = renderer
+                .material(mount, material(i))
+                .expect("a layer's material");
             let [turn, side_turn] = kind.turns;
             Layer {
                 relief: Some(*relief),
