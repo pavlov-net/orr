@@ -19,7 +19,8 @@
 //! `--flight` flies from orbit over the ranges, out to sea and under the waves, with terrain for all
 //! of the way, while the sun sinks; `--sun` and `--ev` hold it and the exposure still, and `--no-grade` leaves
 //! the colors ungraded. Headless, it writes the flight as a film, one PNG per frame:
-//! `--film FROM,TO,STEP` picks its frames and `--samples N` how many rendered frames make each.
+//! `--film FROM,TO,STEP` picks its frames and `--samples N` how many rendered frames each is the mean
+//! of: with `--dlss` moments of its open shutter, which blur what turns as well as what passes.
 //! Without `--flight` a film is of the weather going by in front of the still view.
 //! `--dlss` renders through DLSS ray reconstruction at the output's size instead of averaging,
 //! `--steps N` bounds the steps of a view ray through the clouds, `--no-relief` lets their air
@@ -763,7 +764,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         ),
         samples: numbers(options, "--samples").map_or(if dlss { 4 } else { 48 }, |[n]| n as u64),
         settle: if dlss { 60 } else { 6 },
-        moving: dlss,
+        shutter: dlss.then_some(f64::from(lens.shutter)),
     });
     let mut writers = VecDeque::new();
     let mut saved = 0;
@@ -865,8 +866,9 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             let pose = flight.at(t);
             camera = Camera::placed("shot", pose.position, pose.rotation, pose.fov_y);
         }
-        if film.is_some_and(|f| f.starts(i)) {
-            average.restart(film.map_or(0, |f| f.settle as u32));
+        let starts = film.and_then(|f| f.starts(i));
+        if let Some(settle) = starts {
+            average.restart(settle as u32);
         }
         let delta = (t - previous) as f32;
         previous = t;
@@ -941,7 +943,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             let scene = &mut f.scene(scene).expect("scene writer");
             fine.write(&mut f.materials(), scene, id, camera.position);
         }
-        if i == 0 || film.is_some_and(|f| f.starts(i)) {
+        if i == 0 || (starts.is_some() && !dlss) {
             sky.skip_fades();
         }
         let view = LitView {
@@ -954,11 +956,11 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
                 near: if region.is_some() { NEAR } else { 1.0 },
             },
             lens: Lens {
-                // A moving film shows one of `samples` rendered frames, so its shutter is open for
-                // as many times a rendered frame's share.
+                // The moments of a film's open shutter each blur over the time to the next, which
+                // is all that the last one's motion spans.
                 shutter: film
-                    .filter(|f| f.moving)
-                    .map_or(lens.shutter, |f| lens.shutter * f.samples as f32),
+                    .filter(|f| f.shutter.is_some() && f.samples > 1 && lens.shutter > 0.0)
+                    .map_or(lens.shutter, |_| 1.0),
                 ..lens
             },
             camera_cut: crossed || reread.is_some(),
@@ -1044,7 +1046,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         .expect("update scenes");
         let mut average = average.hook(id, extent, false).expect("accumulate hook");
         let mut hooks = ViewHooks {
-            scene_referred: (still && !dlss)
+            scene_referred: (film.is_some() || still && !dlss)
                 .then_some(&mut average as &mut dyn FnMut(&mut HookPass<'_, '_>)),
             ..ViewHooks::default()
         };

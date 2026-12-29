@@ -253,14 +253,15 @@ impl Flight {
 pub struct Film {
     /// The first frame, the frame to stop before and the step between them, at [`RATE`].
     pub range: [u64; 3],
-    /// Rendered frames for each of the film's.
+    /// Rendered frames for each of the film's, which is their mean.
     pub samples: u64,
     /// Rendered frames that settle what the renderer carries between frames: before the first
-    /// frame's when `moving`, else before each frame's.
+    /// frame's with a `shutter`, else before each frame's.
     pub settle: u64,
-    /// The camera moves on with every rendered frame, for ray reconstruction to follow, and the last
-    /// of a frame's is the film's. Otherwise it holds still for all of them, to average.
-    pub moving: bool,
+    /// The part of the time from a frame to the next, about the frame's own, that its rendered
+    /// frames are moments of, for ray reconstruction to follow what moves. Without it everything
+    /// holds still for them.
+    pub shutter: Option<f64>,
 }
 
 impl Film {
@@ -276,37 +277,55 @@ impl Film {
     }
 
     fn hold(&self) -> u64 {
-        self.samples + if self.moving { 0 } else { self.settle }
+        let settle = if self.shutter.is_some() {
+            0
+        } else {
+            self.settle
+        };
+        self.samples + settle
     }
 
     /// Frames to render.
     pub fn rendered(&self) -> u64 {
         match self.frames() {
             0 => 0,
-            n if self.moving => self.settle + (n - 1) * self.samples + 1,
+            n if self.shutter.is_some() => self.settle + n * self.samples,
             n => n * self.hold(),
         }
     }
 
     /// The flight's time at rendered frame `i`, s.
     pub fn seconds(&self, i: u64) -> f64 {
-        let n = if self.moving {
-            (i as f64 - self.settle as f64) / self.samples as f64
+        let [from, _, step] = self.range.map(|v| v as f64);
+        let at = if let Some(shutter) = self.shutter {
+            let samples = self.samples as i64;
+            let i = i as i64 - self.settle as i64;
+            // The middle of the moment's share of the open shutter.
+            let moment = (i.rem_euclid(samples) as f64 + 0.5) / samples as f64 - 0.5;
+            from + i.div_euclid(samples) as f64 * step + shutter * moment
         } else {
-            (i / self.hold()) as f64
+            from + (i / self.hold()) as f64 * step
         };
-        (self.range[0] as f64 + n * self.range[2] as f64).max(0.0) / RATE
+        at.max(0.0) / RATE
     }
 
-    /// Whether rendered frame `i` starts a frame of the film that is averaged.
-    pub fn starts(&self, i: u64) -> bool {
-        !self.moving && i.is_multiple_of(self.hold())
+    /// Whether rendered frame `i` starts a frame of the film: how many frames settle before those
+    /// of its mean.
+    pub fn starts(&self, i: u64) -> Option<u64> {
+        if self.shutter.is_some() {
+            (i as i64 - self.settle as i64)
+                .rem_euclid(self.samples as i64)
+                .eq(&0)
+                .then_some(0)
+        } else {
+            i.is_multiple_of(self.hold()).then_some(self.settle)
+        }
     }
 
-    /// Whether rendered frame `i` is one of the film's, the average up to it when averaged.
+    /// Whether the mean up to rendered frame `i` is a frame of the film.
     pub fn takes(&self, i: u64) -> bool {
-        if self.moving {
-            i >= self.settle && (i - self.settle).is_multiple_of(self.samples)
+        if self.shutter.is_some() {
+            i >= self.settle && (i - self.settle + 1).is_multiple_of(self.samples)
         } else {
             (i + 1).is_multiple_of(self.hold())
         }
@@ -316,6 +335,29 @@ impl Film {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_frames_moments_fill_its_open_shutter() {
+        let film = Film {
+            range: [10, 13, 2],
+            samples: 4,
+            settle: 6,
+            shutter: Some(0.5),
+        };
+        assert_eq!(film.rendered(), 14);
+        let taken: Vec<u64> = (0..20).filter(|&i| film.takes(i)).collect();
+        assert_eq!(taken[..2], [9, 13]);
+        for (first, frame) in [(6, 10.0), (10, 12.0)] {
+            assert_eq!(film.starts(first), Some(0));
+            let moments: Vec<f64> = (0..4).map(|k| film.seconds(first + k) * RATE).collect();
+            for (k, at) in (0..).map(f64::from).zip(moments) {
+                assert!(
+                    (at - (frame - 0.25 + 0.125 * (k + 0.5))).abs() < 1e-9,
+                    "{at}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn a_held_value_is_exact() {
