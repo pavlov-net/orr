@@ -352,6 +352,7 @@ public struct EyeColumn
     float start;     ///< m from the eye where the innermost begins
     float end;       ///< m from the eye of the surface leaving it, +inf for none before `near_range`
     uint slices;     ///< the slices from the eye it holds: those before the farthest `end` of the columns beside this one in the same interior
+    float seen;      ///< m from the eye of the farthest opaque surface that lookups of the column see, +inf for sky: the light pass lights no froxel past it
 }
 
 /// One frame's froxel volume of a view: its images as passes read them once the froxel passes wrote
