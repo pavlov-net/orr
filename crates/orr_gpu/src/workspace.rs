@@ -13,7 +13,7 @@ use crate::{Error, GpuAddress, GpuPtr, MemoryKind, QueueKind, TimelinePoint};
 const ALIGN: u64 = 256;
 /// Bytes of a block at least: many of them are open at once.
 const LEAST_BYTES: u64 = 256 << 10;
-/// How long an unused block stays: longer than a frame, whose work the next one repeats.
+/// How long an unused block stays at most: longer than a frame, whose work the next one repeats.
 const KEPT_FOR: Duration = Duration::from_millis(250);
 
 /// How far each queue has come, by [`QueueKind`], and the first command list that is unresolved
@@ -46,7 +46,8 @@ struct Unused {
     /// The CPU steps of this queue can have it before, since each starts once the GPU is done with
     /// the ones before it.
     steps: Option<QueueKind>,
-    since: Instant,
+    /// The first collection from here on frees it.
+    until: Instant,
 }
 
 /// The blocks a device keeps for its workspaces.
@@ -68,10 +69,10 @@ impl Blocks {
         count
     }
 
-    /// Frees the blocks that have been unused for long.
+    /// Frees the blocks that no work has taken in time. For each garbage collection.
     pub(crate) fn age(&self) {
         let now = Instant::now();
-        self.free(|u| now.duration_since(u.since) > KEPT_FOR);
+        self.free(|u| now >= u.until);
     }
 
     /// Frees the blocks that the GPU is done with at once; returns whether there were any.
@@ -209,22 +210,28 @@ impl Workspace {
 
     /// Gives the memory back once `after` has completed.
     pub fn free_after(mut self, after: TimelinePoint) {
-        self.give_back(Progress::at(after));
+        self.give_back(Progress::at(after), KEPT_FOR);
+    }
+
+    /// As [`Self::free_after`], but the next garbage collection frees what no work has taken by then:
+    /// for memory that a budget counts as free from here on.
+    pub fn free_soon(mut self, after: TimelinePoint) {
+        self.give_back(Progress::at(after), Duration::ZERO);
     }
 
     /// Gives the memory back, which no work uses any more.
     pub(crate) fn free_now(mut self) {
-        self.give_back(Progress::default());
+        self.give_back(Progress::default(), KEPT_FOR);
     }
 
-    fn give_back(&mut self, after: Progress) {
-        let since = Instant::now();
+    fn give_back(&mut self, after: Progress, stays: Duration) {
+        let until = Instant::now() + stays;
         let steps = self.steps;
         let blocks = self.blocks.drain(..).map(|(memory, _)| Unused {
             memory,
             after,
             steps,
-            since,
+            until,
         });
         self.kept.unused().extend(blocks);
     }
@@ -244,7 +251,7 @@ impl Workspace {
 impl Drop for Workspace {
     fn drop(&mut self) {
         if !self.blocks.is_empty() {
-            self.give_back(self.shared.submitted_progress());
+            self.give_back(self.shared.submitted_progress(), KEPT_FOR);
         }
     }
 }

@@ -350,10 +350,11 @@ impl Staged {
         assert!(self.block.write_mapped(at, bytes), "upload is mapped");
     }
 
-    /// Gives its memory back once `after` has completed, if no other piece shares it still.
-    fn free_after(self, after: TimelinePoint) {
+    /// Gives its memory back once `after` has completed, if no other piece shares it still: to
+    /// another piece until the next garbage collection.
+    fn free_soon(self, after: TimelinePoint) {
         if let Some(memory) = Arc::into_inner(self.memory) {
-            memory.free_after(after);
+            memory.free_soon(after);
         }
     }
 
@@ -399,15 +400,15 @@ pub(crate) enum StagedCopy {
 
 impl StagedCopy {
     /// Gives its memory back once `after`, its batch, has completed.
-    fn free_after(self, after: TimelinePoint) {
+    fn free_soon(self, after: TimelinePoint) {
         match self {
             Self::Discard { .. } | Self::Decompressed { .. } => {}
-            Self::Buffer { src, .. } | Self::Texture { src, .. } => src.free_after(after),
+            Self::Buffer { src, .. } | Self::Texture { src, .. } => src.free_soon(after),
             Self::Decompress {
                 stored, scratch, ..
             } => {
                 for s in scratch.into_iter().chain([stored]) {
-                    s.free_after(after);
+                    s.free_soon(after);
                 }
             }
         }
@@ -2969,13 +2970,13 @@ pub(crate) fn submit_staged<'a>(
         if let Err(e) = completion(device, point).await {
             task.fail(e);
         }
-        // The next batch can have the memory before a frame collects what is freed, so the
-        // in-flight limit bounds it while a frame takes long.
+        // The next batch can have the memory at once, so that loading doesn't allocate anew for
+        // each batch while a frame, which collects what is freed, takes long.
         if let Some((tables, _)) = decompressed {
-            tables.free_after(point);
+            tables.free_soon(point);
         }
         for c in copies {
-            c.free_after(point);
+            c.free_soon(point);
         }
         drop(ticket);
     }))

@@ -161,3 +161,30 @@ fn a_workspace_waits_for_open_lists_before_its_memory_goes_to_another() {
     let mut third = d.workspace();
     assert_eq!(start(&mut third), given, "not reused");
 }
+
+/// Memory freed soon goes to later work only until the next garbage collection.
+#[test]
+fn a_workspace_freed_soon_keeps_its_memory_until_the_next_collection() {
+    let _turn = one_at_a_time();
+    let d = device();
+    let queue = d.queue(QueueKind::Render).unwrap();
+    let live = || d.memory_report().kind(MemoryKind::Upload).bytes;
+    let start = |w: &mut Workspace| {
+        let start = w.allocate::<u8>(MemoryKind::Upload, 24 << 20);
+        start.unwrap().address()
+    };
+    let point = queue
+        .submit(vec![queue.command_list().unwrap()], &[])
+        .unwrap();
+    queue.wait(point, WAIT).unwrap();
+    d.collect_garbage();
+    let before = live();
+    let mut first = d.workspace();
+    let given = start(&mut first);
+    first.free_soon(point);
+    let mut second = d.workspace();
+    assert_eq!(start(&mut second), given, "not reused");
+    second.free_soon(point);
+    d.collect_garbage();
+    assert!(live() <= before, "kept past a collection");
+}
