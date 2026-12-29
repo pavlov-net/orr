@@ -156,13 +156,16 @@ public static const uint RT_SEEN = 8;       ///< the PTLAS kernel has run over t
 public static const uint RT_WAS_ANIMATED = 32; ///< RT_ANIMATED of the previous frame
 [Host] public static const uint RT_FADING = 64;    ///< its PTLAS instance was written for a chain fade
 public static const uint RT_INTERIOR = 128; ///< its PTLAS instance may show dielectric-class geometry (MASK_INTERIOR)
-public static const uint RT_RELEVEL = 2048; ///< its part level changed this frame (`RunStateGpu.part_level`)
+public static const uint RT_RELEVEL = 2048; ///< its part level changed this frame (`held_part_level`)
 /// Its PTLAS instance was written past its rt_range, for camera rays alone (`ranged_flags`).
 public static const uint RT_PAST_RANGE = 4096;
 [Host] public static const uint RT_STOOD_IN = 8192; ///< neither drawn nor traced this frame: its page's aggregate stands in for it, or it is an aggregate standing in for nothing
 [Host] public static const uint RT_STEP_SHIFT = 8; ///< 2 bits: the chain step its PTLAS instance holds
 /// The pool refused its near run, and its PTLAS instance holds the `ModelGpu.stand_in` of that step's model.
 public static const uint RT_REFUSED = 16384;
+/// 16 bits, PART_LEVEL_*: the part level a posed copy's pose is written for this frame, and the one
+/// the animation pass chose for the next (`held_part_level`).
+public static const uint RT_LEVEL_SHIFT = 16;
 
 /// `SlotStateGpu.chain_step`: the step a copy is at, or fades to, in bits 0-1; the step it
 /// fades from in bits 2-3 while `fade` is not 0.
@@ -269,12 +272,10 @@ public bool measured(uint marks, uint frame_index)
 public struct RunStateGpu
 {
     HeldRun runs[2];         ///< by RUN_NEAR and RUN_FAR
-    /// PART_LEVEL_*: the part level its pose is written for this frame, and the one the animation
-    /// pass chose for the next.
-    uint part_level;
     uint behind;             ///< 1 where the pose may have moved instances of the near run since their last write
     uint _pad0;              ///< padding to a cache line: each ray that hits a run reads its state
     uint _pad1;              ///< padding
+    uint _pad2;              ///< padding
 }
 
 /// The pose of the part that moves a pool instance, as the instance was last written: one the views
@@ -876,7 +877,6 @@ public static const uint PIXELS_DRAWN = 0x8000;
 public static const uint PART_LEVEL_TO_STEP = PART_LEVEL_MASK + 1; ///< blends toward the next chain step's first level
 public static const uint PART_LEVEL_TO_REST = PART_LEVEL_TO_STEP << 1; ///< blends toward the rest pose
 public static const uint PART_LEVEL_BLEND_SHIFT = 8; ///< where the 8-bit blend starts
-public static const uint PART_LEVEL_CHOSEN = 1 << 16; ///< the animation pass chose it: a run state just taken has none
 
 static const float NO_REPRESENTATION = 3.4028235e38;
 
@@ -1438,30 +1438,25 @@ public uint part_level(SceneRoot* s, ModelGpu* model, MeshGpu* mesh, uint near, 
     float blend = end > start ? saturate((reach - start) / (end - start)) : 1.0;
     if (near == steps && level == last)
         blend = 0.0;
-    return PART_LEVEL_CHOSEN | level | follows | (uint(blend * 255.0 + 0.5) << PART_LEVEL_BLEND_SHIFT);
+    return level | follows | (uint(blend * 255.0 + 0.5) << PART_LEVEL_BLEND_SHIFT);
 }
 
 /// The part level word (`part_level`) a posed copy of `model` with slot state `st`, as the
 /// animation pass finds it, takes this frame at chain step `near`, whose mesh is `mesh`, at pixel
-/// measure `reach`: the one it holds where one was chosen as it was posed at that step and it
-/// keeps its level (`copy_unseen`).
+/// measure `reach`: the one it holds where it was posed at that step and keeps its level
+/// (`copy_unseen`).
 public uint frame_part_level(SceneRoot* s, ModelGpu* model, MeshGpu* mesh, SlotStateGpu st, uint near, float reach)
 {
     if ((st.rt_flags & RT_ANIMATED) != 0 && chain_near(st) == near && copy_unseen(st, model))
-    {
-        uint held = held_part_level(s, st.runs);
-        if ((held & PART_LEVEL_CHOSEN) != 0)
-            return held;
-    }
+        return held_part_level(st);
     return part_level(s, model, mesh, near, reach);
 }
 
-/// The part level word (`RunStateGpu.part_level`) of a copy whose slot state's `runs` is `runs`;
-/// 0 without a run state.
-public uint held_part_level(SceneRoot* s, uint runs)
+/// The part level word (`part_level`) that the copy of slot state `st` holds; 0 while it takes no
+/// pose.
+public uint held_part_level(SlotStateGpu st)
 {
-    RunStateGpu* r = run_state(s, runs);
-    return r != nullptr ? r.part_level : 0;
+    return st.rt_flags >> RT_LEVEL_SHIFT;
 }
 
 /// The first `MeshGpu.part_groups` entry of the part level a posed copy with part level word
@@ -1599,7 +1594,7 @@ public uint run_position(SceneRoot* s, MeshGpu* mesh, SlotStateGpu st, uint part
     HeldRun r = held_run(s, st, RUN_NEAR);
     uint elements = run_body(r) + held_elements(mesh, r.flags);
     uint groups;
-    uint part_level = held_part_level(s, st.runs);
+    uint part_level = held_part_level(st);
     part_groups(mesh, part_level, st.rt_lod, hidden, groups);
     if (groups == 0 || elements + groups != r.count)
         return elements + part;

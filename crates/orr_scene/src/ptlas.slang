@@ -1148,7 +1148,7 @@ void want(uint3 id: SV_DispatchThreadID)
         && (parted_built || elements != 0 || (!built && mesh.rt_cuts[cut].parts != nullptr))
         && (mesh.animated_sections & ~hidden) != 0;
     bool runs = posed || (holder && active && elements != 0);
-    uint size = runs ? run_size(mesh, held_part_level(s, st.runs), cut, hidden, posed) : 0;
+    uint size = runs ? run_size(mesh, held_part_level(*st), cut, hidden, posed) : 0;
 
     // A copy the CPU took out of its cell partition, as a moved group's re-placement does,
     // leaves one that may be handed to another cell once this frame has completed.
@@ -1916,7 +1916,7 @@ uint64_t shape_blas(MeshGpu* shape, uint level, uint hidden)
 bool run_grouped(SceneRoot* s, SlotStateGpu* st, MeshGpu* mesh, HeldRun r, uint hidden, out uint first_group)
 {
     uint groups;
-    first_group = part_groups(mesh, held_part_level(s, st.runs), run_cut(r), hidden, groups);
+    first_group = part_groups(mesh, held_part_level(*st), run_cut(r), hidden, groups);
     return groups == r.count - run_body(r) - held_elements(mesh, r.flags);
 }
 

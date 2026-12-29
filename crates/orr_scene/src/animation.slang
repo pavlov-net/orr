@@ -217,14 +217,12 @@ void animate(uint3 id: SV_DispatchThreadID)
     {
         now = !focus || pose_in_reach(inst, model, distance, reach, was ? ANIMATION_HYSTERESIS : 1.0);
     }
-    uint level = 0;
-    RunStateGpu* runs = run_state(s, st.runs);
     if (may2(MAY2_ZONES))
     {
+        RunStateGpu* runs = run_state(s, st.runs);
         if (now && may_hold_runs(inst, model))
         {
-            runs = take_run_state(s, st);
-            if (runs == nullptr)
+            if (take_run_state(s, st) == nullptr)
                 st.marks |= MARK_REFUSED;
         }
         else if (runs != nullptr && runs.runs[RUN_NEAR].count == 0 && runs.runs[RUN_FAR].count == 0)
@@ -233,16 +231,15 @@ void animate(uint3 id: SV_DispatchThreadID)
             InterlockedAdd(s.run_state_free[RUN_STATE_RELEASED], 1, at);
             s.run_state_released[at] = st.runs - 1;
             st.runs = 0;
-            runs = nullptr;
         }
     }
+    uint level = 0;
     if (now)
         level = frame_part_level(s, model, s.meshes + s.models[step_record(s, inst, near).model].mesh, found, near, reach);
-    bool relevel = ((level ^ held_part_level(s, st.runs)) & PART_LEVEL_MASK) != 0;
-    if (runs != nullptr)
-        runs.part_level = level;
-    st.rt_flags = (flags & ~(RT_ANIMATED | RT_WAS_ANIMATED | RT_RELEVEL | RT_STOOD_IN)) | (now ? RT_ANIMATED : 0) | (was ? RT_WAS_ANIMATED : 0)
-        | (relevel ? RT_RELEVEL : 0) | (aside ? RT_STOOD_IN : 0);
+    bool relevel = ((level ^ held_part_level(found)) & PART_LEVEL_MASK) != 0;
+    uint kept = flags & ((1 << RT_LEVEL_SHIFT) - 1) & ~(RT_ANIMATED | RT_WAS_ANIMATED | RT_RELEVEL | RT_STOOD_IN);
+    st.rt_flags = kept | (now ? RT_ANIMATED : 0) | (was ? RT_WAS_ANIMATED : 0)
+        | (relevel ? RT_RELEVEL : 0) | (aside ? RT_STOOD_IN : 0) | (level << RT_LEVEL_SHIFT);
 
     // A copy that stood aside last frame too has had the kernels after this one see it so.
     bool aggregate = aggregated(g) && inst.group_index + 1 == g.count;
