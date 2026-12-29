@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use orr::math::{Affine3, Quat, Vec3};
+use orr::output::LocalExposure;
 use orr::scene::{Light, Shaping};
 use orr_examples::fly::Camera;
 use orr_examples::mesh::MeshBuilder;
@@ -19,6 +20,10 @@ use super::props::{
 const BULB_NITS: f32 = 600.0;
 /// Nits that the camera sees of a flame.
 const FLAME_NITS: f32 = 1500.0;
+
+/// For a place where what is right by a light is more stops brighter than the rest than one exposure
+/// holds: brings them part of the way together.
+const BESIDE_LIGHT: LocalExposure = LocalExposure { strength: 0.4 };
 
 /// Something that moves, by the time in s.
 pub(super) struct Mover {
@@ -76,6 +81,9 @@ pub(super) struct Place {
     /// Lights that move or flicker, by the time in s.
     pub(super) moving: Vec<Box<dyn Fn(f32) -> Light>>,
     pub(super) eye: Camera,
+    /// Stops added to the metered exposure, which would show the night as bright as a day.
+    pub(super) exposure_ev: f32,
+    pub(super) local_exposure: Option<LocalExposure>,
 }
 
 impl Place {
@@ -90,6 +98,8 @@ impl Place {
             people: Vec::new(),
             moving: Vec::new(),
             eye,
+            exposure_ev: -0.8,
+            local_exposure: None,
         }
     }
 
@@ -710,6 +720,8 @@ pub(super) fn door() -> Place {
         ),
     );
     let (open, shut) = (true, false);
+    p.exposure_ev = -1.4;
+    p.local_exposure = Some(BESIDE_LIGHT);
     p.room(
         Vec3::new(-3.0, 0.0, 0.0),
         Vec3::new(3.0, 2.8, 5.0),
@@ -1173,6 +1185,7 @@ pub(super) fn torch() -> Place {
             57.0,
         ),
     );
+    p.local_exposure = Some(BESIDE_LIGHT);
     p.room(
         Vec3::new(-6.0, 0.0, -26.0),
         Vec3::new(6.0, 6.0, 4.0),

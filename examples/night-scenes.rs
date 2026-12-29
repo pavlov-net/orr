@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use orr::gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, TimelinePoint};
 use orr::lighting::{SceneLightingSettings, ViewLighting};
 use orr::math::{Affine3, DVec3, Vec3};
-use orr::output::{DisplayRequest, Grade, LocalExposure, ScreenshotRequest, ViewOutput};
+use orr::output::{DisplayRequest, Grade, ScreenshotRequest, ViewOutput};
 use orr::scene::{
     DirectionalLight, DiscProfile, FrameTime, GroupKind, GroupWriter, InstancesDesc, Lens, Light,
     LightId, PackSource, Projection, RendererDesc, SceneDesc, TextureFilter, TransformGroupDesc,
@@ -42,9 +42,6 @@ use props::Shape;
 
 const HEADLESS_EXTENT: [u32; 2] = [480, 270];
 const HEADLESS_FRAMES: u64 = 90;
-/// What stands right by a lamp is more stops brighter than the rest than one exposure holds; local
-/// exposure brings them part of the way together.
-const LOCAL_EXPOSURE: LocalExposure = LocalExposure { strength: 0.4 };
 /// The frame id the first rendered frame follows, so headless runs repeat exactly.
 const FIRST_FRAME: u64 = 60;
 /// m/s the keys move at.
@@ -73,6 +70,8 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         people,
         moving,
         mut eye,
+        exposure_ev,
+        local_exposure,
     } = match options.value("--place").unwrap_or("market") {
         "market" => places::market(),
         "door" => places::door(),
@@ -276,12 +275,11 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         };
         let lighting = ViewLighting::default();
         let output = ViewOutput {
-            // The meter would show the night as bright as a day.
             grade: Grade {
-                exposure_ev: -0.8,
+                exposure_ev,
                 ..Grade::default()
             },
-            local_exposure: Some(LOCAL_EXPOSURE),
+            local_exposure,
             ..ViewOutput::default()
         };
         f.prepare_view(&view, &lighting, &output)
