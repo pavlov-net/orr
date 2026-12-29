@@ -21,14 +21,15 @@ const RESOLVE_ROW: u64 = 4096;
 /// Largest [`WorldCacheSettings::capacity_log2`]: 2.25 GiB of cells.
 pub const MAX_CAPACITY_LOG2: u32 = 26;
 
-/// The world cache after one frame's resolve.
+/// The world cache after one frame's scene pass, which resolves it at
+/// [`WorldCacheSettings::update_rate`].
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct WorldCacheStats {
     /// Cells the cache holds: 2^[`WorldCacheSettings::capacity_log2`].
     pub capacity: u32,
-    /// Cells holding a key after the resolve.
+    /// Cells holding a key after the last resolve.
     pub occupied: u32,
-    /// Cells the resolve evicted.
+    /// Cells that resolve evicted.
     pub evicted: u32,
     /// Lookups that could end a path, by the views of the frame before.
     pub queries: u32,
@@ -38,7 +39,7 @@ pub struct WorldCacheStats {
     pub updates: u32,
     /// Samples whose cell's probe was full, so they were dropped.
     pub overflows: u32,
-    /// The scale the resolve applied to every cell for a fall of the global light; 1 when it
+    /// The scale the last resolve applied to every cell for a fall of the global light; 1 when it
     /// did not fall.
     pub rescale: f32,
     /// Directional illuminance at the first focus plus the dome's irradiance, lux.
@@ -62,10 +63,69 @@ pub(crate) struct WorldCache {
     roots: Ring<WorldCacheGpu>,
     resolve_roots: Ring<resolve::Root>,
     clear: bool,
-    /// [`orr_scene::LightTables::brightness_changes`] at the last resolve.
+    /// [`orr_scene::LightTables::brightness_changes`] at the last scene pass.
     brightness_changes: u32,
+    pace: Pace,
     /// Frames since they last changed with light in the cache, or [`CACHE_ANEW_FRAMES`] and more.
     since_change: u32,
+}
+
+/// The most frames from one update of the cache to the next, so that it keeps up with a view that
+/// moves in real time while the consumer's clock runs slow.
+const MAX_UPDATE_FRAMES: u64 = 4;
+
+/// Where a frame lies among those that update the cache.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Turn {
+    /// The scene's frame before updated it, or this is the first.
+    Follows,
+    /// It updates the cache, and the frame before didn't.
+    Resumes,
+    /// Neither it nor the frame before does.
+    Between,
+}
+
+/// Which frames update the cache.
+#[derive(Default)]
+struct Pace {
+    /// Seconds since an update was last due, below 0 where the last came early.
+    waited: f32,
+    /// The scene's last frame.
+    frame: u64,
+    /// The last that updated the cache.
+    updated: u64,
+}
+
+impl Pace {
+    /// Takes frame `frame`, `delta` seconds after the one before, which updates the cache where it
+    /// is the nearest to when one of `rate` updates a second is due, or with `always`.
+    fn next(&mut self, frame: u64, delta: f32, rate: f32, always: bool) -> Turn {
+        // A scene that no view shows in a frame has no pass then.
+        let delta = delta * frame.saturating_sub(self.frame) as f32;
+        self.waited += delta;
+        let interval = rate.recip();
+        let due = delta <= 0.0
+            || self.waited + 0.5 * delta >= interval
+            || frame.saturating_sub(self.updated) >= MAX_UPDATE_FRAMES;
+        if due {
+            self.waited -= interval;
+            // Farther off, past rounding, the frame came later than one does at this rate.
+            if self.waited.abs() > 0.501 * delta {
+                self.waited = 0.0;
+            }
+        }
+        let updates = due || always;
+        let turn = match (self.updated == self.frame, updates) {
+            (true, _) => Turn::Follows,
+            (false, true) => Turn::Resumes,
+            (false, false) => Turn::Between,
+        };
+        self.frame = frame;
+        if updates {
+            self.updated = frame;
+        }
+        turn
+    }
 }
 
 /// The cache's light premultiplied by albedo, where a view's sparse paths asked for it.
@@ -98,6 +158,9 @@ pub(crate) fn check_settings(settings: &WorldCacheSettings) -> Result<(), Error>
         return Err(Error::Settings(
             "world cache capacity_log2 must lie in 3..=26",
         ));
+    }
+    if settings.update_rate.is_nan() || settings.update_rate <= 0.0 {
+        return Err(Error::Settings("world cache update_rate must be above 0"));
     }
     if settings.cell_lifetime > 255 {
         return Err(Error::Settings(
@@ -154,6 +217,7 @@ impl WorldCache {
             resolve_roots: Ring::new(device, "world cache resolve roots")?,
             clear: true,
             brightness_changes: 0,
+            pace: Pace::default(),
             since_change: CACHE_ANEW_FRAMES,
         })
     }
@@ -172,14 +236,20 @@ impl WorldCache {
         self.clear = true;
     }
 
-    /// Writes slot `slot`'s cache root for the frame of `pass` and records its resolve.
+    /// The last frame that resolved the cache.
+    pub(crate) fn updated(&self) -> u64 {
+        self.pace.updated
+    }
+
+    /// Writes slot `slot`'s cache root for the frame of `pass` and records its resolve, where the
+    /// frame is due for one.
     pub(crate) fn record(
         &mut self,
         list: &mut CommandList<'_>,
         pipelines: &ResolvePipelines,
         slot: usize,
         pass: &ScenePass,
-    ) {
+    ) -> Turn {
         let changes =
             std::mem::replace(&mut self.brightness_changes, pass.tables.brightness_changes);
         let clear = std::mem::take(&mut self.clear);
@@ -192,6 +262,12 @@ impl WorldCache {
             0
         };
         let anew = self.since_change < CACHE_ANEW_FRAMES;
+        // Paths that feed the cache in every frame add light to it from before and after a fall
+        // of the global light, which one resolve would scale alike.
+        let always = clear || anew || self.premultiplied.is_some();
+        let turn = self
+            .pace
+            .next(pass.frame, pass.delta, self.settings.update_rate, always);
         let s = &self.settings;
         let capacity = 1u64 << s.capacity_log2;
         let cache = self.roots.write(
@@ -247,12 +323,15 @@ impl WorldCache {
             groups.div_ceil(RESOLVE_ROW) as u32,
             1,
         ];
-        list.dispatch(&pipelines.begin, root, [1, 1, 1]);
-        list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-        list.dispatch(&pipelines.resolve, root, grid);
-        list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-        list.dispatch(&pipelines.sweep, root, grid);
+        if self.pace.updated == pass.frame {
+            list.dispatch(&pipelines.begin, root, [1, 1, 1]);
+            list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+            list.dispatch(&pipelines.resolve, root, grid);
+            list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+            list.dispatch(&pipelines.sweep, root, grid);
+        }
         list.dispatch(&pipelines.finish, root, [1, 1, 1]);
+        turn
     }
 
     /// The cache as slot `slot`'s frame reads it.
@@ -275,5 +354,57 @@ impl WorldCache {
             sparse_candidates: s.sparse_candidates,
             sparse_ends: s.sparse_ends,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Of the frames from 1 to `last` at `fps` that the scene is in, one in `each`, those that
+    /// update the cache 60 times a second.
+    fn updates(fps: f32, each: u64, last: u64) -> Vec<u64> {
+        let mut pace = Pace::default();
+        (1..=last)
+            .filter(|frame| frame % each == 0)
+            .filter(|&frame| {
+                pace.next(frame, fps.recip(), 60.0, false);
+                pace.updated == frame
+            })
+            .collect()
+    }
+
+    #[test]
+    fn updates_keep_to_their_rate() {
+        assert_eq!(updates(30.0, 1, 4), [1, 2, 3, 4]);
+        assert_eq!(updates(60.0, 1, 4), [1, 2, 3, 4]);
+        assert_eq!(updates(120.0, 1, 8), [2, 4, 6, 8]);
+        assert_eq!(updates(240.0, 1, 12), [4, 8, 12]);
+        for fps in [75, 90, 144, 150, 165, 200] {
+            assert_eq!(updates(fps as f32, 1, 10 * fps).len(), 600, "{fps} fps");
+        }
+    }
+
+    #[test]
+    fn a_slow_clock_still_updates_every_fourth_frame() {
+        assert_eq!(updates(6000.0, 1, 12), [4, 8, 12]);
+    }
+
+    #[test]
+    fn a_scene_shown_in_some_frames_updates_by_the_time_between_them() {
+        assert_eq!(updates(120.0, 2, 8), [2, 4, 6, 8]);
+        assert_eq!(updates(240.0, 2, 12), [4, 8, 12]);
+    }
+
+    #[test]
+    fn one_frame_follows_each_update() {
+        let mut pace = Pace::default();
+        let mut next = |frame, always| pace.next(frame, 1.0 / 240.0, 60.0, always);
+        assert_eq!(next(1, false), Turn::Follows);
+        let turns = [2, 3, 4, 5, 6, 7, 8, 9].map(|f| next(f, false));
+        let once = [Turn::Between, Turn::Between, Turn::Resumes, Turn::Follows];
+        assert_eq!(turns, [once, once].concat()[..]);
+        let turns = [10, 11, 12].map(|f| next(f, true));
+        assert_eq!(turns, [Turn::Resumes, Turn::Follows, Turn::Follows]);
     }
 }

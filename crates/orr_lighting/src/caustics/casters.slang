@@ -78,7 +78,7 @@ struct Root
     uint launch_count;
     RayList* launches;
     uint cut;                       // 1: a view's camera cut elsewhere in the last frame
-    uint _pad0;
+    uint rests;                     // the photons rest, 1: while little changes, 2: unless they start over
     uint _pad1;
     uint _pad2;
 }
@@ -587,17 +587,19 @@ void follow_changes(PhotonSourceGpu* p, uint print, bool jumps)
 
 // Whether this frame's photons run: in every frame while anything changes and until the grid has
 // measured what the view reads, less often as fewer of the cells it reads are left to settle, and
-// then in every CAUSTIC_PAUSE-th, which finds what no print shows. A view that starts over elsewhere
-// and a finest level the grid now takes have no light to go by.
+// then in every CAUSTIC_PAUSE-th, which finds what no print shows, or the first after it that isn't
+// to rest. A view that starts over elsewhere and a finest level the grid now takes have no light to
+// go by, and their photons run at once.
 void choose_shot(PhotonSourceGpu* p, bool starts_over)
 {
-    p.since = starts_over ? CAUSTIC_PAUSE : min(p.since + 1, CAUSTIC_PAUSE);
+    p.since = starts_over ? CAUSTIC_PAUSE_MOST : min(p.since + 1, CAUSTIC_PAUSE_MOST);
     float unsettled = float(p.unsettled) / float(max(p.read, 1u));
     uint interval = p.restless > 0 || p.flows > 0 || p.measured < CAUSTIC_READ_FRAMES || unsettled > 0.25 ? 1
         : unsettled > 0.1 ? 2
         : unsettled > 0.04 ? 4
         : CAUSTIC_PAUSE;
-    bool shoots = p.since >= interval;
+    bool rests = root.rests == 2 || (root.rests == 1 && p.restless == 0);
+    bool shoots = p.since >= (rests ? CAUSTIC_PAUSE_MOST : interval);
     p.shoots = shoots ? 1 : 0;
     p.shots += p.shoots;
     uint left = shoots ? p.count : 0;

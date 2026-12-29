@@ -2496,7 +2496,7 @@ bool starts_first(PathRoot r, uint2 pixel, float depth)
 // Whether `pixel` starts an update path.
 bool starts_update(PathRoot r, uint2 pixel)
 {
-    return all(pixel < r.gbuffer.extent) && gbuffer_depth(r, pixel) != 0.0;
+    return gbuffer_depth(r, pixel) != 0.0;
 }
 
 // What a view's path records before its first vertex.
@@ -2984,11 +2984,11 @@ void watch_mover(PathRoot r, uint instance)
     if (hit_copy(s, instance, copy))
     {
         uint slot = copy_slot(copy);
-        moves = uint(s.slot_state[slot].stable_frames) <= MOVER_FRAMES + CAUSTIC_PAUSE || copy_posed(s, copy, false)
+        moves = uint(s.slot_state[slot].stable_frames) <= MOVER_FRAMES + CAUSTIC_PAUSE_MOST || copy_posed(s, copy, false)
             || (s.instances[slot].flags & INSTANCE_SKINNED) != 0;
     }
     else if (hit_producer(s, instance, entry))
-        moves = s.producer_state[entry].stable_frames <= CAUSTIC_PAUSE
+        moves = s.producer_state[entry].stable_frames <= CAUSTIC_PAUSE_MOST
             && r.caustics.source.entries[s.producers[entry].emissive].count == 0;
     if (moves)
         count_moved(r.caustics);
