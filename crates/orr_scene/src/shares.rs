@@ -118,10 +118,11 @@ fn find(devices: &[Weak<DeviceHeaps>], device: &Device) -> Option<Arc<DeviceHeap
 }
 
 /// The bytes that fit the budget of `heap`, `live` of whose bytes are allocated, once the
-/// managers have given back `spare` bytes.
+/// managers have given back `spare` bytes. What the blocks have free fits past the budget too,
+/// as it takes no more of the heap.
 fn room(heap: &HeapReport, live: u64, spare: u64) -> u64 {
     let free = heap.block_bytes.saturating_sub(live);
-    (heap.budget + heap.freeing + free + spare).saturating_sub(heap.usage)
+    free + (heap.budget + heap.freeing + spare).saturating_sub(heap.usage)
 }
 
 /// The bytes the managers on `device` that still step can give back on heap `heap`, as they last
@@ -215,6 +216,7 @@ mod tests {
         assert_eq!(room(&heap, 550, 30), 180);
         heap.usage = 900;
         assert_eq!(room(&heap, 600, 40), 0);
+        assert_eq!(room(&heap, 550, 40), 50);
         assert_eq!(room(&heap, 600, 140), 40);
         heap.freeing = 200;
         assert_eq!(room(&heap, 600, 0), 100);

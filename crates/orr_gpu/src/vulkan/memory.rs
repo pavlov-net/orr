@@ -634,7 +634,12 @@ impl Shared {
                     .contains(vk::MemoryHeapFlags::DEVICE_LOCAL),
                 block_bytes: b.block_bytes,
                 budget: b.budget,
-                usage: b.usage,
+                // A CPU's driver reports what the whole machine uses, its file cache included.
+                usage: if self.caps.cpu {
+                    b.block_bytes
+                } else {
+                    b.usage
+                },
                 freeing: garbage.own_bytes(i),
             })
             .collect()

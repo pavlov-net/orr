@@ -273,20 +273,25 @@ fn a_scene_table_past_the_memory_budget_is_refused_by_name() {
         scenes: &[scene],
         low_latency: None,
     };
+    // More than the memory blocks there are could have free.
+    let blocks: u64 = (device().memory_report().heaps.iter())
+        .map(|h| h.block_bytes)
+        .sum();
+    let count = u32::try_from(blocks / size_of::<Affine3>() as u64).unwrap();
     budget(1);
     let f = w.scenes.begin_frame(&desc).unwrap();
     let grown = f
         .scene(scene)
         .unwrap()
         .create_transform_group(&TransformGroupDesc {
-            count: 1000,
+            count,
             writer: GroupWriter::Cpu,
             kind: GroupKind::Placements,
             anchor: DVec3::ZERO,
         });
     budget(u64::MAX);
     let why = grown.expect_err("a table past the budget").to_string();
-    let named = "memory budget: out of device memory for \"transforms\", 48";
+    let named = "memory budget: out of device memory for \"transforms\", ";
     assert!(why.starts_with(named), "{why}");
     f.end(&[]).unwrap();
     let f = w.scenes.begin_frame(&desc).unwrap();
