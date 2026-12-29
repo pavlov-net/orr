@@ -172,7 +172,7 @@ struct ProbeGpu
     uint texture_raises;     ///< the frame's feedback raises so far
     uint texture_capacity; ///< the feedback records a frame keeps
     uint texture_first; ///< the first raise that leaves a record
-    uint frame; ///< the scene's frame index
+    uint frame; ///< the view's frame index, which its feedback cells hold
     float built_error;       ///< m, mesh space: the largest self error of the built cut it traces
     ProbeTexture textures[TEXTURE_SLOTS]; ///< the texture slots the material binds, the first `texture_count`
     uint _pad; ///< padding
@@ -460,7 +460,7 @@ void probe(uint3 id: SV_DispatchThreadID)
     RasterGpu* r = root.raster;
     ProbeGpu o = ProbeGpu();
     uint2 pixel = uint2(root.pixel_x, root.pixel_y);
-    o.frame = s.frame_index;
+    o.frame = v.frame_index;
     uint index = pixel.y * r.gbuffer.extent.x + pixel.x;
     uint64_t w = all(pixel < r.gbuffer.extent) ? r.gbuffer.visibility[index] : 0;
     o.word = w;

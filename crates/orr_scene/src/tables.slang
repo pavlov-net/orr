@@ -949,7 +949,7 @@ public struct SceneRoot
     HeldPoseGpu* part_poses;  ///< per pool instance a part moves: the part's pose as rays meet it
     int4 origin_cell;         ///< render origin cell, w = cell_log2
     float delta_time;         ///< s since the last frame
-    uint frame_index;         ///< the scene's frame
+    uint frame_index;         ///< the scene's frame, by a count of those submitted
     uint skinned_capacity;    ///< entries of `skinned`
     uint light_capacity;      ///< entries of `lights`
     uint producer_capacity;   ///< entries of `producers`
