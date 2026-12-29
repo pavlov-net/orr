@@ -71,8 +71,6 @@ pub(crate) struct WorldCache {
     readback: Allocation<WorldCacheStatsGpu>,
     roots: Ring<WorldCacheGpu>,
     resolve_roots: Ring<resolve::Root>,
-    /// The first workgroup of cells the next resolve sweeps.
-    sweep: u64,
     clear: bool,
     /// [`orr_scene::LightTables::brightness_changes`] at the last scene pass.
     brightness_changes: u32,
@@ -107,6 +105,8 @@ struct Pace {
     frame: u64,
     /// The last that updated the cache.
     updated: u64,
+    /// How many have.
+    updates: u64,
 }
 
 impl Pace {
@@ -136,6 +136,7 @@ impl Pace {
         self.frame = frame;
         if updates {
             self.updated = frame;
+            self.updates += 1;
         }
         turn
     }
@@ -228,7 +229,6 @@ impl WorldCache {
             )?,
             roots: Ring::new(device, "world cache roots")?,
             resolve_roots: Ring::new(device, "world cache resolve roots")?,
-            sweep: 0,
             clear: true,
             brightness_changes: 0,
             pace: Pace::default(),
@@ -344,7 +344,8 @@ impl WorldCache {
                 frame: pass.frame as u32,
                 lights_changed: u32::from(self.since_change == 0),
                 folds: u32::from(pass.features.contains(SceneFeatures::INTERIORS)),
-                sweep_first: (self.sweep * RESOLVE_GROUP) as u32,
+                // The next part each time.
+                sweep_first: (self.pace.updates * swept % groups * RESOLVE_GROUP) as u32,
                 _pad1: 0,
                 _pad2: 0,
             },
@@ -355,7 +356,6 @@ impl WorldCache {
             list.dispatch(&pipelines.resolve, root, resolve_grid(groups));
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
             list.dispatch(&pipelines.sweep, root, resolve_grid(swept));
-            self.sweep = (self.sweep + swept) % groups;
         }
         list.dispatch(&pipelines.finish, root, [1, 1, 1]);
         turn
