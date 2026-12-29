@@ -41,7 +41,9 @@
 //! `--update-block` is `WorldCacheSettings::update_block`. `--raster` rasters the view in place of
 //! tracing its camera rays.
 //! `--ev100` fixes the exposure and drops local exposure, so images of two runs compare like with
-//! like; a headless run's last frame logs the adapted exposure to pick it from.
+//! like; a headless run's last frame logs the adapted exposure to pick it from. `--record FILE` writes a
+//! film instead of opening a window (`orr_examples::film` describes its flags), of a walk ahead from
+//! the view or along the path in `--path FILE` (`orr_examples::path`).
 
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
@@ -55,7 +57,7 @@ use orr::lighting::{
 use orr::math::{Affine3, DVec3, Vec3};
 use orr::output::{
     AccumulatedImage, Accumulator, AutoExposure, DisplayRequest, Exposure, Gt7Params, HookPass,
-    LocalExposure, MeterWeights, Reconstruction, ScreenshotRequest, UiPass, ViewOutput,
+    LocalExposure, MeterWeights, Reconstruction, ScreenshotRequest, Srgb8Image, UiPass, ViewOutput,
 };
 use orr::pack::{AssetId, Target};
 use orr::scene::{
@@ -67,15 +69,17 @@ use orr_atmosphere::presets::solar_disc;
 use orr_atmosphere::{Atmosphere, AtmosphereState};
 use orr_cook::{ArchiveSpec, AssetSpec, GltfSettings, Manifest, Source};
 use orr_examples::fetch::{TempDir, download_all};
+use orr_examples::film::Film;
 use orr_examples::fly::{Camera, note_view};
 use orr_examples::grade::GradeFile;
 use orr_examples::linked::KERNELS;
 use orr_examples::overlay::Overlay;
+use orr_examples::path::CameraPath;
 use orr_examples::perf::Perf;
 use orr_examples::scene::direction;
 use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
-    Capture, FrameGenerationSwitch, Options, Workers, assert_clean, device, enable_reconstruction,
+    FrameGenerationSwitch, Options, Workers, assert_clean, device, enable_reconstruction,
     fixed_time, init_logging, mount_at,
 };
 use serde_json::{Value, json};
@@ -164,11 +168,9 @@ fn views() -> [Camera; 3] {
 
 fn main() {
     init_logging();
-    let options = Options::from_args();
+    let options = Options::from_args_or_record();
     if let Some(c) = run(&options) {
-        let path = options.out_path("sponza");
-        c.save_png(&path);
-        log::info!("wrote {}", path.display());
+        options.save(&c, "sponza");
     }
     assert_clean();
 }
@@ -291,7 +293,7 @@ fn cook(gltf: PathBuf) -> Arc<[u8]> {
 
 /// Runs the example; headless runs and windowed runs with `--out` and `--frames` return their
 /// last frame.
-fn run(options: &Options) -> Option<Capture> {
+fn run(options: &Options) -> Option<Srgb8Image> {
     let views = views();
     let mut camera = match (options.value("--view"), options.value("--camera")) {
         (Some(view), _) => Camera::parse(view),
@@ -303,6 +305,8 @@ fn run(options: &Options) -> Option<Capture> {
             })
         }
     };
+    let path = CameraPath::for_film(options, &camera);
+    let mut film = Film::new(options, path.seconds());
     let mut sun = options.value("--sun").map_or(SUN_ANGLES, parse_sun);
     let reference = options.has("--reference");
     let update_block = options.value("--update-block").map_or_else(
@@ -331,7 +335,8 @@ fn run(options: &Options) -> Option<Capture> {
     let (gltf, copied) = fetch(options);
 
     let gpu = device();
-    let mut window = (!options.headless)
+    let mut window = options
+        .windowed()
         .then(|| Window::new(&title(&camera), extent[0], extent[1]).lock_on_click());
     let desc = RendererDesc {
         kernels: &KERNELS,
@@ -346,9 +351,11 @@ fn run(options: &Options) -> Option<Capture> {
     let mut grade = options
         .value("--grade")
         .map(|p| GradeFile::new(Path::new(p), TONEMAP));
-    let mut display = window
-        .as_ref()
-        .map(|w| w.open_display(gpu, &request(hdr), desc.frames_in_flight));
+    let mut display = match (&window, &mut film) {
+        (Some(w), _) => Some(w.open_display(gpu, &request(hdr), desc.frames_in_flight)),
+        (None, Some(film)) => Some(film.open_display(gpu, extent, desc.frames_in_flight)),
+        (None, None) => None,
+    };
     let mut frame_generation = FrameGenerationSwitch::new(display.as_mut(), options);
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     if reconstruction != Reconstruction::Off {
@@ -482,9 +489,7 @@ fn run(options: &Options) -> Option<Capture> {
     .expect("accumulator");
     let mut overlay = Overlay::new(desc.frames_in_flight);
     let mut perf = Perf::default();
-    let frames = options
-        .frames
-        .or_else(|| options.headless.then_some(HEADLESS_FRAMES));
+    let frames = options.frame_count(film.as_ref(), HEADLESS_FRAMES);
     let started = Instant::now();
     let mut previous = 0.0;
     let mut last: Option<(u64, TimelinePoint)> = None;
@@ -493,14 +498,12 @@ fn run(options: &Options) -> Option<Capture> {
         if frames.is_some_and(|n| i >= n) {
             break;
         }
-        // Headless runs step a fixed clock, so they repeat exactly.
-        let t = if options.headless {
-            fixed_time(i).absolute
-        } else {
-            started.elapsed().as_secs_f64()
-        };
+        let t = options.clock(film.as_ref(), i, started);
         let dt = t - previous;
         previous = t;
+        if let Some(film) = &film {
+            camera = path.at(film.film_seconds(i));
+        }
         if let Some(w) = window.as_mut() {
             if !w.pump_showing_paths(&renderer) {
                 break;
@@ -551,6 +554,9 @@ fn run(options: &Options) -> Option<Capture> {
         };
         perf.add(dt, renderer.stats());
 
+        if let Some(film) = &mut film {
+            film.update(&renderer);
+        }
         let mut f = renderer
             .begin_frame(FrameDesc {
                 time,
@@ -558,6 +564,9 @@ fn run(options: &Options) -> Option<Capture> {
                 display: display.as_mut(),
             })
             .expect("begin frame");
+        if let Some(film) = &mut film {
+            film.begin(&mut f);
+        }
         let id = f.id();
         let telemetry = f.exposure_telemetry(history);
         let (extent, target) = match (&headless_target, f.display()) {
@@ -635,9 +644,15 @@ fn run(options: &Options) -> Option<Capture> {
         let mut average = average
             .hook(f.id(), extent, false)
             .expect("accumulate hook");
-        let mut ui = |pass: &mut UiPass<'_, '_>| overlay.paint(pass, id);
+        let mut ui = |pass: &mut UiPass<'_, '_>| match &mut film {
+            Some(film) => film.paint(pass, id),
+            None => overlay.paint(pass, id),
+        };
         let mut hooks = ViewHooks {
-            scene_referred: Some(&mut average as &mut dyn FnMut(&mut HookPass<'_, '_>)),
+            scene_referred: options
+                .record
+                .is_none()
+                .then_some(&mut average as &mut dyn FnMut(&mut HookPass<'_, '_>)),
             ui: Some(&mut ui),
             ..ViewHooks::default()
         };
@@ -670,6 +685,9 @@ fn run(options: &Options) -> Option<Capture> {
             .wait(point, Duration::from_secs(10))
             .expect("wait");
     }
+    if let Some(film) = film {
+        film.finish(&mut renderer, display.take().expect("the film's display"));
+    }
     let shot = last
         .filter(|_| capture)
         .and_then(|(id, _)| renderer.screenshots(history, id).pop());
@@ -678,7 +696,7 @@ fn run(options: &Options) -> Option<Capture> {
             .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         log::info!("wrote {}", path.display());
     }
-    let captured = shot.map(|shot| Capture::from_screenshot(&shot));
+    let captured = shot.map(|shot| shot.srgb8());
     drop(average);
     drop(overlay);
     drop(headless_target);

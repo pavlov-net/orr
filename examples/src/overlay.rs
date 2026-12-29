@@ -29,7 +29,12 @@ impl Overlay {
     }
 
     /// Lays `text` out in the top-left corner of a `w` x `h` window.
-    pub fn layout(&mut self, [w, h]: [u32; 2], time: FrameTime, text: &str) {
+    pub fn layout(&mut self, extent: [u32; 2], time: FrameTime, text: &str) {
+        self.layout_sized(extent, time, text, 16.0);
+    }
+
+    /// [`Overlay::layout`] with text `size` pixels tall.
+    pub fn layout_sized(&mut self, [w, h]: [u32; 2], time: FrameTime, text: &str, size: f32) {
         use egui::{Color32, Pos2, RawInput, Rect, RichText, vec2};
         self.run(
             RawInput {
@@ -41,9 +46,9 @@ impl Overlay {
             |ui| {
                 egui::Frame::new()
                     .fill(Color32::from_black_alpha(200))
-                    .inner_margin(8)
+                    .inner_margin(0.5 * size)
                     .show(ui, |ui| {
-                        ui.label(RichText::new(text).size(16.0).color(Color32::WHITE));
+                        ui.label(RichText::new(text).size(size).color(Color32::WHITE));
                     });
             },
         );

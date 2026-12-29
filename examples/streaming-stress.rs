@@ -19,7 +19,7 @@ use orr::gpu::{
 use orr::lighting::{SceneLightingSettings, ViewLighting};
 use orr::math::camera::rh::view;
 use orr::math::{Affine3, DVec3, Mat3, Vec3};
-use orr::output::{DisplayRequest, ScreenshotRequest, ViewOutput};
+use orr::output::{DisplayRequest, ScreenshotRequest, Srgb8Image, ViewOutput};
 use orr::pack::material::{Material, slot};
 use orr::pack::mesh::MeshInfo;
 use orr::pack::{Archive, AssetId, Class, Target};
@@ -34,9 +34,7 @@ use orr_cook::{
 };
 use orr_examples::mesh::MeshBuilder;
 use orr_examples::window::Window;
-use orr_examples::{
-    Capture, Options, Workers, assert_clean, device, fixed_time, mount_at, read_blob,
-};
+use orr_examples::{Options, Workers, assert_clean, device, fixed_time, mount_at, read_blob};
 
 const HEADLESS_EXTENT: [u32; 2] = [960, 540];
 const HEADLESS_FRAMES: u64 = 240;
@@ -59,9 +57,7 @@ const SUN: Vec3 = Vec3::new(-0.35, 0.8, 0.48);
 fn main() {
     let options = Options::from_args();
     if let Some(c) = run(&options) {
-        let path = options.out_path("streaming-stress");
-        c.save_png(&path);
-        log::info!("wrote {}", path.display());
+        options.save(&c, "streaming-stress");
     }
     assert_clean();
 }
@@ -247,7 +243,7 @@ fn texture_bytes(gpu: &Device) -> (u64, u64) {
 }
 
 /// Runs the example; headless runs and runs with `--out` return their last frame.
-pub(crate) fn run(options: &Options) -> Option<Capture> {
+pub(crate) fn run(options: &Options) -> Option<Srgb8Image> {
     let gpu = device();
     let pack = cook();
     let (mesh_pinned, mesh_streamed) = mesh_bytes(&pack, gpu);
@@ -490,7 +486,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     let captured = last
         .filter(|_| capture)
         .and_then(|(id, _)| renderer.screenshots(history, id).pop())
-        .map(|shot| Capture::from_screenshot(&shot));
+        .map(|shot| shot.srgb8());
     drop(headless_target);
     drop(display);
     drop(renderer);

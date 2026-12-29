@@ -8,7 +8,8 @@
 //! renders the accumulation reference at 64 bounces and 64 dielectric vertices, without a denoiser.
 //! Headless runs keep the camera still, render 480 x 270 for 120 frames unless told otherwise
 //! and write the last frame as a PNG; windowed runs with `--out` write their last frame as the
-//! window shows it, overlay included.
+//! window shows it, overlay included. `--record FILE` writes a film of the orbit instead
+//! (`orr_examples::film` describes its flags).
 
 use std::time::{Duration, Instant};
 
@@ -18,22 +19,23 @@ use orr::math::Vec3;
 use orr::math::camera::rh::view;
 use orr::output::{
     AccumulatedImage, Accumulator, DisplayRequest, ExposureTelemetry, HookPass, ResolvedDisplay,
-    ScreenshotRequest, ViewOutput,
+    ScreenshotRequest, Srgb8Image, ViewOutput,
 };
 use orr::scene::{FrameTime, Lens, Projection, RendererDesc, TextureFilter};
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
+use orr_examples::film::Film;
 use orr_examples::linked::KERNELS;
 use orr_examples::overlay::Overlay;
 use orr_examples::scene::{FOV_Y, Showcase, TARGET, orbit_eye};
 use orr_examples::window::Window;
-use orr_examples::{
-    Capture, Options, Workers, assert_clean, device, enable_reconstruction, fixed_time,
-};
+use orr_examples::{Options, Workers, assert_clean, device, enable_reconstruction, fixed_time};
 
 const HEADLESS_EXTENT: [u32; 2] = [480, 270];
 const HEADLESS_FRAMES: u64 = 120;
 /// Radians per second.
 const ORBIT_RATE: f64 = 0.2;
+/// How long a film is without `--frames`: once around.
+const FILM_SECONDS: f64 = std::f64::consts::TAU / ORBIT_RATE;
 /// Where a still camera stands on the orbit, radians.
 pub(crate) const STILL_ANGLE: f64 = 1.3;
 /// Frames a still camera renders before it starts averaging, while exposure settles.
@@ -42,26 +44,33 @@ const ACCUMULATE_AFTER: u32 = 30;
 const REFERENCE_DEPTH: u32 = 64;
 
 fn main() {
-    let options = Options::from_args();
+    let options = Options::from_args_or_record();
     if let Some(c) = run(&options) {
-        let path = options.out_path("viewer");
-        c.save_png(&path);
-        log::info!("wrote {}", path.display());
+        options.save(&c, "viewer");
     }
     assert_clean();
 }
 
 /// Runs the example; headless runs and runs with `--out` return their last frame.
-pub(crate) fn run(options: &Options) -> Option<Capture> {
+pub(crate) fn run(options: &Options) -> Option<Srgb8Image> {
+    let mut film = Film::new(options, FILM_SECONDS);
     let gpu = device();
-    let mut window = (!options.headless).then(|| Window::new("orr viewer", 1920, 1080));
+    let mut window = options
+        .windowed()
+        .then(|| Window::new("orr viewer", 1920, 1080));
     let desc = RendererDesc {
         kernels: &KERNELS,
         ..RendererDesc::default()
     };
-    let mut display = window
-        .as_ref()
-        .map(|w| w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight));
+    let mut display = match (&window, &mut film) {
+        (Some(w), _) => {
+            Some(w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight))
+        }
+        (None, Some(film)) => {
+            Some(film.open_display(gpu, options.extent([1920, 1080]), desc.frames_in_flight))
+        }
+        (None, None) => None,
+    };
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     let reference = options.has("--reference");
     if !options.headless && !reference {
@@ -109,9 +118,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     } else {
         ViewLighting::default()
     };
-    let frames = options
-        .frames
-        .or_else(|| options.headless.then_some(HEADLESS_FRAMES));
+    let frames = options.frame_count(film.as_ref(), HEADLESS_FRAMES);
     let started = Instant::now();
     let mut previous = 0.0;
     let mut last: Option<(u64, TimelinePoint)> = None;
@@ -125,12 +132,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             break;
         }
         let final_frame = frames.is_some_and(|n| i + 1 == n);
-        // Headless runs step a fixed clock, so they repeat exactly.
-        let t = if options.headless {
-            fixed_time(i).absolute
-        } else {
-            started.elapsed().as_secs_f64()
-        };
+        let t = options.clock(film.as_ref(), i, started);
         let time = FrameTime {
             absolute: fixed_time(frame + 1).absolute + t,
             delta: (t - previous) as f32,
@@ -139,10 +141,13 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         let angle = if still {
             STILL_ANGLE
         } else {
-            0.9 + t * ORBIT_RATE
+            0.9 + film.as_ref().map_or(t, |film| film.film_seconds(i)) * ORBIT_RATE
         };
         let eye = orbit_eye(angle);
 
+        if let Some(film) = &mut film {
+            film.update(&renderer);
+        }
         let mut f = renderer
             .begin_frame(FrameDesc {
                 time,
@@ -150,6 +155,9 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
                 display: display.as_mut(),
             })
             .expect("begin frame");
+        if let Some(film) = &mut film {
+            film.begin(&mut f);
+        }
         let id = f.id();
         let telemetry = f.exposure_telemetry(history);
         let (extent, target) = match (&headless_target, f.display()) {
@@ -190,7 +198,10 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         let mut average = average
             .hook(f.id(), extent, false)
             .expect("accumulate hook");
-        let mut ui = |pass: &mut orr::output::UiPass<'_, '_>| overlay.paint(pass, id);
+        let mut ui = |pass: &mut orr::output::UiPass<'_, '_>| match &mut film {
+            Some(film) => film.paint(pass, id),
+            None => overlay.paint(pass, id),
+        };
         let mut hooks = ViewHooks {
             scene_referred: still.then_some(&mut average as &mut dyn FnMut(&mut HookPass<'_, '_>)),
             ui: Some(&mut ui),
@@ -210,10 +221,13 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             .wait(point, Duration::from_secs(10))
             .expect("wait");
     }
+    if let Some(film) = film {
+        film.finish(&mut renderer, display.take().expect("the film's display"));
+    }
     let captured = last
         .filter(|_| capture)
         .and_then(|(id, _)| renderer.screenshots(history, id).pop())
-        .map(|shot| Capture::from_screenshot(&shot));
+        .map(|shot| shot.srgb8());
     drop(average);
     drop(overlay);
     drop(headless_target);

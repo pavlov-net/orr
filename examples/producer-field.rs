@@ -15,7 +15,7 @@ use orr::gpu::{Format, Hazards, MemoryKind, QueueKind, SpecData, Stages, Timelin
 use orr::lighting::SceneLightingSettings;
 use orr::math::camera::rh::view;
 use orr::math::{Affine3, DVec3, UVec2, Vec2, Vec3};
-use orr::output::{DisplayRequest, Image};
+use orr::output::{DisplayRequest, Image, Srgb8Image};
 use orr::pack::material::{Material, slot};
 use orr::scene::{
     BoundTexture, ClusterTopology, FrameTime, GroupKind, GroupWriter, Lens, MaterialGpu,
@@ -25,9 +25,7 @@ use orr::{FrameDesc, Renderer};
 use orr_examples::field::{Grass, Heights, Slab, Terrain, blade_triangles, patch_triangles};
 use orr_examples::shaders::{capture, grass, grass_tint, pond, slab, sun_shadow, terrain};
 use orr_examples::window::Window;
-use orr_examples::{Options, assert_clean, device, fixed_time};
-
-use orr_examples::Capture;
+use orr_examples::{Options, assert_clean, device, fixed_time, srgb8_image};
 
 const HEADLESS_EXTENT: [u32; 2] = [480, 270];
 const HEADLESS_FRAMES: u64 = 120;
@@ -48,9 +46,7 @@ const ORBIT_RATE: f64 = 0.12;
 fn main() {
     let options = Options::from_args();
     if let Some(c) = run(&options) {
-        let path = options.out_path("producer-field");
-        c.save_png(&path);
-        log::info!("wrote {}", path.display());
+        options.save(&c, "producer-field");
     }
     assert_clean();
 }
@@ -63,7 +59,7 @@ fn ground(x: f32, z: f32) -> f32 {
 }
 
 /// Runs the example; headless runs return their last frame.
-pub(crate) fn run(options: &Options) -> Option<Capture> {
+pub(crate) fn run(options: &Options) -> Option<Srgb8Image> {
     let gpu = device();
     let mut window = (!options.headless).then(|| Window::new("orr producer-field", 1920, 1080));
     let desc = RendererDesc::default();
@@ -406,7 +402,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     }
     let captured = readback
         .filter(|_| last.is_some())
-        .map(|out| Capture::from_readback(HEADLESS_EXTENT, &out));
+        .map(|out| srgb8_image(HEADLESS_EXTENT, &out));
     drop(image);
     drop(heights);
     drop(display);

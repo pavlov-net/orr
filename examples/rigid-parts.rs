@@ -17,6 +17,7 @@ use orr::lighting::SceneLightingSettings;
 use orr::math::camera::rh::view;
 use orr::math::{Affine3, DVec3, Mat3, UVec2, Vec2, Vec3};
 use orr::output::DisplayRequest;
+use orr::output::Srgb8Image;
 use orr::pack::Target;
 use orr::pack::material::Material;
 use orr::scene::{
@@ -29,7 +30,7 @@ use orr_examples::mesh::MeshBuilder;
 use orr_examples::shaders::wind;
 use orr_examples::sun_shade::SunShade;
 use orr_examples::window::Window;
-use orr_examples::{Capture, Options, Workers, assert_clean, device, fixed_time};
+use orr_examples::{Options, Workers, assert_clean, device, fixed_time};
 
 const TREE: &str = "tree";
 const GROUND: &str = "ground";
@@ -53,9 +54,7 @@ const ORBIT_RATE: f64 = 0.15;
 fn main() {
     let options = Options::from_args();
     if let Some(c) = run(&options) {
-        let path = options.out_path("rigid-parts");
-        c.save_png(&path);
-        log::info!("wrote {}", path.display());
+        options.save(&c, "rigid-parts");
     }
     assert_clean();
 }
@@ -71,7 +70,7 @@ fn branch(b: u32) -> (Vec3, f32, f32) {
 }
 
 /// Runs the example; headless runs return their last frame.
-pub(crate) fn run(options: &Options) -> Option<Capture> {
+pub(crate) fn run(options: &Options) -> Option<Srgb8Image> {
     let gpu = device();
     let mut window = (!options.headless).then(|| Window::new("orr rigid-parts", 1920, 1080));
     let desc = RendererDesc::default();

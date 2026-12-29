@@ -16,7 +16,10 @@
 //! prints the camera as a `--view` value, whose y is its height over the ground. Headless runs hold it
 //! still and write the last frame.
 //! `--timings` prints the time from one frame to the next and the GPU time of each pass, the median
-//! over the second half of the run.
+//! over the second half of the run. `--record FILE` writes a
+//! film instead of opening a window (`orr_examples::film` describes its flags), of a walk ahead from
+//! the view or along the path in `--path FILE` (`orr_examples::path`),
+//! whose heights are over the ground.
 #![allow(clippy::print_stdout, reason = "the example's own output")]
 
 use std::path::{Path, PathBuf};
@@ -31,7 +34,7 @@ use orr::lighting::{ReferenceSettings, SceneLightingSettings, ViewLighting};
 use orr::math::{DVec3, Mat4, UVec2, Vec3};
 use orr::output::{
     AccumulatedImage, Accumulator, DisplayRequest, Exposure, HookPass, Reconstruction,
-    ScreenshotRequest, ViewOutput,
+    ScreenshotRequest, Srgb8Image, UiPass, ViewOutput,
 };
 use orr::pack::material::{Material, TextureBinding, slot};
 use orr::pack::{AssetId, Target};
@@ -46,17 +49,19 @@ use orr_cook::{
     ArchiveSpec, AssetSpec, CookOptions, Manifest, MeshSettings, Source, TextureSettings, Usage,
 };
 use orr_examples::fetch::download_all;
+use orr_examples::film::Film;
 use orr_examples::fly::{Camera, note_view};
 use orr_examples::linked_terrain as linked;
 use orr_examples::mesh::MeshBuilder;
+use orr_examples::path::CameraPath;
 use orr_examples::perf::{frame_to_frame_ms, pass_times, percentile};
 use orr_examples::scene::direction;
 use orr_examples::shaders::altitude;
 use orr_examples::shaders::types::Mountains;
 use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
-    Capture, FrameGenerationSwitch, Options, Workers, assert_clean, breeze, device,
-    enable_reconstruction, fixed_time, mount_at,
+    FrameGenerationSwitch, Options, Workers, assert_clean, breeze, device, enable_reconstruction,
+    fixed_time, mount_at,
 };
 use orr_terrain::grass::{self, Grass, GrassDesc, GrassSettings, Palette, Sun};
 use orr_terrain::ground::{
@@ -211,11 +216,9 @@ const PALETTES: [Palette; 2] = [
 ];
 
 fn main() {
-    let options = Options::from_args();
+    let options = Options::from_args_or_record();
     if let Some(c) = run(&options) {
-        let path = options.out_path("terrain");
-        c.save_png(&path);
-        log::info!("wrote {}", path.display());
+        options.save(&c, "terrain");
     }
     assert_clean();
 }
@@ -334,7 +337,7 @@ fn cook(images: &[[PathBuf; 4]], cache: Option<PathBuf>) -> (Arc<[u8]>, Vec<Reli
 }
 
 /// Runs the example; headless runs and runs with `--out` return their last frame.
-fn run(options: &Options) -> Option<Capture> {
+fn run(options: &Options) -> Option<Srgb8Image> {
     let reference = options.has("--reference");
     let extent = options.extent(if options.headless {
         HEADLESS_EXTENT
@@ -356,20 +359,28 @@ fn run(options: &Options) -> Option<Capture> {
     let mut camera = options
         .value("--view")
         .map_or_else(|| Camera::parse("0,1.7,0,0,-6,55"), Camera::parse);
+    let path = CameraPath::for_film(options, &camera);
+    let mut film = Film::new(options, path.seconds());
     let images = images(options);
     let (pack, reliefs) = cook(&images, options.value("--cache").map(PathBuf::from));
 
     let gpu = device();
+    let path = (film.is_some()).then(|| path.lifted(|x, z| land_height(gpu, x, z)));
     camera.position.y += land_height(gpu, camera.position.x, camera.position.z);
-    let mut window = (!options.headless)
+    let mut window = options
+        .windowed()
         .then(|| Window::new("orr terrain", extent[0], extent[1]).lock_on_click());
     let desc = RendererDesc {
         kernels: &linked::KERNELS,
         ..RendererDesc::default()
     };
-    let mut display = window
-        .as_ref()
-        .map(|w| w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight));
+    let mut display = match (&window, &mut film) {
+        (Some(w), _) => {
+            Some(w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight))
+        }
+        (None, Some(film)) => Some(film.open_display(gpu, extent, desc.frames_in_flight)),
+        (None, None) => None,
+    };
     let mut frame_generation = FrameGenerationSwitch::new(display.as_mut(), options);
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     if reconstruction != Reconstruction::Off {
@@ -498,9 +509,7 @@ fn run(options: &Options) -> Option<Capture> {
     };
     // Reconstruction averages by itself.
     let averages = options.headless && reconstruction == Reconstruction::Off;
-    let frames = options
-        .frames
-        .or_else(|| options.headless.then_some(HEADLESS_FRAMES));
+    let frames = options.frame_count(film.as_ref(), HEADLESS_FRAMES);
     let started = Instant::now();
     let mut previous = 0.0;
     let mut last: Option<(u64, TimelinePoint)> = None;
@@ -515,17 +524,15 @@ fn run(options: &Options) -> Option<Capture> {
             break;
         }
         let final_frame = frames.is_some_and(|n| i + 1 == n);
-        // Headless runs step a fixed clock, so they repeat exactly.
-        let t = if options.headless {
-            fixed_time(i).absolute
-        } else {
-            started.elapsed().as_secs_f64()
-        };
+        let t = options.clock(film.as_ref(), i, started);
         let time = FrameTime {
             absolute: fixed_time(frame + 1).absolute + t,
             delta: (t - previous) as f32,
         };
         previous = t;
+        if let (Some(film), Some(path)) = (&film, &path) {
+            camera = path.at(film.film_seconds(i));
+        }
         if let Some(w) = window.as_mut() {
             camera.fly(w, SPEED, time.delta);
             for key in w.take_keys() {
@@ -540,6 +547,9 @@ fn run(options: &Options) -> Option<Capture> {
             }
         }
 
+        if let Some(film) = &mut film {
+            film.update(&renderer);
+        }
         let mut f = renderer
             .begin_frame(FrameDesc {
                 time,
@@ -547,6 +557,9 @@ fn run(options: &Options) -> Option<Capture> {
                 display: display.as_mut(),
             })
             .expect("begin frame");
+        if let Some(film) = &mut film {
+            film.begin(&mut f);
+        }
         let id = f.id();
         let (extent, target) = match (&headless_target, f.display()) {
             (Some(t), _) => (extent, ViewTarget::Texture(t)),
@@ -643,9 +656,15 @@ fn run(options: &Options) -> Option<Capture> {
                 grass.draw(pass, pipeline).expect("grass draw");
             }
         };
+        let mut ui = |pass: &mut UiPass<'_, '_>| {
+            if let Some(film) = &mut film {
+                film.paint(pass, id);
+            }
+        };
         let mut hooks = ViewHooks {
             opaque: (grass.is_some() && !reference)
                 .then_some(&mut draw as &mut dyn FnMut(&mut OpaquePass<'_, '_>)),
+            ui: Some(&mut ui),
             scene_referred: averages
                 .then_some(&mut average as &mut dyn FnMut(&mut HookPass<'_, '_>)),
             ..ViewHooks::default()
@@ -667,6 +686,9 @@ fn run(options: &Options) -> Option<Capture> {
             .wait(point, Duration::from_secs(10))
             .expect("wait");
     }
+    if let Some(film) = film {
+        film.finish(&mut renderer, display.take().expect("the film's display"));
+    }
     let stats = renderer.stats();
     log::info!("{:?}", stats.producers);
     log::info!("{:?}", stats.tessellation);
@@ -682,7 +704,7 @@ fn run(options: &Options) -> Option<Capture> {
     let captured = last
         .filter(|_| capture)
         .and_then(|(id, _)| renderer.screenshots(history, id).pop())
-        .map(|shot| Capture::from_screenshot(&shot));
+        .map(|shot| shot.srgb8());
     drop(average);
     drop(headless_target);
     drop(display);

@@ -17,6 +17,7 @@ use orr::lighting::SceneLightingSettings;
 use orr::math::camera::rh::view;
 use orr::math::{Affine3, DVec3, UVec2, Vec2, Vec3};
 use orr::output::DisplayRequest;
+use orr::output::Srgb8Image;
 use orr::pack::material::{Material, slot};
 use orr::pack::{AssetId, Target};
 use orr::scene::{
@@ -31,7 +32,7 @@ use orr_cook::{
 use orr_examples::mesh::MeshBuilder;
 use orr_examples::sun_shade::SunShade;
 use orr_examples::window::Window;
-use orr_examples::{Capture, Options, Workers, assert_clean, device, fixed_time, gray_png};
+use orr_examples::{Options, Workers, assert_clean, device, fixed_time, gray_png};
 
 const MODEL: &str = "knot and card";
 const GROUND: &str = "ground";
@@ -49,15 +50,13 @@ const ORBIT_RATE: f64 = 0.25;
 fn main() {
     let options = Options::from_args();
     if let Some(c) = run(&options) {
-        let path = options.out_path("cluster-rt");
-        c.save_png(&path);
-        log::info!("wrote {}", path.display());
+        options.save(&c, "cluster-rt");
     }
     assert_clean();
 }
 
 /// Runs the example; headless runs return their last frame.
-pub(crate) fn run(options: &Options) -> Option<Capture> {
+pub(crate) fn run(options: &Options) -> Option<Srgb8Image> {
     let gpu = device();
     let clusters = options.has("--clusters");
     let mut window = (!options.headless).then(|| Window::new("orr cluster-rt", 1920, 1080));

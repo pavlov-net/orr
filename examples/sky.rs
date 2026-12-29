@@ -20,7 +20,8 @@ use orr::lighting::{ReferenceSettings, SceneLightingSettings, ViewLighting};
 use orr::math::camera::rh::view;
 use orr::math::{Affine3, DVec3, Vec3};
 use orr::output::{
-    AccumulatedImage, Accumulator, DisplayRequest, HookPass, ScreenshotRequest, ViewOutput,
+    AccumulatedImage, Accumulator, DisplayRequest, HookPass, ScreenshotRequest, Srgb8Image,
+    ViewOutput,
 };
 use orr::pack::material::Material;
 use orr::pack::{AssetId, Target};
@@ -36,7 +37,7 @@ use orr_examples::linked::KERNELS;
 use orr_examples::mesh::MeshBuilder;
 use orr_examples::scene::direction;
 use orr_examples::window::Window;
-use orr_examples::{Capture, Options, Workers, assert_clean, device, fixed_time, mount_at};
+use orr_examples::{Options, Workers, assert_clean, device, fixed_time, mount_at};
 
 const NEAR: &str = "near";
 const FAR: &str = "far";
@@ -123,15 +124,13 @@ fn moon_texture(gpu: &Device) -> (Texture, TextureIndex) {
 fn main() {
     let options = Options::from_args();
     if let Some(c) = run(&options) {
-        let path = options.out_path("sky");
-        c.save_png(&path);
-        log::info!("wrote {}", path.display());
+        options.save(&c, "sky");
     }
     assert_clean();
 }
 
 /// Runs the example; headless runs and runs with `--out` return their last frame.
-pub(crate) fn run(options: &Options) -> Option<Capture> {
+pub(crate) fn run(options: &Options) -> Option<Srgb8Image> {
     let gpu = device();
     let mut window = (!options.headless).then(|| Window::new("orr sky", 1920, 1080));
     let desc = RendererDesc {
@@ -359,7 +358,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     let captured = last
         .filter(|_| capture)
         .and_then(|(id, _)| renderer.screenshots(history, id).pop())
-        .map(|shot| Capture::from_screenshot(&shot));
+        .map(|shot| shot.srgb8());
     drop(average);
     drop(headless_target);
     drop(display);

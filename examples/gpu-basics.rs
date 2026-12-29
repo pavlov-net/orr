@@ -15,8 +15,9 @@ use orr::gpu::{
 };
 use orr::math::camera::rh::{proj, view};
 use orr::math::{Mat4, Vec3};
+use orr::output::Srgb8Image;
 use orr_examples::shaders::basics;
-use orr_examples::{Capture, Options, assert_clean, device};
+use orr_examples::{Options, assert_clean, device};
 
 const WIDTH: u32 = 640;
 const HEIGHT: u32 = 480;
@@ -52,14 +53,12 @@ fn cube() -> Vec<basics::CubeVertex> {
 fn main() {
     let options = Options::from_args();
     let capture = run(&options);
-    let path = options.out_path("gpu-basics");
-    capture.save_png(&path);
-    log::info!("wrote {}", path.display());
+    options.save(&capture, "gpu-basics");
     assert_clean();
 }
 
 /// Renders the cube for `options.frames` frames (120 by default) and returns the last.
-pub(crate) fn run(options: &Options) -> Capture {
+pub(crate) fn run(options: &Options) -> Srgb8Image {
     let frames = options.frames.unwrap_or(120);
     let d = device();
     let queue = d.queue(QueueKind::Render).unwrap();
@@ -228,10 +227,9 @@ pub(crate) fn run(options: &Options) -> Capture {
     for pass in d.pass_results(last).unwrap_or_default() {
         log::info!("{}: {:.3} ms {:?}", pass.name, pass.gpu_ms, pass.stats);
     }
-    Capture {
-        width: WIDTH,
-        height: HEIGHT,
-        rgba8: pixels
+    Srgb8Image {
+        size: [WIDTH, HEIGHT],
+        rgba: pixels
             .as_slice()
             .unwrap()
             .iter()

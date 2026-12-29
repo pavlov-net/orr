@@ -6,7 +6,8 @@
 //! PITCH,AZIMUTH` turns it from the buoy to that many degrees over the horizontal and clockwise from
 //! north, `--at X,Z` moves it to there from its circle around the buoy, and `--fov DEGREES` sets its
 //! vertical field of view. `--dive` puts the camera under the surface, looking up at the buoy across
-//! the sunlight, and `--extent WxH` sizes a headless run's image.
+//! the sunlight, and `--extent WxH` sizes a headless run's image or a film's. `--record FILE` writes a
+//! film instead of opening a window (`orr_examples::film` describes its flags).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -20,7 +21,7 @@ use orr::math::camera::rh::view;
 use orr::math::{Affine3, DVec2, DVec3, Vec2, Vec3};
 use orr::output::{
     AccumulatedImage, Accumulator, AutoExposure, DisplayRequest, Exposure, HookPass,
-    ScreenshotRequest, ViewOutput,
+    ScreenshotRequest, Srgb8Image, UiPass, ViewOutput,
 };
 use orr::pack::material::Material;
 use orr::pack::{AssetId, Target};
@@ -32,13 +33,14 @@ use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_atmosphere::presets::solar_disc;
 use orr_atmosphere::{Atmosphere, AtmosphereState};
 use orr_cook::{ArchiveSpec, AssetSpec, Manifest, MeshSettings, Source};
+use orr_examples::film::Film;
 use orr_examples::linked_ocean as linked;
 use orr_examples::mesh::MeshBuilder;
 use orr_examples::scene::direction;
 use orr_examples::sea::Sea;
 use orr_examples::window::Window;
 use orr_examples::{
-    Capture, Islet, LensSwitches, Options, Workers, assert_clean, device, fixed_time, mount_at,
+    Islet, LensSwitches, Options, Workers, assert_clean, device, fixed_time, mount_at,
 };
 use orr_terrain::ground::{
     self, Beds, FrameInput, Ground, GroundDesc, GroundSettings, Layer, Stones,
@@ -51,6 +53,8 @@ const WATER: ProducerId = ProducerId(0);
 const GROUND: ProducerId = ProducerId(1);
 
 const HEADLESS_EXTENT: [u32; 2] = [480, 270];
+/// How long a film is without `--frames`, in s.
+const FILM_SECONDS: f64 = 10.0;
 const HEADLESS_FRAMES: u64 = 120;
 /// The frame id the scene is created in, after the pack has mounted.
 const FIRST_FRAME: u64 = 500;
@@ -69,11 +73,9 @@ const SEA_DEPTH: f32 = 60.0;
 const ORBIT_RATE: f64 = 0.03;
 
 fn main() {
-    let options = Options::from_args();
+    let options = Options::from_args_or_record();
     if let Some(c) = run(&options) {
-        let path = options.out_path("ocean");
-        c.save_png(&path);
-        log::info!("wrote {}", path.display());
+        options.save(&c, "ocean");
     }
     assert_clean();
 }
@@ -93,16 +95,25 @@ fn camera(t: f64, height: f32, dive: bool, sun: Vec3) -> (Vec3, Vec3) {
 }
 
 /// Runs the example; headless runs and runs with `--out` return their last frame.
-pub(crate) fn run(options: &Options) -> Option<Capture> {
+pub(crate) fn run(options: &Options) -> Option<Srgb8Image> {
     let gpu = device();
-    let mut window = (!options.headless).then(|| Window::new("orr ocean", 1920, 1080));
+    let mut film = Film::new(options, FILM_SECONDS);
+    let mut window = options
+        .windowed()
+        .then(|| Window::new("orr ocean", 1920, 1080));
     let desc = RendererDesc {
         kernels: &linked::KERNELS,
         ..RendererDesc::default()
     };
-    let mut display = window
-        .as_ref()
-        .map(|w| w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight));
+    let mut display = match (&window, &mut film) {
+        (Some(w), _) => {
+            Some(w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight))
+        }
+        (None, Some(film)) => {
+            Some(film.open_display(gpu, options.extent([1920, 1080]), desc.frames_in_flight))
+        }
+        (None, None) => None,
+    };
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     let _workers = Workers::machine(renderer.loading());
     let (mount, mut frame) = mount_at(&mut renderer, PackSource::Memory(cook()), FIRST_FRAME);
@@ -301,9 +312,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     } else {
         ViewLighting::default()
     };
-    let frames = options
-        .frames
-        .or_else(|| options.headless.then_some(HEADLESS_FRAMES));
+    let frames = options.frame_count(film.as_ref(), HEADLESS_FRAMES);
     let started = Instant::now();
     let mut previous = 0.0;
     let mut last: Option<(u64, TimelinePoint)> = None;
@@ -319,12 +328,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             break;
         }
         let final_frame = frames.is_some_and(|n| i + 1 == n);
-        // Headless runs step a fixed clock, so they repeat exactly.
-        let t = if options.headless {
-            fixed_time(i).absolute
-        } else {
-            started.elapsed().as_secs_f64()
-        };
+        let t = options.clock(film.as_ref(), i, started);
         let delta = (t - previous) as f32;
         let time = FrameTime {
             absolute: fixed_time(frame + 1).absolute + t,
@@ -342,6 +346,9 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             ..lighting
         };
 
+        if let Some(film) = &mut film {
+            film.update(&renderer);
+        }
         let mut f = renderer
             .begin_frame(FrameDesc {
                 time,
@@ -349,6 +356,9 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
                 display: display.as_mut(),
             })
             .expect("begin frame");
+        if let Some(film) = &mut film {
+            film.begin(&mut f);
+        }
         let id = f.id();
         let (extent, view_target) = match (&headless_target, f.display()) {
             (Some(t), _) => (extent, ViewTarget::Texture(t)),
@@ -425,7 +435,13 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         let mut average = average
             .hook(f.id(), extent, false)
             .expect("accumulate hook");
+        let mut ui = |pass: &mut UiPass<'_, '_>| {
+            if let Some(film) = &mut film {
+                film.paint(pass, id);
+            }
+        };
         let mut hooks = ViewHooks {
+            ui: Some(&mut ui),
             scene_referred: still.then_some(&mut average as &mut dyn FnMut(&mut HookPass<'_, '_>)),
             ..ViewHooks::default()
         };
@@ -443,10 +459,13 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             .wait(point, Duration::from_secs(10))
             .expect("wait");
     }
+    if let Some(film) = film {
+        film.finish(&mut renderer, display.take().expect("the film's display"));
+    }
     let captured = last
         .filter(|_| capture)
         .and_then(|(id, _)| renderer.screenshots(history, id).pop())
-        .map(|shot| Capture::from_screenshot(&shot));
+        .map(|shot| shot.srgb8());
     drop(average);
     drop(headless_target);
     drop(display);

@@ -8,8 +8,9 @@
 //! from `$ORR_CONTENT/cooked`. Headless runs render 480 x 270 for 120 frames unless told
 //! otherwise and write the last frame as a PNG.
 
+use orr::output::Srgb8Image;
 use orr_examples::vegetation::{Settings, run};
-use orr_examples::{Capture, Options, assert_clean};
+use orr_examples::{Options, assert_clean};
 
 const HEADLESS_EXTENT: [u32; 2] = [480, 270];
 const HEADLESS_FRAMES: u64 = 120;
@@ -17,15 +18,13 @@ const HEADLESS_FRAMES: u64 = 120;
 fn main() {
     let options = Options::from_args();
     if let Some(c) = capture(&options) {
-        let path = options.out_path("dense-vegetation");
-        c.save_png(&path);
-        log::info!("wrote {}", path.display());
+        options.save(&c, "dense-vegetation");
     }
     assert_clean();
 }
 
 /// Runs the example; headless runs return their last frame.
-pub(crate) fn capture(options: &Options) -> Option<Capture> {
+pub(crate) fn capture(options: &Options) -> Option<Srgb8Image> {
     let mut settings = Settings::parse(&options.rest);
     let mut options = options.clone();
     if options.headless {

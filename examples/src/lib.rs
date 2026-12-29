@@ -18,7 +18,8 @@ use orr::output::dlss::DlssSdk;
 #[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
 use orr::output::dlss::Uuid;
 use orr::output::{
-    Display, FrameGenerationMode, Reconstruction, Screenshot, UpscaleMode, UpscaleQuality,
+    Display, FrameGenerationMode, Reconstruction, Screenshot, Srgb8Image, UpscaleMode,
+    UpscaleQuality,
 };
 use orr::pack::{Archive, AssetId, Class, Entry};
 use orr::scene::{FrameTime, Lens, LoadState, Loading, MountId, PackSource, Wind};
@@ -31,16 +32,19 @@ use test_util::denoiser::oidn_weights;
 #[cfg(feature = "jolt")]
 use orr_jolt as _;
 
+use crate::film::Film;
 use crate::shaders::types::{ForestLand, Meadow, Mountains};
 
 pub mod creature;
 pub mod fetch;
 pub mod field;
+pub mod film;
 pub mod fly;
 pub mod grade;
 pub mod made_up_tree;
 pub mod mesh;
 pub mod overlay;
+pub mod path;
 pub mod perf;
 pub mod quality;
 pub mod scene;
@@ -397,17 +401,28 @@ pub struct Options {
     pub headless: bool,
     /// Where `main` writes the headless capture.
     pub out: Option<PathBuf>,
+    /// No window: write a film ([`Film`]) here.
+    pub record: Option<PathBuf>,
     /// Arguments the example reads itself.
     pub rest: Vec<String>,
 }
 
 impl Options {
-    /// Reads `[--headless] [--frames N] [--out file.png] [other...]` from the command line.
+    /// Reads `[--headless] [--frames N] [--out file.png] [other...]` from the command line, for an
+    /// example that records no films.
     pub fn from_args() -> Self {
+        let options = Self::from_args_or_record();
+        assert!(options.record.is_none(), "this example has no --record");
+        options
+    }
+
+    /// [`Options::from_args`] with `[--record FILE]`, for an example that makes a [`Film`] of it.
+    pub fn from_args_or_record() -> Self {
         let mut o = Options {
             frames: None,
             headless: false,
             out: None,
+            record: None,
             rest: Vec::new(),
         };
         let mut args = std::env::args().skip(1);
@@ -422,6 +437,9 @@ impl Options {
                     );
                 }
                 "--out" => o.out = Some(args.next().expect("--out takes a path").into()),
+                "--record" => {
+                    o.record = Some(args.next().expect("--record takes a path").into());
+                }
                 _ => o.rest.push(a),
             }
         }
@@ -434,6 +452,7 @@ impl Options {
             frames: Some(frames),
             headless: true,
             out: None,
+            record: None,
             rest: rest.iter().map(|s| (*s).to_owned()).collect(),
         }
     }
@@ -441,9 +460,31 @@ impl Options {
     /// Waits for the path tracing kernels when the run counts or captures frames, so each is lit.
     /// A window left to run stays live while they compile.
     pub fn wait_for_paths(&self, renderer: &mut Renderer) {
-        if self.headless || self.frames.is_some() || self.out.is_some() {
+        if !self.windowed() || self.frames.is_some() || self.out.is_some() {
             renderer.wait_paths().expect("path kernels");
         }
+    }
+
+    /// Whether the run has a window.
+    pub fn windowed(&self) -> bool {
+        !self.headless && self.record.is_none()
+    }
+
+    /// Seconds from the first frame of a run that `started` then to its frame `i`. `film`'s and a
+    /// headless run's step by a fixed amount, so they repeat.
+    pub fn clock(&self, film: Option<&Film>, i: u64, started: Instant) -> f64 {
+        match film {
+            Some(film) => film.time(i).absolute,
+            None if self.headless => fixed_time(i).absolute,
+            None => started.elapsed().as_secs_f64(),
+        }
+    }
+
+    /// Frames to render: `film`'s, or `--frames`, or else `headless` without a window.
+    pub fn frame_count(&self, film: Option<&Film>, headless: u64) -> Option<u64> {
+        let film = film.map(Film::frames);
+        film.or(self.frames)
+            .or_else(|| self.headless.then_some(headless))
     }
 
     /// Whether `flag` is one of the example's own arguments.
@@ -463,8 +504,8 @@ impl Options {
         self.value("--extent").map_or(default, parse_extent)
     }
 
-    /// `--reconstruction`'s value. Without it a window upscales at the size that suits its extent
-    /// and a headless run has none.
+    /// `--reconstruction`'s value. Without it a window or a film upscales at the size that suits its
+    /// extent and a headless run has none.
     pub fn reconstruction(&self) -> Reconstruction {
         let fixed = |mode| Reconstruction::Upscale(UpscaleQuality::Fixed(mode));
         match self.value("--reconstruction") {
@@ -484,6 +525,11 @@ impl Options {
         }
     }
 
+    /// Writes `image` to [`Options::out_path`].
+    pub fn save(&self, image: &Srgb8Image, name: &str) {
+        save_png(image, &self.out_path(name));
+    }
+
     /// `out`, or `<name>.png` beside the executable.
     pub fn out_path(&self, name: &str) -> PathBuf {
         self.out.clone().unwrap_or_else(|| {
@@ -500,92 +546,37 @@ pub fn parse_extent(value: &str) -> [u32; 2] {
     [w, h].map(|n| n.parse().expect("an extent's pixels"))
 }
 
-/// An 8-bit sRGB RGBA image, rows top to bottom.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Capture {
-    pub width: u32,
-    pub height: u32,
-    pub rgba8: Vec<u8>,
-}
-
-impl Capture {
-    /// A capture of packed RGBA8 words read back from an image.
-    pub fn from_readback(extent: [u32; 2], words: &Allocation<u32>) -> Self {
-        Capture {
-            width: extent[0],
-            height: extent[1],
-            rgba8: bytemuck::cast_slice(words.as_slice().expect("readback")).to_vec(),
-        }
-    }
-
-    /// A display screenshot (linear, relative to paper white) encoded as sRGB.
-    pub fn from_screenshot(shot: &Screenshot) -> Self {
-        let rgba8 = shot
-            .pixels_in(orr_color::Primaries::Rec709)
-            .flat_map(|p| {
-                let [r, g, b] = p.map(|c| orr_color::srgb8_encode(c as f32));
-                [r, g, b, 255]
-            })
-            .collect();
-        Capture {
-            width: shot.size[0],
-            height: shot.size[1],
-            rgba8,
-        }
-    }
-
-    pub fn save_png(&self, path: &Path) {
-        let file = std::fs::File::create(path)
-            .unwrap_or_else(|e| panic!("creating {}: {e}", path.display()));
-        let mut enc = png::Encoder::new(std::io::BufWriter::new(file), self.width, self.height);
-        enc.set_color(png::ColorType::Rgba);
-        enc.set_depth(png::BitDepth::Eight);
-        enc.write_header()
-            .and_then(|mut w| w.write_image_data(&self.rgba8))
-            .unwrap_or_else(|e| panic!("writing {}: {e}", path.display()));
+/// `texels` of Rgba16Float read back from an image `size` pixels large, as a display shows them:
+/// linear Rec.709 with 1.0 at paper white.
+pub fn linear_image(size: [u32; 2], texels: &Allocation<[u16; 4]>) -> Screenshot {
+    let texels = texels.as_slice().expect("readback").as_flattened();
+    Screenshot {
+        frame: 0,
+        size,
+        rgba: (texels.iter())
+            .map(|&h| half::f16::from_bits(h).to_f32())
+            .collect(),
+        scene_referred: false,
+        primaries: orr_color::Primaries::Rec709,
+        paper_white_nits: 250.0,
+        hdr: false,
     }
 }
 
-/// A display-linear Rec.709 RGBA image, 1.0 at paper white, rows top to bottom.
-#[derive(Clone, Debug, PartialEq)]
-pub struct LinearCapture {
-    pub width: u32,
-    pub height: u32,
-    pub rgba: Vec<[f32; 4]>,
+/// Packed sRGB RGBA8 words read back from an image `size` pixels large.
+pub fn srgb8_image(size: [u32; 2], words: &Allocation<u32>) -> Srgb8Image {
+    Srgb8Image {
+        size,
+        rgba: bytemuck::cast_slice(words.as_slice().expect("readback")).to_vec(),
+    }
 }
 
-impl LinearCapture {
-    /// A capture of tightly packed Rgba16Float texels read back from an image.
-    pub fn from_rgba16f(extent: [u32; 2], texels: &Allocation<[u16; 4]>) -> Self {
-        let rgba = texels
-            .as_slice()
-            .expect("readback")
-            .iter()
-            .map(|t| t.map(|h| half::f16::from_bits(h).to_f32()))
-            .collect();
-        LinearCapture {
-            width: extent[0],
-            height: extent[1],
-            rgba,
-        }
-    }
-
-    /// The image encoded as opaque 8-bit sRGB.
-    pub fn srgb8(&self) -> Capture {
-        let rgba8 = self
-            .rgba
-            .iter()
-            .flat_map(|p| {
-                let [r, g, b, _] = p.map(orr_color::srgb8_encode);
-                [r, g, b, 255]
-            })
-            .collect();
-        Capture {
-            width: self.width,
-            height: self.height,
-            rgba8,
-        }
-    }
+/// Writes `image` to the PNG `path`, and logs that it did.
+pub fn save_png(image: &Srgb8Image, path: &Path) {
+    image
+        .save_png(path)
+        .unwrap_or_else(|e| panic!("writing {}: {e}", path.display()));
+    log::info!("wrote {}", path.display());
 }
 
 /// Linear Rec.709 `c`, the space the examples state their colors in, as the linear Rec.2020 the
