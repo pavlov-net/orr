@@ -77,7 +77,9 @@ pub struct WorldCacheSettings {
     /// point, sphere or rect lights that matter to the view switch, dim or fade, but not for a flicker.
     pub max_temporal_samples: f32,
     /// Pixels per side covered by one update path in the scene's first view of a frame, a power
-    /// of two no larger than 32768; later views of the scene cover twice as many per side.
+    /// of two no larger than 32768; later views of the scene cover twice as many per side. In a scene
+    /// with hair a view of few pixels covers fewer, since view paths end in light that only update
+    /// paths find there.
     pub update_block: u32,
 }
 

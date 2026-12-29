@@ -45,8 +45,9 @@ impl PathPipeline {
             }
             if let Some((bounce, lists)) = bounce {
                 let mut from = None;
+                let bounces = root.bounces >> 16;
                 // Past its last bounce a path's ray still finds what ends it.
-                for k in 0..PATH_BOUNCE_LAUNCHES.min(root.max_bounces + 1) {
+                for k in 0..PATH_BOUNCE_LAUNCHES.min(bounces + 1) {
                     let listed = lists.offset(u64::from(k)).cast();
                     root.launched = k;
                     for raygen in [bounce.rays, bounce.ends] {
@@ -58,7 +59,7 @@ impl PathPipeline {
                         }
                         list.barrier(Stages::RAY, Stages::RAY, Hazards::DRAW_ARGUMENTS);
                     }
-                    if k < root.max_bounces {
+                    if k < bounces {
                         let vertices = bounce.vertices;
                         list.trace_rays_indirect(&self.pipeline, vertices, hits, &root, listed);
                         list.barrier(Stages::RAY, Stages::RAY, Hazards::empty());
