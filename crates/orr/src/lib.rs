@@ -1826,10 +1826,14 @@ impl<'a> Frame<'a> {
     /// `hooks.display_linear`, `hooks.ui`, compose and a display screenshot.
     ///
     /// Motion blur smears the radiance along each pixel's motion over the fraction
-    /// `lens.shutter` of the time between presented images, centered on the frame. A camera cut
+    /// `lens.shutter` of the time between presented images, centered on the frame. What turns, by its
+    /// own transform, its parts' poses, its skeleton or the camera, blurs along the arc each of its
+    /// points follows, which orr finds from the last three frames;
+    /// [`SceneWriter::spins`](orr_scene::SceneWriter::spins) tells of turns past half a revolution a
+    /// frame. A camera cut
     /// (`view.camera_cut`, or [`SceneWriter::reset_lighting_history`] since the view's last
     /// render) shows none. A camera that jumps without declaring a cut blurs up to
-    /// the longest streak, [`output::MOTION_BLUR_MAX_RADIUS`] of the output width each way.
+    /// the longest straight streak, [`output::MOTION_BLUR_MAX_RADIUS`] of the output width each way.
     ///
     /// Depth of field blurs every target's radiance by `lens.depth_of_field`. With
     /// [`output::DofPath::Guide`] it runs before ray reconstruction instead, over the radiance
@@ -2002,6 +2006,18 @@ impl<'a> Frame<'a> {
             ViewStep::SceneReferred,
             TextureUsage::empty(),
         ));
+        // A debug view is not the final image, so it shows no camera effects. The reference
+        // traces its own lens.
+        let look = lighting.debug_view == LightingDebugView::None;
+        let blurs = look && !reference;
+        let shutter = if blurs && tonemapped {
+            view.lens.shutter
+        } else {
+            0.0
+        };
+        if shutter > 0.0 {
+            requests.extend(orr_scene::turn_requests(render));
+        }
         if set.any() {
             requests.extend(orr_output::hook_requests(extent));
         }
@@ -2068,15 +2084,6 @@ impl<'a> Frame<'a> {
             &mut self.lighting.undeclared,
             raster.features,
         );
-        // A debug view is not the final image, so it shows no camera effects. The reference
-        // traces its own lens.
-        let look = lighting.debug_view == LightingDebugView::None;
-        let blurs = look && lighting.reference.is_none();
-        let shutter = if blurs && tonemapped {
-            view.lens.shutter
-        } else {
-            0.0
-        };
         let depth_of_field = view.lens.depth_of_field.filter(|_| blurs);
         // The guide path blurs the radiance ray reconstruction reads.
         let dof_guides = depth_of_field.is_some()
@@ -2141,7 +2148,7 @@ impl<'a> Frame<'a> {
         let list = self.scenes.list()?;
         if pass.overlay_front {
             let sampled = overlay.as_ref().map(|(_, sampled)| *sampled);
-            kernels.record_overlay_front(list, paths, sampled);
+            kernels.record_overlay_front(list, paths, sampled, raster.targets.turning);
             list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
         }
         if reconstructed || matches!(lighting.debug_view, LightingDebugView::Guide(_)) {
@@ -2189,6 +2196,7 @@ impl<'a> Frame<'a> {
         let completed = self.scenes.completed();
         let overlaps = self.scenes.output_overlaps_paths();
         let (list, arena) = self.scenes.output_list_and_arena(view.history)?;
+        let turns = orr_scene::turns_index(arena);
         let (rr_output, rr_output_store) = match state.reconstruction.as_mut() {
             Some(r) => {
                 arena.enter(ViewStep::Rr, list);
@@ -2365,6 +2373,8 @@ impl<'a> Frame<'a> {
                 rr_depth,
                 rr_motion,
                 overlay: overlay_front,
+                turns,
+                turning: raster.targets.turning,
                 extent,
                 view: raster.view,
                 shutter,

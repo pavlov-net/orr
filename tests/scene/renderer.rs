@@ -255,7 +255,7 @@ fn editing_a_kernel_body_swaps_its_pipeline_and_bad_edits_keep_the_old_one() {
 }
 
 /// Triangles of the quad over `corners`, in order around its edge, facing `normal`.
-fn quad(m: &mut MeshInput, corners: [Vec3; 4], normal: Vec3) {
+pub(super) fn quad(m: &mut MeshInput, corners: [Vec3; 4], normal: Vec3) {
     let first = m.positions.len() as u32;
     m.positions.extend(corners);
     m.normals.extend([normal; 4]);
@@ -283,7 +283,7 @@ fn cube() -> MeshInput {
 }
 
 /// A pack of `models`, each a mesh with one material.
-fn pack_of<const N: usize>(models: [(&str, MeshInput, Material); N]) -> Arc<[u8]> {
+pub(super) fn pack_of<const N: usize>(models: [(&str, MeshInput, Material); N]) -> Arc<[u8]> {
     pack_with(models, Vec::new())
 }
 
@@ -447,7 +447,7 @@ fn sun() -> Light {
 }
 
 /// The view of `scene` from `eye`, looking at the origin, rendered into `image`.
-fn view_of<'a>(
+pub(super) fn view_of<'a>(
     scene: SceneId,
     history: orr::scene::ViewHistoryId,
     eye: DVec3,
@@ -2772,9 +2772,17 @@ fn a_lost_render_leaves_its_view_as_it_found_it() {
 
 /// `image`'s linear green, row by row, as an `OutputDebug::Linear` view wrote it.
 fn linear_green(image: &orr_gpu::Texture) -> Vec<f64> {
+    linear_rgb(image).iter().map(|p| p[1]).collect()
+}
+
+/// The linear color of an image `OutputDebug::Linear` left.
+pub(super) fn linear_rgb(image: &orr_gpu::Texture) -> Vec<[f64; 3]> {
     let texels = read_texture(image, &TextureRegion::whole_mip(image.desc(), 0));
     bytemuck::pod_collect_to_vec::<u8, [u16; 4]>(&texels)
         .iter()
-        .map(|t| orr_color::srgb_decode(f64::from(half::f16::from_bits(t[1]).to_f32())))
+        .map(|t| {
+            [t[0], t[1], t[2]]
+                .map(|c| orr_color::srgb_decode(f64::from(half::f16::from_bits(c).to_f32())))
+        })
         .collect()
 }

@@ -104,9 +104,8 @@ static groupshared FirstLayer first_layers[LAYER_GROUP_X * LAYER_GROUP_Y];
 // gives depth and motion: the hit's own where reflection carries more, the virtual point of the
 // chain otherwise. Diffuse albedo holds emission. Specular motion follows what the mirror reflection
 // shows. Where transmission dominates, `frost` gets the blur the chain's rough interfaces
-// give what it reaches, the widths adding in quadrature. `front` is the layer's overlay front word
-// where the dominant layer lies behind it, else 0. `depth_change` is `GBufferGpu.depth_change` of
-// what gives depth and motion.
+// give what it reaches, the widths adding in quadrature. `front` is the layer's overlay front
+// word. `depth_change` is `GBufferGpu.depth_change` of what gives depth and motion.
 bool layer_guides<S : ISurfaces>(PathRoot r, Hit h, float3 positions[3], HitContext context, RayDesc ray, inout Interior interior, uint thread, out LayerGuide g, out uint64_t front, out float depth_change)
 {
     SceneRoot* s = r.scene;
@@ -198,7 +197,7 @@ bool layer_guides<S : ISurfaces>(PathRoot r, Hit h, float3 positions[3], HitCont
                 depth_change = own_depth_change;
                 g.specular_motion = specular_motion;
                 g.specular_distance = reflection_distance;
-                front = g.dominant == 0 ? overlay_front_word(own_depth, own_motion, coverage) : 0;
+                front = overlay_front_word(own_depth, own_motion, coverage);
                 return true;
             }
             first_layers[thread].reflection_distance = reflection_distance;
@@ -222,7 +221,7 @@ bool layer_guides<S : ISurfaces>(PathRoot r, Hit h, float3 positions[3], HitCont
     g.roughness = c.guides.roughness;
     g.weight = 1.0;
     g.dominant = 1;
-    front = wr < wt ? overlay_front_word(first.depth, first.motion, wr / (wr + wt)) : 0;
+    front = overlay_front_word(first.depth, first.motion, wt > 0.0 ? wr / (wr + wt) : 1.0);
     float traveled = c.traveled;
     g.specular_motion = first.specular_motion;
     g.specular_distance = first.reflection_distance;
@@ -296,6 +295,8 @@ public uint layer_guide_body<S : ISurfaces>(PathRoot r, uint2 pixel, uint thread
         float depth_change;
         if (layer_guides<S>(r, h, positions, context, ray, interior, thread, guide, front, depth_change))
         {
+            if (r.gbuffer.turns.index != IMAGE_NONE && overlay_front_weight(front) >= 0.5)
+                replace_turn(*r.gbuffer, pixel, hit_turn(s, v, h.instance_index, uint(h.cluster_id), h.primitive_index, h.barycentrics));
             if (guide.dominant != 0 && r.gbuffer.depth_change.index != IMAGE_NONE)
                 r.gbuffer.depth_change.store(pixel, depth_change);
             if (r.overlay_front != nullptr)

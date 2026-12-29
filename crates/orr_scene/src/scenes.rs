@@ -50,7 +50,7 @@ use crate::producer_blocks::ClusterBlocks;
 use crate::ptlas::{FrameInputs, PtlasPipelines, RtStats};
 use crate::raster::{
     self, ListSizes, RasterPipelines, TargetSizes, VISIBLE_CLUSTER_LIMIT, ViewLists, ViewTargets,
-    dispatch_grid, thread_grid,
+    asks_for_turns, dispatch_grid, thread_grid,
 };
 #[cfg(feature = "hot-reload")]
 use crate::reload::Reloader;
@@ -2924,7 +2924,7 @@ impl<'a> Frame<'a> {
                 }
                 let before = g.record(index as u32);
                 let update = cpu.update.as_mut().expect("begun above");
-                (update.groups).push((index as u32, g.current, g.previous_is_current));
+                (update.groups).push((index as u32, g.buffers.len(), g.order));
                 let fresh = g.fresh;
                 // `before` already holds a move's new anchor: a moved group's record goes up
                 // whatever the comparison below finds.
@@ -2932,46 +2932,57 @@ impl<'a> Frame<'a> {
                 // Last frame's transforms, relative to the anchor before a move this frame; a
                 // group made this frame has none.
                 let moved = moved_from.filter(|&from| from != g.anchor && !fresh);
+                let changes = match g.writer {
+                    GroupWriter::Cpu => (g.written || moved.is_some()) && !fresh,
+                    GroupWriter::Gpu => !fresh,
+                    GroupWriter::Page => false,
+                };
+                if cpu.keeps_before && changes {
+                    match g.keep_before(device) {
+                        Ok(Some((at, words))) => {
+                            records.push(Record::fill(core.next_seq(), at.address().0, words, 0));
+                        }
+                        Ok(None) => {}
+                        // Without the room, motion blur takes its pivots from two frames.
+                        Err(e) if e.is_out_of_memory() => {}
+                        Err(e) => return Err(e),
+                    }
+                }
                 match g.writer {
                     GroupWriter::Cpu => {
                         // A moved group's previous transforms are last frame's, shifted.
-                        let kept = (g.written || moved.is_some()) && !fresh;
-                        if kept {
-                            copies.push((
-                                g.buffers[1].gpu(),
-                                g.buffers[0].gpu(),
-                                g.buffers[0].size(),
-                            ));
+                        g.step_cpu(changes);
+                        if changes {
+                            let current = &g.buffers[g.order.current];
+                            copies.push((g.previous().gpu(), current.gpu(), current.size()));
                             let entry = size_of::<AffineRows>() as u64;
                             for &(first, count) in &g.still {
                                 let at = u64::from(first) * entry;
                                 stills.push((
-                                    g.buffers[1].gpu().offset(at),
-                                    g.buffers[0].gpu().offset(at),
+                                    g.previous().gpu().offset(at),
+                                    current.gpu().offset(at),
                                     u64::from(count) * entry,
                                 ));
                             }
                         }
-                        g.previous_is_current = !kept;
                     }
-                    GroupWriter::Gpu if !fresh => {
-                        g.current = 1 - g.current;
-                        g.previous_is_current = false;
-                    }
+                    GroupWriter::Gpu if changes => g.step_gpu(),
                     GroupWriter::Page | GroupWriter::Gpu => {}
                 }
                 if let Some(from) = moved.filter(|_| g.count > 0) {
                     let to = g.anchor;
-                    shifts.push(group_shift::Root {
-                        entries: g.previous().gpu().cast(),
-                        count: g.count,
-                        _pad0: 0,
-                        cells: (from.cell - to.cell)
-                            .extend(core.cell_log2 as i32)
-                            .to_array(),
-                        from: from.offset.extend(0.0).to_array(),
-                        to: to.offset.extend(0.0).to_array(),
-                    });
+                    for earlier in [Some(g.previous()), g.before()].into_iter().flatten() {
+                        shifts.push(group_shift::Root {
+                            entries: earlier.gpu().cast(),
+                            count: g.count,
+                            _pad0: 0,
+                            cells: (from.cell - to.cell)
+                                .extend(core.cell_log2 as i32)
+                                .to_array(),
+                            from: from.offset.extend(0.0).to_array(),
+                            to: to.offset.extend(0.0).to_array(),
+                        });
+                    }
                 }
                 let after = g.record(index as u32);
                 let changed = bytemuck::bytes_of(&before) != bytemuck::bytes_of(&after);
@@ -3122,7 +3133,7 @@ impl<'a> Frame<'a> {
                 run_state_free,
                 run_state_released,
                 run_state_capacity,
-                _pad0: 0,
+                spins: cpu.spins.into(),
                 blocks: t.blocks.gpu(),
                 _pad1: [0; 2],
             };
@@ -4016,6 +4027,7 @@ impl<'a> Frame<'a> {
             .to_array();
         let (slots, slot_capacity, smoke, features, light_tables, producers, sized) = {
             let cpu = &mut *scene.cpu.lock().unwrap();
+            cpu.keeps_before |= asks_for_turns(requests);
             let features = core.scene_features(cpu, self.kernels.environment);
             let smoke = features.contains(SceneFeatures::SMOKE);
             let producers: Vec<(u32, u32)> = (0..)

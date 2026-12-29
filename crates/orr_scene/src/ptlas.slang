@@ -1925,9 +1925,16 @@ void hold_pose(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh, uint part, uint po
     HeldPoseGpu held;
     // A run written whole may hold other parts than before.
     if (kind == JOB_REPOSE)
-        held.previous = s.part_poses[pool].pose;
+    {
+        HeldPoseGpu was = s.part_poses[pool];
+        held.previous = was.pose;
+        held.before = was.frame + 1 == s.frame_index ? was.previous : was.pose;
+    }
     else
+    {
         part_pose(s, inst, mesh, part, true, held.previous);
+        part_pose(s, inst, mesh, part, FRAME_BEFORE, held.before);
+    }
     part_pose(s, inst, mesh, part, false, held.pose);
     held.frame = s.frame_index;
     s.part_poses[pool] = held;

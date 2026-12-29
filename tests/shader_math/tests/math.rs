@@ -262,6 +262,11 @@ fn the_hilbert_curve_steps_from_each_cell_to_one_that_shares_a_face() {
     }
 }
 
+/// A vector whose components are within `r` of 0.
+fn random_vec(rng: &mut Rng, r: f32) -> DVec3 {
+    DVec3::from_array([0; 3].map(|_| f64::from(rng.range(-r, r))))
+}
+
 /// A body that turns about a moving pivot, by poses in f64: where it takes a point.
 struct Body {
     axis: DVec3,
@@ -273,7 +278,7 @@ struct Body {
 
 impl Body {
     fn random(rng: &mut Rng, angle: f64) -> Self {
-        let mut v = |r: f32| DVec3::from_array([0; 3].map(|_| f64::from(rng.range(-r, r))));
+        let mut v = |r| random_vec(rng, r);
         Self {
             axis: v(1.0).normalize(),
             angle,
@@ -300,7 +305,7 @@ fn three_poses_give_the_path_of_a_turning_body() {
     for _ in 0..20_000 {
         let angle = f64::from(rng.range(0.05, 3.1));
         let b = Body::random(&mut rng, angle);
-        let p = DVec3::from_array([0; 3].map(|_| f64::from(rng.range(-1.0, 1.0))));
+        let p = random_vec(&mut rng, 1.0);
         let ratio = rng.range(0.8, 1.25);
         let linear = [0.0, -1.0].map(|t| row_major(b.linear(t).as_mat3()));
         let x = [0.0, -1.0, -1.0 - f64::from(ratio)].map(|t| b.at(p, t).as_vec3().to_array());
@@ -326,7 +331,7 @@ fn two_poses_give_the_path_about_a_fixed_axis() {
         let angle = f64::from(rng.range(0.05, 3.1));
         let mut b = Body::random(&mut rng, angle);
         b.drift = b.axis * f64::from(rng.range(-1.0, 1.0));
-        let p = DVec3::from_array([0; 3].map(|_| f64::from(rng.range(-1.0, 1.0))));
+        let p = random_vec(&mut rng, 1.0);
         let linear = [0.0, -1.0].map(|t| row_major(b.linear(t).as_mat3()));
         let x = [0.0, -1.0, 0.0].map(|t| b.at(p, t).as_vec3().to_array());
         for time in [-0.5f32, 0.25] {
@@ -347,8 +352,8 @@ fn a_turning_bodys_source_ends_up_where_it_is_looked_for() {
     for _ in 0..20_000 {
         let angle = f64::from(rng.range(0.0, 20.0));
         let b = Body::random(&mut rng, angle);
-        let p = DVec3::from_array([0; 3].map(|_| f64::from(rng.range(-1.0, 1.0))));
-        let other = DVec3::from_array([0; 3].map(|_| f64::from(rng.range(-1.0, 1.0))));
+        let p = random_vec(&mut rng, 1.0);
+        let other = random_vec(&mut rng, 1.0);
         let time = rng.range(-0.5, 0.5);
         let v = |v: DVec3| v.as_vec3().to_array();
         let got = Vec3::from_array(turn_source(

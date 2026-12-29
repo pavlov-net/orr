@@ -52,7 +52,10 @@ void main(uint3 id: SV_DispatchThreadID)
     turn.drift += turn_about_axis(n, turn.rate).arm + turn_about_pivot(n, t, turn.rate).arm;
     uint4 turned = pack_turn(turn);
     if (turns(turned))
-        world += turn_offset(unpack_turn(turned), u.x) + turn_source(turn, n, t, u.y);
+    {
+        float3 arm;
+        world += turn_offset(unpack_turn(turned), u.x) + turn_source(n, turn.drift, normalize(turn.rate), u.x, t, u.y, arm) + arm;
+    }
 
     root.out[id.x] = float4(world + packed + sampled, PI) + hashes;
 }

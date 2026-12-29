@@ -72,7 +72,10 @@ export __extern_cpp void orr_turn_offset(float* linear, float* x, uint before, f
 export __extern_cpp void orr_turn_source(float* x, float* pivot, float* drift, float* rate, float* at, float time, float* out)
 {
     Turn t = turn_about_pivot(load3(x) - load3(pivot), load3(drift), load3(rate));
-    store3(out, turn_source(t, load3(x), load3(at), time));
+    float speed;
+    float3 axis = unit_and_length(t.rate, speed);
+    float3 arm;
+    store3(out, turn_source(load3(x) - t.arm, t.drift, axis, speed, load3(at), time, arm));
 }
 
 // packing

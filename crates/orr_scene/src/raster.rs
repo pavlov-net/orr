@@ -613,6 +613,33 @@ const OVERLAY: &str = "transparency overlay";
 /// The arena name of the R16F target a view's raster half writes
 /// [`GBufferGpu::depth_change`] to where the view asks for it.
 pub const DEPTH_CHANGE: &str = "depth change";
+const TURNS: &str = "turns";
+const TURNING: &str = "turning pixels";
+
+/// The targets a view that renders at `extent` asks for beside its own for its raster half to write
+/// [`GBufferGpu::turns`] and [`GBufferGpu::turning`], which motion blur reads.
+pub fn turn_requests(extent: [u32; 2]) -> [ArenaRequest; 2] {
+    let span = Span::new(ViewStep::Raster, ViewStep::Exposure);
+    let usage = TextureUsage::SAMPLED | TextureUsage::STORAGE;
+    let turns = TextureDesc::d2(Format::Rgba32Uint, extent[0], extent[1], usage);
+    let pixels = u64::from(extent[0]) * u64::from(extent[1]);
+    [
+        ArenaRequest::texture(TURNS, turns, span),
+        ArenaRequest::buffer(TURNING, 4 * (1 + pixels.div_ceil(32)), span),
+    ]
+}
+
+/// Whether `requests` hold [`turn_requests`].
+pub(crate) fn asks_for_turns(requests: &[ArenaRequest]) -> bool {
+    requests.iter().any(|r| r.name() == TURNS)
+}
+
+/// The sampled view of [`GBufferGpu::turns`] in a view's `arena`, where it was asked for.
+pub fn turns_index(arena: &ViewArena) -> TextureIndex {
+    arena
+        .texture(TURNS)
+        .map_or(TextureIndex::NONE, ArenaTexture::sampled)
+}
 
 /// Raster's bins and the depth it resolves, which only the raster half reads.
 const CULL: Span = Span::new(ViewStep::Raster, ViewStep::Raster);
@@ -638,6 +665,8 @@ struct Transient {
     y: Option<ArenaTexture>,
     overlay: ArenaTexture,
     depth_change: Option<ArenaTexture>,
+    turns: Option<ArenaTexture>,
+    turning: Option<ArenaBuffer>,
 }
 
 impl Transient {
@@ -659,6 +688,8 @@ impl Transient {
             y: texture(GBUF_Y),
             overlay: texture(OVERLAY).expect("raster target"),
             depth_change: texture(DEPTH_CHANGE),
+            turns: texture(TURNS),
+            turning: arena.buffer(TURNING).cloned(),
         }
     }
 }
@@ -844,6 +875,12 @@ impl ViewTargets {
                 .depth_change
                 .as_ref()
                 .map_or(StorageImageIndex::NONE, |t| t.storage(0)),
+            turns: t
+                .turns
+                .as_ref()
+                .map_or(StorageImageIndex::NONE, |t| t.storage(0)),
+            _pad: 0,
+            turning: t.turning.as_ref().map_or(GpuPtr::NULL, ArenaBuffer::gpu),
         }
     }
 

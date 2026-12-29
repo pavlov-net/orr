@@ -38,6 +38,8 @@ void clear(uint3 id: SV_DispatchThreadID)
     uint pixels = r.gbuffer.extent.x * r.gbuffer.extent.y;
     if (i < pixels)
         r.gbuffer.visibility[i] = 0;
+    if (r.gbuffer.turning != nullptr && i <= (pixels + 31) / 32)
+        r.gbuffer.turning[i] = 0;
     if (i < COUNTS)
         r.counts[i] = i == COUNT_DRAWS ? 1 : i == COUNT_VISIBLE && r.gbuffer.traced != 0 ? pixels : 0;
     if (i <= 3 * r.bins)
