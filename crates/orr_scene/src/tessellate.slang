@@ -1115,69 +1115,65 @@ groupshared uint g_first[DICE_PACK];
 groupshared uint g_count[DICE_PACK];
 groupshared uint g_pattern[DICE_PACK];
 
+// Whether no view saw corner `corner` of `item`, displaced.
+bool corner_unseen(Rates r, PatchItem item, uint corner)
+{
+    Patch pt = load_patch(item.patch);
+    uint3 wi = corner_weights(item.corners, corner);
+    float3 position = corner_point(pt, wi, false);
+    return point_unseen(r, pt, wi, segments_per_m(r, position, position));
+}
+
 // Notes which corners of the subpatches and which patch vertices of the batches no view saw, one thread
 // per item of the dice list, then one workgroup per patch cluster. To ask can cost as much as to
 // displace a vertex, so `dice` asks only of vertices with no seen corner about them. It leaves the
 // corners to this pass, for a kernel of its own may round otherwise, and where a batch and a subpatch
 // share an edge both have to go by the same answer.
+//
+// Each half has a loop of its own: in one loop for both, a SIMD group on an Apple GPU now and then took
+// all its corners for seen, which left cracks.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void sight(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
 {
     TessGpu* t = root.tess;
     uint g = grid_index(group);
-    uint i = 64 * g + thread;
     uint items = dice_items();
     uint item_groups = (items + 63) / 64;
-    PatchItem item = PatchItem();
-    ProducerClusterGpu k = ProducerClusterGpu();
-    uint8_t* batch = nullptr;
-    uint points = 3;
     if (g < item_groups)
     {
-        if (i >= items)
+        uint i = 64 * g + thread;
+        if (i >= items || is_batch(t.dice[i]))
             return;
-        item = t.dice[i];
-        if (is_batch(item))
-            return;
-    }
-    else
-    {
-        ProducerBatch b = patches();
-        if (g - item_groups >= emitted_clusters(b))
-            return;
-        k = b.clusters[g - item_groups];
-        if (!producer_cluster_valid(b, k))
-            return;
-        batch = batch_bytes(g - item_groups);
-        points = (*(uint*)(batch + TESS_BATCH_USED) + 63 - thread) / 64;
-    }
-    Rates r = rates();
-    uint unseen = 0;
-    [loop]
-    for (uint n = 0; n < points; n++)
-    {
-        uint corner = n;
-        uint vertex = 0;
-        if (batch != nullptr)
-        {
-            // A batch's first vertices are the patch vertices it uses.
-            uint owner = uint(((uint16_t*)(batch + TESS_BATCH_OWNERS))[thread + 64 * n]);
-            corner = owner & 255;
-            vertex = cluster_corners(k, owner >> 8)[corner];
-            item = whole_triangle(((g - item_groups) << 7) | owner >> 8);
-        }
-        Patch pt = load_patch(item.patch);
-        uint3 wi = corner_weights(item.corners, corner);
-        float3 position = corner_point(pt, wi, false);
-        bool hidden = point_unseen(r, pt, wi, segments_per_m(r, position, position));
-        if (batch != nullptr)
-            batch[TESS_BATCH_UNSEEN + vertex] = uint8_t(hidden ? 1 : 0);
-        else
-            unseen |= hidden ? 1u << n : 0;
-    }
-    if (batch == nullptr)
+        PatchItem item = t.dice[i];
+        Rates r = rates();
+        uint unseen = 0;
+        [loop]
+        for (uint corner = 0; corner < 3; corner++)
+            unseen |= uint(corner_unseen(r, item, corner)) << corner;
         t.dice[i].unseen = unseen;
+        return;
+    }
+    uint c = g - item_groups;
+    ProducerBatch b = patches();
+    if (c >= emitted_clusters(b))
+        return;
+    ProducerClusterGpu k = b.clusters[c];
+    if (!producer_cluster_valid(b, k))
+        return;
+    uint8_t* batch = batch_bytes(c);
+    // A batch's first vertices are the patch vertices it uses.
+    uint used = *(uint*)(batch + TESS_BATCH_USED);
+    Rates r = rates();
+    [loop]
+    for (uint v = thread; v < used; v += 64)
+    {
+        uint owner = uint(((uint16_t*)(batch + TESS_BATCH_OWNERS))[v]);
+        uint corner = owner & 255;
+        uint vertex = cluster_corners(k, owner >> 8)[corner];
+        bool unseen = corner_unseen(r, whole_triangle((c << 7) | owner >> 8), corner);
+        batch[TESS_BATCH_UNSEEN + vertex] = uint8_t(unseen ? 1 : 0);
+    }
 }
 
 // One workgroup per as many items as `push_pack` put to one, one thread per vertex. A subpatch writes
