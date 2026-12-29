@@ -36,7 +36,7 @@
 //!
 //! Every path ray sees glass and bends at it; shadow rays end at solid glass and at every thin
 //! wall but an ideal window. Light from any light but the environment that reaches a surface's
-//! diffuse lobes through smooth glass or mirrors arrives as caustic photons: the scene's
+//! diffuse lobes through smooth or slightly rough glass or metal arrives as caustic photons: the scene's
 //! first view traces them from its lights toward its casters, in every frame or less often while
 //! nothing changes, into a grid that path vertices gather from ([`CausticSettings`]), and paths'
 //! BSDF rays through such a chain keep only the rest of a vertex's light.

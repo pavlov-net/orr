@@ -391,6 +391,8 @@ pub const SMOOTH_MIRROR: &str = "smooth mirror";
 /// [`MIRROR`] of roughness 0.08, glossy enough that light sampling serves its lobe, smooth
 /// enough that the camera sees through it.
 pub const GLOSSY_MIRROR: &str = "glossy mirror";
+/// [`MIRROR`] of roughness 0.2, whose reflections blur and which still throws caustics.
+pub const SATIN_MIRROR: &str = "satin mirror";
 /// [`MIRROR`] of roughness 0.25, through which the camera sees no image.
 pub const BLURRY_MIRROR: &str = "blurry mirror";
 pub const SMOOTH_ROUGHNESS: f32 = 0.05;
@@ -1757,6 +1759,14 @@ fn cook() -> Arc<[u8]> {
                     upright(1.0),
                     vec![Material {
                         specular_roughness: 0.08,
+                        ..mirror
+                    }],
+                ),
+                model(
+                    SATIN_MIRROR,
+                    upright(1.0),
+                    vec![Material {
+                        specular_roughness: 0.2,
                         ..mirror
                     }],
                 ),

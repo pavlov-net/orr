@@ -2533,8 +2533,8 @@ bool photon_track(PathRoot r, uint slot, bool crosses, float2 slope, float3 posi
 // the grid it took had been read the frame before. A photon whose light an estimate at its
 // receiver `owned` deposits none: it counts as the grid's frame's arrival (`grid_arrival`), and
 // its raygen takes a photon whose every deposit an estimate owned out of its cluster's photons
-// started (`count_owned`).
-public void path_deposit(PathRoot r, uint slot, bool owned)
+// started (`count_owned`). Returns the luminance of the flux it brought to such a cell.
+public float path_deposit(PathRoot r, uint slot, bool owned)
 {
     PathWords at = path_hot(r, slot);
     uint4 a = load_coherent(at + 4);
@@ -2547,7 +2547,7 @@ public void path_deposit(PathRoot r, uint slot, bool owned)
     if (path_disperses(r))
         flux *= load_transfer(path_spectral(r, slot));
     if (!any(flux != 0.0) || !all(isfinite(flux)))
-        return;
+        return 0.0;
     Sampler rng = path_sampler(r, slot_pixel(r, slot));
     rng.dimension = b.w;
     float4 u = rng.next4();
@@ -2559,30 +2559,35 @@ public void path_deposit(PathRoot r, uint slot, bool owned)
     {
         if (!maps_photons(c))
             grid_arrival(c, n, flux, u);
-        return;
+        return 0.0;
     }
     if (maps_photons(c))
         map_deposit(c, position, n, flux, oct_decode_snorm16(b.z));
     else
         seen = grid_deposit(c, r.scene, position, n, flux, u);
-    if (seen)
-        store_coherent(record, uint4(photon.xyz, photon.w | PHOTON_SEEN));
+    if (!seen)
+        return 0.0;
+    store_coherent(record, uint4(photon.xyz, photon.w | PHOTON_SEEN));
+    return max(luminance_rec2020(flux), 0.0);
 }
 
 // The start's callable of `slot`'s caustic photon, the frame's `r.slice_base + slot`th, from a point
-// of a caster (`photon_caster`) and one light seen from it, a light but the environment, which it
-// draws as a point in a medium draws its light candidates, from the light set's tiles at a tile its
-// place in the photons' rows picks (`photon_lit`). Its record takes its flux there, with what the
-// interiors around it and the linked medium `M` let through toward the light and an emitter's coat
-// and fuzz, and its caster cluster's aim cell. Its hot words take the ray toward its light, which the raygen
+// of a caster (`photon_caster`) and one light seen from it, a light but the environment
+// (`photon_lit`). It keeps that one of a directional light and PHOTON_LIGHT_DRAWS others, drawn as a
+// point in a medium draws its light candidates, from the light set's tiles at a tile its place in
+// the photons' rows picks. Its record takes its flux there, with what the interiors around it and
+// the linked medium `M` let through toward the light and an emitter's coat and fuzz, and its caster
+// cluster's aim cell. Its hot words take the ray toward its light, which the raygen
 // traces first, as a shadow job's words, by origin, reach and direction, and its first ray, which
 // reaches the caster's point along the light's direction from `reach` m before it; its cold words
 // the interiors around it, and its manifold words its track of the surfaces of solid glass it may
 // cross from a light a manifold walk takes. An alpha test's hole and a presence layer are its
-// first ray's to meet. False for a photon that starts with no flux.
-public bool path_photon_start<M : IMedium>(PathRoot r, uint slot, out float reach)
+// first ray's to meet. `started` takes the photons the frame starts from an m^2 of caster there.
+// False for a photon that starts with no flux.
+public bool path_photon_start<M : IMedium>(PathRoot r, uint slot, out float reach, out float started)
 {
     reach = 0.0;
+    started = 0.0;
     uint index = r.slice_base + slot;
     CausticsGpu* g = r.caustics;
     if (index >= photons_started(g) || !(g.source.total > 0.0))
@@ -2594,11 +2599,46 @@ public bool path_photon_start<M : IMedium>(PathRoot r, uint slot, out float reac
         return false;
     LightSetGpu* set = r.set;
     NeeVertex v = nee_vertex(set, caster.point, float3(0.0), pixel, nullptr);
-    ResolvedLightSample c = rng.next() < v.share ? nee_directional_draw(set, v, rng) : nee_tile_candidate<false>(set, v, false, rng.next_bits(), rng);
+    // The tiles know nothing of where the caster lies, so most of the lights they draw send it little.
+    // A directional light comes last, and wins by a chance that leaves the others photons where it
+    // outshines them but may not reach the caster, as the sun outside a room.
+    // Evenly spaced picks from one draw take no sample twice.
+    ResolvedLightSample c = ResolvedLightSample();
+    float kept = 0.0;
+    float light_sum = 0.0;
+    uint pick = rng.next_bits();
+    uint stride = 0xffffffffu / PHOTON_LIGHT_DRAWS;
+    uint tiles = v.share < 1.0 ? PHOTON_LIGHT_DRAWS : 0;
+    uint count = tiles + (may(MAY_DIRECTIONAL) && v.share > 0.0 ? 1 : 0);
+    [loop]
+    for (uint i = 0; i < count; i++)
+    {
+        bool directional = may(MAY_DIRECTIONAL) && i == tiles;
+        ResolvedLightSample drawn = directional ? nee_directional_draw(set, v, rng) : nee_tile_candidate<false>(set, v, false, pick + i * stride, rng);
+        float u = rng.next();
+        if (!(drawn.pdf > 0.0) || drawn.kind == LIGHT_SAMPLE_ENVIRONMENT)
+            continue;
+        float target = luminance_rec2020(drawn.radiance) * abs(dot(caster.normal, drawn.dir));
+        float w = target / drawn.pdf * (directional ? v.share : (1.0 - v.share) / float(PHOTON_LIGHT_DRAWS));
+        if (!(w > 0.0) || !isfinite(w))
+            continue;
+        float chance = directional ? directional_chance(w, light_sum, 0.5) : w / (light_sum + w);
+        bool wins = u < chance;
+        light_sum = !directional ? light_sum + w : wins ? w / chance : light_sum / (1.0 - chance);
+        if (wins)
+        {
+            c = drawn;
+            kept = target / drawn.pdf;
+        }
+    }
+    if (!(kept > 0.0))
+        return false;
     PhotonStart p;
     PhotonRay light;
     if (!photon_lit(r, caster, c, p, light))
         return false;
+    started = caster.density * float(photons_started(g));
+    p.flux *= light_sum / kept;
     // Its track of the surfaces of solid glass it crosses from a light a manifold walk takes, which
     // its manifold words take before its flux is weighed: the direction toward a directional
     // light, or the point it left a sphere, point or rect light from with that light's id plus 1.

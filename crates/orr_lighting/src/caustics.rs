@@ -47,21 +47,21 @@ pub const MAX_CAUSTIC_CAPACITY_LOG2: u32 = 24;
 pub const MAX_PHOTONS: u32 = 4096 * 65535;
 
 /// Caustics a scene's views share: photons each frame from its lights toward its caster surfaces
-/// (smooth dielectrics and metals the cook ranks as casters, and producer clusters of casting
-/// materials), deposited in a hash grid of 2^[`capacity_log2`](Self::capacity_log2) cells of 68 B
-/// on voxels whose edge doubles with each level, from 2^[`base_cell_log2`](Self::base_cell_log2) m
-/// within [`lod_scale`](Self::lod_scale) m of the nearest focus of the scene's set; while the grid
-/// runs full the levels start coarser ([`CausticStats::finest`]). Each cell keeps a running mean of
-/// the frames' irradiance.
+/// (smooth or slightly rough dielectrics and metals the cook ranks as casters, and producer
+/// clusters of casting materials), deposited in a hash grid of
+/// 2^[`capacity_log2`](Self::capacity_log2) cells of 68 B on voxels whose edge doubles with each
+/// level, from 2^[`base_cell_log2`](Self::base_cell_log2) m within [`lod_scale`](Self::lod_scale) m
+/// of the nearest focus of the scene's set; while the grid runs full the levels start coarser
+/// ([`CausticStats::finest`]). Each cell keeps a running mean of the frames' irradiance.
 ///
 /// Photons aim at the casters whose light the view sees: each caster cluster, of a producer or of a
 /// copy's caster section, takes a share by its area, its distance from the nearest focus and the
-/// share of the photons started from its voxel, whose edge is a share of that distance, that
-/// deposited in a cell of the grid the view read in the last frames. About a tenth of the photons
-/// go by area and distance alone, and every photon carries its flux over the density its caster was
-/// drawn at, so the caustics converge to the same light however they aim. A frame starts as many
-/// photons as it takes for [`cell_photons`](Self::cell_photons) to deposit in each occupied cell
-/// the view read, by the share of the last frames' that deposited where it read: at most
+/// light that a photon started from its voxel, whose edge is a share of that distance, brought to
+/// the cells of the grid the view read in the last frames. About a tenth of the photons go by area
+/// and distance alone, and every photon carries its flux over the density its caster was drawn at,
+/// so the caustics converge to the same light however they aim. A frame starts as many photons as
+/// it takes for [`cell_photons`](Self::cell_photons) to deposit in each occupied cell the view
+/// read, by the share of the last frames' that deposited where it read: at most
 /// [`photons`](Self::photons), and at least a sixteenth of them, which find caustics coming into
 /// view.
 ///

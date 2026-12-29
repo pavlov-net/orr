@@ -3400,6 +3400,8 @@ public void photon_paths(PathRoot r)
     // owned (2): a photon deposits at each vertex its diffuse lobes reach, and only one whose every
     // deposit an estimate owned leaves its cluster's photons started.
     uint deposits = 0;
+    // The luminance of the flux it brought where the view reads.
+    float brought = 0.0;
     for (;;)
     {
         if (UNIFORM_REORDER && !group_any(live))
@@ -3419,6 +3421,7 @@ public void photon_paths(PathRoot r)
                 Payload d;
                 d.words = uint4(owned ? 1 : 0, 0, 0, 0);
                 call(CALL_DEPOSIT, d);
+                brought += asfloat(d.words.x);
             }
             if ((w0.w & HOT_RAY) == 0)
             {
@@ -3463,7 +3466,7 @@ public void photon_paths(PathRoot r)
         return;
     uint cell = load_coherent(path_record(r, slot)).w;
     if ((cell & PHOTON_SEEN) != 0)
-        count_seen(r.caustics, cell & ~PHOTON_SEEN);
+        count_seen(r.caustics, cell & ~PHOTON_SEEN, brought * asfloat(start.words.z));
     if (may2(MAY2_MANIFOLDS) && deposits == 1)
         count_owned(r.caustics.source, cell & ~PHOTON_SEEN);
 }

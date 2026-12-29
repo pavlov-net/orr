@@ -1,9 +1,10 @@
 // Caustics: light from the scene's lights reaching a surface's diffuse lobes through smooth
-// glass and mirrors, which next-event estimation's straight shadow rays never find and BSDF
-// rays find rarely. Photons leave the lights toward caster surfaces (sections the cook ranks
-// as casters, smoother than CHAIN_ROUGHNESS where the photon meets them), cross them by their
-// non-diffuse lobes and deposit where they next meet a surface with a diffuse lobe; path
-// vertices gather what was deposited around them by their diffuse albedo.
+// or slightly rough glass and metal, which next-event estimation's straight shadow rays
+// never find and BSDF rays find rarely. Photons leave the lights toward caster surfaces
+// (sections the cook ranks as casters, smoother than CHAIN_ROUGHNESS where the photon meets
+// them), cross them by their non-diffuse lobes and deposit where they next meet a surface
+// with a diffuse lobe; path vertices gather what was deposited around them by their diffuse
+// albedo.
 //
 // Real time keeps one grid per scene: cells on the world cache's absolute voxel keys, finer
 // (levels of 2^(base_cell_log2 + j) m by distance to the nearest focus, from a finest level that grows
@@ -32,6 +33,7 @@
 module caustics;
 
 import orr_shaders.abi;
+import orr_shaders.atomic;
 import orr_shaders.math;
 import orr_shaders.packing;
 import orr_shaders.random;
@@ -123,9 +125,9 @@ public static const float CAUSTIC_CUT = 0.5;
 // cells: a read there takes a cell drawn from those within CAUSTIC_WIDE edges, near ones more
 // often. One that no photon reaches is among them where the other takes under CAUSTIC_LONE_PHOTONS:
 // more than one photon in the shortest history gives, whose cell has only such cells around it.
-static const float CAUSTIC_FEW_PHOTONS = 0.5;
+static const float CAUSTIC_FEW_PHOTONS = 4.0;
 static const float CAUSTIC_LONE_PHOTONS = 0.2;
-static const float CAUSTIC_WIDE = 4.0;
+static const float CAUSTIC_WIDE = 8.0;
 
 // `PhotonGpu.next` of a list's last photon and `CausticsGpu.heads` of an empty cell.
 public static const uint PHOTON_END = 0xffffffff;
@@ -171,7 +173,7 @@ public struct CausticStatsGpu
     uint _pad2;
 }
 
-// Weight of the history of the photons' yields against a frame's.
+// Weight of the history of the photons' yield against a frame's.
 public static const float SOURCE_YIELD_HISTORY = 0.5;
 
 // `PhotonSourceGpu.aim`'s cells, and a cluster's cell where it found none in them, which a
@@ -201,9 +203,9 @@ public struct PhotonSourceGpu
     EyeInterior* interiors;
     // AIM_CELLS cells over caster clusters, by the voxel of a cluster's center, whose edge is a
     // share of its distance from the focus: this frame's photons started from the cell's
-    // clusters and those that deposited where the view read the frame before, the share of its
-    // photons that did as a running mean (f32 bits), and the frames since a caster list last
-    // held it.
+    // clusters, the light they brought where the view read the frame before (f32 bits,
+    // `count_seen`), that light per photon as a running mean (f32 bits), and the frames since a
+    // caster list last held it.
     uint4* aim;
     uint entry_count;
     float total;             // the last value of `cdf`
@@ -753,10 +755,11 @@ public void count_owned(PhotonSourceGpu* source, uint cell)
     InterlockedOr(c[3], AIM_OWNED);
 }
 
-// Counts a photon started from aim cell `cell` that deposited where the view reads.
-public void count_seen(CausticsGpu* g, uint cell)
+// Counts a photon started from aim cell `cell` that deposited where the view reads, `light` the
+// luminance of the flux it brought there from each m^2 of caster.
+public void count_seen(CausticsGpu* g, uint cell, float light)
 {
     InterlockedAdd(g.counters[CAUSTIC_SEEN], 1u);
     if (cell != AIM_NONE)
-        InterlockedAdd(((uint*)(g.source.aim + cell))[1], 1u);
+        atomic_add_f32((float*)(g.source.aim + cell) + 1, light);
 }

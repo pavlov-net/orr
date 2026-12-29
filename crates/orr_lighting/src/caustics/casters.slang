@@ -5,8 +5,8 @@
 // emitted clusters, an instance's caster set at the row its copy traces or the list its
 // traversal gathered), and the lists' clusters in blocks, `lists_weigh`, `lists_place` and
 // `lists_finish` write those lists' CDFs (`cluster_lists`) over the clusters whose material
-// casts, each by its area, its falloff from the nearest focus and the share of its aim cell's photons
-// that deposited where the view reads, `weigh` weighs every entry by its list's weight, builds
+// casts, each by its area, its falloff from the nearest focus and the light that a photon of its
+// aim cell brings where the view reads, `weigh` weighs every entry by its list's weight, builds
 // the entry CDF and sizes the frame's photons, and `interiors` walks each light out to find the
 // interiors that hold it.
 //
@@ -111,6 +111,13 @@ static const uint4 AIM_EMPTY = uint4(0, 0, 0xbf800000, 0);
 
 static const uint AIM_GROUP = 256;
 
+// About how many of its last photons an aim cell's yield is measured over, since the light that few
+// photons bring varies far more than how many of them arrive: a cell that takes many, of light that
+// has gone, soon knows.
+static const float AIM_YIELD_PHOTONS = 2048.0;
+// The most its history weighs against a frame's photons, however few, which finds new light.
+static const float AIM_YIELD_HISTORY = 0.95;
+
 // The least share of its photons a frame starts: a caustic coming into view converges as soon
 // under a 64th or a quarter, but a 64th finds its first deposits frames later, and a quarter
 // starts more photons than the caustics in view ask for.
@@ -173,10 +180,10 @@ float2 block_total(uint lane, float2 v)
     return r;
 }
 
-// One thread per aim cell: the last frame's photons folded into its yield, the share of those no
-// estimate owned that deposited where the view read, its counts started
-// over, and its eviction once no caster list has held it for AIM_LIFETIME frames, which leaves a
-// tombstone. A clear empties every cell.
+// One thread per aim cell: the last frame's photons folded into its yield, the light per photon that
+// those no estimate owned brought where the view read, its counts started over, and its eviction
+// once no caster list has held it for AIM_LIFETIME frames, which leaves a tombstone. A clear empties
+// every cell.
 [shader("compute")]
 [numthreads(AIM_GROUP, 1, 1)]
 void aim(uint3 id: SV_DispatchThreadID)
@@ -198,8 +205,9 @@ void aim(uint3 id: SV_DispatchThreadID)
     c.w &= ~AIM_OWNED;
     if (c.x > 0 || owned)
     {
-        float frame = c.x > 0 ? float(c.y) / float(c.x) : 0.0;
-        y = y < 0.0 ? frame : lerp(frame, y, SOURCE_YIELD_HISTORY);
+        float n = float(c.x);
+        float frame = c.x > 0 ? asfloat(c.y) / n : 0.0;
+        y = y <= 0.0 ? frame : lerp(frame, y, min(AIM_YIELD_PHOTONS / (AIM_YIELD_PHOTONS + n), AIM_YIELD_HISTORY));
     }
     if (c.w >= AIM_LIFETIME)
     {
