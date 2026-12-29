@@ -10,9 +10,9 @@ use orr_gpu::{
     TextureIndex, TextureMemory, TextureUsage,
 };
 use orr_scene::{
-    ArenaRequest, ArenaTexture, DEPTH_CHANGE, GBufferGpu, HitTableWriter, JobResult, LightTables,
-    Loading, MaterialId, RasterGpu, SceneFeatures, SceneRoot, Span, Urgency, ViewArena,
-    ViewConstants, ViewDesc, ViewStep,
+    ArenaRequest, ArenaTexture, DEPTH_CHANGE, GBufferGpu, GlowRange, HitTableWriter, JobResult,
+    LightTables, Loading, MaterialId, RasterGpu, SceneFeatures, SceneRoot, Span, Urgency,
+    ViewArena, ViewConstants, ViewDesc, ViewStep,
 };
 
 use crate::caustics::PhotonMap;
@@ -1252,6 +1252,9 @@ pub struct ViewPass {
     /// The view dispatch keeps what [`LightingKernels::record_frosted_glass`] reads: set while
     /// ray reconstruction reads a depth-of-field guide.
     pub frosted_glass: bool,
+    /// The range [`LightingKernels::record_guides`] fits the albedo guides and the radiance of
+    /// surfaces that glow into; [`None`] leaves the radiance and stops the albedos at 1.
+    pub glow: Option<GlowRange>,
     /// The view keeps a front layer for each pixel ([`LightingView::overlay_depth`]), which
     /// [`LightingKernels::record_overlay_front`] resolves: set while output's
     /// transparency-aware circle of confusion and velocity are on. `false` frees it.
@@ -3408,6 +3411,11 @@ impl LightingKernels {
         };
         let slot = (pass.frame % FRAME_SLOTS as u64) as usize;
         let dof_guide = view.depth_of_field_guide_storage();
+        let glow = pass.glow.unwrap_or(GlowRange {
+            albedo: 0.0,
+            divisor: 1.0,
+            radiance: 0.0,
+        });
         let storage =
             |t: &Option<ArenaTexture>| t.as_ref().map_or(StorageImageIndex::NONE, |t| t.storage(0));
         let root = view.guide_roots.write(
@@ -3430,9 +3438,9 @@ impl LightingKernels {
                 motion_roughness: lighting.guides.specular_motion_roughness,
                 debug,
                 dielectric_depth: dielectric_depth(lighting),
-                _pad0: 0,
-                _pad1: 0,
-                _pad2: 0,
+                glow_albedo: glow.albedo,
+                glow_divisor: glow.divisor,
+                glow_radiance: glow.radiance,
             },
         );
         let [w, h] = view.extent;
