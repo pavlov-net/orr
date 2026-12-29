@@ -279,11 +279,6 @@ impl SupportSet {
         self.late(kernel).get()
     }
 
-    /// What the set's pipelines may meet.
-    pub(crate) fn may(&self) -> u128 {
-        self.may
-    }
-
     fn holds(&self, runs: Runs) -> bool {
         runs.kernels().all(|k| self.get(k).is_some())
     }

@@ -13,13 +13,14 @@ use orr_scene::{MaterialId, SceneFeatures};
 
 use crate::launch::{ListedLaunches, PathPipeline};
 use crate::scene::{FRAME_SLOTS, Ring, Roots};
+use crate::shaders::froxels::FROXEL_BATCHES;
 use crate::shaders::media::{aerial, froxel};
+use crate::shaders::rays::JOB_USER_BITS;
 use crate::shaders::types::{
     EyeColumn, EyeInterior, FroxelBatch, FroxelLights, FroxelQueue, FroxelRays, FroxelRoot,
     FroxelVolume, FroxelWalkList, LaunchHeader, LayerGuide, MediaApplyRoot, ParticleLighting,
     PathRoot, RayJob, RayList, ShadowFull, ShadowResult, ShadowTraceRoot,
 };
-use crate::specialize::scene_bit;
 use crate::support::{FROXEL_LIGHT, Masked, MaskedFrame};
 use crate::view::{LightingDebugView, LightingView, NO_MATERIAL, ViewLighting, ViewPass};
 use crate::{CompilePipeline, Error, KernelSet, SceneLighting, pipeline};
@@ -44,8 +45,8 @@ const SMOKE_WORDS: u32 = 8;
 /// `froxels`' `EYE_CROSSING_SLOTS`.
 const EYE_CROSSING_SLOTS: u32 = 9;
 
-/// `froxels`' `FROXEL_BATCHES`.
-const BATCHES: usize = 2;
+/// Batches of the light pass, one after the other.
+const BATCHES: usize = FROXEL_BATCHES as usize;
 
 /// `camera_media`'s `MEDIA_*`.
 const MEDIA_COMPOSE: u32 = 0;
@@ -190,6 +191,8 @@ struct LightNeeds {
     interiors: bool,
     /// The thin tracer may leave a ray to the full handling, or a job may walk.
     retraces: bool,
+    /// A local winner's emitter may pass its light through a coat or fuzz.
+    view_layers: bool,
     /// Its jobs whose light comes through the surfaces of solid glass walk, this many to a launch.
     walk_slots: Option<u32>,
 }
@@ -208,6 +211,8 @@ struct LightRecords {
     /// Per shadow ray, with room for `Shape::rays` per froxel: its job and its result.
     jobs: Allocation<RayJob>,
     results: Allocation<ShadowResult>,
+    /// Per listed froxel, what its local winner's coat and fuzz pass.
+    view_layers: Option<Allocation<[f32; 3]>>,
     interiors: Option<InteriorRecords>,
     retraces: Option<RetraceRecords>,
     walks: Option<WalkRecords>,
@@ -251,6 +256,11 @@ impl LightRecords {
     /// The records every light pass of `shape` needs.
     fn new(device: &Device, shape: Shape) -> Result<Self, Error> {
         let froxels = batch_froxels(shape.grid);
+        if froxels > 1 << JOB_USER_BITS {
+            return Err(Error::Settings(
+                "the view's extent and media.slices must give at most 2^27 froxels",
+            ));
+        }
         let rays = froxels * u64::from(shape.rays);
         let kind = MemoryKind::DeviceLocal;
         Ok(Self {
@@ -260,6 +270,7 @@ impl LightRecords {
             rays: device.gpu_malloc(kind, froxels, "froxel rays")?,
             jobs: device.gpu_malloc(kind, rays, "froxel ray jobs")?,
             results: device.gpu_malloc(kind, rays, "froxel ray results")?,
+            view_layers: None,
             interiors: None,
             retraces: None,
             walks: None,
@@ -290,6 +301,9 @@ impl LightRecords {
                     "froxel column crossings",
                 )?,
             });
+        }
+        if needs.view_layers && self.view_layers.is_none() {
+            self.view_layers = Some(device.gpu_malloc(kind, froxels, "froxel view layers")?);
         }
         if needs.retraces && self.retraces.is_none() {
             self.retraces = Some(RetraceRecords {
@@ -767,8 +781,8 @@ impl MediaKernels {
     }
 
     /// The froxel passes' root of `pass` for batch `b` of the light pass, with no targets while
-    /// `media` holds none: what the order pass alone reads. The light pass finds the interiors around its sample points where
-    /// `interiors`, and its jobs walk where `walking`.
+    /// `media` holds none: what the order pass alone reads. The light pass takes what its frame
+    /// `needs`, and its jobs walk where `walking`.
     #[allow(clippy::too_many_arguments)]
     fn root(
         &self,
@@ -777,7 +791,7 @@ impl MediaKernels {
         scene: &SceneLighting,
         pass: &ViewPass,
         lighting: &ViewLighting,
-        interiors: bool,
+        needs: LightNeeds,
         walking: bool,
     ) -> FroxelRoot {
         let settings = &lighting.media;
@@ -786,7 +800,7 @@ impl MediaKernels {
         let light = v.and_then(|v| v.light.as_ref());
         let interiors = light
             .and_then(|l| l.interiors.as_ref())
-            .filter(|_| interiors);
+            .filter(|_| needs.interiors);
         let (cur, prev) = (media.current, 1 - media.current);
         let store = |t: Option<&Volume>| t.map_or(StorageImageIndex::NONE, |t| t.store);
         // This frame's storage view and the last frame's sampled view.
@@ -830,8 +844,6 @@ impl MediaKernels {
             ap_range: settings.ap_range,
             camera_medium: lighting.camera_medium.map_or(NO_MATERIAL, |m| m.0),
             _pad0: 0,
-            _pad1: 0,
-            _pad2: 0,
             arrival,
             arrival_history,
             seed_yield,
@@ -845,6 +857,10 @@ impl MediaKernels {
             }),
             around: interiors.map_or(GpuPtr::NULL, |i| i.around.gpu()),
             rays: light.map_or(GpuPtr::NULL, |l| l.rays.gpu()),
+            view_layers: light
+                .and_then(|l| l.view_layers.as_ref())
+                .filter(|_| needs.view_layers)
+                .map_or(GpuPtr::NULL, Allocation::gpu),
             trace: media.trace_roots.at(slot * BATCHES + b),
             walks: light
                 .and_then(|l| l.walks.as_ref())
@@ -984,6 +1000,7 @@ impl MediaKernels {
             retraces: holds(SceneFeatures::LAYERS)
                 || holds(SceneFeatures::MEDIUM_PROXIES)
                 || walks.is_some(),
+            view_layers: holds(SceneFeatures::COATED_EMITTERS),
             walk_slots: walks.as_ref().map(|w| w.slots),
         };
         if readers.any() {
@@ -1049,7 +1066,7 @@ impl MediaKernels {
         let roots = [0, 1].map(|b| {
             let trace = Self::trace_root(media, b, scene, pass);
             let trace = media.trace_roots.write(slot * BATCHES + b, trace);
-            let root = self.root(media, b, scene, pass, lighting, needs.interiors, walking);
+            let root = self.root(media, b, scene, pass, lighting, needs, walking);
             (media.roots.write(slot * BATCHES + b, root), trace)
         });
         let (root, _) = roots[0];
@@ -1132,7 +1149,7 @@ impl MediaKernels {
                 lists(list);
                 // A winner's emitter may pass its light through a coat or fuzz, which its own
                 // kernel weighs.
-                if set.may() & scene_bit(SceneFeatures::COATED_EMITTERS) != 0 {
+                if needs.view_layers {
                     stage(list, "froxel view");
                     list.dispatch_indirect(kernel(Masked::FroxelView), root, froxels);
                     step(list);
