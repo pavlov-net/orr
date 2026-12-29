@@ -18,7 +18,7 @@ const HEADLESS_FRAMES: u64 = 120;
 fn main() {
     let options = Options::from_args();
     if let Some(c) = capture(&options) {
-        options.save(&c, "dense-vegetation");
+        options.save("dense-vegetation", |path| c.save_png(path));
     }
     assert_clean();
 }

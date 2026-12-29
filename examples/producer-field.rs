@@ -46,7 +46,7 @@ const ORBIT_RATE: f64 = 0.12;
 fn main() {
     let options = Options::from_args();
     if let Some(c) = run(&options) {
-        options.save(&c, "producer-field");
+        options.save("producer-field", |path| c.save_png(path));
     }
     assert_clean();
 }

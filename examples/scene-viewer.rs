@@ -10,7 +10,7 @@
 //! `examples/usd/glass_bar.usda`, a bar with many glasses, whose `doc` names its cameras.
 //!
 //! `scene-viewer SCENE [--asset NAME] [--camera NAME] [--subdivision HOW] [--width W] [--fog
-//! DENSITY,FALLOFF] [--no-reconstruction] [--reference] [--photons N] [--ev100 EV] [--speed M/S]
+//! DENSITY,FALLOFF] [--reference] [--photons N] [--ev100 EV] [--speed M/S]
 //! [--frames N] [--headless] [--out file.png] [--shots FILE] [--record FILE [--path FILE]]
 //! [--reconstruction off|native|upscale|quality|balanced|performance|ultra-performance]`: `.usd`, `.usda`, `.usdc` and `.usdz`
 //! files cook as USD, `.gltf` and `.glb` as glTF, and an `.orr` file is a pack, of which `--asset`
@@ -21,8 +21,8 @@
 //! control faces. The image is `W` pixels wide, 1920 unless told otherwise, and as tall as the
 //! camera's aspect makes it, 16:9 where the camera leaves it to the output. `--fog` adds height fog
 //! whose extinction at the ground is `DENSITY` per meter, falling by e over `FALLOFF` m.
-//! `--no-reconstruction` shows real time's own frames, without ray reconstruction, and
-//! `--reconstruction` has it upscale from a smaller size. `--photons` sets
+//! `--reconstruction off` shows real time's own frames, without ray reconstruction, and its other
+//! values have it upscale from a smaller size. `--photons` sets
 //! the reference's caustic photons each frame, 0 leaving caustics to BSDF rays. `--ev100` fixes the
 //! exposure, which is automatic without it. Headless runs render [`HEADLESS_FRAMES`] frames, or
 //! [`REFERENCE_FRAMES`] with `--reference`, unless told otherwise, and write the last as a PNG; a
@@ -82,7 +82,7 @@ use orr_atmosphere::{
     Aerosol, Atmosphere, AtmosphereState, HeightFog, MAX_FOLDED_LIGHTS, MAX_SKY_LIGHTS,
 };
 use orr_cook::{ArchiveSpec, AssetSpec, GltfSettings, Manifest, Source, Subdivision, UsdSettings};
-use orr_examples::film::Film;
+use orr_examples::film::{self, Film};
 use orr_examples::fly::{Camera, note_view};
 use orr_examples::linked::KERNELS;
 use orr_examples::overlay::Overlay;
@@ -92,7 +92,7 @@ use orr_examples::scene::{FOV_Y, angles, direction, sun};
 use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
     Options, assert_clean, device, enable_reconstruction, entries, entry_head, fixed_time,
-    mount_at, read_blob, save_png,
+    mount_at, read_blob, save,
 };
 
 const HEADLESS_FRAMES: u64 = 240;
@@ -129,16 +129,16 @@ const FOG: HeightFog = HeightFog {
 
 fn main() {
     let options = Options::from_args_or_record();
+    let path = CameraPath::from_options(&options);
+    let seconds = path.as_ref().map_or(ORBIT_SECONDS, CameraPath::seconds);
+    let mut film = Film::new(&options, seconds);
     let scene_path = scene_path(&options);
     let width: u32 = options
         .value("--width")
         .map_or(WIDTH, |w| w.parse().expect("--width takes a pixel count"));
     let fog = options.value("--fog").map(parse_fog);
     let shots = options.value("--shots").map(|path| {
-        assert!(
-            options.headless || options.record.is_some(),
-            "--shots renders headless"
-        );
+        assert!(options.headless, "--shots renders headless");
         read_shots(Path::new(path))
     });
     let reference = options.has("--reference");
@@ -147,10 +147,6 @@ fn main() {
         .map_or_else(Exposure::default, |e| Exposure::Manual {
             ev100: e.parse().expect("--ev100 takes a number"),
         });
-
-    let path = CameraPath::from_options(&options);
-    let seconds = path.as_ref().map_or(ORBIT_SECONDS, CameraPath::seconds);
-    let mut film = Film::new(&options, seconds);
 
     let speed: f32 = options.value("--speed").map_or(WALK_SPEED, |s| {
         s.parse().expect("--speed takes a number of m/s")
@@ -174,12 +170,13 @@ fn main() {
     }
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     // A windowed run can switch to real time and ray reconstruction later.
-    let wants_reconstruction = !reference && !options.has("--no-reconstruction");
-    let reconstruct = match options.value("--reconstruction") {
+    let asked = options.value("--reconstruction");
+    let wants_reconstruction = !reference && asked != Some("off");
+    // What the panel turns on, too.
+    let reconstruct = match asked {
+        None | Some("off") => Reconstruction::Dlaa,
         Some(_) => options.reconstruction(),
-        None => Reconstruction::Dlaa,
     };
-    let wants_reconstruction = wants_reconstruction && reconstruct != Reconstruction::Off;
     let reconstruction_available =
         (wants_reconstruction || options.windowed()) && enable_reconstruction(&mut renderer);
     let reconstruction = reconstruction_available && wants_reconstruction;
@@ -293,13 +290,14 @@ fn main() {
             telemetry: None,
         }
     });
-    let mut display = match (&window, &mut film) {
-        (Some(w), _) => {
-            Some(w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight))
-        }
-        (None, Some(film)) => Some(film.open_display(gpu, extent, desc.frames_in_flight)),
-        (None, None) => None,
-    };
+    let mut display = film::open_display(
+        window.as_ref(),
+        film.as_mut(),
+        gpu,
+        &DisplayRequest::default(),
+        extent,
+        desc.frames_in_flight,
+    );
     let scene = renderer
         .create_scene(&SceneDesc::default(), &SceneLightingSettings::default())
         .expect("scene");
@@ -546,9 +544,8 @@ fn main() {
         }
         rendered = i + 1;
         frame += 1;
-        let time = match &mut film {
+        let time = match &film {
             Some(film) => {
-                film.update(&renderer);
                 let time = film.time(i);
                 FrameTime {
                     absolute: before_film + time.absolute,
@@ -557,16 +554,15 @@ fn main() {
             }
             None => fixed_time(frame),
         };
-        let mut f = renderer
-            .begin_frame(FrameDesc {
+        let mut f = film::begin_frame(
+            film.as_mut(),
+            &mut renderer,
+            FrameDesc {
                 time,
                 scenes: &listed,
                 display: display.as_mut(),
-            })
-            .expect("begin frame");
-        if let Some(film) = &mut film {
-            film.begin(&mut f);
-        }
+            },
+        );
         let id = f.id();
         if let Some(p) = panel.as_mut() {
             p.telemetry = f.exposure_telemetry(history);
@@ -679,7 +675,7 @@ fn main() {
                 .screenshots(history, id)
                 .pop()
                 .expect("the shot's screenshot");
-            save_png(&image.srgb8(), &shots[k].out);
+            save(&shots[k].out, |path| image.save(path));
         }
     }
 
@@ -704,10 +700,9 @@ fn main() {
     }
     let captured = last
         .filter(|_| capture && !options.headless)
-        .and_then(|(id, _)| renderer.screenshots(history, id).pop())
-        .map(|shot| shot.srgb8());
+        .and_then(|(id, _)| renderer.screenshots(history, id).pop());
     if let Some(c) = captured {
-        options.save(&c, "scene-viewer");
+        options.save("scene-viewer", |path| c.save(path));
     }
     drop(panel);
     drop(average);
@@ -1081,7 +1076,7 @@ fn read_shots(path: &Path) -> Vec<Shot> {
 /// The scene's path: the first of the example's own arguments that is neither a flag nor a
 /// flag's value.
 fn scene_path(options: &Options) -> PathBuf {
-    const TAKE_VALUES: [&str; 12] = [
+    const TAKE_VALUES: [&str; 13] = [
         "--asset",
         "--camera",
         "--width",
@@ -1093,6 +1088,7 @@ fn scene_path(options: &Options) -> PathBuf {
         "--reconstruction",
         "--path",
         "--fps",
+        "--ffmpeg",
         "--settle",
     ];
     let mut args = options.rest.iter();

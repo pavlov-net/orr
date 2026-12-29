@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use orr_gpu::{
     self, Allocation, CommandList, Device, Format, GpuBusy, Hazards, HdrMetadata, ImageSlots,
@@ -29,9 +29,6 @@ use crate::{
     FrameGenerationMode, InterpolationCheck, ResolvedDisplay, Result, UiLayer, UiPass,
 };
 
-/// How long the present thread waits for a compose root's previous submit, which is a frame
-/// slot's worth of frames old, or for a frame's generated images.
-pub(crate) const ROOT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Swapchain images without frame generation; with it, at least the largest batch plus one.
 const MIN_IMAGES: u32 = 5;
 /// Frames whose cost the present thread reports and `Dynamic` has not read yet.
@@ -190,7 +187,6 @@ pub(crate) struct Job {
     slot: usize,
     pub(crate) after: TimelinePoint,
     pub(crate) display: ResolvedDisplay,
-    pub(crate) extent: [u32; 2],
     mode: PresentMode,
     source: Option<TextureIndex>,
     /// The UI layers the frame drew: one for every presented image, or one per presented
@@ -451,7 +447,7 @@ impl Display {
         if gpu.queue(QueueKind::Present).is_none() {
             return Err(Error::Thread("no Present queue on the device".into()));
         }
-        let (screen, received) = Offscreen::new(gpu, images);
+        let (screen, received) = Offscreen::new(gpu, extent, images);
         let display = Self::with_screen(
             gpu,
             Screen::Offscreen(screen),
@@ -994,7 +990,6 @@ impl Display {
             slot: b.slot,
             after,
             display: b.display,
-            extent: b.extent,
             mode: self.request.present_mode(),
             source: s
                 .backbuffer_written
@@ -1237,6 +1232,7 @@ impl Presenter {
             .device
             .queue(QueueKind::Present)
             .expect("a display needs the Present queue");
+        let patience = self.device.caps().patience();
         let (swapchain, shown) = match &mut self.screen {
             Screen::Window {
                 swapchain, format, ..
@@ -1248,7 +1244,7 @@ impl Presenter {
                 }
                 let own = presented_images(&[], job.source, &job.ui)[0];
                 let point = screen.present(queue, &self.compose, &mut roots[0].0, job, own)?;
-                presented.extent = job.extent;
+                presented.extent = screen.extent();
                 return Ok((presented, point.into_iter().collect()));
             }
         };
@@ -1267,7 +1263,7 @@ impl Presenter {
         if let Some((check, flag)) = &job.flag {
             let _zone = orr_gpu::zone!("wait for interpolation check");
             // The frame's evaluates set the flag.
-            queue.wait(job.after, ROOT_TIMEOUT)?;
+            queue.wait(job.after, patience)?;
             interpolated = !check(flag);
         }
         let generated = if interpolated { job.generated.len() } else { 0 };
@@ -1286,7 +1282,7 @@ impl Presenter {
             // Everything that can fail before the submit runs before the acquire.
             if let Some(p) = last.take() {
                 let _zone = orr_gpu::zone!("wait for compose root");
-                queue.wait(p, ROOT_TIMEOUT)?;
+                queue.wait(p, patience)?;
             }
             let mut list = queue.command_list()?;
             let acquire = orr_gpu::zone!("acquire");

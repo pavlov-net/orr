@@ -53,7 +53,7 @@ fn cube() -> Vec<basics::CubeVertex> {
 fn main() {
     let options = Options::from_args();
     let capture = run(&options);
-    options.save(&capture, "gpu-basics");
+    options.save("gpu-basics", |path| capture.save_png(path));
     assert_clean();
 }
 

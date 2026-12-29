@@ -148,7 +148,7 @@ fn main() {
             if options.out.is_some()
                 && let Some(shot) = bench.last_display.take()
             {
-                orr_examples::save_png(&shot.srgb8(), &stem.with_extension("png"));
+                orr_examples::save(&stem.with_extension("png"), |path| shot.save(path));
             }
         }
     }

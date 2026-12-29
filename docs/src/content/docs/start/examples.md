@@ -82,7 +82,7 @@ Useful flags for `scene-viewer`:
 - `--asset NAME`: pick the scene to view from a pack that holds several.
 - `--camera NAME`: select a camera by name or USD prim suffix.
 - `--reference`: render the unbiased accumulation reference instead of real-time mode.
-- `--no-reconstruction`: inspect raw real-time path tracing without denoising.
+- `--reconstruction off`: inspect raw real-time path tracing without denoising.
 - `--ev100 EV`: lock exposure to a manual EV100 instead of auto exposure.
 - `--speed M/S`: how fast the keys move, 2 m/s by default; raise it for a large world.
 - `--headless --out preview.png`: render offscreen without opening a window and save a PNG.
@@ -113,30 +113,31 @@ take:
   textures stream in, exposure adapts, and ray reconstruction gathers its history.
 - `--readout`: show the GPU's and CPU's time per frame in the film.
 - `--hdr`: record HDR10 (PQ, Rec.2020, 10 bits) instead of SDR.
+- `--ffmpeg FILE`: the `ffmpeg` to use, where it isn't on your `PATH`.
 - `--path FILE`: the camera's path, in `scene-viewer`, `sponza`, `terrain`, and `nvidia-forest`.
 
-Videos need [`ffmpeg`](https://ffmpeg.org/) on your `PATH`, built with x264 (with x265 for `--hdr`), as
-most builds are. Images need nothing. Until a film is whole its name has `partial` in it, such as
+Videos need [`ffmpeg`](https://ffmpeg.org/) 7.1 or newer, on your `PATH` or named with `--ffmpeg`,
+built with x264 or OpenH264, or with x265 for `--hdr`. Most builds have all three, and Houdini's has
+only OpenH264. Images need no `ffmpeg`. Until a film is whole its name has `partial` in it, such as
 `film.partial.mp4`, so you can tell what an interrupted run left.
 
 ### The camera's path
 
 Without `--path`, `scene-viewer` circles the scene once, or holds still at the camera `--camera` names,
 and `sponza`, `terrain`, and `nvidia-forest` walk ahead from their view. A path is a text file with a
-line for each camera on the way. A line is the time in seconds, the camera's position, the point it
-looks at, and its vertical field of view in degrees:
+line for each camera on the way: the time in seconds, and a `--view` value, which is the camera's
+position, then its yaw, pitch and vertical field of view in degrees:
 
 ```text
-# seconds  position       looks at      field of view
-0          8,1.2,-0.4     -10,2.1,-0.4  60
-4          2,1.6,-0.2     -10,3,-0.2    60
-8          -4,3.5,0.2     -11,5,0       65
+# seconds  x,y,z,yaw,pitch,fov
+0          8,1.2,-0.4,90,2.9,60
+4          2,1.6,-0.2,90,6.7,60
+8          -4,3.5,0.2,88.4,12.1,65
 ```
 
-Or it is the time and a `--view` value, `x,y,z,yaw,pitch,fov`, on every line. These examples write such
-values for you: fly to a place in a window and press `L` in `scene-viewer` and `sponza`, `P` in
-`terrain`, or `C` in `nvidia-forest`. The camera moves smoothly through the lines and passes each at
-its time. In `terrain`, heights are above the ground.
+The examples write these values for you: fly to a place in a window and press `L` in `scene-viewer`
+and `sponza`, `P` in `terrain`, or `C` in `nvidia-forest`. The camera moves smoothly through the
+lines and passes each at its time. In `terrain`, heights are above the ground.
 
 ### What the times mean
 

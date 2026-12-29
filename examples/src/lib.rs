@@ -3,6 +3,7 @@
 
 #![allow(missing_docs, reason = "not an API")]
 
+use std::io;
 use std::path::{Path, PathBuf};
 #[cfg(feature = "nsight-perf")]
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -525,9 +526,9 @@ impl Options {
         }
     }
 
-    /// Writes `image` to [`Options::out_path`].
-    pub fn save(&self, image: &Srgb8Image, name: &str) {
-        save_png(image, &self.out_path(name));
+    /// Has `write` write the image to [`Options::out_path`].
+    pub fn save(&self, name: &str, write: impl FnOnce(&Path) -> io::Result<()>) {
+        save(&self.out_path(name), write);
     }
 
     /// `out`, or `<name>.png` beside the executable.
@@ -571,12 +572,15 @@ pub fn srgb8_image(size: [u32; 2], words: &Allocation<u32>) -> Srgb8Image {
     }
 }
 
+/// Has `write` write an image to `path`, and logs that it did.
+pub fn save(path: &Path, write: impl FnOnce(&Path) -> io::Result<()>) {
+    write(path).unwrap_or_else(|e| panic!("writing {}: {e}", path.display()));
+    log::info!("wrote {}", path.display());
+}
+
 /// Writes `image` to the PNG `path`, and logs that it did.
 pub fn save_png(image: &Srgb8Image, path: &Path) {
-    image
-        .save_png(path)
-        .unwrap_or_else(|e| panic!("writing {}: {e}", path.display()));
-    log::info!("wrote {}", path.display());
+    save(path, |path| image.save_png(path));
 }
 
 /// Linear Rec.709 `c`, the space the examples state their colors in, as the linear Rec.2020 the
@@ -618,7 +622,7 @@ pub fn gray_png(path: &Path, n: u32, f: impl Fn(f32, f32) -> u8) {
         .collect();
     let file =
         std::fs::File::create(path).unwrap_or_else(|e| panic!("creating {}: {e}", path.display()));
-    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), n, n);
+    let mut enc = png::Encoder::new(io::BufWriter::new(file), n, n);
     enc.set_color(png::ColorType::Grayscale);
     enc.set_depth(png::BitDepth::Eight);
     enc.write_header()

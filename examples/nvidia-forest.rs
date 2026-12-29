@@ -34,7 +34,7 @@ use orr::gpu::{Format, MemoryKind, QueueKind, TextureDesc, TextureMemory, Textur
 use orr::lighting::{SceneLightingSettings, ViewLighting};
 use orr::math::{DVec3, Mat4, Vec2, Vec3};
 use orr::output::{
-    DisplayRequest, Exposure, LocalExposure, Reconstruction, ScreenshotRequest, Srgb8Image, UiPass,
+    DisplayRequest, Exposure, LocalExposure, Reconstruction, Screenshot, ScreenshotRequest, UiPass,
     ViewOutput,
 };
 use orr::pack::Archive;
@@ -45,7 +45,7 @@ use orr::scene::{
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_atmosphere::{Atmosphere, AtmosphereState};
 use orr_examples::fetch::TempDir;
-use orr_examples::film::Film;
+use orr_examples::film::{self, Film};
 use orr_examples::fly::{Camera, note_view};
 use orr_examples::linked_forest::KERNELS;
 use orr_examples::path::{AHEAD_SECONDS, CameraPath};
@@ -105,7 +105,7 @@ fn main() {
     init_logging();
     let options = Options::from_args_or_record();
     if let Some(c) = run(&options) {
-        options.save(&c, "nvidia-forest");
+        options.save("nvidia-forest", |path| c.save(path));
     }
     // A cook alone makes no device.
     if !options.has("--cook-only") {
@@ -147,7 +147,7 @@ fn report(samples: &[orr::scene::FrameStats]) {
 
 /// Runs the example; headless runs and windowed runs with `--out` and `--frames` return their
 /// last frame.
-fn run(options: &Options) -> Option<Srgb8Image> {
+fn run(options: &Options) -> Option<Screenshot> {
     let dir = options
         .value("--scene")
         .expect("--scene DIR names the pack");
@@ -187,12 +187,13 @@ fn run(options: &Options) -> Option<Srgb8Image> {
     });
     let view = options.value("--view").map(Camera::parse);
     let mut camera = view.or(standing).unwrap_or(config.camera);
-    let way = film.is_some().then(|| {
-        let start = camera.position;
-        let start = ground.height(start.x, start.z);
-        flight.unwrap_or_else(|| {
-            CameraPath::ahead(&camera).lifted(|x, z| ground.height(x, z) - start)
-        })
+    let way = film.is_some().then(|| match flight {
+        // A path of its own is in the world's heights, and a walk ahead follows the ground.
+        Some(flight) => (flight, None),
+        None => {
+            let height = ground.height(camera.position.x, camera.position.z);
+            (CameraPath::ahead(&camera), Some(height))
+        }
     });
 
     let gpu = device();
@@ -215,11 +216,14 @@ fn run(options: &Options) -> Option<Srgb8Image> {
         vsync: !options.has("--no-vsync"),
         ..DisplayRequest::default()
     };
-    let mut display = match (&window, &mut film) {
-        (Some(w), _) => Some(w.open_display(gpu, &request, desc.frames_in_flight)),
-        (None, Some(film)) => Some(film.open_display(gpu, extent, desc.frames_in_flight)),
-        (None, None) => None,
-    };
+    let mut display = film::open_display(
+        window.as_ref(),
+        film.as_mut(),
+        gpu,
+        &request,
+        extent,
+        desc.frames_in_flight,
+    );
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     let mut frame_generation = FrameGenerationSwitch::new(display.as_mut(), options);
     let reconstruction = options.reconstruction();
@@ -345,8 +349,11 @@ fn run(options: &Options) -> Option<Srgb8Image> {
         let t = options.clock(film.as_ref(), i, started);
         let before = std::mem::replace(&mut previous, t);
         let dt = t - before;
-        if let (Some(film), Some(way)) = (&film, &way) {
+        if let (Some(film), Some((way, start))) = (&film, &way) {
             camera = way.at(film.film_seconds(i));
+            if let Some(start) = start {
+                camera.position.y += ground.height(camera.position.x, camera.position.z) - start;
+            }
         }
         if let Some(w) = window.as_mut() {
             if !w.pump_showing_paths(&renderer) {
@@ -371,19 +378,15 @@ fn run(options: &Options) -> Option<Srgb8Image> {
             absolute: fixed_time(frame + 1).absolute + t,
             delta: dt as f32,
         };
-        if let Some(film) = &mut film {
-            film.update(&renderer);
-        }
-        let mut f = renderer
-            .begin_frame(FrameDesc {
+        let mut f = film::begin_frame(
+            film.as_mut(),
+            &mut renderer,
+            FrameDesc {
                 time,
                 scenes: &listed,
                 display: display.as_mut(),
-            })
-            .expect("begin frame");
-        if let Some(film) = &mut film {
-            film.begin(&mut f);
-        }
+            },
+        );
         let id = f.id();
         let (extent, target) = match (&headless_target, f.display()) {
             (Some(t), _) => (extent, ViewTarget::Texture(t)),
@@ -480,8 +483,7 @@ fn run(options: &Options) -> Option<Srgb8Image> {
     }
     let captured = last
         .filter(|_| capture)
-        .and_then(|(id, _)| renderer.screenshots(history, id).pop())
-        .map(|shot| shot.srgb8());
+        .and_then(|(id, _)| renderer.screenshots(history, id).pop());
     drop(headless_target);
     drop(sky);
     drop(soil);

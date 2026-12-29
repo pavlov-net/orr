@@ -19,11 +19,11 @@ use orr::math::Vec3;
 use orr::math::camera::rh::view;
 use orr::output::{
     AccumulatedImage, Accumulator, DisplayRequest, ExposureTelemetry, HookPass, ResolvedDisplay,
-    ScreenshotRequest, Srgb8Image, ViewOutput,
+    Screenshot, ScreenshotRequest, ViewOutput,
 };
 use orr::scene::{FrameTime, Lens, Projection, RendererDesc, TextureFilter};
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
-use orr_examples::film::Film;
+use orr_examples::film::{self, Film};
 use orr_examples::linked::KERNELS;
 use orr_examples::overlay::Overlay;
 use orr_examples::scene::{FOV_Y, Showcase, TARGET, orbit_eye};
@@ -46,13 +46,13 @@ const REFERENCE_DEPTH: u32 = 64;
 fn main() {
     let options = Options::from_args_or_record();
     if let Some(c) = run(&options) {
-        options.save(&c, "viewer");
+        options.save("viewer", |path| c.save(path));
     }
     assert_clean();
 }
 
 /// Runs the example; headless runs and runs with `--out` return their last frame.
-pub(crate) fn run(options: &Options) -> Option<Srgb8Image> {
+pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     let mut film = Film::new(options, FILM_SECONDS);
     let gpu = device();
     let mut window = options
@@ -62,15 +62,14 @@ pub(crate) fn run(options: &Options) -> Option<Srgb8Image> {
         kernels: &KERNELS,
         ..RendererDesc::default()
     };
-    let mut display = match (&window, &mut film) {
-        (Some(w), _) => {
-            Some(w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight))
-        }
-        (None, Some(film)) => {
-            Some(film.open_display(gpu, options.extent([1920, 1080]), desc.frames_in_flight))
-        }
-        (None, None) => None,
-    };
+    let mut display = film::open_display(
+        window.as_ref(),
+        film.as_mut(),
+        gpu,
+        &DisplayRequest::default(),
+        options.extent([1920, 1080]),
+        desc.frames_in_flight,
+    );
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     let reference = options.has("--reference");
     if !options.headless && !reference {
@@ -145,19 +144,15 @@ pub(crate) fn run(options: &Options) -> Option<Srgb8Image> {
         };
         let eye = orbit_eye(angle);
 
-        if let Some(film) = &mut film {
-            film.update(&renderer);
-        }
-        let mut f = renderer
-            .begin_frame(FrameDesc {
+        let mut f = film::begin_frame(
+            film.as_mut(),
+            &mut renderer,
+            FrameDesc {
                 time,
                 scenes: &listed,
                 display: display.as_mut(),
-            })
-            .expect("begin frame");
-        if let Some(film) = &mut film {
-            film.begin(&mut f);
-        }
+            },
+        );
         let id = f.id();
         let telemetry = f.exposure_telemetry(history);
         let (extent, target) = match (&headless_target, f.display()) {
@@ -226,8 +221,7 @@ pub(crate) fn run(options: &Options) -> Option<Srgb8Image> {
     }
     let captured = last
         .filter(|_| capture)
-        .and_then(|(id, _)| renderer.screenshots(history, id).pop())
-        .map(|shot| shot.srgb8());
+        .and_then(|(id, _)| renderer.screenshots(history, id).pop());
     drop(average);
     drop(overlay);
     drop(headless_target);

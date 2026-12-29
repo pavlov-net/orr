@@ -32,7 +32,7 @@ use orr::gpu::{
 };
 use orr::lighting::{SceneLightingSettings, ViewLighting};
 use orr::math::{DVec3, Vec2, Vec3};
-use orr::output::{DisplayRequest, HookPass, ScreenshotRequest, Srgb8Image, UiPass, ViewOutput};
+use orr::output::{DisplayRequest, HookPass, Screenshot, ScreenshotRequest, UiPass, ViewOutput};
 use orr::pack::names::{self, ModelName};
 use orr::pack::{Archive, AssetId, Target};
 use orr::scene::{
@@ -45,7 +45,7 @@ use orr_animation::PoseKernels;
 use orr_atmosphere::presets::solar_disc;
 use orr_atmosphere::{Atmosphere, AtmosphereState, HeightFog};
 use orr_cook::{ArchiveSpec, AssetSpec, Manifest, Source, Subdivision, UsdSettings};
-use orr_examples::film::Film;
+use orr_examples::film::{self, Film};
 use orr_examples::fly::Camera;
 use orr_examples::linked::KERNELS;
 use orr_examples::mesh::MeshBuilder;
@@ -215,13 +215,13 @@ impl Setting {
 fn main() {
     let options = Options::from_args_or_record();
     if let Some(c) = run(&options) {
-        options.save(&c, "physics");
+        options.save("physics", |path| c.save(path));
     }
     assert_clean();
 }
 
 /// Runs the example; headless runs and runs with `--out` return their last frame.
-pub(crate) fn run(options: &Options) -> Option<Srgb8Image> {
+pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     let gpu = device();
     let setting = Setting::named(options.value("--setting").unwrap_or("yard"));
     let mut film = Film::new(options, FILM_SECONDS);
@@ -232,15 +232,14 @@ pub(crate) fn run(options: &Options) -> Option<Srgb8Image> {
         kernels: &KERNELS,
         ..RendererDesc::default()
     };
-    let mut display = match (&window, &mut film) {
-        (Some(w), _) => {
-            Some(w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight))
-        }
-        (None, Some(film)) => {
-            Some(film.open_display(gpu, options.extent([1920, 1080]), desc.frames_in_flight))
-        }
-        (None, None) => None,
-    };
+    let mut display = film::open_display(
+        window.as_ref(),
+        film.as_mut(),
+        gpu,
+        &DisplayRequest::default(),
+        options.extent([1920, 1080]),
+        desc.frames_in_flight,
+    );
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     if !options.headless {
         enable_reconstruction(&mut renderer);
@@ -399,19 +398,15 @@ pub(crate) fn run(options: &Options) -> Option<Srgb8Image> {
             }
         }
 
-        if let Some(film) = &mut film {
-            film.update(&renderer);
-        }
-        let mut f = renderer
-            .begin_frame(FrameDesc {
+        let mut f = film::begin_frame(
+            film.as_mut(),
+            &mut renderer,
+            FrameDesc {
                 time,
                 scenes: &listed,
                 display: display.as_mut(),
-            })
-            .expect("begin frame");
-        if let Some(film) = &mut film {
-            film.begin(&mut f);
-        }
+            },
+        );
         let extent = f.display().map(|(_, extent)| extent);
         let pointer = window.as_ref().and_then(Window::cursor);
         let dragging = window.as_ref().is_some_and(Window::dragging);
@@ -539,8 +534,7 @@ pub(crate) fn run(options: &Options) -> Option<Srgb8Image> {
     }
     let captured = last
         .filter(|_| capture)
-        .and_then(|(id, _)| renderer.screenshots(history, id).pop())
-        .map(|shot| shot.srgb8());
+        .and_then(|(id, _)| renderer.screenshots(history, id).pop());
     drop(playground);
     drop(painter);
     drop(overlay);

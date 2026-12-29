@@ -126,6 +126,13 @@ pub struct Caps {
     pub limits: Limits,
 }
 
+impl Caps {
+    /// How long to wait for work the device should finish before it counts as stuck.
+    pub fn patience(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(if self.cpu { 3600 } else { 10 })
+    }
+}
+
 /// Device limits orr's callers size against.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {

@@ -50,7 +50,7 @@ const ORBIT_RATE: f64 = 0.25;
 fn main() {
     let options = Options::from_args();
     if let Some(c) = run(&options) {
-        options.save(&c, "cluster-rt");
+        options.save("cluster-rt", |path| c.save_png(path));
     }
     assert_clean();
 }

@@ -54,7 +54,7 @@ const ORBIT_RATE: f64 = 0.15;
 fn main() {
     let options = Options::from_args();
     if let Some(c) = run(&options) {
-        options.save(&c, "rigid-parts");
+        options.save("rigid-parts", |path| c.save_png(path));
     }
     assert_clean();
 }

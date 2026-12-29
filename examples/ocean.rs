@@ -20,8 +20,8 @@ use orr::lighting::{ReferenceSettings, SceneLightingSettings, ViewLighting};
 use orr::math::camera::rh::view;
 use orr::math::{Affine3, DVec2, DVec3, Vec2, Vec3};
 use orr::output::{
-    AccumulatedImage, Accumulator, AutoExposure, DisplayRequest, Exposure, HookPass,
-    ScreenshotRequest, Srgb8Image, UiPass, ViewOutput,
+    AccumulatedImage, Accumulator, AutoExposure, DisplayRequest, Exposure, HookPass, Screenshot,
+    ScreenshotRequest, UiPass, ViewOutput,
 };
 use orr::pack::material::Material;
 use orr::pack::{AssetId, Target};
@@ -33,7 +33,7 @@ use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_atmosphere::presets::solar_disc;
 use orr_atmosphere::{Atmosphere, AtmosphereState};
 use orr_cook::{ArchiveSpec, AssetSpec, Manifest, MeshSettings, Source};
-use orr_examples::film::Film;
+use orr_examples::film::{self, Film};
 use orr_examples::linked_ocean as linked;
 use orr_examples::mesh::MeshBuilder;
 use orr_examples::scene::direction;
@@ -75,7 +75,7 @@ const ORBIT_RATE: f64 = 0.03;
 fn main() {
     let options = Options::from_args_or_record();
     if let Some(c) = run(&options) {
-        options.save(&c, "ocean");
+        options.save("ocean", |path| c.save(path));
     }
     assert_clean();
 }
@@ -95,7 +95,7 @@ fn camera(t: f64, height: f32, dive: bool, sun: Vec3) -> (Vec3, Vec3) {
 }
 
 /// Runs the example; headless runs and runs with `--out` return their last frame.
-pub(crate) fn run(options: &Options) -> Option<Srgb8Image> {
+pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     let gpu = device();
     let mut film = Film::new(options, FILM_SECONDS);
     let mut window = options
@@ -105,15 +105,14 @@ pub(crate) fn run(options: &Options) -> Option<Srgb8Image> {
         kernels: &linked::KERNELS,
         ..RendererDesc::default()
     };
-    let mut display = match (&window, &mut film) {
-        (Some(w), _) => {
-            Some(w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight))
-        }
-        (None, Some(film)) => {
-            Some(film.open_display(gpu, options.extent([1920, 1080]), desc.frames_in_flight))
-        }
-        (None, None) => None,
-    };
+    let mut display = film::open_display(
+        window.as_ref(),
+        film.as_mut(),
+        gpu,
+        &DisplayRequest::default(),
+        options.extent([1920, 1080]),
+        desc.frames_in_flight,
+    );
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     let _workers = Workers::machine(renderer.loading());
     let (mount, mut frame) = mount_at(&mut renderer, PackSource::Memory(cook()), FIRST_FRAME);
@@ -346,19 +345,15 @@ pub(crate) fn run(options: &Options) -> Option<Srgb8Image> {
             ..lighting
         };
 
-        if let Some(film) = &mut film {
-            film.update(&renderer);
-        }
-        let mut f = renderer
-            .begin_frame(FrameDesc {
+        let mut f = film::begin_frame(
+            film.as_mut(),
+            &mut renderer,
+            FrameDesc {
                 time,
                 scenes: &listed,
                 display: display.as_mut(),
-            })
-            .expect("begin frame");
-        if let Some(film) = &mut film {
-            film.begin(&mut f);
-        }
+            },
+        );
         let id = f.id();
         let (extent, view_target) = match (&headless_target, f.display()) {
             (Some(t), _) => (extent, ViewTarget::Texture(t)),
@@ -464,8 +459,7 @@ pub(crate) fn run(options: &Options) -> Option<Srgb8Image> {
     }
     let captured = last
         .filter(|_| capture)
-        .and_then(|(id, _)| renderer.screenshots(history, id).pop())
-        .map(|shot| shot.srgb8());
+        .and_then(|(id, _)| renderer.screenshots(history, id).pop());
     drop(average);
     drop(headless_target);
     drop(display);

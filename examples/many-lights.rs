@@ -23,7 +23,7 @@ use orr::gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, Time
 use orr::lighting::{LightReuse, SceneLightingSettings, ViewLighting};
 use orr::math::Vec3;
 use orr::math::camera::rh::view;
-use orr::output::{DisplayRequest, ScreenshotRequest, Srgb8Image, ViewOutput};
+use orr::output::{DisplayRequest, Screenshot, ScreenshotRequest, ViewOutput};
 use orr::scene::{FrameTime, Lens, Projection, RendererDesc, TextureFilter};
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_examples::perf::Perf;
@@ -39,13 +39,13 @@ fn main() {
     init_logging();
     let options = Options::from_args();
     if let Some(c) = run(&options) {
-        options.save(&c, "many-lights");
+        options.save("many-lights", |path| c.save(path));
     }
     assert_clean();
 }
 
 /// Runs the example; headless runs and runs with `--out` return their last frame.
-pub(crate) fn run(options: &Options) -> Option<Srgb8Image> {
+pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     let gpu = device();
     let mut window = (!options.headless).then(|| Window::new("orr many-lights", 1920, 1080));
     let desc = RendererDesc::default();
@@ -196,8 +196,7 @@ pub(crate) fn run(options: &Options) -> Option<Srgb8Image> {
     }
     let captured = last
         .filter(|_| capture)
-        .and_then(|(id, _)| renderer.screenshots(history, id).pop())
-        .map(|shot| shot.srgb8());
+        .and_then(|(id, _)| renderer.screenshots(history, id).pop());
     drop(headless_target);
     drop(display);
     drop(renderer);

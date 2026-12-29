@@ -62,7 +62,7 @@ const FADE: f32 = 0.8;
 fn main() {
     let options = Options::from_args();
     if let Some(c) = run(&options) {
-        options.save(&c, "skinned");
+        options.save("skinned", |path| c.save_png(path));
     }
     assert_clean();
 }

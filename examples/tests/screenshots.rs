@@ -188,7 +188,9 @@ fn skinned_runs() {
 fn physics_runs() {
     let _serial = serial();
     for rest in [&["--shapes"][..], &["--setting", "smoke"]] {
-        let capture = physics::run(&headless(rest)).expect("headless capture");
+        let capture = physics::run(&headless(rest))
+            .expect("headless capture")
+            .srgb8();
         smoke(&format!("physics {rest:?}"), capture);
     }
     assert_clean();
@@ -197,7 +199,10 @@ fn physics_runs() {
 #[test]
 fn sky_runs() {
     let _serial = serial();
-    smoke("sky", sky::run(&headless(&[])).expect("headless capture"));
+    smoke(
+        "sky",
+        sky::run(&headless(&[])).expect("headless capture").srgb8(),
+    );
     assert_clean();
 }
 
@@ -206,7 +211,9 @@ fn night_scenes_runs() {
     let _serial = serial();
     smoke(
         "night-scenes",
-        night_scenes::run(&headless(&["--bare"])).expect("headless capture"),
+        night_scenes::run(&headless(&["--bare"]))
+            .expect("headless capture")
+            .srgb8(),
     );
     assert_clean();
 }
@@ -216,7 +223,9 @@ fn ocean_runs() {
     let _serial = serial();
     smoke(
         "ocean",
-        ocean::run(&headless(&[])).expect("headless capture"),
+        ocean::run(&headless(&[]))
+            .expect("headless capture")
+            .srgb8(),
     );
     assert_clean();
 }
@@ -226,7 +235,9 @@ fn ocean_runs() {
 fn dielectrics_runs() {
     let _serial = serial();
     for rest in [&[][..], &["--photons", "0"], &["--sea", "40"]] {
-        let capture = dielectrics::run(&headless(rest)).expect("headless capture");
+        let capture = dielectrics::run(&headless(rest))
+            .expect("headless capture")
+            .srgb8();
         smoke(&format!("dielectrics {rest:?}"), capture);
     }
     assert_clean();

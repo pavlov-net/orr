@@ -14,9 +14,9 @@
 //! [--frame-generation]
 //! [--light-reuse] [--candidates N] [--sparse-paths] [--raster]
 //! [--stage-passes] [--no-vsync] [--sdr] [--grade FILE] [--frames N] [--update-block N] [--ev100 V]
-//! [--headless] [--out file.png] [--out-hdr file.png]`: `DIR` holds the sample's `glTF` directory;
-//! without it the files download from the sample's repository into a directory under the OS temp
-//! directory, where later runs find them. `--fabric` cooks the cloth as fabric, which the sample's opaque materials leave
+//! [--headless] [--out file.png]`: `DIR` holds the sample's `glTF` directory; without it the files
+//! download from the sample's repository into a directory under the OS temp directory, where later
+//! runs find them. `--fabric` cooks the cloth as fabric, which the sample's opaque materials leave
 //! out: translucent and with sheen, both colored by the cloth's own base color, and seen from both
 //! sides. `NAME` is the view to start from, `--view` one logged by L. The sun's angles are in
 //! degrees, its azimuth from -Z toward +X. `--reference` renders the accumulation reference at 64
@@ -35,8 +35,8 @@
 //! (`orr_examples::grade` describes it), reread whenever it changes and written with a starter
 //! grade if it doesn't exist; C shows the view with or without it. Headless runs render 960 x 540
 //! unless `--extent` says, for 120 frames without `--frames`, and write the last frame as a PNG; a
-//! windowed run needs `--frames` to write one. `--out-hdr` also writes it as a 16-bit Rec.2100 PQ
-//! PNG, as the display showed it: HDR from a window on an HDR display. `--sparse-paths` and
+//! windowed run needs `--frames` to write one. From a window on an HDR display that is a 16-bit
+//! Rec.2100 PQ PNG. `--sparse-paths` and
 //! `--stage-passes` turn on `ViewLighting::sparse_paths` and `ViewLighting::stage_passes`, and
 //! `--update-block` is `WorldCacheSettings::update_block`. `--raster` rasters the view in place of
 //! tracing its camera rays.
@@ -57,7 +57,7 @@ use orr::lighting::{
 use orr::math::{Affine3, DVec3, Vec3};
 use orr::output::{
     AccumulatedImage, Accumulator, AutoExposure, DisplayRequest, Exposure, Gt7Params, HookPass,
-    LocalExposure, MeterWeights, Reconstruction, ScreenshotRequest, Srgb8Image, UiPass, ViewOutput,
+    LocalExposure, MeterWeights, Reconstruction, Screenshot, ScreenshotRequest, UiPass, ViewOutput,
 };
 use orr::pack::{AssetId, Target};
 use orr::scene::{
@@ -69,7 +69,7 @@ use orr_atmosphere::presets::solar_disc;
 use orr_atmosphere::{Atmosphere, AtmosphereState};
 use orr_cook::{ArchiveSpec, AssetSpec, GltfSettings, Manifest, Source};
 use orr_examples::fetch::{TempDir, download_all};
-use orr_examples::film::Film;
+use orr_examples::film::{self, Film};
 use orr_examples::fly::{Camera, note_view};
 use orr_examples::grade::GradeFile;
 use orr_examples::linked::KERNELS;
@@ -170,7 +170,7 @@ fn main() {
     init_logging();
     let options = Options::from_args_or_record();
     if let Some(c) = run(&options) {
-        options.save(&c, "sponza");
+        options.save("sponza", |path| c.save(path));
     }
     assert_clean();
 }
@@ -293,7 +293,7 @@ fn cook(gltf: PathBuf) -> Arc<[u8]> {
 
 /// Runs the example; headless runs and windowed runs with `--out` and `--frames` return their
 /// last frame.
-fn run(options: &Options) -> Option<Srgb8Image> {
+fn run(options: &Options) -> Option<Screenshot> {
     let views = views();
     let mut camera = match (options.value("--view"), options.value("--camera")) {
         (Some(view), _) => Camera::parse(view),
@@ -351,11 +351,14 @@ fn run(options: &Options) -> Option<Srgb8Image> {
     let mut grade = options
         .value("--grade")
         .map(|p| GradeFile::new(Path::new(p), TONEMAP));
-    let mut display = match (&window, &mut film) {
-        (Some(w), _) => Some(w.open_display(gpu, &request(hdr), desc.frames_in_flight)),
-        (None, Some(film)) => Some(film.open_display(gpu, extent, desc.frames_in_flight)),
-        (None, None) => None,
-    };
+    let mut display = film::open_display(
+        window.as_ref(),
+        film.as_mut(),
+        gpu,
+        &request(hdr),
+        extent,
+        desc.frames_in_flight,
+    );
     let mut frame_generation = FrameGenerationSwitch::new(display.as_mut(), options);
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     if reconstruction != Reconstruction::Off {
@@ -478,8 +481,7 @@ fn run(options: &Options) -> Option<Srgb8Image> {
             ..defaults
         }
     };
-    let out_hdr = options.value("--out-hdr").map(PathBuf::from);
-    let capture = options.headless || options.out.is_some() || out_hdr.is_some();
+    let capture = options.headless || options.out.is_some();
     let mut average = Accumulator::new(
         gpu,
         desc.frames_in_flight,
@@ -554,19 +556,15 @@ fn run(options: &Options) -> Option<Srgb8Image> {
         };
         perf.add(dt, renderer.stats());
 
-        if let Some(film) = &mut film {
-            film.update(&renderer);
-        }
-        let mut f = renderer
-            .begin_frame(FrameDesc {
+        let mut f = film::begin_frame(
+            film.as_mut(),
+            &mut renderer,
+            FrameDesc {
                 time,
                 scenes: &listed,
                 display: display.as_mut(),
-            })
-            .expect("begin frame");
-        if let Some(film) = &mut film {
-            film.begin(&mut f);
-        }
+            },
+        );
         let id = f.id();
         let telemetry = f.exposure_telemetry(history);
         let (extent, target) = match (&headless_target, f.display()) {
@@ -688,15 +686,9 @@ fn run(options: &Options) -> Option<Srgb8Image> {
     if let Some(film) = film {
         film.finish(&mut renderer, display.take().expect("the film's display"));
     }
-    let shot = last
+    let captured = last
         .filter(|_| capture)
         .and_then(|(id, _)| renderer.screenshots(history, id).pop());
-    if let (Some(shot), Some(path)) = (&shot, &out_hdr) {
-        shot.save_png_pq(path)
-            .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        log::info!("wrote {}", path.display());
-    }
-    let captured = shot.map(|shot| shot.srgb8());
     drop(average);
     drop(overlay);
     drop(headless_target);

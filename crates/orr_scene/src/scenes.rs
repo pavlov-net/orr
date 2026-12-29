@@ -91,7 +91,7 @@ use crate::{
 
 /// How long `d` may complete nothing before what it runs counts as stuck.
 pub(crate) fn patience(d: &Device) -> Duration {
-    Duration::from_secs(if d.caps().cpu { 3600 } else { 10 })
+    d.caps().patience()
 }
 
 /// The size of a pool: bytes, or a share of the device-local heap its memory is on, which

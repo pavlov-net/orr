@@ -41,7 +41,7 @@ use orr::gpu::{
 use orr::lighting::{SceneLightingSettings, ViewLighting};
 use orr::math::{DMat3, DQuat, DVec3, Mat3, Quat, Vec3};
 use orr::output::{
-    Display, DisplayRequest, Exposure, ScreenshotRequest, Srgb8Image, UiPass, ViewOutput,
+    Display, DisplayRequest, Exposure, Screenshot, ScreenshotRequest, UiPass, ViewOutput,
 };
 use orr::pack::layout::{AttributeValue, Group};
 use orr::pack::texture::TextureInfo;
@@ -118,7 +118,7 @@ fn main() {
     init_logging();
     let options = Options::from_args();
     if let Some(c) = run(&options) {
-        options.save(&c, "zorah");
+        options.save("zorah", |path| c.save(path));
     }
     assert_clean();
 }
@@ -877,7 +877,7 @@ fn memory_line(frame: u64, renderer: &Renderer) -> String {
 
 /// Runs the example; headless runs and windowed runs with `--out` and `--frames` return their
 /// last frame.
-fn run(options: &Options) -> Option<Srgb8Image> {
+fn run(options: &Options) -> Option<Screenshot> {
     // The glTF export, or `None` for an archive cooked elsewhere.
     let export = match (options.value("--scene"), options.value("--archive")) {
         (Some(dir), None) => Some(read_export(Path::new(dir))),
@@ -1329,8 +1329,7 @@ fn run(options: &Options) -> Option<Srgb8Image> {
     }
     let captured = last
         .filter(|_| capture)
-        .and_then(|(id, _)| renderer.screenshots(history, id).pop())
-        .map(|shot| shot.srgb8());
+        .and_then(|(id, _)| renderer.screenshots(history, id).pop());
     drop(overlay);
     drop(headless_target);
     drop(held);

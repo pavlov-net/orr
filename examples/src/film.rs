@@ -1,22 +1,24 @@
 //! `--record FILE`: a film of what a window would show, rendered with the real-time shaders on a
 //! clock that steps by the film's frame time, with the time each frame really took beside it.
 //!
-//! `[--record FILE] [--fps N] [--frames N] [--settle N] [--readout] [--hdr]`: `FILE` is an `.mp4`,
-//! `.mov` or `.mkv` video, which the `ffmpeg` on PATH encodes, or a `.png` whose name the numbers of
-//! the frames' images are added to. The film has `--fps` frames per second, 60 without it, and
-//! `--frames` of them, or as many as the example's camera takes. `--settle` frames render before
-//! the first, two seconds of them without it. `--readout` shows the GPU's and the CPU's time per frame
-//! over the view, and `--hdr` records HDR10. The times of each frame go to `FILE` with the
-//! extension `.times.csv`. No generated frames are recorded.
+//! `[--record FILE] [--fps N] [--frames N] [--settle N] [--readout] [--hdr] [--ffmpeg FILE]`: the
+//! film's `FILE` is an `.mp4`, `.mov` or `.mkv` video, which `--ffmpeg` or the `ffmpeg` on PATH
+//! encodes, or a `.png` whose name the numbers of the frames' images are added to. The film has
+//! `--fps` frames per second, 60 without it, and `--frames` of them, or as many as the example's
+//! camera takes. `--settle` frames render before the first, two seconds of them without it.
+//! `--readout` shows the GPU's and the CPU's time per frame over the view, and `--hdr` records
+//! HDR10. The times of each frame go to `FILE` with the extension `.times.csv`. No generated frames
+//! are recorded.
 
 use orr::gpu::Device;
-use orr::output::{Display, FrameTimes, Recording, RecordingDesc, UiPass};
+use orr::output::{Display, DisplayRequest, FrameTimes, Recording, RecordingDesc, UiPass};
 use orr::scene::FrameTime;
 use orr::{Frame, FrameDesc, Renderer};
 
 use crate::Options;
 use crate::overlay::Overlay;
 use crate::perf::percentile;
+use crate::window::Window;
 
 /// The film's frames per second without `--fps`.
 const RATE: u32 = 60;
@@ -76,6 +78,7 @@ impl Film {
                 .unwrap_or_else(|| (seconds * f64::from(rate)).round() as u64),
             settle: number("--settle", SETTLE.saturating_mul(rate)).into(),
             hdr: options.has("--hdr"),
+            ffmpeg: options.value("--ffmpeg").unwrap_or("ffmpeg").into(),
         })
         .unwrap_or_else(|e| panic!("{e}"));
         Some(Self {
@@ -87,12 +90,7 @@ impl Film {
     }
 
     /// The display to render the film into.
-    pub fn open_display(
-        &mut self,
-        gpu: &Device,
-        extent: [u32; 2],
-        frames_in_flight: u32,
-    ) -> Display {
+    fn open_display(&mut self, gpu: &Device, extent: [u32; 2], frames_in_flight: u32) -> Display {
         self.overlay = self.readout.then(|| Overlay::new(frames_in_flight));
         self.recording
             .open_display(gpu, extent, frames_in_flight)
@@ -119,8 +117,8 @@ impl Film {
         i == self.recording.desc().settle
     }
 
-    /// Reads what the frames completed since the last call took. Call it before each frame begins.
-    pub fn update(&mut self, renderer: &Renderer) {
+    /// Reads what the frames completed since the last call took.
+    fn update(&mut self, renderer: &Renderer) {
         let completed = renderer.completed_stats();
         self.recording
             .update(completed)
@@ -128,7 +126,7 @@ impl Film {
     }
 
     /// Tells it that `frame`, the next to render, has begun.
-    pub fn begin(&mut self, frame: &mut Frame<'_>) {
+    fn begin(&mut self, frame: &mut Frame<'_>) {
         self.recording.begin(frame.id());
         let time = self.recording.time(self.begun);
         self.begun += 1;
@@ -136,7 +134,7 @@ impl Film {
             return;
         };
         let rate = self.recording.desc().rate;
-        let text = readout(self.recording.recent(), rate);
+        let text = readout(self.recording.times(), rate);
         overlay.layout_sized(extent, time, &text, READOUT_SIZE * extent[1] as f32);
     }
 
@@ -191,10 +189,43 @@ impl Film {
     }
 }
 
-/// What the readout says: the mean and the longest of `recent`, and that the film's own pace is no
-/// measure of them.
-fn readout(recent: &[FrameTimes], rate: u32) -> String {
-    let half = &recent[recent.len() / 2..];
+/// The display a run renders into: `window`'s, asked for with `request`, or `film`'s of `extent`
+/// pixels. A headless run has none.
+pub fn open_display(
+    window: Option<&Window>,
+    film: Option<&mut Film>,
+    gpu: &Device,
+    request: &DisplayRequest,
+    extent: [u32; 2],
+    frames_in_flight: u32,
+) -> Option<Display> {
+    match (window, film) {
+        (Some(w), _) => Some(w.open_display(gpu, request, frames_in_flight)),
+        (None, Some(film)) => Some(film.open_display(gpu, extent, frames_in_flight)),
+        (None, None) => None,
+    }
+}
+
+/// Begins a frame, of `film` if there is one.
+pub fn begin_frame<'a>(
+    mut film: Option<&mut Film>,
+    renderer: &'a mut Renderer,
+    desc: FrameDesc<'a>,
+) -> Frame<'a> {
+    if let Some(film) = film.as_deref_mut() {
+        film.update(renderer);
+    }
+    let mut frame = renderer.begin_frame(desc).expect("begin frame");
+    if let Some(film) = film {
+        film.begin(&mut frame);
+    }
+    frame
+}
+
+/// What the readout says: the mean and the longest over the last half second of `times`, and that
+/// the film's own pace is no measure of them.
+fn readout(times: &[FrameTimes], rate: u32) -> String {
+    let half = &times[times.len().saturating_sub(rate.div_ceil(2) as usize)..];
     let mean = |time: fn(&FrameTimes) -> f64| {
         half.iter().map(time).sum::<f64>() / half.len().max(1) as f64
     };

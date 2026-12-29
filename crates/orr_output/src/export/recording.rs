@@ -4,7 +4,6 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
-use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
@@ -12,7 +11,7 @@ use orr_gpu::{Device, GpuBusy, OutputFormat};
 use orr_scene::{FrameStats, FrameTime};
 
 use super::DisplayImage;
-use super::video::{Kind, Writer, check_ffmpeg};
+use super::video::{Kind, Writer, numbered};
 use crate::{Display, DisplayRequest, Error, Result};
 
 /// Images between the display and the writer, which take turns with the memory: enough that
@@ -34,6 +33,8 @@ pub struct RecordingDesc {
     pub settle: u64,
     /// HDR10: PQ in Rec.2020 at 10 bits, in place of SDR.
     pub hdr: bool,
+    /// The `ffmpeg` that encodes a video: `ffmpeg` for the one on PATH, or its file.
+    pub ffmpeg: PathBuf,
 }
 
 /// What one frame of a film took to render.
@@ -62,22 +63,20 @@ pub struct FrameTimes {
 /// The file has `partial` in its name until it is whole, so what an interrupted run leaves can't be
 /// taken for the film.
 ///
-/// A video is encoded by the `ffmpeg` on PATH, with x264, or x265 for HDR10. SDR is the display's
-/// sRGB signal tagged as BT.709, as screen recorders do.
+/// [`RecordingDesc::ffmpeg`], of version 7.1 or newer, encodes a video on the CPU: with x264, or
+/// OpenH264 where it was built without that, and with x265 for HDR10. SDR is the display's sRGB
+/// signal tagged as BT.709, as screen recorders do.
 pub struct Recording {
     desc: RecordingDesc,
     kind: Kind,
-    /// The id of the film's first frame, for the writer.
-    first: Arc<OnceLock<u64>>,
     writer: Option<JoinHandle<Result<(), String>>>,
-    begun: u64,
     busy: GpuBusy,
-    /// Of the film's frames so far.
+    /// The id of the first frame rendered.
+    first: Option<u64>,
+    /// Of each frame begun, those that settle included.
     times: Vec<FrameTimes>,
-    /// How many of the film's frames it has the figures of.
-    figured: u64,
-    /// Of all frames completed so far, the newest last.
-    recent: Vec<FrameTimes>,
+    /// How many of the frames have completed, so that their times are whole.
+    completed: usize,
     /// When the last frame began.
     last: Option<Instant>,
 }
@@ -90,7 +89,6 @@ impl Recording {
             path: desc.path.clone(),
             problem,
         };
-        let kind = Kind::of(&desc.path).map_err(failed)?;
         if desc.rate == 0 || desc.frames == 0 {
             return Err(failed("a film has frames and a rate of at least 1".into()));
         }
@@ -98,18 +96,13 @@ impl Recording {
         if let Some(folder) = folder.filter(|f| !f.is_dir()) {
             return Err(failed(format!("there is no folder {}", folder.display())));
         }
-        if kind == Kind::Video {
-            check_ffmpeg(desc.hdr).map_err(failed)?;
-        }
         Ok(Self {
-            kind,
-            first: Arc::default(),
+            kind: Kind::of(&desc).map_err(failed)?,
             writer: None,
-            begun: 0,
             busy: GpuBusy::default(),
-            times: vec![FrameTimes::default(); desc.frames as usize],
-            figured: 0,
-            recent: Vec::new(),
+            first: None,
+            times: Vec::new(),
+            completed: 0,
             last: None,
             desc,
         })
@@ -124,7 +117,7 @@ impl Recording {
         frames_in_flight: u32,
     ) -> Result<Display> {
         assert!(self.writer.is_none(), "a recording has one display");
-        let video = self.kind == Kind::Video;
+        let video = matches!(self.kind, Kind::Video(_));
         if video && extent.iter().any(|n| n % 2 != 0) {
             let [w, h] = extent;
             return Err(self.failed(format!("a video's sides are even, and {w} x {h} isn't")));
@@ -136,20 +129,10 @@ impl Recording {
         };
         let (display, images) =
             Display::offscreen(gpu, extent, &request, frames_in_flight, IMAGES)?;
-        let first = Arc::clone(&self.first);
-        let RecordingDesc {
-            path, rate, frames, ..
-        } = self.desc.clone();
+        let (desc, kind) = (self.desc.clone(), self.kind);
         let write = move || {
             orr_gpu::name_thread!("orr recording");
-            write_film(&images, &first, frames, &path, |path, image| {
-                if video {
-                    Writer::video(path, image.size, rate, &image.display)
-                        .map_err(|e| format!("starting ffmpeg: {e}"))
-                } else {
-                    Ok(Writer::images(path))
-                }
-            })
+            write_film(&images, &desc, kind)
         };
         let thread = std::thread::Builder::new()
             .name("orr recording".into())
@@ -187,20 +170,14 @@ impl Recording {
     /// recording's frames follow one another.
     pub fn begin(&mut self, id: u64) {
         self.lap();
-        if self.begun == self.desc.settle {
-            self.first.set(id).expect("the film starts once");
-        }
-        self.begun += 1;
+        self.first.get_or_insert(id);
+        self.times.push(FrameTimes::default());
     }
 
     /// Ends the time of the frame begun last.
     fn lap(&mut self) {
         let now = Instant::now();
-        let last = self.last.replace(now);
-        let ended = self.begun.checked_sub(self.desc.settle + 1);
-        if let (Some(last), Some(n)) = (last, ended)
-            && let Some(times) = self.times.get_mut(n as usize)
-        {
+        if let (Some(last), Some(times)) = (self.last.replace(now), self.times.last_mut()) {
             times.recording_ms = (now - last).as_secs_f64() * 1e3;
         }
     }
@@ -210,34 +187,27 @@ impl Recording {
     /// further.
     pub fn update(&mut self, completed: &[FrameStats]) -> Result<()> {
         for stats in completed {
-            let times = FrameTimes {
-                gpu_ms: self.busy.add(&stats.gpu),
-                cpu_ms: stats.cpu_work().as_secs_f64() * 1e3,
-                recording_ms: 0.0,
-            };
-            let kept = self.desc.rate as usize;
-            if self.recent.len() == kept {
-                self.recent.remove(0);
-            }
-            self.recent.push(times);
-            let n = self.first.get().and_then(|&f| stats.frame.checked_sub(f));
-            if let Some(t) = n.and_then(|n| self.times.get_mut(n as usize)) {
-                t.gpu_ms = times.gpu_ms;
-                t.cpu_ms = times.cpu_ms;
-                self.figured += 1;
+            let gpu_ms = self.busy.add(&stats.gpu);
+            let n = self.first.and_then(|first| stats.frame.checked_sub(first));
+            if let Some(times) = n.and_then(|n| self.times.get_mut(n as usize)) {
+                times.gpu_ms = gpu_ms;
+                times.cpu_ms = stats.cpu_work().as_secs_f64() * 1e3;
+                self.completed += 1;
             }
         }
         match &self.writer {
             // The film's last image ends it too.
-            Some(w) if w.is_finished() && self.begun < self.rendered() => self.join(),
+            Some(w) if w.is_finished() && (self.times.len() as u64) < self.rendered() => {
+                self.join()
+            }
             _ => Ok(()),
         }
     }
 
-    /// Times of the newest completed frames, a film's second of them at most, oldest first: for a
-    /// readout over the film.
-    pub fn recent(&self) -> &[FrameTimes] {
-        &self.recent
+    /// Times of the frames completed so far, those that settle included, oldest first: for a readout
+    /// over the film.
+    pub fn times(&self) -> &[FrameTimes] {
+        &self.times[..self.completed]
     }
 
     /// Waits until the film is written, and writes its frames' times beside it, to `NAME.times.csv`.
@@ -247,20 +217,21 @@ impl Recording {
         // Ends its present thread, once that has sent every image, and with it the writer.
         drop(display);
         self.join()?;
-        if self.figured != self.desc.frames {
-            let missing = self.desc.frames - self.figured;
+        let missing = self.times.len() - self.completed;
+        if missing > 0 {
             return Err(self.failed(format!(
                 "the film is written, but not its times: `update` never had those of {missing} frames"
             )));
         }
+        let times = self.times.split_off(self.desc.settle as usize);
         let times_path = self.desc.path.with_extension("times.csv");
-        std::fs::write(&times_path, csv(&self.times, self.desc.rate))
+        std::fs::write(&times_path, csv(&times, self.desc.rate))
             .map_err(|e| self.failed(format!("writing {}: {e}", times_path.display())))?;
         Ok(Recorded {
             path: self.desc.path,
             times_path,
             rate: self.desc.rate,
-            times: self.times,
+            times,
         })
     }
 
@@ -293,15 +264,14 @@ pub struct Recorded {
     pub times: Vec<FrameTimes>,
 }
 
-/// Writes the `frames` images from frame `first` on to `path`, with the writer `open` makes for the
-/// first of them. The file takes its name when it is whole.
+/// Writes the film `desc` asks for, of `images` from the first frame rendered on. The file takes its
+/// name when it is whole.
 fn write_film(
     images: &Receiver<DisplayImage>,
-    first: &OnceLock<u64>,
-    frames: u64,
-    path: &Path,
-    open: impl Fn(&Path, &DisplayImage) -> Result<Writer, String>,
+    desc: &RecordingDesc,
+    kind: Kind,
 ) -> Result<(), String> {
+    let RecordingDesc { path, frames, .. } = desc;
     let partial = partial(path);
     let mut writer = None;
     let mut written = 0;
@@ -311,33 +281,29 @@ fn write_film(
             partial.display()
         )
     };
-    for image in images {
-        if first.get().is_none_or(|&first| image.frame < first) {
-            continue;
-        }
+    for image in (images.iter().skip(desc.settle as usize)).take(*frames as usize) {
         let writer = match &mut writer {
             Some(writer) => writer,
-            None => writer.insert(open(&partial, &image)?),
+            None => writer.insert(match kind {
+                Kind::Video(encoder) => Writer::video(desc, encoder, &partial, &image)?,
+                Kind::Images => Writer::images(&partial),
+            }),
         };
         writer.write(&image).map_err(|e| in_part(e, written))?;
         written += 1;
-        if written == frames {
-            break;
-        }
     }
-    let Some(writer) = writer.filter(|_| written == frames) else {
+    let Some(writer) = writer.filter(|_| written == *frames) else {
         return Err(in_part("rendering ended".into(), written));
     };
     writer.finish().map_err(|e| in_part(e, written))?;
     let named = |from: &Path, to: &Path| {
         std::fs::rename(from, to).map_err(|e| format!("naming {}: {e}", to.display()))
     };
-    match Kind::of(path)? {
-        Kind::Video => named(&partial, path),
-        Kind::Images => (0..frames).try_for_each(|n| {
-            use super::video::numbered;
-            named(&numbered(&partial, n), &numbered(path, n))
-        }),
+    match kind {
+        Kind::Video(_) => named(&partial, path),
+        Kind::Images => {
+            (0..*frames).try_for_each(|n| named(&numbered(&partial, n), &numbered(path, n)))
+        }
     }
 }
 

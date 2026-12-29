@@ -19,7 +19,7 @@ use orr::gpu::{
 use orr::lighting::{SceneLightingSettings, ViewLighting};
 use orr::math::camera::rh::view;
 use orr::math::{Affine3, DVec3, Mat3, Vec3};
-use orr::output::{DisplayRequest, ScreenshotRequest, Srgb8Image, ViewOutput};
+use orr::output::{DisplayRequest, Screenshot, ScreenshotRequest, ViewOutput};
 use orr::pack::material::{Material, slot};
 use orr::pack::mesh::MeshInfo;
 use orr::pack::{Archive, AssetId, Class, Target};
@@ -57,7 +57,7 @@ const SUN: Vec3 = Vec3::new(-0.35, 0.8, 0.48);
 fn main() {
     let options = Options::from_args();
     if let Some(c) = run(&options) {
-        options.save(&c, "streaming-stress");
+        options.save("streaming-stress", |path| c.save(path));
     }
     assert_clean();
 }
@@ -243,7 +243,7 @@ fn texture_bytes(gpu: &Device) -> (u64, u64) {
 }
 
 /// Runs the example; headless runs and runs with `--out` return their last frame.
-pub(crate) fn run(options: &Options) -> Option<Srgb8Image> {
+pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     let gpu = device();
     let pack = cook();
     let (mesh_pinned, mesh_streamed) = mesh_bytes(&pack, gpu);
@@ -485,8 +485,7 @@ pub(crate) fn run(options: &Options) -> Option<Srgb8Image> {
     }
     let captured = last
         .filter(|_| capture)
-        .and_then(|(id, _)| renderer.screenshots(history, id).pop())
-        .map(|shot| shot.srgb8());
+        .and_then(|(id, _)| renderer.screenshots(history, id).pop());
     drop(headless_target);
     drop(display);
     drop(renderer);

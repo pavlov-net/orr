@@ -35,7 +35,7 @@ use orr::gpu::{
 use orr::lighting::{SceneLightingSettings, ViewLighting};
 use orr::math::camera::rh::view;
 use orr::math::{Affine3, DVec3, Vec2, Vec3};
-use orr::output::{DisplayRequest, ScreenshotRequest, Srgb8Image, ViewOutput};
+use orr::output::{DisplayRequest, Screenshot, ScreenshotRequest, ViewOutput};
 use orr::pack::material::Material;
 use orr::pack::mesh::MeshInfo;
 use orr::pack::model::ModelInfo;
@@ -87,7 +87,7 @@ const USAGE: &str = "usage: tree-viewer <file.glb | file.gltf | archive.orr> [--
 fn main() {
     let options = Options::from_args();
     if let Some(c) = run(&options) {
-        options.save(&c, "tree-viewer");
+        options.save("tree-viewer", |path| c.save(path));
     }
     assert_clean();
 }
@@ -387,7 +387,7 @@ fn cook_surroundings(half: f32) -> Arc<[u8]> {
 }
 
 /// Runs the example; headless runs and runs with `--out` return their last frame.
-fn run(options: &Options) -> Option<Srgb8Image> {
+fn run(options: &Options) -> Option<Screenshot> {
     let gpu = device();
     let args = Args::parse(&options.rest);
     let (path, hints) = if args.is_gltf() {
@@ -677,8 +677,7 @@ fn run(options: &Options) -> Option<Srgb8Image> {
     }
     let captured = last
         .filter(|_| capture)
-        .and_then(|(id, _)| renderer.screenshots(history, id).pop())
-        .map(|shot| shot.srgb8());
+        .and_then(|(id, _)| renderer.screenshots(history, id).pop());
     drop(headless_target);
     drop(sky);
     drop(display);

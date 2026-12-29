@@ -11,7 +11,7 @@ use orr_gpu::{
 
 use super::{Screenshot, Srgb8Image};
 use crate::passes::ComposeKernel;
-use crate::present::{Encoded, Job, ROOT_TIMEOUT, encoded};
+use crate::present::{Encoded, Job, encoded};
 use crate::{ComposePass, ComposeRoot, ComposeSource, ResolvedDisplay};
 
 /// A frame's image from an [offscreen display](crate::Display::offscreen), as a window would have
@@ -115,6 +115,7 @@ fn signal_bytes([w, h]: [u32; 2], encoding: OutputFormat) -> u64 {
 /// Presents into memory in place of a swapchain.
 pub(crate) struct Offscreen {
     device: Device,
+    extent: [u32; 2],
     target: Option<Encoded>,
     /// Images it may still allocate memory for.
     unmade: u32,
@@ -125,11 +126,16 @@ pub(crate) struct Offscreen {
 }
 
 impl Offscreen {
-    pub(crate) fn new(gpu: &Device, images: u32) -> (Self, Receiver<DisplayImage>) {
+    pub(crate) fn new(
+        gpu: &Device,
+        extent: [u32; 2],
+        images: u32,
+    ) -> (Self, Receiver<DisplayImage>) {
         let (free, freed) = mpsc::channel();
         let (sender, received) = mpsc::channel();
         let offscreen = Self {
             device: gpu.clone(),
+            extent,
             target: None,
             unmade: images.max(1),
             freed,
@@ -137,6 +143,10 @@ impl Offscreen {
             images: Some(sender),
         };
         (offscreen, received)
+    }
+
+    pub(crate) fn extent(&self) -> [u32; 2] {
+        self.extent
     }
 
     /// Composes `source` under `ui` for `job` and sends the image off, once the frame has
@@ -147,13 +157,11 @@ impl Offscreen {
         compose: &ComposeKernel,
         root: &mut ComposeRoot,
         job: &Job,
-        (source, ui): (ComposeSource, Option<TextureIndex>),
+        source: (ComposeSource, Option<TextureIndex>),
     ) -> Result<Option<TimelinePoint>, orr_gpu::Error> {
-        let Some(images) = &self.images else {
+        let Some(images) = self.images.clone() else {
             return Ok(None);
         };
-        let encoding = job.display.encoding;
-        let bytes = signal_bytes(job.extent, encoding);
         let held = if self.unmade > 0 {
             self.unmade -= 1;
             None
@@ -161,6 +169,35 @@ impl Offscreen {
             let _zone = orr_gpu::zone!("wait for an image to be dropped");
             Some(self.freed.recv().expect("`free` holds the channel open"))
         };
+        let (memory, point) = self
+            .compose(held, queue, compose, root, job, source)
+            // The memory is gone, and a later frame may take its place.
+            .inspect_err(|_| self.unmade += 1)?;
+        let sent = images.send(DisplayImage {
+            frame: job.frame,
+            size: self.extent,
+            display: job.display,
+            memory: Some(memory),
+            free: self.free.clone(),
+        });
+        if sent.is_err() {
+            self.images = None;
+        }
+        Ok(Some(point))
+    }
+
+    /// Composes into `held`, or into new memory where that is none or too small, and waits for it.
+    fn compose(
+        &mut self,
+        held: Option<Allocation<u8>>,
+        queue: &Queue,
+        compose: &ComposeKernel,
+        root: &mut ComposeRoot,
+        job: &Job,
+        (source, ui): (ComposeSource, Option<TextureIndex>),
+    ) -> Result<(Allocation<u8>, TimelinePoint), orr_gpu::Error> {
+        let encoding = job.display.encoding;
+        let bytes = signal_bytes(self.extent, encoding);
         let memory = match held.filter(|m| m.size() >= bytes) {
             Some(memory) => memory,
             None => self
@@ -170,10 +207,10 @@ impl Offscreen {
 
         let mut list = queue.command_list()?;
         let kept = self.target.take();
-        let target = match kept.filter(|t| t.fits(encoding, job.extent)) {
+        let target = match kept.filter(|t| t.fits(encoding, self.extent)) {
             Some(target) => target,
             None => {
-                let target = encoded(&self.device, encoding, job.extent, "offscreen image")?;
+                let target = encoded(&self.device, encoding, self.extent, "offscreen image")?;
                 list.discard(&target.texture);
                 target
             }
@@ -186,24 +223,14 @@ impl Offscreen {
                 source,
                 ui,
                 target: target.storage,
-                extent: job.extent,
+                extent: self.extent,
                 display: &job.display,
             },
         );
-        read_back(&mut list, target, memory.gpu(), job.extent);
+        read_back(&mut list, target, memory.gpu(), self.extent);
         let point = queue.submit(vec![list], &[job.after])?;
-        queue.wait(point, ROOT_TIMEOUT)?;
-        let sent = images.send(DisplayImage {
-            frame: job.frame,
-            size: job.extent,
-            display: job.display,
-            memory: Some(memory),
-            free: self.free.clone(),
-        });
-        if sent.is_err() {
-            self.images = None;
-        }
-        Ok(Some(point))
+        queue.wait(point, self.device.caps().patience())?;
+        Ok((memory, point))
     }
 }
 

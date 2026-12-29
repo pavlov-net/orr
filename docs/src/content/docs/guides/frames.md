@@ -202,6 +202,7 @@ let mut recording = Recording::new(RecordingDesc {
     frames: 600,
     settle: 120, // Rendered first and left out.
     hdr: false,
+    ffmpeg: "ffmpeg".into(), // The one on PATH.
 })?;
 let mut display = recording.open_display(&gpu, [1920, 1080], frames_in_flight)?;
 

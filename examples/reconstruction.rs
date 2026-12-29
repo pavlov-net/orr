@@ -73,7 +73,7 @@ pub(crate) fn main() {
             log::info!("SR preset {p}");
         }
         if let Some(c) = run.and_then(|run| run.capture) {
-            options.save(&c.srgb8(), "reconstruction-sr");
+            options.save("reconstruction-sr", |path| c.save(path));
         }
     } else {
         run(&options);

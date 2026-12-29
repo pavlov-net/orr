@@ -20,7 +20,7 @@ use orr::lighting::{ReferenceSettings, SceneLightingSettings, ViewLighting};
 use orr::math::camera::rh::view;
 use orr::math::{Affine3, DVec3, Vec3};
 use orr::output::{
-    AccumulatedImage, Accumulator, DisplayRequest, HookPass, ScreenshotRequest, Srgb8Image,
+    AccumulatedImage, Accumulator, DisplayRequest, HookPass, Screenshot, ScreenshotRequest,
     ViewOutput,
 };
 use orr::pack::material::Material;
@@ -124,13 +124,13 @@ fn moon_texture(gpu: &Device) -> (Texture, TextureIndex) {
 fn main() {
     let options = Options::from_args();
     if let Some(c) = run(&options) {
-        options.save(&c, "sky");
+        options.save("sky", |path| c.save(path));
     }
     assert_clean();
 }
 
 /// Runs the example; headless runs and runs with `--out` return their last frame.
-pub(crate) fn run(options: &Options) -> Option<Srgb8Image> {
+pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     let gpu = device();
     let mut window = (!options.headless).then(|| Window::new("orr sky", 1920, 1080));
     let desc = RendererDesc {
@@ -357,8 +357,7 @@ pub(crate) fn run(options: &Options) -> Option<Srgb8Image> {
     }
     let captured = last
         .filter(|_| capture)
-        .and_then(|(id, _)| renderer.screenshots(history, id).pop())
-        .map(|shot| shot.srgb8());
+        .and_then(|(id, _)| renderer.screenshots(history, id).pop());
     drop(average);
     drop(headless_target);
     drop(display);

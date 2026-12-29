@@ -26,7 +26,7 @@ use orr::gpu::{
 use orr::lighting::{CausticSettings, ReferenceSettings, SceneLightingSettings, ViewLighting};
 use orr::math::{Affine3, DVec3, Mat3, Vec3};
 use orr::output::{
-    AccumulatedImage, Accumulator, DisplayRequest, HookPass, ScreenshotRequest, Srgb8Image, UiPass,
+    AccumulatedImage, Accumulator, DisplayRequest, HookPass, Screenshot, ScreenshotRequest, UiPass,
     ViewOutput,
 };
 use orr::pack::layout::CameraSource;
@@ -88,7 +88,7 @@ fn main() {
     init_logging();
     let options = Options::from_args();
     if let Some(c) = run(&options) {
-        options.save(&c, "cornell-box");
+        options.save("cornell-box", |path| c.save(path));
     }
     assert_clean();
 }
@@ -176,7 +176,7 @@ fn number<T: std::str::FromStr<Err: std::fmt::Display>>(
 
 /// Runs the example; headless runs and windowed runs with `--out` and `--frames` return their
 /// last frame.
-fn run(options: &Options) -> Option<Srgb8Image> {
+fn run(options: &Options) -> Option<Screenshot> {
     let (gltf, studio) = match options.value("--assets") {
         Some(dir) => {
             let dir = Path::new(dir);
@@ -480,8 +480,7 @@ fn run(options: &Options) -> Option<Srgb8Image> {
     }
     let captured = last
         .filter(|_| capture)
-        .and_then(|(id, _)| renderer.screenshots(history, id).pop())
-        .map(|shot| shot.srgb8());
+        .and_then(|(id, _)| renderer.screenshots(history, id).pop());
     drop(average);
     drop(overlay);
     drop(headless_target);
