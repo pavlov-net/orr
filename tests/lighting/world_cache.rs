@@ -57,9 +57,10 @@ impl Cell {
 /// The key of render-space `p` under the render origin at `origin` (cells of 2^`cell_log2`
 /// m), from the world position in f64: `world_cache`'s packing.
 fn expected_key(world: [f64; 3], k: i32, level: u32, bucket: u64) -> u64 {
-    // Cells deep in hair, of bucket 0, keep a bit of their octant above each coordinate.
+    // Cells deep in hair, of bucket 0, keep a bit of their octant above each coordinate, and those
+    // of a medium, of bucket 7, one of the part of its light they hold.
     let (bucket, octant) = (bucket & 7, bucket >> 3);
-    let bits = if bucket == 0 { 18 } else { 19 };
+    let bits = if matches!(bucket, 0 | 7) { 18 } else { 19 };
     let c = [0, 1, 2].map(|a| {
         let voxel = (world[a] / 2f64.powi(k)).floor() as i64 as u64;
         (voxel & ((1 << bits) - 1)) | (((octant >> a) & 1) << bits)

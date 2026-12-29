@@ -192,7 +192,7 @@ pub use rtas_ops::{
     BlasLimits, ClusterCaps, ClusterLimits, ClusterVertexFormat, MoveKind, MoveLimits, PtlasArgs,
     PtlasLimits, RtasFlags, RtasIo, RtasLimits, RtasMode, RtasOp, RtasOpDesc, RtasSizes,
 };
-pub use specialize::handed_instructions;
+pub use specialize::{called_records, handed_instructions};
 pub use sync::{Hazards, Stages, TimelinePoint};
 pub use texture::{
     AddressMode, CompareOp, Filter, ImageSlots, PageBind, SamplerDesc, SparseLayout, TextureDesc,

@@ -120,8 +120,8 @@ pub struct ViewLighting {
     /// The full paths fill the cache in place of the update paths: each adds the light it gathers
     /// to the cells of its first four opaque surfaces and the two cells above each, and ends in
     /// the cache at its third surface at the earliest. Update paths still run where
-    /// [`Self::pixel_fraction`] is below 1, in scenes with hair, or where paths may split by
-    /// wavelength, since a path that adds to a cell doesn't split past it and one that split adds to
+    /// [`Self::pixel_fraction`] is below 1, in scenes with hair or an interior that scatters, or
+    /// where paths may split by wavelength, since a path that adds to a cell doesn't split past it and one that split adds to
     /// none. Where light may reach a path through the surfaces of solid glass, one pixel of each
     /// 2 x 2 block takes that light for the block, and one in four of those runs its full path.
     ///
@@ -2613,11 +2613,14 @@ impl LightingKernels {
         let pixel_fraction = lighting.pixel_fraction.clamp(MIN_PIXEL_FRACTION, 1.0);
         // The full paths of sparse paths feed the world cache as update paths do, but where only
         // some run or a layer before the first surface may split them by wavelength, and not deep in
-        // hair, where only update paths do.
+        // hair, where only update paths do. The light in an interior that scatters comes from update
+        // paths alone, and any pixel's near-plane point may lie in one, whatever holds the eye.
+        let murky = (pass.scene_features).contains(SceneFeatures::SCATTERING_INTERIORS);
         let updates = !reference
             && !(sparse_paths
                 && pixel_fraction >= 1.0
                 && !pass.scene_features.contains(SceneFeatures::HAIR)
+                && !murky
                 && !disperses(pass.scene_features, lighting));
         let first = updates && scene.first_view(pass.frame);
         let update_block = update_block(

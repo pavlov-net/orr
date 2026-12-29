@@ -412,7 +412,7 @@ public uint innermost_of(uint4 entries)
 }
 
 // The extinction of the innermost interior's medium, which cold words `at` keep.
-float3 interior_sigma(uint4* at)
+public float3 interior_sigma(uint4* at)
 {
     return asfloat(load_coherent(at + interior_list_words()).yzw);
 }
@@ -1390,7 +1390,11 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
                 straight_on = !photon && on.glass(b) > 0.0;
                 split = split && !straight_on;
                 if (cache && along && on.glass(b) < 1.0)
-                    added += throughput * (1.0 - on.glass(b)) * interior_ambient(r, g.position, dir, rng);
+                {
+                    uint medium = may(MAY_SCATTERING) && inside ? load_interior(cold).innermost() : MATERIAL_NONE;
+                    float3 taken = throughput * (1.0 - on.glass(b)) * interior_ambient(r, g.position, medium, dir, rng);
+                    flags |= take_cell(r, slot, taken, added);
+                }
                 alive = straight_on;
             }
         }
@@ -1451,8 +1455,8 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             {
                 // The cached light is what this vertex would have scattered, not light its ray met,
                 // which `along` counts.
-                if (path_counted(r, scattered, walked))
-                    added += throughput * b.mean_albedo(g.bsdf) * cached;
+                float3 taken = path_counted(r, scattered, walked) ? throughput * b.mean_albedo(g.bsdf) * cached : float3(0.0);
+                flags |= take_cell(r, slot, taken, added);
                 alive = false;
             }
         }
@@ -1479,6 +1483,8 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         uint4* record = path_record(r, slot) + UPDATE_VERTEX_AT;
         store_coherent(record, uint4(asuint(v.position), v.normal));
         store_coherent(record + 1, uint4(asuint(v.weight), v.albedo));
+        if (may(MAY_SCATTERING))
+            store_coherent(record + 2, uint4(UPDATE_AT_SURFACE, 0, 0, 0));
         flags |= HOT_ARRIVED;
     }
     // Under sparse paths a view path feeds the cell what it gathers from here on, as an update
@@ -3223,6 +3229,22 @@ bool linked_flight<M : IMedium>(PathRoot r, uint slot, inout uint4 words)
     return scattered;
 }
 
+// Adds the light `slot`'s path takes of a cell of the cache, `light`, to `added`. An update path
+// that may scatter in a medium leaves it to its raygen, which tells it from what the path met: the
+// flag its hot words then hold, 0 elsewhere.
+uint take_cell(PathRoot r, uint slot, float3 light, inout float3 added)
+{
+    if (!may(MAY_SCATTERING) || !from_update(r))
+    {
+        added += light;
+        return 0;
+    }
+    uint4* record = path_record(r, slot) + UPDATE_VERTEX_AT;
+    store_coherent(record + 1, uint4(asuint(light), 0));
+    store_coherent(record + 2, uint4(UPDATE_AT_END, 0, 0, 0));
+    return HOT_ARRIVED;
+}
+
 // The vertex of `slot`'s path in an interior's medium, which its raygen made and weighed the path
 // by, what it runs in its payload's second word (`MEDIUM_*`) and whether the path walked in its
 // last. At a scatter the first word's distance along its ray, the vertex draws a light weighed by
@@ -3358,13 +3380,33 @@ public void path_medium_vertex<M : IMedium>(PathRoot r, uint slot, inout uint4 w
     if (!capped)
         cone.x += cone.y * asfloat(word);
     bool alive = carries(throughput) && opaque <= max_bounces(r) + 1;
-    if (!alive)
+    bool update = may(MAY_SCATTERING) && from_update(r) && !bent;
+    // As at a surface, an update path ends in a settled cell from its third vertex on, and a view's
+    // from its second, past a ray of a few of the cell's edges.
+    bool view_ends = may(MAY_SCATTERING) && from_view(r) && inside && !capped && !dense && scattered >= 1 && (w0.w & HOT_COUNTED) != 0;
+    bool ended = !alive;
+    float3 taken = float3(0.0);
+    if ((update && scattered >= 2 || view_ends) && alive && mode.cache)
     {
-        // The last bounce's scatter takes the cache's light where a cell covers it, as a surface does.
-        if (mode.cache && !capped && !dense && (w0.w & HOT_COUNTED) != 0 && carries(throughput))
+        CacheCell cell = cache_medium_cell(r.cache, r.scene, point, load_interior(cold).innermost(), rng.next4(), true);
+        bool ends = update ? !cache_key_over(cell.key, load_coherent(path_record(r, slot) + UPDATE_CELL_AT).xyz) : cell.size * CACHE_MIN_RAY_CELLS < asfloat(word);
+        float3 cached;
+        if (ends && cache_read_medium(r.cache, r.scene, cell.key, cell.carry, false, cached))
         {
-            float4 gathered = asfloat(load_coherent(at + 3));
-            store_coherent(at + 3, asuint(float4(gathered.xyz + throughput * interior_ambient(r, point, dir, rng), gathered.w)));
+            taken = throughput * cached;
+            ended = true;
+        }
+    }
+    // The last bounce's scatter takes the cache's light where a cell covers it, as a surface does.
+    if (!alive && mode.cache && !capped && !dense && (w0.w & HOT_COUNTED) != 0 && carries(throughput))
+        taken = throughput * interior_ambient(r, point, linked ? MATERIAL_NONE : load_interior(cold).innermost(), dir, rng);
+    if (ended)
+    {
+        if (any(taken > 0.0))
+        {
+            float3 added = float3(0.0);
+            flags |= take_cell(r, slot, taken, added);
+            add_radiance(at, added);
         }
         // No walk starts.
         words.y = MEDIUM_SCATTERS;
@@ -3411,6 +3453,14 @@ public void path_medium_vertex<M : IMedium>(PathRoot r, uint slot, inout uint4 w
             bent_add(r, slot, walk, at, scatter_f, float3(0.0), true);
             return;
         }
+    }
+    if (update)
+    {
+        uint4* record = path_record(r, slot) + UPDATE_VERTEX_AT;
+        store_coherent(record, uint4(asuint(point), load_interior(cold).innermost()));
+        store_coherent(record + 1, uint4(asuint(throughput), pack_rgb9e5(float3(1.0))));
+        store_coherent(record + 2, uint4(UPDATE_AT_SCATTER, 0, 0, 0));
+        flags |= HOT_ARRIVED;
     }
     float3 onward = throughput;
     // The linked medium's draw is not its phase function's, which weighs the next ray.
@@ -4850,6 +4900,14 @@ public bool path_light_box(PathRoot r, uint instance_index, float3 origin, float
     return id < r.scene.light_capacity && light_proxy_hit(r.set, id, origin, dir, t_max, t, radiance) && t >= t_min && any(radiance > 0.0);
 }
 
+// Whether a path may scatter along its ray from `origin` in an interior that scatters, of extinction
+// `sigma_t`. An update path takes its transmittance alone where the world cache's cells can't
+// resolve its light (`cache_medium_resolves`).
+public bool path_scatters(PathRoot r, float3 sigma_t, float3 origin)
+{
+    return !from_update(r) || cache_medium_resolves(r.cache, r.scene, origin, sigma_t);
+}
+
 // Where a ray inside an interior's medium of extinction `sigma_t` scatters, by `rng`: a free flight
 // by one channel's extinction, the channel picked uniformly, along the ray's stretch in the medium.
 // The raygen draws it for the ray's segment, and the callable of what the ray meets in front of its
@@ -4937,7 +4995,7 @@ public bool path_front<S : ISurfaces, M : IMedium>(PathRoot r, uint slot, float 
         {
             uint4* cold = path_cold(r, slot);
             sigma_t = interior_sigma(cold);
-            if (may(MAY_SCATTERING) && view && any(asfloat(load_coherent(cold + cold_scatter_word())).xyz > 0.0))
+            if (may(MAY_SCATTERING) && (view || from_update(r)) && any(asfloat(load_coherent(cold + cold_scatter_word())).xyz > 0.0) && path_scatters(r, sigma_t, origin))
             {
                 drawn = true;
                 float span = inside_length(at, oct_decode_snorm16(w1.x), t);
