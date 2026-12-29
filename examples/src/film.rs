@@ -1,14 +1,14 @@
 //! `--record FILE`: a film of what a window would show, rendered with the real-time shaders on a
-//! clock that steps by the film's frame time, with the time each frame really took beside it. The
-//! example's [`Window`](crate::window::Window) writes it in place of opening.
+//! clock that steps by the film's frame time. The example's [`Window`](crate::window::Window) writes
+//! it in place of opening, and logs how long its frames really took.
 //!
-//! `[--record FILE] [--fps N] [--frames N] [--settle N] [--hdr] [--ffmpeg FILE]`: the
+//! `[--record FILE] [--fps N] [--frames N] [--settle N] [--hdr] [--times] [--ffmpeg FILE]`: the
 //! film's `FILE` is an `.mp4`, `.mov` or `.mkv` video, which `--ffmpeg` or the `ffmpeg` on PATH
 //! encodes, or a `.png` whose name the numbers of the frames' images are added to. The film has
 //! `--fps` frames per second, 60 without it, and `--frames` of them, or as many as its camera's path
 //! takes, or else 10 seconds. `--settle` frames render before the first, two seconds of them without
-//! it. `--hdr` records HDR10. The times of each frame go to `FILE` with the extension `.times.csv`.
-//! No generated frames are recorded, nor the examples' text over the view.
+//! it. `--hdr` records HDR10. `--times` writes each frame's times to `FILE` with the extension
+//! `.times.csv`. No generated frames are recorded, nor the examples' text over the view.
 
 use std::path::PathBuf;
 
@@ -74,6 +74,7 @@ impl Record {
             frames: (options.frames).unwrap_or_else(|| frames(SECONDS, rate)),
             settle: number("--settle", SETTLE.saturating_mul(rate)).into(),
             hdr: options.has("--hdr"),
+            times_file: options.has("--times"),
             ffmpeg: options.value("--ffmpeg").unwrap_or("ffmpeg").into(),
         };
         CameraPath::from_options(options);
@@ -168,10 +169,13 @@ impl Film {
             .times
             .iter()
             .filter(|t| t.gpu_ms.max(t.cpu_ms) > budget);
+        let times = (film.times_path.as_ref()).map_or_else(String::new, |path| {
+            format!(". Each frame's times are in {}", path.display())
+        });
         log::info!(
             "wrote {}: {} frames at {} fps. Rendering one took the GPU {:.2} ms and the CPU {:.2} ms \
              in the median, {:.2} and {:.2} ms at the 99th percentile; {} took longer than the \
-             {budget:.2} ms the film shows it for. Recording one took {:.2} ms. Each frame's times are in {}",
+             {budget:.2} ms the film shows it for. Recording one took {:.2} ms{times}",
             film.path.display(),
             film.times.len(),
             film.rate,
@@ -181,7 +185,6 @@ impl Film {
             percentile(&cpu, 0.99),
             over.count(),
             percentile(&recording, 0.5),
-            film.times_path.display()
         );
     }
 }
