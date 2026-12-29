@@ -161,14 +161,15 @@ static const uint UPDATE_VERTICES = 4;
 // Segments at least this long, m, add the medium's in-scatter as well as its transmittance.
 public static const float INSCATTER_SEGMENT = 500.0;
 
-// Shorter ones in front of what the camera sees in a mirror or through glass add it where the medium
-// takes at least this share of the light, about what clear air takes over INSCATTER_SEGMENT. Where it
-// takes less, some of them add as much more of it, so that no edge shows (`inscatter_chance`).
+// Those past a layer or a scatter, or in front of what the camera sees in a mirror, add it at any
+// length where the medium takes at least this share of the light, about what clear air takes over
+// INSCATTER_SEGMENT. Where it takes less, some of them add as much more of it, so that no edge shows
+// (`inscatter_chance`).
 static const float INSCATTER_OPACITY = 0.01;
 
-// The chance that a segment under INSCATTER_SEGMENT that the camera sees along adds the medium's
-// in-scatter, which is weighed by 1 over it, by the segment's `transmittance`. Its floor bounds that
-// weight for a medium that emits more than it absorbs.
+// The chance that such a segment adds the medium's in-scatter, which is weighed by 1 over it, by the
+// segment's `transmittance`. Its floor bounds that weight for a medium that emits more than it
+// absorbs.
 public float inscatter_chance(float3 transmittance)
 {
     return clamp((1.0 - luminance_rec2020(transmittance)) / INSCATTER_OPACITY, 1.0 / 16.0, 1.0);
