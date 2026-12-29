@@ -1,6 +1,7 @@
 //! The clouds' GPU state and the passes recorded at the scene compute point.
 
 use std::f64::consts::TAU;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use orr::Result;
@@ -15,13 +16,14 @@ use orr::scene::SceneCompute;
 use orr_atmosphere::{Atmosphere, AtmosphereState};
 use orr_shaders::bytemuck::Zeroable;
 
-use crate::flow::{Flow, Planet, ground_axes};
+use crate::flow::{Flow, Planet, STATE_BYTES, ground_axes};
 use crate::noise::{CELLS, Noise, hash};
 use crate::shaders::clouds::{
     NOISE_MIPS, NOISE_SCALES, NOISE_SIZE, SHADOW_LAYERS, SHADOW_LEVELS, SHADOW_SIZE, WEATHER_BLOCK,
     WEATHER_HEIGHT, WEATHER_WIDTH,
 };
 use crate::shaders::{shadow, weather};
+use crate::store;
 use crate::{
     ClearGpu, Clouds, CloudsGpu, Droplets, Ground, MODES, SUN_SIZE, ShadowFrame, Slab, Wind,
 };
@@ -194,6 +196,7 @@ pub struct CloudState {
     shadow_map: Image,
     ground_map: Image,
     relief: Option<Relief>,
+    air_store: Option<PathBuf>,
     device: Device,
 }
 
@@ -392,6 +395,7 @@ impl CloudState {
             shadow_map,
             ground_map,
             relief: None,
+            air_store: None,
             device: device.clone(),
         };
         state.describe();
@@ -460,6 +464,14 @@ impl CloudState {
             flow,
         });
         Ok(())
+    }
+
+    /// Keeps air that has settled over a [`Ground`] in the directory `dir`, made if missing, for later
+    /// runs over the same ground in the same wind and weather to start from. They come to the same air
+    /// as without it. A file takes about 200 MB and stays until the caller removes it, as
+    /// [`trim_air_store`](crate::trim_air_store) does.
+    pub fn set_air_store(&mut self, dir: &Path) {
+        self.air_store = Some(dir.to_path_buf());
     }
 
     /// Whether the kernels march the clouds themselves wherever they otherwise read the shadow maps
@@ -590,6 +602,33 @@ impl CloudState {
         queue.wait(point, WAIT)?;
         let (clouds, clock) = (self.block.gpu(), self.clock);
         let flow = &mut self.relief.as_mut().expect("a ground").flow;
+        let kept = self.air_store.as_deref().and_then(|dir| {
+            let (start, steps) = flow.start(clock)?;
+            let key = flow.key(&self.record, self.desc.seed, planet, start, &device)?;
+            Some((dir, key, steps))
+        });
+        if let Some((dir, key, steps)) = &kept
+            && let Some(step) = store::latest(dir, key, steps.clone())
+        {
+            let mut state =
+                device.gpu_malloc::<u8>(MemoryKind::Staging, STATE_BYTES, "settled airflow")?;
+            if store::load(
+                dir,
+                key,
+                step,
+                state.as_mut_slice().expect("staging memory"),
+            ) {
+                let mut root = device.gpu_malloc(MemoryKind::Upload, 1, "airflow root")?;
+                root.as_mut_slice().expect("upload memory")[0] =
+                    flow.roots(clouds, planet, clock)[0];
+                let mut list = queue.command_list()?;
+                list.barrier(Stages::ALL, Stages::ALL, Hazards::empty());
+                flow.restore(&mut list, step, root.gpu(), state.gpu());
+                let point = queue.submit(vec![list], &[])?;
+                queue.wait(point, WAIT)?;
+            }
+        }
+        let loaded = flow.step();
         while flow.behind(clock) {
             let roots = flow.roots(clouds, planet, clock);
             let count = roots.len() as u64;
@@ -605,6 +644,23 @@ impl CloudState {
             list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
             let point = queue.submit(vec![list], &[])?;
             queue.wait(point, WAIT)?;
+        }
+        if let Some((dir, key, _)) = kept
+            && let Some(step) = flow.step()
+            && loaded != Some(step)
+        {
+            let state =
+                device.gpu_malloc::<u8>(MemoryKind::Readback, STATE_BYTES, "settled airflow")?;
+            let mut list = queue.command_list()?;
+            list.barrier(Stages::ALL, Stages::TRANSFER, Hazards::empty());
+            flow.save(&mut list, state.gpu());
+            let point = queue.submit(vec![list], &[])?;
+            queue.wait(point, WAIT)?;
+            let state = state.as_slice().expect("readback memory");
+            // The air is as good without its file.
+            if let Err(e) = store::save(dir, &key, step, state) {
+                log::warn!("airflow store {}: {e}", dir.display());
+            }
         }
         Ok(())
     }

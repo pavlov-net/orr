@@ -227,6 +227,10 @@ Over mountains, hand the relief's heights to `CloudState::set_ground`. The mount
 clouds and the air, and the air is simulated as it flows over them while the clouds' clock runs,
 so clouds spill over ridges, sink into valleys and thin out in the lee.
 
+Before the first frame the GPU runs that air for hours of the clock until it settles. Name a directory
+with `CloudState::set_air_store` to keep the settled air for the next run, and call
+[`trim_air_store`](/rust/orr_clouds/) at startup to bound what the directory holds.
+
 The crate's docs list what the real-time clouds approximate and how to render the path-traced
 reference.
 

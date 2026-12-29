@@ -5,13 +5,14 @@ use std::ops::Range;
 use orr::Result;
 use orr::gpu::{
     Allocation, CommandList, ComputePipeline, Device, Format, GpuPtr, Hazards, MemoryKind, Stages,
-    TextureDesc, TextureKind, TextureUsage,
+    TextureDesc, TextureKind, TextureRegion, TextureUsage,
 };
 use orr::math::{DVec3, Vec3};
-use orr_shaders::bytemuck::Zeroable;
+use orr_shaders::bytemuck::{Zeroable, bytes_of, cast_slice};
 
 use crate::shaders::clouds::{FLOW_BLOCK, FLOW_CELLS, FLOW_LEVELS, FLOW_MERGES};
 use crate::shaders::flow::{MODULE, Root, SOUND};
+use crate::shaders::weather;
 use crate::state::{Image, carried_back, pipeline};
 use crate::{CloudsGpu, Ground, Wind};
 
@@ -33,6 +34,15 @@ const RISES: f64 = 0.12;
 const SMOOTHED: f64 = 1.5;
 /// The planet's turn, 1/s, over the length of its day.
 const TURN: f64 = 7.292e-5;
+/// Changes with what the steps come to other than by their kernels and what [`Flow::key`] hashes, and
+/// with the layout of [`Flow::save`].
+const VERSION: u32 = 1;
+/// The bytes of a flow's state between two steps: its air, its wind and its pressure.
+pub(crate) const STATE_BYTES: u64 =
+    (FLOW_CELLS * FLOW_CELLS * FLOW_LEVELS) as u64 * (AIR + WIND + size_of::<f32>() as u64);
+/// The bytes of a cell's air and wind.
+const AIR: u64 = 16;
+const WIND: u64 = 8;
 
 struct Kernels {
     levels: ComputePipeline,
@@ -65,6 +75,8 @@ pub(crate) struct Flow {
     /// The air's displacement and buoyancy after the last two steps.
     airs: [Image; 2],
     pub(crate) shown: Image,
+    /// The hash of `staged`.
+    heights: blake3::Hash,
     started: bool,
     /// The steps' count from clock 0 that the last one led to, and which of `airs` holds it.
     step: Option<i64>,
@@ -217,6 +229,7 @@ impl Flow {
                 volume(Format::Rgba32Float, "airflow air")?,
             ],
             shown: volume(Format::Rgba16Float, "airflow displacement")?,
+            heights: blake3::hash(cast_slice(&heights)),
             started: false,
             step: None,
             now: 0,
@@ -321,6 +334,125 @@ impl Flow {
             .collect()
     }
 
+    /// Where the air for `clock` would start from rest, and the steps that a frame could take it on
+    /// from; `None` for air that already moves.
+    pub(crate) fn start(&self, clock: f64) -> Option<(i64, Range<i64>)> {
+        let (rest, Range { start, end }) = steps(self.step, clock);
+        rest.then_some((start, start..end))
+    }
+
+    /// The step the air has come to.
+    pub(crate) fn step(&self) -> Option<i64> {
+        self.step
+    }
+
+    /// The hash of all that the air follows from when it starts at step `start`. `None` where the
+    /// kernels' sources have no hash.
+    pub(crate) fn key(
+        &self,
+        clouds: &CloudsGpu,
+        seed: u32,
+        planet: &Planet,
+        start: i64,
+        device: &Device,
+    ) -> Option<blake3::Hash> {
+        let mut h = blake3::Hasher::new();
+        let caps = device.caps();
+        for text in [
+            MODULE.key?,
+            weather::MODULE.key?,
+            &caps.device_name,
+            &caps.driver,
+        ] {
+            h.update(text.as_bytes()).update(&[0]);
+        }
+        h.update(&VERSION.to_le_bytes())
+            .update(&seed.to_le_bytes())
+            .update(&start.to_le_bytes())
+            .update(self.heights.as_bytes())
+            .update(bytes_of(&clouds.scales))
+            .update(bytes_of(&clouds.weather_axes))
+            .update(bytes_of(&clouds.ground_axes));
+        for v in [
+            clouds.bottom,
+            clouds.top,
+            clouds.flow_top,
+            clouds.cover,
+            self.land_drag,
+        ] {
+            h.update(&v.to_le_bytes());
+        }
+        let Planet { wind, pole, radius } = *planet;
+        for v in self.axes.into_iter().chain([wind.low, wind.high, pole]) {
+            h.update(bytes_of(&v.to_array()));
+        }
+        for v in [radius, self.width] {
+            h.update(&v.to_le_bytes());
+        }
+        Some(h.finalize())
+    }
+
+    /// Records copies of the air between two steps, all that the next one reads, to `to`, which holds
+    /// [`STATE_BYTES`].
+    pub(crate) fn save(&self, cmd: &mut CommandList<'_>, to: GpuPtr<u8>) {
+        let cells = u64::from(FLOW_CELLS * FLOW_CELLS * FLOW_LEVELS);
+        let [air, wind] = [&self.airs[self.now], &self.winds[0]].map(|i| &i.texture);
+        cmd.copy_from_texture(to, air, &TextureRegion::whole_mip(air.desc(), 0));
+        let to = to.offset(cells * AIR);
+        cmd.copy_from_texture(to, wind, &TextureRegion::whole_mip(wind.desc(), 0));
+        let bytes = cells * size_of::<f32>() as u64;
+        cmd.copy(to.offset(cells * WIND), self.pressure.gpu().cast(), bytes);
+    }
+
+    /// Records what puts the flow at `step` from what [`save`](Self::save) copied there. `rest` is
+    /// where the first of [`roots`](Self::roots) now lies.
+    pub(crate) fn restore(
+        &mut self,
+        cmd: &mut CommandList<'_>,
+        step: i64,
+        rest: GpuPtr<Root>,
+        from: GpuPtr<u8>,
+    ) {
+        self.begin(cmd);
+        self.rest(cmd, rest);
+        cmd.barrier(Stages::COMPUTE, Stages::TRANSFER, Hazards::empty());
+        let cells = u64::from(FLOW_CELLS * FLOW_CELLS * FLOW_LEVELS);
+        let [air, wind] = [&self.airs[self.now], &self.winds[0]].map(|i| &i.texture);
+        cmd.copy_to_texture(air, &TextureRegion::whole_mip(air.desc(), 0), from);
+        let from = from.offset(cells * AIR);
+        cmd.copy_to_texture(wind, &TextureRegion::whole_mip(wind.desc(), 0), from);
+        let bytes = cells * size_of::<f32>() as u64;
+        cmd.copy(self.pressure.gpu().cast(), from.offset(cells * WIND), bytes);
+        cmd.barrier(Stages::TRANSFER, Stages::COMPUTE, Hazards::empty());
+        self.step = Some(step);
+    }
+
+    /// Records the first contents of the flow's memory, once.
+    fn begin(&mut self, cmd: &mut CommandList<'_>) {
+        if self.started {
+            return;
+        }
+        for i in self.winds.iter().chain(&self.airs).chain([&self.shown]) {
+            cmd.discard(&i.texture);
+        }
+        let bytes = u64::from(FLOW_CELLS * FLOW_CELLS) * size_of::<f32>() as u64;
+        cmd.copy(self.ground.gpu().cast(), self.staged.gpu().cast(), bytes);
+        cmd.barrier(Stages::TRANSFER, Stages::COMPUTE, Hazards::empty());
+        self.started = true;
+    }
+
+    /// Records air at rest around the ground.
+    fn rest(&self, cmd: &mut CommandList<'_>, root: GpuPtr<Root>) {
+        cmd.dispatch(&self.kernels.levels, root, [1, 1, 1]);
+        cmd.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+        cmd.dispatch(
+            &self.kernels.openings,
+            root,
+            [FLOW_CELLS / 8, FLOW_CELLS / 8, 1],
+        );
+        cmd.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+    }
+
     /// Records the steps toward `clock`, up to [`AT_ONCE`], and what the clouds see of the flow then.
     /// `roots` are where [`roots`](Self::roots) for the same clock now lie.
     pub(crate) fn record(&mut self, cmd: &mut CommandList<'_>, clock: f64, roots: &[GpuPtr<Root>]) {
@@ -334,22 +466,11 @@ impl Flow {
         let [rest, within, each @ .., after] = roots else {
             unreachable!("roots for the kernels around the steps");
         };
-        if !self.started {
-            for i in self.winds.iter().chain(&self.airs).chain([&self.shown]) {
-                cmd.discard(&i.texture);
-            }
-            let bytes = u64::from(n * n) * size_of::<f32>() as u64;
-            cmd.copy(self.ground.gpu().cast(), self.staged.gpu().cast(), bytes);
-            cmd.barrier(Stages::TRANSFER, Stages::COMPUTE, Hazards::empty());
-            self.started = true;
+        self.begin(cmd);
+        if from_rest {
+            self.rest(cmd, *rest);
         }
         let k = &self.kernels;
-        if from_rest {
-            cmd.dispatch(&k.levels, *rest, [1, 1, 1]);
-            wait(cmd);
-            cmd.dispatch(&k.openings, *rest, columns);
-            wait(cmd);
-        }
         for root in each {
             cmd.dispatch(&k.stir, *root, cells);
             wait(cmd);

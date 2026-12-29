@@ -663,6 +663,55 @@ fn air_over_a_low_ridge_follows_linear_theory() {
     assert_clean();
 }
 
+/// Air from the store of an earlier run is the same air, at the clock it was kept for and at others.
+#[test]
+fn kept_air_goes_on_as_it_was() {
+    let heights = relief(ranges);
+    let clouds = Clouds {
+        wind: Wind::over(Vec3::Y, Vec3::X * 14.0, Vec3::new(35.0, 0.0, 10.0)),
+        ..Clouds::default()
+    };
+    let dir = test_util::dirs::scratch().join("air");
+    let _ = std::fs::remove_dir_all(&dir);
+    let input: Vec<[f32; 4]> = (0..100_000)
+        .map(|i| {
+            let at = DVec2::new(f64::from(i % 316), f64::from(i / 316)) * 900.0 - 142_000.0;
+            over(at, f64::from(i % 64) / 64.0 * 12_000.0)
+        })
+        .collect();
+    let air = |clocks: &[f64]| {
+        let ground = ground(&heights);
+        let rig = Rig::kept(&airless(), &clouds, DVec3::Y, &ground, Some(&dir), clocks);
+        rig.probe("relief", &input, Vec3::ZERO, 0.0, 0)
+    };
+    let files = || {
+        let mut files: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        files.sort();
+        files
+    };
+    let made = air(&[5.0, 45.0]);
+    let kept = files();
+    assert_eq!(kept.len(), 1);
+    let long_ago = std::time::SystemTime::UNIX_EPOCH;
+    let file = std::fs::File::options().write(true).open(&kept[0]).unwrap();
+    file.set_modified(long_ago).unwrap();
+    drop(file);
+    let loaded = air(&[45.0]);
+    assert_eq!(files(), kept);
+    let used = std::fs::metadata(&kept[0]).unwrap().modified().unwrap();
+    assert!(used > long_ago, "the air ran again");
+    assert!(made == loaded, "the kept air goes on otherwise");
+    assert!(
+        made.iter().any(|m| m[0].abs() > 100.0),
+        "the air stands still"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_clean();
+}
+
 /// The ground's shadow maps against rays toward the sun through the heights they are made from.
 #[test]
 fn mountains_shade_the_clouds_and_the_air() {

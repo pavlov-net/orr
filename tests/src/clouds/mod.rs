@@ -1,6 +1,7 @@
 //! The clouds area: a scene with a planet's atmosphere and clouds, and the probe
 //! kernels that read them back.
 
+use std::path::Path;
 use std::sync::OnceLock;
 
 use orr::gpu::{
@@ -103,7 +104,19 @@ impl Rig {
         ground: &Ground<'_>,
         clocks: &[f64],
     ) -> Self {
-        let ground = Some(ground);
+        Self::kept(atmosphere, clouds, to_sun, ground, None, clocks)
+    }
+
+    /// [`over`](Self::over), with the store of settled air in `store`.
+    pub fn kept(
+        atmosphere: &Atmosphere,
+        clouds: &Clouds,
+        to_sun: DVec3,
+        ground: &Ground<'_>,
+        store: Option<&Path>,
+        clocks: &[f64],
+    ) -> Self {
+        let ground = Some((ground, store));
         Self::with(
             atmosphere,
             clouds,
@@ -121,7 +134,7 @@ impl Rig {
         to_sun: DVec3,
         focus: DVec3,
         exact: bool,
-        ground: Option<&Ground<'_>>,
+        ground: Option<(&Ground<'_>, Option<&Path>)>,
         clocks: &[f64],
     ) -> Self {
         let desc = RendererDesc {
@@ -135,8 +148,11 @@ impl Rig {
         let mut sky = AtmosphereState::new(device(), atmosphere, 0).unwrap();
         let mut state = CloudState::new(device(), &sky, clouds).unwrap();
         state.set_exact(exact);
-        if let Some(ground) = ground {
+        if let Some((ground, store)) = ground {
             state.set_ground(ground).unwrap();
+            if let Some(dir) = store {
+                state.set_air_store(dir);
+            }
         }
         let listed = [scene];
         let mut root = None;

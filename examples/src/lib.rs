@@ -187,6 +187,15 @@ pub fn usd_dir() -> PathBuf {
     root.join(env!("CARGO_MANIFEST_DIR")).join("usd")
 }
 
+/// Where the examples keep air that has settled over their ground
+/// ([`CloudState::set_air_store`](orr_clouds::CloudState::set_air_store)): the directory
+/// `ORR_AIR_STORE` names, else `air` beside the kernels.
+pub fn air_store() -> PathBuf {
+    shared_store("ORR_AIR_STORE", "air", |dir, age, _| {
+        orr_clouds::trim_air_store(dir, age, 2 << 30).map_err(|e| e.to_string())
+    })
+}
+
 /// Where the map tiles that examples download are kept, which every checkout shares: the directory
 /// `ORR_MAP_STORE` names, else `maps` beside the kernels ([`test_util::dirs::store`]). Nothing
 /// trims it.

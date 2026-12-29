@@ -13,7 +13,9 @@ categories = ["rendering", "graphics"]
 links = "orr_clouds"
 
 [dependencies]
+blake3.workspace = true
 half.workspace = true
+log.workspace = true
 orr.workspace = true
 orr_atmosphere.workspace = true
 orr_shaders.workspace = true

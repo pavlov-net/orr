@@ -49,6 +49,9 @@
 //! - rain, so air dries on its way down a lee only by as much as it rose before;
 //! - the sun's heating of slopes, and the surface's of the air.
 //!
+//! Air that starts to move takes hours of the clock to settle, which the GPU works through before the
+//! first frame. [`CloudState::set_air_store`] names a directory that keeps it for the next run.
+//!
 //! Its eddies are as chaotic as real ones: a difference in rounding, as between two devices, grows
 //! into other eddies in the most turbulent air.
 
@@ -56,9 +59,11 @@ mod flow;
 mod noise;
 mod slab;
 mod state;
+mod store;
 
 pub use slab::{DEPTH_KNEE, Droplets, MAX_DEPTH, MODES, SUN_SIZE, Slab};
 pub use state::{ClearAir, CloudState};
+pub use store::trim_air_store;
 
 use orr::math::Vec3;
 use orr::scene::{EnvironmentData, MediumData};

@@ -75,8 +75,8 @@ use orr_examples::sea::{self, LakeWaves, Sea};
 use orr_examples::terrain::{Detail, Heights, Terrain};
 use orr_examples::window::Window;
 use orr_examples::{
-    Capture, LensSwitches, Options, Workers, assert_clean, device, enable_reconstruction,
-    fixed_time, gebco, linz, mount_all_at, read_blob, weather,
+    Capture, LensSwitches, Options, Workers, air_store, assert_clean, device,
+    enable_reconstruction, fixed_time, gebco, linz, mount_all_at, read_blob, weather,
 };
 use orr_terrain::ground::HeightMap;
 use orr_terrain::ocean::{self, Ocean, OceanQueries, OceanQuery, Shore, Spectrum};
@@ -567,6 +567,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             state
                 .set_ground(&terrain.relief.ground())
                 .expect("the ground under the clouds");
+            state.set_air_store(&air_store());
         }
         state
     });
