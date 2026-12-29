@@ -114,7 +114,7 @@ fn generate(e: &Entry) -> Result<String, String> {
             "[shader(\"anyhit\")]\nvoid {name}(uniform uint4 orr_handle{uniforms}, inout Carried orr_carried, DeviceAttributes orr_attributes)\n{{\n    Traced orr_stage_hit;\n    if (any_hit_begin(orr_carried, orr_attributes, orr_stage_hit))\n    {{\n        {data} orr_stage_data = orr_carried.payload<{data}>();\n        {entry}({args});\n        orr_carried.keep(orr_stage_data);\n    }}\n    any_hit_end();\n}}\n"
         ),
         Stage::Intersection => format!(
-            "[shader(\"intersection\")]\nvoid {name}(uniform uint4 orr_handle{uniforms})\n{{\n    intersection_begin();\n    {entry}({args});\n}}\n"
+            "[shader(\"intersection\")]\nvoid {name}(uniform uint4 orr_handle{uniforms})\n{{\n    {entry}({args});\n}}\n"
         ),
         Stage::Callable => format!(
             "[shader(\"callable\")]\nvoid {name}(inout {data} orr_stage_data{uniforms})\n{{\n    {entry}({args});\n}}\n"

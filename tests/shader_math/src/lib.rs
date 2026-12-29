@@ -39,6 +39,24 @@ mod ffi {
         );
         pub(crate) fn orr_metal_triangle(data: *const u32, names: *mut i32, out: *mut f32);
 
+        pub(crate) fn orr_turn_offset(
+            linear: *const f32,
+            x: *const f32,
+            before: u32,
+            ratio: f32,
+            time: f32,
+            out: *mut f32,
+        );
+        pub(crate) fn orr_turn_source(
+            x: *const f32,
+            pivot: *const f32,
+            drift: *const f32,
+            rate: *const f32,
+            at: *const f32,
+            time: f32,
+            out: *mut f32,
+        );
+
         pub(crate) fn orr_oct_encode_snorm16(n: *const f32) -> u32;
         pub(crate) fn orr_oct_decode_snorm16(e: u32, out: *mut f32);
         pub(crate) fn orr_oct_encode_tangent(t: *const f32, sign: f32) -> u32;
@@ -222,6 +240,32 @@ pub fn hilbert_index([x, y, z]: [u32; 3]) -> u64 {
     // SAFETY: the function writes two words.
     unsafe { ffi::orr_hilbert_index(x, y, z, out.as_mut_ptr()) };
     u64::from(out[0]) << 30 | u64::from(out[1])
+}
+/// The offset at `time` frames of the turn of a body whose linear part is `linear` now and last frame,
+/// row-major, of its point at `x` now, last frame and the frame before, which took `ratio` times as
+/// long; without `before`, about a fixed axis.
+pub fn turn_offset(linear: [M3; 2], x: [V3; 3], before: bool, ratio: f32, time: f32) -> V3 {
+    out!(V3, |o| ffi::orr_turn_offset(
+        linear.as_ptr().cast(),
+        x.as_ptr().cast(),
+        before.into(),
+        ratio,
+        time,
+        o.as_mut_ptr()
+    ))
+}
+/// Where the point of a body that is at `at` at `time` is now, the body turning by `rate` about
+/// `pivot`, which moves by `drift` each frame, and `x` being one of its points.
+pub fn turn_source(x: V3, pivot: V3, drift: V3, rate: V3, at: V3, time: f32) -> V3 {
+    out!(V3, |o| ffi::orr_turn_source(
+        x.as_ptr(),
+        pivot.as_ptr(),
+        drift.as_ptr(),
+        rate.as_ptr(),
+        at.as_ptr(),
+        time,
+        o.as_mut_ptr()
+    ))
 }
 pub fn oct_encode_snorm16(n: V3) -> u32 {
     call!(ffi::orr_oct_encode_snorm16(n.as_ptr()))

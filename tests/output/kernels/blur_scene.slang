@@ -8,6 +8,8 @@
 #include "orr_root.h"
 import orr_shaders.math;
 import orr_shaders.abi;
+import orr_shaders.turn;
+import orr_scene.gbuffer;
 
 static const uint WHEEL = 0;
 static const uint PAN = 1;
@@ -15,6 +17,8 @@ static const uint PAN = 1;
 // so its motion is unambiguous, and they stay well above the pixel pitch through a lens.
 static const uint COARSE_PAN = 2;
 static const uint PARTICLES = 3;
+// A spoked wheel in perspective under a still arch, over a ground that shows through it.
+static const uint SPOKES = 4;
 
 static const float FAR = 0.001;
 static const float NEAR = 0.05;
@@ -22,9 +26,12 @@ static const float NEAR = 0.05;
 struct Root
 {
     float* reference;
+    uint* turning;
     WImage2D<float4> radiance;
     WImage2D<float> depth;
     WImage2D<float2> motion;
+    // NONE: `frame` writes neither this nor `turning`.
+    WImage2D<uint4> turns;
     // NONE: `frame` writes no front layer.
     WImage2D<float> overlay_depth;
     WImage2D<float2> overlay_motion;
@@ -38,7 +45,14 @@ struct Root
     float motion_scale;
     // Frames, for `frame`.
     float time;
+    // Pixels per unit of slope: the view's projection.
+    float focal;
     uint _pad0;
+    // SPOKES, in view space, per frame: the wheel's axis times its turn and in w the pixels the ground
+    // moves by, its axle, and what that moves by.
+    float4 rate;
+    float4 axle;
+    float4 drift;
 }
 ORR_ROOT(Root);
 
@@ -58,6 +72,7 @@ struct Sample
     float depth;
     // Screen position one frame earlier.
     float2 previous;
+    uint4 turn;
 }
 
 float3 checker(float2 x)
@@ -72,6 +87,7 @@ Sample wheel(float2 x, float t)
     float r = 0.4 * float(root.height);
     float2 q = x - c;
     Sample s;
+    s.turn = 0;
     if (length(q) >= r)
     {
         s.color = checker(x);
@@ -96,6 +112,7 @@ Sample pan(float2 x, float t, float coarse)
     float w = float(root.width);
     float h = float(root.height);
     Sample s;
+    s.turn = 0;
     float box = x.x - 0.5 * w + BOX_SPEED * t;
     if (abs(box) < 0.2 * w && abs(x.y - 0.5 * h) < 0.25 * h)
     {
@@ -108,6 +125,71 @@ Sample pan(float2 x, float t, float coarse)
     s.color = checker((x + float2(BACKGROUND_SPEED * t, 0.0)) / coarse);
     s.depth = FAR;
     s.previous = x + float2(BACKGROUND_SPEED, 0.0);
+    return s;
+}
+
+static const float WHEEL_RADIUS = 0.312;
+
+float2 screen_of(float3 x)
+{
+    return 0.5 * float2(root.width, root.height) + float2(x.x, -x.y) / -x.z * root.focal;
+}
+
+// The wheel: a tire with a light mark, a rim and five spokes. False in its gaps.
+bool wheel_color(float2 q, out float3 color)
+{
+    color = 0.0;
+    float r = length(q) / WHEEL_RADIUS;
+    if (r > 1.0)
+        return false;
+    float a = frac(atan2(q.y, q.x) / TWO_PI);
+    if (r > 0.72)
+    {
+        color = a < 0.04 && r < 0.92 ? float3(0.8) : float3(0.02);
+        return true;
+    }
+    color = float3(0.75, 0.77, 0.8);
+    float across = abs(frac(5.0 * a) - 0.5) * r;
+    return r > 0.64 || r < 0.16 || across < 0.07;
+}
+
+Sample spokes(float2 x, float t)
+{
+    Sample s;
+    float2 half_size = 0.5 * float2(root.width, root.height);
+    float3 ray = float3((x - half_size) / root.focal * float2(1.0, -1.0), -1.0);
+    s.turn = 0;
+    // The arch, in front of the tire's top.
+    float3 arch = ray * 2.8 - float3(0.0, 0.0, -2.8);
+    float2 from_axle = arch.xy - root.axle.xy * (2.8 / -root.axle.z);
+    float around = length(from_axle);
+    if (from_axle.y > 0.05 && around > 0.27 && around < 0.36)
+    {
+        s.color = float3(0.6, 0.05, 0.04);
+        s.depth = 0.1 / 2.8;
+        s.previous = x;
+        return s;
+    }
+    float3 n = normalize(root.rate.xyz);
+    float3 center = root.axle.xyz + root.drift.xyz * t;
+    float3 at = ray * (dot(n, center) / dot(n, ray));
+    float3 arm = at - center;
+    float3 u, v;
+    orthonormal_basis(n, u, v);
+    float3 local = turned_by(arm, root.rate.xyz, -t);
+    if (wheel_color(float2(dot(local, u), dot(local, v)), s.color))
+    {
+        s.depth = 0.1 / -at.z;
+        Turn turn = turn_about_pivot(arm, root.drift.xyz, root.rate.xyz);
+        s.previous = screen_of(at + turn_offset(turn, -1.0));
+        turn.arm /= -at.z;
+        turn.drift /= -at.z;
+        s.turn = pack_turn(turn);
+        return s;
+    }
+    s.color = checker(x + float2(root.rate.w * t, 0.0));
+    s.depth = FAR;
+    s.previous = x + float2(root.rate.w, 0.0);
     return s;
 }
 
@@ -124,10 +206,13 @@ Sample scene(float2 x, float t)
 {
     if (root.scene == WHEEL)
         return wheel(x, t);
+    if (root.scene == SPOKES)
+        return spokes(x, t);
     if (root.scene == PARTICLES)
     {
         float a = particle(x, t);
         Sample s;
+        s.turn = 0;
         float3 ground = lerp(float3(0.3, 0.32, 0.35), checker(x), 0.15);
         s.color = lerp(ground, float3(0.95, 0.75, 0.3), a);
         s.depth = FAR;
@@ -149,6 +234,14 @@ void frame(uint3 id: SV_DispatchThreadID)
     root.radiance.store(id.xy, float4(s.color, 1.0));
     root.depth.store(id.xy, s.depth);
     root.motion.store(id.xy, root.motion_scale * (s.previous - x) / extent);
+    if (root.turns.index != IMAGE_NONE)
+    {
+        root.turns.store(id.xy, s.turn);
+        if (turns(s.turn))
+            mark_turn(root.turning, root.width, id.xy);
+        else
+            drop_turn(root.turning, root.width, id.xy);
+    }
     if (root.overlay_weight.index == IMAGE_NONE)
         return;
     float a = root.scene == PARTICLES ? particle(x, root.time) : 0.0;

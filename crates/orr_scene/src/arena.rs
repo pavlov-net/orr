@@ -115,6 +115,10 @@ pub struct ArenaRequest {
 }
 
 impl ArenaRequest {
+    pub(crate) const fn name(&self) -> &'static str {
+        self.name
+    }
+
     /// A texture target called `name`, unique within the arena, whose contents live through `span`.
     pub const fn texture(name: &'static str, desc: TextureDesc, span: Span) -> Self {
         Self {

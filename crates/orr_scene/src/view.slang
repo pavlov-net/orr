@@ -40,6 +40,8 @@ public struct ViewConstants
     float3x4 prev_view_from_world_rotation; ///< last frame's `view_from_world_rotation`
     float4 eye_render;                 ///< camera in render space, w 0
     float4 eye_motion;                 ///< this frame's camera minus last frame's, w 0
+    float3x4 before_view_from_world_rotation; ///< `view_from_world_rotation` of the frame before last
+    float4 eye_motion_before;          ///< last frame's camera minus that of the frame before it, w 0
     int4 eye_cell;                     ///< w = cell_log2
     float4 eye_offset;                 ///< the camera's offset in its world cell `eye_cell`, m, w 0
     float2 jitter;                     ///< render pixels
@@ -55,6 +57,12 @@ public struct ViewConstants
     uint exposure_newest;              ///< the slot the last render wrote
     uint exposure_next;                ///< the slot this render writes
     uint drawn;                        ///< 1 where the view's opaque hook draws over what its camera rays or its raster found
+    /// Half the time the shutter is open, in frames, at most; 0 for a view without motion blur, whose
+    /// scene then may not keep the transforms of the frame before last.
+    float open_half;
+    float step_ratio;                  ///< how long last frame took against this one
+    uint camera_turns;                 ///< 1 where the camera turns enough for the paths of still points to bend
+    uint _pad;                         ///< zero
 }
 
 /// `ViewConstants.texture_filter`.

@@ -69,6 +69,8 @@ void classify(uint3 group: SV_GroupID, uint t: SV_GroupThreadID)
             r.motion.store(pixel, sky_motion(v, d));
             if (r.gbuffer.depth_change.index != IMAGE_NONE)
                 r.gbuffer.depth_change.store(pixel, 0.0);
+            if (r.gbuffer.turns.index != IMAGE_NONE)
+                store_turn(r.gbuffer, pixel, still_turn(v, d, 0.0));
             r.depth[index] = 0.0;
         }
         else
@@ -177,10 +179,13 @@ void resolve(uint group: SV_GroupID, uint t: SV_GroupThreadID)
     float3 view_pos = view_from_relative(v, relative);
     float4 clip = mul(v.clip_from_view_jittered, float4(view_pos, 1.0));
     float depth_change;
-    float2 motion = visible_motion(s, v, vc, hit, visibility_triangle(w), relative, depth_change);
+    Moved moved;
+    float2 motion = visible_motion(s, v, vc, hit, visibility_triangle(w), relative, depth_change, moved);
     r.motion.store(pixel, motion);
     if (r.gbuffer.depth_change.index != IMAGE_NONE)
         r.gbuffer.depth_change.store(pixel, depth_change);
+    if (r.gbuffer.turns.index != IMAGE_NONE)
+        store_turn(r.gbuffer, pixel, visible_turn(s, v, vc, hit, visibility_triangle(w), relative, moved));
     r.gbuffer.origins[index] = origin_word(hit.origin_scale, offset);
     r.depth[index] = clip.z / clip.w;
 }

@@ -4,6 +4,7 @@
 
 mod emissive;
 mod gbuffer;
+mod motion_blur;
 mod paged;
 mod producers;
 mod renderer;

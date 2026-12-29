@@ -67,6 +67,7 @@ struct CallData
 struct BoxAttributes
 {
     float entry;
+    uint instance; // as the intersection shader numbers it
 }
 
 uint index(uint3 launch)
@@ -168,9 +169,11 @@ void scale(uniform CallData rec, inout Payload p)
 [shader("intersection")]
 void box(uniform MissData rec)
 {
+    RayBuiltIns r = intersection_builtins(root.scene);
     BoxAttributes a;
     a.entry = asfloat(rec.value);
-    report_hit(a.entry - ray_builtins().object_origin().z, 0, a);
+    a.instance = r.instance_index();
+    report_hit(a.entry - r.object_origin().z, 0, a);
 }
 
 [shader("closesthit")]
@@ -187,6 +190,7 @@ void box_hit(inout Payload p, BoxAttributes a)
     o[6] = asuint(r.t());
     p.words.x = asuint(a.entry);
     p.words.y = SHADER_BOX;
+    p.words.z = a.instance;
 }
 
 RayDesc ray_at(uint3 launch)

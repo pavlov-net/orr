@@ -58,7 +58,7 @@ use crate::world::WorldPos;
 use crate::{
     DecalBinGpu, DecalGpu, DomeGpu, EmissiveGpu, Error, GroupGpu, InstanceGpu, LightGpu,
     MediumProxyGpu, ProducerBatch, ProducerGpu, ProducerStateGpu, Result, SceneRoot, SkinStateGpu,
-    SkinnedGpu, SkyStats, SlotStateGpu, TessStateGpu, ViewConstants,
+    SkinnedGpu, SkyStats, SlotStateGpu, SpinGpu, TessStateGpu, ViewConstants,
 };
 
 /// `tables.slang` `NO_MATERIAL_SET`.
@@ -516,6 +516,25 @@ impl Tables {
     }
 }
 
+/// Which of a group's buffers holds the transforms of which frame.
+#[derive(Clone, Copy)]
+pub(crate) struct BufferOrder {
+    pub(crate) current: usize,
+    /// Last frame's: the current ones where nothing changed since, or it has none.
+    previous: usize,
+    /// Those of the frame before last, where they are known.
+    before: Option<usize>,
+}
+
+impl BufferOrder {
+    /// Of a new group.
+    const FIRST: Self = Self {
+        current: 0,
+        previous: 0,
+        before: None,
+    };
+}
+
 pub(crate) struct Group {
     pub(crate) writer: GroupWriter,
     /// The kind [`SceneWriter::create_transform_group`] made it as; none for orr's own groups.
@@ -529,11 +548,12 @@ pub(crate) struct Group {
     slots: BTreeMap<u32, u32>,
     /// Producer entries, pages and hung groups that read it.
     users: u32,
-    /// `current` and the other buffer; GPU groups swap them every updated frame.
+    /// The buffers of this frame's and last frame's transforms, and while a view of the scene has
+    /// motion blur a third of the frame before's; each updated frame they change places.
     pub(crate) buffers: Vec<Allocation<u8>>,
-    pub(crate) current: usize,
-    /// `GroupGpu::previous` points at the current buffer.
-    pub(crate) previous_is_current: bool,
+    pub(crate) order: BufferOrder,
+    /// Its [`GroupGpu::spins`], from the first [`SceneWriter::spins`].
+    pub(crate) spins: Option<Allocation<SpinGpu>>,
     pub(crate) created_frame: u64,
     /// No submitted frame has updated it: it has no transforms of a frame before.
     pub(crate) fresh: bool,
@@ -634,7 +654,7 @@ impl Group {
             || self.moved_from.is_some()
             || self.page_changed()
             || match self.writer {
-                GroupWriter::Cpu => !self.previous_is_current,
+                GroupWriter::Cpu => self.order.previous != self.order.current,
                 GroupWriter::Gpu => true,
                 GroupWriter::Page => false,
             }
@@ -657,12 +677,75 @@ impl Group {
 
     /// The buffer last frame's transforms are in.
     pub(crate) fn previous(&self) -> &Allocation<u8> {
-        let previous = if self.previous_is_current {
-            self.current
+        &self.buffers[self.order.previous]
+    }
+
+    /// The buffer of the transforms of the frame before last, where it is neither of the others.
+    pub(crate) fn before(&self) -> Option<&Allocation<u8>> {
+        let BufferOrder {
+            current,
+            previous,
+            before,
+        } = self.order;
+        before
+            .filter(|&b| b != current && b != previous)
+            .map(|b| &self.buffers[b])
+    }
+
+    /// Makes room for the transforms of the frame before last, which it keeps from then on; the words
+    /// to zero before kernels write them, if any.
+    pub(crate) fn keep_before(&mut self, device: &Device) -> Result<Option<(GpuPtr<u8>, u32)>> {
+        if self.buffers.len() != 2 {
+            return Ok(None);
+        }
+        let bytes = self.buffers[0].size();
+        let buffer = device.gpu_malloc::<u8>(MemoryKind::DeviceLocal, bytes, "transforms")?;
+        let at = buffer.gpu();
+        self.buffers.push(buffer);
+        // A CPU group's buffers are copied whole before anything reads them.
+        Ok((self.writer == GroupWriter::Gpu).then(|| (at, words(bytes as usize))))
+    }
+
+    /// The buffer that the next frame needs least: neither the current one nor, of three, last frame's.
+    fn spare(&self) -> usize {
+        let three = self.buffers.len() == 3;
+        (0..self.buffers.len())
+            .rev()
+            .find(|&i| i != self.order.current && !(three && i == self.order.previous))
+            .expect("two buffers or three")
+    }
+
+    /// Moves a [`GroupWriter::Cpu`] group on by a frame, whose current transforms stay where they are.
+    /// Where it `changes` them, the caller copies them, as they were last frame, into
+    /// [`previous`](Self::previous).
+    pub(crate) fn step_cpu(&mut self, changes: bool) {
+        let BufferOrder {
+            current, previous, ..
+        } = self.order;
+        let last = if changes { self.spare() } else { current };
+        let before = if changes && previous != current {
+            previous
         } else {
-            1 - self.current
+            last
         };
-        &self.buffers[previous]
+        self.order = BufferOrder {
+            current,
+            previous: last,
+            before: (!changes || self.buffers.len() == 3).then_some(before),
+        };
+    }
+
+    /// Moves a [`GroupWriter::Gpu`] group on by a frame, whose kernels write every transform.
+    pub(crate) fn step_gpu(&mut self) {
+        let BufferOrder {
+            current, previous, ..
+        } = self.order;
+        let next = self.spare();
+        self.order = BufferOrder {
+            current: next,
+            previous: current,
+            before: Some(previous).filter(|&b| b != current && b != next),
+        };
     }
 
     /// Drops slots `first..end` from the runs it places or poses.
@@ -701,8 +784,8 @@ impl Group {
                 offset: orr_math::Vec3::ZERO,
             },
             buffers: Vec::new(),
-            current: 0,
-            previous_is_current: true,
+            order: BufferOrder::FIRST,
+            spins: None,
             created_frame: frame,
             fresh: true,
             extent: Some((origin, origin + orr_math::Vec3::from_array(header.extent))),
@@ -741,6 +824,8 @@ impl Group {
                 frame_origin,
                 current: records,
                 previous: records,
+                before: records,
+                spins: GpuPtr::NULL,
                 count: self.count,
                 format: GROUP_QUANTIZED_PAGE,
                 anchor_cell: self.anchor.cell.to_array(),
@@ -754,8 +839,13 @@ impl Group {
             };
         }
         GroupGpu {
-            current: self.buffers[self.current].gpu(),
+            current: self.buffers[self.order.current].gpu(),
             previous: self.previous().gpu(),
+            before: self
+                .order
+                .before
+                .map_or(GpuPtr::NULL, |b| self.buffers[b].gpu()),
+            spins: self.spins.as_ref().map_or(GpuPtr::NULL, Allocation::gpu),
             count: self.count,
             format: 0,
             anchor_cell: self.anchor.cell.to_array(),
@@ -1153,6 +1243,11 @@ impl SceneCpu {
 }
 
 pub(crate) struct SceneCpu {
+    /// A view of the scene has had motion blur, so its groups keep the transforms of the frame before
+    /// last.
+    pub(crate) keeps_before: bool,
+    /// Some group has had [`SceneWriter::spins`].
+    pub(crate) spins: bool,
     pub(crate) slots: RangeAllocator,
     /// By slot.
     slot_holds: Vec<SlotHold>,
@@ -1310,8 +1405,8 @@ pub(crate) struct SceneCpu {
 pub(crate) struct Update {
     /// The entries of `pending_foci` it took: the frame may add others after it.
     pub(crate) foci: usize,
-    /// The groups it did anything for, each with its `current` and `previous_is_current` before.
-    pub(crate) groups: Vec<(u32, usize, bool)>,
+    /// The groups it did anything for, each with its buffers' number and order before.
+    pub(crate) groups: Vec<(u32, usize, BufferOrder)>,
     /// The pages it expanded.
     pub(crate) pages: Vec<u32>,
     /// These as they were before it, the foci where it took others.
@@ -1383,9 +1478,11 @@ impl SceneCpu {
         let Some(update) = self.update.take() else {
             return;
         };
-        for (id, current, previous_is_current) in update.groups {
+        for (id, buffers, order) in update.groups {
             if let Some(g) = &mut self.groups[id as usize] {
-                (g.current, g.previous_is_current) = (current, previous_is_current);
+                // What fills one it made was lost too.
+                g.buffers.truncate(buffers);
+                g.order = order;
             }
         }
         if let Some(foci) = update.focused {
@@ -2801,6 +2898,8 @@ impl Scene {
             desc: *desc,
             tables,
             cpu: Mutex::new(SceneCpu {
+                keeps_before: false,
+                spins: false,
                 slots: RangeAllocator::new(0),
                 slot_holds: Vec::new(),
                 copies: Counts::default(),
@@ -3019,8 +3118,8 @@ impl<'f> SceneWriter<'f> {
             count: desc.count,
             anchor: WorldPos::new(desc.anchor, self.cell_log2),
             buffers: vec![a?, b?],
-            current: 0,
-            previous_is_current: true,
+            order: BufferOrder::FIRST,
+            spins: None,
             created_frame: self.frame,
             fresh: true,
             extent: None,
@@ -3204,7 +3303,7 @@ impl<'f> SceneWriter<'f> {
             if without_motion && count > 0 {
                 g.still.push((first, count));
             }
-            let current = g.buffers[g.current]
+            let current = g.buffers[g.order.current]
                 .gpu()
                 .cast::<AffineRows>()
                 .offset(u64::from(first));
@@ -3219,6 +3318,58 @@ impl<'f> SceneWriter<'f> {
         } else {
             Ok(out)
         }
+    }
+
+    /// How fast the transforms `first..first + count` of `group` turn, where the transforms alone
+    /// can't say: motion blur takes a turn from one frame's to the next as the shorter way round, so
+    /// it needs this for what turns half a revolution or more in a frame. Each entry holds from this
+    /// frame until it is written again; a `rate` of 0, as all start, takes the turn from the
+    /// transforms. A [`GroupWriter::Gpu`] group's kernels may write them too, at
+    /// [`GroupGpu::spins`], from the frame after the first call.
+    pub fn spins(
+        &mut self,
+        group: TransformGroupId,
+        first: u32,
+        count: u32,
+    ) -> Result<&'f mut [SpinGpu]> {
+        let (src, out) = self.window.slice::<SpinGpu>(self.device, count)?;
+        let mut cpu = self.scene.cpu.lock().unwrap();
+        cpu.spins = true;
+        let g = cpu
+            .groups
+            .get_mut(group.0 as usize)
+            .and_then(Option::as_mut)
+            .unwrap_or_else(|| panic!("{group:?} does not exist"));
+        assert_ne!(g.writer, GroupWriter::Page, "{group:?} holds page records");
+        assert!(
+            u64::from(first) + u64::from(count) <= u64::from(g.count),
+            "spins {first}+{count} outside {group:?} of {}",
+            g.count
+        );
+        let (at, fresh) = match &g.spins {
+            Some(spins) => (spins.gpu(), false),
+            None => {
+                let n = u64::from(g.count.max(1));
+                let spins =
+                    self.device
+                        .gpu_malloc(MemoryKind::DeviceLocal, n, "transform spins")?;
+                let at = spins.gpu();
+                g.spins = Some(spins);
+                (at, true)
+            }
+        };
+        let words = words(g.count.max(1) as usize * size_of::<SpinGpu>());
+        drop(cpu);
+        if fresh {
+            self.push(Record::fill(self.next_seq(), at.address().0, words, 0));
+        }
+        self.push(Record::values(
+            self.next_seq(),
+            at.offset(u64::from(first)),
+            src,
+            count,
+        ));
+        Ok(out)
     }
 
     fn instance_word(&self, slot: u32, byte: usize) -> u64 {

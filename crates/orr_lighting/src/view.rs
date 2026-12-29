@@ -636,6 +636,7 @@ impl OverlayFront {
         name: &'static str,
         [w, h]: [u32; 2],
         overlay: TextureIndex,
+        turning: GpuPtr<u32>,
     ) {
         // The frame's clear and resolve share a root: the clear reads nothing the resolve changes.
         let root = self.roots.write(
@@ -648,6 +649,9 @@ impl OverlayFront {
                 overlay,
                 width: w,
                 height: h,
+                turning,
+                _pad0: 0,
+                _pad1: 0,
             },
         );
         let [gx, gy, _] = pipeline.workgroup();
@@ -1129,7 +1133,7 @@ impl LightingView {
 
     /// R32F reverse-Z device depth of each pixel's front layer as
     /// [`LightingKernels::record_overlay_front`] last wrote it: the nearest of the first
-    /// dielectric or presence layer where the dominant layer lies behind it, and overlay
+    /// dielectric or presence layer, and overlay
     /// fragments above 0.1 coverage; 0 on pixels with no such layer. [`None`] once an opaque
     /// dispatch runs without [`ViewPass::overlay_front`].
     pub fn overlay_depth(&self) -> Option<&Texture> {
@@ -1142,8 +1146,8 @@ impl LightingView {
         self.overlay_front.as_ref().map(|f| &f.motion.texture)
     }
 
-    /// R16F, the share of each pixel that [`Self::overlay_depth`]'s layer takes from the dominant
-    /// layer behind it, from the overlay's coverage and a see-through layer's share of the
+    /// R16F, the share of each pixel that [`Self::overlay_depth`]'s layer takes from what lies
+    /// behind it, from the overlay's coverage and a see-through layer's share of the
     /// pixel's light; 0 on pixels without one.
     pub fn overlay_weight(&self) -> Option<&Texture> {
         self.overlay_front.as_ref().map(|f| &f.weight.texture)
@@ -2572,11 +2576,10 @@ impl LightingKernels {
     /// feedback; it traces its camera rays through its lens in the same paths. With
     /// [`ViewPass::dof_background`] a dispatch of its own writes the view's background layer, made
     /// at the first such call; without it the layer is freed. [`ViewPass::overlay_front`] clears
-    /// the view's front layer the same way, and pixels whose dominant layer lies behind their first
-    /// layer take that first layer as their front layer. With [`ViewPass::frosted_glass`] the view
-    /// keeps each pixel's background and rough-transmission blur for
-    /// [`Self::record_frosted_glass`]. `hits` writes the scene's hit table of each pipeline the
-    /// frame's paths run through.
+    /// the view's front layer the same way, and pixels with layers take the first as their front
+    /// layer. With [`ViewPass::frosted_glass`] the view keeps each pixel's background and
+    /// rough-transmission blur for [`Self::record_frosted_glass`]. `hits` writes the scene's hit
+    /// table of each pipeline the frame's paths run through.
     ///
     /// An error where `lighting` asks for more bounces than a path counts, which is
     /// [`MAX_BOUNCES`], or more light candidates than [`MAX_DI_CANDIDATES`], fails
@@ -2720,6 +2723,7 @@ impl LightingKernels {
                 "overlay front clear",
                 view.extent,
                 TextureIndex::NONE,
+                GpuPtr::NULL,
             );
         }
         let (dof_background, dof_mask, dof_focus, dof_aperture) =
@@ -3486,13 +3490,15 @@ impl LightingKernels {
     /// [`LightingView::overlay_motion`] and [`LightingView::overlay_weight`]. `overlay` is the
     /// frame's premultiplied overlay, where it drew one. The caller orders it after the frame's
     /// view dispatch and transparency hook, whose fragments enter the layer through
-    /// `particle_front`, while the overlay still holds its contents. Records nothing without
+    /// `particle_front`, while the overlay still holds its contents. Pixels that such fragments mostly
+    /// cover lose their turn in `turning`, the view's [`GBufferGpu::turning`] or null. Records nothing without
     /// [`ViewPass::overlay_front`]. Orders nothing after it.
     pub fn record_overlay_front(
         &self,
         list: &mut CommandList<'_>,
         view: &mut LightingView,
         overlay: Option<TextureIndex>,
+        turning: GpuPtr<u32>,
     ) {
         let extent = view.extent;
         if let Some(front) = &mut view.overlay_front {
@@ -3502,6 +3508,7 @@ impl LightingKernels {
                 "overlay front",
                 extent,
                 overlay.unwrap_or(TextureIndex::NONE),
+                turning,
             );
         }
     }

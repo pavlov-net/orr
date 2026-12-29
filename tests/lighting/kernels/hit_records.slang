@@ -100,7 +100,7 @@ void cover_shadow_hit(inout Payload p, TriangleAttributes a, uniform HitData dat
 [shader("intersection")]
 void box_medium_hit()
 {
-    RayBuiltIns r = ray_builtins();
+    RayBuiltIns r = intersection_builtins(root.scene.tlas);
     float2 span = box_medium(r.object_origin(), r.object_direction(), r.t());
     SpanAttributes a = { span };
     report_hit(clamp(span.x, r.t_min(), r.t()), 0, a);

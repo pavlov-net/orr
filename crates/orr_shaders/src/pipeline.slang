@@ -540,9 +540,20 @@ public struct RayBuiltIns
     }
 }
 
-/// The built-ins of the shader that calls it.
+/// The built-ins of the any-hit or closest-hit shader that calls it.
 [ForceInline]
+[require(spirv, raytracing_anyhit_closesthit)]
 public RayBuiltIns ray_builtins()
+{
+    RayBuiltIns r = {};
+    return r;
+}
+
+/// The built-ins of the intersection shader that calls it, whose rays trace `tlas`. A form whose
+/// intersection shaders can't tell which structure that is needs it to number the instances.
+[ForceInline]
+[require(spirv, raytracing_intersection)]
+public RayBuiltIns intersection_builtins(Tlas tlas)
 {
     RayBuiltIns r = {};
     return r;
