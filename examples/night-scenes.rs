@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use orr::gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, TimelinePoint};
 use orr::lighting::{SceneLightingSettings, ViewLighting};
 use orr::math::{Affine3, DVec3, Vec3};
-use orr::output::{DisplayRequest, ScreenshotRequest, ViewOutput};
+use orr::output::{DisplayRequest, Grade, ScreenshotRequest, ViewOutput};
 use orr::scene::{
     DirectionalLight, DiscProfile, FrameTime, GroupKind, GroupWriter, InstancesDesc, Lens, Light,
     LightId, PackSource, Projection, RendererDesc, SceneDesc, TextureFilter, TransformGroupDesc,
@@ -270,7 +270,15 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             texture_filter: TextureFilter::Hardware,
             target,
         };
-        let (lighting, output) = (ViewLighting::default(), ViewOutput::default());
+        let lighting = ViewLighting::default();
+        let output = ViewOutput {
+            // The meter would show the night as bright as a day.
+            grade: Grade {
+                exposure_ev: -0.8,
+                ..Grade::default()
+            },
+            ..ViewOutput::default()
+        };
         f.prepare_view(&view, &lighting, &output)
             .expect("prepare view");
         f.update_scenes(&mut |c| crowd.record(c))

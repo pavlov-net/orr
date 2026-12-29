@@ -35,8 +35,8 @@ pub(super) const OUTFITS: [[[f32; 3]; 2]; 5] = [
     [[0.05, 0.22, 0.13], [0.3, 0.26, 0.2]],
     [[0.5, 0.33, 0.05], [0.03, 0.035, 0.05]],
 ];
-/// m from the elbow along the lower arm to the middle of the hand.
-const HAND: f32 = 0.33;
+/// What the right hand holds is here, before its palm, from the elbow. The arm runs along -x.
+const HAND: Vec3 = Vec3::new(-0.385, -0.045, 0.0);
 
 /// A walk around and around: along a straight line, half a circle, and back beside it.
 #[derive(Clone, Copy)]
@@ -283,8 +283,7 @@ fn reach(pose: &mut PoseMut<'_>, rig: &Rig, target: Vec3) {
         let joint = rig.skeleton().find(joint);
         joint.expect("an arm")
     });
-    // The arm runs along -x of its joints.
-    let hand = pose.model()[elbow].transform_point3(-HAND * Vec3::X);
+    let hand = pose.model()[elbow].transform_point3(HAND);
     let arm = [pose.position(shoulder), pose.position(elbow), hand];
     // The elbow stays low and a little out.
     let out = Vec3::new(-0.4, -1.0, -0.2);

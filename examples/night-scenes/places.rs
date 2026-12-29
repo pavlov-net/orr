@@ -875,7 +875,7 @@ fn living_room(p: &mut Place) {
         ("antique_ceramic_vase_01", 1.65, 0.4),
         ("brass_vase_01", 2.06, -0.35),
         ("horse_statue_01", 1.26, -0.5),
-        ("ceramic_vase_02", 0.38, -0.4),
+        ("brass_pot_02", 0.38, -0.35),
     ] {
         p.stand(model, shelf + Vec3::new(0.02, y, z), left);
     }
@@ -901,8 +901,8 @@ fn living_room(p: &mut Place) {
         foot + Vec3::new(0.2, 0.012, 0.1),
     );
     p.lights
-        .push(panel(screen, wide, tall, 90.0, [0.4, 0.6, 1.0]));
-    // A film: the sun over the sea.
+        .push(panel(screen, wide, tall, 25.0, [0.4, 0.6, 1.0]));
+    // A film: the sun over the sea. As bright as its light, it would be plain white here.
     let picture = |p: &mut Place, z: f32, x: [f32; 2], y: [f32; 2], nits, color: [f32; 3]| {
         let middle = |[a, b]: [f32; 2]| 0.5 * (a + b - 1.0);
         let at = screen + middle(x) * wide + middle(y) * tall + z * Vec3::Z;
@@ -915,22 +915,26 @@ fn living_room(p: &mut Place) {
         } else {
             [1.4 - y, 0.55 + 0.1 * y, 0.35 + 0.65 * y]
         };
-        picture(p, 0.0, [0.0, 1.0], [y, y + 1.0 / 12.0], 30.0, color);
+        picture(p, 0.0, [0.0, 1.0], [y, y + 1.0 / 12.0], 2.5, color);
     }
     for [y, half] in [[0.42, 0.05], [0.47, 0.06], [0.52, 0.05], [0.57, 0.03]] {
         let sun = [0.62 - half, 0.62 + half];
-        picture(p, 0.002, sun, [y, y + 0.05], 120.0, [1.0, 0.8, 0.5]);
+        picture(p, 0.002, sun, [y, y + 0.05], 8.0, [1.0, 0.8, 0.5]);
     }
     // Right of the door.
     let stand = Vec3::new(1.75, 0.0, 0.3);
     p.stand("side_table_tall_01", stand, 0.0);
     p.candle(stand + Vec3::new(0.06, 0.76, 0.04), 0.16, 1.5);
     p.candle(stand + Vec3::new(-0.07, 0.76, -0.02), 0.1, 1.5);
-    p.stand(
-        "vintage_grandfather_clock_01",
-        Vec3::new(2.5, 0.0, 0.28),
-        0.0,
+    // A little smaller than it is, to fit under the ceiling.
+    let cabinet = Affine3::from_scale_rotation_translation(
+        Vec3::splat(0.95),
+        Quat::IDENTITY,
+        Vec3::new(2.36, 0.0, 0.28),
     );
+    p.put("chinese_cabinet", cabinet);
+    let vase = cabinet.transform_point3(Vec3::new(-0.15, 1.49, 0.05));
+    p.stand("ceramic_vase_04", vase, 0.4);
     p.stand("fancy_picture_frame_01", Vec3::new(2.98, 1.6, 2.1), right);
     p.stand("potted_plant_02", Vec3::new(2.5, 0.0, 4.2), 0.9);
 }
@@ -1053,12 +1057,10 @@ pub(super) fn workshop() -> Place {
     });
     // A lamp that swings on its cable.
     p.moves(Shape::Prop("hanging_industrial_lamp"), swinging);
-    // Under the lamp's glass, which would bend its light.
-    const UNDER: Vec3 = Vec3::new(0.0, -1.39, 0.0);
-    let ball = Shape::Glow(Glow::ball(WARM, BULB_NITS, 0.04));
-    p.moves(ball, |t| swinging(t) * Affine3::from_translation(UNDER));
+    // Under the lamp's glass, which would bend its light, but which it lights up.
+    const UNDER: Vec3 = Vec3::new(0.0, -1.37, 0.0);
     p.moving.push(Box::new(|t| {
-        bulb(swinging(t).transform_point3(UNDER), 0.04, 90.0, WARM)
+        bulb(swinging(t).transform_point3(UNDER), 0.025, 90.0, WARM)
     }));
     p
 }
@@ -1122,18 +1124,13 @@ fn workbench(p: &mut Place, x: f32, z: f32, seed: u32) {
         let back = 0.35 + 0.15 * chance(seed * 5 + k);
         p.stand(work, at(-1.05 + 0.52 * k as f32, 0.88, back), turn(k + 1));
     }
-    // Two lamps on arms.
-    for (along, color) in [(-0.75, WARM), (0.7, COOL)] {
-        let foot = at(along, 0.88, 0.8);
-        p.stand("desk_lamp_arm_01", foot, PI);
-        let bulb = foot + Vec3::new(0.0, 0.64, 0.24);
-        p.lights.push(spot(
-            bulb,
-            bulb + Vec3::new(0.0, -0.64, 0.3),
-            0.75,
-            160.0,
-            color,
-        ));
+    // Lamps on arms, clamped to its ends.
+    for (side, color) in [(-1.0, WARM), (1.0, COOL)] {
+        let foot = at(1.38 * side, 0.88, 0.45);
+        p.stand("desk_lamp_arm_01", foot, side * FRAC_PI_2);
+        let bulb = foot + Vec3::new(-0.24 * side, 0.64, 0.0);
+        let lit = bulb + Vec3::new(-0.3 * side, -0.64, 0.0);
+        p.lights.push(spot(bulb, lit, 0.75, 160.0, color));
     }
     // The small lights of a power strip.
     let strip = at(0.0, 1.05, 0.88);
@@ -1232,9 +1229,10 @@ pub(super) fn torch() -> Place {
         start: 30.0,
         turn: 0.0,
     };
-    const GRIP: Vec3 = Vec3::new(-0.34, 1.3, 0.36);
+    const GRIP: Vec3 = Vec3::new(-0.42, 1.42, 0.46);
     p.people.push(Person {
-        outfit: 2,
+        // Dark: the torch is close.
+        outfit: 1,
         stroll,
         hand: Some(GRIP),
     });
