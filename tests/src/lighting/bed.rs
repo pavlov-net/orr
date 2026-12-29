@@ -34,12 +34,13 @@ use orr_pack::{AssetId, Span, Target};
 use orr_scene::testing::{mount_pending, renderer_desc};
 use orr_scene::{
     BoundTexture, ClusterTopology, Decal, DecalChannels, FocusPoint, Frame, FrameDesc, FrameTime,
-    GroupKind, GroupWriter, HitGroups, HitTableWriter, InstanceFlags, InstanceRange, InstancesDesc,
-    Lens, LoadState, MaterialGpu, MaterialId, MaterialWriter, MediumProxy, MediumProxyId, ModelId,
-    MountId, Opacity, PackSource, ProducerDesc, ProducerId, ProducerUpdate, Projection, RasterView,
-    RendererDesc, SceneCompute, SceneDesc, SceneId, SceneRoot, SceneWriter, Scenes, SkinStateGpu,
-    SkinnedDesc, SlotStateGpu, SplatField, SplatsDesc, TextureFilter, TransformGroupDesc,
-    TransformGroupId, Urgency, ViewArena, ViewDesc, ViewHistoryId, VolumeRef, material_flags,
+    GlowRange, GroupKind, GroupWriter, HitGroups, HitTableWriter, InstanceFlags, InstanceRange,
+    InstancesDesc, Lens, LoadState, MaterialGpu, MaterialId, MaterialWriter, MediumProxy,
+    MediumProxyId, ModelId, MountId, Opacity, PackSource, ProducerDesc, ProducerId, ProducerUpdate,
+    Projection, RasterView, RendererDesc, SceneCompute, SceneDesc, SceneId, SceneRoot, SceneWriter,
+    Scenes, SkinStateGpu, SkinnedDesc, SlotStateGpu, SplatField, SplatsDesc, TextureFilter,
+    TransformGroupDesc, TransformGroupId, Urgency, ViewArena, ViewDesc, ViewHistoryId, VolumeRef,
+    material_flags,
 };
 use orr_scene::{DirectionalLight, DiscProfile, DomeGpu, Light, LightId};
 use orr_shaders::bytemuck::Zeroable;
@@ -2308,6 +2309,7 @@ impl BedFrame<'_> {
             seed: self.seed,
             dof_background: None,
             frosted_glass: false,
+            glow: None,
             overlay_front: false,
             scene_features: self.view.features,
             particle_lighting: self.particles,
@@ -4545,6 +4547,8 @@ pub struct Paths {
     pub dof_background: Option<DofBackgroundPass>,
     /// The depth-of-field guide every frame adds the frosted-glass term into.
     pub frost_guide: Option<FrostGuide>,
+    /// [`ViewPass::glow`] of every frame.
+    pub glow: Option<GlowRange>,
     /// Every frame keeps the view's front layer, which [`Self::overlay_front`] reads.
     pub overlay_front: bool,
     /// The kernels read a G-buffer without layer tiles, so the layer guides trace
@@ -4612,6 +4616,7 @@ impl Paths {
             specialize: std::env::var_os("ORR_TEST_SPECIALIZED").is_some(),
             dof_background: None,
             frost_guide: None,
+            glow: None,
             overlay_front: false,
             every_tile: false,
         }
@@ -4639,6 +4644,7 @@ impl Paths {
         let mut pass = ViewPass {
             dof_background: self.dof_background,
             frosted_glass: self.frost_guide.is_some(),
+            glow: self.glow,
             overlay_front: self.overlay_front,
             ..f.pass()
         };
