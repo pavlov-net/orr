@@ -1413,6 +1413,12 @@ impl<'a> Frame<'a> {
         self.scenes.id()
     }
 
+    /// The newest frame whose work had completed when this one began: what a readback recorded
+    /// into that frame or an earlier one holds can be read.
+    pub fn completed(&self) -> u64 {
+        self.scenes.completed()
+    }
+
     /// The exposure telemetry of the view's newest completed render. Read it before the
     /// view renders this frame: the frame's render reuses the oldest render's readback.
     pub fn exposure_telemetry(&self, history: ViewHistoryId) -> Option<ExposureTelemetry> {

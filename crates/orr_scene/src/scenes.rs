@@ -9,10 +9,10 @@ use std::time::{Duration, Instant};
 use orr_color::Primaries;
 use orr_gpu::{
     AddressMode, Allocation, ClearColor, ClearTarget, CommandList, ComputePipeline,
-    DEFAULT_ENVIRONMENT, DEFAULT_MEDIUM, Device, Filter, GpuAddress, GpuPtr, Hazards, HitTable,
-    KernelSet, LatencyMarker, LowLatency, MemoryKind, MeshPipeline, PassResult, QueueKind,
-    RayPipeline, SamplerDesc, SamplerIndex, ShaderModule, SpecData, Stages, StorageImageIndex,
-    TextureIndex, TimelinePoint,
+    DEFAULT_ENVIRONMENT, DEFAULT_MEDIUM, Device, DispatchArgs, Filter, GpuAddress, GpuPtr, Hazards,
+    HitTable, KernelSet, LatencyMarker, LowLatency, MemoryKind, MeshPipeline, PassResult,
+    QueueKind, RayPipeline, SamplerDesc, SamplerIndex, ShaderModule, SpecData, Stages,
+    StorageImageIndex, TextureIndex, TimelinePoint,
 };
 use orr_math::{DVec3, IVec3, Quat, Vec3};
 use orr_pack::AssetId;
@@ -57,10 +57,10 @@ use crate::reload::Reloader;
 use crate::residency::{HOLD_FRAMES, RequestSource, ResidencyStats, response_period};
 use crate::scene::{
     GroupWriter, InitialPlacements, ModelCpu, ModelId, Scene, SceneCpu, SceneDesc, SceneId,
-    SceneWriter,
+    SceneWriter, Tables,
 };
 use crate::shaders::groom_strands::GroomRoot;
-use crate::shaders::tables::{CHAIN_PIXELS, CHAIN_POSED};
+use crate::shaders::tables::{CHAIN_PIXELS, CHAIN_POSED, SLOT_BLOCK};
 use crate::shaders::transparency::CompositeRoot;
 use crate::shaders::{
     animation, emissive, group_shift, instance_page, page_motion, world as world_kernel,
@@ -685,6 +685,19 @@ impl<'a> SceneCompute<'a, '_> {
         self.cmd.end_pass();
         Ok(())
     }
+}
+
+/// A scene's animation pass.
+struct Animated {
+    root: GpuPtr<animation::AnimationRoot>,
+    /// `root` with `last` set.
+    last: GpuPtr<animation::AnimationRoot>,
+    /// The grid over all its blocks of slots.
+    blocks: [u32; 3],
+    /// The grid over those the frame walks.
+    awake: GpuPtr<DispatchArgs>,
+    zones: bool,
+    runs: bool,
 }
 
 struct InFlight {
@@ -2297,14 +2310,15 @@ impl Core {
     /// instance slots and whose `views` the hidden test reads.
     fn cut_inputs(
         &self,
-        scene: GpuPtr<SceneRoot>,
+        tables: &Tables,
         slots: u32,
         views: (GpuPtr<SeenView>, u32),
         frame: u64,
     ) -> CutInputs {
         let (visible, hidden) = self.detail_scales();
         CutInputs {
-            scene,
+            scene: tables.root.gpu(),
+            awake: tables.awake(),
             raster_pixels: self.raster_error_pixels * visible,
             rt_pixels: self.rt_error_pixels * visible,
             visible_scale: visible,
@@ -3008,6 +3022,8 @@ impl<'a> Frame<'a> {
                 run_state_released,
                 run_state_capacity,
                 _pad0: 0,
+                blocks: t.blocks.gpu(),
+                _pad1: [0; 2],
             };
             let src = window.put(device, &root)?;
             records.push(Record::values(core.next_seq(), t.root.gpu(), src, 1));
@@ -3319,38 +3335,58 @@ impl<'a> Frame<'a> {
             if slots == 0 {
                 continue;
             }
-            let r = animation::AnimationRoot {
+            let r = |last| animation::AnimationRoot {
                 scene: root,
                 views,
                 slots,
                 view_count,
-                _pad0: 0,
-                _pad1: 0,
+                last,
+                _pad: 0,
             };
-            animated.push((
-                window.put_root(device, &r)?,
-                thread_grid(slots),
+            animated.push(Animated {
+                root: window.put_root(device, &r(0))?,
+                last: window.put_root(device, &r(1))?,
+                blocks: thread_grid(slots.div_ceil(SLOT_BLOCK)),
+                awake: core.scene(id)?.tables.awake(),
                 zones,
                 runs,
-            ));
+            });
         }
-        // Page aggregates decide before their copies read the decision.
-        for &(ptr, groups, ..) in &animated {
-            list.dispatch(self.pipelines.get(own.aggregates), ptr, groups);
+        // Page aggregates, whose blocks never sleep, decide before the decision wakes the blocks of
+        // their copies and those read it.
+        for a in &animated {
+            list.dispatch(self.pipelines.get(own.awake_blocks), a.root, a.blocks);
         }
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-        for &(ptr, groups, zones, _) in &animated {
-            let animate = if zones {
+        for a in &animated {
+            list.dispatch(self.pipelines.get(own.size_blocks), a.root, [1, 1, 1]);
+        }
+        list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::DRAW_ARGUMENTS);
+        for a in &animated {
+            list.dispatch_indirect(self.pipelines.get(own.aggregates), a.root, a.awake);
+        }
+        list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+        for a in &animated {
+            list.dispatch(self.pipelines.get(own.wake_blocks), a.root, a.blocks);
+        }
+        list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+        for a in &animated {
+            list.dispatch(self.pipelines.get(own.size_blocks), a.last, [1, 1, 1]);
+        }
+        list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::DRAW_ARGUMENTS);
+        for a in &animated {
+            let animate = if a.zones {
                 own.animate
             } else {
                 own.animate_zoneless
             };
-            list.dispatch(self.pipelines.get(animate), ptr, groups);
+            list.dispatch_indirect(self.pipelines.get(animate), a.root, a.awake);
         }
-        if animated.iter().any(|a| a.3) {
+        if animated.iter().any(|a| a.runs) {
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-            for &(ptr, ..) in animated.iter().filter(|a| a.3) {
-                list.dispatch(self.pipelines.get(own.recycle_run_states), ptr, [1, 1, 1]);
+            for a in animated.iter().filter(|a| a.runs) {
+                let recycle = self.pipelines.get(own.recycle_run_states);
+                list.dispatch(recycle, a.root, [1, 1, 1]);
             }
         }
         list.end_pass();
@@ -3374,10 +3410,10 @@ impl<'a> Frame<'a> {
         }
         drop(animate);
         let cuts = orr_gpu::zone!("cuts");
-        for &(id, root, .., views) in &roots {
+        for &(id, .., views) in &roots {
             let scene = core.scene(id)?;
             let cpu = &mut *scene.cpu.lock().unwrap();
-            let inputs = core.cut_inputs(root, cpu.ptlas.high_water, views, self.id);
+            let inputs = core.cut_inputs(&scene.tables, cpu.ptlas.high_water, views, self.id);
             let cuts = cpu.cuts.as_mut().expect("made with the root");
             cuts.record(
                 device,
@@ -3422,6 +3458,7 @@ impl<'a> Frame<'a> {
                 let cpu = &mut *scene.cpu.lock().unwrap();
                 let inputs = FrameInputs {
                     scene: scene.tables.root.gpu(),
+                    awake: scene.tables.awake(),
                     origin_cell: cpu.origin_cell,
                     cell_log2: core.cell_log2,
                     rebased,
@@ -3795,7 +3832,7 @@ impl<'a> Frame<'a> {
             self.id,
         )?;
         let slots = cpu.ptlas.high_water;
-        let inputs = core.cut_inputs(scene.tables.root.gpu(), slots, views, self.id);
+        let inputs = core.cut_inputs(&scene.tables, slots, views, self.id);
         let list = self.list.as_mut().expect("frame list");
         cuts.draw(device, window, list, self.pipelines, &core.cuts, &inputs)?;
         let candidates = cuts.candidates();
@@ -3836,6 +3873,7 @@ impl<'a> Frame<'a> {
             (cpu.origin_cell, first.unwrap_or(view.position))
         };
         let root = scene.tables.root.gpu();
+        let awake = scene.tables.awake();
         let sky_stats = scene.tables.sky_stats.gpu().offset(self.id % 2);
         let focus = WorldPos::new(focus, core.cell_log2)
             .relative_to(
@@ -3984,6 +4022,7 @@ impl<'a> Frame<'a> {
             lists,
             root,
             slots,
+            awake,
             candidates,
             &producers,
             features,

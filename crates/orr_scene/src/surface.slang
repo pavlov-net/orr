@@ -1685,7 +1685,7 @@ GSurface standard_surface(SurfaceInput i, MaterialGpu* hit, Unpicked unpicked, o
         p.coat_tangent_angle = surface_tangent_angle(i.coat_tangent, p.coat_normal, m.coat_rotation + direction);
     }
     s.flags = (m.flags & MATERIAL_UNLIT) != 0 ? GBUFFER_UNLIT : 0;
-    if (may2(MAY2_HAIR) && (hit.flags & MATERIAL_HAIR) != 0 && any(i.strand != 0.0))
+    if (may2(MAY2_STRANDS) && may2(MAY2_HAIR) && (hit.flags & MATERIAL_HAIR) != 0 && any(i.strand != 0.0))
     {
         s.flags |= GBUFFER_HAIR;
         s.strand = i.strand;

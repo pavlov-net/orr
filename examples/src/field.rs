@@ -1,8 +1,8 @@
 //! Producers the examples share as test-scene stand-ins: a heightfield tile as flat-grid
 //! patches displaced in its own kernel from a height raster, procedural grass as template
-//! clusters per blade topology, and a displaced-grid dielectric slab. Each is a producer
-//! entry and a kernel (`shaders/terrain.slang`, `grass.slang`, `slab.slang`) the consumer
-//! records in scene compute.
+//! clusters per blade topology, a displaced-grid dielectric slab and drifting particles. Each is
+//! a producer entry and a kernel (`shaders/terrain.slang`, `grass.slang`, `slab.slang`,
+//! `fireflies.slang`) the consumer records in scene compute.
 
 use orr::gpu::{Allocation, Device, GpuPtr, MemoryKind};
 use orr::scene::{
@@ -10,13 +10,18 @@ use orr::scene::{
     SceneCompute, TransformGroupId,
 };
 
-use crate::shaders::{grass, slab, terrain};
+use crate::shaders::types::Meadow;
+use crate::shaders::{fireflies, grass, slab, terrain};
 
 /// Quads per side of a grid patch: 9 x 9 vertices, 128 triangles.
 pub const PATCH_QUADS: u32 = 8;
 const PATCH_SIDE: u32 = PATCH_QUADS + 1;
 /// Blades per grass cluster.
 const BLADES: u32 = 8;
+/// Particles per cluster.
+pub const PARTICLES: u32 = 16;
+/// Vertices of a cluster of particles, six each.
+pub const PARTICLE_VERTICES: u32 = 6 * PARTICLES;
 
 /// The triangles of a grid patch, row-major.
 pub fn patch_triangles() -> Vec<[u8; 3]> {
@@ -41,6 +46,24 @@ pub fn blade_triangles(tall: bool) -> Vec<[u8; 3]> {
     };
     (0..BLADES)
         .flat_map(|b| one.iter().map(move |t| t.map(|k| (b * n + k) as u8)))
+        .collect()
+}
+
+/// The triangles of a particle cluster: 16 octahedra of six vertices, eight faces each.
+pub fn particle_triangles() -> Vec<[u8; 3]> {
+    // Vertices +x, -x, +y, -y, +z, -z.
+    let faces = [
+        [0, 2, 4],
+        [2, 1, 4],
+        [1, 3, 4],
+        [3, 0, 4],
+        [2, 0, 5],
+        [1, 2, 5],
+        [3, 1, 5],
+        [0, 3, 5],
+    ];
+    (0..PARTICLES)
+        .flat_map(|p| faces.iter().map(move |f| f.map(|k: u32| (p * 6 + k) as u8)))
         .collect()
 }
 
@@ -320,5 +343,66 @@ impl Slab {
             .expect("slab root");
         let groups = (self.patches * self.patches).div_ceil(64);
         c.cmd.dispatch(c.pipeline(kernel), root, [groups, 1, 1]);
+    }
+}
+
+/// `clusters` clusters of particles, which drift on slow loops within `radius` m of `center`, each
+/// an octahedron of `size` m from its center to its tips.
+pub struct Swarm {
+    pub clusters: u32,
+    pub center: [f32; 2],
+    pub radius: f32,
+    pub size: f32,
+    pub opacity: Opacity,
+}
+
+impl Swarm {
+    /// An every-frame entry with previous positions; `topology` is [`particle_triangles`]'.
+    pub fn desc<'a>(
+        &self,
+        topology: &'a [ClusterTopology<'a>],
+        materials: &'a [MaterialId],
+        transform: (TransformGroupId, u32),
+    ) -> ProducerDesc<'a> {
+        ProducerDesc {
+            max_clusters: self.clusters,
+            max_vertices: self.clusters * PARTICLE_VERTICES,
+            update: ProducerUpdate::EveryFrame,
+            topologies: topology,
+            materials,
+            transform,
+            opacity: self.opacity,
+            previous_positions: true,
+            ..ProducerDesc::default()
+        }
+    }
+
+    /// Records the particles' kernel over the ground of `meadow` at `time` and `previous_time`.
+    pub fn record(
+        &self,
+        c: &mut SceneCompute<'_, '_>,
+        id: ProducerId,
+        kernel: PipelineId,
+        meadow: GpuPtr<Meadow>,
+        time: f32,
+        previous_time: f32,
+    ) {
+        let producer = c.producer_entry(id).expect("the particles are set");
+        let root = c
+            .put_root(&fireflies::Root {
+                scene: c.root,
+                meadow,
+                producer,
+                clusters: self.clusters,
+                center_x: self.center[0],
+                center_z: self.center[1],
+                radius: self.radius,
+                size: self.size,
+                time,
+                previous_time,
+            })
+            .expect("particle root");
+        let groups = [self.clusters.div_ceil(64), 1, 1];
+        c.cmd.dispatch(c.pipeline(kernel), root, groups);
     }
 }

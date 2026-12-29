@@ -19,6 +19,7 @@
 // radius and, wrapped around, its first one; the rest are zero.
 #include "orr_root.h"
 import orr_shaders.abi;
+import orr_shaders.fft;
 import orr_shaders.math;
 import orr_scene.view;
 import orr_output.glare_lens;
@@ -89,28 +90,6 @@ struct Root
 ORR_ROOT(Root);
 
 static groupshared float2 data[MAX_FFT];
-
-float2 cmul(float2 a, float2 b)
-{
-    return float2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x);
-}
-
-float2 conj(float2 a)
-{
-    return float2(a.x, -a.y);
-}
-
-// e^(sign 2 pi i k / n).
-float2 twiddle(uint k, uint n, float sign)
-{
-    float a = sign * TWO_PI * (float(k) / float(n));
-    return float2(cos(a), sin(a));
-}
-
-uint bit_reverse(uint i, uint log2n)
-{
-    return reversebits(i) >> (32 - log2n);
-}
 
 // In-place radix-2 FFT of `data` from bit-reversed order to natural order; `sign` -1 is the
 // forward transform, 1 the inverse without the 1/n.

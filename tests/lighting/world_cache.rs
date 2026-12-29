@@ -57,8 +57,13 @@ impl Cell {
 /// The key of render-space `p` under the render origin at `origin` (cells of 2^`cell_log2`
 /// m), from the world position in f64: `world_cache`'s packing.
 fn expected_key(world: [f64; 3], k: i32, level: u32, bucket: u64) -> u64 {
-    let mask = (1u64 << 19) - 1;
-    let c = world.map(|w| ((w / 2f64.powi(k)).floor() as i64 as u64) & mask);
+    // Cells deep in hair, of bucket 0, keep a bit of their octant above each coordinate.
+    let (bucket, octant) = (bucket & 7, bucket >> 3);
+    let bits = if bucket == 0 { 18 } else { 19 };
+    let c = [0, 1, 2].map(|a| {
+        let voxel = (world[a] / 2f64.powi(k)).floor() as i64 as u64;
+        (voxel & ((1 << bits) - 1)) | (((octant >> a) & 1) << bits)
+    });
     c[0] | (c[1] << 19) | (c[2] << 38) | (u64::from(level) << 57) | (bucket << 61)
 }
 
@@ -249,6 +254,10 @@ fn keys_hold_across_render_origins() {
         ([1.0, 0.0, 0.0], 1),
         ([0.0, 0.3, -0.9], 6),
         ([0.0, 0.0, 0.0], 7),
+        // `cache_deep_normal`
+        ([2.0, 2.0, 2.0], 0),
+        ([2.0, -2.0, 2.0], 2 << 3),
+        ([-2.0, 2.0, -2.0], 5 << 3),
     ];
     let mut cases = Vec::new();
     let mut expected = Vec::new();

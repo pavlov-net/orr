@@ -43,7 +43,7 @@ void main(uint3 group: SV_GroupID, uint lane: SV_GroupThreadID)
     float cast = 0.0;
     // An exact cell's blades are traced as they are drawn; a chord stands for the rest, but
     // for the blades of exact cells.
-    bool own = exact || (item & ITEM_TUFTS) != 0 || !cell_exact(f, tile, blade % CELL_COUNT);
+    bool own = exact || !cell_exact(f, tile, blade % CELL_COUNT);
     if (lane < size && blade / CELL_COUNT < f.tile_ranks[tile] && own)
     {
         b = field_blade(f, tile, blade);

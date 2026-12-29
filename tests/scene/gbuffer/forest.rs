@@ -5,7 +5,8 @@ use orr_cook::FoliageSettings;
 use orr_gpu::Allocation;
 use orr_pack::instance::InstancePageInfo;
 use orr_scene::testing::{
-    MARK_STANDS, REST_LOOKS, RT_ANIMATED, RT_STOOD_IN, TREES_LAG, renderer_desc,
+    BLOCK_ASLEEP, BLOCK_FIRST, MARK_STANDS, REST_LOOKS, RT_ANIMATED, RT_STOOD_IN, SLOT_BLOCK,
+    TREES_LAG, renderer_desc,
 };
 use orr_scene::{EmissiveGpu, PixelSwitch, Swaying, Wake, Wind, WindField};
 use tests::scene::shaders::air_over;
@@ -227,8 +228,8 @@ fn tree_glb() -> PathBuf {
 /// cards stand in.
 const MOTION_PIXELS: f32 = 0.5;
 
-/// A pack of the tree, its cards and proxy, and "forest": 16 copies of it on one page, which
-/// cooks the page's aggregate.
+/// A pack of the tree, its cards and proxy, and "forest": copies of it on one page, which cooks
+/// the page's aggregate, over more than two blocks of instance slots.
 fn forest_pack() -> &'static Arc<[u8]> {
     static PACK: OnceLock<Arc<[u8]>> = OnceLock::new();
     PACK.get_or_init(|| {
@@ -258,16 +259,16 @@ fn forest_pack() -> &'static Arc<[u8]> {
                     AssetSpec {
                         name: "forest".into(),
                         source: Source::Instances(Instances {
-                            records: (0..16)
+                            records: (0..3 * SLOT_BLOCK)
                                 .map(|i| Placement {
                                     position: [
-                                        2.0 + 4.0 * f64::from(i % 4),
+                                        2.0 + 0.8 * f64::from(i % 16),
                                         0.0,
-                                        2.0 + 4.0 * f64::from(i / 4),
+                                        2.0 + f64::from(i / 16),
                                     ],
                                     linear: Linear::Scaled {
                                         rotation: [0.0, 0.0, 0.0, 1.0],
-                                        scale: [1.0 + 0.05 * i as f32; 3],
+                                        scale: [1.0 + 0.05 * (i % 16) as f32; 3],
                                     },
                                     prototype: 0,
                                 })
@@ -414,9 +415,10 @@ fn aggregate_stands_in(posed: bool) {
     assert!(far.z < RT_RANGE.into(), "the far focus is in ray range");
     // Per frame: the focus, and whether the aggregate stands in.
     let mut frames = vec![(near, false); 4];
-    frames.extend([(far, true); 4]);
+    frames.extend([(far, true); 6]);
     frames.extend([(near, false); 4]);
     let mut history = Vec::new();
+    let mut slept = false;
     for (i, &(at, stands)) in frames.iter().enumerate() {
         let frame = i as u32 + 1;
         let mut shot = Shot::at(eye, target, frame);
@@ -459,6 +461,17 @@ fn aggregate_stands_in(posed: bool) {
             drawn.iter().all(|&slot| slot == aggregate || !stands),
             "frame {frame}: copies drawn beside the aggregate: {drawn:?}"
         );
+        let blocks: Vec<u32> = read_buffer(
+            root.blocks,
+            u64::from(BLOCK_FIRST + 2 * (placed.count / SLOT_BLOCK)),
+        );
+        let middle = (range.first + range.count / 2) / SLOT_BLOCK;
+        let asleep = blocks[(BLOCK_FIRST + 2 * middle) as usize] == BLOCK_ASLEEP;
+        slept |= asleep;
+        assert!(
+            stands || !asleep,
+            "frame {frame}: copies asleep beside no aggregate"
+        );
         // Two frames on one side settle the PTLAS.
         let settled = i >= 2 && frames[i - 1].1 == stands && frames[i - 2].1 == stands;
         if settled {
@@ -473,6 +486,7 @@ fn aggregate_stands_in(posed: bool) {
             }
         }
     }
+    assert!(slept, "a block of the copies sleeps under the aggregate");
     assert_clean();
 }
 

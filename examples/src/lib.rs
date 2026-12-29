@@ -17,7 +17,9 @@ use orr::math::Vec2;
 use orr::output::dlss::DlssSdk;
 #[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
 use orr::output::dlss::Uuid;
-use orr::output::{Reconstruction, Screenshot, UpscaleMode, UpscaleQuality};
+use orr::output::{
+    Display, FrameGenerationMode, Reconstruction, Screenshot, UpscaleMode, UpscaleQuality,
+};
 use orr::pack::{Archive, AssetId, Class, Entry};
 use orr::scene::{FrameTime, Lens, LoadState, Loading, MountId, PackSource, Wind};
 use orr::{FrameDesc, Renderer};
@@ -42,6 +44,7 @@ pub mod overlay;
 pub mod perf;
 pub mod quality;
 pub mod scene;
+pub mod sea;
 pub mod speedtree;
 pub mod sun_shade;
 pub mod town;
@@ -75,6 +78,12 @@ pub mod linked_terrain {
     include!(concat!(env!("OUT_DIR"), "/linked_terrain/orr_kernels.rs"));
 }
 
+/// [`linked`]'s kernels and orr_terrain's, with its ground and its ocean over the ocean example's
+/// land (`ocean/`) linked too.
+pub mod linked_ocean {
+    include!(concat!(env!("OUT_DIR"), "/linked_ocean/orr_kernels.rs"));
+}
+
 /// [`linked_terrain`]'s over the nvidia-forest example's land (`nvidia-forest/land/`).
 pub mod linked_forest {
     include!(concat!(env!("OUT_DIR"), "/linked_forest/orr_kernels.rs"));
@@ -90,6 +99,13 @@ impl SiteData for Mountains {
 
 impl LandData for Mountains {
     const TYPE: &'static str = "MountainLand";
+}
+
+/// The record the ocean example's land reads, an `int4`.
+pub struct Islet;
+
+impl LandData for Islet {
+    const TYPE: &'static str = "IsletLand";
 }
 
 impl SiteData for ForestLand {
@@ -131,6 +147,13 @@ fn shared_store(
         log::warn!("{} not trimmed: {e}", dir.display());
     }
     dir
+}
+
+/// The folder of the examples' USD stages.
+pub fn usd_dir() -> PathBuf {
+    // Bazel's CARGO_MANIFEST_DIR is relative.
+    let root = test_util::dirs::workspace().unwrap_or_default();
+    root.join(env!("CARGO_MANIFEST_DIR")).join("usd")
 }
 
 /// Logs info and above to stderr, with `RUST_LOG` adding to or overriding that. [`device`]
@@ -236,6 +259,67 @@ pub fn enable_reconstruction(renderer: &mut Renderer) -> bool {
     let _ = renderer;
     log::warn!("this device runs no ray reconstruction");
     false
+}
+
+/// The platform's frame generation on a window's display, one generated image between rendered
+/// frames: `--frame-generation` turns it on from the start, the `F` key switches it while it runs.
+/// It keeps to one image because the recommended Dynamic mode generates none while a frame takes the
+/// GPU longer than its base interval.
+#[derive(Default)]
+pub struct FrameGenerationSwitch {
+    #[cfg(any(
+        all(feature = "dlss", not(target_vendor = "apple")),
+        all(feature = "metalfx", target_vendor = "apple")
+    ))]
+    backend: Option<PlatformBackend>,
+}
+
+impl FrameGenerationSwitch {
+    pub fn new(display: Option<&mut Display>, options: &Options) -> Self {
+        let mut switch = Self::default();
+        if let Some(display) = display
+            && options.has("--frame-generation")
+        {
+            switch.set(display, FrameGenerationMode::Fixed(1));
+        }
+        switch
+    }
+
+    /// Switches frame generation if `key` is `F`.
+    pub fn press(&mut self, display: &mut Display, key: window::KeyCode) {
+        if key == window::KeyCode::KeyF {
+            let mode = match display.frame_generation_mode() {
+                FrameGenerationMode::Off => FrameGenerationMode::Fixed(1),
+                _ => FrameGenerationMode::Off,
+            };
+            self.set(display, mode);
+        }
+    }
+
+    fn set(&mut self, display: &mut Display, mode: FrameGenerationMode) {
+        cfg_select! {
+            any(
+                all(feature = "dlss", not(target_vendor = "apple")),
+                all(feature = "metalfx", target_vendor = "apple"),
+            ) => {
+                if self.backend.is_none() {
+                    self.backend = platform_backend();
+                }
+                let Some(backend) = &self.backend else {
+                    log::warn!("this device generates no frames");
+                    return;
+                };
+                match display.set_frame_generation(backend.clone(), mode) {
+                    Ok(()) => log::info!("frame generation {mode:?}"),
+                    Err(e) => log::warn!("frame generation {mode:?}: {e}"),
+                }
+            }
+            _ => {
+                let _ = (display, mode);
+                log::warn!("this device generates no frames");
+            }
+        }
+    }
 }
 
 /// Panics if the validation layer has reported anything.
@@ -388,9 +472,12 @@ impl Options {
             Some("native") => Reconstruction::Dlaa,
             Some("upscale") => Reconstruction::default(),
             Some("quality") => fixed(UpscaleMode::Quality),
+            Some("balanced") => fixed(UpscaleMode::Balanced),
             Some("performance") => fixed(UpscaleMode::Performance),
+            Some("ultra-performance") => fixed(UpscaleMode::UltraPerformance),
             Some(other) => panic!(
-                "--reconstruction {other}: expected off, native, upscale, quality or performance"
+                "--reconstruction {other}: expected off, native, upscale, quality, balanced, \
+                 performance or ultra-performance"
             ),
             None if self.headless => Reconstruction::Off,
             None => Reconstruction::default(),

@@ -27,6 +27,8 @@ behind each area.
   textures that never show a repeat
 - Fields of grass on that terrain or your own: real blades that sway in the wind, cast shadows and
   bounce light, and a look for the ground to take on where they are too far to tell apart
+- An FFT ocean beside it: a wind sea with swell, in cascades, as displacement, filtered normals, sun
+  glitter and whitecaps on a path-traced dielectric, calmed by the depth of your land
 - Projected decals that every ray sees alike, runtime GPU mesh
   edits, and procedural geometry from your own GPU code
 - Large-world precision with automatic render-origin rebasing

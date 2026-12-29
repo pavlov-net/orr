@@ -30,7 +30,7 @@ use orr_terrain::grass::{
 use tests::pack::dispatch;
 use tests::scene::{Workers, focus, mount_pack, time};
 use tests::terrain::linked_grass as linked;
-use tests::terrain::shaders::{clearings, slid, tile};
+use tests::terrain::shaders::{clearings, drawn, slid, tile};
 
 use super::upload;
 
@@ -366,6 +366,7 @@ fn grass_far_off_looks_as_its_blades_do() {
     let near = GrassSettings {
         full: 20.0,
         tuft_start: 20.0,
+        tuft_full: 20.0,
         height_fade: 20.0,
         range: 24.0,
         exact_blades: 1 << 19,
@@ -380,6 +381,7 @@ fn grass_far_off_looks_as_its_blades_do() {
     let bare = GrassSettings {
         full: 0.5,
         tuft_start: 0.5,
+        tuft_full: 0.5,
         height_fade: 0.5,
         range: 1.0,
         exact_blades: 0,
@@ -580,6 +582,45 @@ fn standing(field: GpuPtr<Field>, at: IVec2, count: u32, origin: DVec3) -> Vec<[
             [p.x, p.y, p.z, b[3].into()]
         })
         .collect()
+}
+
+/// A tile draws as much of its grass as the ground under it takes as drawn, at every distance: as tufts
+/// take the blades' place across it, neither its near side nor its far side is drawn twice or left bare.
+#[test]
+fn a_tile_draws_what_the_ground_takes_as_drawn() {
+    let settings = GrassSettings::default();
+    let mut bed = Bed::new([0.2; 3], 0.0);
+    let mut field = Grass::new(device(), &bed.desc(settings)).unwrap();
+    let candidates = (f64::from(settings.density) * TILE_SIZE * TILE_SIZE).round() as u32;
+    // On the plain that is grown all over.
+    let at = IVec2::new(-128, 128);
+    let center = (at.as_dvec2() + 0.5) * TILE_SIZE;
+    for away in (39..=79).step_by(4) {
+        let look = Look::from(center + DVec2::new(0.0, away.into()), Vec3::NEG_Z);
+        let (field, _) = bed.frame(&mut field, look, None);
+        let areas = run(&drawn::MODULE, candidates, |areas| drawn::Root {
+            field,
+            areas,
+            tile_x: at.x,
+            tile_z: at.y,
+            count: candidates,
+            _pad0: 0,
+        });
+        let sum = |k: usize| {
+            areas
+                .iter()
+                .map(|a: &[f32; 3]| f64::from(a[k]))
+                .sum::<f64>()
+        };
+        let [drawn, taken] = [sum(0), sum(1)].map(|a| a / sum(2));
+        assert!(
+            (drawn - taken).abs() < 0.08,
+            "{away} m away {drawn} of a tile is drawn, and the ground takes {taken}"
+        );
+    }
+    bed.remove(field);
+    drop(bed);
+    assert_clean();
 }
 
 /// Wind bends a blade and leaves it as long as it was, so none outgrows the box it is culled by, and

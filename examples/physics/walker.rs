@@ -19,10 +19,14 @@ use orr_jolt::{
     SpawnDesc, Step, Wearer,
 };
 
-use super::clothes::{Clothes, FREE};
+use super::clothes::{self, Clothes};
 
 /// The name of the stage in the pack.
 pub(super) const STAGE: &str = "walker";
+/// The producers that draw its hair, one for each section of its groom.
+const HAIR: [ProducerId; 2] = [ProducerId(clothes::FREE), ProducerId(clothes::FREE + 1)];
+/// The first producer after those.
+pub(super) const FREE: u32 = clothes::FREE + HAIR.len() as u32;
 /// The skeletal root of the stage, and its clip.
 const ROOT: &str = "Walker";
 const WALK: &str = "Walk";
@@ -226,7 +230,7 @@ impl Walker {
         let wearer = (&assembly, self.skeleton, self.rig.skeleton());
         clothes.put_on(w, simulation, wearer, placement, pose.model());
         let hair = ShowHairDesc {
-            producers: &[FREE, FREE + 1].map(ProducerId),
+            producers: &HAIR,
             model: self.model,
             hair: &self.hair,
             wearer: Wearer::Character {

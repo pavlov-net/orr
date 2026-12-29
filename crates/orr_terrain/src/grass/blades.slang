@@ -15,10 +15,10 @@
 //
 // A blade is a ribbon along a constant-curvature arc whose lean and bend come from its yaw,
 // tapering to a point: FULL_STEPS pieces along the arc, or COARSE_STEPS in tiles so far that the
-// difference is about a pixel (`coarse_start`), or 1, a chord, in what rays trace. Tiles whose
-// center lies past the bands' `tuft_start` draw tufts instead: seven one-triangle arms around each
-// blade's root, standing for several blades (`bands`). A draw item is a tile and a slice of SLICE candidate blades,
-// with what the item kernel decided for the tile, so every stage reads one decision. Each visible
+// difference is about a pixel (`tile_coarse`), or 1, a chord, in what rays trace. Farther off
+// tufts take the blades' place (`bands`): seven one-triangle arms around a blade's root, standing for
+// several blades. A draw item is a tile, a slice of SLICE candidate blades, and whether it draws them as
+// blades or as tufts: where one takes over from the other a tile has items of both. Each visible
 // record names eight consecutive candidates. The primitive id names the candidate within
 // those eight and its triangle, independent of how the mesh stage batches surviving blades.
 //
@@ -68,7 +68,7 @@ public static const uint WORD_RECORD_MASK = (1u << WORD_ITEM_SHIFT) - 1;
 public static const uint ITEM_TILE_MASK = 0xffff;
 public static const uint ITEM_SLICE_SHIFT = 16;
 public static const uint ITEM_SLICE_MASK = 0x3fff;
-public static const uint ITEM_TUFTS = 1u << 30;  // the tile draws tufts
+public static const uint ITEM_TUFTS = 1u << 30;  // a draw item of tufts
 public static const uint ITEM_COARSE = 1u << 31; // a draw item whose tile draws ribbons of COARSE_STEPS
 public static const uint ITEM_EXACT = 1u << 31;  // a caster item of one cell's blades
 
@@ -142,11 +142,12 @@ public struct Field
     public uint item_capacity;
     public uint caster_capacity;
     public float full;          // m from the eye: every candidate is drawn nearer
-    public float tuft_start;    // m: tiles whose center is farther draw tufts
+    public float tuft_start;    // m: from here to `tuft_full` tufts take the blades' place
+    public float tuft_full;     // m: past it only tufts are drawn
     public float height_fade;   // m: past it tufts shrink, to none at `range`
     public float range;         // m: none past it
     public float tuft_far;      // the share of the candidates that stand as tufts at `range`
-    public float exact;         // m of `cast_distance`: cells nearer, of tiles that draw blades, trace the blades they draw
+    public float exact;         // m of `cast_distance`: cells nearer trace the blades they draw
     public float cast_fade;     // m of `cast_distance`: past it the blades traced thin out, to none at `cast_range`
     public float cast_range;    // m of `cast_distance`: no blade past it is traced
     public float cast_budget;   // the chords' budget term (`chord_keep`)
@@ -186,7 +187,7 @@ public struct Field
     public float height_mean;   // m: a blade's on average, before its palette and cover scale it
     public float depth_per_height; // m: what the blades over a m^2 hide of a plane, whichever way it faces, per m of their height
     public float3 soil;         // the albedo of the ground under the blades on the whole, linear Rec.2020
-    public uint3 _pad0;
+    public uint2 _pad0;
 }
 
 public struct Blade
@@ -229,7 +230,7 @@ public float3 field_eye(Field* f)
 // The field's distance bands.
 public Bands field_bands(Field* f)
 {
-    Bands b = { f.full, f.tuft_start, f.height_fade, f.range, f.tuft_far };
+    Bands b = { f.full, f.tuft_start, f.tuft_full, f.height_fade, f.range, f.tuft_far };
     return b;
 }
 
@@ -284,14 +285,14 @@ public float box_distance(Field* f, float3 lo, float3 hi)
     return length(max(max(lo - e, e - hi), 0.0));
 }
 
-// Whether `tile` draws tufts: its center lies past the bands' `tuft_start` on the ground plane.
-public bool tile_tufts(Field* f, uint tile)
+// The distance from the eye to the farthest point of the box `lo..hi`.
+public float box_far(Field* f, float3 lo, float3 hi)
 {
-    float2 center = tile_corner(f, tile) + 0.5 * f.tile_size;
-    return band_tufts(field_bands(f), length(center - field_eye(f).xz));
+    float3 e = field_eye(f);
+    return length(max(abs(lo - e), abs(hi - e)));
 }
 
-// Whether `tile`, where it draws blades, draws them as coarse ribbons.
+// Whether `tile` draws its blades as coarse ribbons.
 public bool tile_coarse(Field* f, uint tile)
 {
     float2 center = tile_corner(f, tile) + 0.5 * f.tile_size;
@@ -331,7 +332,7 @@ public float2 cell_center(Field* f, uint tile, uint cell)
     return center;
 }
 
-// Whether rays trace the blades `cell` of `tile` draws, for a tile that draws blades.
+// Whether rays trace the blades `cell` of `tile` draws.
 public bool cell_exact(Field* f, uint tile, uint cell)
 {
     return cast_distance(f, cell_center(f, tile, cell)) < f.exact;
@@ -466,12 +467,6 @@ public void blade_grow(Field* f, uint tile, inout Blade b)
     b.height = left.y;
 }
 
-// The share of a tile's candidates drawn `distance` m from the eye, as blades or tufts.
-public float blade_keep(Field* f, bool tufts, float distance)
-{
-    return band_keep(field_bands(f), tufts, distance);
-}
-
 // A blade's survival threshold, uniform in 0 to 1: its own random `blade` mixed with the
 // spatially correlated uniform `noise` by `clumpiness`, through the distribution of their
 // weighted sum. Clumpiness 0 dithers blade by blade; 1 cuts whole clumps with a hard edge.
@@ -526,8 +521,9 @@ public bool blade_stands(Field* f, uint tile, inout Blade b, uint index, float k
 public float blade_lod(Field* f, uint item, inout Blade b, float distance)
 {
     bool tufts = (item & ITEM_TUFTS) != 0;
-    b.height *= band_height(field_bands(f), tufts, distance);
-    float widen = band_widen(tufts, blade_keep(f, tufts, distance));
+    Bands bands = field_bands(f);
+    b.height *= band_height(bands, tufts, distance);
+    float widen = band_widen(bands, tufts, distance);
     return (item & ITEM_COARSE) != 0 ? COARSE_WIDTH * widen : widen;
 }
 
@@ -536,14 +532,14 @@ public float blade_lod(Field* f, uint item, inout Blade b, float distance)
 public float blade_drawn(Field* f, uint item, inout Blade b, uint index)
 {
     float d = distance(field_eye(f), b.root);
-    if (!blade_stands(f, item_tile(item), b, index, blade_keep(f, (item & ITEM_TUFTS) != 0, d)))
+    if (!blade_stands(f, item_tile(item), b, index, band_keep(field_bands(f), (item & ITEM_TUFTS) != 0, d)))
         return 0.0;
     float widen = blade_lod(f, item, b, d);
     return b.height > 0.0 ? widen : 0.0;
 }
 
-// The ranks of a tile of `ranks` candidate ranks that hold a blade to draw, where the share
-// its nearest point keeps is `keep`.
+// The ranks of a tile of `ranks` candidate ranks that hold a blade to draw, where it keeps at most the
+// share `keep` of them.
 public uint kept_ranks(uint ranks, float keep)
 {
     return min(uint(ceil(keep * float(ranks))), ranks);

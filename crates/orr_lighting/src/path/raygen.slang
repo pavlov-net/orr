@@ -1863,7 +1863,7 @@ uint scatter_segment(PathRoot r, uint slot, PathWords at, uint4 w0, float t, ino
     float3 offset = ray_offset(at);
     float span = length(offset + dir * t);
     uint depth = (w0.w >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK;
-    bool may_walk = trail.chain && (path_reference(r) || !trail.walked) && depth < r.max_bounces;
+    bool may_walk = trail.chain && (path_reference(r) || !trail.walked) && depth < max_bounces(r);
     uint kind = MEDIUM_SCATTERS;
     if (may_walk && max_component(sigma_s) * span >= 1.0)
         kind = MEDIUM_WALKS;
@@ -2102,10 +2102,11 @@ void start_feeds(PathRoot r, uint slot, PathWords at, bool feeds)
 // Every ray of a view path inside one may scatter. What the ray meets in front of its hit or its
 // scatter runs in a callable first (`path_front_mask`), and so does the march of the linked
 // medium's in-scatter along the way to a hit outside every interior, past the camera ray: for a ray
-// that left a layer, a scatter or a walk's way out through the view's froxels, and for any other
-// where it is long. A `PHOTON`'s rays see particles as a view path's do, take the medium's
-// transmittance alone, and report no texture feedback.
-uint trace_ray<let VIEW : bool, let PHOTON : bool>(PathRoot r, uint slot, PathWords at, uint4 w0, inout PathTrail trail, out Traced h, out Payload p, out bool invokes)
+// that left a layer, a scatter or a walk's way out through the view's froxels, and so for one
+// whose hit the camera sees through smooth interfaces alone, by a draw where little of the medium
+// lies along it (`inscatter_chance`); for the rest where it is long. A `PHOTON`'s rays see particles
+// as a view path's do, take the medium's transmittance alone, and report no texture feedback.
+uint trace_ray<M : IMedium, let VIEW : bool, let PHOTON : bool>(PathRoot r, uint slot, PathWords at, uint4 w0, inout PathTrail trail, out Traced h, out Payload p, out bool invokes)
 {
     uint4 w1 = load_coherent(at + 1);
     // After the shadow jobs split up, group the continuing rays by medium and lobe, then
@@ -2213,7 +2214,18 @@ uint trace_ray<let VIEW : bool, let PHOTON : bool>(PathRoot r, uint slot, PathWo
         p.words.x &= ~FRONT_MET;
         uint march = MARCH_NONE;
         if (may(MAY_MEDIUM) && !PHOTON && h.hit() && !camera && !(may(MAY_INTERIORS) && (w0.w & HOT_INTERIOR) != 0) && !flies)
-            march = trail.chain ? MARCH_FROXELS : h.t() >= INSCATTER_SEGMENT ? MARCH_PLAIN : MARCH_NONE;
+        {
+            bool seen = kind == HIT_THROUGH && has_froxels(r);
+            march = trail.chain || (seen && h.t() >= INSCATTER_SEGMENT) ? MARCH_FROXELS : h.t() >= INSCATTER_SEGMENT ? MARCH_PLAIN : MARCH_NONE;
+            if (seen && march == MARCH_NONE)
+            {
+                // The numbers past those the march takes of the same draw.
+                Sampler rng = path_sampler(r, pixel);
+                rng.dimension = w0.w >> HOT_DIMENSION_SHIFT;
+                if (rng.next4().z < inscatter_chance(medium_transmittance<M>(r.scene.medium, ray.Origin, ray.Direction, h.t())))
+                    march = MARCH_DRAWN;
+            }
+        }
         // A ray tracked past an ideal surface asks which lights it meets an estimate owns, in
         // rounds of MANIFOLD_OWNED owned ones: each round but the last takes its lights' light
         // alone, the last with the rest of what the ray meets. A path that runs again keeps the
@@ -2308,7 +2320,7 @@ bool fly(float t, bool escapes)
 // Runs the view path in hot words `at` to its end from `next`, NEXT_FIRST where it starts on the
 // G-buffer's surface, where `live`: the rays it traced, as `count_ray` counts them. Where it is
 // not, under UNIFORM_REORDER, the thread runs its group's loop with nothing to invoke.
-uint run_path(PathRoot r, uint slot, PathWords at, uint next, bool live)
+uint run_path<M : IMedium>(PathRoot r, uint slot, PathWords at, uint next, bool live)
 {
     PathTrail trail = {};
     // The hit of the path's ray or of a walk's last step, which the trace that met it records: a
@@ -2382,7 +2394,7 @@ uint run_path(PathRoot r, uint slot, PathWords at, uint next, bool live)
                     p.words = uint4(0);
                 }
                 else
-                    next = trace_ray<true, false>(r, slot, at, w0, trail, h, p, invokes);
+                    next = trace_ray<M, true, false>(r, slot, at, w0, trail, h, p, invokes);
                 if (!invokes)
                 {
                     if (!UNIFORM_REORDER)
@@ -2547,7 +2559,7 @@ bool bounce_slot(PathRoot r, out uint slot)
 
 // The first of the launches over a bounce of a view's paths, after `first_vertices` or the bounce
 // before: the raygen that traces each path's shadow job and its ray, and keeps what the ray hit.
-public void trace_bounces(PathRoot r)
+public void trace_bounces<M : IMedium>(PathRoot r)
 {
     uint slot;
     if (!bounce_slot(r, slot))
@@ -2587,7 +2599,7 @@ public void trace_bounces(PathRoot r)
         {
             PathTrail trail = {};
             bool invokes;
-            trace_ray<true, false>(r, slot, at, w0, trail, h, p, invokes);
+            trace_ray<M, true, false>(r, slot, at, w0, trail, h, p, invokes);
             if (!invokes)
                 h = traced_nothing();
         }
@@ -2690,7 +2702,7 @@ void add_replay(PathRoot r, uint2 pixel, float3 light, bool second, bool blurred
 // A pixel and its companions enter the same inlined path loop. Only the pixel starts at the
 // camera, runs a frost pass or writes the view's outputs. A path that runs again does all the first
 // did but write them (`add_replay`).
-public void view_paths(PathRoot r)
+public void view_paths<M : IMedium>(PathRoot r)
 {
     uint slot = launch_index().x;
     bool companion = companion_launch(r);
@@ -2789,7 +2801,7 @@ public void view_paths(PathRoot r)
                 }
                 start_feeds(r, slot, at, !second && full_feeds(r, pixel));
             }
-            rays = run_path(r, slot, at, surface && (second || !layers && !started) ? NEXT_FIRST : NEXT_RAY, live);
+            rays = run_path<M>(r, slot, at, surface && (second || !layers && !started) ? NEXT_FIRST : NEXT_RAY, live);
             if (!UNIFORM_REORDER || live)
             {
                 radiance = path_radiance(r, slot, at);
@@ -2915,7 +2927,7 @@ public void background_paths<E : IEnvironment, M : IMedium>(PathRoot r)
             own = false;
         }
     }
-    run_path(r, slot, at, NEXT_RAY, own);
+    run_path<M>(r, slot, at, NEXT_RAY, own);
     if (!own)
         return;
     float3 radiance = path_radiance(r, slot, at);
@@ -3202,7 +3214,7 @@ public void photon_paths(PathRoot r)
         if (live)
         {
             bool invokes;
-            trace_ray<false, true>(r, slot, at, w0, trail, h, p, invokes);
+            trace_ray<NoMedium, false, true>(r, slot, at, w0, trail, h, p, invokes);
             if (!invokes || !h.hit())
             {
                 if (!UNIFORM_REORDER)
@@ -3307,7 +3319,7 @@ public void update_paths(PathRoot r)
         bool invokes;
         if (live)
         {
-            trace_ray<false, false>(r, slot, at, w0, trail, h, p, invokes);
+            trace_ray<NoMedium, false, false>(r, slot, at, w0, trail, h, p, invokes);
             // What covered the ray in front of its hit may have ended the path.
             if (!invokes)
             {

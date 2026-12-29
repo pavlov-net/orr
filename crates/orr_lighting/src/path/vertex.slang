@@ -450,6 +450,14 @@ bool any_side_may()
     return may2(MAY2_MANIFOLDS) || may(MAY_SUBSURFACE) || may2(MAY2_HAIR);
 }
 
+// Whether the ray of a path with flags `flags` left a strand of hair, which alone draws its lights
+// with no normal and has no diffuse lobe. The rays of glossy lobes off a thin wall that passes light
+// through, and off a surface inside an interior, look the same.
+bool left_strand(uint flags)
+{
+    return may2(MAY2_HAIR) && (flags & (HOT_ANY_SIDE | HOT_DIFFUSE)) == HOT_ANY_SIDE;
+}
+
 // Whether a view's vertex where a photon deposits, of a stage that runs a `LAYER` or not and
 // `inside` an interior, draws its directional lights with no normal (`any_side_nee`).
 bool any_side_nee_at(bool inside, bool layer)
@@ -1330,6 +1338,11 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     uint scattered = FIRST == 1 ? 0 : (flags >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK;
     uint opaque = scattered + (LAYER ? 0 : 1);
     flags = (flags & ~(HOT_DEPTH_MASK << HOT_DEPTH_SHIFT)) | (min(opaque, HOT_DEPTH_MASK) << HOT_DEPTH_SHIFT);
+    // Among strands of hair a path goes on past the bounces it has elsewhere, at the skin under them
+    // too, where ending in the cache makes fur too bright. A layer it meets on its way out lets it by.
+    bool off_strand = !first && left_strand(w0.w);
+    bool among_strands = shades_hair(g) || off_strand;
+    uint bounces = LAYER || among_strands ? strand_bounces(r) : max_bounces(r);
     bool alive = (g.flags & GBUFFER_UNLIT) == 0 && (first || path_mode(r) != PATH_DIRECT) && carries(throughput);
     // A dispersive layer draws the path's wavelengths where it has none, and prepares its BSDF at
     // the hero's; what the path gathered before goes past the transfer that starts here.
@@ -1382,15 +1395,24 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             }
         }
     }
+    // A view path ends at the first strand it meets straight off another, in the cells update paths
+    // fill from such strands (`cache_deep_normal`), and goes on where they have yet to settle. It may
+    // then end in one at a later strand, whose light is a little off, for the few frames that takes.
+    bool deep = shades_hair(g) && off_strand;
     if (alive && cache && !first && !LAYER && (!UNIFORM_REORDER || input.y != PAYLOAD_MISSED))
     {
-        CacheCell cell = cache_cell(r.cache, r.scene, g.position, cache_normal(g), u_cell, true);
         // A cell holds its voxel's mean light, which a ray no longer than a few of its edges can
         // end short of: the near part of a voxel sees a corner's occlusion or a contact shadow the
         // mean leaves out, whatever surface the ray meets, so such a path goes on, as it does from a
         // cell of too few samples. The last bounce ends in the cache regardless, since no ray past
         // it finds the light another way.
-        bool last = opaque == r.max_bounces + 2;
+        bool last = opaque >= bounces + 2;
+        bool ends_deep = deep && !update && !last;
+        float3 cell_normal = ends_deep ? cache_deep_normal(dir) : cache_normal(g);
+        CacheCell cell = cache_cell(r.cache, r.scene, g.position, cell_normal, u_cell, true);
+        // A path that comes out of hair past the bounces it has elsewhere ends in any cell, one it
+        // fed too: otherwise it would lose the light of all its scatters there.
+        bool past = may2(MAY2_HAIR) && last && opaque > max_bounces(r) + 2;
         // The longest edge of a cell this path may end in.
         float widest = t / CACHE_MIN_RAY_CELLS;
         if (!update && !was_diffuse)
@@ -1403,35 +1425,40 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         if (update)
         {
             // An update path also skips the cell it last added to, whose light would feed on itself.
-            fed = load_coherent(path_record(r, slot) + UPDATE_CELL_AT).xyz;
+            if (!past)
+                fed = load_coherent(path_record(r, slot) + UPDATE_CELL_AT).xyz;
             ends = scattered >= 2 && (last || (apart && cache_takes(b))) && !cache_key_over(cell.key, fed);
         }
         else
         {
             // A cell holds its voxel's mean light, not how a walk spreads light below the surface: a
             // vertex that may walk goes on.
-            ends = last || (!walks && apart && cache_takes(b));
-            if (FIRST != 1 && ends && sparse_paths(r))
+            ends = last || ends_deep || (!walks && apart && cache_takes(b));
+            if (ends_deep)
+                widest = positive_infinity();
+            if (FIRST != 1 && ends && !past && !ends_deep && sparse_paths(r))
             {
                 ends = sparse_may_end(r, slot, flags, opaque, last, cell.key, fed);
                 alone = !ends && walks_for_block(r);
             }
         }
         float3 cached;
-        if ((ends || alone) && cache_lookup(r.cache, r.scene, cell, g.position, cache_normal(g), rng, cached, last, widest, fed))
+        if ((ends || alone) && cache_lookup(r.cache, r.scene, cell, g.position, cell_normal, rng, cached, last, widest, fed))
         {
             if (alone)
                 walk_alone(r, slot);
             else
             {
-                if (along)
+                // The cached light is what this vertex would have scattered, not light its ray met,
+                // which `along` counts.
+                if (path_counted(r, scattered, walked))
                     added += throughput * b.mean_albedo(g.bsdf) * cached;
                 alive = false;
             }
         }
     }
     // The last bounce's hit scatters nothing the path estimates.
-    alive = alive && opaque <= r.max_bounces + 1;
+    alive = alive && opaque <= bounces + 1;
     if (UNIFORM_REORDER && !may(MAY_GO_ON) && alive)
         return PAYLOAD_GOES_PAST;
     if (any(added != 0.0))
@@ -1448,7 +1475,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     if (update && !LAYER)
     {
         float3 albedo = b.mean_albedo(g.bsdf);
-        UpdateVertex v = { g.position, cache_normal_encode(cache_normal(g)), albedo * throughput, pack_rgb9e5(albedo) };
+        UpdateVertex v = { g.position, cache_normal_encode(deep ? cache_deep_normal(dir) : cache_normal(g)), albedo * throughput, pack_rgb9e5(albedo) };
         uint4* record = path_record(r, slot) + UPDATE_VERTEX_AT;
         store_coherent(record, uint4(asuint(v.position), v.normal));
         store_coherent(record + 1, uint4(asuint(v.weight), v.albedo));
@@ -1704,6 +1731,20 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         {
             walk_light = MANIFOLD_JOB_CHECK;
             manifold_track(r, slot, at, w0, on.slope(x, b, k.dir), on.section(), dot(x.surface.geometric_normal, k.dir) < 0.0, k.light);
+        }
+        // A strand of hair reflects most of a light into a few directions, so most shadow rays off
+        // one would check light that adds next to nothing. Past a real-time path's first vertex, a
+        // light that adds less than a quarter of what it would if the strand scattered evenly has
+        // its ray run at a chance of its share of that quarter, and brings its light over that
+        // chance. A higher bar saves few more rays and shows as noise, as a chance at the strands
+        // the eye sees would, and reference mode keeps its frames free of both. The path's
+        // throughput has no part in it: a cell the path feeds takes the vertex's light without it.
+        // `u_run` lies below `run` here.
+        if (shades_hair(g) && !first && !path_reference(r) && walk_light == NO_LIGHT)
+        {
+            float even = max_component(b.mean_albedo(g.bsdf)) / (4.0 * PI);
+            float chance = min(max_component(k.f) / max(0.25 * even, 1e-6), 1.0);
+            e = u_run < run * chance ? e / chance : float3(0.0);
         }
         if (any(e > 0.0) || walk_light != NO_LIGHT)
         {
@@ -3316,7 +3357,7 @@ public void path_medium_vertex<M : IMedium>(PathRoot r, uint slot, inout uint4 w
     float2 cone = halves(load_coherent(at + 2).x);
     if (!capped)
         cone.x += cone.y * asfloat(word);
-    bool alive = carries(throughput) && opaque <= r.max_bounces + 1;
+    bool alive = carries(throughput) && opaque <= max_bounces(r) + 1;
     if (!alive)
     {
         // The last bounce's scatter takes the cache's light where a cell covers it, as a surface does.
@@ -3830,7 +3871,7 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
     // Weighed by the scatter its step started from, a way out's light takes the walk's throughput
     // over the chance of that step.
     float3 throughput = conditioned ? step.xyz : reached;
-    bool alive = carries(throughput) && depth <= r.max_bounces + 1;
+    bool alive = carries(throughput) && depth <= max_bounces(r) + 1;
     float3 extinction = e.volume.extinction;
     float shift = min(extinction.x, min(extinction.y, extinction.z)) * length;
     WalkMeetScatter scatter = { b, c.p, c.normal, c.exterior, conditioned, conditioned && mode.count_bsdf, n, travel, asfloat(last.xyz), length * dot(travel, n), shift, extinction, e.volume.anisotropy, way_out, draws, chance, float3(0.0), unbounded_box(), boxed };
@@ -4854,12 +4895,14 @@ struct FrontLayers<S : ISurfaces, M : IMedium> : ITranslucent
 // How the callable of what a path's ray meets along its way to its hit takes the linked medium
 // there: it leaves it to the hit's vertex, which takes its transmittance alone; it marches its
 // in-scatter; or it marches that through the view's froxels, as for a ray that left a layer, a
-// scatter or a walk's way out. A sparse path that ends at its hit takes the transmittance here
-// in the vertex's place.
+// scatter or a walk's way out; or it does so for a ray drawn to march (`inscatter_chance`), and
+// weighs the light by its chance. A sparse path that ends at its hit takes the transmittance here in
+// the vertex's place.
 public static const uint MARCH_NONE = 0;
 public static const uint MARCH_PLAIN = 1;
 public static const uint MARCH_FROXELS = 2;
-public static const uint MARCH_TRANSMIT = 3;
+public static const uint MARCH_DRAWN = 3;
+public static const uint MARCH_TRANSMIT = 4;
 
 // The callable that takes what `slot`'s path ray meets on its way to its hit `t` m along it: under
 // instance mask `mask`, 0 for none, particles, each a layer of its emission at its opacity, and the
@@ -4960,13 +5003,15 @@ public bool path_front<S : ISurfaces, M : IMedium>(PathRoot r, uint slot, float 
         // The march's jitter is the first draw of the hit's vertex, which takes none of the medium.
         Sampler rng = path_sampler(r, slot_pixel(r, slot));
         rng.dimension = flags >> HOT_DIMENSION_SHIFT;
-        float u = rng.next();
+        float2 u = rng.next2();
         float3 through;
         float3 e;
-        if (march == MARCH_FROXELS && has_froxels(r))
-            e = froxel_segment_inscatter<M>(r.froxels, r.view, r.set, origin, dir, t, r.segment_steps, u, cover, through);
+        if (march != MARCH_PLAIN && has_froxels(r))
+            e = froxel_segment_inscatter<S, M>(r.froxels, r.view, r.set, origin, dir, t, r.segment_steps, u, cover, through);
         else
-            e = segment_inscatter<M>(r.set, origin, dir, t, r.segment_steps, u, cover, through);
+            e = segment_inscatter<M>(r.set, origin, dir, t, r.segment_steps, u.x, cover, through);
+        if (march == MARCH_DRAWN)
+            e /= inscatter_chance(through);
         if ((flags & HOT_COUNTED) != 0)
             w3.xyz += throughput * e;
         throughput *= through;

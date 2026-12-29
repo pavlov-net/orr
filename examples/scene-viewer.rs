@@ -6,7 +6,8 @@
 //! as strands. It renders in real time through one of the scene's cameras, with its lens's depth of
 //! field where it has a film back, and denoises with ray reconstruction at the output's size where
 //! the platform has it. `--reference` renders the accumulation reference instead, through the same
-//! lens, and averages its frames in a scene-referred hook.
+//! lens, and averages its frames in a scene-referred hook. A stage to view is
+//! `examples/usd/glass_bar.usda`, a bar with many glasses, whose `doc` names its cameras.
 //!
 //! `scene-viewer SCENE [--asset NAME] [--camera NAME] [--subdivision HOW] [--width W] [--fog
 //! DENSITY,FALLOFF] [--no-reconstruction] [--reference] [--photons N] [--ev100 EV] [--speed M/S]
@@ -31,7 +32,8 @@
 //! log gives the time per frame once exposure has settled.
 //!
 //! In a windowed run WASD moves, Q and E sink and rise, shift moves faster and dragging with the
-//! right mouse button looks around, at [`WALK_SPEED`] until `--speed` or the panel says otherwise.
+//! right mouse button looks around, at [`WALK_SPEED`] until `--speed` or the panel says otherwise. On
+//! macOS a left click also locks the pointer to look around until Escape.
 //! A panel over the view, starting where the flags put it, changes while the view runs: the
 //! atmosphere's aerosol, air, ground and height fog; the sky's suns, where the scene's own distant
 //! lights can be turned and dimmed and others added and removed; the exposure; how fast the keys
@@ -234,8 +236,8 @@ fn main() {
         ),
     };
 
-    let mut window =
-        (!options.headless).then(|| Window::new("orr scene-viewer", extent[0], extent[1]));
+    let mut window = (!options.headless)
+        .then(|| Window::new("orr scene-viewer", extent[0], extent[1]).lock_on_click());
     let mut panel = window.as_mut().map(|w| {
         let overlay = Overlay::new(desc.frames_in_flight);
         w.attach_egui(overlay.context());

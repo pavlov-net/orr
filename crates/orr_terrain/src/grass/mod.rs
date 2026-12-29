@@ -133,9 +133,9 @@
 //!
 //! [`GrassSettings`] fixes the blades' size, their number where the cover is full and the
 //! distance bands: every candidate is drawn out to `full`, then a share falling linearly to a
-//! quarter at `tuft_start`, each blade wider to cover for the ones dropped. Tiles past
-//! `tuft_start` draw tufts of seven arms, each standing for several blades, thinning to
-//! `tuft_far` per m^2 and shrinking from `height_fade` to none at `range`. A blade is a
+//! quarter at `tuft_start`, each blade wider to cover for the ones dropped. From there to
+//! `tuft_full` tufts of seven arms, each standing for several blades, take the blades' place one by
+//! one, thinning to `tuft_far` per m^2 and shrinking from `height_fade` to none at `range`. A blade is a
 //! tapered ribbon along an arc that its yaw leans and bends. Near blades shade by their own
 //! rounded normals and let light through; those that rays no longer trace, and tufts, take the
 //! look of the whole stand about them, as the ground past them does. A field grown to a leaf area

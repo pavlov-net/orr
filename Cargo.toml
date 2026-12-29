@@ -332,6 +332,8 @@ hooks = [
     { id = "typos", name = "typos", entry = "typos --force-exclude", language = "system", types = ["text"] },
     { id = "cargo-fmt", name = "cargo fmt", entry = "cargo fmt --all", language = "system", types = ["rust"], pass_filenames = false, stage_fixed = true },
     { id = "cargo-deny", name = "cargo deny", entry = "cargo deny --locked check bans licenses sources", language = "system", files = 'Cargo\.(toml|lock)$|^\.deny\.toml$', pass_filenames = false },
+    # A cloud session's git commits as Claude until its name is set.
+    { id = "commit-author", name = "author and committer aren't Claude", entry = "! { git var GIT_AUTHOR_IDENT; git var GIT_COMMITTER_IDENT; } | grep -iF '<noreply@anthropic.com>'", language = "system", shell = "sh", stages = ["commit-msg"], pass_filenames = false },
 ]
 
 [[workspace.metadata.prek.repos]]

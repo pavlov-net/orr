@@ -1013,6 +1013,7 @@ pub(crate) fn record(
     lists: &ViewLists,
     scene: GpuPtr<SceneRoot>,
     slots: u32,
+    awake: GpuPtr<DispatchArgs>,
     candidates: (GpuPtr<ClusterWork>, u32),
     producers: &[(u32, u32)],
     features: SceneFeatures,
@@ -1100,7 +1101,6 @@ pub(crate) fn record(
             Hazards::DRAW_ARGUMENTS,
         );
     };
-    let slot_groups = thread_grid(slots);
     let cleared = pixels
         .max(3 * s.bins + 1)
         .max(COUNTS as u32)
@@ -1177,7 +1177,7 @@ pub(crate) fn record(
         list.begin_pass("cull", false);
         list.dispatch(pipelines.get(p.clear), r0, thread_grid(cleared));
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-        list.dispatch(pipelines.get(p.instances), r0, slot_groups);
+        list.dispatch_indirect(pipelines.get(p.instances), r0, awake);
         cull_producers(list)?;
         culled(list, r0);
         list.end_pass();
@@ -1211,7 +1211,7 @@ pub(crate) fn record(
         if occlusion {
             list.begin_pass("occlusion", false);
             reduce_hzb(list, pipelines, p, targets, &root, Some(r0))?;
-            list.dispatch(pipelines.get(p.instances), r1, slot_groups);
+            list.dispatch_indirect(pipelines.get(p.instances), r1, awake);
             culled(list, r1);
             draw(list, true);
             list.end_pass();
@@ -1274,11 +1274,8 @@ pub(crate) fn record(
     reduce_hzb(list, pipelines, p, targets, &root, None)?;
     // The copies the rays may have met, against what they hit.
     if rays.is_some() {
-        list.dispatch(
-            pipelines.get(p.instances),
-            root(cull::SEEN_PASS)?,
-            slot_groups,
-        );
+        let seen = root(cull::SEEN_PASS)?;
+        list.dispatch_indirect(pipelines.get(p.instances), seen, awake);
     }
     list.end_pass();
 
