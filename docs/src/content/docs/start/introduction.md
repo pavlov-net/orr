@@ -42,22 +42,19 @@ For real-time rendering, orr needs a GPU with ray tracing hardware and a current
 | Linux | Intel Arc, with a current Mesa | Should run, untested | Open Image Denoise 3 |
 | macOS | Apple M3 or later, with a current macOS | Yes, tested on an M5 Pro | MetalFX |
 
-"Should run" means that the GPU's driver lists every Vulkan feature orr requires. How fast orr is
-there, and whether it draws everything correctly, is unknown. If you try it, please say how it went
-on [Discord](https://discord.orr.graphics).
+"Should run" means that the GPU's driver lists every feature orr requires, but nobody has tried orr on
+it, so its speed there is unknown. If you try it, please say how it went on
+[Discord](https://discord.orr.graphics).
 
-The Windows drivers for Radeon RX 6000 and Intel Arc lack a Vulkan extension orr requires
-(`VK_EXT_descriptor_heap`), and so does NVK, the open source driver for NVIDIA GPUs on Linux. When no
-driver on the machine has everything, orr stops at startup with an error that names what is missing.
+On Windows, AMD's driver for the Radeon RX 6000 series and Intel's driver for Arc lack features orr
+requires. So does NVK, the open source driver for NVIDIA GPUs on Linux.
 
 DLSS and MetalFX also generate frames, which Open Image Denoise doesn't. On Linux, orr presents to
 X11 and Wayland windows, in SDR.
 
 On a Linux machine without a GPU, orr also runs on
 [lavapipe](https://docs.mesa3d.org/drivers/llvmpipe.html), the Vulkan driver of Mesa 26.3 that
-renders on the CPU. That is enough to run tests, but far too slow for real time. orr also picks
-lavapipe where it is installed and the GPU's own driver lacks something, so if orr is very slow, check
-the device name in its log.
+renders on the CPU. That is enough to run tests, but far too slow for real time.
 
 On x86-64, orr also targets a modern CPU level configured via `target-cpu` in its
 `.cargo/config.toml`.
