@@ -985,7 +985,8 @@ static const uint RUN_WEIGH = 5;
 // chain, where a fixed survival chance s leaves it infinite for chains a seed finds less often than
 // 1 - s, and the seeds a chain takes to find again cost at most about SEED_TRIALS (1 + ln(1 /
 // (SEED_TRIALS p))) for a chain a seed finds with chance p, where the count alone would take 1 / p.
-// The chain weighs as the estimate's own does (`take_chain`).
+// The chain weighs as the estimate's own does (`take_chain`). Where the cells limit what a chain
+// weighs (`feeds_cells`), the seeds stop at the count that reaches the limit.
 public void path_manifold_walk(PathRoot r, uint slot, inout uint4 words)
 {
     // A photon only checks, and a path's ray never does what a photon asks. A froxel's job only
@@ -1104,7 +1105,8 @@ public void path_manifold_walk(PathRoot r, uint slot, inout uint4 words)
             // SEED_TRIALS each runs by roulette and counts by the reciprocal of its chance of
             // running, SEED_TRIALS over its count among those that look again. A seed whose walk's
             // first ray meets no glass ends dark without it (`seed_way`).
-            float3 aim = asfloat(load_coherent(manifold + MANIFOLD_THROUGH_WORD).xyz);
+            uint4 through = load_coherent(manifold + MANIFOLD_THROUGH_WORD);
+            float3 aim = asfloat(through.xyz);
             if (run != RUN_WEIGH)
             {
                 uint seeds = (state >> STATE_COUNT_SHIFT) + 1;
@@ -1121,7 +1123,12 @@ public void path_manifold_walk(PathRoot r, uint slot, inout uint4 words)
                             run = RUN_WEIGH;
                     }
                     if (run == RUN_FIND)
-                        carried = asuint(asfloat(carried) + weight);
+                    {
+                        float count = asfloat(carried) + weight;
+                        carried = asuint(count);
+                        if (count >= float(through.w >> THROUGH_LIMIT_SHIFT))
+                            run = RUN_WEIGH;
+                    }
                 }
                 if (run != RUN_WEIGH)
                 {
@@ -1154,7 +1161,7 @@ public void path_manifold_walk(PathRoot r, uint slot, inout uint4 words)
                 // Of a scatter's light on an update path, the share that no froxel's own walk takes:
                 // what the seeds found, and of its chain's what a froxel leaves.
                 float stray = 0.0;
-                bool feeds = may(MAY_SCATTERING) && from_update(r) && job_scatters(manifold);
+                bool feeds = feeds_cells(r, manifold);
                 if (feeds || (may(MAY_SCATTERING) && froxel && run == RUN_ESTIMATE && asfloat(load_coherent(manifold + FROXEL_SEED_WORD).z) != 0.0))
                 {
                     float4 t = asfloat(load_coherent(manifold + MANIFOLD_THROUGH_WORD));
@@ -1188,14 +1195,17 @@ public void path_manifold_walk(PathRoot r, uint slot, inout uint4 words)
         // A walk's chain is the one the through word holds where it converged on it.
         uint4 through = load_coherent(manifold + MANIFOLD_THROUGH_WORD);
         uint4 bend = load_coherent(manifold + MANIFOLD_BEND_WORD);
-        bool same = step == STEP_MATCH || (step == STEP_FOUND && walk_crossed(manifold) == through.w && length(asfloat(bend.xyz) - asfloat(through.xyz)) < MANIFOLD_OWNS);
+        bool same = step == STEP_MATCH || (step == STEP_FOUND && walk_crossed(manifold) == (through.w & THROUGH_CROSSED) && length(asfloat(bend.xyz) - asfloat(through.xyz)) < MANIFOLD_OWNS);
         uint next = RUN_NEXT;
         if (run == RUN_SEED)
         {
             if (step != STEP_FOUND || same)
                 break;
             // The chain the seed found, which its seeds look for again.
-            store_coherent(manifold + MANIFOLD_THROUGH_WORD, uint4(bend.xyz, walk_crossed(manifold)));
+            float limit = THROUGH_LIMIT;
+            if (feeds_cells(r, manifold))
+                limit = min(limit, ceil(CELL_FOCUS * straight_density(manifold, may(MAY_LOCAL_LIGHTS) && (state & STATE_POINT) != 0) / asfloat(bend.w)));
+            store_coherent(manifold + MANIFOLD_THROUGH_WORD, uint4(bend.xyz, walk_crossed(manifold) | uint(limit) << THROUGH_LIMIT_SHIFT));
             next = RUN_FIND;
         }
         else if (run == RUN_FIND)
@@ -1238,6 +1248,13 @@ static const uint STATE_LIT = 64;
 static const uint STATE_RECALL = 128;
 static const uint STATE_COUNT_SHIFT = 8;
 
+// What the last lane of the through word of a chain that seeds look for again holds: the surfaces it
+// crosses, and above them the count past which the seeds stop, as the cells take no more of a chain
+// that weighs by it.
+static const uint THROUGH_CROSSED = 7;
+static const uint THROUGH_LIMIT_SHIFT = 3;
+static const float THROUGH_LIMIT = 268435456.0;
+
 // Seeded walks' trials before roulette, and what separates the roulette's draw from the seeds'.
 static const uint SEED_TRIALS = 16;
 static const uint4 SEED_ROULETTE = uint4(0x2c1b3c6d, 0x297a2d39, 0x9e3779b1, 0x85ebca6b);
@@ -1255,6 +1272,13 @@ bool seeding_may()
 bool job_scatters(uint4* at)
 {
     return may(MAY_SCATTERING) && load_coherent(at + MANIFOLD_BENT_WORD + 2).w == BENT_MEDIUM && load_coherent(at + MANIFOLD_BENT_WORD + 1).y == MEDIUM_SCATTERS;
+}
+
+// Whether that estimate's light goes into the world cache's cells of the medium, which take no more
+// than CELL_FOCUS times the density of the straight way from a chain.
+bool feeds_cells(PathRoot r, uint4* at)
+{
+    return from_update(r) && job_scatters(at);
 }
 
 // Whether the ray track that a check of `slot` starts from in manifold words `at` left such a scatter.
@@ -1382,9 +1406,10 @@ void froxel_chain(uint4* at, float u, bool seeded)
 // focus it to. Next to a caustic one point finds many times its neighbors' light. A froxel that
 // reads the world cache's cells takes no more than its share itself, and the cells hold the rest,
 // which many samples even out. A sample past the cells' own shows as a glow for as long as the cell
-// remembers it, so what they hold is that much too dark there.
+// remembers it, and it is SCATTER_WALKS times as bright, as one in so many looks for the light. So
+// what the cells hold is that much too dark there.
 static const float FROXEL_FOCUS = 2.0;
-static const float CELL_FOCUS = 16.0;
+static const float CELL_FOCUS = 8.0;
 
 // The density of the straight way from the point of the walk in manifold words `at` to its light, a
 // `point` or directional one.

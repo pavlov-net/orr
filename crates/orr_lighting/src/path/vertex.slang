@@ -282,13 +282,15 @@ public bool path_tracks(PathRoot r)
 // One in how many jobs of update paths whose light may come through the surfaces of solid glass
 // looks for it there: the world cache's cells blend many of them.
 static const uint UPDATE_WALKS = 8;
+// And of those of scatters in a medium, whose seeds look for more than one way through the glass.
+static const uint SCATTER_WALKS = 16;
 static const uint UPDATE_WALK_STREAM = 0x7F4A7C15;
 
 // What the light that comes through the surfaces of solid glass weighs in the job of a vertex of
 // `pixel`'s path whose sampler is at `dimension`: the reciprocal of the job's chance to look for it,
-// or 0 where it doesn't, and takes its light's straight way alone. A path that runs again takes no
-// job's light.
-float walk_share(PathRoot r, uint2 pixel, uint dimension)
+// or 0 where it doesn't, and takes its light's straight way alone. One in `walks` jobs of an update
+// path looks. A path that runs again takes no job's light.
+float walk_share(PathRoot r, uint2 pixel, uint dimension, uint walks = UPDATE_WALKS)
 {
     if (!path_manifolds(r) || replays_paths(r))
         return 0.0;
@@ -296,7 +298,7 @@ float walk_share(PathRoot r, uint2 pixel, uint dimension)
         return 1.0;
     Sampler rng = Sampler(pixel, r.frame, r.seed ^ UPDATE_WALK_STREAM);
     rng.dimension = dimension;
-    return rng.next() < 1.0 / float(UPDATE_WALKS) ? float(UPDATE_WALKS) : 0.0;
+    return rng.next() < 1.0 / float(walks) ? float(walks) : 0.0;
 }
 
 // Whether light pick `k` is a directional light's, which no ray reaches from inside an interior
@@ -3019,9 +3021,9 @@ float3 medium_toward<M : IMedium>(PathRoot r, float3 origin, LightPick k, bool i
 // through the surfaces of solid glass: `weight`, that light unless it is blocked, then takes in what
 // it weighs where only some jobs do (`walk_share`). A job outside every interior looks for it only
 // where its ray from `origin` meets solid glass, or its seeds may reach the light.
-bool job_walks(PathRoot r, LightPick k, uint2 pixel, uint dimension, float3 point, float3 origin, bool inside, inout float3 weight)
+bool job_walks(PathRoot r, LightPick k, uint2 pixel, uint dimension, float3 point, float3 origin, bool inside, inout float3 weight, uint walks = UPDATE_WALKS)
 {
-    float share = walk_share(r, pixel, dimension);
+    float share = walk_share(r, pixel, dimension, walks);
     if (!(share > 0.0))
         return false;
     bool meets = seeds_reach(r, k, point, origin) || any(weight > 0.0) && (inside || glass_along(r, origin, k.dir));
@@ -3482,7 +3484,7 @@ public void path_medium_vertex<M : IMedium>(PathRoot r, uint slot, inout uint4 w
         store_job(at, k, origin, point, e, beyond, flags, job_blue, job_light);
         if (may2(MAY2_MANIFOLDS))
         {
-            if (walks && job_walks(r, k, pixel, rng.dimension, point, origin, inside, before))
+            if (walks && job_walks(r, k, pixel, rng.dimension, point, origin, inside, before, SCATTER_WALKS))
             {
                 walk_job(at, k, origin, point, flags);
                 job_light = inside ? MANIFOLD_JOB_INSIDE : MANIFOLD_JOB_OUTSIDE;

@@ -63,7 +63,8 @@ public uint path_cold_words()
 // walk's first leg leaves, with where its list is (`MANIFOLD_FROM_WORD`, `MANIFOLD_LIST_*`); what
 // the walk let through, with the density of the light's direction at the vertex times what its solve
 // counts for (`MANIFOLD_THROUGH_WORD`, `roulette_weight`), or for a check's walk the start of the chain it checks; that
-// direction, with the start of the walk its solve last accepted (`MANIFOLD_BEND_WORD`, WALK_ACCEPTED); what
+// direction, with the start of the walk its solve last accepted (`MANIFOLD_BEND_WORD`, WALK_ACCEPTED), or
+// with the density of a chain that a walk that weighs nothing converged on; what
 // weighs the job's light again at its bent direction, as the vertex that left the job keeps it
 // (`MANIFOLD_BENT_WORD`, four words, the last lane of the fourth the IOR of the interior a walk
 // starts in, `MANIFOLD_START_IOR`, and for a check's walk the first lane the probability of

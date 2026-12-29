@@ -748,6 +748,8 @@ public void path_manifold_end<M : IMedium>(PathRoot r, uint slot, inout uint4 an
         }
         if ((state & WALK_ESTIMATES) == 0)
         {
+            if (may(MAY_SCATTERING))
+                store_coherent(at + MANIFOLD_BEND_WORD, uint4(bend.xyz, asuint(g.density)));
             answer.x = STEP_FOUND;
             return;
         }
