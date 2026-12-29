@@ -111,9 +111,11 @@ fn curve<const N: usize>(keys: &Keys<N>, seconds: f64) -> [f64; N] {
                 (chord(i - 1) * b + chord(i) * a) / (a + b)
             }
         };
-        value(k) * (2.0 * u3 - 3.0 * u2 + 1.0)
+        // Between equal values this is that value exactly: a clock that holds still must not step
+        // back by a rounding, which would run what depends on it from its start.
+        value(k)
+            + (value(k + 1) - value(k)) * (3.0 * u2 - 2.0 * u3)
             + slope(k) * h * (u3 - 2.0 * u2 + u)
-            + value(k + 1) * (3.0 * u2 - 2.0 * u3)
             + slope(k + 1) * h * (u3 - u2)
     })
 }
@@ -307,6 +309,19 @@ impl Film {
             i >= self.settle && (i - self.settle).is_multiple_of(self.samples)
         } else {
             (i + 1).is_multiple_of(self.hold())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_held_value_is_exact() {
+        let keys = [0.0, 7.0, 10.0].map(|t| (t, [9000.0]));
+        for i in 0..1000 {
+            assert_eq!(curve(&keys, f64::from(i) / 97.0), [9000.0]);
         }
     }
 }
