@@ -3352,8 +3352,8 @@ impl<'a> Frame<'a> {
                 runs,
             });
         }
-        // Page aggregates, whose blocks never sleep, decide before their copies read the decision
-        // and before it wakes the blocks of those.
+        // Page aggregates, whose blocks never sleep, decide before the decision wakes the blocks of
+        // their copies and those read it.
         for a in &animated {
             list.dispatch(self.pipelines.get(own.awake_blocks), a.root, a.blocks);
         }

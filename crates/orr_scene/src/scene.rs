@@ -446,26 +446,6 @@ fn block_words(slots: u32) -> u32 {
     BLOCK_FIRST + 2 * slots.div_ceil(SLOT_BLOCK)
 }
 
-impl Tables {
-    /// The grid over the scene's awake blocks of slots, as this frame's animation pass sizes it.
-    pub(crate) fn awake(&self) -> GpuPtr<DispatchArgs> {
-        self.blocks.entry(BLOCK_ARGS).cast()
-    }
-
-    /// Has the next frame walk the blocks that hold `range` (`SceneRoot.blocks`).
-    fn wake(&self, seq: u64, range: InstanceRange) -> Record {
-        let first = range.first / SLOT_BLOCK;
-        let end = (range.first + range.count).div_ceil(SLOT_BLOCK);
-        Record {
-            seq,
-            dst: self.blocks.entry(BLOCK_FIRST + 2 * first).address().0,
-            count: end - first,
-            stride: 2,
-            op: Op::Fill(0),
-        }
-    }
-}
-
 pub(crate) struct Tables {
     pub(crate) root: Allocation<SceneRoot>,
     /// By slot, like `slot_state` and the PTLAS slot table: the three grow together.
@@ -514,6 +494,26 @@ pub(crate) struct Tables {
     pub(crate) decals: Column<DecalGpu>,
     /// By `MediumProxyId`: an entry for every id set.
     pub(crate) proxies: Column<MediumProxyGpu>,
+}
+
+impl Tables {
+    /// The grid over the scene's awake blocks of slots, as this frame's animation pass sizes it.
+    pub(crate) fn awake(&self) -> GpuPtr<DispatchArgs> {
+        self.blocks.entry(BLOCK_ARGS).cast()
+    }
+
+    /// Has the next frame walk the blocks that hold `range` (`SceneRoot.blocks`).
+    fn wake(&self, seq: u64, range: InstanceRange) -> Record {
+        let first = range.first / SLOT_BLOCK;
+        let end = (range.first + range.count).div_ceil(SLOT_BLOCK);
+        Record {
+            seq,
+            dst: self.blocks.entry(BLOCK_FIRST + 2 * first).address().0,
+            count: end - first,
+            stride: 2,
+            op: Op::Fill(0),
+        }
+    }
 }
 
 pub(crate) struct Group {
