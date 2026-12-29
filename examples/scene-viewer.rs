@@ -20,7 +20,7 @@
 //! camera's aspect makes it, 16:9 where the camera leaves it to the output. `--fog` adds height fog
 //! whose extinction at the ground is `DENSITY` per meter, falling by e over `FALLOFF` m.
 //! `--no-reconstruction` shows real time's own frames, without ray reconstruction. `--photons` sets
-//! the caustic photons each frame, 0 leaving caustics to BSDF rays. `--ev100` fixes the
+//! the reference's caustic photons each frame, 0 leaving caustics to BSDF rays. `--ev100` fixes the
 //! exposure, which is automatic without it. Headless runs render [`HEADLESS_FRAMES`] frames, or
 //! [`REFERENCE_FRAMES`] with `--reference`, unless told otherwise, and write the last as a PNG; a
 //! windowed run needs `--frames` to write one, panel included. `--shots` renders several images
@@ -258,7 +258,7 @@ fn main() {
         .as_ref()
         .map(|w| w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight));
     let scene = renderer
-        .create_scene(&SceneDesc::default(), &lighting_settings(&options))
+        .create_scene(&SceneDesc::default(), &SceneLightingSettings::default())
         .expect("scene");
     let history = renderer.create_view_history().expect("view history");
     options.wait_for_paths(&mut renderer);
@@ -1007,15 +1007,6 @@ fn read_shots(path: &Path) -> Vec<Shot> {
         .collect();
     assert!(!shots.is_empty(), "{}: no shots", path.display());
     shots
-}
-
-/// The scene's lighting settings: `--photons N` caustic photons each frame.
-fn lighting_settings(options: &Options) -> SceneLightingSettings {
-    let mut settings = SceneLightingSettings::default();
-    if let Some(n) = options.value("--photons") {
-        settings.caustics.photons = n.parse().expect("--photons takes a count");
-    }
-    settings
 }
 
 /// The scene's path: the first of the example's own arguments that is neither a flag nor a

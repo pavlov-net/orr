@@ -116,9 +116,9 @@ public static const uint CAUSTIC_MOVED_LEAST = 8;
 public static const float CAUSTIC_CUT = 0.5;
 
 // Photons a cell takes per frame, as its running mean, below which its light shows as single
-// cells: a read there takes a cell drawn from those within CAUSTIC_WIDE edges, near ones more often. One
-// that no photon reaches is among them where the other takes under CAUSTIC_LONE_PHOTONS: more than
-// one photon in the shortest history gives, whose cell has only such cells around it.
+// cells: a read there takes a cell drawn from those within CAUSTIC_WIDE edges, near ones more
+// often. One that no photon reaches is among them where the other takes under CAUSTIC_LONE_PHOTONS:
+// more than one photon in the shortest history gives, whose cell has only such cells around it.
 static const float CAUSTIC_FEW_PHOTONS = 0.5;
 static const float CAUSTIC_LONE_PHOTONS = 0.2;
 static const float CAUSTIC_WIDE = 4.0;

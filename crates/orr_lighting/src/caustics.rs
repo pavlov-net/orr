@@ -61,6 +61,11 @@ pub const MAX_PHOTONS: u32 = 4096 * 65535;
 /// [`photons`](Self::photons), and at least a sixteenth of them, which find caustics coming into
 /// view.
 ///
+/// The GPU skips the photons of most frames while the lights, the copies and what the photons meet
+/// rest and the cells the view reads have settled: every eighth frame still starts them, which finds
+/// a change that nothing else shows. The frames between leave the grid as it is. More `photons` than
+/// one launch holds, 2^18, run in every frame.
+///
 /// A scene holds the grid while it may hold a caster ([`orr_scene::SceneFeatures::CASTERS`]) and
 /// `photons` is above 0. The scene pass that first finds both makes it, empty. The
 /// pass that finds either gone gives it up with what its cells held: nothing deposits any more, so
@@ -91,10 +96,12 @@ pub struct CausticSettings {
     pub lod_scale: f32,
     /// Frames without a deposit before a cell is evicted, at most 255: long enough that a cell's
     /// running mean has let go of its last deposit by then, which eviction otherwise takes from
-    /// the light the cell gives.
+    /// the light the cell gives. A cell that photons rarely reach stays longer while it keeps a long
+    /// history.
     pub cell_lifetime: u32,
-    /// Frames of history a cell keeps; cells whose light is changing keep 8, and cells that a
-    /// photon reaches only now and then up to 128 while the scene's lights and copies rest.
+    /// Frames of history a cell keeps. Cells whose light is changing keep 8. While the lights and
+    /// copies rest, cells that a photon reaches only now and then keep up to 128, and where nothing
+    /// that photons meet moves either, the others up to 240.
     pub max_temporal_samples: f32,
     /// The share of a cell's edge each read's point jitters across, in [0, 1]: 1 blends
     /// neighboring cells over frames, 0 reads the cell holding the point.
