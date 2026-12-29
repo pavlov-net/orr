@@ -437,6 +437,9 @@ impl Shared {
         let mut bytes = sa.size as u64;
         if kind == MemoryKind::DeviceLocal {
             align = align.max(DEVICE_LOCAL_ALIGN);
+            // No other buffer could start in what is left up to the next multiple, and the heap
+            // would search all such rests for each buffer it places.
+            bytes = bytes.next_multiple_of(DEVICE_LOCAL_ALIGN);
         }
         if kind == MemoryKind::DeviceLocal && size >= PLACEMENT_MIN_BYTES {
             let page = self.sparse_page_bytes();
