@@ -280,6 +280,9 @@ LIGHTING_MODULES = {
         "--skip=a_ball_across_a_floors_straight_way_to_a_lamp_passes_its_chain_on",
         # Takes longer than the others leave of the job's limit.
         "--skip=local_lights_over_glass_light_the_floor_by_its_apparent_depth",
+        # In lighting_caustics_long.
+        "--skip=a_strip_across_where_a_ball_meets_a_floors_way_to_a_lamp",
+        "--skip=photons_and_bsdf_rays_carry_the_same_light_through_a_glass_sphere",
     ],
     "dielectric": [],
     "linked": [
@@ -303,6 +306,8 @@ LIGHTING_MODULES = {
     "subsurface": [
         # Its bumpy sphere lets out a third too much light there in real time, though not on GPUs.
         "--skip=walks_meet_their_surface_with_its_inputs_there",
+        # In lighting_subsurface_long.
+        "--skip=walks_take_the_light_a_manifold_walk_bends",
     ],
     "world_cache": [],
 }
@@ -469,6 +474,23 @@ software_gpu_test(
         )
         for module, skipped in LIGHTING_MODULES.items()
     ] + [
+        (
+            # These take as long as all the others of their module, and together they could pass the
+            # job's limit.
+            "lighting_caustics_long",
+            ":gpu_test",
+            [
+                "lighting::caustics::a_strip_across_where_a_ball_meets_a_floors_way_to_a_lamp",
+                "lighting::caustics::photons_and_bsdf_rays_carry_the_same_light_through_a_glass_sphere",
+                "--test-threads=1",
+            ],
+        ),
+        (
+            # As lighting_caustics_long.
+            "lighting_subsurface_long",
+            ":gpu_test",
+            ["lighting::subsurface::walks_take_the_light_a_manifold_walk_bends"],
+        ),
         (
             # Only one of these tests: the program keeps the pipelines of each, and a second one's no
             # longer fit in a runner's memory.
