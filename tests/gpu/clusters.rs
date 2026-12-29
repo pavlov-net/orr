@@ -70,6 +70,34 @@ fn clas_tlas() {
     assert_clean();
 }
 
+/// A cluster BLAS of 512 CLAS in five geometries, two CLAS of each cluster ID.
+#[test]
+fn cluster_blas_of_hundreds_of_clas() {
+    let clusters = Vec::from_fn(512, |c| {
+        let c = c as u32;
+        let [x, y] = [c % 32, c / 32].map(|v| v as f32);
+        let rect = [x / 32.0, y / 16.0, (x + 1.0) / 32.0, (y + 1.0) / 16.0];
+        let mut cluster = grid(7000 - c / 2, 1, 1, rect, |x, y| 0.2 + 0.1 * x * y, 1);
+        cluster.base_geom = c % 5;
+        cluster
+    });
+    let mut b = Builder::new();
+    let clas = b.build_clas(&clusters, data_flags(), 0, None, None);
+    let blas = b.build_blas(clas.addrs.gpu(), &[(0..512).collect()], None);
+    let tlas = b.build_tlas(blas.addrs.gpu(), &[instance([0.0; 3], FRONT_CUSTOM, 0)]);
+    let out = b.trace(tlas, 0);
+    b.flush();
+    let clusters: Vec<_> = clusters.iter().collect();
+    let r = check(
+        out.as_slice().unwrap(),
+        &[ref_inst(FRONT_CUSTOM, 0, [0.0; 3], &clusters)],
+        0,
+    );
+    r.assert_ok("opaque");
+    assert_eq!(r.clusters.len(), 256, "every cluster ID is hit");
+    assert_clean();
+}
+
 /// Many structures created after the cluster ops and traces are recorded and before they are
 /// submitted. Metal resolves structure IDs through a table that grows as structures are
 /// created, and the cluster BLAS, made in a CPU step at submit, have IDs past them.
@@ -691,8 +719,8 @@ fn ptlas_every_frame_two_in_flight() {
     assert_clean();
 }
 
-/// Two BLAS built again at the same addresses every frame, with two frames in flight, as they grow
-/// and shrink: each frame's trace sees that frame's clusters.
+/// Two BLAS built side by side at the same addresses every frame, with two frames in flight, while
+/// the first grows and shrinks: each frame's trace sees that frame's clusters.
 #[test]
 fn transient_blas_every_frame_two_in_flight() {
     const FRONTS: [&[u32]; 8] = [
@@ -711,13 +739,21 @@ fn transient_blas_every_frame_two_in_flight() {
     b.flush();
     let bytes = 1 << 20;
     let at = b.block(MemoryKind::DeviceLocal, bytes).address();
-    let flags = RtasFlags::FAST_TRACE | RtasFlags::TRANSIENT;
+    let back_at = GpuAddress(at.0 + bytes / 2);
+    let table = b.upload(&[at.0, back_at.0]);
+    let kept = RtasFlags::FAST_TRACE;
     let mut frames = Vec::new();
     for front in FRONTS {
-        let groups = [front.to_vec(), vec![4]];
-        let blas = b.build_blas_with(flags, clas.addrs.gpu(), &groups, Some(at));
-        assert!(blas.reserved.result_max <= bytes);
-        let tlas = b.build_tlas(blas.addrs.gpu(), &two_instances(FRONT_Z));
+        let blas = b.together(|b| {
+            let clas = clas.addrs.gpu();
+            let transient = kept | RtasFlags::TRANSIENT;
+            [
+                b.build_blas_with(transient, clas, &[front.to_vec()], Some(at)),
+                b.build_blas_with(kept, clas, &[vec![4]], Some(back_at)),
+            ]
+        });
+        assert!(blas.iter().all(|b| b.reserved.result_max <= bytes / 2));
+        let tlas = b.build_tlas(table, &two_instances(FRONT_Z));
         let out = b.trace(tlas, 0);
         let earlier = frames.len().checked_sub(2);
         frames.push((b.submit(), out, blas));

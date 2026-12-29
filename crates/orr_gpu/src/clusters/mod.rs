@@ -27,6 +27,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use bytemuck::Pod;
 
 use crate::backend::{Allocation, ClassicAs, CommandList, ComputePipeline, ShaderStage, Shared};
+use crate::command::MAX_GROUPS;
 use crate::shaders::clusters::batch::{GROUP_ROW, ITEMS, PLACE_GIVEN, PLACE_NONE, PLACE_PACKED};
 use crate::shaders::clusters::object::{ALIGN, HEADER_BYTES, MAX_TRIANGLES, MAX_VERTICES};
 use crate::shaders::clusters::runs::Run;
@@ -90,10 +91,16 @@ const WIDE_ALIGN: u32 = 256;
 const BATCH_BYTES: u64 = 64;
 /// Runs a cluster BLAS build's readback holds at least, where the build can have that many.
 const LEAST_RUNS: u32 = 1 << 16;
+/// CLAS of a cluster BLAS build that share a group, where its records hold more on average.
+const CLAS_PER_GROUP: u32 = 256;
 /// Builds between two waits for the GPU. Metal flushes an encoder's builds as one batch, which at
 /// hundreds of thousands takes minutes on the CPU and again on the GPU, past any timeout that
 /// detects a hang.
 pub(crate) const BUILDS_PER_STEP: usize = 4096;
+
+/// Triangles of cluster BLAS that a CPU step lays out before it leaves the rest to a later one, which
+/// reuses the memory they take.
+const TRIANGLES_PER_STEP: u64 = 1 << 22;
 
 /// The frames that [`Working`] memory stays for after its last use.
 const WORKING_KEPT: u32 = 4;
@@ -169,6 +176,7 @@ fn compacting(o: &Object) -> Option<&ClassicAs> {
 /// A build of `dst` as what stands in for a cluster BLAS.
 pub(crate) struct BlasBuild<'a> {
     pub(crate) dst: &'a ClassicAs,
+    pub(crate) flags: RtasFlags,
     pub(crate) geometries: &'a [Geometry],
     pub(crate) triangles: Triangles,
     pub(crate) scratch: GpuAddress,
@@ -189,11 +197,23 @@ pub(crate) enum TlasBuild {
 /// A build of a cluster BLAS's structure.
 struct Build {
     structure: Arc<Structure>,
+    flags: RtasFlags,
     geometries: Vec<Geometry>,
     triangles: Triangles,
     /// The memory `triangles` point into, off Metal all but their words.
     _memory: Arc<Allocation<u8>>,
     scratch: u64,
+}
+
+/// Builds of cluster BLAS whose runs of triangles go to the CPU.
+struct Listed {
+    d: RtasOpDesc,
+    io: RtasIo,
+    /// The most CLAS they have.
+    clas: u32,
+    readback: RunList,
+    /// The runs `readback` holds.
+    capacity: u32,
 }
 
 /// What a device keeps for these operations. Its objects hold the device's state, so that state
@@ -636,16 +656,23 @@ struct Recorder<'a, 'q> {
     clusters: Arc<Clusters>,
 }
 
-/// Records `d` over `io`, then makes the results visible to traces, builds and kernels.
-pub(crate) fn execute(list: &mut CommandList<'_>, d: &RtasOpDesc, io: &RtasIo) {
+/// Records `ops`, which don't read each other's results, then makes theirs visible to traces, builds
+/// and kernels.
+pub(crate) fn execute(list: &mut CommandList<'_>, ops: &[(RtasOpDesc, RtasIo)]) {
     let mut r = Recorder::new(list);
     r.compute_after(Stages::ALL);
-    match d.op {
-        RtasOp::BuildClas | RtasOp::BuildTemplates | RtasOp::InstantiateTemplates => r.pack(d, io),
-        RtasOp::BuildClusterBlas => r.blas(d, io, 0),
-        RtasOp::Move => r.moves(d, io),
-        RtasOp::Ptlas => r.ptlas(d, io),
+    let mut listed = Vec::new();
+    for (d, io) in ops {
+        match d.op {
+            RtasOp::BuildClas | RtasOp::BuildTemplates | RtasOp::InstantiateTemplates => {
+                r.pack(d, io);
+            }
+            RtasOp::BuildClusterBlas => listed.extend(r.list_runs(d, io, 0)),
+            RtasOp::Move => r.moves(d, io),
+            RtasOp::Ptlas => r.ptlas(d, io),
+        }
     }
+    r.blas(listed);
     list.barrier(Stages::ALL, Stages::ALL, Hazards::ACCEL_STRUCT);
 }
 
@@ -700,9 +727,9 @@ impl<'a, 'q> Recorder<'a, 'q> {
         m.gpu()
     }
 
-    /// Starts a batch of the records of `d`, whose results go where `io` says, in the scratch
-    /// memory; returns it.
-    fn batch(&mut self, d: &RtasOpDesc, io: &RtasIo) -> GpuPtr<Batch> {
+    /// Starts a batch of the records of `d`, each with `groups` groups, whose results go where `io`
+    /// says, in the scratch memory; returns it.
+    fn batch(&mut self, d: &RtasOpDesc, io: &RtasIo, groups: u32) -> GpuPtr<Batch> {
         let batch = pointer(io.scratch.0);
         let root = args::Root {
             count: io.count,
@@ -716,13 +743,16 @@ impl<'a, 'q> Recorder<'a, 'q> {
                 RtasMode::GetSizes => PLACE_NONE,
             },
             max: d.max_args(),
+            groups,
+            pad: 0,
+            pad1: 0,
         };
         self.dispatch(Kernel::Args, &root, [1, 1, 1]);
         self.compute_after(Stages::COMPUTE);
         batch
     }
 
-    /// Runs `kernel` with one group per record of `batch`.
+    /// Runs `kernel` with the groups of each record of `batch`.
     fn each<R: Pod>(&mut self, kernel: Kernel, root: &R, batch: GpuPtr<Batch>) {
         let pipeline = self.clusters.pipeline(&self.shared, kernel);
         self.list
@@ -730,7 +760,7 @@ impl<'a, 'q> Recorder<'a, 'q> {
     }
 
     fn pack(&mut self, d: &RtasOpDesc, io: &RtasIo) {
-        let batch = self.batch(d, io);
+        let batch = self.batch(d, io, 1);
         let root = pack::Root {
             records: pointer(io.args.0),
             batch,
@@ -750,7 +780,7 @@ impl<'a, 'q> Recorder<'a, 'q> {
             self.move_blas(d, io);
             return;
         }
-        let batch = self.batch(d, io);
+        let batch = self.batch(d, io, 1);
         let s = Staging::new(limits.max_args, limits.max_bytes);
         let root = moves::Root {
             sources: pointer(io.args.0),
@@ -782,9 +812,61 @@ impl<'a, 'q> Recorder<'a, 'q> {
         self.dispatch(Kernel::Copies, &root, rows(ranges.len()));
     }
 
-    /// Builds of cluster BLAS, whose runs of triangles go to the CPU in memory for `runs` of
-    /// them, or for a guess when 0.
-    fn blas(&mut self, d: &RtasOpDesc, io: &RtasIo, runs: u32) {
+    /// Builds the cluster BLAS of `listed` in one CPU step, once their runs are listed.
+    fn blas(&mut self, listed: Vec<Listed>) {
+        if listed.is_empty() {
+            return;
+        }
+        self.list.barrier(
+            Stages::COMPUTE | Stages::TRANSFER,
+            Stages::HOST,
+            Hazards::empty(),
+        );
+        self.list.split(Box::new(move |list| {
+            Recorder::new(list).build_listed(listed);
+        }));
+    }
+
+    /// Builds the cluster BLAS of `listed` in a CPU step, the last of them in a later one where they
+    /// have many triangles.
+    fn build_listed(&mut self, listed: Vec<Listed>) {
+        let mut listed = listed.into_iter();
+        let mut builds = Vec::new();
+        let mut again = Vec::new();
+        let mut laid_out = 0;
+        while laid_out < TRIANGLES_PER_STEP
+            && let Some(l) = listed.next()
+        {
+            let [records, used] = l.readback.counts();
+            let each = used.div_ceil(l.clas.max(1));
+            self.clusters.most_runs.fetch_max(used, Ordering::Relaxed);
+            self.clusters
+                .most_runs_per_clas
+                .fetch_max(each, Ordering::Relaxed);
+            if used > l.capacity {
+                again.push((l.d, l.io, used));
+            } else {
+                let (destinations, runs) = l.readback.read(records, used);
+                laid_out += self.lay_out(l.d.flags, &destinations, &runs, &mut builds);
+            }
+        }
+        self.list
+            .barrier(Stages::COMPUTE, Stages::AS_BUILD, Hazards::empty());
+        self.build_all(builds);
+        let mut rest: Vec<_> = listed.collect();
+        if !again.is_empty() {
+            // In memory that holds them all.
+            self.compute_after(Stages::ALL);
+            for (d, io, runs) in &again {
+                rest.extend(self.list_runs(d, io, *runs));
+            }
+        }
+        self.blas(rest);
+    }
+
+    /// Lists the runs of triangles of builds of cluster BLAS for the CPU, in memory for `runs` of
+    /// them, or for a guess when 0; `None` when they only want their sizes.
+    fn list_runs(&mut self, d: &RtasOpDesc, io: &RtasIo, runs: u32) -> Option<Listed> {
         let RtasLimits::Blas(limits) = d.limits else {
             unreachable!("max_args checks the limits")
         };
@@ -804,7 +886,8 @@ impl<'a, 'q> Recorder<'a, 'q> {
             limits.max_args,
             if sizes_only { 0 } else { capacity },
         );
-        let batch = self.batch(d, io);
+        let groups = (clas / limits.max_args.max(1) / CLAS_PER_GROUP).clamp(1, MAX_GROUPS);
+        let batch = self.batch(d, io, groups);
         let root = runs::Root {
             records: pointer(io.args.0),
             batch,
@@ -816,40 +899,31 @@ impl<'a, 'q> Recorder<'a, 'q> {
         };
         self.each(Kernel::Runs, &root, batch);
         if sizes_only {
-            return;
+            return None;
         }
         self.list
             .barrier(Stages::COMPUTE, Stages::TRANSFER, Hazards::empty());
         let count_at = std::mem::offset_of!(Batch, count) as u64;
         self.list
             .copy(readback.at(0), batch.cast().offset(count_at), 4);
-        self.list.barrier(
-            Stages::COMPUTE | Stages::TRANSFER,
-            Stages::HOST,
-            Hazards::empty(),
-        );
-        let (d, io) = (*d, *io);
-        self.list.split(Box::new(move |list| {
-            let mut r = Recorder::new(list);
-            let [records, used] = readback.counts();
-            let each = used.div_ceil(clas.max(1));
-            r.clusters.most_runs.fetch_max(used, Ordering::Relaxed);
-            r.clusters
-                .most_runs_per_clas
-                .fetch_max(each, Ordering::Relaxed);
-            if used > capacity {
-                // Again, in memory that holds them all.
-                r.compute_after(Stages::ALL);
-                r.blas(&d, &io, used);
-            } else {
-                let (destinations, runs) = readback.read(records, used);
-                r.build(d.flags, &destinations, &runs);
-            }
-        }));
+        Some(Listed {
+            d: *d,
+            io: *io,
+            clas,
+            readback,
+            capacity,
+        })
     }
 
-    /// Builds a cluster BLAS at each of `destinations` from its runs, which are in their order.
-    fn build(&mut self, flags: RtasFlags, destinations: &[u64], mut runs: &[Run]) {
+    /// Lays out the triangles of a cluster BLAS at each of `destinations` from its runs, which are in
+    /// their order, and adds their builds to `builds`; returns how many triangles they have.
+    fn lay_out(
+        &mut self,
+        flags: RtasFlags,
+        destinations: &[u64],
+        mut runs: &[Run],
+        builds: &mut Vec<Build>,
+    ) -> u64 {
         let total: u64 = runs.iter().map(|r| u64::from(triangles(r))).sum();
         let data_at = (CORNER_BYTES * total).next_multiple_of(16);
         // Metal's builds copy the triangles' data; tables stay with their BLAS.
@@ -863,7 +937,6 @@ impl<'a, 'q> Recorder<'a, 'q> {
         let mut gathers = Vec::with_capacity(runs.len());
         let mut headers = Vec::with_capacity(destinations.len());
         let mut starts: Vec<(u64, Vec<u32>)> = Vec::new();
-        let mut builds = Vec::with_capacity(destinations.len());
         for (i, &at) in destinations.iter().enumerate() {
             let own = runs
                 .split_off(..runs.partition_point(|r| r.blas <= i as u32))
@@ -884,6 +957,7 @@ impl<'a, 'q> Recorder<'a, 'q> {
                 }
                 builds.push(Build {
                     structure: Arc::clone(&structure),
+                    flags,
                     geometries,
                     triangles: from,
                     _memory: Arc::clone(&memory),
@@ -929,9 +1003,7 @@ impl<'a, 'q> Recorder<'a, 'q> {
             };
             self.dispatch(Kernel::Gather, &root, rows(gathers.len()));
         }
-        self.list
-            .barrier(Stages::COMPUTE, Stages::AS_BUILD, Hazards::empty());
-        self.build_all(flags, builds);
+        total
     }
 
     /// Makes the cluster BLAS at `at` the one of `structure`; returns its address and header
@@ -962,34 +1034,38 @@ impl<'a, 'q> Recorder<'a, 'q> {
     }
 
     /// Records `builds`, some of them for a later CPU step where there are many.
-    fn build_all(&mut self, flags: RtasFlags, mut builds: Vec<Build>) {
-        if builds.is_empty() {
-            return;
-        }
+    fn build_all(&mut self, mut builds: Vec<Build>) {
         let rest = builds.split_off(builds.len().min(BUILDS_PER_STEP));
         let align = u64::from(WIDE_ALIGN);
-        let total: u64 = builds
-            .iter()
-            .map(|b| b.scratch.next_multiple_of(align))
-            .sum();
-        let scratch = self.working(flags, total, "cluster BLAS scratch");
-        let mut at = scratch.gpu().address();
-        let builds: Vec<_> = (builds.iter())
-            .map(|b| {
-                let scratch = at;
-                at.0 += b.scratch.next_multiple_of(align);
-                BlasBuild {
-                    dst: &b.structure.accel,
-                    geometries: &b.geometries,
-                    triangles: b.triangles,
-                    scratch,
-                }
-            })
-            .collect();
-        self.list.build_blas(&builds, flags);
+        let (transient, others): (Vec<_>, Vec<_>) =
+            (builds.iter()).partition(|b| b.flags.contains(RtasFlags::TRANSIENT));
+        for builds in [transient, others] {
+            let Some(first) = builds.first() else {
+                continue;
+            };
+            let total = (builds.iter())
+                .map(|b| b.scratch.next_multiple_of(align))
+                .sum();
+            let scratch = self.working(first.flags, total, "cluster BLAS scratch");
+            let mut at = scratch.gpu().address();
+            let builds: Vec<_> = (builds.iter())
+                .map(|b| {
+                    let scratch = at;
+                    at.0 += b.scratch.next_multiple_of(align);
+                    BlasBuild {
+                        dst: &b.structure.accel,
+                        flags: b.flags,
+                        geometries: &b.geometries,
+                        triangles: b.triangles,
+                        scratch,
+                    }
+                })
+                .collect();
+            self.list.build_blas(&builds);
+        }
         if !rest.is_empty() {
             self.list.split(Box::new(move |list| {
-                Recorder::new(list).build_all(flags, rest);
+                Recorder::new(list).build_all(rest);
             }));
         }
     }
@@ -1462,12 +1538,43 @@ impl RunList {
         let bytes = self.memory.as_slice().unwrap();
         let (head, tail) = bytes.split_at(self.runs_at as usize);
         let destinations = bytemuck::cast_slice::<_, u64>(&head[Self::DESTINATIONS_AT as usize..]);
-        let mut list =
-            bytemuck::cast_slice::<_, Run>(&tail[..size_of::<Run>() * runs as usize]).to_vec();
-        list.sort_unstable_by_key(|r| {
-            let geometry = (r.geometry & 0xff_ffff) << 1 | u32::from(r.geometry >> 31 == 0);
-            (r.blas, geometry, r.cluster_id, r.clas, r.range)
-        });
-        (destinations[..records as usize].to_vec(), list)
+        let runs = bytemuck::cast_slice::<_, Run>(&tail[..size_of::<Run>() * runs as usize]);
+        (destinations[..records as usize].to_vec(), in_order(runs))
     }
+}
+
+/// `runs` by BLAS, geometry, cluster ID, CLAS and place in it: a radix sort, since the
+/// GPU waits for it.
+fn in_order(runs: &[Run]) -> Vec<Run> {
+    let key = |r: &Run| {
+        let geometry = (r.geometry & 0xff_ffff) << 1 | u32::from(r.geometry >> 31 == 0);
+        u128::from(r.blas) << 64 | u128::from(geometry) << 32 | u128::from(r.cluster_id)
+    };
+    let mut from = runs.to_vec();
+    let mut to = from.clone();
+    let (any, all) = from
+        .iter()
+        .map(key)
+        .fold((0, !0), |(any, all), k| (any | k, all & k));
+    for shift in (0..96).step_by(8).filter(|s| (any & !all) >> s & 0xff != 0) {
+        let digit = |r: &Run| (key(r) >> shift) as usize & 0xff;
+        let mut next = [0; 256];
+        for r in &from {
+            next[digit(r)] += 1;
+        }
+        let mut start = 0;
+        for n in &mut next {
+            start += std::mem::replace(n, start);
+        }
+        for r in &from {
+            let at = &mut next[digit(r)];
+            to[*at] = *r;
+            *at += 1;
+        }
+        std::mem::swap(&mut from, &mut to);
+    }
+    for same in from.chunk_by_mut(|a, b| key(a) == key(b)) {
+        same.sort_unstable_by_key(|r| (r.clas, r.range));
+    }
+    from
 }

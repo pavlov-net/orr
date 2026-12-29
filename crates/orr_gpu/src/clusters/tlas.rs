@@ -354,6 +354,7 @@ impl Recorder<'_, '_> {
         let align = u64::from(WIDE_ALIGN);
         let scratch = allocate::<u8>(&self.shared, kind, sizes.scratch + align, "BLAS scratch");
         let build = BlasBuild {
+            flags: RtasFlags::empty(),
             dst: &s.accel,
             geometries: &geometries,
             triangles: Triangles {
@@ -362,7 +363,7 @@ impl Recorder<'_, '_> {
             },
             scratch: GpuAddress(scratch.gpu().address().0.next_multiple_of(align)),
         };
-        self.list.build_blas(&[build], RtasFlags::empty());
+        self.list.build_blas(&[build]);
         self.list
             .barrier(Stages::AS_BUILD, Stages::AS_BUILD, Hazards::empty());
         s
