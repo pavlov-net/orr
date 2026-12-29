@@ -485,7 +485,17 @@ impl Shared {
         let placeable = matches!(kind, MemoryKind::DeviceLocal | MemoryKind::Upload);
         if placeable && size >= PLACEMENT_MIN_BYTES {
             offset_align = offset_align.max(pools.placement_align);
-            size = size.next_multiple_of(pools.placement_align);
+            size = size
+                .checked_next_multiple_of(pools.placement_align)
+                .unwrap_or(u64::MAX);
+        }
+        let limits = [
+            ("maxBufferSize", self.max_buffer),
+            ("maxMemoryAllocationSize", self.max_allocation),
+            ("memory heap size", self.memory.heap_size(kind)),
+        ];
+        if let Some((limit, _)) = limits.into_iter().find(|&(_, most)| size > most) {
+            return Err(Error::no_memory(limit, name, size, kind));
         }
         if kind == MemoryKind::Staging {
             offset_align = offset_align.max(STAGING_ALIGN);
@@ -523,11 +533,7 @@ impl Shared {
             orr_memory::Error::Vulkan {
                 call,
                 result: vk::Result::ERROR_OUT_OF_DEVICE_MEMORY,
-            } => Error::OutOfMemory {
-                call,
-                device: true,
-                kind: Some(kind),
-            },
+            } => Error::no_memory(call, name, size, kind),
             e => memory_error(e),
         })?;
         let mapped = allocation.mapped;

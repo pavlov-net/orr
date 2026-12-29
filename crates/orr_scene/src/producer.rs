@@ -39,6 +39,7 @@ use crate::shaders::producer::{STRANDS_NONE, STRANDS_SWEPT, STRANDS_TUBES};
 use crate::shaders::producer_build::{self, BuildRoot, ProducerBuildGpu};
 use crate::shaders::producer_figures::{self, FiguresRoot, ProducerFigures};
 use crate::shaders::types::{GeneratedClusterGpu, ProducerStateGpu, SubdCopyGpu, TessGpu};
+use crate::shares::scene_malloc;
 use crate::splats::SplatField;
 use crate::subd::{CageShape, ModelCage};
 use crate::tessellate::{EntryTess, Layout, PATTERNS, Patterns, TessellationStats};
@@ -357,8 +358,8 @@ impl Op {
         let sizes = device.rtas_sizes(&desc);
         Ok(Self {
             desc,
-            results: device.gpu_malloc_with_priority(
-                MemoryKind::DeviceLocal,
+            results: scene_malloc(
+                device,
                 MemoryPriority::High,
                 sizes.result_max.max(256),
                 name,
@@ -408,8 +409,8 @@ struct Classic {
 impl Classic {
     fn new(device: &Device, desc: ClassicDesc) -> Result<Self> {
         let sizes = device.classic_sizes(&desc);
-        let storage = device.gpu_malloc_with_priority(
-            MemoryKind::DeviceLocal,
+        let storage = scene_malloc(
+            device,
             MemoryPriority::High,
             sizes.result_max.max(256),
             "producer classic BLAS",
@@ -907,7 +908,7 @@ pub(crate) fn build(
     let blas_at = take(only(traced, 8));
     let len = take(0);
 
-    let memory = device.gpu_malloc::<u8>(MemoryKind::DeviceLocal, len.max(16), "producer")?;
+    let memory = scene_malloc::<u8>(device, MemoryPriority::Normal, len.max(16), "producer")?;
     let base = memory.gpu();
     let at = |offset: u64| base.offset(offset);
     let order = [order_at, merged_at].map(|o| at(o).cast());

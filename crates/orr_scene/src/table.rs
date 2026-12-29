@@ -14,6 +14,7 @@ use bytemuck::Pod;
 use orr_gpu::{Allocation, Device, GpuPtr, MemoryKind, MemoryPriority};
 
 use crate::memory::RangeAllocator;
+use crate::shares::scene_malloc;
 use crate::upload::Record;
 use crate::{Error, Result};
 
@@ -32,6 +33,30 @@ pub(crate) fn grown(what: &'static str, capacity: u32, count: u32, limit: u32) -
             capacity: limit,
         })?;
     Ok(wanted.max(capacity.saturating_mul(2).min(limit)))
+}
+
+/// The entries a table of `capacity` grows to for `count` more, as [`grown`] says, and what
+/// `make` makes for them. Where memory has no room for that, it grows by an eighth beyond what it
+/// needs, or to that alone.
+pub(crate) fn grow<R>(
+    what: &'static str,
+    capacity: u32,
+    count: u32,
+    limit: u32,
+    mut make: impl FnMut(u32) -> Result<R>,
+) -> Result<(u32, R)> {
+    let entries = grown(what, capacity, count, limit)?;
+    let needed = capacity + count;
+    for entries in [entries, needed.saturating_add(capacity / 8)] {
+        if entries <= needed {
+            break;
+        }
+        match make(entries) {
+            Err(e) if e.is_out_of_memory() => {}
+            made => return Ok((entries, made?)),
+        }
+    }
+    Ok((needed, make(needed)?))
 }
 
 /// The entries a table of `capacity`, which holds no entry `id`, grows to for it, as [`grown`]
@@ -129,8 +154,8 @@ impl<T: Pod> Column<T> {
         if capacity <= self.capacity() {
             return Ok(None);
         }
-        Ok(Some(device.gpu_malloc_with_priority(
-            MemoryKind::DeviceLocal,
+        Ok(Some(scene_malloc(
+            device,
             self.priority,
             u64::from(capacity),
             self.name,
@@ -258,7 +283,7 @@ impl<T: Pod> Table<T> {
     }
 
     /// The first of `count` consecutive free ids. Without a free run that long the table grows
-    /// as [`grown`] says. Fails past the table's limit or without device memory for the grown
+    /// as [`grow`] says. Fails past the table's limit or without device memory for the grown
     /// table, leaving the table as it was.
     pub(crate) fn alloc(&self, device: &Device, count: u32) -> Result<u32> {
         // A run of no ids takes none, and its start names no entry.
@@ -270,8 +295,11 @@ impl<T: Pod> Table<T> {
             return Ok(id);
         }
         let capacity = self.column.capacity();
-        let grown = grown(self.name, capacity, count, self.limit)?;
-        self.column.reserve(device, grown)?;
+        let column = &self.column;
+        let (grown, room) = grow(self.name, capacity, count, self.limit, |entries| {
+            column.room(device, entries)
+        })?;
+        column.grow(room, grown);
         ids.grow(capacity, grown);
         Ok(ids
             .alloc(count)
@@ -299,7 +327,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_table_grows_to_twice_its_entries_or_what_it_needs_within_its_limit() {
+    fn a_table_grows_to_twice_its_entries_or_what_it_needs_within_its_limit_and_memory() {
         let g = |capacity, count, limit| grown("entries", capacity, count, limit).ok();
         assert_eq!(g(0, 3, u32::MAX), Some(3));
         assert_eq!(g(4, 1, u32::MAX), Some(8));
@@ -310,6 +338,16 @@ mod tests {
         assert_eq!(g(6, 5, 10), None);
         assert_eq!(g(u32::MAX - 1, 1, u32::MAX), Some(u32::MAX));
         assert_eq!(g(u32::MAX - 1, 2, u32::MAX), None);
+        let short = |room| {
+            grow("entries", 100, 7, 150, |n| match n <= room {
+                true => Ok(()),
+                false => Err(orr_gpu::Error::no_memory("test", "t", 0, MemoryKind::Upload).into()),
+            })
+        };
+        assert_eq!(short(150).unwrap().0, 150);
+        assert_eq!(short(149).unwrap().0, 119);
+        assert_eq!(short(118).unwrap().0, 107);
+        assert!(short(106).is_err());
         let h = |capacity, id, limit| grown_to_hold("entries", capacity, id, limit).ok();
         assert_eq!(h(0, 5, u32::MAX), Some(6));
         assert_eq!(h(6, 6, u32::MAX), Some(12));

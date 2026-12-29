@@ -423,11 +423,10 @@ impl Shared {
         label: &str,
         own: bool,
     ) -> Result<RawBuffer, Error> {
-        let no_memory = || Error::OutOfMemory {
-            call: "newBufferWithLength",
-            device: true,
-            kind: Some(kind),
-        };
+        let no_memory = |call| Error::no_memory(call, name, size, kind);
+        if size > self.device.maxBufferLength() as u64 {
+            return Err(no_memory("maxBufferLength"));
+        }
         let options = options(kind);
         let mut size = size.next_multiple_of(MALLOC_ALIGN);
         let sa = self
@@ -455,7 +454,7 @@ impl Shared {
         } else {
             pool.allocate(layout)
         };
-        let (memory, new_heap) = placed.map_err(|_| no_memory())?;
+        let (memory, new_heap) = placed.map_err(|_| no_memory("newHeapWithDescriptor"))?;
         if new_heap {
             // Under the pool's lock: once it is free, another thread can place a buffer in the
             // heap and submit work that uses it.

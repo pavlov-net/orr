@@ -46,6 +46,7 @@ use crate::raster::{dispatch_grid, thread_grid, work_list};
 use crate::shaders::feedback::{self, FeedbackRoot};
 use crate::shaders::order::SORT_GRIDS;
 use crate::shaders::traverse::{self, TraverseRoot};
+use crate::shares::scene_malloc;
 use crate::work::Floors;
 use crate::{
     BlasJob, ClusterWork, CutGpu, CutKey, FeedbackGpu, NodeItem, PartListGpu, ResidentCut, Result,
@@ -519,20 +520,20 @@ struct RtTables {
 
 impl RtTables {
     fn new(device: &Device, sizes: RtSizes, traced: bool) -> Result<Self> {
-        let dl = MemoryKind::DeviceLocal;
+        let normal = MemoryPriority::Normal;
         let n = |c: u32| u64::from(c.max(1));
         let (clas, jobs) = (n(sizes.clas), n(sizes.jobs));
         let arenas = if traced && sizes.builds() {
             let rtas = device.rtas_sizes(&sizes.blas_desc());
             let arena = || {
-                device.gpu_malloc_with_priority(
-                    dl,
+                scene_malloc(
+                    device,
                     MemoryPriority::High,
                     rtas.result_max.max(256),
                     "cut BLAS",
                 )
             };
-            let scratch = device.gpu_malloc(dl, rtas.scratch.max(256), "cut BLAS scratch")?;
+            let scratch = scene_malloc(device, normal, rtas.scratch.max(256), "cut BLAS scratch")?;
             Some(([arena()?, arena()?], scratch))
         } else {
             None
@@ -540,23 +541,24 @@ impl RtTables {
         Ok(Self {
             sizes,
             bytes: sizes.bytes(device, traced),
-            entries: device.gpu_malloc(dl, clas, "built cut clusters")?,
-            clas: device.gpu_malloc(dl, clas, "cut CLAS addresses")?,
-            order: device.gpu_malloc(dl, clas, "cut CLAS order")?,
+            entries: scene_malloc(device, normal, clas, "built cut clusters")?,
+            clas: scene_malloc(device, normal, clas, "cut CLAS addresses")?,
+            order: scene_malloc(device, normal, clas, "cut CLAS order")?,
             merged: (sizes.merges(device) > 0)
-                .then(|| device.gpu_malloc(dl, clas, "merged cut CLAS order"))
+                .then(|| scene_malloc(device, normal, clas, "merged cut CLAS order"))
                 .transpose()?,
             merges: sizes.merges(device),
-            jobs: device.gpu_malloc(dl, jobs, "cut BLAS jobs")?,
-            job_blas: device.gpu_malloc(dl, jobs, "cut BLAS addresses")?,
-            job_sizes: device.gpu_malloc(dl, jobs, "cut BLAS sizes")?,
-            records: device.gpu_malloc(
-                dl,
+            jobs: scene_malloc(device, normal, jobs, "cut BLAS jobs")?,
+            job_blas: scene_malloc(device, normal, jobs, "cut BLAS addresses")?,
+            job_sizes: scene_malloc(device, normal, jobs, "cut BLAS sizes")?,
+            records: scene_malloc(
+                device,
+                normal,
                 u64::from(device.rtas_args_stride(RtasOp::BuildClusterBlas)) * jobs,
                 "cut BLAS records",
             )?,
-            part_lists: device.gpu_malloc(dl, jobs, "cut part lists")?,
-            keys: device.gpu_malloc(dl, u64::from(sizes.keys), "cut keys")?,
+            part_lists: scene_malloc(device, normal, jobs, "cut part lists")?,
+            keys: scene_malloc(device, normal, u64::from(sizes.keys), "cut keys")?,
             arenas,
         })
     }
@@ -597,8 +599,8 @@ impl SlotTables {
     fn new(device: &Device, slots: u32) -> Result<Self> {
         let n = u64::from(slots.max(1));
         Ok(Self {
-            cuts: device.gpu_malloc(MemoryKind::DeviceLocal, n, "slot cuts")?,
-            listed: device.gpu_malloc(MemoryKind::DeviceLocal, n, "listed slots")?,
+            cuts: scene_malloc(device, MemoryPriority::Normal, n, "slot cuts")?,
+            listed: scene_malloc(device, MemoryPriority::Normal, n, "listed slots")?,
         })
     }
 }
@@ -803,10 +805,9 @@ pub(crate) struct CutInputs {
 impl Cuts {
     /// The cut tables of a scene, their work lists at `floors`.
     pub(crate) fn new(device: &Device, sizes: CutSizes, fif: u32, floors: Floors) -> Result<Self> {
-        let dl = MemoryKind::DeviceLocal;
         let mut blocks = Vec::new();
         let mut block = |bytes: u64, name: &str| -> Result<GpuPtr<u8>> {
-            let a = device.gpu_malloc::<u8>(dl, bytes.max(16), name)?;
+            let a = scene_malloc::<u8>(device, MemoryPriority::Normal, bytes.max(16), name)?;
             let gpu = a.gpu();
             blocks.push(a);
             Ok(gpu)

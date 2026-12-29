@@ -202,8 +202,6 @@ fn a_render_that_runs_out_of_memory_leaves_its_work_to_the_next_frame() {
         linear: Mat3::IDENTITY,
         at: Vec3::ZERO,
     });
-    // A mount that ran out of memory before this test may have left some.
-    let messages = device().validation_messages();
     // Without shortages it moves the copy as frame `like` of the other run did, the first there to
     // fail and the last to move it.
     let render = |like: Option<u32>| {
@@ -249,11 +247,58 @@ fn a_render_that_runs_out_of_memory_leaves_its_work_to_the_next_frame() {
     let (expected, before, _) = render(lost);
     assert!(rendered == expected, "the renders differ");
     assert!(!after.more_than(&before), "{after:?}, {before:?} without");
-    let reported = device().validation_messages() - messages;
-    assert_eq!(reported, 0, "validation messages (see the log)");
+    assert_clean();
 }
 
-/// Whichever allocation of a mount and of its meshes' loads fails, the mount becomes ready or
+/// A table that grows past the memory budget is refused by name, and the frame says so. Once the
+/// budget has room again, frames go on.
+#[test]
+fn a_scene_table_past_the_memory_budget_is_refused_by_name() {
+    let _serial = serial();
+    let Some(layer) = shortage() else {
+        return;
+    };
+    // SAFETY: the type tests/memory_layer gives it.
+    let budget: Symbol<'_, extern "C" fn(u64)> = unsafe { layer.get("memory_budget") }.unwrap();
+    let copy = Item {
+        model: "ball",
+        linear: Mat3::IDENTITY,
+        at: Vec3::ZERO,
+    };
+    let mut w = World::new(&KernelSet::NONE);
+    let model = w.model(copy.model);
+    let scene = place(&mut w, &[copy]).scene;
+    let desc = FrameDesc {
+        time: time(0),
+        scenes: &[scene],
+        low_latency: None,
+    };
+    budget(1);
+    let f = w.scenes.begin_frame(&desc).unwrap();
+    let grown = f
+        .scene(scene)
+        .unwrap()
+        .create_transform_group(&TransformGroupDesc {
+            count: 1000,
+            writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
+            anchor: DVec3::ZERO,
+        });
+    budget(u64::MAX);
+    let why = grown.expect_err("a table past the budget").to_string();
+    let named = "memory budget: out of device memory for \"transforms\", 48";
+    assert!(why.starts_with(named), "{why}");
+    f.end(&[]).unwrap();
+    let f = w.scenes.begin_frame(&desc).unwrap();
+    let mut s = f.scene(scene).unwrap();
+    place_copies(&mut s, &[copy], &[model], DVec3::ZERO, 100.0, None, None);
+    drop(s);
+    wait(f.end(&[]).unwrap());
+    assert_clean();
+}
+
+/// Whichever allocation of a mount and of its meshes' loads fails, of the many alike at the end one
+/// in a few, the mount becomes ready or
 /// fails, and leaves nothing taken once it is unmounted.
 #[test]
 fn a_mount_that_runs_out_of_memory_ends_and_leaves_nothing() {
@@ -289,8 +334,11 @@ fn a_mount_that_runs_out_of_memory_ends_and_leaves_nothing() {
             scenes.unmount(mount);
             failed
         });
+        // The frames that were on their way may still fail.
         for _ in 0..8 {
-            empty_frame(&mut scenes);
+            if let Err(e) = try_empty_frame(&mut scenes) {
+                assert!(short, "takes {takes}: {e}");
+            }
         }
         (failed, short)
     };
@@ -299,14 +347,15 @@ fn a_mount_that_runs_out_of_memory_ends_and_leaves_nothing() {
         assert!(!mount(u32::MAX).0, "a mount with memory failed");
     }
     let before = taken();
-    for takes in 0.. {
+    let mut takes = 0;
+    loop {
         let (failed, short) = mount(takes);
         assert_nothing_left(&before);
         if !short {
-            // A submit that fails part way is an error of the next one, here the next mount's.
-            let failed = failed && mount(u32::MAX).0;
             assert!(!failed, "takes {takes}: a mount with memory failed");
             break;
         }
+        takes += 1 + takes / 64;
     }
+    assert_clean();
 }

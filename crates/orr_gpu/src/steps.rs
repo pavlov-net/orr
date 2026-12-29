@@ -5,18 +5,25 @@
 //! runs the step and submits the rest, then signals the point the submit returned at once.
 //! Submits made while one is with the thread follow it there.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread::JoinHandle;
 
+use crate::Error;
 use crate::backend::Queue;
 
+/// The failed submits of a queue whose errors are kept.
+const FAILURES_KEPT: usize = 256;
+
 /// How far a queue's timeline has had its signals handed to the driver, behind the values the
-/// queue has given out while the step thread holds submits.
+/// queue has given out while the step thread holds submits, and which of those submits failed.
 #[derive(Default)]
 pub(crate) struct Issued {
     value: Mutex<u64>,
     changed: Condvar,
+    /// By value, oldest first: why its submit did not run whole.
+    failures: Mutex<VecDeque<(u64, Error)>>,
 }
 
 impl Issued {
@@ -28,6 +35,31 @@ impl Issued {
 
     pub(crate) fn reached(&self, value: u64) -> bool {
         *self.value.lock().unwrap_or_else(PoisonError::into_inner) >= value
+    }
+
+    /// Keeps `e` as why the submit that signals `value` did not run whole, unless it failed
+    /// before; ahead of that signal, so that whoever sees the point complete finds it.
+    pub(crate) fn fail(&self, value: u64, e: Error) {
+        let mut failures = self.failures();
+        if failures.back().is_some_and(|&(v, _)| v == value) {
+            return;
+        }
+        log::error!("submit {value} did not run whole: {e}");
+        if failures.len() == FAILURES_KEPT {
+            failures.pop_front();
+        }
+        failures.push_back((value, e));
+    }
+
+    /// Why the submit that signals `value` did not run whole, if it didn't.
+    pub(crate) fn failure(&self, value: u64) -> Option<Error> {
+        let failures = self.failures();
+        let at = failures.binary_search_by_key(&value, |&(v, _)| v).ok()?;
+        Some(failures[at].1.clone())
+    }
+
+    fn failures(&self) -> MutexGuard<'_, VecDeque<(u64, Error)>> {
+        self.failures.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Blocks until `value`'s signal has been handed to the driver. Every point waited on comes

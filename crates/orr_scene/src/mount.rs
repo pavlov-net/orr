@@ -50,7 +50,7 @@ use crate::groom::{Groom, ModelGroom};
 use crate::lights::GATHERED_CLUSTERS;
 use crate::loading::{
     ArchiveFile, BlobSource, Decompressions, Loading, Msg, Queue, Resumable, Ticket, completion,
-    decoded, decodes_on_gpu, read_stored, read_stored_into, stored_room,
+    decoded, decodes_on_gpu, failure, landed, read_stored, read_stored_into, stored_room,
 };
 use crate::material::{BoundTexture, MaterialId, MaterialTable, binding_sampler};
 use crate::medium_proxy::VolumeRef;
@@ -62,6 +62,7 @@ use crate::scene::{Counts, MaskKey, ModelCpu, ModelId, SkinShape, StepErrors};
 use crate::shaders::edit::EditJob;
 use crate::shaders::tables::NO_MODEL;
 use crate::shaders::types::SubdCageGpu;
+use crate::shares::scene_malloc;
 use crate::skin;
 use crate::splats::{PlacingSplats, SplatField};
 use crate::stream::{
@@ -69,7 +70,7 @@ use crate::stream::{
     Streaming,
 };
 use crate::subd::{CageShape, CageTables, ModelCage};
-use crate::table::{Column, Table, TableCopy, grown};
+use crate::table::{Column, Table, TableCopy, grow};
 use crate::tiles::{TexStream, TileGrid};
 use crate::traverse::{PAGED_DEPTH, PageFeedback};
 use crate::upload::Record;
@@ -378,6 +379,8 @@ struct Staging {
     ticket: Ticket,
     /// The latest batch, whose completion follows the earlier ones on its queue.
     last: Option<TimelinePoint>,
+    /// What every batch signals.
+    points: Vec<TimelinePoint>,
     /// The latest bind of mip tails, which every later batch waits on.
     bound: Option<TimelinePoint>,
 }
@@ -507,6 +510,7 @@ impl MountTask {
                 copies: Vec::new(),
                 ticket: Ticket::empty(Arc::downgrade(loading)),
                 last: None,
+                points: Vec::new(),
                 bound: None,
             }),
             batch: loading.in_flight().limit() / 4,
@@ -586,7 +590,12 @@ impl MountTask {
     }
 
     fn block(&self, bytes: u64, name: &str) -> Result<Block> {
-        let a = self.device.gpu_malloc::<u8>(self.memory(), bytes, name)?;
+        let a = if self.staged {
+            scene_malloc::<u8>(&self.device, MemoryPriority::Normal, bytes, name)?
+        } else {
+            self.device
+                .gpu_malloc::<u8>(MemoryKind::Upload, bytes, name)?
+        };
         let b = Block::of(&a);
         self.placed.lock().unwrap().blocks.push(a);
         Ok(b)
@@ -1920,12 +1929,7 @@ fn place_streamed(
         0 => None,
         bytes => Some((
             tails,
-            t.device.gpu_malloc_with_priority::<u8>(
-                MemoryKind::DeviceLocal,
-                MemoryPriority::High,
-                bytes,
-                "texture mip tails",
-            )?,
+            scene_malloc::<u8>(&t.device, MemoryPriority::High, bytes, "texture mip tails")?,
         )),
     };
     let slot = ImageSlot::sampling(&t.device, &texture)?;
@@ -2014,14 +2018,14 @@ fn place_page(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> Re
 /// A finished mount, handed to the render thread once its loading-queue work has landed.
 pub(crate) struct Batch {
     mount: MountId,
-    /// The point its staged copies signal; none when nothing was staged.
-    pub(crate) point: Option<TimelinePoint>,
+    /// What its staged copies and builds signal.
+    pub(crate) points: Vec<TimelinePoint>,
     result: Result<Resolved, Arc<Error>>,
 }
 
 impl Batch {
     pub(crate) fn landed(&self, device: &Device) -> bool {
-        crate::loading::landed(device, self.point)
+        landed(device, &self.points)
     }
 }
 
@@ -2884,6 +2888,8 @@ pub(crate) fn submit_staged<'a>(
             let mut s = task.staging.lock().unwrap();
             s.bound = bound;
             s.last = point;
+            s.points.extend(decompressed.as_ref().map(|d| d.1));
+            s.points.extend(point);
             point.expect("staged copies")
         }
         Err(e) => {
@@ -2973,7 +2979,10 @@ pub(crate) fn finish<'a>(
 
 async fn finish_mount(loading: &Loading, device: &Device, task: &MountTask) {
     let placed = std::mem::take(&mut *task.placed.lock().unwrap());
-    let copied = task.staging.lock().unwrap().last;
+    let (copied, mut points) = {
+        let s = &mut *task.staging.lock().unwrap();
+        (s.last, std::mem::take(&mut s.points))
+    };
     let error = task.error.lock().unwrap().take();
     let state = match error {
         _ if task.cancel.load(Ordering::Relaxed) => Err(Error::Unmounted(task.id)),
@@ -2989,31 +2998,33 @@ async fn finish_mount(loading: &Loading, device: &Device, task: &MountTask) {
         }
         Err(e) => Err(e),
     };
-    let (point, result) = match result {
-        Ok((point, r)) => (point, Ok(r)),
+    let result = match result {
+        Ok((built, r)) => {
+            points.extend(built);
+            Ok(r)
+        }
         Err(e) => {
-            for (first, count) in ranges {
-                task.accel.clusters.free(first, count);
-            }
-            (None, Err(Arc::new(e)))
+            task.accel.clusters.free_all(&ranges);
+            points.clear();
+            Err(Arc::new(e))
         }
     };
     loading.push_batch(Batch {
         mount: task.id,
-        point,
+        points,
         result,
     });
 }
 
 /// Links a resolved mount's neural sets, takes what it placed from the budgets and builds its
-/// acceleration structures after its last batch of staged copies, `copied`. Returns the point
-/// the last of that work signals.
+/// acceleration structures after its last batch of staged copies, `copied`. Returns what that
+/// work signals.
 async fn build_resolved(
     device: &Device,
     task: &MountTask,
     copied: Option<TimelinePoint>,
     r: &mut Resolved,
-) -> Result<Option<TimelinePoint>> {
+) -> Result<Vec<TimelinePoint>> {
     link_neural(r)?;
     task.budget.take(task.id, placed_bytes(r))?;
     // Unmounting gives back what it finds taken, so what is taken after it goes back here.
@@ -3022,7 +3033,8 @@ async fn build_resolved(
         return Err(Error::Unmounted(task.id));
     }
     let built = build_fields(device, r, copied).await?;
-    Ok(build_accel(device, &task.accel, r, built).await?.or(built))
+    let accel = build_accel(device, &task.accel, r, built).await?;
+    Ok(built.into_iter().chain(accel).collect())
 }
 
 /// Builds the acceleration structures of the splat fields of `r` after `wait`, one by one, as a
@@ -3357,9 +3369,9 @@ impl MeshPages {
         }
         let held = self.table.capacity();
         let limit = self.table.limit().min(self.bases.limit());
-        let entries = grown("mesh page table entries", held, count, limit)?;
-        let table = self.table.room(device, entries)?;
-        let bases = self.bases.room(device, entries)?;
+        let (entries, (table, bases)) = grow("mesh page table entries", held, count, limit, |n| {
+            Ok((self.table.room(device, n)?, self.bases.room(device, n)?))
+        })?;
         self.table.grow(table, entries);
         self.bases.grow(bases, entries);
         ranges.grow(held, entries);
@@ -3459,6 +3471,8 @@ pub(crate) struct Mounts {
     copy_masks: Counts<MaskKey>,
     /// The keys of `copy_masks` have changed since the mask tables last followed them.
     masks_changed: bool,
+    /// A frame did not run whole, so its masks may have no BLAS: the next builds all of them.
+    masks_lost: bool,
     /// `rows_epoch` when the mask tables last followed `copy_masks`.
     masks_epoch: u64,
     /// What the mask tables' last change did, until a submitted frame holds its records.
@@ -3577,17 +3591,18 @@ impl MaskTable {
         let grown = (n > self.capacity)
             .then(|| {
                 // Distinct masks other than 0 are at most `u16::MAX`.
-                let capacity = grown("section masks", self.capacity, n - self.capacity, 0xffff)?;
-                let dl = MemoryKind::DeviceLocal;
-                let table = device.gpu_malloc(dl, u64::from(capacity), "mask table")?;
-                Ok::<_, Error>((table, capacity))
+                let (held, more) = (self.capacity, n - self.capacity);
+                grow("section masks", held, more, 0xffff, |n| {
+                    let normal = MemoryPriority::Normal;
+                    Ok(scene_malloc(device, normal, u64::from(n), "mask table")?)
+                })
             })
             .transpose()?;
         let src = window.put_slice(device, entries)?;
         let (at_src, at) = window.slice::<u64>(device, 1)?;
         let count = window.put(device, &n)?;
         let left = match grown {
-            Some((table, capacity)) => {
+            Some((capacity, table)) => {
                 self.capacity = capacity;
                 self.table.replace(table)
             }
@@ -4034,6 +4049,7 @@ impl Mounts {
             masks: BTreeMap::new(),
             copy_masks: Counts::default(),
             masks_changed: false,
+            masks_lost: false,
             masks_epoch: 0,
             mask_work: MaskWork::default(),
             retired_masks: Vec::new(),
@@ -4155,14 +4171,15 @@ impl Mounts {
     }
 
     /// Keeps an edit's landed copies until the units they depend on are resident.
-    pub(crate) fn land_edit(&mut self, batch: EditBatch) {
+    pub(crate) fn land_edit(&mut self, device: &Device, batch: EditBatch) {
         let slot = &mut self.edits[batch.id.0 as usize];
         let Some(EditEntry::Pending(pending)) = slot else {
             return;
         };
-        match batch.result {
-            Err(e) => *slot = Some(EditEntry::Failed(e)),
+        let failed = failure(device, &batch.points).map(Arc::new);
+        match failed.map_or(batch.result, Err) {
             Ok(loaded) => pending.loaded = Some(Box::new(loaded)),
+            Err(e) => *slot = Some(EditEntry::Failed(e)),
         }
     }
 
@@ -5387,9 +5404,7 @@ impl Mounts {
             materials.free(*id);
         }
         self.free_pages(&mut r);
-        for &(first, count) in &r.cluster_ranges {
-            self.accel.clusters.free(first, count);
-        }
+        self.accel.clusters.free_all(&r.cluster_ranges);
     }
 
     /// Applies a batch the loading side finished: allocates its ids and table ranges and
@@ -5398,18 +5413,20 @@ impl Mounts {
         let i = batch.mount.0 as usize;
         if !matches!(self.entries.get(i), Some(Some(Entry::Pending(_)))) {
             if let Ok(r) = batch.result {
-                for &(first, count) in &r.cluster_ranges {
-                    self.accel.clusters.free(first, count);
-                }
+                self.accel.clusters.free_all(&r.cluster_ranges);
             }
             if let Some(slot) = self.entries.get_mut(i) {
                 *slot = None;
             }
             return;
         }
-        let entry = match batch.result {
-            Err(e) => Entry::Failed(e),
-            Ok(r) => match self.place(batch.mount, r, w) {
+        let entry = match (batch.result, failure(w.device, &batch.points)) {
+            (Err(e), _) => Entry::Failed(e),
+            (Ok(r), Some(e)) => {
+                self.accel.clusters.free_all(&r.cluster_ranges);
+                Entry::Failed(Arc::new(e))
+            }
+            (Ok(r), None) => match self.place(batch.mount, r, w) {
                 Ok(r) => Entry::Ready(Box::new(r)),
                 Err(e) => Entry::Failed(Arc::new(e)),
             },
@@ -5790,7 +5807,9 @@ impl Mounts {
     /// Whether the mask tables are to follow the section masks copies name: those have changed,
     /// or what is resident has since the tables last followed them.
     fn masks_stale(&self) -> bool {
-        self.masks_changed || (!self.copy_masks.is_empty() && self.masks_epoch != self.rows_epoch)
+        self.masks_changed
+            || self.masks_lost
+            || (!self.copy_masks.is_empty() && self.masks_epoch != self.rows_epoch)
     }
 
     /// The section masks each mesh's table is to hold for those copies name, with the mesh's
@@ -5894,7 +5913,22 @@ impl Mounts {
         self.masks.retain(|_, m| !m.built.is_empty());
         if let Some(epoch) = work.epoch {
             self.masks_changed = false;
+            self.masks_lost = false;
             self.masks_epoch = epoch;
+        }
+    }
+
+    /// Has the next frame build the section masks and edits again, after one that did not run
+    /// whole.
+    pub(crate) fn remake(&mut self) {
+        self.masks_lost = !self.masks.is_empty();
+        for e in self.edits.iter_mut().flatten() {
+            if let EditEntry::Live(e) = e
+                && e.clas.built
+            {
+                e.without_motion |= !e.dirty;
+                e.dirty = true;
+            }
         }
     }
 
@@ -5915,7 +5949,8 @@ impl Mounts {
             self.follow_edit_masks(device, &edits)?;
             for (&id, m) in &mut self.masks {
                 let held = wanted.get(&id).map(|w| &w.2);
-                let keep = |mask| held.is_some_and(|h| h.contains(&mask));
+                let kept = held.filter(|_| !self.masks_lost);
+                let keep = |mask| kept.is_some_and(|h| h.contains(&mask));
                 if m.release(keep, &mut self.streaming, &mut self.mask_work.retired) {
                     self.mask_work.tables.insert(id);
                 }

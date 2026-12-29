@@ -51,7 +51,7 @@ impl Queue {
     /// goes on completing work: [`Error::Timeout`] once it has completed nothing for `stall`.
     /// The submissions ahead of the point, any thread's, and other programs' work on the device
     /// take as long as they take, where [`Queue::wait`] with one length for all of it times
-    /// out with the queue at work.
+    /// out with the queue at work. Fails like it for a submit that did not run whole.
     pub fn wait_while_completing(
         &self,
         point: TimelinePoint,

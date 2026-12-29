@@ -34,6 +34,7 @@ use crate::clusters::ClusterTable;
 use crate::loading::completion;
 use crate::memory::UploadWindow;
 use crate::shaders::accel::{self, AccelRoot, AddressJob, ClasJob};
+use crate::shares::scene_malloc;
 use crate::{ClusterRef, PartGpu, PartGroupGpu, Result, RtCutGpu};
 
 /// `ClasJob.flags` (`accel.slang`).
@@ -654,12 +655,7 @@ fn region_micromap(
     };
     let device = step.device;
     let sizes = device.micromap_sizes(&desc);
-    let block = device.gpu_malloc_with_priority::<u8>(
-        MemoryKind::DeviceLocal,
-        MemoryPriority::High,
-        sizes.result_max,
-        "micromap",
-    )?;
+    let block = scene_malloc::<u8>(device, MemoryPriority::High, sizes.result_max, "micromap")?;
     let micromap = device.create_micromap(sizes.result_max, &block, 0)?;
     let scratch = step.block(MemoryKind::DeviceLocal, sizes.scratch, "omm scratch")?;
     let list = step.list()?;
@@ -668,12 +664,8 @@ fn region_micromap(
     Ok(Some((micromap, block)))
 }
 
-/// Per page, its micromap and storage if it has one, and the point the last build signals;
-/// none when no page has a micromap.
-type PageMicromaps = (
-    Vec<Option<(Micromap, Allocation<u8>)>>,
-    Option<TimelinePoint>,
-);
+/// Per page, its micromap and storage if it has one, and the points the builds signal.
+type PageMicromaps = (Vec<Option<(Micromap, Allocation<u8>)>>, Vec<TimelinePoint>);
 
 /// Builds the micromap of each page with a micromap region on the loading queue after `wait`,
 /// at most `per_submit` a submit.
@@ -686,11 +678,10 @@ pub(crate) fn page_micromaps(
     let caps = device.caps();
     let mut out: Vec<Option<(Micromap, Allocation<u8>)>> = pages.iter().map(|_| None).collect();
     if !(caps.omm && caps.cluster.omm_in_clusters) {
-        return Ok((out, None));
+        return Ok((out, Vec::new()));
     }
     let mut step = Step::new(device, build_queue(device), wait);
     let mut built = 0;
-    let mut point = None;
     for (o, (page, region)) in out.iter_mut().zip(pages) {
         let Some(region) = region else { continue };
         *o = page_micromap(&mut step, *page, region)?;
@@ -699,13 +690,13 @@ pub(crate) fn page_micromaps(
         }
         built += 1;
         if built % per_submit.max(1) == 0 {
-            point = Some(step.submit()?);
+            step.submit()?;
         }
     }
     if step.list.is_some() {
-        point = Some(step.submit()?);
+        step.submit()?;
     }
-    Ok((out, point))
+    Ok((out, step.submitted))
 }
 
 /// One list on the loading queue, the memory it reads and the point to wait first.
@@ -720,6 +711,8 @@ pub(crate) struct Step<'d> {
     /// the implicit build's results); dropped when that next list is submitted.
     previous: Vec<Allocation<u8>>,
     wait: Vec<TimelinePoint>,
+    /// What the lists submitted since the last [`Self::submit_and_wait`] signal.
+    submitted: Vec<TimelinePoint>,
 }
 
 impl<'d> Step<'d> {
@@ -732,6 +725,7 @@ impl<'d> Step<'d> {
             keep: Vec::new(),
             previous: Vec::new(),
             wait: wait.into_iter().collect(),
+            submitted: Vec::new(),
         }
     }
 
@@ -790,13 +784,18 @@ impl<'d> Step<'d> {
             None => queue.submit(vec![list], &wait)?,
         };
         self.previous = std::mem::take(&mut self.keep);
+        self.submitted.push(point);
         Ok(point)
     }
 
-    /// Submits the open list and completes once it has run.
+    /// Submits the open list and completes once it has run. Fails when it, or a list submitted
+    /// before it, did not run whole.
     pub(crate) async fn submit_and_wait(&mut self) -> Result<()> {
-        let point = self.submit()?;
-        completion(self.device, point).await
+        self.submit()?;
+        for point in std::mem::take(&mut self.submitted) {
+            completion(self.device, point).await?;
+        }
+        Ok(())
     }
 }
 
@@ -826,8 +825,8 @@ fn pack(
             dst.push(bytes);
             bytes += u64::from(s).next_multiple_of(align);
         }
-        let block = step.device.gpu_malloc_with_priority::<u8>(
-            MemoryKind::DeviceLocal,
+        let block = scene_malloc::<u8>(
+            step.device,
             MemoryPriority::High,
             bytes.max(align),
             "cluster AS",
@@ -1676,8 +1675,8 @@ impl MaskJobs {
         let (built, _) = window.slice::<u32>(device, n)?;
         let scratch = device.gpu_malloc::<u8>(dl, sizes.scratch.max(16), "mask BLAS scratch")?;
         let scratch_at = scratch.gpu().address();
-        let block = Arc::new(device.gpu_malloc_with_priority::<u8>(
-            dl,
+        let block = Arc::new(scene_malloc::<u8>(
+            device,
             MemoryPriority::High,
             sizes.result_max.max(16),
             "mask BLAS block",

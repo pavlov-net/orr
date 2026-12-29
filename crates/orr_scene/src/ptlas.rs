@@ -45,7 +45,8 @@ use crate::shaders::ptlas::{
     PendingGpu, PoolClassGpu, PtlasGpu, PtlasRoot, RunJobGpu, TranslateJob, ZONE_INSTANCES,
     ZoneAnchorGpu, ZoneGpu, ZoneGridGpu,
 };
-use crate::table::{Column, TableCopy, grown};
+use crate::shares::scene_malloc;
+use crate::table::{Column, TableCopy, grow};
 use crate::upload::Record;
 use crate::{Error, HeldPoseGpu, Result, RunStateGpu, SceneFeatures};
 
@@ -906,12 +907,12 @@ impl ZoneShape {
 
 impl ZoneGrid {
     fn new(device: &Device, shape: ZoneShape, fresh: bool) -> Result<Self> {
-        let dl = MemoryKind::DeviceLocal;
+        let normal = MemoryPriority::Normal;
         let nodes = u64::from(shape.nodes);
         Ok(Self {
             shape,
-            counts: device.gpu_malloc(dl, nodes, "zone counts")?,
-            zones: device.gpu_malloc(dl, nodes, "zone nodes")?,
+            counts: scene_malloc(device, normal, nodes, "zone counts")?,
+            zones: scene_malloc(device, normal, nodes, "zone nodes")?,
             fresh,
         })
     }
@@ -1039,10 +1040,14 @@ impl Ptlas {
             return Ok(());
         }
         let limit = self.run_states.limit().min(self.run_state_free.limit() - 4);
-        let capacity = grown("run states", held, wanted - held, limit)?;
-        let states = self.run_states.room(device, capacity)?;
-        let free = self.run_state_free.room(device, 4 + capacity)?;
-        let released = self.run_state_released.room(device, capacity)?;
+        let (capacity, (states, free, released)) =
+            grow("run states", held, wanted - held, limit, |n| {
+                Ok((
+                    self.run_states.room(device, n)?,
+                    self.run_state_free.room(device, 4 + n)?,
+                    self.run_state_released.room(device, n)?,
+                ))
+            })?;
         self.run_states.grow(states, capacity);
         self.run_states_from = frame;
         self.run_state_free.grow(free, 4 + capacity);
@@ -1322,8 +1327,12 @@ impl Ptlas {
             shares[PARTITIONS].reserved += (room as u32).min(n);
         }
         let grown = shares[PARTITIONS].reserved;
-        self.partition_table =
-            device.gpu_malloc(MemoryKind::DeviceLocal, u64::from(grown), "partitions")?;
+        self.partition_table = scene_malloc(
+            device,
+            MemoryPriority::Normal,
+            u64::from(grown),
+            "partitions",
+        )?;
         self.keep(shares);
         self.changed.extend(0..had);
         self.partitions.extend((had..grown).map(|_| PartitionCpu {
@@ -1869,10 +1878,9 @@ impl Ptlas {
     fn create(&self, device: &Device, limits: PtlasLimits, layout: Layout) -> Result<Storage> {
         let desc = desc(limits);
         let sizes = device.rtas_sizes(&desc);
-        let dl = MemoryKind::DeviceLocal;
         let mut blocks = Vec::new();
         let mut block = |bytes: u64, name: &str| -> Result<GpuPtr<u8>> {
-            let a = device.gpu_malloc::<u8>(dl, bytes.max(16), name)?;
+            let a = scene_malloc::<u8>(device, MemoryPriority::Normal, bytes.max(16), name)?;
             let gpu = a.gpu();
             blocks.push(a);
             Ok(gpu)
@@ -1990,12 +1998,7 @@ impl Ptlas {
         };
         let mut gpu = device.gpu_malloc::<PtlasGpu>(MemoryKind::Upload, 1, "PTLAS tables")?;
         gpu.as_mut_slice().expect("upload is mapped")[0] = record;
-        let tlas = device.gpu_malloc_with_priority::<u8>(
-            dl,
-            MemoryPriority::High,
-            sizes.result_max,
-            "PTLAS",
-        )?;
+        let tlas = scene_malloc::<u8>(device, MemoryPriority::High, sizes.result_max, "PTLAS")?;
         let bytes = [tlas.size()]
             .into_iter()
             .chain(blocks.iter().map(Allocation::size))

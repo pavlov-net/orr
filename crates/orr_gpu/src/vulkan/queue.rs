@@ -15,6 +15,7 @@ use super::garbage::{After, MAX_TIMELINES};
 use super::swapchain::SwapchainFrame;
 use crate::clusters::Clusters;
 use crate::steps::{Backlog, Issued};
+use crate::sync::latest;
 use crate::{Error, PassResult, PipelineStats, QueueKind, TimelinePoint};
 
 /// The queries of one query pool; a list that needs more takes another pool.
@@ -159,8 +160,6 @@ pub struct Queue {
     raw: Arc<Mutex<vk::Queue>>,
     /// Held for every submit, so timeline values are taken in order; before `submit_lock`.
     backlog: Mutex<Backlog>,
-    /// Why a submit failed on the step thread, for the next submit to return.
-    step_error: Mutex<Option<Error>>,
     /// The first discards of images in lists that were never submitted, for the next submit.
     lost_discards: Mutex<Vec<Discard>>,
     /// Held for every queue operation. True while the last operation on the timeline is a
@@ -199,7 +198,6 @@ impl Queue {
             family,
             raw,
             backlog: Mutex::default(),
-            step_error: Mutex::default(),
             lost_discards: Mutex::default(),
             submit_lock: Mutex::new(false),
             pools: Mutex::default(),
@@ -418,7 +416,8 @@ impl Queue {
     ///
     /// Never waits for the GPU: where the build or move of a cluster BLAS needs the CPU part way,
     /// on a device without cluster acceleration structures of its own, another thread takes the
-    /// submit from there. An error it meets is the next submit's.
+    /// submit from there. What fails there is the point's: [`Queue::wait`] returns it, and
+    /// [`Device::failure`] has it once the point has completed.
     pub fn submit(
         &self,
         lists: Vec<CommandList<'_>>,
@@ -460,7 +459,7 @@ impl Queue {
 
     fn submit_with(
         &self,
-        lists: Vec<CommandList<'_>>,
+        mut lists: Vec<CommandList<'_>>,
         wait: &[TimelinePoint],
         binary: Option<(vk::Semaphore, vk::Semaphore)>,
     ) -> Result<TimelinePoint, Error> {
@@ -470,8 +469,7 @@ impl Queue {
         for list in &lists {
             list.assert_submittable(self);
         }
-        let failed = self.step_error.lock().unwrap().take();
-        if let Some(e) = failed {
+        if let Some(e) = lists.iter_mut().find_map(CommandList::failure) {
             return Err(e);
         }
         let mut first = None;
@@ -499,7 +497,7 @@ impl Queue {
         let submit = Submit {
             finished,
             work,
-            wait: wait.to_vec(),
+            wait: latest(wait),
             binary,
         };
         let mut backlog = self.backlog.lock().unwrap();
@@ -531,10 +529,8 @@ impl Queue {
             timeline.submitted.store(point.value, Ordering::Release);
             let job = move |q: &Queue| {
                 let mut after_bind = q.submit_lock.lock().unwrap();
-                if let Err(e) = q.commit(submit, point, &mut after_bind) {
-                    log::error!("{:?} queue: a submit failed part way: {e}", q.kind);
-                    q.step_error.lock().unwrap().get_or_insert(e);
-                }
+                // The point keeps the error.
+                let _ = q.commit(submit, point, &mut after_bind);
                 q.issued().issue(point.value);
             };
             backlog.send(self, Box::new(job));
@@ -549,7 +545,7 @@ impl Queue {
 
     /// Hands `submit` to the driver, running its CPU steps on the way; in submit order. If that
     /// fails once `point` has been given out, the point still completes, without the rest of
-    /// the lists.
+    /// the lists, and keeps the error.
     fn commit(
         &self,
         submit: Submit,
@@ -620,6 +616,9 @@ impl Queue {
                 }
                 let mut list = self.command_list()?;
                 step(&mut list);
+                if let Some(e) = list.failure() {
+                    self.issued().fail(point.value, e);
+                }
                 let mut f = list.finish()?;
                 work.extend(f.work.drain(..).rev());
                 finished.push(f);
@@ -630,6 +629,7 @@ impl Queue {
         if let Err(e) = run {
             self.release(finished);
             if timeline.submitted.load(Ordering::Acquire) >= point.value {
+                self.issued().fail(point.value, e.clone());
                 self.submit_buffers(&[], &waits, &signals, vk::Fence::null())?;
                 *after_bind = false;
             }
@@ -710,6 +710,9 @@ impl Queue {
     /// Takes back the resources of lists that were not submitted.
     fn release(&self, mut finished: Vec<Finished>) {
         for f in &mut finished {
+            for lost in &f.lost {
+                lost.store(true, Ordering::Relaxed);
+            }
             for d in &f.discards {
                 d.general.give_back();
             }
@@ -812,9 +815,11 @@ impl Queue {
         self.shared.completed_value(self.kind.index() as u32)
     }
 
-    /// Blocks until `point`, on any queue's timeline, has completed.
+    /// Blocks until `point`, on any queue's timeline, has completed. Fails with
+    /// [`Device::failure`] when it has but its submit did not run whole.
     pub fn wait(&self, point: TimelinePoint, timeout: Duration) -> Result<(), Error> {
-        self.shared.wait(point, timeout)
+        self.shared.wait(point, timeout)?;
+        self.shared.failure(point).map_or(Ok(()), Err)
     }
 
     fn read_passes(&self, res: &ListResources, passes: &[PassRecord]) -> Vec<PassResult> {
@@ -1019,6 +1024,10 @@ impl Shared {
         self.timelines.get(point.timeline as usize)?.as_ref()
     }
 
+    fn failure(&self, point: TimelinePoint) -> Option<Error> {
+        self.queue_timeline(point)?.issued.failure(point.value)
+    }
+
     pub(super) fn wait(&self, point: TimelinePoint, timeout: Duration) -> Result<(), Error> {
         // The timeout bounds the GPU, not a CPU step that has yet to hand it the work.
         if !timeout.is_zero() {
@@ -1164,6 +1173,13 @@ impl Device {
     /// Whether `point`, on any queue's or host timeline, has completed.
     pub fn is_complete(&self, point: TimelinePoint) -> bool {
         self.shared.completed_value(point.timeline) >= point.value
+    }
+
+    /// Why the submit that signals `point`, which has completed, did not run whole: what
+    /// [`Queue::submit`] left to another thread failed there. Kept for a queue's last 256
+    /// such submits.
+    pub fn failure(&self, point: TimelinePoint) -> Option<Error> {
+        self.shared.failure(point)
     }
 
     /// Pass timings and statistics of the submit that signals `point`, once it has

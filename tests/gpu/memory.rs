@@ -6,8 +6,8 @@ use std::ptr::NonNull;
 use std::time::Duration;
 
 use orr_gpu::{
-    Device, DeviceDesc, Format, GpuAddress, GpuPtr, Hazards, MemoryKind, MemoryPriority, QueueKind,
-    QueueRequest, Stages, TextureDesc, TextureMemory, TextureUsage, TimelinePoint,
+    Device, DeviceDesc, Error, Format, GpuAddress, GpuPtr, Hazards, MemoryKind, MemoryPriority,
+    QueueKind, QueueRequest, Stages, TextureDesc, TextureMemory, TextureUsage, TimelinePoint,
 };
 use tests::gpu::shaders::gate;
 use tests::gpu::{assert_clean, device, pipeline};
@@ -276,6 +276,37 @@ fn labels_add_up_to_the_pools_allocations() {
     );
     assert_eq!(after.freeing, 0);
     assert_eq!(d.validation_messages(), 0);
+}
+
+/// Memory no device has is refused by the name and size of what asked for it, before the driver
+/// sees it.
+#[test]
+fn an_allocation_past_a_device_limit_is_refused_by_name() {
+    let d = device();
+    let bytes = 1 << 50;
+    let errors = [
+        d.gpu_malloc::<u8>(MemoryKind::DeviceLocal, bytes, "too much")
+            .err(),
+        d.gpu_malloc_block::<u8>(
+            MemoryKind::DeviceLocal,
+            MemoryPriority::Low,
+            bytes,
+            "too much",
+        )
+        .err(),
+    ];
+    for e in errors {
+        let Some(Error::OutOfMemory {
+            refused: Some(refused),
+            ..
+        }) = e
+        else {
+            panic!("{e:?}")
+        };
+        let what = "\"too much\", 1125899906842624 bytes of DeviceLocal memory";
+        assert_eq!(refused.to_string(), what);
+    }
+    assert_clean();
 }
 
 /// Host memory blocks can start on any 4 KiB page, which meets neither the resource heap's
