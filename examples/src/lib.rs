@@ -149,6 +149,13 @@ fn shared_store(
     dir
 }
 
+/// The folder of the examples' USD stages.
+pub fn usd_dir() -> PathBuf {
+    // Bazel's CARGO_MANIFEST_DIR is relative.
+    let root = test_util::dirs::workspace().unwrap_or_default();
+    root.join(env!("CARGO_MANIFEST_DIR")).join("usd")
+}
+
 /// Logs info and above to stderr, with `RUST_LOG` adding to or overriding that. [`device`]
 /// starts it; examples that log before creating the device start it first.
 pub fn init_logging() {

@@ -24,6 +24,9 @@ _SCREENSHOTS = [
     "dielectrics.rs",
     "gpu-basics.rs",
     "night-scenes.rs",
+    "night-scenes/people.rs",
+    "night-scenes/places.rs",
+    "night-scenes/props.rs",
     "ocean.rs",
     "physics.rs",
     "physics/clothes.rs",
@@ -76,6 +79,11 @@ orr_test(
     )
     for name, root, srcs in [
         (
+            "night-scenes",
+            "night-scenes.rs",
+            glob(["night-scenes/*.rs"]),
+        ),
+        (
             "nvidia-forest",
             "nvidia-forest.rs",
             glob(["nvidia-forest/*.rs"]),
@@ -107,7 +115,6 @@ orr_test(
             "gpui-overlay",
             "hdr-calibration",
             "many-lights",
-            "night-scenes",
             "ocean",
             "producer-field",
             "quality",

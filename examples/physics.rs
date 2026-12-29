@@ -52,6 +52,7 @@ use orr_examples::scene::direction;
 use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
     Capture, Options, Workers, assert_clean, device, enable_reconstruction, fixed_time, mount_at,
+    usd_dir,
 };
 use orr_jolt::jolt::{
     self, Bend, BodyId, BodySettings, DebugDrawSettings, Joint, JointAxis, Motion, MotionQuality,
@@ -941,9 +942,7 @@ fn real(v: DVec3) -> [Real; 3] {
 
 /// The stage, the walker and its clothes, cooked into an in-memory pack.
 fn cook() -> Arc<[u8]> {
-    // Bazel's CARGO_MANIFEST_DIR is relative.
-    let root = test_util::dirs::workspace().unwrap_or_default();
-    let folder = root.join(env!("CARGO_MANIFEST_DIR")).join("usd");
+    let folder = usd_dir();
     // The cloth is made of the cages of the clothes.
     let assets = [
         (STAGE, Subdivision::Hull),

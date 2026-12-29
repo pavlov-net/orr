@@ -35,18 +35,25 @@ impl Drop for TempDir {
 /// another: name a fixed version in `base` where the site has them. A file takes its name there only
 /// once it is whole, and one run at a time downloads while others wait.
 pub fn download_all<S: AsRef<str>>(example: &str, base: &str, names: &[S]) -> PathBuf {
+    let files: Vec<_> = names.iter().map(|n| (n.as_ref(), n.as_ref())).collect();
+    download_as(example, base, &files)
+}
+
+/// [`download_all`] for files that take other names here: each of `files` is what follows `base` in
+/// its address, and its name in the directory.
+pub fn download_as<S: AsRef<str>>(example: &str, base: &str, files: &[(S, S)]) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("orr-{example}-{}", AssetId::from_name(base)));
     std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
     // The system releases the lock of a run that dies.
     let lock = dir.join("lock");
     let _lock = lock_file(&lock).unwrap_or_else(|e| panic!("{}: {e}", lock.display()));
-    let missing: Vec<(&str, PathBuf)> = names
+    let missing: Vec<(&str, PathBuf)> = files
         .iter()
-        .map(|name| (name.as_ref(), dir.join(name.as_ref())))
+        .map(|(from, name)| (from.as_ref(), dir.join(name.as_ref())))
         .filter(|(_, path)| !path.exists())
         .collect();
     if missing.is_empty() {
-        log::info!("reading {} files kept in {}", names.len(), dir.display());
+        log::info!("reading {} files kept in {}", files.len(), dir.display());
         return dir;
     }
     let started = Instant::now();
@@ -59,10 +66,10 @@ pub fn download_all<S: AsRef<str>>(example: &str, base: &str, names: &[S]) -> Pa
                     let mut bytes = 0;
                     loop {
                         let i = next.fetch_add(1, Ordering::Relaxed);
-                        let Some((name, path)) = missing.get(i) else {
+                        let Some((from, path)) = missing.get(i) else {
                             return bytes;
                         };
-                        bytes += download(&agent, &format!("{base}{name}"), path);
+                        bytes += download(&agent, &format!("{base}{from}"), path);
                     }
                 })
             })
