@@ -596,9 +596,10 @@ public static const uint PHOTON_SEEN = 1u << 31;
 // one of those that lit it, kept in proportion to what each added (`view_light`).
 [Host] public static const uint PATH_VIEW_RECORD_WORDS = 1;
 // An update path's: the key and `CacheCell.carry` of the cell it last added to in its first word's
-// first three lanes, 0 (no cell's key) before it adds to one, then the vertex its last hit left for
-// the raygen to record, three words (`UpdateVertex`), the last of which says what it is where
-// the scene's interiors scatter (UPDATE_AT_*).
+// first three lanes, 0 (no cell's key) before it adds to one, and in the last whether the vertex that
+// a launch of its own ran left a gather; then the vertex its last hit left for the raygen to record,
+// three words (`UpdateVertex`), the last of which says what it is where the scene's interiors
+// scatter (UPDATE_AT_*).
 [Host] public static const uint PATH_UPDATE_RECORD_WORDS = 4;
 public static const uint UPDATE_CELL_AT = 0;
 public static const uint UPDATE_VERTEX_AT = 1;

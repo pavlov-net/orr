@@ -121,8 +121,8 @@ pub struct ViewLighting {
     /// to the cells of its first four opaque surfaces and the two cells above each, and ends in
     /// the cache at its third surface at the earliest. Update paths still run where
     /// [`Self::pixel_fraction`] is below 1, in scenes with hair or an interior that scatters, or
-    /// where paths may split by wavelength, since a path that adds to a cell doesn't split past it and one that split adds to
-    /// none. Where light may reach a path through the surfaces of solid glass, one pixel of each
+    /// where paths may split by wavelength, since a path that adds to a cell doesn't split past it
+    /// and one that split adds to none. Where light may reach a path through the surfaces of solid glass, one pixel of each
     /// 2 x 2 block takes that light for the block, and one in four of those runs its full path.
     ///
     /// Pixels that report texture footprints and the extra wavelengths of a split path run as

@@ -333,7 +333,7 @@ impl Table {
     /// What the launch of the first vertices of `source`'s paths runs.
     fn first_launch(&self, source: u32) -> Launched {
         // An update path may start in the interiors around its surface, and at a scatter in the
-        // medium around the eye.
+        // medium around the eye. It leaves its gather to the launch that records its vertex.
         let update = |stage: Option<u32>| stage.filter(|_| source == PATH_SOURCE_UPDATE);
         Launched {
             traces: false,
@@ -342,7 +342,7 @@ impl Table {
                 self.first_hair,
                 update(self.eye_interior),
                 update(self.medium),
-                self.gather,
+                self.gather.filter(|_| source != PATH_SOURCE_UPDATE),
                 self.emitter_view,
             ]),
         }
