@@ -14,9 +14,10 @@
 //! the runs of triangles it covers on the GPU, reads them back in a CPU step
 //! ([`CommandList::split`]), and records there what builds it.
 //!
-//! What a trace reads of a cluster it hits comes from the data of the triangle on Metal, and
-//! otherwise from tables (`orr_shaders.abi`'s `Tlas.cluster_triangle`): the TLAS's header names one
-//! word per instance, which names the words of its cluster BLAS, kept beside the BLAS.
+//! What a trace reads of a cluster it hits comes from the data of the triangle on Metal, which names
+//! the CLAS's vertices, so a trace reads the CLAS too. Otherwise it comes from tables
+//! (`orr_shaders.abi`'s `Tlas.cluster_triangle`): the TLAS's header names one word per instance,
+//! which names the words of its cluster BLAS, kept beside the BLAS.
 
 mod tlas;
 
