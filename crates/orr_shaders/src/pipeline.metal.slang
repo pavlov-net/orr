@@ -563,10 +563,16 @@ public typealias BuiltInHit = TracedTriangle<Traced, true>;
 
 public typealias RayBuiltIns = TracedRay<Traced>;
 
-// The built-ins of the shader that calls it.
+// The built-ins of the any-hit or closest-hit shader that calls it.
 public RayBuiltIns ray_builtins()
 {
     return RayBuiltIns(orr_hit, orr_t_min);
+}
+
+// Those of the intersection shader that calls it: its hit names the structure.
+public RayBuiltIns intersection_builtins(Tlas tlas)
+{
+    return ray_builtins();
 }
 
 // Checks of `ASSERTS` builds that the device counts (`PipelineLaunch.checks`), where the target
