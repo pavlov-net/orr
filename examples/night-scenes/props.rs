@@ -19,8 +19,8 @@ use serde_json::Value;
 
 use super::places::Glow;
 
-/// Material sections of a place's own mesh, in the order that [`surfaces`] has them. The first four take their textures from
-/// the [`Texture`]s of the place.
+/// Material sections of a place's own mesh, in the order of [`surfaces`]. The first four take their
+/// textures from the place's [`Texture`]s.
 pub(super) const FLOOR: usize = 0;
 pub(super) const WALL: usize = 1;
 pub(super) const PLASTER: usize = 2;
