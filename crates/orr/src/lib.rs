@@ -366,6 +366,26 @@ pub struct Renderer {
     output: Output,
 }
 
+/// What a frame has recorded, which it takes back where it is not submitted.
+#[derive(Default)]
+struct Recorded {
+    /// Scenes whose lighting pass it recorded.
+    lit: Vec<SceneId>,
+    /// The views it rendered, as it found them.
+    views: Vec<ViewBefore>,
+    /// Heap slots of texture targets' storage views, freed once the frame completes.
+    slots: Vec<u32>,
+}
+
+/// A view as a frame that renders it finds it.
+struct ViewBefore {
+    history: ViewHistoryId,
+    samples: u32,
+    /// [`ViewState::scene_resets`], or `None` where the render is a camera cut: one that is never
+    /// submitted is still to come.
+    scene_resets: Option<(SceneId, u64)>,
+}
+
 /// How long the path kernels may wait for a thread before a warning says so.
 const UNSTARTED_PATHS_WARNING: Duration = Duration::from_secs(10);
 
@@ -507,6 +527,23 @@ const REFERENCE_MIP_BIAS: f32 = -16.0;
 const AVERAGED_MIP_BIAS: f32 = -2.0;
 
 impl ViewState {
+    /// Takes back the render of `frame`, which found the view as `before` and failed or was never
+    /// submitted.
+    /// What the next one accumulates starts over, at the exposure the view had.
+    fn lost(&mut self, frame: u64, before: &ViewBefore) {
+        self.samples = before.samples;
+        self.scene_resets = before.scene_resets;
+        if let Some(lighting) = &mut self.lighting {
+            lighting.lost(frame);
+        }
+        if let Some(r) = &mut self.reconstruction {
+            r.fresh = true;
+        }
+        self.output.lost(frame);
+        self.origin_probes.lost(frame);
+        self.probes.retain(|p| p.frame != frame);
+    }
+
     /// The description of the view's next raster half at these extents under `lighting`.
     /// Without an upscaler, its samples jitter over each pixel by its seed, unless its camera
     /// rays draw their own point of the pixel; a reference takes [`REFERENCE_MIP_BIAS`] and real
@@ -1354,9 +1391,8 @@ impl Renderer {
             display,
             lighting: &mut self.lighting,
             output: &mut self.output,
-            lit: Vec::new(),
+            recorded: Recorded::default(),
             focused: Vec::new(),
-            slots: Vec::new(),
             probes: Vec::new(),
         })
     }
@@ -1379,18 +1415,17 @@ impl Renderer {
     }
 }
 
-/// One frame, from [`Renderer::begin_frame`] to [`Frame::end`].
+/// One frame, from [`Renderer::begin_frame`] to [`Frame::end`]. One that fails or is dropped leaves
+/// its scenes' changes to the next frame. Its views, and one whose render fails in a frame that goes
+/// on, render on at the exposure they had, with what they accumulate over frames started over.
 pub struct Frame<'a> {
     scenes: orr_scene::Frame<'a>,
     display: Option<&'a mut Display>,
     lighting: &'a mut Lighting,
     output: &'a mut Output,
-    /// Scenes whose lighting pass this frame has recorded.
-    lit: Vec<SceneId>,
+    recorded: Recorded,
     /// Views, by scene and history, whose focus this frame has added.
     focused: Vec<(SceneId, ViewHistoryId)>,
-    /// Heap slots of texture targets' storage views, freed once the frame completes.
-    slots: Vec<u32>,
     /// Pixels to probe in the views' renders this frame, in output pixels.
     probes: Vec<(ViewHistoryId, [u32; 2])>,
 }
@@ -1833,6 +1868,25 @@ impl<'a> Frame<'a> {
         output: &ViewOutput,
         hooks: &mut ViewHooks<'_>,
     ) -> Result<RenderedView> {
+        let before = self.recorded.views.len();
+        let rendered = self.render(view, lighting, output, hooks);
+        if rendered.is_err()
+            && let Some(before) = self.recorded.views.drain(before..).next()
+            && let Some(state) = self.output.views.get_mut(&view.history)
+        {
+            state.lost(self.scenes.id(), &before);
+            self.scenes.lose_view(view.history);
+        }
+        rendered
+    }
+
+    fn render(
+        &mut self,
+        view: &LitView<'_>,
+        lighting: &ViewLighting,
+        output: &ViewOutput,
+        hooks: &mut ViewHooks<'_>,
+    ) -> Result<RenderedView> {
         let _zone = orr_gpu::zone!("render_view");
         if let Paths::Failed(e) = &self.lighting.paths {
             return Err(Error::PathKernels(Arc::clone(e)));
@@ -1903,6 +1957,11 @@ impl<'a> Frame<'a> {
         // all cuts.
         let scene_resets = (view.scene, scene.resets());
         desc.camera_cut |= state.scene_resets != Some(scene_resets);
+        self.recorded.views.push(ViewBefore {
+            history: view.history,
+            samples: state.samples,
+            scene_resets: state.scene_resets.filter(|_| !desc.camera_cut),
+        });
 
         let set = Hooks {
             scene_referred: hooks.scene_referred.is_some(),
@@ -1972,7 +2031,7 @@ impl<'a> Frame<'a> {
         let (list, arena, hits) = self.scenes.list_arena_and_hits(view.history, view.scene)?;
         arena.enter(ViewStep::Lighting, list);
 
-        if !self.lit.contains(&view.scene) {
+        if !self.recorded.lit.contains(&view.scene) {
             let pass = ScenePass {
                 frame: id,
                 delta,
@@ -1989,7 +2048,7 @@ impl<'a> Frame<'a> {
                 }
                 return Err(e.into());
             }
-            self.lit.push(view.scene);
+            self.recorded.lit.push(view.scene);
         }
         match &mut state.lighting {
             Some(l) if l.extent() == render => l.bind(arena)?,
@@ -2371,7 +2430,7 @@ impl<'a> Frame<'a> {
         }
         finish_view(
             &mut self.scenes,
-            &mut self.slots,
+            &mut self.recorded.slots,
             &gpu,
             kernels,
             state,
@@ -2422,6 +2481,11 @@ impl<'a> Frame<'a> {
             .views
             .get_mut(&view.history)
             .ok_or(orr_scene::Error::UnknownViewHistory(view.history))?;
+        self.recorded.views.push(ViewBefore {
+            history: view.history,
+            samples: state.samples,
+            scene_resets: None,
+        });
         // The next lit render starts every history over, as a view's first does.
         state.scene_resets = None;
         // The render size, jitter and bias the first lit render will use, so geometry and
@@ -2539,7 +2603,7 @@ impl<'a> Frame<'a> {
             }
             finish_view(
                 &mut self.scenes,
-                &mut self.slots,
+                &mut self.recorded.slots,
                 &self.output.device,
                 kernels,
                 state,
@@ -2716,23 +2780,41 @@ impl<'a> Frame<'a> {
             d.record_frame_generation(list)?;
         }
         let gpu = self.output.device.clone();
-        let slots = std::mem::take(&mut self.slots);
         let exact = self.scenes.exact_timing();
-        let ended = self.scenes.end_submits(wait.as_slice());
-        let last = ended.as_ref().ok().and_then(|p| p.last().copied());
-        for slot in slots {
-            match last {
-                Some(point) => gpu.free_image_slot(slot, point),
-                None => gpu.free_image_slot_after_submitted(slot),
-            }
+        let submits = self.scenes.end_submits(wait.as_slice())?;
+        let last = *submits.last().expect("a frame submits");
+        for slot in self.recorded.slots.drain(..) {
+            gpu.free_image_slot(slot, last);
         }
-        let submits = ended?;
-        if let Some(d) = self.display {
+        if let Some(d) = self.display.as_deref_mut() {
             d.present(&submits, exact)?;
         }
         drop(zone);
         orr_gpu::frame_mark!();
-        Ok(last.expect("a frame submits"))
+        Ok(last)
+    }
+}
+
+impl Drop for Frame<'_> {
+    fn drop(&mut self) {
+        let recorded = std::mem::take(&mut self.recorded);
+        for slot in recorded.slots {
+            self.output.device.free_image_slot_after_submitted(slot);
+        }
+        if self.scenes.ended() {
+            return;
+        }
+        let id = self.scenes.id();
+        for scene in &recorded.lit {
+            if let Some(lighting) = self.lighting.scenes.get_mut(scene) {
+                lighting.lost(id);
+            }
+        }
+        for before in recorded.views.iter().rev() {
+            if let Some(state) = self.output.views.get_mut(&before.history) {
+                state.lost(id, before);
+            }
+        }
     }
 }
 

@@ -773,31 +773,30 @@ impl Ring {
                 "{name}: {count} transient arenas of {bytes} bytes"
             )));
         }
-        let blocks = (0..count)
-            .map(|i| {
-                let (raw, mapped) = shared.create_buffer_in(
-                    Place::Transient,
-                    kind,
-                    bytes,
-                    shared.buffer_usage,
-                    MALLOC_ALIGN,
-                    &format!("{name} {i}"),
-                    name,
-                )?;
-                Ok(Block {
-                    raw,
-                    mapped,
-                    done: None,
-                })
-            })
-            .collect::<Result<Vec<_>, Error>>()?;
+        // From the first block on, so that dropping it frees those made before one that fails.
         let mut ring = Self {
-            blocks,
+            blocks: Vec::with_capacity(count as usize),
             current: 0,
             arena: RefCell::new(Arena::new(0, bytes)),
             name: name.into(),
             shared: Arc::clone(shared),
         };
+        for i in 0..count {
+            let (raw, mapped) = shared.create_buffer_in(
+                Place::Transient,
+                kind,
+                bytes,
+                shared.buffer_usage,
+                MALLOC_ALIGN,
+                &format!("{name} {i}"),
+                name,
+            )?;
+            ring.blocks.push(Block {
+                raw,
+                mapped,
+                done: None,
+            });
+        }
         if let Some(b) = ring.blocks.iter().find(|b| {
             !b.base()
                 .wrapping_sub(b.raw.address)

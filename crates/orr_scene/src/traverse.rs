@@ -747,7 +747,9 @@ pub(crate) struct Cuts {
     readback: Vec<Allocation<u32>>,
     /// The frame that used each slot of `readback` last.
     written: SlotFrames,
-    updates: u64,
+    /// The arena of `RtTables::arenas` the next frame builds in, so that the frame before still
+    /// traces the other.
+    arena: usize,
     /// The scale of the gathered cuts' threshold over the configured one, which the memory
     /// scale serves first, and what each frame in flight ran with.
     gather: Detail,
@@ -913,7 +915,7 @@ impl Cuts {
             feedback,
             readback,
             written: SlotFrames::new(fif),
-            updates: 0,
+            arena: 0,
             gather: Detail::new(),
             ran: vec![ran; fif as usize],
         })
@@ -1420,7 +1422,7 @@ impl Cuts {
         list.end_pass();
         list.begin_pass("build cuts", false);
         if let Some((arenas, scratch)) = &self.rt.arenas {
-            let arena = &arenas[(self.updates % 2) as usize];
+            let arena = &arenas[self.arena];
             let rt = &self.rt;
             list.barrier(Stages::COMPUTE, Stages::AS_BUILD, Hazards::empty());
             list.rtas_execute(
@@ -1438,16 +1440,25 @@ impl Cuts {
         }
         list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
         list.end_pass();
-        self.updates += 1;
-        self.errors_unset = true;
         self.written.set(f.frame);
         Ok(())
+    }
+
+    /// Takes what [`Self::record`] recorded as run: its list was submitted.
+    pub(crate) fn submitted(&mut self) {
+        self.arena ^= 1;
+        self.errors_unset = true;
+    }
+
+    /// Takes what [`Self::record_feedback`] recorded as run: its list was submitted.
+    pub(crate) fn fed_back(&mut self) {
+        self.errors_unset = false;
     }
 
     /// Records what `frame`'s traversals ask of the loading side and copies their figures back,
     /// after the last view that may draw the scene.
     pub(crate) fn record_feedback(
-        &mut self,
+        &self,
         list: &mut CommandList<'_>,
         p: &Pipelines,
         k: &CutPipelines,
@@ -1466,7 +1477,6 @@ impl Cuts {
         list.dispatch(p.get(k.feedback_select), root, [1, 1, 1]);
         step(list);
         list.dispatch(p.get(k.write), root, groups);
-        self.errors_unset = false;
         let at = self.readback[slot].gpu();
         let words = u64::from(words);
         list.barrier(Stages::COMPUTE, Stages::TRANSFER, Hazards::empty());

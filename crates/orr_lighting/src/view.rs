@@ -992,6 +992,14 @@ impl LightingView {
         self.history_reset
     }
 
+    /// Has the view's next frame reset its history: the work of `frame`, its last, was never
+    /// submitted, or not whole.
+    pub fn lost(&mut self, frame: u64) {
+        self.previous = None;
+        self.fed.take_if(|fed| *fed == frame);
+        self.media.lost(frame);
+    }
+
     /// Whether ray reconstruction drops its history this frame (its `InReset`), as
     /// [`Self::begin`] settled it.
     pub fn history_reset(&self) -> bool {

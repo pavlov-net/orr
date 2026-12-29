@@ -601,7 +601,13 @@ impl Display {
     /// [`present`](Self::present) does nothing.
     pub fn begin_frame(&mut self, frame: u64) -> Result<Option<DisplayFrame<'_>>> {
         let _zone = orr_gpu::zone!("display begin_frame");
-        self.begun = None;
+        // One that was never presented left nothing to interpolate from.
+        if self.begun.take().is_some()
+            && let Some(fg) = &mut self.fg
+        {
+            fg.reset = true;
+            fg.prev = None;
+        }
         let slot = (frame % self.slots.len() as u64) as usize;
         if self
             .logged

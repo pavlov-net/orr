@@ -1027,8 +1027,9 @@ impl PreprocessArenas {
             return Ok(p);
         }
         let need = (layout.size() + layout.align()) as u64;
-        self.bytes = (2 * self.bytes).max(need.next_power_of_two());
-        let grown = device.create_device_arenas(self.count, self.bytes, "preprocess")?;
+        let bytes = (2 * self.bytes).max(need.next_power_of_two());
+        let grown = device.create_device_arenas(self.count, bytes, "preprocess")?;
+        self.bytes = bytes;
         self.outgrown.extend(self.arenas.replace(grown));
         Ok(self
             .arenas

@@ -75,6 +75,11 @@ impl OriginProbes {
         Ok(())
     }
 
+    /// Drops the probes of `frame`, which was never submitted.
+    pub fn lost(&mut self, frame: u64) {
+        self.pending.retain(|(f, _, _)| *f != frame);
+    }
+
     /// Takes the probes of frames at or before `completed`, a frame whose work has completed.
     pub fn take(&mut self, completed: u64) -> Vec<OriginProbe> {
         let (done, pending): (Vec<_>, _) = std::mem::take(&mut self.pending)

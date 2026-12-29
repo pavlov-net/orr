@@ -288,7 +288,7 @@ struct Storage {
     /// Two halves of `layout.parts` entries: this frame's and the last frame's, in turn.
     part_pixels: GpuPtr<u32>,
     part_poses: GpuPtr<HeldPoseGpu>,
-    /// The frame whose build first filled it.
+    /// The frame whose build, once submitted, first filled it.
     built: Option<u64>,
     /// The first frame built with a pool of its size and classes, in it or in a storage it
     /// replaced.
@@ -614,7 +614,8 @@ pub(crate) struct Ptlas {
     pool_room: u32,
     /// Figures in a row that would have the pool shrink.
     shrinking: u32,
-    /// Which half of the storage's `part_pixels` this frame's hits count in.
+    /// Which half of the storage's `part_pixels` the next frame's hits count in, or this one's
+    /// until it is submitted.
     half: u32,
     throttle: Throttle,
     max_per_partition: u32,
@@ -631,7 +632,7 @@ pub(crate) struct Ptlas {
     skinned: Share,
     /// The medium proxies set.
     proxy_live: Live,
-    /// Medium proxies set or cleared since the last build, and lights as `LIGHT_JOB` | LightId.
+    /// Medium proxies set or cleared since the last build submitted, and lights as `LIGHT_JOB` | LightId.
     proxy_dirty: BTreeSet<u32>,
     /// The lights that have a proxy: a sphere of non-zero radius or a rect.
     light_live: Live,
@@ -640,9 +641,9 @@ pub(crate) struct Ptlas {
     /// The partition of each cell that takes its next copies.
     open: FxHashMap<IVec3, u32>,
     slot_partition: Vec<SlotHome>,
-    /// Partitions whose record changed since the last frame.
+    /// Partitions whose record changed since the last frame submitted.
     changed: BTreeSet<u32>,
-    /// Partitions given a cell since the last frame: their translation is written.
+    /// Partitions given a cell since the last build submitted: their translation is written.
     assigned: BTreeSet<u32>,
     /// Partitions emptied in a frame, free once it has completed.
     emptied: Vec<(u64, u32)>,
@@ -1073,19 +1074,18 @@ impl Ptlas {
     }
 
     /// Moves the run state tables when they have grown: see [`Column::land`].
-    pub(crate) fn land(&self, frame: u64, copies: &mut Vec<TableCopy>, records: &mut Vec<Record>) {
-        self.slot_table.land(frame, copies, records);
-        self.run_states.land(frame, copies, records);
-        self.run_state_free.land(frame, copies, records);
-        self.run_state_released.land(frame, copies, records);
+    pub(crate) fn land(&self, copies: &mut Vec<TableCopy>, records: &mut Vec<Record>) {
+        self.slot_table.land(copies, records);
+        self.run_states.land(copies, records);
+        self.run_state_free.land(copies, records);
+        self.run_state_released.land(copies, records);
     }
 
-    /// Frees the tables moved from in frames at or before `completed`.
-    pub(crate) fn retire_tables(&self, completed: u64) {
-        self.slot_table.retire(completed);
-        self.run_states.retire(completed);
-        self.run_state_free.retire(completed);
-        self.run_state_released.retire(completed);
+    fn tables_submitted(&self) {
+        self.slot_table.submitted();
+        self.run_states.submitted();
+        self.run_state_free.submitted();
+        self.run_state_released.submitted();
     }
 
     /// The PTLAS limits of `layout` with `partitions` cell partitions.
@@ -1862,7 +1862,6 @@ impl Ptlas {
             let blocks = device.gpu_malloc(MemoryKind::Readback, u64::from(fif), "PTLAS stats")?;
             self.readback = Some((blocks, SlotFrames::new(fif)));
         }
-        self.half ^= 1;
         let s = self.storage.as_ref().expect("made above");
         Ok(Some(Tlas(s.tlas.gpu().address().0)))
     }
@@ -2032,16 +2031,16 @@ impl Ptlas {
             .map_or_default(|s| device.rtas_sizes(&desc(s.limits)).scratch)
     }
 
-    /// Scatter records of the partitions changed since the last frame.
+    /// Scatter records of the partitions changed since the last frame submitted.
     pub(crate) fn partition_records(
-        &mut self,
+        &self,
         device: &Device,
         window: &UploadWindow,
         seq: &AtomicU64,
     ) -> Result<Vec<Record>> {
-        std::mem::take(&mut self.changed)
-            .into_iter()
-            .map(|p| {
+        self.changed
+            .iter()
+            .map(|&p| {
                 let part = &self.partitions[p as usize];
                 let value = PartitionGpu {
                     cell: part.cell.to_array(),
@@ -2231,7 +2230,6 @@ impl Ptlas {
                 partition,
             }));
         }
-        self.assigned.clear();
         let translate_jobs = if jobs.is_empty() {
             GpuPtr::NULL
         } else {
@@ -2239,15 +2237,17 @@ impl Ptlas {
             out.copy_from_slice(&jobs);
             src
         };
-        let mut proxies = std::mem::take(&mut self.proxy_dirty);
         // A proxy cleared past the ones the layout holds has no instance there to disable.
         let held = [self.proxies.reserved, self.lights.reserved];
-        proxies.retain(|&job| job & !LIGHT_JOB < held[usize::from(job & LIGHT_JOB != 0)]);
+        let mut proxies: Vec<u32> = (self.proxy_dirty.iter().copied())
+            .filter(|&job| job & !LIGHT_JOB < held[usize::from(job & LIGHT_JOB != 0)])
+            .collect();
         if anew {
             proxies.extend(self.proxy_live.ids());
             proxies.extend(self.light_live.ids().map(|i| LIGHT_JOB | i));
+            proxies.sort_unstable();
+            proxies.dedup();
         }
-        let proxies: Vec<u32> = proxies.into_iter().collect();
         let proxy_jobs = if proxies.is_empty() {
             GpuPtr::NULL
         } else {
@@ -2389,17 +2389,32 @@ impl Ptlas {
         list.copy(at.cast(), counters.cast(), u64::from(4 * COUNTERS));
         written.set(f.frame);
         list.end_pass();
+        Ok(())
+    }
+
+    /// Takes what `frame`'s update wrote and its build, if it recorded one, as done: its list was
+    /// submitted. The next frame writes and builds what one that never was did.
+    pub(crate) fn submitted(&mut self, frame: u64) {
+        self.tables_submitted();
+        self.changed.clear();
+        let built = |(_, written): &(_, SlotFrames)| written.get(frame).is_some();
+        if !self.readback.as_ref().is_some_and(built) {
+            return;
+        }
+        self.half ^= 1;
+        self.assigned.clear();
+        self.proxy_dirty.clear();
+        let zones = self.has_zones();
         if let Some(s) = self.storage.as_mut() {
-            s.built.get_or_insert(f.frame);
-            s.pooled.get_or_insert(f.frame);
+            s.built.get_or_insert(frame);
+            s.pooled.get_or_insert(frame);
         }
         if let Some(g) = self.grid.as_mut().filter(|_| zones) {
             g.fresh = false;
         }
-        // The GPU frees the grid replaced once this frame's work is done.
+        // The GPU frees the grid replaced once the frame's work is done.
         self.grid_before = None;
         self.rebuild = false;
-        Ok(())
     }
 
     /// Makes the zone grid where the scene has none, and again where the zone copies have left it

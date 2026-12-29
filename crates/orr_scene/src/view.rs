@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
-use orr_gpu::{Allocation, DispatchArgs, GpuPtr, Texture};
+use orr_gpu::{Allocation, DispatchArgs, GpuPtr, Texture, TimelinePoint};
 use orr_math::camera::rh::proj::vulkan;
 use orr_math::{Affine3, DVec3, IVec3, Mat4, Quat, UVec2, Vec2, Vec4};
 use orr_pack::AffineRows;
@@ -366,6 +366,15 @@ pub struct RasterView {
 /// from and the one it writes.
 pub(crate) const EXPOSURE_SLOTS: u64 = 3;
 
+/// What a frame that renders a view finds, which comes back when the frame is lost.
+pub(crate) struct Rendering {
+    frame: u64,
+    slot: u32,
+    previous: Option<ViewDesc>,
+    /// [`ViewTargets::hzb_view`]: none once the targets are made anew.
+    pub(crate) hzb_view: Option<(SceneId, [u32; 2])>,
+}
+
 pub(crate) struct ViewHistory {
     pub(crate) exposure: Allocation<ExposureState>,
     /// The exposure slot the view's next render writes.
@@ -374,6 +383,10 @@ pub(crate) struct ViewHistory {
     /// output passes may still run.
     exposure_delayed: bool,
     pub(crate) previous: Option<ViewDesc>,
+    /// The last frame that laid out its arena, 0 for none.
+    pub(crate) laid_out: u64,
+    /// What the last frame that rendered the view found.
+    pub(crate) rendering: Option<Rendering>,
     pub(crate) targets: Option<ViewTargets>,
     /// The transient targets of the view's render, orr_scene's and the later passes'.
     pub(crate) arena: ViewArena,
@@ -405,6 +418,8 @@ impl ViewHistory {
             slot: 1,
             exposure_delayed,
             previous: None,
+            laid_out: 0,
+            rendering: None,
             targets: None,
             arena,
             lists: None,
@@ -415,6 +430,39 @@ impl ViewHistory {
             rendered: SlotFrames::new(readback.len() as u32),
             readback,
             probes: Vec::new(),
+        }
+    }
+
+    /// Keeps what `frame` finds before its first render of the view moves it on.
+    pub(crate) fn begin_render(&mut self, frame: u64) {
+        if self.rendering.as_ref().is_none_or(|r| r.frame != frame) {
+            self.rendering = Some(Rendering {
+                frame,
+                slot: self.slot,
+                previous: self.previous,
+                hzb_view: self.targets.as_ref().and_then(|t| t.hzb_view),
+            });
+        }
+    }
+
+    /// The output passes of `frame` were submitted, which `point` signals.
+    pub(crate) fn output_submitted(&mut self, frame: u64, point: TimelinePoint) {
+        if self.rendering.as_ref().is_some_and(|r| r.frame == frame) {
+            self.arena.output_submitted(point);
+        }
+    }
+
+    /// Takes back the renders of `frame`, whose last work was never submitted. Where some was, the
+    /// targets the view keeps may hold part of a render, so the next starts over.
+    pub(crate) fn lost(&mut self, frame: u64, submitted: bool) {
+        self.probes.retain(|p| p.context.frame != frame);
+        let Some(r) = self.rendering.take_if(|r| r.frame == frame) else {
+            return;
+        };
+        self.slot = r.slot;
+        self.previous = r.previous.filter(|_| !submitted);
+        if let Some(t) = &mut self.targets {
+            t.hzb_view = r.hzb_view.filter(|_| !submitted);
         }
     }
 }

@@ -68,6 +68,8 @@ pub(crate) struct WorldCache {
     pace: Pace,
     /// Frames since they last changed with light in the cache, or [`CACHE_ANEW_FRAMES`] and more.
     since_change: u32,
+    /// The four above as the last scene pass found them.
+    found: (bool, u32, Pace, u32),
 }
 
 /// The most frames from one update of the cache to the next, so that it keeps up with a view that
@@ -86,7 +88,7 @@ pub(crate) enum Turn {
 }
 
 /// Which frames update the cache.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Pace {
     /// Seconds since an update was last due, below 0 where the last came early.
     waited: f32,
@@ -219,6 +221,7 @@ impl WorldCache {
             brightness_changes: 0,
             pace: Pace::default(),
             since_change: CACHE_ANEW_FRAMES,
+            found: (true, 0, Pace::default(), CACHE_ANEW_FRAMES),
         })
     }
 
@@ -241,6 +244,15 @@ impl WorldCache {
         self.pace.updated
     }
 
+    /// Takes back the last [`Self::record`], whose frame was never submitted.
+    pub(crate) fn lost(&mut self) {
+        let (cleared, changes, pace, since) = self.found;
+        self.clear |= cleared;
+        self.brightness_changes = changes;
+        self.pace = pace;
+        self.since_change = since;
+    }
+
     /// Writes slot `slot`'s cache root for the frame of `pass` and records its resolve, where the
     /// frame is due for one.
     pub(crate) fn record(
@@ -250,6 +262,12 @@ impl WorldCache {
         slot: usize,
         pass: &ScenePass,
     ) -> Turn {
+        self.found = (
+            self.clear,
+            self.brightness_changes,
+            self.pace,
+            self.since_change,
+        );
         let changes =
             std::mem::replace(&mut self.brightness_changes, pass.tables.brightness_changes);
         let clear = std::mem::take(&mut self.clear);

@@ -192,6 +192,11 @@ impl Patterns {
         }
     }
 
+    /// The list that carried the template build, if one was recorded, was dropped.
+    pub(crate) fn lost(&self) {
+        self.build.lock().unwrap().take_if(|b| !b.submitted);
+    }
+
     /// Records the template build, until a list that carries it is submitted.
     fn record_templates(
         &self,

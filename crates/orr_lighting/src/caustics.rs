@@ -271,6 +271,8 @@ pub(crate) struct Caustics {
     caster_roots: Ring<casters::Root>,
     resolve_roots: Ring<resolve::Root>,
     clear: bool,
+    /// The last scene pass emptied the grid.
+    cleared: bool,
     /// Set by a view that starts over elsewhere, for the next frame's photons to run.
     cut: AtomicBool,
     /// Frame slots whose scene pass recorded the photon source.
@@ -417,6 +419,7 @@ impl Caustics {
             caster_roots: Ring::new(device, "caster roots")?,
             resolve_roots: Ring::new(device, "caustic resolve roots")?,
             clear: true,
+            cleared: false,
             cut: AtomicBool::new(false),
             recorded: [false; FRAME_SLOTS],
         })
@@ -449,6 +452,13 @@ impl Caustics {
     /// Empties every cell and forgets the casters' yields at the next scene pass.
     pub(crate) fn clear(&mut self) {
         self.clear = true;
+    }
+
+    /// Takes back the last [`Self::record`], into slot `slot`, whose frame was never submitted.
+    pub(crate) fn lost(&mut self, slot: usize) {
+        self.recorded[slot] = false;
+        self.clear |= self.cleared;
+        self.cut();
     }
 
     /// Whether a scene pass that finds a caster where `casters` records the caustics.
@@ -554,11 +564,11 @@ impl Caustics {
     ) {
         let s = self.settings;
         self.recorded[slot] = self.grid.is_some();
+        self.cleared = self.grid.is_some() && std::mem::take(&mut self.clear);
         let Some(grid) = &self.grid else {
             return;
         };
         let capacity = 1u64 << s.capacity_log2;
-        let clear = std::mem::take(&mut self.clear);
         let [resolve_x, resolve_y, _] = resolve_grid(capacity);
         let per = &self.per;
         self.roots.write(
@@ -626,7 +636,7 @@ impl Caustics {
                 _pad1: 0,
                 _pad2: 0,
                 focus: [focus[0], focus[1], focus[2], s.lod_scale],
-                clear: u32::from(clear),
+                clear: u32::from(self.cleared),
                 base_cell_log2: s.base_cell_log2,
                 block_layout: self.blocks.lists.layout(),
             },
@@ -639,7 +649,7 @@ impl Caustics {
                 capacity: capacity as u32,
                 cell_lifetime: s.cell_lifetime,
                 max_temporal_samples: s.max_temporal_samples,
-                clear: u32::from(clear),
+                clear: u32::from(self.cleared),
             },
         );
         let p = &self.pipelines;
@@ -661,7 +671,7 @@ impl Caustics {
         list.dispatch(&p.weigh, casters, [1, 1, 1]);
         let ids = feedback_ids(per.tables);
         list.dispatch(&p.interiors, casters, [ids.div_ceil(64) as u32, 1, 1]);
-        if clear {
+        if self.cleared {
             list.dispatch(&p.clear, grid, resolve_grid(capacity));
         }
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
