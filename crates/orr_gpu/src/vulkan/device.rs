@@ -945,7 +945,7 @@ fn create_instance(
         });
     }
     let mut ext_names = vec![lye::ext::debug_utils::NAME.as_ptr()];
-    let mut enabled = Vec::new();
+    let mut surface_extensions = Vec::new();
     if desc.queues.present {
         for name in SURFACE_INSTANCE_EXTENSIONS {
             if has(&exts, name).is_none() {
@@ -956,14 +956,14 @@ fn create_instance(
             }
             ext_names.push(name.as_ptr());
         }
-        enabled.extend(
+        surface_extensions.extend(
             SURFACE_MAINTENANCE
                 .into_iter()
                 .map(|(of_instance, _)| of_instance)
                 .chain(surface::EXTENSIONS)
                 .filter(|name| has(&exts, name).is_some()),
         );
-        ext_names.extend(enabled.iter().map(|name| name.as_ptr()));
+        ext_names.extend(surface_extensions.iter().map(|name| name.as_ptr()));
     }
     let hooked = desc.hooks.map_or_default(|h| h.instance_extensions(entry));
     #[cfg(feature = "nsight-perf")]
@@ -1020,7 +1020,7 @@ fn create_instance(
     // SAFETY: valid create info; the messenger's count outlives the instance.
     let instance =
         unsafe { entry.create_instance(&info, None) }.map_err(Error::vk("vkCreateInstance"))?;
-    Ok((instance, enabled))
+    Ok((instance, surface_extensions))
 }
 
 const VALIDATION_LAYER: &CStr = c"VK_LAYER_KHRONOS_validation";
@@ -1059,7 +1059,7 @@ fn require_validation_layer(entry: &lye::Entry) -> Result<(), Error> {
 
 fn pick_device(
     instance: &lye::Instance,
-    enabled: &[&CStr],
+    surface_extensions: &[&CStr],
     desc: &DeviceDesc<'_>,
     requested: Variant,
 ) -> Result<(vk::PhysicalDevice, Selection), Error> {
@@ -1072,7 +1072,7 @@ fn pick_device(
     devices.sort_by_key(|&p| props(p).device_type != vk::PhysicalDeviceType::DISCRETE_GPU);
     let mut first_failure = None;
     for p in devices {
-        match features::select(instance, enabled, p, desc, requested) {
+        match features::select(instance, surface_extensions, p, desc, requested) {
             Ok(selection) => return Ok((p, selection)),
             Err(missing) => {
                 first_failure.get_or_insert_with(|| {
