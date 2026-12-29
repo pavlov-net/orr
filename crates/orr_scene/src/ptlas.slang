@@ -1076,7 +1076,10 @@ void want(uint3 id: SV_DispatchThreadID)
     bool parted_built = false;
     if (active)
     {
-        stable = !seen ? MOVER_FRAMES : moved(g, inst.group_index) ? 0 : min(uint(st.stable_frames) + 1, 255u);
+        if (seen && moved(g, inst.group_index))
+            stable = 0;
+        else if (written || holds_runs)
+            stable = min(uint(st.stable_frames) + 1, 255u);
         float3 center = place(pl, 0.5 * (model.bounds_min + model.bounds_max));
         float radius = 0.5 * length(model.bounds_max - model.bounds_min) * pl.scale;
         float range = instance_rt_range(inst) * ((st.rt_flags & RT_IN_RANGE) != 0 ? RT_HYSTERESIS : 1.0);
@@ -2381,19 +2384,22 @@ void producer_emit(uint3 id: SV_DispatchThreadID)
     w.instance_index = s.producer_base + e;
     w.partition = PTLAS_GLOBAL_PARTITION;
     bool write = (flags & PRODUCER_RT_WRITE) != 0;
+    bool was = (flags & PRODUCER_RT_WRITTEN) != 0;
+    bool same = write && was && (flags & PRODUCER_RT_BUILT) == 0;
     if (write)
     {
         w = producer_write(s, e, *st);
-        st.rt_key = producer_key(s.groups + p.group, p, st.blas, producer_run(s, p));
+        uint2 key = producer_key(s.groups + p.group, p, st.blas, producer_run(s, p));
+        same = same && all(st.rt_key == key);
+        st.rt_key = key;
         merge_interior(s, t, w, global_partition());
     }
     store((uint64_t)t.writes, index, w);
-    bool was = (flags & PRODUCER_RT_WRITTEN) != 0;
     if (write && !was)
         InterlockedAdd(t.counters[COUNTER_PRODUCERS], 1);
     if (!write && was)
         InterlockedAdd(t.counters[COUNTER_PRODUCERS], uint(-1));
-    st.stable_frames = 0;
+    st.stable_frames = same ? min(st.stable_frames + 1, 255) : 0;
     st.rt_flags = write ? PRODUCER_RT_WRITTEN | ((w.mask & MASK_INTERIOR) != 0 ? PRODUCER_RT_INTERIOR : 0) : 0;
 }
 

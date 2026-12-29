@@ -530,22 +530,24 @@ void lists_finish(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
     finish_blocks(lists, root.block_layout, root.blocks, root.scene.emissive_capacity, grid_index(group), lane);
 }
 
-// Entry `i` of the emissive list by what it emits, in steps wider than another cut of it takes, and a
-// copy by what it is and where it lies in the world, which a move of the render origin leaves. Where
-// a producer's surface lies, `lists_weigh` adds up.
-uint entry_print(SceneRoot* s, uint i)
+// A copy of the emissive list by what it emits, in steps wider than another cut of it takes, what it
+// is and where it lies about its group's anchor, which a move of the render origin leaves. A
+// producer's surfaces `lists_weigh` adds up, and the cells find what they emit, which a flame
+// changes in every frame.
+uint copy_print(SceneRoot* s, uint i)
 {
     EmissiveGpu g = s.emissive[i];
-    uint print = print_of(i, round(4.0 * log2(max(g.power, 1e-20))));
     if (g.kind != EMISSIVE_INSTANCE)
-        return print;
+        return 0;
+    uint print = print_of(i, round(4.0 * log2(max(g.power, 1e-20))));
     InstanceGpu inst = traced_record(s, g.source);
     Placement pl;
-    if (!copy_placement(s, g.source, inst, false, int3(0), float3(0.0), uint(s.origin_cell.w), pl))
+    int3 anchor = s.groups[inst.group].anchor_cell;
+    if (!copy_placement(s, g.source, inst, false, anchor, float3(0.0), uint(s.origin_cell.w), pl))
         return print;
-    print += print_of(i + 1, pl.translation) + inst.model;
+    print += print_of(i + 1, pl.translation) + print_of(i + 2, float3(anchor)) + inst.model;
     for (uint k = 0; k < 3; k++)
-        print += print_of(i + 2 + k, pl.linear[k]);
+        print += print_of(i + 3 + k, pl.linear[k]);
     return print;
 }
 
@@ -630,7 +632,7 @@ void weigh(uint lane: SV_GroupIndex)
     {
         uint i = base + lane;
         if (i < n)
-            print += entry_print(s, i);
+            print += copy_print(s, i);
         float w = 0.0;
         float2 mass = float2(0.0);
         if (i < n && root.entries[i].count > 0)

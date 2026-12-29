@@ -123,7 +123,7 @@ public struct ProducerStateGpu
     uint64_t blas;        ///< 0: none
     uint2 rt_key;         ///< hash of what its PTLAS instance was written with
     uint refused;         ///< emitted clusters its latest build refused
-    uint stable_frames;   ///< frames since its PTLAS instance was last written, saturating at 255
+    uint stable_frames;   ///< frames since it was last built, moved or shown, saturating at 255
 }
 
 /// What the GPU keeps of a tessellated entry from frame to frame, and its last figures.
