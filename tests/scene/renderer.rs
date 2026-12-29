@@ -120,6 +120,7 @@ fn empty_frames_and_scene_frames_submit_in_order() {
     assert_eq!(
         steps,
         [
+            "wait",
             "begin_frame",
             "write",
             "update_scenes",

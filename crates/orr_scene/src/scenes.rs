@@ -421,7 +421,8 @@ pub struct FrameStats {
     /// GPU passes of the frame's submits in order, consumer passes included; exactly timed in
     /// a frame begun with [`Scenes::set_exact_timing`] on.
     pub gpu: Vec<PassResult>,
-    /// Render-thread time per step: [`begin_frame`](Scenes::begin_frame), `write` (the consumer's
+    /// Render-thread time per step: `wait` (for the oldest frame in flight, the low latency sleep
+    /// and the display), the rest of [`begin_frame`](Scenes::begin_frame), `write` (the consumer's
     /// write phase), [`update_scenes`](Frame::update_scenes), [`raster_view`](Frame::raster_view),
     /// [`end`](Frame::end).
     pub cpu: Vec<(&'static str, Duration)>,
@@ -449,6 +450,14 @@ pub struct FrameStats {
     pub tessellation: TessellationStats,
     /// The detail the frame ran at.
     pub detail: DetailStats,
+}
+
+impl FrameStats {
+    /// Render-thread time the frame's steps worked, without what it waited.
+    pub fn cpu_work(&self) -> Duration {
+        let work = self.cpu.iter().filter(|(step, _)| *step != "wait");
+        work.map(|(_, d)| *d).sum()
+    }
 }
 
 /// The detail a frame ran at: the scales of the error thresholds geometry is chosen by
@@ -772,6 +781,8 @@ struct Core {
     /// The newest of [`Self::outputs`] times its passes exactly.
     exact_output: bool,
     stats: FrameStats,
+    /// Of the frames the last `begin_frame` found completed.
+    completed_stats: Vec<FrameStats>,
     high_water: u64,
     /// Frames begun now time their passes exactly.
     exact_timing: bool,
@@ -955,6 +966,7 @@ impl Scenes {
                 outputs: [None; 2],
                 exact_output: false,
                 stats: FrameStats::default(),
+                completed_stats: Vec::new(),
                 high_water: 0,
                 exact_timing: false,
                 mounts,
@@ -1806,6 +1818,12 @@ impl Scenes {
         &self.core.stats
     }
 
+    /// Figures of every frame the last [`begin_frame`](Self::begin_frame) found completed, oldest
+    /// first: none, one or several, and over all calls each frame once.
+    pub fn completed_stats(&self) -> &[FrameStats] {
+        &self.core.completed_stats
+    }
+
     /// Times every pass of the frames begun from now on exactly while `exact`, on every queue
     /// they use ([`orr_gpu::CommandList::set_exact_timing`]): their passes stop overlapping
     /// one another and the frames before and after, so such a frame takes longer, and each
@@ -1822,6 +1840,7 @@ impl Scenes {
     /// the loading thread.
     pub fn begin_frame(&mut self, desc: &FrameDesc<'_>) -> Result<Frame<'_>> {
         let started = Instant::now();
+        let mut waited = Duration::ZERO;
         // The loading thread ends only at `Msg::Stop`, so one that has ended panicked, and
         // nothing would load again.
         if self
@@ -1839,6 +1858,7 @@ impl Scenes {
             core.scene(*id)?;
             assert!(!desc.scenes[..i].contains(id), "{id:?} listed twice");
         }
+        core.completed_stats.clear();
         let frame = core.next_frame;
         let render = self.device.queue(QueueKind::Render).expect("render queue");
         while let Some(f) = core.in_flight.front() {
@@ -1848,7 +1868,9 @@ impl Scenes {
                 break;
             }
             let wait = orr_gpu::zone!("wait for frame");
+            let from = Instant::now();
             render.wait_while_completing(last, patience(&self.device))?;
+            waited += from.elapsed();
             drop(wait);
             let _zone = orr_gpu::zone!("read frame results");
             let mut f = core.in_flight.pop_front().unwrap();
@@ -1919,11 +1941,16 @@ impl Scenes {
                     (mesh.bytes - mesh.streamed).saturating_sub(mesh.budget);
             }
             core.completed_frame = f.id;
-            core.stats = f.stats;
+            core.completed_stats.push(f.stats);
+        }
+        if let Some(newest) = core.completed_stats.last() {
+            core.stats.clone_from(newest);
         }
         if let Some(latency) = desc.low_latency {
             let _zone = orr_gpu::zone!("low latency sleep");
+            let from = Instant::now();
             latency.sleep();
+            waited += from.elapsed();
         }
         core.next_frame += 1;
         let completed = core.completed_frame;
@@ -2139,7 +2166,7 @@ impl Scenes {
             after_output: None,
             exclusive: false,
             updated: false,
-            cpu: vec![("begin_frame", now - started)],
+            cpu: vec![("wait", waited), ("begin_frame", now - started - waited)],
             step_start: now,
             scatter: Default::default(),
             latency: desc.low_latency.cloned(),
@@ -2669,6 +2696,12 @@ impl<'a> Frame<'a> {
         if let Some(latency) = &self.latency {
             latency.marker(self.id, marker);
         }
+    }
+
+    /// Counts `waited`, which ended now, as waiting instead of as the step that is under way.
+    pub fn count_wait(&mut self, waited: Duration) {
+        self.cpu[0].1 += waited;
+        self.step_start += waited;
     }
 
     fn step(&mut self, name: &'static str) {

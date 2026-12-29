@@ -1275,13 +1275,13 @@ fn cpu_sweep(device: &'static Device, pack: &Arc<[u8]>, args: &Args) {
     let mut total = 0.0;
     for (name, v) in steps {
         let m = median(v.clone());
-        if name != "begin_frame" && name != "write" {
+        if !["wait", "begin_frame", "write"].contains(&name) {
             total += m;
         }
         println!("{name:>14} {m:>8.3} {:>8.3}", percentile(v, 0.95));
     }
     println!(
-        "{:>14} {total:>8.3} (begin_frame and write excluded)",
+        "{:>14} {total:>8.3} (wait, begin_frame and write excluded)",
         "sum"
     );
 }
