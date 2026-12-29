@@ -282,49 +282,51 @@ impl Stage {
 /// Frames rendered after the last detail has landed, before the first picture.
 const LAST_FRAMES: u64 = 16;
 
-/// Whether what the frames ask for has come.
+/// Whether what the frames ask for has come. Some rays ask for a tile that no other did, in frame
+/// after frame, so it has when little more comes, not when nothing does.
 struct Streaming {
-    /// Frames since something was loading or asked for.
-    quiet: u32,
-    since: Option<Instant>,
-    /// When the log last said what the wait is for.
-    told: Instant,
+    since: Instant,
+    /// Frames since the last count, and what had landed then.
+    frames: u32,
+    landed: u32,
+    done: bool,
 }
 
 impl Default for Streaming {
     fn default() -> Self {
         Self {
-            quiet: 0,
-            since: None,
-            told: Instant::now(),
+            since: Instant::now(),
+            frames: 0,
+            landed: 0,
+            done: false,
         }
     }
 }
 
 impl Streaming {
-    /// Frames a request takes to be made and answered, at most, so that a quiet one says nothing.
-    const QUIET: u32 = 12;
-    /// How often a wait says what it is for.
-    const TELL: Duration = Duration::from_secs(10);
+    /// Frames from a count to the next: more than a request takes to be made and answered.
+    const FRAMES: u32 = 16;
+    /// The share of what is resident that may land between two counts.
+    const FEW: f32 = 0.001;
 
-    /// Takes a frame's figures, and returns whether nothing has been on its way for a while.
+    /// Takes a frame's figures, and returns whether what it shows has its detail.
     fn landed(&mut self, stats: &ResidencyStats) -> bool {
-        let since = *self.since.get_or_insert_with(Instant::now);
-        let loading = stats.classes.iter().any(|c| c.loading_bytes > 0);
-        let asked = stats.loads > 0 || stats.waiting > 0 || stats.pending_cuts > 0;
-        self.quiet = if loading || asked { 0 } else { self.quiet + 1 };
-        if self.told.elapsed() > Self::TELL {
-            self.told = Instant::now();
-            log::info!("waiting for detail: {stats:?}");
+        self.frames += 1;
+        if self.done || self.frames < Self::FRAMES {
+            return self.done;
         }
-        if self.quiet == Self::QUIET {
-            log::info!(
-                "all detail has landed after {:.1} s, {} MB read",
-                since.elapsed().as_secs_f32(),
-                stats.bytes_read / 1_000_000
-            );
-        }
-        self.quiet >= Self::QUIET
+        let resident: u32 = stats.classes.iter().map(|c| c.resident_units).sum();
+        let came = stats.landed - self.landed;
+        (self.frames, self.landed) = (0, stats.landed);
+        self.done = stats.pending_cuts == 0 && came as f32 <= Self::FEW * resident as f32;
+        log::info!(
+            "{} after {:.1} s: {came} of {resident} pieces came in the last {} frames, {} MB read",
+            if self.done { "detailed" } else { "loading" },
+            self.since.elapsed().as_secs_f32(),
+            Self::FRAMES,
+            stats.bytes_read / 1_000_000
+        );
+        self.done
     }
 }
 
