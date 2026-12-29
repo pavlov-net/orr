@@ -157,16 +157,16 @@ public uint visible_instance(SceneRoot* s, VisibleClusterGpu c)
 public static const uint NO_CLUSTER = 0xffffffffu;
 
 /// Visibility buffer words: reverse-Z f32 depth in the high word, and in the low one the triangle
-/// (7 bits) below what the pixel shows. With VISIBILITY_DRAWN that is a visible cluster the raster
-/// drew, by its place among the drawn ones (24 bits). Without, it is what the pixel's own camera ray
-/// hit, whose visible cluster is the pixel's, and the bits hold the surface bins of the front and the
-/// back of its material (8 bits each). 0 = no geometry.
+/// (7 bits) below what the pixel shows (25 bits). From VISIBILITY_DRAWN on that is a visible cluster
+/// the raster drew, by its place among the drawn ones. Below, it is what the pixel's own camera ray
+/// hit, whose visible cluster is the pixel's, by the surface bins of the front and the back of its
+/// material (8 bits each). 0 = no geometry.
 [Host] static const uint VISIBLE_CLUSTER_SHIFT = 7;
-/// The word names a visible cluster the raster drew, which wins a pixel from a camera ray's at the
-/// same depth.
-[Host] static const uint VISIBILITY_DRAWN = 1u << 31;
+/// The 25 bits of the first visible cluster the raster drew: above every camera ray's, so that a
+/// drawn cluster wins a pixel from a ray's hit at the same depth.
+[Host] static const uint VISIBILITY_DRAWN = 1u << 16;
 /// How many of a view's drawn visible clusters the words can name.
-[Host] public static const uint VISIBLE_DRAWN_MAX = 1u << 24;
+[Host] public static const uint VISIBLE_DRAWN_MAX = (1u << 25) - VISIBILITY_DRAWN;
 
 uint64_t depth_word(float depth, uint shown)
 {
@@ -184,7 +184,7 @@ public uint first_drawn(GBufferGpu g)
 /// cluster `visible`, which the raster drew.
 public uint64_t visibility_word(GBufferGpu g, float depth, uint visible, uint triangle)
 {
-    return depth_word(depth, VISIBILITY_DRAWN | ((visible - first_drawn(g)) << VISIBLE_CLUSTER_SHIFT) | triangle);
+    return depth_word(depth, ((VISIBILITY_DRAWN + visible - first_drawn(g)) << VISIBLE_CLUSTER_SHIFT) | triangle);
 }
 
 /// The visibility word of a pixel whose camera ray hit triangle `triangle` of the pixel's own visible
@@ -199,9 +199,9 @@ public uint64_t camera_word(float depth, uint triangle, uint front, uint back)
 /// where the raster drew it, whose visible cluster names the material.
 public bool visibility_bins(uint64_t w, out uint2 bins)
 {
-    uint shown = uint(w);
-    bins = uint2(shown >> VISIBLE_CLUSTER_SHIFT, shown >> (VISIBLE_CLUSTER_SHIFT + 8)) & 0xff;
-    return (shown & VISIBILITY_DRAWN) == 0;
+    uint shown = uint(w) >> VISIBLE_CLUSTER_SHIFT;
+    bins = uint2(shown, shown >> 8) & 0xff;
+    return shown < VISIBILITY_DRAWN;
 }
 
 /// The reverse-Z depth of visibility word `w`.
@@ -214,10 +214,8 @@ public float visibility_depth(uint64_t w)
 /// of `g.extent.x`.
 public uint visibility_cluster(GBufferGpu g, uint index, uint64_t w)
 {
-    uint shown = uint(w);
-    if ((shown & VISIBILITY_DRAWN) == 0)
-        return index;
-    return first_drawn(g) + ((shown & ~VISIBILITY_DRAWN) >> VISIBLE_CLUSTER_SHIFT);
+    uint shown = uint(w) >> VISIBLE_CLUSTER_SHIFT;
+    return shown < VISIBILITY_DRAWN ? index : first_drawn(g) + shown - VISIBILITY_DRAWN;
 }
 
 /// The triangle, in its visible cluster, of visibility word `w`.

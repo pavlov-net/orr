@@ -956,6 +956,69 @@ fn a_placement_past_the_devices_partitions_is_refused_and_leaves_the_scene_as_it
     assert_clean_on(&limited);
 }
 
+/// On a device without a PTLAS, a visible cluster's instance index still tells a copy, below
+/// `producer_base`, from a producer entry.
+#[test]
+fn copies_and_producers_have_indices_of_their_own_without_a_ptlas() {
+    let _serial = serial();
+    let untraced = limited_device(0);
+    assert_eq!(untraced.caps().cluster.max_partitions, 0);
+    {
+        let mut scenes = Scenes::new(&untraced, &renderer_desc()).unwrap();
+        let (_workers, quad) = tests::scene::mount_quad(&mut scenes);
+        let s = scenes.create_scene(&SceneDesc::default()).unwrap();
+        let list = [s];
+        let mut f = scenes
+            .begin_frame(&FrameDesc {
+                time: FrameTime::default(),
+                scenes: &list,
+                low_latency: None,
+            })
+            .unwrap();
+        let mut w = f.scene(s).unwrap();
+        let group = w
+            .create_transform_group(&TransformGroupDesc {
+                count: 1,
+                writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
+                anchor: DVec3::ZERO,
+            })
+            .unwrap();
+        w.transforms(group, 0, 1)
+            .unwrap()
+            .fill(Affine3::IDENTITY.into());
+        let copies = w
+            .add_instances(&InstancesDesc {
+                model: quad,
+                copies: 1,
+                transforms: group,
+                first: 0,
+                pose: None,
+                material_set: None,
+                flags: InstanceFlags::RASTER,
+                rt_range: 0.0,
+                animation_range: 0.0,
+                user_tag: 0,
+            })
+            .unwrap();
+        let producer = ProducerDesc {
+            flags: InstanceFlags::RASTER,
+            ..ProducerDesc::default()
+        };
+        w.set_producer(ProducerId(5), Some(&producer)).unwrap();
+        let entry = w.producer_entry(ProducerId(5)).unwrap();
+        drop(w);
+        let mut root = GpuPtr::NULL;
+        f.update_scenes(&mut |c| root = c.root).unwrap();
+        wait_on(&untraced, f.end(&[]).unwrap());
+        let root = read_buffer_on::<SceneRoot>(&untraced, root, 1)[0];
+        assert!(copies.first + copies.count <= root.part_base);
+        assert_eq!(root.part_base, root.producer_base);
+        assert!(root.producer_base + entry < root.proxy_base);
+    }
+    assert_clean_on(&untraced);
+}
+
 /// On a device whose PTLAS is full, a light proxy takes the instance a cleared producer left
 /// reserved and a medium proxy the one a cleared light did. The PTLAS then holds as many
 /// instances as before, with the proxies after the producers and the lights after the proxies

@@ -547,8 +547,8 @@ public bool box_occluded(ViewConstants* v, Hzb hzb, Placement p, float3 lo, floa
     return nearest < farthest;
 }
 
-/// The triangles of cluster `c` of slot copy `copy`, of material `m`, the alpha bin draws: from the returned index to
-/// `tri_count`. Linked surfaces with an alpha test run their coverage on every triangle, and
+/// The triangles of cluster `c` of slot copy `copy`, of material `m`, the alpha bin draws: from the
+/// returned index to `tri_count`. Linked surfaces with an alpha test run their coverage on every triangle, and
 /// a fading copy and a cluster of cards, whose micromap holds its leaves whatever its material,
 /// go through the alpha bin whole.
 public uint alpha_start(SceneRoot* s, uint copy, MaterialGpu* m, Cluster c)

@@ -237,7 +237,10 @@ pub fn visible_clusters(view: &crate::RasterView) -> Vec<VisibleCluster> {
     };
     // A drawn pixel does not say whether its ray hit.
     let written: Vec<bool> = (0..clusters.len())
-        .map(|i| (traced.get(i)).is_none_or(|&w| w != 0 && w as u32 & VISIBILITY_DRAWN == 0))
+        .map(|i| {
+            (traced.get(i))
+                .is_none_or(|&w| w != 0 && w as u32 >> VISIBLE_CLUSTER_SHIFT < VISIBILITY_DRAWN)
+        })
         .collect();
 
     let root: crate::SceneRoot = read_buffer(view.scene, 1)[0];
@@ -283,8 +286,8 @@ pub fn visible_clusters(view: &crate::RasterView) -> Vec<VisibleCluster> {
 /// The index in [`visible_clusters`] of what visibility word `word` of the pixel at `index` in rows of
 /// `g` shows, as `orr_scene.gbuffer`'s `visibility_cluster` finds it.
 pub fn visibility_cluster(g: &crate::GBufferGpu, index: usize, word: u64) -> usize {
-    let shown = word as u32;
-    if shown & VISIBILITY_DRAWN == 0 {
+    let shown = word as u32 >> VISIBLE_CLUSTER_SHIFT;
+    if shown < VISIBILITY_DRAWN {
         return index;
     }
     let first = if g.traced != 0 {
@@ -292,7 +295,7 @@ pub fn visibility_cluster(g: &crate::GBufferGpu, index: usize, word: u64) -> usi
     } else {
         0
     };
-    first + ((shown & !VISIBILITY_DRAWN) >> VISIBLE_CLUSTER_SHIFT) as usize
+    first + (shown - VISIBILITY_DRAWN) as usize
 }
 
 /// Copies `region` of `t` back to the CPU, tightly packed, after all work submitted so far.
