@@ -75,12 +75,6 @@ with `.md` in place of the trailing slash (`/guides/scenes.md`, and `/index.md` 
 page), and an [`llms.txt`](https://llmstxt.org/) that lists the pages in sidebar order.
 `src/llms.ts` and the routes in `src/pages/` write them, so a new page needs nothing more.
 
-## Link previews
-
-Sites that show a preview beside a link to a page, such as X, take its picture from the page's
-`og:image` tag. Every page names the same one, `/card.png`, which `src/pages/card.png.ts` draws from
-the logo in `src/assets/logo-dark.svg` when the site builds, since X doesn't take SVG.
-
 ## Versions
 
 orr.graphics serves a build of the site for each version, each from a folder of its own: main's

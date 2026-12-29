@@ -5,7 +5,10 @@ import { card } from "../card.ts";
 
 const logoWidth = 720;
 
-/** The picture sites show beside a link to any page: the logo on the dark theme's background. */
+/**
+ * The picture sites show beside a link to any page: the logo on the dark theme's background. A PNG,
+ * since X takes no SVG.
+ */
 export const GET: APIRoute = async () => {
   const drawn = await sharp(Buffer.from(logo), { density: 300 })
     .resize({ width: logoWidth })
