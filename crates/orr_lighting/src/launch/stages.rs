@@ -333,15 +333,11 @@ impl Table {
     fn first_launch(&self, source: u32) -> Launched {
         // An update path may start in the interiors around its surface.
         let eye = (self.eye_interior).filter(|_| source == PATH_SOURCE_UPDATE);
+        // It leaves its gather to the launch that records its vertex.
+        let gather = self.gather.filter(|_| source != PATH_SOURCE_UPDATE);
         Launched {
             traces: false,
-            calls: calls([
-                self.first,
-                self.first_hair,
-                eye,
-                self.gather,
-                self.emitter_view,
-            ]),
+            calls: calls([self.first, self.first_hair, eye, gather, self.emitter_view]),
         }
     }
 
