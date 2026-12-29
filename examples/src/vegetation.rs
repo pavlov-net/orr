@@ -59,8 +59,8 @@ use orr::lighting::{
 use orr::math::camera::rh::view;
 use orr::math::{Affine3, DVec3, Mat3, Mat4, UVec2, Vec3};
 use orr::output::{
-    DisplayRequest, Exposure, Reconstruction, ScreenshotRequest, UpscaleMode, UpscaleQuality,
-    ViewOutput,
+    DisplayRequest, Exposure, Reconstruction, ScreenshotRequest, Srgb8Image, UpscaleMode,
+    UpscaleQuality, ViewOutput,
 };
 use orr::pack::material::{Material, slot};
 use orr::pack::mesh::MeshInfo;
@@ -88,7 +88,7 @@ use crate::mesh::MeshBuilder;
 use crate::shaders::types::Meadow;
 use crate::shaders::{fireflies, glow, slab, sway, terrain};
 use crate::window::Window;
-use crate::{Capture, Options, Workers, breeze, device, entry_head, fixed_time, gray_png};
+use crate::{Options, Workers, breeze, device, entry_head, fixed_time, gray_png};
 
 mod lakeside;
 
@@ -1801,7 +1801,7 @@ fn compute(renderer: &mut Renderer, module: &'static orr::gpu::ShaderModule) -> 
 
 /// What a run collected: per script, the figures of each frame it rendered.
 pub struct Run {
-    pub capture: Option<Capture>,
+    pub capture: Option<Srgb8Image>,
     pub scripts: Vec<(Script, Vec<Sample>)>,
     pub tree_count: u32,
     pub peak_resident_texture_bytes: u64,
@@ -2216,7 +2216,7 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
     let capture = last
         .filter(|_| options.headless)
         .and_then(|(id, _)| renderer.screenshots(scene.history, id).pop())
-        .map(|shot| Capture::from_screenshot(&shot));
+        .map(|shot| shot.srgb8());
     if let Some(arena) = renderer.view_arena_report(scene.history) {
         log::info!(
             "view targets take {:.1} MiB, {:.1} MiB unaliased",

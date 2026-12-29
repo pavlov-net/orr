@@ -273,7 +273,8 @@ fn display_follows_feed_request_and_window() {
     // Resizes reach the backbuffer on the next frame.
     for size in [(900, 500), (420, 700), (640, 400)] {
         window.resize(size.0, size.1);
-        display.window_extent().set(window.client_size());
+        let extent = display.window_extent().unwrap();
+        extent.set(window.client_size());
         frames(&mut display, &mut window, 3);
     }
 

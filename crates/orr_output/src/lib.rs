@@ -34,8 +34,15 @@
 //! [`DisplayFrame`] it opens; the present thread composes the UI layer, runs frame generation
 //! through a [`FrameGenerationBackend`] at [`FrameGenerationMode`], and presents. Combine a
 //! [`DisplayRequest`] with OS monitor metadata from [`window`] to obtain a [`ResolvedDisplay`].
-//! Use [`ScreenshotRequest`] to capture a [`Screenshot`], and [`Accumulator`] to average a still
-//! view across frames.
+//! Use [`Accumulator`] to average a still view across frames.
+//!
+//! # Exporting images and films
+//!
+//! A view's [`ScreenshotRequest`] captures one frame as a [`Screenshot`], of what the display shows
+//! or of the scene's own light, which [`Screenshot::save`] writes as PNG or EXR. A [`Recording`]
+//! writes frame after frame as a video or as numbered PNGs, with what each took to render, from a
+//! [`Display::offscreen`], which shows its frames to the application as [`DisplayImage`]s in place of
+//! a window.
 //!
 //! # Backends and feature flags
 //!
@@ -59,6 +66,7 @@ mod display;
 #[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
 mod dlss_backend;
 mod dof;
+mod export;
 mod exposure;
 mod fft_glare;
 mod frame_generation;
@@ -84,7 +92,6 @@ mod pcl_stats;
 mod present;
 mod reconstruction;
 mod relight;
-mod screenshot;
 mod ui;
 mod upscale;
 mod view;
@@ -97,6 +104,10 @@ mod shaders {
 pub use accumulate::{Accumulated, AccumulatedImage, Accumulator};
 pub use display::{CalibrationPattern, DisplayRequest, PatternLevels, ResolvedDisplay};
 pub use dof::{DepthOfFieldPass, DofHoleMask, DofPath};
+pub use export::{
+    DisplayImage, FrameTimes, Recorded, Recording, RecordingDesc, Screenshot, ScreenshotRequest,
+    Srgb8Image,
+};
 pub use exposure::{
     AutoExposure, CompensationCurve, Exposure, ExposureTelemetry, Grade, GradeCurve, LocalExposure,
     MID_GRAY, MeterWeights, Physiological, SkyTelemetry, ev100_from_exposure, ev100_from_luminance,
@@ -135,7 +146,6 @@ pub use reconstruction::{
     GuideReads, Reconstruction, ReconstructionBackend, ReconstructionFeature, ReconstructionInputs,
     ReconstructionMode, ReconstructionSupport, UpscaleMode, UpscaleQuality,
 };
-pub use screenshot::{Screenshot, ScreenshotRequest};
 pub use ui::{UiLayer, UiPass};
 pub use upscale::{UpscaleBackend, UpscaleFeature, UpscaleInputs};
 pub use view::{GlareMethod, OutputDebug, PostQuality, ViewOutput};
@@ -162,6 +172,14 @@ pub enum Error {
     #[cfg(all(feature = "oidn", not(target_vendor = "apple")))]
     #[error(transparent)]
     Oidn(#[from] orr_oidn::Error),
+    /// A [`Recording`] of the file can't be made or went wrong.
+    #[error("recording {}: {problem}", path.display())]
+    Recording {
+        /// The film's file.
+        path: std::path::PathBuf,
+        /// What is wrong.
+        problem: String,
+    },
     /// The device or system lacks something frame generation needs.
     #[error("frame generation needs {0}")]
     FrameGenerationUnavailable(&'static str),

@@ -1,13 +1,13 @@
-//! A window's display: the encoded backbuffer, UI layer and generated images per frame in
-//! flight on the render thread, frame generation recorded into the frame, and a present
-//! thread that owns the swapchain, composes the UI over each presented image and presents
-//! it.
+//! A display, a window's or one in memory: the encoded backbuffer, UI layer and generated images
+//! per frame in flight on the render thread, frame generation recorded into the frame, and a
+//! present thread that owns the swapchain, or an offscreen display's images, composes the UI over
+//! each presented image and presents it.
 
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use orr_gpu::{
     self, Allocation, CommandList, Device, Format, GpuBusy, Hazards, HdrMetadata, ImageSlots,
@@ -20,6 +20,7 @@ use orr_scene::ViewDesc as SceneView;
 use orr_window::{DisplayFeed, DisplayWatch};
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 
+use crate::export::{DisplayImage, Offscreen};
 use crate::frame_generation::{DynamicCount, min_interval_us};
 use crate::passes::ComposeKernel;
 use crate::{
@@ -28,9 +29,6 @@ use crate::{
     FrameGenerationMode, InterpolationCheck, ResolvedDisplay, Result, UiLayer, UiPass,
 };
 
-/// How long the present thread waits for a compose root's previous submit, which is a frame
-/// slot's worth of frames old, or for a frame's generated images.
-const ROOT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Swapchain images without frame generation; with it, at least the largest batch plus one.
 const MIN_IMAGES: u32 = 5;
 /// Frames whose cost the present thread reports and `Dynamic` has not read yet.
@@ -40,18 +38,18 @@ const FG_PASS: &str = "frame_generation";
 /// The pass each UI paint records under, which `Dynamic` reads its cost from.
 pub const UI_PASS: &str = "ui";
 
-/// A window's display target. The render thread draws each frame into the frame slot
-/// [`Display::begin_frame`] returns and hands it over with [`Display::present`]; the present
-/// thread then acquires a swapchain image, blends the frame's UI layer over the backbuffer
-/// into it on the Present queue and presents it, so the render thread never presents. With
-/// frame generation on, the frame's generated images are presented before it, each with
-/// the UI composed over it, as one metered batch.
+/// A window's display target, or one in memory ([`Display::offscreen`]). The render thread draws
+/// each frame into the frame slot [`Display::begin_frame`] returns and hands it over with
+/// [`Display::present`]; the present thread then acquires a swapchain image, blends the frame's UI
+/// layer over the backbuffer into it on the Present queue and presents it, so the render thread
+/// never presents. With frame generation on, the frame's generated images are presented before it,
+/// each with the UI composed over it, as one metered batch.
 ///
 /// The encoding and luminance are resolved at every [`begin_frame`](Self::begin_frame) from the
 /// request, what the OS last reported for the window and the formats the surface offers; an
 /// encoding change takes effect on that frame.
 pub struct Display {
-    window_extent: WindowExtent,
+    extent: Extent,
     request: DisplayRequest,
     feed: Option<DisplayFeed>,
     /// What the last `begin_frame` logged.
@@ -59,6 +57,8 @@ pub struct Display {
     _watch: Option<DisplayWatch>,
     slots: Vec<Slot>,
     begun: Option<Begun>,
+    /// Told of each frame handed to the present thread, and when the frame began.
+    watcher: Option<Sender<(u64, Instant)>>,
     latency: Option<LowLatency>,
     /// The consumer's low-latency request: on, boost.
     low_latency: (bool, bool),
@@ -76,6 +76,12 @@ pub struct Display {
     device: Device,
     #[cfg(all(windows, feature = "pcl-stats"))]
     _pcl_stats: Option<crate::pcl_stats::Session>,
+}
+
+/// Where a display takes its size from.
+enum Extent {
+    Window(WindowExtent),
+    Fixed([u32; 2]),
 }
 
 /// Frame generation on this display.
@@ -153,22 +159,23 @@ struct FgView {
 
 /// An image in one of the swapchain's encodings: the UI-free backbuffer compose writes, or
 /// a generated image frame generation writes.
-struct Encoded {
-    texture: Texture,
-    storage: StorageImageIndex,
+pub(crate) struct Encoded {
+    pub(crate) texture: Texture,
+    pub(crate) storage: StorageImageIndex,
     sampled: TextureIndex,
     encoding: OutputFormat,
     _slots: ImageSlots,
 }
 
 impl Encoded {
-    fn fits(&self, encoding: OutputFormat, extent: [u32; 2]) -> bool {
+    pub(crate) fn fits(&self, encoding: OutputFormat, extent: [u32; 2]) -> bool {
         self.encoding == encoding && self.texture.desc().extent[..2] == extent
     }
 }
 
 struct Begun {
     frame: u64,
+    at: Instant,
     slot: usize,
     display: ResolvedDisplay,
     extent: [u32; 2],
@@ -178,11 +185,11 @@ struct Begun {
 }
 
 /// A frame handed to the present thread.
-struct Job {
-    frame: u64,
+pub(crate) struct Job {
+    pub(crate) frame: u64,
     slot: usize,
-    after: TimelinePoint,
-    display: ResolvedDisplay,
+    pub(crate) after: TimelinePoint,
+    pub(crate) display: ResolvedDisplay,
     mode: PresentMode,
     source: Option<TextureIndex>,
     /// The UI layers the frame drew: one for every presented image, or one per presented
@@ -359,7 +366,8 @@ pub struct Presented {
     /// The id passed to [`Display::begin_frame`].
     pub frame: u64,
     /// The swapchain's present id of the frame's own image; `None` when it was not
-    /// presented (the window was minimized, or the surface stopped offering its encoding).
+    /// presented (the window was minimized, or the surface stopped offering its encoding), and
+    /// from an offscreen display.
     pub present_id: Option<u64>,
     /// Generated images presented before it.
     pub generated: u32,
@@ -397,16 +405,80 @@ impl Display {
                 ..SwapchainDesc::default()
             },
         )?;
-        let latency = swapchain.latency();
-        let window_extent = swapchain.window_extent();
+        let extent = Extent::Window(swapchain.window_extent());
+        let mut made = Self::with_screen(
+            gpu,
+            Screen::Window {
+                latency: swapchain.latency(),
+                swapchain,
+                format: None,
+            },
+            extent,
+            request,
+            frames_in_flight,
+        )?;
+        (made._watch, made.feed) = match DisplayWatch::new(window) {
+            Ok((watch, feed)) => (Some(watch), Some(feed)),
+            Err(e) => {
+                log::warn!("not watching the OS's display state, so presenting SDR: {e}");
+                (None, Some(DisplayFeed::hdr_off()))
+            }
+        };
+        #[cfg(all(windows, feature = "pcl-stats"))]
+        {
+            made._pcl_stats = made.latency.as_ref().map(crate::pcl_stats::Session::start);
+        }
+        Ok(made)
+    }
+
+    /// A display of `extent` pixels in memory: frames draw into it as into a window's, UI
+    /// included, and each frame's image comes out of the returned receiver, in order. It resolves
+    /// from `request` alone and offers every encoding. Fails if the device was created without
+    /// [`QueueRequest::present`](orr_gpu::QueueRequest::present).
+    ///
+    /// No frame is dropped: once `images` of them (at least 1) are held or not yet received, the
+    /// display waits for one to be dropped, and with it the frames after, so receive on another
+    /// thread than the one that renders. Once the receiver is gone, frames go nowhere.
+    /// An image that fails ends the receiver's, and the next [`Self::begin_frame`] says why.
+    /// It has no frame generation, which paces images for a screen.
+    pub fn offscreen(
+        gpu: &Device,
+        extent: [u32; 2],
+        request: &DisplayRequest,
+        frames_in_flight: u32,
+        images: u32,
+    ) -> Result<(Self, Receiver<DisplayImage>)> {
+        if gpu.queue(QueueKind::Present).is_none() {
+            return Err(Error::Thread("no Present queue on the device".into()));
+        }
+        let (screen, received) = Offscreen::new(gpu, extent, images);
+        let display = Self::with_screen(
+            gpu,
+            Screen::Offscreen(screen),
+            Extent::Fixed(extent),
+            request,
+            frames_in_flight,
+        )?;
+        Ok((display, received))
+    }
+
+    /// A display that presents to `screen`, with no word from the OS.
+    fn with_screen(
+        gpu: &Device,
+        screen: Screen,
+        extent: Extent,
+        request: &DisplayRequest,
+        frames_in_flight: u32,
+    ) -> Result<Self> {
+        let latency = screen.latency().cloned();
         let compose = ComposeKernel::new(gpu)?;
         let n = frames_in_flight.max(1) as usize;
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 pending: vec![false; n],
                 released: vec![None; n],
-                supported: swapchain.supported_formats().to_vec(),
-                refresh: swapchain.refresh(),
+                supported: screen.supported_formats().to_vec(),
+                refresh: screen.refresh(),
                 presented: None,
                 compose: VecDeque::new(),
                 error: None,
@@ -418,32 +490,21 @@ impl Display {
             let shared = Arc::clone(&shared);
             let presenter = Presenter {
                 device: gpu.clone(),
-                swapchain,
-                latency: latency.clone(),
+                screen,
                 compose,
                 roots: Vec::from_fn(n, |_| Vec::new()),
-                format: None,
             };
             std::thread::Builder::new()
                 .name("orr present".into())
                 .spawn(move || presenter.run(&rx, &shared))
                 .map_err(|e| Error::Thread(e.to_string()))?
         };
-        #[cfg(all(windows, feature = "pcl-stats"))]
-        let pcl_stats = latency.as_ref().map(crate::pcl_stats::Session::start);
-        let (watch, feed) = match DisplayWatch::new(window) {
-            Ok((watch, feed)) => (Some(watch), Some(feed)),
-            Err(e) => {
-                log::warn!("not watching the OS's display state, so presenting SDR: {e}");
-                (None, Some(DisplayFeed::hdr_off()))
-            }
-        };
         Ok(Self {
-            window_extent,
+            extent,
             request: *request,
-            feed,
+            feed: None,
             logged: None,
-            _watch: watch,
+            _watch: None,
             slots: Vec::from_fn(n, |_| Slot {
                 backbuffer: None,
                 ui: Vec::new(),
@@ -457,6 +518,7 @@ impl Display {
                 recorded: 0,
             }),
             begun: None,
+            watcher: None,
             latency,
             low_latency: (false, false),
             applied_latency: None,
@@ -471,13 +533,24 @@ impl Display {
             thread: Some(thread),
             device: gpu.clone(),
             #[cfg(all(windows, feature = "pcl-stats"))]
-            _pcl_stats: pcl_stats,
+            _pcl_stats: None,
         })
     }
 
-    /// The window's size, from any thread. A Wayland window needs [`WindowExtent::set`].
-    pub fn window_extent(&self) -> &WindowExtent {
-        &self.window_extent
+    /// The id of each frame handed to [`Self::present`] from now on, and when the frame began.
+    pub(crate) fn watch_frames(&mut self) -> Receiver<(u64, Instant)> {
+        let (watcher, frames) = mpsc::channel();
+        self.watcher = Some(watcher);
+        frames
+    }
+
+    /// The window's size, from any thread; `None` for an offscreen display. A Wayland window needs
+    /// [`WindowExtent::set`].
+    pub fn window_extent(&self) -> Option<&WindowExtent> {
+        match &self.extent {
+            Extent::Window(extent) => Some(extent),
+            Extent::Fixed(_) => None,
+        }
     }
 
     /// What the consumer last asked of the display.
@@ -534,6 +607,9 @@ impl Display {
         if mode == FrameGenerationMode::Off {
             self.fg = None;
             return Ok(());
+        }
+        if matches!(self.extent, Extent::Fixed(_)) {
+            return Err(Error::FrameGenerationUnavailable("a window"));
         }
         let kept = self.fg.as_ref().map(|fg| &*fg.backend);
         let max_generated = kept
@@ -663,7 +739,11 @@ impl Display {
             self.applied_latency = Some(mode);
         }
 
-        let Some(extent) = self.window_extent.get() else {
+        let extent = match &self.extent {
+            Extent::Window(extent) => extent.get(),
+            Extent::Fixed(extent) => Some(*extent),
+        };
+        let Some(extent) = extent else {
             return Ok(None);
         };
         let s = &mut self.slots[slot];
@@ -699,6 +779,7 @@ impl Display {
         s.recorded = 0;
         self.begun = Some(Begun {
             frame,
+            at: Instant::now(),
             slot,
             display,
             extent,
@@ -950,6 +1031,10 @@ impl Display {
             self.shared.lock().pending[b.slot] = false;
             return Err(Error::Thread("the present thread has stopped".into()));
         }
+        if let Some(watcher) = &self.watcher {
+            // The recording may be over.
+            let _ = watcher.send((b.frame, b.at));
+        }
         Ok(())
     }
 
@@ -1021,7 +1106,12 @@ fn presented_images(
         .collect()
 }
 
-fn encoded(gpu: &Device, encoding: OutputFormat, extent: [u32; 2], name: &str) -> Result<Encoded> {
+pub(crate) fn encoded(
+    gpu: &Device,
+    encoding: OutputFormat,
+    extent: [u32; 2],
+    name: &str,
+) -> Result<Encoded, orr_gpu::Error> {
     let format = match encoding {
         OutputFormat::Sdr => Format::Bgra8Unorm,
         OutputFormat::Hdr10Pq => Format::A2b10g10r10Unorm,
@@ -1049,14 +1139,52 @@ fn encoded(gpu: &Device, encoding: OutputFormat, extent: [u32; 2], name: &str) -
 /// The present thread's state.
 struct Presenter {
     device: Device,
-    swapchain: Swapchain,
-    latency: Option<LowLatency>,
+    screen: Screen,
     compose: ComposeKernel,
     /// Per frame slot, one compose root per presented image, with the submit that last
     /// read it.
     roots: Vec<Vec<(ComposeRoot, Option<TimelinePoint>)>>,
-    /// The encoding and metadata last given to the swapchain.
-    format: Option<(OutputFormat, Option<HdrMetadata>)>,
+}
+
+/// Where the present thread presents to.
+enum Screen {
+    Window {
+        swapchain: Swapchain,
+        latency: Option<LowLatency>,
+        /// The encoding and metadata last given to the swapchain.
+        format: Option<(OutputFormat, Option<HdrMetadata>)>,
+    },
+    Offscreen(Offscreen),
+}
+
+impl Screen {
+    fn latency(&self) -> Option<&LowLatency> {
+        match self {
+            Self::Window { latency, .. } => latency.as_ref(),
+            Self::Offscreen(_) => None,
+        }
+    }
+
+    fn supported_formats(&self) -> &[OutputFormat] {
+        match self {
+            Self::Window { swapchain, .. } => swapchain.supported_formats(),
+            Self::Offscreen(_) => &[
+                OutputFormat::Sdr,
+                OutputFormat::Hdr10Pq,
+                OutputFormat::ScRgb,
+            ],
+        }
+    }
+
+    fn refresh(&self) -> Refresh {
+        match self {
+            Self::Window { swapchain, .. } => swapchain.refresh(),
+            Self::Offscreen(_) => Refresh {
+                interval: None,
+                variable: false,
+            },
+        }
+    }
 }
 
 impl Presenter {
@@ -1064,7 +1192,12 @@ impl Presenter {
         orr_gpu::name_thread!("orr present");
         while let Ok(job) = jobs.recv() {
             let result = self.present(&job);
-            let refresh = self.swapchain.refresh();
+            if let (Err(e), Screen::Offscreen(screen)) = (&result, &mut self.screen) {
+                // What reads the images may notice before the next `begin_frame` returns it.
+                log::error!("frame {} has no image: {e}", job.frame);
+                screen.end();
+            }
+            let refresh = self.screen.refresh();
             let mut state = shared.lock();
             state.pending[job.slot] = false;
             match result {
@@ -1080,7 +1213,7 @@ impl Presenter {
                 }
                 Err(e) => state.error = Some(e),
             }
-            let supported = self.swapchain.supported_formats();
+            let supported = self.screen.supported_formats();
             if state.supported != supported {
                 state.supported = supported.to_vec();
             }
@@ -1100,7 +1233,7 @@ impl Presenter {
     }
 
     fn mark(&self, frame: u64, marker: LatencyMarker) {
-        if let Some(l) = &self.latency {
+        if let Some(l) = self.screen.latency() {
             l.marker(frame, marker);
         }
     }
@@ -1117,26 +1250,42 @@ impl Presenter {
             encoding,
             extent: [0; 2],
         };
-        let format = (encoding, job.display.hdr_metadata());
-        if self.format != Some(format) {
-            if !self.swapchain.supported_formats().contains(&encoding) {
-                return Ok((presented, Vec::new()));
-            }
-            self.swapchain.set_format(format.0, format.1)?;
-            self.format = Some(format);
-        }
-        self.swapchain.set_min_images(job.min_images);
-        self.swapchain.set_present_mode(job.mode);
         let queue = self
             .device
             .queue(QueueKind::Present)
-            .expect("the swapchain needs the Present queue");
+            .expect("a display needs the Present queue");
+        let patience = self.device.caps().patience();
+        let (swapchain, shown) = match &mut self.screen {
+            Screen::Window {
+                swapchain, format, ..
+            } => (swapchain, format),
+            Screen::Offscreen(screen) => {
+                let roots = &mut self.roots[job.slot];
+                if roots.is_empty() {
+                    roots.push((ComposeRoot::new(&self.device)?, None));
+                }
+                let own = presented_images(&[], job.source, &job.ui)[0];
+                let point = screen.present(queue, &self.compose, &mut roots[0].0, job, own)?;
+                presented.extent = screen.extent();
+                return Ok((presented, point.into_iter().collect()));
+            }
+        };
+        let format = (encoding, job.display.hdr_metadata());
+        if *shown != Some(format) {
+            if !swapchain.supported_formats().contains(&encoding) {
+                return Ok((presented, Vec::new()));
+            }
+            swapchain.set_format(format.0, format.1)?;
+            *shown = Some(format);
+        }
+        swapchain.set_min_images(job.min_images);
+        swapchain.set_present_mode(job.mode);
 
         let mut interpolated = true;
         if let Some((check, flag)) = &job.flag {
             let _zone = orr_gpu::zone!("wait for interpolation check");
             // The frame's evaluates set the flag.
-            queue.wait(job.after, ROOT_TIMEOUT)?;
+            queue.wait(job.after, patience)?;
             interpolated = !check(flag);
         }
         let generated = if interpolated { job.generated.len() } else { 0 };
@@ -1155,11 +1304,11 @@ impl Presenter {
             // Everything that can fail before the submit runs before the acquire.
             if let Some(p) = last.take() {
                 let _zone = orr_gpu::zone!("wait for compose root");
-                queue.wait(p, ROOT_TIMEOUT)?;
+                queue.wait(p, patience)?;
             }
             let mut list = queue.command_list()?;
             let acquire = orr_gpu::zone!("acquire");
-            let Some(image) = self.swapchain.acquire()? else {
+            let Some(image) = swapchain.acquire()? else {
                 break;
             };
             drop(acquire);
@@ -1177,7 +1326,7 @@ impl Presenter {
             let point = match queue.submit_present(vec![list], &[job.after], &image) {
                 Ok(point) => point,
                 Err(e) => {
-                    if let Err(d) = self.swapchain.discard(image) {
+                    if let Err(d) = swapchain.discard(image) {
                         log::warn!("discarding a swapchain image: {d}");
                     }
                     return Err(e);
@@ -1189,7 +1338,7 @@ impl Presenter {
             presented.extent = image.extent();
             let metered = (k == 0 && batch > 1).then_some(batch);
             let present = orr_gpu::zone!("present");
-            let id = self.swapchain.present(image, metered)?;
+            let id = swapchain.present(image, metered)?;
             drop(present);
             orr_gpu::frame_mark!("presented image");
             if (k as u32) < generated {

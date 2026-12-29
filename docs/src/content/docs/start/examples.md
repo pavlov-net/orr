@@ -82,10 +82,84 @@ Useful flags for `scene-viewer`:
 - `--asset NAME`: pick the scene to view from a pack that holds several.
 - `--camera NAME`: select a camera by name or USD prim suffix.
 - `--reference`: render the unbiased accumulation reference instead of real-time mode.
-- `--no-reconstruction`: inspect raw real-time path tracing without denoising.
+- `--reconstruction off`: inspect raw real-time path tracing without denoising.
 - `--ev100 EV`: lock exposure to a manual EV100 instead of auto exposure.
 - `--speed M/S`: how fast the keys move, 2 m/s by default; raise it for a large world.
 - `--headless --out preview.png`: render offscreen without opening a window and save a PNG.
+- `--record film.mp4`: write a video of the view, as described next.
+
+## Record a film
+
+`--record` writes what a window would show straight into a video, in place of opening one:
+
+```sh
+bazelisk run --config=release //examples:scene-viewer -- $PWD/scene.glb --record $PWD/film.mp4
+```
+
+It runs the same real-time shaders and ray reconstruction as a window, one frame after another, on a
+clock that steps by exactly one frame of the film however long a frame takes. So motion, exposure and
+ray reconstruction come out as they would live at that rate, and no frame is dropped, but **a smooth
+film doesn't show that the scene runs at that rate**. How long each frame really took is in
+`film.times.csv` beside the film.
+
+`scene-viewer`, `viewer`, `sponza`, `terrain`, `ocean`, `physics`, and `nvidia-forest` record. They
+take:
+
+- `--record FILE`: an `.mp4`, `.mov`, or `.mkv` video, or `NAME.png` for images numbered
+  `NAME-00000.png` and on.
+- `--fps N`: frames per second, 60 by default.
+- `--frames N`: how many frames the film has. Without it the film lasts as long as the camera's path,
+  or 10 seconds where the camera has none.
+- `--settle N`: frames rendered before the first one recorded, two seconds of them by default, while
+  textures stream in, exposure adapts, and ray reconstruction gathers its history.
+- `--extent WxH`: the film's size in pixels, except in `scene-viewer`, where `--width` sets it.
+- `--hdr`: record HDR10 (PQ, Rec.2020, 10 bits) instead of SDR.
+- `--ffmpeg FILE`: the `ffmpeg` to use, where it isn't on your `PATH`.
+- `--path FILE`: the camera's path, in `scene-viewer`, `sponza`, `terrain`, and `nvidia-forest`.
+
+Videos need [`ffmpeg`](https://ffmpeg.org/) 7.1 or newer, on your `PATH` or named with `--ffmpeg`,
+built with x264 or OpenH264, or with x265 for `--hdr`. Most builds have all three, and Houdini's has
+only OpenH264. Images need no `ffmpeg`. Until a film is whole its name has `partial` in it, such as
+`film.partial.mp4`, so you can tell what an interrupted run left.
+
+### The camera's path
+
+Without `--path`, `scene-viewer` circles the scene once, or holds still at the camera `--camera` names,
+and `sponza`, `terrain`, and `nvidia-forest` walk ahead from their view. A path is a text file with a
+line for each camera on the way: the time in seconds, and a `--view` value, which is the camera's
+position, then its yaw, pitch and vertical field of view in degrees:
+
+```text
+# seconds  x,y,z,yaw,pitch,fov
+0          8,1.2,-0.4,90,2.9,60
+4          2,1.6,-0.2,90,6.7,60
+8          -4,3.5,0.2,88.4,12.1,65
+```
+
+The examples write these values for you: fly to a place in a window and press `L` in `scene-viewer`
+and `sponza`, `P` in `terrain`, or `C` in `nvidia-forest`. The camera moves smoothly through the
+lines and passes each at its time. In `terrain`, heights are above the ground.
+
+### What the times mean
+
+Each line of `film.times.csv` is a frame of the film:
+
+- `gpu_ms`: how long the GPU worked on the frame. Passes that ran side by side count once, and the
+  copy into the film doesn't count.
+- `cpu_ms`: how long the render thread worked on it, without waiting. Encoding shares the CPU with it,
+  so it can read higher than in a window.
+- `recording_ms`: how long the recording took to get to the next frame, waiting for the encoder
+  included. It says nothing about how fast the scene renders. Where it is many times `gpu_ms`, the
+  GPU idled between frames and may have lowered its clock, so `gpu_ms` reads too high: record a
+  smaller film to measure with.
+
+A window's frame rate is limited by the larger of `gpu_ms` and `cpu_ms`. Another program using the GPU
+adds to `gpu_ms`, so close it before you quote a number.
+
+A recording has no generated frames: raise `--fps`, and each frame is a rendered one. An SDR film holds
+the sRGB signal a display would get, tagged BT.709 as screen recorders do.
+
+To record from your own app, see [Exporting images and films](/guides/frames/#exporting-images-and-films).
 
 ## Common flags
 
