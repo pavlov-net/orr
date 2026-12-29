@@ -24,19 +24,26 @@ const REQUIRED_EXTENSIONS: &[&CStr] = &[
     lye::khr::shader_quad_control::NAME,
 ];
 
-/// Required on devices that present (`QueueRequest::present`). The maintenance extensions go by
-/// their EXT names, since loaders such as Ubuntu 24.04's hide the KHR one of the instance's.
-const SURFACE_EXTENSIONS: &[&CStr] = &[
-    lye::khr::swapchain::NAME,
-    lye::ext::swapchain_maintenance1::NAME,
+/// The two names of surface and swapchain maintenance, as the instance's extension and the
+/// device's that needs it. Both have the same structs. Devices that present
+/// (`QueueRequest::present`) require one pair: loaders such as Ubuntu 24.04's hide the KHR one of
+/// the instance's, and AMD's Windows driver has no EXT ones.
+pub(super) const SURFACE_MAINTENANCE: [(&CStr, &CStr); 2] = [
+    (
+        lye::ext::surface_maintenance1::NAME,
+        lye::ext::swapchain_maintenance1::NAME,
+    ),
+    (
+        lye::khr::surface_maintenance1::NAME,
+        lye::khr::swapchain_maintenance1::NAME,
+    ),
 ];
 
-/// Instance extensions of devices that present, beside those of the window systems
-/// ([`super::surface`]).
+/// Instance extensions of devices that present, beside [`SURFACE_MAINTENANCE`] and those of the
+/// window systems ([`super::surface`]).
 pub(super) const SURFACE_INSTANCE_EXTENSIONS: &[&CStr] = &[
     lye::khr::surface::NAME,
     lye::khr::get_surface_capabilities2::NAME,
-    lye::ext::surface_maintenance1::NAME,
     lye::ext::swapchain_colorspace::NAME,
 ];
 
@@ -375,9 +382,10 @@ pub(super) fn has(list: &[vk::ExtensionProperties], name: &CStr) -> Option<u32> 
 
 /// Checks `physical` against orr's required set and what `desc` asks for, and picks the
 /// optional items it offers, leaving out the optional extensions `desc` skips. The error
-/// names the first missing item.
+/// names the first missing item. `enabled` is the instance's extensions for windows.
 pub(super) fn select(
     instance: &lye::Instance,
+    enabled: &[&CStr],
     physical: vk::PhysicalDevice,
     desc: &DeviceDesc<'_>,
     kernels: orr_shaders::Variant,
@@ -388,7 +396,15 @@ pub(super) fn select(
     // SAFETY: `physical` came from this instance.
     let list = unsafe { instance.enumerate_device_extension_properties(physical, None) }
         .map_err(|e| format!("extension list ({e})"))?;
-    let surface_names = if surface { SURFACE_EXTENSIONS } else { &[] };
+    let surface_names = if surface {
+        let maintenance = SURFACE_MAINTENANCE
+            .iter()
+            .find(|(of_instance, name)| enabled.contains(of_instance) && has(&list, name).is_some())
+            .ok_or("VK_KHR_swapchain_maintenance1 or VK_EXT_swapchain_maintenance1")?;
+        &[lye::khr::swapchain::NAME, maintenance.1][..]
+    } else {
+        &[]
+    };
     for name in REQUIRED_EXTENSIONS.iter().chain(surface_names) {
         if has(&list, name).is_none() {
             return Err(name.to_string_lossy().into_owned());

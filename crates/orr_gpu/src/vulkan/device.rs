@@ -14,7 +14,7 @@ use super::coopmat;
 use super::coopvec::component;
 use super::debug::{MessageCount, messenger_info, name_object};
 use super::diagnostics::{Breadcrumbs, Diagnostics, FaultFns, Trail};
-use super::features::{self, SURFACE_INSTANCE_EXTENSIONS, Selection, has};
+use super::features::{self, SURFACE_INSTANCE_EXTENSIONS, SURFACE_MAINTENANCE, Selection, has};
 use super::garbage::{Garbage, Item, MAX_TIMELINES};
 use super::heap::Heaps;
 use super::host_memory;
@@ -146,8 +146,8 @@ pub(crate) struct Shared {
 /// Surface and swapchain entry points of a device that presents.
 pub(super) struct PresentFns {
     pub(super) surface: lye::khr::surface::Instance,
-    /// Those of [`surface::EXTENSIONS`] the instance has.
-    pub(super) window_systems: Vec<&'static CStr>,
+    /// Those of [`surface::EXTENSIONS`] and [`SURFACE_MAINTENANCE`] the instance has.
+    pub(super) surface_extensions: Vec<&'static CStr>,
     pub(super) caps2: lye::khr::get_surface_capabilities2::Instance,
     pub(super) swapchain: lye::khr::swapchain::Device,
     pub(super) wait2: Option<lye::khr::present_wait2::Device>,
@@ -330,7 +330,7 @@ impl Device {
             .perf_counters
             .and_then(|c| perf::Library::load(&c, &entry))
             .unzip();
-        let (instance, window_systems) = create_instance(
+        let (instance, surface_extensions) = create_instance(
             &entry,
             desc,
             #[cfg(feature = "nsight-perf")]
@@ -352,7 +352,7 @@ impl Device {
             unsafe { d.destroy_debug_utils_messenger(m, None) }
         });
         let mut requested = desc.requested_kernels()?;
-        let (physical, selection) = pick_device(&instance, desc, requested)?;
+        let (physical, selection) = pick_device(&instance, &surface_extensions, desc, requested)?;
         #[cfg(feature = "nsight-perf")]
         let (perf_library, perf_device) = perf_library
             .and_then(|l| l.device_extensions(&entry, &instance, physical, |e| selection.offers(e)))
@@ -736,7 +736,7 @@ impl Device {
             }),
             present_fn: optional.surface.then(|| PresentFns {
                 surface: lye::khr::surface::Instance::load(&entry, &instance),
-                window_systems,
+                surface_extensions,
                 caps2: lye::khr::get_surface_capabilities2::Instance::load(&entry, &instance),
                 swapchain: lye::khr::swapchain::Device::load(&instance, &device),
                 wait2: optional
@@ -928,7 +928,7 @@ impl Device {
     }
 }
 
-/// The instance, and the extensions of [`surface::EXTENSIONS`] it has.
+/// The instance, and the extensions of [`surface::EXTENSIONS`] and [`SURFACE_MAINTENANCE`] it has.
 fn create_instance(
     entry: &lye::Entry,
     desc: &DeviceDesc<'_>,
@@ -945,7 +945,7 @@ fn create_instance(
         });
     }
     let mut ext_names = vec![lye::ext::debug_utils::NAME.as_ptr()];
-    let mut window_systems = Vec::new();
+    let mut enabled = Vec::new();
     if desc.queues.present {
         for name in SURFACE_INSTANCE_EXTENSIONS {
             if has(&exts, name).is_none() {
@@ -956,12 +956,14 @@ fn create_instance(
             }
             ext_names.push(name.as_ptr());
         }
-        window_systems.extend(
-            surface::EXTENSIONS
+        enabled.extend(
+            SURFACE_MAINTENANCE
                 .into_iter()
+                .map(|(of_instance, _)| of_instance)
+                .chain(surface::EXTENSIONS)
                 .filter(|name| has(&exts, name).is_some()),
         );
-        ext_names.extend(window_systems.iter().map(|name| name.as_ptr()));
+        ext_names.extend(enabled.iter().map(|name| name.as_ptr()));
     }
     let hooked = desc.hooks.map_or_default(|h| h.instance_extensions(entry));
     #[cfg(feature = "nsight-perf")]
@@ -1018,7 +1020,7 @@ fn create_instance(
     // SAFETY: valid create info; the messenger's count outlives the instance.
     let instance =
         unsafe { entry.create_instance(&info, None) }.map_err(Error::vk("vkCreateInstance"))?;
-    Ok((instance, window_systems))
+    Ok((instance, enabled))
 }
 
 const VALIDATION_LAYER: &CStr = c"VK_LAYER_KHRONOS_validation";
@@ -1057,6 +1059,7 @@ fn require_validation_layer(entry: &lye::Entry) -> Result<(), Error> {
 
 fn pick_device(
     instance: &lye::Instance,
+    enabled: &[&CStr],
     desc: &DeviceDesc<'_>,
     requested: Variant,
 ) -> Result<(vk::PhysicalDevice, Selection), Error> {
@@ -1069,7 +1072,7 @@ fn pick_device(
     devices.sort_by_key(|&p| props(p).device_type != vk::PhysicalDeviceType::DISCRETE_GPU);
     let mut first_failure = None;
     for p in devices {
-        match features::select(instance, p, desc, requested) {
+        match features::select(instance, enabled, p, desc, requested) {
             Ok(selection) => return Ok((p, selection)),
             Err(missing) => {
                 first_failure.get_or_insert_with(|| {
