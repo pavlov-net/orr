@@ -73,7 +73,7 @@ const BLADE: [[u8; 3]; 3] = [[0, 1, 2], [1, 3, 2], [2, 3, 4]];
 /// `blade_shape.slang`.
 const DRAWN_GROUP: u32 = 8;
 
-/// The field's camera.
+/// The field's camera, whose projection `Plane::frame` renders with too.
 const EYE: Vec3 = Vec3::new(0.0, 0.3, 1.0);
 const TARGET: Vec3 = Vec3::new(-0.1, 0.1, -2.0);
 const PROJECTION: Projection = Projection {
@@ -1360,7 +1360,6 @@ impl Plane {
                 low_latency: None,
             })
             .unwrap();
-        let fov_y = 0.9;
         {
             let mut w = f.scene(self.scene).unwrap();
             if desc.is_some() || self.translation != self.placed {
@@ -1374,7 +1373,7 @@ impl Plane {
             for &at in self.before.iter().chain([&focus]) {
                 f.add_focus(
                     self.scene,
-                    FocusPoint::new(at.as_dvec3(), EXTENT[1] as f32 / fov_y),
+                    FocusPoint::new(at.as_dvec3(), EXTENT[1] as f32 / PROJECTION.fov_y),
                 )
                 .unwrap();
             }
@@ -1405,7 +1404,7 @@ impl Plane {
             history,
             position: eye.as_dvec3(),
             rotation: look(eye, target),
-            projection: Projection { fov_y, near: 0.05 },
+            projection: PROJECTION,
             lens: Lens::default(),
             render_extent: UVec2::from(EXTENT),
             output_extent: UVec2::from(EXTENT),
@@ -1794,6 +1793,49 @@ fn tessellated_patches_dice_at_mixed_rates_with_bit_identical_shared_edges() {
     assert_clean();
 }
 
+/// The land between a triangle's corners puts its slope off by up to as many times what it does an
+/// even one's as the circle through its corners is larger: far enough to turn it from the sun.
+#[test]
+fn few_diced_triangles_are_much_blunter_than_even_ones() {
+    let dice_pixels = 2.0;
+    let mut plane = Plane::new(dice_pixels);
+    let materials = [plane.material];
+    let desc = plane.desc(&materials, 0, 8192);
+    let (mut seen, mut blunt) = (0.0, 0.0);
+    // The view comes closer, so patches pass from whole ones to split ones edge by edge.
+    for i in 0..3 {
+        let eye = Vec3::new(0.3, 1.0, 1.5 - 0.6 * i as f32);
+        let target = Vec3::new(0.0, 0.0, -3.0);
+        let view = plane.frame((i == 0).then_some(&desc), eye, target, eye);
+        let g = generated(&view, entry(&plane.scenes, plane.scene, PLANE));
+        for k in &g.clusters {
+            for t in cluster_triangles(k) {
+                let p = t.map(|c| g.positions[k.first_vertex as usize + usize::from(c)] - eye);
+                let middle = (p[0] + p[1] + p[2]) / 3.0;
+                let away = middle.length();
+                if middle.angle_between(target - eye) > 0.5 * PROJECTION.fov_y {
+                    continue;
+                }
+                let sides = [0, 1, 2].map(|e| p[e].distance(p[(e + 1) % 3]));
+                let twice = (p[1] - p[0]).cross(p[2] - p[0]).length();
+                let solid = 0.5 * twice * eye.y / away.powi(3);
+                let segment = away * dice_pixels * PROJECTION.fov_y / EXTENT[1] as f32;
+                seen += solid;
+                // The circle's radius is the product of the sides over twice `twice`.
+                if sides.iter().product::<f32>() > 2.0 * twice * 2.0 * segment {
+                    blunt += solid;
+                }
+            }
+        }
+    }
+    let share = 100.0 * blunt / seen;
+    assert!(
+        share < 1.0,
+        "blunt triangles cover {share:.2}% of the plane seen"
+    );
+    assert_clean();
+}
+
 /// Per pixel of `view`: the distance to the producer surface the raster shows and to the
 /// one the camera ray hits, 0 for none.
 fn depths(view: &RasterView) -> Vec<tess_rays::Depths> {
@@ -1931,14 +1973,13 @@ fn a_displaced_plane_with_a_uv_seam_closes_in_raster_and_rays_with_normals_of_it
 
 /// The unit direction of the camera ray through pixel `i`'s center.
 fn pixel_ray(eye: Vec3, target: Vec3, i: usize) -> Vec3 {
-    let fov_y = 0.9f32;
     let aspect = EXTENT[0] as f32 / EXTENT[1] as f32;
     let (px, py) = ((i as u32 % EXTENT[0]) as f32, (i as u32 / EXTENT[0]) as f32);
     let ndc = Vec2::new(
         (px + 0.5) / EXTENT[0] as f32 * 2.0 - 1.0,
         1.0 - (py + 0.5) / EXTENT[1] as f32 * 2.0,
     );
-    let t = (fov_y * 0.5).tan();
+    let t = (PROJECTION.fov_y * 0.5).tan();
     look(eye, target) * Vec3::new(ndc.x * t * aspect, ndc.y * t, -1.0).normalize()
 }
 
@@ -1985,9 +2026,11 @@ fn tessellation_steers_its_rate_by_the_frames_that_ask_for_the_most() {
 
     let mut plane = Plane::new(2.0);
     let materials = [plane.material];
-    let desc = plane.desc(&materials, 0, 512);
+    let desc = plane.desc(&materials, 0, 640);
     let first = rate(&mut plane, Some(&desc), eye);
     assert!(first < 0.9, "rate scale {first}");
+    // The first frame that counts, as no view had seen the plane before.
+    rate(&mut plane, None, eye);
     // The focus comes near for one frame in 40, and the frames between have room to spare.
     let rates = Vec::from_fn(240, |i| {
         rate(&mut plane, None, if i % 40 == 39 { eye } else { far })
@@ -2011,6 +2054,26 @@ fn tessellation_steers_its_rate_by_the_frames_that_ask_for_the_most() {
     let desc = plane.desc(&materials, 0, plane.mesh.clusters.len() as u32 + 1);
     let rates = Vec::from_fn(20, |i| rate(&mut plane, (i == 0).then_some(&desc), far));
     assert_eq!(rates, [1.0; 20], "rate scales of a nearly full entry");
+    assert_clean();
+}
+
+/// The first frame, which no view has seen yet, asks for far more than those after it, and doesn't
+/// hold their rate down.
+#[test]
+fn tessellation_does_not_steer_its_rate_by_a_frame_before_any_view() {
+    // Most of the plane is beside the view, which only the frames after the first can tell.
+    let (eye, target) = (Vec3::new(0.0, 0.6, 0.2), Vec3::new(3.0, 0.6, 0.2));
+    let mut plane = Plane::new(2.0);
+    let materials = [plane.material];
+    let desc = plane.desc(&materials, 0, 256);
+    let mut first = Some(&desc);
+    let [early, settled] = [3, 200].map(|frames| {
+        for _ in 0..frames {
+            plane.frame(first.take(), eye, target, eye);
+        }
+        plane.stats().lowest_rate_scale
+    });
+    assert!(early > 0.9 * settled, "rate scales {early}, then {settled}");
     assert_clean();
 }
 
