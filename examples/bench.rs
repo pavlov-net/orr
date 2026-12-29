@@ -66,7 +66,7 @@ fn main() {
         None => println!("\nno counters: the log says why"),
     }
     if let (Some(capture), Some(path)) = (&r.capture, &options.out) {
-        capture.save_png(&path.with_extension("png"));
+        orr_examples::save_png(capture, &path.with_extension("png"));
     }
     let path = write_report(&settings, &r, options.out);
     println!("\nwrote {}", path.display());

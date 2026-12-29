@@ -604,8 +604,8 @@ fn clas_sparse() {
 }
 
 /// Implicit builds write each CLAS's built size; a GPU pool allocator takes them at
-/// 128-byte granularity and the CLAS move there, where they trace as before. A move also gives the
-/// size of a cluster BLAS.
+/// 128-byte granularity and the CLAS move there, where they trace as before. So do cluster BLAS moved
+/// into one block, whose sizes a move gives too.
 #[test]
 fn clas_pool_sizes_and_moves() {
     let clusters = base_clusters();
@@ -646,7 +646,12 @@ fn clas_pool_sizes_and_moves() {
         ..desc
     };
     let moves = b.cluster_op(&desc, root, 2, None, None);
-    let tlas = b.build_tlas(blas.addrs.gpu(), &two_instances(FRONT_Z));
+    let desc = RtasOpDesc {
+        mode: RtasMode::Implicit,
+        ..desc
+    };
+    let packed = b.cluster_op(&desc, root, 2, None, None);
+    let tlas = b.build_tlas(packed.addrs.gpu(), &two_instances(FRONT_Z));
     let out = b.trace(tlas, 0);
     b.flush();
 
@@ -671,7 +676,7 @@ fn clas_pool_sizes_and_moves() {
             .all(|&a| a >= start && a < end && a.is_multiple_of(128))
     );
     let insts = front_back(&clusters, [0.0, 0.0, FRONT_Z]);
-    check(out.as_slice().unwrap(), &insts, 0).assert_ok("moved CLAS");
+    check(out.as_slice().unwrap(), &insts, 0).assert_ok("moved CLAS and BLAS");
     assert_clean();
 }
 

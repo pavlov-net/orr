@@ -1377,14 +1377,16 @@ impl Renderer {
             "orr path pipelines compiling",
             f64::from(self.paths_outstanding())
         );
-        let scenes = self.scenes.begin_frame(&orr_scene::FrameDesc {
+        let mut scenes = self.scenes.begin_frame(&orr_scene::FrameDesc {
             time: desc.time,
             scenes: desc.scenes,
             low_latency: desc.display.as_deref().and_then(Display::latency),
         })?;
         let mut display = desc.display;
         if let Some(d) = display.as_deref_mut() {
+            let from = Instant::now();
             d.begin_frame(scenes.id())?;
+            scenes.count_wait(from.elapsed());
         }
         Ok(Frame {
             scenes,
@@ -1400,6 +1402,12 @@ impl Renderer {
     /// Figures of the last frame whose GPU work has completed.
     pub fn stats(&self) -> &FrameStats {
         self.scenes.stats()
+    }
+
+    /// Figures of every frame the last [`Renderer::begin_frame`] found completed, oldest first:
+    /// none, one or several, and over all calls each frame once.
+    pub fn completed_stats(&self) -> &[FrameStats] {
+        self.scenes.completed_stats()
     }
 
     /// Times every pass of the frames begun from now on exactly while `exact`: each pass's

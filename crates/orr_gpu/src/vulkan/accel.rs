@@ -361,10 +361,10 @@ impl Shared {
         }
     }
 
-    /// Bytes a structure of `size` takes in a block.
+    /// Bytes a structure of `size` takes in a block, and their alignment.
     #[expect(clippy::unused_self, reason = "Metal's backend asks the device")]
-    pub(crate) fn accel_bytes(&self, size: u64) -> u64 {
-        size
+    pub(crate) fn accel_place(&self, size: u64) -> (u64, u64) {
+        (size, 256)
     }
 
     /// Sizes of what stands in for a cluster BLAS.

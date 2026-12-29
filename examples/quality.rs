@@ -24,7 +24,7 @@ use orr::gpu::QueueKind;
 use orr::lighting::{LightReuse, ReferenceSettings, SceneLightingSettings, ViewLighting};
 use orr::math::camera::rh::view;
 use orr::math::{DVec3, Vec3};
-use orr::output::{Reconstruction, ScreenshotRequest, ViewOutput};
+use orr::output::{Reconstruction, ScreenshotRequest, Srgb8Image, ViewOutput};
 use orr::scene::{
     Lens, Light, LightId, Projection, RendererDesc, SceneId, TextureFilter, ViewHistoryId,
 };
@@ -34,8 +34,8 @@ use orr_examples::quality::{Bias, Series, TILE, error_map, luminance, welch};
 use orr_examples::scene::Showcase;
 use orr_examples::town::Town;
 use orr_examples::{
-    Capture, Options, Workers, assert_clean, device, enable_reconstruction, fixed_time, git_rev,
-    linked, report_dir, scene, town,
+    Options, Workers, assert_clean, device, enable_reconstruction, fixed_time, git_rev, linked,
+    report_dir, save_png, scene, town,
 };
 use serde_json::{Value, json};
 
@@ -361,23 +361,19 @@ impl Bench {
 }
 
 /// `values`, each mapped to gray by its share of `scale`.
-fn gray(values: &[f32], extent: [u32; 2], scale: f32) -> Capture {
-    let rgba8 = values
+fn gray(values: &[f32], extent: [u32; 2], scale: f32) -> Srgb8Image {
+    let rgba = values
         .iter()
         .flat_map(|&v| {
             let g = ((v / scale).clamp(0.0, 1.0).sqrt() * 255.0).round() as u8;
             [g, g, g, 255]
         })
         .collect();
-    Capture {
-        width: extent[0],
-        height: extent[1],
-        rgba8,
-    }
+    Srgb8Image { size: extent, rgba }
 }
 
 /// `values` tone mapped for looking at.
-fn tone_mapped(values: &[f32], extent: [u32; 2]) -> Capture {
+fn tone_mapped(values: &[f32], extent: [u32; 2]) -> Srgb8Image {
     let mut sorted = values.to_vec();
     sorted.sort_by(f32::total_cmp);
     let white = sorted[sorted.len() * 95 / 100].max(1e-6);
@@ -386,25 +382,21 @@ fn tone_mapped(values: &[f32], extent: [u32; 2]) -> Capture {
 }
 
 /// A tile map as an image at the full extent: red where a tile runs bright, blue where dark.
-fn bias_image(bias: &Bias, extent: [u32; 2]) -> Capture {
+fn bias_image(bias: &Bias, extent: [u32; 2]) -> Srgb8Image {
     let columns = extent[0].div_ceil(TILE);
-    let mut rgba8 = Vec::with_capacity((extent[0] * extent[1] * 4) as usize);
+    let mut rgba = Vec::with_capacity((extent[0] * extent[1] * 4) as usize);
     for y in 0..extent[1] {
         for x in 0..extent[0] {
             let v = bias.map[((y / TILE) * columns + x / TILE) as usize];
             let level = ((v.abs() * 4.0).clamp(0.0, 1.0) * 255.0) as u8;
-            rgba8.extend_from_slice(&if v > 0.0 {
+            rgba.extend_from_slice(&if v > 0.0 {
                 [level, 0, 0, 255]
             } else {
                 [0, 0, level, 255]
             });
         }
     }
-    Capture {
-        width: extent[0],
-        height: extent[1],
-        rgba8,
-    }
+    Srgb8Image { size: extent, rgba }
 }
 
 fn percentile(sorted: &[u32], p: f64) -> Option<u32> {
@@ -429,12 +421,26 @@ fn measure(
     let lag = step.step_response(STEP_BEFORE as usize);
 
     let noise = still.noise_map();
-    gray(&noise, extent, 0.5).save_png(&images.join(format!("{name}-noise.png")));
-    tone_mapped(&still.mean(), extent).save_png(&images.join(format!("{name}-mean.png")));
-    bias_image(&bias, extent).save_png(&images.join(format!("{name}-bias.png")));
-    tone_mapped(moving.last(), extent).save_png(&images.join(format!("{name}-moving.png")));
-    gray(&error_map(moving.last(), &truth), extent, 0.5)
-        .save_png(&images.join(format!("{name}-moving-error.png")));
+    save_png(
+        &gray(&noise, extent, 0.5),
+        &images.join(format!("{name}-noise.png")),
+    );
+    save_png(
+        &tone_mapped(&still.mean(), extent),
+        &images.join(format!("{name}-mean.png")),
+    );
+    save_png(
+        &bias_image(&bias, extent),
+        &images.join(format!("{name}-bias.png")),
+    );
+    save_png(
+        &tone_mapped(moving.last(), extent),
+        &images.join(format!("{name}-moving.png")),
+    );
+    save_png(
+        &gray(&error_map(moving.last(), &truth), extent, 0.5),
+        &images.join(format!("{name}-moving-error.png")),
+    );
     json!({
         "name": name,
         "noise": still.noise(),
@@ -550,7 +556,10 @@ fn main() {
     bench.sparse_paths = options.has("--sparse-paths");
     let reconstructs = enable_reconstruction(&mut bench.renderer);
     let reference = bench.reference(reference_frames);
-    tone_mapped(&reference.mean(), extent).save_png(&images.join("reference.png"));
+    save_png(
+        &tone_mapped(&reference.mean(), extent),
+        &images.join("reference.png"),
+    );
 
     let mut rows = Vec::new();
     for (name, lighting) in &lights {

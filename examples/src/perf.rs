@@ -38,11 +38,7 @@ impl Perf {
         if stats.frame != self.stats_frame {
             self.stats_frame = stats.frame;
             self.stats_frames += 1;
-            self.cpu_ms += stats
-                .cpu
-                .iter()
-                .map(|(_, d)| d.as_secs_f64() * 1000.0)
-                .sum::<f64>();
+            self.cpu_ms += stats.cpu_work().as_secs_f64() * 1000.0;
             self.gpu_ms += self.busy.add(&stats.gpu);
             for p in &stats.gpu {
                 *self.passes.entry(p.name).or_default() += p.gpu_ms;

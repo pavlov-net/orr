@@ -4277,7 +4277,7 @@ public void path_face_hit<S : ISurfaces, H : IHit, T : ISectionMaterial>(PathRoo
     RayCone cone = { 0.0, 0.0 };
     HitContext context = hit_context(HIT_SECONDARY, depth, cone, h.t(), texture_tap(r.view, pixel, r.frame, r.seed, depth), false);
     context.chance = pick_chance(pixel, r.frame, r.seed, depth);
-    float3 positions[3] = { h.corner(0), h.corner(1), h.corner(2) };
+    float3 positions[3] = h.corners();
     float2 bary = h.barycentrics();
     float2 shift = float2(0.0);
     TracedTriangle tri;
@@ -4357,7 +4357,7 @@ void path_hit_as<S : ISurfaces, M : IMedium, H : IHit, T : ISectionMaterial, let
     if (!camera_sees(c.context.kind))
         context.mips = path_reference(r) ? MIPS_FINEST : LAYER ? MIPS_RESIDENT : MIPS_FINER;
     context.chance = pick_chance(pixel, r.frame, r.seed, c.context.depth);
-    float3 positions[3] = { h.corner(0), h.corner(1), h.corner(2) };
+    float3 positions[3] = h.corners();
     // An emitter's light is weighed by its triangle as light sampling reads it.
     HitTriangle traced;
     SurfaceHit sh = resolve_hit_traced<FeedbackSurface<S>, T, EMITTER>(r.scene, r.view, dir, h.instance_index(), uint(h.cluster_id()), h.primitive_index(), h.barycentrics(), positions, false, context, material, traced);

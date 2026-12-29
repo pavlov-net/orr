@@ -23,13 +23,13 @@ use orr::gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, Time
 use orr::lighting::{LightReuse, SceneLightingSettings, ViewLighting};
 use orr::math::Vec3;
 use orr::math::camera::rh::view;
-use orr::output::{DisplayRequest, ScreenshotRequest, ViewOutput};
+use orr::output::{DisplayRequest, Screenshot, ScreenshotRequest, ViewOutput};
 use orr::scene::{FrameTime, Lens, Projection, RendererDesc, TextureFilter};
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_examples::perf::Perf;
 use orr_examples::town::{FOV_Y, STILL_ANGLE, TARGET, Town, bulbs, orbit_eye};
 use orr_examples::window::Window;
-use orr_examples::{Capture, Options, Workers, assert_clean, device, fixed_time, init_logging};
+use orr_examples::{Options, Workers, assert_clean, device, fixed_time, init_logging};
 
 const HEADLESS_EXTENT: [u32; 2] = [480, 270];
 const HEADLESS_FRAMES: u64 = 120;
@@ -39,15 +39,13 @@ fn main() {
     init_logging();
     let options = Options::from_args();
     if let Some(c) = run(&options) {
-        let path = options.out_path("many-lights");
-        c.save_png(&path);
-        log::info!("wrote {}", path.display());
+        options.save("many-lights", |path| c.save(path));
     }
     assert_clean();
 }
 
 /// Runs the example; headless runs and runs with `--out` return their last frame.
-pub(crate) fn run(options: &Options) -> Option<Capture> {
+pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     let gpu = device();
     let mut window = (!options.headless).then(|| Window::new("orr many-lights", 1920, 1080));
     let desc = RendererDesc::default();
@@ -198,8 +196,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     }
     let captured = last
         .filter(|_| capture)
-        .and_then(|(id, _)| renderer.screenshots(history, id).pop())
-        .map(|shot| Capture::from_screenshot(&shot));
+        .and_then(|(id, _)| renderer.screenshots(history, id).pop());
     drop(headless_target);
     drop(display);
     drop(renderer);

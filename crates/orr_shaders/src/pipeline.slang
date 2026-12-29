@@ -459,11 +459,17 @@ public struct BuiltIns<let SWEPT : bool> : IHit
         return ObjectRayDirection();
     }
 
-    float3 corner(uint i)
+    float3[3] corners()
     {
+        float3 p[3] = { float3(0.0), float3(0.0), float3(0.0) };
         if (triangle())
-            return HitTriangleVertexPosition(i);
-        return i == 0 ? ObjectRayOrigin() + RayTCurrent() * ObjectRayDirection() : float3(0.0);
+        {
+            for (uint i = 0; i < 3; i++)
+                p[i] = HitTriangleVertexPosition(i);
+        }
+        else
+            p[0] = ObjectRayOrigin() + RayTCurrent() * ObjectRayDirection();
+        return p;
     }
 }
 

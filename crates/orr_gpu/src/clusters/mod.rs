@@ -14,9 +14,10 @@
 //! the runs of triangles it covers on the GPU, reads them back in a CPU step
 //! ([`CommandList::split`]), and records there what builds it.
 //!
-//! What a trace reads of a cluster it hits comes from the data of the triangle on Metal, and
-//! otherwise from tables (`orr_shaders.abi`'s `Tlas.cluster_triangle`): the TLAS's header names one
-//! word per instance, which names the words of its cluster BLAS, kept beside the BLAS.
+//! What a trace reads of a cluster it hits comes from the data of the triangle on Metal, which names
+//! the CLAS's vertices, so a trace reads the CLAS too. Otherwise it comes from tables
+//! (`orr_shaders.abi`'s `Tlas.cluster_triangle`): the TLAS's header names one word per instance,
+//! which names the words of its cluster BLAS, kept beside the BLAS.
 
 mod tlas;
 
@@ -25,6 +26,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use bytemuck::Pod;
+use orr_shaders::abi::{METAL_MICROMAP_WORDS, METAL_TRIANGLE_WORDS};
 
 use crate::backend::{Allocation, ClassicAs, CommandList, ComputePipeline, ShaderStage, Shared};
 use crate::command::MAX_GROUPS;
@@ -34,6 +36,7 @@ use crate::shaders::clusters::runs::Run;
 use crate::shaders::clusters::{
     args, convert, copies, entries, gather, instance, moves, pack, ptlas as ptlas_kernels, runs,
 };
+use crate::shaders::orr_shaders::metal_triangle::METAL_MAX_GEOMETRY_INDEX;
 use crate::shaders::rtas::{PTLAS_TRANSLATE, PTLAS_UPDATE, PTLAS_WRITE, PTLAS_WRITE_STRIDE};
 use crate::shaders::types::Batch;
 use crate::{
@@ -48,31 +51,37 @@ pub(crate) use crate::shaders::clusters::object::CLASSIC_TAG;
 /// their triangles, as on Metal.
 const TABLES: bool = cfg!(not(target_vendor = "apple"));
 
-/// Bytes of a triangle's data (`gather.slang`), of an instance (`instance.slang`) and of its entry
-/// in the instance table, which Metal has none of.
+/// The least words of a triangle's data (`gather.slang`), and the bytes of an instance
+/// (`instance.slang`) and of its entry in the instance table, which Metal has none of.
 #[cfg(target_vendor = "apple")]
 const LAYOUT: Layout = Layout {
-    triangle: 4 * gather::METAL_WORDS as u64,
+    triangle_words: METAL_TRIANGLE_WORDS,
     instance: instance::METAL_INSTANCE_BYTES as u64,
     entry: 0,
 };
 #[cfg(not(target_vendor = "apple"))]
 const LAYOUT: Layout = Layout {
-    triangle: 4 * gather::TABLE_WORDS as u64,
+    triangle_words: gather::TABLE_WORDS,
     instance: instance::VULKAN_INSTANCE_BYTES as u64,
     entry: 8,
 };
 
 struct Layout {
-    triangle: u64,
+    triangle_words: u32,
     instance: u64,
     entry: u64,
 }
 
 const _: () = {
     assert!(size_of::<Batch>() <= BATCH_BYTES as usize);
-    use orr_shaders::abi::{METAL_INSTANCE_BITS, METAL_TRIANGLE_WORDS};
-    assert!(gather::METAL_WORDS == METAL_TRIANGLE_WORDS);
+    use crate::shaders::orr_shaders::metal_triangle;
+    use orr_shaders::abi::{METAL_INSTANCE_BITS, METAL_TRIANGLE_BITS};
+    assert!(metal_triangle::METAL_TRIANGLE_WORDS == METAL_TRIANGLE_WORDS);
+    assert!(metal_triangle::METAL_MICROMAP_FOLLOWS == METAL_TRIANGLE_BITS[0].1);
+    assert!(metal_triangle::METAL_CORNERS_FOLLOW == METAL_TRIANGLE_BITS[1].1);
+    // `metal_cluster_triangle` has room for these.
+    assert!(ALIGN.is_multiple_of(64) && HEADER_BYTES.is_multiple_of(64));
+    assert!(MAX_VERTICES <= 1 << 8 && MAX_TRIANGLES <= 1 << 8);
     assert!(instance::METAL_CLUSTER == METAL_INSTANCE_BITS[0].1);
     assert!(instance::METAL_NON_OPAQUE == METAL_INSTANCE_BITS[1].1);
     assert!(instance::METAL_OPAQUE == METAL_INSTANCE_BITS[2].1);
@@ -102,6 +111,9 @@ pub(crate) const BUILDS_PER_STEP: usize = 4096;
 /// reuses the memory they take.
 const TRIANGLES_PER_STEP: u64 = 1 << 22;
 
+/// Bytes of a [`Block`] of several structures at most.
+const BLOCK_BYTES: u64 = 16 << 20;
+
 /// The frames that [`Working`] memory stays for after its last use.
 const WORKING_KEPT: u32 = 4;
 
@@ -120,6 +132,15 @@ pub(crate) struct Geometry {
     /// The BLAS's triangles before it.
     pub(crate) first: u32,
     pub(crate) triangles: u32,
+    /// The words of each triangle's data.
+    pub(crate) data_words: u32,
+}
+
+impl Geometry {
+    /// The bytes of its triangles' data.
+    pub(crate) fn data_bytes(&self) -> u64 {
+        4 * u64::from(self.data_words) * u64::from(self.triangles)
+    }
 }
 
 /// What a cluster BLAS is built from, for each of its triangles in the order of its geometries.
@@ -137,9 +158,41 @@ struct Structure {
     accel: ClassicAs,
     /// The most bytes a build of `accel` can take. The words start at the next multiple of 16.
     size: u64,
-    memory: Allocation<u8>,
-    /// Whether a move compacts it.
-    compacts: bool,
+    memory: Arc<Allocation<u8>>,
+    /// What `memory` is named.
+    name: &'static str,
+    kept: Kept,
+}
+
+/// What becomes of a [`Structure`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kept {
+    /// A move compacts it. It is alone in its memory.
+    Compacts,
+    /// The next build at its address can take it. It is alone in its memory.
+    Reused,
+    /// It stays, in memory it can share.
+    Stays,
+}
+
+/// Memory for compacted structures that go together.
+struct Block {
+    /// The start of the caller's allocation that their headers are in.
+    caller: u64,
+    name: &'static str,
+    bytes: u64,
+    /// Whether it takes less than the memory they have, each at the start of an allocation.
+    shrinks: bool,
+    placed: Vec<Placed>,
+}
+
+/// A structure of `size` bytes at `at` in a [`Block`], with `table` bytes of words after it.
+struct Placed {
+    /// Its index among the moves.
+    moved: usize,
+    at: u64,
+    size: u64,
+    table: u64,
 }
 
 /// Memory that builds of [`RtasFlags::TRANSIENT`] cluster BLAS on a queue work in one after another,
@@ -168,9 +221,8 @@ struct Object {
 }
 
 /// The structure of `o`, where a move compacts it.
-fn compacting(o: &Object) -> Option<&ClassicAs> {
-    let s = o.structure.as_ref().filter(|s| s.compacts)?;
-    Some(&s.accel)
+fn compacting(o: &Object) -> Option<&Structure> {
+    (o.structure.as_deref()).filter(|s| s.kept == Kept::Compacts)
 }
 
 /// A build of `dst` as what stands in for a cluster BLAS.
@@ -214,6 +266,7 @@ struct Listed {
     readback: RunList,
     /// The runs `readback` holds.
     capacity: u32,
+    name: &'static str,
 }
 
 /// What a device keeps for these operations. Its objects hold the device's state, so that state
@@ -397,7 +450,11 @@ pub(crate) fn caps(omm: bool, max_partitions: Option<u32>) -> ClusterCaps {
         align_scratch: WIDE_ALIGN,
         align_bounds: 32,
         // Off Metal a structure has a geometry for each index up to the highest one used.
-        max_geometry_index: if TABLES { 0xffff } else { 0xff_ffff },
+        max_geometry_index: if TABLES {
+            0xffff
+        } else {
+            METAL_MAX_GEOMETRY_INDEX
+        },
         omm_in_clusters: omm,
         max_partitions: max_partitions.map_or(MAX_INSTANCES, |max| max.min(MAX_INSTANCES)),
         max_instances: MAX_INSTANCES,
@@ -667,7 +724,10 @@ pub(crate) fn execute(list: &mut CommandList<'_>, ops: &[(RtasOpDesc, RtasIo)]) 
             RtasOp::BuildClas | RtasOp::BuildTemplates | RtasOp::InstantiateTemplates => {
                 r.pack(d, io);
             }
-            RtasOp::BuildClusterBlas => listed.extend(r.list_runs(d, io, 0)),
+            RtasOp::BuildClusterBlas => {
+                let name = r.list.open_label().unwrap_or("cluster BLAS");
+                listed.extend(r.list_runs(d, io, 0, name));
+            }
             RtasOp::Move => r.moves(d, io),
             RtasOp::Ptlas => r.ptlas(d, io),
         }
@@ -844,10 +904,10 @@ impl<'a, 'q> Recorder<'a, 'q> {
                 .most_runs_per_clas
                 .fetch_max(each, Ordering::Relaxed);
             if used > l.capacity {
-                again.push((l.d, l.io, used));
+                again.push((l, used));
             } else {
                 let (destinations, runs) = l.readback.read(records, used);
-                laid_out += self.lay_out(l.d.flags, &destinations, &runs, &mut builds);
+                laid_out += self.lay_out(&l, &destinations, &runs, &mut builds);
             }
         }
         self.list
@@ -857,16 +917,23 @@ impl<'a, 'q> Recorder<'a, 'q> {
         if !again.is_empty() {
             // In memory that holds them all.
             self.compute_after(Stages::ALL);
-            for (d, io, runs) in &again {
-                rest.extend(self.list_runs(d, io, *runs));
+            for (l, runs) in &again {
+                rest.extend(self.list_runs(&l.d, &l.io, *runs, l.name));
             }
         }
         self.blas(rest);
     }
 
     /// Lists the runs of triangles of builds of cluster BLAS for the CPU, in memory for `runs` of
-    /// them, or for a guess when 0; `None` when they only want their sizes.
-    fn list_runs(&mut self, d: &RtasOpDesc, io: &RtasIo, runs: u32) -> Option<Listed> {
+    /// them, or for a guess when 0; `None` when they only want their sizes. `name` names what they
+    /// build.
+    fn list_runs(
+        &mut self,
+        d: &RtasOpDesc,
+        io: &RtasIo,
+        runs: u32,
+        name: &'static str,
+    ) -> Option<Listed> {
         let RtasLimits::Blas(limits) = d.limits else {
             unreachable!("max_args checks the limits")
         };
@@ -912,72 +979,90 @@ impl<'a, 'q> Recorder<'a, 'q> {
             clas,
             readback,
             capacity,
+            name,
         })
     }
 
-    /// Lays out the triangles of a cluster BLAS at each of `destinations` from its runs, which are in
-    /// their order, and adds their builds to `builds`; returns how many triangles they have.
+    /// Lays out the triangles of the cluster BLAS of `l` at each of `destinations` from its runs, which
+    /// are in their order, and adds their builds to `builds`; returns how many triangles they have.
     fn lay_out(
         &mut self,
-        flags: RtasFlags,
+        l: &Listed,
         destinations: &[u64],
         mut runs: &[Run],
         builds: &mut Vec<Build>,
     ) -> u64 {
-        let total: u64 = runs.iter().map(|r| u64::from(triangles(r))).sum();
+        let flags = l.d.flags;
+        let count = runs.len();
+        let blas: Vec<(&[Run], Vec<Geometry>)> = (0..destinations.len() as u32)
+            .map(|i| {
+                let own = runs
+                    .split_off(..runs.partition_point(|r| r.blas <= i))
+                    .unwrap();
+                (own, geometries(own))
+            })
+            .collect();
+        let all = || blas.iter().flat_map(|(_, g)| g);
+        let total: u64 = all().map(|g| u64::from(g.triangles)).sum();
         let data_at = (CORNER_BYTES * total).next_multiple_of(16);
         // Metal's builds copy the triangles' data; tables stay with their BLAS.
-        let data_bytes = if TABLES { 0 } else { LAYOUT.triangle * total };
+        let data_bytes = if TABLES {
+            0
+        } else {
+            all().map(Geometry::data_bytes).sum()
+        };
         let memory = self.working(flags, data_at + data_bytes, "cluster BLAS triangles");
         let corners = memory.gpu().address().0;
         let mut from = Triangles {
             corners,
             data: corners + data_at,
         };
-        let mut gathers = Vec::with_capacity(runs.len());
+        let mut gathers = Vec::with_capacity(count);
         let mut headers = Vec::with_capacity(destinations.len());
         let mut starts: Vec<(u64, Vec<u32>)> = Vec::new();
-        for (i, &at) in destinations.iter().enumerate() {
-            let own = runs
-                .split_off(..runs.partition_point(|r| r.blas <= i as u32))
-                .unwrap();
-            let geometries = geometries(own);
-            let mut words = 0;
-            let structure = (!geometries.is_empty()).then(|| {
-                let sizes = self.shared.blas_sizes(&geometries, flags);
-                let structure = self.blas_structure(at, &geometries, flags, sizes.result_max);
-                if TABLES {
-                    // Where each geometry's words start, then the words.
-                    let count = geometries.len() as u32;
-                    let words_each = LAYOUT.triangle as u32 / 4;
-                    let table = geometries.iter().map(|g| count + words_each * g.first);
-                    words = structure.memory.gpu().address().0 + words_at(structure.size);
-                    from.data = words + 4 * u64::from(count);
-                    starts.push((words, table.collect()));
-                }
-                builds.push(Build {
-                    structure: Arc::clone(&structure),
-                    flags,
-                    geometries,
-                    triangles: from,
-                    _memory: Arc::clone(&memory),
-                    scratch: sizes.scratch,
-                });
-                structure
-            });
-            for r in own {
-                let count = triangles(r);
-                gathers.push(gather::Gather {
-                    clas: r.clas,
-                    corners: pointer(from.corners),
-                    data: pointer(from.data),
-                    first: r.range & 0xffff,
-                    count,
-                });
-                from.corners += CORNER_BYTES * u64::from(count);
-                from.data += LAYOUT.triangle * u64::from(count);
+        for (&at, (own, geometries)) in destinations.iter().zip(blas) {
+            if geometries.is_empty() {
+                headers.push(self.place_blas(at, 0, None));
+                continue;
             }
-            headers.push(self.place_blas(at, words, structure));
+            let sizes = self.shared.blas_sizes(&geometries, flags);
+            let structure = self.blas_structure(l.name, at, &geometries, flags, sizes.result_max);
+            let mut words = 0;
+            if TABLES {
+                // Where each geometry's words start, then the words.
+                let count = geometries.len() as u32;
+                let table = geometries.iter().map(|g| count + g.data_words * g.first);
+                words = structure.memory.gpu().address().0 + words_at(structure.size);
+                from.data = words + 4 * u64::from(count);
+                starts.push((words, table.collect()));
+            }
+            headers.push(self.place_blas(at, words, Some(Arc::clone(&structure))));
+            let start = from;
+            let mut own = own.iter();
+            for g in &geometries {
+                let end = from.corners + CORNER_BYTES * u64::from(g.triangles);
+                while from.corners < end {
+                    let r = own.next().expect("a geometry's triangles are its runs'");
+                    gathers.push(gather::Gather {
+                        clas: r.clas,
+                        corners: pointer(from.corners),
+                        data: pointer(from.data),
+                        range: r.range,
+                        data_words: g.data_words,
+                    });
+                    let count = u64::from(triangles(r));
+                    from.corners += CORNER_BYTES * count;
+                    from.data += 4 * u64::from(g.data_words) * count;
+                }
+            }
+            builds.push(Build {
+                structure,
+                flags,
+                geometries,
+                triangles: start,
+                _memory: Arc::clone(&memory),
+                scratch: sizes.scratch,
+            });
         }
         let mut ranges = self.headers(&headers);
         let tables: Vec<u32> = starts.iter().flat_map(|(_, t)| t).copied().collect();
@@ -1103,23 +1188,33 @@ impl<'a, 'q> Recorder<'a, 'q> {
         memory
     }
 
-    /// A structure for a build with `flags` of the cluster BLAS of `geometries` at `at`, which takes
-    /// `size` bytes, with room for its words after it. A [`RtasFlags::TRANSIENT`] build takes the
-    /// one it replaces, or where that doesn't fit a new one with room to grow.
+    /// A structure named `name` for a build with `flags` of the cluster BLAS of `geometries` at `at`,
+    /// which takes `size` bytes, with room for its words after it. A [`RtasFlags::TRANSIENT`] build
+    /// takes the one it replaces, or where that doesn't fit a new one with room to grow.
     fn blas_structure(
         &self,
+        name: &'static str,
         at: u64,
         geometries: &[Geometry],
         flags: RtasFlags,
         size: u64,
     ) -> Arc<Structure> {
-        let (kind, name) = (MemoryKind::DeviceLocal, "cluster BLAS");
+        let kind = MemoryKind::DeviceLocal;
+        let transient = flags.contains(RtasFlags::TRANSIENT);
+        let kept = if transient {
+            Kept::Reused
+        } else {
+            Kept::Compacts
+        };
+        let structure = |size, memory| {
+            let memory = (Arc::new(memory), 0);
+            self.structure(ClassicKind::Blas, size, memory, name, kept)
+        };
         let exact = || {
             let memory = allocate(&self.shared, kind, blas_bytes(size, geometries), name);
-            let compacts = !flags.contains(RtasFlags::TRANSIENT);
-            self.structure(ClassicKind::Blas, size, memory, compacts)
+            structure(size, memory)
         };
-        if !flags.contains(RtasFlags::TRANSIENT) {
+        if !transient {
             return exact();
         }
         let replaced = self
@@ -1129,7 +1224,7 @@ impl<'a, 'q> Recorder<'a, 'q> {
             .filter(|o| o.ptlas.is_none())
             .and_then(|o| o.structure.clone())
             .filter(|s| {
-                !s.compacts
+                s.kept == Kept::Reused
                     && s.size >= size
                     && blas_bytes(s.size, geometries) <= s.memory.size()
                     && fits(s.memory.size(), blas_bytes(size, geometries))
@@ -1144,30 +1239,29 @@ impl<'a, 'q> Recorder<'a, 'q> {
                 .collect();
             let size = self.shared.blas_sizes(&larger, flags).result_max.max(size);
             let memory = self.shared.allocate(kind, blas_bytes(size, &larger), name);
-            memory.map_or_else(
-                |_| exact(),
-                |m| self.structure(ClassicKind::Blas, size, m, false),
-            )
+            memory.map_or_else(|_| exact(), |m| structure(size, m))
         })
     }
 
-    /// A structure of `size` bytes at the start of `memory`.
+    /// A structure of `size` bytes at an offset of memory named `name`.
     fn structure(
         &self,
         kind: ClassicKind,
         size: u64,
-        memory: Allocation<u8>,
-        compacts: bool,
+        (memory, offset): (Arc<Allocation<u8>>, u64),
+        name: &'static str,
+        kept: Kept,
     ) -> Arc<Structure> {
         let accel = self
             .shared
-            .create_accel(kind, size, &memory, 0)
+            .create_accel(kind, size, &memory, offset)
             .unwrap_or_else(|e| panic!("a {kind:?} for clusters: {e}"));
         Arc::new(Structure {
             accel,
             size,
             memory,
-            compacts,
+            name,
+            kept,
         })
     }
 
@@ -1265,7 +1359,9 @@ impl<'a, 'q> Recorder<'a, 'q> {
             return;
         }
         let rest = moves.split_off(moves.len().min(BUILDS_PER_STEP));
-        let accels: Vec<&ClassicAs> = moves.iter().filter_map(|(_, o)| compacting(o)).collect();
+        let accels: Vec<&ClassicAs> = (moves.iter())
+            .filter_map(|(_, o)| Some(&compacting(o)?.accel))
+            .collect();
         if accels.is_empty() {
             self.land(moves, &[]);
             self.land_all(rest);
@@ -1287,40 +1383,37 @@ impl<'a, 'q> Recorder<'a, 'q> {
         }));
     }
 
-    /// Puts each of `moves` at its address, those that compact in memory of the next of `sizes`.
+    /// Puts each of `moves` at its address, those that compact as structures of the next of `sizes`
+    /// bytes.
     fn land(&mut self, mut moves: Vec<(u64, Object)>, sizes: &[u64]) {
+        let blocks = self.blocks(&moves, sizes);
         let mut ranges = Vec::new();
         let mut pairs = Vec::new();
-        let compact = (moves.iter_mut()).filter(|(_, o)| compacting(o).is_some());
-        for ((_, o), &size) in compact.zip(sizes) {
-            let from = o.structure.as_ref().unwrap();
-            let mut bytes = self.shared.accel_bytes(size);
-            let mut table = 0;
-            if TABLES {
-                table = from.memory.gpu().address().0 + from.memory.size() - o.words;
-                bytes = bytes.next_multiple_of(16) + table;
-            }
-            if bytes >= from.memory.size() {
-                continue;
-            }
-            // Without room for both, it stays as it is.
+        for b in blocks {
+            // Without room for both, they stay as they are.
             let kind = MemoryKind::DeviceLocal;
-            let Ok(memory) = self.shared.allocate::<u8>(kind, bytes, "cluster BLAS") else {
+            let Ok(memory) = self.shared.allocate::<u8>(kind, b.bytes, b.name) else {
                 continue;
             };
-            if TABLES {
-                let to = memory.gpu().address().0 + bytes - table;
-                ranges.push(copies::Copy {
-                    from: pointer(o.words),
-                    to: pointer(to),
-                    words: (table / 4) as u32,
-                    pad: 0,
-                });
-                o.words = to;
+            let memory = Arc::new(memory);
+            for p in b.placed {
+                let o = &mut moves[p.moved].1;
+                if p.table > 0 {
+                    let to = memory.gpu().address().0 + p.at + words_at(p.size);
+                    ranges.push(copies::Copy {
+                        from: pointer(o.words),
+                        to: pointer(to),
+                        words: (p.table / 4) as u32,
+                        pad: 0,
+                    });
+                    o.words = to;
+                }
+                let kind = ClassicKind::Blas;
+                let place = (Arc::clone(&memory), p.at);
+                let to = self.structure(kind, p.size, place, b.name, Kept::Stays);
+                let from = o.structure.replace(Arc::clone(&to)).unwrap();
+                pairs.push((to, from));
             }
-            let to = self.structure(ClassicKind::Blas, size, memory, false);
-            let from = o.structure.replace(Arc::clone(&to)).unwrap();
-            pairs.push((to, from));
         }
         let accels: Vec<_> = (pairs.iter())
             .map(|(to, from)| (&to.accel, &from.accel))
@@ -1332,6 +1425,50 @@ impl<'a, 'q> Recorder<'a, 'q> {
         ranges.extend(self.headers(&headers));
         self.compute_after(Stages::ALL);
         self.copies(&ranges);
+    }
+
+    /// The blocks that those of `moves` that compact go into, as structures of the next of `sizes`
+    /// bytes. Structures share one where the caller's memory for them is one allocation, which goes as
+    /// a whole: allocations are few that way, and each starts far more aligned than a structure has
+    /// to be.
+    fn blocks(&self, moves: &[(u64, Object)], sizes: &[u64]) -> Vec<Block> {
+        let mut blocks: Vec<Block> = Vec::new();
+        let compact = (moves.iter().enumerate())
+            .filter_map(|(moved, (to, o))| Some((moved, *to, o.words, compacting(o)?)));
+        for ((moved, to, words, from), &size) in compact.zip(sizes) {
+            let (mut bytes, align) = self.shared.accel_place(size);
+            let mut table = 0;
+            if TABLES {
+                table = from.memory.gpu().address().0 + from.memory.size() - words;
+                bytes = words_at(bytes) + table;
+            }
+            let offset = self.shared.locate(GpuAddress(to), HEADER_BYTES.into()).1;
+            let caller = to - offset;
+            let shared = blocks.last().filter(|b| {
+                b.caller == caller && b.name == from.name && b.bytes + bytes <= BLOCK_BYTES
+            });
+            if shared.is_none() {
+                blocks.push(Block {
+                    caller,
+                    name: from.name,
+                    bytes: 0,
+                    shrinks: false,
+                    placed: Vec::new(),
+                });
+            }
+            let b = blocks.last_mut().unwrap();
+            let at = b.bytes.next_multiple_of(align);
+            b.bytes = at + bytes;
+            b.shrinks |= at > 0 || bytes < from.memory.size();
+            b.placed.push(Placed {
+                moved,
+                at,
+                size,
+                table,
+            });
+        }
+        blocks.retain(|b| b.shrinks);
+        blocks
     }
 
     fn ptlas_root(&self, p: &Ptlas, io: &RtasIo) -> ptlas_kernels::Root {
@@ -1441,8 +1578,10 @@ impl<'a, 'q> Recorder<'a, 'q> {
     /// What stands in for a PTLAS of `instances` instances, built by `build`.
     fn tlas(&self, instances: u32, build: TlasBuild) -> Arc<Structure> {
         let size = self.shared.tlas_sizes(instances, build).result_max;
-        let memory = allocate(&self.shared, MemoryKind::DeviceLocal, size, "PTLAS");
-        self.structure(ClassicKind::Tlas, size, memory, false)
+        let name = "PTLAS";
+        let memory = allocate(&self.shared, MemoryKind::DeviceLocal, size, name);
+        let memory = (Arc::new(memory), 0);
+        self.structure(ClassicKind::Tlas, size, memory, name, Kept::Stays)
     }
 }
 
@@ -1453,14 +1592,11 @@ fn words_at(size: u64) -> u64 {
 
 /// The bytes of a cluster BLAS of `geometries` whose structure takes `size`, with its words.
 fn blas_bytes(size: u64, geometries: &[Geometry]) -> u64 {
-    match geometries.last() {
-        Some(last) if TABLES => {
-            words_at(size)
-                + 4 * geometries.len() as u64
-                + LAYOUT.triangle * u64::from(last.first + last.triangles)
-        }
-        _ => size,
+    if !TABLES {
+        return size;
     }
+    let words: u64 = geometries.iter().map(Geometry::data_bytes).sum();
+    words_at(size) + 4 * geometries.len() as u64 + words
 }
 
 /// How many triangles `r` has.
@@ -1484,20 +1620,27 @@ fn geometries(runs: &[Run]) -> Vec<Geometry> {
                     opaque: true,
                     first,
                     triangles: 0,
+                    data_words: LAYOUT.triangle_words,
                 });
             }
         }
         let count = triangles(r);
+        let mut data_words = LAYOUT.triangle_words;
+        if !TABLES && r.geometry & runs::MICROMAPS != 0 {
+            data_words += METAL_MICROMAP_WORDS;
+        }
         match out.last_mut() {
             Some(g) if g.index == index && (g.opaque == opaque || TABLES) => {
                 g.triangles += count;
                 g.opaque &= opaque;
+                g.data_words = g.data_words.max(data_words);
             }
             _ => out.push(Geometry {
                 index,
                 opaque,
                 first,
                 triangles: count,
+                data_words,
             }),
         }
         first += count;

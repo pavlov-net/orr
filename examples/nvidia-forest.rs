@@ -22,7 +22,9 @@
 //! frame. `--ev100` fixes the exposure, which is automatic without it. `--reconstruction` picks
 //! the ray reconstruction, where the device has one: without it a window's frames are upscaled at
 //! the size that suits them and a headless run's go without. `--frame-generation` presents a generated
-//! image between rendered frames, and F switches it.
+//! image between rendered frames, and F switches it. `--record FILE` writes a
+//! film instead of opening a window (`orr_examples::film` describes its flags), of a walk ahead from
+//! the view or along the path in `--path FILE` (`orr_examples::path`).
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -32,7 +34,8 @@ use orr::gpu::{Format, MemoryKind, QueueKind, TextureDesc, TextureMemory, Textur
 use orr::lighting::{SceneLightingSettings, ViewLighting};
 use orr::math::{DVec3, Mat4, Vec2, Vec3};
 use orr::output::{
-    DisplayRequest, Exposure, LocalExposure, Reconstruction, ScreenshotRequest, ViewOutput,
+    DisplayRequest, Exposure, LocalExposure, Reconstruction, Screenshot, ScreenshotRequest,
+    ViewOutput,
 };
 use orr::pack::Archive;
 use orr::scene::{
@@ -44,10 +47,11 @@ use orr_atmosphere::{Atmosphere, AtmosphereState};
 use orr_examples::fetch::TempDir;
 use orr_examples::fly::{Camera, note_view};
 use orr_examples::linked_forest::KERNELS;
+use orr_examples::path::CameraPath;
 use orr_examples::perf::{frame_to_frame_ms, pass_times, percentile};
 use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
-    Capture, FrameGenerationSwitch, Options, Workers, assert_clean, device, enable_reconstruction,
+    FrameGenerationSwitch, Options, Workers, assert_clean, device, enable_reconstruction,
     fixed_time, init_logging, mount_all_at, rec2020,
 };
 
@@ -98,11 +102,9 @@ const PART_INSTANCES: u32 = 4 << 20;
 
 fn main() {
     init_logging();
-    let options = Options::from_args();
+    let options = Options::from_args_or_record();
     if let Some(c) = run(&options) {
-        let path = options.out_path("nvidia-forest");
-        c.save_png(&path);
-        log::info!("wrote {}", path.display());
+        options.save("nvidia-forest", |path| c.save(path));
     }
     // A cook alone makes no device.
     if !options.has("--cook-only") {
@@ -144,7 +146,7 @@ fn report(samples: &[orr::scene::FrameStats]) {
 
 /// Runs the example; headless runs and windowed runs with `--out` and `--frames` return their
 /// last frame.
-fn run(options: &Options) -> Option<Capture> {
+fn run(options: &Options) -> Option<Screenshot> {
     let dir = options
         .value("--scene")
         .expect("--scene DIR names the pack");
@@ -181,11 +183,20 @@ fn run(options: &Options) -> Option<Capture> {
     });
     let view = options.value("--view").map(Camera::parse);
     let mut camera = view.or(standing).unwrap_or(config.camera);
+    let path = CameraPath::for_film(options, &camera).map(|path| {
+        // `--path`'s is in the world's heights, and a walk ahead follows the ground.
+        if options.has("--path") {
+            return path;
+        }
+        let height = |c: &Camera| ground.height(c.position.x, c.position.z);
+        let start = height(&camera);
+        path.over(|cameras| cameras.iter().map(|c| height(c) - start).collect())
+    });
 
     let gpu = device();
     let extent = options.extent(HEADLESS_EXTENT);
     let mut window = (!options.headless)
-        .then(|| Window::new("orr nvidia-forest", extent[0], extent[1]).lock_on_click());
+        .then(|| Window::for_run_along(options, "orr nvidia-forest", extent, path).lock_on_click());
     let desc = RendererDesc {
         kernels: &KERNELS,
         cell_log2: u32::from(plants::CELL_LOG2),
@@ -197,16 +208,13 @@ fn run(options: &Options) -> Option<Capture> {
         },
         ..RendererDesc::default()
     };
-    let mut display = window.as_ref().map(|w| {
-        w.open_display(
-            gpu,
-            &DisplayRequest {
-                vsync: !options.has("--no-vsync"),
-                ..DisplayRequest::default()
-            },
-            desc.frames_in_flight,
-        )
-    });
+    let request = DisplayRequest {
+        vsync: !options.has("--no-vsync"),
+        ..DisplayRequest::default()
+    };
+    let mut display = window
+        .as_ref()
+        .map(|w| w.open_display(gpu, &request, desc.frames_in_flight));
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     let mut frame_generation = FrameGenerationSwitch::new(display.as_mut(), options);
     let reconstruction = options.reconstruction();
@@ -331,12 +339,7 @@ fn run(options: &Options) -> Option<Capture> {
         if frames.is_some_and(|n| i >= n) {
             break;
         }
-        // Headless runs step a fixed clock, so they repeat exactly.
-        let t = if options.headless {
-            fixed_time(i).absolute
-        } else {
-            started.elapsed().as_secs_f64()
-        };
+        let t = options.clock(i, started);
         let before = std::mem::replace(&mut previous, t);
         let dt = t - before;
         if let Some(w) = window.as_mut() {
@@ -456,8 +459,7 @@ fn run(options: &Options) -> Option<Capture> {
     }
     let captured = last
         .filter(|_| capture)
-        .and_then(|(id, _)| renderer.screenshots(history, id).pop())
-        .map(|shot| Capture::from_screenshot(&shot));
+        .and_then(|(id, _)| renderer.screenshots(history, id).pop());
     drop(headless_target);
     drop(sky);
     drop(soil);

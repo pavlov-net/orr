@@ -181,16 +181,16 @@ pub const METAL_INSTANCE_BITS: [(&str, u32); 3] = [
 ];
 
 /// The lines that define `ORR_INTERSECTION_TAGS` ([`METAL_INTERSECTION_TAGS`]), `ORR_LAUNCH_BYTES`
-/// ([`METAL_LAUNCH_BYTES`]), `ORR_TRIANGLE_WORDS`
-/// ([`METAL_TRIANGLE_WORDS`]), `ORR_MICROMAP_WORD` ([`METAL_MICROMAP_WORD`]) and
-/// [`METAL_INSTANCE_BITS`] atop MSL.
+/// ([`METAL_LAUNCH_BYTES`]), `ORR_TRIANGLE_WORDS` ([`METAL_TRIANGLE_WORDS`]), `ORR_CORNER_WORDS`
+/// ([`METAL_CORNER_WORDS`]), [`METAL_INSTANCE_BITS`] and [`METAL_TRIANGLE_BITS`] atop MSL.
 pub fn metal_defines() -> String {
     let mut s = format!(
         "#define ORR_INTERSECTION_TAGS {METAL_INTERSECTION_TAGS}\n\
          #define ORR_LAUNCH_BYTES {METAL_LAUNCH_BYTES}\n\
-         #define ORR_TRIANGLE_WORDS {METAL_TRIANGLE_WORDS}\n#define ORR_MICROMAP_WORD {METAL_MICROMAP_WORD}\n"
+         #define ORR_TRIANGLE_WORDS {METAL_TRIANGLE_WORDS}\n\
+         #define ORR_CORNER_WORDS {METAL_CORNER_WORDS}\n"
     );
-    for (name, bit) in METAL_INSTANCE_BITS {
+    for (name, bit) in (METAL_INSTANCE_BITS.into_iter()).chain(METAL_TRIANGLE_BITS) {
         s += &format!("#define {name} {bit}u\n");
     }
     s
@@ -206,13 +206,25 @@ pub fn metal_defines() -> String {
 pub const METAL_TRACE: &str = include_str!("trace.msl");
 
 /// The words of the primitive data the Metal backend gives each triangle of an acceleration
-/// structure: its cluster ID (-1 outside clusters), geometry index and flags, index in the cluster
-/// and three corners, then from [`METAL_MICROMAP_WORD`] on its micromap, as [`METAL_TRACE`] reads
-/// it.
-pub const METAL_TRIANGLE_WORDS: u32 = 14;
+/// structure, as `orr_shaders.metal_triangle` lays them out. What [`METAL_TRIANGLE_BITS`] say of the last
+/// follows them. A structure keeps the data of all its triangles, so it is small: a cluster's
+/// triangle finds its corners in its CLAS, and only its micromap, which rays read at each candidate,
+/// is copied.
+pub const METAL_TRIANGLE_WORDS: u32 = 4;
 
-/// The first of the two words of a triangle's primitive data that name its micromap.
-pub const METAL_MICROMAP_WORD: u32 = 12;
+/// The words that name a triangle's micromap, as [`METAL_TRACE`] reads them.
+pub const METAL_MICROMAP_WORDS: u32 = 2;
+
+/// The words of a triangle's three corners.
+pub const METAL_CORNER_WORDS: u32 = 9;
+
+/// The bits of the last of [`METAL_TRIANGLE_WORDS`] that say what
+/// follows them: [`METAL_MICROMAP_WORDS`], or the [`METAL_CORNER_WORDS`] of a triangle outside
+/// clusters.
+pub const METAL_TRIANGLE_BITS: [(&str, u32); 2] = [
+    ("ORR_TRIANGLE_MICROMAP", 1 << 20),
+    ("ORR_TRIANGLE_CORNERS", 1 << 21),
+];
 
 /// A sampler's slot in the sampler heap.
 #[repr(transparent)]

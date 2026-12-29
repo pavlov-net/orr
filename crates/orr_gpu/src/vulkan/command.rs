@@ -1150,6 +1150,11 @@ impl<'q> CommandList<'q> {
         self.label = Some(name);
     }
 
+    /// The open label.
+    pub(crate) fn open_label(&self) -> Option<&'static str> {
+        self.label
+    }
+
     fn end_label(&mut self) {
         if self.label.take().is_some() {
             self.end_mark();

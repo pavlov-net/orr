@@ -11,10 +11,13 @@ struct Run
 {
     uint64_t clas;
     uint blas;       // the record's index
-    uint geometry;   // the triangles' geometry word
+    uint geometry;   // the triangles' geometry word, with MICROMAPS
     uint cluster_id;
     uint range;      // the first triangle, and from bit 16 how many
 }
+
+// In a run's geometry word: its triangles can have micromaps, which a run of opaque ones has none of.
+[Host] static const uint MICROMAPS = 1u << 24;
 
 struct Root
 {
@@ -78,7 +81,8 @@ void main(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
                 end = met;
             while (end < met && triangles[end * words + 1] == geometry)
                 end++;
-            add(clas[i], blas, geometry, o[6], first, end - first);
+            uint micromaps = words > 2 && (geometry & OPAQUE) == 0 ? MICROMAPS : 0;
+            add(clas[i], blas, geometry | micromaps, o[6], first, end - first);
             first = end;
         }
     }

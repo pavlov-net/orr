@@ -1,6 +1,7 @@
 // C entry points over orr's math libraries for the CPU tests. Vectors and matrices pass
 // as float arrays; matrices are row-major.
 import orr_shaders.math;
+import orr_shaders.metal_triangle;
 import orr_shaders.packing;
 import orr_shaders.random;
 import orr_shaders.sampling;
@@ -36,6 +37,22 @@ export __extern_cpp void orr_hilbert_index(uint x, uint y, uint z, uint* out)
     uint2 i = hilbert_index(uint3(x, y, z));
     out[0] = i.x;
     out[1] = i.y;
+}
+
+// metal_triangle
+
+export __extern_cpp void orr_metal_cluster_triangle(float* vertices, uint corners, int cluster, uint geometry, uint* out)
+{
+    metal_cluster_triangle(out, (uint64_t)vertices, corners, cluster, geometry);
+}
+export __extern_cpp void orr_metal_triangle(uint* data, int* names, float* out)
+{
+    names[0] = int(metal_triangle_index(data));
+    names[1] = metal_triangle_cluster(data);
+    names[2] = int(metal_triangle_geometry(data));
+    float3 p[3] = metal_triangle_corners(data);
+    for (uint c = 0; c < 3; c++)
+        store3(out + 3 * c, p[c]);
 }
 
 // packing
