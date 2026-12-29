@@ -2513,7 +2513,14 @@ public void first_vertices(PathRoot r)
     }
     PathTrail trail = {};
     trail.first(r, slot);
-    trail.gather();
+    if (from_update(r))
+    {
+        // `update_paths` runs the gather, once it has recorded the vertex.
+        if (trail.gathers)
+            store_coherent(path_record(r, slot) + UPDATE_CELL_AT, uint4(0, 0, 0, 1));
+    }
+    else
+        trail.gather();
 }
 
 // The slots of the paths that go on past bounce `bounce`, which `end_bounces` lists and the
@@ -3264,7 +3271,9 @@ public void update_paths(PathRoot r)
     CacheUpdate update = CacheUpdate();
     uint state = pcg3d(uint3(pixel, hash_combine(path_stream(r), r.frame))).y;
     PathTrail trail = {};
-    if (own && !splits_first())
+    if (own && splits_first())
+        trail.gathers = may(MAY_CAUSTICS) && load_coherent(record + UPDATE_CELL_AT).w != 0;
+    else if (own)
     {
         start_update(r, slot, pixel);
         trail.first(r, slot);
@@ -3279,7 +3288,6 @@ public void update_paths(PathRoot r)
         ShadowWalk walk = no_shadow_walk();
         if (live)
         {
-            trail.gather();
             w0 = load_coherent(at);
             if ((w0.w & HOT_ARRIVED) != 0)
             {
@@ -3292,6 +3300,8 @@ public void update_paths(PathRoot r)
                     store_coherent(record + UPDATE_CELL_AT, uint4(fed, 0));
                 store_coherent(at, uint4(w0.xyz, w0.w & ~HOT_ARRIVED));
             }
+            // Past the vertex's record, so that its cell takes the caustic photons' light.
+            trail.gather();
             if ((w0.w & HOT_SHADOW) != 0)
                 walk = trace_shadow(r, slot, at, w0.w, trail.exterior);
             trail.exterior = 0.0;

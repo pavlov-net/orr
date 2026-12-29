@@ -1833,6 +1833,55 @@ fn photons_reflect_off_a_producer_set_as_the_producer_table_alone_grows() {
     assert_clean();
 }
 
+/// The world cache's cells hold the caustic light that falls on their own surfaces: those of a
+/// patch of floor hold the sun's light and, where a mirror throws the sun there too, that light
+/// with it, against the same patch with the mirror turned elsewhere.
+#[test]
+fn the_world_cache_holds_the_caustics_on_its_surfaces() {
+    let sun = -SUN.direction_to_light.normalize();
+    let center = Vec3::new(-1.0, 1.2, -1.0);
+    let patch = Vec3::new(0.8, 0.0, -0.5);
+    let held = |mirrored: Vec3| {
+        let down = (mirrored - center).normalize();
+        let spec = Spec {
+            copies: vec![
+                at(WHITE_FLOOR, Vec3::ZERO),
+                mirror(center, (down - sun).normalize(), 1.2),
+            ],
+            lights: vec![Light::Directional(SUN)],
+            environment: None,
+            eye: Vec3::new(0.0, 3.0, 4.0),
+            target: Vec3::new(0.5, 0.0, -0.5),
+            fov_y: 0.9,
+            focus: None,
+        };
+        let seen = pixel_of(&spec, patch);
+        let mut bed = Bed::with(spec);
+        bed.set_pre_exposure(1.0 / 64.0);
+        let lit = paths(ViewLighting::default());
+        let cache = paths(ViewLighting {
+            debug_view: LightingDebugView::WorldCache,
+            ..ViewLighting::default()
+        });
+        // As the cells fill, mostly from the paths' first vertices, and once they settled.
+        [24, 200].map(|frames| {
+            render_paths(&mut bed, &lit, frames, 1);
+            render_paths(&mut bed, &cache, 8, 2).around(seen, 3)[1]
+        })
+    };
+    let mirrored = held(patch);
+    let alone = held(Vec3::new(-2.8, 0.0, -0.5));
+    let want = 1.0 + f64::from((patch - center).normalize().y / sun.y);
+    for (mirrored, alone) in mirrored.into_iter().zip(alone) {
+        let got = mirrored / alone;
+        assert!(
+            (got / want - 1.0).abs() < 0.05,
+            "the mirror's light brings the patch's cells to {got} times the sun's, not {want}"
+        );
+    }
+    assert_clean();
+}
+
 /// A photon's chain goes on at opaque mirrors: the sun off one mirror, level to a second and
 /// down from it lights the floor where nothing else throws it, so a scene with a mirror among
 /// its copies gives its photons the rounds of a chain of opaque vertices. The mirrors are white
