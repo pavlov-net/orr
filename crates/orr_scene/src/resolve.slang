@@ -39,7 +39,7 @@ uint2 word_bins(SceneRoot* s, RasterGpu* r, uint index, uint64_t w)
     uint2 bins;
     if (visibility_bins(w, bins))
         return bins;
-    MaterialGpu* m = s.materials + r.gbuffer.clusters[visibility_cluster(r.gbuffer, index, w)].material;
+    MaterialGpu* m = s.materials + (r.gbuffer.clusters[visibility_cluster(r.gbuffer, index, w)].material & VISIBLE_MATERIAL);
     return uint2(surface_bin(r, m.surface), back_bin(s, r, m));
 }
 
@@ -132,7 +132,7 @@ void resolve(uint group: SV_GroupID, uint t: SV_GroupThreadID)
     if (all(word_bins(s, r, index, w) != bin))
         return;
 
-    VisibleCluster vc = r.gbuffer.clusters[visibility_cluster(r.gbuffer, index, w)];
+    VisibleCluster vc = load_visible(s, r.gbuffer, visibility_cluster(r.gbuffer, index, w));
     PrimaryHit hit = primary_hit<Drawn>(s, v, vc, visibility_triangle(w), float2(pixel) + 0.5);
     if (surface_bin(r, s.materials[hit.input.material].surface) != bin)
         return;

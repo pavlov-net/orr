@@ -2731,6 +2731,7 @@ impl LightingKernels {
             let root = view.local_roots.write(
                 slot,
                 local::Root {
+                    scene: pass.scene,
                     view: pass.view,
                     gbuffer: pass.gbuffer,
                     set: scene.light_set(),
@@ -2743,6 +2744,8 @@ impl LightingKernels {
                     seed: pass.seed,
                     fed_lights: view.feedback[1 - written].tables.lights,
                     fed_entries: view.feedback[1 - written].tables.entries,
+                    _pad0: 0,
+                    _pad1: 0,
                 },
             );
             let [w, h] = view.local_tiles;

@@ -43,8 +43,9 @@ use orr_pack::skeleton::{SkeletonInfo, Trs};
 use orr_pack::{Archive, AssetId, Class, Entry, Span, Target};
 use orr_scene::testing::{
     COPY_FAR, CUT_FELL_BACK, ORIGIN_STRAND, RT_CUT_BUILT, RT_FADING, RT_LEVEL_SHIFT, RT_STEP_SHIFT,
-    RT_WRITTEN, RUN_CUT_SHIFT, assert_clean, device, load_meshes, mount_pending, read_buffer,
-    read_texture, renderer_desc, table_entries, visibility_cluster, visible_clusters, wait,
+    RT_WRITTEN, RUN_CUT_SHIFT, VisibleCluster, assert_clean, device, load_meshes, mount_pending,
+    read_buffer, read_texture, renderer_desc, table_entries, visibility_cluster, visible_clusters,
+    wait,
 };
 use orr_scene::{
     BoundTexture, ClusterRef, ClusterWork, CopyVariant, CutGpu, DebugLod, Decal, DecalChannels,
@@ -54,7 +55,6 @@ use orr_scene::{
     RasterView, RendererDesc, RunStateGpu, SceneCompute, SceneDesc, SceneId, SceneRoot,
     SceneWriter, Scenes, SkinStateGpu, SkinnedDesc, SkinnedGpu, SkinnedPageRef, SlotCutGpu,
     SlotStateGpu, TextureFilter, TransformGroupDesc, TransformGroupId, ViewDesc, ViewHistoryId,
-    VisibleCluster,
 };
 use orr_scene::{
     Budgets, ChosenInstancesDesc, CutStats, InstancePageRef, PageId, PixelProbe, PoolSize,
@@ -2556,11 +2556,10 @@ fn load_gsurface_reads_the_visible_surface() {
         .unwrap();
     // The view's records stay in the frame's upload window until a later frame reuses it.
     root.as_mut_slice().unwrap()[0] = surface_at::Root {
+        scene: g.view.scene,
         view: g.view.view,
         gbuffer: g.view.gbuffer,
         out: out.gpu(),
-        pad0: 0,
-        pad1: 0,
     };
     let p = pipeline(&surface_at::MODULE, "main");
     let render = d.queue(QueueKind::Render).unwrap();

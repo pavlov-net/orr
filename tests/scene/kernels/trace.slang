@@ -186,7 +186,7 @@ void same_point(uint3 id: SV_DispatchThreadID)
     uint64_t w = g.visibility[id.x];
     if (w != 0)
     {
-        VisibleCluster vc = g.clusters[visibility_cluster(*g, id.x, w)];
+        VisibleCluster vc = load_visible(s, *g, visibility_cluster(*g, id.x, w));
         PrimaryHit p = primary_hit(s, v, vc, visibility_triangle(w), float2(pixel) + 0.5);
         float offset;
         GSurface a = Surface.surface(p.input, offset, false);
@@ -197,7 +197,7 @@ void same_point(uint3 id: SV_DispatchThreadID)
         o.base_color[0] = a.bsdf.base_color;
         o.roughness[0] = a.bsdf.specular_roughness;
         o.material[0] = vc.material;
-        o.triangle[0] = (vc.cluster << 7) | visibility_triangle(w);
+        o.triangle[0] = (vc.id << 7) | visibility_triangle(w);
         o.footprint[0] = uv_area(p.input.uv[0]);
         o.hit = 1;
 

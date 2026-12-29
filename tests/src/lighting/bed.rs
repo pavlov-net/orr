@@ -3809,6 +3809,7 @@ impl FlatColor {
 
     pub fn record(&self, list: &mut CommandList<'_>, f: &mut BedFrame<'_>) {
         let root = f.put(&flat_color::Root {
+            scene: f.view.scene,
             view: f.view.view,
             gbuffer: f.view.gbuffer,
             radiance: f.target.radiance_storage(),
@@ -3816,6 +3817,8 @@ impl FlatColor {
             frame: f.index,
             seed: f.seed,
             _pad0: 0,
+            _pad1: 0,
+            _pad2: 0,
         });
         list.dispatch(
             &self.pipeline,

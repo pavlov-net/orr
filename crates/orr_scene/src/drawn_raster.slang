@@ -60,15 +60,7 @@ public bool drawn_visible(SceneRoot* s, RasterGpu* r, uint entry, uint material,
     ProducerGpu p = s.producers[entry];
     if (material >= p.material_count)
         return false;
-    VisibleCluster vc;
-    vc.page = nullptr;
-    vc.instance = s.producer_base + entry;
-    vc.cluster = word;
-    vc.local = VISIBLE_DRAWN;
-    vc.material = p.materials[material];
-    vc.element = NO_ELEMENT;
-    vc.traced = 0;
-    return add_visible(r, vc, visible);
+    return add_visible(r, visible_cluster(s.producer_base + entry, word, p.materials[material], NO_ELEMENT, VISIBLE_DRAWN), visible);
 }
 
 /// Writes the fragment at `position` (`SV_Position`) of primitive `primitive` of visible record

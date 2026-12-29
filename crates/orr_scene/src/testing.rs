@@ -14,8 +14,10 @@ use orr_gpu::{
 use crate::residency::InFlight;
 pub use crate::shaders::air::TREES_LAG;
 pub use crate::shaders::cut::{CUT_EMPTY, CUT_FALLBACK, CUT_FELL_BACK, CUT_LOST, RT_CUT_BUILT};
-pub use crate::shaders::gbuffer::ORIGIN_STRAND;
-use crate::shaders::gbuffer::{VISIBILITY_DRAWN, VISIBLE_CLUSTER_SHIFT};
+pub use crate::shaders::gbuffer::{ORIGIN_STRAND, VISIBLE_BY_SIZE};
+use crate::shaders::gbuffer::{
+    VISIBILITY_DRAWN, VISIBLE_CLUSTER_SHIFT, VISIBLE_MATERIAL, VISIBLE_TRACED,
+};
 pub use crate::shaders::ptlas::REST_LOOKS;
 pub use crate::shaders::tables::{
     BLOCK_ASLEEP, BLOCK_FIRST, CHAIN_FADE_FRAMES, CHAIN_SEEN, COPY_FAR, MARK_STANDS, RT_ANIMATED,
@@ -205,15 +207,77 @@ pub fn read_buffer_on<T: Pod>(d: &Device, src: GpuPtr<T>, count: u64) -> Vec<T> 
     out.as_slice().unwrap().to_vec()
 }
 
-/// The visible clusters `view`'s culling wrote. Its count holds those past the list's capacity
-/// too.
-pub fn visible_clusters(view: &crate::RasterView) -> Vec<crate::VisibleCluster> {
+/// A visible cluster of a view as `orr_scene.visibility`'s `load_visible` reads it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VisibleCluster {
+    /// The slot copy, or the producer entry's PTLAS index.
+    pub instance: u32,
+    /// The mesh cluster index, or what the entry's record names.
+    pub cluster: u32,
+    /// The MaterialId.
+    pub material: u32,
+    /// VISIBLE_* flags.
+    pub flags: u32,
+}
+
+/// The visible clusters `view`'s culling or camera rays wrote, zero for a pixel whose ray wrote none.
+/// Its count holds those past the list's capacity too.
+pub fn visible_clusters(view: &crate::RasterView) -> Vec<VisibleCluster> {
     let count = read_buffer(view.counts, 1)[0];
     let raster: crate::RasterGpu = read_buffer(view.raster, 1)[0];
     let n = count.min(raster.visible_capacity);
     let mut clusters = read_buffer(view.targets.clusters, u64::from(n.max(1)));
     clusters.truncate(n as usize);
-    clusters
+    let g = &view.targets;
+    let traced = if g.traced != 0 {
+        let pixels = u64::from(g.extent[0]) * u64::from(g.extent[1]);
+        read_buffer(g.visibility, pixels)
+    } else {
+        Vec::new()
+    };
+    // A drawn pixel does not say whether its ray hit.
+    let written: Vec<bool> = (0..clusters.len())
+        .map(|i| (traced.get(i)).is_none_or(|&w| w != 0 && w as u32 & VISIBILITY_DRAWN == 0))
+        .collect();
+
+    let root: crate::SceneRoot = read_buffer(view.scene, 1)[0];
+    let pool = u64::from(root.producer_base - root.part_base);
+    let part_slots = if pool > 0 {
+        read_buffer(root.part_slots, pool)
+    } else {
+        Vec::new()
+    };
+    let producers = root.producer_base..root.proxy_base;
+    let cooked = |c: &crate::VisibleClusterGpu| !producers.contains(&c.instance);
+    let ids = (clusters.iter().zip(&written))
+        .filter(|&(c, &written)| written && cooked(c))
+        .map(|(c, _)| c.cluster + 1)
+        .max();
+    let refs = ids.map_or(Vec::new(), |n| read_buffer(root.clusters, u64::from(n)));
+    (clusters.iter().zip(written))
+        .map(|(c, written)| {
+            if !written {
+                return VisibleCluster::default();
+            }
+            let flags = c.material & !VISIBLE_MATERIAL;
+            let of_pool = flags & VISIBLE_TRACED != 0
+                && (root.part_base..root.producer_base).contains(&c.instance);
+            VisibleCluster {
+                instance: if of_pool {
+                    part_slots[(c.instance - root.part_base) as usize]
+                } else {
+                    c.instance
+                },
+                cluster: if cooked(c) {
+                    refs[c.cluster as usize].mesh_cluster
+                } else {
+                    c.cluster
+                },
+                material: c.material & VISIBLE_MATERIAL,
+                flags,
+            }
+        })
+        .collect()
 }
 
 /// The index in [`visible_clusters`] of what visibility word `word` of the pixel at `index` in rows of

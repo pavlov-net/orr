@@ -277,7 +277,7 @@ public void particle_front(ParticleLighting* l, VisibleCluster vc, PrimaryHit hi
 /// it (`smoke_look`). The fragment also enters `particle_front`.
 public float4 particle_fragment<S : ISurfaces, M : IMedium>(ParticleLighting* l, RasterGpu* raster, uint visible, uint primitive, float2 p)
 {
-    VisibleCluster vc = raster.gbuffer.clusters[visible];
+    VisibleCluster vc = load_visible(l.scene, raster.gbuffer, visible);
     PrimaryHit hit = primary_hit(l.scene, l.view, vc, primitive, p);
     SurfaceInput i = hit.input;
     float offset;

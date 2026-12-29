@@ -29,7 +29,7 @@ use crate::shaders::{camera, cull, hzb, raster, resolve};
 use crate::transparency::ParticleDraws;
 use crate::{
     ClusterWork, GBufferGpu, Hzb, RasterGpu, RasterRoot, Result, SceneFeatures, SceneId, SceneRoot,
-    ViewConstants, VisibleCluster,
+    ViewConstants, VisibleClusterGpu,
 };
 
 /// `RasterGpu.flags` (`visibility.slang`).
@@ -500,7 +500,7 @@ struct VisibleLists {
     /// Mesh draws over each list they take, and the entries one covers at most.
     draws: u32,
     draw_groups: u32,
-    clusters: Allocation<VisibleCluster>,
+    clusters: Allocation<VisibleClusterGpu>,
     opaque: Allocation<u32>,
     alpha: Allocation<u32>,
     software: Allocation<u32>,

@@ -286,14 +286,6 @@ public uint cluster_instance(SceneRoot* s, uint slot, InstanceGpu inst, MeshGpu*
     return s.part_base + (run.start & RUN_START) + run_position(s, mesh, st, c.part - mesh.first_animated, hidden_sections(inst));
 }
 
-/// The producer entry of PTLAS instance or visible-cluster index `index`; false for slots
-/// and part instances.
-public bool hit_producer(SceneRoot* s, uint index, out uint entry)
-{
-    entry = index - s.producer_base;
-    return may2(MAY2_PRODUCERS) && index >= s.producer_base && index < s.proxy_base;
-}
-
 /// The scene's PTLAS, its candidates classed as the scene built them: a copy's cluster by the class
 /// its section cooked with, a producer entry's cluster by the entry's class or, with
 /// PRODUCER_SECTIONS, by its material's.
@@ -1135,22 +1127,6 @@ public float past(float t)
     return asfloat(max(asuint(t) + 1, 0x00800000u));
 }
 
-/// The slot copy of PTLAS instance `index`: slot instances name themselves, the instances of a
-/// near run their copy's slot, and those of a fading copy's far run its slot with COPY_FAR.
-/// False for producer entries (`hit_producer`).
-public bool hit_copy(SceneRoot* s, uint index, out uint copy)
-{
-    copy = index;
-    if (index < s.part_base)
-        return true;
-    if (index < s.producer_base)
-    {
-        copy = s.part_slots[index - s.part_base];
-        return true;
-    }
-    return false;
-}
-
 // Counts a camera ray's or first bounce's hit at `pixel` on slot copy `copy` towards its pixels,
 // where its chain is a pixel chain: 4 for each pixel with even coordinates. Its slot state, or null
 // where it counts none.
@@ -1758,7 +1734,8 @@ float3 hit_triangle(inout SurfaceInput i, ViewConstants* v, float3 d, Corners co
 /// The surface at hit input `i` through `S`, with its depth offset (m along the view ray, at
 /// least 0): the surface evaluation the material resolve and every ray hit share, with the
 /// origin policy of material `i.material` and producer policy `origin` and the visible triangle
-/// set. Position and raster error are the caller's.
+/// set, but for its cluster, `i.cluster` until the caller names it by its id. Position and raster
+/// error are the caller's.
 public GSurface hit_surface<S : ISurfaces>(SceneRoot* s, SurfaceInput i, uint origin, bool report, out float depth_offset)
 {
     GSurface g = S.surface(i, depth_offset, report);
@@ -1808,6 +1785,9 @@ public SurfaceHit resolve_hit_traced<S : ISurfaces, M : ISectionMaterial, let TR
     // The back of a single-sided material emits nothing.
     if (h.input.back_face && (s.materials[h.section].flags & MATERIAL_DOUBLE_SIDED) == 0)
         g.bsdf.emission = float3(0.0);
+    uint strands;
+    if (!hit_strand(s, instance_index, strands))
+        g.cluster = cluster_id;
     g.position = h.input.position + d * offset;
     g.raster_error = 0.0;
     g.medium_point = float4(h.input.uv[0].uv, h.input.uv[1].uv);
@@ -1841,6 +1821,9 @@ public SurfaceHit resolve_hit_input<S : ISurfaces, M : ISectionMaterial, let TRA
     // The back of a single-sided material emits nothing.
     if (h.input.back_face && (s.materials[h.section].flags & MATERIAL_DOUBLE_SIDED) == 0)
         g.bsdf.emission = float3(0.0);
+    uint strands;
+    if (!hit_strand(s, instance_index, strands))
+        g.cluster = cluster_id;
     g.position = h.input.position + d * offset;
     g.raster_error = 0.0;
     g.medium_point = float4(h.input.uv[0].uv, h.input.uv[1].uv);
