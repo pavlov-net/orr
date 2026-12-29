@@ -691,6 +691,54 @@ fn ptlas_every_frame_two_in_flight() {
     assert_clean();
 }
 
+/// Two BLAS built again at the same addresses every frame, with two frames in flight, as they grow
+/// and shrink: each frame's trace sees that frame's clusters.
+#[test]
+fn transient_blas_every_frame_two_in_flight() {
+    const FRONTS: [&[u32]; 8] = [
+        &[0],
+        &[1, 2],
+        &[0, 1, 2, 3],
+        &[3],
+        &[2, 3],
+        &[0],
+        &[0, 1],
+        &[0, 1, 2, 3],
+    ];
+    let clusters = base_clusters();
+    let mut b = Builder::new();
+    let clas = b.build_clas(&clusters, data_flags(), 0, None, None);
+    b.flush();
+    let bytes = 1 << 20;
+    let at = b.block(MemoryKind::DeviceLocal, bytes).address();
+    let flags = RtasFlags::FAST_TRACE | RtasFlags::TRANSIENT;
+    let mut frames = Vec::new();
+    for front in FRONTS {
+        let groups = [front.to_vec(), vec![4]];
+        let blas = b.build_blas_with(flags, clas.addrs.gpu(), &groups, Some(at));
+        assert!(blas.reserved.result_max <= bytes);
+        let tlas = b.build_tlas(blas.addrs.gpu(), &two_instances(FRONT_Z));
+        let out = b.trace(tlas, 0);
+        let earlier = frames.len().checked_sub(2);
+        frames.push((b.submit(), out, blas));
+        if let Some(e) = earlier {
+            render().wait(frames[e].0, Duration::from_secs(10)).unwrap();
+        }
+    }
+    render()
+        .wait(frames.last().unwrap().0, Duration::from_secs(10))
+        .unwrap();
+    for (f, (front, (_, out, _))) in FRONTS.iter().zip(&frames).enumerate() {
+        let front: Vec<&Cluster> = front.iter().map(|&c| &clusters[c as usize]).collect();
+        let insts = [
+            ref_inst(FRONT_CUSTOM, 0, [0.0, 0.0, FRONT_Z], &front),
+            ref_inst(BACK_CUSTOM, 1, [0.0; 3], &[&clusters[4]]),
+        ];
+        check(out.as_slice().unwrap(), &insts, 0).assert_ok(&format!("frame {f}"));
+    }
+    assert_clean();
+}
+
 const LSS_CUSTOM: u32 = 55;
 /// Rays this close to a segment's silhouette or end are not checked.
 const LSS_EDGE: f32 = 1e-3;

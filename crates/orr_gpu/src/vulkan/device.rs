@@ -223,7 +223,7 @@ impl Drop for Shared {
 pub struct Device {
     pub(crate) shared: Arc<Shared>,
     queues: Arc<[Option<Queue>; MAX_TIMELINES]>,
-    clusters: Arc<Clusters>,
+    pub(super) clusters: Arc<Clusters>,
     /// `None` only while [`Device::new`] builds it.
     empty_tlas: Option<Arc<EmptyTlas>>,
     /// Added to the flags of pipelines created through this handle.

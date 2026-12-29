@@ -887,6 +887,17 @@ impl Builder {
         groups: &[Vec<u32>],
         implicit: Option<GpuAddress>,
     ) -> Out {
+        self.build_blas_with(RtasFlags::FAST_TRACE, table, groups, implicit)
+    }
+
+    /// [`Self::build_blas`] with `flags`.
+    pub fn build_blas_with(
+        &mut self,
+        flags: RtasFlags,
+        table: GpuPtr<u64>,
+        groups: &[Vec<u32>],
+        implicit: Option<GpuAddress>,
+    ) -> Out {
         let flat: Vec<u32> = groups.iter().flatten().copied().collect();
         let mut first = 0u64;
         let blas: Vec<ClusterBlas> = groups
@@ -918,7 +929,7 @@ impl Builder {
         let desc = RtasOpDesc {
             op: RtasOp::BuildClusterBlas,
             mode: RtasMode::Implicit,
-            flags: RtasFlags::FAST_TRACE,
+            flags,
             vertex_format: ClusterVertexFormat::F32x3,
             limits: RtasLimits::Blas(BlasLimits {
                 max_args: groups.len() as u32,

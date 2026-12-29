@@ -371,6 +371,10 @@ impl<'q> CommandList<'q> {
         )
     }
 
+    pub(crate) fn queue_kind(&self) -> crate::QueueKind {
+        self.queue.kind
+    }
+
     pub(crate) fn cluster_caps(&self) -> ClusterCaps {
         self.queue.shared.caps.cluster
     }
