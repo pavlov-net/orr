@@ -119,6 +119,7 @@ void heads(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
 void begin()
 {
     uint* n = root.caustics.counters;
+    root.stats.started = 0;
     if (root.caustics.source.shoots == 0)
         return;
     float quantum = root.clear != 0 ? FIRST_QUANTUM : asfloat(n[CAUSTIC_QUANTUM]);
@@ -168,9 +169,10 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
         // The history of a rarely lit cell, and how often a frame without a deposit ages it: `life`
         // has 8 bits.
         bool settled = source.restless == 0;
-        float rare = lerp(float(root.cell_lifetime) / RARE_LIVES, RARE_SAMPLES, source.room);
-        uint lifetime = settled ? clamp(uint(ceil(RARE_LIVES * rare)), root.cell_lifetime, 255) : root.cell_lifetime;
-        float ages = settled ? min(255.0 / (RARE_LIVES * rare), 1.0) : 1.0;
+        float lives = lerp(float(root.cell_lifetime), RARE_LIVES * RARE_SAMPLES, source.room);
+        float rare = lives / RARE_LIVES;
+        uint lifetime = settled ? min(uint(ceil(lives)), 255) : root.cell_lifetime;
+        float ages = settled ? min(255.0 / lives, 1.0) : 1.0;
         // This frame's flux over the last resolved frame's: that of its photons, and so how much
         // rarer they are.
         float thinner = fresh ? 1.0 : flux / source.flux;
@@ -198,7 +200,7 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
             limit = rare_limit;
         else if (fresh || abs(delta) > CAUSTIC_RESPONSIVE_DELTA)
             limit = CACHE_RESPONSIVE_SAMPLES;
-        uint2 kept = fresh ? uint2(0) : g.recent[i];
+        uint2 kept = g.recent[i];
         float3 recent = unpack_signed9e5(kept.x) * (1.0 / CAUSTIC_STORE_SCALE);
         recent = lerp(recent, frame, 1.0 / min(history + 1.0, CACHE_RESPONSIVE_SAMPLES));
         float spread = asfloat(kept.y) * thinner;
@@ -297,6 +299,8 @@ void sweep(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
 [numthreads(1, 1, 1)]
 void finish()
 {
+    if (root.caustics.source.shoots == 0)
+        return;
     uint* n = root.caustics.counters;
     float quantum = asfloat(n[CAUSTIC_QUANTUM]);
     uint deposits = n[CAUSTIC_DEPOSITS];
@@ -313,7 +317,7 @@ void finish()
     s.read = n[CAUSTIC_READ];
     s.fresh = n[CAUSTIC_FRESH];
     s.list_wanted = p.list_wanted;
-    s.frame = root.caustics.frame;
+    s._pad2 = 0;
     *root.stats = s;
 
     if (s.started > 0)

@@ -275,16 +275,15 @@ ShadowWalk no_shadow_walk()
     return s;
 }
 
-static const uint VISIBILITY_NONE = 0xffffffff;
-
 // Traces a visibility ray to its first hit and marks a miss in the payload, as the shadow miss
-// shader would, without running a stage. Returns the PTLAS instance it hit, or VISIBILITY_NONE.
+// shader would, without running a stage. Returns the PTLAS instance it hit, or
+// 0xffffffff, which is no copy's.
 uint trace_visibility(PathRoot r, uint mask, RayDesc ray, inout Payload p)
 {
     Traced h = trace_hit(r.scene.tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER, mask, RAY_TYPE_SHADOW, RAY_TYPES, MISS_SHADOW, ray, p);
     if (h.miss())
         p.words.w |= SHADOW_MISSED;
-    return h.hit() ? h.instance_index() : VISIBILITY_NONE;
+    return h.hit() ? h.instance_index() : 0xffffffff;
 }
 
 // A caster may be visible only to shadow rays. They report in the same squares as the path's hits.
@@ -2940,10 +2939,9 @@ public void background_paths<E : IEnvironment, M : IMedium>(PathRoot r)
 void watch_mover(PathRoot r, uint instance)
 {
     uint copy;
-    if (!hit_copy(r.scene, instance, copy))
+    if (maps_photons(r.caustics) || !hit_copy(r.scene, instance, copy))
         return;
-    SlotStateGpu* state = r.scene.slot_state + (copy & ~COPY_FAR);
-    if (uint(state.stable_frames) <= CAUSTIC_PAUSE || (state.rt_flags & RT_ANIMATED) != 0)
+    if (uint(r.scene.slot_state[copy_slot(copy)].stable_frames) <= CAUSTIC_PAUSE || copy_posed(r.scene, copy, false))
         count_moved(r.caustics);
 }
 
@@ -2962,14 +2960,10 @@ bool photon_light_reaches(PathRoot r, PathWords at)
     cover.product = float3(1.0);
     Payload p;
     p.words = cover.words();
-    if (may(MAY_PROXIES) || mask != MASK_MEDIUM)
-    {
-        uint blocker = trace_visibility(r, mask, ray, p);
-        if (blocker != VISIBILITY_NONE)
-            watch_mover(r, blocker);
-    }
-    else
+    if (!may(MAY_PROXIES) && mask == MASK_MEDIUM)
         p.words.w |= SHADOW_MISSED;
+    else
+        watch_mover(r, trace_visibility(r, mask, ray, p));
     if ((p.words.w & SHADOW_MISSED) == 0)
         return false;
     float3 passed = asfloat(p.words.xyz);

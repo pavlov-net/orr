@@ -164,7 +164,7 @@ public struct CausticStatsGpu
     uint read;
     uint fresh;
     uint list_wanted;
-    uint frame;              // the frame that resolved
+    uint _pad2;
 }
 
 // Weight of the history of the photons' yields against a frame's.
@@ -250,14 +250,10 @@ public struct PhotonSourceGpu
     uint surfaces;
     uint surfaces_before;
     uint flows;
-    // The extent of the photons' launch and the workgroups of the resolve and of its single ones, 0 in
-    // a frame whose photons do not run.
-    uint3 launch;
-    uint _pad0;              // `RayList.count`
-    uint3 resolves;
-    uint3 finishes;
+    uint3 resolves;          // the resolve's workgroups, 0 in a frame whose photons do not run
     // The frames since a clear whose photons ran, which number their samples.
     uint shots;
+    uint _pad0;
 }
 
 // A reference photon: where it deposited, the receiver's geometric normal on its side, its flux
@@ -723,10 +719,11 @@ public void count_started(CausticsGpu* g)
     InterlockedAdd(g.counters[CAUSTIC_STARTED], 1u);
 }
 
-// Counts a photon's meeting with a surface that moves.
+// Counts a photon's meeting with a surface that moves, until enough have.
 public void count_moved(CausticsGpu* g)
 {
-    InterlockedAdd(g.counters[CAUSTIC_MOVED], 1u);
+    if (g.counters[CAUSTIC_MOVED] < CAUSTIC_MOVED_LEAST)
+        InterlockedAdd(g.counters[CAUSTIC_MOVED], 1u);
 }
 
 // Counts a photon started from a cluster of aim cell `cell`.

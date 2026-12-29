@@ -1360,7 +1360,7 @@ impl SupportKernels {
 }
 
 /// Slots a view keeps for the scene's photons at most. More photons than that run in slices of as
-/// many.
+/// many, each by its extent in [`Caustics::launches`].
 pub(crate) const PHOTON_SLOTS: u32 = 1 << 18;
 
 const SUPPORT: &str = "lighting compute kernels";
@@ -3264,17 +3264,18 @@ impl LightingKernels {
         let memory = view.launched_photons.as_ref().expect("made above");
         let (pipeline, groups) = launch.hit_pipeline();
         let table = hits.table(list, pipeline, groups)?;
-        match caustics.launch().filter(|_| lighting.reference.is_none()) {
-            Some(extents) => {
-                let listed = ListedLaunches {
-                    header: memory.header.gpu(),
-                    slots,
-                    extents,
-                    launches: 1,
-                };
-                launch.record_indirect(list, &table, &photon_root, &listed);
-            }
-            None => launch.record(list, &table, &photon_root, memory, photons),
+        if lighting.reference.is_some() {
+            launch.record(list, &table, &photon_root, memory, photons);
+        } else {
+            // Slots for fewer paths than asked for would not fit the extents the GPU chose.
+            assert_eq!(memory.slots(), slots);
+            let listed = ListedLaunches {
+                header: memory.header(),
+                slots,
+                extents: caustics.launches(),
+                launches: photons.div_ceil(PHOTON_SLOTS),
+            };
+            launch.record_indirect(list, &table, &photon_root, &listed);
         }
         view.launched_ran.held.push(Arc::clone(&set));
         if lighting.stage_passes {

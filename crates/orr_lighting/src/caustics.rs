@@ -15,6 +15,7 @@ use crate::shaders::types::{
     CausticStatsGpu, CausticsGpu, EmissiveSelection, EyeInterior, LightSetGpu, ListBlock,
     PhotonGpu, PhotonSourceGpu, RayList,
 };
+use crate::view::PHOTON_SLOTS;
 use crate::{Error, KernelSet, pipeline};
 
 /// Counters the caustics keep on the GPU (`caustics`' `CAUSTIC_COUNTERS`).
@@ -63,8 +64,7 @@ pub const MAX_PHOTONS: u32 = 4096 * 65535;
 ///
 /// The GPU skips the photons of most frames while the lights, the copies and what the photons meet
 /// rest and the cells the view reads have settled: every eighth frame still starts them, which finds
-/// a change that nothing else shows. The frames between leave the grid as it is. More `photons` than
-/// one launch holds, 2^18, run in every frame.
+/// a change that nothing else shows. The frames between leave the grid as it is.
 ///
 /// A scene holds the grid while it may hold a caster ([`orr_scene::SceneFeatures::CASTERS`]) and
 /// `photons` is above 0. The scene pass that first finds both makes it, empty. The
@@ -244,6 +244,7 @@ pub(crate) struct Caustics {
     counters: Allocation<u32>,
     readback: Allocation<CausticStatsGpu>,
     source: Allocation<PhotonSourceGpu>,
+    launches: Allocation<RayList>,
     /// Held while the scene passes find a caster with photons on.
     grid: Option<Grid>,
     /// The caster lists' CDFs and each position's aim cell: `producer_room` positions for the
@@ -262,8 +263,6 @@ pub(crate) struct Caustics {
     clear: bool,
     /// Frame slots whose scene pass recorded the photon source.
     recorded: [bool; FRAME_SLOTS],
-    /// The frame each slot last recorded.
-    frames: [u32; FRAME_SLOTS],
 }
 
 /// The cells of a scene's real-time grid, and the aim cells its photons start by.
@@ -391,6 +390,11 @@ impl Caustics {
                 "caustic stats readback",
             )?,
             source: device_local(device, 1, "photon source")?,
+            launches: device_local(
+                device,
+                u64::from(MAX_PHOTONS.div_ceil(PHOTON_SLOTS)),
+                "photon launches",
+            )?,
             grid: None,
             pool: Pool::new(device, 0)?,
             producer_room: 0,
@@ -402,7 +406,6 @@ impl Caustics {
             resolve_roots: Ring::new(device, "caustic resolve roots")?,
             clear: true,
             recorded: [false; FRAME_SLOTS],
-            frames: [0; FRAME_SLOTS],
         })
     }
 
@@ -535,7 +538,6 @@ impl Caustics {
     ) {
         let s = self.settings;
         self.recorded[slot] = self.grid.is_some();
-        self.frames[slot] = frame as u32;
         let Some(grid) = &self.grid else {
             return;
         };
@@ -590,16 +592,15 @@ impl Caustics {
                 interiors: per.interiors.gpu(),
                 aim_checks: grid.aim_checks.gpu(),
                 aim: grid.aim.gpu(),
+                launches: self.launches.gpu(),
                 photons: s.photons,
                 cell_photons: s.cell_photons,
                 producer_room: self.producer_room,
                 list_room: self.list_room,
-                pauses: u32::from(self.pauses()),
+                launch_slots: PHOTON_SLOTS,
+                launch_count: s.photons.div_ceil(PHOTON_SLOTS),
                 resolve_x,
                 resolve_y,
-                _pad0: 0,
-                _pad1: 0,
-                _pad2: 0,
                 focus: [focus[0], focus[1], focus[2], s.lod_scale],
                 clear: u32::from(clear),
                 base_cell_log2: s.base_cell_log2,
@@ -641,27 +642,11 @@ impl Caustics {
         }
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
         list.dispatch(&p.begin, grid, [1, 1, 1]);
-        list.barrier(
-            Stages::COMPUTE,
-            Stages::COMPUTE | Stages::RAY,
-            Hazards::DRAW_ARGUMENTS,
-        );
     }
 
-    /// Whether the GPU chooses the frames whose photons run, which one launch must hold.
-    fn pauses(&self) -> bool {
-        self.settings.photons <= crate::view::PHOTON_SLOTS
-    }
-
-    /// The extent of the frame's photons where the GPU chooses it.
-    pub(crate) fn launch(&self) -> Option<GpuPtr<RayList>> {
-        self.pauses()
-            .then(|| self.source_field(std::mem::offset_of!(PhotonSourceGpu, launch)))
-    }
-
-    fn source_field<T>(&self, offset: usize) -> GpuPtr<T> {
-        let words = self.source.gpu().cast::<u32>();
-        words.offset(offset as u64 / 4).cast()
+    /// The extents of the launches of the grid's photons, each of [`PHOTON_SLOTS`] at most.
+    pub(crate) fn launches(&self) -> GpuPtr<RayList> {
+        self.launches.gpu()
     }
 
     /// The most photons a frame starts, 0 with caustics off.
@@ -685,13 +670,13 @@ impl Caustics {
             return;
         }
         let root = self.resolve_roots.at(slot);
-        let cells: GpuPtr<DispatchArgs> =
-            self.source_field(std::mem::offset_of!(PhotonSourceGpu, resolves));
-        let once = self.source_field(std::mem::offset_of!(PhotonSourceGpu, finishes));
+        let words = self.source.gpu().cast::<u32>();
+        let resolves = std::mem::offset_of!(PhotonSourceGpu, resolves) as u64 / 4;
+        let cells: GpuPtr<DispatchArgs> = words.offset(resolves).cast();
         list.dispatch_indirect(&self.pipelines.resolve, root, cells);
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
         list.dispatch_indirect(&self.pipelines.sweep, root, cells);
-        list.dispatch_indirect(&self.pipelines.finish, root, once);
+        list.dispatch(&self.pipelines.finish, root, [1, 1, 1]);
     }
 
     /// The statistics of slot `slot`'s frame; none where its scene pass recorded no caustics.
@@ -701,11 +686,7 @@ impl Caustics {
         }
         let s = self.readback.as_slice().unwrap()[slot];
         CausticStats {
-            started: if s.frame == self.frames[slot] {
-                s.started
-            } else {
-                0
-            },
+            started: s.started,
             deposits: s.deposits,
             overflows: s.overflows,
             occupied: s.occupied,

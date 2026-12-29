@@ -31,6 +31,7 @@ import orr_lighting.cluster_lists;
 import orr_lighting.interiors;
 import orr_lighting.light_sampling;
 import orr_lighting.media;
+import orr_lighting.rays;
 import orr_lighting.world_cache;
 
 extern struct Surface : ISurfaces = StandardSurface;
@@ -71,12 +72,11 @@ struct Root
     // and after them those for the copies' caster lists, which the frames before measured.
     uint producer_room;
     uint list_room;
-    uint pauses;                    // 1: a frame may run no photons
     uint resolve_x;                 // the resolve's workgroups
     uint resolve_y;
-    uint _pad0;
-    uint _pad1;
-    uint _pad2;
+    uint launch_slots;              // photons each of the launches runs at most
+    uint launch_count;
+    RayList* launches;
 }
 ORR_ROOT(Root);
 
@@ -555,11 +555,11 @@ uint light_print(SceneRoot* s, uint i)
 
 // Whether the light the grid holds may no longer be where this frame's photons take it, by what
 // the lights and copies add up to, and whether the view starts over elsewhere.
-void follow_changes(PhotonSourceGpu* p, uint print)
+void follow_changes(PhotonSourceGpu* p, uint print, bool jumps)
 {
     bool changed = root.clear != 0 || print != p.print;
     p.restless = changed ? CAUSTIC_RESTLESS : max(p.restless, 1) - 1;
-    if (p.restless > 0 || distance(root.focus.xyz, p.focus) > CAUSTIC_CUT)
+    if (p.restless > 0 || jumps)
         p.still = 0;
     p.print = print;
     p.focus = root.focus.xyz;
@@ -579,12 +579,18 @@ void choose_shot(PhotonSourceGpu* p, bool starts_over)
         : unsettled > 0.1 ? 2
         : unsettled > 0.04 ? 4
         : CAUSTIC_PAUSE;
-    bool shoots = root.pauses == 0 || p.since >= interval;
+    bool shoots = p.since >= interval;
     p.shoots = shoots ? 1 : 0;
     p.shots += p.shoots;
-    p.launch = shoots ? uint3(p.count, 1, 1) : uint3(0);
+    uint left = shoots ? p.count : 0;
+    for (uint k = 0; k < root.launch_count; k++)
+    {
+        uint photons = min(left, root.launch_slots);
+        RayList launch = { photons, 1, 1, photons };
+        root.launches[k] = launch;
+        left -= photons;
+    }
     p.resolves = shoots ? uint3(root.resolve_x, root.resolve_y, 1) : uint3(0);
-    p.finishes = shoots ? uint3(1) : uint3(0);
 }
 
 // The entry CDF over the entries' caster lists' weights, the frame's photon count, the casters'
@@ -598,18 +604,17 @@ void weigh(uint lane: SV_GroupIndex)
     float carry = 0.0;
     float2 mass_sum = float2(0.0);
     float aimed_before = root.clear != 0 ? 1.0 : root.source.aimed;
+    if (lane == 0)
+        block_print = 0;
+    GroupMemoryBarrierWithGroupSync();
     uint print = 0;
-    uint prints;
-    for (uint base = 0; base < s.light_capacity; base += GROUP)
-    {
-        scan_uint(lane, base + lane < s.light_capacity ? light_print(s, base + lane) : 0, prints);
-        print += prints;
-    }
+    for (uint i = lane; i < s.light_capacity; i += GROUP)
+        print += light_print(s, i);
     for (uint base = 0; base < n; base += GROUP)
     {
         uint i = base + lane;
-        scan_uint(lane, i < n ? copy_print(s, i) : 0, prints);
-        print += prints;
+        if (i < n)
+            print += copy_print(s, i);
         float w = 0.0;
         float2 mass = float2(0.0);
         if (i < n && root.entries[i].count > 0)
@@ -633,6 +638,8 @@ void weigh(uint lane: SV_GroupIndex)
         scan_float(lane, mass.y, sum);
         mass_sum.y += sum;
     }
+    InterlockedAdd(block_print, print);
+    GroupMemoryBarrierWithGroupSync();
     if (lane != 0)
         return;
     PhotonSourceGpu* p = root.source;
@@ -684,9 +691,10 @@ void weigh(uint lane: SV_GroupIndex)
         p.shots = 0;
     }
     bool jumps = distance(root.focus.xyz, p.focus) > CAUSTIC_CUT;
-    follow_changes(p, print);
-    choose_shot(p, root.clear != 0 || jumps || p.finest != min(p.next_finest, top));
-    p.finest = min(p.next_finest, top);
+    uint finest = min(p.next_finest, top);
+    follow_changes(p, block_print, jumps);
+    choose_shot(p, root.clear != 0 || jumps || p.finest != finest);
+    p.finest = finest;
     p.top = top;
 }
 
