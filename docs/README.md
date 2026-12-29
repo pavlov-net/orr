@@ -29,6 +29,13 @@ Link between pages from the site's root, such as `/start/setup/`. The build fail
 page's text to a page or heading that doesn't exist. It doesn't check links in front matter or in
 `astro.config.ts`.
 
+## Homepage cover
+
+The homepage shows orr's render of the [dusk plinth scene](https://github.com/pavlov-net/orr_assets/blob/bb48a9d4fe30690feb325d8bdd8b3c6d7082b308/scenes/showcase/dusk_plinth.usda).
+In `src/content/docs/index.mdx`, `cover.file` supplies the responsive
+still and `cover.video` names a silent VP9 loop in `src/assets/`, without the `.webm` extension.
+Match the first frame to the still so playback starts in place. Omit `video` for a still cover.
+
 ## The Rust API
 
 `src/rust-api.ts` writes the Rust API reference into `src/content/docs/rust/`, which git
