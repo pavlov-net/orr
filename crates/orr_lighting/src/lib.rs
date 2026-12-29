@@ -21,7 +21,7 @@
 //! Each frame, after a scene's update and before its first view, [`SceneLighting::record`]
 //! bakes the scene's environment, derives the directional lights' states, builds the light
 //! selection and its presampled tiles, weighs where caustic photons start, and resolves the
-//! scene's world cache ([`WorldCacheSettings`]).
+//! scene's world cache in the frames that update it ([`WorldCacheSettings::update_rate`]).
 //!
 //! The selection blends emitted power with the light feedback of the scene's views in earlier
 //! frames ([`SceneLightingSettings::feedback_share`]): each pixel of a view dispatch names one
@@ -36,10 +36,10 @@
 //!
 //! Every path ray sees glass and bends at it; shadow rays end at solid glass and at every thin
 //! wall but an ideal window. Light from any light but the environment that reaches a surface's
-//! diffuse lobes through smooth glass or mirrors arrives as caustic photons: each frame the
-//! scene's first view traces them from its lights toward its casters into a grid that path
-//! vertices gather from ([`CausticSettings`]), and paths' BSDF rays through such a chain keep
-//! only the rest of a vertex's light.
+//! diffuse lobes through smooth glass or mirrors arrives as caustic photons: the scene's first view
+//! traces them from its lights toward its casters into a grid that path vertices gather from
+//! ([`CausticSettings`]), and paths' BSDF rays through such a chain keep only the rest of a
+//! vertex's light.
 //!
 //! # A view's frame
 //!

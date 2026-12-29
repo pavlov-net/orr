@@ -3676,6 +3676,7 @@ impl Bed {
                 list,
                 &ScenePass {
                     frame: id,
+                    delta: 0.0,
                     scene: view.scene,
                     focus: eye.to_array(),
                     tables: view.light_tables,

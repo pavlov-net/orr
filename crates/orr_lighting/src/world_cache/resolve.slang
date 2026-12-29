@@ -1,7 +1,7 @@
-// The world cache's resolve, once per frame in the scene pass: `begin` settles the global
-// light rescale, `resolve` blends every cell's samples into its resolved value and evicts
-// stale cells, leaving tombstones, `sweep` empties the tombstones no key lies past, `finish`
-// writes the frame's statistics.
+// The world cache's resolve, in the scene pass of each frame that updates it: `begin` settles
+// the global light rescale, `resolve` blends every cell's samples into its resolved value and
+// evicts stale cells, leaving tombstones, and `sweep` empties the tombstones no key lies past.
+// `finish` writes the frame's statistics, in every frame.
 #include "orr_root.h"
 import orr_color.luminance;
 import orr_shaders.packing;
@@ -16,7 +16,7 @@ struct Root
     SceneRoot* scene;
     WorldCacheStatsGpu* stats;   // the frame slot's readback
     uint capacity;
-    uint cell_lifetime;          // frames without a sample before eviction
+    uint cell_lifetime;          // resolves without a sample before eviction
     float max_temporal_samples;
     uint clear;                  // 1: empty every cell and start the light estimate over
     uint frame;                  // low bits of the frame index, which the rounding draws by

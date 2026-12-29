@@ -1581,25 +1581,27 @@ uint2 block_side(PathRoot r, uint2 block)
     return min(r.gbuffer.extent - block * r.block, uint2(r.block));
 }
 
-// The pixel of block `block` whose full path runs this frame: one of the block's pixels inside the
-// G-buffer, so every block has one however the extent cuts it. Each pixel of a whole block takes
-// its turn once in as many frames as it has pixels, in an order drawn anew for each block and each
-// such cycle (a random bijection of the index's bits), as ORCA's noise picks its sparse pixels at
-// random; an order that repeats could fall into step with the camera's jitter. A block the extent
-// cuts takes its pixels in turn.
-public uint2 block_pixel(PathRoot r, uint2 block)
+// The pixel of block `block` whose full or update path runs this frame: one of the block's pixels
+// inside the G-buffer, so every block has one however the extent cuts it. Each pixel of a whole
+// block takes its turn once in as many frames as it has pixels, in an order drawn anew for each
+// block and each such cycle (a random bijection of the index's bits), as ORCA's noise picks its
+// sparse pixels at random; an order that repeats could fall into step with the camera's jitter, or
+// with the frames that run update paths. A block the extent cuts takes its pixels in turn from a
+// random one on. `stream` separates the orders of launches that may run in one frame.
+public uint2 block_pixel(PathRoot r, uint2 block, uint stream = 0u)
 {
     uint2 corner = block * r.block;
     uint2 side = block_side(r, block);
     uint n = side.x * side.y;
+    uint seed = r.seed ^ BLOCK_STREAM ^ stream;
     if (n == r.block * r.block)
     {
         uint shift = firstbitlow(r.block);
-        uint3 draw = pcg3d(uint3(block, (r.seed ^ BLOCK_STREAM) + (r.frame >> 2 * shift)));
+        uint3 draw = pcg3d(uint3(block, seed + (r.frame >> 2 * shift)));
         uint offset = ((r.frame ^ draw.x) * (2 * draw.y + 1) + draw.z) & (n - 1);
         return corner + uint2(offset & (r.block - 1), offset >> shift);
     }
-    uint offset = (r.frame + pcg3d(uint3(block, r.seed ^ BLOCK_STREAM)).x) % n;
+    uint offset = (r.frame + pcg3d(uint3(block, seed + r.frame / n)).x) % n;
     return corner + uint2(offset % side.x, offset / side.x);
 }
 

@@ -2476,7 +2476,7 @@ bool starts_first(PathRoot r, uint2 pixel, float depth)
 // Whether `pixel` starts an update path.
 bool starts_update(PathRoot r, uint2 pixel)
 {
-    return all(pixel < r.gbuffer.extent) && gbuffer_depth(r, pixel) != 0.0;
+    return gbuffer_depth(r, pixel) != 0.0;
 }
 
 // What a view's path records before its first vertex.

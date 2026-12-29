@@ -1,10 +1,10 @@
 // The world cache: one hash grid of radiance cells per scene. A cell holds the incident
 // radiance over the hemisphere of its normal bucket, as E / pi: the light a surface of
 // albedo 1 there scatters, so surfaces of every material in a cell share it. Update paths
-// add samples to cells; the scene pass blends each frame's samples into the resolved value
-// and evicts cells left without samples; path vertices read resolved cells to end paths. Each
-// sample also reaches the two cells above its own, twice and four times as large, which stand in
-// for a cell that has too few samples yet.
+// add samples to cells; the scene pass's resolve blends the samples since the last into the
+// resolved value and evicts cells left without samples; path vertices read resolved cells to end
+// paths. Each sample also reaches the two cells above its own, twice and four times as large, which
+// stand in for a cell that has too few samples yet.
 //
 // Cells sit on absolute voxel coordinates: per level j the voxel edge is
 // 2^(base_cell_log2 + j) m, and a coordinate is the render origin's cell scaled to voxels
@@ -63,7 +63,7 @@ public static const uint CACHE_SAMPLE_PARTS = 256;
 static const uint CACHE_UP_FRAMES = 4;
 
 // How a cell's light moves, which decides how much history its resolve keeps (`LightChange`):
-// running means of each frame's luminance at `LIGHT_FAST_RATE` and of its squared distance from
+// running means of each resolve's luminance at `LIGHT_FAST_RATE` and of its squared distance from
 // that mean at `LIGHT_SIGMA_RATE`. The light has changed where the fast mean stands off the
 // resolved luminance by more than `LIGHT_CHANGE_SHARE` of it and by more than its noise, whose
 // variance `LIGHT_CHANGE_NOISE` scales. Decided on earlier frames alone, it rarely fires while a
@@ -78,8 +78,8 @@ static const float LIGHT_CHANGE_NOISE = 1.25;
 // A fall of the global light dims every cell, which is wrong for those lit by other light. They
 // feed on each other's light, so each takes in the others' recovery only as its own old samples
 // go. While the falls of late took more than LIGHT_CHANGE_SHARE of the light, cells keep
-// CACHE_FALL_SHARE of the samples that settle one, so paths that can go on past them do. A frame
-// keeps CACHE_FALL_KEEP of that share: a sunset's holds for about 60 frames after it, and the slow
+// CACHE_FALL_SHARE of the samples that settle one, so paths that can go on past them do. A resolve
+// keeps CACHE_FALL_KEEP of that share: a sunset's holds for about 60 of them after it, and the slow
 // fall of an afternoon's light never reaches it.
 public static const float CACHE_FALL_SHARE = 0.5;
 public static const float CACHE_FALL_KEEP = 31.0 / 32.0;
@@ -158,16 +158,16 @@ public struct WalkCount
 public struct WorldCacheGpu
 {
     uint* checks;                // the check of the cell's key; 0 = empty
-    // f32 bits of the frame's summed samples, and how many arrived, in parts of one
+    // f32 bits of the summed samples since the last resolve, and how many arrived, in parts of one
     // (CACHE_SAMPLE_PARTS); cleared by the resolve.
     uint4* accumulated;
-    // x: rgb9e5 of E / pi x CACHE_STORE_SCALE. y: frames since the last sample (bits 0-7),
+    // x: rgb9e5 of E / pi x CACHE_STORE_SCALE. y: resolves since the last sample (bits 0-7),
     // samples of history in 1/256ths (8-23, `cache_history`), CACHE_FLAG_RESPONSIVE.
     uint2* resolved;
     // The cell's `LightChange` (`pack_light_change`); read and written by the resolve.
     uint* change;
     // Null, or the same light premultiplied by the albedo of the surfaces that sent it, which a
-    // view's sparse paths read at a hit they do not shade: the frame's summed samples (f32 bits,
+    // view's sparse paths read at a hit they do not shade: the summed samples (f32 bits,
     // their count in `accumulated`), and rgb9e5 of the light x CACHE_STORE_SCALE in y, blended and
     // evicted with the cell's E / pi. x: `checks[i]` as the last resolve left it, but
     // CACHE_TOMBSTONE for a cell yet to settle.
@@ -182,7 +182,7 @@ public struct WorldCacheGpu
     // The samples of history a cell settles with: CACHE_RESPONSIVE_SAMPLES, or CACHE_ANEW_SAMPLES for a
     // while after lights changed, unless the cache was emptied since.
     float settles;
-    // Frames without a sample from which a path's first vertex adds to any cell (`cache_add`).
+    // Resolves without a sample from which a path's first vertex adds to any cell (`cache_add`).
     uint idle;
 }
 
@@ -615,7 +615,7 @@ public void count_add(uint* p, bool count)
 // sample times `albedo` adds to that, from every pipeline whether or not it runs sparse paths, as
 // the resolve divides it by the cell's whole count. The sample weighs `parts` of CACHE_SAMPLE_PARTS
 // of one, and adds to COUNT_UPDATES where it `counts`. One that `fills` is left out of a cell with
-// CACHE_RESPONSIVE_SAMPLES of history that had a sample in the last `idle` frames: a path's first
+// CACHE_RESPONSIVE_SAMPLES of history that had a sample in the last `idle` resolves: a path's first
 // vertex is seen from the camera, often at a flat angle where a floor shows little of the light it
 // sends up, while the paths that end in its cell come as the bounces that feed it do, from every
 // side. Says whether the cell is steady: it has as much history, and its light isn't changing.
